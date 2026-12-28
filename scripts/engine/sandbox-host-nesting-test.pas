@@ -2,7 +2,8 @@ program SandboxHostNestingTest;
 
 { TGocciaSandboxHost as a host uses it (docs/sandbox-host.md): every run, nested runScript runs included, is on the
   thread that called Run, in an engine of its own, and so are the host's callbacks for it. A stop request from another
-  thread and each limit reach the nested run that executes; nesting and recursion end in an error the script can catch
+  thread and each limit reach the nested run that executes, and the time and the instructions of nested runs are their
+  caller's, however many and however deep they are; nesting and recursion end in an error the script can catch
   on small stacks too; every engine is freed however its run ends; an exception of a host callback ends the caller's run
   with it; an engine of the host's own works over the same files (Attach); and the host reads back what a run changed.
 
@@ -15,6 +16,7 @@ program SandboxHostNestingTest;
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes,
+  Math,
   SysUtils,
 
   Goccia.Capabilities,
@@ -23,16 +25,21 @@ uses
   Goccia.Embed,
   Goccia.EngineSwitch,
   Goccia.Handles,
+  Goccia.InstructionBudget,
   Goccia.Sandbox,
   Goccia.Sandbox.Context,
   Goccia.Sandbox.Host,
   Goccia.SandboxVirtualFileSystem,
-  Goccia.VM;
+  Goccia.VM,
+  TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem;
 
 const
   { how long another thread is waited for, on a machine busy with other work }
   MEET_MS = 60000;
   SHORT_MS = 300;
+  { what a caller needs, and more, to say what ended its nested run }
+  TELL_MS = 100;
   NEST = 'import { runScript } from "goccia"; ';
   LOOP = 'while (true) {}';
 
@@ -51,6 +58,20 @@ type
     There: LongInt;
   end;
 
+  { work of the host's that never comes, or not before AForMs }
+  TNeverWork = class(TGocciaEmbedderWork)
+  private
+    FStarted: QWord;
+    FForMs: QWord;
+  public
+    constructor Create(AForMs: QWord);
+    function HasPending: Boolean; override;
+    function Pump(ATimeoutMs: Cardinal): Boolean; override;
+    procedure Discard; override;
+    function Mark: QWord; override;
+    procedure DiscardFrom(AMark: QWord); override;
+  end;
+
   { the host's side of a sandbox: what it is asked for, and on which thread }
   TBox = class
   public
@@ -65,17 +86,46 @@ type
     Stopper: TStopper;
     StopSelf, StopRootFirst: Boolean;
     MaxMemory: Int64;
+    { the run At gets no limits of time and instructions from OnConfigureEngine: both are set to NoLimit }
+    Unlimited: Boolean;
+    NoLimit: Int64;
+    { the instruction budgets that the root run and the run At get, nil for none; Unbudgeted: the run At loses the one
+      it has from its caller }
+    RootBudget, Budget: IGocciaInstructionBudget;
+    Unbudgeted: Boolean;
+    { a nested run's call of host() calls the root run's function spin() }
+    CallsBack: Boolean;
+    RootEngine: TGocciaEngine;
     Root: IGocciaAbortHandle;
     { where a callback raises an exception: line, function, memory (a function's own allocation), format, configure,
       ended, or audit }
     Raises: string;
     Template: TGocciaEngineTemplate;
-    { a module of globals that the run At is given, '' for none }
-    Globals: UnicodeString;
+    { the timeout that the run At gets, 0 to leave it as it is }
+    Short: Int64;
+    { modules of globals that the run At is given, after PauseMs, and how many of them ended }
+    Globals: TArray<UnicodeString>;
+    PauseMs: LongWord;
+    GlobalsDone: Integer;
+    { how the set-up steps of the run At ended }
+    SetUpEnded: TGocciaAbort;
+    { what the host does with the engine of the run At before its program: timer (waits for one), work (waits for the
+      host's own) or calls (functions of its own, after PauseMs), and how that ended }
+    Does: string;
+    DoneAs: TGocciaAbort;
+    { the runs that used up the time they had, and one that did so although it had TELL_MS or more left when a nested
+      run of its own had }
+    Spent: Integer;
+    Mute: string;
+    { the run At asks for limits of its own from its engine (LimitWithin) }
+    Relimits: Boolean;
+    { the instructions that the run At reports, as its failure is formatted }
+    Reported: QWord;
     constructor Create;
     destructor Destroy; override;
     procedure Here(const AWhat: string);
     procedure Configure(const ARun: TGocciaSandboxRun);
+    procedure Act(const ARun: TGocciaSandboxRun);
     procedure RunEnded(const ARun: TGocciaSandboxRun);
     function TemplateFor(const ARun: TGocciaSandboxRun): TGocciaEngineTemplate;
     function FormatFailure(const ARun: TGocciaSandboxRun; const AResult: TGocciaRunResult): string;
@@ -92,6 +142,8 @@ type
     Looks: string;
     Box: TBox;
     Depth: Integer;
+    { when the run's time is over, 0 for never, and when a nested run of its own had used up what it got: tick counts }
+    EndsAt, NestedSpentAt: QWord;
   end;
 
   TTest = procedure;
@@ -137,15 +189,52 @@ begin
   end;
 end;
 
+constructor TNeverWork.Create(AForMs: QWord);
+begin
+  inherited Create;
+  FStarted := GetTickCount64;
+  FForMs := AForMs;
+end;
+
+function TNeverWork.HasPending: Boolean;
+begin
+  Result := GetTickCount64 - FStarted < FForMs;
+end;
+
+function TNeverWork.Pump(ATimeoutMs: Cardinal): Boolean;
+begin
+  Sleep(ATimeoutMs);
+  Result := True;
+end;
+
+procedure TNeverWork.Discard;
+begin
+end;
+
+function TNeverWork.Mark: QWord;
+begin
+  Result := 0;
+end;
+
+procedure TNeverWork.DiscardFrom(AMark: QWord);
+begin
+end;
+
 { host(text): the function each run gets; its data is the run's own record }
 procedure HostFunction(const AValues: IGocciaValues; AData: Pointer; const AThis: TGocciaHandle;
   const AArgs: array of TGocciaHandle; var AResult: TGocciaHandle);
 var
   D: TRunData;
+  Root: IGocciaValues;
 begin
   D := TRunData(AData);
   D.Box.Here('a host function');
   Inc(D.Box.Calls);
+  if D.Box.CallsBack and (D.Depth > 0) then
+  begin
+    Root := D.Box.RootEngine.Values;
+    Root.Release(Root.Call(Root.GetProperty(Root.GlobalObject, 'spin'), Root.Undefined, []));
+  end;
   if (D.Box.Stopper <> nil) and (AValues.ToText(AArgs[0]) = 'there') then InterlockedExchange(D.Box.Stopper.There, 1);
   if (D.Box.Raises = 'function') and (D.Depth = D.Box.At) then raise EArgumentException.Create('the host function failed');
   if (D.Box.Raises = 'memory') and (D.Depth = D.Box.At) then raise EOutOfMemory.Create('the host has no memory');
@@ -198,6 +287,7 @@ var
   Profile: TLangProfile;
   Err: UnicodeString;
   Spent: EGocciaSandboxSetUpAbort;
+  Module: UnicodeString;
 begin
   Here('OnConfigureEngine');
   Inc(Configured);
@@ -206,6 +296,7 @@ begin
   Data.Box := Self;
   Data.Depth := ARun.Depth;
   Data.Looks := Looks;
+  if ARun.TimeoutMilliseconds > 0 then Data.EndsAt := GetTickCount64 + QWord(ARun.TimeoutMilliseconds);
   ARun.Data := Data;
   ARun.LogLine := Line;
   if (ARun.Parent = nil) and (Template = nil) then
@@ -214,14 +305,30 @@ begin
     Profile.WhileLoop := True;
     ARun.Engine.Profile := Profile;
   end;
+  { whenever it started, it has less time than its caller had, by the part that the caller keeps }
+  if (ARun.Parent <> nil) and (ARun.Parent.TimeoutMilliseconds > 0) then
+    Check((ARun.TimeoutMilliseconds > 0) and (ARun.Parent.TimeoutMilliseconds - ARun.TimeoutMilliseconds >=
+      Min(250, ARun.Parent.TimeoutMilliseconds div 5)), Format('a run with %d ms gave its nested run %d ms',
+      [ARun.Parent.TimeoutMilliseconds, ARun.TimeoutMilliseconds]));
   if ARun.Parent = nil then
   begin
     Root := ARun.Engine.CaptureAbortHandle;
+    RootEngine := ARun.Engine;
+    ARun.Engine.InstructionBudget := RootBudget;
     if Raises = 'audit' then ARun.Engine.AuditSink := Sink;
   end;
   if ARun.Depth = At then
   begin
     if MaxMemory > 0 then ARun.Engine.MaxMemory := MaxMemory;
+    if Unlimited then
+    begin
+      ARun.Engine.TimeoutMs := NoLimit;
+      ARun.Engine.MaxInstructions := NoLimit;
+    end;
+    if Short > 0 then ARun.Engine.TimeoutMs := Short;
+    if (Budget <> nil) or Unbudgeted then ARun.Engine.InstructionBudget := Budget;
+    if Relimits then ARun.Engine.LimitWithin(0, nil);
+    if Does = 'timer' then ARun.Engine.ExposeTimers := True;
     if StopSelf then Stopper.Handle := ARun.Engine.CaptureAbortHandle;
     if StopRootFirst then Root.Request;
     if Raises = 'configure' then raise EArgumentException.Create('the set-up failed');
@@ -235,11 +342,20 @@ begin
   F := ARun.Engine.Values.NewFunction('host', 1, HostFunction, Data, FunctionGone);
   ARun.Engine.Values.DefineGlobal('host', F);
   ARun.Engine.Values.Release(F);
-  if (ARun.Depth <> At) or (Globals = '') then Exit;
+  if ARun.Depth <> At then Exit;
+  if Does <> '' then Act(ARun);
+  if Globals = nil then Exit;
   { a file of the machine's }
   SandboxHostReads(True);
   try
-    if ARun.Engine.InjectModuleGlobals(Globals, Err) then Exit;
+    if PauseMs > 0 then Sleep(PauseMs);
+    for Module in Globals do
+    begin
+      if not ARun.Engine.InjectModuleGlobals(Module, Err) then Break;
+      Inc(GlobalsDone);
+    end;
+    SetUpEnded := ARun.Engine.SetupAborted;
+    if (SetUpEnded = gaNone) and (Err = '') then Exit;
     if ARun.Engine.SetupAborted = gaNone then raise Exception.Create('the globals: ' + string(Err));
     Spent := EGocciaSandboxSetUpAbort.Create(string(Err));
     Spent.Aborted := ARun.Engine.SetupAborted;
@@ -249,12 +365,74 @@ begin
   end;
 end;
 
+procedure TBox.Act(const ARun: TGocciaSandboxRun);
+var
+  R: TGocciaRunResult;
+  Never: TNeverWork;
+  Values: IGocciaValues;
+  F: TGocciaHandle;
+  Err: UnicodeString;
+  Status: TGocciaValueStatus;
+begin
+  if PauseMs > 0 then Sleep(PauseMs);
+  if Does = 'timer' then
+  begin
+    R := ARun.Engine.Start('/timer.js', 'setTimeout(() => host("fired"), 5000);');
+    Check(R.Ok, 'a program with a timer: ' + string(R.ErrorMessage));
+    DoneAs := ARun.Engine.RunPending(-1).Aborted;
+    Exit;
+  end;
+  if Does = 'work' then
+  begin
+    Never := TNeverWork.Create(5000);
+    try
+      ARun.Engine.SetHostWork(Never);
+      DoneAs := ARun.Engine.RunPending(-1).Aborted;
+      ARun.Engine.SetHostWork(nil);
+    finally
+      Never.Free;
+    end;
+    Exit;
+  end;
+  { functions of the host's, which look at no limit of their own }
+  Values := ARun.Engine.Values;
+  F := Values.NewFunction('late', 0, HostFunction, ARun.Data);
+  DoneAs := ARun.Engine.Call(F, Values.Undefined, []).Aborted;
+  Status := gvsRefused;
+  try
+    Values.Call(F, Values.Undefined, []);
+  except
+    on E: EGocciaValueError do Status := E.Status;
+  end;
+  Check(Status = gvsTimeout, 'a call through the values after the time was over');
+  Values.Release(F);
+  Check(not ARun.Engine.InjectInlineGlobal('late', '1', Err) and (ARun.Engine.SetupAborted = gaTimeout),
+    'a global was set after the time was over');
+end;
+
 procedure TBox.RunEnded(const ARun: TGocciaSandboxRun);
+var
+  D, Caller: TRunData;
+  Now_: QWord;
 begin
   Here('OnRunEnded');
   Check((ARun.Data <> nil) and (ARun.Engine = nil), 'a run ends after its engine is freed');
   Inc(Ended);
-  TRunData(ARun.Data).Free;
+  D := TRunData(ARun.Data);
+  Now_ := GetTickCount64;
+  { its time began a little before it was configured }
+  if (D.EndsAt > 0) and (Now_ + TELL_MS >= D.EndsAt) then
+  begin
+    Inc(Spent);
+    if (D.NestedSpentAt > 0) and (D.EndsAt >= D.NestedSpentAt + TELL_MS) then
+      Mute := Format('the run %d deep had %d ms to tell it', [D.Depth, D.EndsAt - D.NestedSpentAt]);
+    if ARun.Parent <> nil then
+    begin
+      Caller := TRunData(ARun.Parent.Data);
+      if Caller <> nil then Caller.NestedSpentAt := Now_;
+    end;
+  end;
+  D.Free;
   if (Raises = 'ended') and (ARun.Depth = At) then raise EArgumentException.Create('the end failed');
 end;
 
@@ -267,6 +445,7 @@ end;
 function TBox.FormatFailure(const ARun: TGocciaSandboxRun; const AResult: TGocciaRunResult): string;
 begin
   Here('OnFormatFailure');
+  if (ARun.Depth = At) and AResult.HasInstructionCount then Reported := AResult.InstructionCount;
   if (Raises = 'format') and (ARun.Depth = At) then raise EArgumentException.Create('the format failed');
   Result := Format('%d: %s', [ARun.Depth, string(AResult.ErrorMessage)]);
 end;
@@ -294,9 +473,31 @@ function TBox.Run(const AText: string): TGocciaSandboxRunResult;
 begin
   Configured := 0;
   Ended := 0;
+  Spent := 0;
+  Mute := '';
   Lines.Clear;
   Write('/main.js', AText);
   Result := Host.Run('/main.js');
+end;
+
+{ a file of the machine's with a module's text, by its path }
+function ModuleFile(const ADir, AName, AText: string): UnicodeString;
+var
+  F: TStringList;
+begin
+  F := TStringList.Create;
+  try
+    F.Text := AText;
+    F.SaveToFile(ADir + AName);
+  finally
+    F.Free;
+  end;
+  Result := UnicodeString(ADir + AName);
+end;
+
+function ModuleDir: string;
+begin
+  Result := IncludeTrailingPathDelimiter(CreateUniqueTempDir('goccia-sandbox-nesting-'));
 end;
 
 { every engine is gone, and the host was told of each one that it configured }
@@ -387,8 +588,7 @@ var
   Box: TBox;
   Depth: Integer;
   R: TGocciaSandboxRunResult;
-  Lines: TStringList;
-  Module: string;
+  Dir: string;
 
   procedure NewStopper;
   begin
@@ -414,20 +614,16 @@ begin
     { while a nested run's module of globals is evaluated }
     NewStopper;
     Box.At := 1;
-    Module := ExpandFileName(GetTempFileName('', 'nesting') + '.js');
-    Lines := TStringList.Create;
+    Dir := ModuleDir;
     try
-      Lines.Text := 'host("there"); ' + LOOP + ' export const given = 1;';
-      Lines.SaveToFile(Module);
-      Box.Globals := UnicodeString(Module);
+      Box.Globals := [ModuleFile(Dir, 'given.js', 'host("there"); ' + LOOP + ' export const given = 1;')];
       Ends(Box, NEST + 'runScript("/value.js"); console.log("after");', sfkHostError, '', 'a stop during a nested set-up');
     finally
-      Lines.Free;
-      DeleteFile(Module);
+      RemoveTempTree(Dir);
     end;
     Check(Box.Stopper.There = 1, 'the nested set-up was there');
     Box.Stopper.WaitFor;
-    Box.Globals := '';
+    Box.Globals := nil;
     { a nested run's own handle ends that run alone }
     NewStopper;
     Box.StopSelf := True;
@@ -581,7 +777,18 @@ begin
     Check(R.Ok and ((TrimRight(R.Output) = 'ran RangeError') or (TrimRight(R.Output) = 'low RangeError')),
       'nested runs on the least stack: ' + R.Output + R.ErrorMessage);
     Box.Released('nested runs on the least stack');
-    Expect(Box, 'console.log(1 + 1);', '2', 'a run after the least stack was out');
+    { however far it gets, each level's own error is caught }
+    Box.Write('/deep.js', DEEP);
+    R := Box.Run(DEEP);
+    Check(R.Ok and (TrimRight(R.Output) = 'RangeError'), 'nested runs until the least stack is out: ' + R.Output +
+      R.ErrorMessage);
+    Box.Released('nested runs until the least stack is out');
+    { the thread is as good as before: a nested run works or is refused as the first was }
+    R := Box.Run(NEST + 'let how = ""; try { how = String(runScript("/value.js").ok); } catch (e) { how = e.name; } ' +
+      'console.log(how, 1 + 1);');
+    Check(R.Ok and ((TrimRight(R.Output) = 'true 2') or (TrimRight(R.Output) = 'RangeError 2')),
+      'a run after the least stack was out: ' + R.Output + R.ErrorMessage);
+    Box.Released('a run after the least stack was out');
   finally
     Box.Free;
   end;
@@ -794,6 +1001,279 @@ begin
   end;
 end;
 
+{ The limits of time and instructions hold for a run and all that it starts together (ADR 0400). Each case would take
+  five times its time limit or more, or run any number of programs, if a nested run had a limit of its own. }
+procedure CheckWhole;
+const
+  COUNTS = 'let n = 0; while (n < 10000) n++;';
+  BUSY = 'const end = performance.now() + 1500; while (performance.now() < end) {} export const given = 1;';
+  WHOLE_MS = 1000;
+  LATE_MS = 3800;
+var
+  Box: TBox;
+  Engine: TGocciaEngine;
+  Profile: TLangProfile;
+  Started: QWord;
+  R: TGocciaSandboxRunResult;
+  E: TGocciaRunResult;
+  Dir: string;
+  I: Integer;
+  Alone: QWord;
+  Counter: IGocciaInstructionBudget;
+
+  { a caller that has only what it kept for itself to tell what ended its nested run, a quarter of a second. When it does
+    not tell it, the clock has to show why: the nested run ended so late that the caller had less than TELL_MS left }
+  procedure Tells(const AText, AWant, ALine, AWhat: string);
+  begin
+    R := Box.Run(AText);
+    Box.Released(AWhat);
+    if R.Ok and (TrimRight(R.Output) = AWant) and ((ALine = '') or (Box.Lines.IndexOf(ALine) >= 0)) then Exit;
+    Check((Box.Spent > 1) and (Box.Mute = ''), Format('%s: %s %s %s, %s', [AWhat, SandboxFailureKindName(R.FailureKind),
+      R.ErrorMessage, Box.Lines.Text, Box.Mute]));
+    WriteLn(Format('  %s: the machine was late, and %d runs were out of time', [AWhat, Box.Spent]));
+  end;
+
+  procedure InTime(const AText, AWhat: string);
+  var
+    Took: QWord;
+  begin
+    Started := GetTickCount64;
+    R := Box.Run(AText);
+    Took := GetTickCount64 - Started;
+    Check(not R.Ok and (R.FailureKind = sfkTimeout), Format('%s: %s %s', [AWhat, SandboxFailureKindName(R.FailureKind),
+      R.ErrorMessage]));
+    Check(Took < LATE_MS, Format('%s: the whole took %d ms', [AWhat, Took]));
+    Box.Released(AWhat);
+  end;
+
+  procedure InCount(const AText, AWhat: string; AMost: Integer);
+  begin
+    R := Box.Run(AText);
+    Check(not R.Ok and (R.FailureKind = sfkResourceLimit), Format('%s: %s %s', [AWhat,
+      SandboxFailureKindName(R.FailureKind), R.ErrorMessage]));
+    Check(Pos('instruction limit', R.ErrorMessage) > 0, AWhat + ': ' + R.ErrorMessage);
+    Check(Box.Configured <= AMost, Format('%s: %d runs', [AWhat, Box.Configured]));
+    Box.Released(AWhat);
+  end;
+
+begin
+  Box := TBox.Create;
+  try
+    Dir := ModuleDir;
+    { 100 ms by the clock }
+    Box.Write('/busy.js', 'const end = performance.now() + 100; while (performance.now() < end) {}');
+    Box.Write('/deep.js', NEST + 'runScript("/deep.js"); runScript("/deep.js"); runScript("/deep.js"); ' + LOOP);
+    Box.Write('/bad.js', 'const = 1;');
+    Box.Write('/back.js', 'for (const n of Array(1000).keys()) host("back");');
+    { a nested run that only passes on, four times, and then one that counts 20,000 instructions or more }
+    for I := 1 to 4 do
+      Box.Write(Format('/pass%d.js', [I]), NEST + Format('runScript("/pass%d.js");', [I - 1]));
+    Box.Write('/pass0.js', COUNTS);
+    Box.Write('/counts.js', COUNTS);
+    Box.Host.TimeoutMilliseconds := WHOLE_MS;
+    InTime(NEST + 'for (const n of Array(100).keys()) runScript("/busy.js");', 'many nested runs');
+    InTime(NEST + 'for (const n of Array(100).keys()) runScript("/busy.js", { sandbox: true, copy: ["/busy.js"] });',
+      'many isolated runs');
+    InTime('import { $ } from "goccia"; for (const n of Array(100).keys()) await $`goccia /busy.js`.nothrow().text();',
+      'many runs of the shell''s goccia');
+    InTime(NEST + 'for (const n of Array(100).keys()) runScript("/loop.js");', 'many endless runs');
+    InTime('import { runScript } from "goccia"; runScript("/deep.js"); ' + LOOP, 'endless runs inside each other');
+    { a nested run with a shorter time of its own is a timeout to its caller, which goes on }
+    Box.Write('/tells.js', NEST + 'console.log("inner", runScript("/loop.js").failureKind);');
+    Box.Host.TimeoutMilliseconds := MEET_MS;
+    Box.At := 2;
+    Box.Short := SHORT_MS;
+    Expect(Box, NEST + 'console.log("outer", runScript("/tells.js").failureKind);', 'outer none', 'a nested run with a short time');
+    Check(Box.Lines.IndexOf('inner timeout') >= 0, 'the caller of the run with a short time: ' + Box.Lines.Text);
+    Box.Short := 0;
+    { a caller has time of its own to tell what ended its nested run, and so has that one's caller }
+    Box.At := -1;
+    Box.Host.TimeoutMilliseconds := 2 * WHOLE_MS;
+    Tells(NEST + 'console.log("outer", runScript("/tells.js").failureKind);', 'outer none', 'inner timeout', 'two callers that tell');
+    { a host's callback cannot give a nested run more than its caller has }
+    Box.At := 1;
+    Box.Unlimited := True;
+    Tells(NEST + 'console.log(runScript("/loop.js").failureKind);', 'timeout', '', 'a nested run set to have no timeout');
+    Box.NoLimit := -1;
+    Tells(NEST + 'console.log(runScript("/loop.js").failureKind);', 'timeout', '', 'a nested run with a negative timeout');
+    Box.Unlimited := False;
+    Box.Relimits := True;
+    Expect(Box, NEST + 'const r = runScript("/loop.js"); console.log(r.failureKind, r.stderr.trim());',
+      'host-error The engine has the limits of the engine that it runs inside', 'a nested run set to other limits');
+    Box.Relimits := False;
+    { its set-up steps and its program have that time together: of two steps of 1,500 ms the second one does not end }
+    Box.Host.TimeoutMilliseconds := 3 * WHOLE_MS;
+    Box.Globals := [ModuleFile(Dir, 'busy1.js', BUSY), ModuleFile(Dir, 'busy2.js', BUSY)];
+    Box.GlobalsDone := 0;
+    InTime(NEST + 'runScript("/loop.js"); ' + LOOP, 'a nested run whose set-up takes long');
+    Check((Box.GlobalsDone = 1) and (Box.SetUpEnded = gaTimeout), Format('%d of two set-up steps ended, and then %d',
+      [Box.GlobalsDone, Ord(Box.SetUpEnded)]));
+    { and once it is over, no step begins, however short it is }
+    Box.Host.TimeoutMilliseconds := SHORT_MS;
+    Box.PauseMs := 2 * SHORT_MS;
+    Box.Globals := [ModuleFile(Dir, 'late.js', 'host("late"); export const given = 1;')];
+    Box.GlobalsDone := 0;
+    Box.SetUpEnded := gaNone;
+    Box.Calls := 0;
+    InTime(NEST + 'runScript("/value.js"); ' + LOOP, 'a nested run whose time is over before its set-up');
+    Check((Box.Calls = 0) and (Box.GlobalsDone = 0) and (Box.SetUpEnded = gaTimeout),
+      'a set-up step ran after the time was over');
+    Box.Globals := nil;
+    { nor does a function of the host's that the host calls in the nested run's engine }
+    Box.Does := 'calls';
+    Box.DoneAs := gaNone;
+    InTime(NEST + 'runScript("/value.js"); ' + LOOP, 'a nested run whose time is over before the host''s calls');
+    Check((Box.Calls = 0) and (Box.DoneAs = gaTimeout), Format('%d calls of the host''s ran after the time was over',
+      [Box.Calls]));
+    Box.PauseMs := 0;
+    { a wait for what is to come, whose time a limit does not count, ends with the nested run's time }
+    Box.Host.TimeoutMilliseconds := WHOLE_MS;
+    Box.Does := 'timer';
+    Box.DoneAs := gaNone;
+    InTime(NEST + 'runScript("/value.js"); ' + LOOP, 'a nested run whose set-up waits for a timer');
+    Check((Box.Calls = 0) and (Box.DoneAs = gaTimeout), Format('the wait for a timer ended as %d, after %d calls',
+      [Ord(Box.DoneAs), Box.Calls]));
+    Box.Does := 'work';
+    Box.DoneAs := gaNone;
+    InTime(NEST + 'runScript("/value.js"); ' + LOOP, 'a nested run whose set-up waits for the host''s work');
+    Check(Box.DoneAs = gaTimeout, Format('the wait for the host''s work ended as %d', [Ord(Box.DoneAs)]));
+    Box.Does := '';
+    Box.Unlimited := True;
+    Box.NoLimit := 0;
+    Box.Host.TimeoutMilliseconds := 0;
+
+    Box.Host.MaxInstructions := 1000000;
+    Expect(Box, NEST + 'console.log(runScript("/loop.js").failureKind);', 'resource-limit',
+      'a nested run set to have no instruction limit');
+    Box.NoLimit := -1;
+    Expect(Box, NEST + 'console.log(runScript("/loop.js").failureKind);', 'resource-limit',
+      'a nested run with a negative instruction limit');
+    Box.Unlimited := False;
+    { nor can a budget of its own, whose use its caller pays for as well }
+    Box.Budget := NewInstructionBudget(1000000000);
+    InCount(NEST + 'for (const n of Array(1000).keys()) runScript("/counts.js");', 'the instructions of runs with a budget', 60);
+    Check(Box.Budget.Count > 20000, Format('the budget paid %d instructions', [Box.Budget.Count]));
+    { and a budget smaller than what the caller gives holds }
+    Box.Budget := NewInstructionBudget(1000);
+    Expect(Box, NEST + 'console.log(runScript("/counts.js").failureKind);', 'resource-limit', 'a nested run with a small budget');
+    { a budget within the caller's is charged once, and so is the caller's }
+    Box.Host.MaxInstructions := 0;
+    Box.Budget := nil;
+    Box.RootBudget := NewInstructionBudget(1000000);
+    Expect(Box, NEST + 'console.log(runScript("/counts.js").ok);', 'true', 'a nested run with its caller''s budget');
+    Alone := Box.RootBudget.Count;
+    Box.RootBudget := NewInstructionBudget(1000000);
+    Box.Budget := NewInstructionBudgetWithin(500000, [Box.RootBudget]);
+    Expect(Box, NEST + 'console.log(runScript("/counts.js").ok);', 'true', 'a nested run with a part of its caller''s budget');
+    Check((Box.RootBudget.Count >= 20000) and (Box.RootBudget.Count < Alone + Alone div 2), Format(
+      'a part of the caller''s budget cost it %d instructions, not %d', [Box.RootBudget.Count, Alone]));
+    Box.Budget := nil;
+    Box.RootBudget := nil;
+    { what a nested run reports is its own, with its set-up steps, whoever pays and however it ends }
+    Box.Globals := [ModuleFile(Dir, 'counts.js', COUNTS + ' export const given = 1;')];
+    Box.Host.MaxInstructions := 1000000;
+    Box.Reported := 0;
+    Expect(Box, NEST + COUNTS + ' console.log(runScript("/bad.js").failureKind);', 'script-error', 'a bad program after a set-up');
+    Alone := Box.Reported;
+    Check((Alone >= 20000) and (Alone < 200000), Format('a bad program after a set-up reports %d instructions', [Alone]));
+    Box.Host.MaxInstructions := 0;
+    Box.RootBudget := NewInstructionBudget(1000000);
+    Box.Reported := 0;
+    Expect(Box, NEST + COUNTS + ' console.log(runScript("/bad.js").failureKind);', 'script-error', 'the same with a budget');
+    Check(Box.Reported = Alone, Format('with a budget it reports %d instructions, not %d', [Box.Reported, Alone]));
+    Box.RootBudget := nil;
+    Box.Globals := nil;
+    { a caller's budget pays for a nested run that lost it }
+    Box.Host.MaxInstructions := 0;
+    Box.Unbudgeted := True;
+    Box.RootBudget := NewInstructionBudget(1000000);
+    InCount(NEST + 'for (const n of Array(1000).keys()) runScript("/counts.js");', 'the instructions of runs without the budget', 60);
+    { a budget whose limit is that of one it charges, whether it has none or a higher one itself }
+    Box.RootBudget := NewInstructionBudgetWithin(0, [NewInstructionBudget(1000000)]);
+    Expect(Box, NEST + 'console.log(runScript("/loop.js").failureKind);', 'resource-limit',
+      'a nested run without a budget, whose caller''s has an outer one');
+    Box.Unbudgeted := False;
+    Box.RootBudget := NewInstructionBudgetWithin(5000000, [NewInstructionBudget(1000000)]);
+    Expect(Box, NEST + 'console.log(runScript("/loop.js").failureKind);', 'resource-limit',
+      'a nested run whose caller''s budget is within a lower one');
+    Box.RootBudget := NewInstructionBudgetWithin(0, [NewInstructionBudget(1000000)]);
+    Ends(Box, LOOP, sfkResourceLimit, 'instruction limit of 1000000', 'a budget without a limit within one with a limit');
+    { one that only counts is charged all the same }
+    Box.Unbudgeted := True;
+    Counter := NewInstructionBudget(0);
+    Box.RootBudget := Counter;
+    Expect(Box, NEST + 'console.log(runScript("/counts.js").ok);', 'true', 'a nested run without its caller''s count');
+    Check(Counter.Count > 20000, Format('the caller''s count has %d instructions', [Counter.Count]));
+    Box.Unbudgeted := False;
+    Box.RootBudget := NewInstructionBudget(1000000);
+    InCount(NEST + 'for (const n of Array(1000).keys()) runScript("/counts.js");', 'the instructions of runs with the budget', 60);
+    Box.RootBudget := nil;
+    Box.Host.MaxInstructions := 1000000;
+    { the instructions of a set-up step count, whether it ends or spends all it has }
+    Box.Globals := [ModuleFile(Dir, 'counts.js', COUNTS + ' export const given = 1;')];
+    InCount(NEST + 'for (const n of Array(1000).keys()) runScript("/value.js");', 'the instructions of set-ups', 60);
+    Box.Globals := [ModuleFile(Dir, 'loop.js', LOOP + ' export const given = 1;')];
+    InCount(NEST + 'for (const n of Array(1000).keys()) runScript("/value.js");', 'the instructions of endless set-ups', 60);
+    Box.Globals := nil;
+    Box.At := -1;
+    { a caller's function that a nested run's host function calls has what the caller kept, not what it gave }
+    Box.CallsBack := True;
+    Box.Calls := 0;
+    InCount('globalThis.spin = () => { ' + COUNTS + ' console.log("spun"); }; ' + NEST + 'runScript("/back.js"); ' + LOOP, 'the instructions of calls back', 2);
+    Check((Box.Calls <= 6) and (Box.Lines.IndexOf('spun') >= 0), Format('the caller''s function was called %d times and wrote: %s',
+      [Box.Calls, Box.Lines.Text]));
+    Box.CallsBack := False;
+    { a program that does not compile costs what its compile counted }
+    Expect(Box, NEST + 'let failed = 0; for (const n of Array(20).keys()) if (runScript("/bad.js").failureKind === "script-error") failed++; ' +
+      'console.log(failed);', '20', 'programs that do not compile');
+    { a nested run counts 20,000 instructions or more }
+    InCount(NEST + 'for (const n of Array(1000).keys()) runScript("/counts.js");', 'the instructions of many runs', 60);
+    InCount(NEST + 'for (const n of Array(1000).keys()) runScript("/loop.js");', 'the instructions of endless runs', 60);
+    { five runs for each 20,000 instructions, which the innermost counts }
+    InCount(NEST + 'for (const n of Array(1000).keys()) runScript("/pass4.js");', 'the instructions of runs inside each other', 320);
+    { a caller goes on with what is left }
+    Expect(Box, NEST + 'const kinds = [1, 2].map(() => runScript("/loop.js").failureKind); console.log(kinds.join());',
+      'resource-limit,resource-limit', 'two endless runs');
+    Box.Host.MaxInstructions := 0;
+  finally
+    RemoveTempTree(Dir);
+    Box.Free;
+  end;
+
+  { an engine of the host's own }
+  Box := TBox.Create;
+  Engine := TGocciaEngine.Create;
+  try
+    Box.Write('/busy.js', 'const end = performance.now() + 100; while (performance.now() < end) {}');
+    Box.Write('/counts.js', COUNTS);
+    Profile := Engine.Profile;
+    Profile.WhileLoop := True;
+    Engine.Profile := Profile;
+    Box.Host.Attach(Engine);
+    Engine.TimeoutMs := WHOLE_MS;
+    Started := GetTickCount64;
+    E := Engine.Run('/many.js', NEST + 'for (const n of Array(100).keys()) runScript("/busy.js");');
+    Started := GetTickCount64 - Started;
+    Check(E.Aborted = gaTimeout, 'an attached engine''s many runs: ' + string(E.ErrorMessage));
+    Check(Started < LATE_MS, Format('an attached engine''s many runs: %d ms', [Started]));
+    Engine.TimeoutMs := 0;
+    Engine.MaxInstructions := 1000000;
+    Box.Configured := 0;
+    E := Engine.Run('/counted.js', NEST + 'for (const n of Array(1000).keys()) runScript("/counts.js");');
+    Check((E.Aborted = gaInstructionLimit) and (Box.Configured <= 60),
+      Format('an attached engine''s instructions: %d runs, %s', [Box.Configured, string(E.ErrorMessage)]));
+    { what the nested runs counted is in the entry's count, however deep they are }
+    Box.Write('/pass1.js', NEST + 'runScript("/counts.js");');
+    Box.Write('/pass2.js', NEST + 'runScript("/pass1.js");');
+    E := Engine.Run('/one.js', NEST + 'runScript("/pass2.js");');
+    Check(E.Ok and E.HasInstructionCount and (E.InstructionCount > 20000), Format('the count of an entry with a nested run: %d',
+      [E.InstructionCount]));
+  finally
+    Engine.Free;
+    Box.Free;
+  end;
+end;
+
 procedure Named(const AName: string; ATest: TTest);
 begin
   try
@@ -822,6 +1302,7 @@ begin
   Named('runs', CheckRuns);
   Named('cloned runs', CheckTemplate);
   Named('stops and limits', CheckStops);
+  Named('the whole', CheckWhole);
   Named('host exceptions', CheckHostExceptions);
   Named('audit', CheckAudit);
   Named('attached', CheckAttached);

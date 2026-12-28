@@ -104,7 +104,8 @@ type
     { nanoseconds spent parsing and compiling the entry (lexing included), and running it with its event loop }
     CompileNanoseconds, ExecuteNanoseconds: Int64;
     { Dispatch and native work charged while running this entry and its event loop; with a shared
-      InstructionBudget attached, the job's count so far instead (do not add those up across engines) }
+      InstructionBudget attached, the job's count so far instead (do not add those up across engines), and for an
+      engine that has LimitWithin's allowance, what is charged to that so far }
     HasInstructionCount: Boolean;
     InstructionCount: QWord;
     { ResultForm: the entry's completion value as String(value) or JSON (a module's too: the value of its last
@@ -211,6 +212,9 @@ type
     FTimeoutMs, FMaxInstructions, FMaxMemory: Int64;
     FMeasureInstructions: Boolean;
     FInstructionBudget: IGocciaInstructionBudget;
+    { LimitWithin's }
+    FEndsBy: QWord;
+    FAllowance: IGocciaInstructionBudget;
     FSetupAborted: TGocciaAbort;
     FSetupAbortFile: UnicodeString;
     FNextRunAbort: IRunAbortSignal;
@@ -368,6 +372,9 @@ type
     procedure BeginUse(out Use: TEngineUse);
     procedure CloseEntry(var S: TEntryScope);
     procedure SetSandboxContext(Value: TGocciaSandboxContext);
+    { the engine's limits set for one entry, use or set-up step, inside what LimitWithin gave it }
+    function ArmLimits(AMeasures: Boolean): Boolean;
+    function BudgetInForce: IGocciaInstructionBudget;
     procedure DisarmLimits;
     procedure DropCancelled;
     function Busy: Boolean;
@@ -478,6 +485,11 @@ type
       that entry (Goccia.VM RunAbortSignal, nil for none), and a request that stops it stops these too, beside the own
       handles of the entries and uses. Call it between entries }
     procedure FollowStop(const AOuter: IRunAbortSignal);
+    { for such an engine too: what the outer engine gives it of its own time and instructions, for all that it runs
+      together, its set-up steps included. AEndsBy is a GetTickCount64 (0: no end), and AAllowance a budget (nil: none).
+      The properties below can lower these limits and not raise them. Call it once, before the first set-up step: an
+      engine that has them already refuses others with an EGocciaValueError }
+    procedure LimitWithin(AEndsBy: QWord; const AAllowance: IGocciaInstructionBudget);
     { For a host whose use of Values was what it captured AHandle for: a later request of it stops nothing. Without effect
       while an entry or such a use is under way, and when AHandle is not the one captured last. }
     procedure DropAbortHandle(const AHandle: IGocciaAbortHandle);
@@ -1252,6 +1264,13 @@ end;
 
 procedure TGocciaEngine.ReportSharedCount(var R: TGocciaRunResult);
 begin
+  if FAllowance <> nil then
+  begin
+    { what the engine and those inside it used, its set-up steps included }
+    R.HasInstructionCount := True;
+    R.InstructionCount := LimitCountOf(FAllowance);
+    Exit;
+  end;
   if FInstructionBudget = nil then Exit;
   R.HasInstructionCount := True;
   R.InstructionCount := FInstructionBudget.Count;
@@ -1957,8 +1976,7 @@ begin
     Result := False;
     BeginSetUp(S, False, False);
     try
-      if S.Limited then LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
-      Result := Goccia.HostAPI.InjectDataGlobals(Text, Ext, Path, Err);
+      Result := (not S.Limited or ArmLimits(False)) and Goccia.HostAPI.InjectDataGlobals(Text, Ext, Path, Err);
       S.Entry.Returned := True;
     finally
       EndSetUp(S, Path, Result, Err);
@@ -1978,8 +1996,7 @@ begin
     Result := False;
     BeginSetUp(S, False, False);
     try
-      if S.Limited then LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
-      Result := Goccia.HostAPI.InjectInlineGlobal(Name, ValueText, Err);
+      Result := (not S.Limited or ArmLimits(False)) and Goccia.HostAPI.InjectInlineGlobal(Name, ValueText, Err);
       S.Entry.Returned := True;
     finally
       EndSetUp(S, '', Result, Err);
@@ -2011,8 +2028,9 @@ begin
     Result := False;
     BeginSetUp(S, True, False);
     try
-      if S.Limited then LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
-      if Held then
+      if S.Limited and not ArmLimits(False) then
+        Result := False
+      else if Held then
         Result := Goccia.HostAPI.DefineConfigVirtualModulesFromBytes(ConfigPath, Bytes, Err)
       else
         Result := Goccia.HostAPI.DefineConfigVirtualModules(ConfigPath, Err);
@@ -2035,8 +2053,7 @@ begin
     Result := False;
     BeginSetUp(S, False, False);
     try
-      if S.Limited then LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
-      Result := Goccia.HostAPI.DefineManifestVirtualModules(ManifestPath, Err);
+      Result := (not S.Limited or ArmLimits(False)) and Goccia.HostAPI.DefineManifestVirtualModules(ManifestPath, Err);
       S.Entry.Returned := True;
     finally
       EndSetUp(S, ManifestPath, Result, Err);
@@ -2056,8 +2073,7 @@ begin
     Result := False;
     BeginSetUp(S, False, False);
     try
-      if S.Limited then LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
-      Result := Goccia.HostAPI.DefineInlineVirtualModule(Definition, Base, Err);
+      Result := (not S.Limited or ArmLimits(False)) and Goccia.HostAPI.DefineInlineVirtualModule(Definition, Base, Err);
       S.Entry.Returned := True;
     finally
       EndSetUp(S, '', Result, Err);
@@ -2260,8 +2276,7 @@ begin
     BeginSetUp(S, True, True);
     { armed inside: a system without room for another thread refuses the deadline its timer }
     try
-      if S.Limited then LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
-      Result := Goccia.HostAPI.InjectModuleGlobals(Path, Err);
+      Result := (not S.Limited or ArmLimits(False)) and Goccia.HostAPI.InjectModuleGlobals(Path, Err);
       S.Entry.Returned := True;
     finally
       EndSetUp(S, Path, Result, Err);
@@ -2281,8 +2296,7 @@ begin
     Result := False;
     BeginSetUp(S, True, False);
     try
-      if S.Limited then LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
-      Result := Goccia.HostAPI.DefineModuleManifestVirtualModules(Path, Err);
+      Result := (not S.Limited or ArmLimits(False)) and Goccia.HostAPI.DefineModuleManifestVirtualModules(Path, Err);
       S.Entry.Returned := True;
     finally
       EndSetUp(S, Path, Result, Err);
@@ -2472,6 +2486,52 @@ begin
   FOuterStop := AOuter;
 end;
 
+procedure TGocciaEngine.LimitWithin(AEndsBy: QWord; const AAllowance: IGocciaInstructionBudget);
+begin
+  if (FEndsBy > 0) or (FAllowance <> nil) then
+    raise ValueError(gvsRefused, 'The engine has the limits of the engine that it runs inside');
+  FEndsBy := AEndsBy;
+  FAllowance := AAllowance;
+end;
+
+{ the engine's own budget or limit, and never without the allowance: an engine that has both is charged to both }
+function TGocciaEngine.BudgetInForce: IGocciaInstructionBudget;
+var Left, OwnLeft: Int64;
+begin
+  Result := FInstructionBudget;
+  if FAllowance = nil then Exit;
+  if (Result <> nil) and InstructionBudgetCharges(FAllowance, Result) then Exit(FAllowance);
+  { the least that is left of a cap: a budget's limit of 0 is none, and so is a Left below 0 }
+  Left := InstructionBudgetLeft(FAllowance);
+  if Result <> nil then
+  begin
+    OwnLeft := InstructionBudgetLeft(Result);
+    if (Left < 0) or ((OwnLeft >= 0) and (OwnLeft < Left)) then Left := OwnLeft;
+    if Left < 0 then Left := 0 else Left := Max(1, Left);
+    Exit(NewInstructionBudgetWithin(Left, [FAllowance, Result]));
+  end;
+  if (FMaxInstructions <= 0) or ((Left >= 0) and (FMaxInstructions >= Left)) then Exit(FAllowance);
+  Result := NewInstructionBudgetWithin(FMaxInstructions, [FAllowance]);
+end;
+
+{ False when the end that the engine has (LimitWithin) has passed: the abort of a timeout is recorded, and nothing of the
+  step may run, a function of the host's included, which looks at no limit before it is called }
+function TGocciaEngine.ArmLimits(AMeasures: Boolean): Boolean;
+var Timeout, Left: Int64;
+begin
+  Timeout := FTimeoutMs;
+  if FEndsBy > 0 then
+  begin
+    { past the end, the least that is a limit }
+    Left := Max(1, Int64(FEndsBy) - Int64(GetTickCount64));
+    if (Timeout <= 0) or (Timeout > Left) then Timeout := Left;
+  end;
+  LimitsArm(Timeout, FMaxInstructions, AMeasures, BudgetInForce);
+  if FEndsBy = 0 then Exit(True);
+  LimitEndsBy(FEndsBy);
+  Result := not CompileStopDue(True);
+end;
+
 procedure TGocciaEngine.BindStop(var L: TStopLink; const AHandle: IRunAbortSignal);
 begin
   L := Default(TStopLink);
@@ -2655,11 +2715,14 @@ begin
   end;
   if not BeginStep(R, not FTestMode and not FBenchMode) then Exit(AbortError(R));
   try
-    LimitsArm(FTimeoutMs, FMaxInstructions, FMeasureInstructions, FInstructionBudget);
+    if ArmLimits(FMeasureInstructions) then Exit;
+    Result := FTable.ScriptError;
   except
     LeaveStep;
     raise;
   end;
+  { its time was over before the use began }
+  LeaveStep;
 end;
 
 { the end of a use's limits and of its abort handle; ALate: the handle has a request. One that comes between a test or
@@ -3040,9 +3103,9 @@ begin
     EnvRules := SetHostLoadRules(lrHostEnvironment);
     try
       { the provider module's code runs under the run's limits, as the entry's does, its frame bound included }
-      LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
+      Compiled := ArmLimits(False);
       SetMaxFrames(FMaxFrames);
-      Compiled := LoadHostEnvironment;
+      if Compiled then Compiled := LoadHostEnvironment;
     finally
       SetHostLoadRules(EnvRules);
       { a refusal still waiting when the provider's code is done: disarming would drop it (EndSetUp) }
@@ -3150,7 +3213,7 @@ begin
   { what the callbacks that run here throw is RunPending's to return }
   if Steps then JobErrorsToHost := True;
   try
-    LimitsArm(FTimeoutMs, FMaxInstructions, FMeasureInstructions, FInstructionBudget);
+    Compiled := ArmLimits(FMeasureInstructions);
     StartRunTimers;
     { the completion value, rooted through the event loop; the value a failed run threw, kept there for the
       discard }
@@ -3159,12 +3222,12 @@ begin
     Start := GetNanoseconds;
     { an opcode or compile profile compiles the entry as it would be compiled to keep its value, whatever the
       report's form, so the code it counts does not depend on --output or --print }
-    if FArtifactEntry then
+    if Compiled and FArtifactEntry then
     begin
       ScriptImportSource := '';
       Compiled := LoadEntryArtifact(FileName, T, EntryKey, Result);
     end
-    else
+    else if Compiled then
       Compiled := RunHoistedMocks(FileName) and HostCompileEntry(Source, UnicodeString(FileName), Kind, T,
         Result.IsModule, Err, (FResultForm <> grfNone) or FProfileOpcodes or (TGocciaCompileProfiler.Instance <> nil),
         ProvidedEntryName(EntryKey, UnicodeString(FileName)));
@@ -3371,8 +3434,8 @@ var V: TValue;
 begin
   if not BeginStep(Result) then Exit;
   try
-    LimitsArm(FTimeoutMs, FMaxInstructions, FMeasureInstructions, FInstructionBudget);
-    Result.Ok := CallValue(RootAt(E.Base + 1), RootAt(E.Base + 2), @TempRoots[E.Base + 3], E.ArgCount, V);
+    Result.Ok := ArmLimits(FMeasureInstructions) and
+      CallValue(RootAt(E.Base + 1), RootAt(E.Base + 2), @TempRoots[E.Base + 3], E.ArgCount, V);
     if Result.Ok then TempRoots[E.Base] := V;
     Result.Ok := RunReadyCallbacks(Result.Ok);
     if Result.Ok and (E.Handles or (FResultForm = grfValue)) then Result.HasResult := True
@@ -3406,9 +3469,9 @@ begin
   if AnyWaiting(True) then Wait := 0 else Wait := E.TimeoutMs;
   try
     NeedWakeSignal;
-    LimitsArm(FTimeoutMs, FMaxInstructions, FMeasureInstructions, FInstructionBudget);
     { the errors held for this call come first, one at a time, then those of the turn }
-    Result.Ok := not TakeHeldError and WaitForPendingWork(Wait, FWakeSignal, FDeterministic);
+    Result.Ok := ArmLimits(FMeasureInstructions) and not TakeHeldError and
+      WaitForPendingWork(Wait, FWakeSignal, FDeterministic);
     FStepStart := GetNanoseconds;
     Result.Ok := Result.Ok and RunTurn and RunWaiting(Key, FileName) and not TakeHeldError;
     PushRoot(VUndefined);
@@ -3743,7 +3806,8 @@ end;
   whatever ended the entry }
 procedure TGocciaEngine.ReportEntryAbort(var R: TGocciaRunResult);
 begin
-  R.HasInstructionCount := ReadInstructionCount(R.InstructionCount);
+  if FAllowance <> nil then ReportSharedCount(R)
+  else R.HasInstructionCount := ReadInstructionCount(R.InstructionCount);
   R.Aborted := AbortOf(AbortKind);
   if AbortKind = 0 then Exit;
   R.ErrorName := AbortErrorName;
