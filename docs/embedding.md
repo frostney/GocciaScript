@@ -263,6 +263,8 @@ Show(Engine.Run('session', 'x + limits.max'));               // 52
 
 (`Show` prints `ResultText`; `retries` and `limits` are injected in [Injecting Custom Globals](#injecting-custom-globals).) A Module's declarations stay in that module.
 
+### Running a Module Again
+
 <!-- search: run edited source again, hot reload, notebook, same file name -->
 A Module can run again under the same file name, with the same source or an edited one. Each run compiles and evaluates what it is given, whatever the name's extension is:
 

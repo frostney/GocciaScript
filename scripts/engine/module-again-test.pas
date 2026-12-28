@@ -1,7 +1,7 @@
 program ModuleAgainTest;
 
-{ A host that runs a Module a second time under the same file name on one engine (docs/embedding.md, Long-Lived Engine):
-  each run compiles and evaluates the code it is given, as source and as bytecode, in one call and in steps, and
+{ A host that runs a Module a second time under the same file name on one engine (docs/embedding.md, Running a Module
+  Again): each run compiles and evaluates the code it is given, as source and as bytecode, in one call and in steps, and
   reports that code's output, result and errors, whatever the file name's extension is. The modules it imports stay
   loaded, an import of the entry's own address gets the latest run's module, what an earlier run left goes on with that
   run's module, and what an earlier run held is freed when nothing imported its module.
