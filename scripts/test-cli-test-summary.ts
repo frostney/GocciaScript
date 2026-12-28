@@ -128,8 +128,9 @@ function verifyFailureReasons(binary: string, tmp: string): void {
  */
 function verifyLimitReasons(binary: string, tmp: string): void {
   const loop = "for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {}";
+  // keep is read last, so it holds its blocks while the 1 MiB requests are refused, in a function too (ADR 0394)
   const memory = "const keep = []; for (const _ of Array(100000).keys()) { try { keep.push(new Uint8Array(65536)); } " +
-    "catch (e) { break; } } for (const _ of Array(100).keys()) { try { new Uint8Array(1048576); } catch (e) {} }";
+    "catch (e) { break; } } for (const _ of Array(100).keys()) { try { new Uint8Array(1048576); } catch (e) {} } keep.length;";
   const place = (body: string): Record<string, string> => ({
     top: `${body}\ntest("never run", () => {});\n`,
     describe: `describe("d", () => { ${body} test("never run", () => {}); });\n`,

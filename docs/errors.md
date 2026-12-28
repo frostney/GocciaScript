@@ -384,7 +384,8 @@ different failure carrying no `code` — with the default resolver, which resolv
 against the host filesystem, `import "./dep.js"` where `dep.js` does not exist
 fails there. `import()` rejects with a plain `Error` reading
 `Module not found: "./dep.js"`, and a static import fails the run with it:
-`TGocciaRunResult.ErrorResolvedPath` gives the host the path the resolution tried.
+`TGocciaRunResult.ErrorResolvedPath` gives the host the path the resolution tried,
+or the address for a relative import in a virtual module.
 Resolution messages name only the specifier as written (see above), matching
 the refusal below.
 

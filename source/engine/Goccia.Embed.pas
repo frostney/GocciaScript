@@ -99,7 +99,8 @@ type
     ErrorLine, ErrorColumn: Integer;
     { the stack the error was made with, '' without one }
     ErrorStack: UnicodeString;
-    { a static import that failed to load: the path its resolution tried, for the host's "Resolved to" line }
+    { a static import that failed to load: the path its resolution tried, or the address for a relative import in a
+      virtual module, for the host's "Resolved to" line }
     ErrorResolvedPath: UnicodeString;
     { nanoseconds spent parsing and compiling the entry (lexing included), and running it with its event loop }
     CompileNanoseconds, ExecuteNanoseconds: Int64;
