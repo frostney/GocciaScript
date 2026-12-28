@@ -16,7 +16,7 @@ implementation
 
 uses
   SysUtils, Math, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Eval, Goccia.ObjModel, Goccia.Promise,
-  Goccia.ThreadState;
+  Goccia.LazySetup, Goccia.ThreadState;
 
 threadvar
   ShadowRealmProto: TValue;
@@ -149,7 +149,7 @@ begin
   if not AuditDecision(akShadowRealm, True, 'ShadowRealm', 'ShadowRealm capability is enabled') then Exit(False);
   if not ProtoFromNewTarget(ShadowRealmProto, P) then Exit(False);
   PushRoot(P);
-  if not CreateRealm(R) then
+  if not CreateRealmOrForget(R) then
   begin
     PopRoots(1);
     Exit(False);

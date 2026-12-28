@@ -190,6 +190,7 @@ const
   SSuggestDestructuringArrayOrObject = 'Use array destructuring [a, b] or object destructuring { x, y }';
   SSuggestDestructuringInvalidTarget = 'Destructuring targets must be variables or properties, not expressions';
   SSuggestDestructuringRestLast = 'Nothing may follow a rest element or rest property: remove what comes after it';
+  SSuggestRestElementDefault = 'A rest element or rest property takes what is left and has no default: remove the "= value"';
   SSuggestObjectPatternPropertyName = 'Use: { name }, { name: alias }, or { name = default }';
 
   // Control flow

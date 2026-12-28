@@ -28045,6 +28045,19 @@ begin
   Result := TGocciaObjectDestructuringPattern.Create(Properties, SourceSpanAtPosition(Line, Column));
 end;
 
+{ the target of an AssignmentRestElement or AssignmentRestProperty written with an initializer (`...t = v`): an
+  assignment to a name, a member, a private member or a pattern, not in parentheses (ES2026 §13.15.5: neither rest
+  form has an Initializer) }
+function IsRestTargetWithDefault(const AArgument: TGocciaExpression): Boolean;
+begin
+  Result := Assigned(AArgument) and not AArgument.Parenthesized and
+    ((AArgument is TGocciaAssignmentExpression) or
+     (AArgument is TGocciaPropertyAssignmentExpression) or
+     (AArgument is TGocciaComputedPropertyAssignmentExpression) or
+     (AArgument is TGocciaPrivatePropertyAssignmentExpression) or
+     (AArgument is TGocciaDestructuringAssignmentExpression));
+end;
+
 function ExpressionContainsCoverInitializedName(
   const AExpr: TGocciaExpression): Boolean;
 var
@@ -28226,11 +28239,10 @@ begin
             raise TGocciaSyntaxError.Create('Rest element must be the last element',
               ArrayExpr.Elements[I].Line, ArrayExpr.Elements[I].Column, FFileName, FSourceLines,
               SSuggestDestructuringRestLast);
-          if (TGocciaSpreadExpression(ArrayExpr.Elements[I]).Argument is TGocciaAssignmentExpression) or
-             (TGocciaSpreadExpression(ArrayExpr.Elements[I]).Argument is TGocciaDestructuringAssignmentExpression) then
-            raise TGocciaSyntaxError.Create('Rest element must be the last element',
+          if IsRestTargetWithDefault(TGocciaSpreadExpression(ArrayExpr.Elements[I]).Argument) then
+            raise TGocciaSyntaxError.Create(SErrorRestElementDefault,
               ArrayExpr.Elements[I].Line, ArrayExpr.Elements[I].Column, FFileName, FSourceLines,
-              SSuggestDestructuringInvalidTarget);
+              SSuggestRestElementDefault);
           Elements.Add(TGocciaRestDestructuringPattern.Create(
             ConvertToPattern(TGocciaSpreadExpression(ArrayExpr.Elements[I]).Argument),
             ArrayExpr.Elements[I].Span));
@@ -28289,6 +28301,10 @@ begin
                   raise TGocciaSyntaxError.Create('Rest property must be the last property',
                     ComputedPair.Key.Line, ComputedPair.Key.Column, FFileName, FSourceLines,
                     SSuggestDestructuringInvalidTarget);
+                if IsRestTargetWithDefault(TGocciaSpreadExpression(ComputedPair.Key).Argument) then
+                  raise TGocciaSyntaxError.Create(SErrorRestElementDefault,
+                    ComputedPair.Key.Line, ComputedPair.Key.Column, FFileName, FSourceLines,
+                    SSuggestRestElementDefault);
                 Prop := TGocciaDestructuringProperty.Create('',
                   TGocciaRestDestructuringPattern.Create(
                     ConvertToPattern(
@@ -28330,6 +28346,10 @@ begin
             ComputedPair := ObjectExpr.ComputedPropertiesInOrder[I];
             if ComputedPair.Key is TGocciaSpreadExpression then
             begin
+              if IsRestTargetWithDefault(TGocciaSpreadExpression(ComputedPair.Key).Argument) then
+                raise TGocciaSyntaxError.Create(SErrorRestElementDefault,
+                  ComputedPair.Key.Line, ComputedPair.Key.Column, FFileName, FSourceLines,
+                  SSuggestRestElementDefault);
               Prop := TGocciaDestructuringProperty.Create('',
                 TGocciaRestDestructuringPattern.Create(
                   ConvertToPattern(
