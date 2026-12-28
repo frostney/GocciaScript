@@ -92,6 +92,35 @@ describe("a conditional in the body of an arrow function whose return type ends 
   });
 });
 
+describe("await in the body of an async arrow function whose return type is a function type", () => {
+  test("in a conditional's branch", async () => {
+    const f = (p = (c: any) =>
+      c ? async (): (y: number) => number => await { valueOf() { return 8; } } / 2 as any : 0) => p;
+
+    expect(await f()(1)()).toBe(4);
+    expect(f()(0)).toBe(0);
+  });
+});
+
+describe("a class or an object literal before an assertion and a division", () => {
+  test("as the value of a property", () => {
+    const f = (a: any = [{ x: {} as const / 2, y: class {} satisfies unknown / 2, z: 8 }]) => a;
+
+    expect(f()).toEqual([{ x: NaN, y: NaN, z: 8 }]);
+  });
+
+  test("in a template literal in a class field", () => {
+    const n: any = 8;
+    const f = (p = class {
+      y = `${n as any / 2}`;
+      [n] = `${{ v: n satisfies any / 4 }.v}`;
+    }) => p;
+    const o: any = new (f())();
+
+    expect([o.y, o[8]]).toEqual(["4", "2"]);
+  });
+});
+
 describe("a class or an object literal before a non-null assertion and a division", () => {
   test("a class", () => {
     const f = (a: any = class {}! / 2) => a;

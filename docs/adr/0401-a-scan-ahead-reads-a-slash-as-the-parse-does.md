@@ -56,13 +56,17 @@ Four designs were compared:
 - **The reader follows heads to their bodies.** It follows a `function` or method head (its `*`, name, type parameters,
   parameters and return type), a class head (its name, type parameters and heritage), an interface's (its name, type
   parameters and `extends` list) and a `match` head to the `{` of the body, and tells an expression from a declaration
-  by whether an operand is still to come where the head, its `async` or its first decorator starts. The `}` of a declaration's body ends no operand; the `}` of an expression's does.
+  by whether an operand is still to come where the head, its `async` or its first decorator starts. The `}` of a
+  declaration's body ends no operand; the `}` of an expression's does.
 - **What it follows is kept per bracket depth.** Each depth has its own head, its own declaration (the binding, its type
   and its initializer), its own count of open conditionals and its own body. So a bracket inside a head, such as a
   parameter's default, changes nothing for the head around it; a comma inside type arguments, or a `{` inside a return
   type, ends nothing; and a `:` after a `)` starts a return type only where no conditional is waiting for its `:`. A
   line break that ends a statement ends its declaration as a `;` does. The class heads and the arrow functions with a
   concise body that are still open are two stacks beside the depths.
+- **`as` and `satisfies` are names where no assertion can start.** The reader takes one as an assertion
+  (`ScanStartsAssertion`) only after a complete operand on its line, and not as a binding's or a member's name or as
+  the parameter of an `async` arrow function (`async as => 1`), and the scan that steps over asserted types asks it.
 - **A type ends an operand where the parse ends the type.** The reader follows the type of an `as` or `satisfies`, of a
   declaration and of a return type to its last token, so a `/` after `as const`, `as void` or `): (A | B) => x` reads as
   after any other operand, and a `>=`, `>>=` or `>>>=` closes type arguments as the parse splits it.
@@ -110,7 +114,8 @@ Four designs were compared:
   division and the parse a regular expression, is gone.
 - `asserts` at the end of a line begins no assertion in TypeScript, so a nested return type ending a line with it is
   still refused, as TypeScript refuses it.
-- **Two forms in a `case` are still read otherwise than the parse reads them.** A `:` after a group in a `case`'s
+- **Known forms the reader still reads otherwise than the parse.** The checks behind this change found two, both in a
+  `case`; the reader is not proven to match the parse on every program. A `:` after a group in a `case`'s
   conditional may start a return type, and the reader decides at the `=>`. In
   `case c ? (x): (y: T) => U => z : class {} / 2:` only the next `:` shows that `(y: T) => U` was a type: the reader
   takes it for the conditional's second branch, and the `/` starts a regular expression. `main` ran such a program;
