@@ -730,7 +730,7 @@ procedure InitAtomics;
 var Sym, C, Tag: TValue; TagKey: PStr;
 begin
   AddRoot(@SharedBufferProto); AddRoot(@AtomicsObj); AddRoot(@Scratch); AddRoot(@AsyncPromises); AddRoot(@SABCtor);
-  RealmVals([@SharedBufferProto, @AtomicsObj, @SABCtor]);
+  RealmVals([@SharedBufferProto, @AtomicsObj, @SABCtor, @Scratch]);
   if not RealmInit then
   begin
     { the agent's Atomics.waitAsync waiters }

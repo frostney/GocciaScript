@@ -779,8 +779,12 @@
       if (ReflectApply(h, G, [r.message, r.filename, r.lineno, r.colno, r.error]) === true) cancel(event);
     } else invokeHandler(h, event);
   });
-  handlerAttribute('onunhandledrejection', 'unhandledrejection', invokeHandler);
-  handlerAttribute('onrejectionhandled', 'rejectionhandled', invokeHandler);
+  // rejected promises are the engine's, which tells the first realm of them all: a further one (Goccia.HostAPI
+  // CreateHostRealm) has no handler that would never be called
+  if (shared.furtherRealm !== true) {
+    handlerAttribute('onunhandledrejection', 'unhandledrejection', invokeHandler);
+    handlerAttribute('onrejectionhandled', 'rejectionhandled', invokeHandler);
+  }
 
   // ---------------- the global object's promise rejection events ----------------
   // whether the global object has a listener for events of type: without one, firing an event there is not observable,
