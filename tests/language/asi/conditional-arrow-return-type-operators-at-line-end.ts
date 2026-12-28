@@ -65,3 +65,40 @@ describe("keyof at the end of a line where it is a name (guard)", () => {
     expect(f()()).toBe(1);
   });
 });
+
+describe("a type operator at a line end in a function type a conditional's arrow function returns", () => {
+  test("before await and a regular expression, in a parameter's default", async () => {
+    const f = (p = [
+      async (c: any) => c ? (x: any): (a: any) => keyof
+        any => x : await /[)}\]]/.source,
+      async (c: any) => c ? c ? (x: any): (a: any) => keyof
+        any => x : 1 : await /[)}\]]/.source,
+    ]) => p;
+
+    for (const g of f()) {
+      expect(typeof (await g(true))).toBe("function");
+      expect(await g(false)).toBe("[)}\\]]");
+    }
+  });
+
+  test("in type arguments, in a parameter's whole default", async () => {
+    const f = (p = async (c: any) => c ? async (): Promise<keyof
+      any> => 1 : (await /[)}\]]/).source) => p;
+
+    expect(typeof (await f()(true))).toBe("function");
+    expect(await f()(false)).toBe("[)}\\]]");
+  });
+
+  test("in the body of an arrow function in another conditional", () => {
+    const f = (d: any) => d ? (c: any) => c ? (x: any): () => keyof
+      any => x : (x: any): any => /[)}\]]/.source : 0;
+    const g = (d: any) => d ? (x: any): any => (y: any): () => () => unique
+      symbol => y : (y: any): keyof
+      any => 2;
+
+    expect(f(true)(true)(3)).toBe(3);
+    expect(f(true)(false)(3)).toBe("[)}\\]]");
+    expect(g(true)(1)(4)).toBe(4);
+    expect(g(false)(1)).toBe(2);
+  });
+});

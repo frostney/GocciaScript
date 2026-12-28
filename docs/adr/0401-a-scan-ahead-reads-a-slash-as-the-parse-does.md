@@ -12,6 +12,7 @@ one kept only where it reads `await` and `yield` in the group as that one did.
 [#2747](https://github.com/frostney/GocciaScript/issues/2747),
 [#2783](https://github.com/frostney/GocciaScript/issues/2783),
 [#3608](https://github.com/frostney/GocciaScript/issues/3608),
+[#3786](https://github.com/frostney/GocciaScript/issues/3786),
 [Language — Regular expressions](../language.md#regular-expressions)
 
 ## Context
@@ -70,10 +71,15 @@ Four designs were compared:
 - **A type ends an operand where the parse ends the type.** The reader follows the type of an `as` or `satisfies`, of a
   declaration and of a return type to its last token, so a `/` after `as const`, `as void` or `): (A | B) => x` reads as
   after any other operand, and a `>=`, `>>=` or `>>>=` closes type arguments as the parse splits it.
-- **A `:` after a group in a conditional is read both ways until one is certain.** `c ? (x): Map<A, B> => x : 0` and
-  `c ? (x) : a < b, y` differ only at a `=>`. Where the reader would end the expression, at a `,` after a `<` or at a
-  line break after a word that may be a type operator, it keeps what that ends, and puts it back when a `=>` shows that it
-  read a return type.
+- **A `:` after a group in a conditional or a `case` is read both ways until one is certain.**
+  `c ? (x): Map<A, B> => x : 0` and `c ? (x) : a < b, y` differ only at a `=>`. Where the reader would end the
+  expression, at a `,` after a `<` or at a line break after a word that may be a type operator, it keeps what that ends,
+  and puts it back when a `=>` shows that it read a return type. A token that no type holds outside its brackets, such
+  as `&&`, an `async` arrow function or a `?` without an `extends` before it, shows that it read an expression, and so
+  does a group that cannot be parameters, such as `(1)`. A return type that is a function type ending in a name, as in
+  `c ? (x): (y) => T => z : 0`, shows only at the next `:`. The reader notes the possible `:` with the arrow function whose
+  body it then reads, so these nest in one another, and the first `:` that no `?` in that body waits for ends it, as
+  TypeScript reads it.
 - **The reader follows the kind of function.** A scan starts with the parse's own (`FInAsyncFunction`,
   `FInGeneratorFunction`, `FFunctionDepth`) and keeps its own copy, which the bracket stack puts back at each closing
   bracket. A function or method body takes its head's kind, async after `async` and a generator after `*`. An arrow
@@ -83,6 +89,11 @@ Four designs were compared:
   after which a `/` starts a regular expression and a `{` opens an object literal, where the parse takes them for
   operators. A scan never changes the parse's own state, so an error that ends a scan leaves nothing to restore. A scan
   nested in another, over a template substitution or a group, starts with the outer scan's kind and the head it follows.
+- **A scan that starts inside an expression starts with what is around it.** Scans run in a row where one ends at a `:`
+  and the next reads on: over the branches after an arrow function in a conditional, and in a template substitution.
+  They share one reader state, since that `:` may begin a return type, whose arrow function the next scan then reads
+  (`c ? (x): T => async (): U => await /re/ : 0`). Such a row starts with the conditionals the parse is in and the kind
+  of function each stands in, which the parse keeps for each open conditional (`FConsequentFunctions`).
 - **A head search steps over a group only in the context it was read in.** ADR 0388 lets a head search step over a
   group an earlier search passed, because what a search finds in a group depends only on the group's kind and its
   tokens. With this reader it also depends on the kind of function around the group, which the two searches come to
@@ -98,14 +109,17 @@ Four designs were compared:
   reaches a `=>`, as the parse reads it. Where it does not, the word is a name, as `keyof` is in JavaScript, and the
   line break may end the expression. The return type is read once for each such `:`, not once for each line, and
   only up to a token no return type goes past (`=`, `,` or `;` outside its brackets).
+- **What cannot be a type is no return type, a `=` in it or not (#3786).** In `c ? (d) : c ? (x = 2): T => x : 1` the
+  arrow scan reads `c ? (x = 2): T` after the first `:`. A type with a `=` used to be left to the parse, since the type
+  grammar cannot read a default there. The grammar now decides where it fails before the first `=`.
 - **An assertion on a `for` head's target** is read token by token, so that the reader finds the `of` after its type.
 
 ## Consequences
 
-- The forms in #2700, #2747, #2783 and #3608 parse and run as Node and TypeScript 5.9.3 read them. 84,000 generated
-  programs that put a regular expression after each kind of statement end, and a division after each kind of operand,
-  inside each kind of scan, and that nest heads, arrow functions and type syntax in one another, run as Node runs them,
-  or as TypeScript emits them for the `.ts` ones; on `main` 28,756 of them were a `SyntaxError`.
+- The forms in #2700, #2747, #2783, #3608 and #3786 parse and run as Node and TypeScript 5.9.3 read them. 84,000
+  generated programs that put a regular expression after each kind of statement end, and a division after each kind of
+  operand, inside each kind of scan, and that nest heads, arrow functions and type syntax in one another, run as Node
+  runs them, or as TypeScript emits them for the `.ts` ones; on `main` 28,756 of them were a `SyntaxError`.
 - **The grammar is now read twice.** The reader is a second, smaller reading of where a statement, a head and an operand
   end, kept by hand beside the parse. A change to the grammar that adds a head, a body in braces, an operator word or a
   way to end a statement has to be made in both, with a test inside an arrow function's parameter default, where only
@@ -114,14 +128,10 @@ Four designs were compared:
   division and the parse a regular expression, is gone.
 - `asserts` at the end of a line begins no assertion in TypeScript, so a nested return type ending a line with it is
   still refused, as TypeScript refuses it.
-- **Known forms the reader still reads otherwise than the parse.** The checks behind this change found two, both in a
-  `case`; the reader is not proven to match the parse on every program. A `:` after a group in a `case`'s
-  conditional may start a return type, and the reader decides at the `=>`. In
-  `case c ? (x): (y: T) => U => z : class {} / 2:` only the next `:` shows that `(y: T) => U` was a type: the reader
-  takes it for the conditional's second branch, and the `/` starts a regular expression. `main` ran such a program;
-  parentheses around `(y: T) => U` make it run. In `case c ? (1) : z => {} : { l: {} /[}]/ }` the reader takes `z` for a
-  return type, though `(1)` is no parameter list, so the `/` divides, as it did on `main`; parentheses around the arrow
-  function make it run.
+- The reader is not proven to match the parse on every program. The checks behind this change know no form it still
+  reads otherwise.
 - The reader does a constant amount of work per token, but for two reads: a return type once per `:` before it (#3608),
-  and the group before a `=>` that may be a function type's, once. What it keeps is bounded by the scans' bracket stack,
-  the class heads and the arrow functions whose concise bodies are open.
+  and the group before a `=>` that may be a function type's, once. Those reads step over each group already read inside
+  what they read, so function types nested through their parameters' defaults cost one read each. What such a group is
+  read as is kept, so that scans that pass it again do not read it again where its brackets do not pair up. What it keeps is
+  bounded by the scans' bracket stack, the class heads and the arrow functions whose concise bodies are open.
