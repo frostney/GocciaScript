@@ -147,6 +147,47 @@ begin
   AHost.V.Release(P);
 end;
 
+{ promises made until the memory limit refuses one: that one keeps nothing waiting once the others are let go }
+procedure CheckPromisesAtTheLimit;
+var Host: THost; Promises, Settlers: array of TGocciaHandle; Count, I, Round: Integer; Refused: Boolean; R: TGocciaRunResult;
+begin
+  Host := THost.Create;
+  try
+    Host.Engine.MaxMemory := 16 * 1024 * 1024;
+    SetLength(Promises, 20000);
+    SetLength(Settlers, Length(Promises));
+    for Round := 1 to 5 do
+    begin
+      Host.Ask('globalThis.fill = []; for (const size of [65536, 4096, 512]) { ' +
+        'try { for (const _ of Array(100000).keys()) fill.push(new ArrayBuffer(size)) } catch {} } 0');
+      Count := 0;
+      Refused := False;
+      while not Refused and (Count < Length(Promises)) do
+        try
+          Promises[Count] := Host.V.NewPromise(Settlers[Count]);
+          Inc(Count);
+        except
+          on E: EGocciaValueError do
+          begin
+            Check((E.Status = gvsThrown) and (E.ErrorName = 'RangeError'), 'a promise past the limit: ' + string(E.Message));
+            Refused := True;
+          end;
+        end;
+      Check(Refused, 'the memory limit should refuse a promise');
+      for I := 0 to Count - 1 do
+      begin
+        Host.V.Release(Promises[I]);
+        Host.V.Release(Settlers[I]);
+      end;
+      Host.Ask('fill = null; 0');
+      R := Host.Engine.RunPending(0);
+      Check(R.Ok and not R.HasPending and not R.Waiting, 'a promise that was refused is still waited for');
+    end;
+  finally
+    Host.Free;
+  end;
+end;
+
 procedure CheckPointers(AHost: THost);
 var List, H: TGocciaHandle; I: Integer; TagA, TagB: Byte;
 const COUNT = 300;
@@ -324,6 +365,7 @@ begin
     finally
       Host.Free;
     end;
+    CheckPromisesAtTheLimit;
     { the handler is set before the first run }
     Host := THost.Create;
     try

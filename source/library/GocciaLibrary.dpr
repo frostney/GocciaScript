@@ -475,11 +475,14 @@ begin
       end;
     end;
   end;
-  HostSettings := Outer;
-  if EnginesOnThread = 0 then
+  { a clean-up of the thread's can still meet a fault, whose callbacks run under the host's settings }
+  if (CallDepth = 1) and (EnginesOnThread = 0) then
     ReleaseThread
   else
+  begin
+    HostSettings := Outer;
     Dec(CallDepth);
+  end;
   LeaveGocciaFloatingPointScope(Host);
 end;
 
@@ -864,11 +867,11 @@ begin
   end;
 end;
 
-{ '' would mean every scope there is }
+{ a blank scope would mean every scope there is (Goccia.Capabilities) }
 procedure SetScope(const AConfig: TGocciaConfigObject; const ACapability: TGocciaLibraryCapability;
   const AScope: UnicodeString; const AAllow: Boolean);
 begin
-  if AScope = '' then
+  if Trim(AScope) = '' then
     Invalid('scope', 'names nothing');
   try
     if AAllow then
@@ -938,26 +941,29 @@ begin
     AEngine.Table.CleanUpNow(ACallback, CleanUpHostCallback);
 end;
 
-{ ACode nil takes the callback away, and its data stays the host's }
-procedure SetCallback(const AEngine: TGocciaEngineObject; const AKind: THostCallbackKind; const ACode: CodePointer;
-  const AData: Pointer; const ACleanUp: TGocciaLibraryCleanUp);
+{ nil for ACode nil, which takes a callback away: its data stays the host's }
+function NewCallback(const ACode: CodePointer; const AData: Pointer; const ACleanUp: TGocciaLibraryCleanUp): THostCallback;
+begin
+  Result := nil;
+  if ACode = nil then
+    Exit;
+  Result := THostCallback.Create;
+  Result.Code := ACode;
+  Result.Data := AData;
+  Result.CleanUp := ACleanUp;
+  Result.Holds := 1;
+end;
+
+{ needs no memory: a caller that changes the engine too has made AFresh before that }
+procedure SetCallback(const AEngine: TGocciaEngineObject; const AKind: THostCallbackKind; const AFresh: THostCallback);
 var
   Group: Integer;
-  Fresh, Old: THostCallback;
+  Old: THostCallback;
 begin
-  Fresh := nil;
-  if ACode <> nil then
-  begin
-    Fresh := THostCallback.Create;
-    Fresh.Code := ACode;
-    Fresh.Data := AData;
-    Fresh.CleanUp := ACleanUp;
-    Fresh.Holds := 1;
-  end;
   Group := GroupOf(AEngine.Number);
   EnterCriticalSection(EngineLocks[Group]);
   Old := AEngine.Callbacks[AKind];
-  AEngine.Callbacks[AKind] := Fresh;
+  AEngine.Callbacks[AKind] := AFresh;
   LeaveCriticalSection(EngineLocks[Group]);
   if Old <> nil then
     DropHold(AEngine, Old);
@@ -967,7 +973,8 @@ type
   TCallbackCall = function(const ACallback: THostCallback; const AError: PPErrorRecord): TGocciaLibraryStatus
     is nested;
 
-{ runs ACall, which calls the engine's callback of that kind, as the host's code; its failure ends the script }
+{ Runs ACall, which calls the engine's callback of that kind, as the host's code; its failure ends the script. ACall
+  raises nothing: its texts are made before. }
 procedure CallCallback(const AEngine: TGocciaEngineObject; const AKind: THostCallbackKind; const ACall: TCallbackCall);
 var
   Callback: THostCallback;
@@ -998,36 +1005,38 @@ begin
 end;
 
 procedure TGocciaEngineObject.WriteLine(const AMethod, ALine: UnicodeString);
+var
+  Method, Line: RawByteString;
 
   function Call(const ACallback: THostCallback; const AError: PPErrorRecord): TGocciaLibraryStatus;
-  var
-    Method, Line: RawByteString;
   begin
-    Method := HostText(AMethod);
-    Line := HostText(ALine);
     Result := TGocciaLibraryConsole(ACallback.Code)(Number, ACallback.Data, PAnsiChar(Method), Length(Method),
       PAnsiChar(Line), Length(Line), PGocciaLibraryError(AError));
   end;
 
 begin
   if Callbacks[hcConsole] <> nil then
-    CallCallback(Self, hcConsole, Call)
+  begin
+    Method := HostText(AMethod);
+    Line := HostText(ALine);
+    CallCallback(Self, hcConsole, Call);
+  end
   else if ConsoleOn then
     WriteConsoleLine(ConsoleMethodWritesToStderr(string(AMethod)), ALine);
 end;
 
 procedure TGocciaEngineObject.Audit(const AEvent: TGocciaCapabilityAuditEvent);
+var
+  Event: RawByteString;
 
   function Call(const ACallback: THostCallback; const AError: PPErrorRecord): TGocciaLibraryStatus;
-  var
-    Event: RawByteString;
   begin
-    Event := HostText(UnicodeString(AEvent.ToJSON));
     Result := TGocciaLibraryAudit(ACallback.Code)(Number, ACallback.Data, PAnsiChar(Event), Length(Event),
       PGocciaLibraryError(AError));
   end;
 
 begin
+  Event := HostText(UnicodeString(AEvent.ToJSON));
   CallCallback(Self, hcAudit, Call);
 end;
 
@@ -1045,34 +1054,40 @@ end;
 procedure DoOnConsole(const AEngine: TGocciaEngineObject; const ACallback: TGocciaLibraryConsole; const AData: Pointer;
   const ACleanUp: TGocciaLibraryCleanUp);
 begin
-  SetCallback(AEngine, hcConsole, @ACallback, AData, ACleanUp);
+  SetCallback(AEngine, hcConsole, NewCallback(@ACallback, AData, ACleanUp));
 end;
 
 procedure DoOnAudit(const AEngine: TGocciaEngineObject; const ACallback: TGocciaLibraryAudit; const AData: Pointer;
   const ACleanUp: TGocciaLibraryCleanUp);
+var
+  Fresh: THostCallback;
 begin
+  Fresh := NewCallback(@ACallback, AData, ACleanUp);
   { an engine without a sink does not collect what it would say }
   if @ACallback <> nil then
     AEngine.Engine.AuditSink := AEngine.Audit
   else
     AEngine.Engine.AuditSink := nil;
-  SetCallback(AEngine, hcAudit, @ACallback, AData, ACleanUp);
+  SetCallback(AEngine, hcAudit, Fresh);
 end;
 
 procedure DoOnUnhandledRejection(const AEngine: TGocciaEngineObject; const ACallback: TGocciaLibraryRejection;
   const AData: Pointer; const ACleanUp: TGocciaLibraryCleanUp);
+var
+  Fresh: THostCallback;
 begin
+  Fresh := NewCallback(@ACallback, AData, ACleanUp);
   if @ACallback <> nil then
     AEngine.Engine.OnUnhandledRejection := AEngine.Rejected
   else
     AEngine.Engine.OnUnhandledRejection := nil;
-  SetCallback(AEngine, hcRejection, @ACallback, AData, ACleanUp);
+  SetCallback(AEngine, hcRejection, Fresh);
 end;
 
 procedure DoOnFault(const AEngine: TGocciaEngineObject; const ACallback: TGocciaLibraryFault; const AData: Pointer;
   const ACleanUp: TGocciaLibraryCleanUp);
 begin
-  SetCallback(AEngine, hcFault, @ACallback, AData, ACleanUp);
+  SetCallback(AEngine, hcFault, NewCallback(@ACallback, AData, ACleanUp));
 end;
 
 { The engine's memory is damaged and the process ends (Goccia.EngineFault), on whichever thread found it: every engine's

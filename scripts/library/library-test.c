@@ -1299,6 +1299,9 @@ static void settings_of_an_engine(void) {
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_config_set_memory_limit, config, -1);
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_config_allow, config, GOCCIA_CAPABILITY_NET, SIZED(""));
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_config_deny, config, GOCCIA_CAPABILITY_NET, SIZED(""));
+  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_config_allow, config, GOCCIA_CAPABILITY_READ, SIZED(" "));
+  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_config_allow, config, GOCCIA_CAPABILITY_NET, SIZED("\t\n"));
+  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_config_deny, config, GOCCIA_CAPABILITY_FFI, SIZED("\n"));
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_config_allow, config, GOCCIA_CAPABILITY_READ, SIZED("not/absolute"));
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_config_allow, config, 0, SIZED("example.com"));
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_config_allow_all, config, 4);

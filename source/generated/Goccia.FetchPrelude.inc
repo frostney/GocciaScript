@@ -1240,8 +1240,8 @@ const
     '    } }.fetch;'#10 +
     '    // kind 0: a response; 1: a rejection; 2: a signal deadline passed (every timeout signal past it aborts);'#10 +
     '    // 3: nothing (the run''s interrupt ends the run at this call); 4: request id is the fetch handler a''s to answer, with'#10 +
-    '    // b its parts; 5: the signals of the requests a, which the run dropped, abort. fetchTasks: Goccia.Fetch''s RunFetchTask takes each'#10 +
-    '    // task from the front and calls it'#10 +
+    '    // b its parts; 5: the signal of request id, which the run dropped, aborts. fetchTasks: Goccia.Fetch''s RunFetchTask takes'#10 +
+    '    // each task from the front and calls it'#10 +
     '    if (!isFurtherRealm) n.fetchRegister((id, kind, a, b, c, d, e, f) => {'#10 +
     '      if (kind === 3) return;'#10 +
     '      if (kind === 2) {'#10 +

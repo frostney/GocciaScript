@@ -1267,17 +1267,26 @@ end;
 function TGocciaValues.NewPromise(out ASettler: TGocciaHandle): TGocciaHandle;
 var U: TValuesUse;
 begin
+  Result := Default(TGocciaHandle);
   ASettler := Default(TGocciaHandle);
-  BeginUse(U, False);
   try
-    PushRoot(NewPendingPromise);
-    PushRoot(NewDataNative(SettlerNative, 0, RootAt(U.Base)));
-    FHasSettlers := True;
-    Need(U, True);
-    ASettler := Take(RootAt(U.Base + 1));
-    Result := Take(RootAt(U.Base));
-  finally
-    EndUse(U);
+    BeginUse(U, False);
+    try
+      PushRoot(NewPendingPromise);
+      PushRoot(NewDataNative(SettlerNative, 0, RootAt(U.Base)));
+      FHasSettlers := True;
+      Need(U, True);
+      ASettler := Take(RootAt(U.Base + 1));
+      Result := Take(RootAt(U.Base));
+    finally
+      EndUse(U);
+    end;
+  except
+    { the use can end with a limit after both were given: a settler that nobody has would keep the engine waiting }
+    Release(ASettler);
+    Release(Result);
+    ASettler := Default(TGocciaHandle);
+    raise;
   end;
 end;
 

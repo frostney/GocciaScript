@@ -29,8 +29,8 @@ procedure DropFetchQuestion(AId: Integer; AAborts: Boolean);
 { whether the function is to be called for a request, or a signal of one to be aborted }
 function FetchHandlerDue: Boolean;
 { does what FetchHandlerDue says, through ASettle, the prelude's settle function (Goccia.Fetch, fetchRegister), as
-  settle(id, 4, function, [method, url, headers, body, redirect, timeoutMs, maxResponseBytes]) and settle(-1, 5, ids).
-  False with an exception pending }
+  settle(id, 4, function, [method, url, headers, body, redirect, timeoutMs, maxResponseBytes]) and, for a signal,
+  settle(id, 5). False with an exception pending }
 function RunFetchHandler(const ASettle: TValue): Boolean;
 { fetchAnswer(id, status, statusText, headers, body, url), fetchFail(id, reason) and fetchFollow(answer, fulfilled,
   rejected) on the host's natives object at the
