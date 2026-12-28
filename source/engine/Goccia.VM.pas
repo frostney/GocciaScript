@@ -1234,8 +1234,8 @@ threadvar
   HostAbortText: UnicodeString;
   { the memory limit's catchable refusal (ADR 0185): a full collection left the heap over HeapCeiling, and the next
     back edge or call throws a RangeError the script can catch (MemRefusePending). MemStrikeBytes is what the last
-    refusal's collection left, Goccia.Core's MemStrikes how many refusals in a row left no less: past MEM_STRIKES_MAX the limit
-    ends the run as a spent one (AbortKind 3). A reservation that does not fit after a collection that ended within
+    refusal's collection left, Goccia.Core's MemStrikes how many refusals in a row left no less: past MEM_STRIKES_MAX
+    the limit ends the run as a spent one (AbortKind 3). A reservation that does not fit after a collection that ended within
     the limit counts the same way once its refusal reaches the script (NoteReserveRefusal); a collection that ends
     within the limit and leaves less than the last refusal's clears both (MemoryLimitClear). MemDelivering: the
     refusal's error is being made (its allocation does not refuse again) }

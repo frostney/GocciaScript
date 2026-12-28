@@ -58,7 +58,7 @@ itself, as the heap snapshot code runs a minor one before it walks the built-ins
 | After that minor collection, old space has grown since the last major one by more than 64 MiB or by its size after that collection, whichever is larger (`GOCCIA_MAJOR_FLOOR_MB` and `GOCCIA_MAJOR_GROWTH_PCT` override the two) | Major as well |
 | After that minor collection, old space and the external bytes are over the memory limit (`OverCeiling`) | Major as well |
 | After that minor collection, the shapes made since the last major collection outnumber those it left, and at least 65,536 (`ShapesDueMajor`) | Major as well |
-| A cell allocated directly in old space that trips the growth or limit test (the limit test counts the nursery's used part twice) | Minor, then major when the test still holds after it, before the cell is allocated |
+| A cell allocated directly in old space that trips the growth or limit test (the limit test counts what the nursery's used part can take in old space, a little over twice its bytes) | Minor, then major when the test still holds after it, before the cell is allocated |
 | An explicit reservation that does not fit (`HeapReserve`) | Minor and major, then the test again; the minor one alone when it makes room for bytes that only the nursery's rounding kept out |
 | `Goccia.gc()` | Minor and major |
 | The end of `InitIntrinsics` (an engine's or a new realm's) and of a host's set-up (`TGocciaEngine.InstallHost`, `CreateHostRealm`) | Minor |
@@ -211,26 +211,28 @@ platform's deferred globals, which are set up on their first use
 
 Under a ceiling the nursery holds no more than what fits in the room the ceiling leaves free once its cells are in old
 space, except near the floor below. A cell takes its size class there, less than twice what it took in the nursery
-(1,032 bytes take 2,048), so `NurseryFitCeiling` sets the nursery's bound to half the room between old space plus
-external bytes and the ceiling, at least 64 KiB (`NURSERY_MIN_ROOM`) and at most the nursery's size, after each minor
-collection and where a host sets the limit. Old space and the charged bytes also grow without a minor collection: a cell
-allocated directly in old space, a charge for native storage (`THeapExternalCharge`, a SharedArrayBuffer's block, a
-sandbox search's memory) and a structure charge. After each, on the thread that made it, `NurseryFitDown` lowers the
-bound to half the room left, with the same floor, never below the cells the nursery holds; `HeapInit` fits it too, for a
-limit set before the heap. A cell allocated directly in old space runs the minor collection first when old space, twice
-the nursery's used part, the charged bytes and the cell together would pass the ceiling, and the major collection after
-it when they still would (an allocation that may not collect, `NewObjectNoGC`, only fits the bound, so the next
-allocation that does not fit collects). So the minor collection, and the major collection that tests the limit after it,
-run before the heap can pass the ceiling. Within 128 KiB of the ceiling the bound stays at 64 KiB, or at the whole
-nursery when that is smaller (`GOCCIA_NURSERY_KB` below 64): there the nursery's cells can take the heap past the
-ceiling, by less than 64 KiB while they are in the nursery and less than 128 KiB once the minor collection has moved
-them, before the major one tests the limit. A bound fitted closer would collect at nearly every allocation and start
-most cells in old space. A structure charge that takes the heap past the ceiling sets the nursery's bound to its top, so
-the next allocation runs those collections. A cell that only the cut bound makes look large is measured again after
-them, so a small cell never starts in old space. Once charges take the heap past the ceiling again by a sixteenth of it
-more than the last major collection left, they ask again. A refused reservation can leave the heap a few bytes within
-the ceiling; charges then ask 64 KiB past what it left, so that a new shape in the script's catch block is not refused
-as well. Atoms and symbols are never freed, so once they alone pass the ceiling the charge marks the refusal at once,
+(1,032 bytes take 2,048). The cell whose allocation finds the nursery full, at most a sixteenth of the nursery's bound,
+is made after that collection and comes on top. So `NurseryFitCeiling` sets the nursery's bound to 8/17 of the room, a
+little under half, between old space plus external bytes and the ceiling, at least 64 KiB (`NURSERY_MIN_ROOM`) and at
+most the nursery's size, after each minor collection and where a host sets the limit. Old space and the charged bytes
+also grow without a minor collection: a cell allocated directly in old space, a charge for native storage
+(`THeapExternalCharge`, a SharedArrayBuffer's block, a sandbox search's memory) and a structure charge. After each, on
+the thread that made it, `NurseryFitDown` lowers the bound to 8/17 of the room left, with the same floor, never below
+the cells the nursery holds; `HeapInit` fits it too, for a limit set before the heap. A cell allocated directly in old
+space runs the minor collection first when old space, twice the nursery's used part and an eighth more
+(`PromotedAtMost`), the charged bytes and the cell together would pass the ceiling, and the major collection after it
+when they still would (an allocation that may not collect, `NewObjectNoGC`, only fits the bound, so the next allocation
+that does not fit collects). So the minor collection, and the major collection that tests the limit after it, run
+before the heap can pass the ceiling. Within 136 KiB of the ceiling the bound stays at 64 KiB, or at the whole nursery
+when that is smaller (`GOCCIA_NURSERY_KB` below 64): there the nursery's cells can take the heap past the ceiling, by
+less than 64 KiB while they are in the nursery and less than 128 KiB once the minor collection has moved them, before
+the major one tests the limit. A bound fitted closer would collect at nearly every allocation and start most cells in
+old space. A structure charge that takes the heap past the ceiling sets the nursery's bound to its top, so the next
+allocation runs those collections. A cell that only the cut bound makes look large is measured again after them, so a
+small cell never starts in old space. Once charges take the heap past the ceiling again by a sixteenth of it more than
+the last major collection left, they ask again. A refused reservation can leave the heap a few bytes within the
+ceiling; charges then ask 64 KiB past what it left, so that a new shape in the script's catch block is not refused as
+well. Atoms and symbols are never freed, so once they alone pass the ceiling the charge marks the refusal at once,
 without a collection.
 
 ### Refusal at the next safe point
@@ -356,8 +358,8 @@ property key the script made, with the stack that repeats it (`ThrowError`, whic
 in its place). A string cell small enough to start in the nursery (no larger than a sixteenth of the
 nursery's bound) is not reserved: the string reservations (`HeapReserveString`, `HeapReserveCell`) succeed for it at
 once and leave it to the nursery's bound, which keeps the nursery within the room the limit leaves except within
-128 KiB of it ([Memory Ceiling](#memory-ceiling)). A reservation counts the nursery's used part twice, as what it can
-take in old space. `HeapReserve` collects, so the caller's values must be rooted, as for any allocation.
+136 KiB of it ([Memory Ceiling](#memory-ceiling)). A reservation counts the nursery's used part twice and an eighth
+more, as what it can take in old space. `HeapReserve` collects, so the caller's values must be rooted, as for any allocation.
 
 For storage outside the collector, `THeapExternalCharge.TryGrow` reserves and records bytes against the owning
 engine. Release the charge when freeing the storage. This includes failed construction and replacement of a buffer.

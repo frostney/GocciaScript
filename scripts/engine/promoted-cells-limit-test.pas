@@ -18,6 +18,10 @@ program PromotedCellsLimitTest;
   program keeps is a failure as well. A size chosen by a test that counts the nursery's cells otherwise than the
   reservation after it was refused, or made past the limit, with half the heap free.
 
+  One cell more waits while the nursery's collection runs, and the test of the limit after it leaves that cell out: up to
+  a sixteenth of the nursery's bound. WaitingCellPast fills the nursery with strings that take nearly twice their size
+  in old space, all of them rooted, and has such a cell find it full.
+
   The last program recovers from each refusal: it drops a cache before the next one, so a full collection in between
   finds less than the last refusal left, and the row that ends a run at the eighth refusal (ADR 0185) never forms. The
   reservation that would not fit beside the nursery's garbage has to run that full collection, not the minor one
@@ -123,6 +127,56 @@ begin
   end;
 end;
 
+{ how far the cell that finds a full nursery takes the heap past Limit }
+function WaitingCellPast(Limit: Int64): Int64;
+const
+  { 8,200 bytes, which take 16,384 }
+  UNITS = 4088;
+var Small, Made: Integer;
+
+  { roots Most strings, or as many as the nursery takes when Most is 0, then makes one of a sixteenth of their bytes }
+  procedure Fill(Most: Integer);
+  var Engine: TGocciaEngine; S: PStr; ErrorText: UnicodeString; Before: Int64;
+  begin
+    Engine := NewEngineUnder(Limit);
+    try
+      if not Engine.PrepareHost(ErrorText) then raise Exception.Create('no host');
+      VMLimitHook := GCLimitHook;
+      GCLimitHook := nil;
+      { (a run sets the limit from MaxMemory; the collection fits the nursery to it) }
+      HeapCeiling := Limit;
+      CollectMinor;
+      CollectMajor;
+      Before := GCMinorCount;
+      Made := 0;
+      while (Most = 0) or (Made < Most) do
+      begin
+        if not NewStringReserved(UNITS, S) then Break;
+        PushRoot(MkPtr(S));
+        Inc(Made);
+        if GCMinorCount <> Before then Break;
+      end;
+      if Most > 0 then
+      begin
+        if GCMinorCount <> Before then raise Exception.Create('the nursery was full too early');
+        if NewStringReserved(Made * (UNITS div 16), S) and (GCMinorCount = Before) then
+          raise Exception.Create('the nursery was not full');
+        Result := HeapUsedBytes + HeapChargedExternalBytes - Limit;
+      end;
+      PopRoots(Made);
+      GCLimitHook := VMLimitHook;
+    finally
+      Engine.Free;
+    end;
+  end;
+
+begin
+  Fill(0);
+  { the last one found the nursery full; one less again, as two engines' charged bytes can differ by a few }
+  Small := Made - 2;
+  Fill(Small);
+end;
+
 function RunUnder(const P: TProgram; Limit: Int64; out Failure: UnicodeString): Boolean;
 var Engine: TGocciaEngine; R: TGocciaRunResult; Left: Int64; ErrorText: UnicodeString;
 begin
@@ -185,6 +239,20 @@ begin
     if First <> '' then WriteLn(ErrOutput, 'FAIL ', PROGRAMS[I].Name, First);
     WriteLn('     ', PROGRAMS[I].Name, ': at most ', Most, ' bytes past the limit');
   end;
+  Most := Low(Int64);
+  for J := 0 to LIMITS - 1 do
+  begin
+    Limit := FIRST_LIMIT + Int64(J) * LIMIT_STEP;
+    Past := WaitingCellPast(Limit);
+    if Past > MOST_PAST then
+    begin
+      Inc(Failed);
+      WriteLn(ErrOutput, 'FAIL a cell that waits for the nursery''s collection takes the heap ', Past,
+        ' bytes past ', Limit);
+    end;
+    Most := Max(Most, Past);
+  end;
+  WriteLn('     a cell that waits for the nursery''s collection: at most ', Most, ' bytes past the limit');
   if not Recovers then Inc(Failed);
   if Failed > 0 then
   begin

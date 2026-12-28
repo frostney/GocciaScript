@@ -24568,9 +24568,8 @@ await section("Memory budget: a string result is reserved before it is made (#28
 // tens of thousands of collections and gigabytes of copies; these runs allocate
 // under 9 times the limit. How many minor collections they take depends on the
 // room the last buffer leaves, which a few bytes of the heap decide: the
-// nursery takes no more than that room, but never less than 64 KiB
-// (NURSERY_MIN_ROOM). The
-// same btoa run makes a few dozen collections at one limit and hundreds at
+// nursery takes no more than a little under half that room, but never less than
+// 64 KiB (NURSERY_MIN_ROOM). The same btoa run makes a few dozen collections at one limit and hundreds at
 // another 64 KiB away, for about the same bytes. So a collection for each
 // 64 KiB allocated is expected work, and 200 more are allowed. The string
 // reaches at least 40% of the limit (45% to 48% here), so a rule that refuses
@@ -25284,7 +25283,7 @@ await section("Instruction budget: a spread charges each value and each hole of 
 // Each case runs interpreted and compiled. Where the script still has the list
 // after its refusal, it says that what was added before is all there. The
 // rows for `await` and for a rejection handled at once stayed within the
-// limit before too at 16 and 28 MiB, and guard the paths they take now.
+// limit before too, and guard the paths they take now.
 // Lists of small cells run at many limits: how full the nursery is when the
 // limit comes near decides how far its cells, rounded up to their size classes
 // in old space, could take the heap past it (#3812: arrays of 130 elements

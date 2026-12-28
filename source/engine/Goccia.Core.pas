@@ -350,12 +350,12 @@ procedure GCVisitPtr(var P: Pointer);
 procedure CollectMinor;
 procedure CollectMajor;
 { the nursery's bound under HeapCeiling: no more than what old space can take of it under the ceiling, a cell taking up
-  to twice its bytes there (PromotedAtMost), and at least NURSERY_MIN_ROOM, so that the collection that tests the limit
-  runs before the heap can pass it. Never below the cells allocated already (IsYoung tests against the bound); a minor
+  to twice its bytes there and one more cell waiting (PromotedAtMost), and at least NURSERY_MIN_ROOM, so that the
+  collection that tests the limit runs before the heap can pass it. Never below the cells allocated already (IsYoung tests against the bound); a minor
   collection applies it to the emptied nursery }
 procedure NurseryFitCeiling;
 { NurseryFitCeiling's bound after old space or the charged bytes grew without a minor collection (a cell born old, a
-  charge): lowered to half the room they leave, with the same floor, never raised and never below the cells allocated
+  charge): lowered to what fits into the room they leave, with the same floor, never raised and never below the cells allocated
   already, so the nursery's cells do not take the heap past HeapCeiling before the next collection tests it }
 procedure NurseryFitDown;
 const
@@ -373,7 +373,8 @@ function HeapAllocatedBytes: Int64;
 function HeapPeakBytes: Int64;
 { whether Bytes more fit under HeapCeiling, after a collection when they do not yet (a full one, unless the minor one
   makes room for bytes that only the rounding of the nursery's cells kept out): the charge of an allocation a
-  RangeError refuses (an ArrayBuffer's bytes). Collects: the caller's values stay rooted. ReportBytes is the requested size recorded when refused (defaults to Bytes) }
+  RangeError refuses (an ArrayBuffer's bytes). Collects: the caller's values stay rooted. ReportBytes is the requested
+  size recorded when refused (defaults to Bytes) }
 function HeapReserve(Bytes: Int64; ReportBytes: Int64 = -1): Boolean;
 { the reservation a heap cell of Size bytes needs before it is made (ADR 0202): none for one that starts in the
   nursery (AllocCell: at most a sixteenth of the nursery's bound), which the nursery's bound holds (NurseryFitCeiling
@@ -1342,18 +1343,20 @@ const
   ClassSizes: array[0..NUM_CLASSES - 1] of Integer =
     (16, 24, 32, 40, 48, 64, 80, 96, 112, 128, 160, 192, 256, 320, 384, 512, 768, 1024, 2048, 4096, 8192, 16384);
 
-{ the most bytes of old space the nursery's Used bytes take when all its cells survive: AllocOld gives each its size
-  class, which is less than twice a cell's size (the widest step, 8,200 bytes into 16,384) }
+{ the most bytes of old space the nursery's Used bytes take when all its cells survive, with the cell whose allocation
+  finds the nursery full: AllocOld gives each its size class, which is less than twice a cell's size (the widest step,
+  8,200 bytes into 16,384), and the waiting cell, made after the collection has tested the limit without it, is at most
+  a sixteenth of the nursery's bound (StartsYoung) }
 function PromotedAtMost(Used: Int64): Int64; inline;
 begin
-  Result := Used * 2;
+  Result := Used * 2 + Used div 8;
 end;
 
 { the bytes the nursery may hold so that they fit into Room bytes of old space (PromotedAtMost's inverse) }
 function NurseryRoomFor(Room: Int64): Int64; inline;
 begin
-  if Room < NURSERY_MIN_ROOM * 2 then Exit(NURSERY_MIN_ROOM);
-  Result := Room shr 1;
+  Result := Room * 8 div 17;
+  if Result < NURSERY_MIN_ROOM then Result := NURSERY_MIN_ROOM;
 end;
 
 type
