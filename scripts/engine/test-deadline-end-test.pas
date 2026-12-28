@@ -81,8 +81,10 @@ const
   { the describe callback's deadline, which it does not reach }
   DESCRIBE_TIMEOUT_MS = 60000;
   MEMORY_LIMIT = 8 * 1024 * 1024;
-  { what the describe callback keeps until it throws: arrays of empty objects. The heap passes the limit between the
-    30th array and the 35th, and the rest is margin }
+  { what the describe callback keeps until it throws: objects of empty objects, stored into an array made with room
+    for them all. An object's property slots grow unreserved, so the refusal waits; an array's growth, a long
+    literal's included, is reserved first and would throw it at once (#3655), where this case wants it waiting. The
+    heap passes the limit between the 30th object and the 35th, and the rest is margin }
   REFUSAL_ARRAYS = 60;
   REFUSAL_OBJECTS = 2000;
 
@@ -298,10 +300,12 @@ begin
     Engine.MaxMemory := MEMORY_LIMIT;
     if not Engine.PrepareHost(ErrorText) then Exit('host setup: ' + string(ErrorText));
     if not InstallTestingAPI(ErrorText) then Exit('testing API: ' + string(ErrorText));
-    Objects := '[{}';
-    for I := 2 to REFUSAL_OBJECTS do Objects := Objects + ',{}';
-    Objects := Objects + ']';
-    Source := 'describe("keeps more than the memory limit, then throws", () => { const keep = [];';
+    Objects := '{p1:{}';
+    for I := 2 to REFUSAL_OBJECTS do Objects := Objects + ',p' + UnicodeString(IntToStr(I)) + ':{}';
+    Objects := Objects + '}';
+    Source := 'describe("keeps more than the memory limit, then throws", () => { const keep = [0';
+    for I := 2 to REFUSAL_ARRAYS do Source := Source + ',0';
+    Source := Source + '];';
     for I := 0 to REFUSAL_ARRAYS - 1 do
       Source := Source + 'keep[' + UnicodeString(IntToStr(I)) + '] = ' + Objects + ';';
     Source := Source + 'throw 1; });';
