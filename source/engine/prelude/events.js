@@ -453,7 +453,7 @@
             signals.onAbort = (s, fn) => { if (!s.#aborted) append(s.#algorithms, fn); };
             signals.isAborted = (s) => s.#aborted;
             // the fetch pump found a deadline passed while requests waited on their signals: the timer tasks of the timeout
-            // signals past their deadlines, on the wall clock the requests' I/O keeps. A dependent signal (AbortSignal.any's)
+            // signals past their deadlines, on the real clock (hrNow) the pump waits by. A dependent signal (AbortSignal.any's)
             // has no deadline of its own: its sources that are timeout signals do. Every due one among all the waiting
             // requests' signals times out in the order their timer tasks would run, by deadline and then by creation, so
             // the source due first aborts first and its reason is the one its dependents take (#2635)
