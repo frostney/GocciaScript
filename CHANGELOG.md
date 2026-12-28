@@ -20,7 +20,8 @@ All notable changes to GocciaScript are documented in this file.
 
 - `goccia:semver` gives node-semver's answers for ranges it got wrong. `> 1.2.3` matched only `1.2.3`, `^1.2.3-beta.2` missed `1.2.3-beta.3`, and `-2.3.4` meant any version. `inc` makes a prerelease without an identifier, where it returned `null`, and follows its last argument, `identifierBase`. `subset` and `ltr` no longer give wrong answers, such as `subset("*", ">=1")` being `true` (#3671).
 - `--` ends the options of `GocciaRunner`, `GocciaTestRunner`, `GocciaBenchmarkRunner` and `GocciaBundler`, so `GocciaRunner -- --app.js` runs the file `--app.js` (#3671).
-- In TypeScript files, more types are read: members separated by `;` in an object type inside a default value or a computed key (#3698), and a division after `new C<X>` in a type alias, an interface or a `declare` declaration (#3685).
+- TypeScript files can give an optional call type arguments, as in `f?.<string>(x)` (#3716).
+- In TypeScript files, more types are read: modifiers such as `{ public a: T }`, and in `.tsx` a generic function type as a value's type argument (#3716), members separated by `;` in an object type inside a default value or a computed key (#3698), and a division after `new C<X>` in a type alias, an interface or a `declare` declaration (#3685).
 - An import or export name written as the string `"*namespace*"`, `"*defernamespace*"` or `"*source*"` is an ordinary name. Modules and `Map`s whose names are chosen to collide no longer take quadratic time (#3705).
 
 #### Upgrade notes
@@ -54,6 +55,7 @@ Code that worked in 0.22.0 can behave differently. Bytecode files keep their for
 
 - `let v: (x = n > { a: 1; b: 2 }) => void` is a `SyntaxError`, as in TypeScript (#3698).
 - `n++! / 2` is also a `SyntaxError`; write `(n++)! / 2`. So is `import type yield = require("./m.js")`, because `yield` is a reserved word in modules (#3710).
+- These are `SyntaxError`s too, as in TypeScript: a keyword of a type written with an escape, such as `\u0061ny`, a reserved word as a tuple element or type argument, such as `[debugger]`, and an arrow function's type parameter that starts with `in` or `out`, such as `<in T,>(x: T) => x`. In JSX, so is an element after a `.`, such as `h.<div />` (#3716).
 
 **Pascal hosts and builds from source**
 
@@ -65,6 +67,7 @@ Code that worked in 0.22.0 can behave differently. Bytecode files keep their for
 
 ### 🐛 Fixed
 
+- fix(parser): read type keywords however written, and an optional call's type arguments (#3680) (#3716)
 - fix(parser): report an error deep in nested loop heads in linear time, and refuse an arrow before `?`, a chain after `x++` and `let` in an erased import (#3642) (#3710)
 - fix(ci): let the clean-up after a merge remove a worktree that was built with lwpt (#3734)
 - fix(ci): start each PR benchmark run's stack at another place (#3727)
