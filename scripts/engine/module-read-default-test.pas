@@ -13,8 +13,8 @@ uses
   Goccia.Capabilities,
   Goccia.CapabilityAudit,
   Goccia.Embed,
-  Goccia.HostAPI,
   Goccia.Sandbox.Context,
+  Goccia.HostAPI,
   TestingPascalLibrary;
 
 type
