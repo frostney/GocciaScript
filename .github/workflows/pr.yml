@@ -117,10 +117,16 @@ jobs:
           retention-days: 1
           path: pr-artifacts/*
 
-  # Builds the benchmark runner from the PR's base commit (the `main` the PR
-  # targets) so the `benchmark` job can measure it back-to-back with the PR build
-  # on the *same* runner. This is the trustworthy half of the same-runner A/B
-  # comparison that replaces the old cross-runner cached baseline (issue #815).
+  # Builds the benchmark runner from `main` so the `benchmark` job can measure it
+  # back-to-back with the PR build on the *same* runner. This is the trustworthy
+  # half of the same-runner A/B comparison that replaces the old cross-runner
+  # cached baseline (issue #815).
+  #
+  # `main` here is the base branch's commit that the PR was merged into:
+  # GITHUB_SHA is the merge commit `build` checks out, and its first parent is
+  # that commit, so the two builds differ by the PR alone. The event's
+  # pull_request.base.sha can be older, and the comparison would then count what
+  # the base branch gained since as the PR's (issue #3765, ADR 0406).
   build-main:
     needs: plan
     if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'build-main') }}
@@ -131,9 +137,11 @@ jobs:
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Check out the main commit the PR is merged into
+        run: git checkout --detach "$GITHUB_SHA^1"
 
       # The PR's toolchain.lock and shared upload action over the base's, so
       # build and build-main build with one compiler, the benchmark comparison
@@ -142,7 +150,6 @@ jobs:
       # commit's retry action.
       - name: Use the PR's toolchain.lock and upload action
         run: |
-          git fetch --no-tags origin "$GITHUB_SHA"
           git show "$GITHUB_SHA:toolchain.lock" > toolchain.lock
           git checkout "$GITHUB_SHA" -- .github/actions/upload-artifact
           git checkout "$GITHUB_SHA" -- .github/actions/setup-lwpt
@@ -173,12 +180,13 @@ jobs:
             build/GocciaBenchmarkRunner
             build/GocciaRunner
 
-  # Each build's benchmark runner, the `main` base's and the PR's, linked five
-  # ways: as built, and with its code at other addresses for each of four
-  # seeds (scripts/layout/ld.bfd). The `benchmark` job runs each of its five
-  # repetitions on another layout of each build, so the comparison's ranges
-  # cover how far code placement alone moves a benchmark (#1917, ADR 0243),
-  # and starts each one's stack at another place (#3723, ADR 0397).
+  # Each build's benchmark runner, that of `main` (the commit build-main
+  # builds) and the PR's, linked five ways: as built, and with its code at
+  # other addresses for each of four seeds (scripts/layout/ld.bfd). The
+  # `benchmark` job runs each of its five repetitions on another layout of each
+  # build, so the comparison's ranges cover how far code placement alone moves
+  # a benchmark (#1917, ADR 0243), and starts each one's stack at another place
+  # (#3723, ADR 0397).
   # Both sides build here, the same way and with the PR's toolchain.lock and
   # linker wrapper, beside `build` rather than after it.
   benchmark-layouts:
@@ -194,9 +202,12 @@ jobs:
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
-          ref: ${{ matrix.side == 'main' && github.event.pull_request.base.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Check out the main commit the PR is merged into
+        if: matrix.side == 'main'
+        run: git checkout --detach "$GITHUB_SHA^1"
 
       # The PR's toolchain.lock, linker wrapper, and shared upload action on
       # both sides, so both builds compile with one compiler, are laid out by
@@ -204,7 +215,6 @@ jobs:
       # predates it.
       - name: Use the PR's toolchain.lock, layout linker, and upload action
         run: |
-          git fetch --no-tags origin "$GITHUB_SHA"
           git show "$GITHUB_SHA:toolchain.lock" > toolchain.lock
           git checkout "$GITHUB_SHA" -- scripts/layout/ld.bfd .github/actions/setup-lwpt
           git checkout "$GITHUB_SHA" -- .github/actions/upload-artifact
@@ -895,7 +905,7 @@ jobs:
           GOCCIA_BENCH_CALIBRATION_MS: 10
         run: timeout 120 ./build/GocciaBenchmarkRunner benchmarks --no-progress > /dev/null 2>&1 || true
 
-      # `main` is built from the PR's base commit, so it cannot run benchmarks the
+      # `main` is built without the PR's changes, so it cannot run benchmarks the
       # PR newly adds or changes to use new language features: such a benchmark
       # has no baseline entry and renders as 🆕 new. Only the PR build's
       # failures, a non-zero exit included, fail the step. Repetition r runs
@@ -1195,11 +1205,12 @@ jobs:
 
       - name: Run JetStream report
         run: |
+          main_commit="$(git rev-parse --verify "$GITHUB_SHA^1")" # what build-main built
           node scripts/jetstream-ci-report.js \
             --jetstream-dir jetstream-suite \
             --goccia-baseline build-main/GocciaRunner \
             --goccia-candidate build/GocciaRunner \
-            --goccia-baseline-commit "${{ github.event.pull_request.base.sha }}" \
+            --goccia-baseline-commit "$main_commit" \
             --goccia-candidate-commit "${{ github.sha }}" \
             --output jetstream-report.json
 

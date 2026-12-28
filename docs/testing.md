@@ -830,7 +830,7 @@ build → test, boot-timing, benchmark*      → timing comment (benchmark* also
       → web-tooling-workload → web-tooling-report → Web Tooling comment
       → test262 → test262-merge             → test262 comment
       → cli
-docs, test-structure, website, wasm, win32-link (independent of build)  * also needs build-main, a build of the PR's base commit
+docs, test-structure, website, wasm, win32-link (independent of build)  * also needs build-main, a build of the main commit the PR is merged into
 ```
 
 `build` also runs the official YAML suite on the binaries it built (`.github/scripts/run-yaml-compliance.sh`). `docs` runs the Markdown lint and the `scripts/check-doc-*.ts` / `check-conformance-claims.ts` checks. `website` runs the website's own checks ([Build System](build-system.md#pryml--pull-requests)). `win32-link` cross-compiles the production programs ([Build System](build-system.md#pryml--pull-requests) lists them) for `i386-win32` when a change can alter what one links, so a linked toolchain object the SafeSEH manifest has not reviewed fails the pull request rather than `main`.

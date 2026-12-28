@@ -901,7 +901,11 @@ var St: PLazyStub; LS, PrevSrc: TLazySource; R: ^TLazyRec; L: TGocciaLexer; P: T
 begin
   TS0 := GetNanoseconds;
   St := PLazyStub(T^.Lazy);
-  if St^.Src = nil then Exit(MaterializeSnapshotTemplate(T));
+  if St^.Src = nil then
+  begin
+    if St^.Bodies <> nil then Exit(ReadArtifactBody(T));
+    Exit(MaterializeSnapshotTemplate(T));
+  end;
   LS := St^.Src;
   R := @LS.Recs[St^.Id];
   if LazyDebug < 0 then
