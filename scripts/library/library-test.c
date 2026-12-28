@@ -29,6 +29,7 @@
 #elif defined(__linux__)
 #include <fcntl.h>
 #include <malloc.h>
+#include <sys/mman.h>
 #endif
 
 #include "../../source/library/goccia.h"
@@ -1678,6 +1679,32 @@ static void unload_and_load_again(void) {
   use_engine_once(NULL);
   end_pool();
 }
+
+#ifdef __linux__
+static void *load_and_compute(void *unused) {
+  goccia_engine engine;
+  if (!handle) load(library_path);
+  engine = create();
+  expect(engine, GOCCIA_OK,
+         "const point = { x: 1 }; const step = (p, i) => (p.x = (p.x * 31 + i) % 65521); let sum = 0; "
+         "for (let i = 0; i < 100000; i++) sum += step(point, i); sum",
+         "3252988475");
+  destroy(engine);
+  return unused;
+}
+
+/* a thread often gets the id of one that ended, but not the place of its variables */
+static void loaded_by_a_thread_that_ended(void) {
+  int round, taken;
+  unload();
+  for (round = 0; round < 6; round++) {
+    run_threads(1, load_and_compute);
+    for (taken = 0; taken < 4; taken++)
+      if (mmap(NULL, (size_t)(16 + round + 4 * taken) << 12, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED)
+        fail("mmap");
+  }
+}
+#endif
 #endif
 
 /* ---- the program ---- */
@@ -1711,6 +1738,9 @@ static const struct {
     {"shutting down", shut_down_and_use_again},
     {"nothing stays behind", nothing_stays_behind},
 #ifndef LINKED
+#ifdef __linux__
+    {"loaded by a thread that ended", loaded_by_a_thread_that_ended},
+#endif
     {"unload and load again", unload_and_load_again},
 #endif
 };

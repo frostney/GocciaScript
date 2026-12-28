@@ -11513,6 +11513,9 @@ begin
   if JitInterpretOnly then Exit(True);
   {$IFDEF GOCCIA_JIT}
   if GetCurrentThreadId <> JitMainThread then Exit(True);
+  { A thread can get the id of one that has ended. In a library opened with dlopen its thread variables can lie
+    somewhere else, where compiled code, which names them by their distance from fs, does not find them }
+  if PtrInt(PtrUInt(@VStack) - JitFsBase) <> JitFsVStack then Exit(True);
   { the optimizing tier charges no instructions and checks no frame bound: an engine that installed one of its
     regions runs a counted or frame-bounded run in the interpreter }
   if OptInstalled then
