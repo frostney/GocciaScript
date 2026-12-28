@@ -1279,7 +1279,7 @@ static void settings_of_an_engine(void) {
     fail("the memory limit did not end the script");
   expect(engine, GOCCIA_OK, "full = null; 1 + 1", "2");
   destroy(engine);
-  /* every run the same, with a clock that only goccia_run_pending moves */
+  /* every run the same, with timers that only goccia_run_pending moves on, and no wait for them */
   WORKS(goccia_config_new, &config);
   WORKS(goccia_config_set_deterministic, config, 1);
   engine = create_with(config);
@@ -1289,7 +1289,7 @@ static void settings_of_an_engine(void) {
   WORKS(goccia_pending_state, engine, &left, &due);
   if (left != GOCCIA_PENDING_WORK || due != 1) fail("the timer is state %d and due in %lld ms", left, (long long)due);
   WORKS(goccia_run_pending, engine, -1);
-  expect(engine, GOCCIA_OK, "at", "86400000");
+  expect(engine, GOCCIA_OK, "at", "0");
   destroy(engine);
 }
 
@@ -1352,7 +1352,7 @@ static void fetch_from_the_program(void) {
   expect(engine, GOCCIA_OK, "result", "TypeError: fetch failed: RangeError: no luck");
   /* nothing asks the program for what the config does not allow, nor for a name that only "private" would */
   expect(engine, GOCCIA_OK, "asked = []; tell('https://elsewhere.example/'); tell('http://intranet/'); 1", "1");
-  expect(engine, GOCCIA_OK, "asked.length + result.slice(0, 3)", "0Typ");
+  expect(engine, GOCCIA_OK, "asked.length + result.slice(0, 16)", "0PermissionDenied");
   /* a program that answers later, and a script that stops waiting */
   lib.goccia_unref(evaluate(engine, "asked = []; tell('https://api.example.com/later')"));
   WORKS(goccia_run_pending, engine, -1);

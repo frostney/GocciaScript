@@ -218,8 +218,9 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_config_set_console(goccia_config *co
 GOCCIA_API goccia_status GOCCIA_CALL goccia_config_set_memory_files(goccia_config *config, int64_t max_bytes,
     int32_t max_entries, goccia_error **error);
 
-/* Whether every run is the same: the clocks start at 0, the time zone is UTC and Math.random repeats itself. Time then
-   passes only in goccia_run_pending, which moves the clock instead of waiting. */
+/* Whether every run is the same: the script's clocks stand still at 0, the time zone is UTC and Math.random repeats
+   itself. Timers have a clock of their own, which only goccia_run_pending moves: it goes on to the next timer at once
+   instead of waiting for it. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_config_set_deterministic(goccia_config *config, int32_t enabled,
     goccia_error **error);
 

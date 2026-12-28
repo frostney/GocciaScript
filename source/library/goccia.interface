@@ -235,8 +235,9 @@ max_bytes   : int64
 max_entries : int32
 
 function goccia_config_set_deterministic
-| Whether every run is the same: the clocks start at 0, the time zone is UTC and Math.random repeats itself. Time then
-| passes only in goccia_run_pending, which moves the clock instead of waiting.
+| Whether every run is the same: the script's clocks stand still at 0, the time zone is UTC and Math.random repeats
+| itself. Timers have a clock of their own, which only goccia_run_pending moves: it goes on to the next timer at once
+| instead of waiting for it.
 config  : config
 enabled : bool
 
