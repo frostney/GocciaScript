@@ -364,9 +364,10 @@ and a path from its own bytes as UTF-8 with `Goccia.CLI.Arguments` (`NamesHostPa
 parameters and `AddEnvironmentPath` paths as UTF-8, other environment text in
 the locale's bytes, and inherited entries as they came (`InheritEnvironment`).
 Under UTF-8, malformed bytes and a lone surrogate become U+FFFD; a single-byte
-code page writes a missing character as `?`, drops a lone surrogate, and under
-ASCII reads a byte above 0x7F as U+FFFD. The programs refuse a working directory
-with no UTF-8 name (`HostWorkingDirectoryRefusal`). The unit uses no `cwstring`
+code page writes a missing character and a lone surrogate as `?`, and under
+ASCII reads a byte above 0x7F as U+FFFD. Pass a script's text to `WriteLn` as it
+is: the RTL's `UTF8Encode` drops a lone surrogate. The programs refuse a working
+directory with no UTF-8 name (`HostWorkingDirectoryRefusal`). The unit uses no `cwstring`
 or `setlocale`, iconv only for a code page set explicitly, and ASCII case
 mapping; on WASI every code page is UTF-8.
 
