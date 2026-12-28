@@ -210,20 +210,27 @@ export function verifyModuleIdentity() {
         `mock-${name}-file.test.js`, `unmock-${name}.test.js`, `unmock-${name}-file.test.js`);
       assert.ok(!output.includes("shadows module"), output);
     }
-    // a mock that names nothing fails only an import of it, and the name in a mock is not a load error's name
+    // a mock that names nothing fails only an import of it, and is still told apart as a nested call; a load error names
+    // a module as its import does, never as only a mock does nor by its path
     write("mock-unresolved.test.js", [
       'import { vi } from "vitest";',
       'import { v } from "./real/mocked.mjs";',
       ...["no-such-package", "./no-such-file.mjs"].map((path) => `vi.mock("${path}", () => ({ v: 2 }));`),
       'vi.unmock("named");',
+      'vi.mock("./real/data.json", () => ({ default: 2 }));',
       'test("mock", async () => {',
+      '  vi.mock("./no-such-nested.mjs", () => ({ v: 2 }));',
       "  expect(v).toBe(1);",
+      '  await expect(import("./no-such-file.mjs")).rejects.toThrow(\'Module not found: "./no-such-file.mjs"\');',
+      '  await expect(import("./real/data.json", { with: { type: "json" } })).rejects.toThrow(\'"./real/data.json"\');',
       '  await expect(import("no-such-package")).rejects.toThrow(\'bare module specifier "no-such-package"\');',
-      '  await expect(import("./real/invalid.json", { with: { type: "json" } })).rejects.toThrow("./real/invalid.json");',
+      '  await expect(import("./real/invalid.json", { with: { type: "json" } })).rejects.toThrow(\'"./real/invalid.json"\');',
       "});",
     ]);
     write("real/invalid.json", ["{"]);
-    run(TESTRUNNER, "-P", "--no-progress", "--alias", "named=./real/invalid.json", "mock-unresolved.test.js");
+    const unresolved = run(TESTRUNNER, "-P", "--no-progress", "--alias", "named=./real/invalid.json",
+      "mock-unresolved.test.js");
+    assert.ok(unresolved.includes('A vi.mock("./no-such-nested.mjs") call'), unresolved);
     // a factory's import() and import.meta resolve from the test file's real path, for a module at any address (#3790)
     // whether a file of the same name is beside the mocked module or not
     for (const path of ["real/beside.mjs", "real/inner/beside.mjs"])

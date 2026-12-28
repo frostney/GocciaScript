@@ -9,7 +9,7 @@ import { describe, expect, test, vi } from "vitest";
 
 import { scopedLabel } from "@fixture/scoped-pkg";
 import { scopedDeepLabel } from "@fixture/scoped-pkg/deep";
-import { exportsLabel } from "pkg-exports";
+import { exportsLabel, viaDependency } from "pkg-exports";
 import * as exact from "pkg-exports/sub/exact";
 import { widenName } from "pkg-exports/sub/widen";
 import * as exactFile from "./node_modules/pkg-exports/src/exact.js";
@@ -17,6 +17,7 @@ import * as exactFile from "./node_modules/pkg-exports/src/exact.js";
 vi.mock("@fixture/scoped-pkg", () => ({ scopedLabel: "mocked scope" }));
 vi.mock("pkg-exports/sub/exact", () => ({ exactLabel: "mocked exact" }));
 vi.mock("pkg-exports/sub/widen", () => ({ widenName: "mocked wildcard" }));
+vi.mock("pkg-main", () => ({ mainLabel: "mocked dependency" }));
 
 // the last directive for a file wins, whether it names the package or the file
 vi.mock("./node_modules/pkg-exports/index.js", () => ({ exportsLabel: "not applied" }));
@@ -36,6 +37,10 @@ describe("vi.mock of a package", () => {
   test("the package's name and its file reach one mocked module", async () => {
     expect(exactFile).toBe(exact);
     expect(await import("pkg-exports/sub/exact")).toBe(exact);
+  });
+
+  test("reaches an import inside another package", () => {
+    expect(viaDependency()).toBe("exports>mocked dependency");
   });
 
   test("vi.unmock by the package's name removes a mock named by its file", () => {

@@ -3767,7 +3767,11 @@ begin
   begin
     Candidate := ResolveRelativeVirtualAddress(Spec, Referrer);
     case LookupHostModuleKey(Candidate, Resolved) of
-      1: Exit(1);
+      1:
+      begin
+        NoteImportSpecifier(Resolved, Spec);
+        Exit(1);
+      end;
       -1: Exit(ResolveLookupFailed);
     end;
     { the module beside one the host supplied is the host's as well, never a file of the working directory }
@@ -3797,6 +3801,7 @@ begin
       1:
       begin
         WarnVirtualShadow(Resolved, Candidate);
+        NoteImportSpecifier(Resolved, Spec);
         Exit(1);
       end;
       -1: Exit(ResolveLookupFailed);
