@@ -25135,7 +25135,8 @@ await section("Memory budget: the lists the engine grows for a script stay withi
         label: "a mapped arguments object of 900,000 arguments",
         source: loop("const list = new Array(900000).fill(0); const kept = []; function f(x) { return arguments; }", "kept.push(f.apply(null, list));", ""),
         expected: caught,
-        limits: ["16MiB", "28MiB"],
+        // a pointer is 4 bytes on 32-bit, where the slots and names take 25 MiB with the two lists, not 28
+        limits: ["16MiB", "22MiB"],
         flags: ["--compat-function", "--compat-arguments-object", "--compat-non-strict-mode"],
       },
       {
