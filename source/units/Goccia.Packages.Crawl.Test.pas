@@ -282,9 +282,10 @@ begin
     'mod.js'))).ToBe(
     'module:./a.js module:./b.js module:./c.js module:./d.js module:./e.js');
   Expect<string>(Describe(ExtractLiteralReferences(
-    'import("./a.js", { with: { type: "" } as Attributes, });' + sLineBreak +
-    'import("./b.js", { with: { type: "" } } as Options);' + sLineBreak +
-    'import("./c.js", { with: { type: "" } } satisfies Options,);',
+    'import("./a.js", { with: { type: "" }, },);' + sLineBreak +
+    'import("./b.js", { with: { __proto__: null }, ...options });' +
+    sLineBreak +
+    'import("./c.js", { with: { __proto__: null } as Attributes });',
     'mod.ts'))).ToBe('module:./a.js module:./b.js module:./c.js');
   Expect<string>(Describe(ExtractLiteralReferences(
     'import("./a.txt", { with: { type: "" + "text" } });' + sLineBreak +
@@ -302,6 +303,14 @@ begin
     'mod.js'))).ToBe(
     'data:./a.txt data:./b.txt data:./c.txt data:./d.txt data:./e.txt ' +
     'data:./f.txt data:./g.txt data:./h.txt data:./i.txt');
+  Expect<string>(Describe(ExtractLiteralReferences(
+    'import("./a.txt", { with: { type: "" } as any && attributes });' +
+    sLineBreak +
+    'import("./b.txt", { with: { type: "" } } as any && options);' +
+    sLineBreak +
+    'import("./c.txt", { with: { type: "" } as Map<A, B>, ' +
+    'with: { type: "text" } });',
+    'mod.ts'))).ToBe('data:./a.txt data:./b.txt data:./c.txt');
 end;
 
 { A comma between type arguments does not end a `__proto__` value, and one

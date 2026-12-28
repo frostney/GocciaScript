@@ -348,10 +348,10 @@ begin
 end;
 
 { The index of the `,` or the closing bracket that ends the property value
-  starting at AIndex in an attribute list or in an import call's options, or
-  past the last token when nothing does. After a `<`, or the `<<` of `f<<T>() => T, U>()`, a comma may stand
-  between type arguments, and then ends the value only when an attribute follows
-  it. }
+  starting at AIndex in an attribute list, or past the last token when nothing
+  does. After a `<`, or the `<<` of `f<<T>() => T, U>()`, a comma may stand
+  between type arguments, and then ends the value only when an attribute
+  follows it. }
 function FindValueEnd(const ACursor: TTokenCursor;
   const AIndex: Integer): Integer;
 var
@@ -380,18 +380,6 @@ begin
   end;
 end;
 
-{ Whether the operand before AIndex is a whole argument or property value there,
-  with or without a cast after it. }
-function EndsOperand(const ACursor: TTokenCursor;
-  const AIndex: Integer): Boolean;
-begin
-  Result := ACursor.IsType(AIndex, gttComma) or
-    ACursor.IsType(AIndex, gttRightBrace) or
-    ACursor.IsType(AIndex, gttRightParen) or
-    ACursor.IsType(AIndex, gttAs) or
-    ACursor.IsIdentifier(AIndex, KEYWORD_SATISFIES);
-end;
-
 (* Whether the attribute list whose `}` is at AIndex is all that an import
   call's options hold, so that nothing after it can give another list. *)
 function IsWholeOptions(const ACursor: TTokenCursor;
@@ -399,13 +387,12 @@ function IsWholeOptions(const ACursor: TTokenCursor;
 var
   Last: Integer;
 begin
-  if not EndsOperand(ACursor, AIndex + 1) then
-    Exit(False);
-  Last := FindValueEnd(ACursor, AIndex + 1);
+  Last := AIndex + 1;
   if ACursor.IsType(Last, gttComma) then
     Inc(Last);
   Result := ACursor.IsType(Last, gttRightBrace) and
-    EndsOperand(ACursor, Last + 1);
+    (ACursor.IsType(Last + 1, gttComma) or
+     ACursor.IsType(Last + 1, gttRightParen));
 end;
 
 (* Whether AIndex, an import call's second argument, starts with a literal
@@ -413,12 +400,13 @@ end;
   import is then taken to be of data, because `type` is the only attribute the
   engine accepts. `__proto__: value` sets the list's prototype and names
   nothing, and neither does `type: ""`, so a list with only those is as empty as
-  `{}`, unless the options hold more than the list. Options written another way
-  are not read. *)
+  `{}`. After a `type: ""`, options that go on after the list are taken to be of
+  data. Options written another way are not read. *)
 function HasImportOptions(const ACursor: TTokenCursor;
   const AIndex: Integer): Boolean;
 var
   First: Integer;
+  HasEmptyType: Boolean;
 begin
   Result := False;
   if not (ACursor.IsType(AIndex, gttLeftBrace) and
@@ -428,16 +416,18 @@ begin
      ACursor.IsType(AIndex + 3, gttLeftBrace)) then
     Exit;
   First := AIndex + 4;
+  HasEmptyType := False;
   while IsEmptyType(ACursor, First) or
     (ACursor.IsKey(First, PROP_PROTO) and
      ACursor.IsType(First + 1, gttColon)) do
   begin
+    HasEmptyType := HasEmptyType or IsEmptyType(ACursor, First);
     First := FindValueEnd(ACursor, First + 2);
     if ACursor.IsType(First, gttComma) then
       Inc(First);
   end;
   Result := not ACursor.IsType(First, gttRightBrace) or
-    ((First > AIndex + 4) and not IsWholeOptions(ACursor, First));
+    (HasEmptyType and not IsWholeOptions(ACursor, First));
 end;
 
 { The index of the `from` that ends the clause starting at AIndex, at brace
