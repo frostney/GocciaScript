@@ -6,7 +6,7 @@ unit Goccia.URL.IDNA;
 // for the URL parser's host parser. Its loops whose work grows with the
 // square of a label's length poll the run's limits (CheckNativeWork), and a
 // refusal raises ENativeWorkStopped through its callers.
-// https://www.unicode.org/reports/tr46/tr46-35.html
+// https://www.unicode.org/reports/tr46/tr46-36.html
 // with the RFC 3492 Punycode encoding and the RFC 5892 Appendix A ContextJ
 // and RFC 5893 §2 Bidi rules it refers to.
 

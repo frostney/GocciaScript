@@ -645,7 +645,9 @@ committed. Every build writes the patches to
 patch, as CI checks it. The runner applies them to every suite it runs
 ([What a run pins](#what-a-run-pins)), in CI and locally alike. A run stops once
 the pin includes a correction, because the checkout's commit then has it or a
-changed test it no longer applies to: delete the patch in the bump PR.
+changed test it no longer applies to: delete the patch in the bump PR. A pass
+rate of 100% is therefore the pinned suite with these corrections; the runner
+prints a `Correction:` line for each one before the tests start.
 
 | Patch | From | Corrects |
 |---|---|---|

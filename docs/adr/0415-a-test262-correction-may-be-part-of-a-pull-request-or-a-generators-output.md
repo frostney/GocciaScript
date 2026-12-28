@@ -27,14 +27,16 @@ at `e4a5a93b` fail because they encode 17.0.0: 90 property-escape tests under
 Holding the tables back until test262 moves would tie the engine's conformance to a pull request that can stay open for
 months.
 
-**A correction may be part of a pull request's diff.** It takes only the files the pin needs corrected, and within a
-file only the lines the correction needs. Each line comes from the pull request. The patch is named after the pull
-request and the part: `tc39-test262-5141-string-upper-lower-mapping.patch`.
+**A correction may be part of a pull request's diff.** It takes only the files the pin needs corrected, and leaves out
+a change to such a file that the correction does not need, such as an added flag. Each line it changes, a comment's
+included, is the pull request's. The patch is named after the pull request and the part:
+`tc39-test262-5141-string-upper-lower-mapping.patch`.
 
 **A correction may be the output of a generator test262 imports,** run for the version the engine implements and named
 after the generator and its commit: `unicode-property-escapes-tests-c3271d56-unicode-18.patch`. It holds only the files
-whose data that version changes. Files whose text alone changed in the generator stay as the pin has them: the six
-`non-existent-property-value-*` files are the subject of tc39/test262#5239.
+whose data that version changes. The generator also writes a new year and version into the header of 376 other files,
+and new text into the six `non-existent-property-value-*` files, which are the subject of tc39/test262#5239; those files
+stay as the pin has them.
 
 **A correction's text never comes from this repository.** A test the engine fails for another reason is an engine
 defect, or a report to test262.
@@ -48,9 +50,10 @@ moves the pin.
 
 - The two Unicode 18 patches are 378 KB. They change 94 files and add 6. Of the 94, 91 fail without them, and three
   tests of emoji sequences pass either way, because the pinned ones check fewer sequences.
-- A pass rate of 100% then means the pinned suite with these corrections. The runner's summary names each one it
-  applied.
-- A pull request that changes test262's property-escape tests while the correction is here stops the bump's run, so the
-  bump deletes or regenerates the patch.
+- A pass rate of 100% then means the pinned suite with these corrections. The runner prints a line for
+  each one it applied before the tests start.
+- A test262 change to the lines a correction changes, or to the lines around them, stops the run of the pull request
+  that moves the pin past it, and that pull request deletes or regenerates the patch. A change to other files, as in
+  tc39/test262#5239, does not.
 - A correction taken from an open pull request can differ from what test262 merges. The stop rule finds that at the
   next pin that has it.

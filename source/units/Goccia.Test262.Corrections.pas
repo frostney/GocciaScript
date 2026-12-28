@@ -7,14 +7,16 @@ unit Goccia.Test262.Corrections;
   a part of one, or the output of a generator test262 imports, kept in
   scripts/test262-patches and compiled into the runner by its build, that
   corrects a test the pinned suite still has wrong against the current
-  specification or the Unicode version the engine implements. The runner applies them itself so that every run, in CI or
-  on a contributor's machine, grades the same corrected tests.
+  specification or the Unicode version the engine implements. The runner
+  applies them itself so that every run, in CI or on a contributor's machine,
+  grades the same corrected tests.
 
   A correction goes through `git apply`, the tool that applies it in the
   suite's own checkout, so a test that imports another file of the suite sees
   that file corrected too. Applying is idempotent: a correction an earlier
   run applied is left as it is. One that neither applies nor is already there
-  stops the run, because the pinned test has changed under it, and so does one
+  in full stops the run, because the pinned test has changed under it or only
+  a part of an earlier run's correction is left, and so does one
   the checkout's own commit already has, because the pin has taken its
   change in: either way the patch is due to be deleted. Runners started at
   once on one suite take turns, under a lock named after its physical path. }
@@ -410,7 +412,8 @@ begin
     raise ETest262Correction.CreateFmt(
       'the test262 suite at %s already has the correction %s in its own ' +
       'commit: the pin in scripts/test262-suite-sha.txt includes the ' +
-      'change it makes, so delete it from scripts/test262-patches', [ASuite, AName]);
+      'change it makes, so delete it from scripts/test262-patches',
+      [ASuite, AName]);
   if RunGitApply(ASuite, AName, ['--check'], APatch, [], Output) = 0 then
   begin
     if RunGitApply(ASuite, AName, [], APatch, [], Output) = 0 then
@@ -423,8 +426,10 @@ begin
      ReverseOutput) <> 0 then
     raise ETest262Correction.CreateFmt(
       'the test262 correction %s does not apply to the suite at %s, and it ' +
-      'is not there already: the suite has changed what it corrects. If the ' +
-      'pin in scripts/test262-suite-sha.txt now includes the change it makes, ' +
+      'is not there in full: the suite has changed what it corrects, or ' +
+      'holds a part of an earlier run''s correction. `git stash -u` in the ' +
+      'suite clears such a part. If the pin in ' +
+      'scripts/test262-suite-sha.txt now includes the change it makes, ' +
       'delete it from scripts/test262-patches. git said: %s',
       [AName, ASuite, Trim(Output)]);
   { the working tree has it and the commit does not: an earlier run's }
