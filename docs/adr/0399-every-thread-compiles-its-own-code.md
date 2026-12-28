@@ -36,14 +36,21 @@ instruction itself** (RIP-relative addressing).
   without a lock. No code is seen by another thread, so an engine that ends takes nothing away from one. Several engines
   of a thread (ADR 0387) share the stubs, which read the thread's variables, whichever engine they are at that moment;
   a function's code goes with its engine. The last engine of a thread that compiled frees the stubs and the buffers.
-- **A compiled loop starts at a multiple of 32 bytes** (`JitAlignLoop`). A RIP-relative access is two bytes shorter than
-  one through `%fs`, which moves all code after it. Where a loop then lay decided its speed: on an AMD EPYC 9V45, with
-  not one instruction more, benchmarks that read an object's fields in a short loop ran up to 16% slower. Aligned, they
-  run as before, and code that comes before a loop no longer changes the loop's speed. Multiples of 16 did not do it on
-  the 9V45.
+- **Optimized code keeps its jump targets away from the end of a 64-byte cache line.** A RIP-relative access is two
+  bytes shorter than one through `%fs`, which moves all code after it, and where a jump lands in its line decides the
+  speed of hot code. The benchmark `Richards` of Are We Fast Yet spends nearly half its time in one optimized loop, with
+  the same instructions before and after this change. It ran up to 7% slower, and over 34 placements of that loop on
+  three processors its time followed the number of cache lines the processor enters (correlation 0.75).
+  - A loop's header starts at a line, in both tiers (`JitAlignLine`).
+  - Another target that would leave 16 bytes or fewer in its line starts at the next one, in the optimizing tier
+    (`JitAlignTarget`). In the baseline tier the same rule gained nothing and made its code 6% longer.
+  - Either part alone is not enough. With loops aligned to 32 bytes and nothing else, `Richards` ran 5 to 6% slower on
+    Intel's Xeon 8573C and 6975P-C. With the rule for other targets and loops left where they fell, benchmarks that
+    read an object's fields in a short loop ran up to 27% slower on an AMD EPYC 9V45 in one of five placements; with
+    loops at a line it was up to 10%, and with loops at 32 bytes up to 30%.
 - **The checks at a back edge and of the instruction count compare with `r13`,** whose low half is zero in compiled
-  code. Intel's processors run a compare and its branch as one step, but not when the compare has both a RIP-relative
-  operand and a constant.
+  code. A compare of a RIP-relative operand with a constant takes two places in the cache of decoded instructions of
+  Intel's Sandy Bridge processors, one with a register takes one.
 - **Compiled code reads a missing property without the engine's help.** `JitICGetHitCode` finds the key's absence in the
   engine-wide cache also while the property's own cache has room. Before, each such read called `ICGetMiss`.
 - **Without a place, the engine interprets.** When the address space near the block is taken, or the system refuses the
@@ -55,15 +62,15 @@ instruction itself** (RIP-relative addressing).
 ## Alternatives
 
 Each was built into the engine and run on the 438 benchmarks, in a program and in a library opened with `dlopen`, on six
-runners with five models of processor, five runs at another place of the stack each. The figures are the geometric means
-of the medians against the program as it was:
+runners with five models of processor, five runs at another place of the stack each. The figures are geometric means of
+the medians, in the program against the program as it was, in the library against the library with the choice:
 
 | How compiled code reaches the variables | In a program | In a library |
 | --- | ---: | ---: |
 | `%fs` and a constant, as before | 1.000 | does not work |
-| `%gs`, set to the block on every way in and back on every way out | 1.000 | 0.862 |
-| A base register of the engine's own (`r15`) | 0.997 | 0.861 |
-| RIP-relative, the choice | 1.000 | 0.865 |
+| `%gs`, set to the block on every way in and back on every way out | 1.000 | 0.997 |
+| A base register of the engine's own (`r15`) | 0.997 | 0.995 |
+| RIP-relative, the choice | 1.000 | 1.000 |
 
 - **`%gs`** costs on each way in and out: 11 to 29 ns with the instructions that read and write it directly, and 0.4 to
   1.3 µs with the system call that older kernels and processors need. A signal handler of the host's that arrives while
@@ -72,6 +79,10 @@ of the medians against the program as it was:
 - **The distance from `%fs`, read when the library is loaded,** works only for variables in the block that the system
   reserves at the start of the process. It keeps at most a few hundred bytes free there for libraries that come later,
   and the engine has 84 KiB of variables. The distance to a block of its own differs from thread to thread.
+- **`%fs` where it reaches, RIP-relative elsewhere,** keeps two forms of every access. A small test that counts a
+  variable down in memory took 2.5 ns a step through RIP-relative addresses on a Xeon 8573C and 0.5 ns through `%fs`;
+  on an EPYC 9V45 it was 0.25 ns and 1.7 ns. The engine's programs show no such difference: on the 8573C the two forms
+  ran the 14 programs of Are We Fast Yet, `closures.js` and `csv.js` equally fast (0.9997).
 - **A lock around one shared compiler** would keep one copy of the code, but the code of every thread would then need the
   variables' address handed to it, which is the base register again.
 
@@ -84,15 +95,43 @@ of the medians against the program as it was:
   Moved apart by 1 to 33, 48, 64 and 80 bytes more, they were slow at 16, 32, 48, 64 and 80, in between at 15 and 17, and
   fast at the others. What in the processor does it is not known. A change of an instruction's length can bring it about
   or end it, so compare such a loss at other distances before looking for more work.
-- A program runs the 438 benchmarks at 1.001 to 1.008 times its speed before (geometric means on ten machines with five
-  models of processor, five layouts of the program each). Benchmarks that read a missing property gain 11 to 51%. Some
-  short ones lose: `recursive sum to 50` of `closures.js` up to 8% on an Intel Xeon 8573C, where it depends on the place
-  of its code, the parsers of `csv.js` up to 7% on the same processor, and `await` in `async-await.js` up to 8% on an
-  EPYC 7763. No benchmark's ranges lie apart on the slower side on more than two of the five models.
-- A library runs scripts compiled, at 0.84 to 0.88 of the program's speed on the 438 benchmarks, depending on the
-  processor. Compiled code is not what differs. The engine's own Pascal code asks the system for the address of its
-  variables once in each routine that uses one (`__tls_get_addr`), and small routines, such as those that allocate or
-  read a property, do little else. Building a program as position-independent code, without that call, costs it about 1%.
+- A program runs the benchmark suite in 0.988 to 0.998 of its time before and Are We Fast Yet in 0.976 to 0.998
+  (geometric means for each machine, 10 with 15 placements of the engine and the stack, 14 with five). Code compiled in
+  the suite and in Are We Fast Yet is 0.9% longer than with loops aligned to 32 bytes. These gain the most, as time
+  against the time before; `with defaults` and its like read a missing property:
+
+  | Benchmark | Intel 6975P-C | Intel 8573C | Intel 8370C | EPYC 7763 | EPYC 9V45 |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | `destructuring.js`: `with defaults` | 0.69 | 0.69 | 0.65 | 0.78 | 0.70 |
+  | `destructuring.js`: `map with defaults in destructuring` | 0.88 | 0.88 | 0.90 | 0.88 | 0.92 |
+  | `property-access.js`: `mixed-shape literals across 1000 literals` | 0.85 | 0.77 | 0.99 | 0.97 | 0.98 |
+  | `objects.js`: `create simple object` | 0.88 | 0.85 | 0.94 | 0.94 | 1.00 |
+  | `arraybuffer.js`: `ArrayBuffer.isView` | 0.91 | 0.92 | 0.96 | 0.90 | 0.96 |
+  | `error-event.js`: `empty ErrorEvent` | 0.93 | 0.91 | 0.95 | 0.93 | 0.91 |
+  | `numbers.js`: `integer arithmetic` | 0.90 | 0.89 | 1.00 | 0.93 | 1.01 |
+  | `destructuring.js`: `object parameter` | 0.92 | 0.94 | 0.90 | 1.01 | 0.95 |
+  | `modules.js`: `read multiple JSON properties` | 0.93 | 0.98 | 0.89 | 0.95 | 0.95 |
+  | `typed-arrays.js`: `reduce (sum)` | 1.00 | 1.01 | 0.95 | 0.79 | 1.00 |
+  | Are We Fast Yet: `Richards` | 0.95 | 0.94 | 0.97 | 0.96 | 0.95 |
+  | Are We Fast Yet: `List` | 0.88 | 0.98 | 0.90 | 1.04 | 0.97 |
+  | Are We Fast Yet: `Bounce` | 0.94 | 0.94 | 0.96 | 1.00 | 0.98 |
+
+  These are more than 3% slower, as the median of the machines with that processor:
+
+  | Processor | Benchmark and its time against the time before |
+  | --- | --- |
+  | Intel Xeon 6975P-C | `classes.js`: `inherited static getter` 1.06; `typed-arrays.js`: `indexOf()` 1.05; `atomics.js`: `load and store Int32Array` 1.04; `uint8array-encoding.js`: `medium (450 bytes)` 1.04; `json.js`: `parse nested object` 1.03, `parse simple object` 1.03 |
+  | Intel Xeon 8573C | `intl.js`: `sort short string list` 1.17; `float16array.js`: `reverse()` 1.16, `slice()` 1.11, `toSorted()` 1.03; `typed-arrays.js`: `indexOf()` 1.10, `reverse()` 1.08, `slice()` 1.03; `closures.js`: `recursive sum to 50` 1.04; `uint8array-encoding.js`: `large (4096 bytes)` 1.04; `csv.js`: `stringify array of objects` 1.04, `stringify array of arrays` 1.03; `weak-collections.js`: `get lookups (50 entries)` 1.03; Are We Fast Yet: `Permute` 1.03; `json.js`: `parse nested object` 1.03; `numbers.js`: `Number.isNaN` 1.03 |
+  | Intel Xeon 8370C | `float16array.js`: `reverse()` 1.08; `json.js`: `parse nested object` 1.04 |
+  | AMD EPYC 7763 | `float16array.js`: `slice()` 1.10; `objects.js`: `property read` 1.09; `strings.js`: `indexOf and includes` 1.08, `identity tag, no substitutions` 1.06, `trim operations` 1.04, `string concatenation` 1.04, `toUpperCase and toLowerCase` 1.04, `slice and substring` 1.04; `temporal.js`: `Duration.total days relative to PlainDate` 1.07; `generators.js`: `for...of over object generator` 1.05, `class generator method` 1.04; `file.js`: `slice of a File` 1.05; `csv.js`: `stringify array of arrays` 1.05; `arraybuffer.js`: `byteLength access` 1.05; `for-of.js`: `for...of with Set (10 elements)` 1.04; `collections.js`: `delete entries` 1.04, `evict first value with for...of break (2,000 adds, 100 kept)` 1.04, `evict first key (2,000 sets, 100 kept)` 1.04; Are We Fast Yet: `List` 1.04; `closures.js`: `fn.call` 1.04, `fn.apply` 1.03; `destructuring.js`: `with renaming` 1.04, `swap variables` 1.03; `classes.js`: `private field access` 1.04, `50 instances via Array.from` 1.03; `regexp.js`: `test() on a global regex` 1.03 |
+  | AMD EPYC 9V45 | `regexp.js`: `match() with global regex` 1.08, `RegExp(existingRegex) returns the same regex` 1.05, `search() with regex` 1.05; `tsv.js`: `stringify array of arrays` 1.08, `stringify array of objects` 1.07; `async-await.js`: `await with try/catch` 1.08, `await non-Promise value` 1.06, `single await` 1.05, `nested async function call` 1.04; `arrays.js`: `map inside map (5x5)` 1.07, `flatMap` 1.05, `filter inside map (5x10)` 1.04, `flat nested array` 1.03; `destructuring.js`: `map with array destructuring` 1.06, `filter with array destructuring` 1.04, `map with nested destructuring` 1.04; `classes.js`: `private field decorator` 1.06; `atomics.js`: `notify with no waiters` 1.05; `strings.js`: `tag with 3 substitutions` 1.04, `tag accessing .raw array` 1.03; `weak-collections.js`: `has checks (50 entries)` 1.04; `for-of.js`: `for-await-of with sync array` 1.04; `numbers.js`: `Number.isFinite` 1.03; `property-access.js`: `class instance fields across 1000 instances` 1.03, `object literal fields across 1000 literals` 1.03; `csv.js`: `parse 10-row CSV` 1.03 |
+
+  None of them does more work: each runs at most 0.3% more instructions than before, not counting the no-ops in front of
+  loops (0.5% in `Permute`, 0.6% in `List`). Many run at two speeds, before and now, depending on where the engine's own
+  code and the stack lie, so in all but those two programs the slowest placement before is slower than the fastest now.
+  On the 7763, `slice()` of `float16array.js` has its slow speed in all 15 placements, and had it in 8 or 9 before.
+- A library runs scripts compiled, by the same code as a program. The engine's own Pascal code still asks the system for
+  the address of its variables once in each routine that uses one (`__tls_get_addr`), which a program does not have to.
 - Each thread that compiles has the code, the stubs and the compiler's buffers for itself.
   A host whose threads each make an engine and run one script, medians of seven runs on four cores of an AMD EPYC
   9V45. Before, the main thread held the JIT, as in any host that did not hand it on, so no script was compiled:
