@@ -150,8 +150,15 @@ uses
 
   Goccia.FileUtils,
   Goccia.JSONParser,
+  Goccia.NumberBits,
   Goccia.NumericText,
   Goccia.TextSemantics;
+
+const
+  { the repeatable key whose config values are read again from the config's
+    own text, as UTF-16, rather than from the option (Goccia.CLI.FileEngine's
+    DefineVirtualModules): a value with an unpaired surrogate loses nothing }
+  CONFIG_KEY_READ_AGAIN_FROM_CONFIG = 'module';
 
 { ── Parser registry ────────────────────────────────────────── }
 
@@ -460,7 +467,7 @@ var
 begin
   FormatSettings := CreateInvariantFormatSettings;
   if (not IsNan(AValue)) and (not IsInfinite(AValue)) and
-     (Frac(AValue) = 0) and (Abs(AValue) < LARGEST_PRINTED_WHOLE) then
+     IsWhole(AValue) and (Abs(AValue) < LARGEST_PRINTED_WHOLE) then
     Result := Format('%.0f', [AValue], FormatSettings)
   else
     Result := FloatToStr(AValue, FormatSettings);
@@ -578,6 +585,22 @@ begin
       raise TParseError.CreateFmt(
         '%s: "%s" must be a value or an array of values',
         [ConfigEntryLocation(AEntry), AEntry.Key]);
+    { A repeatable option holds its values as 8-bit text, which puts U+FFFD
+      in place of an unpaired surrogate: such a value would name another
+      file, or be another text, than the one written (ADR 0372). A config's
+      "module" definitions are read again from the config as UTF-16, never
+      from the option, so they keep every code unit. }
+    if not IsWellFormedUTF16(AEntry.Value) and
+       (AEntry.Key <> CONFIG_KEY_READ_AGAIN_FROM_CONFIG) then
+    begin
+      if AOption.NamesHostPath then
+        raise TParseError.Create(ConfigEntryLocation(AEntry) + ': "' +
+          AEntry.Key + '" names ' + AEntry.Value + ' (' +
+          HOST_PATH_MALFORMED_REASON + ')');
+      raise TParseError.Create(ConfigEntryLocation(AEntry) + ': "' +
+        AEntry.Key + '" holds an unpaired surrogate, which the option ' +
+        'cannot keep: ' + AEntry.Value);
+    end;
   end
   else if AEntry.Kind in [cvkUnsupported, cvkObject] then
     raise TParseError.CreateFmt(

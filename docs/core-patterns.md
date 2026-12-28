@@ -55,7 +55,7 @@ function Atomics_Pause(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var V: TValue;
 begin
   V := Arg(Args, Argc, 1);
-  if (V <> VUndefined) and (not IsNumber(V) or IsNaN(NumOf(V)) or IsInfinite(NumOf(V)) or (Frac(NumOf(V)) <> 0)) then
+  if (V <> VUndefined) and (not IsNumber(V) or IsNaN(NumOf(V)) or IsInfinite(NumOf(V)) or not IsWhole(NumOf(V))) then
     Exit(ThrowTypeError('Atomics.pause argument must be an integral Number'));
   ReadWriteBarrier;
   Res := VUndefined;
@@ -140,7 +140,7 @@ A realm's intrinsics live in threadvars while the realm runs (ES2026 §9.3). Eac
 procedure InitAtomics;
 begin
   AddRoot(@SharedBufferProto); AddRoot(@AtomicsObj); AddRoot(@Scratch); AddRoot(@AsyncPromises); AddRoot(@SABCtor);
-  RealmVals([@SharedBufferProto, @AtomicsObj, @SABCtor]);
+  RealmVals([@SharedBufferProto, @AtomicsObj, @SABCtor, @Scratch]);
   if not RealmInit then
   begin
     { the agent's Atomics.waitAsync waiters }

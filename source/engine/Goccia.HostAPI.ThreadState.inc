@@ -6,6 +6,7 @@ ThreadStateAdd(TestReporterOn, SizeOf(TestReporterOn), 'Goccia.HostAPI.TestRepor
 ThreadStateAdd(BenchProgress, SizeOf(BenchProgress), 'Goccia.HostAPI.BenchProgress');
 ThreadStateAdd(BenchDescribeThrown, SizeOf(BenchDescribeThrown), 'Goccia.HostAPI.BenchDescribeThrown');
 ThreadStateAdd(MockModules, SizeOf(MockModules), 'Goccia.HostAPI.MockModules');
+ThreadStateAdd(MockSourceName, SizeOf(MockSourceName), 'Goccia.HostAPI.MockSourceName');
 ThreadStateAdd(HoistFile, SizeOf(HoistFile), 'Goccia.HostAPI.HoistFile');
 ThreadStateAdd(HoistSource, SizeOf(HoistSource), 'Goccia.HostAPI.HoistSource');
 ThreadStateAdd(SharedV, SizeOf(SharedV), 'Goccia.HostAPI.SharedV');
@@ -52,6 +53,9 @@ ThreadStateAdd(DataRefused, SizeOf(DataRefused), 'Goccia.HostAPI.DataRefused');
 ThreadStateAdd(GuestLoadsOn, SizeOf(GuestLoadsOn), 'Goccia.HostAPI.GuestLoadsOn');
 ThreadStateAdd(HostRealm, SizeOf(HostRealm), 'Goccia.HostAPI.HostRealm');
 ThreadStateAdd(HostAnnexB, SizeOf(HostAnnexB), 'Goccia.HostAPI.HostAnnexB');
+ThreadStateAdd(HostShadowRealm, SizeOf(HostShadowRealm), 'Goccia.HostAPI.HostShadowRealm');
+ThreadStateAdd(HostIsWhole, SizeOf(HostIsWhole), 'Goccia.HostAPI.HostIsWhole');
+ThreadStateAdd(HostRealmBytes, SizeOf(HostRealmBytes), 'Goccia.HostAPI.HostRealmBytes');
 ThreadStateAdd(ManifestWritten, SizeOf(ManifestWritten), 'Goccia.HostAPI.ManifestWritten');
 ThreadStateAdd(ManifestPath, SizeOf(ManifestPath), 'Goccia.HostAPI.ManifestPath');
 ThreadStateAdd(AbortedManifestPath, SizeOf(AbortedManifestPath), 'Goccia.HostAPI.AbortedManifestPath');

@@ -19,7 +19,7 @@ implementation
 
 uses
   SysUtils, Math, DateUtils, Goccia.TimingUtils, Goccia.VM, Goccia.Builtins, Goccia.EngineFault,
-  Goccia.ThreadState;
+  Goccia.NumberBits, Goccia.ThreadState;
 
 const
   okDate = 18;
@@ -590,7 +590,7 @@ begin
   if IsDouble(V) then
   begin
     D := DoubleOf(V);
-    if not IsNaN(D) and not IsInfinite(D) and (Frac(D) = 0) and (Abs(D) <= 9007199254740991.0) then Res := VTrue;
+    if not IsNaN(D) and not IsInfinite(D) and IsWhole(D) and (Abs(D) <= 9007199254740991.0) then Res := VTrue;
   end;
   Result := True;
 end;
@@ -763,7 +763,7 @@ var C, G: TValue; M: TValue;
 begin
   AddRoot(@DateProto); AddRoot(@WeakMapProto); AddRoot(@WeakSetProto); AddRoot(@Scratch); AddRoot(@Scratch2);
   AddRoot(@SymbolRegistry);
-  RealmVals([@DateProto, @WeakMapProto, @WeakSetProto]);
+  RealmVals([@DateProto, @WeakMapProto, @WeakSetProto, @Scratch, @Scratch2]);
   { 20.4.2.2: the GlobalSymbolRegistry is shared by all realms }
   if not RealmInit then SymbolRegistry := MkPtr(NewPlainObject(VNull, 8));
 

@@ -233,6 +233,7 @@ uses
   Goccia.EngineFault,
   Goccia.FileExtensions,
   Goccia.FileUtils,
+  Goccia.TextEncoding,
   Goccia.TextFiles;
 
 const
@@ -262,15 +263,14 @@ const
   FORM_FEED_CHARACTER = #12;
   CARRIAGE_RETURN_CHARACTER = #13;
   SPACE_CHARACTER = ' ';
-  { ECMAScript WhiteSpace beyond ASCII, and both non-ASCII LineTerminators. A
-    `//` comment and a string literal end at U+2028 or U+2029 exactly as they
-    end at a newline. }
+  { ECMAScript WhiteSpace beyond ASCII. Its LineTerminators, U+2028 and U+2029
+    among them, are IsSourceLineTerminator's (Goccia.TextEncoding): a `//`
+    comment and a string literal end at U+2028 or U+2029 exactly as they end
+    at a newline. }
   NO_BREAK_SPACE_CHARACTER = #$00A0;
   OGHAM_SPACE_MARK_CHARACTER = #$1680;
   FIRST_PUNCTUATION_SPACE_CHARACTER = #$2000;
   LAST_PUNCTUATION_SPACE_CHARACTER = #$200A;
-  LINE_SEPARATOR_CHARACTER = #$2028;
-  PARAGRAPH_SEPARATOR_CHARACTER = #$2029;
   NARROW_NO_BREAK_SPACE_CHARACTER = #$202F;
   MEDIUM_MATHEMATICAL_SPACE_CHARACTER = #$205F;
   IDEOGRAPHIC_SPACE_CHARACTER = #$3000;
@@ -347,16 +347,6 @@ type
   public
     function Parse(const AText: string): TGocciaPackageManifest;
   end;
-
-{ The four characters ECMAScript ends a line at. A `//` comment and a quoted
-  string both stop here, U+2028 and U+2029 included. }
-function IsSourceLineTerminator(const ACharacter: Char): Boolean;
-begin
-  Result := (ACharacter = LINE_FEED_CHARACTER) or
-    (ACharacter = CARRIAGE_RETURN_CHARACTER) or
-    (ACharacter = LINE_SEPARATOR_CHARACTER) or
-    (ACharacter = PARAGRAPH_SEPARATOR_CHARACTER);
-end;
 
 { Everything ECMAScript counts as WhiteSpace or LineTerminator — what may sit
   between two tokens without being either of them. }
@@ -648,7 +638,7 @@ var
   end;
 
 begin
-  if HostPathHasNul(APath) then
+  if HostPathIsMalformed(APath) then
     Exit(True);
   PathLength := Length(APath);
   SegmentStart := 1;
@@ -910,7 +900,7 @@ var
 begin
   APackageName := '';
   ASubpath := '';
-  if (ASpecifier = '') or HostPathHasNul(ASpecifier) then
+  if (ASpecifier = '') or HostPathIsMalformed(ASpecifier) then
     Exit(False);
   if ASpecifier[1] in ['.', '/', '\', '#'] then
     Exit(False);

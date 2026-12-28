@@ -291,7 +291,9 @@ jobs:
         run: lwpt build --mode release engine runner bundler fuzzharness
 
       - name: Build the shared library and use it from C
+        # lwpt brings the header and the export list up to date itself, so they are compared before it runs
         run: |
+          ./scripts/library/generate-interface.pas --check
           lwpt build --mode release goccia
           scripts/library/library-test.sh build/engine/goccia
 
@@ -750,6 +752,14 @@ jobs:
             -obuild/intrinsics-tenured-test scripts/engine/intrinsics-tenured-test.pas
           timeout 120 build/intrinsics-tenured-test
 
+      - name: An embedder's further realms have web globals of their own, and meet the memory limit
+        run: |
+          scripts/engine/unit-fpc.sh engine \
+            -obuild/host-realms-test scripts/engine/host-realms-test.pas
+          timeout 120 build/host-realms-test
+          GOCCIA_LAZY_SETUP=0 timeout 120 build/host-realms-test
+          GOCCIA_NURSERY_KB=16 timeout 120 build/host-realms-test
+
       - name: Temporal, Intl, the host modules and the web platform set up on first use read as the eager engine's, in every profile and with the JIT
         # the whole test links the runner's units, whose snapshot holds the host's preludes, as the shipped programs do;
         # against the engine target's units each of its 2,100 engines compiles them again, so only the first uses run so
@@ -816,6 +826,12 @@ jobs:
           scripts/engine/unit-fpc.sh engine \
             -obuild/free-templates-test scripts/engine/free-templates-test.pas
           timeout 60 build/free-templates-test
+
+      - name: An embedder's bytecode is read function by function, on the first call
+        run: |
+          scripts/engine/unit-fpc.sh engine \
+            -obuild/lazy-bytecode-bodies-test scripts/engine/lazy-bytecode-bodies-test.pas
+          timeout 60 build/lazy-bytecode-bodies-test
 
       - name: Embedders can opt in to Vitest with module-only tests
         run: |

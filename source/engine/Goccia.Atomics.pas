@@ -56,7 +56,7 @@ implementation
 
 uses
   Goccia.Builtins2, Goccia.Promise, Goccia.ThreadCleanupRegistry,
-  Goccia.ThreadState;
+  Goccia.NumberBits, Goccia.ThreadState;
 
 threadvar
   SharedBufferProto: TValue;
@@ -108,7 +108,7 @@ var D: Double;
 begin
   if V = VUndefined then begin R := 0; Exit(True); end;
   if not ToNumberV(V, D) then Exit(False);
-  if IsNaN(D) then D := 0 else D := Int(D);
+  if IsNaN(D) then D := 0 else D := WholePart(D);
   if (D < 0) or (D > 9007199254740991.0) then Exit(ThrowError('RangeError', 'Invalid index'));
   R := Trunc(D);
   Result := True;
@@ -118,7 +118,7 @@ end;
 function ToIntegerOrInf(V: TValue; var D: Double): Boolean;
 begin
   if not ToNumberV(V, D) then Exit(False);
-  if IsNaN(D) then D := 0 else if not IsInfinite(D) then D := Int(D);
+  if IsNaN(D) then D := 0 else if not IsInfinite(D) then D := WholePart(D);
   if D = 0 then D := 0;   { -0 -> +0 }
   Result := True;
 end;
@@ -705,7 +705,7 @@ function Atomics_Pause(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var V: TValue;
 begin
   V := Arg(Args, Argc, 1);
-  if (V <> VUndefined) and (not IsNumber(V) or IsNaN(NumOf(V)) or IsInfinite(NumOf(V)) or (Frac(NumOf(V)) <> 0)) then
+  if (V <> VUndefined) and (not IsNumber(V) or IsNaN(NumOf(V)) or IsInfinite(NumOf(V)) or not IsWhole(NumOf(V))) then
     Exit(ThrowTypeError('Atomics.pause argument must be an integral Number'));
   ReadWriteBarrier;
   Res := VUndefined;
@@ -728,7 +728,7 @@ procedure InitAtomics;
 var Sym, C, Tag: TValue; TagKey: PStr;
 begin
   AddRoot(@SharedBufferProto); AddRoot(@AtomicsObj); AddRoot(@Scratch); AddRoot(@AsyncPromises); AddRoot(@SABCtor);
-  RealmVals([@SharedBufferProto, @AtomicsObj, @SABCtor]);
+  RealmVals([@SharedBufferProto, @AtomicsObj, @SABCtor, @Scratch]);
   if not RealmInit then
   begin
     { the agent's Atomics.waitAsync waiters }

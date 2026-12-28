@@ -389,6 +389,10 @@ threadvar
     (Goccia.Clone) }
   LimitTimersEnd: Boolean;
 
+{ ends the threads of the timers that wait for a run, which no engine needs: before a library with the engine is
+  unloaded, because a thread cannot end while the system unloads it. From any thread }
+procedure EndIdleLimitTimers;
+
 { Execution limits for the next run: a timeout in milliseconds and an instruction budget, each 0 for none. A spent
   limit aborts the run: a pending Error ('Execution timed out after Nms', 'Execution exceeded instruction limit
   of N') that no handler catches, with Aborting set. LimitsDisarm ends them (and clears an abort) but preserves a
@@ -973,6 +977,11 @@ procedure RealmInts(const P: array of Pointer);
 procedure SwitchRealm(R: Integer);
 { 9.3.1 InitializeHostDefinedRealm for a new realm, left as the running realm's sibling: R its index }
 function CreateRealm(var R: Integer): Boolean;
+{ the realm made last, NewR, whose set-up could not finish or did not fit: dropped, and Old the running realm.
+  Nothing may refer to a function of it any more (Goccia.LazySetup ForgetDroppedRealms) }
+procedure AbandonRealm(Old, NewR: Integer);
+{ how many realms the engine has, the first one included }
+function RealmCount: Integer;
 { deferred set-up code (Goccia.LazySetup, ADR 0266): F called with no arguments as the engine's set-up calls its
   preludes, wherever a script is when it runs. No limit is charged or checked meanwhile: instructions are not counted,
   the deadline waits (the run gets the time back), the memory limit, the frame bound and a host's abort request are
@@ -1046,7 +1055,7 @@ uses
   {$IFDEF LINUX}Syscall, {$ENDIF}Classes, Goccia.NumericText, Goccia.NativeStackBounds, Goccia.Coverage, Goccia.Error.Messages,
   Goccia.Error.Suggestions, Goccia.NativeLimits, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.DiagnosticPaths,
   Goccia.LazySetup, Goccia.NumberExponentiation, Goccia.NumberRemainder,
-  Goccia.ThreadState;
+  Goccia.NumberBits, Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -1265,15 +1274,14 @@ begin
   if FWaitEvent <> nil then RTLEventSetEvent(FWaitEvent);
 end;
 
+{ without try, though nothing here raises: it writes a thread variable, and a host's thread that only stops engines must
+  have none of the runtime's (goccia_stop) }
 procedure TRunAbortSignal.Request;
 begin
   EnterCriticalSection(FLock);
-  try
-    InterlockedExchange(FRequested, 1);
-    Publish;
-  finally
-    LeaveCriticalSection(FLock);
-  end;
+  InterlockedExchange(FRequested, 1);
+  Publish;
+  LeaveCriticalSection(FLock);
 end;
 
 procedure TRunAbortSignal.Bind(AInterrupt, AFrameLimit: PLongInt);
@@ -2686,16 +2694,18 @@ begin
   {$IFDEF GOCCIA_NO_THREADS}T.Free;{$ELSE}EndLimitTimer(T);{$ENDIF}
 end;
 
-{$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
 procedure EndIdleLimitTimers;
+{$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
 var T: TLimitTimer;
+{$ENDIF}
 begin
+  {$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
   repeat
     T := TakeIdleLimitTimer;
     if T <> nil then EndLimitTimer(T);
   until T = nil;
+  {$ENDIF}
 end;
-{$ENDIF}
 
 { the reserve this engine did not spend goes back to the job, and the engine lets go of the budget: when its limits
   disarm, and when the VM or its thread ends with them still armed }
@@ -3138,11 +3148,17 @@ begin
     if R < Length(PreludePriv[I].Taken) then PreludePriv[I].Taken[R] := 0;
 end;
 
-{ a realm whose set-up could not finish (its preludes ran out of native stack): dropped, and the caller's realm back }
+function RealmCount: Integer;
+begin
+  Result := Length(Realms);
+  if Result = 0 then Result := 1;   { (the list starts with the second one) }
+end;
+
 procedure AbandonRealm(Old, NewR: Integer);
 begin
   RealmInit := False;
-  LoadRealm(Old);
+  { (the running realm's state is in the threadvars alone, not in its saved copy) }
+  if CurRealm <> Old then LoadRealm(Old);
   CurRealm := Old;
   SetLength(Realms, NewR);
 end;
@@ -6907,7 +6923,7 @@ begin
     if D > 0 then Exit(-1);
     Exit(1);
   end;
-  T := Int(D);
+  T := WholePart(D);
   C := ValueToBig(Big).Compare(TBigInteger.FromDouble(T));
   if C < 0 then Exit(-1);
   if C > 0 then Exit(1);
@@ -11295,10 +11311,7 @@ begin
        (O^.Shape^.Keys[O^.Shape^.Count - 1] = IC^.Key) and (IC^.Depth = ProtoEpoch) and not AddICUnsafe then
     begin
       { Goccia.Core ProtoChanged forgets it when a prototype gains a setter or read-only property }
-      IC^.Shape := PShape(PtrOf(VB));
-      IC^.NewShape := O^.Shape;
-      IC^.Slot := O^.Shape^.Count - 1;
-      IC^.DblNoted := 0;
+      CacheAddTransition(IC, O^.Shape);
       if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
     end;
     Exit(True);
@@ -12104,10 +12117,7 @@ LReload:
             if (O^.OKind = okPlain) and not O^.Shape^.IsDict and (O^.Shape^.Parent = PShape(PtrOf(VB))) and
                (O^.Shape^.Count > 0) and (O^.Shape^.Keys[O^.Shape^.Count - 1] = Key) then
             begin
-              IC^.Shape := PShape(PtrOf(VB));
-              IC^.NewShape := O^.Shape;
-              IC^.Slot := O^.Shape^.Count - 1;
-              IC^.DblNoted := 0;
+              CacheAddTransition(IC, O^.Shape);
               V := R[(I shr 24) and $FFFF];
               if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
             end;
