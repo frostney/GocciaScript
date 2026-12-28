@@ -617,8 +617,9 @@ console.log(r303.method)
 " "GET" \
   "--allow-net=POST 127.0.0.1,GET+HEAD localhost,GET+HEAD private"
 
+# The array fits under the limit and its copy for the request does not, each by more than what the engine holds at start.
 check_with "POST request body past --max-memory rejects with RangeError" "--max-memory=5MiB" 0 "
-const big = new Uint8Array(2 * 1024 * 1024)
+const big = new Uint8Array(3 * 1024 * 1024)
 try {
   await fetch('${BASE}/echo', { method: 'POST', body: big })
   console.log('sent')
