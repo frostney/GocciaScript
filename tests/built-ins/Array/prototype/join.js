@@ -151,3 +151,75 @@ describe("Array.prototype.join of many elements", () => {
     expect(array.join()).toBe(Array.from({ length: LENGTH }, (_, i) => i).join());
   });
 });
+
+describe("Array.prototype.join of a deep nest", () => {
+  // arrays being joined are searched another way once they are many
+  const DEPTH = 300;
+  const nest = (inner, levels = DEPTH) => Array.from({ length: levels }).reduce((value) => [value], inner);
+  const depths = [1, 14, 15, 16, 17, 18, 31, 32, 33, 64, 65, DEPTH];
+
+  test("joins to its innermost elements", () => {
+    for (const levels of depths) expect(nest([1, [2, 3]], levels).join()).toBe("1,2,3");
+  });
+
+  test("a cycle back to any of its levels joins as empty", () => {
+    for (const levels of depths) {
+      const innermost = [1];
+      const all = [innermost];
+      for (const _ of Array(levels)) all.unshift([all[0]]);
+      innermost.push(...all, 2);
+      expect(all[0].join()).toBe("1," + ",".repeat(all.length) + "2");
+      // and each level can be joined again afterwards
+      innermost.length = 1;
+      for (const array of all) expect(array.join()).toBe("1");
+    }
+  });
+
+  test("arrays beside each other are joined each time they are met", () => {
+    const shared = nest(["s"], 40);
+    expect(nest([shared, shared, [shared]], 40).join()).toBe("s,s,s");
+  });
+
+  test("a cycle is found after elements that allocate much", () => {
+    const outer = [];
+    const churn = { toString: () => String(Array.from({ length: 20000 }, (_, i) => ({ i })).length) };
+    const level = (inner) => [churn, inner, outer];
+    outer.push(Array.from({ length: 40 }).reduce(level, ["x"]));
+    const parts = outer.join().split(",");
+    expect(parts.filter((part) => part === "20000").length).toBe(40);
+    expect(parts.filter((part) => part === "").length).toBe(40);
+    expect(parts.length).toBe(81);
+  });
+
+  test("a cycle through a getter, a proxy and a toString that joins again joins as empty", () => {
+    const outer = [];
+    const getter = { length: 1, get 0() { return outer; }, toString: Array.prototype.join };
+    const again = { toString: () => "<" + outer.join() + ">" };
+    outer.push(nest([getter, new Proxy(outer, {}), again], 40));
+    const proxied = outer.join();
+    // the proxy is another object than its target, so its own join starts, and its elements are met inside it
+    expect(proxied.startsWith(",")).toBe(true);
+    expect(proxied.endsWith("<>")).toBe(true);
+    const plain = [];
+    plain.push(nest([getter, again], 40));
+    outer.length = 0;
+    outer.push(plain[0]);
+    expect(outer.join()).toBe(",<>");
+  });
+
+  test("a conversion that throws deep inside leaves no level marked", () => {
+    const thrower = { fail: true, toString() { if (this.fail) throw new Error("stop"); return "ok"; } };
+    const nested = nest([thrower]);
+    expect(() => nested.join()).toThrow("stop");
+    thrower.fail = false;
+    expect(nested.join()).toBe("ok");
+  });
+
+  test("toLocaleString goes through the same levels", () => {
+    const nested = nest([1, 2]);
+    expect(nested.toLocaleString()).toBe("1,2");
+    const cycle = [1];
+    cycle.push(nest([cycle]));
+    expect(cycle.toLocaleString()).toBe("1,");
+  });
+});

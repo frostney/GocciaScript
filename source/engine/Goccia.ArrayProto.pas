@@ -41,6 +41,7 @@ threadvar
   ObjProtoToStringFn: TValue;   { %Object.prototype.toString%, for Array.prototype.toString }
   ArrayCtorV, ArraySpeciesFn: TValue;   { %Array% and its @@species getter, for ArraySpeciesCreate's fast case }
   JoinStack: TValue;            { arrays being joined: a cycle joins as the empty string }
+  JoinIndex: TValue;            { where they stand in it, once they are many (JoinIndexPush), or undefined }
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
   FlattenNesting: Integer;      { FlattenInto's recursion, bounded by FLATTEN_NESTING_MAX }
   {$ENDIF}
@@ -1472,20 +1473,102 @@ end;
 
 { ---- join, toString, toLocaleString ---- }
 
+{ JoinStack's search. Up to JOIN_SCAN_DEPTH arrays are compared one by one; a deeper nest has JoinIndex, a value array
+  of ints: the minor collection count it was built at, its slot count - 1, then slots that hold a position in
+  JoinStack + 1, or 0, open addressing by the array's address. Only a minor collection moves an array: it leaves the
+  index stale, the search then compares again, and the next push builds the index anew. The arrays leave in the
+  opposite order they came in, so a slot is simply cleared: no later one was placed past it }
+const
+  JOIN_SCAN_DEPTH = 16;
+  JIX_EPOCH = 0; JIX_MASK = 1; JIX_SLOTS = 2;
+
+function JoinIndexCurrent: Boolean; inline;
+begin
+  Result := (JoinIndex <> VUndefined) and
+    (PValueArray(PtrOf(JoinIndex))^.Data[JIX_EPOCH] = MkInt(Int32(GCMinorCount)));
+end;
+
+{ the slot that holds O's position, or the free one where it goes }
+function JoinIndexSlot(Ix, E: PValueArray; O: TValue): Integer;
+var Mask: UInt32; S: Integer;
+begin
+  Mask := UInt32(IntOf(Ix^.Data[JIX_MASK]));
+  Result := Integer(UInt32((QWord(PtrUInt(PtrOf(O))) shr 3) * QWord($9E3779B97F4A7C15) shr 32) and Mask);
+  while True do
+  begin
+    S := IntOf(Ix^.Data[JIX_SLOTS + Result]);
+    if (S = 0) or (E^.Data[S - 1] = O) then Break;
+    Result := Integer(UInt32(Result + 1) and Mask);
+  end;
+  Inc(Result, JIX_SLOTS);
+end;
+
+function JoinIndexHolds(E: PValueArray; O: TValue): Boolean; noinline;
+var Ix: PValueArray;
+begin
+  Ix := PValueArray(PtrOf(JoinIndex));
+  Result := Ix^.Data[JoinIndexSlot(Ix, E, O)] <> MkInt(0);
+end;
+
 function OnJoinStack(O: TValue): Boolean;
 var I: Integer; E: PValueArray;
 begin
   E := ObjOf(JoinStack)^.Elements;
+  if (E^.Len > JOIN_SCAN_DEPTH) and JoinIndexCurrent then Exit(JoinIndexHolds(E, O));
   for I := 0 to E^.Len - 1 do
     if E^.Data[I] = O then Exit(True);
   Result := False;
+end;
+
+{ the array just pushed on a JoinStack deeper than JOIN_SCAN_DEPTH enters the index, which is built when it is stale
+  or half full. Collects }
+procedure JoinIndexPush; noinline;
+var E, Ix: PValueArray; I, First, Slots: Integer;
+begin
+  E := ObjOf(JoinStack)^.Elements;
+  First := E^.Len - 1;
+  if not JoinIndexCurrent or (E^.Len * 2 > IntOf(PValueArray(PtrOf(JoinIndex))^.Data[JIX_MASK])) then
+  begin
+    First := 0;
+    Slots := JOIN_SCAN_DEPTH * 4;
+    if JoinIndex <> VUndefined then Slots := IntOf(PValueArray(PtrOf(JoinIndex))^.Data[JIX_MASK]) + 1;
+    if (JoinIndex = VUndefined) or (E^.Len * 2 >= Slots) then
+    begin
+      while Slots < E^.Len * 4 do Slots := Slots * 2;
+      Ix := NewValueArray(JIX_SLOTS + Slots);
+      Ix^.Len := JIX_SLOTS + Slots;
+      JoinIndex := MkPtr(Ix);
+      E := ObjOf(JoinStack)^.Elements;
+    end;
+    Ix := PValueArray(PtrOf(JoinIndex));
+    Ix^.Data[JIX_EPOCH] := MkInt(Int32(GCMinorCount));
+    Ix^.Data[JIX_MASK] := MkInt(Slots - 1);
+    for I := JIX_SLOTS to JIX_SLOTS + Slots - 1 do Ix^.Data[I] := MkInt(0);
+  end;
+  Ix := PValueArray(PtrOf(JoinIndex));
+  for I := First to E^.Len - 1 do Ix^.Data[JoinIndexSlot(Ix, E, E^.Data[I])] := MkInt(I + 1);
+end;
+
+{ the innermost array leaves the index before it leaves JoinStack; the index goes once JoinStack is searched without it }
+procedure JoinIndexPop(E: PValueArray); noinline;
+var Ix: PValueArray;
+begin
+  if E^.Len = JOIN_SCAN_DEPTH + 1 then JoinIndex := VUndefined
+  else if JoinIndexCurrent then
+  begin
+    Ix := PValueArray(PtrOf(JoinIndex));
+    Ix^.Data[JoinIndexSlot(Ix, E, E^.Data[E^.Len - 1])] := MkInt(0);
+  end;
 end;
 
 procedure JoinStackPop;
 var E: PValueArray;
 begin
   E := ObjOf(JoinStack)^.Elements;
-  if E^.Len > 0 then ArraySetLength(ObjOf(JoinStack), E^.Len - 1);
+  if E^.Len = 0 then Exit;
+  if E^.Len > JOIN_SCAN_DEPTH then JoinIndexPop(E);
+  Dec(E^.Len);
+  E^.Data[E^.Len] := VUndefined;
 end;
 
 { 23.1.3.18 join and 23.1.3.32 toLocaleString (Locale: each element's toLocaleString(locales, options), ECMA-402
@@ -1535,6 +1618,7 @@ begin
   if OnJoinStack(Args[0]) then begin Res := StrFromUnicode(''); Exit(True); end;
   PushRoot(Sep);
   ArrayPush(ObjOf(JoinStack), Args[0]);
+  if ObjOf(JoinStack)^.Elements^.Len > JOIN_SCAN_DEPTH then JoinIndexPush;
   B := '';
   Used := 0;
   Charge := Default(THeapExternalCharge);
@@ -2022,13 +2106,14 @@ begin
   { the engine's first realm only: a realm made later shares the engine's nesting }
   if not RealmInit then FlattenNesting := 0;
   {$ENDIF}
-  AddRoot(@ObjProtoToStringFn); AddRoot(@JoinStack); AddRoot(@SortFn);
-  RealmVals([@ObjProtoToStringFn, @JoinStack, @SortFn, @ArrayCtorV, @ArraySpeciesFn]);
+  AddRoot(@ObjProtoToStringFn); AddRoot(@JoinStack); AddRoot(@JoinIndex); AddRoot(@SortFn);
+  RealmVals([@ObjProtoToStringFn, @JoinStack, @JoinIndex, @SortFn, @ArrayCtorV, @ArraySpeciesFn]);
   RealmPtrs([@CleanShapeA, @CleanShapeO]);
   RealmInts([@CleanVerA, @CleanVerO]);
   CleanShapeA := nil; CleanShapeO := nil;
   SortFn := VUndefined;
   JoinStack := MkPtr(NewArray(0, 8));
+  JoinIndex := VUndefined;
   GetV(ObjectProto, AtomToString, ObjProtoToStringFn);
   GetV(ArrayProto, AtomConstructor, Ctor);
   PushRoot(Ctor);

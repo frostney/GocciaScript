@@ -5946,13 +5946,15 @@ end;
 
 function StringToBigIntV(S: PStr; var B: TValue): Boolean;
 const
-  DIGITS_PER_POLL = 256;
   SKIPPED_CHARS_PER_POLL = 16384;
-var P: PWideChar; I, Radix, D, L, H, PollLeft: Integer; Neg: Boolean; R: TBigInteger; C: WideChar;
+var P: PWideChar; I, Radix, L, H, PollLeft: Integer; Neg: Boolean; R: TBigInteger;
 begin
   P := StrChars(S);
   L := 0;
   H := S^.Len - 1;
+  { a countdown, not `if (I and 255) = 0`: FPC 3.3.1 before 3.3.1+10 drops that test after an add to the same variable
+    in memory and branches on the add's flags (frostney/fpc-toolchain#23), so the i386 build never polled here.
+    scripts/engine/listing-scan.sh finds the pattern }
   PollLeft := SKIPPED_CHARS_PER_POLL;
   while (L <= H) and IsStrWhiteSpace(P[L]) do
   begin
@@ -6005,31 +6007,12 @@ begin
       if InterruptPending then Exit;
     end;
   end;
-  R := TBigInteger.Zero;
-  PollLeft := DIGITS_PER_POLL;
-  while I <= H do
-  begin
-    C := P[I];
-    case C of
-      '0'..'9': D := Ord(C) - 48;
-      'a'..'f': D := Ord(C) - 87;
-      'A'..'F': D := Ord(C) - 55;
-    else Exit;
-    end;
-    if D >= Radix then Exit;
-    R := R.Multiply(TBigInteger.FromInt64(Radix)).Add(TBigInteger.FromInt64(D));
-    Inc(I);
-    { each digit costs the length of the value so far: a long string stops at a spent limit, False as for no
-      literal, and the caller polls before it reads False as one. A countdown, not `if (I and 255) = 0`: FPC 3.3.1
-      before 3.3.1+10 drops that test after an add to the same variable in memory and branches on the add's flags
-      (frostney/fpc-toolchain#23), so the i386 build never polled here. scripts/engine/listing-scan.sh finds the pattern }
-    Dec(PollLeft);
-    if PollLeft = 0 then
-    begin
-      PollLeft := DIGITS_PER_POLL;
-      if InterruptPending then Exit;
-    end;
-  end;
+  { the conversion stops at a spent limit (TBigInteger's abort check), False as for no literal, and the caller polls
+    before it reads False as one }
+  if I > H then R := TBigInteger.Zero
+  else if not TBigInteger.TryFromDigits(P + I, H - I + 1, Radix, R) then Exit
+  { a value past the largest BigInt is no literal either, as in V8 }
+  else if R.LimbCount > MAX_BIGINT_BITS div 32 then Exit;
   if Neg then R := R.Negate;
   B := BigToValue(R);
   Result := True;

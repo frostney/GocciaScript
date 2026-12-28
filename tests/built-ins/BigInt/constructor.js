@@ -95,3 +95,13 @@ test("BigInt parses strings with long whitespace and long leading zeros", () => 
   expect(BigInt(ws + "0x" + "0".repeat(20000) + "ff" + ws)).toBe(255n);
   expect(BigInt(ws + "-" + "0".repeat(20000))).toBe(0n);
 });
+
+test("a long string with one character that is no digit is refused", () => {
+  const digits = "1".repeat(5000);
+  for (const text of [digits + "x", "x" + digits, digits + "." + digits, digits + "e5", digits + " 1", "-0x1", "+", "-",
+    "0x" + digits + "g", "0b" + digits + "2", "0o" + digits + "8", digits + "n"])
+    expect(() => BigInt(text)).toThrow(SyntaxError);
+  expect(1n < digits + "x").toBe(false);
+  expect(BigInt(digits) <= digits).toBe(true);
+  expect(BigInt(digits) < digits).toBe(false);
+});
