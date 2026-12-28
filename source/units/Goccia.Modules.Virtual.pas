@@ -155,7 +155,7 @@ const
   SEGMENT_CAPACITY_STEP = 4;
 var
   I, LeadingSlashCount, PartCount, ProtectedSegmentCount, SegmentStart: Integer;
-  IsLastSegment: Boolean;
+  AfterMalformed, IsLastSegment: Boolean;
   { the segments as the string's own UTF-16 text: a TStringList keeps AnsiStrings, which turn a lone surrogate into
     U+FFFD, so two addresses that differ there would become one }
   ResultParts: array of string;
@@ -204,6 +204,7 @@ begin
 
   PartCount := 0;
   SegmentStart := 1;
+  AfterMalformed := False;
   for I := 1 to Length(PathPart) + 1 do
   begin
     if (I <= Length(PathPart)) and (PathPart[I] <> '/') then
@@ -217,7 +218,11 @@ begin
         AddPart('');
       Continue;
     end;
-    if Segment = '..' then
+    { a segment with an embedded NUL or an unpaired surrogate names no
+      module but its own address: a `..` after it is kept, so the address is
+      not another module's (ADR 0372), as the prelude's joinPath registers
+      a definition's address }
+    if (Segment = '..') and not AfterMalformed then
     begin
       if PartCount > ProtectedSegmentCount then
         Dec(PartCount);
@@ -226,6 +231,8 @@ begin
       Continue;
     end;
     AddPart(Segment);
+    if HostPathIsMalformed(Segment) then
+      AfterMalformed := True;
   end;
   Result := Prefix + StringOfChar('/', LeadingSlashCount);
   for I := 0 to PartCount - 1 do
