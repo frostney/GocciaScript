@@ -405,9 +405,10 @@ type
         sdpInterfaceHead, sdpAnnotation);
       // A `:` right after a `)` that a scan took for a conditional's may begin
       // an arrow function's return type instead, `c ? (x): T => x : 0`: after
-      // such a `:`, and after a `=>` that came then, so that the next `:` is
-      // the conditional's.
-      TScanSplitColon = (sscNone, sscColon, sscArrow);
+      // such a `:`. Where a `=>` comes right after a group after it,
+      // `c ? (x) : (y) => z`, it may be a function type's in that return type
+      // too, which a further `:` shows, `c ? (x): (y) => T => z : 0`.
+      TScanSplitColon = (sscNone, sscColon, sscFunctionType);
       // What a scan knows at one bracket depth (FScanBracketTop).
       TScanLevel = record
         // The declaration there.
@@ -428,6 +429,27 @@ type
         SplitColon: TScanSplitColon;
         SplitAsync: Boolean;
         SplitAngleDepth: Integer;
+        // After such a `:` came a `,` inside a `<`, which may be a type
+        // argument list's or a comparison's, or, under ASI, a line break after
+        // a word that may be a type operator or a name. The scan takes the
+        // expression for ended, and keeps what that ended, the arrow functions,
+        // the `?` and the declaration's place, to put it back where a `=>`
+        // shows that it read a type (`c ? (x): Map<A, B> => x : 0`). So it does
+        // after a `case`'s `:` that comes after a group (SplitClause):
+        // `case (x): T => x:`.
+        SplitInDoubt, SplitClause: Boolean;
+        SplitArrows, SplitQuestions: Integer;
+        SplitPlace: TScanDeclarationPlace;
+        // The type of an `as` or `satisfies` assertion there: whether the
+        // scan is in it, where it starts, its open `<`, whether it has reached
+        // an `extends`, which its next `?` follows, and its `?` still waiting
+        // for their `:`.
+        Asserted, AssertedExtends: Boolean;
+        AssertedStart, AssertedAngleDepth, AssertedQuestions: Integer;
+        // Whether the last `async` there, and the first decorator of a class
+        // whose decorators the scan is in, came where an expression goes
+        // (ScanOperandStarts).
+        AsyncIsOperand, Decorated, DecoratedIsOperand: Boolean;
       end;
       // An arrow function whose concise body the scan reads, at the bracket
       // depth Level, begun with Questions `?` open there.
@@ -450,8 +472,9 @@ type
         Kind: TScanBracketKind;
         ForHeadPhase: TScanForHeadPhase;
         // The opening bracket's index in FTokens when the scan that pushed
-        // it records the groups it passes (RecordsGroups), else -1.
-        OpenIndex: Integer;
+        // it records the groups it passes (RecordsGroups), else -1, and that
+        // index for every scan.
+        OpenIndex, StartIndex: Integer;
         // The body of a function or a class this brace opens, and whether it
         // is a class's, whose blocks are its methods' bodies, or a `match`
         // expression's, whose clauses a `:` follows.
@@ -478,6 +501,10 @@ type
         // The `:` at the cursor is a conditional's, or a `match` clause's: an
         // expression follows it.
         ColonBeforeExpression: Boolean;
+        // The `{` at the cursor goes on with the type of an assertion.
+        BraceInAssertedType: Boolean;
+        // The index of the bracket that opened the group closed last.
+        ClosedGroupStart: Integer;
         // What the scan knows at each bracket depth, from the one it began at
         // (ScanLevelIndex).
         Levels: array of TScanLevel;
@@ -1062,8 +1089,12 @@ type
     function ScanTypeAt(const AIndex: Integer): TGocciaTokenType;
     function ScanIsWordAt(const AIndex: Integer; const ALexeme: string): Boolean;
     function ScanLineBreakBeforeCurrent: Boolean;
-    function ScanFunctionIsOperand(const AState: TScanLexicalState;
+    function ScanOperandStarts(var AState: TScanLexicalState;
       const AStart: Integer): Boolean;
+    function ScanInDeclaredType(var AState: TScanLexicalState): Boolean;
+    function ScanInDecorators(const AState: TScanLexicalState): Boolean;
+    function ScanIsArrowAt(const AIndex: Integer): Boolean;
+    function ScanFunctionIsMethodName(var AState: TScanLexicalState): Boolean;
     procedure ScanReaderBefore(var AState: TScanLexicalState;
       const AType: TGocciaTokenType);
     procedure ScanReaderAfter(var AState: TScanLexicalState;
@@ -1071,6 +1102,8 @@ type
     procedure ScanExpectFunctionBody(var AState: TScanLexicalState;
       const AStart: Integer);
     procedure ScanExpectClassBody(var AState: TScanLexicalState;
+      const AStart: Integer);
+    procedure ScanEntersSignatureEnd(var AState: TScanLexicalState;
       const AStart: Integer);
     function ScanLevelIndex(var AState: TScanLexicalState): Integer;
     procedure ScanEntersArrowBody(var AState: TScanLexicalState;
@@ -17242,7 +17275,7 @@ var
   function ReturnTypeGoesOn: Boolean;
   var
     Word: TGocciaToken;
-    Start: Integer;
+    Start, Index: Integer;
     StartLexer: TGocciaLexerCheckpoint;
   begin
     Word := Previous;
@@ -17256,13 +17289,21 @@ var
     begin
       Levels[Depth].ReturnTypeRead := True;
       Levels[Depth].ReturnArrowOffset := -1;
+      // No type goes on after a `>=`: it would hold the type's last `>`. The
+      // collector would split one off, in tokens this scan has taken.
+      for Index := Levels[Depth].ReturnColon + 1 to FCurrent - 1 do
+        if FTokens[Index].TokenType in [gttGreaterEqual, gttRightShiftAssign,
+           gttUnsignedRightShiftAssign] then
+          Exit(False);
       Start := FCurrent;
       if Assigned(FLexer) then
         StartLexer := FLexer.CreateCheckpoint;
       FCurrent := Levels[Depth].ReturnColon + 1;
       try
         try
-          CollectTypeAnnotation(ARROW_RETURN_TYPE_TERMINATORS);
+          // No return type goes past these, so a line of the source is not
+          // read again for every `:` before it.
+          CollectTypeAnnotation([gttArrow, gttAssign, gttComma, gttSemicolon]);
           if CheckWithLexicalGoal(gttArrow, glgInputElementDiv) then
             Levels[Depth].ReturnArrowOffset := FTokens[FCurrent].StartOffset;
         except
@@ -17594,8 +17635,9 @@ var
           Advance;
           TypeStart := FCurrent;
           CollectStart := FCurrent;
-          if CollectTypeAnnotationTokens([gttLeftBrace], '', '', True, False,
-             '', False, False) = '' then
+          // A signature with no body ends at its `;` (an overload).
+          if CollectTypeAnnotationTokens([gttLeftBrace, gttSemicolon], '', '',
+             True, False, '', False, False) = '' then
             Exit;
           Inc(ReadTokens, FCurrent - CollectStart);
           CollectStart := -1;
@@ -18036,6 +18078,9 @@ begin
          ((Depth = 0) or ((PendingCount > 0) and
           (Pending[PendingCount - 1].Depth = Depth))) and
          HasLineTerminatorBetween(Previous, Token) and
+         not (Previous.TokenType in [gttDot, gttOptionalChaining, gttHash,
+           gttAt]) and
+         not ScanInDecorators(ScanState) and
          not TokenContinuesExpression(Token.TokenType) and
          not ((Levels[Depth].ReturnColon >= 0) and
               ReturnTypeGoesOn) then
@@ -18061,6 +18106,7 @@ begin
            not Previous.ContainsEscape and
            (Previous.Lexeme = KEYWORD_ASYNC) and
            not HasLineTerminatorBetween(Previous, Token))) and
+         not ScanFunctionIsMethodName(ScanState) and
          SkipFunctionHead then
       begin
         // The '{' that follows opens the body, on any line: after `async`
@@ -18087,6 +18133,9 @@ begin
         HeadResumed := False;
         ScanState.NeedsOperand := False;
         ScanState.PreviousWasCompleteOperand := True;
+        // A function's may be a signature with no body, which ends there.
+        if CurrentType = gttFunction then
+          ScanEntersSignatureEnd(ScanState, HeadStart);
         Levels[Depth].InNewCallee := False;
         Continue;
       end;
@@ -18096,9 +18145,11 @@ begin
         // comparison here, as it did before this scan read type arguments:
         // `x as any < b, c > (d)` and `x++ < b, c > (d)` end at the ','.
         // A '<<' opens them too where it opens a generic function type's
-        // head, as Call reads it (#3073).
+        // head, as Call reads it (#3073). The scan state reads those of a
+        // declared type.
         if (CurrentType in [gttLess, gttLeftShift]) and
            not Levels[Depth].AfterAssertion and
+           not ScanInDeclaredType(ScanState) and
            not (Previous.TokenType in [gttIncrement, gttDecrement]) and
            SkipTypeArguments then
         begin
@@ -28273,6 +28324,8 @@ begin
   AState.BodyGenerator := False;
   AState.BodyExpression := False;
   AState.ColonBeforeExpression := False;
+  AState.BraceInAssertedType := False;
+  AState.ClosedGroupStart := -1;
   AState.Levels := nil;
   AState.Arrows := nil;
   AState.ArrowCount := 0;
@@ -28390,10 +28443,10 @@ end;
 // How a scan reads `await` and `yield` in the group or template it has just
 // entered: whether `await` there is an operator, the kind of function and
 // arrow function's concise body around it, whether the group is a class
-// body or a `match` expression's, and the depth of functions against the ones ScanAwaitIsOperator
-// compares it with. A head search steps over a group an earlier search kept
-// only in the same context, so that it reads the group as that search did,
-// however the two came to the kind of function around it.
+// body or a `match` expression's, and the depth of functions against the ones
+// ScanAwaitIsOperator compares it with. A head search steps over a group an
+// earlier search kept only in the same context, so that it reads the group as
+// that search did, however the two came to the kind of function around it.
 function TGocciaParser.ScanGroupContext(
   const AState: TScanLexicalState): Integer;
 var
@@ -28453,6 +28506,7 @@ begin
   FScanBracketStack[FScanBracketTop].Kind := AKind;
   FScanBracketStack[FScanBracketTop].ForHeadPhase := fhpStart;
   FScanBracketStack[FScanBracketTop].OpenIndex := AOpenIndex;
+  FScanBracketStack[FScanBracketTop].StartIndex := FCurrent;
   FScanBracketStack[FScanBracketTop].Body := sbyNone;
   FScanBracketStack[FScanBracketTop].ClassBody := False;
   FScanBracketStack[FScanBracketTop].MatchBody := False;
@@ -28515,6 +28569,7 @@ begin
     Exit(AFallback);
   Dec(FScanBracketTop);
   Result := FScanBracketStack[FScanBracketTop].Kind;
+  AState.ClosedGroupStart := FScanBracketStack[FScanBracketTop].StartIndex;
   AState.AsyncFunction := FScanBracketStack[FScanBracketTop].SavedAsyncFunction;
   AState.GeneratorFunction :=
     FScanBracketStack[FScanBracketTop].SavedGeneratorFunction;
@@ -28555,8 +28610,10 @@ function TGocciaParser.IsObjectLiteralBrace(
 var
   PreviousToken: TGocciaToken;
 begin
-  if AState.BodyAhead <> sbaNone then
+  if (AState.BodyAhead <> sbaNone) or ScanIsArrowAt(FCurrent - 1) then
     Exit(False);
+  if AState.BraceInAssertedType then
+    Exit(True);
   PreviousToken := Previous;
   if ((PreviousToken.TokenType = gttAs) or
       ((PreviousToken.TokenType = gttIdentifier) and
@@ -28581,13 +28638,19 @@ begin
     gttCase, gttGreater, gttRightShift, gttUnsignedRightShift, gttVoid:
       Exit(True);
     // Only `await`, `yield` and the `of` of a for-of head leave an operand
-    // to come after a name (UpdateScanStateForNonBracketToken).
+    // to come after a name (UpdateScanStateForNonBracketToken). A `yield`, a
+    // `return` or a `throw` at the end of its line has none under ASI.
     gttIdentifier:
-      Exit(True);
+      Exit((PreviousToken.Lexeme <> KEYWORD_YIELD) or
+        not FAutomaticSemicolonInsertion or not HasLineTerminatorBeforePeek);
     gttReturn, gttThrow:
-      Exit(not HasLineTerminatorBeforePeek);
+      Exit(not FAutomaticSemicolonInsertion or not HasLineTerminatorBeforePeek);
     gttColon:
       Exit(AState.ColonWasExpression);
+    // The condition and the update of a `for` head are expressions.
+    gttSemicolon:
+      Exit((FScanBracketTop > AState.StackBase) and
+        (FScanBracketStack[FScanBracketTop - 1].Kind = sbkForHeadParen));
   end;
   Result := False;
 end;
@@ -28599,18 +28662,21 @@ end;
 // the one the parse follows.
 //
 // Where the parse asks for a token by name and gives a `/` back (ADR 0332),
-// after a declaration's binding, its type or a type alias's, `debugger` or the
-// label of `break` or `continue`, a `/` starts a regular expression too: the
-// statement ends there.
+// after a declaration's binding, its type or a type alias's, the return type of
+// a function with no body, `debugger` or the label of `break` or `continue`, a
+// `/` starts a regular expression too: the statement ends there.
 function TGocciaParser.ScanGoal(
   const AState: TScanLexicalState): TGocciaLexicalGoal;
 begin
   if AState.NeedsOperand or not AState.PreviousWasCompleteOperand then
     Exit(glgInputElementRegExp);
-  if (FScanBracketTop - AState.StackBase < Length(AState.Levels)) and
-     (AState.Levels[FScanBracketTop - AState.StackBase].Place in
-      [sdpAfterBinding, sdpType]) then
-    Exit(glgInputElementRegExp);
+  if FScanBracketTop - AState.StackBase < Length(AState.Levels) then
+    with AState.Levels[FScanBracketTop - AState.StackBase] do
+      if not Asserted and ((Place in [sdpAfterBinding, sdpType]) or
+         ((HeadKind = shkFunction) and ((Head = sfhReturnType) or
+          ((Head = sfhParameters) and
+           (ScanTypeAt(FCurrent - 1) = gttRightParen))))) then
+        Exit(glgInputElementRegExp);
   if (ScanIsWordAt(FCurrent - 1, KEYWORD_DEBUGGER) and
       not (ScanTypeAt(FCurrent - 2) in [gttDot, gttOptionalChaining,
         gttHash])) or
@@ -28644,58 +28710,93 @@ begin
     HasLineTerminatorBetween(FTokens[FCurrent - 1], FTokens[FCurrent]);
 end;
 
-// Whether the function whose head starts at AStart (its `async`, or its
-// `function`), or the class at AStart, is an expression: it comes after a
-// token that only an operand follows, so `x = function () {} / 2` and
-// `x = class {} / 2` divide after their `}`. A type's `>` or `void` may end a
-// statement before a declaration on the next line under ASI, and so do a
-// `return` or a `!` that ends its line, and a property named by a keyword:
-// a `>`, `>>`, `>>>` or `void` is one such token only on the line of the
-// `function` or `class`, as in `a > class {}` and `void class {}`. So is an
-// `await` or a `yield` that the scan took for an operator, which leaves the
-// operand to come (`await class {} / 2`), except a `yield` that ends its
-// line, which ends the statement. A `:` is one such token only where the
-// scan took it for a conditional's or a property's (ColonWasExpression), and
-// not a label's or a `case`'s.
-function TGocciaParser.ScanFunctionIsOperand(const AState: TScanLexicalState;
+// Whether the token at AIndex is an arrow function's or function type's `=>`,
+// or the `>` that ends one: in `(x): Array<number>=> x` the lexer reads a `>=`
+// and a `>`, which stand side by side nowhere else.
+function TGocciaParser.ScanIsArrowAt(const AIndex: Integer): Boolean;
+begin
+  Result := (ScanTypeAt(AIndex) = gttArrow) or
+    ((ScanTypeAt(AIndex) = gttGreater) and
+     (ScanTypeAt(AIndex - 1) in [gttGreaterEqual, gttRightShiftAssign,
+       gttUnsignedRightShiftAssign]) and
+     (FTokens[AIndex - 1].EndOffset =
+      FTokens[AIndex].StartOffset));
+end;
+
+// Whether the scan is in the type of a declaration or in a function's return
+// type at the depth of the cursor.
+function TGocciaParser.ScanInDeclaredType(
+  var AState: TScanLexicalState): Boolean;
+var
+  LevelIndex: Integer;
+begin
+  LevelIndex := ScanLevelIndex(AState);
+  with AState.Levels[LevelIndex] do
+    Result := (Place in [sdpType, sdpAnnotation, sdpInterfaceHead]) or
+      ((Head = sfhReturnType) and (HeadKind = shkFunction));
+end;
+
+// Whether the scan is in the decorators of a class or a member at the depth of
+// the cursor, or right after them.
+function TGocciaParser.ScanInDecorators(
+  const AState: TScanLexicalState): Boolean;
+begin
+  Result := (FScanBracketTop - AState.StackBase < Length(AState.Levels)) and
+    AState.Levels[FScanBracketTop - AState.StackBase].Decorated;
+end;
+
+// Whether the `function` at the cursor names a method, after a `*` or an
+// `async` that starts a member: `{ *function() {} }`.
+function TGocciaParser.ScanFunctionIsMethodName(
+  var AState: TScanLexicalState): Boolean;
+var
+  LevelIndex: Integer;
+begin
+  LevelIndex := ScanLevelIndex(AState);
+  with AState.Levels[LevelIndex] do
+    Result := (Head = sfhStart) and (HeadKind = shkMethodOrArrow) and
+      (HeadGenerator or
+       (ScanInMemberList(FScanBracketTop) and
+        ((FScanBracketStack[FScanBracketTop - 1].ClassBody and
+          (Place <> sdpInitializer)) or
+         (ScanTypeAt(FCurrent - 2) in [gttLeftBrace, gttComma]))));
+end;
+
+// Whether the class or function that starts at AStart, right after the tokens
+// the scan has taken (its `async` or its first decorator, where it has one),
+// is an expression, so that a `/` after its `}` divides, and not a declaration.
+// It is one where an operand is still to come, except at the start of a
+// statement: after a `;`, a block's `{`, `else`, `do`, the `:` of a label or a
+// `case`, or, under ASI, a `return`, `yield`, `break` or `continue` that ends
+// its line. After a complete operand or in a type, where the scan has not seen
+// the end of the statement before, a declaration follows.
+function TGocciaParser.ScanOperandStarts(var AState: TScanLexicalState;
   const AStart: Integer): Boolean;
 var
-  Before: Integer;
-  SameLine: Boolean;
+  LevelIndex: Integer;
 begin
-  Before := AStart - 1;
-  // A property named by a keyword (`a.class`), but not the bracket of an
-  // optional call or index (`f?.(class {} / 2)`).
-  if (ScanTypeAt(Before - 1) in [gttDot, gttOptionalChaining]) and
-     not (ScanTypeAt(Before) in [gttLeftParen, gttLeftBracket]) then
+  LevelIndex := ScanLevelIndex(AState);
+  if not AState.NeedsOperand or AState.Levels[LevelIndex].Asserted or
+     (AState.Levels[LevelIndex].Place in [sdpType, sdpAnnotation,
+       sdpInterfaceHead]) or
+     (AState.Levels[LevelIndex].Head = sfhReturnType) then
     Exit(False);
-  SameLine := (Before >= 0) and (AStart < FTokens.Count) and
-    not HasLineTerminatorBetween(FTokens[Before], FTokens[AStart]);
-  if (ScanTypeAt(Before) in [gttReturn, gttNot]) and not SameLine then
-    Exit(False);
-  if ScanTypeAt(Before) = gttColon then
-    Exit(AState.ColonWasExpression);
-  if ScanTypeAt(Before) in [gttGreater, gttRightShift, gttUnsignedRightShift,
-     gttVoid] then
-    Exit(SameLine);
-  if (ScanTypeAt(Before) = gttIdentifier) and
-     (ScanIsWordAt(Before, KEYWORD_AWAIT) or
-      ScanIsWordAt(Before, KEYWORD_YIELD)) then
-    Exit(not AState.PreviousWasCompleteOperand and
-      (SameLine or not ScanIsWordAt(Before, KEYWORD_YIELD)));
-  Result := ScanTypeAt(Before) in [
-    gttAssign, gttPlusAssign, gttMinusAssign, gttStarAssign, gttSlashAssign,
-    gttPercentAssign, gttPowerAssign, gttNullishCoalescingAssign,
-    gttLogicalAndAssign, gttLogicalOrAssign, gttBitwiseAndAssign,
-    gttBitwiseOrAssign, gttBitwiseXorAssign, gttLeftShiftAssign,
-    gttRightShiftAssign, gttUnsignedRightShiftAssign, gttLeftParen,
-    gttLeftBracket, gttComma, gttQuestion, gttArrow, gttReturn, gttThrow,
-    gttNot, gttAnd, gttOr, gttNullishCoalescing, gttPlus, gttMinus, gttStar,
-    gttSlash, gttPercent, gttPower, gttEqual, gttNotEqual, gttLooseEqual,
-    gttLooseNotEqual, gttLess, gttLessEqual, gttGreaterEqual, gttBitwiseAnd,
-    gttBitwiseOr, gttBitwiseXor, gttBitwiseNot, gttLeftShift, gttTypeof,
-    gttIn, gttInstanceof, gttNew, gttExtends, gttSpread, gttTemplateHead,
-    gttTemplateMiddle, gttCase, gttDelete];
+  case ScanTypeAt(AStart - 1) of
+    gttSemicolon:
+      Result := (FScanBracketTop > AState.StackBase) and
+        (FScanBracketStack[FScanBracketTop - 1].Kind = sbkForHeadParen);
+    gttEOF, gttLeftBrace, gttElse, gttDo:
+      Result := False;
+    gttColon:
+      Result := AState.ColonWasExpression;
+    gttReturn, gttThrow, gttBreak, gttContinue, gttIdentifier:
+      Result := not FAutomaticSemicolonInsertion or
+        ((ScanTypeAt(AStart - 1) = gttIdentifier) and
+         (FTokens[AStart - 1].Lexeme <> KEYWORD_YIELD)) or
+        not HasLineTerminatorBetween(FTokens[AStart - 1], FTokens[AStart]);
+  else
+    Result := True;
+  end;
 end;
 
 // Before the scan state takes the token at the cursor, of type AType: follows
@@ -28714,22 +28815,24 @@ var
   IsMemberName: Boolean;
   // The token is the name of the function or method whose head it is in.
   IsHeadName: Boolean;
+  // A class, a function, an `async` or a decorator at the cursor comes where
+  // an expression goes.
+  OperandStarts: Boolean;
 
   // Counts the `<` and `>` of a type, as `>>` closes two.
   procedure CountAngle(var ADepth: Integer);
   begin
-    case AType of
-      gttLess:
-        Inc(ADepth);
-      gttGreater:
-        Dec(ADepth);
-      gttRightShift:
-        Dec(ADepth, 2);
-      gttUnsignedRightShift:
-        Dec(ADepth, 3);
-    end;
+    Inc(ADepth, TypeAngleOpenCount(AType) - TypeAngleCloseCount(AType));
     if ADepth < 0 then
       ADepth := 0;
+  end;
+
+  // Whether the token holds the `=` right after a type's last `>`, as the `>=`
+  // of `let xs: Array<number>= []` does.
+  function ClosesTypeWithAssign(const ADepth: Integer): Boolean;
+  begin
+    Result := (ADepth = 0) and (AType in [gttGreaterEqual,
+      gttRightShiftAssign, gttUnsignedRightShiftAssign]);
   end;
 
   // Whether the token is in a `<...>` of a type at its depth, where a `,`
@@ -28739,7 +28842,11 @@ var
     with AState.Levels[LevelIndex] do
       Result := (Head = sfhTypeParameters) or
         ((Head = sfhReturnType) and (HeadAngleDepth > 0)) or
-        ((SplitColon = sscColon) and (SplitAngleDepth > 0)) or
+        ((SplitColon = sscColon) and (SplitAngleDepth > 0) and
+         not SplitInDoubt) or
+        ((AState.ClassCount > 0) and
+         (AState.Classes[AState.ClassCount - 1].Level = Level) and
+         (AState.Classes[AState.ClassCount - 1].AngleDepth > 0)) or
         ((Place in [sdpType, sdpAnnotation, sdpAfterAliasName,
           sdpInterfaceHead]) and (AngleDepth > 0));
   end;
@@ -28755,13 +28862,16 @@ var
   end;
 
   // Whether a line break before the token ends a statement or a class field
-  // under ASI: an operand ended, and the token cannot go on with it. After
+  // under ASI: an operand ended, and the token cannot go on with it, as the
+  // name after a `.` or a decorator and the class after its decorators do. After
   // the `}` of an arrow function's block body only a `,` or the end of what
   // the arrow is in goes on (ES2026 §15.3: an ArrowFunction is an
   // AssignmentExpression).
   function LineBreakEndsStatement: Boolean;
   begin
     if not FAutomaticSemicolonInsertion or AState.NeedsOperand or
+       IsMemberName or (Before = gttAt) or
+       AState.Levels[LevelIndex].Decorated or
        not ScanLineBreakBeforeCurrent then
       Exit(False);
     if (FScanBracketTop > AState.StackBase) and
@@ -28787,6 +28897,28 @@ var
     AState.Levels[LevelIndex].Questions := 0;
   end;
 
+  // Ends the expression after a conditional's `:` and a `)`, and keeps what
+  // that ends (SplitInDoubt).
+  procedure EndSplitInDoubt;
+  begin
+    with AState.Levels[LevelIndex] do
+    begin
+      SplitInDoubt := True;
+      SplitArrows := AState.ArrowCount;
+      SplitQuestions := Questions;
+      SplitPlace := Place;
+    end;
+    EndArrows(-1);
+  end;
+
+  // The word before the token may be a type operator (`c ? (x): keyof T => x`).
+  function MayFollowTypeOperator: Boolean;
+  begin
+    Result := (Before = gttIdentifier) and
+      (IsPrefixTypeOperatorWord(FTokens[FCurrent - 1]) or
+       ScanIsWordAt(FCurrent - 1, KEYWORD_IS));
+  end;
+
   // Whether a line break before the token ends the type that began at
   // ATypeStart, under ASI, as a declaration's does.
   function LineBreakEndsType(const ATypeStart: Integer): Boolean;
@@ -28799,8 +28931,23 @@ var
   function StartsStatement: Boolean;
   begin
     Result := (Before in [gttEOF, gttSemicolon, gttLeftBrace, gttRightBrace,
-        gttExport]) or
+        gttExport, gttElse, gttDo]) or
+      // A label or a `case`
+      ((Before = gttColon) and not AState.ColonWasExpression and
+       (AState.Levels[LevelIndex].Place in [sdpNone, sdpInitializer]) and
+       (AState.Levels[LevelIndex].Head <> sfhReturnType)) or
+      ((Before = gttRightParen) and not AState.PreviousWasCompleteOperand) or
       ScanIsWordAt(FCurrent - 1, KEYWORD_DECLARE);
+  end;
+
+  // The `=` after the type of a declaration, a class field or a parameter.
+  procedure StartInitializer;
+  begin
+    if (AState.Levels[LevelIndex].Place = sdpType) or
+       ((Level > 0) and FScanBracketStack[Level - 1].ClassBody) then
+      AState.Levels[LevelIndex].Place := sdpInitializer
+    else
+      AState.Levels[LevelIndex].Place := sdpNone;
   end;
 
   // Follows the declaration at the token's own depth.
@@ -28858,17 +29005,15 @@ var
         if AType = gttSemicolon then
           AState.Levels[LevelIndex].Place := sdpNone
         else if AState.Levels[LevelIndex].AngleDepth > 0 then
-          CountAngle(AState.Levels[LevelIndex].AngleDepth)
+        begin
+          CountAngle(AState.Levels[LevelIndex].AngleDepth);
+          if ClosesTypeWithAssign(AState.Levels[LevelIndex].AngleDepth) then
+            StartInitializer;
+        end
         else if LineBreakEndsType(AState.Levels[LevelIndex].TypeStart) then
           AState.Levels[LevelIndex].Place := sdpNone
         else if AType = gttAssign then
-        begin
-          if (AState.Levels[LevelIndex].Place = sdpType) or
-             ((Level > 0) and FScanBracketStack[Level - 1].ClassBody) then
-            AState.Levels[LevelIndex].Place := sdpInitializer
-          else
-            AState.Levels[LevelIndex].Place := sdpNone;
-        end
+          StartInitializer
         else if AType = gttComma then
         begin
           if AState.Levels[LevelIndex].Place = sdpType then
@@ -28995,8 +29140,9 @@ var
                   (AType in [gttString, gttNumber, gttBigInt,
                    gttLeftBracket]) then
           begin
+            IsHeadName := (AType <> gttFunction) or
+              ScanFunctionIsMethodName(AState);
             Head := sfhName;
-            IsHeadName := True;
           end
           else if AType <> gttHash then
             Head := sfhNone;
@@ -29044,40 +29190,81 @@ var
       end;
   end;
 
+  // Whether the `)` before the token closes a function type's parameters, as
+  // the parse reads the group, and not a type in parentheses. Before both comes
+  // what an operand of the type follows.
+  function AfterFunctionTypeParameters: Boolean;
+  begin
+    Result := (Before = gttRightParen) and (AState.ClosedGroupStart >= 0) and
+      IsFunctionTypeParameterList(AState.ClosedGroupStart + 1, FCurrent - 2);
+  end;
+
   // A `=>` begins an arrow function's body, except in a type, where it is a
-  // function type's: in a declaration's, in type parameters, in a function's
-  // return type, and in an arrow function's or a method's after a `)`.
+  // function type's: in a declaration's, in type arguments or type parameters,
+  // in a function's return type, and in an arrow function's or a method's
+  // return type after a function type's parameters.
   procedure FollowArrow;
   var
-    IsAsync: Boolean;
-    Questions: Integer;
+    IsAsync, ReturnTypeEnds: Boolean;
   begin
     if (AState.Levels[LevelIndex].Place in [sdpType, sdpAnnotation, sdpAliasName,
          sdpAfterAliasName, sdpInterfaceHead]) or InTypeAngles or
        ((AState.Levels[LevelIndex].Head = sfhReturnType) and
         ((AState.Levels[LevelIndex].HeadKind = shkFunction) or
-         (Before = gttRightParen))) then
+         AfterFunctionTypeParameters)) or
+       ((Before = gttRightParen) and
+        (ScanTypeAt(AState.ClosedGroupStart - 1) = gttLess)) then
       Exit;
-    Questions := AState.Levels[LevelIndex].Questions;
     IsAsync := (AState.Levels[LevelIndex].Head in [sfhName, sfhParameters,
         sfhReturnType]) and
       (AState.Levels[LevelIndex].HeadKind = shkMethodOrArrow) and
       AState.Levels[LevelIndex].HeadAsync;
-    // `c ? async (x): T => x : 0`: the `:` before the type began it after all
-    if (AState.Levels[LevelIndex].SplitColon = sscColon) and
-       (AState.Levels[LevelIndex].Head = sfhNone) and (Before <> gttRightParen) then
+    with AState.Levels[LevelIndex] do
     begin
-      IsAsync := AState.Levels[LevelIndex].SplitAsync;
-      AState.Levels[LevelIndex].SplitColon := sscArrow;
-      Inc(Questions);
-    end
-    else
-      AState.Levels[LevelIndex].SplitColon := sscNone;
+      ReturnTypeEnds := False;
+      if Head = sfhNone then
+        case SplitColon of
+          sscColon:
+            ReturnTypeEnds := ((Before <> gttRightParen) or
+                (ScanTypeAt(AState.ClosedGroupStart - 1) <> gttColon) or
+                not AfterFunctionTypeParameters) and
+              (not SplitInDoubt or (SplitAngleDepth = 0));
+          // No parameter ends with it (`c ? (x): () => void => x : 0`).
+          sscFunctionType:
+            ReturnTypeEnds := not (Before in [gttIdentifier, gttRightParen]);
+        end;
+      // `c ? async (x): T => x : 0`: the `:` before the type began it after all
+      if ReturnTypeEnds then
+      begin
+        IsAsync := SplitAsync;
+        if SplitInDoubt then
+        begin
+          AState.ArrowCount := SplitArrows;
+          Questions := SplitQuestions;
+          Place := SplitPlace;
+          SplitInDoubt := False;
+        end;
+        if SplitClause then
+        begin
+          ClauseOpen := True;
+          SplitColon := sscNone;
+        end
+        else
+        begin
+          // The conditional's `:` is still to come.
+          SplitColon := sscNone;
+          Inc(Questions);
+        end;
+      end
+      else if SplitColon = sscColon then
+        SplitColon := sscFunctionType;
+    end;
     AState.Levels[LevelIndex].Head := sfhNone;
     if AState.ArrowCount >= Length(AState.Arrows) then
       SetLength(AState.Arrows, AState.ArrowCount * 2 + 4);
     AState.Arrows[AState.ArrowCount].Level := Level;
-    AState.Arrows[AState.ArrowCount].Questions := Questions;
+    AState.Arrows[AState.ArrowCount].Questions :=
+      AState.Levels[LevelIndex].Questions;
     AState.Arrows[AState.ArrowCount].IsAsync := IsAsync;
     Inc(AState.ArrowCount);
   end;
@@ -29106,18 +29293,21 @@ var
         Dec(Questions);
         Exit;
       end
-      else if (SplitColon = sscArrow) or (Questions > 0) then
+      else if (Questions > 0) or ((SplitColon = sscFunctionType) and not ClauseOpen) then
       begin
         AState.ColonBeforeExpression := True;
-        if SplitColon = sscArrow then
+        if Questions = 0 then
           SplitColon := sscNone
         else
         begin
           Dec(Questions);
-          SplitColon := sscNone;
+          if SplitColon <> sscFunctionType then
+            SplitColon := sscNone;
           if Before = gttRightParen then
           begin
             SplitColon := sscColon;
+            SplitInDoubt := False;
+            SplitClause := False;
             SplitAsync := (Head = sfhParameters) and HeadAsync;
             SplitAngleDepth := 0;
           end;
@@ -29129,6 +29319,17 @@ var
       else if ClauseOpen then
       begin
         ClauseOpen := False;
+        if (Before = gttRightParen) and ((Head = sfhParameters) or
+           (ScanTypeAt(AState.ClosedGroupStart - 1) = gttCase)) then
+        begin
+          SplitColon := sscColon;
+          SplitAsync := (Head = sfhParameters) and HeadAsync;
+          SplitAngleDepth := 0;
+          SplitClause := True;
+          EndSplitInDoubt;
+        end
+        else
+          EndArrows(-1);
         Head := sfhNone;
         AState.ColonBeforeExpression := (Level > 0) and
           FScanBracketStack[Level - 1].MatchBody;
@@ -29159,7 +29360,18 @@ var
     with AState.Levels[LevelIndex] do
     begin
       if (AType = gttComma) and InTypeAngles then
+      begin
+        if (SplitColon <> sscColon) or (SplitAngleDepth = 0) then
+          Exit;
+        EndSplitInDoubt;
+        if Place = sdpInitializer then
+          Place := sdpBinding;
+      end;
+      if SplitInDoubt and (SplitAngleDepth > 0) and (AType = gttComma) then
+      begin
+        EndArrows(-1);
         Exit;
+      end;
       EndArrows(-1);
       SplitColon := sscNone;
       if AType = gttSemicolon then
@@ -29167,7 +29379,9 @@ var
       // An optional parameter with no type, `(a?, b)`
       else if (Before = gttQuestion) and (Questions > 0) then
         Dec(Questions);
-      ClauseOpen := (Level > 0) and FScanBracketStack[Level - 1].MatchBody;
+      // `case a, (b):`
+      ClauseOpen := (ClauseOpen and (AType = gttComma)) or
+        ((Level > 0) and FScanBracketStack[Level - 1].MatchBody);
     end;
   end;
 
@@ -29178,6 +29392,142 @@ var
     Result := ScanInMemberList(Level) and
       (not AState.NeedsOperand or
        (Before in [gttLeftBrace, gttRightBrace, gttComma, gttSemicolon]));
+  end;
+
+  // Whether the `as` or `satisfies` at the cursor asserts the type of the
+  // operand before it, and is no name: a member's, or a binding's.
+  function StartsAssertion: Boolean;
+  begin
+    Result := ((AType = gttAs) or
+        ScanIsWordAt(FCurrent, KEYWORD_SATISFIES)) and
+      AState.PreviousWasCompleteOperand and not AState.NeedsOperand and
+      not IsMemberName and not ScanLineBreakBeforeCurrent and
+      not (AState.Levels[LevelIndex].Place in [sdpBinding, sdpAliasName,
+        sdpInterfaceName]);
+    if Result and (Level > 0) then
+    begin
+      if FScanBracketStack[Level - 1].ClassBody then
+        Result := AState.Levels[LevelIndex].Place = sdpInitializer
+      else if FScanBracketStack[Level - 1].Kind = sbkObjectBrace then
+        Result := not (ScanTypeAt(FCurrent - 2) in [gttLeftBrace, gttComma]);
+    end;
+  end;
+
+  // Whether the token goes on with the asserted type before it, which is
+  // complete as it stands, as TryParseTypeAssertion reads it.
+  function ContinuesAssertedType: Boolean;
+  begin
+    with AState.Levels[LevelIndex] do
+      case AType of
+        gttBitwiseOr, gttBitwiseAnd, gttDot:
+          Result := True;
+        gttArrow:
+          Result := Before = gttRightParen;
+        gttLeftBracket:
+          Result := not ScanLineBreakBeforeCurrent;
+        gttLess, gttLeftShift:
+          Result := not ScanLineBreakBeforeCurrent and
+            ((Before = gttRightParen) or
+             ((Before = gttIdentifier) and
+              ((ScanTypeAt(FCurrent - 2) = gttDot) or
+               not IsPrimitiveTypeName(FTokens[FCurrent - 1].Lexeme))));
+        gttExtends:
+          begin
+            Result := not ScanLineBreakBeforeCurrent;
+            AssertedExtends := Result;
+          end;
+        gttQuestion:
+          begin
+            Result := AssertedExtends;
+            AssertedExtends := False;
+            if Result then
+              Inc(AssertedQuestions);
+          end;
+        gttColon:
+          begin
+            Result := AssertedQuestions > 0;
+            if Result then
+              Dec(AssertedQuestions);
+          end;
+        gttIdentifier:
+          // `(x) => x is T`
+          Result := ScanIsWordAt(FCurrent, KEYWORD_IS) and
+            not ScanLineBreakBeforeCurrent and
+            ((ScanTypeAt(FCurrent - 2) = gttArrow) or
+             ScanIsWordAt(FCurrent - 2, KEYWORD_ASSERTS));
+      else
+        Result := False;
+      end;
+  end;
+
+  // Follows the type of an assertion at the token's depth; True where the
+  // token belongs to it, and so to nothing else the reader follows there.
+  function FollowAssertedType: Boolean;
+  begin
+    Result := False;
+    with AState.Levels[LevelIndex] do
+    begin
+      if not Asserted then
+      begin
+        if StartsAssertion then
+        begin
+          Asserted := True;
+          AssertedStart := FCurrent + 1;
+          AssertedAngleDepth := 0;
+          AssertedExtends := False;
+          AssertedQuestions := 0;
+        end;
+        Exit;
+      end;
+      if AssertedAngleDepth > 0 then
+      begin
+        Result := AType <> gttSemicolon;
+        // The rest of `x as Array<number>>= 2` is an operator.
+        Asserted := Result and
+          (TypeAngleCloseCount(AType) <= AssertedAngleDepth) and
+          not (AType in [gttGreaterEqual, gttRightShiftAssign,
+            gttUnsignedRightShiftAssign]);
+        CountAngle(AssertedAngleDepth);
+        Exit;
+      end;
+      if (FCurrent = AssertedStart) or (Before = gttMinus) or
+         TypeTokenExpectsOperand(FCurrent - 1, AssertedStart, Peek) then
+        Asserted := IsIdentifierNameToken(AType) or
+          (AType in [gttString, gttNumber, gttBigInt, gttTemplate,
+           gttTemplateHead, gttLeftBrace, gttLeftParen, gttLeftBracket,
+           gttLess, gttLeftShift, gttMinus, gttBitwiseOr, gttBitwiseAnd])
+      else
+        Asserted := ContinuesAssertedType;
+      Result := Asserted;
+      AState.BraceInAssertedType := Result and (AType = gttLeftBrace);
+      if Result and (AType in [gttLess, gttLeftShift]) then
+        CountAngle(AssertedAngleDepth);
+    end;
+  end;
+
+  // Follows the decorators of a class or a member up to it.
+  procedure FollowDecorators;
+  begin
+    with AState.Levels[LevelIndex] do
+      if (AType = gttAt) and not Decorated then
+      begin
+        Decorated := True;
+        DecoratedIsOperand := OperandStarts;
+      end
+      else if AType in [gttAssign, gttColon, gttSemicolon, gttLeftBrace] then
+        Decorated := False;
+  end;
+
+  // Whether the class or the function at the cursor is an expression: one with
+  // decorators or an `async` starts at the first of them.
+  function ClassIsOperand: Boolean;
+  begin
+    with AState.Levels[LevelIndex] do
+      if Decorated then
+        Result := DecoratedIsOperand
+      else
+        Result := OperandStarts;
+    AState.Levels[LevelIndex].Decorated := False;
   end;
 
   procedure PushClass(const AExpression: Boolean);
@@ -29202,8 +29552,12 @@ var
   procedure FollowClassHead;
   var
     Top: Integer;
+    // The `{` is the body of a head the scan's caller read
+    // (ScanExpectFunctionBody, ScanExpectClassBody).
+    IsOtherBody: Boolean;
   begin
     Top := AState.ClassCount - 1;
+    IsOtherBody := AState.BodyAhead <> sbaNone;
     case AState.Classes[Top].Place of
       scpKeyword, scpName:
         if AType = gttLeftBrace then
@@ -29235,12 +29589,12 @@ var
           CountAngle(AState.Classes[Top].AngleDepth)
         else if AType = gttLess then
           AState.Classes[Top].AngleDepth := 1
-        else if (AType = gttLeftBrace) and (AState.BodyAhead = sbaNone) and
+        else if (AType = gttLeftBrace) and not IsOtherBody and
                 not (Before in [gttExtends, gttNew]) and
                 not ScanIsWordAt(FCurrent - 1, KEYWORD_IMPLEMENTS) then
           AState.BodyAhead := sbaClass;
     end;
-    if AState.BodyAhead = sbaClass then
+    if (AState.BodyAhead = sbaClass) and not IsOtherBody then
     begin
       AState.BodyExpression := AState.Classes[Top].IsExpression;
       AState.ClassCount := Top;
@@ -29256,12 +29610,40 @@ begin
   IsMemberName := Before in [gttDot, gttOptionalChaining, gttHash];
   IsHeadName := False;
   AState.ColonBeforeExpression := False;
+  AState.BraceInAssertedType := False;
+  OperandStarts := (AType in [gttClass, gttFunction, gttAt, gttIdentifier]) and
+    ((AType <> gttIdentifier) or ScanIsWordAt(FCurrent, KEYWORD_ASYNC)) and
+    ScanOperandStarts(AState, FCurrent);
 
+  if FollowAssertedType then
+    Exit;
   if LineBreakEndsStatement then
-    EndStatement;
+  begin
+    if (AState.Levels[LevelIndex].SplitColon = sscColon) and
+       (AState.Levels[LevelIndex].SplitAngleDepth = 0) and
+       MayFollowTypeOperator then
+    begin
+      EndSplitInDoubt;
+      AState.Levels[LevelIndex].Questions := 0;
+      if AState.Levels[LevelIndex].Place = sdpInitializer then
+        AState.Levels[LevelIndex].Place := sdpNone;
+    end
+    else
+      EndStatement;
+  end
+  // No type holds these outside its brackets.
+  else if (AState.Levels[LevelIndex].SplitColon = sscColon) and
+          AState.Levels[LevelIndex].SplitInDoubt and
+          (AState.Levels[LevelIndex].SplitAngleDepth = 0) and
+          ((AType in ASSIGNMENT_OPERATOR_TOKENS) or
+           (AType in [gttQuestion, gttColon, gttAnd, gttOr,
+            gttNullishCoalescing, gttPlus, gttStar, gttSlash, gttPercent,
+            gttReturn, gttThrow, gttIf, gttFor, gttWhile, gttDo, gttLet,
+            gttConst, gttVar, gttClass, gttFunction, gttAt])) then
+    AState.Levels[LevelIndex].SplitColon := sscNone;
   FollowDeclaration;
   if (AState.Levels[LevelIndex].SplitColon = sscColon) and
-     (AType in [gttLess, gttGreater, gttRightShift, gttUnsignedRightShift]) then
+     (AType <> gttArrow) then
     CountAngle(AState.Levels[LevelIndex].SplitAngleDepth);
   if AType = gttArrow then
     FollowArrow
@@ -29289,31 +29671,41 @@ begin
   if (AState.ClassCount > 0) and
      (Level = AState.Classes[AState.ClassCount - 1].Level) then
     FollowClassHead;
+  FollowDecorators;
   if IsMemberName then
     Exit;
 
   case AType of
     gttClass:
-      PushClass(ScanFunctionIsOperand(AState, FCurrent));
+      PushClass(ClassIsOperand);
     gttFunction:
+      if not IsHeadName then
       begin
         Async := ScanIsWordAt(FCurrent - 1, KEYWORD_ASYNC) and
           not ScanLineBreakBeforeCurrent;
-        StartHead(shkFunction, Async, False,
-          ScanFunctionIsOperand(AState, FCurrent - Ord(Async)));
+        if Async then
+          OperandStarts := AState.Levels[LevelIndex].AsyncIsOperand;
+        StartHead(shkFunction, Async, False, OperandStarts);
       end;
     gttIdentifier:
       if not IsHeadName and (AState.Levels[LevelIndex].Head = sfhNone) then
       begin
         if ScanIsWordAt(FCurrent, KEYWORD_ASYNC) then
-          StartHead(shkMethodOrArrow, True, False, False)
+        begin
+          AState.Levels[LevelIndex].AsyncIsOperand := OperandStarts;
+          StartHead(shkMethodOrArrow, True, False, False);
+        end
         else if ScanIsWordAt(FCurrent, KEYWORD_MATCH) and
                 not IsMatchMemberName then
           StartHead(shkMatch, False, False, True);
       end;
     gttStar:
-      // A generator method's, which only its `{` tells from a product
-      if (AState.Levels[LevelIndex].Head = sfhNone) and ScanInMemberList(Level) then
+      // A generator method's, where a member starts
+      if (AState.Levels[LevelIndex].Head = sfhNone) and
+         ScanInMemberList(Level) and
+         ((FScanBracketStack[Level - 1].ClassBody and
+           (AState.Levels[LevelIndex].Place <> sdpInitializer)) or
+          (Before in [gttLeftBrace, gttComma])) then
         StartHead(shkMethodOrArrow, False, True, False);
     gttLess:
       // The type parameters of an arrow function
@@ -29347,6 +29739,27 @@ var
     AState.GeneratorFunction := Ord(AGenerator);
   end;
 
+  // Whether the depth of the cursor is in a type, outside its `<...>`.
+  function InTypeOutsideAngles: Boolean;
+  begin
+    with AState.Levels[LevelIndex] do
+      Result := (Asserted and (AssertedAngleDepth = 0)) or
+        ((Place in [sdpType, sdpAnnotation]) and (AngleDepth = 0)) or
+        ((Head = sfhReturnType) and (HeadAngleDepth = 0));
+  end;
+
+  // Whether a type can end with the token, as `const`, `void` and `Array<T>`
+  // do, which are no operands elsewhere.
+  function EndsType: Boolean;
+  begin
+    Result := (AType in [gttRightParen, gttRightBracket, gttRightBrace,
+        gttString, gttNumber, gttBigInt, gttGreater, gttRightShift,
+        gttUnsignedRightShift]) or
+      (IsIdentifierNameToken(AType) and
+       (not (AType in [gttTypeof, gttNew, gttImport, gttExtends, gttAs]) or
+        (ScanTypeAt(FCurrent - 1) = gttDot)));
+  end;
+
   procedure MarkBody(const AExpression: Boolean);
   begin
     if AExpression then
@@ -29361,8 +29774,7 @@ begin
     LevelIndex := ScanLevelIndex(AState);
     AState.Levels[LevelIndex] := Default(TScanLevel);
     Top := FScanBracketTop - 1;
-    AfterArrow := (AType = gttLeftBrace) and
-      (ScanTypeAt(FCurrent - 1) = gttArrow);
+    AfterArrow := (AType = gttLeftBrace) and ScanIsArrowAt(FCurrent - 1);
     // A bracket in an arrow function's concise body is in that function, as
     // the `await` in `async () => (await /re/)` is.
     if ScanInConciseBody(AState, Top) then
@@ -29402,6 +29814,16 @@ begin
         EnterFunction(False, False);
     end;
     AState.BodyAhead := sbaNone;
+  end
+  else
+  begin
+    LevelIndex := FScanBracketTop - AState.StackBase;
+    if (LevelIndex < Length(AState.Levels)) and InTypeOutsideAngles and
+       EndsType then
+    begin
+      AState.NeedsOperand := False;
+      AState.PreviousWasCompleteOperand := True;
+    end;
   end;
   // The arrow functions and class heads a closing bracket leaves are over.
   while (AState.ArrowCount > 0) and
@@ -29424,11 +29846,14 @@ begin
   Async := ScanIsWordAt(AStart - 1, KEYWORD_ASYNC) and
     not HasLineTerminatorBetween(FTokens[AStart - 1], FTokens[AStart]);
   LevelIndex := ScanLevelIndex(AState);
-  AState.Levels[LevelIndex].Head := sfhNone;
   AState.BodyAhead := sbaFunction;
   AState.BodyAsync := Async;
   AState.BodyGenerator := ScanTypeAt(AStart + 1) = gttStar;
-  AState.BodyExpression := ScanFunctionIsOperand(AState, AStart - Ord(Async));
+  if Async then
+    AState.BodyExpression := AState.Levels[LevelIndex].AsyncIsOperand
+  else
+    AState.BodyExpression := ScanOperandStarts(AState, AStart);
+  AState.Levels[LevelIndex].Head := sfhNone;
 end;
 
 // A head that began with `class` at AStart, read by a reader of its own up to
@@ -29437,7 +29862,27 @@ procedure TGocciaParser.ScanExpectClassBody(var AState: TScanLexicalState;
   const AStart: Integer);
 begin
   AState.BodyAhead := sbaClass;
-  AState.BodyExpression := ScanFunctionIsOperand(AState, AStart);
+  AState.BodyExpression := ScanOperandStarts(AState, AStart);
+  AState.Levels[ScanLevelIndex(AState)].Head := sfhNone;
+end;
+
+// A head that began with `function` at AStart, read by a reader of its own that
+// found no body: the cursor is after the return type of a signature. A `/`
+// that reader scanned there as an operator starts a regular expression, which
+// is a statement of its own (ScanGoal), so it is scanned again.
+procedure TGocciaParser.ScanEntersSignatureEnd(var AState: TScanLexicalState;
+  const AStart: Integer);
+begin
+  with AState.Levels[ScanLevelIndex(AState)] do
+  begin
+    Head := sfhReturnType;
+    HeadKind := shkFunction;
+    HeadTypeStart := AStart;
+    HeadAngleDepth := 0;
+  end;
+  if Assigned(FLexer) and
+     (ScanTypeAt(FCurrent) in [gttSlash, gttSlashAssign]) then
+    FLexer.SkipTo(FTokens[FCurrent].StartOffset, FCurrent);
 end;
 
 procedure TGocciaParser.UpdateScanStateForNonBracketToken(
@@ -29573,7 +30018,7 @@ begin
   // can follow.
   case ACurrentType of
     gttNumber, gttBigInt, gttString, gttRegex,
-    gttTrue, gttFalse, gttNull, gttThis,
+    gttTrue, gttFalse, gttNull, gttThis, gttSuper,
     gttLet, gttStatic, gttFrom, gttAs:
       AState.PreviousWasCompleteOperand := True;
     gttIncrement, gttDecrement:
@@ -29610,6 +30055,11 @@ var
   Closed: TScanBracketKind;
   IsObject: Boolean;
 begin
+  if (ACurrentType = gttGreater) and ScanIsArrowAt(FCurrent) then
+  begin
+    AdvanceScanLexicalState(AState, gttArrow);
+    Exit;
+  end;
   ScanReaderBefore(AState, ACurrentType);
   if AState.RecordsGroups then
     OpenIndex := FCurrent

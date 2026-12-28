@@ -1810,8 +1810,8 @@ console.log("Unsupported/default-disabled syntax errors by default...");
   // The return type after a `:` is read once for the type operators that end
   // its lines, not once for each (#3608): one read of 4,000 such lines takes
   // about as long as eight reads of 500 (scripts/test-cli/growth.ts), 0.8 to 1.1
-  // times in five checks on Linux x86_64. A read at each line would take about
-  // eight times as long.
+  // times in five checks on Linux x86_64. On a build that reads the type at each
+  // line it took 9.7 times as long, in two checks there.
   const returnTypeTmp = mkdtemp("goccia-return-type-growth-");
   try {
     expectGrowsLinearly("a nested return type with a type operator at the end of each line", returnTypeTmp,
