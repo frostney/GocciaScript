@@ -32,6 +32,30 @@ describe("whole expressions in a type's keys and defaults", () => {
     expect([typeof v1, v2, v3, typeof v4]).toEqual(["function", null, null, "function"]);
   });
 
+  test("a comparison before '>=' and one after '&&' stay comparisons", () => {
+    let v1: (p = f(a && a < b, b >= a)) => void = () => {};
+    let v2: { [a && a < b >= b]: 1; [f(1 + a < b, b >= a)]: 2 } = null as any;
+    expect([typeof v1, v2]).toEqual(["function", null]);
+  });
+
+  test("a const assertion, and an arrow function that returns a tuple or an object type in parentheses", () => {
+    let v1: { [<const>"a"]: 1; [<const>["a"]]: 2 } = null as any;
+    let v2: (p = (): ([a, string[]]) => 1, q = (): ({ a: string[] }) => 1) => void = () => {};
+    let v3: { [(): (["s"]) => 1]: 1 } = null as any;
+    expect([v1, typeof v2, v3]).toEqual([null, "function", null]);
+  });
+
+  test("await is a name where TypeScript's parser reads one", () => {
+    let v1: (p = async (x = await {}) => 1) => void = () => {};
+    let v2: { [a ? async (a) : t => (await)]: 1 } = null as any;
+    expect([typeof v1, v2]).toEqual(["function", null]);
+  });
+
+  test("a private name after get and set in an object literal", () => {
+    let v1: (p = { get #a() {}, set #a(x) {} }) => void = () => {};
+    expect(typeof v1).toBe("function");
+  });
+
   test("a call's type arguments read a computed key as an expression", () => {
     // TypeScript reads each as a call, where two comparisons were read before.
     expect(f<{ [a + b]: 1 }>(1)).toBe(1);
@@ -40,6 +64,13 @@ describe("whole expressions in a type's keys and defaults", () => {
     expect(f?.<{ [a + b]: 1 }>(4)).toBe(4);
     const g = f<{ [a + b]: 1 }>;
     expect(g(5)).toBe(5);
+  });
+
+  test("a call's type arguments read an index signature where TypeScript's parser reads one", () => {
+    expect(f<{ [k: string]: 1 }>(1)).toBe(1);
+    expect(f<{ [k: string, l: string]: 1; [a, b]: 2 }>(2)).toBe(2);
+    expect(f<{ [readonly a]: 1; readonly [public a: string]: 2 }>(3)).toBe(3);
+    expect(f?.<{ [a?: string]: 1; [...a: string[]]: 2; []: 3 }>(4)).toBe(4);
   });
 
   test("a declaration erased whole takes the same expressions", () => {

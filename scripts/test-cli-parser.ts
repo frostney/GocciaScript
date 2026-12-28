@@ -18381,17 +18381,22 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
   // on as comparisons, which refuse it in their own words; the optional
   // call's list is refused at its '<'.
   const header = "const f: any = (x: any) => x, a: any = {};\n";
-  const places: ReadonlyArray<readonly [string, (type: string) => string]> = [
-    ["an annotation", (type) => `let v: ${type} = null as any;`],
-    ["a type alias", (type) => `type T = ${type};`],
-    ["a call's type arguments", (type) => `f<${type}>(1);`],
-    ["an optional call's type arguments", (type) => `f?.<${type}>(1);`],
-    ["a value's type arguments", (type) => `const g = f<${type}>;`],
+  // Each place: whether the type grammar reads the type or a list's reader
+  // does, how far the type starts to the right of where it does in an
+  // annotation or in a call's list, and its source.
+  const places: ReadonlyArray<readonly [string, "type" | "list" | "optional list", number, (type: string) => string]> = [
+    ["an annotation", "type", 0, (type) => `let v: ${type} = null as any;`],
+    ["a type alias", "type", 2, (type) => `type T = ${type};`],
+    ["an interface", "type", 10, (type) => `interface I { m: ${type} }`],
+    ["an 'as' type", "type", 9, (type) => `let v = null as ${type};`],
+    ["a 'satisfies' type", "type", 16, (type) => `let v = null satisfies ${type};`],
+    ["a call's type arguments", "list", 0, (type) => `f<${type}>(1);`],
+    ["an optional call's type arguments", "optional list", 0, (type) => `f?.<${type}>(1);`],
+    ["a value's type arguments", "list", 10, (type) => `const g = f<${type}>;`],
   ];
   // Each row: what holds the expression, the expression, and the message and
   // column on line 2 in an annotation and in a call's list, or null when it
-  // runs in every place. A type alias's column is 2 past the annotation's,
-  // a value's list's 10 past the call's.
+  // runs in every place.
   const rows: ReadonlyArray<readonly [string, string, readonly [string, number] | null, (readonly [string, number])?]> = [
     ["key", "a.", ["Expected property name after \".\"", 13], ["Expected property name after \".\"", 8]],
     ["key", "a?.", ["Expected property name after \".\"", 14], ["Expected property name after \".\"", 9]],
@@ -18424,7 +18429,7 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
     const path = join(tmp, "case.ts");
     for (const [kind, expression, annotation, call] of rows) {
       const type = kind === "key" ? `{ [${expression}]: 1 }` : `(p = ${expression}) => void`;
-      for (const [index, [place, write]] of places.entries()) {
+      for (const [place, reader, shift, write] of places) {
         writeFileSync(path, `${header}${write(type)}\nconsole.log("ran");\n`);
         const desc = `${kind} ${JSON.stringify(expression)} in ${place}`;
         if (annotation == null) {
@@ -18433,16 +18438,14 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
             throw new Error(`${desc} should run, got exit ${ran.exitCode} ${JSON.stringify(ran.json.error ?? ran.json.output)}`);
           continue;
         }
-        const [message, column]: readonly [string, number] = index === 3 ? ['Expected property name after "."', 4]
-          : index < 2 ? [annotation[0], annotation[1] + 2 * index]
-          : [call![0], call![1] + (index === 4 ? 10 : 0)];
-        assertSyntaxError("", desc, [path], { message, line: 2, column });
+        const [message, column]: readonly [string, number] = reader === "optional list" ? ['Expected property name after "."', 4]
+          : reader === "type" ? annotation : call!;
+        assertSyntaxError("", desc, [path], { message, line: 2, column: column + shift });
       }
     }
 
     // #3719: an index signature takes no '?' after its ']' (TS1005 in
-    // TypeScript), and a parameter of one takes no modifier: a call's list
-    // reads such a member as the annotation does, as no type.
+    // TypeScript): a list that holds one is no list.
     for (const [desc, source, message, column] of [
       ["an index signature with '?' in an annotation", "let v: { [k: string]?: 1 } = null as any;", 'Unexpected "?" after a type', 21],
       ["an index signature with '?' in a type alias", "type T = { [k: string]?: 1 };", 'Unexpected "?" after a type', 23],
@@ -18450,10 +18453,20 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
       ["a readonly index signature with '?' in a call's list", "f<{ readonly [k: string]?: 1 }>(1);", 'Expected "}" after object properties', 14],
       ["an index signature with '?' in an optional call's list", "f?.<{ [k: string]?: 1 }>(1);", 'Expected property name after "."', 4],
       ["an index signature with '?' in a value's list", "const g = f<{ [k: string]?: 1 }>;", 'Expected "]" after computed property name', 17],
+      ["a computed key of an interface", "interface I { [a.]: 1 }", 'Expected property name after "."', 18],
       // #3720: a type query's name after '.' is an identifier name (TS1003).
       ["a private name in a type query", "let w: typeof a.#b;", 'Unexpected private name "#b" after "."', 17],
       ["a private name in a type alias's type query", "type T = typeof a.#b;", 'Unexpected private name "#b" after "."', 19],
       ["a private name in a type query in a call's list", "f<typeof a.#b>(1);", "Private field '#b' must be declared in an enclosing class", 13],
+      ["a private name in a type query in a key's list", "let v: { [a<typeof b.#c>(a)]: 1 };", 'Unexpected private name "#c" after "."', 22],
+      // What TypeScript's parser refuses in other places of an expression:
+      // `**` after an await (TS17006), a decorator where an arrow function's
+      // body or an object literal's member starts (TS1005, TS1136), and a
+      // '>>=' after type arguments, which it reads as one token (TS1005).
+      ["'**' after an await", "let v: { [await ** a]: 1 };", 'Unexpected "**" in expression', 17],
+      ["a decorated class as an arrow function's body", "let v: { [() => @a class {}]: 1 };", "Expected expression", 17],
+      ["a decorated member of an object literal", "let v: { [{ @a b: 1 }]: 1 };", 'Unexpected "@" in expression', 13],
+      ["'>>=' after two lists", "let v: { [a<b<c>>=c]: 1 };", 'Unexpected ">>=" in expression', 16],
       // The types inside an expression keep the grammar's rules, as
       // TypeScript's parser does: an escaped keyword (TS1260) and `in` as a
       // tuple element's name (TS1110) are refused in a default as anywhere.
@@ -18463,55 +18476,74 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
       writeFileSync(path, `${header}${source}\nconsole.log("ran");\n`);
       assertSyntaxError("", desc, [path], { message, line: 2, column });
     }
-    for (const source of ["f<{ [k: string]: 1 }>(1);", "f<{ readonly [k: string]: 1 }>(1);", "f?.<{ [k: string]: 1 }>(1);"]) {
+    // An index signature is read in a list wherever TypeScript's parser reads
+    // one, also where its checker refuses it (TS1096, TS1018, TS1019, TS1017).
+    // As a computed key each of these but the first would be refused.
+    for (const source of ["[k: string]", "[a, b]", "[readonly a]", "[public a: string]", "[a?: string]", "[...a: string[]]", "[]", "[a: string,]"]
+      .flatMap((signature) => [`f<{ ${signature}: 1 }>(1);`, `f<{ readonly ${signature}: 1 }>(1);`, `f?.<{ ${signature}: 1 }>(1);`, `const g = f<{ ${signature}: 1 }>;`])) {
       writeFileSync(path, `${header}${source}\nconsole.log("ran");\n`);
       const ran = runLoaderJson("", [path]);
       if (ran.exitCode !== 0 || ran.json.ok !== true || normalizeLineEndings(ran.json.output) !== "ran\n")
         throw new Error(`${JSON.stringify(source)} should run, got exit ${ran.exitCode} ${JSON.stringify(ran.json.error ?? ran.json.output)}`);
     }
 
-    // The keys of a nest are each read once: the run of the type grammar from
-    // the outermost key keeps a verdict for every key inside it; the parser
-    // looks at a key's tokens for a ';' and for how they were lexed from the
-    // outermost key only, stepping over each key inside it; and a list taken
-    // inside a key while it is scanned reads no type ranges, which the scan
-    // drops. On x86_64 Linux, with the parser's looks taken from each level
-    // and the type ranges read, one read of 240 levels of keys that end in an
-    // error in a call's list took 2.5 times as long as eight of 30, and one of
-    // 2,000 valid levels up to 3.9 times as long as eight of 250; with the
-    // looks from the outermost key only, 2.4 and 2.8 times; with no type
-    // ranges read either, at most 1.07 times, also for 4,000 levels against
-    // eight of 500. Neither was measured on the macOS Intel runner.
-    for (const [label, shape] of [
-      ["keys in a call's type arguments", { before: "const f: any = 1;\n", open: "f<{ [", inner: "1", close: "]: 1 }>(1)", after: ";\n" }],
-      ["keys in a destructured parameter", { before: "const f: any = 1;\nconst g = ({ [", open: "f<{ [", inner: "1", close: "]: 1 }>(1)", after: "]: y }) => 1;\n" }],
-    ] as [string, NestedText][])
-      expectGrowsLinearly(`nested ${label}`, tmp, {
-        ...parseWork(shape, { typescript: true, fileName: "t.ts", expressions: true }),
-        unit: "levels",
-      }, 500, { bound: 2.5, timeout: 180_000 });
-    // A nest that ends in an error is reported below the type grammar's
-    // nesting limit, which these sizes stay under.
-    for (const [label, shape] of [
-      ["keys in a call's type arguments", { before: "const f: any = 1, a: any = 1;\n", open: "f<{ [", inner: "a.", close: "]: 1 }>(1)", after: ";\n" }],
-      ["keys in a destructured parameter", { before: "const f: any = 1, a: any = 1;\nconst g = ({ [", open: "f<{ [", inner: "a.", close: "]: 1 }>(1)", after: "]: y }) => 1;\n" }],
-      ["asserted keys in an annotation", { before: "const a: any = 1;\nlet v: ", open: "{ [a as ", inner: "a +", close: "]: 1 }", after: ";\n" }],
-      ["defaults in an annotation", { before: "const a: any = 1;\nlet v: ", open: "(p = ", inner: "a +", close: ") => 1", after: " = null as any;\n" }],
-      ["defaults in a call's type arguments", { before: "const f: any = 1, a: any = 1;\n", open: "f<(p: ", inner: "{ [a.]: 1 }", close: ") => 1>(1)", after: ";\n" }],
-    ] as [string, NestedText][])
-      expectGrowsLinearly(`nested ${label} that end in an error`, tmp, {
-        source: `import { parse } from "goccia:ast";
+    // A key that is broken deep inside a nest is refused at every depth. One
+    // nested past the depth limit cannot be read, so a list that holds it is
+    // refused too; under the limit the list was taken and the key ran.
+    const parentheses = (count: number) => "(".repeat(count) + "a" + ")".repeat(count);
+    for (const [desc, source, message] of [
+      ["a broken key 600 levels deep in a call's list", "f<{ [".repeat(600) + "a." + "]: 1 }>(1)".repeat(600) + ";", 'Expected property name after "."'],
+      ["a broken key 600 levels deep in an annotation", "let v: " + "{ [f<".repeat(600) + "{ [a.]: 1 }" + ">(1)]: 1 }".repeat(600) + ";", 'Expected property name after "."'],
+      ["a key past the depth limit in a call's list", `f<{ [${parentheses(12_000)} +]: 1 }>(1);`, "Nesting exceeds the supported limit of 1024 levels"],
+    ] as const) {
+      writeFileSync(path, `${header}${source}\nconsole.log("ran");\n`);
+      const refused = runLoaderJson("", [path]);
+      if (refused.exitCode === 0 || refused.json.error?.type !== "SyntaxError" || !refused.json.error.message.startsWith(message))
+        throw new Error(`${desc} should be a SyntaxError ${JSON.stringify(message)}, got exit ${refused.exitCode} ${JSON.stringify(refused.json.error ?? refused.json.output)}`);
+    }
+
+    // Each piece of an expression in a nest is read once: the type grammar
+    // keeps where it ended or the error it ended in, the parser keeps a
+    // verdict for every key inside the outermost one and the tokens that a
+    // failed list read, and a key that cannot hold ends the outermost list.
+    // On x86_64 Linux one read of the larger size takes 0.7 to 1.4 times as
+    // long as eight of the smaller. With only the errors kept and the tokens
+    // dropped, the nests in comparisons and around a stray ')' took 3.1 to 6.3
+    // times as long, and before #3598 the destructured parameter that ends in
+    // an error 5.7 times; the other rows were linear then too. None was
+    // measured on the macOS Intel runner. The sizes stay
+    // under the depths at which the list, the type grammar or the parser of
+    // the comparison stops with the nesting limit.
+    const growth = (shape: NestedText, refused: boolean) => ({
+      source: `import { parse } from "goccia:ast";
 const shape = ${JSON.stringify(shape)};
 const prepare = (size) => shape.before + shape.open.repeat(size) + shape.inner + shape.close.repeat(size) + shape.after;
 const work = (text) => {
-  try { parse(text, { typescript: true, fileName: "t.ts", expressions: true }); } catch (error) { if (error instanceof SyntaxError) return; throw error; }
-  throw new Error("the nest should be a SyntaxError");
+  let error = null;
+  try { parse(text, { typescript: true, fileName: "t.ts", expressions: true }); } catch (thrown) { error = thrown; }
+  if (${refused} ? !(error instanceof SyntaxError) : error !== null) throw error ?? new Error("the nest should be a SyntaxError");
 };`,
-        unit: "levels",
-        run: "read",
-        runs: "reads",
-        args: ["--experimental-ast"],
-      }, 20, { bound: 2.5, timeout: 180_000 });
+      unit: "levels",
+      run: "read",
+      runs: "reads",
+      args: ["--experimental-ast"],
+    });
+    const names = "const f: any = 1, a: any = 1, c: any = 1;\n";
+    const inKey = { before: `${names}let v: { [`, after: "]: 1 };\n" };
+    for (const [label, size, refused, shape] of [
+      ["keys in a call's type arguments", 200, false, { before: names, open: "f<{ [", inner: "1", close: "]: 1 }>(1)", after: ";\n" }],
+      ["keys in a destructured parameter", 200, false, { before: `${names}const g = ({ [`, open: "f<{ [", inner: "1", close: "]: 1 }>(1)", after: "]: y }) => 1;\n" }],
+      ["keys in the object literals of comparisons", 40, false, { before: `${names}a = `, open: "a < { [", inner: "1", close: "]: 1 }", after: ";\n" }],
+      ["keys in comparisons in a key", 100, false, { ...inKey, open: "a<{ [", inner: "1", close: "]: 1 }> c" }],
+      ["keys in the comparisons of 'new' in a key", 100, false, { ...inKey, open: "new a<{ [", inner: "1", close: "]: 1 }> c" }],
+      ["keys in a call's type arguments that end in an error", 100, true, { before: names, open: "f<{ [", inner: "a.", close: "]: 1 }>(1)", after: ";\n" }],
+      ["keys in a call's type arguments around a stray ')'", 100, true, { before: names, open: "f<{ [", inner: "a)", close: "]: 1 }>(1)", after: ";\n" }],
+      ["keys in a destructured parameter that end in an error", 40, true, { before: `${names}const g = ({ [`, open: "f<{ [", inner: "a.", close: "]: 1 }>(1)", after: "]: y }) => 1;\n" }],
+      ["asserted keys in an annotation that end in an error", 100, true, { before: `${names}let v: `, open: "{ [a as ", inner: "a +", close: "]: 1 }", after: ";\n" }],
+      ["defaults in an annotation that end in an error", 100, true, { before: `${names}let v: `, open: "(p = ", inner: "a +", close: ") => 1", after: " = null as any;\n" }],
+      ["defaults in a call's type arguments that end in an error", 100, true, { before: names, open: "f<(p: ", inner: "{ [a.]: 1 }", close: ") => 1>(1)", after: ";\n" }],
+    ] as [string, number, boolean, NestedText][])
+      expectGrowsLinearly(`nested ${label}`, tmp, growth(shape, refused), size, { bound: 1.8, timeout: 180_000 });
   } finally {
     clean(tmp);
   }

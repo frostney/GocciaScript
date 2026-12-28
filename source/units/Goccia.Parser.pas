@@ -109,14 +109,10 @@ type
   TGocciaTypeArgumentUses = set of TGocciaTypeArgumentUse;
   // The same by the source offset of the '<'.
   TGocciaTypeArgumentStarts = THashMap<Integer, TGocciaTypeArgumentUses>;
-  // A destructuring pattern's computed key that a type argument list has read
-  // (SkipPatternKeyExpression).
-  TGocciaPatternKey = record
-    // The source offset of its ']', or -1 when the brackets hold no expression.
-    CloseOffset: Integer;
-  end;
-  // The same by the source offset of its '['.
-  TGocciaPatternKeys = THashMap<Integer, TGocciaPatternKey>;
+  // For the computed keys that a type argument list has read, a destructuring
+  // pattern's or an object type's (SkipPatternKeyExpression): the source offset
+  // of the ']' by that of the '[', or -1 when the brackets hold no expression.
+  TGocciaPatternKeys = THashMap<Integer, Integer>;
   // The regular expressions in such keys and the parts of their templates
   // after a substitution, each by the offset where the token before it ends,
   // with the goal it was lexed under. Any other token in a key lexes under
@@ -493,8 +489,8 @@ type
     // annotation, which the arrow probe counter leaves out
     // (ScannedGroupClose).
     FProbeUncounted: Boolean;
-    // What the type argument lists have read as computed keys of destructuring
-    // patterns (SkipPatternKeyExpression).
+    // What the type argument lists have read as computed keys
+    // (SkipPatternKeyExpression).
     FPatternKeys: TGocciaPatternKeys;
     // How the tokens of those keys were lexed (DescribePatternKey).
     FPatternKeyGoals: TGocciaPatternKeyGoals;
@@ -1174,9 +1170,13 @@ type
     function HeadSearchLexedIndex(const AAfter, AOffset: Integer): Integer;
     function ScannedBracketClose(const AIndex: Integer): Integer;
     function BracketsPairUp(const AFrom, ATo: Integer): Boolean;
+    function FindUnpairedCloser(const AFrom, ATo: Integer;
+      out ADepth: Integer): Integer;
     function DescribePatternKey(const AStart: Integer;
-      out AKey: TGocciaPatternKey): Boolean;
-    procedure SkipKnownPatternKey(const AKey: TGocciaPatternKey);
+      out ACloseOffset: Integer): Boolean;
+    procedure SkipKnownPatternKey(const ACloseOffset: Integer);
+    function KeyIsBroken(const AStart: Integer): Boolean;
+    procedure DropFailedListTokens(const ABefore: TGocciaLexerCheckpoint);
     function SkipPatternKeyExpression(const ADepth: Integer): Boolean;
     function KeyExpressionHolds(const AOffset, AStart, AClose: Integer): Boolean;
     function SkipTypeArgumentList(
@@ -1576,6 +1576,12 @@ type
   // Source lines only feed error messages; building them is a pass over the
   // whole source, so validators that may raise get them on demand.
   TGocciaSourceLinesFunc = function: TStringList of object;
+  // A computed key inside another in a type argument list that no reading gets
+  // past (TGocciaParser.SkipPatternKeyExpression): the outermost list ends.
+  TGocciaBrokenKeyError = class(TGocciaSyntaxError);
+  // A computed key in such a list that nests past the limit: a SyntaxError of
+  // the source, whatever the list would have been.
+  TGocciaDeepKeyError = class(TGocciaSyntaxError);
 
 const
   INITIAL_SCAN_BRACKET_CAPACITY = 32;
@@ -23675,32 +23681,34 @@ begin
   Result := -1;
 end;
 
-// Whether the brackets among the tokens from AFrom up to ATo pair up, each with
-// its own kind, a template's substitutions included.
-function TGocciaParser.BracketsPairUp(const AFrom, ATo: Integer): Boolean;
+// The first closing bracket among the tokens from AFrom up to ATo that does not
+// close the last one open there, by its own kind, a template's substitutions
+// included; -1 when there is none. ADepth is how many are open then.
+function TGocciaParser.FindUnpairedCloser(const AFrom, ATo: Integer;
+  out ADepth: Integer): Integer;
 var
-  I, Depth, CloseIndex: Integer;
+  CloseIndex: Integer;
   Closers: array of TGocciaTokenType;
 
   procedure Open(const ACloser: TGocciaTokenType);
   begin
-    if Depth = Length(Closers) then
-      SetLength(Closers, Depth * 2 + 8);
-    Closers[Depth] := ACloser;
-    Inc(Depth);
+    if ADepth = Length(Closers) then
+      SetLength(Closers, ADepth * 2 + 8);
+    Closers[ADepth] := ACloser;
+    Inc(ADepth);
   end;
 
 begin
-  Depth := 0;
+  ADepth := 0;
   Closers := nil;
-  I := AFrom;
-  while I < ATo do
+  Result := AFrom;
+  while Result < ATo do
   begin
-    CloseIndex := FTokens.GroupClose(I);
-    if (CloseIndex > I) and (CloseIndex < ATo) then
-      I := CloseIndex
+    CloseIndex := FTokens.GroupClose(Result);
+    if (CloseIndex > Result) and (CloseIndex < ATo) then
+      Result := CloseIndex
     else
-      case FTokens[I].TokenType of
+      case FTokens[Result].TokenType of
         gttLeftParen:
           Open(gttRightParen);
         gttLeftBracket:
@@ -23710,23 +23718,32 @@ begin
           Open(gttRightBrace);
         gttRightParen, gttRightBracket, gttRightBrace:
           begin
-            if (Depth = 0) or (Closers[Depth - 1] <> FTokens[I].TokenType) then
-              Exit(False);
-            Dec(Depth);
+            if (ADepth = 0) or
+               (Closers[ADepth - 1] <> FTokens[Result].TokenType) then
+              Exit;
+            Dec(ADepth);
           end;
       end;
-    Inc(I);
+    Inc(Result);
   end;
-  Result := Depth = 0;
+  Result := -1;
+end;
+
+// Whether the brackets among the tokens from AFrom up to ATo pair up, each with
+// its own kind, a template's substitutions included.
+function TGocciaParser.BracketsPairUp(const AFrom, ATo: Integer): Boolean;
+var
+  Depth: Integer;
+begin
+  Result := (FindUnpairedCloser(AFrom, ATo, Depth) < 0) and (Depth = 0);
 end;
 
 // Whether the tokens from AStart up to the ']' at the cursor are an expression
 // that can stand between a key's brackets, and how they were lexed.
 function TGocciaParser.DescribePatternKey(const AStart: Integer;
-  out AKey: TGocciaPatternKey): Boolean;
+  out ACloseOffset: Integer): Boolean;
 var
-  I, CloseIndex, StatementDepth: Integer;
-  Inner: TGocciaPatternKey;
+  I, CloseIndex, InnerClose, StatementDepth: Integer;
 
   procedure Remember(const AGoal: TGocciaLexicalGoal);
   begin
@@ -23736,7 +23753,7 @@ var
   end;
 
 begin
-  AKey.CloseOffset := -1;
+  ACloseOffset := -1;
   // A key inside one being scanned (FKeysScanned) is looked at for a ';' with
   // that one, whose look covers each key nested in it, and so is each token
   // once: a look from every level of a nest took time in proportion to the
@@ -23756,8 +23773,8 @@ begin
   begin
     CloseIndex := -1;
     if (FTokens[I].TokenType = gttLeftBracket) and
-       FPatternKeys.TryGetValue(FTokens[I].Span.StartOffset, Inner) and
-       (Inner.CloseOffset >= 0) then
+       FPatternKeys.TryGetValue(FTokens[I].Span.StartOffset, InnerClose) and
+       (InnerClose >= 0) then
       CloseIndex := FTokens.GroupClose(I);
     if (CloseIndex > I) and (CloseIndex < FCurrent) then
       I := CloseIndex
@@ -23771,12 +23788,12 @@ begin
       end;
     Inc(I);
   end;
-  AKey.CloseOffset := Peek.Span.StartOffset;
+  ACloseOffset := Peek.Span.StartOffset;
 end;
 
-// Steps over a key that was read before, from its '[' past its ']', and lexes
-// its tokens as they were lexed then.
-procedure TGocciaParser.SkipKnownPatternKey(const AKey: TGocciaPatternKey);
+// Steps over a key that was read before, from its '[' past its ']' at
+// ACloseOffset, and lexes its tokens as they were lexed then.
+procedure TGocciaParser.SkipKnownPatternKey(const ACloseOffset: Integer);
 var
   CloseIndex, OpenIndex: Integer;
 
@@ -23796,7 +23813,7 @@ begin
   end;
   OpenIndex := FCurrent;
   Advance;
-  while PeekWithLexicalGoal(NextGoal).Span.StartOffset < AKey.CloseOffset do
+  while PeekWithLexicalGoal(NextGoal).Span.StartOffset < ACloseOffset do
   begin
     CountArrowProbeToken;
     Advance;
@@ -23805,33 +23822,60 @@ begin
   Advance;
 end;
 
+// Whether the key whose expression starts at AStart, which was read up to the
+// cursor and holds none, ends the reading of every key around it as well: the
+// source ends in it, or a bracket in it closes none, `[a)`.
+function TGocciaParser.KeyIsBroken(const AStart: Integer): Boolean;
+var
+  Depth, Unpaired: Integer;
+begin
+  if FCurrent >= FTokens.Count then
+    Exit(False);
+  if FTokens.At(FCurrent).TokenType = gttEOF then
+    Exit(True);
+  Unpaired := FindUnpairedCloser(AStart, FCurrent + 1, Depth);
+  Result := (Unpaired >= 0) and
+    ((Depth > 0) or (FTokens.At(Unpaired).TokenType <> gttRightBracket));
+end;
+
 // Steps over a computed key in a type argument list, a destructuring
 // pattern's or an object type's, `[a + b]`, from its '[' past its ']'. False
 // when the brackets do not hold one expression, as TypeScript's parser reads
 // it there.
 //
 // The key is ADepth levels deep in the list, and a list inside the key goes on
-// counting from there. That list can hold a pattern with such a key again, and
-// a list may be read more than once, so what a key was read as is remembered,
-// and keys inside keys do not multiply the work. As in SkipTypeArgumentList, a
-// key is none until it is read, so one that a lexer error or the nesting limit
-// ends stays none.
+// counting from there. That list can hold such a key again, and a list may be
+// read more than once, so what a key was read as is remembered, and keys
+// inside keys do not multiply the work. As in SkipTypeArgumentList, a key is
+// none until it is read, so one that a lexer error or the nesting limit ends
+// stays none.
+//
+// A key in another that no reading gets past, one a lexer error ends or that
+// is broken (KeyIsBroken), ends the reading of the outermost list at once
+// (TGocciaBrokenKeyError): the keys and lists around it all fail with it, and
+// each would find that out by going over the rest of the source.
 //
 // An outer pass may be reading the same tokens, as the check of an annotation
 // does. Then the key is read from them as they are: scanning them again, or
 // splitting a '>' off one, would move them under that pass.
 function TGocciaParser.SkipPatternKeyExpression(const ADepth: Integer): Boolean;
 var
-  Offset, Start, Index, CloseIndex, SavedDepth: Integer;
-  Key: TGocciaPatternKey;
+  Offset, CloseOffset, Start, Index, CloseIndex, SavedDepth: Integer;
   Holds: Boolean;
+
+  procedure RaiseBroken;
+  begin
+    raise TGocciaBrokenKeyError.Create('Expected expression', CursorLine,
+      CursorColumn, FFileName, FSourceLines, '');
+  end;
+
 begin
   Offset := Peek.Span.StartOffset;
   if not Assigned(FPatternKeys) then
     FPatternKeys := TGocciaPatternKeys.Create;
-  if FPatternKeys.TryGetValue(Offset, Key) then
+  if FPatternKeys.TryGetValue(Offset, CloseOffset) then
   begin
-    Result := Key.CloseOffset >= 0;
+    Result := CloseOffset >= 0;
     // A key known to hold no expression is not stepped over again, which
     // would lex it again: a nest of keys that ends in an error is stepped
     // into once from each level.
@@ -23841,13 +23885,12 @@ begin
     if Result then
     begin
       Start := FCurrent + 1;
-      SkipKnownPatternKey(Key);
+      SkipKnownPatternKey(CloseOffset);
       Result := KeyExpressionHolds(Offset, Start, FCurrent - 1);
     end;
     Exit;
   end;
-  Key.CloseOffset := -1;
-  FPatternKeys.AddOrSetValue(Offset, Key);
+  FPatternKeys.AddOrSetValue(Offset, -1);
 
   Start := FCurrent + 1;
   CloseIndex := ScannedBracketClose(FCurrent);
@@ -23855,18 +23898,23 @@ begin
   Inc(FNestingDepth, ADepth + 1);
   Inc(FKeysScanned);
   try
-    if CloseIndex >= 0 then
-    begin
-      Index := Start;
-      Result := SkipTypeExpression(Index, CloseIndex - 1, [gttRightBracket],
-        False, tecmProbeKey) and (Index = CloseIndex);
-      FCurrent := CloseIndex;
-    end
-    else
-    begin
-      Advance;
-      Result := SkipTypeExpression(FCurrent, -1, [gttRightBracket], True,
-        tecmProbeKey, False, True);
+    try
+      if CloseIndex >= 0 then
+      begin
+        Index := Start;
+        Result := SkipTypeExpression(Index, CloseIndex - 1, [gttRightBracket],
+          False, tecmProbeKey) and (Index = CloseIndex);
+        FCurrent := CloseIndex;
+      end
+      else
+      begin
+        Advance;
+        Result := SkipTypeExpression(FCurrent, -1, [gttRightBracket], True,
+          tecmProbeKey, False, True);
+      end;
+    except
+      on E: TGocciaLexerError do
+        RaiseBroken;
     end;
   finally
     FNestingDepth := SavedDepth;
@@ -23875,14 +23923,16 @@ begin
   // The steps above find the key's extent; whether it holds one whole
   // expression, `[a.]` or `[a + ]` none, is the type grammar's to say, which
   // reads it as TypeScript's parser does.
-  Result := Result and DescribePatternKey(Start, Key) and
+  Result := Result and DescribePatternKey(Start, CloseOffset) and
     KeyExpressionHolds(Offset, Start, FCurrent);
   if Result then
   begin
     FTokens.RecordGroup(Start - 1, FCurrent);
     Advance;
-    FPatternKeys.AddOrSetValue(Offset, Key);
-  end;
+    FPatternKeys.AddOrSetValue(Offset, CloseOffset);
+  end
+  else if (FKeysScanned > 0) and KeyIsBroken(Start) then
+    RaiseBroken;
 end;
 
 // Whether the computed key from AStart up to its ']' at AClose, whose '['
@@ -23891,8 +23941,15 @@ end;
 // its single pass over every level (TypeKeyExpressionAccepts); the pass keeps
 // a verdict for each key it reads whole, so none is read twice, and a nest of
 // keys takes time in proportion to its length.
+//
+// A key that nests too deeply for the type grammar to read is refused with the
+// SyntaxError for nesting past the limit, whatever reads the list: taken as an
+// expression, it would be erased unread, and as none, a call would run as a
+// comparison.
 function TGocciaParser.KeyExpressionHolds(const AOffset, AStart,
   AClose: Integer): Boolean;
+var
+  TooDeep: Boolean;
 begin
   if not Assigned(FKeyVerdicts) then
     FKeyVerdicts := TGocciaKeyVerdicts.Create;
@@ -23902,7 +23959,11 @@ begin
     Exit(True);
   FKeyExpressionScratch.Verdicts := FKeyVerdicts;
   Result := TypeKeyExpressionAccepts(FTokens, AStart, AClose,
-    FKeyExpressionScratch);
+    FKeyExpressionScratch, TooDeep);
+  if TooDeep then
+    raise TGocciaDeepKeyError.Create(Format(SErrorNestingLimitExceeded,
+      [MAX_NESTING_DEPTH]), FTokens[AStart].StartLine, FTokens[AStart].Column,
+      FFileName, FSourceLines, SSuggestNestingLimitExceeded);
   FKeyVerdicts.AddOrSetValue(AOffset, Result);
 end;
 
@@ -23910,8 +23971,8 @@ end;
 //
 // `a < b > (c)` is a call with type arguments or two comparisons, and what
 // tells them apart is whether everything between the angle brackets is a type:
-// the list is erased, so an expression in it would be erased too. Only the
-// computed key of a destructured parameter may be one
+// the list is erased, so an expression in it would be erased too. Only a
+// computed key may be one, a destructured parameter's or an object type's
 // (SkipPatternKeyExpression). This steps over the list from its '<' as
 // TypeScript's parser does (parser.ts, parseTypeArgumentsInExpression) and
 // answers what it can belong to, a call, a constructor, a value that no call
@@ -24402,7 +24463,51 @@ var
         SkipTypeArgumentsSuffix('');
     end;
 
-    // The key of a member in square brackets, from its '[': the parameter of
+    function SkipParameters(const ABare: Boolean = False;
+      const ACloser: TGocciaTokenType = gttRightParen): Boolean; forward;
+
+    // Whether the '[' at the cursor opens an index signature's parameters, as
+    // the type grammar and TypeScript's parser tell it from a computed name
+    // (isUnambiguouslyIndexSignature): `[key: string]`, `[a, b]`,
+    // `[readonly a]`, `[a?: T]`, `[...a]` and `[]`, most of which only
+    // TypeScript's checker refuses. The cursor stays.
+    function PeekStartsIndexSignature: Boolean;
+    var
+      Before: Integer;
+      BeforeLexer: TGocciaLexerCheckpoint;
+
+      function Look: Boolean;
+      begin
+        AdvanceType;
+        if PeekType in [gttSpread, gttRightBracket] then
+          Exit(True);
+        if IsTypeModifierToken(PeekWithLexicalGoal(glgInputElementDiv)) then
+        begin
+          AdvanceType;
+          if PeekIsName then
+            Exit(True);
+        end
+        else if PeekIsName then
+          AdvanceType
+        else
+          Exit(False);
+        if PeekType in [gttColon, gttComma] then
+          Exit(True);
+        Result := SkipToken(gttQuestion) and
+          (PeekType in [gttColon, gttComma, gttRightBracket]);
+      end;
+
+    begin
+      Before := FCurrent;
+      if Assigned(FLexer) then
+        BeforeLexer := FLexer.CreateCheckpoint;
+      Result := Look;
+      FCurrent := Before;
+      if Assigned(FLexer) then
+        FLexer.RestoreCheckpoint(BeforeLexer);
+    end;
+
+    // The key of a member in square brackets, from its '[': the parameters of
     // an index signature, `[key: string]`, for which AIndexSignature is set,
     // or a computed name, `[Symbol.iterator]`, which is read as the
     // expression it is (SkipPatternKeyExpression), so `[a.]` is none.
@@ -24413,47 +24518,13 @@ var
       Word: TGocciaToken;
       After: TGocciaTokenType;
     begin
-      AIndexSignature := False;
+      AIndexSignature := PeekStartsIndexSignature;
+      if AIndexSignature then
+        Exit(SkipParameters(False, gttRightBracket));
       BeforeKey := FCurrent;
       if Assigned(FLexer) then
         BeforeKeyLexer := FLexer.CreateCheckpoint;
       AdvanceType;
-      if PeekIsName then
-      begin
-        BeforeName := FCurrent;
-        if Assigned(FLexer) then
-          BeforeNameLexer := FLexer.CreateCheckpoint;
-        AdvanceType;
-        if SkipToken(gttColon) then
-        begin
-          AIndexSignature := True;
-          Exit(SkipType(ADepth + 1, True) and SkipToken(gttRightBracket));
-        end;
-        // `[a, b]`, an index signature of several parameters, which only
-        // TypeScript's checker refuses (TS1096), and no list here.
-        if PeekType = gttComma then
-          Exit(False);
-        FCurrent := BeforeName;
-        if Assigned(FLexer) then
-          FLexer.RestoreCheckpoint(BeforeNameLexer);
-      end;
-      // A modifier and a name, `[public x` or `[async x`, start an index
-      // signature to TypeScript's parser (isUnambiguouslyIndexSignature),
-      // whose parameter takes a modifier only until the checker refuses it
-      // (TS1071) and which `[async x => 1]` does not finish: no list.
-      if (OwedGreater = 0) and not OwedAssign and not OwedLess and
-         IsTypeModifierToken(PeekWithLexicalGoal(glgInputElementDiv)) then
-      begin
-        BeforeName := FCurrent;
-        if Assigned(FLexer) then
-          BeforeNameLexer := FLexer.CreateCheckpoint;
-        AdvanceType;
-        if PeekIsName then
-          Exit(False);
-        FCurrent := BeforeName;
-        if Assigned(FLexer) then
-          FLexer.RestoreCheckpoint(BeforeNameLexer);
-      end;
       // A computed name, an expression, which the type grammar refuses where
       // no expression starts (RefuseNonExpressionStart) and where a word
       // before a ':', `in`, ',', ']' or '?' is none
@@ -24597,8 +24668,10 @@ var
       Result := True;
     end;
 
-    // A parameter list, `(name: T, ...rest: U[])`, from its '('.
-    function SkipParameters(const ABare: Boolean = False): Boolean;
+    // A parameter list, `(name: T, ...rest: U[])`, from its '(', or an index
+    // signature's, from its '[', up to and past ACloser.
+    function SkipParameters(const ABare: Boolean = False;
+      const ACloser: TGocciaTokenType = gttRightParen): Boolean;
     var
       BeforeModifiers: Integer;
       First, IsThis, Spread: Boolean;
@@ -24607,7 +24680,7 @@ var
       HoldsParameters := False;
       First := True;
       AdvanceType;
-      while PeekType <> gttRightParen do
+      while PeekType <> ACloser do
       begin
         // Modifiers before the name, as the type grammar reads them
         // (ReadParameter), which a `this` parameter takes none of (TS1433).
@@ -24638,7 +24711,7 @@ var
           Exit;
         if SkipToken(gttColon) and not SkipType(ADepth + 1, True) then
           Exit;
-        if not SkipToken(gttComma) and (PeekType <> gttRightParen) then
+        if not SkipToken(gttComma) and (PeekType <> ACloser) then
           Exit;
       end;
       AdvanceType;
@@ -25383,6 +25456,9 @@ end;
 // before: they are fixed, so what a list reads as there may not be what it
 // reads as once the tokens are lexed again. Without one the parser's memo
 // serves, for a '<' that has no token after it yet.
+//
+// A list that fails inside a computed key being scanned leaves the tokens it
+// read as far as they can stay (DropFailedListTokens).
 function TGocciaParser.TryReadTypeArgumentList(
   const AUses: TGocciaTypeArgumentUses;
   const AStarts: TGocciaTypeArgumentStarts;
@@ -25395,8 +25471,10 @@ var
   Known, Found: TGocciaTypeArgumentUses;
   Use: TGocciaTypeArgumentUse;
   SavedDepth: Integer;
+  Raised: Boolean;
 begin
   Result := False;
+  Raised := False;
   ATypeArguments := nil;
   AUse := Low(TGocciaTypeArgumentUse);
   SavedCurrent := FCurrent;
@@ -25436,10 +25514,15 @@ begin
   except
     // A lexer error, or a template literal past the nesting limit, which leaves
     // the levels it entered open.
+    on E: TGocciaDeepKeyError do
+      raise;
     on E: TGocciaSyntaxError do
     begin
+      if (E is TGocciaBrokenKeyError) and (FKeysScanned > 0) then
+        raise;
       FNestingDepth := SavedDepth;
       Result := False;
+      Raised := True;
     end;
   end;
   if Result then
@@ -25448,8 +25531,52 @@ begin
   begin
     FCurrent := SavedCurrent;
     if Assigned(FLexer) then
-      FLexer.RestoreCheckpoint(SavedLexer);
+      if Raised then
+        FLexer.RestoreCheckpoint(SavedLexer)
+      else
+        DropFailedListTokens(SavedLexer);
   end;
+end;
+
+// Drops the tokens lexed since ABefore, by a type argument list that turned out
+// to be none, for the reading of its '<' as an operator to lex again. Inside a
+// computed key being scanned, where they last only while a list around it may
+// be one, those that read alike there stay: the scan of the key then steps over
+// the groups recorded among them, where lexing the rest of a nest of keys again
+// from every level took time in proportion to the square of its depth. They end
+// before a slash or a template's part, which depends on the lexical goal,
+// outside a recorded group, which was lexed as an expression is, and before a
+// '<<' taken for two lists. None stays once a '>' was split.
+procedure TGocciaParser.DropFailedListTokens(
+  const ABefore: TGocciaLexerCheckpoint);
+const
+  GOAL_SENSITIVE_TOKENS = [gttRegex, gttSlash, gttSlashAssign, gttTemplateHead,
+    gttTemplateMiddle, gttTemplateTail];
+var
+  I, CloseIndex: Integer;
+begin
+  if (FKeysScanned = 0) or
+     (FLexer.CreateCheckpoint.SplitCount <> ABefore.SplitCount) then
+  begin
+    FLexer.RestoreCheckpoint(ABefore);
+    Exit;
+  end;
+  I := ABefore.TokenCount;
+  while I < FTokens.Count do
+  begin
+    CloseIndex := FTokens.GroupClose(I);
+    if CloseIndex > I then
+    begin
+      if FTokens.At(I).TokenType = gttLeftShift then
+        Break;
+      I := CloseIndex;
+    end
+    else if FTokens.At(I).TokenType in GOAL_SENSITIVE_TOKENS then
+      Break;
+    Inc(I);
+  end;
+  if I < FTokens.Count then
+    FLexer.SkipTo(FTokens.At(I).StartOffset, I);
 end;
 
 // The type arguments of a `new` expression, in JavaScript files too, where
