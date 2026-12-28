@@ -153,8 +153,9 @@ describe("Array.prototype.join of many elements", () => {
 });
 
 describe("Array.prototype.join of a deep nest", () => {
-  // arrays being joined are searched another way once they are many
-  const DEPTH = 300;
+  // arrays being joined are searched another way once they are many. The WebAssembly build ends calls nested through
+  // built-ins at 250, two for each level here; scripts/test-cli.ts joins deeper nests
+  const DEPTH = 120;
   const nest = (inner, levels = DEPTH) => Array.from({ length: levels }).reduce((value) => [value], inner);
   const depths = [1, 14, 15, 16, 17, 18, 31, 32, 33, 64, 65, DEPTH];
 
