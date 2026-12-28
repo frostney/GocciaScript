@@ -28,7 +28,7 @@ describe("the name __proto__ in an object literal", () => {
     expect(Object.keys(object)).toEqual(["a", "b"]);
   });
 
-  test("a variable named __proto__ that is no object or null is ignored", () => {
+  test("null in a variable named __proto__ sets a null prototype, any other non-object nothing", () => {
     const object = ((__proto__) => ({ __proto__: __proto__ }))(5);
     expect(Object.getPrototypeOf(object)).toBe(Object.prototype);
     expect(Reflect.ownKeys(object)).toEqual([]);
@@ -36,11 +36,13 @@ describe("the name __proto__ in an object literal", () => {
     expect(Object.getPrototypeOf(bare)).toBe(null);
   });
 
-  test("a shorthand, a computed key and a method define a property", () => {
+  test("a shorthand, a computed key, a method and an accessor define a property", () => {
     const literals = ((__proto__) => [
       { __proto__ },
       { ["__proto__"]: __proto__ },
       { __proto__() {} },
+      { get __proto__() { return 1; } },
+      { set __proto__(value) {} },
     ])(proto);
     for (const object of literals) {
       expect(Object.getPrototypeOf(object)).toBe(Object.prototype);

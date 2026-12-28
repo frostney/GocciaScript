@@ -9826,7 +9826,7 @@ begin
           begin
             ExprTo(Pair.Key, K);
             Emit(Ins(opToPropKey, K, K, 0));
-            { 13.2.5.5: an anonymous function definition takes the key as its name }
+            { 13.2.5.6: an anonymous function definition takes the key as its name }
             if Pair.Value is TGocciaObjectMethodDefinition then
             begin
               ExprTo(Pair.Value, V);
