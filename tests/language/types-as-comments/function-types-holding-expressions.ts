@@ -745,8 +745,9 @@ describe("a computed key that starts with a name and `in` is an expression in a 
     expect(greater()).toBe(fn);
   });
 
-  // The next three tests guard what stays as it was: a key without its last
-  // operand, a mapped type, and an arrow function's own return type.
+  // The next four tests guard what stays as it was: a key without its last
+  // operand, a mapped type, also near the nesting limit, and an arrow function's
+  // own return type.
   test("a key without its last operand is no expression", async () => {
     await expect(import("./helpers/key-ending-in-greater.ts")).rejects.toThrow(SyntaxError);
     await expect(import("./helpers/key-ending-in-slash.ts")).rejects.toThrow(SyntaxError);
@@ -759,6 +760,10 @@ describe("a computed key that starts with a name and `in` is an expression in a 
     { const h: ({ [K in keyof T as Exclude<K, "a">]: number }) = { a: 1 }; expect(h.a).toBe(1); }
     { const h: ({ [K in A extends B ? C : D]: number }) = { a: 1 }; expect(h.a).toBe(1); }
     { const h: ({ [K in "a" | "b"]: number }) = { a: 1 }; expect(h.a).toBe(1); }
+  });
+
+  test("a mapped type near the nesting limit is still read as one", async () => {
+    expect((await import("./helpers/mapped-type-near-the-nesting-limit.ts")).value.length).toBe(0);
   });
 
   test("an arrow function's return type that holds a mapped type is not its parameter list", () => {
