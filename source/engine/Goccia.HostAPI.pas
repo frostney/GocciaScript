@@ -161,6 +161,12 @@ procedure StartRunTimers;
 { the jobs the script queued, then the timers in due order on the virtual clock, each followed by the jobs it
   queued, until none is left (False: an uncaught exception, in Pending) }
 function RunEventLoop: Boolean;
+{ RunEventLoop, with Intervals the loop of the test runner's own pass: intervals run while a test waits, and a test
+  (or a suite's callback) that waits on what nothing left can settle, or while the timers spend the limit, is told so
+  (work.stalled) }
+function RunEventLoopIn(Intervals: Boolean): Boolean;
+{ whether a unit of a run of the tests waits to be told that nothing can settle what it waits on (work.stalled) }
+function UnitWaits: Boolean;
 type
   TEmbedderWork = class
   public
@@ -365,6 +371,9 @@ end;
 threadvar
   { the vi.mock modules' sources, by MockKey of their address }
   MockModules: TDictionary<UnicodeString, UnicodeString>;
+  { the name the test file the mocks were hoisted from was compiled under, which each mock module is compiled under
+    too: its factory stands at the line and column it was written at there (Goccia.Vitest.MockHoist) }
+  MockSourceName: UnicodeString;
   { the test file HoistTestMocks keeps for the next run's RunHoistedMocks, and its source }
   HoistFile: string;
   HoistSource: UnicodeString;
@@ -382,7 +391,8 @@ threadvar
   TestApiV: TValue;
   TestApiRootedGen: Integer;
   { the testing prelude's stall callback (work.stalled), called once when the event loop has nothing left to run
-    while a test waits; set for this thread's engine of StallRootedGen only }
+    while a test waits, or when the timers spend the limit while it waits; set for this thread's engine of
+    StallRootedGen only }
   StallV: TValue;
   StallRootedGen: Integer;
   ReportJson, ReportErr: UnicodeString;
@@ -2469,6 +2479,7 @@ begin
   if (FilePath = '') and Assigned(MockModules) and MockModules.TryGetValue(MockKey(Key), MockSource) then
   begin
     Exp := StrFromUnicode(MockSource);
+    HostSourceDiagPath := MockSourceName;
     Exit(2);
   end;
   Factories := NativeModuleFactories;
@@ -5303,14 +5314,12 @@ begin
   Result := True;
 end;
 
-function RunEventLoopIn(Intervals: Boolean): Boolean; forward;
-
 { deadline.callWithin(fn, ms): a test's body under its own deadline (--test-timeout), the work it leaves pending run
   here too, so a wait (a fetch) counts against it; ['ok', the promise or value fn returned], ['threw', the error], or
   ['timeout'] once the deadline ended it. A file deadline sooner than ms stays the one in force, and ends the run.
   That work runs above whatever frames are live when the native is entered, so the testing library enters it for a
   test as a job, with none live (underDeadline in prelude/testing.js); a describe callback (--describe-timeout) is
-  called where describe is. With a third argument, a function, the result is handed to it before the native returns
+  called as runTests collects the suites, once the file's code has run (collectSuite, ADR 0392). With a third argument, a function, the result is handed to it before the native returns
   and what it returns is the native's result: the code that awaits a job goes on only after the jobs queued when the
   job returns, those an ended body left among them, and the library acts on a timeout before them. }
 function Test_CallWithin(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
@@ -5322,8 +5331,7 @@ var Ms, Outer, OuterLimit, Elapsed: Int64; NoOuter, Binding, Ok: Boolean; Start:
     what runs next. With a file deadline the timer goes back to what is left of it and the abort is cleared in one
     step with that move, so neither a fire of the test's deadline outlives the clear nor a fire of the file's is
     lost to it (ADR 0285). A timeout of the deadline that is back in force reports that deadline's length again
-    (OuterLimit: the file's limit, or the limit of a test this body's describe callback was called in), not what
-    is left of it }
+    (OuterLimit: the limit in force when the body started, the file's), not what is left of it }
   procedure EndOwnDeadline;
   begin
     if not Binding then Exit;
@@ -5531,7 +5539,8 @@ begin
 end;
 
 { work.stalled(f): f is called once, with no arguments, when the event loop has nothing left to run, and nothing can
-  settle what the test it waits for waits on; undefined takes it back }
+  settle what the test it waits for waits on, or with the limit's error when the timers spend the limit while it
+  waits (TimerBudgetStalls); undefined takes it back }
 function Work_Stalled(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   if FirstInEngine(StallRootedGen) then AddRoot(@StallV);
@@ -5553,6 +5562,11 @@ begin
   Failed := not CallValue(F, VUndefined, nil, 0, R);
   PopRoots(1);
   Result := True;
+end;
+
+function UnitWaits: Boolean;
+begin
+  Result := SameEngine(StallRootedGen) and IsCallable(StallV);
 end;
 
 { work.collected(): the suites are collected; from now on a job that throws is only recorded }
@@ -5772,6 +5786,7 @@ begin
     ProvidedResolver := SavedResolver;
   end;
   if Length(Mocks) = 0 then Exit;
+  MockSourceName := UnicodeString(FileName);
   if not Assigned(MockModules) then
     MockModules := TDictionary<UnicodeString, UnicodeString>.Create(TSeededUnicodeStringComparer.Create);
   { an address the list holds twice keeps its first entry, as the list's lookup did }
@@ -5853,19 +5868,47 @@ begin
   ReportDone := False;
 end;
 
+{ the error a run that spent its budget of Limit timers fails with (ADR 0347) }
+function TimerLimitText(Limit: TValue): UnicodeString;
+begin
+  Result := 'Timer limit reached: ' + IntToStr(Trunc(NumOf(Limit))) + ' timers started or repeated since the run''s ' +
+    'first timer fired have run, and another is due. No real time passes between timers, so timers that keep starting ' +
+    'timers would never let the run end';
+end;
+
 { the run has spent its budget of Limit timers and another is due (ADR 0347). True ends the drain and leaves that timer
   queued: once a test file has loaded, whose tests go on with it on a budget of their own, and after the test report,
-  when no test waits for it and RunTestSuites drops it. Everywhere else, a test file whose top-level await still waits included, the run fails with
-  an error that names the limit, or the test that ran under its own deadline does, and the timers go with it }
+  when no test waits for it and RunTestSuites drops it. A test that waits is told by TimerBudgetStalls instead (ADR
+  0393). Everywhere else, a test file whose top-level await still waits included, the run fails with an error that
+  names the limit, or the test that ran under its own deadline does, and the timers go with it }
 function TimerBudgetSpent(Limit: TValue): Boolean;
-var R: TValue;
+var R, KeepError: TValue;
 begin
   if ReportDone or (JobErrorsDropWork and not EntryEvaluationPending) then Exit(True);
-  if IsCallable(DiscardTimersV) and not CallValue(DiscardTimersV, VUndefined, nil, 0, R) then Exit(False);
+  { the exception a timer threw before stays for the unit the limit ends to report (timers.js discard) }
+  KeepError := MkBool(True);
+  if IsCallable(DiscardTimersV) and not CallValue(DiscardTimersV, VUndefined, @KeepError, 1, R) then Exit(False);
   TimerBudgetStarts := True;
-  Result := ThrowError('Error', 'Timer limit reached: ' + IntToStr(Trunc(NumOf(Limit))) + ' timers started or repeated ' +
-    'since the run''s first timer fired have run, and another is due. No real time passes between timers, so timers ' +
-    'that keep starting timers would never let the run end');
+  Result := ThrowError('Error', TimerLimitText(Limit));
+end;
+
+{ the run has spent its budget while a test (or a suite's callback) waits on what the timers do, an interval that keeps
+  the event loop busy say: that wait is ended with the limit's error, which fails it alone, and the run goes on with
+  the timer still queued, which the test runner drops with the unit's other timers (#3694, ADR 0393). True when a wait
+  was told so; Failed when the callback threw or met a limit }
+function TimerBudgetStalls(Limit: TValue; out Failed: Boolean): Boolean;
+var F, R, E: TValue;
+begin
+  Failed := False;
+  if ReportDone or not SameEngine(StallRootedGen) or not IsCallable(StallV) then Exit(False);
+  F := StallV;
+  StallV := VUndefined;
+  PushRoot(F);
+  PushRoot(MakeError(ErrorProto, TimerLimitText(Limit)));
+  E := RootAt(TempTop - 1);
+  Failed := not CallValue(RootAt(TempTop - 2), VUndefined, @E, 1, R);
+  PopRoots(2);
+  Result := True;
 end;
 
 function RunEventLoopIn(Intervals: Boolean): Boolean;
@@ -5978,6 +6021,12 @@ begin
       TimerBudgetStarts := False;
       if not CallValue(FireNextV, VUndefined, @A[0], 5, R) then Exit(False);
       if R = VTrue then Continue;
+      { a loop that runs intervals tells the test that waits, as it tells one that nothing can settle }
+      if IsNumber(R) and Intervals and TimerBudgetStalls(R, StallFailed) then
+      begin
+        if StallFailed then Exit(False);
+        Continue;
+      end;
       if IsNumber(R) and not TimerBudgetSpent(R) then Exit(False);
       { only intervals or fake timers wait: nothing changes for them until guest code runs }
       TimersIdle := HostPending and InstrCounted;
@@ -6570,6 +6619,7 @@ begin
   MockModules.Free;
   MockModules := nil;
   HoistFile := '';
+  MockSourceName := '';
   HoistSource := '';
   ReportJson := '';
   ReportErr := '';
