@@ -191,8 +191,8 @@ Code needs to import its own files. Reads of the host filesystem made by a
 `bytes` imports, and `import()` whose specifier is a string literal — of a file
 inside the **project** need no `read` grant. Neither does the file a literal
 bare specifier resolved to through the `import` capability, nor a literal import
-made by a file of that package that stays inside the package's canonical root.
-A path that merely contains a `node_modules` segment is no grant: a relative or
+made by a file of that package (not of the project) that stays inside its canonical
+root. A path that merely contains a `node_modules` segment is no grant: a relative or
 absolute import of `./node_modules/x/file` is judged like any other path, by
 where it canonically lives. Nor is the provider package cache: a path inside
 any `.goccia` directory of the project is outside the exemption, and its

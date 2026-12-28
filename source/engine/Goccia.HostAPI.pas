@@ -20,8 +20,8 @@ type
 
 { the read capability over this thread's module graph (ADR 0122), as GocciaScript's loader judges it: a request's
   every host candidate, and the file it resolves to, is readable when no deny covers it and it is a literal import
-  inside ProjectRoot (outside its .goccia cache), inside the package a literal bare import resolved in, or covered
-  by a read grant; a refusal throws PermissionDenied naming the specifier. Off: no judgment. A sandbox's own files are
+  inside ProjectRoot (outside its .goccia cache), inside the node_modules package a literal bare import resolved in
+  (for the package's own files too, whose literal imports stay in it), or covered by a read grant; a refusal throws PermissionDenied naming the specifier. Off: no judgment. A sandbox's own files are
   never judged, nor are the loads a host makes for itself (Goccia.Modules TLoadRules). }
 procedure SetReadPolicy(On: Boolean; const Caps: TGocciaCapabilities; const ProjectRoot: string;
   Audit: TGocciaReadAudit);
@@ -3426,11 +3426,20 @@ type
     { the importing file and the resolver of the request (the provider package check's) }
     Importer: string;
     Resolver: TModuleResolver;
+    { the canonical roots of the packages outside the project whose files this engine's literal imports loaded (nil for
+      none): as long as the engine, whose loaded modules can import more of their package at any time }
+    Packages: TStringList;
+    destructor Destroy; override;
     { a new request: ASpec, which AImporter imports ('' for none), its specifier written in the source or computed }
     procedure BeginRequest(const ASpec, AImporter: string; ALiteral: Boolean; ARules: TLoadRules;
       AResolver: TModuleResolver);
-    { the package Dir, which a literal bare specifier is resolved in through the import capability, is part of the graph }
-    procedure EnterPackage(const Dir: string);
+    { the node_modules package Dir ('' for none), where a literal bare specifier finds FileName through the import
+      capability, is part of the graph. A provider package is not: ProviderGraph alone answers for its files (ADR 0348) }
+    procedure EnterPackage(const Dir, FileName: string);
+    { the request loads a file: its package, when it has one outside the project, is remembered in Packages }
+    procedure KeepPackage;
+    { the nearest directory of Packages above Canonical, '' for none }
+    function PackageOf(const Canonical: string): string;
     function IsPackageGraph(const Canonical: string): Boolean;
     function IsProjectGraph(const Canonical: string): Boolean;
     { Guest: a config's own load asks, which may read the config's tree (SetGuestScope) }
@@ -3523,8 +3532,15 @@ begin
   ReadPolicy.Audit := Audit;
 end;
 
+destructor TReadPolicy.Destroy;
+begin
+  Packages.Free;
+  inherited;
+end;
+
 procedure TReadPolicy.BeginRequest(const ASpec, AImporter: string; ALiteral: Boolean; ARules: TLoadRules;
   AResolver: TModuleResolver);
+var Canonical: string;
 begin
   Spec := ASpec;
   Importer := AImporter;
@@ -3532,14 +3548,42 @@ begin
   Rules := ARules;
   Resolver := AResolver;
   PackageDir := '';
-  { a literal import made by a file of a granted package may name the package's other files }
-  if Literal and (Importer <> '') and Resolver.HasPackageRoots then
-    PackageDir := Resolver.PackageRootOf(CanonicalCapabilityPath(Importer));
+  if not Literal or (Importer = '') or (Packages = nil) then Exit;
+  { a literal import made by a file of a granted package may name the package's other files. A project file may not,
+    even when the project lies in such a package (a workspace that links its root) }
+  Canonical := CanonicalCapabilityPath(Importer);
+  if not IsProjectGraph(Canonical) then PackageDir := PackageOf(Canonical);
 end;
 
-procedure TReadPolicy.EnterPackage(const Dir: string);
+procedure TReadPolicy.EnterPackage(const Dir, FileName: string);
 begin
-  if Literal and (Dir <> '') then PackageDir := CanonicalCapabilityPath(Dir);
+  if Literal and (Dir <> '') and not Resolver.IsProviderPackagePath(FileName) then
+    PackageDir := CanonicalCapabilityPath(Dir);
+end;
+
+procedure TReadPolicy.KeepPackage;
+begin
+  if (PackageDir = '') or IsProjectGraph(PackageDir) then Exit;
+  if Packages = nil then
+  begin
+    Packages := TStringList.Create;
+    Packages.CaseSensitive := True;
+    Packages.UseLocale := False;
+    Packages.Sorted := True;
+    Packages.Duplicates := dupIgnore;
+  end;
+  Packages.Add(PackageDir);
+end;
+
+function TReadPolicy.PackageOf(const Canonical: string): string;
+var Parent: string; I: Integer;
+begin
+  Result := Canonical;
+  repeat
+    Parent := ExtractFileDir(Result);
+    if (Parent = '') or (Parent = Result) then Exit('');
+    Result := Parent;
+  until Packages.Find(Result, I);
 end;
 
 function TReadPolicy.IsPackageGraph(const Canonical: string): Boolean;
@@ -3589,7 +3633,7 @@ begin
   { a provider package's own file: confined and verified, the import grant covers it }
   if InProviderPackage(ACandidatePath, Importer, Resolver.ProbePackageDirectory, Rules) and
      not Caps.DeniesCanonicalPath(gcRead, Canonical) then Exit;
-  EnterPackage(Resolver.ProbePackageDirectory);
+  EnterPackage(Resolver.ProbePackageDirectory, ACandidatePath);
   if Verdict(Canonical, Literal, IsConfigLoad(Rules), Denial) then Exit;
   E := EReadRefused.Create(Spec);
   E.Canonical := ReadSubject(Canonical, ACandidatePath);
@@ -3853,7 +3897,7 @@ begin
     begin
       Canonical := RealPath;
       if Canonical = '' then Canonical := CanonicalCapabilityPath(Resolved);
-      Policy.EnterPackage(Resolver.LastPackageDirectory);
+      Policy.EnterPackage(Resolver.LastPackageDirectory, Resolved);
       ProviderAllowed := InProviderPackage(Resolved, Ref, Resolver.LastPackageDirectory, CurrentLoadRules) and
         not Policy.Caps.DeniesCanonicalPath(gcRead, Canonical);
       if not ProviderAllowed and not Policy.Verdict(Canonical, Literal, IsConfigLoad(CurrentLoadRules), Denial) then
@@ -3862,10 +3906,7 @@ begin
           Exit(DenyRead(ManifestWritten, ReadSubject(Canonical, Resolved), Denial));
         Exit(DenyRead(Spec, ReadSubject(Canonical, Resolved), Denial));
       end;
-      { its files import each other by the same exemption (BeginRequest); a package inside the project needs none }
-      if Literal and not ProviderAllowed and (Resolver.LastPackageDirectory <> '') and
-         not Policy.IsProjectGraph(Policy.PackageDir) then
-        Resolver.NotePackageRoot(Policy.PackageDir);
+      Policy.KeepPackage;
       if Assigned(Policy.Audit) and not ProviderAllowed and
          not (Literal and (Policy.IsProjectGraph(Canonical) or Policy.IsPackageGraph(Canonical))) and
          not Policy.Audit(True, Canonical, 'a read grant covers the path') then
@@ -4686,9 +4727,10 @@ begin
 end;
 
 { metaResolve(modulePath, argc, specifier, module): import.meta.resolve(specifier) of the module (its record's id) at
-  modulePath: the address of the module an import of the specifier there loads, a host module's own or a file: URL. The
-  file need not exist: the answer is then the path an alias or import map maps the specifier to, and without one the
-  path beside the module. So it is when the read policy refuses the import, which tells the script nothing of the file }
+  modulePath, a host module's address or a file: URL. A specifier that an alias or import map maps, or a bare one, gives
+  the address of the module an import of it there loads; when that finds no file, or the read policy refuses it, which
+  tells the script nothing of the file, the path it is mapped to, and for an unmapped one the path of that name beside
+  the module. Any other relative or absolute specifier is its path as written, whether or not a file is there }
 function Host_MetaResolve(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Spec, Path, RefPath: string; S: TValue; Ref, Registered: UnicodeString; Resolver: TModuleResolver;
   Rules: TLoadRules; Mapped, External, Absolute, Relative: Boolean;
@@ -4737,6 +4779,8 @@ begin
   begin
     try
       Registered := UnicodeString(ResolveUnderPolicy(Resolver, Spec, RefPath, LoadIsJudged(Rules), True, Rules));
+      { a module loaded from its .gbc companion has its source's address }
+      if Resolver.LastCompanionSourceExists then Registered := UnicodeString(Resolver.LastCompanionSourcePath);
       if IsVirtualModuleURI(Registered) then Exit(StrFromUnicodeChecked(Registered, Res));
       Exit(StrFromUnicodeChecked(ModuleFileURL(Registered), Res));
     except
@@ -4753,8 +4797,11 @@ begin
   begin
     if not SandboxActive then Path := ExpandHostFileName(Path);
   end
-  else if SandboxActive and not IsVirtualKey(Ref) then
-    Path := SandboxPathOf(Spec, ModuleDirOf(Ref))
+  else if SandboxActive then
+  begin
+    { a virtual module's address is in no directory of the sandbox: its root }
+    if IsVirtualKey(Ref) then Path := SandboxPathOf(Spec, '/') else Path := SandboxPathOf(Spec, ModuleDirOf(Ref));
+  end
   else if Absolute or IsVirtualKey(Ref) then
     Path := ExpandHostFileName(Spec)
   else

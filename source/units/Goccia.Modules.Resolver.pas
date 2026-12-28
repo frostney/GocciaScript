@@ -71,8 +71,7 @@ type
       inside a materialized provider package and ABytes are not the bytes
       its lockfile pins. }
     procedure VerifyProviderContent(const APath: string; const ABytes: TBytes);
-    { Whether APath lies inside a materialized provider package. }
-    function IsProviderPackagePath(const APath: string): Boolean;
+    function IsProviderPackagePath(const APath: string): Boolean; override;
 
     property ProviderGrant: TGocciaProviderGrant
       read FProviderGrant write FProviderGrant;

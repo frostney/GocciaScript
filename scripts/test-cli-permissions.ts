@@ -27,7 +27,7 @@ import {
   writeFileSync,
 } from "fs";
 import { createHash } from "crypto";
-import { join, resolve } from "path";
+import { basename, join, resolve } from "path";
 import {
   BARE,
   BENCHRUNNER,
@@ -703,7 +703,7 @@ console.log("import.meta.resolve is judged as an import is, and tells nothing of
     writeFileSync(join(tmp, "secret", "there.js"), "export default import.meta.url;\n");
     const entry = join(project, "main.mjs");
     const answers = (specifiers: string[], ...flags: string[]): string[] => {
-      writeFileSync(entry, `for (const s of ${JSON.stringify(specifiers)}) console.log(import.meta.resolve(s).split("/").slice(-2).join("/"));\n`);
+      writeFileSync(entry, `for (const s of ${JSON.stringify(specifiers)}) console.log(import.meta.resolve(s).split("/${basename(tmp)}/").pop());\n`);
       const result = run(RUNNER, [...flags, entry], { cwd: tmp });
       expectExit(result, 0, `import.meta.resolve ${flags.join(" ")}`);
       return result.stdout.trim().split(/\r?\n/).slice(0, specifiers.length);
@@ -717,8 +717,12 @@ console.log("import.meta.resolve is judged as an import is, and tells nothing of
     same(answers(outside), ["secret/there", "secret/gone"], "a mapped path outside the project");
     same(answers(outside, "--allow-read", "--deny-read=secret"), ["secret/there", "secret/gone"], "a mapped path under a deny scope");
     same(answers(outside, "--allow-read=secret"), ["secret/there.js", "secret/gone"], "a mapped path under a read grant");
-    same(answers(["named", "./x.js", "@/lib/x"]), ["lib/x.js", "lib/x.js", "lib/x.js"], "mapped project files");
-    same(answers(["named", "./x.js", "@/lib/x"], "--deny-read=project/lib"), ["lib/x", "lib/x.js", "lib/x"], "mapped project files under a deny scope");
+    same(answers(["named", "./x.js", "@/lib/x"]), ["project/lib/x.js", "project/lib/x.js", "project/lib/x.js"], "mapped project files");
+    same(answers(["named", "./x.js", "@/lib/x"], "--deny-read=project/lib"), ["project/lib/x", "project/lib/x.js", "project/lib/x"], "mapped project files under a deny scope");
+
+    // A module loaded from its bytecode companion has its source's address.
+    expectExit(run(BUNDLER, [join(project, "lib", "x.js")]), 0, "a companion for lib/x.js");
+    same(answers(["named", "./x.js"], "--prefer-bytecode"), ["project/lib/x.js", "project/lib/x.js"], "mapped files with bytecode companions");
 
     // A refused answer is no read, and no refusal to report.
     answers(outside, "--audit-log=resolve.jsonl");
@@ -729,6 +733,10 @@ console.log("import.meta.resolve is judged as an import is, and tells nothing of
     const sandboxed = run(RUNNER, ["--sandbox", "--copy=lib", `--import-map=${join(project, "goccia.json")}`, "main.mjs"], { cwd: project });
     expectExit(sandboxed, 0, "import.meta.resolve in a sandbox");
     expectIncludes(sandboxed.stdout, "file:///lib/x.js file:///lib/x.js file:///lib/x.js file:///lib/gone", "import.meta.resolve in a sandbox");
+    writeFileSync(entry, 'import "host:v";\n');
+    const virtual = run(RUNNER, ["--sandbox", '--module=host:v=console.log(import.meta.resolve("nobare"));', "main.mjs"], { cwd: project });
+    expectExit(virtual, 0, "import.meta.resolve in a sandbox's virtual module");
+    expectIncludes(virtual.stdout, "file:///nobare", "import.meta.resolve in a sandbox's virtual module");
   } finally {
     clean(tmp);
   }
@@ -790,6 +798,14 @@ console.log("A package a granted node_modules scope finds outside the project is
       const linked = imports('import l from "linked";\nconsole.log(l);\n');
       expectExit(linked, 0, "a linked workspace package");
       expectIncludes(linked.stdout, "linked", "a linked workspace package");
+
+      // One that contains the project: the project's own files are still held to the project.
+      add(tmp, { "package.json": '{"name": "root", "main": "root.js"}', "root.js": 'export { default } from "./outside.js";\n' });
+      symlinkSync(tmp, join(project, "node_modules", "root"));
+      const root = imports('import r from "root";\nconsole.log(r);\nawait import("../outside.js");\n');
+      expectExit(root, 1, "a project file beside its linked workspace root");
+      expectIncludes(root.stdout, "outside", "a linked workspace root");
+      expectIncludes(root.combined, "PermissionDenied: read: ../outside.js", "a project file beside its linked workspace root");
     }
   } finally {
     clean(tmp);

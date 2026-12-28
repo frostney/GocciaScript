@@ -44,7 +44,6 @@ type
     procedure TestFileSystemContentRefusesPathWithEmbeddedNul;
     procedure TestResolveRefusesSpecifierWithUnpairedSurrogateBeforeProbe;
     procedure TestAliasTargetIsNamedWithoutProbing;
-    procedure TestPackageRootIsTheNearestOneNoted;
   public
     procedure SetupTests; override;
   end;
@@ -80,8 +79,6 @@ begin
   Test('Resolve refuses a specifier or alias target with an unpaired surrogate before probing',
     TestResolveRefusesSpecifierWithUnpairedSurrogateBeforeProbe);
   Test('TryAliasTarget names the mapped path without probing it', TestAliasTargetIsNamedWithoutProbing);
-  Test('PackageRootOf answers with the nearest noted directory above a file',
-    TestPackageRootIsTheNearestOneNoted);
 end;
 
 procedure TModuleResolverTests.RecordProbe(const ACandidatePath: string);
@@ -566,39 +563,6 @@ begin
       Target, External)).ToBe(False);
     Expect<string>(Target).ToBe('');
     Expect<Boolean>(FProbeCalled).ToBe(False);
-  finally
-    Resolver.Free;
-  end;
-end;
-
-procedure TModuleResolverTests.TestPackageRootIsTheNearestOneNoted;
-var
-  Inner, Outer: string;
-  Resolver: TTestModuleResolver;
-begin
-  Outer := IncludeTrailingPathDelimiter(GetCurrentDir) + 'pkg';
-  Inner := Outer + PathDelim + 'node_modules' + PathDelim + 'dep';
-  Resolver := CreateResolver;
-  try
-    Expect<Boolean>(Resolver.HasPackageRoots).ToBe(False);
-    Expect<string>(Resolver.PackageRootOf(Outer + PathDelim + 'a.js')).ToBe('');
-
-    Resolver.NotePackageRoot('');
-    Expect<Boolean>(Resolver.HasPackageRoots).ToBe(False);
-
-    Resolver.NotePackageRoot(Outer);
-    Resolver.NotePackageRoot(Inner);
-    Resolver.NotePackageRoot(Outer);
-    Expect<Boolean>(Resolver.HasPackageRoots).ToBe(True);
-    Expect<string>(Resolver.PackageRootOf(Outer + PathDelim + 'a.js'))
-      .ToBe(Outer);
-    Expect<string>(Resolver.PackageRootOf(Outer + PathDelim + 'lib' +
-      PathDelim + 'a.js')).ToBe(Outer);
-    Expect<string>(Resolver.PackageRootOf(Inner + PathDelim + 'a.js'))
-      .ToBe(Inner);
-    Expect<string>(Resolver.PackageRootOf(Outer + '-other' + PathDelim +
-      'a.js')).ToBe('');
-    Expect<string>(Resolver.PackageRootOf('')).ToBe('');
   finally
     Resolver.Free;
   end;

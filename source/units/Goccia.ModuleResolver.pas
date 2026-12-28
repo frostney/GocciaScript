@@ -5,7 +5,6 @@ unit Goccia.ModuleResolver;
 interface
 
 uses
-  Classes,
   SysUtils,
 
   Goccia.OrderedStringMap;
@@ -61,13 +60,11 @@ type
     FProbeGuard: TModuleResolverProbeGuard;
     FLastPackageDirectory: string;
     FProbePackageDirectory: string;
-    FPackageRoots: TStringList;
     FPreferBytecodeCompanions: Boolean;
     FLastCompanionSourcePath: string;
     FLastCompanionSourceExists: Boolean;
     FLastCompanionPackageName: string;
     FRunDeadline: QWord;
-    function GetHasPackageRoots: Boolean;
   protected
     function ProbeHostFile(const APath: string): Boolean;
     function TryResolveFileCandidate(const APath: string;
@@ -117,12 +114,9 @@ type
       path (a provider address). False when no alias maps AModulePath. }
     function TryAliasTarget(const AModulePath, AImportingFilePath: string;
       out ATarget: string; out AIsExternal: Boolean): Boolean; virtual;
-    { Remembers a package whose files may import each other because a granted
-      node_modules walk reached it, by its canonical directory. }
-    procedure NotePackageRoot(const ACanonicalDirectory: string);
-    { The nearest directory above ACanonicalPath that NotePackageRoot was
-      given; empty when there is none. }
-    function PackageRootOf(const ACanonicalPath: string): string;
+    { Whether APath lies inside a materialized provider package, which the
+      base resolver has none of. }
+    function IsProviderPackagePath(const APath: string): Boolean; virtual;
     procedure ValidateCompanionSourcePath(const ASourcePath: string);
 
     property Aliases: TStringStringMap read FAliases;
@@ -138,8 +132,6 @@ type
     { The package directory whose files a bare-specifier resolution is
       probing right now, for ProbeGuard; empty otherwise. }
     property ProbePackageDirectory: string read FProbePackageDirectory;
-    { Whether NotePackageRoot was given any directory. }
-    property HasPackageRoots: Boolean read GetHasPackageRoots;
     property PreferBytecodeCompanions: Boolean read FPreferBytecodeCompanions
       write FPreferBytecodeCompanions;
     { The GetTickCount64 tick a resolution may not wait for the network past
@@ -327,45 +319,13 @@ end;
 
 destructor TModuleResolver.Destroy;
 begin
-  FPackageRoots.Free;
   FAliases.Free;
   inherited;
 end;
 
-function TModuleResolver.GetHasPackageRoots: Boolean;
+function TModuleResolver.IsProviderPackagePath(const APath: string): Boolean;
 begin
-  Result := Assigned(FPackageRoots);
-end;
-
-procedure TModuleResolver.NotePackageRoot(const ACanonicalDirectory: string);
-begin
-  if ACanonicalDirectory = '' then
-    Exit;
-  if not Assigned(FPackageRoots) then
-  begin
-    FPackageRoots := TStringList.Create;
-    FPackageRoots.CaseSensitive := True;
-    FPackageRoots.UseLocale := False;
-    FPackageRoots.Sorted := True;
-    FPackageRoots.Duplicates := dupIgnore;
-  end;
-  FPackageRoots.Add(ACanonicalDirectory);
-end;
-
-function TModuleResolver.PackageRootOf(const ACanonicalPath: string): string;
-var
-  Index: Integer;
-  Parent: string;
-begin
-  if not Assigned(FPackageRoots) then
-    Exit('');
-  Result := ACanonicalPath;
-  repeat
-    Parent := ExtractFileDir(Result);
-    if (Parent = '') or (Parent = Result) then
-      Exit('');
-    Result := Parent;
-  until FPackageRoots.Find(Result, Index);
+  Result := False;
 end;
 
 procedure TModuleResolver.AddAlias(const APattern, AReplacement: string);
