@@ -774,16 +774,22 @@ describe("a computed key that starts with a name and `in` is an expression in a 
 
 describe("an asserted type `void` in a parameter's default or key", () => {
   test("is complete, so a slash after it divides", () => {
+    expect(() => { const h: (x = c as void / 2) => number = null as any; }).toThrow(TypeError);
     { const h: (x = c as void / 2) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: ({ [a in b >= c as void / 2]: z }) => number = null as any; }).toThrow(TypeError);
     { const h: ({ [a in b >= c as void / 2]: z }) => number = fn; expect(h).toBe(fn); }
   });
 });
 
 describe("a property named `void` in a parameter's default", () => {
   test("is a whole operand", () => {
+    expect(() => { const h: (x = b.void) => number = null as any; }).toThrow(TypeError);
     { const h: (x = b.void) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: (x = b.void / c) => number = null as any; }).toThrow(TypeError);
     { const h: (x = b.void / c) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: (x = b.void < c) => number = null as any; }).toThrow(TypeError);
     { const h: (x = b.void < c) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: (x = b.void as number) => number = null as any; }).toThrow(TypeError);
     { const h: (x = b.void as number) => number = fn; expect(h).toBe(fn); }
   });
 });
