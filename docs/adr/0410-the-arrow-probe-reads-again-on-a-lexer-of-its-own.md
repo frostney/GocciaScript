@@ -72,7 +72,9 @@ a token that does not scan kept nothing (#3728).
   place on no probe uses the second lexer, and only the groups that any scan may step over are recorded
   (`LeaveLookAhead`).
 - **A probe that meets a token that does not scan inside a template starts again on the second lexer,** since each
-  template around the token is read twice there, by the scan and by the skip.
+  template around the token is read twice there, by the scan and by the skip. What the abandoned run noted by source
+  offset (`TGocciaProbeMemo`) is taken back first, so the second run finds what a probe that runs once finds. The same
+  holds for a probe that goes back from the second lexer to the parse's own.
 
 Keeping the tokens for the parse and changing their goal in place was not chosen. The parse would have to know for each
 kept token whether the probe's goal was its own, and a regular expression read as a division, or the reverse, changes

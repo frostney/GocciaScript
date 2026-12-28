@@ -19,6 +19,7 @@ uses
   Goccia.NestingLimit,
   Goccia.OrderedStringMap,
   Goccia.OriginMap,
+  Goccia.Parser.ProbeMemo,
   Goccia.Parser.TypeGrammar,
   Goccia.Parser.TypeRanges,
   Goccia.Parser.TypeTokenCounts,
@@ -110,16 +111,16 @@ type
   TGocciaTypeArgumentUse = (tauCall, tauConstructor, tauInstantiation);
   TGocciaTypeArgumentUses = set of TGocciaTypeArgumentUse;
   // The same by the source offset of the '<'.
-  TGocciaTypeArgumentStarts = THashMap<Integer, TGocciaTypeArgumentUses>;
+  TGocciaTypeArgumentStarts = TGocciaProbeMemo<TGocciaTypeArgumentUses>;
   // For the computed keys that a type argument list has read, a destructuring
   // pattern's or an object type's (SkipPatternKeyExpression): the source offset
   // of the ']' by that of the '[', or -1 when the brackets hold no expression.
-  TGocciaPatternKeys = THashMap<Integer, Integer>;
+  TGocciaPatternKeys = TGocciaProbeMemo<Integer>;
   // The regular expressions in such keys and the parts of their templates
   // after a substitution, each by the offset where the token before it ends,
   // with the goal it was lexed under. Any other token in a key lexes under
   // the goal of a division.
-  TGocciaPatternKeyGoals = THashMap<Integer, TGocciaLexicalGoal>;
+  TGocciaPatternKeyGoals = TGocciaProbeMemo<TGocciaLexicalGoal>;
 
   // Where a group whose brackets do not pair was read to: how many tokens
   // after its opening bracket, and where the token there starts.
@@ -127,7 +128,7 @@ type
     TokenCount: Integer;
     EndOffset: Integer;
   end;
-  TGocciaUnpairedGroups = THashMap<Integer, TGocciaUnpairedGroup>;
+  TGocciaUnpairedGroups = TGocciaProbeMemo<TGocciaUnpairedGroup>;
 
   // Where the scan for the end of an AssignmentExpression stops when it
   // starts after a given '=>' or ':' (TGocciaParser.SkipAssignmentExpressionForProbe):
@@ -141,7 +142,7 @@ type
     ColonRun: Integer;
   end;
   // The same by the source offset of the '=>' or ':' the scan starts after.
-  TGocciaProbeEnds = THashMap<Integer, TGocciaProbeEnd>;
+  TGocciaProbeEnds = TGocciaProbeMemo<TGocciaProbeEnd>;
   // What the arrow probe's read of a return type found from a point on, for
   // a later read that reaches the same point in the same state
   // (TGocciaParser.CollectTypeAnnotationTokens, ADR 0390). A point is the
@@ -221,7 +222,7 @@ type
     Refused: Boolean;
   end;
   // The same by the source offset of the head's `class`, `function` or '<'.
-  TGocciaHeadFailures = THashMap<Integer, TGocciaHeadFailure>;
+  TGocciaHeadFailures = TGocciaProbeMemo<TGocciaHeadFailure>;
   // How such a scan failed to read the type of an `as` or `satisfies` inside
   // brackets: in a lexer error, or at the token that starts at EndOffset, a
   // ':' or not; and whether the parse refuses what it read there.
@@ -232,7 +233,7 @@ type
     Refused: Boolean;
   end;
   // The same by the source offset of the `as` or `satisfies`.
-  TGocciaAssertionFailures = THashMap<Integer, TGocciaAssertionFailure>;
+  TGocciaAssertionFailures = TGocciaProbeMemo<TGocciaAssertionFailure>;
   // How many parentheses, brackets and braces a head search has open, in
   // that order, by the kind of each bracket alone.
   TGocciaBracketCounts = array[0..2] of Integer;
@@ -1019,6 +1020,8 @@ type
     procedure ReleaseLookAhead;
     procedure LeaveLookAhead;
     procedure TakeKeptTokens;
+    procedure StartProbeRun;
+    procedure UndoProbeRun;
     procedure RestartLexer(const AStartOffset, AEndOffset: Integer);
     function ScanTimeNanoseconds: Int64;
     function ReturnTypedArrowClosesConsequents(
@@ -17707,8 +17710,6 @@ begin
   if not FLookAheadActive then
   begin
     FTokens.KeepsReadings := False;
-    // Nor does the one that met this: it would find the failed heads that it
-    // has noted by now.
     FMayWantLookAhead := False;
     Exit;
   end;
@@ -17772,6 +17773,56 @@ begin
     FLexer.ScanNextToken(FLookAhead.KeptGoal(FLexer.ScanOffset));
 end;
 
+// Starts a run of the arrow probe: UndoProbeRun takes back what the run has
+// noted for later probes, when the probe starts again.
+procedure TGocciaParser.StartProbeRun;
+begin
+  if Assigned(FTypeArgumentStarts) then
+    FTypeArgumentStarts.StartRun;
+  if Assigned(FLexedArgumentStarts) then
+    FLexedArgumentStarts.StartRun;
+  if Assigned(FProbeEnds) then
+    FProbeEnds.StartRun;
+  if Assigned(FHeadFailures) then
+    FHeadFailures.StartRun;
+  if Assigned(FLookAheadSwap.HeadFailures) then
+    FLookAheadSwap.HeadFailures.StartRun;
+  if Assigned(FAssertionFailures) then
+    FAssertionFailures.StartRun;
+  if Assigned(FPatternKeys) then
+    FPatternKeys.StartRun;
+  if Assigned(FPatternKeyGoals) then
+    FPatternKeyGoals.StartRun;
+  if Assigned(FKeyVerdicts) then
+    FKeyVerdicts.StartRun;
+  if Assigned(FUnpairedGroups) then
+    FUnpairedGroups.StartRun;
+end;
+
+procedure TGocciaParser.UndoProbeRun;
+begin
+  if Assigned(FTypeArgumentStarts) then
+    FTypeArgumentStarts.UndoRun;
+  if Assigned(FLexedArgumentStarts) then
+    FLexedArgumentStarts.UndoRun;
+  if Assigned(FProbeEnds) then
+    FProbeEnds.UndoRun;
+  if Assigned(FHeadFailures) then
+    FHeadFailures.UndoRun;
+  if Assigned(FLookAheadSwap.HeadFailures) then
+    FLookAheadSwap.HeadFailures.UndoRun;
+  if Assigned(FAssertionFailures) then
+    FAssertionFailures.UndoRun;
+  if Assigned(FPatternKeys) then
+    FPatternKeys.UndoRun;
+  if Assigned(FPatternKeyGoals) then
+    FPatternKeyGoals.UndoRun;
+  if Assigned(FKeyVerdicts) then
+    FKeyVerdicts.UndoRun;
+  if Assigned(FUnpairedGroups) then
+    FUnpairedGroups.UndoRun;
+end;
+
 // Runs the probe (IsArrowFunction) on the look-ahead lexer. False when that
 // does not suit it (StartLookAhead, EGocciaLookAheadUnsuited).
 function TGocciaParser.ProbeOnLookAhead(out AIsArrow: Boolean): Boolean;
@@ -17789,7 +17840,10 @@ begin
     TakeKeptTokens;
   except
     on E: EGocciaLookAheadUnsuited do
+    begin
+      UndoProbeRun;
       Result := False;
+    end;
   end;
 end;
 
@@ -17815,6 +17869,7 @@ var
   Start, Furthest: Integer;
   Wanted: Boolean;
 begin
+  StartProbeRun;
   if ProbeOnLookAhead(Result) then
     Exit;
   if not Assigned(FLexer) then
@@ -17828,7 +17883,10 @@ begin
       Result := ProbeArrowFunction;
     except
       on E: EGocciaLookAheadWanted do
+      begin
+        UndoProbeRun;
         Wanted := True;
+      end;
     end;
   finally
     FMayWantLookAhead := False;
@@ -25255,11 +25313,6 @@ begin
     except
       on E: TGocciaLexerError do
         RaiseBroken;
-      on E: EGocciaLookAheadLeft do
-      begin
-        FPatternKeys.Remove(Offset);
-        raise;
-      end;
     end;
   finally
     FNestingDepth := SavedDepth;
@@ -25709,8 +25762,7 @@ var
   end;
 
   // A type argument list from its '<', each argument ADepth deep. One that an
-  // error ends stays one that opens nothing in AStarts, but where the probe
-  // starts again (EGocciaLookAheadLeft).
+  // error ends stays one that opens nothing in AStarts.
   function SkipList(const ADepth: Integer;
     out AUses: TGocciaTypeArgumentUses): Boolean;
   var
@@ -25720,15 +25772,7 @@ var
       Exit(SkipListArguments(ADepth, AUses));
     StartOffset := Peek.Span.StartOffset;
     AStarts.AddOrSetValue(StartOffset, []);
-    try
-      Result := SkipListArguments(ADepth, AUses);
-    except
-      on E: EGocciaLookAheadLeft do
-      begin
-        AStarts.Remove(StartOffset);
-        raise;
-      end;
-    end;
+    Result := SkipListArguments(ADepth, AUses);
     if AUses <> [] then
       AStarts.AddOrSetValue(StartOffset, AUses);
   end;

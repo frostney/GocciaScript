@@ -137,13 +137,11 @@ type
     procedure UnsplitFrom(const ATokenIndex: Integer); override;
   end;
 
-  // Ends a probe that starts again on the other lexer.
-  EGocciaLookAheadLeft = class(Exception);
   // Raised by a reader that needs the operators SplitOperator split whole:
   // the probe is run again on the parse's own lexer.
-  EGocciaLookAheadUnsuited = class(EGocciaLookAheadLeft);
+  EGocciaLookAheadUnsuited = class(Exception);
   // Raised by a probe on the parse's own lexer that is to run on this one.
-  EGocciaLookAheadWanted = class(EGocciaLookAheadLeft);
+  EGocciaLookAheadWanted = class(Exception);
 
 implementation
 
