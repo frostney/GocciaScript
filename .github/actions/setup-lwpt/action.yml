@@ -35,7 +35,7 @@ runs:
         [ "${actual%% *}" = "$SHA256" ] || { echo "::error::lwpt 1.0.0's checksums changed: ${actual%% *}"; exit 1; }
 
     # The release that lwpt.toml's [dependencies] name too: lwpt and its packages move together.
-    - uses: frostney/setup-lwpt@69024b2f93fdfa2534c2fbc8acb124e0965d8c1d # main, 20 December 2026
+    - uses: frostney/setup-lwpt@b46e5ab17724df49107173d98df9770c7490853c # main, 28 December 2026
       with:
         version: '1.0.0'
 
