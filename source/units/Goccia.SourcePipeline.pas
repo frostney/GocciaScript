@@ -62,7 +62,9 @@ type
   end;
 
   { One token of TGocciaSourcePipelineResult.Tokens. Offsets index the text
-    the lexer read, which is the preprocessed text when a preprocessor ran. }
+    the lexer read, which is the preprocessed text when a preprocessor ran.
+    The Lexeme of a template without substitutions is the text it stands for,
+    as a string's is; the parts of one with substitutions have none. }
   TGocciaSourceToken = record
     TokenType: TGocciaTokenType;
     Lexeme: string;
@@ -829,7 +831,11 @@ begin
             for I := 0 to Lexer.Tokens.Count - 1 do
             begin
               Result.FTokens[I].TokenType := Lexer.Tokens[I].TokenType;
-              Result.FTokens[I].Lexeme := Lexer.Tokens[I].Lexeme;
+              if Lexer.Tokens[I].TokenType = gttTemplate then
+                Result.FTokens[I].Lexeme :=
+                  Lexer.Tokens[I].TemplateValue.Cooked
+              else
+                Result.FTokens[I].Lexeme := Lexer.Tokens[I].Lexeme;
               Result.FTokens[I].StartOffset :=
                 Lexer.Tokens[I].Span.StartOffset;
               Result.FTokens[I].EndOffset := Lexer.Tokens[I].Span.EndOffset;

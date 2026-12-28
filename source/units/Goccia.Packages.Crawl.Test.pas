@@ -23,11 +23,13 @@ type
     function CrawlError(const AEntries: array of string): string;
     procedure TestExtractsStaticAndReexports;
     procedure TestExtractsDynamicImportsAndAttributes;
+    procedure TestExtractsImportCallPhasesAndTemplates;
     procedure TestExtractsAssets;
     procedure TestIgnoresNonLiteralAndLookalikes;
     procedure TestTypeScriptAndJSX;
     procedure TestJoinsRelativePaths;
     procedure TestCrawlFollowsModulesDataAndAssets;
+    procedure TestCrawlFollowsImportCallPhases;
     procedure TestCrawlProbesExtensionsAndIndex;
     procedure TestCrawlRefusesNonRelativeImports;
     procedure TestCrawlRefusesEscapesAndConfigFiles;
@@ -49,6 +51,8 @@ begin
   Test('Extracts static imports and re-exports', TestExtractsStaticAndReexports);
   Test('Extracts dynamic imports and attribute imports',
     TestExtractsDynamicImportsAndAttributes);
+  Test('Extracts import.defer and import.source calls, and templates',
+    TestExtractsImportCallPhasesAndTemplates);
   Test('Extracts new URL and import.meta.resolve assets', TestExtractsAssets);
   Test('Ignores computed specifiers and lookalikes',
     TestIgnoresNonLiteralAndLookalikes);
@@ -56,6 +60,8 @@ begin
   Test('Joins relative paths inside the repository', TestJoinsRelativePaths);
   Test('Follows modules, data, and assets',
     TestCrawlFollowsModulesDataAndAssets);
+  Test('Follows import.defer and import.source',
+    TestCrawlFollowsImportCallPhases);
   Test('Probes extensions and index files', TestCrawlProbesExtensionsAndIndex);
   Test('Refuses bare, absolute, URL, and github: imports',
     TestCrawlRefusesNonRelativeImports);
@@ -181,6 +187,49 @@ begin
     'data:./d.json data:./t.txt data:./r.bin module:./dyn.js data:./dyn.json');
 end;
 
+{ The options decide data or module for each phase as for import() itself,
+  and a specifier that is no single literal is never taken. }
+procedure TCrawlTests.TestExtractsImportCallPhasesAndTemplates;
+begin
+  Expect<string>(Describe(ExtractLiteralReferences(
+    'const a = await import.defer("./defer.js");' + sLineBreak +
+    'const b = await import.source("./source.js");' + sLineBreak +
+    'const c = import . /* phase */ defer' + sLineBreak +
+    '  ("./defer-comma.js",);' + sLineBreak +
+    'const d = import.defer("./d.json", { with: { type: "json" } });' +
+    sLineBreak +
+    'const e = import.source("./e.txt", { "with": { "type": "text" } },);' +
+    sLineBreak +
+    'const f = import.defer("./f.js", { with: {} });' + sLineBreak +
+    'const g = import("./g.js", { with: {} });' + sLineBreak +
+    'const h = import("./h.js", options);' + sLineBreak +
+    'import.defer("./named.js").then((ns) => ns.value);',
+    'mod.js'))).ToBe(
+    'module:./defer.js module:./source.js module:./defer-comma.js ' +
+    'data:./d.json data:./e.txt module:./f.js module:./g.js module:./h.js ' +
+    'module:./named.js');
+  Expect<string>(Describe(ExtractLiteralReferences(
+    'await import(`./call.js`);' + sLineBreak +
+    'await import.defer(`./defer\x2ejs`);' + sLineBreak +
+    'await import.source(`./source.js`);' + sLineBreak +
+    'await import(`./d.json`, { with: { type: "json" } });' + sLineBreak +
+    'const u = new URL(`./lib.so`, import.meta.url);' + sLineBreak +
+    'const r = import.meta.resolve(`./r.wasm`,);',
+    'mod.js'))).ToBe(
+    'module:./call.js module:./defer.js module:./source.js data:./d.json ' +
+    'asset:./lib.so asset:./r.wasm');
+  Expect<string>(Describe(ExtractLiteralReferences(
+    'const name = "x", o = { import: { defer: (p) => p } };' + sLineBreak +
+    'await import.defer(name);' + sLineBreak +
+    'await import.source("./a" + ".js");' + sLineBreak +
+    'await import(`./${name}.js`);' + sLineBreak +
+    'await import.defer(`./${name}.js`);' + sLineBreak +
+    'await import(`./a` + `.js`);' + sLineBreak +
+    'await import(tag`./tagged.js`);' + sLineBreak +
+    'o.import.defer("./property.js");',
+    'mod.js'))).ToBe('');
+end;
+
 procedure TCrawlTests.TestExtractsAssets;
 begin
   Expect<string>(Describe(ExtractLiteralReferences(
@@ -257,6 +306,21 @@ begin
   Expect<string>(Crawl(['bindings/raylib.ts'])).ToBe(
     'bindings/lib/structs.ts bindings/raylib.ts native/linux/libraylib.so ' +
     'native/windows/raylib.dll vendor/raylib.json');
+end;
+
+{ What a deferred module or a module source imports in turn is part of the
+  package too. }
+procedure TCrawlTests.TestCrawlFollowsImportCallPhases;
+begin
+  FFiles.Values['m.js'] := 'export const later = () =>' +
+    ' import.defer("./later.js");' +
+    ' export const source = () => import.source(`./source.js`);';
+  FFiles.Values['later.js'] := 'import "./later-dep.js";';
+  FFiles.Values['later-dep.js'] := 'export {};';
+  FFiles.Values['source.js'] := 'import "./source-dep.js";';
+  FFiles.Values['source-dep.js'] := 'export {};';
+  Expect<string>(Crawl(['m.js'])).ToBe(
+    'later-dep.js later.js m.js source-dep.js source.js');
 end;
 
 procedure TCrawlTests.TestCrawlProbesExtensionsAndIndex;

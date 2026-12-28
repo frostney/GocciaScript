@@ -329,11 +329,13 @@ for a prefix entry, at every specifier the project's own modules import
 through it. The project is scanned first: a package whose prefix entries
 nothing imports yet is not pinned at all, needs no grant and no network, and
 satisfies `--frozen`. The crawl follows literal `import` and `export … from`
-specifiers and `import("…")` in modules, fetches `json`, `text`, and `bytes`
-attribute imports as data, and fetches the literal first argument of
-`new URL("./x", import.meta.url)` and `import.meta.resolve("./x")` as assets;
-data and assets are pinned but never parsed. Computed specifiers are not
-followed, so a package names every file it needs literally somewhere. A bare,
+specifiers and `import("…")`, `import.defer("…")`, and `import.source("…")` in
+modules, fetches `json`, `text`, and `bytes` attribute imports as data, and
+fetches the literal first argument of `new URL("./x", import.meta.url)` and
+`import.meta.resolve("./x")` as assets; data and assets are pinned but never
+parsed. A literal in a call or a `new URL` is a string or a template without
+substitutions. Computed specifiers are not followed, so a package names every
+file it needs literally somewhere. A bare,
 absolute, URL, or `github:` import inside a module, a path that leaves the
 repository, and a `goccia.*` file are refused, and so are two files whose
 paths differ only in case, before anything is written. Modules are tokenized
