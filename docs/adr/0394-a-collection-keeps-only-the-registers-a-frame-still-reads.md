@@ -79,8 +79,9 @@ liveness 0385 rejected and keeps 0385's clears.
   callee is popped, and an inner function writes only captured variables, whose registers always count as read. A
   frame that keeps every register does so until it runs again: its template has a direct `eval` or is past the size
   bounds, or it has an inlined callee running. A function whose body is not read yet
-  ([ADR 0404](0404-lazy-bytecode-bodies.md)) has no frame: the call reads the body before it pushes one. Heap verification (`GOCCIA_GC_VERIFY=1`) does walk every
-  frame, and stops the program when one below a marked frame has a register to clear.
+  ([ADR 0404](0404-lazy-bytecode-bodies.md)) has no frame: the call reads the body before it pushes one. Heap
+  verification (`GOCCIA_GC_VERIFY=1`) does walk every frame, and stops the program when one below a marked frame has a
+  register to clear.
 - **While an instruction calls, the call's registers are the callee's.** For a call, `new`, `super()` and their
   spread forms the frame's clearing stops at the instruction's A register, at the next frame's base and at the stack
   top. The caller's registers past the last one the callee reaches are not cleared either: once the callee has
@@ -128,7 +129,7 @@ liveness 0385 rejected and keeps 0385's clears.
 - **`GOCCIA_GC_LIVENESS=0` turns the clearing off,** to compare a run with and without it.
 
 Instruction counts (callgrind, production `GocciaRunner`, millions, for 1,000,000 loop turns at the top level unless
-noted; `await` 200,000), `main` → this change, both at the commit of `main` this change was last merged with. The columns
+noted; `await` 200,000), `main` → this change, both at `main`'s commit `598e650`. The columns
 are the default tiers, the baseline JIT alone (`GOCCIA_OPT=0`) and the interpreter and FastLoop alone
 (`GOCCIA_JIT=0`). The last two columns are this change with 0385's clears left out, against this change, in the
 default tiers and in the interpreter, measured against the change's first version (before review, on an older
@@ -164,7 +165,7 @@ These counts say nothing of a deep stack, where walking the frames at each colle
 while a minor collection's own does not. This change's first version walked every frame at every collection, and a stack
 100,000 calls deep took up to twice as long with a small nursery. Marking the cleared frames brings the cost back within
 what the runs vary by. CPU seconds of `GocciaTestRunner` on a script that allocates while that many calls wait, with the
-nursery size given, median and range of seven interleaved runs on a busy machine:
+nursery size given, median and range of seven interleaved runs on a busy machine, at the same commit:
 
 | Calls that wait, nursery | `main` | This change | Clearing off |
 | --- | ---: | ---: | ---: |
@@ -177,7 +178,7 @@ nursery size given, median and range of seven interleaved runs on a busy machine
 What is left is one walk of the whole stack, the first time a collection meets it, and after that the frames pushed
 since the last collection and one more. Two other ways to make the walk cheaper were measured, alone and with it: testing
 64 registers' liveness at once, and clearing a frame in the pass that scans the stack for roots rather than before it.
-Median CPU seconds of five runs, one build with a switch for each way, on the `main` before the last merge:
+Median CPU seconds of five runs, one build with a switch for each way, at `main`'s commit `9076c01`:
 
 | Calls that wait, nursery | Clearing off | Every frame | 64 registers at once | One pass | Marking | Marking and 64 at once |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
