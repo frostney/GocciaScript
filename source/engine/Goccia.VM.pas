@@ -12,7 +12,8 @@ unit Goccia.VM;
 interface
 
 uses
-  {$IFDEF UNIX}BaseUnix, {$ENDIF}SysUtils, Math, Goccia.BigInteger, Goccia.Core, Goccia.Instructions, Goccia.InstructionBudget, Goccia.BigIntV, Goccia.Typed;
+  {$IFDEF UNIX}BaseUnix, {$ENDIF}SysUtils, Math, Goccia.BigInteger, Goccia.Core, Goccia.Instructions, Goccia.InstructionBudget, Goccia.BigIntV, Goccia.Typed,
+  Goccia.TextEncoding;
 
 const
   { the frames a thread holds: 200,000 nested calls below the entry's frame (GocciaScript's deepest --max-stack)
@@ -218,8 +219,9 @@ threadvar
   ThrowTrace: Boolean;
   GenYielded: Boolean;
   RegExpCreateHook: function(Pattern: PStr; FlagsMask: Integer; var Res: TValue): Boolean;
-  { Goccia.RegExpV: the early-error check of a regular expression literal ('' when valid) }
-  RegExpValidateHook: function(const Pattern, Flags: UnicodeString): UnicodeString;
+  { Goccia.RegExpV: the early-error check of a regular expression literal ('' when valid). LimitIsError: a size, a
+    nesting depth or a memory limit that the literal's compile meets is an error too }
+  RegExpValidateHook: function(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
   { compiles a lazy template (TFuncTemplate.Lazy, Goccia.Lazy) before its first frame; False with an exception pending }
   LazyCompileHook: function(T: PFuncTemplate): Boolean;
   InjectThrow: Boolean;
@@ -357,8 +359,10 @@ function JitClaimThread: Boolean;
 procedure JitReleaseThread;
 { True: this thread's code runs in the interpreter from its next engine or limits on, whichever thread holds the JIT
   (a host that wants the interpreter for a run, as a differential against the JIT); False: as the JIT's holder
-  decides }
-procedure JitInterpretThread(AOn: Boolean);
+  decides. Returns what was set before }
+function JitInterpretThread(AOn: Boolean): Boolean;
+{ this build has the JIT, it is on, and nothing keeps the calling thread's code out of it now }
+function JitRunsHere: Boolean;
 { the entries (calls and loop back edges) a function needs before the baseline JIT compiles it, process-wide: 20 by
   default, at least 1. Intrinsic and host installation do not count. Set it before any engine runs code.
   GOCCIA_JIT_HOT, when set in the environment, wins over it (tests compile at once with 1). A build without the JIT
@@ -375,12 +379,17 @@ type
     function Requested: Boolean;
     procedure Restore;
     procedure Wait(AEvent: PRTLEvent; ATimeoutMs: Cardinal);
+    { a request for this signal is one for AInner too from now on (nil: for none), one made already included: an
+      entry of another engine that runs inside this one's. Returns the one before, which the caller puts back }
+    function PassTo(const AInner: IRunAbortSignal): IRunAbortSignal;
   end;
 
 function NewRunAbortSignal: IRunAbortSignal;
 procedure BeginRunAbort(const ASignal: IRunAbortSignal);
 function EndRunAbort: Boolean;
 function RunAbortRequested: Boolean;
+{ the signal of the current engine's entry, nil when nobody can request its stop }
+function RunAbortSignal: IRunAbortSignal;
 { not inline: a threadvar read across units (docs/core-patterns.md) }
 function RunAbortArmed: Boolean; noinline;
 procedure WaitForRunEvent(AEvent: PRTLEvent; ATimeoutMs: Cardinal);
@@ -397,6 +406,10 @@ threadvar
   { thread-owned: a capture's thread, whose objects live in its image's arena, ends its timers with their runs
     (Goccia.Clone) }
   LimitTimersEnd: Boolean;
+
+{ ends the threads of the timers that wait for a run, which no engine needs: before a library with the engine is
+  unloaded, because a thread cannot end while the system unloads it. From any thread }
+procedure EndIdleLimitTimers;
 
 { Execution limits for the next run: a timeout in milliseconds and an instruction budget, each 0 for none. A spent
   limit aborts the run: a pending Error ('Execution timed out after Nms', 'Execution exceeded instruction limit
@@ -496,6 +509,16 @@ function HostExceptionHeld: Boolean;
 procedure EndHostExceptionAbort;
 { raises the exception when there is one, once HostExceptionLeaves has seen it }
 procedure RaiseHostException;
+{ the same without raising it, nil when there is none: for one that goes on in another engine, which HoldHostException
+  gives it to as CarryHostException would }
+function TakeHostException(out AAddr: CodePointer): TObject;
+procedure HoldHostException(AException: TObject; AAddr: CodePointer);
+{ in the handler of an exception that an entry raised: whether it is the one RaiseHostException raised, a callback's,
+  and not one of the engine's own }
+function CameFromHost(AException: TObject): Boolean;
+{ no exception was raised that way yet: an entry begins. The run-time library raises one and the same object each time
+  the process has no memory }
+procedure ForgetHostException;
 { frees it, for an engine that ends }
 procedure DropHostException;
 { Goccia.Modules': what the exception cut short, while it is still held }
@@ -504,6 +527,9 @@ var HostExceptionLeaves: procedure = nil;
   run a request cancelled after its last check discards its work under it, so that what the discard reports (an audit
   the sink refuses, a ceiling) does not become the run's cause. LimitsDisarm clears it }
 procedure HoldHostCancellation;
+{ a memory refusal no script could catch (the host's own parse of a data file before an entry) ends the armed work as
+  the memory limit's end does (AbortKind 3, past every handler), unless an abort is recorded }
+procedure EndOnMemoryRefusal;
 
 type
   { the capability decisions an engine reports to its host (Goccia.Embed OnAudit): a Function constructor's, a
@@ -533,7 +559,7 @@ function NewPermissionDenied(const Capability, Scope, Suggestion: UnicodeString;
 function IsPermissionDenied(E: TValue): Boolean;
 { the milliseconds left before the run's timeout (LimitsArm), at least 1; 0 when the run has none }
 function LimitRemainingMs: Int64;
-{ the tick (GetTickCount64) the run's deadline falls at, 0 when it has none }
+{ the tick (GetTickMilliseconds) the run's deadline falls at, 0 when it has none }
 function LimitDeadline: QWord;
 { True once the armed deadline has passed, whether or not the timer thread has fired it yet; spends nothing }
 function LimitDeadlinePassed: Boolean;
@@ -551,7 +577,7 @@ function CompileStopDue(ReadClock: Boolean): Boolean;
 { on a host without threads (HostPlatform.inc), the timer's work: Interrupt set and the frame bound dropped once the
   deadline has passed; nothing where a timer thread does it }
 procedure PollDeadline;
-{ the run's deadline paused while the host runs something of its own on another thread (a sandbox's nested run,
+{ the run's deadline paused while the host runs something of its own (a sandbox's nested run,
   which the remaining time bounds): LimitsSuspend returns the milliseconds left (0: no deadline), LimitsResume
   starts that much again }
 function LimitsSuspend: Int64;
@@ -656,8 +682,6 @@ function InstrCountedNow: Boolean; noinline;
 { the poll's charge of a spent instruction limit: the abort pending, False }
 function AbortInstructions: Boolean;
 const
-  { the longest string a native builder makes (V8's String::kMaxLength): longer is RangeError 'Invalid string length' }
-  MAX_STRING_LENGTH = 536870888;
   { the most bits a BigInt has (V8's BigInt::kMaxLengthBits): more is RangeError 'Maximum BigInt size exceeded' }
   MAX_BIGINT_BITS = 1 shl 30;
 function BindGlobalImport(Key: PStr; Cell: TValue): Boolean;
@@ -705,6 +729,13 @@ function ProxyGetTrap(PV: TValue; const Name: UnicodeString; var Trap: TValue): 
 function ProxyCallTrap(PV, Trap: TValue; Argc: Integer; A1, A2, A3: TValue; var Res: TValue): Boolean;
 function ArrayDenseOK(E: PValueArray; Idx: Int64): Boolean; inline;
 function ToPropKey(V: TValue; var Key: PStr): Boolean;
+{ ToPropKey for a read of Obj, its [[Get]], [[HasProperty]], or with Own its [[GetOwnProperty]] or [[Delete]]: Key nil,
+  and no atom made, when V's text has no atom and no object the read asks could see it (KeyHeldNowhere). Every key an
+  ordinary object holds is an atom, so the read answers that the property is missing (#3634) }
+function ToReadKey(Obj, V: TValue; Own: Boolean; var Key: PStr): Boolean;
+{ opToPropKey's value of ToPropertyKey(V): a symbol, an int, the key's atom, or the string itself when its text has no
+  atom, which every use of the value converts again (a read that finds nothing makes none) }
+function ToKeyValue(V: TValue; var Res: TValue): Boolean;
 function ToStringV(V: TValue; var Res: TValue): Boolean;
 function ToNumberV(V: TValue; var D: Double): Boolean;
 type
@@ -768,9 +799,21 @@ function ReserveHeap(Bytes: Int64): Boolean;
 { Goccia.Core's SubString, else ThrowMemoryLimit: a substring a script asked for, whose copy (of a buffered string)
   is refused before it is made when it does not fit, as ReserveHeap refuses. Collects }
 function SubStringValue(S: PStr; Start, Len: Integer; out Res: TValue): Boolean; inline;
-{ Goccia.Core's ConcatStrings, else ThrowMemoryLimit: A + B, whose buffer is refused before it is made when not even
-  the result fits. Collects }
+{ Goccia.Core's ConcatStrings, else its refusal thrown (ConcatRefused): A + B, a RangeError 'Invalid string length'
+  when it would be longer than MAX_STRING_LENGTH, and its buffer refused before it is made when not even the result
+  fits. Collects }
 function ConcatStringsValue(A, B: PStr; out Res: TValue): Boolean; inline;
+{ throws ConcatStrings' refusal R: RangeError 'Invalid string length' for VHole (the result past MAX_STRING_LENGTH),
+  ThrowMemoryLimit for VUndefined (the memory limit). False }
+function ConcatRefused(R: TValue): Boolean;
+{ Goccia.Core's ArrayPushReserved, else ThrowMemoryLimit: a push in a native loop that pushes as many values as the
+  script's input decides, whose growth is refused before it is made. Collects }
+function ArrayPushChecked(A: PObj; V: TValue): Boolean; inline;
+{ Goccia.Core's EnsureElementsCapReserved, else ThrowMemoryLimit: the growth of an array's elements that a script
+  asks for (push, an index at the end, unshift, splice, spread), refused before it is made, so that the old elements
+  and the new ones, live together while they are copied, stay within the memory limit (#3655). Collects: A stays
+  rooted, and the caller roots what else it holds }
+function EnsureElementsCapChecked(A: PObj; Need: Integer): Boolean; inline;
 { HeapReserveString(Len), else ThrowMemoryLimit: the check before a heap string of Len code units whose length the
   script chose. Collects }
 function ReserveStringHeap(Len: Int64): Boolean; inline;
@@ -958,6 +1001,11 @@ procedure RealmInts(const P: array of Pointer);
 procedure SwitchRealm(R: Integer);
 { 9.3.1 InitializeHostDefinedRealm for a new realm, left as the running realm's sibling: R its index }
 function CreateRealm(var R: Integer): Boolean;
+{ the realm made last, NewR, whose set-up could not finish or did not fit: dropped, and Old the running realm.
+  Nothing may refer to a function of it any more (Goccia.LazySetup ForgetDroppedRealms) }
+procedure AbandonRealm(Old, NewR: Integer);
+{ how many realms the engine has, the first one included }
+function RealmCount: Integer;
 { deferred set-up code (Goccia.LazySetup, ADR 0266): F called with no arguments as the engine's set-up calls its
   preludes, wherever a script is when it runs. No limit is charged or checked meanwhile: instructions are not counted,
   the deadline waits (the run gets the time back), the memory limit, the frame bound and a host's abort request are
@@ -975,6 +1023,27 @@ type
     Frames, Handlers, Stack, Roots, Realm, Nesting: Integer;
   end;
 function ActivationNow: TActivation;
+
+{ ---- a thread that changes engine (Goccia.EngineSwitch) ---- }
+type
+  { the nested calls counted where the native stack's bounds do not say how deep the thread is: entries into the
+    interpreter (GOCCIA_HIDDEN_CALL_STACK) and activations of compiled code }
+  TNesting = record
+    Entries, Compiled: Integer;
+  end;
+function CountNesting: TNesting;
+procedure SetNesting(const N: TNesting);
+{ how many entries an engine set up on this thread starts from (0 unless that is inside another engine's call); the
+  number until now }
+function SetNestingFloor(AEntries: Integer): Integer;
+{ the two threadvars through which another thread stops this one's engine }
+procedure StopWords(out AInterrupt, AFrameLimit: PLongInt);
+{ the running engine's threadvars were copied and it is about to leave the thread: its deadline and its abort handle
+  stop it at the copies of the two words from now on }
+procedure StopsLeaveThread(AInterrupt, AFrameLimit: PLongInt);
+{ the reverse, once its threadvars are back; AInterrupt is the copy that they were taken from }
+procedure StopsTakeThread(AInterrupt: PLongInt);
+
 { an exception of the host's (its console, a native function of its) left the engine through the script that called it:
   the calls it cut short end here, as those an uncaught error leaves do, with no handler or finally block run }
 procedure UnwindActivation(const Kept: TActivation);
@@ -1002,7 +1071,7 @@ procedure InlinedFrame(I, J: Integer; out Closure: TValue; out Tpl: PFuncTemplat
 
 { calls of this unit's procedural threadvars through a local copy (see the implementation's note) }
 function CallLazyCompileHook(T: PFuncTemplate): Boolean;
-function CallRegExpValidateHook(const Pattern, Flags: UnicodeString): UnicodeString;
+function CallRegExpValidateHook(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
 
 implementation
 
@@ -1010,7 +1079,7 @@ uses
   {$IFDEF LINUX}Syscall, {$ENDIF}Classes, Goccia.NumericText, Goccia.NativeStackBounds, Goccia.Coverage, Goccia.Error.Messages,
   Goccia.Error.Suggestions, Goccia.NativeLimits, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.DiagnosticPaths,
   Goccia.LazySetup, Goccia.NumberExponentiation, Goccia.NumberRemainder,
-  Goccia.ThreadState;
+  Goccia.NumberBits, Goccia.ThreadState, Goccia.TimingUtils;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -1021,11 +1090,11 @@ begin
   Result := H(T);
 end;
 
-function CallRegExpValidateHook(const Pattern, Flags: UnicodeString): UnicodeString;
-var H: function(const Pattern, Flags: UnicodeString): UnicodeString;
+function CallRegExpValidateHook(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
+var H: function(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
 begin
   H := RegExpValidateHook;
-  Result := H(Pattern, Flags);
+  Result := H(Pattern, Flags, LimitIsError);
 end;
 
 function CallRegExpCreateHook(Pattern: PStr; FlagsMask: Integer; var Res: TValue): Boolean;
@@ -1189,6 +1258,8 @@ type
     FRequested: LongInt;
     FInterrupt, FFrameLimit: PLongInt;
     FWaitEvent: PRTLEvent;
+    { its lock is only ever taken inside this one's }
+    FInner: IRunAbortSignal;
     procedure Publish;
   public
     constructor Create;
@@ -1199,6 +1270,7 @@ type
     function Requested: Boolean;
     procedure Restore;
     procedure Wait(AEvent: PRTLEvent; ATimeoutMs: Cardinal);
+    function PassTo(const AInner: IRunAbortSignal): IRunAbortSignal;
   end;
 
 threadvar
@@ -1229,15 +1301,15 @@ begin
   if FWaitEvent <> nil then RTLEventSetEvent(FWaitEvent);
 end;
 
+{ without try, though nothing here raises: it writes a thread variable, and a host's thread that only stops engines must
+  have none of the runtime's (goccia_stop) }
 procedure TRunAbortSignal.Request;
 begin
   EnterCriticalSection(FLock);
-  try
-    InterlockedExchange(FRequested, 1);
-    Publish;
-  finally
-    LeaveCriticalSection(FLock);
-  end;
+  InterlockedExchange(FRequested, 1);
+  Publish;
+  if FInner <> nil then FInner.Request;
+  LeaveCriticalSection(FLock);
 end;
 
 procedure TRunAbortSignal.Bind(AInterrupt, AFrameLimit: PLongInt);
@@ -1300,6 +1372,18 @@ begin
   end;
 end;
 
+function TRunAbortSignal.PassTo(const AInner: IRunAbortSignal): IRunAbortSignal;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := FInner;
+    FInner := AInner;
+    if (FRequested <> 0) and (AInner <> nil) then AInner.Request;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
 { the wait of the engine's thread for another thread's event, which the timer's fire ends (RunWait): a wait sliced to
   the next look at the interrupt then ends at the fire, not at the end of its slice. Registered with the timer's
   lock held, where the timer thread fires: a fire made before the registration has fired the deadline in force and
@@ -1359,6 +1443,8 @@ begin
 end;
 
 threadvar
+  { thread-owned: how deep the engine is that the running one is used inside of (SetNestingFloor) }
+  NestingFloor: Integer;
   { thread-owned: attaching a clone must preserve an enclosing setup on the calling thread }
   JitSetupDepth: Integer;
 
@@ -1403,6 +1489,11 @@ end;
 function RunAbortRequested: Boolean;
 begin
   Result := (ActiveRunAbort <> nil) and ActiveRunAbort.Requested;
+end;
+
+function RunAbortSignal: IRunAbortSignal;
+begin
+  Result := ActiveRunAbort;
 end;
 
 procedure RestoreRunAbort; inline;
@@ -1465,7 +1556,7 @@ begin
   RaiseFrameBound(fbwMemoryRefusal);
   if Interrupt <> 0 then Exit(False);
   { the timer's stores: Interrupt is set after the deadline passes, so a deadline past now set it, or is about to }
-  if (LimitTimer <> nil) and (GetTickCount64 >= LimitTimer.Deadline) then
+  if (LimitTimer <> nil) and (GetTickMilliseconds >= LimitTimer.Deadline) then
   begin
     InterLockedExchange(Interrupt, 1);
     FrameLimit := 0;
@@ -1616,7 +1707,7 @@ begin
       Nap(0);
       Continue;
     end;
-    Now := GetTickCount64;
+    Now := GetTickMilliseconds;
     if Now >= Due then
     begin
       { tests only (LimitTimerHoldsFire): the fire waits for the stop or for the deadline to move }
@@ -1636,9 +1727,9 @@ begin
         if LimitTimerKeepsLockMs <> 0 then
         begin
           InterLockedExchange(LimitTimerHolding, 2);
-          Since := GetTickCount64;
+          Since := GetTickMilliseconds;
           while not Stopping and (LimitTimerMoveWaits = Waits) and
-            (GetTickCount64 - Since < LimitTimerKeepsLockMs) do Sleep(1);
+            (GetTickMilliseconds - Since < LimitTimerKeepsLockMs) do Sleep(1);
         end;
         { Interrupt first, and a barrier before the frame bound: a call that sees the frame bound at 0 must see
           Interrupt set, or it throws an ordinary RangeError that the script can catch. The exchange alone orders
@@ -1678,7 +1769,7 @@ begin
   T := LimitTimer;
   if T = nil then Exit;
   D := T.Deadline;
-  if (D = T.Fired) or (GetTickCount64 < D) then Exit;
+  if (D = T.Fired) or (GetTickMilliseconds < D) then Exit;
   InterLockedExchange(T.PInterrupt^, 1);
   T.PFrameLimit^ := 0;
   T.Fired := D;
@@ -1738,7 +1829,7 @@ begin
   T.PInterrupt := @Interrupt;
   T.PFrameLimit := @FrameLimit;
   {$IFNDEF GOCCIA_NO_THREADS}T.Lag := LimitTimerHoldBackMs;{$ENDIF}
-  T.Deadline := GetTickCount64 + QWord(Ms);
+  T.Deadline := GetTickMilliseconds + QWord(Ms);
 end;
 
 {$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
@@ -1871,8 +1962,8 @@ begin
     deadline }
   if LimitTimerMoveAwaitsFireMs <> 0 then
   begin
-    Since := GetTickCount64;
-    while (LimitTimer.Fired <> NewDeadline) and (GetTickCount64 - Since < LimitTimerMoveAwaitsFireMs) do Sleep(1);
+    Since := GetTickMilliseconds;
+    while (LimitTimer.Fired <> NewDeadline) and (GetTickMilliseconds - Since < LimitTimerMoveAwaitsFireMs) do Sleep(1);
     if LimitTimer.Fired = NewDeadline then Inc(LimitTimerMoveSawFire) else Inc(LimitTimerMoveGaveUp);
   end;
   {$ENDIF}
@@ -2250,6 +2341,21 @@ begin
   Result := MemRefusals + HeapRefusals;
 end;
 
+procedure EndOnMemoryRefusal;
+begin
+  if AbortKind <> 0 then Exit;
+  { the message names what was refused: a collection's figure over the limit (MemoryLimitHit, since the limits were
+    armed); else a reservation's size, which may exceed the limit itself (a data file's one long string); else no
+    figure, since what is live now, once the refused work is dropped, may be under the limit }
+  LimitRefusedBytes := 0;
+  if (LimitHeapBytes = 0) and (HeapRefusedBytes > 0) then LimitRefusedBytes := HeapRefusedBytes;
+  MemRefusePending := False;
+  AbortKind := 3;
+  JitBlocked := True;
+  InterLockedExchange(Interrupt, 1);
+  FrameLimit := 0;
+end;
+
 function MemoryRefusalOutstanding: Boolean;
 begin
   Result := MemRefusePending or (AbortKind = 3);
@@ -2267,6 +2373,8 @@ begin
     Exit('An allocation of ' + IntToStr(LimitRefusedBytes) + ' bytes does not fit under the memory limit of ' +
       IntToStr(HeapCeiling) + ' bytes');
   Bytes := LimitHeapBytes;
+  { (no collection's figure: a refusal that ended a set-up step, EndOnMemoryRefusal) }
+  if Bytes <= 0 then Exit('The live heap exceeds the memory limit of ' + IntToStr(HeapCeiling) + ' bytes');
   Result := 'Live heap of ' + IntToStr(Bytes) + ' bytes exceeds the memory limit of ' + IntToStr(HeapCeiling) +
     ' bytes';
 end;
@@ -2357,13 +2465,24 @@ threadvar
   HostExceptionAddr: CodePointer;
   { the abort is the exception's own, not one that was there before it }
   HostExceptionAborts: Boolean;
+  { the one raised last, to compare with: it may be freed }
+  HostExceptionRaised: Pointer;
 
 procedure CarryHostException;
 begin
   { the first one stays the cause }
-  if HostException <> nil then Exit;
-  HostExceptionAddr := ExceptAddr;
-  HostException := TObject(AcquireExceptionObject);
+  if HostException = nil then HoldHostException(TObject(AcquireExceptionObject), ExceptAddr);
+end;
+
+procedure HoldHostException(AException: TObject; AAddr: CodePointer);
+begin
+  if HostException <> nil then
+  begin
+    AException.Free;
+    Exit;
+  end;
+  HostExceptionAddr := AAddr;
+  HostException := AException;
   HostExceptionAborts := AbortKind = 0;
   HostAbort('A host callback raised an exception');
 end;
@@ -2392,16 +2511,35 @@ begin
   JitBlocked := MemRefusePending or JitBlockedNow;
 end;
 
-procedure RaiseHostException;
-var E: TObject;
+function TakeHostException(out AAddr: CodePointer): TObject;
 begin
-  if HostException = nil then Exit;
+  AAddr := nil;
+  if HostException = nil then Exit(nil);
   if Assigned(HostExceptionLeaves) then HostExceptionLeaves;
   EndHostExceptionAbort;
   Pending := VUndefined;
-  E := HostException;
+  Result := HostException;
   HostException := nil;
-  raise E at HostExceptionAddr;
+  AAddr := HostExceptionAddr;
+end;
+
+procedure RaiseHostException;
+var E: TObject; Addr: CodePointer;
+begin
+  E := TakeHostException(Addr);
+  if E = nil then Exit;
+  HostExceptionRaised := E;
+  raise E at Addr;
+end;
+
+function CameFromHost(AException: TObject): Boolean;
+begin
+  Result := Pointer(AException) = HostExceptionRaised;
+end;
+
+procedure ForgetHostException;
+begin
+  HostExceptionRaised := nil;
 end;
 
 procedure DropHostException;
@@ -2497,7 +2635,7 @@ var Now_: QWord;
 begin
   if LimitTimer = nil then Exit(0);
   PollLimitTimer;
-  Now_ := GetTickCount64;
+  Now_ := GetTickMilliseconds;
   if LimitTimer.Deadline <= Now_ then Exit(1);
   Result := LimitTimer.Deadline - Now_;
 end;
@@ -2511,7 +2649,7 @@ end;
 function LimitDeadlinePassed: Boolean;
 begin
   PollLimitTimer;
-  Result := (LimitTimer <> nil) and (GetTickCount64 >= LimitTimer.Deadline);
+  Result := (LimitTimer <> nil) and (GetTickMilliseconds >= LimitTimer.Deadline);
 end;
 
 function CompileStopDue(ReadClock: Boolean): Boolean;
@@ -2540,13 +2678,13 @@ begin
   if LimitTimer = nil then Exit;
   Result := LimitRemainingMs;
   { a day out: the timer wakes then and waits again }
-  MoveLimitTimer(GetTickCount64 + 86400000, False);
+  MoveLimitTimer(GetTickMilliseconds + 86400000, False);
 end;
 
 procedure LimitsResume(Ms: Int64);
 begin
   if (LimitTimer = nil) or (Ms <= 0) then Exit;
-  MoveLimitTimer(GetTickCount64 + QWord(Ms), False);
+  MoveLimitTimer(GetTickMilliseconds + QWord(Ms), False);
 end;
 
 { a call that found the frames full: the abort of a spent limit, else PushBytecodeFrame's RangeError }
@@ -2613,16 +2751,18 @@ begin
   {$IFDEF GOCCIA_NO_THREADS}T.Free;{$ELSE}EndLimitTimer(T);{$ENDIF}
 end;
 
-{$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
 procedure EndIdleLimitTimers;
+{$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
 var T: TLimitTimer;
+{$ENDIF}
 begin
+  {$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
   repeat
     T := TakeIdleLimitTimer;
     if T <> nil then EndLimitTimer(T);
   until T = nil;
+  {$ENDIF}
 end;
-{$ENDIF}
 
 { the reserve this engine did not spend goes back to the job, and the engine lets go of the budget: when its limits
   disarm, and when the VM or its thread ends with them still armed }
@@ -2657,6 +2797,8 @@ begin
   MemStrikes := 0;
   MemStrikeBytes := 0;
   LimitRefusedBytes := 0;
+  LimitHeapBytes := 0;
+  HeapRefusedBytes := 0;
   ReserveRefusedBytes := 0;
   RestoreRunAbort;
   JitBlocked := JitBlockedNow;
@@ -2716,7 +2858,7 @@ begin
   LimitTimeoutMs := Ms;
   if LimitTimer <> nil then
   begin
-    MoveLimitTimer(GetTickCount64 + QWord(Ms), EndsAbort);
+    MoveLimitTimer(GetTickMilliseconds + QWord(Ms), EndsAbort);
     Exit;
   end;
   { no timer yet: none that could fire into the clear }
@@ -3063,11 +3205,17 @@ begin
     if R < Length(PreludePriv[I].Taken) then PreludePriv[I].Taken[R] := 0;
 end;
 
-{ a realm whose set-up could not finish (its preludes ran out of native stack): dropped, and the caller's realm back }
+function RealmCount: Integer;
+begin
+  Result := Length(Realms);
+  if Result = 0 then Result := 1;   { (the list starts with the second one) }
+end;
+
 procedure AbandonRealm(Old, NewR: Integer);
 begin
   RealmInit := False;
-  LoadRealm(Old);
+  { (the running realm's state is in the threadvars alone, not in its saved copy) }
+  if CurRealm <> Old then LoadRealm(Old);
   CurRealm := Old;
   SetLength(Realms, NewR);
 end;
@@ -3206,7 +3354,7 @@ begin
     InterLockedExchange(Interrupt, 0);
     Stop := False;
   end;
-  if not Stop and (LimitTimer <> nil) then Stop := GetTickCount64 >= OldDeadline;
+  if not Stop and (LimitTimer <> nil) then Stop := GetTickMilliseconds >= OldDeadline;
   if Stop or Ended then
   begin
     if Signal <> nil then Signal.Bind(@Interrupt, @FrameLimit);
@@ -4335,27 +4483,66 @@ begin
 end;
 
 threadvar
-  { the global lexical bindings the host injected into the thread's engine, as their key atoms: they go with that
-    engine's heap, so VMDone empties the list }
+  { the global lexical bindings the host injected into the thread's engine, as their key atoms in a table hashed as
+    GLexHash is (empty slots nil, filled at most half): they go with that engine's heap, so VMDone empties it. A file
+    of many names looks each one up once, not through all the names before it }
   InjectedGLex: array of PStr;
+  InjectedGLexCount: Integer;
+
+function InjectedGLexHas(Key: PStr): Boolean;
+var J, M: Integer; KP: ^PStr;
+begin
+  Result := False;
+  KP := Pointer(InjectedGLex);
+  if KP = nil then Exit;
+  M := High(InjectedGLex);
+  J := AtomSlot(Key, M);
+  while KP[J] <> nil do
+  begin
+    if KP[J] = Key then Exit(True);
+    J := (J + 1) and M;
+  end;
+end;
+
+procedure InjectedGLexAdd(Key: PStr);
+var Old: array of PStr; I, J, N: Integer;
+begin
+  N := InjectedGLexCount + 1;
+  if N * 2 > Length(InjectedGLex) then
+  begin
+    Old := InjectedGLex;
+    I := 16;
+    while I < N * 4 do I := I * 2;
+    InjectedGLex := nil;
+    SetLength(InjectedGLex, I);
+    for I := 0 to High(Old) do
+      if Old[I] <> nil then
+      begin
+        J := AtomSlot(Old[I], High(InjectedGLex));
+        while InjectedGLex[J] <> nil do J := (J + 1) and High(InjectedGLex);
+        InjectedGLex[J] := Old[I];
+      end;
+  end;
+  J := AtomSlot(Key, High(InjectedGLex));
+  while InjectedGLex[J] <> nil do J := (J + 1) and High(InjectedGLex);
+  InjectedGLex[J] := Key;
+  InjectedGLexCount := N;
+end;
 
 function InjectGlobalBinding(const Name: UnicodeString; V: TValue): Boolean;
-var I, J: Integer; Key: PStr; U: PUpval; Injected: Boolean;
+var I: Integer; Key: PStr; U: PUpval;
 begin
   Key := AtomOf(Name);
   I := GLexFind(Key);
-  Injected := False;
-  for J := 0 to High(InjectedGLex) do
-    if InjectedGLex[J] = Key then Injected := True;
-  if ((I >= 0) and not Injected) or ((I < 0) and IsObject(GlobalObj) and
+  { a binding the host injected before may be injected again; one the script or the engine declared may not }
+  if ((I >= 0) and not InjectedGLexHas(Key)) or ((I < 0) and IsObject(GlobalObj) and
      (ShapeLookup(ObjOf(GlobalObj)^.Shape, Key) >= 0)) then
     Exit(ThrowTypeError('Cannot override built-in global "' + Name + '" via globals injection.'));
   PushRoot(V);
   if I < 0 then
   begin
     I := GLexAdd(Key, True);
-    SetLength(InjectedGLex, Length(InjectedGLex) + 1);
-    InjectedGLex[High(InjectedGLex)] := Key;
+    InjectedGLexAdd(Key);
   end;
   U := NewUpval;
   U^.Value := RootAt(TempTop - 1);
@@ -4728,10 +4915,27 @@ begin
   Result := SubString(S, Start, Len, Res) or ThrowMemoryLimit;
 end;
 
+function ConcatRefused(R: TValue): Boolean;
+begin
+  if R = VHole then Exit(ThrowError('RangeError', 'Invalid string length'));
+  Result := ThrowMemoryLimit;
+end;
+
 function ConcatStringsValue(A, B: PStr; out Res: TValue): Boolean; inline;
 begin
   Res := ConcatStrings(A, B);
-  Result := (Res <> VUndefined) or ThrowMemoryLimit;
+  { a result is a pointer; a refusal (VUndefined) and a length past the maximum (VHole) are not: one test for both }
+  Result := ((Res shr 48) = TAG_PTR_HI) or ConcatRefused(Res);
+end;
+
+function ArrayPushChecked(A: PObj; V: TValue): Boolean; inline;
+begin
+  Result := ArrayPushReserved(A, V) or ThrowMemoryLimit;
+end;
+
+function EnsureElementsCapChecked(A: PObj; Need: Integer): Boolean; inline;
+begin
+  Result := EnsureElementsCapReserved(A, Need) or ThrowMemoryLimit;
 end;
 
 function ReserveStringHeap(Len: Int64): Boolean; inline;
@@ -4753,10 +4957,12 @@ function ArraySetLengthReserved(A: TValue; NewLen: Int64): Boolean;
 var P: PObj;
 begin
   P := ObjOf(A);
+  { the elements grown here, to the capacity GrowValueCap gives, reserved and made before ArraySetLengthAny finds
+    room for NewLen (#3655) }
   if ((P^.OFlags and ofBigLen) = 0) and (NewLen > Int64(P^.Elements^.Cap)) and (NewLen <= ArrayDenseMax) then
   begin
     PushRoot(A);
-    Result := ReserveHeap(ValueArrayBytes(NewLen));
+    Result := EnsureElementsCapChecked(P, Integer(NewLen));
     A := RootAt(TempTop - 1);
     PopRoots(1);
     if not Result then Exit;
@@ -5868,7 +6074,7 @@ begin
     { each digit costs the length of the value so far: a long string stops at a spent limit, False as for no
       literal, and the caller polls before it reads False as one. A countdown, not `if (I and 255) = 0`: FPC 3.3.1
       before 3.3.1+10 drops that test after an add to the same variable in memory and branches on the add's flags
-      (frostney/fpc-toolchain#23), so the i386 build never polled here. ./build.pas listingscan finds the pattern }
+      (frostney/fpc-toolchain#23), so the i386 build never polled here. scripts/engine/listing-scan.sh finds the pattern }
     Dec(PollLeft);
     if PollLeft = 0 then
     begin
@@ -6136,7 +6342,11 @@ begin
      ((Idx < O^.Elements^.Len) or (((O^.OFlags and ofBigLen) = 0) and ArrayDenseOK(O^.Elements, Idx))) then
   begin
     PushRoot(Obj); PushRoot(V);
-    if Idx >= O^.Elements^.Cap then EnsureElementsCap(O, Idx + 1);
+    if (Idx >= O^.Elements^.Cap) and not EnsureElementsCapChecked(O, Idx + 1) then
+    begin
+      PopRoots(2);
+      Exit(False);
+    end;
     O := ObjOf(RootAt(TempTop - 2));
     V := RootAt(TempTop - 1);
     PopRoots(2);
@@ -6269,6 +6479,126 @@ begin
   Result := AtomizeChecked(StrOf(S), Key);
 end;
 
+{ the atom of S's text, nil when there is none, as AtomizeChecked looks at the limits on a long text }
+function FindAtomLong(S: PStr; var Key: PStr): Boolean; noinline;
+begin
+  if TryFindAtom(S, Key) then Exit(True);
+  Result := PollDeadlineLimits;
+  if Result then Key := FindAtom(S);
+end;
+
+function FindAtomChecked(S: PStr; var Key: PStr): Boolean; inline;
+begin
+  Key := PStr(S^.Atom);
+  if Key <> nil then Exit(True);
+  if S^.Len > STR_CMP_POLL_UNITS then Exit(FindAtomLong(S, Key));
+  Key := FindAtom(S);
+  Result := True;
+end;
+
+{ KeyHeldNowhere's test of the objects a read asks, for a key that is no array index }
+function NoKeyByText(Obj: TValue; Own: Boolean): Boolean; inline;
+var P: TValue; O: PObj;
+begin
+  if IsObject(Obj) then P := Obj
+  else if IsNullish(Obj) then Exit(False)
+  else P := ProtoForPrimitive(Obj);
+  while IsObject(P) do
+  begin
+    O := ObjOf(P);
+    if (O^.OKind = okProxy) or (O^.OKind = okModuleNS) then Exit(False);
+    if Own then Break;
+    P := O^.Shape^.Proto;
+  end;
+  Result := True;
+end;
+
+{ whether a read of Obj under S, a text with no atom, finds nothing: S is no array index (an element of an array, a
+  string, an arguments object or a typed array is held without its key's atom), and no object the read asks, Obj and
+  without Own its prototypes, sees a key by its text (a proxy's traps, a module namespace, whose deferred kind
+  evaluates on a read of any name). A typed array's other canonical numeric keys are missing there too. Not for
+  undefined or null, whose read throws as before }
+function KeyHeldNowhere(Obj: TValue; S: PStr; Own: Boolean): Boolean;
+var I, Len, C: Integer; N: Int64; T: PWideChar;
+begin
+  Len := S^.Len;
+  if (Len > 0) and (Len <= 10) then
+  begin
+    T := StrChars(S);
+    if (Ord(T[0]) >= 48) and (Ord(T[0]) <= 57) then
+    begin
+      N := 0;
+      I := 0;
+      while I < Len do
+      begin
+        C := Ord(T[I]) - 48;
+        if (C < 0) or (C > 9) then Break;
+        N := N * 10 + C;
+        Inc(I);
+      end;
+      if (I = Len) and ((T[0] <> '0') or (Len = 1)) and (N < 4294967295) then Exit(False);
+    end;
+  end;
+  Result := NoKeyByText(Obj, Own);
+end;
+
+function ToReadKey(Obj, V: TValue; Own: Boolean; var Key: PStr): Boolean;
+var S: TValue;
+begin
+  if IsString(V) then S := V
+  else if IsInt(V) and (IntOf(V) < 0) then
+  begin
+    { a negative integer's text is no array index: its atom if it has one (no other key is it) }
+    Key := IntAtomIfExists(IntOf(V));
+    if (Key = nil) and not NoKeyByText(Obj, Own) then Key := IntAtom(IntOf(V));
+    Exit(True);
+  end
+  else if (IsPtr(V) and (PCell(PtrOf(V))^.Kind = ckSymbol)) or IsInt(V) then Exit(ToPropKey(V, Key))
+  else
+  begin
+    { 7.1.19 ToPropertyKey: ToPrimitive(hint string), and a symbol is the key; Obj rooted across them }
+    PushRoot(Obj);
+    S := V;
+    if IsObject(S) then
+    begin
+      if not ToPrimitiveV(V, True, S) then begin PopRoots(1); Exit(False); end;
+      if (IsPtr(S) and (PCell(PtrOf(S))^.Kind = ckSymbol)) or IsInt(S) then
+      begin
+        { a symbol, or an integer, whose text if it is negative may have no atom: the key as if it were given }
+        Obj := RootAt(TempTop - 1);
+        PopRoots(1);
+        Exit(ToReadKey(Obj, S, Own, Key));
+      end;
+    end;
+    if not IsString(S) and not ToStringV(S, S) then begin PopRoots(1); Exit(False); end;
+    Obj := RootAt(TempTop - 1);
+    PopRoots(1);
+  end;
+  if not FindAtomChecked(StrOf(S), Key) then Exit(False);
+  if (Key = nil) and not KeyHeldNowhere(Obj, StrOf(S), Own) then Exit(AtomizeChecked(StrOf(S), Key));
+  Result := True;
+end;
+
+function ToKeyValue(V: TValue; var Res: TValue): Boolean;
+var K: PStr; P: TValue;
+begin
+  if IsString(V) then
+  begin
+    if not FindAtomChecked(StrOf(V), K) then Exit(False);
+    if K <> nil then Res := MkPtr(K) else Res := V;
+    Exit(True);
+  end;
+  if (IsPtr(V) and (PCell(PtrOf(V))^.Kind = ckSymbol)) or IsInt(V) then begin Res := V; Exit(True); end;
+  { 7.1.19 ToPropertyKey: ToPrimitive(hint string), and a symbol is the key }
+  if IsObject(V) then
+  begin
+    if not ToPrimitiveV(V, True, P) then Exit(False);
+    Exit(ToKeyValue(P, Res));
+  end;
+  if not ToStringV(V, P) then Exit(False);
+  Result := ToKeyValue(P, Res);
+end;
+
 { cold: the TypeError for a property access on undefined or null, naming the key when it is a primitive }
 function ThrowNullishBase(Obj, Key: TValue; Setting: Boolean): Boolean; noinline;
 var N, T: UnicodeString; V: TValue;
@@ -6356,9 +6686,10 @@ begin
   { 13.3.2.1 / 6.2.5.5 GetValue: ToObject(base) comes before ToPropertyKey(name) }
   if IsNullish(Obj) then Exit(ThrowNullishBase(Obj, Key, False));
   PushRoot(Obj);
-  if not ToPropKey(Key, K) then begin PopRoots(1); Exit(False); end;
+  if not ToReadKey(Obj, Key, False, K) then begin PopRoots(1); Exit(False); end;
   Obj := RootAt(TempTop - 1);
   PopRoots(1);
+  if K = nil then begin Res := VUndefined; Exit(True); end;
   Result := GetV(Obj, K, Res);
 end;
 
@@ -6467,7 +6798,7 @@ begin
         if Idx >= E^.Cap then
         begin
           PushRoot(Obj); PushRoot(V);
-          EnsureElementsCap(O, Idx + 1);
+          if not EnsureElementsCapChecked(O, Idx + 1) then begin PopRoots(2); Exit(False); end;
           Obj := RootAt(TempTop - 2); V := RootAt(TempTop - 1);
           PopRoots(2);
           O := ObjOf(Obj);
@@ -6649,7 +6980,7 @@ begin
     if D > 0 then Exit(-1);
     Exit(1);
   end;
-  T := Int(D);
+  T := WholePart(D);
   C := ValueToBig(Big).Compare(TBigInteger.FromDouble(T));
   if C < 0 then Exit(-1);
   if C > 0 then Exit(1);
@@ -9099,7 +9430,8 @@ begin
       if not PollInterrupt then begin PopRoots(2); Exit(False); end;
       V := E^.Data[I];
       if (V = VHole) and not GetElemV(RootAt(TempTop - 1), MkInt(I), V) then begin PopRoots(2); Exit(False); end;
-      ArrayPush(ObjOf(RootAt(TempTop - 2)), V);
+      { each growth reserved before it is made (#3655) }
+      if not ArrayPushChecked(ObjOf(RootAt(TempTop - 2)), V) then begin PopRoots(2); Exit(False); end;
       Inc(I);
     end;
     PopRoots(2);
@@ -9118,7 +9450,7 @@ begin
          (Ord(StrChars(StrOf(RootAt(TempTop - 1)))[I + 1]) <= $DFFF) then N := 2;
       if not PollInterrupt then begin PopRoots(2); Exit(False); end;
       V := ShortSubString(StrOf(RootAt(TempTop - 1)), I, N);
-      ArrayPush(ObjOf(RootAt(TempTop - 2)), V);
+      if not ArrayPushChecked(ObjOf(RootAt(TempTop - 2)), V) then begin PopRoots(2); Exit(False); end;
       Inc(I, N);
     end;
     PopRoots(2);
@@ -9133,7 +9465,7 @@ begin
     if not PollInterrupt then begin PopRoots(3); Exit(False); end;
     if not IteratorStepRec(RootAt(TempTop - 2), RootAt(TempTop - 1), V, Done) then begin PopRoots(3); Exit(False); end;
     if Done then Break;
-    ArrayPush(ObjOf(RootAt(TempTop - 3)), V);
+    if not ArrayPushChecked(ObjOf(RootAt(TempTop - 3)), V) then begin PopRoots(3); Exit(False); end;
   end;
   PopRoots(3);
   Result := True;
@@ -10465,10 +10797,11 @@ begin
   if CI < 0 then
   begin
     PushRoot(Base); PushRoot(This);
-    Ok := ToPropKey(KeyV, Key);
+    Ok := ToReadKey(Base, KeyV, False, Key);
     This := RootAt(TempTop - 1); Base := RootAt(TempTop - 2);
     PopRoots(2);
     if not Ok then Exit(False);
+    if Key = nil then begin Res := VUndefined; Exit(True); end;
   end
   else Key := Tpl^.ICs[CI].Key;
   Result := GetFromObject(ObjOf(Base), Key, This, Res);
@@ -10496,10 +10829,12 @@ begin
   if Key = nil then
   begin
     PushRoot(W);
-    Ok := ToPropKey(KeyV, Key);
+    Ok := ToReadKey(W, KeyV, True, Key);
     W := RootAt(TempTop - 1);
     PopRoots(1);
     if not Ok then Exit(False);
+    { a key held nowhere: nothing to delete }
+    if Key = nil then begin Res := True; Exit(True); end;
   end;
   Res := DeleteIfConfigurable(ObjOf(W), Key);
   if not Res and Strict then
@@ -10706,12 +11041,12 @@ var
 
 procedure InitFastOps;
 const
-  Ops: array[0..87] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
+  Ops: array[0..88] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
     opLoadHole, opGetUpv, opSetUpv, opModGet, opModGetC, opModGetUC, opModGetU, opGetProp, opGetLength, opGetMethod, opSetProp, opGetElem, opSetElem, opAdd, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI, opCheckHole, opGetGlobal, opInstanceof, opSub,
     opMul, opDiv, opMod, opShr, opUShr, opBitAnd, opBitOr, opBitXor, opShl, opNeg, opBitNot, opNot, opSEq, opSNe,
     opLt, opLe, opGt, opGe, opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe,
     opJNGt, opJNGe, opJNSEq, opJSEq, opCall, opRet, opRetUndef, opToNum, opToNumeric, opEq, opNe, opTypeof, opDefField,
-    opDefFieldC, opDefEnumMember, opSetGlobal, opHasGlobalRef, opSetGlobalRef);
+    opDefFieldC, opDefEnumMember, opSetGlobal, opHasGlobalRef, opSetGlobalRef, opArgCount);
 var Op: TOp;
 begin
   for Op in Ops do FastOp[Ord(Op)] := True;
@@ -11033,10 +11368,7 @@ begin
        (O^.Shape^.Keys[O^.Shape^.Count - 1] = IC^.Key) and (IC^.Depth = ProtoEpoch) and not AddICUnsafe then
     begin
       { Goccia.Core ProtoChanged forgets it when a prototype gains a setter or read-only property }
-      IC^.Shape := PShape(PtrOf(VB));
-      IC^.NewShape := O^.Shape;
-      IC^.Slot := O^.Shape^.Count - 1;
-      IC^.DblNoted := 0;
+      CacheAddTransition(IC, O^.Shape);
       if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
     end;
     Exit(True);
@@ -11164,9 +11496,6 @@ end;
 procedure JitTakeThread;
 begin
   {$IFDEF GOCCIA_JIT}
-  { instanceof's cache holds the shapes of the previous holder's engine, which can end while this thread holds the
-    JIT and leave its addresses to this thread's objects: the new holder starts it empty }
-  if GetCurrentThreadId <> JitMainThread then FillChar(InstOfCache, SizeOf(InstOfCache), 0);
   JitMainThread := GetCurrentThreadId;
   {$ENDIF}
   { an engine this thread already made runs its next code compiled }
@@ -11193,10 +11522,16 @@ threadvar
   { thread-owned: a host sets it for the thread (JitInterpretThread), before or between its engines }
   JitInterpretOnly: Boolean;   { JitInterpretThread }
 
-procedure JitInterpretThread(AOn: Boolean);
+function JitInterpretThread(AOn: Boolean): Boolean;
 begin
+  Result := JitInterpretOnly;
   JitInterpretOnly := AOn;
   JitBlocked := JitBlockedNow;
+end;
+
+function JitRunsHere: Boolean;
+begin
+  Result := {$IFDEF GOCCIA_JIT}(JitEnabled = 1) and not JitBlockedNow{$ELSE}False{$ENDIF};
 end;
 
 procedure JitSetCompileThreshold(AEntries: Integer);
@@ -11212,8 +11547,6 @@ procedure JitReleaseThread;
 begin
   {$IFDEF GOCCIA_JIT}
   if (JitClaim <> 1) or (GetCurrentThreadId <> JitMainThread) then Exit;
-  { (instanceof's cache: this thread's shapes, which the thread the JIT goes back to never had) }
-  FillChar(InstOfCache, SizeOf(InstOfCache), 0);
   JitMainThread := JitClaimPrev;
   JitBlocked := JitBlockedNow;
   InterLockedExchange(JitClaim, 0);
@@ -11882,10 +12215,7 @@ LReload:
             if (O^.OKind = okPlain) and not O^.Shape^.IsDict and (O^.Shape^.Parent = PShape(PtrOf(VB))) and
                (O^.Shape^.Count > 0) and (O^.Shape^.Keys[O^.Shape^.Count - 1] = Key) then
             begin
-              IC^.Shape := PShape(PtrOf(VB));
-              IC^.NewShape := O^.Shape;
-              IC^.Slot := O^.Shape^.Count - 1;
-              IC^.DblNoted := 0;
+              CacheAddTransition(IC, O^.Shape);
               V := R[(I shr 24) and $FFFF];
               if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
             end;
@@ -12112,16 +12442,20 @@ LReload:
               O^.Elements^.Data[Idx] := VHole
             else
             begin
-              if not ToPropKey(VB, Key) then goto LThrow;
-              if ObjOf(R[(I shr 24) and $FFFF])^.OKind = okProxy then
+              if not ToReadKey(VA, VB, True, Key) then goto LThrow;
+              { Key nil: held nowhere, nothing to delete (Bool stays True) }
+              if Key <> nil then
               begin
-                if not ProxyDelete(R[(I shr 24) and $FFFF], Key, Bool) then goto LThrow;
-              end
-              else Bool := DeleteIfConfigurable(ObjOf(R[(I shr 24) and $FFFF]), Key);
-              if not Bool and Tpl^.IsStrict then
-              begin
-                XThrowCannotDelete(Key);
-                goto LThrow;
+                if ObjOf(R[(I shr 24) and $FFFF])^.OKind = okProxy then
+                begin
+                  if not ProxyDelete(R[(I shr 24) and $FFFF], Key, Bool) then goto LThrow;
+                end
+                else Bool := DeleteIfConfigurable(ObjOf(R[(I shr 24) and $FFFF]), Key);
+                if not Bool and Tpl^.IsStrict then
+                begin
+                  XThrowCannotDelete(Key);
+                  goto LThrow;
+                end;
               end;
             end;
           end
@@ -12140,8 +12474,9 @@ LReload:
              (O^.Elements^.Data[Idx] <> VHole) then Bool := True
           else
           begin
-            if not ToPropKey(VA, Key) then goto LThrow;
-            if not HasPropertyV(R[I shr 40], Key, Bool) then goto LThrow;
+            if not ToReadKey(VB, VA, False, Key) then goto LThrow;
+            { Key nil: held nowhere (Bool stays False) }
+            if (Key <> nil) and not HasPropertyV(R[I shr 40], Key, Bool) then goto LThrow;
           end;
           R[A] := MkBool(Bool);
         end;
@@ -12209,10 +12544,11 @@ LReload:
           else if IsString(VA) and IsString(VB) then
           begin
             V := ConcatStrings(StrOf(VA), StrOf(VB));
-            if V = VUndefined then
+            { not a pointer: refused (VUndefined) or past the longest string (VHole) }
+            if (V shr 48) <> TAG_PTR_HI then
             begin
               Fr^.PC := PC;
-              ThrowMemoryLimit;
+              ConcatRefused(V);
               goto LThrow;
             end;
             R[A] := V;
@@ -12419,11 +12755,10 @@ LReload:
               ThrowNullishBase(R[(I shr 40) - 1], VUndefined, False);
               goto LThrow;
             end;
-            if not ToPropKey(VA, Key) then goto LThrow;
-            if IsPtr(R[(I shr 24) and $FFFF]) and (PCell(PtrOf(R[(I shr 24) and $FFFF]))^.Kind = ckSymbol) then
-              R[A] := R[(I shr 24) and $FFFF]
-            else
-              R[A] := MkPtr(Key);
+            { the key's value: a text with no atom stays its string, made into an atom only by a use that
+              stores it (a read of a key no object holds makes none) }
+            if not ToKeyValue(VA, V) then goto LThrow;
+            R[A] := V;
           end
           else R[A] := VA;
         end;
@@ -12853,8 +13188,11 @@ LReload:
       opArrPush, opArrHole:
         begin
           if Tpl^.Loaded and not OpdPushArray(R[A]) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
-          if TOp(I and $FF) = opArrPush then ArrayPush(ObjOf(R[A]), R[(I shr 24) and $FFFF])
-          else ArrayPush(ObjOf(R[A]), VHole);
+          { an element after a spread grows an array as long as the script's data: reserved first (#3655) }
+          if TOp(I and $FF) = opArrPush then V := R[(I shr 24) and $FFFF] else V := VHole;
+          { the refusal's error is made in the push: the frame's position first, as opArrSpread's }
+          Fr^.PC := PC;
+          if not ArrayPushChecked(ObjOf(R[A]), V) then goto LThrow;
         end;
       opArrSpread:
         begin
@@ -13400,6 +13738,7 @@ LReload:
           begin Result := True; goto LDone; end;
         end;
       opLoadCallee: R[A] := Fr^.Closure;
+      opArgCount: R[A] := MkInt(Fr^.Argc);
       opSuperCallUp:
         begin
           Fr^.PC := PC;
@@ -14027,7 +14366,7 @@ begin
 end;
 {$ENDIF}
 
-{ Release the engine's compiled code and clear the instanceof cache before HeapDone frees its shapes.
+{ Release the engine's compiled code and its instanceof cache before HeapDone frees its shapes.
   The compiling thread keeps the shared executable stubs for the next engine. }
 procedure JitEngineDone;
 {$IFDEF GOCCIA_JIT}
@@ -14042,9 +14381,7 @@ begin
   ODblShapes := nil; ODblShapeCount := 0;
   { the closure cells: the engine's code that held them is gone, and the closures they name die with its heap }
   OptReleaseCells;
-  { the caches only the JIT's thread's code reads and writes }
-  if GetCurrentThreadId <> JitMainThread then Exit;
-  FillChar(InstOfCache, SizeOf(InstOfCache), 0);
+  JitFreeInstOf;
 end;
 {$ELSE}
 begin
@@ -14091,7 +14428,7 @@ begin
   ResetRealmSlots;
   RealmValSlots := nil; RealmPtrSlots := nil; RealmIntSlots := nil;
   GLexCells := nil; GLexNames := nil; GLexConst := nil; GLexHash := nil; GLexCount := 0;
-  InjectedGLex := nil;
+  InjectedGLex := nil; InjectedGLexCount := 0;
   GVarHash := nil; GVarCount := 0;
   GLexTypes := nil; GTypeKeys := nil; GTypeCodes := nil; GTypeRealms := nil; GTypeCount := 0;
 end;
@@ -14122,14 +14459,82 @@ begin
   {$ENDIF}
 end;
 
+{ ---- a thread that changes engine ---- }
+
+function CountNesting: TNesting;
+begin
+  Result.Entries := {$IFDEF GOCCIA_HIDDEN_CALL_STACK}NativeDepth{$ELSE}0{$ENDIF};
+  Result.Compiled := {$IFDEF GOCCIA_JIT}JitDepth{$ELSE}0{$ENDIF};
+end;
+
+procedure SetNesting(const N: TNesting);
+begin
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}NativeDepth := N.Entries;{$ENDIF}
+  {$IFDEF GOCCIA_JIT}JitDepth := N.Compiled;{$ENDIF}
+end;
+
+function SetNestingFloor(AEntries: Integer): Integer;
+begin
+  Result := NestingFloor;
+  NestingFloor := AEntries;
+end;
+
+procedure StopWords(out AInterrupt, AFrameLimit: PLongInt);
+begin
+  AInterrupt := @Interrupt;
+  AFrameLimit := @FrameLimit;
+end;
+
+{ where a stop of the engine's arrives from now on: its two words at the addresses AInterrupt and AFrameLimit, and one
+  that reached the old ones since they were copied carried over. The timer thread stores with its lock held, and the
+  abort signal stores a request it has again when it is bound }
+procedure MoveStops(AOldInterrupt, AInterrupt, AFrameLimit: PLongInt);
+{$IFNDEF GOCCIA_NO_THREADS}
+var T: TLimitTimer;
+{$ENDIF}
+begin
+  {$IFNDEF GOCCIA_NO_THREADS}
+  { a host without threads looks at the clock itself, for the engine that runs }
+  T := LimitTimer;
+  if T <> nil then
+  begin
+    LockLimitTimer(T);
+    T.PInterrupt := AInterrupt;
+    T.PFrameLimit := AFrameLimit;
+    { both words, also when the copy of the interrupt has it: a stop that came during the copy can have missed the
+      frame limit's }
+    if AOldInterrupt^ <> 0 then
+    begin
+      AInterrupt^ := 1;
+      AFrameLimit^ := 0;
+    end;
+    LeaveCriticalSection(T.Lock);
+  end;
+  {$ENDIF}
+  if ActiveRunAbort <> nil then ActiveRunAbort.Bind(AInterrupt, AFrameLimit);
+end;
+
+procedure StopsLeaveThread(AInterrupt, AFrameLimit: PLongInt);
+begin
+  MoveStops(@Interrupt, AInterrupt, AFrameLimit);
+end;
+
+procedure StopsTakeThread(AInterrupt: PLongInt);
+begin
+  MoveStops(AInterrupt, @Interrupt, @FrameLimit);
+  { the JIT can have gone to another thread meanwhile }
+  if JitBlockedNow then JitBlocked := True;
+end;
+
 procedure VMInit;
 var OldTypeof: PTypeofAtoms;
 begin
   StackGuardInit;
   FollowStackGuard;
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
-  { a new engine nests from nothing, whatever an exception that left the counted entries kept counted }
-  NativeDepth := 0;
+  { a new engine nests from where the thread is (NestingFloor), whatever an exception that left the counted entries
+    kept counted }
+  NativeDepth := NestingFloor;
   NativeDepthLent := 0;
   {$ENDIF}
   GCDescribeNative := @DescribeTemplate;
@@ -14338,6 +14743,7 @@ begin
   {$IFDEF GOCCIA_JIT}
   JitReleaseCodeMappings;
   OptReleaseCells;
+  JitFreeInstOf;
   {$ENDIF}
   {$IFDEF CPUWASM}
   FreeFrameChunks;
@@ -14364,6 +14770,7 @@ begin
   RealmPtrSlots := nil;
   RealmIntSlots := nil;
   InjectedGLex := nil;
+  InjectedGLexCount := 0;
   SymbolKeys := nil;
   PreludePriv := nil;
   CovFile := nil;

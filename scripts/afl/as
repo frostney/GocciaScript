@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The assembler FPC calls for an AFL-instrumented build:
 #
-#   fpc @config.cfg -Aas -FDscripts/afl ... source/app/GocciaFuzzHarness.dpr
+#   lwpt build fuzzharness-afl    (the compiler profile afl passes -Aas -FDscripts/afl)
 #
 # -Aas makes FPC write GNU assembly and -FD makes it look for `as` here first.
 # This script reshapes that assembly into the form AFL++'s afl-as recognises

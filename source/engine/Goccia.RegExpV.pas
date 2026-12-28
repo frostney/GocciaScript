@@ -37,11 +37,12 @@ implementation
 uses
   Goccia.RegExp.&Program, Goccia.RegExp.Compiler, Goccia.RegExp.Engine, Goccia.Regex, Goccia.Instructions,
   Goccia.Snapshot, Goccia.ThreadCleanupRegistry, Goccia.Error.Messages, Goccia.EngineFault, Goccia.NativeLimits,
-  Goccia.ThreadState;
+  Goccia.ThreadState, Goccia.StringHash;
 
 {$I Goccia.RegExpPrelude.inc}
 
 type
+  PExceptClass = ^ExceptClass;
   PCompiled = ^TCompiled;
   TCompiled = record
     { first: the last major collection that found a RegExp using it (Goccia.Core's ScanCell sets it, okRegExp) }
@@ -96,9 +97,9 @@ begin
   end;
 end;
 
-{ the compiled pattern (cached), or False with the SyntaxError's message in Msg }
+{ the compiled pattern (cached), or False with the SyntaxError's message in Msg and the exception's class in Refusal^ }
 function TryCompile(const Pattern, Flags: UnicodeString; var C: PCompiled; var Msg: UnicodeString;
-  Step: TRegExpCompileStep = nil): Boolean;
+  Step: TRegExpCompileStep = nil; Refusal: PExceptClass = nil): Boolean;
 var Key: UnicodeString; Entry: PCompiled; Prog: TRegExpProgram; TextBytes: Int64;
 begin
   TextBytes := (Int64(Length(Flags)) + Length(Pattern)) * SizeOf(WideChar);
@@ -124,6 +125,8 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        { a limit is told apart by its kind (Goccia.RegExp.Compiler), not its message }
+        if Refusal <> nil then Refusal^ := ExceptClass(E.ClassType);
         Msg := 'Invalid regular expression: /' + Pattern + '/' + Flags + ': ' + UnicodeString(E.Message);
         Exit(False);
       end;
@@ -181,29 +184,36 @@ begin
   Result := MkPtr(O);
 end;
 
-{ 13.2.7.2 a literal's early errors: the pattern compiled now (and cached), or the error message }
-function ValidateLiteral(const Pattern, Flags: UnicodeString): UnicodeString;
-var C: PCompiled; Canon, Shown: UnicodeString;
+{ 13.2.7.2 a literal's early errors: the pattern compiled now (and cached), or the error message. LimitIsError: see
+  Goccia.VM's RegExpValidateHook }
+function ValidateLiteral(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
+var C: PCompiled; Canon, Shown: UnicodeString; Refusal: ExceptClass;
 begin
   Result := '';
+  Refusal := nil;
   { the literal is created with its flags in the order dgimsuvy (opRegExp keeps them as a bitmask), so it is compiled
     and cached under that string; flags that are not each one of dgimsuvy once keep their own order, for the error }
   Canon := DecodeRegExpFlags(EncodeRegExpFlags(Flags));
   if Length(Canon) <> Length(Flags) then Canon := Flags;
   { a literal is compiled as its script is: the run's limits looked at as it goes (Goccia.NativeLimits) }
-  if not TryCompile(Pattern, Canon, C, Result, @CheckCompileLimitsNow) then
-  begin
-    { the message names the flags as the source wrote them (an error deferred to evaluation, below, names them in
-      the order dgimsuvy: opRegExp keeps only which flags are set) }
-    Shown := 'Invalid regular expression: /' + Pattern + '/';
-    if (Canon <> Flags) and (Copy(Result, 1, Length(Shown) + Length(Canon)) = Shown + Canon) then
-      Result := Shown + Flags + Copy(Result, Length(Shown) + Length(Canon) + 1, MaxInt);
-    { an implementation limit (a repetition count Goccia's RegExp compiler cannot copy) is not a syntax error of
-      the literal: it throws when the literal is evaluated }
-    if Pos('quantifier bound too large', Result) > 0 then Result := '';
-    Exit;
+  try
+    if TryCompile(Pattern, Canon, C, Result, @CheckCompileLimitsNow, @Refusal) then Exit('');
+  except
+    on EHeapExternalMemoryLimit do
+    begin
+      if LimitIsError then raise;
+      Exit('');
+    end;
   end;
-  Result := '';
+  { the message names the flags as the source wrote them (an error deferred to evaluation, below, names them in
+    the order dgimsuvy: opRegExp keeps only which flags are set) }
+  Shown := 'Invalid regular expression: /' + Pattern + '/';
+  if (Canon <> Flags) and (Copy(Result, 1, Length(Shown) + Length(Canon)) = Shown + Canon) then
+    Result := Shown + Flags + Copy(Result, Length(Shown) + Length(Canon) + 1, MaxInt);
+  { a repetition count Goccia's RegExp compiler cannot copy is not a syntax error of the literal: it throws when the
+    literal is evaluated }
+  if Refusal.InheritsFrom(ERegExpQuantifierLimit) or
+     (not LimitIsError and Refusal.InheritsFrom(ERegExpLimit)) then Result := '';
 end;
 
 { a RegExp object with C: C is pinned while the object is made, as no RegExp uses it until then }
@@ -1608,7 +1618,8 @@ begin
     { the engine's first realm: what the thread's previous engine compiled and cached goes (its shapes and legacy
       state were that engine's) }
     FreeCompiledPatterns;
-    Compiled := TDictionary<UnicodeString, PCompiled>.Create;
+    { keyed by a program's patterns, so seeded (#3661) }
+    Compiled := TDictionary<UnicodeString, PCompiled>.Create(TSeededUnicodeStringComparer.Create);
     AddGCFinalizeHook(@RegExpFinalizeHook);
     RegExpShape := nil;
     MatchShape := nil;
@@ -1616,7 +1627,7 @@ begin
     FreeAllLegacy;
   end;
   RealmVals([@RegExpProto, @StrReplaceOrig, @StrSplitOrig, @StrReplaceAllOrig, @IntactOrig, @SpeciesOrig,
-    @RegExpCtorV, @JSFns, @RSIterProto]);
+    @RegExpCtorV, @JSFns, @RSIterProto, @Scratch]);
   RealmPtrs([@RegExpShape, @MatchShape, @IntactShape, @Legacy]);
   RealmInts([@IntactVersion]);
   AddRoot(@RegExpProto); AddRoot(@StrReplaceOrig); AddRoot(@StrSplitOrig); AddRoot(@StrReplaceAllOrig); AddRoot(@Scratch);

@@ -131,9 +131,9 @@ uses
 
   Generated.UnicodeCaseData,
   Generated.UnicodeNormalizationData,
-
   Goccia.ProcessEncoding,
   Goccia.StringBuffer,
+  Goccia.StringHash,
   Goccia.TextEncoding;
 
 type
@@ -151,13 +151,6 @@ type
     function TryLineText(const AIndex: Integer; out ALine: string): Boolean;
     property SourceText: string read FSourceText;
   end;
-
-function IsLineOrParagraphSeparatorAt(const AText: string;
-  const AIndex: Integer): Boolean;
-begin
-  Result := (AIndex >= 1) and (AIndex <= Length(AText)) and
-    ((AText[AIndex] = Char($2028)) or (AText[AIndex] = Char($2029)));
-end;
 
 procedure TSourceTextStringList.Changed;
 begin
@@ -526,12 +519,8 @@ begin
 end;
 
 function UTF16StringHash(const AText: string): Cardinal;
-var
-  I: Integer;
 begin
-  Result := 5381;
-  for I := 1 to Length(AText) do
-    Result := Cardinal((UInt64(Result) * 33 + Ord(AText[I])) and $FFFFFFFF);
+  Result := HashUTF16Units(PWideChar(AText), Length(AText));
 end;
 
 function UTF16CodeUnitLength(const AText: string): Integer;
@@ -1312,8 +1301,10 @@ var
 
   function IsLineBreakAt(const AIndex: Integer): Boolean;
   begin
-    Result := (AText[AIndex] = #10) or (AText[AIndex] = #13) or
-      (ASplitsAtLineSeparators and IsLineOrParagraphSeparatorAt(AText, AIndex));
+    if ASplitsAtLineSeparators then
+      Result := IsSourceLineTerminator(AText[AIndex])
+    else
+      Result := (AText[AIndex] = #10) or (AText[AIndex] = #13);
   end;
 
   procedure AddLine(const AStart, ALength: Integer);
@@ -1376,6 +1367,7 @@ function SplitSourceLines(const AText: string; const ASplitsAtLineSeparators: Bo
 var
   Lines: TSourceTextStringList;
 begin
+  CheckTextLength(Length(AText));
   Lines := TSourceTextStringList.Create;
   try
     FillSourceLines(Lines, AText, ASplitsAtLineSeparators, AStep);
@@ -1401,7 +1393,10 @@ end;
 function CreateFileTextLines(const AText: string;
   const AStep: TTextPassStep): TStringList;
 begin
-  Result := CreateTextLines(AText, AStep);
+  { A file's lines are its source's lines: an error's position counts U+2028
+    and U+2029 as line breaks (Goccia.SourceSpan, ES2026 12.3), so the line
+    shown under it is split at them too (#2949). }
+  Result := CreateECMAScriptSourceLines(AText, AStep);
 end;
 
 {$IFDEF FPC}
@@ -1493,6 +1488,7 @@ var
   Buffer: TStringBuffer;
   Start, Stop: Integer;
 begin
+  CheckTextLength(Length(AText));
   if not NeedsNewlineRewrite(AText, AStep) then
     Exit(AText);
   if not Assigned(AStep) then

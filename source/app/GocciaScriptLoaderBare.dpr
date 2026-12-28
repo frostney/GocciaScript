@@ -20,15 +20,16 @@ uses
   SysUtils,
 
   CLI.Options,
-  CLI.Parser,
   CLI.Units,
   Goccia.FileUtils,
   Goccia.ProcessEncoding,
   Goccia.TextSemantics,
 
   Goccia.Capabilities,
+  Goccia.CLI.Arguments,
   Goccia.CLI.FileEngine,
   Goccia.CLI.Options,
+  Goccia.CLI.OptionTraits,
   Goccia.CLI.Stdin,
   Goccia.FileExtensions,
   Goccia.Modules.Resolver,
@@ -98,10 +99,9 @@ type
 procedure TBareWarnings.Warn(const AMessage, ASuggestion: UnicodeString;
   ALine, AColumn: Integer);
 begin
-  WriteLn(ErrOutput, Format('Warning: %s', [UTF8Encode(AMessage)]));
+  WriteLn(ErrOutput, 'Warning: ', AMessage);
   if ASuggestion <> '' then
-    WriteLn(ErrOutput, Format('  Suggestion: %s',
-      [UTF8Encode(ASuggestion)]));
+    WriteLn(ErrOutput, '  Suggestion: ', ASuggestion);
   WriteLn(ErrOutput, Format('  --> %s:%d:%d', [FileName, ALine, AColumn]));
 end;
 
@@ -511,7 +511,7 @@ begin
       if RunResult.Ok then
       begin
         if RunResult.HasResult then
-          WriteLn(UTF8Encode(RunResult.ResultText));
+          WriteLn(RunResult.ResultText);
       end
       else
       begin
@@ -540,7 +540,7 @@ var
   WorkingDirectoryRefusal: string;
   SnapshotEngine: TGocciaEngine;
 begin
-  { the build's prelude snapshot stage (build.pas sets GOCCIA_SNAPSHOT_OUT): the
+  { the build's prelude snapshot stage (scripts/hooks/prelude-snapshot.pas sets GOCCIA_SNAPSHOT_OUT): the
     bare host's preludes compiled once and written for the embedding build }
   if GetEnvironmentVariable('GOCCIA_SNAPSHOT_OUT') <> '' then
   begin
@@ -550,7 +550,7 @@ begin
       SnapshotEngine.Bare := True;
       if not SnapshotEngine.PrepareHost(SetupError) then
       begin
-        WriteLn(ErrOutput, 'Error: ', UTF8Encode(SetupError));
+        WriteLn(ErrOutput, 'Error: ', SetupError);
         Halt(1);
       end;
     except

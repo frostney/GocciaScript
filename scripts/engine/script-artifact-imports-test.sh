@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Run against the unit cache of a built engine target (default: --prod engine).
+# Compiles with the flags of a program in lwpt.toml (default: engine); build that program first.
+# Usage: script-artifact-imports-test.sh [name in [build]]
 set -euo pipefail
 
-unit_dir=${1:-build/compiled/targets/engine}
+entry=${1:-engine}
 fixture_dir=$(mktemp -d build/script-artifact-imports.XXXXXX)
 trap 'rm -rf "$fixture_dir"' EXIT
 
-scripts/engine/unit-fpc.sh "$unit_dir" -vw-n-h-i-l-d-u-t-p-c-x- "-Fu$unit_dir" "-o$fixture_dir/script-artifact-imports-test" \
+scripts/engine/unit-fpc.sh "$entry" "-o$fixture_dir/script-artifact-imports-test" \
   scripts/engine/script-artifact-imports-test.pas
 mkdir "$fixture_dir/real" "$fixture_dir/link"
 printf 'export const who = "real";\n' > "$fixture_dir/real/sib.mjs"

@@ -38,7 +38,6 @@ uses
 
   Generated.IDNAData,
   Generated.UnicodeNormalizationData,
-
   Goccia.NativeLimits,
   Goccia.StringBuffer,
   Goccia.TextSemantics,

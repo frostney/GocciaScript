@@ -147,6 +147,15 @@ function ErrorInfoOf(const AFileName: string; const AResult: TGocciaRunResult;
   becomes the error's name and message when it has one (a refused read's PermissionDenied) and stays as it is
   otherwise. A module that a spent limit stopped has no place, as in a run (AEngine.SetupAborted says which limit). }
 function LocatedSetupFailure(const AEngine: TGocciaEngine; var AError: string; out AFailure: TGocciaRunResult): Boolean;
+{ after InjectGlobals or DefineVirtualModules failed: whether a spent limit stopped the set-up step
+  (AEngine.SetupAborted), AFailure then the abort as a run's result, AError its text and its file the one that spent
+  it (AEngine.SetupAbortFile), which FailureText and ErrorInfoOf name in place of the entry }
+function SetupAbortOf(const AEngine: TGocciaEngine; const AError: string; out AFailure: TGocciaRunResult): Boolean;
+
+{ after InjectGlobals or DefineVirtualModules failed, for a runner whose file fails with it: raises
+  ELocatedSetupFailure for a spent limit (SetupAbortOf) or an error that says where it stands (LocatedSetupFailure),
+  else an Exception of AError }
+procedure RaiseSetupFailure(const AEngine: TGocciaEngine; const AFileName: string; AError: string);
 
 type
   { a setup failure that says where it stands, for a runner whose file fails with it: the report FailureText gives and
@@ -155,11 +164,14 @@ type
   private
     FReport: string;
     FErrorInfo: TCLIJSONErrorInfo;
+    FAborted: Boolean;
   public
     constructor CreateFor(const AEngine: TGocciaEngine; const AFileName, AError: string;
       const AFailure: TGocciaRunResult);
     property Report: string read FReport;
     property ErrorInfo: TCLIJSONErrorInfo read FErrorInfo;
+    { a spent limit stopped the set-up (SetupAbortOf), not an error it threw }
+    property Aborted: Boolean read FAborted;
   end;
 
 implementation
@@ -316,18 +328,18 @@ end;
 procedure TGocciaConsoleCapture.PrintWarning(const AMessage, ASuggestion: UnicodeString;
   ALine, AColumn: Integer);
 begin
-  WriteLn('Warning: ', UTF8Encode(AMessage));
+  WriteLn('Warning: ', AMessage);
   if ASuggestion <> '' then
-    WriteLn('  Suggestion: ', UTF8Encode(ASuggestion));
+    WriteLn('  Suggestion: ', ASuggestion);
   WriteLn(Format('  --> %s:%d:%d', [HiddenDiagnosticPath(FileName, PathRoot), ALine, AColumn]));
 end;
 
 procedure TGocciaConsoleCapture.PrintModuleWarning(const AFileName, AMessage, ASuggestion: UnicodeString;
   ALine, AColumn: Integer);
 begin
-  WriteLn('Warning: ', UTF8Encode(AMessage));
+  WriteLn('Warning: ', AMessage);
   if ASuggestion <> '' then
-    WriteLn('  Suggestion: ', UTF8Encode(ASuggestion));
+    WriteLn('  Suggestion: ', ASuggestion);
   WriteLn(Format('  --> %s:%d:%d', [HiddenDiagnosticPath(AFileName, PathRoot), ALine, AColumn]));
 end;
 
@@ -444,7 +456,7 @@ var
 begin
   if not Assigned(Resolver) then
     Exit;
-  HostPath := UTF8Encode(APath);
+  HostPath := APath;
   if not Resolver.IsProviderPackagePath(HostPath) then
     Exit;
   SetLength(Bytes, Length(B));
@@ -463,9 +475,9 @@ end;
 function ConfigInputPath(const AWritten, AConfigPath: string): string;
 begin
   if IsAbsoluteFilePath(AWritten) then
-    Result := ExpandFileName(AWritten)
+    Result := ExpandHostFileName(AWritten)
   else
-    Result := ExpandFileName(IncludeTrailingPathDelimiter(
+    Result := ExpandHostFileName(IncludeTrailingPathDelimiter(
       ExtractFileDir(AConfigPath)) + AWritten);
 end;
 
@@ -475,10 +487,11 @@ var
   Lines: TStringList;
   Bytes: TBytesStream;
 begin
-  { A host call reads a name only up to an embedded NUL, so such a path would
-    read the file named before it. }
-  if HostPathHasNul(APath) then
-    raise HostPathNulOpenError(HiddenDiagnosticPath(APath, ARoot));
+  { A host call reads a name only up to an embedded NUL, and a conversion
+    drops an unpaired surrogate or puts U+FFFD in its place, so such a path
+    would read another file (ADR 0296, ADR 0372). }
+  if HostPathIsMalformed(APath) then
+    raise HostPathMalformedOpenError(HiddenDiagnosticPath(APath, ARoot));
   Lines := TStringList.Create;
   Bytes := nil;
   try
@@ -865,7 +878,7 @@ function FailureText(const AFileName: string; const AResult: TGocciaRunResult; c
   AEngine: TGocciaEngine; const AWithheld: string; const AFrameSource: TSandboxVirtualFileSystem;
   AFrames, ASuggestions, AColor: Boolean; ATimeoutMs, AMaxInstructions: Int64): string;
 var
-  Name, Suggestion, ErrorPath, FramePath, Root: string;
+  Name, Suggestion, ErrorPath, FramePath, Resolved, Root: string;
   Source, Loaded: TStringList;
 begin
   { under --hide-paths the paths the report prints are shown relative to the root (Goccia.DiagnosticPaths); the
@@ -875,11 +888,18 @@ begin
     Root := AEngine.DiagnosticPathRoot;
   case AResult.Aborted of
     gaTimeout:
-      Exit(Format('Fatal error: file timed out after %dms', [ATimeoutMs]));
+      Result := Format('Fatal error: file timed out after %dms', [ATimeoutMs]);
     gaInstructionLimit:
-      Exit(Format('Fatal error: Execution exceeded instruction limit of %d', [AMaxInstructions]));
+      Result := Format('Fatal error: Execution exceeded instruction limit of %d', [AMaxInstructions]);
     gaMemoryLimit, gaHostAbort:
-      Exit('Fatal error: ' + ToWellFormedUTF16(AResult.ErrorText));
+      Result := 'Fatal error: ' + ToWellFormedUTF16(AResult.ErrorText);
+  end;
+  if AResult.Aborted <> gaNone then
+  begin
+    { a limit a set-up step spent is followed by the file that spent it (SetupAbortOf) }
+    if AResult.ErrorFile <> '' then
+      Result := Result + sLineBreak + '  --> ' + HiddenDiagnosticPath(AResult.ErrorFile, Root);
+    Exit;
   end;
   if not AResult.ErrorIsError then
     Exit(ToWellFormedUTF16(AResult.ErrorMessage));
@@ -888,9 +908,15 @@ begin
     Name := 'Error';
   { a static import that did not load, located at its declaration (FormatHostErrorDiagnostic: no code frame) }
   if AResult.ErrorResolvedPath <> '' then
+  begin
+    { a virtual module's address can be a bare name, which HiddenDiagnosticPath takes for a file of that name }
+    Resolved := AResult.ErrorResolvedPath;
+    if IsAbsoluteHostPath(Resolved) then
+      Resolved := HiddenDiagnosticPath(Resolved, Root);
     Exit(FormatErrorWithSourceContext(Name, ToWellFormedUTF16(AResult.ErrorText),
       HiddenDiagnosticPath(AResult.ErrorFile, Root), AResult.ErrorLine, AResult.ErrorColumn, nil, AColor,
-      '') + '  Resolved to: ' + HiddenDiagnosticPath(AResult.ErrorResolvedPath, Root) + sLineBreak);
+      '') + '  Resolved to: ' + Resolved + sLineBreak);
+  end;
   Suggestion := '';
   if ASuggestions then
   begin
@@ -986,8 +1012,12 @@ end;
 function ErrorInfoOf(const AFileName: string; const AResult: TGocciaRunResult;
   const AEngine: TGocciaEngine): TCLIJSONErrorInfo;
 begin
+  { a limit a set-up step spent names the file that spent it (SetupAbortOf); an entry's names the entry }
   if AResult.Aborted <> gaNone then
-    Exit(AbortErrorInfoOf(AFileName, AResult.Aborted, AResult.ErrorText, AEngine));
+    if AResult.ErrorFile <> '' then
+      Exit(AbortErrorInfoOf(AResult.ErrorFile, AResult.Aborted, AResult.ErrorText, AEngine))
+    else
+      Exit(AbortErrorInfoOf(AFileName, AResult.Aborted, AResult.ErrorText, AEngine));
   Result := DefaultCLIJSONErrorInfo;
   { under --hide-paths the file is named as a diagnostic names it (Goccia.DiagnosticPaths), on every way out }
   Result.FileName := HiddenDiagnosticPath(AFileName, AEngine.DiagnosticPathRoot);
@@ -1022,6 +1052,28 @@ begin
   Result := AFailure.ErrorLine > 0;
 end;
 
+function SetupAbortOf(const AEngine: TGocciaEngine; const AError: string; out AFailure: TGocciaRunResult): Boolean;
+begin
+  AFailure := Default(TGocciaRunResult);
+  Result := AEngine.SetupAborted <> gaNone;
+  if not Result then
+    Exit;
+  AFailure.Aborted := AEngine.SetupAborted;
+  AFailure.ErrorText := UnicodeString(AError);
+  AFailure.ErrorFile := AEngine.SetupAbortFile;
+end;
+
+procedure RaiseSetupFailure(const AEngine: TGocciaEngine; const AFileName: string; AError: string);
+var Failure: TGocciaRunResult;
+begin
+  if SetupAbortOf(AEngine, AError, Failure) then
+    raise ELocatedSetupFailure.CreateFor(AEngine, AFileName, ErrorInfoOf(AFileName, Failure, AEngine).Message,
+      Failure);
+  if LocatedSetupFailure(AEngine, AError, Failure) then
+    raise ELocatedSetupFailure.CreateFor(AEngine, AFileName, AError, Failure);
+  raise Exception.Create(AError);
+end;
+
 constructor ELocatedSetupFailure.CreateFor(const AEngine: TGocciaEngine; const AFileName, AError: string;
   const AFailure: TGocciaRunResult);
 begin
@@ -1029,6 +1081,7 @@ begin
   FReport := FailureText(AFileName, AFailure, nil, AEngine, '', nil, False, True, False, AEngine.TimeoutMs,
     AEngine.MaxInstructions);
   FErrorInfo := ErrorInfoOf(AFileName, AFailure, AEngine);
+  FAborted := AFailure.Aborted <> gaNone;
 end;
 
 end.

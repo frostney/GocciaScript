@@ -8,9 +8,11 @@ uses
   SysUtils,
 
   Goccia.CLI.ConfigFile,
+  Goccia.CLI.OptionTraits,
   CLI.Options,
   Goccia.FileUtils,
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
   Goccia.TextSemantics;
 
 type
@@ -24,6 +26,7 @@ type
 
     { ParseJSONConfig (built-in) }
     procedure TestJSONStringValue;
+    procedure TestRepeatableValueWithUnpairedSurrogateIsRefused;
     procedure TestJSONIntegerValue;
     procedure TestJSONBooleanTrueIncluded;
     procedure TestJSONBooleanFalseOmitted;
@@ -106,6 +109,9 @@ begin
   Test('JSON: boolean true is included', TestJSONBooleanTrueIncluded);
   Test('JSON: boolean false is omitted', TestJSONBooleanFalseOmitted);
   Test('JSON: array produces multiple entries', TestJSONArrayProducesMultipleEntries);
+  Test('A repeatable option refuses a value with an unpaired surrogate, naming it, ' +
+    'except a config''s module definitions, and keeps a surrogate pair',
+    TestRepeatableValueWithUnpairedSurrogateIsRefused);
   Test('JSON: nested object is skipped', TestJSONNestedObjectSkipped);
   Test('JSON: null for a known option is an error', TestJSONNullSkipped);
   Test('JSON: nested objects flatten one level', TestJSONNestedObjectFlattened);
@@ -347,6 +353,86 @@ begin
     Expect<string>(Aliases.Values[1]).ToBe('config=./config.js');
   finally
     Aliases.Free;
+  end;
+end;
+
+procedure TConfigFileTests.TestRepeatableValueWithUnpairedSurrogateIsRefused;
+const
+  CASES: array[0..3] of string = ('\uD800a.json', 'a\uDBFF.json',
+    'a.json\uDC00', 'a\uDC00\uD800.json');
+var
+  Dir, Path, Message: string;
+  Paths, Texts: TRepeatableOption;
+  Options: TOptionArray;
+  I: Integer;
+begin
+  Dir := CreateTempDirectory;
+  Path := IncludeTrailingPathDelimiter(Dir) + 'test.json';
+  for I := 0 to High(CASES) do
+  begin
+    { the option would hold U+FFFD in the surrogate's place: another name }
+    WriteTextFile(Path, '{"globals": ["./ok.json", "./' + CASES[I] + '"]}');
+    Paths := TRepeatableOption.Create('globals', 'Globals');
+    try
+      Paths.NamesHostPath := True;
+      SetLength(Options, 1);
+      Options[0] := Paths;
+      Message := '';
+      try
+        ApplyConfigFile(Path, Options);
+      except
+        on E: TParseError do
+          Message := E.Message;
+      end;
+      Expect<Boolean>(Pos(': "globals" names ./', Message) > 0).ToBe(True);
+      Expect<Boolean>(Pos('(' + HOST_PATH_MALFORMED_REASON + ')', Message) > 0).ToBe(True);
+    finally
+      Paths.Free;
+    end;
+  end;
+
+  WriteTextFile(Path, '{"global": ["X=a\uD800b"]}');
+  Texts := TRepeatableOption.Create('global', 'Global');
+  try
+    SetLength(Options, 1);
+    Options[0] := Texts;
+    Message := '';
+    try
+      ApplyConfigFile(Path, Options);
+    except
+      on E: TParseError do
+        Message := E.Message;
+    end;
+    Expect<Boolean>(Pos(': "global" holds an unpaired surrogate', Message) > 0).ToBe(True);
+  finally
+    Texts.Free;
+  end;
+
+  { a config's "module" definitions are read again from the config as UTF-16,
+    so a value with an unpaired surrogate is no error }
+  WriteTextFile(Path, '{"module": ["v:a\uD800b=export default 1;"]}');
+  Texts := TRepeatableOption.Create('module', 'Module');
+  try
+    SetLength(Options, 1);
+    Options[0] := Texts;
+    ApplyConfigFile(Path, Options);
+    Expect<Integer>(Texts.Values.Count).ToBe(1);
+  finally
+    Texts.Free;
+  end;
+
+  { a surrogate pair is a character the option keeps }
+  WriteTextFile(Path, '{"globals": ["./a\uD83D\uDE00.json"]}');
+  Paths := TRepeatableOption.Create('globals', 'Globals');
+  try
+    Paths.NamesHostPath := True;
+    SetLength(Options, 1);
+    Options[0] := Paths;
+    ApplyConfigFile(Path, Options);
+    Expect<Integer>(Paths.Values.Count).ToBe(1);
+    Expect<string>(Paths.Values[0]).ToBe('./a' + Char($D83D) + Char($DE00) + '.json');
+  finally
+    Paths.Free;
   end;
 end;
 
@@ -1269,12 +1355,12 @@ end;
 
 procedure TConfigFileTests.TestRemovedKeyRaises;
 var
-  Removed: TRemovedOption;
+  Removed: TGocciaRemovedOption;
   Options: TOptionArray;
   Message: string;
   IsUsageError: Boolean;
 begin
-  Removed := TRemovedOption.Create('allowed-host', 'allowed-hosts',
+  Removed := TGocciaRemovedOption.Create('allowed-host', 'allowed-hosts',
     'use --allow-net instead', 'use "permissions" instead');
   try
     SetLength(Options, 1);
@@ -1393,20 +1479,32 @@ begin
   end;
 end;
 
+type
+  TTestValidateMode = (tvmScript, tvmModule);
+
 procedure TConfigFileTests.TestValidateConfigEntries;
 var
   Flag: TFlagOption;
-  Removed: TRemovedOption;
+  Removed: TGocciaRemovedOption;
+  SourceType: TEnumOption<TTestValidateMode>;
+  Depth: TIntegerOption;
   Options: TOptionArray;
   Raised: Boolean;
 begin
   Flag := TFlagOption.Create('strict-types', 'Strict');
-  Removed := TRemovedOption.Create('unsafe-ffi', 'unsafe-ffi',
+  Removed := TGocciaRemovedOption.Create('unsafe-ffi', 'unsafe-ffi',
     'use --allow-ffi instead', 'use "permissions" instead');
+  SourceType := TEnumOption<TTestValidateMode>.Create('source-type', 'Source type');
+  Depth := TIntegerOption.Create('inspect-depth', 'Depth');
   try
-    SetLength(Options, 2);
+    SetLength(Options, 4);
     Options[0] := Flag;
     Options[1] := Removed;
+    Options[2] := SourceType;
+    Options[3] := Depth;
+    { the program that reads these warns about such a value and goes on }
+    ValidateConfigEntries(SingleEntry('source-type', 'commonjs'), Options);
+    ValidateConfigEntries(SingleEntry('inspect-depth', 'deep'), Options);
     ValidateConfigEntries(SingleEntry('strict-types', 'true', cvkBoolean),
       Options);
     Expect<Boolean>(Flag.Present).ToBe(False);
@@ -1422,6 +1520,8 @@ begin
   finally
     Flag.Free;
     Removed.Free;
+    SourceType.Free;
+    Depth.Free;
   end;
 end;
 

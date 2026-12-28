@@ -686,7 +686,7 @@ begin
     opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI,
     opNeg, opBitNot, opNot, opToNum, opToNumeric, opTypeof,
     opEq, opNe, opSEq, opSNe, opLt, opLe, opGt, opGe, opGetElem, opGetProp, opGetLength, opGetGlobal,
-    opCall, opGetMethod, opGetUpv, opNewObj: Result := OA(I);   { (GetMethod: A + 1 too, its this) }
+    opCall, opGetMethod, opGetUpv, opNewObj, opArgCount: Result := OA(I);   { (GetMethod: A + 1 too, its this) }
   else Result := -1;
   end;
 end;
@@ -4338,7 +4338,7 @@ var B, T, N, M, Q, P, U, Pass: Integer; Changed: Boolean; Cnt, User, Refs, Bits:
     Result := False;
     if (ON[M].Op <> onConst) or (ON[M].Kind <> vkDbl) then Exit;
     D := PDouble(@ON[M].Imm)^;
-    if not ((D > -4294967296.0) and (D < 4294967296.0)) or (Frac(D) <> 0) then Exit;
+    if not ((D > -4294967296.0) and (D < 4294967296.0)) or not IsWhole(D) then Exit;
     V := Trunc(D);
     if (V = 0) and (PInt64(@ON[M].Imm)^ <> 0) then Exit;   { (-0) }
     Result := True;

@@ -380,6 +380,20 @@ type
     TypeRanges: TGocciaTypeRangeArray;
   end;
 
+  { A class member that defines nothing: an overload signature, or an abstract
+    member without a body or a value. What the parser read of it as an
+    expression is kept, never to run, for the early errors that the compiler
+    finds in it. Key is a computed name's, nil for another. Header has the
+    parameters and an empty body, nil when no parameter holds an expression. }
+  TGocciaErasedClassMember = record
+    Decorators: TGocciaDecoratorList;
+    Key: TGocciaExpression;
+    Header: TGocciaFunctionExpression;
+    IsConstructor: Boolean;
+  end;
+
+  TGocciaErasedClassMemberArray = array of TGocciaErasedClassMember;
+
   TGocciaFieldOrderEntry = record
     Name: string;
     IsPrivate: Boolean;
@@ -433,6 +447,7 @@ type
     FDecorators: TGocciaDecoratorList;
     FElements: TGocciaClassElementArray;
     FFieldOrder: TGocciaFieldOrderEntryArray;
+    FErasedMembers: TGocciaErasedClassMemberArray;
     FNameOffset: Integer;
     FSourceRange: TGocciaLazySourceText;
 
@@ -502,6 +517,9 @@ type
     // where the name starts in the source: an auto-initialized member's
     // run-time TypeError is reported there
     NameOffset: Integer;
+    // where the initializer starts in the source, 0 when there is none: its
+    // run-time TypeError is reported there (#2932)
+    InitializerOffset: Integer;
   end;
 
   TGocciaEnumDeclaration = class(TGocciaStatement)
@@ -765,6 +783,7 @@ type
     FAttributeType: string;
     FExportsTable: TStringStringMap; // exported name -> source name
     FIsStarExport: Boolean;
+    FHasNamespaceName: Boolean;
     FNamespaceNameOffset: Integer;
     FModulePath: string;
     FNamespaceName: string;
@@ -791,6 +810,10 @@ type
     property IsStarExport: Boolean read FIsStarExport;
     property ModulePath: string read FModulePath;
     property NamespaceName: string read FNamespaceName;
+    { export * as <name> from, as against export * from: the name can be the
+      empty string, so its text cannot tell the two apart (#3660) }
+    property HasNamespaceName: Boolean read FHasNamespaceName
+      write FHasNamespaceName;
     property NamespaceNameOffset: Integer read FNamespaceNameOffset
       write FNamespaceNameOffset;
   end;
@@ -822,6 +845,7 @@ type
     FTypeRanges: TGocciaTypeRangeArray;
     FSignatureParameters: TGocciaParameterArray;
     FSignatureTypeRanges: TGocciaTypeRangeArray;
+    FSignatureHeader: TGocciaFunctionExpression;
   public
     constructor Create(const ASpan: TGocciaSourceSpan;
       const AErasedTypeKind: TGocciaErasedTypeKind = etkNone);
@@ -845,6 +869,28 @@ type
       read FSignatureParameters;
     property SignatureTypeRanges: TGocciaTypeRangeArray
       read FSignatureTypeRanges;
+    { An overload signature's parameters and an empty body, never run, for the
+      early errors that the compiler finds in the parameters' expressions
+      (TGocciaProgram.HoldsUnrunCode). nil when no parameter holds one. }
+    property SignatureHeader: TGocciaFunctionExpression
+      read FSignatureHeader write FSignatureHeader;
+  end;
+
+  { A statement of a kind that is off, read under warning recovery, which an
+    empty statement stands for. Skipped never runs and is kept for the early
+    errors that the compiler finds in it (TGocciaProgram.HoldsUnrunCode).
+    ReadAsNonStrict is a `with` statement's, which is read as non-strict code
+    in strict code. Skipped is no child of the tree: what looks for code that
+    runs does not see it. }
+  TGocciaSkippedStatement = class(TGocciaEmptyStatement)
+  private
+    FSkipped: TGocciaStatement;
+    FReadAsNonStrict: Boolean;
+  public
+    constructor Create(const ASkipped: TGocciaStatement;
+      const ASpan: TGocciaSourceSpan; const AReadAsNonStrict: Boolean = False);
+    property Skipped: TGocciaStatement read FSkipped;
+    property ReadAsNonStrict: Boolean read FReadAsNonStrict;
   end;
 
   TGocciaCaseClause = class(TGocciaASTNode)
@@ -1395,6 +1441,16 @@ end;
   begin
     inherited Create(ASpan);
     FErasedTypeKind := AErasedTypeKind;
+  end;
+
+  { TGocciaSkippedStatement }
+
+  constructor TGocciaSkippedStatement.Create(const ASkipped: TGocciaStatement;
+    const ASpan: TGocciaSourceSpan; const AReadAsNonStrict: Boolean = False);
+  begin
+    inherited Create(ASpan);
+    FSkipped := ASkipped;
+    FReadAsNonStrict := AReadAsNonStrict;
   end;
 
   { TGocciaWhileStatement }

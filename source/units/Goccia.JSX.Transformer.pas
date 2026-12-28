@@ -386,7 +386,7 @@ type
     function ClosesFunctionParameters: Boolean;
     function ClosesCallArguments: Boolean;
     function ListParser: TGocciaParser;
-    procedure NoteCallTypeArguments;
+    procedure NoteCallTypeArguments(const AAfterOptionalChain: Boolean);
     procedure NoteHeritageTypeArguments;
     procedure PushNest(const AKind: TNestKind; const ABefore: Integer;
       const AKindBefore: TLastTokenKind);
@@ -405,6 +405,8 @@ type
     function StartsAssignmentExpression: Boolean;
     function IsSpreadAt(const AIndex: Integer): Boolean;
     function FollowsOperand: Boolean;
+    function FollowsOptionalChain: Boolean;
+    function FollowsMemberDot: Boolean;
     function RegexMayStart: Boolean;
     function NameStartsAt(const AIndex: Integer): Boolean;
     function IdentifierEndAt(const AIndex: Integer): Integer;
@@ -525,12 +527,10 @@ const
   JSX_UNICODE_ESCAPE_PREFIX = '\u';
   JSX_UNICODE_ESCAPE_DIGITS = 4;
 
-// ES2026 §12.3 LineTerminator :: <LF> | <CR> | <LS> | <PS>
+// ES2026 §12.3 LineTerminator :: <LF> | <CR> | <LS> | <PS>, as positions count them (#2949)
 function EndsLine(const AChar: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 begin
-  Result := (AChar = #10) or (AChar = #13) or
-    (AChar = Char(JSX_LINE_SEPARATOR_CODE_POINT)) or
-    (AChar = Char(JSX_PARAGRAPH_SEPARATOR_CODE_POINT));
+  Result := IsSourceLineTerminator(AChar);
 end;
 
 // Whether the line after the character at AIndex is a new one, as the lexer
@@ -1936,14 +1936,20 @@ begin
 end;
 
 { Notes where the type arguments end that open at FPos, a `<` after an operand
-  on its line in a TypeScript file, when a `(` or a template follows them:
-  a call's, `h<string, <T>(x: T) => T>(1)`, which TypeScript reads there as
-  the parser does, so that no `<` in them opens an element. }
-procedure TGocciaJSXTransformer.NoteCallTypeArguments;
+  on its line or after a `?.` in a TypeScript file, wherever the parser reads
+  them: a call's, `h<string, <T>(x: T) => T>(1)` or `h?.<string, <T>(x: T) =>
+  T>(1)`, and a value's, `const g = h<string, <T>(x: T) => T>;`, before what
+  the file lets follow one (ADR 0351), so that no `<` in them opens an
+  element. A `<<` whose second `<` opens a generic function type's type
+  parameters opens them too, `h<<T>(x: T) => <U>(y: U) => U>(1)` (ADR 0377);
+  the parser says so, and a `<<` that shifts is no list. }
+procedure TGocciaJSXTransformer.NoteCallTypeArguments(
+  const AAfterOptionalChain: Boolean);
 var
   ListEnd: Integer;
 begin
-  ListEnd := ListParser.CallTypeArgumentsEnd(FPos - 1) + 1;
+  ListEnd := ListParser.CallTypeArgumentsEnd(FPos - 1,
+    AAfterOptionalChain) + 1;
   if ListEnd = 0 then
     Exit;
   FTypeEnd := ListEnd;
@@ -2493,6 +2499,45 @@ begin
     (FSource[FLastSignificant] <> '}');
 end;
 
+// Whether the last token is a `?.`, after which a `<` opens an optional call's
+// type arguments in a TypeScript file, `f?.<T>(x)`, and no element: a `?`
+// before a `.` starts no conditional's consequent, `.5` being a number.
+function TGocciaJSXTransformer.FollowsOptionalChain: Boolean;
+begin
+  Result := (FLastSignificant > 1) and (FSource[FLastSignificant] = '.') and
+    (FSource[FLastSignificant - 1] = '?');
+end;
+
+// Whether the last significant character is a member's `.` or `?.`: not a
+// spread's `...`, and not the decimal point that ends a number, `1.`.
+function TGocciaJSXTransformer.FollowsMemberDot: Boolean;
+var
+  Dot, WordStart, Index: Integer;
+begin
+  Result := False;
+  Dot := FLastSignificant;
+  if (Dot < 1) or (FSource[Dot] <> '.') then
+    Exit;
+  if (Dot > 2) and (FSource[Dot - 1] = '.') and (FSource[Dot - 2] = '.') then
+    Exit;
+  WordStart := Dot;
+  while (WordStart > 1) and CharInSet(FSource[WordStart - 1], ['0'..'9',
+        'A'..'Z', 'a'..'z', '_', '$']) do
+    Dec(WordStart);
+  // A decimal integer with no '.' or letter before it.
+  if (WordStart < Dot) and CharInSet(FSource[WordStart], ['0'..'9']) and
+     ((WordStart = 1) or ((FSource[WordStart - 1] <> '.') and
+      (Ord(FSource[WordStart - 1]) < 128))) then
+  begin
+    Index := WordStart;
+    while (Index < Dot) and CharInSet(FSource[Index], ['0'..'9', '_']) do
+      Inc(Index);
+    if Index = Dot then
+      Exit;
+  end;
+  Result := True;
+end;
+
 function TGocciaJSXTransformer.IsJSXContext: Boolean;
 begin
   Result := FLastTokenKind in [ltkNone, ltkOperator, ltkLineBreak];
@@ -2508,6 +2553,12 @@ begin
   if IsAtEnd then
     Exit(False);
   if CurrentChar <> '<' then
+    Exit(False);
+  // A member's `.` or `?.` is followed by its name, `[`, `(` or a template,
+  // never by an element: `h.<div />` is no JavaScript, and in a TypeScript
+  // file `h?.<T>(x)` opens an optional call's type arguments. The parser
+  // reports what else stands there, as it does without elements.
+  if FollowsMemberDot then
     Exit(False);
   // `class C` and `<T> {}` on the next line: a `<` after a head that a type
   // parameter list may follow opens the list (NoteDeclarationHead). On the
@@ -5370,10 +5421,12 @@ begin
       if (C = '<') and (FPos >= FTypeEnd) and (FPos >= FTypeScannedTo) then
         NoteHeritageTypeArguments;
 
-      if (C = '<') and FIsTypeScript and (FLastTokenKind = ltkExpressionEnd) and
-         (PeekAt(1) <> '<') and (FPos >= FTypeEnd) and
+      if (C = '<') and FIsTypeScript and (FPos >= FTypeEnd) and
          (FPos >= FTypeScannedTo) then
-        NoteCallTypeArguments;
+        if FLastTokenKind = ltkExpressionEnd then
+          NoteCallTypeArguments(False)
+        else if FollowsOptionalChain then
+          NoteCallTypeArguments(True);
 
       if IsJSXStart then
       begin

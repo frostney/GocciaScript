@@ -97,6 +97,13 @@ const PROHIBITED_COMBINED_FILES = new Map<string, string>([
 // remain present; stale entries fail the check.
 const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
   [
+    "tests/built-ins/FFI/ffi-v2-stack-aggregates.js",
+    {
+      reason:
+        "one calling-convention contract that a small struct or union on the stack lies where C has it, in a call and in a callback alike",
+    },
+  ],
+  [
     "tests/built-ins/URL/wpt-setters.js",
     {
       reason:
@@ -269,6 +276,27 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     {
       reason:
         "one GetMethod contract that a user iterator's return that is not callable reports the catalogue's text, across syntax (for...of, for await, destructuring, yield*), a Set method, an iterator helper and an async iterator's disposal",
+    },
+  ],
+  [
+    "tests/built-ins/Headers/prototype/required-arguments.js",
+    {
+      reason:
+        "one Web IDL contract, the argument count checked before any argument converts, across append, delete, get, has, set and forEach",
+    },
+  ],
+  [
+    "tests/built-ins/Response/argument-conversion.js",
+    {
+      reason:
+        "one Web IDL contract, the arguments converted in order and once each, across the Response constructor, json() and redirect(), which share ResponseInit and the unsigned short status",
+    },
+  ],
+  [
+    "tests/built-ins/Timers/argument-conversion.js",
+    {
+      reason:
+        "one Web IDL contract, a TimerHandler then a long, across setTimeout, setInterval, clearTimeout and clearInterval",
     },
   ],
   [

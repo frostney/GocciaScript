@@ -19,6 +19,7 @@
 // - GocciaRunner's fetch() goes through the host's fetch device when the host
 //   offers one, and fails without connecting when it does not
 //   (check-wasm-fetch.js);
+// - a sandbox run (--sandbox) starts nested runs, on the module's one thread;
 // - with --icu-data, the directory of ICU's data from scripts/build-wasm-icu.sh:
 //   GocciaRunner formats with a locale's data when the host offers the file,
 //   formats as a module without ICU does when it offers none, and finds the
@@ -342,6 +343,48 @@ function parseArguments(argv) {
   return { icuData, runner: modules[0], testRunner: modules[1] };
 }
 
+// A sandbox run and the runs its scripts start are all on the module's one thread (docs/sandbox-host.md)
+function checkSandbox(runner) {
+  const nested = 'import { runScript } from "goccia";\n';
+  const files = {
+    'value.js': '({ a: [1, 2] });\n',
+    'nested.js': `${nested}const kept = [1, 2, 3];\nconst r = runScript("/value.js");\n` +
+      'console.log(JSON.stringify(r.result), kept.join());\n',
+    'shell.js': 'import { $ } from "goccia";\nconsole.log((await $`goccia /value.js && echo ran`.text()).trim());\n',
+    'spins.js': 'console.log("spinning");\nwhile (true) {}\n',
+    'late.js': `${nested}const r = runScript("/spins.js");\nconsole.log(r.failureKind);\n`,
+    // each run starts the next until the host's stack or the nesting limit ends it
+    'deep.js': `${nested}let how;\ntry { const r = runScript("/deep.js"); how = r.ok ? r.stdout.trim() : r.failureKind; }\n` +
+      'catch (e) { how = e.name; }\nconsole.log(how);\n',
+    // recurses until the stack is out, and tries a nested run on the way back until one works
+    'dig.js': `${nested}const names = new Set();\nconst dig = () => {\n  let got = "low";\n` +
+      '  try { got = [1].map(dig)[0]; } catch (e) { names.add(e.name); }\n' +
+      '  if (got === "low") try { if (runScript("/value.js").ok) got = "ran"; } catch (e) { names.add(e.name); }\n' +
+      '  return got;\n};\nconsole.log(dig(), [...names].join());\n',
+  };
+  // [arguments, exit codes, what the output holds: one of these]
+  const cases = [
+    [['--entry=/nested.js'], [0], ['{"a":[1,2]} 1,2,3']],
+    [['--entry=/shell.js'], [0], ['ran']],
+    [['--compat-while-loops', `--timeout=${TIMEOUT_MS}`, '--entry=/late.js'], [0, 1], ['timeout', 'timed out']],
+    [['--entry=/deep.js'], [0], ['RangeError', 'resource-limit']],
+    [['--entry=/dig.js'], [0], ['ran RangeError']],
+  ];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wasm-sandbox-'));
+  try {
+    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text);
+    for (const [args, statuses, texts] of cases) {
+      const r = runModule(runner, dir, ['--sandbox', `--copy=${dir}=/`, ...args]);
+      if (!statuses.includes(r.status) || !texts.some((text) => r.output.includes(text)))
+        throw new Error(`${runner} --sandbox ${args.join(' ')}: exit ${r.status}, not ${statuses.join(' or ')} with ` +
+          `${texts.join(' or ')}\n${r.output}`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log(`${runner}: a sandbox run and its nested runs work on the module's one thread`);
+}
+
 async function main() {
   const { icuData, runner, testRunner } = parseArguments(process.argv.slice(2));
   await checkImports(runner);
@@ -353,6 +396,7 @@ async function main() {
   checkNoDirectory(runner, testRunner);
   checkDirectoryNames(runner, testRunner);
   checkPreopenedDirectory(runner, testRunner);
+  checkSandbox(runner);
   if (icuData) checkIntl(runner, icuData);
   await checkFetch(runner, icuData ? ['--icu-data', icuData] : []);
 }

@@ -26,7 +26,8 @@ uses
   CLI.Options,
 
   Goccia.Capabilities,
-  Goccia.CLI.ConfigFile;
+  Goccia.CLI.ConfigFile,
+  Goccia.CLI.OptionTraits;
 
 type
   TGocciaHonoredCapabilities = set of TGocciaCapability;
@@ -293,9 +294,10 @@ function ResolvePermissionScope(const ACapability: TGocciaCapability;
 var
   Scope: string;
 begin
-  { Trim would drop a NUL at either end of a path scope; kept, it makes the
-    scope invalid (TGocciaCapabilities.Allow). }
-  if (ACapability in [gcRead, gcFFI]) and HostPathHasNul(AScope) then
+  { Trim would drop a NUL at either end of a path scope, an import scope's
+    node_modules=<dir> ceiling included; kept, it makes the scope invalid
+    (TGocciaCapabilities.Allow, ADR 0296, ADR 0372). }
+  if (ACapability in [gcRead, gcFFI, gcImport]) and HostPathHasNul(AScope) then
     Scope := AScope
   else
     Scope := Trim(AScope);

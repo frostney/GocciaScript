@@ -31,7 +31,7 @@ The two mix: a prelude can receive natives for what JavaScript cannot do (`Gocci
 | What | Installed by | Where it is visible |
 |------|--------------|---------------------|
 | ECMA-262 / ECMA-402 built-ins and the proposals GocciaScript supports | an Init procedure listed in `InitIntrinsics` (`Goccia.Engine`) | every realm, every host, including the test262 host |
-| Runtime APIs of the CLI hosts (console, URL, fetch, events, timers, `goccia:*` modules) | a host prelude called from `InstallHostGlobals` (`Goccia.HostAPI`) | the CLI applications' first realm |
+| Runtime APIs of the CLI hosts (console, URL, fetch, events, timers, `goccia:*` modules) | a host prelude called from `InstallHostGlobals` (`Goccia.HostAPI`) | the CLI applications' first realm, and for the web globals each realm of `CreateHostRealm` |
 | Test and benchmark APIs | `testing.js` and `microbench.js` through `InstallTestingAPI` and `InstallBenchmarkAPI` | GocciaTestRunner, GocciaBenchmarkRunner |
 
 `InstallHostGlobals` has a `Bare` mode (GocciaScriptLoaderBare) that installs only the modules, web and host preludes; a runtime API stays out of it.
@@ -341,9 +341,9 @@ none of them.
      end;
      ```
 
-   - **Host prelude.** Add a `CallPrelude('<goccia:foo>', FooSrc, pkBuiltins, Base, 3, R, Err)` to the chain in `InstallHostGlobals`, at the point in the install order where what it uses exists. The kind is `pkBuiltins` for a prelude that defines built-in objects of the language, the web platform or the host, and `pkLibrary` for the source of a library module, such as `node:async_hooks` or `goccia:test`, whose classes are ordinary classes (`TPreludeKind` in `Goccia.Instructions`): only a `pkBuiltins` prelude's private fields count as internal slots, which `structuredClone` refuses (Step 3). Host preludes take `(G, n, shared)`: the global object, the host's natives (`HostNatives`, where a new native is one more `DefineNative` line) and the preludes' shared internals. A global it installs is added to `shared.runtimeGlobals`, which the `runtimeGlobals` list on the `Goccia` global reports; a module is registered as `shared.hostModules['goccia:foo'] = () => exports`.
+   - **Host prelude.** Add a `CallPrelude('<goccia:foo>', FooSrc, pkBuiltins, Base, 3, R, Err)` to the chain in `InstallHostGlobals` (in `CallWebPreludes` for a web global, which every realm of the host's has), at the point in the install order where what it uses exists. The kind is `pkBuiltins` for a prelude that defines built-in objects of the language, the web platform or the host, and `pkLibrary` for the source of a library module, such as `node:async_hooks` or `goccia:test`, whose classes are ordinary classes (`TPreludeKind` in `Goccia.Instructions`): only a `pkBuiltins` prelude's private fields count as internal slots, which `structuredClone` refuses (Step 3). Host preludes take `(G, n, shared)`: the global object, the host's natives (`HostNatives`, where a new native is one more `DefineNative` line) and the preludes' shared internals. A global it installs is added to `shared.runtimeGlobals`, which the `runtimeGlobals` list on the `Goccia` global reports; a module is registered as `shared.hostModules['goccia:foo'] = () => exports`.
 
-5. Build. The build compiles each program once, runs it to snapshot the preludes it compiles (`Goccia.Snapshot`, `SnapshotEnginePreludes` in `build.pas`) and compiles it again with their bytecode embedded, so start-up does not parse them. `CompilePrelude` takes a snapshot entry only while the prelude's source still matches it, and otherwise parses the source.
+5. Build. The build compiles each program once, runs it to snapshot the preludes it compiles (`Goccia.Snapshot`, `scripts/hooks/prelude-snapshot.pas`) and compiles it again with their bytecode embedded, so start-up does not parse them. `CompilePrelude` takes a snapshot entry only while the prelude's source still matches it, and otherwise parses the source.
 
 ## Step 2: Registration
 
@@ -355,7 +355,7 @@ On Linux x86-64, `GOCCIA_REALMCHECK=<size of the TLS segment>` makes `CreateReal
 
 ### Host APIs: `Goccia.HostAPI`
 
-A host prelude is registered in `InstallHostGlobals` as above. A new realm of a CLI host gets the intrinsics, then `CLIRealmInit`; host preludes run only in the host's own realm.
+A host prelude is registered in `InstallHostGlobals` as above. A new realm of a CLI host gets the intrinsics, then `CLIRealmInit`. The host's web preludes run in the host's own realm and in each realm an embedder asks for with [`CreateHostRealm`](raw-values.md#further-realms), so a prelude registers what the engine has one of, such as `fetch.js`'s settle function, only when `shared.furtherRealm` is not set.
 
 ## Step 3: structuredClone and Heap Snapshots
 
@@ -406,10 +406,10 @@ Cover what a native type tends to get wrong: methods called on the wrong receive
 Run them:
 
 ```bash
-./build.pas testrunner && ./build/GocciaTestRunner -P tests/built-ins/YourType
+lwpt build testrunner && ./build/GocciaTestRunner -P tests/built-ins/YourType
 ```
 
-- **GC stress** — For native code that allocates, run the tests with a 16 KB nursery and heap verification after every collection: `./build.pas testrunner && python3 scripts/engine/gcstress-tests.py build/GocciaTestRunner 8 tests/built-ins/YourType`. A file reported `BAD` reads a value an allocation moved or misses a root; one reported `FAIL` does not pass even without stress, so it was not checked.
+- **GC stress** — For native code that allocates, run the tests with a 16 KB nursery and heap verification after every collection: `lwpt build testrunner && python3 scripts/engine/gcstress-tests.py build/GocciaTestRunner 8 tests/built-ins/YourType`. A file reported `BAD` reads a value an allocation moved or misses a root; one reported `FAIL` does not pass even without stress, so it was not checked.
 - **test262** — For an ECMA-262 or ECMA-402 built-in, run its test262 directory ([test262](test262.md)). CI expects both the suite and test262 to pass in full: any failure fails the job.
 
 ## Step 5: Benchmarks
@@ -439,7 +439,7 @@ group("YourType methods", () => {
 });
 ```
 
-Run it with `./build.pas benchmarkrunner && ./build/GocciaBenchmarkRunner benchmarks/yourtype.js` ([Benchmarks](benchmarks.md)).
+Run it with `lwpt build benchmarkrunner && ./build/GocciaBenchmarkRunner benchmarks/yourtype.js` ([Benchmarks](benchmarks.md)).
 
 ## Step 6: Documentation
 
@@ -498,4 +498,4 @@ Use this checklist when adding a new built-in type:
 5. **Calling through replaceable globals in a prelude** — `Array.prototype.push`, `Math.floor`, a `for...of` over an array or `re.test(s)` read at call time observe a script's changes. Capture what the prelude calls when it runs ([Captured intrinsics](#captured-intrinsics)); the prelude's tripwire test fails on any lookup it missed.
 6. **Forgetting `markIntrinsic`** — Without it, `Reflect.construct(PreludeClass, [], newTargetWithoutPrototype)` gets `Object.prototype` instead of the class's prototype.
 7. **Exceptions for JavaScript errors** — A native signals a throw by returning `False` with `Pending` set, never by raising a Pascal exception.
-8. **Formatting** — The engine's Pascal is outside `./format.pas`; follow the style of the surrounding unit.
+8. **Formatting** — The engine's Pascal is outside `lwpt format`; follow the style of the surrounding unit.

@@ -52,10 +52,12 @@ Three fields say what an entry left. `Run` does not set them.
 | Field | Meaning |
 |-------|---------|
 | `HasPending` | Work is left for `RunPending` |
-| `NextDueMs` | The milliseconds until something is due by the clock: 0 when it is ready now, -1 when nothing has a time. The answer to a `fetch` and [the host's own work](raw-values.md#asynchronous-host-work) come without one |
-| `Waiting` | A module, or a Script's imports, waits at a top-level `await` |
+| `NextDueMs` | The milliseconds until something is due by the clock: 0 when it is ready now, -1 when nothing has a time. The answer to a `fetch`, [the host's own work](raw-values.md#asynchronous-host-work) and [a module that comes later](late-modules.md) come without one |
+| `Waiting` | A module, or a Script's imports, waits: at a top-level `await`, or for [a module the host supplies later](late-modules.md) |
 
-A module may still wait when `Start` returns. It goes on in the entry that settles what it waits for, and when it fails after that, the next `RunPending` returns its error with its file and line. `Waiting` without `HasPending` means that only the host can settle it, for example by a `Call` of a function the module exposed. An `Atomics.waitAsync` wait without a timeout counts as such until something notifies it. `RunPending` then returns at once, and does not fail as `Run` does.
+Between two entries, `ReadPending` gives all three as they are then. A use of a [value](embedding.md#values) outside an entry can start a timer too, and has no result that says so.
+
+A module may still wait when `Start` returns, also for its static imports. It goes on in the entry that settles what it waits for, and when it fails after that, the next `RunPending` returns its error with its file and line. `Waiting` without `HasPending` means that only the host can settle it, for example by a `Call` of a function the module exposed. An `Atomics.waitAsync` wait without a timeout counts as such until something notifies it. `RunPending` then returns at once, and does not fail as `Run` does.
 
 ## Waiting for Work
 
@@ -94,7 +96,7 @@ With `FailOnUnhandledRejection`, a promise rejected with no handler is returned 
 
 ## Limits
 
-[The limits](embedding.md#execution-limits) are set as for `Run` and hold for each entry anew: `TimeoutMs` and `MaxInstructions` bound one `Start`, one `Call` or one turn, with the promise callbacks it runs. The time that `RunPending` waits is not counted, nor is it charged as instructions. A wait in which the host's own `Pump` runs script, such as the `then` getter of a result it delivers, is counted as a whole. A globals module, a config and a JavaScript manifest that the host loads between steps are held to them too, because the promise callbacks that are left run with them.
+[The limits](embedding.md#execution-limits) are set as for `Run` and hold for each entry anew: `TimeoutMs` and `MaxInstructions` bound one `Start`, one `Call` or one turn, with the promise callbacks it runs. The time that `RunPending` waits is not counted, nor is it charged as instructions. A wait in which the host's own `Pump` runs script, such as the `then` getter of a result it delivers, is counted as a whole. A globals module, a data file, a config and a manifest that the host loads between steps are held to them too, as every set-up step is ([ADR 0367](adr/0367-every-step-before-the-entry-runs-under-the-runs-limits.md)). A step that evaluates a module, a globals module or a JavaScript or TypeScript manifest, whether an option or a config names it, also runs the promise callbacks that are left, as a module's evaluation does; a data file, a data manifest and a `--global` value run none.
 
 When a limit or a stop request ends an entry, `Aborted` says which, and the engine drops all the work that is left, that of earlier steps included, as [after a run](embedding.md#execution-limits). The engine itself stays usable. An entry that was stopped before it began made nothing, so it leaves the work as it was. [An exception of the host's](embedding.md#error-handling) ends only the code it went through: the other work stays, and a module that it ended no longer waits.
 

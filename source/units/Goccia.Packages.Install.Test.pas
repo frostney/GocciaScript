@@ -16,6 +16,7 @@ uses
   Goccia.HostFileLock,
   Goccia.SHA256,
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
   Goccia.TextEncoding,
 
   Goccia.Capabilities,
@@ -46,6 +47,17 @@ type
       const AMaxBytes: Integer): TGocciaProviderResponse; override;
   end;
 
+  { An installer whose import map is there or not as Answers says, one for each
+    time it asks, then as the last one says: a map removed and put back while
+    the install runs. Asked is the next answer's index. }
+  TChangingImportMapInstaller = class(TGocciaPackageInstaller)
+  protected
+    function ImportMapExists: Boolean; override;
+  public
+    Answers: array of Boolean;
+    Asked: Integer;
+  end;
+
   TInstallTests = class(TTestSuite)
   private
     FProject: string;
@@ -62,7 +74,8 @@ type
     function ReadFile(const AName: string): string;
     function Run(const ARequest: TGocciaInstallRequest;
       const ACapabilities: TGocciaCapabilities;
-      const AEditable: Boolean = True): string;
+      const AEditable: Boolean = True;
+      const AImportMap: string = 'goccia.json'): string;
     function AddRequest(const AKey, ASpec: string): TGocciaInstallRequest;
     function InstallRequest: TGocciaInstallRequest;
     function CacheFile(const ACommit, AName: string): string;
@@ -80,6 +93,8 @@ type
     procedure TestFailedCacheWriteGivesItsReason;
     procedure TestPrefixEntriesPinWhatTheProjectImports;
     procedure TestExplicitImportMapIsNotEdited;
+    procedure TestMissingExplicitImportMapKeepsThePins;
+    procedure TestExplicitImportMapGoneAndBackKeepsThePins;
     procedure TestInstallRefusesBytesThatDifferFromThePin;
     procedure TestAddOfALockedForkCommitIsCaught;
     procedure TestInstallOfALockedForkCommitIsCaughtOnFetch;
@@ -151,6 +166,15 @@ begin
   TryEncodeUTF8(Text, Result.Body, ErrorOffset);
 end;
 
+{ TChangingImportMapInstaller }
+
+function TChangingImportMapInstaller.ImportMapExists: Boolean;
+begin
+  Result := Answers[Asked];
+  if Asked < High(Answers) then
+    Inc(Asked);
+end;
+
 { TInstallTests }
 
 procedure TInstallTests.SetupTests;
@@ -181,6 +205,10 @@ begin
     TestPrefixEntriesPinWhatTheProjectImports);
   Test('An explicit import map is not edited',
     TestExplicitImportMapIsNotEdited);
+  Test('An explicit import map that is not there is a usage error, and the ' +
+    'lockfile keeps its pins', TestMissingExplicitImportMapKeepsThePins);
+  Test('An --import-map gone as it is read and back a moment later is refused',
+    TestExplicitImportMapGoneAndBackKeepsThePins);
   Test('--install refuses fetched bytes that differ from the pin',
     TestInstallRefusesBytesThatDifferFromThePin);
   Test('--add of a key the lockfile pins to a fork commit is caught',
@@ -310,12 +338,12 @@ end;
 
 function TInstallTests.Run(const ARequest: TGocciaInstallRequest;
   const ACapabilities: TGocciaCapabilities;
-  const AEditable: Boolean): string;
+  const AEditable: Boolean; const AImportMap: string): string;
 var
   Installer: TGocciaPackageInstaller;
 begin
   Result := '';
-  Installer := TGocciaPackageInstaller.Create(Path('goccia.json'), AEditable,
+  Installer := TGocciaPackageInstaller.Create(Path(AImportMap), AEditable,
     ACapabilities, FTransport);
   try
     Installer.OnLog := RecordLog;
@@ -949,6 +977,71 @@ begin
   SetLength(Request.UpdateKeys, 1);
   Request.UpdateKeys[0] := 'nosuch';
   Expect<Boolean>(Pos('2: ', Run(Request, TGocciaCapabilities.None)) = 1)
+    .ToBe(True);
+end;
+
+procedure TInstallTests.TestMissingExplicitImportMapKeepsThePins;
+const
+  HIGH_SURROGATE = #$D800;
+var
+  Lock, Outcome: string;
+begin
+  Expect<string>(Run(AddRequest('raylib', KEY_V1 + '/bindings/raylib.ts'),
+    TGocciaCapabilities.None)).ToBe('');
+  Lock := ReadFile('goccia.lock.json');
+  Expect<Boolean>(Pos(KEY_V1, Lock) > 0).ToBe(True);
+  FTransport.FailOnFetch := True;
+  { --import-map=./nope.json: not read as a map with no entries, which would
+    drop every pin and prune the cache }
+  Expect<string>(Run(InstallRequest, TGocciaCapabilities.None, False,
+    'nope.json')).ToBe('2: Import map not found: ' + Path('nope.json'));
+  Expect<string>(ReadFile('goccia.lock.json')).ToBe(Lock);
+  Expect<Boolean>(DirectoryExists(Path(CacheFile(TAG_COMMIT, ''))))
+    .ToBe(True);
+  { a path with an unpaired surrogate names no file (ADR 0372), so neither
+    the map nor the one spelled without the surrogate is read }
+  WriteFile('real.json', '{"imports": {}}');
+  { an exception's message is 8-bit text, which spells the surrogate U+FFFD
+    (print only, as the run's own message) }
+  Outcome := Run(InstallRequest, TGocciaCapabilities.None, False,
+    'real' + HIGH_SURROGATE + '.json');
+  Expect<Boolean>(Pos('2: Import map not found: ' + Path('real'), Outcome) =
+    1).ToBe(True);
+  Expect<Boolean>(Pos('.json (' + HOST_PATH_MALFORMED_REASON + ')',
+    Outcome) > 0).ToBe(True);
+  Expect<string>(ReadFile('goccia.lock.json')).ToBe(Lock);
+end;
+
+procedure TInstallTests.TestExplicitImportMapGoneAndBackKeepsThePins;
+var
+  Installer: TChangingImportMapInstaller;
+  Lock, Outcome: string;
+begin
+  Expect<string>(Run(AddRequest('raylib', KEY_V1 + '/bindings/raylib.ts'),
+    TGocciaCapabilities.None)).ToBe('');
+  Lock := ReadFile('goccia.lock.json');
+  FTransport.FailOnFetch := True;
+  Outcome := '';
+  Installer := TChangingImportMapInstaller.Create(Path('goccia.json'), False,
+    TGocciaCapabilities.None, FTransport);
+  try
+    { there before the install lock, gone as the map is read, back after }
+    Installer.Answers := [True, False, True];
+    try
+      Installer.Run(InstallRequest);
+    except
+      on E: EGocciaInstallError do
+        Outcome := IntToStr(E.ExitCode) + ': ' + E.Message;
+    end;
+    { the third answer was never asked for }
+    Expect<Integer>(Installer.Asked).ToBe(2);
+  finally
+    Installer.Free;
+  end;
+  Expect<string>(Outcome).ToBe('2: Import map not found: ' +
+    Path('goccia.json'));
+  Expect<string>(ReadFile('goccia.lock.json')).ToBe(Lock);
+  Expect<Boolean>(DirectoryExists(Path(CacheFile(TAG_COMMIT, ''))))
     .ToBe(True);
 end;
 

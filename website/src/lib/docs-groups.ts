@@ -66,8 +66,20 @@ const USE: DocsGroup[] = [
         text: "Work on the engine's own values in Pascal: rooting, fast functions, shared bytes, closures.",
       },
       {
+        path: "docs/several-engines.md",
+        text: "More than one engine on a thread: calls between them, their limits, and what is refused.",
+      },
+      {
+        path: "docs/sandbox-host.md",
+        text: "Run untrusted programs over files in memory: fill them, limit the run, see what it changed.",
+      },
+      {
         path: "docs/running-in-steps.md",
         text: "Keep an engine in a host with a loop of its own: calls, timers in real time, waits you can end.",
+      },
+      {
+        path: "docs/late-modules.md",
+        text: "Supply modules when they arrive, such as from a network, and answer for names you did not list.",
       },
       {
         path: "docs/webassembly.md",
@@ -267,6 +279,10 @@ const WORK: DocsGroup[] = [
         text: "Arguments, streams and exit codes of the programs.",
       },
       {
+        path: "docs/contributing/library-interface.md",
+        text: "Change the C interface, its header and its numbers.",
+      },
+      {
         path: "docs/contributing/tooling.md",
         text: "Formatting, compiler traps, fuzzing and memory checks.",
       },
@@ -317,7 +333,7 @@ const WORK: DocsGroup[] = [
       },
       {
         path: "docs/code-placement.md",
-        text: "Tell a real speed change from where the linker put the code.",
+        text: "Tell a real speed change from where the code and its stack sit.",
       },
     ],
   },

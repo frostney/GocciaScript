@@ -14,10 +14,10 @@ program FetchTransportTest;
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
-  Classes, SysUtils, HTTPClient, HTTPTypes, NetworkCancellation,
+  Classes, SysUtils, Goccia.HTTP, HTTPClient.Cancellation, HTTPClient.Connections, HTTPClient.Types,
   Goccia.CapabilityAudit,
   Goccia.Capabilities,
-  Goccia.CLI.SandboxHost,
+  Goccia.Sandbox.Host,
   Goccia.Core,
   Goccia.Sandbox,
   Goccia.Sandbox.Context,
@@ -45,6 +45,8 @@ type
     { mForward: what FetchOverNetwork is given besides }
     Connections: THTTPConnections;
     Cancellation: TNetworkCancellation;
+    { mForward: the request's time, when not 0 }
+    TimeoutMilliseconds: Integer;
     { mTwice: what the first and the second answer returned }
     FirstTaken, SecondTaken: Boolean;
     constructor Create(AMode: TMode);
@@ -206,6 +208,7 @@ begin
       begin
         F := TForwardThread.Create(True);
         F.Request := ARequest;
+        if TimeoutMilliseconds > 0 then F.Request.TimeoutMilliseconds := TimeoutMilliseconds;
         F.Responder := AResponder;
         F.Transport := Self;
         Threads.Add(F);
@@ -341,7 +344,7 @@ begin
   Check(Length(T.Last.Body) = 0, 'no request body');
   Check(T.Last.Redirect = hrmFollow, 'redirect follow by default');
   Check(T.Last.TimeoutMilliseconds = 0, 'no deadline without a timeout or a signal timeout');
-  Check(T.Last.MaxResponseBytes = DEFAULT_MAX_RESPONSE_BODY_BYTES, 'the resolved default ceiling');
+  Check(T.Last.MaxResponseBytes = DEFAULT_FETCH_RESPONSE_BYTES, 'the resolved default ceiling');
   Check(T.Last.Capabilities.AllowsNetHost('example.test', 80), 'the engine''s capability set');
 
   { the redirect mode, a HEAD request, the run's deadline and a signal timeout, the ceiling the engine sets }
@@ -552,8 +555,10 @@ begin
   Check(Pos('threw TypeError', RunWith(Ref, 'await fetch("ftp://example.test/x");')) = 1,
     'an unsupported scheme is the client''s TypeError');
   Out_ := RunWith(Ref, 'await fetch("http://[2606:4700::1%25eth0]:8080/");', 0, 0, True);
-  Check(Pos('threw TypeError: Scoped IPv6 literals are not supported by HTTP', Out_) = 1,
-    'a scoped IPv6 literal is the client''s refusal: ' + Out_);
+  { the URL Standard refuses a zone identifier in an IPv6 literal, so fetch() rejects the URL once net allows its
+    host (ADR 0374); the client's own refusal of it stays behind that }
+  Check(Pos('threw TypeError: Invalid fetch URL', Out_) = 1,
+    'a scoped IPv6 literal is an invalid URL: ' + Out_);
   Out_ := RunWith(Ref, 'await fetch("http://example.test/x", { headers: { "x-a": "a\u0001b" } });');
   Check(Pos('threw TypeError', Out_) = 1, 'a header value with a control character is the client''s refusal: ' + Out_);
   Check(T.Calls = 0, 'the transport never sees a refused request');
@@ -685,6 +690,9 @@ begin
     ' return seen;'),
     '["PUT","PUT","PATCH","PATCH","DELETE","DELETE"]', 'forwarded PUT, PATCH and DELETE requests with their bodies');
   Check(T.Last.Method = 'DELETE', 'the transport received method DELETE');
+  T.TimeoutMilliseconds := 200;
+  Expect(RunWith(Ref, 'await fetch(base + "/sleep/5000/late");'), 'threw TypeError: HTTP request timed out',
+    'a forwarded request past its time');
   T.WaitThreads;
 end;
 
@@ -709,7 +717,7 @@ var T: TTestTransport; Ref: IGocciaFetchTransport; First: string; Canceller: TCa
 begin
   T := TTestTransport.Create(mForward);
   Ref := T;
-  T.Connections := CreateHTTPConnections;
+  T.Connections := THTTPConnectionPool.Create;
   try
     First := RunWith(Ref, READ_PORT_SCRIPT);
     Expect(RunWith(Ref, READ_PORT_SCRIPT), First, 'the next engine''s request uses the connection the first one left');

@@ -6,8 +6,8 @@ const
     '// Goccia.Modules asks Goccia.HostAPI''s hook, which calls shared.loadHostModule(key, filePath): undefined for no host'#10 +
     '// module, the source text, or the export names and values interleaved. Called first, with the global object, the'#10 +
     '// host''s natives (n) and the preludes'' shared internals; gives the other preludes Web IDL''s conversions of a string'#10 +
-    '// argument and of a sequence (shared.toDOMString, toUSVString and sequenceOf), and the check that an array''s iteration'#10 +
-    '// and another built-in''s are still the built-in ones (shared.iterationIntact).'#10 +
+    '// argument, of a sequence and of a dictionary (shared.toDOMString, toUSVString, sequenceOf and dictionary), and the'#10 +
+    '// check that an array''s iteration and another built-in''s are still the built-in ones (shared.iterationIntact).'#10 +
     '(function (G, n, shared) {'#10 +
     '  ''use strict'';'#10 +
     '  // what the functions below call, captured before any script runs: a module imported after a script changed a'#10 +
@@ -20,6 +20,7 @@ const
     '  const StringPrototypeSlice = uncurryThis(String.prototype.slice), StringPrototypeToLowerCase = uncurryThis(String.prototype.toLowerCase);'#10 +
     '  const StringPrototypeStartsWith = uncurryThis(String.prototype.startsWith), StringPrototypeIncludes = uncurryThis(String.prototype.includes);'#10 +
     '  const StringPrototypeSplit = uncurryThis(String.prototype.split), StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt);'#10 +
+    '  const StringPrototypeIsWellFormed = uncurryThis(String.prototype.isWellFormed);'#10 +
     '  const ArrayPrototypeJoin = uncurryThis(Array.prototype.join), ArrayPrototypePop = uncurryThis(Array.prototype.pop);'#10 +
     '  // RegExp.prototype.exec that leaves RegExp.$1, lastMatch and the others as the script''s last match set them (#2649)'#10 +
     '  const RegExpPrototypeExec = n.regexpExec;'#10 +
@@ -98,9 +99,50 @@ const
     '      append(items, convert(r.value));'#10 +
     '    }'#10 +
     '  };'#10 +
+    '  // Web IDL dictionary conversion: dictionary(name, layers...) takes the members of a dictionary and of those it'#10 +
+    '  // inherits from, one object per dictionary and the least derived first, each member''s value its conversion'#10 +
+    '  // (convert(value, what)) or null for an `any` member, and returns the conversion of a value to that dictionary:'#10 +
+    '  // convert(v, what). Undefined and null are the empty dictionary and any other value that is not an object a TypeError.'#10 +
+    '  // Each member is then read once and converted before the next is read: the inherited dictionaries'' members first,'#10 +
+    '  // each dictionary''s in lexicographic order of their names (code units), as Web IDL orders them. The result has no'#10 +
+    '  // prototype and holds the members whose value is not undefined; defaults are the caller''s. what opens the messages'#10 +
+    '  // ("construct ''Response''")'#10 +
+    '  const dictionary = (name, ...layers) => {'#10 +
+    '    const names = [], converts = [];'#10 +
+    '    for (let l = 0; l < layers.length; l++) {'#10 +
+    '      const keys = ObjectKeys(layers[l]), from = names.length;'#10 +
+    '      // (an insertion sort into place: the members are few, and a script cannot reach it)'#10 +
+    '      for (let i = 0; i < keys.length; i++) {'#10 +
+    '        let j = names.length;'#10 +
+    '        append(names, keys[i]);'#10 +
+    '        append(converts, layers[l][keys[i]]);'#10 +
+    '        for (; j > from && names[j - 1] > keys[i]; j--) {'#10 +
+    '          names[j] = names[j - 1];'#10 +
+    '          converts[j] = converts[j - 1];'#10 +
+    '        }'#10 +
+    '        names[j] = keys[i];'#10 +
+    '        converts[j] = layers[l][keys[i]];'#10 +
+    '      }'#10 +
+    '    }'#10 +
+    '    const count = names.length;'#10 +
+    '    return (v, what) => {'#10 +
+    '      const r = { __proto__: null };'#10 +
+    '      if (v === undefined || v === null) return r;'#10 +
+    '      if (!isObject(v)) throw new TypeError(`Failed to ${what}: The provided value is not of type ''${name}''.`);'#10 +
+    '      for (let i = 0; i < count; i++) {'#10 +
+    '        const k = names[i], x = v[k];'#10 +
+    '        if (x !== undefined) {'#10 +
+    '          const c = converts[i];'#10 +
+    '          r[k] = c === null ? x : c(x, what);'#10 +
+    '        }'#10 +
+    '      }'#10 +
+    '      return r;'#10 +
+    '    };'#10 +
+    '  };'#10 +
     '  shared.toDOMString = toDOMString;'#10 +
     '  shared.toUSVString = toUSVString;'#10 +
     '  shared.sequenceOf = sequenceOf;'#10 +
+    '  shared.dictionary = dictionary;'#10 +
     '  shared.iterationIntact = iterationIntact;'#10 +
     ''#10 +
     '  const registry = Object.create(null);'#10 +
@@ -221,17 +263,24 @@ const
     '  const virtualKeys = Object.create(null);'#10 +
     '  const isRelative = (a) => StringPrototypeStartsWith(a, ''./'') || StringPrototypeStartsWith(a, ''../'');'#10 +
     '  const joinPath = (dir, rel) => {'#10 +
+    '    // a segment with a NUL or an unpaired surrogate names no file, and folding a ''..'' after it would name the file'#10 +
+    '    // after it: each ''..'' that follows such a segment is kept, so the address shadows no file (ADR 0372)'#10 +
+    '    const malformed = StringPrototypeIncludes(rel, ''\0'') || !StringPrototypeIsWellFormed(rel);'#10 +
     '    // a Windows directory (C:\dir, \\server\share): joined as the host''s resolver spells the paths it resolves,'#10 +
     '    // so that an import of the file meets this key'#10 +
-    '    if (StringPrototypeIncludes(dir, ''\\'') || RegExpPrototypeExec(/^[A-Za-z]:/, dir) !== null) {'#10 +
+    '    if (!malformed && (StringPrototypeIncludes(dir, ''\\'') || RegExpPrototypeExec(/^[A-Za-z]:/, dir) !== null)) {'#10 +
     '      const expanded = n.expandPath(dir, rel);'#10 +
     '      if (expanded !== '''') return expanded;'#10 +
     '    }'#10 +
     '    const parts = StringPrototypeSplit(dir, ''/''), segs = StringPrototypeSplit(rel, ''/'');'#10 +
+    '    let afterMalformed = false;'#10 +
     '    for (let i = 0; i < segs.length; i++) {'#10 +
     '      const seg = segs[i];'#10 +
-    '      if (seg === ''..'') ArrayPrototypePop(parts);'#10 +
-    '      else if (seg !== ''.'' && seg !== '''') append(parts, seg);'#10 +
+    '      if (seg === ''..'' && !afterMalformed) ArrayPrototypePop(parts);'#10 +
+    '      else if (seg !== ''.'' && seg !== '''') {'#10 +
+    '        append(parts, seg);'#10 +
+    '        if (StringPrototypeIncludes(seg, ''\0'') || !StringPrototypeIsWellFormed(seg)) afterMalformed = true;'#10 +
+    '      }'#10 +
     '    }'#10 +
     '    return ArrayPrototypeJoin(parts, ''/'') || ''/'';'#10 +
     '  };'#10 +

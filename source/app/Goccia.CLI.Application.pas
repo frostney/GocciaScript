@@ -13,9 +13,11 @@ uses
   Goccia.Application,
   Goccia.Capabilities,
   Goccia.CapabilityAudit,
+  Goccia.CLI.Arguments,
   Goccia.CLI.ConfigFile,
   Goccia.CLI.FileSettings,
   Goccia.CLI.Options,
+  Goccia.CLI.OptionTraits,
   Goccia.CLI.Permissions,
   Goccia.CLI.StandardDescriptors,
   Goccia.CLI.Stdin,
@@ -46,7 +48,7 @@ type
     FCoverageOptions: TGocciaCoverageOptions;
     FProfilerOptions: TGocciaProfilerOptions;
     FSandboxOptions: TGocciaSandboxOptions;
-    FOwnedOptions: TOptionBaseList;
+    FOwnedOptions: TOptionList;
     FAllOptions: TOptionArray;
     FSourceRegistry: TGocciaSourceRegistry;
     FRootConfigPath: string;
@@ -357,10 +359,9 @@ uses
   Generics.Collections,
   Math,
 
-  CLI.Parser,
+  CLI.Help,
   CLI.Units,
 
-  Goccia.CLI.Help,
   Goccia.Coverage,
   Goccia.DataTree,
   Goccia.DiagnosticPaths,
@@ -565,7 +566,7 @@ end;
 constructor TGocciaCLIApplication.Create(const AName: string);
 begin
   inherited Create(AName);
-  FOwnedOptions := TOptionBaseList.Create(True);
+  FOwnedOptions := TOptionList.Create;
   FEngineOptions := nil;
   FCoverageOptions := nil;
   FProfilerOptions := nil;
@@ -635,8 +636,8 @@ begin
     TRUST_GROUP);
   FAcceptConfigPermissions := TFlagOption.Create(
     ACCEPT_CONFIG_PERMISSIONS_FLAG,
-    'Apply config permission requests for this run without trusting them ' +
-    '(short: -P)', TRUST_GROUP);
+    'Apply config permission requests for this run without trusting them',
+    TRUST_GROUP);
   FAcceptConfigPermissions.ShortName := ACCEPT_CONFIG_PERMISSIONS_SHORT_FLAG;
   FIgnoreConfigPermissions := TFlagOption.Create(
     IGNORE_CONFIG_PERMISSIONS_FLAG,
@@ -793,7 +794,7 @@ end;
 procedure TGocciaCLIApplication.BuildAllOptions;
 var
   Combined: array of TOptionArray;
-  Count, I: Integer;
+  Count: Integer;
 begin
   Count := 0;
   SetLength(Combined, 5);
@@ -822,13 +823,8 @@ begin
     Inc(Count);
   end;
 
-  if FOwnedOptions.Count > 0 then
-  begin
-    SetLength(Combined[Count], FOwnedOptions.Count);
-    for I := 0 to FOwnedOptions.Count - 1 do
-      Combined[Count][I] := FOwnedOptions[I];
-    Inc(Count);
-  end;
+  Combined[Count] := FOwnedOptions.Options;
+  Inc(Count);
 
   SetLength(Combined, Count);
   FAllOptions := ConcatOptions(Combined);
@@ -1300,9 +1296,9 @@ begin
       Continue;
     { Relative to the file that wrote it, like a permission scope. }
     if IsAbsoluteFilePath(Value) then
-      Path := ExpandFileName(Value)
+      Path := ExpandHostFileName(Value)
     else
-      Path := ExpandFileName(IncludeTrailingPathDelimiter(
+      Path := ExpandHostFileName(IncludeTrailingPathDelimiter(
         ExtractFileDir(Entry.SourcePath)) + Value);
     ConfineConfigOutputPath(Value, Path, Entry.SourcePath, Key,
       Option.LongName);
@@ -1753,9 +1749,9 @@ begin
   for I := 0 to High(Entries) do
   begin
     if IsAbsoluteFilePath(Entries[I].Value) then
-      Path := ExpandFileName(Entries[I].Value)
+      Path := ExpandHostFileName(Entries[I].Value)
     else
-      Path := ExpandFileName(IncludeTrailingPathDelimiter(
+      Path := ExpandHostFileName(IncludeTrailingPathDelimiter(
         ExtractFileDir(Entries[I].SourcePath)) + Entries[I].Value);
     AInputs.Add(AOption.LongName + '=' + Path);
   end;
@@ -1784,9 +1780,9 @@ begin
        (FRootConfigEntries[I].Value <> '') then
     begin
       if IsAbsoluteFilePath(FRootConfigEntries[I].Value) then
-        Path := ExpandFileName(FRootConfigEntries[I].Value)
+        Path := ExpandHostFileName(FRootConfigEntries[I].Value)
       else
-        Path := ExpandFileName(IncludeTrailingPathDelimiter(ExtractFileDir(
+        Path := ExpandHostFileName(IncludeTrailingPathDelimiter(ExtractFileDir(
           FRootConfigEntries[I].SourcePath)) + FRootConfigEntries[I].Value);
       AInputs.Add(FEngineOptions.ModuleManifests.LongName + '=' + Path);
     end;
@@ -2076,6 +2072,7 @@ begin
 
   FJobs := TIntegerOption.Create('jobs', 'Number of parallel worker threads');
   FJobs.ShortName := 'j';
+  FJobs.AllowAttachedShortValue := True;
 
   FLog := TStringOption.Create('log', 'Write console output to a log file');
   FAuditLog := TStringOption.Create('audit-log',

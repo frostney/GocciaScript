@@ -4,6 +4,9 @@
 **Area:** `runtime`
 **Related:** [ADR 0031](0031-fetch-only-async-io.md), [ADR 0146](0146-embedder-fetch-transport.md)
 
+**Refined by [ADR 0387](0387-a-thread-holds-several-engines-and-a-call-makes-its-own-current.md):** a thread can have several engines, and
+the cap of 16 is each engine's.
+
 ## Context
 
 Each host thread runs at most 16 fetch requests at once, one worker thread

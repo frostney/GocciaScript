@@ -5,6 +5,8 @@ unit Goccia.RegExp.Compiler;
 interface
 
 uses
+  SysUtils,
+
   Goccia.RegExp.&Program;
 
 type
@@ -69,6 +71,15 @@ var
   RegExpIdentityK: Boolean = False;
 
 type
+  { A limit of the compiler, not a SyntaxError of the pattern: how large its
+    program is, how deep it nests, or a repetition count. Its own class, so
+    that a caller tells it apart by its kind, never by the message, which
+    quotes the pattern. }
+  ERegExpLimit = class(EConvertError);
+  { A repetition count beyond what the compiler copies. A literal that has one
+    is no early error (it throws when it is evaluated). }
+  ERegExpQuantifierLimit = class(ERegExpLimit);
+
   TRegExpWorkspaceCheck = procedure(const ABytes: Int64);
   { A look at the caller's limits, made every REGEXP_STEP_WORK characters the
     compile reads or instructions it writes; it stops the compile by raising. }
@@ -99,7 +110,6 @@ implementation
 
 uses
   Math,
-  SysUtils,
 
   Goccia.Identifier,
   Goccia.NestingLimit,
@@ -197,6 +207,10 @@ type
     FAltStackDepth: Integer;
     FModifier: TModifierState;
     FUnicode: Boolean;
+    { a repetition count beyond REGEXP_MAX_QUANTIFIER_BOUND was read: Compile
+      raises ERegExpQuantifierLimit once the rest of the pattern has compiled,
+      so a syntax error anywhere in the pattern is reported as one (#3122) }
+    FQuantifierLimitHit: Boolean;
     FUnicodeSets: Boolean;
     // CompileRegExp's AMatchCodePoints: the program reads code points, as
     // FUnicode's does, with FUnicode's syntax and case folding left off.
@@ -581,16 +595,21 @@ end;
 // emitted instruction, can be inlined: in FPC 3.2.2 a function that raises
 // gets a full frame and is not inlined (docs/core-patterns.md, "Managed
 // Locals on Hot Paths").
+type
+  { the program past the compiler's size: Compile tells it apart from a syntax error, as a program it meets after a
+    count past the limit is the limit's (#3122) }
+  ERegExpTooLarge = class(ERegExpLimit);
+
 procedure RaiseRegExpTooLarge;
 begin
-  raise EConvertError.Create(SErrorRegExpTooLarge);
+  raise ERegExpTooLarge.Create(SErrorRegExpTooLarge);
 end;
 
 procedure RaiseRegExpNestingLimit(const ADepth: Integer);
 begin
   if ADepth > MAX_NESTING_DEPTH then
-    raise EConvertError.CreateFmt(SErrorRegExpNestingLimit, [MAX_NESTING_DEPTH]);
-  raise EConvertError.Create(SErrorRegExpNestingStack);
+    raise ERegExpLimit.CreateFmt(SErrorRegExpNestingLimit, [MAX_NESTING_DEPTH]);
+  raise ERegExpLimit.Create(SErrorRegExpNestingStack);
 end;
 
 procedure TRegExpCompiler.EnterNesting;
@@ -3826,10 +3845,16 @@ begin
     Emit(EncodeOp(RX_FAIL));
     Exit;
   end;
-  if (MinCount > REGEXP_MAX_QUANTIFIER_BOUND) or
+  { once a count is past the limit the program is never used, so no later
+    repetition is copied either: a copy could meet another size limit and
+    make a pattern that only has the limit an early error }
+  if FQuantifierLimitHit or (MinCount > REGEXP_MAX_QUANTIFIER_BOUND) or
      (MaxCount > REGEXP_MAX_QUANTIFIER_BOUND) then
-    raise EConvertError.Create(
-      'Invalid regular expression: quantifier bound too large');
+  begin
+    { the atom stays as one copy }
+    FQuantifierLimitHit := True;
+    Exit;
+  end;
   try
     CheckTableResize(0, BodyLen, SizeOf(UInt32));
     SetLength(BodyCode, BodyLen);
@@ -4360,7 +4385,18 @@ var
 begin
   PreScanNamedGroups;
   ValidateNamedGroups;
-  CompilePattern;
+  try
+    CompilePattern;
+  except
+    { code written before a count past the limit can still make the program too large: the pattern met the limit
+      first, so it is the limit's error, as when nothing after it is copied }
+    on ERegExpTooLarge do
+      if not FQuantifierLimitHit then
+        raise;
+  end;
+  if FQuantifierLimitHit then
+    raise ERegExpQuantifierLimit.Create(
+      'Invalid regular expression: quantifier bound too large');
   SetLength(FCode, FCodeLen);
   { from zeroed memory, padding included (see ClearStartCheck) }
   Result := Default(TRegExpProgram);

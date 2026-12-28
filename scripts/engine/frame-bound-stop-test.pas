@@ -30,7 +30,7 @@ program FrameBoundStopTest;
     next call itself.
   - Where the run sets its bound: the entry's own frame is the call after the write. A request there was put in
     force again before this program existed; its case guards that.
-  - Where a memory refusal is delivered: under a memory limit the script keeps more than the limit in arrays it
+  - Where a memory refusal is delivered: under a memory limit the script keeps more than the limit in objects it
     fills one statement after another, so a refusal waits, and then asks for an ArrayBuffer, whose reservation is
     refused with that refusal as an error the script catches. Its catch block makes the call after the write. A
     request there ends the run before the catch block, because a native's error is not handed to a catch once the
@@ -59,8 +59,10 @@ const
   { how long the engine's thread waits inside the window for the stop: a wide margin for a busy machine }
   STOP_WAIT_MS = 20000;
   MEMORY_LIMIT = 8 * 1024 * 1024;
-  { what the script keeps before it asks for the ArrayBuffer: arrays of empty objects. The heap passes the limit
-    between the 30th array and the 35th, and the rest is margin }
+  { what the script keeps before it asks for the ArrayBuffer: objects of empty objects, stored into an array made with
+    room for them all. An object's property slots grow unreserved, so the refusal waits; an array's growth, a long
+    literal's included, is reserved first and would throw it at once (#3655). The heap passes the limit between the
+    30th object and the 35th, and the rest is margin }
   REFUSAL_ARRAYS = 60;
   REFUSAL_OBJECTS = 2000;
 
@@ -250,10 +252,12 @@ var
   Objects, Source: UnicodeString;
   I: Integer;
 begin
-  Objects := '[{}';
-  for I := 2 to REFUSAL_OBJECTS do Objects := Objects + ',{}';
-  Objects := Objects + ']';
-  Source := 'const next = () => { entered(); }; const keep = [];';
+  Objects := '{p1:{}';
+  for I := 2 to REFUSAL_OBJECTS do Objects := Objects + ',p' + UnicodeString(IntToStr(I)) + ':{}';
+  Objects := Objects + '}';
+  Source := 'const next = () => { entered(); }; const keep = [0';
+  for I := 2 to REFUSAL_ARRAYS do Source := Source + ',0';
+  Source := Source + '];';
   for I := 0 to REFUSAL_ARRAYS - 1 do
     Source := Source + 'keep[' + UnicodeString(IntToStr(I)) + '] = ' + Objects + ';';
   Source := Source + 'try { new ArrayBuffer(1024); } catch (e) { reached(); next(); }';

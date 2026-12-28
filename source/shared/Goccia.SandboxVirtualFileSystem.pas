@@ -269,6 +269,13 @@ function SandboxUnixNanosecondsToDateTime(
 { APath with each '\' replaced by '/', code unit by code unit: the text
   stays UTF-16 and nothing else in it changes. }
 function NormalizeSandboxPathSeparators(const APath: string): string;
+{ Path texts, with either separator: none of these looks at the files or
+  resolves '.' and '..'. APath from the root when it is relative. }
+function EnsureSandboxAbsolute(const APath: string): string;
+function SandboxPathHasTrailingSeparator(const APath: string): Boolean;
+function SandboxJoinPath(const ABase, AName: string): string;
+{ '/' for a path at the root, and for the root. }
+function SandboxParentPath(const APath: string): string;
 
 { The order of sandbox names and paths: by Unicode code point, which for
   well-formed text is the order of their UTF-8 bytes, compared code unit by
@@ -319,6 +326,44 @@ begin
   for Index := 1 to Length(Result) do
     if Result[Index] = AlternatePathSeparator then
       Result[Index] := PathSeparator;
+end;
+
+function EnsureSandboxAbsolute(const APath: string): string;
+begin
+  Result := NormalizeSandboxPathSeparators(APath);
+  if (Result = '') or (Result[1] <> PathSeparator) then
+    Result := PathSeparator + Result;
+end;
+
+function SandboxPathHasTrailingSeparator(const APath: string): Boolean;
+var
+  Path: string;
+begin
+  Path := NormalizeSandboxPathSeparators(APath);
+  Result := (Path <> '') and (Path[Length(Path)] = PathSeparator);
+end;
+
+function SandboxJoinPath(const ABase, AName: string): string;
+begin
+  Result := NormalizeSandboxPathSeparators(ABase);
+  if Result <> PathSeparator then
+    Result := Result + PathSeparator;
+  Result := Result + AName;
+end;
+
+function SandboxParentPath(const APath: string): string;
+var
+  Path: string;
+  SlashIndex: Integer;
+begin
+  Path := NormalizeSandboxPathSeparators(APath);
+  SlashIndex := Length(Path);
+  while (SlashIndex > 1) and (Path[SlashIndex] <> PathSeparator) do
+    Dec(SlashIndex);
+  if SlashIndex > 1 then
+    Result := Copy(Path, 1, SlashIndex - 1)
+  else
+    Result := PathSeparator;
 end;
 
 const

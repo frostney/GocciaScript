@@ -3,8 +3,8 @@
 // Goccia.Modules asks Goccia.HostAPI's hook, which calls shared.loadHostModule(key, filePath): undefined for no host
 // module, the source text, or the export names and values interleaved. Called first, with the global object, the
 // host's natives (n) and the preludes' shared internals; gives the other preludes Web IDL's conversions of a string
-// argument and of a sequence (shared.toDOMString, toUSVString and sequenceOf), and the check that an array's iteration
-// and another built-in's are still the built-in ones (shared.iterationIntact).
+// argument, of a sequence and of a dictionary (shared.toDOMString, toUSVString, sequenceOf and dictionary), and the
+// check that an array's iteration and another built-in's are still the built-in ones (shared.iterationIntact).
 (function (G, n, shared) {
   'use strict';
   // what the functions below call, captured before any script runs: a module imported after a script changed a
@@ -17,6 +17,7 @@
   const StringPrototypeSlice = uncurryThis(String.prototype.slice), StringPrototypeToLowerCase = uncurryThis(String.prototype.toLowerCase);
   const StringPrototypeStartsWith = uncurryThis(String.prototype.startsWith), StringPrototypeIncludes = uncurryThis(String.prototype.includes);
   const StringPrototypeSplit = uncurryThis(String.prototype.split), StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt);
+  const StringPrototypeIsWellFormed = uncurryThis(String.prototype.isWellFormed);
   const ArrayPrototypeJoin = uncurryThis(Array.prototype.join), ArrayPrototypePop = uncurryThis(Array.prototype.pop);
   // RegExp.prototype.exec that leaves RegExp.$1, lastMatch and the others as the script's last match set them (#2649)
   const RegExpPrototypeExec = n.regexpExec;
@@ -95,9 +96,50 @@
       append(items, convert(r.value));
     }
   };
+  // Web IDL dictionary conversion: dictionary(name, layers...) takes the members of a dictionary and of those it
+  // inherits from, one object per dictionary and the least derived first, each member's value its conversion
+  // (convert(value, what)) or null for an `any` member, and returns the conversion of a value to that dictionary:
+  // convert(v, what). Undefined and null are the empty dictionary and any other value that is not an object a TypeError.
+  // Each member is then read once and converted before the next is read: the inherited dictionaries' members first,
+  // each dictionary's in lexicographic order of their names (code units), as Web IDL orders them. The result has no
+  // prototype and holds the members whose value is not undefined; defaults are the caller's. what opens the messages
+  // ("construct 'Response'")
+  const dictionary = (name, ...layers) => {
+    const names = [], converts = [];
+    for (let l = 0; l < layers.length; l++) {
+      const keys = ObjectKeys(layers[l]), from = names.length;
+      // (an insertion sort into place: the members are few, and a script cannot reach it)
+      for (let i = 0; i < keys.length; i++) {
+        let j = names.length;
+        append(names, keys[i]);
+        append(converts, layers[l][keys[i]]);
+        for (; j > from && names[j - 1] > keys[i]; j--) {
+          names[j] = names[j - 1];
+          converts[j] = converts[j - 1];
+        }
+        names[j] = keys[i];
+        converts[j] = layers[l][keys[i]];
+      }
+    }
+    const count = names.length;
+    return (v, what) => {
+      const r = { __proto__: null };
+      if (v === undefined || v === null) return r;
+      if (!isObject(v)) throw new TypeError(`Failed to ${what}: The provided value is not of type '${name}'.`);
+      for (let i = 0; i < count; i++) {
+        const k = names[i], x = v[k];
+        if (x !== undefined) {
+          const c = converts[i];
+          r[k] = c === null ? x : c(x, what);
+        }
+      }
+      return r;
+    };
+  };
   shared.toDOMString = toDOMString;
   shared.toUSVString = toUSVString;
   shared.sequenceOf = sequenceOf;
+  shared.dictionary = dictionary;
   shared.iterationIntact = iterationIntact;
 
   const registry = Object.create(null);
@@ -218,17 +260,24 @@
   const virtualKeys = Object.create(null);
   const isRelative = (a) => StringPrototypeStartsWith(a, './') || StringPrototypeStartsWith(a, '../');
   const joinPath = (dir, rel) => {
+    // a segment with a NUL or an unpaired surrogate names no file, and folding a '..' after it would name the file
+    // after it: each '..' that follows such a segment is kept, so the address shadows no file (ADR 0372)
+    const malformed = StringPrototypeIncludes(rel, '\0') || !StringPrototypeIsWellFormed(rel);
     // a Windows directory (C:\dir, \\server\share): joined as the host's resolver spells the paths it resolves,
     // so that an import of the file meets this key
-    if (StringPrototypeIncludes(dir, '\\') || RegExpPrototypeExec(/^[A-Za-z]:/, dir) !== null) {
+    if (!malformed && (StringPrototypeIncludes(dir, '\\') || RegExpPrototypeExec(/^[A-Za-z]:/, dir) !== null)) {
       const expanded = n.expandPath(dir, rel);
       if (expanded !== '') return expanded;
     }
     const parts = StringPrototypeSplit(dir, '/'), segs = StringPrototypeSplit(rel, '/');
+    let afterMalformed = false;
     for (let i = 0; i < segs.length; i++) {
       const seg = segs[i];
-      if (seg === '..') ArrayPrototypePop(parts);
-      else if (seg !== '.' && seg !== '') append(parts, seg);
+      if (seg === '..' && !afterMalformed) ArrayPrototypePop(parts);
+      else if (seg !== '.' && seg !== '') {
+        append(parts, seg);
+        if (StringPrototypeIncludes(seg, '\0') || !StringPrototypeIsWellFormed(seg)) afterMalformed = true;
+      }
     }
     return ArrayPrototypeJoin(parts, '/') || '/';
   };

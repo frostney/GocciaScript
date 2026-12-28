@@ -15,6 +15,9 @@ const
   // Node's wording.
   SErrorUndefinedVariable = '%s is not defined';
 
+  // Syntax errors of destructuring assignment.
+  SErrorRestElementDefault = 'Rest element may not have a default initializer';
+
   // Type errors — function calls.
   // One form for every non-callable callee: what goes in the slot is the
   // callee as the author wrote it when that is known, and the runtime type
@@ -940,16 +943,16 @@ const
   SErrorMapGroupByRequiresIterable = 'Map.groupBy requires an iterable as first argument';
   SErrorMapGroupByRequiresCallback = 'Map.groupBy requires a callback function as second argument';
   SErrorMathClampInvalidRange = 'Invalid range in Math.clamp';
-  SErrorSemverInvalidIncrement = 'invalid increment';
+  SErrorSemverInvalidIncrement = 'invalid increment argument: %s';
   SErrorJSON5StringifyError = 'JSON5.stringify error: %s';
 
   // GC memory limit
   SErrorMemoryLimitExceeded = 'Allocation failed: GC heap size exceeds the configured memory limit';
 
   // Fetch API
-  SErrorFetchRequiresURL = 'fetch requires a URL argument';
+  SErrorFetchRequiresURL = 'Failed to execute ''fetch'': 1 argument required, but only 0 present.';
   SErrorFetchUnsupportedMethod = 'fetch does not support method ''%s''; only GET, HEAD, POST, PUT, PATCH (in upper case), and DELETE are allowed';
-  SErrorFetchInvalidRedirect = 'fetch redirect option ''%s'' is not a valid redirect mode';
+  SErrorFetchInvalidRedirect = 'Failed to %s: The provided value ''%s'' is not a valid enum value of type RequestRedirect.';
   SErrorHeadersNotHeaders = 'Headers method called on non-Headers object';
   SErrorHeadersForEachNotCallable = 'Headers.prototype.forEach: callback is not a function';
   SErrorResponseNotResponse = 'Response method called on non-Response object';

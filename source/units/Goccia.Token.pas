@@ -105,6 +105,20 @@ type
     property TemplateValue: TGocciaTemplateTokenValue read GetTemplateValue;
   end;
 
+  // A truncation of a token list (TGocciaTokenList.KeptSince): its number and
+  // how many tokens it kept.
+  TGocciaTokenTruncation = record
+    Stamp: Integer;
+    Kept: Integer;
+  end;
+
+  // The `/`, `/=` and regular expression tokens in a run of the token list
+  // (TGocciaTokenList.SlashRun): how many there are, and the serials of the
+  // first and the last, or -1 when there are none.
+  TGocciaSlashRun = record
+    Count, First, Last: Integer;
+  end;
+
   // The lexer's tokens in source order. Tokens are only ever removed from the
   // end (a lexer checkpoint rewinds), so token I lives in chunk I div
   // TOKEN_CHUNK at I mod TOKEN_CHUNK.
@@ -112,6 +126,8 @@ type
   private const
     TOKEN_CHUNK_BITS = 12;
     TOKEN_CHUNK = 1 shl TOKEN_CHUNK_BITS;
+    // How many more slots FSlashTokens takes than twice its length.
+    SLASH_TOKENS_GROWTH = 16;
   private
     FCount: Integer;
     FChunks: array of PGocciaTokenRec;
@@ -119,6 +135,22 @@ type
     FOwner: Word;
     FTemplateTokens: array of TGocciaToken;
     FTemplateValues: array of PGocciaTemplateTokenValue;
+    // Each removal of tokens from the end is a truncation, numbered from 1
+    // (TruncationStamp). FTruncations keeps, for KeptSince, those that no
+    // later truncation kept fewer tokens than: their stamps and their kept
+    // counts both rise from the first entry to the last.
+    FTruncationStamp: Integer;
+    FTruncations: array of TGocciaTokenTruncation;
+    FTruncationCount: Integer;
+    // The indices of the `/`, `/=` and regular expression tokens (SlashRun),
+    // in order, and the serial each was given when it was added. A serial is
+    // never given twice, so a token removed and lexed again gets a new one.
+    FSlashTokens: array of Integer;
+    FSlashSerials: array of Integer;
+    FSlashTokenCount: Integer;
+    FNextSlashSerial: Integer;
+    procedure NoteTruncation(const AKept: Integer);
+    procedure NoteSlashToken(const AType: TGocciaTokenType); inline;
     function GetItem(const AIndex: Integer): TGocciaToken;
     function NewSlot: TGocciaToken; inline;
     function FindTemplate(const AToken: TGocciaToken): PGocciaTemplateTokenValue;
@@ -134,8 +166,16 @@ type
     function AddTemplate(const AType: TGocciaTokenType;
       const ACooked, ARaw: string; const ACookedValid: Boolean;
       const AStartOffset, AEndOffset: Integer): TGocciaToken;
+    // The value of the template token AToken for a reader that asks for some
+    // of the list's template tokens in source order. ANext, 0 at first, is
+    // where the search goes on, so all of them together cost one walk of the
+    // table; TGocciaTokenRec.TemplateValue searches from its end each time.
+    function TemplateValueInOrder(const AToken: TGocciaToken;
+      var ANext: Integer): TGocciaTemplateTokenValue;
     // Only the last token can be deleted.
     procedure Delete(const AIndex: Integer);
+    // Deletes the tokens from index ACount on, as one truncation.
+    procedure Truncate(const ACount: Integer);
     procedure Clear;
     // Clear, keeping the token storage for the next tokens
     procedure Reset;
@@ -153,6 +193,24 @@ type
     // token still points back at the opening one: deleting the closer, or
     // any token before it, deletes the closer too.
     function GroupClose(const AOpenIndex: Integer): Integer; inline;
+    // The fewest tokens any truncation after the one numbered AStamp kept
+    // (Delete, Truncate, Reset, Clear), or High(Integer) when none came
+    // after it. A reader that saw the first N tokens when TruncationStamp
+    // was AStamp sees the same tokens while KeptSince(AStamp) >= N: a token
+    // is only ever replaced after a truncation removed it.
+    function KeptSince(const AStamp: Integer): Integer;
+    property TruncationStamp: Integer read FTruncationStamp;
+    // The `/`, `/=` and regular expression tokens after AAfter and before
+    // ABefore: the tokens a scan lexes under the goal it guesses from the
+    // token before. Every other token reads the same for each reader (the
+    // part of a template after a substitution is lexed only under the
+    // template-tail goal). Tokens are removed from the end only, so two runs
+    // with the same first and last serial hold the same tokens, and so do all
+    // the tokens before the last of them.
+    function SlashRun(const AAfter, ABefore: Integer): TGocciaSlashRun;
+    // Whether a template token, one with no substitution included, stands at
+    // or after AIndex.
+    function HasTemplateFrom(const AIndex: Integer): Boolean;
     // Unchecked: AIndex must be below Count.
     function At(const AIndex: Integer): TGocciaToken; inline;
     property Count: Integer read FCount;
@@ -245,12 +303,74 @@ begin
   Inc(FCount);
 end;
 
+// Called by Add and AddTemplate once the token at FCount - 1 has its type.
+procedure TGocciaTokenList.NoteSlashToken(const AType: TGocciaTokenType);
+begin
+  if not (AType in [gttSlash, gttSlashAssign, gttRegex]) then
+    Exit;
+  if FSlashTokenCount = Length(FSlashTokens) then
+  begin
+    SetLength(FSlashTokens, FSlashTokenCount * 2 + SLASH_TOKENS_GROWTH);
+    SetLength(FSlashSerials, Length(FSlashTokens));
+  end;
+  FSlashTokens[FSlashTokenCount] := FCount - 1;
+  FSlashSerials[FSlashTokenCount] := FNextSlashSerial;
+  Inc(FNextSlashSerial);
+  Inc(FSlashTokenCount);
+end;
+
+function TGocciaTokenList.SlashRun(const AAfter,
+  ABefore: Integer): TGocciaSlashRun;
+
+  // The position in FSlashTokens of the first noted index above AIndex.
+  function FirstAbove(const AIndex: Integer): Integer;
+  var
+    Low, High, Middle: Integer;
+  begin
+    Low := 0;
+    High := FSlashTokenCount;
+    while Low < High do
+    begin
+      Middle := (Low + High) div 2;
+      if FSlashTokens[Middle] <= AIndex then
+        Low := Middle + 1
+      else
+        High := Middle;
+    end;
+    Result := Low;
+  end;
+
+var
+  FirstAt, EndAt: Integer;
+begin
+  FirstAt := FirstAbove(AAfter);
+  EndAt := FirstAbove(ABefore - 1);
+  Result.Count := EndAt - FirstAt;
+  if Result.Count <= 0 then
+  begin
+    Result.Count := 0;
+    Result.First := -1;
+    Result.Last := -1;
+    Exit;
+  end;
+  Result.First := FSlashSerials[FirstAt];
+  Result.Last := FSlashSerials[EndAt - 1];
+end;
+
+function TGocciaTokenList.HasTemplateFrom(const AIndex: Integer): Boolean;
+begin
+  Result := (AIndex < FCount) and (Length(FTemplateTokens) > 0) and
+    (FTemplateTokens[High(FTemplateTokens)]^.FStartOffset >=
+     At(AIndex)^.FStartOffset);
+end;
+
 function TGocciaTokenList.Add(const AType: TGocciaTokenType;
   const ALexeme: string; const AStartOffset, AEndOffset: Integer;
   const AContainsEscape: Boolean): TGocciaToken;
 begin
   Result := NewSlot;
   Result^.FType := AType;
+  NoteSlashToken(AType);
   Result^.FLexeme := ALexeme;
   Result^.FStartOffset := AStartOffset;
   Result^.FEndOffset := AEndOffset;
@@ -266,6 +386,7 @@ var
 begin
   Result := NewSlot;
   Result^.FType := AType;
+  NoteSlashToken(AType);
   Result^.FStartOffset := AStartOffset;
   Result^.FEndOffset := AEndOffset;
   New(V);
@@ -292,6 +413,22 @@ begin
   Result := nil;
 end;
 
+function TGocciaTokenList.TemplateValueInOrder(const AToken: TGocciaToken;
+  var ANext: Integer): TGocciaTemplateTokenValue;
+begin
+  while (ANext <= High(FTemplateTokens)) and
+    (FTemplateTokens[ANext] <> AToken) do
+    Inc(ANext);
+  if ANext <= High(FTemplateTokens) then
+    Result := FTemplateValues[ANext]^
+  else
+  begin
+    Result.Cooked := '';
+    Result.Raw := '';
+    Result.CookedValid := False;
+  end;
+end;
+
 procedure TGocciaTokenList.ReleaseTemplate(const AToken: TGocciaToken);
 var
   N: Integer;
@@ -306,17 +443,72 @@ begin
 end;
 
 procedure TGocciaTokenList.Delete(const AIndex: Integer);
-var
-  T: TGocciaToken;
 begin
   if AIndex <> FCount - 1 then
     raise EListError.CreateFmt('TGocciaTokenList.Delete: only the last token (%d) can be deleted, not %d',
       [FCount - 1, AIndex]);
-  T := At(AIndex);
-  ReleaseTemplate(T);
-  T^.FLexeme := '';
-  FillChar(T^, SizeOf(TGocciaTokenRec), 0);
-  Dec(FCount);
+  Truncate(AIndex);
+end;
+
+procedure TGocciaTokenList.Truncate(const ACount: Integer);
+var
+  T: TGocciaToken;
+  Keep: Integer;
+begin
+  Keep := ACount;
+  if Keep < 0 then
+    Keep := 0;
+  if Keep >= FCount then
+    Exit;
+  while FCount > Keep do
+  begin
+    T := At(FCount - 1);
+    if (FSlashTokenCount > 0) and
+       (FSlashTokens[FSlashTokenCount - 1] = FCount - 1) then
+      Dec(FSlashTokenCount);
+    ReleaseTemplate(T);
+    T^.FLexeme := '';
+    FillChar(T^, SizeOf(TGocciaTokenRec), 0);
+    Dec(FCount);
+  end;
+  NoteTruncation(FCount);
+end;
+
+procedure TGocciaTokenList.NoteTruncation(const AKept: Integer);
+begin
+  Inc(FTruncationStamp);
+  // An earlier truncation that kept at least as many tokens answers no query
+  // this one does not answer with fewer.
+  while (FTruncationCount > 0) and
+        (FTruncations[FTruncationCount - 1].Kept >= AKept) do
+    Dec(FTruncationCount);
+  if FTruncationCount = Length(FTruncations) then
+    SetLength(FTruncations, FTruncationCount * 2 + 8);
+  FTruncations[FTruncationCount].Stamp := FTruncationStamp;
+  FTruncations[FTruncationCount].Kept := AKept;
+  Inc(FTruncationCount);
+end;
+
+function TGocciaTokenList.KeptSince(const AStamp: Integer): Integer;
+var
+  Low, High, Middle: Integer;
+begin
+  // The first kept truncation numbered after AStamp kept the fewest tokens of
+  // all those after it.
+  Low := 0;
+  High := FTruncationCount;
+  while Low < High do
+  begin
+    Middle := (Low + High) div 2;
+    if FTruncations[Middle].Stamp > AStamp then
+      High := Middle
+    else
+      Low := Middle + 1;
+  end;
+  if Low < FTruncationCount then
+    Result := FTruncations[Low].Kept
+  else
+    Result := System.High(Integer);
 end;
 
 procedure TGocciaTokenList.Clear;
@@ -328,6 +520,8 @@ begin
   for I := 0 to FCount - 1 do
     At(I)^.FLexeme := '';
   FCount := 0;
+  NoteTruncation(0);
+  FSlashTokenCount := 0;
   for I := 0 to High(FTemplateValues) do
     Dispose(FTemplateValues[I]);
   FTemplateTokens := nil;
@@ -348,6 +542,8 @@ begin
     FillChar(At(I)^, SizeOf(TGocciaTokenRec), 0);
   end;
   FCount := 0;
+  NoteTruncation(0);
+  FSlashTokenCount := 0;
   for I := 0 to High(FTemplateValues) do
     Dispose(FTemplateValues[I]);
   FTemplateTokens := nil;

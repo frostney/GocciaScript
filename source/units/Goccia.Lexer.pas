@@ -235,6 +235,9 @@ type
     property Tokens: TGocciaTokenList read FTokens;
     property SourceCoordinates: TGocciaSourceCoordinates read FSourceCoordinates;
     property Source: string read FSource;
+    // The 0-based offset of the end of what is scanned, where the EOF token
+    // starts.
+    property EndOffset: Integer read FLimit;
     property SourceLines: TStringList read GetSourceLines;
     // Off by default. On, SourceLines is nil and an error holds no source, for
     // a caller that catches the errors of many scans: an error copies every
@@ -253,6 +256,7 @@ uses
   Goccia.Keywords.Reserved,
   Goccia.NativeLimits,
   Goccia.NumericText,
+  Goccia.StringHash,
   Goccia.TextEncoding,
   Goccia.TextSemantics,
   Goccia.TimingUtils;
@@ -475,8 +479,7 @@ end;
 
 procedure TGocciaLexer.SkipTo(const AOffset, AKeepTokens: Integer);
 begin
-  while FTokens.Count > AKeepTokens do
-    FTokens.Delete(FTokens.Count - 1);
+  FTokens.Truncate(AKeepTokens);
   while (FSplitCount > 0) and
         (FSplits[FSplitCount - 1].TokenIndex >= AKeepTokens) do
     Dec(FSplitCount);
@@ -526,8 +529,7 @@ begin
   FHashbangSkipped := ACheckpoint.HashbangSkipped;
   FEOFEmitted := ACheckpoint.EOFEmitted;
 
-  while FTokens.Count > ACheckpoint.TokenCount do
-    FTokens.Delete(FTokens.Count - 1);
+  FTokens.Truncate(ACheckpoint.TokenCount);
 end;
 
 function TGocciaLexer.SplitGreater(const ATokenIndex: Integer): Boolean;
@@ -596,11 +598,15 @@ var
   I: Integer;
   InTemplateSubstitution: Boolean;
 begin
+  // Most scans pass neither, and one asked at every level of a nest walks the
+  // tokens only when there is a template among them.
+  if FTokens.SlashRun(ACount - 1, FTokens.Count).Count > 0 then
+    Exit(True);
+  if not FTokens.HasTemplateFrom(ACount) then
+    Exit(False);
   InTemplateSubstitution := False;
   for I := ACount to FTokens.Count - 1 do
     case FTokens[I].TokenType of
-      gttRegex, gttSlash, gttSlashAssign:
-        Exit(True);
       gttTemplateHead, gttTemplateMiddle:
         InTemplateSubstitution := True;
       gttRightBrace, gttTemplateTail:
@@ -702,16 +708,11 @@ end;
 procedure TGocciaLexer.AddInternedIdentifier(const AStart, ALength: Integer);
 var
   H: Cardinal;
-  I, Mask, Slot: Integer;
+  Mask, Slot: Integer;
   P: PChar;
 begin
   P := @FSource[AStart];
-  H := 2166136261;
-  for I := 0 to ALength - 1 do
-    H := (H xor Ord(P[I])) * 16777619;
-  H := H xor (H shr 16);
-  H := H * $85EBCA6B;
-  H := H xor (H shr 13);
+  H := HashUTF16Units(PWideChar(P), ALength);
   if FIdentCount * 2 < Length(FIdentTexts) then
   begin
     Mask := High(FIdentTexts);
@@ -788,17 +789,13 @@ procedure TGocciaLexer.InternIdentifier(const AStart, ALength: Integer;
   out AText: string; out ATokenType: TGocciaTokenType);
 var
   H: Cardinal;
-  I, Mask, Slot: Integer;
+  Mask, Slot: Integer;
   P: PChar;
 begin
   P := @FSource[AStart];
-  H := 2166136261;
-  for I := 0 to ALength - 1 do
-    H := (H xor Ord(P[I])) * 16777619;
-  // FNV's low bits mix poorly and the table uses them: finish with a murmur3 step.
-  H := H xor (H shr 16);
-  H := H * $85EBCA6B;
-  H := H xor (H shr 13);
+  // Seeded for the process (Goccia.StringHash), so that identifiers built
+  // to share a probe run under a fixed hash spread over the table (#3661).
+  H := HashUTF16Units(PWideChar(P), ALength);
   if FIdentCount * 2 >= Length(FIdentTexts) then GrowIdentTable;
   Mask := High(FIdentTexts);
   Slot := Integer(H and Cardinal(Mask));
@@ -836,17 +833,10 @@ begin
     ACookedValid, FStart - 1, FCurrent - 1);
 end;
 
-// ES2026 §12.3 LineTerminator :: <LF> | <CR> | <LS> | <PS>
+// ES2026 §12.3 LineTerminator :: <LF> | <CR> | <LS> | <PS>, as positions count them (#2949)
 function TGocciaLexer.IsLineTerminator: Boolean;
 begin
-  if IsAtEnd then
-    Exit(False);
-  case FSource[FCurrent] of
-    #10, #13:
-      Result := True;
-  else
-    Result := IsUnicodeLineTerminator;
-  end;
+  Result := not IsAtEnd and IsSourceLineTerminator(FSource[FCurrent]);
 end;
 
 // ES2026 §12.3 LS (U+2028) and PS (U+2029).
@@ -1608,6 +1598,13 @@ begin
           ProcessEscapeSequence(SB);
         end;
       end;
+    end
+    else if IsUnicodeLineTerminator then
+    begin
+      { ES2019: a string holds U+2028 and U+2029 as they are, and each still
+        ends a line (12.3), as the source coordinates count it (#2949) }
+      SB.AppendChar(Peek);
+      ConsumeUnicodeLineTerminator;
     end
     else
       SB.AppendChar(Advance);

@@ -61,7 +61,7 @@ itself, as the heap snapshot code runs a minor one before it walks the built-ins
 | A cell allocated directly in old space that trips the growth or limit test (the limit test counts the nursery's used part too) | Minor, then major when the test still holds after it, before the cell is allocated |
 | An explicit reservation that does not fit (`HeapReserve`) | Minor and major, then the test again |
 | `Goccia.gc()` | Minor and major |
-| The end of `InitIntrinsics` (an engine's or a new realm's) and of a host's set-up (`TGocciaEngine.InstallHost`) | Minor |
+| The end of `InitIntrinsics` (an engine's or a new realm's) and of a host's set-up (`TGocciaEngine.InstallHost`, `CreateHostRealm`) | Minor |
 
 The roots (`ScanRoots` in `Goccia.VM`) are the value stack up to its top, each frame's closure and `new.target`, the open
 upvalues, the global lexical bindings of every realm, each realm's intrinsics, every slot registered with `AddRoot`
@@ -81,6 +81,22 @@ furthest (its template's `MaxRegs`, or `CoverRegs` for the registers an optimize
 values this collection would otherwise leave pointing at moved or freed cells (`ClearDeadPastStackTop`). A raise past
 every frame's end, such as a compiled field initializer's frame placed past its constructor's registers, writes the
 slots it exposes instead ([ADR 0209](adr/0209-a-collection-clears-the-dead-pointers-past-the-stack-top.md)).
+
+Below the top, every register of a live frame is a root, also a temporary the frame will not read again. So the
+compiler empties what an expression evaluated only for its effects leaves: an expression statement, a `for` head's
+init or update, a comma's left operand. Each temporary it wrote a value of its own making to, its result and what the
+VM writes beside an instruction's register included, is set to `undefined` when it ends; one only a load of a binding
+declared outside the expression or of a constant wrote is left, as the binding holds the same value. A loop that
+discards what it allocates then keeps nothing it made from one turn while the next allocates (`ExprDiscard` in
+`Goccia.Compiler`,
+[ADR 0385](adr/0385-a-discarded-expression-leaves-no-value-it-made-in-a-register.md)). Not emptied: a temporary that
+copied a binding which has changed since, the temporaries of an assignment that is the whole expression
+([#3692](https://github.com/frostney/GocciaScript/issues/3692)), the registers a returned call's frame used inside
+its caller's ([#3695](https://github.com/frostney/GocciaScript/issues/3695)), the temporaries of an expression whose
+value is used ([#3697](https://github.com/frostney/GocciaScript/issues/3697)), the argument of a script function
+called through a bound `Function.prototype.call` that reads a native getter of it
+([#3704](https://github.com/frostney/GocciaScript/issues/3704)), and the script's completion value where eval code or
+the host keeps it.
 
 `GCMinorCount` and `GCMajorCount` count collections; `GCEpochNow` changes at every collection of either kind, so a
 native that reads the same epoch before and after a call knows that nothing moved or was freed meanwhile.
@@ -158,7 +174,7 @@ These hold for every native, built-in and host routine in `source/engine` and fo
   one native call is registered with `AddRoot` (or `AddRootRange` for consecutive slots), guarded by
   `FirstInEngine`, so that a thread's next engine registers it again (`Goccia.Weak` and `Goccia.HeapSnapshot` do this).
 - **Set-up ends with its intrinsics old.** `InitIntrinsics` (an engine's, and each new realm's) and a host's
-  set-up (`TGocciaEngine.InstallHost`: its globals and preludes) each end with a minor collection, so the cells they
+  set-up (`TGocciaEngine.InstallHost` and `CreateHostRealm`: its globals and preludes) each end with a minor collection, so the cells they
   made, which threadvars such as `MapIterNextFn` point to, are in old space, which never moves, when a script runs
   (`scripts/engine/intrinsics-tenured-test.pas`). This is a safeguard, not leave to skip a root: the first rule
   still holds for every value. What a host makes after its set-up is young when the script starts, for example the
@@ -243,14 +259,21 @@ refusal the run never reached a safe point for.
 
 ### Gated growth points
 
-The engine has no growth gate. Array elements and overflow property slots are ordinary heap cells, counted and
-collected like any other, and the [refusal above](#refusal-at-the-next-safe-point) is what stops them. Their growth
-stops doubling near the limit: when twice the capacity would not fit, an array's elements and an object's overflow
-slots grow to what they need and a sixteenth more (`GrowValueCap`). A concatenation's string buffer is reserved first
-(below), and when twice the result does not fit, before any collection or after the one that reserving the result
-runs, it is the result and half the room left beside it (`ConcatBufferCap`). Each regrowth copies the string while the
-old buffer is still alive, so no buffer past half the room can grow again: a run of appends near the limit regrows a
-few times and is then refused, rather than copying the string, and collecting, at every append.
+The engine has no growth gate. Array elements and overflow property slots are ordinary heap cells, counted and collected
+like any other. Their growth stops doubling near the limit: when twice the capacity would not fit, an array's elements
+and an object's overflow slots grow to what they need and a sixteenth more (`GrowValueCap`). The old elements and the
+new ones are live together while they are copied, so the growth of an array a script grows by an index, a push, a
+splice, an unshift, a spread or a longer length is reserved before it is made (below); other growth is stopped by the
+[refusal above](#refusal-at-the-next-safe-point), among it `Object.defineProperty` of an array's next index, a pending
+promise's list of reactions and a job's `WeakRef` targets, which can pass the limit by more
+([#3715](https://github.com/frostney/GocciaScript/issues/3715)). The job queue never copies its jobs ([Synchronous
+Microtask Queue](architecture.md#synchronous-microtask-queue)), so queueing one adds at most a cell the nursery's bound
+holds, however many are queued, and settling a promise allocates nothing in proportion to its reactions
+([#3669](https://github.com/frostney/GocciaScript/issues/3669)). A concatenation's string buffer is reserved first
+(below), and when twice the result does not fit, before any collection or after the one that reserving the result runs,
+it is the result and half the room left beside it (`ConcatBufferCap`). Each regrowth copies the string while the old
+buffer is still alive, so no buffer past half the room can grow again: a run of appends near the limit regrows a few
+times and is then refused, rather than copying the string, and collecting, at every append.
 
 What the engine has instead are **explicit reservations**: before an allocation whose size the script chose and that the
 engine can refuse cleanly, a native calls `HeapReserve(Bytes)`, or `ReserveHeap(Bytes)` (`Goccia.VM`), which throws the
@@ -268,7 +291,10 @@ it leaves less than the last refusal's collection did
 ([ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)). The callers are `ArrayBuffer` and typed array construction (the bytes, or a resizable
 buffer's maximum), `SharedArrayBuffer` blocks (`Goccia.Atomics`), a `Response`'s body, URL, status text and headers
 (`Goccia.Fetch`), the sandbox's file reads and search memory (`Goccia.Sandbox`), an array's elements allocated at once
-(`ArrayCreate`, `new Array(n)`, a longer `length`), a copy's result before it reads its source (`toSpliced`, `toReversed`, `toSorted`, `with`,
+(`ArrayCreate`, `new Array(n)`), the growth of an array a script grows, to the capacity `GrowValueCap` gives: `push`,
+an element stored at its end, `unshift`, `splice`, a spread into an array literal and a longer `length`
+(`EnsureElementsCapChecked` and `ArrayPushChecked` in `Goccia.VM`,
+[#3655](https://github.com/frostney/GocciaScript/issues/3655)), a copy's result before it reads its source (`toSpliced`, `toReversed`, `toSorted`, `with`,
 `Array.from` of an array-like: past `ArrayDenseMax` every index of the result costs `SPARSE_INDEX_BYTES`), the
 strings `String.prototype.repeat`, `padStart` and `padEnd` build in the heap and `join`, `JSON.stringify` and
 `replace` copy from their buffers, a substring of 32 or more code units copied out of a string built by
@@ -276,7 +302,16 @@ concatenation (`SubString`, which `slice`, `substring`, `substr`, the trims, `sp
 the legacy `RegExp.lastMatch` family reach; `SubStringValue` throws its refusal, and a `match` with the `g` flag
 throws it itself once `lastIndex` is set), the new buffer a concatenation of more than 512 code units grows into
 (`ConcatStrings`, which `+`, `concat` and template literals reach; `ConcatStringsValue` throws its refusal; a
-shorter result's buffer has the least capacity, 1,024 code units, and is made at once, as a short string is), and a
+shorter result's buffer has the least capacity, 1,024 code units, and is made at once, as a short string is; the
+room beyond the result, after it for appends and before it for a run of prepends, is part of what is reserved, and
+is at most the result's length when the result is longer than 512 code units), an array that a native loop grows by as much as the
+script's input decides, with no safe point between its steps (`ArrayPushReserved` and `EnsureElementsCapReserved`:
+the boundaries `Intl.Segmenter`'s `segment` lists, and `Array.prototype.concat`'s result when it appends an array's
+elements at once, and the values list of `Promise.all`, `Promise.allSettled` and `Promise.any`, and the `errors`
+list `AggregateError` builds from an iterable; each of these loops but `concat`'s, and `Promise.race`'s, also polls
+the limits at each step; `ArrayPushChecked` and `ThrowMemoryLimit` throw the refusal), a `Map`'s or `Set`'s entries
+and index as `set` and `add` grow them (`MapAppend`; the constructors' loop over an iterable polls at each step too),
+and a
 string a native builds outside the heap and then copies in, such as the results of the case conversions,
 `toWellFormed`, `normalize`, the URI functions, a RegExp replacement, `Error.prototype.toString` and
 `Object.prototype.toString`, the host functions' results, and the copy of a specifier that an import or
@@ -323,14 +358,16 @@ the same, nor anything [outside the heap](#heap-layout).
 `EngineDone` (`Goccia.Engine`) frees the thread's engine: `VMDone` releases the VM's stacks and roots, then `HeapDone`
 frees every page, large cell, the nursery, the atoms, the key atoms and every shape, without running anything per
 cell. Function templates and lazy sources go after it. Nothing from the engine may be used afterwards, and the
-thread's next `EngineInit` builds a new heap (`FirstInEngine` tells once-per-engine set-up to run again).
+next `EngineInit` builds a new heap (`FirstInEngine` tells once-per-engine set-up to run again).
 
 ### Threading model
 
-Every piece of engine state, the heap included, is a threadvar, so a thread that calls `EngineInit` has an engine and
-a heap of its own, and values never cross threads ([Engine README](engine/README.md)). Each thread has its own `HeapCeiling`:
+Every piece of engine state, the heap included, is a threadvar, so values never cross threads
+([Engine README](engine/README.md)). A thread can have several engines, each with a heap, roots and limit of its own:
+those of an engine that is not current are saved with it, and a collection only ever sees the current engine's
+([ADR 0387](adr/0387-a-thread-holds-several-engines-and-a-call-makes-its-own-current.md)). Each engine has its own `HeapCeiling`:
 GocciaTestRunner's workers each set the limit for the file they run, and an agent thread (`Goccia.Agent`) takes its
-starter's. The limit is per thread, so N workers may hold up to N times it.
+starter's. The limit is per engine, so N workers may hold up to N times it.
 
 `HeapExternalBytes` is the exception: it is one process-wide counter, updated with interlocked adds, because a
 SharedArrayBuffer block is shared between threads and released when its last holder lets go. Every thread's limit
@@ -349,14 +386,14 @@ The functions come from `Goccia.HostAPI`'s natives and the getters from the host
 The ceiling changes only from the host: `--max-memory`, `goccia.json` or `TGocciaEngine.MaxMemory`.
 `Goccia.build.gcStress` is `true` while one of the run-time switches below, `--gc-stress`, `--gc-verify` or
 `GOCCIA_GC_VERIFY`, is on ([ADR 0241](adr/0241-goccia-build-gcstress-follows-the-run-time-switches.md));
-the engine has no stress build, and `./build.pas --gc-stress` stops with a pointer to the two flags.
+the engine has no stress build.
 
 ## GC Stress and Verification
 
 A rooting bug shows only when a collection lands between the allocation and the stale read, which an 8 MiB nursery
 makes rare. The engine's binaries make it certain at run time instead of in a separate build, except for an object
 a normal run still has young when the window opens, which `GCStressAt` covers (below). The command-line flags belong to the
-`goccia` host (`source/engine/goccia.dpr`, built by `./build.pas engine` into `build/engine/goccia`); GocciaRunner and the
+`goccia` host (`source/engine/goccia.dpr`, built by `lwpt build engine` into `build/engine/goccia`); GocciaRunner and the
 other applications do not take them. `GOCCIA_NURSERY_KB` and `GOCCIA_GC_VERIFY` reach every host (below).
 
 | Setting | Effect |
@@ -369,7 +406,7 @@ other applications do not take them. `GOCCIA_NURSERY_KB` and `GOCCIA_GC_VERIFY` 
 | `GOCCIA_HOST=1` | Installs the hidden `GocciaHost` object, whose `gc()` collects at once, for the regression scripts |
 
 `scripts/engine/gcstress.sh [KB]` runs the full stress pass and writes `build/engine/gcstress.txt`, printing the count of
-`OK` lines and every `BAD`, `FAIL` or `TIMEOUT` line (it needs `./build.pas engine testrunner`):
+`OK` lines and every `BAD`, `FAIL` or `TIMEOUT` line (it needs `lwpt build engine testrunner`):
 
 1. Every Web Tooling digest bundle (`GOCCIA_WT_DIR`) and JetStream bundle (`GOCCIA_JS_DIR`) with `--gc-verify` under a nursery
    of KB KiB (default 256), plus the AWFY bundles (`GOCCIA_AWFY_DIR`, optional) without `--gc-verify`, whose heap walks
@@ -387,7 +424,7 @@ other applications do not take them. `GOCCIA_NURSERY_KB` and `GOCCIA_GC_VERIFY` 
 To reproduce one finding:
 
 ```bash
-./build.pas engine testrunner
+lwpt build engine testrunner
 GOCCIA_HOST=1 GOCCIA_NURSERY_KB=16 ./build/engine/goccia --gc-verify scripts/engine/regress/closure-alloc.js
 GOCCIA_NURSERY_KB=16 GOCCIA_GC_VERIFY=1 ./build/GocciaTestRunner -P tests/built-ins/Goccia/gc/deep-object-chains.js
 ```
@@ -400,5 +437,6 @@ The gate that runs this, and when to run it, is described in [Engine README — 
 - [Engine README](engine/README.md) — limits, reports and the gate
 - [ADR 0185](adr/0185-g2-refuses-memory-at-the-next-safe-point.md) — the memory limit's refusal at the next safe point
 - [ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md) — a refused reservation counts toward the limit's end
+- [ADR 0389](adr/0389-a-read-of-a-key-no-object-holds-makes-no-atom.md) — a read of a key no object holds makes no atom
 - [Heap Snapshots](heap-snapshots.md) — writing what a value reaches and restoring it in a fresh engine
 - [Embedding](embedding.md) — `TGocciaEngine` and its limits

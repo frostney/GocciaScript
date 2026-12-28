@@ -48,8 +48,9 @@ const
     '      throw new TypeError(`Failed to construct ''${what}'': The provided value is not of type ''${what}Init''.`);'#10 +
     '    return dict === undefined || dict === null ? { __proto__: null } : dict;'#10 +
     '  };'#10 +
-    '  // modules.js''s Web IDL conversions: DOMString and USVString (a Symbol is a TypeError)'#10 +
-    '  const toDOMString = shared.toDOMString, toUSVString = shared.toUSVString;'#10 +
+    '  // modules.js''s Web IDL conversions: DOMString and USVString (a Symbol is a TypeError), and a sequence'#10 +
+    '  const toDOMString = shared.toDOMString, toUSVString = shared.toUSVString, sequenceOf = shared.sequenceOf;'#10 +
+    '  const SymIterator = Symbol.iterator;'#10 +
     '  // A WebIDL constructor converts its arguments, then creates its object from new.target''s "prototype", or from'#10 +
     '  // the interface''s own prototype when that is not an object; it never calls the constructor''s current parent. A'#10 +
     '  // class constructor would create its object first, from its parent, so Event and CustomEvent extend null, whose'#10 +
@@ -408,8 +409,10 @@ const
     '          }'#10 +
     '          static timeout(milliseconds) {'#10 +
     '            if (arguments.length < 1) throw new TypeError("Failed to execute ''timeout'' on ''AbortSignal'': 1 argument required, but only 0 present.");'#10 +
-    '            const ms = Number(milliseconds);'#10 +
-    '            if (!NumberIsFinite(ms) || ms < 0 || ms > MAX_SAFE_INTEGER)'#10 +
+    '            // Web IDL [EnforceRange] unsigned long long: ToNumber, which unary plus is (a BigInt or a Symbol is a'#10 +
+    '            // TypeError), NaN and the infinities a TypeError, then truncated before the range is checked (so -0.5 is 0)'#10 +
+    '            let ms = +milliseconds;'#10 +
+    '            if (!NumberIsFinite(ms) || (ms = MathTrunc(ms) + 0) < 0 || ms > MAX_SAFE_INTEGER)'#10 +
     '              throw new TypeError("Failed to execute ''timeout'' on ''AbortSignal'': Value is outside the ''unsigned long long'' value range.");'#10 +
     '            // DOM '#$00A7' 3.2 AbortSignal.timeout: the signal aborts on a timer task after ms ("run steps after a timeout"),'#10 +
     '            // never before the code that created it yields. The timer is the host''s, so fake timers do not move it'#10 +
@@ -421,9 +424,15 @@ const
     '            return s;'#10 +
     '          }'#10 +
     '          static any(signals) {'#10 +
-    '            // WebIDL sequence<AbortSignal>: the argument''s own iterator'#10 +
-    '            const list = [...signals];'#10 +
-    '            for (let i = 0; i < list.length; i++) if (!isObject(list[i]) || !(#aborted in list[i])) throw new TypeError("Failed to execute ''any'' on ''AbortSignal'': member is not of type ''AbortSignal''.");'#10 +
+    '            if (arguments.length < 1) throw new TypeError("Failed to execute ''any'' on ''AbortSignal'': 1 argument required, but only 0 present.");'#10 +
+    '            // Web IDL sequence<AbortSignal>: an object with a callable @@iterator (anything else is a TypeError), each'#10 +
+    '            // item checked as its iterator gives it, so a bad item stops the iteration there'#10 +
+    '            const method = isObject(signals) ? signals[SymIterator] : undefined;'#10 +
+    '            if (typeof method !== ''function'') throw new TypeError("Failed to execute ''any'' on ''AbortSignal'': The provided value cannot be converted to a sequence.");'#10 +
+    '            const list = sequenceOf(signals, method, (x) => {'#10 +
+    '              if (!isObject(x) || !(#aborted in x)) throw new TypeError("Failed to execute ''any'' on ''AbortSignal'': member is not of type ''AbortSignal''.");'#10 +
+    '              return x;'#10 +
+    '            }, "execute ''any'' on ''AbortSignal''");'#10 +
     '            // DOM '#$00A7' 3.2.1 "create a dependent abort signal"'#10 +
     '            const s = AbortSignal.#create();'#10 +
     '            for (let i = 0; i < list.length; i++) if (list[i].#aborted) { s.#aborted = true; s.#reason = list[i].#reason; return s; }'#10 +
@@ -447,7 +456,7 @@ const
     '            signals.onAbort = (s, fn) => { if (!s.#aborted) append(s.#algorithms, fn); };'#10 +
     '            signals.isAborted = (s) => s.#aborted;'#10 +
     '            // the fetch pump found a deadline passed while requests waited on their signals: the timer tasks of the timeout'#10 +
-    '            // signals past their deadlines, on the wall clock the requests'' I/O keeps. A dependent signal (AbortSignal.any''s)'#10 +
+    '            // signals past their deadlines, on the real clock (hrNow) the pump waits by. A dependent signal (AbortSignal.any''s)'#10 +
     '            // has no deadline of its own: its sources that are timeout signals do. Every due one among all the waiting'#10 +
     '            // requests'' signals times out in the order their timer tasks would run, by deadline and then by creation, so'#10 +
     '            // the source due first aborts first and its reason is the one its dependents take (#2635)'#10 +
@@ -772,8 +781,12 @@ const
     '      if (ReflectApply(h, G, [r.message, r.filename, r.lineno, r.colno, r.error]) === true) cancel(event);'#10 +
     '    } else invokeHandler(h, event);'#10 +
     '  });'#10 +
-    '  handlerAttribute(''onunhandledrejection'', ''unhandledrejection'', invokeHandler);'#10 +
-    '  handlerAttribute(''onrejectionhandled'', ''rejectionhandled'', invokeHandler);'#10 +
+    '  // rejected promises are the engine''s, which tells the first realm of them all: a further one (Goccia.HostAPI'#10 +
+    '  // CreateHostRealm) has no handler that would never be called'#10 +
+    '  if (shared.furtherRealm !== true) {'#10 +
+    '    handlerAttribute(''onunhandledrejection'', ''unhandledrejection'', invokeHandler);'#10 +
+    '    handlerAttribute(''onrejectionhandled'', ''rejectionhandled'', invokeHandler);'#10 +
+    '  }'#10 +
     ''#10 +
     '  // ---------------- the global object''s promise rejection events ----------------'#10 +
     '  // whether the global object has a listener for events of type: without one, firing an event there is not observable,'#10 +

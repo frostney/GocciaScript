@@ -35,6 +35,7 @@ type
     procedure TestSourceLinesKeepNonASCIILinesBesideASCIIOnes;
     procedure TestNewlineNormalization;
     procedure TestSteppedNewlineNormalization;
+    procedure TestTooLongATextIsRefused;
     procedure TestSourceTextFallsBackAfterMutation;
     procedure TestUTF8ConversionsRoundTripASCIIAndNonASCII;
     procedure TestSourceLineTextComesFromTheText;
@@ -85,6 +86,7 @@ begin
     TestNewlineNormalization);
   Test('Newline normalization with a step gives what it gives without one',
     TestSteppedNewlineNormalization);
+  Test('A text longer than any string is refused', TestTooLongATextIsRefused);
   Test('Preserved source text falls back after line-list mutation',
     TestSourceTextFallsBackAfterMutation);
   Test('UTF-8 conversions round-trip ASCII and non-ASCII text',
@@ -501,7 +503,7 @@ begin
   SurrogatePair := HIGH_SURROGATE + LOW_SURROGATE;
   Expect<Boolean>(UTF16StringsEqual(GRINNING_FACE, SurrogatePair))
     .ToBe(True);
-  Expect<Integer>(UTF16StringHash(GRINNING_FACE)).ToBe(
+  Expect<Cardinal>(UTF16StringHash(GRINNING_FACE)).ToBe(
     UTF16StringHash(SurrogatePair));
   Expect<Boolean>(UTF16StringsEqual('a', 'b')).ToBe(False);
   Expect<Boolean>(UTF16StringsEqual(#$00E9, #$00E8)).ToBe(False);
@@ -655,6 +657,27 @@ begin
   Expect<string>(NormalizeNewlinesToLF(Run, @CountNormalizationStep)).ToBe(
     StringOfChar(#10, PIECE * 3) + 'b');
   Expect<Boolean>(NormalizationSteps >= 3).ToBe(True);
+end;
+
+procedure TTextSemanticsTests.TestTooLongATextIsRefused;
+
+  function Refused(const ALength: Int64): Boolean;
+  begin
+    Result := False;
+    try
+      CheckTextLength(ALength);
+    except
+      on E: ETextTooLong do
+        Result := True;
+    end;
+  end;
+
+begin
+  Expect<Boolean>(Refused(MAX_TEXT_LENGTH)).ToBe(False);
+  Expect<Boolean>(Refused(Int64(MAX_TEXT_LENGTH) + 1)).ToBe(True);
+  // where the newline pass's position no longer fits in 32 bits (#3666)
+  Expect<Boolean>(Refused(2147483641)).ToBe(True);
+  Expect<Boolean>(Refused(Int64(High(LongInt)) + 1)).ToBe(True);
 end;
 
 procedure TTextSemanticsTests.TestSourceTextFallsBackAfterMutation;

@@ -48,14 +48,8 @@ git -C /path/to/test262-suite checkout "$(cat scripts/test262-suite-sha.txt)"
 4. Build the native runner:
 
 ```bash
-./build.pas test262runner
+lwpt build test262runner
 ```
-
-`build.pas` retries a target once from a clean unit directory when FPC
-reports stale compiled state, so a build failure that survives that retry is
-a source failure. Use `./build.pas --clean test262runner` only to rebuild from
-empty unit directories on purpose (see `docs/contributing/tooling.md`
-§ Stale FPC Build Artifacts).
 
 5. Run the exact issue paths from the repository root. The runner resolves its
    bundled `$262.js` relative to the working directory (stock harness files

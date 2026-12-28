@@ -45,8 +45,9 @@
       throw new TypeError(`Failed to construct '${what}': The provided value is not of type '${what}Init'.`);
     return dict === undefined || dict === null ? { __proto__: null } : dict;
   };
-  // modules.js's Web IDL conversions: DOMString and USVString (a Symbol is a TypeError)
-  const toDOMString = shared.toDOMString, toUSVString = shared.toUSVString;
+  // modules.js's Web IDL conversions: DOMString and USVString (a Symbol is a TypeError), and a sequence
+  const toDOMString = shared.toDOMString, toUSVString = shared.toUSVString, sequenceOf = shared.sequenceOf;
+  const SymIterator = Symbol.iterator;
   // A WebIDL constructor converts its arguments, then creates its object from new.target's "prototype", or from
   // the interface's own prototype when that is not an object; it never calls the constructor's current parent. A
   // class constructor would create its object first, from its parent, so Event and CustomEvent extend null, whose
@@ -405,8 +406,10 @@
           }
           static timeout(milliseconds) {
             if (arguments.length < 1) throw new TypeError("Failed to execute 'timeout' on 'AbortSignal': 1 argument required, but only 0 present.");
-            const ms = Number(milliseconds);
-            if (!NumberIsFinite(ms) || ms < 0 || ms > MAX_SAFE_INTEGER)
+            // Web IDL [EnforceRange] unsigned long long: ToNumber, which unary plus is (a BigInt or a Symbol is a
+            // TypeError), NaN and the infinities a TypeError, then truncated before the range is checked (so -0.5 is 0)
+            let ms = +milliseconds;
+            if (!NumberIsFinite(ms) || (ms = MathTrunc(ms) + 0) < 0 || ms > MAX_SAFE_INTEGER)
               throw new TypeError("Failed to execute 'timeout' on 'AbortSignal': Value is outside the 'unsigned long long' value range.");
             // DOM § 3.2 AbortSignal.timeout: the signal aborts on a timer task after ms ("run steps after a timeout"),
             // never before the code that created it yields. The timer is the host's, so fake timers do not move it
@@ -418,9 +421,15 @@
             return s;
           }
           static any(signals) {
-            // WebIDL sequence<AbortSignal>: the argument's own iterator
-            const list = [...signals];
-            for (let i = 0; i < list.length; i++) if (!isObject(list[i]) || !(#aborted in list[i])) throw new TypeError("Failed to execute 'any' on 'AbortSignal': member is not of type 'AbortSignal'.");
+            if (arguments.length < 1) throw new TypeError("Failed to execute 'any' on 'AbortSignal': 1 argument required, but only 0 present.");
+            // Web IDL sequence<AbortSignal>: an object with a callable @@iterator (anything else is a TypeError), each
+            // item checked as its iterator gives it, so a bad item stops the iteration there
+            const method = isObject(signals) ? signals[SymIterator] : undefined;
+            if (typeof method !== 'function') throw new TypeError("Failed to execute 'any' on 'AbortSignal': The provided value cannot be converted to a sequence.");
+            const list = sequenceOf(signals, method, (x) => {
+              if (!isObject(x) || !(#aborted in x)) throw new TypeError("Failed to execute 'any' on 'AbortSignal': member is not of type 'AbortSignal'.");
+              return x;
+            }, "execute 'any' on 'AbortSignal'");
             // DOM § 3.2.1 "create a dependent abort signal"
             const s = AbortSignal.#create();
             for (let i = 0; i < list.length; i++) if (list[i].#aborted) { s.#aborted = true; s.#reason = list[i].#reason; return s; }
@@ -444,7 +453,7 @@
             signals.onAbort = (s, fn) => { if (!s.#aborted) append(s.#algorithms, fn); };
             signals.isAborted = (s) => s.#aborted;
             // the fetch pump found a deadline passed while requests waited on their signals: the timer tasks of the timeout
-            // signals past their deadlines, on the wall clock the requests' I/O keeps. A dependent signal (AbortSignal.any's)
+            // signals past their deadlines, on the real clock (hrNow) the pump waits by. A dependent signal (AbortSignal.any's)
             // has no deadline of its own: its sources that are timeout signals do. Every due one among all the waiting
             // requests' signals times out in the order their timer tasks would run, by deadline and then by creation, so
             // the source due first aborts first and its reason is the one its dependents take (#2635)
@@ -769,8 +778,12 @@
       if (ReflectApply(h, G, [r.message, r.filename, r.lineno, r.colno, r.error]) === true) cancel(event);
     } else invokeHandler(h, event);
   });
-  handlerAttribute('onunhandledrejection', 'unhandledrejection', invokeHandler);
-  handlerAttribute('onrejectionhandled', 'rejectionhandled', invokeHandler);
+  // rejected promises are the engine's, which tells the first realm of them all: a further one (Goccia.HostAPI
+  // CreateHostRealm) has no handler that would never be called
+  if (shared.furtherRealm !== true) {
+    handlerAttribute('onunhandledrejection', 'unhandledrejection', invokeHandler);
+    handlerAttribute('onrejectionhandled', 'rejectionhandled', invokeHandler);
+  }
 
   // ---------------- the global object's promise rejection events ----------------
   // whether the global object has a listener for events of type: without one, firing an event there is not observable,

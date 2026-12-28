@@ -9,6 +9,28 @@ uses
 
   Goccia.StringBuffer;
 
+type
+  { A source longer than any string can be. }
+  ETextTooLong = class(Exception);
+
+const
+  { The most UTF-16 code units a string has in the engine (V8's
+    String::kMaxLength), and so the most a source has. }
+  MAX_TEXT_LENGTH = 536870888;
+  { The most UTF-8 bytes one code unit takes. }
+  UTF8_BYTES_PER_CODE_UNIT = 3;
+
+{ Raises ETextTooLong for a text of ALength code units past MAX_TEXT_LENGTH:
+  the passes over a source count in 32 bits. }
+procedure CheckTextLength(const ALength: Int64);
+{ Whether AChar ends a line of source text: LF, CR, U+2028 or U+2029, the
+  LineTerminator code points of ES2026 12.3 (a CR before an LF ends the same
+  line). Positions (Goccia.SourceSpan), a file's lines as an error shows
+  them (Goccia.TextSemantics) and the lines a multifile input is split at
+  (Goccia.ScriptLoader.Input) all ask this, so they count the same lines
+  (#2949). }
+function IsSourceLineTerminator(const AChar: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
+
 function TryDecodeUTF8(const ABytes: TBytes; out AText: string;
   out AErrorOffset: Integer): Boolean;
 function DecodeUTF8WithReplacement(const ABytes: TBytes): string; overload;
@@ -41,8 +63,6 @@ function TryEncodeUTF8(const AText: string; out ABytes: TBytes;
   string. Text holding a NUL is refused as well (AErrorOffset at the NUL),
   since the host would read it only up to there. }
 function TryEncodeUTF8NullTerminated(const AText: string; out ABytes: TBytes;
-  out AErrorOffset: Integer): Boolean;
-function TryEncodeASCIINullTerminated(const AText: string; out ABytes: TBytes;
   out AErrorOffset: Integer): Boolean;
 function EncodeUTF8WithReplacement(const AText: string): TBytes;
 function CodePointToUTF16(const ACodePoint: Cardinal): string;
@@ -79,6 +99,20 @@ const
   UTF8_SIX_BIT_SHIFT = 6;
   UTF8_TWELVE_BIT_SHIFT = 12;
   UTF8_EIGHTEEN_BIT_SHIFT = 18;
+
+function IsSourceLineTerminator(const AChar: Char): Boolean;
+begin
+  Result := (AChar = #10) or (AChar = #13) or (AChar = Char($2028)) or
+    (AChar = Char($2029));
+end;
+
+procedure CheckTextLength(const ALength: Int64);
+begin
+  if ALength > MAX_TEXT_LENGTH then
+    raise ETextTooLong.CreateFmt(
+      'Source is too long: it can have at most %d characters',
+      [MAX_TEXT_LENGTH]);
+end;
 
 procedure AppendPercentEncodedByte(var ABuffer: TStringBuffer;
   const AByte: Byte);
@@ -283,6 +317,10 @@ var
   Decoded: string;
   ErrorOffset, I: Integer;
 begin
+  { too long a text for the strict decoder's 32-bit positions is too long a
+    source as well, whatever it holds }
+  if Length(AText) div UTF8_BYTES_PER_CODE_UNIT > MAX_TEXT_LENGTH then
+    Exit(UTF8Decode(AText));
   { EF BF BE and EF BF BF are U+FFFE and U+FFFF }
   for I := 1 to Length(AText) - 2 do
     if (AText[I] = #$EF) and (AText[I + 1] = #$BF) and
@@ -542,27 +580,6 @@ begin
   ByteLength := Length(ABytes);
   SetLength(ABytes, ByteLength + 1);
   ABytes[ByteLength] := 0;
-end;
-
-function TryEncodeASCIINullTerminated(const AText: string;
-  out ABytes: TBytes; out AErrorOffset: Integer): Boolean;
-var
-  I: Integer;
-begin
-  AErrorOffset := -1;
-  SetLength(ABytes, Length(AText) + 1);
-  for I := 1 to Length(AText) do
-  begin
-    if Ord(AText[I]) > $7F then
-    begin
-      AErrorOffset := I - 1;
-      SetLength(ABytes, 0);
-      Exit(False);
-    end;
-    ABytes[I - 1] := Byte(Ord(AText[I]));
-  end;
-  ABytes[Length(AText)] := 0;
-  Result := True;
 end;
 
 function EncodeUTF8WithReplacement(const AText: string): TBytes;

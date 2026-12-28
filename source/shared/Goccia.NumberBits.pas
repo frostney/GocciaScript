@@ -17,8 +17,20 @@ function IsNegativeZero(const AValue: Double): Boolean; {$IFDEF FPC}inline;{$END
 // Int64 -> Double widening that avoids FPC Delphi-mode bit-pattern casts and
 // Single-precision expression promotion on some targets.
 function Int64ToDouble(const AValue: Int64): Double; {$IFDEF FPC}inline;{$ENDIF}
+// AValue without its fraction, with its sign (-0.5 gives -0); a NaN or an infinity gives itself. In place of the RTL's
+// Int, which on x86-64 Linux and macOS goes through the x87 unit and changes its control word twice, up to 0.1 us a
+// call on some processors, and which on i386 gives 0 for -0.5.
+function WholePart(const AValue: Double): Double; {$IFDEF FPC}inline;{$ENDIF}
+// Whether AValue is finite and has no fraction, in place of the RTL's Frac(AValue) = 0.
+function IsWhole(const AValue: Double): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 
 implementation
+
+const
+  SIGN_BIT = UInt64(1) shl 63;
+  INFINITY_BITS = UInt64($7FF) shl 52;
+  // 2^52: no double from here on has a fraction
+  FRACTION_LIMIT_BITS = UInt64($433) shl 52;
 
 function Int64ToDouble(const AValue: Int64): Double;
 begin
@@ -48,6 +60,25 @@ end;
 function IsNegativeZero(const AValue: Double): Boolean;
 begin
   Result := DoubleToBits(AValue) = (UInt64(1) shl 63);
+end;
+
+function WholePart(const AValue: Double): Double;
+begin
+  {$IFDEF GOCCIA_CPU_X86_64}
+  // the bits decide, since comparing a NaN raises an exception where the program has not masked it
+  if (DoubleToBits(AValue) and not SIGN_BIT) < FRACTION_LIMIT_BITS then
+    Result := Trunc(AValue)
+  else
+    Result := AValue;
+  {$ELSE}
+  Result := Int(AValue);
+  {$ENDIF}
+  PUInt64(@Result)^ := PUInt64(@Result)^ or (DoubleToBits(AValue) and SIGN_BIT);
+end;
+
+function IsWhole(const AValue: Double): Boolean;
+begin
+  Result := ((DoubleToBits(AValue) and INFINITY_BITS) <> INFINITY_BITS) and (WholePart(AValue) = AValue);
 end;
 
 end.

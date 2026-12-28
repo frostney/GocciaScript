@@ -11,6 +11,7 @@
 | [Tooling](docs/contributing/tooling.md) | Auto-formatting, Lefthook, editor config, platform-specific pitfalls |
 | [Benchmark Driver Temp Directories](docs/contributing/temp-directories.md) | How the benchmark drivers remove their temp directories, and how to remove a leftover safely |
 | [Memory Caps on a Shared Linux Machine](docs/contributing/memory-caps.md) | How to cap and budget heavy runs so a runaway is unlikely to reach the machine-wide OOM killer, and how to read a kernel OOM report |
+| [The C Interface's Definition](docs/contributing/library-interface.md) | How libgoccia's C interface is defined, generated, changed and numbered |
 | [CLI Conventions](docs/contributing/cli-conventions.md) | Stdin and no-argument rules, exit codes, stdout/stderr discipline, help output |
 
 ## Documentation
@@ -63,9 +64,9 @@ Before implementation, use [DEFINITION_OF_READY.md](DEFINITION_OF_READY.md) to c
 
 These rules **must** be followed when modifying the codebase:
 
-### 1. One Engine per Thread
+### 1. An Engine Belongs to Its Thread
 
-The engine's state (heap, atoms, shapes, stacks, built-ins, the job queue) lives in thread variables (`Goccia.Engine`): a thread that creates an engine (`TGocciaEngine`) has one of its own and shares nothing with any other, so a value never crosses threads. Code outside `source/engine` keeps its state in explicit parameters and objects rather than in global mutable state. See [Architecture](docs/architecture.md) and [Engine design](docs/engine/design.md).
+The engine's state (heap, atoms, shapes, stacks, built-ins, the job queue) lives in thread variables (`Goccia.Engine`): an engine (`TGocciaEngine`) stays on the thread that created it and shares nothing with any other, so a value never crosses threads or engines. A thread can have several engines, whose thread variables are saved and loaded as calls change between them ([Thread State](docs/core-patterns.md#thread-state) says how to mark one). Code outside `source/engine` keeps its state in explicit parameters and objects rather than in global mutable state. See [Architecture](docs/architecture.md) and [Engine design](docs/engine/design.md).
 
 ### 2. Root Values Across Allocations
 
@@ -99,11 +100,12 @@ JavaScript end-to-end tests are the **primary** way of testing GocciaScript. Whe
   for the shared transport boundary as well.
 - **One method per file** — each test file focuses on a single method or operation.
 - **Edge cases are co-located** — edge case tests belong in the same file as the happy-path tests.
-- **Pascal unit tests leave nothing in the temp folder** — remove a tree with `RemoveTempTree` and check with `bash scripts/run-unit-tests.sh` ([Temp Directories in Pascal Tests](docs/testing.md#temp-directories-in-pascal-tests)).
+- **Pascal unit tests leave nothing in the temp folder** — remove a tree with `RemoveTempTree` and check with `lwpt test` ([Temp Directories in Pascal Tests](docs/testing.md#temp-directories-in-pascal-tests)).
 - Always verify changes by running the JavaScript suite:
 
   ```bash
-  ./build.pas testrunner
+  bash fixtures/ffi/build.sh   # once in a new checkout: the library the FFI tests load
+  lwpt build testrunner
   ./build/GocciaTestRunner -P tests
   ```
 

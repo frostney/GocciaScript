@@ -28,9 +28,17 @@ first that answers:
    `github:<owner>/<repo>@<ref>[/<path>]` names a lockfile-pinned provider
    package instead of a path; see [Provider Imports](provider-imports.md).
 3. **Relative and absolute paths** — `./`, `../`, and host-absolute
-   specifiers, resolved against the importing file's directory.
+   specifiers, resolved against the importing file's directory. In a virtual
+   module whose name is no file path, `./` and `../` resolve against that name
+   and mean only a module of step 1 or 5, never a file, an alias or an import
+   map's entry; see
+   [Resolution and Collisions](virtual-modules.md#resolution-and-collisions).
 4. **Bare specifiers** — a package name, resolved against `node_modules` only
    when the capability below has been granted.
+5. **The embedding host's callback** — a name none of these knows goes to
+   `Engine.ModuleFallback`, when the host set one. Beside a module that is no
+   file it is asked for the address before that import fails; see
+   [A callback for every name](late-modules.md#a-callback-for-every-name).
 
 Steps 2–4 all end in the same extension probe: the exact path first, then the
 TypeScript source candidates for a `.js`-style specifier, then each configured
@@ -42,6 +50,12 @@ A specifier containing a NUL character (`U+0000`), or one whose alias,
 to a registered module: it fails with `Module not found` naming the specifier as
 written before any file is probed or opened
 ([ADR 0296](adr/0296-a-path-with-an-embedded-nul-opens-nothing.md)).
+An alias, `imports` entry or package target that gives an unpaired surrogate
+fails the same way, as a specifier with one does (below), in every locale and
+on every platform
+([ADR 0372](adr/0372-a-path-with-an-unpaired-surrogate-names-no-file.md)).
+`import.meta.resolve` of a specifier that holds either opens nothing: its `file:` URL writes a NUL as
+`%00` and an unpaired surrogate as U+FFFD's bytes, `%EF%BF%BD`, as Node's does.
 
 Every other character of a specifier is part of the name it is resolved as:
 U+0001 and the other control characters, U+007F and U+2028 included, so

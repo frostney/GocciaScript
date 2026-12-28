@@ -295,7 +295,8 @@ implementation
 uses
   SysUtils,
 
-  Goccia.FileUtils;
+  Goccia.FileUtils,
+  Goccia.ThreadState;
 
 
 { Coverage Path Canonicalization }
@@ -1209,5 +1210,8 @@ begin
         FResolvedPaths.Add(Key, ResolvedPath);
   end;
 end;
+
+initialization
+  {$I Goccia.Coverage.ThreadState.inc}
 
 end.

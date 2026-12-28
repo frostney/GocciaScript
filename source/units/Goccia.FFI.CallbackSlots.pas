@@ -63,7 +63,8 @@ function AllocateFFICallbackSlot(const AContext: Pointer;
   out ACodePointer: Pointer): Integer;
 procedure ReleaseFFICallbackSlot(const ASlot: Integer);
 function ConsumeFFICallbackThreadViolation(const ASlot: Integer): Boolean;
-function ConsumeFFICallbackThreadViolationsForCurrentThread: Boolean;
+{ whether any slot has one, whoever owns it: a look at each of an engine's own slots is not worth it without }
+function FFICallbackThreadViolationPending: Boolean;
 
 implementation
 
@@ -803,25 +804,11 @@ begin
   end;
 end;
 
-function ConsumeFFICallbackThreadViolationsForCurrentThread: Boolean;
-var
-  I: Integer;
-  OwnerThreadId: TThreadID;
+function FFICallbackThreadViolationPending: Boolean;
 begin
-  Result := False;
   CriticalSectionEnter(GCallbackSlotLock);
   try
-    if GPendingThreadViolationCount = 0 then
-      Exit;
-    OwnerThreadId := GetGocciaThreadId;
-    for I := 0 to MAX_FFI_CALLBACK_SLOTS - 1 do
-      if GCallbackSlots[I].Active and
-         (GCallbackSlots[I].OwnerThreadId = OwnerThreadId) and
-         GCallbackSlots[I].ForeignThreadViolation then
-      begin
-        SetSlotThreadViolation(I, False);
-        Result := True;
-      end;
+    Result := GPendingThreadViolationCount > 0;
   finally
     CriticalSectionLeave(GCallbackSlotLock);
   end;

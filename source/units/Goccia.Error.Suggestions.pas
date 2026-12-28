@@ -42,6 +42,7 @@ const
   SSuggestOpenParenExpression = 'Add ''('' before the expression';
   SSuggestOpenParenGetterParameterList = 'Add ''('' to start the getter parameter list';
   SSuggestOpenParenSetterParameterList = 'Add ''('' to start the setter parameter list';
+  SSuggestRemoveAccessorTypeParameters = 'Remove the type parameters: a getter or setter takes none';
   SSuggestOpenParenMethodParameterList = 'Add ''('' to start the method parameter list';
   SSuggestOpenParenCatchClause = 'Add ''('' to start the catch clause';
   SSuggestOpenParenSwitchExpression = 'Add ''('' before the switch expression';
@@ -104,6 +105,7 @@ const
   SSuggestAwaitInAsyncBody = 'Await the value in the body of an async function';
   SSuggestValidAssignmentTarget = 'Only variables and properties can be assigned to';
   SSuggestValidIncrementTarget = 'Only variables and properties can be incremented or decremented (e.g., x++ or obj.x--)';
+  SSuggestParenthesizeUpdate = 'Wrap the update in parentheses to use its result, e.g. (x++).toString()';
 
   // Enums
   SSuggestEnumName = 'Enums require a name: enum MyEnum { ... }';
@@ -120,6 +122,8 @@ const
   SSuggestDecoratorParenthesized = 'Wrap any other expression in parentheses: @(expression)';
   SSuggestDecoratorsOneSideOfExport = 'Put all of the class''s decorators either before "export" or after it';
   SSuggestStaticBlockNoDecorators = 'Remove the decorator — static blocks cannot be decorated';
+  SSuggestLeftShiftBeforeClassBody = 'Put a space between the two ''<'', or break the line after the type arguments: before a ''{'' or ''implements'' on their line, ''<<'' is a shift';
+  SSuggestIndexSignatureNoDecorators = 'Remove the decorator: an index signature is erased with the class''s types, so its code would never run';
   SSuggestGetterNoParameters = 'Getters must have no parameters — remove the parameters';
   SSuggestSetterOneParameter = 'Setters take exactly one parameter: set name(value) { ... }';
   SSuggestProvideSetterParameterName = 'Provide a name for the setter parameter';
@@ -159,6 +163,8 @@ const
   SSuggestComputedNameInDeclaration = 'A declaration that is erased whole runs no code, so a computed name in it can only be a literal or a name and its members, such as [Symbol.iterator]: compute the key in code that runs';
   SSuggestAmbientParameterDefault = 'An ambient declaration has no body, so a parameter''s default would never run: drop it, or mark the parameter optional with ''?''';
   SSuggestAmbientClassMember = 'An ambient class holds properties, methods, accessors and index signatures without bodies: write code in a class without ''declare''';
+  SSuggestPrivateNameInType = 'A type names a member by its public name only, `typeof this.#a` included: write the private member''s type out, or name a public member';
+  SSuggestExpressionInType = 'A computed property name or a default in a type holds one whole expression, which TypeScript would refuse unfinished: finish the expression, or remove it';
   SSuggestOperatorAfterType = 'An annotation holds only a type: move the computation out of it';
   SSuggestGenericFunctionTypeNesting = 'Name an inner type with a type alias, so that fewer ''<<'' nest at the start of one type argument list';
   SSuggestDefiniteAssignmentNoInitializer = 'Remove the ''!'' — a declaration with an initializer is already assigned';
@@ -184,6 +190,7 @@ const
   SSuggestDestructuringArrayOrObject = 'Use array destructuring [a, b] or object destructuring { x, y }';
   SSuggestDestructuringInvalidTarget = 'Destructuring targets must be variables or properties, not expressions';
   SSuggestDestructuringRestLast = 'Nothing may follow a rest element or rest property: remove what comes after it';
+  SSuggestRestElementDefault = 'A rest element or rest property takes what is left and has no default: remove the "= value"';
   SSuggestObjectPatternPropertyName = 'Use: { name }, { name: alias }, or { name = default }';
 
   // Control flow

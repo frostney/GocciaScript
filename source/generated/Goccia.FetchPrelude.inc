@@ -22,7 +22,9 @@ const
     '  // what the functions below call, captured before any script runs: a script that replaces a prototype method or a'#10 +
     '  // global does not reach into these interfaces'#10 +
     '  const { TypeError, RangeError, String, Number, Promise, Uint8Array } = G;'#10 +
-    '  const NumberIsNaN = Number.isNaN, NumberIsFinite = Number.isFinite, NumberIsInteger = Number.isInteger;'#10 +
+    '  // a further realm of the host''s (Goccia.HostAPI CreateHostRealm) has no fetch: the engine settles the first one''s'#10 +
+    '  const isFurtherRealm = shared.furtherRealm === true;'#10 +
+    '  const NumberIsNaN = Number.isNaN, NumberIsFinite = Number.isFinite;'#10 +
     '  const MathFloor = Math.floor, MathTrunc = Math.trunc, MathMax = Math.max, MathMin = Math.min, ownKeys = Reflect.ownKeys;'#10 +
     '  const JSONParse = JSON.parse, JSONStringify = JSON.stringify, isView = ArrayBuffer.isView;'#10 +
     '  const SymIterator = Symbol.iterator, SymToStringTag = Symbol.toStringTag;'#10 +
@@ -32,7 +34,6 @@ const
     '  const StringPrototypeSlice = uncurryThis(String.prototype.slice);'#10 +
     '  const DateNow = Date.now;'#10 +
     '  const ArrayPrototypeSort = uncurryThis(Array.prototype.sort);'#10 +
-    '  const ObjectPrototypeHasOwnProperty = uncurryThis(Object.prototype.hasOwnProperty);'#10 +
     '  // RegExp.prototype.exec that leaves RegExp.$1, lastMatch and the others as the script''s last match set them (#2649)'#10 +
     '  const RegExpPrototypeExec = n.regexpExec;'#10 +
     '  const MapPrototypeForEach = uncurryThis(Map.prototype.forEach);'#10 +
@@ -76,6 +77,8 @@ const
     '  const interfaceObject = shared.interfaceObject, isDOMException = shared.isDOMException, webIDL = shared.webIDL;'#10 +
     '  // modules.js''s Web IDL conversions: DOMString and USVString (a Symbol is a TypeError), and a sequence from an iterable'#10 +
     '  const toDOMString = shared.toDOMString, toUSVString = shared.toUSVString, sequenceOf = shared.sequenceOf;'#10 +
+    '  // and of a dictionary: its members read once each, in Web IDL''s order'#10 +
+    '  const dictionary = shared.dictionary;'#10 +
     ''#10 +
     ''#10 +
     '  // ---------------- Blob and File ----------------'#10 +
@@ -403,18 +406,19 @@ const
     '    };'#10 +
     '    const KEYS = 0, VALUES = 1, ENTRIES = 2;'#10 +
     '    let newHeadersIterator;'#10 +
-    '    let headersList, headersAppend, headersSet, headersGet, headersHas, headersCopy, guardedHeaders, makeImmutable, isHeadersObject;'#10 +
+    '    let headersList, headersAppend, headersSet, headersGet, headersHas, headersCopy, headersInit, guardedHeaders, makeImmutable,'#10 +
+    '      isHeadersObject;'#10 +
     '    class Headers {'#10 +
     '      #list = [];   // [lower-cased name, value], in insertion order'#10 +
     '      #guard = ''none'';   // WHATWG Fetch: "none", "response" or "immutable"'#10 +
     '      constructor(init = undefined) {'#10 +
     '        // HeadersInit is not nullable: only undefined (an omitted argument) is no init'#10 +
-    '        if (init !== undefined) this.#fill(init);'#10 +
+    '        if (init !== undefined) this.#fill(Headers.#convert(init, "construct ''Headers''"));'#10 +
     '      }'#10 +
-    '      // WHATWG Fetch, fill, after the Web IDL conversion of init'#10 +
-    '      #fill(init) {'#10 +
-    '        const what = "construct ''Headers''";'#10 +
-    '        if (!isObject(init)) throw new TypeError("Failed to construct ''Headers'': The provided value is not of type ''(record<ByteString, ByteString> or sequence<sequence<ByteString>>)''.");'#10 +
+    '      // Web IDL''s conversion of a HeadersInit, which a Response''s and a request''s init convert too: the name/value pairs.'#10 +
+    '      // what names the call in the messages ("construct ''Headers''")'#10 +
+    '      static #convert(init, what) {'#10 +
+    '        if (!isObject(init)) throw new TypeError(`Failed to ${what}: The provided value is not of type ''(record<ByteString, ByteString> or sequence<sequence<ByteString>>)''.`);'#10 +
     '        // a Headers init converts through its iterator like any other object: HeadersInit has no Headers member'#10 +
     '        // Web IDL union conversion: the iterator method read once, a sequence when there is one, a record otherwise;'#10 +
     '        // the whole init converted (every ByteString, every getter) before any header is filled in'#10 +
@@ -443,7 +447,11 @@ const
     '            append(pairs, [name, byteString(init[key], what)]);'#10 +
     '          }'#10 +
     '        }'#10 +
-    '        // WHATWG Fetch, fill: each pair exactly two items, then appended (both elements are already ByteStrings)'#10 +
+    '        return pairs;'#10 +
+    '      }'#10 +
+    '      // WHATWG Fetch, fill, with the init converted: each pair exactly two items, then appended (both elements are'#10 +
+    '      // already ByteStrings)'#10 +
+    '      #fill(pairs) {'#10 +
     '        for (let i = 0; i < pairs.length; i++) {'#10 +
     '          if (pairs[i].length !== 2) throw new TypeError("Failed to construct ''Headers'': Invalid value");'#10 +
     '          this.#appendBytes(pairs[i][0], pairs[i][1], ''append'');'#10 +
@@ -451,6 +459,11 @@ const
     '      }'#10 +
     '      static #check(h, what) {'#10 +
     '        if (!isObject(h) || !(#list in h)) throw new TypeError(`Failed to execute ''${what}'' on ''Headers'': Illegal invocation`);'#10 +
+    '      }'#10 +
+    '      // Web IDL: an operation called with fewer arguments than it requires throws before it converts any (after the'#10 +
+    '      // check of this)'#10 +
+    '      static #arity(what, required, given) {'#10 +
+    '        return new TypeError(`Failed to execute ''${what}'' on ''Headers'': ${required} argument${required === 1 ? '''' : ''s''} required, but only ${given} present.`);'#10 +
     '      }'#10 +
     '      // WHATWG Fetch, validate, once the name and value are checked: immutable headers refuse every change, and a'#10 +
     '      // response''s headers ignore a forbidden response-header name'#10 +
@@ -496,16 +509,19 @@ const
     '      }'#10 +
     '      append(name, value) {'#10 +
     '        Headers.#check(this, ''append'');'#10 +
+    '        if (arguments.length < 2) throw Headers.#arity(''append'', 2, arguments.length);'#10 +
     '        this.#append(name, value, ''append'');'#10 +
     '      }'#10 +
     '      delete(name) {'#10 +
     '        Headers.#check(this, ''delete'');'#10 +
+    '        if (arguments.length < 1) throw Headers.#arity(''delete'', 1, 0);'#10 +
     '        const k = Headers.#name(name, ''delete'');'#10 +
     '        if (!this.#allows(k, ''delete'')) return;'#10 +
     '        this.#list = withoutHeader(this.#list, k, -1);'#10 +
     '      }'#10 +
     '      get(name) {'#10 +
     '        Headers.#check(this, ''get'');'#10 +
+    '        if (arguments.length < 1) throw Headers.#arity(''get'', 1, 0);'#10 +
     '        return this.#get(name);'#10 +
     '      }'#10 +
     '      getSetCookie() {'#10 +
@@ -516,14 +532,17 @@ const
     '      }'#10 +
     '      has(name) {'#10 +
     '        Headers.#check(this, ''has'');'#10 +
+    '        if (arguments.length < 1) throw Headers.#arity(''has'', 1, 0);'#10 +
     '        return findHeader(this.#list, Headers.#name(name, ''has'')) >= 0;'#10 +
     '      }'#10 +
     '      set(name, value) {'#10 +
     '        Headers.#check(this, ''set'');'#10 +
+    '        if (arguments.length < 2) throw Headers.#arity(''set'', 2, arguments.length);'#10 +
     '        this.#set(name, value);'#10 +
     '      }'#10 +
     '      forEach(callback, thisArg = undefined) {'#10 +
     '        Headers.#check(this, ''forEach'');'#10 +
+    '        if (arguments.length < 1) throw Headers.#arity(''forEach'', 1, 0);'#10 +
     '        if (typeof callback !== ''function'') throw new TypeError("Failed to execute ''forEach'' on ''Headers'': The callback provided as parameter 1 is not a function.");'#10 +
     '        // Web IDL, forEach of a pair iterable: the pairs are read again after each call, so changes the callback makes'#10 +
     '        // are seen'#10 +
@@ -550,11 +569,12 @@ const
     '          c.#guard = h.#guard;'#10 +
     '          return c;'#10 +
     '        };'#10 +
-    '        // a new Headers with guard, filled from init (HeadersInit) as that guard allows'#10 +
-    '        guardedHeaders = (guard, init) => {'#10 +
+    '        // a HeadersInit converted (Web IDL), and a new Headers with guard, filled from such pairs as that guard allows'#10 +
+    '        headersInit = (init, what) => Headers.#convert(init, what);'#10 +
+    '        guardedHeaders = (guard, pairs) => {'#10 +
     '          const h = new Headers();'#10 +
     '          h.#guard = guard;'#10 +
-    '          if (init !== undefined) h.#fill(init);'#10 +
+    '          if (pairs !== undefined) h.#fill(pairs);'#10 +
     '          return h;'#10 +
     '        };'#10 +
     '        makeImmutable = (h) => { h.#guard = ''immutable''; };'#10 +
@@ -601,8 +621,13 @@ const
     '      const bb = blobBytes(body);'#10 +
     '      if (bb !== undefined) return { bytes: sent ? bb : sliceBytes(bb, 0, taLength(bb)), type: blobType(body) === '''' ? null : blobType(body) };'#10 +
     '      const takeBytes = sent ? viewBytes : copyBytes;'#10 +
-    '      if (isAB(body)) return { bytes: takeBytes(body, 0, apply(abByteLength, body, [])), type: null };'#10 +
-    '      if (isView(body)) return { bytes: takeBytes(viewBuffer(body), viewOffset(body), viewLength(body)), type: null };'#10 +
+    '      // Web IDL, get a copy of the bytes held by the buffer source: none for a detached buffer, which a getter of a'#10 +
+    '      // later member may have detached after the body converted'#10 +
+    '      if (isAB(body)) return { bytes: apply(abDetached, body, []) ? new Uint8Array(0) : takeBytes(body, 0, apply(abByteLength, body, [])), type: null };'#10 +
+    '      if (isView(body)) {'#10 +
+    '        const buffer = viewBuffer(body);'#10 +
+    '        return { bytes: isAB(buffer) && apply(abDetached, buffer, []) ? new Uint8Array(0) : takeBytes(buffer, viewOffset(body), viewLength(body)), type: null };'#10 +
+    '      }'#10 +
     '      const takeText = (s) => (sent ? s : utf8(s));'#10 +
     '      if (isURLSearchParams(body)) return { bytes: takeText(searchParamsToString(body)), type: ''application/x-www-form-urlencoded;charset=UTF-8'' };'#10 +
     '      // USVString: the encoding turns a lone surrogate into U+FFFD, as converting first would'#10 +
@@ -612,6 +637,45 @@ const
     '    const isReasonPhrase = (s) => {'#10 +
     '      for (let i = 0; i < s.length; i++) if ((s[i] < ''\x20'' && s[i] !== ''\t'') || s[i] === ''\x7f'') return false;'#10 +
     '      return true;'#10 +
+    '    };'#10 +
+    '    // Web IDL unsigned short (no extended attribute): ToNumber, which unary plus is (a BigInt or a Symbol is a TypeError),'#10 +
+    '    // then NaN and the infinities 0, truncated and taken modulo 2^16. The bitwise and does the rest: its ToInt32'#10 +
+    '    // truncates modulo 2^32, of which 2^16 is a factor'#10 +
+    '    const toUnsignedShort = (v) => (typeof v === ''number'' ? v : +v) & 65535;'#10 +
+    '    // Web IDL BodyInit, (Blob or BufferSource or FormData or URLSearchParams or USVString) as GocciaScript has no'#10 +
+    '    // FormData or ReadableStream: one of the objects as it is, anything else its string (a DOMString here, as encoding'#10 +
+    '    // it in UTF-8 replaces each lone surrogate with U+FFFD as the USVString would). A BufferSource has neither'#10 +
+    '    // [AllowResizable] nor [AllowShared], so a resizable buffer and a view of one or of a SharedArrayBuffer are a'#10 +
+    '    // TypeError, as Blob''s parts are; a SharedArrayBuffer itself is no BufferSource, so it converts as a string'#10 +
+    '    const toBodyInit = (v, what) => {'#10 +
+    '      if (typeof v === ''string'' || blobBytes(v) !== undefined || isURLSearchParams(v)) return v;'#10 +
+    '      if (isObject(v) && isAB(v)) {'#10 +
+    '        if (apply(abResizable, v, [])) throw new TypeError(`Failed to ${what}: The provided ArrayBuffer value must not be resizable.`);'#10 +
+    '        return v;'#10 +
+    '      }'#10 +
+    '      if (isObject(v) && isView(v)) {'#10 +
+    '        const buffer = viewBuffer(v);'#10 +
+    '        if (isSAB(buffer)) throw new TypeError(`Failed to ${what}: The provided ArrayBufferView value must not be shared.`);'#10 +
+    '        if (apply(abResizable, buffer, [])) throw new TypeError(`Failed to ${what}: The provided ArrayBufferView value must not be resizable.`);'#10 +
+    '        return v;'#10 +
+    '      }'#10 +
+    '      return toDOMString(v);'#10 +
+    '    };'#10 +
+    '    // Web IDL ResponseInit: headers (HeadersInit), status (unsigned short) and statusText (ByteString), in that order,'#10 +
+    '    // each read once and converted before the next. Written out rather than made with shared.dictionary: every new'#10 +
+    '    // Response converts one, and the generic loop''s keyed reads and calls made a construction with an init run 2.5%'#10 +
+    '    // more instructions'#10 +
+    '    const NO_RESPONSE_INIT = { __proto__: null, headers: undefined, status: undefined, statusText: undefined };'#10 +
+    '    const responseInit = (v, what) => {'#10 +
+    '      if (v === undefined || v === null) return NO_RESPONSE_INIT;'#10 +
+    '      if (!isObject(v)) throw new TypeError(`Failed to ${what}: The provided value is not of type ''ResponseInit''.`);'#10 +
+    '      let headers = v.headers;'#10 +
+    '      if (headers !== undefined) headers = headersInit(headers, what);'#10 +
+    '      let status = v.status;'#10 +
+    '      if (status !== undefined) status = toUnsignedShort(status);'#10 +
+    '      let statusText = v.statusText;'#10 +
+    '      if (statusText !== undefined) statusText = byteString(statusText, what);'#10 +
+    '      return { __proto__: null, headers, status, statusText };'#10 +
     '    };'#10 +
     '    let makeResponse;'#10 +
     '    class Response {'#10 +
@@ -624,19 +688,12 @@ const
     '      #url = '''';'#10 +
     '      #redirected = false;'#10 +
     '      constructor(body = null, init = undefined) {'#10 +
-    '        if (init !== undefined && init !== null && !isObject(init))'#10 +
-    '          throw new TypeError("Failed to construct ''Response'': The provided value is not of type ''ResponseInit''.");'#10 +
-    '        const o = init === undefined || init === null ? { __proto__: null } : init;'#10 +
-    '        const status = o.status === undefined ? 200 : Number(o.status);'#10 +
-    '        if (!(status >= 200 && status <= 599) || !NumberIsInteger(status))'#10 +
-    '          throw new RangeError(`Failed to construct ''Response'': The status provided (${o.status}) is outside the range [200, 599].`);'#10 +
-    '        const statusText = o.statusText === undefined ? '''' : byteString(o.statusText, "construct ''Response''");'#10 +
-    '        if (!isReasonPhrase(statusText))'#10 +
-    '          throw new TypeError("Failed to construct ''Response'': Invalid statusText");'#10 +
-    '        this.#status = status;'#10 +
-    '        this.#statusText = statusText;'#10 +
-    '        this.#headers = guardedHeaders(''response'', o.headers);'#10 +
-    '        if (body !== null && body !== undefined) {'#10 +
+    '        // Web IDL converts the arguments in order before the constructor''s steps: the body (BodyInit?), then init'#10 +
+    '        // (ResponseInit)'#10 +
+    '        if (body !== null) body = toBodyInit(body, "construct ''Response''");'#10 +
+    '        Response.#initialize(this, responseInit(init, "construct ''Response''"), "construct ''Response''");'#10 +
+    '        if (body !== null) {'#10 +
+    '          const status = this.#status;'#10 +
     '          if (status === 101 || status === 204 || status === 205 || status === 304)'#10 +
     '            throw new TypeError("Failed to construct ''Response'': Response with null body status cannot have body");'#10 +
     '          const b = extractBody(body);'#10 +
@@ -646,6 +703,18 @@ const
     '      }'#10 +
     '      static #check(r, what) {'#10 +
     '        if (!isObject(r) || !(#status in r)) throw new TypeError(`Failed to execute ''${what}'' on ''Response'': Illegal invocation`);'#10 +
+    '      }'#10 +
+    '      // WHATWG Fetch, initialize a response, with init converted (o): the status a RangeError outside 200 to 599, then'#10 +
+    '      // the status text a TypeError unless it is a reason-phrase, then the headers filled in, whose errors come last'#10 +
+    '      static #initialize(r, o, what) {'#10 +
+    '        const status = o.status === undefined ? 200 : o.status;'#10 +
+    '        if (status < 200 || status > 599)'#10 +
+    '          throw new RangeError(`Failed to ${what}: The status provided (${status}) is outside the range [200, 599].`);'#10 +
+    '        const statusText = o.statusText === undefined ? '''' : o.statusText;'#10 +
+    '        if (!isReasonPhrase(statusText)) throw new TypeError(`Failed to ${what}: Invalid statusText`);'#10 +
+    '        r.#status = status;'#10 +
+    '        r.#statusText = statusText;'#10 +
+    '        r.#headers = guardedHeaders(''response'', o.headers);'#10 +
     '      }'#10 +
     '      get status() { Response.#check(this, ''status''); return this.#status; }'#10 +
     '      get statusText() { Response.#check(this, ''statusText''); return this.#statusText; }'#10 +
@@ -701,11 +770,15 @@ const
     '        return r;'#10 +
     '      }'#10 +
     '      static json(data, init = undefined) {'#10 +
+    '        const what = "execute ''json'' on ''Response''";'#10 +
+    '        if (arguments.length < 1) throw new TypeError(`Failed to ${what}: 1 argument required, but only 0 present.`);'#10 +
+    '        // Web IDL converts init before the steps serialize data; then WHATWG Fetch, initialize a response with (body,'#10 +
+    '        // "application/json"): the content type is application/json unless init''s headers name one'#10 +
+    '        const o = responseInit(init, what);'#10 +
     '        const text = JSONStringify(data);'#10 +
-    '        if (text === undefined) throw new TypeError("Failed to execute ''json'' on ''Response'': The data is not JSON serializable");'#10 +
-    '        // WHATWG Fetch, initialize a response with (body, "application/json"): init is read once, and the content type'#10 +
-    '        // is application/json unless init''s headers name one'#10 +
-    '        const r = new Response(null, init);'#10 +
+    '        if (text === undefined) throw new TypeError(`Failed to ${what}: The data is not JSON serializable`);'#10 +
+    '        const r = new Response(null, { __proto__: null, status: 200 });'#10 +
+    '        Response.#initialize(r, o, what);'#10 +
     '        if (r.#status === 101 || r.#status === 204 || r.#status === 205 || r.#status === 304)'#10 +
     '          throw new TypeError("Failed to execute ''json'' on ''Response'': Response with null body status cannot have body");'#10 +
     '        r.#body = utf8(text);'#10 +
@@ -713,8 +786,10 @@ const
     '        return r;'#10 +
     '      }'#10 +
     '      static redirect(url, status = 302) {'#10 +
-    '        const u = urlHref(new URLCtor(toUSVString(url)));'#10 +
-    '        const s = Number(status);'#10 +
+    '        if (arguments.length < 1) throw new TypeError("Failed to execute ''redirect'' on ''Response'': 1 argument required, but only 0 present.");'#10 +
+    '        // Web IDL converts both arguments, a USVString and an unsigned short, before the URL is parsed'#10 +
+    '        const href = toUSVString(url), s = toUnsignedShort(status);'#10 +
+    '        const u = urlHref(new URLCtor(href));'#10 +
     '        if (s !== 301 && s !== 302 && s !== 303 && s !== 307 && s !== 308) throw new RangeError("Failed to execute ''redirect'' on ''Response'': Invalid status code");'#10 +
     '        const r = new Response(null, { __proto__: null, status: s });'#10 +
     '        headersSet(r.#headers, ''location'', u);'#10 +
@@ -932,64 +1007,142 @@ const
     '      n.fetchCancel(id);'#10 +
     '      pending.reject(shared.abortReason(pending.signal));'#10 +
     '    };'#10 +
-    '    const REDIRECT_MODES = { follow: 0, error: 1, manual: 2 };'#10 +
+    '    const REDIRECT_MODES = { __proto__: null, follow: 0, error: 1, manual: 2 };'#10 +
+    '    // a Web IDL enumeration: a DOMString, then one of the values, else a TypeError'#10 +
+    '    const enumeration = (type, values) => {'#10 +
+    '      const known = { __proto__: null };'#10 +
+    '      for (let i = 0; i < values.length; i++) known[values[i]] = true;'#10 +
+    '      return (v, what) => {'#10 +
+    '        const s = toDOMString(v, what);'#10 +
+    '        if (known[s] !== true) throw new TypeError(`Failed to ${what}: The provided value ''${s}'' is not a valid enum value of type ${type}.`);'#10 +
+    '        return s;'#10 +
+    '      };'#10 +
+    '    };'#10 +
+    '    // (an error''s prototype read directly: instanceof would call a Symbol.hasInstance a script defined)'#10 +
+    '    const TypeErrorProto = TypeError.prototype, RangeErrorProto = RangeError.prototype;'#10 +
+    '    const isTypeError = (e) => isObject(e) && ObjectGetPrototypeOf(e) === TypeErrorProto;'#10 +
+    '    const isRangeError = (e) => isObject(e) && ObjectGetPrototypeOf(e) === RangeErrorProto;'#10 +
+    '    // whether u parses as a URL (the URL parser''s TypeError; any other error, such as the stack''s or memory''s limit,'#10 +
+    '    // goes on to the caller)'#10 +
+    '    const parsesAsURL = (u) => {'#10 +
+    '      try { new URLCtor(u); return true; } catch (e) { if (isTypeError(e)) return false; throw e; }'#10 +
+    '    };'#10 +
+    '    // the URL parses and has no credentials, as new Request(input, init) requires; the host parses it without building'#10 +
+    '    // a URL object, which a request that is sent would otherwise allocate besides the copy it keeps'#10 +
+    '    const requestURLParses = (u) => n.urlRequestParses(u);'#10 +
+    '    const invalidRequestURL = (u) => new TypeError(`Invalid fetch URL: ''${u}'' is not a valid URL without credentials`);'#10 +
+    '    // the error of a request URL that does not parse or has credentials, or null for one that is right. The net layer'#10 +
+    '    // is asked about it without a method, which writes no audit line for a host it allows: it refuses most such URLs'#10 +
+    '    // itself, with its TypeError and a line that refuses "<invalid URL>" or the host, and an error of the engine''s'#10 +
+    '    // own, such as a RangeError for the stack''s limit, goes on. A URL it reads (it reads more loosely than the URL'#10 +
+    '    // Standard), or whose host it refuses first, gives fetch''s own TypeError; a refused host still writes its line'#10 +
+    '    const requestURLError = (u) => {'#10 +
+    '      if (requestURLParses(u)) return null;'#10 +
+    '      try { n.fetchCheck(u); } catch (e) { if (isTypeError(e) || isRangeError(e)) return e; }'#10 +
+    '      return invalidRequestURL(u);'#10 +
+    '    };'#10 +
+    '    // Web IDL RequestInit, every member in lexicographic order. Those that change nothing else here (cache, credentials,'#10 +
+    '    // duplex, integrity, keepalive, mode, priority, referrer, referrerPolicy and window) are converted, so a value of'#10 +
+    '    // the wrong type or outside an enumeration is a TypeError; fetch then runs new Request(input, init)''s checks on'#10 +
+    '    // cache, mode, referrer and window. redirect''s enumeration is written out so that its message names its type in'#10 +
+    '    // one literal, the text GocciaRunner''s suggestion for it matches'#10 +
+    '    const requestInit = dictionary(''RequestInit'', {'#10 +
+    '      body: (v, what) => (v === null ? null : toBodyInit(v, what)),'#10 +
+    '      cache: enumeration(''RequestCache'', [''default'', ''no-store'', ''reload'', ''no-cache'', ''force-cache'', ''only-if-cached'']),'#10 +
+    '      credentials: enumeration(''RequestCredentials'', [''omit'', ''same-origin'', ''include'']),'#10 +
+    '      duplex: enumeration(''RequestDuplex'', [''half'']),'#10 +
+    '      headers: headersInit,'#10 +
+    '      integrity: toDOMString,'#10 +
+    '      keepalive: (v) => !!v,'#10 +
+    '      method: byteString,'#10 +
+    '      mode: enumeration(''RequestMode'', [''navigate'', ''same-origin'', ''no-cors'', ''cors'']),'#10 +
+    '      priority: enumeration(''RequestPriority'', [''high'', ''low'', ''auto'']),'#10 +
+    '      redirect: (v, what) => {'#10 +
+    '        const s = toDOMString(v, what);'#10 +
+    '        if (REDIRECT_MODES[s] === undefined)'#10 +
+    '          throw new TypeError(`Failed to ${what}: The provided value ''${s}'' is not a valid enum value of type RequestRedirect.`);'#10 +
+    '        return s;'#10 +
+    '      },'#10 +
+    '      referrer: (v) => toUSVString(v),'#10 +
+    '      referrerPolicy: enumeration(''ReferrerPolicy'', ['''', ''no-referrer'', ''no-referrer-when-downgrade'', ''same-origin'', ''origin'','#10 +
+    '        ''strict-origin'', ''origin-when-cross-origin'', ''strict-origin-when-cross-origin'', ''unsafe-url'']),'#10 +
+    '      signal: (v, what) => {'#10 +
+    '        if (v !== null && !shared.isAbortSignal(v)) throw new TypeError(`Failed to ${what}: member signal is not of type ''AbortSignal''.`);'#10 +
+    '        return v;'#10 +
+    '      },'#10 +
+    '      window: null,'#10 +
+    '    });'#10 +
     '    // A promise-returning operation (Web IDL): an error converting or checking the arguments, or the net capability''s'#10 +
     '    // refusal, rejects the returned promise; fetch itself never throws. The checks run in fetch''s own frame and the'#10 +
     '    // rejection goes through the captured Promise.reject, so a call enters no more frames than the checks themselves'#10 +
     '    const fetch = { fetch(input, init = undefined) {'#10 +
-    '      let url, dataURL = null;'#10 +
+    '      let url, dataURL = null, converted = false, checked = false;'#10 +
     '      let method = ''GET'';'#10 +
     '      let redirect = 0;'#10 +
     '      let signal = null;'#10 +
     '      let headers = [];'#10 +
     '      let bodyBytes = null;'#10 +
     '      try {'#10 +
-    '        if (arguments.length === 0) throw new TypeError(''fetch requires a URL argument'');'#10 +
-    '        url = toUSVString(input);   // RequestInfo: a USVString, as GocciaScript has no Request'#10 +
+    '        if (arguments.length === 0) throw new TypeError("Failed to execute ''fetch'': 1 argument required, but only 0 present.");'#10 +
+    '        // Web IDL converts both arguments before any step runs: input a USVString (RequestInfo, as GocciaScript has no'#10 +
+    '        // Request), then init a RequestInit. The steps below are new Request(input, init)''s on what they give'#10 +
+    '        url = toUSVString(input);'#10 +
+    '        const o = requestInit(init, "execute ''fetch''");'#10 +
+    '        converted = true;'#10 +
     '        // a data: URL is answered here, without the network, so the net capability does not judge it'#10 +
     '        dataURL = dataURLOf(url);'#10 +
-    '        if (dataURL === null) n.fetchCheck(url);'#10 +
-    '        let headerObj = null;'#10 +
-    '        let bodyInit = null;'#10 +
-    '        if (isObject(init)) {'#10 +
-    '          const m = init.method;'#10 +
-    '          // RequestInit''s method is a ByteString, so a Symbol or a character beyond U+00FF (U+017F, whose upper case is'#10 +
-    '          // S, among them) is a TypeError. WHATWG Fetch, normalize a method: PATCH is not among the methods whose case'#10 +
-    '          // is changed, so ''patch'' stays as written, a method no server knows, and is refused below. The method takes'#10 +
-    '          // its upper case only when that comes back to it in lower case: one with a letter such as U+00DF, whose upper'#10 +
-    '          // case is SS, stays as written'#10 +
-    '          if (m !== undefined) {'#10 +
-    '            method = byteString(m, "execute ''fetch''");'#10 +
-    '            const upper = StringPrototypeToUpperCase(method);'#10 +
-    '            if (upper !== ''PATCH'' && StringPrototypeToLowerCase(upper) === StringPrototypeToLowerCase(method)) method = upper;'#10 +
-    '          }'#10 +
-    '          const h = init.headers;'#10 +
-    '          // HeadersInit (WHATWG Fetch, a Request''s headers), filled as new Headers(init) fills it: a Headers object''s'#10 +
-    '          // list, a sequence of name/value pairs, or a record of its own enumerable keys (null is a TypeError). The new'#10 +
-    '          // object''s list is the request''s own, which nothing else reaches'#10 +
-    '          if (h !== undefined) headerObj = new Headers(h);'#10 +
-    '          const r = init.redirect;'#10 +
-    '          if (r !== undefined) {'#10 +
-    '            const t = toDOMString(r);   // RequestRedirect, an enumeration: a DOMString first'#10 +
-    '            if (!ObjectPrototypeHasOwnProperty(REDIRECT_MODES, t))'#10 +
-    '              throw new TypeError(`fetch redirect option ''${t}'' is not a valid redirect mode`);'#10 +
-    '            redirect = REDIRECT_MODES[t];'#10 +
-    '          }'#10 +
-    '          const s = init.signal;'#10 +
-    '          if (s !== undefined && s !== null) {'#10 +
-    '            if (!shared.isAbortSignal(s)) throw new TypeError(''fetch signal must be an AbortSignal'');'#10 +
-    '            signal = s;'#10 +
-    '          }'#10 +
-    '          const b = init.body;'#10 +
-    '          if (b !== undefined && b !== null) bodyInit = b;'#10 +
+    '        // new Request(input, init)''s checks on the members that change nothing else here, in its order: a non-null'#10 +
+    '        // window, a referrer that does not parse (there is no base URL), the mode "navigate", and "only-if-cached"'#10 +
+    '        // outside the mode "same-origin" (a string input''s mode is "cors" by default)'#10 +
+    '        if (o.window !== undefined && o.window !== null)'#10 +
+    '          throw new TypeError("Failed to execute ''fetch'': RequestInit''s window member must be null.");'#10 +
+    '        if (o.referrer !== undefined && o.referrer !== '''') {'#10 +
+    '          if (!parsesAsURL(o.referrer)) throw new TypeError(`Failed to execute ''fetch'': The referrer ''${o.referrer}'' is not a valid URL.`);'#10 +
+    '        }'#10 +
+    '        const mode = o.mode === undefined ? ''cors'' : o.mode;'#10 +
+    '        if (mode === ''navigate'')'#10 +
+    '          throw new TypeError("Failed to execute ''fetch'': Cannot construct a Request with a RequestInit whose mode member is set as ''navigate''.");'#10 +
+    '        if (o.cache === ''only-if-cached'' && mode !== ''same-origin'')'#10 +
+    '          throw new TypeError("Failed to execute ''fetch'': ''only-if-cached'' can be set only with ''same-origin'' mode.");'#10 +
+    '        if (o.method !== undefined) {'#10 +
+    '          // a ByteString (a Symbol or a character beyond U+00FF, U+017F among them, whose upper case is S, was a'#10 +
+    '          // TypeError). WHATWG Fetch, normalize a method: PATCH is not among the methods whose case is changed, so'#10 +
+    '          // ''patch'' stays as written, a method no server knows, and is refused below. The method takes its upper case'#10 +
+    '          // only when that comes back to it in lower case: one with a letter such as U+00DF, whose upper case is SS,'#10 +
+    '          // stays as written'#10 +
+    '          method = o.method;'#10 +
+    '          const upper = StringPrototypeToUpperCase(method);'#10 +
+    '          if (upper !== ''PATCH'' && StringPrototypeToLowerCase(upper) === StringPrototypeToLowerCase(method)) method = upper;'#10 +
     '        }'#10 +
     '        if (method !== ''GET'' && method !== ''HEAD'' && method !== ''POST'' && method !== ''PUT'' && method !== ''PATCH'''#10 +
     '            && method !== ''DELETE'')'#10 +
     '          throw new TypeError(`fetch does not support method ''${method}''; only GET, HEAD, POST, PUT, PATCH (in upper case), and DELETE are allowed`);'#10 +
-    '        if (dataURL === null) n.fetchCheck(url, method);'#10 +
+    '        // the mode "no-cors" allows only a CORS-safelisted method'#10 +
+    '        if (mode === ''no-cors'' && method !== ''GET'' && method !== ''HEAD'' && method !== ''POST'')'#10 +
+    '          throw new TypeError(`Failed to execute ''fetch'': ''${method}'' is unsupported in no-cors mode.`);'#10 +
+    '        if (o.redirect !== undefined) redirect = REDIRECT_MODES[o.redirect];'#10 +
+    '        if (o.signal !== undefined && o.signal !== null) signal = o.signal;'#10 +
+    '        // the request''s own Headers (WHATWG Fetch, a Request''s headers), filled as new Headers(init) fills it; nothing'#10 +
+    '        // else reaches its list'#10 +
+    '        const headerObj = o.headers === undefined ? null : guardedHeaders(''none'', o.headers);'#10 +
+    '        const bodyInit = o.body === undefined ? null : o.body;'#10 +
+    '        if (bodyInit !== null && (method === ''GET'' || method === ''HEAD''))'#10 +
+    '          throw new TypeError(`fetch request with ${method} method cannot have a body`);'#10 +
+    '        // the net capability judges the request only now, every argument converted and checked: a call that fails a'#10 +
+    '        // conversion or a check sends nothing and leaves no audit line. new Request(input, init) parses the URL before'#10 +
+    '        // its checks, and refuses one with credentials; that matters only when the URL is wrong, so the URL is parsed'#10 +
+    '        // here, after the checks passed, or in the catch below when one failed, and a refused request builds no URL'#10 +
+    '        // record (#2737). The host is judged first, without a method, which audits only a refusal: a URL the net layer'#10 +
+    '        // cannot read is its TypeError, a host it refuses its PermissionDenied. A request it lets through is parsed'#10 +
+    '        // with the URL Standard, which refuses some URLs the net layer reads, and only then judged with its method,'#10 +
+    '        // which audits the allow, so a call that fails a check or the URL''s parse is never audited as allowed'#10 +
+    '        checked = true;'#10 +
+    '        if (dataURL === null) {'#10 +
+    '          n.fetchCheck(url);'#10 +
+    '          if (!requestURLParses(url)) throw invalidRequestURL(url);'#10 +
+    '          n.fetchCheck(url, method);'#10 +
+    '        }'#10 +
     '        if (bodyInit !== null) {'#10 +
-    '          if (method === ''GET'' || method === ''HEAD'')'#10 +
-    '            throw new TypeError(`fetch request with ${method} method cannot have a body`);'#10 +
     '          const extracted = extractBody(bodyInit, true);'#10 +
     '          bodyBytes = extracted.bytes;'#10 +
     '          if (extracted.type !== null) {'#10 +
@@ -999,7 +1152,12 @@ const
     '        }'#10 +
     '        if (headerObj !== null) headers = combinedList(headersList(headerObj));'#10 +
     '      } catch (error) {'#10 +
-    '        return apply(promiseReject, Promise, [error]);'#10 +
+    '        // a check failed: the URL, which the standard parses first, gives its error instead when it is wrong'#10 +
+    '        let reason = error;'#10 +
+    '        if (converted && !checked && dataURL === null) {'#10 +
+    '          try { const urlError = requestURLError(url); if (urlError !== null) reason = urlError; } catch (e) { reason = e; }'#10 +
+    '        }'#10 +
+    '        return apply(promiseReject, Promise, [reason]);'#10 +
     '      }'#10 +
     '      if (dataURL !== null) {'#10 +
     '        return new Promise((resolve, reject) => {'#10 +
@@ -1035,7 +1193,7 @@ const
     '    // kind 0: a response; 1: a rejection; 2: a signal deadline passed (every timeout signal past it aborts);'#10 +
     '    // 3: nothing (the run''s interrupt ends the run at this call). fetchTasks: Goccia.Fetch''s RunFetchTask takes each'#10 +
     '    // task from the front and calls it'#10 +
-    '    n.fetchRegister((id, kind, a, b, c, d, e, f) => {'#10 +
+    '    if (!isFurtherRealm) n.fetchRegister((id, kind, a, b, c, d, e, f) => {'#10 +
     '      if (kind === 3) return;'#10 +
     '      if (kind === 2) {'#10 +
     '        const signals = [];'#10 +
@@ -1056,7 +1214,7 @@ const
     '    }, pendingFetches, fetchTasks);'#10 +
     '    lazy.resolve(G, ''Headers'', Headers);'#10 +
     '    lazy.resolve(G, ''Response'', Response);'#10 +
-    '    lazy.resolve(G, ''fetch'', fetch);'#10 +
+    '    if (!isFurtherRealm) lazy.resolve(G, ''fetch'', fetch);'#10 +
     '  });'#10 +
     ''#10 +
     '  lazy.property(blobGroup, G, ''Blob'', 5);'#10 +
@@ -1064,7 +1222,7 @@ const
     '  lazy.property(fetchGroup, G, ''Headers'', 5);'#10 +
     '  lazy.property(fetchGroup, G, ''Response'', 5);'#10 +
     '  // 7 = pfWritable | pfEnumerable | pfConfigurable: Web IDL '#$00A7'3.7.7 operation of WindowOrWorkerGlobalScope'#10 +
-    '  lazy.property(fetchGroup, G, ''fetch'', 7);'#10 +
+    '  if (!isFurtherRealm) lazy.property(fetchGroup, G, ''fetch'', 7);'#10 +
     '  // structuredClone''s serialization of a Blob or File: a value without the stamp is none (the group need not be'#10 +
     '  // built for it), and one with it goes through the group, which its constructor built'#10 +
     '  shared.cloneBlob = (v) => (hasBlobBrand(v) ? force(blobGroup).cloneBlob(v) : undefined);'#10 +

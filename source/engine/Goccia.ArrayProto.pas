@@ -22,7 +22,7 @@ implementation
 
 uses
   SysUtils, Math, Goccia.Core, Goccia.VM, Goccia.ObjModel, Goccia.BigIntV,
-  Goccia.ThreadState;
+  Goccia.NumberBits, Goccia.ThreadState;
 
 const
   MAX_SAFE = 9007199254740991.0;   { 2^53 - 1 }
@@ -167,11 +167,7 @@ begin
       ValueArrayStore(E, K, V);
       Exit(True);
     end;
-    if K = E^.Len then
-    begin
-      ArrayPush(ObjOf(A), V);
-      Exit(True);
-    end;
+    if K = E^.Len then Exit(ArrayPushChecked(ObjOf(A), V));
   end;
   DataDesc(D, V, True, True, True);
   Result := DefinePropertyOrThrow(A, IdxKey(K), D);
@@ -220,7 +216,7 @@ begin
   if IsInt(V) then begin D := IntOf(V); Exit(True); end;
   if not ToNumberV(V, D) then Exit(False);
   if IsNaN(D) then D := 0
-  else if not IsInfinite(D) then D := Int(D);
+  else if not IsInfinite(D) then D := WholePart(D);
   if D = 0 then D := 0;   { -0 to +0 }
   Result := True;
 end;
@@ -785,7 +781,11 @@ var Len: Int64; I: Integer;
 begin
   if FastArr(Args[0]) and ((ObjOf(Args[0])^.OFlags and 8) = 0) then
   begin
-    for I := 1 to Argc do ArrayPush(ObjOf(Args[0]), Args[I]);
+    { the growth reserved before it is made (#3655): for several values all of it at once, so a refusal leaves the
+      array as it was }
+    if (Argc > 1) and not EnsureElementsCapChecked(ObjOf(Args[0]), ArrayLen(ObjOf(Args[0])) + Argc) then Exit(False);
+    for I := 1 to Argc do
+      if not ArrayPushChecked(ObjOf(Args[0]), Args[I]) then Exit(False);
     Res := MkInt(ObjOf(Args[0])^.Elements^.Len);
     Exit(True);
   end;
@@ -1054,7 +1054,7 @@ begin
       Exit(ThrowError('RangeError', 'Array length beyond the engine''s dense arrays (no sparse arrays yet)'));
     if Argc > 0 then
     begin
-      EnsureElementsCap(ObjOf(Args[0]), Len + Argc);
+      if not EnsureElementsCapChecked(ObjOf(Args[0]), Len + Argc) then Exit(False);
       E := ObjOf(Args[0])^.Elements;
       Move(E^.Data[0], E^.Data[Argc], Len * SizeOf(TValue));
       for I := 0 to Argc - 1 do E^.Data[I] := VHole;
@@ -1147,7 +1147,12 @@ begin
       Move(ObjOf(Args[0])^.Elements^.Data[Start], ObjOf(RootAt(TempTop - 1))^.Elements^.Data[0], Skip * SizeOf(TValue));
       WriteBarrierAll(ObjOf(RootAt(TempTop - 1))^.Elements);
     end;
-    if ItemCount > Skip then EnsureElementsCap(ObjOf(Args[0]), Len - Skip + ItemCount);
+    { the target's growth refused before it is made, with the target as it was (#3655) }
+    if (ItemCount > Skip) and not EnsureElementsCapChecked(ObjOf(Args[0]), Len - Skip + ItemCount) then
+    begin
+      PopRoots(1);
+      Exit(False);
+    end;
     E := ObjOf(Args[0])^.Elements;
     if (ItemCount <> Skip) and (Len - Start - Skip > 0) then
       Move(E^.Data[Start + Skip], E^.Data[Start + ItemCount], (Len - Start - Skip) * SizeOf(TValue));
@@ -1313,11 +1318,16 @@ begin
     begin
       if not LengthOfArrayLike(Args[I], Len) then begin PopRoots(1); Exit(False); end;
       if N + Len > MAX_SAFE then begin PopRoots(1); Exit(ThrowTypeError('Concat result exceeds the maximum array-like length')); end;
-      { a plain array onto the end of a plain result: append its elements (holes stay holes) }
+      { a plain array onto the end of a plain result: append its elements (holes stay holes). The result grows by
+        as much as the arguments hold with no safe point between them, so each growth is reserved first }
       if FastArr(Args[I]) and FastArr(RootAt(Base)) and (ObjOf(RootAt(Base))^.Elements^.Len = N) and
          (N + Len <= 64 * 1024 * 1024) then
       begin
-        EnsureElementsCap(ObjOf(RootAt(Base)), N + Len);
+        if not EnsureElementsCapReserved(ObjOf(RootAt(Base)), N + Len) then
+        begin
+          PopRoots(1);
+          Exit(ThrowMemoryLimit);
+        end;
         if Len > 0 then
           Move(ObjOf(Args[I])^.Elements^.Data[0], ObjOf(RootAt(Base))^.Elements^.Data[N], Len * SizeOf(TValue));
         ObjOf(RootAt(Base))^.Elements^.Len := N + Len;

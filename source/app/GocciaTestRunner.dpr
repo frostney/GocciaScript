@@ -3,7 +3,7 @@ program GocciaTestRunner;
 { GocciaTestRunner: the command line, configs, trust and capability policy (the base
   class), each test file run by a TGocciaEngine in test mode (Goccia.Embed TestMode,
   the testing API of prelude/testing.js) on a thread of its own, its suites
-  reported by Goccia.HostAPI RunTestSuites. `./build.pas testrunner` builds it
+  reported by Goccia.HostAPI RunTestSuites. `lwpt build testrunner` builds it
   as build/GocciaTestRunner.
 
   Not yet supported: snapshots, heap snapshots, coverage, --globals and --global,
@@ -35,6 +35,7 @@ uses
   Goccia.CLI.FileEngine,
   Goccia.CLI.JSON.Reporter,
   Goccia.CLI.Options,
+  Goccia.CLI.OptionTraits,
   Goccia.CLI.Permissions,
   Goccia.CLI.Stdin,
   Goccia.CLI.Trust,
@@ -606,7 +607,6 @@ procedure TGocciaTestRunnerApp.SetUpTestEngine(AEngine: TGocciaEngine; const C: 
 var
   Err: UnicodeString;
   SetupError: string;
-  HostError: TGocciaRunResult;
   Settings: TGocciaFileSettings;
 begin
   AEngine.Capabilities := C.Capabilities;
@@ -664,19 +664,9 @@ begin
        RootConfigText) or
      not InjectGlobals(AEngine, ConfigNamedEntries(FGlobalFiles), FGlobalFiles, FInlineGlobals, SetupError) then
   begin
-    { a spent limit stopped a globals module: the file fails with the limit's own text and error object, and a text
-      run prints it as a set-up failure's fatal line, as GocciaRunner does }
-    if AEngine.SetupAborted <> gaNone then
-    begin
-      HostError := Default(TGocciaRunResult);
-      HostError.Aborted := AEngine.SetupAborted;
-      HostError.ErrorText := UnicodeString(SetupError);
-      raise ELocatedSetupFailure.CreateFor(AEngine, C.FileName, ErrorInfoOf(C.FileName, HostError, AEngine).Message,
-        HostError);
-    end;
-    if LocatedSetupFailure(AEngine, SetupError, HostError) then
-      raise ELocatedSetupFailure.CreateFor(AEngine, C.FileName, SetupError, HostError);
-    raise Exception.Create(SetupError);
+    { a spent limit stopped a set-up step: the file fails with the limit's own text and error object, naming the
+      file that spent it, and a text run prints it as a set-up failure's fatal line, as GocciaRunner does }
+    RaiseSetupFailure(AEngine, C.FileName, SetupError);
   end;
   { the testing API after the globals, which load before it (a globals module sees no test global) }
   if not InstallTestingAPI(Err) then

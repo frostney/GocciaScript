@@ -5,7 +5,7 @@ program GocciaBenchmarkRunner;
   (Goccia.Embed BenchMode, goccia:microbench from prelude/microbench.js) on a
   thread of its own, its benchmarks measured by Goccia.HostAPI
   RunBenchmarkSuites and reported by Goccia.Benchmark.Reporter.
-  `./build.pas benchmarkrunner` builds it as build/GocciaBenchmarkRunner.
+  `lwpt build benchmarkrunner` builds it as build/GocciaBenchmarkRunner.
 
   Not yet supported: bytecode files. }
 
@@ -33,6 +33,7 @@ uses
   Goccia.CLI.FileEngine,
   Goccia.CLI.JSON.Reporter,
   Goccia.CLI.Options,
+  Goccia.CLI.OptionTraits,
   Goccia.CLI.Permissions,
   Goccia.CLI.Stdin,
   Goccia.CLI.Trust,
@@ -137,9 +138,9 @@ end;
 procedure BenchmarkProgress(const ASuite, AName: UnicodeString; AIndex, ATotal: Integer);
 begin
   if ASuite <> '' then
-    WriteProgressLine(Format('  [%d/%d] %s > %s', [AIndex, ATotal, UTF8Encode(ASuite), UTF8Encode(AName)]))
+    WriteProgressLine(Format('  [%d/%d] %s > %s', [AIndex, ATotal, ASuite, AName]))
   else
-    WriteProgressLine(Format('  [%d/%d] %s', [AIndex, ATotal, UTF8Encode(AName)]));
+    WriteProgressLine(Format('  [%d/%d] %s', [AIndex, ATotal, AName]));
 end;
 
 { a file that did not load or run: one entry, "(fatal)", with why (GocciaBenchmarkRunner AssignErrorFileResult) }
@@ -274,7 +275,7 @@ var
   Resolver: TGocciaModuleResolver;
   Engine: TGocciaEngine;
   Capture: TGocciaConsoleCapture;
-  RunResult, HostError, Failure: TGocciaRunResult;
+  RunResult, Failure: TGocciaRunResult;
   Err: UnicodeString;
   Entries: TGocciaBenchEntries;
   Total, I: Integer;
@@ -296,6 +297,12 @@ var
         Engine.TimeoutMs, Engine.MaxInstructions));
     AssignErrorFileResult(Res, ShownName, FailureText(FileName, AResult, ASource, Engine, '', nil, True, True,
       False, Engine.TimeoutMs, Engine.MaxInstructions));
+    { a spent limit is the file's error in a JSON report by its own type and message, as GocciaRunner's }
+    if AResult.Aborted <> gaNone then
+    begin
+      Res.HasErrorInfo := True;
+      Res.ErrorInfo := ErrorInfoOf(FileName, AResult, Engine);
+    end;
   end;
 
 begin
@@ -384,9 +391,8 @@ begin
       if not DefineVirtualModules(Engine, RootConfigPath, FileConfigPath, EngineOptions, SetupError,
         RootConfigHeld, RootConfigText) then
       begin
-        if LocatedSetupFailure(Engine, SetupError, HostError) then
-          raise ELocatedSetupFailure.CreateFor(Engine, FileName, SetupError, HostError);
-        raise Exception.Create(SetupError);
+        { a spent limit stopped a manifest: the file fails with the limit's own text, naming the file that spent it }
+        RaiseSetupFailure(Engine, FileName, SetupError);
       end;
       if not InstallBenchmarkAPI(Err) then
         raise Exception.Create('benchmark host setup failed: ' + UTF8Encode(Err));
@@ -413,8 +419,8 @@ begin
           for I := 0 to High(Entries) do
           begin
             Res.Entries[I] := Default(TBenchmarkEntry);
-            Res.Entries[I].Suite := UTF8Encode(Entries[I].Suite);
-            Res.Entries[I].Name := UTF8Encode(Entries[I].Name);
+            Res.Entries[I].Suite := ToWellFormedUTF16(Entries[I].Suite);
+            Res.Entries[I].Name := ToWellFormedUTF16(Entries[I].Name);
             Res.Entries[I].SummaryScope := Entries[I].SummaryScope;
             Res.Entries[I].BoxplotScope := Entries[I].BoxplotScope;
             if Entries[I].Failed then
@@ -462,6 +468,8 @@ begin
           if Err = '' then
             Err := 'the benchmarks did not finish';
           Failure.ErrorMessage := Err;
+          { a memory limit or a host abort is reported by its own message (FailureText reads it from ErrorText) }
+          Failure.ErrorText := Err;
           Fail(Failure);
         end;
         Res.ExecuteTimeNanoseconds := BenchStart - ExecStart - Res.CompileTimeNanoseconds +
@@ -495,6 +503,13 @@ begin
         if not FParallel then
           WriteLn(ErrOutput, ELocatedSetupFailure(E).Report);
         AssignErrorFileResult(Res, ShownName, ELocatedSetupFailure(E).Report);
+        { a spent limit is the file's error in a JSON report by its own type and message, naming the file that
+          spent it }
+        if ELocatedSetupFailure(E).Aborted then
+        begin
+          Res.HasErrorInfo := True;
+          Res.ErrorInfo := ELocatedSetupFailure(E).ErrorInfo;
+        end;
       end
       else
       begin

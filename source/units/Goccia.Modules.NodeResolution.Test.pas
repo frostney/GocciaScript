@@ -1,10 +1,6 @@
 program Goccia.Modules.NodeResolution.Test;
 
 {$I Goccia.inc}
-{ This file contains non-ASCII source string literals (e.g. `café`); pin the
-  source codepage so they decode as UTF-8 on every target rather than through
-  the platform default. }
-{$codepage utf8}
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
@@ -13,6 +9,7 @@ uses
 
   Goccia.FileUtils,
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
 
   Goccia.Modules.NodeResolution,
   Goccia.TestSetup;

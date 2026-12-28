@@ -8,10 +8,10 @@
 - **`TValue`** — The engine's own form of a value: one 64-bit word, which holds a number or points into the heap. The engine's natives work on it, and an embedder may
 - **Rooting** — A collection moves and frees what no root holds, and any allocation can start one. A [handle](embedding.md#values) is safe across it; a `TValue` in a Pascal variable is not
 - **Getting there** — `Values.ToRaw` gives a handle's `TValue` and `Values.FromRaw` a handle for one, so a host uses raw values only where it needs them
-- **What only raw values reach** — Holding a built-in before a script runs, sharing bytes with a script without a copy, and reading a closure
+- **What only raw values reach** — Holding a built-in before a script runs, sharing bytes with a script without a copy, reading a closure, and further realms with web globals of their own
 - **Work of the host's own** — An `async` host function answers its promises through a work source, `SetHostWork`
 
-Start with [handles](embedding.md#values). They check the thread, the engine and the lifetime of what they name in every build, and their calls run under the engine's limits. The routines on this page check none of that. Use them on the engine's thread, after `PrepareHost`, and take the habits below with them.
+Start with [handles](embedding.md#values). They check the thread, the engine and the lifetime of what they name in every build, and their calls run under the engine's limits. The routines on this page check none of that and work on the thread's current engine. Use them on the engine's thread, after `PrepareHost`, and where the thread has [several engines](several-engines.md), after `Engine.MakeCurrent` or inside a call of that engine, and take the habits below with them.
 
 ## Rooting
 
@@ -143,6 +143,31 @@ begin
   KeepCopy(ClosureCaptureName(F, I), V); // the host's own copy, made before anything collects
 end;
 ```
+
+## Further realms
+
+<!-- search: several global objects, iframe, one engine many documents, second realm -->
+`CreateHostRealm(R)` (`Goccia.HostAPI`, on the engine's thread after `PrepareHost`) gives the engine another realm for scripts that need a global object of their own beside the first one's, such as the documents of a page and its frames ([ADR 0395](adr/0395-a-further-realm-of-the-host-has-web-globals-of-its-own.md)). `R` is its index; the running realm stays the caller's:
+
+```pascal
+if not CreateHostRealm(R) then Exit(False);  // the exception is pending
+Caller := CurRealm;
+SwitchRealm(R);
+try
+  // GlobalObj is the new realm's: define its globals, compile and run its scripts
+finally
+  SwitchRealm(Caller);
+end;
+```
+
+- **Its globals** are the language's and the host's web globals, each the realm's own: `console`, `URL`, `URLSearchParams`, the encoders, `atob`, `btoa`, `DOMException`, `structuredClone`, `queueMicrotask`, `performance`, events, `AbortController`, `Blob`, `File`, `Headers` and `Response`, and `ShadowRealm` where the first realm has it. It has no timers, no `fetch` and no `Goccia` object: a host that wants them defines them.
+- **What stays the engine's.** Rejected promises of every realm go to the first one's `unhandledrejection` and `rejectionhandled`, so a further realm has no `onunhandledrejection`. Each realm gets its own copy of an imported JSON file; without `with { type: 'json' }` its objects have the first realm's prototypes, with it the importing realm's. `import.meta.resolve` is the first realm's function in every module, so a module of a further realm reaches the first one's `Function.prototype` through it.
+- **A bare host** (`Engine.Bare`) has no web globals to give, and the call is a `TypeError`.
+- **Calls cross realms by themselves.** A function runs in the realm it was made in, whoever calls it, and the caller's realm is back when it returns. Values pass between realms freely, so keep from a script what it must not reach.
+- **Limits.** Making a realm charges no instruction to the run, and its set-up no time. One that does not fit under the memory limit is dropped, and the call throws the limit's `RangeError`. From then on the engine makes one only when there is room for it, so a script that keeps asking ends as with any other request the limit refuses.
+- **Lifetime.** A realm lives until its engine ends, and an engine holds at most 127 further ones, those of `ShadowRealm` included. One more is a `RangeError`.
+
+`scripts/engine/host-realms-test.pas` exercises the contract.
 
 ## Compiling code you do not run
 

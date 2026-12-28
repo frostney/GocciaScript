@@ -55,7 +55,7 @@ function Atomics_Pause(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var V: TValue;
 begin
   V := Arg(Args, Argc, 1);
-  if (V <> VUndefined) and (not IsNumber(V) or IsNaN(NumOf(V)) or IsInfinite(NumOf(V)) or (Frac(NumOf(V)) <> 0)) then
+  if (V <> VUndefined) and (not IsNumber(V) or IsNaN(NumOf(V)) or IsInfinite(NumOf(V)) or not IsWhole(NumOf(V))) then
     Exit(ThrowTypeError('Atomics.pause argument must be an integral Number'));
   ReadWriteBarrier;
   Res := VUndefined;
@@ -87,6 +87,12 @@ DefineOwn(SetProtoObj, AtomOf('keys'), G, pfHidden);
 ### Ordered own property keys
 
 `OwnKeys(O, OnlyEnumerable)` (`Goccia.VM`) returns an object's string keys in ES2026 §10.1.11.1 OrdinaryOwnPropertyKeys order: array indices ascending (the elements, a String object's characters, a typed array's elements and index keys kept in the shape), then the other strings in creation order. `OwnPropertyKeysV` (`Goccia.ObjModel`) is the full `[[OwnPropertyKeys]]`, symbols last, and a proxy's `ownKeys` trap result goes through `ProxyOwnKeys` with its invariant checks. `for-in` (`ForInKeys`) and object spread (`CopyDataProps`) consume these lists without sorting them again. A `for-in` chain with a proxy on it is walked by `ForInKeysProxy`: each proxy is asked for its keys and then for its prototype. `ForInVisit` asks a proxy for a key's descriptor when the key's turn comes, and for its prototype again when it has none.
+
+### Hashing text a program chooses
+
+Every table that holds text a program or a file chooses, such as identifiers, property keys, module export and import names, module addresses and data-file keys, finds it through the hash of `Goccia.StringHash`: FNV-1a over the UTF-16 code units (or bytes), started from a seed each process chooses when it starts, with the high byte of each code unit above U+00FF multiplied by a second seed and folded into its low bits, and the high half of the result added to its low half at the end ([ADR 0383](adr/0383-text-a-program-chooses-is-hashed-with-seeds-each-process-chooses.md)). FNV-1a's low bits depend only on the low bits of what it takes in, so without the fold names that differ only in their code units' high bits would share the bits a table indexes by under any seed, and without the addition so would names built from pairs of units 0x80 apart, such as blocks of `"AB"` and of U+8041 U+8042 again, while blocks of `"A"` and U+00C1 would take two values of the low 8 bits. No stronger mixer follows: names that differ in their last character, such as `key0` and `key1`, land a fixed number of slots apart, which keeps a large `Map`'s lookups in key order in a stride the processor fetches ahead of. A fixed hash lets a file choose names that all fall into one probe run, and loading n of them then takes time in n squared ([#3661](https://github.com/frostney/GocciaScript/issues/3661)). `TOrderedStringMap`, the engine's string hash (`HashChars` in `Goccia.Core`: atoms, shapes, dictionary objects, `Map` and `Set` keys), the scanner's and the lexer's identifier tables, the compiler's name tables, the bytecode record check, the module loader's dictionaries, the regular expression cache and the test runner's module mocks all use it; a `TDictionary` keyed by such text takes `TSeededUnicodeStringComparer` or `TSeededRawByteStringComparer`. Tables keyed only by text the engine or the host chooses, such as the heap snapshot's name index and the host's native module factories and module providers, keep `TDictionary`'s own fixed hash, and so do the package manager's tables and the test runner's snapshot tables, which report keys in the dictionary's order.
+
+Because the seed differs from run to run, nothing may depend on where a key lands: no hash is stored beyond the process, a table is walked in its own order (insertion order for the ordered maps), never in hash order, and a profile counter counts one probe for each lookup through a table rather than the buckets the lookup visits. It is not a cryptographic hash: it keeps names chosen ahead of a run apart, and no table shows a hash to a program.
 
 ### Binary expression levels (parser)
 
@@ -134,7 +140,7 @@ A realm's intrinsics live in threadvars while the realm runs (ES2026 §9.3). Eac
 procedure InitAtomics;
 begin
   AddRoot(@SharedBufferProto); AddRoot(@AtomicsObj); AddRoot(@Scratch); AddRoot(@AsyncPromises); AddRoot(@SABCtor);
-  RealmVals([@SharedBufferProto, @AtomicsObj, @SABCtor]);
+  RealmVals([@SharedBufferProto, @AtomicsObj, @SABCtor, @Scratch]);
   if not RealmInit then
   begin
     { the agent's Atomics.waitAsync waiters }
@@ -152,18 +158,28 @@ Engines never share realms: each engine builds its first realm in `EngineInit`, 
 
 #### Unregistered realm state (do not do this)
 
-A threadvar that holds realm state but was not registered keeps the last realm's value after a switch: code of one realm then sees another realm's intrinsic. Register it with `RealmVals`, `RealmPtrs` or `RealmInts` in the Init procedure that sets it. On Linux x86-64, `GOCCIA_REALMCHECK=<size of the TLS segment>` makes `CreateRealm` report every thread-local byte that the new realm's Init procedures changed and the switch back did not restore, which finds such state. Do not cache realm-scoped objects in process-wide `var`s either: other engines run on other threads.
+A threadvar that holds realm state but was not registered keeps the last realm's value after a switch: code of one realm then sees another realm's intrinsic. Register it with `RealmVals`, `RealmPtrs` or `RealmInts` in the Init procedure that sets it. On Linux x86-64, `GOCCIA_REALMCHECK=<size of the TLS segment>` makes `CreateRealm` report every thread-local byte that the new realm's Init procedures changed and the switch back did not restore, which finds such state. Do not cache realm-scoped objects in process-wide `var`s either: other engines run on this thread and on others.
 
 ### Thread State
 
-An engine's state is its thread's threadvars and the blocks they reach, so an engine image copies the threadvars an
-engine's set-up wrote ([ADR 0274](adr/0274-engine-clone-from-a-verified-image.md)). Every threadvar is registered for
-that in a generated `<Unit>.ThreadState.inc`, which the unit includes in its `initialization` section:
+An engine's state is its thread's threadvars and the blocks they reach. An engine image copies the threadvars an
+engine's set-up wrote ([ADR 0274](adr/0274-engine-clone-from-a-verified-image.md)), and a thread with several engines
+saves and loads them as it changes between those ([ADR 0387](adr/0387-a-thread-holds-several-engines-and-a-call-makes-its-own-current.md)). Every threadvar
+is registered for that in a generated `<Unit>.ThreadState.inc`, which the unit includes in its `initialization` section:
 
 - After adding, removing or moving a threadvar, run `bun run scripts/generate-thread-state.ts`. CI runs it with
-  `--check`, which fails on a stale or missing include.
-- A threadvar the thread sets for itself, not its engine (a context installed before the engine exists, such as
-  `SetSandbox`'s), gets a `{ thread-owned: why }` comment directly above it, and is never copied.
+  `--check`, which fails on a stale or missing include, and `scripts/engine/thread-state-test.py`, which fails on a
+  threadvar of a linked program that no include registers or that would move although it is not the engine's.
+- A threadvar without a mark is the engine's: an image holds it, and it moves with its engine.
+- One that a host may set before the engine exists (a sandbox, a file source) gets a `{ pre-engine: why }` comment
+  directly above it. It moves with its engine too, but no image holds it.
+- One that is the thread's, or holds what is true for every engine (the native stack's bounds, a table of Pascal
+  classes), gets a `{ thread-owned: why }` comment directly above it, and is never copied. It must not name an
+  engine's memory. A large table that does not differ between engines belongs here, since every byte that moves takes
+  time at each change of engine.
+- Nothing may keep an engine's threadvar's address where another engine can be used in between: after the change the
+  address is the other one's. What another thread stores into, such as a stop, is pointed at the saved copy while the
+  engine is away (`MoveStops` in `Goccia.VM`).
 - A threadvar whose value differs from engine to engine (a number from a process-wide counter) or depends on the
   thread (a stack's address) is set when a clone attaches, in the unit's `...AttachClone` procedure, and listed in
   its `...AttachedVars` (`Goccia.Engine` `EngineAttachClone`). Otherwise the image's capture refuses the image and
@@ -174,7 +190,7 @@ that in a generated `<Unit>.ThreadState.inc`, which the unit includes in its `in
   `scripts/engine/engine-image-test.pas` fails in CI when the registered threadvars an engine image restores pass 128 KB
   together, and names the largest registered one. It does not count thread-owned threadvars or those set at attach.
 - A process-wide `var` that set-up changes to point at an engine's memory refuses the image on Linux. Cache such
-  values per thread, as [Realm Ownership](#realm-ownership--slot-registration) already requires.
+  values per engine, as [Realm Ownership](#realm-ownership--slot-registration) already requires.
 - A record kept in engine memory starts from zeroed memory, padding included: the capture compares every byte, and
   padding filled field by field keeps what was on the building thread's stack. Clear an unmanaged record with
   `FillChar`, and start a record with managed fields from `Default(T)` before filling it in (a compiled regular
@@ -307,13 +323,14 @@ VHole      = TAG_SPECIAL or 4;
 
 `NaN`, the infinities and `-0` are doubles stored in the value, like every other Number; every boxed NaN is the canonical one (`CANON_NAN`), so a NaN produced by arithmetic is canonicalized when it is boxed (`MkArith`).
 
-### One Engine per Thread
+### Engines and Threads
 
-Every piece of engine state — heap, atoms, shapes, value and frame stacks, built-ins, realms, module records, job queue, host hooks — is a threadvar (`Goccia.Engine`). A thread that calls `EngineInit` has an engine of its own and shares nothing with the others, so values never cross threads, and nothing is locked on the hot paths.
+Every piece of engine state — heap, atoms, shapes, value and frame stacks, built-ins, realms, module records, job queue, host hooks — is a threadvar (`Goccia.Engine`). An engine stays on the thread that made it and shares nothing with any other, so values never cross threads, and nothing is locked on the hot paths.
 
-- **One `TGocciaEngine` per thread at a time.** A host that runs several files at once runs each on its own thread; a nested run (a sandbox `runScript`) runs on a new thread while its caller waits, and is refused on a host without threads ([WebAssembly](webassembly.md)).
+- **A thread can have several `TGocciaEngine`s, and one of them is current**: the threadvars are its own. A call on another one saves them and loads that one's (`Goccia.EngineSwitch`, [Several Engines on One Thread](several-engines.md)). Code inside the engine only ever sees its own engine. A thread's only engine is never copied. `EngineInit`, for programs that use the engine's units directly, makes an only engine.
+- **A thread for each file.** A host that runs several files at once runs each on its own thread. A nested run (a sandbox `runScript`) has an engine of its own on the thread of its caller ([Sandbox Host](sandbox-host.md#nested-runs)).
 - **Process-wide `var`s hold only what every engine shares**: the hooks units install to reach later units (the same routine for every engine), settings a host fixes before any engine starts (`EngineNurseryBytes`, whose default the process environment's `GOCCIA_NURSERY_KB` sets first, and `GCVerify`, which `GOCCIA_GC_VERIFY` turns on), and state that is shared by design and guarded (`HeapExternalBytes`, the bytes of SharedArrayBuffer blocks; `Goccia.Shared`'s waiter lists under one critical section).
-- **Once-per-engine set-up** keeps the generation it ran for (`FirstInEngine`, `SameEngine`), so a thread's next engine runs it again.
+- **Once-per-engine set-up** keeps the generation it ran for (`FirstInEngine`, `SameEngine`), so each engine on a thread runs it again.
 
 ### Configurable Host Surface
 
@@ -356,7 +373,7 @@ The legacy globals (`parseInt`, `parseFloat`, `isNaN`, `isFinite`) are natives o
 
 What was rejected is interning every string value: the old engine cached string values in a dictionary keyed by content and measured a net regression, because hashing a string costs more than allocating a short-lived one and most strings computed at run time are unique ([ADR 0013](adr/0013-reject-string-interning.md)). The engine does not intern string values either. A concatenation, a substring or a number's string form is a new `ckString` cell, and two strings compare by content (`StrEquals`, `StrCompare`). Long concatenations build growable views over a shared buffer (`ckStrBuf`), and a long substring of a flat string or of a slice shares its parent's characters (`cfSlice`), which cuts copying rather than allocation; one of a buffered string is a copy.
 
-What the engine interns is property keys. An atom is the one string for a given text (`Atomize`, `AtomOf`, `AtomOfChars`, `IntAtom` for an integer's decimal text), kept outside the collected heap; shapes and inline caches compare keys by atom pointer. The scanner interns identifiers straight from the source (`AtomOfChars`), and a string cell caches its hash (`TStr.Hash`) and, once it is known, its atom (`TStr.Atom`). Symbols and private names are key atoms no source text can name (`NewKeyAtom` with `kfSymbol` or `kfPrivate`).
+What the engine interns is property keys. An atom is the one string for a given text (`Atomize`, `AtomOf`, `AtomOfChars`, `IntAtom` for an integer's decimal text), kept outside the collected heap; shapes and inline caches compare keys by atom pointer. The scanner interns identifiers straight from the source (`AtomOfChars`), and a string cell caches its hash (`TStr.Hash`) and, once it is known, its atom (`TStr.Atom`). A read of a key no ordinary object holds makes no atom: it finds its key's atom (`FindAtom`), and a text with no atom is a key no ordinary object holds, so the read answers that the property is missing unless the text is an array index or a proxy or a module namespace could see it (`ToReadKey` in `Goccia.VM`, [ADR 0389](adr/0389-a-read-of-a-key-no-object-holds-makes-no-atom.md)). Symbols and private names are key atoms no source text can name (`NewKeyAtom` with `kfSymbol` or `kfPrivate`).
 
 Numbers need no cache at all: they are stored in the value. [ADR 0081](adr/0081-reject-value-caches-for-allocation-reduction.md) records the old engine's measurements of value caches.
 

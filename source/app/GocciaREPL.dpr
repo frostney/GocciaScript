@@ -2,7 +2,7 @@ program GocciaREPL;
 
 { GocciaREPL: the options and config, one
   engine for the session on a thread of its own (an engine's state is its thread's), each input run on it as a
-  Script, so its declarations and imports stay for the next one. `./build.pas repl` builds it as
+  Script, so its declarations and imports stay for the next one. `lwpt build repl` builds it as
   build/GocciaREPL. }
 
 {$I Goccia.inc}
@@ -114,7 +114,7 @@ var
   ErrorClass: ExceptClass;
   ErrorMessage: string;
 begin
-  { build.pas compiles the preludes into the binary from a run of an empty file with GOCCIA_SNAPSHOT_OUT set }
+  { the build compiles the preludes into the binary from a run of an empty file with GOCCIA_SNAPSHOT_OUT set }
   if (APaths.Count = 1) and (GetEnvironmentVariable('GOCCIA_SNAPSHOT_OUT') <> '') then
     FSnapshotFile := APaths[0]
   else if APaths.Count > 0 then
@@ -214,7 +214,8 @@ begin
     if not DefineVirtualModules(Engine, RootConfigPath, FileConfigPath, EngineOptions, SetupError,
         RootConfigHeld, RootConfigText) then
     begin
-      if LocatedSetupFailure(Engine, SetupError, RunResult) then
+      { a spent limit stopped a manifest: its own text and the file that spent it, as GocciaRunner reports it }
+      if SetupAbortOf(Engine, SetupError, RunResult) or LocatedSetupFailure(Engine, SetupError, RunResult) then
         WriteLn(FailureText(REPL_FILE_NAME, RunResult, nil, Engine, '', nil, False, True, IsColorTerminal,
           Engine.TimeoutMs, Engine.MaxInstructions))
       else
@@ -246,7 +247,7 @@ begin
       if RunResult.Ok then
       begin
         if RunResult.HasResult then
-          WriteLn(UTF8Encode(RunResult.ResultText));
+          WriteLn(RunResult.ResultText);
       end
       else
         WriteLn(FailureText(REPL_FILE_NAME, RunResult, Source, Engine, '', nil, True, True, IsColorTerminal,

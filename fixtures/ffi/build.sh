@@ -3,9 +3,8 @@
 # Usage: ./fixtures/ffi/build.sh
 #
 # Each run links in a directory of its own under .link, under the library's own
-# name, and renames the result into place: two builds of the test runner at once (CI's
-# compile-programs.py builds it twice) each build the library, and two linkers
-# writing the same file fail. The name it is linked under is the one the
+# name, and renames the result into place: two runs at once must
+# not have two linkers write the same file. The name it is linked under is the one the
 # library records (a DLL's export name), and on macOS the install name is
 # given as the final path, so the bytes are those of a link straight to it.
 

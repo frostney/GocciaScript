@@ -2163,13 +2163,22 @@ begin
   end
   else if IsString(VB) and IsObject(VA) then
   begin
-    { a name as the key (babel's t.ALIAS_KEYS[type]): the megamorphic get cache }
-    if not AtomizeChecked(StrOf(VB), Key) then Exit(False);
-    Result := KeyedMegaGet(ObjOf(VA), VA, Key, V, Done);
-    if Done then
+    { a name as the key (babel's t.ALIAS_KEYS[type]): the megamorphic get cache. A text with no atom is missing
+      unless an object on the chain sees keys by their text (ToReadKey's test), and makes no atom (#3634) }
+    if not FindAtomChecked(StrOf(VB), Key) then Exit(False);
+    if Key <> nil then
     begin
-      if Result then VStack[Fr^.Base + A] := V;
-      Exit;
+      Result := KeyedMegaGet(ObjOf(VA), VA, Key, V, Done);
+      if Done then
+      begin
+        if Result then VStack[Fr^.Base + A] := V;
+        Exit;
+      end;
+    end
+    else if KeyHeldNowhere(VA, StrOf(VB), False) then
+    begin
+      VStack[Fr^.Base + A] := VUndefined;
+      Exit(True);
     end;
   end
   else if IsObject(VA) and IsPtr(VB) and (PCell(PtrOf(VB))^.Kind = ckSymbol) then
@@ -2781,10 +2790,7 @@ begin
     if (O^.OKind = okPlain) and not O^.Shape^.IsDict and (O^.Shape^.Parent = PShape(PtrOf(VB))) and
        (O^.Shape^.Count > 0) and (O^.Shape^.Keys[O^.Shape^.Count - 1] = Key) then
     begin
-      IC^.Shape := PShape(PtrOf(VB));
-      IC^.NewShape := O^.Shape;
-      IC^.Slot := O^.Shape^.Count - 1;
-      IC^.DblNoted := 0;
+      CacheAddTransition(IC, O^.Shape);
       V := VStack[Fr^.Base + ((I shr 24) and $FFFF)];
       if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
     end;
@@ -2793,36 +2799,49 @@ begin
   Result := XDefFieldC(Fr^.Base, A, (I shr 24) and $FFFF, I shr 40);
 end;
 
-{ instanceof's walks, cached by the receiver's shape and the prototype looked for (main thread only): valid while no
-  prototype changed (ProtoEpoch; not when AddICUnsafe says it would not be bumped) and no collection moved or freed
-  an object (a prototype's address could be another object's after one). JitEngineDone empties it when the
-  engine ends: the thread's next engine starts its collection counts at 0 and can put its shapes and prototypes at
-  the addresses this one's had, so only ProtoEpoch, bumped by every engine's start-up today, would tell them apart }
+{ instanceof's walks, cached by the receiver's shape and the prototype looked for: valid while no prototype changed
+  (ProtoEpoch; not when AddICUnsafe says it would not be bumped) and no collection moved or freed an object (a
+  prototype's address could be another object's after one). Each engine has a table of its own, made at its first
+  store and freed with it (JitFreeInstOf): another engine can put its shapes and prototypes at the same addresses }
 type
   TInstOfEntry = record Shape: Pointer; Target: TValue; Epoch, Minor, Major: Integer; Res: Integer; end;
-var
-  InstOfCache: array[0..1023] of TInstOfEntry;
+  TInstOfCache = array[0..1023] of TInstOfEntry;
+threadvar
+  InstOfCache: ^TInstOfCache;
+
+procedure JitFreeInstOf;
+begin
+  if InstOfCache <> nil then FreeMem(InstOfCache);
+  InstOfCache := nil;
+end;
 
 { (the walk and the store on their own: AddICUnsafe is a threadvar, which inlined loads FPC miscompiles) }
-function CachedProtoChainMiss(O: PObj; Target: TValue; E: Pointer): Integer; noinline;
+function CachedProtoChainMiss(O: PObj; Target: TValue; Slot: PtrUInt): Integer; noinline;
 var P: ^TInstOfEntry;
 begin
   Result := FastProtoChainHas(O, Target);
-  if (Result <> 2) and not AddICUnsafe and (GetCurrentThreadId = JitMainThread) then
+  if (Result <> 2) and not AddICUnsafe then
   begin
-    P := E;
+    if InstOfCache = nil then InstOfCache := AllocMem(SizeOf(TInstOfCache));
+    P := @InstOfCache^[Slot];
     P^.Shape := O^.Shape; P^.Target := Target; P^.Epoch := ProtoEpoch;
     P^.Minor := GCMinorCount; P^.Major := GCMajorCount; P^.Res := Result;
   end;
 end;
 
 function CachedProtoChainHas(O: PObj; Target: TValue): Integer; inline;
-var E: ^TInstOfEntry;
+var E: ^TInstOfEntry; Table: Pointer; Slot: PtrUInt;
 begin
-  E := @InstOfCache[((PtrUInt(O^.Shape) shr 4) xor (PtrUInt(Target) shr 3)) and 1023];
-  if (E^.Shape = Pointer(O^.Shape)) and (E^.Target = Target) and (E^.Epoch = ProtoEpoch) and
-     (E^.Minor = GCMinorCount) and (E^.Major = GCMajorCount) then Exit(E^.Res);
-  Result := CachedProtoChainMiss(O, Target, E);
+  Slot := ((PtrUInt(O^.Shape) shr 4) xor (PtrUInt(Target) shr 3)) and 1023;
+  Table := InstOfCache;
+  if Table <> nil then
+  begin
+    E := Table;
+    Inc(E, Slot);
+    if (E^.Shape = Pointer(O^.Shape)) and (E^.Target = Target) and (E^.Epoch = ProtoEpoch) and
+       (E^.Minor = GCMinorCount) and (E^.Major = GCMajorCount) then Exit(E^.Res);
+  end;
+  Result := CachedProtoChainMiss(O, Target, Slot);
 end;
 
 { opSetFnName (the interpreter's case: the function in R[A] named after the key in R[B], C's prefix: 1 get, 2 set),
@@ -2971,8 +2990,9 @@ begin
            (O^.Elements^.Data[Idx] <> VHole) then Bool := True
         else
         begin
-          if not ToPropKey(R[B], Key) then Exit(False);
-          if not HasPropertyV(VStack[Fr^.Base + C], Key, Bool) then Exit(False);
+          if not ToReadKey(R[C], R[B], False, Key) then Exit(False);
+          { Key nil: held nowhere (Bool stays False) }
+          if (Key <> nil) and not HasPropertyV(VStack[Fr^.Base + C], Key, Bool) then Exit(False);
         end;
         VStack[Fr^.Base + A] := MkBool(Bool);
       end;
@@ -2999,8 +3019,9 @@ begin
         VStack[Fr^.Base + C] := VB;
         VStack[Fr^.Base + A + 1] := ArrayIterNextFnOf;
       end;
-    opArrPush: ArrayPush(ObjOf(R[A]), R[B]);
-    opArrHole: ArrayPush(ObjOf(R[A]), VHole);
+    { reserved first, as the interpreter's (#3655) }
+    opArrPush: if not ArrayPushChecked(ObjOf(R[A]), R[B]) then Exit(False);
+    opArrHole: if not ArrayPushChecked(ObjOf(R[A]), VHole) then Exit(False);
     opClose:
       begin
         CloseUpvals(Fr^.Base + A);
@@ -4516,6 +4537,11 @@ begin
       begin
         MovRM(jAX, jR12, PtrInt(@PFrame(nil)^.Closure));
         MovMR(jBX, A * 8, jAX);
+      end;
+    opArgCount:
+      begin
+        Mov32RM(jAX, jR12, PtrInt(@PFrame(nil)^.Argc));
+        StoreInt(A);
       end;
     opTry:
       begin

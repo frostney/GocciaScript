@@ -58,14 +58,21 @@ specifier since bytecode version 211 (#3116), into text in no such form: the ver
 Another case edits a module's record so that its parts disagree, one rule at a time (#3605): an import, an indirect
 export, a star export and the evaluation order each naming a request the module does not have, a request named
 twice, named by nothing or with no place, the evaluation order naming a request twice in one phase, deferring one an import needs eagerly or
-one no deferred namespace import names, or leaving out the request of a deferred namespace import, an import in
-another's cell, under a name another import has, with an export name, with no place, half a place or a negative
-one, or with a name that is not well-formed UTF-16, a local export of an imported binding, in an import's cell, with
+one no deferred namespace import names, or leaving out the request of a deferred namespace import or evaluating it
+eagerly, an import in another's cell, under a name another import has, with an export name, with no place, half a
+place or a negative one, with a name that is not well-formed UTF-16 or with the mark of a name that spells a kind
+of import before a text that is no kind, a local export of an imported binding, in an import's cell, with
 a place or with an ill-formed name, an indirect export with a cell or a local name, an export name declared twice, a
 cell no declaration has, a negative cell count, and top-level await the module's function does not have: the
 verifier must refuse each with its own message. Two edits agree with themselves but name a cell the module's code
 does not make (an import added with the cells moved up, an export added): linking must refuse them before a
 namespace or an importer reads the cell.
+
+A case compiles imports and re-exports of the string names "*namespace*", "*defernamespace*" and "*source*" (#3660):
+the file must hold each with its mark before it and the kinds as their texts, and must give the names' bindings
+when it runs. Edited to hold one such name as a kind's text, as a file written before names were told apart from
+kinds holds it, it must read as that kind; edited to hold a kind in the form a module record holds it in memory,
+it must be refused.
 
 One more turns the kind of a throw (opThrowConst's B) into 2, which no compiler writes since bytecode version 210:
 the verifier must refuse it.
@@ -641,6 +648,20 @@ TYPED_NAME = 'qzxTypedGlobal'
 TYPED_FLAGS = ['--strict-types', '--compat-var']
 
 
+def body_lengths(data, at, end):
+    """where the lengths of the function bodies stand that hold the byte at and end at end: a body's length, an i32,
+    is written right before it"""
+    return [off for off in range(at - 3) if off + 4 + struct.unpack_from('<i', data, off)[0] == end]
+
+
+def with_part(data, at, old, new, lengths):
+    """data with the bytes old at at replaced by new, and the lengths of the bodies around them set to match"""
+    grown = bytearray(data)
+    for off in lengths:
+        struct.pack_into('<i', grown, off, struct.unpack_from('<i', data, off)[0] + len(new) - len(old))
+    return bytes(grown[:at]) + new + bytes(grown[at + len(old):])
+
+
 def run_typed_global_case(tmp):
     """a typed global var's entry (count u32, name as a u32 length and UTF-16 code units, type code u8) with its
     name replaced by none (length -1)"""
@@ -656,8 +677,14 @@ def run_typed_global_case(tmp):
     entry = struct.pack('<I', 1) + name + struct.pack('<I', 1) + name + bytes([1])
     if data.count(entry) != 1:
         return 'found the global var tables %d times, expected once (has the encoding changed?)' % data.count(entry)
-    data = data.replace(entry, struct.pack('<I', 1) + name + struct.pack('<Ii', 1, -1) + bytes([1]))
-    open(gbc, 'wb').write(data)
+    # after the tables: no functions, declared or nested, and the script's body ends
+    at = data.index(entry)
+    end = at + len(entry) + 2 * 4
+    lengths = body_lengths(data, at, end)
+    if data[at + len(entry):end] != bytes(8) or len(lengths) != 1:
+        return 'found the lengths of %d bodies around the tables, expected 1 (has the encoding changed?)' % len(lengths)
+    nameless = struct.pack('<I', 1) + name + struct.pack('<Ii', 1, -1) + bytes([1])
+    open(gbc, 'wb').write(with_part(data, at, entry, nameless, lengths))
     p = subprocess.run([RUNNER] + TYPED_FLAGS + [gbc], capture_output=True, timeout=120)
     out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
     if p.returncode == 0 or 'typed global var without a name' not in out:
@@ -666,7 +693,8 @@ def run_typed_global_case(tmp):
 
 
 def run_throw_kind_case(tmp):
-    """opThrowConst's kind 4 (an enum member with nothing to count from) made 2, an unknown one"""
+    """opThrowConst's kind 4 (an enum member with nothing to count from) made 2, an unknown one; the program's other
+    kind 4, a's check that its value is a Number, String, Symbol or BigInt, comes after every member's definition"""
     ts = os.path.join(tmp, 'throw.ts')
     gbc = os.path.join(tmp, 'throw.gbc')
     open(ts, 'w').write('const one = (): number => 1;\nenum E { a = one(), b }\nconsole.log(E.b);\n')
@@ -676,8 +704,8 @@ def run_throw_kind_case(tmp):
     data = open(gbc, 'rb').read()
     kind4 = struct.pack('<I', OP_THROWCONST | (4 << 24))
     hits = [m.start() for m in re.finditer(re.escape(kind4), data)]
-    if len(hits) != 1:
-        return 'found opThrowConst of kind 4 %d times, expected once' % len(hits)
+    if len(hits) != 2:
+        return 'found opThrowConst of kind 4 %d times, expected twice' % len(hits)
     for kind, want_ok in ((4, True), (2, False)):
         ins = struct.pack('<I', OP_THROWCONST | (kind << 24))
         open(gbc, 'wb').write(data[:hits[0]] + ins + data[hits[0] + 4:])
@@ -893,7 +921,13 @@ ENTRY_CASES = [
 # phases.js: import defer * as d from dep; import source s from dep: one request, deferred and imported as source
 PHASE_CASES = [
     ('a deferred namespace import whose request is in no phase', lambda mi: mi['EvalOrder'].clear(),
-     'module request missing from the evaluation order'),
+     'module request missing from the deferred evaluation order'),
+    # the compiler lists the request of every deferred namespace import as deferred; only a string import name that
+    # spelled the kind's text made an eager one stand for it, before names were told apart from kinds (#3660)
+    ('a deferred namespace import whose request is evaluated eagerly', lambda mi: mi['EvalOrder'][0].__setitem__(1, 1),
+     'module request missing from the deferred evaluation order'),
+    ('an import name with the escape mark before a text that is no kind',
+     lambda mi: mi['Imports'][0].__setitem__(3, '\udc00namespace'), 'module name that is not well-formed UTF-16'),
 ]
 
 
@@ -955,6 +989,68 @@ def run_entries_case(tmp):
         why = _refused_edits(tmp, gbc, flags, cases)
         if why:
             return '%s: %s' % (name, why)
+    return None
+
+
+KIND_TEXTS = ('*namespace*', '*defernamespace*', '*source*')
+
+
+def run_kind_names_case(tmp):
+    """an import or re-export of a string name that spells the text a bytecode file holds for a kind of import
+    (namespace, deferred namespace, source phase) is of that name, from a .gbc file as from source; the file holds
+    such a name with a lone surrogate before it, which no name has, and the kinds as their texts, as a file written
+    before names were told apart from kinds holds them (#3660)"""
+    for name, text in (('kinds-dep.js', 'const x = 41;\n'
+                                        'export { x as "*namespace*", x as "*defernamespace*", x as "*source*" };\n'),
+                       ('kinds.js', 'import { "*namespace*" as a, "*defernamespace*" as b, "*source*" as c }'
+                                    ' from "./kinds-dep.js";\n'
+                                    'import * as ns from "./kinds-dep.js";\n'
+                                    'import defer * as dns from "./kinds-dep.js";\n'
+                                    'import source src from "./kinds-dep.js";\n'
+                                    'export { "*namespace*" as n, "*source*" } from "./kinds-dep.js";\n'
+                                    'console.log(typeof a, a === 41, b, c, typeof ns, ns === dns, typeof src);\n')):
+        open(os.path.join(tmp, name), 'w').write(text)
+    flags = ['--experimental-js-module-source']
+    js = os.path.join(tmp, 'kinds.js')
+    gbc = os.path.join(tmp, 'kinds.gbc')
+    p = subprocess.run([BUNDLER, js, '--output=' + gbc] + flags, capture_output=True, timeout=120)
+    if p.returncode != 0:
+        return 'compile failed: %s' % p.stdout.decode('utf-8', 'replace')[-200:]
+    data = open(gbc, 'rb').read()
+    head, mi, tail = module_part(data)
+    names = sorted(e[3] for e in mi['Imports'] + mi['IndirectExports'])
+    want = sorted(['\udc00' + t for t in KIND_TEXTS] + ['\udc00*namespace*', '\udc00*source*'] + list(KIND_TEXTS))
+    if names != want:
+        return 'the file holds the import names %r, expected %r' % (names, want)
+
+    def run(path, ran):
+        p = subprocess.run([RUNNER, path, '--allow-read=' + tmp] + flags, capture_output=True, timeout=120)
+        out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
+        if p.returncode != 0 or ran not in out:
+            return '%s: rc %d, expected %r, got %r' % (os.path.basename(path), p.returncode, ran, out[-300:])
+        return None
+    why = run(gbc, 'number true 41 41 object false object')
+    if why:
+        return why
+    # the import of "*namespace*" as a held as a kind: a namespace import, as such a file reads
+    for e in mi['Imports']:
+        if e[1] == 'a':
+            e[3] = '*namespace*'
+    edited = os.path.join(tmp, 'kinds-kind.gbc')
+    open(edited, 'wb').write(head + write_module_part(mi) + tail)
+    why = run(edited, 'object false 41 41 object false object')
+    if why:
+        return why
+    # a kind in the form a module record holds it in memory, a lone U+D800 and its name, is no text a file holds
+    for e in mi['Imports']:
+        if e[1] == 'a':
+            e[3] = '\ud800namespace'
+    raw = os.path.join(tmp, 'kinds-raw.gbc')
+    open(raw, 'wb').write(head + write_module_part(mi) + tail)
+    p = subprocess.run([RUNNER, raw, '--allow-read=' + tmp] + flags, capture_output=True, timeout=120)
+    out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
+    if p.returncode != 1 or 'module name that is not well-formed UTF-16 in bytecode file' not in out:
+        return 'a kind in its in-memory form: rc %d, got %r' % (p.returncode, out[-300:])
     return None
 
 
@@ -1076,8 +1172,18 @@ def run_upval_count_case(tmp):
         return 'found the closure\'s upvalue table %d times, expected once (has the encoding changed?)' % len(found)
     idx, entry = found[0]
     descriptor = struct.pack('<B', 1) + struct.pack('<i', idx) + name
+    # after the table: the source range (its kind, 1, and three numbers), the field initializer's index and the
+    # length of the body, which ends the closure. The two functions around it have it as their last child, so
+    # their bodies end there too, and the lengths written before those have to grow with the table
+    at = data.index(entry)
+    after = at + len(entry) + 1 + 3 * 4 + 4
+    end = after + 4 + struct.unpack_from('<i', data, after)[0]
+    lengths = body_lengths(data, at, end)
+    if data[at + len(entry)] != 1 or len(lengths) != 2:
+        return 'found the lengths of %d bodies around the closure, expected 2 (has the encoding changed?)' % len(lengths)
     for count, want_ok in ((65536, True), (65537, False)):
-        open(gbc, 'wb').write(data.replace(entry, struct.pack('<I', count) + descriptor * count))
+        table = struct.pack('<I', count) + descriptor * count
+        open(gbc, 'wb').write(with_part(data, at, entry, table, lengths))
         p = subprocess.run([RUNNER, gbc], capture_output=True, timeout=120)
         out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
         if want_ok and (p.returncode != 0 or '5' not in out.split()):
@@ -1180,6 +1286,12 @@ with tempfile.TemporaryDirectory() as tmp:
         print('BAD a module record whose parts disagree: %s' % why)
     else:
         print('OK a module record whose parts disagree')
+    why = run_kind_names_case(tmp)
+    if why:
+        bad += 1
+        print('BAD import names that spell a kind of import: %s' % why)
+    else:
+        print('OK import names that spell a kind of import')
     why = run_throw_kind_case(tmp)
     if why:
         bad += 1

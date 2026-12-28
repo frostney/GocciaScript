@@ -26,6 +26,8 @@ type
     Line, Column: Integer;
     constructor CreateAt(const Msg: UnicodeString; LineNo, ColumnNo: Integer);
   end;
+  { a limit of the bytecode or the native stack, reported at the code that meets it as an early error is }
+  ELimitSyntaxError = class(EEarlySyntaxError);
 
 procedure RaiseEarlyError(const Msg: UnicodeString; LineNo, ColumnNo: Integer); overload; noinline;
 procedure RaiseEarlyError(const Msg: UnicodeString; Node: TGocciaASTNode); overload; noinline;
@@ -54,9 +56,15 @@ function CompileLazyFunction(const Params: TGocciaParameterArray; Body: TGocciaA
   const SourceName: UnicodeString): PFuncTemplate;
 
 const
-  ModNamespace = '*namespace*';   { an import or indirect export of a whole module namespace }
-  ModDeferNamespace = '*defernamespace*';   { import defer * as ns: the deferred namespace (Deferring Module Evaluation) }
-  ModSource = '*source*';   { import source x: the module's source object (Source Phase Imports) }
+  { The kinds of import that are not of a name, held in an entry's ImportName where a name would be. Each starts with
+    a lone surrogate, which no import name holds: a string name in source must be well-formed Unicode (an early error
+    says so) and a bytecode file's that is not is refused (ReadModuleInfo refuses one of these texts, VerifyModuleInfo
+    any other), so a string import name "*namespace*" imports the export of that name (#3660). A bytecode file holds
+    them in another form (Goccia.Artifact's FileImportName). }
+  ModNamespace = #$D800'namespace';   { an import or indirect export of a whole module namespace }
+  ModDeferNamespace = #$D800'defernamespace';   { import defer * as ns: the deferred namespace (Deferring Module
+    Evaluation) }
+  ModSource = #$D800'source';   { import source x: the module's source object (Source Phase Imports) }
 
 type
   TModEntry = record
@@ -194,7 +202,7 @@ implementation
 uses
   TypInfo, Goccia.SourceSpan, Goccia.Coverage, Goccia.Types.LocalType, Goccia.Profiler.Compile, Goccia.VM, Goccia.Lazy, Goccia.PreParse, Goccia.ThreadCleanupRegistry,
   Goccia.NativeLimits, Goccia.ThreadState, Goccia.ProcessEncoding, Goccia.Error.Messages, Goccia.NativeStackBounds,
-  Goccia.DiagnosticPaths;
+  Goccia.DiagnosticPaths, Goccia.StringHash;
 
 type
   { code through which something other than a function's own instructions could write its locals: a closure (a
@@ -560,6 +568,7 @@ begin
 end;
 
 threadvar
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
   ExprKinds: TKindCache;
 const
   ExprClasses: array[0..23] of TClass = (TGocciaLiteralExpression, TGocciaIdentifierExpression,
@@ -684,6 +693,12 @@ type
     Scopes: array of TScope;
     ScopeCount: Integer;
     FreeReg: Integer;
+    { while a discarded expression compiles (ExprDiscard, Discards deep): for each register, 2 once an instruction wrote
+      it a value of its own making, 1 when only loads of a binding or a constant did, 0 when nothing did, kept from
+      TempFloor, the outermost one's first free register, to TempDirty, 1 + the highest register noted since it began;
+      TempHigh, the highest FreeReg since then }
+    TempWrites: array of Byte;
+    Discards, TempHigh, TempFloor, TempDirty: Integer;
     UpvalNames: array of UnicodeString;
     { open-addressing index over UpvalNames (slot = name index + 1), built once there are more than 8: a large
       function's upvalue lookups used to compare every name (5% of compiling a 6.8 MB bundle) }
@@ -715,6 +730,9 @@ type
     HomeUsed, NewTargetUsed, ArgsUsed, CtorUsed: Boolean;
     CtorReg: Integer;   { a derived constructor's register for itself (super() in arrows), -1 otherwise }
     ArgsReg: Integer;
+    { the opArgCount instructions CompileMember emitted for arguments.length, and the length cache each takes as an
+      opGetLength of the arguments object when the function makes one after all (ArgsUsed) }
+    ArgLenSites, ArgLenICs: array of Integer;
     PendingLabels: TStringList;
     CurLine: Integer;
     CurCol: Integer;
@@ -773,6 +791,7 @@ type
     function Returning(const Annotation: string): TCompiler;
     procedure ProfNameAll(T: PFuncTemplate);
     procedure ProfExpr(E: TGocciaExpression);
+    procedure ProfStmt(S: TGocciaASTNode);
   public
     DefaultSuperForward: Boolean;   { next CompileFunction is a default derived constructor }
     { the register (+ 1; 0 none) of the computed key the next anonymous class is named by: named on creation,
@@ -849,6 +868,9 @@ type
     CovInnerLogical: Boolean;
     { coverage: code the parser made up (an auto-accessor's getter and setter) is no code of the source }
     CovMute: Boolean;
+    { this compile only looks for early errors, in the code that never runs as well, and what it makes is dropped
+      (CheckUnrunCode) }
+    Checking: Boolean;
     { coverage: the directives of function bodies (`"use strict"`), which Istanbul does not count as statements }
     CovDirectives: array of TGocciaASTNode;
     { coverage: the JSX transform's map of the source (nil for a source nothing rewrote), through which each site is
@@ -867,6 +889,8 @@ type
     procedure PatchListHere(const L: TJumpList);
     function Here: Integer;
     function AddConst(V: TValue): Integer;
+    function KeptAtom(const S: UnicodeString): PStr;
+    function GLexIndexOf(const N: UnicodeString): Integer;
     function AtomConst(const S: UnicodeString): Integer;
     function CheckedAtomConst(const S: UnicodeString; Limit: Integer): Integer;
     function NewIC(const Key: UnicodeString): Integer;
@@ -1018,6 +1042,8 @@ type
       binding hides N }
     function StoreEvalVarBinding(const N: UnicodeString; R: Integer): Boolean;
     procedure CollectVarNamesOf(N: TGocciaASTNode; Names: TStringList; Types: TVarTypes; Shadows: PVarShadow);
+    procedure CompileSkipped(S: TGocciaSkippedStatement);
+    procedure CompileErasedMembers(Def: TGocciaClassDefinition; Derived: Boolean);
     procedure CompileVarDecl(D: TGocciaVariableDeclaration);
     procedure CompileIf(S: TGocciaIfStatement);
     procedure CompileFor(S: TGocciaForStatement);
@@ -1058,6 +1084,9 @@ type
     procedure CompileConditional(C: TGocciaConditionalExpression; Dest: Integer);
     procedure RaiseUnsupported(const AWhat: UnicodeString; N: TObject);
     function ExprAny(E: TGocciaExpression): Integer;
+    procedure ExprDiscard(E: TGocciaExpression);
+    function IsAssignment(E: TGocciaExpression): Boolean;
+    procedure NoteTempWrite(I: QWord);
     function IsDiscardable(E: TGocciaExpression): Boolean;
     function IsPreludeDefine(E: TGocciaExpression): Boolean;
     procedure CompilePreludeDefine(E: TGocciaCallExpression; Dest: Integer);
@@ -1127,11 +1156,10 @@ type
     destructor Destroy; override;
   end;
 
+{ seeded, so that a script cannot choose names that share a slot (#3661) }
 function NameHash(const N: UnicodeString): Cardinal; inline;
-var I: Integer;
 begin
-  Result := 2166136261;
-  for I := 1 to Length(N) do Result := (Result xor Ord(N[I])) * 16777619;
+  Result := HashUnicodeString(N);
 end;
 
 function TFuncState.FindUpvalName(const N: UnicodeString): Integer;
@@ -1209,9 +1237,10 @@ begin
   end;
   Mask := High(Index);
   I := Integer(H and Cardinal(Mask));
+  { the hashed index: its bucket, one probe, so that the count does not depend on the seed }
+  if Prof <> nil then Prof.Count(ccLocalLookupProbes);
   while Index[I] <> 0 do
   begin
-    if Prof <> nil then Prof.Count(ccLocalLookupProbes);
     if (Pointer(Bindings[Index[I] - 1].Name) = Pointer(N)) or (Bindings[Index[I] - 1].Name = N) then
       Exit(Index[I] - 1);
     I := (I + 1) and Mask;
@@ -1263,7 +1292,9 @@ begin
   T := FS.Tpl;
   { an await only suspends an async function: one anywhere else would end its frame without a completion (as a
     module's top-level await did when the module was not compiled async) }
-  if ((TOp(I and $FF) = opAwait) or (TOp(I and $FF) = opYieldStarAsync)) and not T^.IsAsync then
+  if ((TOp(I and $FF) = opAwait) or (TOp(I and $FF) = opYieldStarAsync)) and not T^.IsAsync and
+    { code that never runs does not make its module async }
+    not Checking then
     raise ECompileError.Create('internal: await compiled outside an async function');
   { A suspending instruction carries in C how many registers are live across it: those the allocator holds
     (it frees registers last in, first out, so none above FreeReg is read again before it is written) and those
@@ -1281,6 +1312,7 @@ begin
         I := I or (QWord(Live) shl 40);
       end;
   end;
+  if FS.Discards > 0 then NoteTempWrite(I);
   if T^.CodeLen >= Length(T^.Code) then
   begin
     SetLength(T^.Code, T^.CodeLen * 2 + 64);
@@ -1749,7 +1781,7 @@ end;
 
 function TCompiler.CovOn: Boolean;
 begin
-  Result := CompileCoverage and not CovMute and (TGocciaCoverageTracker.Instance <> nil) and
+  Result := CompileCoverage and not CovMute and not Checking and (TGocciaCoverageTracker.Instance <> nil) and
     TGocciaCoverageTracker.Instance.Enabled and CoverageCoversSource(SourceName);
 end;
 
@@ -2002,7 +2034,7 @@ begin
   N := Length(FS.Tpl^.CallSites);
   SetLength(FS.Tpl^.CallSites, N + 1);
   FS.Tpl^.CallSites[N].PC := FS.Tpl^.CodeLen;
-  FS.Tpl^.CallSites[N].Text := AtomOf(Text);
+  FS.Tpl^.CallSites[N].Text := KeptAtom(Text);
 end;
 
 procedure TCompiler.PatchHere(PC: Integer);
@@ -2093,8 +2125,23 @@ begin
   T^.ICs[Result].Slot := -1;
 end;
 
+{ S's atom, for a template that is kept. An atom lives as long as the engine and counts towards its memory limit, so a
+  compile that is dropped makes none (nil), nor a BigInt constant }
+function TCompiler.KeptAtom(const S: UnicodeString): PStr;
+begin
+  if Checking then Result := nil else Result := AtomOf(S);
+end;
+
+{ the slot of the global lexical binding N, -1 without one. No early error rests on it, so a compile that only looks
+  for them asks for none }
+function TCompiler.GLexIndexOf(const N: UnicodeString): Integer;
+begin
+  if Checking then Result := -1 else Result := GLexIndex(AtomOf(N));
+end;
+
 function TCompiler.AtomConst(const S: UnicodeString): Integer;
 begin
+  if Checking then Exit(AddConst(MkNumber(0)));
   Result := AddConst(MkPtr(AtomOf(S)));
 end;
 
@@ -2108,7 +2155,7 @@ end;
 function TCompiler.NewIC(const Key: UnicodeString): Integer;
 begin
   Result := NewICSlot;
-  FS.Tpl^.ICs[Result].Key := AtomOf(Key);
+  FS.Tpl^.ICs[Result].Key := KeptAtom(Key);
 end;
 
 function TCompiler.SuperIC(const Key: UnicodeString): Integer;
@@ -2124,6 +2171,7 @@ function TCompiler.AllocReg: Integer;
 begin
   Result := FS.FreeReg;
   Inc(FS.FreeReg);
+  if FS.FreeReg > FS.TempHigh then FS.TempHigh := FS.FreeReg;
   if FS.FreeReg > FS.Tpl^.MaxRegs then FS.Tpl^.MaxRegs := FS.FreeReg;
   if FS.FreeReg >= NO_REG then raise ECompileError.Create('function needs too many registers');
 end;
@@ -2186,7 +2234,9 @@ end;
   loaded as one), and the visit that classifies its kind }
 procedure TCompiler.ProfExpr(E: TGocciaExpression);
 begin
-  Prof.CountNode(E.ClassType);
+  { a skipped expression is the undefined that stands for it }
+  if E is TGocciaSkippedExpression then Prof.CountNode(TGocciaLiteralExpression)
+  else Prof.CountNode(E.ClassType);
   Prof.Count(ccConstantEmitAttempts);
   Prof.Count(ccExpressionTypeVisits);
 end;
@@ -2256,6 +2306,11 @@ begin
     raise EEarlySyntaxError.CreateAt(Msg, Node.Line, Node.Column)
   else
     raise EEarlySyntaxError.CreateAt(Msg, 0, 0);
+end;
+
+procedure RaiseLimitError(const Msg: UnicodeString; Node: TGocciaASTNode); noinline;
+begin
+  raise ELimitSyntaxError.CreateAt(Msg, Node.Line, Node.Column);
 end;
 
 procedure RaiseOffsetEarlyError(const Msg: UnicodeString; Coords: TGocciaSourceCoordinates;
@@ -2707,7 +2762,7 @@ begin
     end;
     if Inside then Break;   { an inner declaration shadows this with and every outer one }
     if Result > High(Idx) then
-      RaiseEarlyError(Format(SErrorBytecodeWithLimit, [High(Idx) + 1]), FS.CurLine, FS.CurCol);
+      raise ELimitSyntaxError.CreateAt(Format(SErrorBytecodeWithLimit, [High(Idx) + 1]), FS.CurLine, FS.CurCol);
     Idx[Result] := I;
     Inc(Result);
     { a namespace's entry reads its object's property unconditionally: no outer entry is reached }
@@ -2949,7 +3004,7 @@ begin
   if N = 'undefined' then begin Emit(Ins(opLoadUndef, Dest, 0, 0)); Exit; end;
   if N = 'NaN' then begin LoadNumber(NaN, Dest); Exit; end;
   if N = 'Infinity' then begin LoadNumber(Infinity, Dest); Exit; end;
-  U := GLexIndex(AtomOf(N));
+  U := GLexIndexOf(N);
   if (U >= 0) and (U <= MAX_C_INDEX) then begin Emit(Ins(opGetGLex, Dest, 0, U)); Exit; end;
   Emit(Ins(opGetGlobal, Dest, 0, NewIC(N)));
 end;
@@ -3031,7 +3086,7 @@ function TCompiler.IsGlobalRef(const N: UnicodeString): Boolean;
 var R: Integer;
 begin
   Result := not ResolveLocal(FS, N, R) and (ResolveUpval(FS, N) < 0) and not (ModImportsVisible and (ModImportSlot(N) >= 0)) and
-    not ((N = 'arguments') and ArgumentsBound) and (GLexIndex(AtomOf(N)) < 0);
+    not ((N = 'arguments') and ArgumentsBound) and (GLexIndexOf(N) < 0);
 end;
 
 procedure TCompiler.StoreIdentStatic(const N: UnicodeString; Src: Integer; IsInit: Boolean; Resolved: Boolean = False);
@@ -3110,7 +3165,7 @@ begin
       Exit;
     end;
   end;
-  U := GLexIndex(AtomOf(N));
+  U := GLexIndexOf(N);
   if (U >= 0) and (U <= MAX_C_INDEX) then begin Emit(Ins(opSetGLex, Src, 0, U)); Exit; end;
   Emit(Ins(opSetGlobal, Src, Ord(Resolved), NewIC(N)));
 end;
@@ -3206,14 +3261,23 @@ begin
 end;
 
 procedure TCompiler.CompileLiteral(L: TGocciaLiteralExpression; Dest: Integer);
+var Save: Integer;
 begin
+  if Checking and (L is TGocciaSkippedExpression) then
+  begin
+    Save := FS.FreeReg;
+    ExprAny(TGocciaSkippedExpression(L).Skipped);
+    FreeTo(Save);
+  end;
   case L.Kind of
     lkNumber: LoadNumber(L.NumberValue, Dest);
     lkString: LoadString(UnicodeString(L.StringValue), Dest);
     lkBoolean: if L.BooleanValue then Emit(Ins(opLoadTrue, Dest, 0, 0)) else Emit(Ins(opLoadFalse, Dest, 0, 0));
     lkNull: Emit(Ins(opLoadNull, Dest, 0, 0));
     lkUndefined: Emit(Ins(opLoadUndef, Dest, 0, 0));
-    lkBigInt: Emit(Ins(opLoadK, Dest, 0, AddConst(BigToValue(L.BigIntValue, True))));
+    lkBigInt:
+      if Checking then Emit(Ins(opLoadK, Dest, 0, AddConst(MkNumber(0))))
+      else Emit(Ins(opLoadK, Dest, 0, AddConst(BigToValue(L.BigIntValue, True))));
   end;
 end;
 
@@ -3284,7 +3348,7 @@ begin
   Stub^.NoArguments := NoArgs;
   Stub^.StaticBlock := StaticBlk;
   Stub^.InDerivedCtor := IsArrow and InDerivedCtor;
-  KeepUpvalNames(T, FS);
+  if not Checking then KeepUpvalNames(T, FS);
   SetLength(Stub^.Names, Length(T^.Upvals));
   SetLength(Stub^.Flags, Length(T^.Upvals));
   for I := 0 to High(T^.Upvals) do
@@ -3391,7 +3455,7 @@ begin
   New(T);
   RegisterTemplate(T);
   FillChar(T^, SizeOf(TFuncTemplate), 0);
-  T^.Name := AtomOf(Name);
+  T^.Name := KeptAtom(Name);
   { where coverage locates the function: its body's start (a hoisted declaration or a method is compiled away from
     where it stands), else where the compiler stands }
   if (Body <> nil) and (Body.Span.Coordinates <> nil) then
@@ -3792,7 +3856,7 @@ begin
       ParamNames := nil;
       VarTypes := nil;
       try
-        if ProfileStrictTypes then VarTypes := TVarTypes.Create;
+        if ProfileStrictTypes then VarTypes := TVarTypes.Create(TSeededUnicodeStringComparer.Create);
         for I := 0 to Nodes.Count - 1 do CollectVarNames(Nodes[I], Names, VarTypes);
         if not T^.SimpleParams then
         begin
@@ -3948,7 +4012,7 @@ begin
       if GlobalTop then
       begin
         GlobalTop := False;
-        if Outer = nil then
+        if (Outer = nil) and not Checking then
           { each top-level let, const and class register becomes a global lexical binding's cell }
           for I := 0 to High(T^.GdiLex) do
           begin
@@ -4002,7 +4066,13 @@ begin
       T^.Code[HomeNop] := Ins(opLoadHome, F.HomeReg, 0, 0);
       T^.HomeReg := F.HomeReg;
     end;
-    if F.ArgsUsed then T^.ArgsReg := F.ArgsReg;
+    if F.ArgsUsed then
+    begin
+      T^.ArgsReg := F.ArgsReg;
+      { the function makes its arguments object after all: arguments.length reads it (CompileMember) }
+      for I := 0 to High(F.ArgLenSites) do
+        T^.Code[F.ArgLenSites[I]] := Ins(opGetLength, InsA(T^.Code[F.ArgLenSites[I]]), F.ArgsReg, F.ArgLenICs[I]);
+    end;
     T^.MappedArgs := F.ArgsUsed and not T^.IsStrict and T^.SimpleParams and (F.NParamRegs > 0) and
       (F.ParamWritten or F.ArgsEscaped or SloppyEval);
     if T^.MappedArgs and (MapTypesNop >= 0) then FinishMappedArgTypes(MapTypesNop);
@@ -4026,7 +4096,7 @@ begin
     SetLength(T^.Code, T^.CodeLen);
     SetLength(T^.Lines, T^.CodeLen);
     T^.EntryPC := 0;
-    KeepUpvalNames(T, F);
+    if not Checking then KeepUpvalNames(T, F);
     FinishTemplate(T);
     Result := T;
   finally
@@ -4134,6 +4204,7 @@ end;
 { ---------------- hoisting ---------------- }
 
 threadvar
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
   VarNameKinds: TKindCache;
 const
   VarNameClasses: array[0..11] of TClass = (TGocciaVariableDeclaration, TGocciaDestructuringDeclaration,
@@ -4145,6 +4216,7 @@ const
   string temporaries cost an exception frame per call }
 { the let / const / class names a statement list declares (its function declarations are not included) }
 threadvar
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
   LexNameKinds, AnnexBKinds: TKindCache;
 const
   { the nodes LexNamesOf reads a name from }
@@ -4242,7 +4314,7 @@ begin
         { B.3.2.3: in eval whose variable environment is global, skip block functions shadowing a global lexical }
         if (((FS.Parent = nil) and (Goal = 2)) or
             ((FS.Parent <> nil) and FS.Parent.IsEvalOuter and FS.Parent.GlobalVarEnv)) and
-           (GLexIndex(AtomOf(FD.Name)) >= 0) then Continue;
+           (GLexIndexOf(FD.Name) >= 0) then Continue;
         if AnnexBFuncs = nil then AnnexBFuncs := TDictionary<Pointer, Boolean>.Create;
         AnnexBFuncs.AddOrSetValue(FD, True);
         if Names.IndexOf(FD.Name) < 0 then Names.AddObject(FD.Name, FD);
@@ -4919,6 +4991,7 @@ end;
 { declare the block's lexical names up front, so closures created earlier in the block resolve them,
   and create hoisted function declarations first }
 threadvar
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
   HoistMaskCache: TClassMaskCache;
 const
   HoistMaskClasses: array[0..6] of TClass = (
@@ -5068,7 +5141,7 @@ var I, K: Integer; N: TGocciaASTNode; Funcs, Typed: TStringList; VD: TGocciaVari
   procedure AddLex(const Name: UnicodeString; IsConst: Boolean; TypeCode: Integer = 0);
   begin
     SetLength(T^.GdiLex, Length(T^.GdiLex) + 1);
-    T^.GdiLex[High(T^.GdiLex)] := AtomOf(Name);
+    T^.GdiLex[High(T^.GdiLex)] := KeptAtom(Name);
     SetLength(T^.GdiLexConst, Length(T^.GdiLexConst) + 1);
     T^.GdiLexConst[High(T^.GdiLexConst)] := IsConst;
     { strict-types: the binding's type goes with its cell, so a store from code compiled apart from it (another
@@ -5116,7 +5189,7 @@ begin
         begin
           Funcs.Add(TGocciaFunctionDeclaration(N).Name);
           SetLength(T^.GdiFuncs, Length(T^.GdiFuncs) + 1);
-          T^.GdiFuncs[High(T^.GdiFuncs)] := AtomOf(TGocciaFunctionDeclaration(N).Name);
+          T^.GdiFuncs[High(T^.GdiFuncs)] := KeptAtom(TGocciaFunctionDeclaration(N).Name);
         end;
       end
       else if Goal = 1 then
@@ -5156,7 +5229,7 @@ begin
         begin
           Typed.Add(VarNames[I]);
           SetLength(T^.GdiTypedVars, Length(T^.GdiTypedVars) + 1);
-          T^.GdiTypedVars[High(T^.GdiTypedVars)] := AtomOf(VarNames[I]);
+          T^.GdiTypedVars[High(T^.GdiTypedVars)] := KeptAtom(VarNames[I]);
           SetLength(T^.GdiTypedVarCodes, Length(T^.GdiTypedVars));
           T^.GdiTypedVarCodes[High(T^.GdiTypedVarCodes)] := VarType;
         end;
@@ -5169,7 +5242,7 @@ begin
       begin
         Funcs.Add(VarNames[I]);   { also dedupes the var names }
         SetLength(T^.GdiVars, Length(T^.GdiVars) + 1);
-        T^.GdiVars[High(T^.GdiVars)] := AtomOf(VarNames[I]);
+        T^.GdiVars[High(T^.GdiVars)] := KeptAtom(VarNames[I]);
       end;
     end;
   finally
@@ -5759,12 +5832,18 @@ begin
 end;
 
 procedure TCompiler.CompileEnum(D: TGocciaEnumDeclaration);
-var Save, Obj, Reg, PrevReg, Names, I, T, S, J: Integer;
+var Save, Obj, Reg, PrevReg, Names, I, T, S, J, K: Integer;
   { the previous member's value is a Number the compiler knows (a numeric literal, or an auto-initialized member
     counted from one), and which }
   PrevKnown: Boolean; PrevValue: Double;
   Lit: TGocciaLiteralExpression;
+  { whether each member's value is one the compiler cannot see is a Number or a String }
+  Unknown: array of Boolean;
+  Allowed: array[0..2] of Integer;
+const
+  AllowedTypes: array[0..3] of UnicodeString = ('number', 'string', 'symbol', 'bigint');
 begin
+  SetLength(Unknown, Length(D.Members));
   Save := FS.FreeReg;
   Obj := AllocReg;
   Emit(Ins(opNewObj, Obj, 0, Min(Length(D.Members), 60)));
@@ -5783,13 +5862,16 @@ begin
   begin
     if D.Members[I].IsBinding then Reg := DeclareLocalInternal(D.Members[I].Name, True)
     else Reg := AllocReg;
+    Unknown[I] := False;
     if Assigned(D.Members[I].Initializer) then
     begin
       ExprTo(D.Members[I].Initializer, Reg);
       PrevKnown := False;
+      Unknown[I] := True;
       if D.Members[I].Initializer is TGocciaLiteralExpression then
       begin
         Lit := TGocciaLiteralExpression(D.Members[I].Initializer);
+        Unknown[I] := not (Lit.Kind in [lkNumber, lkString]);
         if Lit.Kind = lkNumber then
         begin
           PrevKnown := True;
@@ -5831,6 +5913,35 @@ begin
     Emit(Ins(opDefEnumMember, Obj, Reg, NewIC(D.Members[I].Name)));
     PrevReg := Reg;
   end;
+  { Each member must be a Number, String, Symbol or BigInt (TC39 proposal-enum, as GocciaScript has it), looked at
+    once every initializer has run, in declaration order: a member whose value the compiler cannot see is a Number
+    or a String is read from the enum, as enumFinalize (builtins5.js) reads it, and its TypeError is at its
+    initializer (#2932). A member is neither writable nor configurable, so in compiled code its own register holds
+    the same value, but in a file whose definitions were pointed elsewhere only the enum's property is what the enum
+    holds. enumFinalize checks the values again, which only bytecode compiled before this check can fail. }
+  for I := 0 to High(D.Members) do
+    if Unknown[I] then
+    begin
+      T := AllocReg;
+      S := AllocReg;
+      Emit(Ins(opGetProp, T, Obj, NewIC(D.Members[I].Name)));
+      Emit(Ins(opTypeof, T, T, 0));
+      for K := 0 to High(Allowed) do
+      begin
+        LoadString(AllowedTypes[K], S);
+        Allowed[K] := EmitJ(opJSEq, T, S);
+      end;
+      LoadString(AllowedTypes[High(AllowedTypes)], S);
+      J := EmitJ(opJSEq, T, S);
+      if D.Members[I].InitializerOffset > 0 then
+        NoteOffset(D.Span, D.Members[I].InitializerOffset)
+      else
+        NoteOffset(D.Span, D.Members[I].Initializer.Span.StartOffset);
+      Emit(Ins(opThrowConst, 0, 4, AtomConst(UnicodeString(Format(SErrorEnumMemberType, [D.Members[I].Name])))));
+      for K := 0 to High(Allowed) do PatchHere(Allowed[K]);
+      PatchHere(J);
+      FreeTo(T);
+    end;
   PopScope;
   Reg := AllocReg;   { Obj + 1: PopScope freed the scope's registers }
   LoadString(D.Name, Reg);
@@ -6655,7 +6766,13 @@ begin
   end;
   { 14.8.1 / 14.9.1: a break or continue without a target (or across a function or static block) is an early
     error }
-  if Found < 0 then RaiseEarlyError('Illegal break or continue statement: no such target', Node);
+  if Found < 0 then
+  begin
+    { a label that warning recovery took off a statement around a skipped one: the parser has checked the jump
+      against it }
+    if Checking and (Lbl <> '') then Exit;
+    RaiseEarlyError('Illegal break or continue statement: no such target', Node);
+  end;
   EmitFinallyUnwind(FS.Loops[Found].TryDepth);
   if FS.Loops[Found].IterBase >= 0 then Emit(Ins(opClose, FS.Loops[Found].IterBase, 0, 0))
   else EmitCloseLeft(FS.Loops[Found].ScopeDepth, Found + 1);
@@ -6679,7 +6796,14 @@ end;
 
 procedure TCompiler.RaiseStackExhausted(Node: TGocciaASTNode);
 begin
-  RaiseEarlyError(SErrorNestingStackExhausted, Node);
+  RaiseLimitError(SErrorNestingStackExhausted, Node);
+end;
+
+{ a statement compiled: its node, by kind (a skipped statement is the empty one that stands for it) }
+procedure TCompiler.ProfStmt(S: TGocciaASTNode);
+begin
+  if S is TGocciaSkippedStatement then Prof.CountNode(TGocciaEmptyStatement)
+  else Prof.CountNode(S.ClassType);
 end;
 
 procedure TCompiler.CountStep;
@@ -6695,7 +6819,7 @@ begin
   if PtrUInt(@Here) < StackFloor then RaiseStackExhausted(S);
   Dec(LimitCountdown);
   if LimitCountdown <= 0 then CheckCompileLimits(LimitCountdown);
-  if Prof <> nil then Prof.CountNode(S.ClassType);
+  if Prof <> nil then ProfStmt(S);
   NotePosition(S, True);
   if CompileCoverage then CovStatement(S);
   if (S is TGocciaStatement) and (TGocciaStatement(S).LabelCount > 0) then
@@ -6739,6 +6863,7 @@ begin
 end;
 
 threadvar
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
   StmtKinds: TKindCache;
 const
   StmtClasses: array[0..19] of TClass = (TGocciaExpressionStatement, TGocciaVariableDeclaration,
@@ -6749,6 +6874,7 @@ const
     TGocciaEmptyStatement, TGocciaASTNode);
 
 threadvar
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
   ModuleDeclKinds: TKindCache;
 const
   { the import and export declarations, which only a module may contain }
@@ -6756,6 +6882,54 @@ const
     TGocciaExportDeclaration, TGocciaExportVariableDeclaration, TGocciaExportDestructuringDeclaration,
     TGocciaExportFunctionDeclaration, TGocciaExportClassDeclaration, TGocciaExportEnumDeclaration,
     TGocciaExportNamespaceDeclaration, TGocciaExportDefaultDeclaration);
+
+{ ---------------- what the program holds and never runs ---------------- }
+
+{ a statement warning recovery skipped, in a scope of its own: that declares the vars and the functions in it, which the
+  code around it does not have }
+procedure TCompiler.CompileSkipped(S: TGocciaSkippedStatement);
+var I: Integer; SavedGlobalTop, SavedStrict: Boolean; Vars: TStringList; List: TList<TGocciaASTNode>;
+begin
+  SavedGlobalTop := GlobalTop;
+  SavedStrict := FS.Tpl^.IsStrict;
+  Vars := NewNameList;
+  List := TList<TGocciaASTNode>.Create;
+  try
+    GlobalTop := False;
+    if S.ReadAsNonStrict then FS.Tpl^.IsStrict := False;
+    PushScope;
+    CollectVarNames(S.Skipped, Vars);
+    for I := 0 to Vars.Count - 1 do DeclareLocal(Vars[I], False, TGocciaASTNode(Vars.Objects[I]));
+    List.Add(S.Skipped);
+    HoistBlock(List);
+    Stmt(S.Skipped);
+    PopScope;
+  finally
+    List.Free;
+    Vars.Free;
+    FS.Tpl^.IsStrict := SavedStrict;
+    GlobalTop := SavedGlobalTop;
+  end;
+end;
+
+{ the class members that define nothing (TGocciaErasedClassMember): their decorators, computed keys and parameters }
+procedure TCompiler.CompileErasedMembers(Def: TGocciaClassDefinition; Derived: Boolean);
+var I, K, Save: Integer; Header: TGocciaFunctionExpression;
+begin
+  Save := FS.FreeReg;
+  for I := 0 to High(Def.FErasedMembers) do
+  begin
+    CheckCompileLimitsNow;
+    for K := 0 to High(Def.FErasedMembers[I].Decorators) do
+      ClassHeadExprTo(Def.FErasedMembers[I].Decorators[K], AllocReg);
+    if Def.FErasedMembers[I].Key <> nil then ClassHeadExprTo(Def.FErasedMembers[I].Key, AllocReg);
+    Header := Def.FErasedMembers[I].Header;
+    if Header <> nil then
+      CompileFunction('', Header.Parameters, Header.Body, False, True, Def.FErasedMembers[I].IsConstructor,
+        Derived and Def.FErasedMembers[I].IsConstructor, Header.IsGenerator, Header.IsAsync);
+    FreeTo(Save);
+  end;
+end;
 
 procedure TCompiler.StmtCore(S: TGocciaASTNode);
 var R, K: Integer; T: TGocciaThrowStatement;
@@ -6774,13 +6948,7 @@ begin
     if (K in [5..10, 13, 15]) or (S is TGocciaWithStatement) then Emit(Ins(opLoadUndef, FS.CplP1 - 1, 0, 0));
   end;
   case K of
-    0: begin
-         R := FS.FreeReg;
-         TopDiscard := IsDiscardable(TGocciaExpressionStatement(S).Expression);
-         ExprAny(TGocciaExpressionStatement(S).Expression);
-         TopDiscard := False;
-         FreeTo(R);
-       end;
+    0: ExprDiscard(TGocciaExpressionStatement(S).Expression);
     1: CompileVarDecl(TGocciaVariableDeclaration(S));
     2: begin
          R := FS.FreeReg;
@@ -6823,7 +6991,10 @@ begin
     15: CompileSwitch(TGocciaSwitchStatement(S));
     16: CompileBreakContinue(True, TGocciaBreakStatement(S).TargetLabel, S);
     17: CompileBreakContinue(False, TGocciaContinueStatement(S).TargetLabel, S);
-    18: ;
+    18:
+      if Checking then
+        if S is TGocciaSkippedStatement then CompileSkipped(TGocciaSkippedStatement(S))
+        else ExprAny(TGocciaEmptyStatement(S).SignatureHeader);
   else
     if S is TGocciaEnumDeclaration then CompileEnum(TGocciaEnumDeclaration(S))
     else if S is TGocciaNamespaceDeclaration then CompileNamespace(TGocciaNamespaceDeclaration(S))
@@ -7052,7 +7223,7 @@ begin
 end;
 
 procedure TCompiler.CompileFor(S: TGocciaForStatement);
-var Top, ContTarget, BreakTarget, R0, InitClose, UpdClose: Integer; FalseL: TJumpList; HeadDepth: Integer; HasCond: Boolean;
+var Top, ContTarget, BreakTarget, InitClose, UpdClose: Integer; FalseL: TJumpList; HeadDepth: Integer; HasCond: Boolean;
   HL: TList<TGocciaASTNode>; UsingFor, Async: Boolean; Cap, ExcReg, OuterTry, SavedCap: Integer;
 begin
   CheckStatementBody(S.Body, False, FS.Tpl^.IsStrict);
@@ -7084,14 +7255,7 @@ begin
     end;
   end;
   { an init expression is not an expression statement: it has no completion value }
-  if S.Init is TGocciaExpressionStatement then
-  begin
-    R0 := FS.FreeReg;
-    TopDiscard := IsDiscardable(TGocciaExpressionStatement(S.Init).Expression);
-    ExprAny(TGocciaExpressionStatement(S.Init).Expression);
-    TopDiscard := False;
-    FreeTo(R0);
-  end
+  if S.Init is TGocciaExpressionStatement then ExprDiscard(TGocciaExpressionStatement(S.Init).Expression)
   else if Assigned(S.Init) then Stmt(S.Init);
   { 14.7.4.2 step 3 CreatePerIterationEnvironment before the first test: closures the head made keep its
     bindings, the first iteration gets copies (an opClose once the scope turns out captured) }
@@ -7110,9 +7274,7 @@ begin
     Emit(Ins(opClose, FS.Scopes[HeadDepth - 1].BaseReg, 0, 0));
   if Assigned(S.Update) then
   begin
-    TopDiscard := IsDiscardable(S.Update);
-    ExprAny(S.Update);
-    TopDiscard := False;
+    ExprDiscard(S.Update);
     FreeTo(FS.Scopes[FS.ScopeCount - 1].BaseReg + FS.Scopes[FS.ScopeCount - 1].Count);
   end;
   if FS.Scopes[HeadDepth - 1].Captured then
@@ -7925,6 +8087,17 @@ begin
     (E is TGocciaCompoundAssignmentExpression) or IsPreludeDefine(E);
 end;
 
+{ an assignment of any form, its value the assigned one }
+function TCompiler.IsAssignment(E: TGocciaExpression): Boolean;
+begin
+  Result := (E is TGocciaAssignmentExpression) or (E is TGocciaIncrementExpression) or
+    (E is TGocciaPropertyAssignmentExpression) or (E is TGocciaComputedPropertyAssignmentExpression) or
+    (E is TGocciaCompoundAssignmentExpression) or (E is TGocciaPropertyCompoundAssignmentExpression) or
+    (E is TGocciaComputedPropertyCompoundAssignmentExpression) or (E is TGocciaPrivatePropertyAssignmentExpression) or
+    (E is TGocciaPrivatePropertyCompoundAssignmentExpression) or (E is TGocciaDestructuringAssignmentExpression) or
+    (E is TGocciaTargetedAssignmentExpression) or (E is TGocciaCallAssignmentTargetExpression);
+end;
+
 { a prelude's CreateDataPropertyOrThrow(O, P, V) (7.3.6): the engine's own code defines a data property in one
   instruction (opDefFieldC, ToPropertyKey(P) included), without a call and without consulting O's prototypes, as
   JavaScriptCore's builtins write @putByValDirect. The name is no binding: only a call of it compiles, in a
@@ -7988,6 +8161,120 @@ begin
   R := AllocReg;
   ExprTo(E, R);
   Result := R;
+end;
+
+{ E evaluated for its effects alone (an expression statement, a for head's init or update, a comma's left
+  operand). An assignment or update that is the whole of E compiles as when its value is used, or without copying it
+  (TopDiscard), and its temporaries are left as they are (#3692). Otherwise every temporary the expression wrote with a
+  value it made, its result included, is set to undefined once it ends: the collector reaches every register of a live
+  frame, so such a value would stay alive until the register's next write, which in the next statement or turn of a
+  loop can come after that one has allocated its own. A temporary only a load of a binding declared outside E or of a
+  constant wrote holds what that binding or the function's constants hold, and is left as it is (until the binding
+  changes: #3692); a copy of a binding E declares itself (a match clause's) is cleared, as that binding ends with E;
+  what an expression leaves is dead once it ends, since a register past FreeReg is written before it is read again. A
+  clear made inside a nested discarded expression leaves the register noted: it may stand on a path not taken }
+procedure TCompiler.ExprDiscard(E: TGocciaExpression);
+var Save, Top, OuterHigh, J: Integer; Discard: Boolean;
+begin
+  Save := FS.FreeReg;
+  Discard := IsDiscardable(E);
+  if Discard or IsAssignment(E) or (E is TGocciaLiteralExpression) then
+  begin
+    TopDiscard := Discard;
+    ExprAny(E);
+    TopDiscard := False;
+    FreeTo(Save);
+    Exit;
+  end;
+  OuterHigh := FS.TempHigh;
+  FS.TempHigh := Save;
+  if FS.Discards = 0 then
+  begin
+    for J := FS.TempFloor to Min(FS.TempDirty, Length(FS.TempWrites)) - 1 do FS.TempWrites[J] := 0;
+    FS.TempFloor := Save;
+    FS.TempDirty := Save;
+  end;
+  Inc(FS.Discards);
+  try
+    ExprAny(E);
+    Top := Min(FS.TempHigh, Length(FS.TempWrites));
+    for J := Save to Top - 1 do
+      if FS.TempWrites[J] = 2 then Emit(Ins(opLoadUndef, J, 0, 0));
+  finally
+    Dec(FS.Discards);
+    FS.TempHigh := Max(OuterHigh, FS.TempHigh);
+  end;
+  FreeTo(Save);
+end;
+
+{ an instruction a discarded expression compiled to: what it wrote into the register in its A operand, and into those
+  past it that the VM writes too (A + 1: the object opNew constructs, the receiver opGetMethod copies, what opGetIter and
+  opGetAsyncIter keep beside the iterator, an argument a call through Function.prototype.call, bound or not, moves down
+  a place; B + 2: what yield* last received). A load of a constant, an upvalue or a variable, or a move of one, is 1;
+  a global is 2, as its getter can make what it returns. An instruction that only reads its A register, a store or a
+  check or a jump, notes nothing; one whose A names no register written only adds a clear of a register that is dead
+  at the end anyway. Registers below TempFloor are not temporaries of the discarded expression }
+procedure TCompiler.NoteTempWrite(I: QWord);
+var A, B, R: Integer;
+
+  procedure Note(Reg: Integer; K: Byte);
+  var N, J: Integer;
+  begin
+    if Reg < FS.TempFloor then Exit;
+    if Reg >= Length(FS.TempWrites) then
+    begin
+      N := Length(FS.TempWrites);
+      SetLength(FS.TempWrites, Max(Reg + 1, 2 * N));
+      for J := N to Length(FS.TempWrites) - 1 do FS.TempWrites[J] := 0;
+    end;
+    if Reg >= FS.TempDirty then FS.TempDirty := Reg + 1;
+    if K > FS.TempWrites[Reg] then FS.TempWrites[Reg] := K;
+  end;
+
+  { 2 for a register that got a value the expression made, a binding the expression declares itself (a match clause's
+    or an is pattern's) included, as that binding ends with it; 1 for what another binding or a constant holds }
+  function Copied(Reg: Integer): Byte;
+  begin
+    if (Reg < Length(FS.TempWrites)) and (FS.TempWrites[Reg] = 2) then Result := 2
+    else if (Reg = 0) or IsVarReg(Reg) or ((Reg < Length(FS.TempWrites)) and (FS.TempWrites[Reg] = 1)) then
+      Result := 1
+    else Result := 2;
+  end;
+
+begin
+  A := (I shr 8) and $FFFF;
+  B := (I shr 24) and $FFFF;
+  case TOp(I and $FF) of
+    opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opLoadHole, opGetUpv: Note(A, 1);
+    opMov: Note(A, Copied(B));
+    opNop, opClose, opSetUpv, opSetGlobal, opSetGLex, opSetProp, opSetElem, opSetPriv, opCheckHole, opCheckThis,
+    opIterCheckObj, opThrow, opRet, opRetUndef, opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef,
+    opJNLt, opJNLe, opJNGt, opJNGe, opJNSEq, opJSEq: ;
+    opNew, opNewV, opGetIter, opGetAsyncIter:
+      begin
+        Note(A, 2);
+        Note(A + 1, 2);
+      end;
+    opGetMethod:
+      begin
+        Note(A, 2);
+        Note(A + 1, Copied(B));
+      end;
+    opYieldStar, opYieldStarAsync:
+      begin
+        Note(A, 2);
+        Note(B + 2, 2);
+      end;
+    opCall:
+      begin
+        Note(A, 2);
+        { a call through Function.prototype.call, or a bound one, moves each argument down a place: a register
+          then holds what the one after it held }
+        for R := A + 1 to A + B do
+          if (R + 1 < Length(FS.TempWrites)) and (FS.TempWrites[R + 1] = 2) then Note(R, 2);
+      end;
+  else Note(A, 2);
+  end;
 end;
 
 { whether evaluating E may change the variable in register Reg (read in place before E): an assignment or a call
@@ -8603,6 +8890,7 @@ begin
         end;
     end;
   end;
+  if Checking then CompileErasedMembers(Def, Derived);
   { the elements' decorators, once the elements are defined; then the initializers static method decorators added }
   if Decorated then
   begin
@@ -9001,7 +9289,7 @@ function TCompiler.CompileArgs(Args: TObjectList<TGocciaExpression>; Base: Integ
 var I, R: Integer;
 begin
   { GocciaScript's limit on one call's arguments, worded as its CLIs word it }
-  if Args.Count > 65535 then RaiseEarlyError('Too many arguments in one call: more than 65535', CallNode);
+  if Args.Count > 65535 then RaiseLimitError('Too many arguments in one call: more than 65535', CallNode);
   Spread := False;
   for I := 0 to Args.Count - 1 do
     if Args[I] is TGocciaSpreadExpression then Spread := True;
@@ -9496,7 +9784,7 @@ begin
   F := FS;
   while F <> nil do
   begin
-    if not F.IsArrow and (F.ArgsReg >= 0) and not F.Tpl^.IsStrict and (F.Tpl^.Name = AtomOf(N)) then
+    if not F.IsArrow and (F.ArgsReg >= 0) and not F.Tpl^.IsStrict and (F.Tpl^.Name = KeptAtom(N)) then
     begin
       F.ArgsUsed := True;
       F.ArgsEscaped := True;
@@ -9507,7 +9795,7 @@ begin
 end;
 
 procedure TCompiler.CompileMember(E: TGocciaMemberExpression; Dest: Integer);
-var Save, O, K: Integer; IsLink: Boolean; SavedJ: TJumpList;
+var Save, O, K, Mark: Integer; IsLink, ArgLen, WasEscaped: Boolean; SavedJ: TJumpList;
 begin
   if E.ObjectExpr is TGocciaSuperExpression then
   begin
@@ -9523,8 +9811,36 @@ begin
   { arguments.x and arguments[k] read the object only: no escape for its mapping (10.4.4) }
   SafeArgsUse := (E.ObjectExpr is TGocciaIdentifierExpression) and
     (TGocciaIdentifierExpression(E.ObjectExpr).Name = 'arguments');
+  { arguments.length in a strict function nothing else has made use its arguments object yet: the count the call
+    passed, which the object's length holds until a script changes it, and only a use of the object can. A non-strict
+    function's arguments are also read from outside it, through f.arguments (Goccia.ObjModel LegacyCallerRead), which
+    needs the object, so it keeps it. A generator's or an async function's frame resumes without its count, so theirs
+    read the object }
+  ArgLen := SafeArgsUse and not E.Computed and not E.Optional and (E.PropertyName = 'length') and not FS.IsArrow and
+    FS.Tpl^.IsStrict and (FS.ArgsReg >= 0) and not FS.ArgsUsed and not FS.Tpl^.IsGenerator and not FS.Tpl^.IsAsync;
+  Mark := FS.Tpl^.CodeLen;
+  WasEscaped := FS.ArgsEscaped;
   O := ExprAny(E.ObjectExpr);
   SafeArgsUse := False;
+  { the read was the function's own object's, one move from its register (LoadIdentStatic), not a with object's
+    property, an upvalue or a binding named arguments: the move goes, and opArgCount answers. A later use of the
+    object makes the function create it, and the end of the function then turns this back into its length's read }
+  if ArgLen and (FS.Tpl^.CodeLen = Mark + 1) and (FS.Tpl^.Code[Mark] = Ins(opMov, O, FS.ArgsReg, 0)) then
+  begin
+    FS.Tpl^.CodeLen := Mark;
+    FS.ArgsUsed := False;
+    FS.ArgsEscaped := WasEscaped;
+    ChainLink := False;
+    NoteMemberPosition(E);
+    K := NewIC('length');
+    SetLength(FS.ArgLenSites, Length(FS.ArgLenSites) + 1);
+    SetLength(FS.ArgLenICs, Length(FS.ArgLenICs) + 1);
+    FS.ArgLenSites[High(FS.ArgLenSites)] := Emit(Ins(opArgCount, Dest, 0, 0));
+    FS.ArgLenICs[High(FS.ArgLenICs)] := K;
+    ChainEnd(IsLink, SavedJ, Dest);
+    FreeTo(Save);
+    Exit;
+  end;
   ChainLink := False;
   if E.Optional then ChainAdd(EmitJ(opJNullish, O, 0));
   if E.Computed then
@@ -9588,10 +9904,9 @@ begin
     case P.PropertyType of
       pstStatic:
         begin
-          { 13.2.5.5: __proto__: v (not a shorthand, not a method) sets the prototype and names nothing }
-          ProtoSetter := (P.StaticKey = '__proto__') and not (P.Expression is TGocciaObjectMethodDefinition) and
-            not ((P.Expression is TGocciaIdentifierExpression) and (TGocciaIdentifierExpression(P.Expression).Name = '__proto__'));
-          if ProtoSetter and not (P.Expression is TGocciaObjectMethodDefinition) then
+          { 13.2.5.6: __proto__: v (not a shorthand, not a method) sets the prototype and names nothing }
+          ProtoSetter := (P.StaticKey = '__proto__') and P.UsesColonSyntax;
+          if ProtoSetter then
             ExprTo(P.Expression, V)
           else if (P.Expression is TGocciaFunctionExpression) or (P.Expression is TGocciaArrowFunctionExpression) or
              (P.Expression is TGocciaObjectMethodDefinition) then
@@ -9619,7 +9934,7 @@ begin
           begin
             ExprTo(Pair.Key, K);
             Emit(Ins(opToPropKey, K, K, 0));
-            { 13.2.5.5: an anonymous function definition takes the key as its name }
+            { 13.2.5.6: an anonymous function definition takes the key as its name }
             if Pair.Value is TGocciaObjectMethodDefinition then
             begin
               ExprTo(Pair.Value, V);
@@ -9779,7 +10094,7 @@ var Base, I, Strs, Raw, V: Integer; K, Site, JMade: Integer;
 begin
   { the tag's call passes the strings and one argument per substitution }
   if E.Expressions.Count > 65534 then
-    RaiseEarlyError('Too many substitutions in one tagged template: more than 65534', E);
+    RaiseLimitError('Too many substitutions in one tagged template: more than 65534', E);
   Base := FS.FreeReg;
   AllocRegs(2);
   { no chain scope of its own: a tag holds no optional link outside parentheses (13.3.1.1, the parser refuses it), so
@@ -10303,8 +10618,7 @@ begin
   if E is TGocciaSequenceExpression then
   begin
     SE := TGocciaSequenceExpression(E);
-    Save := FS.FreeReg;
-    for I := 0 to SE.Expressions.Count - 2 do begin ExprAny(SE.Expressions[I]); FreeTo(Save); end;
+    for I := 0 to SE.Expressions.Count - 2 do ExprDiscard(SE.Expressions[I]);
     ExprTo(SE.Expressions[SE.Expressions.Count - 1], Dest);
   end
   else if E is TGocciaCallAssignmentTargetExpression then
@@ -10314,6 +10628,9 @@ begin
     ExprAny(TGocciaCallAssignmentTargetExpression(E).Call);
     FreeTo(Save);
     Emit(Ins(opThrowConst, 0, 3, AtomConst('Invalid assignment target')));
+    { the value is never evaluated }
+    if Checking then ExprAny(TGocciaCallAssignmentTargetExpression(E).Value);
+    FreeTo(Save);
     Emit(Ins(opLoadUndef, Dest, 0, 0));
   end
   else if E is TGocciaNewTargetExpression then
@@ -10352,10 +10669,11 @@ begin
     CompilePrivateGet(TGocciaPrivateMemberExpression(E), Dest)
   else if E is TGocciaRegexLiteralExpression then
   begin
-    { 13.2.7.2: the pattern and flags are early errors }
+    { 13.2.7.2: the pattern and flags are early errors; a limit that the pattern meets is none while Checking }
     if Assigned(RegExpValidateHook) then
     begin
-      Msg := CallRegExpValidateHook(TGocciaRegexLiteralExpression(E).Pattern, TGocciaRegexLiteralExpression(E).Flags);
+      Msg := CallRegExpValidateHook(TGocciaRegexLiteralExpression(E).Pattern, TGocciaRegexLiteralExpression(E).Flags,
+        not Checking);
       if Msg <> '' then RaiseEarlyError(Msg, E);
     end;
     Emit(Ins(opRegExp, Dest, EncodeRegExpFlags(TGocciaRegexLiteralExpression(E).Flags),
@@ -10825,7 +11143,7 @@ begin
       begin
         if I < AP.Elements.Count - 1 then RaiseEarlyError('Rest element must be last element', AP.Elements[I]);
         if TGocciaRestDestructuringPattern(AP.Elements[I]).Argument is TGocciaAssignmentDestructuringPattern then
-          RaiseEarlyError('Rest element may not have a default initializer', AP.Elements[I]);
+          RaiseEarlyError(SErrorRestElementDefault, AP.Elements[I]);
       end;
     { a declaration of plain names (no default, rest or nested pattern): when Src is an array an intrinsic
       iterator would read the same way (opJNotArrIdx), its first elements read by index, then bound; neither the
@@ -10965,7 +11283,7 @@ begin
     if Result < 0 then Probes := FList.Count else Probes := Result + 1;
     Exit;
   end;
-  if FMap = nil then FMap := TDictionary<RawByteString, Integer>.Create;
+  if FMap = nil then FMap := TDictionary<RawByteString, Integer>.Create(TSeededRawByteStringComparer.Create);
   { the strings added since the last search; the first index of a string stays its answer }
   for I := FIndexed to FList.Count - 1 do
     if not FMap.ContainsKey(FList[I]) then FMap.Add(FList[I], I);
@@ -11559,7 +11877,7 @@ begin
                ReqKey := ModuleRequestKey(ModulePath, AttributeType);
                MI.AddRequest(ReqKey, DeclLine, DeclColumn);
                MI.AddEager(ReqKey);
-               if IsStarExport and (NamespaceName = '') then
+               if IsStarExport and not HasNamespaceName then
                begin
                  if StarCount >= Length(MI.StarExports) then
                    SetLength(MI.StarExports, StarCount * 2 + 4);
@@ -11796,9 +12114,10 @@ begin
     TranslateTemplatePositions(T^.Children[I], Map);
 end;
 
-function CompileProgram(Prog: TGocciaProgram; const SourceName: UnicodeString; ReturnLast: Boolean;
+{ CompileProgram's one compile; Checking: see TCompiler.Checking }
+function CompileOnce(Prog: TGocciaProgram; const SourceName: UnicodeString; ReturnLast: Boolean;
   Goal: Integer; const DeclarationLocations: TModuleDeclarationLocations;
-  const ProfileSourceName: UnicodeString; SourceMap: TGocciaSourceMap): PFuncTemplate;
+  const ProfileSourceName: UnicodeString; SourceMap: TGocciaSourceMap; Checking: Boolean): PFuncTemplate;
 var C: TCompiler; Params: TGocciaParameterArray; I: Integer; Nodes: TList<TGocciaASTNode>; Strict: Boolean;
   MI: TModuleInfo; Outer: TFuncState; OT: PFuncTemplate; Desc, Entry: UnicodeString; Fields: TUnicodeStringArray;
   K, P1, D, Ser: Integer; Done: Boolean;
@@ -11806,6 +12125,7 @@ begin
   C := TCompiler.Create;
   C.StackFloor := NativeStackWalkLimit;
   C.CurProg := Prog;
+  C.Checking := Checking;
   C.SourceName := SourceName;
   C.CovSourceMap := SourceMap;
   if ProfileSourceName <> '' then C.ProfName := ProfileSourceName else C.ProfName := SourceName;
@@ -11813,7 +12133,7 @@ begin
   C.FS := nil;
   C.ProfLine := -1;
   { the compile profile (--profile=compile), unless the source is the host's }
-  C.Prof := TGocciaCompileProfiler.Instance;
+  if not Checking then C.Prof := TGocciaCompileProfiler.Instance;
   if (C.Prof <> nil) and C.Prof.IsExcluded(C.ProfName) then C.Prof := nil;
   if C.Prof <> nil then
   begin
@@ -11958,7 +12278,7 @@ begin
       Result := C.CompileFunction('<script>', Params, nil, False, False, False, False, False, False, nil, Nodes);
     end;
     if SourceMap <> nil then TranslateTemplatePositions(Result, SourceMap);
-    if (Goal <> 3) and (Goal <> 4) and (GetEnvironmentVariable('GOCCIA_DUMP') <> '') then
+    if not Checking and (Goal <> 3) and (Goal <> 4) and (GetEnvironmentVariable('GOCCIA_DUMP') <> '') then
       DumpTemplates(Result, LocaleEnvironmentVariable('GOCCIA_DUMP'));
     Done := True;
   finally
@@ -11987,17 +12307,47 @@ begin
   end;
 end;
 
+{ The early errors of the code that Prog holds and never runs (TGocciaProgram.HoldsUnrunCode). The program is compiled
+  with that code in it, so that the error raised is the one the code gives where it runs, and the result is dropped: the
+  compile that is kept has no trace of it. A limit of the bytecode or the native stack that this
+  compile meets is no error, as the program without that code may be within it; what comes after it is not looked at. }
+procedure CheckUnrunCode(Prog: TGocciaProgram; const SourceName: UnicodeString; ReturnLast: Boolean;
+  Goal: Integer; const DeclarationLocations: TModuleDeclarationLocations; SourceMap: TGocciaSourceMap);
+var Mark, SavedSites: Integer; SavedPrefix, SavedAnonymous: Boolean;
+begin
+  Mark := TemplateMark;
+  SavedSites := TemplateSiteNext;
+  SavedPrefix := EvalStrictPrefix;
+  SavedAnonymous := DynFuncAnonymous;
+  try
+    try
+      CompileOnce(Prog, SourceName, ReturnLast, Goal, DeclarationLocations, '', SourceMap, True);
+    except
+      on E: ECompileError do
+        if (E is EEarlySyntaxError) and not (E is ELimitSyntaxError) then raise;
+    end;
+  finally
+    FreeAndNil(LastModuleInfo);
+    FreeTemplatesFrom(Mark);
+    TemplateSiteNext := SavedSites;
+    EvalStrictPrefix := SavedPrefix;
+    DynFuncAnonymous := SavedAnonymous;
+  end;
+end;
+
+function CompileProgram(Prog: TGocciaProgram; const SourceName: UnicodeString; ReturnLast: Boolean;
+  Goal: Integer; const DeclarationLocations: TModuleDeclarationLocations;
+  const ProfileSourceName: UnicodeString; SourceMap: TGocciaSourceMap): PFuncTemplate;
+begin
+  if Prog.HoldsUnrunCode then
+    CheckUnrunCode(Prog, SourceName, ReturnLast, Goal, DeclarationLocations, SourceMap);
+  Result := CompileOnce(Prog, SourceName, ReturnLast, Goal, DeclarationLocations, ProfileSourceName, SourceMap, False);
+end;
+
 { the managed threadvars of this unit, released when the thread ends (Goccia.ThreadCleanupRegistry): FPC does not
   finalize a threadvar, and every engine thread leaves its strings, arrays and objects behind otherwise }
 procedure GocciaCompilerThreadvarCleanup;
 begin
-  ExprKinds := Default(TKindCache);
-  VarNameKinds := Default(TKindCache);
-  StmtKinds := Default(TKindCache);
-  LexNameKinds := Default(TKindCache);
-  AnnexBKinds := Default(TKindCache);
-  ModuleDeclKinds := Default(TKindCache);
-  HoistMaskCache := Default(TClassMaskCache);
   EvalOuterDesc := '';
 end;
 

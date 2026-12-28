@@ -40,6 +40,9 @@ type
       value. Equal offsets mean the parser did not record one. }
     StartOffset: Integer;
     EndOffset: Integer;
+    { Where the name of a rest parameter that is a name starts, for the
+      early error of a repeated name (#2769); 0 for any other parameter. }
+    RestNameOffset: Integer;
     { Where the parameter starts, for a runtime error about it, such as a
       failed strict-types check on entry. 0 when the parser did not record
       it. }
@@ -186,14 +189,34 @@ type
   // ES2026 B.3.9 (web compatibility): a call expression as the target of an
   // assignment, update or compound assignment outside strict mode code is no
   // early error; evaluating it calls, then throws a ReferenceError (the
-  // value is not evaluated, nothing is assigned).
+  // value is not evaluated, nothing is assigned). Value is an assignment's
+  // value, nil for an update and for a target a loop or a pattern assigns: it
+  // is kept, no child of the tree, for the early errors that the compiler
+  // finds in it (TGocciaProgram.HoldsUnrunCode).
   TGocciaCallAssignmentTargetExpression = class(TGocciaExpression)
   private
     FCall: TGocciaExpression;
+    FValue: TGocciaExpression;
   public
     procedure ForEachChild(const AVisitor: TGocciaASTChildVisitor); override;
-    constructor Create(const ACall: TGocciaExpression; const ASpan: TGocciaSourceSpan);
+    constructor Create(const ACall, AValue: TGocciaExpression;
+      const ASpan: TGocciaSourceSpan);
     property Call: TGocciaExpression read FCall;
+    property Value: TGocciaExpression read FValue;
+  end;
+
+  // An expression of a kind that is off, read under warning recovery: the
+  // undefined literal stands for it, in the tree and in the compiled code, and
+  // Skipped never runs. Skipped is kept for the early errors that the compiler
+  // finds in it (TGocciaProgram.HoldsUnrunCode). It is no child of the tree:
+  // what looks for code that runs does not see it.
+  TGocciaSkippedExpression = class(TGocciaLiteralExpression)
+  private
+    FSkipped: TGocciaExpression;
+  public
+    constructor Create(const ASkipped: TGocciaExpression;
+      const ASpan: TGocciaSourceSpan);
+    property Skipped: TGocciaExpression read FSkipped;
   end;
 
   TGocciaUnaryExpression = class(TGocciaExpression)
@@ -1277,10 +1300,18 @@ end;
 { TGocciaUnaryExpression }
 
 constructor TGocciaCallAssignmentTargetExpression.Create(
-  const ACall: TGocciaExpression; const ASpan: TGocciaSourceSpan);
+  const ACall, AValue: TGocciaExpression; const ASpan: TGocciaSourceSpan);
 begin
   inherited Create(ASpan);
   FCall := ACall;
+  FValue := AValue;
+end;
+
+constructor TGocciaSkippedExpression.Create(
+  const ASkipped: TGocciaExpression; const ASpan: TGocciaSourceSpan);
+begin
+  inherited CreateUndefined(ASpan);
+  FSkipped := ASkipped;
 end;
 
 constructor TGocciaUnaryExpression.Create(const AOperator: TGocciaTokenType;

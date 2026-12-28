@@ -2,10 +2,10 @@ program GocciaRunner;
 
 { GocciaRunner: the command line, configs, trust and capability policy (the
   base class), each entry file run by a TGocciaEngine (Goccia.Embed).
-  `./build.pas runner` builds it as build/GocciaRunner.
+  `lwpt build runner` builds it as build/GocciaRunner.
 
   Sandbox mode runs each program on an engine over the virtual filesystem
-  (Goccia.CLI.SandboxHost).
+  (Goccia.Sandbox.Host).
 
   Install mode (--add, --remove, --install, --update) is the old runner's
   (Goccia.Packages.Install); provider imports resolve through the shared
@@ -20,9 +20,9 @@ uses
   Classes,
   SysUtils,
 
+  Goccia.CLI.Arguments,
   Goccia.CLI.ConfigFile,
   CLI.Options,
-  CLI.Parser,
   Goccia.ConsoleStreams,
   Goccia.FileUtils,
   Goccia.SandboxHostInputs,
@@ -37,7 +37,7 @@ uses
   Goccia.CLI.JSON.Reporter,
   Goccia.CLI.FileSettings,
   Goccia.CLI.FileEngine,
-  Goccia.CLI.SandboxHost,
+  Goccia.CLI.OptionTraits,
   Goccia.CLI.Options,
   Goccia.CLI.Permissions,
   Goccia.CLI.SandboxMode,
@@ -75,6 +75,7 @@ uses
   Goccia.Embed,
   Goccia.HostAPI,
   Goccia.Sandbox,
+  Goccia.Sandbox.Host,
   Goccia.VM,
   Goccia.ThreadCleanupRegistry;
 
@@ -292,6 +293,64 @@ begin
   end;
 end;
 
+type
+  { A sandbox's root run, and the nested runs inside it, on a thread with a file thread's stack, so that native
+    recursion reaches as deep as it does there. }
+  TGocciaSandboxThread = class(TThread)
+  private
+    FHost: TGocciaSandboxHost;
+    FEntryPath: string;
+    FResult: TGocciaSandboxRunResult;
+    { what Run raised: the audit log could not take an event }
+    FAuditFailure: string;
+    FFailure: string;
+  protected
+    procedure Execute; override;
+  end;
+
+procedure TGocciaSandboxThread.Execute;
+begin
+  try
+    try
+      FResult := FHost.Run(FEntryPath);
+    except
+      on E: EGocciaCapabilityAuditDeliveryError do
+        FAuditFailure := E.Message;
+      on E: Exception do
+      begin
+        if IsEngineFault(E) then
+          AbortOnEngineFault(FEntryPath, E);
+        FFailure := E.Message;
+        if FFailure = '' then
+          FFailure := E.ClassName;
+      end;
+    end;
+  finally
+    { this thread's engine state: FPC does not finalize managed threadvars }
+    RunThreadvarCleanupsOrAbort(FEntryPath);
+  end;
+end;
+
+function RunSandboxHost(const AHost: TGocciaSandboxHost; const AEntryPath: string): TGocciaSandboxRunResult;
+var
+  Worker: TGocciaSandboxThread;
+begin
+  Worker := TGocciaSandboxThread.Create(True, FILE_THREAD_STACK);
+  try
+    Worker.FHost := AHost;
+    Worker.FEntryPath := AEntryPath;
+    LaunchThread(Worker);
+    JoinThread(Worker);
+    if Worker.FAuditFailure <> '' then
+      raise EGocciaCapabilityAuditDeliveryError.Create(Worker.FAuditFailure);
+    if Worker.FFailure <> '' then
+      raise Exception.Create(Worker.FFailure);
+    Result := Worker.FResult;
+  finally
+    Worker.Free;
+  end;
+end;
+
 const
   PACKAGES_GROUP = 'Packages';
 
@@ -497,7 +556,7 @@ var
 begin
   if EngineOptions.ImportMap.Present then
   begin
-    ImportMapPath := ExpandFileName(EngineOptions.ImportMap.Value);
+    ImportMapPath := ExpandHostFileName(EngineOptions.ImportMap.Value);
     Editable := False;
   end
   else
@@ -974,7 +1033,7 @@ begin
   if FHostEnvironmentModule.FromCommandLine then
   begin
     Written := FHostEnvironmentModule.Value;
-    Result := ExpandFileName(Written);
+    Result := ExpandHostFileName(Written);
   end
   else
   begin
@@ -1001,6 +1060,9 @@ begin
     { an absolute path as the file's diagnostics show it (--hide-paths); a relative one as written }
     if IsAbsoluteHostPath(Written) then
       Written := EngineOptions.ShownPathWhen(Written, ResolveFlagOption(EngineOptions.HidePaths, AFileConfig));
+    { a path with an embedded NUL or an unpaired surrogate names no file; said so (ADR 0372) }
+    if HostPathIsMalformed(Result) then
+      raise EFOpenError.Create('Module not found: "' + Written + '" (' + HOST_PATH_MALFORMED_REASON + ')');
     raise EFOpenError.Create('Module not found: "' + Written + '"');
   end;
 end;
@@ -1026,11 +1088,25 @@ var
   Capabilities: TGocciaCapabilities;
   Effective: TGocciaCapabilityAuditEvent;
   HostError, SetupAbort: TGocciaRunResult;
-  SetupInfo: TCLIJSONErrorInfo;
   Located: Boolean;
   { the file as its own lines name it (--hide-paths, resolved from the config it runs under) }
   ShownName: string;
   HidePaths: Boolean;
+
+  { a spent limit stopped a set-up step (a manifest or a global): reported as the run's would be (a TimeoutError in
+    JSON), naming the file that spent it; False when no limit stopped it }
+  function ReportedSetupAbort: Boolean;
+  begin
+    Result := SetupAbortOf(Engine, GlobalsError, SetupAbort);
+    if not Result then
+      Exit;
+    if IsJsonOutput then
+      ReportSetupFailure(AReportIndex, AFileName, ErrorInfoOf(AFileName, SetupAbort, Engine), Start)
+    else
+      WriteLn(FailureText(AFileName, SetupAbort, nil, Engine, '', nil, False, True, IsColorTerminal));
+    ExitCode := 1;
+  end;
+
 begin
   Start := GetNanoseconds;
   { the console capture, which also prints the parse warnings (not in a JSON report, as GocciaRunner) }
@@ -1174,6 +1250,8 @@ begin
       { a module definition that cannot apply is a configuration error, as GocciaRunner's }
       if not DefineVirtualModules(Engine, FileConfigPath, GlobalsError) then
       begin
+        if ReportedSetupAbort then
+          Exit;
         { an error a manifest threw is reported as the run's would be, located where it threw; one without a location
           (a refused read's PermissionDenied) by its name. In a JSON report the file's entry carries it, so nothing
           is printed ahead of the envelope }
@@ -1191,20 +1269,8 @@ begin
       end;
       if not InjectGlobals(Engine, GlobalsError) then
       begin
-        { a spent limit stopped a globals module: reported as the run's would be (a TimeoutError in JSON) }
-        if Engine.SetupAborted <> gaNone then
-        begin
-          SetupAbort := Default(TGocciaRunResult);
-          SetupAbort.Aborted := Engine.SetupAborted;
-          SetupAbort.ErrorText := UnicodeString(GlobalsError);
-          SetupInfo := ErrorInfoOf(AFileName, SetupAbort, Engine);
-          if IsJsonOutput then
-            ReportSetupFailure(AReportIndex, AFileName, SetupInfo, Start)
-          else
-            WriteLn('Fatal error: ', SetupInfo.Message);
-          ExitCode := 1;
+        if ReportedSetupAbort then
           Exit;
-        end;
         Located := LocatedSetupFailure(Engine, GlobalsError, HostError);
         if IsJsonOutput then
         begin
@@ -1271,7 +1337,7 @@ begin
       end;
       if not RunResult.Ok then
       begin
-        ReportFailure(AFileName, RunResult, ASource, Engine, UTF8Encode(Engine.HostEnvironment));
+        ReportFailure(AFileName, RunResult, ASource, Engine, Engine.HostEnvironment);
         ExitCode := 1;
         Exit;
       end;
@@ -1285,7 +1351,7 @@ begin
         FormatDuration(GetNanoseconds - Start));
       { --print: the bare value, after the banner (node -p) }
       if RunResult.HasResult then
-        WriteLn(UTF8Encode(RunResult.ResultText));
+        WriteLn(RunResult.ResultText);
     finally
       Engine.Free;
       Resolver.Free;
@@ -1697,6 +1763,10 @@ var
   Verdict: TGocciaConfigTrustVerdict;
   Effective: TGocciaCapabilityAuditEvent;
   Error: string;
+  Abort: EGocciaSandboxSetUpAbort;
+  Failure: TGocciaRunResult;
+  Described: string;
+  SpentFile: UnicodeString;
 begin
   EmptyConfig := nil;
   Verdict := FileConfigVerdict('');
@@ -1741,7 +1811,33 @@ begin
   SandboxHostReads(True);
   try
     if not DefineCommandLineVirtualModules(ARun.Engine, Error) then
-      raise Exception.Create(Error);
+    begin
+      { a spent limit ends the run as the same limit in its code does; the root's report names the host file that
+        spent it (shown as --hide-paths says), which a nested run's caller does not see }
+      if ARun.Engine.SetupAborted <> gaNone then
+      begin
+        Abort := EGocciaSandboxSetUpAbort.Create(Error);
+        Abort.Aborted := ARun.Engine.SetupAborted;
+        SpentFile := ARun.Engine.SetupAbortFile;
+      end
+      else
+      begin
+        { --max-memory's first refusal left uncaught in a step's code: the limit too, as in the entry (the engine
+          marks it with its suggestion, which a script cannot set) }
+        Described := Error;
+        LocatedSetupFailure(ARun.Engine, Described, Failure);
+        if (Failure.ErrorSuggestion <> SSuggestMemoryLimitExceeded) and
+           (Failure.ErrorSuggestion <> SSuggestStackMemoryLimitExceeded) then
+          raise Exception.Create(Error);
+        Abort := EGocciaSandboxSetUpAbort.Create(UTF8Encode(Failure.ErrorText));
+        Abort.Aborted := gaMemoryLimit;
+        SpentFile := Failure.ErrorFile;
+      end;
+      if (ARun.Parent = nil) and (SpentFile <> '') then
+        Abort.Location := '  --> ' + EngineOptions.ShownPathWhen(UTF8Encode(SpentFile),
+          ResolveFlagOption(EngineOptions.HidePaths, EmptyConfig));
+      raise Abort;
+    end;
   finally
     SandboxHostReads(False);
   end;
@@ -2032,10 +2128,16 @@ begin
       Host.CopyIn(ARequest.Inputs[I].HostPath, ARequest.Inputs[I].SandboxPath,
         ARequest.Inputs[I].ReadWrite, ARequest.Inputs[I].Pin);
     EntryPath := ResolveSandboxEntry(Host, ARequest);
-    Host.SetWorkingDirectory(ARequest.Cwd);
+    try
+      Host.SetWorkingDirectory(ARequest.Cwd);
+    except
+      on E: ESandboxFsNotFound do
+        raise TCLIUsageError.CreateFmt('--cwd %s: the sandbox has no such ' +
+          'directory; copy one there with --copy <host>=%s', [ARequest.Cwd, ARequest.Cwd]);
+    end;
     Host.CaptureBaseline;
 
-    RunResult := Host.Run(EntryPath);
+    RunResult := RunSandboxHost(Host, EntryPath);
     if RunResult.Output <> '' then
       Write(RunResult.Output);
     if RunResult.ErrorOutput <> '' then

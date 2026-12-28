@@ -11,7 +11,7 @@
 - **One method per file** — Each test file focuses on a single method; edge cases are co-located with happy-path tests
 - **Cover the contract, not only the example** — Include boundaries, invalid inputs and receivers, coercion/order, state transitions, and descriptors when those perspectives apply
 - **Structure is checked in CI** — Run `bun run scripts/check-test-structure.ts` before submitting test-suite organization changes
-- **Run with**: `./build.pas testrunner` and `./build/GocciaTestRunner -P tests` (see [Testing requirements](../CONTRIBUTING.md#3-testing-requirements) for `-P` and the one-time `--trust` alternative)
+- **Run with**: `lwpt build testrunner`, `bash fixtures/ffi/build.sh` once in a new checkout, and `./build/GocciaTestRunner -P tests` (see [Testing requirements](../CONTRIBUTING.md#3-testing-requirements) for `-P` and the one-time `--trust` alternative)
 
 GocciaScript uses three testing layers in priority order:
 
@@ -320,11 +320,13 @@ features: [addition, arithmetic]
 ### Build the GocciaTestRunner
 
 ```bash
-./build.pas testrunner
+lwpt build testrunner
+bash fixtures/ffi/build.sh
 ```
 
-This also builds the native FFI fixture library from `fixtures/ffi/fixture.c`,
-so the full JavaScript suite can run the folder-configured FFI tests locally.
+The second command builds the native library that the FFI tests load, from
+`fixtures/ffi/fixture.c`. It needs a C compiler, and only a new checkout or a
+change to that file needs it.
 
 ### Run All Tests
 
@@ -361,7 +363,7 @@ Those permission blocks, and the `unsafe-*` keys some folders set, only take eff
 | `--update-snapshots` / `-u` | Create, update, and prune snapshots |
 | `--update` | Vitest-compatible alias for `--update-snapshots` |
 | `--test-timeout=N` | Per-test timeout in ms (0 disables); the test is marked `TIMEOUT` and the run continues |
-| `--describe-timeout=N` | Per-`describe` timeout in ms (0 disables). It times only the `describe` callback, not the tests it registers; when it fires, the rest of the file does not run ([#1278](https://github.com/frostney/GocciaScript/issues/1278)) |
+| `--describe-timeout=N` | Per-`describe` timeout in ms (0 disables). It times only the `describe` callback, the wait for an `async` one included, not the tests it registers; when it fires, the suite is aborted: its tests do not run, a suite error fails the file, and the rest of the file runs ([Test File Structure](testing-api.md#test-file-structure)) |
 | `--output=json\|compact-json\|<file>` | JSON envelope to stdout (`compact-json` omits `build`, `memory`, `stdout`, `stderr`), or the full envelope to a file |
 | `--no-vitest-compat` | Leave the bare `vitest` specifier unresolved; see [the `vitest` shim](testing-api.md#the-vitest-compatibility-shim) |
 
@@ -482,7 +484,7 @@ Native embedders can replace snapshot persistence and source editing through
 For YAML 1.2.2 checks against a prepared checkout of the official `yaml-test-suite` data branch, run:
 
 ```bash
-./build.pas yamlcompliancerunner
+lwpt build yamlcompliancerunner
 ./build/GocciaYAMLComplianceRunner --suite-dir=/path/to/yaml-test-suite --output=tmp/yaml-suite-results.json
 ```
 
@@ -495,7 +497,7 @@ The runner exits non-zero when any case fails. `scripts/test-yaml-compliance-run
 For TOML 1.1.0 checks against a prepared checkout of the official `toml-test` corpus, run:
 
 ```bash
-./build.pas tomlcompliancerunner
+lwpt build tomlcompliancerunner
 ./build/GocciaTOMLComplianceRunner --suite-dir=/path/to/toml-test --output=tmp/toml-suite-results.json
 ```
 
@@ -515,7 +517,7 @@ identical on Windows and non-Windows hosts and prevent mojibake such as
 The upstream JSON5 parser cases are committed as an ordinary generated JavaScript test suite. Run parser and stringify compliance directly through TestRunner:
 
 ```bash
-./build.pas testrunner
+lwpt build testrunner
 ./build/GocciaTestRunner tests/built-ins/JSON5/upstream-parse.js tests/built-ins/JSON5/stringify.js --output=tmp/json5-suite-results.json
 ```
 
@@ -582,11 +584,10 @@ command, failure taxonomy, and sandbox/host-surface boundaries.
 ### Run Pascal Unit Tests
 
 ```bash
-./build.pas tests
-bash scripts/run-unit-tests.sh
+lwpt test
 ```
 
-The script runs every program with an empty temp folder of its own and fails when one leaves anything there ([Temp Directories in Pascal Tests](#temp-directories-in-pascal-tests)).
+It compiles and runs every `*.Test.pas` program, each with an empty temp folder of its own, and fails when one leaves anything there ([Temp Directories in Pascal Tests](#temp-directories-in-pascal-tests)).
 
 ## Writing Tests
 
@@ -647,8 +648,8 @@ The `GocciaTestRunner` program:
 
 1. Scans the provided path for `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, and `.mts` files. While it walks a directory it skips every subdirectory named `node_modules`, `helpers` or `fixtures`: a committed `node_modules` tree is a module-resolution fixture the suites beside it import (see [Module Resolution](module-resolution.md)), and `helpers/` and `fixtures/` hold the modules and data the tests beside them import or read, some of them made to fail on load ([Helpers and fixtures](#helpers-and-fixtures)). A path given on the command line is taken as it is: a file in one of them runs when named, and a directory named is walked, though its own subdirectories with those names are still skipped.
 2. For each file, on a thread of its own (at most `--jobs` at once), creates a fresh `TGocciaEngine` (`Goccia.Embed`) with the capability set its options and `goccia.json` resolve to, applies source type from CLI/config or `.mjs`/`.mts` inference, prepares the host (`TGocciaEngine.PrepareHost`: console, timers, web APIs and the `goccia:*` modules, and the `FFI` global when that set grants `ffi` through `--allow-ffi` or the `permissions` block of the file's `goccia.json`), injects `--global`/`--globals`, and installs the testing API (`InstallTestingAPI` in `Goccia.HostAPI`).
-3. Loads and runs the source (`TGocciaEngine.Run`). The testing prelude calls each test function through the host, so `--max-stack` counts from the test function's frame. Under `--test-timeout` it runs each test's body from the file's event loop, so a test and the work it waits for can make as many nested calls with the option as without it ([Engine: GocciaTestRunner](engine/README.md#gocciatestrunner) has the order this gives a test's jobs). After the suites, the runner waits for the work the tests left pending, such as a timer the file's own `afterAll` set, and an exception that work throws, or a rejection it leaves unhandled, fails the file.
-4. Executes the script — `describe`/`test` blocks register themselves during execution. Nested `describe` blocks are supported; suite names are composed with ` > ` separators (e.g., `"Outer > Inner"`). Skip state is inherited by nested describes.
+3. Loads and runs the source (`TGocciaEngine.Run`). The testing prelude calls each test function through the host, so `--max-stack` counts from the test function's frame. Under `--test-timeout` it runs each test's body from the file's event loop, so a test and the work it waits for can make as many nested calls with the option as without it ([Engine: GocciaTestRunner](engine/README.md#gocciatestrunner) has the order this gives a test's jobs). A test whose promise nothing left can settle fails alone once the event loop has nothing more to run: the loop tells the prelude (`work.stalled` in `Goccia.HostAPI`), which fails that test and goes on ([Async Tests](testing-api.md#async-tests-promises)). After the suites, the runner waits for the work the tests left pending, such as a timer the file's own `afterAll` set, and an exception that work throws, or a rejection it leaves unhandled, fails the file.
+4. Executes the script — `describe`/`test` blocks register themselves during execution. Nested `describe` blocks are supported; suite names are composed with ` > ` separators (e.g., `"Outer > Inner"`). Every `describe` has its function called once the script and the work it left have run ([ADR 0392](adr/0392-describe-callbacks-run-after-the-file-and-an-async-one-is-awaited.md)), `describe.todo` and `describe.skip` included, and a todo or skipped suite's state reaches the tests nested in it as Vitest's collector passes it on ([Focus, Placeholders, and Parameterized Tests](testing-api.md#focus-placeholders-and-parameterized-tests)).
 5. `RunTests` executes all registered tests, reconciles snapshots through the
    installed host, and collects results.
 6. Frees the file's engine (`TGocciaEngine.Destroy`), and its heap with it, on the thread that ran the file. Every file starts on a fresh heap; there is no collection between files.
@@ -677,12 +678,12 @@ The CLI behaviour tests are the checks `scripts/run-cli-checks.ts` lists, mostly
 | Global injection | `--global`, `--globals` file/module injection, collision detection |
 | Stdin smoke tests | Piped input executes correctly |
 | GocciaBenchmarkRunner output | `--format=json` produces valid JSON with benchmark structure |
-| Engine faults | `test-engine-faults.ts`: every application, built with the fault-injection hook (`GOCCIA_VARIANT=FaultInjection GOCCIA_FPC_FLAGS=-dGOCCIA_FAULT_INJECTION ./build.pas runner testrunner benchmarkrunner bundler repl loaderbare test262runner fuzzharness tomlcompliancerunner yamlcompliancerunner`, `Goccia.FaultInjection`), stops on a real fault (an access violation, a failed assertion, an invalid pointer, a stack overflow, a failed engine check) in guest code, at startup, while compiling, in a worker's cleanup and as it ends: exit `70`, the two `Engine fault:` lines, no summary or JSON report, no `catch` or later job run and, in the test runner, no further file in either `--jobs` shape, not even while a blocked stderr holds up the report, with a closed or full stderr pipe too; `GocciaFuzzHarness` reports the fault as its finding with exit `1`; the shipped binaries carry no trace of the hook (see [Every application stops on an engine fault](adr/0201-every-application-stops-on-an-engine-fault.md)) |
+| Engine faults | `test-engine-faults.ts`: every application, built with the fault-injection hook (`lwpt build $(python3 scripts/lwpt-flags.py --names faults)`, `Goccia.FaultInjection`), stops on a real fault (an access violation, a failed assertion, an invalid pointer, a stack overflow, a failed engine check) in guest code, at startup, while compiling, in a worker's cleanup and as it ends: exit `70`, the two `Engine fault:` lines, no summary or JSON report, no `catch` or later job run and, in the test runner, no further file in either `--jobs` shape, not even while a blocked stderr holds up the report, with a closed or full stderr pipe too; `GocciaFuzzHarness` reports the fault as its finding with exit `1`; the shipped binaries carry no trace of the hook (see [Every application stops on an engine fault](adr/0201-every-application-stops-on-an-engine-fault.md)) |
 | Differential suites | `test-cli-differential.ts` runs each `scripts/differential/` suite under GocciaScript and the external runtimes its classification names, requiring them to agree on failed-test **name** sets and counts; vitest gates the testing-API suites (matchers, lifecycle, mocks) and bun gates the language ones, with bun advisory on matcher and lifecycle suites, skipped outright on mock suites, and `*.goccia.test.js` suites run under GocciaScript alone and must pass outright; a per-file timeout counts as a divergence. See [Differential Testing](differential-testing.md) |
 
 This table is non-exhaustive — the checks `scripts/run-cli-checks.ts` lists are the source of truth. The intent is to check all CLI options, all parser/lexer error paths, and all output-format correctness. To add a new check, add a case to the matching `scripts/test-cli-*.ts` (parser/lexer rejection → `test-cli-parser.ts` / `test-cli-lexer.ts`; CLI flags/output → `test-cli.ts` / `test-cli-apps.ts`); the `cli` job already invokes these scripts, so no workflow change is needed. In [`test-cli-apps.ts`](../scripts/test-cli-apps.ts), put each new check, its fixture setup included, in a named `section()` call: `bun run scripts/test-cli-apps.ts --section=<text>` runs only the sections whose name contains the text, and `--list` prints the names. `test-cli-apps-selection.ts` fails the `cli` job when the selection logic breaks, or when code outside a section prints or throws during a selection. A check starts its children through [`scripts/test-cli/spawn.ts`](../scripts/test-cli/spawn.ts), not through `Bun.spawnSync`, Bun's own `$` or `child_process`: its `spawnSync` takes `Bun.spawnSync`'s command array and options, except `stdio` and `maxBuffer`, but reads each stream from a file after the child has exited, because under Bun 1.3.14, which a local run may still use, `Bun.spawnSync` with piped streams can return a child's own exit code with empty output (upstream names 1.4.0 as the release that fixed it). The module's header has the mechanism, the upstream report and where it was counted ([#2945](https://github.com/frostney/GocciaScript/issues/2945)). The module also notes each run, and a failing check prints the last ones (command line, exit code, signal, the byte counts of both streams, stderr), so an empty stream shows as `stdout 0 bytes` beside the exit code; its header says how each kind of check gets that report. `test-cli-spawn.ts` tests the module and reads the source of every `scripts/test-*.ts` harness and `scripts/test-cli/` module: it fails when one starts a child one of those other ways, or has more `Bun.spawn` calls than `recordSpawned` calls (a child a check does not judge, such as a lock-holding fixture, is named in the scan). It does not read the modules a harness loads: `scripts/benchmark-ab.js`, which `test-benchmark-ab.ts` loads, uses `child_process` and reads its child's report from a file.
 
-A check that some work does not grow too fast with its input does not time one run against a fixed number of milliseconds: a busy runner holds single runs up, and on the hosted macOS Intel runner one parse that usually took about 300 ms took more than 1,000 ms in 1 to 2.5 per cent of its runs, alone and beside the CLI checks it ran with, while doing the same work ([#3168](https://github.com/frostney/GocciaScript/issues/3168)). It counts the work instead where the engine reports a count for it (`--profile=compile` counters, as `verifyArrowProbeBound` in `test-cli-profiling.ts` does), or times two sizes in one process, the smaller worked as many times over as it is smaller so that both take about as long on linear work, in rounds that alternate which goes first, and compares the fastest of each against a bound set between the largest ratio the current engine gave and the smallest the regression it guards against gave: [`scripts/test-cli/growth.ts`](../scripts/test-cli/growth.ts) does that for any work a check gives it as a module, timing only the work, with the inputs of both sizes made before the clock starts, and prints the times it measured when it passes: `test-cli-parser.ts` gives it goccia:ast parses of nested types, and `test-cli.ts` gives it passes that build a `Map` or a `Set` of BigInt keys and look each key up. A wall-clock timeout then only guards against a hang.
+A check that some work does not grow too fast with its input does not time one run against a fixed number of milliseconds: a busy runner holds single runs up, and on the hosted macOS Intel runner one parse that usually took about 300 ms took more than 1,000 ms in 1 to 2.5 per cent of its runs, alone and beside the CLI checks it ran with, while doing the same work ([#3168](https://github.com/frostney/GocciaScript/issues/3168)). It counts the work instead where the engine reports a count for it (`--profile=compile` counters, as `verifyArrowProbeBound` in `test-cli-profiling.ts` does), or times two sizes in one process, the smaller worked as many times over as it is smaller so that both take about as long on linear work, in rounds that alternate which goes first, and compares the fastest of each against a bound set between the largest ratio the current engine gave and the smallest the regression it guards against gave: [`scripts/test-cli/growth.ts`](../scripts/test-cli/growth.ts) does that for any work a check gives it as a module, timing only the work, with the inputs of both sizes made before the clock starts, and prints the times it measured when it passes: `test-cli-parser.ts` gives it goccia:ast parses of nested types, `test-cli.ts` gives it passes that build a `Map` or a `Set` of BigInt keys and look each key up, and `test-cli-profiling.ts` gives it imports of modules whose names are built to collide under a fixed hash, a `work` that returns a promise (`async: true`), which the timing awaits. A wall-clock timeout then only guards against a hang.
 
 ## Pascal Unit Tests (Tertiary)
 
@@ -697,19 +698,16 @@ Pascal unit tests are the tertiary testing layer for low-level internals that ar
 | `Goccia.Coverage.Test.pas` | `TGocciaCoverageTracker.MergeFrom` summing statement, branch and function hits by location, the line count as the most among the statements starting on a line, Istanbul's ordering of sites, and report path keys |
 | `Goccia.Builtins.Testing.Snapshots.Test.pas` | Snapshot creation, comparison, update and pruning in each update mode |
 
-These compile as standalone executables and run directly; `bash scripts/run-unit-tests.sh` runs all of them and also checks the temp folder:
+Each is a standalone program. `lwpt test` compiles and runs all of them, or the files it is given, and checks the temp folder:
 
 ```bash
-./build.pas tests
-./build/Goccia.Lexer.Test
-./build/Goccia.TOML.Test
-./build/Goccia.Coverage.Test
-bash scripts/run-unit-tests.sh
+lwpt test source/units/Goccia.Coverage.Test.pas
+lwpt test
 ```
 
 ### Pascal Test Framework
 
-Pascal tests use `TestingPascalLibrary.pas`, which provides a `TTestSuite` base class and a generic `Expect<T>` fluent assertion API. `TTestSuite`'s `AfterEach` hook runs once after every test whose `BeforeEach` succeeded, even when the test fails an assertion or raises an exception; the test's own failure is reported, while an exception from `AfterEach` after a passing test fails that test, and a failing `BeforeEach` skips both the test and `AfterEach`. An object not derived from `Exception` raised in a test still runs `AfterEach` before stopping the run. `AfterAll` runs once after every suite whose `BeforeAll` succeeded, whether the test loop completes normally or raises, and is not called again if `AfterAll` itself raises; when a test's raise is stopping the run and `AfterAll` raises too, `AfterAll`'s exception is the one that leaves the run; a failing `BeforeAll` skips both the suite's tests and `AfterAll`, and an exception from `BeforeAll` or `AfterAll` stops the run. A minimal suite looks like this:
+Pascal tests use `TestingPascalLibrary.pas` from lwpt's `testing` package, which provides a `TTestSuite` base class and a generic `Expect<T>` fluent assertion API. `TTestSuite`'s `AfterEach` hook runs once after every test whose `BeforeEach` succeeded, even when the test fails an assertion or raises an exception; the test's own failure is reported, with "(AfterEach also failed: ...)" after it when `AfterEach` raises too, while an exception from `AfterEach` after a passing test fails that test, and a failing `BeforeEach` skips both the test and `AfterEach`. An object not derived from `Exception` raised in a test still runs `AfterEach` before stopping the run. `AfterAll` runs once after every suite whose `BeforeAll` succeeded, whether the test loop completes normally or raises, and is not called again if `AfterAll` itself raises; when a test's raise is stopping the run and `AfterAll` raises too, `AfterAll`'s exception is the one that leaves the run; a failing `BeforeAll` skips both the suite's tests and `AfterAll`, and an exception from `BeforeAll` or `AfterAll` stops the run. A minimal suite looks like this:
 
 ```pascal
 type
@@ -744,15 +742,17 @@ The primary assertion API uses a standalone generic `Expect<T>` function that re
 | `Expect<Boolean>(actual).ToBe(True)` | Assert value is `True` |
 | `Expect<Boolean>(actual).ToBe(False)` | Assert value is `False` |
 
-On failure, `ToBe` produces descriptive messages like `Expected "hello" to be "world"` or `Expected 3.14 to be 2.71`. Strings of every kind (`string`, `AnsiString`, `WideString`, `ShortString`) appear in full, and `TestingPascalLibrary.Test.pas` checks these messages. The RTL's `Exception` stores its message as an `AnsiString` in the system code page, which is UTF-8 on every platform, so only a lone surrogate changes, to U+FFFD.
+On failure, `ToBe` produces descriptive messages like `Expected "hello" to be "world"` or `Expected 3.14 to be 2.71`. Strings of every kind (`string`, `AnsiString`, `WideString`, `ShortString`) appear in full. The RTL's `Exception` stores its message as an `AnsiString` in the system code page, which is UTF-8 on every platform, so only a lone surrogate changes, to U+FFFD.
 
 `TTestSuite` also provides a `Fail(Message)` method to force a test failure with a custom message.
 
+`lwpt.toml` compiles `Goccia.TestSupport` into every test program (`-Fa` in the `[test]` flags), so a test does not list it. It brings the text encoding the applications use, `cthreads`, and the detail line below a failed test's message.
+
 #### Temp Directories in Pascal Tests
 
-A test that needs files in the temp directory makes its directory with `CreateUniqueTempDir('<prefix>')` from `TestingPascalLibrary`, or names a single file with `UniqueTempFileName('<prefix>')`; never with `Random`, the process id alone or `GetTempFileName`. On Linux and macOS `Randomize` seeds from the clock in whole seconds, so test programs started in the same second, such as two worktrees running their unit tests at once, draw the same numbers, and on Unix `GetTempFileName` gives every process the same first free name (`TMP00000.tmp`). The helpers name the path with the process id and a count of the names the process has tried, so no other running process picks it, and skip a path that is already there, a leftover from a run that died under a pid now reused; `CreateUniqueTempDir` claims its name with `CreateDir`. A test that must write elsewhere, such as `Goccia.Coverage.Test`'s source file in the working directory, puts the process id in the name.
+A test that needs files in the temp directory makes its directory with `CreateUniqueTempDir('<prefix>')` from `TestingPascalLibrary.FileSystem`, or names a single file with `UniqueTempFileName('<prefix>')`; never with `Random`, the process id alone or `GetTempFileName`. On Linux and macOS `Randomize` seeds from the clock in whole seconds, so test programs started in the same second, such as two worktrees running their unit tests at once, draw the same numbers, and on Unix `GetTempFileName` gives every process the same first free name (`TMP00000.tmp`). The helpers name the path with the process id and a count of the names the process has tried, so no other running process picks it, and skip a path that is already there, a leftover from a run that died under a pid now reused; `CreateUniqueTempDir` claims its name with `CreateDir`. A test that must write elsewhere, such as `Goccia.Coverage.Test`'s source file in the working directory, puts the process id in the name.
 
-A unit test program, one of the `*.Test.pas` programs built on `TestingPascalLibrary`, leaves nothing in the temp folder. A test in one removes the files it made by name, or a whole tree with `RemoveTempTree(<path>)` from that library, never with a listing of its own: without `faSymLink` in its attributes, `FindFirst` on Linux and macOS reads each entry through its link, so it leaves out a link whose target is gone, which keeps the directory, and reports a link to a directory as that directory, so a walk empties the target. `RemoveTempTree` removes a link as a link and returns `True` when nothing is left at the path; it removes nothing and returns `False` for a path that is not absolute, that is a root or that has a `.` or `..` among its names, and returns `True` for an empty path, which names nothing. `bash scripts/run-unit-tests.sh` (CI's "Run Pascal unit tests" step) and `./build.pas tests --run-tests` run each program with `TEMP`, `TMP` and `TMPDIR` naming an empty directory of its own, which Free Pascal's `GetTempDir` reads, and fail, naming the program, when that directory is not empty afterwards or can no longer be listed. `GOCCIA_UNIT_TEST_TEMP` names the directory too, and a test in `TestingPascalLibrary.Test` compares it with what `GetTempDir` answers, so a platform where the three variables did not reach a program fails instead of passing with its files somewhere else. The script runs every program and, for one that left something, gives the number of entries and names the first 20; `--run-tests` stops at the first program that fails and names the entries at the top of its folder.
+A unit test program, one of the `*.Test.pas` programs built on `TestingPascalLibrary`, leaves nothing in the temp folder. A test in one removes the files it made by name, or a whole tree with `RemoveTempTree(<path>)` from `TestingPascalLibrary.FileSystem`, never with a listing of its own: without `faSymLink` in its attributes, `FindFirst` on Linux and macOS reads each entry through its link, so it leaves out a link whose target is gone, which keeps the directory, and reports a link to a directory as that directory, so a walk empties the target. `RemoveTempTree` removes a link as a link and returns `True` when nothing is left at the path; it removes nothing and returns `False` for a path that is not absolute, that is a root or that has a `.` or `..` among its names, and returns `True` for an empty path, which names nothing. `lwpt test` runs each program with `TEMP`, `TMP` and `TMPDIR` naming an empty directory of its own, which Free Pascal's `GetTempDir` reads, and fails one that leaves anything there (`fail-on-leftovers` in `lwpt.toml`).
 
 #### FPC 3.2.2 AArch64 Compiler Bug
 
@@ -787,9 +787,9 @@ supersede → wasm (its own build) → release → homebrew (tags)
 docs, test-structure (no build)
 ```
 
-**`build`** — Installs FPC 3.3.1 (the build `toolchain.lock` pins) through `frostney/fpc-toolchain`, which ships every target for its runner's host: only the Darwin targets need a macOS runner, and the Linux and Windows targets cross-compile on Linux. It builds all binaries for its target and uploads them as intermediate artifacts. **`test-structure`** runs `scripts/check-test-structure.ts`, `scripts/check-fault-guards.ts` (every catch-all exception handler in `source/engine`, `source/units` and `source/app` re-raises, tests for an engine fault, or says in a `fault-guard:` comment why it does neither), `scripts/check-char-set-tests.ts` (in `source/`, no set literal after `in` that holds `'?'`, a range over it or a character above U+007F, and no `LastDelimiter` or `IsDelimiter` call), `scripts/check-runtime-suggestions.ts` (the engine still throws the message of every row in GocciaRunner's runtime suggestion table, [Errors — Runtime suggestions](errors.md#runtime-suggestions)), `scripts/generate-windows-manifest.js --check` (the committed Windows manifest resource is what its generator writes, [Tooling — Windows Paths of 260 Characters and More](contributing/tooling.md#windows-paths-of-260-characters-and-more)) and the report-publishing helper tests without a build.
+**`build`** — Installs FPC 3.3.1 (the build `toolchain.lock` pins) through `frostney/fpc-toolchain`, which ships every target for its runner's host: only the Darwin targets need a macOS runner, and the Linux and Windows targets cross-compile on Linux. It builds all binaries for its target and uploads them as intermediate artifacts. **`test-structure`** runs `scripts/check-test-structure.ts`, `scripts/check-fault-guards.ts` (every catch-all exception handler in `source/engine`, `source/units`, `source/app` and `source/library` re-raises, tests for an engine fault, or says in a `fault-guard:` comment why it does neither), `scripts/check-char-set-tests.ts` (in `source/`, no set literal after `in` that holds `'?'`, a range over it or a character above U+007F, and no `LastDelimiter` or `IsDelimiter` call), `scripts/check-runtime-suggestions.ts` (the engine still throws the message of every row in GocciaRunner's runtime suggestion table, [Errors — Runtime suggestions](errors.md#runtime-suggestions)), `scripts/generate-windows-manifest.js --check` (the committed Windows manifest resource is what its generator writes, [Tooling — Windows Paths of 260 Characters and More](contributing/tooling.md#windows-paths-of-260-characters-and-more)) and the report-publishing helper tests without a build.
 
-**`test`** (needs build, all platforms) — Downloads pre-built binaries, runs all JavaScript tests and Pascal unit tests, the latter through `scripts/run-unit-tests.sh`, which fails a program that leaves anything in its temp folder. Outputs JSON files via `--output=<file>` for CI timing comparison. Before the Pascal unit tests, Linux and macOS add the names only the hosts file lists (`.github/scripts/add-hosts-file-fixtures.sh`), so the resolver test in `HTTPClient.Test.pas` runs; `GOCCIA_HOSTS_FILE_FIXTURE` makes it fail, rather than skip, when its name is missing; on Windows, whose runners enable long paths, `GOCCIA_REQUIRE_LONG_PATHS` makes the package store's deep-directory test fail, rather than skip, when a program is not long-path aware. A further Windows step turns the policy off, runs the package store's tests with `GOCCIA_EXPECT_NO_LONG_PATHS`, which checks that Windows creates a file at a path of 259 characters and refuses one of 260 and that the store takes and refuses the same, and turns the policy back on. The job then runs the three data-format compliance suites, which take seconds each, even when a step before them failed:
+**`test`** (needs build, all platforms) — Downloads pre-built binaries, runs all JavaScript tests, and compiles and runs all Pascal unit tests with `lwpt test --mode release`, which fails a program that leaves anything in its temp folder. Outputs JSON files via `--output=<file>` for CI timing comparison. On Windows, whose runners enable long paths, `GOCCIA_REQUIRE_LONG_PATHS` makes the package store's deep-directory test fail, rather than skip, when a program is not long-path aware. A further Windows step turns the policy off, runs the package store's tests with `GOCCIA_EXPECT_NO_LONG_PATHS`, which checks that Windows creates a file at a path of 259 characters and refuses one of 260 and that the store takes and refuses the same, and turns the policy back on. The job then runs the three data-format compliance suites, which take seconds each, even when a step before them failed:
 
 - **TOML** — `GocciaTOMLComplianceRunner` over the exact pinned `toml-test` checkout, relying on the runner exit status. CI performs only lightweight validation of the report envelope before uploading it.
 - **YAML** — `.github/scripts/run-yaml-compliance.sh`, which checks out the pinned `yaml-test-suite`, runs `GocciaYAMLComplianceRunner` and relies on its exit status, then uploads the report.
@@ -805,13 +805,13 @@ docs, test-structure (no build)
 
 **`benchmark`** (needs build, all platforms) — Downloads pre-built binaries and runs all benchmarks for one round, which shows each still runs on every target. The PR workflow's same-runner comparison is what measures them.
 
-**`cli`** (needs build, all platforms) — Downloads pre-built binaries, builds the FFI fixture library, and runs the [CLI behavior tests](#cli-behavior-tests-ci-integration) via Bun through `scripts/run-cli-checks.ts`, whose list is their inventory. It runs them three at a time, each in a process of its own, and prints a check's output once it finishes. On Linux and macOS, `test-cli-permissions.ts` fetches a name only the hosts file lists and `scripts/fetch-e2e.sh` an IPv6-only one, both added as for `test`. The x86-64 Linux leg also runs the pinned es-toolkit compatibility probes and uploads their classified JSON report. Windows runs additionally assert that `GocciaRunner` does not link against OpenSSL DLLs.
+**`cli`** (needs build, all platforms) — Downloads pre-built binaries, builds the FFI fixture library, and runs the [CLI behavior tests](#cli-behavior-tests-ci-integration) via Bun through `scripts/run-cli-checks.ts`, whose list is their inventory. It runs them three at a time, each in a process of its own, and prints a check's output once it finishes. On Linux and macOS, `test-cli-permissions.ts` fetches a name only the hosts file lists and `scripts/fetch-e2e.sh` an IPv6-only one, both of which the job adds first. The x86-64 Linux leg also runs the pinned es-toolkit compatibility probes and uploads their classified JSON report. Windows runs additionally assert that `GocciaRunner` does not link against OpenSSL DLLs.
 
 **`artifacts`** (needs test + awfy + jetstream + web-tooling + benchmark + cli, `main` only) — Uploads release binaries after all checks pass. `test262` is **not** a gating dependency — failing tests there cannot block a release.
 
-**`nightly`** (`.github/workflows/nightly.yml`) — Runs on a schedule, every three hours. It takes the newest `CI` run that succeeded for a push to `main` and publishes that run's builds as the `nightly` prerelease when its commit is ahead of the one the last nightly was built from, or has diverged from it after a rewritten `main`; when nothing new has passed, or the run's one-day build artifacts have expired, it publishes nothing. "Run workflow" on `main` publishes the newest passing build at once. A missing target artifact fails the job and leaves the existing release in place. It needs the whole run to succeed, so `test-structure` and `test262-merge` gate it as well: failing test262 tests do not fail `test262-merge`, but a missing or timed-out shard does. See [Build System](build-system.md#ciyml--push-to-main--tags).
+**`nightly`** (`.github/workflows/nightly.yml`) — Runs on a schedule, every three hours. It takes the newest `CI` run that succeeded on `main`, for a push or started by hand, and publishes that run's builds as the `nightly` prerelease when its commit is ahead of the one the last nightly was built from, or has diverged from it after a rewritten `main`; when nothing new has passed, or the run's one-day build artifacts have expired, it publishes nothing. "Run workflow" on `main` publishes the newest passing build at once. A missing target artifact fails the job and leaves the existing release in place. It needs the whole run to succeed, so `test-structure` and `test262-merge` gate it as well: failing test262 tests do not fail `test262-merge`, but a missing or timed-out shard does. See [Build System](build-system.md#ciyml--push-to-main--tags).
 
-**`gc-stress`** (`.github/workflows/gc-stress.yml`) — Runs every Sunday and on demand. `scripts/engine/gc-stress-ci.py` runs GocciaScript's tests, the GC regression scripts and the GC-sensitive part of test262 plainly and [under GC stress](garbage-collector.md#gc-stress-and-verification), with the same `--prod` binaries. A test that passes plainly but fails under stress fails the job, and so does a `tests/` file that fails plainly, which the job could not check. A scheduled or `main` run with a stress failure opens or updates one tracking issue; a run on any other branch only prints what it would file. See [Tooling — GC stress](contributing/tooling.md#gc-stress).
+**`gc-stress`** (`.github/workflows/gc-stress.yml`) — Runs every Sunday and on demand. `scripts/engine/gc-stress-ci.py` runs GocciaScript's tests, the GC regression scripts and the GC-sensitive part of test262 plainly and [under GC stress](garbage-collector.md#gc-stress-and-verification), with the same release binaries. A test that passes plainly but fails under stress fails the job, and so does a `tests/` file that fails plainly, which the job could not check. A scheduled or `main` run with a stress failure opens or updates one tracking issue; a run on any other branch only prints what it would file. See [Tooling — GC stress](contributing/tooling.md#gc-stress).
 
 **`live-fetch`** (`.github/workflows/live-fetch.yml`) — Runs daily and on demand on macOS. It downloads the nightly macOS arm64 build and runs `scripts/check-live-fetch.js`, which fetches the first 40 pages of the project's sitemap one after another, each with a 15-second deadline; any GET that does not complete fails the job. It is the only check of fetch over SecureTransport against a real HTTPS server, because a macOS runner cannot be made to trust a local fixture's certificate without a person approving it. It is not a pull-request gate, because it depends on the network and on the live site.
 
@@ -830,7 +830,7 @@ build → test, boot-timing, benchmark*      → timing comment (benchmark* also
       → web-tooling-workload → web-tooling-report → Web Tooling comment
       → test262 → test262-merge             → test262 comment
       → cli
-docs, test-structure, website, wasm, win32-link (independent of build)  * also needs build-main, a build of the PR's base commit
+docs, test-structure, website, wasm, win32-link (independent of build)  * also needs build-main, a build of the main commit the PR is merged into
 ```
 
 `build` also runs the official YAML suite on the binaries it built (`.github/scripts/run-yaml-compliance.sh`). `docs` runs the Markdown lint and the `scripts/check-doc-*.ts` / `check-conformance-claims.ts` checks. `website` runs the website's own checks ([Build System](build-system.md#pryml--pull-requests)). `win32-link` cross-compiles the production programs ([Build System](build-system.md#pryml--pull-requests) lists them) for `i386-win32` when a change can alter what one links, so a linked toolchain object the SafeSEH manifest has not reviewed fails the pull request rather than `main`.
@@ -864,7 +864,7 @@ Each workflow reuses a fixed branch (`chore/<suite>-bump`), so an unmerged PR is
 ### Running test262 locally
 
 ```bash
-./build.pas test262runner
+lwpt build test262runner
 ./build/GocciaTest262Runner \
   --suite-dir=/path/to/test262 \
   --filter="built-ins/Array/*" \

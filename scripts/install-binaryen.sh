@@ -2,7 +2,7 @@
 # scripts/install-binaryen.sh DEST: downloads and verifies Binaryen (wasm-opt) into DEST
 # (docs/webassembly.md, "Building"):
 #
-#   DEST/bin/wasm-opt  Binaryen's WebAssembly optimizer, run by build.pas --prod on wasm32-wasip1
+#   DEST/bin/wasm-opt  Binaryen's WebAssembly optimizer, run by a release build for wasm32-wasip1
 #   DEST/lib/          Binaryen's shared library (libbinaryen), loaded by wasm-opt at runtime
 #   DEST/build-key     what the install was made from; the script skips when it matches
 #

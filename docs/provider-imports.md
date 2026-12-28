@@ -295,7 +295,12 @@ directory, created by `--add` when there is none. Only its `imports` member
 changes; every other byte stays, and so does the file's mode (narrowed by the
 umask). An `--import-map` file, or a `goccia.json` that is a symbolic link, is
 never edited: `--add` and `--remove` print the JSON line to change and write
-nothing. Runs read imports only from `goccia.json` or `--import-map`, so a
+nothing. An import map named by `--import-map` or a config's `import-map` that
+is not there fails with status 2 and `Import map not found: <path>`, as a run
+does, with the [ADR 0372](adr/0372-a-path-with-an-unpaired-surrogate-names-no-file.md)
+reason when its path holds an embedded NUL or an unpaired surrogate, before the
+lockfile or the cache is touched; only a `goccia.json` found walking up may be
+missing. Runs read imports only from `goccia.json` or `--import-map`, so a
 `goccia.toml` or `goccia.json5` root config is a usage error in install mode.
 An `--add`, `--remove`, or `--update` touches only the packages it names;
 `--install` touches every package. A touched package is re-derived from all
@@ -329,18 +334,20 @@ for a prefix entry, at every specifier the project's own modules import
 through it. The project is scanned first: a package whose prefix entries
 nothing imports yet is not pinned at all, needs no grant and no network, and
 satisfies `--frozen`. The crawl follows literal `import` and `export … from`
-specifiers and `import("…")` in modules, fetches `json`, `text`, and `bytes`
-attribute imports as data, and fetches the literal first argument of
-`new URL("./x", import.meta.url)` and `import.meta.resolve("./x")` as assets;
-data and assets are pinned but never parsed. Computed specifiers are not
-followed, so a package names every file it needs literally somewhere. A bare,
-absolute, URL, or `github:` import inside a module, a path that leaves the
-repository, and a `goccia.*` file are refused, and so are two files whose
-paths differ only in case, before anything is written. Modules are tokenized
-by the engine's parser with every compatibility flag on. A cached package is
-crawled from its pinned files, the way a run resolves them. Each path is
-fetched at most once, a missing candidate is asked for once, and a crawl stops
-at 2,000 files, 256 MiB, or 10,000 requests.
+specifiers and `import("…")`, `import.defer("…")`, and `import.source("…")` in
+modules, fetches `json`, `text`, and `bytes` attribute imports as data, and
+fetches the literal first argument of `new URL("./x", import.meta.url)` and
+`import.meta.resolve("./x")` as assets; data and assets are pinned but never
+parsed. A literal in a call or a `new URL` is a string or a template without
+substitutions. Computed specifiers are not followed, so a package names every
+file it needs literally somewhere. A bare, absolute, URL, or `github:` import
+inside a module, a path that leaves the repository, and a `goccia.*` file are
+refused, and so are two files whose paths differ only in case, before anything
+is written. Modules are tokenized by the engine's parser with every
+compatibility flag on. A cached package is crawled from its pinned files, the
+way a run resolves them. Each path is fetched at most once, a missing candidate
+is asked for once, and a crawl stops at 2,000 files, 256 MiB, or 10,000
+requests.
 
 **Order.** Every file is fetched and hashed in memory, and the new lockfile
 checked, before anything is written. Then the cache is written. When entries
@@ -360,8 +367,8 @@ The summary counts packages added, removed, and updated, and files added,
 removed, and changed. Exit status is 0 on success; 1 for an out-of-date
 lockfile under `--frozen`, a network or integrity failure, a moved tag, an
 unadvertised commit, a deny, or a held lock; and 2 for a usage error (an
-unknown `--remove` or `--update` key included) or an import map or lockfile
-that is not valid (invalid JSON, an empty key, a malformed provider address).
+unknown `--remove` or `--update` key included), a named import map that is
+not there, or an import map or lockfile that is not valid (invalid JSON, an empty key, a malformed provider address).
 
 ## Audit events
 

@@ -9,7 +9,7 @@
 // with the semantics probed against Vitest 4.1.10's fake timers that the ADR tabulates.
 //
 // Called once per realm with the global object, the host's natives (n) and the preludes' shared internals
-// (reads shared.webGlobal and shared.exposeTimers; sets shared.timers and shared.hostModules['goccia:timers']).
+// (reads shared.webGlobal, toDOMString and exposeTimers; sets shared.timers and shared.hostModules['goccia:timers']).
 (function (G, n, shared) {
   'use strict';
   // what the functions below call, captured before any script runs: a script that replaces a prototype method or a
@@ -25,7 +25,7 @@
   const ArrayPrototypeShift = uncurryThis(Array.prototype.shift);
   // an own element past the end, whatever a script put on Array.prototype
   function append(list, value) { defineProperty(list, list.length, { __proto__: null, value, writable: true, enumerable: true, configurable: true }); }
-  const webGlobal = shared.webGlobal;
+  const webGlobal = shared.webGlobal, toDOMString = shared.toDOMString;
   const LOOP_LIMIT = 10000;
   // how often the drain after a test body waits for fetch tasks, which a response's own handlers can queue for good
   const FETCH_WAITS = 10000;
@@ -148,10 +148,16 @@
     else n.setClock(NaN, NaN);
   }
 
+  // Web IDL long: ToNumber, which unary plus is (a BigInt or a Symbol is a TypeError), then ToInt32, which is the long
+  // conversion (truncated, then taken modulo 2^32 into the signed range, NaN and the infinities 0)
+  function toLong(v) { return (typeof v === 'number' ? v : +v) | 0; }
+  // a timeout: converted by ToNumber as a long is, then negative and NaN are 0, and past the 32-bit range it is 1, as
+  // Node, Bun and Vitest's fake timers have it (Infinity: Node and Bun only), where a long would wrap modulo 2^32
+  // (ADR 0384)
   function delayOf(ms) {
-    let d = Number(ms);
+    let d = typeof ms === 'number' ? ms : +ms;
     if (!(d > 0)) d = 0;   // NaN, negative and -0 alike
-    if (d > 2147483647) d = 1;   // past the 32-bit range: as browsers and Node, almost at once
+    if (d > 2147483647) d = 1;   // past the 32-bit range: as Node, almost at once
     return MathTrunc(d);
   }
   // HTML "timer initialization steps": under real timers a timer started from a task nested more than 5 timers deep
@@ -160,14 +166,21 @@
   function clamped(delay, nesting) { return !fake && nesting > MAX_NESTING && delay < NESTED_MIN_DELAY ? NESTED_MIN_DELAY : delay; }
   // host: the host's own timer (AbortSignal.timeout's), HTML "run steps after a timeout", which has no nesting level:
   // it is not clamped, and its task is not a timer task, so a timer started from it starts at nesting level 0
+  // A host timer's ms is already a whole number of milliseconds, of any size (AbortSignal.timeout's unsigned long long).
+  // Otherwise Web IDL converts the handler, then the timeout: a handler that is not a function is a DOMString (a Symbol
+  // is a TypeError), which GocciaScript does not compile as code, so it is a TypeError once both have converted
   function add(handler, ms, args, repeat, host = false) {
+    if (!host && typeof handler !== 'function') toDOMString(handler);
+    // a host timer's delay is capped at the clock's range (about 292 years): past it the virtual clock would lose the
+    // precision to step by a millisecond, and the timers after it would never come due
+    const timeout = host ? (ms > MAX_CLOCK ? MAX_CLOCK : ms) : delayOf(ms);
     if (typeof handler !== 'function') throw new TypeError('The "callback" argument must be of type function');
     if (paced) pace();
     const id = nextId++;
-    let delay = host ? delayOf(ms) : clamped(delayOf(ms), taskNesting);
+    let delay = host ? timeout : clamped(timeout, taskNesting);
     const at = host && fake ? realNow : now;
     if (delay === 0 && ticking > 0 && !(host && fake)) delay = 1;
-    const t = { id, callAt: at + delay, createdAt: at, order: nextOrder++, fn: handler, args, interval: repeat ? delayOf(ms) : -1,
+    const t = { id, callAt: at + delay, createdAt: at, order: nextOrder++, fn: handler, args, interval: repeat ? timeout : -1,
       ctx: n.asyncGet(), host, nesting: host ? 0 : taskNesting + 1, armed: true,
       root: active.length > 0 ? active[active.length - 1].root : id };
     MapPrototypeSet(queue, id, t);
@@ -183,12 +196,11 @@
   }
   // fake timers installed or removed: the timers they replace are dropped, the host timers kept
   function dropFaked() { MapPrototypeForEach(queue, (t) => { if (faked(t)) MapPrototypeDelete(queue, t.id); }); }
+  // id: a Web IDL long (clearTimeout's and clearInterval's argument), converted once; but once the realm has started
+  // 2^31 timers its ids are past a long's range, and such an id clears the timer it was given to
   function clear(id) {
-    if (typeof id === 'number') MapPrototypeDelete(queue, id);
-    else if (id !== null && typeof id === 'object' && typeof id.valueOf === 'function') {
-      const v = id.valueOf();
-      if (typeof v === 'number') MapPrototypeDelete(queue, v);
-    }
+    const v = typeof id === 'number' ? id : +id;
+    MapPrototypeDelete(queue, v > 2147483647 && v < nextId ? v : toLong(v));
     if (!fake) buildHeaps();
   }
   // the earliest timer due at or before limit (all of them without one), by due time and then: under real timers the
@@ -351,8 +363,13 @@
   // while another timer is pending, leftovers dropped. Under fake timers, installed before the drain or by one of its
   // callbacks, it runs only the host timers, which the fake members do not reach: the faked ones are the fake timers'
   // API's to run. It has a budget of its own, and so have the hooks that run after it
-  async function drainTest() {
-    refill();
+  // collected: a drain while the suites are collected (ADR 0392), which spends what is left of the budget and leaves it
+  // so, for one limit across the load and every pass of the collection (the test runner refills it once the collection
+  // ends): a chain the load stopped at the limit is not started again before the tests, and timers that keep
+  // registering suites cannot keep the collection going. What is left once nothing else runs stays queued, an interval
+  // the file started say
+  async function drainTest(collected = false) {
+    if (!collected) refill();
     for (let waits = 0; ;) {
       const tasks = shared.fetchTasks;
       if (tasks !== undefined && tasks.pending()) {
@@ -366,8 +383,10 @@
       await yieldTask();
     }
     const p = takeError();
-    discard();
-    refill();
+    if (!collected) {
+      discard();
+      refill();
+    }
     return p;
   }
   function yieldTask() { return new Promise((resolve) => { append(hostTasks, resolve); }); }
@@ -554,9 +573,10 @@
   };
   if (exposed) shared.hostModules['goccia:timers'] = () => timersModule;
   // the test runner, after a unit: what it left on the real timers does not run (fake timers are the suite's), and the
-  // exception kept for it is no other unit's
-  function discard() {
-    parked = null;
+  // exception kept for it is no other unit's. keepError: the host, when the timers spent the limit inside a unit (ADR
+  // 0347), which keeps the exception for the unit to report with the limit's error
+  function discard(keepError = false) {
+    if (!keepError) parked = null;
     if (!fake) dropAll();
     else MapPrototypeForEach(queue, (t) => { if (!faked(t)) MapPrototypeDelete(queue, t.id); });
   }
@@ -564,6 +584,14 @@
   // loop, its drain say, which would go on inside the next test
   function abandon() {
     discard();
+    hostTasks.length = 0;
+  }
+  // the test runner, after a unit (a test, a suite's callback) whose wait it ended: the real timers the unit started, and
+  // those their callbacks started, go with what waited for a turn, so none of it fires in the next unit's time or spends
+  // its limit; the timers of the units before it, an interval the file's own code started among them, stay
+  function abandonOwn() {
+    parked = null;
+    MapPrototypeForEach(queue, (t) => { if (t.root >= unitFrom && (!fake || !faked(t))) MapPrototypeDelete(queue, t.id); });
     hostTasks.length = 0;
   }
   // a test's or a describe's own deadline stopped its code wherever it was, a callback's or the queue's here: what that
@@ -583,7 +611,7 @@
   }
   // the host, after a limit or a stop request ended an entry, whose timers it dropped
   function stopped() { interrupted({ nesting: 0, ticks: 0, depth: 0 }); }
-  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, drainTest, begin, takeError, strays, refill, add, clear, discard, abandon, running, interrupted, count: () => MapPrototypeGetSize(queue),
+  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, drainTest, begin, takeError, strays, refill, add, clear, discard, abandon, abandonOwn, running, interrupted, count: () => MapPrototypeGetSize(queue),
     queue, oneShots, intervals, hostTasks, rearmed, settle };
   if (exposed) shared.runtimeGlobals.push('setTimeout', 'setInterval', 'clearTimeout', 'clearInterval');
 })

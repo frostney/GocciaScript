@@ -121,16 +121,62 @@ The shared CLI hosts expose these options. In sandbox mode `GocciaRunner`
 applies them after installing its runtime modules, so attempts to shadow `fs` or `goccia`
 are configuration errors.
 
+## Limits
+
+What a file's engine parses or evaluates before its entry runs under the run's
+limits, in every runner that takes it: a `--modules` manifest and a config's
+`modules`, `--globals` modules and data files, `--global` values, `--module`
+definitions and the `host-environment` module
+([ADR 0367](adr/0367-every-step-before-the-entry-runs-under-the-runs-limits.md)).
+
+- **`--timeout` and `--max-instructions`** count from the start of each step,
+  with a deadline and a budget of their own of the run's values. The entry's
+  own starts when it is handed to the engine. An embedder's shared instruction
+  budget is charged for every step, as for the entry
+  ([Embedding § Sharing an instruction budget](embedding.md#sharing-an-instruction-budget)).
+  Installing the names of a data file or a globals module counts one
+  instruction for each name and looks at the deadline, so a file of many
+  names ends at either limit too. A step that finishes after its deadline
+  has passed ends as a timeout.
+- **`--max-memory`** is one budget for the file's engine. A step's allocations
+  count against it, and what a step keeps alive, such as a global's value or a
+  virtual module's source, stays counted while the entry runs. A step meets the
+  limit as an entry does: a catchable `RangeError` first, the spent limit when
+  the refusals go on. A refusal while the host parses a data file ends the step
+  as the spent limit does, since no script can catch it.
+- **`--max-stack`** counts from the step's own first frame.
+- **The audit log** gets the capability decisions a step's code makes, as it
+  gets the entry's.
+
+A step that spends a limit ends the file before its entry runs, with exit
+status 1. The report gives the limit's own text, followed by the file that
+spent it: `Fatal error: file timed out after 300ms` and then an indented `-->`
+line with the file's full path, or `--> m.js` under `--hide-paths`. In a JSON
+report the error has the limit's own `type` (`TimeoutError`,
+`InstructionLimitError`, `MemoryLimitError`) and that file as its `fileName`.
+A `--global` or `--module` value has no file of its own: its report has no
+`-->` line, and its JSON error names the entry. Under `--sandbox` the run ends
+as the same limit in its code ends it, and a nested run's `failureKind` is
+`timeout` or `resource-limit`; only the root's report names the file.
+Each file of a run has an engine of its own, so its set-up runs again under
+fresh limits.
+
 ## Resolution and Collisions
 
 Configured names are canonical module addresses. Relative imports inside a
-virtual JavaScript module resolve from that module's address. `import.meta.url`
-returns the canonical address, and `import.meta.resolve()` uses the same loader
-resolution seam.
+virtual JavaScript module resolve from that module's address: `./x.js` in
+`mem:/a.js` is `mem:/x.js`, and in a module named `addr` it is `x.js`. When no
+module has that address, the import fails with `Module not found`. It never means
+a file, nor an alias or import map's entry for one. `import.meta.url` returns the
+canonical address, and `import.meta.resolve()` uses the same loader resolution
+seam.
 
-For a virtual module named by a host file path, the loader resolves the parent
-directory through aliases such as symlinks, junctions and Windows short names.
-The configured filename can name a virtual module even when no file exists.
+A virtual module named by a host file path imports the files beside it. The
+loader resolves its parent directory through aliases such as symlinks, junctions
+and Windows short names. The configured filename can name a virtual module even
+when no file exists. A `file:` URL as a name is an address like any other URL.
+Do not start a name with `<`: the engine names code without a file that way, such
+as `<eval>`, so a relative import in such a module does not resolve from its name.
 
 Virtual definitions take precedence over import maps and filesystem modules.
 When both a virtual definition and filesystem resolution match, the loader

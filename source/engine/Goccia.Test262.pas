@@ -43,7 +43,7 @@ function ReadTest262Source(const Path: string; var Src: UnicodeString): Boolean;
 implementation
 
 uses
-  Classes, SysUtils, Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.VM, Goccia.Eval, Goccia.Promise, Goccia.Atomics, Goccia.Agent,
+  Classes, SysUtils, Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.LazySetup, Goccia.VM, Goccia.Eval, Goccia.Promise, Goccia.Atomics, Goccia.Agent,
   Goccia.Engine, Goccia.TypedArrays, Goccia.Modules, Goccia.Builtins, Goccia.ThreadCleanupRegistry, Goccia.HostEnvironment,
   Goccia.TextEncoding, Goccia.EngineFault,
   Goccia.ThreadState;
@@ -240,7 +240,7 @@ var R, Old: Integer; T: PFuncTemplate; Err: UnicodeString; Clo: TValue;
 begin
   if HostHarnessSrc = '' then Exit(ThrowTypeError('createRealm needs the $262.js harness'));
   Old := CurRealm;
-  if not CreateRealm(R) then Exit(False);
+  if not CreateRealmOrForget(R) then Exit(False);
   if T262Randoms <> nil then T262Randoms.Created(Old, R);
   SwitchRealm(R);
   InstallHostHooks;

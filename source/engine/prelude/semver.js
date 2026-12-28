@@ -1,14 +1,13 @@
-// goccia:semver for the CLI host: node-semver's main export over Goccia.Semver (SemVer 2.0.0), as
-// Goccia.Builtins.Semver binds it. The parsing and comparing are the core's, reached through Goccia.HostAPI's
-// n.semver(op, ...) dispatcher, which answers in JSON (a parse error throws: a TypeError or an Error, as the core
-// raises it). Called once per realm with the global object, the host's natives (n) and the preludes' shared
+// goccia:semver for the CLI host: node-semver's main export over lwpt's Semver package
+// (SemVer 2.0.0), as Goccia.HostSemver binds it. The parsing and comparing are the package's, reached through the
+// n.semver(op, ...) dispatcher, which answers in JSON (a parse error throws a TypeError or an Error). Called once per realm with the global object, the host's natives (n) and the preludes' shared
 // internals; registers the module.
 (function (G, n, shared) {
   'use strict';
-  const isObject = (v) => v !== null && (typeof v === 'object' || typeof v === 'function');
   // what the functions below call, captured before any script runs: a script that replaces a prototype method or a
   // global does not reach into the module
-  const { TypeError, String } = G;
+  const { TypeError, String, Number, Symbol } = G;
+  const ArrayJoin = Array.prototype.join;
   const JSONParse = JSON.parse, JSONStringify = JSON.stringify, ArrayIsArray = Array.isArray, ObjectCreate = Object.create;
   const ObjectHasOwn = Object.hasOwn, ObjectSetPrototypeOf = Object.setPrototypeOf, ObjectKeys = Object.keys;
   const lazyGroup = n.lazy.group, force = n.lazy.force;
@@ -21,29 +20,27 @@
   // The rest builds the module on its first import (deferred set-up, ADR 0266): the build reads only the captures
   // above.
   const group = lazyGroup(() => {
-    // options: a boolean (loose) or an object; as a bit set for the dispatcher
+    // options as node-semver's parseOptions reads them: falsy is none, anything else that is not an object is loose
     function optionsOf(v) {
       const o = { loose: false, includePrerelease: false, rtl: false };
-      if (v === undefined || v === null) return o;
-      if (!isObject(v)) { if (v) o.loose = true; return o; }
-      if (v.loose !== undefined) o.loose = !!v.loose;
-      if (v.includePrerelease !== undefined) o.includePrerelease = !!v.includePrerelease;
-      if (v.rtl !== undefined) o.rtl = !!v.rtl;
+      if (!v) return o;
+      if (typeof v !== 'object') { o.loose = true; return o; }
+      o.loose = !!v.loose;
+      o.includePrerelease = !!v.includePrerelease;
+      o.rtl = !!v.rtl;
       return o;
     }
     const bits = (o) => (o.loose ? 1 : 0) | (o.includePrerelease ? 2 : 0) | (o.rtl ? 4 : 0);
     const optionsObject = (o) => ({ loose: o.loose, includePrerelease: o.includePrerelease, rtl: o.rtl });
-    function str(args, i, name) {
-      if (args.length <= i) throw new TypeError(`${name} requires a string argument`);
-      return String(args[i]);
-    }
-    const optsAt = (args, i) => (args.length > i ? optionsOf(args[i]) : optionsOf(undefined));
+    const typeError = (m) => new TypeError(m);
+    // a list of versions as JSON for the dispatcher: a SemVer stands for the text of its fields
     function list(v) {
-      if (!ArrayIsArray(v)) throw new TypeError('Expected an array of versions');
+      if (!ArrayIsArray(v)) throw typeError('Expected an array of versions');
       // no prototype: JSON.stringify reads a list's toJSON, which a script may have put on Array.prototype or
       // Object.prototype
       const r = ObjectSetPrototypeOf([], null);
-      for (let i = 0; i < v.length; i++) append(r, String(v[i]));
+      // Array.prototype.sort puts undefined last without comparing it, and no range takes it
+      for (let i = 0; i < v.length; i++) if (v[i] !== undefined) append(r, v[i] instanceof SemVer ? semverText(v[i]) : String(v[i]));
       return JSONStringify(r);
     }
 
@@ -68,12 +65,14 @@
       return target;
     }
     const semverObject = (r) => writeSemver(ObjectCreate(SemVer.prototype), r);
+    // the semver of a comparator that takes any version, as node-semver's Comparator.ANY
+    const ANY = Symbol('SemVer ANY');
     function comparatorObject(c) {
       const o = ObjectCreate(Comparator.prototype);
       field(o, 'options', optionsObject(c.options));
       field(o, 'loose', c.options.loose);
       field(o, 'operator', c.operator);
-      field(o, 'semver', c.any ? null : semverObject(c.semver));
+      field(o, 'semver', c.any ? ANY : semverObject(c.semver));
       field(o, 'value', c.value);
       return o;
     }
@@ -93,151 +92,285 @@
       field(o, 'set', set);
       return o;
     }
-    // a version, comparator or range argument: one of these objects (its raw text and options), else text
-    function readSemver(v, opts) {
-      if (isObject(v)) {
-        const text = v.raw !== undefined ? v.raw : v.version;
-        return call('semver', String(text), bits(optionsOf(v.options)));
+    // a SemVer as text for the dispatcher: made from its fields, which node-semver's methods read too, so a script's
+    // edit of one counts. A loose version of 256 characters can gain a "-" that way and be too long to read again: its
+    // raw text stands for it.
+    const semverText = (v) => {
+      let text = `${v.major}.${v.minor}.${v.patch}`;
+      if (v.prerelease.length) text += `-${ReflectApply(ArrayJoin, v.prerelease, ['.'])}`;
+      if (v.build && v.build.length) text += `+${ReflectApply(ArrayJoin, v.build, ['.'])}`;
+      return text.length > 256 ? String(v.raw) : text;
+    };
+    const semverBits = (v) => bits(optionsOf(v.options));
+
+    // new SemVer(version, options): a SemVer of the same options is that SemVer; another one is read again from its
+    // version; anything but text is a TypeError
+    function semverOf(version, options) {
+      const o = optionsOf(options);
+      if (version instanceof SemVer) {
+        if (version.loose === o.loose && version.includePrerelease === o.includePrerelease) return version;
+        version = version.version;
+      } else if (typeof version !== 'string') {
+        throw typeError(`Invalid version. Must be a string. Got type "${typeof version}".`);
       }
-      return call('semver', String(v), bits(opts));
+      return semverObject(call('semver', version, bits(o)));
     }
-    function readComparator(v, opts) {
-      if (isObject(v)) return { value: v.value === undefined ? '' : String(v.value), opts: optionsOf(v.options) };
-      return { value: String(v), opts };
+    // the text of a version argument for the dispatcher, which reads it with the call's options
+    function versionText(version) {
+      if (version instanceof SemVer) return String(version.version);
+      if (typeof version !== 'string') throw typeError(`Invalid version. Must be a string. Got type "${typeof version}".`);
+      return version;
     }
-    function readRange(v, opts) {
-      if (isObject(v)) {
-        const text = v.raw !== undefined ? v.raw : v.range;
-        return call('range', String(text), bits(optionsOf(v.options)));
-      }
-      return call('range', String(v), bits(opts));
+    // what node-semver's range.trim() or comp.trim() throws for a value that is not text
+    const notText = (v, name, method) => typeError(v === undefined || v === null
+      ? `Cannot read properties of ${v} (reading '${method}')` : `${name}.${method} is not a function`);
+    // the text of a range argument, as new Range(range) reads it
+    function rangeText(range) {
+      if (range instanceof Range) return String(range.raw);
+      if (range instanceof Comparator) return String(range.value);
+      if (typeof range !== 'string') throw notText(range, 'range', 'trim');
+      return range;
     }
 
-    function SemVer(version, options) {
-      return semverObject(call('semver', str(arguments, 0, 'SemVer'), bits(optsAt(arguments, 1))));
-    }
-    function Comparator(comparator, options) {
-      return comparatorObject(call('comparator', str(arguments, 0, 'Comparator'), bits(optsAt(arguments, 1))));
+    function SemVer(version, options) { return semverOf(version, options); }
+    function Comparator(comp, options) {
+      const o = optionsOf(options);
+      if (comp instanceof Comparator) {
+        if (comp.loose === o.loose) return comp;
+        comp = comp.value;
+      }
+      if (typeof comp !== 'string') throw notText(comp, 'comp', 'trim');
+      return comparatorObject(call('comparator', comp, bits(o)));
     }
     function Range(range, options) {
-      return rangeObject(call('range', str(arguments, 0, 'Range'), bits(optsAt(arguments, 1))));
+      const o = optionsOf(options);
+      if (range instanceof Range) {
+        if (range.loose === o.loose && range.includePrerelease === o.includePrerelease) return range;
+        return rangeObject(call('range', String(range.raw), bits(o)));
+      }
+      if (range instanceof Comparator) return rangeObject(call('range', String(range.value), bits(optionsOf(range.options))));
+      if (typeof range !== 'string') throw notText(range, 'range', 'trim');
+      return rangeObject(call('range', range, bits(o)));
     }
     const def = (proto, name, fn, length) => {
       defineProperty(fn, 'name', { __proto__: null, value: name, configurable: true });
       defineProperty(fn, 'length', { __proto__: null, value: length, configurable: true });
       defineProperty(proto, name, { __proto__: null, value: fn, writable: true, enumerable: false, configurable: true });
     };
-    def(SemVer.prototype, 'toString', function () { return readSemver(this, optionsOf()).version; }, 0);
-    def(SemVer.prototype, 'format', function () { return readSemver(this, optionsOf()).version; }, 0);
-    def(SemVer.prototype, 'compare', function (other) {
-      const a = readSemver(this, optionsOf()), b = readSemver(other, a.options);
-      return call('compare', a.version, b.version, bits(a.options));
-    }, 1);
-    def(SemVer.prototype, 'compareMain', function (other) {
-      const a = readSemver(this, optionsOf()), b = readSemver(other, a.options);
-      const parts = ['major', 'minor', 'patch'];
-      for (let i = 0; i < parts.length; i++) { const k = parts[i]; if (a[k] < b[k]) return -1; if (a[k] > b[k]) return 1; }
-      return 0;
-    }, 1);
-    def(SemVer.prototype, 'comparePre', function (other) {
-      const a = readSemver(this, optionsOf()), b = readSemver(other, a.options);
-      // SemVer 2.0.0 11.3-11.4: a release outranks its prereleases; identifiers compare in order, numeric below
-      // alphanumeric, a shorter prefix below
-      const p = a.prerelease, q = b.prerelease;
-      if (p.length > 0 && q.length === 0) return -1;
-      if (p.length === 0 && q.length > 0) return 1;
-      for (let i = 0; ; i++) {
-        if (i >= p.length && i >= q.length) return 0;
-        if (i >= q.length) return 1;
-        if (i >= p.length) return -1;
-        const x = p[i], y = q[i];
-        if (x === y) continue;
-        const xn = typeof x === 'number', yn = typeof y === 'number';
-        if (xn && !yn) return -1;
-        if (!xn && yn) return 1;
-        return x < y ? -1 : 1;
-      }
-    }, 1);
-    def(SemVer.prototype, 'compareBuild', function (other) {
-      const a = readSemver(this, optionsOf()), b = readSemver(other, a.options);
-      return call('compareBuild', a.version, b.version, bits(a.options));
-    }, 1);
-    def(SemVer.prototype, 'inc', function (release, identifier) {
-      const a = readSemver(this, optionsOf());
-      const r = call('incStrict', a.version, String(release), arguments.length > 1 ? String(identifier) : '', bits(a.options));
-      writeSemver(this, call('semver', r, bits(a.options)));
+    def(SemVer.prototype, 'format', function () {
+      let v = `${this.major}.${this.minor}.${this.patch}`;
+      if (this.prerelease.length) v += `-${ReflectApply(ArrayJoin, this.prerelease, ['.'])}`;
+      field(this, 'version', v);
+      return v;
+    }, 0);
+    def(SemVer.prototype, 'toString', function () { return this.version; }, 0);
+    // compare, compareMain, comparePre and compareBuild: another SemVer as it is, else read with this one's options
+    const semverMethod = (name) => function (other) {
+      if (other instanceof SemVer) return call('semverMethod', name, semverText(this), semverBits(this), 1, semverText(other), semverBits(other));
+      if (typeof other !== 'string') throw typeError(`Invalid version. Must be a string. Got type "${typeof other}".`);
+      return call('semverMethod', name, semverText(this), semverBits(this), 0, other, 0);
+    };
+    def(SemVer.prototype, 'compare', semverMethod('compare'), 1);
+    def(SemVer.prototype, 'compareMain', semverMethod('compareMain'), 1);
+    def(SemVer.prototype, 'comparePre', semverMethod('comparePre'), 1);
+    def(SemVer.prototype, 'compareBuild', semverMethod('compareBuild'), 1);
+    // the identifier and identifierBase as the dispatcher's flags: 1 identifier truthy, 2 truthy and not text,
+    // 4 identifierBase === false, 8 Number(identifierBase) truthy
+    const incFlags = (identifier, identifierBase) => (identifier ? 1 : 0) | (identifier && typeof identifier !== 'string' ? 2 : 0) |
+      (identifierBase === false ? 4 : 0) | (Number(identifierBase) ? 8 : 0);
+    def(SemVer.prototype, 'inc', function (release, identifier, identifierBase) {
+      if (typeof release !== 'string') throw notText(release, 'release', 'startsWith');
+      const r = call('incStrict', semverText(this), semverBits(this), release, identifier ? String(identifier) : '',
+        incFlags(identifier, identifierBase), String(this.raw));
+      writeSemver(this, r);
       return this;
     }, 1);
-    def(Comparator.prototype, 'toString', function () { return readComparator(this, optionsOf()).value; }, 0);
+    defineProperty(Comparator, 'ANY', { __proto__: null, get: () => ANY, enumerable: false, configurable: true });
+    def(Comparator.prototype, 'toString', function () { return this.value; }, 0);
+    // a comparator for the dispatcher as node-semver holds it: its operator and its SemVer (fields and options),
+    // not its value read again, which can be another text (a loose version gains a "-" before its prerelease)
+    const comparatorArgs = (c) => (c.semver === ANY || !(c.semver instanceof SemVer)
+      ? [1, String(c.operator), '', 0, bits(optionsOf(c.options))]
+      : [0, String(c.operator), semverText(c.semver), semverBits(c.semver), bits(optionsOf(c.options))]);
     def(Comparator.prototype, 'test', function (version) {
-      const c = readComparator(this, optionsOf());
-      return call('comparatorTest', c.value, bits(c.opts), isObject(version) ? String(version.raw !== undefined ? version.raw : version.version) : String(version));
+      if (this.semver === ANY || version === ANY) return true;
+      if (typeof version === 'string' || version instanceof SemVer) {
+        const a = comparatorArgs(this);
+        return call('comparatorTest', a[0], a[1], a[2], a[3], a[4], argText(version, optionsOf(this.options)));
+      }
+      throw typeError(`Invalid version. Must be a string. Got type "${typeof version}".`);
     }, 1);
-    def(Comparator.prototype, 'intersects', function (other, options) {
-      const c = readComparator(this, optionsOf());
-      const o = optsAt(arguments, 1);
-      const d = readComparator(other, o);
-      return call('comparatorIntersects', c.value, bits(c.opts), d.value, bits(d.opts), bits(o));
+    def(Comparator.prototype, 'intersects', function (comp, options) {
+      if (!(comp instanceof Comparator)) throw typeError('a Comparator is required');
+      const a = comparatorArgs(this), b = comparatorArgs(comp);
+      return call('comparatorIntersects', a[0], a[1], a[2], a[3], a[4], b[0], b[1], b[2], b[3], b[4], bits(optionsOf(options)));
     }, 1);
-    def(Range.prototype, 'toString', function () { return readRange(this, optionsOf()).range; }, 0);
-    def(Range.prototype, 'format', function () { return readRange(this, optionsOf()).range; }, 0);
+    def(Range.prototype, 'toString', function () { return this.range; }, 0);
+    def(Range.prototype, 'format', function () { return this.range; }, 0);
     def(Range.prototype, 'test', function (version) {
-      const r = readRange(this, optionsOf());
-      return call('satisfies', String(version), r.raw, bits(r.options));
+      if (!version) return false;
+      return call('rangeTest', String(this.raw), bits(optionsOf(this.options)), argText(version, optionsOf(this.options)));
     }, 1);
-    def(Range.prototype, 'intersects', function (other, options) {
-      const r = readRange(this, optionsOf());
-      const o = optsAt(arguments, 1);
-      const s = readRange(other, o);
-      return call('intersects', r.raw, s.raw, bits(o));
+    def(Range.prototype, 'intersects', function (range, options) {
+      if (!(range instanceof Range)) throw typeError('a Range is required');
+      return call('rangeIntersects', String(this.raw), bits(optionsOf(this.options)), String(range.raw),
+        bits(optionsOf(range.options)), bits(optionsOf(options)));
     }, 1);
 
     // ---------------- the functions ----------------
+    // each as node-semver's: a function that answers null for a version it cannot read catches, the others throw
     const nullable = (v) => (v === '' ? null : v);
-    const fns = {
-      valid(v, o) { return nullable(call('valid', str(arguments, 0, 'valid'), bits(optsAt(arguments, 1)))); },
-      clean(v, o) { return nullable(call('clean', str(arguments, 0, 'clean'), bits(optsAt(arguments, 1)))); },
-      parse(v, o) { const r = call('parse', str(arguments, 0, 'parse'), bits(optsAt(arguments, 1))); return r === null ? null : semverObject(r); },
-      inc(v, release) {
-        const version = str(arguments, 0, 'inc'), rel = str(arguments, 1, 'inc');
-        let identifier = '', opts = optionsOf();
-        if (arguments.length > 2) { if (isObject(arguments[2])) opts = optionsOf(arguments[2]); else identifier = String(arguments[2]); }
-        if (identifier === '' && arguments.length > 3) identifier = String(arguments[3]);
-        return call('inc', version, rel, identifier, bits(opts));
-      },
-      prerelease(v, o) { return call('prerelease', str(arguments, 0, 'prerelease'), bits(optsAt(arguments, 1))); },
-      major(v, o) { return call('major', str(arguments, 0, 'major'), bits(optsAt(arguments, 1))); },
-      minor(v, o) { return call('minor', str(arguments, 0, 'minor'), bits(optsAt(arguments, 1))); },
-      patch(v, o) { return call('patch', str(arguments, 0, 'patch'), bits(optsAt(arguments, 1))); },
-      intersects(a, b) { return call('intersects', str(arguments, 0, 'intersects'), str(arguments, 1, 'intersects'), bits(optsAt(arguments, 2))); },
-      gt(a, b) { return call('compare', str(arguments, 0, 'gt'), str(arguments, 1, 'gt'), bits(optsAt(arguments, 2))) > 0; },
-      gte(a, b) { return call('compare', str(arguments, 0, 'gte'), str(arguments, 1, 'gte'), bits(optsAt(arguments, 2))) >= 0; },
-      lt(a, b) { return call('compare', str(arguments, 0, 'lt'), str(arguments, 1, 'lt'), bits(optsAt(arguments, 2))) < 0; },
-      lte(a, b) { return call('compare', str(arguments, 0, 'lte'), str(arguments, 1, 'lte'), bits(optsAt(arguments, 2))) <= 0; },
-      eq(a, b) { return call('compare', str(arguments, 0, 'eq'), str(arguments, 1, 'eq'), bits(optsAt(arguments, 2))) === 0; },
-      neq(a, b) { return call('compare', str(arguments, 0, 'neq'), str(arguments, 1, 'neq'), bits(optsAt(arguments, 2))) !== 0; },
-      cmp(a, op, b) { return call('cmp', str(arguments, 0, 'cmp'), str(arguments, 1, 'cmp'), str(arguments, 2, 'cmp'), bits(optsAt(arguments, 3))); },
-      compare(a, b) { return call('compare', str(arguments, 0, 'compare'), str(arguments, 1, 'compare'), bits(optsAt(arguments, 2))); },
-      rcompare(a, b) { return call('compare', str(arguments, 1, 'rcompare'), str(arguments, 0, 'rcompare'), bits(optsAt(arguments, 2))); },
-      compareBuild(a, b) { return call('compareBuild', str(arguments, 0, 'compareBuild'), str(arguments, 1, 'compareBuild'), bits(optsAt(arguments, 2))); },
-      compareLoose(a, b) { return call('compareLoose', str(arguments, 0, 'compareLoose'), str(arguments, 1, 'compareLoose')); },
-      diff(a, b) { return nullable(call('diff', str(arguments, 0, 'diff'), str(arguments, 1, 'diff'), bits(optsAt(arguments, 2)))); },
-      sort(list_) { return call('sort', list(list_), bits(optsAt(arguments, 1)), 1); },
-      rsort(list_) { return call('sort', list(list_), bits(optsAt(arguments, 1)), -1); },
-      validRange(r, o) { return nullable(call('validRange', str(arguments, 0, 'validRange'), bits(optsAt(arguments, 1)))); },
-      satisfies(v, r) { return call('satisfies', str(arguments, 0, 'satisfies'), str(arguments, 1, 'satisfies'), bits(optsAt(arguments, 2))); },
-      maxSatisfying(vs, r) { return nullable(call('maxSatisfying', list(vs), str(arguments, 1, 'maxSatisfying'), bits(optsAt(arguments, 2)))); },
-      minSatisfying(vs, r) { return nullable(call('minSatisfying', list(vs), str(arguments, 1, 'minSatisfying'), bits(optsAt(arguments, 2)))); },
-      minVersion(r, o) { const v = call('minVersion', str(arguments, 0, 'minVersion'), bits(optsAt(arguments, 1))); return v === null ? null : semverObject(v); },
-      gtr(v, r) { return call('gtr', str(arguments, 0, 'gtr'), str(arguments, 1, 'gtr'), bits(optsAt(arguments, 2))); },
-      ltr(v, r) { return call('ltr', str(arguments, 0, 'ltr'), str(arguments, 1, 'ltr'), bits(optsAt(arguments, 2))); },
-      outside(v, r, hilo) { return call('outside', str(arguments, 0, 'outside'), str(arguments, 1, 'outside'), str(arguments, 2, 'outside'), bits(optsAt(arguments, 3))); },
-      simplifyRange(vs, r) { return call('simplifyRange', list(vs), str(arguments, 1, 'simplifyRange'), bits(optsAt(arguments, 2))); },
-      subset(a, b) { return call('subset', str(arguments, 0, 'subset'), str(arguments, 1, 'subset'), bits(optsAt(arguments, 2))); },
-      toComparators(r, o) { return call('toComparators', str(arguments, 0, 'toComparators'), bits(optsAt(arguments, 1))); },
-      coerce(v, o) { const r = call('coerce', str(arguments, 0, 'coerce'), bits(optsAt(arguments, 1))); return r === null ? null : semverObject(r); }
+    const orNull = (f) => { try { return f(); } catch (e) { return null; } };
+    // the element of a list whose version text the dispatcher chose (the first of that text)
+    const pickFrom = (vs, text) => {
+      if (text === '') return null;
+      for (let i = 0; i < vs.length; i++) {
+        const t = vs[i] instanceof SemVer ? semverText(vs[i]) : String(vs[i]);
+        if (t === text) return vs[i];
+      }
+      return text;
     };
-    const lengths = { __proto__: null, inc: 2, intersects: 2, gt: 2, gte: 2, lt: 2, lte: 2, eq: 2, neq: 2, cmp: 3, compare: 2, rcompare: 2,
+    // the two versions of compare and compareBuild as text for the dispatcher, which reads them with the call's
+    // options: a SemVer of those options as its fields have it, another by its version; the first is read before the second's
+    // type is refused, as new SemVer(a) runs before new SemVer(b)
+    const isVersion = (v) => typeof v === 'string' || v instanceof SemVer;
+    function argText(v, o) {
+      if (v instanceof SemVer) return v.loose === o.loose && v.includePrerelease === o.includePrerelease ? semverText(v) : String(v.version);
+      return versionText(v);
+    }
+    // sort and rsort sort the list in place, as Array.prototype.sort does: undefined goes last and is not compared
+    const sortList = (versions, options, direction) => {
+      const o = optionsOf(options), given = [], texts = ObjectSetPrototypeOf([], null);
+      for (let i = 0; i < versions.length; i++) if (versions[i] !== undefined) append(given, versions[i]);
+      if (given.length > 1) {
+        for (let i = 0; i < given.length; i++) append(texts, argText(given[i], o));
+        const order = call('sort', JSONStringify(texts), bits(o), direction);
+        for (let i = 0; i < order.length; i++) versions[i] = given[order[i]];
+      } else if (given.length === 1) {
+        versions[0] = given[0];
+      }
+      for (let i = given.length; i < versions.length; i++) versions[i] = undefined;
+      return versions;
+    };
+    function pair(a, b, loose) {
+      const o = optionsOf(loose), x = argText(a, o);
+      if (!isVersion(b)) call('semver', x, bits(o));
+      return [x, argText(b, o), bits(o)];
+    }
+    // two range arguments as text: the first is read before the second's type is refused
+    function rangePair(a, b, options) {
+      const o = bits(optionsOf(options)), x = rangeText(a);
+      if (typeof b !== 'string' && !(b instanceof Range) && !(b instanceof Comparator)) call('range', x, o);
+      return [x, rangeText(b), o];
+    }
+    const fns = {
+      valid(version, options) { const v = fns.parse(version, options); return v === null ? null : v.version; },
+      clean(version, options) {
+        if (typeof version !== 'string') throw typeError('version.trim is not a function');
+        return nullable(call('clean', version, bits(optionsOf(options))));
+      },
+      parse(version, options) { return version instanceof SemVer ? version : orNull(() => semverOf(version, options)); },
+      inc(version, release, options, identifier, identifierBase) {
+        if (typeof options === 'string') { identifierBase = identifier; identifier = options; options = undefined; }
+        if (typeof release !== 'string') return null;
+        const text = version instanceof SemVer ? version.version : version;
+        if (typeof text !== 'string') return null;
+        return call('inc', text, bits(optionsOf(options)), release, identifier ? String(identifier) : '', incFlags(identifier, identifierBase));
+      },
+      prerelease(version, options) {
+        const v = fns.parse(version, options);
+        return v !== null && v.prerelease.length ? v.prerelease : null;
+      },
+      major(a, loose) { return semverOf(a, loose).major; },
+      minor(a, loose) { return semverOf(a, loose).minor; },
+      patch(a, loose) { return semverOf(a, loose).patch; },
+      intersects(r1, r2, options) { const p = rangePair(r1, r2, options); return call('intersects', p[0], p[1], p[2]); },
+      gt(a, b, loose) { return fns.compare(a, b, loose) > 0; },
+      gte(a, b, loose) { return fns.compare(a, b, loose) >= 0; },
+      lt(a, b, loose) { return fns.compare(a, b, loose) < 0; },
+      lte(a, b, loose) { return fns.compare(a, b, loose) <= 0; },
+      eq(a, b, loose) { return fns.compare(a, b, loose) === 0; },
+      neq(a, b, loose) { return fns.compare(a, b, loose) !== 0; },
+      cmp(a, op, b, loose) {
+        if (op === '===' || op === '!==') {
+          if (typeof a === 'object' && a !== null) a = a.version;
+          if (typeof b === 'object' && b !== null) b = b.version;
+          return op === '===' ? a === b : a !== b;
+        }
+        if (op === '' || op === '=' || op === '==') return fns.eq(a, b, loose);
+        if (op === '!=') return fns.neq(a, b, loose);
+        if (op === '>') return fns.gt(a, b, loose);
+        if (op === '>=') return fns.gte(a, b, loose);
+        if (op === '<') return fns.lt(a, b, loose);
+        if (op === '<=') return fns.lte(a, b, loose);
+        throw typeError(`Invalid operator: ${op}`);
+      },
+      compare(a, b, loose) { const p = pair(a, b, loose); return call('compare', p[0], p[1], p[2]); },
+      rcompare(a, b, loose) { return fns.compare(b, a, loose); },
+      compareBuild(a, b, loose) { const p = pair(a, b, loose); return call('compareBuild', p[0], p[1], p[2]); },
+      compareLoose(a, b) { return fns.compare(a, b, true); },
+      diff(version1, version2) {
+        const text = (v) => (v instanceof SemVer ? semverText(v) : versionText(v)), a = text(version1);
+        if (!isVersion(version2)) call('semver', a, 0);
+        return nullable(call('diff', a, text(version2)));
+      },
+      sort(list_, loose) { return sortList(list_, loose, 1); },
+      rsort(list_, loose) { return sortList(list_, loose, -1); },
+      validRange(range, options) { return orNull(() => nullable(call('validRange', rangeText(range), bits(optionsOf(options))))); },
+      satisfies(version, range, options) {
+        let text;
+        try { text = rangeText(range); } catch (e) { return false; }
+        if (!version) return false;
+        // a version of another type is refused only once the range reads
+        if (!isVersion(version) && fns.validRange(range, options) === null) return false;
+        return call('satisfies', argText(version, optionsOf(options)), text, bits(optionsOf(options)));
+      },
+      maxSatisfying(versions, range, options) {
+        const text = orNull(() => rangeText(range));
+        return text === null ? null : pickFrom(versions, call('maxSatisfying', list(versions), text, bits(optionsOf(options))));
+      },
+      minSatisfying(versions, range, options) {
+        const text = orNull(() => rangeText(range));
+        return text === null ? null : pickFrom(versions, call('minSatisfying', list(versions), text, bits(optionsOf(options))));
+      },
+      minVersion(range, loose) { const v = call('minVersion', rangeText(range), bits(optionsOf(loose))); return v === null ? null : semverObject(v); },
+      gtr(version, range, options) { return call('gtr', argText(version, optionsOf(options)), rangeText(range), bits(optionsOf(options))); },
+      ltr(version, range, options) { return call('ltr', argText(version, optionsOf(options)), rangeText(range), bits(optionsOf(options))); },
+      outside(version, range, hilo, options) { return call('outside', argText(version, optionsOf(options)), rangeText(range), String(hilo), bits(optionsOf(options))); },
+      simplifyRange(versions, range, options) {
+        // node-semver sorts the caller's list, and undefined, sorted last, ends the last run
+        const v = sortList(versions, options, 0), first = v[0], ranges = [];
+        let min = null, max = null;
+        const close = (end) => {
+          if (min === null) return;
+          append(ranges, min === end ? `${min}` : end === null ? (min === first ? '*' : `>=${min}`)
+            : min === first ? `<=${end}` : `${min} - ${end}`);
+          min = null;
+        };
+        for (let i = 0; i < v.length; i++) {
+          if (fns.satisfies(v[i], range, options)) { max = v[i]; if (min === null) min = max; }
+          else close(max);
+        }
+        close(null);
+        const simplified = ReflectApply(ArrayJoin, ranges, [' || ']);
+        const original = range !== null && range !== undefined && typeof range.raw === 'string' ? range.raw : String(range);
+        return simplified.length < original.length ? simplified : range;
+      },
+      subset(sub, dom, options) {
+        if (sub === dom) return true;
+        const p = rangePair(sub, dom, options);
+        return call('subset', p[0], p[1], p[2]);
+      },
+      toComparators(range, options) { return call('toComparators', rangeText(range), bits(optionsOf(options))); },
+      coerce(version, options) {
+        if (version instanceof SemVer) return version;
+        if (typeof version === 'number') version = String(version);
+        if (typeof version !== 'string') return null;
+        const r = call('coerce', version, bits(optionsOf(options)));
+        return r === null ? null : semverObject(r);
+      }
+    };
+    const lengths = { __proto__: null, inc: 2, clean: 1, intersects: 2, gt: 2, gte: 2, lt: 2, lte: 2, eq: 2, neq: 2, cmp: 3, compare: 2, rcompare: 2,
       compareBuild: 2, compareLoose: 2, diff: 2, satisfies: 2, maxSatisfying: 2, minSatisfying: 2, gtr: 2, ltr: 2, outside: 3,
       simplifyRange: 2, subset: 2 };
     const fnNames = ObjectKeys(fns);
