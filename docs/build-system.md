@@ -58,7 +58,7 @@ Each application embeds the engine's JavaScript preludes compiled. lwpt builds `
 
 ### What a Build Writes First
 
-Four scripts run before every build (`[prebuild]`) and every test run (`[pretest]`):
+Five scripts run before every build (`[prebuild]`), and all but the last before every test run (`[pretest]`):
 
 | Script | What it does |
 |--------|--------------|
@@ -66,6 +66,7 @@ Four scripts run before every build (`[prebuild]`) and every test run (`[pretest
 | `scripts/generate-preludes.pas` | Brings each prelude's [committed include](adding-built-in-types.md#a-new-prelude-file) in `source/generated` up to date |
 | `scripts/hooks/version-include.pas` | Writes git's version, the commit and the date to `build/generated/Goccia.Version.Generated.inc` |
 | `scripts/hooks/test262-corrections.pas` | Brings the test262 corrections in `source/generated/Goccia.Test262Corrections.inc`, which is committed, up to date |
+| `scripts/library/generate-interface.pas` | Brings the [library interface's](contributing/library-interface.md) committed files up to date |
 
 `build/generated` comes before `source/generated` on the include path, so this repository's programs carry the version from git, and a project that compiles the engine from source gets the committed include with the last release's version. The date is today's, or `GOCCIA_BUILD_DATE` (`yyyy-mm-dd`) when it is set.
 

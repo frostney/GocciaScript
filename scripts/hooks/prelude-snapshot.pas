@@ -11,7 +11,8 @@
 
   Every file in <directory> is an input of each program that has it on its include path: lwpt refuses the result of a
   build whose inputs change meanwhile. The programs that share a snapshot build at once, so the hook leaves nothing but
-  the include there, not even for a moment, and its other files go beside <directory>. }
+  the include there, not even for a moment, and its other files go beside <directory>. It renames the include into place
+  from there, so <directory> and its parent have to be on one file system. }
 
 {$mode delphi}
 {$H+}
@@ -55,8 +56,24 @@ begin
   {$ENDIF}
 end;
 
+var
+  { <directory>-<process id>, which begins the names of the hook's own files: two hooks for one <directory> can run at
+    once }
+  Beside: string;
+
+{ The recording's script, what the engine recorded, and the result the bundler writes beside its script. }
+procedure RemoveOwnFiles;
+begin
+  if Beside = '' then
+    Exit;
+  DeleteFile(Beside + '.js');
+  DeleteFile(Beside + '.bin');
+  DeleteFile(Beside + '.gbc');
+end;
+
 procedure Fail(const AMessage: string);
 begin
+  RemoveOwnFiles;
   WriteLn(StdErr, 'prelude-snapshot: ', AMessage);
   Halt(1);
 end;
@@ -166,7 +183,7 @@ begin
 end;
 
 var
-  Recorder, Directory, Beside, SnapshotPath, ScriptPath, IncludePath, Option, Text: string;
+  Recorder, Directory, SnapshotPath, ScriptPath, IncludePath, Option, Text: string;
   Required: TStringList;
   Bytes: TBytes;
   Child: TProcess;
@@ -183,12 +200,11 @@ begin
   Directory := ParamStr(2);
   if not MakeDirectories(Directory) then
     Fail('cannot create ' + Directory);
-  { names of its own: the programs that share a recorder and a snapshot can build at once }
   Beside := ExcludeTrailingPathDelimiter(ExpandFileName(Directory)) + '-' + IntToStr(GetProcessID);
   SnapshotPath := Beside + '.bin';
   ScriptPath := Beside + '.js';
   IncludePath := Directory + '/' + INCLUDE_NAME;
-  DeleteFile(SnapshotPath);
+  RemoveOwnFiles;
   Benchmark := False;
   Required := TStringList.Create;
   Child := TProcess.Create(nil);
@@ -235,10 +251,7 @@ begin
   finally
     Child.Free;
     Required.Free;
-    DeleteFile(ScriptPath);
-    DeleteFile(SnapshotPath);
-    { the bundler's result, which it writes beside its script }
-    DeleteFile(Beside + '.gbc');
+    RemoveOwnFiles;
   end;
   Text := TextOf(Bytes);
   { an unchanged include keeps its time, so Goccia.Snapshot does not compile again for it }

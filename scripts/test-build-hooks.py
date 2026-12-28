@@ -156,6 +156,8 @@ pathlib.Path(sys.argv[-1]).with_suffix('.gbc').write_bytes(b'as the bundler does
     assert [entry.name for entry in include.parent.parent.iterdir()] == [include.parent.name]
     shared = {}
     for name, entry in tomllib.loads((REPO / "lwpt.toml").read_text(encoding="utf-8"))["build"].items():
+        # source/generated is an input of every entry, so what writes there runs before all of them, in [prebuild]
+        assert set(entry.get("prebuild", {})) <= {"snapshot"}, (name, entry["prebuild"])
         if "snapshot" in entry.get("prebuild", {}):
             _, program, directory, *options = entry["prebuild"]["snapshot"]["args"]
             assert not any(directory in option for option in options), (name, "writes into its snapshot", options)
@@ -166,6 +168,7 @@ pathlib.Path(sys.argv[-1]).with_suffix('.gbc').write_bytes(b'as the bundler does
     assert "has no <goccia:sandbox> entry" in run(snapshot, recorder, include.parent, *required, success=False).stderr
     failing = script(root / "failing", "import sys\nsys.exit(3)\n")
     assert "failed (exit 3)" in run(snapshot, failing, include.parent, success=False).stderr
+    assert [entry.name for entry in include.parent.parent.iterdir()] == [include.parent.name]
     # Hooks of several programs start at once and make the same parent directories (#3035).
     for attempt in range(20):
         started = [subprocess.Popen([str(snapshot), str(recorder), f"race-{attempt}/snapshots/{number}"], cwd=root,
