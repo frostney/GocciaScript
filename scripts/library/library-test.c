@@ -190,6 +190,17 @@ static struct outcome failed(goccia_status status, goccia_error *error) {
   return o;
 }
 
+/* A name of its own for each source, because a name stands for one module. From any thread. */
+struct source_name {
+  char text[32];
+};
+static struct source_name new_name(void) {
+  static unsigned names;
+  struct source_name name;
+  sprintf(name.text, "library-test-%u.js", __sync_add_and_fetch(&names, 1));
+  return name;
+}
+
 /* runs the source and everything it leaves to do */
 static struct outcome run(goccia_engine engine, const char *source, size_t length) {
   struct outcome o = {GOCCIA_OK, NULL, 0};
@@ -197,7 +208,8 @@ static struct outcome run(goccia_engine engine, const char *source, size_t lengt
   goccia_value value;
   goccia_pending left = GOCCIA_PENDING_NONE;
   char *text;
-  o.status = lib.goccia_run(engine, "library-test.js", 15, source, length, GOCCIA_SOURCE_AUTOMATIC, &value, &error);
+  struct source_name name = new_name();
+  o.status = lib.goccia_run(engine, name.text, GOCCIA_NUL_TERMINATED, source, length, GOCCIA_SOURCE_AUTOMATIC, &value, &error);
   while (!o.status) {
     o.status = lib.goccia_pending_state(engine, &left, NULL, &error);
     if (o.status || left != GOCCIA_PENDING_WORK) break;
@@ -537,7 +549,8 @@ static void deep_recursion(void) {
 
 static goccia_value evaluate(goccia_engine engine, const char *source) {
   goccia_value value;
-  WORKS(goccia_run, engine, "library-test.js", GOCCIA_NUL_TERMINATED, source, GOCCIA_NUL_TERMINATED,
+  struct source_name name = new_name();
+  WORKS(goccia_run, engine, name.text, GOCCIA_NUL_TERMINATED, source, GOCCIA_NUL_TERMINATED,
         GOCCIA_SOURCE_AUTOMATIC, &value);
   return value;
 }
@@ -1212,8 +1225,16 @@ static goccia_status log_once(goccia_engine engine, void *data, const char *meth
   return GOCCIA_OK;
 }
 
+static goccia_status reject_once(goccia_engine engine, void *data, const goccia_value *reason, goccia_error **error) {
+  (void)reason, (void)error;
+  WORKS(goccia_on_unhandled_rejection, engine, NULL, NULL, NULL);
+  ++*(int *)data;
+  return GOCCIA_OK;
+}
+
 static void what_a_program_is_told(void) {
   struct log console = {0}, once = {0}, audit = {0}, rejection = {0};
+  int told = 0;
   goccia_engine engine = create();
   WORKS(goccia_on_audit, engine, log_audit, &audit, clean_log);
   /* nothing is written without a callback, and no callback has to have a clean-up */
@@ -1241,6 +1262,9 @@ static void what_a_program_is_told(void) {
   expect_log(&rejection, "rejection:again;");
   WORKS(goccia_on_unhandled_rejection, engine, NULL, NULL, NULL);
   if (rejection.cleaned != 1) fail("the callback that was taken away was cleaned up %d times", rejection.cleaned);
+  WORKS(goccia_on_unhandled_rejection, engine, reject_once, &told, NULL);
+  expect(engine, GOCCIA_OK, "Promise.reject(1); Promise.reject(2); 1", "1");
+  if (told != 1) fail("a callback that took itself away was told %d times", told);
   /* what the script may not reach is audited, and an audit that fails ends the script */
   audit.text[0] = 0;
   expect(engine, GOCCIA_OK, "globalThis.name = ''; fetch('https://example.com/a').catch((e) => { name = e.name }); 1", "1");
@@ -1304,6 +1328,89 @@ static void set_function(goccia_engine engine, const char *source,
   lib.goccia_unref(function);
 }
 
+static int net_allows(goccia_engine engine, const char *url, const char *method, const char *address) {
+  int32_t allowed = -1;
+  WORKS(goccia_net_allows, engine, url, GOCCIA_NUL_TERMINATED, method, GOCCIA_NUL_TERMINATED, address,
+        GOCCIA_NUL_TERMINATED, &allowed);
+  return allowed;
+}
+
+static void set_text(goccia_engine engine, goccia_value object, const char *name, const char *text) {
+  goccia_value value = text_value(engine, text);
+  WORKS(goccia_set, engine, object, name, GOCCIA_NUL_TERMINATED, value);
+  lib.goccia_unref(value);
+}
+
+/* a program's own client: the url it is given redirects to another one, which it asks about before it connects and
+   before it makes a value of what came */
+static goccia_status follow(goccia_engine engine, void *data, const goccia_value *self, const goccia_value *arguments,
+                            size_t count, goccia_value *result, goccia_error **error) {
+  const char *place = "https://elsewhere.example/there";
+  char *url;
+  size_t length;
+  (void)data, (void)self, (void)count;
+  WORKS(goccia_to_text, engine, arguments[0], &url, &length);
+  if (strstr(url, "/follow/on")) place = "https://api.example.org/there";
+  lib.goccia_free(url);
+  if (!net_allows(engine, place, "GET", "") || !net_allows(engine, place, "GET", "8.8.8.8"))
+    return lib.goccia_throw_error(engine, SIZED("Error"), SIZED("a redirect to a place that is not allowed"), error);
+  WORKS(goccia_new_object, engine, result);
+  set_text(engine, *result, "url", place);
+  set_text(engine, *result, "body", "from there");
+  return GOCCIA_OK;
+}
+
+/* what a program that opens connections itself asks */
+static void connections_of_the_program(void) {
+  static const struct {
+    int allowed;
+    const char *url, *method, *address;
+  } QUESTIONS[] = {
+      {1, "https://api.example.com/x", "GET", ""},
+      {1, "https://api.example.com/x", "GET", "8.8.8.8"},
+      {1, "https://API.example.com:8443/", "DELETE", "2001:4860:4860::8888"},
+      {0, "https://elsewhere.example/", "GET", ""},
+      {0, "https://elsewhere.example/", "GET", "8.8.8.8"},
+      {0, "https://secret.example.com/", "GET", ""},
+      {1, "https://hooks.example.org/", "POST", ""},
+      {0, "https://hooks.example.org/", "GET", ""},
+      {0, "https://hooks.example.org/", "GET", "8.8.8.8"},
+      {1, "https://api.example.com/", "GET", "10.1.2.3"},
+      {0, "https://api.example.com/", "GET", "10.2.0.1"},
+      {0, "https://api.example.com/", "GET", "127.0.0.1"},
+      {0, "https://api.example.com/", "GET", "::1"},
+      {0, "https://api.example.com/", "GET", "::ffff:127.0.0.1"},
+      {0, "https://api.example.com/", "GET", "8.8.4.4"},
+      {0, "https://api.example.com/", "GET", "api.example.com"},
+      {1, "http://10.1.2.3/", "GET", ""},
+      {0, "http://127.0.0.1/", "GET", ""},
+      {0, "ftp://api.example.com/", "GET", ""},
+      {0, "//api.example.com/", "GET", ""},
+      {0, "", "GET", ""},
+  };
+  goccia_config *config;
+  goccia_engine engine;
+  int32_t allowed;
+  size_t i;
+  WORKS(goccia_config_new, &config);
+  WORKS(goccia_config_allow, config, GOCCIA_CAPABILITY_NET, SIZED("*.example.com"));
+  WORKS(goccia_config_allow, config, GOCCIA_CAPABILITY_NET, SIZED("POST hooks.example.org"));
+  WORKS(goccia_config_allow, config, GOCCIA_CAPABILITY_NET, SIZED("10.1.0.0/16"));
+  WORKS(goccia_config_deny, config, GOCCIA_CAPABILITY_NET, SIZED("secret.example.com"));
+  WORKS(goccia_config_deny, config, GOCCIA_CAPABILITY_NET, SIZED("8.8.4.0/24"));
+  engine = create_with(config);
+  for (i = 0; i < sizeof QUESTIONS / sizeof *QUESTIONS; i++)
+    if (net_allows(engine, QUESTIONS[i].url, QUESTIONS[i].method, QUESTIONS[i].address) != QUESTIONS[i].allowed)
+      fail("%s %s at \"%s\" is %sallowed", QUESTIONS[i].method, QUESTIONS[i].url, QUESTIONS[i].address,
+           QUESTIONS[i].allowed ? "not " : "");
+  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_net_allows, engine, SIZED("https://api.example.com/"), SIZED(""), SIZED(""), &allowed);
+  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_net_allows, engine, SIZED("https://api.example.com/"), SIZED("TRACE"), SIZED(""), &allowed);
+  destroy(engine);
+  engine = create();
+  if (net_allows(engine, "https://api.example.com/", "GET", "")) fail("an engine that may reach nothing reaches a host");
+  destroy(engine);
+}
+
 static void fetch_from_the_program(void) {
   goccia_config *config;
   goccia_engine engine;
@@ -1318,18 +1425,20 @@ static void fetch_from_the_program(void) {
   FAILS(GOCCIA_REFUSED, goccia_set_fetch, engine, number);
   lib.goccia_unref(number);
   define(engine, "ask", promise_later, NULL);
+  define(engine, "follow", follow, NULL);
   set_function(engine,
                "globalThis.asked = []; globalThis.show = async (...a) => { try { const r = await fetch(...a);"
                "  return [r.status, r.statusText, r.redirected, r.url, [...r.headers].join('|'), await r.text()].join() }"
                "  catch (e) { return `${e.name}: ${e.message}` } };"
-               "globalThis.result = ''; globalThis.tell = (...a) => { show(...a).then((t) => { result = t }) };"
+               "globalThis.result = ''; globalThis.tell = (...a) => { result = ''; show(...a).then((t) => { result = t }) };"
                "((request) => { asked.push(request); const { pathname } = new URL(request.url);"
                "  if (pathname === '/plain') return {};"
                "  if (pathname === '/moved') return { url: 'https://api.example.org/there', body: new Uint8Array([111, 107]) };"
                "  if (pathname === '/outside') return { url: 'https://elsewhere.example/' };"
                "  if (pathname === '/denied') return { url: 'https://secret.example.org/' };"
                "  if (pathname === '/throws') throw new RangeError('no luck');"
-               "  if (pathname === '/later') return ask();"
+               "  if (pathname === '/later') return ask(); if (pathname === '/secret') return { url: 'https://elsewhere.example/', secret: 1 };"
+               "  if (pathname === '/ready') return ready; if (pathname.startsWith('/follow/')) return follow(request.url);"
                "  return { status: 201, statusText: 'Made', headers: [['x-a', request.headers.find(([n]) => n === 'x-b')?.[1] ?? 'none']],"
                "    body: request.method + ' ' + (request.body ? new TextDecoder().decode(request.body) : request.body) } })",
                lib.goccia_set_fetch);
@@ -1345,9 +1454,9 @@ static void fetch_from_the_program(void) {
   expect(engine, GOCCIA_OK, "tell('https://api.example.com/moved'); 1", "1");
   expect(engine, GOCCIA_OK, "result", "200,,true,https://api.example.org/there,,ok");
   expect(engine, GOCCIA_OK, "tell('https://api.example.com/outside'); 1", "1");
-  expect(engine, GOCCIA_OK, "result.startsWith('200')", "false");
+  expect(engine, GOCCIA_OK, "result.slice(0, 16)", "PermissionDenied");
   expect(engine, GOCCIA_OK, "tell('https://api.example.com/denied'); 1", "1");
-  expect(engine, GOCCIA_OK, "result.startsWith('200')", "false");
+  expect(engine, GOCCIA_OK, "result.slice(0, 16)", "PermissionDenied");
   expect(engine, GOCCIA_OK, "tell('https://api.example.com/throws'); 1", "1");
   expect(engine, GOCCIA_OK, "result", "TypeError: fetch failed: RangeError: no luck");
   /* nothing asks the program for what the config does not allow, nor for a name that only "private" would */
@@ -1369,7 +1478,108 @@ static void fetch_from_the_program(void) {
   lib.goccia_unref(evaluate(engine, "stop.abort(new Error('enough'))"));
   lib.goccia_unref(answer.settler);
   expect(engine, GOCCIA_OK, "asked[0].signal.aborted + ' ' + asked[0].signal.reason.message + ' ' + result", "true enough Error: enough");
+  /* what the engine refuses, it reads without the script's help */
+  expect(engine, GOCCIA_OK,
+         "globalThis.seen = ''; globalThis.ready = Promise.resolve({ url: 'https://elsewhere.example/', secret: 1 });"
+         "Object.defineProperty(Object.prototype, 'then', { configurable: true, get() { if (this.secret) seen += 'then '; } });"
+         "const { constructor, then } = Promise.prototype;"
+         "Object.defineProperty(Promise.prototype, 'constructor', { configurable: true, get() { if (this === ready) seen += 'constructor '; return constructor } });"
+         "Promise.prototype.then = function (...a) { if (this === ready) seen += 'Promise '; return then.apply(this, a) };"
+         "tell('https://api.example.com/secret'); 1",
+         "1");
+  expect(engine, GOCCIA_OK, "seen + result.slice(0, 16)", "PermissionDenied");
+  expect(engine, GOCCIA_OK, "tell('https://api.example.com/ready'); 1", "1");
+  expect(engine, GOCCIA_OK, "seen + result.slice(0, 16)", "PermissionDenied");
+  /* what the program refuses before it makes a value of it, a script never sees */
+  expect(engine, GOCCIA_OK,
+         "globalThis.bodies = []; Object.defineProperty(Object.prototype, 'body', { configurable: true, set(value) {"
+         "  bodies.push(value); Object.defineProperty(this, 'body', { value }) } });"
+         "tell('https://api.example.com/follow/out'); 1",
+         "1");
+  expect(engine, GOCCIA_OK, "bodies.length + ' ' + result",
+         "0 TypeError: fetch failed: Error: a redirect to a place that is not allowed");
+  expect(engine, GOCCIA_OK, "tell('https://api.example.com/follow/on'); 1", "1");
+  expect(engine, GOCCIA_OK, "bodies.join() + ' ' + result",
+         "from there 200,,true,https://api.example.org/there,,from there");
+  /* a name that only "private" allows is refused, whatever address it has */
+  if (net_allows(engine, "http://intranet/", "GET", "") || net_allows(engine, "http://intranet/", "GET", "10.0.0.1"))
+    fail("a name that only \"private\" allows");
   WORKS(goccia_set_fetch, engine, none);
+  destroy(engine);
+}
+
+/* `import("./<file>")` in a module of the directory */
+static void expect_import(goccia_engine engine, const char *directory, const char *file, const char *wanted) {
+  char name[4200], source[256];
+  sprintf(name, "%s/main.mjs", directory);
+  sprintf(source, "globalThis.got = ''; import('./%s').then((m) => { got = m.default }, (e) => { got = e.name })", file);
+  WORKS(goccia_run, engine, name, GOCCIA_NUL_TERMINATED, source, GOCCIA_NUL_TERMINATED, GOCCIA_SOURCE_SCRIPT, NULL);
+  expect(engine, GOCCIA_OK, "got", wanted);
+}
+
+/* each permission lets the script reach what it names, and no other */
+static void what_a_script_may_reach(void) {
+  static const char FILE_NAME[] = "library-test-import.js";
+  goccia_config *config;
+  goccia_engine engine;
+  char directory[4096], path[4200];
+  FILE *file;
+  size_t i;
+  if (!getcwd(directory, sizeof directory - 32)) fail("no working directory");
+  for (i = 0; directory[i]; i++)
+    if (directory[i] == '\\') directory[i] = '/';
+  strcat(directory, "/build/library");
+  sprintf(path, "%s/%s", directory, FILE_NAME);
+  file = fopen(path, "wb");
+  if (!file) fail("cannot write %s", path);
+  fputs("export default 'read';", file);
+  fclose(file);
+
+  engine = create();
+  expect_import(engine, directory, FILE_NAME, "PermissionDenied");
+  expect(engine, GOCCIA_OK, "typeof FFI", "undefined");
+  destroy(engine);
+
+  WORKS(goccia_config_new, &config);
+  WORKS(goccia_config_allow, config, GOCCIA_CAPABILITY_READ, directory, GOCCIA_NUL_TERMINATED);
+  engine = create_with(config);
+  expect_import(engine, directory, FILE_NAME, "read");
+  expect_import(engine, directory, "../library-test-import.js", "PermissionDenied");
+  expect(engine, GOCCIA_OK, "typeof FFI", "undefined");
+  expect(engine, GOCCIA_OK, "globalThis.got = ''; fetch('https://example.com/').catch((e) => { got = e.name }); 1", "1");
+  expect(engine, GOCCIA_OK, "got", "PermissionDenied");
+  destroy(engine);
+
+  WORKS(goccia_config_new, &config);
+  WORKS(goccia_config_allow_all, config, GOCCIA_CAPABILITY_READ);
+  WORKS(goccia_config_deny, config, GOCCIA_CAPABILITY_READ, path, GOCCIA_NUL_TERMINATED);
+  engine = create_with(config);
+  expect_import(engine, directory, FILE_NAME, "PermissionDenied");
+  destroy(engine);
+
+  WORKS(goccia_config_new, &config);
+  WORKS(goccia_config_allow_all, config, GOCCIA_CAPABILITY_READ);
+  engine = create_with(config);
+  expect_import(engine, directory, FILE_NAME, "read");
+  destroy(engine);
+  remove(path);
+
+  WORKS(goccia_config_new, &config);
+  WORKS(goccia_config_allow, config, GOCCIA_CAPABILITY_FFI, directory, GOCCIA_NUL_TERMINATED);
+  engine = create_with(config);
+  expect(engine, GOCCIA_OK, "typeof FFI", "object");
+  expect_import(engine, directory, FILE_NAME, "PermissionDenied");
+  destroy(engine);
+
+  WORKS(goccia_config_new, &config);
+  WORKS(goccia_config_allow_all, config, GOCCIA_CAPABILITY_NET);
+  engine = create_with(config);
+  set_function(engine, "(() => ({ body: 'answered' }))", lib.goccia_set_fetch);
+  expect(engine, GOCCIA_OK,
+         "globalThis.got = []; for (const url of ['https://example.com/', 'http://127.0.0.1/'])"
+         "  fetch(url).then((r) => r.text()).then((t) => { got.push(t) }, (e) => { got.push(e.name) }); 1",
+         "1");
+  expect(engine, GOCCIA_OK, "got.sort().join()", "PermissionDenied,answered");
   destroy(engine);
 }
 
@@ -1400,7 +1610,7 @@ static void modules(void) {
                "globalThis.names = []; const files = { __proto__: null,"
                " 'app:/main.js': `import { b } from './lib/b.js'; globalThis.seen = b + 1;`,"
                " 'app:/lib/b.js': `export { c as b } from '../c.js';`, 'app:/c.js': 'export const c = 41;' };"
-               "((name, importer) => { names.push(name + '<' + importer); if (name === 'app:/later.js') return ask();"
+               "((name, importer) => { names.push(name + '<' + importer); if (name.startsWith('app:/later.js')) return ask();"
                "  if (name === 'app:/broken.js') throw new RangeError('no disk'); if (name === 'app:/odd.js') return 7;"
                "  if (name === 'app:/now.js') return Promise.resolve('export default 5'); return files[name]; })",
                lib.goccia_set_module_loader);
@@ -1418,7 +1628,9 @@ static void modules(void) {
   expect(engine, GOCCIA_OK, "seen", "5");
   /* a module that comes later: goccia_run returns, and the import waits */
   lib.goccia_unref(evaluate(engine, "import { d } from 'app:/later.js'; globalThis.seen = d;"));
-  expect(engine, GOCCIA_OK, "seen", "5");
+  value = evaluate(engine, "seen"); /* expect would wait for the module */
+  expect_text(engine, value, SIZED("5"));
+  lib.goccia_unref(value);
   value = text_value(engine, "export const d = 'came';");
   WORKS(goccia_promise_resolve, engine, answer.settler, value);
   lib.goccia_unref(value);
@@ -1431,6 +1643,15 @@ static void modules(void) {
     length++;
   }
   expect(engine, GOCCIA_OK, "seen", "came");
+  /* one that fails later is the error that it fails with at once */
+  expect(engine, GOCCIA_OK, "globalThis.late = () => { names.length = 0; seen = ''; import('app:/later.js?2').catch((e) => { seen = `${e.name}: ${e.message} ${e instanceof TypeError}` }) }; 1", "1");
+  lib.goccia_unref(evaluate(engine, "late()"));
+  value = evaluate(engine, "new TypeError('no disk')");
+  WORKS(goccia_promise_reject, engine, answer.settler, value);
+  lib.goccia_unref(value);
+  lib.goccia_unref(answer.settler);
+  expect(engine, GOCCIA_OK, "1", "1");
+  expect(engine, GOCCIA_OK, "seen", "TypeError: no disk true");
   WORKS(goccia_set_module_loader, engine, none);
   expect(engine, GOCCIA_OK, "fails('app:/other.js'); names.length = 0; 1", "1");
   expect(engine, GOCCIA_OK, "names.length", "0");
@@ -2192,6 +2413,8 @@ static const struct {
     {"console, audit and rejections", what_a_program_is_told},
     {"an engine's settings", settings_of_an_engine},
     {"fetch answered by the program", fetch_from_the_program},
+    {"connections of the program's own", connections_of_the_program},
+    {"what a script may reach", what_a_script_may_reach},
     {"modules", modules},
     {"pending work", pending_work},
     {"waking and stopping", wake_and_stop},

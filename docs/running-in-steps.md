@@ -84,7 +84,7 @@ While a host runs an engine in steps, its timers follow the system's monotonic c
 
 `Run` on the same engine runs what the steps left to its end, on the virtual clock, waiting modules and Scripts included, and an error among it fails that run, also one that `RunPending` had yet to return. An entry of an earlier step that nothing is left to settle goes on waiting, and does not fail a run that is not its own. Steps after it are in real time again.
 
-**A deterministic engine** (`Deterministic`) has no real time. Its virtual clock stands still between entries, and `RunPending(TimeoutMs)` moves it by `TimeoutMs` instead of waiting, at most to the next timer. A host that passes `NextDueMs` fires one time after another, the same on every machine. While a `fetch`, the host's own work or an `Atomics.waitAsync` wait with a timeout is under way the clock stands still, as in `Run`, and `RunPending` waits for it in real time.
+**A deterministic engine** (`Deterministic`) has no real time. Its virtual clock stands still between entries, and `RunPending(TimeoutMs)` moves it by `TimeoutMs` instead of waiting, at most to the next timer. A host that passes `NextDueMs` fires one time after another, the same on every machine. While a `fetch`, the host's own work, a promise of `NewPromise` or an `Atomics.waitAsync` wait with a timeout is under way the clock stands still, as in `Run`, and `RunPending` waits for it in real time. A `fetch` that [a function answers](embedding.md#a-function-that-answers) does not stop it, since that function may use timers itself.
 
 ## Errors
 

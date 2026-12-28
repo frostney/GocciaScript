@@ -338,7 +338,9 @@ procedure BeginEngineCheckReport;
 begin
   if InterlockedExchange(GFaultReported, 1) = 0 then
     GOwnsReport := True;
-  ArmEngineFaultExit;
+  { the thread that reports arms: a later one could do it after the hook has taken the alarm off }
+  if GOwnsReport then
+    ArmEngineFaultExit;
   { the finding is written on this thread's standard streams, which any thread may report from (a fetch worker, an
     agent): their writes take the streams' locks, so they overwrite no other thread's }
   SerializeStandardStreams;

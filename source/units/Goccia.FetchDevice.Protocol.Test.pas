@@ -38,6 +38,7 @@ type
     procedure TestFinalURLJudgesRedirectedPostConservativelyWithoutFinalMethod;
     procedure TestFinalURLHonorsReportedFinalMethod;
     procedure TestDecodeParsesAndValidatesFinalMethod;
+    procedure TestDestinationIsAllowedByURLMethodAndAddress;
     procedure TestPrivateOnlyNameIsRefused;
     procedure TestRequestCarriesTheNetRules;
   public
@@ -69,6 +70,8 @@ begin
     TestFinalURLJudgesRedirectedPostConservativelyWithoutFinalMethod);
   Test('A redirected POST with reported finalMethod GET allows a GET-only target',
     TestFinalURLHonorsReportedFinalMethod);
+  Test('A destination is allowed by its URL, its method and its address',
+    TestDestinationIsAllowedByURLMethodAndAddress);
   Test('DecodeFetchDeviceAnswer parses valid finalMethod and rejects invalid ones',
     TestDecodeParsesAndValidatesFinalMethod);
   Test('A name only the private scope allows is refused',
@@ -345,6 +348,53 @@ begin
     'https://a.example/', 'https://b.example/done', Scope, Reason,
     'POST', True, 'POST')).ToBe(True);
   Expect<string>(Scope).ToBe('POST b.example');
+end;
+
+procedure TFetchDeviceProtocolTests.TestDestinationIsAllowedByURLMethodAndAddress;
+var
+  Capabilities: TGocciaCapabilities;
+
+  procedure Check(const AURL, AMethod, AAddress: string;
+    const AAllowed: Boolean);
+  begin
+    Expect<Boolean>(FetchDeviceDestinationAllowed(Capabilities, AURL, AMethod,
+      AAddress)).ToBe(AAllowed);
+  end;
+
+begin
+  Capabilities := TGocciaCapabilities.None
+    .Allow(gcNet, 'a.example')
+    .Allow(gcNet, 'POST b.example')
+    .Allow(gcNet, '10.1.0.0/16')
+    .Deny(gcNet, '8.8.4.0/24');
+  Check('https://a.example/x', 'GET', '', True);
+  Check('https://a.example/x', 'get', '8.8.8.8', True);
+  Check('https://A.example' + WideChar($FF0E) + '/x', 'GET', '', True);
+  Check('https://c.example/', 'GET', '', False);
+  { the method }
+  Check('https://b.example/', 'POST', '', True);
+  Check('https://b.example/', 'GET', '', False);
+  Check('https://b.example/', 'GET', '8.8.8.8', False);
+  Check('https://a.example/', '', '', False);
+  Check('https://a.example/', 'TRACE', '', False);
+  { the address }
+  Check('https://a.example/', 'GET', '10.0.0.1', False);
+  Check('https://a.example/', 'GET', '10.1.0.1', True);
+  Check('https://a.example/', 'GET', '::1', False);
+  Check('https://a.example/', 'GET', '::ffff:127.0.0.1', False);
+  Check('https://a.example/', 'GET', '8.8.4.4', False);
+  Check('https://a.example/', 'GET', 'a.example', False);
+  Check('http://10.1.0.1/', 'GET', '', True);
+  Check('http://10.0.0.1/', 'GET', '', False);
+  { no request goes there }
+  Check('ftp://a.example/', 'GET', '', False);
+  Check('/x', 'GET', '', False);
+  Check('', 'GET', '', False);
+  { a name that only the private scope allows }
+  Capabilities := TGocciaCapabilities.None.Allow(gcNet, 'private');
+  Check('http://intranet/', 'GET', '', False);
+  Check('http://intranet/', 'GET', '10.0.0.1', False);
+  Check('http://10.0.0.1/', 'GET', '10.0.0.1', True);
 end;
 
 procedure TFetchDeviceProtocolTests.TestDecodeParsesAndValidatesFinalMethod;

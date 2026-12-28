@@ -43,7 +43,7 @@ procedure DefineFetchNatives(N: TValue);
 function FetchPending: Boolean;
 { whether one of them waits for something outside the engine, as all do but those a fetch handler answers }
 function FetchWaitsOutside: Boolean;
-{ whether a request is in flight that a fetch handler answers }
+{ whether a request is in flight that a fetch handler answers, or a signal of one that a run dropped is to be aborted }
 function FetchWaitsInside: Boolean;
 { whether a fetch task waits (WHATWG Fetch, queue a fetch task): the response of a request answered without the
   network, a data: URL's, which the event loop delivers before it waits on any host work }
@@ -1441,7 +1441,7 @@ var I: Integer;
 begin
   for I := 0 to High(Pendings) do
     if Pendings[I].Inside then Exit(True);
-  Result := False;
+  Result := FetchHandlerDue;
 end;
 
 function FetchTaskPending: Boolean;

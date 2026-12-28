@@ -189,11 +189,15 @@ The conversions are the language's own. `ToNumber` of `" 12 "` is 12, `ToText` o
 A host that answers later gives the script a promise. `NewPromise(Settler)` returns it, and `SettlePromise(Settler, Value, Reject)` settles it on the engine's thread. While a handle holds the settler, the promise counts as [pending work](running-in-steps.md#what-is-left). When another thread has the answer, it wakes the engine with `WakeHandle`. A limit or a stop request drops the promise with the rest of the engine's work: it stays pending, and settling it does nothing. In a host's function, `Retain` the settler, or it goes with the call's scope:
 
 ```pascal
-procedure TReader.Read(const AValues: IGocciaValues; const AArgs: array of TGocciaHandle; var ARes: TGocciaHandle);
+procedure ReadLater(const AValues: IGocciaValues; AData: Pointer; const AThis: TGocciaHandle;
+  const AArgs: array of TGocciaHandle; var AResult: TGocciaHandle);
+var
+  Reader: TReader;
 begin
-  ARes := AValues.NewPromise(FSettler);
-  AValues.Retain(FSettler);
-  FWork.Start(AValues.ToText(AArgs[0]));  // calls WakeHandle.Wake when it is done
+  Reader := TReader(AData);
+  AResult := AValues.NewPromise(Reader.Settler);
+  AValues.Retain(Reader.Settler);
+  Reader.Start(AValues.ToText(AArgs[0]));  // its thread calls WakeHandle.Wake when it is done
 end;
 ```
 
@@ -238,7 +242,7 @@ Code that works on the engine's own values uses [raw values](raw-values.md) and 
 | Results and output | `ResultForm`, `OnConsole`, `OnWarning`, `OnModuleWarning`, `OnUnhandledRejection`, `FailOnUnhandledRejection`, `Memory` |
 | Modules | `Resolver`, `ModuleContentCheck`, [`ModuleCacheLookup`, `ModuleCacheStore`](#module-compile-cache), `ProviderGraph`, [`DefineNativeModule`](#native-modules), [`DefineModule`](#a-module-from-an-object), [`DefineModuleProvider`](#provided-modules), [`SetModuleLoader`](late-modules.md#a-function-that-loads-modules), [`ModuleFallback`, `SupplyModule`, `ResumeImports`, `ImportsWaiting`, `PreloadModule`](late-modules.md), `DefineInlineVirtualModule`, `DefineManifestVirtualModules`, `DefineConfigVirtualModules`, `DefineConfigVirtualModulesFromBytes`, `DefineModuleManifestVirtualModules`, `ModuleLoaded` |
 | Globals | `InjectInlineGlobal`, `InjectDataGlobals`, `InjectModuleGlobals` |
-| Capabilities | `Capabilities`, `ProjectRoot`, `AuditSink`, `Audit`, `FetchMaxResponseBytes`, [`FetchTransport`](#fetch-transport), [`SetFetchHandler`](#a-function-that-answers) |
+| Capabilities | `Capabilities`, `ProjectRoot`, `AuditSink`, `Audit`, `FetchMaxResponseBytes`, [`FetchTransport`](#fetch-transport), [`SetFetchHandler`, `NetAllows`](#a-function-that-answers) |
 | Limits | `TimeoutMs`, `MaxInstructions`, `MeasureInstructions`, `InstructionBudget`, `MaxMemory`, `MaxFrames`, `NativeStackReserve` |
 | Test and benchmark hosts | `RunTests`, `EndTests`, `LateError`, `LateRejection`, `RunBenchmarks`, `HeapSnapshotObserved`, `HeapSnapshotVerify` |
 | Profiling and coverage | `ProfileOpcodes`, `ProfileFunctions`, `Coverage` |
@@ -745,7 +749,7 @@ Engine.AuditSink := Log.Record_;
 {"schemaVersion":1,"kind":"net.fetch","decision":"deny","subject":"example.com","reason":"the net capability does not allow this host","source":{"file":"/app/caps.js","line":3,"column":13}}
 ```
 
-`Audit(Kind, Allow, Subject, Reason)` reports a decision of the host's own the same way. A sink that raises ends the run past every handler, with `Aborted = gaHostAbort`.
+`Audit(Kind, Allow, Subject, Reason)` reports a decision of the host's own the same way. A sink that raises ends the run past every handler, with `Aborted = gaHostAbort`. An `EGocciaHostStop` it raises comes out of `Run` instead, as [one of a host's function](#error-handling) does.
 
 ## Error Handling
 
@@ -918,13 +922,13 @@ A host that answers requests itself, to record what a run received and replay it
 ### A function that answers
 
 <!-- search: answer fetch with a JavaScript function, host function for fetch -->
-`Engine.SetFetchHandler(Handler)` has a function value answer `fetch` in place of the network and of the transport ([ADR 0411](adr/0411-a-function-of-the-host-s-answers-fetch-on-the-engine-s-thread.md)). Set it before the first run. It is called when the engine's pending work runs, never inside `fetch()`, with an object that has `method`, `url`, `headers` (an array of `[name, value]`), `body` (a `Uint8Array` or `null`), `redirect`, `timeoutMs`, `maxResponseBytes` and `signal`. It returns an object with `status`, `statusText`, `headers`, `body` and `url`, or a promise of one. What it leaves out is 200, empty, or the request's URL. An error it throws rejects the `fetch` with a `TypeError`, `fetch failed: <message>`.
+`Engine.SetFetchHandler(Handler)` has a function value answer `fetch` in place of the network and of the transport ([ADR 0411](adr/0411-a-function-of-the-host-s-answers-fetch-on-the-engine-s-thread.md)). Set it before the first run. It is called when the engine's pending work runs, never inside `fetch()`, with an object that has `method`, `url`, `headers` (an array of `[name, value]`), `body` (a `Uint8Array` or `null`), `redirect`, `timeoutMs`, `maxResponseBytes` and `signal`. It returns an object with `status`, `statusText`, `headers`, `body` and `url`, or a promise of one. What it leaves out is 200, empty, or the request's URL. What it throws rejects the `fetch` with a `TypeError` that has it as text, such as `fetch failed: RangeError: no luck`.
 
-Everything above about the checks before a request and the rules for a response holds here too. In two ways the function is trusted less than a transport. When `url` in its answer is not the request's, `net` has to allow it. And a name that only the scope `private` allows is refused before the call, because the engine does not see the address. A function that opens connections checks each redirect and each address itself.
+Everything above about the checks before a request and the rules for a response holds here too. In two ways the function is trusted less than a transport. When `url` in its answer is not the request's, `net` has to allow it. And a name that only the scope `private` allows is refused before the call, because the engine does not see the address. A script can change the prototypes the answer inherits from, and so read one that the engine then refuses. A function that opens connections therefore checks each redirect and each address itself, before it builds its answer. `Engine.NetAllows(URL, Method, Address)` makes the checks of the engine's own client for it: with `''` as the address before it looks a name up, and with each address before it connects to that very one. True without an address is about the name alone.
 
 ### What is audited
 
-A transport's request records the `net.fetch` name check and the `net.dispatch` that `fetch` makes before the hand-over. The hops a transport allows are not audited; a destination it refuses (`Fail` with a denied scope) is, as a `net.fetch` deny of the scope's host when the answer settles, with the message as its reason ([Capability Audit](capability-audit.md)). `scripts/engine/fetch-transport-test.sh` exercises the contract.
+A request to a transport or to a function that answers records the `net.fetch` name check and the `net.dispatch` that `fetch` makes before the hand-over. The hops a transport allows are not audited; a destination it refuses (`Fail` with a denied scope), and one that the engine refuses in a function's answer, is, as a `net.fetch` deny of the scope's host when the answer settles, with the message as its reason ([Capability Audit](capability-audit.md)). `scripts/engine/fetch-transport-test.sh` exercises the contract.
 
 On a host without sockets, the applications install one transport of their own, `TGocciaFetchDeviceTransport` (`Goccia.CLI.FetchDevice`), which hands each request to the host through the file `/.goccia/fetch` when the host offers it. An embedder building for WebAssembly can install it too ([WebAssembly — Fetch through the host](webassembly.md#fetch-through-the-host)).
 

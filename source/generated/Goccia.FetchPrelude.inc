@@ -1026,24 +1026,33 @@ const
     '      url: (v) => toUSVString(v),'#10 +
     '    });'#10 +
     '    // calls the handler with the request r, [method, url, headers, body, redirect, timeoutMs, maxResponseBytes], and'#10 +
-    '    // gives its answer, or the answer of the promise it returns, to the host. An await, which calls no `then` that a'#10 +
-    '    // script put on Promise.prototype'#10 +
-    '    const askHandler = async (id, handler, r) => {'#10 +
-    '      const signal = shared.newSignal();'#10 +
-    '      apply(savePending, handlerSignals, [id, signal]);'#10 +
-    '      try {'#10 +
-    '        const value = await handler({ method: r[0], url: r[1], headers: r[2], body: r[3], redirect: r[4],'#10 +
-    '          timeoutMs: r[5], maxResponseBytes: r[6], signal });'#10 +
-    '        if (!isObject(value)) throw new TypeError(''the fetch handler answered with no object'');'#10 +
-    '        const a = handlerAnswer(value, HANDLER_ANSWER);'#10 +
-    '        const body = a.body === undefined || a.body === null ? null : extractBody(a.body, true).bytes;'#10 +
-    '        const headers = a.headers === undefined ? [] : headersList(guardedHeaders(''none'', a.headers));'#10 +
-    '        apply(forgetPending, handlerSignals, [id]);'#10 +
-    '        n.fetchAnswer(id, a.status === undefined ? 200 : a.status, a.statusText === undefined ? '''' : a.statusText,'#10 +
-    '          headers, body, a.url === undefined ? '''' : a.url);'#10 +
-    '      } catch (e) {'#10 +
+    '    // gives its answer, or the answer of the promise it returns, to the host. No await, which reads the answer''s `then`'#10 +
+    '    const askHandler = (id, handler, r) => {'#10 +
+    '      const failed = (e) => {'#10 +
     '        apply(forgetPending, handlerSignals, [id]);'#10 +
     '        n.fetchFail(id, e);'#10 +
+    '      };'#10 +
+    '      const answered = (value) => {'#10 +
+    '        try {'#10 +
+    '          if (!isObject(value)) throw new TypeError(''the fetch handler answered with no object'');'#10 +
+    '          const a = handlerAnswer(value, HANDLER_ANSWER);'#10 +
+    '          const body = a.body === undefined || a.body === null ? null : extractBody(a.body, true).bytes;'#10 +
+    '          const headers = a.headers === undefined ? [] : headersList(guardedHeaders(''none'', a.headers));'#10 +
+    '          apply(forgetPending, handlerSignals, [id]);'#10 +
+    '          n.fetchAnswer(id, a.status === undefined ? 200 : a.status, a.statusText === undefined ? '''' : a.statusText,'#10 +
+    '            headers, body, a.url === undefined ? '''' : a.url);'#10 +
+    '        } catch (e) {'#10 +
+    '          failed(e);'#10 +
+    '        }'#10 +
+    '      };'#10 +
+    '      try {'#10 +
+    '        const signal = shared.newSignal();'#10 +
+    '        apply(savePending, handlerSignals, [id, signal]);'#10 +
+    '        const value = handler({ method: r[0], url: r[1], headers: r[2], body: r[3], redirect: r[4],'#10 +
+    '          timeoutMs: r[5], maxResponseBytes: r[6], signal });'#10 +
+    '        if (!n.fetchFollow(value, answered, failed)) answered(value);'#10 +
+    '      } catch (e) {'#10 +
+    '        failed(e);'#10 +
     '      }'#10 +
     '    };'#10 +
     '    const REDIRECT_MODES = { __proto__: null, follow: 0, error: 1, manual: 2 };'#10 +

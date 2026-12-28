@@ -220,7 +220,8 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_config_set_memory_files(goccia_confi
 
 /* Whether every run is the same: the script's clocks stand still at 0, the time zone is UTC and Math.random repeats
    itself. Timers have a clock of their own, which only goccia_run_pending moves: it goes on to the next timer at once
-   instead of waiting for it. */
+   instead of waiting for it. While an answer from outside is due, that clock stands still, and goccia_run_pending waits
+   in real time. Such an answer is one from the network, and what settles a promise of goccia_promise_new. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_config_set_deterministic(goccia_config *config, int32_t enabled,
     goccia_error **error);
 
@@ -625,10 +626,25 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_on_fault(goccia_engine engine, gocci
    The engine checks the host's name in the request's url before the call, and in the answer's url after it: an answer
    from a place that the config does not allow is refused. A name that only "private" allows is refused too, because the
    engine does not see its address: name the host in a scope. It checks nothing in between. A handler that opens
-   connections itself has to check each redirect, and the address that a name stands for, or a script can reach your
-   private network through it. */
+   connections itself has to ask goccia_net_allows about each redirect and each address, or a script can reach your
+   private network through it. Ask before you put an answer into a value: a script can change the prototypes that your
+   values inherit from, and so read an answer that the engine then refuses. The engine does not know which method a
+   redirect led to. For an answer from another url to a request that is neither GET nor HEAD, the config has to allow both
+   the request's method and GET there. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_set_fetch(goccia_engine engine, goccia_value handler,
     goccia_error **error);
+
+/* Whether the config allows a connection for a request, as the engine's own client asks it. It is for a handler of
+   goccia_set_fetch that opens connections itself. Ask twice for the request's url and for each redirect's, each time with
+   the method that you are about to send: with "" as the address before you look the name up, and with the IPv4 or IPv6
+   address before you connect to it. A yes without an address is about the name alone and allows no connection.
+   Connect to the very address that you asked about: a client that looks the name up again can get another one. When a
+   name has several, ask about each one that you try. The answer is no for a url that is not a whole http or https one,
+   for an address that is none, and for a name that only "private" allows. A `method` that is not GET, HEAD, POST, PUT,
+   PATCH or DELETE is GOCCIA_INVALID_ARGUMENT, and so is "". */
+GOCCIA_API goccia_status GOCCIA_CALL goccia_net_allows(goccia_engine engine, const char *url,
+    size_t url_length, const char *method, size_t method_length, const char *address, size_t address_length,
+    int32_t *allowed, goccia_error **error);
 
 /* ---- Modules ---- */
 
@@ -764,6 +780,7 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_file_list(goccia_engine engine, gocc
   X(goccia_on_unhandled_rejection) \
   X(goccia_on_fault) \
   X(goccia_set_fetch) \
+  X(goccia_net_allows) \
   X(goccia_define_module) \
   X(goccia_set_module_loader)
 

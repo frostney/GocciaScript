@@ -1023,24 +1023,33 @@
       url: (v) => toUSVString(v),
     });
     // calls the handler with the request r, [method, url, headers, body, redirect, timeoutMs, maxResponseBytes], and
-    // gives its answer, or the answer of the promise it returns, to the host. An await, which calls no `then` that a
-    // script put on Promise.prototype
-    const askHandler = async (id, handler, r) => {
-      const signal = shared.newSignal();
-      apply(savePending, handlerSignals, [id, signal]);
-      try {
-        const value = await handler({ method: r[0], url: r[1], headers: r[2], body: r[3], redirect: r[4],
-          timeoutMs: r[5], maxResponseBytes: r[6], signal });
-        if (!isObject(value)) throw new TypeError('the fetch handler answered with no object');
-        const a = handlerAnswer(value, HANDLER_ANSWER);
-        const body = a.body === undefined || a.body === null ? null : extractBody(a.body, true).bytes;
-        const headers = a.headers === undefined ? [] : headersList(guardedHeaders('none', a.headers));
-        apply(forgetPending, handlerSignals, [id]);
-        n.fetchAnswer(id, a.status === undefined ? 200 : a.status, a.statusText === undefined ? '' : a.statusText,
-          headers, body, a.url === undefined ? '' : a.url);
-      } catch (e) {
+    // gives its answer, or the answer of the promise it returns, to the host. No await, which reads the answer's `then`
+    const askHandler = (id, handler, r) => {
+      const failed = (e) => {
         apply(forgetPending, handlerSignals, [id]);
         n.fetchFail(id, e);
+      };
+      const answered = (value) => {
+        try {
+          if (!isObject(value)) throw new TypeError('the fetch handler answered with no object');
+          const a = handlerAnswer(value, HANDLER_ANSWER);
+          const body = a.body === undefined || a.body === null ? null : extractBody(a.body, true).bytes;
+          const headers = a.headers === undefined ? [] : headersList(guardedHeaders('none', a.headers));
+          apply(forgetPending, handlerSignals, [id]);
+          n.fetchAnswer(id, a.status === undefined ? 200 : a.status, a.statusText === undefined ? '' : a.statusText,
+            headers, body, a.url === undefined ? '' : a.url);
+        } catch (e) {
+          failed(e);
+        }
+      };
+      try {
+        const signal = shared.newSignal();
+        apply(savePending, handlerSignals, [id, signal]);
+        const value = handler({ method: r[0], url: r[1], headers: r[2], body: r[3], redirect: r[4],
+          timeoutMs: r[5], maxResponseBytes: r[6], signal });
+        if (!n.fetchFollow(value, answered, failed)) answered(value);
+      } catch (e) {
+        failed(e);
       }
     };
     const REDIRECT_MODES = { __proto__: null, follow: 0, error: 1, manual: 2 };

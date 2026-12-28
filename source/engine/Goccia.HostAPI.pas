@@ -5992,13 +5992,14 @@ begin
       if FetchTaskPending or not EmbedderWorkPending then Continue;
     end
     { async waits and fetches both pending: the waits that fell due settle, then the fetches are waited for until
-      the next wait's timeout, so neither holds the other up }
-    else if FetchWaitsOutside and AsyncWaitsPending then
+      the next wait's timeout, so neither holds the other up. A fetch handler's requests too, whose signals have a time,
+      while a wait with a timeout keeps the loop here }
+    else if AsyncWaitsPending and (FetchWaitsOutside or (FetchWaitsInside and (NextAsyncDeadline <> High(QWord)))) then
     begin
       PumpAsyncWaits;
       if not Checkpoint then Exit(False);
       if FetchTaskPending or EmbedderWorkPending then Continue;
-      if not FetchWaitsOutside then Continue;
+      if not FetchPending then Continue;
       Due := NextAsyncDeadline;
       Cap := GetTickCount64 + 50;
       if Due > Cap then Due := Cap;

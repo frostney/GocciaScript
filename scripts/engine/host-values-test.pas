@@ -227,6 +227,29 @@ begin
   Expect(AHost.Ask('got.sort(); got.length + got[0] + got[39]'), '4010104949', 'the answers');
 end;
 
+{ a handler that never answers: what its signal is told, and when }
+procedure CheckFetchSignals(AHost: THost);
+var H: TGocciaHandle; R: TGocciaRunResult;
+begin
+  H := AHost.Value('(({ signal }) => { globalThis.asked = signal; return new Promise(() => {}); })');
+  AHost.Engine.SetFetchHandler(H);
+  AHost.V.Release(H);
+  { a run that fails drops its requests, and the next one tells the handler }
+  R := AHost.Run('fetch("https://api.example.com/1").catch(() => {}); setTimeout(() => { throw new RangeError("over") }, 1);');
+  Expect(string(R.ErrorName), 'RangeError', 'a timer''s error ends the run');
+  R := AHost.Run('0');
+  Check(R.Ok, 'the run after it: ' + string(R.ErrorMessage));
+  Expect(AHost.Ask('String(asked.aborted)'), 'true', 'the signal of a request that a failed run dropped');
+  { a wait with a timeout does not hold up the time of a request's signal }
+  R := AHost.Run('globalThis.cell = new Int32Array(new SharedArrayBuffer(4)); globalThis.order = [];' +
+    'Atomics.waitAsync(cell, 0, 0, 1500).value.then(() => { order.push("wait") });' +
+    'fetch("https://api.example.com/2", { signal: AbortSignal.timeout(50) }).catch((e) => { order.push(e.name) });' +
+    'globalThis.start = performance.now(); globalThis.took = 0;' +
+    'asked = null; fetch("https://api.example.com/3", { signal: AbortSignal.timeout(100) }).catch(() => { took = performance.now() - start });');
+  Check(R.Ok, 'a wait beside the requests: ' + string(R.ErrorMessage));
+  Expect(AHost.Ask('order.join() + " " + (took > 0 && took < 1000)'), 'TimeoutError,wait true', 'the order of what ended');
+end;
+
 procedure CheckWhatEndsAScript(AHost: THost);
 var R: TGocciaRunResult; Ended: string;
 begin
@@ -266,6 +289,12 @@ begin
     Host := THost.Create;
     try
       CheckFetch(Host);
+    finally
+      Host.Free;
+    end;
+    Host := THost.Create;
+    try
+      CheckFetchSignals(Host);
     finally
       Host.Free;
     end;

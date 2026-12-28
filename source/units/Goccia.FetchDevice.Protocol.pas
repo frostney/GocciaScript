@@ -90,6 +90,17 @@ function FetchDeviceFinalURLRefused(const ACapabilities: TGocciaCapabilities;
   const ARequestURL, AFinalURL: string; out AScope, AReason: string;
   const AMethod: string = ''; const ARedirected: Boolean = False;
   const AFinalMethod: string = ''): Boolean;
+{ Whether ACapabilities let a host that opens connections itself send AMethod
+  to AURL, as given in a request or a redirect: before it looks the name up,
+  with AAddress empty, and for an address the name resolved to. The checks
+  are the client's of the engine, and FetchDeviceDestinationRefused's of a
+  name that only the private scope allows. False for an AURL no request can
+  go to, an AAddress that is no address, and a method fetch() does not have,
+  the empty one included. Raises ENativeWorkStopped, as
+  NormalizeHTTPRequestURL does. }
+function FetchDeviceDestinationAllowed(
+  const ACapabilities: TGocciaCapabilities;
+  const AURL, AMethod, AAddress: string): Boolean;
 
 implementation
 
@@ -523,6 +534,26 @@ begin
     Exit(False);
   Result := FetchDeviceDestinationRefused(ACapabilities, TargetURL, AScope,
     AReason, EffectiveMethod);
+end;
+
+function FetchDeviceDestinationAllowed(
+  const ACapabilities: TGocciaCapabilities;
+  const AURL, AMethod, AAddress: string): Boolean;
+var
+  Parsed: THTTPParsedURL;
+begin
+  if not IsNetMethod(AMethod) then
+    Exit(False);
+  try
+    Parsed := ParseHTTPRequestURL(NormalizeHTTPRequestURL(AURL));
+  except
+    on EHTTPError do
+      Exit(False);
+  end;
+  Result := (HTTPHostRefusal(Parsed.Host) = '') and
+    ACapabilities.AllowsNetHostUnresolved(Parsed.Host, Parsed.Port, AMethod) and
+    ((AAddress = '') or ACapabilities.AllowsNetAddress(Parsed.Host,
+    Parsed.Port, AAddress, AMethod));
 end;
 
 end.

@@ -214,6 +214,9 @@ const
 
 function CapabilityName(const ACapability: TGocciaCapability): string;
 function NormalizeNetScopeText(const AScope: string): string;
+{ Whether AMethod is one a net scope can name, in any case: fetch() has no
+  other. }
+function IsNetMethod(const AMethod: string): Boolean;
 function TryParseCapabilityName(const AName: string;
   out ACapability: TGocciaCapability): Boolean;
 
@@ -501,6 +504,13 @@ begin
       Exit(True);
     end;
   Result := False;
+end;
+
+function IsNetMethod(const AMethod: string): Boolean;
+var
+  Method: TGocciaNetMethod;
+begin
+  Result := TryParseNetMethod(AMethod, Method);
 end;
 
 function TryParseNetMethodList(const AText: string;

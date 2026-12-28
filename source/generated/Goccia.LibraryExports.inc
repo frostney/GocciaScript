@@ -157,6 +157,8 @@ procedure DoOnUnhandledRejection(const AEngine: TGocciaEngineObject; const ACall
 procedure DoOnFault(const AEngine: TGocciaEngineObject; const ACallback: TGocciaLibraryFault;
   const AData: Pointer; const ACleanUp: TGocciaLibraryCleanUp); forward;
 procedure DoSetFetch(const AEngine: TGocciaEngineObject; const AHandler: TGocciaLibraryValue); forward;
+procedure DoNetAllows(const AEngine: TGocciaEngineObject; const AUrl: UnicodeString;
+  const AMethod: UnicodeString; const AAddress: UnicodeString; out AAllowed: Boolean); forward;
 procedure DoDefineModule(const AEngine: TGocciaEngineObject; const AName: UnicodeString;
   const AExports: TGocciaLibraryValue); forward;
 procedure DoSetModuleLoader(const AEngine: TGocciaEngineObject; const ALoader: TGocciaLibraryValue); forward;
@@ -1720,6 +1722,30 @@ begin
   Result := Guarded(Run, AError);
 end;
 
+function GocciaNetAllows(AEngine: TGocciaLibraryEngine; AUrl: PAnsiChar; AUrlLength: PtrUInt;
+  AMethod: PAnsiChar; AMethodLength: PtrUInt; AAddress: PAnsiChar; AAddressLength: PtrUInt; AAllowed: PInt32;
+  AError: PGocciaLibraryError): TGocciaLibraryStatus; cdecl;
+
+  procedure Run;
+  var
+    Engine: TGocciaEngineObject;
+    GivenAllowed: Boolean;
+  begin
+    Engine := EngineOf(AEngine);
+    NeedPointer(AAllowed, 'allowed');
+    DoNetAllows(Engine, TakeText(AUrl, AUrlLength, 'url'), TakeText(AMethod, AMethodLength, 'method'),
+      TakeText(AAddress, AAddressLength, 'address'), GivenAllowed);
+    AAllowed^ := Ord(GivenAllowed);
+  end;
+
+begin
+  Result := Guarded(Run, AError);
+  if Result <> GOCCIA_OK then
+  begin
+    ClearResult(AAllowed, SizeOf(AAllowed^));
+  end;
+end;
+
 function GocciaDefineModule(AEngine: TGocciaLibraryEngine; AName: PAnsiChar; ANameLength: PtrUInt;
   AExports: TGocciaLibraryValue; AError: PGocciaLibraryError): TGocciaLibraryStatus; cdecl;
 
@@ -1850,6 +1876,7 @@ exports
   GocciaOnUnhandledRejection name '_goccia_on_unhandled_rejection',
   GocciaOnFault name '_goccia_on_fault',
   GocciaSetFetch name '_goccia_set_fetch',
+  GocciaNetAllows name '_goccia_net_allows',
   GocciaDefineModule name '_goccia_define_module',
   GocciaSetModuleLoader name '_goccia_set_module_loader';
 {$ELSE}
@@ -1950,6 +1977,7 @@ exports
   GocciaOnUnhandledRejection name 'goccia_on_unhandled_rejection',
   GocciaOnFault name 'goccia_on_fault',
   GocciaSetFetch name 'goccia_set_fetch',
+  GocciaNetAllows name 'goccia_net_allows',
   GocciaDefineModule name 'goccia_define_module',
   GocciaSetModuleLoader name 'goccia_set_module_loader';
 {$ENDIF}

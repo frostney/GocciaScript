@@ -32,7 +32,8 @@ function FetchHandlerDue: Boolean;
   settle(id, 4, function, [method, url, headers, body, redirect, timeoutMs, maxResponseBytes]) and settle(-1, 5, ids).
   False with an exception pending }
 function RunFetchHandler(const ASettle: TValue): Boolean;
-{ fetchAnswer(id, status, statusText, headers, body, url) and fetchFail(id, reason) on the host's natives object at the
+{ fetchAnswer(id, status, statusText, headers, body, url), fetchFail(id, reason) and fetchFollow(answer, fulfilled,
+  rejected) on the host's natives object at the
   root ANatives, and the unit's roots }
 procedure DefineFetchHandlerNatives(ANatives: Integer; AFirstInEngine: Boolean);
 { the engine is torn down }
@@ -41,7 +42,7 @@ procedure FetchHandlerDone;
 implementation
 
 uses
-  SysUtils, HTTPClient.Types, Goccia.FetchDevice.Protocol, Goccia.HTTP, Goccia.NativeLimits, Goccia.TextEncoding,
+  SysUtils, HTTPClient.Types, Goccia.FetchDevice.Protocol, Goccia.HTTP, Goccia.NativeLimits, Goccia.Promise, Goccia.TextEncoding,
   Goccia.ThreadCleanupRegistry, Goccia.ThreadState, Goccia.Thrown, Goccia.Typed, Goccia.TypedArrays, Goccia.VM;
 
 const
@@ -129,14 +130,12 @@ end;
 
 { what is pending, as the request's failure; False when it ends the run }
 function FailWithPending(const AResponder: IGocciaFetchResponder): Boolean;
-var Thrown: TThrownError; Text: UnicodeString;
+var Text: UnicodeString;
 begin
   if AbortKind <> 0 then Exit(False);
   PushRoot(Pending);
   Pending := VUndefined;
   Text := ThrownText(RootAt(TempTop - 1));
-  Thrown := Default(TThrownError);
-  if DescribeThrown(RootAt(TempTop - 1), Thrown) and Thrown.IsError then Text := Thrown.Text;
   PopRoots(1);
   AResponder.Fail(FETCH_FAILED + string(Text));
   Result := True;
@@ -347,6 +346,16 @@ begin
   Result := FailWithPending(Responder);
 end;
 
+{ fetchFollow(answer, fulfilled, rejected): whether the function's answer is a promise. If so, one of the two gets what
+  becomes of it, and no `then` or `constructor` that a script changed is read on the way }
+function FetchFollowNative(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
+begin
+  ARes := MkBool(IsPromiseValue(ArgOf(AArgs, AArgc, 1)));
+  if ARes = VTrue then
+    PromiseThenNative(AArgs[1], ArgOf(AArgs, AArgc, 2), ArgOf(AArgs, AArgc, 3), VUndefined);
+  Result := True;
+end;
+
 procedure DefineFetchHandlerNatives(ANatives: Integer; AFirstInEngine: Boolean);
 begin
   if AFirstInEngine then
@@ -356,6 +365,7 @@ begin
   end;
   DefineNative(RootAt(ANatives), 'fetchAnswer', FetchAnswerNative, 6);
   DefineNative(RootAt(ANatives), 'fetchFail', FetchFailNative, 2);
+  DefineNative(RootAt(ANatives), 'fetchFollow', FetchFollowNative, 3);
 end;
 
 procedure FetchHandlerDone;

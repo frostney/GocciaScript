@@ -415,6 +415,8 @@ type
     function HostSettings: TGocciaHostSettings;
     procedure SetHeapSnapshots(V: Boolean);
     procedure SetOnModuleWarning(const Value: TGocciaModuleWarningEvent);
+    procedure SetOnUnhandledRejection(const AEvent: TGocciaRejectionEvent);
+    procedure ApplyRejectionSink;
     procedure SetNativeStackReserve(Value: PtrUInt);
     { the one way in for a run, a call and a step: the calling thread's floating-point settings and abort handle, and what
       each kind arms and settles inside, put back however it ends }
@@ -607,6 +609,10 @@ type
     { The function AHandler answers the script's fetch() in place of the network and of FetchTransport
       (Goccia.FetchHandler, docs/embedding.md): set it before the first run. An unset handle takes it away }
     procedure SetFetchHandler(const AHandler: TGocciaHandle);
+    { Whether Capabilities let a fetch handler that opens connections itself send AMethod to AURL, before it looks the
+      name up (AAddress ''), and to the address AAddress that the name resolved to (Goccia.FetchDevice.Protocol
+      FetchDeviceDestinationAllowed). Without an address, True is about the name alone }
+    function NetAllows(const AURL, AMethod, AAddress: string): Boolean;
     { Asks for every module that comes later again, instead: the waiting imports try again, once the script gives way,
       and ask their providers and ModuleFallback, which answer with what has come. Call it on the engine's thread, such
       as from a work source's Pump. Between two runs, they go on in the next, as a part of it. }
@@ -675,12 +681,13 @@ type
     property HostEnvironment: UnicodeString read FHostEnvironment write FHostEnvironment;
     { the capability decisions of the run (GocciaScript's capability audit, docs/capability-audit.md): the Function
       constructor's, a ShadowRealm's, an eval's, and what the host reports through Audit, each at the script's call
-      site. A sink that raises ends the run past every handler (gaHostAbort). Set before Run }
+      site. A sink that raises ends the run past every handler (gaHostAbort); an EGocciaHostStop comes out of Run.
+      Set before Run }
     property AuditSink: TGocciaCapabilityAuditSink read FAuditSink write FAuditSink;
     { told of each promise rejected with no handler that has none once the ready promise callbacks have run and no
       unhandledrejection listener of the script's has cancelled its event. The rejection is the host's from then on, so
       FailOnUnhandledRejection does not see it. An exception it raises ends the run as one of a host's function does }
-    property OnUnhandledRejection: TGocciaRejectionEvent read FOnUnhandledRejection write FOnUnhandledRejection;
+    property OnUnhandledRejection: TGocciaRejectionEvent read FOnUnhandledRejection write SetOnUnhandledRejection;
     { the engine's own audit sink could not take an event, which ended the operation with HostAbort (Aborted =
       gaHostAbort) before anything else ended it: reset when Run (and RunArtifact) starts, set by Run, which keeps it
       only for a run it returns as gaHostAbort, and by the test and benchmark suites (RunTests, RunBenchmarks) that run
@@ -803,9 +810,9 @@ implementation
 
 uses
   Math, Goccia.Typed, Goccia.FileUtils, Goccia.TimingUtils, Goccia.BigInteger, Goccia.Temporal.TimeZone, Goccia.Engine, Goccia.Eval,
-  Goccia.Promise, Goccia.Builtins, Goccia.BigIntV, Goccia.ObjModel, Goccia.FFI, Goccia.Fetch, Goccia.FetchHandler, Goccia.Compiler, Goccia.Sandbox, Goccia.Profile, Goccia.Profiler.Compile, Goccia.Weak,
+  Goccia.Promise, Goccia.Builtins, Goccia.BigIntV, Goccia.ObjModel, Goccia.FFI, Goccia.Fetch, Goccia.FetchDevice.Protocol, Goccia.FetchHandler, Goccia.Compiler, Goccia.Sandbox, Goccia.Profile, Goccia.Profiler.Compile, Goccia.Weak,
   Goccia.HeapSnapshot, Goccia.Thrown, Goccia.Bytecode.Profile, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.FileExtensions, Goccia.RegExpV{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF},
-  Goccia.NumberBits, Goccia.ThreadState;
+  Goccia.NativeLimits, Goccia.NumberBits, Goccia.ThreadState;
 
 var
   { the Math.random seeds InstallHost made in this process (FreshRandomSeed's count), shared by every engine thread }
@@ -1288,15 +1295,16 @@ begin
     Result := ThrowTypeError('A module loader answers with source text, bytes, undefined or a promise of one of them');
 end;
 
-{ the error V as the reason that a module cannot be had }
-procedure FailModuleAnswer(V: TValue; var AAnswer: TGocciaModuleProviderAnswer);
+{ the thrown value in the root AThrown as the reason that a module cannot be had }
+procedure FailModuleAnswer(AThrown: Integer; var AAnswer: TGocciaModuleProviderAnswer);
 var Thrown: TThrownError;
 begin
   AAnswer := Default(TGocciaModuleProviderAnswer);
   AAnswer.Kind := mpaFailed;
   Thrown := Default(TThrownError);
-  AAnswer.ErrorMessage := ThrownText(V);
-  if Goccia.Thrown.DescribeThrown(V, Thrown) and Thrown.IsError then
+  AAnswer.ErrorMessage := ThrownText(RootAt(AThrown));
+  Goccia.Thrown.DescribeThrown(RootAt(AThrown), Thrown);
+  if Thrown.IsError then
   begin
     AAnswer.ErrorName := Thrown.Name;
     AAnswer.ErrorMessage := Thrown.Text;
@@ -1314,7 +1322,7 @@ begin
     if AbortKind <> 0 then Exit(False);
     PushRoot(Pending);
     Pending := VUndefined;
-    FailModuleAnswer(RootAt(TempTop - 1), Answer);
+    FailModuleAnswer(TempTop - 1, Answer);
     PopRoots(1);
   end;
   Goccia.HostAPI.SupplyModule(Name, Answer);
@@ -1325,7 +1333,9 @@ function ModuleRefused(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean
 var Answer: TGocciaModuleProviderAnswer;
 begin
   ARes := VUndefined;
-  FailModuleAnswer(AArgs[1], Answer);
+  PushRoot(AArgs[1]);
+  FailModuleAnswer(TempTop - 1, Answer);
+  PopRoots(1);
   Goccia.HostAPI.SupplyModule(StrToUnicode(StrOf(SelfData)), Answer);
   Result := True;
 end;
@@ -1383,6 +1393,23 @@ begin
   try
     if (V <> VUndefined) and not IsCallable(V) then raise ValueError(gvsRefused, 'A fetch handler is a function');
     SetFetchHandlerFunction(V);
+  finally
+    FState.EndUse(Use);
+  end;
+end;
+
+function TGocciaEngine.NetAllows(const AURL, AMethod, AAddress: string): Boolean;
+var Use: TEngineUse;
+begin
+  GetValues;
+  BeginUse(Use);
+  try
+    try
+      Result := FetchDeviceDestinationAllowed(FCapabilities, AURL, AMethod, AAddress);
+    except
+      { a limit of the call that this one is inside of }
+      on ENativeWorkStopped do raise FTable.ScriptError;
+    end;
   finally
     FState.EndUse(Use);
   end;
@@ -1791,6 +1818,24 @@ begin
   try
     FOnModuleWarning := Value;
     ModuleWarningHook := Value;
+  finally
+    FState.EndUse(Use);
+  end;
+end;
+
+procedure TGocciaEngine.ApplyRejectionSink;
+begin
+  if Assigned(FOnUnhandledRejection) then SetRejectionSink(TellRejection) else SetRejectionSink(nil);
+end;
+
+{ also for a run under way, whose own callback may take itself away }
+procedure TGocciaEngine.SetOnUnhandledRejection(const AEvent: TGocciaRejectionEvent);
+var Use: TEngineUse;
+begin
+  BeginUse(Use);
+  try
+    FOnUnhandledRejection := AEvent;
+    ApplyRejectionSink;
   finally
     FState.EndUse(Use);
   end;
@@ -3702,7 +3747,7 @@ procedure TGocciaEngine.ApplyHostHooks;
 begin
   KeepAsyncContext;
   SetConsoleSink(FOnConsole);
-  if Assigned(FOnUnhandledRejection) then SetRejectionSink(TellRejection) else SetRejectionSink(nil);
+  ApplyRejectionSink;
   if Assigned(FAuditSink) then AuditHook := AuditFromScript else AuditHook := nil;
 end;
 

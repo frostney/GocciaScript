@@ -1055,6 +1055,14 @@ begin
   AEngine.Engine.SetFetchHandler(AHandler);
 end;
 
+procedure DoNetAllows(const AEngine: TGocciaEngineObject; const AUrl, AMethod, AAddress: UnicodeString;
+  out AAllowed: Boolean);
+begin
+  if not IsNetMethod(string(AMethod)) then
+    Invalid('method', 'is none that fetch has');
+  AAllowed := AEngine.Engine.NetAllows(string(AUrl), string(AMethod), string(AAddress));
+end;
+
 { ---- modules ---- }
 
 procedure DoDefineModule(const AEngine: TGocciaEngineObject; const AName: UnicodeString;
