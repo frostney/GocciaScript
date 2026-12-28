@@ -152,8 +152,8 @@ is not observed. Once the file's tests have run without an error, `TGocciaEngine
 at idle and describes it (`SnapshotDescribe`). Objects are therefore checked in their **final file state**, not their
 state at the assertion: writing inside `expect()` would write a running frame.
 
-Each object costs its own engine, so a test that repeats a call until it is compiled compares the results inside the
-loop and gives `expect()` the first difference, once per case
+Each written object costs an engine of its own, so a test that repeats a call until it is compiled compares the
+results inside the loop and gives `expect()` the first difference, once per case
 (`tests/language/arguments/length/without-object.js`).
 
 After the file's engine is freed, each written object is restored by `TGocciaEngine.HeapSnapshotVerify` in a fresh
