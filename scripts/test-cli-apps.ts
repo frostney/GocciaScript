@@ -25851,7 +25851,7 @@ await section("Runner: a deadline that elapses while a fetch is pending ends the
     port: 0,
     async fetch(request) {
       // `/soon` answers just inside a 500 ms deadline; everything else long
-      // after it.
+      // after it, and after NESTED_RUN_TIMEOUT.
       await Bun.sleep(new URL(request.url).pathname === "/soon" ? 400 : 5000);
       return new Response("late", { status: 200 });
     },
@@ -26246,7 +26246,8 @@ await section("Runner sandbox mode: every host-set ceiling reports itself as one
     if (memory.stdout !== "memory:resource-limit:false")
       throw new Error(`Sandbox mode memory ceiling should classify as a resource limit, got:\n${memory.combined}`);
 
-    // The exit code is not the assertion.
+    // The script may still run out of its own time after its last line, so
+    // the exit code is not checked.
     const timeout = runSandboxKinds(timeoutTree, ["--compat-while-loops", NESTED_RUN_TIMEOUT]);
     if (!containsLine(timeout.stdout, "timeout:timeout:false"))
       throw new Error(`Sandbox mode deadline should classify as a timeout, got:\n${timeout.combined}`);
