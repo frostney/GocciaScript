@@ -233,19 +233,20 @@ export function verifySandboxFileEncoding(runner = RUNNER): void {
  * writes the same text to stdout or stderr, once per route: the console methods, print, --print, an uncaught error's
  * report, the REPL's echo, and the test runner's and the benchmark runner's lines. Its bytes under a UTF-8 locale are
  * compared with the text, and those under C, ISO-8859-1 and ISO-8859-15 with what each code page has for the UTF-8
- * run's characters. Not on Windows, where there is no locale variable and console text is UTF-8. */
+ * run's characters. On Windows, where there is no locale variable and console text is UTF-8, the UTF-8 run is the only
+ * one. */
 export function verifyConsoleLocaleEncoding(): void {
-  if (process.platform === "win32") return;
   const text = String.raw`a\uD800b\uDC00|\u00E9|\u20AC|\u{1F600}|\uFFFD|\uDC00\uD800`;
   const shown = "a\uFFFDb\uFFFD|\u00E9|\u20AC|\u{1F600}|\uFFFD|\uFFFD\uFFFD";
   const latin9 = new Map([["\u20AC", 0xa4]]);
   // the byte each code page writes for a character of `shown`: its own, or `?`
-  const locales: [string, (character: string) => number][] = [
+  const locales: [string, (character: string) => number][] = process.platform === "win32" ? [] : [
     [ASCII_LOCALE.LC_ALL, (c) => (c <= "\x7f" ? c.charCodeAt(0) : 0x3f)],
     [LATIN1_LOCALE.LC_ALL, (c) => (c <= "\xff" ? c.charCodeAt(0) : 0x3f)],
     [LATIN9_LOCALE.LC_ALL, (c) => latin9.get(c) ?? (c <= "\xff" ? c.charCodeAt(0) : 0x3f)],
   ];
-  // every console method that prints, once each; only the text is compared, not the time timeLog and timeEnd add
+  // every console method that prints, console.log also with a format, and console.timeEnd also for a timer that has
+  // ended, which prints a warning; only the text is compared, not the time timeLog and timeEnd add
   const calls = [
     "console.log(t)", 'console.log("%s", t)', "console.info(t)", "console.debug(t)", "console.warn(t)",
     "console.error(t)", "console.trace(t)", "console.assert(false, t)", "console.dir(t)", "console.table(t)",

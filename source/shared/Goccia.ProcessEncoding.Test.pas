@@ -221,14 +221,14 @@ const
   CODE_PAGES: array[0..2] of TSystemCodePage = (CP_ASCII, CP_LATIN1, CP_LATIN9);
 var
   CodePage: TSystemCodePage;
-  Lead, Trail, Pair: string;
+  Lead, Trail, Pair, Differing: string;
 begin
+  Pair := Char($D83D) + Char($DE00);
   { made at run time, as in MixedText }
   Lead := '';
   Lead := Lead + Char($D800);
   Trail := '';
   Trail := Trail + Char($DC00);
-  Pair := Char($D83D) + Char($DE00);
   for CodePage in CODE_PAGES do
   begin
     Expect<string>(WrittenBytes(Char($FFFD), CodePage)).ToBe('3f');
@@ -242,10 +242,10 @@ begin
   Expect<string>(WrittenBytes('a' + Lead + 'b', CP_UTF8)).ToBe('61 ef bf bd 62');
 
   { what each code page has beside ASCII, U+00A4 and the euro sign differ }
-  Pair := Char($0085) + Char($00E9) + Char($00A4) + Char($20AC);
-  Expect<string>(WrittenBytes(Pair, CP_ASCII)).ToBe('3f 3f 3f 3f');
-  Expect<string>(WrittenBytes(Pair, CP_LATIN1)).ToBe('85 e9 a4 3f');
-  Expect<string>(WrittenBytes(Pair, CP_LATIN9)).ToBe('85 e9 3f a4');
+  Differing := Char($0085) + Char($00E9) + Char($00A4) + Char($20AC);
+  Expect<string>(WrittenBytes(Differing, CP_ASCII)).ToBe('3f 3f 3f 3f');
+  Expect<string>(WrittenBytes(Differing, CP_LATIN1)).ToBe('85 e9 a4 3f');
+  Expect<string>(WrittenBytes(Differing, CP_LATIN9)).ToBe('85 e9 3f a4');
 end;
 {$ENDIF}
 
