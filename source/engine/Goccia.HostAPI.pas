@@ -2365,8 +2365,8 @@ begin
 end;
 
 { an address as MockModules keys it: its whole text, U+0001 included, with ASCII letters in either case alike, so a
-  consumer that spells a file in another case gets its mock as before (docs/testing-api.md) and two names that differ
-  in any other code unit stay apart }
+  consumer that spells a file in another case gets its mock, where FindMock finds both names to be one file, and two
+  names that differ in any other code unit stay apart }
 function MockKey(const Address: UnicodeString): UnicodeString;
 begin
   Result := LowerCase(Address);
