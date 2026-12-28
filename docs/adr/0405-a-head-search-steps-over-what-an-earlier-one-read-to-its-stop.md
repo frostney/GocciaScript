@@ -52,13 +52,19 @@ Three designs were compared:
   whether a `>` closes a generic function type's parameters, before a line break and a `(`; whether a name takes an
   `extends` on the next line; and whether the group before a `=>` in a return type held a function type's parameters
   (ADR 0401). The last also needs the tokens of a group stepped over whole. A search that asks one of them there keeps
-  nothing more and runs once more, stepping over nothing an earlier search kept.
+  nothing more and runs once more, stepping over nothing an earlier search kept, neither groups nor template literals.
+- **Whether a group can be parameters is kept with it.** After the `:` of a conditional the reader asks whether the group
+  before it can be an arrow function's parameters (ADR 0401). The first tokens of the group tell, so the search that reads
+  them keeps the answer with the group or the span, and a later one needs no second run for it.
 - **The B.3.5 search steps over no span.** It does not stop at an unmatched bracket inside another, so each bracket an
   earlier one passed is a whole group to it, or one that reaches the end. At its own depth it ends at a `)`, but reads
   on past a `]` or a `}`, as before: to end it there too would save reading the text after the nest's levels again, but
   changes which error a source with brackets of mixed kinds gets.
-- **The error is the one it was.** The message, line and column of each error, and whether warning recovery skips a
-  loop, stay what they were.
+- **The error is the one a search that steps over nothing gives.** The message, line and column of each error, and
+  whether warning recovery skips a loop, stay what they were, but where stepping over a group misled a search before: the
+  reader then took a group whose tokens it had not read for an empty one. So
+  `for (let a = () => { for (let b ! x [ c ? async (x): [ a / b, ) => => await /}/, 1 ] ] } ; ; ) {}` is now reported at
+  its first `=`.
 
 ## Consequences
 
@@ -66,8 +72,8 @@ Three designs were compared:
   is reported in time that grows with the source, with each loop option and under warning recovery. So is one in a
   nest of `var x = init in obj` heads without their `]`, in a nest that mixes these levels with each other or with
   closed ones, and in one whose levels each leave a type open.
-  `scripts/test-cli-parser.ts` compares one parse of 200 levels with eight of 25 for these shapes, and checks the
-  error and its place.
+  `scripts/test-cli-parser.ts` compares one parse of a nest with eight of one an eighth as deep for these shapes, and
+  checks the error and its place.
 - **The bound.** The searches of a nest of D heads read each token once between them, plus, for each span stepped
   over, a constant number of tokens and a copy of the brackets left open in it. Those are at most the open brackets
   of the levels inside, so the copies are at most of the order of D² small records. The parse's nesting limit of
@@ -79,6 +85,9 @@ Three designs were compared:
 - A nest is still read again by each search where each level asks one of the four questions above of tokens stepped
   over. The first three take a malformed type in every level, the last an arrow function whose return type ends in a
   group that an inner search read.
+- The bound is that of the searches. Where each level also holds an arrow function whose parameters' defaults hold the next
+  level, `[c ? (x) : (y = …) => 1` say, and leaves a bracket open, the scan that tells an arrow function from a group
+  reads what is inside it at each level, before any search, as before this change.
 - The two binary searches of the lexed `/` tokens (`SlashRun`) stay one pair for each bracket that has a group or a
   span, as in ADR 0388. Their number falls with the brackets the searches read, and this change adds no structure
   for them.

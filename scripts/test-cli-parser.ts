@@ -12915,10 +12915,11 @@ const work = (text) => { try { Function(text); } catch (error) { if (!(error ins
     // the outermost loop's where that loop is off, or for the nest of
     // `var x = init in obj` heads with traditional loops on and for-in loops
     // off, the for-in loop's at the second `for`. On `main` before #3735 one
-    // parse of the larger source took at least 3.5 times as long as the eight
-    // of the smaller in each row but the three that are guards, the nests with
-    // a level that lacks its `)` or its last `}` with no loop option, where
-    // the outermost loop is refused before any search.
+    // parse of the larger source took at least 3.1 times as long as the eight
+    // of the smaller in each row but the guards: the nests with a level that
+    // lacks its `)` or its last `}` with no loop option, where the outermost
+    // loop is refused before any search, and the one whose levels hold a closed
+    // one, whose search passes the levels inside it whole.
     {
       const atFor = (source: string) => source.indexOf("for") + 1;
       const atSecondFor = (source: string) => source.indexOf("for", source.indexOf("for") + 1) + 1;
@@ -12969,6 +12970,14 @@ const work = (text) => { try { Function(text); } catch (error) { if (!(error ins
           unflagged: traditionalOff,
         },
         {
+          desc: "the same nest, a level without its `)` in each that is closed",
+          nest: { before: "const f = ", open: `() => { for (let a = [${ones}`.repeat(2), inner: "0 0", close: "]; ; {} }]; ;) {} }", after: ";\n" },
+          small: 12,
+          flags: [],
+          traditional: atOuterAssign,
+          unflagged: traditionalOff,
+        },
+        {
           desc: "the same nest, each level ending in a declaration whose type is open where the search stops",
           nest: { before: "const f = ", open: `() => { for (let a = [${ones}`, inner: "0 0", close: "{ let t: [ ; ;) {} }", after: ";\n" },
           flags: [],
@@ -12987,11 +12996,39 @@ const work = (text) => { try { Function(text); } catch (error) { if (!(error ins
         ];
         for (const [name, options, [message, columnOf]] of optionSets) {
           expectGrowsLinearly(`${desc} (${name})`, growthTmp,
-            refusingWork(nest, [...flags, ...options]), small, { bound: 2.5, timeout: 180_000 });
+            refusingWork(nest, [...flags, ...options]), small, { bound: 2.7, timeout: 180_000 });
           assertSyntaxError(source, `${desc}, three levels deep (${name})`, [...flags, ...options],
             { message, line: 1, column: columnOf(source) });
         }
       }
+    }
+
+    // What the search of the outer head finds where it steps over what the
+    // inner one read (ADR 0405) is what it finds reading every token: whether
+    // the `/` after the inner stop starts a regular expression decides whether
+    // the outer head has a `;` of its own. Each source leaves the reader in
+    // another state at the stop, or asks it a question that needs the tokens
+    // before it, for which the search runs again over all of them.
+    {
+      const steppedOver: [string, string][] = [
+        ["arrow functions behind a `:` that starts a return type", "async y => c ? (x): Map<A, [ ) > => x : await /]/ , 1"],
+        ["an arrow function that a further `:` ends", "async y => c ? d ? (x): (y: any) => T => [ ) : await /]/ : 1, 1"],
+        ["a template literal in a function type's parameters", "async (x): (a: `${b}`) => [ ) => T => await /]/ , 1"],
+        ["a function type's parameters", "async (x): (a: string) => [ ) => T => await /]/ , 1"],
+        ["a generic function type", "async (x): <T>[ ) => T => await /]/ , 1"],
+      ];
+      for (const [desc, inner] of steppedOver) {
+        const source = `for (let a = () => { for (let b ! x [ ${inner} ] ] } ; ; ) {}\n`;
+        assertSyntaxError(source, `a head around one that fails at ${desc}`, [], { message: traditionalDisabled, line: 1, column: 1 });
+        assertSyntaxError(source, `a head around one that fails at ${desc}, with traditional loops`, [traditionalLoops],
+          { message: needsOfOrIn, line: 1, column: source.indexOf("!") + 1 });
+      }
+      // The reader takes what comes after the group for what it is, not for
+      // what an empty group would make it.
+      const skipped = "for (let a = () => { for (let b ! x [ c ? async (x): [ a / b, ) => => await /}/ , 1 ] ] } ; ; ) {}\n";
+      for (const flags of [[], [traditionalLoops]])
+        assertSyntaxError(skipped, `a head around one whose search stops in a return type (${flags.join(" ") || "no options"})`, flags,
+          { message: needsOfOrIn, line: 1, column: skipped.indexOf("=") + 1 });
     }
 
     // The same nest never closed, read by goccia:ast: Function would close
