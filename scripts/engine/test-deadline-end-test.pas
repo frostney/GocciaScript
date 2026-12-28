@@ -21,10 +21,10 @@ program TestDeadlineEndTest;
   deadline unchanged and before its stores. There it holds the timer's lock, and a move of the deadline waits for
   the lock, so the stores are made before the move and the clear that goes with the move takes them. Every timer
   thread keeps the lock, before its stores, until a move waits for it (LimitTimerKeepsLockMs), and the first test
-  ends meanwhile, in a file with a deadline: the move that ends the test's deadline must be counted as one that
-  waited (LimitTimerMoveWaits). An engine whose move does not wait for the lock, or whose timer thread does not take
-  it, clears first and gets the fire in the next test. In every case the next test waits until the timer thread is
-  past its stores before it does anything, so a fire that is still to come lands in it.
+  ends meanwhile, in a file with a deadline: the move that ends the test's deadline must be counted, once the next
+  test runs, as the one that waited (LimitTimerMoveWaits). An engine whose move does not wait for the lock, or whose
+  timer thread does not take it, clears first and gets the fire in the next test. In every case the next test waits
+  until the timer thread is past its stores before it does anything, so a fire that is still to come lands in it.
 
   A fire of the file's deadline. When a test's deadline ends, the file's deadline is back in force, and its fire must
   not be lost to the clear that ends the test's. The system can suspend the engine's thread right after it has moved
@@ -94,6 +94,8 @@ type
 var
   { the bodies that returned from untilTimerHolds with the timer thread holding its fire, and those that gave up }
   HeldCount, GaveUpCount: Integer;
+  { LimitTimerMoveWaits once the timer thread was past its stores for the first test's deadline }
+  MoveWaitsAtLetGo: LongInt;
   { the bodies that asked for the wait after the next move, and the second tests that ran }
   AwaitCount, SecondRanCount: Integer;
   Failures: string;
@@ -125,6 +127,9 @@ begin
     Sleep(1);
   if LimitTimerHolding <> 0 then
     Inc(GaveUpCount);
+  { read here, before the end of this test's own deadline: on a busy machine that one can come too, and the move that
+    ends it then waits as well }
+  MoveWaitsAtLetGo := LimitTimerMoveWaits;
   AValue := VUndefined;
   Result := True;
 end;
@@ -172,6 +177,7 @@ begin
   else
     LimitTimerKeepsLockMs := 0;
   MoveWaits := LimitTimerMoveWaits;
+  MoveWaitsAtLetGo := MoveWaits;
   try
     Engine := TGocciaEngine.Create;
     Engine.TestMode := True;
@@ -196,15 +202,15 @@ begin
     Aborted := gaNone;
     Engine.RunTests(Json, Err, Aborted);
     Got := Format('aborted=%d, %d bodies saw the timer hold and %d gave up, %d moves waited for the lock, ' +
-      'results %s %s', [Ord(Aborted), HeldCount, GaveUpCount, LimitTimerMoveWaits - MoveWaits, string(Json),
+      'results %s %s', [Ord(Aborted), HeldCount, GaveUpCount, MoveWaitsAtLetGo - MoveWaits, string(Json),
       string(Err)]);
     if Aborted <> gaNone then
       Result := 'a fire after the test''s body ended should not end the run: ' + Got
     else if (HeldCount <> 1) or (GaveUpCount <> 0) then
       Result := 'the timer thread should hold its fire in the first test (a build without threads has no timer ' +
         'thread): ' + Got
-    else if AKeepsLock and (LimitTimerMoveWaits - MoveWaits <> 1) then
-      Result := 'the move that ends the first test''s deadline, and no other, should wait for the lock: ' + Got
+    else if AKeepsLock and (MoveWaitsAtLetGo - MoveWaits <> 1) then
+      Result := 'the move that ends the first test''s deadline should wait for the lock, once: ' + Got
     else if Pos('TIMEOUT after', Json) > 0 then
       Result := 'no test should fail as a timeout: ' + Got
     else if AThrows and ((Pos('"passed":1', Json) = 0) or (Pos('"failed":1', Json) = 0) or
