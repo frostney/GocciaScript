@@ -333,7 +333,7 @@ script's input decides, with no safe point between its steps (`ArrayPushReserved
 the boundaries `Intl.Segmenter`'s `segment` lists, `Array.prototype.concat`'s result when it appends an array's
 elements at once, the values list of `Promise.all`, `Promise.allSettled` and `Promise.any`, the `errors` list
 `AggregateError` builds from an iterable, the keys `Object.keys`, `Reflect.ownKeys`, `for...in` and their relatives
-list, the parts of `split`, the matches of a `match` with the `g` flag, the values `sort` and a typed array's `from`
+list, the parts of `split`, the matches of a `match` with the `g` flag, the parts of `Intl`'s `formatToParts`, the values `sort` and a typed array's `from`
 and `filter` collect, and an array `JSON.parse` reads with the records its reviver needs; each of these loops but
 `concat`'s and those of `JSON.parse`, `match` and a `split` by a RegExp, which look once in 1,024 steps, and
 `Promise.race`'s, also polls the limits at each step; `ArrayPushChecked` and `ThrowMemoryLimit` throw the refusal), a `Map`'s or `Set`'s entries

@@ -25010,20 +25010,21 @@ await section("Instruction budget: a spread charges each value and each hole of 
   try {
     const failures: string[] = [];
     const file = join(tmp, "spread.js");
-    const cases: [string, string, string][] = [
-      ["holes", "const a = Array(10000);", ""],
-      ["a value among holes", "const a = Array(10000); a[5000] = 1;", ""],
-      ["values", "const a = Array(10000).fill(7);", "--max-instructions=22000"],
+    // the units that are too few, and enough; `fill` spends 10,000 of its own
+    const cases: [string, string, number, number][] = [
+      ["holes", "const a = Array(10000);", 9000, 11000],
+      ["a value among holes", "const a = Array(10000); a[5000] = 1;", 9000, 11000],
+      ["values", "const a = Array(10000).fill(7);", 19000, 22000],
     ];
-    for (const [label, setup, enough] of cases) for (const jit of ["0", "1"]) {
+    for (const [label, setup, tooFew, enough] of cases) for (const jit of ["0", "1"]) {
       writeFileSync(file, `${setup}\nconsole.log([...a].length);\n`);
       const env = { ...process.env, GOCCIA_JIT: jit, GOCCIA_JIT_HOT: "1" };
-      for (const [limit, passes] of [[enough || "--max-instructions=11000", true], ["--max-instructions=9000", false]] as const) {
-        const run = spawnSync([RUNNER, limit, "--output=json", file], { stdout: "pipe", stderr: "pipe", timeout: 60_000, env });
+      for (const [limit, passes] of [[enough, true], [tooFew, false]] as const) {
+        const run = spawnSync([RUNNER, `--max-instructions=${limit}`, "--output=json", file], { stdout: "pipe", stderr: "pipe", timeout: 60_000, env });
         const json = JSON.parse(run.stdout.toString());
         const got = json.ok ? json.stdout.trim() : json.error?.type;
         if (got !== (passes ? "10000" : "InstructionLimitError"))
-          failures.push(`a spread of 10,000 ${label} with ${limit}, GOCCIA_JIT=${jit}: got ${JSON.stringify(got)}`);
+          failures.push(`a spread of 10,000 ${label} with ${limit} units, GOCCIA_JIT=${jit}: got ${JSON.stringify(got)}`);
       }
     }
     if (failures.length > 0) throw new Error(failures.join("\n"));
