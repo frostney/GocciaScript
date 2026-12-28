@@ -8,7 +8,8 @@ program PendingStepsTest;
   thread ends a wait early, once. A stop request, a time limit and an instruction limit end a direct call, a callback
   and a wait, and take the work that was left with them; the time a step waits is not on the engine's time limit. An
   uncaught error of a callback is RunPending's result and leaves the other work in place. A fetch outlives the call that
-  started it. Each entry puts the host's floating-point settings back. Run is as it was, before steps and after them,
+  started it. Each entry puts the host's floating-point settings back, and an engine that is made leaves
+  those of later threads alone. Run is as it was, before steps and after them,
   and a deterministic engine keeps its virtual clock. A call that has no room for its arguments, or whose values are of
   an engine that its set-up replaces, is refused, and a globals module may be added between steps. An exception of the
   host's console goes through an entry and leaves none of its calls behind. The JavaScript host environment is there for a
@@ -23,6 +24,7 @@ uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes, SysUtils, Math, HTTPClient.Types, Goccia.TimingUtils,
   Goccia.Capabilities,
+  Goccia.Clone,
   Goccia.Core,
   Goccia.Embed,
   Goccia.FetchTransport,
@@ -1181,6 +1183,65 @@ begin
   end;
 end;
 
+type
+  { Notes the settings it starts with, and leaves the usual ones for the threads after it (Free Pascal starts a thread
+    with those that SetExceptionMask and SetRoundMode stored last, on whichever thread) }
+  TSettingsThread = class(TThread)
+  public
+    Mask: TFPUExceptionMask;
+    Rounding: TFPURoundingMode;
+    procedure Execute; override;
+  end;
+
+const
+  USUAL_MASK = [exDenormalized, exUnderflow, exPrecision];
+
+procedure TSettingsThread.Execute;
+begin
+  Mask := GetExceptionMask;
+  Rounding := GetRoundMode;
+  SetExceptionMask(USUAL_MASK);
+  SetRoundMode(rmNearest);
+end;
+
+function StartsWithTheUsualSettings: Boolean;
+var Thread: TSettingsThread;
+begin
+  Thread := TSettingsThread.Create(False);
+  try
+    Thread.WaitFor;
+    Result := (Thread.Mask = USUAL_MASK) and (Thread.Rounding = rmNearest);
+  finally
+    Thread.Free;
+  end;
+end;
+
+{ making an engine, and a clone's following of one, masks the exceptions on its own thread: a thread that starts later
+  gets neither that mask nor the host's rounding }
+procedure CheckLaterThreads;
+var Mask: TFPUExceptionMask; Rounding: TFPURoundingMode; Host: THost; Made, Cloned: Boolean;
+begin
+  Mask := GetExceptionMask;
+  Rounding := GetRoundMode;
+  Host := nil;
+  try
+    { the usual settings for the threads to come, and the host's here }
+    SetExceptionMask([exPrecision]);
+    SetRoundMode(rmUp);
+    StartsWithTheUsualSettings;
+    Host := THost.Create;
+    Made := StartsWithTheUsualSettings;
+    Cloned := Host.Engine.Cloned;
+  finally
+    SetExceptionMask(Mask);
+    SetRoundMode(Rounding);
+    Host.Free;
+  end;
+  Check(Made, 'an engine that is made should leave the settings of later threads alone');
+  Check(Cloned = (EngineCloningSupported and (GetEnvironmentVariable('GOCCIA_CLONE') = '1')),
+    'GOCCIA_CLONE=1 should clone the engine');
+end;
+
 { Run runs to its end on the virtual clock, the work that steps left included, and steps go on from there }
 procedure CheckRun;
 var Host: THost; R: TGocciaRunResult; Began: Double; Err: UnicodeString; Value: TValue;
@@ -1615,6 +1676,7 @@ begin
   Part('callback errors', @CheckCallbackErrors);
   Part('fetch', @CheckFetch);
   Part('floating point', @CheckFloatingPoint);
+  Part('later threads', @CheckLaterThreads);
   Part('Run', @CheckRun);
   Part('deterministic', @CheckDeterministic);
   Part('refused calls', @CheckRefusedCalls);
