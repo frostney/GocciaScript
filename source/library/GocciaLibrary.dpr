@@ -35,6 +35,7 @@ uses
   Goccia.Embed,
   Goccia.EngineFault,
   Goccia.EngineSwitch,
+  {$IFDEF GOCCIA_FAULT_INJECTION}Goccia.FaultInjection,{$ENDIF}
   Goccia.FloatingPoint,
   Goccia.Handles,
   Goccia.SourcePipeline,
@@ -431,6 +432,9 @@ var
 begin
   Cleaned := False;
   try
+    {$IFDEF GOCCIA_FAULT_INJECTION}
+    InjectFaultAt('thread-cleanup');
+    {$ENDIF}
     RunThreadvarCleanups;
     Cleaned := True;
   except
@@ -947,6 +951,9 @@ begin
   Result := nil;
   if ACode = nil then
     Exit;
+  {$IFDEF GOCCIA_FAULT_INJECTION}
+  InjectFaultAt('new-callback');
+  {$ENDIF}
   Result := THostCallback.Create;
   Result.Code := ACode;
   Result.Data := AData;
@@ -1017,6 +1024,9 @@ var
 begin
   if Callbacks[hcConsole] <> nil then
   begin
+    {$IFDEF GOCCIA_FAULT_INJECTION}
+    InjectFaultAt('console-text');
+    {$ENDIF}
     Method := HostText(AMethod);
     Line := HostText(ALine);
     CallCallback(Self, hcConsole, Call);
@@ -1036,7 +1046,17 @@ var
   end;
 
 begin
-  Event := HostText(UnicodeString(AEvent.ToJSON));
+  try
+    {$IFDEF GOCCIA_FAULT_INJECTION}
+    InjectFaultAt('audit-text');
+    {$ENDIF}
+    Event := HostText(UnicodeString(AEvent.ToJSON));
+  except
+    { the engine makes a stop of any other exception of a sink's }
+    on E: EOutOfMemory do
+      raise ECallbackFailure.Create(GOCCIA_OUT_OF_MEMORY, NewError(GOCCIA_OUT_OF_MEMORY,
+        ['', UnicodeString(E.ClassName + ': ' + E.Message), '', ''], 0, 0, Default(TGocciaHandle)));
+  end;
   CallCallback(Self, hcAudit, Call);
 end;
 

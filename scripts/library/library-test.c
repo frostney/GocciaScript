@@ -2463,7 +2463,11 @@ static void write_console(void) {
   destroy(engine);
 }
 
+/* what the callbacks for a fault have to find */
+static struct settings fault_settings;
+
 static void tell_fault(void *data, const char *message, size_t length) {
+  expect_settings("telling of a fault", fault_settings);
   if (length != strlen(message)) fail("the fault's message has %lu bytes", (unsigned long)length);
   if (strstr(message, "check")) nap(4000);
   printf("%s: %s\n", (const char *)data, message);
@@ -2521,12 +2525,24 @@ __attribute__((noinline)) static void evaluate_guarded(goccia_engine engine, con
 }
 #endif
 
+/* every call of a thread without an engine ends with the library's clean-ups for that thread */
+static void *fail_in_a_clean_up(void *unused) {
+  goccia_config *config;
+  (void)unused;
+  fault_settings = unusual_settings(read_settings());
+  write_settings(fault_settings);
+  WORKS(goccia_config_new, &config);
+  return NULL;
+}
+
 /* never returns: the process ends, or the program's own handler gets what `kind` is (library-test.sh has what is to come) */
 static void cause_fault(const char *kind, int guarded) {
   static char first[] = "first engine", second[] = "second engine";
   char source[100];
   goccia_config *config;
   goccia_engine engine, other;
+  pthread_t thread;
+  fault_settings = read_settings();
   WORKS(goccia_config_new, &config);
   WORKS(goccia_config_allow, config, GOCCIA_CAPABILITY_NET, SIZED("127.0.0.1"));
   engine = create_with(config);
@@ -2539,6 +2555,8 @@ static void cause_fault(const char *kind, int guarded) {
   } else if (!strcmp(kind, "of-a-thread")) {
     /* GOCCIA_FAULT_INJECTION has the thread that makes the request cause it */
     snprintf(source, sizeof source, "fetch('http://127.0.0.1:9/').catch(() => {})");
+  } else if (!strcmp(kind, "of-a-clean-up")) {
+    snprintf(source, sizeof source, "__gocciaInjectFault('invalid-pointer@thread-cleanup')");
   } else {
     snprintf(source, sizeof source, "try { __gocciaInjectFault('%s') } catch {}", kind);
   }
@@ -2555,7 +2573,51 @@ static void cause_fault(const char *kind, int guarded) {
 #endif
   lib.goccia_unref(evaluate(engine, source));
   if (!strcmp(kind, "of-a-thread")) nap(5000);
+  if (!strcmp(kind, "of-a-clean-up")) {
+    start(&thread, fail_in_a_clean_up, NULL);
+    THREADS(pthread_join(thread, NULL));
+  }
   fail("the engine went on after the fault %s", kind);
+}
+
+/* the system has no memory for a text that a callback is to get, or for the callback: the call says so, no callback is
+   told, and the engine is whole */
+static void run_out_of_memory(void) {
+  static const char MESSAGE[] = "EOutOfMemory: injected";
+  struct log console = {0}, audit = {0}, late = {0};
+  goccia_engine engine = create(), other = create();
+  WORKS(goccia_on_console, engine, log_console, &console, clean_log);
+  WORKS(goccia_on_audit, engine, log_audit, &audit, clean_log);
+  expect(engine, GOCCIA_OUT_OF_MEMORY,
+         "__gocciaInjectFault('out-of-memory@console-text'); try { console.log('lost') } catch { globalThis.caught = 1 }", MESSAGE);
+  expect_log(&console, "");
+  expect_held(engine, 0);
+  expect(engine, GOCCIA_OK, "console.log('next'); typeof caught", "undefined");
+  expect_log(&console, "log:next;");
+  expect(engine, GOCCIA_OUT_OF_MEMORY,
+         "__gocciaInjectFault('out-of-memory@audit-text'); try { fetch('https://example.com/').catch(() => { caught = 1 }) }"
+         " catch { globalThis.caught = 1 }", MESSAGE);
+  expect_log(&audit, "");
+  expect_held(engine, 0);
+  expect(engine, GOCCIA_OK, "fetch('https://example.com/').catch(() => {}); console.log('last'); typeof caught", "undefined");
+  if (!strstr(audit.text, "example.com")) fail("the audit of a fetch is: %s", audit.text);
+  expect_log(&console, "log:last;");
+  /* a callback that could not be set is not there, and its data stays the program's */
+  expect(other, GOCCIA_OK, "__gocciaInjectFault('out-of-memory@new-callback'); 1", "1");
+  FAILS_ONCE(GOCCIA_OUT_OF_MEMORY, goccia_on_audit, other, log_audit, &late, clean_log);
+  expect(other, GOCCIA_OK, "__gocciaInjectFault('out-of-memory@new-callback'); fetch('https://example.com/').catch(() => {}); 1", "1");
+  FAILS_ONCE(GOCCIA_OUT_OF_MEMORY, goccia_on_unhandled_rejection, other, log_rejection, &late, clean_log);
+  expect(other, GOCCIA_OK, "Promise.reject(1); 1", "1");
+  expect_log(&late, "");
+  if (late.cleaned) fail("the data of a callback that was not set was cleaned up");
+  WORKS(goccia_on_unhandled_rejection, other, log_rejection, &late, clean_log);
+  expect(other, GOCCIA_OK, "Promise.reject(2); 1", "1");
+  expect_log(&late, "rejection:2;");
+  destroy(engine);
+  destroy(other);
+  if (console.cleaned != 1 || audit.cleaned != 1 || late.cleaned != 1)
+    fail("%d, %d and %d clean-ups", console.cleaned, audit.cleaned, late.cleaned);
+  puts("without memory for a callback's text, the call says so and the engine goes on");
 }
 
 static void *watch(void *seconds) {
@@ -2603,6 +2665,10 @@ int main(int argc, char **argv) {
     return 0;
   }
   if (bytecode_path && strcmp(bytecode_path, "--fault") == 0) cause_fault(argc > 3 ? argv[3] : "", argc > 4);
+  if (bytecode_path && strcmp(bytecode_path, "--out-of-memory") == 0) {
+    run_out_of_memory();
+    return 0;
+  }
 #ifdef LINKED
   printf("loaded at program start; ");
 #else

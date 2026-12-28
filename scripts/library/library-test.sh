@@ -3,7 +3,7 @@
 # With an engine program (build/engine/goccia) it also checks that the program computes what the library has to, and with
 # GocciaBundler in build/ that the library runs what that compiles.
 # Usage: library-test.sh [<engine program>]
-#        library-test.sh --faults    only what a program is told of an engine fault, with the library of goccia-fault-injection
+#        library-test.sh --faults    only what a program is told of an engine fault or of too little memory, with the library of goccia-fault-injection
 # CC names the C compiler, cc by default.
 set -euo pipefail
 
@@ -54,9 +54,12 @@ fault() {
 if [[ "$engine" == --faults ]]; then
   message='EInvalidPointer in <libgoccia>: Invalid pointer operation'
   fault invalid-pointer "first engine: $message"$'\n'"second engine: $message"
+  # its callbacks run under the settings of the thread that met it
+  fault of-a-clean-up "first engine: $message"$'\n'"second engine: $message"
   # its callback takes longer than a write of the engine's own report may
   message="the engine's injected check failed"
   fault engine-check "first engine: $message"$'\n'"second engine: $message"
+  "$directory/library-test-loaded$suffix" "$directory/$library" --out-of-memory
   # What the processor refuses is the program's own, on Windows an exception that its handlers get and elsewhere a signal,
   # whether the engine causes it, a callback of the program's or a thread of the library's. No callback is told. The
   # shell has 139 for a process that ends with an access violation's code on Windows, or with SIGSEGV; macOS can send

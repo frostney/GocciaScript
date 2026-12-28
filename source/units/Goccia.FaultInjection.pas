@@ -33,6 +33,11 @@ unit Goccia.FaultInjection;
                                  begins a request; or
                                  "shutdown", as an application ends
 
+  __gocciaInjectFault('kind@site') has the next arrival at the site cause it,
+  once, on whichever thread arrives. The shared library has sites of its own
+  (GocciaLibrary): "console-text" and "audit-text", where it copies a text for
+  a callback, and "new-callback", where it makes room for one.
+
   The kinds, each a real fault raised the way the engine's own bugs raise it:
 
     access-violation   a write through a nil pointer: a hardware fault the
@@ -54,8 +59,10 @@ unit Goccia.FaultInjection;
     engine-check       one of the engine's own integrity checks failing
                        (StopOnEngineCheck), which stops without raising
 
-  and one that is no fault: "mark" writes `injected mark` to the calling
-  thread's stdout at once, so a test can tell that the code calling it ran }
+  and two that are no faults: "out-of-memory" raises EOutOfMemory, as an
+  allocation that the system refuses does; "mark" writes `injected mark` to the
+  calling thread's stdout at once, so a test can tell that the code calling it
+  ran }
 
 {$I Goccia.inc}
 {$C+}
@@ -66,12 +73,12 @@ interface
 const
   FAULT_INJECTION_VARIABLE = 'GOCCIA_FAULT_INJECTION';
 
-{ Raises the fault AKind names; an unknown kind is an ordinary exception, so a
+{ Raises the fault AKind names, or has the site after its "@" do so; an unknown kind is an ordinary exception, so a
   test that misspells one fails as an ordinary error instead of passing. }
 procedure CauseInjectedFault(const AKind: string);
 
-{ Causes the fault GOCCIA_FAULT_INJECTION asks for when it names ASite;
-  otherwise returns. }
+{ Causes the fault that CauseInjectedFault left for ASite, or the one GOCCIA_FAULT_INJECTION asks for when it names
+  ASite; otherwise returns. }
 procedure InjectFaultAt(const ASite: string);
 {$ENDIF}
 
@@ -86,10 +93,14 @@ uses
 var
   { a nil pointer the optimizer cannot see through }
   GNowhere: PLongInt = nil;
+  { the request that waits for its site: a test leaves one while no other thread arrives at that site }
+  GWaiting: string = '';
 
 procedure CauseInjectedFault(const AKind: string);
 begin
-  if AKind = 'access-violation' then
+  if Pos('@', AKind) > 0 then
+    GWaiting := AKind
+  else if AKind = 'access-violation' then
     GNowhere^ := 1
   else if AKind = 'assertion' then
     Assert(False, 'injected assertion')
@@ -97,6 +108,8 @@ begin
     RaiseRuntimeError(204)
   else if AKind = 'stack-overflow' then
     RaiseRuntimeError(202)
+  else if AKind = 'out-of-memory' then
+    raise EOutOfMemory.Create('injected')
   else if AKind = 'mark' then
   begin
     WriteLn(Output, 'injected mark');
@@ -117,13 +130,24 @@ end;
 
 procedure InjectFaultAt(const ASite: string);
 var
-  Request: string;
-  At: Integer;
+  Kind: string;
+
+  function Names(const ARequest: string): Boolean;
+  var
+    At: Integer;
+  begin
+    At := Pos('@', ARequest);
+    Result := (At > 0) and (Copy(ARequest, At + 1, Length(ARequest)) = ASite);
+    if Result then
+      Kind := Copy(ARequest, 1, At - 1);
+  end;
+
 begin
-  Request := GetEnvironmentVariable(FAULT_INJECTION_VARIABLE);
-  At := Pos('@', Request);
-  if (At > 0) and (Copy(Request, At + 1, Length(Request)) = ASite) then
-    CauseInjectedFault(Copy(Request, 1, At - 1));
+  if Names(GWaiting) then
+    GWaiting := ''
+  else if not Names(GetEnvironmentVariable(FAULT_INJECTION_VARIABLE)) then
+    Exit;
+  CauseInjectedFault(Kind);
 end;
 {$ENDIF}
 
