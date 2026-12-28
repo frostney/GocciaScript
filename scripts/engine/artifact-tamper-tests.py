@@ -673,7 +673,8 @@ def run_typed_global_case(tmp):
 
 
 def run_throw_kind_case(tmp):
-    """opThrowConst's kind 4 (an enum member with nothing to count from) made 2, an unknown one"""
+    """opThrowConst's kind 4 (an enum member with nothing to count from) made 2, an unknown one; the program's other
+    kind 4, a's check that its value is a Number, String, Symbol or BigInt, comes after every member's definition"""
     ts = os.path.join(tmp, 'throw.ts')
     gbc = os.path.join(tmp, 'throw.gbc')
     open(ts, 'w').write('const one = (): number => 1;\nenum E { a = one(), b }\nconsole.log(E.b);\n')
@@ -683,8 +684,8 @@ def run_throw_kind_case(tmp):
     data = open(gbc, 'rb').read()
     kind4 = struct.pack('<I', OP_THROWCONST | (4 << 24))
     hits = [m.start() for m in re.finditer(re.escape(kind4), data)]
-    if len(hits) != 1:
-        return 'found opThrowConst of kind 4 %d times, expected once' % len(hits)
+    if len(hits) != 2:
+        return 'found opThrowConst of kind 4 %d times, expected twice' % len(hits)
     for kind, want_ok in ((4, True), (2, False)):
         ins = struct.pack('<I', OP_THROWCONST | (kind << 24))
         open(gbc, 'wb').write(data[:hits[0]] + ins + data[hits[0] + 4:])

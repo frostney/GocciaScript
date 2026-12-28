@@ -221,6 +221,7 @@ type
     function IsIdentifier(const AIndex: Integer;
       const AName: string): Boolean;
     function IsLiteralText(const AIndex: Integer): Boolean;
+    function IsPropertyName(const AIndex: Integer): Boolean;
   end;
 
 function TTokenCursor.IsType(const AIndex: Integer;
@@ -241,6 +242,15 @@ end;
 function TTokenCursor.IsLiteralText(const AIndex: Integer): Boolean;
 begin
   Result := IsType(AIndex, gttString) or IsType(AIndex, gttTemplate);
+end;
+
+{ Whether the keyword at AIndex names a property, after `.` or `?.`, as in
+  `o.import("./x.js")` and `o?.export`. Comments and line breaks are no
+  tokens, and a private name such as `#import` is an identifier. }
+function TTokenCursor.IsPropertyName(const AIndex: Integer): Boolean;
+begin
+  Result := IsType(AIndex - 1, gttDot) or
+    IsType(AIndex - 1, gttOptionalChaining);
 end;
 
 procedure AddReference(var AReferences: TGocciaLiteralReferences;
@@ -385,11 +395,15 @@ begin
   I := 0;
   while I <= High(Cursor.Tokens) do
   begin
+    { A property named import, export or new loads nothing. }
+    if Cursor.IsPropertyName(I) then
+    begin
+      Inc(I);
+      Continue;
+    end;
     case Cursor.Tokens[I].TokenType of
       gttImport:
-        if Cursor.IsType(I - 1, gttDot) then
-          { A property named import. }
-        else if Cursor.IsType(I + 1, gttLeftParen) then
+        if Cursor.IsType(I + 1, gttLeftParen) then
           AddDynamic(I + 1)
         else if Cursor.IsType(I + 1, gttDot) then
         begin

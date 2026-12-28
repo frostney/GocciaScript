@@ -62,6 +62,7 @@ type
     procedure TestUnicodeEscapeOverflowRaisesLexerError;
     procedure TestTokenSpansUseUTF16CodeUnitOffsets;
     procedure TestGroupRecordAnswersOnlyForTheTokensItPaired;
+    procedure TestTruncationLogAnswersHowManyTokensSurvived;
     procedure TestIdentifierNameTextFollowsSourceIdentifierRules;
     procedure AssertTokenLines(const AToken: TGocciaToken;
       const AStartLine, AColumn, AEndLine: Integer);
@@ -112,6 +113,8 @@ begin
     TestTokenSpansUseUTF16CodeUnitOffsets);
   Test('A group record answers only for the two tokens it paired',
     TestGroupRecordAnswersOnlyForTheTokensItPaired);
+  Test('The truncation log answers how many tokens survived since a stamp',
+    TestTruncationLogAnswersHowManyTokensSurvived);
   Test('Identifier name text follows the source identifier rules',
     TestIdentifierNameTextFollowsSourceIdentifierRules);
   Test('A string that spans lines starts at its quote',
@@ -237,6 +240,66 @@ begin
     Expect<Integer>(Tokens.GroupClose(0)).ToBe(-1);
     Expect<Integer>(Tokens.GroupClose(2)).ToBe(-1);
     Expect<Integer>(Tokens.GroupClose(5)).ToBe(-1);
+  finally
+    Tokens.Free;
+  end;
+end;
+
+procedure TLexerTests.TestTruncationLogAnswersHowManyTokensSurvived;
+var
+  Tokens: TGocciaTokenList;
+  First, Second, Third, BeforeReset: Integer;
+
+  procedure AddTokensUpTo(const ACount: Integer);
+  begin
+    while Tokens.Count < ACount do
+      Tokens.Add(gttIdentifier, 'a', Tokens.Count, Tokens.Count + 1);
+  end;
+
+begin
+  Tokens := TGocciaTokenList.Create(nil);
+  try
+    AddTokensUpTo(8);
+    // No truncation since a stamp: every token seen then is still there.
+    First := Tokens.TruncationStamp;
+    Expect<Integer>(Tokens.KeptSince(First)).ToBe(High(Integer));
+
+    // A deep truncation, then a shallow one: a stamp from before both
+    // answers with the fewest kept, one between them with the shallow one.
+    Tokens.Delete(7);
+    Tokens.Truncate(5);
+    Second := Tokens.TruncationStamp;
+    Expect<Integer>(Tokens.KeptSince(First)).ToBe(5);
+    Expect<Integer>(Tokens.KeptSince(Second)).ToBe(High(Integer));
+    AddTokensUpTo(8);
+    Tokens.Delete(7);
+    Third := Tokens.TruncationStamp;
+    Expect<Integer>(Tokens.KeptSince(First)).ToBe(5);
+    Expect<Integer>(Tokens.KeptSince(Second)).ToBe(7);
+    Expect<Integer>(Tokens.KeptSince(Third)).ToBe(High(Integer));
+
+    // A shallow truncation, then a deeper one: the deeper answers for every
+    // stamp before it.
+    Tokens.Truncate(3);
+    Expect<Integer>(Tokens.KeptSince(First)).ToBe(3);
+    Expect<Integer>(Tokens.KeptSince(Second)).ToBe(3);
+    Expect<Integer>(Tokens.KeptSince(Third)).ToBe(3);
+
+    // A truncation that removes nothing is none.
+    Third := Tokens.TruncationStamp;
+    Tokens.Truncate(3);
+    Tokens.Truncate(9);
+    Expect<Integer>(Tokens.TruncationStamp).ToBe(Third);
+
+    // Reset keeps none of the tokens.
+    AddTokensUpTo(6);
+    BeforeReset := Tokens.TruncationStamp;
+    Tokens.Reset;
+    Expect<Integer>(Tokens.KeptSince(BeforeReset)).ToBe(0);
+    Expect<Integer>(Tokens.KeptSince(First)).ToBe(0);
+    AddTokensUpTo(4);
+    Expect<Integer>(Tokens.KeptSince(Tokens.TruncationStamp)).ToBe(
+      High(Integer));
   finally
     Tokens.Free;
   end;
