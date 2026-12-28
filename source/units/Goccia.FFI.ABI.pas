@@ -634,8 +634,9 @@ begin
   else
   begin
     AGPRCount := 8;
-    StackOffset := StackAppend(AStackOffset, APlan.TypeDescriptor.Size,
-      APlan.TypeDescriptor.Alignment, 8);
+    { On Darwin a scalar can leave the offset at any byte, and clang passes such an aggregate as eight-byte integers,
+      whatever its own alignment. Elsewhere the offset is a multiple of eight already. }
+    StackOffset := StackAppend(AStackOffset, APlan.TypeDescriptor.Size, 8, 8);
     AppendPlacement(APlan.Placements, fpkStack, -1, StackOffset, 0,
       APlan.TypeDescriptor.Size);
   end;
