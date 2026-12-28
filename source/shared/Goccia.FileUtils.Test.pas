@@ -88,6 +88,9 @@ type
     procedure TestReadFileBytesRefusesDirectoryWithPathAndReason;
     procedure TestReadStreamHandleBytesSizedPathLimitAndPosition;
     procedure TestEmbeddedNulPathIsRefusedByHostFileCalls;
+    procedure TestUnpairedSurrogatePathIsRefusedByHostFileCalls;
+    procedure TestHostPathIsMalformed;
+    procedure TestExpandHostFileNameKeepsAMalformedSegment;
   public
     procedure SetupTests; override;
     procedure BeforeEach; override;
@@ -267,6 +270,15 @@ begin
     TestResolveHostRealPathTellsMissingFromPresent);
   Test('Host file calls refuse a path with an embedded NUL instead of truncating it',
     TestEmbeddedNulPathIsRefusedByHostFileCalls);
+  Test('Host file calls refuse a path with an unpaired surrogate instead of ' +
+    'reaching the file named without it or with U+FFFD in its place',
+    TestUnpairedSurrogatePathIsRefusedByHostFileCalls);
+  Test('HostPathIsMalformed finds a NUL or an unpaired surrogate anywhere ' +
+    'in a path, and a surrogate pair is a character',
+    TestHostPathIsMalformed);
+  Test('ExpandHostFileName makes a path with a NUL or an unpaired surrogate ' +
+    'absolute without folding away the segment that holds it',
+    TestExpandHostFileNameKeepsAMalformedSegment);
   {$IFDEF UNIX}
   Test('ResolveHostRealPath reports a link loop, and a path below one, as ' +
     'unresolved rather than missing',
@@ -2492,6 +2504,188 @@ begin
     ReplaceTarget + '.tmp', Bytes, ErrorMessage)).ToBe(False);
   Expect<string>(ErrorMessage).ToBe(HOST_PATH_MALFORMED_REASON);
   Expect<Boolean>(HostFileExists(ReplaceTarget)).ToBe(False);
+end;
+
+procedure TFileUtilsTests.TestHostPathIsMalformed;
+const
+  HIGH_SURROGATE = Char($D800);
+  HIGHEST_HIGH = Char($DBFF);
+  LOW_SURROGATE = Char($DC00);
+  HIGHEST_LOW = Char($DFFF);
+  CHARACTERS: array[0..5] of Char = (#0, HIGH_SURROGATE, HIGHEST_HIGH,
+    LOW_SURROGATE, HIGHEST_LOW, #0);
+var
+  I: Integer;
+begin
+  Expect<Boolean>(HostPathIsMalformed('')).ToBe(False);
+  Expect<Boolean>(HostPathIsMalformed('./a.js')).ToBe(False);
+  Expect<Boolean>(HostPathIsMalformed('./' + Char($00E9) + Char($4E2D) +
+    Char($FFFD) + Char($FFFE) + Char($FFFF) + '.js')).ToBe(False);
+  Expect<Boolean>(HostPathIsMalformed(HIGH_SURROGATE + LOW_SURROGATE)).ToBe(False);
+  Expect<Boolean>(HostPathIsMalformed('./' + HIGHEST_HIGH + HIGHEST_LOW +
+    HIGH_SURROGATE + LOW_SURROGATE + '.js')).ToBe(False);
+  { each malformed code unit at the start, in the middle and at the end }
+  for I := 0 to High(CHARACTERS) do
+  begin
+    Expect<Boolean>(HostPathIsMalformed(CHARACTERS[I] + 'a.js')).ToBe(True);
+    Expect<Boolean>(HostPathIsMalformed('a' + CHARACTERS[I] + '.js')).ToBe(True);
+    Expect<Boolean>(HostPathIsMalformed('a.js' + CHARACTERS[I])).ToBe(True);
+  end;
+  { a low surrogate before a high one, and a high one before a pair }
+  Expect<Boolean>(HostPathIsMalformed('a' + LOW_SURROGATE + HIGH_SURROGATE)).ToBe(True);
+  Expect<Boolean>(HostPathIsMalformed('a' + HIGH_SURROGATE + HIGH_SURROGATE +
+    LOW_SURROGATE)).ToBe(True);
+  Expect<Boolean>(HostPathIsMalformed('a' + HIGH_SURROGATE + LOW_SURROGATE +
+    LOW_SURROGATE)).ToBe(True);
+  Expect<Boolean>(HostPathIsWellFormed('a' + HIGH_SURROGATE + 'b')).ToBe(False);
+end;
+
+procedure TFileUtilsTests.TestExpandHostFileNameKeepsAMalformedSegment;
+const
+  HIGH_SURROGATE = Char($D800);
+  FOLDED = '/../b.txt';
+var
+  Base: string;
+begin
+  Base := IncludeTrailingPathDelimiter(HostCurrentDirectory);
+  { a `..` after the segment would drop it and name b.txt; kept, every later
+    check still sees the malformed code unit }
+  Expect<string>(ExpandHostFileName('x' + HIGH_SURROGATE + FOLDED)).ToBe(
+    Base + 'x' + HIGH_SURROGATE + FOLDED);
+  Expect<string>(ExpandHostFileName('x' + #0 + FOLDED)).ToBe(
+    Base + 'x' + #0 + FOLDED);
+  Expect<Boolean>(HostPathIsMalformed(ExpandHostFileName(
+    'x' + HIGH_SURROGATE + FOLDED))).ToBe(True);
+  { what comes before the segment is expanded as any path is: a `..` there
+    folds, and a root-relative path takes the drive on Windows }
+  Expect<string>(ExpandHostFileName('d/../e/x' + HIGH_SURROGATE + FOLDED)).ToBe(
+    IncludeTrailingPathDelimiter(ExpandFileName('d/../e/')) + 'x' +
+    HIGH_SURROGATE + FOLDED);
+  Expect<string>(ExpandHostFileName('/x' + HIGH_SURROGATE + '.js')).ToBe(
+    IncludeTrailingPathDelimiter(ExpandFileName('/')) + 'x' + HIGH_SURROGATE +
+    '.js');
+  {$IFDEF MSWINDOWS}
+  { a drive-relative path keeps its drive, expanded against that drive's
+    working directory }
+  Expect<string>(ExpandHostFileName('D:bad' + HIGH_SURROGATE)).ToBe(
+    IncludeTrailingPathDelimiter(ExpandFileName('D:')) + 'bad' +
+    HIGH_SURROGATE);
+  {$ENDIF}
+  { a well-formed path is folded as before }
+  Expect<string>(ExpandHostFileName('x' + FOLDED)).ToBe(
+    ExpandFileName('x' + FOLDED));
+  Expect<Boolean>(Pos('..', ExpandHostFileName('x' + FOLDED)) = 0).ToBe(True);
+end;
+
+procedure TFileUtilsTests.TestUnpairedSurrogatePathIsRefusedByHostFileCalls;
+const
+  HIGH_SURROGATE = Char($D800);
+  LOW_SURROGATE = Char($DC00);
+  REPLACEMENT = Char($FFFD);
+  LONE: array[0..1] of Char = (HIGH_SURROGATE, LOW_SURROGATE);
+var
+  Bytes: TBytes;
+  DirPath, ErrorMessage, RealPath, Surrogate, SurrogateDir: string;
+  Entries: THostDirectoryEntries;
+  Raised: Boolean;
+  I: Integer;
+  {$IFDEF MSWINDOWS}
+  Handle: THandle;
+  {$ENDIF}
+begin
+  { the file named without the surrogate, and the one named with U+FFFD in
+    its place: a conversion that drops it or replaces it reaches one of them }
+  CreateTempFile('pre-e.txt');
+  CreateTempFile('pre-' + REPLACEMENT + 'e.txt');
+  CreateTempDir('sub-d');
+  CreateTempDir('sub-' + REPLACEMENT + 'd');
+  for I := 0 to High(LONE) do
+  begin
+    Surrogate := FTempDir + PathDelim + 'pre-' + LONE[I] + 'e.txt';
+    DirPath := FTempDir + PathDelim + 'sub-' + LONE[I] + 'd';
+    SurrogateDir := DirPath + PathDelim + 'new';
+    Expect<Boolean>(HostPathIsMalformed(Surrogate)).ToBe(True);
+    Expect<Boolean>(HostFileExists(Surrogate)).ToBe(False);
+    Expect<Boolean>(HostDirectoryExists(DirPath)).ToBe(False);
+    Expect<Boolean>(UTF8HostFileExists(Surrogate)).ToBe(False);
+    Expect<Boolean>(HostPathIsRegularFile(Surrogate)).ToBe(False);
+    Expect<Boolean>(HostPathNamesRegularFile(Surrogate)).ToBe(False);
+    Expect<Boolean>(HostPathIsSymlink(Surrogate)).ToBe(False);
+    Expect<Boolean>(ListHostDirectory(DirPath, Entries)).ToBe(False);
+    Expect<Boolean>(ForceHostDirectories(SurrogateDir)).ToBe(False);
+    { no file holds the name, on Windows too, where NTFS would open one }
+    Expect<Integer>(Ord(ResolveHostRealPath(Surrogate, RealPath))).ToBe(
+      Ord(hrpMissing));
+    Expect<string>(RealPath).ToBe('');
+
+    Expect<Integer>(Ord(ReadRegularHostFileBytes(Surrogate, Bytes,
+      ErrorMessage))).ToBe(Ord(rhfFailed));
+    Expect<string>(ErrorMessage).ToBe(HOST_PATH_MALFORMED_REASON);
+
+    Raised := False;
+    try
+      ReadFileBytes(Surrogate);
+    except
+      on E: EFOpenError do
+        Raised := True;
+    end;
+    Expect<Boolean>(Raised).ToBe(True);
+
+    Raised := False;
+    try
+      WriteUTF8FileText(Surrogate, 'should-not-write');
+    except
+      on E: EFCreateError do
+        Raised := True;
+    end;
+    Expect<Boolean>(Raised).ToBe(True);
+
+    SetLength(Bytes, 2);
+    Bytes[0] := Ord('o');
+    Bytes[1] := Ord('k');
+    Expect<Boolean>(ReplaceHostFile(Surrogate, Surrogate + '.tmp', Bytes,
+      ErrorMessage)).ToBe(False);
+    Expect<string>(ErrorMessage).ToBe(HOST_PATH_MALFORMED_REASON);
+  end;
+  {$IFDEF MSWINDOWS}
+  { NTFS holds a name with the lone surrogate itself, and CreateFileW opens
+    it: made here through the system, the file is still not one any host
+    call reaches }
+  Surrogate := FTempDir + PathDelim + 'lone-' + HIGH_SURROGATE + '.txt';
+  Handle := CreateFileW(PWideChar(UnicodeString(Surrogate)), GENERIC_WRITE, 0,
+    nil, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
+  Expect<Boolean>(Handle <> INVALID_HANDLE_VALUE).ToBe(True);
+  CloseHandle(Handle);
+  Expect<Boolean>(GetFileAttributesW(PWideChar(UnicodeString(Surrogate))) <>
+    INVALID_FILE_ATTRIBUTES).ToBe(True);
+  Expect<Boolean>(HostFileExists(Surrogate)).ToBe(False);
+  Expect<Boolean>(UTF8HostFileExists(Surrogate)).ToBe(False);
+  Expect<Boolean>(HostPathIsRegularFile(Surrogate)).ToBe(False);
+  Expect<Boolean>(HostPathNamesRegularFile(Surrogate)).ToBe(False);
+  Expect<Integer>(Ord(ResolveHostRealPath(Surrogate, RealPath))).ToBe(
+    Ord(hrpMissing));
+  Expect<Integer>(Ord(ReadRegularHostFileBytes(Surrogate, Bytes,
+    ErrorMessage))).ToBe(Ord(rhfFailed));
+  Raised := False;
+  try
+    ReadSharedHostFileBytes(Surrogate);
+  except
+    on E: EFOpenError do
+      Raised := True;
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
+  { removed through the system, as it was made: the test library lists a
+    directory in 8-bit names, which cannot spell this one }
+  Expect<Boolean>(DeleteFileW(PWideChar(UnicodeString(Surrogate)))).ToBe(True);
+  {$ENDIF}
+  { neither file was written, nor a directory made below either }
+  Expect<Integer>(Length(ReadFileBytes(FTempDir + PathDelim + 'pre-e.txt'))).ToBe(0);
+  Expect<Integer>(Length(ReadFileBytes(FTempDir + PathDelim + 'pre-' +
+    REPLACEMENT + 'e.txt'))).ToBe(0);
+  Expect<Boolean>(HostDirectoryExists(FTempDir + PathDelim + 'sub-d' +
+    PathDelim + 'new')).ToBe(False);
+  Expect<Boolean>(HostDirectoryExists(FTempDir + PathDelim + 'sub-' +
+    REPLACEMENT + 'd' + PathDelim + 'new')).ToBe(False);
 end;
 
 begin

@@ -1,7 +1,9 @@
 name: Nightly
 
 # Publishes the rolling `nightly` prerelease from the build artifacts of the
-# newest CI run that succeeded for a push to main.
+# newest CI run that succeeded on main: one for a push, or one started by hand
+# on the branch main, which runs the same jobs. A newer push cancels only push
+# runs, so on a busy day the one started by hand can be the only one to finish.
 #
 # It runs on a schedule, the pattern T3 Code uses: every three hours it asks
 # whether that newest passing commit is ahead of the commit the last nightly
@@ -58,22 +60,25 @@ jobs:
         shell: bash
     steps:
       # Which build to publish, and whether there is anything new: the newest
-      # CI run that succeeded for a push to main on a commit with main's
-      # workflow files, and whether its commit is ahead of (or diverged from)
-      # the one the `nightly` release names.
+      # CI run that succeeded, for a push or started by hand on main, on a
+      # commit with main's workflow files, and whether its commit is ahead of
+      # (or diverged from) the one the `nightly` release names.
       - name: Find the newest passing build
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # The newest commit on main with a successful CI run for its
-          # push, found by walking main's commits newest first and asking
-          # for each one's runs by SHA. The runs list cannot be trusted
-          # for this: filtered by status=success it once answered with a
-          # run six days old, and unfiltered its "newest 100" reached back
-          # two months and missed the passing runs of the day, so the
-          # nightly skipped newer builds or picked an expired one.
+          # The newest commit on main with a successful CI run, for its push
+          # or started by hand on main, found by walking main's commits
+          # newest first and asking for each one's runs by SHA. A run started
+          # by hand on another branch or a tag does not count, even when that
+          # points at a commit of main. The runs list cannot be trusted
+          # to find that commit: filtered by status=success it once
+          # answered with a run six days old, and unfiltered its "newest
+          # 100" reached back two months and missed the passing runs of the
+          # day, so the nightly skipped newer builds or picked an expired
+          # one.
           # Assigned on its own line so a failed request stops the step
           # (set -e) instead of leaving the loop below with nothing to
           # check and reporting that nothing has passed.
@@ -100,8 +105,8 @@ jobs:
           RUN=""
           PASSED=0
           for SHA in $SHAS; do
-            RUN="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${SHA}&event=push&per_page=20" \
-              --jq '[.workflow_runs[] | select(.conclusion == "success")] | sort_by(.created_at) | last | select(. != null) | "\(.id) \(.head_sha)"')"
+            RUN="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${SHA}&per_page=100" \
+              --jq '[.workflow_runs[] | select(.conclusion == "success" and (.event == "push" or (.event == "workflow_dispatch" and .head_branch == "main")))] | sort_by(.created_at) | last | select(. != null) | "\(.id) \(.head_sha)"')"
             if [ -z "$RUN" ]; then
               continue
             fi
@@ -128,9 +133,12 @@ jobs:
           echo "head_sha=${HEAD_SHA}" >> "$GITHUB_OUTPUT"
 
           # CI keeps build artifacts for one day. A passing run older than
-          # that has nothing left to publish, however far ahead it is.
+          # that has nothing left to publish, however far ahead it is. Only
+          # the builds count: the gocciascript-release-* copies live longer and
+          # are not what is published, and the FFI fixture libraries, uploaded
+          # later, expire after the builds.
           LIVE="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/artifacts?per_page=100" \
-            --jq '[.artifacts[] | select((.name | startswith("gocciascript-")) and (.expired | not))] | length')"
+            --jq '[.artifacts[] | select((.name | startswith("gocciascript-")) and (.name | test("^gocciascript-(release|ffi-fixture)-") | not) and (.expired | not))] | length')"
           if [ "$LIVE" -eq 0 ]; then
             echo "The build artifacts of CI run ${RUN_ID} (${HEAD_SHA::8}) have expired: nothing to publish until a newer run passes."
             echo "skip=true" >> "$GITHUB_OUTPUT"

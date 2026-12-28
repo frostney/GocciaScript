@@ -22,9 +22,9 @@ const
   { a handler PC is packed with its kind into an int32 at a suspension (PC or Kind shl 28) }
   MAX_CODE_LEN = 1 shl 27;
 
-procedure VerifyCode(T: PFuncTemplate);
+procedure VerifyCode(T: PFuncTemplate; IsBodyOfCall: Boolean);
 var
-  PC, A, B, C, CS, N, Target, I: Integer;
+  PC, A, B, C, CS, N, Target, I, Steps: Integer;
   Ins_: QWord;
   Op: TOp;
   Depth: array of Integer;
@@ -163,6 +163,14 @@ var
     end;
   end;
 
+  { one instruction more: the run's limits stop a pass over the body of a function that is called }
+  procedure Step; inline;
+  begin
+    if not IsBodyOfCall then Exit;
+    Dec(Steps);
+    if Steps <= 0 then CheckCompileLimits(Steps);
+  end;
+
   procedure Visit(At, D: Integer);
   begin
     if Depth[At] = -1 then
@@ -176,18 +184,12 @@ var
   end;
 
 begin
+  { (0: a function of a few instructions looks at the limits once) }
+  Steps := 0;
   if T^.CodeLen > MAX_CODE_LEN then Reject(T, -1, 'code too long');
   if T^.EntryPC <> 0 then Reject(T, -1, 'entry not at the first instruction');
-  { the baseline JIT's callee fill needs two registers past the parameters (the compiler leaves six) }
-  if T^.NumParams + 2 > T^.MaxRegs then Reject(T, -1, Format('%d parameters in %d registers', [T^.NumParams, T^.MaxRegs]));
-  if T^.Name = nil then Reject(T, -1, 'no name');
   for I := 0 to High(T^.CallSites) do
     if T^.CallSites[I].Text = nil then Reject(T, -1, 'call site without text');
-  if T^.IsDerived and not T^.IsClassCtor then Reject(T, -1, 'derived but not a class constructor');
-  if T^.IsClassCtor and (T^.IsArrow or T^.IsGenerator or T^.IsAsync) then
-    Reject(T, -1, 'class constructor that is an arrow, a generator or async');
-  if T^.IsAsync and not T^.IsGenerator and ((T^.AsyncReg < 0) or (T^.AsyncReg >= T^.MaxRegs)) then
-    Reject(T, -1, 'async function without its promise register');
   T^.Loaded := True;
   T^.Trusting := False;
   SetLength(Users, Length(T^.ICs));
@@ -196,6 +198,7 @@ begin
   DeclSeen := False;
   for PC := 0 to T^.CodeLen - 1 do
   begin
+    Step;
     Ins_ := T^.Code[PC];
     Op := InsOp(Ins_);
     A := InsA(Ins_);
@@ -419,7 +422,7 @@ begin
     end;
     if Op in KIND_TRUSTING_OPS then T^.Trusting := True;
     { a suspension keeps every register (its live count, a compiler proof, becomes 0: all of them), unless the bytes
-      are this engine's own (LoadArtifact's KeepSuspensionLiveness) }
+      are this engine's own (LoadArtifact's aloKeepSuspensionLiveness) }
     if (Op in [opYield, opAwait, opYieldStar, opYieldStarAsync, opGenStart]) and not KeepLiveness then
       T^.Code[PC] := Ins(Op, A, B, 0);
   end;
@@ -441,6 +444,7 @@ begin
   Visit(0, 0);
   while WorkTop > 0 do
   begin
+    Step;
     Dec(WorkTop);
     PC := Work[WorkTop];
     Ins_ := T^.Code[PC];

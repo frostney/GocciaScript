@@ -202,6 +202,9 @@ type
     // two runs with the same first and last serial hold the same tokens, and so
     // do all the tokens before the last of them.
     function SlashRun(const AAfter, ABefore: Integer): TGocciaSlashRun;
+    // Whether a template token, one with no substitution included, stands at
+    // or after AIndex.
+    function HasTemplateFrom(const AIndex: Integer): Boolean;
     // Unchecked: AIndex must be below Count.
     function At(const AIndex: Integer): TGocciaToken; inline;
     property Count: Integer read FCount;
@@ -346,6 +349,13 @@ begin
   end;
   Result.First := FSlashSerials[FirstAt];
   Result.Last := FSlashSerials[EndAt - 1];
+end;
+
+function TGocciaTokenList.HasTemplateFrom(const AIndex: Integer): Boolean;
+begin
+  Result := (AIndex < FCount) and (Length(FTemplateTokens) > 0) and
+    (FTemplateTokens[High(FTemplateTokens)]^.FStartOffset >=
+     At(AIndex)^.FStartOffset);
 end;
 
 function TGocciaTokenList.Add(const AType: TGocciaTokenType;

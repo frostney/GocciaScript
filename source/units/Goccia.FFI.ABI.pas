@@ -634,8 +634,10 @@ begin
   else
   begin
     AGPRCount := 8;
+    { On Darwin a scalar can leave the offset at any byte, and clang passes such an aggregate as eight-byte integers,
+      whatever its own alignment. Elsewhere the offset is a multiple of eight already. }
     StackOffset := StackAppend(AStackOffset, APlan.TypeDescriptor.Size,
-      APlan.TypeDescriptor.Alignment, 8);
+      SlotAlignment, SlotAlignment);
     AppendPlacement(APlan.Placements, fpkStack, -1, StackOffset, 0,
       APlan.TypeDescriptor.Size);
   end;
@@ -705,31 +707,35 @@ begin
   Inc(APosition);
 end;
 
+{ Every value of the variadic tail starts at a multiple of eight, whatever its own alignment. The fixed arguments
+  before it can end at any byte. As among the fixed arguments, an HFA is passed by value also above sixteen bytes. }
 procedure CompileDarwinARM64VariadicArgument(
   var APlan: TGocciaFFIArgumentPlan;
   var AStackOffset, AScratchOffset: Integer);
+const
+  SLOT_SIZE = 8;
 var
+  HFAType: TGocciaFFIType;
+  HFAOffsets: THFAOffsets;
   Placement: TGocciaFFIPlacement;
 begin
   Placement.Kind := fpkStack;
   Placement.RegisterIndex := -1;
   Placement.ValueOffset := 0;
+  SetLength(HFAOffsets, 0);
   if APlan.TypeDescriptor.IsAggregate and
-     (APlan.TypeDescriptor.Size > 16) then
+     (APlan.TypeDescriptor.Size > 16) and
+     not CollectHFA(APlan.TypeDescriptor, 0, HFAType, HFAOffsets) then
   begin
     APlan.Indirect := True;
     APlan.IndirectCopyOffset := ScratchAppend(AScratchOffset,
       APlan.TypeDescriptor.Size, 16);
     Placement.Size := SizeOf(Pointer);
-    Placement.StackOffset := StackAppend(AStackOffset, SizeOf(Pointer),
-      SizeOf(Pointer), 8);
   end
   else
-  begin
     Placement.Size := APlan.TypeDescriptor.Size;
-    Placement.StackOffset := StackAppend(AStackOffset,
-      APlan.TypeDescriptor.Size, APlan.TypeDescriptor.Alignment, 8);
-  end;
+  Placement.StackOffset := StackAppend(AStackOffset, Placement.Size, SLOT_SIZE,
+    SLOT_SIZE);
   SetLength(APlan.Placements, 1);
   APlan.Placements[0] := Placement;
 end;
