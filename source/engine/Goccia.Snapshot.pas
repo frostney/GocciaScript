@@ -305,7 +305,7 @@ begin
   if Lazy and not T^.IsClassCtor and (GetSnapshotEager = 0) then
   begin
     New(St);
-    St^.Src := nil;
+    St^ := Default(TLazyStub);
     St^.SnapPos := R.P;
     T^.Lazy := St;
     T^.FastCall := False;
