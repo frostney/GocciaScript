@@ -23157,7 +23157,7 @@ await section("Loader: a relative import in a virtual module names its address, 
       if (result.exitCode !== 0 || missing.length > 0)
         throw new Error(`${label}: exit ${result.exitCode}, missing ${JSON.stringify(missing)} in:\n${out}${result.stderr.toString()}`);
     };
-    // a URI, one with a path, a name with a colon only, a bare name and a bare name with a path
+    // a URI, one with a path, a name with a colon only, a bare name and one with a path
     for (const [prefix, address] of [["mem:/", "mem:/x.js"], ["mem:/deep/", "mem:/deep/x.js"], ["virtual:", "virtual:x.js"],
       ["addr-", "x.js"], ["addr/", "addr/x.js"]]) {
       writeFileSync(main, program(prefix));
@@ -23165,7 +23165,7 @@ await section("Loader: a relative import in a virtual module names its address, 
       const run = spawnSync([resolve(RUNNER), "main.mjs", ...flags, "--allow-read=..", `--audit-log=${audit}`, ...definitions(prefix)],
         { cwd: project, stdout: "pipe", stderr: "pipe" });
       judge(`imports in ${prefix}*`, run, address);
-      // the file is neither read nor judged
+      // the file above the project, whose read a capability allows, is not even judged
       const audited = readFileSync(audit, "utf8");
       if (audited.includes("x.js"))
         throw new Error(`imports in ${prefix}* should ask for no file: ${audited}`);
@@ -23193,6 +23193,15 @@ await section("Loader: a relative import in a virtual module names its address, 
     const show = (name: string) => `import { p } from ${JSON.stringify(name)};\nconsole.log(await p.then((m) => m.default, (e) => e.message));\n`;
     const importer = (specifier: string) => `export const p = import('${specifier}');`;
     const missing = 'Module not found: "./x.js"';
+    // the report shows the address that was looked for, not a file
+    for (const hidden of [[], ["--hide-paths"]]) {
+      writeFileSync(main, 'import "mem:/deep/a.js";\n');
+      const report = spawnSync([resolve(RUNNER), "main.mjs", ...hidden, "--source-type=module", "--module", "mem:/deep/a.js=import './x.js';"],
+        { cwd: project, stdout: "pipe", stderr: "pipe" });
+      const shown = normalizeLineEndings(report.stdout.toString() + report.stderr.toString());
+      if (report.exitCode !== 1 || !shown.includes(missing) || !shown.includes("  Resolved to: mem:/deep/x.js\n"))
+        throw new Error(`the report should show the address (exit ${report.exitCode}, ${hidden}): ${shown}`);
+    }
     // a further realm has its own records and the same rule
     check("a further realm", ["--unsafe-shadowrealm", "--module", "mem:/a.js=export const p = await import('./x.js').then((m) => m.default, (e) => e.message);"],
       'console.log(await new ShadowRealm().importValue("mem:/a.js", "p"));\n', missing);

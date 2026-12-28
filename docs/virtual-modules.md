@@ -167,13 +167,16 @@ Configured names are canonical module addresses. Relative imports inside a
 virtual JavaScript module resolve from that module's address: `./x.js` in
 `mem:/a.js` is `mem:/x.js`, and in a module named `addr` it is `x.js`. When no
 module has that address, the import fails with `Module not found`. It never means
-a file, nor an import map's entry for one. `import.meta.url` returns the canonical
-address, and `import.meta.resolve()` uses the same loader resolution seam.
+a file, nor an alias or import map's entry for one. `import.meta.url` returns the
+canonical address, and `import.meta.resolve()` uses the same loader resolution
+seam.
 
 A virtual module named by a host file path imports the files beside it. The
 loader resolves its parent directory through aliases such as symlinks, junctions
 and Windows short names. The configured filename can name a virtual module even
-when no file exists.
+when no file exists. A `file:` URL as a name is an address like any other URL. A
+name that starts with `<` is not: the engine names code without a file that way,
+such as `<eval>`, and a relative import there starts at the working directory.
 
 Virtual definitions take precedence over import maps and filesystem modules.
 When both a virtual definition and filesystem resolution match, the loader
