@@ -957,7 +957,7 @@ jobs:
           grep -q 'GOCCIA\.SANDBOX\.HOST' "$fixture/symbols"
           if grep -m 3 '\(GOCCIA\.\)\?CLI\.' "$fixture/symbols"; then exit 1; fi
           timeout 120 "$fixture/sandbox-host-nesting-test"
-          GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=64 timeout 180 "$fixture/sandbox-host-nesting-test"
+          GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=64 timeout 300 "$fixture/sandbox-host-nesting-test"
 
       - name: Sandbox runs and their nested runs start as clones of an engine template and print what built engines print
         run: |

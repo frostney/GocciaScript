@@ -26507,7 +26507,7 @@ await section("Runner sandbox mode: every host-set ceiling reports itself as one
   }
 });
 
-await section("Runner sandbox mode: --timeout and --max-instructions hold for a script and its nested runs together (#3742)...", async () => {
+await section("Runner sandbox mode: --timeout, --max-instructions and --max-memory hold for a script and its nested runs together (#3742)...", async () => {
   const tmp = makeNativeTmp();
   try {
     const tree = writeSandboxTree(tmp, {
@@ -26535,6 +26535,31 @@ await section("Runner sandbox mode: --timeout and --max-instructions hold for a 
     const children = count.stdout.split("\n").filter(line => line.startsWith("child")).length;
     if (count.stdout.includes("the whole ran") || !count.combined.includes("instruction limit") || children === 0 || children > 15)
       throw new Error(`Sandbox mode --max-instructions=300000 should end nested runs of 20,000 instructions or more, after ${children}:\n${count.combined}`);
+    // Each program holds 24 MB while the next one runs: the third has no room for them under 64 MiB, and the caller has
+    // its memory again after each.
+    writeFileSync(join(tree, "main.js"), [
+      'import { $, runScript } from "goccia";',
+      "let held = new Array(3000000);",
+      'for (const n of [1, 2]) console.log("child", runScript("/child.js").stdout.trim(), held.length);',
+      'console.log("shell", (await $`goccia /child.js`.nothrow().text()).trim());',
+      "held = null;",
+      'console.log("alone", runScript("/child.js").stdout.trim());',
+    ].join("\n"));
+    writeFileSync(join(tree, "child.js"), [
+      'import { runScript } from "goccia";',
+      "const held = new Array(3000000);",
+      'console.log(runScript("/last.js").failureKind, held.length);',
+    ].join("\n"));
+    writeFileSync(join(tree, "last.js"), "console.log(new Array(3000000).length);\n");
+    const memory = runSandboxKinds(tree, ["--max-memory=64MiB"]);
+    const expectedMemory = [
+      "child resource-limit 3000000 3000000",
+      "child resource-limit 3000000 3000000",
+      "shell resource-limit 3000000",
+      "alone none 3000000",
+    ].join("\n");
+    if (memory.stdout !== expectedMemory)
+      throw new Error(`Sandbox mode --max-memory=64MiB should hold for a script and its nested runs, got:\n${memory.combined}`);
   } finally {
     clean(tmp);
   }

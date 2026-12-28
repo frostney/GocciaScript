@@ -214,6 +214,9 @@ type
     FInstructionBudget: IGocciaInstructionBudget;
     { LimitWithin's }
     FEndsBy: QWord;
+    FHeapShare: THeapShare;
+    { the engine's set-up fitted in it }
+    FFitsShare: Boolean;
     FAllowance: IGocciaInstructionBudget;
     FSetupAborted: TGocciaAbort;
     FSetupAbortFile: UnicodeString;
@@ -374,6 +377,9 @@ type
     procedure SetSandboxContext(Value: TGocciaSandboxContext);
     { the engine's limits set for one entry, use or set-up step, inside what LimitWithin gave it }
     function ArmLimits(AMeasures: Boolean): Boolean;
+    { whether the engine fitted its share of a memory limit (LimitWithin) as its first step began: the abort is
+      recorded when it did not. From then on the limit refuses what the script allocates, as any engine's does }
+    function SetUpFitsShare: Boolean;
     function BudgetInForce: IGocciaInstructionBudget;
     procedure DisarmLimits;
     procedure DropCancelled;
@@ -418,6 +424,7 @@ type
     function PendingEntry(const E: TEntry): TGocciaRunResult;
     { the settings an entry applies to the thread's engine, apart from the import settings, which hold already }
     procedure ApplyEntrySettings;
+    function MemoryInForce: Int64;
     procedure ApplyMemoryLimit;
     procedure TakeLateStop;
     procedure TakeMarks;
@@ -485,11 +492,12 @@ type
       that entry (Goccia.VM RunAbortSignal, nil for none), and a request that stops it stops these too, beside the own
       handles of the entries and uses. Call it between entries }
     procedure FollowStop(const AOuter: IRunAbortSignal);
-    { for such an engine too: what the outer engine gives it of its own time and instructions, for all that it runs
-      together, its set-up steps included. AEndsBy is a GetTickCount64 (0: no end), and AAllowance a budget (nil: none).
+    { for such an engine too: what the outer engine gives it of its own time, instructions and memory, for all that it
+      runs together, its set-up steps included. AEndsBy is a GetTickCount64 (0: no end), AAllowance a budget (nil: none)
+      and AHeapShare the engine's part in the outer engine's memory limit (nil: none), which the caller frees after it.
       The properties below can lower these limits and not raise them. Call it once, before the first set-up step: an
       engine that has them already refuses others with an EGocciaValueError }
-    procedure LimitWithin(AEndsBy: QWord; const AAllowance: IGocciaInstructionBudget);
+    procedure LimitWithin(AEndsBy: QWord; const AAllowance: IGocciaInstructionBudget; AHeapShare: THeapShare);
     { For a host whose use of Values was what it captured AHandle for: a later request of it stops nothing. Without effect
       while an entry or such a use is under way, and when AHandle is not the one captured last. }
     procedure DropAbortHandle(const AHandle: IGocciaAbortHandle);
@@ -1422,7 +1430,7 @@ begin
     Result.LiveBytes := HeapUsedBytes;
     Result.PeakLiveBytes := HeapPeakBytes;
     Result.AllocatedBytes := HeapAllocatedBytes;
-    if FMaxMemory > 0 then Result.LimitBytes := FMaxMemory else Result.LimitBytes := DefaultHeapCeiling;
+    Result.LimitBytes := HeapLimitWithin(MemoryInForce);
     Result.Collections := GCMinorCount + GCMajorCount - FSetUpCollections;
   finally
     FState.EndUse(Use);
@@ -2486,12 +2494,21 @@ begin
   FOuterStop := AOuter;
 end;
 
-procedure TGocciaEngine.LimitWithin(AEndsBy: QWord; const AAllowance: IGocciaInstructionBudget);
+procedure TGocciaEngine.LimitWithin(AEndsBy: QWord; const AAllowance: IGocciaInstructionBudget; AHeapShare: THeapShare);
+var Use: TEngineUse;
 begin
-  if (FEndsBy > 0) or (FAllowance <> nil) then
+  if (FEndsBy > 0) or (FAllowance <> nil) or (FHeapShare <> nil) then
     raise ValueError(gvsRefused, 'The engine has the limits of the engine that it runs inside');
   FEndsBy := AEndsBy;
   FAllowance := AAllowance;
+  FHeapShare := AHeapShare;
+  if FHeapShare = nil then Exit;
+  BeginUse(Use);
+  try
+    SetHeapShare(FHeapShare);
+  finally
+    FState.EndUse(Use);
+  end;
 end;
 
 { the engine's own budget or limit, and never without the allowance: an engine that has both is charged to both }
@@ -2514,8 +2531,9 @@ begin
   Result := NewInstructionBudgetWithin(FMaxInstructions, [FAllowance]);
 end;
 
-{ False when the end that the engine has (LimitWithin) has passed: the abort of a timeout is recorded, and nothing of the
-  step may run, a function of the host's included, which looks at no limit before it is called }
+{ False when the end that the engine has (LimitWithin) has passed, or when the outer engine left it less memory than its
+  set-up takes: the abort is recorded, and nothing of the step may run, a function of the host's included, which looks at
+  no limit before it is called }
 function TGocciaEngine.ArmLimits(AMeasures: Boolean): Boolean;
 var Timeout, Left: Int64;
 begin
@@ -2527,9 +2545,21 @@ begin
     if (Timeout <= 0) or (Timeout > Left) then Timeout := Left;
   end;
   LimitsArm(Timeout, FMaxInstructions, AMeasures, BudgetInForce);
-  if FEndsBy = 0 then Exit(True);
-  LimitEndsBy(FEndsBy);
-  Result := not CompileStopDue(True);
+  if FEndsBy > 0 then
+  begin
+    LimitEndsBy(FEndsBy);
+    if CompileStopDue(True) then Exit(False);
+  end;
+  Result := SetUpFitsShare;
+end;
+
+function TGocciaEngine.SetUpFitsShare: Boolean;
+begin
+  if (FHeapShare = nil) or FFitsShare then Exit(True);
+  ApplyMemoryLimit;
+  Result := HeapWithinCeiling;
+  FFitsShare := Result;
+  if not Result then EndOnMemoryRefusal;
 end;
 
 procedure TGocciaEngine.BindStop(var L: TStopLink; const AHandle: IRunAbortSignal);
@@ -2700,6 +2730,7 @@ begin
   begin
     ApplyMemoryLimit;
     if not FSuiteLimits then LimitsArm(0, 0);
+    if not SetUpFitsShare then Exit(LimitError(gvsMemoryLimit, AbortErrorName, AbortErrorMessage));
     Exit;
   end;
   { a captured abort handle binds after the set-up and is looked at before anything runs, as an entry's is (RunEntered);
@@ -3543,10 +3574,15 @@ begin
   end;
 end;
 
+{ MaxMemory, or the default }
+function TGocciaEngine.MemoryInForce: Int64;
+begin
+  if FMaxMemory > 0 then Result := FMaxMemory else Result := DefaultHeapCeiling;
+end;
+
 procedure TGocciaEngine.ApplyMemoryLimit;
 begin
-  if FMaxMemory > 0 then HeapCeiling := FMaxMemory else HeapCeiling := DefaultHeapCeiling;
-  NurseryFitCeiling;
+  HeapLimitTo(MemoryInForce);
 end;
 
 { the async context between entries, and the host's callbacks as they are now }
@@ -4015,8 +4051,7 @@ begin
       Detail := 'the destination engine could not be set up: ' + Err;
       Exit(ghvFailed);
     end;
-    if FMaxMemory > 0 then HeapCeiling := FMaxMemory else HeapCeiling := DefaultHeapCeiling;
-    NurseryFitCeiling;
+    ApplyMemoryLimit;
     SetActiveProfile(FProfile);
     SetStackPathRoot(FDiagnosticPathRoot);
     SetJSModuleSources(FJSModuleSources);

@@ -24,6 +24,7 @@ uses
   SysUtils,
 
   Goccia.Capabilities,
+  Goccia.Core,
   Goccia.Embed,
   Goccia.HostEnvironment,
   Goccia.InstructionBudget,
@@ -79,12 +80,16 @@ type
     FAuditFailed: Boolean;
     FHostFailed: Boolean;
     { of a nested run: when the time its caller gave it is over (a tick count, 0 none), the instructions that its
-      caller gave it (nil no limit), and how many of them the caller set aside }
+      caller gave it (nil no limit), how many of them the caller set aside, and its share of the
+      memory limit. FCallersShare is the caller's own, when it got that for this run }
     FEndsBy: QWord;
     FAllowance: IGocciaInstructionBudget;
     FSetAside: Int64;
+    FHeapShare, FCallersShare: THeapShare;
+    FCallerRested: Integer;
     procedure TakeCallersLimits;
     procedure GiveBackLimits;
+    procedure EndShares;
     procedure AuditRootClamp(const APath, ABase, ACanonicalPath: string);
     procedure TakeCallersSettings;
     procedure TakeHostsSettings;
@@ -239,7 +244,7 @@ implementation
 
 uses
   Goccia.CapabilityAudit,
-  Goccia.Core,
+  Goccia.Handles,
   Goccia.EngineFault,
   Goccia.Error.Suggestions,
   Goccia.HostAPI,
@@ -331,6 +336,7 @@ begin
   Output.Free;
   Source.Free;
   FResolver.Free;
+  EndShares;
   inherited Destroy;
 end;
 
@@ -419,9 +425,10 @@ end;
 
 { the limits of a nested run, read from its caller's engine, which is the thread's current one. The caller's clock
   goes on while the nested run executes, and the caller pays for its instructions, so that the limits of the run that
-  the host started hold for all of them together. A caller with a budget pays as the nested run spends, also when that
-  budget only counts, and whatever budget the nested run's engine is given; one with a limit of its own sets the
-  instructions aside, as a callback of the nested run may call back into the caller }
+  the host started hold for all of them together. Their memory limits hold for what they hold at the same time, so the
+  caller has the nested run's again when its engine is gone. A caller with a budget pays as the nested run spends, also
+  when that budget only counts, and whatever budget the nested run's engine is given; one with a limit of its own sets
+  the instructions aside, as a callback of the nested run may call back into the caller }
 procedure TGocciaSandboxRun.TakeCallersLimits;
 var
   Left: Int64;
@@ -435,6 +442,15 @@ begin
     if (TimeoutMilliseconds = 0) or (Left < TimeoutMilliseconds) then
       TimeoutMilliseconds := Left;
   end;
+  if HeapShare = nil then
+  begin
+    FCallersShare := THeapShare.Create(nil);
+    SetHeapShare(FCallersShare);
+  end;
+  FHeapShare := THeapShare.Create(HeapShare);
+  { the caller waits in a built-in whose values are all rooted }
+  FCallerRested := HeapRestsAt;
+  HeapRestsAt := TempTop + 1;
   Left := LimitInstructionsLeft;
   Budget := LimitBudget;
   if (Left < 0) and (Budget = nil) then
@@ -454,9 +470,25 @@ begin
   LimitSetAside(Left);
 end;
 
+{ the nested run's engine is gone, and its caller's is current }
+procedure TGocciaSandboxRun.EndShares;
+begin
+  if FHeapShare <> nil then
+  begin
+    HeapRestsAt := FCallerRested;
+    FreeAndNil(FHeapShare);
+    HeapReturns;
+  end;
+  if FCallersShare = nil then
+    Exit;
+  SetHeapShare(nil);
+  FreeAndNil(FCallersShare);
+end;
+
 { after the nested run's engine is gone, which held some of them in reserve }
 procedure TGocciaSandboxRun.GiveBackLimits;
 begin
+  EndShares;
   if FSetAside > 0 then
     LimitGiveBack(InstructionBudgetLeft(FAllowance));
 end;
@@ -491,7 +523,7 @@ begin
   { a stop request for the caller's entry is one for the program that runs in it }
   Engine.FollowStop(FOuterStop);
   { whatever OnConfigureEngine does with the limits above }
-  Engine.LimitWithin(FEndsBy, FAllowance);
+  Engine.LimitWithin(FEndsBy, FAllowance, FHeapShare);
 end;
 
 procedure TGocciaSandboxRun.TakeHostsSettings;
@@ -596,6 +628,22 @@ begin
       EndOnAbort(E.Aborted, E.Message);
       if (E.Location <> '') and (FResult.ErrorMessage <> '') then
         FResult.ErrorMessage := FResult.ErrorMessage + sLineBreak + E.Location;
+    end;
+    on E: EGocciaValueError do
+    begin
+      { the host's use of the engine's values while it configured the run met a limit }
+      if FRunning then
+        raise;
+      case E.Status of
+        gvsTimeout:
+          EndOnAbort(gaTimeout, E.ErrorText);
+        gvsInstructionLimit:
+          EndOnAbort(gaInstructionLimit, E.ErrorText);
+        gvsMemoryLimit:
+          EndOnAbort(gaMemoryLimit, E.ErrorText);
+      else
+        raise;
+      end;
     end;
   end;
 end;

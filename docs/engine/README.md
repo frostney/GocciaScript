@@ -505,7 +505,7 @@ virtual filesystem (`Goccia.Modules` `SetFileReadHook`), and `prelude/sandbox.js
 `goccia:search` modules over `Goccia.Sandbox`'s natives.
 
 A nested run (`runScript`, or the shell's `goccia`) runs in an engine of its own on the same thread, inside the native's
-call. It has its caller's capabilities, a part of the time and instructions its caller has left
+call. It has its caller's capabilities, a part of the time, instructions and memory its caller has left
 ([ADR 0400](../adr/0400-the-time-and-instructions-of-nested-sandbox-runs-are-their-caller-s.md)), and under `--deterministic`
 a random stream forked from its caller's. Its value comes back encoded as text (primitives, arrays, own data properties,
 cycles cut) for the caller's realm to decode, and its error with the location only: no code frame, no host suggestions.

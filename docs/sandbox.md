@@ -70,7 +70,7 @@ GocciaRunner task.ts --copy batch.json --diff=unified
 | Memory for its data | Half of the memory available, at most 8 GB (700 MB for a 32-bit build) | `--max-memory=64MiB` |
 | Programs, native libraries | Nothing | None; the sandbox cannot start or load any |
 
-Set a time limit for every script you did not write. `--timeout` and `--max-instructions` hold for the script and the scripts it starts, with `runScript` or the shell's `goccia`, together. [Limits and units](permissions.md#limits-and-units) has the other limits, and [Sandbox mode](permissions.md#sandbox-mode) all of the rules.
+Set a time limit for every script you did not write. `--timeout`, `--max-instructions` and `--max-memory` hold for the script and the scripts it starts, with `runScript` or the shell's `goccia`, together. [Limits and units](permissions.md#limits-and-units) has the other limits, and [Sandbox mode](permissions.md#sandbox-mode) all of the rules.
 
 ## Call it from your program
 
