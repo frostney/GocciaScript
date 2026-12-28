@@ -1,0 +1,50 @@
+/*---
+description: The expression in a type's computed key or default is read as TypeScript's parser reads it, so every whole expression stays a type, in an annotation, an asserted type, a declaration erased whole and a call's type arguments
+features: [types-as-comments]
+---*/
+
+const f = (v: any): any => v;
+const a: any = { b: "k" };
+const b: any = 2;
+
+describe("whole expressions in a type's keys and defaults", () => {
+  test("operators, members, calls and literals", () => {
+    let v1: { [a.b + "x"]: 1; [a?.b]: 2; [f(a, b)]: 3; [a[b]]: 4; [!a ? b : -b]: 5 } = null as any;
+    let v2: (p = a.b ?? [1, , 2], q = { a, b: 1, ...a, [b]: 2 }) => void = () => {};
+    let v3: (p = `t${a}u${b}`, q = f`t${a}`, r = a ||= b, s = void b, t = typeof a) => void = () => {};
+    expect([v1, typeof v2, typeof v3]).toEqual([null, "function", "function"]);
+  });
+
+  test("functions, arrow functions and classes, whose bodies are stepped over", () => {
+    let v1: (p = function (x = 1) { return x; }, q = async function* () {}) => void = () => {};
+    let v2: (p = (x: number): number => x * 2, q = async (x) => await x, r = async x => x) => void = () => {};
+    let v3: { [class extends Object { m() { return 1; } }.name]: 1 } = null as any;
+    let v4: (p = class {}, q = class extends {} {}, r = class extends a.b, a {} as any) => void = () => {};
+    let v5: (p = { m() {}, get g() { return 1; }, async *n() {} }) => void = () => {};
+    expect([typeof v1, typeof v2, v3, typeof v4, typeof v5]).toEqual(["function", "function", null, "function", "function"]);
+  });
+
+  test("regular expressions, assertions and private names", () => {
+    let v1: (p = /a[/]b/g.test("x"), q = ++ /r/g, r = <any>/r/) => void = () => {};
+    let v2: { [a as string]: 1; [b satisfies number]: 2; [a!.b]: 3 } = null as any;
+    let v3: { [yield #p]: 1; [#p in a]: 2; [await 1]: 3 } = null as any;
+    let v4: (p = new.target, q = import.meta, r = new a.b<string>(1)) => void = () => {};
+    expect([typeof v1, v2, v3, typeof v4]).toEqual(["function", null, null, "function"]);
+  });
+
+  test("a call's type arguments read a computed key as an expression", () => {
+    // TypeScript reads each as a call, where two comparisons were read before.
+    expect(f<{ [a + b]: 1 }>(1)).toBe(1);
+    expect(f<{ [f(a)]: 1; [a.b ? 1 : 2]: 2 }>(2)).toBe(2);
+    expect(f<{ [(x) => x]: 1 }>(3)).toBe(3);
+    expect(f?.<{ [a + b]: 1 }>(4)).toBe(4);
+    const g = f<{ [a + b]: 1 }>;
+    expect(g(5)).toBe(5);
+  });
+
+  test("a declaration erased whole takes the same expressions", () => {
+    type T1 = { [a.b + "x"]: 1; [class extends {} {}.name]: 2 };
+    type T2 = (p = async (x) => await x, q = ++ /r/g) => void;
+    expect(true).toBe(true);
+  });
+});

@@ -163,6 +163,8 @@ const
   SSuggestComputedNameInDeclaration = 'A declaration that is erased whole runs no code, so a computed name in it can only be a literal or a name and its members, such as [Symbol.iterator]: compute the key in code that runs';
   SSuggestAmbientParameterDefault = 'An ambient declaration has no body, so a parameter''s default would never run: drop it, or mark the parameter optional with ''?''';
   SSuggestAmbientClassMember = 'An ambient class holds properties, methods, accessors and index signatures without bodies: write code in a class without ''declare''';
+  SSuggestPrivateNameInType = 'A type names a member by its public name only, `typeof this.#a` included: write the private member''s type out, or name a public member';
+  SSuggestExpressionInType = 'A computed property name or a default in a type holds one whole expression, which TypeScript would refuse unfinished: finish the expression, or remove it';
   SSuggestOperatorAfterType = 'An annotation holds only a type: move the computation out of it';
   SSuggestGenericFunctionTypeNesting = 'Name an inner type with a type alias, so that fewer ''<<'' nest at the start of one type argument list';
   SSuggestDefiniteAssignmentNoInitializer = 'Remove the ''!'' — a declaration with an initializer is already assigned';

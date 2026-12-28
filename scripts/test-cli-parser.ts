@@ -3014,6 +3014,9 @@ console.log("Code inside or beside a type...");
       { desc: "a ';' in an object literal compared in a class's property", source: "let a: (x = [{ class: n < 1 > { a: 1; b: n++ } }]) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 37 },
       { desc: "a ';' in an object literal in a default inside an asserted function type", source: "let a: (x = n as (y = { a: 1; b: n++ }) => void) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 29 },
       { desc: "a ';' in an object literal in a computed key of an asserted object type", source: "let a: (x = n as { [{ a: 1; b: n++ }]: Foo }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 27 },
+      // A type query's name after '.' is an identifier name, as in
+      // TypeScript's parseEntityName (TS1003): no private name (#3720).
+      { desc: "a private name in a type query", source: "class K { #p = 0; m() { const v: typeof this.#p = this.#p; return v; } }", message: 'Unexpected private name "#p" after "."', column: 46 },
     ];
     for (const { desc, source, message, column } of refused) {
       const path = join(tmp, "refused.ts");
@@ -3025,7 +3028,6 @@ console.log("Code inside or beside a type...");
     const lenient: { desc: string; source: string }[] = [
       { desc: "a function type in a union without parentheses", source: "let v: string | () => void = 'ok';" },
       { desc: "a type predicate in a variable's annotation", source: "const g = (x: unknown) => { const v: x is string = 'ok' as any; return v; }; let v = g(1);" },
-      { desc: "a private name in a type query", source: "class K { #p = 'ok'; m() { const v: typeof this.#p = this.#p; return v; } } let v = new K().m();" },
       { desc: "a template literal with a substitution in a default before a ';'", source: "let x = 1; let f: (cb = () => { String(`${x}`); }) => void; let v = 'ok';" },
       { desc: "a class body in a default", source: "let f: (x = class { a = 1; b = 2; }) => void; let v = 'ok';" },
       { desc: "a for statement in a function body in a default", source: "let f: (cb = () => { for (;;) { break; } }) => void; let v = 'ok';" },
@@ -18366,6 +18368,148 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
         unit: "lines",
       }, 1000, { bound: 2.5, timeout: 180_000 });
     }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- An unfinished expression in a type's key or default ---------------------------
+{
+  console.log("A computed key or a default in a type holds one whole expression, wherever the type is read...");
+  // #3598: TypeScript's parser reads the expression of a computed key or a
+  // parameter's default inside a type, so a missing operand or member name
+  // there is its error, `[a.]` TS1003 and `[a +]` TS1109; the type grammar
+  // reads it so in each place a type is read. A call's, an optional call's
+  // and a value's list that holds such a type is no list, and the source reads
+  // on as comparisons, which refuse it in their own words; the optional
+  // call's list is refused at its '<'.
+  const header = "const f: any = (x: any) => x, a: any = {};\n";
+  const places: ReadonlyArray<readonly [string, (type: string) => string]> = [
+    ["an annotation", (type) => `let v: ${type} = null as any;`],
+    ["a type alias", (type) => `type T = ${type};`],
+    ["a call's type arguments", (type) => `f<${type}>(1);`],
+    ["an optional call's type arguments", (type) => `f?.<${type}>(1);`],
+    ["a value's type arguments", (type) => `const g = f<${type}>;`],
+  ];
+  // Each row: what holds the expression, the expression, and the message and
+  // column on line 2 in an annotation and in a call's list, or null when it
+  // runs in every place. A type alias's column is 2 past the annotation's,
+  // a value's list's 10 past the call's.
+  const rows: ReadonlyArray<readonly [string, string, readonly [string, number] | null, (readonly [string, number])?]> = [
+    ["key", "a.", ["Expected property name after \".\"", 13], ["Expected property name after \".\"", 8]],
+    ["key", "a?.", ["Expected property name after \".\"", 14], ["Expected property name after \".\"", 9]],
+    ["key", "a +", ["Expected expression", 14], ["Expected expression", 9]],
+    ["key", "a =", ["Expected expression", 14], ["Expected expression", 9]],
+    ["key", "!", ["Expected expression", 12], ["Expected expression", 7]],
+    ["key", "* a", ["Expected expression", 11], ["Expected expression", 6]],
+    ["key", "a b", ["Unexpected \"b\" in expression", 13], ["Expected \"]\" after computed property name", 8]],
+    ["key", "()", ["Expected expression", 12], ["Expected expression", 7]],
+    ["key", "a[]", ["Expected expression", 13], ["Expected expression", 8]],
+    ["key", "a ? b", ["Unexpected \"]\" in expression", 16], ["Expected \":\" in conditional expression", 11]],
+    ["key", "`${}`", ["Expected expression", 14], ["Expected expression", 9]],
+    ["key", "f(a +)", ["Expected expression", 16], ["Expected expression", 11]],
+    ["key", "f(a b)", ["Unexpected \"b\" in expression", 15], ["Expected \")\" after arguments", 10]],
+    ["key", "keyof a", ["Unexpected \"a\" in expression", 17], ["Expected \"]\" after computed property name", 12]],
+    ["key", "new", ["Expected expression", 14], ["Expected expression", 9]],
+    ["key", "a.#b ?. c", null],
+    ["default", "a.", ["Expected property name after \".\"", 15], ["Expected property name after \".\"", 10]],
+    ["default", "a +", ["Expected expression", 16], ["Expected expression", 11]],
+    ["default", "* a", ["Expected expression", 13], ["Expected expression", 8]],
+    ["default", "a b", ["Unexpected \"b\" in expression", 15], ["Expected \")\" after parameters", 10]],
+    ["default", "()", ["Expected expression", 14], ["Expected expression", 9]],
+    ["default", "a[]", ["Expected expression", 15], ["Expected expression", 10]],
+    ["default", "a ? b : ", ["Expected expression", 21], ["Expected expression", 16]],
+    ["default", "`${}`", ["Expected expression", 16], ["Expected expression", 11]],
+    ["default", "f(a,,)", ["Expected expression", 17], ["Expected expression", 12]],
+  ];
+  const tmp = mkdtemp("goccia-type-expressions-");
+  try {
+    const path = join(tmp, "case.ts");
+    for (const [kind, expression, annotation, call] of rows) {
+      const type = kind === "key" ? `{ [${expression}]: 1 }` : `(p = ${expression}) => void`;
+      for (const [index, [place, write]] of places.entries()) {
+        writeFileSync(path, `${header}${write(type)}\nconsole.log("ran");\n`);
+        const desc = `${kind} ${JSON.stringify(expression)} in ${place}`;
+        if (annotation == null) {
+          const ran = runLoaderJson("", [path]);
+          if (ran.exitCode !== 0 || ran.json.ok !== true || normalizeLineEndings(ran.json.output) !== "ran\n")
+            throw new Error(`${desc} should run, got exit ${ran.exitCode} ${JSON.stringify(ran.json.error ?? ran.json.output)}`);
+          continue;
+        }
+        const [message, column]: readonly [string, number] = index === 3 ? ['Expected property name after "."', 4]
+          : index < 2 ? [annotation[0], annotation[1] + 2 * index]
+          : [call![0], call![1] + (index === 4 ? 10 : 0)];
+        assertSyntaxError("", desc, [path], { message, line: 2, column });
+      }
+    }
+
+    // #3719: an index signature takes no '?' after its ']' (TS1005 in
+    // TypeScript), and a parameter of one takes no modifier: a call's list
+    // reads such a member as the annotation does, as no type.
+    for (const [desc, source, message, column] of [
+      ["an index signature with '?' in an annotation", "let v: { [k: string]?: 1 } = null as any;", 'Unexpected "?" after a type', 21],
+      ["an index signature with '?' in a type alias", "type T = { [k: string]?: 1 };", 'Unexpected "?" after a type', 23],
+      ["an index signature with '?' in a call's list", "f<{ [k: string]?: 1 }>(1);", 'Expected "]" after computed property name', 7],
+      ["a readonly index signature with '?' in a call's list", "f<{ readonly [k: string]?: 1 }>(1);", 'Expected "}" after object properties', 14],
+      ["an index signature with '?' in an optional call's list", "f?.<{ [k: string]?: 1 }>(1);", 'Expected property name after "."', 4],
+      ["an index signature with '?' in a value's list", "const g = f<{ [k: string]?: 1 }>;", 'Expected "]" after computed property name', 17],
+      // #3720: a type query's name after '.' is an identifier name (TS1003).
+      ["a private name in a type query", "let w: typeof a.#b;", 'Unexpected private name "#b" after "."', 17],
+      ["a private name in a type alias's type query", "type T = typeof a.#b;", 'Unexpected private name "#b" after "."', 19],
+      ["a private name in a type query in a call's list", "f<typeof a.#b>(1);", "Private field '#b' must be declared in an enclosing class", 13],
+    ] as const) {
+      writeFileSync(path, `${header}${source}\nconsole.log("ran");\n`);
+      assertSyntaxError("", desc, [path], { message, line: 2, column });
+    }
+    for (const source of ["f<{ [k: string]: 1 }>(1);", "f<{ readonly [k: string]: 1 }>(1);", "f?.<{ [k: string]: 1 }>(1);"]) {
+      writeFileSync(path, `${header}${source}\nconsole.log("ran");\n`);
+      const ran = runLoaderJson("", [path]);
+      if (ran.exitCode !== 0 || ran.json.ok !== true || normalizeLineEndings(ran.json.output) !== "ran\n")
+        throw new Error(`${JSON.stringify(source)} should run, got exit ${ran.exitCode} ${JSON.stringify(ran.json.error ?? ran.json.output)}`);
+    }
+
+    // The keys of a nest are each read once: the run of the type grammar from
+    // the outermost key keeps a verdict for every key inside it; the parser
+    // looks at a key's tokens for a ';' and for how they were lexed from the
+    // outermost key only, stepping over each key inside it; and a list taken
+    // inside a key while it is scanned reads no type ranges, which the scan
+    // drops. On x86_64 Linux, with the parser's looks taken from each level
+    // and the type ranges read, one read of 240 levels of keys that end in an
+    // error in a call's list took 2.5 times as long as eight of 30, and one of
+    // 2,000 valid levels up to 3.9 times as long as eight of 250; with the
+    // looks from the outermost key only, 2.4 and 2.8 times; with no type
+    // ranges read either, at most 1.07 times, also for 4,000 levels against
+    // eight of 500. Neither was measured on the macOS Intel runner.
+    for (const [label, shape] of [
+      ["keys in a call's type arguments", { before: "const f: any = 1;\n", open: "f<{ [", inner: "1", close: "]: 1 }>(1)", after: ";\n" }],
+      ["keys in a destructured parameter", { before: "const f: any = 1;\nconst g = ({ [", open: "f<{ [", inner: "1", close: "]: 1 }>(1)", after: "]: y }) => 1;\n" }],
+    ] as [string, NestedText][])
+      expectGrowsLinearly(`nested ${label}`, tmp, {
+        ...parseWork(shape, { typescript: true, fileName: "t.ts", expressions: true }),
+        unit: "levels",
+      }, 500, { bound: 2.5, timeout: 180_000 });
+    // A nest that ends in an error is reported below the type grammar's
+    // nesting limit, which these sizes stay under.
+    for (const [label, shape] of [
+      ["keys in a call's type arguments", { before: "const f: any = 1, a: any = 1;\n", open: "f<{ [", inner: "a.", close: "]: 1 }>(1)", after: ";\n" }],
+      ["keys in a destructured parameter", { before: "const f: any = 1, a: any = 1;\nconst g = ({ [", open: "f<{ [", inner: "a.", close: "]: 1 }>(1)", after: "]: y }) => 1;\n" }],
+      ["asserted keys in an annotation", { before: "const a: any = 1;\nlet v: ", open: "{ [a as ", inner: "a +", close: "]: 1 }", after: ";\n" }],
+      ["defaults in an annotation", { before: "const a: any = 1;\nlet v: ", open: "(p = ", inner: "a +", close: ") => 1", after: " = null as any;\n" }],
+      ["defaults in a call's type arguments", { before: "const f: any = 1, a: any = 1;\n", open: "f<(p: ", inner: "{ [a.]: 1 }", close: ") => 1>(1)", after: ";\n" }],
+    ] as [string, NestedText][])
+      expectGrowsLinearly(`nested ${label} that end in an error`, tmp, {
+        source: `import { parse } from "goccia:ast";
+const shape = ${JSON.stringify(shape)};
+const prepare = (size) => shape.before + shape.open.repeat(size) + shape.inner + shape.close.repeat(size) + shape.after;
+const work = (text) => {
+  try { parse(text, { typescript: true, fileName: "t.ts", expressions: true }); } catch (error) { if (error instanceof SyntaxError) return; throw error; }
+  throw new Error("the nest should be a SyntaxError");
+};`,
+        unit: "levels",
+        run: "read",
+        runs: "reads",
+        args: ["--experimental-ast"],
+      }, 20, { bound: 2.5, timeout: 180_000 });
   } finally {
     clean(tmp);
   }
