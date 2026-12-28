@@ -94,7 +94,7 @@ workflows:
         - scripts/test-build-hooks.py
         - scripts/test-yaml-compliance-runner.py
         - tests/compliance/yaml-test-suite.pin
-    # The pull request's base commit, built with the pull request's toolchain.lock.
+    # The main commit the pull request is merged into, built with the pull request's toolchain.lock.
     build-main:
       reads: [toolchain.lock]
     benchmark-layouts:

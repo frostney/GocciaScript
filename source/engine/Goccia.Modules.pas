@@ -549,7 +549,7 @@ var Age: LongInt;
 begin
   Modified := 0;
   if Assigned(FileTime) then Exit(CallFileTime(Path, Modified));
-  if HostPathHasNul(Path) then Exit(False);
+  if HostPathIsMalformed(Path) then Exit(False);
   Age := FileAge(string(Path));
   Result := Age <> -1;
   if Result then Modified := FileDateToDateTime(Age);
@@ -1446,7 +1446,7 @@ end;
   'json' (ParseJSONModule), 'text' (the import text proposal: the source decoded as UTF-8) and 'bytes' (the
   import bytes proposal: a Uint8Array over an immutable ArrayBuffer) }
 function LoadTypedModule(const Address: TModuleAddress; var M: TModRec): Boolean;
-var K: Integer; AType, Src: UnicodeString; B: RawByteString; V, Tbl: TValue;
+var K: Integer; AType, Src: UnicodeString; B: RawByteString; V, Tbl: TValue; Encoded: TBytes;
 begin
   AType := Address.ModuleType;
   if (AType <> 'json') and (AType <> 'text') and (AType <> 'bytes') then
@@ -1463,7 +1463,13 @@ begin
   end;
   if AType = 'bytes' then
   begin
-    if Address.VirtualKey then B := UTF8Encode(Src)
+    if Address.VirtualKey then
+    begin
+      { a virtual module's text as TextEncoder encodes it: an unpaired surrogate is EF BF BD, not dropped }
+      Encoded := EncodeUTF8WithReplacement(Src);
+      SetLength(B, Length(Encoded));
+      if Length(Encoded) > 0 then Move(Encoded[0], B[1], Length(Encoded));
+    end
     else if not ReadModuleBytes(Address.Path, Address.FilePath, B) then Exit(ModuleReadFailed(Address.Path));
     if not BytesHook(B, V) then Exit(False);
   end
@@ -1935,7 +1941,7 @@ var
   { the SHA-256 of the bytecode files this process handed to a compiled module cache's store (SetModuleCache), for
     every thread's engines, the most recent STORED_ARTIFACT_LIMIT of them: a lookup's answer is used only when it is
     one of them, so its bytes are intact and its code keeps the compiler's liveness at each suspension (LoadArtifact's
-    KeepSuspensionLiveness) }
+    aloKeepSuspensionLiveness) }
   StoredArtifacts: TDictionary<RawByteString, Byte>;
   { the same digests, oldest first }
   StoredArtifactOrder: TQueue<RawByteString>;
@@ -2035,7 +2041,7 @@ begin
   end;
   Mark := TemplateMark;
   A := Default(TGocciaArtifact);
-  if LoadArtifact(PByte(B), Length(B), M.DiagPath, M.Id + 1, A, Err, True) and (A.Info <> nil) then
+  if LoadArtifact(PByte(B), Length(B), M.DiagPath, M.Id + 1, A, Err, [aloKeepSuspensionLiveness]) and (A.Info <> nil) then
   begin
     M.Tpl := A.Top;
     M.Info := A.Info;

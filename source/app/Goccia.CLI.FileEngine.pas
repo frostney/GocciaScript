@@ -456,7 +456,7 @@ var
 begin
   if not Assigned(Resolver) then
     Exit;
-  HostPath := UTF8Encode(APath);
+  HostPath := APath;
   if not Resolver.IsProviderPackagePath(HostPath) then
     Exit;
   SetLength(Bytes, Length(B));
@@ -475,9 +475,9 @@ end;
 function ConfigInputPath(const AWritten, AConfigPath: string): string;
 begin
   if IsAbsoluteFilePath(AWritten) then
-    Result := ExpandFileName(AWritten)
+    Result := ExpandHostFileName(AWritten)
   else
-    Result := ExpandFileName(IncludeTrailingPathDelimiter(
+    Result := ExpandHostFileName(IncludeTrailingPathDelimiter(
       ExtractFileDir(AConfigPath)) + AWritten);
 end;
 
@@ -487,10 +487,11 @@ var
   Lines: TStringList;
   Bytes: TBytesStream;
 begin
-  { A host call reads a name only up to an embedded NUL, so such a path would
-    read the file named before it. }
-  if HostPathHasNul(APath) then
-    raise HostPathNulOpenError(HiddenDiagnosticPath(APath, ARoot));
+  { A host call reads a name only up to an embedded NUL, and a conversion
+    drops an unpaired surrogate or puts U+FFFD in its place, so such a path
+    would read another file (ADR 0296, ADR 0372). }
+  if HostPathIsMalformed(APath) then
+    raise HostPathMalformedOpenError(HiddenDiagnosticPath(APath, ARoot));
   Lines := TStringList.Create;
   Bytes := nil;
   try
