@@ -47,11 +47,14 @@ Two designs were compared for reading the expression.
   `isParenthesizedArrowFunctionExpression` and its tristate, type arguments in an expression from
   `parseTypeArgumentsInExpression` and `canFollowTypeArgumentsInExpression`, a heritage list's element from
   `isListElement`, and a regular expression where an operand starts though the type's tokens hold a division. What
-  TypeScript's parser refuses is a `SyntaxError`; what only its checker refuses is taken, such as `new.foo`, a class
-  that extends nothing and a tagged template after `?.`.
+  TypeScript's parser refuses is a `SyntaxError`, and what only its checker refuses is taken, such as `new.foo`, a class
+  that extends nothing and a tagged template after `?.`, but for the forms that the consequences name.
 - **The types inside the expression are held to the grammar's own rules.** ADR 0344 refuses the JSDoc forms, an empty
   type argument list and a property's initializer in an object type, which TypeScript's parser takes and its checker
   reports. Inside a key or a default they were stepped over and ran; they are refused there now too.
+- **A `/` after a type argument list or an asserted type divides,** as in TypeScript, `[a<void>/x/g]`. The lexer has read
+  a regular expression there, so the grammar reads that token as the two divisions it stands for: its flags start the
+  second divisor. What stands between the two `/` is text and is not read.
 - **A private name after `.` in a type query is refused,** as TypeScript's parser refuses it; ADR 0344's lenient places
   are two. TypeScript keeps a type argument list in an expression that holds such a name and reports the name, so the
   grammar takes that list and reports the name as well, `[a<typeof b.#c>(a)]`, and so does the parser when it takes such
@@ -87,6 +90,12 @@ depth, as ADR 0388 and #3686 ask, up to the limits that the consequences name.
   `typeof this.#p` are each a `SyntaxError`, where they ran before.
 - `(p = f<>(a)) => void`, `(p = a as ?any) => void` and `{ [a as { b: any = 1 }]: T }`, which TypeScript's parser takes
   and its checker refuses, are a `SyntaxError` too, where they ran before.
+- Some mistakes that TypeScript's parser reports in a key or a default are still erased. The lexer takes `0777`
+  (TS1121), `08` (TS1489), `"\1"` (TS1487), `"\8"` (TS1488) and an unfinished escape in a template's text (TS1125). The
+  grammar takes an assignment to a function expression (TS2809), an object type in a type argument list whose member's
+  type is a call (`a<{ b: c() }>(b)`, TS1005), type arguments that open with `<<` after `extends` (TS1005), `await` as a
+  parameter of an arrow function in an async function (TS1109), and whatever stands between the two `/` after a type
+  argument list (`a<b> /+/g`, TS1161).
 - `f<{ [a + b]: 1 }>(1)`, `f<{ [a, b]: 1 }>(1)` and `f<{ [...a: T[]]: 1 }>(1)` are calls, and `f<{ [keyof a]: 1 }>(1)`,
   `f<{ [async x => 1]: 1 }>(1)` and `f<{ [k: string]?: 1 }>(1)` are no calls, as in TypeScript. A list whose key is no
   whole expression is no list either, and the comparison it then is refuses the key, `f<{ [a[]]: 1 }>(1)`; TypeScript
@@ -100,13 +109,26 @@ depth, as ADR 0388 and #3686 ask, up to the limits that the consequences name.
   1,000 levels take about 40 ms, where they took 200 ms.
 - The token-level check still runs first and refuses expressions that it refused before and TypeScript takes: a
   decorated class (`@a class {}`), a class that extends a function expression or has an `implements` clause, `await` as
-  an arrow function's parameter, a type argument list that opens with `<<`, and a default in a function type in such a
-  list (`[f<(p = a) => void>(1)]`). A call-site list whose key holds one is no list. Outside a call-site list it also
-  refuses an index signature with most modifiers or a typed rest parameter (`[readonly a]`, `[...a: T[]]`).
+  an arrow function's parameter, a type argument list that opens with `<<`, a default in a function type in such a list
+  (`[f<(p = a) => void>(1)]`), and, outside brackets, some divisions after a type argument list: one whose second
+  divisor does not touch the second `/` (`[f<b> / b / c]`), and one after a list that holds a function type or ends in
+  `>>` after a `,` (`[a<(x: b) => c>/d/e]`). A parameter's default after one that is a class with type arguments ran
+  unchecked before and is held to this too. A call-site list whose key holds one is no list. Outside a call-site list it
+  also refuses an index signature with most modifiers or a typed rest parameter (`[readonly a]`, `[...a: T[]]`).
 - In an annotation, an asserted type and a declaration erased whole, an expression nested past the grammar's depth limit
   is still left to the token-level check, so an error in it that deep is still erased, as ADR 0344 leaves a type that
   deep.
-- A nest of asserted types whose brackets do not pair, or that holds a token that does not scan, is read in time that
-  grows with the square of its depth, up to the nesting limit: 800 levels take 0.3 to 1 s. It grew exponentially before.
+- These nests are read in time that grows with the square of their depth, up to the nesting limit. At 128 levels none
+  takes more than 20 ms.
+  - One whose brackets do not pair, or that holds a token that does not scan, of asserted types, optional calls' lists,
+    generic arrow functions, destructured parameters or classes. Asserted types grew exponentially before, and an optional
+    call's list was linear, since a list with such a key was given up at once.
+  - One of arrow functions with a return type in a conditional's branch, `a ? (x): { [...]: 1 } => 1 : 2`, that ends in an
+    error: each level is tried as an arrow function first. Where the error is an expression that is not whole, the source
+    ran before and was linear.
+  - One of templates past about 340 levels, whose lists pass the nesting limit, that ends in an error; and one of
+    templates that each hold a class with type arguments in its heritage, valid or not. Both were linear before.
+- A nest that cycles through such an arrow function in a conditional's branch, a template and another of these forms
+  takes time that grows exponentially with its depth, valid or not, as it did before: 48 levels take up to 0.8 s.
 - The body of `declare namespace`, `declare module` and `declare global` is still only stepped over, and so is the body
   of a function, a method, an arrow function or a class inside the expression.

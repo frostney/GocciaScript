@@ -1213,6 +1213,7 @@ type
     procedure SkipKnownPatternKey(const ACloseOffset: Integer);
     function KeyIsBroken(const AStart: Integer): Boolean;
     procedure DropFailedListTokens(const ABefore: TGocciaLexerCheckpoint);
+    function EndsOutermostList(const AError: TObject): Boolean;
     function SkipPatternKeyExpression(const ADepth: Integer): Boolean;
     function KeyExpressionHolds(const AOffset, AStart, AClose: Integer): Boolean;
     function SkipTypeArgumentList(
@@ -17950,7 +17951,11 @@ var
       on E: TGocciaLexerError do
         raise;
       on E: TGocciaSyntaxError do
+      begin
+        if EndsOutermostList(E) then
+          raise;
         Result := False;
+      end;
     end;
   end;
 
@@ -18098,7 +18103,11 @@ var
           KeepTokens := False;
         end;
         on E: TGocciaSyntaxError do
+        begin
+          if EndsOutermostList(E) then
+            raise;
           Result := False;
+        end;
       end;
     finally
       Dec(FNestingDepth);
@@ -18165,7 +18174,11 @@ var
         on E: TGocciaLexerError do
           Result := False;
         on E: TGocciaSyntaxError do
+        begin
+          if EndsOutermostList(E) then
+            raise;
           Result := False;
+        end;
       end;
     finally
       LeaveNesting;
@@ -18424,7 +18437,11 @@ var
           KeepTokens := False;
         end;
         on E: TGocciaSyntaxError do
+        begin
+          if EndsOutermostList(E) then
+            raise;
           Result := False;
+        end;
       end;
     finally
       Dec(FNestingDepth);
@@ -21439,10 +21456,13 @@ begin
             begin
               // The body of the innermost class whose head is open, unless an
               // operand is needed there, after `extends` or an operator, where
-              // it opens an object: `class extends {a: class {}}.a {}`.
+              // it opens an object: `class extends {a: class {}}.a {}`. A '>'
+              // in a head closes its type parameters or its type arguments,
+              // and compares nothing: `class<T> {}`, `class extends A<T> {}`.
               if (ClassHeads > 0) and not (WasNeedsOperand and
                  Assigned(PreviousToken) and
-                 (PreviousToken.TokenType <> gttClass)) then
+                 not (PreviousToken.TokenType in [gttClass, gttGreater,
+                   gttRightShift, gttUnsignedRightShift])) then
                 Dec(ClassHeads);
               InFunctionHeader := False;
             end
@@ -23945,6 +23965,15 @@ begin
     ((Depth > 0) or (FTokens.At(Unpaired).TokenType <> gttRightBracket));
 end;
 
+// Whether an error is that of a broken key inside another
+// (TGocciaBrokenKeyError), which a probe inside the keys being scanned passes
+// on: a probe that took it for its own failure would have each level read the
+// rest of the source again.
+function TGocciaParser.EndsOutermostList(const AError: TObject): Boolean;
+begin
+  Result := (AError is TGocciaBrokenKeyError) and (FKeysScanned > 0);
+end;
+
 // Steps over a computed key in a type argument list, a destructuring
 // pattern's or an object type's, `[a + b]`, from its '[' past its ']'. False
 // when the brackets do not hold one expression, as TypeScript's parser reads
@@ -25671,7 +25700,7 @@ begin
       raise;
     on E: TGocciaSyntaxError do
     begin
-      if (E is TGocciaBrokenKeyError) and (FKeysScanned > 0) then
+      if EndsOutermostList(E) then
         raise;
       FNestingDepth := SavedDepth;
       Result := False;

@@ -18491,6 +18491,12 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
       ["'**' after an await", "let v: { [await ** a]: 1 };", 'Unexpected "**" in expression', 17],
       ["a decorated class as an arrow function's body", "let v: { [() => @a class {}]: 1 };", "Expected expression", 17],
       ["a decorated member of an object literal", "let v: { [{ @a b: 1 }]: 1 };", 'Unexpected "@" in expression', 13],
+      // A '/' after a type argument list divides, and the second one needs an
+      // operand too (TS1109); as a comparison with a regular expression each
+      // was erased.
+      ["a second '/' after a list with no operand", "let v: { [a<void>/x/]: 1 };", "Expected expression", 21],
+      ["a member after a second '/'", "let v: { [a<b>/x/.test(c)]: 1 };", "Expected expression", 18],
+      ["a default after a class with type parameters", "let v: (p = class<T> {}, q = a.) => void;", 'Expected property name after "."', 32],
       ["'>>=' after two lists", "let v: { [a<b<c>>=c]: 1 };", 'Unexpected ">>=" in expression', 16],
       // The types inside an expression keep the grammar's rules, as
       // TypeScript's parser does: an escaped keyword (TS1260) and `in` as a
@@ -18540,9 +18546,10 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
     // dropped, the nests in comparisons and around a stray ')' took 3.1 to 6.3
     // times as long, and before #3598 the destructured parameter that ends in
     // an error 5.7 times; the other rows were linear then too. None was
-    // measured on the macOS Intel runner. The sizes stay
-    // under the depths at which the list, the type grammar or the parser of
-    // the comparison stops with the nesting limit.
+    // measured on the macOS Intel runner. The nest of templates took 6.4 times
+    // as long while a template's scan took a key that cannot hold for an error
+    // of its own. The sizes stay under the depths at which the list, the type
+    // grammar or the parser of the comparison stops with the nesting limit.
     const growth = (shape: NestedText, refused: boolean) => ({
       source: `import { parse } from "goccia:ast";
 const shape = ${JSON.stringify(shape)};
@@ -18573,6 +18580,7 @@ const work = (text) => {
       ["keys in the return types of conditional expressions in a key", 100, false, { ...inKey, open: "a?(b):f<{[", inner: "c", close: "]:1}> =>c:a" }],
       ["comparisons with keys in a row in a destructured parameter's key", 100, false, { before: `${names}const g = ({ [[`, open: "a < { [c + 1]: 1 }, ", inner: "1", close: "", after: "]]: y }) => 1;\n" }],
       ["type arguments around a private name in a key", 100, true, { before: `${names}let v: { [a<`, open: "T<", inner: "typeof b.#c", close: "> ", after: "> c]: 1 };\n" }],
+      ["keys in the lists of templates that nothing closes", 30, true, { ...inKey, open: "`${f<{ [", inner: "a", close: "" }],
       ["defaults in a call's type arguments that end in an error", 100, true, { before: names, open: "f<(p: ", inner: "{ [a.]: 1 }", close: ") => 1>(1)", after: ";\n" }],
     ] as [string, number, boolean, NestedText][])
       expectGrowsLinearly(`nested ${label}`, tmp, growth(shape, refused), size, { bound: 1.8, timeout: 180_000 });

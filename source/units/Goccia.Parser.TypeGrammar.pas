@@ -646,6 +646,8 @@ type
       AAllowReturnType: Boolean);
     procedure ReadArrowBody(const AAsync, AAllowReturnType: Boolean);
     function ReadBinary: Boolean;
+    function AtRegexDivision: Boolean;
+    procedure ReadRegexDivision;
     function ReadUnary: Boolean;
     procedure ReadSimpleUnary;
     function ReadUpdate: Boolean;
@@ -4529,10 +4531,41 @@ begin
       Next;
       ReadUnary;
     end
+    else if AtRegexDivision then
+      ReadRegexDivision
     else
       Exit;
     Result := False;
   end;
+end;
+
+// Whether the current token is a regular expression that the lexer read after
+// the '>' of a type argument list or an asserted type, `f<T> /x/g`, where
+// TypeScript divides: no regular expression starts after a whole operand.
+function TTypeGrammarReader.AtRegexDivision: Boolean;
+begin
+  Result := (TypeAt = gttRegex) and (FPosition > FStart) and
+    (FTokens.At(FPosition - 1).TokenType in [gttGreater, gttRightShift,
+      gttUnsignedRightShift]);
+end;
+
+// The two divisions such a token stands for. Its flags are the start of the
+// second one's divisor, `f<T> /x/g.y`; without any, the divisor follows. What
+// stands between the two '/' is text to the lexer and is not read.
+procedure TTypeGrammarReader.ReadRegexDivision;
+var
+  Text: string;
+  InChain: Boolean;
+begin
+  Text := FTokens.At(FPosition).Span.Text;
+  Next;
+  if Text[Length(Text)] = '/' then
+  begin
+    ReadUnary;
+    Exit;
+  end;
+  InChain := False;
+  ReadCallRest(InChain);
 end;
 
 // parseUnaryExpressionOrHigher: a prefix operator's operand takes no `**`
@@ -4621,9 +4654,7 @@ begin
         begin
           Next;
           Next;
-          if not (TypeAt in WORD_TOKENS) then
-            FailNoPropertyName;
-          Next;
+          ReadNameAfterDot;
         end;
     else
       FailNoExpression;
@@ -4736,7 +4767,8 @@ begin
     Next;
 end;
 
-// parseRightSideOfDot: a name, or a private one.
+// parseRightSideOfDot, and the name of a meta property: a name, or a private
+// one, which TypeScript's parser takes in `import.#a` too.
 procedure TTypeGrammarReader.ReadNameAfterDot;
 begin
   if (TypeAt = gttHash) and (TypeAfter in WORD_TOKENS) then
@@ -4931,7 +4963,9 @@ end;
 function TTypeGrammarReader.CanFollowTypeArguments: Boolean;
 begin
   case TypeAt of
-    gttLeftParen, gttTemplate, gttTemplateHead:
+    // A regular expression there is a division, which TypeScript reads
+    // (AtRegexDivision).
+    gttLeftParen, gttTemplate, gttTemplateHead, gttRegex:
       Exit(True);
     gttLess, gttGreater, gttPlus, gttMinus, gttRightShift,
     gttUnsignedRightShift, gttGreaterEqual, gttRightShiftAssign,
@@ -5274,9 +5308,7 @@ begin
   if TypeAt = gttDot then
   begin
     Next;
-    if not (TypeAt in WORD_TOKENS) then
-      FailNoPropertyName;
-    Next;
+    ReadNameAfterDot;
     Exit;
   end;
   InChain := False;

@@ -28,7 +28,7 @@ describe("whole expressions in a type's keys and defaults", () => {
     let v1: (p = /a[/]b/g.test("x"), q = ++ /r/g, r = <any>/r/) => void = () => {};
     let v2: { [a as string]: 1; [b satisfies number]: 2; [a!.b]: 3 } = null as any;
     let v3: { [yield #p]: 1; [#p in a]: 2; [await 1]: 3 } = null as any;
-    let v4: (p = new.target, q = import.meta, r = new a.b<string>(1)) => void = () => {};
+    let v4: (p = new.target, q = import.meta, r = new a.b<string>(1), s = new.#target, t = import.#meta) => void = () => {};
     expect([typeof v1, v2, v3, typeof v4]).toEqual(["function", null, null, "function"]);
   });
 
@@ -53,6 +53,22 @@ describe("whole expressions in a type's keys and defaults", () => {
     let v5: (p = { m: (a < b, b >= a) }) => void = () => {};
     expect([v1, typeof v2, v3, v4, typeof v5]).toEqual([null, "function", null, null, "function"]);
     expect(f<{ [((b): Array<number>=>b)]: 1 }>(1)).toBe(1);
+  });
+
+  test("a class with type parameters or type arguments before another parameter", () => {
+    let v1: (p = class<T> {}, r?: number) => void = () => {};
+    let v2: (p = class A<T> extends Array<Array<string>> { x: T }, q = class<T> {}, [r = class<T> {}, s]: any) => void = () => {};
+    let v3: { m(p = class extends f(a)<string> {}, r: number): void } = null as any;
+    let v4 = null as { [class<T> {}, a]: 1; m({ p = class<T> {}, q }: any, r?: number): void };
+    type T1 = (p = class<U> { x: U }, r?: number) => void;
+    expect([typeof v1, typeof v2, v3, v4]).toEqual(["function", "function", null, null]);
+  });
+
+  test("a '/' after a type argument list or an asserted type divides", () => {
+    let v1: { [a<void>/b/g]: 1; [!a<b<string> >/b/g.b]: 2; [a as Array<any>/b/g]: 3 } = null as any;
+    let v2: (p = (a<string> / b / g), q = [new a<string[]> / b / f(1)]) => void = () => {};
+    expect([v1, typeof v2]).toEqual([null, "function"]);
+    expect(f<{ [a<void>/b/g]: 1 }>(1)).toBe(1);
   });
 
   test("a class that extends a name spelled implements", () => {
