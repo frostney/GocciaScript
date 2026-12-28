@@ -2,7 +2,8 @@ program ModuleReadDefaultTest;
 
 { What an engine lets a script import from disk (docs/embedding.md, Capabilities and Audit): nothing until the host
   names a folder (ProjectRoot) or grants read, with a refusal that says which to set; modules the host supplies and
-  the loads that set the engine up need neither. Prints "Module read default: passed". }
+  the loads that set the engine up need neither; and what a malformed path (ADR 0372) names. Prints
+  "Module read default: passed". }
 
 {$mode delphiunicode}{$H+}
 
@@ -13,6 +14,7 @@ uses
   Goccia.CapabilityAudit,
   Goccia.Embed,
   Goccia.HostAPI,
+  Goccia.Sandbox.Context,
   TestingPascalLibrary;
 
 type
@@ -210,6 +212,67 @@ begin
   WriteLn('ok   what a config names is read from its own tree only');
 end;
 
+{ a directory with an embedded NUL or an unpaired surrogate in its path holds no file (ADR 0372): the project is found
+  above it, never in the file or directory its name begins with }
+procedure CheckMalformedProject;
+const HIGH_SURROGATE = #$D800;
+
+  procedure Finds(const Entry, Expected: string; const What: UnicodeString);
+  var Found: string;
+  begin
+    Found := DiscoverProjectRoot(Entry);
+    Check(Found = Expected, What + ' found the project "' + Found + '", not "' + Expected + '"');
+  end;
+
+var Project: string;
+begin
+  Project := CanonicalCapabilityPath(Dir);
+  WriteFile('named/goccia.json', '{}');
+  Finds(Dir + 'named/main.mjs', Project + PathDelim + 'named', 'a config beside the entry');
+  Finds(Dir + 'app/lib/value.mjs'#0'x/main.mjs', Project, 'a directory that begins with a file''s name and has a NUL');
+  Finds(Dir + 'named' + HIGH_SURROGATE + '/main.mjs', Project, 'a directory that is a project''s but for a surrogate');
+  Finds('/no-project'#0'x/main.mjs', '', 'a directory with a NUL and no config above it');
+  Finds('/no-project' + HIGH_SURROGATE + '/main.mjs', '', 'a directory with a surrogate and no config above it');
+  WriteLn('ok   a malformed directory is no project');
+end;
+
+{ what a sandbox's module at a path with an unpaired surrogate names by './x': its own last name goes, whatever it
+  holds, and the names above it stay, a '..' after the surrogate too (ADR 0372) }
+procedure CheckMalformedSandboxModules;
+const
+  HIGH_SURROGATE = #$D800;
+  ADDRESSES = '[import.meta.url, import.meta.resolve("./y.mjs"), import.meta.resolve("../y.mjs")].join(" ");';
+
+  procedure Gives(Context: TGocciaSandboxContext; const Entry: string; const Expected: UnicodeString);
+  var Engine: TGocciaEngine; R: TGocciaRunResult;
+  begin
+    Engine := WithRoot(Dir);
+    try
+      Engine.Sandbox := Context;
+      Prepare(Engine);
+      R := Engine.Run(Entry, ADDRESSES);
+      Check(R.Ok and (R.ResultText = Expected), 'the module gave: ' + R.ErrorMessage + R.ResultText + ', not: ' + Expected);
+    finally
+      Engine.Free;
+    end;
+  end;
+
+var Context: TGocciaSandboxContext;
+begin
+  Context := TGocciaSandboxContext.Create;
+  try
+    Gives(Context, '/dir/main.mjs', 'file:///dir/main.mjs file:///dir/y.mjs file:///y.mjs');
+    Gives(Context, '/main.mjs', 'file:///main.mjs file:///y.mjs file:///y.mjs');
+    Gives(Context, '/dir/bad' + HIGH_SURROGATE + '.mjs',
+      'file:///dir/bad%EF%BF%BD.mjs file:///dir/y.mjs file:///y.mjs');
+    Gives(Context, '/dir' + HIGH_SURROGATE + '/../main.mjs',
+      'file:///dir%EF%BF%BD/../main.mjs file:///dir%EF%BF%BD/../y.mjs file:///dir%EF%BF%BD/../../y.mjs');
+  finally
+    Context.Free;
+  end;
+  WriteLn('ok   a relative specifier in a sandbox module at a malformed path keeps the names above it');
+end;
+
 procedure CheckTemplate;
 var Template: TGocciaEngineTemplate;
 begin
@@ -248,6 +311,8 @@ begin
       CheckRefusalNames;
       CheckHostModules;
       CheckConfigLoads;
+      CheckMalformedProject;
+      CheckMalformedSandboxModules;
       CheckTemplate;
       WriteLn('Module read default: passed');
     except

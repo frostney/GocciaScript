@@ -742,7 +742,8 @@ function RecommendedProfile: TLangProfile;
 function DefaultHostSettings: TGocciaHostSettings;
 function SameHostSettings(const A, B: TGocciaHostSettings): Boolean;
 { the project of an entry as the command-line programs name it (ProjectRoot): the nearest goccia config's directory
-  above it, else its own directory, canonical }
+  above it, else its own directory, canonical. A directory with an embedded NUL or an unpaired surrogate in its path
+  holds no file (ADR 0372): its ancestors' configs count, and with none the answer is '' (no project) }
 function DiscoverProjectRoot(const EntryFileName: string): string;
 
 implementation
@@ -1641,13 +1642,15 @@ begin
   while Directory <> '' do
   begin
     for I := Low(NAMES) to High(NAMES) do
-      if FileExists(IncludeTrailingPathDelimiter(Directory) + NAMES[I]) then
+      if HostFileExists(IncludeTrailingPathDelimiter(Directory) + NAMES[I]) then
         Exit(CanonicalCapabilityPath(Directory));
     Parent := ExtractFileDir(Directory);
     if (Parent = '') or (Parent = Directory) then Break;
     Directory := Parent;
   end;
-  Result := CanonicalCapabilityPath(EntryDirectory);
+  { CanonicalCapabilityPath answers a NUL with the directory named before it, which the entry does not name }
+  if HostPathIsMalformed(EntryDirectory) then Result := ''
+  else Result := CanonicalCapabilityPath(EntryDirectory);
 end;
 
 function TGocciaEngine.ForkRandom: IGocciaHostRandom;

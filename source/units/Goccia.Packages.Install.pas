@@ -138,7 +138,7 @@ type
       const ASubject, AReason: string);
     function RefsGet(const AURL: string; out AStatusCode: Integer;
       out ABody: TBytes; out AError: string): Boolean;
-    procedure RefuseMissingNamedImportMap;
+    procedure FailImportMapNotFound;
     procedure ReadImportMap;
     procedure ReadOldLock;
     function ApplyEdits: Boolean;
@@ -155,6 +155,10 @@ type
     procedure ReportChanges;
     function SummaryLine: string;
     function DescribeDifferences: string;
+  protected
+    { Whether the import map is a file now. Virtual for the tests, which let it
+      come and go between two questions. }
+    function ImportMapExists: Boolean; virtual;
   public
     { AImportMapPath is the import map to read (and, when AEditable, to
       write); goccia.lock.json and .goccia sit beside it. An import map that
@@ -647,14 +651,17 @@ end;
 
 { A named import map that is not there is a usage error, said as a run says
   it (Goccia.Modules.Resolver). }
-procedure TGocciaPackageInstaller.RefuseMissingNamedImportMap;
+procedure TGocciaPackageInstaller.FailImportMapNotFound;
 begin
-  if not FImportMapNamed or HostFileExists(FImportMapPath) then
-    Exit;
   if HostPathIsMalformed(FImportMapPath) then
     FailUsage(Format('Import map not found: %s (%s)',
       [FImportMapPath, HOST_PATH_MALFORMED_REASON]));
   FailUsage('Import map not found: ' + FImportMapPath);
+end;
+
+function TGocciaPackageInstaller.ImportMapExists: Boolean;
+begin
+  Result := HostFileExists(FImportMapPath);
 end;
 
 { Step 1: the import map as it is. Anything install mode cannot read, or
@@ -666,7 +673,7 @@ var
   I: Integer;
 begin
   FImportMap := Default(TGocciaImportMapState);
-  FImportMap.Exists := HostFileExists(FImportMapPath);
+  FImportMap.Exists := ImportMapExists;
   if HostPathIsSymlink(FImportMapPath) then
     { Replacing a link would write the file it points at, or turn it into a
       copy; either changes something the user did not name. }
@@ -678,8 +685,11 @@ begin
       the cache is touched, as a run refuses it, instead of being read as one
       with no entries, which would drop every pin. A path with an embedded NUL
       or an unpaired surrogate names no file (ADR 0372). Run checks before
-      it takes the install lock too; this catches a map removed since. }
-    RefuseMissingNamedImportMap;
+      it takes the install lock too; this catches a map removed since, on
+      the answer above: one asked for again may be back, and would then be
+      read as the map with no entries. }
+    if FImportMapNamed then
+      FailImportMapNotFound;
     Exit;
   end;
   try
@@ -1419,7 +1429,8 @@ var
 begin
   FRequest := ARequest;
   { before the install lock's file is made beside the lockfile }
-  RefuseMissingNamedImportMap;
+  if FImportMapNamed and not ImportMapExists then
+    FailImportMapNotFound;
   { One install at a time: another would read the lockfile this one is
     about to replace. The system releases the lock if this process dies. }
   Waited := 0;

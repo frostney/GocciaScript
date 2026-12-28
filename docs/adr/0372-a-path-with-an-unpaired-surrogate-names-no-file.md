@@ -43,7 +43,8 @@ paths a script or config writes, and the targets an import map, alias or package
    in the same words: a check answers false, a read raises `Unable to open file "<path>": the path has an embedded
    NUL or an unpaired surrogate`, a write `Unable to create file "<path>": ...`. `ResolveHostRealPath` answers that
    such a path is missing, on Windows too, so a capability judges it by its spelling below an existing ancestor, as
-   it judges any name that is not there.
+   it judges any name that is not there. `DiscoverProjectRoot` finds no config in a directory with one: the nearest
+   config above it counts, and with none the entry has no project, so no file is exempt from the `read` check.
 2. **A module request with one is a missing module.** As ADR 0360 decides for a specifier, an alias, `imports`
    entry or package target that gives an unpaired surrogate fails with `Module not found: "<specifier>"` before any
    file is probed. A host or virtual module registered under exactly those code units is still found, as ADR 0360
@@ -60,7 +61,9 @@ paths a script or config writes, and the targets an import map, alias or package
    absolute but keeps a `..` after the segment that holds the NUL or surrogate, so a config path, scope or import map
    target spelled `./x\uD800/../key.txt` is refused or not found like any other with one, never read as `key.txt`.
    A relative address in a virtual module and a sandbox path keep that `..` too, so `./x\uD800/../y.js` imported from
-   `mem:/a.js` is a missing module, not `mem:/y.js`, and `import.meta.resolve` gives the address it names.
+   `mem:/a.js` is a missing module, not `mem:/y.js`, and `import.meta.resolve` gives the address it names. Of a
+   module at such a path only its own last name goes, whatever that holds, to give the directory `./y.js` is found
+   in; the names above it stay.
 5. **A config value an option cannot hold is refused as the config is read.** A repeatable option (`globals`,
    `modules`, `alias`, `global`) keeps its values as 8-bit text, which would put U+FFFD in a surrogate's place. A
    config value for one with an unpaired surrogate fails the run as the config is read: `<config>: "<key>" names
