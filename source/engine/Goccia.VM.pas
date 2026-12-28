@@ -427,8 +427,8 @@ var
   { tests only: a timer thread that has the timer's lock and has found its deadline unchanged keeps the lock, before
     its stores, until a move of the deadline waits for it, and at most this many milliseconds: the other place the
     system can suspend it, where a move has to wait for the stores. LimitTimerHolding is 2 from then until the
-    stores are made, and LimitTimerMoveWaits counts the moves that wait for them: not those that find the lock held
-    for the thread's look at its deadline, which it takes at any time. Set as LimitTimerHoldsFire is }
+    stores are made, and LimitTimerMoveWaits counts the moves that found the lock held. Set as LimitTimerHoldsFire
+    is }
   LimitTimerKeepsLockMs: LongWord = 0;
   LimitTimerMoveWaits: LongInt = 0;
   { tests only: the engine's thread stays in a move of the deadline, the lock released, until the timer thread has
@@ -1773,9 +1773,8 @@ procedure LockLimitTimer(T: TLimitTimer);
 begin
   if TryEnterCriticalSection(T.Lock) = 0 then
   begin
-    { the timer thread is at its stores, which is counted for the tests (LimitTimerKeepsLockMs), or only reads its
-      deadline }
-    if LimitTimerHolding = 2 then InterLockedIncrement(LimitTimerMoveWaits);
+    { the timer thread is at its stores: counted for the tests (LimitTimerKeepsLockMs) }
+    InterLockedIncrement(LimitTimerMoveWaits);
     EnterCriticalSection(T.Lock);
   end;
 end;
