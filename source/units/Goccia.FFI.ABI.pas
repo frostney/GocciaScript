@@ -708,20 +708,24 @@ begin
 end;
 
 { Every value of the variadic tail starts at a multiple of eight, whatever its own alignment. The fixed arguments
-  before it can end at any byte. }
+  before it can end at any byte. As among the fixed arguments, an HFA is passed by value also above sixteen bytes. }
 procedure CompileDarwinARM64VariadicArgument(
   var APlan: TGocciaFFIArgumentPlan;
   var AStackOffset, AScratchOffset: Integer);
 const
   SLOT_SIZE = 8;
 var
+  HFAType: TGocciaFFIType;
+  HFAOffsets: THFAOffsets;
   Placement: TGocciaFFIPlacement;
 begin
   Placement.Kind := fpkStack;
   Placement.RegisterIndex := -1;
   Placement.ValueOffset := 0;
+  SetLength(HFAOffsets, 0);
   if APlan.TypeDescriptor.IsAggregate and
-     (APlan.TypeDescriptor.Size > 16) then
+     (APlan.TypeDescriptor.Size > 16) and
+     not CollectHFA(APlan.TypeDescriptor, 0, HFAType, HFAOffsets) then
   begin
     APlan.Indirect := True;
     APlan.IndirectCopyOffset := ScratchAppend(AScratchOffset,

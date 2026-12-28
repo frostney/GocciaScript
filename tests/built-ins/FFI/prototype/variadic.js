@@ -102,21 +102,26 @@ describe("FFILibrary.prototype.bind (variadic signatures)", () => {
 
   // On ARM64 the ninth fixed integer is on the stack. On ARM macOS it takes four bytes there, and the variadic tail
   // starts at the next multiple of eight.
-  test("passes a variadic tail after a fixed argument on the stack", () => {
-    const Bytes3 = FFI.struct({ first: "u8", second: "u8", third: "u8" });
-    const Int3 = FFI.struct({ first: "i32", second: "i32", third: "i32" });
-    const Float2 = FFI.struct({ first: "f32", second: "f32" });
+  const three = (type) => FFI.struct({ first: type, second: type, third: type }).create({ first: 11, second: 12, third: 13 });
+  test.each([
+    ["an i32", 0, 111213],
+    ["a struct of three u8", 1, three("u8")],
+    ["a struct of three i32", 2, three("i32")],
+    ["a struct of two f32", 3, FFI.struct({ first: "f32", second: "f32" }).create({ first: 11, second: 1213 })],
+    ["a struct of three f64", 4, three("f64")],
+    [
+      "a struct of five i32",
+      5,
+      FFI.struct({ a: "i32", b: "i32", c: "i32", d: "i32", e: "i32" }).create({ a: 11, b: 0, c: 12, d: 0, e: 13 }),
+    ],
+  ])("passes %s in a variadic tail after a fixed argument on the stack", (_, kind, value) => {
     const spilled = lib.bind("ffi_variadic_spilled", {
       args: ["i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32"],
       variadic: true,
       returns: "f64",
     });
-    const call = (kind, type, value) => spilled(1, 2, 3, 4, 5, 6, 7, 8, kind, FFI.varargs([type, "i32"], [value, 14]));
 
-    expect(call(0, "i32", 111213)).toBe(11121314);
-    expect(call(1, Bytes3, Bytes3.create({ first: 11, second: 12, third: 13 }))).toBe(11121314);
-    expect(call(2, Int3, Int3.create({ first: 11, second: 12, third: 13 }))).toBe(11121314);
-    expect(call(3, Float2, Float2.create({ first: 11, second: 1213 }))).toBe(11121314);
+    expect(spilled(1, 2, 3, 4, 5, 6, 7, 8, kind, FFI.varargs([TYPE, "i32"], [value, 14]))).toBe(11121314);
   });
 
   test("validates the explicit variadic marker before native entry", () => {

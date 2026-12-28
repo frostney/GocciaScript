@@ -316,21 +316,30 @@ begin
 end;
 
 procedure TFFIABITests.TestDarwinARM64VariadicTailAfterFixedStackArgument;
+const
+  // where the i32 after each of Tails is
+  NEXT_OFFSETS: array[0..7] of Integer = (16, 16, 16, 24, 32, 40, 16, 16);
 var
   Arguments: array[0..10] of TGocciaFFITypeDescriptor;
-  Tails: array[0..3] of TGocciaFFITypeDescriptor;
-  U8, I32, F32, ReturnType: TGocciaFFITypeDescriptor;
+  Tails: array[0..7] of TGocciaFFITypeDescriptor;
+  U8, I32, F32, F64, ReturnType: TGocciaFFITypeDescriptor;
   Plan: TGocciaFFICompiledSignature;
-  I, TailSlot: Integer;
+  I: Integer;
 begin
   U8 := TGocciaFFITypeDescriptor.CreateScalar(fftU8);
   I32 := TGocciaFFITypeDescriptor.CreateScalar(fftI32);
   F32 := TGocciaFFITypeDescriptor.CreateScalar(fftF32);
+  F64 := TGocciaFFITypeDescriptor.CreateScalar(fftF64);
   Tails[0] := I32;
   I32.AddReference;
   Tails[1] := TGocciaFFITypeDescriptor.CreateArray(U8, 3);
   Tails[2] := TGocciaFFITypeDescriptor.CreateArray(F32, 2);
   Tails[3] := TGocciaFFITypeDescriptor.CreateArray(I32, 3);
+  // Three and four f64 are an HFA, passed by value. The last two go by pointer.
+  Tails[4] := TGocciaFFITypeDescriptor.CreateArray(F64, 3);
+  Tails[5] := TGocciaFFITypeDescriptor.CreateArray(F64, 4);
+  Tails[6] := TGocciaFFITypeDescriptor.CreateArray(F64, 5);
+  Tails[7] := TGocciaFFITypeDescriptor.CreateArray(I32, 5);
   ReturnType := TGocciaFFITypeDescriptor.CreateScalar(fftVoid);
   try
     // Nine fixed i32: the ninth takes the first four bytes of the stack.
@@ -339,16 +348,14 @@ begin
     for I := 0 to High(Tails) do
     begin
       Arguments[9] := Tails[I];
-      TailSlot := 8;
-      if Tails[I].Size > 8 then
-        TailSlot := 16;
       Plan := TGocciaFFICompiledSignature.Create(fabiDarwinARM64, Arguments,
         ReturnType, 9);
       try
         ExpectPlacement(Plan, 8, 0, fpkStack, -1, 0);
         Expect<Integer>(Length(Plan.Arguments[9].Placements)).ToBe(1);
         ExpectPlacement(Plan, 9, 0, fpkStack, -1, 8);
-        ExpectPlacement(Plan, 10, 0, fpkStack, -1, 8 + TailSlot);
+        Expect<Boolean>(Plan.Arguments[9].Indirect).ToBe(I >= 6);
+        ExpectPlacement(Plan, 10, 0, fpkStack, -1, NEXT_OFFSETS[I]);
       finally
         Plan.Free;
       end;
@@ -357,6 +364,7 @@ begin
     ReturnType.ReleaseReference;
     for I := 0 to High(Tails) do
       Tails[I].ReleaseReference;
+    F64.ReleaseReference;
     F32.ReleaseReference;
     I32.ReleaseReference;
     U8.ReleaseReference;

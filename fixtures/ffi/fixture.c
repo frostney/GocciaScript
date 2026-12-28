@@ -939,6 +939,7 @@ typedef struct { int32_t first; } ffi_v2_int1;
 typedef struct { int32_t first, second, third; } ffi_v2_int3;
 typedef union { ffi_v2_int3 as_ints; uint8_t as_bytes[12]; } ffi_v2_int3_union;
 typedef struct { float first, second; } ffi_v2_float2;
+typedef struct { int32_t values[5]; } ffi_v2_int5;
 
 #define FFI_V2_SPILLED(name, type, parts, ...) \
   typedef double (*ffi_v2_spilled_##name##_callback)( \
@@ -970,7 +971,8 @@ FFI_V2_SPILLED(int3_union, ffi_v2_int3_union,
 
 // The same with the aggregate and `after` in the variadic tail. `kind` is the
 // ninth fixed integer, on the stack on ARM64, and says what the tail starts
-// with: an integer, three bytes, three integers or two floats.
+// with: an integer, three bytes, three integers, two floats, three doubles or
+// five integers.
 double ffi_variadic_spilled(
   int32_t a, int32_t b, int32_t c, int32_t d, int32_t e, int32_t f, int32_t g,
   int32_t h, int32_t kind, ...
@@ -990,6 +992,12 @@ double ffi_variadic_spilled(
   } else if (kind == 3) {
     ffi_v2_float2 value = va_arg(args, ffi_v2_float2);
     parts = value.first * 1e4 + value.second;
+  } else if (kind == 4) {
+    ffi_v2_large_vector value = va_arg(args, ffi_v2_large_vector);
+    parts = value.first * 1e4 + value.second * 1e2 + value.third;
+  } else if (kind == 5) {
+    ffi_v2_int5 value = va_arg(args, ffi_v2_int5);
+    parts = value.values[0] * 1e4 + value.values[2] * 1e2 + value.values[4];
   }
   parts = parts * 100.0 + va_arg(args, int);
   va_end(args);
