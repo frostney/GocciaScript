@@ -312,7 +312,7 @@ A promise is an `okPromise` object (`Goccia.Promise`): `Aux1` the result, `Aux2`
 
 ## Realms
 
-A realm's intrinsics and global object live in threadvars while it runs: `ObjectProto`, `FunctionProto`, `ArrayProto`, `ErrorProto` and the rest in `Goccia.Core` and `Goccia.VM`, plus each built-in unit's own. `SwitchRealm` saves the running realm's values and loads another's; a function carries its realm in `Pad`, and a call to another realm's function switches to it for the call. `CreateRealm` reruns the built-ins' Init procedures for a new realm (ShadowRealm, `$262.createRealm`). Each threadvar that holds realm state is registered with `RealmVals` (or `RealmPtrs`, `RealmInts`) so the switch covers it. See [Adding a New Built-in Type](adding-built-in-types.md) for the registration a new built-in needs.
+A realm's intrinsics and global object live in threadvars while it runs: `ObjectProto`, `FunctionProto`, `ArrayProto`, `ErrorProto` and the rest in `Goccia.Core` and `Goccia.VM`, plus each built-in unit's own. `SwitchRealm` saves the running realm's values and loads another's; a function carries its realm in `Pad`, and a call to another realm's function switches to it for the call. `CreateRealm` reruns the built-ins' Init procedures for a new realm (ShadowRealm, `$262.createRealm`), and `CreateHostRealm` the host's web preludes too. Each threadvar that holds realm state is registered with `RealmVals` (or `RealmPtrs`, `RealmInts`) so the switch covers it. See [Adding a New Built-in Type](adding-built-in-types.md) for the registration a new built-in needs.
 
 ## GC Integration
 
