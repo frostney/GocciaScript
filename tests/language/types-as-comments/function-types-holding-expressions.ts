@@ -642,3 +642,99 @@ describe("a default whose text holds a backtick or a backslash", () => {
     { const h: (x = '`>') => number = fn; expect(h).toBe(fn); }
   });
 });
+
+describe("a computed key that starts with a name and `in` is an expression in a parameter's pattern", () => {
+  const c = 3;
+
+  test("a function type refuses a primitive and accepts a function", () => {
+    expect(() => { const h: ({ [a in b < c]: z }) => number = null as any; }).toThrow(TypeError);
+    { const h: ({ [a in b < c]: z }) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: ({ [a in b > c]: z }) => number = null as any; }).toThrow(TypeError);
+    { const h: ({ [a in b > c]: z }) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: ({ [a in b <= c]: z }) => number = null as any; }).toThrow(TypeError);
+    { const h: ({ [a in b <= c]: z }) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: ({ [a in b >= c]: z }) => number = null as any; }).toThrow(TypeError);
+    { const h: ({ [a in b >= c]: z }) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: ({ [a in b << c]: z }) => number = null as any; }).toThrow(TypeError);
+    { const h: ({ [a in b << c]: z }) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: ({ [a in b >> c]: z }) => number = null as any; }).toThrow(TypeError);
+    { const h: ({ [a in b >> c]: z }) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: ({ [a in b >>> c]: z }) => number = null as any; }).toThrow(TypeError);
+    { const h: ({ [a in b >>> c]: z }) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: ({ [a in (b >= c)]: z }) => number = null as any; }).toThrow(TypeError);
+    { const h: ({ [a in (b >= c)]: z }) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: ({ [a in b[c > 1]]: z }) => number = null as any; }).toThrow(TypeError);
+    { const h: ({ [a in b[c > 1]]: z }) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: ({ [a in fn(() => c)]: z }) => number = null as any; }).toThrow(TypeError);
+    { const h: ({ [a in fn(() => c)]: z }) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: ({ [a in b / c > 1]: z }) => number = null as any; }).toThrow(TypeError);
+    { const h: ({ [a in b / c > 1]: z }) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: ({ [a in (b as Array<number>) >= c]: z }) => number = null as any; }).toThrow(TypeError);
+    { const h: ({ [a in (b as Array<number>) >= c]: z }) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: ({ [a in b >= c as void]: z }) => number = null as any; }).toThrow(TypeError);
+    { const h: ({ [a in b >= c as void]: z }) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: ({ [a in b > b.void]: z }) => number = null as any; }).toThrow(TypeError);
+    { const h: ({ [a in b > b.void]: z }) => number = fn; expect(h).toBe(fn); }
+  });
+
+  test("so does one whose pattern is nested or comes later in the list", () => {
+    expect(() => { const h: ({ p: { [a in b < c]: z } }) => number = null as any; }).toThrow(TypeError);
+    { const h: ({ p: { [a in b < c]: z } }) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: ({ p: { [a in b >= c]: z } }) => number = null as any; }).toThrow(TypeError);
+    { const h: ({ p: { [a in b >= c]: z } }) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: ([{ [a in b < c]: z }]) => number = null as any; }).toThrow(TypeError);
+    { const h: ([{ [a in b < c]: z }]) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: ([{ [a in b >= c]: z }]) => number = null as any; }).toThrow(TypeError);
+    { const h: ([{ [a in b >= c]: z }]) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: (...[{ [a in b < c]: z }]) => number = null as any; }).toThrow(TypeError);
+    { const h: (...[{ [a in b < c]: z }]) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: (...[{ [a in b >= c]: z }]) => number = null as any; }).toThrow(TypeError);
+    { const h: (...[{ [a in b >= c]: z }]) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: (x: number, { [a in b < c]: z }: object) => number = null as any; }).toThrow(TypeError);
+    { const h: (x: number, { [a in b < c]: z }: object) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: (x: number, { [a in b >= c]: z }: object) => number = null as any; }).toThrow(TypeError);
+    { const h: (x: number, { [a in b >= c]: z }: object) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: new ({ [a in b < c]: z }) => object = null as any; }).toThrow(TypeError);
+    { const h: new ({ [a in b < c]: z }) => object = fn; expect(h).toBe(fn); }
+    expect(() => { const h: new ({ [a in b >= c]: z }) => object = null as any; }).toThrow(TypeError);
+    { const h: new ({ [a in b >= c]: z }) => object = fn; expect(h).toBe(fn); }
+    expect(() => { const h: <T>({ [a in b < c]: z }: Array<T>) => Array<T> = null as any; }).toThrow(TypeError);
+    { const h: <T>({ [a in b < c]: z }: Array<T>) => Array<T> = fn; expect(h).toBe(fn); }
+    expect(() => { const h: <T>({ [a in b >= c]: z }: Array<T>) => Array<T> = null as any; }).toThrow(TypeError);
+    { const h: <T>({ [a in b >= c]: z }: Array<T>) => Array<T> = fn; expect(h).toBe(fn); }
+  });
+
+  test("a union around such a function type accepts its other member", () => {
+    { const h: (({ [a in b < c]: z }) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: (({ [a in b > c]: z }) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: (({ [a in b <= c]: z }) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: (({ [a in b >= c]: z }) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: (({ [a in b << c]: z }) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: (({ [a in b >> c]: z }) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: (({ [a in b >>> c]: z }) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: (({ [a in (b >= c)]: z }) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: (({ [a in b[c > 1]]: z }) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: (({ [a in fn(() => c)]: z }) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: (({ [a in b / c > 1]: z }) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: (({ [a in (b as Array<number>) >= c]: z }) => number) | string = "s"; expect(h).toBe("s"); }
+  });
+
+  test("a key without its last operand is no expression", async () => {
+    await expect(import("./helpers/key-ending-in-greater.ts")).rejects.toThrow(SyntaxError);
+    await expect(import("./helpers/key-ending-in-slash.ts")).rejects.toThrow(SyntaxError);
+  });
+
+  test("a mapped type in parentheses is still read as one", () => {
+    { const h: ({ [K in string]: number }) = { a: 1 }; expect(h.a).toBe(1); }
+    { const h: ({ [K in keyof T]: number }) = { a: 1 }; expect(h.a).toBe(1); }
+    { const h: ({ [K in Array<Array<string>>]: number }) = { a: 1 }; expect(h.a).toBe(1); }
+    { const h: ({ [K in keyof T as Exclude<K, "a">]: number }) = { a: 1 }; expect(h.a).toBe(1); }
+    { const h: ({ [K in A extends B ? C : D]: number }) = { a: 1 }; expect(h.a).toBe(1); }
+    { const h: ({ [K in "a" | "b"]: number }) = { a: 1 }; expect(h.a).toBe(1); }
+  });
+
+  test("an arrow function's return type that holds a mapped type is not its parameter list", () => {
+    const make = (): ({ [K in string]: number }) => ({ a: 1 });
+    expect(make().a).toBe(1);
+  });
+});

@@ -1097,6 +1097,10 @@ type
     procedure RaiseUnexpectedTypeBracket(const AToken: TGocciaToken);
     procedure RaiseUnclosedTypeBracket(const AToken: TGocciaToken);
     procedure CheckUnclosedTypeBracket(const AStack: TTypeBracketStack);
+    function StandsInParameterPattern(
+      const AStack: TTypeBracketStack): Boolean;
+    function IsPatternKeyExpression(const AStack: TTypeBracketStack;
+      const ABracketIndex: Integer): Boolean;
     function TryGetTypeExpressionStopTokens(const AStack: TTypeBracketStack;
       const AIndex, ALastIndex: Integer; const AUseLexer: Boolean;
       out AStopTokens: TTypeTokenSet): Boolean;
@@ -20115,13 +20119,69 @@ begin
   AStack.SetMemberTypeOpen(False);
 end;
 
+// Whether the innermost bracket of AStack, a '{' in key position, can be a
+// parameter's binding pattern or one nested in it: `({`, `(x, {`, `([{`,
+// `({ a: {`. The '(' may still open a parenthesized type, which only the
+// tokens after its ')' tell.
+function TGocciaParser.StandsInParameterPattern(
+  const AStack: TTypeBracketStack): Boolean;
+var
+  I: Integer;
+  Before: TGocciaTokenType;
+begin
+  for I := AStack.Count - 1 downto 1 do
+  begin
+    Before := FTokens[AStack.Items[I].TokenIndex - 1].TokenType;
+    case AStack.Items[I - 1].Kind of
+      tbkParenthesis:
+        Exit(Before in [gttLeftParen, gttComma, gttSpread]);
+      tbkBracket:
+        if not (Before in [gttLeftBracket, gttComma, gttSpread]) then
+          Exit(False);
+      tbkBraceType:
+        if Before <> gttColon then
+          Exit(False);
+    else
+      Exit(False);
+    end;
+  end;
+  Result := False;
+end;
+
+// Whether the `[name in` at ABracketIndex starts a parameter's computed key,
+// `({ [a in b < c]: z }) => T`, and no mapped type's: it stands in a binding
+// pattern, and what its brackets hold is an expression. As in TypeScript, any
+// other key in a pattern's place, `({ [K in keyof T]: V })`, is a mapped
+// type's. SkipPatternKeyExpression remembers its answer, so each pass over the
+// same tokens gets the same one.
+function TGocciaParser.IsPatternKeyExpression(const AStack: TTypeBracketStack;
+  const ABracketIndex: Integer): Boolean;
+var
+  SavedCurrent: Integer;
+  SavedLexer: TGocciaLexerCheckpoint;
+begin
+  if (FTokens[ABracketIndex + 2].TokenType <> gttIn) or
+     not StandsInParameterPattern(AStack) then
+    Exit(False);
+  SavedCurrent := FCurrent;
+  if Assigned(FLexer) then
+    SavedLexer := FLexer.CreateCheckpoint;
+  FCurrent := ABracketIndex;
+  Result := SkipPatternKeyExpression(AStack.Count);
+  FCurrent := SavedCurrent;
+  if not Result and Assigned(FLexer) then
+    FLexer.RestoreCheckpoint(SavedLexer);
+end;
+
 // Recognises the two places inside type syntax that hold an expression rather
 // than a type: a computed property key (`[expr]` at member-key position inside
 // an object type or object binding pattern, excluding index signatures, mapped
-// types and empty `[]`) and a parameter or destructuring default (`= expr`
-// directly inside `(...)`, `[...]` or `{...}`, never `<T = DefaultType>` or a
-// top-level `=`). Returns the tokens that end the expression at depth 0.
-// Never raises.
+// types (IsPatternKeyExpression) and empty `[]`) and a parameter or
+// destructuring default (`= expr` directly inside `(...)`, `[...]` or `{...}`,
+// never `<T = DefaultType>` or a top-level `=`). Returns the tokens that end
+// the expression at depth 0.
+// With AUseLexer, reading a key that starts with `[name in` can raise what
+// SkipPatternKeyExpression can.
 function TGocciaParser.TryGetTypeExpressionStopTokens(
   const AStack: TTypeBracketStack; const AIndex, ALastIndex: Integer;
   const AUseLexer: Boolean; out AStopTokens: TTypeTokenSet): Boolean;
@@ -20154,7 +20214,8 @@ begin
         else
           NextGoal := glgInputElementDiv;
         EnsureToken(AIndex + 2, NextGoal);
-        if IsIndexOrMappedMemberStart(AIndex, FTokens.Count - 1) then
+        if IsIndexOrMappedMemberStart(AIndex, FTokens.Count - 1) and
+           not IsPatternKeyExpression(AStack, AIndex) then
           Exit;
       end;
     end
@@ -20163,7 +20224,8 @@ begin
       if (AIndex + 1 > ALastIndex) or (AIndex + 1 >= FTokens.Count) or
          (FTokens[AIndex + 1].TokenType = gttRightBracket) then
         Exit;
-      if IsIndexOrMappedMemberStart(AIndex, ALastIndex) then
+      if IsIndexOrMappedMemberStart(AIndex, ALastIndex) and
+         not IsPatternKeyExpression(AStack, AIndex) then
         Exit;
     end;
     AStopTokens := [gttRightBracket];
@@ -20259,7 +20321,8 @@ end;
 //   adjacent operands, unparenthesized arrows after binary/unary operators,
 //   assignments after unparenthesized assertions, and stray top-level ':').
 // - tecmProbeKey: speculative computed-key check for IsFunctionTypeParameterList
-//   and SkipPatternKeyExpression (returns False on any of those conditions).
+//   and SkipPatternKeyExpression (returns False on any of those conditions,
+//   and for an expression that ends where an operand is missing).
 //   With AUseLexer it can raise a lexer error, or the syntax error of a template
 //   literal that nests past the limit.
 // Stages of a top-level function or constructor type header inside
@@ -21954,11 +22017,12 @@ begin
           gttIncrement, gttDecrement:
             NeedsOperand := WasNeedsOperand or (not Assigned(PreviousToken)) or
               HasLineTerminatorBetween(PreviousToken, Token);
-          // In a return type `void` is the type, which is complete, not the
-          // operator that waits for its operand: the '{' after
-          // `function (): void` opens the function's body (#3542).
+          // In a return type or an asserted type `void` is the type, which is
+          // complete, not the operator that waits for its operand: the '{'
+          // after `function (): void` opens the function's body (#3542).
           gttVoid:
-            NeedsOperand := not (WasInReturnType and InReturnType);
+            NeedsOperand := not (PreviousWasDot or InAssertionType or
+              (WasInReturnType and InReturnType));
         else
           // Where a type starts in a return type, `keyof`, `unique` and
           // `readonly` are type operators, as TypeScript reads them
@@ -22002,6 +22066,9 @@ begin
       CheckUnclosedTypeBracket(LocalStack);
     Exit(False);
   end;
+  // `a in b >` still waits for an operand, so it is no expression.
+  if NeedsOperand and (ACheckMode = tecmProbeKey) then
+    Exit(False);
   if InReturnType and (ACheckMode in [tecmValidate, tecmProbeKey]) then
   begin
     if ACheckMode = tecmValidate then
