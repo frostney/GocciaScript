@@ -264,11 +264,13 @@ Show(Engine.Run('session', 'x + limits.max'));               // 52
 (`Show` prints `ResultText`; `retries` and `limits` are injected in [Injecting Custom Globals](#injecting-custom-globals).) A Module's declarations stay in that module.
 
 <!-- search: run edited source again, hot reload, notebook, same file name -->
-A Module can run again under the same file name, with the same source or an edited one. Each run compiles and evaluates what it is given:
+A Module can run again under the same file name, with the same source or an edited one. Each run compiles and evaluates what it is given, whatever the name's extension is:
 
 - What it imports stays loaded and is not evaluated again. For its files, see [Module reload](engine/README.md#module-reload).
 - A later `import` of its own address gets the latest run's module, not the file's text. The resolver still has to find that file. A module that imported an earlier one keeps that one, such as a module in a cycle with the entry.
-- Functions, timers and promises that an earlier run left go on as they were. What nothing uses any more is freed.
+- Functions, timers and promises that an earlier run left go on as they were, unless a later `Run` fails or a limit stops one: that [discards the pending work](#execution-limits) of all of them.
+- A run whose source does not parse leaves the module of the run before it in place. One that parses and then fails takes its place: a later `import` gets the error that it failed with, or, after a limit stopped it, [loads the file](#module-evaluations-an-abort-cut-short).
+- What an earlier run's module exported is freed at a later run, once it has ended and neither a module that is still loaded nor a value that is still reachable uses it. Its compiled code stays until the engine is destroyed ([ADR 0139](adr/0139-a-reload-links-into-the-cached-module-record.md)).
 
 ### Reading Return Values
 
