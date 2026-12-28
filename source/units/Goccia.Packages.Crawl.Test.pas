@@ -211,6 +211,7 @@ begin
     'data:./d.json data:./e.txt module:./f.js module:./g.js module:./h.js ' +
     'data:./i.js module:./named.js');
   Expect<string>(Describe(ExtractLiteralReferences(
+    'const t = `a${`b`}c${1}d`;' + sLineBreak +
     'await import(`./call.js`);' + sLineBreak +
     'await import.defer(`./defer\x2ejs`);' + sLineBreak +
     'await import.source(`./source.js`);' + sLineBreak +

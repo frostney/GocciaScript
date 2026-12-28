@@ -264,10 +264,10 @@ begin
       (ACursor.Tokens[AIndex + 2].Lexeme = KEYWORD_TYPE)));
 end;
 
-(* `{ with: { type: "json" } }` at AIndex, an import call's second argument:
-  True when the import is of data. An empty attribute list leaves it a module,
-  and `type`, however its key is written, is the only attribute the engine
-  accepts. *)
+(* Whether AIndex, an import call's second argument, starts with a literal
+  `with` key and a list that is not empty, `{ with: { type: "json" } }`: the
+  import is then taken to be of data, because `type` is the only attribute the
+  engine accepts. Options written another way are not read. *)
 function HasImportOptions(const ACursor: TTokenCursor;
   const AIndex: Integer): Boolean;
 begin
