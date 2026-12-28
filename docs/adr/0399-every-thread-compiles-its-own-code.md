@@ -36,9 +36,19 @@ instruction itself** (RIP-relative addressing).
   without a lock. No code is seen by another thread, so an engine that ends takes nothing away from one. Several engines
   of a thread (ADR 0387) share the stubs, which read the thread's variables, whichever engine they are at that moment;
   a function's code goes with its engine. The last engine of a thread that compiled frees the stubs and the buffers.
+- **A compiled loop starts at a multiple of 32 bytes** (`JitAlignLoop`). A RIP-relative access is two bytes shorter than
+  one through `%fs`, which moves all code after it. Where a loop then lay decided its speed: on an AMD EPYC 9V45, with
+  not one instruction more, benchmarks that read an object's fields in a short loop ran up to 16% slower. Aligned, they
+  run as before, and code that comes before a loop no longer changes the loop's speed. Multiples of 16 did not do it on
+  the 9V45.
+- **The checks at a back edge and of the instruction count compare with `r13`,** whose low half is zero in compiled
+  code. Intel's processors run a compare and its branch as one step, but not when the compare has both a RIP-relative
+  operand and a constant.
+- **Compiled code reads a missing property without the engine's help.** `JitICGetHitCode` finds the key's absence in the
+  engine-wide cache also while the property's own cache has room. Before, each such read called `ICGetMiss`.
 - **Without a place, the engine interprets.** When the address space near the block is taken, or the system refuses the
   mapping or the right to execute it, the engine stops compiling, keeps the code it has, and the library's
-  `goccia_engine_jit` gives 0 if it has none. The thread's next engine looks again.
+  `goccia_uses_jit` gives 0 if it has none. The thread's next engine looks again.
 - **A thread that captures an image for cloned engines interprets**, so an image still holds no compiled code
   (ADR 0274).
 
@@ -67,6 +77,12 @@ of the medians against the program as it was:
 
 ## Consequences
 
+- **Equal blocks of code a multiple of 16 bytes apart can be slow on an AMD EPYC 7763.** Before the last decision above,
+  the benchmark `with defaults` of `destructuring.js`, which reads three missing properties, was 14% slower there than
+  with accesses one byte longer, at each of 32 places of the function and with the same number of instructions. Its
+  three blocks lay 176 bytes apart. Moved apart by 1 to 80 bytes more, they were slow at 16, 32, 48, 64 and 80 and fast
+  at each other distance measured. What in the processor does it is not known. A change of an instruction's length can
+  bring it about or end it, so compare such a loss at other distances before looking for more work.
 - A program's compiled code runs as fast as before.
 - A library runs scripts compiled, at 0.84 to 0.88 of the program's speed on the 438 benchmarks, depending on the
   processor. Compiled code is not what differs. The engine's own Pascal code asks the system for the address of its

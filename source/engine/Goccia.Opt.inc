@@ -7897,8 +7897,8 @@ begin
       OOnceFlush;
     if OB[B].TermPoll then
     begin
-      { cmp Interrupt, 0; jne: the block's exit at its back edge }
-      AluVar32I(7, JitVarInterrupt, 0);
+      { cmp Interrupt, r13d (0: JitPollExit); jne: the block's exit at its back edge }
+      JVar(False, $39, jR13, JitVarInterrupt, 0);
       OJccGuard(ccNE, -1 - B);
     end;
     case OB[B].Term of

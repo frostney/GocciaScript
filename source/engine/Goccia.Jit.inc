@@ -532,10 +532,12 @@ begin
 end;
 
 { a back edge's poll of a spent limit (Interrupt: a timeout, the memory limit): set, the exit to PC, where the
-  interpreter's back edge aborts the run }
+  interpreter's back edge aborts the run. Compared with r13, the pointer tag of a template's code, whose low half is
+  zero: Intel's processors run a compare and its branch as one step, but not when the compare has both a
+  RIP-relative operand and a constant }
 procedure JitPollExit(PC: Integer);
 begin
-  AluVar32I(7, JitVarInterrupt, 0);
+  JVar(False, $39, jR13, JitVarInterrupt, 0);                                { cmp Interrupt, r13d }
   JB($0F); JB($85); AddFix(-1 - PC);                                         { jne: the exit at PC }
 end;
 
@@ -573,7 +575,7 @@ begin
   { nothing counted (InstrCounted False): no charge, and no read-modify-write of InstrLeft on the way. The charge
     sits on the path the code was compiled for: inline when compiled during a counted run, else out of line with
     the uncounted path falling through }
-  JitCmpInstrCounted;
+  JVar(False, $38, jR13, JitVarInstrCounted, 0);                     { cmp InstrCounted, r13b (0: JitPollExit) }
   if JitChargeFailCount >= Length(JitChargeFails) then SetLength(JitChargeFails, JitChargeFailCount * 2 + 64);
   JitChargeFails[JitChargeFailCount].OutOfLine := not JitChargeInline;
   if JitChargeInline then
@@ -7199,19 +7201,20 @@ begin
   LNot2 := JmpFwd;
   PatchHere(LFound); PatchHere(LFound2);
   EmitFound(False);
-  { the receiver's shape not among a full IC's entries: the megamorphic cache's entry for (shape, the IC's key), as
-    ICGetMiss looks first; found (not an absent key's), copied into the IC's next More entry as ICGetMiss's
-    ICAddEntry does (runs of that shape then find it in the IC), and read through the copy. (An IC with room
-    takes the entry ICGetMiss adds, for its later gets inline) }
+  { the receiver's shape not among the IC's entries: the megamorphic cache's entry for (shape, the IC's key), as
+    ICGetMiss looks first. An absent key's is read here: the IC never holds one, so each get of a property that is not
+    there would otherwise call ICGetMiss. A property's goes, in a full IC, into its next More entry as ICGetMiss's
+    ICAddEntry does (runs of that shape then find it in the IC), and is read through the copy. (An IC with room takes
+    the entry ICGetMiss adds, for its later gets inline) }
   PatchHere(LNot1); PatchHere(LNot2);
-  CmpBMI(jSI, PtrInt(@PPropIC(nil)^.PolyCount), 4);
-  AddF(JccFwd(ccB));
   MovRR(jR11, jSI);                                                { r11 the IC }
   MovRM(jSI, jSI, PtrInt(@PPropIC(nil)^.Key));
   EmitMegaLookup;
   Mov32RM(jCX, jR9, PtrInt(@PICEntry(nil)^.Slot));
   AluRR($85, jCX, jCX, False);
   LNot1 := JccFwd(ccS);                                            { an absent key's: read, not copied }
+  CmpBMI(jR11, PtrInt(@PPropIC(nil)^.PolyCount), 4);
+  AddF(JccFwd(ccB));
   MovzxBRM(jAX, jR11, PtrInt(@PPropIC(nil)^.PolyNext));
   MovRM(jR8, jR11, PtrInt(@PPropIC(nil)^.More));
   ImulRRI(jCX, jAX, SizeOf(TICEntry));
