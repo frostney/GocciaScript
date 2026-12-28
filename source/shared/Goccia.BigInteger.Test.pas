@@ -1467,9 +1467,10 @@ begin
   Expect<Boolean>(A.Equal(Reconstructed)).ToBe(True);
 end;
 
-// The multiply-and-subtract step borrows across limbs, its trial quotient is
-// corrected and its result added back only for some operands, so the pairs
-// are generated, with the limbs that reach those cases mixed in.
+// The multiply-and-subtract step borrows across limbs and its trial quotient
+// is corrected only for some operands, so the pairs are generated, with the
+// limbs that reach those cases mixed in. The rarer add-back has a pair of its
+// own among the known values below.
 procedure TBigIntegerTests.TestDivModAgreesForLongDivisors;
 const
   EDGE_LIMBS: array[0..4] of Cardinal =
@@ -1535,6 +1536,12 @@ begin
   B := TBigInteger.FromHexString('4e25abbbb03f87a3ff8a8a42afc81463');
   Expect<String>(A.Divide(B).ToString).ToBe('2743709050692289985336075173425292156');
   Expect<String>(A.Modulo(B).ToString).ToBe('48217202920371253320500644384064885579');
+
+  { the trial quotient is one too large after its correction: added back }
+  A := TBigInteger.FromHexString('800000000000000000000003');
+  B := TBigInteger.FromHexString('200000000000000000000001');
+  Expect<String>(A.Divide(B).ToString).ToBe('3');
+  Expect<String>(A.Modulo(B).ToString).ToBe('9903520314283042199192993792');
 end;
 
 procedure TBigIntegerTests.TestRoundtripFromDoubleToInt64;

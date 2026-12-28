@@ -36,6 +36,8 @@ test("division and remainder by a divisor of more than 64 bits", () => {
   expect(-a / b).toBe(-3594793514452865456n);
   expect(-a % b).toBe(-6905273531386253776385399687n);
   expect((a / b) * b + (a % b)).toBe(a);
+  expect((a * b) / b).toBe(a);
+  expect((a * b) % b).toBe(0n);
 });
 
 test("exponentiation", () => {
