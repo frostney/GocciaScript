@@ -24,20 +24,20 @@ runs:
     # the checksums themselves are pinned: a new list fails the job instead of changing what it builds with.
     - shell: bash
       env:
-        CHECKSUMS: https://github.com/frostney/lwpt/releases/download/1.0.0/lwpt-1.0.0-checksums.txt
-        SHA256: bdcf91632bc75e2bbb483c18c96bd1f0a6694a440fdc1d0dac38847dfbbb470d
+        CHECKSUMS: https://github.com/frostney/lwpt/releases/download/1.1.0/lwpt-1.1.0-checksums.txt
+        SHA256: 410c2281a340bde957bc351d514a96c17de5467969c34a07fb7ec5b6e3278cba
       run: |
         set -euo pipefail
         sum=sha256sum
         command -v sha256sum > /dev/null || sum='shasum -a 256'
         curl -fsSL --retry 3 --max-time 180 -o "$RUNNER_TEMP/lwpt-checksums.txt" "$CHECKSUMS"
         actual="$($sum < "$RUNNER_TEMP/lwpt-checksums.txt")"
-        [ "${actual%% *}" = "$SHA256" ] || { echo "::error::lwpt 1.0.0's checksums changed: ${actual%% *}"; exit 1; }
+        [ "${actual%% *}" = "$SHA256" ] || { echo "::error::lwpt 1.1.0's checksums changed: ${actual%% *}"; exit 1; }
 
     # The release that lwpt.toml's [dependencies] name too: lwpt and its packages move together.
     - uses: frostney/setup-lwpt@69024b2f93fdfa2534c2fbc8acb124e0965d8c1d # main, 20 December 2026
       with:
-        version: '1.0.0'
+        version: '1.1.0'
 
     - id: target
       shell: bash
