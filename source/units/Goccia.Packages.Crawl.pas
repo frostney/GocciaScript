@@ -325,7 +325,7 @@ end;
 (* Whether an entry that can name an attribute starts at AIndex, after a comma
   in an attribute list: `type: v`, `type`, `get type() {}`, `[k]: v` or `...o`,
   or the list ends there. A type argument, as in `f<number, string>()`, starts
-  none of these. *)
+  none of these, unless it is a type named `type` before another comma. *)
 function StartsAttribute(const ACursor: TTokenCursor;
   const AIndex: Integer): Boolean;
 var
