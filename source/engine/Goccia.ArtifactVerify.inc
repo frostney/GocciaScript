@@ -178,16 +178,8 @@ var
 begin
   if T^.CodeLen > MAX_CODE_LEN then Reject(T, -1, 'code too long');
   if T^.EntryPC <> 0 then Reject(T, -1, 'entry not at the first instruction');
-  { the baseline JIT's callee fill needs two registers past the parameters (the compiler leaves six) }
-  if T^.NumParams + 2 > T^.MaxRegs then Reject(T, -1, Format('%d parameters in %d registers', [T^.NumParams, T^.MaxRegs]));
-  if T^.Name = nil then Reject(T, -1, 'no name');
   for I := 0 to High(T^.CallSites) do
     if T^.CallSites[I].Text = nil then Reject(T, -1, 'call site without text');
-  if T^.IsDerived and not T^.IsClassCtor then Reject(T, -1, 'derived but not a class constructor');
-  if T^.IsClassCtor and (T^.IsArrow or T^.IsGenerator or T^.IsAsync) then
-    Reject(T, -1, 'class constructor that is an arrow, a generator or async');
-  if T^.IsAsync and not T^.IsGenerator and ((T^.AsyncReg < 0) or (T^.AsyncReg >= T^.MaxRegs)) then
-    Reject(T, -1, 'async function without its promise register');
   T^.Loaded := True;
   T^.Trusting := False;
   SetLength(Users, Length(T^.ICs));

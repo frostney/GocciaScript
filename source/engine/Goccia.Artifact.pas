@@ -583,9 +583,11 @@ type
     SiteBase, SiteCount: Integer;
     RuntimeName: UnicodeString;
     ModuleId: Integer;
-    Limit: PByte;
     Options: TGocciaArtifactLoadOptions;
   end;
+
+const
+  WRONG_LENGTH = 'a function of another length than its bytecode file says';
 
 function ValidBigIntText(const S: UnicodeString): Boolean;
 var I, First: Integer;
@@ -599,9 +601,8 @@ begin
 end;
 
 procedure ReadBody(var R: TReader; St: TLoadState; T: PFuncTemplate; Depth: Integer); forward;
-procedure ReadStubBody(T: PFuncTemplate; Depth: Integer); forward;
+procedure ReadStubBody(T: PFuncTemplate); forward;
 procedure DropStub(T: PFuncTemplate); forward;
-procedure VerifyTree(T: PFuncTemplate; IsTop: Boolean); forward;
 
 { FieldInitIdx: the template's field initializer as an index among its parent's children (-1 none), which the
   parent resolves }
@@ -667,8 +668,10 @@ begin
   if (aloLazyBodies in St.Options) and (Depth > 1) and not T^.IsClassCtor then
   begin
     New(Stub);
-    Stub^.Src := nil;
+    Stub^ := Default(TLazyStub);
     Stub^.SnapPos := R.P;
+    Stub^.BodyEnd := Rest;
+    Stub^.Depth := Depth;
     Stub^.Bodies := St;
     T^.Lazy := Stub;
     T^.FastCall := False;
@@ -676,10 +679,10 @@ begin
     Exit;
   end;
   ReadBody(R, St, T, Depth);
-  if R.P <> Rest then Fail('a function of another length than its bytecode file says');
+  if R.P <> Rest then Fail(WRONG_LENGTH);
 end;
 
-{ what a function's head leaves: its code, tables and functions }
+{ what a function's head leaves: its code, tables and functions. T cannot be called before VerifyTree finishes it }
 procedure ReadBody(var R: TReader; St: TLoadState; T: PFuncTemplate; Depth: Integer);
 var I, N, Site: Integer; Ins_, Bits: QWord; Kind, B: Byte; BigText: UnicodeString; P: PStr; FI: array of Integer;
   Init: PFuncTemplate;
@@ -785,13 +788,11 @@ begin
       { a construction reads more of it than a call's frame does. It is verified with the function read here }
       if Init^.Lazy <> nil then
       begin
-        ReadStubBody(Init, Depth + 1);
+        ReadStubBody(Init);
         DropStub(Init);
       end;
       T^.Children[I]^.FieldInit := Init;
     end;
-  { the cached parts: constant and IC bases, the call and capture flags }
-  FinishTemplate(T);
 end;
 
 function ReadModuleInfo(var R: TReader): TModuleInfo;
@@ -859,13 +860,18 @@ const
   MAX_REGS = $FFFF;
 
 { reads the body of T that the load left in its stub, which stays }
-procedure ReadStubBody(T: PFuncTemplate; Depth: Integer);
-var R: TReader; St: TLoadState;
+procedure ReadStubBody(T: PFuncTemplate);
+var R: TReader; St: TLoadState; Stub: PLazyStub;
 begin
-  St := PLazyStub(T^.Lazy)^.Bodies as TLoadState;
-  R.P := PLazyStub(T^.Lazy)^.SnapPos;
-  R.Limit := St.Limit;
-  ReadBody(R, St, T, Depth);
+  Stub := PLazyStub(T^.Lazy);
+  St := Stub^.Bodies as TLoadState;
+  R.P := Stub^.SnapPos;
+  R.Limit := Stub^.BodyEnd;
+  { the functions in it are the same Script's or module's, also when the host named that after the load
+    (Goccia.Modules MarkScriptTemplates) }
+  St.ModuleId := T^.ModuleId;
+  ReadBody(R, St, T, Stub^.Depth);
+  if R.P <> R.Limit then Fail(WRONG_LENGTH);
 end;
 
 procedure DropStub(T: PFuncTemplate);
@@ -884,7 +890,8 @@ begin
     raise EGocciaArtifact.CreateFmt('invalid bytecode in %s: %s', [string(N), Msg]);
 end;
 
-{ the invariants of a function's head: its register layout, and its upvalues against the parent, which makes its closure }
+{ the invariants of a function's head, which is all a closure is made from: its name, kind and register layout, and its
+  upvalues against the parent, which makes the closure }
 procedure VerifyHead(T, Parent: PFuncTemplate; IsTop: Boolean);
   procedure OptReg(R: Integer; const What: string);
   begin
@@ -902,6 +909,14 @@ begin
   OptReg(T^.NewTargetReg, 'new.target');
   OptReg(T^.AsyncReg, 'promise');
   if T^.Length < 0 then Reject(T, -1, 'negative length');
+  { the baseline JIT's callee fill needs two registers past the parameters (the compiler leaves six) }
+  if T^.NumParams + 2 > T^.MaxRegs then Reject(T, -1, Format('%d parameters in %d registers', [T^.NumParams, T^.MaxRegs]));
+  if T^.Name = nil then Reject(T, -1, 'no name');
+  if T^.IsDerived and not T^.IsClassCtor then Reject(T, -1, 'derived but not a class constructor');
+  if T^.IsClassCtor and (T^.IsArrow or T^.IsGenerator or T^.IsAsync) then
+    Reject(T, -1, 'class constructor that is an arrow, a generator or async');
+  if T^.IsAsync and not T^.IsGenerator and (T^.AsyncReg < 0) then
+    Reject(T, -1, 'async function without its promise register');
   if IsTop then
   begin
     if not T^.TopLevel then Reject(T, -1, 'top level not marked so');
@@ -955,6 +970,8 @@ end;
 
 procedure VerifyCode(T: PFuncTemplate); forward;
 
+{ verifies a function whose body was read, and those read in it. Only one that passed is finished: until then no engine
+  tier runs its code (FastCall is False, and its code, caches and constants have no base) }
 procedure VerifyTree(T: PFuncTemplate; IsTop: Boolean);
 var I: Integer;
 begin
@@ -967,6 +984,8 @@ begin
     { one left for its first call is verified then }
     if T^.Children[I]^.Lazy = nil then VerifyTree(T^.Children[I], False);
   end;
+  { the cached parts: constant and IC bases, the call and capture flags }
+  FinishTemplate(T);
 end;
 
 { The module record check's tables: names found by hash in a table sized once for the count it will hold, so that
@@ -1391,7 +1410,6 @@ begin
       Fail('invalid bytecode file kind');
     end;
     if (A.Info <> nil) <> (A.Profile.SourceType = bstModule) then Fail('bytecode file kind does not match its goal');
-    St.Limit := R.Limit;
     A.Top := ReadTemplate(R, St, 1, I);
     if R.P <> R.Limit then Fail('trailing data in bytecode file');
     VerifyArtifact(A);
@@ -1410,20 +1428,31 @@ begin
 end;
 
 function ReadArtifactBody(T: PFuncTemplate): Boolean;
+var Stub: PLazyStub; Head: TFuncTemplate; Mark: Integer;
 begin
+  Stub := PLazyStub(T^.Lazy);
+  if Stub^.Refusal <> '' then Exit(ThrowError('SyntaxError', Stub^.Refusal));
   Result := True;
-  KeepLiveness := aloKeepSuspensionLiveness in (PLazyStub(T^.Lazy)^.Bodies as TLoadState).Options;
+  Head := T^;
+  Mark := TemplateMark;
+  KeepLiveness := aloKeepSuspensionLiveness in (Stub^.Bodies as TLoadState).Options;
   try
     try
-      { a body that is refused leaves the stub: none of its instructions can run, and the next call is refused too }
-      ReadStubBody(T, 2);
+      ReadStubBody(T);
       VerifyTree(T, False);
       DropStub(T);
+      { finished again as a function that waits for nothing (a simple getter's cache) }
+      FinishTemplate(T);
     except
       on E: Exception do
       begin
+        { nothing of what was read stays: the function is again the head that waits, and each later call is refused with
+          the same message }
+        T^ := Head;
+        FreeTemplatesFrom(Mark);
         if IsEngineFault(E) then raise;
-        Result := ThrowError('SyntaxError', UnicodeString(E.Message));
+        Stub^.Refusal := UnicodeString(E.Message);
+        Result := ThrowError('SyntaxError', Stub^.Refusal);
       end;
     end;
   finally

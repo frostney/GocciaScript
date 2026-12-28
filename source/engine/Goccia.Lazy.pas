@@ -61,6 +61,9 @@ type
                                    bytecode file's function (Goccia.Artifact) when Bodies is set }
     SnapPos: PByte;
     Bodies: IInterface;          { what the rest of that file's functions are read with }
+    BodyEnd: PByte;              { where that body ends, how deep the function is nested, and why a call was refused }
+    Depth: Integer;
+    Refusal: UnicodeString;
     Id: Integer;                 { its record in Src }
     CompileName: UnicodeString;  { the name CompileFunction was given }
     IsArrow, IsGenerator, IsAsync, IsStrict: Boolean;
