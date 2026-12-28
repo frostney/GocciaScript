@@ -74,10 +74,11 @@ jobs:
           # newest first and asking for each one's runs by SHA. A run started
           # by hand on another branch or a tag does not count, even when that
           # points at a commit of main. The runs list cannot be trusted
-          # to find that commit: filtered by status=success it once answered with a
-          # run six days old, and unfiltered its "newest 100" reached back
-          # two months and missed the passing runs of the day, so the
-          # nightly skipped newer builds or picked an expired one.
+          # to find that commit: filtered by status=success it once
+          # answered with a run six days old, and unfiltered its "newest
+          # 100" reached back two months and missed the passing runs of the
+          # day, so the nightly skipped newer builds or picked an expired
+          # one.
           # Assigned on its own line so a failed request stops the step
           # (set -e) instead of leaving the loop below with nothing to
           # check and reporting that nothing has passed.
@@ -132,10 +133,12 @@ jobs:
           echo "head_sha=${HEAD_SHA}" >> "$GITHUB_OUTPUT"
 
           # CI keeps build artifacts for one day. A passing run older than
-          # that has nothing left to publish, however far ahead it is. The
-          # gocciascript-release-* copies live longer and are not downloaded.
+          # that has nothing left to publish, however far ahead it is. Only
+          # the builds count: the gocciascript-release-* copies live longer and
+          # are not what is published, and the FFI fixture libraries, uploaded
+          # later, expire after the builds.
           LIVE="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/artifacts?per_page=100" \
-            --jq '[.artifacts[] | select((.name | startswith("gocciascript-")) and (.name | startswith("gocciascript-release-") | not) and (.expired | not))] | length')"
+            --jq '[.artifacts[] | select((.name | startswith("gocciascript-")) and (.name | test("^gocciascript-(release|ffi-fixture)-") | not) and (.expired | not))] | length')"
           if [ "$LIVE" -eq 0 ]; then
             echo "The build artifacts of CI run ${RUN_ID} (${HEAD_SHA::8}) have expired: nothing to publish until a newer run passes."
             echo "skip=true" >> "$GITHUB_OUTPUT"
