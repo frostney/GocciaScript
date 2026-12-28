@@ -224,7 +224,7 @@ const
   { bodies that take far longer to read than SHORT_MS: a long BigInt, many that are not, and plain code }
   LONG: array[0..2] of UnicodeString = ('a long BigInt', 'many BigInts', 'much code');
   SHORT_MS: array[0..2] of Integer = (30, 30, 5);
-  LONG_DIGITS = 150000;
+  LONG_DIGITS = 500000;
   MANY = 1500;
   MANY_DIGITS = 4000;
   STATEMENTS = 150000;
