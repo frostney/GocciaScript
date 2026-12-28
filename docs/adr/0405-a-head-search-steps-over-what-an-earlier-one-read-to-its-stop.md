@@ -1,0 +1,82 @@
+# A head search steps over what an earlier one read to its stop
+
+**Date:** 2026-12-28
+**Area:** `parser`
+**Refines:** [ADR 0388](0388-a-head-search-steps-over-what-an-earlier-one-passed.md). Its decision that a search
+steps over the groups and template literals an earlier search passed whole stands. This ADR also lets a search step
+over what an earlier search read from a bracket it still had open to the closing bracket where it stopped, so that a
+nest each of whose levels lacks one of its closing brackets, the shape ADR 0388 leaves out, costs about as much as one
+search of the outermost head.
+**Related:** [#3735](https://github.com/frostney/GocciaScript/issues/3735),
+[ADR 0401](0401-a-scan-ahead-reads-a-slash-as-the-parse-does.md),
+[Language — Traditional `for(init; test; update)` Loop](../language.md#traditional-forinit-test-update-loop)
+
+## Context
+
+When the parse of a `for` head fails, the handler of every head around it searches its own head for a `;` at its own
+depth (`ForHeadHasOwnSemicolon`), the innermost head first. A search stops at the first closing bracket with none of
+its kind open. In a nest whose levels each lack one closing bracket, that is a bracket of the search's own level, and
+there it still has brackets open: a closing bracket is paired with the last opening one, whatever their kinds. ADR 0388
+keeps only the last group open there. The groups around it end past the stop, so the next search read them again,
+token by token, and part of every level was read once for each head around it. With 2,000 elements a level, one parse
+of 200 levels took 2.4 to 3.9 times as long as one of 100.
+
+Three designs were compared:
+
+- **Keep what the search read up to its stop.** At its stop a search knows, for the first bracket it still has open,
+  all that the next search would learn by reading from there to the stop: the change to its counts, the least each
+  count reaches, the brackets still open above it, and the reader's state inside it. The next search, which passes the
+  same bracket with more of each kind open, can take that and go on from the stop.
+- **Keep the groups around the stop as groups.** Each would need the bracket that ends it, which lies past the stop
+  and which only a later search reaches. The next search would still read them once each to find it, which is the
+  cost.
+- **One pass that answers for every head.** The outermost search passes every head inside it, so it could note each
+  answer. But the parse runs the innermost search first and does not know the heads around a failing one until the
+  error passes through them. Each head's search also has its own depth, its own `of` and `;` tests at that depth and
+  its own way to stop at an unmatched bracket, so the one pass would carry the state of every search at once.
+
+## Decision
+
+- **A search keeps what it read to its stop, as a span.** The span is kept by the source offset of the first bracket
+  the search still has open. It holds where the stop is, what a group of ADR 0388 holds, the brackets still open above
+  that first one, and the reader's state inside it. A search that reads to the end of the source keeps groups that
+  reach the end, as before, and no span.
+- **A later search steps over a span under the rule for a group.** The bracket opens the same kind of group in the
+  same context (ADR 0401), the same `/` tokens are lexed in it, and no test that ends the search can hold before the
+  stop. A group kept from the same bracket goes first. The search takes the span's brackets and state at its own
+  depths. The state of the depths below needs no comparison: the reader keeps one state per bracket depth, and inside
+  a bracket it reads what is around it only through the context.
+- **An answer that needs a token inside a span is read again.** Where a type is still open at the stop, the reader
+  goes on in it without the tokens before the stop. A type ends or goes on by its last tokens, and a closing bracket
+  is one of them, so only three questions can look back past the stop: whether a `):` is a signature's, before an `is`;
+  whether a `>` closes a generic function type's parameters, before a line break and a `(`; and whether a name takes
+  an `extends` on the next line. A search that asks one of them there keeps nothing more and runs once more, stepping
+  over no span.
+- **The B.3.5 search steps over no span, and ends at any closing bracket at its own depth.** It does not stop at an
+  unmatched bracket inside another, so each bracket an earlier one passed is a whole group to it, or one that reaches
+  the end; past a span it would read the closing brackets after the stop again. At its own depth it ended at a `)`
+  but read on past a `]` or a `}` to the end of the source, once for each head. An initializer cannot go on past any
+  of the three, so it now ends there.
+- **The error is the one it was.** The message, line and column of each error, and whether warning recovery skips a
+  loop, stay what they were.
+
+## Consequences
+
+- An error deep in a nest of heads each of whose levels lacks its `]`, its `)` or its last `}`, or ends at a lone `}`,
+  is reported in time that grows with the source, with each loop option and under warning recovery. So is one in a
+  nest of `var x = init in obj` heads without their `]`, in a nest that mixes these levels with each other or with
+  closed ones, and in one whose levels each leave a type open.
+  `scripts/test-cli-parser.ts` compares one parse of 200 levels with eight of 25 for these shapes, and checks the
+  error and its place.
+- **The bound.** The searches of a nest of D heads read each token once between them, plus, for each span stepped
+  over, a constant number of tokens and a copy of the brackets left open in it. Those are at most the open brackets
+  of the levels inside, so the copies are at most of the order of D² small records. The parse's nesting limit of
+  1,024 brackets bounds D, which makes them at most a fixed multiple of the number of heads. The bound rests on that
+  limit and on the reader keeping its state per depth.
+- A nest is still read in part again by each search where each level asks one of the three questions above right after
+  a stop inside a type. That takes a malformed type in every level.
+- The two binary searches of the lexed `/` tokens (`SlashRun`) stay one pair for each bracket that has a group or a
+  span, as in ADR 0388. Their number falls with the brackets the searches read, and this change adds no structure
+  for them.
+- A bracket a span puts back has no token of its own. It is neither recorded in the token list nor kept as a group
+  when it closes.

@@ -12703,10 +12703,9 @@ const work = (text) => { try { Function(text); } catch (error) { if (!(error ins
     // a nest that is never closed; and where the error is followed by a
     // closing bracket with none of its kind open, a pair of brackets of two
     // kinds, a token that does not scan or a string that is never closed. A
-    // nest each of whose levels lacks one of its closing brackets is not among
-    // them: each search reads part of it again (docs/language.md). On `main`
-    // before #3642 one parse of the larger source took at least about 3.9
-    // times as long as the eight of the smaller for each row.
+    // nest each of whose levels lacks one of its closing brackets follows
+    // (#3735). On `main` before #3642 one parse of the larger source took at
+    // least about 3.9 times as long as the eight of the smaller for each row.
     // The error each reports, and its place, is the one `main` reported: the
     // array's at the inner `0 0`, or the for-of head's at the outermost `=`
     // where the inner text ends the nest's reading before that.
@@ -12822,6 +12821,96 @@ const work = (text) => { try { Function(text); } catch (error) { if (!(error ins
           refusingWork(nest, [...flags, ...options]), 25, { bound: 2.5, timeout: 180_000 });
         assertSyntaxError(source, `${desc}, three levels deep (${name})`, [...flags, ...options],
           { message, line: 1, column });
+      }
+    }
+
+    // A nest each of whose levels lacks one of its closing brackets, or ends
+    // at a lone `}` (#3735): each search stops at a closing bracket of its
+    // own level that none of its kind pairs with, where the brackets around
+    // that one are still open. It keeps what it read from the first of them
+    // to the stop, and the search of the head around it steps over that span
+    // (ADR 0405). So the error is reported in time that grows with the size
+    // of the source, with each loop option and under warning recovery, and it
+    // is the one `main` reported: the for-of head's at the outermost `=`, or
+    // the outermost loop's where that loop is off, or for the nest of
+    // `var x = init in obj` heads with traditional loops on and for-in loops
+    // off, the for-in loop's at the second `for`. On `main` before #3735 one
+    // parse of the larger source took at least 3.5 times as long as the eight
+    // of the smaller in each row but the three that are guards, the nests with
+    // a level that lacks its `)` or its last `}` with no loop option, where
+    // the outermost loop is refused before any search.
+    {
+      const atFor = (source: string) => source.indexOf("for") + 1;
+      const atSecondFor = (source: string) => source.indexOf("for", source.indexOf("for") + 1) + 1;
+      const traditionalOff: Expected = [traditionalDisabled, atFor];
+      const unclosedLevels: { desc: string; nest: NestedText; small?: number; flags: string[]; traditional: Expected; unflagged: Expected }[] = [
+        {
+          desc: "a nest of loops in arrow functions in loop heads, each level without its `]`",
+          nest: { before: "const f = ", open: `() => { for (let a = [${ones}`, inner: "0 0", close: "; ;) {} }", after: ";\n" },
+          flags: [],
+          traditional: atOuterAssign,
+          unflagged: atOuterAssign,
+        },
+        {
+          desc: "the same nest, each level without its `)`",
+          nest: { before: "const f = ", open: `() => { for (let a = [${ones}`, inner: "0 0", close: "]; ; {} }", after: ";\n" },
+          flags: [],
+          traditional: atOuterAssign,
+          unflagged: traditionalOff,
+        },
+        {
+          desc: "the same nest, each level without its last `}`",
+          nest: { before: "const f = ", open: `() => { for (let a = [${ones}`, inner: "0 0", close: "]; ;) {}", after: ";\n" },
+          flags: [],
+          traditional: atOuterAssign,
+          unflagged: traditionalOff,
+        },
+        {
+          desc: "the same nest, each level ending at a lone `}`",
+          nest: { before: "const f = ", open: `() => { for (let a = [${ones}`, inner: "0 0", close: "}", after: ";\n" },
+          flags: [],
+          traditional: atOuterAssign,
+          unflagged: atOuterAssign,
+        },
+        {
+          desc: "a nest of var x = init in obj heads in non-strict code, each level without its `]`",
+          nest: { before: "var o = {}; var f = ", open: `function () { for (var a = [${ones}`, inner: "0 0", close: " in o) {} }", after: ";\n" },
+          flags: ["--compat-function", "--compat-non-strict-mode", "--compat-var"],
+          traditional: [forInDisabled, atSecondFor],
+          unflagged: traditionalOff,
+        },
+        {
+          // Two levels a unit
+          desc: "the nest of loops in arrow functions, a level without its `)` in each without its `]`",
+          nest: { before: "const f = ", open: `() => { for (let a = [${ones}`.repeat(2), inner: "0 0", close: "]; ; {} }; ;) {} }", after: ";\n" },
+          small: 12,
+          flags: [],
+          traditional: atOuterAssign,
+          unflagged: traditionalOff,
+        },
+        {
+          desc: "the same nest, each level ending in a declaration whose type is open where the search stops",
+          nest: { before: "const f = ", open: `() => { for (let a = [${ones}`, inner: "0 0", close: "{ let t: [ ; ;) {} }", after: ";\n" },
+          flags: [],
+          traditional: atOuterAssign,
+          unflagged: atOuterAssign,
+        },
+      ];
+      for (const { desc, nest, small = 25, flags, traditional, unflagged } of unclosedLevels) {
+        const source = nest.before + nest.open.repeat(3) + nest.inner + nest.close.repeat(3) + nest.after;
+        const optionSets: [string, string[], Expected][] = [
+          ["traditional loops", [traditionalLoops], traditional],
+          ["traditional and for-in loops", [traditionalLoops, forInLoops], atOuterAssign],
+          ["warning recovery", [warningRecovery], atOuterAssign],
+          ["traditional loops and warning recovery", [traditionalLoops, warningRecovery], atOuterAssign],
+          ["no loop options", [], unflagged],
+        ];
+        for (const [name, options, [message, columnOf]] of optionSets) {
+          expectGrowsLinearly(`${desc} (${name})`, growthTmp,
+            refusingWork(nest, [...flags, ...options]), small, { bound: 2.5, timeout: 180_000 });
+          assertSyntaxError(source, `${desc}, three levels deep (${name})`, [...flags, ...options],
+            { message, line: 1, column: columnOf(source) });
+        }
       }
     }
 
