@@ -97,7 +97,7 @@ uses
   SysUtils, Classes, Math, HTTPClient, HTTPClient.Connections, HTTPClient.NetworkAddress, Goccia.HTTP, Goccia.ThreadLaunch, Goccia.URL.Parser,
   Goccia.Builtins,
   Goccia.Error.Messages,
-  Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, Goccia.CriticalSections, Goccia.TextEncoding,
+  Goccia.Error.Suggestions, Goccia.FloatingPoint, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, Goccia.CriticalSections, Goccia.TextEncoding,
   Goccia.ThreadState;
 
 const
@@ -431,8 +431,11 @@ begin
 end;
 
 procedure TFetchWorker.Execute;
-var O: TFetchOwner;
+var O: TFetchOwner; Started: TGocciaFloatingPointState;
 begin
+  { for the thread's whole life: it may have started with the host's exceptions enabled, and the system's TLS library
+    and resolver, which the request goes through, expect the usual settings }
+  EnterGocciaFloatingPointScope(Started);
   { a fault anywhere in the thread's body, its teardown included, stops the process: escaping Execute it would
     end the thread silently in FatalException (ADR 0201) }
   try

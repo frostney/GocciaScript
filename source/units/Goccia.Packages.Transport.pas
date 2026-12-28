@@ -138,6 +138,7 @@ uses
 
   Goccia.CriticalSections,
   Goccia.EngineFault,
+  Goccia.FloatingPoint,
   Goccia.HTTP,
   Goccia.NativeLimits,
   Goccia.ThreadLaunch;
@@ -271,7 +272,13 @@ begin
 end;
 
 procedure TGocciaProviderWorker.Execute;
+var
+  Started: TGocciaFloatingPointState;
 begin
+  { For the thread's whole life: it may have started with the host's
+    exceptions enabled, and the system's TLS library and resolver, which the
+    request goes through, expect the usual settings. }
+  EnterGocciaFloatingPointScope(Started);
   try
     FRequest.Perform;
   finally

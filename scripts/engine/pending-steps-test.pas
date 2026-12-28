@@ -8,8 +8,8 @@ program PendingStepsTest;
   thread ends a wait early, once. A stop request, a time limit and an instruction limit end a direct call, a callback
   and a wait, and take the work that was left with them; the time a step waits is not on the engine's time limit. An
   uncaught error of a callback is RunPending's result and leaves the other work in place. A fetch outlives the call that
-  started it. Each entry puts the host's floating-point settings back, and an engine that is made leaves
-  those of later threads alone. Run is as it was, before steps and after them,
+  started it. Each entry puts the host's floating-point settings back, an engine that is made leaves those of later threads
+  alone, and an agent does not compute with them. Run is as it was, before steps and after them,
   and a deterministic engine keeps its virtual clock. A call that has no room for its arguments, or whose values are of
   an engine that its set-up replaces, is refused, and a globals module may be added between steps. An exception of the
   host's console goes through an entry and leaves none of its calls behind. The JavaScript host environment is there for a
@@ -24,6 +24,7 @@ uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes, SysUtils, Math, HTTPClient.Types, Goccia.TimingUtils,
   Goccia.Capabilities,
+  Goccia.Agent,
   Goccia.Clone,
   Goccia.Core,
   Goccia.Embed,
@@ -1242,6 +1243,31 @@ begin
     'GOCCIA_CLONE=1 should clone the engine');
 end;
 
+{ an agent, an engine on a thread of its own, computes with the engine's settings whatever the host's are: a division
+  that rounds to nearest, and one by zero that does not trap }
+procedure CheckAgents;
+const
+  START = '$262agent.start("const n = Number(1); $262.agent.report([n / (n + 2), n / (n - 1)].join());");';
+  REPORT = 'let r; while ((r = $262agent.getReport()) === null) $262agent.sleep(1); console.log(r);';
+var Host: THost; Mask: TFPUExceptionMask; Rounding: TFPURoundingMode;
+begin
+  Host := THost.Create;
+  Mask := GetExceptionMask;
+  Rounding := GetRoundMode;
+  try
+    InitAgentHost;
+    { these setters store their values for every thread that starts later, the agent's included }
+    SetExceptionMask(Mask - [exZeroDivide, exInvalidOp, exOverflow]);
+    SetRoundMode(rmUp);
+    CheckOk(Host.Engine.Run('/agent.js', START + REPORT), 'an agent');
+    Expect(Host.Printed, '0.3333333333333333,Infinity', 'an agent''s divisions');
+  finally
+    SetExceptionMask(Mask);
+    SetRoundMode(Rounding);
+    Host.Free;
+  end;
+end;
+
 { Run runs to its end on the virtual clock, the work that steps left included, and steps go on from there }
 procedure CheckRun;
 var Host: THost; R: TGocciaRunResult; Began: Double; Err: UnicodeString; Value: TValue;
@@ -1677,6 +1703,7 @@ begin
   Part('fetch', @CheckFetch);
   Part('floating point', @CheckFloatingPoint);
   Part('later threads', @CheckLaterThreads);
+  Part('agents', @CheckAgents);
   Part('Run', @CheckRun);
   Part('deterministic', @CheckDeterministic);
   Part('refused calls', @CheckRefusedCalls);
