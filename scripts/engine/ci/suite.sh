@@ -49,7 +49,7 @@ STEP
 # at the first engine; the runner refuses to start an engine if the image is refused. The first run has a
 # worker per core (clones made side by side, the interpreter); the second has one worker and no per-file
 # timeout, so compiled code runs in clones as in the step above. Each must say how many engines it cloned.
-# Each run's standard error goes to its own log, printed when the run fails and uploaded below.
+# Each run's standard error goes to its own log, printed when the run fails and uploaded by the job.
 step --timeout 30m "Run all JavaScript tests on engines cloned from an engine image, on every worker and with the JIT" <<'STEP'
 for run in "engine-clone|--output=engine-clone-test-results.json" \
   "engine-clone-jit|--jobs=1 --timeout=0 --output=engine-clone-jit-test-results.json"; do

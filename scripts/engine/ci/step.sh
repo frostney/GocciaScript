@@ -11,7 +11,8 @@
 #   STEP
 #
 # A script ends with `finished=1`. Without it the run fails, since bash 3.2, macOS's, gives an exit trap the status 0
-# when an unset variable ends the script.
+# when an unset variable ends the script. A trap that cleans up belongs in a test's body: one in the script would
+# replace the trap below, which fails the run.
 #
 # The log has one group per test and the seconds it took. A failure is an error that names the test, and the tests
 # after it are left out, except those with --always. --timeout 30m ends a test that runs longer.
@@ -31,6 +32,12 @@ step() {
   done
   if [[ $# != 1 ]]; then echo "step.sh: expected the options and then one name, got: $*" >&2; exit 2; fi
   name=$1
+  # there `failed` would be lost, and bash 3.2 goes on after a subshell that fails, so this ends the whole script
+  if [[ $BASH_SUBSHELL != 0 ]]; then
+    echo "step.sh: a step cannot stand in a pipe or a subshell: $name" >&2
+    kill "$$"
+    exit 2
+  fi
   body=$(cat)
   if grep -q "<<'STEP'\$" <<< "$body"; then
     echo "step.sh: the STEP line that ends this test is missing: $name" >&2
@@ -55,6 +62,4 @@ step() {
   fi
   failed=1
   echo "::error::Failed after $((SECONDS - start)) s (exit status $status${limit:+, limit $limit}): $name"
-  # a subshell or a pipe loses what `failed` says
-  [[ $BASH_SUBSHELL == 0 ]]
 }

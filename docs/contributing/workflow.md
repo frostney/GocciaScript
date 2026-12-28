@@ -188,10 +188,11 @@ error names the test, and the tests after it are left out, except those with
 
 To run a test on the other targets too, add its program to the list in
 `platform-build.sh`, which builds `build/<name>-test` (`.exe` on Windows), and
-run it in `platform-test.sh`: the job hands over every `build/*-test*`. macOS
-has no `timeout`, so the tests there use `perl -e 'alarm …'`.
-`$ENGINE_TARGET` names the target. List the files the new
-commands of `suite.sh` and the platform scripts read in
+run it in `platform-test.sh`: the job hands over every `build/*-test*`,
+without its executable bit, so start with `chmod +x build/<name>-test*`. macOS
+has no `timeout`, so the tests there use `perl -e 'alarm …'`. `$ENGINE_TARGET`
+names the target. List the files the new commands of `suite.sh` and the
+platform scripts read in
 [`.github/job-plan.yml`](../build-system.md#which-jobs-a-pull-request-runs);
 `engine` already reads all of `scripts/engine`.
 

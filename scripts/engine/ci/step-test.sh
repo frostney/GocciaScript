@@ -74,11 +74,28 @@ STEP
 [[ $MISSPELT == x ]]
 SCRIPT
 
-# a failure in a pipe or a subshell ends the run
-check 1 "::error::Failed after N s (exit status 1): one|" <<'SCRIPT'
-step "one" <<'STEP' | cat
-false
+# and for a script that ends before its last line
+check 1 "Passed in N s: one|" <<'SCRIPT'
+step "one" <<'STEP'
+true
 STEP
+exit 0
+SCRIPT
+
+# a step in a pipe or a subshell ends the script (143: ended by a signal)
+check 143 "" <<'SCRIPT'
+step "one" <<'STEP' | cat
+true
+STEP
+step "two" <<'STEP'
+true
+STEP
+SCRIPT
+check 143 "" <<'SCRIPT'
+( step "one" <<'STEP'
+true
+STEP
+)
 step "two" <<'STEP'
 true
 STEP
