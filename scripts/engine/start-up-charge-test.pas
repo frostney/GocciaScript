@@ -20,7 +20,8 @@ uses
   SysUtils,
   Goccia.Core,
   Goccia.Embed,
-  Goccia.LazySetup;
+  Goccia.LazySetup,
+  Goccia.VM;
 
 const
   {$IFDEF CPU64}
@@ -191,6 +192,10 @@ const
     '  if (G.Object.getOwnPropertyNames(G.Map.prototype).join() !== names) fail("order under another prototype");' + LineEnding +
     '}' + LineEnding;
 
+  { objects with more than four properties that three deferred builds make, for CheckMade }
+  MADE: array[0..5] of UnicodeString = ('Temporal', 'Temporal.PlainDate.prototype', 'Temporal.Duration.prototype',
+    'Intl', 'Intl.Locale.prototype', 'Headers.prototype');
+
   DEFERRED =
     'const d = Temporal.PlainDate.from("2020-01-31"), P = Temporal.PlainDate.prototype;' + LineEnding +
     'const day = (o) => o.day, none = (o) => o.none;' + LineEnding +
@@ -212,6 +217,28 @@ begin
   if not R.Ok then Fail(AWhat + ': ' + R.ErrorMessage);
 end;
 
+{ the first script of the engine has the deferred builds run and names what they made; nothing changes it yet }
+procedure CheckMade(AEngine: TGocciaEngine; const AWhat: UnicodeString);
+var
+  I: Integer;
+  Source: UnicodeString;
+  V: TValue;
+begin
+  Source := '';
+  for I := 0 to High(MADE) do
+    Source := Source + 'globalThis.made' + UnicodeString(IntToStr(I)) + ' = ' + MADE[I] + ';' + LineEnding;
+  CheckRun(AEngine, 'made', Source);
+  for I := 0 to High(MADE) do
+  begin
+    if not GetV(GlobalObj, AtomOf('made' + UnicodeString(IntToStr(I))), V) or not IsObject(V) then
+      Fail(AWhat + ': no ' + MADE[I])
+    else if ObjOf(V)^.Shape^.Count <= 4 then
+      Fail(AWhat + ': ' + MADE[I] + ' has too few properties to check')
+    else
+      CheckOrdinary(AWhat + ': ' + MADE[I], V);
+  end;
+end;
+
 procedure CheckShapes(AEngine: TGocciaEngine; const AWhat: UnicodeString);
 var
   Err: UnicodeString;
@@ -222,6 +249,7 @@ begin
     Exit;
   end;
   CheckPrototypes(AWhat);
+  CheckMade(AEngine, AWhat);
   CheckRun(AEngine, 'deferred', DEFERRED);
   CheckPrototypes(AWhat + ' after deferred builds');
   CheckRun(AEngine, 'realm', CHANGES + 'check(globalThis, "this realm");');
@@ -264,6 +292,8 @@ begin
 end;
 
 begin
+  { whatever GOCCIA_LAZY_SETUP says: CheckEager turns the deferred set-up off itself }
+  SetLazySetup(True);
   CheckBuilt('default', True, False, BOUND_DEFAULT);
   CheckCloned('default', True, False, BOUND_DEFAULT);
   CheckBuilt('GocciaRunner', False, False, BOUND_RUNNER);
