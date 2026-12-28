@@ -254,7 +254,9 @@ refuses at the next safe point, not at the allocation
    ran resets nothing (below).
 
 The error therefore lands at a loop head or a call rather than at the allocating expression, and an allocation-heavy
-native finishes before the refusal. Making the refusal's own error does not refuse again, and `LimitsDisarm` drops a
+native finishes before the refusal. Promise jobs whose handler is a built-in, and failed imports, run on without
+looking at a pending refusal and can pass the limit by more
+([#3747](https://github.com/frostney/GocciaScript/issues/3747)). Making the refusal's own error does not refuse again, and `LimitsDisarm` drops a
 refusal the run never reached a safe point for.
 
 ### Gated growth points
@@ -262,14 +264,32 @@ refusal the run never reached a safe point for.
 The engine has no growth gate. Array elements and overflow property slots are ordinary heap cells, counted and collected
 like any other. Their growth stops doubling near the limit: when twice the capacity would not fit, an array's elements
 and an object's overflow slots grow to what they need and a sixteenth more (`GrowValueCap`). The old elements and the
-new ones are live together while they are copied, so the growth of an array a script grows by an index, a push, a
-splice, an unshift, a spread or a longer length is reserved before it is made (below); other growth is stopped by the
-[refusal above](#refusal-at-the-next-safe-point), among it `Object.defineProperty` of an array's next index, a pending
-promise's list of reactions and a job's `WeakRef` targets, which can pass the limit by more
-([#3715](https://github.com/frostney/GocciaScript/issues/3715)). The job queue never copies its jobs ([Synchronous
-Microtask Queue](architecture.md#synchronous-microtask-queue)), so queueing one adds at most a cell the nursery's bound
-holds, however many are queued, and settling a promise allocates nothing in proportion to its reactions
-([#3669](https://github.com/frostney/GocciaScript/issues/3669)). A concatenation's string buffer is reserved first
+new ones are live together while they are copied, so a list that a script decides the length of grows in one of two
+ways:
+
+- **Reserved.** Where the operation can throw, the growth is reserved before it is made and before anything changes
+  (below), so a refusal is a `RangeError` that leaves the list as it was. An array a script grows, by an index, a push,
+  a splice, an unshift, a spread, a longer length or `Object.defineProperty`, grows this way, and so does the array a
+  native collects its results in.
+- **In segments.** Where the owner cannot fail (settling a promise, `await`, `then`, `AddToKeptObjects`), the list is
+  a chain of segments (`Goccia.ValueChain`): a value array of 4 values, then each twice the one before, up to 507. A
+  segment is never copied, and is small enough to start in the nursery, so one more value adds at most a cell the
+  nursery's bound holds, and the [refusal above](#refusal-at-the-next-safe-point) stops the script. The reactions of a
+  pending promise from the second on, the rejections with no handler, the about-to-be-notified list and the rejection
+  tasks, the errors queued callbacks threw, an async generator's waiting requests, a job's `WeakRef` targets and the
+  imports that wait for a module's source are such chains
+  ([#3715](https://github.com/frostney/GocciaScript/issues/3715),
+  [#3712](https://github.com/frostney/GocciaScript/issues/3712)). The job queue has segments of its own
+  ([Synchronous Microtask Queue](architecture.md#synchronous-microtask-queue),
+  [#3669](https://github.com/frostney/GocciaScript/issues/3669)): it never copies its jobs, and settling a promise
+  allocates nothing in proportion to its reactions.
+
+[ADR 0403](adr/0403-a-list-whose-owner-cannot-fail-grows-in-segments.md) has the choice between the two. Property slots
+are neither: an object's overflow slots and its shape's arrays grow without a reservation, so an object with many named
+properties can pass the limit by up to 14 % ([#3748](https://github.com/frostney/GocciaScript/issues/3748)). A mapped
+`arguments` object of more than 496 arguments reserves its slots and its shape's names before it is made.
+
+A concatenation's string buffer is reserved first
 (below), and when twice the result does not fit, before any collection or after the one that reserving the result runs,
 it is the result and half the room left beside it (`ConcatBufferCap`). Each regrowth copies the string while the old
 buffer is still alive, so no buffer past half the room can grow again: a run of appends near the limit regrows a few
@@ -291,8 +311,11 @@ it leaves less than the last refusal's collection did
 ([ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)). The callers are `ArrayBuffer` and typed array construction (the bytes, or a resizable
 buffer's maximum), `SharedArrayBuffer` blocks (`Goccia.Atomics`), a `Response`'s body, URL, status text and headers
 (`Goccia.Fetch`), the sandbox's file reads and search memory (`Goccia.Sandbox`), an array's elements allocated at once
-(`ArrayCreate`, `new Array(n)`), the growth of an array a script grows, to the capacity `GrowValueCap` gives: `push`,
-an element stored at its end, `unshift`, `splice`, a spread into an array literal and a longer `length`
+(`ArrayCreate`, `new Array(n)`), a call's argument list of more than 496 values, in the array a rest parameter, an
+arguments object, `bind`, `Reflect.apply` or a Proxy trap gets, and the two arrays a typed array's `sort` goes through
+(`ReserveElements` in `Goccia.VM`), the growth of an array a script grows, to the capacity `GrowValueCap` gives:
+`push`, an element stored or defined at its end, `unshift`, `splice` and a longer `length`, and a spread into an array
+literal, whose growth for one array is made once, for all its elements
 (`EnsureElementsCapChecked` and `ArrayPushChecked` in `Goccia.VM`,
 [#3655](https://github.com/frostney/GocciaScript/issues/3655)), a copy's result before it reads its source (`toSpliced`, `toReversed`, `toSorted`, `with`,
 `Array.from` of an array-like: past `ArrayDenseMax` every index of the result costs `SPARSE_INDEX_BYTES`), the
@@ -306,10 +329,13 @@ shorter result's buffer has the least capacity, 1,024 code units, and is made at
 room beyond the result, after it for appends and before it for a run of prepends, is part of what is reserved, and
 is at most the result's length when the result is longer than 512 code units), an array that a native loop grows by as much as the
 script's input decides, with no safe point between its steps (`ArrayPushReserved` and `EnsureElementsCapReserved`:
-the boundaries `Intl.Segmenter`'s `segment` lists, and `Array.prototype.concat`'s result when it appends an array's
-elements at once, and the values list of `Promise.all`, `Promise.allSettled` and `Promise.any`, and the `errors`
-list `AggregateError` builds from an iterable; each of these loops but `concat`'s, and `Promise.race`'s, also polls
-the limits at each step; `ArrayPushChecked` and `ThrowMemoryLimit` throw the refusal), a `Map`'s or `Set`'s entries
+the boundaries `Intl.Segmenter`'s `segment` lists, `Array.prototype.concat`'s result when it appends an array's
+elements at once, the values list of `Promise.all`, `Promise.allSettled` and `Promise.any`, the `errors` list
+`AggregateError` builds from an iterable, the keys `Object.keys`, `Reflect.ownKeys`, `for...in` and their relatives
+list, the parts of `split`, the matches of a `match` with the `g` flag, the values `sort` and a typed array's `from`
+and `filter` collect, and an array `JSON.parse` reads with the records its reviver needs; each of these loops but
+`concat`'s and `JSON.parse`'s, which looks once in 1,024 values, and `Promise.race`'s, also polls the limits at each
+step; `ArrayPushChecked` and `ThrowMemoryLimit` throw the refusal), a `Map`'s or `Set`'s entries
 and index as `set` and `add` grow them (`MapAppend`; the constructors' loop over an iterable polls at each step too),
 and a
 string a native builds outside the heap and then copies in, such as the results of the case conversions,
@@ -335,7 +361,8 @@ non-collecting check while it reads the subject through a raw pointer. A refusal
 collects for the bytes it asked for, with the subject and the RegExp rooted, then matches again.
 
 **What the ceiling does not bound.** It bounds the collected heap and the charged bytes, not resident memory.
-Function templates, bytecode, the WeakMap and WeakSet tables, the parser's AST, the native allocator's free blocks and
+Function templates, bytecode, the WeakMap and WeakSet tables, the list of live `WeakRef`s (8 bytes each), the parser's
+AST, the native allocator's free blocks and
 the heap's free space are outside it, and old-space pages are kept until the engine ends, so a heap that shrinks after
 a collection keeps its pages for reuse. In ADR 0202's measurements a refused run peaked at 1.3 to 1.6 times the
 ceiling above the process's own baseline (near 20 MB for GocciaRunner). A host that needs a hard ceiling on the process imposes one outside it, with

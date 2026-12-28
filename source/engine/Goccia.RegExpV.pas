@@ -1123,7 +1123,13 @@ begin
       if not SetLastIndex(Args[1], En) then Exit(False);
       Exit(ThrowMemoryLimit);
     end;
-    ArrayPush(ObjOf(RootAt(TempTop - 1)), M);
+    if not ArrayPushReserved(ObjOf(RootAt(TempTop - 1)), M) then
+    begin
+      PopRoots(1);
+      { as for a match's copy refused }
+      if not SetLastIndex(Args[1], En) then Exit(False);
+      Exit(ThrowMemoryLimit);
+    end;
     Inc(Owed);
     if En = St then St := NextIndex(StrOf(Args[0]), En, C^.Unicode) else St := En;
     S := StrOf(Args[0]);
@@ -1550,14 +1556,14 @@ begin
     if En > SLen then En := SLen;
     if En = P then begin Q := NextIndex(S, Q, C^.Unicode); Continue; end;
     if not SubStringValue(S, P, Q - P, V) then begin PopRoots(1); Exit(False); end;
-    ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
+    if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), V) then begin PopRoots(1); Exit(False); end;
     Inc(Owed);
     if ArrayLen(ObjOf(RootAt(TempTop - 1))) >= Lim then Break;
     for G := 1 to Sc.CaptureCount do
     begin
       S := StrOf(Args[0]);
       if not CaptureValue(Sc, G, S, V) then begin PopRoots(1); Exit(False); end;
-      ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
+      if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), V) then begin PopRoots(1); Exit(False); end;
       if ArrayLen(ObjOf(RootAt(TempTop - 1))) >= Lim then Break;
     end;
     if ArrayLen(ObjOf(RootAt(TempTop - 1))) >= Lim then Break;
@@ -1569,7 +1575,7 @@ begin
   if ArrayLen(ObjOf(RootAt(TempTop - 1))) >= Lim then begin Res := RootAt(TempTop - 1); PopRoots(1); Exit(True); end;
   S := StrOf(Args[0]);
   if not SubStringValue(S, P, SLen - P, V) then begin PopRoots(1); Exit(False); end;
-  ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
+  if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), V) then begin PopRoots(1); Exit(False); end;
   Res := RootAt(TempTop - 1);
   PopRoots(1);
   Result := True;

@@ -25002,6 +25002,157 @@ await section("Memory budget: the job queue's growth stays within the limit (#36
   }
 });
 
+// The lists the engine keeps for a script stay within the limit too (#3715,
+// #3712). Before, each was copied into twice its room with the old copy still
+// live, and a copy that did not fit after the collections was made all the
+// same: one Object.defineProperty of a long array's next index peaked at 1.61
+// times a 10 MiB limit, `then` on one pending promise 0.43 MB past 18 MiB,
+// `new WeakRef` 0.50 MB past 28 MiB, Promise.reject() with no handler 0.74 MB
+// past it. A list whose owner can throw has its growth reserved first, so the
+// refusal leaves the array as it was; one whose owner cannot, such as a
+// promise's reactions, grows by a small segment and copies nothing. The same
+// holds for an async generator's waiting requests, the array a rest parameter
+// collects, the slots of a mapped arguments object, the two arrays a typed
+// array is sorted through, and what JSON.parse, split and a typed array's
+// filter and from collect.
+// Each case runs interpreted and compiled, and says after its refusal that
+// the list is whole: what was added before it is all there.
+await section("Memory budget: the lists the engine grows for a script stay within the limit (#3715, #3712)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const failures: string[] = [];
+    const NURSERY_SLACK = 64 * 1024;
+    // one definition of the next index of a full array, which the refusal leaves as it was
+    const define = (call: string) => [
+      "const a = new Array(1000000).fill(7);",
+      "const data = { value: 1, writable: true, enumerable: true, configurable: true };",
+      `try { ${call} console.log("defined " + a.length); } catch (e) {`,
+      '  console.log(e.name + " " + a.length + " " + (1000000 in a) + " " + a[999999] + " " + Object.isExtensible(a));',
+      "}",
+    ].join("\n");
+    const refusedDefine = /^RangeError 1000000 false 7 true$/;
+    // a loop that runs until the limit refuses a step; `after` says what the list holds then
+    const loop = (setup: string, step: string, after: string) => [
+      setup,
+      "let n = 0;",
+      `try { while (true) { ${step} n++; } } catch (e) { console.log(e.name); }`,
+      after,
+    ].join("\n");
+    const caught = /^RangeError$/;
+    const allRan = /^RangeError\nall ran$/;
+    // label, the script, what it should print, the limits, a module, the exit code, and more flags
+    const cases: { label: string; source: string; expected: RegExp; limits: string[]; module?: boolean; fails?: true | "either"; flags?: string[] }[] = [
+      { label: "Object.defineProperty at the next index", source: define("Object.defineProperty(a, a.length, data);"), expected: refusedDefine, limits: ["10MiB", "16MiB"] },
+      { label: "Object.defineProperties at the next index", source: define("Object.defineProperties(a, { [a.length]: data });"), expected: refusedDefine, limits: ["10MiB"] },
+      { label: "Reflect.defineProperty past the next index", source: define("Reflect.defineProperty(a, a.length + 20, data);"), expected: refusedDefine, limits: ["10MiB"] },
+      { label: "a getter defined at the next index", source: define("Object.defineProperty(a, a.length, { get: () => 1, configurable: true });"), expected: refusedDefine, limits: ["10MiB"] },
+      {
+        label: "then on one pending promise, which is then resolved",
+        source: loop("let resolve, ran = 0; const p = new Promise((r) => { resolve = r; }); const f = () => { ran++; };", "p.then(f);",
+          'resolve(1); p.then(() => console.log(ran >= n && ran <= n + 1 ? "all ran" : ran + " of " + n + " ran"));'),
+        expected: allRan,
+        limits: ["18MiB", "28MiB", "40MiB"],
+      },
+      {
+        label: "catch on one pending promise, which is then rejected",
+        source: loop("let reject, ran = 0; const p = new Promise((_, r) => { reject = r; }); const f = () => { ran++; };", "p.catch(f);",
+          'reject(1); p.catch(() => console.log(ran >= n && ran <= n + 1 ? "all ran" : ran + " of " + n + " ran"));'),
+        expected: allRan,
+        limits: ["18MiB", "40MiB"],
+      },
+      {
+        label: "an await of one pending promise in each async call",
+        source: loop("const p = new Promise(() => {}); const f = async () => { await p; };", "f();", ""),
+        // a refusal inside f rejects its promise and the loop goes on, up to the refusal that ends the run
+        expected: /^(RangeError)?$/,
+        limits: ["16MiB", "28MiB"],
+        module: true,
+        fails: "either",
+      },
+      { label: "new WeakRef", source: loop("", "new WeakRef({ n });", ""), expected: caught, limits: ["16MiB", "18MiB", "28MiB"] },
+      { label: "deref of one WeakRef", source: loop("const target = {}; const r = new WeakRef(target);", "r.deref();", ""), expected: caught, limits: ["28MiB"] },
+      {
+        label: "Promise.reject with no handler",
+        source: loop("const e = new Error('unhandled');", "Promise.reject(e);", ""),
+        expected: caught,
+        limits: ["16MiB", "28MiB"],
+        fails: true,
+      },
+      {
+        label: "Promise.reject handled at once",
+        source: loop("const f = () => {}; const kept = [];", "const p = Promise.reject(n); p.catch(f); kept.push(p);", ""),
+        expected: caught,
+        limits: ["16MiB", "28MiB"],
+      },
+      {
+        label: "next on an async generator that waits",
+        source: loop("const it = { async *g() { yield 1; } }.g();", "it.next();", ""),
+        expected: caught,
+        limits: ["16MiB", "28MiB"],
+      },
+      {
+        label: "a rest parameter of 900,000 arguments",
+        source: loop("const list = new Array(900000).fill(0); const kept = []; const f = (...rest) => rest;", "kept.push(f.apply(null, list));", "console.log(kept.every((k) => k.length === 900000));"),
+        expected: /^RangeError\ntrue$/,
+        limits: ["10MiB", "16MiB", "18MiB"],
+      },
+      {
+        label: "a mapped arguments object of 900,000 arguments",
+        source: loop("const list = new Array(900000).fill(0); const kept = []; function f(x) { return arguments; }", "kept.push(f.apply(null, list));", ""),
+        expected: caught,
+        limits: ["16MiB", "28MiB"],
+        flags: ["--compat-function", "--compat-arguments-object", "--compat-non-strict-mode"],
+      },
+      {
+        label: "a typed array sorted with a comparison function",
+        source: "const a = new Float64Array(1000000); a[0] = 5; try { a.sort((x, y) => x - y); console.log('sorted'); } catch (e) { console.log(e.name + ' ' + a[0]); }",
+        expected: /^RangeError 5$/,
+        limits: ["10MiB", "18MiB"],
+      },
+      {
+        label: "a typed array from an endless iterable",
+        source: "try { Float64Array.from({ *[Symbol.iterator]() { while (true) yield 0; } }); } catch (e) { console.log(e.name); }",
+        expected: caught,
+        limits: ["28MiB"],
+      },
+      {
+        label: "JSON.parse of a long array",
+        source: "const s = '[' + '0,'.repeat(3000000) + '0]'; try { JSON.parse(s); console.log('parsed'); } catch (e) { console.log(e.name); }",
+        expected: caught,
+        limits: ["28MiB", "40MiB"],
+      },
+    ];
+    for (const { label, source, expected, limits, module, fails, flags = [] } of cases) for (const limit of limits) for (const jit of ["interpreted", "compiled"]) {
+      const at = `${label} at ${limit} (${jit})`;
+      const file = join(tmp, module ? "lists.mjs" : "lists.js");
+      writeFileSync(file, source + "\n");
+      const env = jit === "compiled" ? { ...process.env, GOCCIA_JIT: "1", GOCCIA_JIT_HOT: "1" } : { ...process.env, GOCCIA_JIT: "0" };
+      const run = spawnSync([RUNNER, `--max-memory=${limit}`, "--compat-while-loops", ...flags, "--output=json", file], { stdout: "pipe", stderr: "pipe", timeout: 120_000, env });
+      let json: any = null;
+      try {
+        json = JSON.parse(run.stdout.toString());
+      } catch {
+        failures.push(`${at}: expected a JSON report, got exit ${run.exitCode}${run.signalCode ? ` (${run.signalCode})` : ""}:\n${run.stdout.toString()}${run.stderr.toString()}`);
+        continue;
+      }
+      // Windows ends console lines with \r\n
+      const said = (json.stdout ?? "").replace(/\r\n/g, "\n").trim();
+      if (!expected.test(said)) failures.push(`${at}: expected ${expected}, got ${JSON.stringify(json.stdout)} ${JSON.stringify(json.error)}`);
+      if (fails !== "either" && (run.exitCode !== 0) !== (fails === true)) failures.push(`${at}: exit ${run.exitCode}, ${JSON.stringify(json.error)}`);
+      const gc = json.memory?.gc;
+      if (typeof gc?.limitBytes !== "number") {
+        failures.push(`${at}: the report has no memory.gc`);
+        continue;
+      }
+      if (gc.peakLiveBytes > gc.limitBytes + NURSERY_SLACK)
+        failures.push(`${at}: the live heap should stay within the limit, peak ${gc.peakLiveBytes} of ${gc.limitBytes}`);
+    }
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
 // With --max-stack=0 nothing bounds a bytecode recursion but the memory
 // ceiling, so the VM stacks are charged to it (ADR 0130). They were neither
 // charged nor gated before, and this script grew until the kernel's OOM

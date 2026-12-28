@@ -787,6 +787,11 @@ jobs:
             -obuild/charge-cut-nursery-test scripts/engine/charge-cut-nursery-test.pas
           timeout 120 build/charge-cut-nursery-test
 
+      - name: A chain of values holds what a plain list of the same operations holds, while the heap collects
+        run: |
+          scripts/engine/unit-fpc.sh engine -obuild/value-chain-test scripts/engine/value-chain-test.pas
+          timeout 120 build/value-chain-test
+
       - name: An embedder keeps compiled modules and a hit runs as a compile from source does
         run: |
           scripts/engine/unit-fpc.sh engine \

@@ -4607,9 +4607,8 @@ end;
   Need and a sixteenth more, so the last growth before the limit does not allocate twice what is used. Never less:
   growth stays geometric (one that grew by a single slot would copy the whole array, and collect, at every add). The
   growth of an array a script grows by an index, a push, a splice, an unshift, a spread or a longer length is reserved
-  before it is made (Goccia.VM's EnsureElementsCapChecked and ArrayPushChecked); other growth that does not fit, such as
-  Object.defineProperty's of an array or a pending promise's list of reactions, is refused after it is made, as any
-  old-space cell is }
+  before it is made (Goccia.VM's EnsureElementsCapChecked and ArrayPushChecked); a list whose owner cannot fail, such as
+  a pending promise's reactions, grows by small segments instead (Goccia.ValueChain) }
 function GrowValueCap(Cap, Need, Least: Integer): Integer;
 var Snug: Int64;
 begin
@@ -4646,13 +4645,20 @@ begin
 end;
 
 function EnsureElementsCapReserved(A: PObj; Need: Integer): Boolean;
-var E: PValueArray; NewCap: Integer;
+var E: PValueArray; NewCap: Integer; Size: Int64;
 begin
   E := A^.Elements;
   if Need <= Integer(E^.Cap) then Exit(True);
   NewCap := GrowValueCap(Integer(E^.Cap), Need, 8);
+  Size := SizeOf(TValueArray) - SizeOf(TValue) + Int64(NewCap) * SizeOf(TValue);
+  if StartsYoung(Size) then
+  begin
+    { HeapReserveCell's own test, without the call: a small array's growth costs what an unreserved one does }
+    GrowElementsTo(A, NewCap);
+    Exit(True);
+  end;
   PushRoot(MkPtr(A));
-  Result := HeapReserveCell(SizeOf(TValueArray) - SizeOf(TValue) + Int64(NewCap) * SizeOf(TValue));
+  Result := HeapReserveCell(Size);
   if Result then GrowElementsTo(ObjOf(RootAt(TempTop - 1)), NewCap);
   PopRoots(1);
 end;
