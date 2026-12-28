@@ -338,7 +338,8 @@ specifiers and `import("…")`, `import.defer("…")`, and `import.source("…")
 modules, fetches `json`, `text`, and `bytes` attribute imports as data, and
 fetches the literal first argument of `new URL("./x", import.meta.url)` and
 `import.meta.resolve("./x")` as assets; data and assets are pinned but never
-parsed. A literal in a call or a `new URL` is a string or a template without
+parsed. An import with an empty `type` is followed as a module, because the
+engine loads it as one. A literal in a call or a `new URL` is a string or a template without
 substitutions. Computed specifiers are not followed, so a package names every
 file it needs literally somewhere. A bare, absolute, URL, or `github:` import
 inside a module, a path that leaves the repository, and a `goccia.*` file are

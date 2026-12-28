@@ -24,6 +24,8 @@ type
     procedure TestExtractsStaticAndReexports;
     procedure TestExtractsDynamicImportsAndAttributes;
     procedure TestExtractsImportCallPhasesAndTemplates;
+    procedure TestAnEmptyTypeNamesAModule;
+    procedure TestAValueWithTypeArgumentsIsOneValue;
     procedure TestExtractsAssets;
     procedure TestIgnoresNonLiteralAndLookalikes;
     procedure TestIgnoresPropertiesNamedLikeKeywords;
@@ -54,6 +56,10 @@ begin
     TestExtractsDynamicImportsAndAttributes);
   Test('Extracts import.defer and import.source calls, and templates',
     TestExtractsImportCallPhasesAndTemplates);
+  Test('Reads an import with an empty type as a module''s',
+    TestAnEmptyTypeNamesAModule);
+  Test('Reads a value with type arguments as one value',
+    TestAValueWithTypeArgumentsIsOneValue);
   Test('Extracts new URL and import.meta.resolve assets', TestExtractsAssets);
   Test('Ignores computed specifiers and lookalikes',
     TestIgnoresNonLiteralAndLookalikes);
@@ -63,7 +69,7 @@ begin
   Test('Joins relative paths inside the repository', TestJoinsRelativePaths);
   Test('Follows modules, data, and assets',
     TestCrawlFollowsModulesDataAndAssets);
-  Test('Follows import.defer and import.source',
+  Test('Follows import.defer, import.source and imports that name no type',
     TestCrawlFollowsImportCallPhases);
   Test('Probes extensions and index files', TestCrawlProbesExtensionsAndIndex);
   Test('Refuses bare, absolute, URL, and github: imports',
@@ -253,6 +259,78 @@ begin
     'mod.js'))).ToBe('');
 end;
 
+{ The engine reads an empty type as none, in each form of import. }
+procedure TCrawlTests.TestAnEmptyTypeNamesAModule;
+begin
+  Expect<string>(Describe(ExtractLiteralReferences(
+    'import a from "./a.js" with { type: "" };' + sLineBreak +
+    'import "./b.js" with { "type": "", };' + sLineBreak +
+    'import * as c from "./c.js" with { type: '''' };' + sLineBreak +
+    'export * from "./d.js" with { type: "" };' + sLineBreak +
+    'export { e } from "./e.js" with { type: "" };' + sLineBreak +
+    'import f from "./f.json" with { type: "json" };',
+    'mod.js'))).ToBe(
+    'module:./a.js module:./b.js module:./c.js module:./d.js module:./e.js ' +
+    'data:./f.json');
+  Expect<string>(Describe(ExtractLiteralReferences(
+    'import("./a.js", { with: { type: "" } });' + sLineBreak +
+    'import("./b.js", { "with": { "type": "", } });' + sLineBreak +
+    'import.defer("./c.js", { with: { type: `` } });' + sLineBreak +
+    'import.source("./d.js", { with: { type: "", __proto__: null } });' +
+    sLineBreak +
+    'import("./e.js", { with: { __proto__: { type: "text" }, type: "" } });',
+    'mod.js'))).ToBe(
+    'module:./a.js module:./b.js module:./c.js module:./d.js module:./e.js');
+  Expect<string>(Describe(ExtractLiteralReferences(
+    'import("./a.txt", { with: { type: "" + "text" } });' + sLineBreak +
+    'import("./b.txt", { with: { type: "", ["type"]: "text" } });' +
+    sLineBreak +
+    'import("./c.txt", { with: { type: "", ...{ type: "text" } } });' +
+    sLineBreak +
+    'import("./d.txt", { with: { type: "", type: "text" } });' + sLineBreak +
+    'import("./e.txt", { with: { type } });',
+    'mod.js'))).ToBe(
+    'data:./a.txt data:./b.txt data:./c.txt data:./d.txt data:./e.txt');
+end;
+
+{ A comma between type arguments does not end a `__proto__` value, and one
+  before an attribute does, also after a comparison. }
+procedure TCrawlTests.TestAValueWithTypeArgumentsIsOneValue;
+begin
+  Expect<string>(Describe(ExtractLiteralReferences(
+    'import("./a.js", { with: { __proto__: f<number, string>() } });' +
+    sLineBreak +
+    'import("./b.js", { "with": { __proto__: f<A, "type">(), } });' +
+    sLineBreak +
+    'import("./c.js", { with: { __proto__: f<A, [B, C], { d: D }>() } });' +
+    sLineBreak +
+    'import("./d.js", { with: { __proto__: null as Map<A, B<C, D>> } });' +
+    sLineBreak +
+    'import("./e.js", { with: { __proto__: <A, B>(x: A) => x } });' +
+    sLineBreak +
+    'import("./f.js", { with: { __proto__: f<A, B>(), type: "" } });',
+    'mod.ts'))).ToBe(
+    'module:./a.js module:./b.js module:./c.js module:./d.js module:./e.js ' +
+    'module:./f.js');
+  Expect<string>(Describe(ExtractLiteralReferences(
+    'import("./a.txt", { with: { __proto__: f<A, B>(), type: "text" } });' +
+    sLineBreak +
+    'import("./b.txt", { with: { __proto__: f<A, B>(), "type": "text" } });' +
+    sLineBreak +
+    'import("./c.txt", { with: { __proto__: f<A, B>(), ["type"]: "text" } });' +
+    sLineBreak +
+    'import("./d.txt", { with: { __proto__: f<A, B>(), ...options } });' +
+    sLineBreak +
+    'import("./e.txt", { with: { __proto__: f<A, B>(), type } });' +
+    sLineBreak +
+    'import("./f.txt", { with: { __proto__: f<A, B>(), ' +
+    'get type() { return "text"; } } });' + sLineBreak +
+    'import("./g.txt", { with: { __proto__: a < b, type: "text" } });',
+    'mod.ts'))).ToBe(
+    'data:./a.txt data:./b.txt data:./c.txt data:./d.txt data:./e.txt ' +
+    'data:./f.txt data:./g.txt');
+end;
+
 procedure TCrawlTests.TestExtractsAssets;
 begin
   Expect<string>(Describe(ExtractLiteralReferences(
@@ -385,16 +463,22 @@ begin
   FFiles.Values['m.js'] := 'export const later = () =>' +
     ' import.defer("./later.js");' +
     ' export const source = () => import.source(`./source.js`);' +
-    ' import("./plain.js", { "with": { __proto__: null } });';
+    ' import("./plain.js", { "with": { __proto__: null } });' +
+    ' import("./untyped.js", { "with": { type: "" } });' +
+    ' export * from "./star.js" with { type: "" };';
   FFiles.Values['later.js'] := 'import "./later-dep.js";';
   FFiles.Values['later-dep.js'] := 'export {};';
   FFiles.Values['plain.js'] := 'import "./plain-dep.js";';
   FFiles.Values['plain-dep.js'] := 'export {};';
+  FFiles.Values['untyped.js'] := 'import "./untyped-dep.js";';
+  FFiles.Values['untyped-dep.js'] := 'export {};';
+  FFiles.Values['star.js'] := 'import "./star-dep.js";';
+  FFiles.Values['star-dep.js'] := 'export {};';
   FFiles.Values['source.js'] := 'import "./source-dep.js";';
   FFiles.Values['source-dep.js'] := 'export {};';
   Expect<string>(Crawl(['m.js'])).ToBe(
     'later-dep.js later.js m.js plain-dep.js plain.js source-dep.js ' +
-    'source.js');
+    'source.js star-dep.js star.js untyped-dep.js untyped.js');
 end;
 
 procedure TCrawlTests.TestCrawlProbesExtensionsAndIndex;
