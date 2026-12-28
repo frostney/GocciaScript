@@ -68,10 +68,14 @@ liveness 0385 rejected and keeps 0385's clears.
   one-line `for…of` loops in one function took 3.1 s per first collection without it), keeps every register.
 - **While an instruction calls, the call's registers are the callee's.** For a call, `new`, `super()` and their
   spread forms the frame's clearing stops at the instruction's A register, at the next frame's base and at the stack
-  top. It goes on past the last register the next frame reaches (its own or what the optimizing tier covers), to the
-  frame's last register short of any frame further up: compiled code calls a small callee with the stack top at the
-  caller's end, so the caller's registers past the callee were scanned and never cleared. A spread call reads its
-  callee, `this` and the arguments array, not every register from A on.
+  top. The caller's registers past the last one the callee reaches are not cleared either: once the callee has
+  lowered the stack top to its own end, a native it calls puts the arguments of its own call there (`Construct`
+  does for the callee's `super()`), which the caller's liveness cannot see. Clearing them, as a version of this
+  change did after the first review round, took the argument of the `super()` that brands a `Blob` in a
+  `structuredClone` under `--gc-stress` in the baseline JIT. What they keep is a caller's temporaries from an
+  earlier call while the stack top stays above them, and a native constructor lowers the stack top to its last
+  argument before it allocates. A spread call reads its callee, `this` and the arguments array, not every register
+  from A on.
 - **`super()` leaves nothing past its register for the field initializers.** The field initializers run inside the
   `super()` instruction, after the parent has constructed `this`. The registers past the call's are the call's own
   temporaries and the parent's frame, which nothing reads again (a call's register is the top one in use), so they are
@@ -103,34 +107,43 @@ liveness 0385 rejected and keeps 0385's clears.
 - **`GOCCIA_GC_LIVENESS=0` turns the clearing off,** to compare a run with and without it.
 
 Instruction counts (callgrind, production `GocciaRunner`, millions, for 1,000,000 loop turns at the top level unless
-noted; `await` 200,000), `main` → this change. The columns are the default tiers, the baseline JIT alone
-(`GOCCIA_OPT=0`) and the interpreter and FastLoop alone (`GOCCIA_JIT=0`). The last column is this change with 0385's
-clears left out, in the default tiers:
+noted; `await` 200,000), `main` → this change, both at `main`'s commit this change was last merged with. The columns
+are the default tiers, the baseline JIT alone (`GOCCIA_OPT=0`) and the interpreter and FastLoop alone
+(`GOCCIA_JIT=0`). The last two columns are this change with 0385's clears left out, against this change, in the
+default tiers and in the interpreter, measured against the change's first version (before review, on an older
+`main`): a build without the clears exists only as that measurement aid.
 
-| Loop body | Default | `GOCCIA_OPT=0` | `GOCCIA_JIT=0` | Without 0385's clears |
-| --- | ---: | ---: | ---: | ---: |
-| `f(i); s++;` | 196.63 → 196.67 (0%) | 196.64 → 196.67 (0%) | 404.48 → 404.50 (0%) | 194.66 (−1.0%) |
-| `f(i); s++;` in a function | 60.10 → 60.13 (0%) | 208.72 → 208.75 (0%) | 422.58 → 422.62 (0%) | 58.13 (−3.3%) |
-| `[i, i]; s++;` | 115.30 → 115.35 (0%) | 115.30 → 115.35 (0%) | 587.24 → 590.29 (+0.5%) | 111.35 (−3.5%) |
-| `new P(i); s++;` | 339.44 → 339.51 (0%) | 339.45 → 339.51 (0%) | 704.29 → 703.35 (−0.1%) | 333.50 (−1.8%) |
-| `new P(i); s++;` in a function | 64.43 → 64.46 (0%) | 351.52 → 351.58 (0%) | 722.40 → 721.47 (−0.1%) | 99.85 (+54.9%) |
-| `if (g(i)) s++; if (o.x) s++;` (500,000 turns) | 290.90 → 290.93 (0%) | 276.81 → 276.84 (0%) | 534.15 → 534.18 (0%) | 290.93 (0%) |
-| `const a = f(i); const b = [a, i].length;` (2,000,000) | 270.52 → 270.58 (0%) | 270.52 → 270.58 (0%) | 957.47 → 961.53 (+0.4%) | 270.58 (0%) |
-| `const o = { a: i, b: [i, i] };` (2,000,000) | 477.62 → 477.69 (0%) | 477.62 → 477.69 (0%) | 2504.13 → 2536.20 (+1.3%) | 477.69 (0%) |
-| recursion 200 deep, allocating at the bottom | 101.12 → 100.04 (−1.1%) | 129.49 → 128.42 (−0.8%) | 557.70 → 563.51 (+1.0%) | 100.04 (0%) |
-| `s += o.x + o.y;` | 135.66 → 135.69 (0%) | 135.66 → 135.69 (0%) | 285.49 → 287.51 (+0.7%) | 135.69 (0%) |
-| `[a, b] = pair; s += a;` | 849.28 → 849.36 (0%) | 849.29 → 849.36 (0%) | 1227.17 → 1240.25 (+1.1%) | 849.36 (0%) |
-| `f(x); s += x;` (`for…of`) | 227.44 → 227.46 (0%) | 227.43 → 227.46 (0%) | 429.80 → 430.84 (+0.2%) | 225.46 (−0.9%) |
-| `await null; s++;` | 387.88 → 388.51 (+0.2%) | 387.88 → 388.51 (+0.2%) | 385.46 → 386.10 (+0.2%) | 386.51 (−0.5%) |
+| Loop body | Default | `GOCCIA_OPT=0` | `GOCCIA_JIT=0` | Without 0385's clears | Without them, `GOCCIA_JIT=0` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `f(i); s++;` | 196.82 → 196.87 (0%) | 196.82 → 196.85 (0%) | 404.62 → 404.70 (0%) | −1.0% | −2.5% |
+| `f(i); s++;` in a function | 60.29 → 60.31 (0%) | 208.88 → 208.91 (0%) | 422.77 → 422.80 (0%) | −3.3% | −2.4% |
+| `[i, i]; s++;` | 115.47 → 115.52 (0%) | 115.49 → 115.52 (0%) | 587.28 → 589.46 (+0.4%) | −3.5% | −3.4% |
+| `new P(i); s++;` | 339.64 → 339.67 (0%) | 339.61 → 339.66 (0%) | 704.46 → 703.52 (−0.1%) | −1.8% | −4.3% |
+| `new P(i); s++;` in a function | 64.61 → 64.63 (0%) | 351.69 → 351.76 (0%) | 722.58 → 721.69 (−0.1%) | +54.9% | −4.2% |
+| `if (g(i)) s++; if (o.x) s++;` (500,000 turns) | 291.08 → 291.12 (0%) | 276.99 → 277.02 (0%) | 534.33 → 534.34 (0%) | 0% | 0% |
+| `const a = f(i); const b = [a, i].length;` (2,000,000) | 270.70 → 270.75 (0%) | 270.70 → 270.76 (0%) | 957.58 → 960.72 (+0.3%) | 0% | 0% |
+| `const o = { a: i, b: [i, i] };` (2,000,000) | 477.81 → 477.88 (0%) | 477.80 → 477.88 (0%) | 2504.31 → 2534.35 (+1.2%) | 0% | 0% |
+| recursion 200 deep, allocating at the bottom | 101.31 → 100.22 (−1.1%) | 129.68 → 128.60 (−0.8%) | 558.45 → 563.81 (+1.0%) | 0% | 0% |
+| `s += o.x + o.y;` | 135.85 → 135.90 (0%) | 135.85 → 135.88 (0%) | 285.68 → 287.68 (+0.7%) | 0% | 0% |
+| `[a, b] = pair; s += a;` | 849.44 → 849.48 (0%) | 849.44 → 849.55 (0%) | 1227.35 → 1237.42 (+0.8%) | 0% | 0% |
+| `f(x); s += x;` (`for…of`) | 227.62 → 227.65 (0%) | 227.64 → 227.66 (0%) | 430.00 → 430.97 (+0.2%) | −0.9% | −2.3% |
+| `await null; s++;` | 388.05 → 389.39 (+0.3%) | 388.07 → 389.29 (+0.3%) | 385.62 → 386.86 (+0.3%) | −0.5% | −0.5% |
 
 The cost is the interpreter's PC store at each dispatch: one instruction for each instruction the interpreter runs
-outside FastLoop. With the clearing turned off it costs the same, within 0.2%, so the liveness and the clearing at a
-collection cost no more than the values they let go save. FastLoop's store, three instructions before an allocating
-helper, shows in the array literal's 3 instructions a turn. Under either JIT the change costs at most 0.2%. The deep
-recursion gets cheaper, since a collection no longer copies the dead registers' values.
+outside FastLoop. With the clearing turned off (`GOCCIA_GC_LIVENESS=0`) each row costs the same within 0.1%, but
+the deep recursion, which the clearing makes about 1% cheaper with the JIT: the liveness and the clearing at a
+collection cost no more than the values they let go save. FastLoop's store, three
+instructions before an allocating helper, shows in the array literal's 2 instructions a turn. Under either JIT the
+change costs at most 0.3%, a suspension's PC store in the `await` loop. The deep recursion gets cheaper with the JIT,
+since a collection no longer copies the dead registers' values. The object literal's and the recursion's rows were
+measured again once the clearing no longer went past a callee; two runs of the same `main` build differ by up to 1.1%
+in the interpreter column of the object literal, so a difference that small there is noise.
 
-Site clears would have cost more on each statement they touch than this change costs anywhere, and would still miss
-the cases above. So the collector's liveness was chosen, and 0385's clears were kept for the optimizing tier.
+Compared in one tier: in the interpreter this change costs at most 1.2%, while leaving 0385's clears out saves up to
+4.3% on the statements they touch (the `new P(i);` rows); under the JIT this change costs at most 0.3%, and leaving
+the clears out saves up to 3.5% (the array literal) where the optimizing tier does not need them. Clears at the new sites would add to each loop condition, initializer and return what
+0385's add to a statement, and would still miss a value an allocation that is no call meets after a call returned. So
+the collector's liveness was chosen, and 0385's clears were kept for the optimizing tier.
 
 ## Consequences
 
@@ -148,5 +161,6 @@ the cases above. So the collector's liveness was chosen, and 0385's clears were 
   - A suspended generator or async function's registers, which live in its object rather than on the stack, and
     which a bytecode file's suspension keeps in full (`RECLAIM` in `scripts/engine/artifact-roundtrip-tests.py`).
   - The registers of a callee the optimizing tier inlined, and its caller's while the callee runs.
+  - A caller's registers past the last one its callee reaches, while the callee runs with the stack top above them.
   - The script's completion value where eval code or the host keeps it.
   - Every register of a template past the size bounds above.

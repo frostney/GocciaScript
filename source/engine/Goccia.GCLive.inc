@@ -399,25 +399,21 @@ var
   GCLiveOn: Integer = -1;   { GOCCIA_GC_LIVENESS=0 turns the clearing off (a measurement aid) }
 
 { before a collection scans the stack: each frame's registers its PC's row does not name, undefined. A frame of the
-  optimizing tier's inlined callee (Inl), or with no row for its PC, keeps them all. Below its PC's Stop (A, while
-  an instruction calls: the registers from there are the call's), and also past the register the frame above it
-  reaches (a small callee in a caller whose registers go on above it: compiled code calls it with the stack top at
-  the caller's end), short of any frame further up and of the return slot below it }
+  optimizing tier's inlined callee (Inl), or with no row for its PC, keeps them all. Only below its PC's Stop (A,
+  while an instruction calls): the registers from there are the call's, and so are the caller's past the callee's
+  last register, where a native puts the arguments of a call it makes once the callee lowered the stack top to its
+  own end (Construct's, for the callee's super()) }
 procedure GCClearDead;
-var F, Hi, Lo, R, Stop, Wd, P, E, Above: Integer; Fr, NF: PFrame; T: PFuncTemplate; L: Pointer; Row: PQWord;
+var F, Hi, Lo, R, Stop, Wd, P: Integer; Fr: PFrame; T: PFuncTemplate; L: Pointer; Row: PQWord;
 begin
   if GCLiveOn < 0 then
   begin
     if GetEnvironmentVariable('GOCCIA_GC_LIVENESS') = '0' then GCLiveOn := 0 else GCLiveOn := 1;
   end;
   if GCLiveOn = 0 then Exit;
-  { Above: the lowest slot a frame above the next one starts at, its return slot included }
-  Above := High(Integer);
   for F := FrameTop - 1 downto 0 do
   begin
     Fr := FrameAt(F);
-    if F < FrameTop - 2 then
-      if FrameAt(F + 2)^.Base - 1 < Above then Above := FrameAt(F + 2)^.Base - 1;
     T := Fr^.Tpl;
     if (T = nil) or (Fr^.Inl <> nil) or (T^.Lazy <> nil) then Continue;
     P := Fr^.PC;
@@ -442,19 +438,5 @@ begin
     for R := 0 to Hi - Lo - 1 do
       if ((Row[R shr 6] shr (R and 63)) and 1) = 0 then
         if IsPtr(VStack[Lo + R]) then VStack[Lo + R] := VUndefined;
-    { past the frame above, to the end of this one's registers }
-    if F < FrameTop - 1 then
-    begin
-      NF := FrameAt(F + 1);
-      if NF^.Tpl = nil then Continue;
-      E := NF^.Base + Max(NF^.Tpl^.MaxRegs, NF^.Tpl^.CoverRegs);
-      if E < Lo + Stop then E := Lo + Stop;
-      Hi := Lo + T^.MaxRegs;
-      if StackTop < Hi then Hi := StackTop;
-      if Above < Hi then Hi := Above;
-      for R := E - Lo to Hi - Lo - 1 do
-        if ((Row[R shr 6] shr (R and 63)) and 1) = 0 then
-          if IsPtr(VStack[Lo + R]) then VStack[Lo + R] := VUndefined;
-    end;
   end;
 end;

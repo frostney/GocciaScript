@@ -89,8 +89,9 @@ bytecode the first time a collection meets one of its frames, and kept with the 
 instruction before it reads and writes while it runs, and what is read from the PC on, the `try` handlers that cover
 it included. A frame's `this`, its parameters, the registers of its `arguments` object, rest parameter, home object,
 `new.target` and async promise, those a closure captures and those a global lexical or module binding lives in always
-count as read. While an instruction calls, the registers from its A register up to the callee's last register belong
-to the call; the caller's registers past those are its own again. A template whose liveness would be too large to
+count as read. While an instruction calls, the registers from its A register on belong to the call, past the callee's
+last register too: a native the callee calls puts its own call's arguments there once the callee has lowered the top to
+its end. A template whose liveness would be too large to
 compute in a collection (past 16 MiB of rows, or `try` blocks times code length past `GCLIVE_MAX_COVER`) keeps every
 register. Every tier stores the frame's PC before anything that can collect: the interpreter at each dispatch, FastLoop
 and the baseline JIT before each helper that allocates, a generator's suspension before it saves the frame. The frame
@@ -115,7 +116,8 @@ would keep one turn's value while the next allocates; and the optimizing tier re
 register keeps. Still kept: a register's old value while the instruction writing it runs
 ([#3733](https://github.com/frostney/GocciaScript/issues/3733)), the parameters and the other registers that always
 count as read, a suspended generator's or async function's registers, the registers of a callee the optimizing tier
-inlined and its caller's while it runs, and the script's completion value where eval code or the host keeps it.
+inlined and its caller's while it runs, a caller's registers past its callee's while the top stays above them, and
+the script's completion value where eval code or the host keeps it.
 
 `GCMinorCount` and `GCMajorCount` count collections; `GCEpochNow` changes at every collection of either kind, so a
 native that reads the same epoch before and after a call knows that nothing moved or was freed meanwhile.
