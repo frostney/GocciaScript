@@ -45,6 +45,21 @@ describe("whole expressions in a type's keys and defaults", () => {
     expect([v1, typeof v2, v3]).toEqual([null, "function", null]);
   });
 
+  test("a list whose '>' touches the '=>' or '=' after it", () => {
+    let v1: { [((b): Array<number>=>b)]: 1; [((b): Array<Array<number>>=>b)]: 2 } = null as any;
+    let v2: (p = (x: Array<number>=[]) => x, q = (x: Array<Array<number>>=[]) => x) => void = () => {};
+    let v3: { [(q: Array<number>=[]) => q]: 1; [function (q: Array<number>=[]) {}]: 2; [{ m(q: Array<number>=[]) {} }]: 3 } = null as any;
+    let v4 = null as { [((b): Array<number>=>b)]: 1; [(q: Array<number>=[]) => q]: 2 };
+    let v5: (p = { m: (a < b, b >= a) }) => void = () => {};
+    expect([v1, typeof v2, v3, v4, typeof v5]).toEqual([null, "function", null, null, "function"]);
+    expect(f<{ [((b): Array<number>=>b)]: 1 }>(1)).toBe(1);
+  });
+
+  test("a class that extends a name spelled implements", () => {
+    let v1: { [class A extends implements.x {}]: 1; [class extends implements {}]: 2 } = null as any;
+    expect(v1).toBeNull();
+  });
+
   test("await is a name where TypeScript's parser reads one", () => {
     let v1: (p = async (x = await {}) => 1) => void = () => {};
     let v2: { [a ? async (a) : t => (await)]: 1 } = null as any;
@@ -76,6 +91,8 @@ describe("whole expressions in a type's keys and defaults", () => {
   test("a declaration erased whole takes the same expressions", () => {
     type T1 = { [a.b + "x"]: 1; [class extends {} {}.name]: 2 };
     type T2 = (p = async (x) => await x, q = ++ /r/g) => void;
+    type T3 = (p: Array<number>=[], q: Array<Array<number>>=[a / b]) => void;
+    interface I1 { [((b): Array<number>=>b)]: 1; [(q: Array<number>=[]) => q]: 2; m(p: Array<number>=[]): void }
     expect(true).toBe(true);
   });
 });

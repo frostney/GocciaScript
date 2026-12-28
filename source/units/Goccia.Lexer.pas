@@ -600,11 +600,15 @@ var
   I: Integer;
   InTemplateSubstitution: Boolean;
 begin
+  // Most scans pass neither, and one asked at every level of a nest walks the
+  // tokens only when there is a template among them.
+  if FTokens.SlashRun(ACount - 1, FTokens.Count).Count > 0 then
+    Exit(True);
+  if not FTokens.HasTemplateFrom(ACount) then
+    Exit(False);
   InTemplateSubstitution := False;
   for I := ACount to FTokens.Count - 1 do
     case FTokens[I].TokenType of
-      gttRegex, gttSlash, gttSlashAssign:
-        Exit(True);
       gttTemplateHead, gttTemplateMiddle:
         InTemplateSubstitution := True;
       gttRightBrace, gttTemplateTail:

@@ -144,6 +144,8 @@ type
     EndIndex: Integer;
     EndOwedGreater: Integer;
     EndOwedLess: Integer;
+    // The '#' of the first private name in a type argument list, or -1.
+    PrivateNameAt: Integer;
     // The finding made before it from the same token, or 0; one more than an
     // index in Findings.
     Earlier: Integer;
@@ -303,8 +305,10 @@ uses
 
 const
   // Tokens whose first character closes a type argument list. A '>=',
-  // '>>=' or '>>>=' leaves its '=' behind (FOwedAssign): only a declaration
-  // erased whole is read with them unsplit.
+  // '>>=' or '>>>=' leaves its '=' behind (FOwedAssign), which starts a
+  // default, `(a: A<B>=c)`, or, with a '>' after it, an arrow's '=>',
+  // `(a): A<B>=>c`. A declaration erased whole and an expression in a type
+  // are read with them unsplit.
   CLOSING_ANGLE_TOKENS = [gttGreater, gttRightShift, gttUnsignedRightShift,
     gttGreaterEqual, gttRightShiftAssign, gttUnsignedRightShiftAssign];
 
@@ -665,6 +669,7 @@ type
     procedure ReadMethodRest(const AAsync, AGenerator: Boolean);
     procedure ReadFunctionParameters(const AAsync, AGenerator: Boolean);
     procedure ReadFunctionExpression(const AAsync: Boolean);
+    function StartsImplements: Boolean;
     function StartsHeritageElement: Boolean;
     procedure ReadClassExpression;
     procedure ReadDecorators;
@@ -1134,6 +1139,13 @@ begin
     end;
 end;
 
+// What a piece and the context it is read in are kept as in a finding.
+function PieceKey(const APiece: TTypeGrammarPiece;
+  const AAwait, AYield: Boolean): Byte;
+begin
+  Result := (Ord(APiece) * 2 + Ord(AAwait)) * 2 + Ord(AYield);
+end;
+
 // TTypeGrammarReader
 
 procedure TTypeGrammarReader.Sync;
@@ -1143,7 +1155,15 @@ begin
   else if FOwedLess > 0 then
     FCurrentType := gttLess
   else if FOwedAssign then
-    FCurrentType := gttAssign
+  begin
+    if (FPosition < FEnd) and
+       (FTokens.At(FPosition).TokenType = gttGreater) and
+       (FTokens.At(FPosition).StartOffset =
+        FTokens.At(FPosition - 1).Span.EndOffset) then
+      FCurrentType := gttArrow
+    else
+      FCurrentType := gttAssign;
+  end
   else if FPosition >= FEnd then
     FCurrentType := gttEOF
   else
@@ -1490,7 +1510,11 @@ begin
   else if FOwedLess > 0 then
     Dec(FOwedLess)
   else if FOwedAssign then
-    FOwedAssign := False
+  begin
+    FOwedAssign := False;
+    if FCurrentType = gttArrow then
+      Inc(FPosition);
+  end
   else if FPosition < FEnd then
     Inc(FPosition);
   Sync;
@@ -2632,9 +2656,10 @@ begin
     not FDisallowConditional;
   if Pushed then
   begin
-    if WasRead(Open, Ord(tgpTypeArguments) shl 2) then
+    if WasRead(Open, PieceKey(tgpTypeArguments, False, False)) then
     begin
-      FPrivateNameAt := PrivateBefore;
+      if PrivateBefore >= 0 then
+        FPrivateNameAt := PrivateBefore;
       Exit;
     end;
     if FArgumentStartCount >= Length(FScratch^.ArgumentStarts) then
@@ -2657,8 +2682,7 @@ begin
   if Pushed then
   begin
     Dec(FArgumentStartCount);
-    if FPrivateNameAt < 0 then
-      RememberRead(Open, Ord(tgpTypeArguments) shl 2, nil);
+    RememberRead(Open, PieceKey(tgpTypeArguments, False, False), nil);
   end;
   if PrivateBefore >= 0 then
     FPrivateNameAt := PrivateBefore;
@@ -3438,9 +3462,11 @@ var
 begin
   Index := CurrentIndex;
   // A default inside an expression, an arrow function's parameter's, which
-  // the token-level check read as part of that expression.
-  if FExpressionsRead and (FExpressionDepth > 0) and (FOwedGreater = 0) and
-     (FOwedLess = 0) and not FOwedAssign then
+  // the token-level check read as part of that expression; or one whose '='
+  // touches the '>' before it in a declaration erased whole, `(x: T<A>=d) =>
+  // B`, where that check saw a '>='.
+  if FExpressionsRead and ((FExpressionDepth > 0) or FOwedAssign) and
+     (TypeAt = gttAssign) then
   begin
     ReadExpressionInType(tgpDefault);
     Exit;
@@ -3982,7 +4008,8 @@ end;
 
 // What was found where the piece AWhat was read from the token at AOpen
 // before: False when it was not; else its failure is raised again, or the
-// reader is moved to where the piece ends.
+// reader is moved to where the piece ends. A private name in a type argument
+// list is met again with the list.
 function TTypeGrammarReader.WasRead(const AOpen: Integer;
   const AWhat: Byte): Boolean;
 var
@@ -4009,6 +4036,12 @@ begin
   FOwedLess := FScratch^.Findings[Ref].EndOwedLess;
   FOwedAssign := FScratch^.Findings[Ref].EndOwedAssign;
   Sync;
+  if FScratch^.Findings[Ref].PrivateNameAt >= 0 then
+  begin
+    if not FTakesPrivateName then
+      FailPrivateName(FScratch^.Findings[Ref].PrivateNameAt);
+    FPrivateNameAt := FScratch^.Findings[Ref].PrivateNameAt;
+  end;
 end;
 
 // Keeps that the piece AWhat, read from the token at AOpen, ended at the
@@ -4037,10 +4070,14 @@ begin
   FScratch^.Findings[Index].EndOwedGreater := FOwedGreater;
   FScratch^.Findings[Index].EndOwedLess := FOwedLess;
   FScratch^.Findings[Index].EndOwedAssign := FOwedAssign;
+  FScratch^.Findings[Index].PrivateNameAt := -1;
+  if AWhat = PieceKey(tgpTypeArguments, False, False) then
+    FScratch^.Findings[Index].PrivateNameAt := FPrivateNameAt;
 end;
 
 // Reads a piece of an expression from the current token, or an arrow
-// function's body from the '=>' before it, once in each await and yield
+// function's body from the '=>' before it and a default from the '>=' that
+// holds its '=', once in each await and yield
 // context, the only state that such a piece reads differently in. A failed
 // look ahead, `a < { [k]: 1 }` read as a type argument list first, leads to
 // the same piece again by another path, and in a nest that happens at every
@@ -4052,13 +4089,10 @@ var
   What: Byte;
 begin
   Open := FPosition;
-  if APiece in [tgpArrowBody, tgpArrowBodyInBranch] then
+  if (APiece in [tgpArrowBody, tgpArrowBodyInBranch]) or
+     ((APiece = tgpDefault) and FOwedAssign) then
     Dec(Open);
-  What := Ord(APiece) shl 2;
-  if FAwaitContext then
-    What := What or 1;
-  if FYieldContext then
-    What := What or 2;
+  What := PieceKey(APiece, FAwaitContext, FYieldContext);
   if WasRead(Open, What) then
     Exit;
   try
@@ -5114,9 +5148,25 @@ begin
   SkipGroup;
 end;
 
+// Whether the current `implements` starts a clause: an expression starts
+// after it. In `class extends implements.a {}` it is a name.
+function TTypeGrammarReader.StartsImplements: Boolean;
+var
+  Start: TTypeGrammarMark;
+begin
+  Result := IsWord(KEYWORD_IMPLEMENTS);
+  if not Result then
+    Exit;
+  Start := Mark;
+  Next;
+  Result := StartsExpression;
+  Reset(Start);
+end;
+
 // isListElement for a heritage clause's element (HeritageClauseElement):
 // isValidHeritageClauseObjectLiteral for a '{', else isStartOfLeftHand
-// SideExpression and no `extends` or `implements`.
+// SideExpression and no `extends` or `implements` clause
+// (isHeritageClauseExtendsOrImplementsKeyword).
 function TTypeGrammarReader.StartsHeritageElement: Boolean;
 var
   Third: TGocciaToken;
@@ -5136,7 +5186,7 @@ begin
     gttString, gttTemplate, gttTemplateHead, gttRegex, gttSlash,
     gttSlashAssign, gttLeftParen, gttLeftBracket, gttFunction, gttClass,
     gttNew, gttIdentifier, gttAs, gttFrom, gttStatic, gttLet:
-      Result := not IsWord(KEYWORD_IMPLEMENTS);
+      Result := not StartsImplements;
     gttImport:
       Result := TypeAfter in [gttLeftParen, gttLess, gttDot];
   else
@@ -5154,7 +5204,7 @@ begin
     NextName;
   if TypeAt = gttLess then
     ReadTypeParameters;
-  while (TypeAt = gttExtends) or IsWord(KEYWORD_IMPLEMENTS) do
+  while (TypeAt = gttExtends) or StartsImplements do
   begin
     Next;
     // parseDelimitedList(HeritageClauseElement): a list may be empty or end

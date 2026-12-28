@@ -135,6 +135,7 @@ type
     FSlashSerials: array of Integer;
     FSlashTokenCount: Integer;
     FNextSlashSerial: Integer;
+    FDeletions: Integer;
     procedure NoteSlashToken(const AType: TGocciaTokenType); inline;
     function GetItem(const AIndex: Integer): TGocciaToken;
     function NewSlot: TGocciaToken; inline;
@@ -178,9 +179,15 @@ type
     // with the same first and last serial hold the same tokens, and so do all
     // the tokens before the last of them.
     function SlashRun(const AAfter, ABefore: Integer): TGocciaSlashRun;
+    // Whether a template token, one with no substitution included, stands at
+    // or after AIndex.
+    function HasTemplateFrom(const AIndex: Integer): Boolean;
     // Unchecked: AIndex must be below Count.
     function At(const AIndex: Integer): TGocciaToken; inline;
     property Count: Integer read FCount;
+    // How many tokens Delete has removed: what was read from the tokens the
+    // list has holds while this stays the same.
+    property Deletions: Integer read FDeletions;
     property Items[const AIndex: Integer]: TGocciaToken read GetItem; default;
   end;
 
@@ -324,6 +331,13 @@ begin
   Result.Last := FSlashSerials[EndAt - 1];
 end;
 
+function TGocciaTokenList.HasTemplateFrom(const AIndex: Integer): Boolean;
+begin
+  Result := (AIndex < FCount) and (Length(FTemplateTokens) > 0) and
+    (FTemplateTokens[High(FTemplateTokens)]^.FStartOffset >=
+     At(AIndex)^.FStartOffset);
+end;
+
 function TGocciaTokenList.Add(const AType: TGocciaTokenType;
   const ALexeme: string; const AStartOffset, AEndOffset: Integer;
   const AContainsEscape: Boolean): TGocciaToken;
@@ -400,6 +414,7 @@ begin
   T^.FLexeme := '';
   FillChar(T^, SizeOf(TGocciaTokenRec), 0);
   Dec(FCount);
+  Inc(FDeletions);
 end;
 
 procedure TGocciaTokenList.Clear;

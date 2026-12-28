@@ -18444,6 +18444,24 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
       }
     }
 
+    // Every operator, each with its operand missing: after a name, before the
+    // key's ']', or where the expression starts. A '/' or a '<' there starts a
+    // regular expression or a type assertion, `[a in` a mapped type, and `[a,`
+    // and `[in a` an index signature.
+    const assignments = ["=", "+=", "-=", "*=", "**=", "/=", "%=", "<<=", ">>=", ">>>=", "&=", "|=", "^=", "&&=", "||=", "??="];
+    const binary = ["+", "-", "*", "**", "/", "%", "<<", ">>", ">>>", "&", "|", "^", "&&", "||", "??", "==", "!=", "===", "!==",
+      "<", ">", "<=", ">=", "in", "instanceof", ","];
+    const prefix = ["+", "-", "!", "~", "++", "--", "typeof", "void", "delete", "new"];
+    const startsNothing = [...assignments, ...binary].filter((operator) => !["+", "-", "/", "/=", "<", "<<", "<=", "<<=", "in"].includes(operator));
+    for (const [expression, column] of [
+      ...[...assignments, ...binary].filter((operator) => operator !== "in" && operator !== ",").map((operator) => [`a ${operator}`, 13 + operator.length] as const),
+      ...prefix.map((operator) => [operator, 11 + operator.length] as const),
+      ...startsNothing.map((operator) => [`${operator} a`, 11] as const),
+    ]) {
+      writeFileSync(path, `${header}let v: { [${expression}]: 1 };\nconsole.log("ran");\n`);
+      assertSyntaxError("", `the key ${JSON.stringify(expression)}`, [path], { message: "Expected expression", line: 2, column });
+    }
+
     // #3719: an index signature takes no '?' after its ']' (TS1005 in
     // TypeScript): a list that holds one is no list.
     for (const [desc, source, message, column] of [
@@ -18457,7 +18475,14 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
       // #3720: a type query's name after '.' is an identifier name (TS1003).
       ["a private name in a type query", "let w: typeof a.#b;", 'Unexpected private name "#b" after "."', 17],
       ["a private name in a type alias's type query", "type T = typeof a.#b;", 'Unexpected private name "#b" after "."', 19],
-      ["a private name in a type query in a call's list", "f<typeof a.#b>(1);", "Private field '#b' must be declared in an enclosing class", 13],
+      // TypeScript keeps the list and reports the name, whether it is declared
+      // or not. Read as comparisons, `f<typeof this.#b>(1)` would run.
+      ["a private name in a type query in a call's list", "f<typeof a.#b>(1);", 'Unexpected private name "#b" after "."', 12],
+      ["a declared private name in a call's list", "class K { #b = 1; m() { return f<typeof this.#b>(1); } }", 'Unexpected private name "#b" after "."', 46],
+      ["a declared private name in an optional call's list", "class K { #b = 1; m() { return f?.<typeof this.#b>(1); } }", 'Unexpected private name "#b" after "."', 48],
+      ["a declared private name in a value's list", "class K { #b = 1; m() { return f<{ a: typeof this.#b.c }>; } }", 'Unexpected private name "#b" after "."', 51],
+      ["a declared private name in a constructor's list", "class K { #b = 1; m() { return new f<typeof this.#b>(1); } }", 'Unexpected private name "#b" after "."', 50],
+      ["a private name in a decorator's list", "@f<typeof a.#b>(1) class K {}", 'Unexpected private name "#b" after "."', 13],
       ["a private name in a type query in a key's list", "let v: { [a<typeof b.#c>(a)]: 1 };", 'Unexpected private name "#c" after "."', 22],
       // What TypeScript's parser refuses in other places of an expression:
       // `**` after an await (TS17006), a decorator where an arrow function's
@@ -18494,6 +18519,10 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
     for (const [desc, source, message] of [
       ["a broken key 600 levels deep in a call's list", "f<{ [".repeat(600) + "a." + "]: 1 }>(1)".repeat(600) + ";", 'Expected property name after "."'],
       ["a broken key 600 levels deep in an annotation", "let v: " + "{ [f<".repeat(600) + "{ [a.]: 1 }" + ">(1)]: 1 }".repeat(600) + ";", 'Expected property name after "."'],
+      // Each level's asserted type was read by every scan around it, so the
+      // time grew exponentially with the depth.
+      ["asserted keys 100 levels deep that nothing closes", "let v: " + "{ [a as ".repeat(100) + "a;", 'Unclosed "[" in type syntax'],
+      ["asserted keys 100 levels deep around a stray ')'", "let v: " + "{ [(a as ".repeat(100) + "a)" + ")]: 1 }".repeat(100) + ";", 'Unexpected ")" in type syntax'],
       ["a key past the depth limit in a call's list", `f<{ [${parentheses(12_000)} +]: 1 }>(1);`, "Nesting exceeds the supported limit of 1024 levels"],
     ] as const) {
       writeFileSync(path, `${header}${source}\nconsole.log("ran");\n`);
@@ -18541,6 +18570,9 @@ const work = (text) => {
       ["keys in a destructured parameter that end in an error", 40, true, { before: `${names}const g = ({ [`, open: "f<{ [", inner: "a.", close: "]: 1 }>(1)", after: "]: y }) => 1;\n" }],
       ["asserted keys in an annotation that end in an error", 100, true, { before: `${names}let v: `, open: "{ [a as ", inner: "a +", close: "]: 1 }", after: ";\n" }],
       ["defaults in an annotation that end in an error", 100, true, { before: `${names}let v: `, open: "(p = ", inner: "a +", close: ") => 1", after: " = null as any;\n" }],
+      ["keys in the return types of conditional expressions in a key", 100, false, { ...inKey, open: "a?(b):f<{[", inner: "c", close: "]:1}> =>c:a" }],
+      ["comparisons with keys in a row in a destructured parameter's key", 100, false, { before: `${names}const g = ({ [[`, open: "a < { [c + 1]: 1 }, ", inner: "1", close: "", after: "]]: y }) => 1;\n" }],
+      ["type arguments around a private name in a key", 100, true, { before: `${names}let v: { [a<`, open: "T<", inner: "typeof b.#c", close: "> ", after: "> c]: 1 };\n" }],
       ["defaults in a call's type arguments that end in an error", 100, true, { before: names, open: "f<(p: ", inner: "{ [a.]: 1 }", close: ") => 1>(1)", after: ";\n" }],
     ] as [string, number, boolean, NestedText][])
       expectGrowsLinearly(`nested ${label}`, tmp, growth(shape, refused), size, { bound: 1.8, timeout: 180_000 });
