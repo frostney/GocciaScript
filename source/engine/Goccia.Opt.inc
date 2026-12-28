@@ -5094,7 +5094,7 @@ begin ORaxReg := R; ORaxAt := JitLen; end;
 { VStack register R into rax, unless the code just before left it there }
 procedure OLdTag(R: Integer);
 begin
-  if (ORaxReg = R) and (ORaxAt = JitLen) then Exit;
+  if (ORaxReg = R) and JitStillAt(ORaxAt) then Exit;
   MovRM(jAX, jBX, R * 8);
 end;
 
@@ -5311,6 +5311,7 @@ end;
   the current position }
 procedure OAddCold(Kind, At, Slot: Integer);
 begin
+  JitAlignTarget;
   if OColdCount >= Length(OCold) then SetLength(OCold, OColdCount * 2 + 16);
   OCold[OColdCount].Kind := Kind; OCold[OColdCount].At := At; OCold[OColdCount].Slot := Slot;
   OCold[OColdCount].Back := JitLen;
@@ -6067,7 +6068,7 @@ begin
       end;
     onTAGet:
       begin
-        S := OTAAddress(N, False, OTACacheAt = JitLen);
+        S := OTAAddress(N, False, JitStillAt(OTACacheAt));
         D := PtrInt(@PBytes(nil)^.Data) + (OTADisp[N] shl OTAShift(ON[N].Imm));
         { a float32 element of a double node in a register: converted straight into it }
         L := 0;
@@ -6097,7 +6098,7 @@ begin
       end;
     onTASet:
       begin
-        S := OTAAddress(N, True, OTACacheAt = JitLen);
+        S := OTAAddress(N, True, JitStillAt(OTACacheAt));
         D := PtrInt(@PBytes(nil)^.Data) + (OTADisp[N] shl OTAShift(ON[N].Imm));
         case ON[N].Imm of
           taFloat64:
@@ -6268,7 +6269,7 @@ begin
           a constant value straight }
         VK := OPropSetConst(N, D);
         if (ON[N].Y >= 0) and not VK then OBox(ON[N].Y);
-        if (OUntagReg = ON[N].Reg) and (OUntagAt = JitLen) then R := OUntagR   { (no boxing code since) }
+        if (OUntagReg = ON[N].Reg) and JitStillAt(OUntagAt) then R := OUntagR   { (no boxing code since) }
         else
         begin
           if (ON[N].Y >= 0) and not VK then R := jDX else R := jAX;
@@ -6307,7 +6308,7 @@ begin
         { an add an okPlain receiver alone may take (OPropAddsOkPlain) that must also check extensibility checks both
           in one test (TestPlainExtensible); a receiver of a known shape already untagged in rax needs nothing }
         Plain := OPropAddsOkPlain(OOpOf(OIns(ON[N].PC)), ON[N].PC);
-        if ((ON[N].Imm and PROP_KNOWN) = 0) or (OUntagReg <> ON[N].Reg) or (OUntagAt <> JitLen) or (OUntagR <> jAX) then
+        if ((ON[N].Imm and PROP_KNOWN) = 0) or (OUntagReg <> ON[N].Reg) or not JitStillAt(OUntagAt) or (OUntagR <> jAX) then
           OPropReceiver(N, Plain and ((ON[N].Imm and PROP_EXT) = 0));
         if (ON[N].Imm and PROP_EXT) <> 0 then
         begin
@@ -7767,7 +7768,7 @@ end;
 { the region's code; nil when it cannot be made }
 function OEmit: Pointer;
 var K, J, B, Epi, RestEpi, ThrowL, G, F: Integer; Labels: array of Integer; GuardAt, ExitAt, FbAt, DoneAt: array of Integer;
-  Code: PByte; L1, L2, L3, L4, L5, L6, LE, NodeAt: Integer; OnceM: Byte; Quiet: Boolean;
+  Code: PByte; L1, L2, L3, L4, L5, L6, LE, NodeAt: Integer; OnceM: Byte; Quiet, Aligned: Boolean;
   D: Cardinal; Neg: Boolean; CC, T: Integer;
   { a jump from the block at OOrder[K] to block S, unless S is laid out next }
   procedure JmpUnlessNext(S: Integer);
@@ -7777,6 +7778,7 @@ var K, J, B, Epi, RestEpi, ThrowL, G, F: Integer; Labels: array of Integer; Guar
 begin
   Result := nil;
   JitRewind(0);
+  JitTargetRoom := JIT_TARGET_ROOM;
   OGJCount := 0;
   OBranchFixCount := 0;
   OColdCount := 0;
@@ -7865,13 +7867,17 @@ begin
   for K := 0 to OOrderCount - 1 do
   begin
     B := OOrder[K];
-    { a loop header: a way in comes from the block itself or a later one }
+    { a loop header (a way in comes from the block itself or a later one), or another block that a jump goes to }
+    Aligned := False;
     for J := 0 to High(OB[B].Preds) do
       if OB[OB[B].Preds[J]].RPO >= K then
       begin
-        JitAlignLoop;
+        JitAlignLine;
+        Aligned := True;
         Break;
       end;
+    if not Aligned and (K > 0) and ((Length(OB[B].Preds) <> 1) or (OB[B].Preds[0] <> OOrder[K - 1])) then
+      JitAlignTarget;
     Labels[B] := JitLen;
     OTagRaxOk := False;
     OEpochOk := False;
@@ -7880,11 +7886,12 @@ begin
     OCurBlk := B;
     { rax keeps the register the previous block's last node left in it only when that block falls through into
       this one, its only way in, with no code between }
-    if not ((K > 0) and (Length(OB[B].Preds) = 1) and (OB[B].Preds[0] = OOrder[K - 1]) and (ORaxAt = JitLen)) then
+    if not ((K > 0) and (Length(OB[B].Preds) = 1) and (OB[B].Preds[0] = OOrder[K - 1]) and JitStillAt(ORaxAt)) then
       ORaxReg := -1;
     for J := 0 to High(OB[B].Nodes) do
     begin
       OCurIdx := J;
+      if JitStillAt(OTACacheAt) then OTACacheAt := JitLen;
       NodeAt := JitLen;
       OCode(OB[B].Nodes[J]);
       if (OTACacheAt = NodeAt) and OKeepsTACache(OB[B].Nodes[J]) then OTACacheAt := JitLen;

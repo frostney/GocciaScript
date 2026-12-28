@@ -239,6 +239,9 @@ ThreadStateAdd(GenNextNative, SizeOf(GenNextNative), 'Goccia.VM.GenNextNative');
 {$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitBuf, SizeOf(JitBuf), 'Goccia.VM.JitBuf');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitCap, SizeOf(JitCap), 'Goccia.VM.JitCap');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitLen, SizeOf(JitLen), 'Goccia.VM.JitLen');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitTargetRoom, SizeOf(JitTargetRoom), 'Goccia.VM.JitTargetRoom');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitPadAt, SizeOf(JitPadAt), 'Goccia.VM.JitPadAt');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitPadEnd, SizeOf(JitPadEnd), 'Goccia.VM.JitPadEnd');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitVarRefs, SizeOf(JitVarRefs), 'Goccia.VM.JitVarRefs');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitVarRefCount, SizeOf(JitVarRefCount), 'Goccia.VM.JitVarRefCount');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitFixes, SizeOf(JitFixes), 'Goccia.VM.JitFixes');{$ENDIF}

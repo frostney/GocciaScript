@@ -49,6 +49,8 @@ threadvar { thread-scratch: the compiler's, for the template it compiles }
   JitBuf: array of Byte;           { the code being emitted }
   JitCap: Integer;                 { JitGrow's limit: past it the next JB, JD or JQ grows JitBuf }
   JitLen: Integer;
+  JitTargetRoom: Integer;          { JitAlignTarget's: JIT_TARGET_ROOM in the optimizing tier's code, else 0 (JitRewind) }
+  JitPadAt, JitPadEnd: Integer;    { the last no-ops it wrote: from and to (JitStillAt) }
   { the instructions in JitBuf that name a threadvar (JVar): where their displacement is and where they end }
   JitVarRefs: array of record At, Next: Integer; end;
   JitVarRefCount: Integer;
@@ -151,7 +153,9 @@ threadvar
 
 const
   JIT_HOT = 20;                    { a template's entries before it is compiled (GOCCIA_JIT_HOT overrides) }
-  JIT_LOOP_ALIGN = 32;             { a compiled loop's header starts at a multiple of it (JitAlignLoop) }
+  JIT_LINE = 64;                   { a cache line's bytes: a compiled loop's header starts at one (JitAlignLine) }
+  JIT_TARGET_ROOM = 16;            { another jump target with this many bytes or fewer left in its line starts at the
+                                     next one, in the optimizing tier (JitAlignTarget) }
   JIT_MAX_DEPTH = 256;             { code activations nested on the native stack where its bounds are unknown }
   JIT_STACK_MARGIN = 256 * 1024;   { native stack kept free below compiled code, above NativeStackLimit; less on a
                                      small stack (NativeStackShare) }
@@ -364,9 +368,16 @@ begin JB($E9); AddFix(JIT_EPILOGUE); end;
 procedure JccThrow(CC: Integer);                    { jcc to the code's throw exit: it returns -1 }
 begin JB($0F); JB($80 or CC); AddFix(JIT_THROW); end;
 
+procedure JitAlignTarget; forward;
 function JccFwd(CC: Integer): Integer; forward;
 function JmpFwd: Integer; forward;
 procedure PatchHere(At: Integer); forward;
+
+{ whether no code but a jump target's no-ops (JitAlignTarget) was emitted since position At }
+function JitStillAt(At: Integer): Boolean; inline;
+begin
+  Result := (At = JitLen) or ((At = JitPadAt) and (JitPadEnd = JitLen));
+end;
 
 procedure AddSlow(At: Integer);                     { a forward jump to the instruction's slow block }
 begin
@@ -400,6 +411,7 @@ begin JB($E9); Result := JitLen; JD(0); end;
 procedure PatchHere(At: Integer);
 var D: Cardinal;
 begin
+  JitAlignTarget;
   D := Cardinal(JitLen - (At + 4));
   JitBuf[At] := D and $FF; JitBuf[At + 1] := (D shr 8) and $FF;
   JitBuf[At + 2] := (D shr 16) and $FF; JitBuf[At + 3] := D shr 24;
@@ -442,10 +454,10 @@ begin
   Result := PtrUInt(@VStack);
 end;
 
-{ no-ops up to the next multiple of JIT_LOOP_ALIGN bytes, where a loop header goes: the code is mapped from a page's
-  start (JitMapNear), so that is its place in memory too. A short loop's speed depends on where its instructions fall
-  in the blocks the processor fetches, and without this any change to the code before a loop could move it (ADR 0399) }
-procedure JitAlignLoop;
+{ no-ops up to the next cache line's start, where a loop's header goes: a short loop's speed depends on where its
+  instructions fall in the lines, and without this any change to the code before a loop could move it (ADR 0399). The
+  code is mapped from a page's start (JitMapNear), so a line of JitBuf is one in memory too }
+procedure JitAlignLine;
 const
   Nops: array[1..9, 0..8] of Byte = (
     ($90, 0, 0, 0, 0, 0, 0, 0, 0), ($66, $90, 0, 0, 0, 0, 0, 0, 0), ($0F, $1F, $00, 0, 0, 0, 0, 0, 0),
@@ -453,7 +465,7 @@ const
     ($0F, $1F, $80, 0, 0, 0, 0, 0, 0), ($0F, $1F, $84, 0, 0, 0, 0, 0, 0), ($66, $0F, $1F, $84, 0, 0, 0, 0, 0));
 var Left, Len, K: Integer;
 begin
-  Left := (-JitLen) and (JIT_LOOP_ALIGN - 1);
+  Left := (-JitLen) and (JIT_LINE - 1);
   while Left > 0 do
   begin
     Len := Left;
@@ -461,6 +473,19 @@ begin
     for K := 0 to Len - 1 do JB(Nops[Len, K]);
     Dec(Left, Len);
   end;
+end;
+
+{ another jump's target goes here: at the next cache line's start when little of this one is left (JitTargetRoom).
+  A jump to a line's last bytes brings in an instruction or two and then needs the next line as well, and which
+  targets fall there changes with every byte of code before them (ADR 0399) }
+procedure JitAlignTarget;
+var Left: Integer;
+begin
+  Left := (-JitLen) and (JIT_LINE - 1);
+  if (Left = 0) or (Left > JitTargetRoom) then Exit;
+  if not JitStillAt(JitPadAt) then JitPadAt := JitLen;
+  JitAlignLine;
+  JitPadEnd := JitLen;
 end;
 
 { opcode Op with the threadvar at Disp as its memory operand and Reg (or the opcode's extension) as its register;
@@ -476,10 +501,12 @@ begin
   JD(Cardinal(Disp));
 end;
 
-{ the code emitted from Start on is dropped }
+{ the code emitted from Start on is dropped; 0 starts another code, the baseline's or a stub's unless OEmit says }
 procedure JitRewind(Start: Integer);
 begin
   JitLen := Start;
+  JitPadAt := -1;
+  if Start = 0 then JitTargetRoom := 0;
   while (JitVarRefCount > 0) and (JitVarRefs[JitVarRefCount - 1].At >= Start) do Dec(JitVarRefCount);
 end;
 
@@ -533,8 +560,8 @@ end;
 
 { a back edge's poll of a spent limit (Interrupt: a timeout, the memory limit): set, the exit to PC, where the
   interpreter's back edge aborts the run. Compared with r13, the pointer tag of a template's code, whose low half is
-  zero: Intel's processors run a compare and its branch as one step, but not when the compare has both a
-  RIP-relative operand and a constant }
+  zero: no constant in the instruction, which with a RIP-relative operand takes two places in the cache of decoded
+  instructions of an Intel Sandy Bridge }
 procedure JitPollExit(PC: Integer);
 begin
   JVar(False, $39, jR13, JitVarInterrupt, 0);                                { cmp Interrupt, r13d }
@@ -9328,7 +9355,7 @@ LCompile:
   if T^.IsGenerator then ResumeOff := JitEmitResume(T) else ResumeOff := -1;
   if ResumeOff < 0 then JitDYCount := 0;
   SetLength(JitTakenAt, T^.CodeLen);
-  { the loop headers (back edges' targets), each aligned (JitAlignLoop). One that can have an optimized region
+  { the loop headers (back edges' targets), each at a cache line's start (JitAlignLine). One that can have an optimized region
     (JitHeadEntry): entered from before the loop, the code goes into the region there through the template's
     optimized table, so it runs on each call, not only once a count-down ends (a back edge goes to the header's own
     code) }
@@ -9362,7 +9389,7 @@ LCompile:
       JB($FF); JB($E0);                          { jmp rax (the baseline's own entry: the code right below) }
       PatchHere(L1); PatchHere(L2); PatchHere(L3);
     end;
-    if JitLoopHead[PC] then JitAlignLoop;
+    if JitLoopHead[PC] then JitAlignLine;
     JitNative[PC] := JitLen;
     JitTaken := True;
     { a block's leader charges the block (every way into compiled code enters at a leader: JitTable holds no other
