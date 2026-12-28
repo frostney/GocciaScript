@@ -1935,7 +1935,7 @@ var
   { the SHA-256 of the bytecode files this process handed to a compiled module cache's store (SetModuleCache), for
     every thread's engines, the most recent STORED_ARTIFACT_LIMIT of them: a lookup's answer is used only when it is
     one of them, so its bytes are intact and its code keeps the compiler's liveness at each suspension (LoadArtifact's
-    KeepSuspensionLiveness) }
+    aloKeepSuspensionLiveness) }
   StoredArtifacts: TDictionary<RawByteString, Byte>;
   { the same digests, oldest first }
   StoredArtifactOrder: TQueue<RawByteString>;
@@ -2035,7 +2035,7 @@ begin
   end;
   Mark := TemplateMark;
   A := Default(TGocciaArtifact);
-  if LoadArtifact(PByte(B), Length(B), M.DiagPath, M.Id + 1, A, Err, True) and (A.Info <> nil) then
+  if LoadArtifact(PByte(B), Length(B), M.DiagPath, M.Id + 1, A, Err, [aloKeepSuspensionLiveness]) and (A.Info <> nil) then
   begin
     M.Tpl := A.Top;
     M.Info := A.Info;

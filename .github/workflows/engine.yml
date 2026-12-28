@@ -817,6 +817,12 @@ jobs:
             -obuild/free-templates-test scripts/engine/free-templates-test.pas
           timeout 60 build/free-templates-test
 
+      - name: An embedder's bytecode is read function by function, on the first call
+        run: |
+          scripts/engine/unit-fpc.sh engine \
+            -obuild/lazy-bytecode-bodies-test scripts/engine/lazy-bytecode-bodies-test.pas
+          timeout 60 build/lazy-bytecode-bodies-test
+
       - name: Embedders can opt in to Vitest with module-only tests
         run: |
           scripts/engine/unit-fpc.sh engine \

@@ -11323,11 +11323,8 @@ begin
        (O^.Shape^.Keys[O^.Shape^.Count - 1] = IC^.Key) and (Epoch = ProtoEpoch) and not AddICUnsafe then
     begin
       { Goccia.Core ProtoChanged forgets it when a prototype gains a setter or read-only property }
-      IC^.Shape := PShape(PtrOf(VB));
-      IC^.NewShape := O^.Shape;
+      CacheAddTransition(IC, O^.Shape);
       IC^.Depth := Epoch;
-      IC^.Slot := O^.Shape^.Count - 1;
-      IC^.DblNoted := 0;
       if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
     end;
     Exit(True);
@@ -12173,10 +12170,7 @@ LReload:
             if (O^.OKind = okPlain) and not O^.Shape^.IsDict and (O^.Shape^.Parent = PShape(PtrOf(VB))) and
                (O^.Shape^.Count > 0) and (O^.Shape^.Keys[O^.Shape^.Count - 1] = Key) then
             begin
-              IC^.Shape := PShape(PtrOf(VB));
-              IC^.NewShape := O^.Shape;
-              IC^.Slot := O^.Shape^.Count - 1;
-              IC^.DblNoted := 0;
+              CacheAddTransition(IC, O^.Shape);
               V := R[(I shr 24) and $FFFF];
               if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
             end;
