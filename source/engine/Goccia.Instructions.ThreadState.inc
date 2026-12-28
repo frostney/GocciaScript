@@ -2,3 +2,5 @@
   what each kind is for }
 ThreadStateAdd(AllTemplates, SizeOf(AllTemplates), 'Goccia.Instructions.AllTemplates');
 ThreadStateAdd(TemplateCount, SizeOf(TemplateCount), 'Goccia.Instructions.TemplateCount');
+ThreadStateAdd(AddTransitionICs, SizeOf(AddTransitionICs), 'Goccia.Instructions.AddTransitionICs');
+ThreadStateAdd(AddTransitionCount, SizeOf(AddTransitionCount), 'Goccia.Instructions.AddTransitionCount');
