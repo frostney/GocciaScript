@@ -246,7 +246,7 @@ begin
       if RunResult.Ok then
       begin
         if RunResult.HasResult then
-          WriteLn(UTF8Encode(RunResult.ResultText));
+          WriteLn(RunResult.ResultText);
       end
       else
         WriteLn(FailureText(REPL_FILE_NAME, RunResult, Source, Engine, '', nil, True, True, IsColorTerminal,

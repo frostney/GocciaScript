@@ -138,9 +138,9 @@ end;
 procedure BenchmarkProgress(const ASuite, AName: UnicodeString; AIndex, ATotal: Integer);
 begin
   if ASuite <> '' then
-    WriteProgressLine(Format('  [%d/%d] %s > %s', [AIndex, ATotal, UTF8Encode(ASuite), UTF8Encode(AName)]))
+    WriteProgressLine(Format('  [%d/%d] %s > %s', [AIndex, ATotal, ASuite, AName]))
   else
-    WriteProgressLine(Format('  [%d/%d] %s', [AIndex, ATotal, UTF8Encode(AName)]));
+    WriteProgressLine(Format('  [%d/%d] %s', [AIndex, ATotal, AName]));
 end;
 
 { a file that did not load or run: one entry, "(fatal)", with why (GocciaBenchmarkRunner AssignErrorFileResult) }
@@ -411,8 +411,8 @@ begin
           for I := 0 to High(Entries) do
           begin
             Res.Entries[I] := Default(TBenchmarkEntry);
-            Res.Entries[I].Suite := UTF8Encode(Entries[I].Suite);
-            Res.Entries[I].Name := UTF8Encode(Entries[I].Name);
+            Res.Entries[I].Suite := ToWellFormedUTF16(Entries[I].Suite);
+            Res.Entries[I].Name := ToWellFormedUTF16(Entries[I].Name);
             Res.Entries[I].SummaryScope := Entries[I].SummaryScope;
             Res.Entries[I].BoxplotScope := Entries[I].BoxplotScope;
             if Entries[I].Failed then

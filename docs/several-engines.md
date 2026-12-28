@@ -39,7 +39,7 @@ The inner call gives the thread back as it ends, however it ends. A call from ou
 
 ## Limits and Stops
 
-Each engine has its own [limits](embedding.md#execution-limits), and a stop request, an instruction count and a full heap never reach another engine. One thing counts for all: the blocks of `SharedArrayBuffer`s are the process's, so those that one engine holds count against the memory limit of every other, on this thread or another ([Garbage Collector](garbage-collector.md#threading-model)). A deadline is the clock's: the outer engine's passes while an inner one runs, and ends the outer one once that goes on, never the inner one. A host that wants both to end by the same time gives the inner engine what is left.
+Each engine has its own [limits](embedding.md#execution-limits), and a stop request, an instruction count and a full heap never reach another engine. One thing counts for all: the blocks of `SharedArrayBuffer`s are the process's, so those that one engine holds count against the memory limit of every other, on this thread or another ([Garbage Collector](garbage-collector.md#threading-model)). A deadline is the clock's: the outer engine's passes while an inner one runs, and ends the outer one once that goes on, never the inner one. A host that wants both to end by the same time sets the inner engine's `TimeoutMs` to what is left, `LimitRemainingMs` (`Goccia.VM`), before the inner call. `Inner.FollowStop(RunAbortSignal)` (`Goccia.VM`), called inside the outer engine's call, makes a stop request for the outer entry stop the inner engine's entries, set-up steps and uses of its `Values` too, but not `RunTests` or `RunBenchmarks`. `Inner.FollowStop(nil)` ends that.
 
 The native stack is the thread's, so engines that call each other without end get a `RangeError`, as a function that calls itself does.
 
@@ -47,12 +47,12 @@ The native stack is the thread's, so engines that call each other without end ge
 
 - **Freeing an engine that is inside a call**, and beginning an entry of it (`Run`, `Start`, `RunPending` and the others) from further inside. Calling one of its functions through its `Values` works.
 - **`MakeCurrent` inside another engine's call.** The outer engine's code would go on with the wrong engine.
-- **`SetSandbox` on a thread that has an engine.** `Engine.Sandbox` gives an engine its [sandbox filesystem](embedding.md#sandbox-filesystem) before its host is prepared.
+- **`SetSandbox` on a thread that has an engine.** `Engine.Sandbox` gives an engine its [files in memory](sandbox-host.md) before its host is prepared.
 
 ## Code That Uses the Engine's Units
 
-`Engine.MakeCurrent` makes an engine the current one for code that does not go through `TGocciaEngine` or `Values`. Call it before a routine of [Raw Engine Values](raw-values.md), and before a hook that belongs to the current engine, such as `SetFileReadHook`. A hook of that kind that is set before `Create` reaches the thread's first engine only: beside others, set it after `Create`.
+`Engine.MakeCurrent` makes an engine the current one for code that does not go through `TGocciaEngine` or `Values`. Call it before a routine of [Raw Engine Values](raw-values.md), and before a hook that belongs to the current engine, such as `SetFileReadHook`. `Engine.Within(Method)` calls a method with the engine as the current one, inside another engine's call too. A hook of that kind that is set before `Create` reaches the thread's first engine only: beside others, set it after `Create`.
 
 ## The End
 
-Free every engine on its thread before the thread ends. The memory of one that is left stays until the process ends.
+Free every engine on its thread before the thread ends. The memory of one that is left stays until the process ends. A thread that the host made then calls `RunThreadvarCleanups` (`Goccia.ThreadCleanupRegistry`) as its last act, which gives back what the engine's units keep for the thread, such as the memory of its last engine from a template.

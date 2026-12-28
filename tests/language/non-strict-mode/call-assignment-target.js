@@ -34,3 +34,25 @@ test("a parenthesized call is a call target too", () => {
   expect(() => { (f()) = 1; }).toThrow(ReferenceError);
   expect(log).toEqual(["f"]);
 });
+
+test("what the value holds is compiled and never runs", () => {
+  const { log, f, g } = make();
+  const values = [
+    () => { f() = (g(), class { static x = g(); [g()]() {} }); },
+    () => { f() = { a: g(), ...g() }; },
+    () => { f() += ((p = g()) => p)(); },
+    () => { f() = (log.length = 0); },
+    () => { f() = /a+/g.exec(g()); },
+  ];
+  for (const run of values) expect(run).toThrow(ReferenceError);
+  expect(log).toEqual(["f", "f", "f", "f", "f"]);
+});
+
+test("the value's await and yield do not suspend", async () => {
+  const { log, f, g } = make();
+  const suspends = function* () { f() = yield g(); };
+  expect(() => suspends().next()).toThrow(ReferenceError);
+  const waits = async () => { f() = await g(); };
+  await expect(waits()).rejects.toThrow(ReferenceError);
+  expect(log).toEqual(["f", "f"]);
+});

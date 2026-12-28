@@ -324,18 +324,18 @@ end;
 procedure TGocciaConsoleCapture.PrintWarning(const AMessage, ASuggestion: UnicodeString;
   ALine, AColumn: Integer);
 begin
-  WriteLn('Warning: ', UTF8Encode(AMessage));
+  WriteLn('Warning: ', AMessage);
   if ASuggestion <> '' then
-    WriteLn('  Suggestion: ', UTF8Encode(ASuggestion));
+    WriteLn('  Suggestion: ', ASuggestion);
   WriteLn(Format('  --> %s:%d:%d', [HiddenDiagnosticPath(FileName, PathRoot), ALine, AColumn]));
 end;
 
 procedure TGocciaConsoleCapture.PrintModuleWarning(const AFileName, AMessage, ASuggestion: UnicodeString;
   ALine, AColumn: Integer);
 begin
-  WriteLn('Warning: ', UTF8Encode(AMessage));
+  WriteLn('Warning: ', AMessage);
   if ASuggestion <> '' then
-    WriteLn('  Suggestion: ', UTF8Encode(ASuggestion));
+    WriteLn('  Suggestion: ', ASuggestion);
   WriteLn(Format('  --> %s:%d:%d', [HiddenDiagnosticPath(AFileName, PathRoot), ALine, AColumn]));
 end;
 

@@ -10,6 +10,7 @@
  */
 
 import {
+  verifyConsoleLocaleEncoding,
   verifyErrorReportEncoding,
   verifyOutputEncoding,
   verifyReportEncoding,
@@ -45,6 +46,7 @@ import { $, recordSpawned, spawnSync } from "./test-cli/spawn";
 verifyOutputEncoding();
 verifyErrorReportEncoding();
 verifyReporterEncoding();
+verifyConsoleLocaleEncoding();
 verifySourceInputEncoding();
 verifyReportEncoding();
 verifyModuleIdentity();
