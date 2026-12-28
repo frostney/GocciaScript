@@ -366,14 +366,10 @@ type
     declarations instead of quadratic. }
   TModuleDeclaredNames = TOrderedStringMap<Boolean>;
 
-  { Where an import declaration binds a name, for the early error that
-    reports a later conflict at that declaration. }
-  TModuleImportBindingSite = record
-    Line: Integer;
-    Column: Integer;
-  end;
-
-  TModuleImportBindingSites = TOrderedStringMap<TModuleImportBindingSite>;
+  { The import declaration that binds each imported name, for the early error
+    that reports a later conflict at the name; its position is found only
+    when that error is raised (#2769). }
+  TModuleImportBindingSites = TOrderedStringMap<TGocciaImportDeclaration>;
 
 procedure AddNameOnce(const ANames: TModuleDeclaredNames;
   const AName: string);
@@ -474,18 +470,27 @@ var
   VarNames: TModuleDeclaredNames;
   Steps: Integer;
 
-  procedure AddImportedName(const AName: string);
+  { raises AName's redeclaration at the AOccurrence-th (from 1) place where
+    ADecl binds it (#2769), or at ADecl when that place is not recorded }
+  procedure RaiseImportRedeclaration(const ADecl: TGocciaImportDeclaration;
+    const AName: string; const AOccurrence: Integer = 1);
   var
-    Site: TModuleImportBindingSite;
+    Line, Column: Integer;
+  begin
+    Line := ADecl.Line;
+    Column := ADecl.Column;
+    ADecl.Span.MovePositionToOffset(ADecl.SpecifierOffset(AName, AOccurrence),
+      Line, Column);
+    RaiseModuleRedeclaration(AName, AFileName, ASourceLines, Line, Column);
+  end;
+
+  procedure AddImportedName(const AName: string);
   begin
     if AName = '' then
       Exit;
     if ImportedNames.ContainsKey(AName) then
-      RaiseModuleRedeclaration(AName, AFileName, ASourceLines,
-        ImportDecl.Line, ImportDecl.Column);
-    Site.Line := ImportDecl.Line;
-    Site.Column := ImportDecl.Column;
-    ImportedNames.Add(AName, Site);
+      RaiseImportRedeclaration(ImportDecl, AName);
+    ImportedNames.Add(AName, ImportDecl);
   end;
 
 begin
@@ -507,8 +512,7 @@ begin
       begin
         ImportDecl := TGocciaImportDeclaration(Stmt);
         if ImportDecl.DuplicateBinding <> '' then
-          RaiseModuleRedeclaration(ImportDecl.DuplicateBinding, AFileName,
-            ASourceLines, ImportDecl.Line, ImportDecl.Column);
+          RaiseImportRedeclaration(ImportDecl, ImportDecl.DuplicateBinding, 2);
         AddImportedName(ImportDecl.NamespaceName);
         for ImportPair in ImportDecl.Imports do
           AddImportedName(ImportPair.Key);
@@ -528,8 +532,7 @@ begin
     for ImportedPair in ImportedNames do
       if LexicalNames.ContainsKey(ImportedPair.Key) or
          VarNames.ContainsKey(ImportedPair.Key) then
-        RaiseModuleRedeclaration(ImportedPair.Key, AFileName, ASourceLines,
-          ImportedPair.Value.Line, ImportedPair.Value.Column);
+        RaiseImportRedeclaration(ImportedPair.Value, ImportedPair.Key);
   finally
     ImportedNames.Free;
     LexicalNames.Free;

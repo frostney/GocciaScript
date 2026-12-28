@@ -40,6 +40,9 @@ type
       value. Equal offsets mean the parser did not record one. }
     StartOffset: Integer;
     EndOffset: Integer;
+    { Where the name of a rest parameter that is a name starts, for the
+      early error of a repeated name (#2769); 0 for any other parameter. }
+    RestNameOffset: Integer;
     { Where the parameter starts, for a runtime error about it, such as a
       failed strict-types check on entry. 0 when the parser did not record
       it. }
