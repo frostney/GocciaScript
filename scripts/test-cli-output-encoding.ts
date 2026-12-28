@@ -231,9 +231,9 @@ export function verifySandboxFileEncoding(runner = RUNNER): void {
 /** Console text keeps an unpaired surrogate's place in every locale: it is written as U+FFFD is there, `EF BF BD` under
  * UTF-8 and `?` under a single-byte code page, which used to drop it and join its neighbours (#3652). Each case below
  * writes the same text to stdout or stderr, once per route: the console methods, print, --print, an uncaught error's
- * report, the REPL's echo, and the test runner's and the benchmark runner's lines. Its bytes under a UTF-8 locale are compared with the text, and those
- * under C, ISO-8859-1 and ISO-8859-15 with what each code page has for the UTF-8 run's characters. Not on Windows,
- * where there is no locale variable and console text is UTF-8. */
+ * report, the REPL's echo, and the test runner's and the benchmark runner's lines. Its bytes under a UTF-8 locale are
+ * compared with the text, and those under C, ISO-8859-1 and ISO-8859-15 with what each code page has for the UTF-8
+ * run's characters. Not on Windows, where there is no locale variable and console text is UTF-8. */
 export function verifyConsoleLocaleEncoding(): void {
   if (process.platform === "win32") return;
   const text = String.raw`a\uD800b\uDC00|\u00E9|\u20AC|\u{1F600}|\uFFFD|\uDC00\uD800`;
@@ -279,7 +279,7 @@ export function verifyConsoleLocaleEncoding(): void {
       ["an uncaught error's report", [RUNNER, thrown], "", 1, 1],
       ["GocciaREPL's echo", [REPL], `"${text}";\n`, 0, 1],
       ["GocciaREPL's console", [REPL], `console.log("${text}");\n`, 0, 1],
-      ["GocciaTestRunner's lines", [TESTRUNNER, "-P", "--no-progress", tested], "", 1, 2],
+      ["GocciaTestRunner's lines", [TESTRUNNER, "-P", "--no-progress", tested], "", 1, 3],
       ["GocciaBenchmarkRunner's lines", [BENCHRUNNER, "--profile-deterministic", benchmarked], "", 0, 4],
     ];
     const count = (bytes: Buffer, part: Buffer) => {

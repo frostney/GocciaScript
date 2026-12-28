@@ -200,6 +200,19 @@ begin
     'C')).ToBe('64 e9|64 c3 a9');
 end;
 
+{ The bytes `Write` sends for AText to an output in ACodePage: the string
+  manager's conversion, straight from UTF-16. A string passed through an
+  AnsiString first has U+FFFD where a lone surrogate was. }
+function WrittenBytes(const AText: string;
+  const ACodePage: TSystemCodePage): string;
+var
+  Bytes: RawByteString;
+begin
+  WideStringManager.Unicode2AnsiMoveProc(PUnicodeChar(AText), Bytes, ACodePage,
+    Length(AText));
+  Result := HexBytes(Bytes);
+end;
+
 { A lone surrogate keeps its place as U+FFFD does, which a single-byte code
   page writes as '?'; dropped, it would join its neighbours (#3652). A
   surrogate pair stays one character, one '?'. }
@@ -207,7 +220,7 @@ procedure TProcessEncodingTests.TestASingleByteCodePageWritesALoneSurrogateAsAQu
 const
   CODE_PAGES: array[0..2] of TSystemCodePage = (CP_ASCII, CP_LATIN1, CP_LATIN9);
 var
-  CodePage, Saved: TSystemCodePage;
+  CodePage: TSystemCodePage;
   Lead, Trail, Pair: string;
 begin
   { made at run time, as in MixedText }
@@ -216,24 +229,23 @@ begin
   Trail := '';
   Trail := Trail + Char($DC00);
   Pair := Char($D83D) + Char($DE00);
-  Saved := LocaleCodePage;
-  try
-    for CodePage in CODE_PAGES do
-    begin
-      SetLocaleCodePage(CodePage);
-      Expect<string>(HexBytes(LocaleBytesOfText(Char($FFFD)))).ToBe('3f');
-      Expect<string>(HexBytes(LocaleBytesOfText(Lead))).ToBe('3f');
-      Expect<string>(HexBytes(LocaleBytesOfText('a' + Lead + 'b'))).ToBe('61 3f 62');
-      Expect<string>(HexBytes(LocaleBytesOfText('a' + Trail + 'b'))).ToBe('61 3f 62');
-      Expect<string>(HexBytes(LocaleBytesOfText(Trail + Lead))).ToBe('3f 3f');
-      Expect<string>(HexBytes(LocaleBytesOfText(Lead + Pair + Trail))).ToBe('3f 3f 3f');
-      Expect<string>(HexBytes(LocaleBytesOfText('a' + Pair + 'b'))).ToBe('61 3f 62');
-    end;
-    SetLocaleCodePage(CP_UTF8);
-    Expect<string>(HexBytes(LocaleBytesOfText('a' + Lead + 'b'))).ToBe('61 ef bf bd 62');
-  finally
-    SetLocaleCodePage(Saved);
+  for CodePage in CODE_PAGES do
+  begin
+    Expect<string>(WrittenBytes(Char($FFFD), CodePage)).ToBe('3f');
+    Expect<string>(WrittenBytes(Lead, CodePage)).ToBe('3f');
+    Expect<string>(WrittenBytes('a' + Lead + 'b', CodePage)).ToBe('61 3f 62');
+    Expect<string>(WrittenBytes('a' + Trail + 'b', CodePage)).ToBe('61 3f 62');
+    Expect<string>(WrittenBytes(Trail + Lead, CodePage)).ToBe('3f 3f');
+    Expect<string>(WrittenBytes(Lead + Pair + Trail, CodePage)).ToBe('3f 3f 3f');
+    Expect<string>(WrittenBytes('a' + Pair + 'b', CodePage)).ToBe('61 3f 62');
   end;
+  Expect<string>(WrittenBytes('a' + Lead + 'b', CP_UTF8)).ToBe('61 ef bf bd 62');
+
+  { what each code page has beside ASCII, U+00A4 and the euro sign differ }
+  Pair := Char($0085) + Char($00E9) + Char($00A4) + Char($20AC);
+  Expect<string>(WrittenBytes(Pair, CP_ASCII)).ToBe('3f 3f 3f 3f');
+  Expect<string>(WrittenBytes(Pair, CP_LATIN1)).ToBe('85 e9 a4 3f');
+  Expect<string>(WrittenBytes(Pair, CP_LATIN9)).ToBe('85 e9 3f a4');
 end;
 {$ENDIF}
 
