@@ -3,17 +3,23 @@ program Goccia.FloatingPoint.Test;
 {$I Goccia.inc}
 
 uses
+  {$IFDEF UNIX}
+  cthreads,
+  {$ENDIF}
+  Classes,
   Math,
 
   TestingPascalLibrary,
 
   Goccia.FloatingPoint,
-  Goccia.NumberBits;
+  Goccia.NumberBits,
+  Goccia.ThreadLaunch;
 
 type
   TFloatingPointTests = class(TTestSuite)
   private
     procedure TestScopeConfiguresAndRestoresEnvironment;
+    procedure TestScopeLeavesThreadsStartedLaterAlone;
     {$IFDEF GOCCIA_FLUSH_TO_ZERO_CONTROL}
     procedure TestScopeUnderflowsGraduallyUnderHostFlushToZero;
     {$ENDIF}
@@ -25,6 +31,8 @@ procedure TFloatingPointTests.SetupTests;
 begin
   Test('scope configures and restores the floating-point environment',
     TestScopeConfiguresAndRestoresEnvironment);
+  Test('a thread started after the scope does not get the host''s settings',
+    TestScopeLeavesThreadsStartedLaterAlone);
   {$IFDEF GOCCIA_FLUSH_TO_ZERO_CONTROL}
   Test('scope underflows gradually under a host''s flush-to-zero mode',
     TestScopeUnderflowsGraduallyUnderHostFlushToZero);
@@ -55,6 +63,71 @@ begin
   Expect<Boolean>(GetExceptionMask = OriginalMask).ToBe(True);
   Expect<Boolean>(GetRoundMode = OriginalRounding).ToBe(True);
   Expect<Boolean>(GetPrecisionMode = OriginalPrecision).ToBe(True);
+end;
+
+type
+  { Reports the settings it started with, and leaves the usual ones for the
+    threads after it. }
+  TSettingsThread = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    StartMask: TGocciaExceptionMask;
+    StartRounding: TGocciaRoundingMode;
+  end;
+
+const
+  USUAL_MASK = [exDenormalized, exUnderflow, exPrecision];
+
+procedure TSettingsThread.Execute;
+begin
+  StartMask := GetExceptionMask;
+  StartRounding := GetRoundMode;
+  SetExceptionMask(USUAL_MASK);
+  SetRoundMode(rmNearest);
+end;
+
+procedure RunSettingsThread(out AMask: TGocciaExceptionMask;
+  out ARounding: TGocciaRoundingMode);
+var
+  Thread: TSettingsThread;
+begin
+  Thread := TSettingsThread.Create(True);
+  try
+    LaunchThread(Thread);
+    JoinThread(Thread);
+    AMask := Thread.StartMask;
+    ARounding := Thread.StartRounding;
+  finally
+    Thread.Free;
+  end;
+end;
+
+{ Free Pascal starts each thread with the settings that a setter stored last,
+  on whichever thread. The host's own, which the scope puts back, are not for
+  a thread that the engine starts later. }
+procedure TFloatingPointTests.TestScopeLeavesThreadsStartedLaterAlone;
+var
+  OriginalMask, Mask: TGocciaExceptionMask;
+  OriginalRounding, Rounding: TGocciaRoundingMode;
+  FloatingPointState: TGocciaFloatingPointState;
+begin
+  OriginalMask := GetExceptionMask;
+  OriginalRounding := GetRoundMode;
+  SetExceptionMask([exPrecision]);
+  SetRoundMode(rmUp);
+  try
+    { The usual settings for the threads to come, and the host's here. }
+    RunSettingsThread(Mask, Rounding);
+    EnterGocciaFloatingPointScope(FloatingPointState);
+    LeaveGocciaFloatingPointScope(FloatingPointState);
+    RunSettingsThread(Mask, Rounding);
+  finally
+    SetExceptionMask(OriginalMask);
+    SetRoundMode(OriginalRounding);
+  end;
+  Expect<Boolean>(Mask = USUAL_MASK).ToBe(True);
+  Expect<Boolean>(Rounding = rmNearest).ToBe(True);
 end;
 
 {$IFDEF GOCCIA_FLUSH_TO_ZERO_CONTROL}

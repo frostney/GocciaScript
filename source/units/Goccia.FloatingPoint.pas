@@ -23,12 +23,15 @@ type
     ControlWord: Word;
     VectorControl: LongWord;
     {$ELSE}
+    { On ARM64, where most processors have no trap bits in FPCR, these are what
+      Free Pascal's runtime keeps for the calling thread. }
     ExceptionMask: TGocciaExceptionMask;
     RoundingMode: TGocciaRoundingMode;
+    {$IF DEFINED(FPC) AND DEFINED(GOCCIA_CPU_AARCH64)}
+    { The caller's floating-point control and status registers (FPCR, FPSR). }
+    Control, Status: LongWord;
+    {$ELSE}
     PrecisionMode: TFPUPrecisionMode;
-    {$IFDEF GOCCIA_FLUSH_TO_ZERO_CONTROL}
-    { The caller's floating-point control register (FPCR). }
-    VectorControl: LongWord;
     {$ENDIF}
     {$ENDIF}
   end;
@@ -56,7 +59,13 @@ implementation
 
 { ECMAScript arithmetic is IEEE 754 binary64 with gradual underflow, so the
   scope also clears the flush-to-zero modes a host may have set: the
-  subnormal results a run computes would otherwise come out zero. }
+  subnormal results a run computes would otherwise come out zero.
+
+  FPC's Set8087CW, SetMXCSR and SetNativeFPUControlWord, and the mask, rounding
+  and precision setters built on them, also store the value for the whole
+  process, and each thread that FPC starts afterwards begins with it. The
+  scope's settings belong to the calling thread alone, so on these processors
+  it loads the registers itself and leaves what is stored as it was. }
 
 {$IF DEFINED(FPC) AND (DEFINED(GOCCIA_CPU_X86_64) OR DEFINED(GOCCIA_CPU_X86))}
 const
@@ -67,12 +76,8 @@ const
   MXCSR_EXCEPTION_MASKS = LongWord($1F80);
   MXCSR_ROUNDING_CONTROL = LongWord($6000);
 
-{ FPC's Set8087CW and SetMXCSR, and the mask, rounding and precision setters
-  built on them, also store the value in Default8087CW and DefaultMXCSR,
-  which FPC's thread start loads where it resets the FPU. The scope's
-  settings belong to the calling thread alone, so it loads the registers
-  itself and leaves those defaults as they were. As in Set8087CW, fnclex first clears pending x87 exceptions, so
-  unmasking one cannot raise it. }
+{ As in Set8087CW, fnclex first clears pending x87 exceptions, so unmasking one
+  cannot raise it. }
 procedure LoadControlWord(const AValue: Word);
 var
   Value: Word;
@@ -116,8 +121,12 @@ begin
   LoadControlWord(AState.ControlWord);
   LoadVectorControl(AState.VectorControl);
 end;
-{$ELSE}
-{$IF DEFINED(FPC) AND DEFINED(GOCCIA_CPU_AARCH64)}
+{$ELSEIF DEFINED(FPC) AND DEFINED(GOCCIA_CPU_AARCH64)}
+const
+  FPCR_ROUNDING_MODE = LongWord(3) shl 22;
+  { The enable bits of the six exceptions: 8 to 12 and 15. }
+  FPCR_TRAPS = LongWord($9F00);
+
 function GetFPCR: LongWord; assembler; nostackframe;
 asm
   mrs x0, fpcr
@@ -129,25 +138,55 @@ asm
   mov w0, w0
   msr fpcr, x0
 end;
-{$ENDIF}
 
+function GetFPSR: LongWord; assembler; nostackframe;
+asm
+  mrs x0, fpsr
+end;
+
+procedure SetFPSR(const AValue: LongWord); assembler; nostackframe;
+asm
+  mov w0, w0
+  msr fpsr, x0
+end;
+
+{ Nearest rounding and every exception masked, in the register and in what the
+  runtime keeps for the thread; flush-to-zero off. }
+procedure EnterGocciaFloatingPointScope(
+  out AState: TGocciaFloatingPointState);
+begin
+  AState.Control := GetFPCR;
+  AState.Status := GetFPSR;
+  AState.ExceptionMask := softfloat_exception_mask;
+  AState.RoundingMode := softfloat_rounding_mode;
+  softfloat_exception_mask := [exInvalidOp, exDenormalized, exZeroDivide,
+    exOverflow, exUnderflow, exPrecision];
+  softfloat_rounding_mode := rmNearest;
+  SetFPCR(AState.Control and
+    not (FPCR_TRAPS or FPCR_ROUNDING_MODE or FPCR_FLUSH_TO_ZERO));
+end;
+
+procedure LeaveGocciaFloatingPointScope(
+  const AState: TGocciaFloatingPointState);
+begin
+  { The status first: a flag of the engine's must not trap. }
+  SetFPSR(AState.Status);
+  SetFPCR(AState.Control);
+  softfloat_rounding_mode := AState.RoundingMode;
+  softfloat_exception_mask := AState.ExceptionMask;
+end;
+{$ELSE}
 procedure EnterGocciaFloatingPointScope(
   out AState: TGocciaFloatingPointState);
 begin
   AState.ExceptionMask := GetExceptionMask;
   AState.RoundingMode := GetRoundMode;
   AState.PrecisionMode := GetPrecisionMode;
-  {$IFDEF GOCCIA_FLUSH_TO_ZERO_CONTROL}
-  AState.VectorControl := GetFPCR;
-  {$ENDIF}
 
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow,
     exUnderflow, exPrecision]);
   SetRoundMode(rmNearest);
   SetPrecisionMode(pmDouble);
-  {$IFDEF GOCCIA_FLUSH_TO_ZERO_CONTROL}
-  SetFPCR(GetFPCR and not FPCR_FLUSH_TO_ZERO);
-  {$ENDIF}
 end;
 
 procedure LeaveGocciaFloatingPointScope(
@@ -156,10 +195,6 @@ begin
   SetPrecisionMode(AState.PrecisionMode);
   SetRoundMode(AState.RoundingMode);
   SetExceptionMask(AState.ExceptionMask);
-  { Last, so the caller also gets back its own flush-to-zero mode. }
-  {$IFDEF GOCCIA_FLUSH_TO_ZERO_CONTROL}
-  SetFPCR(AState.VectorControl);
-  {$ENDIF}
 end;
 {$ENDIF}
 
