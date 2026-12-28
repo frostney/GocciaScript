@@ -1,0 +1,4 @@
+{
+  "compat-while-loops": true,
+  "unsafe-function-constructor": true
+}

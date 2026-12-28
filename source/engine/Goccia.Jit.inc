@@ -50,7 +50,7 @@ threadvar { thread-scratch: the compiler's, for the template it compiles }
   JitCap: Integer;                 { JitGrow's limit: past it the next JB, JD or JQ grows JitBuf }
   JitLen: Integer;
   JitTargetRoom: Integer;          { JitAlignTarget's: JIT_TARGET_ROOM in the optimizing tier's code, else 0 (JitRewind) }
-  JitPadAt, JitPadEnd: Integer;    { the last no-ops it wrote: from and to (JitStillAt) }
+  JitPadAt, JitPadEnd: Integer;    { the last no-ops it wrote in this code: from and to, -1 for none (JitStillAt) }
   { the instructions in JitBuf that name a threadvar (JVar): where their displacement is and where they end }
   JitVarRefs: array of record At, Next: Integer; end;
   JitVarRefCount: Integer;
@@ -373,7 +373,8 @@ function JccFwd(CC: Integer): Integer; forward;
 function JmpFwd: Integer; forward;
 procedure PatchHere(At: Integer); forward;
 
-{ whether no code but a jump target's no-ops (JitAlignTarget) was emitted since position At }
+{ whether no code but a jump target's no-ops (JitAlignTarget) was emitted since position At; never for -1, which a
+  caller keeps for no position }
 function JitStillAt(At: Integer): Boolean; inline;
 begin
   Result := (At = JitLen) or ((At = JitPadAt) and (JitPadEnd = JitLen));
@@ -483,7 +484,7 @@ var Left: Integer;
 begin
   Left := (-JitLen) and (JIT_LINE - 1);
   if (Left = 0) or (Left > JitTargetRoom) then Exit;
-  if not JitStillAt(JitPadAt) then JitPadAt := JitLen;
+  JitPadAt := JitLen;
   JitAlignLine;
   JitPadEnd := JitLen;
 end;
@@ -506,6 +507,7 @@ procedure JitRewind(Start: Integer);
 begin
   JitLen := Start;
   JitPadAt := -1;
+  JitPadEnd := -1;
   if Start = 0 then JitTargetRoom := 0;
   while (JitVarRefCount > 0) and (JitVarRefs[JitVarRefCount - 1].At >= Start) do Dec(JitVarRefCount);
 end;
