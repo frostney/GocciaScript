@@ -82,6 +82,9 @@ Instructions on Linux x86-64, counted by callgrind:
 
 - The start-up charge is about a third smaller, for each engine of a process and
   each realm.
+- The set-up fits under a smaller limit: in the engine's own binary from about
+  0.39 MB, not 0.62 MB. A script that such a limit refused before it started may
+  now run.
 - A cache filled during the set-up through a built-in that still grows notes the
   shape's version, as for any dictionary. The optimizing tier does not use such
   an entry; the interpreter and the baseline tier do.

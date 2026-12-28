@@ -355,7 +355,7 @@ check long-template --max-memory=640MiB "$LONG" \
 # a limit below what the engine's own set-up needs ends before the script as a spent limit does: the fatal line and
 # exit 1, in script mode and with --test (the set-up a test file adds runs under the limit too)
 setup_fatal() { printf "Fatal error: The engine's set-up does not fit under the memory limit of %s bytes" "$1"; }
-for lim in 1 1000 100000 400000; do
+for lim in 1 1000 100000 300000; do
   check "mem-setup-$lim" "--max-memory=$lim" "$(setup_fatal $lim)" 'console.log("ran");'
   check "mem-setup-test-$lim" "--max-memory=$lim --test" "$(setup_fatal $lim)" 'test("t", () => { expect(1).toBe(1); });'
 done
@@ -368,7 +368,7 @@ if [ "$got" != "$(setup_fatal 1000)" ] || [ $rc -ne 1 ]; then
   echo "FAIL mem-setup-config (goccia.json max-memory 1000, --test): exit $rc, output: $got"
   fails=$((fails + 1))
 fi
-# from below the set-up's need to above it (about 0.62 MB for a script, 1.33 MB with --test): each limit ends with the
+# from below the set-up's need to above it (about 0.39 MB for a script, 1.25 MB with --test): each limit ends with the
 # set-up's fatal line, or the set-up fits and the file runs, and once a limit runs the file no larger one is the
 # set-up's. A script whose own compile passes the limit is refused at its first line, and a test file whose run does
 # ends with the limit's suite error, as any limit a script reaches does. Never an unhandled exception (exit 217),
@@ -376,7 +376,7 @@ fi
 echo 'console.log("ran");' > "$D/setup-sweep.js"
 echo 'test("t", () => { expect(1).toBe(1); });' > "$D/setup-sweep.test.js"
 ran=
-for ((lim = 400000; lim <= 1300000; lim += 10000)); do
+for ((lim = 300000; lim <= 1300000; lim += 10000)); do
   got=$(timeout 20 "$ENGINE" --max-memory=$lim "$D/setup-sweep.js" 2>&1); rc=$?
   case "$rc $got" in
     "0 ran" | "1 Uncaught RangeError: Allocation failed: GC heap size exceeds the configured memory limit") ran=$lim ;;
