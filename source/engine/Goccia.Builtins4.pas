@@ -16,7 +16,7 @@ implementation
 uses
   SysUtils, Math, DateUtils, Goccia.BigInteger, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Builtins, Goccia.Eval, Goccia.Snapshot, Goccia.Compiler,
   Goccia.FdLibm,
-  Goccia.ThreadState;
+  Goccia.NumberBits, Goccia.ThreadState;
 
 type
   TArgs = PValue;
@@ -490,7 +490,7 @@ begin
     logarithm, then settled exactly. (Burger and Dybvig place it by the interval's top instead, which avoids a carry
     but, when the top reaches a power of the radix above X, leaves out the closer one-digit values below it; only a
     subnormal with a mantissa of a few bits has so wide an interval.) }
-  Point := Ceil(Ln(X) / Ln(Radix) - 1e-9);
+  Point := Trunc(DCeil(Ln(X) / Ln(Radix) - 1e-9));
   if Point >= 0 then NatMultiplyPower(S, Radix, Point)
   else
   begin
@@ -798,7 +798,7 @@ var IntPart, Frac_, Rem: Double; Digit, IC, FC: Integer;
 begin
   IC := RadixTextMax div 2;
   FC := IC;
-  IntPart := Int(D);
+  IntPart := WholePart(D);
   Frac_ := D - IntPart;
   if Frac_ > 0 then
   begin
@@ -817,7 +817,7 @@ begin
     Dec(IC); Text.Chars[IC] := '0';
   end;
   repeat
-    Rem := IntPart - Int(IntPart / Radix) * Radix;
+    Rem := IntPart - WholePart(IntPart / Radix) * Radix;
     if Rem < 0 then Rem := Rem + Radix;
     if Rem >= Radix then Rem := Rem - Radix;
     Dec(IC); Text.Chars[IC] := RadixDigitChars[Trunc(Rem) + 1];
@@ -837,7 +837,7 @@ begin
   begin
     if not NumArg(Args, Argc, 1, RD) then Exit(False);
     if IsNaN(RD) then RD := 0;
-    RD := Int(RD);
+    RD := WholePart(RD);
   end;
   if (RD < 2) or (RD > 36) then Exit(ThrowError('RangeError', 'toString() radix must be between 2 and 36'));
   Radix := Trunc(RD);
@@ -1368,8 +1368,8 @@ var YY, MM: Integer; Days: Double;
 begin
   if IsNaN(Y) or IsNaN(Mo) or IsNaN(D) or IsNaN(H) or IsNaN(Mi) or IsNaN(S) or IsNaN(Ms) or
      IsInfinite(Y) or IsInfinite(Mo) or IsInfinite(D) then Exit(NaN);
-  YY := Trunc(Y) + Floor(Trunc(Mo) / 12);
-  MM := Trunc(Mo) - Floor(Trunc(Mo) / 12) * 12;
+  YY := Trunc(Y) + Trunc(DFloor(Trunc(Mo) / 12));
+  MM := Trunc(Mo) - Trunc(DFloor(Trunc(Mo) / 12)) * 12;
   if (YY < 1) or (YY > 9999) then Exit(NaN);
   Days := EncodeDate(YY, MM + 1, 1) - UnixDateDelta + Trunc(D) - 1;
   Result := Days * 86400000.0 + Trunc(H) * 3600000.0 + Trunc(Mi) * 60000.0 + Trunc(S) * 1000.0 + Trunc(Ms);

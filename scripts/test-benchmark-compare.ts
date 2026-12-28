@@ -192,6 +192,7 @@ console.log("buildBenchmarkComparison() over code layouts...");
   assert(laid.includes("5 interleaved runs each, the runs cycling through 5 code layouts of each build"), "the header says the runs cycle through the layouts");
   assert(laid.includes("starts its stack at another place") && laid.includes("how far both moved the benchmark") && laid.includes("#1917"), "the floor line says the range includes placement");
   assert(laid.includes("docs/adr/0243") && laid.includes("docs/adr/0397"), "the footnote names the ADRs on layouts and stack places");
+  assert(laid.includes("the `main` commit the PR is merged into") && laid.includes("docs/adr/0406"), "the footnote says which main was built");
   // A file the budget cut short after three runs: its rows say they ran three layouts.
   const runs = (ops: number[]) => ({ ...bench("a", "x", ops[1], Math.min(...ops), Math.max(...ops)), repetitionOpsPerSec: ops });
   const cut = buildBenchmarkComparison({

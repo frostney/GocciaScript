@@ -55,7 +55,7 @@ flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibui
 prebuild = { snapshot = { command = "instantfpc", args = [".lwpt/modules/gocciascript/scripts/hooks/prelude-snapshot.pas", "build/recorders/hello", "build/snapshots/hello"] } }
 ```
 
-The engine is not written for the range, overflow and assertion checks of a development build, so the flags turn them off in both modes. The snapshot is optional: without `hello-recorder`, `depends`, `prebuild` and the `-Fi` flag, the program works and [compiles its preludes](#prelude-snapshot) each time it creates an engine.
+The engine is not written for the range, stack and assertion checks of a development build, so the flags turn them off in both modes. The snapshot is optional: without `hello-recorder`, `depends`, `prebuild` and the `-Fi` flag, the program works and [compiles its preludes](#prelude-snapshot) each time it creates an engine.
 
 A program compiled without lwpt needs the same defines and flags, for WebAssembly also `-dHTTPCLIENT_NO_SOCKETS` ([defines](webassembly.md#what-the-host-lacks)), and these paths:
 
@@ -211,7 +211,7 @@ Code that works on the engine's own values uses [raw values](raw-values.md) and 
 
 | Group | Members |
 |-------|---------|
-| Life cycle | `Create`, `Destroy`, `PrepareHost`, `Run`, `RunArtifact`, `CompileArtifact`, `CaptureAbortHandle`; [in steps](running-in-steps.md) `Start`, `StartArtifact`, `Call`, `RunPending`, `WakeHandle` |
+| Life cycle | `Create`, `Destroy`, `PrepareHost`, `Run`, `RunArtifact`, `CompileArtifact`, `CaptureAbortHandle`, `DropAbortHandle`, `UsesJit`; [in steps](running-in-steps.md) `Start`, `StartArtifact`, `Call`, `RunPending`, `ReadPending`, `WakeHandle` |
 | Language | `Profile` (`TLangProfile`, from `RecommendedProfile`), `SourceKind`, `JSModuleSources` |
 | Host surface | `Bare`, `ExposeTimers`, `ConfigJson`, `TestMode`, `BenchMode`, `HeapSnapshots`, `Deterministic`, `RandomRoot`, `HostEnvironment`, `Sandbox`, [`SetHostWork`](raw-values.md#asynchronous-host-work) |
 | Values | [`Values`](#values); [`MakeCurrent`](several-engines.md#code-that-uses-the-engines-units) for [raw values](raw-values.md) |
@@ -712,7 +712,7 @@ Engine.AuditSink := Log.Record_;
 | `ffi` | The `FFI` global is installed; `FFI.open` judges each library path | No `FFI` |
 | `import` | Answered by the resolver's callbacks ([above](#bare-specifiers-and-node_modules)) | The same |
 
-`ProjectRoot` is empty until the host sets it; until then no folder is exempt. A host that runs scripts with files of their own adds `Engine.ProjectRoot := DiscoverProjectRoot(FileName);`, or names the folder itself ([ADR 0348](adr/0348-a-pascal-host-names-the-folder-a-script-s-imports-may-read.md)). `DiscoverProjectRoot` is the folder the command-line programs use: that of the nearest `goccia.json`, `goccia.json5` or `goccia.toml` above the entry, else the entry's own. A refusal's `ErrorSuggestion` names the file and what to set; with a `ProjectRoot` set it gives the grant as the command line spells it, where `--allow-read=<dir>` is `Allow(gcRead, '<dir>')` here. Modules the host supplies (native, provided and virtual ones), the loads it makes to set the engine up between runs and a sandbox's files need neither; what a config names is judged ([Module Resolution](#module-resolution)). A provider package's files need a check in `ProviderGraph`, or a `read` grant for the folder they are installed in. `FetchMaxResponseBytes` caps a response body (0: 8 MiB).
+`ProjectRoot` is empty until the host sets it; until then no folder is exempt. A host that runs scripts with files of their own adds `Engine.ProjectRoot := DiscoverProjectRoot(FileName);`, or names the folder itself ([ADR 0348](adr/0348-a-pascal-host-names-the-folder-a-script-s-imports-may-read.md)). `DiscoverProjectRoot` is the folder the command-line programs use: that of the nearest `goccia.json`, `goccia.json5` or `goccia.toml` above the entry, else the entry's own (`''`, no project, when that path has an embedded NUL or an unpaired surrogate). A refusal's `ErrorSuggestion` names the file and what to set; with a `ProjectRoot` set it gives the grant as the command line spells it, where `--allow-read=<dir>` is `Allow(gcRead, '<dir>')` here. Modules the host supplies (native, provided and virtual ones), the loads it makes to set the engine up between runs and a sandbox's files need neither; what a config names is judged ([Module Resolution](#module-resolution)). A provider package's files need a check in `ProviderGraph`, or a `read` grant for the folder they are installed in. `FetchMaxResponseBytes` caps a response body (0: 8 MiB).
 
 `AuditSink` (a `TGocciaCapabilityAuditSink`, `Goccia.CapabilityAudit`) receives every decision made for a script, during a run or between two, at the script's call site: the `Function` constructor's, a `ShadowRealm`'s, an `FFI.open`'s, a `fetch`'s and the read policy's ([Capability Audit](capability-audit.md)). `TGocciaCapabilityAuditEvent.ToJSON` gives the audit log's line:
 
@@ -831,7 +831,7 @@ cancelled before it started made nothing, so it leaves what earlier runs queued 
 
 The handle targets one entry. A late request cannot affect the next run, even if the same engine is reused.
 Use a fresh handle for every run. Capturing again before the run replaces the earlier handle, whose requests then do
-nothing. A request that lands while the run finishes still reports `gaHostAbort`, unless the run already ended at
+nothing. A use of `Values` that runs script is stopped by the handle too, and leaves it to the entry it was captured for. When that use was all the host captured it for, call `Engine.DropAbortHandle(Handle)` after it, so that a late request does not stop the next entry. A request that lands while the run finishes still reports `gaHostAbort`, unless the run already ended at
 one of its limits, which it then reports. A cancelled run has no completion value. The handle holds nothing of the engine once its run ended, so the requesting thread and the engine's
 thread may each release their reference whenever they are done with it.
 A run with an armed handle keeps the JIT: compiled code polls the handle at its back edges and after each native call ([ADR 0276](adr/0276-compiled-code-keeps-a-runs-limits.md)). The handle has expired by the time `RunTests` or

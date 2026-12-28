@@ -295,7 +295,12 @@ directory, created by `--add` when there is none. Only its `imports` member
 changes; every other byte stays, and so does the file's mode (narrowed by the
 umask). An `--import-map` file, or a `goccia.json` that is a symbolic link, is
 never edited: `--add` and `--remove` print the JSON line to change and write
-nothing. Runs read imports only from `goccia.json` or `--import-map`, so a
+nothing. An import map named by `--import-map` or a config's `import-map` that
+is not there fails with status 2 and `Import map not found: <path>`, as a run
+does, with the [ADR 0372](adr/0372-a-path-with-an-unpaired-surrogate-names-no-file.md)
+reason when its path holds an embedded NUL or an unpaired surrogate, before the
+lockfile or the cache is touched; only a `goccia.json` found walking up may be
+missing. Runs read imports only from `goccia.json` or `--import-map`, so a
 `goccia.toml` or `goccia.json5` root config is a usage error in install mode.
 An `--add`, `--remove`, or `--update` touches only the packages it names;
 `--install` touches every package. A touched package is re-derived from all
@@ -360,8 +365,8 @@ The summary counts packages added, removed, and updated, and files added,
 removed, and changed. Exit status is 0 on success; 1 for an out-of-date
 lockfile under `--frozen`, a network or integrity failure, a moved tag, an
 unadvertised commit, a deny, or a held lock; and 2 for a usage error (an
-unknown `--remove` or `--update` key included) or an import map or lockfile
-that is not valid (invalid JSON, an empty key, a malformed provider address).
+unknown `--remove` or `--update` key included), a named import map that is
+not there, or an import map or lockfile that is not valid (invalid JSON, an empty key, a malformed provider address).
 
 ## Audit events
 

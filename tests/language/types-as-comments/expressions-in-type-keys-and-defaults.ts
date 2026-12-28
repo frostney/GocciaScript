@@ -1,0 +1,114 @@
+/*---
+description: The expression in a type's computed key or default is read as TypeScript's parser reads it, so every whole expression stays a type, in an annotation, an asserted type, a declaration erased whole and a call's type arguments
+features: [types-as-comments]
+---*/
+
+const f = (v: any): any => v;
+const a: any = { b: "k" };
+const b: any = 2;
+
+describe("whole expressions in a type's keys and defaults", () => {
+  test("operators, members, calls and literals", () => {
+    let v1: { [a.b + "x"]: 1; [a?.b]: 2; [f(a, b)]: 3; [a[b]]: 4; [!a ? b : -b]: 5 } = null as any;
+    let v2: (p = a.b ?? [1, , 2], q = { a, b: 1, ...a, [b]: 2 }) => void = () => {};
+    let v3: (p = `t${a}u${b}`, q = f`t${a}`, r = a ||= b, s = void b, t = typeof a) => void = () => {};
+    expect([v1, typeof v2, typeof v3]).toEqual([null, "function", "function"]);
+  });
+
+  test("functions, arrow functions and classes, whose bodies are stepped over", () => {
+    let v1: (p = function (x = 1) { return x; }, q = async function* () {}) => void = () => {};
+    let v2: (p = (x: number): number => x * 2, q = async (x) => await x, r = async x => x) => void = () => {};
+    let v3: { [class extends Object { m() { return 1; } }.name]: 1 } = null as any;
+    let v4: (p = class {}, q = class extends {} {}, r = class extends a.b, a {} as any) => void = () => {};
+    let v5: (p = { m() {}, get g() { return 1; }, async *n() {} }) => void = () => {};
+    expect([typeof v1, typeof v2, v3, typeof v4, typeof v5]).toEqual(["function", "function", null, "function", "function"]);
+  });
+
+  test("regular expressions, assertions and private names", () => {
+    let v1: (p = /a[/]b/g.test("x"), q = ++ /r/g, r = <any>/r/) => void = () => {};
+    let v2: { [a as string]: 1; [b satisfies number]: 2; [a!.b]: 3 } = null as any;
+    let v3: { [yield #p]: 1; [#p in a]: 2; [await 1]: 3 } = null as any;
+    let v4: (p = new.target, q = import.meta, r = new a.b<string>(1), s = new.#target, t = import.#meta) => void = () => {};
+    expect([typeof v1, v2, v3, typeof v4]).toEqual(["function", null, null, "function"]);
+  });
+
+  test("a comparison before '>=' and one after '&&' stay comparisons", () => {
+    let v1: (p = f(a && a < b, b >= a)) => void = () => {};
+    let v2: { [a && a < b >= b]: 1; [f(1 + a < b, b >= a)]: 2 } = null as any;
+    expect([typeof v1, v2]).toEqual(["function", null]);
+  });
+
+  test("a const assertion, and an arrow function that returns a tuple or an object type in parentheses", () => {
+    let v1: { [<const>"a"]: 1; [<const>["a"]]: 2 } = null as any;
+    let v2: (p = (): ([a, string[]]) => 1, q = (): ({ a: string[] }) => 1) => void = () => {};
+    let v3: { [(): (["s"]) => 1]: 1 } = null as any;
+    expect([v1, typeof v2, v3]).toEqual([null, "function", null]);
+  });
+
+  test("a list whose '>' touches the '=>' or '=' after it", () => {
+    let v1: { [((b): Array<number>=>b)]: 1; [((b): Array<Array<number>>=>b)]: 2 } = null as any;
+    let v2: (p = (x: Array<number>=[]) => x, q = (x: Array<Array<number>>=[]) => x) => void = () => {};
+    let v3: { [(q: Array<number>=[]) => q]: 1; [function (q: Array<number>=[]) {}]: 2; [{ m(q: Array<number>=[]) {} }]: 3 } = null as any;
+    let v4 = null as { [((b): Array<number>=>b)]: 1; [(q: Array<number>=[]) => q]: 2 };
+    let v5: (p = { m: (a < b, b >= a) }) => void = () => {};
+    expect([v1, typeof v2, v3, v4, typeof v5]).toEqual([null, "function", null, null, "function"]);
+    expect(f<{ [((b): Array<number>=>b)]: 1 }>(1)).toBe(1);
+  });
+
+  test("a class with type parameters or type arguments before another parameter", () => {
+    let v1: (p = class<T> {}, r?: number) => void = () => {};
+    let v2: (p = class A<T> extends Array<Array<string>> { x: T }, q = class<T> {}, [r = class<T> {}, s]: any) => void = () => {};
+    let v3: { m(p = class extends f(a)<string> {}, r: number): void } = null as any;
+    let v4 = null as { [class<T> {}, a]: 1; m({ p = class<T> {}, q }: any, r?: number): void };
+    type T1 = (p = class<U> { x: U }, r?: number) => void;
+    expect([typeof v1, typeof v2, v3, v4]).toEqual(["function", "function", null, null]);
+  });
+
+  test("a '/' after a type argument list or an asserted type divides", () => {
+    let v1: { [a<void>/b/g]: 1; [!a<b<string> >/b/g.b]: 2; [a as Array<any>/b/g]: 3 } = null as any;
+    let v2: (p = (a<string> / b / g), q = [new a<string[]> / b / f(1)]) => void = () => {};
+    expect([v1, typeof v2]).toEqual([null, "function"]);
+    expect(f<{ [a<void>/b/g]: 1 }>(1)).toBe(1);
+  });
+
+  test("a class that extends a name spelled implements", () => {
+    let v1: { [class A extends implements.x {}]: 1; [class extends implements {}]: 2 } = null as any;
+    expect(v1).toBeNull();
+  });
+
+  test("await is a name where TypeScript's parser reads one", () => {
+    let v1: (p = async (x = await {}) => 1) => void = () => {};
+    let v2: { [a ? async (a) : t => (await)]: 1 } = null as any;
+    expect([typeof v1, v2]).toEqual(["function", null]);
+  });
+
+  test("a private name after get and set in an object literal", () => {
+    let v1: (p = { get #a() {}, set #a(x) {} }) => void = () => {};
+    expect(typeof v1).toBe("function");
+  });
+
+  test("a call's type arguments read a computed key as an expression", () => {
+    // TypeScript reads each as a call, where two comparisons were read before.
+    expect(f<{ [a + b]: 1 }>(1)).toBe(1);
+    expect(f<{ [f(a)]: 1; [a.b ? 1 : 2]: 2 }>(2)).toBe(2);
+    expect(f<{ [(x) => x]: 1 }>(3)).toBe(3);
+    expect(f?.<{ [a + b]: 1 }>(4)).toBe(4);
+    const g = f<{ [a + b]: 1 }>;
+    expect(g(5)).toBe(5);
+  });
+
+  test("a call's type arguments read an index signature where TypeScript's parser reads one", () => {
+    expect(f<{ [k: string]: 1 }>(1)).toBe(1);
+    expect(f<{ [k: string, l: string]: 1; [a, b]: 2 }>(2)).toBe(2);
+    expect(f<{ [readonly a]: 1; readonly [public a: string]: 2 }>(3)).toBe(3);
+    expect(f?.<{ [a?: string]: 1; [...a: string[]]: 2; []: 3 }>(4)).toBe(4);
+  });
+
+  test("a declaration erased whole takes the same expressions", () => {
+    type T1 = { [a.b + "x"]: 1; [class extends {} {}.name]: 2 };
+    type T2 = (p = async (x) => await x, q = ++ /r/g) => void;
+    type T3 = (p: Array<number>=[], q: Array<Array<number>>=[a / b]) => void;
+    interface I1 { [((b): Array<number>=>b)]: 1; [(q: Array<number>=[]) => q]: 2; m(p: Array<number>=[]): void }
+    expect(true).toBe(true);
+  });
+});

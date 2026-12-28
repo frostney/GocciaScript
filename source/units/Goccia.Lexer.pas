@@ -193,6 +193,9 @@ type
     // Drops the tokens after the first AKeepTokens and continues scanning at
     // AOffset (0-based): a parser skipping a function body it compiles later
     procedure SkipTo(const AOffset, AKeepTokens: Integer);
+    // Drops the tokens after the first ACount and goes on scanning at the
+    // first of them.
+    procedure KeepTokens(const ACount: Integer); virtual;
     destructor Destroy; override;
     function CreateCheckpoint: TGocciaLexerCheckpoint; virtual;
     procedure RestoreCheckpoint(
@@ -213,8 +216,7 @@ type
     // template-tail '}'), i.e. when a speculative scan's look-ahead tokens
     // cannot be reused and must be re-lexed under the parser's real goal
     // (issue #808).
-    function HasGoalSensitiveTokenSince(
-      const ACount: Integer): Boolean; virtual;
+    function HasGoalSensitiveTokenSince(const ACount: Integer): Boolean;
     // The 0-based offset where the scan goes on, or where an error left it.
     property ScanOffset: Integer read GetScanOffset;
     // The greatest ScanOffset since ResetFurthest, scans that went back since
@@ -524,6 +526,11 @@ begin
   FSourceCoordinates.PositionAtOffset(AOffset, FLine, FColumn);
 end;
 
+procedure TGocciaLexer.KeepTokens(const ACount: Integer);
+begin
+  SkipTo(FTokens.At(ACount).StartOffset, ACount);
+end;
+
 procedure TGocciaLexer.MoveTo(const AOffset: Integer);
 begin
   FCurrent := AOffset + 1;
@@ -646,11 +653,15 @@ var
   I: Integer;
   InTemplateSubstitution: Boolean;
 begin
+  // Most scans pass neither, and one asked at every level of a nest walks the
+  // tokens only when there is a template among them.
+  if FTokens.SlashRun(ACount - 1, FTokens.Count).Count > 0 then
+    Exit(True);
+  if not FTokens.HasTemplateFrom(ACount) then
+    Exit(False);
   InTemplateSubstitution := False;
   for I := ACount to FTokens.Count - 1 do
     case FTokens[I].TokenType of
-      gttRegex, gttSlash, gttSlashAssign:
-        Exit(True);
       gttTemplateHead, gttTemplateMiddle:
         InTemplateSubstitution := True;
       gttRightBrace, gttTemplateTail:

@@ -204,6 +204,7 @@ type
     // later truncation kept fewer tokens than: their stamps and their kept
     // counts both rise from the first entry to the last.
     FTruncationStamp: Integer;
+    FRemovalStamp: Integer;
     FTruncations: array of TGocciaTokenTruncation;
     FTruncationCount: Integer;
     // The indices of the `/`, `/=` and regular expression tokens (SlashRun),
@@ -329,6 +330,8 @@ type
     // is only ever replaced after a truncation removed it.
     function KeptSince(const AStamp: Integer): Integer;
     property TruncationStamp: Integer read FTruncationStamp;
+    // The number of times tokens were taken off the end, parked or deleted.
+    property RemovalStamp: Integer read FRemovalStamp;
     // Whether the list keeps, and answers with, the records that only a scan
     // in the state of the one that made them may use: the groups with one of
     // GROUP_READ_ONLY and those never closed. True at first.
@@ -341,6 +344,9 @@ type
     // with the same first and last serial hold the same tokens, and so do all
     // the tokens before the last of them.
     function SlashRun(const AAfter, ABefore: Integer): TGocciaSlashRun;
+    // Whether a template token, one with no substitution included, stands at
+    // or after AIndex.
+    function HasTemplateFrom(const AIndex: Integer): Boolean;
     // Unchecked: AIndex must be below Count.
     function At(const AIndex: Integer): TGocciaToken; inline;
     property Count: Integer read FCount;
@@ -490,6 +496,13 @@ begin
   Result.Last := FSlashSerials[EndAt - 1];
 end;
 
+function TGocciaTokenList.HasTemplateFrom(const AIndex: Integer): Boolean;
+begin
+  Result := (AIndex < FCount) and (Length(FTemplateTokens) > 0) and
+    (FTemplateTokens[High(FTemplateTokens)]^.FStartOffset >=
+     At(AIndex)^.FStartOffset);
+end;
+
 function TGocciaTokenList.Add(const AType: TGocciaTokenType;
   const ALexeme: string; const AStartOffset, AEndOffset: Integer;
   const AContainsEscape: Boolean): TGocciaToken;
@@ -603,6 +616,7 @@ begin
   if FStored < FCount then
     FStored := FCount;
   FCount := ACount;
+  Inc(FRemovalStamp);
 end;
 
 procedure TGocciaTokenList.Unpark(const ACount: Integer);
@@ -668,6 +682,7 @@ end;
 procedure TGocciaTokenList.NoteTruncation(const AKept: Integer);
 begin
   Inc(FTruncationStamp);
+  Inc(FRemovalStamp);
   // An earlier truncation that kept at least as many tokens answers no query
   // this one does not answer with fewer.
   while (FTruncationCount > 0) and

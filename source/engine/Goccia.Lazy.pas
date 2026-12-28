@@ -57,8 +57,13 @@ type
   { TFuncTemplate.Lazy: a stub template's compilation, deferred }
   PLazyStub = ^TLazyStub;
   TLazyStub = record
-    Src: TLazySource;            { nil: a snapshot template's body not read yet (Goccia.Snapshot), at SnapPos }
+    Src: TLazySource;            { nil: a body not read yet, at SnapPos: a snapshot template's (Goccia.Snapshot), or a
+                                   bytecode file's function (Goccia.Artifact) when Bodies is set }
     SnapPos: PByte;
+    Bodies: IInterface;          { what the rest of that file's functions are read with }
+    BodyEnd: PByte;              { where that body ends, how deep the function is nested, and why a call was refused }
+    Depth: Integer;
+    Refusal: UnicodeString;
     Id: Integer;                 { its record in Src }
     CompileName: UnicodeString;  { the name CompileFunction was given }
     IsArrow, IsGenerator, IsAsync, IsStrict: Boolean;

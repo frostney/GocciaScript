@@ -2056,7 +2056,7 @@ console.log("Statement-leading await/async before `/`...");
     ["for (await /x/g; false;) in a module with export",
       'export {};\nfor (await /x/g; false;) {}\nconsole.log("after");\n', []],
     ["for (await /x/g; false;) with explicit --source-type=module",
-      'for (await /x/g; false;) {}\nconsole.log("after");\n', ["--source-type=module"]],
+      'for (await /x/g; false;) {}\nconsole.log("after");\n'],
     ["for (await /x/g; false;) after top-level await in a detected module",
       'await 0;\nfor (await /x/g; false;) {}\nconsole.log("after");\n', []],
     ["for (await /[)]/; false;) in an async arrow inside a module",
@@ -3014,6 +3014,9 @@ console.log("Code inside or beside a type...");
       { desc: "a ';' in an object literal compared in a class's property", source: "let a: (x = [{ class: n < 1 > { a: 1; b: n++ } }]) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 37 },
       { desc: "a ';' in an object literal in a default inside an asserted function type", source: "let a: (x = n as (y = { a: 1; b: n++ }) => void) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 29 },
       { desc: "a ';' in an object literal in a computed key of an asserted object type", source: "let a: (x = n as { [{ a: 1; b: n++ }]: Foo }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 27 },
+      // A type query's name after '.' is an identifier name, as in
+      // TypeScript's parseEntityName (TS1003): no private name (#3720).
+      { desc: "a private name in a type query", source: "class K { #p = 0; m() { const v: typeof this.#p = this.#p; return v; } }", message: 'Unexpected private name "#p" after "."', column: 46 },
     ];
     for (const { desc, source, message, column } of refused) {
       const path = join(tmp, "refused.ts");
@@ -3025,7 +3028,6 @@ console.log("Code inside or beside a type...");
     const lenient: { desc: string; source: string }[] = [
       { desc: "a function type in a union without parentheses", source: "let v: string | () => void = 'ok';" },
       { desc: "a type predicate in a variable's annotation", source: "const g = (x: unknown) => { const v: x is string = 'ok' as any; return v; }; let v = g(1);" },
-      { desc: "a private name in a type query", source: "class K { #p = 'ok'; m() { const v: typeof this.#p = this.#p; return v; } } let v = new K().m();" },
       { desc: "a template literal with a substitution in a default before a ';'", source: "let x = 1; let f: (cb = () => { String(`${x}`); }) => void; let v = 'ok';" },
       { desc: "a class body in a default", source: "let f: (x = class { a = 1; b = 2; }) => void; let v = 'ok';" },
       { desc: "a for statement in a function body in a default", source: "let f: (cb = () => { for (;;) { break; } }) => void; let v = 'ok';" },
@@ -8570,6 +8572,23 @@ console.log("A token that does not scan inside nested templates...");
     });
 }
 
+// -- What a look ahead on the second lexer leaves to the parse -----------------
+
+console.log("What a look ahead on the second lexer leaves to the parse...");
+{
+  // Which error broken code gives can depend on the tokens the look aheads
+  // before it left lexed, and on the brackets they stepped over. The comment
+  // makes them read enough to run on the second lexer.
+  const comment = `/*${".".repeat(300)}*/`;
+  const broken: Array<[label: string, before: string, after: string, message: string]> = [
+    ["a template in the key of an asserted type", `(a=${comment}([(\`\${b as{[\`\${}\``, "}`)}", "Expected expression"],
+    ["an assertion that ends in brackets of a template", `(a=${comment}b as(=){(({{((={{((\`\${b as[}\`))}`, "}))}}))}", `Unexpected "}" in type syntax`],
+    ["a template whose tail follows a '>='", `c?(a):${comment}({`, "`${f<>=}`", "Expected property name"],
+  ];
+  for (const [label, before, after, message] of broken)
+    refused(label, before + after, [], { message, line: 1, column: before.length + 1 });
+}
+
 // -- A nest of look aheads that meets the nesting limit ------------------------
 
 console.log("A nest of look aheads that meets the nesting limit...");
@@ -8963,11 +8982,13 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
       column: 17,
     },
     {
+      // The '(' after '<' starts a parenthesized expression, whose `y` the
+      // ':' cannot follow: TypeScript reports ')' expected there (TS1005).
       desc: "unparenthesized return-typed arrow after '<' in computed key is rejected",
       source: 'let v: { [a < (y: number): number => y]: number } = {};\n',
-      message: 'Unexpected "=>" in expression',
+      message: 'Unexpected ":" in expression',
       line: 1,
-      column: 35,
+      column: 17,
     },
     {
       desc: "unparenthesized void return-typed arrow after '+' in parameter default is rejected",
@@ -9180,8 +9201,9 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
 
     // A function expression's return type ends where a complete type does:
     // `void` there is the type, not the operator waiting for its operand, and
-    // `keyof` waits for its own (#3542), but after `typeof` or written with an
-    // escape it is a name. The forms run with --compat-function
+    // `keyof` waits for its own (#3542), but after `typeof` it is a name;
+    // written with an escape it stays the keyword, which is refused in the
+    // section on unfinished expressions below. The forms run with --compat-function
     // (tests/language/types-as-comments/function-keyword/).
     const completeReturnTypes = [
       "let f: (x = function (): void {}) => void;",
@@ -9193,7 +9215,6 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
       "let f: (x = function (): typeof readonly {}) => void;",
       "let f: (x = function (): typeof unique {}) => void;",
       "let f: (x = function (): typeof keyof {}) => void;",
-      "let f: (x = function (): r\\u0065adonly {}) => void;",
       "let f: { [function (): typeof keyof {}.name]: number } = {} as any;",
       "let f: (x = void 0) => void;",
     ];
@@ -14358,8 +14379,8 @@ console.log("Strict mode rejects eval and arguments as BindingIdentifiers...");
     ["const f = async function* arguments() {};\n", "async generator expression arguments", 27, ["--compat-function"]],
     ["function f(eval) {}\n", "function declaration parameter eval", 12, ["--compat-function"]],
     ["const g = async (a, eval) => 1;\n", "async arrow second parameter eval", 21, []],
-    ["export class arguments {}\n", "exported class arguments", 14, ["--source-type=module"]],
-    ["export default class eval {}\n", "default-exported class eval", 22, ["--source-type=module"]],
+    ["export class arguments {}\n", "exported class arguments", 14],
+    ["export default class eval {}\n", "default-exported class eval", 22],
 
     // Class declarations and expressions
     ["class eval {}\n", "class declaration eval", 7, []],
@@ -14415,12 +14436,12 @@ console.log("Strict mode rejects eval and arguments as BindingIdentifiers...");
     ["const o = { set x(eval) {} };\n", "object setter param eval", 19, []],
 
     // Import bindings
-    ['import eval from "./dep.mjs";\n', "default import eval", 8, ["--source-type=module"]],
-    ['import * as eval from "./dep.mjs";\n', "namespace import eval", 13, ["--source-type=module"]],
-    ['import { eval } from "./dep.mjs";\n', "shorthand named import eval", 10, ["--source-type=module"]],
-    ['import { v as arguments } from "./dep.mjs";\n', "renamed import arguments", 15, ["--source-type=module"]],
-    ['import defer * as eval from "./dep.mjs";\n', "deferred namespace import eval", 19, ["--source-type=module"]],
-    ['import source arguments from "./dep.mjs";\n', "source phase import arguments", 15, ["--source-type=module"]],
+    ['import eval from "./dep.mjs";\n', "default import eval", 8],
+    ['import * as eval from "./dep.mjs";\n', "namespace import eval", 13],
+    ['import { eval } from "./dep.mjs";\n', "shorthand named import eval", 10],
+    ['import { v as arguments } from "./dep.mjs";\n', "renamed import arguments", 15],
+    ['import defer * as eval from "./dep.mjs";\n', "deferred namespace import eval", 19],
+    ['import source arguments from "./dep.mjs";\n', "source phase import arguments", 15],
     ['import eval from "./dep.mjs";\n', "script import eval under compat-non-strict-mode", 8, ["--compat-non-strict-mode", "--source-type=script"]],
 
     // Enum and pattern matching
@@ -16044,7 +16065,7 @@ console.log("Enum member names repeated...");
       'console.log("start");\nclass C {\n  m() {\n    enum E { A = 1, A = 2 }\n  }\n}\n', "A", 4, 21, []],
     ["an exported enum", 'console.log("start");\nexport enum E {\n  A = 1,\n  A = 2\n}\n', "A", 4, 3,
       ["--source-type=module"]],
-    ["an enum in a module", enumOf("A = 1,\n  A = 2"), "A", 4, 3, ["--source-type=module"]],
+    ["an enum in a module", enumOf("A = 1,\n  A = 2"), "A", 4, 3],
   ];
   for (const [desc, source, name, line, column, args] of cases) {
     assertSyntaxError(source, desc, args, { messageIncludes: `Duplicate enum member '${name}'`, line, column });
@@ -17576,7 +17597,7 @@ console.log("Namespaces...");
     ["return in a namespace body", "namespace N { return; }\n", "Illegal return statement", 2, 15, []],
     ["export default in a namespace", "namespace N { export default 1; }\n", exportForm, 2, 15, []],
     ["an export list in a namespace", "namespace N { const x = 1; export { x }; }\n", exportForm, 2, 28, []],
-    ["a re-export in a namespace", 'namespace N { export * from "./m.ts"; }\n', exportForm, 2, 15, ["--source-type=module"]],
+    ["a re-export in a namespace", 'namespace N { export * from "./m.ts"; }\n', exportForm, 2, 15],
     ["a let before a namespace of its name", "let N = 1;\nnamespace N { export const x = 1; }\n", declared, 3, 11, []],
     ["a let after a namespace of its name", "namespace N { export const x = 1; }\nlet N = 1;\n", declared, 3, 5, []],
     ["a class after a namespace of its name", "namespace N { export const x = 1; }\nclass N {}\n", declared, 3, 1, []],
@@ -17613,7 +17634,7 @@ console.log("Namespaces...");
     ["a labelled namespace", "foo: namespace N { export const x = 1; }\n", "Invalid labeled declaration", 2, 1,
       ["--compat-label"]],
     ["an export list's name before an exported namespace", "const foo = 1;\nexport { foo as N };\nexport namespace N { export const x = 1; }\n",
-      "Duplicate export of 'N'", 4, 8, ["--source-type=module"]],
+      "Duplicate export of 'N'", 4, 8],
   ];
   for (const [desc, source, message, line, column, args] of cases) {
     assertSyntaxError(start + source, desc, args, { messageIncludes: message, line, column });
@@ -18545,6 +18566,225 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
         unit: "lines",
       }, 1000, { bound: 2.5, timeout: 180_000 });
     }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- An unfinished expression in a type's key or default ---------------------------
+{
+  console.log("A computed key or a default in a type holds one whole expression, wherever the type is read...");
+  // #3598: TypeScript's parser reads the expression of a computed key or a
+  // parameter's default inside a type, so a missing operand or member name
+  // there is its error, `[a.]` TS1003 and `[a +]` TS1109; the type grammar
+  // reads it so in each place a type is read. A call's, an optional call's
+  // and a value's list that holds such a type is no list, and the source reads
+  // on as comparisons, which refuse it in their own words; the optional
+  // call's list is refused at its '<'.
+  const header = "const f: any = (x: any) => x, a: any = {};\n";
+  // Each place: whether the type grammar reads the type or a list's reader
+  // does, how far the type starts to the right of where it does in an
+  // annotation or in a call's list, and its source.
+  const places: ReadonlyArray<readonly [string, "type" | "list" | "optional list", number, (type: string) => string]> = [
+    ["an annotation", "type", 0, (type) => `let v: ${type} = null as any;`],
+    ["a type alias", "type", 2, (type) => `type T = ${type};`],
+    ["an interface", "type", 10, (type) => `interface I { m: ${type} }`],
+    ["an 'as' type", "type", 9, (type) => `let v = null as ${type};`],
+    ["a 'satisfies' type", "type", 16, (type) => `let v = null satisfies ${type};`],
+    ["a call's type arguments", "list", 0, (type) => `f<${type}>(1);`],
+    ["an optional call's type arguments", "optional list", 0, (type) => `f?.<${type}>(1);`],
+    ["a value's type arguments", "list", 10, (type) => `const g = f<${type}>;`],
+  ];
+  // Each row: what holds the expression, the expression, and the message and
+  // column on line 2 in an annotation and in a call's list, or null when it
+  // runs in every place.
+  const rows: ReadonlyArray<readonly [string, string, readonly [string, number] | null, (readonly [string, number])?]> = [
+    ["key", "a.", ["Expected property name after \".\"", 13], ["Expected property name after \".\"", 8]],
+    ["key", "a?.", ["Expected property name after \".\"", 14], ["Expected property name after \".\"", 9]],
+    ["key", "a +", ["Expected expression", 14], ["Expected expression", 9]],
+    ["key", "a =", ["Expected expression", 14], ["Expected expression", 9]],
+    ["key", "!", ["Expected expression", 12], ["Expected expression", 7]],
+    ["key", "* a", ["Expected expression", 11], ["Expected expression", 6]],
+    ["key", "a b", ["Unexpected \"b\" in expression", 13], ["Expected \"]\" after computed property name", 8]],
+    ["key", "()", ["Expected expression", 12], ["Expected expression", 7]],
+    ["key", "a[]", ["Expected expression", 13], ["Expected expression", 8]],
+    ["key", "a ? b", ["Unexpected \"]\" in expression", 16], ["Expected \":\" in conditional expression", 11]],
+    ["key", "`${}`", ["Expected expression", 14], ["Expected expression", 9]],
+    ["key", "f(a +)", ["Expected expression", 16], ["Expected expression", 11]],
+    ["key", "f(a b)", ["Unexpected \"b\" in expression", 15], ["Expected \")\" after arguments", 10]],
+    ["key", "keyof a", ["Unexpected \"a\" in expression", 17], ["Expected \"]\" after computed property name", 12]],
+    ["key", "new", ["Expected expression", 14], ["Expected expression", 9]],
+    ["key", "a.#b ?. c", null],
+    ["default", "a.", ["Expected property name after \".\"", 15], ["Expected property name after \".\"", 10]],
+    ["default", "a +", ["Expected expression", 16], ["Expected expression", 11]],
+    ["default", "* a", ["Expected expression", 13], ["Expected expression", 8]],
+    ["default", "a b", ["Unexpected \"b\" in expression", 15], ["Expected \")\" after parameters", 10]],
+    ["default", "()", ["Expected expression", 14], ["Expected expression", 9]],
+    ["default", "a[]", ["Expected expression", 15], ["Expected expression", 10]],
+    ["default", "a ? b : ", ["Expected expression", 21], ["Expected expression", 16]],
+    ["default", "`${}`", ["Expected expression", 16], ["Expected expression", 11]],
+    ["default", "f(a,,)", ["Expected expression", 17], ["Expected expression", 12]],
+  ];
+  const tmp = mkdtemp("goccia-type-expressions-");
+  try {
+    const path = join(tmp, "case.ts");
+    for (const [kind, expression, annotation, call] of rows) {
+      const type = kind === "key" ? `{ [${expression}]: 1 }` : `(p = ${expression}) => void`;
+      for (const [place, reader, shift, write] of places) {
+        writeFileSync(path, `${header}${write(type)}\nconsole.log("ran");\n`);
+        const desc = `${kind} ${JSON.stringify(expression)} in ${place}`;
+        if (annotation == null) {
+          const ran = runLoaderJson("", [path]);
+          if (ran.exitCode !== 0 || ran.json.ok !== true || normalizeLineEndings(ran.json.output) !== "ran\n")
+            throw new Error(`${desc} should run, got exit ${ran.exitCode} ${JSON.stringify(ran.json.error ?? ran.json.output)}`);
+          continue;
+        }
+        const [message, column]: readonly [string, number] = reader === "optional list" ? ['Expected property name after "."', 4]
+          : reader === "type" ? annotation : call!;
+        assertSyntaxError("", desc, [path], { message, line: 2, column: column + shift });
+      }
+    }
+
+    // Every operator, each with its operand missing: after a name, before the
+    // key's ']', or where the expression starts. A '/' or a '<' there starts a
+    // regular expression or a type assertion, `[a in` a mapped type, and `[a,`
+    // and `[in a` an index signature.
+    const assignments = ["=", "+=", "-=", "*=", "**=", "/=", "%=", "<<=", ">>=", ">>>=", "&=", "|=", "^=", "&&=", "||=", "??="];
+    const binary = ["+", "-", "*", "**", "/", "%", "<<", ">>", ">>>", "&", "|", "^", "&&", "||", "??", "==", "!=", "===", "!==",
+      "<", ">", "<=", ">=", "in", "instanceof", ","];
+    const prefix = ["+", "-", "!", "~", "++", "--", "typeof", "void", "delete", "new"];
+    const startsNothing = [...assignments, ...binary].filter((operator) => !["+", "-", "/", "/=", "<", "<<", "<=", "<<=", "in"].includes(operator));
+    for (const [expression, column] of [
+      ...[...assignments, ...binary].filter((operator) => operator !== "in" && operator !== ",").map((operator) => [`a ${operator}`, 13 + operator.length] as const),
+      ...prefix.map((operator) => [operator, 11 + operator.length] as const),
+      ...startsNothing.map((operator) => [`${operator} a`, 11] as const),
+    ]) {
+      writeFileSync(path, `${header}let v: { [${expression}]: 1 };\nconsole.log("ran");\n`);
+      assertSyntaxError("", `the key ${JSON.stringify(expression)}`, [path], { message: "Expected expression", line: 2, column });
+    }
+
+    // #3719: an index signature takes no '?' after its ']' (TS1005 in
+    // TypeScript): a list that holds one is no list.
+    for (const [desc, source, message, column] of [
+      ["an index signature with '?' in an annotation", "let v: { [k: string]?: 1 } = null as any;", 'Unexpected "?" after a type', 21],
+      ["an index signature with '?' in a type alias", "type T = { [k: string]?: 1 };", 'Unexpected "?" after a type', 23],
+      ["an index signature with '?' in a call's list", "f<{ [k: string]?: 1 }>(1);", 'Expected "]" after computed property name', 7],
+      ["a readonly index signature with '?' in a call's list", "f<{ readonly [k: string]?: 1 }>(1);", 'Expected "}" after object properties', 14],
+      ["an index signature with '?' in an optional call's list", "f?.<{ [k: string]?: 1 }>(1);", 'Expected property name after "."', 4],
+      ["an index signature with '?' in a value's list", "const g = f<{ [k: string]?: 1 }>;", 'Expected "]" after computed property name', 17],
+      ["a computed key of an interface", "interface I { [a.]: 1 }", 'Expected property name after "."', 18],
+      // #3720: a type query's name after '.' is an identifier name (TS1003).
+      ["a private name in a type query", "let w: typeof a.#b;", 'Unexpected private name "#b" after "."', 17],
+      ["a private name in a type alias's type query", "type T = typeof a.#b;", 'Unexpected private name "#b" after "."', 19],
+      // TypeScript keeps the list and reports the name, whether it is declared
+      // or not. Read as comparisons, `f<typeof this.#b>(1)` would run.
+      ["a private name in a type query in a call's list", "f<typeof a.#b>(1);", 'Unexpected private name "#b" after "."', 12],
+      ["a declared private name in a call's list", "class K { #b = 1; m() { return f<typeof this.#b>(1); } }", 'Unexpected private name "#b" after "."', 46],
+      ["a declared private name in an optional call's list", "class K { #b = 1; m() { return f?.<typeof this.#b>(1); } }", 'Unexpected private name "#b" after "."', 48],
+      ["a declared private name in a value's list", "class K { #b = 1; m() { return f<{ a: typeof this.#b.c }>; } }", 'Unexpected private name "#b" after "."', 51],
+      ["a declared private name in a constructor's list", "class K { #b = 1; m() { return new f<typeof this.#b>(1); } }", 'Unexpected private name "#b" after "."', 50],
+      ["a private name in a decorator's list", "@f<typeof a.#b>(1) class K {}", 'Unexpected private name "#b" after "."', 13],
+      ["a private name in a type query in a key's list", "let v: { [a<typeof b.#c>(a)]: 1 };", 'Unexpected private name "#c" after "."', 22],
+      // What TypeScript's parser refuses in other places of an expression:
+      // `**` after an await (TS17006), a decorator where an arrow function's
+      // body or an object literal's member starts (TS1005, TS1136), and a
+      // '>>=' after type arguments, which it reads as one token (TS1005).
+      ["'**' after an await", "let v: { [await ** a]: 1 };", 'Unexpected "**" in expression', 17],
+      ["a decorated class as an arrow function's body", "let v: { [() => @a class {}]: 1 };", "Expected expression", 17],
+      ["a decorated member of an object literal", "let v: { [{ @a b: 1 }]: 1 };", 'Unexpected "@" in expression', 13],
+      // A '/' after a type argument list divides, and the second one needs an
+      // operand too (TS1109); as a comparison with a regular expression each
+      // was erased.
+      ["a second '/' after a list with no operand", "let v: { [a<void>/x/]: 1 };", "Expected expression", 21],
+      ["a member after a second '/'", "let v: { [a<b>/x/.test(c)]: 1 };", "Expected expression", 18],
+      ["a default after a class with type parameters", "let v: (p = class<T> {}, q = a.) => void;", 'Expected property name after "."', 32],
+      ["'>>=' after two lists", "let v: { [a<b<c>>=c]: 1 };", 'Unexpected ">>=" in expression', 16],
+      // The types inside an expression keep the grammar's rules, as
+      // TypeScript's parser does: an escaped keyword (TS1260) and `in` as a
+      // tuple element's name (TS1110) are refused in a default as anywhere.
+      ["an escaped keyword as a return type in a default", "let i: (x = function (): r\\u0065adonly {}) => void = () => {};", "Keyword must not contain escaped characters", 26],
+      ["in as a tuple element's name in a default", "let d: (p = a as [in: 1]) => void;", '"in" is not valid type syntax', 19],
+    ] as const) {
+      writeFileSync(path, `${header}${source}\nconsole.log("ran");\n`);
+      assertSyntaxError("", desc, [path], { message, line: 2, column });
+    }
+    // An index signature is read in a list wherever TypeScript's parser reads
+    // one, also where its checker refuses it (TS1096, TS1018, TS1019, TS1017).
+    // As a computed key each of these but the first would be refused.
+    for (const source of ["[k: string]", "[a, b]", "[readonly a]", "[public a: string]", "[a?: string]", "[...a: string[]]", "[]", "[a: string,]"]
+      .flatMap((signature) => [`f<{ ${signature}: 1 }>(1);`, `f<{ readonly ${signature}: 1 }>(1);`, `f?.<{ ${signature}: 1 }>(1);`, `const g = f<{ ${signature}: 1 }>;`])) {
+      writeFileSync(path, `${header}${source}\nconsole.log("ran");\n`);
+      const ran = runLoaderJson("", [path]);
+      if (ran.exitCode !== 0 || ran.json.ok !== true || normalizeLineEndings(ran.json.output) !== "ran\n")
+        throw new Error(`${JSON.stringify(source)} should run, got exit ${ran.exitCode} ${JSON.stringify(ran.json.error ?? ran.json.output)}`);
+    }
+
+    // A key that is broken deep inside a nest is refused at every depth. One
+    // nested past the depth limit cannot be read, so a list that holds it is
+    // refused too; under the limit the list was taken and the key ran.
+    const parentheses = (count: number) => "(".repeat(count) + "a" + ")".repeat(count);
+    for (const [desc, source, message] of [
+      ["a broken key 600 levels deep in a call's list", "f<{ [".repeat(600) + "a." + "]: 1 }>(1)".repeat(600) + ";", 'Expected property name after "."'],
+      ["a broken key 600 levels deep in an annotation", "let v: " + "{ [f<".repeat(600) + "{ [a.]: 1 }" + ">(1)]: 1 }".repeat(600) + ";", 'Expected property name after "."'],
+      // Each level's asserted type was read by every scan around it, so the
+      // time grew exponentially with the depth.
+      ["asserted keys 100 levels deep that nothing closes", "let v: " + "{ [a as ".repeat(100) + "a;", 'Unclosed "[" in type syntax'],
+      ["asserted keys 100 levels deep around a stray ')'", "let v: " + "{ [(a as ".repeat(100) + "a)" + ")]: 1 }".repeat(100) + ";", 'Unexpected ")" in type syntax'],
+      ["a key past the depth limit in a call's list", `f<{ [${parentheses(12_000)} +]: 1 }>(1);`, "Nesting exceeds the supported limit of 1024 levels"],
+    ] as const) {
+      writeFileSync(path, `${header}${source}\nconsole.log("ran");\n`);
+      const refused = runLoaderJson("", [path]);
+      if (refused.exitCode === 0 || refused.json.error?.type !== "SyntaxError" || !refused.json.error.message.startsWith(message))
+        throw new Error(`${desc} should be a SyntaxError ${JSON.stringify(message)}, got exit ${refused.exitCode} ${JSON.stringify(refused.json.error ?? refused.json.output)}`);
+    }
+
+    // Each piece of an expression in a nest is read once: the type grammar
+    // keeps where it ended or the error it ended in, the parser keeps a
+    // verdict for every key inside the outermost one and the tokens that a
+    // failed list read, and a key that cannot hold ends the outermost list.
+    // On x86_64 Linux one read of the larger size takes 0.7 to 1.4 times as
+    // long as eight of the smaller. With only the errors kept and the tokens
+    // dropped, the nests in comparisons and around a stray ')' took 3.1 to 6.3
+    // times as long, and before #3598 the destructured parameter that ends in
+    // an error 5.7 times; the other rows were linear then too. None was
+    // measured on the macOS Intel runner. The nest of templates took 6.4 times
+    // as long while a template's scan took a key that cannot hold for an error
+    // of its own. The sizes stay under the depths at which the list, the type
+    // grammar or the parser of the comparison stops with the nesting limit.
+    const growth = (shape: NestedText, refused: boolean) => ({
+      source: `import { parse } from "goccia:ast";
+const shape = ${JSON.stringify(shape)};
+const prepare = (size) => shape.before + shape.open.repeat(size) + shape.inner + shape.close.repeat(size) + shape.after;
+const work = (text) => {
+  let error = null;
+  try { parse(text, { typescript: true, fileName: "t.ts", expressions: true }); } catch (thrown) { error = thrown; }
+  if (${refused} ? !(error instanceof SyntaxError) : error !== null) throw error ?? new Error("the nest should be a SyntaxError");
+};`,
+      unit: "levels",
+      run: "read",
+      runs: "reads",
+      args: ["--experimental-ast"],
+    });
+    const names = "const f: any = 1, a: any = 1, c: any = 1;\n";
+    const inKey = { before: `${names}let v: { [`, after: "]: 1 };\n" };
+    for (const [label, size, refused, shape] of [
+      ["keys in a call's type arguments", 200, false, { before: names, open: "f<{ [", inner: "1", close: "]: 1 }>(1)", after: ";\n" }],
+      ["keys in a destructured parameter", 200, false, { before: `${names}const g = ({ [`, open: "f<{ [", inner: "1", close: "]: 1 }>(1)", after: "]: y }) => 1;\n" }],
+      ["keys in the object literals of comparisons", 40, false, { before: `${names}a = `, open: "a < { [", inner: "1", close: "]: 1 }", after: ";\n" }],
+      ["keys in comparisons in a key", 100, false, { ...inKey, open: "a<{ [", inner: "1", close: "]: 1 }> c" }],
+      ["keys in the comparisons of 'new' in a key", 100, false, { ...inKey, open: "new a<{ [", inner: "1", close: "]: 1 }> c" }],
+      ["keys in a call's type arguments that end in an error", 100, true, { before: names, open: "f<{ [", inner: "a.", close: "]: 1 }>(1)", after: ";\n" }],
+      ["keys in a call's type arguments around a stray ')'", 100, true, { before: names, open: "f<{ [", inner: "a)", close: "]: 1 }>(1)", after: ";\n" }],
+      ["keys in a destructured parameter that end in an error", 40, true, { before: `${names}const g = ({ [`, open: "f<{ [", inner: "a.", close: "]: 1 }>(1)", after: "]: y }) => 1;\n" }],
+      ["asserted keys in an annotation that end in an error", 100, true, { before: `${names}let v: `, open: "{ [a as ", inner: "a +", close: "]: 1 }", after: ";\n" }],
+      ["defaults in an annotation that end in an error", 100, true, { before: `${names}let v: `, open: "(p = ", inner: "a +", close: ") => 1", after: " = null as any;\n" }],
+      ["keys in the return types of conditional expressions in a key", 100, false, { ...inKey, open: "a?(b):f<{[", inner: "c", close: "]:1}> =>c:a" }],
+      ["comparisons with keys in a row in a destructured parameter's key", 100, false, { before: `${names}const g = ({ [[`, open: "a < { [c + 1]: 1 }, ", inner: "1", close: "", after: "]]: y }) => 1;\n" }],
+      ["type arguments around a private name in a key", 100, true, { before: `${names}let v: { [a<`, open: "T<", inner: "typeof b.#c", close: "> ", after: "> c]: 1 };\n" }],
+      ["keys in the lists of templates that nothing closes", 30, true, { ...inKey, open: "`${f<{ [", inner: "a", close: "" }],
+      ["defaults in a call's type arguments that end in an error", 100, true, { before: names, open: "f<(p: ", inner: "{ [a.]: 1 }", close: ") => 1>(1)", after: ";\n" }],
+    ] as [string, number, boolean, NestedText][])
+      expectGrowsLinearly(`nested ${label}`, tmp, growth(shape, refused), size, { bound: 1.8, timeout: 180_000 });
   } finally {
     clean(tmp);
   }

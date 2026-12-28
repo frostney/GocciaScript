@@ -13,6 +13,8 @@ now also kept over a `/`, a template, a split `>` and a conditional type, and wh
 settles; [ADR 0361](0361-the-arrow-probe-keeps-where-each-body-scan-ends.md) and
 [ADR 0333](0333-the-arrow-probe-reads-a-default-with-the-scan-for-expressions-among-type-syntax.md), whose scans record
 the groups; [ADR 0388](0388-a-head-search-steps-over-what-an-earlier-one-passed.md), whose head searches are unchanged;
+[ADR 0402](0402-a-type-reads-the-expression-in-a-key-or-a-default.md), whose records of keys, asserted types and groups
+that do not pair both lexers use;
 [#2882](https://github.com/frostney/GocciaScript/issues/2882),
 [#2885](https://github.com/frostney/GocciaScript/issues/2885),
 [#3728](https://github.com/frostney/GocciaScript/issues/3728),
@@ -42,10 +44,15 @@ a token that does not scan kept nothing (#3728).
   the parse, which scans the same source under its own goals, so a token the parse uses is never one that was lexed
   under a goal the parse did not choose. A probe that read fewer than 256 characters does not start this: reading so
   few again costs no more than the second lexer.
+- **After such a probe the parse's own token list holds what the probe would have left there.** Some of the parser's
+  tests look at a later token only when it is already lexed, so the list is cut or read on to that place. This keeps
+  ADR 0079's rule, and the error in broken code the one it was.
 - **That lexer parks tokens where another would delete them.** Going back moves the end of its list. The next scan is
   given a parked token again if the goal it asks under reads that token the same, and else scans from there. It answers
   each call as a `TGocciaLexer` over the same source would. A `>` split for a type is whole again for a scan of an
-  expression, with the tokens after it still parked.
+  expression, with the tokens after it still parked. The probe's scan keeps such an operator as two tokens, marked as
+  one. The mark goes when a type reads the `>`, and a computed key that holds a marked operator is read on the parse's
+  own lexer instead.
 - **A group is recorded with how it was read.** Next to where it closes, the record says which kind of group the scan
   took the bracket to open, whether the scan had met what the parse refuses before the group and by its end, whether a
   bracket in it pairs with none, whether it holds a template, and how many levels of nesting the scan went down in it.

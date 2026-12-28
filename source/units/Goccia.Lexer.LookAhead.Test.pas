@@ -30,7 +30,8 @@ type
     procedure TestSplitOperatorKeepsWhatFollows;
     procedure TestErrorAfterATokenIsRaisedAgain;
     procedure TestEndTokensAtFindsParkedTokens;
-    procedure TestSaysWhichTokensTheParseWouldKeep;
+    procedure TestSaysWhichTokensTheParseWouldHave;
+    procedure TestKeepTokensParksTheRest;
   public
     procedure SetupTests; override;
   end;
@@ -48,8 +49,10 @@ begin
   Test('An error after a token is raised again',
     TestErrorAfterATokenIsRaisedAgain);
   Test('EndTokensAt finds a parked token', TestEndTokensAtFindsParkedTokens);
-  Test('Says which tokens the parse would have kept',
-    TestSaysWhichTokensTheParseWouldKeep);
+  Test('Says which tokens the parse would have',
+    TestSaysWhichTokensTheParseWouldHave);
+  Test('KeepTokens parks the tokens it leaves out',
+    TestKeepTokensParksTheRest);
 end;
 
 function TLookAheadLexerTests.NextRandom(const ARange: Integer): Integer;
@@ -334,69 +337,131 @@ begin
   end;
 end;
 
-// A probe that read a '/', a template's substitution or a '>' split for a type
-// gives back that token and what follows it; any other keeps what it read.
-procedure TLookAheadLexerTests.TestSaysWhichTokensTheParseWouldKeep;
+// After a probe the parse's own lexer has the tokens it had and those the probe
+// read, up to an operator split for a type; and none of the new ones when one
+// of them is a '/' or the end of a substitution that starts among them.
+procedure TLookAheadLexerTests.TestSaysWhichTokensTheParseWouldHave;
 var
   Lexer: TGocciaLexer;
   LookAhead: TGocciaLookAheadLexer;
 
-  // A probe from the token at AFrom that reads up to the one at ATo.
-  procedure Probe(const AFrom, ATo: Integer);
+  procedure Start(const ASource: string);
   begin
-    while LookAhead.Tokens.Count <= ATo do
+    LookAhead.Free;
+    Lexer.Free;
+    Lexer := TGocciaLexer.Create(ASource, '<test>');
+    LookAhead := TGocciaLookAheadLexer.Create(Lexer);
+  end;
+
+  procedure ReadTo(const AIndex: Integer);
+  begin
+    while LookAhead.Tokens.Count <= AIndex do
       LookAhead.ScanNextToken(glgInputElementDiv);
-    LookAhead.NoteKeptByParse(AFrom);
   end;
 
 begin
-  Lexer := TGocciaLexer.Create('a b c / d e f >= g', '<test>');
-  LookAhead := TGocciaLookAheadLexer.Create(Lexer);
+  Lexer := nil;
+  LookAhead := nil;
   try
-    Expect<Integer>(LookAhead.KeptByParseTo).ToBe(-1);
-    Probe(0, 1);
-    Expect<Integer>(LookAhead.KeptByParseTo).ToBe(2);
-    // The '/' is among what this one read, and so among what the next did.
-    Probe(1, 4);
-    Expect<Integer>(LookAhead.KeptByParseTo).ToBe(2);
-    Probe(2, 5);
-    Expect<Integer>(LookAhead.KeptByParseTo).ToBe(2);
-    // From behind the '/' on nothing is read otherwise.
-    Probe(4, 6);
-    Expect<Integer>(LookAhead.KeptByParseTo).ToBe(12);
-    Probe(5, 7);
-    Expect<Integer>(LookAhead.KeptByParseTo).ToBe(14);
-  finally
-    LookAhead.Free;
-    Lexer.Free;
-  end;
+    Start('a b c / d e f g');
+    ReadTo(1);
+    Expect<Boolean>(LookAhead.NoteKept(0, 0, False)).ToBe(True);
+    Expect<Integer>(LookAhead.KeptTo).ToBe(2);
+    // The '/' is among the new tokens of this one, and so of the next.
+    ReadTo(4);
+    Expect<Boolean>(LookAhead.NoteKept(1, 3, False)).ToBe(False);
+    Expect<Integer>(LookAhead.KeptTo).ToBe(2);
+    ReadTo(5);
+    Expect<Boolean>(LookAhead.NoteKept(2, 3, False)).ToBe(False);
+    Expect<Integer>(LookAhead.KeptTo).ToBe(2);
+    // The parse has read the '/' itself.
+    ReadTo(6);
+    Expect<Boolean>(LookAhead.NoteKept(4, 7, False)).ToBe(True);
+    Expect<Integer>(LookAhead.KeptTo).ToBe(12);
+    // A probe that ends in an error leaves none of the tokens it scanned.
+    ReadTo(7);
+    Expect<Boolean>(LookAhead.NoteKept(5, 13, True)).ToBe(False);
+    Expect<Integer>(LookAhead.KeptTo).ToBe(12);
 
-  Lexer := TGocciaLexer.Create('a > b >= c d', '<test>');
-  LookAhead := TGocciaLookAheadLexer.Create(Lexer);
-  try
-    Probe(0, 3);
-    Expect<Integer>(LookAhead.KeptByParseTo).ToBe(6);
-    LookAhead.Free;
-    LookAhead := TGocciaLookAheadLexer.Create(Lexer);
-    while LookAhead.Tokens.Count <= 3 do
-      LookAhead.ScanNextToken(glgInputElementDiv);
+    Start('a > b >= c d');
+    ReadTo(3);
+    Expect<Boolean>(LookAhead.NoteKept(0, 0, False)).ToBe(True);
+    Expect<Integer>(LookAhead.KeptTo).ToBe(6);
+    LookAhead.StartProbe;
     Expect<Boolean>(LookAhead.SplitGreater(3)).ToBe(True);
-    Probe(0, 5);
-    Expect<Integer>(LookAhead.KeptByParseTo).ToBe(6);
-    Probe(1, 6);
-    Expect<Integer>(LookAhead.KeptByParseTo).ToBe(6);
+    ReadTo(5);
+    Expect<Boolean>(LookAhead.NoteKept(0, 7, False)).ToBe(False);
+    Expect<Integer>(LookAhead.KeptTo).ToBe(4);
+
+    // To the parse's own lexer an operator split for an expression is whole,
+    // until a type reads its '>'.
+    Start('a > b >= c d');
+    ReadTo(3);
+    LookAhead.SplitOperator(3);
+    ReadTo(5);
+    Expect<Boolean>(LookAhead.HasSplitOperator(0, 6)).ToBe(True);
+    Expect<Boolean>(LookAhead.HasSplitOperator(0, 3)).ToBe(False);
+    Expect<Boolean>(LookAhead.HasSplitOperator(4, 6)).ToBe(False);
+    Expect<Boolean>(LookAhead.NoteKept(0, 0, False)).ToBe(True);
+    Expect<Integer>(LookAhead.KeptTo).ToBe(9);
+    LookAhead.NoteReadByType(3);
+    Expect<Boolean>(LookAhead.NoteKept(0, 0, False)).ToBe(False);
+    Expect<Integer>(LookAhead.KeptTo).ToBe(4);
+
+    Start('`a${ b } `');
+    ReadTo(2);
+    LookAhead.ScanNextToken(glgInputElementTemplateTail);
+    Expect<Boolean>(LookAhead.NoteKept(0, 0, False)).ToBe(False);
+    Expect<Integer>(LookAhead.KeptTo).ToBe(-1);
+    // With the template's head read by the parse, the rest is kept, and has to
+    // be scanned under the goals it was read under.
+    Expect<Boolean>(LookAhead.NoteKept(1, 4, False)).ToBe(True);
+    Expect<Integer>(LookAhead.KeptTo).ToBe(8);
+    Expect<Boolean>(LookAhead.KeptGoal(4) = glgInputElementDiv).ToBe(True);
+    Expect<Boolean>(LookAhead.KeptGoal(8) =
+      glgInputElementTemplateTail).ToBe(True);
+  finally
+    LookAhead.Free;
+    Lexer.Free;
+  end;
+end;
+
+procedure TLookAheadLexerTests.TestKeepTokensParksTheRest;
+var
+  Lexer: TGocciaLexer;
+  LookAhead: TGocciaLookAheadLexer;
+  Stamp: Integer;
+begin
+  Lexer := TGocciaLexer.Create('a b c d', '<test>');
+  LookAhead := TGocciaLookAheadLexer.Create(Lexer);
+  try
+    repeat
+    until LookAhead.ScanNextToken(glgInputElementDiv).TokenType = gttEOF;
+    Stamp := LookAhead.Tokens.RemovalStamp;
+    LookAhead.KeepTokens(5);
+    Expect<Integer>(LookAhead.Tokens.Count).ToBe(5);
+    Expect<Integer>(LookAhead.Tokens.RemovalStamp).ToBe(Stamp);
+    LookAhead.KeepTokens(2);
+    Expect<Integer>(LookAhead.Tokens.Count).ToBe(2);
+    Expect<Integer>(LookAhead.Tokens.StoredCount).ToBe(5);
+    Expect<Boolean>(LookAhead.Tokens.RemovalStamp = Stamp).ToBe(False);
+    Expect<Integer>(LookAhead.ScanNextToken(
+      glgInputElementDiv).StartOffset).ToBe(4);
   finally
     LookAhead.Free;
     Lexer.Free;
   end;
 
-  Lexer := TGocciaLexer.Create('`a${ b } `', '<test>');
-  LookAhead := TGocciaLookAheadLexer.Create(Lexer);
+  // The parse's own lexer drops them, and scans them again.
+  Lexer := TGocciaLexer.Create('a b c d', '<test>');
   try
-    Probe(0, 2);
-    Expect<Integer>(LookAhead.KeptByParseTo).ToBe(-1);
+    repeat
+    until Lexer.ScanNextToken(glgInputElementDiv).TokenType = gttEOF;
+    Lexer.KeepTokens(2);
+    Expect<Integer>(Lexer.Tokens.Count).ToBe(2);
+    Expect<Integer>(Lexer.ScanNextToken(
+      glgInputElementDiv).StartOffset).ToBe(4);
   finally
-    LookAhead.Free;
     Lexer.Free;
   end;
 end;
