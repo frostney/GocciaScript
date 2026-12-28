@@ -54,7 +54,7 @@ define() {
 # unpacks it into <directory>.
 fetch() {
   local release=$1 sha256=$2 name=$3 dir=$work/$3
-  curl -fsSL --retry 3 -o "$dir.tar.gz" \
+  curl -fsSL --retry 3 --retry-all-errors -o "$dir.tar.gz" \
     "https://github.com/AFLplusplus/AFLplusplus/archive/refs/tags/${release}.tar.gz"
   # The record names the archive relative to the work directory, so no part
   # of TMPDIR goes into sha256sum's line-based input.

@@ -25,7 +25,7 @@ esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 url="https://github.com/unicode-org/icu/releases/download/release-${version}/${asset}"
-curl -fsSL --retry 3 -o "$work/$asset" "$url"
+curl -fsSL --retry 3 --retry-all-errors -o "$work/$asset" "$url"
 echo "$sha256  $work/$asset" | sha256sum -c - > /dev/null || {
   echo "::error::$asset does not have the pinned SHA-256" >&2
   exit 1
