@@ -15,6 +15,7 @@ All notable changes to GocciaScript are documented in this file.
 #### Several engines on one thread
 
 - A Pascal host can make any number of engines on one thread, each apart from the others, and a host function of one may call another ([guide](https://www.gocciascript.dev/docs/several-engines)). A second engine used to overwrite the first without an error (#3706).
+- One engine can also have further realms, each with a global object and web globals of its own, such as `URL`, `console` and events, for documents that run beside each other. `CreateHostRealm` makes one ([guide](https://www.gocciascript.dev/docs/raw-values#further-realms)) (#3726).
 
 #### Fixed
 
@@ -82,6 +83,7 @@ Code that worked in 0.22.0 can behave differently. Bytecode files keep their for
 
 ### 🚀 Added
 
+- feat(embedding): an engine can have further realms with the host's web globals of their own (#3726)
 - feat: build, test and format with lwpt instead of build.pas and format.pas, and fetch through its HTTP client (#3671)
 - feat(engine): let one thread hold several engines, each apart from the others (#3706)
 
