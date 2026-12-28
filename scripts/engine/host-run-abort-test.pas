@@ -1117,12 +1117,14 @@ const
     (Text: '"a".repeat(COUNT)'; Call: 'Map.prototype.has, new Map(), text'),
     (Text: '"a".repeat(COUNT)'; Call: 'Map.prototype.delete, new Map(), text'),
     (Text: '"a".repeat(COUNT)'; Call: 'Set.prototype.add, new Set(), text'),
-    { a Map has hashed the text. Its characters are then copied, or compared with a property name's equal ones }
-    (Text: '(t => (new Map([[t, 1]]), t))("b".repeat(COUNT))'; Call: 'Object.prototype.hasOwnProperty, {}, text'),
+    { a Map has hashed the text. Its characters are then copied into the key a proxy's trap gets or the registry
+      keeps, or compared with a property name's equal ones (a write made that name; a read of a text no object
+      holds makes no key, ADR 0389) }
+    (Text: '(t => (new Map([[t, 1]]), t))("b".repeat(COUNT))'; Call: 'Reflect.has, undefined, new Proxy({}, {}), text'),
     (Text: '(t => (new Map([[t, 1]]), t))("c".repeat(COUNT))'; Call: 'Symbol.for, undefined, text'),
-    (Text: '(t => (({})["d".repeat(COUNT)], new Map([[t, 1]]), t))("d".repeat(COUNT))'; Call: 'Object.prototype.hasOwnProperty, {}, text'),
+    (Text: '(t => (({})["d".repeat(COUNT)] = 1, new Map([[t, 1]]), t))("d".repeat(COUNT))'; Call: 'Object.prototype.hasOwnProperty, {}, text'),
     { the text is a property name already, and the symbol's key is a copy of it }
-    (Text: '(t => (({})[t], t))("e".repeat(COUNT))'; Call: 'Symbol, undefined, text')
+    (Text: '(t => (({})[t] = 1, t))("e".repeat(COUNT))'; Call: 'Symbol, undefined, text')
   );
 var
   I: Integer;

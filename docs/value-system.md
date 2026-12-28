@@ -214,6 +214,7 @@ The conversions that may run JavaScript are in `Goccia.VM`; those that cannot ar
 | `NumberToStr` | Number::toString | through the shared `Goccia.NumericText` unit |
 | `ToObjectV` | ES2026 §7.1.18 ToObject | makes a wrapper; throws for `undefined` and `null` |
 | `ToPropKey` | ES2026 §7.1.19 ToPropertyKey | returns the atom, or the symbol's key atom |
+| `ToReadKey` | ES2026 §7.1.19, for a read | `ToPropKey` that makes no atom: `nil` when the text has none, is no array index, and no object the read asks sees a key by its text ([ADR 0389](adr/0389-a-read-of-a-key-no-object-holds-makes-no-atom.md)) |
 | `ToBigIntV` | ToBigInt | |
 
 `ToPrimitiveHint` probes `@@toPrimitive` with GetMethod: a callable one is called with the hint string and must return a primitive, a present non-callable one throws `TypeError`, and an absent one falls through to `OrdinaryToPrimitive`. Binary `+` and `==` pass `phDefault`.
@@ -298,7 +299,7 @@ A delete leaves a hole, and once the holes outnumber the live entries in a list 
 
 ### Promises
 
-A promise is an `okPromise` object (`Goccia.Promise`): `Aux1` the result, `Aux2` its reactions (none, one, or an array), `Pad` the state, and an `OFlags` bit for `[[PromiseIsHandled]]`. Jobs are queued in one ring buffer, so queueing a job allocates nothing. An `await` reaction holds the suspended async function and resumes it directly.
+A promise is an `okPromise` object (`Goccia.Promise`): `Aux1` the result, `Aux2` its reactions (none, one, or an array), `Pad` the state, and an `OFlags` bit for `[[PromiseIsHandled]]`. Its reactions run as jobs on the [microtask queue](architecture.md#synchronous-microtask-queue). An `await` reaction holds the suspended async function and resumes it directly.
 
 ## Binary Data
 
@@ -311,7 +312,7 @@ A promise is an `okPromise` object (`Goccia.Promise`): `Aux1` the result, `Aux2`
 
 ## Realms
 
-A realm's intrinsics and global object live in threadvars while it runs: `ObjectProto`, `FunctionProto`, `ArrayProto`, `ErrorProto` and the rest in `Goccia.Core` and `Goccia.VM`, plus each built-in unit's own. `SwitchRealm` saves the running realm's values and loads another's; a function carries its realm in `Pad`, and a call to another realm's function switches to it for the call. `CreateRealm` reruns the built-ins' Init procedures for a new realm (ShadowRealm, `$262.createRealm`). Each threadvar that holds realm state is registered with `RealmVals` (or `RealmPtrs`, `RealmInts`) so the switch covers it. See [Adding a New Built-in Type](adding-built-in-types.md) for the registration a new built-in needs.
+A realm's intrinsics and global object live in threadvars while it runs: `ObjectProto`, `FunctionProto`, `ArrayProto`, `ErrorProto` and the rest in `Goccia.Core` and `Goccia.VM`, plus each built-in unit's own. `SwitchRealm` saves the running realm's values and loads another's; a function carries its realm in `Pad`, and a call to another realm's function switches to it for the call. `CreateRealm` reruns the built-ins' Init procedures for a new realm (ShadowRealm, `$262.createRealm`), and `CreateHostRealm` the host's web preludes too. Each threadvar that holds realm state is registered with `RealmVals` (or `RealmPtrs`, `RealmInts`) so the switch covers it. See [Adding a New Built-in Type](adding-built-in-types.md) for the registration a new built-in needs.
 
 ## GC Integration
 
