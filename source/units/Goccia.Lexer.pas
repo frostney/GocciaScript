@@ -235,6 +235,9 @@ type
     property Tokens: TGocciaTokenList read FTokens;
     property SourceCoordinates: TGocciaSourceCoordinates read FSourceCoordinates;
     property Source: string read FSource;
+    // The 0-based offset of the end of what is scanned, where the EOF token
+    // starts.
+    property EndOffset: Integer read FLimit;
     property SourceLines: TStringList read GetSourceLines;
     // Off by default. On, SourceLines is nil and an error holds no source, for
     // a caller that catches the errors of many scans: an error copies every

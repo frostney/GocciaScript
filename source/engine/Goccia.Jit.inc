@@ -2163,13 +2163,22 @@ begin
   end
   else if IsString(VB) and IsObject(VA) then
   begin
-    { a name as the key (babel's t.ALIAS_KEYS[type]): the megamorphic get cache }
-    if not AtomizeChecked(StrOf(VB), Key) then Exit(False);
-    Result := KeyedMegaGet(ObjOf(VA), VA, Key, V, Done);
-    if Done then
+    { a name as the key (babel's t.ALIAS_KEYS[type]): the megamorphic get cache. A text with no atom is missing
+      unless an object on the chain sees keys by their text (ToReadKey's test), and makes no atom (#3634) }
+    if not FindAtomChecked(StrOf(VB), Key) then Exit(False);
+    if Key <> nil then
     begin
-      if Result then VStack[Fr^.Base + A] := V;
-      Exit;
+      Result := KeyedMegaGet(ObjOf(VA), VA, Key, V, Done);
+      if Done then
+      begin
+        if Result then VStack[Fr^.Base + A] := V;
+        Exit;
+      end;
+    end
+    else if KeyHeldNowhere(VA, StrOf(VB), False) then
+    begin
+      VStack[Fr^.Base + A] := VUndefined;
+      Exit(True);
     end;
   end
   else if IsObject(VA) and IsPtr(VB) and (PCell(PtrOf(VB))^.Kind = ckSymbol) then
@@ -2984,8 +2993,9 @@ begin
            (O^.Elements^.Data[Idx] <> VHole) then Bool := True
         else
         begin
-          if not ToPropKey(R[B], Key) then Exit(False);
-          if not HasPropertyV(VStack[Fr^.Base + C], Key, Bool) then Exit(False);
+          if not ToReadKey(R[C], R[B], False, Key) then Exit(False);
+          { Key nil: held nowhere (Bool stays False) }
+          if (Key <> nil) and not HasPropertyV(VStack[Fr^.Base + C], Key, Bool) then Exit(False);
         end;
         VStack[Fr^.Base + A] := MkBool(Bool);
       end;
@@ -3012,8 +3022,9 @@ begin
         VStack[Fr^.Base + C] := VB;
         VStack[Fr^.Base + A + 1] := ArrayIterNextFnOf;
       end;
-    opArrPush: ArrayPush(ObjOf(R[A]), R[B]);
-    opArrHole: ArrayPush(ObjOf(R[A]), VHole);
+    { reserved first, as the interpreter's (#3655) }
+    opArrPush: if not ArrayPushChecked(ObjOf(R[A]), R[B]) then Exit(False);
+    opArrHole: if not ArrayPushChecked(ObjOf(R[A]), VHole) then Exit(False);
     opClose:
       begin
         CloseUpvals(Fr^.Base + A);
