@@ -36,7 +36,7 @@ type
 
 const
   { garbage enough to collect the young and the old }
-  LITTER = 'for (let i = 0; i < 20000; i++) globalThis.litter = { a: [i], b: "x" + i }; litter = null; ';
+  LITTER = 'for (const i of Array(20000).keys()) globalThis.litter = { a: [i], b: "x" + i }; litter = null; ';
 
 var
   CleanedUp: Integer;
@@ -159,7 +159,7 @@ begin
   AHost.V.Release(List);
   Check(CleanedUp = 0, 'a pointer in use was cleaned up');
   { the first half goes with its objects }
-  AHost.Ask('objects = objects.slice(150); ' + LITTER + 'for (let i = 0; i < 40; i++) new ArrayBuffer(8 << 20);');
+  AHost.Ask('objects = objects.slice(150); ' + LITTER + 'for (const i of Array(40).keys()) new ArrayBuffer(8 << 20);');
   AHost.Ask('1');
   Expect(IntToStr(CleanedUp), IntToStr(150 * 151 div 2), 'the pointers of the objects that are gone');
   List := AHost.Value('objects');
@@ -212,7 +212,7 @@ begin
   AHost.Engine.SetFetchHandler(H);
   AHost.V.Release(H);
   { more than are asked at a time }
-  R := AHost.Run('globalThis.got = []; for (let i = 10; i < 50; i++) fetch("https://api.example.com/" + i, { headers: { n: i } })' +
+  R := AHost.Run('globalThis.got = []; for (const i of [...Array(50).keys()].slice(10)) fetch("https://api.example.com/" + i, { headers: { n: i } })' +
     '.then(async (r) => { got.push(r.headers.get("n") + await r.text()) });');
   Check(R.Ok, 'the fetches: ' + string(R.ErrorMessage));
   Expect(AHost.Ask('got.sort(); got.length + got[0] + got[39]'), '4010104949', 'the answers');

@@ -87,7 +87,7 @@ fi
 # console lines go to the program's own streams when its config says so
 lines=$("$directory/library-test-loaded$suffix" "$directory/$library" --console 2> "$directory/console-errors.txt" | tr -d '\r')
 errors=$(tr -d '\r' < "$directory/console-errors.txt")
-if [[ "$lines" != $'a line\nand another' || "$errors" != 'an error' ]]; then
+if [[ "$lines" != $'a line\nInfo: and another' || "$errors" != 'Error: an error' ]]; then
   printf 'library-test.sh: the console wrote\n%s\nand to the standard error\n%s\n' "$lines" "$errors" >&2
   exit 1
 fi
