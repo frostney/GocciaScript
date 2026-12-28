@@ -1205,22 +1205,24 @@ begin
   SetRoundMode(rmNearest);
 end;
 
-function StartsWithTheUsualSettings: Boolean;
+{ what a thread that starts now begins with, as text }
+function SettingsOfANewThread: string;
 var Thread: TSettingsThread;
 begin
   Thread := TSettingsThread.Create(False);
   try
     Thread.WaitFor;
-    Result := (Thread.Mask = USUAL_MASK) and (Thread.Rounding = rmNearest);
+    Result := Format('mask %x, rounding %d', [LongWord(Thread.Mask), Ord(Thread.Rounding)]);
   finally
     Thread.Free;
   end;
 end;
 
 { making an engine, and a clone's following of one, masks the exceptions on its own thread: a thread that starts later
-  gets neither that mask nor the host's rounding }
+  gets neither that mask nor the host's rounding, but what it would have started with before. (On 64-bit Windows that is
+  never what Free Pascal stored: the system gives each thread the processor's own settings after the runtime set it up) }
 procedure CheckLaterThreads;
-var Mask: TFPUExceptionMask; Rounding: TFPURoundingMode; Host: THost; Made, Cloned: Boolean;
+var Mask: TFPUExceptionMask; Rounding: TFPURoundingMode; Host: THost; Before, After: string; Cloned: Boolean;
 begin
   Mask := GetExceptionMask;
   Rounding := GetRoundMode;
@@ -1229,16 +1231,17 @@ begin
     { the usual settings for the threads to come, and the host's here }
     SetExceptionMask([exPrecision]);
     SetRoundMode(rmUp);
-    StartsWithTheUsualSettings;
+    SettingsOfANewThread;
+    Before := SettingsOfANewThread;
     Host := THost.Create;
-    Made := StartsWithTheUsualSettings;
+    After := SettingsOfANewThread;
     Cloned := Host.Engine.Cloned;
   finally
     SetExceptionMask(Mask);
     SetRoundMode(Rounding);
     Host.Free;
   end;
-  Check(Made, 'an engine that is made should leave the settings of later threads alone');
+  Expect(After, Before, 'the settings of a thread that starts after an engine is made');
   Check(Cloned = (EngineCloningSupported and (GetEnvironmentVariable('GOCCIA_CLONE') = '1')),
     'GOCCIA_CLONE=1 should clone the engine');
 end;
