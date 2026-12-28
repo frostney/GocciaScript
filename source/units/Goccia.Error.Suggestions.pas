@@ -105,6 +105,7 @@ const
   SSuggestAwaitInAsyncBody = 'Await the value in the body of an async function';
   SSuggestValidAssignmentTarget = 'Only variables and properties can be assigned to';
   SSuggestValidIncrementTarget = 'Only variables and properties can be incremented or decremented (e.g., x++ or obj.x--)';
+  SSuggestParenthesizeUpdate = 'Wrap the update in parentheses to use its result, e.g. (x++).toString()';
 
   // Enums
   SSuggestEnumName = 'Enums require a name: enum MyEnum { ... }';
@@ -187,6 +188,7 @@ const
   SSuggestDestructuringArrayOrObject = 'Use array destructuring [a, b] or object destructuring { x, y }';
   SSuggestDestructuringInvalidTarget = 'Destructuring targets must be variables or properties, not expressions';
   SSuggestDestructuringRestLast = 'Nothing may follow a rest element or rest property: remove what comes after it';
+  SSuggestRestElementDefault = 'A rest element or rest property takes what is left and has no default: remove the "= value"';
   SSuggestObjectPatternPropertyName = 'Use: { name }, { name: alias }, or { name = default }';
 
   // Control flow
