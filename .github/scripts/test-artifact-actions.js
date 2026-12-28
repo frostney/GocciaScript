@@ -512,6 +512,11 @@ test('jobs that build main check out the commit the pull request is merged into'
       assert.equal(git('rev-parse', 'HEAD'), main, `${jobId} builds the main the pull request is merged into`);
     }
 
+    // The pull request's side: checked out with no ref, a run builds the merge commit.
+    const build = pr.get('build').steps[0];
+    assert.match(build.uses, /^actions\/checkout@/, 'build checks out first');
+    assert.equal(build.with.ref, undefined, 'build builds the merge commit');
+
     const report = pr.get('jetstream-report').steps.find(s => /--goccia-baseline-commit/.test(s.run || '')).run;
     assert.match(report, /^main_commit="\$\(git rev-parse --verify "\$GITHUB_SHA\^1"\)"/m);
     assert.match(report, /--goccia-baseline-commit "\$main_commit"/, 'the JetStream report names the commit build-main built');
