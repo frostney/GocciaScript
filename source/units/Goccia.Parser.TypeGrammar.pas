@@ -9,10 +9,9 @@ unit Goccia.Parser.TypeGrammar;
 // It reads the runs of a declaration that is erased whole too (ADR 0356): a
 // type alias's type, a type parameter or type argument list, an interface's
 // body, and what an ambient variable, function or class declares, each from
-// the context that says what may start it. Nothing in those runs runs, so an
-// ambient initializer is a literal or an enum member, an ambient class's
-// members have no bodies, decorators or static blocks, and, since no
-// token-level check has read an expression there, a parameter's default is
+// the context that says what may start it. Nothing in an ambient declaration
+// runs, so its initializer is a literal or an enum member, an ambient class's
+// members have no bodies, decorators or static blocks, a parameter's default is
 // refused and a computed property name is a literal or a name and its
 // members, as TypeScript's checker requires (TS1039, TS1183, TS2371, TS1169).
 //
@@ -393,6 +392,7 @@ type
     OwedGreater: Integer;
     OwedLess: Integer;
     OwedAssign: Boolean;
+    DefaultCount: Integer;
   end;
 
   // What a look ahead in an expression that fails leaves behind
@@ -475,9 +475,11 @@ type
     // first time a group is stepped over, so each step is one look up.
     FScratch: PGocciaTypeGrammarScratch;
     FGroupEndsKnown: Boolean;
-    // The first closer in the run that is not of the kind of the bracket it
-    // would close, or -1; computed with the group ends.
+    // The first closer in the run that closes nothing or a bracket of another
+    // kind, or -1; computed with the group ends.
     FMismatchedCloser: Integer;
+    // The last bracket in the run that nothing closes, or -1, likewise.
+    FUnclosedOpener: Integer;
     // The run is an ambient declaration's (ADR 0356), which runs nothing: a
     // parameter in it takes no default, and ReadComputedName limits its
     // computed property names. Any expression may stand in another run's.
@@ -530,6 +532,7 @@ type
     procedure ComputeGroupEnds;
     procedure SkipGroup;
     procedure SkipBody;
+    function HasUnpairedBracket(out AError: TGocciaTypeGrammarError): Boolean;
 
     function Describe(const AIndex: Integer): string;
     function DescribeUnexpected(const AIndex: Integer): string;
@@ -597,6 +600,8 @@ type
     procedure ReadPropertyName;
     procedure SkipComputedName;
     procedure SkipComputedNameExpression;
+    procedure ReadHoldingNoStatementEnd(const APiece: TTypeGrammarPiece;
+      const AWhat, AWhere: string);
     procedure ReadComputedName;
     procedure ReadMemberEnd(const AName: Integer);
     procedure ReadTypeParameters(const AAllowEmpty: Boolean = False);
@@ -654,13 +659,13 @@ type
     function ReadUnary: Boolean;
     procedure ReadSimpleUnary;
     function ReadUpdate: Boolean;
-    procedure ReadLeftHandSide;
+    procedure ReadLeftHandSide(const AInDecorator: Boolean = False);
     procedure ReadPrimary;
     procedure ReadSplitRegex;
     procedure ReadNameAfterDot;
-    procedure ReadMemberRest(const AAllowOptionalChain: Boolean;
+    procedure ReadMemberRest(const AAllowOptionalChain, AInDecorator: Boolean;
       var AInChain: Boolean);
-    procedure ReadCallRest(var AInChain: Boolean);
+    procedure ReadCallRest(const AInDecorator: Boolean; var AInChain: Boolean);
     function TryReadExpressionTypeArguments: Boolean;
     function CanFollowTypeArguments: Boolean;
     procedure ReadArguments;
@@ -1181,6 +1186,7 @@ begin
   Result.OwedGreater := FOwedGreater;
   Result.OwedLess := FOwedLess;
   Result.OwedAssign := FOwedAssign;
+  Result.DefaultCount := FScratch^.DefaultCount;
 end;
 
 procedure TTypeGrammarReader.Reset(const AMark: TTypeGrammarMark);
@@ -1189,6 +1195,7 @@ begin
   FOwedGreater := AMark.OwedGreater;
   FOwedLess := AMark.OwedLess;
   FOwedAssign := AMark.OwedAssign;
+  FScratch^.DefaultCount := AMark.DefaultCount;
   Sync;
 end;
 
@@ -1591,7 +1598,12 @@ begin
           Inc(Top);
         end;
       gttRightParen, gttRightBracket, gttRightBrace:
-        if Top > 0 then
+        if Top = 0 then
+        begin
+          if FMismatchedCloser < 0 then
+            FMismatchedCloser := I;
+        end
+        else
         begin
           Dec(Top);
           FScratch^.GroupEnds[FScratch^.Stack[Top] - FStart] := I + 1;
@@ -1604,7 +1616,40 @@ begin
       ;
     end;
   end;
+  FUnclosedOpener := -1;
+  if Top > 0 then
+    FUnclosedOpener := FScratch^.Stack[Top - 1];
   FGroupEndsKnown := True;
+end;
+
+// Whether a run that nests too deep to be read holds a bracket that does not
+// pair, the one check left for it, which AError then says.
+function TTypeGrammarReader.HasUnpairedBracket(
+  out AError: TGocciaTypeGrammarError): Boolean;
+begin
+  if not FGroupEndsKnown then
+    ComputeGroupEnds;
+  Result := True;
+  AError.Suggestion := SSuggestMatchTypeBrackets;
+  if FMismatchedCloser >= 0 then
+  begin
+    AError.TokenIndex := FMismatchedCloser;
+    AError.Message := Format('Unexpected %s in type syntax',
+      [Describe(FMismatchedCloser)]);
+  end
+  else if FUnclosedOpener >= 0 then
+  begin
+    AError.TokenIndex := FUnclosedOpener;
+    AError.Message := Format('Unclosed %s in type syntax',
+      [Describe(FUnclosedOpener)]);
+  end
+  else
+  begin
+    AError.TokenIndex := -1;
+    AError.Message := '';
+    AError.Suggestion := '';
+    Result := False;
+  end;
 end;
 
 // Steps over the group the current token opens, to just past its closer, or
@@ -3143,24 +3188,60 @@ begin
   Next;
   RefuseNonExpressionStart;
   RefuseIncompleteComputedName;
-  // One look for a ';' from the outermost expression covers the names and
-  // defaults nested in it, so each token is looked at once.
-  if FExpressionDepth = 0 then
-  begin
-    FPosition := Start;
-    Sync;
-    SkipGroup;
-    RefuseStatementEnd(Start + 1, FPosition - 1, '"]"',
-      'after a computed property name');
-  end;
   FPosition := Start;
   Sync;
-  ReadExpressionInType(tgpBracketed);
+  ReadHoldingNoStatementEnd(tgpBracketed, '"]"',
+    'after a computed property name');
 end;
 
-// A computed property name in a declaration that is erased whole, where no
-// token-level check has read its expression: TypeScript's checker requires
-// one in an interface, an object type or an ambient class to have a literal
+// Reads an expression in the type, from the '[' or the '=' before it, and
+// looks for a ';' in what it read, up to the token it fails at, or in the rest
+// of the brackets around it where it nests too deep to be read. The look of
+// the outermost expression covers the names and defaults nested in it, so each
+// token is looked at once.
+procedure TTypeGrammarReader.ReadHoldingNoStatementEnd(
+  const APiece: TTypeGrammarPiece; const AWhat, AWhere: string);
+var
+  Start, Last: Integer;
+begin
+  if FExpressionDepth > 0 then
+  begin
+    ReadExpressionInType(APiece);
+    Exit;
+  end;
+  Start := CurrentIndex;
+  try
+    ReadExpressionInType(APiece);
+  except
+    on E: ETypeGrammarFault do
+    begin
+      RefuseStatementEnd(Start + 1, Min(E.TokenIndex + 1, FEnd), AWhat, AWhere);
+      raise;
+    end;
+    on ETypeGrammarTooDeep do
+    begin
+      if not FGroupEndsKnown then
+        ComputeGroupEnds;
+      Last := Start + 1;
+      while (Last < FEnd) and not (FTokens.At(Last).TokenType in
+            [gttRightParen, gttRightBracket, gttRightBrace]) do
+        if FScratch^.GroupEnds[Last - FStart] > 0 then
+          Last := FScratch^.GroupEnds[Last - FStart]
+        else
+          Inc(Last);
+      RefuseStatementEnd(Start + 1, Last, AWhat, AWhere);
+      raise;
+    end;
+  end;
+  // The ';' may stand right after a default, but not in a key's place.
+  Last := FPosition;
+  if APiece = tgpDefault then
+    Last := Min(FPosition + 1, FEnd);
+  RefuseStatementEnd(Start + 1, Last, AWhat, AWhere);
+end;
+
+// A computed property name in an ambient declaration: TypeScript's checker
+// requires one in an interface, an object type or an ambient class to have a literal
 // or a `unique symbol` type (TS1166, TS1169, TS1170), which a string, a
 // number, a template with no substitution or a name and its members read by
 // '.' or by '[' and a string or a number has, `[Symbol.iterator]`. Anything
@@ -3501,26 +3582,12 @@ begin
   if FAmbient then
     Fail('A parameter of an ambient declaration takes no default',
       SSuggestAmbientParameterDefault);
-  // A default inside an expression, an arrow function's parameter's, is
-  // checked for a ';' with that expression.
-  if FExpressionDepth > 0 then
-  begin
-    ReadExpressionInType(tgpDefault);
-    Exit;
-  end;
   Start := CurrentIndex;
-  try
-    ReadExpressionInType(tgpDefault);
-  except
-    on E: ETypeGrammarFault do
-    begin
-      RefuseStatementEnd(Start + 1, Min(E.TokenIndex + 1, FEnd), '","',
-        'after a default');
-      raise;
-    end;
-  end;
-  RefuseStatementEnd(Start + 1, Min(FPosition + 1, FEnd), '","',
-    'after a default');
+  ReadHoldingNoStatementEnd(tgpDefault, '","', 'after a default');
+  // A default inside an expression, an arrow function's parameter's, is that
+  // expression's.
+  if FExpressionDepth > 0 then
+    Exit;
   if not AtEnd and not (TypeAt in [gttComma, gttRightParen, gttRightBracket,
      gttRightBrace]) then
     FailInExpression;
@@ -4604,7 +4671,7 @@ begin
     Exit;
   end;
   InChain := False;
-  ReadCallRest(InChain);
+  ReadCallRest(False, InChain);
 end;
 
 // parseUnaryExpressionOrHigher: a prefix operator's operand takes no `**`
@@ -4678,7 +4745,7 @@ begin
 end;
 
 // parseLeftHandSideExpressionOrHigher.
-procedure TTypeGrammarReader.ReadLeftHandSide;
+procedure TTypeGrammarReader.ReadLeftHandSide(const AInDecorator: Boolean);
 var
   InChain: Boolean;
 begin
@@ -4704,9 +4771,9 @@ begin
   else
   begin
     ReadPrimary;
-    ReadMemberRest(True, InChain);
+    ReadMemberRest(True, AInDecorator, InChain);
   end;
-  ReadCallRest(InChain);
+  ReadCallRest(AInDecorator, InChain);
   Leave;
 end;
 
@@ -4822,9 +4889,11 @@ begin
 end;
 
 // parseMemberExpressionRest. AInChain is set once a '?.' has started an
-// optional chain, which takes no private name (TS18030).
+// optional chain, which takes no private name (TS18030). A decorator's own
+// expression takes no '[' outside such a chain's step: the '[' after `@a` is a
+// member's computed name (inDecoratorContext).
 procedure TTypeGrammarReader.ReadMemberRest(
-  const AAllowOptionalChain: Boolean; var AInChain: Boolean);
+  const AAllowOptionalChain, AInDecorator: Boolean; var AInChain: Boolean);
 var
   Optional, Instantiated, WasInstantiated: Boolean;
 begin
@@ -4860,7 +4929,7 @@ begin
       ReadNameAfterDot;
       Continue;
     end;
-    if TypeAt = gttLeftBracket then
+    if (TypeAt = gttLeftBracket) and (Optional or not AInDecorator) then
     begin
       ReadOnce(tgpBracketed);
       Continue;
@@ -4903,13 +4972,14 @@ begin
 end;
 
 // parseCallExpressionRest.
-procedure TTypeGrammarReader.ReadCallRest(var AInChain: Boolean);
+procedure TTypeGrammarReader.ReadCallRest(const AInDecorator: Boolean;
+  var AInChain: Boolean);
 var
   Optional, Arguments: Boolean;
 begin
   while True do
   begin
-    ReadMemberRest(True, AInChain);
+    ReadMemberRest(True, AInDecorator, AInChain);
     Optional := False;
     Arguments := False;
     if TypeAt = gttOptionalChaining then
@@ -5217,7 +5287,7 @@ begin
     ReadTypeOrTypePredicate;
   end;
   if TypeAt <> gttLeftBrace then
-    FailInExpression;
+    FailExpected('"{"', 'before a function''s body');
   SkipBody;
 end;
 
@@ -5300,7 +5370,7 @@ begin
     until False;
   end;
   if TypeAt <> gttLeftBrace then
-    FailInExpression;
+    FailExpected('"{"', 'before a class''s body');
   SkipBody;
 end;
 
@@ -5310,7 +5380,7 @@ begin
   while TypeAt = gttAt do
   begin
     Next;
-    ReadLeftHandSide;
+    ReadLeftHandSide(True);
   end;
 end;
 
@@ -5352,7 +5422,7 @@ begin
   end;
   InChain := False;
   ReadPrimary;
-  ReadMemberRest(False, InChain);
+  ReadMemberRest(False, False, InChain);
   if TypeAt = gttOptionalChaining then
     FailInExpression;
   if TypeAt = gttLeftParen then
@@ -5389,6 +5459,7 @@ function TypeGrammarAccepts(const ATokens: TGocciaTokenList;
   var AScratch: TGocciaTypeGrammarScratch): Boolean;
 var
   Reader: TTypeGrammarReader;
+  Error: TGocciaTypeGrammarError;
 begin
   Result := True;
   if AStartIndex >= AEndIndex then
@@ -5401,7 +5472,7 @@ begin
     on ETypeGrammarFault do
       Result := False;
     on ETypeGrammarTooDeep do
-      Result := True;
+      Result := not Reader.HasUnpairedBracket(Error);
   end;
 end;
 
@@ -5432,7 +5503,7 @@ begin
       AError.Suggestion := E.Suggestion;
     end;
     on ETypeGrammarTooDeep do
-      Result := True;
+      Result := not Reader.HasUnpairedBracket(AError);
   end;
 end;
 

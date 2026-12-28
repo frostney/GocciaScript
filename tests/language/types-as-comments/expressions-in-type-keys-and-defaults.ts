@@ -118,18 +118,23 @@ describe("whole expressions in a type's keys and defaults", () => {
   test("an arrow function's parameter named await, and one that returns a function type", () => {
     let v1: { [await => a]: 1; [a ? (): (x: string) => A<B>=>a : b]: 2 } = null as any;
     let v2: (p = await => a, q = a ? (): (x: string) => A<B>=>a : b) => void = () => {};
-    let v3 = null as { [a ? (): (x: string) => A<B>=>a : b]: 1 };
+    let v3 = null as { [a ? (): (x: string) => A<B>=>a : b]: 1; [await => a]: 2 };
+    type T1 = { [await => a]: 1; [a ? (): (x: string) => A<B>=>a : b]: 2 };
+    interface I1 { [await => a]: 1; [a ? (): (x: string) => A<B>=>a : b]: 2 }
     expect([v1, typeof v2, v3]).toEqual([null, "function", null]);
     expect(f<{ [a ? (): (x: string) => A<B>=>a : b]: 1 }>(1)).toBe(1);
+    expect(f<{ [await => a]: 1 }>(2)).toBe(2);
   });
 
   test("a type argument list that opens with '<<' or holds a default", () => {
     let v1: { [f<<T>(x: T) => T>(1)]: 1; [f<(p = a) => void>(1)]: 2 } = null as any;
     let v2: (p = f<<T>(x: T) => T, 1>(1), q = f<(p = a) => void>(1)) => void = () => {};
-    let v3 = null as { [f<<T>(x: T) => T>(1)]: 1 };
+    let v3 = null as { [f<<T>(x: T) => T>(1)]: 1; [f<(p = a) => void>(1)]: 2 };
+    interface I1 { [f<<T>(x: T) => T>(1)]: 1; [f<(p = a) => void>(1)]: 2 }
     type T1 = { [f<<T>(x: T) => T>(1)]: 1; [f<(p = a) => void>(1)]: 2 };
     expect([v1, typeof v2, v3]).toEqual([null, "function", null]);
     expect(f<{ [f<<T>(x: T) => T>(1)]: 1 }>(1)).toBe(1);
+    expect(f<{ [f<(p = a) => void>(1)]: 1 }>(2)).toBe(2);
   });
 
   test("two divisions after any type argument list, and one", () => {

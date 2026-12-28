@@ -3005,11 +3005,11 @@ console.log("Code inside or beside a type...");
       { desc: "a ';' in an object literal joined to an asserted type by '^'", source: "let a: (x = n as Foo ^ { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 30 },
       { desc: "a ';' in an object literal searched for an asserted type", source: "let a: (x = n as Foo in { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 31 },
       { desc: "a ';' in an object literal after an asserted type and instanceof", source: "let a: (x = n as Foo instanceof { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 39 },
-      { desc: "a ';' in an object literal subtracted inside an asserted type's parentheses", source: "let a: (x = n as (Foo - { a: 1; b: n++ })) => void = null;", message: 'Unexpected "-" after the type "Foo"', column: 23 },
-      { desc: "a ';' in an object literal added inside an asserted tuple", source: "let a: (x = n as [Foo + { a: 1; b: n++ }]) => void = null;", message: 'Unexpected "+" after the type "Foo"', column: 23 },
+      { desc: "an object literal subtracted inside an asserted type's parentheses", source: "let a: (x = n as (Foo - { a: 1; b: n++ })) => void = null;", message: 'Unexpected "-" after the type "Foo"', column: 23 },
+      { desc: "an object literal added inside an asserted tuple", source: "let a: (x = n as [Foo + { a: 1; b: n++ }]) => void = null;", message: 'Unexpected "+" after the type "Foo"', column: 23 },
       { desc: "a ';' in an object literal at the end of a chain of comparisons", source: "let a: (x = n < 1 > { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 27 },
-      { desc: "a ';' in braces after an asserted type's type arguments", source: "let a: (x = n as Foo<Bar> { a: 1; b: n++ }) => void = null;", message: 'Unexpected "{" in expression', column: 27 },
-      { desc: "a ';' in braces after an asserted type's name", source: "let a: (x = n as Foo { a: 1; b: n++ }) => void = null;", message: 'Unexpected "{" in expression', column: 22 },
+      { desc: "braces after an asserted type's type arguments", source: "let a: (x = n as Foo<Bar> { a: 1; b: n++ }) => void = null;", message: 'Unexpected "{" in expression', column: 27 },
+      { desc: "braces after an asserted type's name", source: "let a: (x = n as Foo { a: 1; b: n++ }) => void = null;", message: 'Unexpected "{" in expression', column: 22 },
       { desc: "a ';' in an object literal between two shifts", source: "let a: (x = n << { a: 1; b: n++ } >> 2) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 24 },
       { desc: "a ';' in an object literal compared in a class's property", source: "let a: (x = [{ class: n < 1 > { a: 1; b: n++ } }]) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 37 },
       { desc: "a ';' in an object literal in a default inside an asserted function type", source: "let a: (x = n as (y = { a: 1; b: n++ }) => void) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 29 },
@@ -8825,7 +8825,7 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     {
       desc: "assignment operator after unparenthesized assertion in parameter default is rejected",
       source: 'let v: (x = a as number /= b) => number = () => 1;\n',
-      message: 'Unexpected "/=" after asserted type',
+      message: 'Unexpected "/=" in expression',
       line: 1,
       column: 25,
     },
@@ -8848,9 +8848,9 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     {
       desc: "unparenthesized void return-typed arrow after '+' in parameter default is rejected",
       source: 'let v: (x = a + (): void => 1) => number = () => 1;\n',
-      message: 'Unexpected "=>" in expression',
+      message: 'Expected expression',
       line: 1,
-      column: 26,
+      column: 18,
     },
     {
       desc: "top-level colon after asserted type without '?' in computed key is rejected",
@@ -8883,7 +8883,7 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     {
       desc: "assignment operator after unparenthesized satisfies assertion in parameter default is rejected",
       source: 'let v: (x = a satisfies number = b) => number = () => 1;\n',
-      message: 'Unexpected "=" after asserted type',
+      message: 'Unexpected "=" in expression',
       line: 1,
       column: 32,
     },
@@ -8897,14 +8897,14 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     {
       desc: "unparenthesized return-typed arrow after binary operator inside as assertion is rejected",
       source: 'const x = 1 as (y = a + (z: number): number => z) => number;\n',
-      message: 'Unexpected "=>" in expression',
+      message: 'Unexpected ":" in expression',
       line: 1,
-      column: 45,
+      column: 27,
     },
     {
       desc: "assignment after unparenthesized assertion inside as assertion default is rejected",
       source: 'const x = 1 as (y = a as number /= b) => number;\n',
-      message: 'Unexpected "/=" after asserted type',
+      message: 'Unexpected "/=" in expression',
       line: 1,
       column: 33,
     },
@@ -8925,14 +8925,14 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     {
       desc: "unparenthesized return-typed arrow after '<' inside satisfies assertion is rejected",
       source: 'const x = 1 satisfies (y = a < (z: number): number => z) => number;\n',
-      message: 'Unexpected "=>" in expression',
+      message: 'Unexpected ":" in expression',
       line: 1,
-      column: 52,
+      column: 34,
     },
     {
       desc: "assignment after unparenthesized satisfies assertion inside satisfies default is rejected",
       source: 'const x = 1 satisfies (y = a satisfies number = b) => number;\n',
-      message: 'Unexpected "=" after asserted type',
+      message: 'Unexpected "=" in expression',
       line: 1,
       column: 47,
     },
@@ -8953,14 +8953,14 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     {
       desc: "unparenthesized return-typed arrow after '+' inside generic arrow type parameter is rejected",
       source: 'const f = <T = (y = a + (z: number): number => z) => number>(x: T) => x;\n',
-      message: 'Unexpected "=>" in expression',
+      message: 'Unexpected ":" in expression',
       line: 1,
-      column: 45,
+      column: 27,
     },
     {
       desc: "assignment after unparenthesized assertion inside generic arrow type parameter is rejected",
       source: 'const f = <T = (y = a as number /= b) => number>(x: T) => x;\n',
-      message: 'Unexpected "/=" after asserted type',
+      message: 'Unexpected "/=" in expression',
       line: 1,
       column: 33,
     },
@@ -8988,9 +8988,9 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     {
       desc: "unparenthesized arrow with function return type after '+' in parameter default is rejected",
       source: 'let v: (x = a + (): () => void => 1) => number = () => 1;\n',
-      message: 'Unexpected "=>" in expression',
+      message: 'Expected expression',
       line: 1,
-      column: 32,
+      column: 18,
     },
   ] as const;
 
@@ -9084,7 +9084,7 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     const keyofPath = join(tmp, "keyof-without-body.ts");
     writeFileSync(keyofPath, "let f: (x = function (): keyof {}) => void;\n");
     assertSyntaxError("", "a return type keyof {} with no function body after it", ["--compat-function", keyofPath], {
-      message: 'Expected "{" before function body',
+      message: 'Expected "{" before a function\'s body, found ")"',
       line: 1,
       column: 34,
     });
@@ -18554,12 +18554,17 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
       ["a member after a second '/'", "let v: { [a<b>/x/.test(c)]: 1 };", "Expected expression", 18],
       ["a default after a class with type parameters", "let v: (p = class<T> {}, q = a.) => void;", 'Expected property name after "."', 32],
       ["a character that starts no token in a group in an asserted key", "let v: { [a as { [(a#)]: 1 }]: 1 };", "Unexpected character: #", 21],
-      ["an assignment to a shift", "let v: (p = a <<b>>= a, q = 1) => void;", 'Unexpected ">>=" in expression', 19],
+      // A decorator's expression takes no '[' (TS1109): one starts a member's
+      // computed name.
+      ["an element access in a decorator", "let v: { [@a['b'] class {}]: 1 };", "Expected expression", 13],
+      // The error that stands first, as in TypeScript (TS1005).
+      ["two operands before a ';' in a key", "type V = { [a b; c]: 1 };", 'Unexpected "b" in expression', 15],
+      ["an assignment to a shift", "let v: (p = a <<b>>= a, q = 1) => void;", 'Unexpected ">>=" in expression', 18],
       ["a member after a type argument list", "let v: (p = a<b, c>.d) => void;", 'Unexpected "." in expression', 20],
       // A body in the expression is stepped over, but its brackets have to
       // match (TS1128), in a declaration erased whole too.
       ["a bracket in an arrow function's body closed by another kind", "type V = { [() => { )]: 1 };", 'Unexpected ")" in type syntax', 21],
-      ["a bracket in a class's body closed by another kind", "interface I { [class { ]]: 1 }", 'Unexpected "]" in type syntax', 24],
+      ["a bracket in a class's body closed by another kind", "interface I { [class { ]]: 1 }", 'Unclosed "{" in type syntax', 13],
       ["'>>=' after two lists", "let v: { [a<b<c>>=c]: 1 };", 'Unexpected ">>=" in expression', 16],
       // The types inside an expression keep the grammar's rules, as
       // TypeScript's parser does: an escaped keyword (TS1260) and `in` as a
@@ -18595,6 +18600,11 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
       // A '/' after a '}' could start a regular expression, so each level looks
       // for the bracket that closes its own (#3773).
       ["120 levels of arrow functions, templates and asserted keys after a '}' and a '/' that nothing closes", "let v: { [" + "{} / a ? (x): { [`${a as { [".repeat(40) + "a;", 'Unclosed "[" in type syntax'],
+      // Past the type grammar's own depth limit the brackets and a ';' are still
+      // checked: code after either would be erased.
+      ["a ')' left out 9,000 levels deep in a type alias", `type T = { [${"(".repeat(9_000)}a${")".repeat(8_999)}]: 1 };`, 'Unexpected "]" in type syntax'],
+      ["a '(' that nothing closes 9,000 levels deep in a type alias", `type T = [(p = ${"(".repeat(9_000)}a${")".repeat(8_999)}`, "Unclosed \"(\" in type syntax"],
+      ["a ';' after a default 9,000 levels deep", `let v: (p = ${"(".repeat(9_000)}a${")".repeat(9_000)}; f(1)) => void;`, 'Expected "," after a default, found ";"'],
       ["a key past the depth limit in a call's list", `f<{ [${parentheses(12_000)} +]: 1 }>(1);`, "Nesting exceeds the supported limit of 1024 levels"],
     ] as const) {
       writeFileSync(path, `${header}${source}\nconsole.log("ran");\n`);
@@ -18662,7 +18672,7 @@ const work = (text) => {
       ["keys in the bounds of generic arrow functions around a stray ')'", 60, true, { ...inKey, open: "(<T extends { [", inner: "a)", close: "]: 1 }>(x: T) => 1)" }],
       ["keys in the superclass's type arguments of classes around a stray ')'", 60, true, { ...inKey, open: "class extends f<{ [", inner: "a)", close: "]: 1 }> {}" }],
       ["keys in an optional call's type arguments that nothing closes", 60, true, { ...inKey, open: "f?.<{ [", inner: "a", close: "" }],
-      ["classes with type arguments in their superclass in templates", 60, false, { ...inKey, open: "`${class extends f<{ [", inner: "1", close: "]: 1 }> {}}`" }],
+      ["classes with type arguments in their superclass in templates", 30, false, { ...inKey, open: "`${class extends f<{ [", inner: "1", close: "]: 1 }> {}}`" }],
     ] as [string, number, boolean, NestedText][])
       expectGrowsLinearly(`nested ${label}`, tmp, growth(shape, refused), size, { bound: 1.8, timeout: 180_000 });
   } finally {
@@ -18675,7 +18685,9 @@ const work = (text) => {
   console.log("A bracket that does not match is refused in an expression among types, whatever type syntax is around it...");
   // The scan that reads type syntax inside brackets (#3643) counts them without
   // their kinds, and nothing parses the superclass of an ambient class after it.
-  const cases: ReadonlyArray<readonly [string, string, string, number]> = [
+  // The type grammar reports the last three, in the key of a declaration that is
+  // erased whole.
+  const cases: ReadonlyArray<readonly [string, string, string, number, string?]> = [
     ["an asserted type ended by a parenthesis in a bracket", "declare class A extends f((x as Q[)) {}", ")", 35],
     ["an asserted type ended in a brace, then a division", "declare class A extends f((x as Q[{) / k) {}", ")", 36],
     ["a parenthesis closed by a bracket after a division", "declare class A extends f((new Box<number> / 2]) {}", "]", 47],
@@ -18684,16 +18696,16 @@ const work = (text) => {
     ["a return type that closes the wrong bracket", "declare class A extends f((function (): (a] [b) 1)) {}", "]", 43],
     ["a computed key in an annotation", "let v: { [(new Box<number> / 2]]: T };", "]", 31],
     ["a parameter's default in a function type", "let v: (p: number = [new Box<number> / 2)) => void;", ")", 41],
-    ["a computed key in a type alias", "type A = { [(new Box<number> / 2]: T };", "]", 33],
-    ["a computed key in an interface", "interface A { m(p: { [(x as Array<number> / 2]: T }): void }", "]", 46],
-    ["a computed key that a parenthesis ends in an interface", "interface A { [new Box<number> / 2): T }", ")", 35],
+    ["a computed key in a type alias", "type A = { [(new Box<number> / 2]: T };", "]", 33, "expression"],
+    ["a computed key in an interface", "interface A { m(p: { [(x as Array<number> / 2]: T }): void }", "]", 46, "expression"],
+    ["a computed key that a parenthesis ends in an interface", "interface A { [new Box<number> / 2): T }", ")", 35, "expression"],
   ];
   const tmp = mkdtemp("goccia-erased-brackets-");
   try {
     const path = join(tmp, "case.ts");
-    for (const [desc, source, token, column] of cases) {
+    for (const [desc, source, token, column, place = "type syntax"] of cases) {
       writeFileSync(path, `${source}\n`);
-      assertSyntaxError("", desc, [path], { message: `Unexpected "${token}" in type syntax`, line: 1, column });
+      assertSyntaxError("", desc, [path], { message: `Unexpected "${token}" in ${place}`, line: 1, column });
     }
   } finally {
     clean(tmp);

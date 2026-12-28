@@ -646,7 +646,7 @@ end;
 function TGocciaLexer.ScansGoalSensitiveToken: Boolean;
 begin
   Result := (FStart >= 1) and (FStart <= Length(FSource)) and
-    (FSource[FStart] in ['/', '}']);
+    CharInSet(FSource[FStart], ['/', '}']);
 end;
 
 function TGocciaLexer.GetSourceLines: TStringList;

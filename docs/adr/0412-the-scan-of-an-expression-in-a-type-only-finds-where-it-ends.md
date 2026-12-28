@@ -35,10 +35,13 @@ functions in conditionals, templates and asserted types, exponentially: 40 level
   steps over a key by its brackets and over a default by that end. When both refuse the type, the error that stands first
   is reported, as ADR 0344 decides.
 - **A type argument list in the expression ends as TypeScript's parser ends it**
-  (`canFollowTypeArgumentsInExpression`), in JavaScript files too. In code that runs, `a < b > /c/d` stays a comparison
-  with a regular expression, but nothing in a type runs, so a `/` after the list divides.
-- **A body that the grammar steps over has to hold brackets that match.** The token-level check no longer reads a type
-  alias's or an interface's expressions, so the grammar refuses `[() => { )]` itself.
+  (`canFollowTypeArgumentsInExpression`), in JavaScript files too, so a `/` after the list divides. The same scan finds the
+  end of an arrow function's parameter default, which runs: there `a < b > /c/d` stays a comparison with a regular
+  expression, and a list is what the parse takes for one.
+- **The grammar checks the brackets of what it does not read.** The token-level check no longer reads the expressions of a
+  declaration erased whole, so the grammar itself refuses a bracket that does not match in a function's or a class's body,
+  `type A = { [() => { )]: 1 }`, and in a type nested past its depth limit. An interface's end is found by its brackets
+  first, so the same key there is `Unclosed "{" in type syntax`.
 - **A look ahead keeps what it lexed of a group.** The look that pairs a conditional's `?` and `:` dropped every token
   when a template or a `/` was among them, so each level of a nest was lexed and read twice. It now drops the tokens from
   the first one outside a finished group that another reading could lex otherwise.
@@ -60,7 +63,7 @@ it means two readers of TypeScript's expressions that have to agree.
   a call's list whose key holds one is a list. A default of a parameter in the list itself stays refused (ADR 0345).
 - Some errors have another message or stand at another token, since the grammar reports them: `{ [:]: 1 }` is
   `Expected expression` where it was `Unexpected ":" in expression`.
-- An expression nested past the grammar's depth limit is no longer checked beyond its brackets. The token-level check
+- An expression nested past the grammar's depth limit is checked for its brackets and a `;` alone. The token-level check
   read it before; ADR 0344 leaves a type that deep unread.
 - Inside further brackets, and in a declaration erased whole, the scan still lexes a `/` after a type argument list as
   code that runs does, so one division there, `[(a<b> / c)]`, is an unterminated regular expression. Two divisions are
@@ -70,6 +73,9 @@ it means two readers of TypeScript's expressions that have to agree.
   string that is not closed, and one of lists that never close. Each takes 0.2 to 4.1 ms at 256 levels, 3 to 29 times as
   long as at 16. Before, two of the cycles ran past 10 s at 128 levels, valid ones included, and the ones that grew with
   the square of the depth took up to 93 ms at 256.
-- A nest that nothing closes still takes time growing with the square of its depth when it also divides after a `}`, a
-  `>`, a `!`, a `++` or a `--`, where a `/` could start a regular expression instead: at most 63 ms at 256 levels, where it
-  was exponential.
+- A nest that ends in a bracket that does not pair or in a string that is not closed still takes time growing with the
+  square of its depth when it also divides after a `}`, a `>`, a `!`, a `++` or a `--`, where a `/` could start a regular
+  expression instead: at most 63 ms at 256 levels. With a template and a conditional in the cycle it was exponential.
+- These times hold for a nest within the parser's nesting limit of 1,024 templates and classes. Past it, no scan can read
+  a level's group, and the time grows faster, as it did before: 480 classes in 480 templates, 1,440 levels to that count,
+  take 51 ms.

@@ -1153,13 +1153,15 @@ type
     function TryGetTypeExpressionStopTokens(const AStack: TTypeBracketStack;
       const AIndex, ALastIndex: Integer; const AUseLexer: Boolean;
       out AStopTokens: TTypeTokenSet): Boolean;
+    function FollowsNewCallee(const AIndex: Integer): Boolean;
     function TrySkipTypeExpressionCallTypeArguments(var AIndex: Integer;
-      const ALastIndex: Integer; const AUseLexer: Boolean;
+      const ALastIndex: Integer; const AUseLexer, ARuns: Boolean;
       const AStarts: TGocciaTypeArgumentStarts): Boolean;
     function SkipTypeExpression(var AIndex: Integer; const ALastIndex: Integer;
       const AStopTokens: TTypeTokenSet; const AUseLexer: Boolean;
       const ARaiseOnBracketError: Boolean = False;
-      const AArrowProbe: Boolean = False): Boolean;
+      const AArrowProbe: Boolean = False;
+      const ARuns: Boolean = False): Boolean;
     function FinishSkippedTypeExpression(const AOpenToken: TGocciaToken;
       const AStopTokens: TTypeTokenSet; var AIndex: Integer;
       const ALastIndex: Integer;
@@ -19239,11 +19241,15 @@ end;
 // tokens. Each level finding that out by itself would go over the rest of the
 // source again. That holds where every token since the outermost group's start
 // lexes alike whoever reads it; one reading's division can be another's
-// regular expression that holds the bracket. A '/' after a name, a literal, a
+// regular expression that holds the bracket. A '/' after a name that is no
+// operator (`await`, `yield`, the `of` of a loop), a literal, a
 // ']' or the ')' of anything but a statement's head always divides, and one
 // after an operator or an opening bracket never does.
 function TGocciaParser.ScannedGroupClose(var AScannedUntil: Integer;
   const ACounted: Boolean): Integer;
+const
+  // A token count past any source, which an index can still be added to.
+  TO_THE_END = MaxInt div 2;
 var
   Start, Offset, SavedDepth: Integer;
   OuterUncounted, Outermost, LexedByRead: Boolean;
@@ -19336,7 +19342,8 @@ var
                 ((Before.TokenType <> gttRightParen) or Head) and
                 ((Before.TokenType <> gttIdentifier) or
                  (Before.Lexeme = KEYWORD_AWAIT) or
-                 (Before.Lexeme = KEYWORD_YIELD)) then
+                 (Before.Lexeme = KEYWORD_YIELD) or
+                 (Before.Lexeme = KEYWORD_OF)) then
           Exit(False);
       end;
     Result := True;
@@ -19414,7 +19421,7 @@ begin
           raise;
         FNestingDepth := SavedDepth;
         AScannedUntil := MaxInt;
-        Keep(MaxInt div 2, -1, -1);
+        Keep(TO_THE_END, -1, -1);
       end;
     end;
   finally
@@ -20499,19 +20506,87 @@ begin
   end;
 end;
 
+// Whether the tokens before AIndex are the callee of a `new` with no arguments
+// yet: names, members and index brackets, or one group right after the `new`.
+function TGocciaParser.FollowsNewCallee(const AIndex: Integer): Boolean;
+const
+  MEMBER_STARTS = [gttDot, gttOptionalChaining, gttHash];
+var
+  I: Integer;
+
+  // Moves I from a closing bracket to its opening one, whatever their kinds.
+  function StepToOpener: Boolean;
+  var
+    Depth: Integer;
+  begin
+    Depth := 0;
+    while I >= 0 do
+    begin
+      if FTokens[I].TokenType in [gttRightParen, gttRightBracket,
+         gttRightBrace] then
+        Inc(Depth)
+      else if FTokens[I].TokenType in [gttLeftParen, gttLeftBracket,
+              gttLeftBrace] then
+      begin
+        Dec(Depth);
+        if Depth = 0 then
+          Exit(True);
+      end;
+      Dec(I);
+    end;
+    Result := False;
+  end;
+
+  function IsNew(const ATokenIndex: Integer): Boolean;
+  begin
+    Result := (ATokenIndex >= 0) and
+      (FTokens[ATokenIndex].TokenType = gttNew) and
+      ((ATokenIndex = 0) or
+       not (FTokens[ATokenIndex - 1].TokenType in MEMBER_STARTS));
+  end;
+
+begin
+  I := AIndex - 1;
+  while I >= 0 do
+  begin
+    // `new.target` is a value.
+    if IsNew(I) then
+      Exit((I + 2 >= FTokens.Count) or
+        (FTokens[I + 1].TokenType <> gttDot) or
+        (FTokens[I + 2].Lexeme <> KEYWORD_TARGET));
+    case FTokens[I].TokenType of
+      gttRightParen:
+        Exit(StepToOpener and IsNew(I - 1));
+      gttRightBracket:
+        if not StepToOpener then
+          Exit(False);
+      gttDot, gttOptionalChaining, gttHash:
+        ;
+    else
+      if not IsIdentifierNameToken(FTokens[I].TokenType) then
+        Exit(False);
+    end;
+    Dec(I);
+  end;
+  Result := False;
+end;
+
 // Probes whether the '<' or '<<' at AIndex opens type arguments (`id<A, B>(x)`,
 // `id<A, B>`, `new Map<K, V>()`) in an expression that SkipTypeExpression steps
-// over. The type erases the expression, so a list ends there as TypeScript's
-// parser ends it (CanFollowErasedTypeArguments), in any file. Never raises.
+// over. A type erases the expression, so a list ends there as TypeScript's
+// parser ends it (CanFollowErasedTypeArguments), in any file. In one that runs
+// (ARuns), the default of an arrow function's parameter, a list is what the
+// parse takes for one: `a < b > /[)]/g` compares there. Never raises.
 function TGocciaParser.TrySkipTypeExpressionCallTypeArguments(
   var AIndex: Integer; const ALastIndex: Integer;
-  const AUseLexer: Boolean;
+  const AUseLexer, ARuns: Boolean;
   const AStarts: TGocciaTypeArgumentStarts): Boolean;
 var
   SavedCurrent: Integer;
   SavedLexer: TGocciaLexerCheckpoint;
   DummyRanges: TGocciaTypeRangeArray;
   Use: TGocciaTypeArgumentUse;
+  Matched, Instantiation: Boolean;
 begin
   Result := False;
   if (AIndex < 0) or (AIndex >= FTokens.Count) then
@@ -20534,8 +20609,14 @@ begin
   // proportion to the square of its depth when the ranges are recorded.
   Inc(FTypeRangesDropped);
   try
-    if TryReadTypeArgumentList([tauErased], AStarts, DummyRanges, Use) and
-       (AUseLexer or (FCurrent <= ALastIndex + 1)) then
+    if not ARuns then
+      Matched := TryReadTypeArgumentList([tauErased], AStarts, DummyRanges, Use)
+    else if FollowsNewCallee(AIndex) then
+      Matched := TryCollectNewExpressionTypeArguments(DummyRanges, AStarts)
+    else
+      Matched := TryCollectCallExpressionTypeArguments(DummyRanges,
+        Instantiation, False, AStarts);
+    if Matched and (AUseLexer or (FCurrent <= ALastIndex + 1)) then
     begin
       AIndex := FCurrent;
       Result := True;
@@ -20713,7 +20794,7 @@ end;
 function TGocciaParser.SkipTypeExpression(var AIndex: Integer;
   const ALastIndex: Integer; const AStopTokens: TTypeTokenSet;
   const AUseLexer: Boolean; const ARaiseOnBracketError: Boolean;
-  const AArrowProbe: Boolean): Boolean;
+  const AArrowProbe, ARuns: Boolean): Boolean;
 type
   TConditionalScanUnitKind = (
     csukOtherTypeToken,
@@ -21211,7 +21292,7 @@ var
               ProbeTypeArgumentStarts := LocalTypeArgumentStarts;
             end;
             if TrySkipTypeExpressionCallTypeArguments(ScanIndex, ALastIndex,
-                 AUseLexer, ProbeTypeArgumentStarts) then
+                 AUseLexer, ARuns, ProbeTypeArgumentStarts) then
             begin
               AppendUnit(csukOtherTypeToken, ProbeToken.Span.StartOffset);
               PreviousWasCloseParenthesis := False;
@@ -21921,7 +22002,7 @@ begin
               ActiveTypeArgumentStarts := LocalTypeArgumentStarts;
             end;
             if TrySkipTypeExpressionCallTypeArguments(AIndex, ALastIndex,
-                 AUseLexer, ActiveTypeArgumentStarts) then
+                 AUseLexer, ARuns, ActiveTypeArgumentStarts) then
             begin
               if AIndex > 0 then
                 PreviousToken := FTokens[AIndex - 1]
@@ -30040,7 +30121,7 @@ end;
 function TGocciaParser.SkipArrowDefaultExpression: Boolean;
 begin
   Result := SkipTypeExpression(FCurrent, -1, [gttComma, gttRightParen], True,
-    False, True);
+    False, True, True);
 end;
 
 initialization
