@@ -60,7 +60,7 @@ type
       refused; any HTTP status is returned. }
     function Get(const AURL, AHost: string;
       const AMaxBytes: Integer): TGocciaProviderResponse; virtual; abstract;
-    { The GetTickCount64 tick no request may wait past, for the run the
+    { The GetTickMilliseconds tick no request may wait past, for the run the
       requests are made for; 0 for none. }
     property Deadline: QWord read FDeadline write FDeadline;
   end;
@@ -141,7 +141,8 @@ uses
   Goccia.FloatingPoint,
   Goccia.HTTP,
   Goccia.NativeLimits,
-  Goccia.ThreadLaunch;
+  Goccia.ThreadLaunch,
+  Goccia.TimingUtils;
 
 const
   HTTPS_SCHEME = 'https';
@@ -298,7 +299,7 @@ begin
   Result := PROVIDER_REQUEST_TIMEOUT_MILLISECONDS;
   if Deadline = 0 then
     Exit;
-  Now := GetTickCount64;
+  Now := GetTickMilliseconds;
   if Now >= Deadline then
     raise EGocciaProviderTransportError.Create(
       'the run''s deadline has passed');
@@ -324,7 +325,7 @@ var
 begin
   while not ARequest.Finished do
   begin
-    Now := GetTickCount64;
+    Now := GetTickMilliseconds;
     if (Deadline <> 0) and (Now >= Deadline) then
     begin
       AReason := 'the run''s deadline has passed';

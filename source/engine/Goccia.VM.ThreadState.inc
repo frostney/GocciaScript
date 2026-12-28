@@ -173,6 +173,7 @@ ThreadStateAddOwned(JitSetupDepth, SizeOf(JitSetupDepth), 'Goccia.VM.JitSetupDep
 ThreadStateAdd(HostException, SizeOf(HostException), 'Goccia.VM.HostException');
 ThreadStateAdd(HostExceptionAddr, SizeOf(HostExceptionAddr), 'Goccia.VM.HostExceptionAddr');
 ThreadStateAdd(HostExceptionAborts, SizeOf(HostExceptionAborts), 'Goccia.VM.HostExceptionAborts');
+ThreadStateAdd(HostExceptionRaised, SizeOf(HostExceptionRaised), 'Goccia.VM.HostExceptionRaised');
 ThreadStateAdd(AuditSiteSet, SizeOf(AuditSiteSet), 'Goccia.VM.AuditSiteSet');
 ThreadStateAdd(AuditSiteSource, SizeOf(AuditSiteSource), 'Goccia.VM.AuditSiteSource');
 ThreadStateAdd(AuditSiteLine, SizeOf(AuditSiteLine), 'Goccia.VM.AuditSiteLine');

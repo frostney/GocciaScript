@@ -727,11 +727,11 @@ begin
     { a time limit }
     Host.Engine.TimeoutMs := 100;
     StartTimer('later', 'a call that starts a timer');
-    { by the limit's own clock, GetTickCount64: on Windows it moves 10 to 16 ms at a time, so by a finer one a
+    { by the limit's own clock, GetTickMilliseconds: on Windows it moves 10 to 16 ms at a time, so by a finer one a
       limit that was kept can look some ms short }
-    CallBegan := GetTickCount64;
+    CallBegan := GetTickMilliseconds;
     R := Host.Call('noted', VUndefined, Value);
-    CallEnded := GetTickCount64;
+    CallEnded := GetTickMilliseconds;
     CheckAborted(R, gaTimeout, 'a call without an end');
     Check(NotedDeadline >= CallBegan + 100,
       Format('a call with a time limit of 100 ms got its deadline %d ms after it began', [Int64(NotedDeadline - CallBegan)]));

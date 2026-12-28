@@ -166,6 +166,12 @@ type
     function AddTemplate(const AType: TGocciaTokenType;
       const ACooked, ARaw: string; const ACookedValid: Boolean;
       const AStartOffset, AEndOffset: Integer): TGocciaToken;
+    // The value of the template token AToken for a reader that asks for some
+    // of the list's template tokens in source order. ANext, 0 at first, is
+    // where the search goes on, so all of them together cost one walk of the
+    // table; TGocciaTokenRec.TemplateValue searches from its end each time.
+    function TemplateValueInOrder(const AToken: TGocciaToken;
+      var ANext: Integer): TGocciaTemplateTokenValue;
     // Only the last token can be deleted.
     procedure Delete(const AIndex: Integer);
     // Deletes the tokens from index ACount on, as one truncation.
@@ -202,6 +208,9 @@ type
     // with the same first and last serial hold the same tokens, and so do all
     // the tokens before the last of them.
     function SlashRun(const AAfter, ABefore: Integer): TGocciaSlashRun;
+    // Whether a template token, one with no substitution included, stands at
+    // or after AIndex.
+    function HasTemplateFrom(const AIndex: Integer): Boolean;
     // Unchecked: AIndex must be below Count.
     function At(const AIndex: Integer): TGocciaToken; inline;
     property Count: Integer read FCount;
@@ -348,6 +357,13 @@ begin
   Result.Last := FSlashSerials[EndAt - 1];
 end;
 
+function TGocciaTokenList.HasTemplateFrom(const AIndex: Integer): Boolean;
+begin
+  Result := (AIndex < FCount) and (Length(FTemplateTokens) > 0) and
+    (FTemplateTokens[High(FTemplateTokens)]^.FStartOffset >=
+     At(AIndex)^.FStartOffset);
+end;
+
 function TGocciaTokenList.Add(const AType: TGocciaTokenType;
   const ALexeme: string; const AStartOffset, AEndOffset: Integer;
   const AContainsEscape: Boolean): TGocciaToken;
@@ -395,6 +411,22 @@ begin
     if FTemplateTokens[I] = AToken then
       Exit(FTemplateValues[I]);
   Result := nil;
+end;
+
+function TGocciaTokenList.TemplateValueInOrder(const AToken: TGocciaToken;
+  var ANext: Integer): TGocciaTemplateTokenValue;
+begin
+  while (ANext <= High(FTemplateTokens)) and
+    (FTemplateTokens[ANext] <> AToken) do
+    Inc(ANext);
+  if ANext <= High(FTemplateTokens) then
+    Result := FTemplateValues[ANext]^
+  else
+  begin
+    Result.Cooked := '';
+    Result.Raw := '';
+    Result.CookedValid := False;
+  end;
 end;
 
 procedure TGocciaTokenList.ReleaseTemplate(const AToken: TGocciaToken);

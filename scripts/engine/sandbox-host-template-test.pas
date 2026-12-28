@@ -1,8 +1,7 @@
 program SandboxHostTemplateTest;
 
 { TGocciaSandboxHost with engine templates (OnEngineTemplate, ADR 0274): a root run and its nested runScript runs, two
-  deep, each on a run thread of its own, start as clones of one template and print what the same runs print on built
-  engines, in the default and the deterministic profile. Every engine of a template run must be a clone, and no
+  deep, all on this thread, start as clones of one template and print what the same runs print on built engines, in the default and the deterministic profile. Every engine of a template run must be a clone, and no
   clone's arena may be held once the host is done. Prints "Sandbox host templates: passed". }
 
 {$mode delphiunicode}{$H+}
@@ -14,7 +13,7 @@ uses
   SysUtils,
 
   Goccia.Clone,
-  Goccia.CLI.SandboxHost,
+  Goccia.Sandbox.Host,
   Goccia.Embed,
   Goccia.Sandbox,
   Goccia.Sandbox.Context,
@@ -239,7 +238,7 @@ begin
     if (Pos('grandchild', Want) = 0) or (Pos('child', Want) = 0) or (Pos('main', Want) = 0) then
       Fail('the built run printed no line of every level: ' + Want);
     if Det and (Pos('rand grandchild', Want) = 0) then Fail('the deterministic run printed no random values: ' + Want);
-    { the settings a sandbox run's engine gets (Goccia.CLI.SandboxHost): timers hidden, the host's profile, a sandbox }
+    { the settings a sandbox run's engine gets (Goccia.Sandbox.Host): timers hidden, the host's profile, a sandbox }
     Settings := DefaultHostSettings;
     Settings.ExposeTimers := False;
     Settings.Deterministic := Det;
@@ -282,6 +281,8 @@ begin
       Template.Free;
     end;
   end;
+  { the thread holds on to its last clone's arena until its next engine, or its end }
+  RunThreadvarCleanups;
   if EngineCloneArenasHeld <> 0 then Fail(Format('%d arena(s) still held', [EngineCloneArenasHeld]));
   if Failures > 0 then
   begin

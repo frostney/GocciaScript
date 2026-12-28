@@ -122,7 +122,7 @@ type
     opEvalHint               { the next instruction is a direct eval call; A: 2 its var declarations are global
                                (non-strict code at a Script's top level), 0 they stay its own (until the engine has
                                direct eval's caller scope) }
-    ,opSetProtoLit           { 13.2.5.5 __proto__: v in an object literal: R[A]'s prototype becomes R[B] if an object or null }
+    ,opSetProtoLit           { 13.2.5.6 __proto__: v in an object literal: R[A]'s prototype becomes R[B] if an object or null }
     ,opMakeModCell           { module: R[B] (the cell table)[C] := the cell of this frame's register A }
     ,opModGet                { module: R[A] := the value of cell R[B][C] (an import), ReferenceError before its initialization }
     ,opModGetC               { module: an import read with a cache register R[C shr 12]: R[A] := the cache unless it

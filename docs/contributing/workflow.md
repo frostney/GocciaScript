@@ -200,7 +200,7 @@ website or the nightly carries is delivered once CI passes.
 - **The nightly prerelease**, for a change to what its archives carry: the
   programs built from `source/`, and `tests/`, `fixtures/`, `benchmarks/` and `examples/`.
   `nightly.yml` republishes the `nightly` release from a `main` commit whose
-  `ci.yml` run passed;
+  `ci.yml` run passed, for its push or started by hand on `main`;
   [Build System](../build-system.md#ciyml--push-to-main--tags) says which
   commit it takes, when it publishes nothing and what a manual run does.
   `gh release view nightly --json body --jq .body` names the commit the

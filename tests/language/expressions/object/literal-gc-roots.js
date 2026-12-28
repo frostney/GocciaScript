@@ -19,7 +19,7 @@ const churn = () => {
 
 describe.runIf(hasGoccia)("object literal GC roots", () => {
   test("a converted computed key survives a collecting value expression", () => {
-    // §13.2.5.5 converts the key before the value runs. The key string is
+    // §13.2.5.6 converts the key before the value runs. The key string is
     // produced inside the conversion, so nothing but an engine-internal
     // temporary refers to it while the value expression collects.
     const target = {

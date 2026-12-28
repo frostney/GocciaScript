@@ -1102,10 +1102,12 @@ begin
         HIGH_SURROGATE_SECOND + '.txt');
       ExpectTwoEntries(Directory + '/low', LOW_SURROGATE_FIRST + '.txt',
         LOW_SURROGATE_SECOND + '.txt');
-      { UTF-8 has U+FFFD where a lone surrogate was; an ASCII or Latin code
-        page drops the surrogate }
+      { converted, a lone surrogate would be U+FFFD in UTF-8 and `?` in an
+        ASCII or Latin code page, or nothing where a conversion drops it }
       ExpectTwoEntries(Directory + '/replaced', HIGH_SURROGATE_FIRST + '.txt',
         REPLACEMENT_CHARACTER + '.txt');
+      ExpectTwoEntries(Directory + '/question', HIGH_SURROGATE_FIRST + '.txt',
+        '?.txt');
       ExpectTwoEntries(Directory + '/dropped', HIGH_SURROGATE_FIRST + '.txt',
         '.txt');
     end;
