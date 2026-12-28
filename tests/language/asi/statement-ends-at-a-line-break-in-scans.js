@@ -42,4 +42,16 @@ describe("a statement ended by a line break, inside an arrow function's paramete
     expect(await f()()).toEqual(["[)}]", 5])
     expect(await h()()).toBe(5)
   })
+
+  test("a block on the line after a variable named as or satisfies", () => {
+    const f = (a = () => {
+      let as = 1, satisfies = 2, x
+      x = as
+      { x = 3 } /[)]/.source
+      x = satisfies
+      { x += 3 } /[)]/.source
+      return x
+    }) => a
+    expect(f()()).toBe(5)
+  })
 })
