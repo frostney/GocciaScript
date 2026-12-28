@@ -1503,6 +1503,79 @@ static void floating_point_settings(void) {
   THREADS(pthread_join(thread, NULL));
 }
 
+/* ---- the registers a call has to keep on 64-bit Windows ---- */
+
+#if defined(_WIN32) && defined(__x86_64__)
+/* the two halves of xmm6 to xmm15, as call_with_vectors sets them before the call and finds them after it */
+uint64_t vectors_before[20], vectors_after[20];
+
+/* step(data), from a caller that keeps values in all of xmm6 to xmm15 */
+void call_with_vectors(void (*step)(void *), void *data);
+
+#define EACH_VECTOR(X) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15)
+#define KEEP(n) "movups %xmm" #n ", 32+16*(" #n "-6)(%rsp)\n"
+#define SET(n) "movups 16*(" #n "-6)(%rax), %xmm" #n "\n"
+#define GET(n) "movups %xmm" #n ", 16*(" #n "-6)(%r11)\n"
+#define GIVE_BACK(n) "movups 32+16*(" #n "-6)(%rsp), %xmm" #n "\n"
+__asm__(".text\n.globl call_with_vectors\n.seh_proc call_with_vectors\ncall_with_vectors:\n"
+        "subq $200, %rsp\n.seh_stackalloc 200\n.seh_endprologue\n" EACH_VECTOR(KEEP)
+        "leaq vectors_before(%rip), %rax\n" EACH_VECTOR(SET)
+        "movq %rcx, %rax\nmovq %rdx, %rcx\ncall *%rax\n"
+        "leaq vectors_after(%rip), %r11\n" EACH_VECTOR(GET) EACH_VECTOR(GIVE_BACK)
+        "addq $200, %rsp\nret\n.seh_endproc\n");
+
+static void keeping(const char *what, void (*step)(void *), void *data) {
+  int i;
+  for (i = 0; i < 20; i++) vectors_before[i] = 0x1111111111111111u * (uint64_t)(i % 15 + 1);
+  call_with_vectors(step, data);
+  for (i = 0; i < 20; i++)
+    if (vectors_after[i] != vectors_before[i])
+      fail("%s changed the %s half of xmm%d to %016llx", what, i % 2 ? "upper" : "lower", 6 + i / 2,
+           (unsigned long long)vectors_after[i]);
+}
+
+struct script {
+  goccia_engine engine;
+  goccia_status status;
+  const char *source, *text;
+};
+
+static void create_step(void *engine) { *(goccia_engine *)engine = create(); }
+
+static void run_step(void *data) {
+  struct script *script = data;
+  expect(script->engine, script->status, script->source, script->text);
+}
+
+static void destroy_step(void *engine) { destroy(*(goccia_engine *)engine); }
+
+static void callbacks_step(void *unused) {
+  (void)unused;
+  callbacks();
+}
+
+static void vector_registers(void) {
+  struct script scripts[] = {
+      {0, GOCCIA_OK, "1 + 1", "2"},
+      {0, GOCCIA_OK, ARITHMETIC, ARITHMETIC_RESULT},
+      {0, GOCCIA_OK, "let sum = 0.5; for (let i = 0; i < 20000; i++) sum += Math.sqrt(i) / 3; Math.floor(sum)", "628516"},
+      {0, GOCCIA_OK, "[Math.sin(1e22), Math.cos(1e22)].map((n) => n.toFixed(4)).join()", "-0.8522,0.5232"},
+      {0, GOCCIA_OK, "'a-b-c'.replace(/-(.)/g, (m, c) => c.toUpperCase()) + parseFloat('1e-7')", "aBC1e-7"},
+      {0, GOCCIA_OK, "new Date(86400000).toISOString()", "1970-01-02T00:00:00.000Z"},
+      {0, GOCCIA_THROWN, "throw new TypeError('no')", "TypeError: no"},
+  };
+  goccia_engine engine = 0;
+  size_t i;
+  keeping("creating an engine", create_step, &engine);
+  for (i = 0; i < sizeof scripts / sizeof scripts[0]; i++) {
+    scripts[i].engine = engine;
+    keeping(scripts[i].source, run_step, &scripts[i]);
+  }
+  keeping("callbacks", callbacks_step, NULL);
+  keeping("freeing the engine", destroy_step, &engine);
+}
+#endif
+
 static void *use_engine_once(void *unused) {
   goccia_engine engine = create();
   (void)unused;
@@ -1632,6 +1705,9 @@ static const struct {
     {"values let go of on other threads", release_from_other_threads},
     {"several threads at the same time", threads_at_the_same_time},
     {"floating-point results and settings", floating_point_settings},
+#if defined(_WIN32) && defined(__x86_64__)
+    {"the registers a call has to keep", vector_registers},
+#endif
     {"shutting down", shut_down_and_use_again},
     {"nothing stays behind", nothing_stays_behind},
 #ifndef LINKED
