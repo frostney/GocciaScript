@@ -315,7 +315,7 @@ end;
 { runs group G's build (once): through RunSetup, or Inline as script code (eager mode). Res its result. False with
   the exception pending when it could not start, or (Inline) threw }
 function Force(G: Integer; AInline: Boolean; var ARes: TValue): Boolean;
-var State, Jobs, SavedBuilding: Integer; SavedIntrinsics, Ran: Boolean; Msg: TValue;
+var State, Jobs, SavedBuilding: Integer; SavedIntrinsics, OwnShapes, Ran: Boolean; Msg: TValue;
 begin
   State := IntOf(At(LzGrp, G * GRP + G_STATE));
   if State = GS_DONE then
@@ -334,6 +334,7 @@ begin
     others, in any realm (a build of another realm's group runs in that realm): in the middle of a run the script would
     see it, and at an install it would differ from what a deferred build leaves }
   RegExpLegacyMute;
+  OwnShapes := ShapesOwnBegin;
   try
     if AInline then
     begin
@@ -342,6 +343,7 @@ begin
     end
     else Result := RunSetup(At(LzGrp, G * GRP + G_BUILD), ARes, Ran);
   finally
+    ShapesOwnEnd(OwnShapes);
     IntrinsicsInit := SavedIntrinsics;
     LzBuilding := SavedBuilding;
     RegExpLegacyUnmute;

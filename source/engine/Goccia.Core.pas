@@ -226,6 +226,8 @@ type
     { a child shape extends this shape's Keys and PFlags in place (shared arrays: a shape reads only its first
       Count entries, and only a dictionary's are written below its Count); the next child copies them }
     KeysLent: Boolean;
+    { a dictionary only until the engine's set-up ends (ShapesOwnBegin): ShapesOwnEnd makes it an ordinary shape }
+    Growing: Boolean;
     { baked into machine code (Goccia.Jit.inc JitPin): once retired, its record is kept (its prototype reads
       VRetiredProto there), not freed }
     Pinned: Boolean;
@@ -617,6 +619,15 @@ function ShapeLookup(S: PShape; Key: PStr): Integer;
   native code made): an instance of a built-in, whatever its prototype is now }
 function HasBuiltinSlot(O: PObj): Boolean;
 function ShapeAdd(S: PShape; Key: PStr; Flags: Byte): PShape;
+{ The engine's set-up builds each built-in object one property at a time, and no other object follows the same path, so
+  a shape for each step would stay for the engine's life, unused. Between ShapesOwnBegin and ShapesOwnEnd (given what
+  it returned), an object that has OWN_SHAPE_MIN properties takes a shape of its own with the next one (ShapeAdd),
+  and later adds extend that shape in place. The outermost ShapesOwnEnd makes those shapes ordinary ones: from then on
+  an add makes a new shape, as for every object }
+function ShapesOwnBegin: Boolean;
+procedure ShapesOwnEnd(AOuter: Boolean);
+{ N takes the place of Old, a dictionary shape its object leaves: N is the one that ShapesOwnEnd makes ordinary }
+procedure ShapeGrowsOn(Old, N: PShape);
 procedure ScanShapesForGC;
 { S was retired by a major collection: its prototype died, so no object has it or can get it again }
 function ShapeRetired(S: PShape): Boolean;
@@ -3389,8 +3400,14 @@ threadvar
   { the dictionary shape made last: its object takes it after an allocation that can collect (a proxy's NewObject,
     AddPropertyTo's overflow growth), so a major collection in between keeps it although no object has it yet }
   FreshDict: PShape;
+  { between ShapesOwnBegin and ShapesOwnEnd, and how many shapes are Growing }
+  ShapesOwn: Boolean;
+  ShapesGrowing: Integer;
 
 const
+  { built-in objects with no more properties than this share the transition tree in set-up too: the iterator results,
+    property descriptors and match arrays that natives and preludes make many of, whose shapes some natives keep }
+  OWN_SHAPE_MIN = 4;
   { a shape record and its entry in AllShapes }
   SHAPE_RECORD_BYTES = SizeOf(TShape) + NATIVE_BLOCK_OVERHEAD + SizeOf(PShape);
   { a dynamic array's header (its reference count and length) and its block }
@@ -3451,10 +3468,17 @@ begin
   FreshDict := Result;
 end;
 
+procedure ShapeGrowsOn(Old, N: PShape);
+begin
+  N^.Growing := Old^.Growing;
+  Old^.Growing := False;
+end;
+
 function ShapeFork(S: PShape): PShape;
 begin
   Result := NewShape(nil, S^.Proto);
   Result^.IsDict := S^.IsDict;
+  ShapeGrowsOn(S, Result);
   if S^.IsDict then FreshDict := Result;
   Result^.Count := S^.Count;
   Result^.Keys := Copy(S^.Keys, 0, S^.Count);
@@ -3465,6 +3489,43 @@ begin
 end;
 
 function ValidPtr(P: Pointer): Boolean; forward;
+
+function ShapesOwnBegin: Boolean;
+begin
+  Result := ShapesOwn;
+  ShapesOwn := True;
+end;
+
+procedure ShapesOwnEnd(AOuter: Boolean);
+var I: Integer; S: PShape;
+begin
+  if AOuter then Exit;
+  ShapesOwn := False;
+  { the newest shapes: a build that runs in the middle of a script does not walk the script's }
+  I := ShapeCount - 1;
+  while (ShapesGrowing > 0) and (I >= 0) do
+  begin
+    S := AllShapes[I];
+    Dec(I);
+    if not S^.Growing then Continue;
+    S^.Growing := False;
+    Dec(ShapesGrowing);
+    { past 64 properties every object has a dictionary (ShapeAddSlow) }
+    S^.IsDict := S^.Count > 64;
+    if not S^.IsDict and (Length(S^.Keys) > S^.Count) then
+    begin
+      SetLength(S^.Keys, S^.Count);
+      SetLength(S^.PFlags, S^.Count);
+    end;
+    if (S^.HashMask < 0) and (S^.HashKeys <> nil) then
+    begin
+      S^.HashKeys := nil;
+      S^.HashSlots := nil;
+    end;
+    ShapeRecharge(S);
+  end;
+  ShapesGrowing := 0;
+end;
 
 { after a collection: no live old cell may point into the nursery or at a freed cell }
 procedure VerifyHeap(const Phase: string);
@@ -3649,6 +3710,11 @@ begin
       S^.Proto := VRetiredProto;
       if RetiredCount >= Length(RetiredShapes) then SetLength(RetiredShapes, RetiredCount * 2 + 1024);
       RetiredShapes[RetiredCount] := S;
+      if S^.Growing then
+      begin
+        S^.Growing := False;
+        Dec(ShapesGrowing);
+      end;
       Inc(RetiredCount);
     end
     else
@@ -3925,7 +3991,7 @@ end;
 
 { a new transition, or a dictionary's in-place add: out of ShapeAdd's frame (its Copy calls need one) }
 function ShapeAddSlow(S: PShape; Key: PStr; Flags: Byte): PShape; noinline;
-var I, J: Integer; N: PShape; MakeDict: Boolean; Idx64: Int64;
+var I, J: Integer; N: PShape; MakeDict, Own: Boolean; Idx64: Int64;
 begin
   { very wide objects get a private dictionary shape, so they stop minting shared shapes }
   MakeDict := (S^.Count >= 64) and not S^.IsDict;
@@ -3941,7 +4007,17 @@ begin
   end
   else
   begin
-    N := NewShape(S, S^.Proto);
+    { the set-up's built-ins (ShapesOwnBegin): a dictionary to grow in place }
+    Own := ShapesOwn;
+    Own := Own and (S^.Count >= OWN_SHAPE_MIN) and not MakeDict;
+    if Own then
+    begin
+      N := NewShape(nil, S^.Proto);
+      N^.Growing := True;
+      Inc(ShapesGrowing);
+      MakeDict := True;
+    end
+    else N := NewShape(S, S^.Proto);
     N^.Count := S^.Count;
     if not MakeDict and not S^.KeysLent then
     begin
@@ -4411,6 +4487,7 @@ begin
   end;
   N := NewShape(nil, Old^.Proto);
   N^.IsDict := True;
+  ShapeGrowsOn(Old, N);
   FreshDict := N;
   N^.HasAccessors := Old^.HasAccessors;
   N^.HasIndexKeys := Old^.HasIndexKeys;
@@ -4485,6 +4562,7 @@ begin
     N^.HasAccessors := Old^.HasAccessors or ((Flags and pfAccessor) <> 0);
     N^.HasIndexKeys := Old^.HasIndexKeys;
     N^.IsDict := True;
+    ShapeGrowsOn(Old, N);
     FreshDict := N;
     ShapeRecharge(N);
     O^.Shape := N;
@@ -4523,6 +4601,12 @@ begin
   N := RootShapeFor(P);
   for I := 0 to Old^.Count - 1 do N := ShapeAdd(N, Old^.Keys[I], Old^.PFlags[I]);
   O^.Shape := N;
+  { a built-in's shape in the set-up, which no object has now: a dictionary still, so the next collection frees it }
+  if Old^.Growing then
+  begin
+    Old^.Growing := False;
+    Dec(ShapesGrowing);
+  end;
 end;
 
 function ArrayLen(A: PObj): Integer; inline;
@@ -4852,6 +4936,7 @@ begin
   GCAllocatedBytes := 0; GCPeakBytes := 0;
   { the atoms, symbols and shapes charged were freed above }
   StructBytes := 0; PermBytes := 0; ChargeCheckAt := 0; ChargePending := False; FreshDict := nil;
+  ShapesOwn := False; ShapesGrowing := 0;
 end;
 
 

@@ -1668,10 +1668,16 @@ end;
 
 { the host's globals for these settings (InstallHost's, and an engine image's capture) }
 function InstallHostFor(const S: TGocciaHostSettings; var Err: UnicodeString): Boolean;
+var OwnShapes: Boolean;
 begin
   SetModuleLoadingUnsupported(S.Bare);
-  Result := InstallHostGlobals(S.Profile.ShadowRealm, S.TestMode, S.ConfigJson, Err, S.ExposeTimers, S.Bare,
-    not S.Profile.Restricted or S.Profile.AnnexB);
+  OwnShapes := ShapesOwnBegin;
+  try
+    Result := InstallHostGlobals(S.Profile.ShadowRealm, S.TestMode, S.ConfigJson, Err, S.ExposeTimers, S.Bare,
+      not S.Profile.Restricted or S.Profile.AnnexB);
+  finally
+    ShapesOwnEnd(OwnShapes);
+  end;
 end;
 
 { what follows the host's globals: the built-in JSON.stringify taken, the set-up's leftovers cleared, and what it

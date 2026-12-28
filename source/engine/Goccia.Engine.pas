@@ -128,12 +128,13 @@ begin
 end;
 
 procedure InitIntrinsics;
-var WasBlocked, WasInitializing: Boolean; Refusals: Int64;
+var WasBlocked, WasInitializing, OwnShapes: Boolean; Refusals: Int64;
 begin
   Refusals := MemoryRefusalCount;
   WasBlocked := BeginJitSetup;
   WasInitializing := IntrinsicsInit;
   IntrinsicsInit := True;
+  OwnShapes := ShapesOwnBegin;
   try
     try
       InitBuiltins;
@@ -169,6 +170,7 @@ begin
     end;
   finally
     IntrinsicsInit := WasInitializing;
+    ShapesOwnEnd(OwnShapes);
     EndJitSetup(WasBlocked);
   end;
   RealmInitProc := @InitIntrinsics;

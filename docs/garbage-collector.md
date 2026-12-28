@@ -128,6 +128,11 @@ Every shape,
 and every in-place add to a dictionary, takes a version no earlier shape had (`TShape.Version`), so a cache that keeps
 a shape's address and version never matches a later shape at a freed shape's address.
 
+While the engine sets up, a built-in with more than four properties has a dictionary shape too, so that its
+properties, added one by one, leave no shapes behind: no other object is built the same way. `ShapesOwnEnd` makes
+these shapes ordinary ones when the set-up ends ([ADR 0407](adr/0407-the-set-up-grows-each-built-ins-shape-in-place.md)).
+A native that keeps the shape of an object it made during the set-up keeps one of at most four properties.
+
 ### Weak References and Finalization
 
 `Goccia.Weak` implements WeakRef, FinalizationRegistry, WeakMap and WeakSet (ES2026 §9.9, §24.3, §24.4, §26.1, §26.2)
@@ -202,12 +207,13 @@ its own `THeapExternalCharge` reservations, including retained RegExp programs a
 buffers of `Array.prototype.join`, `JSON.stringify` and `String.prototype.replace` while they build. And it charges
 its own structures for keys and layouts (`HeapNativeCharge`): atoms, key atoms and symbols, which live as long as the
 engine (`HeapPermanentBytes`), and each shape's record and the key, flag and hash arrays it owns (`ShapeRecharge`),
-given back when the shape is freed. The built-ins' share of these and of old space sets the smallest ceiling a
-short script runs under: on darwin-arm64 about 0.95 MiB for one that uses neither Temporal, Intl nor the web
-platform's deferred globals, which are set up on their first use
-([ADR 0266](adr/0266-temporal-and-intl-are-set-up-on-their-first-use.md),
-[ADR 0269](adr/0269-the-web-platform-is-set-up-on-its-first-use.md)), about 1.3 MiB once it uses Temporal, and about
-1.93 MiB with that deferred set-up off (`GOCCIA_LAZY_SETUP=0`).
+given back when the shape is freed. The built-ins' share of these and of old space is charged before a script runs: on
+a 64-bit build about 0.70 MiB for an engine with the default settings and 1.38 MiB with nothing deferred
+(`GOCCIA_LAZY_SETUP=0`), on a 32-bit one 0.58 and 1.16 MiB. Temporal, Intl and the web platform's deferred globals add
+theirs on their first use ([ADR 0266](adr/0266-temporal-and-intl-are-set-up-on-their-first-use.md),
+[ADR 0269](adr/0269-the-web-platform-is-set-up-on-its-first-use.md)): under `GocciaRunner` a short script that uses
+Temporal needs a ceiling of about 0.94 MiB. `scripts/engine/start-up-charge-test.pas` fails in CI, on every platform,
+when the start-up charge passes its bound; its comment says when a bound may be raised.
 
 Under a ceiling the nursery holds no more than the room the ceiling leaves free, except near the floor below:
 `NurseryFitCeiling` sets the nursery's bound to the room between old space plus external bytes and the ceiling, at

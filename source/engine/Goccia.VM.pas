@@ -5379,7 +5379,11 @@ begin
   end;
   PushRoot(F); PushRoot(V);
   { a non-extensible object stays off the tree shapes extensible objects share (see DeleteProperty) }
-  if Old^.IsDict or ((O^.OFlags and 8) <> 0) then NS := NewDictShape(Old^.Proto)
+  if Old^.IsDict or ((O^.OFlags and 8) <> 0) then
+  begin
+    NS := NewDictShape(Old^.Proto);
+    ShapeGrowsOn(Old, NS);
+  end
   else NS := RootShapeFor(Old^.Proto);
   for I := 0 to InsPos - 1 do NS := ShapeAdd(NS, Old^.Keys[I], Old^.PFlags[I]);
   NS := ShapeAdd(NS, AtomPrototype, pfWritable);
@@ -11275,7 +11279,7 @@ end;
 { opSetProp past its cache (Execute's and FastLoop's): the store to the object or primitive in Reg^ (a register,
   read again after the store, which can collect), then the cache of an own data store or an add transition }
 function XSetPropSlow(IC: PPropIC; Reg: PValue; V: TValue; Strict: Boolean): Boolean; noinline;
-var VA, VB: TValue; O: PObj; CI, Majors: Integer;
+var VA, VB: TValue; O: PObj; CI, Majors, Epoch: Integer;
 begin
   VA := Reg^;
   if not IsObject(VA) then Exit(SetVS(VA, IC^.Key, V, Strict));
@@ -11296,14 +11300,17 @@ begin
   if (CI >= 0) and ((O^.Shape^.PFlags[CI] and (pfAccessor or pfWritable)) = pfWritable) and not O^.Shape^.IsDict and
      ((GTypeCount = 0) or (GlobalTypeCodeOf(O, IC^.Key) = 0)) then
   begin
-    IC^.Shape := O^.Shape; IC^.Slot := CI; IC^.NewShape := nil; IC^.DblNoted := 0;
+    IC^.Shape := O^.Shape; IC^.Slot := CI; IC^.NewShape := nil; IC^.Depth := 0; IC^.DblNoted := 0;
     SetSlot(O, CI, V);
     if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
     Exit(True);
   end;
   if CI < 0 then
   begin
-    IC^.Depth := ProtoEpoch;   { an add transition is cached only if no prototype changed meanwhile }
+    { an add transition is cached only if no prototype changed meanwhile. The cache takes the epoch with the
+      transition, never without one: an engine image compares its captures' memory, whose epochs differ, after
+      ForgetAddTransitions, which clears only the caches that hold a transition (ADR 0274) }
+    Epoch := ProtoEpoch;
     VB := MkPtr(O^.Shape);
     { a setter the store calls can collect: a major collection may retire VB (the object's prototype changed and
       the old one died) and free it, and a new shape can take its address }
@@ -11313,10 +11320,11 @@ begin
     { not into a dictionary: it belongs to one object (another object of VB's shape taking it would share it) }
     if (Majors = GCMajorCount) and (O^.OKind = okPlain) and not O^.Shape^.IsDict and
        (O^.Shape^.Parent = PShape(PtrOf(VB))) and (O^.Shape^.Count > 0) and
-       (O^.Shape^.Keys[O^.Shape^.Count - 1] = IC^.Key) and (IC^.Depth = ProtoEpoch) and not AddICUnsafe then
+       (O^.Shape^.Keys[O^.Shape^.Count - 1] = IC^.Key) and (Epoch = ProtoEpoch) and not AddICUnsafe then
     begin
       { Goccia.Core ProtoChanged forgets it when a prototype gains a setter or read-only property }
       CacheAddTransition(IC, O^.Shape);
+      IC^.Depth := Epoch;
       if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
     end;
     Exit(True);
