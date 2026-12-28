@@ -287,7 +287,8 @@ ways:
 [ADR 0403](adr/0403-a-list-whose-owner-cannot-fail-grows-in-segments.md) has the choice between the two. Property slots
 are neither: an object's overflow slots and its shape's arrays grow without a reservation, so an object with many named
 properties can pass the limit by up to 14 % ([#3748](https://github.com/frostney/GocciaScript/issues/3748)). A mapped
-`arguments` object of more than 496 arguments reserves its slots and its shape's names before it is made.
+`arguments` object of more than 496 arguments reserves its slots and its shape's names before it is made, but not the
+index texts those names are nor the room the shape's arrays double into, so a very long one is part of that issue too.
 
 A concatenation's string buffer is reserved first
 (below), and when twice the result does not fit, before any collection or after the one that reserving the result runs,
@@ -334,8 +335,8 @@ elements at once, the values list of `Promise.all`, `Promise.allSettled` and `Pr
 `AggregateError` builds from an iterable, the keys `Object.keys`, `Reflect.ownKeys`, `for...in` and their relatives
 list, the parts of `split`, the matches of a `match` with the `g` flag, the values `sort` and a typed array's `from`
 and `filter` collect, and an array `JSON.parse` reads with the records its reviver needs; each of these loops but
-`concat`'s and `JSON.parse`'s, which looks once in 1,024 values, and `Promise.race`'s, also polls the limits at each
-step; `ArrayPushChecked` and `ThrowMemoryLimit` throw the refusal), a `Map`'s or `Set`'s entries
+`concat`'s and those of `JSON.parse`, `match` and a `split` by a RegExp, which look once in 1,024 steps, and
+`Promise.race`'s, also polls the limits at each step; `ArrayPushChecked` and `ThrowMemoryLimit` throw the refusal), a `Map`'s or `Set`'s entries
 and index as `set` and `add` grow them (`MapAppend`; the constructors' loop over an iterable polls at each step too),
 and a
 string a native builds outside the heap and then copies in, such as the results of the case conversions,

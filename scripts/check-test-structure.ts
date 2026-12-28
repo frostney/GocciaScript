@@ -118,6 +118,13 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     },
   ],
   [
+    "tests/built-ins/Object/defineProperty-array-growth.js",
+    {
+      reason:
+        "one contract that a definition at or past an array's end grows it (10.4.2.1), the same through Object.defineProperty, Object.defineProperties and Reflect.defineProperty",
+    },
+  ],
+  [
     "tests/built-ins/DOMException/no-own-name-message-code.js",
     {
       reason:

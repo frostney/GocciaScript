@@ -5,8 +5,8 @@ unit Goccia.ValueChain;
   list's growth passes the memory limit by no more than any small cell does, and the refusal reaches the script at
   the next safe point.
 
-  The empty chain is VUndefined, or a segment that holds nothing (kept, so a list that empties again and again makes
-  no garbage). A segment is a value array: slot 0 the next segment (undefined for the newest), slot 1 the one before
+  The empty chain is VUndefined, or a segment that holds nothing (kept, so a list of a few values that empties again
+  and again makes no garbage). A segment is a value array: slot 0 the next segment (undefined for the newest), slot 1 the one before
   it (for the oldest, the newest), then the values, Len counting them all. Hdr.Extra is how many values were taken
   from the front of the oldest. A segment has room for twice the values of the one before it, up to CHAIN_SEG_VALUES. }
 {$mode delphiunicode}{$H+}
@@ -44,11 +44,10 @@ function ChainIsEmpty(Chain: TValue): Boolean; inline;
 { the first value taken off Chain, which it no longer keeps alive; False when there is none. Next is the chain after
   it, for the caller to store as ChainAppend's result }
 function ChainTake(Chain: TValue; out V, Next: TValue): Boolean;
-{ the places from the first value on, and from the last back; False past the end }
+{ the places from the first value on, and the last; False past the end }
 function ChainFirst(Chain: TValue; out At: TChainPos): Boolean;
 function ChainNext(var At: TChainPos): Boolean;
 function ChainLast(Chain: TValue; out At: TChainPos): Boolean;
-function ChainPrev(Chain: TValue; var At: TChainPos): Boolean;
 { the last place that holds V, the same value bit for bit; False when none does }
 function ChainFindLast(Chain, V: TValue; out At: TChainPos): Boolean;
 function ChainAt(const At: TChainPos): TValue; inline;
@@ -217,16 +216,6 @@ begin
   Result := not ChainIsEmpty(Chain);
   if not Result then Exit;
   At.Seg := SegOf(SegOf(Chain)^.Data[csPrev]);
-  At.I := Integer(At.Seg^.Len) - 1;
-end;
-
-function ChainPrev(Chain: TValue; var At: TChainPos): Boolean;
-begin
-  Dec(At.I);
-  if At.I >= csFirst + At.Seg^.Hdr.Extra then Exit(True);
-  Result := At.Seg <> SegOf(Chain);
-  if not Result then Exit;
-  At.Seg := SegOf(At.Seg^.Data[csPrev]);
   At.I := Integer(At.Seg^.Len) - 1;
 end;
 

@@ -1,7 +1,7 @@
 program ValueChainTest;
 
 { Goccia.ValueChain against a plain list of the same operations, chosen by a seeded generator: append, take, drop the
-  last, truncate, split, put, find, read by index, and both walks, on chains of none to a few thousand values. The heap
+  last, truncate, split, put, find, read by index, and the walk, on chains of none to a few thousand values. The heap
   collects at every allocation and verifies itself (GCStress, GCVerify), so a segment that moves while another is
   made, or an old segment that forgets a young value, is caught at the allocation it happens at. }
 
@@ -65,7 +65,7 @@ begin
   Failed := True;
 end;
 
-{ the chain at root Slot holds the model's values, by count, by both walks and by index }
+{ the chain at root Slot holds the model's values, by count, by the walk, at both ends and by index }
 procedure Compare(Seed, Slot: Integer; const M: TModel; const What: string);
 var At: TChainPos; Found: Boolean; I: Integer; C: TValue;
 begin
@@ -86,16 +86,13 @@ begin
     Found := ChainNext(At);
   end;
   if I <> Length(M) then Fail(Seed, What + ': the walk forward ended early');
-  Found := ChainLast(C, At);
-  while Found do
-  begin
-    Dec(I);
-    if (I < 0) or (IdOf(ChainAt(At)) <> M[I]) then begin Fail(Seed, What + ': the walk back'); Exit; end;
-    Found := ChainPrev(C, At);
-  end;
-  if I <> 0 then Fail(Seed, What + ': the walk back ended early');
+  if ChainLast(C, At) <> (Length(M) > 0) then Fail(Seed, What + ': whether there is a last');
   if Length(M) > 0 then
   begin
+    if IdOf(ChainAt(At)) <> M[High(M)] then Fail(Seed, What + ': the last');
+    { the oldest value is found from the end through every segment, whose links back that checks }
+    if not ChainFindLast(C, ChainGet(C, 0), At) or (IdOf(ChainAt(At)) <> M[0]) then
+      Fail(Seed, What + ': the oldest, looked for from the end');
     I := Below(Length(M));
     if IdOf(ChainGet(C, I)) <> M[I] then Fail(Seed, What + ': ChainGet');
   end;

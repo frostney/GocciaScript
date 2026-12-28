@@ -9476,8 +9476,8 @@ begin
     if E = nil then Exit(True);
     N := Integer(E^.Len);
     D := ObjOf(Arr)^.Elements;
-    if (N > 8) or (N > Integer(D^.Cap) - Integer(D^.Len)) or InstrCounted or (Interrupt <> 0) then
-      Exit(SpreadArray(Arr, Src));
+    if (N > 8) or (N > Integer(D^.Cap) - Integer(D^.Len)) or InstrCounted then Exit(SpreadArray(Arr, Src));
+    if Interrupt <> 0 then Exit(SpreadArray(Arr, Src));
     I := 0;
     while I < N do
     begin

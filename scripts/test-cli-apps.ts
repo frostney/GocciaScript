@@ -25046,7 +25046,9 @@ await section("Instruction budget: a spread charges each value and each hole of 
 // array is sorted through, and what JSON.parse, split and a typed array's
 // filter and from collect.
 // Each case runs interpreted and compiled. Where the script still has the list
-// after its refusal, it says that what was added before is all there.
+// after its refusal, it says that what was added before is all there. The
+// rows for `await` and for a rejection handled at once stayed within the
+// limit before too, and guard the paths they take now.
 await section("Memory budget: the lists the engine grows for a script stay within the limit (#3715, #3712)...", async () => {
   const tmp = makeTmp();
   try {
