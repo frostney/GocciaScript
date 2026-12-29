@@ -1,7 +1,7 @@
 // The words and the code of the home page, shared by the page and its Markdown
 // alternate. Every example printed what is shown here when it ran on 0.23.0; for
 // an error, the page has its first line, and the runner may add a suggestion
-// and the place in the code.
+// and the place in the code. The Pascal samples are parts of one program.
 
 /** A line of output, and what it says about the run. */
 export type OutputLine = {
@@ -13,7 +13,7 @@ export type CodeSample = {
   id: string;
   label: string;
   code: string;
-  language: "bash" | "powershell" | "ts" | "json" | "python" | "pascal";
+  language: "bash" | "powershell" | "ts" | "python" | "pascal";
   output?: readonly OutputLine[];
 };
 
@@ -27,154 +27,159 @@ export const TRY = {
 export const INSTALLS =
   "This installs GocciaRunner and the other command-line programs.";
 
-const EXAMPLE_OUTPUT: readonly OutputLine[] = [
-  { text: "Unusual payments: 1" },
-  { text: "--- /report.txt", tone: "dimmed" },
-  { text: "+++ /report.txt", tone: "dimmed" },
-  { text: "@@ sandbox file changed @@", tone: "dimmed" },
-  { text: "+p-103", tone: "passed" },
-];
-
-/** One job from start to end, for a reader who has never seen GocciaScript: the
- *  file, the script, and the run in each kind of host. */
+/** A program and a script that use each other's functions, one step at a time.
+ *  The steps are parts of one program. */
 export const EXAMPLE = {
-  title: "One sandboxed call for an agent's whole task",
-  text: "Say an agent has to find the unusual payments in a file. It writes one script instead of a shell command per step, and you decide what that script can reach.",
-  file: {
-    step: "You have a file, payments.json.",
-    sample: {
-      id: "payments",
-      label: "payments.json",
-      language: "json",
-      code: `{
-  "payments": [
-    { "id": "p-101", "amount": 42 },
-    { "id": "p-102", "amount": 38 },
-    { "id": "p-103", "amount": 910 },
-    { "id": "p-104", "amount": 45 }
-  ]
-}`,
-    },
-  },
-  script: {
-    step: "The agent writes a script, unusual.ts.",
-    sample: {
-      id: "unusual",
-      label: "unusual.ts",
-      language: "ts",
-      code: `import fs from "fs";
-import { payments } from "./payments.json";
+  title: "Run a script, and let it use your code",
+  text: "Your program and the script can call each other's functions. These are parts of one program in Free Pascal; the guide to embedding has whole programs.",
+  steps: [
+    {
+      step: "Run a line of JavaScript.",
+      sample: {
+        id: "run",
+        label: "Run a line of JavaScript",
+        language: "pascal",
+        code: `Engine := TGocciaEngine.Create;
+Engine.TimeoutMs := 500;
+Engine.ResultForm := grfValue;
+Values := Engine.Values;
 
-let total = 0;
-for (const { amount } of payments) total += amount;
-const average: number = total / payments.length;
-
-const unusual = payments.filter((p) => p.amount > 2 * average);
-const report = unusual.map((p) => p.id).join("\\n");
-fs.writeFileSync("/report.txt", report);
-console.log("Unusual payments:", unusual.length);`,
+Answer := Engine.Run('answer.js', '6 * 7').Value;
+WriteLn(Values.ToText(Answer));`,
+        output: [{ text: "42" }],
+      },
     },
-  },
-  run: {
-    step: "You run it on a copy of the file, for half a second at most.",
-    result:
-      "Nothing on your disk has changed. You get what the script printed, and a diff of the files it changed: a new report that names payment p-103.",
-  },
-  usedBy:
-    "GocciaRunner is the command-line program that comes with GocciaScript. The same engine runs",
-  user: { href: "https://shotcup.dev", label: "Shotcup's hosted sandboxes" },
-  link: { href: "/sandbox", label: "How the sandbox works" },
+    {
+      step: "Give it a function of your own.",
+      sample: {
+        id: "say",
+        label: "Give it a function of your own",
+        language: "pascal",
+        code: `procedure Say(const AValues: IGocciaValues; AData: Pointer;
+  const AThis: TGocciaHandle;
+  const AArgs: array of TGocciaHandle;
+  var AResult: TGocciaHandle);
+begin
+  if Length(AArgs) = 0 then
+    AValues.ThrowError('TypeError', 'say expects a text');
+  WriteLn('The script says: ', AValues.ToText(AArgs[0]));
+end;
+
+Values.DefineGlobal('say',
+  Values.NewFunction('say', 1, Say, nil, nil));
+
+Engine.Run('say.js', 'say("good morning")');`,
+        output: [{ text: "The script says: good morning" }],
+      },
+    },
+    {
+      step: "Call a function the script gives you.",
+      sample: {
+        id: "shout",
+        label: "Call a function the script gives you",
+        language: "pascal",
+        code: `Shout := Engine.Run('shout.js',
+  '(text) => text.toUpperCase()').Value;
+Text := Values.Call(Shout, Values.Undefined,
+  [Values.NewString('coffee')]);
+
+WriteLn(Values.ToText(Text));`,
+        output: [{ text: "COFFEE" }],
+      },
+    },
+  ],
+  link: { href: "/docs/embedding", label: "The guide to embedding" },
 } as const satisfies {
-  file: { step: string; sample: CodeSample };
-  script: { step: string; sample: CodeSample };
+  steps: readonly { step: string; sample: CodeSample }[];
   [key: string]: unknown;
 };
 
+/** The engine without a program of your own around it. Both commands also print
+ *  two lines, with the script's name and the times; the text names the times. */
+export const OTHER_WAYS_TITLE = "Other ways to run it";
+export const OTHER_WAYS_TEXT =
+  "The same engine comes as a program for the command line and as WebAssembly. Both also print how long the run took.";
 export const HOSTS: readonly CodeSample[] = [
   {
     id: "cli",
     label: "Command line",
     language: "bash",
-    code: `GocciaRunner unusual.ts --copy payments.json \\
-  --timeout=500 --diff=unified`,
-    output: EXAMPLE_OUTPUT,
+    code: "echo '6 * 7' | GocciaRunner --print",
+    output: [{ text: "42" }],
   },
   {
     id: "wasm",
     label: "WebAssembly",
     language: "bash",
-    code: `wasmtime run --dir . GocciaRunner.wasm \\
-  unusual.ts --copy payments.json \\
-  --timeout=500 --diff=unified`,
-    output: EXAMPLE_OUTPUT,
-  },
-  {
-    id: "native",
-    label: "Native",
-    language: "pascal",
-    code: `Host := TGocciaSandboxHost.Create(
-  DEFAULT_SANDBOX_BYTE_QUOTA, DEFAULT_SANDBOX_NODE_QUOTA);
-Host.TimeoutMilliseconds := 500;
-Host.CopyIn('payments.json', '/payments.json', False);
-Host.CopyIn('unusual.ts', '/unusual.ts', False);
-Host.CaptureBaseline;
-
-RunResult := Host.Run('/unusual.ts');
-Write(RunResult.Output, Host.DiffText(sdfUnified));`,
-    output: EXAMPLE_OUTPUT,
+    code: `echo '6 * 7' |
+  wasmtime run GocciaRunner.wasm --print`,
+    output: [{ text: "42" }],
   },
 ];
 
-const FETCH = `const res = await fetch("https://icanhazdadjoke.com/");
-console.log(res.status);`;
+/** What a host can set, with the code that shows it. */
+export type Control = CodeSample & {
+  flag: string;
+  text: string;
+  link: { href: string; label: string };
+};
 
-/** What a host can set, with a script that shows it. */
-export type Control = CodeSample & { flag: string; text: string };
+export const CONTROLS_TITLE = "Make it yours";
+export const CONTROLS_TEXT =
+  "You choose each of these in your program, or on the command line.";
 
-export const CONTROLS_TITLE = "You decide what a script can reach";
-export const CONTROLS_LINK = {
+const PERMISSIONS = {
   href: "/docs/permissions",
   label: "Permissions and limits",
 } as const;
 
 export const CONTROLS: readonly Control[] = [
   {
-    id: "files",
-    label: "Files",
-    flag: "--allow-read",
-    text: "A script reads its own project's modules. Any other file needs a grant.",
+    id: "functions",
+    label: "Your own functions and modules",
+    flag: "--module",
+    text: "Scripts call the functions and import the modules you define.",
+    language: "pascal",
+    code: `if not Engine.DefineInlineVirtualModule('app:units=' +
+  'export const toFahrenheit = (c) => c * 1.8 + 32;',
+  '.', Err) then
+  WriteLn(Err);
+
+Engine.Run('main.js',
+  'import { toFahrenheit } from "app:units";' +
+  'say(toFahrenheit(20));');`,
+    output: [{ text: "The script says: 68" }],
+    link: { href: "/docs/virtual-modules", label: "Modules of your own" },
+  },
+  {
+    id: "language",
+    label: "Language features",
+    flag: "--compat-var",
+    text: "It runs .js, .ts, .jsx and .tsx without a build step. Older forms such as var, function declarations and == are off until you turn them on, each with an option of its own.",
     language: "ts",
-    code: `import { key } from "/srv/secrets.json";
-console.log(key);`,
-    output: [
-      { text: "PermissionDenied: read: /srv/secrets.json", tone: "failed" },
-    ],
+    code: `var total: number = 6 * 7;
+console.log(total);`,
+    output: [{ text: "42", tone: "passed" }],
+    link: { href: "/docs/language", label: "What the language supports" },
   },
   {
     id: "network",
-    label: "Network",
-    flag: "off by default",
-    text: "Scripts reach no host you haven't named.",
+    label: "Files and network",
+    flag: "--allow-read, --allow-net",
+    text: "On the command line, a script can import its own project's modules; in your program, you name their folder. Any other file, and every host, is closed until you allow it.",
     language: "ts",
-    code: FETCH,
+    code: `const res = await fetch("https://icanhazdadjoke.com/");
+console.log(res.status);`,
     output: [
       { text: "PermissionDenied: net: icanhazdadjoke.com", tone: "failed" },
     ],
-  },
-  {
-    id: "host",
-    label: "Network, one host",
-    flag: "--allow-net=icanhazdadjoke.com",
-    text: "Name the hosts. Everything else stays closed.",
-    language: "ts",
-    code: FETCH,
-    output: [{ text: "200", tone: "passed" }],
+    link: PERMISSIONS,
   },
   {
     id: "time",
-    label: "Time",
-    flag: "--timeout=500",
-    text: "No limit until you set one. Then an endless script is stopped.",
+    label: "Time and memory",
+    flag: "--timeout=500, --max-memory",
+    text: "Set a time limit, and an endless script is stopped. The memory limit is for the engine's heap; for the whole process, add one of the operating system.",
     language: "ts",
     code: `const forever = { [Symbol.iterator]: () => ({
   next: () => ({ value: 1, done: false }),
@@ -183,35 +188,56 @@ for (const x of forever) {}`,
     output: [
       { text: "Fatal error: file timed out after 500ms", tone: "failed" },
     ],
+    link: PERMISSIONS,
+  },
+];
+
+/** One thing to build with the engine, with a clip of it. Its video and its
+ *  picture are `public/home/<id>.mp4` and `.webp`. */
+export type UseCase = {
+  id: string;
+  title: string;
+  text: string;
+  /** What the clip shows, for who does not see it. */
+  clip: string;
+  links?: readonly { href: string; label: string }[];
+};
+
+export const USES_TITLE = "What you can build with it";
+export const USES_TEXT = "Your program decides what its scripts can do.";
+export const USES: readonly UseCase[] = [
+  {
+    id: "plugins",
+    title: "Plugins for a desktop app",
+    text: "Each plugin is a script. The app gives it functions, such as one that shows a notification.",
+    clip: "A short script becomes a tea timer in an app's list of plugins. It counts down and shows the notification “Tea is ready”.",
   },
   {
-    id: "memory",
-    label: "Memory",
-    flag: "--max-memory=64MiB",
-    text: "Caps the engine's heap. For a hard ceiling on the whole process, add an operating-system limit.",
-    language: "ts",
-    code: `const xs = [];
-const grow = (n) => {
-  xs.push("x".repeat(1000000) + n);
-  return n > 0 ? grow(n - 1) : xs.length;
-};
-console.log(grow(400));`,
-    output: [
-      {
-        text: "RangeError: Allocation failed: GC heap size exceeds the configured memory limit",
-        tone: "failed",
-      },
+    id: "database",
+    title: "Functions inside a database",
+    text: "A query is a script that runs next to the data, with a limit on the work it may do.",
+    clip: "A script looks at six people in a table and returns the three who live in Berlin.",
+  },
+  {
+    id: "tests",
+    title: "Tools for developers",
+    text: "GocciaTestRunner runs tests written with test and expect, as in Vitest and Jest.",
+    clip: "A test fails because a list is in the wrong order. The code is corrected, and the test passes.",
+    links: [{ href: "/docs/testing-api", label: "Writing tests" }],
+  },
+  {
+    id: "sandbox",
+    title: "A sandbox for an agent's code",
+    text: "GocciaRunner runs a script on copies of your files, and shows what it changed. Shotcup runs agents' scripts with the same engine.",
+    clip: "GocciaRunner runs a script on a copy of a file. It prints “4 checked, 1 unusual” and the report the script wrote.",
+    links: [
+      { href: "/sandbox", label: "How the sandbox works" },
+      { href: "https://shotcup.dev", label: "Shotcup" },
     ],
   },
 ];
 
 export const EVIDENCE_TITLE = "Check it before you rely on it";
-
-export const LANGUAGE = {
-  title: "Modern JavaScript, with the old parts switched off",
-  text: "Run .js, .ts, .jsx and .tsx without a build step, and import JSON, TOML, YAML and CSV like any other module. `var`, `function` declarations and `==` are off by default, and you can turn each one on.",
-  link: { href: "/docs/language", label: "What the language supports" },
-} as const;
 
 /** Where the parts the home page had before this one are now. */
 export const MOVED_SECTIONS: ReadonlyMap<string, string> = new Map([
