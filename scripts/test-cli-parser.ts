@@ -4158,6 +4158,26 @@ console.log("Malformed type annotations...");
   for (const { desc, source, messageIncludes, line, column, args } of malformed)
     assertSyntaxError(source, desc, [...(args ?? [])], { messageIncludes, line, column });
 
+  // A scan that meets a lexer error in a group hands it to the reading after
+  // it, which starts at the end of the last token (#3763). A number that a name
+  // or a digit follows was added as a token before it was refused, so its error
+  // was lost, and `1in x` ran as `1 in x`. The rows after those are the other
+  // errors of the lexer.
+  const NUMBER = "Identifier starts immediately after a numeric literal";
+  for (const [text, message, column] of [
+    ["1in x", NUMBER, 17], ["1as T", NUMBER, 17], ["1instanceof x", NUMBER, 17], ["3of", NUMBER, 17],
+    ["1nx", NUMBER, 18], ["0x1g", NUMBER, 19], ["0b12", NUMBER, 19], ["0o8", "Invalid octal number", 18],
+    ["1.5x", NUMBER, 19], [".5in x", NUMBER, 18], ["08.x", NUMBER, 19], ["1e3x", NUMBER, 19],
+    ["1_0$", NUMBER, 19], ["1\\u0061", NUMBER, 17],
+    ["07n", "Invalid BigInt literal", 18], ["1_", "Numeric separator must be between digits", 18],
+    ["1e", "Invalid scientific notation", 18],
+    ["/x/zz", "Invalid regular expression flag: z", 21], ["/x/gg", "Duplicate regular expression flag: g", 21],
+    ["`x${1in y}`", NUMBER, 21], ["\\u0031a", "Invalid identifier escape", 22],
+    ["a\\u{110000}", "Invalid unicode code point", 27], ['"x\\u{110000}"', "Invalid unicode code point", 28],
+  ] as const)
+    assertSyntaxError(`f=(a=[b as {[ [${text}] ]:1}])=>a`, `the error of ${text} in a group behind a scan`, [],
+      { messageIncludes: message, line: 1, column });
+
   // A line break is found in the characters between two tokens (ADR 0344), so
   // every line terminator, and a comment that holds one, ends a type under ASI
   // as a line feed does: the block after the annotation runs, and a '(' after
@@ -19143,6 +19163,18 @@ const work = (text) => {
     expectGrowsLinearly("a chain of arrow functions in the other branch before a division in a return type", tmp,
       growth({ ...inDefault, open: "a ? (b) : x => ", inner: "a ? (b): { [a<c> / 2]: 1 } => 1 : 2", close: "" }, false), 50,
       { bound: 16, timeout: 180_000 });
+    // Each '<' before a bracket is tried once as the start of the type
+    // arguments that the bracket would be in. A try copies no token unless it
+    // changed one, and a list that failed is not read again.
+    for (const [label, fileName, open] of [
+      ["comparisons", "t.js", "<x"], ["comparisons", "t.ts", "<x"], ["comparisons with '>='", "t.ts", "<x>=x"],
+      ["comparisons with divisions in brackets", "t.js", "<[x / 2]"], ["comparisons with divisions in brackets", "t.ts", "<[x / 2]"],
+    ] as const)
+      expectGrowsLinearly(`${label} before a regular expression in a conditional's other branch (${fileName})`, tmp, {
+        ...parseWork({ before: "const f = (p = async () => 0 ? (b) : x", open, inner: "", close: "", after: " < [await /x/]) => p;\n" },
+          { fileName }),
+        unit: "comparisons",
+      }, 250, { bound: 1.8, timeout: 180_000 });
   } finally {
     clean(tmp);
   }
