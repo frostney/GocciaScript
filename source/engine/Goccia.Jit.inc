@@ -9694,7 +9694,7 @@ begin
   OElided := nil; OVDesc := nil; OVDropReg := nil; OLive := nil; OTplLive := nil; OHandlerLive := nil;
   OTplLiveTryPC := nil; OTplLiveCov := nil; OWritten := nil; OInTry := nil; OInlTry := nil; OIterDone := nil; ONumUse := nil; OMap := nil;
   OUpvNode := nil; OUpvEp := nil; OUpvBlk := nil; OGuards := nil; OGuardJumps := nil; OGJ := nil; OCold := nil;
-  OBranchFix := nil;
+  OBranchFix := nil; OHeldTag := nil;
 end;
 
 { the engine is gone, and with the thread's last one that compiled what they share }

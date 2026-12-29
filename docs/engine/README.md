@@ -1,10 +1,18 @@
-<!-- doc-length-limit: 834 -->
+<!-- doc-length-limit: 890 -->
 # Engine
 
 This is GocciaScript's engine. It keeps Goccia's lexer, parser and RegExp compiler (`source/units`) and provides
 everything after the AST: compiler, register bytecode, VM, object model, GC and built-ins (`source/engine`). It began as
 a spike to find out whether an FPC engine built for speed could match or beat QuickJS while passing test262; it replaced
 the old engine, whose units are gone, and every application in `source/app` runs on it.
+
+## Executive Summary
+
+- **What is here** — how to build, run, test and change the engine in `source/engine`; [design.md](design.md) describes how it works inside
+- **The compiler matters** — it needs FPC 3.3.1 from fpc-toolchain, at the build `toolchain.lock` pins; older builds hang on or miscompile parts of the engine ([Build](#build))
+- **The gate** — a change adds no test262 failure and keeps the Web Tooling digests; one near allocation or rooting also passes a GC stress run ([Gate](#gate))
+- **Limits and hosts** — the page has the reference for execution limits, script entries, workers, sandbox mode, bytecode files and each command-line program
+- **Before you write engine code** — read the [working rules](#working-rules) on rooting, hot functions and inlining
 
 ## Status
 
@@ -762,7 +770,7 @@ where `RLIMIT_AS` can be lowered and notes on stderr when a platform such as mac
 holds the expected lines.
 
 `.github/workflows/engine.yml` runs part of this in CI on pull requests, each job when the pull request changes a file it reads
-([which jobs a pull request runs](../build-system.md#which-jobs-a-pull-request-runs)), and in full on pushes to `main` and `feat/g2-**`,
+([which jobs a pull request runs](../build-system.md#which-jobs-a-pull-request-runs)), and in full on pushes to `main` and `feat/g2-**` that change [more than pages or documentation](../build-system.md#which-merges-start-ci-and-engine),
 with the FPC build `toolchain.lock` pins, as the rest of CI. Its tests, except test262, stand in `scripts/engine/ci` ([Adding an engine test](../contributing/workflow.md#adding-an-engine-test)). On Linux x86-64 three jobs build what they run: GocciaTestRunner over
 `tests/` with `--heap-snapshots` and again with the JIT, as a program and as a
 shared library loaded with `dlopen`, and the bytecode-file round trip over `tests/`, GocciaTest262Runner over the pinned test262 twice on two runners side by side (the JIT at its default threshold, and at `GOCCIA_JIT_HOT=1`, where every run compiles what it calls), and the limits test, the HTML-like comments test, the early-errors test, the command-line options test, the `run262.py` gate test, the
