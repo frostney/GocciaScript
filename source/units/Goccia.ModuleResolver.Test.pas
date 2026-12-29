@@ -37,6 +37,7 @@ type
     procedure TestApplyAliasesLeavesUnmatchedSpecifierUnchanged;
     procedure TestApplyAliasesUsesLongestPrefixAlias;
     procedure TestApplyAliasesMatchesNormalizedRelativeSpecifier;
+    procedure TestApplyAliasesMapsWhatIsBelowAFolderPath;
     procedure TestResolveFailureForRelativeSpecifierHidesHostPath;
     procedure TestResolveFailureForAliasHidesHostPath;
     procedure TestResolveRefusesSpecifierWithEmbeddedNulBeforeProbe;
@@ -68,6 +69,7 @@ begin
   Test('ApplyAliases leaves unmatched specifier unchanged', TestApplyAliasesLeavesUnmatchedSpecifierUnchanged);
   Test('ApplyAliases uses longest prefix alias', TestApplyAliasesUsesLongestPrefixAlias);
   Test('ApplyAliases matches normalized relative specifier', TestApplyAliasesMatchesNormalizedRelativeSpecifier);
+  Test('ApplyAliases maps what is below a folder''s host path', TestApplyAliasesMapsWhatIsBelowAFolderPath);
   Test('Resolve failure for relative specifier hides the host path', TestResolveFailureForRelativeSpecifierHidesHostPath);
   Test('Resolve failure for alias hides the host path', TestResolveFailureForAliasHidesHostPath);
   Test('Resolve refuses a specifier or alias target with an embedded NUL before probing',
@@ -193,6 +195,30 @@ begin
     Expect<string>(Resolver.ExposedApplyAliases('../shared/math.js',
       ImportingFilePath)).ToBe(ProjectDirectory + 'vendor' + PathDelim +
       'math.js');
+  finally
+    Resolver.Free;
+  end;
+end;
+
+{ LoadImportMap stores the key "./shared/" so, with the host's delimiter at the
+  end: on Windows a backslash (#3852). }
+procedure TModuleResolverTests.TestApplyAliasesMapsWhatIsBelowAFolderPath;
+var
+  ImportingFilePath, ProjectDirectory: string;
+  Resolver: TTestModuleResolver;
+begin
+  Resolver := CreateResolver;
+  try
+    ProjectDirectory := IncludeTrailingPathDelimiter(GetCurrentDir);
+    ImportingFilePath := ProjectDirectory + 'main.js';
+    Resolver.AddAlias(ProjectDirectory + 'shared' + PathDelim,
+      ProjectDirectory + 'vendor' + PathDelim);
+
+    Expect<string>(Resolver.ExposedApplyAliases('./shared/deep/math.js',
+      ImportingFilePath)).ToBe(ProjectDirectory + 'vendor' + PathDelim +
+      'deep' + PathDelim + 'math.js');
+    Expect<string>(Resolver.ExposedApplyAliases('./shared.js',
+      ImportingFilePath)).ToBe('./shared.js');
   finally
     Resolver.Free;
   end;

@@ -91,6 +91,12 @@ type
     procedure SetLastPackageDirectory(const APath: string);
     { Names the package directory ProbeGuard is judging candidates in. }
     procedure SetProbePackageDirectory(const APath: string);
+    { AModulePath, a relative or absolute path, as an import map's path key
+      is stored, for the two to be compared: nothing is probed. }
+    function NormalizeSpecifierForMatching(const AModulePath,
+      AImportingFilePath: string): string; virtual;
+    function AliasMatchesModulePath(const AAlias, AModulePath,
+      AImportingFilePath: string): Boolean;
     function ApplyAliases(const AModulePath, AImportingFilePath: string): string;
     function TryResolveWithExtensions(const ABasePath: string; out AResolvedPath: string): Boolean;
     { Resolves a bare specifier against node_modules. The base implementation
@@ -229,49 +235,13 @@ begin
   Result := IsAbsolutePath(AModulePath) or IsRelativeModuleSpecifier(AModulePath);
 end;
 
+{ An import map's path key is stored as a host path (LoadImportMap), which on
+  Windows ends in a backslash. }
 function IsPrefixAlias(const AAlias: string): Boolean;
 begin
-  Result := (AAlias <> '') and (AAlias[Length(AAlias)] = ALIAS_SEGMENT_DELIMITER);
-end;
-
-function NormalizeSpecifierForMatching(const AModulePath,
-  AImportingFilePath: string): string;
-var
-  BaseDirectory: string;
-begin
-  if not IsURLLikeModuleSpecifier(AModulePath) then
-    Exit(AModulePath);
-
-  if IsAbsolutePath(AModulePath) then
-    Result := ExpandHostFileName(AModulePath)
-  else
-  begin
-    BaseDirectory := ExtractFilePath(AImportingFilePath);
-    if BaseDirectory = '' then
-      BaseDirectory := HostCurrentDirectory + PathDelim;
-    Result := ExpandHostFileName(BaseDirectory + AModulePath);
-  end;
-
-  Result := EnsureTrailingPathDelimiterIfNeeded(Result, IsPrefixAlias(AModulePath));
-end;
-
-function AliasMatchesModulePath(const AAlias, AModulePath,
-  AImportingFilePath: string): Boolean;
-var
-  MatchPath: string;
-begin
-  if AAlias = '' then
-    Exit(False);
-
-  if IsURLLikeModuleSpecifier(AAlias) then
-    MatchPath := NormalizeSpecifierForMatching(AModulePath, AImportingFilePath)
-  else
-    MatchPath := AModulePath;
-
-  if IsPrefixAlias(AAlias) then
-    Result := Copy(MatchPath, 1, Length(AAlias)) = AAlias
-  else
-    Result := MatchPath = AAlias;
+  Result := (AAlias <> '') and
+    ((AAlias[Length(AAlias)] = ALIAS_SEGMENT_DELIMITER) or
+     (HasTrailingPathDelimiter(AAlias) and IsURLLikeModuleSpecifier(AAlias)));
 end;
 
 constructor EModuleNotFound.CreateNotFound(const ASpecifier,
@@ -365,6 +335,44 @@ begin
   SetLength(FExtensions, Length(AExtensions));
   for I := 0 to High(AExtensions) do
     FExtensions[I] := AExtensions[I];
+end;
+
+function TModuleResolver.NormalizeSpecifierForMatching(const AModulePath,
+  AImportingFilePath: string): string;
+var
+  BaseDirectory: string;
+begin
+  if IsAbsolutePath(AModulePath) then
+    Result := ExpandHostFileName(AModulePath)
+  else
+  begin
+    BaseDirectory := ExtractFilePath(AImportingFilePath);
+    if BaseDirectory = '' then
+      BaseDirectory := HostCurrentDirectory + PathDelim;
+    Result := ExpandHostFileName(BaseDirectory + AModulePath);
+  end;
+
+  Result := EnsureTrailingPathDelimiterIfNeeded(Result, IsPrefixAlias(AModulePath));
+end;
+
+function TModuleResolver.AliasMatchesModulePath(const AAlias, AModulePath,
+  AImportingFilePath: string): Boolean;
+var
+  MatchPath: string;
+begin
+  if AAlias = '' then
+    Exit(False);
+
+  if IsURLLikeModuleSpecifier(AAlias) and
+    IsURLLikeModuleSpecifier(AModulePath) then
+    MatchPath := NormalizeSpecifierForMatching(AModulePath, AImportingFilePath)
+  else
+    MatchPath := AModulePath;
+
+  if IsPrefixAlias(AAlias) then
+    Result := Copy(MatchPath, 1, Length(AAlias)) = AAlias
+  else
+    Result := MatchPath = AAlias;
 end;
 
 function TModuleResolver.ApplyAliases(const AModulePath,
