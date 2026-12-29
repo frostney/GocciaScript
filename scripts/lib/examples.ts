@@ -34,8 +34,8 @@ export interface Example {
   files: string[];
   /** A command to give once, before the others. */
   setup?: string;
-  /** A host the example needs. The check leaves the example out, and says so,
-   *  when the host does not answer. */
+  /** A URL the example needs. The check leaves the example out, and says so,
+   *  when it does not answer. */
   network?: string;
   /** The systems it runs on, when not on all: "darwin", "linux", "win32". */
   systems?: string[];

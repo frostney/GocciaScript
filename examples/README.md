@@ -12,7 +12,7 @@ The files directly in this folder are single scripts that `GocciaRunner` runs wi
   "text": "One or two sentences: what it is, and what is worth a look.",
   "files": ["server.ts", "http.ts", "package.json"],
   "setup": "npm install",
-  "network": "registry.npmjs.org",
+  "network": "https://registry.npmjs.org/hono",
   "systems": ["darwin", "linux"],
   "runs": [
     {
@@ -34,7 +34,7 @@ The files directly in this folder are single scripts that `GocciaRunner` runs wi
 | `title`, `text` | What the website shows above the program |
 | `files` | Every file of the folder but `example.json`, the one to read first in front. The check runs the example in a folder that has only these |
 | `setup` | A command to give once, first. Optional |
-| `network` | A host the example needs. When it does not answer, the check leaves the example out and says so. Optional |
+| `network` | A URL the example needs. When it does not answer, the check leaves the example out and says so. Optional |
 | `systems` | The systems it runs on, as Node.js names them: `darwin`, `linux`, `win32`. All when left out |
 | `runs` | The commands to give, one after another |
 

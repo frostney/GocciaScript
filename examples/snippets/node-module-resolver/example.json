@@ -1,0 +1,13 @@
+{
+  "title": "Node module resolver",
+  "text": "Node's require() in one file. It finds packages in node_modules as Node does, and runs React from npm on an engine without Node.",
+  "files": ["require.ts", "app.tsx", "package.json", "goccia.json"],
+  "network": "https://registry.npmjs.org/react",
+  "setup": "npm install",
+  "runs": [
+    {
+      "command": "GocciaRunner app.tsx --copy .=/ --unsafe-function-constructor",
+      "output": ["<ul class=\"receipt\"><li>Espresso: €3</li><li>Cornetto: €2</li><li>Total: €5</li></ul>"]
+    }
+  ]
+}

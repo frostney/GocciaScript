@@ -98,10 +98,9 @@ async function perform(run: Run, cwd: string): Promise<void> {
   }
 }
 
-/** Whether a host answers at all, whatever it says. */
-const answers = (host: string): Promise<boolean> =>
-  fetch(`https://${host}/`, { signal: AbortSignal.timeout(15_000) }).then(
-    (response) => response.status < 500,
+const answers = (url: string): Promise<boolean> =>
+  fetch(url, { signal: AbortSignal.timeout(15_000) }).then(
+    (response) => response.ok,
     () => false,
   );
 
@@ -112,16 +111,17 @@ function unnamedFiles({ folder, files }: ExampleFolder): string[] {
   return listed.stdout.toString().split("\0").filter((file) => file !== "" && file !== EXAMPLE_FILE && !files.includes(file));
 }
 
-async function check(example: ExampleFolder): Promise<string> {
-  const { folder, files, setup, network, systems, runs } = example;
-  const unnamed = unnamedFiles(example);
-  if (unnamed.length > 0) throw new Error(`"files" leaves out ${unnamed.join(", ")}`);
-  if (systems && !systems.includes(process.platform)) return `left out: it runs on ${systems.join(" and ")}`;
-  if (network && !(await answers(network))) {
-    if (process.env.GITHUB_ACTIONS === "true") console.log(`::warning::examples/${folder} did not run: ${network} does not answer`);
-    return `left out: ${network} does not answer`;
-  }
+/** Files that several examples have a copy of, since a visitor takes one folder. The copies stay the same. */
+const SHARED = ["http.ts", "tcp.ts"];
 
+function differingCopies(examples: ExampleFolder[]): string[] {
+  return SHARED.filter((file) => {
+    const copies = examples.filter(({ files }) => files.includes(file));
+    return new Set(copies.map(({ folder }) => readFileSync(join(EXAMPLES, folder, file), "utf8"))).size > 1;
+  });
+}
+
+async function runAll({ folder, files, setup, runs }: ExampleFolder): Promise<void> {
   const cwd = mkdtemp("goccia-example-");
   try {
     for (const file of files) {
@@ -133,16 +133,37 @@ async function check(example: ExampleFolder): Promise<string> {
       if (ready.exitCode !== 0) throw new Error(`$ ${setup}\nexit code ${ready.exitCode}`);
     }
     for (const run of runs) await perform(run, cwd);
-    return "ok";
   } finally {
     clean(cwd);
   }
+}
+
+async function check(example: ExampleFolder): Promise<string> {
+  const { folder, network, systems } = example;
+  const unnamed = unnamedFiles(example);
+  if (unnamed.length > 0) throw new Error(`"files" leaves out ${unnamed.join(", ")}`);
+  if (systems && !systems.includes(process.platform)) return `left out: it runs on ${systems.join(" and ")}`;
+  if (network && !(await answers(network))) {
+    if (process.env.GITHUB_ACTIONS === "true") console.log(`::warning::examples/${folder} did not run: ${network} does not answer`);
+    return `left out: ${network} does not answer`;
+  }
+
+  try {
+    await runAll(example);
+  } catch (error) {
+    if (!network) throw error;
+    await runAll(example); // A second try: one request can fail while the host answers.
+  }
+  return "ok";
 }
 
 const names = process.argv.slice(2);
 const examples = readExamples(EXAMPLES);
 const unknown = names.filter((name) => !examples.some(({ folder }) => folder === name));
 if (unknown.length > 0) throw new Error(`No example ${unknown.join(", ")}; known: ${examples.map(({ folder }) => folder).join(", ")}`);
+
+const differing = differingCopies(examples);
+if (differing.length > 0) throw new Error(`The examples' copies of ${differing.join(" and ")} differ`);
 
 for (const example of examples.filter(({ folder }) => names.length === 0 || names.includes(folder))) {
   const started = performance.now();
