@@ -763,21 +763,21 @@ await section("Runners: a specifier is resolved as written, U+0001 and every oth
       const mocked = runIn([TESTRUNNER, "mock.test.js", "--allow-read=.", "--no-progress"]);
       if (mocked.exitCode !== 0) throw new Error(`GocciaTestRunner vi.mock: ${mocked.stdout}${mocked.stderr}`);
     }
-    if (process.platform === "linux") {
-      // a mock still applies to an address that differs only in the case of ASCII letters, as before: on a file
-      // system that ignores case both name one file (two such files can only be made where case counts)
-      writeFileSync(join(tmp, "Dep.js"), 'export const v = "upper";\n');
-      writeFileSync(join(tmp, "dep.js"), 'export const v = "lower";\n');
-      writeFileSync(join(tmp, "case.test.js"), [
-        'import { vi } from "vitest";',
-        'import { v } from "./dep.js";',
-        'vi.mock("./Dep.js", () => ({ v: "mocked" }));',
-        'test("mock", () => { expect(v).toBe("mocked"); });',
-        "",
-      ].join("\n"));
-      const caseMocked = runIn([TESTRUNNER, "case.test.js", "--allow-read=.", "--no-progress"]);
-      if (caseMocked.exitCode !== 0) throw new Error(`GocciaTestRunner vi.mock in another case: ${caseMocked.stdout}${caseMocked.stderr}`);
-    }
+    // a mock applies to a name that differs only in letter case where the file system takes both for one file; where
+    // it keeps two such files apart, the mock of one leaves the other alone, as Vitest 4.1.10 does (#3766)
+    writeFileSync(join(tmp, "Dep.js"), 'export const v = "upper";\n');
+    const oneFile = existsSync(join(tmp, "dep.js"));
+    if (!oneFile) writeFileSync(join(tmp, "dep.js"), 'export const v = "lower";\n');
+    writeFileSync(join(tmp, "case.test.js"), [
+      'import { vi } from "vitest";',
+      'import { v } from "./dep.js";',
+      'vi.mock("./Dep.js", () => ({ v: "mocked" }));',
+      `test("mock", () => { expect(v).toBe("${oneFile ? "mocked" : "lower"}"); });`,
+      "",
+    ].join("\n"));
+    const caseMocked = runIn([TESTRUNNER, "case.test.js", "--allow-read=.", "--no-progress"]);
+    if (caseMocked.exitCode !== 0)
+      throw new Error(`GocciaTestRunner vi.mock in another case: ${caseMocked.stdout}${caseMocked.stderr}`);
     const bundled = runIn([BUNDLER, "entry.js", "--output=entry.gbc"]);
     if (bundled.exitCode !== 0) throw new Error(`GocciaBundler: ${bundled.stdout}${bundled.stderr}`);
     const fromBytecode = runIn([RUNNER, "entry.gbc", "--allow-read=."]);

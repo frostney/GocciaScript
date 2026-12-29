@@ -653,6 +653,13 @@ scripts/engine/unit-fpc.sh engine \
 timeout 60 build/module-read-default-test
 STEP
 
+step "A module entry runs again under its file name, and each run evaluates what it is given" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/module-again-test scripts/engine/module-again-test.pas
+timeout 120 build/module-again-test
+GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=64 timeout 300 build/module-again-test
+STEP
+
 step "An embedder's unrestricted profile runs and compiles the whole language without its switches set" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/unrestricted-profile-test scripts/engine/unrestricted-profile-test.pas
