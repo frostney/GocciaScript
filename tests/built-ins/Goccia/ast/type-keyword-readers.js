@@ -33,11 +33,10 @@ const forms = (word) => [
   `${word.slice(0, -1)}\\u{${hex(word.at(-1))}}`,
 ];
 
-// The places a type reads a word. A mapped type's key with no `+` or `-`
-// before its `readonly` is left out: where the word is no binding name, the
-// `[` opens a computed name that holds an expression other than a word and
-// its members, `{ [true in K]: 1 }`, which a type argument list does not read
-// (docs/type-annotations.md).
+// The places a type reads a word, a mapped type's key after a bare
+// `readonly` among them: where the word is no binding name, the `[` opens a
+// computed name that holds an expression, `{ readonly [true in K]: 1 }`,
+// which both read as TypeScript's parser reads it.
 const PLACES = [
   (w) => w,
   (w) => `${w}[]`,
@@ -78,6 +77,7 @@ const PLACES = [
   (w) => `{ ${w} #a: 1 }`,
   (w) => `A extends B\n? ${w} : D`,
   (w) => `{ -readonly [${w} in K]: 1 }`,
+  (w) => `{ readonly [${w} in K]: 1 }`,
   (w) => `${w}<A>`,
   (w) => `A extends infer V ? ${w} : D`,
   (w) => `{ [K in T]: ${w} }`,
@@ -174,10 +174,22 @@ describe("the type grammar and a call's type arguments read each word alike", ()
     expect(reads(`f<${type}>(1);`) === "CallExpression").toBe(valid);
   });
 
-  // A difference kept: TypeScript reads both, but a list does not read a
-  // computed key that holds an expression other than a word and its members.
-  test("a computed key that holds an expression is read by the annotation only", () => {
-    expect(reads("let x: Foo<{ [true in K]: 1 }>;")).not.toBe("SyntaxError");
-    expect(reads("f<{ [true in K]: 1 }>(1);")).not.toBe("CallExpression");
+  // A computed key that holds an expression is read as one by both, as
+  // TypeScript reads it, and an unfinished one by neither.
+  test.each([
+    ["{ [true in K]: 1 }", true],
+    ["{ [a + b]: 1 }", true],
+    ["{ [(x) => x]: 1 }", true],
+    ["{ [a.]: 1 }", false],
+    ["{ [a[]]: 1 }", false],
+    ["{ [keyof a]: 1 }", false],
+    ["{ [a b]: 1 }", false],
+    ["{ [async x => 1]: 1 }", false],
+    ["{ [k: string]?: 1 }", false],
+    ["{ [typeof.a]: 1 }", false],
+    ["typeof a.#b", false],
+  ])("the computed key or name %s", (type, valid) => {
+    expect(reads(`let x: Foo<${type}>;`) !== "SyntaxError").toBe(valid);
+    expect(reads(`f<${type}>(1);`) === "CallExpression").toBe(valid);
   });
 });

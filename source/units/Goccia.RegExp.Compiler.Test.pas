@@ -171,7 +171,7 @@ begin
 end;
 
 { 'limit' for ERegExpQuantifierLimit, 'syntax' for another EConvertError,
-  'none' when the pattern compiles }
+  'size' for another ERegExpLimit, 'none' when the pattern compiles }
 function CompileErrorKind(const APattern, AFlags: string): string;
 begin
   Result := 'none';
@@ -180,6 +180,8 @@ begin
   except
     on ERegExpQuantifierLimit do
       Result := 'limit';
+    on ERegExpLimit do
+      Result := 'size';
     on EConvertError do
       Result := 'syntax';
   end;
@@ -196,13 +198,16 @@ begin
   Expect<string>(CompileErrorKind('a{99999999}(', '')).ToBe('syntax');
   Expect<string>(CompileErrorKind('a{99999999})', 'u')).ToBe('syntax');
   Expect<string>(CompileErrorKind('a{99999999}b{2,99999999}', '')).ToBe('limit');
+  { the program's size and the nesting are limits too, of another kind (#3724) }
+  Expect<string>(CompileErrorKind('(?:(?:a{1,1000}){1,1000}){1,1000}', '')).ToBe('size');
+  Expect<string>(CompileErrorKind(StringOfChar('(', 1100) + 'a' + StringOfChar(')', 1100), '')).ToBe('size');
   { a repetition after the limit is not copied, so it meets no other size limit }
   Expect<string>(CompileErrorKind('a{99999999}b{16777215}', '')).ToBe('limit');
   Expect<string>(CompileErrorKind('(?:(?:(?:a{99999999}){1000}){1000}){1000}', '')).ToBe('limit');
   { a program too large from code before the count is the limit's too; without the count it is not }
   Expect<string>(CompileErrorKind('a{9000000}b{99999999}(?=c)', '')).ToBe('limit');
   Expect<string>(CompileErrorKind('(?=a{9000000}b{99999999})', '')).ToBe('limit');
-  Expect<string>(CompileErrorKind('a{9000000}(?=c)', '')).ToBe('syntax');
+  Expect<string>(CompileErrorKind('a{9000000}(?=c)', '')).ToBe('size');
   Expect<string>(CompileErrorKind('a{2}', '')).ToBe('none');
 end;
 

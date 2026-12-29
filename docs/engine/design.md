@@ -15,7 +15,8 @@ Every heap thing is a cell with an 8-byte header: kind, flags (mark, old, rememb
 - Old space: size-class free lists in 256 KiB pages (`PAGE_SIZE` in `Goccia.Core`), larger cells as separate allocations; a major GC marks
   precisely and sweeps to the free lists.
 - Write barrier: storing a young pointer into an old cell remembers the old cell.
-- Roots: the value stack, frame records, registered globals and the temporary root stack natives use. Atoms
+- Roots: the value stack (less each frame's registers that no instruction of it reads again, which a collection
+  first sets to `undefined`), frame records, registered globals and the temporary root stack natives use. Atoms
   (interned property keys), shapes and function templates are outside the collected heap.
 - Prototypes: a shape names its prototype, and a minor GC keeps every shape's prototype alive. A major GC marks
   a prototype only through what reaches it, objects through their shapes included, and retires the shapes of

@@ -72,8 +72,8 @@ The module runs without threads, sockets or FFI:
   as a run without a limit, and 1.29 times on a loop that does nothing.
 - `fetch` goes through the host's fetch device when it offers one ([Fetch through the host](#fetch-through-the-host)),
   and fails without connecting otherwise; provider imports always do. `Atomics.wait` and `Atomics.waitAsync` can only time out,
-  asleep until their timeout or the run's deadline, as no other agent runs; `$262.agent.start` and a nested sandbox
-  run (`runScript`, the shell's `goccia`) are refused.
+  asleep until their timeout or the run's deadline, as no other agent runs; `$262.agent.start` is refused.
+  A nested sandbox run (`runScript`, the shell's `goccia`) works as elsewhere, on the module's one thread.
 - Intl has locale data only when the module links ICU and its host offers ICU's data ([ICU](#icu)); FFI refuses, and
   an OS error carries no code.
 - The host's call stack is all the native recursion has. A recursion through built-ins ends in a `RangeError`
@@ -358,7 +358,7 @@ included, load from a directory preopened under a relative name, and that `--cop
 formats with ICU's data when its host offers the file and without locale data when it does not.
 It also runs `scripts/check-wasm-fetch.js`, which runs `fetch` through the device against a local server (a response,
 a compressed one, a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private
-address and a name only `private` allows), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds
+address, a name only `private` allows, and `.invalid` and `localhost` names), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds
 ICU, or restores it from its cache, builds the modules with `--mode release` and runs both scripts under Node 24 (`>=24.15.0`); on a pull
 request it also
 runs the playground's browser runner on them ([Running in the browser](../website/README.md#running-in-the-browser)).

@@ -4,6 +4,9 @@
 **Area:** `engine`, `embedding`, `test262`
 **Related:** [#2065](https://github.com/frostney/GocciaScript/issues/2065), [PR #2107](https://github.com/frostney/GocciaScript/pull/2107), [ADR 0073](0073-opt-in-shadowrealm.md), [ADR 0075](0075-shadowrealm-conformance.md), [ADR 0134](0134-direct-eval-compiles-as-a-closure-of-its-call-site.md), [VISION.md](../../VISION.md)
 
+**Superseded by [ADR 0416](0416-a-host-has-no-way-to-install-eval.md):** `EnableEval` and `IsEvalEnabled` left with the
+old engine, and a host has no way to install `eval` until an embedder needs one.
+
 ## Context
 
 GocciaScript keeps dynamic source evaluation out of the default runtime. The

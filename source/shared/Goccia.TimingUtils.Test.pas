@@ -17,6 +17,8 @@ type
     procedure TestGetNanosecondsIsMonotonic;
     procedure TestGetNanosecondsResolvesBelowAMicrosecond;
     procedure TestGetMillisecondsConsistentWithNanoseconds;
+    procedure TestGetTickMillisecondsIsMonotonic;
+    procedure TestGetTickMillisecondsIsNotTheWallClock;
     procedure TestGetEpochNanosecondsIsPositive;
     procedure TestGetEpochNanosecondsIsInReasonableRange;
     procedure TestFormatDurationZeroNs;
@@ -44,6 +46,8 @@ begin
   Test('GetNanoseconds resolves intervals shorter than a microsecond on macOS',
     TestGetNanosecondsResolvesBelowAMicrosecond);
   Test('GetMilliseconds is consistent with GetNanoseconds', TestGetMillisecondsConsistentWithNanoseconds);
+  Test('GetTickMilliseconds is monotonically non-decreasing', TestGetTickMillisecondsIsMonotonic);
+  Test('GetTickMilliseconds reads the monotonic clock on Linux and macOS', TestGetTickMillisecondsIsNotTheWallClock);
   Test('GetEpochNanoseconds returns positive value', TestGetEpochNanosecondsIsPositive);
   Test('GetEpochNanoseconds is in a reasonable range (after 2020)', TestGetEpochNanosecondsIsInReasonableRange);
   Test('FormatDuration with 0 ns returns 0ns', TestFormatDurationZeroNs);
@@ -150,6 +154,36 @@ begin
   // Since ns is sampled after ms, ns/1_000_000 >= ms (modulo small timing)
   Expect<Boolean>(Ns div 1000000 >= Ms - 1).ToBe(True);
 end;
+
+procedure TTimingUtilsTests.TestGetTickMillisecondsIsMonotonic;
+var
+  A, B: QWord;
+begin
+  A := GetTickMilliseconds;
+  B := GetTickMilliseconds;
+  Expect<Boolean>(B >= A).ToBe(True);
+end;
+
+procedure TTimingUtilsTests.TestGetTickMillisecondsIsNotTheWallClock;
+{$IFDEF UNIX}
+var
+  Before, Tick, After: Int64;
+begin
+  // The wall clock is decades of milliseconds ahead of a clock that starts
+  // with the machine, so a tick between two readings of the monotonic clock
+  // is that clock's own.
+  Before := GetMilliseconds;
+  Tick := Int64(GetTickMilliseconds);
+  After := GetMilliseconds;
+  Expect<Boolean>((Tick >= Before) and (Tick <= After)).ToBe(True);
+end;
+{$ELSE}
+begin
+  // Windows counts its ticks and its performance counter from different
+  // starts, and neither follows the time the machine is set to.
+  Expect<Boolean>(GetTickMilliseconds > 0).ToBe(True);
+end;
+{$ENDIF}
 
 procedure TTimingUtilsTests.TestGetEpochNanosecondsIsPositive;
 begin

@@ -1852,7 +1852,7 @@ begin
     K := InlinedFrameCount(I);
     if N + 1 + K > Length(Acts) then SetLength(Acts, N + 1 + K + 8);
     Acts[N].Closure := FrameAt(I)^.Closure; Acts[N].Tpl := FrameAt(I)^.Tpl;
-    Acts[N].Base := FrameAt(I)^.Base; Acts[N].Argc := FrameAt(I)^.Argc;
+    Acts[N].Base := FrameAt(I)^.Base; Acts[N].Argc := FrameAt(I)^.Argc and FRAME_ARGC;
     Inc(N);
     for J := 0 to K - 1 do
     begin

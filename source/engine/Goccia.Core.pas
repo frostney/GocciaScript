@@ -791,6 +791,10 @@ procedure StackGuardReserve(Bytes: PtrUInt);
 { True once less than the margin of the native stack is left: a native recursion (a Proxy without traps around a
   prototype cycle, a chain of bound functions) then throws a RangeError instead of overflowing the stack }
 function NativeStackLow: Boolean; noinline;
+{ whether a program that starts now, in an engine of its own, can use Bytes of the native stack before the first of the
+  guards refuses it (the nesting checks, the highest: StackGuardReserve); where the stack's bounds are not known, by the
+  calls that a nested use of the thread takes (NATIVE_DEPTH_LOAN) }
+function NativeStackHolds(Bytes: PtrUInt): Boolean; noinline;
 { the address below which NativeStackLow is True (0: unguarded) }
 function NativeGuardLimit: PtrUInt;
 {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
@@ -1078,6 +1082,18 @@ begin
   if Assigned(Hook) then Hook;
   {$ENDIF}
   Result := Interrupt <> 0;
+end;
+
+function NativeStackHolds(Bytes: PtrUInt): Boolean;
+var Here: Byte; Limit: PtrUInt; {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Depth: Integer;{$ENDIF}
+begin
+  Limit := NativeStackLimit;
+  Result := (Limit = 0) or
+    (PtrUInt(@Here) >= Limit + NativeStackShare(NESTING_CHECK_MARGIN - NATIVE_STACK_MARGIN) + Bytes);
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  Depth := NativeDepth;
+  if Depth + NATIVE_DEPTH_LOAN >= NativeDepthLimit then Result := False;
+  {$ENDIF}
 end;
 
 function NativeStackLow: Boolean;

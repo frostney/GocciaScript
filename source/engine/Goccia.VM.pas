@@ -35,6 +35,10 @@ const
   MAX_ARGUMENTS_LIST_LENGTH = 1048576;
   okAsyncGen = 26;  { an async generator: Aux1 closure, Aux2 state, as okGenerator }
   STACK_MAX = 4 * 1024 * 1024;
+  { TFrame.Argc: the arguments' number, and the mark GCClearDead sets once a collection cleared the frame's dead
+    registers }
+  FRAME_ARGC = $3FFFFFFF;
+  FRAME_CLEARED = $40000000;
   { the registers past STACK_MAX that deferred set-up code may take (StackLimit), as SETUP_FRAMES }
   SETUP_SLOTS = 65536;
   STACK_CAP = STACK_MAX + SETUP_SLOTS;
@@ -63,6 +67,8 @@ type
     Base: Integer;
     PC: Integer;
     RetIdx: Integer;
+    { the number of arguments (FRAME_ARGC), and FRAME_CLEARED. Every push writes it whole, which unmarks the slot:
+      GCClearDead relies on that }
     Argc: Integer;
     Kind: Byte;          { 0 call, 1 construct (object result or this), 2 discard result }
     { FastLoop's entries counted toward JitHot in this call while its template was not tried, the PC of the last
@@ -185,7 +191,7 @@ threadvar
   InstrMax: Int64;
   SharedInstructionBudget: IGocciaInstructionBudget;
   { no compiled code runs on this thread (JitBlockedNow): it is installing intrinsics or the host, does not hold the
-    JIT, requested the interpreter, has coverage or profiling on, or would enter optimized code under a limit it
+    JIT, has its variables where compiled code does not find them, requested the interpreter, has coverage or profiling on, or would enter optimized code under a limit it
     does not keep. The baseline's code keeps every limit: while
     InstrCounted it charges each instruction to InstrLeft as the interpreter does, it polls Interrupt at back edges
     and checks FrameLimit at calls }
@@ -219,8 +225,9 @@ threadvar
   ThrowTrace: Boolean;
   GenYielded: Boolean;
   RegExpCreateHook: function(Pattern: PStr; FlagsMask: Integer; var Res: TValue): Boolean;
-  { Goccia.RegExpV: the early-error check of a regular expression literal ('' when valid) }
-  RegExpValidateHook: function(const Pattern, Flags: UnicodeString): UnicodeString;
+  { Goccia.RegExpV: the early-error check of a regular expression literal ('' when valid). LimitIsError: a size, a
+    nesting depth or a memory limit that the literal's compile meets is an error too }
+  RegExpValidateHook: function(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
   { compiles a lazy template (TFuncTemplate.Lazy, Goccia.Lazy) before its first frame; False with an exception pending }
   LazyCompileHook: function(T: PFuncTemplate): Boolean;
   InjectThrow: Boolean;
@@ -358,8 +365,8 @@ function JitClaimThread: Boolean;
 procedure JitReleaseThread;
 { True: this thread's code runs in the interpreter from its next engine or limits on, whichever thread holds the JIT
   (a host that wants the interpreter for a run, as a differential against the JIT); False: as the JIT's holder
-  decides }
-procedure JitInterpretThread(AOn: Boolean);
+  decides. Returns what was set before }
+function JitInterpretThread(AOn: Boolean): Boolean;
 { this build has the JIT, it is on, and nothing keeps the calling thread's code out of it now }
 function JitRunsHere: Boolean;
 { the entries (calls and loop back edges) a function needs before the baseline JIT compiles it, process-wide: 20 by
@@ -378,12 +385,17 @@ type
     function Requested: Boolean;
     procedure Restore;
     procedure Wait(AEvent: PRTLEvent; ATimeoutMs: Cardinal);
+    { a request for this signal is one for AInner too from now on (nil: for none), one made already included: an
+      entry of another engine that runs inside this one's. Returns the one before, which the caller puts back }
+    function PassTo(const AInner: IRunAbortSignal): IRunAbortSignal;
   end;
 
 function NewRunAbortSignal: IRunAbortSignal;
 procedure BeginRunAbort(const ASignal: IRunAbortSignal);
 function EndRunAbort: Boolean;
 function RunAbortRequested: Boolean;
+{ the signal of the current engine's entry, nil when nobody can request its stop }
+function RunAbortSignal: IRunAbortSignal;
 { not inline: a threadvar read across units (docs/core-patterns.md) }
 function RunAbortArmed: Boolean; noinline;
 procedure WaitForRunEvent(AEvent: PRTLEvent; ATimeoutMs: Cardinal);
@@ -400,6 +412,10 @@ threadvar
   { thread-owned: a capture's thread, whose objects live in its image's arena, ends its timers with their runs
     (Goccia.Clone) }
   LimitTimersEnd: Boolean;
+
+{ ends the threads of the timers that wait for a run, which no engine needs: before a library with the engine is
+  unloaded, because a thread cannot end while the system unloads it. From any thread }
+procedure EndIdleLimitTimers;
 
 { Execution limits for the next run: a timeout in milliseconds and an instruction budget, each 0 for none. A spent
   limit aborts the run: a pending Error ('Execution timed out after Nms', 'Execution exceeded instruction limit
@@ -503,6 +519,12 @@ procedure RaiseHostException;
   gives it to as CarryHostException would }
 function TakeHostException(out AAddr: CodePointer): TObject;
 procedure HoldHostException(AException: TObject; AAddr: CodePointer);
+{ in the handler of an exception that an entry raised: whether it is the one RaiseHostException raised, a callback's,
+  and not one of the engine's own }
+function CameFromHost(AException: TObject): Boolean;
+{ no exception was raised that way yet: an entry begins. The run-time library raises one and the same object each time
+  the process has no memory }
+procedure ForgetHostException;
 { frees it, for an engine that ends }
 procedure DropHostException;
 { Goccia.Modules': what the exception cut short, while it is still held }
@@ -543,7 +565,7 @@ function NewPermissionDenied(const Capability, Scope, Suggestion: UnicodeString;
 function IsPermissionDenied(E: TValue): Boolean;
 { the milliseconds left before the run's timeout (LimitsArm), at least 1; 0 when the run has none }
 function LimitRemainingMs: Int64;
-{ the tick (GetTickCount64) the run's deadline falls at, 0 when it has none }
+{ the tick (GetTickMilliseconds) the run's deadline falls at, 0 when it has none }
 function LimitDeadline: QWord;
 { True once the armed deadline has passed, whether or not the timer thread has fired it yet; spends nothing }
 function LimitDeadlinePassed: Boolean;
@@ -561,7 +583,7 @@ function CompileStopDue(ReadClock: Boolean): Boolean;
 { on a host without threads (HostPlatform.inc), the timer's work: Interrupt set and the frame bound dropped once the
   deadline has passed; nothing where a timer thread does it }
 procedure PollDeadline;
-{ the run's deadline paused while the host runs something of its own on another thread (a sandbox's nested run,
+{ the run's deadline paused while the host runs something of its own (a sandbox's nested run,
   which the remaining time bounds): LimitsSuspend returns the milliseconds left (0: no deadline), LimitsResume
   starts that much again }
 function LimitsSuspend: Int64;
@@ -1060,7 +1082,7 @@ procedure InlinedFrame(I, J: Integer; out Closure: TValue; out Tpl: PFuncTemplat
 
 { calls of this unit's procedural threadvars through a local copy (see the implementation's note) }
 function CallLazyCompileHook(T: PFuncTemplate): Boolean;
-function CallRegExpValidateHook(const Pattern, Flags: UnicodeString): UnicodeString;
+function CallRegExpValidateHook(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
 
 implementation
 
@@ -1068,7 +1090,7 @@ uses
   {$IFDEF LINUX}Syscall, {$ENDIF}Classes, Goccia.NumericText, Goccia.NativeStackBounds, Goccia.Coverage, Goccia.Error.Messages,
   Goccia.Error.Suggestions, Goccia.NativeLimits, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.DiagnosticPaths,
   Goccia.LazySetup, Goccia.NumberExponentiation, Goccia.NumberRemainder,
-  Goccia.NumberBits, Goccia.ThreadState;
+  Goccia.NumberBits, Goccia.ThreadState, Goccia.TimingUtils;
 
 const
   SMALL_ELEMENTS = 496;   { with its header, less than a sixteenth of the smallest nursery a limit leaves (64 KiB) }
@@ -1082,11 +1104,11 @@ begin
   Result := H(T);
 end;
 
-function CallRegExpValidateHook(const Pattern, Flags: UnicodeString): UnicodeString;
-var H: function(const Pattern, Flags: UnicodeString): UnicodeString;
+function CallRegExpValidateHook(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
+var H: function(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
 begin
   H := RegExpValidateHook;
-  Result := H(Pattern, Flags);
+  Result := H(Pattern, Flags, LimitIsError);
 end;
 
 function CallRegExpCreateHook(Pattern: PStr; FlagsMask: Integer; var Res: TValue): Boolean;
@@ -1250,6 +1272,8 @@ type
     FRequested: LongInt;
     FInterrupt, FFrameLimit: PLongInt;
     FWaitEvent: PRTLEvent;
+    { its lock is only ever taken inside this one's }
+    FInner: IRunAbortSignal;
     procedure Publish;
   public
     constructor Create;
@@ -1260,6 +1284,7 @@ type
     function Requested: Boolean;
     procedure Restore;
     procedure Wait(AEvent: PRTLEvent; ATimeoutMs: Cardinal);
+    function PassTo(const AInner: IRunAbortSignal): IRunAbortSignal;
   end;
 
 threadvar
@@ -1290,15 +1315,15 @@ begin
   if FWaitEvent <> nil then RTLEventSetEvent(FWaitEvent);
 end;
 
+{ without try, though nothing here raises: it writes a thread variable, and a host's thread that only stops engines must
+  have none of the runtime's (goccia_stop) }
 procedure TRunAbortSignal.Request;
 begin
   EnterCriticalSection(FLock);
-  try
-    InterlockedExchange(FRequested, 1);
-    Publish;
-  finally
-    LeaveCriticalSection(FLock);
-  end;
+  InterlockedExchange(FRequested, 1);
+  Publish;
+  if FInner <> nil then FInner.Request;
+  LeaveCriticalSection(FLock);
 end;
 
 procedure TRunAbortSignal.Bind(AInterrupt, AFrameLimit: PLongInt);
@@ -1358,6 +1383,18 @@ begin
     finally
       LeaveCriticalSection(FLock);
     end;
+  end;
+end;
+
+function TRunAbortSignal.PassTo(const AInner: IRunAbortSignal): IRunAbortSignal;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := FInner;
+    FInner := AInner;
+    if (FRequested <> 0) and (AInner <> nil) then AInner.Request;
+  finally
+    LeaveCriticalSection(FLock);
   end;
 end;
 
@@ -1468,6 +1505,11 @@ begin
   Result := (ActiveRunAbort <> nil) and ActiveRunAbort.Requested;
 end;
 
+function RunAbortSignal: IRunAbortSignal;
+begin
+  Result := ActiveRunAbort;
+end;
+
 procedure RestoreRunAbort; inline;
 begin
   if ActiveRunAbort <> nil then ActiveRunAbort.Restore;
@@ -1528,7 +1570,7 @@ begin
   RaiseFrameBound(fbwMemoryRefusal);
   if Interrupt <> 0 then Exit(False);
   { the timer's stores: Interrupt is set after the deadline passes, so a deadline past now set it, or is about to }
-  if (LimitTimer <> nil) and (GetTickCount64 >= LimitTimer.Deadline) then
+  if (LimitTimer <> nil) and (GetTickMilliseconds >= LimitTimer.Deadline) then
   begin
     InterLockedExchange(Interrupt, 1);
     FrameLimit := 0;
@@ -1679,7 +1721,7 @@ begin
       Nap(0);
       Continue;
     end;
-    Now := GetTickCount64;
+    Now := GetTickMilliseconds;
     if Now >= Due then
     begin
       { tests only (LimitTimerHoldsFire): the fire waits for the stop or for the deadline to move }
@@ -1699,9 +1741,9 @@ begin
         if LimitTimerKeepsLockMs <> 0 then
         begin
           InterLockedExchange(LimitTimerHolding, 2);
-          Since := GetTickCount64;
+          Since := GetTickMilliseconds;
           while not Stopping and (LimitTimerMoveWaits = Waits) and
-            (GetTickCount64 - Since < LimitTimerKeepsLockMs) do Sleep(1);
+            (GetTickMilliseconds - Since < LimitTimerKeepsLockMs) do Sleep(1);
         end;
         { Interrupt first, and a barrier before the frame bound: a call that sees the frame bound at 0 must see
           Interrupt set, or it throws an ordinary RangeError that the script can catch. The exchange alone orders
@@ -1741,7 +1783,7 @@ begin
   T := LimitTimer;
   if T = nil then Exit;
   D := T.Deadline;
-  if (D = T.Fired) or (GetTickCount64 < D) then Exit;
+  if (D = T.Fired) or (GetTickMilliseconds < D) then Exit;
   InterLockedExchange(T.PInterrupt^, 1);
   T.PFrameLimit^ := 0;
   T.Fired := D;
@@ -1801,7 +1843,7 @@ begin
   T.PInterrupt := @Interrupt;
   T.PFrameLimit := @FrameLimit;
   {$IFNDEF GOCCIA_NO_THREADS}T.Lag := LimitTimerHoldBackMs;{$ENDIF}
-  T.Deadline := GetTickCount64 + QWord(Ms);
+  T.Deadline := GetTickMilliseconds + QWord(Ms);
 end;
 
 {$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
@@ -1934,8 +1976,8 @@ begin
     deadline }
   if LimitTimerMoveAwaitsFireMs <> 0 then
   begin
-    Since := GetTickCount64;
-    while (LimitTimer.Fired <> NewDeadline) and (GetTickCount64 - Since < LimitTimerMoveAwaitsFireMs) do Sleep(1);
+    Since := GetTickMilliseconds;
+    while (LimitTimer.Fired <> NewDeadline) and (GetTickMilliseconds - Since < LimitTimerMoveAwaitsFireMs) do Sleep(1);
     if LimitTimer.Fired = NewDeadline then Inc(LimitTimerMoveSawFire) else Inc(LimitTimerMoveGaveUp);
   end;
   {$ENDIF}
@@ -2437,6 +2479,8 @@ threadvar
   HostExceptionAddr: CodePointer;
   { the abort is the exception's own, not one that was there before it }
   HostExceptionAborts: Boolean;
+  { the one raised last, to compare with: it may be freed }
+  HostExceptionRaised: Pointer;
 
 procedure CarryHostException;
 begin
@@ -2497,7 +2541,19 @@ procedure RaiseHostException;
 var E: TObject; Addr: CodePointer;
 begin
   E := TakeHostException(Addr);
-  if E <> nil then raise E at Addr;
+  if E = nil then Exit;
+  HostExceptionRaised := E;
+  raise E at Addr;
+end;
+
+function CameFromHost(AException: TObject): Boolean;
+begin
+  Result := Pointer(AException) = HostExceptionRaised;
+end;
+
+procedure ForgetHostException;
+begin
+  HostExceptionRaised := nil;
 end;
 
 procedure DropHostException;
@@ -2593,7 +2649,7 @@ var Now_: QWord;
 begin
   if LimitTimer = nil then Exit(0);
   PollLimitTimer;
-  Now_ := GetTickCount64;
+  Now_ := GetTickMilliseconds;
   if LimitTimer.Deadline <= Now_ then Exit(1);
   Result := LimitTimer.Deadline - Now_;
 end;
@@ -2607,7 +2663,7 @@ end;
 function LimitDeadlinePassed: Boolean;
 begin
   PollLimitTimer;
-  Result := (LimitTimer <> nil) and (GetTickCount64 >= LimitTimer.Deadline);
+  Result := (LimitTimer <> nil) and (GetTickMilliseconds >= LimitTimer.Deadline);
 end;
 
 function CompileStopDue(ReadClock: Boolean): Boolean;
@@ -2636,13 +2692,13 @@ begin
   if LimitTimer = nil then Exit;
   Result := LimitRemainingMs;
   { a day out: the timer wakes then and waits again }
-  MoveLimitTimer(GetTickCount64 + 86400000, False);
+  MoveLimitTimer(GetTickMilliseconds + 86400000, False);
 end;
 
 procedure LimitsResume(Ms: Int64);
 begin
   if (LimitTimer = nil) or (Ms <= 0) then Exit;
-  MoveLimitTimer(GetTickCount64 + QWord(Ms), False);
+  MoveLimitTimer(GetTickMilliseconds + QWord(Ms), False);
 end;
 
 { a call that found the frames full: the abort of a spent limit, else PushBytecodeFrame's RangeError }
@@ -2709,16 +2765,18 @@ begin
   {$IFDEF GOCCIA_NO_THREADS}T.Free;{$ELSE}EndLimitTimer(T);{$ENDIF}
 end;
 
-{$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
 procedure EndIdleLimitTimers;
+{$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
 var T: TLimitTimer;
+{$ENDIF}
 begin
+  {$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
   repeat
     T := TakeIdleLimitTimer;
     if T <> nil then EndLimitTimer(T);
   until T = nil;
+  {$ENDIF}
 end;
-{$ENDIF}
 
 { the reserve this engine did not spend goes back to the job, and the engine lets go of the budget: when its limits
   disarm, and when the VM or its thread ends with them still armed }
@@ -2814,7 +2872,7 @@ begin
   LimitTimeoutMs := Ms;
   if LimitTimer <> nil then
   begin
-    MoveLimitTimer(GetTickCount64 + QWord(Ms), EndsAbort);
+    MoveLimitTimer(GetTickMilliseconds + QWord(Ms), EndsAbort);
     Exit;
   end;
   { no timer yet: none that could fire into the clear }
@@ -3310,7 +3368,7 @@ begin
     InterLockedExchange(Interrupt, 0);
     Stop := False;
   end;
-  if not Stop and (LimitTimer <> nil) then Stop := GetTickCount64 >= OldDeadline;
+  if not Stop and (LimitTimer <> nil) then Stop := GetTickMilliseconds >= OldDeadline;
   if Stop or Ended then
   begin
     if Signal <> nil then Signal.Bind(@Interrupt, @FrameLimit);
@@ -3473,10 +3531,13 @@ begin
     if IsPtr(VStack[I]) then VStack[I] := VUndefined;
 end;
 
+{$I Goccia.GCLive.inc}
+
 procedure ScanRoots;
 var I: Integer;
 begin
   ClearDeadPastStackTop;
+  GCClearDead;
   if GCVerify then
   begin
     for I := 0 to StackTop - 1 do CheckRoot(VStack[I], 'stack', I);
@@ -5977,13 +6038,15 @@ end;
 
 function StringToBigIntV(S: PStr; var B: TValue): Boolean;
 const
-  DIGITS_PER_POLL = 256;
   SKIPPED_CHARS_PER_POLL = 16384;
-var P: PWideChar; I, Radix, D, L, H, PollLeft: Integer; Neg: Boolean; R: TBigInteger; C: WideChar;
+var P: PWideChar; I, Radix, L, H, PollLeft: Integer; Neg: Boolean; Short: Int64; R: TBigInteger;
 begin
   P := StrChars(S);
   L := 0;
   H := S^.Len - 1;
+  { a countdown, not `if (I and 255) = 0`: FPC 3.3.1 before 3.3.1+10 drops that test after an add to the same variable
+    in memory and branches on the add's flags (frostney/fpc-toolchain#23), so an i386 build would never poll.
+    scripts/engine/listing-scan.sh finds the pattern }
   PollLeft := SKIPPED_CHARS_PER_POLL;
   while (L <= H) and IsStrWhiteSpace(P[L]) do
   begin
@@ -6036,31 +6099,19 @@ begin
       if InterruptPending then Exit;
     end;
   end;
-  R := TBigInteger.Zero;
-  PollLeft := DIGITS_PER_POLL;
-  while I <= H do
+  if H - I < SHORT_DIGITS then
   begin
-    C := P[I];
-    case C of
-      '0'..'9': D := Ord(C) - 48;
-      'a'..'f': D := Ord(C) - 87;
-      'A'..'F': D := Ord(C) - 55;
-    else Exit;
-    end;
-    if D >= Radix then Exit;
-    R := R.Multiply(TBigInteger.FromInt64(Radix)).Add(TBigInteger.FromInt64(D));
-    Inc(I);
-    { each digit costs the length of the value so far: a long string stops at a spent limit, False as for no
-      literal, and the caller polls before it reads False as one. A countdown, not `if (I and 255) = 0`: FPC 3.3.1
-      before 3.3.1+10 drops that test after an add to the same variable in memory and branches on the add's flags
-      (frostney/fpc-toolchain#23), so the i386 build never polled here. scripts/engine/listing-scan.sh finds the pattern }
-    Dec(PollLeft);
-    if PollLeft = 0 then
-    begin
-      PollLeft := DIGITS_PER_POLL;
-      if InterruptPending then Exit;
-    end;
+    Short := TBigInteger.ShortDigitsValue(P + I, H - I + 1, Radix);
+    if Short < 0 then Exit;
+    if Neg then Short := -Short;
+    B := BigFromInt64(Short);
+    Exit(True);
   end;
+  { the conversion stops at a spent limit (TBigInteger's abort check), False as for no literal, and the caller polls
+    before it reads False as one }
+  if not TBigInteger.TryFromDigits(P + I, H - I + 1, Radix, R) then Exit;
+  { a value past the largest BigInt is no literal either, as in V8 }
+  if R.LimbCount > MAX_BIGINT_BITS div 32 then Exit;
   if Neg then R := R.Negate;
   B := BigToValue(R);
   Result := True;
@@ -10429,6 +10480,9 @@ end;
 procedure SaveSuspension(Fr: PFrame; Tpl: PFuncTemplate; R: PValue; ResumeCode, ResumePC, Live: Integer);
 var NP, NU, J, Off, N: Integer; O: PObj; E: PValueArray;
 begin
+  { (growing the state array can collect before the registers are copied: the frame's PC is the resumption's, so a
+    collection keeps what the generator reads when it resumes, whichever tier suspends it) }
+  Fr^.PC := ResumePC;
   if (Live <= 0) or (Live > Tpl^.MaxRegs) then Live := Tpl^.MaxRegs;
   NP := 0;
   while (HandlerTop - 1 - NP >= 0) and (Handlers[HandlerTop - 1 - NP].Frame = FrameTop - 1) do
@@ -11024,6 +11078,14 @@ begin
   Result := 1;
 end;
 
+{ super() in frame Fr, its register A, has constructed this: the registers past A are done with (a call's register
+  is the top one in use, and the ones past it are the call's), and the field initializers, which run before the
+  instruction ends, can collect }
+procedure SuperCallDone(Fr: PFrame; A: Integer);
+begin
+  if Fr^.Tpl^.MaxRegs > A + 1 then FillUndef(@VStack[Fr^.Base + A + 1], Fr^.Tpl^.MaxRegs - A - 1);
+end;
+
 { a Kind 5 frame (XSuperPush's) returned V, the parent's constructed object; FrameTop is past it, Fr its record:
   13.3.7.1 SuperCall steps 7-11 in the frame that called super, BindThisValue (a second super() throws), the
   result in the call's register, then that constructor's field initializers (as RunFieldInit). Returns the new
@@ -11041,6 +11103,8 @@ begin
   end;
   VStack[CF^.Base] := V;
   VStack[Fr^.RetIdx] := V;
+  { (the parent's frame lay in those registers past the call's: its this, arguments and own registers) }
+  SuperCallDone(CF, Fr^.RetIdx - CF^.Base);
   if not XPushFieldInit then Exit(nil);
   Result := FrameAt(FrameTop - 1);
 end;
@@ -11199,6 +11263,23 @@ begin
   if (Epoch <> GCEpochNow) and (Top > Lo) then FillQWord(VStack[Lo], Top - Lo, VUndefined);
 end;
 
+{ opNew's [[Construct]] of a native or other non-bytecode constructor, its arguments in the registers at Args (the
+  constructor two below, the this slot one below, which such a construction leaves unused): as a native's call, the
+  registers past the arguments are dead while it runs (a collection does not scan them, and they are cleared after
+  one), and so is the this slot }
+function ConstructInPlace(Callee: TValue; Args: PValue; Argc: Integer; NewTarget: TValue; var Res: TValue): Boolean;
+var SavedTop, Lo, Epoch: Integer;
+begin
+  PValue(Args)[-1] := VUndefined;
+  Lo := Integer((PtrUInt(Args) - PtrUInt(VStack)) div SizeOf(TValue)) + Argc;
+  SavedTop := StackTop;
+  StackTop := Lo;
+  Epoch := GCEpochNow;
+  Result := Construct(Callee, Args, Argc, NewTarget, Res);
+  ClearDeadAfterNative(Lo, SavedTop, Epoch);
+  StackTop := SavedTop;
+end;
+
 { FastLoop's call of a native function O (as Execute's opCall): its result in R[A]; False with its throw pending.
   Apart from FastLoop, whose register allocation the call's work would spoil }
 function XFastNative(O: PObj; R: PValue; A: NativeInt; I: QWord; Fr: PFrame): Boolean; noinline;
@@ -11327,7 +11408,7 @@ begin
   if (O^.OKind = okNative) and ((O^.OFlags and 32) <> 0) then
   begin
     V := VUndefined;
-    if not Construct(VA, @R[A + 2], Argc, VA, V) then Exit(-1);
+    if not ConstructInPlace(VA, @R[A + 2], Argc, VA, V) then Exit(-1);
     R[A] := V;
     Exit(1);
   end;
@@ -11584,8 +11665,9 @@ threadvar
   { thread-owned: a host sets it for the thread (JitInterpretThread), before or between its engines }
   JitInterpretOnly: Boolean;   { JitInterpretThread }
 
-procedure JitInterpretThread(AOn: Boolean);
+function JitInterpretThread(AOn: Boolean): Boolean;
 begin
+  Result := JitInterpretOnly;
   JitInterpretOnly := AOn;
   JitBlocked := JitBlockedNow;
 end;
@@ -11622,6 +11704,9 @@ begin
   if JitInterpretOnly then Exit(True);
   {$IFDEF GOCCIA_JIT}
   if GetCurrentThreadId <> JitMainThread then Exit(True);
+  { A thread can get the id of one that has ended. In a library opened with dlopen its thread variables can lie
+    somewhere else, where compiled code, which names them by their distance from fs, does not find them }
+  if PtrInt(PtrUInt(@VStack) - JitFsBase) <> JitFsVStack then Exit(True);
   { the optimizing tier charges no instructions and checks no frame bound: an engine that installed one of its
     regions runs a counted or frame-bounded run in the interpreter }
   if OptInstalled then
@@ -12037,6 +12122,7 @@ LReload:
     I := Code[PC];
     A := PWord(PByte(@Code[PC]) + 1)^;
     Inc(PC);
+    Fr^.PC := PC;
     {$IFDEF GOCCIA_OPSTATS}Inc(OpCounts[I and $FF]); Inc(PairCounts[PrevOp * 256 + (I and $FF)]); PrevOp := I and $FF;{$ENDIF}
     case TOp(I and $FF) of
       opNop, opCovStmt, opCovBranch, opCovFn: ;
@@ -13022,7 +13108,7 @@ LReload:
             end;
             { native or bound constructor }
             NativeGuardOff := O^.OKind = okNative;
-            Ok := Construct(VA, @R[A + 2], Argc, VA, V);
+            Ok := ConstructInPlace(VA, @R[A + 2], Argc, VA, V);
             NativeGuardOff := False;
             if not Ok then goto LThrow;
             R[A] := V;
@@ -13178,6 +13264,7 @@ LReload:
           end;
           R[0] := V;
           R[A] := V;
+          SuperCallDone(Fr, A);
           if not RunFieldInit(Fr^.Closure, V) then goto LThrow;
         end;
 
@@ -13799,7 +13886,7 @@ LReload:
           begin Result := True; goto LDone; end;
         end;
       opLoadCallee: R[A] := Fr^.Closure;
-      opArgCount: R[A] := MkInt(Fr^.Argc);
+      opArgCount: R[A] := MkInt(Fr^.Argc and FRAME_ARGC);
       opSuperCallUp:
         begin
           Fr^.PC := PC;
@@ -13842,6 +13929,9 @@ LReload:
             U^.Value := V;
             WriteBarrier(@U^.Hdr, V);
           end;
+          { (the result stays in A + 2 while the field initializers run: R[A] is read after them) }
+          SuperCallDone(Fr, A + 2);
+          R[A + 1] := VUndefined;
           R[A + 2] := V;
           if not RunFieldInit(R[A], V) then goto LThrow;
           R[A] := R[A + 2];
@@ -14740,6 +14830,13 @@ begin
   Result := True;
 end;
 
+{ a Script's frame has returned (or thrown): its registers are dead, and what the host runs next (its jobs, a
+  test's body, the next Script) starts above VStack[0] instead of past them, so they are not roots for it }
+procedure ScriptEnded;
+begin
+  if FrameTop = 0 then StackTop := 1;
+end;
+
 function RunScript(T: PFuncTemplate): Boolean;
 var Clo: PObj; Res: TValue;
 begin
@@ -14749,6 +14846,7 @@ begin
   StackTop := 1;
   if not PushBytecodeFrame(Clo, GlobalObj, @VStack[1], 0, 0, 2, VUndefined) then Exit(False);   { a Script's this: the global object }
   Result := Execute(0, Res);
+  ScriptEnded;
 end;
 
 function RunScriptRes(T: PFuncTemplate; var Res: TValue): Boolean;
@@ -14761,6 +14859,7 @@ begin
   Res := VUndefined;
   if not PushBytecodeFrame(Clo, GlobalObj, @VStack[1], 0, 0, 2, VUndefined) then Exit(False);   { a Script's this: the global object }
   Result := Execute(0, Res);
+  ScriptEnded;
 end;
 
 { Goccia.Instructions's FreeJitStateHook: a template's entry tables and optimizing state (its feedback, OptFb, is freed with

@@ -131,7 +131,7 @@ type
     property ProbePackageDirectory: string read FProbePackageDirectory;
     property PreferBytecodeCompanions: Boolean read FPreferBytecodeCompanions
       write FPreferBytecodeCompanions;
-    { The GetTickCount64 tick a resolution may not wait for the network past
+    { The GetTickMilliseconds tick a resolution may not wait for the network past
       (a provider package's download), 0 for none: the run's deadline, which
       the engine sets while it resolves an import. }
     property RunDeadline: QWord read FRunDeadline write FRunDeadline;

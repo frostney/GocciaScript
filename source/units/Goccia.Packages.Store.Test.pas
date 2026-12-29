@@ -16,6 +16,7 @@ uses
   TestingPascalLibrary,
   TestingPascalLibrary.FileSystem,
   Goccia.TextEncoding,
+  Goccia.TimingUtils,
 
   Goccia.Packages.Address,
   Goccia.Packages.Store,
@@ -970,16 +971,16 @@ begin
     .ToBe(PROVIDER_REQUEST_TIMEOUT_MILLISECONDS);
   Expect<Boolean>(Sent).ToBe(True);
   { A deadline sooner than the bound is the request's timeout. }
-  Timeout := RequestTimeout(GetTickCount64 + 250, Sent);
+  Timeout := RequestTimeout(GetTickMilliseconds + 250, Sent);
   Expect<Boolean>(Sent).ToBe(True);
   Expect<Boolean>((Timeout > 0) and (Timeout <= 250)).ToBe(True);
   { A later one leaves the bound in force. }
-  Expect<Integer>(RequestTimeout(GetTickCount64 +
+  Expect<Integer>(RequestTimeout(GetTickMilliseconds +
     PROVIDER_REQUEST_TIMEOUT_MILLISECONDS * 2, Sent))
     .ToBe(PROVIDER_REQUEST_TIMEOUT_MILLISECONDS);
   { Once it has passed, no request starts: a package's later files are not
     fetched for a run that has ended. }
-  RequestTimeout(GetTickCount64, Sent);
+  RequestTimeout(GetTickMilliseconds, Sent);
   Expect<Boolean>(Sent).ToBe(False);
   RequestTimeout(1, Sent);
   Expect<Boolean>(Sent).ToBe(False);

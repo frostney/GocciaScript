@@ -947,8 +947,8 @@ begin
     ModuleWarnings.Free;
   end;
 
-  { A filling module-cache run parses the entry once, stores it, a reused engine hits FindModule cleanly, and a
-    cache hit with an import runs cleanly }
+  { A filling module-cache run parses the entry once, stores it, the same entry again on the engine is parsed
+    and evaluated from the cache, and a cache hit with an import runs cleanly }
   Cache := TTestCache.Create;
   try
     WriteFile('cache-dep.mjs', 'export const dep = 2;');
@@ -963,9 +963,9 @@ begin
         R := Engine.Run(Dir + 'cached-once.mjs', MODULE_SRC);
         Check(R.Ok and (R.ResultText = '3'), 'cache fill Run: ' + R.ErrorMessage);
         CacheFillTokens := TotalProfiledTokens;
-        { Running the same entry again on the same engine parses once in HostCompileEntry then hits FindModule }
+        { the same entry again on the same engine: parsed once in HostCompileEntry, and evaluated from the cache }
         R := Engine.Run(Dir + 'cached-once.mjs', MODULE_SRC);
-        Check(R.Ok, 'reused engine same entry: ' + R.ErrorMessage);
+        Check(R.Ok and (R.ResultText = '3'), 'reused engine same entry: ' + R.ResultText + R.ErrorMessage);
         ReusedTokens := TotalProfiledTokens;
       finally
         Engine.Free;
@@ -973,7 +973,7 @@ begin
     finally
       TGocciaCompileProfiler.Shutdown;
     end;
-    Check((Cache.Lookups = 1) and (Cache.Hits = 0) and (Cache.Stores = 1),
+    Check((Cache.Lookups = 2) and (Cache.Hits = 1) and (Cache.Stores = 1),
       Format('cache fill: %d lookups, %d hits, %d stores', [Cache.Lookups, Cache.Hits, Cache.Stores]));
     Check(CacheFillTokens = MjsTokens,
       Format('cache fill module Run scanned %d tokens, expected %d', [CacheFillTokens, MjsTokens]));

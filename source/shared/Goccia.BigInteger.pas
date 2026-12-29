@@ -1,8 +1,13 @@
 unit Goccia.BigInteger;
 
 {$I Goccia.inc}
+{$POINTERMATH ON}
 
 interface
+
+const
+  { So many digits of any radix always fit an Int64: 36^12 < 2^63 }
+  SHORT_DIGITS = 12;
 
 type
   TLimbArray = array of Cardinal;
@@ -14,9 +19,8 @@ type
     it, since it stops the program too. }
   TBigIntegerAbortCheck = function: Boolean;
 
-  { A caller's look at its own limits during a decimal conversion
-    (FromDecimalString), whose time grows with the square of the digit count.
-    It stops the conversion only by raising. }
+  { A caller's look at its own limits while a text is read as a number. It
+    stops the conversion only by raising. }
   TBigIntegerStep = procedure;
 
   TBigInteger = record
@@ -30,17 +34,27 @@ type
     class function CompareMagnitudes(const AA, AB: TLimbArray): Integer; static;
     class procedure DivModMagnitudes(const AA, AB: TLimbArray;
       out AQuotient, ARemainder: TLimbArray); static;
+    class function FromRadixText(const AText, AError: string;
+      const ARadix: Integer; const AStep: TBigIntegerStep): TBigInteger; static;
   public
     class function Zero: TBigInteger; static; {$IFDEF FPC}inline;{$ENDIF}
     class function One: TBigInteger; static;
     class function NegativeOne: TBigInteger; static;
     class function FromInt64(const AValue: Int64): TBigInteger; static;
     class function FromDouble(const AValue: Double): TBigInteger; static;
-    { AStep, when given, is called each time about DECIMAL_STEP_WORK limb
-      updates have run }
+    { The value of ACount digits in ARadix (2 to 36), at most SHORT_DIGITS of
+      them, or -1 when one of the characters is not such a digit }
+    class function ShortDigitsValue(const ADigits: PChar;
+      const ACount, ARadix: Integer): Int64; static;
+    { The value of ACount digits in ARadix (2 to 36), or False when one of the
+      characters is not such a digit or there is none. As the operations of
+      TBigIntegerAbortCheck do, it asks that check as it goes. }
+    class function TryFromDigits(const ADigits: PChar;
+      const ACount, ARadix: Integer; out AValue: TBigInteger): Boolean; static;
+    { AStep, when given, is called as the conversion goes, about once in
+      LOOK_WORK steps of its work }
     class function FromDecimalString(const AValue: string;
       const AStep: TBigIntegerStep = nil): TBigInteger; static;
-    { AStep, when given, is called every RADIX_STEP_DIGITS digits }
     class function FromHexString(const AValue: string;
       const AStep: TBigIntegerStep = nil): TBigInteger; static;
     class function FromBinaryString(const AValue: string;
@@ -112,11 +126,17 @@ const
   { how many steps of a long operation's outer loop run between two asks of
     BigIntegerAbortCheck }
   ABORT_CHECK_STEPS = 16;
-  { the limb updates FromDecimalString runs between two calls of its step }
-  DECIMAL_STEP_WORK = 1 shl 20;
-  { the digits FromHexString, FromBinaryString and FromOctalString read
-    between two calls of their step (a mask: a power of two less one) }
-  RADIX_STEP_MASK = (1 shl 20) - 1;
+  { the limb steps, or digits, a product or a conversion between a text and
+    limbs runs between two looks at its caller's limits }
+  LOOK_WORK = 1 shl 20;
+  { the shortest factors, in limbs, Karatsuba's method multiplies faster than
+    row by row, and the limbs its halvings need beyond twice a factor, which
+    are three and two more for each halving }
+  KARATSUBA_LIMBS = 32;
+  KARATSUBA_SCRATCH = 64;
+  { the longest row, in limbs, a base conversion does not split }
+  LEAF_LIMBS = 16;
+  DIGIT_CHARS: array[0..35] of Char = '0123456789abcdefghijklmnopqrstuvwxyz';
 
 { True when the operation at step AStep should stop }
 function AbortRequested(const AStep: Integer): Boolean; {$IFDEF FPC}inline;{$ENDIF}
@@ -308,12 +328,13 @@ begin
     Carry := 0;
     for I := 0 to N - 1 do
     begin
-      P := QHat * UInt64(V[I]);
-      T := Int64(U[I + J]) - Int64(Cardinal(P)) - Int64(Carry);
+      // The carry joins the product, which it cannot overflow, so that the
+      // subtraction borrows one from the next limb at most.
+      P := QHat * UInt64(V[I]) + Carry;
+      T := Int64(U[I + J]) - Int64(Cardinal(P));
       U[I + J] := Cardinal(T);
-      Carry := (P shr LIMB_BITS);
-      if T < 0 then
-        Carry := Carry + 1;
+      // The top bit of T is the borrow; a jump on it is mispredicted.
+      Carry := (P shr LIMB_BITS) + (UInt64(T) shr 63);
     end;
     T := Int64(U[J + N]) - Int64(Carry);
     U[J + N] := Cardinal(T);
@@ -360,6 +381,492 @@ begin
   SetLength(ARemainder, Len);
 end;
 {$IFDEF PRODUCTION}{$Q-}{$R-}{$ELSE}{$Q+}{$R+}{$ENDIF}
+
+{ --- Conversion between number bases --- }
+
+{ A number is a row of limbs in some base, least significant first: the
+  magnitude's own limbs are digits in base 2^32, and CHUNK-digit groups of a
+  text are digits in base Radix^CHUNK. Converting one row to the other splits
+  it in two, converts both halves and computes Upper * SourceBase^Half + Lower
+  with the target base's own arithmetic, so it needs multiplication and no
+  long division in either direction, and takes the time of a few products of
+  its length. }
+
+type
+  PLimb = ^Cardinal;
+  TLimbPowers = array of TLimbArray;
+
+  { A long operation's looks at its caller's limits, one each time about
+    LOOK_WORK limb steps have run }
+  TLimitLook = record
+    Step: TBigIntegerStep;
+    AsksAbort: Boolean;
+    { BigIntegerAbortCheck asked for a stop: the operation returns at once and
+      its result is garbage }
+    Stopped: Boolean;
+    Work: Integer;
+  end;
+
+procedure LookAtLimits(var ALook: TLimitLook);
+begin
+  ALook.Work := 0;
+  if Assigned(ALook.Step) then
+    ALook.Step();
+  if ALook.AsksAbort and Assigned(BigIntegerAbortCheck) and
+    BigIntegerAbortCheck() then
+    ALook.Stopped := True;
+end;
+
+procedure SpendWork(var ALook: TLimitLook; const AWork: Integer); {$IFDEF FPC}inline;{$ENDIF}
+begin
+  Inc(ALook.Work, AWork);
+  if ALook.Work >= LOOK_WORK then
+    LookAtLimits(ALook);
+end;
+
+procedure StartLimitLook(out ALook: TLimitLook; const AStep: TBigIntegerStep;
+  const AAsksAbort: Boolean); {$IFDEF FPC}inline;{$ENDIF}
+begin
+  ALook.Step := AStep;
+  ALook.AsksAbort := AAsksAbort;
+  ALook.Stopped := False;
+  ALook.Work := 0;
+end;
+
+procedure TrimLimbs(var ALimbs: TLimbArray);
+var
+  Len: Integer;
+begin
+  Len := Length(ALimbs);
+  while (Len > 0) and (ALimbs[Len - 1] = 0) do
+    Dec(Len);
+  if Len < Length(ALimbs) then
+    SetLength(ALimbs, Len);
+end;
+
+{$Q-}{$R-}
+{ ADest := AX * AY in base 2^32, ADest a buffer of AXCount + AYCount limbs
+  and neither factor empty }
+procedure MultiplyRowsBinary(const ADest, AX: PLimb; const AXCount: Integer;
+  const AY: PLimb; const AYCount: Integer; var ALook: TLimitLook);
+var
+  I, J: Integer;
+  Factor, Product, Carry: UInt64;
+begin
+  { the first row starts the product and the others are added to it }
+  SpendWork(ALook, AYCount);
+  Factor := AX[0];
+  Carry := 0;
+  for J := 0 to AYCount - 1 do
+  begin
+    Product := Factor * AY[J] + Carry;
+    ADest[J] := Cardinal(Product);
+    Carry := Product shr LIMB_BITS;
+  end;
+  ADest[AYCount] := Cardinal(Carry);
+  for I := 1 to AXCount - 1 do
+  begin
+    SpendWork(ALook, AYCount);
+    if ALook.Stopped then
+      Exit;
+    Factor := AX[I];
+    Carry := 0;
+    for J := 0 to AYCount - 1 do
+    begin
+      Product := Factor * AY[J] + ADest[I + J] + Carry;
+      ADest[I + J] := Cardinal(Product);
+      Carry := Product shr LIMB_BITS;
+    end;
+    ADest[I + AYCount] := Cardinal(Carry);
+  end;
+end;
+
+{ The same in a base of at most 2^31. A column's products are added up before
+  one division takes the column's limb out of them; the sum stays in 64 bits
+  because the square of the base is taken off it whenever it fits }
+procedure MultiplyRowsInBase(const ADest, AX: PLimb; const AXCount: Integer;
+  const AY: PLimb; const AYCount: Integer; const ABase: UInt64;
+  var ALook: TLimitLook);
+var
+  Column, J, First, Last, Squares: Integer;
+  Square, Sum, Quotient, Carry: UInt64;
+begin
+  Square := ABase * ABase;
+  Carry := 0;
+  for Column := 0 to AXCount + AYCount - 2 do
+  begin
+    First := Max(Column - AYCount + 1, 0);
+    Last := Min(Column, AXCount - 1);
+    SpendWork(ALook, Last - First + 1);
+    if ALook.Stopped then
+      Exit;
+    Sum := 0;
+    Squares := 0;
+    for J := First to Last do
+    begin
+      Sum := Sum + UInt64(AX[J]) * AY[Column - J];
+      if Sum >= Square then
+      begin
+        Sum := Sum - Square;
+        Inc(Squares);
+      end;
+    end;
+    Sum := Sum + Carry;
+    Quotient := Sum div ABase;
+    ADest[Column] := Cardinal(Sum - Quotient * ABase);
+    Carry := Quotient + UInt64(Squares) * ABase;
+  end;
+  ADest[AXCount + AYCount - 1] := Cardinal(Carry);
+end;
+
+procedure MultiplyRows(const ADest, AX: PLimb; const AXCount: Integer;
+  const AY: PLimb; const AYCount: Integer; const ABase: UInt64;
+  var ALook: TLimitLook);
+begin
+  if ABase = LIMB_BASE then
+    MultiplyRowsBinary(ADest, AX, AXCount, AY, AYCount, ALook)
+  else
+    MultiplyRowsInBase(ADest, AX, AXCount, AY, AYCount, ABase, ALook);
+end;
+
+{ ADest := |AX - AY|, True when AX < AY. AX and ADest have ACount limbs, AY has
+  AYCount, no more than ACount }
+function AbsoluteDifference(const ADest, AX: PLimb; const ACount: Integer;
+  const AY: PLimb; const AYCount: Integer; const ABase: UInt64): Boolean;
+var
+  I: Integer;
+  X, Y, Difference, Borrow: Int64;
+begin
+  Result := False;
+  for I := ACount - 1 downto 0 do
+  begin
+    X := AX[I];
+    if I < AYCount then
+      Y := AY[I]
+    else
+      Y := 0;
+    if X <> Y then
+    begin
+      Result := X < Y;
+      Break;
+    end;
+  end;
+  Borrow := 0;
+  for I := 0 to ACount - 1 do
+  begin
+    X := AX[I];
+    if I < AYCount then
+      Y := AY[I]
+    else
+      Y := 0;
+    if Result then
+      Difference := Y - X - Borrow
+    else
+      Difference := X - Y - Borrow;
+    Borrow := 0;
+    if Difference < 0 then
+    begin
+      Difference := Difference + Int64(ABase);
+      Borrow := 1;
+    end;
+    ADest[I] := Cardinal(Difference);
+  end;
+end;
+
+{ ADest := ADest + AAddend; ADest is long enough for the sum }
+procedure AddRow(const ADest, AAddend: PLimb; const ACount: Integer;
+  const ABase: UInt64);
+var
+  I: Integer;
+  Sum, Carry: UInt64;
+begin
+  Carry := 0;
+  I := 0;
+  while (I < ACount) or (Carry <> 0) do
+  begin
+    Sum := ADest[I] + Carry;
+    if I < ACount then
+      Sum := Sum + AAddend[I];
+    Carry := 0;
+    if Sum >= ABase then
+    begin
+      Sum := Sum - ABase;
+      Carry := 1;
+    end;
+    ADest[I] := Cardinal(Sum);
+    Inc(I);
+  end;
+end;
+
+{ ADest := ADest - ASubtrahend, which is not above ADest }
+procedure SubtractRow(const ADest, ASubtrahend: PLimb; const ACount: Integer;
+  const ABase: UInt64);
+var
+  I: Integer;
+  Difference, Borrow: Int64;
+begin
+  Borrow := 0;
+  I := 0;
+  while (I < ACount) or (Borrow <> 0) do
+  begin
+    Difference := Int64(ADest[I]) - Borrow;
+    if I < ACount then
+      Difference := Difference - ASubtrahend[I];
+    Borrow := 0;
+    if Difference < 0 then
+    begin
+      Difference := Difference + Int64(ABase);
+      Borrow := 1;
+    end;
+    ADest[I] := Cardinal(Difference);
+    Inc(I);
+  end;
+end;
+
+{ ADest := AX * AY, ACount limbs each, by Karatsuba's method. ADest has
+  2 * ACount limbs and AScratch 2 * ACount + KARATSUBA_SCRATCH }
+procedure MultiplySquare(const ADest, AX, AY: PLimb; const ACount: Integer;
+  const ABase: UInt64; const AScratch: PLimb; var ALook: TLimitLook);
+var
+  Lower, Upper, MiddleCount: Integer;
+  Negative: Boolean;
+  Cross, Middle: PLimb;
+begin
+  if ACount < KARATSUBA_LIMBS then
+  begin
+    MultiplyRows(ADest, AX, ACount, AY, ACount, ABase, ALook);
+    Exit;
+  end;
+  Lower := (ACount + 1) div 2;
+  Upper := ACount - Lower;
+  Cross := AScratch;
+  Middle := AScratch + 2 * Lower;
+
+  { |X0 - X1| and |Y0 - Y1| stand in ADest until its own products need it }
+  Negative := AbsoluteDifference(ADest, AX, Lower, AX + Lower, Upper, ABase) xor
+    AbsoluteDifference(ADest + Lower, AY, Lower, AY + Lower, Upper, ABase);
+  MultiplySquare(Cross, ADest, ADest + Lower, Lower, ABase, Middle, ALook);
+  if ALook.Stopped then
+    Exit;
+  MultiplySquare(ADest, AX, AY, Lower, ABase, Middle, ALook);
+  if ALook.Stopped then
+    Exit;
+  MultiplySquare(ADest + 2 * Lower, AX + Lower, AY + Lower, Upper, ABase,
+    Middle, ALook);
+  if ALook.Stopped then
+    Exit;
+
+  { X0*Y1 + X1*Y0 = X0*Y0 + X1*Y1 - (X0 - X1)*(Y0 - Y1) }
+  Move(ADest^, Middle^, 2 * Lower * SizeOf(Cardinal));
+  Middle[2 * Lower] := 0;
+  AddRow(Middle, ADest + 2 * Lower, 2 * Upper, ABase);
+  if Negative then
+    AddRow(Middle, Cross, 2 * Lower, ABase)
+  else
+    SubtractRow(Middle, Cross, 2 * Lower, ABase);
+  { its top limbs can be zero, and ADest ends where the product does }
+  MiddleCount := 2 * Lower + 1;
+  while (MiddleCount > 0) and (Middle[MiddleCount - 1] = 0) do
+    Dec(MiddleCount);
+  AddRow(ADest + Lower, Middle, MiddleCount, ABase);
+end;
+
+{ AX * AY without leading zero limbs }
+function MultiplyLimbs(const AX, AY: TLimbArray; const ABase: UInt64;
+  var ALook: TLimitLook): TLimbArray;
+var
+  Scratch, Part: TLimbArray;
+  I, ShortCount, LongCount: Integer;
+begin
+  if Length(AX) < Length(AY) then
+    Exit(MultiplyLimbs(AY, AX, ABase, ALook));
+  LongCount := Length(AX);
+  ShortCount := Length(AY);
+  if ShortCount = 0 then
+    Exit(nil);
+
+  SetLength(Result, LongCount + ShortCount);
+  if ShortCount < KARATSUBA_LIMBS then
+    MultiplyRows(@Result[0], @AY[0], ShortCount, @AX[0], LongCount, ABase,
+      ALook)
+  else
+  begin
+    { the longer one in pieces of the shorter one's length }
+    SetLength(Scratch, 2 * ShortCount + KARATSUBA_SCRATCH);
+    SetLength(Part, 2 * ShortCount);
+    FillChar(Result[0], Length(Result) * SizeOf(Cardinal), 0);
+    I := 0;
+    while LongCount - I >= ShortCount do
+    begin
+      MultiplySquare(@Part[0], @AX[I], @AY[0], ShortCount, ABase, @Scratch[0],
+        ALook);
+      if ALook.Stopped then
+        Exit(nil);
+      AddRow(@Result[I], @Part[0], 2 * ShortCount, ABase);
+      Inc(I, ShortCount);
+    end;
+    if I < LongCount then
+    begin
+      Part := MultiplyLimbs(Copy(AX, I, LongCount - I), AY, ABase, ALook);
+      if ALook.Stopped then
+        Exit(nil);
+      if Length(Part) > 0 then
+        AddRow(@Result[I], @Part[0], Length(Part), ABase);
+    end;
+  end;
+  if ALook.Stopped then
+    Exit(nil);
+  TrimLimbs(Result);
+end;
+
+{ A short row, limb by limb from the top }
+function ConvertShortRow(const ASource: PLimb; const ACount: Integer;
+  const ASourceBase, ATargetBase: UInt64; var ALook: TLimitLook): TLimbArray;
+var
+  I, J, Count: Integer;
+  Carry, Quotient: UInt64;
+begin
+  { a text's base is above 2^25, so a limb of one base has less than two of
+    the other }
+  SetLength(Result, 2 * ACount + 1);
+  Count := 0;
+  for I := ACount - 1 downto 0 do
+  begin
+    SpendWork(ALook, Count + 1);
+    Carry := ASource[I];
+    if ATargetBase = LIMB_BASE then
+      for J := 0 to Count - 1 do
+      begin
+        Carry := Carry + Result[J] * ASourceBase;
+        Result[J] := Cardinal(Carry);
+        Carry := Carry shr LIMB_BITS;
+      end
+    else
+      for J := 0 to Count - 1 do
+      begin
+        Carry := Carry + Result[J] * ASourceBase;
+        Quotient := Carry div ATargetBase;
+        Result[J] := Cardinal(Carry - Quotient * ATargetBase);
+        Carry := Quotient;
+      end;
+    while Carry <> 0 do
+    begin
+      Quotient := Carry div ATargetBase;
+      Result[Count] := Cardinal(Carry - Quotient * ATargetBase);
+      Carry := Quotient;
+      Inc(Count);
+    end;
+  end;
+  SetLength(Result, Count);
+end;
+
+{ APowers[I] is ASourceBase^(LEAF_LIMBS * 2^I) in the target base }
+function ConvertRow(const ASource: PLimb; const ACount: Integer;
+  const ASourceBase, ATargetBase: UInt64; const APowers: TLimbPowers;
+  var ALook: TLimitLook): TLimbArray;
+var
+  Half, Power, Count: Integer;
+  Lower: TLimbArray;
+begin
+  if ACount <= LEAF_LIMBS then
+    Exit(ConvertShortRow(ASource, ACount, ASourceBase, ATargetBase, ALook));
+  Half := LEAF_LIMBS;
+  Power := 0;
+  while Half * 2 < ACount do
+  begin
+    Half := Half * 2;
+    Inc(Power);
+  end;
+  Result := MultiplyLimbs(
+    ConvertRow(ASource + Half, ACount - Half, ASourceBase, ATargetBase,
+      APowers, ALook),
+    APowers[Power], ATargetBase, ALook);
+  if ALook.Stopped then
+    Exit;
+  Lower := ConvertRow(ASource, Half, ASourceBase, ATargetBase, APowers, ALook);
+  if ALook.Stopped or (Length(Lower) = 0) then
+    Exit;
+  Count := Max(Length(Result), Length(Lower));
+  SetLength(Result, Count + 1);
+  AddRow(@Result[0], @Lower[0], Length(Lower), ATargetBase);
+  TrimLimbs(Result);
+end;
+
+function ConvertBase(const ASource: TLimbArray;
+  const ASourceBase, ATargetBase: UInt64; var ALook: TLimitLook): TLimbArray;
+var
+  Powers: TLimbPowers;
+  OneShifted: TLimbArray;
+  Half, Count: Integer;
+begin
+  if Length(ASource) = 0 then
+    Exit(nil);
+  Half := LEAF_LIMBS;
+  Count := 0;
+  while Half < Length(ASource) do
+  begin
+    SetLength(Powers, Count + 1);
+    if Count = 0 then
+    begin
+      SetLength(OneShifted, LEAF_LIMBS + 1);
+      OneShifted[LEAF_LIMBS] := 1;
+      Powers[0] := ConvertShortRow(@OneShifted[0], LEAF_LIMBS + 1, ASourceBase,
+        ATargetBase, ALook);
+    end
+    else
+      Powers[Count] := MultiplyLimbs(Powers[Count - 1], Powers[Count - 1],
+        ATargetBase, ALook);
+    if ALook.Stopped then
+      Exit(nil);
+    Inc(Count);
+    Half := Half * 2;
+  end;
+  Result := ConvertRow(@ASource[0], Length(ASource), ASourceBase, ATargetBase,
+    Powers, ALook);
+end;
+{$IFDEF PRODUCTION}{$Q-}{$R-}{$ELSE}{$Q+}{$R+}{$ENDIF}
+
+{ The digits a limb-sized group of a text in ARadix holds, and the base such
+  groups are digits of: the largest power of ARadix below 2^31 }
+procedure GetDigitGroup(const ARadix: Integer; out ADigits: Integer;
+  out ABase: UInt64);
+begin
+  ABase := ARadix;
+  ADigits := 1;
+  while ABase * UInt64(ARadix) <= High(Integer) do
+  begin
+    ABase := ABase * UInt64(ARadix);
+    Inc(ADigits);
+  end;
+end;
+
+{ The bits a digit in ARadix holds, 0 for a radix that is no power of two }
+function BitsPerDigit(const ARadix: Integer): Integer;
+begin
+  case ARadix of
+    2: Result := 1;
+    4: Result := 2;
+    8: Result := 3;
+    16: Result := 4;
+    32: Result := 5;
+  else
+    Result := 0;
+  end;
+end;
+
+{ The value of a digit in ARadix, or -1 }
+function DigitValue(const AChar: Char; const ARadix: Integer): Integer; {$IFDEF FPC}inline;{$ENDIF}
+begin
+  case AChar of
+    '0'..'9': Result := Ord(AChar) - Ord('0');
+    'a'..'z': Result := Ord(AChar) - Ord('a') + 10;
+    'A'..'Z': Result := Ord(AChar) - Ord('A') + 10;
+  else
+    Exit(-1);
+  end;
+  if Result >= ARadix then
+    Result := -1;
+end;
 
 { --- Constructors --- }
 
@@ -464,179 +971,168 @@ begin
     Result := Result.Negate;
 end;
 
+{ ACount digits of ABits bits each; without a use when AValid is False }
+function LimbsOfBitDigits(const ADigits: PChar;
+  const ACount, ARadix, ABits: Integer; var ALook: TLimitLook;
+  out AValid: Boolean): TLimbArray;
+var
+  I, Digit, Fill, Count: Integer;
+  Pending: UInt64;
+begin
+  AValid := False;
+  SetLength(Result, (Int64(ACount) * ABits + LIMB_BITS - 1) div LIMB_BITS);
+  Pending := 0;
+  Fill := 0;
+  Count := 0;
+  for I := ACount - 1 downto 0 do
+  begin
+    SpendWork(ALook, 1);
+    if ALook.Stopped then
+      Exit;
+    Digit := DigitValue(ADigits[I], ARadix);
+    if Digit < 0 then
+      Exit;
+    Pending := Pending or (UInt64(Digit) shl Fill);
+    Inc(Fill, ABits);
+    if Fill >= LIMB_BITS then
+    begin
+      Result[Count] := Cardinal(Pending and High(Cardinal));
+      Pending := Pending shr LIMB_BITS;
+      Dec(Fill, LIMB_BITS);
+      Inc(Count);
+    end;
+  end;
+  if Fill > 0 then
+    Result[Count] := Cardinal(Pending);
+  AValid := True;
+end;
+
+{ ACount digits as limbs in the base of GetDigitGroup; without a use when
+  AValid is False }
+function LimbsOfDigitGroups(const ADigits: PChar;
+  const ACount, ARadix, AGroupDigits: Integer; var ALook: TLimitLook;
+  out AValid: Boolean): TLimbArray;
+var
+  I, J, Digit, GroupEnd: Integer;
+  Group: Cardinal;
+begin
+  AValid := False;
+  SetLength(Result, (ACount - 1) div AGroupDigits + 1);
+  GroupEnd := ACount;
+  for I := 0 to High(Result) do
+  begin
+    SpendWork(ALook, AGroupDigits);
+    if ALook.Stopped then
+      Exit;
+    Group := 0;
+    for J := Max(GroupEnd - AGroupDigits, 0) to GroupEnd - 1 do
+    begin
+      Digit := DigitValue(ADigits[J], ARadix);
+      if Digit < 0 then
+        Exit;
+      Group := Group * Cardinal(ARadix) + Cardinal(Digit);
+    end;
+    Result[I] := Group;
+    Dec(GroupEnd, AGroupDigits);
+  end;
+  TrimLimbs(Result);
+  AValid := True;
+end;
+
+function LimbsOfDigits(const ADigits: PChar; const ACount, ARadix: Integer;
+  var ALook: TLimitLook; out AValid: Boolean): TLimbArray;
+var
+  Bits, GroupDigits: Integer;
+  GroupBase: UInt64;
+begin
+  Bits := BitsPerDigit(ARadix);
+  if Bits > 0 then
+    Exit(LimbsOfBitDigits(ADigits, ACount, ARadix, Bits, ALook, AValid));
+  GetDigitGroup(ARadix, GroupDigits, GroupBase);
+  Result := LimbsOfDigitGroups(ADigits, ACount, ARadix, GroupDigits, ALook,
+    AValid);
+  if AValid and (Length(Result) > 1) then
+    Result := ConvertBase(Result, GroupBase, LIMB_BASE, ALook);
+end;
+
+class function TBigInteger.ShortDigitsValue(const ADigits: PChar;
+  const ACount, ARadix: Integer): Int64;
+var
+  I, Digit: Integer;
+begin
+  Result := 0;
+  for I := 0 to ACount - 1 do
+  begin
+    Digit := DigitValue(ADigits[I], ARadix);
+    if Digit < 0 then
+      Exit(-1);
+    Result := Result * ARadix + Digit;
+  end;
+end;
+
+class function TBigInteger.TryFromDigits(const ADigits: PChar;
+  const ACount, ARadix: Integer; out AValue: TBigInteger): Boolean;
+var
+  Look: TLimitLook;
+begin
+  AValue := Zero;
+  if ACount <= 0 then
+    Exit(False);
+  StartLimitLook(Look, nil, True);
+  AValue.FLimbs := LimbsOfDigits(ADigits, ACount, ARadix, Look, Result);
+  Result := Result and not Look.Stopped;
+  AValue.Normalize;
+end;
+
+class function TBigInteger.FromRadixText(const AText, AError: string;
+  const ARadix: Integer; const AStep: TBigIntegerStep): TBigInteger;
+var
+  Look: TLimitLook;
+  Start: Integer;
+  Valid: Boolean;
+begin
+  Result := Zero;
+  Start := 1;
+  if (ARadix = 10) and (Length(AText) > 0) and
+    ((AText[1] = '-') or (AText[1] = '+')) then
+  begin
+    Result.FNegative := AText[1] = '-';
+    Start := 2;
+  end;
+  Valid := Start <= Length(AText);
+  if Valid then
+  begin
+    StartLimitLook(Look, AStep, False);
+    Result.FLimbs := LimbsOfDigits(@AText[Start], Length(AText) - Start + 1,
+      ARadix, Look, Valid);
+  end;
+  if not Valid then
+    raise Exception.Create(AError);
+  Result.Normalize;
+end;
+
 class function TBigInteger.FromDecimalString(const AValue: string;
   const AStep: TBigIntegerStep): TBigInteger;
-var
-  I, StartIndex: Integer;
-  Ch: Char;
-  Digit: Cardinal;
-  Carry: UInt64;
-  J, Work: Integer;
 begin
-  Work := 0;
-  if Length(AValue) = 0 then
-    raise Exception.Create('Invalid BigInt string');
-
-  Result := Zero;
-  StartIndex := 1;
-
-  if AValue[1] = '-' then
-  begin
-    Result.FNegative := True;
-    StartIndex := 2;
-  end
-  else if AValue[1] = '+' then
-    StartIndex := 2;
-
-  if StartIndex > Length(AValue) then
-    raise Exception.Create('Invalid BigInt string');
-
-  for I := StartIndex to Length(AValue) do
-  begin
-    Ch := AValue[I];
-    if (Ch < '0') or (Ch > '9') then
-      raise Exception.Create('Invalid BigInt string');
-    Digit := Ord(Ch) - Ord('0');
-    if Assigned(AStep) then
-    begin
-      Inc(Work, Length(Result.FLimbs) + 1);
-      if Work >= DECIMAL_STEP_WORK then
-      begin
-        Work := 0;
-        AStep();
-      end;
-    end;
-
-    // Multiply by 10 and add digit
-    {$Q-}{$R-}
-    Carry := Digit;
-    for J := 0 to High(Result.FLimbs) do
-    begin
-      Carry := Carry + UInt64(Result.FLimbs[J]) * 10;
-      Result.FLimbs[J] := Cardinal(Carry);
-      Carry := Carry shr LIMB_BITS;
-    end;
-    if Carry <> 0 then
-    begin
-      SetLength(Result.FLimbs, Length(Result.FLimbs) + 1);
-      Result.FLimbs[High(Result.FLimbs)] := Cardinal(Carry);
-    end;
-    {$IFDEF PRODUCTION}{$Q-}{$R-}{$ELSE}{$Q+}{$R+}{$ENDIF}
-  end;
-
-  Result.Normalize;
+  Result := FromRadixText(AValue, 'Invalid BigInt string', 10, AStep);
 end;
 
 class function TBigInteger.FromHexString(const AValue: string;
   const AStep: TBigIntegerStep): TBigInteger;
-var
-  I, BitPos, LimbIndex: Integer;
-  Ch: Char;
-  Nibble: Cardinal;
 begin
-  if Length(AValue) = 0 then
-    raise Exception.Create('Invalid BigInt hex string');
-
-  Result := Zero;
-  // Pre-allocate limbs
-  SetLength(Result.FLimbs, (Length(AValue) * 4 + LIMB_BITS - 1) div LIMB_BITS);
-  for I := 0 to High(Result.FLimbs) do
-    Result.FLimbs[I] := 0;
-
-  BitPos := 0;
-  for I := Length(AValue) downto 1 do
-  begin
-    if Assigned(AStep) and ((I and RADIX_STEP_MASK) = 0) then
-      AStep();
-    Ch := AValue[I];
-    case Ch of
-      '0'..'9': Nibble := Ord(Ch) - Ord('0');
-      'a'..'f': Nibble := Ord(Ch) - Ord('a') + 10;
-      'A'..'F': Nibble := Ord(Ch) - Ord('A') + 10;
-    else
-      raise Exception.Create('Invalid BigInt hex string');
-    end;
-    LimbIndex := BitPos div LIMB_BITS;
-    {$Q-}{$R-}
-    Result.FLimbs[LimbIndex] := Result.FLimbs[LimbIndex] or (Nibble shl (BitPos mod LIMB_BITS));
-    {$IFDEF PRODUCTION}{$Q-}{$R-}{$ELSE}{$Q+}{$R+}{$ENDIF}
-    Inc(BitPos, 4);
-  end;
-  Result.Normalize;
+  Result := FromRadixText(AValue, 'Invalid BigInt hex string', 16, AStep);
 end;
 
 class function TBigInteger.FromBinaryString(const AValue: string;
   const AStep: TBigIntegerStep): TBigInteger;
-var
-  I, BitPos, LimbIndex: Integer;
 begin
-  if Length(AValue) = 0 then
-    raise Exception.Create('Invalid BigInt binary string');
-
-  Result := Zero;
-  SetLength(Result.FLimbs, (Length(AValue) + LIMB_BITS - 1) div LIMB_BITS);
-  for I := 0 to High(Result.FLimbs) do
-    Result.FLimbs[I] := 0;
-
-  BitPos := 0;
-  for I := Length(AValue) downto 1 do
-  begin
-    if Assigned(AStep) and ((I and RADIX_STEP_MASK) = 0) then
-      AStep();
-    if AValue[I] = '1' then
-    begin
-      LimbIndex := BitPos div LIMB_BITS;
-      {$Q-}{$R-}
-      Result.FLimbs[LimbIndex] := Result.FLimbs[LimbIndex] or (Cardinal(1) shl (BitPos mod LIMB_BITS));
-      {$IFDEF PRODUCTION}{$Q-}{$R-}{$ELSE}{$Q+}{$R+}{$ENDIF}
-    end
-    else if AValue[I] <> '0' then
-      raise Exception.Create('Invalid BigInt binary string');
-    Inc(BitPos);
-  end;
-  Result.Normalize;
+  Result := FromRadixText(AValue, 'Invalid BigInt binary string', 2, AStep);
 end;
 
 class function TBigInteger.FromOctalString(const AValue: string;
   const AStep: TBigIntegerStep): TBigInteger;
-var
-  I, BitPos, LimbIndex, Bit: Integer;
-  Ch: Char;
-  OctDigit: Cardinal;
 begin
-  if Length(AValue) = 0 then
-    raise Exception.Create('Invalid BigInt octal string');
-
-  Result := Zero;
-  SetLength(Result.FLimbs, (Length(AValue) * 3 + LIMB_BITS - 1) div LIMB_BITS);
-  for I := 0 to High(Result.FLimbs) do
-    Result.FLimbs[I] := 0;
-
-  BitPos := 0;
-  for I := Length(AValue) downto 1 do
-  begin
-    if Assigned(AStep) and ((I and RADIX_STEP_MASK) = 0) then
-      AStep();
-    Ch := AValue[I];
-    if (Ch < '0') or (Ch > '7') then
-      raise Exception.Create('Invalid BigInt octal string');
-    OctDigit := Ord(Ch) - Ord('0');
-    for Bit := 0 to 2 do
-    begin
-      if (OctDigit and (1 shl Bit)) <> 0 then
-      begin
-        LimbIndex := BitPos div LIMB_BITS;
-        if LimbIndex <= High(Result.FLimbs) then
-        begin
-          {$Q-}{$R-}
-          Result.FLimbs[LimbIndex] := Result.FLimbs[LimbIndex] or (Cardinal(1) shl (BitPos mod LIMB_BITS));
-          {$IFDEF PRODUCTION}{$Q-}{$R-}{$ELSE}{$Q+}{$R+}{$ENDIF}
-        end;
-      end;
-      Inc(BitPos);
-    end;
-  end;
-  Result.Normalize;
+  Result := FromRadixText(AValue, 'Invalid BigInt octal string', 8, AStep);
 end;
 
 { --- Predicates --- }
@@ -777,11 +1273,12 @@ end;
 
 function TBigInteger.ToRadixString(const ARadix: Integer): string;
 var
-  Temp: TLimbArray;
-  Carry, Remainder: UInt64;
-  I, Len, Fill, Steps: Integer;
+  Look: TLimitLook;
+  Groups: TLimbArray;
+  Bits, BitCount, GroupDigits, Fill, I, J: Integer;
+  GroupBase, Pending, Quotient: UInt64;
+  Group, Rest: Cardinal;
   Digits: string;
-  Digit: Integer;
 begin
   if IsZero then
     Exit('0');
@@ -789,54 +1286,97 @@ begin
   if (ARadix < 2) or (ARadix > 36) then
     raise Exception.Create('Invalid radix');
 
-  // Copy limbs for destructive division
-  SetLength(Temp, Length(FLimbs));
-  for I := 0 to High(FLimbs) do
-    Temp[I] := FLimbs[I];
-
-  // The digits fill a buffer from its end: radix 2 needs the most, one per
-  // bit of the magnitude
-  SetLength(Digits, Length(FLimbs) * LIMB_BITS);
-  Fill := Length(Digits) + 1;
-  Steps := 0;
-
+  { the digits fill a buffer from its end }
+  StartLimitLook(Look, nil, True);
+  Bits := BitsPerDigit(ARadix);
   {$Q-}{$R-}
-  while True do
+  if Bits > 0 then
   begin
-    if AbortRequested(Steps) then
-      Break;
-    Inc(Steps);
-    // Check if all limbs are zero
-    Len := Length(Temp);
-    while (Len > 0) and (Temp[Len - 1] = 0) do
-      Dec(Len);
-    if Len = 0 then
-      Break;
-    SetLength(Temp, Len);
-
-    // Divide by radix
-    Remainder := 0;
-    for I := Len - 1 downto 0 do
+    BitCount := BitLength;
+    SetLength(Digits, (BitCount + Bits - 1) div Bits);
+    Pending := FLimbs[0];
+    Fill := LIMB_BITS;
+    I := 1;
+    for J := Length(Digits) downto 1 do
     begin
-      Carry := (Remainder shl LIMB_BITS) + UInt64(Temp[I]);
-      Temp[I] := Cardinal(Carry div UInt64(ARadix));
-      Remainder := Carry mod UInt64(ARadix);
+      SpendWork(Look, 1);
+      if Look.Stopped then
+        Exit('');
+      if (Fill < Bits) and (I < Length(FLimbs)) then
+      begin
+        Pending := Pending or (UInt64(FLimbs[I]) shl Fill);
+        Inc(Fill, LIMB_BITS);
+        Inc(I);
+      end;
+      Digits[J] := DIGIT_CHARS[Pending and UInt64(ARadix - 1)];
+      Pending := Pending shr Bits;
+      Dec(Fill, Bits);
     end;
-
-    Digit := Integer(Remainder);
-    Dec(Fill);
-    if Digit < 10 then
-      Digits[Fill] := Chr(Ord('0') + Digit)
-    else
-      Digits[Fill] := Chr(Ord('a') + Digit - 10);
+    Fill := 0;
+  end
+  else if Length(FLimbs) <= 2 then
+  begin
+    { at most 41 digits, in radix 3 }
+    SetLength(Digits, 2 * LIMB_BITS);
+    Fill := Length(Digits);
+    Pending := FLimbs[0];
+    if Length(FLimbs) > 1 then
+      Pending := Pending or (UInt64(FLimbs[1]) shl LIMB_BITS);
+    while Pending > High(Cardinal) do
+    begin
+      Quotient := Pending div UInt64(ARadix);
+      Digits[Fill] := DIGIT_CHARS[Pending - Quotient * UInt64(ARadix)];
+      Dec(Fill);
+      Pending := Quotient;
+    end;
+    Group := Cardinal(Pending);
+    while Group <> 0 do
+    begin
+      Rest := Group div Cardinal(ARadix);
+      Digits[Fill] := DIGIT_CHARS[Group - Rest * Cardinal(ARadix)];
+      Dec(Fill);
+      Group := Rest;
+    end;
+  end
+  else
+  begin
+    GetDigitGroup(ARadix, GroupDigits, GroupBase);
+    Groups := ConvertBase(FLimbs, LIMB_BASE, GroupBase, Look);
+    if Look.Stopped then
+      Exit('');
+    SetLength(Digits, Length(Groups) * GroupDigits);
+    Fill := Length(Digits);
+    for I := 0 to High(Groups) do
+    begin
+      SpendWork(Look, GroupDigits);
+      if Look.Stopped then
+        Exit('');
+      Group := Groups[I];
+      for J := 1 to GroupDigits do
+      begin
+        Rest := Group div Cardinal(ARadix);
+        Digits[Fill] := DIGIT_CHARS[Group - Rest * Cardinal(ARadix)];
+        Dec(Fill);
+        Group := Rest;
+      end;
+    end;
+    { the top group's leading zeros }
+    while Digits[Fill + 1] = '0' do
+      Inc(Fill);
   end;
   {$IFDEF PRODUCTION}{$Q-}{$R-}{$ELSE}{$Q+}{$R+}{$ENDIF}
 
-  Digits := Copy(Digits, Fill, Length(Digits) - Fill + 1);
   if FNegative then
-    Result := '-' + Digits
+  begin
+    if Fill = 0 then
+      Exit('-' + Digits);
+    Digits[Fill] := '-';
+    Dec(Fill);
+  end;
+  if Fill = 0 then
+    Result := Digits
   else
-    Result := Digits;
+    Result := Copy(Digits, Fill + 1, Length(Digits) - Fill);
 end;
 
 { --- Unary operations --- }
@@ -896,37 +1436,50 @@ begin
   Result := Add(AOther.Negate);
 end;
 
+{ Apart from Multiply, which would otherwise clean up a temporary array after
+  every short product }
+procedure MultiplyLongFactors(var AProduct: TLimbArray;
+  const AX, AY: TLimbArray; var ALook: TLimitLook);
+begin
+  AProduct := MultiplyLimbs(AX, AY, LIMB_BASE, ALook);
+end;
+
 function TBigInteger.Multiply(const AOther: TBigInteger): TBigInteger;
 var
-  I, J: Integer;
-  Carry: UInt64;
-  Prod: UInt64;
+  Count, OtherCount: Integer;
+  Look: TLimitLook;
+  Product: UInt64;
 begin
   if IsZero or AOther.IsZero then
     Exit(Zero);
 
-  SetLength(Result.FLimbs, Length(FLimbs) + Length(AOther.FLimbs));
-  for I := 0 to High(Result.FLimbs) do
-    Result.FLimbs[I] := 0;
-
-  {$Q-}{$R-}
-  for I := 0 to High(FLimbs) do
+  Count := Length(FLimbs);
+  OtherCount := Length(AOther.FLimbs);
+  if (Count = 1) and (OtherCount = 1) then
   begin
-    if AbortRequested(I) then
-      Break;
-    Carry := 0;
-    for J := 0 to High(AOther.FLimbs) do
-    begin
-      Prod := UInt64(FLimbs[I]) * UInt64(AOther.FLimbs[J]) +
-              UInt64(Result.FLimbs[I + J]) + Carry;
-      Result.FLimbs[I + J] := Cardinal(Prod);
-      Carry := Prod shr LIMB_BITS;
-    end;
-    if Carry <> 0 then
-      Result.FLimbs[I + Length(AOther.FLimbs)] := Cardinal(Carry);
+    Product := UInt64(FLimbs[0]) * AOther.FLimbs[0];
+    SetLength(Result.FLimbs, 1 + Ord(Product > High(Cardinal)));
+    Result.FLimbs[0] := Cardinal(Product and High(Cardinal));
+    if Product > High(Cardinal) then
+      Result.FLimbs[1] := Cardinal(Product shr LIMB_BITS);
+    Result.FNegative := FNegative xor AOther.FNegative;
+    Exit;
   end;
-  {$IFDEF PRODUCTION}{$Q-}{$R-}{$ELSE}{$Q+}{$R+}{$ENDIF}
 
+  StartLimitLook(Look, nil, True);
+  if Min(Count, OtherCount) >= KARATSUBA_LIMBS then
+    MultiplyLongFactors(Result.FLimbs, FLimbs, AOther.FLimbs, Look)
+  else
+  begin
+    { what MultiplyLimbs does, without the arrays it may need }
+    SetLength(Result.FLimbs, Count + OtherCount);
+    if Count <= OtherCount then
+      MultiplyRowsBinary(@Result.FLimbs[0], @FLimbs[0], Count,
+        @AOther.FLimbs[0], OtherCount, Look)
+    else
+      MultiplyRowsBinary(@Result.FLimbs[0], @AOther.FLimbs[0], OtherCount,
+        @FLimbs[0], Count, Look);
+  end;
   Result.FNegative := FNegative xor AOther.FNegative;
   Result.Normalize;
 end;
