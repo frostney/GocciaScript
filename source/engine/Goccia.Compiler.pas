@@ -8749,7 +8749,8 @@ var Base, Ctor, Proto, Parent, Tmp, I, R, KeyReg, Target: Integer; CtorMethod: T
   NameRegP1: Integer;
   procedure AddPriv(const N: string);
   begin
-    if (N <> '') and not PrivNames.ContainsKey(N) then PrivNames.Add(N, True);
+    { Add keeps a name already there where it was }
+    if N <> '' then PrivNames.Add(N, True);
   end;
 begin
   { 15.7.1: all of a class, its name included, is strict mode code }
