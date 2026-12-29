@@ -13,12 +13,16 @@
  * These cases pin both halves of the contract: every line matches, including
  * the boundaries, and the match stays whole-line ("ok" never matches "not ok").
  *
+ * It also tests how scripts/test-cli/growth.ts judges a growth check's rounds,
+ * on recorded ones: no machine can be held up on demand here.
+ *
  * Run: bun run scripts/test-cli-assertions.ts
  */
 
 import { readFileSync } from "fs";
 import { join } from "path";
 import { containsLine, normalizeLineEndings, sourceInputs } from "./test-cli/assertions";
+import { GROWTH_RUNS, type GrowthRound, measureGrowth } from "./test-cli/growth";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 
 let passed = 0;
@@ -177,6 +181,65 @@ console.log("sourceInputs() hands one source over on stdin, as .js and as .ts...
   } finally {
     clean(dir);
   }
+}
+
+// -- measureGrowth() --------------------------------------------------------------
+
+/** What measureGrowth makes of processes that print these rounds in turn, and how many of them it started. */
+function growthOf(bound: number, processes: GrowthRound[][]) {
+  let started = 0;
+  const growth = measureGrowth(bound, () => {
+    assert(started < processes.length, `no more than ${processes.length} processes start`);
+    return processes[started++];
+  });
+  return { ...growth, started };
+}
+
+console.log("measureGrowth() stops at the first process that is within the bound by both readings...");
+{
+  const { started, small, large, fastestRatio, medianRatio, withinBound } = growthOf(2.5, [[[44, 90], [40, 60], [41, 50]]]);
+  assertEqual(started, 1, "one process is enough");
+  assertEqual(withinBound, true, "both readings are within the bound");
+  assertEqual([small, large, fastestRatio].join(), [40, 50, 50 / 40].join(), "the fastest of each size, from two rounds");
+  assertEqual(medianRatio, 60 / 40, "the median of the rounds' own ratios");
+  assertEqual(growthOf(2.5, [[[10, 20], [10, 30]]]).medianRatio, 2.5, "an even number of rounds has two in the middle");
+}
+
+console.log("measureGrowth() times linear work again after a held-up process...");
+{
+  // The check that failed on linear work in a full CI run on the macOS Intel runner (#3833): the machine left one
+  // smaller stretch alone and no larger one.
+  const heldUp: GrowthRound[] = [[43.5, 318.4], [210.4, 229.4], [88.1, 236.4], [134.7, 217.4], [171.9, 291.9],
+    [157.5, 255.8], [155.3, 172.4], [112.8, 219.4], [68.2, 138.2]];
+  const { started, rounds, small, large, withinBound } = growthOf(2.5, [heldUp, [[130.2, 140.9], [45.1, 44.8]]]);
+  assertEqual(started, 2, "the held-up process is over the bound, the two together are not");
+  assertEqual(withinBound, true, "linear work passes");
+  assertEqual(rounds.length, heldUp.length + 2, "every round is kept");
+  assertEqual([small, large].join(), "43.5,44.8", "the fastest smaller stretch is from the first process, the larger from the second");
+}
+
+console.log("measureGrowth() fails a regression in held-up processes...");
+{
+  // Two processes in a row of a parser that reads nested loop heads again at every level, 4 to 5 times as long at the
+  // larger size, on a machine kept busy in waves: it left one larger stretch of the first alone and no smaller one.
+  const lucky: GrowthRound[] = [[58, 161.4], [45.2, 143.9], [51.4, 238.5], [72.2, 326.4], [60.4, 242.8], [56.2, 311.7],
+    [76, 310.1], [63.9, 280.5], [70, 98.3]];
+  const usual: GrowthRound[] = [[12, 59.2], [12.5, 58.6], [17, 55.7], [12.4, 59.9], [11.2, 58.1], [12.4, 59.2],
+    [14.4, 198.5], [69.3, 247.8], [60.6, 254.6]];
+  assert(98.3 / 45.2 < 2.5, "the fastest of each size in the first process are within the bound");
+  const processes = Array.from({ length: GROWTH_RUNS }, (_, i) => (i % 2 === 0 ? lucky : usual));
+  const { started, fastestRatio, medianRatio, withinBound } = growthOf(2.5, processes);
+  assertEqual(started, GROWTH_RUNS, "it is timed to the last process");
+  assertEqual(withinBound, false, "a regression fails");
+  assertEqual(fastestRatio, 55.7 / 11.2, "the fastest of all the processes are compared");
+  assert(medianRatio > 4, "the median is over the bound too");
+}
+
+console.log("measureGrowth() fails when either reading stays over the bound...");
+{
+  const same = (rounds: GrowthRound[]) => Array.from({ length: GROWTH_RUNS }, () => rounds);
+  assertEqual(growthOf(2.5, same([[10, 30], [40, 30], [40, 30]])).withinBound, false, "the fastest alone is over it");
+  assertEqual(growthOf(2.5, same([[10, 30], [10, 30], [10, 20]])).withinBound, false, "the median alone is over it");
 }
 
 console.log(`\ntest-cli assertions: ${passed} assertions passed.`);

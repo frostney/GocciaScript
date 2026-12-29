@@ -2150,7 +2150,7 @@ console.log("Map and Set lookups of BigInt keys (a constant expected number of c
   // Intel runner, in 628 checks of the keys and 627 of the powers on the
   // current engine, 120 of each alone and the rest beside the CLI checks, the
   // larger pass took at most 1.30 and 1.51 times as long as the smaller ones,
-  // judged by the first nine rounds as the check judges, and at most 2.61 and
+  // by the fastest of each in the first nine rounds, and at most 2.61 and
   // 1.53 over any nine consecutive rounds of 25. The one-bucket hash took at
   // least 7.54 times as long on the keys (39 checks), and the hash that
   // ignored low zero limbs at least 5.44 times on the powers by the first
