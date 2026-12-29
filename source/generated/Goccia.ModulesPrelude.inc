@@ -153,7 +153,8 @@ const
     '  // tagged with shared.EXPORT_LIST.'#10 +
     '  const formats = Object.create(null);'#10 +
     '  shared.dataFormats = formats;'#10 +
-    '  // import.meta of a module (its record''s id) at path: url (a file: URL) and resolve(specifier), as GocciaScript has them'#10 +
+    '  // import.meta of a module (its record''s id) at path: url (a file: URL, or a virtual module''s address) and'#10 +
+    '  // resolve(specifier), as GocciaScript has them'#10 +
     '  shared.initImportMeta = (meta, path, module) => {'#10 +
     '    meta.url = n.fileURL(path);'#10 +
     '    meta.resolve = { resolve(...args) { return n.metaResolve(path, args.length, args.length > 0 ? args[0] : undefined, module); } }.resolve;'#10 +
