@@ -50,9 +50,9 @@ read-by-none:
 
 groups:
   # What the programs are built from: the sources, the manifest with its lock and packages, the
-  # hooks it runs and what they read (the preludes' generator, the TLS scan, the test262
-  # corrections, the Win32 SafeSEH manifest), the SafeSEH check, the listing scanners, and the FFI
-  # fixture the Pascal tests open.
+  # hooks it runs and what they read (the generators of the preludes and of the library's
+  # interface, the TLS scan, the test262 corrections, the Win32 SafeSEH manifest), the SafeSEH
+  # check, the listing scanners, and the FFI fixture the Pascal tests open.
   engine:
     - source/**
     - lwpt.toml
@@ -61,6 +61,7 @@ groups:
     - .lwpt/**
     - scripts/hooks/**
     - scripts/generate-preludes.pas
+    - scripts/library/generate-interface.pas
     - toolchain.lock
     - safeseh.pas
     - config/win32-safeseh/**
