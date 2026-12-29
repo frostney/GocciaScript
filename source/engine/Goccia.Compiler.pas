@@ -4994,14 +4994,24 @@ threadvar
   { thread-owned: what holds of a Pascal class, whichever engine asks }
   HoistMaskCache: TClassMaskCache;
 const
-  HoistMaskClasses: array[0..6] of TClass = (
+  HoistMaskClasses: array[0..8] of TClass = (
     TGocciaVariableDeclaration,
     TGocciaDestructuringDeclaration,
     TGocciaClassDeclaration,
     TGocciaFunctionDeclaration,
     TGocciaUsingDeclaration,
     TGocciaEnumDeclaration,
-    TGocciaExportDefaultDeclaration);
+    TGocciaExportDefaultDeclaration,
+    TGocciaNamespaceDeclaration,
+    TGocciaExportNamespaceDeclaration);
+
+{ the namespace X declares, given its HoistMaskClasses mask: itself, the one an export wraps, or nil }
+function NamespaceOfMask(X: TGocciaASTNode; Mask: Cardinal): TGocciaNamespaceDeclaration; inline;
+begin
+  if (Mask and Cardinal(128)) <> 0 then Result := TGocciaNamespaceDeclaration(X)
+  else if (Mask and Cardinal(256)) <> 0 then Result := TGocciaExportNamespaceDeclaration(X).Declaration
+  else Result := nil;
+end;
 
 procedure TCompiler.HoistBlock(L: TList<TGocciaASTNode>);
 var I: Integer; N: TGocciaASTNode; VD: TGocciaVariableDeclaration; K: Integer; FD: TGocciaFunctionDeclaration;
@@ -5055,13 +5065,12 @@ begin
     else if ((HoistMask and Cardinal(8)) <> 0) and not GlobalTop and
             ((EvalSkipLocal = nil) or (EvalSkipLocal.IndexOf(TGocciaFunctionDeclaration(N).Name) < 0)) then
       DeclareLocal(TGocciaFunctionDeclaration(N).Name, False, N)
-    else if (N is TGocciaNamespaceDeclaration) or (N is TGocciaExportNamespaceDeclaration) then
+    else
     begin
       { a namespace that does not merge: a lexical binding (let, as tsc's var N is assigned), uninitialized until
         the declaration runs }
-      if N is TGocciaNamespaceDeclaration then NsD := TGocciaNamespaceDeclaration(N)
-      else NsD := TGocciaExportNamespaceDeclaration(N).Declaration;
-      if NsD.IsInstantiated and NsD.DeclaresBinding then
+      NsD := NamespaceOfMask(N, HoistMask);
+      if (NsD <> nil) and NsD.IsInstantiated and NsD.DeclaresBinding then
       begin
         DeclaringLexical := True;
         DeclareLocal(NsD.Name, False, N);
@@ -5265,7 +5274,12 @@ begin
   for I := 0 to L.Count - 1 do
   begin
     ListStep(Steps);
-    if L[I] is TGocciaUsingDeclaration then begin CompileUsingList(L, nil, True); Exit; end;
+    { HoistMaskClasses' TGocciaUsingDeclaration, looked up in a cache by class, in place of an `is` test }
+    if (ClassMaskOf(HoistMaskCache, HoistMaskClasses, L[I]) and Cardinal(16)) <> 0 then
+    begin
+      CompileUsingList(L, nil, True);
+      Exit;
+    end;
   end;
   for I := 0 to L.Count - 1 do
   begin
@@ -5564,11 +5578,11 @@ begin
       Into.Add(TGocciaNamespaceDeclaration(L[I]));
 end;
 
+{ asked of every statement of a list, several times over (MarkNamespaceBindings): HoistBlock's class masks, looked up
+  in a cache by class, in place of two `is` tests }
 function NamespaceOf(X: TGocciaASTNode): TGocciaNamespaceDeclaration;
 begin
-  if X is TGocciaNamespaceDeclaration then Result := TGocciaNamespaceDeclaration(X)
-  else if X is TGocciaExportNamespaceDeclaration then Result := TGocciaExportNamespaceDeclaration(X).Declaration
-  else Result := nil;
+  Result := NamespaceOfMask(X, ClassMaskOf(HoistMaskCache, HoistMaskClasses, X));
 end;
 
 { Every declaration in Group is one namespace (one name, merged): each gets what all of them export, added to what
