@@ -461,6 +461,22 @@ jobs:
           printf '%s\n' "$out"
           test "$(printf '%s\n' "$out" | tail -1)" = ok
 
+      - name: A local read only after a loop keeps its value over the loop's embedded iterator step
+        # The register allocator counted what an embedded instruction's exits write back as read before the
+        # instruction's call, so such a value could stay in a register the call overwrites, and a loop left through
+        # its iterator's end stored garbage in the local (#3853). Each of the script's four functions must get a region.
+        run: |
+          for mode in GOCCIA_JIT=0 GOCCIA_JIT=1 GOCCIA_JIT_HOT=1; do
+            out=$(env "$mode" GOCCIA_OPTLOG=1 build/engine/goccia scripts/engine/regress/opt-embed-exit-locals.js \
+              2> "$RUNNER_TEMP/optlog.txt") || true
+            printf '%s\n' "$out"
+            last=$(printf '%s\n' "$out" | tail -1)
+            n=$(awk '/^opt .* ok TRUE/ { print $2 }' "$RUNNER_TEMP/optlog.txt" | sort -u | wc -l)
+            printf '%s: %s, %s functions optimized\n' "$mode" "$last" "$n"
+            test "$last" = ok
+            test "$mode" = GOCCIA_JIT=0 || test "$n" -eq 4
+          done
+
       - name: A region past its deopt bound is not entered again at a loop's header
         # Baseline code that reached an inner loop's header from before the loop went into the optimized region
         # there without checking its deopts, and the region's own back edges run no count-down: a region whose guard

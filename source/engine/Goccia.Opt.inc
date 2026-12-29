@@ -4604,8 +4604,9 @@ begin
       ON[N].First := Pos;
       if OHasNodeX(ON[N].Op) then Use(ON[N].X, Pos);
       if OHasNodeY(N) then Use(ON[N].Y, Pos);
+      { an embedded instruction's exits write its frame state back after its code ran: past the clobber }
       if ON[N].FS >= 0 then
-        for F := ON[N].FS to ON[N].FS + ON[N].FSN - 1 do Use(OFS[F].Node, Pos);
+        for F := ON[N].FS to ON[N].FS + ON[N].FSN - 1 do Use(OFS[F].Node, Pos + Ord(ON[N].Op = onEmbed));
       if ON[N].Op = onEmbed then
       begin
         { its flushed reads, then the clobber }
