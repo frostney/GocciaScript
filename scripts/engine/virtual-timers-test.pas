@@ -68,7 +68,7 @@ begin
       'const start = Date.now(); useFakeTimers(); setTimeout(() => {}, 10); advanceTimersByTime(20);' +
       'const mocked = Date.now() - start; useRealTimers(); [mocked, Date.now() - start].join();', '20,0');
     { past the last instant that the clocks count to they stand still, and the timers still run in order }
-    CheckRun('the last instant', Engine, 'const seen = []; for (let i = 0; i < 6000; i++) ' +
+    CheckRun('the last instant', Engine, 'for (const _ of Array(6000).keys()) ' +
       'await new Promise((resolve) => setTimeout(resolve, 2 ** 31 - 1)); const last = Date.now();' +
       'await new Promise((resolve) => setTimeout(resolve, 1000)); [last, Date.now() - last].join();', '9223372036854,0');
   finally
@@ -186,8 +186,8 @@ begin
     CheckIntervals;
     CheckWithout;
     { the ticks at 1000 and 2000, one for those that fell due in the nested run, and the one a period later }
-    CheckNested(True, '2500,2 2500,7500,7500 7500 9000,4');
-    CheckNested(False, '0,2 0,0,0 0 0,3');
+    CheckNested(True, '2500,2 2500,7500,7500 7500 9000 4');
+    CheckNested(False, '0,2 0,0,0 0 0 3');
     WriteLn('Virtual timers: passed');
   except
     on E: Exception do

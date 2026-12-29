@@ -84,7 +84,7 @@ await sleep(1000); // one real second
 ```
 
 - **A slow request.** `fetch(url, { signal: AbortSignal.timeout(5000) })` ends after five real seconds, with the option or without it. A `setTimeout` does not end a request: the answer comes first.
-- **A server on a socket through [FFI](built-ins-ffi.md).** One that sends a ping every second needs real seconds. Give the wait for the socket (`poll`) the time that is left until the next ping, and compare with `performance.now()`.
+- **A server on a socket through [FFI](built-ins-ffi.md).** One that sends a ping every second needs real seconds. With the option its `setInterval` knows nothing of the time that `poll` takes: a loop that waits with `setTimeout(resolve, 0)` between two polls ends at the timer limit before the first ping. Without the option, give `poll` the time that is left until the next ping, and compare with `performance.now()`.
 
 ## Sandbox runs
 
