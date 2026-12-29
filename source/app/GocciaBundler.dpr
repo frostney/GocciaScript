@@ -92,23 +92,16 @@ type
   end;
 
   { one file compiled on a thread of its own: an engine's state is its thread's }
-  TBundleThread = class(TWorkThread)
+  TBundleThread = class(TThread)
   private
     FApp: TBundlerApp;
     FIndex: Integer;
     FQuiet: Boolean;
+    FErrorClass: ExceptClass;
+    FErrorMessage, FErrorDetail: string;
   protected
     procedure Execute; override;
   end;
-
-{ what a parallel run's "Error in" line says of a file that failed }
-function ErrorDetail(const AError: Exception): string;
-begin
-  if AError is EGocciaBundleFailure then
-    Result := EGocciaBundleFailure(AError).Detail
-  else
-    Result := AError.Message;
-end;
 
 procedure TBundleThread.Execute;
 begin
@@ -125,7 +118,10 @@ begin
         { the run stops here, on this file's thread (ADR 0201) }
         if IsEngineFault(E) then
           AbortOnEngineFault(FApp.FPlan[FIndex].InputFile, E);
-        KeepError;
+        FErrorClass := ExceptClass(E.ClassType);
+        FErrorMessage := E.Message;
+        if E is EGocciaBundleFailure then FErrorDetail := EGocciaBundleFailure(E).Detail
+        else FErrorDetail := E.Message;
       end;
     end;
   finally
@@ -510,14 +506,17 @@ var
   I, Next, Oldest, Started, Running: Integer;
   Workers: array of TBundleThread;
   Parallel: Boolean;
-  Error: Exception;
+  ErrorClass: ExceptClass;
+  ErrorMessage: string;
+  Failure: EGocciaBundleFailure;
 begin
   Parallel := AJobCount > 1;
   SetLength(Workers, Length(FPlan));
   Running := 0;
   Oldest := 0;
   Started := 0;
-  Error := nil;
+  ErrorClass := nil;
+  ErrorMessage := '';
   try
     for Next := 0 to High(FPlan) do
     begin
@@ -527,7 +526,7 @@ begin
         StopIfEngineFaultReported;
         Dec(Running);
         Inc(Oldest);
-        if not Parallel and (Workers[Oldest - 1].Error <> nil) then
+        if not Parallel and (Workers[Oldest - 1].FErrorClass <> nil) then
           Break;
       end;
       if not Parallel and (Next > 0) then
@@ -546,21 +545,31 @@ begin
       if I >= Oldest then
         JoinThread(Workers[I]);
       StopIfEngineFaultReported;
-      if Workers[I].Error <> nil then
+      if Workers[I].FErrorClass <> nil then
       begin
         if Parallel then
         begin
-          WriteLn('Error in ', ShownPathFor(FPlan[I].InputFile), ': ', ErrorDetail(Workers[I].Error));
+          WriteLn('Error in ', ShownPathFor(FPlan[I].InputFile), ': ', Workers[I].FErrorDetail);
           ExitCode := 1;
         end
-        else if Error = nil then
-          Error := Workers[I].TakeError;
+        else if ErrorClass = nil then
+        begin
+          ErrorClass := Workers[I].FErrorClass;
+          ErrorMessage := Workers[I].FErrorMessage;
+        end;
       end;
       Workers[I].Free;
     end;
   end;
-  if Error <> nil then
-    raise Error;
+  if ErrorClass <> nil then
+  begin
+    if ErrorClass = EGocciaBundleFailure then
+    begin
+      Failure := EGocciaBundleFailure.Create(ErrorMessage);
+      raise Failure;
+    end;
+    raise ErrorClass.Create(ErrorMessage);
+  end;
 end;
 
 { TBundlerApp - ExecuteWithPaths }

@@ -219,7 +219,7 @@ type
 type
   { One entry file on a thread of its own: an engine's state is its thread's (Goccia.Engine), so each file gets a
     fresh engine there and nothing of the previous one survives. The thread compiles with the JIT. }
-  TGocciaFileThread = class(TWorkThread)
+  TGocciaFileThread = class(TThread)
   private
     FApp: TGocciaRunnerApp;
     FFileName: string;
@@ -228,6 +228,8 @@ type
     { the source is the thread's to load (a parallel JSON file): a failure is that file's report }
     FLoadSource: Boolean;
     FReportIndex: Integer;
+    FErrorClass: ExceptClass;
+    FErrorMessage: string;
   protected
     procedure Execute; override;
   end;
@@ -284,7 +286,8 @@ begin
           state the fault calls into question (ADR 0201) }
         if IsEngineFault(E) then
           AbortOnEngineFault(FFileName, E);
-        KeepError;
+        FErrorClass := ExceptClass(E.ClassType);
+        FErrorMessage := E.Message;
       end;
     end;
   finally
@@ -1003,8 +1006,14 @@ begin
   { the text as the source pipeline joins it, and the original as the map's source content, as GocciaScript's }
   Text := StringListToSourceText(ASource);
   { read as the run reads it: semicolons decide what a container's text holds }
-  Transformed := TGocciaJSXTransformer.Transform(Text, AFileName, DEFAULT_JSX_FACTORY_NAME,
-    DEFAULT_JSX_FRAGMENT_NAME, False, False, AAutomaticSemicolonInsertion);
+  try
+    Transformed := TGocciaJSXTransformer.Transform(Text, AFileName, DEFAULT_JSX_FACTORY_NAME,
+      DEFAULT_JSX_FRAGMENT_NAME, False, False, AAutomaticSemicolonInsertion);
+  except
+    { the run transforms the file the same way next, and reports this error as it does every syntax error }
+    on TGocciaSyntaxError do
+      Exit;
+  end;
   try
     if Assigned(Transformed.SourceMap) then
       Transformed.SourceMap.SetSourceContent(0, Text);
@@ -1416,7 +1425,8 @@ procedure TGocciaRunnerApp.RunOnWorker(const AFileName: string;
   const ASource: TStringList);
 var
   Worker: TGocciaFileThread;
-  Error: Exception;
+  ErrorClass: ExceptClass;
+  ErrorMessage: string;
 begin
   Worker := TGocciaFileThread.Create(True, FILE_THREAD_STACK);
   try
@@ -1427,13 +1437,14 @@ begin
     LaunchThread(Worker);
     JoinThread(Worker);
     StopIfEngineFaultReported;
-    Error := Worker.TakeError;
+    ErrorClass := Worker.FErrorClass;
+    ErrorMessage := Worker.FErrorMessage;
   finally
     Worker.Free;
   end;
   { the file's error as the main thread's (a usage error ends the run with its exit code) }
-  if Error <> nil then
-    raise Error;
+  if ErrorClass <> nil then
+    raise ErrorClass.Create(ErrorMessage);
 end;
 
 function TGocciaRunnerApp.LoadEntrySource(const AFileName: string): TStringList;
@@ -1467,13 +1478,15 @@ var
   I, Next, Oldest, Started: Integer;
   Workers: array of TGocciaFileThread;
   Running: Integer;
-  Error: Exception;
+  ErrorClass: ExceptClass;
+  ErrorMessage: string;
 begin
   FWorkers := JobCount(AFiles.Count);
   if IsJsonOutput then
     SetLength(FReports, AFiles.Count);
   SetLength(Workers, AFiles.Count);
-  Error := nil;
+  ErrorClass := nil;
+  ErrorMessage := '';
   Running := 0;
   Oldest := 0;
   Started := 0;
@@ -1503,13 +1516,16 @@ begin
       if I >= Oldest then
         JoinThread(Workers[I]);
       StopIfEngineFaultReported;
-      if Error = nil then
-        Error := Workers[I].TakeError;
+      if (ErrorClass = nil) and (Workers[I].FErrorClass <> nil) then
+      begin
+        ErrorClass := Workers[I].FErrorClass;
+        ErrorMessage := Workers[I].FErrorMessage;
+      end;
       Workers[I].Free;
     end;
   end;
-  if Error <> nil then
-    raise Error;
+  if ErrorClass <> nil then
+    raise ErrorClass.Create(ErrorMessage);
 end;
 
 procedure TGocciaRunnerApp.ReportLoadFailure(AReportIndex: Integer; const AFileName: string;

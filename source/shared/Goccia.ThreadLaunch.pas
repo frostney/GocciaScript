@@ -10,26 +10,7 @@ unit Goccia.ThreadLaunch;
 interface
 
 uses
-  Classes,
-  SysUtils;
-
-type
-  { A thread whose work can fail: it hands the exception itself to the thread
-    that joins it, so whoever reports it has all it knows, such as the file and
-    the line, and not only its class and message. }
-  TWorkThread = class(TThread)
-  private
-    FError: Exception;
-  protected
-    { Keeps the exception being handled. Called once, in Execute's handler. }
-    procedure KeepError;
-  public
-    destructor Destroy; override;
-    { The exception the work ended with, or nil; the thread frees it. }
-    property Error: Exception read FError;
-    { Error, which is the caller's to raise or free from here on. }
-    function TakeError: Exception;
-  end;
+  Classes;
 
 { Starts AThread, which was created suspended. Without threads, runs its
   Execute now on the calling thread; an exception that leaves Execute ends it
@@ -54,24 +35,6 @@ uses
 type
   TThreadAccess = class(TThread);
 {$ENDIF}
-
-procedure TWorkThread.KeepError;
-begin
-  FError := Exception(AcquireExceptionObject);
-end;
-
-function TWorkThread.TakeError: Exception;
-begin
-  Result := FError;
-  FError := nil;
-end;
-
-destructor TWorkThread.Destroy;
-begin
-  { the thread has ended before its error is freed }
-  inherited;
-  FError.Free;
-end;
 
 procedure LaunchThread(const AThread: TThread);
 begin

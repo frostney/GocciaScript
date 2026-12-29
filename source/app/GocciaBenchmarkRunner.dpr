@@ -107,12 +107,14 @@ type
 
   { one benchmark file on a thread of its own: an engine's state is its thread's, so each file gets a fresh
     engine }
-  TGocciaBenchThread = class(TWorkThread)
+  TGocciaBenchThread = class(TThread)
   private
     FApp: TGocciaBenchmarkRunnerApp;
     FIndex: Integer;
     FSource: TStringList;
     FOwnsSource: Boolean;
+    FErrorClass: ExceptClass;
+    FErrorMessage: string;
   protected
     procedure Execute; override;
   end;
@@ -185,7 +187,8 @@ begin
         { the run stops here, on this file's thread (ADR 0201) }
         if IsEngineFault(E) then
           AbortOnEngineFault(FApp.FResults[FIndex].Result.FileName, E);
-        KeepError;
+        FErrorClass := ExceptClass(E.ClassType);
+        FErrorMessage := E.Message;
       end;
     end;
   finally
@@ -529,7 +532,8 @@ procedure TGocciaBenchmarkRunnerApp.RunFiles(const AFiles: TStringList; const AS
 var
   I, Next, Oldest, Started, Running: Integer;
   Workers: array of TGocciaBenchThread;
-  Error: Exception;
+  ErrorClass: ExceptClass;
+  ErrorMessage: string;
 
   procedure Progress(AIndex: Integer);
   begin
@@ -545,7 +549,8 @@ begin
     FResults[I].Result.FileName := AFiles[I];
   end;
   SetLength(Workers, AFiles.Count);
-  Error := nil;
+  ErrorClass := nil;
+  ErrorMessage := '';
   Running := 0;
   Oldest := 0;
   Started := 0;
@@ -582,13 +587,16 @@ begin
       if I >= Oldest then
         JoinThread(Workers[I]);
       StopIfEngineFaultReported;
-      if Error = nil then
-        Error := Workers[I].TakeError;
+      if (ErrorClass = nil) and (Workers[I].FErrorClass <> nil) then
+      begin
+        ErrorClass := Workers[I].FErrorClass;
+        ErrorMessage := Workers[I].FErrorMessage;
+      end;
       Workers[I].Free;
     end;
   end;
-  if Error <> nil then
-    raise Error;
+  if ErrorClass <> nil then
+    raise ErrorClass.Create(ErrorMessage);
   { a parallel run prints the files' progress once they are done, in file order }
   if FParallel then
     for I := 0 to Started - 1 do
