@@ -1,6 +1,6 @@
 # Build System
 
-<!-- doc-length-limit: 985 -->
+<!-- doc-length-limit: 1040 -->
 <!-- This is the authoritative command reference (build targets, CLI options,
      config-file behaviour) and grows with each runtime feature, so it carries
      a higher line budget than a human-narrative doc. Keep it dense and
@@ -874,7 +874,7 @@ A push to `main` starts `ci.yml` and `engine.yml` when it changes any file other
 
 A merge that changes only such files starts neither, so it also cancels no run of an earlier merge. Its pull request has already run the jobs that read those files.
 
-`docs.yml` runs the documentation checks on Linux, with the same steps as `pr.yml`'s `docs` job, for every push to `main`. Tags and runs started by hand are not filtered.
+`docs.yml` runs the documentation checks on Linux, with the same steps as `pr.yml`'s `docs` job, for every push to `main`. Only the length check differs: `main`'s pages are held to their limits without the 40 lines a pull request keeps free on a page it grows ([Tooling](contributing/tooling.md#markdown-lint)). Tags and runs started by hand are not filtered.
 
 The filter is `on.push.paths` in both workflows, and `job-plan.ts check` fails when the two lists differ. To test `main` after a merge that started nothing, for example when it repairs a failed run, use `gh workflow run ci.yml --ref main`, or `engine.yml`.
 

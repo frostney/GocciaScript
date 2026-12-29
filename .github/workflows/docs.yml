@@ -17,7 +17,9 @@ permissions:
   contents: read
 
 jobs:
-  # The same steps as pr.yml's docs job. Keep the two lists identical.
+  # The same steps as pr.yml's docs job. Keep the two lists identical, except that
+  # main's length check has no base: main is held to the limits alone, and the
+  # headroom pull requests keep is what lets two of them merge.
   docs:
     runs-on: ubuntu-latest
     steps:
@@ -39,6 +41,9 @@ jobs:
 
       - name: Check doc duplication
         run: npx tsx scripts/check-doc-duplication.ts
+
+      - name: Self-test the doc length check's headroom rule
+        run: npx tsx scripts/doc-checks/doc-length.self-test.ts
 
       - name: Check doc file length
         run: npx tsx scripts/check-doc-length.ts
