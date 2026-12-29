@@ -2344,6 +2344,21 @@ console.log("--timeout (native regex scan)...");
   if (json.error?.type !== "TimeoutError") throw new Error(`Expected TimeoutError, got ${json.error?.type}`);
 }
 
+console.log("--timeout (regex compile)...");
+{
+  // Each nested class goes over all 40,000 members once more, so the pattern
+  // takes longer to compile than the loader is given here. Only a compile that
+  // looks at the deadline as it goes ends with the TimeoutError in time.
+  const compile = `
+const members = Array.from({ length: 40000 }, (_, i) => String.fromCodePoint(0x10000 + 2 * i)).join("");
+const nested = "[".repeat(1000) + "[" + members + "]" + "--a]".repeat(1000);
+new RegExp(nested.repeat(100), "v");
+`;
+  const { exitCode, json } = runLoaderJson(compile, ["--timeout=500"], { timeout: 10_000 });
+  if (exitCode !== 1) throw new Error(`Regex-compile timeout exit code should be 1, got ${exitCode}`);
+  if (json.error?.type !== "TimeoutError") throw new Error(`Expected TimeoutError, got ${json.error?.type}`);
+}
+
 // -- --timeout must escape promise boundaries (dynamic import) ------------------
 //
 // The deadline abort must not be convertible into a JS-catchable rejection:

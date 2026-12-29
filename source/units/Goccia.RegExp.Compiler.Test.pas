@@ -19,6 +19,7 @@ type
     procedure TestBackReferencePastIndexBitsRaises;
     procedure TestWorkspaceLimitCountsNamedGroupStorage;
     procedure TestWorkspaceLimitCountsNestedClassStorage;
+    procedure TestWorkspaceLimitRefusesALongClass;
     procedure TestRepeatedMembersTakeNoMemory;
     procedure TestRangesAreSortedAndMerged;
     procedure TestWorkspaceLimitCountsBackwardTerms;
@@ -87,7 +88,9 @@ begin
     TestWorkspaceLimitCountsNamedGroupStorage);
   Test('the workspace limit counts class contents that are live together',
     TestWorkspaceLimitCountsNestedClassStorage);
-  Test('a class that names its members again takes no more memory',
+  Test('a class past the workspace limit is refused',
+    TestWorkspaceLimitRefusesALongClass);
+  Test('naming the members of a class again does not keep adding memory',
     TestRepeatedMembersTakeNoMemory);
   Test('character ranges are sorted and merged in place',
     TestRangesAreSortedAndMerged);
@@ -126,6 +129,21 @@ begin
   Expect<Boolean>(WorkspaceOf('[' + Members + '&&' + Others + ']', 'v') >=
     WorkspaceOf('[' + Members + '&&a]', 'v') +
     COUNT * SizeOf(TRegExpCharRange)).ToBe(True);
+end;
+
+procedure TRegExpCompilerTests.TestWorkspaceLimitRefusesALongClass;
+var
+  Refused: Boolean;
+begin
+  Refused := False;
+  try
+    CompileRegExp('[' + SeparateCharacters($4E00, 2000) + ']', '',
+      @CheckTestWorkspace);
+  except
+    on ETestWorkspaceLimit do
+      Refused := True;
+  end;
+  Expect<Boolean>(Refused).ToBe(True);
 end;
 
 procedure TRegExpCompilerTests.TestRepeatedMembersTakeNoMemory;
@@ -185,6 +203,27 @@ begin
   Expect<Int64>(Ranges[1].Hi).ToBe(9);
   Expect<Int64>(Ranges[2].Lo).ToBe(11);
   Expect<Int64>(Ranges[2].Hi).ToBe(COUNT * 4);
+  { a sorted list with three more ranges after it: one before all, one that
+    touches two of them and one past the end }
+  for I := 0 to COUNT - 1 do
+  begin
+    Ranges[I].Lo := Cardinal(I + 1) * 4;
+    Ranges[I].Hi := Ranges[I].Lo + 1;
+  end;
+  Ranges[COUNT].Lo := COUNT * 8;
+  Ranges[COUNT].Hi := COUNT * 8;
+  Ranges[COUNT + 1].Lo := 6;
+  Ranges[COUNT + 1].Hi := 7;
+  Ranges[COUNT + 2].Lo := 0;
+  Ranges[COUNT + 2].Hi := 1;
+  RangeCount := COUNT + 3;
+  NormalizeCharRanges(Ranges, RangeCount);
+  Expect<Integer>(RangeCount).ToBe(COUNT + 1);
+  Expect<Int64>(Ranges[0].Hi).ToBe(1);
+  Expect<Int64>(Ranges[1].Lo).ToBe(4);
+  Expect<Int64>(Ranges[1].Hi).ToBe(9);
+  Expect<Int64>(Ranges[COUNT - 1].Lo).ToBe(COUNT * 4);
+  Expect<Int64>(Ranges[COUNT].Lo).ToBe(COUNT * 8);
   RangeCount := 0;
   NormalizeCharRanges(Ranges, RangeCount);
   Expect<Integer>(RangeCount).ToBe(0);

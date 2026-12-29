@@ -140,21 +140,43 @@ test("a range keeps its ends whatever number of members stands before it", () =>
   }
 });
 
-test("a class escape beside a dash makes no range without the u flag, and is an error with it", () => {
+describe("a dash in a class", () => {
   const matched = (source) => {
     const pattern = new RegExp("^[" + source + "]$");
     return ["-", "0", "9", "a", "m", "z", ":"].filter((c) => pattern.test(c)).join("");
   };
-  expect(matched("\\d-z")).toBe("-09z");
-  expect(matched("a-\\d")).toBe("-09a");
-  expect(matched("\\x61-\\d")).toBe("-09a");
-  expect(matched("\\d-")).toBe("-09");
-  expect(matched("a-")).toBe("-a");
-  expect(matched("\\d-a-z")).toBe("-09az");
-  expect(matched("a-\\d-z")).toBe("-09az");
-  expect(matched("\\d-\\d-z")).toBe("-09z");
-  for (const source of ["[\\d-z]", "[a-\\d]", "[\\x61-\\p{L}]"]) {
-    expect(() => new RegExp(source, "u")).toThrow(SyntaxError);
-  }
-  expect(() => new RegExp("[z-\\x61]")).toThrow(SyntaxError);
+
+  // ES2026 §B.1.2.8.1 CharacterRangeOrUnion(regexpRecord, charSet, otherSet)
+  test.each([
+    ["\\d-z", "-09z"],
+    ["a-\\d", "-09a"],
+    ["\\x61-\\d", "-09a"],
+    ["\\d-\\d", "-09"],
+  ])("without the u flag, [%s] has both sides and the dash", (source, expected) => {
+    expect(matched(source)).toBe(expected);
+  });
+
+  test.each([
+    ["\\d-a-z", "-09az"],
+    ["a-\\d-z", "-09az"],
+    ["\\d-\\d-z", "-09z"],
+  ])("without the u flag, the second dash of [%s] makes no range", (source, expected) => {
+    expect(matched(source)).toBe(expected);
+  });
+
+  test("is a member at the end of a class", () => {
+    expect(matched("\\d-")).toBe("-09");
+    expect(matched("a-")).toBe("-a");
+  });
+
+  test.each(["[\\d-z]", "[a-\\d]", "[\\x61-\\p{L}]"])(
+    "with the u flag, %s is a SyntaxError",
+    (source) => {
+      expect(() => new RegExp(source, "u")).toThrow(SyntaxError);
+    },
+  );
+
+  test("a range out of order is a SyntaxError", () => {
+    expect(() => new RegExp("[z-\\x61]")).toThrow(SyntaxError);
+  });
 });

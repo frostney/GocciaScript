@@ -516,23 +516,23 @@ begin
   Result := LowIndex;
 end;
 
-// Adds the target of the pair at AFirst and every source with that target.
-// Returns the place after the last of them.
-function AddPairsOfTarget(var AAdditions: TCaseFoldAdditions;
+// Adds the target of the pair at AFirst, the first with it, and every source
+// with that target.
+procedure AddPairsOfTarget(var AAdditions: TCaseFoldAdditions;
   const ARanges: array of TUnicodePropertyRange; const ACount: Integer;
   const APairs: TCodePointPairArray; const AOrder: TPairOrderArray;
-  const AFirst: Integer): Integer;
+  const AFirst: Integer);
 var
+  I: Integer;
   Target: Cardinal;
 begin
-  Result := AFirst;
   Target := APairs[AOrder[AFirst]].Target;
   AddMissingCodePoint(AAdditions, ARanges, ACount, Target);
-  while (Result < Length(AOrder)) and (APairs[AOrder[Result]].Target = Target) do
+  I := AFirst;
+  while (I < Length(AOrder)) and (APairs[AOrder[I]].Target = Target) do
   begin
-    AddMissingCodePoint(AAdditions, ARanges, ACount,
-      APairs[AOrder[Result]].Source);
-    Inc(Result);
+    AddMissingCodePoint(AAdditions, ARanges, ACount, APairs[AOrder[I]].Source);
+    Inc(I);
   end;
 end;
 

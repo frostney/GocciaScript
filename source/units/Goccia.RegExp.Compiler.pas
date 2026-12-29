@@ -54,8 +54,8 @@ const
   // instructions; a lookaround target has one bit less (LOOK_TARGET_MASK).
   REGEXP_MAX_OPERAND = $FFFFFF;
   REGEXP_MAX_PROGRAM_LENGTH = REGEXP_MAX_OPERAND;
-  // The characters read and instructions written between two calls of a
-  // compile's step (TRegExpCompileStep).
+  // The characters read, instructions written and ranges of character classes
+  // gone over between two calls of a compile's step (TRegExpCompileStep).
   REGEXP_STEP_WORK = 4096;
   SErrorClassEscapeInRange = 'Invalid regular expression: character class escape in range';
   SErrorRegExpTooLarge = 'Invalid regular expression: regular expression too large';
@@ -83,7 +83,8 @@ type
 
   TRegExpWorkspaceCheck = procedure(const ABytes: Int64);
   { A look at the caller's limits, made every REGEXP_STEP_WORK characters the
-    compile reads or instructions it writes; it stops the compile by raising. }
+    compile reads, instructions it writes or ranges of character classes it
+    goes over; it stops the compile by raising. }
   TRegExpCompileStep = procedure;
 
 { AStep, when given, is called as TRegExpCompileStep says; every caller that
@@ -180,7 +181,8 @@ type
     FCodeLen: Integer;
     FCheckWorkspace: TRegExpWorkspaceCheck;
     FStep: TRegExpCompileStep;
-    { the characters and instructions left before the next call of FStep }
+    { the characters, instructions and ranges left before the next call of
+      FStep }
     FStepCountdown: Integer;
     FTableBytes: Int64;
     FCharClasses: TRegExpCharClassArray;
@@ -215,8 +217,8 @@ type
     FNameEntryCount: Integer;
     FAltStack: array of Integer;
     FAltStackDepth: Integer;
-    // The class being compiled that is not a TRegExpClassContents. Kept from
-    // one class to the next, so a class seldom allocates.
+    // The class being compiled that is not a TRegExpClassContents. Its Items
+    // are kept from one class to the next, except by a class with \W.
     FClassRanges: TRegExpRangeList;
     FModifier: TModifierState;
     FUnicode: Boolean;
@@ -242,6 +244,7 @@ type
     function AtEnd: Boolean;
     function HasBracedQuantifierAtCurrentPosition: Boolean;
     procedure CountStep; {$IFDEF FPC}inline;{$ENDIF}
+    procedure CountSteps(const ACount: Integer);
     function Advance: Char;
     function Match(C: Char): Boolean;
     procedure Emit(AInstr: UInt32);
@@ -296,7 +299,8 @@ type
     function ParseHexEscape(ADigits: Integer): Cardinal;
     function ParseQuantifierBound(out ADigits: string): Int64;
     procedure EmitCharMatch(ACodePoint: Cardinal);
-    procedure EmitCharClass(var ARanges: TRegExpRangeList; ANegated: Boolean);
+    procedure EmitCharClass(var ARanges: TRegExpRangeList;
+      const ANegated: Boolean);
     procedure EmitClassContents(var AContents: TRegExpClassContents;
       ANegated: Boolean);
     procedure EmitClassMembers(var AContents: TRegExpClassContents;
@@ -349,6 +353,7 @@ type
 
 const
   LAST_CODE_POINT = $10FFFF;
+  MIN_RANGE_CAPACITY = 16;
 
 function IsRegExpHexString(const AValue: string): Boolean;
 var
@@ -590,6 +595,15 @@ begin
   end;
 end;
 
+procedure TRegExpCompiler.CountSteps(const ACount: Integer);
+begin
+  if ACount >= FStepCountdown then
+    FStepCountdown := 1
+  else
+    Dec(FStepCountdown, ACount - 1);
+  CountStep;
+end;
+
 function TRegExpCompiler.Advance: Char;
 begin
   CountStep;
@@ -812,8 +826,8 @@ begin
 end;
 
 // Makes room for AAdditional more ranges. It may merge the ranges, so their
-// places and their number can change. Merging sorts them; as at least half of
-// Items is free afterwards, that is paid for by the ranges added since.
+// places and their number can change. As at least half of Items is free
+// afterwards, the ranges added since pay for that.
 procedure TRegExpCompiler.ReserveRanges(var ARanges: TRegExpRangeList;
   const AAdditional: Integer);
 var
@@ -822,7 +836,7 @@ begin
   if ARanges.Count + AAdditional <= Length(ARanges.Items) then
     Exit;
   NormalizeRanges(ARanges);
-  Capacity := Max(16, (ARanges.Count + AAdditional) * 2);
+  Capacity := Max(MIN_RANGE_CAPACITY, (ARanges.Count + AAdditional) * 2);
   if Capacity <= Length(ARanges.Items) then
     Exit;
   CheckTableResize(Length(ARanges.Items), Capacity, SizeOf(TRegExpCharRange));
@@ -850,6 +864,7 @@ procedure TRegExpCompiler.AddRanges(var ARanges: TRegExpRangeList;
 var
   I: Integer;
 begin
+  CountSteps(Length(AAdded));
   ReserveRanges(ARanges, Length(AAdded));
   for I := 0 to High(AAdded) do
     AddRange(ARanges, AAdded[I].Lo, AAdded[I].Hi);
@@ -863,6 +878,7 @@ var
   I: Integer;
   Next: Cardinal;
 begin
+  CountSteps(ACount + 1);
   ReserveRanges(ARanges, ACount + 1);
   Next := 0;
   for I := 0 to ACount - 1 do
@@ -897,6 +913,8 @@ end;
 
 procedure TRegExpCompiler.NormalizeRanges(var ARanges: TRegExpRangeList);
 begin
+  CountSteps(ARanges.Count);
+  CheckWorkspace(Int64(ARanges.Count div 2) * SizeOf(TRegExpCharRange));
   NormalizeCharRanges(ARanges.Items, ARanges.Count);
 end;
 
@@ -1419,7 +1437,8 @@ begin
 end;
 
 // The caller discards the source after the merge. Only its ranges, or the
-// destination's when they are fewer, and its sequence records are copied. The code-point arrays move to the destination's accounting.
+// destination's when they are fewer, and its sequence records are copied. The
+// code-point arrays move to the destination's accounting.
 procedure TRegExpCompiler.MergeClassContents(var ADest, ASrc: TRegExpClassContents);
 var
   I: Integer;
@@ -2357,7 +2376,7 @@ begin
 end;
 
 procedure TRegExpCompiler.EmitCharClass(var ARanges: TRegExpRangeList;
-  ANegated: Boolean);
+  const ANegated: Boolean);
 var
   ClassIdx: Integer;
   Op: TRegExpOpCode;
@@ -3040,8 +3059,9 @@ begin
     end;
     if FUnicode then
       raise EConvertError.Create(SErrorClassEscapeInRange);
-    // ES2026 §B.1.2.8.1 CharacterRangeOrUnion: a class escape on either side
-    // of the - makes no range, so the class has both sides and the -.
+    // ES2026 §B.1.2.8.1 CharacterRangeOrUnion(regexpRecord, charSet, otherSet):
+    // a class escape on either side of the - makes no range, so the class has
+    // both sides and the -.
     if LoIsCharacter then
       AddRange(FClassRanges, Lo, Lo);
     if HiIsCharacter then

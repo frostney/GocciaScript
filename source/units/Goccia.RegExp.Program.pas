@@ -71,7 +71,10 @@ type
 
 function RegExpProgramBytes(const AProgram: TRegExpProgram): Int64;
 // Sorts the first ACount ranges and merges those that overlap or touch, in
-// place. Ranges that are in order already are not sorted again.
+// place. The ranges up to the first one out of order are not sorted again when
+// they are at least half of them: the others are, in a copy that takes at most
+// half the size of all. So adding a few ranges to a long sorted list and
+// calling this again takes time linear in the list.
 procedure NormalizeCharRanges(var ARanges: array of TRegExpCharRange;
   var ACount: Integer);
 
@@ -104,24 +107,65 @@ begin
   end;
 end;
 
+procedure SortCharRanges(var ARanges: array of TRegExpCharRange;
+  const ACount: Integer);
+var
+  I: Integer;
+begin
+  for I := (ACount - 2) div 2 downto 0 do
+    SiftCharRangeDown(ARanges, I, ACount - 1);
+  for I := ACount - 1 downto 1 do
+  begin
+    SwapCharRanges(ARanges[0], ARanges[I]);
+    SiftCharRangeDown(ARanges, 0, I - 1);
+  end;
+end;
+
+// Sorts the ranges from ASortedCount on and merges them with the sorted ones
+// before them, from the last place down.
+procedure SortCharRangesIntoPrefix(var ARanges: array of TRegExpCharRange;
+  const ASortedCount, ACount: Integer);
+var
+  Added: TRegExpCharRangeArray;
+  AddedIndex, I, SortedIndex: Integer;
+begin
+  SetLength(Added, ACount - ASortedCount);
+  for I := 0 to High(Added) do
+    Added[I] := ARanges[ASortedCount + I];
+  SortCharRanges(Added, Length(Added));
+  SortedIndex := ASortedCount - 1;
+  AddedIndex := High(Added);
+  I := ACount - 1;
+  while AddedIndex >= 0 do
+  begin
+    if (SortedIndex >= 0) and
+       (ARanges[SortedIndex].Lo > Added[AddedIndex].Lo) then
+    begin
+      ARanges[I] := ARanges[SortedIndex];
+      Dec(SortedIndex);
+    end
+    else
+    begin
+      ARanges[I] := Added[AddedIndex];
+      Dec(AddedIndex);
+    end;
+    Dec(I);
+  end;
+end;
+
 procedure NormalizeCharRanges(var ARanges: array of TRegExpCharRange;
   var ACount: Integer);
 var
-  I, Last: Integer;
+  I, Last, SortedCount: Integer;
 begin
-  I := 1;
-  while (I < ACount) and (ARanges[I - 1].Lo <= ARanges[I].Lo) do
-    Inc(I);
-  if I < ACount then
-  begin
-    for I := (ACount - 2) div 2 downto 0 do
-      SiftCharRangeDown(ARanges, I, ACount - 1);
-    for I := ACount - 1 downto 1 do
-    begin
-      SwapCharRanges(ARanges[0], ARanges[I]);
-      SiftCharRangeDown(ARanges, 0, I - 1);
-    end;
-  end;
+  SortedCount := 1;
+  while (SortedCount < ACount) and
+        (ARanges[SortedCount - 1].Lo <= ARanges[SortedCount].Lo) do
+    Inc(SortedCount);
+  if SortedCount < ACount - SortedCount then
+    SortCharRanges(ARanges, ACount)
+  else if SortedCount < ACount then
+    SortCharRangesIntoPrefix(ARanges, SortedCount, ACount);
   if ACount <= 1 then
     Exit;
   Last := 0;

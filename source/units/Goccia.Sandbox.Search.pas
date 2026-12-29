@@ -481,7 +481,7 @@ begin
   CheckSandboxRegexWorkspace(TextBytes);
   try
     FProgram := CompileRegExp(FSource, FFlags, @CheckSandboxRegexWorkspace,
-      nil, True);
+      @CheckNativeLimits, True);
   except
     on E: ENativeMemoryLimit do
       raise;

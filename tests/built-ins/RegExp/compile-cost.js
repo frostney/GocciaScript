@@ -64,7 +64,8 @@ const nestedLoops = (depth, body) =>
   "(?:".repeat(depth) + "a".repeat(body) + ")*".repeat(depth);
 
 // Character classes of n characters that do not touch, in an order that sorting
-// has to undo; n that touch, written last to first; and n set operations on one class (#3834).
+// has to undo; n that touch, written last to first; n set operations on one
+// class; and a class with a character taken out at each of depth levels (#3834).
 const scatteredClass = (n) =>
   `[${Array.from({ length: n }, (_, i) =>
     String.fromCodePoint(0x4e00 + 2 * ((i * 7919) % n)),
@@ -77,6 +78,8 @@ const subtractionChain = (n) =>
   `[${scatteredClass(n)}${Array.from({ length: n }, (_, i) =>
     `--${String.fromCodePoint(0x4e00 + 2 * i)}`,
   ).join("")}]`;
+const nestedSubtraction = (depth, n, removed) =>
+  "[".repeat(depth) + scatteredClass(n) + `--${removed}]`.repeat(depth);
 
 // Pair the large and small patterns inside each round, alternating which runs
 // first, and take the median of the per-round ratios (#2979). Timing all rounds
@@ -622,5 +625,18 @@ describe.runIf(typeof Goccia !== "undefined")("compile cost of a character class
 
   test("10,000 subtractions from a class of 10,000 cost at most about 3 times the linear growth over 1,000", () => {
     expect(growth(subtractionChain, 1000, 10000, fresh, "v")).toBeLessThan(30);
+  });
+
+  test("500 nested subtractions of a character before a class of 4,000 cost less than 3 times those of one after it", () => {
+    // Only a character before the others is out of order at every level.
+    expect(
+      costRatio(
+        nestedSubtraction(500, 4000, "\u{10FFFF}"),
+        nestedSubtraction(500, 4000, "a"),
+        1,
+        fresh,
+        "v",
+      ),
+    ).toBeLessThan(3);
   });
 });
