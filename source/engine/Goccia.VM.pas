@@ -2353,6 +2353,8 @@ end;
   search, the regex matcher it runs) charged to the run's limits, as PollInstructionUnits charges the engine's own }
 function ChargeNativeWork(const AUnits: QWord): Boolean;
 begin
+  { a charge counts towards the look at the clock of a run without a timer thread, no charge does not }
+  if AUnits = 0 then PollLimitTimer;
   Result := PollInstructionUnits(AUnits);
 end;
 

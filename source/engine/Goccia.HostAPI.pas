@@ -379,10 +379,20 @@ type
     Address, RealPath, Source: UnicodeString;
   end;
 
+threadvar
+  { the next resolution is of a mock's own specifier, and takes this: the file it names may be CommonJS, which no
+    import would load }
+  ResolvingMock: Boolean;
+
 function TMockResolver.Resolve(const ASpecifier: string; out AAddress, ARealPath: string): Boolean;
 var Address: UnicodeString;
 begin
-  Address := ResolveModuleSpecifier(UnicodeString(ASpecifier), Base);
+  ResolvingMock := True;
+  try
+    Address := ResolveModuleSpecifier(UnicodeString(ASpecifier), Base);
+  finally
+    ResolvingMock := False;
+  end;
   { #0 first: a specifier that does not resolve, or that the run may not import. An import of it fails with that error
     itself, and one the host made (SetResolveError) is not this resolution's to throw }
   Result := (Address <> '') and (Address[1] <> #0);
@@ -2419,6 +2429,34 @@ begin
     ((RealPath <> '') and Named(RealPath));
 end;
 
+{ TModuleResolver.ReplacementTest for an import: a mock takes the place of the file at Path }
+function MockReplaces(const Path: string): Boolean;
+var Mock: TMockModule;
+begin
+  Result := FindMock(UnicodeString(Path), Mock);
+end;
+
+{ and for a mock's own specifier: the mock is about to take the place of whatever file it names }
+function MockWillReplace(const Path: string): Boolean;
+begin
+  Result := True;
+end;
+
+{ Resolver's answer, with a CommonJS file that a mock replaces, or that Spec is a mock's own specifier for, resolved
+  instead of refused. Resolver may be the host's, or resolving another import whose callback asks for this one, so its
+  test is put back }
+function ResolveBesideMocks(Resolver: TModuleResolver; const Spec, Importer: string; ForMock: Boolean): string;
+var Saved: TModuleResolverReplacementTest;
+begin
+  Saved := Resolver.ReplacementTest;
+  if ForMock then Resolver.ReplacementTest := @MockWillReplace else Resolver.ReplacementTest := @MockReplaces;
+  try
+    Result := Resolver.Resolve(Spec, Importer);
+  finally
+    Resolver.ReplacementTest := Saved;
+  end;
+end;
+
 { the module Key as its Provider, or without one the fallback, answers for it }
 function AnsweredModule(const Key: UnicodeString; const Provider: TModuleProvider; var Exp: TValue): Integer;
 var Marker: UnicodeString; I: Integer; Fallback: TModuleFallback; Answer: TModuleProviderAnswer;
@@ -3853,17 +3891,18 @@ begin
 end;
 
 { the file Spec, which Importer imports, resolves to. A judged request (LoadIsJudged) asks the read policy, whose request
-  it is until the next one, about each candidate before the host is asked whether it exists }
+  it is until the next one, about each candidate before the host is asked whether it exists. ForMock as
+  ResolveBesideMocks has it }
 function ResolveUnderPolicy(Resolver: TModuleResolver; const Spec, Importer: string; Judged, Literal: Boolean;
-  Rules: TLoadRules): string;
+  Rules: TLoadRules; ForMock: Boolean = False): string;
 var SavedGuard: TModuleResolverProbeGuard;
 begin
-  if not Judged then Exit(Resolver.Resolve(Spec, Importer));
+  if not Judged then Exit(ResolveBesideMocks(Resolver, Spec, Importer, ForMock));
   ReadPolicy.BeginRequest(Spec, Importer, Literal, Rules, Resolver);
   SavedGuard := Resolver.ProbeGuard;
   Resolver.ProbeGuard := ReadPolicy.Probe;
   try
-    Result := Resolver.Resolve(Spec, Importer);
+    Result := ResolveBesideMocks(Resolver, Spec, Importer, ForMock);
   finally
     Resolver.ProbeGuard := SavedGuard;
   end;
@@ -3873,7 +3912,7 @@ function HostResolveSpec(const Spec, Referrer: UnicodeString; out Resolved, Real
   out VirtualKey: Boolean): Integer;
 var Ref: string; Resolver: TModuleResolver; Candidate: UnicodeString; Guard: Boolean; Policy: TReadPolicy;
   Canonical: string; Denial: TReadDenial;
-  Literal, ProviderAllowed: Boolean;
+  Literal, ForMock, ProviderAllowed: Boolean;
   SavedPrefer: Boolean;
   SavedDeadline: QWord;
 begin
@@ -3882,6 +3921,8 @@ begin
   { the import() being resolved: its specifier computed or not (the first resolution takes it) }
   Literal := not ImportComputed;
   ImportComputed := False;
+  ForMock := ResolvingMock;
+  ResolvingMock := False;
   { a specifier with an embedded NUL names no module, a registered one included: the registry's key for a path judges
     its directories by the text before the NUL, so it would match another module's (ADR 0296) }
   if Pos(#0, Spec) > 0 then
@@ -3957,7 +3998,7 @@ begin
     SavedDeadline := Resolver.RunDeadline;
     Resolver.RunDeadline := ProviderRunDeadline;
     try
-      Resolved := ResolveUnderPolicy(Resolver, Spec, Ref, Guard, Literal, CurrentLoadRules);
+      Resolved := ResolveUnderPolicy(Resolver, Spec, Ref, Guard, Literal, CurrentLoadRules, ForMock);
     finally
       Resolver.RunDeadline := SavedDeadline;
       Resolver.PreferBytecodeCompanions := SavedPrefer;
@@ -3966,8 +4007,9 @@ begin
       or after the run's abort }
     if ResolveCutShort then Exit(ResolveTimedOut);
     { a .gbc companion (--prefer-bytecode) is held to its source's package policy: a CommonJS file's companion is
-      refused as the file would be }
-    if SameText(ExtractFileExt(Resolved), '.gbc') and (Resolver.LastCompanionSourcePath <> '') then
+      refused as the file would be, unless a mock replaces it }
+    if SameText(ExtractFileExt(Resolved), '.gbc') and (Resolver.LastCompanionSourcePath <> '') and
+       not (ForMock or MockReplaces(Resolved)) then
       Resolver.ValidateCompanionSourcePath(Resolver.LastCompanionSourcePath);
     if FindHostModuleKey(Resolved, Candidate) then
     begin
@@ -4007,8 +4049,8 @@ begin
     end;
     { a .cjs file is CommonJS, which no import loads as module code, wherever it resolved from (ADR 0223): judged by
       the file it is, through a symlink too. A typed import (bytes, text, data) runs nothing; an entry, which has no
-      referrer, is a Script (ADR 0212) }
-    if not VirtualKey and (Referrer <> '') and not ResolvingTypedImport then
+      referrer, is a Script (ADR 0212); a mock is resolved to replace the file (one in place has a virtual key) }
+    if not VirtualKey and (Referrer <> '') and not ResolvingTypedImport and not ForMock then
     begin
       if RealPath <> '' then Canonical := RealPath else Canonical := Resolved;
       if IsCommonJSFileName(Canonical) then
