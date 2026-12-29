@@ -1590,6 +1590,7 @@ procedure TGocciaRunnerApp.ExecuteWithPaths(const APaths: TStringList);
 var
   I: Integer;
   Source, Files, Found, Names, Single: TStringList;
+  OnlyFile: Boolean;
   Verdict: TGocciaConfigTrustVerdict;
   SandboxCommandLine: TGocciaSandboxCommandLine;
   SandboxRequest: TGocciaSandboxModeRequest;
@@ -1728,6 +1729,7 @@ begin
       Exit;
     end;
     ValidateFileConfigs(Files);
+    OnlyFile := Files.Count = 1;
   finally
     Files.Free;
   end;
@@ -1739,7 +1741,7 @@ begin
       try
         Files := ExpandMultifileFiles(Found);
         try
-          RunFileList(Files, APaths.Count = 1);
+          RunFileList(Files, OnlyFile);
         finally
           Files.Free;
         end;
@@ -1756,7 +1758,7 @@ begin
           Single.Add(APaths[I]);
           Files := ExpandMultifileFiles(Single);
           try
-            RunFileList(Files, APaths.Count = 1);
+            RunFileList(Files, OnlyFile);
           finally
             Files.Free;
           end;
@@ -1765,7 +1767,7 @@ begin
         end;
       end
       else
-        RunFile(APaths[I], APaths.Count = 1);
+        RunFile(APaths[I], OnlyFile);
     end
     else
       raise Exception.Create('Path not found: ' + EngineOptions.ShownPath(APaths[I]));

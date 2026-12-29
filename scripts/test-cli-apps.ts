@@ -13668,6 +13668,9 @@ if (process.platform === "darwin")
       expectRun("a file with a time limit", [RUNNER, "--allow-ffi", "--timeout=60000", file], onMain);
       expectRun("a file with coverage", [RUNNER, "--allow-ffi", "--coverage", file], onMain);
       expectRun("stdin", [RUNNER, "--allow-ffi"], onMain, source);
+      const empty = join(tmp, "empty");
+      mkdirSync(empty);
+      expectRun("a file and a directory without scripts", [RUNNER, "--allow-ffi", file, empty], onMain);
       expectRun("two files", [RUNNER, "--allow-ffi", file, other], [...onWorker, ...onWorker]);
       expectRun("the REPL", [REPL, "--allow-ffi"], onMain, source);
     } finally {
