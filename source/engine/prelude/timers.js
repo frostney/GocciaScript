@@ -254,10 +254,12 @@
     const saved = n.asyncGet();
     n.asyncSet(t.ctx);
     // a real timer's callback is invoked with "report" (HTML): an exception no error listener cancels is thrown on;
-    // a fake timer's is rethrown at the advance, as Vitest's are (ADR 0260)
+    // a fake timer's is rethrown at the advance, as Vitest's are (ADR 0260). The error a test's skip throws is reported
+    // nowhere (Goccia.HostAPI Work_MarkNoFailure)
     try {
       if (fake) ReflectApply(t.fn, undefined, t.args);
-      else try { ReflectApply(t.fn, undefined, t.args); } catch (e) { reportOrThrow(e); }
+      else try { ReflectApply(t.fn, undefined, t.args); }
+      catch (e) { if (shared.work === undefined || !shared.work.isNoFailure(e)) reportOrThrow(e); }
     } finally {
       n.asyncSet(saved);
       taskNesting = outer;
@@ -308,10 +310,7 @@
     return true;
   }
   function begin() { unitFrom = nextId; }
-  // the errors that are no failure of whoever left them: the test runner's, whose context.skip throws one to end a test
-  let isNoFailure = () => false;
   function keep(t, error) {
-    if (isNoFailure(error)) return;
     if (t.root >= unitFrom) { if (parked === null) parked = { error }; return; }
     for (let i = 0; i < strays.length; i++) if (strays[i].root === t.root) return;
     append(strays, { error, root: t.root });
@@ -639,7 +638,7 @@
   }
   // the host, after a limit or a stop request ended an entry, whose timers it dropped
   function stopped() { interrupted({ nesting: 0, ticks: 0, depth: 0 }); }
-  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, drainTest, begin, takeError, ignore: (test) => { isNoFailure = test; }, strays, refill, add, clear, discard, abandon, abandonOwn, callOwned, abandonFailed, running, interrupted, count: () => MapPrototypeGetSize(queue),
+  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, drainTest, begin, takeError, strays, refill, add, clear, discard, abandon, abandonOwn, callOwned, abandonFailed, running, interrupted, count: () => MapPrototypeGetSize(queue),
     queue, oneShots, intervals, hostTasks, rearmed, settle };
   if (exposed) shared.runtimeGlobals.push('setTimeout', 'setInterval', 'clearTimeout', 'clearInterval');
 })

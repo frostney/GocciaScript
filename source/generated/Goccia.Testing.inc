@@ -931,23 +931,12 @@ const
     '        super(''test is skipped; abort execution'');'#10 +
     '        put(this, ''code'', ''VITEST_PENDING'');'#10 +
     '        put(this, ''note'', note);'#10 +
-    '        WeakMapPrototypeSet(pendingErrors, this, true);'#10 +
+    '        work.markNoFailure(this);'#10 +
     '      }'#10 +
     '    }'#10 +
-    '    // (known by itself: a prototype walk would run the traps of a Proxy that a timer threw)'#10 +
-    '    const pendingErrors = new WeakMapCtor();'#10 +
-    '    const isPendingError = (e) => WeakMapPrototypeGet(pendingErrors, e) === true;'#10 +
-    '    // it is no failure wherever it ends up: Vitest 4.1.10 drops one that a timer, a job or an unhandled rejection left'#10 +
-    '    if (shared && shared.timers) shared.timers.ignore(isPendingError);'#10 +
-    '    // the first rejection of the list with no handler, as [true, reason], or [false]. timedOut: a deadline ended what'#10 +
-    '    // left them, and the error it ended an async function with is that timeout again'#10 +
-    '    function unhandledOf(list, timedOut = false) {'#10 +
-    '      return work.unhandled(promiseState === undefined || list.length === 0 ? list : filterList(list, (p) => {'#10 +
-    '        const state = promiseState(p);'#10 +
-    '        return state === undefined || !(isPendingError(state[1]) || timedOut && isHostLimit(state[1], ''Execution timed out after ''));'#10 +
-    '      }));'#10 +
-    '    }'#10 +
-    '    function jobErrorsLeft() { return filterList(work.jobErrors(), (e) => !isPendingError(e)); }'#10 +
+    '    // wherever it ends up, the host reports it nowhere: Vitest 4.1.10 drops one that a timer, a job or an unhandled'#10 +
+    '    // rejection left'#10 +
+    '    const isPendingError = (e) => work.isNoFailure(e);'#10 +
     '    // a suite as a hook''s second argument and task.suite show it: what of Vitest''s suite this library has'#10 +
     '    function suiteTask(suite) {'#10 +
     '      if (suite.task === null) {'#10 +
@@ -4957,8 +4946,8 @@ const
     '      const timerError = threw !== null ? threw.error : NONE;'#10 +
     '      if (!work) return { error, skipped, rejection: NONE, jobError: NONE, timerError };'#10 +
     '      if (work.rejectionsPending()) await notifyRejections();'#10 +
-    '      const left = unhandledOf(work.take(mark));'#10 +
-    '      const jobErrors = jobErrorsLeft();'#10 +
+    '      const left = work.unhandled(work.take(mark));'#10 +
+    '      const jobErrors = work.jobErrors();'#10 +
     '      return { error, skipped, rejection: left[0] ? left[1] : NONE, jobError: jobErrors.length > 0 ? jobErrors[0] : NONE, timerError };'#10 +
     '    }'#10 +
     '    function chainHooks(suite, kind) {'#10 +
@@ -5054,9 +5043,9 @@ const
     '      if (work) {'#10 +
     '        // what the describe bodies and the top level left rejected is notified about before any of it is decided'#10 +
     '        if (work.rejectionsPending()) await notifyRejections();'#10 +
-    '        const outside = jobErrorsLeft();'#10 +
+    '        const outside = work.jobErrors();'#10 +
     '        for (let i = 0; i < outside.length; i++) outsideATest(outside[i]);'#10 +
-    '        const left = unhandledOf(describeRejections);'#10 +
+    '        const left = work.unhandled(describeRejections);'#10 +
     '        if (left[0]) {'#10 +
     '          result.suiteErrors++;'#10 +
     '          append(result.failedTests, { name: ''Unhandled promise rejection outside a test: '' + describeThrown(left[1]),'#10 +
@@ -5331,8 +5320,11 @@ const
     '          const takeLeft = async () => {'#10 +
     '            if (!work) return;'#10 +
     '            if (work.rejectionsPending()) await notifyRejections();'#10 +
-    '            const left = unhandledOf(work.take(testMark), timedOut);'#10 +
-    '            const jobErrors = jobErrorsLeft();'#10 +
+    '            // the error a deadline ended an async function with is the timeout again'#10 +
+    '            const rejected = work.take(testMark);'#10 +
+    '            const left = work.unhandled(!timedOut ? rejected'#10 +
+    '              : filterList(rejected, (p) => !isHostLimit(promiseState(p)?.[1], ''Execution timed out after '')));'#10 +
+    '            const jobErrors = work.jobErrors();'#10 +
     '            if (left[0]) {'#10 +
     '              const reason = describeRejection(left[1]);'#10 +
     '              leftFailure(left[1], ''Unhandled promise rejection: '' + reason, ''unhandled promise rejection: '' + reason);'#10 +

@@ -11689,6 +11689,32 @@ test("beside a failure", ({ skip }) => { Promise.resolve().then(() => skip()); P
 describe("beforeAll", () => { beforeAll(() => kept.skip()); afterAll(() => {}); test("skipped with it", () => { throw new Error("no"); }); });
 describe("afterAll", () => { afterAll(() => kept.skip()); test("passes", () => {}); });
 `), 1, [2, 0, 6, 1], ["Uncaught exception outside a test: Error: a real one"]);
+    // nor after the last test: a promise or a job that takes any number of turns, what the file's afterAll left in a
+    // timeout or interval; a real error after it still fails the file
+    const turns = (count: number) => `
+let kept;
+test("first", (context) => { kept = context; });
+test("last", ({ skip }) => {
+  const after = (turns, call) => { queueMicrotask(turns === 0 ? call : () => after(turns - 1, call)); };
+  (async () => { for (const turn of Array.from({ length: ${count} })) await turn; skip(); })();
+  after(${count}, () => skip());
+});
+afterAll(() => { setTimeout(() => kept.skip(), 1); setInterval(() => kept.skip(), 1); });
+`;
+    for (const count of [10, 40, 400]) {
+      const late = run("turns.test.js", turns(count));
+      if (late.exit !== 0 || late.failures.length > 0)
+        throw new Error(`TestRunner should end a file whose last test skips ${count} turns late without a failure, got ${JSON.stringify(late, null, 2)}`);
+    }
+    for (const [by, code] of [
+      ["a timer", 'afterAll(() => { setTimeout(() => { throw new Error("real"); }, 5); });'],
+      ["a job", 'afterAll(() => { setTimeout(() => { queueMicrotask(() => kept.skip()); queueMicrotask(() => { throw new Error("real"); }); }, 5); });'],
+      ["a rejection", 'afterAll(() => { setTimeout(() => { Promise.reject(new Error("real")); }, 5); });'],
+    ]) {
+      const late = run("real.test.js", turns(20) + code);
+      if (late.exit !== 1 || late.failures.length !== 1 || !late.failures[0].endsWith("Error: real"))
+        throw new Error(`TestRunner should report the error of ${by} after a late skip, got ${JSON.stringify(late, null, 2)}`);
+    }
     check("a skip after the deadline", run("overdue.test.js", `
 const endless = { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) };
 let resume;

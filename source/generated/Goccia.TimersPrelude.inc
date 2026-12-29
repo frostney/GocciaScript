@@ -257,10 +257,12 @@ const
     '    const saved = n.asyncGet();'#10 +
     '    n.asyncSet(t.ctx);'#10 +
     '    // a real timer''s callback is invoked with "report" (HTML): an exception no error listener cancels is thrown on;'#10 +
-    '    // a fake timer''s is rethrown at the advance, as Vitest''s are (ADR 0260)'#10 +
+    '    // a fake timer''s is rethrown at the advance, as Vitest''s are (ADR 0260). The error a test''s skip throws is reported'#10 +
+    '    // nowhere (Goccia.HostAPI Work_MarkNoFailure)'#10 +
     '    try {'#10 +
     '      if (fake) ReflectApply(t.fn, undefined, t.args);'#10 +
-    '      else try { ReflectApply(t.fn, undefined, t.args); } catch (e) { reportOrThrow(e); }'#10 +
+    '      else try { ReflectApply(t.fn, undefined, t.args); }'#10 +
+    '      catch (e) { if (shared.work === undefined || !shared.work.isNoFailure(e)) reportOrThrow(e); }'#10 +
     '    } finally {'#10 +
     '      n.asyncSet(saved);'#10 +
     '      taskNesting = outer;'#10 +
@@ -311,10 +313,7 @@ const
     '    return true;'#10 +
     '  }'#10 +
     '  function begin() { unitFrom = nextId; }'#10 +
-    '  // the errors that are no failure of whoever left them: the test runner''s, whose context.skip throws one to end a test'#10 +
-    '  let isNoFailure = () => false;'#10 +
     '  function keep(t, error) {'#10 +
-    '    if (isNoFailure(error)) return;'#10 +
     '    if (t.root >= unitFrom) { if (parked === null) parked = { error }; return; }'#10 +
     '    for (let i = 0; i < strays.length; i++) if (strays[i].root === t.root) return;'#10 +
     '    append(strays, { error, root: t.root });'#10 +
@@ -642,7 +641,7 @@ const
     '  }'#10 +
     '  // the host, after a limit or a stop request ended an entry, whose timers it dropped'#10 +
     '  function stopped() { interrupted({ nesting: 0, ticks: 0, depth: 0 }); }'#10 +
-    '  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, drainTest, begin, takeError, ignore: (test) => { isNoFailure = test; }, strays, refill, add, clear, discard, abandon, abandonOwn, callOwned, abandonFailed, running, interrupted, count: () => MapPrototypeGetSize(queue),'#10 +
+    '  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, drainTest, begin, takeError, strays, refill, add, clear, discard, abandon, abandonOwn, callOwned, abandonFailed, running, interrupted, count: () => MapPrototypeGetSize(queue),'#10 +
     '    queue, oneShots, intervals, hostTasks, rearmed, settle };'#10 +
     '  if (exposed) shared.runtimeGlobals.push(''setTimeout'', ''setInterval'', ''clearTimeout'', ''clearInterval'');'#10 +
     '})'#10;

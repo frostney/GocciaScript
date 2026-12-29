@@ -675,7 +675,7 @@ begin
   O^.Aux1 := V;
   WriteBarrier(@O^.Hdr, V);
   { rejected with no handler yet: the host checks again at the end of the run }
-  if (State = psRejected) and ((O^.OFlags and 1) = 0) then
+  if (State = psRejected) and ((O^.OFlags and 1) = 0) and not IsNoFailure(V) then
   begin
     PushRoot(P);
     TrackRejection(P);
@@ -1564,6 +1564,11 @@ begin
           Result := CallValue(A, VUndefined, nil, 0, R);
           AsyncCtx := RootAt(TempTop - 1);
           PopRoots(1);
+          if not Result and not Aborting and IsNoFailure(Pending) then
+          begin
+            Pending := VUndefined;
+            Result := True;
+          end;
           { the test runner attributes it to the unit that queued it }
           if not Result and JobErrorsToHost and not Aborting then
           begin

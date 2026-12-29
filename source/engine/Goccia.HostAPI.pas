@@ -5587,6 +5587,23 @@ begin
   Result := True;
 end;
 
+{ work.markNoFailure(error), work.isNoFailure(value): an error thrown to end something, as a test's skip throws one. A
+  promise rejected with it, a queued callback or a timer that throws it is reported nowhere, after the tests' report
+  too }
+function Work_MarkNoFailure(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if (Argc >= 1) and IsObject(Args[1]) and (ObjOf(Args[1])^.OKind = okError) then
+    SetKindFlags(ObjOf(Args[1]), ofNoFailure);
+  Res := VUndefined;
+  Result := True;
+end;
+
+function Work_IsNoFailure(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkBool((Argc >= 1) and IsNoFailure(Args[1]));
+  Result := True;
+end;
+
 { work.stalled(f): f is called once, with no arguments, when the event loop has nothing left to run, and nothing can
   settle what the test it waits for waits on, or with the limit's error when the timers spend the limit while it
   waits (TimerBudgetStalls); undefined takes it back }
@@ -5746,6 +5763,8 @@ begin
   DefineNative(RootAt(TempTop - 1), 'rejectionsPending', Work_RejectionsPending, 0);
   DefineNative(RootAt(TempTop - 1), 'unhandled', Work_Unhandled, 1);
   DefineNative(RootAt(TempTop - 1), 'jobErrors', Work_JobErrors, 0);
+  DefineNative(RootAt(TempTop - 1), 'markNoFailure', Work_MarkNoFailure, 1);
+  DefineNative(RootAt(TempTop - 1), 'isNoFailure', Work_IsNoFailure, 1);
   DefineNative(RootAt(TempTop - 1), 'point', Work_Point, 0);
   DefineNative(RootAt(TempTop - 1), 'discard', Work_Discard, 3);
   DefineNative(RootAt(TempTop - 1), 'collected', Work_Collected, 0);

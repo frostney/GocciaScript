@@ -928,23 +928,12 @@
         super('test is skipped; abort execution');
         put(this, 'code', 'VITEST_PENDING');
         put(this, 'note', note);
-        WeakMapPrototypeSet(pendingErrors, this, true);
+        work.markNoFailure(this);
       }
     }
-    // (known by itself: a prototype walk would run the traps of a Proxy that a timer threw)
-    const pendingErrors = new WeakMapCtor();
-    const isPendingError = (e) => WeakMapPrototypeGet(pendingErrors, e) === true;
-    // it is no failure wherever it ends up: Vitest 4.1.10 drops one that a timer, a job or an unhandled rejection left
-    if (shared && shared.timers) shared.timers.ignore(isPendingError);
-    // the first rejection of the list with no handler, as [true, reason], or [false]. timedOut: a deadline ended what
-    // left them, and the error it ended an async function with is that timeout again
-    function unhandledOf(list, timedOut = false) {
-      return work.unhandled(promiseState === undefined || list.length === 0 ? list : filterList(list, (p) => {
-        const state = promiseState(p);
-        return state === undefined || !(isPendingError(state[1]) || timedOut && isHostLimit(state[1], 'Execution timed out after '));
-      }));
-    }
-    function jobErrorsLeft() { return filterList(work.jobErrors(), (e) => !isPendingError(e)); }
+    // wherever it ends up, the host reports it nowhere: Vitest 4.1.10 drops one that a timer, a job or an unhandled
+    // rejection left
+    const isPendingError = (e) => work.isNoFailure(e);
     // a suite as a hook's second argument and task.suite show it: what of Vitest's suite this library has
     function suiteTask(suite) {
       if (suite.task === null) {
@@ -4954,8 +4943,8 @@
       const timerError = threw !== null ? threw.error : NONE;
       if (!work) return { error, skipped, rejection: NONE, jobError: NONE, timerError };
       if (work.rejectionsPending()) await notifyRejections();
-      const left = unhandledOf(work.take(mark));
-      const jobErrors = jobErrorsLeft();
+      const left = work.unhandled(work.take(mark));
+      const jobErrors = work.jobErrors();
       return { error, skipped, rejection: left[0] ? left[1] : NONE, jobError: jobErrors.length > 0 ? jobErrors[0] : NONE, timerError };
     }
     function chainHooks(suite, kind) {
@@ -5051,9 +5040,9 @@
       if (work) {
         // what the describe bodies and the top level left rejected is notified about before any of it is decided
         if (work.rejectionsPending()) await notifyRejections();
-        const outside = jobErrorsLeft();
+        const outside = work.jobErrors();
         for (let i = 0; i < outside.length; i++) outsideATest(outside[i]);
-        const left = unhandledOf(describeRejections);
+        const left = work.unhandled(describeRejections);
         if (left[0]) {
           result.suiteErrors++;
           append(result.failedTests, { name: 'Unhandled promise rejection outside a test: ' + describeThrown(left[1]),
@@ -5328,8 +5317,11 @@
           const takeLeft = async () => {
             if (!work) return;
             if (work.rejectionsPending()) await notifyRejections();
-            const left = unhandledOf(work.take(testMark), timedOut);
-            const jobErrors = jobErrorsLeft();
+            // the error a deadline ended an async function with is the timeout again
+            const rejected = work.take(testMark);
+            const left = work.unhandled(!timedOut ? rejected
+              : filterList(rejected, (p) => !isHostLimit(promiseState(p)?.[1], 'Execution timed out after ')));
+            const jobErrors = work.jobErrors();
             if (left[0]) {
               const reason = describeRejection(left[1]);
               leftFailure(left[1], 'Unhandled promise rejection: ' + reason, 'unhandled promise rejection: ' + reason);
