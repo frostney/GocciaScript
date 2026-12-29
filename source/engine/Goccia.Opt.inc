@@ -3592,7 +3592,8 @@ begin
 end;
 
 { the register holding what property get PC would read (an earlier get of its receiver's value and key, the
-  register not written since), -1 none }
+  register not written since), -1 none, or none known to be of the kind PC's feedback promises: what follows PC is
+  compiled for that kind, which a reused value gets no guard for }
 function OLoadFind(PC: Integer): Integer;
 var L, Rv: Integer; K: PStr;
 begin
@@ -3601,7 +3602,11 @@ begin
   K := OPropIC[PC]^.Key;
   for L := OLdN - 1 downto 0 do
     if (OLd[L].Recv = Rv) and (OLd[L].Key = K) and (OValId[OLd[L].T] = OLd[L].TId) and
-       (OMap[OLd[L].T] = OLd[L].Node) then Exit(OLd[L].T);
+       (OMap[OLd[L].T] = OLd[L].Node) then
+    begin
+      if (OPropVK[PC] <> vkTag) and ((OLd[L].Node < 0) or (ON[OLd[L].Node].Kind <> OPropVK[PC])) then Exit;
+      Exit(OLd[L].T);
+    end;
 end;
 
 { the gets a store of key K can change forgotten (K nil: all of them) }
@@ -10096,6 +10101,9 @@ var
       M := OB[B].Nodes[J];
       if M >= Length(Saved) then Continue;
       Nd := Saved[M];
+      { (an embedded instruction's reads held as numbers are flushed into the frame before it: an exit of it, whose
+        frame state leaves them out, makes no object in their registers) }
+      if Nd.Op = onEmbed then for K := Nd.X to Nd.X + Nd.Y - 1 do W(OFS[K].Reg);
       if ON[M].FS >= 0 then
       begin
         FS := ON[M].FS; FSN := ON[M].FSN;
@@ -10206,8 +10214,6 @@ var
         onUpvGet, onGlobalGet: W(Nd.Y);
         onEmbed:
           begin
-            { (its reads held as numbers flushed into the frame first) }
-            for K := Nd.X to Nd.X + Nd.Y - 1 do W(OFS[K].Reg);
             OEmbedSets(OIns(Integer(Nd.Imm)), ERd, NR, WF, WT);
             for K := 0 to NR - 1 do
               if In_(ERd[K]) then begin BadR(ERd[K], 'embed' + IntToStr(Ord(OOpOf(OIns(Integer(Nd.Imm)))))); Exit; end;
