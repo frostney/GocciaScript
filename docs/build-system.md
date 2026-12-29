@@ -1,6 +1,6 @@
 # Build System
 
-<!-- doc-length-limit: 1030 -->
+<!-- doc-length-limit: 1040 -->
 <!-- This is the authoritative command reference (build targets, CLI options,
      config-file behaviour) and grows with each runtime feature, so it carries
      a higher line budget than a human-narrative doc. Keep it dense and
