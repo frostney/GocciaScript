@@ -129,8 +129,8 @@ every token after it.
   answer at all.
 - Generated `.js`, `.ts`, `.jsx` and `.tsx` programs, whole and broken, were parsed 1.5 million times by this parser,
   with every probe that may run on the second lexer on it, and by the one of `main` with only the count of levels put
-  right. The verdict at each of 14 million probes, the tree and the error were the same. In 8 of those parses a probe
-  left the parse a different number of tokens, each in refused source in which a list of type arguments or type
-  parameters fails before a `>=`. At a limit of 40, where nests that meet the limit are short enough to compare many of
-  them, other answers differed only where this parser reports the nesting limit. Against `main` itself, no program was
-  accepted by one parser and refused by the other.
+  right. In all that stay below the nesting limit the verdict at each of 14 million probes, the tree and the error were
+  the same. In 8 of those parses a probe left the parse a different number of tokens, each in refused source in which a
+  list of type arguments or type parameters fails before a `>=`. At a limit of 40, where nests that meet the limit are
+  short enough to compare many of them, other answers differed only where this parser reports the nesting limit. Against
+  `main` itself, no program was accepted by one parser and refused by the other.
