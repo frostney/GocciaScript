@@ -150,18 +150,22 @@ describe("FFI function pointers", () => {
     const asPointer = lib.bind("ffi_identity_pointer", { args: ["pointer"], returns: "pointer" });
 
     const handle = Unary.create((value) => value + 1);
-    const back = throughC(handle);
-    const untyped = Unary.at(asPointer(handle));
-    expect(back(41)).toBe(42);
-    expect(untyped(41)).toBe(42);
-    handle.close();
-    // A callback of another shape can get the same code now, and must not be called as this one.
-    const other = MakeLarge.create(() => Large.create());
     try {
-      expect(() => back(1)).toThrow(TypeError);
-      expect(() => untyped(1)).toThrow(TypeError);
+      const back = throughC(handle);
+      const untyped = Unary.at(asPointer(handle));
+      expect(back(41)).toBe(42);
+      expect(untyped(41)).toBe(42);
+      handle.close();
+      // A callback of another shape can get the same code now, and must not be called as this one.
+      const other = MakeLarge.create(() => Large.create());
+      try {
+        expect(() => back(1)).toThrow(TypeError);
+        expect(() => untyped(1)).toThrow(TypeError);
+      } finally {
+        other.close();
+      }
     } finally {
-      other.close();
+      handle.close();
     }
 
     // A callback that lives for one call.
@@ -174,11 +178,57 @@ describe("FFI function pointers", () => {
     const kept = FFI.struct({ p: "pointer" }).create({ p: null });
     const memory = lib.bind("ffi_allocate_bytes", { args: ["u32"], returns: "pointer" })(8);
     const closing = Unary.create((value) => value);
-    memory.write(Unary, closing);
-    closing.close();
+    try {
+      memory.write(Unary, closing);
+    } finally {
+      closing.close();
+    }
     memory.copyTo(kept);
     lib.bind("ffi_free", { args: ["pointer"], returns: "void" })(memory);
     expect(() => Unary.at(kept.p)(1)).toThrow(TypeError);
+    // The pointer itself can still go back to C.
+    expect(asPointer(kept.p).address).toBe(kept.p.address);
+  });
+
+  test("a callback's code taken before the callback closes never leads to the next callback", () => {
+    const Unary = FFI.callback({ args: ["i32"], returns: "i32" });
+    const Large = FFI.struct({ a: "f64", b: "f64", c: "f64" });
+    const MakeLarge = FFI.callback({ args: [], returns: Large });
+    const Holder = FFI.struct({ operation: Unary, p: "pointer" });
+    const asPointer = lib.bind("ffi_identity_pointer", { args: ["pointer"], returns: "pointer" });
+    const memory = lib.bind("ffi_allocate_bytes", { args: ["u32"], returns: "pointer" })(16);
+    // The next callback gets the code of the one that closed, before any of these is called for the first time.
+    const taken = (create) => {
+      const handle = Unary.create((value) => value + 1);
+      let copies;
+      try {
+        memory.write(Unary, handle);
+        memory.write("pointer", handle, 1);
+        const filled = Holder.create();
+        memory.copyTo(filled);
+        copies = [memory.read(Holder), filled, Holder.create({ operation: memory.read(Unary), p: asPointer(handle) })];
+      } finally {
+        handle.close();
+      }
+      const next = create();
+      try {
+        copies.forEach((copy) => {
+          expect(() => copy.operation(1)).toThrow(TypeError);
+          expect(() => Unary.at(copy.p)(1)).toThrow(TypeError);
+        });
+        return memory.read(Unary);
+      } finally {
+        next.close();
+      }
+    };
+    try {
+      taken(() => Unary.create((value) => value * 100));
+      // What C itself kept now leads to a callback of another type.
+      const other = taken(() => MakeLarge.create(() => Large.create()));
+      expect(() => other(1)).toThrow("closed, of another type");
+    } finally {
+      lib.bind("ffi_free", { args: ["pointer"], returns: "void" })(memory);
+    }
   });
 
   test("a callback returns one, or a view of native memory, as a pointer", () => {
@@ -252,6 +302,17 @@ describe("FFI function pointers", () => {
     third.close();
     expect(() => operation(40, 2)).toThrow(TypeError);
     expect(() => node.read("i32")).toThrow(TypeError);
+    // And a structure C passed by value, which holds a pointer.
+    const fourth = FFI.open("./fixtures/ffi/libfixture" + FFI.suffix);
+    const VisitBox = FFI.callback({ args: [Binary, FFI.struct({ p: "pointer" })], returns: "i32" });
+    let box;
+    fourth.bind("ffi_visit", { args: [VisitBox, "pointer"], returns: "i32" })((_, second) => {
+      box = second;
+      return 0;
+    }, nodes);
+    expect(box.p.address).toBe(nodes.address);
+    fourth.close();
+    expect(() => box.p.address).toThrow(TypeError);
     lib.bind("ffi_free", { args: ["pointer"], returns: "void" })(nodes);
     // The same code through a library that is open.
     expect(getOperation("add")(1, 2)).toBe(3);

@@ -17,6 +17,7 @@ describe("FFIPointer.prototype.offset", () => {
     expect(() => names.offset(-names.address - 1)).toThrow(RangeError);
     const highest = lib.bind("ffi_get_highest_pointer", { args: [], returns: "pointer" })();
     expect(() => highest.offset(1)).toThrow(RangeError);
+    expect(() => highest.offset(1)).toThrow("FFIPointer.offset: bytes leads outside the address space");
     expect(() => FFI.nullptr.offset(8)).toThrow(TypeError);
   });
 

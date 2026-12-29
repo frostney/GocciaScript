@@ -62,6 +62,8 @@ describe("FFIPointer.prototype.write", () => {
     expect(() => memory.write("utf8string", "text")).toThrow(TypeError);
     expect(() => memory.write("void", undefined)).toThrow(TypeError);
     expect(memory.read("u32")).toBe(0x03020100);
+    const index = -memory.address - 1;
+    expect(() => memory.write("u8", 1, index)).toThrow("FFIPointer.write: index leads outside the address space");
   });
 
   test("refuses a null pointer and a pointer of a closed library", () => {

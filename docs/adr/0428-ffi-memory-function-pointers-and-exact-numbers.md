@@ -50,14 +50,16 @@ engine keeps one function per address, type and library: reading a table's field
 back to C as its own type it is the native address, not a callback around it, so C may keep it.
 
 The code of a script's own callback is the exception to "belongs to the library". The next callback, of any shape, can
-get the same code once this one closes, so a function made of it belongs to the callback and is refused after it closes.
+get the same code once this one closes, so a pointer to it belongs to the callback from the moment the script takes it,
+is refused after that closes, and is only called as the callback's own type.
 
 **64-bit integers are BigInts everywhere they come from C**, and never sometimes Numbers: a type that depends on the
 value breaks a script only on large data. A script may give a BigInt or a safe-integer Number.
 
 **A number type takes only numbers that fit it.** Another type of value is a TypeError. A fraction, `NaN` or a value out
-of range is a RangeError, as `BigInt(1.5)` is, where Node.js and Deno use TypeError for both. An error names the
-function and argument, the field, or the callback result. No conversion runs script.
+of range is a RangeError, as `BigInt(1.5)` is. Node.js uses TypeError for both, and so does Deno for 32-bit types; its
+`i64` and `u64` drop the fraction and wrap. An error names the function and argument, the field, or the callback result.
+No conversion runs script.
 
 `bool` keeps truthiness and `utf8string` keeps its string conversion (ADR 0102). `pointer.address` stays a Number for
 display and comparison; the pointer itself keeps every bit.

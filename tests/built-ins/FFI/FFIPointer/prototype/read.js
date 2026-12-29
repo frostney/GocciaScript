@@ -138,6 +138,45 @@ describe("FFIPointer.prototype.read", () => {
     expect(() => names.read(Node, 2n ** 62n)).toThrow(RangeError);
     expect(() => names.read(Node, -(2n ** 62n))).toThrow(RangeError);
     expect(() => names.read("u8", -names.address - 1)).toThrow(RangeError);
+    expect(() => names.read("u8", -names.address - 1)).toThrow("FFIPointer.read: index leads outside the address space");
+  });
+
+  test("a pointer written into a copy no longer belongs to the library that the others came from", () => {
+    const Pointers = FFI.array("pointer", 2);
+    const Four = FFI.struct({ first: Pointers, second: Pointers });
+    const other = FFI.open("./fixtures/ffi/libfixture" + FFI.suffix);
+    const memory = allocateBytes(Four.size);
+    try {
+      const copy = other.bind("ffi_identity_pointer", { args: ["pointer"], returns: "pointer" })(memory).read(Four);
+      copy.first[1] = null;
+      const part = Four.create({ second: copy.first });
+      const later = Four.create({ first: copy.second });
+      other.close();
+      expect(copy.first[1].isNull).toBe(true);
+      expect(() => copy.first[0].address).toThrow(TypeError);
+      expect(() => copy.second[0].address).toThrow(TypeError);
+      expect(() => copy.second[1].address).toThrow(TypeError);
+      expect(part.first[0].isNull).toBe(true);
+      expect(part.first[1].isNull).toBe(true);
+      expect(() => part.second[0].address).toThrow(TypeError);
+      expect(part.second[1].isNull).toBe(true);
+      expect(() => later.first[0].address).toThrow(TypeError);
+      expect(() => later.first[1].address).toThrow(TypeError);
+      expect(later.second[0].isNull).toBe(true);
+    } finally {
+      free(memory);
+    }
+  });
+
+  test("reads deeply nested unions of pointers in one go", () => {
+    const wide = (type, count) => FFI.union(Object.fromEntries(Array.from({ length: count }, (_, i) => ["f" + i, type])));
+    const Deep = wide(wide(wide(FFI.array("pointer", 8192), 256), 256), 8);
+    const memory = allocateBytes(Deep.size);
+    try {
+      expect(memory.read(Deep).f7.f255.f255[8191].address).toBe(memory.read("pointer", 8191).address);
+    } finally {
+      free(memory);
+    }
   });
 
   test("refuses the pointers of a closed library, and those read through them", () => {

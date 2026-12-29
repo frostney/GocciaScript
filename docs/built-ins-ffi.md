@@ -116,7 +116,7 @@ Convert a value where the script means to: `Number(text)`, `Math.trunc(x)`, `x |
 
 ## Native Memory
 
-`ptr.read` and `ptr.write` take any type a structure field can have: a scalar's name or a descriptor. `index` counts elements of that type, as `p[index]` does in C, and may be negative.
+`ptr.read` and `ptr.write` take any type a structure field can have: a scalar's name or a descriptor. `index` counts elements of that type, as `p[index]` does in C, and may be negative. Left out or `undefined`, it is 0, as is `offset`'s `bytes`.
 
 ```javascript
 const Point = FFI.struct({ x: "f64", y: "f64" });
@@ -132,9 +132,9 @@ third.x += 10; // changes the native memory
 
 - **Copy or view.** `ptr.read(Type)` copies a structure, union or array into a value of its own, which stays valid whatever C does with the memory. `Type.at(pointer, index = 0)` is a view: every access to a field reads or writes the native memory at that moment. A view has no `ArrayBuffer`, so its `buffer`, there and in `FFI.metadata`, is `null`. It can be passed where its type or a `pointer` is expected.
 - **Text.** `ptr.read("utf8string")` decodes the NUL-terminated text at the pointer, and takes no index but 0. For an element of a `char**`, read the pointer first: `names.read("pointer", i).read("utf8string")`. To write text, encode it and copy its bytes: `ptr.copyFrom(new TextEncoder().encode(text + "\0"))`.
-- **Bytes.** `copyTo` and `copyFrom` copy as many bytes as the buffer, view or aggregate holds, so its length is the length of the copy: `const pixels = new Uint8Array(size); ptr.copyTo(pixels)`.
+- **Bytes.** `copyTo` and `copyFrom` copy as many bytes as the buffer, view or aggregate holds, so its length is the length of the copy: `const pixels = new Uint8Array(size); ptr.copyTo(pixels)`. Pointers copied into a buffer or a view, a structure's own `buffer` included, belong to no library; copy into the structure itself to keep that.
 - **After `close()`.** A pointer, every pointer read or copied through it, and every view of its memory throw a `TypeError` once the library they came from is closed. So do the pointers that library passed to a callback. Copied numbers stay valid. A pointer that C itself writes into a script's buffer or structure, as an out-parameter, belongs to no library, so the script must not use it after `close()`.
-- **Null.** Reading, writing, copying or viewing through a null pointer throws a `TypeError`.
+- **Null.** Reading, writing, copying, viewing or `offset` through a null pointer throws a `TypeError`, whatever the index.
 
 The engine cannot know how long native memory is, or whether C has freed it: an index past the end, a pointer that was freed, or the address of a buffer that has since been collected reads or overwrites whatever is there, or ends the process.
 
@@ -153,7 +153,7 @@ if (plugin.reset) plugin.reset(0, 0);
 const add = Operation.at(library.symbol("add_i32")); // a pointer of no declared type
 ```
 
-Such a function checks its arguments like a bound one and throws a `TypeError` once its library is closed. It has an `address`, and the same address, type and library give the same function. A function pointer to a script's own callback throws once that callback is closed, which for a call-scoped one is when its call returns. Passed back to C, where its own callback type or a `pointer` is expected, it is the native function itself. A structure's callback field takes one, a persistent handle, or `null`; an argument and a callback's result take no `null`, so declare a parameter that may be null as a `pointer`. Function pointers with variadic arguments are not supported; bind such a function by its name.
+Such a function checks its arguments like a bound one and throws a `TypeError` once its library is closed. It has an `address`, and the same address, type and library give the same function. A pointer to a script's own callback, and a function made of it, throw once that callback is closed, which for a call-scoped one is when its call returns; such a function must have the callback's own type. Passed back to C, where its own callback type or a `pointer` is expected, it is the native function itself. A structure's callback field takes one, a persistent handle, or `null`; an argument and a callback's result take no `null`, so declare a parameter that may be null as a `pointer`. Function pointers with variadic arguments are not supported; bind such a function by its name.
 
 ## Nullable UTF-8 Arguments
 

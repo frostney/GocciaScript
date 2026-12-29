@@ -789,7 +789,7 @@ const
   SErrorFFIPointerRequiresFFIPointer = '%s requires an FFIPointer';
   SErrorFFIPointerLibraryClosed = 'Cannot use an FFI pointer from a closed library';
   SErrorFFINullPointerAccess = '%s cannot use a null FFIPointer';
-  SErrorFFIOffsetOutsideMemory = 'FFI memory offset leads outside the address space';
+  SErrorFFIOffsetOutsideMemory = '%s: %s leads outside the address space';
   SErrorFFIReadStringIndex = 'FFIPointer.read of a utf8string reads the text at the pointer, so its index can only be 0; read a "pointer" at the index first';
   SErrorFFIWriteString = 'FFIPointer.write cannot write a utf8string; copy its encoded bytes with copyFrom';
   SErrorFFICopyBytes = '%s requires an ArrayBuffer, TypedArray, DataView, or FFI aggregate value';
@@ -797,7 +797,7 @@ const
   SErrorFFICopyImmutable = '%s cannot write to an immutable ArrayBuffer';
   SErrorFFITypeCannotView = 'Only aggregate and callback FFI types can be used at a pointer';
   SErrorFFICallbackAtIndex = 'An FFI callback type''s at() takes a pointer to code, so its index can only be 0';
-  SErrorFFICallbackNotOpen = 'The FFI function pointer leads to a callback that is closed or of another thread or engine';
+  SErrorFFICallbackNotOpen = 'The FFI function pointer leads to a callback that is closed, of another type, or of another thread or engine';
   SErrorFFIFunctionPointerReceiver = 'address requires an FFI function pointer';
 
   // Performance errors
