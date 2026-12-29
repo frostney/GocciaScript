@@ -26,4 +26,19 @@ describe("await, yield and of as names inside an arrow function's parameter defa
     const f = (a = () => { let await = 8; return await / 2; }) => a;
     expect(f()()).toBe(4);
   });
+
+  test("await and yield as names after a comma in a template substitution of an arrow function", () => {
+    const g = () => {
+      let await = 8, yield = 6;
+      return [
+        async () => ((x = (n) => `${n, await / 2}`) => x)(),
+        function* () { return ((x = (n) => `${n, yield / 2}`) => x)(); },
+      ];
+    };
+    const [a, b] = g();
+
+    return a().then((f) => {
+      expect([f(1), b().next().value(1)]).toEqual(["4", "3"]);
+    });
+  });
 });

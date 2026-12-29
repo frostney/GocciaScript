@@ -37,4 +37,18 @@ describe("a class in an async arrow function in a parameter default", () => {
 
     expect(keys).toEqual(["x,[)}]", "x,[)}]", "x,[)}]"])
   })
+
+  test("an async method after a field named class or function with no initializer", async () => {
+    const f = (a = async () => class {
+      class
+      async m() { return await /[)}]/.source }
+      static function
+      static async *n() { yield await /[)}]/.source }
+    }) => a()
+    const C = await f()
+
+    expect(Object.keys(new C()).join()).toBe("class")
+    expect(await new C().m()).toBe("[)}]")
+    expect((await C.n().next()).value).toBe("[)}]")
+  })
 })

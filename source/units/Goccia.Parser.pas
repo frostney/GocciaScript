@@ -1371,6 +1371,7 @@ type
     function ScanInDecorators(const AState: TScanLexicalState): Boolean;
     function ScanIsArrowAt(const AIndex: Integer): Boolean;
     function ScanFunctionIsMethodName(var AState: TScanLexicalState): Boolean;
+    function ScanNamesClassMember(const AState: TScanLexicalState): Boolean;
     procedure ScanReaderBefore(var AState: TScanLexicalState;
       const AType: TGocciaTokenType);
     procedure ScanReaderAfter(var AState: TScanLexicalState;
@@ -1395,6 +1396,8 @@ type
     function ScanInFieldInitializer(const AState: TScanLexicalState;
       const ALevel: Integer): Boolean;
     procedure EnterScanFieldInitializer(var AState: TScanLexicalState);
+    procedure EnterScanFunction(var AState: TScanLexicalState;
+      const AAsync, AGenerator: Boolean);
     function ScanInConciseBody(const AState: TScanLexicalState;
       const ALevel: Integer): Boolean;
     function TokenContinuesExpression(
@@ -19361,6 +19364,7 @@ begin
            (Previous.Lexeme = KEYWORD_ASYNC) and
            not HasLineTerminatorBetween(Previous, Token))) and
          not ScanFunctionIsMethodName(ScanState) and
+         not ScanNamesClassMember(ScanState) and
          SkipFunctionHead then
       begin
         // The '{' that follows opens the body, on any line: after `async`
@@ -19372,6 +19376,7 @@ begin
         Continue;
       end;
       if ScanState.NeedsOperand and (CurrentType = gttClass) and
+         not ScanNamesClassMember(ScanState) and
          SkipClassHead then
       begin
         ScanExpectClassBody(ScanState, HeadStart);
@@ -30014,8 +30019,9 @@ begin
     gttExtends, gttBreak, gttContinue];
 end;
 
-// AOuter, when given, is the scan whose template substitution or group this
-// scan reads: it is read in the kind of function that scan reads in.
+// AOuter, when given, is the scan whose template substitution this scan reads,
+// in the kind of function that scan reads in. For a scan of a group it is the
+// scan around the group, and ScanContinuesLevel follows.
 procedure TGocciaParser.InitScanLexicalState(out AState: TScanLexicalState;
   const AOuter: PScanLexicalState);
 begin
@@ -30050,14 +30056,11 @@ begin
     AState.InFieldInitializer := AOuter^.InFieldInitializer;
     if ScanInFieldInitializer(AOuter^, FScanBracketTop) then
       EnterScanFieldInitializer(AState);
-    // A conditional in a substitution has its own `?`, none of the outer's.
+    // A substitution in an arrow function's concise body is in that function to
+    // its end, as a bracket there is: a `,` in it ends no arrow function.
     if ScanInConciseBody(AOuter^, FScanBracketTop) then
-    begin
-      SetLength(AState.Arrows, 1);
-      AState.Arrows[0] := AOuter^.Arrows[AOuter^.ArrowCount - 1];
-      AState.Arrows[0].Questions := 0;
-      AState.ArrowCount := 1;
-    end;
+      EnterScanFunction(AState,
+        AOuter^.Arrows[AOuter^.ArrowCount - 1].IsAsync, False);
   end
   else
   begin
@@ -30085,6 +30088,18 @@ begin
   AState.BodyAsync := AOuter^.BodyAsync;
   AState.BodyGenerator := AOuter^.BodyGenerator;
   AState.BodyExpression := AOuter^.BodyExpression;
+  // The bracket the group starts with enters the arrow function whose concise
+  // body it is in (ScanReaderAfter), whose `?` are not this scan's.
+  if ScanInConciseBody(AOuter^, FScanBracketTop) then
+  begin
+    AState.AsyncFunction := AOuter^.AsyncFunction;
+    AState.GeneratorFunction := AOuter^.GeneratorFunction;
+    AState.FunctionDepth := AOuter^.FunctionDepth;
+    SetLength(AState.Arrows, 1);
+    AState.Arrows[0] := AOuter^.Arrows[AOuter^.ArrowCount - 1];
+    AState.Arrows[0].Questions := 0;
+    AState.ArrowCount := 1;
+  end;
   OuterIndex := FScanBracketTop - AOuter^.StackBase;
   if OuterIndex < Length(AOuter^.Levels) then
   begin
@@ -30233,6 +30248,16 @@ procedure TGocciaParser.EnterScanFieldInitializer(
 begin
   AState.AsyncFunction := 0;
   AState.InFieldInitializer := True;
+end;
+
+// For what is inside a function's parameters or body, async when AAsync and a
+// generator when AGenerator.
+procedure TGocciaParser.EnterScanFunction(var AState: TScanLexicalState;
+  const AAsync, AGenerator: Boolean);
+begin
+  Inc(AState.FunctionDepth);
+  AState.AsyncFunction := Ord(AAsync);
+  AState.GeneratorFunction := Ord(AGenerator);
 end;
 
 // Whether the bracket depth ALevel is the one of the innermost arrow
@@ -30593,6 +30618,16 @@ function TGocciaParser.ScanInDecorators(
 begin
   Result := (FScanBracketTop - AState.StackBase < Length(AState.Levels)) and
     AState.Levels[FScanBracketTop - AState.StackBase].Decorated;
+end;
+
+// Whether a `class` or `function` at the cursor is a member's name, as it is
+// everywhere right in a class body but in a field's initializer. A field with
+// that name may have no initializer: `class { function; async m() {} }`.
+function TGocciaParser.ScanNamesClassMember(
+  const AState: TScanLexicalState): Boolean;
+begin
+  Result := ScanInClassBody(AState, FScanBracketTop) and
+    not ScanInFieldInitializer(AState, FScanBracketTop);
 end;
 
 // Whether the `function` at the cursor names a method, after a `*` or an
@@ -31711,9 +31746,10 @@ begin
 
   case AType of
     gttClass:
-      PushClass(ClassIsOperand);
+      if not ScanNamesClassMember(AState) then
+        PushClass(ClassIsOperand);
     gttFunction:
-      if not IsHeadName then
+      if not IsHeadName and not ScanNamesClassMember(AState) then
       begin
         Async := ScanIsWordAt(FCurrent - 1, KEYWORD_ASYNC) and
           not ScanLineBreakBeforeCurrent;
@@ -31766,13 +31802,6 @@ var
   Top, LevelIndex: Integer;
   AfterArrow: Boolean;
 
-  procedure EnterFunction(const AAsync, AGenerator: Boolean);
-  begin
-    Inc(AState.FunctionDepth);
-    AState.AsyncFunction := Ord(AAsync);
-    AState.GeneratorFunction := Ord(AGenerator);
-  end;
-
   // Whether the depth of the cursor is in a type, outside its `<...>`.
   function InTypeOutsideAngles: Boolean;
   begin
@@ -31816,7 +31845,7 @@ begin
     // the `await` in `async () => (await /re/)` is.
     if ScanInConciseBody(AState, Top) then
     begin
-      EnterFunction(AState.Arrows[AState.ArrowCount - 1].IsAsync, False);
+      EnterScanFunction(AState, AState.Arrows[AState.ArrowCount - 1].IsAsync, False);
       // A block body is that arrow function's whole body. One that a `:` may
       // show to be another's (IsSplit) stays until then.
       if AfterArrow and not AState.Arrows[AState.ArrowCount - 1].IsSplit then
@@ -31828,10 +31857,10 @@ begin
       sbaFunction:
         begin
           MarkBody(AState.BodyExpression);
-          EnterFunction(AState.BodyAsync, AState.BodyGenerator);
+          EnterScanFunction(AState, AState.BodyAsync, AState.BodyGenerator);
         end;
       sbaParameters, sbaMethod:
-        EnterFunction(AState.BodyAsync, AState.BodyGenerator);
+        EnterScanFunction(AState, AState.BodyAsync, AState.BodyGenerator);
       sbaClass:
         begin
           MarkBody(AState.BodyExpression);
@@ -31849,7 +31878,7 @@ begin
       if (AType = gttLeftBrace) and not AfterArrow and
          (FScanBracketStack[Top].Kind = sbkBlockBrace) and
          ScanInMemberList(AState, Top) then
-        EnterFunction(False, False);
+        EnterScanFunction(AState, False, False);
     end;
     AState.BodyAhead := sbaNone;
     AState.Levels[LevelIndex].MemberStarts := ScanInMemberList(AState,
