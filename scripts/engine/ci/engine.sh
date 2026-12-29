@@ -191,12 +191,13 @@ STEP
 
 # A for-of's step with no room on the value stack for its generator throws a RangeError and leaves the generator
 # suspended. The interpreter closed the generator as well (#3888), which its check of the generators left at the end
-# sees.
+# sees. A signal can end the process after its ok, so the exit status counts too.
 step "A for-of step that runs out of stack leaves its generator suspended in every tier" <<'STEP'
 for tier in GOCCIA_JIT=0 GOCCIA_JIT_HOT= GOCCIA_JIT_HOT=1; do
-  out=$(env $tier build/engine/goccia scripts/engine/regress/jit-gen-direct-step.js 2>&1) || true
-  printf '%s: %s\n' "$tier" "$(printf '%s\n' "$out" | tail -1)"
-  test "$(printf '%s\n' "$out" | tail -1)" = ok || { printf '%s\n' "$out"; exit 1; }
+  status=0
+  out=$(env $tier build/engine/goccia scripts/engine/regress/jit-gen-direct-step.js 2>&1) || status=$?
+  printf '%s: %s, exit %s\n' "$tier" "$(printf '%s\n' "$out" | tail -1)" "$status"
+  test "$status $(printf '%s\n' "$out" | tail -1)" = '0 ok' || { printf '%s\n' "$out"; exit 1; }
 done
 STEP
 

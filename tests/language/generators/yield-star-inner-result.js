@@ -79,9 +79,8 @@ describe("the inner result of yield*", () => {
 
   test("a loop that runs often stops at the true done", () => {
     const result = (step) => { let reads = 0; return { get done() { return reads++ > 0 && step === 3000; }, value: 1 }; };
-    let sum = 0;
-    logOf(result, (generator) => { for (const value of generator) sum += value; }, { limit: 3000 });
-    expect(sum).toBe(3000);
+    const consume = (generator) => { let sum = 0; for (const value of generator) sum += value; return sum; };
+    expect(logOf(result, consume, { limit: 3000 }).at(-1)).toBe(3000);
   });
 
   // many runs, so that compiled code takes the later ones
