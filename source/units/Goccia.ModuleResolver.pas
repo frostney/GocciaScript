@@ -51,6 +51,10 @@ type
     that file exists. }
   TModuleResolverProbeGuard = procedure(const ACandidatePath: string) of object;
 
+  { Whether the host has a module of its own for the file a resolution found,
+    so that the file is never loaded (a vi.mock). }
+  TModuleResolverReplacementTest = function(const APath: string): Boolean;
+
   TModuleResolver = class
   private
     FAliases: TStringStringMap;
@@ -58,6 +62,7 @@ type
     FExtensions: TModuleResolverExtensionArray;
     FNodeModulesGrant: TModuleResolverNodeModulesGrant;
     FProbeGuard: TModuleResolverProbeGuard;
+    FReplacementTest: TModuleResolverReplacementTest;
     FLastPackageDirectory: string;
     FProbePackageDirectory: string;
     FPreferBytecodeCompanions: Boolean;
@@ -131,6 +136,11 @@ type
       read FNodeModulesGrant write FNodeModulesGrant;
     property ProbeGuard: TModuleResolverProbeGuard
       read FProbeGuard write FProbeGuard;
+    { Asked for a package's CommonJS file only, once the package may be imported
+      and the file was probed: a replaced one resolves instead of being
+      refused. The engine answers it itself while it resolves an import. }
+    property ReplacementTest: TModuleResolverReplacementTest
+      read FReplacementTest write FReplacementTest;
     { The package directory the last Resolve found a bare specifier in, as
       the node_modules walk spelled it; empty when that resolution did not go
       through node_modules. }
@@ -619,7 +629,8 @@ begin
     to ValidateCompanionSourcePath. }
   if FLastCompanionSourcePath <> '' then
     FLastCompanionPackageName := PackageName
-  else if IsCommonJSModuleFile(Manifest, AResolvedPath) then
+  else if IsCommonJSModuleFile(Manifest, AResolvedPath) and
+     not (Assigned(FReplacementTest) and FReplacementTest(AResolvedPath)) then
     raise EModuleIsCommonJS.CreateCommonJS(PackageName,
       PackageRelativePath(PackageDirectory, AResolvedPath), AResolvedPath);
 
