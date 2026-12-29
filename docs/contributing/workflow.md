@@ -184,6 +184,11 @@ Its commands run in a bash of their own and stop at the first that fails. The
 error names the test, and the tests after it are left out, except those with
 `--always`. `scripts/engine/ci/step.sh` describes the options.
 
+Run a script whose last line is `ok` when it passes with
+`scripts/engine/ci/prints-ok.sh <command>…`, which prints the output and also
+fails when the command exits with anything but 0, such as after a crash at the
+end of the run.
+
 The scripts run by hand too, such as `bash scripts/engine/ci/engine.sh`:
 `step.sh` then sets what they read of GitHub's runner. Give a platform script
 the target of the machine it runs on: for another one, `platform-build.sh` also
