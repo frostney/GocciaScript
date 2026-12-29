@@ -9542,9 +9542,18 @@ end;
 
 procedure TCompiler.CompileSuperMember(const Key: UnicodeString; KeyExpr: TGocciaExpression; Dest: Integer;
   SuperNode: TGocciaASTNode);
-var H, Save, K: Integer;
+var H, Save, K, B: Integer;
 begin
   Save := FS.FreeReg;
+  { an arrow function has no this of its own, and opGetSuper reads register 0: the enclosing function's this goes
+    into a register, which opGetSuperB reads }
+  if FS.IsArrow then
+  begin
+    EvalSuperRef(Key, KeyExpr, B, K, SuperNode);
+    Emit(Ins(opGetSuperB, Dest, B, K));
+    FreeTo(Save);
+    Exit;
+  end;
   H := HomeRegister(SuperNode);
   if H < 0 then
   begin
