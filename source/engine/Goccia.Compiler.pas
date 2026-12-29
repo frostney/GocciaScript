@@ -11175,19 +11175,22 @@ begin
     It := AllocReg;
     AllocReg;   { the iterator record's next method }
     Exc := AllocReg;
+    Emit(Ins(opGetIter, It, Src, 0));
     Stepped := -1;
     for I := 0 to AP.Elements.Count - 1 do
-      if (Stepped < 0) and (AP.Elements[I] = nil) then
+      if AP.Elements[I] = nil then
       begin
-        { whether a hole's step can be observed: not that of an array with the intrinsic iterator, whose results are
-          plain objects, so opIterNext takes it without making one }
+        { whether a hole's step needs its result object: not from an engine iterator, which makes a plain one no code
+          could observe, so opIterNext takes that step without it }
         Stepped := AllocReg;
         Emit(Ins(opLoadTrue, Stepped, 0, 0));
-        K := EmitJ(opJNotArrIdx, Src, 0);
+        J := EmitJ(opJNotArrIdx, It + 1, 0);
+        K := EmitJ(opJNotArrIdx, It, 0);
         Emit(Ins(opLoadFalse, Stepped, 0, 0));
+        PatchHere(J);
         PatchHere(K);
+        Break;
       end;
-    Emit(Ins(opGetIter, It, Src, 0));
     { 8.6.2 BindingInitialization / 13.15.5 DestructuringAssignmentEvaluation: an abrupt element closes the
       iterator unless it is done }
     H := Emit(Ins(opTry, Exc, 1, 0));

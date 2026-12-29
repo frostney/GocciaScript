@@ -164,7 +164,8 @@ type
                                not writable, enumerable, not configurable); caches the add transition as opDefField
                                does, for an enum that is no object's prototype yet }
     ,opJNotArrIdx            { jump C unless array destructuring of B elements may read R[A]'s first B elements by
-                               index instead of through an iterator (Goccia.VM ArrDestrOk) }
+                               index instead of through an iterator (Goccia.VM ArrDestrOk); B = 0: unless no code
+                               can observe the step results of the iterator, or of the next method, in R[A] }
     ,opArgCount              { R[A] := the number of arguments the call passed (the frame's Argc): arguments.length in
                                a strict function that has no arguments object, as the compiler emits it only where the
                                object would still hold that count (TCompiler.CompileMember) }
@@ -247,6 +248,8 @@ type
     NoCaptures: Boolean;
     { no opTry: a return from its frame has no exception handlers of the frame's to pop }
     NoHandlers: Boolean;
+    { a generator's code has a yield*, whose results are the inner iterator's own objects }
+    HasYieldStar: Boolean;
     { a generator's state array's room for the handlers a suspension saves (two words each) past its MaxRegs + 4:
       two for each opTry, at most 8, so a yield inside a try or a for-of does not grow it }
     GenHandlerRoom: Integer;
@@ -455,9 +458,11 @@ begin
   if Length(T^.ICs) > 0 then T^.ICBase := @T^.ICs[0] else T^.ICBase := nil;
   T^.FastCall := not T^.IsAsync and (T^.RestReg < 0) and (T^.ArgsReg < 0);
   T^.NoHandlers := True;
+  T^.HasYieldStar := False;
   T^.GenHandlerRoom := 0;
   for I := 0 to T^.CodeLen - 1 do
-    if (InsOp(T^.Code[I]) = opTry) and (T^.GenHandlerRoom < 8) then
+    if InsOp(T^.Code[I]) = opYieldStar then T^.HasYieldStar := True
+    else if (InsOp(T^.Code[I]) = opTry) and (T^.GenHandlerRoom < 8) then
     begin
       T^.NoHandlers := False;
       Inc(T^.GenHandlerRoom, 2);

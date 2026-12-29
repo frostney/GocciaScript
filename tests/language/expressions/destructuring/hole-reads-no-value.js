@@ -94,6 +94,16 @@ describe("a hole in an array pattern", () => {
       "loop head": (iterable) => {
         for (const [, second] of [iterable]) return second;
       },
+      "assignment in a loop head": (iterable) => {
+        for ([, target] of [iterable]) return target;
+      },
+      "catch parameter": (iterable) => {
+        try {
+          throw iterable;
+        } catch ([, second]) {
+          return second;
+        }
+      },
     };
     for (const [name, form] of Object.entries(forms)) {
       const log = [];
@@ -176,6 +186,46 @@ describe("a hole in an array pattern", () => {
     expect(pick(new Set([1, 2]))).toBe(2);
     expect(pick(new Map([[1, 2], [3, 4]]))).toEqual([3, 4]);
     expect(pick(new Uint8Array([1, 2]))).toBe(2);
+  });
+
+  test("does not read the skipped value of an array with an iterator of its own", () => {
+    const log = [];
+    const array = [7, 8, 9];
+    array[Symbol.iterator] = () => counter(9, log);
+    const [, second] = array;
+    expect(second).toBe(2);
+    expect(log).toEqual(["next 1", "done 1", "next 2", "done 2", "value 2", "return"]);
+  });
+
+  test("does not read the skipped value when the script has replaced a built-in next", () => {
+    const log = [];
+    const prototype = Object.getPrototypeOf(new Set().values());
+    const { next } = prototype;
+    let result;
+    prototype.next = () => ({
+      done: false,
+      get value() {
+        log.push("value");
+        return 1;
+      },
+    });
+    try {
+      const [, second] = new Set([5, 6]);
+      result = second;
+    } finally {
+      prototype.next = next;
+    }
+    expect(result).toBe(1);
+    expect(log).toEqual(["value"]);
+  });
+
+  test("runs a getter at the skipped index of an array", () => {
+    const log = [];
+    const array = [1, 2];
+    Object.defineProperty(array, 0, { get: () => log.push("getter") });
+    const [, second] = array;
+    expect(second).toBe(2);
+    expect(log).toEqual(["getter"]);
   });
 
   test("steps a generator past a yield and then closes it", () => {
