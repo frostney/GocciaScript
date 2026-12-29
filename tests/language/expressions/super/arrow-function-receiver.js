@@ -12,57 +12,47 @@ class Parent {
 }
 
 describe("a super property read in an arrow function", () => {
-  test("in a method", () => {
-    class Child extends Parent {
+  test.each([
+    ["super.x", class extends Parent { id = 7; read() { return (() => super.label)(); } }, 7],
+    ["super[key]", class extends Parent { id = 7; read(key = "label") { return (() => super[key])(); } }, 7],
+    ["a nested arrow", class extends Parent { id = 7; read() { return (() => () => super.label)()(); } }, 7],
+    ["an arrow that reads this too", class extends Parent { id = 7; read() { return (() => [this.id, super.label])(); } }, [7, 7]],
+    ["a parameter default", class extends Parent { id = 7; read(get = () => super.label) { return get(); } }, 7],
+    ["super.x?.toFixed()", class extends Parent { id = 7; read() { return (() => super.label?.toFixed(1))(); } }, "7.0"],
+    ["a template literal", class extends Parent { id = 7; read() { return (() => `${super.label}`)(); } }, "7"],
+    ["a method that reads it outside the arrow too", class extends Parent {
       id = 7;
-      dot() { return (() => super.label)(); }
-      computed(key) { return (() => super[key])(); }
-      nested() { return (() => () => super.label)()(); }
-      withThis() { return (() => [this.id, super.label])(); }
-      parameter(read = () => super.label) { return read(); }
-      optional() { return (() => super.label?.toFixed(1))(); }
-      template() { return (() => `${super.label}`)(); }
-      both() { return [super.label, (() => super.label)(), super.label]; }
-    }
-    const child = new Child();
-    expect(child.dot()).toBe(7);
-    expect(child.computed("label")).toBe(7);
-    expect(child.nested()).toBe(7);
-    expect(child.withThis()).toEqual([7, 7]);
-    expect(child.parameter()).toBe(7);
-    expect(child.optional()).toBe("7.0");
-    expect(child.template()).toBe("7");
-    expect(child.both()).toEqual([7, 7, 7]);
+      read() { return [super.label, (() => super.label)(), super.label]; }
+    }, [7, 7, 7]],
+    ["a getter", class extends Parent { id = 7; get label2() { return (() => super.label)(); } read() { return this.label2; } }, 7],
+    ["a setter", class extends Parent {
+      id = 7;
+      set target(object) { object.value = (() => super.label)(); }
+      read() { const object = {}; this.target = object; return object.value; }
+    }, 7],
+  ])("%s in a method gets the method's this", (_, Child, expected) => {
+    expect(new Child().read()).toEqual(expected);
   });
 
-  test("a getter that gives the function to call", () => {
-    class Child extends Parent {
-      id = 7;
-      dot() { return (() => super.method(1))(); }
-      computed(key) { return (() => super[key](2))(); }
-      tag() { return (() => super.method`t`)().slice(0, 2); }
-    }
-    const child = new Child();
-    expect(child.dot()).toEqual([7, 7, 1]);
-    expect(child.computed("method")).toEqual([7, 7, 2]);
-    expect(child.tag()).toEqual([7, 7]);
+  test.each([
+    ["super.x()", class extends Parent { id = 7; read() { return (() => super.method(1))(); } }, [7, 7, 1]],
+    ["super[key]()", class extends Parent { id = 7; read(key = "method") { return (() => super[key](1))(); } }, [7, 7, 1]],
+    ["super.x`text`", class extends Parent { id = 7; read() { return (() => super.method`t`)().slice(0, 2); } }, [7, 7]],
+  ])("%s gives its getter and the function called the method's this", (_, Child, expected) => {
+    expect(new Child().read()).toEqual(expected);
   });
 
-  test("in a getter, a setter and an async method", async () => {
+  test("an async arrow keeps the method's this after an await", async () => {
     class Child extends Parent {
       id = 7;
-      get read() { return (() => super.label)(); }
-      set write(target) { target.value = (() => super.label)(); }
-      async later() { await null; return (async () => { await null; return super.label; })(); }
-      async laterKey() { return (async () => super[await Promise.resolve("label")])(); }
+      async read() { await null; return (async () => { await null; return super.label; })(); }
     }
-    const child = new Child();
-    const target = {};
-    child.write = target;
-    expect(child.read).toBe(7);
-    expect(target.value).toBe(7);
-    expect(await child.later()).toBe(7);
-    expect(await child.laterKey()).toBe(7);
+    expect(await new Child().read()).toBe(7);
+  });
+
+  test("an async arrow keeps the method's this while its key is awaited", async () => {
+    class Child extends Parent { id = 7; async read() { return (async () => super[await Promise.resolve("label")])(); } }
+    expect(await new Child().read()).toBe(7);
   });
 
   test("in a constructor, after super() has run", () => {
@@ -90,18 +80,20 @@ describe("a super property read in an arrow function", () => {
     expect(child.now).toBe(7);
   });
 
-  test("in a static method, a static field and a static block", () => {
-    let fromBlock = null;
-    class Child extends Parent {
-      static id = 8;
-      static method() { return (() => super.label)(); }
-      static read = () => super.label;
-      static { fromBlock = (() => super.label)(); }
-    }
-    expect(Child.method()).toBe(8);
-    // an arrow ignores the this it is called with
+  test("in a static method", () => {
+    class Child extends Parent { static id = 8; static read() { return (() => super.label)(); } }
+    expect(Child.read()).toBe(8);
+  });
+
+  test("in a static field, whatever this the arrow is called with", () => {
+    class Child extends Parent { static id = 8; static read = () => super.label; }
     expect(Child.read.call({ id: 1 })).toBe(8);
-    expect(fromBlock).toBe(8);
+  });
+
+  test("in a static block", () => {
+    let read = null;
+    class Child extends Parent { static id = 8; static { read = () => super.label; } }
+    expect(read()).toBe(8);
   });
 
   test("in an object literal's method", () => {
