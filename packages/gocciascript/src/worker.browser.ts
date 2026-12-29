@@ -53,7 +53,7 @@ scope.onmessage = ({ data }) => {
       scope.postMessage({ type: "question", id, question });
       return id;
     },
-    take: inbox.take,
+    inbox,
     until,
     suspends: true,
   });

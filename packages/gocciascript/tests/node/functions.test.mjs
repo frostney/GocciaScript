@@ -2,6 +2,7 @@
 
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { availableParallelism } from "node:os";
 import { test } from "node:test";
 import { run, runFile } from "gocciascript";
 
@@ -23,6 +24,20 @@ test("the last value of a script is the result's", async () => {
     assert.equal(await result(source), undefined, source);
   assert.deepEqual(await result("[() => 1, 2]"), [undefined, 2]);
   assert.equal((await run("1; throw new Error('no');")).value, undefined);
+});
+
+test("a value is not read for a program that does not want it", async () => {
+  const source =
+    "({ get a() { console.log('read'); throw new Error('mine'); } })";
+  const read = await run(source);
+  assert.equal(read.exitCode, 1);
+  assert.equal(read.stdout, "read\n");
+  assert.match(read.stderr, /Error: mine/);
+  const without = await run(source, { value: false });
+  assert.deepEqual(
+    [without.exitCode, without.stdout, without.value],
+    [0, "", undefined],
+  );
 });
 
 test("a script calls a function of the program", async () => {
@@ -213,6 +228,64 @@ test("many promises settle in any order", async () => {
     },
   );
   assert.equal(value, (499 * 500) / 4);
+});
+
+test("an answer too large for the script is an error it can catch", async () => {
+  const long = (n) => "x".repeat(n);
+  const fail = (n) => {
+    throw new RangeError(long(n));
+  };
+  const functions = {
+    long,
+    fail,
+    longLater: async (n) => long(n),
+    failLater: async (n) => fail(n),
+    small: async () => "small",
+  };
+  // a copy of up to 64 Mi characters may be sent, and 40 Mi need 80 MiB
+  for (const name of ["long", "fail"]) {
+    const { value, stderr } = await run(
+      `const size = 40 * 2 ** 20; const got = [];
+       const all = [small()];
+       try { ${name}(size); } catch (e) { got.push(e.name, e.message.length < 100); }
+       try { await ${name}Later(size); } catch (e) { got.push(e.name, e.message.length < 100); }
+       [...got, await all[0], await small()]`,
+      { functions, timeoutMs: 30_000 },
+    );
+    assert.deepEqual(
+      value,
+      ["RangeError", true, "RangeError", true, "small", "small"],
+      stderr,
+    );
+  }
+});
+
+test("what promises came to does not pile up while a script is busy", async () => {
+  let settled = 0;
+  const functions = {
+    big: async () => {
+      settled++;
+      return "x".repeat(2 ** 20);
+    },
+  };
+  const value = await result(
+    `const all = Array.from({ length: 40 }, () => big().then((text) => text.length));
+     const until = Date.now() + 300;
+     while (Date.now() < until);
+     (await Promise.allSettled(all)).map((r) => r.reason?.name ?? r.value)`,
+    {
+      functions,
+      maxMemory: 16 * 2 ** 20,
+      timeoutMs: 30_000,
+      compat: ["while-loops"],
+    },
+  );
+  assert.equal(settled, 40);
+  const [came, refused] = [2 ** 20, "RangeError"].map(
+    (what) => value.filter((got) => got === what).length,
+  );
+  assert.ok(came > 3 && came < 16, `${came}`);
+  assert.equal(came + refused, 40);
 });
 
 test("a promise that never settles ends at the time limit, and the files are kept", async () => {
@@ -429,7 +502,7 @@ test("a copy may be as long as the script's memory, and no longer", async () => 
   assert.deepEqual(
     await result(
       `[count("x".repeat(${size})), make(${size / 4}).length, bytes(${size}).at(-1), count(bytes(${size}))]`,
-      { functions, maxMemory: 256 * 2 ** 20 },
+      { functions, maxMemory: 256 * 2 ** 20, timeoutMs: 60_000 },
     ),
     [size, size / 4, 7, size],
   );
@@ -441,14 +514,20 @@ test("a copy may be as long as the script's memory, and no longer", async () => 
   assert.deepEqual(value, ["RangeError", "RangeError"], stderr);
 });
 
-test("a value longer than the script's memory fails the run", async () => {
-  const { exitCode, stderr, value } = await run(
-    "const s = 'x'.repeat(2 ** 20); [s, s, s, s, s];",
-    { maxMemory: 4 * 2 ** 20 },
-  );
-  assert.equal(exitCode, 1);
-  assert.match(stderr, /RangeError: A copy of the value is longer/);
-  assert.equal(value, undefined);
+test("a value larger than the script's memory fails the run", async () => {
+  for (const [source, maxMemory] of [
+    ["const s = 'x'.repeat(2 ** 20); [s, s, s, s, s];", 4 * 2 ** 20],
+    // few characters, and gigabytes once they are read
+    ...["new Uint8Array(0)", "[]", "{}", "new Date(0)", "null"].map((what) => [
+      `const nest = (v) => Array(1000).fill(v); nest(nest(nest(${what})));`,
+      64 * 2 ** 20,
+    ]),
+  ]) {
+    const { exitCode, stderr, value } = await run(source, { maxMemory });
+    assert.equal(exitCode, 1);
+    assert.match(stderr, /RangeError: A copy of the value is larger/);
+    assert.equal(value, undefined);
+  }
 });
 
 test("calls that are not settled hold no more than the script's memory", async () => {
@@ -529,4 +608,17 @@ test("a function may start a run", async () => {
     again: async (source) => (await run(source)).value,
   };
   assert.equal(await result('await again("6 * 7")', { functions }), 42);
+});
+
+test("functions that start runs do not wait for each other's place", async () => {
+  // more than there are places, each with a run in a run in it
+  const again = async (source) => (await run(source, options)).value;
+  const options = { functions: { again }, timeoutMs: 60_000 };
+  const all = Array.from({ length: 2 * availableParallelism() + 1 }, () =>
+    result(
+      `(await Promise.all([again('await again("20 + 1")'), again("21")])).reduce((a, b) => a + b)`,
+      options,
+    ),
+  );
+  assert.deepEqual(new Set(await Promise.all(all)), new Set([42]));
 });

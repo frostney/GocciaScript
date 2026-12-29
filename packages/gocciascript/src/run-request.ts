@@ -173,7 +173,7 @@ export function toRequest(entry: string, options: RunOptions): RunRequest {
     // the diff holds the files in base64, beside their names
     hostFileLimit: maxFileBytes * 2 + 16 * MIB,
     allowNet,
-    hostNames: `v${names}`,
+    hostNames: `${options.value === false ? "" : "v"}${names}`,
     hasFunctions: functions.length > 0,
   };
 }

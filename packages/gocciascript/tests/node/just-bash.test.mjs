@@ -159,6 +159,15 @@ test("a script calls the program's functions", async () => {
   assert.match(taken.stderr, /has a global "console"/);
 });
 
+test("a command's script is not read for its last value", async () => {
+  const getter =
+    "({ get a() { console.log('read'); throw new Error('no'); } })";
+  assert.deepEqual(
+    await ran(shell(), `goccia -e "console.log('done'); ${getter}"`),
+    ok("done\n"),
+  );
+});
+
 test("two commands run at once", async () => {
   const bash = shell();
   const both = await Promise.all(

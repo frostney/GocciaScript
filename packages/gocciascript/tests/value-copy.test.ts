@@ -106,15 +106,22 @@ test("what cannot be copied is a TypeError that names it", () => {
   expect(copy([twice, twice])).toEqual([{}, {}]);
 });
 
-test("a copy is no longer than the script's memory", () => {
-  expect(encodeValue("12345", 8)).toBe("s5:12345");
-  for (const value of [
-    "123456",
-    new Uint8Array(100),
-    new Array(2 ** 32 - 1),
-    Array.from({ length: 10 }, () => null),
-  ])
-    expect(() => encodeValue(value, 8)).toThrow(RangeError);
+test("a copy is no larger than the script's memory", () => {
+  // what the engine counts too: a value 8, an object 64 and a large one 256
+  // more than their characters
+  for (const [value, size] of [
+    ["12345", 8 + 8],
+    [[], 72 + 3],
+    [[null, 1], 72 + 3 + 9 + 25],
+    [{ a: null }, 72 + 3 + 8 + 4 + 9],
+    [new Date(0), 72 + 17],
+    [new Uint8Array(5), 328 + 3 + 3],
+    [new Error("no"), 328 + 3 + 8 + 5],
+  ] as const) {
+    encodeValue(value, size);
+    expect(() => encodeValue(value, size - 1)).toThrow(RangeError);
+  }
+  expect(() => encodeValue(new Array(2 ** 32 - 1), 1000)).toThrow(RangeError);
 });
 
 test("text that is no copy is refused", () => {

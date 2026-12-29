@@ -5,6 +5,7 @@
  */
 
 import { createValueReader, fromBytes, toBytes } from "./value-copy";
+import type { Answer } from "./worker-messages";
 
 export const HOST_DEVICE_NAME = "host";
 
@@ -76,9 +77,13 @@ export function createHostDevice(options: {
   call(request: Uint8Array): number;
   /** The next message for that question. */
   take(id: number): Uint8Array | undefined;
+  /** The first message there is, for whatever question. */
+  takeNext(): Answer | undefined;
+  /** Says that what became of that question's promise was taken. */
+  onTaken(id: number): void;
   until: Until;
 }) {
-  const { take, until } = options;
+  const { take, takeNext, until } = options;
   /** The questions whose answer was a promise that is not settled yet. */
   const promises = new Set<number>();
   const left: { value: Uint8Array | null; refusal: string | null } = {
@@ -86,14 +91,14 @@ export function createHostDevice(options: {
     refusal: null,
   };
   const settled = (): Uint8Array | undefined => {
-    const all: Uint8Array[] = [];
-    for (const id of promises) {
-      const outcome = take(id);
-      if (!outcome) continue;
-      all.push(outcome);
-      promises.delete(id);
+    for (;;) {
+      const next = takeNext();
+      if (!next) return undefined;
+      // what came late for the run before is nobody's
+      if (!promises.delete(next.id) || !next.bytes) continue;
+      options.onTaken(next.id);
+      return next.bytes;
     }
-    return all.length > 0 ? joined(all) : undefined;
   };
   const handler: HostDeviceHandler = (request) => {
     const form = String.fromCharCode(request[0]);
@@ -110,7 +115,10 @@ export function createHostDevice(options: {
     // the counts at its start, which are short
     const head = createValueReader(fromBytes(request.subarray(2, 130)));
     if (form === "w")
-      return then(until(settled, head.count()), (all) => all ?? NOTHING);
+      return then(
+        until(settled, head.count()),
+        (outcome) => outcome ?? NOTHING,
+      );
     head.count();
     const ms = head.count();
     const id = options.call(request);

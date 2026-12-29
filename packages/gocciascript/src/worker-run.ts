@@ -2,6 +2,7 @@
 
 import type { FetchDeviceHandler } from "./fetch-device";
 import { createHostDevice, type Until } from "./host-device";
+import type { Inbox } from "./inbox";
 import { toOutput } from "./run-request";
 import { runWasi } from "./wasi-shim";
 import { CELL, type RunMessage, type WorkerMessage } from "./worker-messages";
@@ -18,21 +19,23 @@ export async function runInWorker(
     /** ICU's data under its file's name, when the run is offered it. */
     icu?: { name: string; load: () => Uint8Array | null };
     fetch: FetchDeviceHandler;
-    /** For the program's functions: ask for a call, take what came back, and
-     *  wait for it. */
+    /** For the program's functions: ask for a call, what came back, and wait
+     *  for it. */
     call(request: Uint8Array): number;
-    take(id: number): Uint8Array | null | undefined;
+    inbox: Inbox;
     until: Until;
     /** Whether `until` gives promises. */
     suspends: boolean;
   },
 ): Promise<void> {
   let noIcu = false;
-  const { icu } = services;
+  const { icu, inbox } = services;
   const device = createHostDevice({
     names: request.hostNames,
     call: services.call,
-    take: (id) => services.take(id) ?? undefined,
+    take: (id) => inbox.take(id) ?? undefined,
+    takeNext: inbox.takeNext,
+    onTaken: (id) => post({ type: "taken", id }),
     until: services.until,
   });
   const icuData = icu && {

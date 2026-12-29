@@ -42,6 +42,8 @@ export type WorkerMessage =
   /** The run waits for its host to load ICU's data, or goes on. */
   | { type: "waiting"; waiting: boolean }
   | { type: "question"; id: number; question: Question }
+  /** The run took what became of a call's promise, its second answer. */
+  | { type: "taken"; id: number }
   | { type: "output"; output: RunOutput }
   /** The module could not run at all. */
   | { type: "failed"; message: string };

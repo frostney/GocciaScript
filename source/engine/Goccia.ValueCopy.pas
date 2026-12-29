@@ -13,7 +13,9 @@ unit Goccia.ValueCopy;
     a<count>:<elements>      an array
     o<count>:<key><value>... an object's own enumerable string keys (s) and their values
 
-  Each engine and host gets values of its own: what two properties shared is there twice. }
+  Each engine and host gets values of its own: what two properties shared is there twice. A form can be much shorter
+  than what it is read into (an empty Uint8Array has three characters), so a copy's size counts the forms' characters
+  and, for each value, what it costs its reader beside them (VALUE_COST and the others). }
 {$mode delphiunicode}{$H+}
 {$I Goccia.Checks.inc}
 {$MINFPCONSTPREC 64}
@@ -31,10 +33,13 @@ type
     FText: UnicodeString;
     FLength: Integer;
     FMost: Integer;
+    { what the values cost beside their characters }
+    FCosts: Int64;
     { the values since the run's limits were last looked at }
     FUnpolled: Integer;
     FRefusal: UnicodeString;
     procedure Reserve(ACount: Integer);
+    function Spend(ACount: Int64): Boolean;
     function PutUnits(AUnits: PWideChar; ACount: Integer): Boolean;
     function PutBits(AForm: WideChar; const ABits: Double): Boolean;
     function PutCount(AForm: WideChar; ACount: Int64): Boolean;
@@ -45,7 +50,7 @@ type
     function PutObject(AValue: TValue; ADepth, APath: Integer): Boolean;
     function PutValue(AValue: TValue; ADepth, APath: Integer): Boolean;
   public
-    { an empty text that gets at most AMost code units (0: no limit but a string's own); past it a RangeError. What
+    { an empty text for a copy of a size of at most AMost (0: no limit but a string's own); past it a RangeError. What
       cannot be copied, a function, a symbol, an object of another kind, a cycle or what is nested past MAX_COPY_DEPTH,
       is a TypeError, "a function" and ARefusal say, or without ARefusal undefined in the copy }
     procedure Start(AMost: Int64; const ARefusal: UnicodeString = '');
@@ -58,6 +63,8 @@ type
     { the head of an array's form, whose ACount elements the caller puts next }
     function PutArrayHead(ACount: Integer): Boolean;
     function Text: UnicodeString;
+    { the copy's }
+    function Size: Int64;
   end;
 
   { reads such a text from its start }
@@ -107,11 +114,15 @@ uses
 const
   okPromise = 20;   { Goccia.Promise's }
   okDate = 18;      { Goccia.Date's }
-  okRegExp = 17;    { Goccia.RegExpV's }
   HEX_DIGITS = 16;
   { the values between two looks at the run's limits }
   POLL_VALUES = 1024;
   FIRST_CAPACITY = 256;
+  { in characters, near the bytes the npm package's reader needs; value-copy.ts has them too }
+  VALUE_COST = 8;
+  OBJECT_COST = 64;
+  { an error, whose reader gives it a stack, and a Uint8Array with its buffer }
+  LARGE_OBJECT_COST = 256;
 
 { ---- writing ---- }
 
@@ -120,6 +131,7 @@ begin
   FRefusal := ARefusal;
   FText := '';
   FLength := 0;
+  FCosts := 0;
   FUnpolled := 0;
   if (AMost <= 0) or (AMost > MAX_STRING_LENGTH) then
     FMost := MAX_STRING_LENGTH
@@ -130,6 +142,18 @@ end;
 function TValueWriter.Text: UnicodeString;
 begin
   Result := Copy(FText, 1, FLength);
+end;
+
+function TValueWriter.Size: Int64;
+begin
+  Result := FLength + FCosts;
+end;
+
+{ False, with the RangeError pending, where ACount more is too much }
+function TValueWriter.Spend(ACount: Int64): Boolean;
+begin
+  Result := (Size + ACount <= FMost) or
+    ThrowError('RangeError', 'A copy of the value is larger than ' + UnicodeString(IntToStr(FMost)) + ' characters');
 end;
 
 { room for ACount more code units }
@@ -163,8 +187,8 @@ end;
 
 function TValueWriter.PutUnits(AUnits: PWideChar; ACount: Integer): Boolean;
 begin
-  if Int64(FLength) + ACount > FMost then
-    Exit(ThrowError('RangeError', 'A copy of the value is longer than ' + UnicodeString(IntToStr(FMost)) + ' characters'));
+  if not Spend(ACount) then
+    Exit(False);
   if ACount > 0 then
   begin
     Reserve(ACount);
@@ -208,10 +232,11 @@ var
   Units: Integer;
 begin
   Units := (Int64(ACount) + 1) div 2;
+  Inc(FCosts, LARGE_OBJECT_COST);
   if not PutCount('b', ACount) then
     Exit(False);
-  if Int64(FLength) + Units > FMost then
-    Exit(PutUnits(nil, Units));
+  if not Spend(Units) then
+    Exit(False);
   if Units > 0 then
   begin
     Reserve(Units);
@@ -239,6 +264,7 @@ begin
   end;
   if Name = '' then
     Name := 'Error';
+  Inc(FCosts, LARGE_OBJECT_COST);
   Result := PutCount('e', 0) and PutCount('s', Length(Name)) and PutUnits(PWideChar(Name), Length(Name)) and
     PutCount('s', Length(Message)) and PutUnits(PWideChar(Message), Length(Message));
 end;
@@ -282,8 +308,8 @@ begin
   Base := TempTop;
   PushRoot(AValue);
   try
-    if ArrayLength(ObjOf(AValue)) > FMost then
-      Exit(PutUnits(nil, FMost + 1 - FLength));
+    if not Spend(ArrayLength(ObjOf(AValue))) then
+      Exit(False);
     Count := ArrayLength(ObjOf(AValue));
     if not PutCount('a', Count) then
       Exit(False);
@@ -310,6 +336,8 @@ begin
     Count := ArrayLen(ObjOf(Keys));
     if not PutCount('o', Count) then
       Exit(False);
+    { the keys' }
+    Inc(FCosts, Int64(Count) * VALUE_COST);
     for Index := 0 to Count - 1 do
       if not PutString(StrOf(ObjOf(RootAt(Base + 1))^.Elements^.Data[Index])) or
         not GetElemV(RootAt(Base), ObjOf(RootAt(Base + 1))^.Elements^.Data[Index], Value) or
@@ -330,6 +358,7 @@ var
   Decimal: TValue;
   Index: Integer;
 begin
+  Inc(FCosts, VALUE_COST);
   Inc(FUnpolled);
   if FUnpolled >= POLL_VALUES then
   begin
@@ -359,6 +388,7 @@ begin
   Refused := '';
   if IsObject(AValue) and not IsCallable(AValue) then
   begin
+    Inc(FCosts, OBJECT_COST);
     case ObjOf(AValue)^.OKind of
       okDate:
         Exit(PutBits('D', NumOf(ObjOf(AValue)^.Aux1)));
@@ -366,11 +396,7 @@ begin
         Exit(PutError(AValue));
     end;
     if ReadBytesOf(AValue, Bytes, Count) = brRead then
-    begin
-      if Count > FMost then
-        Exit(PutUnits(nil, FMost + 1 - FLength));
-      Exit(PutBytes(Bytes, Count));
-    end;
+      Exit(Spend(Count div 2) and PutBytes(Bytes, Count));
     for Index := APath to TempTop - 1 do
       if RootAt(Index) = AValue then
         Refused := 'a cycle';
@@ -488,6 +514,9 @@ begin
   Count;
   Name := GetText;
   Message := GetText;
+  { which collects, so before the prototype is read }
+  if not ReserveErrorText(Length(Message), 0, Length(Name)) then
+    Exit(False);
   if Name = 'TypeError' then
     Proto := TypeErrorProto
   else if Name = 'RangeError' then
@@ -502,8 +531,6 @@ begin
     Proto := URIErrorProto
   else
     Proto := ErrorProto;
-  if not ReserveStringHeap(Length(Message)) then
-    Exit(False);
   AValue := MakeError(Proto, Message);
   if (Proto = ErrorProto) and (Name <> 'Error') then
   begin

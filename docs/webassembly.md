@@ -213,12 +213,14 @@ after it performs it, and the answer ends where a read gives nothing. Both are U
 | Request | Meaning | Answer |
 | --- | --- | --- |
 | `h` | What does the script get? | `v` when the host wants the completion value, then `<string><string>` for each function: its module, empty for a global, and its name. A function's number is its place in the list |
-| `c<n>:<ms>:<most>:<value>` | Call function `n` with an array of arguments. `ms` is the time the run has left (0: no limit), `most` the longest answer in characters | `r<value>` it returned, `x<value>` it threw, `p<id>:` it returned a promise, `l` it did not answer in time |
-| `w<ms>:` | Wait at most `ms` for promises to settle | `r<id>:<value>` or `x<id>:<value>` for each that did |
+| `c<n>:<ms>:<most>:<value>` | Call function `n` with an array of arguments. `ms` is the time the run has left (0: no limit), `most` the largest copy the answer may be | `r<value>` it returned, `x<value>` it threw, `p<id>:` it returned a promise, `l` it did not answer in time |
+| `w<ms>:` | Wait at most `ms` for a promise to settle | `r<id>:<value>` or `x<id>:<value>` for one that did |
 | `v<value>` | The completion value | none |
 | `!<string>` | A function the script cannot have, and why. The run ends | none |
 
-`source/engine/Goccia.ValueCopy.pas` lists the forms of `<value>` and `<string>`. `source/app/Goccia.CLI.HostDevice.pas`
+`source/engine/Goccia.ValueCopy.pas` lists the forms of `<value>` and `<string>`, and what each value counts beside its
+characters: a copy is no larger than the script's memory limit, which a few characters for each of a million objects
+would get around. `source/app/Goccia.CLI.HostDevice.pas`
 is the engine's side, and `host-device.ts`, `host-functions.ts` and `value-copy.ts` in `packages/gocciascript/src` are the
 package's.
 

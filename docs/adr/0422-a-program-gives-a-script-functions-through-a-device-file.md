@@ -25,6 +25,9 @@ functions are on another thread, and may return promises.
 - **Values cross as copies,** in one text form that nested sandbox runs use too (`Goccia.ValueCopy`): primitives with
   BigInt, arrays, own enumerable properties, `Date`, bytes, and an error's name and message. An argument or a result
   without a copy, such as a function or a cycle, is a `TypeError`; in a completion value it is `undefined`.
+- **A script's memory limit bounds what it makes the program hold:** each copy, the arguments of all calls whose promises
+  are pending together, and the results the script has not taken. A copy counts its characters and a cost for each value,
+  as a million references to one empty object are few characters and a million objects once they are read.
 - **An error crosses without its stack or its other properties,** which could tell a script about the program.
 - **A function's promise is a promise in the script,** and the run goes on until it is settled. A call that is not
   answered by the run's deadline ends the run as the deadline does.

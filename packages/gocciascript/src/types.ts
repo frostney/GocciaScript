@@ -61,6 +61,11 @@ export type RunOptions = Limits & {
   cwd?: string;
   /** What the script reads from `/dev/stdin`. */
   stdin?: string | Uint8Array;
+  /** `false` leaves `RunResult.value` out. Reading a script's value can take
+   *  time and run its getters, and a value that cannot be read, as a getter
+   *  threw or as it is larger than `maxMemory`, fails the run. Default
+   *  `true`. */
+  value?: boolean;
   /** Stops the run. The promise still resolves, with `aborted` set. */
   signal?: AbortSignal;
 };
@@ -86,7 +91,8 @@ export type RunResult = {
   aborted: boolean;
   /** A copy of the script's last value: 42 for `6 * 7`. For a promise it is
    *  what the promise was fulfilled with. What cannot be copied, such as a
-   *  function, is `undefined`, and so is the value of a script that failed. */
+   *  function, is `undefined`, and so is the value of a script that failed or
+   *  ran with `value: false`. */
   value: unknown;
   /** The files the script wrote, by absolute path, in the form
    *  `RunOptions.files` takes: a path that ends in `/` is a new

@@ -15,4 +15,9 @@ test("two answers to a question are taken in their order", () => {
   expect(inbox.take(first)).toBe(bytes);
   expect(inbox.take(first)).toBeNull();
   expect(inbox.take(first)).toBeUndefined();
+  inbox.put({ id: second, bytes: null });
+  inbox.put({ id: first, bytes });
+  expect(inbox.takeNext()).toEqual({ id: second, bytes: null });
+  expect(inbox.takeNext()).toEqual({ id: first, bytes });
+  expect(inbox.takeNext()).toBeUndefined();
 });

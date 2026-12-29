@@ -16,12 +16,13 @@ unit Goccia.CLI.HostDevice;
                             name. A function's number is its place in the list
     c<n>:<ms>:<most>:<value>  calls function n with the array <value>. ms is
                             the time the run has left (0: no limit), most the
-                            longest answer in code units. The answer is
+                            largest copy the answer may be. The answer is
                             "r<value>" what it returned, "x<value>" what it
                             threw, "p<id>:" a promise, or "l" when the host
                             did not answer in time
-    w<ms>:                  waits at most ms for promises to settle:
-                            "r<id>:<value>" or "x<id>:<value>" for each one
+    w<ms>:                  waits at most ms for a promise to settle:
+                            "r<id>:<value>" or "x<id>:<value>" for one that
+                            did
     v<value>                the completion value; no answer
     !<string>               a function the script cannot get, and why; no
                             answer }
@@ -41,8 +42,8 @@ const
   HOST_DEVICE_PATH = '/.goccia/host';
 
 type
-  { A promise that is not settled: the id the host knows it by, and the
-    memory its call may keep there, in characters. }
+  { A promise that is not settled: the id the host knows it by, and the size
+    of what its call may keep there. }
   TPendingCall = record
     Id: Integer;
     Held: Int64;
@@ -105,10 +106,12 @@ uses
   SysUtils,
 
   Goccia.Promise,
+  Goccia.ThreadState,
   Goccia.VM;
 
 const
   READ_CHUNK = 64 * 1024;
+  FIRST_PROMISES = 4;
   NOT_PASSED = 'cannot be passed to a function of the host';
   DEVICE_FAILED = 'the host device failed';
   NOT_ANSWERED = 'the host did not answer';
@@ -118,7 +121,7 @@ const
   CALL_COST = 1024;
 
 threadvar
-  { The device whose functions the thread's root run has. }
+  { thread-owned: only the root run's engine has the device's functions }
   Device: TGocciaHostDevice;
 
 function OpenHostDevice: TGocciaHostDevice;
@@ -306,7 +309,7 @@ function TGocciaHostDevice.AddPromise(const AId: Integer; const AHeld: Int64;
   out AResult: TValue): Boolean;
 begin
   if not IsObject(FPromises) then
-    FPromises := MkPtr(NewArray(0, 4));
+    FPromises := MkPtr(NewArray(0, FIRST_PROMISES));
   AResult := NewPendingPromise;
   PushRoot(AResult);
   Result := ArrayPushChecked(ObjOf(FPromises), AResult);
@@ -315,7 +318,7 @@ begin
   if not Result then
     Exit;
   if FCount = Length(FCalls) then
-    SetLength(FCalls, FCount * 2 + 4);
+    SetLength(FCalls, FCount * 2 + FIRST_PROMISES);
   FCalls[FCount].Id := AId;
   FCalls[FCount].Held := AHeld;
   Inc(FHeld, AHeld);
@@ -360,8 +363,8 @@ begin
   AResult := VUndefined;
   if not PollDeadlineLimits then
     Exit(False);
-  { a copy has no more characters than the script's memory limit has bytes,
-    and neither do the arguments of all pending calls }
+  { a copy is no larger than the script's memory limit, and neither are the
+    arguments of all pending calls together }
   if (FEngine.MaxMemory > 0) and (FHeld >= FEngine.MaxMemory) then
     Exit(ThrowError('RangeError', TOO_MANY_PENDING));
   Request.Start(Max(0, FEngine.MaxMemory - FHeld), NOT_PASSED);
@@ -397,8 +400,7 @@ begin
         Result := False;
       end;
     'p':
-      Result := AddPromise(Reader.Count, Length(Request.Text) + CALL_COST,
-        AResult);
+      Result := AddPromise(Reader.Count, Request.Size + CALL_COST, AResult);
   else
     Result := ThrowError('Error', NOT_ANSWERED);
   end;
@@ -417,18 +419,25 @@ var
   Rejected: Boolean;
   Id: Integer;
 begin
+  Result := True;
   if not Exchange('w' + UnicodeString(IntToStr(ATimeoutMs)) + ':', Answer) then
     Exit(ThrowError('Error', DEVICE_FAILED));
+  if Answer = '' then
+    Exit;
   Reader.Start(Answer);
-  while not Reader.AtEnd do
+  Rejected := Reader.Next = 'x';
+  Id := Reader.Count;
+  if not Reader.Get(Value) then
   begin
-    Rejected := Reader.Next = 'x';
-    Id := Reader.Count;
-    if not Reader.Get(Value) then
+    { a value the script has no memory for rejects its promise, as it fails a
+      call that waits }
+    if LimitAbortKind <> 0 then
       Exit(False);
-    Settle(Id, Value, Rejected);
+    Value := Pending;
+    Pending := VUndefined;
+    Rejected := True;
   end;
-  Result := True;
+  Settle(Id, Value, Rejected);
 end;
 
 procedure TGocciaHostDevice.Discard;
@@ -448,5 +457,8 @@ procedure TGocciaHostDevice.DiscardFrom(AMark: QWord);
 begin
   Discard;
 end;
+
+initialization
+  {$I Goccia.CLI.HostDevice.ThreadState.inc}
 
 end.

@@ -5,7 +5,8 @@
  *   bun scripts/test.ts --package <package> [node|bun|eve|browser]...
  *
  * `<package>` is the directory scripts/build.ts wrote, or a tarball of it.
- * `node` and `bun` run the package's tests on that runtime, `eve` an agent in
+ * `node` and `bun` run the package's tests on that runtime, `node` the
+ * compiler over a program that uses its types too, `eve` an agent in
  * development and as a deployment, and `browser` the pages of a Vite and a
  * Next.js project in the browsers `BROWSERS` names (all three without it),
  * which `npx playwright install` gets. All four without a name.
@@ -83,6 +84,11 @@ const groups: Record<string, () => Promise<void> | void> = {
       file.endsWith(".test.mjs"),
     );
     run(project, "node", ["--test", ...files]);
+    run(project, "node", [
+      path.resolve(import.meta.dirname, "../node_modules/typescript/bin/tsc"),
+      ...["--noEmit", "--strict", "--target", "es2023"],
+      ...["--module", "nodenext", "--skipLibCheck", "types.mts"],
+    ]);
   },
 
   bun() {

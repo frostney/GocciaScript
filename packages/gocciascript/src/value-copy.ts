@@ -6,6 +6,9 @@
 /** Deeper than this, a value is refused, as the engine does. */
 const MAX_DEPTH = 1000;
 const CHUNK = 8192;
+/** What a value costs its reader beside its characters, as the engine counts
+ *  it: 1,000,000 empty arrays are few characters and much memory. */
+const COST = { value: 8, object: 64, large: 256 };
 
 const float = new Float64Array(1);
 const halves = new Uint32Array(float.buffer);
@@ -46,17 +49,20 @@ const tagOf = (value: object) =>
 const isError = (value: unknown, tag: string): value is Error =>
   value instanceof Error || tag === "Error";
 
-/** The form of `value`, in at most `most` characters. Throws a `TypeError` for
- *  what a script cannot get. */
+/** The form of `value`, whose size is at most `most`: its characters and what
+ *  its values cost. Throws a `TypeError` for what a script cannot get. */
 export function encodeValue(value: unknown, most: number): string {
   const parts: string[] = [];
-  let length = 0;
-  const put = (part: string) => {
-    length += part.length;
-    if (length > most)
+  let size = 0;
+  const spend = (cost: number) => {
+    size += cost;
+    if (size > most)
       throw new RangeError(
-        `the value is longer than ${most} characters, which maxMemory sets`,
+        `the value is larger than ${most} characters, which maxMemory sets`,
       );
+  };
+  const put = (part: string) => {
+    spend(part.length);
     parts.push(part);
   };
   const refuse = (what: string): never => {
@@ -67,14 +73,16 @@ export function encodeValue(value: unknown, most: number): string {
 
   const putBytes = (bytes: Uint8Array) => {
     put(`b${bytes.length}:`);
-    if (length + bytes.length / 2 > most) put(" ".repeat(most - length + 1));
+    spend(COST.large + Math.ceil(bytes.length / 2));
     const padded = new Uint8Array(bytes.length + (bytes.length % 2));
     padded.set(bytes);
-    put(toText(new Uint16Array(padded.buffer)));
+    parts.push(toText(new Uint16Array(padded.buffer)));
   };
   const putObject = (object: object) => {
     const tag = tagOf(object);
+    spend(COST.object);
     if (isError(object, tag)) {
+      spend(COST.large);
       put(
         `e0:${stringForm(String(object.name))}${stringForm(String(object.message))}`,
       );
@@ -93,6 +101,7 @@ export function encodeValue(value: unknown, most: number): string {
       const keys = Object.keys(object);
       put(`o${keys.length}:`);
       for (const key of keys) {
+        spend(COST.value);
         put(stringForm(key));
         putAny((object as Record<string, unknown>)[key]);
       }
@@ -101,6 +110,7 @@ export function encodeValue(value: unknown, most: number): string {
     }
   };
   const putAny = (any: unknown): void => {
+    spend(COST.value);
     if (any === undefined) put("u");
     else if (any === null) put("n");
     else if (any === true) put("t");

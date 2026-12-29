@@ -2,7 +2,8 @@
 
 import { expect, test } from "bun:test";
 import { createHostDevice, createHostExchange } from "../src/host-device";
-import { callHostFunction, hostFunctionsOf } from "../src/host-functions";
+import { createHostCaller, hostFunctionsOf } from "../src/host-functions";
+import { createInbox } from "../src/inbox";
 import type { HostFunction } from "../src/types";
 import {
   createValueReader,
@@ -54,8 +55,7 @@ test("a value that is no function is a TypeError that names it", () => {
 /** What a worker is sent for a call of `given` with `args`. */
 function answersOf(given: HostFunction, args: unknown[], most = 1000) {
   const answers: string[] = [];
-  callHostFunction(
-    [none, given],
+  createHostCaller([none, given]).call(
     7,
     toBytes(`c1:0:${most}:${encodeValue(args, 1000)}`),
     (bytes) => answers.push(fromBytes(bytes)),
@@ -82,6 +82,12 @@ test("what a function throws crosses as a value or an error", () => {
   ]);
   expect(answersOf(thrower("text"), [])).toEqual(["xs4:text"]);
   expect(answersOf(thrower(none), [])[0]).toContain("a function cannot be");
+  const nameless = Object.defineProperty(new Error("x"), "name", {
+    get: thrower(none),
+  });
+  expect(answersOf(thrower(nameless), [])[0]).toContain(
+    "the error cannot be passed",
+  );
 });
 
 test("a result that cannot cross is an error in the script", () => {
@@ -109,55 +115,77 @@ test("a promise is answered twice: that it is one, and what became of it", async
   expect(thenable).toEqual(["p7:", `r7:${encodeValue(1, 99)}`]);
 });
 
+test("the outcomes a script has not taken hold no more than its memory", async () => {
+  const caller = createHostCaller([async () => "x".repeat(500)]);
+  const answers: string[] = [];
+  const call = (id: number) =>
+    caller.call(id, toBytes("c0:0:1300:a0:"), (bytes) =>
+      answers.push(fromBytes(bytes).slice(0, 20)),
+    );
+  for (const id of [1, 2, 3]) call(id);
+  await Bun.sleep(1);
+  expect(answers.slice(3)).toEqual([
+    `r1:s500:${"x".repeat(12)}`,
+    `r2:s500:${"x".repeat(12)}`,
+    "x3:e0:s10:RangeError",
+  ]);
+  caller.taken(1);
+  call(4);
+  await Bun.sleep(1);
+  expect(answers.at(-1)).toStartWith("r4:");
+});
+
 /** A device whose clock only `until` moves. */
 function device() {
   const calls: string[] = [];
-  const answers = new Map<number, string>();
+  const inbox = createInbox();
+  const taken: number[] = [];
   const waits: number[] = [];
   const { handler, left } = createHostDevice({
     names: "v",
     call: (request) => calls.push(fromBytes(request)),
-    take(id) {
-      const answer = answers.get(id);
-      answers.delete(id);
-      return answer === undefined ? undefined : toBytes(answer);
-    },
+    take: (id) => inbox.take(id) ?? undefined,
+    takeNext: inbox.takeNext,
+    onTaken: (id) => taken.push(id),
     until(poll, ms) {
       waits.push(ms);
       return poll();
     },
   });
   const ask = (text: string) => fromBytes(handler(toBytes(text)) as Uint8Array);
-  return { ask, answers, calls, waits, left };
+  const answer = (id: number, text: string) =>
+    inbox.put({ id, bytes: toBytes(text) });
+  return { ask, answer, calls, taken, waits, left };
 }
 
 test("the device passes a call on, and is late without an answer", () => {
-  const { ask, answers, calls, waits } = device();
+  const { ask, answer, calls, waits } = device();
   expect(ask("h")).toBe("v");
-  answers.set(1, "rs2:ok");
+  answer(1, "rs2:ok");
   expect(ask("c0:500:64:a0:")).toBe("rs2:ok");
   expect(ask("c3:0:64:a0:")).toBe("l");
   expect(calls).toEqual(["c0:500:64:a0:", "c3:0:64:a0:"]);
   expect(waits).toEqual([520, Number.POSITIVE_INFINITY]);
 });
 
-test("the device answers a wait with the promises that settled", () => {
-  const { ask, answers } = device();
-  answers.set(1, "p1:");
-  answers.set(2, "p2:");
-  ask("c0:0:64:a0:");
-  ask("c0:0:64:a0:");
+test("the device answers a wait with the promise that settled first", () => {
+  const { ask, answer, taken } = device();
+  for (const id of [1, 2, 3]) {
+    answer(id, `p${id}:`);
+    ask("c0:0:64:a0:");
+  }
   expect(ask("w10:")).toBe("");
-  answers.set(2, "r2:n");
-  answers.set(3, "r3:n");
-  expect(ask("w10:")).toBe("r2:n");
-  answers.set(1, "x1:n");
-  expect(ask("w10:")).toBe("x1:n");
+  answer(2, "r2:n");
+  // of a run before this one
+  answer(0, "r0:n");
+  answer(1, "x1:n");
+  expect([ask("w10:"), ask("w10:"), ask("w10:")]).toEqual(["r2:n", "x1:n", ""]);
+  expect(taken).toEqual([2, 1]);
 });
 
 test("the device keeps the script's value and a refusal", () => {
   const { ask, left } = device();
-  expect(ask(`v${encodeValue([1, "ü"], 99)}`)).toBe("");
+  expect(ask(`v${encodeValue([1, "ü"], 999)}`)).toBe("");
   expect(ask("!s2:no")).toBe("");
   expect(
     createValueReader(fromBytes(left.value ?? toBytes(""))).value(),

@@ -56,7 +56,7 @@ port.on("message", (message: RunMessage) => {
     icu: { name: ICU_DATA_FILE, load: () => ask({ about: "icu" }) },
     fetch: (request) => ask({ about: "fetch", request }) ?? new Uint8Array(0),
     call: (request) => question({ about: "call", request }),
-    take: inbox.take,
+    inbox,
     until,
     suspends: false,
   });

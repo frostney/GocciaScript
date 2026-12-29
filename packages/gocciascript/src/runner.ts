@@ -4,7 +4,7 @@
  * starting one costs more than the module's own start.
  */
 
-import { callHostFunction, hostFunctionsOf } from "./host-functions";
+import { createHostCaller, hostFunctionsOf } from "./host-functions";
 import {
   GRACE_MS,
   type RunOutput,
@@ -49,16 +49,30 @@ export type WorkerHandle = {
   onError: (error: Error) => void;
 };
 
+/** A run's place among those that go at once. While a run waits for a function
+ *  that starts another run, which would wait for a place, it lends its own: two
+ *  runs that wait for each other would never end. */
+export type Place = {
+  /** Whose place this is, when it is lent. */
+  from: Place | null;
+  lentTo: Place | null;
+  over: boolean;
+};
+
 export type RunnerHost = {
   maxWorkers: number;
   startWorker(): WorkerHandle;
   loadModule(): Promise<WebAssembly.Module>;
   icu: IcuFile | null;
   createCells(): Cells | null;
-  /** `call`, which then runs in the asynchronous context this is called in. */
+  /** `call`, which then runs in the asynchronous context this is called in,
+   *  and with `place` as the one around it. */
   inContext<Args extends unknown[]>(
+    place: Place,
     call: (...args: Args) => void,
   ): (...args: Args) => void;
+  /** The place of the run whose function is running, where that is known. */
+  placeAround(): Place | undefined;
   /** Throws where a script cannot get functions. */
   checkFunctions(): void;
   /** Answers a worker's question, before `signal` aborts. */
@@ -101,32 +115,55 @@ async function orAborted<T>(
 export function createRunner(host: RunnerHost) {
   const idle: { worker: WorkerHandle; end: ReturnType<typeof setTimeout> }[] =
     [];
-  const queue: (() => void)[] = [];
+  const queue: { around?: Place; go: (place: Place) => void }[] = [];
   let running = 0;
 
-  /** Take a place among the running, or `false` once `signal` aborts. */
-  const enter = async (signal: AbortSignal | undefined): Promise<boolean> => {
-    if (signal?.aborted) return false;
+  const placeFrom = (from: Place | null): Place => {
+    const place = { from, lentTo: null, over: false };
+    if (from) from.lentTo = place;
+    return place;
+  };
+  /** Take a place among the running, or `null` once `signal` aborts. */
+  const enter = async (
+    around: Place | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<Place | null> => {
+    if (signal?.aborted) return null;
     if (running < host.maxWorkers) {
       running++;
-      return true;
+      return placeFrom(null);
     }
-    return await new Promise<boolean>((resolve) => {
-      const go = () => {
-        signal?.removeEventListener("abort", giveUp);
-        resolve(true);
+    if (around && !around.over && !around.lentTo) return placeFrom(around);
+    return await new Promise((resolve) => {
+      const waiting = {
+        around,
+        go(place: Place) {
+          signal?.removeEventListener("abort", giveUp);
+          resolve(place);
+        },
       };
       const giveUp = () => {
-        queue.splice(queue.indexOf(go), 1);
-        resolve(false);
+        queue.splice(queue.indexOf(waiting), 1);
+        resolve(null);
       };
       signal?.addEventListener("abort", giveUp, { once: true });
-      queue.push(go);
+      queue.push(waiting);
     });
   };
-  const leave = () => {
-    const next = queue.shift();
-    if (next) next();
+  const leave = (place: Place) => {
+    const { from, lentTo } = place;
+    place.over = true;
+    if (lentTo) {
+      // the run it was lent to keeps it
+      lentTo.from = from;
+      if (from) from.lentTo = lentTo;
+      return;
+    }
+    // a lent place goes to another run of its owner's, any other to anyone
+    const next = queue.findIndex(({ around }) => !from || around === from);
+    const [waiting] = next < 0 ? [] : queue.splice(next, 1);
+    if (waiting) waiting.go(placeFrom(from));
+    else if (from) from.lentTo = null;
     else running--;
   };
 
@@ -154,13 +191,15 @@ export function createRunner(host: RunnerHost) {
   const runOn = (
     worker: WorkerHandle,
     message: RunMessage,
+    place: Place,
     functions: HostFunction[],
     options: RunOptions,
   ) =>
     new Promise<RunResult>((resolve, reject) => {
       const { signal } = options;
       const { cells } = message;
-      const call = host.inContext(callHostFunction);
+      const caller = createHostCaller(functions);
+      const call = host.inContext(place, caller.call);
       const limit = timeoutOf(options) + GRACE_MS;
       const ended = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -218,12 +257,13 @@ export function createRunner(host: RunnerHost) {
             // the worker may have another run by now
             if (!over) worker.answer({ id, bytes }, cells);
           };
-          if (question.about === "call")
-            call(functions, id, question.request, answer);
+          if (question.about === "call") call(id, question.request, answer);
           else
             host
               .answer(question, message.request, ended.signal)
               .then(answer, () => answer(null));
+        } else if (event.type === "taken") {
+          caller.taken(event.id);
         } else if (event.type === "output" && event.output.refusal !== null) {
           const { refusal } = event.output;
           keepWorker(worker);
@@ -258,22 +298,24 @@ export function createRunner(host: RunnerHost) {
     path: string,
     options: RunOptions = {},
   ): Promise<RunResult> => {
+    const around = host.placeAround();
     const request = toRequest(path, options);
     const { functions } = hostFunctionsOf(options);
     if (functions.length > 0) host.checkFunctions();
     if (options.signal?.aborted) return toResult(NOTHING, true);
     const module = await orAborted(host.loadModule(), options.signal);
-    if (!module || !(await enter(options.signal)))
-      return toResult(NOTHING, true);
+    const place = module && (await enter(around, options.signal));
+    if (!place) return toResult(NOTHING, true);
     try {
       return await runOn(
         takeWorker(),
         { module, request, cells: host.createCells(), icu: host.icu },
+        place,
         functions,
         options,
       );
     } finally {
-      leave();
+      leave(place);
     }
   };
 

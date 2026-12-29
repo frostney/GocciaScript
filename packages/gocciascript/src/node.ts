@@ -11,7 +11,7 @@ import { onlyTo } from "../../../scripts/lib/fetch-device-net.mjs";
 import { answer as performRequest } from "../../../scripts/lib/fetch-device-perform.mjs";
 import { enableWasmExceptions } from "./node-exceptions";
 import { once } from "./once";
-import { createRunner, type WorkerHandle } from "./runner";
+import { createRunner, type Place, type WorkerHandle } from "./runner";
 import type { RunOptions, RunResult, RunSourceOptions } from "./types";
 import { CELL, type RunMessage, type WorkerMessage } from "./worker-messages";
 
@@ -83,6 +83,9 @@ function startWorker(): WorkerHandle {
   return handle;
 }
 
+/** The place of the run a function was called for. */
+const places = new AsyncLocalStorage<Place>();
+
 const runner = createRunner({
   maxWorkers: Math.max(2, availableParallelism()),
   startWorker,
@@ -90,7 +93,9 @@ const runner = createRunner({
   icu: null,
   createCells: () => new Int32Array(new SharedArrayBuffer(8)),
   // a worker's messages arrive in the context of the run that started it
-  inContext: (call) => AsyncLocalStorage.bind(call),
+  inContext: (place, call) =>
+    places.run(place, () => AsyncLocalStorage.bind(call)),
+  placeAround: () => places.getStore(),
   checkFunctions: () => {},
   async answer(question, { allowNet }, signal) {
     if (question.about === "icu") return await icuData();

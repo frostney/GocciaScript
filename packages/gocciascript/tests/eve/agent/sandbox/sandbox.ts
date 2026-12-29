@@ -11,5 +11,6 @@ export const environment = GocciaSandbox.environment({
       return text.toUpperCase();
     },
   },
+  modules: { "app:orders": { list: () => ["order 7"] } },
 });
 export default defineSandbox(() => environment.open());

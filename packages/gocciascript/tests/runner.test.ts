@@ -2,7 +2,7 @@
 
 import { expect, jest, test } from "bun:test";
 import type { RunOutput } from "../src/run-request";
-import { createRunner, type WorkerHandle } from "../src/runner";
+import { createRunner, type Place, type WorkerHandle } from "../src/runner";
 import { encodeValue, toBytes } from "../src/value-copy";
 import type { Answer } from "../src/worker-messages";
 
@@ -19,15 +19,17 @@ const output: RunOutput = {
 
 /** A runner whose workers answer unless `silent` says otherwise, and end for
  *  good when they are terminated. */
-function pool() {
+function pool(maxWorkers = 1) {
   const workers: (WorkerHandle & { ended: boolean; answers: Answer[] })[] = [];
   const state = {
     silent: false,
     refuses: false,
     module: Promise.resolve({} as WebAssembly.Module),
+    /** The place of the run whose function was called last. */
+    place: undefined as Place | undefined,
   };
   const runner = createRunner({
-    maxWorkers: 1,
+    maxWorkers,
     startWorker() {
       const worker = {
         ended: false,
@@ -50,7 +52,13 @@ function pool() {
     loadModule: () => state.module,
     icu: null,
     createCells: () => null,
-    inContext: (call) => call,
+    inContext:
+      (place, call) =>
+      (...args) => {
+        state.place = place;
+        call(...args);
+      },
+    placeAround: () => state.place,
     checkFunctions() {
       if (state.refuses) throw new Error("no functions here");
     },
@@ -181,7 +189,7 @@ test("the script's value is the result's", async () => {
   state.silent = true;
   const running = run("6 * 7;");
   await Bun.sleep(1);
-  const value = toBytes(encodeValue({ n: 42 }, 99));
+  const value = toBytes(encodeValue({ n: 42 }, 999));
   workers[0].onMessage({ type: "output", output: { ...output, value } });
   expect((await running).value).toEqual({ n: 42 });
 });
@@ -222,4 +230,53 @@ test("a function that blocks the host past the limit does not lose the result", 
     jest.useRealTimers();
   }
   expect((await running).stdout).toBe("ran\n");
+});
+
+test("a run lends its place to the runs its functions start, one at a time", async () => {
+  const { run, workers, state } = pool();
+  state.silent = true;
+  const end = (index: number) =>
+    workers[index].onMessage({ type: "output", output });
+  const inner: Promise<unknown>[] = [];
+  const start = () => void inner.push(run("inner"));
+  const outer = run("outer", { functions: { start } });
+  const other = run("other");
+  await Bun.sleep(1);
+  expect(workers.length).toBe(1);
+  workers[0].onMessage(call(1));
+  workers[0].onMessage(call(2));
+  state.place = undefined;
+  await Bun.sleep(1);
+  expect(workers.length).toBe(2);
+  end(1);
+  await inner[0];
+  await Bun.sleep(1);
+  // the second inner run has the first one's worker, and `other` still waits
+  end(0);
+  await outer;
+  await Bun.sleep(1);
+  expect(workers.length).toBe(2);
+  end(1);
+  await inner[1];
+  await Bun.sleep(1);
+  end(1);
+  await other;
+  // nothing is left in use
+  state.silent = false;
+  expect((await run("1;")).stdout).toBe("ran\n");
+  expect(workers.length).toBe(2);
+});
+
+test("a run that waits behind others can still be stopped", async () => {
+  const { run, workers, state } = pool();
+  state.silent = true;
+  const first = run("1;");
+  await Bun.sleep(1);
+  const waiting = await run("2;", { signal: AbortSignal.timeout(1) });
+  expect(waiting.aborted).toBe(true);
+  workers[0].onMessage({ type: "output", output });
+  await first;
+  state.silent = false;
+  expect((await run("3;")).stdout).toBe("ran\n");
+  expect(workers.length).toBe(1);
 });
