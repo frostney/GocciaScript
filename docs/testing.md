@@ -773,7 +773,7 @@ Expect<Boolean>(Math.IsNaN(Value)).ToBe(True);
 
 ## CI Integration
 
-GitHub Actions CI (`.github/workflows/ci.yml`) runs on push to `main` and tags, with a post-build job fan-out plus release packaging. Its first job, `supersede`, cancels any in-flight `main` run whose commit is an ancestor of the pushed commit, or its own run when a newer `main` commit is already being tested; tag and dispatched runs are never cancelled. See [Build System](build-system.md#ciyml--push-to-main--tags) for the rules.
+GitHub Actions CI (`.github/workflows/ci.yml`) runs on push to `main`, unless the push changes only the website or documentation ([which merges start it](build-system.md#which-merges-start-ci-and-engine)), and on tags, with a post-build job fan-out plus release packaging. Its first job, `supersede`, cancels any in-flight `main` run whose commit is an ancestor of the pushed commit, or its own run when a newer `main` commit is already being tested; tag and dispatched runs are never cancelled. See [Build System](build-system.md#ciyml--push-to-main--tags) for the rules.
 
 ```text
 supersede → build → test         → artifacts (main), release → homebrew (tags)
@@ -784,7 +784,7 @@ supersede → build → test         → artifacts (main), release → homebrew 
                    → cli          →
                    → test262 → test262-merge
 supersede → wasm (its own build) → release → homebrew (tags)
-docs, test-structure (no build)
+test-structure (no build)
 ```
 
 **`build`** — Installs FPC 3.3.1 (the build `toolchain.lock` pins) through `frostney/fpc-toolchain`, which ships every target for its runner's host: only the Darwin targets need a macOS runner, and the Linux and Windows targets cross-compile on Linux. It builds all binaries for its target and uploads them as intermediate artifacts. **`test-structure`** runs `scripts/check-test-structure.ts`, `scripts/check-fault-guards.ts` (every catch-all exception handler in `source/engine`, `source/units`, `source/app` and `source/library` re-raises, tests for an engine fault, or says in a `fault-guard:` comment why it does neither), `scripts/check-char-set-tests.ts` (in `source/`, no set literal after `in` that holds `'?'`, a range over it or a character above U+007F, and no `LastDelimiter` or `IsDelimiter` call), `scripts/check-runtime-suggestions.ts` (the engine still throws the message of every row in GocciaRunner's runtime suggestion table, [Errors — Runtime suggestions](errors.md#runtime-suggestions)), `scripts/generate-windows-manifest.js --check` (the committed Windows manifest resource is what its generator writes, [Tooling — Windows Paths of 260 Characters and More](contributing/tooling.md#windows-paths-of-260-characters-and-more)) and the report-publishing helper tests without a build.

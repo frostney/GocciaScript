@@ -372,7 +372,7 @@ jobs:
       - name: Run Pascal unit tests
         run: lwpt test --mode release
 
-  # ci.yml runs the same steps on pushes to main. Keep the two lists identical.
+  # docs.yml runs the same steps on pushes to main. Keep the two lists identical.
   docs:
     needs: plan
     if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'docs') }}
