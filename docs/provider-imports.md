@@ -338,16 +338,17 @@ specifiers and `import("…")`, `import.defer("…")`, and `import.source("…")
 modules, fetches `json`, `text`, and `bytes` attribute imports as data, and
 fetches the literal first argument of `new URL("./x", import.meta.url)` and
 `import.meta.resolve("./x")` as assets; data and assets are pinned but never
-parsed. A literal in a call or a `new URL` is a string or a template without
-substitutions. Computed specifiers are not followed, so a package names every
-file it needs literally somewhere. A bare, absolute, URL, or `github:` import
-inside a module, a path that leaves the repository, and a `goccia.*` file are
-refused, and so are two files whose paths differ only in case, before anything
-is written. Modules are tokenized by the engine's parser with every
-compatibility flag on. A cached package is crawled from its pinned files, the
-way a run resolves them. Each path is fetched at most once, a missing candidate
-is asked for once, and a crawl stops at 2,000 files, 256 MiB, or 10,000
-requests.
+parsed. An import with an empty `type` is followed as a module, because the
+engine loads it as one. A literal in a call or a `new URL` is a string or a
+template without substitutions. Computed specifiers are not followed, so a
+package names every file it needs literally somewhere. A bare, absolute, URL,
+or `github:` import inside a module, a path that leaves the repository, and a
+`goccia.*` file are refused, and so are two files whose paths differ only in
+case, before anything is written. Modules are tokenized by the engine's parser
+with every compatibility flag on. A cached package is crawled from its pinned
+files, the way a run resolves them. Each path is fetched at most once, a
+missing candidate is asked for once, and a crawl stops at 2,000 files, 256 MiB,
+or 10,000 requests.
 
 **Order.** Every file is fetched and hashed in memory, and the new lockfile
 checked, before anything is written. Then the cache is written. When entries

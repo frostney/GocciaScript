@@ -63,7 +63,7 @@ Code that worked in 0.22.0 can behave differently. Bytecode files keep their for
 **Pascal hosts and builds from source**
 
 - **Building:** install lwpt 1.0 or later and run `lwpt build --mode release` instead of `./build.pas --prod` ([guide](https://www.gocciascript.dev/docs/build-system)) (#3671).
-- **Your own compile command** needs `-dCLI_UNICODE_STRINGS` and `-dHTTPCLIENT_UNICODE_STRINGS`, for WebAssembly also `-dHTTPCLIENT_NO_SOCKETS`, and the source folders of lwpt's `semver`, `cli` and `httpclient` packages on its unit path (#3671).
+- **Your own compile command** needs `-dHTTPCLIENT_UNICODE_STRINGS`, for WebAssembly also `-dHTTPCLIENT_NO_SOCKETS`, and the source folders of lwpt's `semver` and `httpclient` packages on its unit path. With a unit that uses lwpt's `cli` package, such as `Goccia.Application` and most `Goccia.CLI.*` units, it also needs `-dCLI_UNICODE_STRINGS` and that package's source folder (#3671).
 - **Shared connections:** `CreateHTTPConnections` is gone. Pass `FetchOverNetwork` a `THTTPConnectionPool` from `HTTPClient.Connections`. Without one, each redirect opens a connection of its own. Most types of `HTTPTypes`, such as `THTTPExchangeEvent`, are now in `HTTPClient.Types`, and `TNetworkCancellation` is in `HTTPClient.Cancellation`. `THTTPRequestOptions` replaces `THTTPRequestPolicy` (#3671).
 - **Several engines:** `SetSandbox` is refused on a thread that has an engine; use `Engine.Sandbox`. Where a thread has several engines, a hook such as `SetFileReadHook`, set before `Create`, reaches only the first; set it after each `Create` (#3706).
 

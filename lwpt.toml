@@ -7,12 +7,12 @@ units = ["source/engine", "source/units", "source/shared", "source/generated", "
 
 # lwpt's packages, committed in .lwpt/ (docs/build-system.md).
 [dependencies]
-semver = { source = "frostney/lwpt", version = "1.0.0", include = ["packages/semver/**"], exclude = ["**/*.Test.pas"] }
-cli = { source = "frostney/lwpt", version = "1.0.0", include = ["packages/cli/**"], exclude = ["**/*.Test.pas"] }
-httpclient = { source = "frostney/lwpt", version = "1.0.0", include = ["packages/httpclient/lwpt.toml", "packages/httpclient/source/*.*"], exclude = ["**/*.Test.pas", "**/Tests.*"] }
+semver = { source = "frostney/lwpt", version = "1.1.0", include = ["packages/semver/**"], exclude = ["**/*.Test.pas"] }
+cli = { source = "frostney/lwpt", version = "1.1.0", include = ["packages/cli/**"], exclude = ["**/*.Test.pas"] }
+httpclient = { source = "frostney/lwpt", version = "1.1.0", include = ["packages/httpclient/lwpt.toml", "packages/httpclient/source/*.*"], exclude = ["**/*.Test.pas", "**/Tests.*"] }
 
 [dev-dependencies]
-testing = { source = "frostney/lwpt", version = "1.0.0", include = ["packages/testing/**"], exclude = ["**/*.Test.pas"] }
+testing = { source = "frostney/lwpt", version = "1.1.0", include = ["packages/testing/**"], exclude = ["**/*.Test.pas"] }
 
 # The compiler is the fpc on PATH. toolchain.lock names the exact build; CI installs that one.
 [compiler]
@@ -40,12 +40,15 @@ inputs = ["scripts/layout"]
 
 # What runs before a build or a test run: a warning when the compiler is not the build toolchain.lock pins, the
 # committed prelude includes and test262 corrections brought up to date, and the version include with git's version, the
-# commit and the date, in build/generated, which comes before source/generated on the include path.
+# commit and the date, in build/generated, which comes before source/generated on the include path. Before a build, the
+# committed files of the library's interface as well: as a hook of [build.goccia] it would change source/generated, an
+# input of every entry, while other entries are building, and lwpt refuses those.
 [prebuild]
 toolchain = { command = "instantfpc", args = ["scripts/hooks/check-toolchain.pas"] }
 preludes = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/generate-preludes.pas"] }
 version = { command = "instantfpc", args = ["scripts/hooks/version-include.pas"] }
 test262-corrections = { command = "instantfpc", args = ["scripts/hooks/test262-corrections.pas"] }
+library-interface = { command = "instantfpc", args = ["scripts/library/generate-interface.pas"] }
 
 [pretest]
 toolchain = { command = "instantfpc", args = ["scripts/hooks/check-toolchain.pas"] }
@@ -159,7 +162,7 @@ source = "source/app/GocciaBundler.dpr"
 output = "build/GocciaBundler"
 depends = ["bundler-recorder"]
 flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/bundler"]
-prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/bundler", "build/snapshots/bundler", "--output=build/snapshots/bundler/record.gbc"] } }
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/bundler", "build/snapshots/bundler"] } }
 postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
 
 [build.repl-recorder]
@@ -215,7 +218,6 @@ output = "build/library/goccia"
 kind = "library"
 default = false
 flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated"]
-prebuild = { interface = { command = "instantfpc", args = ["scripts/library/generate-interface.pas"] } }
 postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--library"], link-files = true } }
 
 [build.tomlcompliancerunner]
@@ -283,7 +285,7 @@ output = "build/GocciaBundlerFaultInjection"
 default = false
 depends = ["bundler-recorder"]
 flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/bundler", "-dGOCCIA_FAULT_INJECTION"]
-prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/bundler", "build/snapshots/bundler", "--output=build/snapshots/bundler/record.gbc"] } }
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/bundler", "build/snapshots/bundler"] } }
 postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
 
 [build.repl-faults]

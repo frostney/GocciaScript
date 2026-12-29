@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import path from "node:path";
 import { buildGocciaApiSkillMd, buildLlmsTxt } from "@/lib/agent-discovery";
-import { CONTROLS, LANGUAGE, MOVED_SECTIONS, SANDBOX } from "@/lib/home";
+import { CONTROLS, EXAMPLE, LANGUAGE, MOVED_SECTIONS } from "@/lib/home";
 import {
   buildHomeStructuredData,
   FACTS,
@@ -71,8 +71,9 @@ describe("what the site says GocciaScript is", () => {
       await questions(),
       GOCCIASCRIPT_SUMMARY,
       GOCCIASCRIPT_META_DESCRIPTION,
-      SANDBOX.title,
-      SANDBOX.text,
+      EXAMPLE.title,
+      EXAMPLE.text,
+      EXAMPLE.run.result,
       LANGUAGE.title,
       LANGUAGE.text,
       ...CONTROLS.map(({ text }) => text),

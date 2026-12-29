@@ -10,5 +10,5 @@
 
 [package]
 name    = "httpclient"
-version = "0.15.3"
+version = "0.15.7"
 units   = ["source"]
