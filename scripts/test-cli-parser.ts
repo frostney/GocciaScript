@@ -19149,11 +19149,12 @@ const work = (text) => {
       ["asserted keys after divisions of an object in lists that open with '<<', that nothing closes", 30, true, { ...inKey, open: "f<<T extends { [{} / a as { [", inner: "a", close: "" }],
       // A lexer error in a nest of templates is met once: every scan that comes
       // to one of the templates takes it from there. One read of the larger
-      // size takes 0.8 to 1.3 times as long as eight of the smaller on x86_64
-      // Linux; before, the rows took 8.6 to 60 times as long.
+      // size takes 0.9 to 1.3 times as long as eight of the smaller on x86_64
+      // Linux; before, the rows took 6 to 70 times as long.
       ["templates in parameter defaults around a regular expression that is not closed", 25, true, { before: names, open: "(a = `${", inner: "/abc", close: "" }],
       ["templates in parameter defaults around a string that is not closed", 25, true, { before: names, open: "(a = `${", inner: "'abc", close: "" }],
       ["templates in the defaults of destructured parameters around a string that is not closed", 25, true, { before: names, open: "([a = `${", inner: "'abc", close: "" }],
+      ["templates in parameter defaults in a conditional's other branch around a string that is not closed", 25, true, { before: names, open: "c ? (a) : (a = `${", inner: "'abc", close: "" }],
       ["templates in async arrow functions in a parameter default around a division of an 'await'", 25, true, { before: `${names}const g = (q = `, open: "`${async y => ", inner: "await / 2", close: "}`", after: ") => q;\n" }],
     ] as [string, number, boolean, NestedText][])
       expectGrowsLinearly(`nested ${label}`, tmp, growth(shape, refused), size, { bound: 1.8, timeout: 180_000 });

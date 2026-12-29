@@ -147,18 +147,22 @@ type
     Suggestion: string;
   end;
   TGocciaUnpairedGroups = THashMap<Integer, TGocciaUnpairedGroup>;
-  // A template that a scan could not read because of a token in it that does
-  // not scan: the error, and what the template was read as
-  // (TGocciaParser.TemplateContext). ByProbe says that
-  // SkipAssignmentExpressionForProbe met it, which tries two reads, and
-  // ReadsAlike that any other reading of the tokens in it meets it too.
-  TGocciaFailedTemplate = record
-    Context: Integer;
-    ByProbe, ReadsAlike: Boolean;
+  // A read of a template that ended in a token that does not scan: the error,
+  // and whether any other reading of the tokens before it meets it too.
+  TGocciaFailedRead = record
+    Fails, ReadsAlike: Boolean;
     Error: TGocciaKeptLexerError;
   end;
-  // The same by the source offset the template starts at.
-  TGocciaFailedTemplates = THashMap<Integer, TGocciaFailedTemplate>;
+  // How the two ways to read a template failed, by its substitutions as
+  // expressions (SkipTemplateForProbe) and by their braces
+  // (SkipTemplateLiteral). Where brackets do not pair up, one can fail and the
+  // other not.
+  TGocciaFailedTemplate = record
+    AsExpressions, ByBraces: TGocciaFailedRead;
+  end;
+  // The same by the source offset the template starts at and what it was read
+  // as (TGocciaParser.TemplateContext).
+  TGocciaFailedTemplates = THashMap<Int64, TGocciaFailedTemplate>;
   // What TGocciaParser.TokensLexAlike last found from a template on that is
   // open at the end of the tokens, and the '/' tokens they held then.
   TGocciaLexedAlike = record
@@ -1653,11 +1657,14 @@ type
       const AOuter: PScanLexicalState = nil);
     procedure SkipBlock;
     function TemplateContext(const AOuter: PScanLexicalState): Integer;
-    procedure KeepFailedTemplate(const AStartOffset: Integer;
-      const AError: TGocciaKeptLexerError;
-      const AByProbe, AReadsAlike: Boolean; const AOuter: PScanLexicalState);
-    procedure RaiseFailedTemplate(const AByProbe: Boolean;
-      const AOuter: PScanLexicalState);
+    function FailedTemplateKey(const AStartOffset: Integer;
+      const AOuter: PScanLexicalState): Int64;
+    function LexesTemplateAtCursor: Boolean;
+    function FailedTemplateAtCursor(const AOuter: PScanLexicalState;
+      out AFailed: TGocciaFailedTemplate): Boolean;
+    procedure KeepFailedRead(const AStartOffset: Integer;
+      const AAsExpressions: Boolean; const AError: TGocciaKeptLexerError;
+      const AReadsAlike: Boolean; const AOuter: PScanLexicalState);
     procedure SkipTemplateLiteral(const AInHeadSearch: Boolean = False;
       const AOuter: PScanLexicalState = nil);
     function ScanGroupContext(const AState: TScanLexicalState): Integer;
@@ -2133,7 +2140,7 @@ type
   public
     Error: TGocciaKeptLexerError;
   end;
-  // A lexer error that a scan met before (TGocciaParser.RaiseFailedTemplate).
+  // A lexer error that a scan met before (TGocciaParser.KeepFailedRead).
   // The lexer stands before the template, not in the text that is no token.
   TGocciaKeptTemplateError = class(TGocciaLexerError)
   public
@@ -10673,45 +10680,58 @@ begin
   Result := ScanGroupContext(State);
 end;
 
+function TGocciaParser.FailedTemplateKey(const AStartOffset: Integer;
+  const AOuter: PScanLexicalState): Int64;
+begin
+  Result := (Int64(AStartOffset) shl 32) or
+    Int64(Cardinal(TemplateContext(AOuter)));
+end;
+
+// Whether a scan of the template at the cursor lexes its tokens itself. Those
+// that an earlier scan left there may have been lexed under another goal than
+// this one would lex them under.
+function TGocciaParser.LexesTemplateAtCursor: Boolean;
+begin
+  Result := Assigned(FLexer) and
+    (GoalSensitiveTokenFrom(FCurrent + 1) >= FTokens.Count);
+end;
+
+// What an earlier scan that read the template at the cursor as AOuter does kept
+// of it (KeepFailedRead).
+function TGocciaParser.FailedTemplateAtCursor(const AOuter: PScanLexicalState;
+  out AFailed: TGocciaFailedTemplate): Boolean;
+begin
+  Result := Assigned(FFailedTemplates) and
+    LexesTemplateAtCursor and
+    FFailedTemplates.TryGetValue(
+      FailedTemplateKey(FTokens[FCurrent].StartOffset, AOuter), AFailed);
+end;
+
 // The scan AOuter met the lexer error AError in the template that starts at
 // AStartOffset. A scan reads each template around that one again after it
 // (SkipTemplateForProbe), and the parse then starts a scan at each level of the
 // nest. Kept, the error is met once, and not again by each of them.
-procedure TGocciaParser.KeepFailedTemplate(const AStartOffset: Integer;
-  const AError: TGocciaKeptLexerError; const AByProbe, AReadsAlike: Boolean;
-  const AOuter: PScanLexicalState);
+procedure TGocciaParser.KeepFailedRead(const AStartOffset: Integer;
+  const AAsExpressions: Boolean; const AError: TGocciaKeptLexerError;
+  const AReadsAlike: Boolean; const AOuter: PScanLexicalState);
 var
   Failed: TGocciaFailedTemplate;
+  Read: TGocciaFailedRead;
+  Key: Int64;
 begin
   if not Assigned(FFailedTemplates) then
     FFailedTemplates := TGocciaFailedTemplates.Create;
-  Failed.Context := TemplateContext(AOuter);
-  Failed.ByProbe := AByProbe;
-  Failed.ReadsAlike := AReadsAlike;
-  Failed.Error := AError;
-  FFailedTemplates.AddOrSetValue(AStartOffset, Failed);
-end;
-
-// Raises the error a scan met before in the template at the cursor, where this
-// one reads it alike.
-procedure TGocciaParser.RaiseFailedTemplate(const AByProbe: Boolean;
-  const AOuter: PScanLexicalState);
-var
-  Failed: TGocciaFailedTemplate;
-  Again: TGocciaKeptTemplateError;
-begin
-  if FReadsFailedTemplates or not Assigned(FFailedTemplates) or
-     not FFailedTemplates.TryGetValue(FTokens[FCurrent].StartOffset, Failed) or
-     (AByProbe and not Failed.ByProbe) or
-     (Failed.Context <> TemplateContext(AOuter)) then
-    Exit;
-  if AByProbe then
-    EndGroupScansAtLexerError(Failed.Error, Failed.ReadsAlike);
-  Again := TGocciaKeptTemplateError.Create(Failed.Error.Text,
-    Failed.Error.Line, Failed.Error.Column, FFileName, FSourceLines,
-    Failed.Error.Suggestion);
-  Again.ReadsAlike := Failed.ReadsAlike;
-  raise Again;
+  Key := FailedTemplateKey(AStartOffset, AOuter);
+  if not FFailedTemplates.TryGetValue(Key, Failed) then
+    Failed := Default(TGocciaFailedTemplate);
+  Read.Fails := True;
+  Read.ReadsAlike := AReadsAlike;
+  Read.Error := AError;
+  if AAsExpressions then
+    Failed.AsExpressions := Read
+  else
+    Failed.ByBraces := Read;
+  FFailedTemplates.AddOrSetValue(Key, Failed);
 end;
 
 // Whether no other reading of a token that does not scan, which gave AError,
@@ -10750,9 +10770,12 @@ procedure TGocciaParser.SkipTemplateLiteral(const AInHeadSearch: Boolean;
 var
   Depth: Integer;
   ScanState: TScanLexicalState;
+  Failed: TGocciaFailedTemplate;
+  KeptError: TGocciaKeptTemplateError;
   CurrentType: TGocciaTokenType;
   SavedStackTop: Integer;
   HeadIndex, HeadOffset: Integer;
+  LexesTokens: Boolean;
   // The depth of nesting the template is read at.
   LevelDepth: Integer;
   // How its substitutions read `await` and `yield` (ScanGroupContext).
@@ -10778,10 +10801,18 @@ begin
     if SkipToSearchedTemplateEnd(Context) then
       Exit;
   end
-  else
-    RaiseFailedTemplate(False, AOuter);
+  else if not FReadsFailedTemplates and
+     FailedTemplateAtCursor(AOuter, Failed) and Failed.ByBraces.Fails then
+  begin
+    KeptError := TGocciaKeptTemplateError.Create(Failed.ByBraces.Error.Text,
+      Failed.ByBraces.Error.Line, Failed.ByBraces.Error.Column, FFileName,
+      FSourceLines, Failed.ByBraces.Error.Suggestion);
+    KeptError.ReadsAlike := Failed.ByBraces.ReadsAlike;
+    raise KeptError;
+  end;
   HeadIndex := FCurrent;
   HeadOffset := FTokens[FCurrent].StartOffset;
+  LexesTokens := not AInHeadSearch and LexesTemplateAtCursor;
   LevelDepth := FNestingDepth;
   Advance; // gttTemplateHead: `...${
   SavedStackTop := FScanBracketTop;
@@ -10862,8 +10893,9 @@ begin
         else if not AInHeadSearch then
         begin
           FScanBracketTop := SavedStackTop;
-          KeepFailedTemplate(HeadOffset, KeepLexerError(E), False,
-            LexerErrorReadsAlike(E) and TokensLexAlike(HeadIndex), AOuter);
+          if LexesTokens then
+            KeepFailedRead(HeadOffset, False, KeepLexerError(E),
+              LexerErrorReadsAlike(E) and TokensLexAlike(HeadIndex), AOuter);
         end;
         raise;
       end;
@@ -18617,6 +18649,8 @@ var
   // '/' or template among them that it read, or -1.
   LexedBefore, LastLexedBefore: Integer;
   SavedCurrent, SavedOffset, HeadStart: Integer;
+  Failed: TGocciaFailedTemplate;
+  KnownToFail: Boolean;
   Stepped: Boolean;
   // A group read by a head or a template's substitution ran to the end of
   // the source: the cursor is left there, as this scan's own stepping, which
@@ -19191,11 +19225,13 @@ var
   function SkipTemplateForProbe: Boolean;
   var
     StartIndex, StartOffset, LevelDepth: Integer;
+    LexesTokens: Boolean;
     RowState: TScanLexicalState;
     StartLexer: TGocciaLexerCheckpoint;
   begin
     StartIndex := FCurrent;
     StartOffset := FTokens[FCurrent].StartOffset;
+    LexesTokens := LexesTemplateAtCursor;
     if Assigned(FLexer) then
       StartLexer := FLexer.CreateCheckpoint;
     Result := False;
@@ -19231,11 +19267,16 @@ var
         // The scans of all the groups around this template end here.
         on E: EGocciaGroupLexerError do
         begin
-          KeepFailedTemplate(StartOffset, E.Error, True, True, @ScanState);
+          if LexesTokens then
+            KeepFailedRead(StartOffset, True, E.Error, True, @ScanState);
           raise;
         end;
         on E: TGocciaLexerError do
         begin
+          if LexesTokens then
+            KeepFailedRead(StartOffset, True, KeepLexerError(E),
+              LexerErrorReadsAlike(E) and TokensLexAlike(StartIndex),
+              @ScanState);
           // The template's own skip would meet the same error, at each level of
           // a nest of them.
           EndGroupScansAtLexerError(KeepLexerError(E),
@@ -19777,9 +19818,14 @@ begin
       if CurrentType in [gttTemplateHead, gttTemplate] then
       begin
         ScanReaderBefore(ScanState, CurrentType);
-        if CurrentType = gttTemplateHead then
-          RaiseFailedTemplate(True, @ScanState);
-        if (CurrentType = gttTemplateHead) and not SkipTemplateForProbe then
+        KnownToFail := (CurrentType = gttTemplateHead) and
+          FailedTemplateAtCursor(@ScanState, Failed) and
+          Failed.AsExpressions.Fails;
+        if KnownToFail then
+          EndGroupScansAtLexerError(Failed.AsExpressions.Error,
+            Failed.AsExpressions.ReadsAlike);
+        if (CurrentType = gttTemplateHead) and
+           (KnownToFail or not SkipTemplateForProbe) then
         begin
           if ReachedEnd then
             Continue;
@@ -19791,9 +19837,13 @@ begin
           except
             on E: TGocciaLexerError do
             begin
-              KeepFailedTemplate(SavedOffset, KeepLexerError(E), True,
-                LexerErrorReadsAlike(E) and TokensLexAlike(SavedCurrent),
-                @ScanState);
+              // Read as expressions it failed too, if only in a SyntaxError.
+              if Assigned(FFailedTemplates) and
+                 FFailedTemplates.TryGetValue(
+                   FailedTemplateKey(SavedOffset, @ScanState), Failed) and
+                 Failed.ByBraces.Fails and not Failed.AsExpressions.Fails then
+                KeepFailedRead(SavedOffset, True, KeepLexerError(E), False,
+                  @ScanState);
               raise;
             end;
           end;
