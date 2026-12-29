@@ -26979,6 +26979,96 @@ await section("Runner sandbox mode: --timeout, --max-instructions and --max-memo
   }
 });
 
+await section("Runner and TestRunner: text that is kept until the run ends counts against --max-memory (#3837)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const limit = "--max-memory=32MiB";
+    // 200 lines of 1 MB; printed as they come they need no memory
+    const lines = 'const s = "x".repeat(1000000);\nfor (const n of Array(200).keys()) console.log(s);\n';
+    const file = join(tmp, "prints.js");
+    writeFileSync(file, lines);
+    const ceiling = 700 * 1024 * 1024;
+    const plain = await runWithPeakRss([resolve(RUNNER), file, limit]);
+    if (plain.exitCode !== 0 || plain.output.length < 200_000_000)
+      throw new Error(`printed text should count for nothing (exit ${plain.exitCode}, ${plain.output.length} characters)`);
+    assertPeakRssBelow(plain, "text printed as it comes under --max-memory=32MiB", 160 * 1024 * 1024);
+    const captured = await runWithPeakRss([resolve(RUNNER), file, "--output=json", limit]);
+    if (captured.exitCode === 0 || !refusedByMemoryLimit(captured.output))
+      throw new Error(`--output=json should keep text within ${limit} (exit ${captured.exitCode}): ${captured.output.slice(-600)}`);
+    assertPeakRssBelow(captured, "text that --output=json keeps under --max-memory=32MiB", ceiling);
+    // with --silent the report has none of it
+    for (const format of ["--output=json", "--output=compact-json"]) {
+      const silent = await runWithPeakRss([resolve(RUNNER), file, "--silent", format, limit]);
+      if (silent.exitCode !== 0 || silent.output.includes("xxxx"))
+        throw new Error(`--silent ${format} should keep no text (exit ${silent.exitCode}): ${silent.output.slice(-600)}`);
+      assertPeakRssBelow(silent, `text printed under --silent ${format}`, 160 * 1024 * 1024);
+    }
+    // a compact report keeps each line once, a full one twice, in "stdout" too: 4.5 million characters fit once
+    const some = join(tmp, "some.js");
+    writeFileSync(some, 'const s = "x".repeat(500000);\nfor (const n of Array(9).keys()) console.log(s);\n');
+    const [full, compact] = await Promise.all(["--output=json", "--output=compact-json"].map((format) =>
+      runWithPeakRss([resolve(RUNNER), some, format, "--max-memory=28MiB"])));
+    if (full.exitCode === 0 || !refusedByMemoryLimit(full.output) || compact.exitCode !== 0)
+      throw new Error(`a compact report should need less room (full exit ${full.exitCode}, compact exit ${compact.exitCode}): ${compact.output.slice(-600)}`);
+    const tree = writeSandboxTree(tmp, {
+      "/prints.js": lines,
+      "/main.js": 'import { runScript } from "goccia";\nconst r = runScript("/prints.js");\nconsole.log(r.failureKind, r.stdout.length > 1000000);\n',
+    }, "prints-tree");
+    for (const entry of ["/prints.js", "/main.js"]) {
+      const run = await runWithPeakRss([resolve(RUNNER), "--copy", `${tree}=/`, `--entry=${entry}`, limit]);
+      const nested = entry === "/main.js";
+      if (nested ? run.exitCode !== 0 || !run.output.includes("resource-limit true") : run.exitCode === 0 || !run.output.includes("memory limit exceeded"))
+        throw new Error(`the sandbox should keep the text of ${entry} within ${limit} (exit ${run.exitCode}): ${run.output.slice(-600)}`);
+      assertPeakRssBelow(run, `the text of ${entry} in a sandbox under --max-memory=32MiB`, ceiling);
+    }
+    // the test runner's JSON report has no printed text, so nothing is kept of it
+    const test = join(tmp, "prints.test.js");
+    writeFileSync(test, `test("prints", () => {\n${lines}});\n`);
+    for (const format of ["--output=json", "--output=compact-json"]) {
+      const report = await runWithPeakRss([resolve(TESTRUNNER), test, "--no-progress", format, limit]);
+      if (report.exitCode !== 0 || report.output.includes("xxxx"))
+        throw new Error(`a test report should leave out what the tests print (${format}, exit ${report.exitCode}): ${report.output.slice(-600)}`);
+      assertPeakRssBelow(report, `a test that prints, ${format} under --max-memory=32MiB`, 160 * 1024 * 1024);
+    }
+    const snapshots = join(tmp, "snapshots.test.js");
+    writeFileSync(snapshots, 'const s = "x".repeat(1000000);\nfor (const n of Array(200).keys()) test("t" + n, () => { expect(s + n).toMatchSnapshot(); });\n');
+    // hints alone, whose keys are kept too, and one inline snapshot that is written again and again: kept once
+    const hints = join(tmp, "hints.test.js");
+    writeFileSync(hints, 'test("hints", () => {\n  const s = "x".repeat(1000000);\n  for (const n of Array(200).keys()) expect(1).toMatchInlineSnapshot("1", s + n);\n});\n');
+    for (const [what, kept] of [["snapshots", snapshots], ["snapshot hints", hints]]) {
+      const written = await runWithPeakRss([resolve(TESTRUNNER), kept, "--no-progress", "--update-snapshots", limit]);
+      if (written.exitCode === 0 || !refusedByMemoryLimit(written.output))
+        throw new Error(`${what} should be kept within ${limit} (exit ${written.exitCode}): ${written.output.slice(-600)}`);
+      assertPeakRssBelow(written, `${what} kept under --max-memory=32MiB`, ceiling);
+    }
+    const again = join(tmp, "again.test.js");
+    writeFileSync(again, 'test("again", () => {\n  const s = "x".repeat(1000000);\n  for (const n of Array(100).keys()) expect(s).toMatchInlineSnapshot();\n});\n');
+    const once = await runWithPeakRss([resolve(TESTRUNNER), again, "--no-progress", "--update-snapshots", limit]);
+    if (once.exitCode !== 0) throw new Error(`one inline snapshot should be held once (exit ${once.exitCode}): ${once.output.slice(-600)}`);
+    // the test262 host's print: a refused line leaves its room free, and none of it is built past the limit
+    const probe = join(tmp, "print-probe.js");
+    writeFileSync(probe, [
+      'const s = "x".repeat(1000000);',
+      "const refused = (work) => { try { work(); return 'kept'; } catch (e) { return e.name; } };",
+      "const line = refused(() => print(...Array(200).fill(s)));",
+      "print(line, s);",
+      "const lines = refused(() => { for (const n of Array(200).keys()) print(s); });",
+      "throw new Error(line + ' ' + lines);",
+      "",
+    ].join("\n"));
+    const eval262 = [TEST262RUNNER, "--eval-host", limit];
+    const printed = spawnSync(eval262, { stdin: readFileSync(probe), stdout: "pipe", stderr: "pipe" });
+    if (!printed.stdout.toString().startsWith("RangeError xxxx") || !printed.stderr.toString().includes("Error: RangeError RangeError"))
+      throw new Error(`print should keep its text within ${limit} (exit ${printed.exitCode}): ${printed.stderr.toString().slice(-600)}`);
+    if (process.platform !== "win32") {
+      const measured = await runWithPeakRss(["sh", "-c", 'exec "$@" < "$0"', probe, ...eval262]);
+      assertPeakRssBelow(measured, "text that print keeps under --max-memory=32MiB", 260 * 1024 * 1024);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Loader: an imported module's parse warnings never precede a JSON envelope...", async () => {
   const tmp = makeTmp();
   try {

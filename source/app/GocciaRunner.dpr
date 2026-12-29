@@ -1182,8 +1182,9 @@ begin
       Engine.ProviderGraph := Grant.ProviderGraph;
       { GocciaRunner has no timer globals without --virtual-timers (the test runner does) }
       SetVirtualTimers(Engine, FileConfig);
-      Capture.Capturing := IsJsonOutput;
       Capture.Silent := FSilent.Present;
+      Capture.Capturing := IsJsonOutput and not Capture.Silent;
+      Capture.OutputOnly := IsCompactJsonOutput;
       { an imported goccia:test's reporter (its per-test lines and runTests' results block): muted in a JSON run and
         by --silent }
       TestReporterOn := not IsJsonOutput and not FSilent.Present;
@@ -1194,7 +1195,10 @@ begin
       else if FPrint.Present and not FQuietWorkers then
         Engine.ResultForm := grfString;
       if Capture.Capturing or Capture.Silent or LogFileOpen then
+      begin
+        Capture.Engine := Engine;
         Engine.OnConsole := Capture.Emit;
+      end;
       Engine.FailOnUnhandledRejection := True;
       Engine.Deterministic := ResolveFlagOption(EngineOptions.Deterministic, FileConfig) or
         FProfileDeterministic.Present;

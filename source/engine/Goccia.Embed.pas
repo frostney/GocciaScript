@@ -614,6 +614,11 @@ type
     function ModuleSourcePath(const Path: UnicodeString): UnicodeString;
     { the engine's heap now; call it on the engine's thread }
     function Memory: TGocciaMemoryStats;
+    { Counts ABytes more that the host holds because of the script, such as a line it keeps from OnConsole, against the
+      engine's memory limit, for as long as the engine lives. Past the limit it raises EHeapExternalMemoryLimit. Let that
+      leave OnConsole or a host function: the script gets the RangeError of an allocation that is refused. Call it on
+      the engine's thread, before the memory is taken. }
+    procedure ChargeHostMemory(ABytes: Int64);
     { a deterministic run's stream for a child engine (a sandbox's nested run), forked from realm 0's as a realm's
       is; nil when the run is not deterministic. Call it on the engine's thread. }
     function ForkRandom: IGocciaHostRandom;
@@ -874,7 +879,7 @@ implementation
 uses
   Math, Goccia.Typed, Goccia.FileUtils, Goccia.TimingUtils, Goccia.BigInteger, Goccia.Temporal.TimeZone, Goccia.Engine, Goccia.Eval,
   Goccia.Promise, Goccia.Builtins, Goccia.BigIntV, Goccia.ObjModel, Goccia.FFI, Goccia.Fetch, Goccia.FetchDevice.Protocol, Goccia.FetchHandler, Goccia.Compiler, Goccia.Sandbox, Goccia.Profile, Goccia.Profiler.Compile, Goccia.Weak,
-  Goccia.HeapSnapshot, Goccia.Thrown, Goccia.Bytecode.Profile, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.FileExtensions, Goccia.RegExpV{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF},
+  Goccia.HeapSnapshot, Goccia.Thrown, Goccia.Bytecode.Profile, Goccia.EngineFault, Goccia.Error.Messages, Goccia.DiagnosticPaths, Goccia.FileExtensions, Goccia.RegExpV{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF},
   Goccia.NativeLimits, Goccia.NumberBits, Goccia.ThreadState;
 
 var
@@ -1740,6 +1745,21 @@ begin
   finally
     FState.EndUse(Use);
   end;
+end;
+
+procedure TGocciaEngine.ChargeHostMemory(ABytes: Int64);
+var Use: TEngineUse; Held: Boolean;
+begin
+  if ABytes <= 0 then Exit;
+  BeginUse(Use);
+  try
+    { between entries the ceiling may be an earlier MaxMemory's, or none yet }
+    if FState.Entries = 0 then ApplyMemoryLimit;
+    Held := HeapKeepForHost(ABytes);
+  finally
+    FState.EndUse(Use);
+  end;
+  if not Held then raise EHeapExternalMemoryLimit.Create(SErrorMemoryLimitExceeded);
 end;
 
 function TGocciaEngine.Memory: TGocciaMemoryStats;
