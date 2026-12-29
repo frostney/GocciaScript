@@ -760,7 +760,9 @@ begin
   RawExtendsPath := OwnEntries[ExtendsIndex].Value;
   ExtendsPath := RawExtendsPath;
   BaseDir := ExtractFilePath(ExpandFileName(APath));
-  if (ExtractFileDrive(ExtendsPath) = '') and not IsPathDelimiter(ExtendsPath, 1) then
+  if (ExtractFileDrive(ExtendsPath) = '') and
+     not IsPathDelimiter(ExtendsPath, 1) and
+     not IsAbsoluteHostPath(ExtendsPath) then
     ExtendsPath := BaseDir + ExtendsPath;
   ExtendsPath := ExpandFileName(ExtendsPath);
 

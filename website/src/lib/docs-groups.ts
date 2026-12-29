@@ -70,6 +70,10 @@ const USE: DocsGroup[] = [
         text: "More than one engine on a thread: calls between them, their limits, and what is refused.",
       },
       {
+        path: "docs/sandbox-host.md",
+        text: "Run untrusted programs over files in memory: fill them, limit the run, see what it changed.",
+      },
+      {
         path: "docs/running-in-steps.md",
         text: "Keep an engine in a host with a loop of its own: calls, timers in real time, waits you can end.",
       },

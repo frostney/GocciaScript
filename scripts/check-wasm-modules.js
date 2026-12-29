@@ -19,6 +19,7 @@
 // - GocciaRunner's fetch() goes through the host's fetch device when the host
 //   offers one, and fails without connecting when it does not
 //   (check-wasm-fetch.js);
+// - a sandbox run (--sandbox) starts nested runs, on the module's one thread;
 // - with --icu-data, the directory of ICU's data from scripts/build-wasm-icu.sh:
 //   GocciaRunner formats with a locale's data when the host offers the file,
 //   formats as a module without ICU does when it offers none, and finds the
@@ -212,9 +213,14 @@ function checkDirectoryNames(runner, testRunner) {
       'test("reads", () => { expect([json, toml, yaml, js]).toEqual([1, 2, 3, 5]); });\n',
     'beside/data.json': '{"json":6}\n',
     'project/outside.js': 'import { json } from "../beside/data.json";\nconsole.log("beside", json);\n',
-    ...Object.fromEntries([['app', '/app/'], ['js', '/js/'], ['root', '/']].map(([name, directory]) =>
+    ...Object.fromEntries([['app', '/app/'], ['js', '/js/'], ['root', '/'], ['drive', 'C:/p/'],
+      ['drive-root', 'C:/']].map(([name, directory]) =>
       [`project/same-${name}.js`, `import * as a from "./module.js";\nimport * as b from "${directory}module.js";\n` +
         'console.log("same", a === b);\n'])),
+    'project/base.json': '{"timeout": 60000}\n',
+    'project/extends-drive.json': '{"extends": "C:/p/base.json"}\n',
+    'project/extends-drive-root.json': '{"extends": "C:/base.json"}\n',
+    'project/url.js': 'export const url = import.meta.url;\nconsole.log(url);\n',
     'project/nested.js': 'import { json } from "./shared/data.json";\nimport { json as rooted } from "/shared/data.json";\n' +
       'console.log("nested", json, rooted);\n',
   }, (dir) => {
@@ -234,6 +240,14 @@ function checkDirectoryNames(runner, testRunner) {
       [runner, ['--allow-read', '/sub/main.js'], 0, [output]],
       [runner, ['same-root.js'], 0, ['same true']],
     ];
+    // on Windows, a host names a directory with its drive (#3361)
+    const drive = (directory, name) => [
+      [runner, [`${directory}main.js`], 0, [output]],
+      [runner, ['--allow-read', `${directory}sub/main.js`], 0, [output]],
+      [runner, ['url.js'], 0, [`file:///${directory}url.js`]],
+      [runner, [`same-${name}.js`], 0, ['same true']],
+      [runner, [`--config=extends-${name}.json`, 'main.js'], 0, [output]],
+    ];
     const hosts = [
       ['.', [], cases],
       // also what WasmEdge makes of --dir /app:<host>
@@ -246,6 +260,11 @@ function checkDirectoryNames(runner, testRunner) {
       // two levels or more above /host/cwd, so its name is /
       ['../..', [], [...cases, ...rooted]],
       ['../../..', [], [...cases, ...rooted]],
+      ['C:\\p', [], [...cases, ...drive('C:/p/', 'drive'), [runner, ['C:\\p\\main.js'], 0, [output]]]],
+      ['C:/p', [], [...cases, ...drive('C:/p/', 'drive')]],
+      ['C:\\', [], [...cases, ...drive('C:/', 'drive-root')]],
+      // Node's host does not find `.` in a directory whose name ends with a slash, which --copy asks for
+      ['C:/', [], drive('C:/', 'drive-root')],
       ['.', ['--dir', `${path.join(dir, 'beside')}::../beside`],
         [[runner, ['--allow-read', 'outside.js'], 0, ['beside 6']]]],
       ['.', ['--dir', `${path.join(dir, 'beside')}::shared`],
@@ -261,8 +280,8 @@ function checkDirectoryNames(runner, testRunner) {
         }
       }
     }
-    console.log(`${runner}, ${testRunner}: imports load from a directory preopened as ., app, /app, js, /js, /, ../.. ` +
-      'or ../../.., and from others beside and below it');
+    console.log(`${runner}, ${testRunner}: imports load from a directory preopened as ., app, /app, js, /js, /, ../.., ` +
+      '../../.., C:\\p, C:/p, C:\\ or C:/, and from others beside and below it');
   });
 }
 
@@ -342,6 +361,48 @@ function parseArguments(argv) {
   return { icuData, runner: modules[0], testRunner: modules[1] };
 }
 
+// A sandbox run and the runs its scripts start are all on the module's one thread (docs/sandbox-host.md)
+function checkSandbox(runner) {
+  const nested = 'import { runScript } from "goccia";\n';
+  const files = {
+    'value.js': '({ a: [1, 2] });\n',
+    'nested.js': `${nested}const kept = [1, 2, 3];\nconst r = runScript("/value.js");\n` +
+      'console.log(JSON.stringify(r.result), kept.join());\n',
+    'shell.js': 'import { $ } from "goccia";\nconsole.log((await $`goccia /value.js && echo ran`.text()).trim());\n',
+    'spins.js': 'console.log("spinning");\nwhile (true) {}\n',
+    'late.js': `${nested}const r = runScript("/spins.js");\nconsole.log(r.failureKind);\n`,
+    // each run starts the next until the host's stack or the nesting limit ends it
+    'deep.js': `${nested}let how;\ntry { const r = runScript("/deep.js"); how = r.ok ? r.stdout.trim() : r.failureKind; }\n` +
+      'catch (e) { how = e.name; }\nconsole.log(how);\n',
+    // recurses until the stack is out, and tries a nested run on the way back until one works
+    'dig.js': `${nested}const names = new Set();\nconst dig = () => {\n  let got = "low";\n` +
+      '  try { got = [1].map(dig)[0]; } catch (e) { names.add(e.name); }\n' +
+      '  if (got === "low") try { if (runScript("/value.js").ok) got = "ran"; } catch (e) { names.add(e.name); }\n' +
+      '  return got;\n};\nconsole.log(dig(), [...names].join());\n',
+  };
+  // [arguments, exit codes, what the output holds: one of these]
+  const cases = [
+    [['--entry=/nested.js'], [0], ['{"a":[1,2]} 1,2,3']],
+    [['--entry=/shell.js'], [0], ['ran']],
+    [['--compat-while-loops', `--timeout=${TIMEOUT_MS}`, '--entry=/late.js'], [0, 1], ['timeout', 'timed out']],
+    [['--entry=/deep.js'], [0], ['RangeError', 'resource-limit']],
+    [['--entry=/dig.js'], [0], ['ran RangeError']],
+  ];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wasm-sandbox-'));
+  try {
+    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text);
+    for (const [args, statuses, texts] of cases) {
+      const r = runModule(runner, dir, ['--sandbox', `--copy=${dir}=/`, ...args]);
+      if (!statuses.includes(r.status) || !texts.some((text) => r.output.includes(text)))
+        throw new Error(`${runner} --sandbox ${args.join(' ')}: exit ${r.status}, not ${statuses.join(' or ')} with ` +
+          `${texts.join(' or ')}\n${r.output}`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log(`${runner}: a sandbox run and its nested runs work on the module's one thread`);
+}
+
 async function main() {
   const { icuData, runner, testRunner } = parseArguments(process.argv.slice(2));
   await checkImports(runner);
@@ -353,6 +414,7 @@ async function main() {
   checkNoDirectory(runner, testRunner);
   checkDirectoryNames(runner, testRunner);
   checkPreopenedDirectory(runner, testRunner);
+  checkSandbox(runner);
   if (icuData) checkIntl(runner, icuData);
   await checkFetch(runner, icuData ? ['--icu-data', icuData] : []);
 }

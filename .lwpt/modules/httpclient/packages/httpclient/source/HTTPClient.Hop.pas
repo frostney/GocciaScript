@@ -11,6 +11,7 @@ uses
   SysUtils,
 
   {$IFNDEF HTTPCLIENT_NO_SOCKETS}
+  HTTPClient.Addresses,
   HTTPClient.Connection,
   {$ENDIF}
   HTTPClient.Limits,

@@ -92,7 +92,8 @@ procedure SetProviderGraphCheck(Check: TProviderGraphCheck);
 { frees this thread's module resolution state (the plain resolver, the specifiers each module was first imported
   by): an engine's teardown, so the next engine on the thread starts without them }
 procedure HostModulesDone;
-{ the path the last failed resolution tried (EModuleNotFound's ResolvedCandidatePath; '' for none), taken }
+{ what the last failed resolution tried, taken: a path (EModuleNotFound's ResolvedCandidatePath), or the address for a
+  relative import in a virtual module; '' for none }
 function TakeResolveCandidate: UnicodeString;
 { globals injection, after InstallHostGlobals: Text, a data file's (Ext its extension: .json; .json5 and .jsonc;
   .toml; .yaml and .yml), is parsed by that format's parser into an object whose own enumerable properties become
@@ -357,23 +358,44 @@ end;
 {$I Goccia.SandboxPrelude.inc}
 
 type
-  { Goccia.Modules's resolution as the hoister's resolver }
+  { Goccia.Modules's resolution as the hoister's resolver: a specifier resolves as it does in an import of the test
+    file, by the run's aliases, import map, packages and permissions, from Base, the file's real path (ADR 0199) }
   TMockResolver = class
-    function Resolve(const ASpecifier, AReferrer: string; out AAddress: string): Boolean;
+    Base: UnicodeString;
+    function Resolve(const ASpecifier: string; out AAddress, ARealPath: string): Boolean;
   end;
 
-function TMockResolver.Resolve(const ASpecifier, AReferrer: string; out AAddress: string): Boolean;
+  { a vi.mock module: the address its call names, which its record is kept under, the real path of the file there
+    ('' without one) and its source }
+  TMockModule = record
+    Address, RealPath, Source: UnicodeString;
+  end;
+
+function TMockResolver.Resolve(const ASpecifier: string; out AAddress, ARealPath: string): Boolean;
+var Address: UnicodeString;
 begin
-  AAddress := string(ResolveModuleSpecifier(UnicodeString(ASpecifier), UnicodeString(AReferrer)));
-  Result := AAddress <> '';
+  Address := ResolveModuleSpecifier(UnicodeString(ASpecifier), Base);
+  { #0 first: a specifier that does not resolve, or that the run may not import. An import of it fails with that error
+    itself, and one the host made (SetResolveError) is not this resolution's to throw }
+  Result := (Address <> '') and (Address[1] <> #0);
+  if not Result then
+  begin
+    SetResolveError(VUndefined);
+    Exit;
+  end;
+  AAddress := string(Address);
+  ARealPath := string(HostRealFilePath(Address));
 end;
 
 threadvar
-  { the vi.mock modules' sources, by MockKey of their address }
-  MockModules: TDictionary<UnicodeString, UnicodeString>;
+  { the vi.mock modules by MockKey of their address and of the real path of their file, and by that path as it is
+    (FindMock) }
+  MockModules, MockFiles: TDictionary<UnicodeString, TMockModule>;
   { the name the test file the mocks were hoisted from was compiled under, which each mock module is compiled under
     too: its factory stands at the line and column it was written at there (Goccia.Vitest.MockHoist) }
   MockSourceName: UnicodeString;
+  { the test file's real path, which a factory's import() and import.meta resolve from, as the rest of the file's do }
+  MockImportBase: UnicodeString;
   { the test file HoistTestMocks keeps for the next run's RunHoistedMocks, and its source }
   HoistFile: string;
   HoistSource: UnicodeString;
@@ -2132,7 +2154,7 @@ end;
 { hrNow(): the system's monotonic time in milliseconds, whatever the script's clocks read: the deadlines of real I/O }
 function Host_HrNow(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := MkNumber(GetTickCount64);
+  Res := MkNumber(GetTickMilliseconds);
   Result := True;
 end;
 
@@ -2353,11 +2375,30 @@ begin
 end;
 
 { an address as MockModules keys it: its whole text, U+0001 included, with ASCII letters in either case alike, so a
-  consumer that spells a file in another case gets its mock as before (docs/testing-api.md) and two names that differ
-  in any other code unit stay apart }
+  consumer that spells a file in another case gets its mock, where FindMock finds both names to be one file, and two
+  names that differ in any other code unit stay apart }
 function MockKey(const Address: UnicodeString): UnicodeString;
 begin
   Result := LowerCase(Address);
+end;
+
+{ the vi.mock module of the file at Key, however Key names it: through a symbolic link or a Windows short name too
+  (docs/testing-api.md). Two files whose names differ only in case stay apart, as Goccia.Modules's FindModule keeps
+  their records }
+function FindMock(const Key: UnicodeString; out Mock: TMockModule): Boolean;
+var RealPath: UnicodeString;
+
+  function Named(const Name: UnicodeString): Boolean;
+  begin
+    Result := MockModules.TryGetValue(MockKey(Name), Mock) and ((RealPath = '') or (Mock.RealPath = '') or
+      SameHostFileIdentity(string(RealPath), string(Mock.RealPath)));
+  end;
+
+begin
+  if MockModules = nil then Exit(False);
+  RealPath := HostRealFilePath(Key);
+  Result := ((RealPath <> '') and MockFiles.TryGetValue(RealPath, Mock)) or Named(Key) or
+    ((RealPath <> '') and Named(RealPath));
 end;
 
 { the module Key as its Provider, or without one the fallback, answers for it }
@@ -2474,12 +2515,13 @@ end;
 { Goccia.Modules's host hook: native factories and shared.loadHostModule(Key, FilePath) }
 function HostModule(const Key, FilePath: UnicodeString; SourceOnly: Boolean; var Exp: TValue): Integer;
 var A: array[0..1] of TValue; I: Integer; Factory: TNativeModuleFactory; Factories: TNativeModuleFactories;
-  Marker, MockSource: UnicodeString; Provider: TModuleProvider; Providers: TModuleProviders;
+  Marker: UnicodeString; Mock: TMockModule; Provider: TModuleProvider; Providers: TModuleProviders;
 begin
-  if (FilePath = '') and Assigned(MockModules) and MockModules.TryGetValue(MockKey(Key), MockSource) then
+  if (FilePath = '') and FindMock(Key, Mock) then
   begin
-    Exp := StrFromUnicode(MockSource);
+    Exp := StrFromUnicode(Mock.Source);
     HostSourceDiagPath := MockSourceName;
+    HostSourceImportBase := MockImportBase;
     Exit(2);
   end;
   Factories := NativeModuleFactories;
@@ -3236,11 +3278,11 @@ end;
   threw, its error pending (a memory refusal is one: it is not an answer that the key is unregistered) }
 function LookupHostModuleKey(const Key: UnicodeString; out Registered: UnicodeString;
   IncludeBareRegistry: Boolean = False): Integer;
-var A: array[0..0] of TValue; R, Lookup: TValue;
+var A: array[0..0] of TValue; R, Lookup: TValue; Mock: TMockModule;
 begin
-  if Assigned(MockModules) and MockModules.ContainsKey(MockKey(Key)) then
+  if FindMock(Key, Mock) then
   begin
-    Registered := Key;
+    Registered := Mock.Address;
     Exit(1);
   end;
   if NativeModuleRegistered(Key) then
@@ -3288,9 +3330,9 @@ end;
 { a module of the host's with no source phase: a native or provided one, and the fallback's unless its name is a virtual
   module's by now }
 function NativeModuleWithoutSource(const Key: UnicodeString): Boolean;
-var Registered: UnicodeString;
+var Registered: UnicodeString; Mock: TMockModule;
 begin
-  Result := ((MockModules = nil) or not MockModules.ContainsKey(MockKey(Key))) and
+  Result := not FindMock(Key, Mock) and
     (NativeModuleRegistered(Key) or (IsFallbackName(Key) and not FindHostModuleKey(Key, Registered)));
   if Result then ReleaseFallbackName(Key);
 end;
@@ -3390,7 +3432,9 @@ begin
   Result := ResolverUnder(CurrentLoadRules);
 end;
 
-{ a module's key that is a virtual module's address (a URI such as host:pkg/main or https://...), not a path }
+{ a module's key that is a virtual module's address (a URI such as host:pkg/main or https://..., or a registered name),
+  not a path. A name in angle brackets is that of code without a file, such as <eval>, for the whole engine (XImport), and
+  no address }
 function IsVirtualKey(const Key: UnicodeString): Boolean;
 begin
   Result := IsVirtualModuleURI(Key) or ((Key <> '') and not IsAbsoluteFilePath(Key) and (Key[1] <> '<') and IsHostModuleKey(Key));
@@ -3621,9 +3665,12 @@ begin
   Result := DenyResolution('read', ShownSpecifier(Spec), Suggestion);
 end;
 
+{ a virtual module at the address of a file that exists, which its configuration may not have meant; a vi.mock is there
+  to replace the file }
 procedure WarnVirtualShadow(const Key, Path: UnicodeString);
+var Mock: TMockModule;
 begin
-  if not IsAbsoluteFilePath(Path) or not HostFileExists(Path) then Exit;
+  if not IsAbsoluteFilePath(Path) or not HostFileExists(Path) or FindMock(Key, Mock) then Exit;
   if ShadowWarned = nil then ShadowWarned := TStringList.Create;
   if ShadowWarned.IndexOf(Key) >= 0 then Exit;
   ShadowWarned.Add(Key);
@@ -3723,18 +3770,20 @@ begin
   begin
     Candidate := ResolveRelativeVirtualAddress(Spec, Referrer);
     case LookupHostModuleKey(Candidate, Resolved) of
-      1: Exit(1);
+      1:
+      begin
+        NoteImportSpecifier(Resolved, Spec);
+        Exit(1);
+      end;
       -1: Exit(ResolveLookupFailed);
     end;
     { the module beside one the host supplied is the host's as well, never a file of the working directory }
     if FallbackMaySupply(Candidate) then Exit(ResolvedByFallback(Candidate, Spec, Referrer, Resolved));
-    { an address with a malformed name in it, the referrer's own included, names no module but one registered as it is;
-      the specifier alone would name a file of the working directory (ADR 0372) }
-    if IsFallbackName(Referrer) or HostPathIsMalformed(Candidate) then
-    begin
-      Resolved := 'Module not found: "' + ShownSpecifier(Spec) + '"';
-      Exit(-1);
-    end;
+    { no module has the address, and an address is in no directory: the specifier names no file (ADR 0094), nor an alias
+      or import map's entry for one, whose key is a path. The report shows the address that was looked for }
+    ResolveCandidate := Candidate;
+    Resolved := 'Module not found: "' + ShownSpecifier(Spec) + '"';
+    Exit(-1);
   end;
   { a specifier with an unpaired surrogate names no host file: a missing module, named as written (ADR 0360). Only a
     registered key with the same code units, looked up above, names a module }
@@ -3744,8 +3793,7 @@ begin
     Exit(-1);
   end;
   { a registered relative address can name a module even when no file is there }
-  if IsRelativeSpecifier(Spec) and (Referrer <> '') and (Referrer[1] <> '<') and not IsVirtualKey(Referrer) and
-     not SandboxActive then
+  if IsRelativeSpecifier(Spec) and (Referrer <> '') and (Referrer[1] <> '<') and not SandboxActive then
   begin
     Candidate := UnicodeString(ExpandHostFileName(IncludeTrailingPathDelimiter(ExtractFileDir(
       ExpandHostFileName(Referrer))) + Spec));
@@ -3753,6 +3801,7 @@ begin
       1:
       begin
         WarnVirtualShadow(Resolved, Candidate);
+        NoteImportSpecifier(Resolved, Spec);
         Exit(1);
       end;
       -1: Exit(ResolveLookupFailed);
@@ -4217,10 +4266,10 @@ begin
   {$IFDEF MSWINDOWS}
   Abs := StringReplace(Abs, '\', '/', [rfReplaceAll]);
   if (Length(Abs) >= 2) and (Abs[1] = '/') and (Abs[2] = '/') then Exit(FILE_URL_SCHEME + PercentEncodePath(Abs));
-  Result := FILE_URL_SCHEME + '///' + PercentEncodePath(Abs);
-  {$ELSE}
-  Result := FILE_URL_SCHEME + '//' + PercentEncodePath(Abs);
   {$ENDIF}
+  { a path that starts with a drive: file:///C:/x }
+  if (Abs <> '') and (Abs[1] <> '/') then Abs := '/' + Abs;
+  Result := FILE_URL_SCHEME + '//' + PercentEncodePath(Abs);
 end;
 
 const
@@ -4676,7 +4725,7 @@ begin
     (docs/provider-imports.md). A registered relative address goes first, as HostResolveSpec has it: importing the
     specifier loads that module, so its address is the answer below }
   try
-    if not (IsRelativeSpecifier(Spec) and (Ref <> '') and (Ref[1] <> '<') and not IsVirtualKey(Ref) and
+    if not (IsRelativeSpecifier(Spec) and (Ref <> '') and (Ref[1] <> '<') and
        not SandboxActive and FindHostModuleKey(UnicodeString(ExpandHostFileName(IncludeTrailingPathDelimiter(
        ExtractFileDir(ExpandHostFileName(Ref))) + Spec)), Registered)) and
        Resolver.TryExternalAliasTarget(Spec, RefPath, Path) then
@@ -5359,12 +5408,12 @@ begin
   Work := EmbedderWork;
   HostMark := 0;
   if Work <> nil then HostMark := Work.Mark;
-  Start := GetTickCount64;
+  Start := GetTickMilliseconds;
   R := VUndefined;
   Ok := CallValue(Args[1], VUndefined, nil, 0, R);
   PushRoot(R);
   if Ok then Ok := RunEventLoopIn(False);
-  Elapsed := Int64(GetTickCount64 - Start);
+  Elapsed := Int64(GetTickMilliseconds - Start);
   E := VUndefined;
   if not Ok and Binding and (AbortKind = 1) then
   begin
@@ -5757,42 +5806,56 @@ begin
 end;
 
 function RunHoistedMocks(const FileName: string): Boolean;
-var Lines: TStringList; R: TMockResolver; Mocks: TGocciaMockModules; I: Integer; Source: UnicodeString;
-  SavedResolver: TModuleResolver;
+var Lines: TStringList; R: TMockResolver; Mocks: TGocciaMockModules; I: Integer; Path: string; Source: UnicodeString;
+  Mock: TMockModule; Base: UnicodeString; SavedSpecifiers: TDictionary<UnicodeString, UnicodeString>;
 begin
   Result := True;
   if (HoistFile = '') or (HoistFile <> FileName) then Exit;
   Source := HoistSource;
   HoistFile := '';
   HoistSource := '';
-  { the file's specifiers resolve as they did when the hoisting ran before the run, with no host resolver }
-  SavedResolver := ProvidedResolver;
-  ProvidedResolver := nil;
   try
+    if not MentionsModuleMocks(Source) then Exit;
+    Lines := CreateFileTextLines(NormalizeNewlinesToLF(Source, @CheckCompileLimitsNow), @CheckCompileLimitsNow);
+    Path := ExpandHostFileName(FileName);
+    Base := HostRealFilePath(UnicodeString(Path));
+    if Base = '' then Base := UnicodeString(Path);
+    { a load error names a module by the first import of it, which a mock's specifier is not }
+    SavedSpecifiers := ImportSpecifiers;
+    ImportSpecifiers := nil;
+    R := TMockResolver.Create;
     try
-      if not MentionsModuleMocks(Source) then Exit;
-      Lines := CreateFileTextLines(NormalizeNewlinesToLF(Source, @CheckCompileLimitsNow), @CheckCompileLimitsNow);
-      R := TMockResolver.Create;
-      try
-        Mocks := CollectModuleMocks(Lines, ExpandHostFileName(FileName), [ppJSX], R.Resolve);
-      finally
-        R.Free;
-        Lines.Free;
-      end;
-    except
-      on ECompileStopped do Exit(False);
+      R.Base := Base;
+      Mocks := CollectModuleMocks(Lines, Path, [ppJSX], R.Resolve);
+    finally
+      ImportSpecifiers.Free;
+      ImportSpecifiers := SavedSpecifiers;
+      R.Free;
+      Lines.Free;
     end;
-  finally
-    ProvidedResolver := SavedResolver;
+  except
+    on ECompileStopped do Exit(False);
   end;
   if Length(Mocks) = 0 then Exit;
   MockSourceName := UnicodeString(FileName);
+  MockImportBase := Base;
   if not Assigned(MockModules) then
-    MockModules := TDictionary<UnicodeString, UnicodeString>.Create(TSeededUnicodeStringComparer.Create);
+  begin
+    MockModules := TDictionary<UnicodeString, TMockModule>.Create(TSeededUnicodeStringComparer.Create);
+    MockFiles := TDictionary<UnicodeString, TMockModule>.Create(TSeededUnicodeStringComparer.Create);
+  end;
   { an address the list holds twice keeps its first entry, as the list's lookup did }
   for I := 0 to High(Mocks) do
-    if not MockModules.ContainsKey(MockKey(UnicodeString(Mocks[I].Address))) then
-      MockModules.Add(MockKey(UnicodeString(Mocks[I].Address)), UnicodeString(Mocks[I].Source));
+  begin
+    Mock.Address := UnicodeString(Mocks[I].Address);
+    Mock.RealPath := UnicodeString(Mocks[I].RealPath);
+    Mock.Source := UnicodeString(Mocks[I].Source);
+    if not MockModules.ContainsKey(MockKey(Mock.Address)) then MockModules.Add(MockKey(Mock.Address), Mock);
+    if Mock.RealPath <> '' then MockFiles.AddOrSetValue(Mock.RealPath, Mock);
+  end;
+  for I := 0 to High(Mocks) do
+    if (Mocks[I].RealPath <> '') and MockFiles.TryGetValue(UnicodeString(Mocks[I].RealPath), Mock) and
+       not MockModules.ContainsKey(MockKey(Mock.RealPath)) then MockModules.Add(MockKey(Mock.RealPath), Mock);
 end;
 
 function PumpEmbedderWork(TimeoutMs: Cardinal): Boolean;
@@ -5838,7 +5901,7 @@ begin
   if (Remaining > 0) and (Remaining < Result) then Result := Remaining;
   if not AsyncWaitsPending then Exit;
   Due := NextAsyncDeadline;
-  Now_ := GetTickCount64;
+  Now_ := GetTickMilliseconds;
   if Due <= Now_ then Exit(0);
   if Due - Now_ < Result then Result := Due - Now_;
 end;
@@ -5955,7 +6018,7 @@ begin
       { while an embedder can make progress, take only ready built-in work before returning to it }
       PumpAsyncWaits;
       if not Checkpoint then Exit(False);
-      if FetchPending and (not FetchPump(True, GetTickCount64) or not Checkpoint) then Exit(False);
+      if FetchPending and (not FetchPump(True, GetTickMilliseconds) or not Checkpoint) then Exit(False);
       if FetchTaskPending or not EmbedderWorkPending then Continue;
     end
     { async waits and fetches both pending: the waits that fell due settle, then the fetches are waited for until
@@ -5967,7 +6030,7 @@ begin
       if FetchTaskPending or EmbedderWorkPending then Continue;
       if not FetchPending then Continue;
       Due := NextAsyncDeadline;
-      Cap := GetTickCount64 + 50;
+      Cap := GetTickMilliseconds + 50;
       if Due > Cap then Due := Cap;
       if not FetchPump(True, Due) then Exit(False);
       Continue;
@@ -6154,7 +6217,7 @@ begin
     if Waits < Fetches then Fetches := Waits;
     if Fetches <> High(QWord) then
     begin
-      Now_ := GetTickCount64;
+      Now_ := GetTickMilliseconds;
       if Fetches > Now_ then Work.OutsideMs := Fetches - Now_ else Work.OutsideMs := 0;
     end;
   end;
@@ -6618,8 +6681,11 @@ begin
   ReadPolicy := nil;
   MockModules.Free;
   MockModules := nil;
+  MockFiles.Free;
+  MockFiles := nil;
   HoistFile := '';
   MockSourceName := '';
+  MockImportBase := '';
   HoistSource := '';
   ReportJson := '';
   ReportErr := '';

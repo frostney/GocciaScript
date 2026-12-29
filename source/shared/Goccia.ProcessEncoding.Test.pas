@@ -22,12 +22,14 @@ type
     {$IFDEF UNIX}
     procedure TestAProgramUnderCHoldsTextAsUTF8;
     procedure TestParamBytesAreTheArgumentsOwn;
+    procedure TestASingleByteCodePageWritesALoneSurrogateAsAQuestionMark;
     {$ENDIF}
     procedure TestLocaleBytesAreReadInTheLocalesCodePage;
   end;
 
 const
   CP_LATIN1 = 28591;
+  CP_LATIN9 = 28605;
   // Run as `Goccia.ProcessEncoding.Test CODE_PAGE_SWITCH`, the program prints its
   // system, file-system, RTL file-system and locale code pages and the bytes
   // of a Format result, and exits.
@@ -89,6 +91,8 @@ begin
     TestAProgramUnderCHoldsTextAsUTF8);
   Test('ParamBytes gives an argument''s bytes as the system gave them, UTF-8 or not',
     TestParamBytesAreTheArgumentsOwn);
+  Test('ASCII, ISO-8859-1 and ISO-8859-15 write a lone surrogate as ?, as they write U+FFFD',
+    TestASingleByteCodePageWritesALoneSurrogateAsAQuestionMark);
   {$ENDIF}
   Test('TextFromLocaleBytes reads bytes in the locale''s code page',
     TestLocaleBytesAreReadInTheLocalesCodePage);
@@ -194,6 +198,54 @@ begin
     'de_DE.ISO-8859-1')).ToBe('64 e9|64 c3 a9');
   Expect<string>(ChildReport('/bin/sh', ['-c', SCRIPT, LocaleParamStr(0)],
     'C')).ToBe('64 e9|64 c3 a9');
+end;
+
+{ The bytes `Write` sends for AText to an output in ACodePage: the string
+  manager's conversion, straight from UTF-16. A string passed through an
+  AnsiString first has U+FFFD where a lone surrogate was. }
+function WrittenBytes(const AText: string;
+  const ACodePage: TSystemCodePage): string;
+var
+  Bytes: RawByteString;
+begin
+  WideStringManager.Unicode2AnsiMoveProc(PUnicodeChar(AText), Bytes, ACodePage,
+    Length(AText));
+  Result := HexBytes(Bytes);
+end;
+
+{ A lone surrogate keeps its place as U+FFFD does, which a single-byte code
+  page writes as '?'; dropped, it would join its neighbours (#3652). A
+  surrogate pair stays one character, one '?'. }
+procedure TProcessEncodingTests.TestASingleByteCodePageWritesALoneSurrogateAsAQuestionMark;
+const
+  CODE_PAGES: array[0..2] of TSystemCodePage = (CP_ASCII, CP_LATIN1, CP_LATIN9);
+var
+  CodePage: TSystemCodePage;
+  Lead, Trail, Pair, Differing: string;
+begin
+  Pair := Char($D83D) + Char($DE00);
+  { made at run time, as in MixedText }
+  Lead := '';
+  Lead := Lead + Char($D800);
+  Trail := '';
+  Trail := Trail + Char($DC00);
+  for CodePage in CODE_PAGES do
+  begin
+    Expect<string>(WrittenBytes(Char($FFFD), CodePage)).ToBe('3f');
+    Expect<string>(WrittenBytes(Lead, CodePage)).ToBe('3f');
+    Expect<string>(WrittenBytes('a' + Lead + 'b', CodePage)).ToBe('61 3f 62');
+    Expect<string>(WrittenBytes('a' + Trail + 'b', CodePage)).ToBe('61 3f 62');
+    Expect<string>(WrittenBytes(Trail + Lead, CodePage)).ToBe('3f 3f');
+    Expect<string>(WrittenBytes(Lead + Pair + Trail, CodePage)).ToBe('3f 3f 3f');
+    Expect<string>(WrittenBytes('a' + Pair + 'b', CodePage)).ToBe('61 3f 62');
+  end;
+  Expect<string>(WrittenBytes('a' + Lead + 'b', CP_UTF8)).ToBe('61 ef bf bd 62');
+
+  { what each code page has beside ASCII, U+00A4 and the euro sign differ }
+  Differing := Char($0085) + Char($00E9) + Char($00A4) + Char($20AC);
+  Expect<string>(WrittenBytes(Differing, CP_ASCII)).ToBe('3f 3f 3f 3f');
+  Expect<string>(WrittenBytes(Differing, CP_LATIN1)).ToBe('85 e9 a4 3f');
+  Expect<string>(WrittenBytes(Differing, CP_LATIN9)).ToBe('85 e9 3f a4');
 end;
 {$ENDIF}
 

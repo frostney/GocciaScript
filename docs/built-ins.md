@@ -773,7 +773,7 @@ callback, and promise forms, `Stats`, and Node-shaped errors while keeping every
 path inside the sandbox namespace; it never reads from or writes to the host
 filesystem. This covers the listed `fs` surface, not the entire Node.js host or every Node `fs` method.
 A relative path starts at the sandbox's working directory: `/`, or the one `GocciaRunner --cwd` names, until a `cd` in `$` moves it for `fs`, `$` and the searches alike. A nested `runScript` sandbox starts at its own `/`.
-A file's name is the string the script gave, whatever the host's locale: names that differ in any character, an unpaired surrogate included, are two files, and `readdirSync` lists them in code point order (an unpaired surrogate after every character up to U+FFFF). Write-back writes a name as its UTF-8 bytes in every locale and skips one with an unpaired surrogate, which no host name can hold ([Permissions — Write-back](permissions.md#write-back)).
+A file's name is the string the script gave, whatever the host's locale: names that differ in any character, an unpaired surrogate included, are two files, and `readdirSync` lists them in code point order (an unpaired surrogate after every character up to U+FFFF). A new name is at most 255 UTF-16 code units long, and its path at most 8,192. Write-back writes a name as its UTF-8 bytes in every locale and skips one with an unpaired surrogate, which no host name can hold ([Permissions — Write-back](permissions.md#write-back)).
 
 | Method / Property | Description |
 |-------------------|-------------|
@@ -869,8 +869,10 @@ Anything else after a command stops `sed` with exit code 2 and no output: `sed 3
 | `"script-error"` | The child failed: it threw, left a promise rejected with no handler, failed to parse or link, or named a path the sandbox filesystem does not have — its own entry path, or a `copy` source |
 | `"resource-limit"` | A host-set ceiling refused the run: `--max-memory`, `--max-instructions`, the sandbox filesystem quota, or the `runScript` nesting depth |
 | `"timeout"` | The `--timeout` deadline elapsed |
-| `"host-error"` | The runner itself could not carry the run out. Nothing the child does produces this |
+| `"host-error"` | The host could not carry the run out, or stopped it. Nothing the child does produces this |
 | `"child-process-crash"` | Reserved for out-of-process execution; never produced in-process |
+
+A child runs on the native stack that is left. When it has no room for another, as at the end of a deep recursion, `runScript` throws a `RangeError` instead of returning a result.
 
 ```javascript
 const child = runScript("/child.js");
@@ -1061,7 +1063,7 @@ The legacy multi-byte encodings decode natively too (`multiByteDecode`), each wi
 
 Implements the [WHATWG URL Standard](https://developer.mozilla.org/en-US/docs/Web/API/URL). See [MDN URL reference](https://developer.mozilla.org/en-US/docs/Web/API/URL) for the full API. A path, query, fragment, userinfo, opaque path and non-special host are percent-encoded as UTF-8 (a surrogate pair is one code point, a lone surrogate is U+FFFD); `URLSearchParams` encodes and decodes names and values as UTF-8 too.
 
-A special-scheme host is parsed as the standard's host parser does: percent-decoded, refused when it holds a forbidden domain code point (a C0 control, space, `#`, `%`, `/`, `:`, `<`, `>`, `?`, `@`, `[`, `\`, `]`, `^`, `|` or DEL), and read as an IPv4 address when its last label is a number, so `http://0x7f.1/` is `http://127.0.0.1/`. An IPv6 address, in any scheme, is serialized in its compressed form (`http://[0:0::1]/` is `http://[::1]/`). A domain with a non-ASCII code point goes through UTS #46 ToASCII with the options the standard names, so `http://café/` is `http://xn--caf-dma/` and a domain IDNA refuses is a `TypeError`; the IDNA tables are Unicode 17.0.0's.
+A special-scheme host is parsed as the standard's host parser does: percent-decoded, refused when it holds a forbidden domain code point (a C0 control, space, `#`, `%`, `/`, `:`, `<`, `>`, `?`, `@`, `[`, `\`, `]`, `^`, `|` or DEL), and read as an IPv4 address when its last label is a number, so `http://0x7f.1/` is `http://127.0.0.1/`. An IPv6 address, in any scheme, is serialized in its compressed form (`http://[0:0::1]/` is `http://[::1]/`). A domain with a non-ASCII code point goes through UTS #46 ToASCII with the options the standard names, so `http://café/` is `http://xn--caf-dma/` and a domain IDNA refuses is a `TypeError`; the IDNA tables are Unicode 18.0.0's.
 
 `URL.parse` and `URL.canParse` convert both arguments before they parse, so an argument whose `toString` throws throws from them too; only text that does not parse gives `null` or `false`.
 

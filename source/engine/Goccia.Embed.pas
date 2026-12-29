@@ -99,7 +99,8 @@ type
     ErrorLine, ErrorColumn: Integer;
     { the stack the error was made with, '' without one }
     ErrorStack: UnicodeString;
-    { a static import that failed to load: the path its resolution tried, for the host's "Resolved to" line }
+    { a static import that failed to load: the path its resolution tried, or the address for a relative import in a
+      virtual module, for the host's "Resolved to" line }
     ErrorResolvedPath: UnicodeString;
     { nanoseconds spent parsing and compiling the entry (lexing included), and running it with its event loop }
     CompileNanoseconds, ExecuteNanoseconds: Int64;
@@ -167,6 +168,13 @@ type
     Refusal: UnicodeString;
   end;
 
+  { the stop requests that reach an entry, a use of Values or a set-up step while it runs (BindStop): Signal is its own,
+    nil when nobody can request one. Under FollowStop, Outer and Handle (the captured one, or nil) pass theirs to it,
+    and what they passed them to before is put back: a request for the one never marks the other }
+  TStopLink = record
+    Signal, Outer, OuterInner, Handle, HandleInner: IRunAbortSignal;
+  end;
+
   { what an entry changes for its time and CloseScope puts back. Returned: it ended without an exception of the host's }
   TEntryScope = record
     Use: TEngineUse;
@@ -188,7 +196,10 @@ type
     Entry: TEntryScope;
     { the audit hook in place when it began (one an entry left between entries), which it puts back }
     AuditHook: TAuditHook;
+    Stop: TStopLink;
   end;
+
+  TGocciaEngineAction = procedure of object;
 
   TGocciaEngine = class
   private
@@ -204,6 +215,7 @@ type
     FSetupAborted: TGocciaAbort;
     FSetupAbortFile: UnicodeString;
     FNextRunAbort: IRunAbortSignal;
+    FOuterStop: IRunAbortSignal;
     FMaxFrames: Integer;
     FNativeStackReserve: PtrUInt;
     FHostReady: Boolean;
@@ -285,9 +297,9 @@ type
     FSuiteLimits: Boolean;
     FValues: IGocciaValues;
     FTable: TGocciaValues;
-    { the entry a use of a handle opened (OpenValues), and the abort handle bound for it }
+    { the entry a use of a handle opened (OpenValues), and the stop requests bound for it }
     FValuesScope: TEntryScope;
-    FValuesAbort: IRunAbortSignal;
+    FValuesStop: TStopLink;
     { the handle in the entry's result that the host has not got yet }
     FGiven: TGocciaHandle;
     { the entry under way, or the last one, is a step }
@@ -364,6 +376,8 @@ type
     procedure DropFailedWork(Thrown: TValue; const FailText: UnicodeString; HasThrown: Boolean);
     { Goccia.Handles' TValuesOpen and TValuesClose }
     function OpenValues(ARunsScript: Boolean): Boolean;
+    procedure BindStop(var L: TStopLink; const AHandle: IRunAbortSignal);
+    function UnbindStop(var L: TStopLink): Boolean;
     function BeginValues(ARunsScript: Boolean): EGocciaValueError;
     procedure LeaveValues(out ALate: Boolean);
     function CloseValues(ARunsScript, AReturned: Boolean): EGocciaValueError;
@@ -441,10 +455,16 @@ type
     { the engine is the one that code using the engine's own routines and raw values (TValue) works on, until a call on
       another engine of the thread. Raises while another engine is inside a call }
     procedure MakeCurrent;
+    { calls AAction with the engine as the current one, as MakeCurrent makes it, inside another engine's call too: that
+      engine gets the thread back as AAction ends, however it ends }
+    procedure Within(const AAction: TGocciaEngineAction);
+    { whether an entry of the engine is under way, on its thread }
+    function Running: Boolean;
     { whether this engine compiles code that runs often to machine code (JitRunsHere, Goccia.VM) }
     function UsesJit: Boolean;
     { the sandbox the engine runs in (nil: none), whose files it then reads instead of the host's. Set before the host is
-      prepared; the caller frees it after the engine }
+      prepared; the caller frees it after the engine. TGocciaSandboxHost.Attach sets it for an engine whose scripts may
+      start others }
     property Sandbox: TGocciaSandboxContext read FSandbox write SetSandboxContext;
     { the host's globals and modules (console, timers, URL, goccia:*, ...), installed before the first run: the
       ShadowRealm switch and ConfigJson (the host config as a JSON object of strings, goccia.json's keys) are
@@ -455,6 +475,10 @@ type
     { Call on the engine thread before an entry (Run, RunArtifact, Start, StartArtifact, Call or RunPending). The returned
       handle targets that one entry. }
     function CaptureAbortHandle: IGocciaAbortHandle;
+    { for an engine whose entries, uses of Values and set-up steps run inside another engine's: AOuter is the signal of
+      that entry (Goccia.VM RunAbortSignal, nil for none), and a request that stops it stops these too, beside the own
+      handles of the entries and uses. Call it between entries }
+    procedure FollowStop(const AOuter: IRunAbortSignal);
     { For a host whose use of Values was what it captured AHandle for: a later request of it stops nothing. Without effect
       while an entry or such a use is under way, and when AHandle is not the one captured last. }
     procedure DropAbortHandle(const AHandle: IGocciaAbortHandle);
@@ -1617,6 +1641,22 @@ begin
     raise ValueError(gvsRefused, 'The engine cannot be made current inside a call of another engine');
 end;
 
+procedure TGocciaEngine.Within(const AAction: TGocciaEngineAction);
+var Use: TEngineUse;
+begin
+  BeginUse(Use);
+  try
+    AAction;
+  finally
+    FState.EndUse(Use);
+  end;
+end;
+
+function TGocciaEngine.Running: Boolean;
+begin
+  Result := FState.Entries > 0;
+end;
+
 procedure TGocciaEngine.SetSandboxContext(Value: TGocciaSandboxContext);
 var Use: TEngineUse;
 begin
@@ -1644,7 +1684,7 @@ const
   NAMES: array[0..2] of string = ('goccia.json', 'goccia.json5', 'goccia.toml');
 var EntryDirectory, Directory, Parent: string; I: Integer;
 begin
-  EntryDirectory := ExcludeTrailingPathDelimiter(ExtractFilePath(ExpandHostFileName(EntryFileName)));
+  EntryDirectory := ExcludeTrailingHostPathDelimiter(ExtractFilePath(ExpandHostFileName(EntryFileName)));
   if EntryDirectory = '' then EntryDirectory := HostCurrentDirectory;
   Directory := EntryDirectory;
   while Directory <> '' do
@@ -2125,6 +2165,8 @@ begin
   { the memory limit from the first step on: what a step keeps alive stays counted while the entry runs }
   ApplyMemoryLimit;
   SetMaxFrames(FMaxFrames);
+  { a captured handle is for the next entry, and not for this }
+  BindStop(S.Stop, nil);
 end;
 
 procedure TGocciaEngine.EndSetUp(var S: TSetUpScope; const Path: UnicodeString; var Ok: Boolean;
@@ -2190,6 +2232,8 @@ begin
       begin
         AuditHook := S.AuditHook;
         DisarmLimits;
+        { a request that came after the last look is still the outer entry's, and stops what comes next }
+        UnbindStop(S.Stop);
       end;
       CloseScope(S.Entry);
     end;
@@ -2424,6 +2468,37 @@ begin
   Result := FNextRunAbort;
 end;
 
+procedure TGocciaEngine.FollowStop(const AOuter: IRunAbortSignal);
+begin
+  FOuterStop := AOuter;
+end;
+
+procedure TGocciaEngine.BindStop(var L: TStopLink; const AHandle: IRunAbortSignal);
+begin
+  L := Default(TStopLink);
+  L.Signal := AHandle;
+  if FOuterStop <> nil then
+  begin
+    L.Signal := NewRunAbortSignal;
+    L.Outer := FOuterStop;
+    L.Handle := AHandle;
+  end;
+  if L.Signal = nil then Exit;
+  BeginRunAbort(L.Signal);
+  if L.Handle <> nil then L.HandleInner := L.Handle.PassTo(L.Signal);
+  if L.Outer <> nil then L.OuterInner := L.Outer.PassTo(L.Signal);
+end;
+
+{ whether a request came }
+function TGocciaEngine.UnbindStop(var L: TStopLink): Boolean;
+begin
+  if L.Signal = nil then Exit(False);
+  if L.Outer <> nil then L.Outer.PassTo(L.OuterInner);
+  if L.Handle <> nil then L.Handle.PassTo(L.HandleInner);
+  L := Default(TStopLink);
+  Result := EndRunAbort;
+end;
+
 function TGocciaEngine.UsesJit: Boolean;
 var Use: TEngineUse;
 begin
@@ -2572,12 +2647,8 @@ begin
     it stays for the entry it was captured for }
   Err := '';
   if not PrepareHost(Err) then Exit(ValueError(gvsRefused, Err));
-  if FNextRunAbort <> nil then
-  begin
-    BeginRunAbort(FNextRunAbort);
-    FValuesAbort := FNextRunAbort;
-    if RunAbortRequested then Exit(CancelledError);
-  end;
+  BindStop(FValuesStop, FNextRunAbort);
+  if RunAbortRequested then Exit(CancelledError);
   if FSuiteLimits then
   begin
     ApplyEntrySettings;
@@ -2600,15 +2671,11 @@ begin
   try
     if not FSuiteLimits then DisarmLimits;
   finally
-    if FValuesAbort <> nil then
+    ALate := UnbindStop(FValuesStop);
+    if ALate and FSuiteLimits then
     begin
-      FValuesAbort := nil;
-      ALate := EndRunAbort;
-      if ALate and FSuiteLimits then
-      begin
-        HostAbort(SHostRunCancelled);
-        Pending := VUndefined;
-      end;
+      HostAbort(SHostRunCancelled);
+      Pending := VUndefined;
     end;
   end;
 end;
@@ -2903,12 +2970,13 @@ begin
 end;
 
 function TGocciaEngine.RunEntered(const E: TEntry): TGocciaRunResult;
-var Signal: IRunAbortSignal; Requested, Started: Boolean; Err: UnicodeString;
+var Signal: IRunAbortSignal; Stop: TStopLink; Requested, Started: Boolean; Err: UnicodeString;
 begin
   { a run that never starts (a request before it, a host that cannot be set up) has had no audit failure either }
   FAuditDeliveryFailed := False;
+  ForgetHostException;
   Signal := FNextRunAbort;
-  if Signal = nil then
+  if (Signal = nil) and (FOuterStop = nil) then
   begin
     Result := RunEntryKind(E);
     { an audit that failed while a script error's work was discarded did not end the run }
@@ -2926,7 +2994,7 @@ begin
     Exit;
   end;
   Started := False;
-  BeginRunAbort(Signal);
+  BindStop(Stop, Signal);
   try
     if not RunAbortRequested then
     begin
@@ -2940,7 +3008,7 @@ begin
       ReportSharedCount(Result);
     end;
   finally
-    Requested := EndRunAbort;
+    Requested := UnbindStop(Stop);
   end;
   if Requested and (Result.Aborted = gaNone) then
   begin

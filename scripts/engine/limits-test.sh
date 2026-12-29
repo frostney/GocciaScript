@@ -507,8 +507,9 @@ printf '%s\n' 'test("t", () => { Atomics.wait(new Int32Array(new SharedArrayBuff
   > "$D/limit-wait.test.js"
 check_test test-timeout-wait --timeout=300 "$D/limit-wait.test.js" '{"suiteError":"file timed out after 300ms"}'
 # the memory limit's end (eight refusals that free nothing) by its own text, with no "RangeError: " in the top level and
-# no "undefined" in the suites
-TMEM='const keep = []; for (const _ of Array(100000).keys()) { try { keep.push(new Uint8Array(65536)); } catch (e) { break; } } for (const _ of Array(100).keys()) { try { new Uint8Array(1048576); } catch (e) {} }'
+# no "undefined" in the suites; keep is read last, so it holds its blocks while the 1 MiB requests are refused, in a
+# function too (ADR 0394)
+TMEM='const keep = []; for (const _ of Array(100000).keys()) { try { keep.push(new Uint8Array(65536)); } catch (e) { break; } } for (const _ of Array(100).keys()) { try { new Uint8Array(1048576); } catch (e) {} } keep.length;'
 for place in top describe beforeEach test afterAll; do
   test_at $place "$TMEM" > "$D/limit-mem-$place.test.js"
   check_test "test-memory-$place" --max-memory=16777216 "$D/limit-mem-$place.test.js" \
@@ -654,6 +655,10 @@ print("const call = () => { if (i < lazy.length) try { const f = lazy[i++]; if (
 print("  catch (e) { names.add(e.name); } };")
 print("const down = () => { try { [1].forEach(down); } catch {} call(); };")
 print("down(); console.log(i, [...names].join());")')" "$kib"
+  # a pattern's classes compile without the native stack paying for the ranges a class can hold: on their own, and on
+  # the way back from the bottom of a recursion, where compiling may throw but does not end the process
+  check_small_stack "regexp-classes-$kib" 'compiled;done' \
+    'const classes = [["[\\d]", ""], ["[\\W]", "iu"], ["\\W", "iu"], ["\\s", ""], ["\\p{L}", "u"], ["[^\\P{L}]", "iu"], ["[\\p{L}--[^a-z]]", "v"], ["[\\p{L}&&\\P{Lu}]", "iv"]]; let n = 0; const compile = () => { for (const [source, flags] of classes) new RegExp(source + "|" + n++, flags); }; compile(); let left = 60; const down = () => { try { [1].forEach(down); } catch {} if (left-- > 0) try { compile(); } catch (e) { if (e.name !== "RangeError" && e.name !== "SyntaxError") throw e; } }; down(); console.log("compiled;done");' "$kib"
 done
 
 # a file that does not exist, or none: an error and its exit status, not an unhandled exception

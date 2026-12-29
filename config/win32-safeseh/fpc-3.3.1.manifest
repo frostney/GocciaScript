@@ -89,13 +89,24 @@ FPC-SAFESEH 2
 # same sections and the same routines, each routine refers to the same handlers,
 # and its instructions that read or write FS are the same and in the same order.
 # No new handler is defined or installed, so the audits above hold.
-version 3.3.1+22
+#
+# 3.3.1+23 (patches 0296 to 0324, over one build; none is about Win32 exception
+# handling): 6 of the 142 objects changed, and each was compared again with
+# objdump -dr -Mintel against 3.3.1+22, routine by routine.
+# - process, classes, typinfo, variants and windows have the same sections and
+#   routines, each routine refers to the same handlers, and its instructions that
+#   read or write FS are the same and in the same order.
+# - rtti has new routines. All its routines that use FS only set one or two
+#   compiler-generated frames and remove them again. The frames are for
+#   __FPC_finally_handler, __FPC_except_handler or __FPC_on_handler, as before.
+# - No new handler is defined or installed, so the audits above hold.
+version 3.3.1+23
 target i386-win32
 
 object fcl-base/contnrs.o d428913b0f1e5df6305e272ea1f0761e4b1cc9920caa64d7bb259255c9e7482d
 object fcl-base/syncobjs.o e82dcf49ece271b7eaf0789eb83f3a129f45970fe8af00f902e2d14c4a34cbd1
 object fcl-process/pipes.o c988e771dd95f60e9c62bdbe35536c45d40bbb8b180b1372f59fce5d29f90409
-object fcl-process/process.o 4712da589159e159279d48ef483a5fff7ea1857ec8f02bf6202389f62f7f9fd8
+object fcl-process/process.o a1b58874e7a909a5cd64d679157d38a69b2b11e4b271aad4e3a65e8959522070
 object rtl-console/crt.o 870d589deee141f38bff2739f47e1ea89e03b12cc1ef64f7e78139c59ce3883d
 object rtl-console/keyboard.o 81841c4ac849f47ddc4777f991f1158e72c9ccff12db281c6649cea32ff7ee68
 object rtl-console/mouse.o 97690b83e7d9ada5853ff5828dbec0d342f645fe632b9bd30293bb47ce284859
@@ -119,13 +130,13 @@ object rtl-generics/generics.strings.o 7d33ba510be77cd65d3900f56fe620c02fa921bd9
 object rtl-objpas/convutils.o 78ce63ed504f2ed094552f412e5aeff16f92059b9a3cc86ce505b9c3883b0091
 object rtl-objpas/dateutils.o 9a1224c6a61691589cfede23dc2ad72c4ddc1f78f39a864bb22598dac56d15de
 object rtl-objpas/fmtbcd.o cc3cb623ad1a722b8db137341816a25c8a78103c5ec5e5614c92e8005cfb9fc1
-object rtl-objpas/rtti.o 8cd5828622257ee4a70a8f8a21d476fd5409bee759a6a49a06f2d815576ed826
+object rtl-objpas/rtti.o fb42cd604041c97b9af8a7c3290a84ae47009b817ca84bc163b349d7efffdcbf
 object rtl-objpas/stdconvs.o 283436dccc5cd9e08fc6a2cdbd7b0affff5933f88221e7fa22ab821b06b71394
 object rtl-objpas/strutils.o 9f4778f593838113fc24e169e7eebdbd66cd5c219f93359ce44fe3b93688eb5c
 object rtl-objpas/system.timespan.o e2ed8153af3e19935593f09dc04809f4c8ea9734d04f7fa8ca721b9e3d678a5f
 object rtl-objpas/system.uiconsts.o 5646f413f341d771f173d000c363bad311f8936db781b2eefe5f720c06ad7016
 object rtl-objpas/system.uitypes.o 96377fe40e93f7c7be31f82baba979832dd588f7a44e67dfe60e1c98aa5c20cc
-object rtl-objpas/variants.o f9fa98513cb3139fc54c61475bb09b47940913d6e47b57e21b07b9f157c2919c
+object rtl-objpas/variants.o fff07fe944aef543a5f160dc592549b24158330b42e3032d7f0446c86a64d54b
 object rtl-objpas/varutils.o 8d95c0455a31ddf48456829f2a3c4024981af5520b85ab21e60763699b5ff988
 object rtl-objpas/widestrutils.o eeb4ea45657c515d519675e379c0a07f777bd15d2b8da9b71063f998404a83c4
 object rtl-unicode/collation_de.o 66fd6b160235a4234a0bd0359020eddf2fcec3627a1747737595631106f85e78
@@ -144,7 +155,7 @@ object rtl-unicode/cp950.o a46852224e8780b9554631a47033ca1a0661afcda47e73926703f
 object rtl-unicode/unicodeducet.o 40e4831cb687c1fd303c884e35307566e483cf65bd94e0d8b56b0840b14d0398
 object rtl/character.o 81c56f223dad7c6731a03217148e1c9d7987227e7898cbad18086c69b0f93ce7
 object rtl/charset.o bbdb96e4b6882585bc07042c2fa916d6f54a910391f523983a8db7840a7e285c
-object rtl/classes.o 52c7437fe23646eee762460048073b466fc7ec1178f252bfe843261e3f505906
+object rtl/classes.o 4336ba81769e3833a48f251b727aa5cfc88c6957417207682c5e778a4a785d3c
 object rtl/cmem.o 97d554215ad29a709044d64467bc0506db7cdddc7db320b2d642bef94fc7fb54
 object rtl/cp1250.o 2444509a7b60a8328348f48a5bd6954a18d12a555323167d5303c556e8801ec9
 object rtl/cp1251.o ac3022c607cb71d7c510ffc25fb19ec184492ade671702963f7f66c3b6f92904
@@ -226,13 +237,13 @@ required-object rtl/sysinitpas.o 0fbdb28b434cce8092116270b24d56787896bfb767a967f
 required-object rtl/system.o cfb2204abfc71c39805fa68658e1d7f17222afe4127961d0854ad4d52dbebccc
 object rtl/sysutils.o ff7ad9b3254ef17f15826f066b78d073006c97082aff53ed21b363c79639f6e2
 object rtl/types.o 79f3851a8b7129bd79314c4870707e5e24a96ef6003b2a1e1624b35d35325f40
-object rtl/typinfo.o efdd32efa52cc3700ecd479fc99387d988ebc560ad62fc832a11a9ed338ceed6
+object rtl/typinfo.o 4912514f0a46f0a24ce87548003ce12138368b75452606cee31048deb58339c6
 object rtl/ufloat128.o fc451db6dc298ede5243fc6ee88c91f2f778c400700fb6f10a4ac44a341f9551
 object rtl/ufloatx80.o cbd7b93cc6740130f97ce8df2c33b6c02b64ab205e78000862dabe1bed686de6
 object rtl/unicodedata.o cc480127deb9f1159438fe0903c43e43f5e6c1f9734edb140f3d3c57ea1a12e7
 object rtl/uuchar.o 0cd55a55c4e6be76b75df66588bd08dab915813d8ee492f215ce4a05978e551c
 object rtl/windirs.o 4b54232c7c51c0874b9675ee43009ac401dd880dc1e49d98c4db917ecade7884
-object rtl/windows.o d070c6a3b6d3cd50540b963187953e7c5a6b5b933de8e007d7aad4d1bf7d71fa
+object rtl/windows.o 0937858dc161b2e29f4f4c414763cda8b84a2e0d7b5d3d0516c4dd6c419fbced
 object rtl/winsysut.o b48b07fe69164e567f062769eec0428163164d1bebd1e5c27ec224e27c5975dd
 
 # Handler sections use the complete linker spelling, including signature CRC.
@@ -289,7 +300,6 @@ source-nonseh ../../source/shared/Goccia.FPCSafeSEH.Test.pas e42b5c416b983b801fe
 source-nonseh ../../source/shared/Goccia.FPCSafeSEH.Test.pas 881d370ff5f118c767c24891b1088a757e6200de05ad1745b42101e884011916 .text.n_p$goccia.fpcsafeseh.test$_$tfpcsafesehtests_$__$$_testunknownhandler
 source-nonseh ../../source/shared/Goccia.PESafeSEH.Test.pas cb3cfa2d8461eaa717413a629706af3b37fbc90644decda2e6de80a866b23052 .text.n_p$goccia.pesafeseh.test$_$tpesafesehtests_$__$$_testhandlerrefusals
 source-nonseh ../../source/shared/Goccia.PESafeSEH.Test.pas 88727df35e64d65145eedfb433cb363fe02b29e5570f57b0b0b845748a1d3dc8 .text.n_p$goccia.pesafeseh.test_$$_handlers$$tservaarray
-source-nonseh ../../source/app/Goccia.CLI.SandboxHost.pas bc6044adceae7a2ee7acc1051d3a7efc10ec169185cf60da6a648ea5ec141c79 .text.n_goccia.cli.sandboxhost$_$tgocciasandboxrun_$__$$_handlerootclamp$hz1z1piekcdc
 source-nonseh ../../source/shared/Goccia.SandboxVirtualFileSystem.Test.pas cbf92d05e38f075923e8831477570a73bc61728acb9f497766242f9926d1e3d6 .text.n_p$sandboxvirtualfilesystemtest$_$ttestsandboxvirtualfilesystem_$__$$_handlerootclamp$hz1z1piekcdc
 nonseh rtl/system.o .text.n_system$_$tobject_$__$$_defaulthandler$formal
 nonseh rtl/system.o .text.n_system$_$tobject_$__$$_defaulthandlerstr$formal

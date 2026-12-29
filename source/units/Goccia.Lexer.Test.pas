@@ -817,6 +817,10 @@ begin
   AssertIdentifierRaisesLexerError('\u200C', 'Invalid identifier escape');
   AssertIdentifierRaisesLexerError('\u200D', 'Invalid identifier escape');
   AssertIdentifierRaisesLexerError('\u{1F680}', 'Invalid identifier escape');
+  { ID_Start and ID_Continue without ID_Start, both new in Unicode 18.0.0 }
+  AssertTokenizesIdentifier('\uA7DD', #$A7DD);
+  AssertTokenizesIdentifier('a\u1ADE', 'a'#$1ADE);
+  AssertIdentifierRaisesLexerError('\u1ADE', 'Invalid identifier escape');
 end;
 
 procedure TLexerTests.TestCRIncrementsLineInWhitespace;

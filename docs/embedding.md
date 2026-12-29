@@ -33,11 +33,11 @@ gocciascript = { source = "frostney/GocciaScript", version = "^0.23.0", include 
 [compiler]
 default = "fpc"
 
-# The engine uses lwpt's cli and httpclient packages with Unicode strings, and does not compile without these defines.
+# The engine uses lwpt's httpclient package with Unicode strings, and does not compile without this define.
 [compiler.profiles.fpc]
 driver = "fpc"
 version = "3.3.1"
-args = ["-dCLI_UNICODE_STRINGS", "-dHTTPCLIENT_UNICODE_STRINGS"]
+args = ["-dHTTPCLIENT_UNICODE_STRINGS"]
 
 # The program without a snapshot, which the prebuild script below runs once to record one.
 [build.hello-recorder]
@@ -57,9 +57,11 @@ prebuild = { snapshot = { command = "instantfpc", args = [".lwpt/modules/goccias
 
 The engine is not written for the range, stack and assertion checks of a development build, so the flags turn them off in both modes. The snapshot is optional: without `hello-recorder`, `depends`, `prebuild` and the `-Fi` flag, the program works and [compiles its preludes](#prelude-snapshot) each time it creates an engine.
 
+`Goccia.Embed` and `Goccia.Sandbox.Host` do not use lwpt's `cli` package, so a program that does can keep that package's default strings. The units that do use it need `-dCLI_UNICODE_STRINGS` too, for the whole build: `Goccia.Application`, the `Goccia.CLI.*` units of `source/shared` and most units of `source/app`.
+
 A program compiled without lwpt needs the same defines and flags, for WebAssembly also `-dHTTPCLIENT_NO_SOCKETS` ([defines](webassembly.md#what-the-host-lacks)), and these paths:
 
-- units from `source/engine`, `source/units`, `source/shared` and `source/generated` (and `source/app` for `Goccia.CLI.*` helpers such as `TGocciaSandboxHost`), and from the `source` directories of lwpt's `semver`, `cli` and `httpclient` packages;
+- units from `source/engine`, `source/units`, `source/shared` and `source/generated` (and `source/app` for `Goccia.CLI.*` helpers), and from the `source` directories of the `semver` and `httpclient` packages of lwpt 1.1.0 or later (and of `cli` for the units above that use it);
 - includes from the same directories. `source/generated` holds each JS prelude of `source/engine/prelude` as a Pascal constant, an empty `Goccia.PreludeSnapshot.inc` and a version include with the last release's version, so a checkout compiles without a step before it (this repository's build writes a snapshot and a version include of its own, which FPC finds first);
 - the compiled resources of `source/generated` (`*.res`) in the unit output directory.
 
@@ -247,7 +249,7 @@ A `.cjs` entry is a Script whatever `SourceKind` says, and an import or export d
 
 `TGocciaRunResult.IsModule` reports the goal the run settled on. After the entry, `Run` runs the jobs the script queued, then its timers in due order on the virtual timer clock, each followed by its jobs (`Goccia.HostAPI` `RunEventLoop`; [ADR 0113](adr/0113-deterministic-virtual-timer-queue.md)), and waits for its `fetch` requests. Timers that keep starting timers end the run with an error at [the timer limit](errors.md#the-timer-limit), which each run has anew. An entry Module that is still waiting once nothing is left to settle it fails with `TypeError: await: Promise did not settle`, or, when one of its static imports waits for [a module that comes later](late-modules.md#a-run), with an error that names that module.
 
-An engine runs one entry at a time. `Run`, `RunArtifact`, `RunTests`, `RunBenchmarks` or one of [the steps' entries](running-in-steps.md) called while the engine runs an entry, for example from a [native function](#injecting-a-native-function), a [native module](#native-modules) factory or a [module provider](#provided-modules), runs nothing and changes nothing: it fails with the message `Run cannot be called while the engine runs an entry`, naming the method called, in `ErrorMessage` or `Err`. The outer entry goes on. To run other code from a callback, run it on another engine, on this thread ([Several Engines on One Thread](several-engines.md)) or on one of its own ([Threading](#threading)), as a nested sandbox run (`runScript`) does.
+An engine runs one entry at a time. `Run`, `RunArtifact`, `RunTests`, `RunBenchmarks` or one of [the steps' entries](running-in-steps.md) called while the engine runs an entry, for example from a [native function](#injecting-a-native-function), a [native module](#native-modules) factory or a [module provider](#provided-modules), runs nothing and changes nothing: it fails with the message `Run cannot be called while the engine runs an entry`, naming the method called, in `ErrorMessage` or `Err`. The outer entry goes on. To run other code from a callback, run it on another engine, on this thread ([Several Engines on One Thread](several-engines.md)), as a nested sandbox run (`runScript`) does, or on one of its own ([Threading](#threading)).
 
 ### Long-Lived Engine
 
@@ -262,6 +264,15 @@ Show(Engine.Run('session', 'x + limits.max'));               // 52
 ```
 
 (`Show` prints `ResultText`; `retries` and `limits` are injected in [Injecting Custom Globals](#injecting-custom-globals).) A Module's declarations stay in that module.
+
+### Running a Module Again
+
+<!-- search: run edited source again, hot reload, notebook, same file name -->
+A Module can run again under the same file name, with the same source or an edited one. Each run compiles and evaluates what it is given, whatever the name's extension is:
+
+- What it imports stays loaded and is not evaluated again. For its files, see [Module reload](engine/README.md#module-reload). A module that the engine's set-up imported before any run, such as a globals module's import of the program, has run already. The first run given its unchanged text, whatever its line ends are, does not evaluate it a second time and has no result value; the next one does.
+- A later `import` of its own address gets the latest run's module, not the file's text. The resolver still has to find that file. A module that imported an earlier one keeps that one, such as a module in a cycle with the entry. A run whose source does not parse leaves the module of the run before it in place. Any other failed run replaces it: a module that threw gives its error, one with an import that failed to load or link is loaded and linked again, and one that a limit or a stop request ended [loads from the file](#module-evaluations-an-abort-cut-short). One that ran to its end is a module like any other, even when the run failed after that, such as at the text of its result.
+- Functions, timers and promises that an earlier run left go on as they were, unless a later `Run` fails or a limit stops one: that [discards the pending work](#execution-limits) of all of them. What its module exported can be collected from the first run after it has ended, unless something imported the module: then it stays until the engine is destroyed, as every imported module does. The compiled code of each run stays that long too ([ADR 0139](adr/0139-a-reload-links-into-the-cached-module-record.md)).
 
 ### Reading Return Values
 
@@ -320,9 +331,9 @@ A `ShadowRealm` (with `Profile.ShadowRealm`) is a realm of its own inside the en
 ### Threading
 
 <!-- search: several threads, run scripts in parallel, concurrent, multithreaded, thread-safe, thread safety -->
-An engine belongs to the thread that made it, and a thread can have [several](several-engines.md); values never cross threads, and from another thread a host may only [release a handle](#handles-on-other-threads), stop an entry or wake the engine. Engines on different threads run in parallel: `GocciaRunner`, `GocciaTestRunner` and `GocciaBenchmarkRunner` run each file on a thread of its own with its own engine, and `TGocciaSandboxHost` runs each nested `runScript` on a new thread, passing the child's value back as text.
+An engine belongs to the thread that made it, and a thread can have [several](several-engines.md); values never cross threads, and from another thread a host may only [release a handle](#handles-on-other-threads), stop an entry or wake the engine. Engines on different threads run in parallel: `GocciaRunner`, `GocciaTestRunner` and `GocciaBenchmarkRunner` run each file on a thread of its own with its own engine.
 
-- The JIT compiles on one thread at a time: the thread that loaded `Goccia.VM`, until another thread calls `JitTakeThread` (`Goccia.VM`). The CLI hosts hand it to the first file thread that claims it. A host whose runs each get a thread of their own claims it for a run's thread with `JitClaimThread` (before the thread makes its engine; `False` when another thread holds the claim) and hands it back with `JitReleaseThread` once that engine is freed; it must not run script code on the previous holder meanwhile. Code on other threads runs in the interpreter and does not enter the JIT, from the thread's next engine or run on, so it runs as fast as with `GOCCIA_JIT=0`; `JitInterpretThread(True)` asks for that on the holder too. `TGocciaSandboxHost` runs a sandbox run on a thread of its own; with `CompileRootRuns` the root run's thread claims the JIT, while a nested `runScript` run's thread never does. `GocciaRunner --sandbox` leaves it off, so its runs are interpreted.
+- The JIT compiles on one thread at a time: the thread that loaded `Goccia.VM`, until another thread calls `JitTakeThread` (`Goccia.VM`). The CLI hosts hand it to the first file thread that claims it. A host whose runs each get a thread of their own claims it for a run's thread with `JitClaimThread` (before the thread makes its engine; `False` when another thread holds the claim) and hands it back with `JitReleaseThread` once that engine is freed; it must not run script code on the previous holder meanwhile. Code on other threads runs in the interpreter and does not enter the JIT, from the thread's next engine or run on, so it runs as fast as with `GOCCIA_JIT=0`; `JitInterpretThread(True)` asks for that on the holder too. `TGocciaSandboxHost.CompileRuns` claims it for a sandbox run and its nested runs. `GocciaRunner --sandbox` leaves it off, so its runs are interpreted.
 - The baseline JIT compiles a function after 20 entries (calls and loop back edges) by default. Each engine counts afresh. Installing intrinsics and preparing the host do not count. A host can set the process-wide threshold with `JitSetCompileThreshold` (`Goccia.VM`) before any engine runs code. `GOCCIA_JIT_HOT` in the environment wins over it.
 - The VM checks the native stack (`Goccia.Core` `NativeStackLow`) and throws `RangeError: Maximum call stack size exceeded` before it runs out, on any stack of 128 KiB or more. The check keeps 512 KiB free, or a quarter of a stack of 1 MiB or less (all but 768 KiB of one between that and 1.25 MiB). A smaller stack than 128 KiB is not supported: a script can still end the process there. The CLI hosts give a file thread a 64 MiB stack (`FILE_THREAD_STACK`), so native recursion reaches deeper there than on the main thread at the usual `ulimit -s` of 8 MiB.
 - `-dPRODUCTION` compiles `Goccia.NativeStackBounds` without Free Pascal's stack checking, and the VM may then use a thread's whole stack. Code compiled with stack checking raises `EStackOverflow` past the stack the Free Pascal runtime recorded for the thread: at most `ulimit -s` on Linux, and the executable's stack reserve on Windows, whatever the thread's size. Without `-dPRODUCTION` the VM's check therefore stops at that size too. A host that compiles its own units with stack checking has to keep its threads' stacks within that size: where the VM has gone deeper, a callback of the host raises `EStackOverflow`.
@@ -404,43 +415,21 @@ Settings choose the rest:
 ### Sandbox filesystem
 
 <!-- search: virtual files in memory, restrict file access -->
-`TGocciaSandboxHost` (`Goccia.CLI.SandboxHost`) runs a program over an in-memory filesystem, as `GocciaRunner`'s sandbox mode does: each run gets a thread and an engine of its own, imports and data files come from the virtual filesystem, and scripts see the import-only `"fs"`, `"goccia"` and `goccia:search` [sandbox modules](built-ins.md#sandbox-modules). (`TGocciaEngine.Sandbox` gives such a filesystem to an engine that the embedder makes itself, before its host is prepared.) The embedder fills `Host.Context.Fs` (a `TSandboxVirtualFileSystem`) before the run.
+`TGocciaSandboxHost` (`Goccia.Sandbox.Host`) runs programs over files that it holds in memory, without a unit of the command line: imports, data files and the script's `"fs"` see those files and none of the machine's. [Running Programs over Files in Memory](sandbox-host.md) has the whole of it, from quotas and read-only paths to nested runs and the list of what a run changed.
 
 ```pascal
 Host := TGocciaSandboxHost.Create(DEFAULT_SANDBOX_BYTE_QUOTA, DEFAULT_SANDBOX_NODE_QUOTA);
 try
   Host.TimeoutMilliseconds := 5000;
-  Host.Context.Fs.MakeDirectory('/data', True);
-  Host.Context.Fs.WriteAllText('/data/input.json', '{"items": [1, 2, 3]}');
-  Host.Context.Fs.MakeDirectory('/out');
-  Host.Context.Fs.AddReadOnlyPath('/data');
-  Host.Context.Fs.WriteAllText('/main.js',
-    'import fs from "fs";' + LineEnding +
-    'const input = JSON.parse(fs.readFileSync("/data/input.json", "utf8"));' + LineEnding +
-    'fs.writeFileSync("/out/sum.txt", String(input.items.reduce((a, b) => a + b, 0)));');
-  Host.CaptureBaseline;
+  Host.Context.Fs.WriteAllText('/main.js', 'import fs from "fs"; fs.writeFileSync("/sum.txt", String(1 + 2 + 3));');
   RunResult := Host.Run('/main.js');
-  // RunResult.Ok, RunResult.FailureKind, RunResult.Output (the console's lines)
-  WriteLn(Host.Context.Fs.ReadAllText('/out/sum.txt'));  // 6
-  WriteLn(Host.DiffText(sdfUnified));                    // unified diff against the baseline
+  WriteLn(Host.Context.Fs.ReadAllText('/sum.txt'));  // 6
 finally
   Host.Free;
 end;
 ```
 
-`AddReadOnlyPath` makes a path and everything under it read-only, whether or not it exists yet: an `fs` call that would change something there fails with an `Error` whose `code` is `"EROFS"` ([Sandbox filesystem errors](errors.md#sandbox-filesystem-errors), [ADR 0144](adr/0144-read-only-paths-are-enforced-by-the-virtual-filesystem.md)). Mark paths after filling them, because the marks refuse the embedder's writes too. `RootCapabilities` is the root run's capability set (`TGocciaCapabilities.None` by default); a nested `runScript` inherits its parent's set and at most the time its parent has left. `OnConfigureEngine` sets up each run's `TGocciaEngine` (profile, settings, audit) before it runs, on that run's own thread. [Sandbox run outcomes](#sandbox-run-outcomes) lists how `Run` reports the ways a run ends.
-
-The third constructor argument is an optional `TSandboxFsClock` that stamps every file of the host's filesystem and of every isolated nested run; `nil` reads the wall clock, and the host does not own it. `TGocciaSandboxFsHostClock.Create(TGocciaHostEnvironment.DeterministicClock)` stamps every file with the epoch, in step with an engine that uses the [deterministic profile](host-environment.md#deterministic-profile); `GocciaRunner --deterministic` does this in sandbox mode.
-
-### Sandbox run outcomes
-
-`Run` returns a `TGocciaSandboxRunResult` whose `FailureKind` tells a script error, a resource ceiling, a timeout and a host error apart (`SandboxFailureKindName`). A host error (`sfkHostError`) is a run the host could not carry out, such as one whose `OnConfigureEngine` raised an exception, or a run the embedder stopped. `Run` raises an exception only for an audit the sink could not take.
-
-- **The embedder's abort.** An abort handle that `OnConfigureEngine` captures ([Aborting a Run from Another Thread](#aborting-a-run-from-another-thread)) stops that run, which `Run` returns as `sfkHostError` with the abort's message, so the embedder that requested it decides what it was.
-- **The embedder's ceiling.** A native the embedder installs can end the run at a ceiling of its own, such as its native memory budget, with `SandboxCeiling(Msg)` (`Goccia.Sandbox`), as the sandbox's own natives end it at the nesting depth: past every handler, reported as `sfkResourceLimit` with `Msg`.
-- **A failed audit.** An audit sink that cannot take an event makes `Run` raise `EGocciaCapabilityAuditDeliveryError` instead of returning a result, whether the sink is the run's own or a `runScript` or shell child's. The sandbox tells the two apart: `TGocciaEngine.AuditDeliveryFailed` covers only that engine's own sink, and `TakeSandboxAuditFailure` a child's.
-
-The first cause that ends a run stays its cause. A ceiling after a failed audit changes nothing. Neither does an audit or a ceiling while the work of a run that already ended is discarded, whether the run was stopped, even by a request that came after its last check, or failed with a script error.
+`Host.Attach(Engine)` gives the files to an engine that the host makes and keeps itself.
 
 ## Console Output Capture
 
@@ -739,7 +728,7 @@ Engine.AuditSink := Log.Record_;
 | `ErrorFile`, `ErrorLine`, `ErrorColumn` | Where it was made: the first frame of its stack, or where the source was rejected (`ErrorLine` 0 when unknown); for a limit the host environment module spent, that module's file |
 | `ErrorStack` | The stack it was made with |
 | `ErrorSuggestion` | The parser's or the host's suggestion |
-| `ErrorResolvedPath` | For a static import that failed to load, the path its resolution tried |
+| `ErrorResolvedPath` | For a static import that failed to load, the path its resolution tried, or the address for a relative import in a virtual module |
 
 ```pascal
 if not R.Ok then
@@ -835,8 +824,8 @@ nothing. A use of `Values` that runs script is stopped by the handle too, and le
 one of its limits, which it then reports. A cancelled run has no completion value. The handle holds nothing of the engine once its run ended, so the requesting thread and the engine's
 thread may each release their reference whenever they are done with it.
 A run with an armed handle keeps the JIT: compiled code polls the handle at its back edges and after each native call ([ADR 0276](adr/0276-compiled-code-keeps-a-runs-limits.md)). The handle has expired by the time `RunTests` or
-`RunBenchmarks` runs. A nested sandbox run another thread executes does not see the request; the caller observes it
-when that run returns. `TGocciaSandboxHost` returns a cancelled run as a result ([Sandbox run outcomes](#sandbox-run-outcomes)).
+`RunBenchmarks` runs. A request reaches the nested sandbox run that executes inside the
+entry too, and ends both. `TGocciaSandboxHost` returns a cancelled run as a result ([Outcomes](sandbox-host.md#outcomes)).
 The compile of the entry, of a module it imports and of a `goccia:ast` parse looks at the request as it looks at the
 deadline ([Timeout](#timeout)), and a request that arrives before the deadline is reported as `gaHostAbort`. Custom
 blocking native functions can reach the abort only when they return or encounter an engine checkpoint. [ADR 0198](adr/0198-an-abort-handle-belongs-to-the-next-run.md) records the design.
@@ -926,7 +915,7 @@ Every application in `source/app` embeds the engine through `TGocciaEngine`, exc
 
 ## Application Base Class
 
-`TGocciaApplication` (`Goccia.Application`) gives a host application the standard lifecycle without a CLI dependency: `RunApplication` creates it, calls `Execute`, routes an exception to the virtual `HandleError`, and returns the exit code (0 success, 1 error, 2 for a `TCLIUsageError`).
+`TGocciaApplication` (`Goccia.Application`) gives a host application the standard lifecycle without the command-line layer of `source/app` (it takes `TCLIUsageError` and its exit code from lwpt's `cli` package, so it needs [`-dCLI_UNICODE_STRINGS`](#building-an-embedding)): `RunApplication` creates it, calls `Execute`, routes an exception to the virtual `HandleError`, and returns the exit code (0 success, 1 error, 2 for a `TCLIUsageError`).
 
 ```pascal
 type
