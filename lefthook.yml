@@ -28,7 +28,10 @@ pre-commit:
       run: npx tsx scripts/check-doc-duplication.ts
     check-doc-length:
       glob: "**/*.md"
-      run: npx tsx scripts/check-doc-length.ts
+      # A file the commit grows keeps 40 lines under its limit, as pr.yml checks. A merge is compared with the branch it
+      # takes in, as pr.yml compares a pull request's merge commit with its base, so main's own growth is not counted.
+      # Unquoted: lefthook before 2.2.4 passes inner double quotes to sh on Windows unescaped. Both revisions are one word.
+      run: npx tsx scripts/check-doc-length.ts --base $(git rev-parse -q --verify MERGE_HEAD || echo HEAD)
     check-conformance-claims:
       glob: "**/*.{md,mdx,ts,tsx,mts,js,jsx,mjs,cjs,json,yml,yaml,sh,ps1,txt}"
       run: npx tsx scripts/check-conformance-claims.ts
