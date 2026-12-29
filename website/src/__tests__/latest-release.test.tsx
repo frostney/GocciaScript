@@ -1,13 +1,15 @@
 import { expect, spyOn, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { LatestRelease } from "@/components/latest-release";
+import manifest from "@/generated/vendor-manifest.json";
 import {
   fetchLatestRelease,
   type ReleaseInfo,
   releaseHighlights,
 } from "@/lib/github";
-import { builtInRelease } from "@/lib/latest-release";
+import { builtInRelease, latestRelease } from "@/lib/latest-release";
 import { releaseText, statusText } from "@/lib/release-text";
+import type { VendorManifest } from "@/lib/vendor-manifest";
 import { onTheDayOfTheFixtures } from "./today-fixture";
 
 onTheDayOfTheFixtures();
@@ -25,7 +27,7 @@ const NOTES = `## [0.23.0] - 2026-12-28
 
 - A Pascal host can make any number of engines on one thread.
 
-#### Fixed
+#### Fixed: ranges
 
 - \`goccia:semver\` gives node-semver's answers.
 
@@ -87,18 +89,12 @@ test("a release has its year in another year, and its status before 1.0", () => 
 });
 
 test("a page does not wait for a GitHub that never answers", async () => {
-  const timeout = spyOn(AbortSignal, "timeout").mockReturnValue(
-    AbortSignal.abort(),
+  const fetched = spyOn(globalThis, "fetch").mockReturnValue(
+    new Promise<Response>(() => {}),
   );
-  const fetched = spyOn(globalThis, "fetch").mockImplementation(
-    ((_url: string, init?: RequestInit) =>
-      new Promise((_resolve, reject) => {
-        if (init?.signal?.aborted) reject(init.signal.reason);
-      })) as typeof fetch,
-  );
-  expect(await fetchLatestRelease()).toBeNull();
+  const release = await latestRelease(1);
   fetched.mockRestore();
-  timeout.mockRestore();
+  expect(release).toEqual(builtInRelease(manifest as VendorManifest));
 });
 
 test("without GitHub, the site names the release it was built with", () => {

@@ -33,7 +33,7 @@ export type ReleaseInfo = {
 
 /** The part of a release's notes with what someone who upgrades has to know. It
  *  and the fixes are no news about what the release can do. */
-const NOT_NEWS = /^(?:fixed|fixes|upgrade notes)$/i;
+const NOT_NEWS = /^(?:fixed|fixes|upgrade notes)\b/i;
 
 /** The headings under "Highlights" in a release's notes. The notes are written
  *  for each release, so a page that shows these needs no change for one. */
@@ -61,8 +61,6 @@ export async function fetchLatestRelease(): Promise<ReleaseInfo | null> {
   try {
     const res = await fetchFromGitHub("releases/latest", {
       next: { revalidate: 1800 },
-      // A page waits for this only when no answer is stored yet.
-      signal: AbortSignal.timeout(3000),
     });
     if (!res.ok) return null;
     const data = (await res.json()) as {
