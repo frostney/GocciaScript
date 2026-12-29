@@ -7,6 +7,10 @@ import {
   releaseHighlights,
 } from "@/lib/github";
 import { builtInRelease } from "@/lib/latest-release";
+import { releaseText, statusText } from "@/lib/release-text";
+import { onTheDayOfTheFixtures } from "./today-fixture";
+
+onTheDayOfTheFixtures();
 
 // The start of the notes of 0.23.0, with its line ends as GitHub sends them.
 const NOTES = `## [0.23.0] - 2026-12-28
@@ -63,6 +67,38 @@ test("the latest release has the version, the day and the notes from GitHub", as
   expect(html).toContain("Version 0.23.0, released on 28 December");
   for (const highlight of HIGHLIGHTS) expect(html).toContain(highlight);
   expect(html).toContain('href="https://example.test/0.23.0"');
+});
+
+test("a release has its year in another year, and its status before 1.0", () => {
+  const release = (tagName: string, publishedAt: string): ReleaseInfo => ({
+    tagName,
+    name: null,
+    htmlUrl: "",
+    publishedAt,
+    assets: [],
+    highlights: [],
+  });
+  expect(releaseText(release("0.9.0", "2025-10-01T00:00:00Z"))).toBe(
+    "Version 0.9.0, released on 1 October 2025",
+  );
+  expect(statusText(release("0.9.0", ""))).toContain("pin a version");
+  expect(statusText(release("1.0.0", ""))).toBeNull();
+  expect(statusText(null)).toBeNull();
+});
+
+test("a page does not wait for a GitHub that never answers", async () => {
+  const timeout = spyOn(AbortSignal, "timeout").mockReturnValue(
+    AbortSignal.abort(),
+  );
+  const fetched = spyOn(globalThis, "fetch").mockImplementation(
+    ((_url: string, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        if (init?.signal?.aborted) reject(init.signal.reason);
+      })) as typeof fetch,
+  );
+  expect(await fetchLatestRelease()).toBeNull();
+  fetched.mockRestore();
+  timeout.mockRestore();
 });
 
 test("without GitHub, the site names the release it was built with", () => {

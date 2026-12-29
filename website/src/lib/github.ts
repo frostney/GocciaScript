@@ -61,6 +61,8 @@ export async function fetchLatestRelease(): Promise<ReleaseInfo | null> {
   try {
     const res = await fetchFromGitHub("releases/latest", {
       next: { revalidate: 1800 },
+      // A page waits for this only when no answer is stored yet.
+      signal: AbortSignal.timeout(3000),
     });
     if (!res.ok) return null;
     const data = (await res.json()) as {

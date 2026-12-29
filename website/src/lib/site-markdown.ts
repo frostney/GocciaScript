@@ -57,7 +57,12 @@ import {
 } from "@/lib/performance-view";
 import { HOME_INTRO, HOME_TITLE } from "@/lib/positioning";
 import { linkServedLogo } from "@/lib/readme-logo";
-import { ALL_WAYS, releaseNotesLink, releaseText } from "@/lib/release-text";
+import {
+  ALL_WAYS,
+  releaseNotesLink,
+  releaseText,
+  statusText,
+} from "@/lib/release-text";
 import {
   ABOUT_TEST262,
   CHECKS_TITLE,
@@ -253,6 +258,7 @@ const releaseLines = (release: ReleaseInfo | null): string[] => [
   ...(release && release.highlights.length > 0
     ? [list(release.highlights), ""]
     : []),
+  ...[statusText(release)].flatMap((status) => (status ? [status, ""] : [])),
   link(releaseNotesLink(release)),
   "",
 ];

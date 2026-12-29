@@ -3,9 +3,9 @@ import { List, ListItem } from "@astryxdesign/core/List";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import type { ReactNode } from "react";
-import { TextLink } from "@/components/page-section";
+import { Prose, TextLink } from "@/components/page-section";
 import type { ReleaseInfo } from "@/lib/github";
-import { releaseNotesLink, releaseText } from "@/lib/release-text";
+import { releaseNotesLink, releaseText, statusText } from "@/lib/release-text";
 
 /** The latest release: its version, its day, what is new in it, and its notes.
  *  `children` are more links. */
@@ -17,6 +17,7 @@ export function LatestRelease({
   children?: ReactNode;
 }) {
   const notes = releaseNotesLink(release);
+  const status = statusText(release);
   return (
     <VStack gap={3}>
       {release && (
@@ -31,6 +32,7 @@ export function LatestRelease({
           ))}
         </List>
       )}
+      {status && <Prose>{status}</Prose>}
       <HStack gap={6} wrap="wrap">
         <TextLink href={notes.href}>{notes.label}</TextLink>
         {children}

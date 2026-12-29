@@ -1,5 +1,6 @@
 import {
   GITHUB_RELEASES_URL,
+  isPreStable,
   type ReleaseInfo,
   versionOfTag,
 } from "@/lib/github";
@@ -14,6 +15,11 @@ export function releaseText(release: ReleaseInfo): string {
     ? `${version}, released on ${dayIn(release.publishedAt)}`
     : version;
 }
+
+export const statusText = (release: ReleaseInfo | null) =>
+  isPreStable(release)
+    ? "It is pre-1.0: options and the host API can change between releases, so pin a version."
+    : null;
 
 export const releaseNotesLink = (release: ReleaseInfo | null) => ({
   href: release?.htmlUrl ?? `${GITHUB_RELEASES_URL}/latest`,
