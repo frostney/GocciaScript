@@ -428,7 +428,7 @@ destination it refuses is audited, as a `net.fetch` deny
 whose deadline passed, and while a request is in flight it waits for it before firing timers: the engine's timers do not
 keep real time, so an `AbortSignal.timeout` timer would otherwise abort the request as soon as the loop went idle.
 The wait wakes at a signal's deadline and at the run's timeout. A timer that is due while a request is in flight
-fires after the request settles.
+fires after the request settles, but a request that a [host's function](../embedding.md#a-function-that-answers) answers delays none.
 
 ### Coverage
 
@@ -444,7 +444,7 @@ own tracker, merged into the run's by location when the file ends.
 
 ### Read capability
 
-The read capability judges the run's module graph as GocciaScript's loader does ([ADR 0122](../adr/0122-unified-capability-model.md)): a deny wins; a literal import inside the project the host named (`ProjectRoot`, outside its `.goccia` cache) or inside the package a literal bare import resolved in needs no grant; anything else, a computed
+The read capability judges the run's module graph as GocciaScript's loader does ([ADR 0122](../adr/0122-unified-capability-model.md)): a deny wins; a literal import inside the project the host named (`ProjectRoot`, outside its `.goccia` cache) or inside the `node_modules` package a literal bare import resolved in (that package's own files' literal imports too) needs no grant; anything else, a computed
 `import()` specifier included, needs a read grant. `Goccia.HostAPI` sets the resolver's probe guard, so every candidate
 path is judged before the host is asked whether it exists, then judges the file the request resolved to. A refusal
 throws `PermissionDenied` naming the specifier as written, with the host path and the grant in the host's
@@ -512,15 +512,15 @@ engine that is given the sandbox context (`Goccia.Sandbox`): its modules and dat
 virtual filesystem (`Goccia.Modules` `SetFileReadHook`), and `prelude/sandbox.js` installs the `fs`, `goccia` and
 `goccia:search` modules over `Goccia.Sandbox`'s natives.
 
-A nested run (`runScript`, or the shell's `goccia`) runs in an engine of its own on the same thread,
-inside the native's call. The child inherits its caller's capabilities, at most the time its
-caller has left, and under `--deterministic` a random stream forked from its caller's. Its completion value comes
-back encoded as text (primitives, arrays and own data properties, cycles cut) and is decoded in the caller's realm.
-A child's error reaches its caller with the location only: no code frame and none of the host's suggestions.
+A nested run (`runScript`, or the shell's `goccia`) runs in an engine of its own on the same thread, inside the native's
+call. It has its caller's capabilities, a part of the time, instructions and memory its caller has left
+([ADR 0400](../adr/0400-the-time-and-instructions-of-nested-sandbox-runs-are-their-caller-s.md)), and under `--deterministic`
+a random stream forked from its caller's. Its value comes back encoded as text (primitives, arrays, own data properties,
+cycles cut) for the caller's realm to decode, and its error with the location only: no code frame, no host suggestions.
 
-The child has its own heap, so a collection in it frees nothing of its caller's. When its event loop runs out of
-work while a `FinalizationRegistry` cell still waits on its target, the engine collects once, so a caller's cleanup that
-came due during a nested run still runs.
+The child has its own heap: its collections free nothing of its caller's, which is collected only before the child would
+be refused memory. When its event loop runs out of work while a `FinalizationRegistry` cell still waits on its target,
+the engine collects once, so a caller's cleanup that came due during a nested run still runs.
 
 ### Module reload
 

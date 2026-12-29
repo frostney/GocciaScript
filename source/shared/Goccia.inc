@@ -113,8 +113,8 @@
 {$ENDIF}
 {$ENDIF}
 
-{ RegExp embeds Unicode Character Database property tables so
-  \p Unicode property escapes resolve when system ICU is unavailable. }
+{ RegExp embeds Unicode Character Database property tables, which \p Unicode
+  property escapes and identifiers read before they ask the system ICU. }
 {$IFNDEF GOCCIA_REGEXP_NO_EMBEDDED_UCD}
 {$DEFINE GOCCIA_REGEXP_EMBEDDED_UCD}
 {$ENDIF}

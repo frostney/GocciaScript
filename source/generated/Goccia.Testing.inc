@@ -982,12 +982,13 @@ const
     '    put(test.only, ''for'', makeFor(''test.for'', (title, fn) => test.only(title, fn), ''test''));'#10 +
     '    put(test.todo, ''for'', makeFor(''test.for'', (title) => test.todo(title), ''todo''));'#10 +
     ''#10 +
-    '    // a hook is any callable, a callable Proxy included'#10 +
+    '    // a hook is any callable, a callable Proxy included; one registered once the tests run (in a test or another hook)'#10 +
+    '    // is never called, as in Vitest 4.1.10'#10 +
     '    function hook(kind) {'#10 +
     '      return (...args) => {'#10 +
     '        requireExactly(args, 1, kind);'#10 +
     '        if (typeof arg(args, 0) !== ''function'') throw new TypeError(`${kind} expects a function argument`);'#10 +
-    '        append(current[kind], arg(args, 0));'#10 +
+    '        if (registration === ''open'') append(current[kind], arg(args, 0));'#10 +
     '      };'#10 +
     '    }'#10 +
     '    const beforeAll = hook(''beforeAll''), afterAll = hook(''afterAll'');'#10 +
@@ -4693,9 +4694,10 @@ const
     '      }'#10 +
     '      if (suite.runMode === ''run'' && c.length > 0 && !running) suite.runMode = ''skip'';'#10 +
     '    }'#10 +
-    '    async function runHooks(list) {'#10 +
+    '    // a suite''s beforeAll hooks in the order they were registered, its afterAll hooks (lastFirst) in the reverse order'#10 +
+    '    async function runHooks(list, lastFirst) {'#10 +
     '      for (let i = 0; i < list.length; i++) {'#10 +
-    '        const fn = list[i];'#10 +
+    '        const fn = list[lastFirst ? list.length - 1 - i : i];'#10 +
     '        let r;'#10 +
     '        // a hook that throws: what it queued goes with it, before any of it runs'#10 +
     '        try { r = fn(); } catch (e) { discardPendingWork(); throw e; }'#10 +
@@ -4965,7 +4967,7 @@ const
     '        const items = suite.children;'#10 +
     '        // a failed beforeAll skips the suite''s tests and its descendants'' tests'#10 +
     '        if (!skipAll) {'#10 +
-    '          const u = await runUnit(() => runHooks(suite.beforeAll), false);'#10 +
+    '          const u = await runUnit(() => runHooks(suite.beforeAll, false), false);'#10 +
     '          if (unitFailed(u)) { hookFailure(''beforeAll'', suite, u); skipAll = true; }'#10 +
     '        }'#10 +
     '        for (let ii = 0; ii < items.length; ii++) {'#10 +
@@ -5133,7 +5135,8 @@ const
     '          const afterHooks = chainHooks(suite, ''afterEach'');'#10 +
     '          const afterError = await runEachHooks(afterHooks);'#10 +
     '          if (afterError !== NONE) fail(''Callback threw an exception: '' + describeThrown(afterError));'#10 +
-    '          const fins = finishedHooks; finishedHooks = null;'#10 +
+    '          // the last registered first, as the afterEach hooks (chainHooks)'#10 +
+    '          const fins = ArrayPrototypeReverse(finishedHooks); finishedHooks = null;'#10 +
     '          for (let fi = 0; fi < fins.length; fi++) {'#10 +
     '            const fn = fins[fi];'#10 +
     '            try { await fn(); } catch (e) {'#10 +
@@ -5172,7 +5175,7 @@ const
     '        }'#10 +
     '        if (!skipAll) {'#10 +
     '          // what the file''s own afterAll leaves runs once the report is done'#10 +
-    '          const u = await runUnit(() => runHooks(suite.afterAll), suite !== root && suite.afterAll.length > 0);'#10 +
+    '          const u = await runUnit(() => runHooks(suite.afterAll, true), suite !== root && suite.afterAll.length > 0);'#10 +
     '          if (unitFailed(u)) hookFailure(''afterAll'', suite, u);'#10 +
     '        }'#10 +
     '        return runnable;'#10 +

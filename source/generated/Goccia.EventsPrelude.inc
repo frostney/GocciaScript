@@ -612,6 +612,7 @@ const
     '    return {'#10 +
     '      __proto__: null, isAbortSignal: signals.isAbortSignal, onAbort: signals.onAbort, isAborted: signals.isAborted,'#10 +
     '      expireTimeouts: signals.expireTimeouts, abortReason: signals.abortReason, signalRemaining: signals.signalRemaining,'#10 +
+    '      newSignal: () => createSignal(), abortSignal: (s, reason) => signalAbort(s, reason),'#10 +
     '      errorState,'#10 +
     '      // the trusted error event "report an exception" fires at the global'#10 +
     '      errorEvent: (r) => new ErrorEventSlots(new EventSlots(ObjectCreate(ErrorEvent.prototype), ''error'', false, true, false), r),'#10 +
@@ -835,6 +836,9 @@ const
     '  shared.expireTimeouts = (list) => force(group).expireTimeouts(list);'#10 +
     '  shared.abortReason = (s) => force(group).abortReason(s);'#10 +
     '  shared.signalRemaining = (s) => force(group).signalRemaining(s);'#10 +
+    '  // a signal of the engine''s own, for a fetch handler (Goccia.FetchHandler), and its abort'#10 +
+    '  shared.newSignal = () => force(group).newSignal();'#10 +
+    '  shared.abortSignal = (s, reason) => force(group).abortSignal(s, reason);'#10 +
     '  shared.EventTarget = EventTarget;'#10 +
     '  shared.runtimeGlobals.push(''EventTarget'', ''Event'', ''CustomEvent'', ''ErrorEvent'', ''PromiseRejectionEvent'', ''AbortController'', ''AbortSignal'', ''reportError'');'#10 +
     '})'#10;

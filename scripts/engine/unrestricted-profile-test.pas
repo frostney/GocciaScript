@@ -42,6 +42,8 @@ const
   Emoji: UnicodeString = #$D83D#$DE00;   { U+1F600: four bytes in UTF-8, two UTF-16 code units }
   Copyright: UnicodeString = #$00A9;     { two bytes in UTF-8 }
   Snowman: UnicodeString = #$2603;       { three bytes in UTF-8 }
+  ClosedOmega: UnicodeString = #$A7DD;   { ID_Start, new in Unicode 18.0.0 }
+  GraveDot: UnicodeString = #$1ADE;      { ID_Continue and not ID_Start, new in Unicode 18.0.0 }
 
 var
   Failures, Runs: Integer;
@@ -302,6 +304,13 @@ begin
     '!SyntaxError | Unexpected character: ' + Snowman + ' @1:7',
     '!SyntaxError | Unexpected character: ' + Snowman + ' @1:7',
     '!SyntaxError | Unexpected character: ' + Snowman + ' @1:7', '1', '1', '1', '1');
+  Add('identifier of new characters', 'case.js', 'const ' + ClosedOmega + GraveDot + ' = 1; ' + ClosedOmega + GraveDot,
+    swNone, '1', '1', '1', '1', '1', '1', '1', '1');
+  Add('new combining mark as an identifier', 'case.js', 'const ' + GraveDot + ' = 1; ' + GraveDot, swNone,
+    '!SyntaxError | Unexpected character: ' + GraveDot + ' @1:7',
+    '!SyntaxError | Unexpected character: ' + GraveDot + ' @1:7',
+    '!SyntaxError | Unexpected character: ' + GraveDot + ' @1:7',
+    '!SyntaxError | Unexpected character: ' + GraveDot + ' @1:7', '1', '1', '1', '1');
   Add('identifier after a string', 'case.js', 'const s = "' + Emoji + '"; const ' + Emoji + ' = 1; ' + Emoji, swNone,
     '!SyntaxError | Unexpected character: ' + Emoji + ' @1:23',
     '!SyntaxError | Unexpected character: ' + Emoji + ' @1:23',

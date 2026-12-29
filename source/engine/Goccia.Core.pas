@@ -364,6 +364,59 @@ threadvar
     would take the heap past it collects, tests again and is refused; 0 none. Each thread's engine its own: a
     runner's workers run files with different limits side by side (an agent's thread takes its starter's) }
   HeapCeiling: Int64;
+type
+  { one engine's part in a memory limit that holds for several: for an engine and all that run inside its calls, at
+    every depth. Of such engines one at a time runs. What the others hold is noted when the thread leaves them
+    (HeapLeaves) and taken off the limit of the next one when it gets the thread (HeapReturns), so each may take what
+    is free at the time, and an engine that a callback of an inner one calls may too. An engine that waits is collected
+    before one of the others is refused memory (HeapMakeRoom). Inner shares are freed before outer ones, each after its
+    engine }
+  THeapShare = class
+  private
+    FOuter: THeapShare;
+    { the engine's own limit, 0 while it has none; what it holds; and what it and the shares inside it hold }
+    FLimit, FHeld, FWhole: Int64;
+    { the outermost share, and the shares of its engines from its FNewest on, each FOlder made before }
+    FFirst, FNewest, FOlder: THeapShare;
+    { for HeapCollectWaiting while the engine waits: the engine as Goccia.EngineSwitch knows it, nil once it has been
+      collected, and when it waits where it cannot be (HeapRestsAt) }
+    FWaiting: TObject;
+    procedure Hold(Bytes: Int64);
+    function Room: Int64;
+  public
+    { inside AOuter's engine; nil: no engine's }
+    constructor Create(AOuter: THeapShare);
+    destructor Destroy; override;
+  end;
+
+{ the engine's memory limit from here on: HeapCeiling, within what the engine's share leaves it, and the nursery's bound
+  under that }
+procedure HeapLimitTo(Limit: Int64);
+{ the ceiling that Limit would give the engine }
+function HeapLimitWithin(Limit: Int64): Int64;
+{ the engine's share, nil for none }
+function HeapShare: THeapShare;
+procedure SetHeapShare(Share: THeapShare);
+{ for Goccia.EngineSwitch: the thread leaves the engine, AEngine, for another one, and gets back to it }
+procedure HeapLeaves(AEngine: TObject);
+procedure HeapReturns;
+{ collects the engine, which only has the thread for that, whatever it holds }
+procedure HeapCollect;
+{ whether Bytes more fit under HeapCeiling, after collections of the engines that wait under the same limit, one after
+  another until they do: their garbage is no reason to refuse this one, whose own values stay where they are }
+function HeapMakeRoom(Bytes: Int64): Boolean;
+threadvar
+  { TempTop + 1 in a native whose values are all rooted, so that the engine can be collected while another one has the
+    thread; 0 for nowhere. Only such a native sets it, for its own call. The thread is at that place, and in no call
+    further in, while TempTop is what it was: a call that a host makes from there roots the async context first
+    (Goccia.Handles' StartUse). One that opens an entry roots nothing, but then no native runs, and this is 0 }
+  HeapRestsAt: Integer;
+var
+  { HeapCollect in an engine that waits (FWaiting), from Goccia.EngineSwitch }
+  HeapCollectWaiting: procedure(AEngine: TObject) = nil;
+{ whether what the engine holds is within HeapCeiling, after a full collection when it is not yet: the caller's values
+  stay rooted }
+function HeapWithinCeiling: Boolean;
 { the old generation and the nursery's used part (Goccia.gc.bytesAllocated) }
 function HeapUsedBytes: Int64;
 { every byte the heap has allocated since HeapInit, garbage included (a CLI report's allocatedDuringRunBytes) }
@@ -412,7 +465,8 @@ const
   (HeapPermanentBytes), and shapes with the key, flag and hash arrays they own, freed with their prototype or, for a
   dictionary shape, its object. Delta is what was allocated (negative: freed). A charge that takes the heap over
   HeapCeiling asks for a collection: the next nursery allocation runs it; a permanent charge that alone passes the
-  ceiling, which no collection can undo, marks the refusal at once (GCLimitHook). Never collects or allocates }
+  ceiling, which no collection of the engine can undo, marks the refusal at once (GCLimitHook), once the engines that
+  wait under the same limit have made what room they can. Never collects the engine or allocates }
 procedure HeapNativeCharge(Delta: Int64; Permanent: Boolean);
 function HeapNativeBytes: Int64;
 function HeapPermanentBytes: Int64;
@@ -758,7 +812,8 @@ function InterLockedExchange64(var Target: Int64; Source: Int64): Int64;
 {$ENDIF}
 
 { ---- file paths ---- }
-{ S names a file from the root: a leading /, and on Windows a leading \ or a drive (C:\ or C:/) }
+{ S names a file from the root: a leading /, on Windows a leading \, and there and on WASI a drive (C:\ or C:/), since
+  a WASI host on Windows can preopen a directory under such a name }
 function IsAbsoluteFilePath(const S: UnicodeString): Boolean;
 
 { ---- memory from the system ---- }
@@ -925,9 +980,12 @@ begin
   if S = '' then Exit(False);
   Result := S[1] = '/';
   {$IFDEF MSWINDOWS}
+  Result := Result or (S[1] = '\');
+  {$ENDIF}
+  {$IF DEFINED(MSWINDOWS) OR DEFINED(WASI)}
   if not Result then
-    Result := (S[1] = '\') or ((Length(S) >= 3) and (S[2] = ':') and (S[3] in ['\', '/']) and
-      (((S[1] >= 'A') and (S[1] <= 'Z')) or ((S[1] >= 'a') and (S[1] <= 'z'))));
+    Result := (Length(S) >= 3) and (S[2] = ':') and (S[3] in ['\', '/']) and
+      (((S[1] >= 'A') and (S[1] <= 'Z')) or ((S[1] >= 'a') and (S[1] <= 'z')));
   {$ENDIF}
 end;
 
@@ -1586,6 +1644,7 @@ begin
     begin
       CollectMinor;
       if OldCellCollects(OldSize) then CollectMajor;
+      if OverCeiling(OldSize) then HeapMakeRoom(OldSize);
     end;
     Result := AllocOld(Size, Kind);
     { the room the nursery's bound was fitted to is smaller by the cell }
@@ -1913,6 +1972,130 @@ begin
   NurseryLimit := Lim;
 end;
 
+threadvar
+  { HeapLimitTo's limit }
+  HeapLimit: Int64;
+  SharedLimit: THeapShare;
+
+{ what the engine holds of its limit, without the shared blocks: they count in every engine, and once for all of them }
+function HeapHeldBytes: Int64;
+begin
+  Result := HeapUsedBytes;
+  Result := Result + HeapChargedExternalBytes - HeapExternalBytes;
+end;
+
+constructor THeapShare.Create(AOuter: THeapShare);
+begin
+  inherited Create;
+  FOuter := AOuter;
+  if AOuter = nil then FFirst := Self else FFirst := AOuter.FFirst;
+  FOlder := FFirst.FNewest;
+  FFirst.FNewest := Self;
+end;
+
+destructor THeapShare.Destroy;
+begin
+  Hold(0);
+  FFirst.FNewest := FOlder;
+  inherited Destroy;
+end;
+
+procedure THeapShare.Hold(Bytes: Int64);
+var Share: THeapShare; More: Int64;
+begin
+  More := Bytes - FHeld;
+  FHeld := Bytes;
+  Share := Self;
+  while Share <> nil do
+  begin
+    Inc(Share.FWhole, More);
+    Share := Share.FOuter;
+  end;
+end;
+
+{ the most that the engine may hold: what the others leave of each limit that it is under }
+function THeapShare.Room: Int64;
+var Share: THeapShare;
+begin
+  Result := High(Int64);
+  Share := Self;
+  while Share <> nil do
+  begin
+    if (Share.FLimit > 0) and (Share.FLimit - Share.FWhole + FHeld < Result) then
+      Result := Share.FLimit - Share.FWhole + FHeld;
+    Share := Share.FOuter;
+  end;
+  { never 0, which is no limit }
+  Result := Max(1, Result);
+end;
+
+function HeapShare: THeapShare;
+begin
+  Result := SharedLimit;
+end;
+
+function HeapLimitWithin(Limit: Int64): Int64;
+var Share: THeapShare;
+begin
+  Result := Limit;
+  Share := SharedLimit;
+  if Share = nil then Exit;
+  Share.FLimit := Limit;
+  Result := Share.Room;
+end;
+
+procedure HeapCeilingTo(Ceiling: Int64);
+begin
+  HeapCeiling := Ceiling;
+  { the last major collection tested a ceiling that may have been higher }
+  if ChargeCheckAt > Ceiling then ChargeCheckAt := Ceiling;
+end;
+
+procedure HeapLimitTo(Limit: Int64);
+begin
+  HeapLimit := Limit;
+  HeapCeilingTo(HeapLimitWithin(Limit));
+  NurseryFitCeiling;
+end;
+
+procedure HeapLeaves(AEngine: TObject);
+var Share: THeapShare;
+begin
+  Share := SharedLimit;
+  if Share = nil then Exit;
+  Share.Hold(HeapHeldBytes);
+  if HeapRestsAt = TempTop + 1 then Share.FWaiting := AEngine;
+end;
+
+procedure SetHeapShare(Share: THeapShare);
+var Limit: Int64;
+begin
+  SharedLimit := Share;
+  { an engine that no step has begun in has no limit yet }
+  Limit := HeapLimit;
+  if Limit <= 0 then Exit;
+  HeapCeilingTo(HeapLimitWithin(Limit));
+  { a charge that waits for its collection has cut the nursery's bound to its top (HeapNativeCharge) }
+  if not ChargePending then NurseryFitCeiling;
+end;
+
+procedure HeapReturns;
+var Share: THeapShare;
+begin
+  Share := SharedLimit;
+  if Share = nil then Exit;
+  Share.FWaiting := nil;
+  SetHeapShare(Share);
+end;
+
+procedure HeapCollect;
+begin
+  { no refusal here: the ceiling is set again when the engine gets the thread (HeapReturns) }
+  HeapCeiling := 0;
+  CollectMinor;
+  CollectMajor;
+end;
+
 procedure NurseryFitDown;
 var Room: Int64; Lim, Top: PByte;
 begin
@@ -2122,9 +2305,12 @@ begin
     Top := NurseryTop;
     NurseryLimit := Top;
   end;
-  { what lives as long as the engine already fills the ceiling: no collection can make room }
+  { what lives as long as the engine already fills the ceiling: no collection of the engine's can make room }
   if Permanent and (PermBytes + HeapExternalBytes > Ceiling) and Assigned(GCLimitHook) then
-    GCLimitHook;
+  begin
+    HeapMakeRoom(0);
+    if PermBytes + HeapExternalBytes > HeapCeiling then GCLimitHook;
+  end;
 end;
 
 
@@ -2133,6 +2319,27 @@ var Ceiling: Int64;
 begin
   Ceiling := HeapCeiling;
   Result := (Ceiling <= 0) or (Bytes <= Ceiling - HeapUsedBytes - HeapChargedExternalBytes);
+end;
+
+function HeapMakeRoom(Bytes: Int64): Boolean;
+var Own, Share: THeapShare; Waiting: TObject;
+begin
+  Result := HeapHasRoom(Bytes);
+  Own := SharedLimit;
+  if Result or (Own = nil) then Exit;
+  Share := Own.FFirst.FNewest;
+  while (Share <> nil) and not Result do
+  begin
+    Waiting := Share.FWaiting;
+    if (Waiting <> nil) and (Share <> Own) then
+    begin
+      HeapCollectWaiting(Waiting);
+      { until it had the thread again there is nothing more to collect }
+      Share.FWaiting := nil;
+      Result := HeapHasRoom(Bytes);
+    end;
+    Share := Share.FOlder;
+  end;
 end;
 
 function HeapReserve(Bytes: Int64; ReportBytes: Int64 = -1): Boolean;
@@ -2151,7 +2358,7 @@ begin
   finally
     ReserveCollecting := False;
   end;
-  Result := HeapHasRoom(Bytes);
+  Result := HeapMakeRoom(Bytes);
   if not Result then
   begin
     Inc(HeapRefusals);
@@ -2233,6 +2440,16 @@ begin
   Result := Old + Size + HeapChargedExternalBytes > HeapCeiling;
 end;
 
+function HeapWithinCeiling: Boolean;
+var Ceiling: Int64;
+begin
+  Ceiling := HeapCeiling;
+  if (Ceiling <= 0) or HeapHasRoom(0) then Exit(True);
+  CollectMinor;
+  CollectMajor;
+  Result := HeapHasRoom(0);
+end;
+
 procedure CollectMajor;
 var I: Integer; Left: Int64;
 begin
@@ -2260,6 +2477,8 @@ begin
     one leaves them past it, once they have grown by a sixteenth of it more: a charge after each property added
     while a refusal is on its way to a safe point does not collect each time }
   ChargePending := False;
+  { nor is one that has little room left kept collecting while others wait with garbage }
+  if (HeapCeiling > 0) and (SharedLimit <> nil) then HeapMakeRoom(HeapCeiling div 4);
   Left := GCOldBytesAtMajor + HeapChargedExternalBytes;
   if (HeapCeiling > 0) and (Left > HeapCeiling) then
     ChargeCheckAt := Left + Max(Int64(NURSERY_MIN_ROOM), HeapCeiling div 16)

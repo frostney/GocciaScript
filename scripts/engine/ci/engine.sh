@@ -23,6 +23,11 @@ lwpt build --mode release goccia
 scripts/library/library-test.sh build/engine/goccia
 STEP
 
+step "What a program that uses the shared library is told of an engine fault" <<'STEP'
+lwpt build --mode release goccia-fault-injection
+scripts/library/library-test.sh --faults
+STEP
+
 # FPC 3.3.1 before 3.3.1+10 drops the test in `Inc(N); if (N and 255) = 0`
 # when N is in memory (frostney/fpc-toolchain#23), and returns a function
 # result from a register it moved to after an early Exit (#2232,
@@ -241,6 +246,23 @@ for f in opt-inline-recv opt-phi-unbox opt-new-array opt-string-fold opt-exit-ba
     printf '%s (GOCCIA_JIT_HOT=%s): %s\n' "$f" "$hot" "$(printf '%s\n' "$out" | tail -1)"
     test "$(printf '%s\n' "$out" | tail -1)" = ok || { printf '%s\n' "$out"; exit 1; }
   done
+done
+STEP
+
+# Optimized code keeps a loop's locals in registers, and a throw has to give the handler the value each has then. It
+# did not for a loop in an inner try's handler, for a local the throwing instruction writes, for one with its first
+# value again, and after a failed guard of an inlined call (#3737). Each of the script's 16 functions, and the callee
+# `twice`, must get a region, or it would test the baseline JIT.
+step "A throw from optimized code gives the handler the value every local has then" <<'STEP'
+for mode in GOCCIA_JIT=0 GOCCIA_JIT=1 GOCCIA_JIT_HOT=1; do
+  out=$(env "$mode" GOCCIA_OPTLOG=1 build/engine/goccia scripts/engine/regress/opt-inner-handler-locals.js \
+    2> "$RUNNER_TEMP/optlog.txt") || true
+  printf '%s\n' "$out"
+  last=$(printf '%s\n' "$out" | tail -1)
+  n=$(awk '/^opt .* ok TRUE/ { print $2 }' "$RUNNER_TEMP/optlog.txt" | sort -u | wc -l)
+  printf '%s: %s, %s functions optimized\n' "$mode" "$last" "$n"
+  test "$last" = ok
+  test "$mode" = GOCCIA_JIT=0 || test "$n" -eq 17
 done
 STEP
 
@@ -699,6 +721,8 @@ timeout 120 build/pending-steps-test
 # compiled code stops at the same checkpoints: every function compiled on its first entry (ADR 0276)
 if [ "$RUNNER_OS" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
   GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 timeout 120 build/pending-steps-test
+  # and an engine cloned from an image goes in steps as one made from nothing does
+  GOCCIA_CLONE=1 timeout 120 build/pending-steps-test
 fi
 STEP
 
@@ -708,6 +732,14 @@ scripts/engine/unit-fpc.sh engine \
   -obuild/late-modules-test scripts/engine/late-modules-test.pas
 timeout 60 build/late-modules-test
 GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=16 timeout 120 build/late-modules-test
+STEP
+
+# the second run checks the heap at every collection of a small nursery
+step "What a host sets up with values, such as promises, modules and a fetch handler, is held over collections" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/host-values-test scripts/engine/host-values-test.pas
+timeout 60 build/host-values-test
+GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=16 timeout 120 build/host-values-test
 STEP
 
 step "A provider package's download ends at the run's deadline" <<'STEP'
@@ -724,16 +756,17 @@ scripts/engine/unit-fpc.sh runner \
 timeout 60 "$fixture/sandbox-host-aborts-test"
 STEP
 
-# -Xs- keeps the symbols, which show that the sandbox host links no unit of the command line
+# -Xs- keeps the symbols, which show that the sandbox host links no unit of the command line. The test makes
+# hundreds of engines, and the runner's flags have the prelude that they need compiled ahead of time
 step "Nested sandbox runs are on the caller's thread, and stops, limits, small stacks and host exceptions reach them" <<'STEP'
 fixture=$(mktemp -d build/sandbox-host-nesting.XXXXXX)
-scripts/engine/unit-fpc.sh engine -Xs- \
+scripts/engine/unit-fpc.sh runner -Xs- \
   -o"$fixture/sandbox-host-nesting-test" scripts/engine/sandbox-host-nesting-test.pas
 nm "$fixture/sandbox-host-nesting-test" > "$fixture/symbols"
 grep -q 'GOCCIA\.SANDBOX\.HOST' "$fixture/symbols"
 if grep -m 3 '\(GOCCIA\.\)\?CLI\.' "$fixture/symbols"; then exit 1; fi
 timeout 120 "$fixture/sandbox-host-nesting-test"
-GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=64 timeout 180 "$fixture/sandbox-host-nesting-test"
+GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=64 timeout 300 "$fixture/sandbox-host-nesting-test"
 STEP
 
 step "Sandbox runs and their nested runs start as clones of an engine template and print what built engines print" <<'STEP'
