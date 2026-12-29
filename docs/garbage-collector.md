@@ -245,6 +245,10 @@ platform's deferred globals, which are set up on their first use
 [ADR 0269](adr/0269-the-web-platform-is-set-up-on-its-first-use.md)), about 1.3 MiB once it uses Temporal, and about
 1.93 MiB with that deferred set-up off (`GOCCIA_LAZY_SETUP=0`).
 
+The engines of nested sandbox runs share one limit (`THeapShare`): the ceiling of each is what the others leave free.
+Before one of them is refused memory, `HeapMakeRoom` collects those that wait for it
+([ADR 0400](adr/0400-the-time-and-instructions-of-nested-sandbox-runs-are-their-caller-s.md)).
+
 Under a ceiling the nursery holds no more than the room the ceiling leaves free, except near the floor below:
 `NurseryFitCeiling` sets the nursery's bound to the room between old space plus external bytes and the ceiling, at
 least 64 KiB (`NURSERY_MIN_ROOM`) and at most the nursery's size, after each minor collection and where a host sets the

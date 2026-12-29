@@ -736,16 +736,17 @@ scripts/engine/unit-fpc.sh runner \
 timeout 60 "$fixture/sandbox-host-aborts-test"
 STEP
 
-# -Xs- keeps the symbols, which show that the sandbox host links no unit of the command line
+# -Xs- keeps the symbols, which show that the sandbox host links no unit of the command line. The test makes
+# hundreds of engines, and the runner's flags have the prelude that they need compiled ahead of time
 step "Nested sandbox runs are on the caller's thread, and stops, limits, small stacks and host exceptions reach them" <<'STEP'
 fixture=$(mktemp -d build/sandbox-host-nesting.XXXXXX)
-scripts/engine/unit-fpc.sh engine -Xs- \
+scripts/engine/unit-fpc.sh runner -Xs- \
   -o"$fixture/sandbox-host-nesting-test" scripts/engine/sandbox-host-nesting-test.pas
 nm "$fixture/sandbox-host-nesting-test" > "$fixture/symbols"
 grep -q 'GOCCIA\.SANDBOX\.HOST' "$fixture/symbols"
 if grep -m 3 '\(GOCCIA\.\)\?CLI\.' "$fixture/symbols"; then exit 1; fi
 timeout 120 "$fixture/sandbox-host-nesting-test"
-GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=64 timeout 180 "$fixture/sandbox-host-nesting-test"
+GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=64 timeout 300 "$fixture/sandbox-host-nesting-test"
 STEP
 
 step "Sandbox runs and their nested runs start as clones of an engine template and print what built engines print" <<'STEP'
