@@ -4187,6 +4187,14 @@ console.log("Malformed type annotations...");
   ] as const)
     assertSyntaxError(`f=(a=[b as {[ [${text}] ]:1}])=>a`, `the error of ${text} in a group behind a scan`, [],
       { messageIncludes: message, line: 1, column });
+  // The look at the token after `using of`, for the '=' of a declaration named
+  // `of`, gives a token that does not scan back whole: `1x` would run as `x`.
+  for (const [text, message, column] of [
+    ["1x", NUMBER, 15], ["1nx", NUMBER, 16], ["0x1g", NUMBER, 17],
+    ["1__0", "Numeric separator must be between digits", 16], ["1e 1", "Invalid scientific notation", 16],
+  ] as const)
+    assertSyntaxError(`for(using of ${text});`, `the error of ${text} after 'using of' in a for head`,
+      ["--compat-traditional-for-loop"], { messageIncludes: message, line: 1, column });
 
   // A line break is found in the characters between two tokens (ADR 0344), so
   // every line terminator, and a comment that holds one, ends a type under ASI
