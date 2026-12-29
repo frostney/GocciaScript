@@ -62,7 +62,6 @@ const values = [
   [1, [undefined, "x"]],
   { a: { b: [] }, "": 1, 7: 2 },
   new Date(1e12),
-  new Date(Number.NaN),
   Uint8Array.of(0, 255, 10),
   new TypeError("no"),
 ];
@@ -80,13 +79,18 @@ test("values go in and out as copies", async () => {
     values,
   );
   assert.deepEqual(seen, [[], values, values]);
+  // Node 22's deepEqual finds no two invalid dates equal
+  const [invalid] = await result("same(new Date(NaN))", {
+    functions: { same },
+  });
+  assert.equal(`${seen[3][0]}, ${invalid}`, "Invalid Date, Invalid Date");
 });
 
 test("a script sees its own kinds of objects", async () => {
   const kinds = `[all().map((v) => v instanceof Object ? v.constructor.name : typeof v),
-    all()[13] instanceof Date, all()[15] instanceof Uint8Array, all()[16] instanceof TypeError]`;
+    all()[13] instanceof Date, all()[14] instanceof Uint8Array, all()[15] instanceof TypeError]`;
   assert.deepEqual(await result(kinds, { functions: { all: () => values } }), [
-    "undefined,object,boolean,number,number,number,number,string,string,string,bigint,Array,Object,Date,Date,Uint8Array,TypeError".split(
+    "undefined,object,boolean,number,number,number,number,string,string,string,bigint,Array,Object,Date,Uint8Array,TypeError".split(
       ",",
     ),
     true,
