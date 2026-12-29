@@ -84,6 +84,14 @@ test("a key named __proto__ is a property like any other", () => {
   expect(Object.getPrototypeOf(copied)).toBe(Object.prototype);
 });
 
+test("properties named by numbers are properties like any other", () => {
+  const value = { 0: "a", 1: "b", 40: 1, 1023: [2], 4294967295: 3, "040": 4 };
+  expect(copy(value)).toStrictEqual(value);
+  expect(Object.getOwnPropertyDescriptors(copy(value))).toEqual(
+    Object.getOwnPropertyDescriptors(value),
+  );
+});
+
 test("what cannot be copied is a TypeError that names it", () => {
   const cycle: unknown[] = [];
   cycle.push([cycle]);

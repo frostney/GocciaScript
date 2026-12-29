@@ -9,7 +9,7 @@ unit Goccia.ValueCopy;
     s<length>:<text>         a string, by its UTF-16 code units
     D<16 hex digits>         a Date, by its time's bits
     b<bytes>:<units>         a Uint8Array: two bytes in a code unit, the first one low, the last unit padded with 0
-    e<name><message>         an error, both as strings (s)
+    e0:<name><message>       an error, both as strings (s)
     a<count>:<elements>      an array
     o<count>:<key><value>... an object's own enumerable string keys (s) and their values
 
@@ -27,6 +27,7 @@ uses
   Goccia.Core;
 
 type
+  PValueWriter = ^TValueWriter;
   { text that grows at its end }
   TValueWriter = record
   private
@@ -54,6 +55,8 @@ type
       cannot be copied, a function, a symbol, an object of another kind, a cycle or what is nested past MAX_COPY_DEPTH,
       is a TypeError, "a function" and ARefusal say, or without ARefusal undefined in the copy }
     procedure Start(AMost: Int64; const ARefusal: UnicodeString = '');
+    { sets AMost again }
+    procedure Limit(AMost: Int64);
     { AText as it is, no value's form }
     procedure PutText(const AText: UnicodeString);
     { a string's form }
@@ -133,6 +136,11 @@ begin
   FLength := 0;
   FCosts := 0;
   FUnpolled := 0;
+  Limit(AMost);
+end;
+
+procedure TValueWriter.Limit(AMost: Int64);
+begin
   if (AMost <= 0) or (AMost > MAX_STRING_LENGTH) then
     FMost := MAX_STRING_LENGTH
   else
@@ -517,20 +525,7 @@ begin
   { which collects, so before the prototype is read }
   if not ReserveErrorText(Length(Message), 0, Length(Name)) then
     Exit(False);
-  if Name = 'TypeError' then
-    Proto := TypeErrorProto
-  else if Name = 'RangeError' then
-    Proto := RangeErrorProto
-  else if Name = 'SyntaxError' then
-    Proto := SyntaxErrorProto
-  else if Name = 'ReferenceError' then
-    Proto := ReferenceErrorProto
-  else if Name = 'EvalError' then
-    Proto := EvalErrorProto
-  else if Name = 'URIError' then
-    Proto := URIErrorProto
-  else
-    Proto := ErrorProto;
+  Proto := ErrorProtoOfKind(Name);
   AValue := MakeError(Proto, Message);
   if (Proto = ErrorProto) and (Name <> 'Error') then
   begin

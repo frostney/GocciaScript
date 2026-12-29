@@ -134,6 +134,9 @@ export function encodeValue(value: unknown, most: number): string {
   return parts.join("");
 }
 
+const INDEX = /^\d{1,10}$/;
+const INDEX_GAP = 16;
+
 const ERRORS: Record<string, ErrorConstructor> = {
   EvalError,
   RangeError,
@@ -198,15 +201,17 @@ export function createValueReader(text: string) {
   };
   const object = (): object => {
     const made = {};
+    let indexes = 0;
     for (let left = countOfValues(); left > 0; left--) {
       const key = string();
+      const property = { value: value(), enumerable: true, configurable: true };
+      // The first property after a gap in the indexes: JavaScript engines
+      // reserve room for all that are missing, up to 12 KB for { 1023: 1 },
+      // unless one of them was read-only.
+      if (INDEX.test(key) && Number(key) > indexes++ + INDEX_GAP)
+        Object.defineProperty(made, key, property);
       // an own property whatever its name: an assignment to __proto__ is none
-      Object.defineProperty(made, key, {
-        value: value(),
-        writable: true,
-        enumerable: true,
-        configurable: true,
-      });
+      Object.defineProperty(made, key, { ...property, writable: true });
     }
     return made;
   };

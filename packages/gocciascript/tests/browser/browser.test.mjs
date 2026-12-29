@@ -195,8 +195,27 @@ async function functionsInPage(siteUrl) {
       }),
     ),
   );
+  // more than there are workers, each with a run of its own function's
+  const again = async (source) => (await goccia(source)).value;
+  const nestedRuns = await Promise.all(
+    Array.from({ length: navigator.hardwareConcurrency + 1 }, () =>
+      goccia('await again("6 * 7")', {
+        functions: { again },
+        timeoutMs: 60_000,
+      }),
+    ),
+  );
+  const { Suspending } = WebAssembly;
+  delete WebAssembly.Suspending;
+  const old = [
+    await goccia("1", { functions }).catch(failed),
+    (await goccia("6 * 7")).value,
+  ];
+  WebAssembly.Suspending = Suspending;
   return {
     said,
+    nestedRuns: nestedRuns.map(({ value }) => value),
+    old,
     all: String(
       JSON.stringify(all.value, (_, v) =>
         typeof v === "bigint" ? `${v}n` : v,
@@ -267,6 +286,9 @@ for (const browserName of browsers) {
         assert.equal(called.recursion, "RangeError");
         assert.match(called.taken, /^TypeError: .* has a global "console"/);
         assert.deepEqual(called.both, [1, 2]);
+        assert.deepEqual(new Set(called.nestedRuns), new Set([42]));
+        assert.match(called.old[0], /^Error: gocciascript needs Chrome/);
+        assert.equal(called.old[1], 42);
       } finally {
         await browser.close();
       }

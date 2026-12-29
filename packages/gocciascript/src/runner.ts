@@ -20,6 +20,7 @@ import type {
   RunResult,
   RunSourceOptions,
 } from "./types";
+import { toBytes } from "./value-copy";
 import {
   type Answer,
   CELL,
@@ -35,6 +36,10 @@ import {
 const START_LIMIT_MS = 30_000;
 /** How long the messages that wait have to arrive once a run is out of time. */
 const LAST_LOOK_MS = 50;
+const TOO_LATE =
+  "gocciascript: the script did not stop at its time limit, and its output and files are lost\n";
+/** The device's answer for a call that is not made. */
+const LATE = toBytes("l");
 /** How long an idle worker is kept. */
 const IDLE_MS = 10_000;
 
@@ -53,6 +58,8 @@ export type WorkerHandle = {
  *  that starts another run, which would wait for a place, it lends its own: two
  *  runs that wait for each other would never end. */
 export type Place = {
+  /** The run whose function started this one. */
+  around: Place | undefined;
   /** Whose place this is, when it is lent. */
   from: Place | null;
   lentTo: Place | null;
@@ -118,10 +125,31 @@ export function createRunner(host: RunnerHost) {
   const queue: { around?: Place; go: (place: Place) => void }[] = [];
   let running = 0;
 
-  const placeFrom = (from: Place | null): Place => {
-    const place = { from, lentTo: null, over: false };
+  /** `place`, or the nearest one around it whose run goes on. */
+  const stillThere = (place: Place | undefined): Place | undefined => {
+    while (place?.over) place = place.around;
+    return place;
+  };
+  const placeFrom = (from: Place | null, around: Place | undefined): Place => {
+    const place = {
+      around: stillThere(around),
+      from,
+      lentTo: null,
+      over: false,
+    };
     if (from) from.lentTo = place;
     return place;
+  };
+  /** Gives a place to the first run that waits for it, and says whether there
+   *  is one: a lent place goes to runs its owner's functions started. */
+  const hand = (from: Place | null): boolean => {
+    const next = queue.findIndex(
+      ({ around }) => !from || stillThere(around) === from,
+    );
+    if (next < 0) return false;
+    const [{ around, go }] = queue.splice(next, 1);
+    go(placeFrom(from, around));
+    return true;
   };
   /** Take a place among the running, or `null` once `signal` aborts. */
   const enter = async (
@@ -131,9 +159,10 @@ export function createRunner(host: RunnerHost) {
     if (signal?.aborted) return null;
     if (running < host.maxWorkers) {
       running++;
-      return placeFrom(null);
+      return placeFrom(null, around);
     }
-    if (around && !around.over && !around.lentTo) return placeFrom(around);
+    const lender = stillThere(around);
+    if (lender && !lender.lentTo) return placeFrom(lender, around);
     return await new Promise((resolve) => {
       const waiting = {
         around,
@@ -157,14 +186,11 @@ export function createRunner(host: RunnerHost) {
       // the run it was lent to keeps it
       lentTo.from = from;
       if (from) from.lentTo = lentTo;
-      return;
-    }
-    // a lent place goes to another run of its owner's, any other to anyone
-    const next = queue.findIndex(({ around }) => !from || around === from);
-    const [waiting] = next < 0 ? [] : queue.splice(next, 1);
-    if (waiting) waiting.go(placeFrom(from));
-    else if (from) from.lentTo = null;
-    else running--;
+    } else if (from) from.lentTo = null;
+    else if (!hand(null)) running--;
+    // Runs that this one's functions started may have the place around it.
+    const around = stillThere(place.around);
+    if (around && !around.lentTo) hand(around);
   };
 
   const takeWorker = () => {
@@ -223,12 +249,8 @@ export function createRunner(host: RunnerHost) {
       };
       /** Where a function kept this thread past the limit, the worker's result
        *  waits behind this timer: take what is there first. */
-      const expire = () => {
-        timer = setTimeout(
-          terminate,
-          LAST_LOOK_MS,
-          "gocciascript: the script did not stop at its time limit, and its output and files are lost\n",
-        );
+      const expire = (reason: string) => {
+        timer = setTimeout(terminate, LAST_LOOK_MS, reason);
       };
       const fail = (error: Error) => {
         worker.terminate();
@@ -241,7 +263,7 @@ export function createRunner(host: RunnerHost) {
         Atomics.store(cells, CELL.STOP, 1);
         Atomics.notify(cells, CELL.STOP);
         clearTimeout(timer);
-        timer = setTimeout(() => terminate(""), GRACE_MS);
+        timer = setTimeout(expire, GRACE_MS, "");
       };
 
       worker.onError = fail;
@@ -250,14 +272,16 @@ export function createRunner(host: RunnerHost) {
           if (aborted) return;
           clearTimeout(timer);
           if (event.type === "started" || !event.waiting)
-            timer = setTimeout(expire, limit);
+            timer = setTimeout(expire, limit, TOO_LATE);
         } else if (event.type === "question") {
           const { id, question } = event;
           const answer = (bytes: Uint8Array | null) => {
             // the worker may have another run by now
             if (!over) worker.answer({ id, bytes }, cells);
           };
-          if (question.about === "call") call(id, question.request, answer);
+          if (question.about === "call" && aborted) answer(LATE);
+          else if (question.about === "call")
+            call(id, question.request, answer);
           else
             host
               .answer(question, message.request, ended.signal)

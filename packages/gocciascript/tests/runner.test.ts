@@ -4,7 +4,7 @@ import { expect, jest, test } from "bun:test";
 import type { RunOutput } from "../src/run-request";
 import { createRunner, type Place, type WorkerHandle } from "../src/runner";
 import { encodeValue, toBytes } from "../src/value-copy";
-import type { Answer } from "../src/worker-messages";
+import type { Answer, Cells } from "../src/worker-messages";
 
 const output: RunOutput = {
   stdout: new TextEncoder().encode("ran\n"),
@@ -19,7 +19,7 @@ const output: RunOutput = {
 
 /** A runner whose workers answer unless `silent` says otherwise, and end for
  *  good when they are terminated. */
-function pool(maxWorkers = 1) {
+function pool(maxWorkers = 1, cells: Cells | null = null) {
   const workers: (WorkerHandle & { ended: boolean; answers: Answer[] })[] = [];
   const state = {
     silent: false,
@@ -51,7 +51,7 @@ function pool(maxWorkers = 1) {
     },
     loadModule: () => state.module,
     icu: null,
-    createCells: () => null,
+    createCells: () => cells,
     inContext:
       (place, call) =>
       (...args) => {
@@ -261,7 +261,7 @@ test("a run lends its place to the runs its functions start, one at a time", asy
   await Bun.sleep(1);
   end(1);
   await other;
-  // nothing is left in use
+  // no place is left in use
   state.silent = false;
   expect((await run("1;")).stdout).toBe("ran\n");
   expect(workers.length).toBe(2);
@@ -279,4 +279,72 @@ test("a run that waits behind others can still be stopped", async () => {
   state.silent = false;
   expect((await run("3;")).stdout).toBe("ran\n");
   expect(workers.length).toBe(1);
+});
+
+test("a run waits for the place around the run that started it, once that ended", async () => {
+  const { run, workers, state } = pool();
+  state.silent = true;
+  const end = async (index: number) => {
+    workers[index].onMessage({ type: "output", output });
+    await Bun.sleep(1);
+  };
+  const last: Promise<unknown>[] = [];
+  const functions = {
+    middle: () => void run("middle", { functions: { start } }),
+  };
+  const start = () => void last.push(run("last"));
+  const outer = run("outer", { functions });
+  await Bun.sleep(1);
+  workers[0].onMessage(call(1));
+  await Bun.sleep(1);
+  workers[1].onMessage(call(1));
+  workers[1].onMessage(call(2));
+  await Bun.sleep(1);
+  // the first of them has the middle run's place, and the second waits
+  expect(workers.length).toBe(3);
+  await end(1);
+  await end(2);
+  await last[0];
+  // the outer run, which waits for both, did not have to end first
+  await end(2);
+  await last[1];
+  await end(0);
+  await outer;
+});
+
+test("a function is not called once its run was stopped", async () => {
+  const { run, workers, state } = pool(1, new Int32Array(2));
+  state.silent = true;
+  let calls = 0;
+  const controller = new AbortController();
+  const running = run("count();", {
+    signal: controller.signal,
+    functions: { count: () => ++calls },
+  });
+  await Bun.sleep(1);
+  workers[0].onMessage(call(1));
+  controller.abort();
+  workers[0].onMessage(call(2));
+  expect(calls).toBe(1);
+  expect(workers[0].answers.at(-1)).toEqual({ id: 2, bytes: toBytes("l") });
+  workers[0].onMessage({ type: "output", output });
+  expect((await running).aborted).toBe(true);
+});
+
+test("a function that blocks the host after an abort does not lose the result", async () => {
+  const { run, workers, state } = pool(1, new Int32Array(2));
+  state.silent = true;
+  const controller = new AbortController();
+  const running = run("1;", { signal: controller.signal });
+  while (workers.length === 0) await Bun.sleep(0);
+  jest.useFakeTimers();
+  try {
+    workers[0].onMessage({ type: "started" });
+    controller.abort();
+    jest.advanceTimersByTime(2001);
+    workers[0].onMessage({ type: "output", output });
+  } finally {
+    jest.useRealTimers();
+  }
+  expect((await running).stdout).toBe("ran\n");
 });

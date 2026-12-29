@@ -64,17 +64,29 @@ type
     FCount: Integer;
     { What the pending calls hold together. }
     FHeld: Int64;
+    { The copy of the arguments that a call is making, whose getters can call
+      again, and the size of the ones around it. }
+    FCopying: PValueWriter;
+    FCopied: Int64;
     function Exchange(const ARequest: UnicodeString;
       out AAnswer: UnicodeString): Boolean;
     procedure Refuse(const AReason: string);
     function NewFunction(const AName: UnicodeString;
       const ANumber: Integer): TGocciaHandle;
+    { Whether a call whose copy has ASize may be made: a RangeError is pending
+      where it may not. }
+    function Fits(const ASize: Int64): Boolean;
+    { The arguments, after AArgs[0], as ARequest's array. }
+    function CopyArguments(var ARequest: TValueWriter; const AArgs: PValue;
+      const AArgCount: Integer): Boolean;
+    { Room for one more pending promise. }
+    function ReservePromise: Boolean;
     procedure DefineGlobal(const AName: UnicodeString;
       const ANumber: Integer);
     procedure DefineModule(const ASpecifier: UnicodeString;
       const AExports: TGocciaHandle);
-    function AddPromise(const AId: Integer; const AHeld: Int64;
-      out AResult: TValue): Boolean;
+    procedure AddPromise(const AId: Integer; const AHeld: Int64;
+      out AResult: TValue);
     procedure Settle(const AId: Integer; const AValue: TValue;
       const ARejected: Boolean);
     function Call(const ANumber: Integer; const AArgs: PValue;
@@ -305,18 +317,18 @@ begin
   Exchange('v' + AText, Answer);
 end;
 
-function TGocciaHostDevice.AddPromise(const AId: Integer; const AHeld: Int64;
-  out AResult: TValue): Boolean;
+function TGocciaHostDevice.ReservePromise: Boolean;
 begin
   if not IsObject(FPromises) then
     FPromises := MkPtr(NewArray(0, FIRST_PROMISES));
+  Result := EnsureElementsCapChecked(ObjOf(FPromises), FCount + 1);
+end;
+
+procedure TGocciaHostDevice.AddPromise(const AId: Integer; const AHeld: Int64;
+  out AResult: TValue);
+begin
   AResult := NewPendingPromise;
-  PushRoot(AResult);
-  Result := ArrayPushChecked(ObjOf(FPromises), AResult);
-  AResult := RootAt(TempTop - 1);
-  PopRoots(1);
-  if not Result then
-    Exit;
+  ArrayPush(ObjOf(FPromises), AResult);
   if FCount = Length(FCalls) then
     SetLength(FCalls, FCount * 2 + FIRST_PROMISES);
   FCalls[FCount].Id := AId;
@@ -350,6 +362,53 @@ begin
     ResolvePendingPromise(Promise, AValue);
 end;
 
+{ A copy is no larger than the script's memory limit, and neither are the
+  arguments of all calls together that are pending or being copied. }
+function TGocciaHostDevice.Fits(const ASize: Int64): Boolean;
+begin
+  Result := (FEngine.MaxMemory <= 0) or
+    (FHeld + FCopied + ASize <= FEngine.MaxMemory) or
+    ThrowError('RangeError', TOO_MANY_PENDING);
+end;
+
+function TGocciaHostDevice.CopyArguments(var ARequest: TValueWriter;
+  const AArgs: PValue; const AArgCount: Integer): Boolean;
+var
+  Around: PValueWriter;
+  AroundSize: Int64;
+  Base, Index: Integer;
+begin
+  Around := FCopying;
+  AroundSize := 0;
+  if Around <> nil then
+    AroundSize := Around^.Size;
+  Base := TempTop;
+  { a getter runs script, which can move what AArgs holds }
+  for Index := 1 to AArgCount do
+    PushRoot(AArgs[Index]);
+  Inc(FCopied, AroundSize);
+  FCopying := @ARequest;
+  try
+    Result := Fits(1);
+    if not Result then
+      Exit;
+    ARequest.Limit(FEngine.MaxMemory - FHeld - FCopied);
+    Result := ARequest.PutArrayHead(AArgCount);
+    Index := 0;
+    while Result and (Index < AArgCount) do
+    begin
+      Result := ARequest.Put(RootAt(Base + Index));
+      Inc(Index);
+    end;
+    { what a getter called can be pending now }
+    Result := Result and Fits(ARequest.Size);
+  finally
+    FCopying := Around;
+    Dec(FCopied, AroundSize);
+    PopRoots(TempTop - Base);
+  end;
+end;
+
 { ANumber's function with the script's arguments; AArgs[0] is this, which the
   host does not get. }
 function TGocciaHostDevice.Call(const ANumber: Integer; const AArgs: PValue;
@@ -358,32 +417,16 @@ var
   Request: TValueWriter;
   Reader: TValueReader;
   Answer: UnicodeString;
-  Base, Index: Integer;
 begin
   AResult := VUndefined;
-  if not PollDeadlineLimits then
-    Exit(False);
-  { a copy is no larger than the script's memory limit, and neither are the
-    arguments of all pending calls together }
-  if (FEngine.MaxMemory > 0) and (FHeld >= FEngine.MaxMemory) then
-    Exit(ThrowError('RangeError', TOO_MANY_PENDING));
-  Request.Start(Max(0, FEngine.MaxMemory - FHeld), NOT_PASSED);
+  Request.Start(0, NOT_PASSED);
   Request.PutText('c' + UnicodeString(IntToStr(ANumber)) + ':' +
     UnicodeString(IntToStr(LimitRemainingMs)) + ':' +
     UnicodeString(IntToStr(FEngine.MaxMemory)) + ':');
-  Base := TempTop;
-  { a getter runs script, which can move what AArgs holds }
-  for Index := 1 to AArgCount do
-    PushRoot(AArgs[Index]);
-  try
-    if not Request.PutArrayHead(AArgCount) then
-      Exit(False);
-    for Index := 0 to AArgCount - 1 do
-      if not Request.Put(RootAt(Base + Index)) then
-        Exit(False);
-  finally
-    PopRoots(TempTop - Base);
-  end;
+  { the host is asked only for what the script can get an answer to }
+  if not (PollDeadlineLimits and CopyArguments(Request, AArgs, AArgCount) and
+    ReservePromise and PollDeadlineLimits) then
+    Exit(False);
   if not Exchange(Request.Text, Answer) then
     Exit(ThrowError('Error', DEVICE_FAILED));
   { the call can have taken the time the run had left }
@@ -400,7 +443,10 @@ begin
         Result := False;
       end;
     'p':
-      Result := AddPromise(Reader.Count, Request.Size + CALL_COST, AResult);
+      begin
+        AddPromise(Reader.Count, Request.Size + CALL_COST, AResult);
+        Result := True;
+      end;
   else
     Result := ThrowError('Error', NOT_ANSWERED);
   end;

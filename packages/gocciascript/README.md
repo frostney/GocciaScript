@@ -78,8 +78,8 @@ await run('import { list } from "app:orders"; for (const order of await list("op
 
 - **Values are copied**, in both directions: strings, numbers, BigInt, booleans, `null`, `undefined`, arrays, objects,
   `Date`, errors and bytes. Any typed array or `ArrayBuffer` arrives as a `Uint8Array` of its bytes, and an instance of a
-  class of your own as a plain object. Anything else, such as a function, a `Map`, an object with a `Symbol.toStringTag`
-  or one that contains itself, is a `TypeError` in the script, and `undefined` in the last value.
+  class as a plain object, unless your program's class has a `Symbol.toStringTag`. Anything else, such as a function, a
+  `Map` or an object that contains itself, is a `TypeError` in the script, and `undefined` in the last value.
 - **Copies are limited**, so that a script cannot fill your program's memory. A copy has at most `maxMemory` characters,
   where each value or property name counts 8 beside its text, an array, object or `Date` 72, and an error or bytes 328. The
   arguments of all calls that wait for a promise share that limit, and so do the results the script has not taken yet. A
@@ -91,7 +91,8 @@ await run('import { list } from "app:orders"; for (const order of await list("op
 - **`timeoutMs` counts the time your functions take.** A promise that never settles ends with the run. A function that
   blocks your own thread blocks your program, and no limit of the script's can stop it.
 - **A function may start another run**, and wait for it. In a browser, start it before the function first waits: after
-  that the run waits for a free worker, and there are as many as the machine has cores.
+  that the run waits for a free worker, and there are as many as the machine has cores. When the inner run gets the
+  same function, only your function can say how deep that goes.
 - **A name the language or the engine already has**, such as `console`, rejects the run with a `TypeError`.
 - **A script can call only what you give it**, with any arguments it likes, so check them. A script it starts with
   `runScript` does not get your functions.
