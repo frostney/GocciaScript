@@ -1,9 +1,9 @@
 program SandboxHostJitTest;
 
-{ TGocciaSandboxHost.CompileRootRuns (ADR 0276): the root run's thread claims the JIT, so its hot code runs compiled
-  under the instruction cap and deadline the host sets, and stops at either in time; a runScript child, on a thread
-  of its own, stays interpreted; the claim is free again once the run ends. Without the option the root run is
-  interpreted. The same holds when every engine is a clone of an engine template's image (OnEngineTemplate, ADR 0274).
+{ TGocciaSandboxHost.CompileRuns: the thread claims the JIT for a root run, so its hot code and that of its nested
+  runs runs compiled under the instruction cap and deadline the host sets, and stops at either in time; the claim is
+  free again once the run ends. Without the option both are interpreted. The same holds when every engine is a clone
+  of an engine template's image (OnEngineTemplate, ADR 0274).
   Prints "Sandbox host JIT: passed". }
 
 {$mode delphiunicode}{$H+}
@@ -15,12 +15,13 @@ uses
   SysUtils,
 
   Goccia.Clone,
-  Goccia.CLI.SandboxHost,
+  Goccia.Sandbox.Host,
   Goccia.Core,
   Goccia.Embed,
   Goccia.Instructions,
   Goccia.Sandbox,
   Goccia.Sandbox.Context,
+  Goccia.ThreadCleanupRegistry,
   Goccia.VM;
 
 type
@@ -70,7 +71,6 @@ var Err: UnicodeString;
 begin
   if Template = nil then ARun.Engine.Profile := TestProfile;
   if not ARun.Engine.PrepareHost(Err) then Fail('PrepareHost: ' + string(Err));
-  { the root run and its child run on threads of their own, one after the other }
   Inc(Engines);
   if ARun.Engine.Cloned then Inc(Clones);
   PushRoot(NewNativeFunction(@JitStateNative, 'jitState', 1));
@@ -83,6 +83,7 @@ end;
 
 const
   HOT = 'const hot = (n) => n + 3; let s = 0; for (let i = 0; i < 5000; i++) s += hot(i);' + LineEnding;
+  TIGHT = 'let i = 0; for (;;) { i = (i + 1) | 0; }';
 
 var
   { the template every run's engine comes from, or nil for built engines }
@@ -98,9 +99,10 @@ begin
   try
     Host.Context.Fs.WriteAllText('/main.js', AMain);
     Host.Context.Fs.WriteAllText('/child.js', HOT + 'console.log("child " + jitState(hot) + " " + s);');
+    Host.Context.Fs.WriteAllText('/tight.js', TIGHT);
     Host.TimeoutMilliseconds := ATimeoutMs;
     Host.MaxInstructions := AMaxInstructions;
-    Host.CompileRootRuns := ACompile;
+    Host.CompileRuns := ACompile;
     Host.OnConfigureEngine := Fixture.Configure;
     if Template <> nil then Host.OnEngineTemplate := Fixture.TemplateFor;
     T0 := GetTickCount64;
@@ -119,7 +121,7 @@ const
     'console.log("root " + jitState(hot) + " " + s);' + LineEnding +
     'const child = runScript("/child.js");' + LineEnding +
     'console.log(child.stdout.trim());' + LineEnding;
-  TIGHT = 'let i = 0; for (;;) { i = (i + 1) | 0; }';
+  NEST_TIGHT = 'import { runScript } from "goccia"; console.log(runScript("/tight.js").failureKind);';
 
 procedure Expect(const AWhat: string; const R: TGocciaSandboxRunResult; const AOutput: string);
 begin
@@ -134,13 +136,13 @@ var R: TGocciaSandboxRunResult; Took: QWord; Compiled: string;
 begin
   {$IFDEF GOCCIA_JIT}Compiled := 'compiled';{$ELSE}Compiled := 'interpreted';{$ENDIF}
   if GetEnvironmentVariable('GOCCIA_JIT') = '0' then Compiled := 'interpreted';
-  { the root run compiles under the host's limits; its child does not }
+  { the root run and its child compile under the host's limits }
   R := RunCase(True, MAIN, 10000, 1000000000, Took);
-  Expect(AEngines + ', CompileRootRuns', R, 'root ' + Compiled + ' 12512500' + LineEnding +
-    'child interpreted 12512500');
+  Expect(AEngines + ', CompileRuns', R, 'root ' + Compiled + ' 12512500' + LineEnding +
+    'child ' + Compiled + ' 12512500');
   { without the option, nothing compiles }
   R := RunCase(False, MAIN, 10000, 1000000000, Took);
-  Expect(AEngines + ', no CompileRootRuns', R, 'root interpreted 12512500' + LineEnding +
+  Expect(AEngines + ', no CompileRuns', R, 'root interpreted 12512500' + LineEnding +
     'child interpreted 12512500');
   { the claim went back after each run }
   {$IFDEF GOCCIA_JIT}
@@ -152,6 +154,10 @@ begin
   if R.FailureKind <> sfkTimeout then
     Fail(AEngines + ', deadline: ' + SandboxFailureKindName(R.FailureKind) + ' ' + R.ErrorMessage)
   else if (Took < 290) or (Took > 1500) then Fail(Format('%s, deadline: the run took %d ms', [AEngines, Took]));
+  R := RunCase(True, NEST_TIGHT, 300, 1000000000000, Took);
+  if (R.FailureKind <> sfkTimeout) and (Trim(R.Output) <> 'timeout') then
+    Fail(AEngines + ', nested deadline: ' + R.Output + R.ErrorMessage)
+  else if (Took < 290) or (Took > 1500) then Fail(Format('%s, nested deadline: the run took %d ms', [AEngines, Took]));
   R := RunCase(True, TIGHT, 10000, 20000000, Took);
   if Pos('instruction limit', R.ErrorMessage) = 0 then
     Fail(AEngines + ', cap: ' + SandboxFailureKindName(R.FailureKind) + ' ' + R.ErrorMessage);
@@ -161,7 +167,7 @@ var
   Settings: TGocciaHostSettings;
 begin
   RunCases('built engines');
-  { the settings a sandbox run's engine gets (Goccia.CLI.SandboxHost): timers hidden, a sandbox; the test's profile }
+  { the settings a sandbox run's engine gets (Goccia.Sandbox.Host): timers hidden, a sandbox; the test's profile }
   Settings := DefaultHostSettings;
   Settings.Profile := TestProfile;
   Settings.ExposeTimers := False;
@@ -173,6 +179,8 @@ begin
   finally
     FreeAndNil(Template);
   end;
+  { the thread holds on to its last clone's arena until its next engine, or its end }
+  RunThreadvarCleanups;
   if EngineCloneArenasHeld <> 0 then Fail(Format('%d arena(s) still held', [EngineCloneArenasHeld]));
   if Failures > 0 then
   begin

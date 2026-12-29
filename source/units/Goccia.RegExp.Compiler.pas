@@ -71,12 +71,14 @@ var
   RegExpIdentityK: Boolean = False;
 
 type
-  { A repetition count beyond what the compiler copies: an implementation
-    limit, not a SyntaxError of the pattern, so a literal that has one is no
-    early error (it throws when it is evaluated). Its own class, so that a
-    caller tells it apart by its kind, never by the message, which quotes
-    the pattern. }
-  ERegExpQuantifierLimit = class(EConvertError);
+  { A limit of the compiler, not a SyntaxError of the pattern: how large its
+    program is, how deep it nests, or a repetition count. Its own class, so
+    that a caller tells it apart by its kind, never by the message, which
+    quotes the pattern. }
+  ERegExpLimit = class(EConvertError);
+  { A repetition count beyond what the compiler copies. A literal that has one
+    is no early error (it throws when it is evaluated). }
+  ERegExpQuantifierLimit = class(ERegExpLimit);
 
   TRegExpWorkspaceCheck = procedure(const ABytes: Int64);
   { A look at the caller's limits, made every REGEXP_STEP_WORK characters the
@@ -596,7 +598,7 @@ end;
 type
   { the program past the compiler's size: Compile tells it apart from a syntax error, as a program it meets after a
     count past the limit is the limit's (#3122) }
-  ERegExpTooLarge = class(EConvertError);
+  ERegExpTooLarge = class(ERegExpLimit);
 
 procedure RaiseRegExpTooLarge;
 begin
@@ -606,8 +608,8 @@ end;
 procedure RaiseRegExpNestingLimit(const ADepth: Integer);
 begin
   if ADepth > MAX_NESTING_DEPTH then
-    raise EConvertError.CreateFmt(SErrorRegExpNestingLimit, [MAX_NESTING_DEPTH]);
-  raise EConvertError.Create(SErrorRegExpNestingStack);
+    raise ERegExpLimit.CreateFmt(SErrorRegExpNestingLimit, [MAX_NESTING_DEPTH]);
+  raise ERegExpLimit.Create(SErrorRegExpNestingStack);
 end;
 
 procedure TRegExpCompiler.EnterNesting;

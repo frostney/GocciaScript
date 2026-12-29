@@ -190,11 +190,13 @@ describe("comparisons with templates and calls", () => {
     expect(a < `${/x/.source}` > (c)).toBe(false);
   });
 
-  test("an object whose computed key holds in keeps the comparison reading", () => {
+  test("an object type whose computed key holds in is a call's type argument", () => {
     const box = new Box();
 
+    // TypeScript's parser reads the key as an expression, so the list holds a
+    // type and the call takes it (#3598).
     // prettier-ignore
-    expect(a < { [(c in box) + "k"]: `${b}` } > (c)).toBe(false);
+    expect(identity < { [(c in box) + "k"]: `${b}` } > (c)).toBe(c);
   });
 
   test("an expression where a mapped type has its value type keeps the comparison reading", () => {

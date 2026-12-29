@@ -6,9 +6,8 @@ unit Goccia.Sandbox;
   (Goccia.RuntimeExtensions.Sandbox) does.
 
   While a sandbox is set, the thread's engine reads its modules and data files from the virtual file system
-  (Goccia.Modules SetFileReadHook). A nested run's completion value crosses to the calling engine, which runs on
-  another thread, as text (EncodeSandboxValue, DecodeSandboxValue): primitives, arrays and own data properties,
-  cycles cut, as GocciaRunner's sandbox host copies it. }
+  (Goccia.Modules SetFileReadHook). A nested run's completion value crosses to the calling engine, whose values are
+  its own, as text (EncodeSandboxValue, DecodeSandboxValue): primitives, arrays and own data properties, cycles cut. }
 {$mode delphiunicode}{$H+}
 {$I Goccia.Checks.inc}
 {$MINFPCONSTPREC 64}
@@ -26,6 +25,10 @@ procedure InstallSandbox(Ctx: TGocciaSandboxContext);
 procedure SetSandbox(Ctx: TGocciaSandboxContext);
 function CurrentSandbox: TGocciaSandboxContext;
 function SandboxActive: Boolean;
+{ the sandbox host's run (Goccia.Sandbox.Host) whose engine is the current one, nil when it has none; InstallSandbox
+  forgets it }
+procedure SetSandboxRun(Run: TObject);
+function CurrentSandboxRun: TObject;
 { while OnHost, the thread reads the host's files instead of the sandbox's (the command line's own --modules
   manifests, which the host reads before the run) }
 procedure SandboxHostReads(OnHost: Boolean);
@@ -66,6 +69,8 @@ const
 threadvar
   { pre-engine: SetSandbox may install the run's context before its engine exists }
   Box: TGocciaSandboxContext;
+  { pre-engine: reset by SetSandbox with the context }
+  BoxRun: TObject;
   { pre-engine: reset by SetSandbox with the context }
   CeilingHit: Boolean;
   { a nested run's audit delivery failure ended this run (NestedFailure) }
@@ -130,6 +135,7 @@ end;
 procedure InstallSandbox(Ctx: TGocciaSandboxContext);
 begin
   Box := Ctx;
+  BoxRun := nil;
   CeilingHit := False;
   AuditFailureHit := False;
   if Ctx <> nil then
@@ -164,6 +170,16 @@ end;
 function CurrentSandbox: TGocciaSandboxContext;
 begin
   Result := Box;
+end;
+
+procedure SetSandboxRun(Run: TObject);
+begin
+  BoxRun := Run;
+end;
+
+function CurrentSandboxRun: TObject;
+begin
+  Result := BoxRun;
 end;
 
 function SandboxActive: Boolean;
@@ -805,6 +821,10 @@ end;
 { a nested run the sandbox host refused before it began: a ceiling ends the calling run }
 function NestedFailure(E: Exception): Boolean;
 begin
+  { an exception of the host's own, which the sandbox host gave this engine to carry: its abort is pending }
+  if E is EGocciaSandboxHostException then Exit(False);
+  { as recursion in one engine: nothing of the nested run was made }
+  if E is EGocciaSandboxStackLow then Exit(ThrowError('RangeError', E.Message));
   if (E is EGocciaSandboxNestingLimitExceeded) or (E is ESandboxFsQuotaExceeded) then Exit(SandboxCeiling(E.Message));
   if E is ESandboxFsError then Exit(ThrowError('Error', E.Message));
   { the host's own failure (a capability audit it could not deliver) ends the run too, and stays an audit failure for

@@ -8,7 +8,9 @@
 #   longer one;
 # - a rest element or rest property with an initializer (#2710): ES2026 13.15.5 gives neither an Initializer;
 # - a regular expression literal whose pattern is invalid, whatever words it holds (#3122); a repetition count beyond
-#   the RegExp compiler's limit is no early error and throws when the literal is evaluated.
+#   the RegExp compiler's limit is no early error and throws when the literal is evaluated;
+# - the value of an assignment to a call in non-strict code (#3724): the assignment itself is no early error there
+#   (ES2026 B.3.9) and its value is never evaluated, but what is an early error elsewhere is one in the value too.
 # Prints one line per failing case and exits 1 when any fails.
 set -u
 ENGINE=${1:-build/engine/goccia}
@@ -124,7 +126,48 @@ console.log("ran");' "$QUANT"
 # a count beyond the limit does not hide a syntax error after it
 refused regexp-limit-then-error '/a{99999999}(/;' "$QUANT_THEN"
 
+# #3724: the value of an assignment to a call, at the top level and in a function that is never called
+CTOR='compile error: A class may only have one constructor'
+JUMP='compile error: Illegal break or continue statement: no such target'
+NEW_IMPORT='compile error: Cannot use new with import'
+ARGS="compile error: 'arguments' is not allowed in class field initializer or static initialization block"
+YIELD="compile error: Unexpected reserved word 'yield'"
+SUPER="compile error: 'super' keyword unexpected here"
+GROUP='compile error: Invalid regular expression: /(/: Unterminated capturing group'
+# refused_value NAME VALUE EXPECTED
+refused_value() {
+  local n=0 op
+  for op in = += '**='; do
+    refused_file "$1-top-$n" "function g() {}
+if (false) g() $op $2;
+console.log(\"ran\");" "$3"
+    refused_file "$1-body-$n" "function g() {}
+const f = () => { g() $op $2; };
+console.log(\"ran\");" "$3"
+    n=$((n + 1))
+  done
+}
+refused_value value-cover '{y = 1}' "$SHORTHAND"
+refused_value value-cover-nested '[() => [{y = 1}]]' "$SHORTHAND"
+refused_value value-super '() => super.x' "$SUPER"
+refused_value value-new-import 'new import("x")' "$NEW_IMPORT"
+refused_value value-constructors 'class { constructor() {} constructor() {} }' "$CTOR"
+refused_value value-jump 'function () { break; }' "$JUMP"
+refused_value value-arguments 'class { x = arguments }' "$ARGS"
+refused_value value-yield 'function () { "use strict"; yield; }' "$YIELD"
+refused_value value-regexp '/(/' "$GROUP"
+refused_file value-new-target 'function g() {}
+if (false) g() = new.target;
+console.log("ran");' 'compile error: new.target expression is not allowed here'
+
 # the valid neighbours
+runs value-not-evaluated 'const log = [];
+function g() { log.push("call"); return {}; }
+const f = (op) => { try { op(); } catch (e) { log.push(e.name); } };
+f(() => { g() = log.push("value"); });
+f(() => { g() += class { static x = log.push("value"); }; });
+f(function () { g() = [new.target, arguments, ...log.splice(0)]; });
+console.log(log.join());' 'call,ReferenceError,call,ReferenceError,call,ReferenceError'
 runs cover-pattern 'const f = () => { let y; [{y = 1}] = [{}]; return y; };
 console.log(f());' '1'
 runs cover-object-pattern 'const f = () => { let y; ({a: {y = 2}} = {a: {}}); return y; };
