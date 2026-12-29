@@ -6,8 +6,10 @@
 expression in a computed key or a default after a token-level check that refused some whole expressions, and whose
 consequences name nests that took more than linear time;
 [ADR 0344](0344-a-committed-type-is-read-by-the-type-grammar.md), whose token-level check reads a type before the
-grammar does; and [ADR 0356](0356-a-skipped-type-declaration-is-read-by-the-type-grammar.md), where that check read the
-expressions of a declaration erased whole first
+grammar does; [ADR 0356](0356-a-skipped-type-declaration-is-read-by-the-type-grammar.md), where that check read the
+expressions of a declaration erased whole first; and
+[ADR 0401](0401-a-scan-ahead-reads-a-slash-as-the-parse-does.md), whose reader took `await` and `yield` in a type for the
+function around the type, and which left a return type with a `=` to be judged up to that `=`
 **Related:** [#3763](https://github.com/frostney/GocciaScript/issues/3763),
 [#3773](https://github.com/frostney/GocciaScript/issues/3773),
 [Type annotations](../type-annotations.md#code-after-a-complete-type)
@@ -57,6 +59,17 @@ functions in conditionals, templates and asserted types, exponentially: 40 level
   it included. A later scan takes that answer when no token lexed after the opening bracket could read otherwise.
 - **The type arguments in a class's `extends` and `implements` clauses are read once,** and the token after them says
   whether they are a call's or the clause's own.
+- **Types are read outside the function around them.** ADR 0401's reader reads `await` and `yield` by the kind of
+  function around a bracket. TypeScript drops that kind when it reads a type, and so does the type grammar, so a scan
+  starts a type, or a declaration erased whole, outside every function: `let x: { [f(yield / 2)]: 1 }` divides in a
+  generator. A function inside the type sets its own kind. An interface's own member names go with its body, where
+  TypeScript reads them in the function around the interface; they are names here, in the parse and in every scan.
+- **The nesting limit ends the scans of every group around it at once** too. A level that reaches the limit is not read
+  again from each level around it; the caller of the outermost scan steps over the tokens.
+- **What is kept of a group that does not pair is kept with how it was read:** the kind of its opening bracket and of the
+  function around it (`ScannedGroupContext`), as ADR 0401 keeps what a head search passed.
+- **A return type with a default is read whole.** ADR 0401 had the grammar decide where it failed before the first `=` of
+  what may be a return type, `c ? (x = 2): T`. The grammar reads the default itself now, so it is asked about the whole.
 - **A `<<` that opens a generic function type is never read again as a shift.** The `=>` that made it a list leaves no other
   reading, so the list's own tokens are kept.
 
@@ -82,12 +95,17 @@ it means two readers of TypeScript's expressions that have to agree.
   templates, classes, calls' lists, defaults, objects and divisions, each valid, unfinished, not closed, with a stray `)`
   and with a string that is not closed, as far as the cycle allows it. Each valid nest takes at most 2.5 ms at 256 levels
   and grows no faster than its length. Before, several cycles ran past 10 s at 128 levels, valid ones included.
-- Some broken nests still take time growing with the square of their depth, at most 64 ms at 256 levels: those that divide
-  after the `}` of a function's or a class's body or after a `>`, where a `/` could start a regular expression instead,
-  and classes with `implements` lists around an unfinished expression.
-- These times hold for a nest within the parser's nesting limit of 1,024 templates and classes. Past it, no scan can read
-  a level's group, and the time grows faster, as it did before: 480 classes in 480 templates, 1,440 levels to that count,
-  take 51 ms.
+- Some broken nests still take time growing with the square of their depth, about 65 ms at 256 levels at most: those
+  that divide after the `}` of a function's or a class's body or after a `>`, where a `/` could start a regular
+  expression instead, and classes with `implements` lists around an unfinished expression.
+- A nest past the parser's nesting limit of 1,024 templates and classes is stepped over in time that grows with its
+  length: 1,000 classes in 1,000 templates take 4 ms, where it was 360 ms before. Type syntax before a `/` in the levels
+  that are stepped over is read by the scan's token rules alone.
+- Two forms keep the function around a type, since ADR 0401's reader cannot know at the bracket that a type holds it: a
+  function type's parameters in a call's type arguments, `async () => f<(p = await / 2) => T>(1)`, and the return type
+  of an arrow function between a conditional's `?` and `:` in a body that a scan reads,
+  `(p = { *m() { a ? (x): { [yield / 2]: 1 } => 1 : 2; } }) => p`. There `await` and `yield` are the operators, so the
+  `/` starts a regular expression and the program is refused.
 - A lexer error inside nested templates left its levels counted. From 46 levels on, a string that is not closed was reported
   as too deep a nest, and 80 levels of templates and asserted keys around one crashed the parser. The levels are now given
   back, so the error is the lexer's at any depth.

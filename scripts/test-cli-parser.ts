@@ -12,6 +12,7 @@ import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson, r
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { $, spawnSync } from "./test-cli/spawn";
 import { expectGrowsLinearly, parseWork, type NestedText } from "./test-cli/growth";
+import { assertPeakRssBelow, runWithPeakRss } from "./test-cli/rss";
 
 // How a failure names the flags a source ran with.
 const mode = (flags: string[]) => flags.join(" ") || "no flags";
@@ -1978,6 +1979,31 @@ console.log("Unsupported/default-disabled syntax errors by default...");
   if (normalizeLineEndings(warningAsiRes.json.output) !== "2\n")
     throw new Error(`Expected warning ASI recovery output 2, got: ${warningAsiRes.json.output}`);
 
+  // `asserts` at the end of a line begins no assertion: its operand goes on
+  // its line, as TypeScript reads it, so the nested return-typed arrow ends
+  // there and the conditional around it is refused, with or without ASI
+  // (#3608). The other type operators read on across the line break
+  // (tests/language/types-as-comments/conditional-arrow-return-types.ts).
+  for (const flags of [[], ["--compat-asi"]]) {
+    assertSyntaxError("const c = 1, a = 2;\nconst v = c ? (p): unknown => c ? (q): asserts\nq => a : 1 : 2;\n",
+      `a nested return type ending its line with asserts (${flags.join(" ") || "no options"})`, flags, { line: 3 });
+  }
+
+  // The return type after a `:` is read once for the type operators that end
+  // its lines, not once for each (#3608): one read of 4,000 such lines takes
+  // about as long as eight reads of 500 (scripts/test-cli/growth.ts), 0.8 to 1.1
+  // times in five checks on Linux x86_64. On a build that reads the type at each
+  // line it took 9.7 times as long, in two checks there.
+  const returnTypeTmp = mkdtemp("goccia-return-type-growth-");
+  try {
+    expectGrowsLinearly("a nested return type with a type operator at the end of each line", returnTypeTmp,
+      parseWork({ before: "const v = c ? (p): unknown => c ? (q): ", open: "keyof\n", inner: "T", close: "", after: " => a : 1 : 2;\n" },
+        { fileName: "t.ts" }),
+      500, { bound: 3, timeout: 180_000 });
+  } finally {
+    clean(returnTypeTmp);
+  }
+
   const warningAsiOperatorNameRes = runLoaderJson("var a = keyof\nconsole.log(\"next\")\n", [
     "--warning-unsupported-features",
     "--compat-asi",
@@ -3244,6 +3270,30 @@ console.log("Code inside or beside a type...");
         { fileName: "t.ts" }),
       unit: "parameters",
     }, 6250, { bound: 2.8, timeout: 180_000 });
+    // A return type that is a function type is walked again, over tokens
+    // already lexed, to find its end. That walk steps over each group already
+    // read, so parameters whose defaults nest further function types are not
+    // walked once for each level around them. On x86_64 Linux one read of 200
+    // levels took 1.02 times as long as eight of 25; walking each group again
+    // took 3.44 times.
+    expectGrowsLinearly("function types in return types, nested through their parameter defaults", tmp,
+      parseWork({ before: "const f = ", open: `(p = (x): (y = [${"1, ".repeat(300)}`, inner: "0",
+        close: "]) => number => 1) => p", after: ";\n" }, { fileName: "t.ts" }),
+      25, { bound: 2, timeout: 180_000 });
+    // Where no level closes its `[`, each arrow is read ahead once for every
+    // level around it, so one read of 200 levels takes about 7 times as long
+    // as eight of 25, as the square of the depth gives. A group before a `=>`
+    // that may be a function type's parameters is read once however many of
+    // those scans pass it: read by each, it made that 16 times on x86_64 Linux.
+    expectGrowsLinearly("an unclosed nest of arrow functions in conditionals and parameter defaults", tmp, {
+      source: `const prepare = (depth) =>
+  "const f = " + "[c ? (x) : (y = ".repeat(depth) + "0 0" + ") => 1".repeat(depth) + ";\\n";
+const work = (text) => { try { Function(text); } catch (error) { if (!(error instanceof SyntaxError)) throw error; } };`,
+      unit: "levels",
+      run: "parse",
+      runs: "parses",
+      args: ["--unsafe-function-constructor"],
+    }, 25, { bound: 12, timeout: 180_000 });
   } finally {
     clean(tmp);
   }
@@ -11515,6 +11565,15 @@ console.log("A for head with no ';' of its own...");
   assertPrints('const g = { *m() { for (yield /re/.exec("s"); false; ) {} } };\nconsole.log("after");\n',
     "a for(;;) head that starts with yield and a regular expression, in a generator method, skipped",
     [warningRecovery], [traditionalWarning, "after"]);
+  // The same with a `)` in the regular expression, which the search for the
+  // head's `;` steps over, and in a generator declared with `function`
+  // (#2783).
+  assertPrints('function* g() { for (yield /[)]/; false;) {} console.log("after"); }\ng().next();\n',
+    "a for(;;) head that starts with yield and a regular expression holding a ), in a generator declared with function, skipped",
+    [warningRecovery, "--compat-function"], [traditionalWarning, "after"]);
+  assertPrints('const o = { *g() { for (yield /[)]/; false;) {} console.log("after"); } };\no.g().next();\n',
+    "a for(;;) head that starts with yield and a regular expression holding a ), in a generator method, skipped",
+    [warningRecovery], [traditionalWarning, "after"]);
 
   // `await` begins no for-in or for-of head before a name, or before `using`
   // on another line than its binding (ES2027 §14.7.5). Module code refuses
@@ -12909,10 +12968,9 @@ const work = (text) => { try { Function(text); } catch (error) { if (!(error ins
     // a nest that is never closed; and where the error is followed by a
     // closing bracket with none of its kind open, a pair of brackets of two
     // kinds, a token that does not scan or a string that is never closed. A
-    // nest each of whose levels lacks one of its closing brackets is not among
-    // them: each search reads part of it again (docs/language.md). On `main`
-    // before #3642 one parse of the larger source took at least about 3.9
-    // times as long as the eight of the smaller for each row.
+    // nest each of whose levels lacks one of its closing brackets follows
+    // (#3735). On `main` before #3642 one parse of the larger source took at
+    // least about 3.9 times as long as the eight of the smaller for each row.
     // The error each reports, and its place, is the one `main` reported: the
     // array's at the inner `0 0`, or the for-of head's at the outermost `=`
     // where the inner text ends the nest's reading before that.
@@ -13002,7 +13060,15 @@ const work = (text) => { try { Function(text); } catch (error) { if (!(error ins
     const refusingWork = (shape: NestedText, flags: string[]) => ({
       source: `const shape = ${JSON.stringify(shape)};
 const prepare = (size) => shape.before + shape.open.repeat(size) + shape.inner + shape.close.repeat(size) + shape.after;
-const work = (text) => { try { Function(text); } catch (error) { if (!(error instanceof SyntaxError)) throw error; } };`,
+const work = (text) => {
+  try {
+    Function(text);
+  } catch (error) {
+    // A nest deeper than the parser reads is refused before it is all read,
+    // so it would take the same time whatever its size.
+    if (!(error instanceof SyntaxError) || error.message.startsWith("Nesting exceeds")) throw error;
+  }
+};`,
       unit: "levels",
       run: "parse",
       runs: "parses",
@@ -13029,6 +13095,176 @@ const work = (text) => { try { Function(text); } catch (error) { if (!(error ins
         assertSyntaxError(source, `${desc}, three levels deep (${name})`, [...flags, ...options],
           { message, line: 1, column });
       }
+    }
+
+    // A nest each of whose levels lacks one of its closing brackets, or ends
+    // at a lone `}` (#3735): each search stops at a closing bracket of its
+    // own level that none of its kind pairs with, where the brackets around
+    // that one are still open. It keeps what it read from the first of them
+    // to the stop, and the search of the head around it steps over that span
+    // (ADR 0405). So the error is reported in time that grows with the size
+    // of the source, with each loop option and under warning recovery, and it
+    // is the one `main` reported: the for-of head's at the outermost `=`, or
+    // the outermost loop's where that loop is off, or for the nest of
+    // `var x = init in obj` heads with traditional loops on and for-in loops
+    // off, the for-in loop's at the second `for`. With the parser as it was
+    // just before the spans, one parse of the larger source took 3.5 to 8 times
+    // as long as the eight of the smaller, but in the guards: the nests with a
+    // level that lacks its `)` or its last `}`, with no loop option, where the
+    // outermost loop is refused before any search.
+    {
+      const atFor = (source: string) => source.indexOf("for") + 1;
+      const atSecondFor = (source: string) => source.indexOf("for", source.indexOf("for") + 1) + 1;
+      const traditionalOff: Expected = [traditionalDisabled, atFor];
+      const unclosedLevels: { desc: string; nest: NestedText; small?: number; flags: string[]; traditional: Expected; unflagged: Expected }[] = [
+        {
+          desc: "a nest of loops in arrow functions in loop heads, each level without its `]`",
+          nest: { before: "const f = ", open: `() => { for (let a = [${ones}`, inner: "0 0", close: "; ;) {} }", after: ";\n" },
+          flags: [],
+          traditional: atOuterAssign,
+          unflagged: atOuterAssign,
+        },
+        {
+          desc: "the same nest, each level without its `)`",
+          nest: { before: "const f = ", open: `() => { for (let a = [${ones}`, inner: "0 0", close: "]; ; {} }", after: ";\n" },
+          flags: [],
+          traditional: atOuterAssign,
+          unflagged: traditionalOff,
+        },
+        {
+          desc: "the same nest, each level without its last `}`",
+          nest: { before: "const f = ", open: `() => { for (let a = [${ones}`, inner: "0 0", close: "]; ;) {}", after: ";\n" },
+          flags: [],
+          traditional: atOuterAssign,
+          unflagged: traditionalOff,
+        },
+        {
+          desc: "the same nest, each level ending at a lone `}`",
+          nest: { before: "const f = ", open: `() => { for (let a = [${ones}`, inner: "0 0", close: "}", after: ";\n" },
+          flags: [],
+          traditional: atOuterAssign,
+          unflagged: atOuterAssign,
+        },
+        {
+          desc: "a nest of var x = init in obj heads in non-strict code, each level without its `]`",
+          nest: { before: "var o = {}; var f = ", open: `function () { for (var a = [${ones}`, inner: "0 0", close: " in o) {} }", after: ";\n" },
+          flags: ["--compat-function", "--compat-non-strict-mode", "--compat-var"],
+          traditional: [forInDisabled, atSecondFor],
+          unflagged: traditionalOff,
+        },
+        {
+          // Two levels a unit
+          desc: "the nest of loops in arrow functions, a level without its `)` in each without its `]`",
+          nest: { before: "const f = ", open: `() => { for (let a = [${ones}`.repeat(2), inner: "0 0", close: "]; ; {} }; ;) {} }", after: ";\n" },
+          small: 12,
+          flags: [],
+          traditional: atOuterAssign,
+          unflagged: traditionalOff,
+        },
+        {
+          desc: "the same nest, a level without its `)` in each that is closed",
+          nest: { before: "const f = ", open: `() => { for (let a = [${ones}`.repeat(2), inner: "0 0", close: "]; ; {} }]; ;) {} }", after: ";\n" },
+          small: 12,
+          flags: [],
+          traditional: atOuterAssign,
+          unflagged: traditionalOff,
+        },
+        {
+          desc: "the same nest, each level ending in a declaration whose type is open where the search stops",
+          nest: { before: "const f = ", open: `() => { for (let a = [${ones}`, inner: "0 0", close: "{ let t: [ ; ;) {} }", after: ";\n" },
+          flags: [],
+          traditional: atOuterAssign,
+          unflagged: atOuterAssign,
+        },
+        {
+          // At the `:` the reader asks whether the group before it, the one the
+          // `)` ends, can be an arrow function's parameters. Its first tokens
+          // say so, which the search has stepped over.
+          desc: "a nest of loops in arrow functions in a conditional in loop heads, each level without its `]`",
+          nest: { before: "", open: `for (let a = c ? [${ones}() => { `, inner: "0 0", close: "}; ) : 1; ;) {} ", after: ";\n" },
+          flags: [],
+          traditional: atOuterAssign,
+          unflagged: atOuterAssign,
+        },
+      ];
+      for (const { desc, nest, small = 25, flags, traditional, unflagged } of unclosedLevels) {
+        const source = nest.before + nest.open.repeat(3) + nest.inner + nest.close.repeat(3) + nest.after;
+        const optionSets: [string, string[], Expected][] = [
+          ["traditional loops", [traditionalLoops], traditional],
+          ["traditional and for-in loops", [traditionalLoops, forInLoops], atOuterAssign],
+          ["warning recovery", [warningRecovery], atOuterAssign],
+          ["traditional loops and warning recovery", [traditionalLoops, warningRecovery], atOuterAssign],
+          ["no loop options", [], unflagged],
+        ];
+        for (const [name, options, [message, columnOf]] of optionSets) {
+          expectGrowsLinearly(`${desc} (${name})`, growthTmp,
+            refusingWork(nest, [...flags, ...options]), small, { bound: 2.7, timeout: 180_000 });
+          assertSyntaxError(source, `${desc}, three levels deep (${name})`, [...flags, ...options],
+            { message, line: 1, column: columnOf(source) });
+        }
+      }
+    }
+
+    // A search takes the brackets left open in what it steps over, and drops
+    // that once it has them (ADR 0405): with all of them kept, one for each
+    // level, this source of 109 KB took about 600 MB.
+    {
+      const levels = 200;
+      const path = join(growthTmp, "open-brackets.js");
+      writeFileSync(path, `const f = ${`() => { for (let a = [${ones}`.repeat(levels)}0 0${`${"[ ".repeat(200)}} `.repeat(levels)};\n`);
+      const run = await runWithPeakRss([RUNNER, path]);
+      if (run.exitCode === 0 || !run.output.includes(needsOfOrIn))
+        throw new Error(`a nest whose levels leave 200 brackets open should be refused, got exit ${run.exitCode} ${run.output.slice(0, 200)}`);
+      assertPeakRssBelow(run, "a nest whose levels leave 200 brackets open", 200 * 1024 * 1024);
+    }
+
+    // What the search of the outer head finds where it steps over what the
+    // inner one read (ADR 0405) is what it finds reading every token: whether
+    // the `/` after the inner stop starts a regular expression decides whether
+    // the outer head has a `;` of its own. Each source leaves the reader in
+    // another state at the stop, or asks it a question that needs the tokens
+    // before it, for which the search runs again over all of them.
+    {
+      const steppedOver: [string, string][] = [
+        ["arrow functions behind a `:` that starts a return type", "async y => c ? (x): Map<A, [ ) > => x : await /]/ , 1"],
+        ["an arrow function that a further `:` ends", "async y => c ? d ? (x): (y: any) => T => [ ) : await /]/ : 1, 1"],
+        ["a template literal in a function type's parameters", "async (x): (a: `${b}`) => [ ) => T => await /]/ , 1"],
+        ["a function type's parameters", "async (x): (a: string) => [ ) => T => await /]/ , 1"],
+        ["a generic function type", "async (x): <T>[ ) => T => await /]/ , 1"],
+      ];
+      for (const [desc, inner] of steppedOver) {
+        const source = `for (let a = () => { for (let b ! x [ ${inner} ] ] } ; ; ) {}\n`;
+        assertSyntaxError(source, `a head around one that fails at ${desc}`, [], { message: traditionalDisabled, line: 1, column: 1 });
+        assertSyntaxError(source, `a head around one that fails at ${desc}, with traditional loops`, [traditionalLoops],
+          { message: needsOfOrIn, line: 1, column: source.indexOf("!") + 1 });
+      }
+      // The group before a conditional's `:` still open at the inner stop, with
+      // whether it can be an arrow function's parameters. Only then does the `)`
+      // before that `:` end them, so that the `/]/` in the arrow function's body
+      // is a regular expression and the outer head has a `;` of its own.
+      const openGroups: [string, boolean, string][] = [
+        ["a name", true, "async y => c ? async (x, ( } ) : x => await /]/ ) ] )"],
+        ["a pattern", true, "async y => c ? async ([] = { ) ) : x => await /]/ ] } }"],
+        ["an array pattern still open", true, "async y => c ? async ([ 1, } ) : x => await /]/ ] ) ]"],
+        ["an object pattern still open", true, "async y => c ? async ({ a: [ ) ] ) : x => await /]/ } ] }"],
+        ["a group", false, "async y => c ? async ((x), ( } ) : x => await /]/ ) ] )"],
+        ["an array with a member", false, "async y => c ? async ([ 1 ].x, ( } ) : x => await /]/ ) ] )"],
+        ["an open array with a member", false, "async y => c ? async ([ 1, } .x ) : x => await /]/ ] ) ]"],
+      ];
+      for (const [desc, parameters, inner] of openGroups) {
+        const source = `for (let a = () => { for (let b ! x [ ${inner} ; ; ) {}\n`;
+        const place = parameters ? source.indexOf("!") + 1 : source.indexOf("=") + 1;
+        assertSyntaxError(source, `a head around one whose search stops in a group that starts with ${desc}`, [],
+          parameters ? { message: traditionalDisabled, line: 1, column: 1 } : { message: needsOfOrIn, line: 1, column: place });
+        assertSyntaxError(source, `a head around one whose search stops in a group that starts with ${desc}, with traditional loops`,
+          [traditionalLoops], { message: needsOfOrIn, line: 1, column: place });
+      }
+      // The reader takes what comes after the group for what it is, not for
+      // what an empty group would make it.
+      const skipped = "for (let a = () => { for (let b ! x [ c ? async (x): [ a / b, ) => => await /}/ , 1 ] ] } ; ; ) {}\n";
+      for (const flags of [[], [traditionalLoops]])
+        assertSyntaxError(skipped, `a head around one whose search stops in a return type (${flags.join(" ") || "no options"})`, flags,
+          { message: needsOfOrIn, line: 1, column: skipped.indexOf("=") + 1 });
     }
 
     // The same nest never closed, read by goccia:ast: Function would close
@@ -18868,6 +19104,9 @@ const work = (text) => {
       ["keys in the superclass's type arguments of classes around a stray ')'", 60, true, { ...inKey, open: "class extends f<{ [", inner: "a)", close: "]: 1 }> {}" }],
       ["keys in an optional call's type arguments that nothing closes", 60, true, { ...inKey, open: "f?.<{ [", inner: "a", close: "" }],
       ["classes with type arguments in their superclass in templates", 30, false, { ...inKey, open: "`${class extends f<{ [", inner: "1", close: "]: 1 }> {}}`" }],
+      // 480 levels go past the nesting limit of a scan, where each level was
+      // read down to the limit again: this row took over 400 times as long.
+      ["classes with type arguments in their superclass in templates, past the nesting limit", 60, false, { ...inKey, open: "`${class extends f<{ [", inner: "1", close: "]: 1 }> {}}`" }],
       ["asserted keys and keys in 'implements' lists", 30, false, { ...inKey, open: "class implements D<{ [a as { [", inner: "1", close: "]: 1 }]: 1 }> {}" }],
       ["asserted keys and keys in 'implements' lists that end in an error", 5, true, { ...inKey, open: "class implements D<{ [a as { [", inner: "a +", close: "]: 1 }]: 1 }> {}" }],
       ["keys in lists that open with '<<' that end in an error", 60, true, { ...inKey, open: "f<<T extends { [", inner: "a +", close: "]: 1 }>(x: T) => T>(1)" }],
