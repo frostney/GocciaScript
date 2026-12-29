@@ -578,14 +578,18 @@ begin
 end;
 
 function SandboxDateTimeToUnixMilliseconds(const AValue: TDateTime): Double;
+const
+  LAST_MILLISECOND = High(Int64) div 1000000;
 var
-  Hundredths: Double;
+  Whole: Int64;
 begin
-  { a TDateTime is a Double of days, which holds an instant of these centuries to a few microseconds: in hundredths
-    of a millisecond, a whole millisecond comes back as itself. The variable keeps the division out of Single, in
-    which FPC divides an integer by a literal }
-  Hundredths := Round((AValue - EncodeDate(1970, 1, 1)) * MillisecondsPerDay * 100);
-  Result := Hundredths / 100;
+  Result := (AValue - EncodeDate(1970, 1, 1)) * MillisecondsPerDay;
+  { a TDateTime is a Double of days, which holds an instant of these centuries to about a microsecond. One
+    that is stored as a whole millisecond is comes back as that millisecond }
+  if not (Abs(Result) < LAST_MILLISECOND) then Exit;
+  Whole := Round(Result);
+  if SandboxUnixNanosecondsToDateTime(Whole * 1000000) = AValue then
+    Result := Whole;
 end;
 
 function SandboxUnixNanosecondsToDateTime(

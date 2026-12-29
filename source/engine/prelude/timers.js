@@ -238,15 +238,15 @@
       removeFirst(t.interval < 0 ? oneShots : intervals);
       t.armed = false;
     }
-    // an interval is started again from its own task, one level deeper. One that fell a whole period behind (a host that
-    // paces the timers stalled, a nested run took long) is due a period from now: the turns it missed do not run in a
-    // burst
+    // an interval is started again from its own task, one level deeper. Where time passes beside the timers (a host that
+    // paces them stalled, a nested run took long), one that fell a whole period behind is due a period from now: the
+    // turns it missed do not run in a burst
     if (t.interval >= 0) {
       const period = clamped(t.interval, t.nesting);
       t.callAt += period;
       if (!fake) {
         if (paced) pace();   // the timers before it in this turn took time
-        if (t.callAt <= now) t.callAt = now + period;
+        if (t.callAt <= now && (paced || n.clocksFollowTimers())) t.callAt = now + period;
       }
       t.nesting++;
     }
@@ -543,7 +543,7 @@
     clearTimeout(id = undefined) { clear(id); },
     clearInterval(id = undefined) { clear(id); }
   };
-  // a host without timers (GocciaRunner) keeps the queue for its own users (AbortSignal.timeout) but exposes
+  // a host without timers (GocciaRunner without --virtual-timers) keeps the queue for its own users (AbortSignal.timeout) but exposes
   // neither the globals nor goccia:timers
   const exposed = shared.exposeTimers !== false;
   if (exposed) {

@@ -495,6 +495,10 @@ begin
     Inc(Milliseconds, 922337203);
   end;
   Expect<Integer>(Exact).ToBe(10001);
+  { and a microsecond before one does not }
+  Expect<Boolean>(SandboxDateTimeToUnixMilliseconds(
+    SandboxUnixNanosecondsToDateTime(1700000000122999000)) <
+    1700000000123).ToBe(True);
 end;
 
 procedure TTestSandboxVirtualFileSystem.TestDefaultQuotasAreBounded;

@@ -169,6 +169,12 @@ description of your tool:
 import { guidance } from "gocciascript";
 ```
 
+It says that there is no `setTimeout`. With `virtualTimers: true`, take that out:
+
+```js
+const withTimers = guidance.replace("require, process or setTimeout", "require or process");
+```
+
 To run existing code, switch the older forms on with `compat`, for example `compat: ["var", "function"]`. The names
 are `annex-b`, `arguments-object`, `asi`, `for-in-loop`, `function`, `label`, `loose-equality`, `non-strict-mode`,
 `traditional-for-loop`, `var` and `while-loops`.

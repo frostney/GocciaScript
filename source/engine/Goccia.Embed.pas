@@ -697,7 +697,9 @@ type
     { a run lives in the time of its timers, for a script whose waiting is to look like waiting (ADR 0426, GocciaRunner's
       --virtual-timers): Date, Temporal.Now and performance.now() go on by what a timer waited, although no real time
       passed, and an interval that nothing clears keeps the run going, up to the timer limit. False by default: the
-      clocks do not follow the timers, and a run ends once only intervals are left. Set it before a run }
+      clocks do not follow the timers, and a run ends once only intervals are left. What a sandbox's nested run with it
+      waited passes for its caller's clocks and timers, also without it on the caller. Needs ExposeTimers for the
+      script's own timers. Set it before a run }
     property VirtualTimers: Boolean read FVirtualTimers write FVirtualTimers;
     { GocciaScriptLoaderBare's engine, the core without a runtime: the global object of Goccia.HostAPI's bare host
       (print, Goccia, no console or web APIs) and no module content provider, so an import of a file it may read
@@ -2106,7 +2108,7 @@ begin
   if Nanoseconds <= 0 then Exit;
   BeginUse(Use);
   try
-    PassScriptTime(Nanoseconds / 1000000);
+    ClockAheadNs := AheadOf(Nanoseconds);
     TimersPassed(Nanoseconds / 1000000);
   finally
     FState.EndUse(Use);

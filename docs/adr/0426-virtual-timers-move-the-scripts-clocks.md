@@ -5,7 +5,7 @@
 **Refines:** [ADR 0113](0113-deterministic-virtual-timer-queue.md) and
 [ADR 0259](0259-idle-drains-run-intervals-while-another-timer-is-pending.md), for an engine with `VirtualTimers`: which
 clocks the virtual timers move, and when a run with intervals ends. Without it both stand as they are.
-**Related:** [#1562](https://github.com/frostney/GocciaScript/issues/1562),
+**Related:** [#3934](https://github.com/frostney/GocciaScript/issues/3934),
 [ADR 0347](0347-a-run-fires-at-most-10-000-of-the-virtual-timers-started-since-its-first.md),
 [ADR 0151](0151-deterministic-sandbox-runs-stamp-files-with-the-deterministic-clock.md),
 [Virtual timers](../virtual-timers.md)
@@ -32,14 +32,16 @@ embedder can set too. With it:
 
 - **A wait moves the script's clocks.** `Date`, `Temporal.Now`, `performance.now()`, event time stamps and `console.time`
   read the host's clock and, on top, what the timers waited. A script that waits three days finds the date three days
-  on, and code that computes for a second finds that second as well. No clock reads less than was waited. The clocks
-  stop at the last instant that the engine's count of nanoseconds holds, in the year 2262.
+  on, and code that computes for a second finds that second as well. No clock reads less than was waited. A clock
+  stops at the last instant that the engine's count of nanoseconds holds: `Date` and `Temporal.Now` in the year 2262.
 - **The order of timers does not depend on the machine.** Timers are due on the virtual clock alone, so the time the
-  script's own code takes never changes which one fires first.
+  script's own code takes never changes which one fires first. Delays that a script takes from `Math.random()` or from
+  the clock repeat only with `--deterministic`.
 - **An interval keeps the run going,** as in Node, until the script clears it. One that is never cleared ends the run
   with the timer limit's error (ADR 0347).
 - **A nested sandbox run shares its caller's time.** It starts at its caller's clocks, and when it ends, what its timers
-  waited has passed for its caller's clocks and timers. An interval of the caller's that fell due several times
+  waited has passed for its caller's clocks and timers, also where a host turned the option on for the nested run
+  alone. An interval of the caller's that fell due several times
   meanwhile runs once, as it does after a stall in a host that paces its timers.
 - **The sandbox's files keep that time.** `TGocciaSandboxTimersClock` stamps them, so a file is as old as `Date` says.
 - **It is an option of its own.** `--deterministic` does not turn it on: that option fixes what a script reads, and a

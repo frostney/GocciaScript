@@ -2,8 +2,9 @@ program VirtualTimersTest;
 
 { TGocciaEngine.VirtualTimers (ADR 0426, GocciaRunner's --virtual-timers): the script's clocks go on by what its timers
   waited, an interval that nothing clears keeps the run going, the time of a nested sandbox run passes for its caller,
-  and an engine without it keeps its clocks and ends once only intervals are left. The engines are deterministic, so
-  every expected time is exact, but for one on the system's clocks. Prints "Virtual timers: passed".
+  and an engine without it keeps its clocks and ends once only intervals are left. A nested run's time passes for its
+  caller however the nested run ended, and also for a caller without it. The engines are deterministic, so
+  every expected time is exact, but for those on the system's clocks. Prints "Virtual timers: passed".
 
   Run it: scripts/engine/unit-fpc.sh engine -obuild/virtual-timers-test scripts/engine/virtual-timers-test.pas &&
     build/virtual-timers-test }
@@ -25,7 +26,7 @@ const
 
 type
   TNested = class
-    VirtualTimers: Boolean;
+    VirtualTimers, ChildAlone: Boolean;
     procedure Configure(const ARun: TGocciaSandboxRun);
   end;
 
@@ -67,6 +68,11 @@ begin
     CheckRun('fake timers', Engine, 'import { advanceTimersByTime, useFakeTimers, useRealTimers } from "goccia:timers";' +
       'const start = Date.now(); useFakeTimers(); setTimeout(() => {}, 10); advanceTimersByTime(20);' +
       'const mocked = Date.now() - start; useRealTimers(); [mocked, Date.now() - start].join();', '20,0');
+    { a timer of the host's fires under them, and its time passes }
+    CheckRun('a signal''s deadline under fake timers', Engine, 'import { useFakeTimers, useRealTimers } from "goccia:timers";' +
+      'const start = Date.now(); useFakeTimers(); const signal = AbortSignal.timeout(1000);' +
+      'await new Promise((resolve) => signal.addEventListener("abort", resolve)); useRealTimers();' +
+      'String(Date.now() - start);', '1000');
     { past the last instant that the clocks count to they stand still, and the timers still run in order }
     CheckRun('the last instant', Engine, 'for (const _ of Array(6000).keys()) ' +
       'await new Promise((resolve) => setTimeout(resolve, 2 ** 31 - 1)); const last = Date.now();' +
@@ -88,6 +94,23 @@ begin
       'const wall = Date.now(), steady = performance.now(); await sleep(3 * day);' +
       '[Date.now() - wall, performance.now() - steady].map((ms) => ms >= 3 * day && ms < 3 * day + 3600000).join();',
       'true,true');
+  finally
+    Engine.Free;
+  end;
+end;
+
+{ a deterministic engine that its host runs in steps: a step's wait moves the clocks }
+procedure CheckSteps;
+var
+  Engine: TGocciaEngine;
+  R: TGocciaRunResult;
+begin
+  Engine := NewEngine(True);
+  try
+    R := Engine.Start('/main.mjs', 'setTimeout(() => { globalThis.at = Date.now(); }, 5000);');
+    while R.Ok and R.HasPending do R := Engine.RunPending(-1);
+    Check(R.Ok, 'steps: ' + R.ErrorMessage);
+    CheckRun('steps', Engine, '[at, Date.now()].join();', '5000,5000');
   finally
     Engine.Free;
   end;
@@ -137,14 +160,18 @@ end;
 
 procedure TNested.Configure(const ARun: TGocciaSandboxRun);
 begin
-  if ARun.Parent <> nil then Exit;
+  if ARun.Parent <> nil then
+  begin
+    if ChildAlone then ARun.Engine.VirtualTimers := True;
+    Exit;
+  end;
   ARun.Engine.ExposeTimers := True;
   ARun.Engine.VirtualTimers := VirtualTimers;
 end;
 
-{ a nested run starts at its caller's time and its caller goes on at the end of the nested run's; the files' times are
-  that clock's }
-procedure CheckNested(AVirtualTimers: Boolean; const AExpected: string);
+{ /main.mjs runs /child.mjs, and the console has AExpected }
+procedure CheckPrograms(const AWhat: string; ADeterministic, AVirtualTimers, AChildAlone: Boolean; const AMain, AChild,
+  AExpected: string);
 var
   Host: TGocciaSandboxHost;
   Nested: TNested;
@@ -158,36 +185,64 @@ var
 begin
   Nested := TNested.Create;
   Nested.VirtualTimers := AVirtualTimers;
+  Nested.ChildAlone := AChildAlone;
   Host := TGocciaSandboxHost.Create(0, 0, TGocciaSandboxTimersClock.Create(TGocciaHostEnvironment.DeterministicClock));
   try
-    Host.Deterministic := True;
+    Host.Deterministic := ADeterministic;
     Host.OnConfigureEngine := Nested.Configure;
-    Write('/child.mjs', 'import fs from "fs"; const start = Date.now();' +
-      'await new Promise((resolve) => setTimeout(resolve, 5000)); fs.writeFileSync("/out.txt", "x");' +
-      '[start, Date.now(), fs.statSync("/out.txt").mtimeMs].join();');
-    Write('/main.mjs', 'import { runScript } from "goccia"; let ticks = 0;' +
-      'const id = setInterval(() => { ticks++; }, 1000);' +
-      'await new Promise((resolve) => setTimeout(resolve, 2500)); const before = [Date.now(), ticks].join();' +
-      'const child = runScript("/child.mjs").result; const after = Date.now();' +
-      'await new Promise((resolve) => setTimeout(resolve, 1500)); clearInterval(id);' +
-      'console.log([before, child, after, Date.now(), ticks].join(" "));');
+    Write('/child.mjs', AChild);
+    Write('/main.mjs', AMain);
     R := Host.Run('/main.mjs');
     Check(R.Ok and (Trim(R.Output) = AExpected),
-      UnicodeString('a nested run: ' + R.Output + R.ErrorMessage + ', want ' + AExpected));
+      UnicodeString(AWhat + ': ' + R.Output + R.ErrorMessage + ', want ' + AExpected));
   finally
     Host.Free;
     Nested.Free;
   end;
 end;
 
+{ a nested run starts at its caller's time and its caller goes on at the end of the nested run's; the files' times are
+  that clock's }
+procedure CheckNested(AVirtualTimers: Boolean; const AExpected: string);
+begin
+  CheckPrograms('a nested run', True, AVirtualTimers, False,
+    'import { runScript } from "goccia"; let ticks = 0;' +
+    'const id = setInterval(() => { ticks++; }, 1000);' +
+    'await new Promise((resolve) => setTimeout(resolve, 2500)); const before = [Date.now(), ticks].join();' +
+    'const child = runScript("/child.mjs").result; const after = Date.now();' +
+    'await new Promise((resolve) => setTimeout(resolve, 1500)); clearInterval(id);' +
+    'console.log([before, child, after, Date.now(), ticks].join(" "));',
+    'import fs from "fs"; const start = Date.now();' +
+    'await new Promise((resolve) => setTimeout(resolve, 5000)); fs.writeFileSync("/out.txt", "x");' +
+    '[start, Date.now(), fs.statSync("/out.txt").mtimeMs].join();', AExpected);
+end;
+
+procedure CheckNestedEnds;
+const
+  WAIT = 'await new Promise((resolve) => setTimeout(resolve, 5000)); ';
+begin
+  CheckPrograms('a nested run that fails', True, True, False,
+    'import { runScript } from "goccia"; ' + WAIT + 'const { ok } = runScript("/child.mjs");' +
+    'console.log(ok, Date.now());', WAIT + 'throw new Error("after its wait");', 'false 10000');
+  CheckPrograms('a nested run with it alone', True, False, True,
+    'import { runScript } from "goccia"; ' + WAIT + 'const before = Date.now(); runScript("/child.mjs");' +
+    'console.log(before, Date.now());', WAIT, '0 5000');
+  { performance.now() counts from the nested run's own start, which is after its caller's three days }
+  CheckPrograms('a nested run''s time origin', False, True, False,
+    'import { runScript } from "goccia"; await new Promise((resolve) => setTimeout(resolve, 259200000));' +
+    'console.log(runScript("/child.mjs").result);', 'performance.now() < 259200000;', 'true');
+end;
+
 begin
   try
     CheckClocks;
+    CheckSteps;
     CheckIntervals;
     CheckWithout;
     { the ticks at 1000 and 2000, one for those that fell due in the nested run, and the one a period later }
     CheckNested(True, '2500,2 2500,7500,7500 7500 9000 4');
     CheckNested(False, '0,2 0,0,0 0 0 3');
+    CheckNestedEnds;
     WriteLn('Virtual timers: passed');
   except
     on E: Exception do

@@ -7473,6 +7473,28 @@ await section("Runner: --virtual-timers gives a script timers, and its clocks go
     ].join("\n"));
     outputOf([exact, "--virtual-timers", "--deterministic"], "3 3000 3000", "--virtual-timers --deterministic");
 
+    // and random delays give the same order in every run
+    const network = join(tmp, "network.mjs");
+    writeFileSync(network, [
+      "const answers = [];",
+      "await Promise.all([...Array(20).keys()].map(async (name) => {",
+      "  await new Promise((resolve) => setTimeout(resolve, Math.random() * 1000));",
+      "  answers.push(name);",
+      "}));",
+      'console.log(answers.join(" "));',
+      "",
+    ].join("\n"));
+    const order = (): string => {
+      const proc = spawnSync([RUNNER, network, "--virtual-timers", "--deterministic"], { stdout: "pipe", stderr: "pipe" });
+      if (proc.exitCode !== 0) throw new Error(`Random delays: exit ${proc.exitCode}: ${proc.stderr}`);
+      return normalizeLineEndings(proc.stdout.toString()).split("\n")[0];
+    };
+    const first = order();
+    const inStartOrder = [...Array(20).keys()].join(" ");
+    if (first === inStartOrder || [...first.split(" ")].sort((a, b) => Number(a) - Number(b)).join(" ") !== inStartOrder)
+      throw new Error(`Random delays should mix the 20 answers, got ${first}`);
+    if (order() !== first) throw new Error(`Random delays under --deterministic should repeat ${first}`);
+
     // the config key governs its file, and the root config governs a sandbox run
     const project = join(tmp, "project");
     mkdirSync(project);
@@ -7497,12 +7519,14 @@ await section("Runner: --virtual-timers gives a script timers, and its clocks go
 
 await section("Runner: --virtual-timers answers a fetch before a timer fires, and AbortSignal.timeout keeps real time...", async () => {
   // the answer takes longer than the timer's delay and less than the signal's
+  let answeredAt = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
       if (request.url.endsWith("/never")) await new Promise(() => {});
       await Bun.sleep(100);
+      answeredAt = performance.now();
       return new Response("ok");
     },
   });
@@ -7522,6 +7546,9 @@ await section("Runner: --virtual-timers answers a fetch before a timer fires, an
     );
     if (exitCode !== 0 || json.stdout.trim() !== "answer,timer TimeoutError")
       throw new Error(`fetch under --virtual-timers: exit ${exitCode}, ${json.stdout}${stderr}${JSON.stringify(json.error)}`);
+    // the script makes the signal after the first answer, and its own clocks cannot tell real time from waited time
+    const realMs = performance.now() - answeredAt;
+    if (realMs < 190) throw new Error(`AbortSignal.timeout(200) took ${realMs} ms of real time`);
   } finally {
     server.stop(true);
   }

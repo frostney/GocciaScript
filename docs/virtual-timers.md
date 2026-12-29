@@ -7,7 +7,7 @@
 
 - `GocciaRunner --virtual-timers`, or `"virtual-timers": true` in `goccia.json`, gives a script `setTimeout`, `clearTimeout`, `setInterval` and `clearInterval`, in host and sandbox mode.
 - The timers run on a virtual clock. When a script only waits, the clock jumps to the next timer: a wait of three days takes no real time, and `Date` reads three days later.
-- Timers fire in the order of their due times, in every run and on every machine.
+- Timers fire in the order of their due times. The same delays give the same order in every run and on every machine; delays from `Math.random()` are the same in every run only with `--deterministic`.
 - Do not use the option for a script that waits for something outside it, such as a server or a file that another program writes: its waits are over at once.
 
 ## A script that waits
@@ -63,16 +63,37 @@ echo 'await new Promise((resolve) => setTimeout(resolve, 1500)); console.log(Dat
 ./build/GocciaRunner wait.mjs --virtual-timers --deterministic   # 1500
 ```
 
-`--deterministic` alone gives no timers. The clocks stop at 11 April 2262, the last day that they can count to; the timers go on in their order.
+`--deterministic` alone gives no timers. `Date` and `Temporal.Now` stop at 11 April 2262, the last day that they can count to; the timers go on in their order.
 
 `--timeout` and the other [limits](errors.md) count real time and real work, not what the timers waited.
 
 ## Order
 
-- **Due times decide.** Timers due at the same time run in the order in which they were started. The time that the script's own code takes never changes the order.
-- **All other work comes first.** The clock jumps when no promise callback is left to run, no `fetch` is in flight and no `Atomics.waitAsync` waits.
+- **Due times decide.** Timers due at the same time run in the order in which they were started. The time that the script's own code takes never changes the order. A delay that the script computes from `Math.random()` or from the clock does: see [random delays](#random-delays).
+- **All other work comes first.** The clock jumps when no promise callback is left to run, no `fetch` is in flight and no `Atomics.waitAsync` with a timeout waits.
 - **An interval keeps the run going** until it is cleared, as in Node.
 - **At most 10,000 timers.** This bounds the timers that a run starts, or that an interval repeats, after its first one fired. The next one ends the run with an error ([The timer limit](errors.md#the-timer-limit)), so an interval that is never cleared does not run for ever.
+
+## Random delays
+
+This network answers each request after a random delay:
+
+```javascript
+// network.mjs
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const answers = [];
+await Promise.all(["a", "b", "c", "d", "e"].map(async (name) => {
+  await sleep(Math.random() * 1000);
+  answers.push(name);
+}));
+console.log(answers.join(" "));
+```
+
+The answers come in another order each time. With `--deterministic` as well, `Math.random()` gives the same numbers in every run, so the order repeats:
+
+```bash
+./build/GocciaRunner network.mjs --virtual-timers --deterministic   # c e b a d
+```
 
 ## When not to use it
 
