@@ -171,14 +171,12 @@ type
   end;
 
   { one test file on a thread of its own: an engine's state is its thread's, so each file gets a fresh engine }
-  TGocciaTestThread = class(TThread)
+  TGocciaTestThread = class(TWorkThread)
   private
     FApp: TGocciaTestRunnerApp;
     FIndex: Integer;
     FSource: TStringList;
     FOwnsSource: Boolean;
-    FErrorClass: ExceptClass;
-    FErrorMessage: string;
   protected
     procedure Execute; override;
   end;
@@ -211,8 +209,7 @@ begin
           report results from the state the fault calls into question (ADR 0201) }
         if IsEngineFault(E) then
           AbortOnEngineFault(FApp.FResults[FIndex].FileName, E);
-        FErrorClass := ExceptClass(E.ClassType);
-        FErrorMessage := E.Message;
+        KeepError;
       end;
     end;
   finally
@@ -999,8 +996,7 @@ procedure TGocciaTestRunnerApp.RunFiles(const AFiles: TStringList; const AStdinS
 var
   I, Next, Oldest, Started, Running: Integer;
   Workers: array of TGocciaTestThread;
-  ErrorClass: ExceptClass;
-  ErrorMessage: string;
+  Error: Exception;
   Stop, Completed: Boolean;
 
   function Failing(AIndex: Integer): Boolean;
@@ -1033,8 +1029,7 @@ begin
     FResults[I].FileName := AFiles[I];
   end;
   SetLength(Workers, AFiles.Count);
-  ErrorClass := nil;
-  ErrorMessage := '';
+  Error := nil;
   Running := 0;
   Oldest := 0;
   Started := 0;
@@ -1078,20 +1073,17 @@ begin
       if I >= Oldest then
         JoinThread(Workers[I]);
       StopIfEngineFaultReported;
-      if (ErrorClass = nil) and (Workers[I].FErrorClass <> nil) then
-      begin
-        ErrorClass := Workers[I].FErrorClass;
-        ErrorMessage := Workers[I].FErrorMessage;
-      end;
+      if Error = nil then
+        Error := Workers[I].TakeError;
       Workers[I].Free;
     end;
     if not Completed then
       PrintStoredDiagnostics;
   end;
-  if ErrorClass <> nil then
+  if Error <> nil then
   begin
     PrintStoredDiagnostics;
-    raise ErrorClass.Create(ErrorMessage);
+    raise Error;
   end;
   { a parallel run prints the files' progress and errors in file order once they are done }
   for I := 0 to Started - 1 do

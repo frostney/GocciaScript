@@ -61,11 +61,9 @@ type
   end;
 
   { the session on a thread of its own, with the stack a file thread has }
-  TGocciaREPLThread = class(TThread)
+  TGocciaREPLThread = class(TWorkThread)
   private
     FApp: TGocciaREPLApp;
-    FErrorClass: ExceptClass;
-    FErrorMessage: string;
   protected
     procedure Execute; override;
   end;
@@ -83,8 +81,7 @@ begin
           question (ADR 0201) }
         if IsEngineFault(E) then
           AbortOnEngineFault(REPL_FILE_NAME, E);
-        FErrorClass := ExceptClass(E.ClassType);
-        FErrorMessage := E.Message;
+        KeepError;
       end;
     end;
   finally
@@ -113,8 +110,7 @@ end;
 procedure TGocciaREPLApp.ExecuteWithPaths(const APaths: TStringList);
 var
   Worker: TGocciaREPLThread;
-  ErrorClass: ExceptClass;
-  ErrorMessage: string;
+  Error: Exception;
 begin
   { the build compiles the preludes into the binary from a run of an empty file with GOCCIA_SNAPSHOT_OUT set }
   if (APaths.Count = 1) and (GetEnvironmentVariable('GOCCIA_SNAPSHOT_OUT') <> '') then
@@ -142,13 +138,12 @@ begin
     Worker.FApp := Self;
     LaunchThread(Worker);
     JoinThread(Worker);
-    ErrorClass := Worker.FErrorClass;
-    ErrorMessage := Worker.FErrorMessage;
+    Error := Worker.TakeError;
   finally
     Worker.Free;
   end;
-  if ErrorClass <> nil then
-    raise ErrorClass.Create(ErrorMessage);
+  if Error <> nil then
+    raise Error;
 end;
 
 { what TGocciaREPLThread.Execute does, on the main thread }

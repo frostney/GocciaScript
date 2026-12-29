@@ -24,6 +24,8 @@ type
     procedure TestJoinReturnsWhenTheThreadEnds;
     {$ENDIF}
     procedure TestJoinRunsWhatTheThreadSynchronizes;
+    procedure TestAnErrorKeepsWhatItKnows;
+    procedure TestAnErrorNobodyTakesIsFreed;
   public
     procedure SetupTests; override;
   end;
@@ -40,6 +42,40 @@ type
     constructor Create(const ASynchronize: Boolean);
     property Synchronized: Boolean read FSynchronized;
   end;
+
+type
+  EPlacedError = class(Exception)
+  public
+    Line: Integer;
+    destructor Destroy; override;
+  end;
+
+  TFailingThread = class(TWorkThread)
+  protected
+    procedure Execute; override;
+  end;
+
+var
+  ErrorsFreed: Integer = 0;
+
+destructor EPlacedError.Destroy;
+begin
+  Inc(ErrorsFreed);
+  inherited;
+end;
+
+procedure TFailingThread.Execute;
+var
+  Failure: EPlacedError;
+begin
+  try
+    Failure := EPlacedError.Create('no such tag');
+    Failure.Line := 7;
+    raise Failure;
+  except
+    KeepError;
+  end;
+end;
 
 constructor TQuickThread.Create(const ASynchronize: Boolean);
 begin
@@ -94,12 +130,55 @@ begin
   end;
 end;
 
+procedure TThreadLaunchTests.TestAnErrorKeepsWhatItKnows;
+var
+  Thread: TFailingThread;
+  Error: Exception;
+begin
+  Thread := TFailingThread.Create(True);
+  try
+    LaunchThread(Thread);
+    JoinThread(Thread);
+    Error := Thread.TakeError;
+  finally
+    Thread.Free;
+  end;
+  try
+    raise Error;
+  except
+    on E: EPlacedError do
+    begin
+      Expect<string>(E.Message).ToBe('no such tag');
+      Expect<Integer>(E.Line).ToBe(7);
+    end;
+  end;
+end;
+
+procedure TThreadLaunchTests.TestAnErrorNobodyTakesIsFreed;
+var
+  Thread: TFailingThread;
+  Before: Integer;
+begin
+  Before := ErrorsFreed;
+  Thread := TFailingThread.Create(True);
+  try
+    LaunchThread(Thread);
+    JoinThread(Thread);
+    Expect<Integer>(ErrorsFreed).ToBe(Before);
+  finally
+    Thread.Free;
+  end;
+  Expect<Integer>(ErrorsFreed).ToBe(Before + 1);
+end;
+
 procedure TThreadLaunchTests.SetupTests;
 begin
   {$IFDEF UNIX}
   Test('A join on the main thread returns when the thread ends', TestJoinReturnsWhenTheThreadEnds);
   {$ENDIF}
   Test('A join on the main thread runs what the thread synchronizes', TestJoinRunsWhatTheThreadSynchronizes);
+  Test('An error raised again after the join keeps its own fields', TestAnErrorKeepsWhatItKnows);
+  Test('An error nobody takes is freed with its thread', TestAnErrorNobodyTakesIsFreed);
 end;
 
 begin

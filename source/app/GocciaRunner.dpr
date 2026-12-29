@@ -219,7 +219,7 @@ type
 type
   { One entry file on a thread of its own: an engine's state is its thread's (Goccia.Engine), so each file gets a
     fresh engine there and nothing of the previous one survives. The thread compiles with the JIT. }
-  TGocciaFileThread = class(TThread)
+  TGocciaFileThread = class(TWorkThread)
   private
     FApp: TGocciaRunnerApp;
     FFileName: string;
@@ -228,8 +228,6 @@ type
     { the source is the thread's to load (a parallel JSON file): a failure is that file's report }
     FLoadSource: Boolean;
     FReportIndex: Integer;
-    FErrorClass: ExceptClass;
-    FErrorMessage: string;
   protected
     procedure Execute; override;
   end;
@@ -286,8 +284,7 @@ begin
           state the fault calls into question (ADR 0201) }
         if IsEngineFault(E) then
           AbortOnEngineFault(FFileName, E);
-        FErrorClass := ExceptClass(E.ClassType);
-        FErrorMessage := E.Message;
+        KeepError;
       end;
     end;
   finally
@@ -1419,8 +1416,7 @@ procedure TGocciaRunnerApp.RunOnWorker(const AFileName: string;
   const ASource: TStringList);
 var
   Worker: TGocciaFileThread;
-  ErrorClass: ExceptClass;
-  ErrorMessage: string;
+  Error: Exception;
 begin
   Worker := TGocciaFileThread.Create(True, FILE_THREAD_STACK);
   try
@@ -1431,14 +1427,13 @@ begin
     LaunchThread(Worker);
     JoinThread(Worker);
     StopIfEngineFaultReported;
-    ErrorClass := Worker.FErrorClass;
-    ErrorMessage := Worker.FErrorMessage;
+    Error := Worker.TakeError;
   finally
     Worker.Free;
   end;
   { the file's error as the main thread's (a usage error ends the run with its exit code) }
-  if ErrorClass <> nil then
-    raise ErrorClass.Create(ErrorMessage);
+  if Error <> nil then
+    raise Error;
 end;
 
 function TGocciaRunnerApp.LoadEntrySource(const AFileName: string): TStringList;
@@ -1472,15 +1467,13 @@ var
   I, Next, Oldest, Started: Integer;
   Workers: array of TGocciaFileThread;
   Running: Integer;
-  ErrorClass: ExceptClass;
-  ErrorMessage: string;
+  Error: Exception;
 begin
   FWorkers := JobCount(AFiles.Count);
   if IsJsonOutput then
     SetLength(FReports, AFiles.Count);
   SetLength(Workers, AFiles.Count);
-  ErrorClass := nil;
-  ErrorMessage := '';
+  Error := nil;
   Running := 0;
   Oldest := 0;
   Started := 0;
@@ -1510,16 +1503,13 @@ begin
       if I >= Oldest then
         JoinThread(Workers[I]);
       StopIfEngineFaultReported;
-      if (ErrorClass = nil) and (Workers[I].FErrorClass <> nil) then
-      begin
-        ErrorClass := Workers[I].FErrorClass;
-        ErrorMessage := Workers[I].FErrorMessage;
-      end;
+      if Error = nil then
+        Error := Workers[I].TakeError;
       Workers[I].Free;
     end;
   end;
-  if ErrorClass <> nil then
-    raise ErrorClass.Create(ErrorMessage);
+  if Error <> nil then
+    raise Error;
 end;
 
 procedure TGocciaRunnerApp.ReportLoadFailure(AReportIndex: Integer; const AFileName: string;
