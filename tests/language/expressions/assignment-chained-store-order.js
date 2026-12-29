@@ -30,15 +30,14 @@ describe("x = target = value", () => {
     }],
     ["a const", (x) => { const c = 0; try { x = c = 5; } catch {} return x; }],
     ["a variable not initialized yet", (x) => { try { x = later = 5; } catch {} let later; return x; }],
+    ["a global that does not exist", (x) => { try { x = noSuchGlobal = 5; } catch {} return x; }],
   ])("a store to %s that throws leaves x", (_, run) => {
     expect(run(1)).toBe(1);
   });
 
   test("a store that throws keeps an update the value made", () => {
-    const o = refusing();
-    let x = 1;
-    expect(() => { x = o.p = x++; }).toThrow(RangeError);
-    expect(x).toBe(2);
+    const run = (o, x) => { try { x = o.p = x++; } catch (error) { return [error.name, x]; } };
+    expect(run(refusing(), 1)).toEqual(["RangeError", 2]);
   });
 
   test("a setter reads x's old value", () => {

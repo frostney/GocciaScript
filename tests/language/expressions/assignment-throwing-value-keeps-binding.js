@@ -86,12 +86,11 @@ describe("a throwing value leaves the binding as it was", () => {
     expect(run(1)).toEqual(["number", false, 1, 2]);
   });
 
-  test("a parameter default that reads a later parameter", () => {
-    let kept = null;
-    const keep = (x) => { kept = seen(x); return 5; };
-    const run = (a = 1, b = [() => { try { a = c; } catch {} return keep(a); }][0](), c = 3) => [a, b, c];
-    expect(run()).toEqual([1, 5, 3]);
-    expect(kept).toEqual(["number", false, 1]);
+  test("a parameter default that assigns a later parameter to an earlier one", () => {
+    let readA = null;
+    const run = (a = 1, keep = (readA = () => a), b = (a = c), c = 3) => a;
+    expect(() => run()).toThrow(ReferenceError);
+    expect(seen(readA())).toEqual(["number", false, 1]);
   });
 
   test("x = this before super()", () => {

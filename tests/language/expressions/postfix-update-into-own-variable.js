@@ -43,9 +43,8 @@ describe("a postfix update assigned to its own variable", () => {
 
   test("a Symbol throws a TypeError and stays the variable's value", () => {
     const symbol = Symbol("s");
-    let x = symbol;
-    expect(() => { x = x++; }).toThrow(TypeError);
-    expect(x).toBe(symbol);
+    const run = (x) => { try { x = x++; } catch (error) { return [error.name, x]; } };
+    expect(run(symbol)).toEqual(["TypeError", symbol]);
   });
 
   test.each([
