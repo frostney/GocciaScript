@@ -68,6 +68,43 @@ console.log("Malformed optional private field access...");
   assertSyntaxError(source, "optional private access without name");
 }
 
+// -- Private names declared twice -------------------------------------------------
+
+console.log("Private names declared twice...");
+{
+  // ES2026 §15.7.1 (ClassBody early errors): a private name may be declared
+  // twice only as a getter and a setter, both static or both not, and in no
+  // other declaration. The class's names are found by name, not by a walk of
+  // those before them, so the second of a pair and a third declaration are
+  // told apart from the first alone.
+  for (const [body, desc] of [
+    ["#x; #x;", "two fields"],
+    ["#x; #x() {}", "a field and a method"],
+    ["#x() {} get #x() { return 1; }", "a method and a getter"],
+    ["get #x() { return 1; } get #x() { return 2; }", "two getters"],
+    ["set #x(v) {} set #x(v) {}", "two setters"],
+    ["get #x() { return 1; } set #x(v) {} get #x() { return 2; }", "a third declaration, a getter"],
+    ["get #x() { return 1; } set #x(v) {} set #x(v) {}", "a third declaration, a setter"],
+    ["get #x() { return 1; } set #x(v) {} #x;", "a third declaration, a field"],
+    ["static get #x() { return 1; } set #x(v) {}", "a static getter and a setter"],
+    ["get #x() { return 1; } static set #x(v) {}", "a getter and a static setter"],
+    ["static #x; #x;", "a static field and a field"],
+    ["accessor #x; get #x() { return 1; }", "an auto-accessor and a getter"],
+  ] as const)
+    assertSyntaxError(`class C { ${body} }\n`, `a private name declared as ${desc}`, [],
+      { messageIncludes: "#x" });
+  for (const [body, desc] of [
+    ["get #x() { return 1; } set #x(v) {}", "a getter and a setter"],
+    ["set #x(v) {} get #x() { return 1; }", "a setter and a getter"],
+    ["static get #x() { return 1; } static set #x(v) {}", "a static getter and a static setter"],
+    ["#x; m() { return class { #x; }; }", "a field and a nested class's field"],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(`class C { ${body} }\nconsole.log("ok");\n`);
+    if (exitCode !== 0 || json.ok !== true)
+      throw new Error(`a private name declared as ${desc} should be accepted, got exit ${exitCode} ${JSON.stringify(json.error)}`);
+  }
+}
+
 // -- Malformed literal class accessors ------------------------------------------
 
 console.log("Malformed literal class accessors...");
