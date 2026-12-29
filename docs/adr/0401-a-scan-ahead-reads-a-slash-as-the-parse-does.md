@@ -85,10 +85,12 @@ Four designs were compared:
   bracket. A function or method body takes its head's kind, async after `async` and a generator after `*`. An arrow
   function's body, block or concise, is async only after `async`, as `ArrowFunction` sets it, and so is every bracket in
   a concise body. A concise body ends at the `:` of a conditional that began before its arrow, at a comma outside type
-  arguments, at the end of its statement, or at the bracket that closes its group. So `await` and `yield` are operators,
-  after which a `/` starts a regular expression and a `{` opens an object literal, where the parse takes them for
-  operators. A scan never changes the parse's own state, so an error that ends a scan leaves nothing to restore. A scan
-  nested in another, over a template substitution or a group, starts with the outer scan's kind and the head it follows.
+  arguments, at the end of its statement, or at the bracket that closes its group. A class field's initializer is in
+  no async function around the class, as `ParseClassFieldInitializer` reads it, up to the end of the field. So `await`
+  and `yield` are operators, after which a `/` starts a regular expression and a `{` opens an object literal, where
+  the parse takes them for operators. A scan never changes the parse's own state, so an error that ends a scan leaves
+  nothing to restore. A scan nested in another, over a template substitution or a group, starts with the outer scan's
+  kind and the head it follows.
 - **A scan that starts inside an expression starts with what is around it.** Scans run in a row where one ends at a `:`
   and the next reads on: over the branches after an arrow function in a conditional, and in a template substitution.
   They share one reader state, since that `:` may begin a return type, whose arrow function the next scan then reads
