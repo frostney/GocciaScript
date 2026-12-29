@@ -20,6 +20,8 @@
 //   offers one, and fails without connecting when it does not
 //   (check-wasm-fetch.js);
 // - a sandbox run (--sandbox) starts nested runs, on the module's one thread;
+// - a built-in that walks a nested value, started again from inside it, ends in
+//   a RangeError the script catches, not in a trap of the host's stack;
 // - with --icu-data, the directory of ICU's data from scripts/build-wasm-icu.sh:
 //   GocciaRunner formats with a locale's data when the host offers the file,
 //   formats as a module without ICU does when it offers none, and finds the
@@ -361,6 +363,37 @@ function parseArguments(argv) {
   return { icuData, runner: modules[0], testRunner: modules[1] };
 }
 
+// The levels a built-in walks count toward the native stack guard (NativeDepth in source/engine/Goccia.Core.pas):
+// each call alone stays within its own limit, and all of them together were past the host's stack
+const RECURSIONS = {
+  'JSON.stringify of arrays from a getter':
+    'const again = () => JSON.stringify(wrap({ get a() { calls++; return again(); } }, (v) => [v]));',
+  'JSON.stringify of objects from toJSON':
+    'const again = () => JSON.stringify(wrap({ toJSON() { calls++; return again(); } }, (v) => ({ v })));',
+  'JSON.parse from a reviver':
+    'const text = "[".repeat(100) + "]".repeat(100);\n' +
+    'const again = () => JSON.parse(text, (key, value) => { calls++; return again(); });',
+  'flat from a getter':
+    'const again = () => {\n  const a = [];\n' +
+    '  Object.defineProperty(a, 0, { get: () => { calls++; return again(); } });\n' +
+    '  return wrap(a, (v) => [v]).flat(Infinity);\n};',
+};
+
+function checkRecursion(runner) {
+  for (const [name, again] of Object.entries(RECURSIONS)) {
+    const source = 'let calls = 0;\n' +
+      'const wrap = (v, around) => { for (const _ of Array(100).keys()) v = around(v); return v; };\n' +
+      `${again}\ntry { again(); } catch (e) { console.log(e.name, calls > 5); }\n` +
+      // what the failed calls counted is given back
+      'const nest = "[".repeat(900) + "]".repeat(900);\nconsole.log(JSON.stringify(JSON.parse(nest)) === nest);\n';
+    const r = runModule(runner, null, [], [], source);
+    if (r.status !== 0 || !r.output.includes('RangeError true\ntrue')) {
+      throw new Error(`${runner}: ${name}, nested until it is refused: exit ${r.status}\n${r.output.slice(0, 2000)}`);
+    }
+  }
+  console.log(`${runner}: ${Object.keys(RECURSIONS).length} recursions through built-ins end in a RangeError`);
+}
+
 // A sandbox run and the runs its scripts start are all on the module's one thread (docs/sandbox-host.md)
 function checkSandbox(runner) {
   const nested = 'import { runScript } from "goccia";\n';
@@ -415,6 +448,7 @@ async function main() {
   checkDirectoryNames(runner, testRunner);
   checkPreopenedDirectory(runner, testRunner);
   checkSandbox(runner);
+  checkRecursion(runner);
   if (icuData) checkIntl(runner, icuData);
   await checkFetch(runner, icuData ? ['--icu-data', icuData] : []);
 }
