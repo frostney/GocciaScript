@@ -145,8 +145,10 @@ STEP
 SCRIPT
 if [[ -n "$(ls -A "$directory/temp")" ]]; then echo "step.sh left its temporary folder behind"; exit 1; fi
 
-# a folder that was given stays
+# what GitHub's runner sets is kept, its folder too
 mkdir "$directory/given"
-RUNNER_TEMP="$directory/given" bash -c 'source ./step.sh; finished=1'
+kept=$(RUNNER_OS=its-system RUNNER_TEMP="$directory/given" GITHUB_RUN_ID=its-run CI=its-ci \
+  bash -c 'source ./step.sh; echo "$RUNNER_OS $RUNNER_TEMP $GITHUB_RUN_ID $CI"; finished=1')
+if [[ "$kept" != "its-system $directory/given its-run its-ci" ]]; then echo "step.sh changed what was set: $kept"; exit 1; fi
 if [[ ! -d "$directory/given" ]]; then echo "step.sh removed the runner's temporary folder"; exit 1; fi
 echo "step.sh: all checks passed"
