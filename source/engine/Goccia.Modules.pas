@@ -2165,13 +2165,14 @@ begin
 end;
 
 { when the regular file a module is read from was last modified, taken before it is read: a change while it loads makes
-  the next request load it again. False for a module without one: a virtual module, or one whose source a run was given }
+  the next request load it again. False for a module without one: a virtual module, or one whose source a run was given,
+  except as bytes, which come from the file then too (LoadTypedModule) }
 function ModuleFileModified(const Address: TModuleAddress; out Modified: TDateTime): Boolean;
 var Prov: UnicodeString;
 begin
   Modified := 0;
   Prov := ProvidedPath;
-  Result := not Address.VirtualKey and not ((Prov <> '') and (Prov = Address.Path)) and
+  Result := not Address.VirtualKey and ((Prov = '') or (Prov <> Address.Path) or (Address.ModuleType = 'bytes')) and
     FileModified(Address.FilePath, Modified);
 end;
 
@@ -2288,7 +2289,7 @@ begin
     if (I = 0) and Address.VirtualKey then Exit(ModuleReadFailed(Path));
     Prov := ProvidedPath;
     FromFile := (I <> 2) and not ((Prov <> '') and (Prov = Path));
-    HasModified := HasModified and FromFile;
+    HasModified := HasModified and (I <> 2);
     if (I <> 2) and not ReadSource(Address, Src) then Exit(ModuleReadFailed(Path));
     { the entry and module files go through the host's compiled module cache; a host's source answer does not, nor
       does code compiled with coverage counters, which no profile records }

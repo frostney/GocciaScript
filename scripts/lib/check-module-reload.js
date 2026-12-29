@@ -9,12 +9,18 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
-// Imports the module over and over and prints what it gets, whenever that changes. GocciaRunner has no timers, so it
-// pauses in Atomics.wait.
-const programFor = (version) => `
+// Imports the module over and over and prints what it gets, whenever that changes, and at the end what the first import
+// still holds. GocciaRunner has no timers, so it pauses in Atomics.wait.
+const programFor = (imported, version) => `
 const pause = new Int32Array(new SharedArrayBuffer(4));
+const versionOf = (module) => ${version};
+let first;
 const load = async () => {
-  try { return String(${version}); } catch (error) { return error.name; }
+  try {
+    const module = await ${imported};
+    if (first === undefined) first = module;
+    return versionOf(module);
+  } catch (error) { return error.name; }
 };
 const stopAt = Date.now() + 30000;
 let last = "";
@@ -25,13 +31,15 @@ for (const turn of Array(100000).keys()) {
   if (now === "last" || Date.now() > stopAt) break;
   Atomics.wait(pause, 0, 0, 5);
 }
+console.log("import: " + versionOf(first));
 `;
 
-// A kind of module: its file, the expression that imports it and reads its version, and its saves, each as what the
-// file then holds and what the program then prints. broken is a text that does not parse, for a kind that has one.
-const kind = (file, version, textOf, broken) => ({
+// A kind of module: its file, the program that imports it, and its saves, each as what the file then holds and what the
+// program then prints. imported is the import and version reads the version from its module. broken is a text that does
+// not parse, for a kind that has one.
+const kind = (file, imported, version, textOf, broken) => ({
   file,
-  version,
+  program: programFor(imported, version),
   saves: [
     [textOf('first'), 'first'],
     [textOf('second'), 'second'],
@@ -41,18 +49,25 @@ const kind = (file, version, textOf, broken) => ({
 });
 const json = (version) => JSON.stringify({ version });
 const plain = (version) => version;
-const SOURCE_MODULE = kind('rules.js', '(await import("./rules.js")).version',
+const SOURCE_MODULE = kind('rules.js', 'import("./rules.js")', 'module.version',
   (version) => `export const version = "${version}";\n`, 'export const version = ;\n');
-// Every way a data file becomes a module: with a type, and without one by its extension.
+// Each import type, and without a type a file of each parser the engine has for data files, and a text.
 const DATA_MODULES = [
-  kind('typed.json', '(await import("./typed.json", { with: { type: "json" } })).default.version', json, '{ "version": }'),
-  kind('typed.txt', '(await import("./typed.txt", { with: { type: "text" } })).default', plain),
-  kind('typed.bin', 'new TextDecoder().decode((await import("./typed.bin", { with: { type: "bytes" } })).default)', plain),
-  kind('rules.json', '(await import("./rules.json")).version', json, '{ "version": }'),
-  kind('rules.txt', '(await import("./rules.txt")).content', plain),
-  kind('rules.toml', '(await import("./rules.toml")).version', (version) => `version = "${version}"\n`, 'version = \n'),
-  kind('rules.yaml', '(await import("./rules.yaml")).version', (version) => `version: ${version}\n`, 'version: [\n'),
+  kind('typed.json', 'import("./typed.json", { with: { type: "json" } })', 'module.default.version', json, '{ "version": }'),
+  kind('typed.txt', 'import("./typed.txt", { with: { type: "text" } })', 'module.default', plain),
+  kind('typed.bin', 'import("./typed.bin", { with: { type: "bytes" } })', 'new TextDecoder().decode(module.default)', plain),
+  kind('rules.json', 'import("./rules.json")', 'module.version', json, '{ "version": }'),
+  kind('rules.txt', 'import("./rules.txt")', 'module.content', plain),
+  kind('rules.json5', 'import("./rules.json5")', 'module.version', json, '{ version: }'),
+  kind('rules.jsonl', 'import("./rules.jsonl")', 'module.default[0].version', json, '{ "version": }'),
+  kind('rules.csv', 'import("./rules.csv")', 'module.default[0].version', (version) => `version\n${version}\n`),
+  kind('rules.toml', 'import("./rules.toml")', 'module.version', (version) => `version = "${version}"\n`, 'version = \n'),
+  kind('rules.yaml', 'import("./rules.yaml")', 'module.version', (version) => `version: ${version}\n`, 'version: [\n'),
 ];
+// The program imports its own file as bytes, and its version is the text after the last slash.
+const ownImport = 'import("./own.js", { with: { type: "bytes" } })';
+const ownVersion = 'new TextDecoder().decode(module.default).split("/").pop()';
+DATA_MODULES.push(kind('own.js', ownImport, ownVersion, (version) => `${programFor(ownImport, ownVersion)}//${version}`));
 
 // The times of the saves, a tenth of a second apart. The second they fall in is even, so they are one time to a
 // clock of two-second steps as well.
@@ -85,8 +100,8 @@ function save(directory, tested, index) {
 function checkModuleReload(command, directory, note = () => {}, tested = SOURCE_MODULE) {
   const { file, saves } = tested;
   const imported = (output) => Array.from(output.matchAll(/^import: (\w+)\r?\n/gm), (line) => line[1]);
-  const program = path.join(directory, `import-${file}.js`);
-  fs.writeFileSync(program, programFor(tested.version));
+  const program = path.join(directory, file === 'own.js' ? file : `import-${file}.js`);
+  fs.writeFileSync(program, tested.program);
   save(directory, tested, 0);
   return new Promise((resolve, reject) => {
     const child = spawn(command[0], [...command.slice(1), program], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 });
@@ -110,7 +125,7 @@ function checkModuleReload(command, directory, note = () => {}, tested = SOURCE_
     child.on('error', reject);
     child.on('close', (code, signal) => {
       note([...command, program], { exitCode: code, signalCode: signal }, stdout, stderr);
-      const expected = saves.map(([, printed]) => printed).join(' ');
+      const expected = [...saves.map(([, printed]) => printed), 'first'].join(' ');
       const printed = imported(stdout).join(' ');
       if (failure) reject(failure);
       else if (code === 0 && printed === expected) resolve();

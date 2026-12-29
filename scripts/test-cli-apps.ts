@@ -17412,7 +17412,11 @@ await section("Runner sandbox mode: --deterministic stamps every file at the epo
           'fs.writeFileSync("/bad.js", "export const fixed = true;");',
           'let retried = "ok";',
           "try { retried = String((await import(\"/bad.js\")).fixed); } catch (error) { retried = error.message; }",
-          'console.log([first, second, failed, retried].join("|"));',
+          'fs.writeFileSync("/d.json", "{\\"v\\":1}");',
+          'const firstData = (await import("/d.json")).v;',
+          'fs.writeFileSync("/d.json", "{\\"v\\":2}");',
+          'const secondData = (await import("/d.json")).v;',
+          'console.log([first, second, failed, retried, firstData, secondData].join("|"));',
         ].join("\n"),
       },
     ]);
@@ -17463,7 +17467,7 @@ await section("Runner sandbox mode: --deterministic stamps every file at the epo
       { stdout: "pipe", stderr: "pipe" },
     );
     const reloadOut = normalizeLineEndings(reload.stdout.toString()).trim();
-    if (reload.exitCode !== 0 || reloadOut !== "1|1|bad|bad")
+    if (reload.exitCode !== 0 || reloadOut !== "1|1|bad|bad|1|1")
       throw new Error(`--deterministic sandbox should neither reload a rewritten module nor retry a failed import, got exit ${reload.exitCode}: ${reloadOut}${reload.stderr.toString()}`);
 
     // Without the flag the filesystem keeps the wall clock.
@@ -17486,7 +17490,7 @@ await section("Runner: a later import() loads a module again after every save, a
   }
 });
 
-await section("Runner: a later import() loads a changed JSON, text, bytes, TOML or YAML module again (#3947)...", async () => {
+await section("Runner: a later import() loads a changed data module again (#3947)...", async () => {
   const tmp = makeTmp();
   try {
     await Promise.all(DATA_MODULES.map((module) =>
