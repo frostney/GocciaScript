@@ -711,6 +711,8 @@ timeout 120 build/pending-steps-test
 # compiled code stops at the same checkpoints: every function compiled on its first entry (ADR 0276)
 if [ "$RUNNER_OS" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
   GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 timeout 120 build/pending-steps-test
+  # and an engine cloned from an image goes in steps as one made from nothing does
+  GOCCIA_CLONE=1 timeout 120 build/pending-steps-test
 fi
 STEP
 
