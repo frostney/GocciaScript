@@ -245,6 +245,10 @@ platform's deferred globals, which are set up on their first use
 [ADR 0269](adr/0269-the-web-platform-is-set-up-on-its-first-use.md)), about 1.3 MiB once it uses Temporal, and about
 1.93 MiB with that deferred set-up off (`GOCCIA_LAZY_SETUP=0`).
 
+The engines of nested sandbox runs share one limit (`THeapShare`): the ceiling of each is what the others leave free.
+Before one of them is refused memory, `HeapMakeRoom` collects those that wait for it
+([ADR 0400](adr/0400-the-time-and-instructions-of-nested-sandbox-runs-are-their-caller-s.md)).
+
 Under a ceiling the nursery holds no more than the room the ceiling leaves free, except near the floor below:
 `NurseryFitCeiling` sets the nursery's bound to the room between old space plus external bytes and the ceiling, at
 least 64 KiB (`NURSERY_MIN_ROOM`) and at most the nursery's size, after each minor collection and where a host sets the
@@ -278,7 +282,10 @@ refuses at the next safe point, not at the allocation
    `RangeError: Allocation failed: GC heap size exceeds the configured memory limit`, with the suggestion to call
    `Goccia.gc()` or raise `--max-memory` (`DeliverMemoryRefusal`). Compiled loops poll the same `Interrupt` at every
    back edge. A refusal met at a call with at least 1,024 frames on the stack is the call stack's:
-   `RangeError: Maximum call stack size exceeded`, with the stack-memory suggestion. A refusal met where a job
+   `RangeError: Maximum call stack size exceeded`, with the stack-memory suggestion. A refusal pending when an
+   async function is called is thrown to the caller. One that comes from what the call itself allocates before the body
+   starts, such as its promise, rejects that promise, so a loop that drops the promises can end after eight refusals
+   (step 4) without its `catch` having seen one. A refusal met where a job
    resumes an async function or an async generator at an `await`, before its frame is back on the stack, is thrown
    into it at that `await` (`AsyncStep`, `AsyncGenResume`), so its own `try`/`catch` sees it as it sees one met inside
    it.

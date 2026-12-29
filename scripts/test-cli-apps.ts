@@ -101,14 +101,37 @@ function writeSandboxTree(
 }
 
 /**
- * The limit for a sandboxed script that starts a program which runs until the
- * limit. The script's clock stops while the program runs, so what it spends of
- * the limit is its own start and its last line: 11.5 ms at the median on the
- * hosted Intel Mac, but up to 477 ms while two checks with 1.5 GB each ran
- * beside it (#3756). The program itself takes the rest, so a longer limit
- * makes the check slower.
+ * The limit for the scripts of `nestedCallers`, whose program runs until it is
+ * stopped. A longer limit makes the check slower.
  */
 const NESTED_RUN_TIMEOUT = "--timeout=3000";
+
+/**
+ * Sandboxed scripts that end with `program` (`/program.js`), which runs until
+ * the limit: `/main.js` and three more, each started by the one before it.
+ * Each prints the JavaScript expression `line` about the `child` it started,
+ * then what that child printed.
+ *
+ * A caller has a quarter of a second more than the run it starts (ADR 0400),
+ * and the hosted Intel Mac has stalled a script for up to 477 ms (#3756). When
+ * that is too late for one caller's line, the caller around it prints the line
+ * about that caller instead.
+ */
+function nestedCallers(program: string, line: string): Record<string, string> {
+  const caller = (path: string) => [
+    'import { runScript } from "goccia";',
+    `const child = runScript("${path}");`,
+    `console.log(${line});`,
+    "console.log(child.stdout.trim());",
+  ].join("\n");
+  return {
+    "/main.js": caller("/third.js"),
+    "/third.js": caller("/second.js"),
+    "/second.js": caller("/first.js"),
+    "/first.js": caller("/program.js"),
+    "/program.js": program,
+  };
+}
 
 const USAGE = "Usage: bun run scripts/test-cli-apps.ts [--section=<text>]... [--list]";
 const sectionOptions = parseSectionArgs(process.argv.slice(2));
@@ -13619,6 +13642,42 @@ await section("REPL: banner...", async () => {
   if (!out.includes("(bytecode)")) throw new Error(`Banner should contain "(bytecode)", got: ${out.slice(0, 200)}`);
 });
 
+// macOS opens windows and menus on the main thread only (#3895); a script it runs there keeps a file thread's 64 MiB
+// stack, which its default main thread does not have
+if (process.platform === "darwin")
+  await section("GocciaRunner and REPL: on macOS a run's only script runs on the main thread, with a file thread's stack...", () => {
+    const tmp = makeTmp();
+    try {
+      const native = (name: string) => `FFI.open("/usr/lib/libSystem.B.dylib").bind("${name}", { args: [], returns: "i32" })()`;
+      const depth = "((at) => at(at, 0))((at, n) => { try { return at(at, n + 1); } catch { return n; } })";
+      const source = `console.log("main " + ${native("pthread_main_np")}); console.log("deep " + (${depth} > 100000));\n`;
+      const file = join(tmp, "only.js");
+      writeFileSync(file, source);
+      const other = join(tmp, "other.js");
+      writeFileSync(other, source);
+      const expectRun = (what: string, command: string[], expected: string[], input = "") => {
+        const proc = spawnSync(command, { stdin: new TextEncoder().encode(input), stdout: "pipe", stderr: "pipe" });
+        const text = proc.stdout.toString() + proc.stderr.toString();
+        const found = text.match(/main [01]|deep (?:true|false)/g) ?? [];
+        if (proc.exitCode !== 0 || found.join() !== expected.join())
+          throw new Error(`${what}: expected ${expected.join()}, got exit ${proc.exitCode}: ${text.slice(0, 600)}`);
+      };
+      const onMain = ["main 1", "deep true"];
+      const onWorker = ["main 0", "deep true"];
+      expectRun("a file", [RUNNER, "--allow-ffi", file], onMain);
+      expectRun("a file with a time limit", [RUNNER, "--allow-ffi", "--timeout=60000", file], onMain);
+      expectRun("a file with coverage", [RUNNER, "--allow-ffi", "--coverage", file], onMain);
+      expectRun("stdin", [RUNNER, "--allow-ffi"], onMain, source);
+      const empty = join(tmp, "empty");
+      mkdirSync(empty);
+      expectRun("a file and a directory without scripts", [RUNNER, "--allow-ffi", file, empty], onMain);
+      expectRun("two files", [RUNNER, "--allow-ffi", file, other], [...onWorker, ...onWorker]);
+      expectRun("the REPL", [REPL, "--allow-ffi"], onMain, source);
+    } finally {
+      clean(tmp);
+    }
+  });
+
 await section("REPL: expression evaluation...", async () => {
   const out = await $`echo '2 + 2;' | ${REPL} 2>&1`.text();
   if (!out.includes("4")) throw new Error(`Expression 2+2 should produce 4, got: ${out}`);
@@ -21789,6 +21848,15 @@ await section("Runner: --hide-paths shows diagnostic files relative to the confi
     if (hidden.exitCode === 0) throw new Error(`The run should fail on boom(): ${hidden.out}`);
     expectIn(hidden.out, "    at stack (src/lib.mjs:1:28)", "an imported module's frame");
     expectIn(hidden.out, "    at <module> (main.mjs:3:13)", "the entry's frame");
+    // An error that ends the run outside the engine, here from writing the source map
+    writeFileSync(join(proj, "tags.jsx"), "const element = <a></b>;\n");
+    for (const output of [[], ["--output=compact-json"]]) {
+      const failed = run([join(proj, "tags.jsx"), "--hide-paths", "--source-map", ...output], proj);
+      if (failed.exitCode === 0) throw new Error(`The source map should fail: ${failed.out}`);
+      // On a thread of its own, where other systems run the script, the error loses its file (#3913).
+      if (process.platform === "darwin") expectIn(failed.out, "tags.jsx", `the file of a source map's error ${output}`);
+      expectNoDirectory(failed.out, proj, `a source map's error ${output}`);
+    }
     expectIn(hidden.out, "    at where (<external>/other.mjs:1:28)", "a module outside the root");
     expectIn(hidden.out, "  --> src/lib.mjs:4:9", "the uncaught error's location");
     expectIn(hidden.out, "   4 |   throw new Error(\"boom\");", "the code frame still reads the real file");
@@ -25362,7 +25430,7 @@ await section("Memory budget: the job queue's growth stays within the limit (#36
     const NURSERY_SLACK = 64 * 1024;
     const combinator = (call: string) =>
       `try { ${call}.then(() => console.log("resolved"), (e) => console.log("rejected " + e.name)); } catch (e) { console.log("caught " + e.name); }`;
-    // label, the script, what it should print, the limit, a module
+    // label, the script, what it should print (the error's type when it prints nothing), the limit, a module
     const cases: [label: string, source: string, expected: RegExp, limit: string, module?: boolean][] = [
       ["Promise.race of 650,000 values", combinator("Promise.race(new Array(650000).fill(0))"), /^(rejected|caught) RangeError$/, "16MiB"],
       ["Promise.race of a string's characters", combinator('Promise.race("x".repeat(1000000))'), /^(rejected|caught) RangeError$/, "43MiB"],
@@ -25401,8 +25469,10 @@ await section("Memory budget: the job queue's growth stays within the limit (#36
       ],
       [
         "an await in each of 600,000 async calls",
+        // A refusal that comes while an async call is set up rejects the call's promise, which this script drops. The
+        // catch does not see it, and eight in a row end the run (docs/garbage-collector.md, Memory Ceiling).
         'let n = 0; try { for (const _ of new Array(600000).fill(0)) { (async () => { await 0; })(); n++; } console.log("started"); } catch (e) { console.log("caught " + e.name); }',
-        /^caught RangeError/,
+        /^(caught RangeError|MemoryLimitError$)/,
         "32MiB",
         true,
       ],
@@ -25419,7 +25489,7 @@ await section("Memory budget: the job queue's growth stays within the limit (#36
         continue;
       }
       // Windows ends console lines with \r\n
-      const said = (json.stdout ?? "").replace(/\r\n/g, "\n").trim();
+      const said = (json.stdout ?? "").replace(/\r\n/g, "\n").trim() || (json.error?.type ?? "");
       if (!expected.test(said))
         failures.push(`${label}: expected ${expected}, got ${JSON.stringify(json.error ?? json.stdout)}`);
       const gc = json.memory?.gc;
@@ -26352,20 +26422,10 @@ await section("Runner: a deadline that elapses while a fetch is pending ends the
         "",
       ].join("\n"),
     );
-    const tree = writeSandboxTree(tmp, [
-      {
-        path: "/main.js",
-        text: [
-          'import { runScript } from "goccia";',
-          'const child = runScript("/child.js");',
-          "console.log(JSON.stringify({ ok: child.ok, failureKind: child.failureKind, stdout: child.stdout }));",
-        ].join("\n"),
-      },
-      {
-        path: "/child.js",
-        text: `try { await fetch("${url}"); } catch (error) { console.log("caught " + error.name); }\nconsole.log("ran past the deadline");`,
-      },
-    ]);
+    const tree = writeSandboxTree(tmp, nestedCallers(
+      `try { await fetch("${url}"); } catch (error) { console.log("caught " + error.name); }\nconsole.log("ran past the deadline");`,
+      "JSON.stringify({ ok: child.ok, failureKind: child.failureKind, stdout: child.stdout })",
+    ));
     const suite = join(tmp, "deadline.test.js");
     writeFileSync(
       suite,
@@ -26632,14 +26692,11 @@ await section("Runner sandbox mode: every host-set ceiling reports itself as one
       "/hog.js": "const a = new Array(4000000); console.log(a.length);\n",
     }, "memory-tree");
 
-    const timeoutTree = writeSandboxTree(tmp, {
-      "/main.js": [
-        'import { runScript } from "goccia";',
-        'const child = runScript("/spin.js");',
-        'console.log("timeout:" + child.failureKind + ":" + child.ok);',
-      ].join("\n"),
-      "/spin.js": "while (true) {}\n",
-    }, "timeout-tree");
+    const timeoutTree = writeSandboxTree(
+      tmp,
+      nestedCallers("while (true) {}\n", '"timeout:" + child.failureKind + ":" + child.ok'),
+      "timeout-tree",
+    );
 
     // The child sandbox inherits what the parent VFS has left, so a parent
     // that has spent its node quota cannot fill one at all. That refusal
@@ -26670,7 +26727,7 @@ await section("Runner sandbox mode: every host-set ceiling reports itself as one
     if (memory.stdout !== "memory:resource-limit:false")
       throw new Error(`Sandbox mode memory ceiling should classify as a resource limit, got:\n${memory.combined}`);
 
-    // The script may still run out of its own time after its last line, so
+    // `/main.js` may still run out of its own time after its last line, so
     // the exit code is not checked.
     const timeout = runSandboxKinds(timeoutTree, ["--compat-while-loops", NESTED_RUN_TIMEOUT]);
     if (!containsLine(timeout.stdout, "timeout:timeout:false"))
@@ -26680,6 +26737,64 @@ await section("Runner sandbox mode: every host-set ceiling reports itself as one
     const expectedQuota = ["quota:resource-limit:false", "filler:filled:ENOSPC"].join("\n");
     if (quota.stdout !== expectedQuota)
       throw new Error(`Sandbox mode filesystem quota should classify as a resource limit, got:\n${quota.combined}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner sandbox mode: --timeout, --max-instructions and --max-memory hold for a script and its nested runs together (#3742)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const tree = writeSandboxTree(tmp, {
+      "/main.js": [
+        'import { runScript } from "goccia";',
+        "for (const n of Array(100).keys()) {",
+        '  const child = runScript("/child.js");',
+        '  console.log("child", n, child.failureKind);',
+        "}",
+        'console.log("the whole ran");',
+      ].join("\n"),
+      "/child.js": [
+        "const end = performance.now() + 100;",
+        "while (performance.now() < end) {}",
+      ].join("\n"),
+    }, "limits-tree");
+    // 100 children of 100 ms: about 10 s if the caller's clock stood still while a child runs
+    const started = performance.now();
+    const time = runSandboxKinds(tree, ["--compat-while-loops", "--timeout=600"]);
+    const took = performance.now() - started;
+    if (time.stdout.includes("the whole ran") || !time.combined.includes("timed out") || took > 5000)
+      throw new Error(`Sandbox mode --timeout=600 should end 100 nested runs of 100 ms, took ${Math.round(took)} ms:\n${time.combined}`);
+    writeFileSync(join(tree, "child.js"), "let n = 0;\nwhile (n < 10000) n++;\n");
+    const count = runSandboxKinds(tree, ["--compat-while-loops", "--max-instructions=300000"]);
+    const children = count.stdout.split("\n").filter(line => line.startsWith("child")).length;
+    if (count.stdout.includes("the whole ran") || !count.combined.includes("instruction limit") || children === 0 || children > 15)
+      throw new Error(`Sandbox mode --max-instructions=300000 should end nested runs of 20,000 instructions or more, after ${children}:\n${count.combined}`);
+    // Each program holds 24 MB while the next one runs: the third has no room for them under 64 MiB, and the caller has
+    // its memory again after each.
+    writeFileSync(join(tree, "main.js"), [
+      'import { $, runScript } from "goccia";',
+      "let held = new Array(3000000);",
+      'for (const n of [1, 2]) console.log("child", runScript("/child.js").stdout.trim(), held.length);',
+      'console.log("shell", (await $`goccia /child.js`.nothrow().text()).trim(), held.length);',
+      "held = null;",
+      'console.log("alone", runScript("/child.js").stdout.trim());',
+    ].join("\n"));
+    writeFileSync(join(tree, "child.js"), [
+      'import { runScript } from "goccia";',
+      "const held = new Array(3000000);",
+      'console.log(runScript("/last.js").failureKind, held.length);',
+    ].join("\n"));
+    writeFileSync(join(tree, "last.js"), "console.log(new Array(3000000).length);\n");
+    const memory = runSandboxKinds(tree, ["--max-memory=64MiB"]);
+    const expectedMemory = [
+      "child resource-limit 3000000 3000000",
+      "child resource-limit 3000000 3000000",
+      "shell resource-limit 3000000 3000000",
+      "alone none 3000000",
+    ].join("\n");
+    if (memory.stdout !== expectedMemory)
+      throw new Error(`Sandbox mode --max-memory=64MiB should hold for a script and its nested runs, got:\n${memory.combined}`);
   } finally {
     clean(tmp);
   }

@@ -867,17 +867,19 @@ Anything else after a command stops `sed` with exit code 2 and no output: `sed 3
 |---------------|---------|
 | `"none"` | The run completed. `ok` is `true` and `error` is `null` |
 | `"script-error"` | The child failed: it threw, left a promise rejected with no handler, failed to parse or link, or named a path the sandbox filesystem does not have — its own entry path, or a `copy` source |
-| `"resource-limit"` | A host-set ceiling refused the run: `--max-memory`, `--max-instructions`, the sandbox filesystem quota, or the `runScript` nesting depth |
-| `"timeout"` | The `--timeout` deadline elapsed |
+| `"resource-limit"` | A host-set ceiling refused the run: its part of `--max-memory` or `--max-instructions`, the sandbox filesystem quota, or the `runScript` nesting depth |
+| `"timeout"` | The child's part of the `--timeout` elapsed |
 | `"host-error"` | The host could not carry the run out, or stopped it. Nothing the child does produces this |
 | `"child-process-crash"` | Reserved for out-of-process execution; never produced in-process |
+
+`--timeout`, `--max-instructions` and `--max-memory` hold for a script and all of its children together, at every depth. A child gets [what its caller has left](sandbox-host.md#nested-runs); of the time and the instructions, the caller keeps a small part so that it can still report the child. A child's `Goccia.gc.maxBytes` is the memory that it can use, and its caller has that memory again when the child has returned.
 
 A child runs on the native stack that is left. When it has no room for another, as at the end of a deep recursion, `runScript` throws a `RangeError` instead of returning a result.
 
 ```javascript
 const child = runScript("/child.js");
 if (child.failureKind === "resource-limit") {
-  // Raise the ceiling or split the work; retrying unchanged will not help.
+  // Give the whole run a higher limit or the child less to do; retrying unchanged will not help.
 }
 ```
 

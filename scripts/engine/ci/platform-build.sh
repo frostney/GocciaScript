@@ -53,9 +53,9 @@ lwpt build --mode release engine
 STEP
 fi
 
-# platform-library.sh uses it from C
+# platform-library.sh uses both from C: the second causes engine faults
 step "Build the shared library" <<'STEP'
-lwpt build --mode release goccia
+lwpt build --mode release goccia goccia-fault-injection
 STEP
 
 # As engine.sh's step, for this target. The masked-test scanner

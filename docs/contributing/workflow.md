@@ -157,12 +157,10 @@ the branch's current head SHA rather than the newest run. The Engine workflow
 ### Adding an engine test
 
 The Engine workflow's tests, except test262, stand in `scripts/engine/ci`, not in
-`.github/workflows/engine.yml`. The nightly can publish only a commit whose
-workflow files are `main`'s, so a test added to the workflow would rule out
-every commit before it
-([#3824](https://github.com/frostney/GocciaScript/issues/3824)). Change
-`engine.yml` only for the jobs themselves, such as their runners, toolchain or
-artifacts.
+`.github/workflows/engine.yml`: they run outside GitHub too, and a pull request
+that changes one runs only the jobs that read its script, where a change to
+`engine.yml` runs every job of both workflows. Change `engine.yml` only for the
+jobs themselves, such as their runners, toolchain or artifacts.
 
 | Script | Job | Runs on |
 |---|---|---|
@@ -231,6 +229,11 @@ website or the nightly carries is delivered once CI passes.
   on `main` whose runs completed, which contains it. A run that failed is
   handled under `git-workflow`'s
   [default-branch health](https://github.com/frostney/known-good-route/blob/main/git-workflow/SKILL.md#default-branch-health).
+  A push that changes a workflow file also starts `Nightly`, whose `keep` job
+  only makes a branch and publishes nothing. Without the branch, the nightly
+  passes over the commits with those workflow files once `main` changes them
+  again. So rerun a `keep` that failed while `main` still has them; after that
+  GitHub refuses the branch, unless another branch has the files.
 - **The website**, for a change to one of the `site_paths` in
   `website/scripts/vercel-ignore.sh`, such as anything under `docs/` or
   `website/`. [gocciascript.dev](https://www.gocciascript.dev) publishes
