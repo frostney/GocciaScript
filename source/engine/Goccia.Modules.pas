@@ -283,6 +283,9 @@ procedure SetArtifactCheck(Check: TArtifactCheck);
 { the module record a bytecode file at GbcPath loads as: its directory and name with the extension of the source
   it was compiled from (a .js file for none), so an import of the source and one of the file share it }
 function ArtifactModulePath(const GbcPath, SourcePath: UnicodeString): UnicodeString;
+{ the same for the file as it is, which is read for the source it names; GbcPath itself when it is no bytecode file, or
+  when a run was given source under that name, which is what an import of it gets }
+function BytecodeFileModulePath(const GbcPath: UnicodeString): UnicodeString;
 { whether the request being resolved now is only a source phase import's (import source x): its module's source
   text is what it needs, so a resolver takes no bytecode companion for it }
 function ResolvingSourcePhase: Boolean;
@@ -1712,6 +1715,14 @@ begin
   Ext := UnicodeString(ExtractFileExt(string(SourcePath)));
   if (Ext = '') or SameText(string(Ext), '.gbc') then Ext := '.js';
   Result := UnicodeString(ChangeFileExt(string(GbcPath), string(Ext)));
+end;
+
+function BytecodeFileModulePath(const GbcPath: UnicodeString): UnicodeString;
+var B: RawByteString; Src, Err: UnicodeString; Exceeded: Boolean;
+begin
+  if not ModuleRecordExists(GbcPath) and ReadFileBytesBounded(GbcPath, GOCCIA_GBC_MAX_FILE_BYTES, B, Exceeded) and
+     ArtifactSourcePath(PByte(B), Length(B), Src, Err) then Result := ArtifactModulePath(GbcPath, Src)
+  else Result := GbcPath;
 end;
 
 { Follow a source file alias too. A standalone artifact still has a logical source address. }
@@ -4518,7 +4529,12 @@ begin
     SetRoot(M, rMeta, Res);
     if Assigned(ImportMetaInitHook) then
     begin
-      if not ImportMetaInitHook(Res, M.Address.ReferrerPath, ModuleId) then Exit(False);
+      if not ImportMetaInitHook(Res, M.Address.ReferrerPath, ModuleId) then
+      begin
+        { not kept half filled: the next read makes it again }
+        SetRoot(M, rMeta, VUndefined);
+        Exit(False);
+      end;
       Res := GetRoot(M, rMeta);
     end;
   end;

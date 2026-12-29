@@ -31,7 +31,8 @@ const
   onStoreTag = 60; onLoadKTag = 61; onCopyTag = 62;
   onUnbox = 70;    { a tagged register (Imm) as a number of the node's kind, checked }
   onEmbed = 71;    { the baseline's code of instruction Imm on VStack: X / Y its flushed reads in OFS }
-  onFlush = 72;    { node X boxed into VStack register Imm (an edge into a block that holds it tagged) }
+  onFlush = 72;    { node X boxed into VStack register Imm (an edge into a block that holds it tagged, or
+                     before a node that checks an object there: OInstr's InVStack) }
   { element access on the speculated receiver in VStack register Reg (checked): X the index (an int node) }
   onTAGet = 73;    { a typed array's element of kind Imm, as the node's kind (int or double) }
   onTASet = 74;    { Y (a node of the element kind's number kind) into a typed array of kind Imm }
@@ -231,6 +232,8 @@ var
   OLdN: Integer;
   OEndValId: array of array of Integer;
   OEndLd: array of array of TOLoad;
+  OHeldTag: array of Boolean;        { per register: the kinds pass holds it tagged, but OMap has a number for it, a
+                                       value forwarded or reused without a read (OSettle) }
   OReuseT: Integer;                  { the register whose value property get OInstr takes now (-1: it loads) }
   OPropIC: array of PPropIC;         { per GetProp: its IC (a prototype's property: Poly0.Depth and Holder) }
   OPropAcc: array of PFuncTemplate;  { per GetProp: the getter template OAccFold folds (OPropSlot the receiver's slot it reads) }
@@ -369,11 +372,15 @@ var
   OTplLive: array of QWord;          { the same in the template's own code (the baseline's), per its PC }
   OHandlerLive: array of QWord;      { what the template's handlers (its opTry targets) read: an embedded
                                        instruction that throws leaves the frame to them as it is in VStack }
-  OTplLiveCovT: PFuncTemplate;      { the last OTplLiveOf's template, its opTry PCs and their GCTryCover }
-  OTplLiveTryPC: array of Integer;
+  OTplLiveTryPC: array of Integer;   { the last OTplLiveOf's template's opTry PCs and their GCTryCover }
   OTplLiveCov: TOBoolArr;
+  OWritten: array of Boolean;        { per register: an instruction of the region writes it (OElemCheckSet) }
+  OExitLive: array of QWord;         { per virtual PC past the template's code: what runs on after an exit there reads,
+                                       the inlined frames' code and the template's after the call (InlExit), or the
+                                       template's from its call on at the call's own guard and dispatch }
   OInTry: array of Boolean;          { per PC of the template: inside a try (a handler covers it, GCTryCover) }
-  OInlTry: array of Boolean;         { per virtual PC: an inlined callee's code whose outermost call is in a try }
+  OInlTry: array of Boolean;         { per virtual PC: code of an inlined call in a try (its guard's and dispatch's,
+                                       and its callee's, whose outermost call is) }
   OLeaveFbPC: Integer = -1;         { OLeave: the instruction to record its feedback at, when not its PC }
   OLeaveNoteReg: Integer = -1;       { OLeave: an inline guard's exit records the callee in this register }
   OLeaveNotePC: Integer;             { (for the call at this PC of the template) }
@@ -467,12 +474,15 @@ end;
 function OIsNum(K: Integer): Boolean; inline;
 begin Result := (K = vkInt) or (K = vkDbl); end;
 
-{ (at the template's own instructions, also what its baseline code reads from there: a failed guard runs it) }
+{ (also what the code an exit there goes on with reads: a failed guard's value can take a branch the region left out) }
 function OLiveAt(PC, R: Integer): Boolean; inline;
 begin
   Result := ((OLive[PC * OLiveW + (R shr 6)] and (QWord(1) shl (R and 63))) <> 0) or
     ((PC < OT^.CodeLen) and (R < OT^.MaxRegs) and ((OTplLive[PC * OLiveW + (R shr 6)] and (QWord(1) shl (R and 63))) <> 0)) or
-    { an inlined callee's code in a try: what the template's handlers read (a throw there reaches them) }
+    ((PC > OT^.CodeLen) and (PC * OLiveW < Length(OExitLive)) and
+     ((OExitLive[PC * OLiveW + (R shr 6)] and (QWord(1) shl (R and 63))) <> 0)) or
+    { an inlined call in a try, its guard's exit or its callee's code: what the template's handlers read (a throw
+      there reaches them) }
     ((PC > OT^.CodeLen) and (R < OT^.MaxRegs) and (PC < Length(OInlTry)) and OInlTry[PC] and
      ((OHandlerLive[R shr 6] and (QWord(1) shl (R and 63))) <> 0));
 end;
@@ -813,7 +823,7 @@ end;
   inlined callee's frame, reads from each PC on): an instruction not known here reads every register; the
   parameters and the registers closures capture are live throughout }
 function OTplLiveOf(T: PFuncTemplate; Off: Integer): TQWordArr;
-var N, PC, W, R1, R2, NR, WF, WT, K, B: Integer; I: QWord; Op: TOp; Changed, AllIn: Boolean; Cur, Always, Gen, Kill: array of QWord;
+var N, PC, W, R1, R2, NR, WF, WT, K, B: Integer; I: QWord; Op: TOp; Changed, AllIn: Boolean; Cur, HCur, Always, Gen, Kill: array of QWord;
   ERd: array[0..63] of Integer; HT, HA, TryPC, S1, S2: array of Integer; Cov: TOBoolArr; All: array of Boolean;
   procedure SetBit(R: Integer);
   begin
@@ -834,17 +844,17 @@ var N, PC, W, R1, R2, NR, WF, WT, K, B: Integer; I: QWord; Op: TOp; Changed, All
     if (P < 0) or (P > N) then begin for J := 0 to OLiveW - 1 do Cur[J] := not QWord(0); Exit; end;
     for J := 0 to OLiveW - 1 do Cur[J] := Cur[J] or Result[P * OLiveW + J];
   end;
-  { a handler's target P: what it reads but its exception register E (the throw writes that one) }
+  { into HCur, a handler's target P: what it reads but its exception register E (the throw writes that one) }
   procedure OrHandler(P, E: Integer);
   var J: Integer; M: QWord;
   begin
-    if (P < 0) or (P > N) then begin for J := 0 to OLiveW - 1 do Cur[J] := not QWord(0); Exit; end;
+    if (P < 0) or (P > N) then begin for J := 0 to OLiveW - 1 do HCur[J] := not QWord(0); Exit; end;
     Inc(E, Off);
     for J := 0 to OLiveW - 1 do
     begin
       M := Result[P * OLiveW + J];
       if (E >= 0) and (E < ORegs) and (E shr 6 = J) then M := M and not (QWord(1) shl (E and 63));
-      Cur[J] := Cur[J] or M;
+      HCur[J] := HCur[J] or M;
     end;
   end;
 begin
@@ -853,6 +863,7 @@ begin
   FillChar(Result[0], Length(Result) * 8, 0);
   for W := 0 to OLiveW - 1 do Result[N * OLiveW + W] := not QWord(0);
   SetLength(Cur, OLiveW);
+  SetLength(HCur, OLiveW);
   SetLength(Always, OLiveW);
   for W := 0 to OLiveW - 1 do Always[W] := 0;
   { (the parameters and captured registers: SetBit into Gen's row 0 of a one-row scratch, copied to Always) }
@@ -880,8 +891,7 @@ begin
         SetLength(TryPC, Length(TryPC) + 1);
         TryPC[High(TryPC)] := PC;
       end;
-  if Length(TryPC) > 0 then Cov := GCTryCover(T, TryPC, False) else Cov := nil;
-  OTplLiveCovT := T;
+  if Length(TryPC) > 0 then Cov := GCTryCover(T, TryPC) else Cov := nil;
   OTplLiveTryPC := TryPC;
   OTplLiveCov := Cov;
   { each instruction once: what it reads (Gen) and writes (Kill), or every register (All), and where it goes on
@@ -940,10 +950,12 @@ begin
     Changed := False;
     for PC := N - 1 downto 0 do
     begin
-      for W := 0 to OLiveW - 1 do Cur[W] := 0;
+      for W := 0 to OLiveW - 1 do begin Cur[W] := 0; HCur[W] := 0; end;
       { live out }
       OrFrom(S1[PC]);
       OrFrom(S2[PC]);
+      { a throw reaches a handler before the instruction's writes: what the handlers read is live before it even
+        when it writes that register itself }
       for K := 0 to High(HT) do if Cov[K * (N + 1) + PC] then OrHandler(HT[K], HA[K]);
       { live in }
       AllIn := All[PC];
@@ -952,7 +964,7 @@ begin
       begin
         if AllIn then Cur[W] := not QWord(0)
         else Cur[W] := (Cur[W] and not Kill[B + W]) or Gen[B + W];
-        Cur[W] := Cur[W] or Always[W];
+        Cur[W] := Cur[W] or HCur[W] or Always[W];
         if Result[B + W] <> Cur[W] then
         begin
           Result[B + W] := Cur[W];
@@ -1008,17 +1020,6 @@ begin
     { (the coverage OTplLiveOf just found for OT) }
     TryPC := OTplLiveTryPC;
     Cov := OTplLiveCov;
-    if OTplLiveCovT <> OT then
-    begin
-      TryPC := nil;
-      for PC := 0 to OT^.CodeLen - 1 do
-        if OOpOf(OT^.Code[PC]) = opTry then
-        begin
-          SetLength(TryPC, Length(TryPC) + 1);
-          TryPC[High(TryPC)] := PC;
-        end;
-      Cov := GCTryCover(OT, TryPC, False);
-    end;
     for H := 0 to High(TryPC) do
       for K := 0 to OT^.CodeLen - 1 do
         if Cov[H * (OT^.CodeLen + 1) + K] then OInTry[K] := True;
@@ -1052,7 +1053,7 @@ var Changed, Same: Boolean; B, PC, K, W, R1, R2, Wr, S, NR, WF, WT: Integer; Cur
   procedure ClrBit(R: Integer); begin if R >= 0 then Cur[R shr 6] := Cur[R shr 6] and not (QWord(1) shl (R and 63)); end;
   { an exit from an inlined callee at PC: what the interpreter reads, running its frames from there (each one's
     template's liveness at its PC, and its closure, which XOptInlDeopt reads) and then the template's baseline code
-    after the outermost call; False when not known (a constructor's or a field initializer's frame) }
+    after the outermost call (a field initializer's caller: its constructor from PC 0); False when not known }
   function InlExit(PC: Integer): Boolean;
   var S, P, TP, W: Integer;
   begin
@@ -1062,7 +1063,7 @@ var Changed, Same: Boolean; B, PC, K, W, R1, R2, Wr, S, NR, WF, WT: Integer; Cur
     for W := 0 to OLiveW - 1 do Cur[W] := 0;
     while True do
     begin
-      if OSites[S].IsNew or OSites[S].IsFI or (TP < 0) or (TP > OSites[S].Tc^.CodeLen) then Exit;
+      if (TP < 0) or (TP > OSites[S].Tc^.CodeLen) then Exit;
       for W := 0 to OLiveW - 1 do Cur[W] := Cur[W] or SiteLive[S][TP * OLiveW + W];
       SetBit(OSites[S].A);
       P := OSites[S].Parent;
@@ -1085,14 +1086,22 @@ begin
   for PC := 0 to OVLen do
   begin
     OInlTry[PC] := False;
-    if OT^.NoHandlers or (PC <= OT^.CodeLen) or (PC >= OVLen) or (OVFrame[PC] < 0) then Continue;
-    K := OSites[OVFrame[PC]].K;
+    if OT^.NoHandlers or (PC <= OT^.CodeLen) or (PC >= OVLen) then Continue;
+    if OVFrame[PC] < 0 then K := OVPC[PC] else K := OSites[OVFrame[PC]].K;
     OInlTry[PC] := (K < 0) or (K >= OT^.CodeLen) or OInTry[K];
   end;
   SetLength(SiteLive, OSiteCount);
-  for S := 0 to OSiteCount - 1 do
-    if not OSites[S].IsNew and not OSites[S].IsFI then SiteLive[S] := OTplLiveOf(OSites[S].Tc, OSites[S].A + 1);
+  for S := 0 to OSiteCount - 1 do SiteLive[S] := OTplLiveOf(OSites[S].Tc, OSites[S].A + 1);
   SetLength(Cur, OLiveW);
+  SetLength(OExitLive, OVLen * OLiveW);
+  for PC := OT^.CodeLen + 1 to OVLen - 1 do
+  begin
+    if OVFrame[PC] < 0 then
+      for W := 0 to OLiveW - 1 do Cur[W] := OTplLive[OVPC[PC] * OLiveW + W]
+    else if not InlExit(PC) then
+      for W := 0 to OLiveW - 1 do Cur[W] := not QWord(0);
+    for W := 0 to OLiveW - 1 do OExitLive[PC * OLiveW + W] := Cur[W];
+  end;
   SetLength(BOut, OBCount * OLiveW);
   SetLength(BWalked, OBCount);
   for B := 0 to OBCount - 1 do BWalked[B] := False;
@@ -1105,14 +1114,14 @@ begin
       if OB[B].Term = otExit then
       begin
         { the baseline goes on from the exit: a return reads its value only, the template's own code what it
-          reads from there, an inlined callee's what its frames (the interpreter's) and then its caller read }
+          reads from there (OTplLive), an inlined call's what OExitLive says }
         I := OIns(OB[B].TermPC);
         if OOpOf(I) = opRetUndef then
         else if OOpOf(I) = opRet then SetBit(OA(I))
-        else if (OB[B].TermPC < OT^.CodeLen) and (OVFrame[OB[B].TermPC] < 0) then
+        else if OB[B].TermPC < OT^.CodeLen then
           for W := 0 to OLiveW - 1 do Cur[W] := OTplLive[OB[B].TermPC * OLiveW + W]
-        else if (OB[B].TermPC >= 0) and (OB[B].TermPC < OVLen) and (OVFrame[OB[B].TermPC] >= 0) and
-          InlExit(OB[B].TermPC) then
+        else if (OB[B].TermPC > OT^.CodeLen) and (OB[B].TermPC < OVLen) then
+          for W := 0 to OLiveW - 1 do Cur[W] := OExitLive[OB[B].TermPC * OLiveW + W]
         else for W := 0 to OLiveW - 1 do Cur[W] := not QWord(0);
       end
       else
@@ -1802,22 +1811,29 @@ begin
   V := OMap[R];
   { a register with R's value number already held as a number (a reused get's copy and the get it copies): that
     (neither captured: only an embedded call writes one today, renewing every number, but an inlined upvalue store
-    would write it without a new one). Held as K, or as an int when K is a double: a double asked for as an int
-    would take ToInt32 below with no guard, where unboxing R checks the speculation }
-  if (V < 0) and (Length(OValId) = ORegs) then
+    would write it without a new one). Of the kind R is speculated to have, which the kinds pass holds it as from
+    here (an int converted for a double): another kind would reach what was compiled for that one unchecked, where
+    unboxing R checks it }
+  SK := vkNone;
+  if V < 0 then
+  begin
+    SK := OSpecR(OCurPC, R);
+    OHeldTag[R] := False;
+  end;
+  if (SK <> vkNone) and (Length(OValId) = ORegs) then
     for R2 := 0 to ORegs - 1 do
       if (R2 <> R) and (OValId[R2] = OValId[R]) and (OMap[R2] >= 0) and
-         ((ON[OMap[R2]].Kind = K) or ((ON[OMap[R2]].Kind = vkInt) and (K = vkDbl))) and (K in [vkInt, vkDbl]) and
+         ((ON[OMap[R2]].Kind = SK) or ((ON[OMap[R2]].Kind = vkInt) and (SK = vkDbl))) and
          not OCaptured[R] and not OCaptured[R2] then
       begin
         V := OMap[R2];
+        if ON[V].Kind <> SK then V := OEmitNode(B, onI2D, vkDbl, V, -1, 0);
         OMap[R] := V;
         Break;
       end;
   if V < 0 then
   begin
     { a tagged register read as a number: unboxed (checked against the speculation), then held as that }
-    SK := OSpecR(OCurPC, R);
     if SK = vkNone then begin OFail := True; Exit(0); end;
     V := OEmitNode(B, onUnbox, SK, -1, -1, R);
     OGuard(V, OCurPC);
@@ -1865,8 +1881,14 @@ end;
 
 procedure OEmbedInstr(B, PC: Integer; I: QWord);
 var Rd: array[0..63] of Integer; NR, WF, WT, K, R, N, S: Integer; Flushed: array of Boolean;
-  { the parameters of a non-strict ordinary function's frame at register Bs (its this) that changed since the
-    region's entry flushed too: a legacy caller or arguments read while the instruction runs sees them
+  { VStack still has register R's value: the one it had at the region's entry, and nothing in the region writes R
+    (when something does, an earlier flush may have left another value there, though R has its first one again) }
+  function InFrame(R: Integer): Boolean;
+  begin
+    Result := not OWritten[R] and (ON[OMap[R]].Op = onEntry) and (Integer(ON[OMap[R]].Imm) = R);
+  end;
+  { the parameters of a non-strict ordinary function's frame at register Bs (its this) that the region may have
+    changed flushed too: a legacy caller or arguments read while the instruction runs sees them
     (Goccia.ObjModel's LegacyCallerRead) }
   procedure FlushParams(T: PFuncTemplate; Bs: Integer);
   var R: Integer;
@@ -1874,8 +1896,7 @@ var Rd: array[0..63] of Integer; NR, WF, WT, K, R, N, S: Integer; Flushed: array
     if T^.IsStrict or T^.IsArrow or T^.IsMethod or T^.IsClassCtor or T^.IsGenerator or T^.IsAsync or T^.TopLevel then
       Exit;
     for R := Bs + 1 to Min(Bs + T^.NumParams, ORegs - 1) do
-      if not Flushed[R] and (OMap[R] >= 0) and
-         not ((ON[OMap[R]].Op = onEntry) and (Integer(ON[OMap[R]].Imm) = R)) then
+      if not Flushed[R] and (OMap[R] >= 0) and not InFrame(R) then
       begin
         Flushed[R] := True;
         if OFSCount >= Length(OFS) then SetLength(OFS, OFSCount * 2 + 256);
@@ -1921,8 +1942,7 @@ begin
   if not OT^.NoHandlers and not OEmbedQuiet(OOpOf(I)) and ((S < 0) or (S >= OT^.CodeLen) or OInTry[S]) then
     for R := 0 to Min(OT^.MaxRegs, ORegs) - 1 do
       if not Flushed[R] and (OMap[R] >= 0) and
-         ((OHandlerLive[R shr 6] and (QWord(1) shl (R and 63))) <> 0) and
-         not ((ON[OMap[R]].Op = onEntry) and (Integer(ON[OMap[R]].Imm) = R)) then
+         ((OHandlerLive[R shr 6] and (QWord(1) shl (R and 63))) <> 0) and not InFrame(R) then
       begin
         Flushed[R] := True;
         if OFSCount >= Length(OFS) then SetLength(OFS, OFSCount * 2 + 256);
@@ -2096,6 +2116,54 @@ begin
   Result := (Op = opDefField) or ((Op = opSetProp) and (OPropNew[PC] <> nil));
 end;
 
+{ register R, which the number consumer at PC reads, held as the kinds pass takes it from here: a number forwarded or
+  reused for a tagged register (OHeldTag) is of the kind OSpecR speculates, or goes back into VStack, where the
+  consumer unboxes and checks it like any tagged value. Another kind would reach an index or a result that was
+  compiled for the speculated one }
+procedure OSettle(B, PC, R: Integer);
+var K: Integer;
+begin
+  if (OMap[R] < 0) or not OHeldTag[R] then Exit;
+  OHeldTag[R] := False;
+  K := OSpecR(PC, R);
+  if ON[OMap[R]].Kind = K then Exit;
+  { (an int speculated to be a double: converted, as unboxing it as one would) }
+  if (ON[OMap[R]].Kind = vkInt) and (K = vkDbl) then
+  begin
+    OMap[R] := OGetAs(B, R, vkDbl);
+    Exit;
+  end;
+  OEmitNode(B, onFlush, vkNone, OMap[R], -1, R);
+  OMap[R] := -1;
+end;
+
+{ OSettle for the operands that instruction I at PC reads as numbers (OInferKinds unboxes the same ones) }
+procedure OSettleNums(B, PC: Integer; I: QWord);
+var Op: TOp;
+begin
+  Op := OOpOf(I);
+  case Op of
+    opJNLt, opJNLe, opJNGt, opJNGe: begin OSettle(B, PC, OA(I)); OSettle(B, PC, OB_(I)); end;
+    opGetElem: OSettle(B, PC, OCU(I));
+    opSetElem:
+      begin
+        OSettle(B, PC, OB_(I));
+        if OElemSpec[PC] <> ELEM_ARRAY then OSettle(B, PC, OCU(I));
+      end;
+    opCall:
+      begin
+        OSettle(B, PC, OA(I) + 2);
+        if (ODVSpec[PC] = 2) or ((ODVSpec[PC] = 0) and (OB_(I) = 2)) then OSettle(B, PC, OA(I) + 3);
+      end;
+  else if ONumConsumer(Op) then
+    begin
+      OSettle(B, PC, OB_(I));
+      if not (Op in [opNeg, opBitNot, opToNum, opToNumeric, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI,
+        opShlI, opShrI, opUShrI]) then OSettle(B, PC, OCU(I));
+    end;
+  end;
+end;
+
 { instruction PC (I) of block B into nodes }
 procedure OInstr(B, PC: Integer; I: QWord);
 var Op: TOp; A, X, Y, N, DK: Integer; V: TValue; Ovf: Boolean; D: Double; Imm: Int64;
@@ -2150,6 +2218,13 @@ var Op: TOp; A, X, Y, N, DK: Integer; V: TValue; Ovf: Boolean; D: Double; Imm: I
     end
     else Result := OEmitNode(B, onCmpD, vkBool, OGetAs(B, R1, vkDbl), OGetAs(B, R2, vkDbl), CC);
   end;
+  { register R in VStack, where the node made next reads and checks its object: the kinds pass takes a captured
+    variable's read and a get whose feedback promises no number as tagged, but the value forwarded or reused for one
+    can be a number, held as its node alone, and VStack then still has what R held before }
+  procedure InVStack(R: Integer);
+  begin
+    if OMap[R] >= 0 then OEmitNode(B, onFlush, vkNone, OMap[R], -1, R);
+  end;
 begin
   Op := OOpOf(I);
   A := OA(I);
@@ -2175,6 +2250,7 @@ begin
   begin
     { a field initializer's: its constructor's guard checked it }
     if OSites[OVSite[PC]].IsFI then Exit;
+    InVStack(A);
     N := OEmitNode(B, onInlGuard, vkNone, -1, -1, OVSite[PC]);
     if OFail then Exit;
     ON[N].Reg := A;
@@ -2194,12 +2270,15 @@ begin
     end;
     Exit;
   end;
+  OSettleNums(B, PC, I);
+  if OFail then Exit;
   case Op of
     opNop: Exit;
     opGetElem:
       begin
         X := OGetAs(B, OCU(I), vkInt);
         if OFail then Exit;
+        InVStack(OElemReg(PC, OB_(I)));
         if OElemSpec[PC] = ELEM_ARRAY then
         begin
           N := OEmitNode(B, onArrGet, vkNone, X, A, 0);
@@ -2228,6 +2307,7 @@ begin
           Exit;
         end;
         if OPropVK[PC] = vkTag then Y := vkNone else Y := OPropVK[PC];
+        InVStack(X);
         N := OEmitNode(B, onPropGet, Y, -1, A, OPropImm(PC, X));
         if OFail then Exit;
         ON[N].Reg := X;
@@ -2289,6 +2369,7 @@ begin
         if ((Imm and PROP_KNOWN) <> 0) and (OFactKind[X] = okPlain) and (OPropSlot[PC] < PLAIN_MIN_CAP) then
           Imm := Imm or PROP_INL;
         if OIsObj(X) then Imm := Imm or PROP_OBJ;
+        InVStack(X);
         N := OEmitNode(B, onPropSet, vkNone, -1, Y, Imm);
         if OFail then Exit;
         ON[N].Reg := X;
@@ -2372,6 +2453,8 @@ begin
             if OFail then Exit;
           end;
           if ODVSpec[PC] = 1 then DK := vkDbl else DK := vkNone;
+          { the callee, this and littleEndian }
+          InVStack(A); InVStack(A + 1); InVStack(A + 1 + OB_(I));
           N := OEmitNode(B, onDVF64, DK, X, Y, Int64(ODVSpec[PC]) or (Int64(A + 1 + OB_(I)) shl 8));
           if OFail then Exit;
           ON[N].Reg := A;
@@ -2388,6 +2471,7 @@ begin
           Y := OGetAs(B, A + 3, vkDbl);
           if OFail then Exit;
         end;
+        InVStack(A);
         N := OEmitNode(B, onMath, vkDbl, X, Y, OMathSpec[PC]);
         if OFail then Exit;
         ON[N].Reg := A;
@@ -2395,6 +2479,7 @@ begin
       end;
     opGetLength:
       begin
+        InVStack(OB_(I));
         N := OEmitNode(B, onLength, vkInt, -1, -1, OPropSlot[PC]);
         if OFail then Exit;
         ON[N].Reg := OB_(I);
@@ -2404,6 +2489,7 @@ begin
       begin
         X := OGetAs(B, OB_(I), vkInt);
         if OFail then Exit;
+        InVStack(OElemReg(PC, A));
         if OElemSpec[PC] = ELEM_ARRAY then
         begin
           if OMap[OCU(I)] >= 0 then Y := OMap[OCU(I)] else Y := -1 - OCU(I);
@@ -2598,6 +2684,8 @@ begin
     OB[B].TermImm := 0;
     Exit;
   end;
+  OSettleNums(B, PC, I);
+  if OFail then Exit;
   case Op of
     opJT, opJF:
       begin
@@ -2864,12 +2952,12 @@ end;
   region writes (its own writes, an embedded instruction's, a call's from its register up; any other
   instruction counts as writing its A) }
 procedure OElemCheckSet;
-var Recv, Written, PBad, PUse, Good, GoodFact: array of Boolean; V: TValue; K, D: Integer; En: PICEntry; Same: Boolean; MovSrc: array of Integer; B, PC, R, NR, WF, WT: Integer; I: QWord; Op: TOp;
+var Recv, PBad, PUse, Good, GoodFact: array of Boolean; V: TValue; K, D: Integer; En: PICEntry; Same: Boolean; MovSrc: array of Integer; B, PC, R, NR, WF, WT: Integer; I: QWord; Op: TOp;
   ERd: array[0..63] of Integer;
 
   procedure W(R: Integer);
   begin
-    Written[R] := True;
+    OWritten[R] := True;
     MovSrc[R] := -1;
   end;
 
@@ -2878,7 +2966,7 @@ begin
   SetLength(OElemTA, ORegs);
   SetLength(OElemTAW, ORegs);
   SetLength(Recv, ORegs);
-  SetLength(Written, ORegs);
+  SetLength(OWritten, ORegs);
   SetLength(MovSrc, ORegs);
   SetLength(OElemFrom, OVLen + 1);
   for PC := 0 to OVLen do OElemFrom[PC] := -1;
@@ -2901,7 +2989,7 @@ begin
   end;
   for R := 0 to ORegs - 1 do
   begin
-    OElemChecked[R] := False; Recv[R] := False; Written[R] := False; OElemTA[R] := -2;   { -2: no access yet }
+    OElemChecked[R] := False; Recv[R] := False; OWritten[R] := False; OElemTA[R] := -2;   { -2: no access yet }
     OElemTAW[R] := False;
   end;
   for B := 1 to OBCount - 1 do
@@ -2994,11 +3082,11 @@ begin
   end;
   for R := 0 to ORegs - 1 do
   begin
-    OElemChecked[R] := Recv[R] and not Written[R] and not OCaptured[R] and OLiveAt(OEntry, R);
+    OElemChecked[R] := Recv[R] and not OWritten[R] and not OCaptured[R] and OLiveAt(OEntry, R);
     if not OElemChecked[R] or (OElemTA[R] < 0) then OElemTA[R] := -1;
     { a property receiver whose value now is an object of the shape (and kind) its instructions saw, one of them in
       a loop the fact reaches }
-    if (OShapeChk[R] <> nil) and not PBad[R] and PUse[R] and not Written[R] and not OCaptured[R] and (OSpecFr <> nil) and
+    if (OShapeChk[R] <> nil) and not PBad[R] and PUse[R] and not OWritten[R] and not OCaptured[R] and (OSpecFr <> nil) and
        OLiveAt(OEntry, R) then
     begin
       V := VStack[OSpecFr^.Base + R];
@@ -3376,6 +3464,8 @@ end;
 procedure ORepair(P, PC, R: Integer; Sh: PShape; Kind: Byte; Cap: Word; Fb: Integer);
 var N: Integer;
 begin
+  { (a number the block holds as a node alone: the check has to find it in VStack, not what R held before) }
+  if OMap[R] >= 0 then OEmitNode(P, onFlush, vkNone, OMap[R], -1, R);
   if OFChkCount >= Length(OFChk) then SetLength(OFChk, OFChkCount * 2 + 16);
   OFChk[OFChkCount].R := R; OFChk[OFChkCount].Shape := Sh; OFChk[OFChkCount].Kind := Kind; OFChk[OFChkCount].Cap := Cap;
   N := OEmitNode(P, onFactCheck, vkNone, -1, -1, OFChkCount or (Int64(Fb) shl 32));
@@ -3592,7 +3682,8 @@ begin
 end;
 
 { the register holding what property get PC would read (an earlier get of its receiver's value and key, the
-  register not written since), -1 none }
+  register not written since), -1 none, or none known to be of the kind PC's feedback promises: what follows PC is
+  compiled for that kind, which a reused value gets no guard for }
 function OLoadFind(PC: Integer): Integer;
 var L, Rv: Integer; K: PStr;
 begin
@@ -3601,7 +3692,11 @@ begin
   K := OPropIC[PC]^.Key;
   for L := OLdN - 1 downto 0 do
     if (OLd[L].Recv = Rv) and (OLd[L].Key = K) and (OValId[OLd[L].T] = OLd[L].TId) and
-       (OMap[OLd[L].T] = OLd[L].Node) then Exit(OLd[L].T);
+       (OMap[OLd[L].T] = OLd[L].Node) then
+    begin
+      if (OPropVK[PC] <> vkTag) and ((OLd[L].Node < 0) or (ON[OLd[L].Node].Kind <> OPropVK[PC])) then Exit;
+      Exit(OLd[L].T);
+    end;
 end;
 
 { the gets a store of key K can change forgotten (K nil: all of them) }
@@ -3783,6 +3878,7 @@ begin
   for K := 0 to OOrderCount - 1 do OB[OOrder[K]].RPO := K;
   { the blocks in that order }
   SetLength(OMap, ORegs);
+  SetLength(OHeldTag, ORegs);
   SetLength(OUpvNode, 0); SetLength(OUpvEp, 0); SetLength(OUpvBlk, 0);
   OUpvEpoch := 0; OUpvB := -1;
   SetLength(OFactShape, ORegs);
@@ -3987,6 +4083,8 @@ begin
          not OCaptured[OB[P].TermX] then
         OObjMark(OValId[OB[P].TermX], B);
     end;
+    { (a predecessor's number for a register the kinds pass holds tagged here) }
+    for R := 0 to ORegs - 1 do OHeldTag[R] := (OMap[R] >= 0) and (OB[B].InKinds[R] = vkTag);
     if B > 0 then
       for PC := OB[B].StartPC to OB[B].EndPC do
       begin
@@ -4008,6 +4106,15 @@ begin
         OPendR := -1;
         OInstr(B, PC, OIns(PC));
         if OFail then Exit;
+        { what it wrote: a captured variable's read and a reused get of any type can have given a number }
+        R := OWrites(OIns(PC));
+        if (R >= 0) and not OEmbed[PC] then
+          case OOpOf(OIns(PC)) of
+            opGetUpv: OHeldTag[R] := OMap[R] >= 0;
+            opGetProp: OHeldTag[R] := (OMap[R] >= 0) and (OPropVK[PC] = vkTag);
+            opMov: OHeldTag[R] := (OMap[R] >= 0) and OHeldTag[OB_(OIns(PC))];
+          else OHeldTag[R] := False;
+          end;
         { a captured register's unboxed value is the instruction's only: VStack holds it }
         for R := 0 to High(OCapList) do OMap[OCapList[R]] := -1;
         { an embedded instruction can change any object's shape (typeof and not none: they forget what they write,
@@ -4548,9 +4655,9 @@ var Pos, K, B, J, N, S, P, W, NW, Ph, F, NClob: Integer; Changed, Cross: Boolean
     begin
       M := OB[B].Nodes[T];
       ClrB(Cur, M);
-      if not OHasNodeX(ON[M].Op) then Continue;
-      Mark(ON[M].X);
+      if OHasNodeX(ON[M].Op) then Mark(ON[M].X);
       if OHasNodeY(M) then Mark(ON[M].Y);
+      { (a node without operands too: an embedded instruction reads its flushed values and its frame state) }
       if ON[M].FS >= 0 then
         for Q := ON[M].FS to ON[M].FS + ON[M].FSN - 1 do Mark(OFS[Q].Node);
       if ON[M].Op = onEmbed then
@@ -4604,8 +4711,9 @@ begin
       ON[N].First := Pos;
       if OHasNodeX(ON[N].Op) then Use(ON[N].X, Pos);
       if OHasNodeY(N) then Use(ON[N].Y, Pos);
+      { an embedded instruction's exits write its frame state back after its code ran: past the clobber }
       if ON[N].FS >= 0 then
-        for F := ON[N].FS to ON[N].FS + ON[N].FSN - 1 do Use(OFS[F].Node, Pos);
+        for F := ON[N].FS to ON[N].FS + ON[N].FSN - 1 do Use(OFS[F].Node, Pos + Ord(ON[N].Op = onEmbed));
       if ON[N].Op = onEmbed then
       begin
         { its flushed reads, then the clobber }
@@ -9758,7 +9866,8 @@ end;
   OBuildSSA left them (Saved); whatever lets an object escape (a store of it, a call that reads it, a comparison,
   a join or a loop's back edge that does not hold it as the other ways in do) excludes the allocations it came
   from, and the pass runs again, until one finds nothing; then a last pass rewrites the nodes. A register written
-  otherwise than by the nodes it tracks (a number in OMap) shows in a frame state that holds it, and drops out }
+  otherwise than by the nodes it tracks (a number in OMap) shows in a frame state that holds it, and drops out; an
+  embedded instruction's frame state leaves out what it flushes before it, so WalkBlock drops those first }
 function OVirtualize: Boolean;
 const
   PH_BASE = 1 shl 28;   { a check pass's stand-in for a phi it would make (PhKind its kind) }
@@ -10096,6 +10205,9 @@ var
       M := OB[B].Nodes[J];
       if M >= Length(Saved) then Continue;
       Nd := Saved[M];
+      { (an embedded instruction's reads held as numbers are flushed into the frame before it: an exit of it, whose
+        frame state leaves them out, makes no object in their registers) }
+      if Nd.Op = onEmbed then for K := Nd.X to Nd.X + Nd.Y - 1 do W(OFS[K].Reg);
       if ON[M].FS >= 0 then
       begin
         FS := ON[M].FS; FSN := ON[M].FSN;
@@ -10206,8 +10318,6 @@ var
         onUpvGet, onGlobalGet: W(Nd.Y);
         onEmbed:
           begin
-            { (its reads held as numbers flushed into the frame first) }
-            for K := Nd.X to Nd.X + Nd.Y - 1 do W(OFS[K].Reg);
             OEmbedSets(OIns(Integer(Nd.Imm)), ERd, NR, WF, WT);
             for K := 0 to NR - 1 do
               if In_(ERd[K]) then begin BadR(ERd[K], 'embed' + IntToStr(Ord(OOpOf(OIns(Integer(Nd.Imm)))))); Exit; end;

@@ -150,7 +150,8 @@
   // tagged with shared.EXPORT_LIST.
   const formats = Object.create(null);
   shared.dataFormats = formats;
-  // import.meta of a module (its record's id) at path: url (a file: URL) and resolve(specifier), as GocciaScript has them
+  // import.meta of a module (its record's id) at path: url (a file: URL, or a virtual module's address) and
+  // resolve(specifier), as GocciaScript has them
   shared.initImportMeta = (meta, path, module) => {
     meta.url = n.fileURL(path);
     meta.resolve = { resolve(...args) { return n.metaResolve(path, args.length, args.length > 0 ? args[0] : undefined, module); } }.resolve;

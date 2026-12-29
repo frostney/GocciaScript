@@ -18,6 +18,7 @@ ThreadStateAdd(GCAllocatedBytes, SizeOf(GCAllocatedBytes), 'Goccia.Core.GCAlloca
 ThreadStateAdd(GCPeakBytes, SizeOf(GCPeakBytes), 'Goccia.Core.GCPeakBytes');
 ThreadStateAdd(ObjectsMade, SizeOf(ObjectsMade), 'Goccia.Core.ObjectsMade');
 ThreadStateAdd(HeapCeiling, SizeOf(HeapCeiling), 'Goccia.Core.HeapCeiling');
+ThreadStateAdd(HeapRestsAt, SizeOf(HeapRestsAt), 'Goccia.Core.HeapRestsAt');
 ThreadStateAdd(ReserveRefusedBytes, SizeOf(ReserveRefusedBytes), 'Goccia.Core.ReserveRefusedBytes');
 ThreadStateAdd(ReserveRefusedOld, SizeOf(ReserveRefusedOld), 'Goccia.Core.ReserveRefusedOld');
 ThreadStateAdd(HeapRefusals, SizeOf(HeapRefusals), 'Goccia.Core.HeapRefusals');
@@ -76,7 +77,10 @@ ThreadStateAdd(ChargePending, SizeOf(ChargePending), 'Goccia.Core.ChargePending'
 ThreadStateAdd(ReserveCollecting, SizeOf(ReserveCollecting), 'Goccia.Core.ReserveCollecting');
 ThreadStateAdd(ReserveClearDue, SizeOf(ReserveClearDue), 'Goccia.Core.ReserveClearDue');
 ThreadStateAdd(EngineGen, SizeOf(EngineGen), 'Goccia.Core.EngineGen');
+ThreadStateAdd(HeapLimit, SizeOf(HeapLimit), 'Goccia.Core.HeapLimit');
+ThreadStateAdd(SharedLimit, SizeOf(SharedLimit), 'Goccia.Core.SharedLimit');
 ThreadStateAdd(EngineExternalBytes, SizeOf(EngineExternalBytes), 'Goccia.Core.EngineExternalBytes');
+ThreadStateAdd(KeptForHost, SizeOf(KeptForHost), 'Goccia.Core.KeptForHost');
 ThreadStateAdd(AtomTable, SizeOf(AtomTable), 'Goccia.Core.AtomTable');
 ThreadStateAdd(CharAtoms, SizeOf(CharAtoms), 'Goccia.Core.CharAtoms');
 ThreadStateAdd(AtomCount, SizeOf(AtomCount), 'Goccia.Core.AtomCount');
