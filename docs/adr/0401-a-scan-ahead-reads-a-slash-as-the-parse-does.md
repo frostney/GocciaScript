@@ -101,8 +101,9 @@ Four designs were compared:
   tokens. With this reader it also depends on the kind of function around the group, which the two searches come to
   differently: the inner one from the parse, the outer one by following the heads it reads. Each group and template a
   search keeps also keeps that context (`ScanGroupContext`): whether `await` is an operator in it, the kind of function
-  and arrow function around it, whether it is a class body, and its depth of functions against the ones the reading of
-  `await` compares. A later search steps over it only in the same context, and reads it again otherwise.
+  and arrow function around it, whether it is a class body or in a class field's initializer, and its depth of functions
+  against the ones the reading of `await` compares. A later search steps over it only in the same context, and reads it
+  again otherwise.
 - **An object literal after an operator.** A `{` after an operator, `as`, `satisfies`, `extends` or `new` opens an
   object literal, except where it opens a body; after `>`, `>>`, `>>>` or `void` only when no return type is open,
   whose last token may be one of these.

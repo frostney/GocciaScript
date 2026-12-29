@@ -54,4 +54,50 @@ describe("a statement ended by a line break, inside an arrow function's paramete
     }) => a
     expect(f()()).toBe(5)
   })
+
+  test("a bracket after a declaration that a postfix ++ ends", () => {
+    let n = 1
+    let y
+    const f = (a = () => {
+      let z = n++
+      [y] = [6], y / 2
+      return z + y
+    }) => a
+    expect(f()()).toBe(7)
+  })
+
+  test("a template literal after a declaration that a postfix ++ or -- ends", () => {
+    let n = 1, y = 6
+    const f = (a = () => {
+      let z = n++
+      `${n / 2}`, y / 2
+      return z / 2
+    }, b = () => {
+      let z = n--
+      `text`, y / 2
+      return z / 2
+    }) => [a, b]
+    const [a, b] = f()
+    expect([a(), b(), n]).toEqual([0.5, 1, 1])
+  })
+
+  test("a template literal after a declaration whose value is an arrow function", () => {
+    let y = 6
+    const f = (a = () => {
+      let c = () => { return 4 }
+      `${y / 2}`, y / 2
+      return c() / y
+    }) => a
+    expect(f()()).toBe(4 / 6)
+  })
+
+  test("a template literal after an async arrow function, whose await is a name", () => {
+    let await = 6, y = 6
+    const f = (a = () => {
+      let c = async () => { return 1 }
+      `${await / 2}`, y / 2
+      return typeof c + await / 2
+    }) => a
+    expect(f()()).toBe("function3")
+  })
 })
