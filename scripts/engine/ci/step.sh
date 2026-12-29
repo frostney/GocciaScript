@@ -1,6 +1,6 @@
 # Runs the Engine workflow's tests one after another; the scripts beside this one source it. They hold the tests, not
-# .github/workflows/engine.yml, because the nightly can publish only a commit whose workflow files are main's: a test
-# added there would rule out every commit before it (docs/contributing/workflow.md, "Adding an engine test").
+# .github/workflows/engine.yml: they run outside GitHub too, and a pull request that changes one runs only the jobs that
+# read its script (docs/contributing/workflow.md, "Adding an engine test").
 #
 # A test is one block. Its body runs in a bash of its own that stops at the first command that fails (-e, pipefail), so
 # it shares no variable with the others. Keep the quotes around 'STEP', or this shell expands the body first:

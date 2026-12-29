@@ -10,9 +10,9 @@ name: Engine
 # the JS suite on the target's own runner, where it must pass in full. Only Linux x86-64 has the
 # JIT; the other targets run the interpreter.
 #
-# The tests stand in scripts/engine/ci, not here: the nightly can publish only a
-# commit whose workflow files are main's, so each change to this file rules out
-# the commits before it (docs/contributing/workflow.md, "Adding an engine test").
+# The tests stand in scripts/engine/ci, not here: they run outside GitHub too,
+# and a change to this file runs every job of both workflows
+# (docs/contributing/workflow.md, "Adding an engine test").
 
 on:
   push:
