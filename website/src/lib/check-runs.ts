@@ -21,7 +21,7 @@ export type Check = {
 export const CHECKS: readonly Check[] = [
   {
     workflow: "ci.yml",
-    when: "Every change",
+    when: "Every change to the engine",
     what: "40,000+ JavaScript tests, on macOS, Linux and Windows and on the WebAssembly build. test262 and the benchmarks run with them.",
     run: "CI run",
     isCancelledByPush: true,
