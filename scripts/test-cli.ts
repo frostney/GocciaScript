@@ -829,6 +829,7 @@ console.log("--deterministic=<seed> (Loader + Bare + Test262)...");
     const proc = spawnSync(args, { stdin: new TextEncoder().encode(stdin), stdout: "pipe", stderr: "pipe" });
     return { exitCode: proc.exitCode, stdout: proc.stdout.toString().trim(), stderr: proc.stderr.toString() };
   };
+  // Bare and Test262 parse their own arguments: one after the seed must not reset it
   const printed = new Set<string>();
   for (const seed of [0n, 1n, 42n, BigInt(Number.MAX_SAFE_INTEGER)]) {
     const flag = `--deterministic=${seed}`;
@@ -837,7 +838,7 @@ console.log("--deterministic=<seed> (Loader + Bare + Test262)...");
     const loader = runLoaderJson(source, [flag]);
     if (loader.json.files?.[0]?.result !== expected)
       throw new Error(`Loader ${flag} expected ${expected}, got ${loader.json.files?.[0]?.result}${loader.stderr}`);
-    const bare = fromStdin([BARE, "-", "--print", flag], source);
+    const bare = fromStdin([BARE, flag, "--print", "-"], source);
     if (bare.stdout !== expected)
       throw new Error(`Bare ${flag} expected ${expected}, got ${bare.stdout}${bare.stderr}`);
     const shadow = runLoaderJson(
@@ -847,7 +848,7 @@ console.log("--deterministic=<seed> (Loader + Bare + Test262)...");
     const shadowExpected = `${draw(seed, 1n)}|${draw(child(seed), 1n)}`;
     if (shadow.json.files?.[0]?.result !== shadowExpected)
       throw new Error(`ShadowRealm ${flag} expected ${shadowExpected}, got ${shadow.json.files?.[0]?.result}${shadow.stderr}`);
-    const test262 = fromStdin([TEST262RUNNER, "--eval-host", flag], "print(Math.random());\n");
+    const test262 = fromStdin([TEST262RUNNER, "--eval-host", flag, "--warning-unsupported-features"], "print(Math.random());\n");
     if (test262.stdout !== String(draw(seed, 1n)))
       throw new Error(`Test262 ${flag} expected ${draw(seed, 1n)}, got ${test262.stdout}${test262.stderr}`);
   }

@@ -22,7 +22,7 @@ one that failed.
 - **A run without a seed has seed 0**, which gives the numbers the profile always gave.
 - **A seed is a whole number from 0 to 9007199254740991.** That is the largest range that a JavaScript number, JSON and
   TOML all hold exactly, so a script that loops over seeds can print one and a config file can repeat it. Anything
-  else is refused, never rounded or wrapped to a seed that was not asked for.
+  else is refused, not wrapped into the range. A config's number is read as a double first, as JavaScript reads it.
 - **The seed is SplitMix64's starting state, unchanged.** Other tools can compute the same stream. SplitMix64 mixes its
   state into each output, so neighbouring seeds give unrelated numbers.
 - **Child streams follow the seed.** ShadowRealms and nested sandbox runs fork from the seeded stream as they forked from

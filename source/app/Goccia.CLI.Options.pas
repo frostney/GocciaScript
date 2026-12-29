@@ -261,10 +261,11 @@ function TryHandleCapabilityArgument(const AArgument, AProgramName: string;
   const AHonored: TGocciaHonoredCapabilities): Boolean;
 
 { For binaries with their own argument parser: True when AArgument is
-  --deterministic or --deterministic=<seed>, and its seed, 0 without one. A
-  value that is no seed raises the shared parser's TParseError. }
+  --deterministic or --deterministic=<seed>, and then ASeed is its seed, 0
+  without one; any other argument leaves ASeed as it is. A value that is no
+  seed raises the shared parser's TParseError. }
 function TryHandleDeterministicArgument(const AArgument: string;
-  out ASeed: Int64): Boolean;
+  var ASeed: Int64): Boolean;
 
 { For binaries with their own argument parser: raises TCLIUsageError when
   AArgument is a limit (--timeout, --max-*) outside AHonored, with the same
@@ -770,13 +771,12 @@ begin
 end;
 
 function TryHandleDeterministicArgument(const AArgument: string;
-  out ASeed: Int64): Boolean;
+  var ASeed: Int64): Boolean;
 const
   DETERMINISTIC_FLAG = '--deterministic';
 var
   Option: TGocciaSeedFlagOption;
 begin
-  ASeed := 0;
   Result := (AArgument = DETERMINISTIC_FLAG) or
     (Pos(DETERMINISTIC_FLAG + '=', AArgument) = 1);
   if not Result then

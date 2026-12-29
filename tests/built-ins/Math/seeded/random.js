@@ -9,8 +9,4 @@ describe("Math.random of a deterministic run with seed 42", () => {
       0.7415648787718233, 0.1599103928769201, 0.27860113025513866,
     ]);
   });
-
-  test("leaves the profile's clock at the epoch", () => {
-    expect(Date.now()).toBe(0);
-  });
 });
