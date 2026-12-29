@@ -416,8 +416,9 @@ kept.length = 0;
 console.log(msg);
 console.log(new ShadowRealm().evaluate("1 + 1"));'
 # --test at every limit from the one the set-up does not fit under to the one the file fits under (#3557): a run the
-# limit refuses in the suites names the limit's RangeError, a run that reports has run the whole file, and a set-up
-# that does not fit says so. Where those limits lie depends on the build, so a coarse pass finds the lowest limit the
+# limit refuses in the suites names the limit's RangeError, one it refuses in the test's own function has that
+# RangeError as the test's failure, any other run that reports has run the whole file, and a set-up that does not fit
+# says so. Where those limits lie depends on the build, so a coarse pass finds the lowest limit the
 # file reports under and a fine pass sweeps the 20 KB below it, where the suites are refused (about 8 KB on Linux
 # x86-64); a coarse pass whose first limit already reports starts above the refusals, and a sweep that meets no
 # refusal after the set-up has missed them, and both fail.
@@ -426,6 +427,16 @@ printf '%s\n' 'test("t", () => { expect(1).toBe(1); });' > "$D/reason-pass.test.
 printf '%s\n' 'describe("broken", () => { throw new Error("in the describe"); });' > "$D/reason-broken.test.js"
 REPORT_pass='{"totalTests":1,"passed":1,"failed":0,"skipped":0,"totalRunTests":1,"assertions":1,"suiteErrors":0,"failedTests":[]}'
 REPORT_broken='{"totalTests":0,"passed":0,"failed":0,"skipped":0,"totalRunTests":0,"assertions":0,"suiteErrors":1,"failedTests":[{"name":"Describe \"broken\": Error: in the describe","error":""}]}'
+# the limit spent in the test's function, before or after its assertion was counted
+in_test() {
+  local n
+  for n in 1 2; do
+    case $1 in
+      "0 __GOCCIATEST__ {\"totalTests\":1,\"passed\":0,\"failed\":1,\"skipped\":0,\"totalRunTests\":1,\"assertions\":$n,\"suiteErrors\":0,\"failedTests\":[{\"name\":\"Test \\\"t\\\": $MEM_RANGE\\n"*) return 0 ;;
+    esac
+  done
+  return 1
+}
 for kind in pass broken; do
   report_var=REPORT_$kind
   report=${!report_var}
@@ -448,7 +459,7 @@ for kind in pass broken; do
       "0 __GOCCIATEST__ {\"suiteError\":\"$MEM_RANGE\"}") refused=$((refused + 1)) ;;
       # the whole report; a set-up that does not fit
       "0 __GOCCIATEST__ $report" | "1 $(setup_fatal $lim)") ;;
-      *) wrong=$((wrong + 1)); [ -n "$first" ] || first="--max-memory=$lim: exit $rc, output: $got" ;;
+      *) in_test "$rc $got" || { wrong=$((wrong + 1)); [ -n "$first" ] || first="--max-memory=$lim: exit $rc, output: $got"; } ;;
     esac
   done
   if [ $wrong -gt 0 ]; then
