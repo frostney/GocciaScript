@@ -3,7 +3,7 @@ description: >
   A loop or array pattern whose generator has no stack left to run in throws
   a RangeError and does not call the generator's return(): a next() that
   throws leaves the iterator done.
-features: [generators, for-of, destructuring-assignment]
+features: [generators, for-of, destructuring-binding]
 ---*/
 
 const makers = {
@@ -45,6 +45,7 @@ const probe = (step) => {
       = 55, z56 = 56, z57 = 57, z58 = 58, z59 = 59;
     const before = closes;
     try { step(generator); } catch (error) { failure ??= { error, closes: closes - before }; throw error; }
+    generator = null;   // or each call keeps its own, and memory runs out before the stack does
     // started here, where there is still room, and stepped one call deeper
     deep(start());
     return z0 + z59;
@@ -53,14 +54,17 @@ const probe = (step) => {
   return [failure.error instanceof RangeError, failure.closes];
 };
 
-test("for...of does not close it", () => {
+// a collection at every allocation, with a stack this deep, takes minutes
+const run = test.runIf(typeof Goccia === "undefined" || !Goccia.build.gcStress);
+
+run("for...of does not close it", () => {
   expect(probe((generator) => { for (const value of generator) { if (value === 0) break; } })).toEqual([true, 0]);
 });
 
-test("an array pattern does not close it", () => {
+run("an array pattern does not close it", () => {
   expect(probe((generator) => { const [first] = generator; return first; })).toEqual([true, 0]);
 });
 
-test("spread does not close it", () => {
+run("spread does not close it", () => {
   expect(probe((generator) => [...generator])).toEqual([true, 0]);
 });

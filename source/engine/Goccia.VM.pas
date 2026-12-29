@@ -10093,6 +10093,21 @@ begin
   if Jump then Inc(CF^.PC, SarInt64(Int64(Ins), 40));
 end;
 
+{ a Kind 4 frame's generator, suspended in a yield*, gives the consumer its inner iterator's result object InnerRes
+  as it is: the consumer's step (7.4.10 IteratorStepValue) reads its done, then its value into VStack[RetIdx]. True
+  done ends the consumer's loop; a read that throws (False) leaves its iterator done, so it is not closed }
+function XGenConsumerTake(InnerRes: TValue; RetIdx: Integer): Boolean; noinline;
+var V: TValue; Done: Boolean;
+begin
+  PushRoot(InnerRes);
+  Result := GetV(InnerRes, AtomDone, V);
+  Done := Result and ToBool(V);
+  if Result and not Done then Result := GetV(RootAt(TempTop - 1), AtomValue, V);
+  PopRoots(1);
+  if Done or not Result then XGenConsumerDone(Done)
+  else VStack[RetIdx] := V;
+end;
+
 { a Kind 4 frame returned (the generator completed): it is done, the consumer's loop ends }
 procedure XGenInlineReturn(Fr: PFrame); noinline;
 begin
@@ -13754,13 +13769,12 @@ LReload:
           { yield the inner result as is; resume here with the next received value and mode }
           if Fr^.Kind = 4 then
           begin
-            { a for-of's generator (Kind 4): suspended at the step, the consumer gets the inner result's value }
+            { a for-of's generator (Kind 4): suspended at the step, the consumer gets the inner result }
             V := R[B + 2];
             J := Fr^.RetIdx;
             SuspendKeep(Fr, Tpl, R, -(B + 2) - 2, PC - 1, Integer(Code[PC - 1] shr 40), V);
             GenYielded := False;
-            if not GetV(V, AtomValue, V) then goto LThrow;
-            VStack[J] := V;
+            if not XGenConsumerTake(V, J) then goto LThrow;
             goto LReload;
           end;
           if (Fr^.Kind <> 3) or (FrameTop - 1 <> StopFrame) then
