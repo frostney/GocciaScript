@@ -12757,7 +12757,13 @@ LReload:
         begin
           VA := R[(I shr 24) and $FFFF];
           if IsNumber(VA) then R[A] := VA
-          else if IsBigInt(VA) and (TOp(I and $FF) = opToNumeric) then R[A] := VA
+          else if TOp(I and $FF) = opToNumeric then
+          begin
+            { 7.1.3 ToNumeric: a BigInt stays one, also the one an object converts to }
+            Fr^.PC := PC;
+            if not ToNumericV(VA, V) then goto LThrow;
+            R[A] := V;
+          end
           else
           begin
             Fr^.PC := PC;
