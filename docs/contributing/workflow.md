@@ -184,7 +184,9 @@ STEP
 
 Its commands run in a bash of their own and stop at the first that fails. The
 error names the test, and the tests after it are left out, except those with
-`--always`. `scripts/engine/ci/step.sh` describes the options.
+`--always`. `scripts/engine/ci/step.sh` describes the options. The
+scripts run by hand too, such as `bash scripts/engine/ci/engine.sh`: `step.sh`
+then sets what they read of GitHub's runner.
 
 To run a test on the other targets too, add its program to the list in
 `platform-build.sh`, which builds `build/<name>-test` (`.exe` on Windows), and

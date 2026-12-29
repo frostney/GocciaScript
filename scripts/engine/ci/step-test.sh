@@ -6,12 +6,14 @@ set -euo pipefail
 cd "$(dirname "$0")"
 directory=$(mktemp -d)
 trap 'rm -rf "$directory"' EXIT
+mkdir "$directory/temp"
 
 # check <exit status> <the lines of the output that are no command echo or group mark> < <script after step.sh>
+# The script runs as it would by hand, without what GitHub's runner sets.
 check() {
   local want="$1:$2" output status=0 got
   { echo 'set -euo pipefail'; echo 'source ./step.sh'; cat; echo 'finished=1'; } > "$directory/script.sh"
-  output=$(bash "$directory/script.sh" 2>&1) || status=$?
+  output=$(env -u RUNNER_OS -u RUNNER_TEMP -u GITHUB_RUN_ID TMPDIR="$directory/temp" bash "$directory/script.sh" 2>&1) || status=$?
   got="$status:$({ grep -E '^(::error::|Left out: |Passed in |said )' <<< "$output" || true; } | sed -E 's/ (in|after) [0-9]+ s/ \1 N s/' | tr '\n' '|')"
   if [[ "$got" != "$want" ]]; then
     printf 'expected %s\ngot      %s\n' "$want" "$got" | sed 's/::/: :/g'
@@ -128,4 +130,14 @@ sleep 60
 STEP
 SCRIPT
 fi
+
+# a run by hand has what the tests read of GitHub's runner, and removes the folder it made
+check 0 "Passed in N s: by hand|" <<'SCRIPT'
+step "by hand" <<'STEP'
+case $(uname -s) in Linux) [[ $RUNNER_OS == Linux ]] ;; Darwin) [[ $RUNNER_OS == macOS ]] ;; *) [[ $RUNNER_OS == Windows ]] ;; esac
+echo text > "$RUNNER_TEMP/file"
+(( GITHUB_RUN_ID > 0 ))
+STEP
+SCRIPT
+if [[ -n "$(ls -A "$directory/temp")" ]]; then echo "step.sh left its temporary folder behind"; exit 1; fi
 echo "step.sh: all checks passed"
