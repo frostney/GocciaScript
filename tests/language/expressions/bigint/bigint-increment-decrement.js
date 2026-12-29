@@ -103,6 +103,11 @@ describe("++ and -- on an object that converts to a BigInt", () => {
     expect(conversions).toBe(4);
   });
 
+  test("with the hint number", () => {
+    let a = { [Symbol.toPrimitive]: (hint) => (hint === "number" ? 5n : 1) };
+    expect([a++, a]).toEqual([5n, 6n]);
+  });
+
   test("on a variable a closure captures", () => {
     let a = five(), b = five();
     const step = () => a++;
@@ -167,26 +172,35 @@ describe("++ and -- on an object that converts to a BigInt", () => {
 });
 
 describe("other operands", () => {
-  test("an object that converts to a number or a string gives a number", () => {
-    let a = { valueOf: () => 5 }, b = { valueOf: () => "7" }, c = { [Symbol.toPrimitive]: (hint) => hint };
+  test("an object that converts to a number gives a number", () => {
+    let a = { valueOf: () => 5 };
     expect([a++, a]).toEqual([5, 6]);
-    expect([b--, b]).toEqual([7, 6]);
-    expect([c++, c]).toEqual([NaN, NaN]);
+  });
+
+  test("an object that converts to a numeric string gives a number", () => {
+    let a = { valueOf: () => "7" };
+    expect([a--, a]).toEqual([7, 6]);
   });
 
   test("a Symbol throws a TypeError and leaves the operand", () => {
     const symbol = Symbol("s");
     let a = symbol;
-    const o = { a: { valueOf: () => symbol } };
-    const kept = o.a;
     expect(() => a++).toThrow(TypeError);
-    expect(() => o.a--).toThrow(TypeError);
     expect(a).toBe(symbol);
+  });
+
+  test("an object that converts to a Symbol throws a TypeError and stays the operand", () => {
+    const o = { a: { valueOf: () => Symbol("s") } };
+    const kept = o.a;
+    expect(() => o.a--).toThrow(TypeError);
     expect(o.a).toBe(kept);
   });
 
-  test("Number() and unary plus still treat a BigInt as before", () => {
+  test("unary plus throws a TypeError for an object that converts to a BigInt", () => {
     expect(() => +five()).toThrow(TypeError);
+  });
+
+  test("Number() gives a number for an object that converts to a BigInt", () => {
     expect(Number(five())).toBe(5);
   });
 });
