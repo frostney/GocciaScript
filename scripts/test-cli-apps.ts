@@ -13642,6 +13642,42 @@ await section("REPL: banner...", async () => {
   if (!out.includes("(bytecode)")) throw new Error(`Banner should contain "(bytecode)", got: ${out.slice(0, 200)}`);
 });
 
+// macOS opens windows and menus on the main thread only (#3895); a script it runs there keeps a file thread's 64 MiB
+// stack, which its default main thread does not have
+if (process.platform === "darwin")
+  await section("GocciaRunner and REPL: on macOS a run's only script runs on the main thread, with a file thread's stack...", () => {
+    const tmp = makeTmp();
+    try {
+      const native = (name: string) => `FFI.open("/usr/lib/libSystem.B.dylib").bind("${name}", { args: [], returns: "i32" })()`;
+      const depth = "((at) => at(at, 0))((at, n) => { try { return at(at, n + 1); } catch { return n; } })";
+      const source = `console.log("main " + ${native("pthread_main_np")}); console.log("deep " + (${depth} > 100000));\n`;
+      const file = join(tmp, "only.js");
+      writeFileSync(file, source);
+      const other = join(tmp, "other.js");
+      writeFileSync(other, source);
+      const expectRun = (what: string, command: string[], expected: string[], input = "") => {
+        const proc = spawnSync(command, { stdin: new TextEncoder().encode(input), stdout: "pipe", stderr: "pipe" });
+        const text = proc.stdout.toString() + proc.stderr.toString();
+        const found = text.match(/main [01]|deep (?:true|false)/g) ?? [];
+        if (proc.exitCode !== 0 || found.join() !== expected.join())
+          throw new Error(`${what}: expected ${expected.join()}, got exit ${proc.exitCode}: ${text.slice(0, 600)}`);
+      };
+      const onMain = ["main 1", "deep true"];
+      const onWorker = ["main 0", "deep true"];
+      expectRun("a file", [RUNNER, "--allow-ffi", file], onMain);
+      expectRun("a file with a time limit", [RUNNER, "--allow-ffi", "--timeout=60000", file], onMain);
+      expectRun("a file with coverage", [RUNNER, "--allow-ffi", "--coverage", file], onMain);
+      expectRun("stdin", [RUNNER, "--allow-ffi"], onMain, source);
+      const empty = join(tmp, "empty");
+      mkdirSync(empty);
+      expectRun("a file and a directory without scripts", [RUNNER, "--allow-ffi", file, empty], onMain);
+      expectRun("two files", [RUNNER, "--allow-ffi", file, other], [...onWorker, ...onWorker]);
+      expectRun("the REPL", [REPL, "--allow-ffi"], onMain, source);
+    } finally {
+      clean(tmp);
+    }
+  });
+
 await section("REPL: expression evaluation...", async () => {
   const out = await $`echo '2 + 2;' | ${REPL} 2>&1`.text();
   if (!out.includes("4")) throw new Error(`Expression 2+2 should produce 4, got: ${out}`);
@@ -13792,20 +13828,29 @@ await section("TestRunner: a test that spends the budget of virtual timers fails
   }
 });
 
+// The --test-timeout of the next three sections. The tests that must pass take
+// a few milliseconds, but the limit counts real time: with one of 60 ms they
+// failed when a busy machine did not run the process for that long (#3881).
+const STOPPED_TEST_TIMEOUT = "--test-timeout=1000";
+
 await section("TestRunner: a test that --test-timeout ends takes its timers with it, and the next test's run in order...", async () => {
   // The deadline stops the test wherever it is, so also while the queue puts
-  // a timer in its place: nothing of that may reach the next test (#3509).
+  // a timer in its place: nothing of that may reach the next test (#3509). The
+  // stopped test makes timers until then, each due before the one it made last.
+  // The next test counts the timers it left, as the JSON reporter mutes the
+  // console.
   const tmp = makeTmp();
   try {
     const file = join(tmp, "stopped.test.js");
     const rounds = 6;
     writeFileSync(
       file,
-      `${Array.from({ length: rounds }, (_, round) => [
+      `let left = 0;\n${Array.from({ length: rounds }, (_, round) => [
         `test("stopped ${round}", () => {`,
-        '  setTimeout(() => console.log("LEFT " + "OVER"), 0);',
-        '  setInterval(() => console.log("LEFT " + "OVER"), 1);',
-        "  Array.from({ length: 1000000 }, (_, i) => clearTimeout(setTimeout(() => {}, 1000000 - i)));",
+        "  setTimeout(() => left++, 0);",
+        "  setInterval(() => left++, 1);",
+        "  const endless = { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) };",
+        "  Array.from(endless, (_, i) => clearTimeout(setTimeout(() => {}, 1000000 - (i % 1000000))));",
         "});",
         `test("next ${round}", async () => {`,
         "  const ran = [];",
@@ -13814,18 +13859,17 @@ await section("TestRunner: a test that --test-timeout ends takes its timers with
         "  [25, 5, 15, 35].forEach((delay) => setTimeout(() => ran.push(delay), delay));",
         "  await new Promise((resolve) => setTimeout(resolve, 50));",
         '  expect(ran).toEqual([5, "tick", 15, "tick", 25, "tick", 35]);',
+        "  expect(left).toBe(0);",
         "});",
       ].join("\n")).join("\n")}\n`,
     );
-    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", "--test-timeout=60"], {
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", STOPPED_TEST_TIMEOUT], {
       stdout: "pipe", stderr: "pipe", timeout: 60_000,
     });
     const report = JSON.parse(proc.stdout.toString());
     const failures: string[] = report.files[0].failedTests;
     if (report.passed !== rounds || report.failed !== rounds || !failures.every((text) => text.includes("stopped") && text.includes("TIMEOUT")))
       throw new Error(`TestRunner should fail only the stopped tests: ${JSON.stringify({ passed: report.passed, failures })}`);
-    if ((proc.stdout.toString() + proc.stderr.toString()).includes("LEFT OVER"))
-      throw new Error("TestRunner ran a timer a stopped test left");
   } finally {
     clean(tmp);
   }
@@ -13851,7 +13895,7 @@ test("next", async () => {
 });
 `,
     );
-    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", "--test-timeout=60"], {
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", STOPPED_TEST_TIMEOUT], {
       stdout: "pipe", stderr: "pipe", timeout: 60_000,
     });
     const report = JSON.parse(proc.stdout.toString());
@@ -13884,7 +13928,7 @@ test("next", async () => {
 });
 `,
     );
-    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", "--test-timeout=60"], {
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", STOPPED_TEST_TIMEOUT], {
       stdout: "pipe", stderr: "pipe", timeout: 60_000,
     });
     const report = JSON.parse(proc.stdout.toString());
@@ -21812,6 +21856,15 @@ await section("Runner: --hide-paths shows diagnostic files relative to the confi
     if (hidden.exitCode === 0) throw new Error(`The run should fail on boom(): ${hidden.out}`);
     expectIn(hidden.out, "    at stack (src/lib.mjs:1:28)", "an imported module's frame");
     expectIn(hidden.out, "    at <module> (main.mjs:3:13)", "the entry's frame");
+    // An error that ends the run outside the engine, here from writing the source map
+    writeFileSync(join(proj, "tags.jsx"), "const element = <a></b>;\n");
+    for (const output of [[], ["--output=compact-json"]]) {
+      const failed = run([join(proj, "tags.jsx"), "--hide-paths", "--source-map", ...output], proj);
+      if (failed.exitCode === 0) throw new Error(`The source map should fail: ${failed.out}`);
+      // On a thread of its own, where other systems run the script, the error loses its file (#3913).
+      if (process.platform === "darwin") expectIn(failed.out, "tags.jsx", `the file of a source map's error ${output}`);
+      expectNoDirectory(failed.out, proj, `a source map's error ${output}`);
+    }
     expectIn(hidden.out, "    at where (<external>/other.mjs:1:28)", "a module outside the root");
     expectIn(hidden.out, "  --> src/lib.mjs:4:9", "the uncaught error's location");
     expectIn(hidden.out, "   4 |   throw new Error(\"boom\");", "the code frame still reads the real file");
@@ -25174,8 +25227,8 @@ await section("Memory budget: a native loop that fills a list stays within the l
 // optional chain and destructuring with one (with a rest element too), `in`, hasOwnProperty,
 // Object.hasOwn, propertyIsEnumerable, Object.getOwnPropertyDescriptor,
 // Reflect.get, has, getOwnPropertyDescriptor and deleteProperty, delete,
-// super[k], and [[Get]] of an array, a string, a function, a Map and an object with no
-// prototype; and import.meta.resolve, whose module registry is read by key.
+// super[k], in an arrow function too, and [[Get]] of an array, a string, a function, a Map
+// and an object with no prototype; and import.meta.resolve, whose module registry is read by key.
 // The same key read 40 times read all 40 on main too. A negative integer key
 // is no array index either: 1,000,000 different ones are read under 32 MiB,
 // given as numbers or as objects that convert to them, where main kept the
@@ -25200,6 +25253,7 @@ await section("Memory budget: a read of a key no object holds keeps nothing (#36
       ["Reflect.deleteProperty", "Reflect.deleteProperty(o, k);"],
       ["delete o[k]", "delete o[k];"],
       ["super[k]", "({ m(key) { return super[key]; } }).m(k);"],
+      ["super[k] in an arrow function", "({ m(key) { return (() => super[key])(); } }).m(k);"],
       ["an array's [[Get]]", "[][k];"],
       ["a string's [[Get]]", '"abc"[k];'],
       ["a function's [[Get]]", "Math.max[k];"],
@@ -27168,10 +27222,11 @@ const ONE_CONSTRUCT_SOURCES: { label: string; file: string; source: () => string
   { label: "one long regular expression literal", file: "regexp.js", source: () => `const r = /${"a".repeat(8_000_000)}/;\nconsole.log("RAN");\n`, fraction: 1 / 2 },
   // an array literal of holes: the parser takes each comma with no other token between
   { label: "one array literal of holes", file: "holes.js", source: () => `const a = [${",".repeat(4_000_000)}];\nconsole.log("RAN");\n` },
-  // one class of many methods, of many private methods (each compared with the private names before it), and of many
-  // static blocks: the compile of a class's elements
+  // one class of many methods, classes of many private methods, and one class of many static blocks: the compile of a
+  // class's elements. A private method takes two of a function's 65,535 locals, so the private methods are four classes
+  // of 32,000, each most of what one class can hold.
   { label: "one class of many methods", file: "class-members.js", source: () => `class C { ${Array.from({ length: 262_144 }, (_, i) => `a${i}() {}`).join(" ")} }\nconsole.log("RAN");\n`, fraction: 0.7 },
-  { label: "one class of many private methods", file: "private-methods.js", source: () => `class C { ${Array.from({ length: 4096 }, (_, i) => `#a${i}() {}`).join(" ")} }\nnew C();\nconsole.log("RAN");\n`, fraction: 0.7 },
+  { label: "classes of many private methods", file: "private-methods.js", source: () => Array.from({ length: 4 }, (_, c) => `class C${c} { ${Array.from({ length: 32_000 }, (_, i) => `#a${i}() {}`).join(" ")} }\nnew C${c}();\n`).join("") + `console.log("RAN");\n`, fraction: 0.7 },
   { label: "one class of many static blocks", file: "static-blocks.js", source: () => `class C { ${"static {} ".repeat(524_288)}}\nconsole.log("RAN");\n`, fraction: 1 / 2 },
   // goccia:ast's parse of a source of one long string: the report's copy of the source text
   { label: "goccia:ast parse of one long string", file: "ast-string.js", source: () => `import { parse } from "goccia:ast";\nparse('"' + "a".repeat(16_777_216) + '";');\nconsole.log("RAN");\n`, fraction: 0.3, args: ["--experimental-ast"] },

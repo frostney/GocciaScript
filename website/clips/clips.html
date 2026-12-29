@@ -1,0 +1,126 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>The clips of the home page's cards</title>
+<!-- scripts/build-home-clips.ts draws each clip by calling render(name, seconds)
+     once per picture. A clip is 560 by 350 here, and twice that in its video. -->
+<style>
+@font-face { font-family: Plex; src: url(../src/fonts/ibm-plex-sans/latin.woff2); font-weight: 100 700 }
+@font-face { font-family: Instrument; src: url(../src/fonts/instrument-serif/latin.woff2) }
+@font-face { font-family: Mono; src: url(../src/fonts/jetbrains-mono/latin.woff2); font-weight: 100 800 }
+:root { --paper: #f4ecd8; --paper-2: #ede3c8; --paper-3: #e5d8b4; --ink: #2a2419; --ink-2: #4d4330; --ink-3: #72644a; --rule: #c9b98e; --forest: #2d4a2b; --amber: #a55616;
+  --code: #221b14; --code-ink: #ede3c8; --dim: #a08f6d; --green: #a5c9a1; --gold: #f0b57a; --red: #f0a08a; --violet: #c79ad6 }
+* { box-sizing: border-box; margin: 0 }
+body { width: 560px; height: 350px; overflow: hidden; background: var(--paper-3); color: var(--ink); font: 17px/1.4 Plex, sans-serif }
+#clip { position: relative; width: 560px; height: 350px; overflow: hidden }
+#clip > * { position: absolute }
+pre { font: 18px/1.5 Mono, monospace; font-variant-ligatures: none; color: var(--code-ink); white-space: pre-wrap; overflow-wrap: anywhere }
+.dark { background: var(--code); border-radius: 10px; padding: 18px 20px }
+.k { color: var(--green) } .s { color: var(--gold) } .n { color: var(--violet) } .d { color: var(--dim) } .r { color: var(--red) }
+.window { background: var(--paper); border: 1px solid var(--rule); border-radius: 12px; box-shadow: 0 18px 40px -18px #2a241980; overflow: hidden }
+.cursor { display: inline-block; width: .55em; height: 1.1em; margin-right: -.55em; vertical-align: text-bottom; background: var(--gold) }
+</style>
+<div id="clip"></div>
+<script>
+const clip = document.getElementById("clip");
+const clamp = (x) => Math.min(1, Math.max(0, x));
+/** From 0 to 1 between two times, gently at both ends. */
+const ease = (t, from, to) => { const x = clamp((t - from) / (to - from)); return x * x * (3 - 2 * x); };
+const html = (text) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+/** JavaScript, coloured. */
+const js = (code) => html(code).replace(
+  /("[^"]*"?)|\b(const|let|import|from|return|if|export|default|test|expect)\b|\b(\d+)\b/g,
+  (all, s, k) => `<span class="${s ? "s" : k ? "k" : "n"}">${all}</span>`);
+/** What is typed of `code` at `t`, with a cursor until it is done. */
+const typed = (code, t, from, to, colour = js) => {
+  const x = clamp((t - from) / (to - from));
+  const text = colour(code.slice(0, Math.round(code.length * x)));
+  return text + (t < to + .4 && (x < 1 && x > 0 || t % 1 < .5) ? '<span class="cursor"></span>' : "");
+};
+
+const CLIPS = {
+  // A script becomes a plugin of a desktop app, and calls a function the app
+  // gave it.
+  plugins(t) {
+    const saved = t >= 3.5;
+    const left = Math.max(0, 3 - Math.floor((t - 4) / .8));
+    const slide = ease(t, 3.3, 3.9);
+    const note = ease(t, 6.5, 6.9);
+    const entry = (name, isOn) => `<p style="padding:7px 12px;margin:0 8px 3px;border-radius:7px;${isOn ? "background:var(--forest);color:var(--paper);font-weight:600" : "color:var(--ink-2)"}">${name}</p>`;
+    return `
+      <section class="window" style="inset:24px 24px 26px;">
+        <div style="height:32px;border-bottom:1px solid var(--rule);padding:10px 13px;display:flex;gap:7px">
+          ${["#b8651b", "#c9b98e", "#4a6b47"].map((c) => `<i style="width:11px;height:11px;border-radius:50%;background:${c}"></i>`).join("")}
+        </div>
+        <div style="display:flex;height:calc(100% - 32px)">
+          <div style="width:140px;padding-top:12px;background:var(--paper-2);border-right:1px solid var(--rule)">
+            <p style="padding:0 20px 7px;font-size:14px;color:var(--ink-3)">Plugins</p>
+            ${entry("Weather", false)}${entry("Notes", false)}
+            <div style="opacity:${slide}">${entry("Tea timer", saved)}</div>
+          </div>
+          <div style="flex:1;display:grid;place-content:center;justify-items:center;gap:6px;opacity:${slide}">
+            <p style="font:86px/1 Instrument, serif;font-variant-numeric:tabular-nums lining-nums">0:0${left}</p>
+            <p style="color:var(--ink-3)">Green tea</p>
+          </div>
+        </div>
+      </section>
+      <pre class="dark" style="right:42px;left:192px;top:70px;height:240px;font-size:17px;opacity:${1 - slide};transform:translateY(${slide * 24}px)"><span class="d">tea-timer.js</span>
+
+${typed(`let left = 4;
+everySecond(() => {
+  show(--left);
+  if (left === 0)
+    notify("Tea is ready");
+});`, t, .3, 3)}</pre>
+      <div class="dark" style="right:38px;top:${-90 + note * 128}px;padding:13px 18px;color:var(--code-ink);box-shadow:0 12px 28px -10px #2a2419b0"><b style="color:var(--gold)">Tea timer</b><br>Tea is ready</div>`;
+  },
+
+  // A query runs next to the rows, and only its result leaves.
+  database(t) {
+    const rows = [["Ada", "Berlin"], ["Ben", "Lisbon"], ["Cleo", "Berlin"], ["Dev", "Oslo"], ["Emi", "Berlin"], ["Finn", "Madrid"]];
+    const at = (t - 3.2) / .42;
+    let found = 0;
+    const list = rows.map(([name, city], i) => {
+      const seen = at > i + .5, hit = city === "Berlin", go = hit ? ease(t, 6 + found * .12, 6.7 + found * .12) : 0;
+      const target = hit ? found++ : 0;
+      return `<div style="position:absolute;left:0;top:${i * 31}px;width:230px;height:28px;padding:1px 12px;display:flex;justify-content:space-between;border-radius:6px;
+        background:${seen && hit ? "var(--forest)" : Math.floor(at) === i ? "var(--paper-3)" : "transparent"};color:${seen && hit ? "var(--paper)" : "var(--ink)"};opacity:${seen && !hit ? .4 : 1};
+        transform:translate(${go * 262}px,${go * ((target * 31 + 46) - i * 31)}px)"><b style="font-weight:600">${name}</b><span>${city}</span></div>`;
+    }).join("");
+    return `
+      <pre class="dark" style="left:20px;right:20px;top:18px;height:92px;padding:15px 18px">${typed(`(db, { city }) => db.read("people")
+  .filter((p) => p.city === city)`, t, .2, 2.7)}</pre>
+      <section class="window" style="left:20px;top:126px;width:254px;height:206px;box-shadow:none"></section>
+      <section style="left:286px;top:126px;width:254px;height:206px;border:1.5px dashed var(--rule);border-radius:12px;padding:10px 12px;color:var(--ink-3)">
+        <span style="opacity:${ease(t, 6.5, 7)};color:var(--ink)"><b style="font-weight:600">3 rows</b> for Berlin</span></section>
+      <div style="left:32px;top:137px;width:230px;height:190px">${list}</div>`;
+  },
+
+  // The example of the Sandbox page: its command, and what that printed.
+  sandbox(t) {
+    const command = "GocciaRunner task.ts --copy batch.json \\\n  --diff=unified";
+    const lines = [["4 checked, 1 unusual", ""], ["--- /report.txt", "d"], ["+++ /report.txt", "d"], ["@@ sandbox file changed @@", "d"], ["+t-103", "k"]];
+    return `<pre class="dark" style="inset:0;border-radius:0;padding:32px 26px;font-size:19px;line-height:1.55"><span class="s">$ </span>${typed(command, t, .3, 2.8, html)}
+${t < 3.4 ? "" : lines.slice(0, Math.floor((t - 3.4) / .3) + 1).map(([text, c]) => `<span class="${c}">${html(text)}</span>`).join("\n")}</pre>`;
+  },
+
+  // A test that fails, and passes once the code is right. The lines are what
+  // GocciaTestRunner printed, without the rest of its summary.
+  tests(t) {
+    const fixed = t >= 5;
+    const shown = (from) => t >= from;
+    return `
+      <pre class="dark" style="inset:0;border-radius:0;padding:22px 24px;font-size:17px">${js(`test("keeps the order", () => {
+  expect([3, 1, 2].`)}${t < 3.8 ? js("sort((a, b) => b - a)") : typed("toSorted()", t, 3.9, 4.8)}${js(`)
+    .toEqual([1, 2, 3]);
+});`)}</pre>
+      <pre style="left:0;right:0;top:142px;bottom:0;background:#13100b;padding:16px 24px;font-size:17px;border-top:1px solid #3a2f22"><span class="s">$ </span>GocciaTestRunner order.test.ts
+${fixed ? (shown(5.7) ? '<span class="d">Test Results Run Tests: 1</span>\n<span class="k">Test Results Passed: 1 (100.00%)</span>\n<span class="d">Test Results Failed: 0 (0.00%)</span>' : "")
+        : (shown(.9) ? '<span class="r">❌ keeps the order: Expected [ 3, 2, 1 ]\n   to equal [ 1, 2, 3 ]</span>\n<span class="d">Test Results Passed: 0 (0.00%)</span>\n<span class="r">Test Results Failed: 1 (100.00%)</span>' : "")}</pre>`;
+  },
+};
+
+window.render = async (name, t) => {
+  clip.innerHTML = CLIPS[name](t);
+  await Promise.all([document.fonts.ready, ...[...clip.querySelectorAll("img")].map((img) => img.decode())]);
+};
+</script>
