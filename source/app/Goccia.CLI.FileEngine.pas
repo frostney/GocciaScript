@@ -527,7 +527,7 @@ begin
 end;
 
 { GocciaRunner's globals (ApplyDataGlobalsToEngine): the root config's globals files, then the command line's, then
-  each --global name=value. Globals modules (a .js file's exports) are not supported yet. }
+  each --global name=value. A globals module (a .js file) gives its named exports. }
 function InjectGlobals(const AEngine: TGocciaEngine; const AConfigEntries: TConfigEntryArray;
   const AGlobalFiles, AInlineGlobals: TRepeatableOption; out AError: string): Boolean;
 var
@@ -603,8 +603,8 @@ begin
 end;
 
 { GocciaRunner's virtual modules (ApplyConfiguredVirtualModules): the root config's, the file's own config's when
-  it has another, then the command line's --modules manifests and --module definitions. JavaScript and TypeScript
-  manifests are not supported yet. A root config the application holds the text of (ARootConfigHeld: a pipe, which
+  it has another, then the command line's --modules manifests, which may be JavaScript or TypeScript modules, and
+  --module definitions. A root config the application holds the text of (ARootConfigHeld: a pipe, which
   cannot be read again) is defined from that text. }
 function DefineVirtualModules(const AEngine: TGocciaEngine; const ARootConfigPath, AFileConfigPath: string;
   const AEngineOptions: TGocciaEngineOptions; out AError: string; const ARootConfigHeld: Boolean;

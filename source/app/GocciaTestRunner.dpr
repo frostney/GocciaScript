@@ -6,8 +6,7 @@ program GocciaTestRunner;
   reported by Goccia.HostAPI RunTestSuites. `lwpt build testrunner` builds it
   as build/GocciaTestRunner.
 
-  Not yet supported: snapshots, heap snapshots, coverage, --globals and --global,
-  --test-timeout and --describe-timeout, and bytecode files. }
+  Not yet supported: bytecode files. }
 
 {$I Goccia.inc}
 
