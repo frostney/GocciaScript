@@ -4616,7 +4616,10 @@
     }
     function spyOn(...args) {
       if (args.length < 2) requireExactly(args, 2, 'spyOn');
-      const obj = arg(args, 0), key = arg(args, 1), access = arg(args, 2);
+      return spyUnless(undefined, arg(args, 0), arg(args, 1), arg(args, 2));
+    }
+    // spyOn, but the function it would wrap stays in place and is the answer when stays(function) says so
+    function spyUnless(stays, obj, key, access) {
       if (!isObject(obj)) throw new TypeError('spyOn expects first argument to be an object');
       if (typeof key !== 'string') throw new TypeError('spyOn expects second argument to be a string (method name)');
       if (!(key in obj)) throw new TypeError(`spyOn: cannot spy on non-existent property "${key}"`);
@@ -4624,6 +4627,7 @@
       if (access === 'get' || access === 'set') {
         const d = desc || getOwnPropertyDescriptor(ObjectGetPrototypeOf(obj), key);
         const orig = d !== undefined && ObjectPrototypeHasOwnProperty(d, access) ? d[access] : undefined;
+        if (stays !== undefined && stays(orig)) return orig;
         const m = orig === undefined ? mock() : spy(orig);
         ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, d, { [access]: m, configurable: true }));
         put(m, '__restore', () => { if (desc) ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, desc)); else delete obj[key]; });
@@ -4631,6 +4635,7 @@
       }
       const orig = obj[key];
       if (typeof orig !== 'function') throw new TypeError(`spyOn: property "${key}" is not a function`);
+      if (stays !== undefined && stays(orig)) return orig;
       const m = spy(orig);
       obj[key] = m;
       put(m, '__restore', () => { if (desc) ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, desc)); else delete obj[key]; });
@@ -5246,8 +5251,8 @@
     }
     const exported = moduleOnly ? { ...api, runTests: runTestsNow } : api;
     if (shared && shared.hostModules) shared.hostModules['goccia:test'] = () => exported;
-    // the vitest shim's vi.isMockFunction: a mock or spy this library made
-    if (shared) shared.isMockFunction = isMock;
+    // the vitest shim's: vi.isMockFunction, a mock or spy this library made, and what its vi.spyOn is made of
+    if (shared) { shared.isMockFunction = isMock; shared.spyUnless = spyUnless; }
     return {
       api: exported,
       report(done) {

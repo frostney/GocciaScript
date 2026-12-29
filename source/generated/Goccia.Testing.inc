@@ -4619,7 +4619,10 @@ const
     '    }'#10 +
     '    function spyOn(...args) {'#10 +
     '      if (args.length < 2) requireExactly(args, 2, ''spyOn'');'#10 +
-    '      const obj = arg(args, 0), key = arg(args, 1), access = arg(args, 2);'#10 +
+    '      return spyUnless(undefined, arg(args, 0), arg(args, 1), arg(args, 2));'#10 +
+    '    }'#10 +
+    '    // spyOn, but the function it would wrap stays in place and is the answer when stays(function) says so'#10 +
+    '    function spyUnless(stays, obj, key, access) {'#10 +
     '      if (!isObject(obj)) throw new TypeError(''spyOn expects first argument to be an object'');'#10 +
     '      if (typeof key !== ''string'') throw new TypeError(''spyOn expects second argument to be a string (method name)'');'#10 +
     '      if (!(key in obj)) throw new TypeError(`spyOn: cannot spy on non-existent property "${key}"`);'#10 +
@@ -4627,6 +4630,7 @@ const
     '      if (access === ''get'' || access === ''set'') {'#10 +
     '        const d = desc || getOwnPropertyDescriptor(ObjectGetPrototypeOf(obj), key);'#10 +
     '        const orig = d !== undefined && ObjectPrototypeHasOwnProperty(d, access) ? d[access] : undefined;'#10 +
+    '        if (stays !== undefined && stays(orig)) return orig;'#10 +
     '        const m = orig === undefined ? mock() : spy(orig);'#10 +
     '        ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, d, { [access]: m, configurable: true }));'#10 +
     '        put(m, ''__restore'', () => { if (desc) ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, desc)); else delete obj[key]; });'#10 +
@@ -4634,6 +4638,7 @@ const
     '      }'#10 +
     '      const orig = obj[key];'#10 +
     '      if (typeof orig !== ''function'') throw new TypeError(`spyOn: property "${key}" is not a function`);'#10 +
+    '      if (stays !== undefined && stays(orig)) return orig;'#10 +
     '      const m = spy(orig);'#10 +
     '      obj[key] = m;'#10 +
     '      put(m, ''__restore'', () => { if (desc) ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, desc)); else delete obj[key]; });'#10 +
@@ -5249,8 +5254,8 @@ const
     '    }'#10 +
     '    const exported = moduleOnly ? { ...api, runTests: runTestsNow } : api;'#10 +
     '    if (shared && shared.hostModules) shared.hostModules[''goccia:test''] = () => exported;'#10 +
-    '    // the vitest shim''s vi.isMockFunction: a mock or spy this library made'#10 +
-    '    if (shared) shared.isMockFunction = isMock;'#10 +
+    '    // the vitest shim''s: vi.isMockFunction, a mock or spy this library made, and what its vi.spyOn is made of'#10 +
+    '    if (shared) { shared.isMockFunction = isMock; shared.spyUnless = spyUnless; }'#10 +
     '    return {'#10 +
     '      api: exported,'#10 +
     '      report(done) {'#10 +

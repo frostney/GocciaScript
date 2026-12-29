@@ -648,7 +648,7 @@ The shim re-exports `goccia:test` and adds the `vi` namespace. `vi` exists only 
 | Member | Behavior |
 |---|---|
 | `vi.fn` | The engine's `mock` |
-| `vi.spyOn` | The engine's `spyOn` |
+| `vi.spyOn` | The engine's `spyOn`, except that a mock of `vi`'s that is already there [stays](#the-rest-of-the-vi-namespace) |
 | `vi.mock` | Supported where the host hoists it (`GocciaTestRunner`, `goccia --test`), **factory form only** (see below); throws in the module-only opt-in |
 | `vi.unmock` | Supported where the host hoists it; hoisted with `vi.mock`, last directive in source order wins; throws in the module-only opt-in |
 | the unsupported members listed [below](#the-rest-of-the-vi-namespace) | Throws, naming the member and why it cannot be honored |
@@ -723,7 +723,7 @@ Further divergences from Vitest worth knowing:
 
 | Member | Status |
 |---|---|
-| `vi.fn`, `vi.spyOn` | Supported — the engine's `mock` and `spyOn`, registered so the bulk members below can drain them; `vi.spyOn` on a method that is a mock already returns that mock |
+| `vi.fn`, `vi.spyOn` | Supported — the engine's `mock` and `spyOn`, registered so the bulk members below can drain them; `vi.spyOn` on a method or accessor that is such a mock already returns that mock |
 | `vi.mocked`, `vi.isMockFunction`, `vi.defineHelper` | Supported, as in Vitest; a `defineHelper` helper's failure keeps its own stack, where Vitest's points at the caller |
 | `vi.stubGlobal`, `vi.unstubAllGlobals` | Supported |
 | `vi.stubEnv`, `vi.unstubAllEnvs` | Supported, over an injected `process.env` |

@@ -6,7 +6,7 @@ description: >
 features: [modules, runtime-modules]
 ---*/
 
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, mock, spyOn, test, vi } from "vitest";
 
 describe("vi global stubs", () => {
   test("stubs a global that did not exist and removes it again", () => {
@@ -124,28 +124,76 @@ describe("vi mock registry", () => {
     expect(target.read).toBe(read);
   });
 
-  test("a spy on an accessor, an inherited method or a vi.fn stays the mock it is", () => {
+  test("an accessor spied on again keeps its spy", () => {
     const target = { get size() { return 1; } };
     const size = vi.spyOn(target, "size", "get").mockReturnValue(2);
+
     expect(vi.spyOn(target, "size", "get")).toBe(size);
 
+    vi.restoreAllMocks();
+
+    expect(target.size).toBe(1);
+  });
+
+  test("an inherited method that is a spy keeps it", () => {
     class Reader {
       read() { return "real"; }
     }
     const reader = new Reader();
     const read = vi.spyOn(Reader.prototype, "read").mockReturnValue("spied");
+
     expect(vi.spyOn(reader, "read")).toBe(read);
     expect(Object.hasOwn(reader, "read")).toBe(false);
 
+    vi.restoreAllMocks();
+
+    expect(reader.read()).toBe("real");
+  });
+
+  test("a vi.fn that is spied on stays the mock it is", () => {
     const bare = vi.fn(() => "bare");
     const holder = { bare };
+
     expect(vi.spyOn(holder, "bare")).toBe(bare);
 
     vi.restoreAllMocks();
 
-    expect(target.size).toBe(1);
-    expect(reader.read()).toBe("real");
     expect(holder.bare).toBe(bare);
+  });
+
+  // The bulk members do not reach what the engine's own mock and spyOn make, so
+  // vi.spyOn puts a spy around it that they do reach.
+  test.each([
+    ["spyOn", (target) => spyOn(target, "read")],
+    ["mock", (target) => { target.read = mock(target.read); return target.read; }],
+  ])("the engine's %s that is spied on gets a spy", (_, replace) => {
+    const target = { read: () => "real" };
+    const own = replace(target);
+    const spy = vi.spyOn(target, "read").mockReturnValue("spied");
+    expect(spy).not.toBe(own);
+    target.read();
+
+    vi.clearAllMocks();
+    expect(spy).toHaveBeenCalledTimes(0);
+
+    vi.resetAllMocks();
+    expect(target.read()).toBe("real");
+
+    vi.restoreAllMocks();
+    expect(target.read).toBe(own);
+  });
+
+  test("vi.spyOn reads the method once", () => {
+    let reads = 0;
+    const target = {
+      get read() { reads++; return () => "real"; },
+      set read(value) { Object.defineProperty(target, "read", { value, configurable: true, writable: true }); },
+    };
+
+    vi.spyOn(target, "read");
+
+    expect(reads).toBe(1);
+    vi.restoreAllMocks();
   });
 
   test("restoreAllMocks restores a spy once", () => {
@@ -186,19 +234,27 @@ describe("vi mock registry", () => {
     expect(target.read).toBe(replacement);
   });
 
-  test("clearAllMocks and resetAllMocks still reach a restored spy", () => {
+  test("clearAllMocks still reaches a restored spy", () => {
     const target = { read: () => "real" };
     const spy = vi.spyOn(target, "read").mockReturnValue("spied");
     target.read();
     vi.restoreAllMocks();
     expect(spy).toHaveBeenCalledTimes(1);
-    expect(spy()).toBe("spied");
 
     vi.clearAllMocks();
+
     expect(spy).toHaveBeenCalledTimes(0);
+    expect(spy()).toBe("spied");
+  });
+
+  test("resetAllMocks still reaches a restored spy", () => {
+    const target = { read: () => "real" };
+    const spy = vi.spyOn(target, "read").mockReturnValue("spied");
+    vi.restoreAllMocks();
     expect(spy()).toBe("spied");
 
     vi.resetAllMocks();
+
     expect(spy).toHaveBeenCalledTimes(0);
     expect(spy()).toBe("real");
     expect(target.read()).toBe("real");

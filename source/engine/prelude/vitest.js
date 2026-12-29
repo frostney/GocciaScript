@@ -11,12 +11,13 @@
   if (mode === undefined || makeTimers === undefined) return;
   // 'module-only': the opt-in of an embedding, which runs no pass that hoists module mocks
   const MODULE_ONLY = mode === 'module-only';
-  const { Date, Error, String } = G;
+  const { Date, Error, String, WeakSet } = G;
   const defineProperty = Object.defineProperty, getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
-  const getPrototypeOf = Object.getPrototypeOf, setPrototypeOf = Object.setPrototypeOf, apply = Reflect.apply;
+  const setPrototypeOf = Object.setPrototypeOf, apply = Reflect.apply;
   const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);
   const hasOwn = uncurryThis(Object.prototype.hasOwnProperty);
   const DatePrototypeGetTime = uncurryThis(Date.prototype.getTime);
+  const WeakSetPrototypeAdd = uncurryThis(WeakSet.prototype.add), WeakSetPrototypeHas = uncurryThis(WeakSet.prototype.has);
   // a list append that defines the index (a setter on Array.prototype must not see it)
   const append = (list, v) => { defineProperty(list, list.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); };
   const isDate = (v) => { try { DatePrototypeGetTime(v); return true; } catch { return false; } };
@@ -60,7 +61,7 @@
     if (makeTesting === undefined) throw new Error('vitest needs goccia:test, which this host has not installed');
     const { describe, test, it, expect, beforeAll, beforeEach, afterEach, afterAll, onTestFinished, mock, spyOn } =
       makeTesting();
-    const isMock = shared.isMockFunction;
+    const { isMockFunction: isMock, spyUnless } = shared;
     // the virtual timer queue: goccia:timers speaks in epoch milliseconds; wrapping those in Date and returning `vi`
     // for chaining is this shim
     const timers = makeTimers();
@@ -70,33 +71,24 @@
     // the next restoreAllMocks alone. Registration happens here rather than inside `mock` and `spyOn` themselves:
     // those are also GocciaScript globals, and a suite that never touches `vi` should not pay for a registry it cannot
     // drain
-    const createdMocks = [], displaced = [];
+    const createdMocks = [], registered = new WeakSet(), displaced = [];
+    const register = (created) => { append(createdMocks, created); WeakSetPrototypeAdd(registered, created); };
+    const isRegistered = (fn) => WeakSetPrototypeHas(registered, fn);
     const registerMock = (...args) => {
       const created = apply(mock, undefined, args);
-      append(createdMocks, created);
+      register(created);
       return created;
     };
-    // the function that a spy on target[key] would wrap
-    const spiedUpon = (target, key, access) => {
-      if (access !== 'get' && access !== 'set') return target[key];
-      for (let object = target; object !== null; object = getPrototypeOf(object)) {
-        const found = getOwnPropertyDescriptor(object, key);
-        if (found !== undefined) return setPrototypeOf(found, null)[access];
-      }
-    };
-    // a method that is a mock already stays the mock it is, as in Vitest, so no spy ever covers another. Otherwise the
-    // descriptor the spy displaced is recorded, because restoreAllMocks puts it back without touching the recorded
-    // calls. Calling mockRestore() there instead would clear them, which is what the direct member does and the bulk
-    // one does not
+    // a method or accessor that is a mock of vi's already stays the mock it is, as in Vitest; one of the engine's own
+    // `mock` or `spyOn`, which no bulk member reaches, gets a spy. The descriptor the spy displaced is recorded, because
+    // restoreAllMocks puts it back without touching the recorded calls. Calling mockRestore() there instead would clear
+    // them, which is what the direct member does and the bulk one does not
     const registerSpy = (target, key, ...rest) => {
       const previous = getOwnPropertyDescriptor(target, key);
       if (previous !== undefined) setPrototypeOf(previous, null);
-      const current = spiedUpon(target, key, rest[0]);
-      if (isMock(current)) return current;
-      const args = [target, key];
-      for (let i = 0; i < rest.length; i++) append(args, rest[i]);
-      const created = apply(spyOn, undefined, args);
-      append(createdMocks, created);
+      const created = spyUnless(isRegistered, target, key, rest.length > 0 ? rest[0] : undefined);
+      if (isRegistered(created)) return created;
+      register(created);
       append(displaced, { target, key, previous });
       return created;
     };
