@@ -371,10 +371,19 @@ type
     Address, RealPath, Source: UnicodeString;
   end;
 
+threadvar
+  { a mock's own specifier is being resolved: the file it names may be CommonJS, which no import would load }
+  ResolvingMock: Boolean;
+
 function TMockResolver.Resolve(const ASpecifier: string; out AAddress, ARealPath: string): Boolean;
 var Address: UnicodeString;
 begin
-  Address := ResolveModuleSpecifier(UnicodeString(ASpecifier), Base);
+  ResolvingMock := True;
+  try
+    Address := ResolveModuleSpecifier(UnicodeString(ASpecifier), Base);
+  finally
+    ResolvingMock := False;
+  end;
   { #0 first: a specifier that does not resolve, or that the run may not import. An import of it fails with that error
     itself, and one the host made (SetResolveError) is not this resolution's to throw }
   Result := (Address <> '') and (Address[1] <> #0);
@@ -2401,6 +2410,13 @@ begin
     ((RealPath <> '') and Named(RealPath));
 end;
 
+{ TModuleResolver.ReplacementTest: a mock takes the place of the file at Path, or is about to }
+function MockReplaces(const Path: string): Boolean;
+var Mock: TMockModule;
+begin
+  Result := ResolvingMock or FindMock(UnicodeString(Path), Mock);
+end;
+
 { the module Key as its Provider, or without one the fallback, answers for it }
 function AnsweredModule(const Key: UnicodeString; const Provider: TModuleProvider; var Exp: TValue): Integer;
 var Marker: UnicodeString; I: Integer; Fallback: TModuleFallback; Answer: TModuleProviderAnswer;
@@ -3832,6 +3848,7 @@ begin
     if ResolvingSourcePhase then Resolver.PreferBytecodeCompanions := False;
     SavedDeadline := Resolver.RunDeadline;
     Resolver.RunDeadline := ProviderRunDeadline;
+    Resolver.ReplacementTest := @MockReplaces;
     try
       Resolved := Resolver.Resolve(Spec, Ref);
     finally
@@ -3885,8 +3902,8 @@ begin
     end;
     { a .cjs file is CommonJS, which no import loads as module code, wherever it resolved from (ADR 0223): judged by
       the file it is, through a symlink too. A typed import (bytes, text, data) runs nothing; an entry, which has no
-      referrer, is a Script (ADR 0212) }
-    if not VirtualKey and (Referrer <> '') and not ResolvingTypedImport then
+      referrer, is a Script (ADR 0212); a mock is resolved to replace the file (one in place has a virtual key) }
+    if not VirtualKey and (Referrer <> '') and not ResolvingTypedImport and not ResolvingMock then
     begin
       if RealPath <> '' then Canonical := RealPath else Canonical := Resolved;
       if IsCommonJSFileName(Canonical) then
