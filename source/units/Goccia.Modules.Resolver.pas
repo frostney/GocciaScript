@@ -60,8 +60,8 @@ type
     destructor Destroy; override;
     { No alias applies to a provider package's own imports (Resolve), so
       none names a module for one. }
-    function TryExternalAliasTarget(const AModulePath,
-      AImportingFilePath: string; out ATarget: string): Boolean; override;
+    function TryAliasTarget(const AModulePath, AImportingFilePath: string;
+      out ATarget: string; out AIsExternal: Boolean): Boolean; override;
     class function DiscoverProjectConfig(const AStartDirectory: string): string; static;
     procedure LoadImportMap(const APath: string);
     function Resolve(const AModulePath,
@@ -71,8 +71,7 @@ type
       inside a materialized provider package and ABytes are not the bytes
       its lockfile pins. }
     procedure VerifyProviderContent(const APath: string; const ABytes: TBytes);
-    { Whether APath lies inside a materialized provider package. }
-    function IsProviderPackagePath(const APath: string): Boolean;
+    function IsProviderPackagePath(const APath: string): Boolean; override;
 
     property ProviderGrant: TGocciaProviderGrant
       read FProviderGrant write FProviderGrant;
@@ -315,14 +314,16 @@ begin
       'own files', [Package.Key, AModulePath]), ACandidatePath);
 end;
 
-function TGocciaModuleResolver.TryExternalAliasTarget(const AModulePath,
-  AImportingFilePath: string; out ATarget: string): Boolean;
+function TGocciaModuleResolver.TryAliasTarget(const AModulePath,
+  AImportingFilePath: string; out ATarget: string;
+  out AIsExternal: Boolean): Boolean;
 begin
   ATarget := '';
+  AIsExternal := False;
   if Assigned(ProviderPackageOf(AImportingFilePath)) then
     Exit(False);
-  Result := inherited TryExternalAliasTarget(AModulePath, AImportingFilePath,
-    ATarget);
+  Result := inherited TryAliasTarget(AModulePath, AImportingFilePath, ATarget,
+    AIsExternal);
 end;
 
 function TGocciaModuleResolver.Resolve(const AModulePath,
