@@ -624,6 +624,9 @@ type
         ColonBeforeExpression: Boolean;
         // The `{` at the cursor goes on with the type of an assertion.
         BraceInAssertedType: Boolean;
+        // The index of the last token of the assertion's type that ended
+        // last, or -1.
+        AssertedEnd: Integer;
         // The index of the bracket that opened the group closed last, or -1 when
         // a head search stepped over it (SkipToSearchedSpanEnd), and the type of
         // the token before it.
@@ -1396,6 +1399,8 @@ type
       const ALevel: Integer): Boolean;
     function TokenContinuesExpression(
       const ATokenType: TGocciaTokenType): Boolean;
+    function ScanTokenGoesOn(const AState: TScanLexicalState;
+      const AType: TGocciaTokenType): Boolean;
     // TC39 Pattern Matching
     function ParseMatchExpression: TGocciaMatchExpression;
     function ParseMatchPattern: TGocciaMatchPattern;
@@ -12695,6 +12700,7 @@ begin
   AState.EnclosingBase := Outer.EnclosingBase;
   AState.BeganInBracket := Outer.BeganInBracket;
   AState.RecordsGroups := Outer.RecordsGroups;
+  AState.AssertedEnd := -1;
   if AState.BodyArrowIndex >= 0 then
     AState.BodyArrowIndex := FCurrent - 1;
   Inc(AState.FunctionDepth, FunctionDelta);
@@ -19325,7 +19331,7 @@ begin
          not (Previous.TokenType in [gttDot, gttOptionalChaining, gttHash,
            gttAt]) and
          not ScanInDecorators(ScanState) and
-         not TokenContinuesExpression(Token.TokenType) and
+         not ScanTokenGoesOn(ScanState, Token.TokenType) and
          not ((Levels[Depth].ReturnColon >= 0) and
               ReturnTypeGoesOn) then
       begin
@@ -19428,6 +19434,7 @@ begin
           begin
             Levels[Depth].InNewCallee := False;
             Levels[Depth].AfterAssertion := True;
+            ScanState.AssertedEnd := FCurrent - 1;
             ScanState.NeedsOperand := False;
             ScanState.PreviousWasCompleteOperand := True;
             Continue;
@@ -29961,6 +29968,21 @@ begin
     gttRightParen, gttRightBracket, gttRightBrace, gttSemicolon, gttEOF];
 end;
 
+// Whether the token at the cursor, of type AType and at the start of a line,
+// goes on with the expression before it. After a postfix `++` or `--` or the
+// type of an assertion no argument list, `[` or template does, so under ASI
+// the statement or class field ends there: `n++` before `[k] = 1`.
+function TGocciaParser.ScanTokenGoesOn(const AState: TScanLexicalState;
+  const AType: TGocciaTokenType): Boolean;
+begin
+  if (AType in [gttLeftParen, gttLeftBracket, gttTemplate, gttTemplateHead]) and
+     (((AState.AssertedEnd >= 0) and (AState.AssertedEnd = FCurrent - 1)) or
+      (AState.PreviousWasCompleteOperand and
+       (ScanTypeAt(FCurrent - 1) in [gttIncrement, gttDecrement]))) then
+    Exit(False);
+  Result := TokenContinuesExpression(AType);
+end;
+
 // Whether a '/' immediately following ACurrentType (after APreviousType) begins
 // a regular expression literal rather than a division operator. A name after
 // '.', '?.' or '#' is a property or private name (a complete operand), since
@@ -29998,6 +30020,7 @@ begin
   AState.BodyExpression := False;
   AState.ColonBeforeExpression := False;
   AState.BraceInAssertedType := False;
+  AState.AssertedEnd := -1;
   AState.ClosedGroupStart := -1;
   AState.ClosedGroupBefore := gttEOF;
   AState.Levels := nil;
@@ -30760,7 +30783,7 @@ var
       Exit(False);
     if (Before = gttRightBrace) and not AState.PreviousWasCompleteOperand then
       Exit(not (AType in [gttComma, gttColon]));
-    Result := not TokenContinuesExpression(AType);
+    Result := not ScanTokenGoesOn(AState, AType);
   end;
 
   procedure EndStatement;
@@ -30957,10 +30980,11 @@ var
           if ClosesTypeWithAssign(AState.Levels[LevelIndex].AngleDepth) then
             StartInitializer;
         end
-        else if LineBreakEndsType(AState.Levels[LevelIndex].TypeStart) then
-          AState.Levels[LevelIndex].Place := sdpNone
+        // On any line: no statement or class member starts with a `=`.
         else if AType = gttAssign then
           StartInitializer
+        else if LineBreakEndsType(AState.Levels[LevelIndex].TypeStart) then
+          AState.Levels[LevelIndex].Place := sdpNone
         else if AType = gttComma then
         begin
           if AState.Levels[LevelIndex].Place = sdpType then
@@ -31447,6 +31471,8 @@ var
       else
         Asserted := ContinuesAssertedType;
       Result := Asserted;
+      if not Result then
+        AState.AssertedEnd := FCurrent - 1;
       AState.BraceInAssertedType := Result and (AType = gttLeftBrace);
       if Result and (AType in [gttLess, gttLeftShift]) then
         CountAngle(AssertedAngleDepth);

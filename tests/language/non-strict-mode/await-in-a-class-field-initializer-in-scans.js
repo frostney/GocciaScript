@@ -29,15 +29,17 @@ describe("a class with fields in an arrow function's parameter default inside an
         const f = (C = class {
           a = [(await / 2), { v: await / 4 }];
           b = `${await / 2}-${`${[await / 4]}`}`;
-          d = c ? await / 2 : await / 4;
-          e = /[)}]/.source + await / 2;
+          d = c ? await / 2 : 1;
+          e = c ? 1 : await / 4;
+          h = /[)}]/.source + await / 2;
         }) => new C();
         return f();
       };
     };
     const o = await g()(false);
+    const p = await g()(true);
 
-    expect([o.a[0], o.a[1].v, o.b, o.d, o.e]).toEqual([4, 2, "4-2", 2, "[)}]4"]);
+    expect([o.a[0], o.a[1].v, o.b, p.d, o.e, o.h]).toEqual([4, 2, "4-2", 4, 2, "[)}]4"]);
   });
 
   test("a plain function and an arrow function in the initializer", async () => {
@@ -81,12 +83,12 @@ describe("a class with fields in an arrow function's parameter default inside an
         b = [3];
         async n() { return await /[)}]/.source; }
       }, s = "s") => [new C().m(), new C().n(), s];
-      const D = (class { a = [1]; [await /[)}]/.source] = 2; }, class { a = `${1}`; static [await /[)}]/.source] = 3; });
-      return [...f(), D["[)}]"]];
+      const h = (a = async () => class { a = [1]; static [await /[)}]/.source] = 2; }) => a();
+      return [...f(), await h()];
     };
-    const [m, n, s, d] = await g();
+    const [m, n, s, D] = await g();
 
-    expect([await m, await n, s, d]).toEqual(["[)}]", "[)}]", "s", 3]);
+    expect([await m, await n, s, D["[)}]"]]).toEqual(["[)}]", "[)}]", "s", 2]);
   });
 
   test("a class in the initializer, and one that extends a class with fields", async () => {
@@ -135,7 +137,7 @@ test("a class with fields in a head in an async generator, a static block and a 
       static { const f = (C = class { a = await / 2; }) => new C().a; b.push(f()); }
     }
     const h = async () => {
-      for (const C of [class { a = await / 2; }, class { a = `${await / 4}`; }]) b.push(new C().a);
+      for (const f of [(C = class { a = await / 2; }) => new C(), (C = class { a = `${await / 4}`; }) => new C()]) b.push(f().a);
       return b;
     };
     return [a(), h()];
