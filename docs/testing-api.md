@@ -93,7 +93,7 @@ if (results.failed > 0) {
 
 The library a `GocciaRunner` script imports uses the realm's own built-ins, captured before the script started, however the script changed them first: `Object.is = () => false; const { expect } = await import("goccia:test"); expect(1).toBe(1);` passes.
 
-Inside `GocciaTestRunner`, the global `runTests` is the prelude's own: it takes no options and returns a Promise of the result object (`totalTests`, `passed`, `failed`, `skipped`, `totalRunTests`, `assertions`, `suiteErrors`, and `failedTests` as `{ name, error }` records). The runner calls it once more after the file is evaluated, so tests a file runs itself also run again in the runner's pass, which is the one that counts. Until the promise settles, a `test` or `describe` the file calls throws, or, while an `async` `describe` function is collected, is registered in that function's suite; await it. A second call while a run goes on starts once that run has ended.
+Inside `GocciaTestRunner`, the global `runTests` is the prelude's own: it takes no options and returns a Promise of the result object (`totalTests`, `passed`, `failed`, `skipped`, `totalRunTests`, `assertions`, `suiteErrors`, and `failedTests` as `{ name, error }` records). The runner calls it once more after the file is evaluated, so tests a file runs itself also run again in the runner's pass, which is the one that counts. Await it: until the promise settles, a `test` or `describe` the file calls throws and a hook it registers is never called, or, while an `async` `describe` function is collected, each is registered in that function's suite. A second call while a run goes on starts once that run has ended.
 
 ### Available Assertions
 
