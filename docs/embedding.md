@@ -287,6 +287,15 @@ Show(Engine.Run('session', 'x + limits.max'));               // 52
 
 (`Show` prints `ResultText`; `retries` and `limits` are injected in [Injecting Custom Globals](#injecting-custom-globals).) A Module's declarations stay in that module.
 
+### Running a Module Again
+
+<!-- search: run edited source again, hot reload, notebook, same file name -->
+A Module can run again under the same file name, with the same source or an edited one. Each run compiles and evaluates what it is given, whatever the name's extension is:
+
+- What it imports stays loaded and is not evaluated again. For its files, see [Module reload](engine/README.md#module-reload). A module that the engine's set-up imported before any run, such as a globals module's import of the program, has run already. The first run given its unchanged text, whatever its line ends are, does not evaluate it a second time and has no result value; the next one does.
+- A later `import` of its own address gets the latest run's module, not the file's text. The resolver still has to find that file. A module that imported an earlier one keeps that one, such as a module in a cycle with the entry. A run whose source does not parse leaves the module of the run before it in place. Any other failed run replaces it: a module that threw gives its error, one with an import that failed to load or link is loaded and linked again, and one that a limit or a stop request ended [loads from the file](#module-evaluations-an-abort-cut-short). One that ran to its end is a module like any other, even when the run failed after that, such as at the text of its result.
+- Functions, timers and promises that an earlier run left go on as they were, unless a later `Run` fails or a limit stops one: that [discards the pending work](#execution-limits) of all of them. What its module exported can be collected from the first run after it has ended, unless something imported the module: then it stays until the engine is destroyed, as every imported module does. The compiled code of each run stays that long too ([ADR 0139](adr/0139-a-reload-links-into-the-cached-module-record.md)).
+
 ### Reading Return Values
 
 <!-- search: return an object or an array from JavaScript, result of a script as JSON or text, completion value -->

@@ -35,6 +35,10 @@ const
   MAX_ARGUMENTS_LIST_LENGTH = 1048576;
   okAsyncGen = 26;  { an async generator: Aux1 closure, Aux2 state, as okGenerator }
   STACK_MAX = 4 * 1024 * 1024;
+  { TFrame.Argc: the arguments' number, and the mark GCClearDead sets once a collection cleared the frame's dead
+    registers }
+  FRAME_ARGC = $3FFFFFFF;
+  FRAME_CLEARED = $40000000;
   { the registers past STACK_MAX that deferred set-up code may take (StackLimit), as SETUP_FRAMES }
   SETUP_SLOTS = 65536;
   STACK_CAP = STACK_MAX + SETUP_SLOTS;
@@ -63,6 +67,8 @@ type
     Base: Integer;
     PC: Integer;
     RetIdx: Integer;
+    { the number of arguments (FRAME_ARGC), and FRAME_CLEARED. Every push writes it whole, which unmarks the slot:
+      GCClearDead relies on that }
     Argc: Integer;
     Kind: Byte;          { 0 call, 1 construct (object result or this), 2 discard result }
     { FastLoop's entries counted toward JitHot in this call while its template was not tried, the PC of the last
@@ -3517,10 +3523,13 @@ begin
     if IsPtr(VStack[I]) then VStack[I] := VUndefined;
 end;
 
+{$I Goccia.GCLive.inc}
+
 procedure ScanRoots;
 var I: Integer;
 begin
   ClearDeadPastStackTop;
+  GCClearDead;
   if GCVerify then
   begin
     for I := 0 to StackTop - 1 do CheckRoot(VStack[I], 'stack', I);
@@ -10367,6 +10376,9 @@ end;
 procedure SaveSuspension(Fr: PFrame; Tpl: PFuncTemplate; R: PValue; ResumeCode, ResumePC, Live: Integer);
 var NP, NU, J, Off, N: Integer; O: PObj; E: PValueArray;
 begin
+  { (growing the state array can collect before the registers are copied: the frame's PC is the resumption's, so a
+    collection keeps what the generator reads when it resumes, whichever tier suspends it) }
+  Fr^.PC := ResumePC;
   if (Live <= 0) or (Live > Tpl^.MaxRegs) then Live := Tpl^.MaxRegs;
   NP := 0;
   while (HandlerTop - 1 - NP >= 0) and (Handlers[HandlerTop - 1 - NP].Frame = FrameTop - 1) do
@@ -10962,6 +10974,14 @@ begin
   Result := 1;
 end;
 
+{ super() in frame Fr, its register A, has constructed this: the registers past A are done with (a call's register
+  is the top one in use, and the ones past it are the call's), and the field initializers, which run before the
+  instruction ends, can collect }
+procedure SuperCallDone(Fr: PFrame; A: Integer);
+begin
+  if Fr^.Tpl^.MaxRegs > A + 1 then FillUndef(@VStack[Fr^.Base + A + 1], Fr^.Tpl^.MaxRegs - A - 1);
+end;
+
 { a Kind 5 frame (XSuperPush's) returned V, the parent's constructed object; FrameTop is past it, Fr its record:
   13.3.7.1 SuperCall steps 7-11 in the frame that called super, BindThisValue (a second super() throws), the
   result in the call's register, then that constructor's field initializers (as RunFieldInit). Returns the new
@@ -10979,6 +10999,8 @@ begin
   end;
   VStack[CF^.Base] := V;
   VStack[Fr^.RetIdx] := V;
+  { (the parent's frame lay in those registers past the call's: its this, arguments and own registers) }
+  SuperCallDone(CF, Fr^.RetIdx - CF^.Base);
   if not XPushFieldInit then Exit(nil);
   Result := FrameAt(FrameTop - 1);
 end;
@@ -11137,6 +11159,23 @@ begin
   if (Epoch <> GCEpochNow) and (Top > Lo) then FillQWord(VStack[Lo], Top - Lo, VUndefined);
 end;
 
+{ opNew's [[Construct]] of a native or other non-bytecode constructor, its arguments in the registers at Args (the
+  constructor two below, the this slot one below, which such a construction leaves unused): as a native's call, the
+  registers past the arguments are dead while it runs (a collection does not scan them, and they are cleared after
+  one), and so is the this slot }
+function ConstructInPlace(Callee: TValue; Args: PValue; Argc: Integer; NewTarget: TValue; var Res: TValue): Boolean;
+var SavedTop, Lo, Epoch: Integer;
+begin
+  PValue(Args)[-1] := VUndefined;
+  Lo := Integer((PtrUInt(Args) - PtrUInt(VStack)) div SizeOf(TValue)) + Argc;
+  SavedTop := StackTop;
+  StackTop := Lo;
+  Epoch := GCEpochNow;
+  Result := Construct(Callee, Args, Argc, NewTarget, Res);
+  ClearDeadAfterNative(Lo, SavedTop, Epoch);
+  StackTop := SavedTop;
+end;
+
 { FastLoop's call of a native function O (as Execute's opCall): its result in R[A]; False with its throw pending.
   Apart from FastLoop, whose register allocation the call's work would spoil }
 function XFastNative(O: PObj; R: PValue; A: NativeInt; I: QWord; Fr: PFrame): Boolean; noinline;
@@ -11265,7 +11304,7 @@ begin
   if (O^.OKind = okNative) and ((O^.OFlags and 32) <> 0) then
   begin
     V := VUndefined;
-    if not Construct(VA, @R[A + 2], Argc, VA, V) then Exit(-1);
+    if not ConstructInPlace(VA, @R[A + 2], Argc, VA, V) then Exit(-1);
     R[A] := V;
     Exit(1);
   end;
@@ -11976,6 +12015,7 @@ LReload:
     I := Code[PC];
     A := PWord(PByte(@Code[PC]) + 1)^;
     Inc(PC);
+    Fr^.PC := PC;
     {$IFDEF GOCCIA_OPSTATS}Inc(OpCounts[I and $FF]); Inc(PairCounts[PrevOp * 256 + (I and $FF)]); PrevOp := I and $FF;{$ENDIF}
     case TOp(I and $FF) of
       opNop, opCovStmt, opCovBranch, opCovFn: ;
@@ -12961,7 +13001,7 @@ LReload:
             end;
             { native or bound constructor }
             NativeGuardOff := O^.OKind = okNative;
-            Ok := Construct(VA, @R[A + 2], Argc, VA, V);
+            Ok := ConstructInPlace(VA, @R[A + 2], Argc, VA, V);
             NativeGuardOff := False;
             if not Ok then goto LThrow;
             R[A] := V;
@@ -13117,6 +13157,7 @@ LReload:
           end;
           R[0] := V;
           R[A] := V;
+          SuperCallDone(Fr, A);
           if not RunFieldInit(Fr^.Closure, V) then goto LThrow;
         end;
 
@@ -13738,7 +13779,7 @@ LReload:
           begin Result := True; goto LDone; end;
         end;
       opLoadCallee: R[A] := Fr^.Closure;
-      opArgCount: R[A] := MkInt(Fr^.Argc);
+      opArgCount: R[A] := MkInt(Fr^.Argc and FRAME_ARGC);
       opSuperCallUp:
         begin
           Fr^.PC := PC;
@@ -13781,6 +13822,9 @@ LReload:
             U^.Value := V;
             WriteBarrier(@U^.Hdr, V);
           end;
+          { (the result stays in A + 2 while the field initializers run: R[A] is read after them) }
+          SuperCallDone(Fr, A + 2);
+          R[A + 1] := VUndefined;
           R[A + 2] := V;
           if not RunFieldInit(R[A], V) then goto LThrow;
           R[A] := R[A + 2];
@@ -14679,6 +14723,13 @@ begin
   Result := True;
 end;
 
+{ a Script's frame has returned (or thrown): its registers are dead, and what the host runs next (its jobs, a
+  test's body, the next Script) starts above VStack[0] instead of past them, so they are not roots for it }
+procedure ScriptEnded;
+begin
+  if FrameTop = 0 then StackTop := 1;
+end;
+
 function RunScript(T: PFuncTemplate): Boolean;
 var Clo: PObj; Res: TValue;
 begin
@@ -14688,6 +14739,7 @@ begin
   StackTop := 1;
   if not PushBytecodeFrame(Clo, GlobalObj, @VStack[1], 0, 0, 2, VUndefined) then Exit(False);   { a Script's this: the global object }
   Result := Execute(0, Res);
+  ScriptEnded;
 end;
 
 function RunScriptRes(T: PFuncTemplate; var Res: TValue): Boolean;
@@ -14700,6 +14752,7 @@ begin
   Res := VUndefined;
   if not PushBytecodeFrame(Clo, GlobalObj, @VStack[1], 0, 0, 2, VUndefined) then Exit(False);   { a Script's this: the global object }
   Result := Execute(0, Res);
+  ScriptEnded;
 end;
 
 { Goccia.Instructions's FreeJitStateHook: a template's entry tables and optimizing state (its feedback, OptFb, is freed with

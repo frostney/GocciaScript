@@ -20,7 +20,7 @@
 | [`source/library/GocciaLibrary.dpr`](../../source/library/GocciaLibrary.dpr) | What the functions do |
 | [`scripts/library/library-test.c`](../../scripts/library/library-test.c) | The test, a C program ([Shared Library](../build-system.md#shared-library)) |
 
-The generated files are committed. `lwpt build goccia` runs the generator first. By hand, run
+The generated files are committed. Every `lwpt build` runs the generator first. By hand, run
 `./scripts/library/generate-interface.pas`; with `--check` it writes nothing and fails when a file is out of date, which
 is what CI does.
 

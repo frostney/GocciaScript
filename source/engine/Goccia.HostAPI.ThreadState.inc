@@ -6,6 +6,7 @@ ThreadStateAdd(TestReporterOn, SizeOf(TestReporterOn), 'Goccia.HostAPI.TestRepor
 ThreadStateAdd(BenchProgress, SizeOf(BenchProgress), 'Goccia.HostAPI.BenchProgress');
 ThreadStateAdd(BenchDescribeThrown, SizeOf(BenchDescribeThrown), 'Goccia.HostAPI.BenchDescribeThrown');
 ThreadStateAdd(MockModules, SizeOf(MockModules), 'Goccia.HostAPI.MockModules');
+ThreadStateAdd(MockFiles, SizeOf(MockFiles), 'Goccia.HostAPI.MockFiles');
 ThreadStateAdd(MockSourceName, SizeOf(MockSourceName), 'Goccia.HostAPI.MockSourceName');
 ThreadStateAdd(HoistFile, SizeOf(HoistFile), 'Goccia.HostAPI.HoistFile');
 ThreadStateAdd(HoistSource, SizeOf(HoistSource), 'Goccia.HostAPI.HoistSource');

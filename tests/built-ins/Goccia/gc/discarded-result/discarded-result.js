@@ -59,7 +59,7 @@ describe("a discarded result", () => {
 
   test("of a call, before a statement that writes its register last", () => {
     // a native call, which leaves nothing but its result: what a script function's own registers leave in its
-    // caller's is #3695's
+    // caller's is #3695's, which dropped-value.js tests
     const length = Math.floor(Goccia.gc.maxBytes * 0.3);
     let refused = 0;
     for (const _ of Array.from({ length: RUNS })) {
