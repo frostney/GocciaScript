@@ -233,6 +233,33 @@ begin
     'console.log(runScript("/child.mjs").result);', 'performance.now() < 259200000;', 'true');
 end;
 
+{ an engine of the host's own, in steps in real time: the hour that a nested run waited does not hold up the timer that
+  its caller starts next }
+procedure CheckNestedInSteps;
+var
+  Host: TGocciaSandboxHost;
+  Engine: TGocciaEngine;
+  R: TGocciaRunResult;
+  Began: QWord;
+begin
+  Host := TGocciaSandboxHost.Create(0, 0);
+  Engine := NewEngine(True, False);
+  try
+    Host.Attach(Engine);
+    Host.Context.StoreFile('/child.mjs', TEncoding.UTF8.GetBytes(
+      UnicodeString('await new Promise((resolve) => setTimeout(resolve, 3600000));')));
+    Began := GetTickCount64;
+    R := Engine.Start('/main.mjs', 'import { runScript } from "goccia"; globalThis.fired = false;' +
+      'setTimeout(() => { runScript("/child.mjs"); setTimeout(() => { fired = true; }, 100); }, 1);');
+    while R.Ok and R.HasPending and (GetTickCount64 - Began < 60000) do R := Engine.RunPending(1000);
+    Check(R.Ok and not R.HasPending, 'a timer after a nested run in steps is still waiting: ' + R.ErrorMessage);
+    CheckRun('a timer after a nested run in steps', Engine, 'String(fired);', 'true');
+  finally
+    Engine.Free;
+    Host.Free;
+  end;
+end;
+
 begin
   try
     CheckClocks;
@@ -243,6 +270,7 @@ begin
     CheckNested(True, '2500,2 2500,7500,7500 7500 9000 4');
     CheckNested(False, '0,2 0,0,0 0 0 3');
     CheckNestedEnds;
+    CheckNestedInSteps;
     WriteLn('Virtual timers: passed');
   except
     on E: Exception do

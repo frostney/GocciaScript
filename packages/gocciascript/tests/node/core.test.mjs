@@ -310,6 +310,7 @@ test("a wrong option is a TypeError that names it", async () => {
   await assert.rejects(run("1", { compat: ["vars"] }), /compat: "vars"/);
   await assert.rejects(run("1", { allowNet: ["https://x"] }), /allowNet/);
   await assert.rejects(run("1", { timeoutMs: 0 }), /timeoutMs/);
+  await assert.rejects(run("1", { virtualTimers: "false" }), /virtualTimers/);
   await assert.rejects(
     run("1", { files: { a: "1", "a/b": "2" } }),
     /files: "\/a" is both a file and a directory/,
