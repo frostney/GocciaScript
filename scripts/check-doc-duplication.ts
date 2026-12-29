@@ -18,8 +18,8 @@
  *   DOC_DUP_MIN_WORDS=15 npx tsx ...                         # tune exact threshold
  */
 
-import { existsSync, readFileSync, realpathSync, statSync } from "fs";
-import { join, relative, basename, dirname, resolve } from "path";
+import { readFileSync, realpathSync, statSync } from "fs";
+import { join, relative, basename, dirname } from "path";
 import { fileURLToPath } from "url";
 import { findMarkdownFiles } from "./doc-checks/markdown-files";
 
@@ -67,8 +67,8 @@ interface FuzzyCluster {
 interface Suggestion {
   type: "exact" | "fuzzy";
   canonical: { file: string; line: number; section: string | null; slug: string | null };
-  duplicates: { file: string; line: number; endLine: number; section: string | null }[];
-  linkText: string;
+  // Each duplicate's link to the canonical copy, relative to its own document
+  duplicates: { file: string; line: number; endLine: number; section: string | null; linkText: string }[];
 }
 
 interface HeadingEntry {
@@ -521,9 +521,15 @@ const filterClustersAgainstExact = (clusters: FuzzyCluster[], exact: Clone[]): F
 
 // ── Suggestion generation ─────────────────────────────────────────────
 
+// A Markdown link from the document `from` to `canonical`'s section.
+const linkFrom = (from: string, canonical: string, label: string, anchor: string): string => {
+  const path = relative(dirname(from), canonical).split("\\").join("/");
+  return `See [${label}](${path.startsWith("../") ? path : `./${path}`}${anchor})`;
+};
+
 const generateSuggestions = (
   clones: Clone[], clusters: FuzzyCluster[],
-  headingsByFile: Map<string, HeadingEntry[]>, root: string,
+  headingsByFile: Map<string, HeadingEntry[]>,
 ): Suggestion[] => {
   const suggestions: Suggestion[] = [];
 
@@ -532,14 +538,12 @@ const generateSuggestions = (
     const canon = sorted[0];
     const headings = headingsByFile.get(canon.file) ?? [];
     const slug = findSectionSlug(headings, canon.line);
-    const relPath = relative(root, canon.file);
     const anchor = slug ? `#${slug}` : "";
     const label = canon.section ?? basename(canon.file, ".md");
     suggestions.push({
       type: "exact",
       canonical: { file: canon.file, line: canon.line, section: canon.section, slug },
-      duplicates: sorted.slice(1),
-      linkText: `See [${label}](./${relPath}${anchor})`,
+      duplicates: sorted.slice(1).map((d) => ({ ...d, linkText: linkFrom(d.file, canon.file, label, anchor) })),
     });
   }
 
@@ -547,7 +551,6 @@ const generateSuggestions = (
     const canon = cl.canonical;
     const headings = headingsByFile.get(canon.file) ?? [];
     const slug = findSectionSlug(headings, canon.startLine);
-    const relPath = relative(root, canon.file);
     const anchor = slug ? `#${slug}` : "";
     const label = canon.section ?? basename(canon.file, ".md");
     suggestions.push({
@@ -555,8 +558,8 @@ const generateSuggestions = (
       canonical: { file: canon.file, line: canon.startLine, section: canon.section, slug },
       duplicates: cl.paragraphs.filter((p) => p !== canon).map((p) => ({
         file: p.file, line: p.startLine, endLine: p.endLine, section: p.section,
+        linkText: linkFrom(p.file, canon.file, label, anchor),
       })),
-      linkText: `See [${label}](./${relPath}${anchor})`,
     });
   }
 
@@ -617,12 +620,12 @@ const reportSuggestions = (suggestions: Suggestion[], root: string): void => {
     const canonSec = s.canonical.section ? ` § ${s.canonical.section}` : "";
     console.log(`  ┌─ ${s.type === "exact" ? "Exact" : "Near"}-duplicate #${i + 1}`);
     console.log(`  │  Keep canonical: ${canonRel}:L${s.canonical.line}${canonSec}`);
-    console.log(`  │  Replace ${s.duplicates.length} duplicate(s) with:`);
-    console.log(`  │    ${s.linkText}`);
+    console.log(`  │  Replace ${s.duplicates.length} duplicate(s), each with its link:`);
     for (const d of s.duplicates) {
       const rel = relative(root, d.file);
       const sec = d.section ? ` (§ ${d.section})` : "";
       console.log(`  │  ✂️  ${rel}:L${d.line}-${d.endLine}${sec}`);
+      console.log(`  │       ${d.linkText}`);
     }
     console.log("  └");
   }
@@ -658,8 +661,8 @@ const reportJSON = (clones: Clone[], clusters: FuzzyCluster[], suggestions: Sugg
       canonical: { file: relative(root, s.canonical.file), line: s.canonical.line, section: s.canonical.section },
       replacements: s.duplicates.map((d) => ({
         file: relative(root, d.file), startLine: d.line, endLine: d.endLine, section: d.section,
+        suggestedLink: d.linkText,
       })),
-      suggestedLink: s.linkText,
     })),
   };
   console.log(JSON.stringify(output, null, 2));
@@ -670,30 +673,56 @@ const reportJSON = (clones: Clone[], clusters: FuzzyCluster[], suggestions: Sugg
 // A directory argument is the tree to scan. A file argument narrows the report
 // to the duplicates that have a copy in that file: it is still compared with
 // every file of the tree, since a duplicate is text found in two places.
+const OPTIONS = new Set(["--json", "--suggest"]);
+
+const fail = (message: string): never => {
+  console.error(`doc-duplication: ${message}`);
+  process.exit(2);
+};
+
+// Options come before a `--`; everything after it is a path, even one that
+// starts with `--`.
+const parseArgs = (argv: string[]): { options: Set<string>; paths: string[] } => {
+  const options = new Set<string>();
+  const paths: string[] = [];
+  let literal = false;
+  for (const arg of argv) {
+    if (!literal && arg === "--") literal = true;
+    else if (!literal && arg.startsWith("--")) {
+      if (!OPTIONS.has(arg)) fail(`unknown option ${arg}`);
+      options.add(arg);
+    } else paths.push(arg);
+  }
+  return { options, paths };
+};
+
 const parsePaths = (paths: string[]): { root: string; only: Set<string> | null } => {
   const dirs: string[] = [];
   const only = new Set<string>();
   for (const p of paths) {
-    const full = resolve(p);
-    if (!existsSync(full)) {
-      console.error(`doc-duplication: no such file or directory: ${p}`);
-      process.exit(2);
+    // The native realpath follows each symlink before it applies a "..", as
+    // the filesystem does; path.resolve, and fs.realpathSync after it, would
+    // drop the ".." first and name another file.
+    let full = "";
+    try {
+      full = realpathSync.native(p);
+    } catch {
+      fail(`no such file or directory: ${p}`);
     }
-    if (statSync(full).isDirectory()) dirs.push(full);
-    else only.add(realpathSync(full));
+    const stat = statSync(full);
+    if (stat.isDirectory()) dirs.push(full);
+    else if (stat.isFile()) only.add(full);
+    else fail(`not a file or a directory: ${p}`);
   }
-  if (dirs.length > 1) {
-    console.error("doc-duplication: give at most one directory to scan");
-    process.exit(2);
-  }
+  if (dirs.length > 1) fail("give at most one directory to scan");
   return { root: dirs[0] ?? ROOT, only: only.size > 0 ? only : null };
 };
 
 const main = (): void => {
-  const args = process.argv.slice(2);
-  const jsonMode = args.includes("--json");
-  const suggestMode = args.includes("--suggest");
-  const { root, only } = parsePaths(args.filter((a) => !a.startsWith("--")));
+  const { options, paths } = parseArgs(process.argv.slice(2));
+  const jsonMode = options.has("--json");
+  const suggestMode = options.has("--suggest");
+  const { root, only } = parsePaths(paths);
 
   console.error(`doc-duplication: scanning ${root} (min ${MIN_WORDS} exact, fuzzy ≥${(FUZZY_THRESHOLD * 100).toFixed(0)}%, stopwords filtered)`);
 
@@ -755,7 +784,7 @@ const main = (): void => {
   }
 
   // Suggestions
-  const suggestions = suggestMode ? generateSuggestions(clones, clusters, headingsByFile, root) : [];
+  const suggestions = suggestMode ? generateSuggestions(clones, clusters, headingsByFile) : [];
 
   if (jsonMode) {
     reportJSON(clones, clusters, suggestions, root);
