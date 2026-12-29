@@ -55,16 +55,16 @@ const probe = (step) => {
 };
 
 // a collection at every allocation, with a stack this deep, takes minutes
-const run = test.runIf(typeof Goccia === "undefined" || !Goccia.build.gcStress);
+const deepRuns = typeof Goccia === "undefined" || !Goccia.build.gcStress;
 
-run("for...of does not close it", () => {
+test.runIf(deepRuns)("for...of does not close it", () => {
   expect(probe((generator) => { for (const value of generator) { if (value === 0) break; } })).toEqual([true, 0]);
 });
 
-run("an array pattern does not close it", () => {
+test.runIf(deepRuns)("an array pattern does not close it", () => {
   expect(probe((generator) => { const [first] = generator; return first; })).toEqual([true, 0]);
 });
 
-run("spread does not close it", () => {
+test.runIf(deepRuns)("spread does not close it", () => {
   expect(probe((generator) => [...generator])).toEqual([true, 0]);
 });

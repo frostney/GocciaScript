@@ -1108,7 +1108,8 @@ threadvar
     JitDepthMax is JIT_MAX_DEPTH). The call and new stubs' activations count only against the floor }
   JitDepthMax: Integer;
   JitStackFloor: PtrUInt;
-  { a JitGenStep that ended its generator (1): the generator's return value, read at once by a compiled yield* }
+  { a JitGenStep that ended its generator (1): the generator's return value, read at once by a compiled yield*; a
+    body suspended with an inner result object (-8): that object, read at once by the consumer's JitGenStepRaw }
   GenStepRet: TValue;
 
 procedure JitThreadInit; noinline;
