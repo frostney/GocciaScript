@@ -63,30 +63,24 @@ const loopsBeforeTail = (n) =>
 const nestedLoops = (depth, body) =>
   "(?:".repeat(depth) + "a".repeat(body) + ")*".repeat(depth);
 
-// Pair the large and small patterns inside each round, alternating which runs
-// first, and take the lower of two readings (#2979, #3905): the median of the
-// per-round ratios, and the fastest large batch over the fastest small one.
-// Timing all rounds of one size before the other lets load that shifts between
-// the two stretches skew the ratio past 30 even on linear code. A stall that
-// lands on the same half of most rounds raises the median, one that spares a
-// single small batch raises the other reading, and load rarely does both. A
-// quadratic cost is near 100 in either.
-// One compile of the small pattern warms the compiler before the fastest of
-// PROBES compiles of the large pattern sets largeCompiles (at most
-// MAX_LARGE_COMPILES) to run for about MIN_ROUND_MS, well above the clock's
-// resolution, and short enough for the file to end within the runner's limit on
-// a busy machine. smallCompiles multiplies it by large / small, rounded, so
-// that on linear code both halves spend about the same CPU time and,
-// alternating, face the same load on average even when load clamps
-// largeCompiles to 1.
+// Compare one compile of the large pattern with as many compiles of the small
+// one as BOUND allows, timed as one batch, and take the fastest of each
+// over the rounds. A cost that grows too fast makes the large compile longer
+// than the batch.
+// The two are of similar length on purpose. A busy machine can stop a thread
+// every few milliseconds, at the same place of every round. Then no large
+// compile gets through undisturbed while short ones do, and neither a median
+// nor more rounds bring their ratio back below the bound (#2979, #3905). The
+// large compile of linear code takes at most about 0.6 of the batch. So where
+// the stops leave room for a whole batch, they also leave room for one of
+// LARGE_TRIES large compiles in a row.
 // Every compile gets a source of its own (one more alternative, made before the
 // clock starts), so an engine that caches compiled patterns by their source
 // still compiles each one: a cache hit for the small pattern against a compile
 // of the large one would time the cache, not the compiler.
-const MIN_ROUND_MS = 4;
-const MAX_LARGE_COMPILES = 100;
-const ROUNDS = 11;
-const PROBES = 5;
+const BOUND = 30;
+const ROUNDS = 3;
+const LARGE_TRIES = 3;
 let serial = 0;
 const fresh = (source, count) =>
   Array.from({ length: count }, () => `${source}|z${serial++}`);
@@ -99,127 +93,106 @@ const freshSingle = (source, count) =>
     { length: count },
     () => `${source}|${String.fromCharCode(0x4E00 + (singleSerial++ % 0x8A00))}`,
   );
-const compileBatch = (sources) => {
+const compileTime = (sources) => {
   const start = performance.now();
   for (const each of sources) new RegExp(each);
-  return (performance.now() - start) / sources.length;
+  return performance.now() - start;
+};
+
+// How many compiles of smallSource one of largeSource takes.
+const costRatio = (smallSource, largeSource, makeFresh = fresh) => {
+  new RegExp(makeFresh(smallSource, 1)[0]);
+  let batch = Infinity;
+  let large = Infinity;
+  for (const _ of Array.from({ length: ROUNDS })) {
+    batch = Math.min(batch, compileTime(makeFresh(smallSource, BOUND)));
+    for (const source of makeFresh(largeSource, LARGE_TRIES)) {
+      large = Math.min(large, compileTime([source]));
+      if (large < batch) break;
+    }
+  }
+  return (large / batch) * BOUND;
 };
 
 const growth = (make, small, large, makeFresh = fresh) =>
-  costRatio(make(small), make(large), Math.max(1, Math.round(large / small)), makeFresh);
-
-// The cost of compiling largeSource over that of smallSource, each round
-// compiling smallSource scale times as often as largeSource.
-const costRatio = (smallSource, largeSource, scale, makeFresh = fresh) => {
-  new RegExp(makeFresh(smallSource, 1)[0]);
-  const probes = makeFresh(largeSource, PROBES).map((each) => compileBatch([each]));
-  const probe = Math.max(Math.min(...probes), 0.01);
-  const largeCompiles = Math.min(
-    MAX_LARGE_COMPILES,
-    Math.max(1, Math.ceil(MIN_ROUND_MS / probe)),
-  );
-  const smallCompiles = largeCompiles * scale;
-  const ratios = [];
-  let fastestLarge = Infinity;
-  let fastestSmall = Infinity;
-  for (const round of Array.from({ length: ROUNDS }, (_, index) => index)) {
-    const smallSources = makeFresh(smallSource, smallCompiles);
-    const largeSources = makeFresh(largeSource, largeCompiles);
-    let smallTime;
-    let largeTime;
-    if (round % 2 === 0) {
-      largeTime = compileBatch(largeSources);
-      smallTime = compileBatch(smallSources);
-    } else {
-      smallTime = compileBatch(smallSources);
-      largeTime = compileBatch(largeSources);
-    }
-    ratios.push(largeTime / smallTime);
-    fastestLarge = Math.min(fastestLarge, largeTime);
-    fastestSmall = Math.min(fastestSmall, smallTime);
-  }
-  ratios.sort((a, b) => a - b);
-  const median = ratios[Math.floor(ratios.length / 2)];
-  return Math.min(median, fastestLarge / fastestSmall);
-};
+  costRatio(make(small), make(large), makeFresh);
 
 describe.runIf(typeof Goccia !== "undefined")("compile cost", () => {
   test("30,000 alternatives cost at most about 3 times the linear growth over 3,000", () => {
-    expect(growth(alternatives, 3000, 30000)).toBeLessThan(30);
+    expect(growth(alternatives, 3000, 30000)).toBeLessThan(BOUND);
   });
 
   test("a run of 6,000 single-character alternatives costs at most about 3 times the linear growth over 600", () => {
-    expect(growth(alternatives, 600, 6000, freshSingle)).toBeLessThan(30);
+    expect(growth(alternatives, 600, 6000, freshSingle)).toBeLessThan(BOUND);
   });
 
   test("3,000 distinct non-adjacent single-character alternatives in descending order cost at most about 3 times the linear growth over 300", () => {
     expect(
       growth(distinctDescendingAlternatives, 300, 3000, freshSingle),
-    ).toBeLessThan(30);
+    ).toBeLessThan(BOUND);
   });
 
   test("4,095 distinct single-character alternatives followed by 4,096 repeats cost at most about 3 times the linear growth over 409", () => {
     expect(
       growth(nearPowerOfTwoThenRepeats, 409, 4095, freshSingle),
-    ).toBeLessThan(30);
+    ).toBeLessThan(BOUND);
   });
 
   test("5,000 separate single-character alternations cost at most about 3 times the linear growth over 500", () => {
-    expect(growth(separateSingleCharAlternations, 500, 5000)).toBeLessThan(30);
+    expect(growth(separateSingleCharAlternations, 500, 5000)).toBeLessThan(BOUND);
   });
 
   test("8,000 named groups cost at most about 3 times the linear growth over 800", () => {
-    expect(growth(namedGroups, 800, 8000)).toBeLessThan(30);
+    expect(growth(namedGroups, 800, 8000)).toBeLessThan(BOUND);
   });
 
   test("30,000 groups sharing a name across alternatives cost at most about 3 times the linear growth over 3,000", () => {
-    expect(growth(duplicateNames, 3000, 30000)).toBeLessThan(30);
+    expect(growth(duplicateNames, 3000, 30000)).toBeLessThan(BOUND);
   });
 });
 
 describe.runIf(typeof Goccia !== "undefined")("compile cost", () => {
   test("30,000 groups sharing a name inside 500 nested groups cost at most about 3 times the linear growth over 3,000", () => {
-    expect(growth(deepDuplicateNames, 3000, 30000)).toBeLessThan(30);
+    expect(growth(deepDuplicateNames, 3000, 30000)).toBeLessThan(BOUND);
   });
 });
 
 describe.runIf(typeof Goccia !== "undefined")("compile cost of loops, empty groups and literals", () => {
   test("3,000 loops whose body may match empty cost at most about 3 times the linear growth over 300", () => {
-    expect(growth(optionalLoops, 300, 3000)).toBeLessThan(30);
+    expect(growth(optionalLoops, 300, 3000)).toBeLessThan(BOUND);
   });
 
   test("3,000 loops whose body always consumes cost at most about 3 times the linear growth over 300", () => {
-    expect(growth(consumingLoops, 300, 3000)).toBeLessThan(30);
+    expect(growth(consumingLoops, 300, 3000)).toBeLessThan(BOUND);
   });
 
   test("3,000 captured loops whose body may match empty cost at most about 3 times the linear growth over 300", () => {
-    expect(growth(capturedOptionalLoops, 300, 3000)).toBeLessThan(30);
+    expect(growth(capturedOptionalLoops, 300, 3000)).toBeLessThan(BOUND);
   });
 
   test("3,000 captured loops cost at most about 3 times the linear growth over 300", () => {
-    expect(growth(capturedLoops, 300, 3000)).toBeLessThan(30);
+    expect(growth(capturedLoops, 300, 3000)).toBeLessThan(BOUND);
   });
 
   test("30,000 empty groups cost at most about 3 times the linear growth over 3,000", () => {
-    expect(growth(emptyGroups, 3000, 30000)).toBeLessThan(30);
+    expect(growth(emptyGroups, 3000, 30000)).toBeLessThan(BOUND);
   });
 
   test("20,000 literals of two lengths cost at most about 3 times the linear growth over 2,000", () => {
-    expect(growth(literalsOfTwoLengths, 2000, 20000, freshLiteral)).toBeLessThan(30);
+    expect(growth(literalsOfTwoLengths, 2000, 20000, freshLiteral)).toBeLessThan(BOUND);
   });
 
   test("10,000 loops side by side cost at most about 3 times the linear growth over 1,000", () => {
-    expect(growth(sideBySideLoops, 1000, 10000)).toBeLessThan(30);
+    expect(growth(sideBySideLoops, 1000, 10000)).toBeLessThan(BOUND);
   });
 
   test("3,000 loops in an alternation before a tail cost at most about 3 times the linear growth over 300", () => {
-    expect(growth(loopsBeforeTail, 300, 3000)).toBeLessThan(30);
+    expect(growth(loopsBeforeTail, 300, 3000)).toBeLessThan(BOUND);
   });
 
-  // About 12 here and above 120 when each loop measures its body again; the
-  // one loop compiles 12 times a round so both halves take about as long.
-  test("500 loops nested around a body of 20,000 characters cost less than 60 times one loop around it", () => {
-    expect(costRatio(nestedLoops(1, 20000), nestedLoops(500, 20000), 12)).toBeLessThan(60);
+  // About 9 here and above 120 when each loop measures its body again.
+  test("500 loops nested around a body of 20,000 characters cost less than 30 times one loop around it", () => {
+    expect(costRatio(nestedLoops(1, 20000), nestedLoops(500, 20000))).toBeLessThan(BOUND);
   });
 });
 
