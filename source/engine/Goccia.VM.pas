@@ -191,7 +191,7 @@ threadvar
   InstrMax: Int64;
   SharedInstructionBudget: IGocciaInstructionBudget;
   { no compiled code runs on this thread (JitBlockedNow): it is installing intrinsics or the host, does not hold the
-    JIT, requested the interpreter, has coverage or profiling on, or would enter optimized code under a limit it
+    JIT, has its variables where compiled code does not find them, requested the interpreter, has coverage or profiling on, or would enter optimized code under a limit it
     does not keep. The baseline's code keeps every limit: while
     InstrCounted it charges each instruction to InstrLeft as the interpreter does, it polls Interrupt at back edges
     and checks FrameLimit at calls }
@@ -11600,6 +11600,9 @@ begin
   if JitInterpretOnly then Exit(True);
   {$IFDEF GOCCIA_JIT}
   if GetCurrentThreadId <> JitMainThread then Exit(True);
+  { A thread can get the id of one that has ended. In a library opened with dlopen its thread variables can lie
+    somewhere else, where compiled code, which names them by their distance from fs, does not find them }
+  if PtrInt(PtrUInt(@VStack) - JitFsBase) <> JitFsVStack then Exit(True);
   { the optimizing tier charges no instructions and checks no frame bound: an engine that installed one of its
     regions runs a counted or frame-bounded run in the interpreter }
   if OptInstalled then

@@ -1,17 +1,5 @@
-import {
-  GITHUB_RELEASES_URL,
-  isPreStable,
-  type ReleaseInfo,
-  versionOfTag,
-} from "@/lib/github";
-import {
-  INSTALL_WAYS,
-  SOURCE_BUILD_COMMANDS,
-  wasmDownload,
-} from "@/lib/install-commands";
-
 // The words and the code of the home page, shared by the page and its Markdown
-// alternate. Every example printed what is shown here when it ran on 0.21.0; for
+// alternate. Every example printed what is shown here when it ran on 0.23.0; for
 // an error, the page has its first line, and the runner may add a suggestion
 // and the place in the code.
 
@@ -25,11 +13,9 @@ export type CodeSample = {
   id: string;
   label: string;
   code: string;
-  language: "bash" | "powershell" | "ts" | "python" | "pascal";
+  language: "bash" | "powershell" | "ts" | "json" | "python" | "pascal";
   output?: readonly OutputLine[];
 };
-
-const OUTLIER: readonly OutputLine[] = [{ text: "t-103: 910" }];
 
 export const EMBED = { href: "/docs/embedding", label: "Embed it" } as const;
 export const TRY = {
@@ -37,69 +23,107 @@ export const TRY = {
   label: "Try it in the browser",
 } as const;
 
+/** What the install commands bring. */
+export const INSTALLS =
+  "This installs GocciaRunner and the other command-line programs.";
+
+const EXAMPLE_OUTPUT: readonly OutputLine[] = [
+  { text: "Unusual payments: 1" },
+  { text: "--- /report.txt", tone: "dimmed" },
+  { text: "+++ /report.txt", tone: "dimmed" },
+  { text: "@@ sandbox file changed @@", tone: "dimmed" },
+  { text: "+p-103", tone: "passed" },
+];
+
+/** One job from start to end, for a reader who has never seen GocciaScript: the
+ *  file, the script, and the run in each kind of host. */
+export const EXAMPLE = {
+  title: "One sandboxed call for an agent's whole task",
+  text: "Say an agent has to find the unusual payments in a file. It writes one script instead of a shell command per step, and you decide what that script can reach.",
+  file: {
+    step: "You have a file, payments.json.",
+    sample: {
+      id: "payments",
+      label: "payments.json",
+      language: "json",
+      code: `{
+  "payments": [
+    { "id": "p-101", "amount": 42 },
+    { "id": "p-102", "amount": 38 },
+    { "id": "p-103", "amount": 910 },
+    { "id": "p-104", "amount": 45 }
+  ]
+}`,
+    },
+  },
+  script: {
+    step: "The agent writes a script, unusual.ts.",
+    sample: {
+      id: "unusual",
+      label: "unusual.ts",
+      language: "ts",
+      code: `import fs from "fs";
+import { payments } from "./payments.json";
+
+let total = 0;
+for (const { amount } of payments) total += amount;
+const average: number = total / payments.length;
+
+const unusual = payments.filter((p) => p.amount > 2 * average);
+const report = unusual.map((p) => p.id).join("\\n");
+fs.writeFileSync("/report.txt", report);
+console.log("Unusual payments:", unusual.length);`,
+    },
+  },
+  run: {
+    step: "You run it on a copy of the file, for half a second at most.",
+    result:
+      "Nothing on your disk has changed. You get what the script printed, and a diff of the files it changed: a new report that names payment p-103.",
+  },
+  usedBy:
+    "GocciaRunner is the command-line program that comes with GocciaScript. The same engine runs",
+  user: { href: "https://shotcup.dev", label: "Shotcup's hosted sandboxes" },
+  link: { href: "/sandbox", label: "How the sandbox works" },
+} as const satisfies {
+  file: { step: string; sample: CodeSample };
+  script: { step: string; sample: CodeSample };
+  [key: string]: unknown;
+};
+
 export const HOSTS: readonly CodeSample[] = [
   {
     id: "cli",
     label: "Command line",
     language: "bash",
-    code: "GocciaRunner outliers.ts --timeout=500",
-    output: OUTLIER,
+    code: `GocciaRunner unusual.ts --copy payments.json \\
+  --timeout=500 --diff=unified`,
+    output: EXAMPLE_OUTPUT,
   },
   {
     id: "wasm",
     label: "WebAssembly",
     language: "bash",
-    code: "wasmtime run --dir .::/app GocciaRunner.wasm \\\n  /app/outliers.ts --timeout=500",
-    output: OUTLIER,
+    code: `wasmtime run --dir . GocciaRunner.wasm \\
+  unusual.ts --copy payments.json \\
+  --timeout=500 --diff=unified`,
+    output: EXAMPLE_OUTPUT,
   },
   {
     id: "native",
     label: "Native",
     language: "pascal",
-    code: `Engine := TGocciaEngine.Create;
-Engine.Capabilities := TGocciaCapabilities.None
-  .Allow(gcRead, '/srv/batch');
-Engine.TimeoutMs := 500;
-Engine.MaxMemory := 32 * 1024 * 1024;
+    code: `Host := TGocciaSandboxHost.Create(
+  DEFAULT_SANDBOX_BYTE_QUOTA, DEFAULT_SANDBOX_NODE_QUOTA);
+Host.TimeoutMilliseconds := 500;
+Host.CopyIn('payments.json', '/payments.json', False);
+Host.CopyIn('unusual.ts', '/unusual.ts', False);
+Host.CaptureBaseline;
 
-RunResult := Engine.Run(
-  '/srv/batch/outliers.ts', AgentScript);`,
-    output: OUTLIER,
+RunResult := Host.Run('/unusual.ts');
+Write(RunResult.Output, Host.DiffText(sdfUnified));`,
+    output: EXAMPLE_OUTPUT,
   },
 ];
-
-export const SANDBOX = {
-  title: "One sandboxed call for an agent's whole task",
-  text: "Your agent sends one script instead of a shell command per step. The script sees only the copies you give it. You get its output and a diff of what it changed.",
-  usedBy:
-    "GocciaRunner is one program that embeds GocciaScript. Another one runs",
-  user: { href: "https://shotcup.dev", label: "Shotcup's hosted sandboxes" },
-  link: { href: "/sandbox", label: "How the sandbox works" },
-  sample: {
-    id: "task",
-    label: "task.ts",
-    language: "ts",
-    code: `import fs from "fs";
-import { batch } from "./batch.json";
-
-const sum = batch.reduce((s: number, t) => s + t.amount, 0);
-const odd = batch.filter((t) => t.amount > 2 * (sum / batch.length));
-
-fs.writeFileSync("/report.txt", odd.map((t) => t.id).join("\\n"));
-console.log(\`\${batch.length} checked, \${odd.length} unusual\`);`,
-    output: [
-      {
-        text: "$ GocciaRunner task.ts --copy batch.json --diff=unified",
-        tone: "dimmed",
-      },
-      { text: "4 checked, 1 unusual" },
-      { text: "--- /report.txt", tone: "dimmed" },
-      { text: "+++ /report.txt", tone: "dimmed" },
-      { text: "@@ sandbox file changed @@", tone: "dimmed" },
-      { text: "+t-103", tone: "passed" },
-    ],
-  } satisfies CodeSample,
-} as const;
 
 const FETCH = `const res = await fetch("https://icanhazdadjoke.com/");
 console.log(res.status);`;
@@ -187,60 +211,6 @@ export const LANGUAGE = {
   title: "Modern JavaScript, with the old parts switched off",
   text: "Run .js, .ts, .jsx and .tsx without a build step, and import JSON, TOML, YAML and CSV like any other module. `var`, `function` declarations and `==` are off by default, and you can turn each one on.",
   link: { href: "/docs/language", label: "What the language supports" },
-} as const;
-
-export const INSTALL_TITLE = "Install it";
-
-export type InstallMethod = CodeSample & { text: string };
-
-export function installMethods(release: ReleaseInfo | null): InstallMethod[] {
-  const wasm = release && wasmDownload(release.tagName);
-  return [
-    {
-      ...INSTALL_WAYS.unix,
-      text: "Installs the runner, the test runner and the interactive prompt.",
-    },
-    {
-      ...INSTALL_WAYS.homebrew,
-      text: "For macOS and Linux. Homebrew also handles upgrades.",
-    },
-    {
-      ...INSTALL_WAYS.windows,
-      text: "In PowerShell, on 64-bit and 32-bit Windows.",
-    },
-    ...(wasm
-      ? [
-          {
-            id: "wasm",
-            label: "WebAssembly",
-            language: "bash" as const,
-            code: `${wasm.commands.unix}\ncd ${wasm.directory}`,
-            text: "The runner and the test runner as modules for a WASI runtime, such as Wasmtime.",
-          },
-        ]
-      : []),
-    {
-      id: "pascal",
-      label: "Pascal",
-      language: "bash",
-      code: SOURCE_BUILD_COMMANDS,
-      text: "Your program compiles the engine from source. On macOS and Linux, these commands get the compiler and build the command-line tools. The embedding guide shows how to use the engine from Pascal.",
-    },
-  ];
-}
-
-export function versionText(release: ReleaseInfo | null): string {
-  if (!release)
-    return "Pin a version, and read the changelog before you upgrade.";
-  const version = `Version ${versionOfTag(release.tagName)}.`;
-  return isPreStable(release)
-    ? `${version} It is pre-1.0 and can still change, so pin a version.`
-    : version;
-}
-
-export const ALL_DOWNLOADS = {
-  href: GITHUB_RELEASES_URL,
-  label: "All downloads",
 } as const;
 
 /** Where the parts the home page had before this one are now. */
