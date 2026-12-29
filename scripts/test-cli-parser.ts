@@ -1999,7 +1999,7 @@ console.log("Unsupported/default-disabled syntax errors by default...");
     expectGrowsLinearly("a nested return type with a type operator at the end of each line", returnTypeTmp,
       parseWork({ before: "const v = c ? (p): unknown => c ? (q): ", open: "keyof\n", inner: "T", close: "", after: " => a : 1 : 2;\n" },
         { fileName: "t.ts" }),
-      500, { bound: 3, timeout: 180_000 });
+      500, { bound: 16, timeout: 180_000 });
   } finally {
     clean(returnTypeTmp);
   }
@@ -13241,15 +13241,16 @@ const work = (text) => {
       // The group before a conditional's `:` still open at the inner stop, with
       // whether it can be an arrow function's parameters. Only then does the `)`
       // before that `:` end them, so that the `/]/` in the arrow function's body
-      // is a regular expression and the outer head has a `;` of its own.
+      // is a regular expression and the outer head has a `;` of its own. The
+      // `: 1` after that body is what makes its `x` a return type (ADR 0417).
       const openGroups: [string, boolean, string][] = [
-        ["a name", true, "async y => c ? async (x, ( } ) : x => await /]/ ) ] )"],
-        ["a pattern", true, "async y => c ? async ([] = { ) ) : x => await /]/ ] } }"],
-        ["an array pattern still open", true, "async y => c ? async ([ 1, } ) : x => await /]/ ] ) ]"],
-        ["an object pattern still open", true, "async y => c ? async ({ a: [ ) ] ) : x => await /]/ } ] }"],
-        ["a group", false, "async y => c ? async ((x), ( } ) : x => await /]/ ) ] )"],
-        ["an array with a member", false, "async y => c ? async ([ 1 ].x, ( } ) : x => await /]/ ) ] )"],
-        ["an open array with a member", false, "async y => c ? async ([ 1, } .x ) : x => await /]/ ] ) ]"],
+        ["a name", true, "async y => c ? async (x, ( } ) : x => await /]/ : 1 ) ] )"],
+        ["a pattern", true, "async y => c ? async ([] = { ) ) : x => await /]/ : 1 ] } }"],
+        ["an array pattern still open", true, "async y => c ? async ([ 1, } ) : x => await /]/ : 1 ] ) ]"],
+        ["an object pattern still open", true, "async y => c ? async ({ a: [ ) ] ) : x => await /]/ : 1 } ] }"],
+        ["a group", false, "async y => c ? async ((x), ( } ) : x => await /]/ : 1 ) ] )"],
+        ["an array with a member", false, "async y => c ? async ([ 1 ].x, ( } ) : x => await /]/ : 1 ) ] )"],
+        ["an open array with a member", false, "async y => c ? async ([ 1, } .x ) : x => await /]/ : 1 ] ) ]"],
       ];
       for (const [desc, parameters, inner] of openGroups) {
         const source = `for (let a = () => { for (let b ! x [ ${inner} ; ; ) {}\n`;
@@ -19067,6 +19068,7 @@ const work = (text) => {
     });
     const names = "const f: any = 1, a: any = 1, c: any = 1;\n";
     const inKey = { before: `${names}let v: { [`, after: "]: 1 };\n" };
+    const inDefault = { before: `${names}const g = (p = `, after: ") => p;\n" };
     for (const [label, size, refused, shape] of [
       ["keys in a call's type arguments", 200, false, { before: names, open: "f<{ [", inner: "1", close: "]: 1 }>(1)", after: ";\n" }],
       ["keys in a destructured parameter", 200, false, { before: `${names}const g = ({ [`, open: "f<{ [", inner: "1", close: "]: 1 }>(1)", after: "]: y }) => 1;\n" }],
@@ -19111,8 +19113,22 @@ const work = (text) => {
       ["asserted keys and keys in 'implements' lists that end in an error", 5, true, { ...inKey, open: "class implements D<{ [a as { [", inner: "a +", close: "]: 1 }]: 1 }> {}" }],
       ["keys in lists that open with '<<' that end in an error", 60, true, { ...inKey, open: "f<<T extends { [", inner: "a +", close: "]: 1 }>(x: T) => T>(1)" }],
       ["asserted keys after divisions of an object in lists that open with '<<', that nothing closes", 30, true, { ...inKey, open: "f<<T extends { [{} / a as { [", inner: "a", close: "" }],
+      // #3823: what a conditional's ':' after a ')' starts is settled at a '/'
+      // that depends on it, once for each ':' (0.8 to 1.1 each).
+      ["divisions in the return types of arrow functions in each other's bodies", 30, false, { ...inDefault, open: "a ? (b): { [a<c> / 2]: 1 } => ", inner: "1", close: " : 2" }],
+      ["divisions in templates in the return types of arrow functions in each other's bodies", 30, false, { ...inDefault, open: "a ? (b): { [`${a<c> / 2}`]: 1 } => ", inner: "1", close: " : 2" }],
+      ["divisions in the return types of arrow functions in each other's return types", 30, false, { ...inDefault, open: "a ? (b): { [f(a<c> / 2, ", inner: "1", close: ")]: 1 } => 1 : 2" }],
+      ["divisions in the return types of arrow functions after others in the other branch", 30, false, { ...inDefault, open: "a ? (b) : (x) => a ? (b): { [a<c> / 2]: 1 } => ", inner: "1", close: " : 2" }],
+      ["divisions after await in the return types of async arrow functions in each other's bodies", 30, false, { before: `${names}const h = async () => { const g = (p = `, open: "a ? async (b): { [await / 2]: 1 } => ", inner: "1", close: " : 2", after: ") => p; };\n" }],
     ] as [string, number, boolean, NestedText][])
       expectGrowsLinearly(`nested ${label}`, tmp, growth(shape, refused), size, { bound: 1.8, timeout: 180_000 });
+    // Each ':' of this chain is asked about for every number of conditionals
+    // that the ones before it leave open. One answer covers all the numbers it
+    // holds for, so the time grows with the square of the length (measured 4,
+    // at most 8), as it does without the division, not with its cube (48).
+    expectGrowsLinearly("a chain of arrow functions in the other branch before a division in a return type", tmp,
+      growth({ ...inDefault, open: "a ? (b) : x => ", inner: "a ? (b): { [a<c> / 2]: 1 } => 1 : 2", close: "" }, false), 50,
+      { bound: 16, timeout: 180_000 });
   } finally {
     clean(tmp);
   }

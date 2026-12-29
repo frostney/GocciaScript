@@ -842,6 +842,11 @@ var
   begin
     if AIndex <= AFrom then
       Exit(False);
+    // After `function (): () =>` it opens an object type.
+    if (ATokens.At(AIndex - 1).TokenType = gttArrow) and (ADepth >= 0) and
+       Levels[ADepth].FunctionHead and Levels[ADepth].TypeOpen and
+       Levels[ADepth].ReturnType then
+      Exit(False);
     if ATokens.At(AIndex - 1).TokenType in [gttArrow, gttRightParen, gttClass] then
       Exit(True);
     Result := CompletesType(AIndex - 1) and ((ADepth < 0) or
@@ -3215,11 +3220,12 @@ begin
     'after a computed property name');
 end;
 
-// Reads an expression in the type, from the '[' or the '=' before it, and
-// looks for a ';' in what it read, up to the token it fails at, or in the rest
-// of the brackets around it where it nests too deep to be read. The look of
-// the outermost expression covers the names and defaults nested in it, so each
-// token is looked at once.
+// Reads an expression in the type, from the '[' or the '=' before it. What it
+// reads to its end holds no ';' that ends a statement. Where it fails, or nests
+// too deep to be read, the tokens up to there, or the rest of the brackets
+// around it, are looked through for such a ';', which is then what is reported.
+// The look of the outermost expression covers the names and defaults nested in
+// it, so each token is looked at once.
 procedure TTypeGrammarReader.ReadHoldingNoStatementEnd(
   const APiece: TTypeGrammarPiece; const AWhat, AWhere: string);
 var
@@ -3254,11 +3260,8 @@ begin
       raise;
     end;
   end;
-  // The ';' may stand right after a default, but not in a key's place.
-  Last := FPosition;
-  if APiece = tgpDefault then
-    Last := Min(FPosition + 1, FEnd);
-  RefuseStatementEnd(Start + 1, Last, AWhat, AWhere);
+  if (APiece = tgpDefault) and (TypeAt = gttSemicolon) then
+    FailExpected(AWhat, AWhere);
 end;
 
 // A computed property name in an ambient declaration: TypeScript's checker
