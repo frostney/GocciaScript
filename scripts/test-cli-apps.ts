@@ -54,7 +54,7 @@ import {
 } from "./test-cli/binaries";
 import { containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
 import { ASCII_LOCALE, LATIN1_LOCALE, UTF8_LOCALE } from "./test-cli/host-paths";
-import { checkModuleReload } from "./lib/check-module-reload";
+import { checkModuleReload, DATA_MODULES } from "./lib/check-module-reload";
 import { verifySandboxFileEncoding } from "./test-cli-output-encoding";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 import { parseSectionArgs, SectionRunner } from "./test-cli/sections";
@@ -17481,6 +17481,16 @@ await section("Runner: a later import() loads a module again after every save, a
   const tmp = makeTmp();
   try {
     await checkModuleReload([RUNNER, "--source-type=module"], tmp, recordSpawned);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a later import() loads a changed JSON, text, bytes, TOML or YAML module again (#3947)...", async () => {
+  const tmp = makeTmp();
+  try {
+    await Promise.all(DATA_MODULES.map((module) =>
+      checkModuleReload([RUNNER, "--source-type=module"], tmp, recordSpawned, module)));
   } finally {
     clean(tmp);
   }

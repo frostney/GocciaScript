@@ -98,8 +98,8 @@ A module read from standard input is named `<stdin>` in every report, and a
 errors, its code frame, `--output=json`'s `fileName`, its stack frames,
 coverage and profiles. Its `import.meta.url` and its relative
 imports resolve from the working directory, as `<cwd>/<stdin>`.
-A later `import()` loads an on-disk source
-module again when its file is newer than the version it has, by the full
+A later `import()` loads an on-disk module, JavaScript or data such as JSON and
+text, again when its file is newer than the version it has, by the full
 modification time the file system keeps: two saves within one second are two
 versions unless the file system gives both the same time
 ([Module reload](engine/README.md#module-reload)).
