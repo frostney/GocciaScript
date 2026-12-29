@@ -433,7 +433,7 @@ inspect-depth = 5
 allow-ffi = true
 ```
 
-**CLI vs. embedding** — Config file discovery is automatic for all CLI applications (`GocciaRunner`, in host and sandbox mode, `GocciaTestRunner`, `GocciaBenchmarkRunner`, `GocciaBundler`, `GocciaREPL`) because they inherit from `TGocciaCLIApplication`. When embedding the engine directly, config file loading is not automatic. Use the shared `Goccia.CLI.ConfigFile` unit to get the same behavior.
+**CLI vs. embedding** — Config file discovery is automatic for all CLI applications (`GocciaRunner`, in host and sandbox mode, `GocciaTestRunner`, `GocciaBenchmarkRunner`, `GocciaBundler`, `GocciaREPL`) because they inherit from `TGocciaCLIApplication`. When embedding the engine directly, config file loading is not automatic. Use the shared `Goccia.CLI.ConfigFile` unit to get the same behavior; it uses lwpt's `cli` package, so the build needs [`-dCLI_UNICODE_STRINGS`](embedding.md#building-an-embedding).
 
 **Note:** `ApplyConfigFile` only handles `.json` out of the box. To support `.json5` and `.toml` config files, call `EnsureConfigParsersRegistered` (in `Goccia.CLI.Application`) first, as `TGocciaCLIApplication.Execute` does, or register your own parsers with `RegisterConfigParser`.
 

@@ -16,20 +16,9 @@ uses
   {$ENDIF}
   SysUtils,
 
+  HTTPClient.Addresses,
   HTTPClient.Limits,
-  HTTPClient.NetworkAddress,
   TransportSecurity;
-
-type
-  { An address to connect to. }
-  THTTPAddress = record
-    IP: TNetworkAddress;
-    { The interface of a link-local IPv6 address, or 0. }
-    ScopeID: Cardinal;
-    function Text: string;
-  end;
-
-  THTTPAddresses = array of THTTPAddress;
 
 const
   { What a call that never waits returns when it can go on only once the
@@ -85,11 +74,9 @@ type
     property Address: THTTPAddress read FAddress;
   end;
 
-{ The addresses of AHost, in the order the system prefers them: at least one,
-  each once, an IPv4-mapped IPv6 address as the IPv4 address it names. An
-  address literal is its own address. localhost and the names under it are
-  the loopback addresses, and a name under `invalid` has none, both without a
-  lookup (RFC 6761). A lookup itself cannot be interrupted. }
+{ The addresses of AHost, in the order the system prefers them: at least one.
+  It looks up only a name that TryResolveWithoutLookup does not know. A lookup
+  cannot be interrupted. }
 function ResolveHTTPHost(const AHost: string): THTTPAddresses;
 
 { Connects to one of AAddresses. An address that has not answered after a
@@ -134,16 +121,13 @@ uses
   Math,
 
   HTTPClient.Cancellation,
+  HTTPClient.NetworkAddress,
   HTTPClient.SocketSupport,
   HTTPClient.Types;
 
 const
   { RFC 8305 section 8. }
   CONNECT_FALLBACK_MILLISECONDS = 250;
-  LOCALHOST_DOMAIN = 'localhost';
-  INVALID_DOMAIN = 'invalid';
-  RESOLVE_ERROR = 'Failed to resolve host: %s';
-  RESOLVE_REASON_ERROR = 'Failed to resolve host: %s (%s)';
 
 type
   {$IFDEF UNIX}
@@ -400,43 +384,6 @@ end;
 
 { Name resolution }
 
-function THTTPAddress.Text: string;
-begin
-  Result := FormatIPAddress(IP);
-end;
-
-{ ADomain, or any name under it, in any case and with one trailing dot. }
-function IsNameInDomain(const AHost, ADomain: string): Boolean;
-var
-  Host: string;
-begin
-  Host := LowerCase(AHost);
-  if (Length(Host) > 1) and (Host[Length(Host)] = '.') then
-    SetLength(Host, Length(Host) - 1);
-  Host := '.' + Host;
-  Result := Copy(Host, Length(Host) - Length(ADomain), Length(Host)) =
-    '.' + ADomain;
-end;
-
-procedure AddAddress(var AAddresses: THTTPAddresses; const AIP: TNetworkAddress;
-  const AScopeID: Cardinal);
-var
-  Address: THTTPAddress;
-  I: Integer;
-begin
-  Address.IP := NormalizeIPAddress(AIP);
-  if Address.IP.Family = nafIPv6 then
-    Address.ScopeID := AScopeID
-  else
-    Address.ScopeID := 0;
-  for I := 0 to High(AAddresses) do
-    if (Address.ScopeID = AAddresses[I].ScopeID) and
-       AddressesEqual(Address.IP, AAddresses[I].IP) then
-      Exit;
-  SetLength(AAddresses, Length(AAddresses) + 1);
-  AAddresses[High(AAddresses)] := Address;
-end;
-
 {$IFDEF HTTPCLIENT_NATIVE_RESOLVER}
 { The system's own resolver, so that DNS and the host database follow the
   same configuration as in other programs. }
@@ -518,28 +465,8 @@ end;
 {$ENDIF}
 
 function ResolveHTTPHost(const AHost: string): THTTPAddresses;
-var
-  Address: TNetworkAddress;
 begin
-  Result := nil;
-  if AHost = '' then
-    raise EHTTPError.CreateFmt(RESOLVE_ERROR, ['(empty)']);
-  if TryParseIPAddress(AHost, Address) then
-    AddAddress(Result, Address, 0)
-  else if Pos(':', AHost) > 0 then
-    raise EHTTPError.CreateFmt('Invalid IPv6 address: %s', [AHost])
-  else if IsNameInDomain(AHost, LOCALHOST_DOMAIN) then
-  begin
-    { IPv4 first, which most local servers listen on. }
-    TryParseIPAddress('127.0.0.1', Address);
-    AddAddress(Result, Address, 0);
-    TryParseIPAddress('::1', Address);
-    AddAddress(Result, Address, 0);
-  end
-  else if IsNameInDomain(AHost, INVALID_DOMAIN) then
-    raise EHTTPError.CreateFmt(RESOLVE_REASON_ERROR,
-      [AHost, 'an .invalid name never resolves'])
-  else
+  if not TryResolveWithoutLookup(AHost, Result) then
     Result := LookUpHost(AHost);
   if Length(Result) = 0 then
     raise EHTTPError.CreateFmt(RESOLVE_ERROR, [AHost]);

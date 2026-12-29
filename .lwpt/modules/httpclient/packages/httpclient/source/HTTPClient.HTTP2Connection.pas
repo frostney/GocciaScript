@@ -13,6 +13,7 @@ uses
   SyncObjs,
   SysUtils,
 
+  HTTPClient.Addresses,
   HTTPClient.Connection,
   HTTPClient.HTTP2Session,
   HTTPClient.Limits,

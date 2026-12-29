@@ -4,7 +4,7 @@ import { loadTest262DashboardData } from "@/lib/test262-dashboard";
 
 const title = "Compatibility";
 const description =
-  "How many tests of test262, the official JavaScript test suite, GocciaScript passes, area by area and over time, and what that count does not cover.";
+  "How many tests of test262, the official JavaScript test suite, GocciaScript passes, area by area and over time.";
 
 export const metadata: Metadata = {
   title,

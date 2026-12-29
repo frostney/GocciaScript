@@ -33,11 +33,11 @@ gocciascript = { source = "frostney/GocciaScript", version = "^0.23.0", include 
 [compiler]
 default = "fpc"
 
-# The engine uses lwpt's cli and httpclient packages with Unicode strings, and does not compile without these defines.
+# The engine uses lwpt's httpclient package with Unicode strings, and does not compile without this define.
 [compiler.profiles.fpc]
 driver = "fpc"
 version = "3.3.1"
-args = ["-dCLI_UNICODE_STRINGS", "-dHTTPCLIENT_UNICODE_STRINGS"]
+args = ["-dHTTPCLIENT_UNICODE_STRINGS"]
 
 # The program without a snapshot, which the prebuild script below runs once to record one.
 [build.hello-recorder]
@@ -57,9 +57,11 @@ prebuild = { snapshot = { command = "instantfpc", args = [".lwpt/modules/goccias
 
 The engine is not written for the range, stack and assertion checks of a development build, so the flags turn them off in both modes. The snapshot is optional: without `hello-recorder`, `depends`, `prebuild` and the `-Fi` flag, the program works and [compiles its preludes](#prelude-snapshot) each time it creates an engine.
 
+`Goccia.Embed` and `Goccia.Sandbox.Host` do not use lwpt's `cli` package, so a program that does can keep that package's default strings. The units that do use it need `-dCLI_UNICODE_STRINGS` too, for the whole build: `Goccia.Application`, the `Goccia.CLI.*` units of `source/shared` and most units of `source/app`.
+
 A program compiled without lwpt needs the same defines and flags, for WebAssembly also `-dHTTPCLIENT_NO_SOCKETS` ([defines](webassembly.md#what-the-host-lacks)), and these paths:
 
-- units from `source/engine`, `source/units`, `source/shared` and `source/generated` (and `source/app` for `Goccia.CLI.*` helpers), and from the `source` directories of lwpt's `semver`, `cli` and `httpclient` packages;
+- units from `source/engine`, `source/units`, `source/shared` and `source/generated` (and `source/app` for `Goccia.CLI.*` helpers), and from the `source` directories of the `semver` and `httpclient` packages of lwpt 1.1.0 or later (and of `cli` for the units above that use it);
 - includes from the same directories. `source/generated` holds each JS prelude of `source/engine/prelude` as a Pascal constant, an empty `Goccia.PreludeSnapshot.inc` and a version include with the last release's version, so a checkout compiles without a step before it (this repository's build writes a snapshot and a version include of its own, which FPC finds first);
 - the compiled resources of `source/generated` (`*.res`) in the unit output directory.
 
@@ -951,7 +953,7 @@ Every application in `source/app` embeds the engine through `TGocciaEngine`, exc
 
 ## Application Base Class
 
-`TGocciaApplication` (`Goccia.Application`) gives a host application the standard lifecycle without a CLI dependency: `RunApplication` creates it, calls `Execute`, routes an exception to the virtual `HandleError`, and returns the exit code (0 success, 1 error, 2 for a `TCLIUsageError`).
+`TGocciaApplication` (`Goccia.Application`) gives a host application the standard lifecycle without the command-line layer of `source/app` (it takes `TCLIUsageError` and its exit code from lwpt's `cli` package, so it needs [`-dCLI_UNICODE_STRINGS`](#building-an-embedding)): `RunApplication` creates it, calls `Execute`, routes an exception to the virtual `HandleError`, and returns the exit code (0 success, 1 error, 2 for a `TCLIUsageError`).
 
 ```pascal
 type

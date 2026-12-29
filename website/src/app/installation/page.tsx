@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { Install } from "@/components/install";
-import { fetchLatestRelease } from "@/lib/github";
 import { INSTALLATION_DESCRIPTION } from "@/lib/installation";
+import { latestRelease } from "@/lib/latest-release";
 
 const SHARED = {
   title: "Installation · GocciaScript",
@@ -17,5 +17,5 @@ export const metadata: Metadata = {
 };
 
 export default async function InstallPage() {
-  return <Install release={await fetchLatestRelease()} />;
+  return <Install release={await latestRelease()} />;
 }
