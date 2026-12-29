@@ -357,9 +357,9 @@ function checkCap(name: string, body: string, small: Record<string, FileSpec>, l
 // -- a pattern compiles under the memory limit and gives its memory back -------
 
 {
-  // Unrolled, the refused pattern is two million instructions. Each search
-  // that fits holds more than a megabyte, so sixty that kept theirs would not
-  // fit together.
+  // Unrolled, the refused pattern is two million instructions of four bytes,
+  // and each search that fits a hundred thousand: sixty that kept their
+  // 400 KB would not fit together.
   const body = [
     "let refused = \"no error\";",
     "try { grep(\"(?:a{1000}){2000}\", { regex: true }); } catch (error) { refused = error.name + \": \" + /memory limit/.test(error.message); }",
