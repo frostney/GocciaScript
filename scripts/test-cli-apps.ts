@@ -16297,6 +16297,17 @@ await section("Loader: --deterministic makes en-US the default locale...", async
       }
     if (process.platform !== "win32" && !report("tr_TR.UTF-8", sandboxed).startsWith("tr-TR "))
       throw new Error("a nested run without the profile should keep the machine's locale");
+    // ICU has no German of Zimbabwe, so only a machine set to it makes it a locale the engine has.
+    const named = join(tmp, "named.js");
+    writeFileSync(named, 'new Intl.NumberFormat("de-ZW").resolvedOptions().locale');
+    for (const [args, locale] of [
+      [["--print", named], "de-ZW"],
+      [["--deterministic", "--print", named], "de"],
+    ] as const) {
+      const output = report("de_ZW.UTF-8", [...args]);
+      if (process.platform !== "win32" && output !== locale)
+        throw new Error(`${args.join(" ")} on a machine set to de-ZW should resolve de-ZW to ${locale}, got ${output}`);
+    }
   } finally {
     clean(tmp);
   }

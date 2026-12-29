@@ -15,7 +15,7 @@ function DefaultLocale: string;
   AWithMachineLocale, for an engine whose default is another, a locale only the machine's setting names is not
   available. }
 function HasAvailableLocales: Boolean;
-function IsAvailableLocale(const ATag: string; const AWithMachineLocale: Boolean = True): Boolean;
+function IsAvailableLocale(const ATag: string; const AWithMachineLocale: Boolean): Boolean;
 
 implementation
 
