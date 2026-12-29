@@ -13641,6 +13641,16 @@ console.log("An arrow function as a conditional's test, and a postfix update bef
     // either, and TypeScript refuses it (TS1005).
     { desc: "an arrow function as the test of a conditional in an alternate", line: "r = a ? 1 : () => {} ? 2 : 3;", column: 13, message: arrowOperand },
     { desc: "a return-typed arrow function as a conditional's test", line: "r = (): void => {} ? 1 : 2;", column: 5, message: arrowOperand, ts: true },
+    // An operator that can start a statement too: only a line break ends the
+    // arrow function before it (tests/language/asi/arrow-function-then-operator-line.js).
+    { desc: "a product of an arrow function", line: "r = () => {} * 2;", column: 5, message: arrowOperand },
+    { desc: "a division of an arrow function", line: "r = () => {} / 2;", column: 5, message: arrowOperand },
+    { desc: "a sum of an arrow function", line: "r = () => {} + 1;", column: 5, message: arrowOperand },
+    { desc: "an arrow function before in", line: "r = () => {} in b;", column: 5, message: arrowOperand },
+    { desc: "an arrow function before instanceof", line: "r = () => {} instanceof f;", column: 5, message: arrowOperand },
+    { desc: "a sum on the line after an arrow function", line: "r = () => {}\n+1;", column: 5, message: arrowOperand },
+    { desc: "a call on the line after an arrow function whose body ends in a postfix ++", line: "const z = () => x++\n(1);", lineOffset: 1, column: 1, message: 'Expected ";" after variable declaration' },
+    { desc: "a member access on the line after such an arrow function", line: "r = () => x++\n.y;", lineOffset: 1, column: 1, message: "Expected expression" },
     { desc: "a member access after a postfix ++", line: "x++.toString;", column: 4, message: afterUpdate('"."'), full: true },
     { desc: "an index after a postfix ++", line: "x++[0];", column: 4, message: afterUpdate('"["'), full: true },
     { desc: "a call after a postfix ++", line: "x++();", column: 4, message: afterUpdate('"("'), full: true },
