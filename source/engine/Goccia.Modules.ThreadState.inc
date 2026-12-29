@@ -52,6 +52,7 @@ ThreadStateAdd(SitePath, SizeOf(SitePath), 'Goccia.Modules.SitePath');
 ThreadStateAdd(SiteLine, SizeOf(SiteLine), 'Goccia.Modules.SiteLine');
 ThreadStateAdd(SiteColumn, SizeOf(SiteColumn), 'Goccia.Modules.SiteColumn');
 ThreadStateAdd(CompletionWanted, SizeOf(CompletionWanted), 'Goccia.Modules.CompletionWanted');
+ThreadStateAdd(CompletionModule, SizeOf(CompletionModule), 'Goccia.Modules.CompletionModule');
 ThreadStateAdd(Completion, SizeOf(Completion), 'Goccia.Modules.Completion');
 ThreadStateAdd(CompletionRootedGen, SizeOf(CompletionRootedGen), 'Goccia.Modules.CompletionRootedGen');
 ThreadStateAdd(RecordTable, SizeOf(RecordTable), 'Goccia.Modules.RecordTable');
