@@ -84,10 +84,6 @@ const
   { reserved, not committed: room for native recursion, more than the main thread usually has }
   FILE_THREAD_STACK = 64 * 1024 * 1024;
 
-var
-  { 1 while a running file thread compiles with the JIT: one compiles at a time (its emitter is shared) }
-  JitOwned: LongInt = 0;
-
 { the host config the preludes read (Goccia.Embed ConfigJson): experimental-ast installs goccia:ast }
 function HostConfigJson(const AEngineOptions: TGocciaEngineOptions; const AFileConfig: TConfigEntryArray): UnicodeString;
 { a file's resolved settings on its engine: the language profile, the source type and the per-file limits; on a
