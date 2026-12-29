@@ -1617,6 +1617,7 @@ begin
         on E: EGocciaValueError do
           { a mistake with a handle is the host's own }
           if E.Status < gvsThrown then raise else Result := ThrowCaught(E);
+        on E: EHeapExternalMemoryLimit do Result := ThrowMemoryLimit;
       end;
     except
       on E: Exception do

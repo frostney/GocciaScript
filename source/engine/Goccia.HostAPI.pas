@@ -317,7 +317,7 @@ uses
   Goccia.FileUtils, Math, Goccia.MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.ObjModel, Goccia.Instructions, Goccia.VM, Goccia.Thrown, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Shared, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
   Goccia.DiagnosticPaths, Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
   Goccia.AST.Report, Goccia.FileExtensions, Goccia.TextSemantics, Goccia.StringHash, Goccia.TextEncoding, Goccia.HostSemver, Goccia.DataTree,
-  Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
+  Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Messages, Goccia.Error.Suggestions,
   Goccia.Fetch, Goccia.Sandbox, Goccia.SandboxVirtualFileSystem, Goccia.TimingUtils, Goccia.ThreadCleanupRegistry, Goccia.ConsoleStreams,
   Goccia.EngineFault, Generated.EncodingData, Goccia.RegExpV, Goccia.BigIntV,
   Goccia.NumberBits, Goccia.ThreadState, Goccia.Compiler;
@@ -2124,6 +2124,8 @@ begin
     try
       Sink(ArgStr(Args, Argc, 2), ArgStr(Args, Argc, 1));
     except
+      { the host has no room to keep the line (TGocciaEngine.ChargeHostMemory) }
+      on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
@@ -5338,10 +5340,19 @@ end;
 threadvar
   SnapshotState: TGocciaSnapshotState;
 
+{ what the matches keep until the file's tests have ended counts against the memory limit, for as long as the engine
+  lives }
+procedure HoldSnapshot(const ABytes: Int64);
+begin
+  if not HeapKeepForHost(ABytes) then raise EHeapExternalMemoryLimit.Create(SErrorMemoryLimitExceeded);
+end;
+
 procedure SetTestSnapshots(const Host: IGocciaSnapshotHost; Mode: TGocciaSnapshotUpdateMode);
 begin
   FreeAndNil(SnapshotState);
-  if Host <> nil then SnapshotState := TGocciaSnapshotState.Create(Host, Mode);
+  if Host = nil then Exit;
+  SnapshotState := TGocciaSnapshotState.Create(Host, Mode);
+  SnapshotState.OnHold := @HoldSnapshot;
 end;
 
 procedure TestSnapshotsDone;
@@ -5384,6 +5395,7 @@ begin
     Passed := SnapshotState.MatchExternal(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2),
       ArgStr(Args, Argc, 3), Msg);
   except
+    on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
     on E: Exception do
     begin
       if IsEngineFault(E) then raise;
@@ -5411,6 +5423,7 @@ begin
       ArgStr(Args, Argc, 3), ArgStr(Args, Argc, 4), (Argc >= 5) and ToBool(Args[5]),
       U8(Src), Line, Col, ArgIndex, Msg);
   except
+    on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
     on E: Exception do
     begin
       if IsEngineFault(E) then raise;
@@ -5425,7 +5438,11 @@ end;
 function Snap_Check(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   if SnapshotState <> nil then
-    SnapshotState.CheckKey(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2), (Argc >= 3) and ToBool(Args[3]));
+    try
+      SnapshotState.CheckKey(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2), (Argc >= 3) and ToBool(Args[3]));
+    except
+      on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
+    end;
   Res := VUndefined;
   Result := True;
 end;

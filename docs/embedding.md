@@ -453,6 +453,8 @@ Engine.OnConsole := Host.Console;
 
 `GocciaRunner` captures the console this way for its JSON output (`Goccia.CLI.FileEngine` `TGocciaConsoleCapture`), and `TGocciaSandboxHost` collects each run's lines in its result's `Output`.
 
+A line costs the engine nothing once `OnConsole` returns. A host that keeps the lines counts them against [`MaxMemory`](#memory-limit), as both of these do, or a script that prints without end fills the process: call `Engine.ChargeHostMemory(Bytes)` in the handler before you store the line. Past the limit it raises `EHeapExternalMemoryLimit` (`Goccia.Core`); let that leave the handler, and `console.log` throws the script the catchable `RangeError` of any refused allocation. The bytes count for as long as the engine lives. A [host function](#injecting-a-native-function) that keeps what a script hands it does the same.
+
 ## Parse Warnings
 
 Under a restricted profile the front end reports what it recovered from: unsupported or disabled syntax when `Profile.WarningUnsupported` is set, and JSX in a file whose extension is not a JSX one. An unrestricted profile recovers from nothing and reads no JSX, so it reports neither. `OnWarning` receives the entry's warnings before it runs; `OnModuleWarning` receives an imported module's as the module compiles, from the run and from the host's own loads (virtual modules, globals modules). Set `OnModuleWarning` on the engine's thread.
@@ -749,7 +751,7 @@ if not R.Ok then
 
 **Timer callbacks.** A timer callback that throws, whether a script's `setTimeout` or the host's own `AbortSignal.timeout`, fails the run with its exception, as a throwing queued callback does: `Run` returns it as the run's uncaught error, located where it was thrown, with no completion value, and the work still pending goes with the run, so no later timer fires. Only a test runner keeps it for the test, hook or file that scheduled the timer, until the file's report is done ([Errors — Timer callbacks](errors.md#timer-callbacks)).
 
-**Host exceptions.** Pascal exceptions can still reach the host from host-level failures, such as a constructor that cannot build the engine (see [Building an Embedding](#building-an-embedding)). One that `OnConsole` or [a host's function](#injecting-a-native-function) raises ends the script as a stop request does, without running its `catch` and `finally` blocks, and `Run` then raises it. A host's function that called script which ended this way can catch it and go on. The engine stays usable, and a module whose evaluation the exception ended [loads again](#module-evaluations-an-abort-cut-short). A [raw native](raw-values.md#a-native-function) must not raise.
+**Host exceptions.** Pascal exceptions can still reach the host from host-level failures, such as a constructor that cannot build the engine (see [Building an Embedding](#building-an-embedding)). One that `OnConsole` or [a host's function](#injecting-a-native-function) raises ends the script as a stop request does, without running its `catch` and `finally` blocks, and `Run` then raises it. The exception is the `EHeapExternalMemoryLimit` of [`ChargeHostMemory`](#console-output-capture), which the script gets as a `RangeError` that it can catch. A host's function that called script which ended this way can catch it and go on. The engine stays usable, and a module whose evaluation the exception ended [loads again](#module-evaluations-an-abort-cut-short). A [raw native](raw-values.md#a-native-function) must not raise.
 
 ## Execution Limits
 
