@@ -18,47 +18,53 @@
 
 import { existsSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { BUILD_ENTRIES } from "./test-cli/binaries";
-import { programsRunBy } from "./test-cli/programs";
+import { faultProgram, PROGRAMS, type Program } from "./test-cli/binaries";
 
 interface Check {
   name: string;
   command: string[];
-  /** The script a bunScript check runs, whose imports name the programs it needs. */
-  script?: string;
+  /** The built programs the check runs, so a run can name the missing ones first. */
+  programs: readonly Program[];
   /** Skipped on Windows, where the check cannot run. */
   posixOnly?: boolean;
 }
 
-function bunScript(file: string): Check {
-  return { name: file, command: [process.execPath, "run", `scripts/${file}`], script: `scripts/${file}` };
+function bunScript(file: string, programs: readonly Program[]): Check {
+  return { name: file, command: [process.execPath, "run", `scripts/${file}`], programs };
 }
+
+const { runner, bare, repl, testRunner, test262Runner, bundler, benchRunner, fuzzHarness } = PROGRAMS;
+// The applications a release ships, which several checks run one after another
+const SHIPPED = [runner, testRunner, benchRunner, bundler, repl, bare, test262Runner];
+// What test-engine-faults.ts runs besides them: every application built with the fault-injection hook
+const FAULT_BUILDS = [...SHIPPED, fuzzHarness, PROGRAMS.tomlRunner, PROGRAMS.yamlRunner].map(faultProgram);
 
 // Longest first, from the macOS runners' times, so the longest check is never
 // the one left running alone at the end. A new scripts/test-cli-*.ts check is
-// added here, not as a workflow step.
+// added here, not as a workflow step, with the built programs it runs (a
+// GOCCIA_BIN override runs another test runner in the differential check).
 const CHECKS: Check[] = [
-  bunScript("test-cli-apps.ts"),
-  bunScript("test-cli.ts"),
-  bunScript("test-cli-permissions.ts"),
-  bunScript("test-cli-parser.ts"),
-  bunScript("test-cli-heap-snapshots.ts"),
-  bunScript("test-engine-faults.ts"),
-  { name: "fetch-e2e.sh", command: ["bash", "scripts/fetch-e2e.sh"], posixOnly: true },
-  bunScript("test-cli-config.ts"),
-  bunScript("test-cli-sandbox-search.ts"),
-  bunScript("test-cli-lexer.ts"),
-  bunScript("test-cli-differential.ts"),
-  bunScript("test-cli-embedded-resources.ts"),
-  bunScript("test-cli-ffi-callback-slots.ts"),
-  bunScript("test-cli-intl-taint.ts"),
-  bunScript("test-cli-apps-selection.ts"),
-  bunScript("test-cli-assertions.ts"),
-  bunScript("test-cli-spawn.ts"),
-  bunScript("test-benchmark-compare.ts"),
-  bunScript("test-benchmark-ab.ts"),
-  bunScript("test-layout-ld.ts"),
-  bunScript("test-regenerate-json5-tests.ts"),
+  bunScript("test-cli-apps.ts", [...SHIPPED, fuzzHarness]),
+  bunScript("test-cli.ts", SHIPPED),
+  bunScript("test-cli-permissions.ts", SHIPPED),
+  bunScript("test-cli-parser.ts", [runner, testRunner]),
+  bunScript("test-cli-heap-snapshots.ts", [testRunner, fuzzHarness]),
+  bunScript("test-engine-faults.ts", [...SHIPPED, ...FAULT_BUILDS]),
+  { name: "fetch-e2e.sh", command: ["bash", "scripts/fetch-e2e.sh"], posixOnly: true, programs: [runner] },
+  bunScript("test-cli-config.ts", [runner, testRunner, benchRunner, bundler, repl]),
+  bunScript("test-cli-sandbox-search.ts", [runner]),
+  bunScript("test-cli-lexer.ts", [runner]),
+  bunScript("test-cli-differential.ts", process.env.GOCCIA_BIN ? [] : [testRunner]),
+  bunScript("test-cli-embedded-resources.ts", [runner]),
+  bunScript("test-cli-ffi-callback-slots.ts", [testRunner]),
+  bunScript("test-cli-intl-taint.ts", [bare]),
+  bunScript("test-cli-apps-selection.ts", []),
+  bunScript("test-cli-assertions.ts", []),
+  bunScript("test-cli-spawn.ts", []),
+  bunScript("test-benchmark-compare.ts", []),
+  bunScript("test-benchmark-ab.ts", []),
+  bunScript("test-layout-ld.ts", []),
+  bunScript("test-regenerate-json5-tests.ts", []),
 ];
 
 interface Result {
@@ -98,12 +104,10 @@ function selectChecks(names: string[]): Check[] {
 // The programs the chosen checks run that are not built, so a run names them
 // and the build that writes them before it starts, instead of a check failing
 // minutes in on a missing file.
-function missingPrograms(checks: Check[]): string[] {
-  const needed = new Set<string>();
-  for (const check of checks) {
-    if (check.script) for (const program of programsRunBy(check.script)) needed.add(program);
-  }
-  return [...needed].filter((program) => !existsSync(program)).sort();
+function missingPrograms(checks: Check[]): Program[] {
+  const needed = new Map<string, Program>();
+  for (const check of checks) for (const program of check.programs) needed.set(program.path, program);
+  return [...needed.values()].filter((program) => !existsSync(program.path));
 }
 
 const inActions = process.env.GITHUB_ACTIONS === "true";
@@ -154,8 +158,8 @@ async function main(): Promise<number> {
   const queue = selectChecks(names);
   const missing = missingPrograms(queue);
   if (missing.length > 0) {
-    console.error(`These checks run programs that are not built: ${missing.join(", ")}`);
-    console.error(`Build them first: lwpt build ${missing.map((program) => BUILD_ENTRIES[program]).join(" ")}`);
+    console.error(`These checks run programs that are not built: ${missing.map((p) => p.path).join(", ")}`);
+    console.error(`Build them first, then run the checks again: lwpt build ${missing.map((p) => p.entry).join(" ")}`);
     return 2;
   }
   console.log(`Running ${queue.length} CLI checks, ${jobs} at a time`);
