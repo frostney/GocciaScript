@@ -1815,13 +1815,15 @@ begin
 end;
 
 function TGocciaValues.CallFunction(ARow: Integer; AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
-var Code: THostCode; Base, Rested: Integer;
+var Scope: TGocciaHandleScope; Base, Floor, Rested: Integer;
 begin
   { the function stays alive while it runs, so its data does }
   Base := TempTop;
   Rested := HeapRestsAt;
   PushRoot(NativeSelf);
-  BeginHostCode(Code);
+  Floor := FScopeFloor;
+  Scope := OpenScope;
+  FScopeFloor := FScopeCount;
   try
     { no exception but the engine's own leaves through the script's built-ins }
     try
@@ -1843,7 +1845,8 @@ begin
     end;
   finally
     HeapRestsAt := Rested;
-    EndHostCode(Code);
+    FScopeFloor := Floor;
+    CloseTo(Scope.FIndex);
     PopRoots(TempTop - Base);
   end;
 end;

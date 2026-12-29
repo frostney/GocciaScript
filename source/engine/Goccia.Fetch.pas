@@ -103,10 +103,10 @@ implementation
 
 uses
   SysUtils, Classes, Math, HTTPClient, HTTPClient.Connections, HTTPClient.NetworkAddress, Goccia.HTTP, Goccia.ThreadLaunch, Goccia.URL.Parser,
-  Goccia.Builtins,
+  Goccia.Builtins, Goccia.FetchHandler, {$IFDEF GOCCIA_FAULT_INJECTION}Goccia.FaultInjection, {$ENDIF}
   Goccia.Error.Messages,
   Goccia.Error.Suggestions, Goccia.FloatingPoint, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, Goccia.CriticalSections, Goccia.TextEncoding,
-  Goccia.FetchHandler, {$IFDEF GOCCIA_FAULT_INJECTION}Goccia.FaultInjection, {$ENDIF}Goccia.TimingUtils, Goccia.ThreadState;
+  Goccia.TimingUtils, Goccia.ThreadState;
 
 const
   MAX_FETCH_WORKERS = 16;
