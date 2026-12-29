@@ -4681,7 +4681,12 @@ begin
   { a host module (a virtual one too) by its key; a relative specifier in a virtual module against its address. A
     refusal of the lookup's copy of the specifier is the script's error, as an import's is (HostResolveSpec) }
   case LookupHostModuleKey(UnicodeString(Spec), Registered) of
-    1: Exit(StrFromUnicodeChecked(Registered, Res));
+    1:
+    begin
+      { one named by a file path has that path's file: URL, as its import.meta.url }
+      if IsAbsoluteFilePath(Registered) then Registered := ModuleFileURL(Registered);
+      Exit(StrFromUnicodeChecked(Registered, Res));
+    end;
     -1: Exit(False);
   end;
   if IsVirtualKey(Ref) and IsRelativeSpecifier(Spec) then

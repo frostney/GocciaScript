@@ -19,6 +19,7 @@ import {
   symlinkSync,
 } from "fs";
 import { join, resolve } from "path";
+import { pathToFileURL } from "url";
 import {
   RUNNER,
   REPL,
@@ -2508,13 +2509,13 @@ console.log("A manifest's relative address is a module even with no file at that
     );
     writeFileSync(join(directory, "overlay.js"), 'export default -1;\n');
     const virtualAlias = JSON.stringify(join(alias, "nested", "virt.js"));
-    const virtualKey = JSON.stringify(join(realpathSync.native(directory), "nested", "virt.js"));
+    const virtualUrl = JSON.stringify(pathToFileURL(join(realpathSync.native(directory), "nested", "virt.js")).href);
     writeFileSync(entry, [
       'import * as relative from "./nested/virt.js";',
       `import * as absolute from ${virtualAlias};`,
       `import value from ${JSON.stringify(join(alias, "overlay.js"))};`,
       'import neighbor from "../neighbor.js";',
-      `const canonical = import.meta.resolve(${virtualAlias}) === ${virtualKey};`,
+      `const canonical = import.meta.resolve(${virtualAlias}) === ${virtualUrl};`,
       'console.log("virtual", relative === absolute, canonical, relative.default, value, neighbor);',
     ].join("\n"));
     for (const root of [directory, alias]) {

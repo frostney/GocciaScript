@@ -14,7 +14,7 @@
       "content": "export const load = () => import('./README.md', { with: { type: 'text' } }); export const name = import.meta.resolve('./README.md'); export const url = import.meta.url;"
     },
     "bare-name/deep": {
-      "content": "export const url = import.meta.url; export const name = import.meta.resolve('./README.md');"
+      "content": "export const url = import.meta.url;"
     },
     "bare-name/late": {
       "content": "export const meta = () => import.meta;"
