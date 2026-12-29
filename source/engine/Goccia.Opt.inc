@@ -171,7 +171,7 @@ type
 
   TOFSPair = record Reg, Node: Integer; end;
   TQWordArr = array of QWord;
-  TOBoolArr = array of Boolean;
+  TOBoolArr = TGCBoolArr;
   TOLoad = record Recv: Integer; Key: PStr; T, TId, Node: Integer; end;
 
 var
@@ -369,10 +369,10 @@ var
   OTplLive: array of QWord;          { the same in the template's own code (the baseline's), per its PC }
   OHandlerLive: array of QWord;      { what the template's handlers (its opTry targets) read: an embedded
                                        instruction that throws leaves the frame to them as it is in VStack }
-  OTplLiveCovT: PFuncTemplate;      { the last OTplLiveOf's template, its opTry PCs and their OTryCover }
+  OTplLiveCovT: PFuncTemplate;      { the last OTplLiveOf's template, its opTry PCs and their GCTryCover }
   OTplLiveTryPC: array of Integer;
   OTplLiveCov: TOBoolArr;
-  OInTry: array of Boolean;          { per PC of the template: inside a try (a handler covers it, OTryCover) }
+  OInTry: array of Boolean;          { per PC of the template: inside a try (a handler covers it, GCTryCover) }
   OInlTry: array of Boolean;         { per virtual PC: an inlined callee's code whose outermost call is in a try }
   OLeaveFbPC: Integer = -1;         { OLeave: the instruction to record its feedback at, when not its PC }
   OLeaveNoteReg: Integer = -1;       { OLeave: an inline guard's exit records the callee in this register }
@@ -809,56 +809,6 @@ end;
 
 { ---- liveness of the bytecode registers ---- }
 
-{ the PCs of T's code each of its handlers covers (Cover[H * (CodeLen + 1) + PC], H its opTry's place among them
-  in code order): what its opTry reaches before its own opEndTry, an inner try's opTry and opEndTry passed in
-  pairs. A PC reached at two depths (code this does not follow): that handler covers every PC }
-function OTryCover(T: PFuncTemplate; const TryPC: array of Integer): TOBoolArr;
-var N, H, P, D, NW, Tg: Integer; I: QWord; Op: TOp; Depth, WPC, WD: array of Integer; Bad: Boolean;
-  procedure Push(At, Dp: Integer);
-  begin
-    if (At < 0) or (At >= N) then begin Bad := True; Exit; end;
-    if Depth[At] = Dp then Exit;
-    if Depth[At] >= 0 then begin Bad := True; Exit; end;
-    Depth[At] := Dp;
-    WPC[NW] := At; WD[NW] := Dp; Inc(NW);
-  end;
-begin
-  N := T^.CodeLen;
-  SetLength(Result, Length(TryPC) * (N + 1));
-  for P := 0 to High(Result) do Result[P] := False;
-  SetLength(Depth, N);
-  SetLength(WPC, N + 1);
-  SetLength(WD, N + 1);
-  for H := 0 to High(TryPC) do
-  begin
-    for P := 0 to N - 1 do Depth[P] := -1;
-    NW := 0;
-    Bad := False;
-    Push(TryPC[H] + 1, 0);
-    while (NW > 0) and not Bad do
-    begin
-      Dec(NW);
-      P := WPC[NW]; D := WD[NW];
-      I := T^.Code[P];
-      Op := OOpOf(I);
-      Tg := P + 1 + OC(I);
-      case Op of
-        opRet, opRetUndef, opThrow, opThrowConst: ;
-        opJmp: Push(Tg, D);
-        opTry: Push(P + 1, D + 1);
-        opEndTry: if D > 0 then Push(P + 1, D - 1);
-      else
-        begin
-          Push(P + 1, D);
-          if OIsCondJump(Op) or (Op in [opIterNext, opIterUnpack, opAsyncIterReturn]) then Push(Tg, D);
-        end;
-      end;
-    end;
-    for P := 0 to N - 1 do
-      Result[H * (N + 1) + P] := Bad or (Depth[P] >= 0);
-  end;
-end;
-
 { template T's own liveness, its registers from Off (what its baseline code, or the interpreter running it in an
   inlined callee's frame, reads from each PC on): an instruction not known here reads every register; the
   parameters and the registers closures capture are live throughout }
@@ -930,7 +880,7 @@ begin
         SetLength(TryPC, Length(TryPC) + 1);
         TryPC[High(TryPC)] := PC;
       end;
-  if Length(TryPC) > 0 then Cov := OTryCover(T, TryPC) else Cov := nil;
+  if Length(TryPC) > 0 then Cov := GCTryCover(T, TryPC, False) else Cov := nil;
   OTplLiveCovT := T;
   OTplLiveTryPC := TryPC;
   OTplLiveCov := Cov;
@@ -1067,7 +1017,7 @@ begin
           SetLength(TryPC, Length(TryPC) + 1);
           TryPC[High(TryPC)] := PC;
         end;
-      Cov := OTryCover(OT, TryPC);
+      Cov := GCTryCover(OT, TryPC, False);
     end;
     for H := 0 to High(TryPC) do
       for K := 0 to OT^.CodeLen - 1 do
@@ -2900,6 +2850,15 @@ begin
   end;
 end;
 
+{ whether element instruction PC may read its receiver from register S, the register it was moved from, which the
+  bytecode reads no more: only where a collection keeps S until the instruction has run (S read after it, as in a
+  loop that moves it again), or S is an inlined callee's, which no collection clears (ADR 0394) }
+function OElemSrcKept(PC, S: Integer): Boolean;
+begin
+  if (PC >= OT^.CodeLen) or (OVFrame[PC] >= 0) then Result := S >= OT^.MaxRegs
+  else Result := GCKeepsReg(OT, PC + 1, S);
+end;
+
 { OElemChecked: the registers an element instruction of the region takes as its receiver (speculated: an
   elements store or a typed array) that are live at the entry, not captured, and that no instruction of the
   region writes (its own writes, an embedded instruction's, a call's from its register up; any other
@@ -2956,7 +2915,7 @@ begin
       if not OEmbed[PC] and (OElemSpec[PC] >= 0) and (Op in [opGetElem, opSetElem]) then
       begin
         if Op = opGetElem then R := OB_(I) else R := OA(I);
-        if MovSrc[R] >= 0 then R := MovSrc[R];
+        if (MovSrc[R] >= 0) and OElemSrcKept(PC, MovSrc[R]) then R := MovSrc[R];
         OElemFrom[PC] := R;
         Recv[R] := True;
         if Op = opSetElem then OElemTAW[R] := True;

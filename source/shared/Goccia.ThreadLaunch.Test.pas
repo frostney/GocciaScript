@@ -8,6 +8,7 @@ uses
   SysUtils,
 
   Goccia.ThreadLaunch,
+  Goccia.TimingUtils,
   TestingPascalLibrary;
 
 const
@@ -64,7 +65,7 @@ var
   Start: QWord;
   I: Integer;
 begin
-  Start := GetTickCount64;
+  Start := GetTickMilliseconds;
   for I := 1 to JOINS do
   begin
     Thread := TQuickThread.Create(False);
@@ -75,7 +76,7 @@ begin
       Thread.Free;
     end;
   end;
-  Expect<Boolean>(GetTickCount64 - Start < JOINS * JOIN_LIMIT_MS).ToBe(True);
+  Expect<Boolean>(GetTickMilliseconds - Start < JOINS * JOIN_LIMIT_MS).ToBe(True);
 end;
 {$ENDIF}
 

@@ -316,6 +316,29 @@ describe("arguments.length", () => {
     ]);
   });
 
+  test("counts the arguments after a collection during the call", () => {
+    function strict(collect) {
+      "use strict";
+      if (collect) Goccia.gc();
+      return arguments.length;
+    }
+    // f.arguments makes the arguments object from outside: of the running function, and of one further down
+    const lengthOf = (f) => f.arguments.length;
+    function legacy(collect) {
+      if (collect) Goccia.gc();
+      return [legacy.arguments.length, lengthOf(legacy)];
+    }
+    each((i) => {
+      const collect = i % 100 === 99;
+      return [
+        [strict(collect), 1],
+        [strict(collect, i, i), 3],
+        [legacy(collect), [1, 1]],
+        [legacy(collect, i, i, i), [4, 4]],
+      ];
+    });
+  });
+
   test("counts the arguments of a deep tail call", () => {
     function down(n) {
       "use strict";
