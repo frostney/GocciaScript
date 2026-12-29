@@ -1124,6 +1124,7 @@ type
   public
     Engine: TGocciaEngine;
     Afterwards: TAfterwards;
+    Bytes: Integer;
     procedure Line(const AMethod, ALine: UnicodeString);
   end;
 
@@ -1132,7 +1133,7 @@ var
   V: IGocciaValues;
 begin
   try
-    Engine.ChargeHostMemory(100000);
+    Engine.ChargeHostMemory(Bytes);
   except
     on E: EHeapExternalMemoryLimit do
     begin
@@ -1167,7 +1168,9 @@ end;
   before it let the error out; one that the callback handles itself is none, neither then nor at a later error }
 procedure CheckRefusedCharges;
 const
-  FULL = 'for (const i of Array(1000).keys()) { try { keepText(""); } catch { break; } } ';
+  { with charges of 50,000 bytes, and room for what a callback makes itself: 40,000 to 90,000 bytes are left }
+  FULL = 'globalThis.room = new ArrayBuffer(40000); for (const i of Array(1000).keys()) { try { keepText(""); } ' +
+    'catch { break; } } globalThis.room = null;';
   CALLS: array[0..4] of string = ('console.log("a")', 'keepText("a")', 'console.log("x".repeat(i % 2 ? 1000 : 200))',
     'keepText("x".repeat(i % 2 ? 1000 : 200))', '[1].map(() => keepText("a"))');
 var
@@ -1200,9 +1203,11 @@ begin
             Charger.Engine.Values.DefineGlobal('keepText', F);
             Charger.Engine.Values.Release(F);
             Charger.Afterwards := awNothing;
+            Charger.Bytes := 50000;
             R := Charger.Engine.Run('/fills.js', UnicodeString(FULL));
             Check(R.Ok, 'a host that keeps until it is refused: ' + string(R.ErrorMessage));
             Charger.Afterwards := After;
+            Charger.Bytes := 100000;
             { seven leave the run going, and an eighth ends it; what is dropped, or refused by the host alone, never }
             if After in [awDrop, awDropAndRefuse] then What := '40' else if Rounds < 2 then What := '7' else What := '8';
             R := Charger.Engine.Run('/asks.js', UnicodeString(Format('{ let n = 0; for (const i of Array(%s).keys()) { ' +

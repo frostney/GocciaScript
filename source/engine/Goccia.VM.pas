@@ -810,9 +810,12 @@ function ErrorHeader(E: TValue; out Name, Msg: UnicodeString): Boolean;
   empty), with the suggestion a refusal at a safe point carries (Goccia.gc() or a higher --max-memory); False }
 function ThrowMemoryLimit(const Msg: UnicodeString = ''): Boolean;
 { a refusal of the reservation Goccia.Core recorded (ReserveRefusedBytes) has reached the script without
-  ThrowMemoryLimit (a fetch's body, rejected): counted toward the run's end; True when it ends the run, at the next back
-  edge or call. AtOnce: it ends it as the last of a row, with no throw to do so later (ThrowMemoryLimit counts its own) }
-function NoteReserveRefusal(AtOnce: Boolean = True): Boolean;
+  ThrowMemoryLimit (a fetch's body, rejected): counted toward the run's end; True when the run ends, at the next back
+  edge or call, as the row is full already }
+function NoteReserveRefusal: Boolean;
+{ before a job: a refusal that reached no frame of the script's is judged by what the script holds now. True: it ended the
+  run, the abort thrown }
+function MemoryRefusalBetweenJobs: Boolean;
 { ThrowMemoryLimit for a refusal that a host's callback let out: it counts whatever the callback did in between }
 function ThrowHostRefusal(AError: EHeapExternalMemoryLimit): Boolean;
 { ARefusal, which a host kept, is about to reach the script as an error of the host's own, thrown next: counted. True:
@@ -1251,6 +1254,11 @@ var
   IdleLimitTimersLock: TRTLCriticalSection;
 {$ENDIF}
 
+const
+  { the collections one refusal may take to find what the script holds, one for each stretch of script calls it leaves
+    uncaught, and the last one in the place of any further ones }
+  MEM_SETTLES_MAX = 8;
+
 threadvar
   LimitTimer: TLimitTimer;
   LimitTimeoutMs: Int64;
@@ -1274,19 +1282,22 @@ threadvar
     back edge or call throws a RangeError the script can catch (MemRefusePending). A reservation that does not fit
     after a collection that ended within the limit counts the same way once its refusal reaches the script
     (NoteReserveRefusal). MemStrikes is how many refusals in a row the script met without letting go of anything in
-    between (JudgeMemoryRefusal; MemLeast: the least it held at one of them): at the MEM_STRIKES_MAXth the limit ends
-    the run as a spent one (AbortKind 3). MemInside is what the refused request's own collection left, with a running
-    built-in's memory, and MemLack how many bytes too few.
+    between (JudgeMemoryRefusal): at the MEM_STRIKES_MAXth the limit ends the run as a spent one (AbortKind 3). MemLack
+    is how many bytes the refused request was short of.
     What the script holds is known where the refusal reaches one of its frames, once the built-ins it was refused in
-    have let go of their own memory (SettleMemoryRefusal): until then MemUnsettled is set, and the refusal is judged by
-    MemInside (MemHeldInside) against the row as it was before (MemStrikesBefore, MemLeastBefore). MemSettles: the
-    script calls the refusal has left so far. MemMarkHeld, MemMarkLack and MemMarkOwn: what the script held, the
-    request lacked and the built-in had of its own at the refusal whose cells HeapHeldMark marked (MemMarkLack 0:
-    none); MemLetGo: the script has let go of enough of them since. MemDelivering: the refusal's error is being made,
-    or what the script holds is being measured (neither refuses again) }
-  MemRefusePending, MemDelivering, MemUnsettled, MemHeldInside, MemLetGo: Boolean;
-  MemInside, MemLack, MemLeast, MemLeastBefore, MemMarkHeld, MemMarkLack, MemMarkOwn: Int64;
-  MemStrikes, MemStrikesBefore, MemSettles: Integer;
+    have let go of their own memory, or when the next job starts, if it reached none (SettleMemoryRefusal): until then
+    MemUnsettled is set. It is judged against the row as it was before (MemStrikesBefore, MemLeast). MemSettles: how
+    often it was measured so far, once in each stretch of script calls it left (MemSettledStop: the activation of the
+    last one, its bottom frame; MemCrossed: the engine's JavaScript had the error since). MemHeldAt: what the script held
+    at each of these, and MemLeast the least of the row's refusals before it, each compared with its own kind, since the
+    frames still there differ (0: none). MemMarkHeld and
+    MemMarkLack: what the script held and the request lacked at the refusal whose cells HeapHeldMark marked
+    (MemMarkLack 0: none); MemLetGo: the script has let go of enough of them since. MemDelivering: the refusal's error
+    is being made, or what the script holds is being measured (neither refuses again) }
+  MemRefusePending, MemDelivering, MemUnsettled, MemLetGo, MemCrossed: Boolean;
+  MemLack, MemMarkHeld, MemMarkLack: Int64;
+  MemHeldAt, MemLeast: array[1..MEM_SETTLES_MAX] of Int64;
+  MemStrikes, MemStrikesBefore, MemSettles, MemSettledStop: Integer;
   { the refused reservation's size, for the message if this refusal ends the run (0: a collection's refusal) }
   MemRefusedBytes: Int64;
 
@@ -1586,8 +1597,6 @@ const
   MEM_ROUND_BYTES = 1024;
   { a refusal at a safe point: how far the heap is over the limit says nothing of how few bytes would have been enough }
   MEM_LACK_UNKNOWN = 1;
-  { the collections one refusal may take to find what the script holds, one for each script call it leaves uncaught }
-  MEM_SETTLES_MAX = 8;
   { a refusal met at a call this deep is the call stack's: reported as a stack overflow at the call }
   MEM_STACK_DEPTH = 1024;
 
@@ -2390,19 +2399,25 @@ begin
   Result := MemRefusals + HeapRefusals;
 end;
 
+{ the memory limit ends the run at the next back edge or call, past every handler: a reservation of Bytes refused (0: a
+  collection left the heap over the limit). No allocation here }
+procedure EndAtMemoryLimit(Bytes: Int64);
+begin
+  LimitRefusedBytes := Bytes;
+  MemRefusePending := False;
+  AbortKind := 3;
+  JitBlocked := True;
+  InterLockedExchange(Interrupt, 1);
+  FrameLimit := 0;
+end;
+
 procedure EndOnMemoryRefusal;
 begin
   if AbortKind <> 0 then Exit;
   { the message names what was refused: a collection's figure over the limit (MemoryLimitHit, since the limits were
     armed); else a reservation's size, which may exceed the limit itself (a data file's one long string); else no
     figure, since what is live now, once the refused work is dropped, may be under the limit }
-  LimitRefusedBytes := 0;
-  if (LimitHeapBytes = 0) and (HeapRefusedBytes > 0) then LimitRefusedBytes := HeapRefusedBytes;
-  MemRefusePending := False;
-  AbortKind := 3;
-  JitBlocked := True;
-  InterLockedExchange(Interrupt, 1);
-  FrameLimit := 0;
+  if (LimitHeapBytes = 0) and (HeapRefusedBytes > 0) then EndAtMemoryLimit(HeapRefusedBytes) else EndAtMemoryLimit(0);
 end;
 
 function MemoryRefusalOutstanding: Boolean;
@@ -2431,9 +2446,8 @@ end;
 { whether the script has let go of enough since the refusal whose cells are marked, now that it holds Held: at least
   what that request lacked, so that it, or another like it, could have been met. What the script had held for three
   refusals (HELD_LONG) counts whatever its size, such as the oldest entry of a cache. What it made since counts only
-  when it is more than a round's closure and arguments, as a list that it was building is, or as much as the built-in
-  had of its own; at a safe point, where the lack is not known, only the first of the two. A script that holds more than
-  before, past the limit, has let go of nothing: a list that grows drops its old elements }
+  with MEM_ROUND_BYTES or more: a list it was building does, a round's closure and arguments do not. A script that
+  holds more than before, past the limit, has let go of nothing: a list that grows drops its old elements }
 function MemoryLetGo(Held: Int64): Boolean;
 var Gone: Int64;
 begin
@@ -2442,63 +2456,64 @@ begin
   Gone := HeapHeldGoneLong;
   if Gone >= MemMarkLack then Exit(True);
   Gone := Gone + HeapHeldGoneShort;
-  if Gone < MemMarkLack then Exit;
-  Result := (Gone >= MEM_ROUND_BYTES) or ((MemMarkLack > MEM_LACK_UNKNOWN) and (Gone >= MemMarkOwn));
+  Result := (Gone >= MemMarkLack) and (Gone >= MEM_ROUND_BYTES);
 end;
 
 { the last refusal is one more of the row unless the script let go of enough since the one before (MemLetGo) or holds
-  less (Held) than at every refusal of the row }
+  less (Held) than at every refusal of the row. One measured in more stretches of script calls than those before it has
+  nothing to be compared with there, and stays as it was judged }
 procedure JudgeMemoryRefusal(Held: Int64);
 var Least: Int64;
 begin
-  Least := MemLeastBefore;
-  if (MemStrikesBefore > 0) and (Held >= Least) and not MemLetGo then
+  Least := MemLeast[MemSettles];
+  MemHeldAt[MemSettles] := Held;
+  if (MemStrikesBefore = 0) or MemLetGo then MemStrikes := 1
+  else if Least > 0 then
   begin
-    MemStrikes := MemStrikesBefore + 1;
-    MemLeast := Least;
+    if Held < Least then MemStrikes := 1 else MemStrikes := MemStrikesBefore + 1;
   end
-  else
-  begin
-    MemStrikes := 1;
-    MemLeast := Held;
-  end;
+  else if MemSettles = 1 then MemStrikes := MemStrikesBefore + 1;
 end;
 
-{ a refusal the script gets counts toward the run's end (ADR 0185, ADR 0210): Old is what its collection left, a
-  running built-in's own memory with it, Lack how many bytes too few that was. SettleMemoryRefusal corrects the
-  figure and ends the run at the MEM_STRIKES_MAXth of a row. True: the row was that long before, its last refusal
-  never having reached a frame of the script's, such as a built-in's that only rejected a promise }
-function CountMemoryRefusal(Old, Lack: Int64): Boolean;
+{ a refusal the script gets counts toward the run's end (ADR 0185, ADR 0210): Lack is how many bytes too few were left.
+  SettleMemoryRefusal judges it, and
+  ends the run at the MEM_STRIKES_MAXth of a row. One before it that a built-in kept to itself, such as
+  `new Promise`, which only rejects its promise, was never judged: it is one more. True: the row is that long already }
+function CountMemoryRefusal(Lack: Int64): Boolean;
+var I: Integer; Held, Least: Int64;
 begin
+  if MemUnsettled and (MemSettles = 0) then Inc(MemStrikes);
+  for I := 1 to MEM_SETTLES_MAX do
+  begin
+    Held := MemHeldAt[I];
+    MemHeldAt[I] := 0;
+    Least := MemLeast[I];
+    { the last refusal started the row }
+    if MemStrikes <= 1 then Least := 0;
+    if (Held > 0) and ((Least = 0) or (Held < Least)) then Least := Held;
+    MemLeast[I] := Least;
+  end;
   Result := MemStrikes >= MEM_STRIKES_MAX;
   MemStrikesBefore := MemStrikes;
-  MemLeastBefore := MemLeast;
-  MemInside := Old;
   MemLack := Lack;
   MemLetGo := False;
   MemUnsettled := True;
-  MemHeldInside := True;
   MemSettles := 0;
-  JudgeMemoryRefusal(Old);
 end;
 
-{ a refusal's error is about to leave the instruction of the script's frame on top (Execute, its PC stored): the
-  built-ins it was refused in are gone, and their buffers and half-built results with them, while the frame still has
-  what the script made itself. A full collection here finds what the script holds, and the refusal is judged by that.
-  Caught: one of this activation's handlers takes the error; otherwise it may leave another built-in further out,
-  which called this script, and is measured again there. True at the MEM_STRIKES_MAXth of a row: the run ends }
+{ a refusal's error is about to leave the instruction of the script's frame on top (MemoryRefusalLeaves), or was kept
+  from the script's frames and the next job starts (MemoryRefusalBetweenJobs): the built-ins it was refused in are gone,
+  and their buffers and half-built results with them, while the frame still has what the script made itself. A full
+  collection here finds what the script holds, and the refusal is judged by that. Caught: one of this activation's
+  handlers takes the error; otherwise it may leave another built-in further out, which called this script, and is
+  measured again there. True at the MEM_STRIKES_MAXth of a row: the run ends }
 function SettleMemoryRefusal(Caught: Boolean): Boolean; noinline;
-var Fr: PFrame; Held: Int64;
+var Held: Int64;
 begin
   Result := False;
   if Caught or (MemSettles < MEM_SETTLES_MAX) then
   begin
-    Inc(MemSettles);
-    if FrameTop > 0 then
-    begin
-      Fr := FrameAt(FrameTop - 1);
-      StackTop := Fr^.Base + Fr^.Tpl^.MaxRegs;
-    end;
+    if MemSettles < MEM_SETTLES_MAX then Inc(MemSettles);
     MemDelivering := True;
     try
       CollectMinor;
@@ -2506,7 +2521,6 @@ begin
     finally
       MemDelivering := False;
     end;
-    MemHeldInside := False;
     Held := GCOldBytes;
     Held := Held + HeapChargedExternalBytes;
     { what was let go of is read once for a refusal: further out it would be the built-ins' }
@@ -2514,23 +2528,26 @@ begin
     begin
       MemLetGo := MemoryLetGo(Held);
       HeapHeldMark;
-      HeapHeldSkip(Pending);
     end
     else HeapHeldCountAgain;
     MemMarkHeld := Held;
     MemMarkLack := MemLack;
-    MemMarkOwn := MemInside - Held;
     JudgeMemoryRefusal(Held);
   end;
   if Caught then MemUnsettled := False;
   if MemStrikes < MEM_STRIKES_MAX then Exit;
   MemUnsettled := False;
-  LimitRefusedBytes := MemRefusedBytes;
-  AbortKind := 3;
-  JitBlocked := True;
-  InterLockedExchange(Interrupt, 1);
-  FrameLimit := 0;
+  EndAtMemoryLimit(MemRefusedBytes);
   Result := True;
+end;
+
+function MemoryRefusalBetweenJobs: Boolean;
+begin
+  { one still to be thrown waits for the script's next back edge or call }
+  if not MemUnsettled or MemRefusePending or Aborting then Exit(False);
+  Result := False;
+  if MemSettles = 0 then Result := SettleMemoryRefusal(True) else MemUnsettled := False;
+  if Result then XAbort(3);
 end;
 
 { T is the engine's own JavaScript, whose sources are named <...>: a host's <stdin> and the code a script makes from
@@ -2559,21 +2576,20 @@ begin
     if MemRefusePending then Exit;
     LimitHeapBytes := Old;
     MemRefusedBytes := 0;
-    if not CountMemoryRefusal(Old, MEM_LACK_UNKNOWN) then
-      MemRefusePending := True
-    else
+    if CountMemoryRefusal(MEM_LACK_UNKNOWN) then
     begin
-      LimitRefusedBytes := 0;
-      AbortKind := 3;
+      EndAtMemoryLimit(0);
+      Exit;
     end;
+    MemRefusePending := True;
   end;
   JitBlocked := True;
   InterLockedExchange(Interrupt, 1);
   FrameLimit := 0;
 end;
 
-function NoteReserveRefusal(AtOnce: Boolean): Boolean;
-var Bytes: Int64; Ended: Boolean;
+function NoteReserveRefusal: Boolean;
+var Bytes: Int64;
 begin
   Result := False;
   Bytes := ReserveRefusedBytes;
@@ -2581,33 +2597,23 @@ begin
   ReserveRefusedBytes := 0;
   if (AbortKind <> 0) or MemRefusePending then Exit;
   MemRefusedBytes := Bytes;
-  Ended := CountMemoryRefusal(ReserveRefusedOld, ReserveRefusedLack);
-  if not Ended and (not AtOnce or (MemStrikes < MEM_STRIKES_MAX)) then Exit;
-  LimitRefusedBytes := Bytes;
-  AbortKind := 3;
-  JitBlocked := True;
-  InterLockedExchange(Interrupt, 1);
-  FrameLimit := 0;
-  Result := True;
+  Result := CountMemoryRefusal(ReserveRefusedLack);
+  if Result then EndAtMemoryLimit(Bytes);
 end;
 
 { Goccia.Core's GCLimitClearHook: a full collection ended within the limit. A new row starts when the script has let go of
   enough since the last refusal (MemoryLetGo); a collection the script asks for in its catch, or one a built-in runs
-  into on the way to the next refusal, frees nothing of what the script holds. After a refusal that reached no frame of
-  the script's, the first collection finds what it holds }
+  into on the way to the next refusal, frees nothing of what the script holds. Looked at here and not only at the next
+  refusal, when a script that filled up again may hold more than before }
 procedure MemoryLimitClear;
 var Old: Int64;
 begin
   if MemDelivering or (MemStrikes = 0) then Exit;
   Old := GCOldBytes;
   Old := Old + HeapChargedExternalBytes;
-  if MemHeldInside then
-  begin
-    MemHeldInside := False;
-    JudgeMemoryRefusal(Old);
-    Exit;
-  end;
   if not MemoryLetGo(Old) then Exit;
+  { counted once: the marks may stand for some refusals more, which only reject promises }
+  HeapHeldCountAgain;
   MemStrikes := 0;
   MemStrikesBefore := 0;
 end;
@@ -3023,7 +3029,6 @@ begin
   MemRefusePending := False;
   MemStrikes := 0;
   MemUnsettled := False;
-  MemHeldInside := False;
   MemMarkLack := 0;
   HeapHeldForget;
   LimitRefusedBytes := 0;
@@ -5121,8 +5126,8 @@ begin
   end;
   { a reservation refused after a collection that ended within the limit, now refused to the script: it counts, and
     the eighth in a row ends the run, past every handler, naming the request (ADR 0210), where it reaches a frame of
-    the script's (SettleMemoryRefusal); at once when there is none, as in a promise reaction that is a built-in }
-  if NoteReserveRefusal(FrameTop = 0) then
+    the script's or the next job starts (SettleMemoryRefusal) }
+  if NoteReserveRefusal then
   begin
     XAbort(3);
     Exit(False);
@@ -5148,7 +5153,7 @@ end;
 function CountHostRefusal(const ARefusal: THeapRefusal): Boolean;
 begin
   HeapPutRefusal(ARefusal);
-  Result := NoteReserveRefusal(FrameTop = 0);
+  Result := NoteReserveRefusal;
 end;
 
 function ReserveHeap(Bytes: Int64): Boolean;
@@ -10348,23 +10353,68 @@ begin
   Inc(FrameTop);
 end;
 
-{ a memory refusal is on its way out of the activation whose bottom frame is StopFrame (Execute, the top frame's PC
-  stored): what the script holds is measured in its own topmost frame. The engine's JavaScript above that is a built-in
-  like others: its frames, which the error would end next, go first, with what they were building. True: the run ends }
-function MemoryRefusalLeaves(StopFrame: Integer): Boolean; noinline;
-var Floor: Integer; Caught: Boolean;
+{ the registers from a call's callee on belong to the call: its arguments, and what the callee's frames left there. The
+  call of frame Fr threw, so nothing reads them again, but a collection keeps them while a frame waits at its call }
+procedure ClearCallRegisters(Fr: PFrame);
+var G: TGCIns; R: Integer;
 begin
-  Caught := (HandlerTop > 0) and (Handlers[HandlerTop - 1].Frame >= StopFrame);
-  if Caught then Floor := Handlers[HandlerTop - 1].Frame else Floor := StopFrame;
-  while (FrameTop - 1 > Floor) and EngineCode(FrameAt(FrameTop - 1)^.Tpl) do
+  if (Fr^.Tpl^.Lazy <> nil) or (Fr^.PC < 1) or (Fr^.PC > Fr^.Tpl^.CodeLen) then Exit;
+  GCInsRegs(Fr^.Tpl^.Code[Fr^.PC - 1], Fr^.Tpl^.MaxRegs, G);
+  if G.Kind <> GCK_CALL then Exit;
+  for R := G.Stop to Fr^.Tpl^.MaxRegs - 1 do VStack[Fr^.Base + R] := VUndefined;
+end;
+
+{ a memory refusal is on its way out of the activation whose bottom frame is StopFrame (Execute, the top frame's PC
+  stored): what the script holds is measured in its own topmost frame. The engine's JavaScript is a built-in like
+  others: its frames above that one, which the error would end next, go first, with what they were building. Where the
+  error passes more of them on its way to its handler, it is measured again below them. True: the run ends }
+function MemoryRefusalLeaves(StopFrame: Integer): Boolean; noinline;
+var Floor, Below: Integer; Ends: Boolean; Fr: PFrame;
+
+  procedure EndTopFrame;
   begin
     CloseUpvals(FrameAt(FrameTop - 1)^.Base);
     if FrameAt(FrameTop - 1)^.Kind = 4 then XGenUnwind;
     Dec(FrameTop);
   end;
-  { the engine's JavaScript takes it, or passes it on to another built-in: it is measured where the script gets it }
-  if EngineCode(FrameAt(FrameTop - 1)^.Tpl) then Exit(False);
-  Result := SettleMemoryRefusal(Caught or (StopFrame = 0));
+
+begin
+  Result := False;
+  Ends := (HandlerTop > 0) and (Handlers[HandlerTop - 1].Frame >= StopFrame);
+  if Ends then Floor := Handlers[HandlerTop - 1].Frame else Floor := StopFrame;
+  { the script's own handler takes it, or nothing is left to pass it on to }
+  Ends := (Ends or (StopFrame = 0)) and not EngineCode(FrameAt(Floor)^.Tpl);
+  repeat
+    while (FrameTop - 1 > Floor) and EngineCode(FrameAt(FrameTop - 1)^.Tpl) do
+    begin
+      EndTopFrame;
+      MemCrossed := True;
+    end;
+    Fr := FrameAt(FrameTop - 1);
+    { the engine's JavaScript takes it, or passes it on to another built-in: it is measured where the script gets it }
+    if EngineCode(Fr^.Tpl) then
+    begin
+      MemCrossed := True;
+      Exit;
+    end;
+    Below := FrameTop - 2;
+    while (Below > Floor) and not EngineCode(FrameAt(Below)^.Tpl) do Dec(Below);
+    { no built-in is gone since the last time, as when a finally block passes the error on }
+    if (MemSettles > 0) and (MemSettledStop = StopFrame) and not MemCrossed then
+    begin
+      if (Below <= Floor) and Ends then MemUnsettled := False;
+    end
+    else
+    begin
+      ClearCallRegisters(Fr);
+      StackTop := Fr^.Base + Fr^.Tpl^.MaxRegs;
+      MemSettledStop := StopFrame;
+      MemCrossed := False;
+      if SettleMemoryRefusal((Below <= Floor) and Ends) then Exit(True);
+    end;
+    if Below <= Floor then Exit;
+    while FrameTop - 1 > Below do EndTopFrame;
+  until False;
 end;
 
 { runs the instance field initializer of a class constructor on This, if it has one }

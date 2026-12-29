@@ -451,10 +451,10 @@ type
     procedure Clear;
   end;
   PHeapExternalCharge = ^THeapExternalCharge;
-  { a refused reservation, as it counts toward the run's end (ReserveRefusedBytes, ReserveRefusedOld, ReserveRefusedLack),
-    and the heap that refused it. Bytes 0: none that counts }
+  { a refused reservation, as it counts toward the run's end (ReserveRefusedBytes, ReserveRefusedLack), and the heap
+    that refused it. Bytes 0: none that counts }
   THeapRefusal = record
-    Bytes, Old, Lack: Int64;
+    Bytes, Lack: Int64;
     Heap: Pointer;
   end;
   EHeapExternalMemoryLimit = class(Exception)
@@ -518,12 +518,11 @@ var
   GCLimitClearHook: procedure = nil;
 threadvar
   { the last reservation HeapReserve refused after a full collection that ended within HeapCeiling, no larger than
-    HeapCeiling itself (0: none since a reservation fitted), the heap and charged external bytes that collection
-    left, and how many bytes too few that left for it: Goccia.VM's ThrowMemoryLimit counts it toward the run's end when
-    the refusal reaches the script (ADR 0210) }
-  ReserveRefusedBytes, ReserveRefusedOld, ReserveRefusedLack: Int64;
-  { what the script let go of since HeapHeldMark, in bytes: cells that were live at the two marks before it too (Long,
-    and the shared blocks a collection released), and cells that were not (Short) }
+    HeapCeiling itself (0: none since a reservation fitted), and how many bytes too few that collection left for it:
+    Goccia.VM's ThrowMemoryLimit counts it toward the run's end when the refusal reaches the script (ADR 0210) }
+  ReserveRefusedBytes, ReserveRefusedLack: Int64;
+  { what the script let go of since HeapHeldMark, in bytes: cells that were live at the two marks before it too (Long),
+    and cells that were not, with the shared blocks a collection released, whose age is not known (Short) }
   HeapHeldGoneLong, HeapHeldGoneShort: Int64;
   { the reservations HeapReserve refused on this thread so far, after its collection (Goccia.VM's MemoryRefusalCount
     adds them: a refused charge's native raises its own exception, as a regular expression's compile does). A refusal
@@ -537,11 +536,10 @@ threadvar
   those that die (HeapHeldGoneLong, HeapHeldGoneShort, 0 again here). Goccia.VM marks them at each memory refusal, which
   tells what a script dropped of what it had kept from what each of its rounds makes and drops, whatever their sizes
   (ADR 0423): the marks count to three, since a promise of one round can live into the next. They lie beside the pages,
-  two bits for a cell (at most 4 KiB for a page of 256 KiB), and are not there before the first refusal }
+  two bits for a cell (at most 4 KiB for a page of 256 KiB), and are not there before the first refusal.
+  An error object is not marked, nor its slots or a string of theirs that no earlier mark found: each refusal makes
+  one, as long as its stack is deep, and a script that keeps only the last lets go of nothing }
 procedure HeapHeldMark;
-{ takes back the mark that HeapHeldMark just gave to an error the engine made (AError), its slots and their strings,
-  unless they were marked before: each refusal makes one, whatever the script does }
-procedure HeapHeldSkip(AError: TValue);
 { counts from 0 again, with the marks as they are }
 procedure HeapHeldCountAgain;
 { the marks are dropped (the run is over) }
@@ -2233,11 +2231,82 @@ begin
   HeapHeldGoneShort := 0;
 end;
 
+type
+  TPageList = array of PPage;
+  TCellList = array of PObj;
+
+{ the pages by address }
+procedure SortPages(var A: TPageList; Lo, Hi: Integer);
+var I, J: Integer; Mid: PByte; T: PPage;
+begin
+  I := Lo; J := Hi;
+  Mid := A[(Lo + Hi) div 2]^.Base;
+  repeat
+    while A[I]^.Base < Mid do Inc(I);
+    while A[J]^.Base > Mid do Dec(J);
+    if I <= J then
+    begin
+      T := A[I]; A[I] := A[J]; A[J] := T;
+      Inc(I); Dec(J);
+    end;
+  until I > J;
+  if Lo < J then SortPages(A, Lo, J);
+  if I < Hi then SortPages(A, I, Hi);
+end;
+
+{ takes back the mark a cell just got, if it is its first: a constant of the program's or a cell in no page has none }
+procedure HeldTakeBack(const ASorted: TPageList; ACell: Pointer);
+var Lo, Hi, Mid, Index: Integer; P: PPage; Ones: PByte; Bit: Byte; L: PLarge;
+begin
+  if PCell(ACell)^.Size > LARGE_LIMIT then
+  begin
+    L := LargeList;
+    while (L <> nil) and (Pointer(L^.Cell) <> ACell) do L := L^.Next;
+    if (L <> nil) and (L^.Held = 1) then L^.Held := 0;
+    Exit;
+  end;
+  Lo := 0; Hi := High(ASorted);
+  while Lo < Hi do
+  begin
+    Mid := (Lo + Hi + 1) div 2;
+    if ASorted[Mid]^.Base <= PByte(ACell) then Lo := Mid else Hi := Mid - 1;
+  end;
+  if Hi < 0 then Exit;
+  P := ASorted[Lo];
+  if (PByte(ACell) < P^.Base) or (PByte(ACell) >= P^.Bump) then Exit;
+  Index := (PByte(ACell) - P^.Base) div P^.CellSize;
+  Ones := P^.Held + Index shr 3;
+  Bit := 1 shl (Index and 7);
+  if (Ones + HeldHalf(P))^ and Bit = 0 then Ones^ := Ones^ and not Bit;
+end;
+
+procedure HeldSkipErrors(const AErrors: TCellList; ACount: Integer);
+var I, S: Integer; O: PObj; V: TValue; Sorted: TPageList;
+begin
+  if ACount = 0 then Exit;
+  SetLength(Sorted, PageCount);
+  for I := 0 to PageCount - 1 do Sorted[I] := Pages[I];
+  if PageCount > 1 then SortPages(Sorted, 0, PageCount - 1);
+  for I := 0 to ACount - 1 do
+  begin
+    O := AErrors[I];
+    HeldTakeBack(Sorted, O);
+    if O^.Overflow <> nil then HeldTakeBack(Sorted, O^.Overflow);
+    for S := 0 to O^.Shape^.Count - 1 do
+    begin
+      V := GetSlot(O, S);
+      if IsString(V) then HeldTakeBack(Sorted, StrOf(V));
+    end;
+  end;
+end;
+
 procedure HeapHeldMark;
-var I, K, Half: Integer; P: PPage; Q, Ones, Twos: PByte; Bit: Byte; L: PLarge;
+var I, K, Half, Count: Integer; P: PPage; Q, Ones, Twos: PByte; Bit: Byte; L: PLarge; Errors: TCellList;
 begin
   HeldMarked := True;
   HeapHeldCountAgain;
+  Errors := nil;
+  Count := 0;
   for I := 0 to PageCount - 1 do
   begin
     P := Pages[I];
@@ -2249,11 +2318,18 @@ begin
     begin
       if PCell(Q)^.Kind <> ckFree then
       begin
-        { one more, up to 3 }
         Ones := P^.Held + K shr 3;
         Twos := Ones + Half;
         Bit := 1 shl (K and 7);
-        if Ones^ and Bit = 0 then Ones^ := Ones^ or Bit
+        { an error's own bits stay 0 }
+        if (PCell(Q)^.Kind = ckObject) and (PObj(Q)^.OKind = okError) then
+        begin
+          if Count = Length(Errors) then SetLength(Errors, Count * 2 + 16);
+          Errors[Count] := PObj(Q);
+          Inc(Count);
+        end
+        { one more, up to 3 }
+        else if Ones^ and Bit = 0 then Ones^ := Ones^ or Bit
         else if Twos^ and Bit = 0 then
         begin
           Ones^ := Ones^ and not Bit;
@@ -2270,35 +2346,7 @@ begin
     if L^.Held < HELD_LONG then Inc(L^.Held);
     L := L^.Next;
   end;
-end;
-
-procedure HeldSkipCell(ACell: Pointer);
-var I, Index: Integer; P: PPage; Ones: PByte; Bit: Byte;
-begin
-  for I := PageCount - 1 downto 0 do
-  begin
-    P := Pages[I];
-    if (PByte(ACell) < P^.Base) or (PByte(ACell) >= P^.Bump) then Continue;
-    Index := (PByte(ACell) - P^.Base) div P^.CellSize;
-    Ones := P^.Held + Index shr 3;
-    Bit := 1 shl (Index and 7);
-    if (Ones + HeldHalf(P))^ and Bit = 0 then Ones^ := Ones^ and not Bit;
-    Exit;
-  end;
-end;
-
-procedure HeapHeldSkip(AError: TValue);
-var O: PObj; I: Integer; V: TValue;
-begin
-  if not IsObject(AError) then Exit;
-  O := ObjOf(AError);
-  HeldSkipCell(O);
-  if O^.Overflow <> nil then HeldSkipCell(O^.Overflow);
-  for I := 0 to O^.Shape^.Count - 1 do
-  begin
-    V := GetSlot(O, I);
-    if IsString(V) then HeldSkipCell(StrOf(V));
-  end;
+  HeldSkipErrors(Errors, Count);
 end;
 
 procedure HeapHeldForget;
@@ -2547,8 +2595,7 @@ begin
       if ReportBytes <= HeapCeiling then
       begin
         ReserveRefusedBytes := ReportBytes;
-        ReserveRefusedOld := GCOldBytes + HeapChargedExternalBytes;
-        ReserveRefusedLack := ReserveRefusedOld - (HeapCeiling - Bytes);
+        ReserveRefusedLack := GCOldBytes + HeapChargedExternalBytes - (HeapCeiling - Bytes);
       end;
     end;
   end;
@@ -2592,7 +2639,6 @@ end;
 function HeapTakeRefusal: THeapRefusal;
 begin
   Result.Bytes := ReserveRefusedBytes;
-  Result.Old := ReserveRefusedOld;
   Result.Lack := ReserveRefusedLack;
   Result.Heap := NurseryStart;
   ReserveRefusedBytes := 0;
@@ -2602,7 +2648,6 @@ procedure HeapPutRefusal(const ARefusal: THeapRefusal);
 begin
   ReserveRefusedBytes := 0;
   if ARefusal.Heap <> NurseryStart then Exit;
-  ReserveRefusedOld := ARefusal.Old;
   ReserveRefusedLack := ARefusal.Lack;
   ReserveRefusedBytes := ARefusal.Bytes;
 end;
@@ -2627,7 +2672,7 @@ procedure HeapExternalAdd(Delta: Int64);
 begin
   InterLockedExchangeAdd64(HeapExternalBytes, Delta);
   if Delta > 0 then NurseryFitDown
-  else if GCFinalizing then Dec(HeapHeldGoneLong, Delta);
+  else if GCFinalizing then Dec(HeapHeldGoneShort, Delta);
 end;
 
 { whether Size more bytes of old space take the heap past HeapCeiling: then a full collection runs first, and the

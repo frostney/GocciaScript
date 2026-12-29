@@ -5,10 +5,11 @@ program SeveralEnginesTest;
   The cases. Engines freed in every order leave the others as they were. Engines that call one another through host
   functions keep apart, with script errors and the host's own exceptions crossing between them. What cannot work is
   refused by name. A deadline, a stop request, an instruction and a memory limit reach the engine they are for and no
-  other, and so do the refusals of a memory limit, whose row belongs to one run. A waiter of Atomics.waitAsync, a suspended generator, a handle that another thread releases, native code that
-  calls back and a module that the host supplies later all find their engine, whichever is current. An engine that
-  cannot be made leaves the others alone, and one engine's fetch requests hold up no other's. No global of the program
-  is left pointing into the memory of the engine that was left.
+  other, and so do the refusals of a memory limit, whose row belongs to one run. A waiter of Atomics.waitAsync, a
+  suspended generator, a handle that another thread releases, native code that calls back and a module that the host
+  supplies later all find their engine, whichever is current. An engine that cannot be made leaves the others alone,
+  and one engine's fetch requests hold up no other's. No global of the program is left pointing into the memory of the
+  engine that was left.
 
   The model. A random walk makes, runs, collects, suspends and frees engines, built ones and clones, at every depth of
   calls between them, and compares every engine with what the host knows of it after each step that no engine's call is

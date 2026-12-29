@@ -20,7 +20,6 @@ ThreadStateAdd(ObjectsMade, SizeOf(ObjectsMade), 'Goccia.Core.ObjectsMade');
 ThreadStateAdd(HeapCeiling, SizeOf(HeapCeiling), 'Goccia.Core.HeapCeiling');
 ThreadStateAdd(HeapRestsAt, SizeOf(HeapRestsAt), 'Goccia.Core.HeapRestsAt');
 ThreadStateAdd(ReserveRefusedBytes, SizeOf(ReserveRefusedBytes), 'Goccia.Core.ReserveRefusedBytes');
-ThreadStateAdd(ReserveRefusedOld, SizeOf(ReserveRefusedOld), 'Goccia.Core.ReserveRefusedOld');
 ThreadStateAdd(ReserveRefusedLack, SizeOf(ReserveRefusedLack), 'Goccia.Core.ReserveRefusedLack');
 ThreadStateAdd(HeapHeldGoneLong, SizeOf(HeapHeldGoneLong), 'Goccia.Core.HeapHeldGoneLong');
 ThreadStateAdd(HeapHeldGoneShort, SizeOf(HeapHeldGoneShort), 'Goccia.Core.HeapHeldGoneShort');

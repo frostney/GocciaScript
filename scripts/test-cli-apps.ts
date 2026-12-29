@@ -15343,10 +15343,10 @@ await section("Runner: Headers does not copy a large header value character by c
 });
 
 await section("Runner: refused fetches with a large plain header value end at the memory limit...", async () => {
-  // A run ends at the eighth refusal in a row, of either kind, and a row starts again when a refusal, or a later
-  // collection that ends within the limit, leaves less live than the last refusal did (ADR 0210). Before #2847
+  // A run ends at the eighth refusal in a row, of either kind, and a row starts again when the script has let go of
+  // something it held (ADR 0423). Before #2847
   // normalizeValue's per-character copy took the heap over the limit: the calls were refused at the next safe point,
-  // and the collection after each, which freed that copy, left less and started the row again. Traced on that code,
+  // and the collection after each, which freed that copy, started the row again by the rule of that time. Traced on that code,
   // this loop got 190 refusals and never two in a row, made all 300 calls and then waited on the accepted requests
   // until --timeout. A plain value is no longer copied: what is refused is the request's own reservation, the call
   // leaves nothing behind for a collection to free, and the eighth refusal ends the run. Which kind the eighth is

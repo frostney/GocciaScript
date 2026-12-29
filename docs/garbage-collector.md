@@ -306,31 +306,35 @@ or not it calls `Goccia.gc()`. So the row is counted by what the *script* holds
 ([ADR 0423](adr/0423-the-memory-limit-counts-a-refusal-by-what-the-script-still-holds.md)), which the refused request's
 own collection cannot tell: a running built-in's buffer and half-built result are still live in it.
 
-- `CountMemoryRefusal` notes the refusal with that collection's figure and with how many bytes too few it left.
+- `CountMemoryRefusal` notes the refusal and how many bytes too few that collection left.
 - Where the error reaches a frame of the script's, `Execute`'s `LThrow` runs one more full collection
   (`SettleMemoryRefusal`). The built-ins the error came through are gone by then, while the frame still has what the
   script was building. An error that leaves one script function through a built-in into another is measured again
   there, at most `MEM_SETTLES_MAX` times and where it is caught.
 - The engine's own JavaScript, such as `console.log`, is a built-in like the others: `MemoryRefusalLeaves` ends its frames
-  first.
+  first, and clears the registers of the call that threw.
+- A refusal that reaches no frame of the script's, such as a `fetch`'s that rejects its promise, is measured before the
+  next job starts (`MemoryRefusalBetweenJobs`), so before a callback hears of it.
 - That collection marks every cell the script holds (`HeapHeldMark`), and the sweeps after it add up the marked cells
-  that die. The marks count to three refusals (`HELD_LONG`). The refusal's own error is left out.
+  that die. The marks count to three refusals (`HELD_LONG`). Error objects, with a new message and stack, are left out:
+  each refusal makes one.
 - The next refusal, or a collection before it, starts a new row when the script has let go of enough (`MemoryLetGo`):
-  - Of what it had held for three refusals or longer, at least what the last request lacked. A cache's old entry counts
-    whatever its size.
-  - Of younger memory, at least that much too, and at least 1 KiB (`MEM_ROUND_BYTES`) or as much as the built-in itself
-    had in use. The function and the arguments that each round makes for its call, and drops, are less.
+  - Of what it had held for three refusals or longer, at least what the last request lacked, however little that is. A
+    cache's old entry counts here.
+  - With younger memory and shared buffers, at least that much too, and at least 1 KiB (`MEM_ROUND_BYTES`). The function
+    and the arguments that each round makes for its call, and drops, are less.
+  - A script that holds more than before, and more than the limit, has let go of nothing: a list that grows drops its old
+    elements each time.
   - A refusal at a safe point counts as lacking a single byte (`MEM_LACK_UNKNOWN`). How far that collection was over the
     limit depends on how much had been allocated since the one before it, and says nothing of how little would have done.
-- A refusal also starts a new row when the script holds less than at every refusal of the row before it. Every other
-  refusal is one more, and the eighth ends the run.
-- A refusal that never reaches a frame of the script's, such as a `fetch`'s that rejects its promise, is counted by its
-  own collection's figure until the next collection finds what the script holds.
+- A refusal also starts a new row when the script holds less, by however little, than at every refusal of the row before
+  it. Every other refusal is one more, and the eighth ends the run.
 - A row belongs to one run of one engine: `LimitsDisarm` drops it, and it moves with its engine's state.
 
-**The memory limit is not the end of every loop.** A script that builds something large in each round, drops it when it
-is refused and starts again lets go of it each time, and runs on. What it holds does not tell it from a cache that
-evicts and refills. Its memory stays within the limit; the time and instruction limits end it.
+**The memory limit is not the end of every loop.** A script that makes 1 KiB or more in each round, drops it when it is
+refused and starts again lets go of it each time, and can run on: with a list it builds, but also with a log of its last
+few messages, or the promises of several async functions. What it holds does not tell it from a cache that evicts and
+refills. Its memory stays within the limit; the time and instruction limits end it.
 
 ### Gated growth points
 

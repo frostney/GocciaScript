@@ -45,13 +45,10 @@ string, throws its `RangeError` at once, with the same suggestion, and counts
 toward those eight refusals, so a script that keeps the heap full and keeps
 asking ends too, with `An allocation of N bytes does not fit under the memory
 limit of M bytes`. A single request larger than the whole limit never counts:
-a script can keep asking for one and go on. The eight are counted by what the
-script itself holds, not by what a built-in had in use when it was refused, so
-neither `Goccia.gc()` in the `catch` nor a change of built-in starts the count
-again; letting go of what the refused request lacked does, such as a cache's
-oldest entry. A script that builds something large in each round and drops it
-when refused therefore runs on, within the limit, until a time or instruction
-limit ends it ([The row of refusals](garbage-collector.md#the-row-of-refusals)).
+a script can keep asking for one and go on. The count starts again when the
+script lets go of something it held; [the row of
+refusals](garbage-collector.md#the-row-of-refusals) says what is enough, and
+which scripts run on until a time or instruction limit ends them.
 
 The same limits bound what a file's engine parses or evaluates before its
 entry, such as a manifest or a globals module, and a limit spent there is

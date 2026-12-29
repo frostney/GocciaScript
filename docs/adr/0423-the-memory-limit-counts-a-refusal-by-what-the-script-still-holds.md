@@ -56,21 +56,27 @@ The last one.
   the script was building, so a list it fills in the `try` counts as held. An error that leaves a callback goes on
   through the built-in that called it, so it is measured again at the next frame outside, up to eight times and
   where it is caught.
-- **The engine's own JavaScript is a built-in.** `console.log` and others run as JavaScript frames, which the error would
-  end anyway. They are ended before the measurement, with what they were building.
+- **The engine's own JavaScript is a built-in.** `console.log`, `toArray` of an iterator and others run as JavaScript
+  frames, which the error would end anyway. They are ended before the measurement, with what they were building. The
+  registers of the call that threw go too, where those frames and the call's arguments were.
+- **A refusal that reaches no frame is measured before the next job starts.** One that only rejects a promise, such as a
+  refused `fetch`'s or a reaction's that is itself a built-in, has left its built-in by then. The callback that hears of
+  it runs after that, so what the callback lets go of counts.
 - **That collection marks the cells the script holds.** Two more bits for each cell of a heap page count the refusals it was
   held at, up to three. They are made at the first refusal and dropped with the run. A sweep adds up the marked cells
-  that die. The refusal's own error is not marked: each refusal makes one, whatever the script does.
+  that die. An error object is never marked, nor are its message and stack when they are new: each refusal makes one,
+  and a script that keeps the last one lets go of the one before.
 - **A new row starts when what died is at least what the last request lacked**: that request, or another like it, could
-  have been met. Cells held at three refusals or longer count whatever their size. Younger ones count from 1 KiB on, or
-  when they are as much as the built-in itself had in use.
+  have been met. Cells held at three refusals or longer count whatever their size. Younger ones, and shared buffers,
+  whose age is not known, count from 1 KiB on. A script that holds more than before, and more than the limit, has let go
+  of nothing: a list that grows drops its old elements each time.
 - **At a safe point any amount may have been enough.** The heap is measured there only when a collection runs, so how far
   it is over the limit is mostly what was allocated since the collection before, not what the request lacked.
-- **It also starts one when the script holds less than at every refusal of the row before it.** Compared with the least
-  and not with the last, built-ins that are called with different temporaries cannot undo the row in turn.
-- **Every other refusal is one more, and the eighth ends the run where it reaches the script's frame**, not inside the
-  built-in. A refusal that reaches none, such as one that only rejects a promise, keeps its own collection's figure
-  until the next collection or refusal; `fetch` and a reaction that is itself a built-in still end the run at once.
+- **It also starts one when the script holds less than at every refusal of the row before it**, by however little.
+  Compared with the least and not with the last, built-ins that are called with different temporaries cannot undo the
+  row in turn. A refusal measured at more than one frame is compared at each with those measured as often.
+- **Every other refusal is one more, and the eighth ends the run where it is measured**, not inside the built-in. One
+  that a built-in keeps to itself, so that it was never measured when the next comes, is one more as well.
 - **A host's refusal travels in its exception.** `EHeapExternalMemoryLimit` carries what was refused, and by which engine's
   heap; the thread's variable is cleared when it is raised. The handle layer counts it when it turns the exception into
   the script's error. A host that throws an error of its own instead counts it with `CountHostRefusal`.
@@ -80,17 +86,21 @@ The last one.
 ## Consequences
 
 - The eighth refusal in a row ends the run whichever built-in refuses, with and without `Goccia.gc()`, with the JIT on
-  and off, and when two built-ins take turns, which may take one refusal more. `scripts/test-cli.ts` checks seven and
-  eight refusals of each, the promise and callback paths, 6 scripts that let go, and caches with entries of 100 bytes,
-  1 KiB and 3 KiB that evict one at each refusal.
-- **The memory limit is not the end of every loop.** A script that builds something large itself in each round, and drops
-  it when it is refused, runs on as before. That includes a large argument, such as the array of `f(...[...list])`. What
-  it holds does not tell it from a cache that evicts and refills. Its memory stays within the limit, and the time and
-  instruction limits end it.
-- A script that lets go of less than each refusal lacked, eight times in a row, ends. Before, any amount let it run on.
-- A refusal costs one more full collection. Measured on x86-64 Linux with one buffer dropped at each refusal: 0.47 ms
-  before and 1.02 ms after with 20,000 objects held, 6.3 ms and 13.3 ms with 200,000. A thrown error that is no refusal
-  tests one flag.
+  and off, through a promise or a callback, and when two built-ins take turns, which may take one refusal more.
+  `scripts/test-cli.ts` has cases for each, for scripts that let go, and for caches with entries of 100 bytes, 1 KiB
+  and 3 KiB that evict one at each refusal.
+- **The memory limit is not the end of every loop.** A script that makes 1 KiB or more itself in each round, and drops it
+  when it is refused, runs on. What it holds does not tell it from a cache that evicts and refills. That covers a list
+  it builds in the `try`, an array literal of a call's arguments that is still being filled, a short log of the last
+  messages, and the promises of several async functions that are awaited together. At a safe point this is always so; a
+  refused reservation must also find that what was dropped covers what it lacked. Such a script's memory stays within
+  the limit, and the time and instruction limits end it.
+- A script that at each refusal swaps an old entry for a new one, and lacked more than the entry's size, ends at the
+  eighth. One that only lets go runs on, by however little.
+- A refusal costs one more full collection, and one more again for each built-in with a script callback that its error
+  passes. Measured on x86-64 Linux: 0.47 ms before and 1.02 ms after with 20,000 objects held, 6.3 ms and 13.3 ms with
+  200,000, and 21.7 ms and 75.8 ms with those through six nested callbacks. A thrown error that is no refusal tests one
+  flag.
 - The marks take at most 4 KiB for each 256 KiB of heap from the first refusal to the end of the run, and nothing before.
 - A host's refusal counts whatever its callback did before it let the error out. One that the callback handles counts
   nothing, then or later.

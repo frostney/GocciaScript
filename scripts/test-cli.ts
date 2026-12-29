@@ -2669,8 +2669,8 @@ console.log("--max-memory (Blob bytes are charged and given back)...");
 // The largest buffer that fits under the limit, to 16 KiB, as `lo`. Each try clears its own reference to the
 // buffer it made and collects before it returns, so the buffer is freed inside the try rather than left in old
 // space for the loop's next allocation or the padding below, and any safe-point refusal lands inside the try.
-// A small sacrificial array drops one buffer on each refusal so Goccia.gc() strictly lowers old-space bytes and
-// resets ADR 0210's 8-refusal strike counter, leaving MemStrikes at 0 for the test code that follows.
+// A small sacrificial array drops one buffer on each refusal, so that the script holds less at each than at the one
+// before: every refusal then starts a new row (ADR 0423), and the test code that follows is not near the eighth.
 const ROOM_PROBE = `
 const _probeResets = Array.from({ length: 16 }, () => new ArrayBuffer(256));
 Goccia.gc();
@@ -3742,6 +3742,8 @@ console.log("--max-memory (builtin result builders survive mid-build collections
       ["replaceAll", "text.replaceAll(',', '; and then ')"],
       ["a callback's join", "[1].map(() => parts.join('-'))"],
       ["console.log", "console.log(parts.slice(0, 12))"],
+      ["an iterator's toArray", "nums.values().toArray()"],
+      ["an iterator helper's toArray", "nums.values().map((x) => x + 1).toArray()"],
       ["join and new Uint8Array in turn", "round % 2 ? parts.join('-') : new Uint8Array(3000000)", 9],
     ];
     for (const [name, call, last = 8] of refused) {
@@ -3759,6 +3761,33 @@ console.log("--max-memory (builtin result builders survive mid-build collections
       }
     }
 
+    // Nor does the row start again with what a script makes around each refusal: the error it keeps until the next one,
+    // however deep the stack that its text names, a shared buffer of one byte, or the promises of a round. A list that
+    // grows drops its old elements each time, and has let go of nothing. (A refusal at a safe point, as `map` meets,
+    // is where a few bytes count.)
+    const map = "nums.map((x) => ({ x }))";
+    const each = (body: string, after = "") => `for (const round of Array(40).keys()) { try { ${body} } catch (e) { caught++; ${after} RECOVER } }`;
+    const deep = `class Deep { odd(n) { return n === 0 ? ${map} : this.even(n - 1); } even(n) { return n === 0 ? ${map} : this.odd(n - 1); } } const deep = new Deep();`;
+    const keeps: Array<[string, string]> = [
+      ["the last error", each(`${map};`, "last = e;")],
+      ["the last error, as another's cause", each(`${map};`, "last = new Error('load failed', { cause: e });")],
+      ["the last error, from 400 calls deep", `${deep} ${each("deep.odd(400);", "last = e;")}`],
+      ["a shared buffer of one byte in each round", each(`const shared = new SharedArrayBuffer(1); ${map}; last = shared;`)],
+      ["what a rejection's callback is told", "const work = nums.map.bind(nums, (x) => ({ x })); for (const round of Array(40).keys()) await Promise.resolve().then(work).then(() => {}, () => { caught++; RECOVER });"],
+      ["what a job in a new promise is refused", each(`await new Promise((done, fail) => queueMicrotask(() => { try { ${map}; done(); } catch (e) { fail(e); } }));`)],
+      ["a list that grows", "const list = []; for (const a of Array(40).keys()) { try { for (const b of Array(2000).keys()) { try { for (const c of Array(2000).keys()) list.push({ c }); } catch (e) { caught++; RECOVER } } } catch (e) { caught++; } } last = list;"],
+    ];
+    for (const [name, body] of keeps) {
+      for (const recover of ["", "Goccia.gc();"]) {
+        console.log(`--max-memory (the row of refusals goes on: ${name}${recover ? ", with " + recover : ""})...`);
+        const src = `${setup} let caught = 0; let last; ${body.replace("RECOVER", recover)} console.log("ran on", caught, keep.length > 0, typeof last);\n`;
+        const { exitCode, json } = runLoaderJson(src, ["--max-memory=16777216", "--source-type=module"], { timeout: 120_000 });
+        const printed = JSON.stringify(json.output ?? json.stdout ?? json);
+        if (exitCode !== 1 || json.error?.type !== "MemoryLimitError" || printed.includes("ran on"))
+          throw new Error(`A script that keeps everything but ${name} should end, got exit ${exitCode}: ${printed}`);
+      }
+    }
+
     // A script that lets go starts the count again: what it built itself when it is refused, an entry of a cache that
     // is full, or a little less each time than at the refusal before.
     const small = "const small = Array.from({ length: 40 }, () => new ArrayBuffer(256));";
@@ -3769,12 +3798,14 @@ console.log("--max-memory (builtin result builders survive mid-build collections
       ["an async function's list", "try { await (async () => { const list = []; for (const _ of Array(1000).keys()) list.push(new ArrayBuffer(65536)); })(); } catch (e) { caught++; RECOVER }"],
       ["a cache's oldest entry", "for (const _ of Array(20).keys()) { try { keep.push(new Uint8Array(65536)); } catch (e) { caught++; keep.shift(); RECOVER } }"],
       ["one small buffer each time", "try { parts.join('-'); } catch (e) { caught++; small.pop(); RECOVER }"],
+      ["a cache's oldest shared buffers", "if (round === 0) keep.length -= 40; try { for (const _ of Array(100).keys()) shared.push(new SharedArrayBuffer(1500000)); } catch (e) { caught++; shared.shift(); shared.shift(); RECOVER }"],
+      ["a cache's oldest entry in a rejection's callback", "for (const _ of Array(20).keys()) await Promise.resolve().then(entry).then((bytes) => { keep.push(bytes); }, () => { caught++; keep.shift(); RECOVER });"],
     ];
     for (const [name, round] of goesOn) {
       for (const recover of ["", "Goccia.gc();"]) {
         console.log(`--max-memory (letting go starts the row again: ${name}${recover ? ", with " + recover : ""})...`);
-        const src = `${small} ${setup} let caught = 0; for (const round of Array(30).keys()) { ${round.replace("RECOVER", recover)} } console.log("ran on", caught >= 30, keep.length + small.length > 0);\n`;
-        const { exitCode, json } = runLoaderJson(src, ["--max-memory=16777216"], { timeout: 120_000 });
+        const src = `${small} const shared = []; const entry = Uint8Array.of.bind(Uint8Array, ...Array(8000).fill(1)); ${setup} let caught = 0; for (const round of Array(30).keys()) { ${round.replace("RECOVER", recover)} } console.log("ran on", caught >= 30, keep.length + small.length + shared.length > 0);\n`;
+        const { exitCode, json } = runLoaderJson(src, ["--max-memory=16777216", "--source-type=module"], { timeout: 120_000 });
         const printed = JSON.stringify(json.output ?? json.stdout ?? json);
         if (exitCode !== 0 || !printed.includes("ran on true true"))
           throw new Error(`A script that lets go of ${name} at each refusal should run on, got exit ${exitCode}: ${printed}`);
@@ -3850,7 +3881,7 @@ console.log("--max-memory (builtin result builders survive mid-build collections
           }
         }
         if (mode === "as set") continue;
-        for (const [name, call] of [["join", "parts.join('-')"], ["map", "nums.map((x) => ({ x }))"], ["new Uint8Array", "new Uint8Array(3000000)"], ["console.log", "console.log(parts.slice(0, 12))"]]) {
+        for (const [name, call] of [["join", "parts.join('-')"], ["map", "nums.map((x) => ({ x }))"], ["new Uint8Array", "new Uint8Array(3000000)"], ["console.log", "console.log(parts.slice(0, 12))"], ["an iterator's toArray", "nums.values().toArray()"]]) {
           console.log(`--max-memory (the row of refusals: ${name}, JIT ${mode}${recover ? ", with " + recover : ""})...`);
           const src = `${setup} let caught = 0; for (const round of Array(8).keys()) { try { (() => ${call})(); } catch (e) { caught++; ${recover} } } console.log("ran on", caught, keep.length > 0);\n`;
           const { exitCode, json } = runLoaderJson(src, ["--max-memory=16777216"], { timeout: 120_000, env: { ...process.env, ...env } });
