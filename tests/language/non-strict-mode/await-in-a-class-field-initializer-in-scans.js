@@ -107,6 +107,23 @@ describe("a class with fields in an arrow function's parameter default inside an
     expect([o.a, o.b.c, o.d]).toEqual([4, 4, 2]);
   });
 
+  test("a comma in a template substitution of an arrow function in the initializer", async () => {
+    const g = () => {
+      let await = 8;
+      return async () => {
+        const f = (C = class {
+          a = async (n) => `${n, await /[)}]/.source}`;
+          b = [async (n) => `${n}${n, await /[)}]/.source, await /[(]/.source}`];
+          c = (n) => `${n, await / 2}`;
+        }) => new C();
+        return f();
+      };
+    };
+    const o = await g()();
+
+    expect([await o.a(1), await o.b[0](1), o.c(1)]).toEqual(["[)}]", "1[(]", "4"]);
+  });
+
   test("a field named like a declaration", async () => {
     const g = () => {
       let await = 8;

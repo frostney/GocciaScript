@@ -143,4 +143,14 @@ describe("a `/` after `a ? (b) :` in a scan ahead", () => {
     const run = async () => (a ? async (b): (y: any) => A<B>=> [(await /[)]/g).source] : 2);
     expect([g()(1), h()(1)(4), await (await run())(1)]).toEqual([{ k: 1 }, 4, ["[)]"]]);
   });
+
+  test("reads a template in the body of an arrow function that may be async to its end", async () => {
+    const g = (p = a ? async (x): any => `${1, (await /[)]/g).source}` : 2) => p;
+    const h = (p = a ? async (x): any => `${y => 1, a ? 1 : 2, `${3, [(await /[)]/g).source]}`}${4, (await /[(]/g).source}` : 2) => p;
+    let v: { [a ? async (x) : b => `${await / 2}`]: 1 } = 1;
+    let w: { [a ? async (x) : b => `${1, await / 2}${y => 1, `${2, [await / 2]}`}`]: 1 } = 2;
+    let x: { [a ? async (x): any => `${1, a ? (y) : 2, await /[)]/g}` : 1]: 1 } = 3;
+    expect([await g()(), await h()()]).toEqual(["[)]", "[)][(]"]);
+    expect([v, w, x]).toEqual([1, 2, 3]);
+  });
 });
