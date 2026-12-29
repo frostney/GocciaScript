@@ -358,8 +358,8 @@ end;
 {$I Goccia.SandboxPrelude.inc}
 
 type
-  { Goccia.Modules's resolution as the hoister's resolver: a specifier resolves from Base, the test file's real path,
-    as the file's own imports do (ADR 0199) }
+  { Goccia.Modules's resolution as the hoister's resolver: a specifier resolves as it does in an import of the test
+    file, by the run's aliases, import map, packages and permissions, from Base, the file's real path (ADR 0199) }
   TMockResolver = class
     Base: UnicodeString;
     function Resolve(const ASpecifier: string; out AAddress, ARealPath: string): Boolean;
@@ -375,9 +375,16 @@ function TMockResolver.Resolve(const ASpecifier: string; out AAddress, ARealPath
 var Address: UnicodeString;
 begin
   Address := ResolveModuleSpecifier(UnicodeString(ASpecifier), Base);
+  { #0 first: a specifier that does not resolve, or that the run may not import. An import of it fails with that error
+    itself, and one the host made (SetResolveError) is not this resolution's to throw }
+  Result := (Address <> '') and (Address[1] <> #0);
+  if not Result then
+  begin
+    SetResolveError(VUndefined);
+    Exit;
+  end;
   AAddress := string(Address);
   ARealPath := string(HostRealFilePath(Address));
-  Result := AAddress <> '';
 end;
 
 threadvar
@@ -387,6 +394,8 @@ threadvar
   { the name the test file the mocks were hoisted from was compiled under, which each mock module is compiled under
     too: its factory stands at the line and column it was written at there (Goccia.Vitest.MockHoist) }
   MockSourceName: UnicodeString;
+  { the test file's real path, which a factory's import() and import.meta resolve from, as the rest of the file's do }
+  MockImportBase: UnicodeString;
   { the test file HoistTestMocks keeps for the next run's RunHoistedMocks, and its source }
   HoistFile: string;
   HoistSource: UnicodeString;
@@ -2512,6 +2521,7 @@ begin
   begin
     Exp := StrFromUnicode(Mock.Source);
     HostSourceDiagPath := MockSourceName;
+    HostSourceImportBase := MockImportBase;
     Exit(2);
   end;
   Factories := NativeModuleFactories;
@@ -3655,9 +3665,12 @@ begin
   Result := DenyResolution('read', ShownSpecifier(Spec), Suggestion);
 end;
 
+{ a virtual module at the address of a file that exists, which its configuration may not have meant; a vi.mock is there
+  to replace the file }
 procedure WarnVirtualShadow(const Key, Path: UnicodeString);
+var Mock: TMockModule;
 begin
-  if not IsAbsoluteFilePath(Path) or not HostFileExists(Path) then Exit;
+  if not IsAbsoluteFilePath(Path) or not HostFileExists(Path) or FindMock(Key, Mock) then Exit;
   if ShadowWarned = nil then ShadowWarned := TStringList.Create;
   if ShadowWarned.IndexOf(Key) >= 0 then Exit;
   ShadowWarned.Add(Key);
@@ -3757,7 +3770,11 @@ begin
   begin
     Candidate := ResolveRelativeVirtualAddress(Spec, Referrer);
     case LookupHostModuleKey(Candidate, Resolved) of
-      1: Exit(1);
+      1:
+      begin
+        NoteImportSpecifier(Resolved, Spec);
+        Exit(1);
+      end;
       -1: Exit(ResolveLookupFailed);
     end;
     { the module beside one the host supplied is the host's as well, never a file of the working directory }
@@ -3784,6 +3801,7 @@ begin
       1:
       begin
         WarnVirtualShadow(Resolved, Candidate);
+        NoteImportSpecifier(Resolved, Spec);
         Exit(1);
       end;
       -1: Exit(ResolveLookupFailed);
@@ -5789,38 +5807,38 @@ end;
 
 function RunHoistedMocks(const FileName: string): Boolean;
 var Lines: TStringList; R: TMockResolver; Mocks: TGocciaMockModules; I: Integer; Path: string; Source: UnicodeString;
-  Mock: TMockModule; SavedResolver: TModuleResolver;
+  Mock: TMockModule; Base: UnicodeString; SavedSpecifiers: TDictionary<UnicodeString, UnicodeString>;
 begin
   Result := True;
   if (HoistFile = '') or (HoistFile <> FileName) then Exit;
   Source := HoistSource;
   HoistFile := '';
   HoistSource := '';
-  { the file's specifiers resolve as they did when the hoisting ran before the run, with no host resolver }
-  SavedResolver := ProvidedResolver;
-  ProvidedResolver := nil;
   try
+    if not MentionsModuleMocks(Source) then Exit;
+    Lines := CreateFileTextLines(NormalizeNewlinesToLF(Source, @CheckCompileLimitsNow), @CheckCompileLimitsNow);
+    Path := ExpandHostFileName(FileName);
+    Base := HostRealFilePath(UnicodeString(Path));
+    if Base = '' then Base := UnicodeString(Path);
+    { a load error names a module by the first import of it, which a mock's specifier is not }
+    SavedSpecifiers := ImportSpecifiers;
+    ImportSpecifiers := nil;
+    R := TMockResolver.Create;
     try
-      if not MentionsModuleMocks(Source) then Exit;
-      Lines := CreateFileTextLines(NormalizeNewlinesToLF(Source, @CheckCompileLimitsNow), @CheckCompileLimitsNow);
-      Path := ExpandHostFileName(FileName);
-      R := TMockResolver.Create;
-      try
-        R.Base := HostRealFilePath(UnicodeString(Path));
-        if R.Base = '' then R.Base := UnicodeString(Path);
-        Mocks := CollectModuleMocks(Lines, Path, [ppJSX], R.Resolve);
-      finally
-        R.Free;
-        Lines.Free;
-      end;
-    except
-      on ECompileStopped do Exit(False);
+      R.Base := Base;
+      Mocks := CollectModuleMocks(Lines, Path, [ppJSX], R.Resolve);
+    finally
+      ImportSpecifiers.Free;
+      ImportSpecifiers := SavedSpecifiers;
+      R.Free;
+      Lines.Free;
     end;
-  finally
-    ProvidedResolver := SavedResolver;
+  except
+    on ECompileStopped do Exit(False);
   end;
   if Length(Mocks) = 0 then Exit;
   MockSourceName := UnicodeString(FileName);
+  MockImportBase := Base;
   if not Assigned(MockModules) then
   begin
     MockModules := TDictionary<UnicodeString, TMockModule>.Create(TSeededUnicodeStringComparer.Create);
@@ -6667,6 +6685,7 @@ begin
   MockFiles := nil;
   HoistFile := '';
   MockSourceName := '';
+  MockImportBase := '';
   HoistSource := '';
   ReportJson := '';
   ReportErr := '';
