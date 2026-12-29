@@ -627,8 +627,7 @@ begin
   { a rejection the file's top level leaves fails the file before its tests run }
   AEngine.FailOnUnhandledRejection := True;
   { the console of a parallel run, or under --silent or a JSON report, is not printed }
-  C.Capture.Capturing := IsJsonOutput;
-  C.Capture.Silent := FSilent.Present or FParallel;
+  C.Capture.Silent := FSilent.Present or FParallel or IsJsonOutput;
   if LogFileOpen then
     C.Capture.LogLine := HandleConsoleLog;
   AEngine.OnConsole := C.Capture.Emit;

@@ -341,19 +341,25 @@ begin
 end;
 
 procedure TGocciaSandboxRun.CaptureConsole(const AMethod, ALine: UnicodeString);
+const
+  RECORD_BYTES = 64;
 begin
+  { first, because it can set Silent, or raise: then the line is not kept }
   if Assigned(LogLine) then
     LogLine(AMethod, ALine);
-  if not Silent then
-    try
-      Output.Add(ALine);
-    except
-      on EOutOfMemory do
-      begin
-        FOutOfMemory := True;
-        raise;
-      end;
+  if Silent then
+    Exit;
+  { UTF-8 twice: in the list, and in the text that is made of it at the end }
+  Engine.ChargeHostMemory(2 * Int64(UTF8CharsLength(PWideChar(ALine), Length(ALine))) + RECORD_BYTES);
+  try
+    Output.Add(ALine);
+  except
+    on EOutOfMemory do
+    begin
+      FOutOfMemory := True;
+      raise;
     end;
+  end;
 end;
 
 { a path that left the sandbox root was clamped back into it: audited as a
