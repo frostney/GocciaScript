@@ -37,7 +37,7 @@ import {
   BENCHRUNNER,
 } from "./test-cli/binaries";
 import { canCapMemory, containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
-import { expectGrowsLinearly } from "./test-cli/growth";
+import { expectGrowsLinearly, GROWTH_FACTOR, GROWTH_ROUNDS } from "./test-cli/growth";
 import { assertPeakRssBelow, formatMib, type PeakRssRun, runWithPeakRss } from "./test-cli/rss";
 import { mkdtemp, clean } from "./test-cli/tmpdir";
 import { verifyModuleIdentity, verifyReloadedModuleRecord } from "./test-cli/module-identity";
@@ -2251,6 +2251,57 @@ console.log("BigInt texts, nested joins and formatToParts (time that follows the
       ].join("\n"),
       unit: "items", run: "call", runs: "calls",
     }, 500, { bound: 2.8, timeout });
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Classes of many private names (time that follows the count)...");
+{
+  // A class's private names were each checked against every name declared
+  // before them: by the parser's early-error check, the compiler's own, the
+  // compiler's list of the class's private keys and its match of each field
+  // with its element, so a class of n private names took time in n squared
+  // (test262's start-unicode-*-class tests declare some 8,000 in one class and
+  // took up to 8 s). Each module holds one class, imported once, so that each
+  // run compiles it. On x86-64 Linux the fixed engine gave 1.0 to 1.7 for
+  // fields, methods and getter and setter pairs, and the walks gave 6.9 or more.
+  const tmp = mkdtemp("goccia-private-names-");
+  try {
+    const mods = join(tmp, "mods");
+    mkdirSync(mods);
+    const small = 500;
+    const shapes: Record<string, (i: number) => string> = {
+      fields: (i) => `#p${i};`,
+      methods: (i) => `#m${i}() {}`,
+      "getter and setter pairs": (i) => `get #a${i}() { return 1; } set #a${i}(v) {}`,
+    };
+    for (const [shape, element] of Object.entries(shapes)) {
+      const files: Record<number, string[]> = {};
+      // the warm-up and GROWTH_FACTOR imports a round of the smaller size, one a round of the larger
+      for (const [size, copies] of [[small, 1 + GROWTH_ROUNDS * GROWTH_FACTOR], [small * GROWTH_FACTOR, GROWTH_ROUNDS]]) {
+        const text = `export class C {\n  ${Array.from({ length: size }, (_, i) => element(i)).join("\n  ")}\n}\n`;
+        files[size] = Array.from({ length: copies }, (_, copy) => {
+          const file = `${shape.replaceAll(" ", "-")}-${size}-${copy}.js`;
+          writeFileSync(join(mods, file), text);
+          return `./mods/${file}`;
+        });
+      }
+      expectGrowsLinearly(`a class of private ${shape}`, tmp, {
+        source: `const files = ${JSON.stringify(files)};
+const prepare = (size) => ({ files: files[size], next: 0 });
+const work = async (input) => {
+  const ns = await import(input.files[input.next]);
+  input.next = input.next + 1;
+  if (typeof new ns.C() !== "object") throw new Error("the class should construct");
+};`,
+        unit: "names",
+        run: "import",
+        runs: "imports",
+        args: [`--allow-read=${tmp}`],
+        async: true,
+      }, small, { bound: 3.4, timeout: 300_000 });
+    }
   } finally {
     clean(tmp);
   }
