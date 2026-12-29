@@ -115,8 +115,9 @@ type
   TGocciaTypeArgumentStarts = THashMap<Integer, TGocciaTypeArgumentUses>;
   TGocciaFunctionTypeGroups = THashMap<Integer, Boolean>;
   // For the computed keys that a type argument list has read, a destructuring
-  // pattern's or an object type's (SkipPatternKeyExpression): the source offset
-  // of the ']' by that of the '[', or -1 when the brackets hold no expression.
+  // pattern's or an object type's, or a type annotation, a pattern's that starts
+  // with `[name in` (SkipPatternKeyExpression): the source offset of the ']' by
+  // that of the '[', or -1 when the brackets hold no expression.
   TGocciaPatternKeys = THashMap<Integer, Integer>;
   // The regular expressions in such keys and the parts of their templates
   // after a substitution, each by the offset where the token before it ends,
@@ -340,10 +341,17 @@ type
       );
       TTypeBracketKinds = set of TTypeBracketKind;
       TTypeTokenSet = set of TGocciaTokenType;
+      // Whether a bracket stands in a parameter's binding pattern, once
+      // StandsInParameterPattern has looked.
+      TTypePatternPlace = (tppUnknown, tppOutside, tppInside);
       TTypeBracketEntry = record
         Kind: TTypeBracketKind;
         TokenIndex: Integer;
         AngleRun: Integer;
+        // How many member keys in brackets, `{ [k: T]: V }` or
+        // `{ [K in T]: V }`, it is or stands in.
+        KeyDepth: Integer;
+        PatternPlace: TTypePatternPlace;
       end;
       TTypeBracketStack = record
         Items: array of TTypeBracketEntry;
@@ -851,8 +859,8 @@ type
     // annotation, which the arrow probe counter leaves out
     // (ScannedGroupClose).
     FProbeUncounted: Boolean;
-    // What the type argument lists have read as computed keys
-    // (SkipPatternKeyExpression).
+    // What the type argument lists and, for keys that start with `[name in`,
+    // the type annotations have read as computed keys (SkipPatternKeyExpression).
     FPatternKeys: TGocciaPatternKeys;
     // How the tokens of those keys were lexed (DescribePatternKey).
     FPatternKeyGoals: TGocciaPatternKeyGoals;
@@ -1452,6 +1460,11 @@ type
     procedure RaiseUnexpectedTypeBracket(const AToken: TGocciaToken);
     procedure RaiseUnclosedTypeBracket(const AToken: TGocciaToken);
     procedure CheckUnclosedTypeBracket(const AStack: TTypeBracketStack);
+    function IsParameterModifier(const AToken: TGocciaToken): Boolean;
+    function StandsInParameterPattern(
+      const AStack: TTypeBracketStack): Boolean;
+    function IsPatternKeyExpression(const AStack: TTypeBracketStack;
+      const ABracketIndex: Integer): Boolean;
     function TryGetTypeExpressionStopTokens(const AStack: TTypeBracketStack;
       const AIndex, ALastIndex: Integer; const AUseLexer: Boolean;
       out AStopTokens: TTypeTokenSet): Boolean;
@@ -20616,8 +20629,10 @@ end;
 
 // Whether the `[` at ABracketIndex opens an index signature (`[key: T]`) or a
 // mapped type (`[K in T]`) rather than a computed property key. Shared by
-// TryGetTypeExpressionStopTokens and IsFunctionTypeParameterList so every
-// scanner classifies `[name :` and `[name in` the same way. Never raises.
+// TryGetTypeExpressionStopTokens and IsFunctionTypeParameterList. The first
+// goes on to ask IsPatternKeyExpression whether a `[name in` starts a
+// parameter's computed key after all; the second does not, so that an arrow
+// function's own return type `({ [K in Keys]: V })` stays a type. Never raises.
 function TGocciaParser.IsIndexOrMappedMemberStart(const ABracketIndex,
   ALastIndex: Integer): Boolean;
 begin
@@ -20682,6 +20697,15 @@ begin
   end;
   Items[Count].Kind := ABracket;
   Items[Count].TokenIndex := ATokenIndex;
+  Items[Count].PatternPlace := tppUnknown;
+  if Count = 0 then
+    Items[Count].KeyDepth := 0
+  else
+  begin
+    Items[Count].KeyDepth := Items[Count - 1].KeyDepth;
+    if (ABracket = tbkBracket) and (Items[Count - 1].Kind = tbkBraceKey) then
+      Inc(Items[Count].KeyDepth);
+  end;
   if ABracket in [tbkTypeArguments, tbkTypeParameters] then
   begin
     if Count > 0 then
@@ -20958,13 +20982,141 @@ begin
   AStack.SetMemberTypeOpen(False);
 end;
 
+// Whether AToken is a word TypeScript reads as a modifier before a parameter,
+// `(public x)`.
+function TGocciaParser.IsParameterModifier(const AToken: TGocciaToken): Boolean;
+begin
+  case AToken.TokenType of
+    gttStatic, gttIn, gttExport:
+      Result := True;
+    gttIdentifier:
+      Result := (AToken.Lexeme = KEYWORD_PUBLIC) or
+        (AToken.Lexeme = KEYWORD_PRIVATE) or
+        (AToken.Lexeme = KEYWORD_PROTECTED) or
+        (AToken.Lexeme = KEYWORD_READONLY) or
+        (AToken.Lexeme = KEYWORD_OVERRIDE) or
+        (AToken.Lexeme = KEYWORD_ABSTRACT) or
+        (AToken.Lexeme = KEYWORD_DECLARE) or
+        (AToken.Lexeme = KEYWORD_ASYNC) or
+        (AToken.Lexeme = KEYWORD_ACCESSOR) or
+        (AToken.Lexeme = KEYWORD_OUT);
+  else
+    Result := False;
+  end;
+end;
+
+// Whether the innermost bracket of AStack, a '{' in key position, can be a
+// parameter's binding pattern or one nested in it: `({`, `(x, {`, `(...{`,
+// `(public {`, `([{`, `({ a: {`. The '(' may still open a parenthesized type,
+// which only the tokens after its ')' tell. Each bracket on the way keeps the
+// answer, so nested patterns do not walk the same brackets again.
+function TGocciaParser.StandsInParameterPattern(
+  const AStack: TTypeBracketStack): Boolean;
+var
+  I, Known: Integer;
+  BeforeToken: TGocciaToken;
+  Before: TGocciaTokenType;
+  Place: TTypePatternPlace;
+begin
+  Place := tppUnknown;
+  I := AStack.Count - 1;
+  while Place = tppUnknown do
+  begin
+    if I < 1 then
+      Place := tppOutside
+    else if AStack.Items[I].PatternPlace <> tppUnknown then
+      Place := AStack.Items[I].PatternPlace
+    else
+    begin
+      BeforeToken := FTokens[AStack.Items[I].TokenIndex - 1];
+      Before := BeforeToken.TokenType;
+      case AStack.Items[I - 1].Kind of
+        tbkParenthesis:
+          if (Before in [gttLeftParen, gttComma, gttSpread]) or
+             IsParameterModifier(BeforeToken) then
+            Place := tppInside
+          else
+            Place := tppOutside;
+        tbkBracket:
+          if not (Before in [gttLeftBracket, gttComma, gttSpread]) then
+            Place := tppOutside;
+        tbkBraceType:
+          if Before <> gttColon then
+            Place := tppOutside;
+      else
+        Place := tppOutside;
+      end;
+      if Place = tppUnknown then
+        Dec(I);
+    end;
+  end;
+  for Known := Max(I, 0) to AStack.Count - 1 do
+    AStack.Items[Known].PatternPlace := Place;
+  Result := Place = tppInside;
+end;
+
+// Whether the `[name in` at ABracketIndex starts a parameter's computed key,
+// `({ [a in b < c]: z }) => T`, and no mapped type's: it stands in a binding
+// pattern, and what its brackets hold is a whole expression. As in TypeScript,
+// any other key in a pattern's place, `({ [K in keyof T]: V })`, is a mapped
+// type's. SkipPatternKeyExpression remembers the answer, so each pass over the
+// same tokens gets the same one. Raises only inside a key being scanned, for a
+// broken key (EndsOutermostList).
+//
+// The brackets of a key that turns out to be a mapped type's are read again as
+// types, and so are the keys in them. Past MAX_ENCLOSING_KEYS such brackets
+// around it a key is taken for a mapped type's without a look, which bounds how
+// often the same text is read, however deep the keys nest.
+function TGocciaParser.IsPatternKeyExpression(const AStack: TTypeBracketStack;
+  const ABracketIndex: Integer): Boolean;
+const
+  MAX_ENCLOSING_KEYS = 8;
+var
+  Offset, SavedCurrent, SavedDepth: Integer;
+  SavedLexer: TGocciaLexerCheckpoint;
+begin
+  if (FTokens[ABracketIndex + 2].TokenType <> gttIn) or
+     not StandsInParameterPattern(AStack) then
+    Exit(False);
+  if AStack.Items[AStack.Count - 1].KeyDepth > MAX_ENCLOSING_KEYS then
+  begin
+    Offset := FTokens[ABracketIndex].Span.StartOffset;
+    if not Assigned(FPatternKeys) then
+      FPatternKeys := TGocciaPatternKeys.Create;
+    if not FPatternKeys.ContainsKey(Offset) then
+      FPatternKeys.Add(Offset, -1);
+  end;
+  SavedCurrent := FCurrent;
+  SavedDepth := FNestingDepth;
+  if Assigned(FLexer) then
+    SavedLexer := FLexer.CreateCheckpoint;
+  FCurrent := ABracketIndex;
+  try
+    Result := SkipPatternKeyExpression(AStack.Count);
+  except
+    // A lexer error, or a template literal past the nesting limit, which leaves
+    // the levels it entered open. The key is a mapped type's then, whose reader
+    // reports what is wrong with it.
+    on E: TGocciaSyntaxError do
+    begin
+      if EndsOutermostList(E) then
+        raise;
+      FNestingDepth := SavedDepth;
+      Result := False;
+    end;
+  end;
+  FCurrent := SavedCurrent;
+  if not Result and Assigned(FLexer) then
+    FLexer.RestoreCheckpoint(SavedLexer);
+end;
+
 // Recognises the two places inside type syntax that hold an expression rather
 // than a type: a computed property key (`[expr]` at member-key position inside
 // an object type or object binding pattern, excluding index signatures, mapped
-// types and empty `[]`) and a parameter or destructuring default (`= expr`
-// directly inside `(...)`, `[...]` or `{...}`, never `<T = DefaultType>` or a
-// top-level `=`). Returns the tokens that end the expression at depth 0.
-// Never raises.
+// types (IsPatternKeyExpression) and empty `[]`) and a parameter or
+// destructuring default (`= expr` directly inside `(...)`, `[...]` or `{...}`,
+// never `<T = DefaultType>` or a top-level `=`). Returns the tokens that end
+// the expression at depth 0. Raises only as IsPatternKeyExpression does.
 function TGocciaParser.TryGetTypeExpressionStopTokens(
   const AStack: TTypeBracketStack; const AIndex, ALastIndex: Integer;
   const AUseLexer: Boolean; out AStopTokens: TTypeTokenSet): Boolean;
@@ -20997,7 +21149,8 @@ begin
         else
           NextGoal := glgInputElementDiv;
         EnsureToken(AIndex + 2, NextGoal);
-        if IsIndexOrMappedMemberStart(AIndex, FTokens.Count - 1) then
+        if IsIndexOrMappedMemberStart(AIndex, FTokens.Count - 1) and
+           not IsPatternKeyExpression(AStack, AIndex) then
           Exit;
       end;
     end
@@ -21006,7 +21159,8 @@ begin
       if (AIndex + 1 > ALastIndex) or (AIndex + 1 >= FTokens.Count) or
          (FTokens[AIndex + 1].TokenType = gttRightBracket) then
         Exit;
-      if IsIndexOrMappedMemberStart(AIndex, ALastIndex) then
+      if IsIndexOrMappedMemberStart(AIndex, ALastIndex) and
+         not IsPatternKeyExpression(AStack, AIndex) then
         Exit;
     end;
     AStopTokens := [gttRightBracket];
@@ -22732,7 +22886,16 @@ begin
       else
       begin
         if AUseLexer then
+        begin
           AdvanceScanLexicalState(ScanState, TokenType);
+          // `void` as a type is complete, so a '/' after it divides.
+          if (TokenType = gttVoid) and
+             (InAssertionType or (WasInReturnType and InReturnType)) then
+          begin
+            ScanState.NeedsOperand := False;
+            ScanState.PreviousWasCompleteOperand := True;
+          end;
+        end;
 
         // Every stop test and type-state transition runs at LocalStack.Count = 0
         // (or OpenAngleRun > 0), and the brackets in the group pair up inside
@@ -22760,11 +22923,13 @@ begin
           gttIncrement, gttDecrement:
             NeedsOperand := WasNeedsOperand or (not Assigned(PreviousToken)) or
               HasLineTerminatorBetween(PreviousToken, Token);
-          // In a return type `void` is the type, which is complete, not the
-          // operator that waits for its operand: the '{' after
-          // `function (): void` opens the function's body (#3542).
+          // In a return type or an asserted type `void` is the type, which is
+          // complete, not the operator that waits for its operand: the '{'
+          // after `function (): void` opens the function's body (#3542). In
+          // `b.void` it is a property's name.
           gttVoid:
-            NeedsOperand := not (WasInReturnType and InReturnType);
+            NeedsOperand := not (PreviousWasDot or InAssertionType or
+              (WasInReturnType and InReturnType));
         else
           // Where a type starts in a return type, `keyof`, `unique` and
           // `readonly` are type operators, as TypeScript reads them
@@ -23884,27 +24049,6 @@ const
 var
   I: Integer;
   HasModifier, HasSpread, IsThisParameter: Boolean;
-
-  function IsParameterModifier(const AToken: TGocciaToken): Boolean;
-  begin
-    case AToken.TokenType of
-      gttStatic, gttIn, gttExport:
-        Result := True;
-      gttIdentifier:
-        Result := (AToken.Lexeme = KEYWORD_PUBLIC) or
-          (AToken.Lexeme = KEYWORD_PRIVATE) or
-          (AToken.Lexeme = KEYWORD_PROTECTED) or
-          (AToken.Lexeme = KEYWORD_READONLY) or
-          (AToken.Lexeme = KEYWORD_OVERRIDE) or
-          (AToken.Lexeme = KEYWORD_ABSTRACT) or
-          (AToken.Lexeme = KEYWORD_DECLARE) or
-          (AToken.Lexeme = KEYWORD_ASYNC) or
-          (AToken.Lexeme = KEYWORD_ACCESSOR) or
-          (AToken.Lexeme = KEYWORD_OUT);
-    else
-      Result := False;
-    end;
-  end;
 
   function IsBindingIdentifier(const ATokenType: TGocciaTokenType): Boolean;
   begin
@@ -25201,16 +25345,17 @@ begin
 end;
 
 // Steps over a computed key in a type argument list, a destructuring
-// pattern's or an object type's, `[a + b]`, from its '[' past its ']'. False
-// when the brackets do not hold one expression, as TypeScript's parser reads
-// it there.
+// pattern's or an object type's, `[a + b]`, or a pattern's that starts with
+// `[name in` in a type annotation (IsPatternKeyExpression), from its '[' past
+// its ']'. False when the brackets do not hold one expression, as TypeScript's
+// parser reads it there.
 //
-// The key is ADepth levels deep in the list, and a list inside the key goes on
-// counting from there. That list can hold such a key again, and a list may be
-// read more than once, so what a key was read as is remembered, and keys
-// inside keys do not multiply the work. As in SkipTypeArgumentList, a key is
-// none until it is read, so one that a lexer error or the nesting limit ends
-// stays none.
+// The key is ADepth levels deep in the list or the annotation, and a list
+// inside the key goes on counting from there. That list can hold such a key
+// again, and a list may be read more than once, so what a key was read as is
+// remembered, and keys inside keys do not multiply the work. As in
+// SkipTypeArgumentList, a key is none until it is read, so one that a lexer
+// error or the nesting limit ends stays none.
 //
 // A key in another that no reading gets past, one a lexer error ends or that
 // is broken (KeyIsBroken), ends the reading of the outermost list at once

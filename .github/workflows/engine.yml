@@ -270,13 +270,15 @@ jobs:
       - name: Set up lwpt
         uses: ./.github/actions/setup-lwpt
 
+      # Before any build, since a build brings them up to date itself
+      - name: Check the C interface's files
+        run: ./scripts/library/generate-interface.pas --check
+
       - name: Build the engine, GocciaRunner, GocciaBundler and GocciaFuzzHarness
         run: lwpt build --mode release engine runner bundler fuzzharness
 
       - name: Build the shared library and use it from C
-        # lwpt brings the header and the export list up to date itself, so they are compared before it runs
         run: |
-          ./scripts/library/generate-interface.pas --check
           lwpt build --mode release goccia
           scripts/library/library-test.sh build/engine/goccia
 
@@ -908,6 +910,13 @@ jobs:
           scripts/engine/unit-fpc.sh engine \
             -obuild/module-read-default-test scripts/engine/module-read-default-test.pas
           timeout 60 build/module-read-default-test
+
+      - name: A module entry runs again under its file name, and each run evaluates what it is given
+        run: |
+          scripts/engine/unit-fpc.sh engine \
+            -obuild/module-again-test scripts/engine/module-again-test.pas
+          timeout 120 build/module-again-test
+          GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=64 timeout 300 build/module-again-test
 
       - name: An embedder's unrestricted profile runs and compiles the whole language without its switches set
         run: |
