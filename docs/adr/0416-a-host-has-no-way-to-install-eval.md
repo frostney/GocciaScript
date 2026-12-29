@@ -21,12 +21,14 @@ not bind that one. Code that works on the engine's own units instead, as the tes
 What holds today:
 
 - **`eval`** — the engine creates every realm with it, and the host that `TGocciaEngine` installs deletes the global
-  before a script runs: `source/engine/prelude/host.js` in the first realm, `CLIRealmInit` (`Goccia.HostAPI`) in each
-  later one. A `ShadowRealm`'s realm therefore has none either, which replaces ADR 0179's rule that a child gets `eval`
-  when its creator enabled it. The test262 host (`Goccia.Test262`) runs without that set-up, so its realms keep `eval`.
-- **`Function()`** — a host turns it on with `Profile.FunctionCtor`. While it is off, the constructor is there and
-  throws a `TypeError`.
-- **`ShadowRealm`** — a host installs the global with `Profile.ShadowRealm`. While it is off, the global is absent.
+  before a script runs, whatever the profile: `source/engine/prelude/host.js` in the first realm, `CLIRealmInit`
+  (`Goccia.HostAPI`) in each later one. A `ShadowRealm`'s realm therefore has none either, which replaces ADR 0179's
+  rule that a child gets `eval` when its creator enabled it. The test262 host (`Goccia.Test262`) runs without that
+  set-up, so its realms keep `eval`.
+- **`Function()`** — a host turns it on with `Profile.FunctionCtor`, or with the whole language by
+  `Profile.Restricted` False. While it is off, the constructor is there and throws a `TypeError`.
+- **`ShadowRealm`** — a host installs the global with `Profile.ShadowRealm`, which `Profile.Restricted` does not
+  change. While it is off, the global is absent.
 
 ## Consequences
 

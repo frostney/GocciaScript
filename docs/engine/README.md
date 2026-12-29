@@ -399,7 +399,7 @@ prints its console output and its failure, but no banner and no `--print` value,
 GocciaRunner also leaves the failure out.
 
 `--audit-log` opens each engine's events with `capabilities.effective`. Then come the decisions of the Function
-constructor, a ShadowRealm, `eval` and a `node_modules` grant, each at the script's call site. An event that cannot
+constructor, a ShadowRealm and a `node_modules` grant, each at the script's call site. An event that cannot
 be written ends the run past every handler with `Fatal error: capability audit delivery failed: ...`.
 
 ### FFI
