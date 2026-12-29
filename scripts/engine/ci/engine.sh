@@ -478,16 +478,16 @@ scripts/engine/unit-fpc.sh engine \
 timeout 120 build/consecutive-engines-gcstress-test
 STEP
 
-step "The engine's own clock is what a mocked one is laid over, and a mock ends with its engine" <<'STEP'
-scripts/engine/unit-fpc.sh engine \
-  -obuild/host-clock-test scripts/engine/host-clock-test.pas
-timeout 60 build/host-clock-test
-STEP
-
 step "A deterministic engine's default locale is en-US, and every other engine's the machine's, in one process" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/default-locale-test scripts/engine/default-locale-test.pas
 LC_ALL=de_DE.UTF-8 timeout 60 build/default-locale-test de-DE
+STEP
+
+step "The engine's own clock is what a mocked one is laid over, and a mock ends with its engine" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/host-clock-test scripts/engine/host-clock-test.pas
+timeout 60 build/host-clock-test
 STEP
 
 # scripts/engine/engine-image-test.pas: the main thread holds the JIT, so its clones must compile the hot
