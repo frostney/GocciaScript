@@ -14,12 +14,13 @@ unit Goccia.Test262.Corrections;
   A correction goes through `git apply`, the tool that applies it in the
   suite's own checkout, so a test that imports another file of the suite sees
   that file corrected too. Applying is idempotent: a correction an earlier
-  run applied is left as it is. One that neither applies nor is already there
-  in full stops the run, because the pinned test has changed under it or only
-  a part of an earlier run's correction is left, and so does one
-  the checkout's own commit already has, because the pin has taken its
-  change in: either way the patch is due to be deleted. Runners started at
-  once on one suite take turns, under a lock named after its physical path. }
+  run applied is left as it is. One the checkout's own commit already has
+  stops the run, because the pin has taken its change in, and so does one that
+  neither applies nor is there in full, because the pinned test has changed
+  under it: either way the patch is due to be deleted. The second also happens
+  when only a part of an earlier run's correction is left in the checkout; the
+  suite then has to be restored, and the patch stays. Runners started at once
+  on one suite take turns, under a lock named after its physical path. }
 
 interface
 
@@ -424,14 +425,21 @@ begin
   end;
   if RunGitApply(ASuite, AName, ['--check', '--reverse'], APatch, [],
      ReverseOutput) <> 0 then
+  begin
+    { one of the two names every file of the patch when a few files differ:
+      the shorter one names those }
+    if Length(ReverseOutput) < Length(Output) then
+      Output := ReverseOutput;
     raise ETest262Correction.CreateFmt(
       'the test262 correction %s does not apply to the suite at %s, and it ' +
       'is not there in full: the suite has changed what it corrects, or ' +
-      'holds a part of an earlier run''s correction. `git stash -u` in the ' +
-      'suite clears such a part. If the pin in ' +
+      'holds a part of an earlier run''s correction. To clear such a part, ' +
+      'run `git stash -u` in the suite when it is a git checkout of its own, ' +
+      'and unpack the suite again when it is not. If the pin in ' +
       'scripts/test262-suite-sha.txt now includes the change it makes, ' +
       'delete it from scripts/test262-patches. git said: %s',
       [AName, ASuite, Trim(Output)]);
+  end;
   { the working tree has it and the commit does not: an earlier run's }
   Result := tcoAlreadyApplied;
 end;

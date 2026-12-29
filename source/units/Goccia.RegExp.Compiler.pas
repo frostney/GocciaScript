@@ -328,7 +328,12 @@ type
   end;
 
 const
-  MAX_CHAR_RANGES = 2048;
+  // The ranges a class holds while it is read, before overlapping ones are
+  // merged: past them AddRange and AddClassRange drop a range and a property
+  // raises. A new Unicode version adds ranges to every property, so keep room:
+  // [\p{L}\p{N}\p{Z}\p{RGI_Emoji}] has 2,052 in Unicode 18.0.0. No recursive
+  // routine keeps an array of this size on the stack.
+  MAX_CHAR_RANGES = 4096;
 
 procedure NormalizeRanges(var ARanges: array of TRegExpCharRange;
   var ARangeCount: Integer); forward;

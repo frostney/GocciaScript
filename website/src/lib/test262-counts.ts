@@ -15,7 +15,7 @@ export type Test262TestCounts = { passed: number; total: number };
 
 /** What the figures count, as the dashboard and its Markdown view explain it. */
 export const TEST262_COUNT_NOTE =
-  "A test is one file of the suite. Most run twice, once non-strict and once strict, and a test passes when every run it had passed. Nothing is skipped: a test that needs a feature GocciaScript lacks runs and fails.";
+  "A test is one file of the suite. Most run twice, once non-strict and once strict, and a test passes when every run it had passed. Nothing is skipped: a test that needs a feature GocciaScript lacks runs and fails. The runner first corrects the few tests that contradict the current specification or expect an older Unicode version.";
 
 /** A count to show, with what it counts. `runs` only for a report that ran both
  *  modes and was published without its test counts. */
