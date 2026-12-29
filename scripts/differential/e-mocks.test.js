@@ -95,6 +95,23 @@ describe("mock semantics (vitest-documented behavior)", () => {
     vi.restoreAllMocks();
     expect(o.size).toBe(1);
   });
+  test("a getter spy lies over a data property, its own or inherited", () => {
+    const base = { size: 1 };
+    for (const o of [base, Object.create(base), Object.create(Object.create(base))]) {
+      vi.spyOn(o, "size", "get").mockReturnValue(2);
+      expect(o.size).toBe(2);
+      vi.restoreAllMocks();
+      expect(o.size).toBe(1);
+    }
+  });
+  test("a setter spy lies over a data property from further up", () => {
+    const o = Object.create(Object.create({ size: 1 }));
+    const s = vi.spyOn(o, "size", "set");
+    o.size = 3;
+    expect(s).toHaveBeenCalledWith(3);
+    vi.restoreAllMocks();
+    expect(o.size).toBe(1);
+  });
   test("a vi.fn that is spied on stays the mock it is", () => {
     const bare = vi.fn();
     expect(vi.spyOn({ bare }, "bare")).toBe(bare);

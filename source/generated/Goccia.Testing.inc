@@ -4631,6 +4631,8 @@ const
     '        let d = desc;'#10 +
     '        for (let o = ObjectGetPrototypeOf(obj); d === undefined && o !== null; o = ObjectGetPrototypeOf(o))'#10 +
     '          d = getOwnPropertyDescriptor(o, key);'#10 +
+    '        // a data property: its value and writable cannot stand beside a getter or setter'#10 +
+    '        if (d !== undefined && ObjectPrototypeHasOwnProperty(d, ''value'')) d = { __proto__: null, enumerable: d.enumerable };'#10 +
     '        const orig = d !== undefined && ObjectPrototypeHasOwnProperty(d, access) ? d[access] : undefined;'#10 +
     '        if (stays !== undefined && stays(orig)) return orig;'#10 +
     '        const m = orig === undefined ? mock() : spy(orig);'#10 +

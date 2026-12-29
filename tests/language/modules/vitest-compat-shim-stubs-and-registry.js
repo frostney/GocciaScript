@@ -166,6 +166,32 @@ describe("vi mock registry", () => {
     expect(reader.size).toBe(1);
   });
 
+  test.each([
+    ["its own", (base) => base],
+    ["inherited", (base) => Object.create(base)],
+    ["from further up", (base) => Object.create(Object.create(base))],
+  ])("a getter spy lies over a data property that is %s", (_, make) => {
+    const target = make({ size: 1 });
+    vi.spyOn(target, "size", "get").mockReturnValue(2);
+
+    expect(target.size).toBe(2);
+
+    vi.restoreAllMocks();
+
+    expect(target.size).toBe(1);
+  });
+
+  test("a setter spy lies over a data property from further up", () => {
+    const target = Object.create(Object.create({ size: 1 }));
+    const size = vi.spyOn(target, "size", "set");
+
+    target.size = 3;
+
+    expect(size).toHaveBeenCalledWith(3);
+    vi.restoreAllMocks();
+    expect(target.size).toBe(1);
+  });
+
   test("a vi.fn that is spied on stays the mock it is", () => {
     const bare = vi.fn(() => "bare");
     const holder = { bare };
