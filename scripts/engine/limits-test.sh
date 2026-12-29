@@ -655,6 +655,10 @@ print("const call = () => { if (i < lazy.length) try { const f = lazy[i++]; if (
 print("  catch (e) { names.add(e.name); } };")
 print("const down = () => { try { [1].forEach(down); } catch {} call(); };")
 print("down(); console.log(i, [...names].join());")')" "$kib"
+  # a pattern's classes compile without the native stack paying for the ranges a class can hold: on their own, and on
+  # the way back from the bottom of a recursion, where compiling may throw but does not end the process
+  check_small_stack "regexp-classes-$kib" 'compiled;done' \
+    'const classes = [["[\\d]", ""], ["[\\W]", "iu"], ["\\W", "iu"], ["\\s", ""], ["\\p{L}", "u"], ["[^\\P{L}]", "iu"], ["[\\p{L}--[^a-z]]", "v"], ["[\\p{L}&&\\P{Lu}]", "iv"]]; let n = 0; const compile = () => { for (const [source, flags] of classes) new RegExp(source + "|" + n++, flags); }; compile(); let left = 60; const down = () => { try { [1].forEach(down); } catch {} if (left-- > 0) try { compile(); } catch (e) { if (e.name !== "RangeError" && e.name !== "SyntaxError") throw e; } }; down(); console.log("compiled;done");' "$kib"
 done
 
 # a file that does not exist, or none: an error and its exit status, not an unhandled exception

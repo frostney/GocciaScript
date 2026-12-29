@@ -583,11 +583,25 @@ function CompileStopDue(ReadClock: Boolean): Boolean;
 { on a host without threads (HostPlatform.inc), the timer's work: Interrupt set and the frame bound dropped once the
   deadline has passed; nothing where a timer thread does it }
 procedure PollDeadline;
-{ the run's deadline paused while the host runs something of its own (a sandbox's nested run,
-  which the remaining time bounds): LimitsSuspend returns the milliseconds left (0: no deadline), LimitsResume
-  starts that much again }
-function LimitsSuspend: Int64;
+{ the run's deadline paused while the host waits or runs something of its own: LimitsSuspend returns the milliseconds
+  left (0: no deadline), LimitsResume starts that much again. An end that LimitEndsBy set is never moved: it stops the
+  run as it resumes, and with AEndHolds, for a wait that takes as long as it likes, it stays in force meanwhile }
+function LimitsSuspend(AEndHolds: Boolean = False): Int64;
 procedure LimitsResume(Ms: Int64);
+{ the instructions left under the instruction limit in force, -1 without one: the shared budget's (LimitBudget), else
+  the engine's own }
+function LimitInstructionsLeft: Int64;
+{ the shared budget in force, nil for none }
+function LimitBudget: IGocciaInstructionBudget;
+{ what Budget, which the budget in force is or charges, has counted, without the units the engine holds in reserve }
+function LimitCountOf(const Budget: IGocciaInstructionBudget): QWord;
+{ the run ends at AEndsBy, a tick of GetTickMilliseconds, whatever its deadline becomes until LimitsDisarm
+  (LimitsSuspend, LimitsSetDeadline). One that has passed is fired at once }
+procedure LimitEndsBy(AEndsBy: QWord);
+{ takes Units off the engine's own instruction limit in force, for an engine that runs inside its call, and gives back
+  what that one did not use. A limit that has fewer left is spent: the run ends at its next instruction }
+procedure LimitSetAside(Units: Int64);
+procedure LimitGiveBack(Units: Int64);
 { a test's deadline (GocciaTestRunner's --test-timeout): the run's timer set to fire Ms from now, made when the run
   has none (LimitsDropTimer removes it again), the instruction budget left as it is; ClearTimeoutAbort ends a
   timeout's abort, or a timer that fired before it was seen, so the run goes on. A memory refusal still waiting for
@@ -1164,6 +1178,8 @@ type
     timer thread does }
   TLimitTimer = class
     Deadline: QWord;
+    { the run's own deadline, and the end that Deadline is never past, 0 for none (LimitEndsBy) }
+    Own, EndsBy: QWord;
     { the deadline it last fired at }
     Fired: QWord;
     PInterrupt: PLongInt;
@@ -1182,6 +1198,9 @@ type
     { set by the engine's thread, which then wakes this one: the thread ends }
     Stopping: Boolean;
     Deadline: QWord;
+    { the engine thread's alone: the run's own deadline, and the end that Deadline is never past, 0 for none
+      (LimitEndsBy) }
+    Own, EndsBy: QWord;
     { the deadline last fired, by this thread or by the engine's: this thread then waits for a new one
       (LimitsSetDeadline) rather than exit }
     Fired: QWord;
@@ -1842,7 +1861,9 @@ begin
   T.PInterrupt := @Interrupt;
   T.PFrameLimit := @FrameLimit;
   {$IFNDEF GOCCIA_NO_THREADS}T.Lag := LimitTimerHoldBackMs;{$ENDIF}
-  T.Deadline := GetTickMilliseconds + QWord(Ms);
+  T.EndsBy := 0;
+  T.Own := GetTickMilliseconds + QWord(Ms);
+  T.Deadline := T.Own;
 end;
 
 {$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
@@ -1955,12 +1976,14 @@ end;
   timer thread makes its stores only with the lock held and only for a deadline it then finds unchanged. So with
   the lock held here, a fire for the old deadline has either landed, and EndsAbort clears it, or will never be made;
   and a fire for the new deadline, which waits for the lock, comes after the clear and is not lost to it (ADR 0285).
-  The timer thread holds the lock only for a few reads and stores }
-procedure MoveLimitTimer(NewDeadline: QWord; EndsAbort: Boolean);
-{$IFNDEF GOCCIA_NO_THREADS}
-var Since: QWord; Sooner: Boolean;
-{$ENDIF}
+  The timer thread holds the lock only for a few reads and stores. The deadline is the run's own, and the timer's is
+  not past the end that the run has (LimitEndsBy), unless PastEnd says so }
+procedure MoveLimitTimer(NewDeadline: QWord; EndsAbort: Boolean; PastEnd: Boolean = False);
+var EndsBy: QWord; {$IFNDEF GOCCIA_NO_THREADS}Since: QWord; Sooner: Boolean;{$ENDIF}
 begin
+  LimitTimer.Own := NewDeadline;
+  EndsBy := LimitTimer.EndsBy;
+  if (EndsBy > 0) and (NewDeadline > EndsBy) and not PastEnd then NewDeadline := EndsBy;
   {$IFNDEF GOCCIA_NO_THREADS}
   LockLimitTimer(LimitTimer);
   {$ENDIF}
@@ -2685,19 +2708,81 @@ begin
   Result := CompileStopDue(False);
 end;
 
-function LimitsSuspend: Int64;
+function LimitsSuspend(AEndHolds: Boolean): Int64;
+var Now_: QWord;
 begin
   Result := 0;
   if LimitTimer = nil then Exit;
-  Result := LimitRemainingMs;
+  PollLimitTimer;
+  Now_ := GetTickMilliseconds;
+  { what is left of the run's own deadline, not of a sooner end }
+  if LimitTimer.Own > Now_ then Result := LimitTimer.Own - Now_ else Result := 1;
   { a day out: the timer wakes then and waits again }
-  MoveLimitTimer(GetTickMilliseconds + 86400000, False);
+  MoveLimitTimer(Now_ + 86400000, False, not AEndHolds);
 end;
 
 procedure LimitsResume(Ms: Int64);
 begin
   if (LimitTimer = nil) or (Ms <= 0) then Exit;
   MoveLimitTimer(GetTickMilliseconds + QWord(Ms), False);
+end;
+
+function LimitInstructionsLeft: Int64;
+var Count: QWord; Limit: Int64;
+begin
+  if SharedInstructionBudget <> nil then Exit(InstructionBudgetLeft(SharedInstructionBudget));
+  if not InstrCounted then Exit(-1);
+  Limit := InstrMax;
+  if Limit <= 0 then Exit(-1);
+  if not ReadInstructionCount(Count) then Exit(-1);
+  if Count >= QWord(Limit) then Exit(0);
+  Result := Limit - Int64(Count);
+end;
+
+function LimitBudget: IGocciaInstructionBudget;
+begin
+  Result := SharedInstructionBudget;
+end;
+
+function LimitCountOf(const Budget: IGocciaInstructionBudget): QWord;
+var Left: Int64;
+begin
+  Left := 0;
+  if SharedInstructionBudget <> nil then Left := InstrLeft;
+  if Left > 0 then Result := Budget.CountWithout(QWord(Left)) else Result := Budget.Count;
+end;
+
+procedure LimitEndsBy(AEndsBy: QWord);
+var T: TLimitTimer;
+begin
+  T := LimitTimer;
+  if T = nil then Exit;
+  T.EndsBy := AEndsBy;
+  if T.Deadline > AEndsBy then MoveLimitTimer(T.Own, False);
+  FireLimitTimerIfDue;
+end;
+
+procedure LimitSetAside(Units: Int64);
+begin
+  if SharedInstructionBudget <> nil then Exit;
+  if InstrCounted then ChargeInstructions(QWord(Units));
+end;
+
+procedure LimitGiveBack(Units: Int64);
+begin
+  { a limit that was spent meanwhile stays spent }
+  if SharedInstructionBudget <> nil then Exit;
+  if not InstrCounted then Exit;
+  if InstrLeft < 0 then Exit;
+  {$IFDEF GOCCIA_NO_THREADS}
+  { the local units stay few, so that the deadline is looked at }
+  if DeadlinePolled then
+  begin
+    Inc(InstrBank, Units);
+    Exit;
+  end;
+  {$ENDIF}
+  Inc(InstrLeft, Units);
 end;
 
 { a call that found the frames full: the abort of a spent limit, else PushBytecodeFrame's RangeError }
@@ -2960,7 +3045,7 @@ begin
   if SharedBudget <> nil then
   begin
     { the first charge takes a reserve }
-    InstrMax := SharedBudget.Limit;
+    InstrMax := InstructionBudgetLimit(SharedBudget);
     InstrCounted := True;
     InstrLeft := 0;
   end

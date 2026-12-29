@@ -596,11 +596,10 @@ rules for copy targets, entries, and write-back are in
 
 ## Shared Library
 
-`lwpt build goccia` builds the engine as a shared library for programs in other languages. It is a test bed for
-[#823](https://github.com/frostney/GocciaScript/issues/823), not a product: it has the part of
-[its C interface](../source/library/goccia.h) that shows how a program calls it,
-[#865](https://github.com/frostney/GocciaScript/issues/865) adds the rest, and no release or nightly contains the
-library. To embed the engine today, use its [Pascal API](embedding.md).
+`lwpt build goccia` builds the engine as a shared library for programs in other languages. It has every
+function of [its C interface](../source/library/goccia.h) but those for files in memory, and no release or nightly
+contains it yet; [#865](https://github.com/frostney/GocciaScript/issues/865) adds both. To embed the engine today, use
+its [Pascal API](embedding.md).
 
 ```bash
 lwpt build --mode release goccia           # build/library/libgoccia.so, libgoccia.dylib or goccia.dll
@@ -612,7 +611,8 @@ scripts/library/library-test.sh            # use it from C; needs cc, or the com
 - **Other targets.** `FPC_TARGET_CPU` and `FPC_TARGET_OS` select one, as for the programs.
 - **Exports.** They are generated from the interface's one definition, which `lwpt build` does first ([The C Interface's Definition](contributing/library-interface.md)). The host gets its floating-point settings back from every call, no exception leaves the library, and freeing a thread's last engine frees everything the library keeps for that thread. Only the place of the library's thread variables, 82 KiB on Linux x64, stays until the thread ends.
 - **The JIT.** `goccia_uses_jit` says whether an engine has it. The JIT exists for Linux x64 only ([Baseline JIT](bytecode-vm.md#baseline-jit)), and there the thread that loads the library has it, at the program's start or with `dlopen`. Every other thread interprets, and so does the loading thread when `dlopen` puts its thread variables too far from its `fs` base ([#3514](https://github.com/frostney/GocciaScript/issues/3514)).
-- **The C test.** `library-test.sh` compiles [`library-test.c`](../scripts/library/library-test.c) twice, once linked with the library and once loading it with `dlopen` or `LoadLibrary`, and runs both. Each prints whether the JIT is on. The first failed check ends the run with status 1 and says what was expected. Given an engine program (`library-test.sh build/engine/goccia`), it also checks that the program computes the same numbers.
+- **The C test.** `library-test.sh` compiles [`library-test.c`](../scripts/library/library-test.c) twice, once linked with the library and once loading it with `dlopen` or `LoadLibrary`, and runs both. Each prints whether the JIT is on. The first failed check ends the run with status 1 and says what was expected. Given an engine program (`library-test.sh build/engine/goccia`), it also checks that the program computes the same numbers, and with `build/GocciaBundler` there it runs a file that the bundler compiled.
+- **Engine faults.** `lwpt build --mode release goccia-fault-injection` builds the library with [the hook that causes faults](testing.md#cli-behavior-tests-ci-integration) into `build/library/faults`, and `library-test.sh --faults` checks with it what a program's fault callbacks are told before the program ends. It also runs the system out of memory where the library copies a text for a callback, and checks that the engine goes on. It also checks that a bad memory access in the library, or in a callback, stays the program's own fault: a signal, or on Windows an exception that the program's handlers get.
 - **To add a case,** write a function in `library-test.c` and add a line to its `CASES` table.
 - **In CI,** `engine.yml` builds the library and runs the test on every target: Linux x64 in the `engine` job, and the others in `platform-build` and `platform-test`. The commands stand in `scripts/engine/ci` ([Adding an engine test](contributing/workflow.md#adding-an-engine-test)).
 
@@ -742,13 +742,13 @@ Intl embeds this generated CLDR resource by default through `source/shared/Gocci
 
 ### Generated Unicode Data
 
-`source/generated/Generated.UnicodeData.pas` and `source/generated/Generated.UnicodeData.res` are produced by `scripts/generate-unicode-data.js`. By default, the generator downloads Unicode Character Database (UCD) files for a given Unicode version, packs General_Category, Script, Script_Extensions, and binary property range tables into a single resource payload, and emits a small Pascal unit that links the resource.
+`source/generated/Generated.UnicodeData.pas` and `source/generated/Generated.UnicodeData.res` are produced by `scripts/generate-unicode-data.js`. By default, the generator downloads the Unicode Character Database (UCD) files of Unicode 18.0.0 (`node scripts/generate-unicode-data.js [unicode-version]` takes another version), packs General_Category, Script, Script_Extensions, and binary property range tables into a single resource payload, and emits a small Pascal unit that links the resource.
 
 `source/generated/Generated.UnicodeCaseData.pas` and `source/generated/Generated.UnicodeNormalizationData.pas` are produced by their namesake scripts. They keep ECMAScript default casing and normalization semantics identical across FPC and Delphi without making ICU or an operating-system locale service a runtime dependency. `source/generated/Generated.IDNAData.pas` is produced by `scripts/generate-idna-data.js` from the same version's `idna/IdnaMappingTable.txt` and the `ucd/extracted` Bidi_Class, Joining_Type and General_Category files: constant tables of each code point's UTS #46 status and mapping and of the properties UTS #46's validity criteria read, which `source/units/Goccia.URL.IDNA.pas` runs ToASCII over for the URL host parser ([ADR 0216](adr/0216-idna-tables-are-generated-constants.md)), and through it for `fetch()` and `net` scopes ([ADR 0221](adr/0221-fetch-and-net-scopes-give-a-non-ascii-host-its-ascii-form.md)).
 
 The generator requires `fpcres`. `fpcres` writes the FreePascal resource consumed by `{$R Generated.UnicodeData.res}`.
 
-RegExp embeds this generated UCD resource by default through `source/shared/Goccia.inc`. Define `GOCCIA_REGEXP_NO_EMBEDDED_UCD` to build without the resource fallback. When system ICU is available, the engine queries ICU directly for Unicode property data; the embedded resource serves as a fallback for systems without ICU.
+RegExp embeds this generated UCD resource by default through `source/shared/Goccia.inc`. Define `GOCCIA_REGEXP_NO_EMBEDDED_UCD` to build without it. A `\p{...}` property escape and the identifier check read the embedded tables first, and ask the system's ICU only for a property or value the tables do not hold, or for every one in a build without the resource, where a property of strings such as `RGI_Emoji` has only a short built-in list; an answer from ICU follows the system ICU's Unicode version. All four units come from one Unicode version, 18.0.0, set as `DEFAULT_UNICODE_VERSION` in each of the four generators. Moving to a new version changes all four defaults and regenerates every unit in the same change, together with `tests/built-ins/URL/wpt-idna.js` ([command](testing.md)), whose left-out cases depend on the IDNA data's version.
 
 ### Generated Encoding Data
 

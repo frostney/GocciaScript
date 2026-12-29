@@ -8,6 +8,7 @@ ThreadStateAdd(BenchDescribeThrown, SizeOf(BenchDescribeThrown), 'Goccia.HostAPI
 ThreadStateAdd(MockModules, SizeOf(MockModules), 'Goccia.HostAPI.MockModules');
 ThreadStateAdd(MockFiles, SizeOf(MockFiles), 'Goccia.HostAPI.MockFiles');
 ThreadStateAdd(MockSourceName, SizeOf(MockSourceName), 'Goccia.HostAPI.MockSourceName');
+ThreadStateAdd(MockImportBase, SizeOf(MockImportBase), 'Goccia.HostAPI.MockImportBase');
 ThreadStateAdd(HoistFile, SizeOf(HoistFile), 'Goccia.HostAPI.HoistFile');
 ThreadStateAdd(HoistSource, SizeOf(HoistSource), 'Goccia.HostAPI.HoistSource');
 ThreadStateAdd(SharedV, SizeOf(SharedV), 'Goccia.HostAPI.SharedV');
@@ -32,6 +33,7 @@ ThreadStateAdd(ReportJson, SizeOf(ReportJson), 'Goccia.HostAPI.ReportJson');
 ThreadStateAdd(ReportErr, SizeOf(ReportErr), 'Goccia.HostAPI.ReportErr');
 ThreadStateAdd(ReportDone, SizeOf(ReportDone), 'Goccia.HostAPI.ReportDone');
 ThreadStateAdd(ConsoleSink, SizeOf(ConsoleSink), 'Goccia.HostAPI.ConsoleSink');
+ThreadStateAdd(RejectionSink, SizeOf(RejectionSink), 'Goccia.HostAPI.RejectionSink');
 ThreadStateAdd(NativeModuleFactories, SizeOf(NativeModuleFactories), 'Goccia.HostAPI.NativeModuleFactories');
 ThreadStateAdd(ModuleProviders, SizeOf(ModuleProviders), 'Goccia.HostAPI.ModuleProviders');
 ThreadStateAdd(ModuleFallback, SizeOf(ModuleFallback), 'Goccia.HostAPI.ModuleFallback');

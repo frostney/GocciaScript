@@ -1002,7 +1002,55 @@
       if (pending === undefined) return;
       apply(forgetPending, pendingFetches, [id]);
       n.fetchCancel(id);
-      pending.reject(shared.abortReason(pending.signal));
+      const reason = shared.abortReason(pending.signal);
+      pending.reject(reason);
+      abortHandlerSignal(id, reason);
+    };
+    // ---- the fetch handler (Goccia.FetchHandler): a function of the host's that answers in place of the network ----
+    const handlerSignals = new MapCtor();   // id -> the AbortSignal its request object has, until it answers
+    const abortHandlerSignal = (id, reason) => {
+      const s = apply(getPending, handlerSignals, [id]);
+      if (s === undefined) return;
+      apply(forgetPending, handlerSignals, [id]);
+      shared.abortSignal(s, reason);
+    };
+    const HANDLER_ANSWER = "read the fetch handler's answer";
+    const handlerAnswer = dictionary('FetchHandlerAnswer', {
+      body: (v, what) => (v === null ? null : toBodyInit(v, what)),
+      headers: headersInit,
+      status: (v) => toUnsignedShort(v),
+      statusText: byteString,
+      url: (v) => toUSVString(v),
+    });
+    // calls the handler with the request r, [method, url, headers, body, redirect, timeoutMs, maxResponseBytes], and
+    // gives its answer, or the answer of the promise it returns, to the host. No await, which reads the answer's `then`
+    const askHandler = (id, handler, r) => {
+      const failed = (e) => {
+        apply(forgetPending, handlerSignals, [id]);
+        n.fetchFail(id, e);
+      };
+      const answered = (value) => {
+        try {
+          if (!isObject(value)) throw new TypeError('the fetch handler answered with no object');
+          const a = handlerAnswer(value, HANDLER_ANSWER);
+          const body = a.body === undefined || a.body === null ? null : extractBody(a.body, true).bytes;
+          const headers = a.headers === undefined ? [] : headersList(guardedHeaders('none', a.headers));
+          apply(forgetPending, handlerSignals, [id]);
+          n.fetchAnswer(id, a.status === undefined ? 200 : a.status, a.statusText === undefined ? '' : a.statusText,
+            headers, body, a.url === undefined ? '' : a.url);
+        } catch (e) {
+          failed(e);
+        }
+      };
+      try {
+        const signal = shared.newSignal();
+        apply(savePending, handlerSignals, [id, signal]);
+        const value = handler({ method: r[0], url: r[1], headers: r[2], body: r[3], redirect: r[4],
+          timeoutMs: r[5], maxResponseBytes: r[6], signal });
+        if (!n.fetchFollow(value, answered, failed)) answered(value);
+      } catch (e) {
+        failed(e);
+      }
     };
     const REDIRECT_MODES = { __proto__: null, follow: 0, error: 1, manual: 2 };
     // a Web IDL enumeration: a DOMString, then one of the values, else a TypeError
@@ -1188,8 +1236,9 @@
       });
     } }.fetch;
     // kind 0: a response; 1: a rejection; 2: a signal deadline passed (every timeout signal past it aborts);
-    // 3: nothing (the run's interrupt ends the run at this call). fetchTasks: Goccia.Fetch's RunFetchTask takes each
-    // task from the front and calls it
+    // 3: nothing (the run's interrupt ends the run at this call); 4: request id is the fetch handler a's to answer, with
+    // b its parts; 5: the signal of request id, which the run dropped, aborts. fetchTasks: Goccia.Fetch's RunFetchTask takes
+    // each task from the front and calls it
     if (!isFurtherRealm) n.fetchRegister((id, kind, a, b, c, d, e, f) => {
       if (kind === 3) return;
       if (kind === 2) {
@@ -1198,6 +1247,8 @@
         shared.expireTimeouts(signals);
         return;
       }
+      if (kind === 4) { askHandler(id, a, b); return; }
+      if (kind === 5) { abortHandlerSignal(id, undefined); return; }
       const p = apply(getPending, pendingFetches, [id]);
       if (p === undefined) return;
       apply(forgetPending, pendingFetches, [id]);

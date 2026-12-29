@@ -213,9 +213,14 @@ function checkDirectoryNames(runner, testRunner) {
       'test("reads", () => { expect([json, toml, yaml, js]).toEqual([1, 2, 3, 5]); });\n',
     'beside/data.json': '{"json":6}\n',
     'project/outside.js': 'import { json } from "../beside/data.json";\nconsole.log("beside", json);\n',
-    ...Object.fromEntries([['app', '/app/'], ['js', '/js/'], ['root', '/']].map(([name, directory]) =>
+    ...Object.fromEntries([['app', '/app/'], ['js', '/js/'], ['root', '/'], ['drive', 'C:/p/'],
+      ['drive-root', 'C:/']].map(([name, directory]) =>
       [`project/same-${name}.js`, `import * as a from "./module.js";\nimport * as b from "${directory}module.js";\n` +
         'console.log("same", a === b);\n'])),
+    'project/base.json': '{"timeout": 60000}\n',
+    'project/extends-drive.json': '{"extends": "C:/p/base.json"}\n',
+    'project/extends-drive-root.json': '{"extends": "C:/base.json"}\n',
+    'project/url.js': 'export const url = import.meta.url;\nconsole.log(url);\n',
     'project/nested.js': 'import { json } from "./shared/data.json";\nimport { json as rooted } from "/shared/data.json";\n' +
       'console.log("nested", json, rooted);\n',
   }, (dir) => {
@@ -235,6 +240,14 @@ function checkDirectoryNames(runner, testRunner) {
       [runner, ['--allow-read', '/sub/main.js'], 0, [output]],
       [runner, ['same-root.js'], 0, ['same true']],
     ];
+    // on Windows, a host names a directory with its drive (#3361)
+    const drive = (directory, name) => [
+      [runner, [`${directory}main.js`], 0, [output]],
+      [runner, ['--allow-read', `${directory}sub/main.js`], 0, [output]],
+      [runner, ['url.js'], 0, [`file:///${directory}url.js`]],
+      [runner, [`same-${name}.js`], 0, ['same true']],
+      [runner, [`--config=extends-${name}.json`, 'main.js'], 0, [output]],
+    ];
     const hosts = [
       ['.', [], cases],
       // also what WasmEdge makes of --dir /app:<host>
@@ -247,6 +260,11 @@ function checkDirectoryNames(runner, testRunner) {
       // two levels or more above /host/cwd, so its name is /
       ['../..', [], [...cases, ...rooted]],
       ['../../..', [], [...cases, ...rooted]],
+      ['C:\\p', [], [...cases, ...drive('C:/p/', 'drive'), [runner, ['C:\\p\\main.js'], 0, [output]]]],
+      ['C:/p', [], [...cases, ...drive('C:/p/', 'drive')]],
+      ['C:\\', [], [...cases, ...drive('C:/', 'drive-root')]],
+      // Node's host does not find `.` in a directory whose name ends with a slash, which --copy asks for
+      ['C:/', [], drive('C:/', 'drive-root')],
       ['.', ['--dir', `${path.join(dir, 'beside')}::../beside`],
         [[runner, ['--allow-read', 'outside.js'], 0, ['beside 6']]]],
       ['.', ['--dir', `${path.join(dir, 'beside')}::shared`],
@@ -262,8 +280,8 @@ function checkDirectoryNames(runner, testRunner) {
         }
       }
     }
-    console.log(`${runner}, ${testRunner}: imports load from a directory preopened as ., app, /app, js, /js, /, ../.. ` +
-      'or ../../.., and from others beside and below it');
+    console.log(`${runner}, ${testRunner}: imports load from a directory preopened as ., app, /app, js, /js, /, ../.., ` +
+      '../../.., C:\\p, C:/p, C:\\ or C:/, and from others beside and below it');
   });
 }
 
