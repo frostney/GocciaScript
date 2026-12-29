@@ -41,6 +41,8 @@ procedure SetFetchPolicy(const Caps: TGocciaCapabilities; MaxResponseBytes: Inte
 procedure DefineFetchNatives(N: TValue);
 { whether a request of this engine is in flight }
 function FetchPending: Boolean;
+{ whether one that started since Mark (FetchMark) is }
+function FetchPendingSince(Mark: Integer): Boolean;
 { whether one of them waits for something outside the engine, as all do but those a fetch handler answers }
 function FetchWaitsOutside: Boolean;
 { whether a request is in flight that a fetch handler answers, or a signal of one that a run dropped is to be aborted }
@@ -1418,6 +1420,14 @@ var I: Integer;
 begin
   for I := 0 to High(Pendings) do
     if not Pendings[I].Cancelled then Exit(True);
+  Result := False;
+end;
+
+function FetchPendingSince(Mark: Integer): Boolean;
+var I: Integer;
+begin
+  for I := 0 to High(Pendings) do
+    if (Pendings[I].Id >= Mark) and not Pendings[I].Cancelled then Exit(True);
   Result := False;
 end;
 

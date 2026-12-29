@@ -745,11 +745,12 @@ begin
 end;
 
 type
-  { host work whose pump answers the requests a transport holds, once it has waited for it a few times }
+  { host work whose pump answers the requests a transport holds, once it has waited for it a few times; Idle: the
+    waits it was given no time for }
   TAnsweringWork = class(TGocciaEmbedderWork)
   public
     Transport: TTestTransport;
-    Waits: Integer;
+    Waits, Idle: Integer;
     function HasPending: Boolean; override;
     function Pump(ATimeoutMs: Cardinal): Boolean; override;
     procedure Discard; override;
@@ -774,7 +775,12 @@ var I: Integer;
 begin
   Result := True;
   Inc(Waits);
-  if Waits < 5 then Exit;
+  if ATimeoutMs = 0 then Inc(Idle);
+  if Waits < 5 then
+  begin
+    Sleep(ATimeoutMs);
+    Exit;
+  end;
   for I := 0 to High(Transport.Held) do Transport.Held[I].Respond(Transport.Answer);
   Transport.Held := nil;
 end;
@@ -799,8 +805,8 @@ begin
 end;
 
 { a module the host loads before its entry awaits a request as a script does: a globals module, a manifest and a host
-  environment. The time limit and a stop request end the wait, and a module that awaits what nothing settles still
-  fails once its request is answered (#3917) }
+  environment. The time limit and a stop request end the wait, a module that awaits what nothing settles still fails
+  once its request is answered, and the requests of the steps before it are not waited for (#3917) }
 procedure CheckModuleLoads;
 const
   ENVIRONMENT = 'export const epochNanoseconds = () => 0n, monotonicNanoseconds = () => 0n, random = () => 0.5;' +
@@ -849,6 +855,29 @@ var T: TTestTransport; Ref: IGocciaFetchTransport; Engine: TGocciaEngine; Sink: 
   begin
     Loaded := Engine.InjectModuleGlobals(UnicodeString(Path), Err);
     Check(not Loaded and (Pos(UNFINISHED, string(Err)) > 0), ALabel + ' is an error: ' + string(Err));
+  end;
+
+  { a stop request that comes while the step waits ends it: AManifest a manifest, otherwise a globals module }
+  procedure IsStopped(AManifest: Boolean; const ALabel: string);
+  var Stopper: TStopThread; Loaded: Boolean;
+  begin
+    NewEngine(Ref);
+    Check(Engine.PrepareHost(Err), ALabel + ': ' + string(Err));
+    Stopper := TStopThread.Create(True);
+    try
+      Stopper.Handle := Engine.CaptureAbortHandle;
+      Stopper.Start;
+      if AManifest then Loaded := Engine.DefineModuleManifestVirtualModules(UnicodeString(Path), Err)
+      else Loaded := Engine.InjectModuleGlobals(UnicodeString(Path), Err);
+      Stopper.WaitFor;
+    finally
+      Stopper.Free;
+    end;
+    Check(not Loaded and (Engine.SetupAborted = gaHostAbort), 'a stop request ends ' + ALabel + ': ' + string(Err));
+    Check((Length(T.Held) = 1) and T.Held[0].IsCancelled, 'the request of ' + ALabel + ' is cancelled');
+    T.Held := nil;
+    { the handle was captured for the entry, which it stops too }
+    Check(Engine.Run('/entry.js', '1;').Aborted = gaHostAbort, 'the entry after ' + ALabel + ' is stopped');
   end;
 
   procedure Prints(const ASource, AExpected, ALabel: string);
@@ -906,9 +935,10 @@ begin
     Prints('console.log(Temporal.Now.timeZoneId());', 'Asia/Tokyo', 'a host environment that awaits a request');
 
     { what never settles is an error once nothing is in flight }
-    WriteModule('await fetch("http://example.test/x"); await new Promise(() => {});');
+    WriteModule('console.log((await fetch("http://example.test/x")).status); await new Promise(() => {});');
     NewEngine(Ref);
     StaysUnfinished('a globals module that awaits what nothing settles');
+    Expect(Trim(Sink.Lines.Text), '200', 'its request was answered first');
     T.WaitThreads;
 
     { the answer comes from host work, which the wait pumps }
@@ -923,7 +953,44 @@ begin
     Prints('console.log(fetched);', 'pumped', 'what host work answered');
     Engine.SetHostWork(nil);
 
+    { an async wait whose time is over is the entry's to settle, and takes no time from the pump's }
+    WriteModule('Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);' +
+      'export const fetched = await (await fetch("http://example.test/globals")).text();');
+    NewEngine(Ref);
+    HostWork.Waits := 0;
+    HostWork.Idle := 0;
+    Engine.SetHostWork(HostWork);
+    Loads('a request beside an async wait');
+    Check((HostWork.Waits = 5) and (HostWork.Idle = 0), Format('the pump had %d waits, %d of them without time',
+      [HostWork.Waits, HostWork.Idle]));
+    Engine.SetHostWork(nil);
+
+    { a signal's deadline }
+    WriteModule('export const fetched = await fetch("http://example.test/late", { signal: AbortSignal.timeout(100) })' +
+      '.catch((e) => e.name);');
+    NewEngine(Ref);
+    Loads('a request with a signal');
+    Prints('console.log(fetched);', 'TimeoutError', 'the signal''s deadline');
+    T.Held := nil;
+
+    { a request that a step left under way is the step's: a load does not wait for it, and leaves it alone }
+    WriteModule('await new Promise(() => {});');
+    NewEngine(Ref);
+    R := Engine.Start('/step.js', '(async () => console.log(await (await fetch("http://example.test/step")).text()))();');
+    Check(R.Ok and R.HasPending, 'a step that awaits a request: ' + R.ErrorMessage);
+    StaysUnfinished('a globals module beside a request that a step made');
+    Check((Length(T.Held) = 1) and not T.Held[0].IsCancelled, 'the step''s request goes on');
+    T.Held[0].Respond(T.Answer);
+    T.Held := nil;
+    while Sink.Lines.Count = 0 do
+    begin
+      R := Engine.RunPending(1000);
+      Check(R.Ok and (R.HasPending or (Sink.Lines.Count > 0)), 'the step after the load: ' + R.ErrorMessage);
+    end;
+    Expect(Sink.Lines[0], 'pumped', 'what the step''s request brought');
+
     { a request nobody answers: the step's time limit }
+    WriteModule('await fetch("http://example.test/unanswered");');
     NewEngine(Ref);
     Engine.TimeoutMs := 200;
     Check(not Engine.InjectModuleGlobals(UnicodeString(Path), Err) and (Engine.SetupAborted = gaTimeout),
@@ -931,7 +998,9 @@ begin
     Check((Length(T.Held) = 1) and T.Held[0].IsCancelled, 'the request the time limit ended is cancelled');
     T.Held := nil;
 
-    { and a stop request, which an entry's host environment is within reach of }
+    { and a stop request }
+    IsStopped(False, 'a globals module');
+    IsStopped(True, 'a manifest');
     WriteModule(ENVIRONMENT);
     NewEngine(Ref);
     Engine.HostEnvironment := UnicodeString(Path);
@@ -944,7 +1013,7 @@ begin
     finally
       Stopper.Free;
     end;
-    Check(R.Aborted = gaHostAbort, 'a stop request ends the wait for a request: ' + R.ErrorMessage);
+    Check(R.Aborted = gaHostAbort, 'a stop request ends a host environment: ' + R.ErrorMessage);
     Check((Length(T.Held) = 1) and T.Held[0].IsCancelled, 'the request the stop ended is cancelled');
     T.Held := nil;
 

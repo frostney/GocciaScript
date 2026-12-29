@@ -6026,12 +6026,19 @@ const
   { how long the embedder's Pump may wait before the engine looks at its other work }
   MAX_PUMP_WAIT_MS = 10;
 
-function EmbedderWorkWait: Cardinal;
-var Remaining: Int64; Due, Now_: QWord;
+function EmbedderWorkSlice: Cardinal;
+var Remaining: Int64;
 begin
   Result := MAX_PUMP_WAIT_MS;
   Remaining := LimitRemainingMs;
   if (Remaining > 0) and (Remaining < Result) then Result := Remaining;
+end;
+
+{ the same, and no longer than until the next async wait's timeout }
+function EmbedderWorkWait: Cardinal;
+var Due, Now_: QWord;
+begin
+  Result := EmbedderWorkSlice;
   if not AsyncWaitsPending then Exit;
   Due := NextAsyncDeadline;
   Now_ := GetTickMilliseconds;
@@ -6040,20 +6047,21 @@ begin
 end;
 
 { Goccia.Modules' ModuleHostTaskHook: a module the host evaluates before its entry waits on fetch() alone, for a fetch
-  task (a data: URL's response) or for a request in flight, as RunEventLoopIn waits for it. No timer, async wait or
-  cleanup runs meanwhile. The embedder's work does, because an answer may depend on it }
-function RunModuleFetchWork(out Ran: Boolean): Boolean;
-var Due: QWord; Inside, Outside: Boolean;
+  task (a data: URL's response) or, while a request it started since Since is in flight, for the next answer, as
+  RunEventLoopIn waits for it. No timer, async wait or cleanup runs meanwhile. The embedder's work does, because an
+  answer may depend on it }
+function RunModuleFetchWork(Since: Integer; out Ran: Boolean): Boolean;
+var Due: QWord;
 begin
   Ran := True;
   if FetchTaskPending then Exit(RunFetchTask);
-  Inside := FetchWaitsInside;
-  if Inside and FetchReady(Due) then Exit(FetchPump(True, GetTickMilliseconds));
-  Outside := FetchWaitsOutside;
-  if (Inside or Outside) and EmbedderWorkPending then
-    Exit(PumpEmbedderWork(EmbedderWorkWait) and RunMicrotasks and FetchPump(True, GetTickMilliseconds));
-  { a fetch handler's request without a signal deadline is no reason to wait: only the engine's own work answers it }
-  if Outside or (Inside and (Due <> High(QWord))) then Exit(FetchPump(True));
+  if FetchPendingSince(Since) then
+  begin
+    if FetchReady(Due) then Exit(FetchPump(True, GetTickMilliseconds));
+    if EmbedderWorkPending then Exit(PumpEmbedderWork(EmbedderWorkSlice));
+    { a fetch handler's request without a signal deadline is no reason to wait: only the engine's own work answers it }
+    if FetchWaitsOutside or (Due <> High(QWord)) then Exit(FetchPump(True));
+  end;
   Ran := False;
   Result := True;
 end;
@@ -6868,6 +6876,7 @@ initialization
   { a module load failure records the path its missing module resolved to }
   TakeLoadFailureResolved := @TakeResolveCandidate;
   ModuleHostTaskHook := @RunModuleFetchWork;
+  ModuleHostWorkMark := @FetchMark;
   { SysUtils fills TrueBoolStrs and FalseBoolStrs on the first BoolToStr(B, True), without a lock: fill them here, on
     the main thread before any engine thread starts, so every later call only reads them }
   BoolToStr(True, True);

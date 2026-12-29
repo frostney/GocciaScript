@@ -154,9 +154,11 @@ var ModuleSpecifierHook: function(const Path: UnicodeString): UnicodeString = ni
   file. Any other pending error, such as a limit's, stays as it is. False }
 function DataParseFailed(const What: UnicodeString): Boolean;
 { the host's work a module it evaluates before its entry may wait on, which is what fetch() has under way: does the next
-  of it, waiting for a request in flight, Ran telling whether there was any; False when script failed or a limit or a
-  stop request ended the wait. nil: none }
-var ModuleHostTaskHook: function(out Ran: Boolean): Boolean = nil;
+  of it, Ran telling whether there was any, and waits while a request made since Since (ModuleHostWorkMark's answer
+  then, High(Integer) for no wait) is in flight; False when script failed or a limit or a stop request ended the wait.
+  nil: none }
+var ModuleHostTaskHook: function(Since: Integer; out Ran: Boolean): Boolean = nil;
+  ModuleHostWorkMark: function: Integer = nil;
 threadvar
   { the name a host module hook's answer of source (2) is compiled and located under, when it is not the module's
     key: a vitest mock module's is the test file its factory was written in (Goccia.HostAPI HostModule), so a location
@@ -3792,8 +3794,12 @@ begin
 end;
 
 function EvaluateModuleNamespace(const Path: UnicodeString; var NS: TValue): Boolean;
-var M: TModRec; P, R: TValue; Ran: Boolean; SavedRules: TLoadRules;
+var M: TModRec; P, R: TValue; Ran: Boolean; SavedRules: TLoadRules; Since: Integer;
 begin
+  { what the script or an earlier step has under way is not this module's to wait for, and a load that a callback of a
+    run asks for (lrEngine) holds that run up for no request }
+  if (HostLoadRules = lrEngine) or not Assigned(ModuleHostWorkMark) then Since := High(Integer)
+  else Since := ModuleHostWorkMark;
   SavedRules := LoadRules;
   LoadRules := HostLoadRules;
   try
@@ -3808,7 +3814,7 @@ begin
   begin
     if not RunMicrotasks then begin PopRoots(1); Exit(False); end;
     if (PromiseStatus(RootAt(TempTop - 1), R) <> 0) or not Assigned(ModuleHostTaskHook) then Break;
-    if not ModuleHostTaskHook(Ran) then begin PopRoots(1); Exit(False); end;
+    if not ModuleHostTaskHook(Since, Ran) then begin PopRoots(1); Exit(False); end;
     if not Ran then Break;
   end;
   P := RootAt(TempTop - 1);

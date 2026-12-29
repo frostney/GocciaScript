@@ -165,18 +165,22 @@ fresh limits.
 
 A module that the host loads before the entry (a JavaScript or TypeScript
 manifest, a `--globals` module, a `host-environment` module) can await a
-`fetch()` at its top level, as a module that a script imports can. The load
-waits for the response under the `net` capability and [limits](#limits) that
-hold for the step:
+`fetch()` at its top level, as a module that a script imports can:
 
 ```javascript
 const response = await fetch("https://cdn.example/app.js");
 export default { "app:remote": { content: await response.text() } };
 ```
 
-Nothing else that comes later is waited for, such as a timer or an
-`Atomics.waitAsync` wait: those run once the entry does. A module still waiting
-when no request is left ends the run with `did not finish evaluating`
+The load waits for the response under the `net` capability and
+[limits](#limits) that hold for the step. A globals module or manifest that a
+config file names runs without the web APIs, so it has no `fetch`.
+
+Nothing else that comes later is waited for, such as a timer, an
+`Atomics.waitAsync` wait or a request that an earlier
+[step](running-in-steps.md) made. A module still waiting when none of its
+requests is left ends the run with `did not finish evaluating`, as does a
+manifest that a host function loads during a run and that awaits a request
 ([ADR 0424](adr/0424-a-module-the-host-loads-first-waits-for-its-network-requests.md)).
 
 ## Resolution and Collisions

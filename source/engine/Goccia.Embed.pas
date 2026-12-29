@@ -2514,8 +2514,9 @@ begin
   { the memory limit from the first step on: what a step keeps alive stays counted while the entry runs }
   ApplyMemoryLimit;
   SetMaxFrames(FMaxFrames);
-  { a captured handle is for the next entry, and not for this }
-  BindStop(S.Stop, nil);
+  { a captured handle stops a load of modules, which can wait for a request, and stays for the entry it was captured for,
+    as with a use of Values }
+  if Loads then BindStop(S.Stop, FNextRunAbort) else BindStop(S.Stop, nil);
 end;
 
 procedure TGocciaEngine.EndSetUp(var S: TSetUpScope; const Path: UnicodeString; var Ok: Boolean;

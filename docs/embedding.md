@@ -514,7 +514,7 @@ if not Engine.PrepareHost(Err) or
 |------|---------|
 | `InjectInlineGlobal(Name, ValueText, Err)` | One global: `ValueText` read as JSON, or as that string when it is not JSON (`--global name=value`) |
 | `InjectDataGlobals(Text, Ext, Path, Err)` | Each own enumerable property of the object `Text` parses to, by the parser for `Ext` (`.json`, `.json5`, `.jsonc`, `.toml`, `.yaml`, `.yml`) |
-| `InjectModuleGlobals(Path, Err)` | Each named export of the JavaScript or TypeScript module at `Path`, evaluated in this engine |
+| `InjectModuleGlobals(Path, Err)` | Each named export of the JavaScript or TypeScript module at `Path`, evaluated in this engine, which waits for [the requests it awaits](virtual-modules.md#requests-at-the-top-level) |
 
 `InjectInlineGlobal('Math', '1', Err)` fails with `Cannot override built-in global "Math" via globals injection.`
 
@@ -849,7 +849,7 @@ cancelled before it started made nothing, so it leaves what earlier runs queued 
 
 The handle targets one entry. A late request cannot affect the next run, even if the same engine is reused.
 Use a fresh handle for every run. Capturing again before the run replaces the earlier handle, whose requests then do
-nothing. A use of `Values` that runs script is stopped by the handle too, and leaves it to the entry it was captured for. When that use was all the host captured it for, call `Engine.DropAbortHandle(Handle)` after it, so that a late request does not stop the next entry. A request that lands while the run finishes still reports `gaHostAbort`, unless the run already ended at
+nothing. A use of `Values` that runs script is stopped by the handle too, as is a set-up step that evaluates modules (a globals module, a manifest or a config's modules). Both leave it to the entry it was captured for. When they were all the host captured it for, call `Engine.DropAbortHandle(Handle)` after them, so that a late request does not stop the next entry. A request that lands while the run finishes still reports `gaHostAbort`, unless the run already ended at
 one of its limits, which it then reports. A cancelled run has no completion value. The handle holds nothing of the engine once its run ended, so the requesting thread and the engine's
 thread may each release their reference whenever they are done with it.
 A run with an armed handle keeps the JIT: compiled code polls the handle at its back edges and after each native call ([ADR 0276](adr/0276-compiled-code-keeps-a-runs-limits.md)). The handle has expired by the time `RunTests` or
