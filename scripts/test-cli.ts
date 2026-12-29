@@ -2265,7 +2265,8 @@ console.log("Classes of many private names (time that follows the count)...");
   // (test262's start-unicode-*-class tests declare some 8,000 in one class and
   // took up to 8 s). Each module holds one class, imported once, so that each
   // run compiles it. On x86-64 Linux the fixed engine gave 1.0 to 1.7 for
-  // fields, methods and getter and setter pairs, and the walks gave 6.9 or more.
+  // fields, methods and getter and setter pairs, and the walks gave 6.5 or
+  // more, by both readings of scripts/test-cli/growth.ts.
   const tmp = mkdtemp("goccia-private-names-");
   try {
     const mods = join(tmp, "mods");
@@ -2311,7 +2312,8 @@ const work = async (input) => {
   // has one, GocciaRunner's restricted default does not), checked each private
   // name against the class's earlier ones too. That scan only compares atoms,
   // so it outweighs compiling the class only from tens of thousands of names:
-  // on x86-64 Linux the fixed engine gave 1.3 here, and the scan 4.8.
+  // on x86-64 Linux the fixed engine gave 1.0 to 1.5 here by both readings,
+  // and the scan 3.3 to 4.8.
   const tmp = mkdtemp("goccia-private-names-preparse-");
   try {
     const mods = join(tmp, "mods");
