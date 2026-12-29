@@ -7,7 +7,7 @@ errors.
 
 ## Executive Summary
 
-- **A native runner of its own** — `GocciaTest262Runner` runs every test in an engine without `expect`, `describe`, mocks or the rest of the test API, and only its engines get the test262 host hooks (`Goccia.Test262`)
+- **A native runner of its own** — `GocciaTest262Runner` runs every test in an engine without `expect`, `describe`, mocks or the rest of the test API, and only its engines get the test262 host hooks (`Goccia.Test262`); `GocciaTestRunner` and `GocciaScriptLoaderBare` are not used for it
 - **The stock harness** — harness files come from the pinned checkout's `harness/` directory; only the host object `$262.js` (`source/engine/prelude/test262host.js`) is bundled, and the engine's outcome decides the result, with the stock async markers as the only verdict a script reports
 - **One run per mode** — an unflagged test runs twice, non-strict and strict, and each result records its `mode` ([Strict mode](#strict-mode))
 - **The same on every machine** — every test gets the same engine options and UTC as its time zone, and the runner applies the suite corrections itself ([What a run pins](#what-a-run-pins))
