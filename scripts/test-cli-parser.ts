@@ -19057,6 +19057,14 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
       // nesting limit, and past it crashed the parser.
       ["64 levels of templates around a string that is not closed", "let v: { [" + "`${".repeat(64) + "'", "String literals cannot contain unescaped line terminators"],
       ["80 levels of templates and asserted keys around a string that is not closed", "let v: { [" + "`${{} / a as { [".repeat(80) + "'", "String literals cannot contain unescaped line terminators"],
+      // Each level read the rest again, down to the error, for itself and for
+      // each level around it.
+      ["200 levels of templates in parameter defaults around a regular expression that is not closed", "(a = `${".repeat(200) + "/abc", "Unterminated regular expression literal"],
+      ["200 levels of templates in parameter defaults around a string that is not closed", "(a = `${".repeat(200) + "'abc", "String literals cannot contain unescaped line terminators"],
+      // The error a scan met in a template is the refusal only where the type
+      // around the template holds no error before it.
+      ["a second operand before a number that does not scan, in a template in a template", "let v: { [`${`${x y 1a}`}`]: 1 };", 'Unexpected "y" in expression'],
+      ["an 'as' before a string that is not closed, in a template literal type in a default", "(q = (1 as `${T as '}`)) => q;", 'Unexpected "as" after the type "T"'],
       ["a ';' after a default 9,000 levels deep", `let v: (p = ${"(".repeat(9_000)}a${")".repeat(9_000)}; f(1)) => void;`, 'Expected "," after a default, found ";"'],
       ["a key past the depth limit in a call's list", `f<{ [${parentheses(12_000)} +]: 1 }>(1);`, "Nesting exceeds the supported limit of 1024 levels"],
     ] as const) {
@@ -19139,6 +19147,14 @@ const work = (text) => {
       ["asserted keys and keys in 'implements' lists that end in an error", 5, true, { ...inKey, open: "class implements D<{ [a as { [", inner: "a +", close: "]: 1 }]: 1 }> {}" }],
       ["keys in lists that open with '<<' that end in an error", 60, true, { ...inKey, open: "f<<T extends { [", inner: "a +", close: "]: 1 }>(x: T) => T>(1)" }],
       ["asserted keys after divisions of an object in lists that open with '<<', that nothing closes", 30, true, { ...inKey, open: "f<<T extends { [{} / a as { [", inner: "a", close: "" }],
+      // A lexer error in a nest of templates is met once: every scan that comes
+      // to one of the templates takes it from there. One read of the larger
+      // size takes 0.8 to 1.3 times as long as eight of the smaller on x86_64
+      // Linux; before, the rows took 8.6 to 60 times as long.
+      ["templates in parameter defaults around a regular expression that is not closed", 25, true, { before: names, open: "(a = `${", inner: "/abc", close: "" }],
+      ["templates in parameter defaults around a string that is not closed", 25, true, { before: names, open: "(a = `${", inner: "'abc", close: "" }],
+      ["templates in the defaults of destructured parameters around a string that is not closed", 25, true, { before: names, open: "([a = `${", inner: "'abc", close: "" }],
+      ["templates in async arrow functions in a parameter default around a division of an 'await'", 25, true, { before: `${names}const g = (q = `, open: "`${async y => ", inner: "await / 2", close: "}`", after: ") => q;\n" }],
     ] as [string, number, boolean, NestedText][])
       expectGrowsLinearly(`nested ${label}`, tmp, growth(shape, refused), size, { bound: 1.8, timeout: 180_000 });
   } finally {
