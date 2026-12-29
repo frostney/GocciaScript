@@ -1213,56 +1213,129 @@ begin
     Result := AStart;
 end;
 
-{ Read a version whose major is the run of digits at AStart. AEnd is behind the
-  character that ends the version. }
-function CoerceAt(const AText: string; const AStart: Integer;
-  const AIncludePrerelease: Boolean; out AVersion: string;
-  out AEnd: Integer): Boolean;
-var
-  I, Finish, NameStart: Integer;
-begin
-  AEnd := CoercibleNumberEnd(AText, AStart);
-  if AEnd = AStart then
-    Exit(False);
-  AVersion := Copy(AText, AStart, AEnd - AStart);
-  for I := 1 to 2 do
-  begin
-    Finish := AEnd;
-    if CharAt(AText, AEnd) = '.' then
-      Finish := CoercibleNumberEnd(AText, AEnd + 1);
-    if Finish <= AEnd + 1 then
-    begin
-      AVersion := AVersion + '.0';
-      Continue;
-    end;
-    AVersion := AVersion + Copy(AText, AEnd, Finish - AEnd);
-    AEnd := Finish;
+type
+  { Reads the versions in one text, from left to right. A prerelease can reach
+    from any of them to the end of the text, so the ends that the earlier
+    versions found are kept for the later ones. }
+  TVersionCoercer = record
+  private
+    FText: string;
+    FPrereleaseEnd, FBuildEnd: Integer;
+    { Behind the last bytes that only continue a character. }
+    FContinuationEnd: Integer;
+    function KnownPrereleaseEnd(const AStart: Integer): Integer;
+    function KnownBuildEnd(const AStart: Integer): Integer;
+    function BehindCharacter(const AIndex: Integer): Integer;
+  public
+    { Reads a version whose major is the run of digits at AStart. ACoreEnd is
+      behind its numbers, ASuffixEnd behind its prerelease and build, and
+      AFinish behind the character that ends it. }
+    function ReadAt(const AStart: Integer; const AIncludePrerelease: Boolean;
+      out ACoreEnd, ASuffixEnd, AFinish: Integer): Boolean;
+    { What ReadAt read, with the numbers it had not. }
+    function Version(const AStart, ACoreEnd, ASuffixEnd: Integer): string;
   end;
 
+{ PrereleaseEnd, which reads a list only once: every dot inside one parts two
+  identifiers, so a list whose first dot is inside an earlier one ends with
+  it. }
+function TVersionCoercer.KnownPrereleaseEnd(const AStart: Integer): Integer;
+var
+  NameStart: Integer;
+begin
+  if CharAt(FText, AStart) <> '-' then
+    Exit(AStart);
+  Result := PrereleaseIdentifierEnd(FText, AStart + 1, False);
+  if (Result > AStart + 1) and (Result < FPrereleaseEnd)
+    and (CharAt(FText, Result) = '.') then
+    Exit(FPrereleaseEnd);
+  Result := PrereleaseEnd(FText, AStart, False, NameStart);
+  if Result > FPrereleaseEnd then
+    FPrereleaseEnd := Result;
+end;
+
+{ BuildEnd, likewise. No list contains a "+", so only the same list is read
+  again. }
+function TVersionCoercer.KnownBuildEnd(const AStart: Integer): Integer;
+begin
+  if (CharAt(FText, AStart) = '+') and (AStart < FBuildEnd) then
+    Exit(FBuildEnd);
+  Result := BuildEnd(FText, AStart);
+  if Result > AStart then
+    FBuildEnd := Result;
+end;
+
+{ The character is UTF-8 and can have more than one byte. }
+function TVersionCoercer.BehindCharacter(const AIndex: Integer): Integer;
+begin
+  Result := AIndex + 1;
+  if not (CharAt(FText, Result) in [#$80..#$BF]) then
+    Exit;
+  if Result < FContinuationEnd then
+    Exit(FContinuationEnd);
+  repeat
+    Inc(Result);
+  until not (CharAt(FText, Result) in [#$80..#$BF]);
+  FContinuationEnd := Result;
+end;
+
+function TVersionCoercer.ReadAt(const AStart: Integer;
+  const AIncludePrerelease: Boolean;
+  out ACoreEnd, ASuffixEnd, AFinish: Integer): Boolean;
+var
+  I, Finish: Integer;
+begin
+  ACoreEnd := CoercibleNumberEnd(FText, AStart);
+  if ACoreEnd = AStart then
+    Exit(False);
+  for I := 1 to 2 do
+  begin
+    if CharAt(FText, ACoreEnd) <> '.' then
+      Break;
+    Finish := CoercibleNumberEnd(FText, ACoreEnd + 1);
+    if Finish = ACoreEnd + 1 then
+      Break;
+    ACoreEnd := Finish;
+  end;
+  ASuffixEnd := ACoreEnd;
   if AIncludePrerelease then
   begin
-    Finish := CoercedPartEnd(AText, AEnd,
-      PrereleaseEnd(AText, AEnd, False, NameStart));
-    AVersion := AVersion + Copy(AText, AEnd, Finish - AEnd);
-    AEnd := Finish;
-    Finish := CoercedPartEnd(AText, AEnd, BuildEnd(AText, AEnd));
-    AVersion := AVersion + Copy(AText, AEnd, Finish - AEnd);
-    AEnd := Finish;
+    ASuffixEnd := CoercedPartEnd(FText, ASuffixEnd,
+      KnownPrereleaseEnd(ASuffixEnd));
+    ASuffixEnd := CoercedPartEnd(FText, ASuffixEnd,
+      KnownBuildEnd(ASuffixEnd));
   end;
-  { The ending character is UTF-8 and can have more than one byte. }
-  repeat
-    Inc(AEnd);
-  until not (CharAt(AText, AEnd) in [#$80..#$BF]);
+  AFinish := BehindCharacter(ASuffixEnd);
   Result := True;
+end;
+
+function TVersionCoercer.Version(
+  const AStart, ACoreEnd, ASuffixEnd: Integer): string;
+var
+  I, Dots: Integer;
+begin
+  Result := Copy(FText, AStart, ACoreEnd - AStart);
+  Dots := 0;
+  for I := 1 to Length(Result) do
+    if Result[I] = '.' then
+      Inc(Dots);
+  for I := Dots to 1 do
+    Result := Result + '.0';
+  Result := Result + Copy(FText, ACoreEnd, ASuffixEnd - ACoreEnd);
 end;
 
 function Coerce(const AVersion: string; const AOptions: TSemverOptions;
   out ASemver: TSemver): Boolean;
 var
-  I, Finish, BestFinish: Integer;
-  Candidate, Best: string;
+  Coercer: TVersionCoercer;
+  I, CoreEnd, SuffixEnd, Finish: Integer;
+  Best, BestCoreEnd, BestSuffixEnd, BestFinish: Integer;
 begin
-  Best := '';
+  Coercer := Default(TVersionCoercer);
+  Coercer.FText := AVersion;
+  Best := 0;
+  BestCoreEnd := 0;
+  BestSuffixEnd := 0;
   BestFinish := 0;
   I := 1;
   while I <= Length(AVersion) do
@@ -1274,10 +1347,12 @@ begin
     end;
     { From the right, "1.2.3.4" is 2.3.4: the first of the versions that end
       where the last one does. }
-    if CoerceAt(AVersion, I, AOptions.IncludePrerelease, Candidate, Finish)
-      and (Finish <> BestFinish) then
+    if Coercer.ReadAt(I, AOptions.IncludePrerelease, CoreEnd, SuffixEnd,
+      Finish) and (Finish <> BestFinish) then
     begin
-      Best := Candidate;
+      Best := I;
+      BestCoreEnd := CoreEnd;
+      BestSuffixEnd := SuffixEnd;
       BestFinish := Finish;
       if not AOptions.RTL or (Finish > Length(AVersion)) then
         Break;
@@ -1285,7 +1360,8 @@ begin
     while IsDigit(CharAt(AVersion, I)) do
       Inc(I);
   end;
-  Result := (Best <> '') and ParseSemver(Best, AOptions, ASemver);
+  Result := (Best > 0) and ParseSemver(
+    Coercer.Version(Best, BestCoreEnd, BestSuffixEnd), AOptions, ASemver);
 end;
 
 function ComparatorToString(const AComparator: TSemverComparator): string;
