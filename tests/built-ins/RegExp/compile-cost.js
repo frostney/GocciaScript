@@ -71,9 +71,9 @@ const nestedLoops = (depth, body) =>
 // every few milliseconds, at the same place of every round. Then no large
 // compile gets through undisturbed while short ones do, and neither a median
 // nor more rounds bring their ratio back below the bound (#2979, #3905). The
-// large compile of linear code takes at most about 0.6 of the batch. So where
-// the stops leave room for a whole batch, they also leave room for one of
-// LARGE_TRIES large compiles in a row.
+// large compile of linear code takes about a third of the batch in most checks,
+// and three quarters at most. So where the stops leave room for a whole batch,
+// there is almost always room for one of LARGE_TRIES large compiles in a row.
 // Every compile gets a source of its own (one more alternative, made before the
 // clock starts), so an engine that caches compiled patterns by their source
 // still compiles each one: a cache hit for the small pattern against a compile
