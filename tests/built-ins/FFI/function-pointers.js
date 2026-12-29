@@ -79,6 +79,8 @@ describe("FFI function pointers", () => {
     expect(isNull(getOperation("add"))).toBe(0);
     const identity = lib.bind("ffi_identity_pointer", { args: ["pointer"], returns: "pointer" });
     expect(identity(getOperation("add")).address).toBe(getOperation("add").address);
+    const sameOperation = lib.bind("ffi_identity_pointer", { args: [Binary], returns: Binary });
+    expect(sameOperation(getOperation("add"))).toBe(getOperation("add"));
     // A function of another type is a JavaScript function like any other.
     const Unary = FFI.callback({ args: ["i32"], returns: "i32" });
     const call = lib.bind("ffi_v2_call_i32_callback", { args: [Unary, "i32"], returns: "i32" });
@@ -225,9 +227,43 @@ describe("FFI function pointers", () => {
       taken(() => Unary.create((value) => value * 100));
       // What C itself kept now leads to a callback of another type.
       const other = taken(() => MakeLarge.create(() => Large.create()));
+      expect(() => other(1)).toThrow(TypeError);
       expect(() => other(1)).toThrow("closed, of another type");
     } finally {
       lib.bind("ffi_free", { args: ["pointer"], returns: "void" })(memory);
+    }
+  });
+
+  test("a field whose bytes were replaced belongs to the callback it leads to now", () => {
+    const Unary = FFI.callback({ args: ["i32"], returns: "i32" });
+    const Holder = FFI.struct({ operation: Unary, p: "pointer" });
+    const setBytes = (target, source) => new Uint8Array(target.buffer).set(new Uint8Array(source.buffer));
+    const first = Unary.create(() => 1);
+    const second = Unary.create(() => 2);
+    try {
+      const holder = Holder.create({ operation: first, p: first });
+      setBytes(holder, Holder.create({ operation: second, p: second }));
+      const { operation, p } = holder;
+      expect(operation(0)).toBe(2);
+      expect(Unary.at(p)(0)).toBe(2);
+      second.close();
+      const next = Unary.create(() => 3);
+      try {
+        expect(() => operation(0)).toThrow(TypeError);
+        expect(() => p.address).toThrow(TypeError);
+      } finally {
+        next.close();
+      }
+      // A function of C in the place of a callback stays callable when that closes.
+      const negate = Unary.at(lib.symbol("negate_i32"));
+      const replaced = Holder.create({ operation: first, p: first });
+      setBytes(replaced, Holder.create({ operation: negate, p: negate }));
+      first.close();
+      expect(replaced.operation(5)).toBe(-5);
+      expect(Unary.at(replaced.p)(5)).toBe(-5);
+    } finally {
+      first.close();
+      second.close();
     }
   });
 

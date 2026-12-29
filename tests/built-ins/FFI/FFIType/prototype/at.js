@@ -50,6 +50,7 @@ describe("FFIType.prototype.at", () => {
     expect(Node.at(nodes.offset(2 * Node.size), -1).id).toBe(2);
     expect(() => Node.at(nodes, "1")).toThrow(TypeError);
     expect(() => Node.at(nodes, 0.5)).toThrow(RangeError);
+    expect(() => Node.at(nodes, -nodes.address)).toThrow(RangeError);
     expect(() => Node.at(nodes, -nodes.address)).toThrow("FFIType.at: index leads outside the address space");
   });
 

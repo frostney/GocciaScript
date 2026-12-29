@@ -245,11 +245,23 @@ end;
 
 { the tie of a pointer to Address that came with tie Lib. The code of a callback belongs to the callback, not to who
   passed it on: once that closes, the next callback of any type can have the same code, so this is asked when the
-  pointer is taken, not when it is used }
+  pointer is taken, not when it is used. A tie to a callback that Address is not the code of is out of date: C, or a
+  script through the bytes, wrote another pointer over the one it was for }
 function CallbackTie(Address: Pointer; Lib: Integer): Integer;
-var Context: Pointer;
+var Context: Pointer; IsSlot: Boolean;
 begin
-  if (Lib <= -2) or not FFICallbackSlotAt(Address, Context) then Exit(Lib);
+  IsSlot := FFICallbackSlotAt(Address, Context);
+  if Lib = TIE_NO_CALLBACK then
+  begin
+    if IsSlot then Exit(Lib);
+    Lib := -1;
+  end
+  else if Lib <= -2 then
+  begin
+    if Cbs[-2 - Lib].Code = Address then Exit(Lib);
+    Lib := -1;
+  end;
+  if not IsSlot then Exit(Lib);
   if (Context = nil) or (PCbTarget(Context)^.Engine <> CurrentEngine) then Exit(TIE_NO_CALLBACK);
   Result := PCbTarget(Context)^.Id;
   Cbs[Result].Kept := True;
