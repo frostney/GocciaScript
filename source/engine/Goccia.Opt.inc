@@ -880,7 +880,7 @@ begin
         SetLength(TryPC, Length(TryPC) + 1);
         TryPC[High(TryPC)] := PC;
       end;
-  if Length(TryPC) > 0 then Cov := GCTryCover(T, TryPC, False) else Cov := nil;
+  if Length(TryPC) > 0 then Cov := GCTryCover(T, TryPC) else Cov := nil;
   OTplLiveCovT := T;
   OTplLiveTryPC := TryPC;
   OTplLiveCov := Cov;
@@ -1017,7 +1017,7 @@ begin
           SetLength(TryPC, Length(TryPC) + 1);
           TryPC[High(TryPC)] := PC;
         end;
-      Cov := GCTryCover(OT, TryPC, False);
+      Cov := GCTryCover(OT, TryPC);
     end;
     for H := 0 to High(TryPC) do
       for K := 0 to OT^.CodeLen - 1 do
