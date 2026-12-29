@@ -150,6 +150,22 @@ describe("vi mock registry", () => {
     expect(reader.read()).toBe("real");
   });
 
+  test("an accessor inherited from further up that is a spy keeps it", () => {
+    class Reader {
+      get size() { return 1; }
+    }
+    class Buffered extends Reader {}
+    const reader = new Buffered();
+    const size = vi.spyOn(Reader.prototype, "size", "get").mockReturnValue(2);
+
+    expect(vi.spyOn(reader, "size", "get")).toBe(size);
+    expect(reader.size).toBe(2);
+
+    vi.restoreAllMocks();
+
+    expect(reader.size).toBe(1);
+  });
+
   test("a vi.fn that is spied on stays the mock it is", () => {
     const bare = vi.fn(() => "bare");
     const holder = { bare };

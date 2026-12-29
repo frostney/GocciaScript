@@ -86,10 +86,10 @@ const
     '    // `mock` or `spyOn`, which no bulk member reaches, gets a spy. The descriptor the spy displaced is recorded, because'#10 +
     '    // restoreAllMocks puts it back without touching the recorded calls. Calling mockRestore() there instead would clear'#10 +
     '    // them, which is what the direct member does and the bulk one does not'#10 +
-    '    const registerSpy = (target, key, ...rest) => {'#10 +
+    '    const registerSpy = (target, key, access) => {'#10 +
     '      const previous = getOwnPropertyDescriptor(target, key);'#10 +
     '      if (previous !== undefined) setPrototypeOf(previous, null);'#10 +
-    '      const created = spyUnless(isRegistered, target, key, rest.length > 0 ? rest[0] : undefined);'#10 +
+    '      const created = spyUnless(isRegistered, target, key, access);'#10 +
     '      if (isRegistered(created)) return created;'#10 +
     '      register(created);'#10 +
     '      append(displaced, { target, key, previous });'#10 +

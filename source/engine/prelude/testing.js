@@ -4625,7 +4625,9 @@
       if (!(key in obj)) throw new TypeError(`spyOn: cannot spy on non-existent property "${key}"`);
       const desc = getOwnPropertyDescriptor(obj, key);
       if (access === 'get' || access === 'set') {
-        const d = desc || getOwnPropertyDescriptor(ObjectGetPrototypeOf(obj), key);
+        let d = desc;
+        for (let o = ObjectGetPrototypeOf(obj); d === undefined && o !== null; o = ObjectGetPrototypeOf(o))
+          d = getOwnPropertyDescriptor(o, key);
         const orig = d !== undefined && ObjectPrototypeHasOwnProperty(d, access) ? d[access] : undefined;
         if (stays !== undefined && stays(orig)) return orig;
         const m = orig === undefined ? mock() : spy(orig);
@@ -5252,7 +5254,7 @@
     const exported = moduleOnly ? { ...api, runTests: runTestsNow } : api;
     if (shared && shared.hostModules) shared.hostModules['goccia:test'] = () => exported;
     // the vitest shim's: vi.isMockFunction, a mock or spy this library made, and what its vi.spyOn is made of
-    if (shared) { shared.isMockFunction = isMock; shared.spyUnless = spyUnless; }
+    if (shared) { put(shared, 'isMockFunction', isMock); put(shared, 'spyUnless', spyUnless); }
     return {
       api: exported,
       report(done) {

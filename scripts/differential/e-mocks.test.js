@@ -86,6 +86,15 @@ describe("mock semantics (vitest-documented behavior)", () => {
     expect(Object.keys(o)).toEqual([]);
     vi.restoreAllMocks();
   });
+  test("an accessor inherited from further up that is a spy keeps it", () => {
+    const top = { get size() { return 1; } };
+    const o = Object.create(Object.create(top));
+    const size = vi.spyOn(top, "size", "get").mockReturnValue(2);
+    expect(vi.spyOn(o, "size", "get")).toBe(size);
+    expect(o.size).toBe(2);
+    vi.restoreAllMocks();
+    expect(o.size).toBe(1);
+  });
   test("a vi.fn that is spied on stays the mock it is", () => {
     const bare = vi.fn();
     expect(vi.spyOn({ bare }, "bare")).toBe(bare);
