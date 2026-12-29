@@ -589,7 +589,7 @@ const
     '    discard();'#10 +
     '    hostTasks.length = 0;'#10 +
     '  }'#10 +
-    '  // the test runner''s hooks: fn called with owner in the async context, which what fn starts keeps, whenever it starts it'#10 +
+    '  // the test runner''s hooks: fn called with args and with owner in the async context, which what fn starts keeps, whenever it starts it'#10 +
     '  // (Goccia.Promise). A context that fn entered (enterWith) stays, without the owner'#10 +
     '  const OWNER = {};'#10 +
     '  function without(ctx) {'#10 +
@@ -597,12 +597,12 @@ const
     '    MapPrototypeForEach(ctx, (v, k) => { if (k !== OWNER) MapPrototypeSet(next, k, v); });'#10 +
     '    return next;'#10 +
     '  }'#10 +
-    '  function callOwned(owner, fn) {'#10 +
+    '  function callOwned(owner, fn, args) {'#10 +
     '    const saved = n.asyncGet();'#10 +
     '    const own = saved === undefined ? new Map() : without(saved);'#10 +
     '    MapPrototypeSet(own, OWNER, owner);'#10 +
     '    n.asyncSet(own);'#10 +
-    '    try { return fn(); } finally {'#10 +
+    '    try { return ReflectApply(fn, undefined, args); } finally {'#10 +
     '      const left = n.asyncGet();'#10 +
     '      n.asyncSet(left === own ? saved : left === undefined ? left : without(left));'#10 +
     '    }'#10 +

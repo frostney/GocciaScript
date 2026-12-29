@@ -654,6 +654,7 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [Testing](docs/testing.md) | Test organization, running tests, coverage, CI |
 | [Test Framework API](docs/testing-api.md) | Assertions, mocks, lifecycle hooks, async patterns |
 | [Custom Matchers](docs/testing-custom-matchers.md) | `expect.extend`, its asymmetric form, and the `equals` a matcher is given |
+| [Test Context](docs/testing-context.md) | The object a test and its hooks are given: fixtures, its callbacks, and skipping a running test |
 | [Benchmarks](docs/benchmarks.md) | Benchmark runner, output formats, writing benchmarks |
 | [Code Placement](docs/code-placement.md) | Code layouts and hardware counters: telling a benchmark delta's work from where its code and stack sit |
 | [Build System](docs/build-system.md) | Build commands, compiler configuration, CI/CD |

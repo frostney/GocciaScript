@@ -11637,6 +11637,108 @@ test("log", () => { expect(seen).toEqual(["cleanup"]); });
   }
 });
 
+await section("TestRunner: a test that its context skips or that has onTestFailed callbacks, where Vitest reports it otherwise or not at all...", async () => {
+  // The rest is compared with Vitest in scripts/differential/t-context.test.js
+  // (#3844). Here: the console line, a skipped test's snapshots and what it
+  // leaves behind, tests that a deadline or a wait nothing can settle ended,
+  // and --max-stack with the context as the argument.
+  const tmp = makeTmp();
+  try {
+    const run = (name: string, source: string, args: string[] = []) => {
+      const file = join(tmp, name), report = join(tmp, `${name}.json`);
+      writeFileSync(file, source);
+      const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", `--output=${report}`, ...args], {
+        stdout: "pipe", stderr: "pipe", timeout: 60_000,
+      });
+      const { passed, failed, skipped, suiteErrors, failedTests } = JSON.parse(readFileSync(report, "utf-8")).files[0];
+      rmSync(report);
+      // each failure without its stack
+      return { exit: proc.exitCode, counts: [passed, failed, skipped, suiteErrors], failures: failedTests.map((text: string) => text.split("\n")[0]), console: proc.stdout.toString() };
+    };
+    const check = (what: string, observed: { exit: number | null; counts: number[]; failures: string[]; console: string }, exit: number, counts: number[], failures: string[]) => {
+      if (observed.exit !== exit || observed.counts.join() !== counts.join() || observed.failures.join("\n") !== failures.join("\n"))
+        throw new Error(`TestRunner (${what}) should exit ${exit} with ${counts.join()} and ${JSON.stringify(failures)}, got ${JSON.stringify(observed, null, 2)}`);
+    };
+
+    // a run whose one test is skipped passes, and names the test
+    const only = run("only.test.js", 'describe("s", () => { test("a", ({ skip }) => { skip("a note"); }); });\n');
+    check("a skipped test alone", only, 0, [0, 0, 1, 0], []);
+    if (!only.console.includes("a in s: SKIPPED"))
+      throw new Error(`TestRunner should print the test its context skipped, got ${only.console}`);
+
+    // what a skipped test left fails the file, as no test has a failure to add it to
+    check("what a skipped test left", run("left.test.js", `
+test("rejection", ({ skip }) => { Promise.reject(new Error("left by a skipped test")); skip(); });
+test("next", () => {});
+`), 1, [1, 0, 1, 1], ["Uncaught exception outside a test: Error: left by a skipped test"]);
+
+    // the snapshots of a test that is skipped this time are not obsolete
+    const snapshots = (skips: boolean) => `
+test("kept", ({ skip }) => { ${skips ? "skip();" : ""} expect("value").toMatchSnapshot(); });
+test("other", () => { expect(1).toMatchSnapshot(); });
+`;
+    check("snapshots written", run("snap.test.js", snapshots(false), ["--update-snapshots"]), 0, [2, 0, 0, 0], []);
+    const stored = join(tmp, "__snapshots__", "snap.test.js.snap"), before = readFileSync(stored, "utf-8");
+    check("snapshots of a skipped test", run("snap.test.js", snapshots(true), ["--update-snapshots"]), 0, [1, 0, 1, 0], []);
+    if (!before.includes("kept 1") || readFileSync(stored, "utf-8") !== before)
+      throw new Error(`TestRunner should keep the snapshots of a test its context skipped, got ${readFileSync(stored, "utf-8")} from ${before}`);
+
+    // a deadline and a wait nothing can settle fail a test: its onTestFailed callbacks run, and one can still skip it
+    const spin = "const endless = { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) };\nconst spin = () => { for (const _ of endless); };";
+    check("tests that did not end", run("late.test.js", `
+const seen = [];
+${spin}
+test("deadline", ({ onTestFailed }) => { onTestFailed(({ task }) => { seen.push(task.name + " " + task.result.errors.length); }); spin(); });
+test("stuck", async ({ onTestFailed }) => { onTestFailed(({ task }) => { seen.push(task.name + " " + task.result.errors.length); }); await new Promise(() => {}); });
+test("skipped", ({ onTestFailed, skip }) => { onTestFailed(() => skip()); spin(); });
+test("log", () => { expect(seen).toEqual(["deadline 1", "stuck 1"]); });
+`, ["--test-timeout=300"]), 1, [1, 2, 1, 0], [
+      'Test "deadline": TIMEOUT after 300ms',
+      'Test "stuck": Test did not finish: it waits on work that never comes',
+    ]);
+
+    // onTestFailed runs for a test that only what it left failed
+    check("a failure after the test", run("after.test.js", `
+const seen = [];
+test("timer", ({ onTestFailed }) => { onTestFailed(() => { seen.push("timer"); }); setTimeout(() => { throw new Error("late"); }, 1); });
+test("rejection", ({ onTestFailed }) => { onTestFailed(() => { seen.push("rejection"); }); Promise.reject(new Error("left")); });
+test("passes", ({ onTestFailed }) => { onTestFailed(() => { seen.push("no"); }); });
+test("log", () => { expect(seen).toEqual(["timer", "rejection"]); });
+`), 1, [2, 2, 0, 0], [
+      'Test "timer": uncaught exception in a timer callback: Error: late',
+      'Test "rejection": unhandled promise rejection: Error: left',
+    ]);
+
+    // what a test does to its context or task changes no other's report
+    check("a context its test broke", run("broken.test.js", `
+const seen = [];
+const says = ({ onTestFinished, onTestFailed }, name) => { onTestFinished(() => { seen.push(name + " finished"); }); onTestFailed(() => { seen.push(name + " failed"); }); };
+test("frozen", (context) => { says(context, "frozen"); [context, context.task, context.task.result].forEach(Object.freeze); throw new Error("frozen boom"); });
+test("replaced", (context) => { says(context, "replaced"); context.task.result = null; context.task = 1; context.onTestFinished = 2; throw new Error("replaced boom"); });
+test("errors", (context) => { says(context, "errors"); expect.soft(1).toBe(2); Object.freeze(context.task.result.errors); throw new Error("errors boom"); });
+test("state", (context) => { says(context, "state"); context.task.result.state = "fail"; });
+test("log", () => { expect(seen).toEqual(["frozen finished", "frozen failed", "replaced finished", "replaced failed", "errors finished", "errors failed", "state finished"]); });
+`), 1, [2, 3, 0, 0], [
+      'Test "frozen": Error: frozen boom',
+      'Test "replaced": Error: replaced boom',
+      'Test "errors": Expected 1 to be 2',
+      'Test "errors": Error: errors boom',
+    ]);
+
+    // the context takes nothing from the calls a test can make
+    const depth = (args: string[]) => run("depth.test.js", `
+const calls = () => { let n = 0; const recurse = () => { n++; recurse(); }; try { recurse(); } catch {} return n; };
+let without;
+test("no parameter", () => { without = calls(); });
+test("its context", (context) => { const own = calls(); expect(typeof context.skip).toBe("function"); expect(own).toBe(without); });
+`, args);
+    check("nested calls", depth([]), 0, [2, 0, 0, 0], []);
+    check("nested calls under --max-stack", depth(["--max-stack=1000"]), 0, [2, 0, 0, 0], []);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("TestRunner: a teardown has the work pending when a hook failed, and one nothing can settle fails alone...", async () => {
   // ADR 0418. What the same files do in Vitest is compared in
   // scripts/differential/f-lifecycle.test.js, but for the waits nothing can
@@ -24286,7 +24388,7 @@ await section("Loader: goccia:test is importable and injects no globals...", asy
         "",
         "// Importing the module must not publish anything globally.",
         'for (const name of ["describe", "test", "it", "expect", "mock", "spyOn",',
-        '  "beforeAll", "beforeEach", "afterEach", "afterAll", "onTestFinished",',
+        '  "beforeAll", "beforeEach", "afterEach", "afterAll", "onTestFinished", "onTestFailed",',
         '  "runTests", "__gocciaTest262Describe", "__gocciaTest262Test"]) {',
         "  if (globalThis[name] !== undefined)",
         '    throw new Error("leaked testing global: " + name);',
@@ -24509,7 +24611,7 @@ await section("TestRunner: globals stay injected and share the imported registry
         'describe("runner globals", () => {',
         '  test("the whole API is global", () => {',
         '    for (const name of ["describe", "test", "it", "expect", "mock", "spyOn",',
-        '      "beforeAll", "beforeEach", "afterEach", "afterAll", "onTestFinished",',
+        '      "beforeAll", "beforeEach", "afterEach", "afterAll", "onTestFinished", "onTestFailed",',
         '      "runTests", "__gocciaTest262Describe", "__gocciaTest262Test"]) {',
         '      expect(typeof globalThis[name]).toBe("function");',
         "    }",

@@ -58,7 +58,7 @@
     // the test runner's InstallTestingAPI, or goccia:test's first import, makes the library
     const makeTesting = shared.hostModules['goccia:test'];
     if (makeTesting === undefined) throw new Error('vitest needs goccia:test, which this host has not installed');
-    const { describe, test, it, expect, beforeAll, beforeEach, afterEach, afterAll, onTestFinished, mock, spyOn } =
+    const { describe, test, it, expect, beforeAll, beforeEach, afterEach, afterAll, onTestFinished, onTestFailed, mock, spyOn } =
       makeTesting();
     const isMock = shared.isMockFunction;
     // the virtual timer queue: goccia:timers speaks in epoch milliseconds; wrapping those in Date and returning `vi`
@@ -247,7 +247,7 @@
       resetConfig: unsupported('resetConfig', CONFIG)
     };
     // Vitest exports the same namespace object under both names, and hoists vitest.mock(...) exactly as vi.mock(...)
-    return { describe, test, it, expect, beforeAll, beforeEach, afterEach, afterAll, onTestFinished, mock, spyOn, vi,
+    return { describe, test, it, expect, beforeAll, beforeEach, afterEach, afterAll, onTestFinished, onTestFailed, mock, spyOn, vi,
       vitest: vi };
   };
   let shim;

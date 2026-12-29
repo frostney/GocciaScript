@@ -160,6 +160,10 @@ const USE: DocsGroup[] = [
         text: "Add your own checks to expect.",
       },
       {
+        path: "docs/testing-context.md",
+        text: "Give a test its fixtures, or skip it while it runs.",
+      },
+      {
         path: "docs/testing.md",
         section: "snapshot-testing",
         title: "Snapshot tests",

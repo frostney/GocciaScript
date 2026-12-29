@@ -5695,12 +5695,12 @@ begin
   Result := True;
 end;
 
-{ deadline.callTest(fn): a test function called with --max-stack counted from its own frame }
+{ deadline.callTest(fn, ...args): a test function called with args and with --max-stack counted from its own frame }
 function Test_CallTest(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   if (Argc < 1) or not IsCallable(Args[1]) then Exit(ThrowTypeError('callTest needs a function'));
   Res := VUndefined;
-  Result := CallRebased(Args[1], VUndefined, Res);
+  Result := CallRebased(Args[1], VUndefined, @Args[2], Argc - 1, Res);
 end;
 
 function InstallTestingAPI(var Err: UnicodeString): Boolean;
