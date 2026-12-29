@@ -844,8 +844,10 @@ type
     function SourceSpanAtPosition(const ALine,
       AColumn: Integer): TGocciaSourceSpan;
     function SourceSpanFromToken(const AToken: TGocciaToken): TGocciaSourceSpan;
+    function SourceSpanFromOffset(const AStartOffset: Integer): TGocciaSourceSpan;
 
     function AsksAsOperator(const AIndex: Integer): Boolean; {$IFDEF FPC}inline;{$ENDIF}
+    function ScanAsOperatorType(const AIndex: Integer): TGocciaTokenType;
     function ScanAsOperator(const AIndex: Integer; out ALine,
       AColumn: Integer): TGocciaTokenType;
     function SlashGivenBack: Boolean;
@@ -2039,13 +2041,22 @@ end;
   out a line and column only to turn them back into an offset. }
 function TGocciaParser.SourceSpanFromToken(
   const AToken: TGocciaToken): TGocciaSourceSpan;
+begin
+  Result := SourceSpanFromOffset(AToken.StartOffset);
+end;
+
+{ SourceSpanFromToken from the token's start offset: for a reader that parses
+  more tokens before it builds the span, and so keeps the offset rather than
+  the token, which a growing token list can move. }
+function TGocciaParser.SourceSpanFromOffset(
+  const AStartOffset: Integer): TGocciaSourceSpan;
 var
   EndOffset: Integer;
 begin
-  EndOffset := Previous.Span.EndOffset;
-  if EndOffset < AToken.Span.StartOffset then
-    EndOffset := AToken.Span.StartOffset;
-  Result := Previous.Span.InSameSource(AToken.Span.StartOffset, EndOffset);
+  EndOffset := Previous.EndOffset;
+  if EndOffset < AStartOffset then
+    EndOffset := AStartOffset;
+  Result := Previous.Span.InSameSource(AStartOffset, EndOffset);
 end;
 
 procedure TGocciaParser.ApplyOptions(const AOptions: TGocciaParserOptions);
@@ -2448,9 +2459,25 @@ threadvar   { per thread: each one fills its own, so none reads a half-written e
   { thread-owned: what holds of a Pascal class, whichever engine asks }
   DeclMaskCache: TClassMaskCache;
 const
-  DeclMaskClasses: array[0..1] of TClass = (
+  DeclMaskClasses: array[0..8] of TClass = (
     TGocciaFunctionDeclaration,
-    TGocciaExportFunctionDeclaration);
+    TGocciaExportFunctionDeclaration,
+    TGocciaNamespaceDeclaration,
+    TGocciaExportNamespaceDeclaration,
+    TGocciaClassDeclaration,
+    TGocciaExportClassDeclaration,
+    TGocciaExportDefaultDeclaration,
+    TGocciaEnumDeclaration,
+    TGocciaExportEnumDeclaration);
+  DECL_FUNCTION = Cardinal(1) shl 0;
+  DECL_EXPORT_FUNCTION = Cardinal(1) shl 1;
+  DECL_NAMESPACE = Cardinal(1) shl 2;
+  DECL_EXPORT_NAMESPACE = Cardinal(1) shl 3;
+  DECL_CLASS = Cardinal(1) shl 4;
+  DECL_EXPORT_CLASS = Cardinal(1) shl 5;
+  DECL_EXPORT_DEFAULT = Cardinal(1) shl 6;
+  DECL_ENUM = Cardinal(1) shl 7;
+  DECL_EXPORT_ENUM = Cardinal(1) shl 8;
 
 procedure ValidateStatementListDeclarations(
   const ANodes: array of TGocciaASTNode;
@@ -2508,10 +2535,13 @@ begin
       // other declaration of its name, before or after it, is one too many,
       // and so is a function or class after it (TS2434). A namespace that is
       // not instantiated declares no value at all.
+      // one lookup per node class in place of a chain of `is` tests
+      // (Goccia.ClassMask): a long statement list made nine per statement
+      DeclMask := ClassMaskOf(DeclMaskCache, DeclMaskClasses, Node);
       Namespace := nil;
-      if Node is TGocciaNamespaceDeclaration then
+      if (DeclMask and DECL_NAMESPACE) <> 0 then
         Namespace := TGocciaNamespaceDeclaration(Node)
-      else if Node is TGocciaExportNamespaceDeclaration then
+      else if (DeclMask and DECL_EXPORT_NAMESPACE) <> 0 then
         Namespace := TGocciaExportNamespaceDeclaration(Node).Declaration;
       if Assigned(Namespace) then
       begin
@@ -2535,11 +2565,10 @@ begin
         end;
         Continue;
       end;
-DeclMask := ClassMaskOf(DeclMaskCache, DeclMaskClasses, Node);
       Declaration := nil;
-      if ((DeclMask and Cardinal(1)) <> 0) then
+      if (DeclMask and DECL_FUNCTION) <> 0 then
         Declaration := TGocciaFunctionDeclaration(Node)
-      else if ((DeclMask and Cardinal(2)) <> 0) then
+      else if (DeclMask and DECL_EXPORT_FUNCTION) <> 0 then
         Declaration := TGocciaExportFunctionDeclaration(Node).Declaration;
       IsLexicalFunction := not AFunctionsAreVar and Assigned(Declaration);
       AllowRepeatedFunction := False;
@@ -2575,23 +2604,23 @@ DeclMask := ClassMaskOf(DeclMaskCache, DeclMaskClasses, Node);
       // what a namespace after it may merge with
       if Assigned(Declaration) then
         MergeableNames.Add(Declaration.Name)
-      else if Node is TGocciaClassDeclaration then
+      else if (DeclMask and DECL_CLASS) <> 0 then
         MergeableNames.Add(TGocciaClassDeclaration(Node).ClassDefinition.Name)
-      else if Node is TGocciaExportClassDeclaration then
+      else if (DeclMask and DECL_EXPORT_CLASS) <> 0 then
         MergeableNames.Add(
           TGocciaExportClassDeclaration(Node).Declaration.ClassDefinition.Name)
-      else if (Node is TGocciaExportDefaultDeclaration) and
+      else if ((DeclMask and DECL_EXPORT_DEFAULT) <> 0) and
               TGocciaExportDefaultDeclaration(Node).IsDirectDeclaration and
               (TGocciaExportDefaultDeclaration(Node).LocalName <>
                GOCCIA_DEFAULT_EXPORT_BINDING) then
         // export default function f() {} and export default class C {}
         MergeableNames.Add(TGocciaExportDefaultDeclaration(Node).LocalName)
-      else if Node is TGocciaEnumDeclaration then
+      else if (DeclMask and DECL_ENUM) <> 0 then
       begin
         MergeableNames.Add(TGocciaEnumDeclaration(Node).Name);
         EnumNames.Add(TGocciaEnumDeclaration(Node).Name);
       end
-      else if Node is TGocciaExportEnumDeclaration then
+      else if (DeclMask and DECL_EXPORT_ENUM) <> 0 then
       begin
         MergeableNames.Add(TGocciaExportEnumDeclaration(Node).Declaration.Name);
         EnumNames.Add(TGocciaExportEnumDeclaration(Node).Declaration.Name);
@@ -3082,33 +3111,51 @@ begin
 end;
 
 // The token at AIndex, the next one to scan (AsksAsOperator), read under the
-// Div goal: its type and where it starts. A `/` or `/=` is given back unscanned.
-function TGocciaParser.ScanAsOperator(const AIndex: Integer; out ALine,
-  AColumn: Integer): TGocciaTokenType;
+// Div goal: its type. A `/` or `/=` is given back unscanned, with where it
+// starts kept for ScanAsOperator. Any other token stays scanned, and where it
+// starts is worked out only when asked: most readers want only the type, and
+// a line and column cost a search of the source's line starts.
+function TGocciaParser.ScanAsOperatorType(
+  const AIndex: Integer): TGocciaTokenType;
 var
   Checkpoint: TGocciaLexerCheckpoint;
   Token: TGocciaToken;
 begin
   Checkpoint := FLexer.CreateCheckpoint;
   if (AIndex = FGivenBackIndex) and (Checkpoint.Current = FGivenBackOffset) then
-  begin
-    ALine := FGivenBackLine;
-    AColumn := FGivenBackColumn;
     Exit(FGivenBackType);
-  end;
   EnsureToken(AIndex, glgInputElementDiv);
   Token := FTokens[FTokens.Count - 1];
   Result := Token.TokenType;
-  ALine := Token.StartLine;
-  AColumn := Token.Column;
   if Result in [gttSlash, gttSlashAssign] then
   begin
+    // read before the lexer goes back, which can drop the token
+    FGivenBackLine := Token.StartLine;
+    FGivenBackColumn := Token.Column;
     FLexer.RestoreCheckpoint(Checkpoint);
     FGivenBackIndex := AIndex;
     FGivenBackOffset := Checkpoint.Current;
     FGivenBackType := Result;
-    FGivenBackLine := ALine;
-    FGivenBackColumn := AColumn;
+  end;
+end;
+
+// ScanAsOperatorType, and where the token starts.
+function TGocciaParser.ScanAsOperator(const AIndex: Integer; out ALine,
+  AColumn: Integer): TGocciaTokenType;
+var
+  Token: TGocciaToken;
+begin
+  Result := ScanAsOperatorType(AIndex);
+  if Result in [gttSlash, gttSlashAssign] then
+  begin
+    ALine := FGivenBackLine;
+    AColumn := FGivenBackColumn;
+  end
+  else
+  begin
+    Token := FTokens[FTokens.Count - 1];
+    ALine := Token.StartLine;
+    AColumn := Token.Column;
   end;
 end;
 
@@ -3116,11 +3163,9 @@ end;
 // cursor as an operator when it is not scanned yet (AsksAsOperator), and
 // answers whether it is a `/` or `/=`, given back unscanned.
 function TGocciaParser.SlashGivenBack: Boolean;
-var
-  Line, Column: Integer;
 begin
   Result := AsksAsOperator(FCurrent) and
-    (ScanAsOperator(FCurrent, Line, Column) in [gttSlash, gttSlashAssign]);
+    (ScanAsOperatorType(FCurrent) in [gttSlash, gttSlashAssign]);
   if Result then
     Inc(FTypeReadTaints);
 end;
@@ -3129,11 +3174,9 @@ end;
 // no expression starts: a token not yet scanned is read as an operator
 // (AsksAsOperator), and a `/` or `/=` is given back unscanned.
 function TGocciaParser.AskedTokenType: TGocciaTokenType;
-var
-  Line, Column: Integer;
 begin
   if AsksAsOperator(FCurrent) then
-    Exit(ScanAsOperator(FCurrent, Line, Column));
+    Exit(ScanAsOperatorType(FCurrent));
   Result := Peek.TokenType;
 end;
 
@@ -3283,14 +3326,12 @@ begin
 end;
 
 function TGocciaParser.CheckNext(const ATokenType: TGocciaTokenType): Boolean;
-var
-  Line, Column: Integer;
 begin
   EnsureToken(FCurrent, DefaultLexicalGoal);
   // the token after the cursor is read as an operator (AsksAsOperator)
   if (FTokens[FCurrent].TokenType <> gttEOF) and
      not (ATokenType in SLASH_TOKENS) and AsksAsOperator(FCurrent + 1) then
-    Exit(ScanAsOperator(FCurrent + 1, Line, Column) = ATokenType);
+    Exit(ScanAsOperatorType(FCurrent + 1) = ATokenType);
   EnsureToken(FCurrent + 1, glgInputElementRegExp);
   if FCurrent + 1 >= FTokens.Count then
     Exit(False);
@@ -10176,10 +10217,10 @@ function TGocciaParser.BlockStatement(
   const AFunctionsAreVar: Boolean): TGocciaBlockStatement;
 var
   Nodes: TObjectList<TGocciaASTNode>;
-  Line, Column: Integer;
+  StartOffset: Integer;
 begin
-  Line := Previous.StartLine;
-  Column := Previous.Column;
+  // the `{`: where the block's span starts
+  StartOffset := Previous.StartOffset;
   Nodes := TObjectList<TGocciaASTNode>.Create(True);
   try
     while not Check(gttRightBrace) and not IsAtEnd do
@@ -10194,7 +10235,7 @@ begin
     Nodes.Free;
     raise;
   end;
-  Result := TGocciaBlockStatement.Create(Nodes, SourceSpanAtPosition(Line, Column));
+  Result := TGocciaBlockStatement.Create(Nodes, SourceSpanFromOffset(StartOffset));
 end;
 
 function TGocciaParser.IfStatement: TGocciaStatement;
@@ -15260,7 +15301,7 @@ var
 
   function HasFromClauseAfterNamedExports: Boolean;
   var
-    ScanIndex, Line, Column: Integer;
+    ScanIndex: Integer;
   begin
     // No expression starts in the list, so its tokens are scanned as
     // operators (AsksAsOperator). The token after its `}` is asked for by
@@ -15276,7 +15317,7 @@ var
       EnsureToken(ScanIndex, glgInputElementDiv);
     end;
     if (ScanIndex < FTokens.Count) and AsksAsOperator(ScanIndex + 1) then
-      Exit(ScanAsOperator(ScanIndex + 1, Line, Column) = gttFrom);
+      Exit(ScanAsOperatorType(ScanIndex + 1) = gttFrom);
     EnsureToken(ScanIndex + 1, glgInputElementRegExp);
     Result := (ScanIndex + 1 < FTokens.Count) and
       (FTokens[ScanIndex + 1].TokenType = gttFrom);
@@ -17335,6 +17376,19 @@ begin
   Result.AdoptArena(Arena);
 end;
 
+threadvar   { per thread: each one fills its own, so none reads a half-written entry }
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
+  TopLevelMaskCache: TClassMaskCache;
+const
+  { what ParseProgram asks of each top-level statement, by one lookup per node
+    class in place of three `is` tests per statement (Goccia.ClassMask) }
+  TopLevelMaskClasses: array[0..2] of TClass = (
+    TGocciaExportClassDeclaration,
+    TGocciaExportDefaultDeclaration,
+    TGocciaImportDeclaration);
+  TOP_LEVEL_EXPORT_CLASS_OR_DEFAULT = Cardinal(3);
+  TOP_LEVEL_IMPORT = Cardinal(4);
+
 function TGocciaParser.ParseProgram: TGocciaProgram;
 var
   Statements: TObjectList<TGocciaStatement>;
@@ -17342,6 +17396,7 @@ var
   DeclarationCount, I, Steps: Integer;
   IsModuleGoal: Boolean;
   Stmt: TGocciaStatement;
+  StmtMask: Cardinal;
   SavedStrictModeActive: Boolean;
   SavedStrictModeSourceActive: Boolean;
   InDirectivePrologue: Boolean;
@@ -17393,11 +17448,11 @@ begin
         FTopLevelStatementNext := True;
         Stmt := Statement;
         Statements.Add(Stmt);
+        StmtMask := ClassMaskOf(TopLevelMaskCache, TopLevelMaskClasses, Stmt);
         // `@dec export class C {}` starts with its decorators, which
         // IsModuleDeclarationStart does not look past.
         if not FModuleDeclarationStart.Found and
-           ((Stmt is TGocciaExportClassDeclaration) or
-            (Stmt is TGocciaExportDefaultDeclaration)) then
+           ((StmtMask and TOP_LEVEL_EXPORT_CLASS_OR_DEFAULT) <> 0) then
         begin
           FModuleDeclarationStart.Found := True;
           FModuleDeclarationStart.IsImport := False;
@@ -17407,8 +17462,7 @@ begin
           FModuleDeclarationStart.EndOffset := Stmt.Span.StartOffset + 1;
         end;
         if FDetectModuleGoal and not FModuleSyntaxDetected and
-           ((Stmt is TGocciaExportClassDeclaration) or
-            (Stmt is TGocciaExportDefaultDeclaration)) then
+           ((StmtMask and TOP_LEVEL_EXPORT_CLASS_OR_DEFAULT) <> 0) then
           FModuleSyntaxDetected := True;
         if InDirectivePrologue then
         begin
@@ -17446,7 +17500,9 @@ begin
         Dec(Steps);
         if Steps <= 0 then
           CheckCompileLimits(Steps);
-        if IsModuleGoal or not (Statements[I] is TGocciaImportDeclaration) then
+        if IsModuleGoal or
+           ((ClassMaskOf(TopLevelMaskCache, TopLevelMaskClasses,
+              Statements[I]) and TOP_LEVEL_IMPORT) = 0) then
         begin
           DeclarationNodes[DeclarationCount] := Statements[I];
           Inc(DeclarationCount);

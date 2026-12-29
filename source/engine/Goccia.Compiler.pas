@@ -481,6 +481,7 @@ end;
 
 procedure PatternNames(P: TGocciaDestructuringPattern; L: TStringList); forward;
 procedure MarkNamespaceBindings(L: TList<TGocciaASTNode>); forward;
+function NamespaceOf(X: TGocciaASTNode): TGocciaNamespaceDeclaration; forward;
 
 { the threadvar through a noinline accessor: FPC 3.3.1 b3 miscompiled its plain load in CompileFunction (an
   absolute relocation; t/threads/NOTES.md) }
@@ -5055,13 +5056,12 @@ begin
     else if ((HoistMask and Cardinal(8)) <> 0) and not GlobalTop and
             ((EvalSkipLocal = nil) or (EvalSkipLocal.IndexOf(TGocciaFunctionDeclaration(N).Name) < 0)) then
       DeclareLocal(TGocciaFunctionDeclaration(N).Name, False, N)
-    else if (N is TGocciaNamespaceDeclaration) or (N is TGocciaExportNamespaceDeclaration) then
+    else
     begin
       { a namespace that does not merge: a lexical binding (let, as tsc's var N is assigned), uninitialized until
         the declaration runs }
-      if N is TGocciaNamespaceDeclaration then NsD := TGocciaNamespaceDeclaration(N)
-      else NsD := TGocciaExportNamespaceDeclaration(N).Declaration;
-      if NsD.IsInstantiated and NsD.DeclaresBinding then
+      NsD := NamespaceOf(N);
+      if (NsD <> nil) and NsD.IsInstantiated and NsD.DeclaresBinding then
       begin
         DeclaringLexical := True;
         DeclareLocal(NsD.Name, False, N);
@@ -5265,7 +5265,12 @@ begin
   for I := 0 to L.Count - 1 do
   begin
     ListStep(Steps);
-    if L[I] is TGocciaUsingDeclaration then begin CompileUsingList(L, nil, True); Exit; end;
+    { HoistMaskClasses' TGocciaUsingDeclaration: one cached lookup per node class in place of an `is` test }
+    if (ClassMaskOf(HoistMaskCache, HoistMaskClasses, L[I]) and Cardinal(16)) <> 0 then
+    begin
+      CompileUsingList(L, nil, True);
+      Exit;
+    end;
   end;
   for I := 0 to L.Count - 1 do
   begin
@@ -5564,11 +5569,22 @@ begin
       Into.Add(TGocciaNamespaceDeclaration(L[I]));
 end;
 
+threadvar
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
+  NamespaceKinds: TKindCache;
+const
+  NamespaceClasses: array[0..1] of TClass = (TGocciaNamespaceDeclaration, TGocciaExportNamespaceDeclaration);
+
+{ asked of every statement of a list, several times over (MarkNamespaceBindings), so one cached lookup in place of
+  two `is` tests }
 function NamespaceOf(X: TGocciaASTNode): TGocciaNamespaceDeclaration;
 begin
-  if X is TGocciaNamespaceDeclaration then Result := TGocciaNamespaceDeclaration(X)
-  else if X is TGocciaExportNamespaceDeclaration then Result := TGocciaExportNamespaceDeclaration(X).Declaration
-  else Result := nil;
+  Result := nil;
+  if X = nil then Exit;
+  case KindOf(NamespaceKinds, NamespaceClasses, X) of
+    0: Result := TGocciaNamespaceDeclaration(X);
+    1: Result := TGocciaExportNamespaceDeclaration(X).Declaration;
+  end;
 end;
 
 { Every declaration in Group is one namespace (one name, merged): each gets what all of them export, added to what

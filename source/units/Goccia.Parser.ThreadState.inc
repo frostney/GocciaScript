@@ -2,3 +2,4 @@
   what each kind is for }
 ThreadStateAddOwned(DeclMaskCache, SizeOf(DeclMaskCache), 'Goccia.Parser.DeclMaskCache');
 ThreadStateAddOwned(ScopedMaskCache, SizeOf(ScopedMaskCache), 'Goccia.Parser.ScopedMaskCache');
+ThreadStateAddOwned(TopLevelMaskCache, SizeOf(TopLevelMaskCache), 'Goccia.Parser.TopLevelMaskCache');
