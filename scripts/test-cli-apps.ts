@@ -25283,8 +25283,8 @@ await section("Memory budget: a script's loop that grows one array stays within 
 // past 16 MiB, of a string's 1,000,000 characters a third past 43 MiB, and
 // Promise.all and Promise.any of 650,000 values and 600,000 queueMicrotask
 // calls passed it too, and Promise.allSettled under 32 MiB, `then` on a settled
-// promise under 24 MiB and an await in each async call under 32 MiB by
-// nearly a tenth. Every reaction, `then`, await and callback shares the
+// promise under 24 MiB and an await in each async call under 27 MiB by
+// 7% to a tenth. Every reaction, `then`, await and callback shares the
 // queue, so each of those runs until the limit refuses a step: within the
 // limit, or the nursery's 64 KiB past it, with the refusal reaching the script
 // as a RangeError, a rejection of the combinator's promise or its catch block.
@@ -25343,9 +25343,12 @@ await section("Memory budget: the job queue's growth stays within the limit (#36
       ],
       [
         "an await in each of 600,000 async calls",
-        'let n = 0; try { for (const _ of new Array(600000).fill(0)) { (async () => { await 0; })(); n++; } console.log("started"); } catch (e) { console.log("caught " + e.name); }',
+        // The function is made once. If each call had its own, that could be the allocation that finds the memory full.
+        // The refusal then comes at the call and rejects the call's promise, so the catch does not see it, and eight
+        // in a row end the run.
+        'const wait = async () => { await 0; }; let n = 0; try { for (const _ of new Array(600000).fill(0)) { wait(); n++; } console.log("started"); } catch (e) { console.log("caught " + e.name); }',
         /^caught RangeError/,
-        "32MiB",
+        "27MiB",
         true,
       ],
     ];
