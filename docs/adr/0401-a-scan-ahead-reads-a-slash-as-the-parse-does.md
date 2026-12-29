@@ -131,8 +131,9 @@ Four designs were compared:
   division and the parse a regular expression, is gone.
 - `asserts` at the end of a line begins no assertion in TypeScript, so a nested return type ending a line with it is
   still refused, as TypeScript refuses it.
-- The reader is not proven to match the parse on every program. The checks behind this change know no form it still
-  reads otherwise.
+- The reader is not proven to match the parse on every program. The checks behind this change know one form a scan
+  still reads otherwise, in a JavaScript file only: `c ? (n): T => c ? (n): Map<A, B> => n : 1 : 2`
+  ([#3873](https://github.com/frostney/GocciaScript/issues/3873)), which was refused before as well.
 - The reader does a constant amount of work per token, but for two reads: a return type once per `:` before it (#3608),
   and the group before a `=>` that may be a function type's, once. Those reads step over each group already read inside
   what they read, so function types nested through their parameters' defaults cost one read each. What such a group is
