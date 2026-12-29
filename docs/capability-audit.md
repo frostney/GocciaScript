@@ -67,7 +67,8 @@ A `fetch` URL that the `net` layer cannot use is refused with the reason
 `fetch URL is invalid` and, as its subject, the URL's host when one can be read,
 as from a URL with credentials, or else `<invalid URL>`
 ([fetch](built-ins-fetch.md#fetch)).
-Static imports inside the project are exempt from `read`
+Static imports inside the project, and those that reach a package by its bare
+name through a granted `node_modules` scope or stay inside it, are exempt from `read`
 ([the module graph](permissions.md#the-module-graph-exemption)) and emit
 nothing.
 
@@ -125,9 +126,9 @@ the engine still runs follow it as usual. The log never silently stops at such
 a request's `net.dispatch`. A request is let go of once: a signal that aborts
 after a timed-out test dropped the request adds no second event.
 
-A request an embedder's [fetch transport](embedding.md#fetch-transport)
-answers, or would answer once a slot frees, makes no hop decisions the engine
-sees: its events are the `net.dispatch` and the `net.fetch` name check
+A request an embedder's [fetch transport](embedding.md#fetch-transport) or
+[function](embedding.md#a-function-that-answers) answers, or would answer once a
+slot frees, makes no hop decisions the engine sees: its events are the `net.dispatch` and the `net.fetch` name check
 `fetch()` records before handing it over, and none of the three cases adds an
 `abandoned:` event. A destination the transport refuses (an answer with a
 denied scope) is audited when it settles, as a `net.fetch` `deny` of the
@@ -159,7 +160,7 @@ report to it too.
 
 An exception the sink raises ends the run: `Aborted` in its result is
 `gaHostAbort`, and `TGocciaEngine.AuditDeliveryFailed` tells it from a host's
-own abort. The command-line programs report such a failure as
+own abort. An `EGocciaHostStop` comes out of `Run` instead. The command-line programs report such a failure as
 `EGocciaCapabilityAuditDeliveryError`. Script-level `try`/`catch` and promise
 rejection handlers cannot intercept delivery failures. Hosts must treat delivery
 as part of the security contract: serialize concurrent calls when engines run on

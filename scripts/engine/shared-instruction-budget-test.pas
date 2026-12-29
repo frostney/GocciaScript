@@ -373,6 +373,56 @@ begin
     (Shared.Count = AExpected), 'a shared run reported its reserve as work');
 end;
 
+{ a budget within others: each of them pays for what it is charged, and it gives none what one of them refuses }
+procedure CheckInner;
+var Outer, Middle, Inner, Other: IGocciaInstructionBudget; Got: QWord;
+begin
+  Outer := NewInstructionBudget(10000);
+  Middle := NewInstructionBudgetWithin(8000, [Outer]);
+  Other := NewInstructionBudget(0);
+  Inner := NewInstructionBudgetWithin(6000, [Middle, Other]);
+  Check(InstructionBudgetCharges(Inner, Outer) and InstructionBudgetCharges(Inner, Other) and
+    InstructionBudgetCharges(Inner, Inner), 'an inner budget does not name what it charges');
+  Check(not InstructionBudgetCharges(Outer, Inner) and not InstructionBudgetCharges(Middle, Other) and
+    not InstructionBudgetCharges(nil, Outer), 'a budget names one it does not charge');
+  Check(Inner.TryCharge(5000), 'an inner charge was refused');
+  Check((Inner.Count = 5000) and (Middle.Count = 5000) and (Outer.Count = 5000) and (Other.Count = 5000),
+    'an inner charge did not reach each outer budget');
+  Got := Inner.Reserve(1, 1024);
+  Check((Got = 125) and (Middle.Count = 5125) and (Outer.Count = 5125) and (Other.Count = 5125),
+    'an inner reserve is not the same in each budget');
+  Inner.Refund(Got);
+  Check((Inner.Count = 5000) and (Middle.Count = 5000) and (Outer.Count = 5000) and (Other.Count = 5000),
+    'an inner refund did not reach each outer budget');
+  { the inner cap alone }
+  Check(not Inner.TryCharge(1001) and not Inner.TryCharge(0) and (InstructionBudgetLeft(Inner) = 0),
+    'an inner cap did not hold');
+  Check(Middle.TryCharge(0) and (InstructionBudgetLeft(Middle) = 3000) and (InstructionBudgetLeft(Outer) = 5000) and
+    (InstructionBudgetLeft(Other) = -1), 'an inner refusal cost an outer budget');
+  { what is left is the least that one of them has left, and none without a cap }
+  Inner := NewInstructionBudgetWithin(0, [Outer]);
+  Check((InstructionBudgetLeft(Inner) = 5000) and (InstructionBudgetLimit(Inner) = 10000),
+    'a budget without a cap does not have its outer one''s');
+  Inner := NewInstructionBudgetWithin(20000, [Other, Middle]);
+  Check((InstructionBudgetLeft(Inner) = 3000) and (InstructionBudgetLimit(Inner) = 8000),
+    'a budget has more left than an outer one');
+  Inner := NewInstructionBudgetWithin(0, [Other]);
+  Check((InstructionBudgetLeft(Inner) = -1) and (InstructionBudgetLimit(Inner) = 0), 'budgets without a cap have one');
+  { an outer cap that others spent }
+  Inner := NewInstructionBudgetWithin(1000, [Other, Middle]);
+  Check(Outer.TryCharge(4900) and not Inner.TryCharge(500) and not Inner.TryCharge(0), 'an outer cap did not hold');
+  Check(Other.Count = 5000, 'a charge that one budget refused stayed in another');
+  { an outer budget that two of its own charge pays once }
+  Outer := NewInstructionBudget(10000);
+  Middle := NewInstructionBudgetWithin(8000, [Outer]);
+  Inner := NewInstructionBudgetWithin(6000, [Middle, NewInstructionBudgetWithin(7000, [Outer]), Outer]);
+  Check(Inner.TryCharge(100) and (Outer.Count = 100) and (Middle.Count = 100), 'a budget reached in several ways paid more than once');
+  Got := Inner.Reserve(1, 1024);
+  Check((Got > 0) and (Outer.Count = 100 + Got), 'a reserve reached a budget more than once');
+  Inner.Refund(Got);
+  Check((Outer.Count = 100) and (Middle.Count = 100), 'a refund reached a budget more than once');
+end;
+
 var
   Budget: IGocciaInstructionBudget;
   OneEntry: TGocciaRunResult;
@@ -381,6 +431,7 @@ begin
   Starts.Expected := 1;
   CheckNegativeLimit;
   CheckReserves;
+  CheckInner;
   CheckUncappedBoundary;
   CheckConcurrentCharges(12000, 12000, 12001);
   CheckConcurrentCharges(0, 48000, 48000);

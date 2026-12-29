@@ -107,7 +107,9 @@ jobs:
           exit 0
 
   # The same documentation checks pr.yml runs, so a direct push or an admin
-  # merge to main is checked too. Keep the two lists of steps identical.
+  # merge to main is checked too. Keep the two lists of steps identical, except
+  # that main's length check has no base: main is held to the limits alone, and
+  # the headroom pull requests keep is what lets two of them merge.
   docs:
     runs-on: ubuntu-latest
     steps:
@@ -124,8 +126,14 @@ jobs:
       - name: Self-test doc-check file discovery
         run: npx tsx scripts/doc-checks/markdown-files.self-test.ts
 
+      - name: Self-test the doc duplication check's arguments
+        run: npx tsx scripts/doc-checks/doc-duplication.self-test.ts
+
       - name: Check doc duplication
         run: npx tsx scripts/check-doc-duplication.ts
+
+      - name: Self-test the doc length check's headroom rule
+        run: npx tsx scripts/doc-checks/doc-length.self-test.ts
 
       - name: Check doc file length
         run: npx tsx scripts/check-doc-length.ts

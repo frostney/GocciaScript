@@ -21,25 +21,14 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
-import { BARE, BENCHRUNNER, BUNDLER, REPL, RUNNER, TEST262RUNNER, TESTRUNNER } from "./test-cli/binaries";
+import { APPLICATIONS, FAULT_PROGRAMS } from "./test-cli/binaries";
 import { clean, makeTmpFactory } from "./test-cli/tmpdir";
 import { describeUnreportedRunsSince, runMark, runsReported, spawnSync } from "./test-cli/spawn";
 
-const EXT = process.platform === "win32" ? ".exe" : "";
-const faultBuild = (app: string) => resolve(`./build/${app}FaultInjection${EXT}`);
-const F = {
-  runner: faultBuild("GocciaRunner"),
-  testRunner: faultBuild("GocciaTestRunner"),
-  benchRunner: faultBuild("GocciaBenchmarkRunner"),
-  bundler: faultBuild("GocciaBundler"),
-  repl: faultBuild("GocciaREPL"),
-  bare: faultBuild("GocciaScriptLoaderBare"),
-  test262Runner: faultBuild("GocciaTest262Runner"),
-  fuzzHarness: faultBuild("GocciaFuzzHarness"),
-  tomlRunner: faultBuild("GocciaTOMLComplianceRunner"),
-  yamlRunner: faultBuild("GocciaYAMLComplianceRunner"),
-};
-const SHIPPED = [RUNNER, TESTRUNNER, BENCHRUNNER, BUNDLER, REPL, BARE, TEST262RUNNER];
+const F = Object.fromEntries(
+  Object.entries(FAULT_PROGRAMS).map(([name, program]) => [name, resolve(program.path)]),
+) as Record<keyof typeof FAULT_PROGRAMS, string>;
+const SHIPPED = APPLICATIONS.map((program) => program.path);
 
 const PREFIX = "Engine fault: ";
 const SECOND_LINE = PREFIX +

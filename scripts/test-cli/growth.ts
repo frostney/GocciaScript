@@ -126,6 +126,33 @@ console.log(JSON.stringify(rounds));
 }
 
 /**
+ * Runs a timing program through the loader, or with `test262Host` the program
+ * at its path as a module on GocciaTest262Runner's host from its directory,
+ * and returns the rounds it printed as JSON, each a pair of times in ms.
+ * `runs` names what was timed, for the errors, which carry the loader's error
+ * and stderr or the output that was not JSON. Shared by expectGrowsLinearly and checks that time two ways of doing
+ * one piece of work in the same alternating rounds.
+ */
+export function readTimedRounds(
+  runs: string,
+  args: string[],
+  opts: { timeout: number; bin?: string; test262Host?: { path: string; dir: string } },
+): [number, number][] {
+  const res = opts.test262Host
+    ? runOnTest262Host(opts.test262Host.path, opts.test262Host.dir, args, opts.timeout)
+    : runLoaderJson("", args, { timeout: opts.timeout, bin: opts.bin });
+  if (res.exitCode !== 0 || res.json.ok !== true)
+    throw new Error(`the timed ${runs} should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}; ` +
+      `stderr ${JSON.stringify(res.stderr)}`);
+  try {
+    return JSON.parse(normalizeLineEndings(res.json.output));
+  } catch (error) {
+    throw new Error(`the timed ${runs} should print their rounds as JSON, got ${JSON.stringify(res.json.output)}`,
+      { cause: error });
+  }
+}
+
+/**
  * Asserts that one run of `work` at `smallSize * GROWTH_FACTOR` takes at
  * most `bound` times as long as GROWTH_FACTOR runs at `smallSize`, comparing
  * the fastest of GROWTH_ROUNDS alternating rounds in one process. Prints the
@@ -153,18 +180,9 @@ export function expectGrowsLinearly(
   writeFileSync(path, growthProgram(work, smallSize));
   let rounds: [number, number][];
   try {
-    const res = opts.test262Host
-      ? runOnTest262Host(path, tmp, work.args ?? [], opts.timeout)
-      : runLoaderJson("", [...(work.args ?? []), path], { timeout: opts.timeout, bin: opts.bin });
-    if (res.exitCode !== 0 || res.json.ok !== true)
-      throw new Error(`the timed ${work.runs} should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}; ` +
-        `stderr ${JSON.stringify(res.stderr)}`);
-    try {
-      rounds = JSON.parse(normalizeLineEndings(res.json.output));
-    } catch (error) {
-      throw new Error(`the timed ${work.runs} should print their rounds as JSON, got ${JSON.stringify(res.json.output)}`,
-        { cause: error });
-    }
+    rounds = opts.test262Host
+      ? readTimedRounds(work.runs, work.args ?? [], { timeout: opts.timeout, test262Host: { path, dir: tmp } })
+      : readTimedRounds(work.runs, [...(work.args ?? []), path], { timeout: opts.timeout, bin: opts.bin });
   } catch (error) {
     // Work that grows with the square of its size may not finish its rounds
     // before the timeout.
