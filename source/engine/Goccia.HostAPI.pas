@@ -6260,11 +6260,12 @@ end;
 
 { the embedder's work waits for its own wake, for at most Ms, on time of its own: the run's limit gets that time back.
   Its code that runs past Ms is on the run's time, and so is the whole wait when it called the script (the getter of a
-  result it delivers), which nothing tells apart from the waiting }
+  result it delivers), which nothing tells apart from the waiting. An end that the run has beside its limit
+  (LimitEndsBy) holds for the wait too, here and below }
 function PumpWait(Ms: Cardinal): Boolean;
 var Left, Now_: Int64;
 begin
-  Left := LimitsSuspend;
+  Left := LimitsSuspend(True);
   if Left > 0 then LimitsResume(Left + Ms);
   MarkCalls;
   try
@@ -6272,7 +6273,7 @@ begin
   finally
     if Left > 0 then
     begin
-      Now_ := LimitsSuspend;
+      Now_ := LimitsSuspend(True);
       if CallsSinceMark then Left := Max(1, Now_ - Ms)
       else if Now_ < Left then Left := Now_;
       LimitsResume(Left);
@@ -6283,7 +6284,7 @@ end;
 procedure EventWait(E: PRTLEvent; Ms: Cardinal);
 var Left: Int64;
 begin
-  Left := LimitsSuspend;
+  Left := LimitsSuspend(True);
   try
     WaitForRunEvent(E, Ms);
   finally

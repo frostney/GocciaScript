@@ -30,10 +30,21 @@ type
 
 { a budget for one job; Limit 0 measures without a cap, and a negative Limit raises EArgumentOutOfRangeException }
 function NewInstructionBudget(Limit: Int64): IGocciaInstructionBudget;
+{ a budget for a part of what others pay for: what it is charged, each of Outer is charged too, at once, and so is each
+  that those charge, once however many of them do. It is refused what one of them refuses }
+function NewInstructionBudgetWithin(Limit: Int64; const Outer: array of IGocciaInstructionBudget): IGocciaInstructionBudget;
+{ whether what Budget, made by a function above, is charged is charged to Outer too }
+function InstructionBudgetCharges(const Budget, Outer: IGocciaInstructionBudget): Boolean;
+{ the units that can still be charged to Budget: the least that it and each budget it charges has left, 0 once one of
+  them was refused some; -1 when none of them has a cap }
+function InstructionBudgetLeft(const Budget: IGocciaInstructionBudget): Int64;
+{ the lowest cap of Budget and the budgets it charges, 0 when none of them has one }
+function InstructionBudgetLimit(const Budget: IGocciaInstructionBudget): Int64;
 
 implementation
 
 uses
+  Math,
   SysUtils;
 
 type
@@ -52,12 +63,36 @@ type
   public
     constructor Create(ALimit: Int64);
     destructor Destroy; override;
+    { this budget's part of the functions below, without the outer ones }
+    function OwnReserve(MinUnits, MaxUnits: QWord): QWord;
+    procedure OwnRefund(Units: QWord);
+    function OwnHolds: Boolean;
     function Limit: Int64;
     function Count: QWord;
     function CountWithout(Units: QWord): QWord;
     function TryCharge(Units: QWord): Boolean;
-    function Reserve(MinUnits, MaxUnits: QWord): QWord;
-    procedure Refund(Units: QWord);
+    function Reserve(MinUnits, MaxUnits: QWord): QWord; virtual;
+    procedure Refund(Units: QWord); virtual;
+    function Holds: Boolean; virtual;
+  end;
+
+  { a budget that another one charges. Own is that budget as this unit's class, nil for a host's own class }
+  TOuterBudget = record
+    Budget: IGocciaInstructionBudget;
+    Own: TInstructionBudget;
+  end;
+
+  TInnerInstructionBudget = class(TInstructionBudget)
+  private
+    { every budget that this one charges, directly or through another, each once. Fixed once made, and asked without
+      this budget's own lock held }
+    FOuter: array of TOuterBudget;
+    procedure Add(const ABudget: IGocciaInstructionBudget);
+    procedure RefundOuter(ACount: Integer; Units: QWord);
+  public
+    function Reserve(MinUnits, MaxUnits: QWord): QWord; override;
+    procedure Refund(Units: QWord); override;
+    function Holds: Boolean; override;
   end;
 
 constructor TInstructionBudget.Create(ALimit: Int64);
@@ -105,20 +140,36 @@ end;
 
 function TInstructionBudget.TryCharge(Units: QWord): Boolean;
 begin
-  if Units = 0 then
-  begin
-    EnterCriticalSection(FLock);
-    try
-      Result := (FLimit = 0) or (FLeft >= 0);
-    finally
-      LeaveCriticalSection(FLock);
-    end;
-    Exit;
-  end;
+  if Units = 0 then Exit(Holds);
   Result := Reserve(Units, Units) = Units;
 end;
 
+function TInstructionBudget.OwnHolds: Boolean;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := (FLimit = 0) or (FLeft >= 0);
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+function TInstructionBudget.Holds: Boolean;
+begin
+  Result := OwnHolds;
+end;
+
 function TInstructionBudget.Reserve(MinUnits, MaxUnits: QWord): QWord;
+begin
+  Result := OwnReserve(MinUnits, MaxUnits);
+end;
+
+procedure TInstructionBudget.Refund(Units: QWord);
+begin
+  OwnRefund(Units);
+end;
+
+function TInstructionBudget.OwnReserve(MinUnits, MaxUnits: QWord): QWord;
 begin
   if MinUnits = 0 then MinUnits := 1;
   if MaxUnits < MinUnits then MaxUnits := MinUnits;
@@ -152,7 +203,7 @@ begin
   end;
 end;
 
-procedure TInstructionBudget.Refund(Units: QWord);
+procedure TInstructionBudget.OwnRefund(Units: QWord);
 begin
   if Units = 0 then Exit;
   EnterCriticalSection(FLock);
@@ -172,11 +223,125 @@ begin
   end;
 end;
 
+procedure TInnerInstructionBudget.Add(const ABudget: IGocciaInstructionBudget);
+var I: Integer; Inner: TInnerInstructionBudget;
+begin
+  if ABudget = nil then Exit;
+  for I := 0 to High(FOuter) do
+    if FOuter[I].Budget = ABudget then Exit;
+  SetLength(FOuter, Length(FOuter) + 1);
+  FOuter[High(FOuter)].Budget := ABudget;
+  if ABudget is TInstructionBudget then FOuter[High(FOuter)].Own := ABudget as TInstructionBudget;
+  if not (ABudget is TInnerInstructionBudget) then Exit;
+  Inner := ABudget as TInnerInstructionBudget;
+  for I := 0 to High(Inner.FOuter) do Add(Inner.FOuter[I].Budget);
+end;
+
+function TInnerInstructionBudget.Holds: Boolean;
+var I: Integer;
+begin
+  Result := OwnHolds;
+  for I := 0 to High(FOuter) do
+  begin
+    if not Result then Exit;
+    if FOuter[I].Own <> nil then Result := FOuter[I].Own.OwnHolds else Result := FOuter[I].Budget.TryCharge(0);
+  end;
+end;
+
+procedure TInnerInstructionBudget.RefundOuter(ACount: Integer; Units: QWord);
+var I: Integer;
+begin
+  for I := 0 to ACount - 1 do
+    if FOuter[I].Own <> nil then FOuter[I].Own.OwnRefund(Units) else FOuter[I].Budget.Refund(Units);
+end;
+
+function TInnerInstructionBudget.Reserve(MinUnits, MaxUnits: QWord): QWord;
+var I: Integer; Got: QWord;
+begin
+  if MinUnits = 0 then MinUnits := 1;
+  Result := OwnReserve(MinUnits, MaxUnits);
+  if Result = 0 then Exit;
+  for I := 0 to High(FOuter) do
+  begin
+    if FOuter[I].Own <> nil then Got := FOuter[I].Own.OwnReserve(MinUnits, Result)
+    else Got := FOuter[I].Budget.Reserve(MinUnits, Result);
+    if Got = Result then Continue;
+    { all of them hold the same number: the least that one of them gave }
+    OwnRefund(Result - Got);
+    RefundOuter(I, Result - Got);
+    Result := Got;
+    if Got = 0 then Exit;
+  end;
+end;
+
+procedure TInnerInstructionBudget.Refund(Units: QWord);
+begin
+  OwnRefund(Units);
+  RefundOuter(Length(FOuter), Units);
+end;
+
 function NewInstructionBudget(Limit: Int64): IGocciaInstructionBudget;
 begin
   { checked before the object exists: a constructor that raised would free a lock it never made }
   if Limit < 0 then raise EArgumentOutOfRangeException.Create('Instruction budget cannot be negative');
   Result := TInstructionBudget.Create(Limit);
+end;
+
+function NewInstructionBudgetWithin(Limit: Int64; const Outer: array of IGocciaInstructionBudget): IGocciaInstructionBudget;
+var Inner: TInnerInstructionBudget; I: Integer;
+begin
+  if Limit < 0 then raise EArgumentOutOfRangeException.Create('Instruction budget cannot be negative');
+  Inner := TInnerInstructionBudget.Create(Limit);
+  Result := Inner;
+  for I := 0 to High(Outer) do Inner.Add(Outer[I]);
+end;
+
+function InstructionBudgetCharges(const Budget, Outer: IGocciaInstructionBudget): Boolean;
+var Inner: TInnerInstructionBudget; I: Integer;
+begin
+  Result := Budget = Outer;
+  if Result or (Budget = nil) then Exit;
+  if not (Budget is TInnerInstructionBudget) then Exit;
+  Inner := Budget as TInnerInstructionBudget;
+  for I := 0 to High(Inner.FOuter) do
+    if Inner.FOuter[I].Budget = Outer then Exit(True);
+end;
+
+{ what one budget has left, without those that it charges }
+function OwnLeft(const Budget: IGocciaInstructionBudget): Int64;
+var Limit: Int64; Count: QWord;
+begin
+  Limit := Budget.Limit;
+  if Limit <= 0 then Exit(-1);
+  Count := Budget.Count;
+  if Count >= QWord(Limit) then Exit(0);
+  Result := Limit - Int64(Count);
+end;
+
+function InstructionBudgetLeft(const Budget: IGocciaInstructionBudget): Int64;
+var Inner: TInnerInstructionBudget; I: Integer; Left: Int64;
+begin
+  Result := OwnLeft(Budget);
+  if not (Budget is TInnerInstructionBudget) then Exit;
+  Inner := Budget as TInnerInstructionBudget;
+  for I := 0 to High(Inner.FOuter) do
+  begin
+    Left := OwnLeft(Inner.FOuter[I].Budget);
+    if (Left >= 0) and ((Result < 0) or (Left < Result)) then Result := Left;
+  end;
+end;
+
+function InstructionBudgetLimit(const Budget: IGocciaInstructionBudget): Int64;
+var Inner: TInnerInstructionBudget; I: Integer; Limit: Int64;
+begin
+  Result := Max(0, Budget.Limit);
+  if not (Budget is TInnerInstructionBudget) then Exit;
+  Inner := Budget as TInnerInstructionBudget;
+  for I := 0 to High(Inner.FOuter) do
+  begin
+    Limit := Inner.FOuter[I].Budget.Limit;
+    if (Limit > 0) and ((Result = 0) or (Limit < Result)) then Result := Limit;
+  end;
 end;
 
 end.

@@ -1799,6 +1799,7 @@ begin
   end;
   for I := 0 to AArgc - 1 do List^[I] := Take(AArgs[I + 1]);
   Res := Default(TGocciaHandle);
+  HeapRestsAt := TempTop + 1;
   Code(Held, Data, This, Slice(List^, AArgc), Res);
   if Res.IsSet then ARes := ValueOf(Res) else ARes := VUndefined;
 end;
@@ -1814,10 +1815,11 @@ begin
 end;
 
 function TGocciaValues.CallFunction(ARow: Integer; AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
-var Code: THostCode; Base: Integer;
+var Code: THostCode; Base, Rested: Integer;
 begin
   { the function stays alive while it runs, so its data does }
   Base := TempTop;
+  Rested := HeapRestsAt;
   PushRoot(NativeSelf);
   BeginHostCode(Code);
   try
@@ -1840,6 +1842,7 @@ begin
       end;
     end;
   finally
+    HeapRestsAt := Rested;
     EndHostCode(Code);
     PopRoots(TempTop - Base);
   end;
