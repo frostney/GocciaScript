@@ -10758,12 +10758,12 @@ begin
   {$POP}
 end;
 
-procedure XReportBadUps(J, GcBefore, Reg, Base: Integer; Tpl: PFuncTemplate); noinline;
+procedure XReportBadUps(J, GcBefore, Base: Integer; Tpl: PFuncTemplate); noinline;
 begin
   {$PUSH}{$I-}   { the finding is written with I/O checks off: a failed write cannot raise }
   BeginEngineCheckReport;
   WriteLn(ErrOutput, 'opClosure: ups went bad at J=', J, ' gc before ', GcBefore, ' after ', GCMinorCount,
-    ' StackTop ', StackTop, ' reg ', Reg, ' base ', Base, ' maxregs ', Tpl^.MaxRegs, ' frames ', FrameTop,
+    ' StackTop ', StackTop, ' temp root ', TempTop - 1, ' base ', Base, ' maxregs ', Tpl^.MaxRegs, ' frames ', FrameTop,
     ' fn ', DescribeTemplate(Tpl));
   {$POP}
 end;
@@ -11270,7 +11270,7 @@ begin
       else V := PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[T^.Upvals[J].Index];
       if GCVerify and not NurseryCellOK(RootAt(TempTop - 1)) then
       begin
-        XReportBadUps(J, NP2, Fr^.Base + A, Fr^.Base, Fr^.Tpl);
+        XReportBadUps(J, NP2, Fr^.Base, Fr^.Tpl);
         StopOnEngineCheck('captured register');
       end;
       ValueArrayStore(PValueArray(PtrOf(RootAt(TempTop - 1))), J, V);

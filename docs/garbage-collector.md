@@ -117,7 +117,7 @@ binding declared outside the expression or of a constant wrote is left, as the b
 (`ExprDiscard` in `Goccia.Compiler`, [ADR
 0385](adr/0385-a-discarded-expression-leaves-no-value-it-made-in-a-register.md)). The clears matter to the optimizing
 tier, which removes the allocation of an object no register keeps. Still kept: a register's old value while an
-instruction whose write is not its last step runs (a call, `await`, `yield`), the parameters and the other registers
+instruction whose write is not its last step runs (such as a `for await` head), the parameters and the other registers
 that always count as read, a suspended generator's or async function's registers, the registers of a callee the
 optimizing tier inlined and its caller's while it runs, a caller's registers past its callee's while the top stays above
 them, and the script's completion value where eval code or the host keeps it.

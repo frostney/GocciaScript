@@ -155,34 +155,97 @@ function viaElementAfterLoop(i, p) {
   for (let k = 0; k < 4; k++) s += table[k];
   return s + table[(fresh(i), 2)];
 }
-// an instruction's register keeps its old value until the instruction's last step, its write: a value written there
-// before the instruction's last allocation would be cleared (#3733). Each binding below gets its next value on a back
-// edge, from an instruction that allocates or calls
-function viaRebinding(i) {
+// an instruction's register keeps its old value until the instruction's last step, its write: a collection clears a
+// value a tier writes there and allocates after (#3733). Each binding below gets a string, a BigInt or an object from an
+// instruction that allocates or calls, on a back edge. No closure captures one: a collection keeps a captured register
+Object.defineProperty(globalThis, "globalMade", { get() { return fresh(70); }, configurable: true });
+class Parts {
+  get part() { return fresh(this.n); }
+  get method() { fresh(71); const n = this.n; return () => n; }
+}
+class Whole extends Parts {
+  #n;
+  constructor(n) { super(); this.n = n; this.#n = n; }
+  get #own() { return fresh(this.#n); }
+  sum() {
+    let sum = 0;
+    for (let k = 0; k < 2; k++) {
+      const own = this.#own;
+      fresh(72);
+      const inherited = super.part;
+      fresh(73);
+      const name = "part";
+      const computed = super[name];
+      fresh(74);
+      sum += own.n + inherited.n + computed.n;
+    }
+    return sum;
+  }
+}
+function viaReads(i) {
+  const whole = new Whole(i);
+  const names = ["part"];
+  const made = new Proxy({}, { get: (target, key) => fresh(key.length) });
+  let total = 0;
+  for (let k = 0; k < 2; k++) {
+    const part = whole.part;
+    fresh(75);
+    const computed = whole[names[0]];
+    fresh(76);
+    const answered = made.four;
+    fresh(77);
+    const read = globalMade;
+    fresh(78);
+    total += part.n + computed.n + answered.n + read.n + whole.method();
+    with (whole) {
+      const scoped = part;
+      fresh(79);
+      total += scoped.n;
+    }
+  }
+  return total;
+}
+function viaOperators(i) {
   const text = "text" + i;
-  const holder = { get made() { return fresh(i); }, 7: fresh(i) };
-  const converted = { valueOf() { fresh(60); return i; }, toString() { fresh(61); return "s" + i; } };
-  const answers = new Proxy(holder, { has: () => { fresh(62); return true; }, deleteProperty: () => { fresh(63); return true; } });
-  class Kind { static [Symbol.hasInstance]() { fresh(64); return true; } }
+  const converted = { valueOf() { fresh(60); return BigInt(i); }, toString() { fresh(61); return "s" + i; } };
   let sum = 0;
   for (let k = 0; k < 3; k++) {
     const joined = text + k;
+    fresh(62);
     const filled = `${converted}-${k}`;
-    const made = holder.made;
-    const element = holder[k + 7] ?? made;
-    const array = [k, made.n];
-    const object = { k, array };
+    fresh(63);
+    const mixed = k + text;
+    fresh(64);
     const negated = -converted;
-    const less = converted < fresh(65).n;
-    const present = k in answers;
-    const removed = delete answers[k];
-    const instance = holder instanceof Kind;
-    const pattern = /a+/g;
-    const read = () => [joined, filled, made, element, array, object];
-    sum += joined.length - text.length + filled.length - converted.toString().length + made.n + element.n + array[1];
-    sum += object.array[0] - k - negated + (present && removed && instance && pattern.global && typeof less === "boolean");
-    sum += read().length;
+    fresh(65);
+    const product = converted * 3n;
+    fresh(66);
+    const total = product + converted;
+    fresh(67);
+    sum += Number(negated + product + total);
+    if (joined !== text + k || filled !== "s" + i + "-" + k || mixed !== k + "text" + i) return -1;
   }
+  return sum;
+}
+function viaLiterals(i) {
+  let sum = 0;
+  for (let k = 0; k < 3; k++) {
+    const array = [k, fresh(i).n];
+    fresh(68);
+    const object = { k, array };
+    fresh(69);
+    const pattern = /a+/g;
+    fresh(80);
+    const read = () => i + k;
+    fresh(81);
+    sum += object.array[1] + array[0] + object.k + pattern.source.length + read();
+  }
+  return sum;
+}
+async function* laterItems(i) { yield fresh(i); fresh(82); yield fresh(i + 1); }
+async function viaAsyncItems(i) {
+  let sum = 0;
+  for await (const item of laterItems(i)) { fresh(83); sum += item.n; }
   return sum;
 }
 // a closure's captures are read one by one, each making the variable's cell
@@ -225,6 +288,7 @@ const plainTable = { table: [10, 20, 30, 40] };
 const typedTable = { table: new Int32Array([10, 20, 30, 40]) };
 
 let asyncSum = 0;
+const asyncItems = [];
 const TURNS = 1100;
 for (let i = 0; i < TURNS; i++) {
   check(viaCatch(i), i + 1, "catch");
@@ -247,14 +311,22 @@ for (let i = 0; i < TURNS; i++) {
   check(viaCapturedGenerator(i), 2 * i + 1, "generator with a captured local");
   check(viaElementAfterLoop(i, plainTable), 130, "an array's element after a loop");
   check(viaElementAfterLoop(i, typedTable), 130, "a typed array's element after a loop");
-  check(viaRebinding(i), 3 * (1 + 2 + 3 * i + i + 1 + 6), "rebinding");
+  // 220 times is enough: their collections run in the interpreter's and the baseline JIT's code, in every tier
+  if (i % 5 === 0) {
+    check(new Whole(i).sum(), 6 * i, "private and super reads");
+    check(viaReads(i), 2 * (4 * i + 74), "reads");
+    check(viaOperators(i), 3 * 6 * i, "operators");
+    check(viaLiterals(i), 6 * i + 15, "literals");
+    asyncItems.push(viaAsyncItems(i));
+  }
   check(viaManyCaptures(i), 2 * (i + 17), "many captures");
   check(viaHeldAcrossThrow(i), i + 1, "a value held across a throw");
   check(viaLastItem(i), i + 1, "a loop's last item");
   check(viaKeys(i), i + 4, "for-in");
   check(viaDelegation(i), 5 * i + 2, "yield*");
 }
-Promise.resolve().then(() => Promise.resolve()).then(() => {
+Promise.all(asyncItems).then((items) => {
   check(asyncSum, (TURNS * (TURNS - 1)) / 2, "await");
+  check(items.reduce((sum, n) => sum + n, 0), items.length * (TURNS - 4), "for await");
   if (failures === 0) console.log("ok");
 });

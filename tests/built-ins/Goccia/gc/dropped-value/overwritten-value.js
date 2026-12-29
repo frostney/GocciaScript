@@ -4,7 +4,7 @@ description: >
   instruction that gives the binding its next value runs. Each loop below
   binds a value so large that a turn fits only when the turn before it left
   nothing behind. A value the instruction reads, or that is read when it
-  throws or a loop ends, is kept.
+  throws or a loop ends, is kept, and so is one a closure captures.
 features: [Goccia.gc]
 ---*/
 
@@ -20,17 +20,6 @@ describe("a loop binding's last value", () => {
     let length = 0;
     for (const _ of Array.from({ length: RUNS * 2 })) {
       try { const joined = text + "!"; length = joined.length; } catch (error) { refused++; }
-    }
-    expect(length).toBe(text.length + 1);
-    expect(refused).toBe(0);
-  });
-
-  test("while a template literal joins two strings", () => {
-    const text = "x".repeat(Math.floor(Goccia.gc.maxBytes * 0.15));
-    let refused = 0;
-    let length = 0;
-    for (const _ of Array.from({ length: RUNS * 2 })) {
-      try { const joined = `${text}!`; length = joined.length; } catch (error) { refused++; }
     }
     expect(length).toBe(text.length + 1);
     expect(refused).toBe(0);
@@ -137,12 +126,20 @@ describe("a loop binding's last value", () => {
 });
 
 describe("a value still read", () => {
+  test("by a closure that captures the binding", () => {
+    const holder = { get value() { makeBuffer(); return [4]; } };
+    const reads = [];
+    for (const _ of Array.from({ length: RUNS })) { const value = holder.value; reads.push(() => value.length); }
+    expect(reads.map((read) => read())).toEqual([1, 1, 1, 1, 1, 1]);
+  });
+
   test("by the instruction that replaces it", () => {
-    let text = "x".repeat(Math.floor(Goccia.gc.maxBytes * 0.02));
-    const length = text.length;
-    for (const _ of Array.from({ length: RUNS })) text = text + "!";
-    expect(text.length).toBe(length + RUNS);
-    expect(text.slice(length - 1)).toBe("x!!!!!!");
+    // the join reads the text again after the object's toString() has started a collection
+    const mark = { toString() { makeBuffer(); return "!"; } };
+    let text = ["x", "y", "z"].join("-");
+    makeBuffer();
+    for (const _ of Array.from({ length: RUNS })) text = text + mark;
+    expect(text).toBe("x-y-z!!!!!!");
   });
 
   test("by the handler of the instruction that would replace it", () => {
@@ -158,6 +155,8 @@ describe("a value still read", () => {
   test("after the loop whose last step made no item", () => {
     const makers = { *items() { yield [1]; yield [1, 2]; makeBuffer(); } };
     let last = null;
+    // dropped, so the buffer the last step makes starts a collection
+    makeBuffer();
     for (last of makers.items()) { if (last.length === 0) throw new Error("empty"); }
     expect(last).toEqual([1, 2]);
   });

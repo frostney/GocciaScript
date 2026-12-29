@@ -408,8 +408,11 @@ begin
       else
       begin
         { its last writes, but for one the way of a jump reads the old value of (a done iterator's step writes no
-          value). A generator resumed at a yield* restores its registers before that instruction runs, with this
-          one's writes among them: none }
+          value). With them left out, the row is wrong for a frame whose PC is P once instruction P - 1 has finished:
+          nothing may allocate a cell then, before instruction P stores its own PC. That holds where a frame is entered
+          with its PC on the next instruction: compiled code or a region entered or left (compiling allocates none), a
+          deoptimization (its objects take NewObjectNoGC), a compiled generator's step that bails. A generator resumed
+          at a yield* is the exception, whose resumption can allocate: that row keeps every write }
         for K := 0 to Wd - 1 do Last[K] := 0;
         if (PC = N) or not (TOp(T^.Code[PC] and $FF) in [opYieldStar, opYieldStarAsync]) then
         begin
