@@ -25,6 +25,7 @@ type
     function ReadSnapshotFile(out AContent: string): Boolean;
     procedure WriteSnapshotFile(const AContent: string);
     procedure DeleteSnapshotFile;
+    { keeps one edit for each place in a source: the same text again adds nothing, and another text raises }
     procedure QueueInlineSnapshot(const AEdit: TGocciaInlineSnapshotEdit);
     procedure FlushInlineSnapshots;
   end;
@@ -54,6 +55,9 @@ type
     property Flushed: Boolean read FFlushed;
   end;
 
+  { asked before the state keeps ABytes more until Finish; raises when there is no room for them }
+  TGocciaSnapshotHold = procedure(const ABytes: Int64);
+
   TGocciaSnapshotState = class
   private
     FHost: IGocciaSnapshotHost;
@@ -61,16 +65,23 @@ type
     FSnapshots: TDictionary<string, string>;
     FUncheckedKeys: TDictionary<string, Boolean>;
     FCounters: TDictionary<string, Integer>;
+    { the inline snapshots held for, by their places: the host keeps one edit for each }
+    FInlineHeld: TDictionary<string, Boolean>;
     FSnapshotFileExists: Boolean;
     FDirty: Boolean;
+    { the names whose counter had no room, each by a byte of its hash: the next snapshot of one, or of a name that
+      shares the byte, has no number that is known }
+    FUncounted: set of Byte;
 
     procedure LoadSnapshotFile;
-    function ResolveKey(const ATestName, AHint: string): string;
+    procedure Hold(const ALength: Int64);
+    function ResolveKey(const ATestName, AHint: string; out AKey, AFailureMessage: string): Boolean;
     procedure MarkChecked(const AKey: string);
     function Reconcile(const AKey, AReceived, AExpected: string;
       const AHasSnapshot: Boolean; out AFailureMessage: string): Boolean;
     function SerializeSnapshotFile: string;
   public
+    OnHold: TGocciaSnapshotHold;
     constructor Create(const AHost: IGocciaSnapshotHost;
       const AUpdateMode: TGocciaSnapshotUpdateMode);
     destructor Destroy; override;
@@ -101,6 +112,7 @@ uses
 
   Goccia.EngineFault,
   Goccia.StringBuffer,
+  Goccia.StringHash,
   Goccia.TextEncoding,
   Goccia.TextSemantics;
 
@@ -543,8 +555,19 @@ end;
 procedure TGocciaMemorySnapshotHost.QueueInlineSnapshot(
   const AEdit: TGocciaInlineSnapshotEdit);
 var
+  Existing: TGocciaInlineSnapshotEdit;
   Index: Integer;
 begin
+  for Existing in FInlineEdits do
+    if (Existing.SourcePath = AEdit.SourcePath) and
+       (Existing.Line = AEdit.Line) and (Existing.Column = AEdit.Column) then
+    begin
+      if Existing.Snapshot <> AEdit.Snapshot then
+        raise Exception.CreateFmt(
+          'Conflicting inline snapshots at %s:%d:%d',
+          [AEdit.SourcePath, AEdit.Line, AEdit.Column]);
+      Exit;
+    end;
   Index := Length(FInlineEdits);
   SetLength(FInlineEdits, Index + 1);
   FInlineEdits[Index] := AEdit;
@@ -579,11 +602,13 @@ begin
   FSnapshots := TDictionary<string, string>.Create;
   FUncheckedKeys := TDictionary<string, Boolean>.Create;
   FCounters := TDictionary<string, Integer>.Create;
+  FInlineHeld := TDictionary<string, Boolean>.Create;
   LoadSnapshotFile;
 end;
 
 destructor TGocciaSnapshotState.Destroy;
 begin
+  FInlineHeld.Free;
   FCounters.Free;
   FUncheckedKeys.Free;
   FSnapshots.Free;
@@ -634,22 +659,42 @@ begin
   end;
 end;
 
+{ False: the name's counter had no room before, so AKey's number is not known }
 function TGocciaSnapshotState.ResolveKey(const ATestName,
-  AHint: string): string;
+  AHint: string; out AKey, AFailureMessage: string): Boolean;
 var
   BaseKey: string;
   Count: Integer;
+  HashByte: Byte;
 begin
+  AFailureMessage := '';
   if AHint <> '' then
     BaseKey := ATestName + ' > ' + AHint
   else
     BaseKey := ATestName;
 
   if not FCounters.TryGetValue(BaseKey, Count) then
+  begin
+    HashByte := HashUTF16Units(PWideChar(BaseKey), Length(BaseKey)) and $FF;
+    if HashByte in FUncounted then
+    begin
+      AKey := '';
+      AFailureMessage := 'Snapshot `' + EscapeLoneSurrogates(BaseKey) +
+        '` has no number: there was no memory to count an earlier one';
+      Exit(False);
+    end;
+    try
+      Hold(Length(BaseKey));
+    except
+      Include(FUncounted, HashByte);
+      raise;
+    end;
     Count := 0;
+  end;
   Inc(Count);
   FCounters.AddOrSetValue(BaseKey, Count);
-  Result := BaseKey + ' ' + IntToStr(Count);
+  AKey := BaseKey + ' ' + IntToStr(Count);
+  Result := True;
 end;
 
 procedure TGocciaSnapshotState.MarkChecked(const AKey: string);
@@ -664,9 +709,10 @@ end;
 procedure TGocciaSnapshotState.CheckKey(const ATestName, AHint: string;
   const AKeepExternal: Boolean);
 var
-  Key: string;
+  Failure, Key: string;
 begin
-  Key := ResolveKey(ATestName, AHint);
+  if not ResolveKey(ATestName, AHint, Key, Failure) then
+    Exit;
   if not (AKeepExternal and FSnapshots.ContainsKey(Key)) then
     MarkChecked(Key);
 end;
@@ -724,6 +770,15 @@ begin
   Result := False;
 end;
 
+{ a record with ALength characters of text }
+procedure TGocciaSnapshotState.Hold(const ALength: Int64);
+const
+  RECORD_BYTES = 128;
+begin
+  if Assigned(OnHold) then
+    OnHold(ALength * SizeOf(Char) + RECORD_BYTES);
+end;
+
 function TGocciaSnapshotState.MatchExternal(const ATestName, AHint,
   AReceived: string; out AFailureMessage: string): Boolean;
 var
@@ -735,7 +790,8 @@ begin
     AFailureMessage := 'External snapshots cannot be used from stdin';
     Exit(False);
   end;
-  Key := ResolveKey(ATestName, AHint);
+  if not ResolveKey(ATestName, AHint, Key, AFailureMessage) then
+    Exit(False);
   MarkChecked(Key);
   HasSnapshot := FSnapshots.TryGetValue(Key, Expected);
   Result := Reconcile(Key, AReceived, Expected, HasSnapshot,
@@ -743,6 +799,11 @@ begin
   if not Result then
     Exit;
 
+  { in one step: a refusal holds nothing. One from the file has its key already }
+  if HasSnapshot then
+    Hold(Length(AReceived))
+  else
+    Hold(Int64(Length(Key)) + Length(AReceived));
   if (not HasSnapshot) or
      ((FUpdateMode = sumAll) and (Trim(Expected) <> Trim(AReceived))) then
   begin
@@ -761,9 +822,10 @@ function TGocciaSnapshotState.MatchInline(const ATestName, AHint,
   ASnapshotArgumentIndex: Integer; out AFailureMessage: string): Boolean;
 var
   Edit: TGocciaInlineSnapshotEdit;
-  Key: string;
+  Key, Place: string;
 begin
-  Key := ResolveKey(ATestName, AHint);
+  if not ResolveKey(ATestName, AHint, Key, AFailureMessage) then
+    Exit(False);
   { An inline assertion supersedes an old external snapshot with the same key. }
   if not FSnapshots.ContainsKey(Key) then
     MarkChecked(Key);
@@ -790,6 +852,12 @@ begin
   Edit.Column := AColumn;
   Edit.SnapshotArgumentIndex := ASnapshotArgumentIndex;
   Edit.Snapshot := AReceived;
+  Place := Format('%s:%d:%d', [ASourcePath, ALine, AColumn]);
+  if not FInlineHeld.ContainsKey(Place) then
+  begin
+    Hold(2 * Int64(Length(Place)) + Length(AReceived));
+    FInlineHeld.Add(Place, True);
+  end;
   FHost.QueueInlineSnapshot(Edit);
 end;
 
@@ -827,7 +895,8 @@ var
   UncheckedKeys: TArray<string>;
 begin
   UncheckedKeys := FUncheckedKeys.Keys.ToArray;
-  if AProcessUnchecked and (Length(UncheckedKeys) > 0) then
+  { an unchecked key may be of a snapshot that was not counted }
+  if AProcessUnchecked and (FUncounted = []) and (Length(UncheckedKeys) > 0) then
   begin
     if FUpdateMode = sumAll then
     begin
