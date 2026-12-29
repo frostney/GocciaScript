@@ -227,7 +227,7 @@ console.log("deterministic config takes a seed, a file's own over the root's and
       ["9007199254740992", "9007199254740992 (value is too large)"],
     ]) {
       writeFileSync(join(inner, "goccia.json"), `{"deterministic": ${value}}\n`);
-      const run = runCwd(RUNNER, [join(inner, "test.js")], tmp);
+      const run = runCwd(RUNNER, [join(inner, "test.js")], tmp, { expectFail: true });
       if (run.exitCode !== 1 || !run.combined.includes(message))
         throw new Error(`"deterministic": ${value} should fail with ${message}, got exit ${run.exitCode}: ${run.combined}`);
     }
