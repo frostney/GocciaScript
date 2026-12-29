@@ -18045,28 +18045,27 @@ end;
 // Every memo a probe notes something in for later ones. Not FTemplateTypeReads:
 // what it holds does not depend on the probes before.
 procedure TGocciaParser.StepProbeMemos(const AUndo: Boolean);
-
-  procedure Step(const AMemo: IGocciaProbeMemo);
-  begin
-    if not Assigned(AMemo) then
-      Exit;
-    if AUndo then
-      AMemo.UndoRun
-    else
-      AMemo.StartRun;
-  end;
-
 begin
-  Step(FTypeArgumentStarts);
-  Step(FLexedArgumentStarts);
-  Step(FProbeEnds);
-  Step(FHeadFailures);
-  Step(FLookAheadSwap.HeadFailures);
-  Step(FAssertionFailures);
-  Step(FPatternKeys);
-  Step(FPatternKeyGoals);
-  Step(FKeyVerdicts);
-  Step(FUnpairedGroups);
+  if Assigned(FTypeArgumentStarts) then
+    FTypeArgumentStarts.StepRun(AUndo);
+  if Assigned(FLexedArgumentStarts) then
+    FLexedArgumentStarts.StepRun(AUndo);
+  if Assigned(FProbeEnds) then
+    FProbeEnds.StepRun(AUndo);
+  if Assigned(FHeadFailures) then
+    FHeadFailures.StepRun(AUndo);
+  if Assigned(FLookAheadSwap.HeadFailures) then
+    FLookAheadSwap.HeadFailures.StepRun(AUndo);
+  if Assigned(FAssertionFailures) then
+    FAssertionFailures.StepRun(AUndo);
+  if Assigned(FPatternKeys) then
+    FPatternKeys.StepRun(AUndo);
+  if Assigned(FPatternKeyGoals) then
+    FPatternKeyGoals.StepRun(AUndo);
+  if Assigned(FKeyVerdicts) then
+    FKeyVerdicts.StepRun(AUndo);
+  if Assigned(FUnpairedGroups) then
+    FUnpairedGroups.StepRun(AUndo);
 end;
 
 // Runs the probe (IsArrowFunction) on the look-ahead lexer. False when that

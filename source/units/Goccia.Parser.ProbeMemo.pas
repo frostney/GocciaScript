@@ -17,17 +17,7 @@ uses
   Goccia.HashMap;
 
 type
-  {$PUSH}
-  {$INTERFACES CORBA}
-  // A memo of any value, for the one routine that steps them all. It counts no
-  // references: the parser owns its memos.
-  IGocciaProbeMemo = interface
-    procedure StartRun;
-    procedure UndoRun;
-  end;
-  {$POP}
-
-  TGocciaProbeMemo<TValue> = class(THashMap<Integer, TValue>, IGocciaProbeMemo)
+  TGocciaProbeMemo<TValue> = class(THashMap<Integer, TValue>)
   private type
     TChange = record
       Key: Integer;
@@ -48,6 +38,9 @@ type
     procedure StartRun;
     // Puts back what the memo held at StartRun, and starts a run.
     procedure UndoRun;
+    // UndoRun or StartRun. No interface over the memos has it: a generic class
+    // that implements one ends the wasm32 compiler with an internal error.
+    procedure StepRun(const AUndo: Boolean);
   end;
 
 implementation
@@ -99,6 +92,14 @@ begin
     else
       inherited Remove(FChanges[I].Key);
   StartRun;
+end;
+
+procedure TGocciaProbeMemo<TValue>.StepRun(const AUndo: Boolean);
+begin
+  if AUndo then
+    UndoRun
+  else
+    StartRun;
 end;
 
 end.
