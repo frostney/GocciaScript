@@ -68,6 +68,12 @@ type
   TConsoleSink = procedure(const Method, Line: UnicodeString) of object;
 { this thread's console sink (nil: lines go to stdout) }
 procedure SetConsoleSink(Sink: TConsoleSink);
+type
+  { told of a promise rejected with Reason that nothing had handled once the ready promise callbacks and the rejection
+    events had run. False, with an exception pending, ends the run }
+  TRejectionSink = function(Reason: TValue): Boolean of object;
+{ this thread's sink of unhandled rejections (nil: none); each rejection it is given is the host's from then on }
+procedure SetRejectionSink(Sink: TRejectionSink);
 { the resolver of this thread's imports: a host's, configured with its import map, aliases and node_modules grant
   (Goccia.Modules.Resolver, not owned); nil for the plain one, which resolves relative and absolute paths only }
 procedure SetHostResolver(R: TModuleResolver);
@@ -205,9 +211,10 @@ type
   TPendingWork = record
     { whether something is left that a turn will run once its time or its answer comes }
     Any: Boolean;
-    { whether the clock of a deterministic engine's timers waits for some of it, which ends in real time, as in a run: a
-      fetch, the embedder's host work or an Atomics.waitAsync wait with a timeout. A wait without one may be a timer's
-      to notify, and an import's module is the host's to supply }
+    { whether the clock of a deterministic engine's timers waits for some of it, which ends in real time: as in a run, a
+      fetch from outside the engine, the embedder's host work or an Atomics.waitAsync wait with a timeout, and a promise
+      that the host settles (Goccia.Handles NewPromise), for which a run does not wait. A wait without a timeout may be
+      a timer's to notify, and an import's module is the host's to supply }
     HoldsClock: Boolean;
     { the milliseconds until a turn has something to run by the clock: 0 now, -1 when nothing is timed. TimerMs is the
       timers', on their own clock, OutsideMs the rest's }
@@ -320,7 +327,7 @@ uses
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
   Goccia.Fetch, Goccia.Sandbox, Goccia.SandboxVirtualFileSystem, Goccia.TimingUtils, Goccia.ThreadCleanupRegistry, Goccia.ConsoleStreams,
   Goccia.EngineFault, Generated.EncodingData, Goccia.RegExpV, Goccia.BigIntV,
-  Goccia.NumberBits, Goccia.ThreadState, Goccia.Compiler;
+  Goccia.NumberBits, Goccia.ThreadState, Goccia.Compiler, Goccia.Handles;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -2123,6 +2130,14 @@ threadvar
 procedure SetConsoleSink(Sink: TConsoleSink);
 begin
   ConsoleSink := Sink;
+end;
+
+threadvar
+  RejectionSink: TRejectionSink;
+
+procedure SetRejectionSink(Sink: TRejectionSink);
+begin
+  RejectionSink := Sink;
 end;
 
 { writeLine(line, method) }
@@ -5670,6 +5685,16 @@ end;
   (TakeEntryEvaluation), and reports the failure itself }
 function Checkpoint: Boolean;
 var Ran: Boolean; Reason: TValue;
+
+  { the first rejection that is still without a handler, to the host's sink }
+  function TellOfRejection: Boolean;
+  var Sink: TRejectionSink; V: TValue;
+  begin
+    Sink := RejectionSink;
+    Ran := Assigned(Sink) and TakeFirstRejection(V);
+    Result := not Ran or Sink(V);
+  end;
+
 begin
   repeat
     if not RunMicrotasks then Exit(False);
@@ -5679,6 +5704,7 @@ begin
       Exit(False);
     end;
     if not RunRejectionTask(Ran) then Exit(False);
+    if not Ran and not TellOfRejection then Exit(False);
   until not Ran;
   ForgetServedModules;
   Result := True;
@@ -6168,6 +6194,13 @@ begin
       if not RunFetchTask then Exit(False);
       Continue;
     end;
+    { a fetch handler answers with the engine's own timers and promise callbacks, so nothing waits for its requests here
+      (Goccia.FetchHandler): what is ready of them goes on, and the loop with it }
+    if FetchWaitsInside and FetchReady(Due) then
+    begin
+      if not FetchPump(True, GetTickMilliseconds) then Exit(False);
+      Continue;
+    end;
     HostPending := EmbedderWorkPending;
     if HostPending then
     begin
@@ -6176,12 +6209,13 @@ begin
       { while an embedder can make progress, take only ready built-in work before returning to it }
       PumpAsyncWaits;
       if not Checkpoint then Exit(False);
-      if FetchPending and (not FetchPump(True, GetTickMilliseconds) or not Checkpoint) then Exit(False);
+      if FetchWaitsOutside and (not FetchPump(True, GetTickMilliseconds) or not Checkpoint) then Exit(False);
       if FetchTaskPending or not EmbedderWorkPending then Continue;
     end
     { async waits and fetches both pending: the waits that fell due settle, then the fetches are waited for until
-      the next wait's timeout, so neither holds the other up }
-    else if FetchPending and AsyncWaitsPending then
+      the next wait's timeout, so neither holds the other up. A fetch handler's requests too, whose signals have a time,
+      while a wait with a timeout keeps the loop here }
+    else if AsyncWaitsPending and (FetchWaitsOutside or (FetchWaitsInside and (NextAsyncDeadline <> High(QWord)))) then
     begin
       PumpAsyncWaits;
       if not Checkpoint then Exit(False);
@@ -6208,7 +6242,7 @@ begin
     end;
     { the fetches that finished settle first; while any is in flight the loop waits for it before the timers, which
       do not keep real time }
-    if FetchPending then
+    if FetchWaitsOutside then
     begin
       if EmbedderWorkPending then
       begin
@@ -6257,6 +6291,16 @@ begin
     begin
       if not PumpEmbedderWork(EmbedderWorkWait) then Exit(False);
       Continue;
+    end;
+    { a request of the fetch handler's may still end by its signal's time }
+    if FetchWaitsInside then
+    begin
+      FetchReady(Due);
+      if Due <> High(QWord) then
+      begin
+        if not FetchPump(True) then Exit(False);
+        Continue;
+      end;
     end;
     { nothing left to run: while a FinalizationRegistry cell still waits on its target, the host collects once
       (it may at any time, 9.13), so a target that died while nothing allocated still has its cleanup run (a
@@ -6364,8 +6408,8 @@ begin
   FetchesReady := FetchReady(Fetches);
   WaitsReady := AsyncWaitsReady(Waits);
   { a wait without a timeout is work once it is notified (WaitsReady): nothing says that it will be }
-  Outside := FetchPending or (Waits <> High(QWord)) or EmbedderWorkPending or ImportsWaiting;
-  Work.HoldsClock := FetchPending or EmbedderWorkPending or (Waits <> High(QWord));
+  Work.HoldsClock := FetchWaitsOutside or EmbedderWorkPending or (Waits <> High(QWord)) or HostPromisesOpen;
+  Outside := FetchPending or Work.HoldsClock or ImportsWaiting;
   Work.OutsideMs := -1;
   if FetchesReady or WaitsReady or (PendingJobCount > 0) or JobErrorHeld or RejectionsPending or FetchTaskPending or
     WeakCleanupPending or (LateArrived and ImportsWaiting) then
@@ -6392,11 +6436,12 @@ end;
 
 { the embedder's work waits for its own wake, for at most Ms, on time of its own: the run's limit gets that time back.
   Its code that runs past Ms is on the run's time, and so is the whole wait when it called the script (the getter of a
-  result it delivers), which nothing tells apart from the waiting }
+  result it delivers), which nothing tells apart from the waiting. An end that the run has beside its limit
+  (LimitEndsBy) holds for the wait too, here and below }
 function PumpWait(Ms: Cardinal): Boolean;
 var Left, Now_: Int64;
 begin
-  Left := LimitsSuspend;
+  Left := LimitsSuspend(True);
   if Left > 0 then LimitsResume(Left + Ms);
   MarkCalls;
   try
@@ -6404,7 +6449,7 @@ begin
   finally
     if Left > 0 then
     begin
-      Now_ := LimitsSuspend;
+      Now_ := LimitsSuspend(True);
       if CallsSinceMark then Left := Max(1, Now_ - Ms)
       else if Now_ < Left then Left := Now_;
       LimitsResume(Left);
@@ -6415,7 +6460,7 @@ end;
 procedure EventWait(E: PRTLEvent; Ms: Cardinal);
 var Left: Int64;
 begin
-  Left := LimitsSuspend;
+  Left := LimitsSuspend(True);
   try
     WaitForRunEvent(E, Ms);
   finally
