@@ -25304,7 +25304,7 @@ await section("Memory budget: the job queue's growth stays within the limit (#36
     const NURSERY_SLACK = 64 * 1024;
     const combinator = (call: string) =>
       `try { ${call}.then(() => console.log("resolved"), (e) => console.log("rejected " + e.name)); } catch (e) { console.log("caught " + e.name); }`;
-    // label, the script, what it should print, the limit, a module
+    // label, the script, what it should print (the error's type when it prints nothing), the limit, a module
     const cases: [label: string, source: string, expected: RegExp, limit: string, module?: boolean][] = [
       ["Promise.race of 650,000 values", combinator("Promise.race(new Array(650000).fill(0))"), /^(rejected|caught) RangeError$/, "16MiB"],
       ["Promise.race of a string's characters", combinator('Promise.race("x".repeat(1000000))'), /^(rejected|caught) RangeError$/, "43MiB"],
@@ -25343,8 +25343,10 @@ await section("Memory budget: the job queue's growth stays within the limit (#36
       ],
       [
         "an await in each of 600,000 async calls",
+        // A refusal that comes while an async call is set up rejects the call's promise, which this script drops. The
+        // catch does not see it, and eight in a row end the run (docs/garbage-collector.md, Memory Ceiling).
         'let n = 0; try { for (const _ of new Array(600000).fill(0)) { (async () => { await 0; })(); n++; } console.log("started"); } catch (e) { console.log("caught " + e.name); }',
-        /^caught RangeError/,
+        /^(caught RangeError|MemoryLimitError$)/,
         "32MiB",
         true,
       ],
@@ -25361,7 +25363,7 @@ await section("Memory budget: the job queue's growth stays within the limit (#36
         continue;
       }
       // Windows ends console lines with \r\n
-      const said = (json.stdout ?? "").replace(/\r\n/g, "\n").trim();
+      const said = (json.stdout ?? "").replace(/\r\n/g, "\n").trim() || (json.error?.type ?? "");
       if (!expected.test(said))
         failures.push(`${label}: expected ${expected}, got ${JSON.stringify(json.error ?? json.stdout)}`);
       const gc = json.memory?.gc;
