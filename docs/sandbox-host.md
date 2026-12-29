@@ -63,7 +63,7 @@ An `ESandboxFsError` is how the filesystem refuses a call of the host's: a path 
 
 ## Settings and Callbacks
 
-`TimeoutMilliseconds`, `MaxInstructions`, `Deterministic`, `ImportMapPath` and `Aliases` hold for each run, and `RootCapabilities` (none by default) for the one that the host starts. What the sandbox host has no property for is set on the run's engine, in `OnConfigureEngine`, which is called before each program starts:
+`TimeoutMilliseconds`, `MaxInstructions`, `Deterministic`, `DeterministicSeed`, `ImportMapPath` and `Aliases` hold for each run, and `RootCapabilities` (none by default) for the one that the host starts. What the sandbox host has no property for is set on the run's engine, in `OnConfigureEngine`, which is called before each program starts:
 
 | Callback | When it is called |
 | --- | --- |

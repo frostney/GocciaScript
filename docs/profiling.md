@@ -59,7 +59,8 @@ still exits nonzero and retains the profiles of the entries that ran.
 For repeatable **Runner** captures, add `--profile-deterministic`. It implies
 `--profile=all` unless a mode was specified, installs the deterministic guest
 clock and random source, and reports every function and compile timing field
-as zero while retaining counts, locations and all JSON keys. It works with
+as zero while retaining counts, locations and all JSON keys. Add
+`--deterministic=<seed>` to profile a run with [another seed](host-environment.md#seeds). It works with
 `--profile=compile` too. Its flame graph is empty because zero-time stacks have
 no weight. Use normal profiling to measure time. External inputs and granted
 host services must also be held constant for repeatable results. Runner's

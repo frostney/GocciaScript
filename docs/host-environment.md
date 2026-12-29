@@ -6,6 +6,7 @@
 
 - A host environment supplies the JavaScript-visible wall time, monotonic time, default time zone, and randomness.
 - `GocciaRunner --host-environment=<module>` takes the providers as callable named JavaScript exports; Pascal embedders set the same module path, or the deterministic profile, on `TGocciaEngine`.
+- `--deterministic` runs a program with fixed time and the same random numbers on every machine; `--deterministic=<seed>` picks which numbers, so a failing run repeats from its [seed](#seeds).
 - Child engines share the clock and receive derived random stream identifiers, so realms remain reproducible without replaying the parent stream.
 - A **clock override** layers a mocked epoch and/or monotonic time over the configured providers, which is how fake timers reach `Date`, `Temporal.Now`, and `performance` at once.
 - Timeouts, profiling, benchmarks, and other infrastructure continue to use the real clocks in `Goccia.TimingUtils`.
@@ -50,9 +51,35 @@ Result := Engine.Run('app.js', Source);
 
 ## Deterministic Profile
 
-The deterministic profile, which `--deterministic`, `"deterministic": true` and `TGocciaEngine.Deterministic` select, supplies epoch and monotonic time `0`, `UTC`, and portable seeded SplitMix64 randomness. `TGocciaHostEnvironment.DeterministicClock` returns the profile's clock, for host state that has to keep time with it.
+The deterministic profile, which `--deterministic`, `"deterministic": true` and `TGocciaEngine.Deterministic` select, each with [a seed](#seeds) or without, supplies epoch and monotonic time `0`, `UTC`, and portable seeded SplitMix64 randomness. `TGocciaHostEnvironment.DeterministicClock` returns the profile's clock, for host state that has to keep time with it.
 
 The sandbox virtual filesystem is such state. In `GocciaRunner`'s sandbox mode, `--deterministic` also stamps the filesystem with the profile's clock: every access, modification, change and birth time is the epoch, for the copied inputs, the files the run writes, and the files of isolated nested runs. `fs.statSync(path).mtimeMs` reads `0` as `Date.now()` does, and two runs print the same times and write the same diff. A JSON diff still lists every content change, but its `metadataChanges` is empty, because no timestamp moves. Nothing is ever newer than the module the loader cached, so a module rewritten during the run is not reloaded by a later import, and a failed import is not retried after its file is rewritten. An embedder keeps its own sandbox in step by passing a clock to the context ([Running Programs over Files in Memory](sandbox-host.md#a-run)). [ADR 0151](adr/0151-deterministic-sandbox-runs-stamp-files-with-the-deterministic-clock.md) records the decision.
+
+### Seeds
+
+<!-- search: simulation testing, fuzz, reproduce a failing run, Math.random seed -->
+A seed picks the profile's random numbers. The same seed gives the same numbers on every machine and in the WebAssembly build; another seed gives others. Time stays at 0 with every seed.
+
+| Where | A seed | Without one |
+| --- | --- | --- |
+| Command line | `--deterministic=42` | `--deterministic` |
+| Config file | `"deterministic": 42` | `"deterministic": true` |
+| Pascal | `Engine.Deterministic := True; Engine.DeterministicSeed := 42;` | `Engine.Deterministic := True;` |
+| [Shared library](../source/library/goccia.h) | `goccia_config_set_deterministic_seed(config, 42)` after `goccia_config_set_deterministic(config, true)` | `goccia_config_set_deterministic(config, true)` |
+
+A seed is a whole number from 0 to 9007199254740991 (`Number.MAX_SAFE_INTEGER`), and a run without one has seed 0. Anything else is refused before the program starts. The command line wins over a config file, so a plain `--deterministic` runs seed 0 whatever seed the config has.
+
+To test a program under many variations, run it once for each seed. The number of a failing run is all it takes to repeat it:
+
+```bash
+for seed in $(seq 1 1000); do
+  ./build/GocciaRunner app.js --deterministic=$seed > /dev/null || echo "fails with --deterministic=$seed"
+done
+```
+
+ShadowRealms and nested sandbox runs draw from streams of their own that follow the seed, so one seed repeats the whole run. What the program reads from outside, such as files and the network, has to stay the same too.
+
+The seed is the starting state of [SplitMix64](https://prng.di.unimi.it/splitmix64.c), and `Math.random()` returns the top 53 bits of each output divided by 2^53, so another tool can compute the same numbers. [ADR 0427](adr/0427-a-deterministic-run-takes-a-seed.md) records the decision.
 
 ## Mocked Clocks
 
