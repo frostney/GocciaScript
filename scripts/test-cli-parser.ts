@@ -25,7 +25,7 @@ const refused = (
   desc: string,
   source: string,
   flags: string[],
-  expected: { message: string; line: number; column: number },
+  expected: { message: string; line: number; column: number; timeout?: number },
   dir?: string,
 ) => {
   const inputs = dir == null ? [{ where: "stdin", stdin: source, args: [] as string[] }] : sourceInputs(dir, source);
@@ -8654,8 +8654,8 @@ console.log("Nests of arrow probes whose tokens are given back...");
   // decision. goccia:ast's parse of each shape is the work here, caught where
   // the shape is an error. A nest's levels sit around an array of 20 numbers
   // per level, or of as many as `numbers` says, so that the reads on main are
-  // long. On x86_64 Linux one read of the larger size took 0.8 to 1.4 times as
-  // long as eight of the smaller; on main it took 4.4 to 27 times. Neither was
+  // long. On x86_64 Linux one read of the larger size took 0.8 to 1.9 times as
+  // long as eight of the smaller; on main it took 4.3 to 8 times. Neither was
   // measured on the macOS Intel runner.
   const tmp = mkdtemp("goccia-given-back-probe-");
   try {
@@ -8696,6 +8696,16 @@ console.log("Nests of arrow probes whose tokens are given back...");
         text: nest("c ? (a) : ", "", " + `${1}`") },
       { label: "conditionals in alternates in parentheses around a division (#2882)", unit: "levels", size: 40, fileName: "t.js",
         text: nest("c ? (a) : (", ")", " / 2") },
+      { label: "alternates that are a template (#2882)", unit: "levels", size: 40, fileName: "t.js",
+        text: nest("c ? (a) : `${x + (", ")}`", " / 2") },
+      { label: "alternates with a comparison after a default (#2882)", unit: "levels", size: 30, fileName: "t.js",
+        text: nest("c ? (a) : (a = ", "[0] >= 1 / 2) => 1", "") },
+      { label: "a return type with a comparison in its key, after a default (#2882)", unit: "levels", size: 30, fileName: "t.ts",
+        text: nest("c ? (a = ", " / 2): { [a >= 2]: 1 } => 1 : 2", "") },
+      { label: "defaults after a method named class with type parameters (#2882)", unit: "levels", size: 30, fileName: "t.ts",
+        text: nest("(a = ", ") => 1", " / 2", "x = { class<T>(x) { return 1; } };\nr = ") },
+      { label: "defaults after a signature of a method named function (#2882)", unit: "levels", size: 30, fileName: "t.ts",
+        text: nest("(a = ", ") => 1", " / 2", "x = class { function(a: T): void; function(a) {} };\nr = ") },
       { label: "defaults around '[1)' (#2885)", unit: "levels", size: 40, numbers: 1, fileName: "t.js",
         error: `Expected "]" after array elements`, text: nest("(a = ", ") => 1", " + [1)") },
       { label: "defaults around '] [1]' (#2885)", unit: "levels", size: 40, numbers: 1, fileName: "t.js",
@@ -8808,7 +8818,24 @@ console.log("A nest of look aheads that meets the nesting limit...");
     message: "Nesting exceeds the supported limit of 1024 levels",
     line: 1,
     column: "r = ".length + typed.length * 1024 + "(a = `${".length + 1,
+    timeout: 60_000,
   });
+
+  // A refused level stayed counted (#3826): the first two of these ended in an
+  // access violation or not at all, and the third was refused too early. The
+  // error is at the template of the level after the ones that fit.
+  const open: Array<[level: string, levels: number, fit: number]> = [
+    ["(a = `${b as [", 1023, 1022],
+    ["(a = `${b as { [", 1024, 1022],
+    ["(a = `${", 520, 518],
+  ];
+  for (const [level, levels, fit] of open)
+    refused("a nest of templates left open", level.repeat(levels), [], {
+      message: "Nesting exceeds the supported limit of 1024 levels",
+      line: 1,
+      column: level.length * fit + "(a = `".length,
+      timeout: 60_000,
+    });
 }
 
 // -- Arrow return types that are function or constructor types ------------------

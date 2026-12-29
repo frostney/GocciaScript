@@ -19,6 +19,8 @@ type
     StartOffset: Integer;
     JoinedType: TGocciaTokenType;
     JoinedEnd: Integer;
+    // How it was read last: its '>' by a type, or the operator whole.
+    ReadWhole: Boolean;
   end;
 
   // The operators in a stretch of tokens as the scan that recorded it read
@@ -29,8 +31,8 @@ type
     FirstByType: Integer;
   end;
 
-  // The last token that did not scan: where its scan started and ended,
-  // whether its goal was that of a regular expression, and its error.
+  // The last token that did not scan: where its scan started and ended, its
+  // goal, and its error.
   TGocciaLookAheadError = record
     Known: Boolean;
     StartOffset: Integer;
@@ -71,8 +73,7 @@ type
     FResumedAt: Integer;
     // See KeptTo.
     FKeptTo: Integer;
-    // Where the first operator that the running probe split for a type starts,
-    // or MaxInt.
+    // See FirstSplitAt.
     FFirstSplitAt: Integer;
     // The operators such as '>=' that the running probe read among the tokens
     // up to the end of Tokens: those it read whole, and those whose '>' a type
@@ -81,6 +82,8 @@ type
     // otherwise since the stretch was recorded.
     FReadWhole: TGocciaTokenIndices;
     FReadByType: TGocciaTokenIndices;
+    // Those of FSplits that have been read whole and by a type.
+    FReadBothWays: TGocciaTokenIndices;
     // The reads in each group and template recorded with any, by its opening
     // token.
     FGroupReads: THashMap<Integer, TGocciaOperatorReads>;
@@ -105,6 +108,12 @@ type
     function CharAt(const AOffset: Integer): Char;
     // The first of FSplits at or after ATokenIndex.
     function FirstSplitFrom(const ATokenIndex: Integer): Integer;
+    // Forgets the splits from ATokenIndex on.
+    procedure DropSplitsFrom(const ATokenIndex: Integer);
+    // Splits the '>' off the operator at ATokenIndex. ASplit is its place in
+    // FSplits, and AIsNew says that it was not there.
+    function SplitOff(const ATokenIndex: Integer; out ASplit: Integer;
+      out AIsNew: Boolean): Boolean;
     // How many of FSplits are tokens of Tokens now, as a '>'.
     function SplitsInTokens: Integer;
     // Remembers the token at ATokenIndex, which was scanned from AStartOffset,
@@ -155,9 +164,17 @@ type
     // off: from here on it counts as one that SplitGreater did, as it would be
     // on the parse's own lexer.
     procedure NoteReadByType(const ATokenIndex: Integer);
-    // Whether the running probe read an operator that SplitOperator split
-    // whole among the tokens from AFrom up to ATo.
-    function HasSplitOperator(const AFrom, ATo: Integer): Boolean;
+    // For a reader of the tokens from AFrom up to ATo by their indices: makes
+    // TGocciaToken.SplitOperator say of each how the running probe read it. An
+    // operator that a probe has read otherwise since can lack it. Raises
+    // EGocciaLookAheadUnsuited where that is not known.
+    procedure SettleOperators(const AFrom, ATo: Integer);
+    // The tokens from the one before AFrom to the one at ATo, with each
+    // operator that SplitOperator split whole again, for a reader that knows
+    // no split one; or nil when none of them is split. After SettleOperators.
+    // The caller frees the list.
+    function TokensWithWholeOperators(
+      const AFrom, ATo: Integer): TGocciaTokenList;
     // Says that a probe starts, which NoteKept ends.
     procedure StartProbe;
     // Says that a probe that started at the token AFirst read the tokens up to
@@ -168,6 +185,9 @@ type
     // AFailed. True when it would have left every token.
     function NoteKept(const AFirst, ANewFrom: Integer;
       const AFailed: Boolean): Boolean;
+    // Where the first operator that the running probe split for a type starts,
+    // or MaxInt.
+    property FirstSplitAt: Integer read FFirstSplitAt write FFirstSplitAt;
     // The offset of the last token the parse's own lexer would then have.
     property KeptTo: Integer read FKeptTo;
     // The goal for scanning such a token, the first that starts at AOffset or
@@ -184,6 +204,10 @@ type
       const AReads: TGocciaOperatorReads);
     // The same over the group or template that the token at AOpenIndex opens.
     procedure UnparkGroup(const AOpenIndex, ATokenIndex: Integer);
+    // Whether the scan that recorded the template that the token at AOpenIndex
+    // opens had a type read the '>' of an operator in it that is parked now.
+    // A skip by the braces alone reads that operator whole.
+    function ParkedReadByType(const AOpenIndex: Integer): Boolean;
     procedure KeepTokens(const ACount: Integer); override;
     function CreateCheckpoint: TGocciaLexerCheckpoint; override;
     procedure RestoreCheckpoint(
@@ -192,8 +216,8 @@ type
     procedure UnsplitFrom(const ATokenIndex: Integer); override;
   end;
 
-  // Raised by a reader that needs the operators SplitOperator split whole:
-  // the probe is run again on the parse's own lexer.
+  // Raised where the look-ahead lexer cannot answer as the parse's own does:
+  // the probe is run again on that one.
   EGocciaLookAheadUnsuited = class(Exception);
   // Raised by a probe on the parse's own lexer that is to run on this one.
   EGocciaLookAheadWanted = class(Exception);
@@ -265,7 +289,7 @@ end;
 procedure TGocciaLookAheadLexer.StartAt(const AOffset: Integer);
 begin
   Restart(AOffset, EndOffset);
-  FSplitCount := 0;
+  DropSplitsFrom(0);
   ForgetReadsFrom(0);
   FreeAndNil(FGroupReads);
   FPastErrorCount := 0;
@@ -427,6 +451,12 @@ begin
   end;
 end;
 
+procedure TGocciaLookAheadLexer.DropSplitsFrom(const ATokenIndex: Integer);
+begin
+  FSplitCount := FirstSplitFrom(ATokenIndex);
+  FReadBothWays.RemoveFrom(ATokenIndex);
+end;
+
 function TGocciaLookAheadLexer.SplitsInTokens: Integer;
 begin
   if FSplitCount = 0 then
@@ -456,7 +486,7 @@ begin
     Exit;
   Tokens.DeleteParked;
   Tokens.NoteChanged(FJoined);
-  FSplitCount := FirstSplitFrom(FJoined);
+  DropSplitsFrom(FJoined);
   FJoined := -1;
 end;
 
@@ -494,7 +524,7 @@ begin
   if PastError < Tokens.Count then
   begin
     Tokens.Truncate(PastError);
-    FSplitCount := FirstSplitFrom(PastError);
+    DropSplitsFrom(PastError);
   end;
   Tokens.Park(ACount);
 end;
@@ -539,6 +569,16 @@ begin
   if (FGroupReads = nil) or not FGroupReads.TryGetValue(AOpenIndex, Reads) then
     Reads := NO_OPERATOR_READS;
   UnparkThrough(ATokenIndex, Reads);
+end;
+
+function TGocciaLookAheadLexer.ParkedReadByType(
+  const AOpenIndex: Integer): Boolean;
+var
+  Reads: TGocciaOperatorReads;
+begin
+  Result := (FGroupReads <> nil) and
+    FGroupReads.TryGetValue(AOpenIndex, Reads) and
+    (Reads.FirstByType >= Tokens.Count);
 end;
 
 procedure TGocciaLookAheadLexer.UnparkThrough(const ATokenIndex: Integer;
@@ -646,7 +686,7 @@ begin
      not ReadsFromHere(Token) then
   begin
     Tokens.DeleteParked;
-    FSplitCount := FirstSplitFrom(Tokens.Count);
+    DropSplitsFrom(Tokens.Count);
     Exit(ScanAndNoteError(ALexicalGoal));
   end;
   Index := Tokens.Count;
@@ -699,23 +739,26 @@ begin
   EOFEmitted := ACheckpoint.EOFEmitted;
 end;
 
-function TGocciaLookAheadLexer.SplitGreater(
-  const ATokenIndex: Integer): Boolean;
+function TGocciaLookAheadLexer.SplitOff(const ATokenIndex: Integer;
+  out ASplit: Integer; out AIsNew: Boolean): Boolean;
 var
   Token: TGocciaToken;
 begin
   Result := False;
+  ASplit := 0;
+  AIsNew := False;
   if (ATokenIndex < 0) or (ATokenIndex >= Tokens.Count) then
     Exit;
   Token := Tokens.At(ATokenIndex);
   if not (Token.TokenType in SPLIT_TOKENS) then
     Exit;
   Result := True;
-  FFirstSplitAt := Min(FFirstSplitAt, Token.StartOffset);
   ForgetReadsFrom(ATokenIndex);
-  FReadByType.Add(ATokenIndex);
   if ATokenIndex = FJoined then
-    SplitJoined
+  begin
+    SplitJoined;
+    ASplit := FirstSplitFrom(ATokenIndex);
+  end
   else
   begin
     // FJoined is the last token, and so after this one
@@ -723,13 +766,15 @@ begin
     Tokens.DeleteParked;
     Tokens.NoteChanged(ATokenIndex);
     FJoined := -1;
-    FSplitCount := FirstSplitFrom(ATokenIndex);
+    DropSplitsFrom(ATokenIndex);
+    ASplit := FSplitCount;
+    AIsNew := True;
     if FSplitCount = Length(FSplits) then
       SetLength(FSplits, FSplitCount * 2 + SPLIT_GROWTH);
-    FSplits[FSplitCount].TokenIndex := ATokenIndex;
-    FSplits[FSplitCount].StartOffset := Token.StartOffset;
-    FSplits[FSplitCount].JoinedType := Token.TokenType;
-    FSplits[FSplitCount].JoinedEnd := Token.EndOffset;
+    FSplits[ASplit].TokenIndex := ATokenIndex;
+    FSplits[ASplit].StartOffset := Token.StartOffset;
+    FSplits[ASplit].JoinedType := Token.TokenType;
+    FSplits[ASplit].JoinedEnd := Token.EndOffset;
     Inc(FSplitCount);
     Tokens.Reshape(ATokenIndex, gttGreater, OperatorText(gttGreater),
       Token.StartOffset + 1);
@@ -738,11 +783,28 @@ begin
   EOFEmitted := False;
 end;
 
+function TGocciaLookAheadLexer.SplitGreater(
+  const ATokenIndex: Integer): Boolean;
+var
+  Split: Integer;
+  IsNew: Boolean;
+begin
+  Result := SplitOff(ATokenIndex, Split, IsNew);
+  if not Result then
+    Exit;
+  if not IsNew and FSplits[Split].ReadWhole then
+    FReadBothWays.Add(ATokenIndex);
+  FSplits[Split].ReadWhole := False;
+  FReadByType.Add(ATokenIndex);
+  FFirstSplitAt := Min(FFirstSplitAt, FSplits[Split].StartOffset);
+end;
+
 function TGocciaLookAheadLexer.SplitOperator(const ATokenIndex: Integer;
   out AEndOffset: Integer): Boolean;
 var
   Token: TGocciaToken;
-  FirstSplitAt: Integer;
+  Split: Integer;
+  IsNew: Boolean;
   After: Char;
 begin
   AEndOffset := 0;
@@ -757,7 +819,7 @@ begin
   After := CharAt(AEndOffset);
   if After = '>' then
   begin
-    if CharAt(AEndOffset + 1) in ['=', '>'] then
+    if CharInSet(CharAt(AEndOffset + 1), ['=', '>']) then
       Exit(False);
     Dec(AEndOffset);
   end
@@ -766,11 +828,10 @@ begin
   Result := Token.SplitOperator;
   if Result or (ATokenIndex + 1 < Tokens.Count) then
     Exit;
-  FirstSplitAt := FFirstSplitAt;
-  Result := SplitGreater(ATokenIndex);
-  // The parse's own lexer splits none here.
-  FFirstSplitAt := FirstSplitAt;
-  ForgetReadsFrom(ATokenIndex);
+  Result := SplitOff(ATokenIndex, Split, IsNew);
+  if not IsNew and not FSplits[Split].ReadWhole then
+    FReadBothWays.Add(ATokenIndex);
+  FSplits[Split].ReadWhole := True;
   FReadWhole.Add(ATokenIndex);
   Tokens.Reshape(ATokenIndex, gttGreater, Token.Lexeme, Token.EndOffset, True);
 end;
@@ -796,26 +857,94 @@ var
 begin
   Token := Tokens.At(ATokenIndex);
   Tokens.Reshape(ATokenIndex, gttGreater, Token.Lexeme, Token.EndOffset);
+  FSplits[FirstSplitFrom(ATokenIndex)].ReadWhole := False;
+  FReadBothWays.Add(ATokenIndex);
   FReadWhole.Remove(ATokenIndex);
   FReadByType.Add(ATokenIndex);
   FFirstSplitAt := Min(FFirstSplitAt, Token.StartOffset);
 end;
 
-function TGocciaLookAheadLexer.HasSplitOperator(const AFrom,
-  ATo: Integer): Boolean;
+procedure TGocciaLookAheadLexer.SettleOperators(const AFrom, ATo: Integer);
+var
+  Index: Integer;
+  Reads: TGocciaOperatorReads;
+  Whole: Boolean;
+  Token: TGocciaToken;
 begin
-  Result := ReadsIn(AFrom, ATo).FirstWhole >= 0;
+  Index := FReadBothWays.FirstAfter(AFrom - 1);
+  if (Index < 0) or (Index >= ATo) then
+    Exit;
+  Reads := ReadsIn(AFrom, ATo);
+  repeat
+    if FReadWhole.Has(Index) then
+      Whole := True
+    else if FReadByType.Has(Index) then
+      Whole := False
+    else if (Reads.FirstWhole < 0) = (Reads.FirstByType < 0) then
+      raise EGocciaLookAheadUnsuited.Create('')
+    else
+      Whole := Reads.FirstWhole >= 0;
+    Token := Tokens.At(Index);
+    if (Index <> FJoined) and (Token.SplitOperator <> Whole) then
+    begin
+      Tokens.Reshape(Index, gttGreater, Token.Lexeme, Token.EndOffset, Whole);
+      FSplits[FirstSplitFrom(Index)].ReadWhole := Whole;
+    end;
+    Index := FReadBothWays.FirstAfter(Index);
+  until (Index < 0) or (Index >= ATo);
 end;
 
+function TGocciaLookAheadLexer.TokensWithWholeOperators(
+  const AFrom, ATo: Integer): TGocciaTokenList;
+var
+  Split, Index, Last, EndOffset: Integer;
+  Token: TGocciaToken;
+begin
+  Result := nil;
+  Split := FirstSplitFrom(AFrom);
+  while (Split < FSplitCount) and (FSplits[Split].TokenIndex < ATo) and
+        not Tokens.At(FSplits[Split].TokenIndex).SplitOperator do
+    Inc(Split);
+  if (Split >= FSplitCount) or (FSplits[Split].TokenIndex >= ATo) then
+    Exit;
+  Result := Tokens.CreateEmptyCopy;
+  Last := Min(ATo, Tokens.Count - 1);
+  Index := AFrom - 1;
+  while Index <= Last do
+  begin
+    Token := Tokens.At(Index);
+    if not Token.SplitOperator then
+    begin
+      Result.AddCopy(Token);
+      Inc(Index);
+      Continue;
+    end;
+    Split := FirstSplitFrom(Index);
+    EndOffset := FSplits[Split].JoinedEnd;
+    Result.Add(FSplits[Split].JoinedType,
+      OperatorText(FSplits[Split].JoinedType), Token.StartOffset, EndOffset);
+    repeat
+      Inc(Index);
+    until (Index > Last) or (Tokens.At(Index).EndOffset >= EndOffset);
+    if Index > Last then
+      Break;
+    // In `a >=> b` the last part is a '=>', whose '>' is a token of its own.
+    if Tokens.At(Index).EndOffset > EndOffset then
+      Result.Add(gttGreater, OperatorText(gttGreater), EndOffset,
+        Tokens.At(Index).EndOffset);
+    Inc(Index);
+  end;
+end;
+
+// Only a '>' that a type read is one that the parse's own lexer has split.
 procedure TGocciaLookAheadLexer.UnsplitFrom(const ATokenIndex: Integer);
 var
-  First: Integer;
+  Index: Integer;
 begin
-  First := FirstSplitFrom(ATokenIndex);
-  if (First >= FSplitCount) or (FSplits[First].TokenIndex >= Tokens.Count) or
-     (FSplits[First].TokenIndex = FJoined) then
+  Index := FReadByType.FirstAfter(ATokenIndex - 1);
+  if (Index < 0) or (Index >= Tokens.Count) or (Index = FJoined) then
     Exit;
-  ResumeAt(FSplits[First].TokenIndex, FSplits[First].StartOffset);
+  ResumeAt(Index, Tokens.At(Index).StartOffset);
 end;
 
 end.

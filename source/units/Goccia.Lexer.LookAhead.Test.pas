@@ -33,6 +33,11 @@ type
     procedure TestSplitOperatorSaysWhereTheOperatorEnds;
     procedure TestErrorAfterATokenIsRaisedAgain;
     procedure TestEndTokensAtFindsParkedTokens;
+    // The tokens from AFrom up to ATo as a reader by index gets them, with the
+    // operators that the running probe read whole: '' when there are none.
+    function WholeText(const ALexer: TGocciaLookAheadLexer;
+      const AFrom, ATo: Integer): string;
+    procedure TestSettlesHowARangeWasRead;
     procedure TestSaysWhichTokensTheParseWouldHave;
     procedure TestKeepTokensParksTheRest;
   public
@@ -56,6 +61,8 @@ begin
   Test('An error after a token is raised again',
     TestErrorAfterATokenIsRaisedAgain);
   Test('EndTokensAt finds a parked token', TestEndTokensAtFindsParkedTokens);
+  Test('Gives a range of tokens with its operators as they were read',
+    TestSettlesHowARangeWasRead);
   Test('Says which tokens the parse would have',
     TestSaysWhichTokensTheParseWouldHave);
   Test('KeepTokens parks the tokens it leaves out',
@@ -231,14 +238,15 @@ begin
     ReadTo(4);
     Expect<Boolean>(LookAhead.SplitGreater(4)).ToBe(True);
     ReadTo(6);
-    Expect<Boolean>(LookAhead.HasSplitOperator(0, 6)).ToBe(False);
+    Expect<string>(WholeText(LookAhead, 1, 6)).ToBe('');
     Expect<Boolean>(LookAhead.NoteKept(0, 0, False)).ToBe(False);
     Expect<Integer>(LookAhead.KeptTo).ToBe(5);
     LookAhead.KeepTokens(1);
 
     LookAhead.StartProbe;
     LookAhead.UnparkGroup(0, 6);
-    Expect<Boolean>(LookAhead.HasSplitOperator(0, 6)).ToBe(True);
+    Expect<string>(WholeText(LookAhead, 1, 6)).ToBe(
+      '( a < b >= ) ');
     Expect<Boolean>(LookAhead.NoteKept(0, 0, False)).ToBe(True);
     Expect<Integer>(LookAhead.KeptTo).ToBe(10);
 
@@ -256,7 +264,7 @@ begin
     Expect<Boolean>(LookAhead.NoteKept(0, 0, False)).ToBe(True);
     LookAhead.KeepTokens(1);
     LookAhead.UnparkGroup(0, 6);
-    Expect<Boolean>(LookAhead.HasSplitOperator(0, 6)).ToBe(False);
+    Expect<string>(WholeText(LookAhead, 1, 6)).ToBe('');
     Expect<Boolean>(LookAhead.NoteKept(0, 0, False)).ToBe(False);
     Expect<Integer>(LookAhead.KeptTo).ToBe(5);
   finally
@@ -473,6 +481,112 @@ end;
 // After a probe the parse's own lexer has the tokens it had and those the probe
 // read, up to an operator split for a type; and none of the new ones when one
 // of them is a '/' or the end of a substitution that starts among them.
+function TLookAheadLexerTests.WholeText(const ALexer: TGocciaLookAheadLexer;
+  const AFrom, ATo: Integer): string;
+var
+  Whole: TGocciaTokenList;
+  I: Integer;
+begin
+  Result := '';
+  ALexer.SettleOperators(AFrom, ATo);
+  Whole := ALexer.TokensWithWholeOperators(AFrom, ATo);
+  if not Assigned(Whole) then
+    Exit;
+  try
+    for I := 0 to Whole.Count - 1 do
+      Result := Result + Whole[I].Lexeme + ' ';
+  finally
+    Whole.Free;
+  end;
+end;
+
+procedure TLookAheadLexerTests.TestSettlesHowARangeWasRead;
+var
+  Lexer: TGocciaLexer;
+  LookAhead: TGocciaLookAheadLexer;
+  EndOffset: Integer;
+  Raised: Boolean;
+
+  procedure Start(const ASource: string);
+  begin
+    FreeAndNil(LookAhead);
+    FreeAndNil(Lexer);
+    Lexer := TGocciaLexer.Create(ASource, 'test.ts');
+    LookAhead := TGocciaLookAheadLexer.Create(Lexer);
+    LookAhead.StartAt(0);
+    LookAhead.StartProbe;
+  end;
+
+  procedure ReadTo(const AIndex: Integer);
+  begin
+    while LookAhead.Tokens.Count <= AIndex do
+      LookAhead.ScanNextToken(glgInputElementDiv);
+  end;
+
+begin
+  Lexer := nil;
+  LookAhead := nil;
+  try
+    // The token before the range and the one after it stand around it.
+    Start('a b >= c >=> d >>= e');
+    ReadTo(2);
+    LookAhead.SplitOperator(2, EndOffset);
+    ReadTo(5);
+    LookAhead.SplitOperator(5, EndOffset);
+    ReadTo(8);
+    Expect<Boolean>(LookAhead.SplitGreater(8)).ToBe(True);
+    ReadTo(10);
+    Expect<string>(WholeText(LookAhead, 1, 10)).ToBe(
+      'a b >= c >= > d > >= e ');
+    Expect<string>(WholeText(LookAhead, 7, 10)).ToBe('');
+
+    // One probe reads the '>=' whole, a later one its '>' for a type: each
+    // range says how the probe that runs read it.
+    Start('( a >= b )');
+    ReadTo(2);
+    LookAhead.SplitOperator(2, EndOffset);
+    ReadTo(5);
+    LookAhead.KeepGroupReads(0, 6);
+    LookAhead.KeepTokens(1);
+    LookAhead.StartProbe;
+    ReadTo(2);
+    Expect<Boolean>(LookAhead.SplitGreater(2)).ToBe(True);
+    ReadTo(5);
+    Expect<string>(WholeText(LookAhead, 1, 5)).ToBe('');
+    LookAhead.KeepTokens(1);
+    LookAhead.StartProbe;
+    LookAhead.UnparkGroup(0, 5);
+    Expect<string>(WholeText(LookAhead, 1, 5)).ToBe('( a >= b ) ');
+
+    // The group's record names the first operator read each way. How the
+    // third was read is not known once another probe read it otherwise.
+    Start('( a >= b >= c >= d )');
+    ReadTo(2);
+    LookAhead.SplitGreater(2);
+    ReadTo(5);
+    LookAhead.SplitOperator(5, EndOffset);
+    ReadTo(8);
+    LookAhead.SplitOperator(8, EndOffset);
+    ReadTo(11);
+    LookAhead.KeepGroupReads(0, 12);
+    LookAhead.NoteReadByType(8);
+    LookAhead.KeepTokens(1);
+    LookAhead.StartProbe;
+    LookAhead.UnparkGroup(0, 11);
+    Raised := False;
+    try
+      LookAhead.SettleOperators(1, 11);
+    except
+      on E: EGocciaLookAheadUnsuited do
+        Raised := True;
+    end;
+    Expect<Boolean>(Raised).ToBe(True);
+  finally
+    LookAhead.Free;
+    Lexer.Free;
+  end;
+end;
+
 procedure TLookAheadLexerTests.TestSaysWhichTokensTheParseWouldHave;
 var
   Lexer: TGocciaLexer;
@@ -533,13 +647,14 @@ begin
     ReadTo(3);
     LookAhead.SplitOperator(3, EndOffset);
     ReadTo(5);
-    Expect<Boolean>(LookAhead.HasSplitOperator(0, 6)).ToBe(True);
-    Expect<Boolean>(LookAhead.HasSplitOperator(0, 3)).ToBe(False);
-    Expect<Boolean>(LookAhead.HasSplitOperator(4, 6)).ToBe(False);
+    Expect<string>(WholeText(LookAhead, 1, 6)).ToBe(
+      'a > b >= c ');
+    Expect<string>(WholeText(LookAhead, 1, 3)).ToBe('');
+    Expect<string>(WholeText(LookAhead, 4, 6)).ToBe('');
     Expect<Boolean>(LookAhead.NoteKept(0, 0, False)).ToBe(True);
     Expect<Integer>(LookAhead.KeptTo).ToBe(9);
     LookAhead.NoteReadByType(3);
-    Expect<Boolean>(LookAhead.HasSplitOperator(0, 6)).ToBe(False);
+    Expect<string>(WholeText(LookAhead, 1, 6)).ToBe('');
     Expect<Boolean>(LookAhead.NoteKept(0, 0, False)).ToBe(False);
     Expect<Integer>(LookAhead.KeptTo).ToBe(4);
 

@@ -177,6 +177,7 @@ type
     procedure Clear;
     // The first index after AIndex, or -1.
     function FirstAfter(const AIndex: Integer): Integer;
+    function Has(const AIndex: Integer): Boolean;
   end;
 
   // The lexer's tokens in source order. Tokens are only ever removed from the
@@ -250,6 +251,11 @@ type
     function AddTemplate(const AType: TGocciaTokenType;
       const ACooked, ARaw: string; const ACookedValid: Boolean;
       const AStartOffset, AEndOffset: Integer): TGocciaToken;
+    // A list over the same source, with no token.
+    function CreateEmptyCopy: TGocciaTokenList;
+    // Adds a token of another list over the same source: its type, text,
+    // offsets and whether it holds an escape, not a template's value.
+    procedure AddCopy(const AToken: TGocciaToken);
     // The value of the template token AToken for a reader that asks for some
     // of the list's template tokens in source order. ANext, 0 at first, is
     // where the search goes on, so all of them together cost one walk of the
@@ -338,7 +344,9 @@ type
     // (Delete, Truncate, Reset, Clear), or High(Integer) when none came
     // after it. A reader that saw the first N tokens when TruncationStamp
     // was AStamp sees the same tokens while KeptSince(AStamp) >= N: a token
-    // is only ever replaced after a truncation removed it.
+    // is replaced only after a truncation removed it. Reshape, which only the
+    // look-ahead lexer calls, changes how an operator such as '>=' is stored,
+    // not what a reader that asks for whole operators is told.
     function KeptSince(const AStamp: Integer): Integer;
     property TruncationStamp: Integer read FTruncationStamp;
     // The number of times tokens were taken off the end, parked or deleted.
@@ -561,6 +569,17 @@ begin
     if FTemplateTokens[I] = AToken then
       Exit(FTemplateValues[I]);
   Result := nil;
+end;
+
+function TGocciaTokenList.CreateEmptyCopy: TGocciaTokenList;
+begin
+  Result := TGocciaTokenList.Create(FCoordinates);
+end;
+
+procedure TGocciaTokenList.AddCopy(const AToken: TGocciaToken);
+begin
+  Add(AToken.TokenType, AToken.Lexeme, AToken.StartOffset, AToken.EndOffset,
+    AToken.ContainsEscape);
 end;
 
 function TGocciaTokenList.TemplateValueInOrder(const AToken: TGocciaToken;
@@ -878,6 +897,8 @@ begin
 end;
 
 procedure TGocciaTokenIndices.Add(const AIndex: Integer);
+const
+  FIRST_INDICES = 8;
 var
   Place, I: Integer;
 begin
@@ -885,7 +906,7 @@ begin
   if (Place > 0) and (FItems[Place - 1] = AIndex) then
     Exit;
   if FCount = Length(FItems) then
-    SetLength(FItems, FCount * 2 + 8);
+    SetLength(FItems, FCount * 2 + FIRST_INDICES);
   for I := FCount downto Place + 1 do
     FItems[I] := FItems[I - 1];
   FItems[Place] := AIndex;
@@ -940,6 +961,11 @@ begin
     Result := FItems[Place]
   else
     Result := -1;
+end;
+
+function TGocciaTokenIndices.Has(const AIndex: Integer): Boolean;
+begin
+  Result := FirstAfter(AIndex - 1) = AIndex;
 end;
 
 procedure TGocciaTokenList.NoteUnpairedClose(const AIndex: Integer);

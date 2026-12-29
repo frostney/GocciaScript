@@ -17,7 +17,17 @@ uses
   Goccia.HashMap;
 
 type
-  TGocciaProbeMemo<TValue> = class(THashMap<Integer, TValue>)
+  {$PUSH}
+  {$INTERFACES CORBA}
+  // A memo of any value, for the one routine that steps them all. It counts no
+  // references: the parser owns its memos.
+  IGocciaProbeMemo = interface
+    procedure StartRun;
+    procedure UndoRun;
+  end;
+  {$POP}
+
+  TGocciaProbeMemo<TValue> = class(THashMap<Integer, TValue>, IGocciaProbeMemo)
   private type
     TChange = record
       Key: Integer;

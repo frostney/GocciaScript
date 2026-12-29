@@ -51,9 +51,10 @@ type
     FPlace: TGocciaTypeTokenPlace;
     // The '?' and ':' at each depth (MarksIndex), in token order.
     FMarks: array of TGocciaTypeTokenMarks;
-    // The index of each '=', in order. Whether it is part of an operator is
-    // asked anew for each type: a later reader can split the operator for
-    // itself.
+    // The index of each '=', in order, and of each '=>' that stands right after
+    // a '>': it can be an operator's '=' and a '>', as in `a >=> b`. Whether one
+    // is part of an operator is asked anew for each type: a later reader can
+    // split the operator for itself.
     FAssigns: array of Integer;
     FAssignCount: Integer;
     class function MarksIndex(const ADepth: Integer): Integer; static; inline;
@@ -74,6 +75,7 @@ implementation
 
 const
   INITIAL_CAPACITY = 16;
+  FIRST_MARKS = 4;
 
 constructor TGocciaTypeTokenCounts.Create(const ATokens: TGocciaTokenList);
 begin
@@ -100,7 +102,7 @@ begin
   with FMarks[Index] do
   begin
     if Count = Length(Items) then
-      SetLength(Items, Count * 2 + 4);
+      SetLength(Items, Count * 2 + FIRST_MARKS);
     Items[Count].TokenIndex := ATokenIndex;
     Items[Count].Balance := AStep;
     if Count > 0 then
@@ -143,7 +145,8 @@ begin
         AddMark(I, -1);
       gttAssign, gttArrow:
         if (FTokens.At(I).TokenType = gttAssign) or
-           ((I > FFrom) and FTokens.At(I - 1).SplitOperator) then
+           ((I > FFrom) and (FTokens.At(I - 1).TokenType = gttGreater) and
+            (FTokens.At(I - 1).EndOffset = FTokens.At(I).StartOffset)) then
         begin
           if FAssignCount = Length(FAssigns) then
             SetLength(FAssigns, FAssignCount * 2 + INITIAL_CAPACITY);

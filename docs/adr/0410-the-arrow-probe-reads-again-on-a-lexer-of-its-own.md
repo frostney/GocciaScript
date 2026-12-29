@@ -31,7 +31,8 @@ The parse may read some tokens otherwise than the probe did: a `/`, what follows
 `>=`, `>>=` or `>>>=` whose `>` closed a type argument list. A probe that read one of the first two gives back every
 token it read, and one that split a `>` gives back all from there on, so that the parse scans them under its own goals
 (ADR 0079). The records went with the tokens. So in a nest of groups each probe read all the groups inside its own
-again: 150 defaults around `x / 2` cost 91,051 probe tokens and 300 cost 362,101 (#2882).
+again: 150 levels of `(p = (x / 2)) => p` in each other's defaults cost 91,051 probe tokens and 300 cost
+362,101 (#2882).
 
 Three more causes had the same effect without a token given back. A group was recorded only when its brackets pair by
 their kinds, so one bracket that pairs with none left every group around it unrecorded (#2885). A return type's read
@@ -41,10 +42,11 @@ a token that does not scan kept nothing (#3728).
 ## Decision
 
 - **A probe inside source that an earlier probe gave back runs on a second lexer.** `IsArrowFunction` swaps
-  `TGocciaLookAheadLexer` and its token list in for the probe and out again after it. Only the probe's answer reaches
-  the parse, which scans the same source under its own goals, so a token the parse uses is never one that was lexed
-  under a goal the parse did not choose. A probe that read fewer than 256 characters does not start this: reading so
-  few again costs no more than the second lexer.
+  `TGocciaLookAheadLexer` and its token list in for the probe and out again after it. None of its tokens reaches the
+  parse, which scans the same source under its own goals, so a token the parse uses is never one that was lexed under a
+  goal the parse did not choose. What it leaves is its answer, the notes that probes keep by source offset, and how far
+  it read. A probe that read fewer than 256 characters does not start this, unless it has to start again (below):
+  reading so few again costs no more than the second lexer.
 - **After such a probe the parse's own token list holds what the probe would have left there.** Some of the parser's
   tests look at a later token only when it is already lexed, so the list is cut or read on to that place. This keeps
   ADR 0079's rule, and the error in broken code the one it was.
@@ -56,7 +58,9 @@ a token that does not scan kept nothing (#3728).
   list holds it as two tokens, the first marked, and the tokens after it stay for the next probe. A reader that looks at
   a marked `>` sees the whole operator; one that reads a type may take the `>` alone, and the mark goes. In `a >=> b`
   the second token is a `=>`, read as a `>`. An operator whose second part would read as another token, as in `a >== b`,
-  is not split, and a computed key that holds a marked one is read on the parse's own lexer instead.
+  is not split. The type grammar goes over tokens by index, so it is given a copy of the type's tokens in which each
+  marked operator is whole. Where one probe read an operator whole and another by a type, and nothing tells which of the
+  two the running probe did, it starts again on the parse's own lexer.
 - **A group is recorded with how it was read.** Next to where it closes, the record says which kind of group the scan
   took the bracket to open, whether the scan had met what the parse refuses before the group and by its end, whether a
   bracket in it pairs with none, whether it holds a template, and how many levels of nesting the scan went down in it.
@@ -67,26 +71,29 @@ a token that does not scan kept nothing (#3728).
   where their scan ended.
 - **A template is read in two ways, and each keeps to its own record.** The probe's scan reads a substitution as an
   expression; the skip that error recovery and types share counts its braces. The skip takes the scan's record only when
-  the template holds no `/`, which the two can read differently.
+  the template holds no `/`, which the two can read differently. Whether a template's substitutions read as types is
+  kept by the template's source offset.
 - **A return type's read keeps a stretch wherever it ends,** also after a conditional type's `?`, with the state of the
   open conditionals, and up to a token that does not scan. What `ReturnTypedArrowClosesConsequents` asks of a type (do
   its `?` and `:` pair up, does it hold an `=`) is answered from counts kept per token (`TGocciaTypeTokenCounts`), so a
   stretch no longer carries counts.
 - **Source on which a probe's answer depends on tokens an earlier one dropped is read as before.** That happens where a
   class, function or type parameter head fails beyond its keyword, and where the two readings of a template end at
-  different places. All such source is a syntax error, and the error has to stay the one it was. From the first such
-  place on no probe uses the second lexer, and only the groups that any scan may step over are recorded
+  different places. Such source is a syntax error, and the error has to stay the one it was. The exception is a member
+  named like the keyword, as in `{ class<T>(x) {} }`, which is valid and does not count as such a head. From the first
+  such place on no probe uses the second lexer, and only the groups that any scan may step over are recorded
   (`LeaveLookAhead`).
 - **A probe that meets a token that does not scan inside a template starts again on the second lexer,** since each
   template around the token is read twice there, by the scan and by the skip. What the abandoned run noted by source
   offset (`TGocciaProbeMemo`) is taken back first, so the second run finds what a probe that runs once finds. The same
   holds for a probe that goes back from the second lexer to the parse's own.
-- **The nesting limit's error ends the probe, and a level it refuses is not counted as open.** The parse reads the same
-  source at least as deep, so the program is refused with that error either way. A scan used to catch it and read on,
-  with the refused level still counted. The count then passed the end of the table it indexes, and the parser hung, met
-  an access violation or named the wrong place (#3826). With the count put right alone, each level around such a
-  template would read the rest twice, in time that doubles with each level. A type argument list still catches it,
-  since `a < b` can be a comparison instead.
+- **The nesting limit's error ends the probe, and a level it refuses is not counted as open.** A scan used to catch it
+  and read on, with the refused level still counted. The count then passed the end of the table it indexes, and the
+  parser hung, met an access violation or named the wrong place (#3826). With the count put right alone, each level
+  around such a template would read the rest twice, in time that doubles with each level. The parse mostly reads the
+  same source as deep and refuses the program anyway. In a few nests, such as computed keys in a class's `extends` type
+  arguments inside templates, only the probe passes the limit; production builds refused those before too. A type
+  argument list still catches the error, since `a < b` can be a comparison instead.
 
 Keeping the tokens for the parse and changing their goal in place was not chosen. The parse would have to know for each
 kept token whether the probe's goal was its own, and a regular expression read as a division, or the reverse, changes
@@ -95,22 +102,35 @@ every token after it.
 ## Consequences
 
 - Nests around a division, a regular expression, a template or a split `>`, nests around a bracket that pairs with none,
-  inside a template too, and the three shapes of #3728 parse in time proportional to their size. 300 defaults around
-  `x / 2` cost 7,183 probe tokens. `scripts/test-cli-parser.ts` compares one parse of each of 25 shapes with eight of an
-  eighth of its size, and `verifyArrowProbeBound` counts the probe tokens of nests with a division.
+  inside a template too, and the three shapes of #3728 parse in time proportional to their size, but for the
+  combinations below. The 300 defaults above cost 7,183 probe tokens. `scripts/test-cli-parser.ts` compares one parse of
+  each of 30 shapes with eight of an eighth of its size, and `verifyArrowProbeBound` counts the probe tokens of nests
+  with a division.
+- Two combinations still cost the square of their depth, and no more time than before. In one, the parse itself splits
+  the `>=` of a parameter's type, as in `(a: A<T>= 1) =>`, and the nest also holds other defaults or conditionals: the
+  parse's list is read on again after each probe. In the other, a regular expression stands inside objects or arrays in
+  the alternates of nested conditionals, `c ? (a) : { k: /r/g }`: the type reader takes its first `/` for a division,
+  and the two readings share no token after it.
+- A return-typed arrow in a conditional, whose type nests computed keys that hold a `/` or a template, still takes time
+  that doubles with each level ([#3773](https://github.com/frostney/GocciaScript/issues/3773)). The table of the
+  conditional's return types reads ahead and gives its tokens back at each level, on either lexer.
 - A nest whose heads fail still costs the square of its depth, up to the nesting limit, as it did: `class A<T {` in
   5,000 defaults takes about as long as before.
-- The second lexer's tokens and records grow with the source and are freed with the parser. A file in which no probe
-  gives back 256 characters or more never creates it.
+- The second lexer's tokens and records grow with the source and are freed with the parser. A valid file in
+  which no probe gives back 256 characters or more never creates it.
 - A template in the key of an asserted type, nested, around brackets that do not pair or a comment left open still costs
-  the square of its depth, up to the nesting limit, as it did: the two readings of such a template end at different
-  places.
-- Every probe's verdict and every error are unchanged but for the errors of source that nests past the limit in a
-  template or a type, or that leaves a string open in nested templates. A string left open in 40 templates inside 40
-  defaults was reported as nesting past the limit, and templates nested past the limit in defaults were reported at a
-  place before the limit was reached. Both are now reported as what they are, where they are.
-- Over generated `.js`, `.ts`, `.jsx` and `.tsx` programs, whole and broken, the verdict at every probe, the tree and
-  the error were compared with those of `main`, at the nesting limit and at a limit of 40, where nests that meet the
-  limit are short enough to compare many of them. No program was accepted by one and refused by the other.
-  How many tokens the parse held after each probe was compared too. Of 35 million probes one left another number, in
-  source that is refused at a type parameter list nothing closes.
+  the square of its depth, up to the nesting limit: the two readings of such a template end at different places. With
+  the comment it takes longer than before, 0.64 s against 0.06 s at 1,000 levels, where the wrong nesting error below
+  used to end the read early.
+- Two kinds of refused source are reported otherwise. A token that does not scan inside nested templates below the
+  limit, such as a string, a comment or a regular expression left open, `1a` or `\q`, is now named; 40 templates inside
+  40 defaults around one were reported as nesting past the limit. Templates and types that do nest past the limit in
+  defaults get the nesting error where the limit is reached, and not at an earlier place, an access violation or no
+  answer at all.
+- Generated `.js`, `.ts`, `.jsx` and `.tsx` programs, whole and broken, were parsed 1.5 million times by this parser,
+  with every probe that may run on the second lexer on it, and by the one of `main` with only the count of levels put
+  right. The verdict at each of 14 million probes, the tree and the error were the same. In 8 of those parses a probe
+  left the parse a different number of tokens, each in refused source in which a list of type arguments or type
+  parameters fails before a `>=`. At a limit of 40, where nests that meet the limit are short enough to compare many of
+  them, other answers differed only where this parser reports the nesting limit. Against `main` itself, no program was
+  accepted by one parser and refused by the other.
