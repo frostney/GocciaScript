@@ -110,6 +110,7 @@ describe("FFI numbers", () => {
   test("a variadic value is checked as the type given for it", () => {
     const sum = lib.bind("ffi_variadic_sum_i32", { args: ["i32"], variadic: true, returns: "i32" });
     expect(sum(3, FFI.varargs(["i8", "u16", "bool"], [-1, 65535, true]))).toBe(65535);
+    expect(sum(2, FFI.varargs(["u8", "i16"], [255, -1]))).toBe(254);
     expect(() => sum(1, FFI.varargs(["i8"], [128]))).toThrow(RangeError);
     expect(() => sum(1, FFI.varargs(["i32"], ["1"]))).toThrow(TypeError);
     expect(messageOf(() => sum(1, FFI.varargs(["i8"], ["1"])))).toContain("argument 2 (i8)");

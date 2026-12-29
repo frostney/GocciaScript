@@ -23,6 +23,10 @@ describe("FFIPointer.prototype.copyTo", () => {
     expect([...new Uint8Array(buffer)]).toEqual([2, 3, 4, 5]);
 
     memory.copyTo(new Uint8Array(0));
+
+    const shared = new SharedArrayBuffer(3);
+    memory.offset(7).copyTo(shared);
+    expect([...new Uint8Array(shared)]).toEqual([7, 8, 9]);
   });
 
   test("fills only the bytes a view covers", () => {
@@ -32,6 +36,9 @@ describe("FFIPointer.prototype.copyTo", () => {
     const words = new Uint16Array(2);
     memory.copyTo(words);
     expect([...words]).toEqual([0x0100, 0x0302]);
+    const view = new DataView(new ArrayBuffer(4), 1, 2);
+    memory.offset(1).copyTo(view);
+    expect([...new Uint8Array(view.buffer)]).toEqual([0, 1, 2, 0]);
   });
 
   test("fills a structure", () => {
@@ -39,6 +46,26 @@ describe("FFIPointer.prototype.copyTo", () => {
     const pair = Pair.create();
     memory.copyTo(pair);
     expect(pair.second).toBe(0x0302);
+  });
+
+  test("pointers copied into a structure belong to the library they came from", () => {
+    const open = () => FFI.open("./fixtures/ffi/libfixture" + FFI.suffix);
+    const namesOf = (library) => library.bind("ffi_get_names", { args: [], returns: "pointer" })();
+    const Names = FFI.struct({ count: "u32", first: FFI.struct({ text: "pointer" }) });
+    const [closing, replaced] = [open(), open()];
+
+    const copied = Names.create({ count: 9 });
+    namesOf(closing).copyTo(copied.first);
+    expect(copied.first.text.read("utf8string")).toBe("first");
+    closing.close();
+    expect(() => copied.first.text.read("utf8string")).toThrow(TypeError);
+    expect(copied.count).toBe(9);
+
+    // A pointer copied over one of a library that is closed.
+    copied.first.text = replaced.symbol("add_i32");
+    namesOf(lib).copyTo(copied.first);
+    replaced.close();
+    expect(copied.first.text.read("utf8string")).toBe("first");
   });
 
   test("refuses what has no bytes to fill", () => {

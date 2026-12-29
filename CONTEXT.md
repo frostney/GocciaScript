@@ -171,7 +171,7 @@ An optional global object, function, constructor, or namespace installed by a ru
 _Avoid_: Core language built-in, runtime surface when referring to one global.
 
 **FFI callback type**:
-An FFI type descriptor that declares the argument and return types used when native code calls a user-defined function on the callback's owning runtime thread.
+An FFI type descriptor that declares a native function's argument and return types: of a user-defined function that native code calls, on the callback's owning runtime thread, and of a native function that an FFI function pointer calls.
 _Avoid_: Bare callback type when the signature is not known.
 
 **Call-scoped FFI callback**:

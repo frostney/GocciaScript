@@ -39,14 +39,18 @@ index)` is a view whose fields read and write the native memory at each access. 
   the pointer is what a script has after a call that returns a string it must free. Reading a `char*` first would follow
   the text's own bytes as an address when a script meant the text, which ends the process; reading text where a `char*`
   is gives an error or odd text.
-- A pointer read through memory belongs to the library the first pointer came from, and closes with it. What a script
-  stores in native memory is not tracked: C can change it at any time.
+- A pointer read or copied through memory belongs to the library the first pointer came from, and closes with it. So
+  does a pointer C passes to a callback, which belongs to the library whose call runs. What a script stores in native
+  memory, and what C writes into a script's buffer, is not tracked: either can change at any time.
 
 **A callback type describes a function in both directions.** Where a value of that type comes from C, as a result, a
 field, a callback argument or a read, the script gets a function, or `null` for a null pointer. `CallbackType.at(pointer)`
 makes one from an untyped pointer. It replaces the `FFIPointer` those places gave before, and keeps `address`. The
 engine keeps one function per address, type and library: reading a table's field in a loop makes nothing new. Handed
 back to C as its own type it is the native address, not a callback around it, so C may keep it.
+
+The code of a script's own callback is the exception to "belongs to the library". The next callback, of any shape, can
+get the same code once this one closes, so a function made of it belongs to the callback and is refused after it closes.
 
 **64-bit integers are BigInts everywhere they come from C**, and never sometimes Numbers: a type that depends on the
 value breaks a script only on large data. A script may give a BigInt or a safe-integer Number.

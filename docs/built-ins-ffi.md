@@ -9,7 +9,7 @@
 - **Calls both ways** — `library.bind` and function pointers that C returns or stores are functions to call; `FFI.callback` lets C call JavaScript, on the callback's own runtime thread only
 - **Native memory** — an `FFIPointer` reads, writes and copies the memory behind it, and `Type.at(pointer)` is a live view of a structure there
 - **Exact numbers** — `i64` and `u64` are BigInts, and a value that is not a number, or does not fit its type, throws instead of being converted
-- **Unsafe boundary** — closing a library invalidates everything that came from it, but the engine cannot make arbitrary native code or the memory it owns safe
+- **Unsafe boundary** — closing a library invalidates the pointers, views and functions it gave, but the engine cannot make arbitrary native code or the memory it owns safe
 
 ## Runtime Opt-in
 
@@ -53,16 +53,16 @@ On macOS a library that opens windows or menus works only on the process's main 
 | `ptr.read(type, index = 0)` | The value of `type` stored at the pointer |
 | `ptr.write(type, value, index = 0)` | Store a value of `type` there |
 | `ptr.offset(bytes)` | A pointer that many bytes on |
-| `ptr.copyTo(destination)` | Fill an `ArrayBuffer`, `SharedArrayBuffer`, `TypedArray` or aggregate value with the bytes at the pointer |
+| `ptr.copyTo(destination)` | Fill an `ArrayBuffer`, `SharedArrayBuffer`, `TypedArray`, `DataView` or aggregate value with the bytes at the pointer |
 | `ptr.copyFrom(source)` | Write such a buffer's bytes at the pointer |
 
 [Native Memory](#native-memory) describes the methods.
 
 ## Type Descriptors and Aggregate Values
 
-Supported scalar types are `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `f32`, `f64`, `pointer`, `utf8string`, `bool`, and `void` (return only). `i64`/`u64` are not available on i386. [Numbers](#numbers) says which values the numeric types take. Top-level `f32` arguments may be mixed with integer, pointer, and aggregate arguments; the ABI planner assigns every argument independently.
+Supported scalar types are `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `f32`, `f64`, `pointer`, `utf8string`, `bool`, and `void` (return only). `i64`/`u64` are not available on i386. [Numbers](#numbers) says which values the numeric types take. Top-level `f32` arguments may be mixed with integer, pointer, and aggregate arguments; the ABI planner assigns every argument independently. A `utf8string` is an argument or a result; for a `char*` field, use `pointer` and read its [text](#native-memory).
 
-`FFI.struct`, `FFI.union`, and `FFI.array` return compositional type descriptors. Descriptors expose `kind`, `size`, and `alignment`; array descriptors also expose `length`. Calling `descriptor.create(initializer)` returns an aggregate value backed by an `ArrayBuffer`; `descriptor.at(pointer)` returns a view of [native memory](#native-memory). Structure and union fields use property access, arrays use numeric indices, and nested aggregate reads return views sharing the root buffer. Aggregate values expose `buffer`, `byteOffset`, and `size` (plus `length` for arrays) when those names do not collide with declared fields. Exact native field names take precedence. `FFI.metadata(value)` always returns the backing `buffer`, `byteOffset`, and `size`, plus `length` for arrays. Detaching that buffer invalidates the root value and all nested views.
+`FFI.struct`, `FFI.union`, and `FFI.array` return compositional type descriptors. Descriptors expose `kind`, `size`, and `alignment`; array descriptors also expose `length`. Calling `descriptor.create(initializer)` returns an aggregate value backed by an `ArrayBuffer`; `descriptor.at(pointer)` returns a view of [native memory](#native-memory). Structure and union fields use property access, arrays use numeric indices, and nested aggregate reads return views sharing the root buffer. Aggregate values expose `buffer`, `byteOffset`, and `size` (plus `length` for arrays) when those names do not collide with declared fields. Exact native field names take precedence. `FFI.metadata(value)` always returns the backing `buffer` (`null` for a view of native memory), `byteOffset`, and `size`, plus `length` for arrays. Detaching that buffer invalidates the root value and all nested views.
 
 Layouts follow the current platform's native C ABI, including natural alignment, padding, register classification, indirect arguments, and hidden returns. Packed layouts, bitfields, custom alignment, non-native calling conventions, and bare C array-parameter decay are not modeled. Use `FFI.array` for inline array storage, such as an array field or the ABI shape of a wrapper aggregate.
 
@@ -131,9 +131,10 @@ third.x += 10; // changes the native memory
 ```
 
 - **Copy or view.** `ptr.read(Type)` copies a structure, union or array into a value of its own, which stays valid whatever C does with the memory. `Type.at(pointer, index = 0)` is a view: every access to a field reads or writes the native memory at that moment. A view has no `ArrayBuffer`, so its `buffer`, there and in `FFI.metadata`, is `null`. It can be passed where its type or a `pointer` is expected.
-- **Text.** `ptr.read("utf8string")` decodes the NUL-terminated text at the pointer. For an element of a `char**`, read the pointer first: `names.read("pointer", i).read("utf8string")`. To write text, encode it and copy its bytes: `ptr.copyFrom(new TextEncoder().encode(text + "\0"))`.
+- **Text.** `ptr.read("utf8string")` decodes the NUL-terminated text at the pointer, and takes no index but 0. For an element of a `char**`, read the pointer first: `names.read("pointer", i).read("utf8string")`. To write text, encode it and copy its bytes: `ptr.copyFrom(new TextEncoder().encode(text + "\0"))`.
 - **Bytes.** `copyTo` and `copyFrom` copy as many bytes as the buffer, view or aggregate holds, so its length is the length of the copy: `const pixels = new Uint8Array(size); ptr.copyTo(pixels)`.
-- **After `close()`.** A pointer, every pointer read through it, and every view of its memory throw a `TypeError` once the library they came from is closed. Copies stay valid. A null pointer throws a `TypeError` too.
+- **After `close()`.** A pointer, every pointer read or copied through it, and every view of its memory throw a `TypeError` once the library they came from is closed. So do the pointers that library passed to a callback. Copied numbers stay valid. A pointer that C itself writes into a script's buffer or structure, as an out-parameter, belongs to no library, so the script must not use it after `close()`.
+- **Null.** Reading, writing, copying or viewing through a null pointer throws a `TypeError`.
 
 The engine cannot know how long native memory is, or whether C has freed it: an index past the end, a pointer that was freed, or the address of a buffer that has since been collected reads or overwrites whatever is there, or ends the process.
 
@@ -152,7 +153,7 @@ if (plugin.reset) plugin.reset(0, 0);
 const add = Operation.at(library.symbol("add_i32")); // a pointer of no declared type
 ```
 
-Such a function checks its arguments like a bound one and throws a `TypeError` once its library is closed. It has an `address`, and the same address, type and library give the same function. Passed back to C, where its own callback type or a `pointer` is expected, it is the native function itself. A structure's callback field takes one, a persistent handle, or `null`. Function pointers with variadic arguments are not supported; bind such a function by its name.
+Such a function checks its arguments like a bound one and throws a `TypeError` once its library is closed. It has an `address`, and the same address, type and library give the same function. A function pointer to a script's own callback throws once that callback is closed, which for a call-scoped one is when its call returns. Passed back to C, where its own callback type or a `pointer` is expected, it is the native function itself. A structure's callback field takes one, a persistent handle, or `null`; an argument and a callback's result take no `null`, so declare a parameter that may be null as a `pointer`. Function pointers with variadic arguments are not supported; bind such a function by its name.
 
 ## Nullable UTF-8 Arguments
 
@@ -213,14 +214,14 @@ registerComparator(persistent);
 persistent.close();
 ```
 
-Callbacks may enter JavaScript only on the runtime thread that created them. A foreign-thread invocation returns the callback ABI's zero value and raises `TypeError` after the enclosing native call returns. If JavaScript throws, native code receives the zero value; later callbacks in that native call are suppressed, and the original exception is rethrown after native code returns. No Pascal or JavaScript exception unwinds through a native callback frame. Callback `utf8string` returns are rejected because their storage lifetime cannot be guaranteed.
+Callbacks may enter JavaScript only on the runtime thread that created them. A foreign-thread invocation returns the callback ABI's zero value and raises `TypeError` after the enclosing native call returns. If JavaScript throws, native code receives the zero value; later callbacks in that native call are suppressed, and the original exception is rethrown after native code returns. No Pascal or JavaScript exception unwinds through a native callback frame. Callback `utf8string` returns are rejected because their storage lifetime cannot be guaranteed. A callback that returns a `pointer` takes an `FFIPointer`, a [function pointer](#function-pointers), a view of native memory or `null`, and no buffer of the script's, for the same reason.
 
 ## Limits
 
 - Function and callback signatures support at most 64 arguments. For variadic calls, this limit applies to the combined fixed prefix and explicit tail.
 - At most 64 persistent or call-scoped callbacks may be active in the process at once. Closing a persistent handle or returning from a call-scoped callback releases its slot.
 - Structures and unions support at most 256 fields, descriptor nesting is limited to 32 levels, and one aggregate may occupy at most 65,536 bytes.
-- An engine makes at most 16,777,216 bound functions and function pointers, and at most 16,777,216 fields across its structures, unions and arrays, where every element of an array counts as one. Nothing gives them back, so define a type once and keep it. Past either limit, `bind`, `FFI.struct`, `FFI.union` and `FFI.array` throw a `RangeError`.
+- An engine makes at most 16,777,216 bound functions and function pointers, and at most 16,777,216 fields across its structures, unions and arrays, where every element of an array counts as one. Nothing gives them back, so define a type once and keep it. Past either limit, `bind`, whatever makes a function pointer, `FFI.struct`, `FFI.union` and `FFI.array` throw a `RangeError`.
 - FFI remains an unsafe runtime opt-in. Lifetime and thread guards prevent the documented engine-side hazards but cannot make arbitrary native code memory-safe.
 
 ## Related Documentation

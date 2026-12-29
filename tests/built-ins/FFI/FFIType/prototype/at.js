@@ -143,7 +143,8 @@ describe("FFIType.prototype.at", () => {
   test("makes a function of a pointer to code", () => {
     const add = Binary.at(lib.symbol("add_i32"));
     expect(add(40, 2)).toBe(42);
-    expect(() => Binary.at(lib.symbol("add_i32"), 0)).toThrow(TypeError);
+    expect(Binary.at(lib.symbol("add_i32"), 0)).toBe(add);
+    expect(() => Binary.at(lib.symbol("add_i32"), 1)).toThrow(TypeError);
     expect(() => Binary.at(FFI.nullptr)).toThrow(TypeError);
   });
 

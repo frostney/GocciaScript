@@ -81,6 +81,7 @@ describe("FFIPointer.prototype.read", () => {
     const names = getNames();
     expect([0, 1, 2].map((i) => names.read("pointer", i).read("utf8string"))).toEqual(["first", "zwölf", "third"]);
     expect(names.read("pointer", 3).isNull).toBe(true);
+    expect(names.read("pointer").read("utf8string", 0)).toBe("first");
     expect(() => names.read("utf8string", 1)).toThrow(TypeError);
     const invalid = lib.bind("invalid_utf8", { args: [], returns: "pointer" })();
     expect(() => invalid.read("utf8string")).toThrow(TypeError);
@@ -129,6 +130,7 @@ describe("FFIPointer.prototype.read", () => {
   test("refuses an index that is no integer or leads out of the address space", () => {
     const names = getNames();
     expect(() => names.read("u8", "1")).toThrow(TypeError);
+    expect(() => names.read("u8", "1")).toThrow("FFIPointer.read: index must be a safe integer or a BigInt, got a string");
     expect(() => names.read("u8", null)).toThrow(TypeError);
     expect(() => names.read("u8", 0.5)).toThrow(RangeError);
     expect(() => names.read("u8", NaN)).toThrow(RangeError);

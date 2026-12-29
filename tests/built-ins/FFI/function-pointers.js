@@ -131,13 +131,85 @@ describe("FFI function pointers", () => {
     const { operation } = holder;
     try {
       expect(operation(44, 2)).toBe(42);
-      expect(() => Binary.at(FFI.struct({ p: "pointer" }).create({ p: handle }).p)(1, "x")).toThrow(TypeError);
+      const untyped = Binary.at(FFI.struct({ p: "pointer" }).create({ p: handle }).p);
+      expect(untyped(44, 2)).toBe(42);
+      expect(() => untyped(1, "x")).toThrow(TypeError);
     } finally {
       handle.close();
     }
     expect(() => operation(1, 2)).toThrow(TypeError);
     expect(() => apply(operation, 1, 2)).toThrow(TypeError);
     expect(() => Holder.create({ operation })).toThrow(TypeError);
+  });
+
+  test("a callback's code that C hands back is callable until the callback closes", () => {
+    const Unary = FFI.callback({ args: ["i32"], returns: "i32" });
+    const Large = FFI.struct({ a: "f64", b: "f64", c: "f64" });
+    const MakeLarge = FFI.callback({ args: [], returns: Large });
+    const throughC = lib.bind("ffi_identity_pointer", { args: [Unary], returns: Unary });
+    const asPointer = lib.bind("ffi_identity_pointer", { args: ["pointer"], returns: "pointer" });
+
+    const handle = Unary.create((value) => value + 1);
+    const back = throughC(handle);
+    const untyped = Unary.at(asPointer(handle));
+    expect(back(41)).toBe(42);
+    expect(untyped(41)).toBe(42);
+    handle.close();
+    // A callback of another shape can get the same code now, and must not be called as this one.
+    const other = MakeLarge.create(() => Large.create());
+    try {
+      expect(() => back(1)).toThrow(TypeError);
+      expect(() => untyped(1)).toThrow(TypeError);
+    } finally {
+      other.close();
+    }
+
+    // A callback that lives for one call.
+    const escaped = throughC((value) => value);
+    const next = throughC((value) => value);
+    expect(next).not.toBe(escaped);
+    expect(() => escaped(1)).toThrow(TypeError);
+    expect(() => next(1)).toThrow(TypeError);
+    // An address C kept after the callback closed.
+    const kept = FFI.struct({ p: "pointer" }).create({ p: null });
+    const memory = lib.bind("ffi_allocate_bytes", { args: ["u32"], returns: "pointer" })(8);
+    const closing = Unary.create((value) => value);
+    memory.write(Unary, closing);
+    closing.close();
+    memory.copyTo(kept);
+    lib.bind("ffi_free", { args: ["pointer"], returns: "void" })(memory);
+    expect(() => Unary.at(kept.p)(1)).toThrow(TypeError);
+  });
+
+  test("a callback returns one, or a view of native memory, as a pointer", () => {
+    const Same = FFI.callback({ args: [Binary], returns: "pointer" });
+    const View = FFI.callback({ args: ["pointer"], returns: "pointer" });
+    const nodes = lib.bind("ffi_make_nodes", { args: ["i32"], returns: "pointer" })(1);
+    const same = Same.create((operation) => operation);
+    const view = View.create((node) => Point.at(node.offset(8)));
+    const local = View.create(() => Point.create());
+    try {
+      const calls = FFI.struct({ same: Same, view: View, local: View }).create({ same, view, local });
+      expect(calls.same(getOperation("add")).address).toBe(getOperation("add").address);
+      expect(calls.view(nodes).address).toBe(nodes.address + 8);
+      expect(() => calls.local(nodes)).toThrow(TypeError);
+    } finally {
+      same.close();
+      view.close();
+      local.close();
+      lib.bind("ffi_free", { args: ["pointer"], returns: "void" })(nodes);
+    }
+  });
+
+  test("a callback may close the library a function pointer came from", () => {
+    const other = FFI.open("./fixtures/ffi/libfixture" + FFI.suffix);
+    const Apply = FFI.callback({ args: [Binary, "i32", "i32"], returns: "i32" });
+    const applyPointer = Apply.at(other.symbol("ffi_apply_operation"));
+    expect(applyPointer((left, right) => {
+      other.close();
+      return left + right;
+    }, 40, 2)).toBe(42);
+    expect(() => applyPointer(getOperation("add"), 1, 2)).toThrow(TypeError);
   });
 
   test("an error a callback throws passes through the function pointer that led to it", () => {
@@ -164,6 +236,23 @@ describe("FFI function pointers", () => {
     expect(() => table.add).toThrow(TypeError);
     expect(() => add.address).toThrow(TypeError);
     expect(() => apply(add, 1, 2)).toThrow(TypeError);
+    // So is what C gave a callback as an argument.
+    const third = FFI.open("./fixtures/ffi/libfixture" + FFI.suffix);
+    const nodes = lib.bind("ffi_make_nodes", { args: ["i32"], returns: "pointer" })(1);
+    const Visit = FFI.callback({ args: [Binary, "pointer"], returns: "i32" });
+    let operation;
+    let node;
+    third.bind("ffi_visit", { args: [Visit, "pointer"], returns: "i32" })((first, second) => {
+      operation = first;
+      node = second;
+      return 0;
+    }, nodes);
+    expect(operation(40, 2)).toBe(42);
+    expect(node.read("i32")).toBe(1);
+    third.close();
+    expect(() => operation(40, 2)).toThrow(TypeError);
+    expect(() => node.read("i32")).toThrow(TypeError);
+    lib.bind("ffi_free", { args: ["pointer"], returns: "void" })(nodes);
     // The same code through a library that is open.
     expect(getOperation("add")(1, 2)).toBe(3);
   });

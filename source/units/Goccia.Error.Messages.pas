@@ -396,18 +396,19 @@ const
 
   // FFI errors
   SErrorFFIFuncArgCount = 'FFI function %s expects %d arguments, got %d';
-  // Where a value the FFI refuses was going, inside the two errors below.
+  // Where a value the FFI refuses was going, inside SErrorFFINumber and SErrorFFIMustBePointer.
   SErrorFFIPlaceArgument = 'function %s: argument %d';
   SErrorFFIPlaceField = 'field %s';
   SErrorFFIPlaceElement = 'array element %d';
   SErrorFFIPlaceCallbackResult = 'callback result';
   SErrorFFIPlaceMemory = 'pointer write';
-  SErrorFFIPlaceOffset = 'memory offset';
   // place, type name, what the type takes, what it was given
   SErrorFFINumber = 'FFI %s (%s) must be %s, got %s';
   SErrorFFIExpectedInteger = 'an integer from %d to %d';
   SErrorFFIExpectedBigInt = 'a BigInt from %s to %s or a safe integer';
   SErrorFFIExpectedNumber = 'a number';
+  // method, its parameter, what it was given
+  SErrorFFIOffset = '%s: %s must be a safe integer or a BigInt, got %s';
   SErrorFFIMustBePointer = 'FFI %s must be an ArrayBuffer, TypedArray, FFI value, FFIPointer, or null';
   SErrorFFIExternalPointerField = 'A pointer field cannot hold the address of an ArrayBuffer over an embedder''s bytes';
   SErrorFFIBindRequiresNameAndSig = 'bind requires a function name and a signature object';
@@ -468,7 +469,7 @@ const
   SErrorFFICallbackAggregateReturn = 'FFI callback returned the wrong aggregate type';
   SErrorFFICallbackHandleReturn = 'FFI callback return requires an FFICallback handle or a function pointer of that type';
   SErrorFFICallbackReturnType = 'FFI callback return type does not match signature';
-  SErrorFFICallbackPointerReturn = 'FFI callback pointer return requires FFIPointer or null';
+  SErrorFFICallbackPointerReturn = 'FFI callback pointer return requires an FFIPointer, a function pointer, a view of native memory, or null';
   SErrorFFICallbackUTF8StringReturn = 'FFI callback cannot return utf8string';
   SErrorFFIUTF8StringArgument = 'FFI utf8string argument must be well-formed UTF-16 without embedded NUL';
   SErrorFFINullableUTF8StringArgument = 'FFI nullable utf8string argument must be a string or null and contain well-formed UTF-16 without embedded NUL';
@@ -789,13 +790,14 @@ const
   SErrorFFIPointerLibraryClosed = 'Cannot use an FFI pointer from a closed library';
   SErrorFFINullPointerAccess = '%s cannot use a null FFIPointer';
   SErrorFFIOffsetOutsideMemory = 'FFI memory offset leads outside the address space';
-  SErrorFFIReadStringIndex = 'FFIPointer.read of a utf8string reads the text at the pointer and takes no index; read a "pointer" at the index first';
+  SErrorFFIReadStringIndex = 'FFIPointer.read of a utf8string reads the text at the pointer, so its index can only be 0; read a "pointer" at the index first';
   SErrorFFIWriteString = 'FFIPointer.write cannot write a utf8string; copy its encoded bytes with copyFrom';
-  SErrorFFICopyBytes = '%s requires an ArrayBuffer, TypedArray, or FFI aggregate value';
+  SErrorFFICopyBytes = '%s requires an ArrayBuffer, TypedArray, DataView, or FFI aggregate value';
   SErrorFFICopyDetached = '%s cannot use a detached or out-of-bounds buffer';
   SErrorFFICopyImmutable = '%s cannot write to an immutable ArrayBuffer';
   SErrorFFITypeCannotView = 'Only aggregate and callback FFI types can be used at a pointer';
-  SErrorFFICallbackAtIndex = 'An FFI callback type''s at() takes a pointer to code and no index';
+  SErrorFFICallbackAtIndex = 'An FFI callback type''s at() takes a pointer to code, so its index can only be 0';
+  SErrorFFICallbackNotOpen = 'The FFI function pointer leads to a callback that is closed or of another thread or engine';
   SErrorFFIFunctionPointerReceiver = 'address requires an FFI function pointer';
 
   // Performance errors

@@ -4,7 +4,7 @@
   scripts/check-runtime-suggestions.ts checks that the engine throws every template (CI's test-structure job); the
   compiler checks the array's bound against its rows. }
 const
-  RUNTIME_SUGGESTIONS: array[0..173, 0..1] of string = (
+  RUNTIME_SUGGESTIONS: array[0..175, 0..1] of string = (
     (SErrorMapConstructorNotIterable, SSuggestNotIterable),
     (SErrorStructuredCloneNotCloneable, SSuggestStructuredClone),
     (SErrorFunctionExpectsFunctionArg, SSuggestTestUsage),
@@ -94,6 +94,8 @@ const
     (SErrorFFIPathRequiresLibrary, SSuggestFFILibraryOpen),
     (SErrorFFIPointerRequiresFFIPointer, SSuggestFFIUsage),
     (SErrorFFINumber, SSuggestFFIUsage),
+    (SErrorFFIOffset, SSuggestFFIUsage),
+    (SErrorFFICallbackNotOpen, SSuggestFFIUsage),
     (SErrorFFINullPointerAccess, SSuggestFFIUsage),
     (SErrorURLSearchParamsPairSize, SSuggestURLSearchParamsInit),
     (SErrorURLSearchParamsNotSequence, SSuggestURLSearchParamsInit),

@@ -40,6 +40,7 @@ ThreadStateAdd(KCb, SizeOf(KCb), 'Goccia.FFI.KCb');
 ThreadStateAdd(CallFailed, SizeOf(CallFailed), 'Goccia.FFI.CallFailed');
 ThreadStateAdd(CallDepth, SizeOf(CallDepth), 'Goccia.FFI.CallDepth');
 ThreadStateAdd(CallPending, SizeOf(CallPending), 'Goccia.FFI.CallPending');
+ThreadStateAdd(CallLib, SizeOf(CallLib), 'Goccia.FFI.CallLib');
 ThreadStateAdd(VATypes, SizeOf(VATypes), 'Goccia.FFI.VATypes');
 ThreadStateAdd(VAProto, SizeOf(VAProto), 'Goccia.FFI.VAProto');
 ThreadStateAdd(KVA, SizeOf(KVA), 'Goccia.FFI.KVA');

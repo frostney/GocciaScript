@@ -26,6 +26,14 @@ describe("FFIPointer.prototype.copyFrom", () => {
 
     memory.copyFrom(new Uint8Array([7, 8]).buffer.transferToImmutable());
     expect(memory.read("u16")).toBe(0x0807);
+
+    const shared = new SharedArrayBuffer(2);
+    new Uint8Array(shared).set([5, 6]);
+    memory.copyFrom(shared);
+    expect(memory.read("u16")).toBe(0x0605);
+
+    memory.copyFrom(new DataView(new Uint8Array([1, 2, 3]).buffer, 1));
+    expect(memory.read("u16")).toBe(0x0302);
   });
 
   test("writes text a script encoded, for C to read", () => {
@@ -45,5 +53,16 @@ describe("FFIPointer.prototype.copyFrom", () => {
     expect(() => memory.copyFrom("text")).toThrow(TypeError);
     expect(() => memory.copyFrom([1])).toThrow(TypeError);
     expect(() => FFI.nullptr.copyFrom(new Uint8Array(1))).toThrow(TypeError);
+    const detached = new Uint8Array(1);
+    detached.buffer.transfer();
+    expect(() => memory.copyFrom(detached.buffer)).toThrow(TypeError);
+  });
+
+  test("refuses a pointer of a closed library", () => {
+    const other = FFI.open("./fixtures/ffi/libfixture" + FFI.suffix);
+    const theirs = other.bind("ffi_identity_pointer", { args: ["pointer"], returns: "pointer" })(memory);
+    other.close();
+    expect(() => theirs.copyFrom(new Uint8Array([99]))).toThrow(TypeError);
+    expect(memory.read("u8")).toBe(0);
   });
 });
