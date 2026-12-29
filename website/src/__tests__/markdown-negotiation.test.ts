@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { CONTROLS, HOSTS, SANDBOX } from "@/lib/home";
+import { CONTROLS, type CodeSample, EXAMPLE, HOSTS } from "@/lib/home";
 import { homeFigures } from "@/lib/home-figures";
 import {
   acceptsMarkdown,
@@ -211,6 +211,7 @@ describe("createSiteMarkdown", () => {
         publishedAt: "2026-10-01T00:00:00Z",
         name: "GocciaScript 0.15.0",
         assets: [],
+        highlights: ["Several engines on one thread"],
       },
       [
         {
@@ -222,26 +223,32 @@ describe("createSiteMarkdown", () => {
     );
 
     expect(markdown).toContain(`# ${HOME_TITLE}\n\n${HOME_INTRO}\n`);
-    for (const { code, output } of [...HOSTS, SANDBOX.sample, ...CONTROLS]) {
+    for (const { code, output } of [
+      EXAMPLE.file.sample,
+      EXAMPLE.script.sample,
+      ...HOSTS,
+      ...CONTROLS,
+    ] as readonly CodeSample[]) {
       expect(markdown).toContain(`\n${code}\n`);
       for (const { text } of output ?? []) expect(markdown).toContain(text);
     }
     expect(markdown).toContain(
       "- **99** of 100 tests pass. [Results by area](/compatibility)",
     );
-    expect(markdown).toContain(
-      "Version 0.15.0. It is pre-1.0 and can still change, so pin a version.",
+    // The release, in its own words, before the example.
+    const release = markdown.indexOf(
+      "Version 0.15.0, released on 1 October.\n\nNew: Several engines on one thread\n\nIt is pre-1.0: options and the host API can change between releases, so pin a version.\n\n[Release notes](https://github.com/frostney/GocciaScript/releases/tag/v0.15.0)",
     );
-    expect(markdown).toContain(
-      "/releases/download/v0.15.0/gocciascript-0.15.0-wasm32-wasip1.tar.gz",
-    );
+    expect(release).toBeGreaterThan(0);
+    expect(release).toBeLessThan(markdown.indexOf(EXAMPLE.title));
     expect(markdown).toContain("(/docs/questions)");
   });
 
   test("home Markdown without a release or a result makes none up", () => {
     const markdown = renderHomeMarkdown(null, homeFigures(null, null));
     expect(markdown).not.toMatch(/undefined|null|NaN/);
-    expect(markdown).not.toContain("wasm32-wasip1.tar.gz");
+    expect(markdown).not.toContain("Version ");
+    expect(markdown).toContain("/releases/latest)");
     expect(markdown).toContain("[Results by area](/compatibility)");
   });
 
@@ -275,7 +282,6 @@ describe("createSiteMarkdown", () => {
     expect(markdown).toContain(
       "- CI run: [#829](https://github.com/frostney/GocciaScript/actions/runs/100), 16 July, 05:48 UTC",
     );
-    expect(markdown).toContain("## What the count does not tell you");
     expect(markdown).not.toContain("/api/test262/latest");
   });
 
