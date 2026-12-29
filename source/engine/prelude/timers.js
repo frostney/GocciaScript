@@ -238,9 +238,9 @@
       removeFirst(t.interval < 0 ? oneShots : intervals);
       t.armed = false;
     }
-    // an interval is started again from its own task, one level deeper. Where time passes beside the timers (a host that
-    // paces them stalled, a nested run took long), one that fell a whole period behind is due a period from now: the
-    // turns it missed do not run in a burst
+    // an interval is started again from its own task, one level deeper. When the host paces the timers (and stalled) or
+    // the clocks follow them (and a nested run took long), one that fell a whole period behind is due a period from now:
+    // the turns it missed do not run in a burst
     if (t.interval >= 0) {
       const period = clamped(t.interval, t.nesting);
       t.callAt += period;

@@ -41,8 +41,8 @@ embedder can set too. With it:
   with the timer limit's error (ADR 0347).
 - **A nested sandbox run shares its caller's time.** It starts at its caller's clocks, and when it ends, what its timers
   waited has passed for its caller's clocks and timers, also where a host turned the option on for the nested run
-  alone. An interval of the caller's that fell due several times
-  meanwhile runs once, as it does after a stall in a host that paces its timers.
+  alone. An interval of a caller with the option that fell due several times meanwhile runs once, as it does after a
+  stall in a host that paces its timers. A caller without it runs every turn, each at the cost of one timer of its limit.
 - **The sandbox's files keep that time.** `TGocciaSandboxTimersClock` stamps them, so a file is as old as `Date` says.
 - **It is an option of its own.** `--deterministic` does not turn it on: that option fixes what a script reads, and a
   script that looks for `setTimeout` to decide what it can do would take another path. With both, the clocks start at 0
