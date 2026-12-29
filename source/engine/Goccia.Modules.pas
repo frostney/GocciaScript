@@ -564,14 +564,10 @@ end;
 
 { when the file at Path was last modified, through this thread's file clock }
 function FileModified(const Path: UnicodeString; out Modified: TDateTime): Boolean;
-var Age: LongInt;
 begin
   Modified := 0;
   if Assigned(FileTime) then Exit(CallFileTime(Path, Modified));
-  if HostPathIsMalformed(Path) then Exit(False);
-  Age := FileAge(string(Path));
-  Result := Age <> -1;
-  if Result then Modified := FileDateToDateTime(Age);
+  Result := TryHostFileModifiedTime(Path, Modified);
 end;
 
 { FNV-1a over a module's source: which version of it a record was compiled from. AnyLineEnds is the same for a text that

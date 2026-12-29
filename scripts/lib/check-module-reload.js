@@ -1,0 +1,81 @@
+// Checks that a running program's import() loads a module again after every
+// save, also when the saves fall within one second (#3936), and retries one
+// that failed to load. scripts/test-cli-apps.ts runs it on the native runner
+// and scripts/check-wasm-modules.js on the WebAssembly one.
+
+'use strict';
+
+const { spawn } = require('child_process');
+const fs = require('fs');
+const path = require('path');
+
+// Imports the module over and over and prints what it gets, whenever that changes.
+const PROGRAM = `
+const load = async () => {
+  try { return String((await import("./rules.js")).version); } catch (error) { return error.name; }
+};
+const stopAt = Date.now() + 30000;
+let last = "";
+for (const turn of Array(100000).keys()) {
+  const now = await load();
+  if (now !== last) console.log(now);
+  last = now;
+  if (now === "last" || Date.now() > stopAt) break;
+  await new Promise((resolve) => { setTimeout(resolve, 5); });
+}
+`;
+
+// [what the file holds, what the program then prints]
+const SAVES = [
+  ['export const version = "first";\n', 'first'],
+  ['export const version = "second";\n', 'second'],
+  ['export const version = ;\n', 'SyntaxError'],
+  ['export const version = "last";\n', 'last'],
+];
+
+// The times of the saves, a tenth of a second apart. The second they fall in is even, so they are one time to a
+// clock of two-second steps as well.
+const SAVED_AT = Math.floor(Date.now() / 2000) * 2 - 60;
+
+// A save is a rename, so the program sees the new text and its time at once.
+function save(directory, index) {
+  const file = path.join(directory, 'rules.js');
+  const time = SAVED_AT + (index + 1) / 10;
+  fs.writeFileSync(`${file}.new`, SAVES[index][0]);
+  fs.utimesSync(`${file}.new`, time, time);
+  fs.renameSync(`${file}.new`, file);
+}
+
+// Runs [...command, the program] in the empty directory given and makes each save once the program has printed the
+// one before it.
+function checkModuleReload(command, directory) {
+  const program = path.join(directory, 'main.js');
+  fs.writeFileSync(program, PROGRAM);
+  save(directory, 0);
+  return new Promise((resolve, reject) => {
+    const child = spawn(command[0], [...command.slice(1), program], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 });
+    let saved = 1;
+    let stdout = '';
+    let stderr = '';
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+      while (saved < SAVES.length && stdout.split(/\r?\n/).slice(0, -1).includes(SAVES[saved - 1][1])) {
+        save(directory, saved);
+        saved += 1;
+      }
+    });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      const expected = SAVES.map(([, printed]) => printed).join(' ');
+      const printed = stdout.trim().split(/\s+/).join(' ');
+      if (code === 0 && printed === expected) resolve();
+      else {
+        reject(new Error(`a module saved ${SAVES.length} times within one second: import() gave ` +
+          `${JSON.stringify(printed)}, not ${JSON.stringify(expected)} (exit ${code})\n${stderr}`));
+      }
+    });
+  });
+}
+
+module.exports = { checkModuleReload };
