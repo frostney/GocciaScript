@@ -31,7 +31,8 @@ const
   onStoreTag = 60; onLoadKTag = 61; onCopyTag = 62;
   onUnbox = 70;    { a tagged register (Imm) as a number of the node's kind, checked }
   onEmbed = 71;    { the baseline's code of instruction Imm on VStack: X / Y its flushed reads in OFS }
-  onFlush = 72;    { node X boxed into VStack register Imm (an edge into a block that holds it tagged) }
+  onFlush = 72;    { node X boxed into VStack register Imm (an edge into a block that holds it tagged, or
+                     before a node that checks an object there: OInstr's InVStack) }
   { element access on the speculated receiver in VStack register Reg (checked): X the index (an int node) }
   onTAGet = 73;    { a typed array's element of kind Imm, as the node's kind (int or double) }
   onTASet = 74;    { Y (a node of the element kind's number kind) into a typed array of kind Imm }
@@ -2150,6 +2151,13 @@ var Op: TOp; A, X, Y, N, DK: Integer; V: TValue; Ovf: Boolean; D: Double; Imm: I
     end
     else Result := OEmitNode(B, onCmpD, vkBool, OGetAs(B, R1, vkDbl), OGetAs(B, R2, vkDbl), CC);
   end;
+  { register R in VStack, where the node made next reads and checks its object: the kinds pass takes a captured
+    variable's read and a get whose feedback promises no number as tagged, but the value forwarded or reused for one
+    can be a number, held as its node alone, and VStack then still has what R held before }
+  procedure InVStack(R: Integer);
+  begin
+    if OMap[R] >= 0 then OEmitNode(B, onFlush, vkNone, OMap[R], -1, R);
+  end;
 begin
   Op := OOpOf(I);
   A := OA(I);
@@ -2175,6 +2183,7 @@ begin
   begin
     { a field initializer's: its constructor's guard checked it }
     if OSites[OVSite[PC]].IsFI then Exit;
+    InVStack(A);
     N := OEmitNode(B, onInlGuard, vkNone, -1, -1, OVSite[PC]);
     if OFail then Exit;
     ON[N].Reg := A;
@@ -2200,6 +2209,7 @@ begin
       begin
         X := OGetAs(B, OCU(I), vkInt);
         if OFail then Exit;
+        InVStack(OElemReg(PC, OB_(I)));
         if OElemSpec[PC] = ELEM_ARRAY then
         begin
           N := OEmitNode(B, onArrGet, vkNone, X, A, 0);
@@ -2228,6 +2238,7 @@ begin
           Exit;
         end;
         if OPropVK[PC] = vkTag then Y := vkNone else Y := OPropVK[PC];
+        InVStack(X);
         N := OEmitNode(B, onPropGet, Y, -1, A, OPropImm(PC, X));
         if OFail then Exit;
         ON[N].Reg := X;
@@ -2289,6 +2300,7 @@ begin
         if ((Imm and PROP_KNOWN) <> 0) and (OFactKind[X] = okPlain) and (OPropSlot[PC] < PLAIN_MIN_CAP) then
           Imm := Imm or PROP_INL;
         if OIsObj(X) then Imm := Imm or PROP_OBJ;
+        InVStack(X);
         N := OEmitNode(B, onPropSet, vkNone, -1, Y, Imm);
         if OFail then Exit;
         ON[N].Reg := X;
@@ -2372,6 +2384,8 @@ begin
             if OFail then Exit;
           end;
           if ODVSpec[PC] = 1 then DK := vkDbl else DK := vkNone;
+          { the callee, this and littleEndian }
+          InVStack(A); InVStack(A + 1); InVStack(A + 1 + OB_(I));
           N := OEmitNode(B, onDVF64, DK, X, Y, Int64(ODVSpec[PC]) or (Int64(A + 1 + OB_(I)) shl 8));
           if OFail then Exit;
           ON[N].Reg := A;
@@ -2388,6 +2402,7 @@ begin
           Y := OGetAs(B, A + 3, vkDbl);
           if OFail then Exit;
         end;
+        InVStack(A);
         N := OEmitNode(B, onMath, vkDbl, X, Y, OMathSpec[PC]);
         if OFail then Exit;
         ON[N].Reg := A;
@@ -2395,6 +2410,7 @@ begin
       end;
     opGetLength:
       begin
+        InVStack(OB_(I));
         N := OEmitNode(B, onLength, vkInt, -1, -1, OPropSlot[PC]);
         if OFail then Exit;
         ON[N].Reg := OB_(I);
@@ -2404,6 +2420,7 @@ begin
       begin
         X := OGetAs(B, OB_(I), vkInt);
         if OFail then Exit;
+        InVStack(OElemReg(PC, A));
         if OElemSpec[PC] = ELEM_ARRAY then
         begin
           if OMap[OCU(I)] >= 0 then Y := OMap[OCU(I)] else Y := -1 - OCU(I);

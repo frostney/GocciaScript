@@ -231,16 +231,17 @@ STEP
 # string comparisons fold only when every way into their block agrees (#2578), an exit into the baseline
 # gives its code back the inline caches it keeps in r14, and ** runs as the baseline's code inside a region
 # (objects, BigInts, a TypeError), and a loop's region ends at the loops outside its nest (rebuilt after a
-# deopt), an exit of an embedded call makes no removed object over the call's operands (#3863), and a property
-# read reuses only a value of the kind the code after it expects (#3864); each script warms its code up, then
-# gives it the values that fail those checks (or fills the nursery), at the default threshold and with every
-# function compiled at once.
+# deopt), an exit of an embedded call makes no removed object over the call's operands (#3863), a property read
+# reuses only a value of the kind the code after it expects, and a number reused or forwarded where that code
+# checks an object is in the register it checks (#3864); each script warms its code up, then gives it the values
+# that fail those checks (or fills the nursery), at the default threshold and with every function compiled at
+# once, and with the JIT off for the results the script expects.
 step "Optimized code's speculations and folds hold for the values that defeat them" <<'STEP'
 for f in opt-inline-recv opt-phi-unbox opt-new-array opt-string-fold opt-exit-baseline-ics opt-pow-embed \
-  opt-region-loop-nest opt-embed-virtual opt-reuse-get; do
-  for hot in "" 1; do
-    out=$(GOCCIA_JIT_HOT=$hot build/engine/goccia scripts/engine/regress/$f.js 2>&1) || true
-    printf '%s (GOCCIA_JIT_HOT=%s): %s\n' "$f" "$hot" "$(printf '%s\n' "$out" | tail -1)"
+  opt-region-loop-nest opt-embed-virtual opt-get-reuse-kind opt-number-receiver; do
+  for mode in GOCCIA_JIT=0 GOCCIA_JIT_HOT= GOCCIA_JIT_HOT=1; do
+    out=$(env "$mode" build/engine/goccia scripts/engine/regress/$f.js 2>&1) || true
+    printf '%s (%s): %s\n' "$f" "$mode" "$(printf '%s\n' "$out" | tail -1)"
     test "$(printf '%s\n' "$out" | tail -1)" = ok || { printf '%s\n' "$out"; exit 1; }
   done
 done
