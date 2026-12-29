@@ -63,13 +63,13 @@ type
     FStartOffset: Integer;
     FEndOffset: Integer;
     FType: TGocciaTokenType;
-    // Bit 0: the token's text holds an escape. The bits above it are, for an
-    // opening bracket, how the scan that recorded its group read it (the
-    // GROUP_* constants); for the closing one, how many levels of nesting
-    // that scan went down in it, DEEP_LEVELS when more than fit (FDeepLevels);
-    // for a '>', whether a longer operator was split in an expression
-    // (TOKEN_SPLIT_OPERATOR); and for a number, whether its scan ended in an
-    // error (TOKEN_SCAN_FAILED).
+    // Bit 0: the token's text holds an escape (TOKEN_HAS_ESCAPE). The bits
+    // above it are, for an opening bracket, how the scan that recorded its
+    // group read it (the GROUP_* constants); for the closing one, how many
+    // levels of nesting that scan went down in it, DEEP_LEVELS when more than
+    // fit (FDeepLevels); for a '>', whether a longer operator was split in an
+    // expression (TOKEN_SPLIT_OPERATOR); and for a number, whether its scan
+    // ended in an error (TOKEN_SCAN_FAILED).
     FDetail: Byte;
     FOwner: Word;
     // For a bracket of a group the list knows to be closed (RecordGroup),
@@ -125,6 +125,7 @@ type
   end;
 
 const
+  TOKEN_HAS_ESCAPE = 1;
   // How the scan that recorded a group read it (TGocciaTokenList.RecordGroup):
   // the kind of group it took the opening bracket to open, as a number from 1
   // to 7, or 0 when the reader has no such kind; whether the scan had met
@@ -144,6 +145,8 @@ const
   // What GroupClose leaves out: the group's brackets pair up in the reading
   // of that scan alone.
   GROUP_READ_ONLY = GROUP_UNPAIRED or GROUP_TEMPLATE_SKIPPED;
+  // How far up the levels of nesting stand in a closing bracket's detail.
+  LEVELS_SHIFT = 1;
   TOKEN_SPLIT_OPERATOR = 2;
   TOKEN_SCAN_FAILED = 2;
 
@@ -532,7 +535,7 @@ begin
   Result^.FLexeme := ALexeme;
   Result^.FStartOffset := AStartOffset;
   Result^.FEndOffset := AEndOffset;
-  Result^.FDetail := Ord(AContainsEscape);
+  Result^.FDetail := Ord(AContainsEscape) * TOKEN_HAS_ESCAPE;
 end;
 
 function TGocciaTokenList.AddTemplate(const AType: TGocciaTokenType;
@@ -831,14 +834,14 @@ begin
     Exit;
   T := At(AOpenIndex);
   T^.FGroupPartner := ACloseIndex + 1;
-  T^.FDetail := (T^.FDetail and 1) or ADetail;
+  T^.FDetail := (T^.FDetail and TOKEN_HAS_ESCAPE) or ADetail;
   T := At(ACloseIndex);
   T^.FGroupPartner := AOpenIndex + 1;
   if ALevels < DEEP_LEVELS then
-    T^.FDetail := (T^.FDetail and 1) or (ALevels shl 1)
+    T^.FDetail := (T^.FDetail and TOKEN_HAS_ESCAPE) or (ALevels shl LEVELS_SHIFT)
   else
   begin
-    T^.FDetail := (T^.FDetail and 1) or (DEEP_LEVELS shl 1);
+    T^.FDetail := (T^.FDetail and TOKEN_HAS_ESCAPE) or (DEEP_LEVELS shl LEVELS_SHIFT);
     if ACloseIndex >= Length(FDeepLevels) then
       SetLength(FDeepLevels, ACloseIndex + ACloseIndex div 2 + 1);
     FDeepLevels[ACloseIndex] := ALevels;
@@ -872,7 +875,7 @@ begin
   end;
   T := At(AOpenIndex);
   T^.FGroupPartner := -(FUnclosedRun * UNCLOSED_LEVELS + ALevels);
-  T^.FDetail := (T^.FDetail and 1) or ADetail;
+  T^.FDetail := (T^.FDetail and TOKEN_HAS_ESCAPE) or ADetail;
 end;
 
 function TGocciaTokenList.UnclosedGroup(const AOpenIndex: Integer;
@@ -892,7 +895,7 @@ begin
     (KeptSince(FUnclosedStamp) >= FUnclosedSeen);
   if not Result then
     Exit;
-  ADetail := T^.FDetail and not 1;
+  ADetail := T^.FDetail and not TOKEN_HAS_ESCAPE;
   ALevels := -T^.FGroupPartner mod UNCLOSED_LEVELS;
 end;
 
@@ -1026,8 +1029,8 @@ begin
      (At(CloseIndex)^.FGroupPartner = AOpenIndex + 1) and
      (FKeepsReadings or (T^.FDetail and GROUP_READ_ONLY = 0)) then
   begin
-    ADetail := T^.FDetail and not 1;
-    ALevels := At(CloseIndex)^.FDetail shr 1;
+    ADetail := T^.FDetail and not TOKEN_HAS_ESCAPE;
+    ALevels := At(CloseIndex)^.FDetail shr LEVELS_SHIFT;
     if ALevels = DEEP_LEVELS then
       ALevels := FDeepLevels[CloseIndex];
     Result := CloseIndex;
@@ -1076,7 +1079,7 @@ end;
 
 function TGocciaTokenRec.GetContainsEscape: Boolean;
 begin
-  Result := FDetail and 1 <> 0;
+  Result := FDetail and TOKEN_HAS_ESCAPE <> 0;
 end;
 
 function TGocciaTokenRec.GetSplitOperator: Boolean;

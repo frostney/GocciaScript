@@ -848,6 +848,7 @@ type
     // recurses and leaves it after; a raise abandons the parse, and the
     // public entry points start the count at zero. LeaveNesting also bounds
     // the height of the tree the level built, by MAX_TREE_HEIGHT.
+    procedure RaiseNestingPeak(const ADepth: Integer); inline;
     procedure EnterNesting; {$IFDEF FPC}inline;{$ENDIF}
     procedure LeaveNesting; {$IFDEF FPC}inline;{$ENDIF}
     procedure ResetNesting;
@@ -2233,11 +2234,17 @@ begin
   FNestingFrames[0].ChildHeight := 0;
 end;
 
+// A depth that something read since the last note of the peak reached.
+procedure TGocciaParser.RaiseNestingPeak(const ADepth: Integer);
+begin
+  if ADepth > FNestingPeak then
+    FNestingPeak := ADepth;
+end;
+
 procedure TGocciaParser.EnterNesting;
 begin
   Inc(FNestingDepth);
-  if FNestingDepth > FNestingPeak then
-    FNestingPeak := FNestingDepth;
+  RaiseNestingPeak(FNestingDepth);
   if NestingDepthExceeded(FNestingDepth) then
     RefuseNestingLevel;
   FNestingFrames[FNestingDepth].Links := 0;
@@ -2246,8 +2253,7 @@ end;
 
 function TGocciaParser.LevelsExceedNesting(const ALevels: Integer): Boolean;
 begin
-  if FNestingDepth + ALevels > FNestingPeak then
-    FNestingPeak := FNestingDepth + ALevels;
+  RaiseNestingPeak(FNestingDepth + ALevels);
   Result := NestingDepthExceeded(FNestingDepth + ALevels);
 end;
 
@@ -3070,21 +3076,24 @@ end;
 
 // The type of the token at AIndex as it is on the parse's own lexer. The
 // look-ahead lexer keeps an operator such as '>=' that a scan stepped over as
-// two tokens (TGocciaLookAheadLexer.SplitOperator): the first is that operator
-// here, and in `a >=> b`, where the second is a '=>', that one is the '>'
-// after it. No reader stands at any other second token (StepOverOperator).
+// two tokens or more (TGocciaLookAheadLexer.SplitOperator). The first is that
+// operator here, and so is the last for a reader that looks back at it, but in
+// `a >=> b`, where the last is a '=>', it is the '>' after the operator. A
+// reader that looks back asks this function, not the token. No scan stands at
+// any part but the first, or that '=>' (StepOverOperator).
 function TGocciaParser.OperatorTypeAt(const AIndex: Integer): TGocciaTokenType;
 begin
   Result := FTokens.At(AIndex).TokenType;
-  if FLookAheadActive then
-    if Result = gttGreater then
-    begin
-      if FTokens.At(AIndex).SplitOperator then
-        Result := FLookAhead.SplitOperatorType(AIndex);
-    end
-    else if (Result = gttArrow) and (AIndex > 0) and
-       FTokens.At(AIndex - 1).SplitOperator then
-      Result := gttGreater;
+  if not FLookAheadActive or
+     not (Result in [gttGreater, gttAssign, gttArrow]) then
+    Exit;
+  if FTokens.At(AIndex).SplitOperator then
+    Result := FLookAhead.SplitOperatorType(AIndex)
+  else if (AIndex > 0) and FTokens.At(AIndex - 1).SplitOperator then
+    if Result = gttArrow then
+      Result := gttGreater
+    else
+      Result := FLookAhead.SplitOperatorType(AIndex - 1);
 end;
 
 // The index of the last token of the operator at AIndex, or AIndex, for a
@@ -10554,8 +10563,7 @@ begin
       end;
     end;
   finally
-    if OuterPeak > FNestingPeak then
-      FNestingPeak := OuterPeak;
+    RaiseNestingPeak(OuterPeak);
     // A token that does not scan leaves the levels open that nested templates
     // entered.
     FNestingDepth := LevelDepth;
@@ -10595,8 +10603,7 @@ begin
     ((Seen <= FTokens.Count) or not FLookAhead.ParkedReadByType(FCurrent));
   if not Result then
     Exit;
-  if FNestingDepth + Levels > FNestingPeak then
-    FNestingPeak := FNestingDepth + Levels;
+  RaiseNestingPeak(FNestingDepth + Levels);
   if Seen > FTokens.Count then
     FLookAhead.UnparkGroup(FCurrent, Seen - 1);
   if Unscannable then
@@ -10624,7 +10631,7 @@ begin
   Group := Default(TGocciaHeadSearchGroup);
   Group.CloseOffset := FTokens[TailIndex].StartOffset;
   Group.CloseType := gttTemplateTail;
-  Group.LastInnerType := FTokens[TailIndex - 1].TokenType;
+  Group.LastInnerType := OperatorTypeAt(TailIndex - 1);
   Group.Kind := HEAD_SEARCH_TEMPLATE;
   Group.NestingDepth := FNestingDepth;
   KeepSearchedGroup(AHeadIndex, Group, TailIndex);
@@ -12638,7 +12645,7 @@ function TGocciaParser.HeadSearchTypeBeforePrevious: TGocciaTokenType;
 begin
   if FCurrent - 1 = FHeadSearchGapClose then
     Exit(FHeadSearchGapLastType);
-  Result := FTokens[FCurrent - 2].TokenType;
+  Result := OperatorTypeAt(FCurrent - 2);
 end;
 
 // Which of a head search's counts (TGocciaBracketCounts) a bracket of type
@@ -12751,7 +12758,7 @@ begin
   if ACloseIndex = FHeadSearchGapClose then
     Group.LastInnerType := FHeadSearchGapLastType
   else
-    Group.LastInnerType := FTokens[ACloseIndex - 1].TokenType;
+    Group.LastInnerType := OperatorTypeAt(ACloseIndex - 1);
   Group.Kind := Ord(AOpen.Kind);
   Group.NestingDepth := FHeadSearchNestingDepth;
   for K := 0 to 2 do
@@ -17796,8 +17803,7 @@ end;
 procedure TGocciaParser.NoteReadGroup(const ADetail: Byte;
   const ALevels: Integer);
 begin
-  if FNestingDepth + ALevels > FNestingPeak then
-    FNestingPeak := FNestingDepth + ALevels;
+  RaiseNestingPeak(FNestingDepth + ALevels);
   if ADetail and GROUP_TEMPLATE_SKIPPED <> 0 then
     FScanRecordableFrom := FScanBracketTop;
 end;
@@ -17821,8 +17827,7 @@ begin
   // Only the arrow probe catches an error that does not say which token.
   if Unscannable and not FLookAheadActive then
     Exit;
-  if FNestingDepth + Levels > FNestingPeak then
-    FNestingPeak := FNestingDepth + Levels;
+  RaiseNestingPeak(FNestingDepth + Levels);
   if Detail and GROUP_REFUSED_AFTER <> 0 then
     FProbeRefused := True;
   if Seen > FTokens.Count then
@@ -18637,8 +18642,7 @@ begin
     Stretch.LastClosedTypeArguments := ALastClosedTypeArguments;
     FTypeReadStretches.AddOrSetValue(Pending.Point, Stretch);
   end;
-  if Pending.PeakBefore > FNestingPeak then
-    FNestingPeak := Pending.PeakBefore;
+  RaiseNestingPeak(Pending.PeakBefore);
   // The stretch around it holds its tokens, and so its looks back.
   NoteTypeLookback(Pending.LookLow);
 end;
@@ -18675,8 +18679,7 @@ begin
   if AStretch.Fails then
     raise TGocciaLexerError.Create(SUnscannableToken, 0, 0, FFileName, nil);
   NoteTypeLookback(AStretch.LookLow);
-  if FNestingDepth + AStretch.Levels > FNestingPeak then
-    FNestingPeak := FNestingDepth + AStretch.Levels;
+  RaiseNestingPeak(FNestingDepth + AStretch.Levels);
   FCurrent := AStretch.EndIndex;
   // The token it ends at is left for the read to scan: one such as '>=' has to
   // be whole there, for the read to split.
@@ -18777,6 +18780,10 @@ type
     Depth: Integer;
     Questions: Integer;
   end;
+  // What a head that could not be read is of a member named `class` or
+  // `function`: nothing, a method's or signature's start, or a field up to and
+  // with the name of the member on the next line.
+  TMemberHead = (mhNone, mhSignature, mhField);
 var
   Depth: Integer;
   Levels: array of TLevel;
@@ -18798,6 +18805,8 @@ var
   // A head this scan could not read up to a body, or type parameters no '('
   // follows, left the cursor after the tokens it read (FailHead).
   HeadResumed: Boolean;
+  // The token after a `class` or `function` that heads nothing, or -1.
+  KeywordEnd: Integer;
 
   procedure AddPending;
   begin
@@ -18994,8 +19003,7 @@ var
   function EnterHeadLevel: Boolean;
   begin
     Inc(FNestingDepth);
-    if FNestingDepth > FNestingPeak then
-      FNestingPeak := FNestingDepth;
+    RaiseNestingPeak(FNestingDepth);
     Result := not NestingDepthExceeded(FNestingDepth);
     if not Result then
       FProbeRefused := True;
@@ -19027,18 +19035,20 @@ var
   // A probe that comes to the head again after its tokens were dropped steps
   // over them, and its scan may end elsewhere than the first one's: hence
   // LeaveLookAhead. Not so over the start of a member that is named like a
-  // keyword, `{ class: 1 }`, `{ class<T>(x) {} }` or
-  // `{ function(a: T): void; }` (AMember, IsMemberType). Both
-  // scans close the same brackets there and read the token after it the same,
-  // whether or not an operand ended before it, and inside brackets a ':' that
-  // no scan inside them waits for ends none.
+  // keyword: `{ class: 1 }`, `{ class<T>(x) {} }` or
+  // `{ function(a: T): void; }` (mhSignature, IsMemberType), or a field
+  // before a member on the next line (mhField). Both scans close the same
+  // brackets there and read the token after it the same, whether or not an
+  // operand ended before it, and inside brackets a ':' that no scan inside
+  // them waits for ends none.
   procedure FailHead(const AStartIndex, AStartOffset: Integer;
     const AStartLexer: TGocciaLexerCheckpoint; const AKeepTokens: Boolean;
-    const AMember: Boolean = False);
+    const AMember: TMemberHead = mhNone);
   var
     Failure: TGocciaHeadFailure;
 
-    // A `class` or `function` on the next line starts a head only where an
+    // Whether another member or the end of the members follows a signature. A
+    // `class` or `function` on the next line starts a head only where an
     // operand is due, which it is after `void`.
     function EndsAsMember: Boolean;
     var
@@ -19049,17 +19059,20 @@ var
       Next := FTokens[FCurrent];
       Result := (Next.TokenType in [gttLeftParen, gttComma, gttSemicolon,
           gttRightBrace]) or
-        (IsIdentifierNameToken(Next.TokenType) and
-         HasLineTerminatorBetween(Previous, Next) and
-         (not (Next.TokenType in [gttClass, gttFunction]) or
-          (Previous.TokenType in [gttIdentifier, gttRightParen,
-            gttRightBracket])));
+        (HasLineTerminatorBetween(Previous, Next) and
+         ((Next.TokenType in [gttLeftBracket, gttString, gttNumber, gttBigInt,
+             gttHash, gttStar, gttAt]) or
+          (IsIdentifierNameToken(Next.TokenType) and
+           (not (Next.TokenType in [gttClass, gttFunction]) or
+            (Previous.TokenType in [gttIdentifier, gttRightParen,
+              gttRightBracket])))));
     end;
 
   begin
     if ((FCurrent <> AStartIndex + 1) or
         (FTokens.At(AStartIndex).TokenType = gttLess)) and
-       not (AMember and AKeepTokens and not FProbeRefused and EndsAsMember and
+       not ((AMember <> mhNone) and AKeepTokens and not FProbeRefused and
+            ((AMember = mhField) or EndsAsMember) and
             (Depth > 0) and (Levels[Depth].Questions = 0) and
             ((PendingCount = 0) or (Pending[PendingCount - 1].Depth < Depth)) and
             BracketsPairUp(AStartIndex + 1, FCurrent)) then
@@ -19239,8 +19252,11 @@ var
     StartIndex, StartOffset: Integer;
     StartLexer: TGocciaLexerCheckpoint;
     KeepTokens: Boolean;
-    // Whether it is all of a signature without a body.
-    IsMember: Boolean;
+    // Whether it is all of a signature without a body, or a field and the
+    // name of the member on the next line.
+    Member: TMemberHead;
+    // The end of a name on the next line, or -1.
+    NameEnd: Integer;
     // Where its type parameters are, or -1.
     ListStart, ListEnd: Integer;
     // Where its return type starts, or -1.
@@ -19257,7 +19273,8 @@ var
       StartLexer := FLexer.CreateCheckpoint;
     Result := False;
     KeepTokens := False;
-    IsMember := False;
+    Member := mhNone;
+    NameEnd := -1;
     ListStart := -1;
     ListEnd := -1;
     TypeStart := -1;
@@ -19273,7 +19290,12 @@ var
           Advance;
         if IsIdentifierBindingToken(
            PeekWithLexicalGoal(glgInputElementDiv).TokenType) then
+        begin
+          if (FCurrent = StartIndex + 1) and
+             HasLineTerminatorBetween(Previous, Peek) then
+            NameEnd := FCurrent + 1;
           Advance;
+        end;
         if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
         begin
           CollectStart := FCurrent;
@@ -19289,7 +19311,11 @@ var
           CollectStart := -1;
         end;
         if not CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) then
+        begin
+          if FCurrent = NameEnd then
+            Member := mhField;
           Exit;
+        end;
         // The parameters are scanned as a group, so the ends of the scans in
         // their defaults are kept for the probes there.
         SkipAssignmentExpressionForProbe(True);
@@ -19310,11 +19336,12 @@ var
           CollectStart := -1;
         end;
         Result := CheckWithLexicalGoal(gttLeftBrace, glgInputElementDiv);
-        IsMember := not Result and
-          ((TypeStart < 0) or
-           IsMemberType(tgcAnnotation, TypeStart, FCurrent)) and
-          ((ListEnd < 0) or
-           IsMemberType(tgcDeclarationTypeParameters, ListStart, ListEnd));
+        if not Result and
+           ((TypeStart < 0) or
+            IsMemberType(tgcAnnotation, TypeStart, FCurrent)) and
+           ((ListEnd < 0) or
+            IsMemberType(tgcDeclarationTypeParameters, ListStart, ListEnd)) then
+          Member := mhSignature;
       except
         on E: TGocciaLexerError do
         begin
@@ -19340,8 +19367,7 @@ var
         if CollectStart >= 0 then
           Inc(ReadTokens, FCurrent - CollectStart);
         CountFailedRead(ReadTokens);
-        FailHead(StartIndex, StartOffset, StartLexer, KeepTokens,
-          IsMember);
+        FailHead(StartIndex, StartOffset, StartLexer, KeepTokens, Member);
       end;
     end;
   end;
@@ -19531,8 +19557,7 @@ var
       end;
     finally
       LeaveNesting;
-      if OuterPeak > FNestingPeak then
-        FNestingPeak := OuterPeak;
+      RaiseNestingPeak(OuterPeak);
       if not Result or (FScanUnpairedFrom < OuterUnpairedFrom) then
         FScanUnpairedFrom := OuterUnpairedFrom;
       if not Result and not ReachedEnd then
@@ -19733,8 +19758,12 @@ var
     StartLexer: TGocciaLexerCheckpoint;
     NameToken: TGocciaToken;
     KeepTokens: Boolean;
-    // Whether it is a member's name, its type parameters and a '('.
-    IsMember: Boolean;
+    // Whether it is a member's name, its type parameters and a '(', or a
+    // field and the name of the member on the next line, with the same after
+    // it.
+    Member: TMemberHead;
+    // Where a member's name ends.
+    NameEnd: Integer;
     // As in SkipFunctionHead, for its type parameters.
     CollectStart, ReadTokens: Integer;
   begin
@@ -19746,7 +19775,7 @@ var
       StartLexer := FLexer.CreateCheckpoint;
     Result := False;
     KeepTokens := False;
-    IsMember := False;
+    Member := mhNone;
     CollectStart := -1;
     ReadTokens := 0;
     try
@@ -19760,7 +19789,12 @@ var
            not ((NameToken.TokenType = gttIdentifier) and
                 not NameToken.ContainsEscape and
                 (NameToken.Lexeme = KEYWORD_IMPLEMENTS)) then
+        begin
+          if HasLineTerminatorBetween(Previous, NameToken) then
+            Member := mhField;
           Advance;
+        end;
+        NameEnd := FCurrent;
         if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
         begin
           CollectStart := FCurrent;
@@ -19770,9 +19804,14 @@ var
             Exit;
           end;
           Inc(ReadTokens, FCurrent - CollectStart);
-          IsMember := (CollectStart = StartIndex + 1) and
-            CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) and
-            IsMemberType(tgcDeclarationTypeParameters, CollectStart, FCurrent);
+          if ((Member = mhField) or (CollectStart = StartIndex + 1)) and
+             CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) and
+             IsMemberType(tgcDeclarationTypeParameters, CollectStart,
+               FCurrent) then
+            Member := mhSignature
+          else
+            Member := mhNone;
+          NameEnd := FCurrent;
           CollectStart := -1;
         end;
         if CheckWithLexicalGoal(gttExtends, glgInputElementDiv) then
@@ -19809,7 +19848,9 @@ var
         if CollectStart >= 0 then
           Inc(ReadTokens, FCurrent - CollectStart);
         CountFailedRead(ReadTokens);
-        FailHead(StartIndex, StartOffset, StartLexer, KeepTokens, IsMember);
+        if FCurrent <> NameEnd then
+          Member := mhNone;
+        FailHead(StartIndex, StartOffset, StartLexer, KeepTokens, Member);
       end;
     end;
   end;
@@ -19829,6 +19870,7 @@ begin
   Starts := nil;
   ReachedEnd := False;
   HeadResumed := False;
+  KeywordEnd := -1;
   InitScanLexicalState(ScanState);
   ScanState.RecordsGroups := True;
   ScanState.RecordsReadings := True;
@@ -19932,6 +19974,8 @@ begin
           ScanState.NeedsOperand := False;
           ScanState.PreviousWasCompleteOperand := True;
           Levels[Depth].InNewCallee := False;
+          if Previous.TokenType in [gttClass, gttFunction] then
+            KeywordEnd := FCurrent;
           Continue;
         end;
         if not ScanState.NeedsOperand then
@@ -20034,6 +20078,13 @@ begin
         end;
         AdvanceScanLexicalState(ScanState, CurrentType);
         AdvanceOverOperator;
+        // A scan that steps over the keyword reads the '!' as an operator, and
+        // so a '/' after it as a regular expression (FailHead).
+        if (CurrentType = gttNot) and (FCurrent = KeywordEnd + 1) and
+           not ScanState.NeedsOperand and
+           (PeekWithLexicalGoal(glgInputElementDiv).TokenType in
+            [gttSlash, gttSlashAssign]) then
+          LeaveLookAhead;
         if AGroup and (Depth = 0) then
           Exit;
         if CurrentType in [gttArrow, gttColon] then
@@ -20331,7 +20382,7 @@ begin
   if ATokenIndex <= 0 then
     Exit(False);
   ColonIndex := ATokenIndex - 1;
-  if FTokens[ColonIndex].TokenType = gttArrow then
+  if OperatorTypeAt(ColonIndex) = gttArrow then
     Exit(True);
   CloseParenIndex := ColonIndex - 1;
   if (CloseParenIndex < 0) or
@@ -20372,8 +20423,9 @@ begin
 
   BeforeParenIndex := OpenParenIndex - 1;
   BeforeParen := FTokens[BeforeParenIndex];
-  if BeforeParen.TokenType in [gttBitwiseOr, gttBitwiseAnd, gttArrow,
-     gttExtends, gttColon, gttAssign, gttLeftParen, gttLeftBracket] then
+  if OperatorTypeAt(BeforeParenIndex) in [gttBitwiseOr, gttBitwiseAnd,
+     gttArrow, gttExtends, gttColon, gttAssign, gttLeftParen,
+     gttLeftBracket] then
     Exit(False);
 
   // `T extends U ? (A) : B` vs an optional method signature `m?(x): B`.
@@ -20403,8 +20455,7 @@ begin
     BeforeMemberIndex := BeforeParenIndex - 1;
     if BeforeMemberIndex < ATypeStartIndex then
       Exit(False);
-    PrecedingToken := FTokens[BeforeMemberIndex];
-    Exit(not (PrecedingToken.TokenType in [gttQuestion, gttBitwiseOr,
+    Exit(not (OperatorTypeAt(BeforeMemberIndex) in [gttQuestion, gttBitwiseOr,
       gttBitwiseAnd, gttArrow, gttExtends, gttColon, gttAssign, gttLeftParen,
       gttLeftBracket]));
   end;
@@ -20528,7 +20579,7 @@ begin
     Exit(True);
   BeforeIndex := ATokenIndex - 1;
   BeforeToken := FTokens[BeforeIndex];
-  case BeforeToken.TokenType of
+  case OperatorTypeAt(BeforeIndex) of
     gttLeftParen, gttLeftBracket, gttLess, gttComma, gttColon, gttAssign,
     gttArrow, gttExtends, gttQuestion, gttTemplateHead, gttTemplateMiddle:
       Result := True;
@@ -20574,7 +20625,7 @@ begin
     Exit(False);
 
   PreviousToken := FTokens[ATokenIndex];
-  case PreviousToken.TokenType of
+  case OperatorTypeAt(ATokenIndex) of
     gttBitwiseOr, gttBitwiseAnd, gttArrow, gttExtends, gttQuestion, gttColon,
     gttTypeof, gttNew, gttImport:
       Result := True;
@@ -20679,7 +20730,7 @@ begin
     (PreviousToken.TokenType in [gttVoid, gttAs, gttIn, gttConst,
       gttRightParen, gttRightBracket, gttRightBrace, gttTemplate,
       gttTemplateTail]) or
-    ((PreviousToken.TokenType in [gttGreater, gttRightShift,
+    ((OperatorTypeAt(ATokenIndex) in [gttGreater, gttRightShift,
        gttUnsignedRightShift]) and AClosedTypeArguments);
 end;
 
@@ -20723,14 +20774,14 @@ var
   Angles, Groups, I: Integer;
 begin
   Result := False;
-  if FTokens[ATokenIndex].TokenType <> gttGreater then
+  if OperatorTypeAt(ATokenIndex) <> gttGreater then
     Exit;
   Angles := 0;
   Groups := 0;
   I := ATokenIndex;
   while I >= ATypeStartIndex do
   begin
-    case FTokens[I].TokenType of
+    case OperatorTypeAt(I) of
       gttRightParen, gttRightBracket, gttRightBrace:
         Inc(Groups);
       gttLeftParen, gttLeftBracket, gttLeftBrace:
@@ -20748,7 +20799,7 @@ begin
           if Angles = 0 then
           begin
             Result := (I = ATypeStartIndex) or
-              (FTokens[I - 1].TokenType in [gttBitwiseOr, gttBitwiseAnd,
+              (OperatorTypeAt(I - 1) in [gttBitwiseOr, gttBitwiseAnd,
                 gttArrow, gttColon, gttQuestion, gttNew, gttExtends,
                 gttLess, gttComma, gttAs]);
             Break;
@@ -21529,7 +21580,8 @@ var
     if Assigned(BeforePreviousToken) and
        (BeforePreviousToken.TokenType = gttDot) then
       Exit(True);
-    Result := TokenTakesTypeArguments(PreviousToken, JustClosedImportParen);
+    Result := (OperatorTypeAt(AIndex - 1) <> gttGreater) and
+      TokenTakesTypeArguments(PreviousToken, JustClosedImportParen);
   end;
 
   function EndsAssertionType: Boolean;
@@ -22018,7 +22070,7 @@ var
               if ScanIndex > 0 then
               begin
                 PreviousProbeToken := FTokens[ScanIndex - 1];
-                PreviousProbeType := PreviousProbeToken.TokenType;
+                PreviousProbeType := OperatorTypeAt(ScanIndex - 1);
               end
               else
               begin
@@ -22895,7 +22947,7 @@ begin
               // and compares nothing: `class<T> {}`, `class extends A<T> {}`.
               if (ClassHeads > 0) and not (WasNeedsOperand and
                  Assigned(PreviousToken) and
-                 not (PreviousToken.TokenType in [gttClass, gttGreater,
+                 not (OperatorTypeAt(AIndex - 1) in [gttClass, gttGreater,
                    gttRightShift, gttUnsignedRightShift])) then
                 Dec(ClassHeads);
               InFunctionHeader := False;
@@ -23439,8 +23491,7 @@ begin
   // Splitting an operator drops the tokens after it.
   else if (Read.FirstSplitAt < MaxInt) and (FCurrent + 1 < FTokens.Count) then
     Exit;
-  if FNestingDepth + Read.Levels > FNestingPeak then
-    FNestingPeak := FNestingDepth + Read.Levels;
+  RaiseNestingPeak(FNestingDepth + Read.Levels);
   if Read.FirstSplitAt < FLookAhead.FirstSplitAt then
     FLookAhead.FirstSplitAt := Read.FirstSplitAt;
   AReadsAsTypes := Read.ReadsAsTypes;
@@ -23575,8 +23626,7 @@ var
         FTemplateTypeReads.AddOrSetValue(Offset, Read);
       end;
     finally
-      if OuterPeak > FNestingPeak then
-        FNestingPeak := OuterPeak;
+      RaiseNestingPeak(OuterPeak);
       if OuterSplitAt < FLookAhead.FirstSplitAt then
         FLookAhead.FirstSplitAt := OuterSplitAt;
     end;
@@ -24839,7 +24889,8 @@ var
       Exit;
     end;
     PreviousToken := FTokens[PreviousIndex];
-    Result := TokenTakesTypeArguments(PreviousToken, OpenerFollowsImport);
+    Result := (OperatorTypeAt(PreviousIndex) <> gttGreater) and
+      TokenTakesTypeArguments(PreviousToken, OpenerFollowsImport);
     if Result then
     begin
       if PreviousToken.TokenType = gttRightParen then
@@ -25731,8 +25782,7 @@ begin
   finally
     FNestingDepth := SavedDepth;
     Key.Levels := FNestingPeak - (SavedDepth + ADepth + 1);
-    if OuterPeak > FNestingPeak then
-      FNestingPeak := OuterPeak;
+    RaiseNestingPeak(OuterPeak);
     Dec(FKeysScanned);
     if FKeysScanned = 0 then
       FKeptTokensEnd := 0;
@@ -30738,8 +30788,7 @@ var
   I: Integer;
 begin
   for I := AFrom to FScanBracketTop - 1 do
-    if FScanBracketStack[I].PeakBefore > FNestingPeak then
-      FNestingPeak := FScanBracketStack[I].PeakBefore;
+    RaiseNestingPeak(FScanBracketStack[I].PeakBefore);
 end;
 
 procedure TGocciaParser.EndScanLexicalState(const AState: TScanLexicalState);
@@ -30808,13 +30857,12 @@ end;
 //
 // SkipTemplateLiteral counts only the braces in a substitution and enters a
 // level of nesting for a template inside it, so a group holding one is
-// recorded with GROUP_TEMPLATE_SKIPPED, also where a head search stepped over
-// the template by its source offsets (SkipToSearchedTemplateEnd); so is a
-// group a head search stepped over that way, or one around it
-// (SkipToSearchedGroupClose), since the token list's record says what a scan
-// read token by token. A closing bracket of another kind gives its group and
-// every group still open GROUP_UNPAIRED. Both are only for a scan that reads
-// the group in the same state (RecordsReadings).
+// recorded with GROUP_TEMPLATE_SKIPPED. A closing bracket of another kind
+// gives its group and every group still open GROUP_UNPAIRED. Both are only
+// for a scan that reads the group in the same state, and only such a scan
+// records them (RecordsReadings). A head search is none, so where it stepped
+// over a template or a group by source offsets (SkipToSearchedTemplateEnd,
+// SkipToSearchedGroupClose), the groups around it are not recorded.
 function TGocciaParser.PopScanBracket(const AState: TScanLexicalState;
   const AFallback: TScanBracketKind;
   const ACloseType: TGocciaTokenType): TScanBracketKind;
@@ -30826,8 +30874,7 @@ begin
     Exit(AFallback);
   Dec(FScanBracketTop);
   Levels := FNestingPeak - FNestingDepth;
-  if FScanBracketStack[FScanBracketTop].PeakBefore > FNestingPeak then
-    FNestingPeak := FScanBracketStack[FScanBracketTop].PeakBefore;
+  RaiseNestingPeak(FScanBracketStack[FScanBracketTop].PeakBefore);
   Result := FScanBracketStack[FScanBracketTop].Kind;
   // The group's own entry is at FScanBracketTop: above it are none.
   if ScanBracketCloseType(Result) <> ACloseType then

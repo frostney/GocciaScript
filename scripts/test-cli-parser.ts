@@ -8655,7 +8655,7 @@ console.log("Nests of arrow probes whose tokens are given back...");
   // the shape is an error. A nest's levels sit around an array of 20 numbers
   // per level, or of as many as `numbers` says, so that the reads on main are
   // long. On x86_64 Linux one read of the larger size took 0.8 to 1.9 times as
-  // long as eight of the smaller; on main it took 4.3 to 8 times. Neither was
+  // long as eight of the smaller; on main it took 4.2 to 8 times. Neither was
   // measured on the macOS Intel runner.
   const tmp = mkdtemp("goccia-given-back-probe-");
   try {
@@ -8665,7 +8665,7 @@ console.log("Nests of arrow probes whose tokens are given back...");
       `${names} + ${JSON.stringify(before)} + ${JSON.stringify(open)}.repeat(size) + array + ${JSON.stringify(centre)} + ` +
       `${JSON.stringify(close)}.repeat(size) + ";\\n"`;
     const lines = `${names} + "r = c ? (a) : d < e;\\n".repeat(size)`;
-    const shapes: Array<{ label: string; text: string; unit: string; size: number; fileName: string; error?: string; numbers?: number }> = [
+    const shapes: Array<{ label: string; text: string; unit: string; size: number; fileName: string; error?: string; numbers?: number; args?: string[] }> = [
       { label: "defaults around a division (#2882)", unit: "levels", size: 30, fileName: "t.js",
         text: nest("(a = ", ") => 1", " / 2") },
       { label: "defaults around a regular expression (#2882)", unit: "levels", size: 30, fileName: "t.js",
@@ -8706,6 +8706,10 @@ console.log("Nests of arrow probes whose tokens are given back...");
         text: nest("(a = ", ") => 1", " / 2", "x = { class<T>(x) { return 1; } };\nr = ") },
       { label: "defaults after a signature of a method named function (#2882)", unit: "levels", size: 30, fileName: "t.ts",
         text: nest("(a = ", ") => 1", " / 2", "x = class { function(a: T): void; function(a) {} };\nr = ") },
+      { label: "defaults after a signature of a method named function, without a ';' (#2882)", unit: "levels", size: 30, fileName: "t.ts", args: ["--compat-asi"],
+        text: nest("(a = ", ") => 1", " / 2", "x = class { function(a: T): void\n [a]() {} };\nr = ") },
+      { label: "defaults after a field named class, without a ';' (#2882)", unit: "levels", size: 30, fileName: "t.ts", args: ["--compat-asi"],
+        text: nest("(a = ", ") => 1", " / 2", "x = class { class\n a() {} };\nr = ") },
       { label: "defaults around '[1)' (#2885)", unit: "levels", size: 40, numbers: 1, fileName: "t.js",
         error: `Expected "]" after array elements`, text: nest("(a = ", ") => 1", " + [1)") },
       { label: "defaults around '] [1]' (#2885)", unit: "levels", size: 40, numbers: 1, fileName: "t.js",
@@ -8727,7 +8731,7 @@ console.log("Nests of arrow probes whose tokens are given back...");
       { label: "statements with a comparison before a division", unit: "statements", size: 150, fileName: "t.js",
         text: `${lines} + "r = d / e;\\n"` },
     ];
-    for (const { label, text, unit, size, fileName, error, numbers = 20 } of shapes)
+    for (const { label, text, unit, size, fileName, error, numbers = 20, args = [] } of shapes)
       expectGrowsLinearly(label, tmp, {
         source: `import { parse } from "goccia:ast";
 const prepare = (size) => {
@@ -8746,7 +8750,7 @@ const work = (text) => {
         unit,
         run: "read",
         runs: "reads",
-        args: ["--experimental-ast"],
+        args: ["--experimental-ast", ...args],
       }, size, { bound: 2.5, timeout: 180_000 });
   } finally {
     clean(tmp);
@@ -8757,16 +8761,24 @@ const work = (text) => {
 
 console.log("A token that does not scan inside nested templates...");
 {
-  // The look ahead at each "(" reads the templates and meets the string left
-  // open. It left the levels of nesting it was in counted as open, so the
-  // parse was refused for its nesting, below the limit.
+  // The look ahead at each "(" reads the templates and meets the token. It
+  // left the levels of nesting it was in counted as open, so the parse was
+  // refused for its nesting, below the limit.
   const templates = "`${".repeat(40);
+  const tokens: Array<[label: string, token: string, message: string, offset: number]> = [
+    ["a string left open", `"abc`, "Unterminated string", 4],
+    ["a comment left open", "/*abc", "Unterminated block comment", 5],
+    ["a regular expression left open", "/abc", "Unterminated regular expression literal", 4],
+    ["a number with a letter after it", "1a", "Identifier starts immediately after a numeric literal", 1],
+    ["a backslash", "\\q", "Unexpected character: \\", 0],
+  ];
   for (const before of ["r = " + "(a = ".repeat(40), "r = " + "c ? (a) : ".repeat(40)])
-    refused("a string left open in templates", `${before}${templates}"abc`, [], {
-      message: "Unterminated string",
-      line: 1,
-      column: before.length + templates.length + 5,
-    });
+    for (const [label, token, message, offset] of tokens)
+      refused(`${label} in templates`, before + templates + token, [], {
+        message,
+        line: 1,
+        column: before.length + templates.length + offset + 1,
+      });
 }
 
 // -- What a look ahead on the second lexer leaves to the parse -----------------
@@ -8786,6 +8798,12 @@ console.log("What a look ahead on the second lexer leaves to the parse...");
     // These two start on the parse's lexer, and again on the other.
     ["a look ahead that starts again", "(a", ":=(class<{[`${(}`}``", `Expected ")" after expression`],
     ["a scan that goes on past a comment left open", "({", "`${b<{[1/*", "Expected property name"],
+    // The scan at the '(' before steps over the keyword and reads the '!' as
+    // an operator, and so the '/' as the start of a regular expression.
+    ["a '!' and a '/' after a function keyword", `(a=${comment}(a=a`, ":(function!/))=>", `Expected ")" after expression`],
+    ["a '!' and a '/' after a class keyword", `(a=${comment}(a=a`, ":(class!/))=>", `Expected ")" after expression`],
+    // The type's '>' and the '=>' after it are read from one '>=>'.
+    ["a '<<' after a '>=>' in a type", `c?(b):(a=${comment}(a)`, ":>=><<)=>/", `Expected ")" after parameters`],
   ];
   for (const [label, before, after, message] of broken)
     refused(label, before + after, [], { message, line: 1, column: before.length + 1 });
@@ -8820,6 +8838,23 @@ console.log("A nest of look aheads that meets the nesting limit...");
     column: "r = ".length + typed.length * 1024 + "(a = `${".length + 1,
     timeout: 60_000,
   });
+
+  // Nor may a nest far past the limit take the square of its depth to refuse.
+  const deep: Array<[open: string, centre: string, close: string, levels: number, column: number]> = [
+    ["(a = ", "x / 2", ") => 1", 1022, 1],
+    ["(a = ", "[1)", ") => 1", 511, 1],
+    ["(a: A<B>= ", "1", ") => 1", 1022, 1],
+    ["c ? (a) : ", "x / 2", "", 1020, "c ? (".length + 1],
+    ["c ? (a) : (", "x / 2", ")", 510, "c ? (".length + 1],
+    ["class extends B {} ? (a) : ", "1", "", 1020, "class extends B {} ? (".length + 1],
+  ];
+  for (const [open, centre, close, levels, column] of deep)
+    refused(`${open} 100,000 levels deep`, `r = ${open.repeat(100_000)}${centre}${close.repeat(100_000)};`, [], {
+      message: "Nesting exceeds the supported limit of 1024 levels",
+      line: 1,
+      column: "r = ".length + open.length * levels + column,
+      timeout: 60_000,
+    });
 
   // A refused level stayed counted (#3826): the first two of these ended in an
   // access violation or not at all, and the third was refused too early. The

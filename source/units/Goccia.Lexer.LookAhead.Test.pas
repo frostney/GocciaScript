@@ -478,9 +478,8 @@ begin
   end;
 end;
 
-// After a probe the parse's own lexer has the tokens it had and those the probe
-// read, up to an operator split for a type; and none of the new ones when one
-// of them is a '/' or the end of a substitution that starts among them.
+// The tokens around and in a range with the operators the running probe read
+// whole put together again, or nothing when none of them is split.
 function TLookAheadLexerTests.WholeText(const ALexer: TGocciaLookAheadLexer;
   const AFrom, ATo: Integer): string;
 var
@@ -587,6 +586,9 @@ begin
   end;
 end;
 
+// After a probe the parse's own lexer has the tokens it had and those the probe
+// read, up to an operator split for a type; and none of the new ones when one
+// of them is a '/' or the end of a substitution that starts among them.
 procedure TLookAheadLexerTests.TestSaysWhichTokensTheParseWouldHave;
 var
   Lexer: TGocciaLexer;
