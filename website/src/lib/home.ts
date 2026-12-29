@@ -164,7 +164,7 @@ export const CONTROLS: readonly Control[] = [
     id: "functions",
     label: "Your own functions and modules",
     flag: "--globals, --module",
-    text: "Scripts call the functions and import the modules you give them, and no others.",
+    text: "Scripts call the functions and import the modules you give them.",
     script: "main.js",
     code: `console.log(toFahrenheit(20));`,
     choices: [
@@ -188,7 +188,10 @@ export const CONTROLS: readonly Control[] = [
         output: { text: "68", tone: "passed" },
       },
     ],
-    link: { href: "/docs/virtual-modules", label: "Modules of your own" },
+    link: {
+      href: "/docs/embedding#injecting-custom-globals",
+      label: "Functions of your own",
+    },
   },
   {
     id: "language",
@@ -258,8 +261,8 @@ console.log(res.status);`,
   {
     id: "time",
     label: "Time and memory",
-    flag: "--max-instructions, --timeout",
-    text: "Set how much work a script may do, how long it may take and how much memory the engine's heap may use. A script that goes over is stopped. For the memory of the whole process, add a limit of the operating system.",
+    flag: "--max-instructions, --timeout, --max-memory",
+    text: "A script that does more work than you allow, or takes longer, is stopped. One whose heap grows past your limit gets an error. For the memory of the whole process, add a limit of the operating system.",
     script: "fibonacci.ts",
     code: `const fibonacci = (n: number): number =>
   n < 2 ? n : fibonacci(n - 1) + fibonacci(n - 2);

@@ -822,7 +822,7 @@ GocciaScript has no `process`. `vi.stubEnv` writes to whatever one the host inje
 ./build/GocciaTestRunner suite.test.ts --globals=env.json
 ```
 
-`--globals` takes JSON, JSON5, TOML or YAML, so a file of preset variables works as well as an empty object:
+`--globals` takes JSON, JSON5, TOML or YAML, or a JavaScript or TypeScript module's named exports, so a file of preset variables works as well as an empty object:
 
 ```json
 { "process": { "env": { "API_BASE": "http://localhost" } } }

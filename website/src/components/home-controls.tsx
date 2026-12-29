@@ -1,14 +1,11 @@
 "use client";
 
 import { Divider } from "@astryxdesign/core/Divider";
-import {
-  SegmentedControl,
-  SegmentedControlItem,
-} from "@astryxdesign/core/SegmentedControl";
+import { HStack } from "@astryxdesign/core/HStack";
 import { VStack } from "@astryxdesign/core/VStack";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useState } from "react";
-import { ChoiceRows } from "@/components/choice-rows";
+import { ChoiceRows, ChoiceSwitch } from "@/components/choice-rows";
 import {
   CodePanel,
   PanelCode,
@@ -66,33 +63,35 @@ function SettingPanel({ control }: { control: Control }) {
   const [id, setId] = useState(control.choices[0].id);
   const choice = byId(control.choices, id);
   return (
-    <VStack gap={4}>
-      <SegmentedControl label={control.label} value={id} onChange={setId}>
-        {control.choices.map((one) => (
-          <SegmentedControlItem key={one.id} value={one.id} label={one.label} />
-        ))}
-      </SegmentedControl>
-      <PanelFrame label={`${control.label}: ${choice.label}`}>
-        <PanelCode code={control.code} language="ts" />
-        {choice.file && (
-          <>
-            <Divider />
-            <PanelCode
-              code={`// ${choice.file.name}\n${choice.file.code}`}
-              language="ts"
-            />
-          </>
-        )}
-        <Divider />
-        <PanelOutput
-          lines={[
-            { text: `$ ${choiceCommand(control, choice)}`, tone: "dimmed" },
-            choice.output,
-          ]}
-          isLive
+    <PanelFrame label={`${control.label}: ${choice.label}`}>
+      <PanelCode code={control.code} language="ts" />
+      <Divider />
+      <HStack padding={3}>
+        <ChoiceSwitch
+          label={control.label}
+          options={control.choices}
+          value={id}
+          onChange={setId}
         />
-      </PanelFrame>
-    </VStack>
+      </HStack>
+      {choice.file && (
+        <>
+          <Divider />
+          <PanelCode
+            code={`// ${choice.file.name}\n${choice.file.code}`}
+            language="ts"
+          />
+        </>
+      )}
+      <Divider />
+      <PanelOutput
+        lines={[
+          { text: `$ ${choiceCommand(control, choice)}`, tone: "dimmed" },
+          choice.output,
+        ]}
+        isLive
+      />
+    </PanelFrame>
   );
 }
 

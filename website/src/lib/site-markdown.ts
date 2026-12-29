@@ -323,21 +323,18 @@ export function renderHomeMarkdown(
     ...CONTROLS.flatMap((control) => [
       `**${control.label}** (${control.flag}): ${control.text} ${link(control.link)}`,
       "",
-      "```ts",
-      `// ${control.script}`,
-      control.code,
-      "```",
+      fence(`// ${control.script}\n${control.code}`, "ts"),
       "",
       ...control.choices.flatMap((choice) => [
         `${choice.label}:`,
         "",
         ...(choice.file
-          ? ["```ts", `// ${choice.file.name}`, choice.file.code, "```", ""]
+          ? [fence(`// ${choice.file.name}\n${choice.file.code}`, "ts"), ""]
           : []),
-        "```",
-        `$ ${choiceCommand(control, choice)}`,
-        choice.output.text,
-        "```",
+        fence(
+          `$ ${choiceCommand(control, choice)}\n${choice.output.text}`,
+          "text",
+        ),
         "",
       ]),
     ]),

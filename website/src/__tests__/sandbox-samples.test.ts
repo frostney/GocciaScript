@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { CONTROLS, HOSTS } from "@/lib/home";
+import { CONTROLS, choiceCommand, HOSTS } from "@/lib/home";
 import { LIMITS, type RunSample, sandboxRequest, TASK } from "@/lib/sandbox";
 import { runWasmRequest } from "@/lib/wasm-runner";
 import { stubXhr } from "./fetch-device-xhr";
@@ -68,18 +68,24 @@ describe.skipIf(!WASM_MODULES_AVAILABLE)(
           (choice) => [control.label, choice.label, control, choice] as const,
         ),
       ),
-    )("prints what Home shows: %s, %s", async (_control, _choice, {
-      script,
-      code,
-    }, { options, file, output, isDifferentEachTime }) => {
+    )("prints what Home shows: %s, %s", async (_control, _choice, control, choice) => {
+      const { file, output, isDifferentEachTime } = choice;
+      const [program, script, ...options] = choiceCommand(
+        control,
+        choice,
+      ).split(" ");
+      expect([program, script]).toEqual(["GocciaRunner", control.script]);
+      for (const option of options) {
+        expect(control.flag.split(", ")).toContain(option.split("=")[0]);
+      }
       const { XMLHttpRequest } = stubXhr({
         "https://icanhazdadjoke.com/": { status: 200 },
       });
       const { stdout, stderr, exitCode } = await runWasmRequest(
         module(),
         homeRequest(
-          [{ name: script, code }, ...(file ? [file] : [])],
-          options.split(" ").filter(Boolean),
+          [{ name: script, code: control.code }, ...(file ? [file] : [])],
+          options,
         ),
         { XMLHttpRequest },
       );
