@@ -3082,6 +3082,8 @@ end;
 // reader that looks back asks this function, not the token. No scan stands at
 // any part but the first, or that '=>' (StepOverOperator).
 function TGocciaParser.OperatorTypeAt(const AIndex: Integer): TGocciaTokenType;
+var
+  First: Integer;
 begin
   Result := FTokens.At(AIndex).TokenType;
   if not FLookAheadActive or
@@ -3093,7 +3095,14 @@ begin
     if Result = gttArrow then
       Result := gttGreater
     else
-      Result := FLookAhead.SplitOperatorType(AIndex - 1);
+    begin
+      // Each part of a '>>=' but the last is marked, with the type of the
+      // operator from it on.
+      First := AIndex - 1;
+      while (First > 0) and FTokens.At(First - 1).SplitOperator do
+        Dec(First);
+      Result := FLookAhead.SplitOperatorType(First);
+    end;
 end;
 
 // The index of the last token of the operator at AIndex, or AIndex, for a
@@ -10493,6 +10502,12 @@ begin
           // goal and a '/' would become a runaway regex literal that swallows
           // the closing '}'.
           CurrentType := PeekWithLexicalGoal(SubstitutionGoal).TokenType;
+          // Another scan lexed this '/' under the other goal. Once its tokens
+          // are dropped, this skip reads the template otherwise.
+          if ((CurrentType = gttRegex) and not ScanState.NeedsOperand) or
+             ((CurrentType in [gttSlash, gttSlashAssign]) and
+              ScanState.NeedsOperand) then
+            LeaveLookAhead;
           if CurrentType = gttEOF then
           begin
             // unterminated substitution; leave the cursor at EOF
@@ -30929,12 +30944,15 @@ end;
 // so a following '!' stays logical.
 function TGocciaParser.IsObjectLiteralBrace(
   const AState: TScanLexicalState): Boolean;
+var
+  PreviousType: TGocciaTokenType;
 begin
   if not AState.NeedsOperand then
     Exit(False);
-  if Previous.TokenType in ASSIGNMENT_OPERATOR_TOKENS then
+  PreviousType := OperatorTypeAt(FCurrent - 1);
+  if PreviousType in ASSIGNMENT_OPERATOR_TOKENS then
     Exit(True);
-  case Previous.TokenType of
+  case PreviousType of
     gttLeftParen, gttLeftBracket, gttComma, gttQuestion, gttSpread,
     gttTemplateHead, gttTemplateMiddle,
     gttOr, gttAnd, gttNullishCoalescing,
@@ -31205,7 +31223,7 @@ begin
     end
     else
     begin
-      PreviousType := Previous.TokenType;
+      PreviousType := OperatorTypeAt(FCurrent - 1);
       AState.NeedsOperand := TokenExpectsFollowingOperand(PreviousType,
         ACurrentType);
       UpdateScanStateForNonBracketToken(AState, PreviousType, ACurrentType);

@@ -8802,6 +8802,12 @@ console.log("What a look ahead on the second lexer leaves to the parse...");
     // an operator, and so the '/' as the start of a regular expression.
     ["a '!' and a '/' after a function keyword", `(a=${comment}(a=a`, ":(function!/))=>", `Expected ")" after expression`],
     ["a '!' and a '/' after a class keyword", `(a=${comment}(a=a`, ":(class!/))=>", `Expected ")" after expression`],
+    // The name before the `of` is read with the '>=' as one operator, so this
+    // `of` is the loop's, and the '/' after its '!' starts a regular expression.
+    ["an 'of' after a '>='", `f=(p=(/a/,${comment}(q:\`\${{for(x `, "as A>=of!/{/)z}}`)=>1))=>p;", `Expected "," after a parameter, found "as"`],
+    // The scan of the key and the skip of its template read these '/' under
+    // different goals, and end the template at different places.
+    ["a '/' that a scan and a skip read differently", `(p=${comment}(q:\`\${{[\`\${`, "for(x as a of !/{//}`]:1}}`)=>", "Expected expression"],
     // The type's '>' and the '=>' after it are read from one '>=>'.
     ["a '<<' after a '>=>' in a type", `c?(b):(a=${comment}(a)`, ":>=><<)=>/", `Expected ")" after parameters`],
   ];

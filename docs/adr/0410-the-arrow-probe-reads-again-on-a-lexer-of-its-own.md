@@ -79,13 +79,14 @@ a token that does not scan kept nothing (#3728).
   its `?` and `:` pair up, does it hold an `=`) is answered from counts kept per token (`TGocciaTypeTokenCounts`), so a
   stretch no longer carries counts.
 - **Source on which a probe's answer depends on tokens an earlier one dropped is read as before.** That happens where a
-  class, function or type parameter head fails beyond its keyword, where a `!` and a `/` follow such a keyword, and
-  where the two readings of a template end at different places. The error has to stay the one it was. From the first such
-  place on no probe uses the second lexer, and only the groups that any scan may step over are recorded
-  (`LeaveLookAhead`). Such source is a syntax error but for a member named like the keyword, as in
-  `{ class<T>(x) {} }`, which is valid. A member does not count as a failed head where the token after it shows that
-  it is one: a `(`, `,`, `;` or `}`, or the start of another member on the next line. After a signature typed `void` or
-  `A<B>`, a member named `class` or `function` on the next line does not show that, and counts as a failed head.
+  class, function or type parameter head fails beyond its keyword, where a `!` and a `/` follow such a keyword, where
+  the two readings of a template end at different places, and where the skip of a template meets a `/` that another scan
+  read under the other goal. The error has to stay the one it was. From the first such place on no probe uses the second
+  lexer, and only the groups that any scan may step over are recorded (`LeaveLookAhead`). In the heads this is a syntax
+  error but for a member named like the keyword, as in `{ class<T>(x) {} }`, which is valid. A member does not count as
+  a failed head where the token after it shows that it is one: a `(`, `,`, `;` or `}`, or the start of another member on
+  the next line. After a signature whose type ends in anything but a name, a `)` or a `]`, such as `void`, `null`, `{}`
+  or `A<B>`, a member named `class` or `function` on the next line does not show that, and counts as a failed head.
 - **A probe that meets a token that does not scan inside a template starts again on the second lexer,** since each
   template around the token is read twice there, by the scan and by the skip. What the abandoned run noted by source
   offset (`TGocciaProbeMemo`) is taken back first, so the second run finds what a probe that runs once finds. The same
@@ -113,9 +114,12 @@ every token after it.
   In one, the parse itself splits the `>=` of a parameter's type, as in `(a: A<T>= 1) =>`, and the nest also holds other
   defaults or conditionals: the parse's list is read on again after each probe. It takes less time than before, 56 ms
   against 95 ms for 250 levels of `(a: A<T>= (b = 1) => 1) => 1`. In the other, a regular expression stands inside
-  objects or arrays in the alternates of nested conditionals, `c ? (a) : { k: /r/g }`: the type reader takes its first
-  `/` for a division, and the two readings share no token after it. That one takes about a quarter longer than before,
-  27 ms against 21 ms at 200 levels. The nests after a member that counts as a failed head (above) cost what they did.
+  parenthesized objects or arrays in the alternates of nested conditionals, `c ? (a) : ({ k: /r/g })`: the type reader
+  takes its first `/` for a division, and the two readings share no token after it. That one takes about a quarter
+  longer than before, 27 ms against 21 ms at 200 levels. The same happens the other way round where a template in such
+  an alternate divides right after a type's `>`, ``c ? (a) : `${x as A<T> / 2}` ``: the template's skip takes that `/`
+  for the start of a regular expression. 200 levels of it take 22 ms; `main` refused 100 (#3826). The nests after a
+  member that counts as a failed head (above) cost what they did.
 - A conditional's return types are found with a table that reads ahead and gives its tokens back, on either lexer
   ([#3773](https://github.com/frostney/GocciaScript/issues/3773)). Around a `/` or a template, a nest in which each level
   builds one still takes time that doubles with each level. Two valid ones are known: a return-typed arrow whose type
@@ -126,8 +130,8 @@ every token after it.
   ([#3818](https://github.com/frostney/GocciaScript/issues/3818)).
 - A nest whose heads fail still costs the square of its depth, up to the nesting limit, as it did: `class A<T {` in
   5,000 defaults takes about as long as before.
-- The second lexer's tokens and records grow with the source and are freed with the parser. A valid file in
-  which no probe gives back 256 characters or more never creates it.
+- The second lexer's tokens and records grow with the source and are freed with the parser. A valid file in which no
+  probe that gives tokens back has read 256 characters or more creates it only where a probe starts again (above).
 - A template in the key of an asserted type, nested, around brackets that do not pair, a token that does not scan or, in
   some of these nests, the end of the file still costs the square of its depth, up to the nesting limit: the two
   readings of such a template end at different places. Around a token that does not scan, any of those named below, it
@@ -138,10 +142,11 @@ every token after it.
   40 defaults around one were reported as nesting past the limit. Templates and types that do nest past the limit in
   defaults get the nesting error where the limit is reached, and not at an earlier place, an access violation or no
   answer at all.
-- Generated `.js`, `.ts`, `.jsx` and `.tsx` programs, whole and broken, were parsed 2.3 million times by this parser,
+- Generated `.js`, `.ts`, `.jsx` and `.tsx` programs, whole and broken, were parsed 3.4 million times by this parser,
   with every probe that may run on the second lexer on it, and by the one of `main` with only the count of levels put
-  right. In all that stay below the nesting limit the verdict at each of 26 million probes, the tree and the error were
-  the same. In 40 of those parses a probe left the parse a different number of tokens, each in refused source in which a
-  list of type arguments or type parameters fails before a `>=`. At a limit of 40, where nests that meet the limit are
-  short enough to compare many of them, other answers differed only where this parser reports the nesting limit. Against
-  `main` itself, no program was accepted by one parser and refused by the other.
+  right. In all that stay below the nesting limit the verdict at each of 36 million probes, the tree and the error were
+  the same. In 38 of those parses a probe left the parse a different number of tokens. In each one that was looked at, a
+  type reads part of an operator such as `>>` or `>=` and that reading is then given up; nearly all of them are refused.
+  At a limit of 40, where nests that meet the limit are short enough to compare many of them, other answers differed
+  only where this parser reports the nesting limit. Against `main` itself, no generated program was accepted by one
+  parser and refused by the other.
