@@ -1050,7 +1050,7 @@ var Changed, Same: Boolean; B, PC, K, W, R1, R2, Wr, S, NR, WF, WT: Integer; Cur
   procedure ClrBit(R: Integer); begin if R >= 0 then Cur[R shr 6] := Cur[R shr 6] and not (QWord(1) shl (R and 63)); end;
   { an exit from an inlined callee at PC: what the interpreter reads, running its frames from there (each one's
     template's liveness at its PC, and its closure, which XOptInlDeopt reads) and then the template's baseline code
-    after the outermost call; False when not known (a constructor's or a field initializer's frame) }
+    after the outermost call (a field initializer's caller: its constructor from PC 0); False when not known }
   function InlExit(PC: Integer): Boolean;
   var S, P, TP, W: Integer;
   begin
@@ -1060,7 +1060,7 @@ var Changed, Same: Boolean; B, PC, K, W, R1, R2, Wr, S, NR, WF, WT: Integer; Cur
     for W := 0 to OLiveW - 1 do Cur[W] := 0;
     while True do
     begin
-      if OSites[S].IsNew or OSites[S].IsFI or (TP < 0) or (TP > OSites[S].Tc^.CodeLen) then Exit;
+      if (TP < 0) or (TP > OSites[S].Tc^.CodeLen) then Exit;
       for W := 0 to OLiveW - 1 do Cur[W] := Cur[W] or SiteLive[S][TP * OLiveW + W];
       SetBit(OSites[S].A);
       P := OSites[S].Parent;
@@ -1088,8 +1088,7 @@ begin
     OInlTry[PC] := (K < 0) or (K >= OT^.CodeLen) or OInTry[K];
   end;
   SetLength(SiteLive, OSiteCount);
-  for S := 0 to OSiteCount - 1 do
-    if not OSites[S].IsNew and not OSites[S].IsFI then SiteLive[S] := OTplLiveOf(OSites[S].Tc, OSites[S].A + 1);
+  for S := 0 to OSiteCount - 1 do SiteLive[S] := OTplLiveOf(OSites[S].Tc, OSites[S].A + 1);
   SetLength(Cur, OLiveW);
   SetLength(OExitLive, OVLen * OLiveW);
   for PC := OT^.CodeLen + 1 to OVLen - 1 do
@@ -1112,14 +1111,14 @@ begin
       if OB[B].Term = otExit then
       begin
         { the baseline goes on from the exit: a return reads its value only, the template's own code what it
-          reads from there, an inlined callee's what its frames (the interpreter's) and then its caller read }
+          reads from there (OTplLive), an inlined call's what OExitLive says }
         I := OIns(OB[B].TermPC);
         if OOpOf(I) = opRetUndef then
         else if OOpOf(I) = opRet then SetBit(OA(I))
-        else if (OB[B].TermPC < OT^.CodeLen) and (OVFrame[OB[B].TermPC] < 0) then
+        else if OB[B].TermPC < OT^.CodeLen then
           for W := 0 to OLiveW - 1 do Cur[W] := OTplLive[OB[B].TermPC * OLiveW + W]
-        else if (OB[B].TermPC >= 0) and (OB[B].TermPC < OVLen) and (OVFrame[OB[B].TermPC] >= 0) and
-          InlExit(OB[B].TermPC) then
+        else if (OB[B].TermPC > OT^.CodeLen) and (OB[B].TermPC < OVLen) then
+          for W := 0 to OLiveW - 1 do Cur[W] := OExitLive[OB[B].TermPC * OLiveW + W]
         else for W := 0 to OLiveW - 1 do Cur[W] := not QWord(0);
       end
       else

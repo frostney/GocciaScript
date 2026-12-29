@@ -16,24 +16,6 @@ function int(n, list) {
   }
   return last + ',' + half;
 }
-function double(n, list) {
-  let v = 0, last = 0.25, half = 0;
-  for (const x of list) {
-    half = v * 0.5;
-    try { last = n; } catch (e) {}
-    v = (v * 3 + x) % 1009;
-  }
-  return last + ',' + half;
-}
-function several(n, list) {
-  let v = 0, half = 0, a = 1, b = 2, c = 3, d = 4;
-  for (const x of list) {
-    half = v * 0.5;
-    try { a = n; b = n + 1; c = n + 2; d = n + 3; } catch (e) {}
-    v = (v * 3 + x) % 1009;
-  }
-  return [a, b, c, d, half].join();
-}
 // the values are the function's parameters, which nothing in the loop reads or writes
 function untouched(list, p, q, r) {
   let v = 0, half = 0, t = 0;
@@ -52,6 +34,15 @@ function catchAssigns(n, list) {
     v = (v * 3 + x) % 1009;
   }
   return last + ',' + half;
+}
+function doubleAndMore(n, list) {
+  let v = 0, half = 0, a = 1, b = 0.25, c = 3;
+  for (const x of list) {
+    half = v * 0.5;
+    try { a = n; b = n + 0.5; c = n + 2; } catch (e) { a = b = c = 0; }
+    v = (v * 3 + x) % 1009;
+  }
+  return [a, b, c, half].join();
 }
 // no try: the loop is compiled whole, and its back edge does not keep the values either
 let sink = 0;
@@ -96,19 +87,58 @@ function stringSum(n, os) {
   for (let i = 0; i < n; i++) { x = i * 2 + 1; const r = value(os[i]) + 1; if (typeof r === 'string') s += x; x = 0; }
   return s;
 }
+// the same in an inlined constructor and in a field initializer, whose locals and caller's locals the exit writes back
+class InConstructor {
+  constructor(i, o) {
+    let x = i * 2 + 1;
+    const r = value(o);
+    this.s = 0;
+    if (typeof r === 'string') this.s = x;
+    x = 0;
+  }
+}
+function constructorValue(n, os) {
+  let s = 0;
+  for (let i = 0; i < n; i++) s += new InConstructor(i, os[i]).s;
+  return s;
+}
+let source = 1;
+class InField { r = source + 1; }
+function fieldValue(n, os) {
+  let x = 0, s = 0;
+  for (let i = 0; i < n; i++) {
+    x = i * 2 + 1; source = os[i].v;
+    const r = new InField().r;
+    if (typeof r === 'string') s += x;
+    x = 0;
+  }
+  return s;
+}
+// an exit in a constructor writes back no more than that: the object stays a virtual one, never allocated (the CI
+// step reads its count in the log)
+class Branches { constructor(x) { this.p = 0; if (x > 3) this.set(x); } set(x) { this.p = x; } }
+function staysVirtual(n) {
+  let s = 0;
+  for (let i = 0; i < n; i++) { const v = new Branches(i & 7); s = (s + v.p) | 0; }
+  return s;
+}
 for (let k = 0; k < 4000; k++) {
   check('int', int(6, list), '6,51.5');
-  check('double', double(6.75, list), '6.75,51.5');
-  check('several', several(6, list), '6,7,8,9,51.5');
   check('untouched', untouched(list, k, 2.5, 7), k + ',2.5,7,5,51.5');
   check('catch assigns', catchAssigns(6, list), '6,51.5');
+  check('double and more', doubleAndMore(6, list), '6,6.5,8,51.5');
   check('whole loop', wholeLoop(6, 3, list), '18,0.046875,3');
 }
 for (let k = 0; k < 400; k++) inlinesLoop(sees, other, expect);
 const one = { v: 1 }, ones = Array(60).fill(one), same = Array(60).fill(value);
 const but = (list, last) => [...list.slice(0, -1), last];
-for (let k = 0; k < 400; k++) { stringValue(60, ones); stringCallee(60, same, one); stringSum(60, ones); }
+for (let k = 0; k < 400; k++) {
+  stringValue(60, ones); stringCallee(60, same, one); stringSum(60, ones); constructorValue(60, ones); fieldValue(60, ones);
+}
 check('string value', stringValue(60, but(ones, { v: 'q' })), 119);
 check('string callee', stringCallee(60, but(same, text), one), 119);
 check('string sum', stringSum(60, but(ones, { v: 'q' })), 119);
+check('constructor value', constructorValue(60, but(ones, { v: 'q' })), 119);
+check('field value', fieldValue(60, but(ones, { v: 'q' })), 119);
+for (let k = 0; k < 40; k++) check('stays virtual', staysVirtual(800), 2200);
 console.log(bad === 0 ? 'ok' : 'FAILED ' + bad);

@@ -250,7 +250,7 @@ STEP
 # the region had folded away reads (#3859). Each of a script's functions must get a region, or it would test the
 # baseline JIT: the number is how many do, inlined callees that get one of their own included.
 step "A throw or an exit from optimized code leaves every local the value it has then" <<'STEP'
-for script in opt-inner-handler-locals:17 opt-exit-locals:10; do
+for script in opt-inner-handler-locals:17 opt-exit-locals:12; do
   for mode in GOCCIA_JIT=0 GOCCIA_JIT=1 GOCCIA_JIT_HOT=1; do
     out=$(env "$mode" GOCCIA_OPTLOG=1 build/engine/goccia "scripts/engine/regress/${script%:*}.js" \
       2> "$RUNNER_TEMP/optlog.txt") || true
@@ -262,6 +262,9 @@ for script in opt-inner-handler-locals:17 opt-exit-locals:10; do
     test "$mode" = GOCCIA_JIT=0 || test "$n" -eq "${script#*:}"
   done
 done
+# (opt-exit-locals' last log) an exit that wrote back more than is read kept this function's object from being removed
+grep '^virt staysVirtual ' "$RUNNER_TEMP/optlog.txt"
+if grep '^virt staysVirtual ' "$RUNNER_TEMP/optlog.txt" | grep -v ' allocs 1 virtual 1 '; then exit 1; fi
 STEP
 
 # Compiled code called a compiled function inline without the interpreter's realm switch, so another realm's
