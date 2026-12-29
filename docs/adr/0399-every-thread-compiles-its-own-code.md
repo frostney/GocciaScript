@@ -99,25 +99,26 @@ figures are geometric means of the medians, in the program against the program a
   fast at the others. What in the processor does it is not known. A change of an instruction's length can bring it about
   or end it, so compare such a loss at other distances before looking for more work.
 - A program runs the benchmark suite in 0.988 to 0.998 of its time before and Are We Fast Yet in 0.976 to 0.998
-  (geometric means for each machine, 10 with 15 placements of the engine and the stack, 14 with five). Code compiled in
-  the suite and in Are We Fast Yet is 0.9% longer than with loops aligned to 32 bytes. These gain the most, as time
-  against the time before; `with defaults` and its like read a missing property:
+  (geometric means for each machine, 13 with 15 placements of the engine and the stack, 14 with five; the EPYC 9V74
+  was measured last, three machines with 15 placements). Code compiled in the suite and in Are We Fast Yet is 0.9%
+  longer than with loops aligned to 32 bytes. These gain the most, as time against the time before; `with defaults`
+  and its like read a missing property:
 
-  | Benchmark | Intel 6975P-C | Intel 8573C | Intel 8370C | EPYC 7763 | EPYC 9V45 |
-  | --- | ---: | ---: | ---: | ---: | ---: |
-  | `destructuring.js`: `with defaults` | 0.69 | 0.69 | 0.65 | 0.78 | 0.70 |
-  | `destructuring.js`: `map with defaults in destructuring` | 0.88 | 0.88 | 0.90 | 0.88 | 0.92 |
-  | `property-access.js`: `mixed-shape literals across 1000 literals` | 0.85 | 0.77 | 0.99 | 0.97 | 0.98 |
-  | `objects.js`: `create simple object` | 0.88 | 0.85 | 0.94 | 0.94 | 1.00 |
-  | `arraybuffer.js`: `ArrayBuffer.isView` | 0.91 | 0.92 | 0.96 | 0.90 | 0.96 |
-  | `error-event.js`: `empty ErrorEvent` | 0.93 | 0.91 | 0.95 | 0.93 | 0.91 |
-  | `numbers.js`: `integer arithmetic` | 0.90 | 0.89 | 1.00 | 0.93 | 1.01 |
-  | `destructuring.js`: `object parameter` | 0.92 | 0.94 | 0.90 | 1.01 | 0.95 |
-  | `modules.js`: `read multiple JSON properties` | 0.93 | 0.98 | 0.89 | 0.95 | 0.95 |
-  | `typed-arrays.js`: `reduce (sum)` | 1.00 | 1.01 | 0.95 | 0.79 | 1.00 |
-  | Are We Fast Yet: `Richards` | 0.95 | 0.94 | 0.97 | 0.96 | 0.95 |
-  | Are We Fast Yet: `List` | 0.88 | 0.98 | 0.90 | 1.04 | 0.97 |
-  | Are We Fast Yet: `Bounce` | 0.94 | 0.94 | 0.96 | 1.00 | 0.98 |
+  | Benchmark | Intel 6975P-C | Intel 8573C | Intel 8370C | EPYC 7763 | EPYC 9V45 | EPYC 9V74 |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+  | `destructuring.js`: `with defaults` | 0.69 | 0.69 | 0.65 | 0.78 | 0.70 | 0.85 |
+  | `destructuring.js`: `map with defaults in destructuring` | 0.88 | 0.88 | 0.90 | 0.88 | 0.92 | 0.87 |
+  | `property-access.js`: `mixed-shape literals across 1000 literals` | 0.85 | 0.77 | 0.99 | 0.97 | 0.98 | 0.96 |
+  | `objects.js`: `create simple object` | 0.88 | 0.85 | 0.94 | 0.94 | 1.00 | 0.92 |
+  | `arraybuffer.js`: `ArrayBuffer.isView` | 0.91 | 0.92 | 0.96 | 0.90 | 0.96 | 0.96 |
+  | `error-event.js`: `empty ErrorEvent` | 0.93 | 0.91 | 0.95 | 0.93 | 0.91 | 0.93 |
+  | `numbers.js`: `integer arithmetic` | 0.90 | 0.89 | 1.00 | 0.93 | 1.01 | 0.90 |
+  | `destructuring.js`: `object parameter` | 0.92 | 0.94 | 0.90 | 1.01 | 0.95 | 0.97 |
+  | `modules.js`: `read multiple JSON properties` | 0.93 | 0.98 | 0.89 | 0.95 | 0.95 | 0.97 |
+  | `typed-arrays.js`: `reduce (sum)` | 1.00 | 1.01 | 0.95 | 0.79 | 1.00 | 1.00 |
+  | Are We Fast Yet: `Richards` | 0.95 | 0.94 | 0.97 | 0.96 | 0.95 | 0.92 |
+  | Are We Fast Yet: `List` | 0.88 | 0.98 | 0.90 | 1.04 | 0.97 | 0.94 |
+  | Are We Fast Yet: `Bounce` | 0.94 | 0.94 | 0.96 | 1.00 | 0.98 | 0.96 |
 
   These are more than 3% slower, as the median of the machines with that processor. The 8573C and the 8370C were one
   machine each in the run with 15 placements, so a benchmark counts there only if a machine with five shows it too. On
@@ -131,11 +132,17 @@ figures are geometric means of the medians, in the program against the program a
   | Intel Xeon 8370C | `float16array.js`: `reverse()` 1.08; `json.js`: `parse nested object` 1.04 |
   | AMD EPYC 7763 | `float16array.js`: `slice()` 1.10; `objects.js`: `property read` 1.09; `strings.js`: `indexOf and includes` 1.08, `identity tag, no substitutions` 1.06, `trim operations` 1.04, `string concatenation` 1.04, `toUpperCase and toLowerCase` 1.04, `slice and substring` 1.04; `temporal.js`: `Duration.total days relative to PlainDate` 1.07; `generators.js`: `for...of over object generator` 1.05, `class generator method` 1.04; `file.js`: `slice of a File` 1.05; `csv.js`: `stringify array of arrays` 1.05; `arraybuffer.js`: `byteLength access` 1.05; `for-of.js`: `for...of with Set (10 elements)` 1.04; `collections.js`: `delete entries` 1.04, `evict first value with for...of break (2,000 adds, 100 kept)` 1.04, `evict first key (2,000 sets, 100 kept)` 1.04; Are We Fast Yet: `List` 1.04; `closures.js`: `fn.call` 1.04, `fn.apply` 1.03; `destructuring.js`: `with renaming` 1.04, `swap variables` 1.03; `classes.js`: `private field access` 1.04, `50 instances via Array.from` 1.03; `regexp.js`: `test() on a global regex` 1.03 |
   | AMD EPYC 9V45 | `regexp.js`: `match() with global regex` 1.08, `RegExp(existingRegex) returns the same regex` 1.05, `search() with regex` 1.05; `tsv.js`: `stringify array of arrays` 1.08, `stringify array of objects` 1.07; `async-await.js`: `await with try/catch` 1.08, `await non-Promise value` 1.06, `single await` 1.05, `nested async function call` 1.04; `arrays.js`: `map inside map (5x5)` 1.07, `flatMap` 1.05, `filter inside map (5x10)` 1.04, `flat nested array` 1.03; `destructuring.js`: `map with array destructuring` 1.06, `filter with array destructuring` 1.04, `map with nested destructuring` 1.04; `classes.js`: `private field decorator` 1.06; `atomics.js`: `notify with no waiters` 1.05; `strings.js`: `tag with 3 substitutions` 1.04, `tag accessing .raw array` 1.03; `weak-collections.js`: `has checks (50 entries)` 1.04; `for-of.js`: `for-await-of with sync array` 1.04; `numbers.js`: `Number.isFinite` 1.03; `property-access.js`: `class instance fields across 1000 instances` 1.03, `object literal fields across 1000 literals` 1.03; `csv.js`: `parse 10-row CSV` 1.03 |
+  | AMD EPYC 9V74 | `strings.js`: `indexOf and includes` 1.16; `regexp.js`: `match() with global regex` 1.07, `search() with regex` 1.04, `split() with regex separator` 1.03; `arrays.js`: `Array.of 10 elements` 1.07; `numbers.js`: `toString radix 7 past 2^53 (shortest digits)` 1.06, `valueOf` 1.04, `Number.isFinite` 1.03; `uint8array-encoding.js`: `medium (600 chars)` 1.06, `large (5464 chars)` 1.05, `setFromBase64 (450 bytes)` 1.05, `toBase64 → fromBase64 (450 bytes)` 1.04; `base64.js`: `medium base64 (600 chars)` 1.05, `atob(btoa(medium))` 1.03; `iterators.js`: `Iterator.from({next}).reduce — 50 elements` 1.05; `arraybuffer.js`: `slice empty range` 1.04; `typed-arrays.js`: `Int32Array.of(1, 2, 3, 4, 5)` 1.04; `weak-collections.js`: `get lookups (50 entries)` 1.04, `has checks (50 values)` 1.03 |
 
   None of them does more work: each runs at most 0.3% more instructions than before, not counting the no-ops in front of
-  loops (0.5% in `Permute`, 0.6% in `List`). Many run at two speeds, before and now, depending on where the engine's own
-  code and the stack lie, so in all but those two programs the slowest placement before is slower than the fastest now.
-  On the 7763, `slice()` of `float16array.js` has its slow speed in all 15 placements, and had it in 8 or 9 before.
+  loops (0.5% in `Permute`, 0.6% in `List`, 1.6% in `NBody`). Many run at two speeds, before and now, depending on where
+  the engine's own code and the stack lie, so in all but `Permute` and `List` the slowest placement before is slower than
+  the fastest now. On the 9V74 that holds for every benchmark and program.
+- Not every loss comes from the placement. On the 9V74, `Array.of 10 elements` and `match() with global regex` are slower
+  in each of the 15 placements on all three machines. The rows that decode base64 (`base64.js` and
+  `uint8array-encoding.js`) are 3 to 6% slower there together, in 8 to 13 of the 15. All of them do the same work as
+  before, and what in the processor makes them slower is not known.
+- On the 7763, `slice()` of `float16array.js` has its slow speed in all 15 placements, and had it in 8 or 9 before.
 - A library runs scripts compiled, by the same code as a program. The engine's own Pascal code still looks up the
   address of the thread's block once in each routine that uses one of its variables, which a program does not have to.
   Up to Free Pascal 3.3.1+22 that is a call of the C library (`__tls_get_addr`), from 3.3.1+23 it is two loads.

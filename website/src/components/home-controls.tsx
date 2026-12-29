@@ -9,7 +9,6 @@ import { TextLink } from "@/components/page-section";
 import { useVisitorOs } from "@/components/visitor-system";
 import {
   CONTROLS,
-  CONTROLS_LINK,
   CONTROLS_TITLE,
   type CodeSample,
   HOSTS,
@@ -23,7 +22,7 @@ const byId = <Item extends { id: string }>(
   id: string,
 ) => items.find((item) => item.id === id) ?? items[0];
 
-/** The run of the example, in each kind of host. */
+/** The engine on the command line and as WebAssembly. */
 export function HostTabs() {
   const [id, setId] = useState(HOSTS[0].id);
   return (
@@ -50,9 +49,10 @@ export function QuickInstall() {
   );
 }
 
-/** What a host can set, one at a time, with a script that runs into it. */
-export function ReachControls({ children }: { children: ReactNode }) {
+/** What a host can set, one at a time, with the code that shows it. */
+export function SettingControls({ children }: { children: ReactNode }) {
   const [id, setId] = useState(CONTROLS[0].id);
+  const control = byId(CONTROLS, id);
   return (
     <>
       <VStack gap={6}>
@@ -63,9 +63,11 @@ export function ReachControls({ children }: { children: ReactNode }) {
           value={id}
           onChange={setId}
         />
-        <TextLink href={CONTROLS_LINK.href}>{CONTROLS_LINK.label}</TextLink>
       </VStack>
-      <CodePanel sample={byId(CONTROLS, id)} />
+      <VStack gap={5}>
+        <CodePanel sample={control} />
+        <TextLink href={control.link.href}>{control.link.label}</TextLink>
+      </VStack>
     </>
   );
 }

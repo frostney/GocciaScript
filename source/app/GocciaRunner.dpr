@@ -171,8 +171,11 @@ type
       AStart: Int64); overload;
     procedure ReportLoadFailure(AReportIndex: Integer; const AFileName: string; const E: Exception;
       AStart: Int64);
+    { AOnly: the run has no other script }
+    procedure RunEntry(const AFileName: string; const ASource: TStringList; const AOnly: Boolean);
+    procedure RunOnMainThread(const AFileName: string; const ASource: TStringList);
     procedure RunOnWorker(const AFileName: string; const ASource: TStringList);
-    procedure RunFile(const AFileName: string);
+    procedure RunFile(const AFileName: string; const AOnly: Boolean);
     function InjectGlobals(const AEngine: TGocciaEngine; out AError: string): Boolean;
     function DefineVirtualModules(const AEngine: TGocciaEngine; const AFileConfigPath: string;
       out AError: string): Boolean;
@@ -210,7 +213,7 @@ type
       AAutomaticSemicolonInsertion: Boolean);
     { an entry's source lines; none for a bytecode file, whose bytes the run reads (ReadBytecodeFile) }
     function LoadEntrySource(const AFileName: string): TStringList;
-    procedure RunFileList(const AFiles: TStringList);
+    procedure RunFileList(const AFiles: TStringList; const AOnly: Boolean);
   end;
 
 type
@@ -1373,6 +1376,38 @@ begin
   end;
 end;
 
+procedure TGocciaRunnerApp.RunEntry(const AFileName: string; const ASource: TStringList; const AOnly: Boolean);
+begin
+  if AOnly and MainThreadRunsOnlyWork(FILE_THREAD_STACK) then
+    RunOnMainThread(AFileName, ASource)
+  else
+    RunOnWorker(AFileName, ASource);
+end;
+
+{ what TGocciaFileThread.Execute does, on the main thread }
+procedure TGocciaRunnerApp.RunOnMainThread(const AFileName: string; const ASource: TStringList);
+var
+  PathRoot: UnicodeString;
+begin
+  { how the main thread's own messages show paths, which the run and the clean-ups change }
+  PathRoot := StackPathRoot;
+  try
+    try
+      RunSource(AFileName, ASource, -1);
+    except
+      on E: Exception do
+      begin
+        if IsEngineFault(E) then
+          AbortOnEngineFault(AFileName, E);
+        raise;
+      end;
+    end;
+  finally
+    RunThreadvarCleanupsOrAbort(AFileName);
+    SetStackPathRoot(PathRoot);
+  end;
+end;
+
 procedure TGocciaRunnerApp.RunOnWorker(const AFileName: string;
   const ASource: TStringList);
 var
@@ -1411,13 +1446,13 @@ begin
     Result := LoadSourceFile(AFileName);
 end;
 
-procedure TGocciaRunnerApp.RunFile(const AFileName: string);
+procedure TGocciaRunnerApp.RunFile(const AFileName: string; const AOnly: Boolean);
 var
   Source: TStringList;
 begin
   Source := LoadEntrySource(AFileName);
   try
-    RunOnWorker(AFileName, Source);
+    RunEntry(AFileName, Source, AOnly);
   finally
     Source.Free;
   end;
@@ -1522,8 +1557,8 @@ end;
 
 { a list of files or --multifile sections in text output, as GocciaRunner's RunScripts runs a directory: at once
   when more than one worker is allowed (RunScriptsParallel), else one after another with a blank line between
-  them (RunScriptsSequentially) }
-procedure TGocciaRunnerApp.RunFileList(const AFiles: TStringList);
+  them (RunScriptsSequentially); AOnly: the run has no other files }
+procedure TGocciaRunnerApp.RunFileList(const AFiles: TStringList; const AOnly: Boolean);
 var
   J: Integer;
 begin
@@ -1545,7 +1580,7 @@ begin
     begin
       if J > 0 then
         WriteLn;
-      RunFile(AFiles[J]);
+      RunFile(AFiles[J], AOnly and (AFiles.Count = 1));
     end;
 end;
 
@@ -1553,6 +1588,7 @@ procedure TGocciaRunnerApp.ExecuteWithPaths(const APaths: TStringList);
 var
   I: Integer;
   Source, Files, Found, Names, Single: TStringList;
+  OnlyFile: Boolean;
   Verdict: TGocciaConfigTrustVerdict;
   SandboxCommandLine: TGocciaSandboxCommandLine;
   SandboxRequest: TGocciaSandboxModeRequest;
@@ -1635,7 +1671,7 @@ begin
             WriteLn;
           Source := LoadSourceFile(Names[I]);
           try
-            RunOnWorker(Names[I], Source);
+            RunEntry(Names[I], Source, Names.Count = 1);
           finally
             Source.Free;
           end;
@@ -1646,7 +1682,7 @@ begin
     end
     else
       try
-        RunOnWorker(STDIN_FILE_NAME, Source);
+        RunEntry(STDIN_FILE_NAME, Source, True);
       finally
         Source.Free;
       end;
@@ -1683,7 +1719,7 @@ begin
         if Found.Count > 1 then
           RunFilesParallel(Found)
         else if Found.Count = 1 then
-          RunFile(Found[0]);
+          RunFile(Found[0], True);
       finally
         Found.Free;
       end;
@@ -1691,6 +1727,7 @@ begin
       Exit;
     end;
     ValidateFileConfigs(Files);
+    OnlyFile := Files.Count = 1;
   finally
     Files.Free;
   end;
@@ -1702,7 +1739,7 @@ begin
       try
         Files := ExpandMultifileFiles(Found);
         try
-          RunFileList(Files);
+          RunFileList(Files, OnlyFile);
         finally
           Files.Free;
         end;
@@ -1719,7 +1756,7 @@ begin
           Single.Add(APaths[I]);
           Files := ExpandMultifileFiles(Single);
           try
-            RunFileList(Files);
+            RunFileList(Files, OnlyFile);
           finally
             Files.Free;
           end;
@@ -1728,7 +1765,7 @@ begin
         end;
       end
       else
-        RunFile(APaths[I]);
+        RunFile(APaths[I], OnlyFile);
     end
     else
       raise Exception.Create('Path not found: ' + EngineOptions.ShownPath(APaths[I]));

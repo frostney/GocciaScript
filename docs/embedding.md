@@ -355,7 +355,7 @@ A `ShadowRealm` (with `Profile.ShadowRealm`) is a realm of its own inside the en
 ### Threading
 
 <!-- search: several threads, run scripts in parallel, concurrent, multithreaded, thread-safe, thread safety -->
-An engine belongs to the thread that made it, and a thread can have [several](several-engines.md); values never cross threads, and from another thread a host may only [release a handle](#handles-on-other-threads), stop an entry or wake the engine. Engines on different threads run in parallel: `GocciaRunner`, `GocciaTestRunner` and `GocciaBenchmarkRunner` run each file on a thread of its own with its own engine.
+An engine belongs to the thread that made it, and a thread can have [several](several-engines.md); values never cross threads, and from another thread a host may only [release a handle](#handles-on-other-threads), stop an entry or wake the engine. Engines on different threads run in parallel: `GocciaRunner`, `GocciaTestRunner` and `GocciaBenchmarkRunner` run each file on a thread of its own with its own engine; on macOS `GocciaRunner` runs a single script on the main thread ([ADR 0420](adr/0420-on-macos-a-run-s-only-script-runs-on-the-main-thread.md)).
 
 - Every thread compiles its own hot code, and engines on different threads run compiled code at the same time ([ADR 0399](adr/0399-every-thread-compiles-its-own-code.md)). Compiled code belongs to the thread that compiled it, and the thread's last engine frees what the compiler keeps. `JitInterpretThread(True)` (`Goccia.VM`), called before the thread makes its engine, keeps the thread in the interpreter, which then runs as fast as with `GOCCIA_JIT=0`. `TGocciaSandboxHost` keeps its runs there too, nested ones included, unless [`CompileRuns`](sandbox-host.md#compiled-code) is set. `GocciaRunner --sandbox` leaves it off, so its runs are interpreted.
 - The baseline JIT compiles a function after 20 entries (calls and loop back edges) by default. Each engine counts afresh. Installing intrinsics and preparing the host do not count. A host can set the process-wide threshold with `JitSetCompileThreshold` (`Goccia.VM`) before any engine runs code. `GOCCIA_JIT_HOT` in the environment wins over it.
@@ -943,7 +943,7 @@ Every application in `source/app` embeds the engine through `TGocciaEngine`, exc
 |---------|------|---------------|
 | `GocciaRunner` | `source/app/GocciaRunner.dpr` | Each entry file on a thread with its own engine: settings, capabilities, audit, globals, virtual modules, `ResultForm` for `--print` and JSON, `RunArtifact` for `.gbc` entries; sandbox mode through `TGocciaSandboxHost` |
 | `GocciaScriptLoaderBare` | `source/app/GocciaScriptLoaderBare.dpr` | The smallest host: `Bare`, a profile from compatibility flags, the limits, `OnWarning` |
-| `GocciaREPL` | `source/app/GocciaREPL.dpr` | One engine for the session on its own thread, each input a Script run, `ResultForm := grfREPL` |
+| `GocciaREPL` | `source/app/GocciaREPL.dpr` | One engine for the session on its own thread (on macOS the main thread), each input a Script run, `ResultForm := grfREPL` |
 | `GocciaTestRunner` | `source/app/GocciaTestRunner.dpr` | `TestMode`, `InstallTestingAPI`, `RunTests`, heap snapshot checks |
 | `GocciaBenchmarkRunner` | `source/app/GocciaBenchmarkRunner.dpr` | `BenchMode`, `InstallBenchmarkAPI`, `RunBenchmarks` |
 | `GocciaBundler` | `source/app/GocciaBundler.dpr` | `CompileArtifact` on a thread per file, nothing run |
