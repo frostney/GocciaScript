@@ -3599,6 +3599,16 @@ console.log("Code inside or after a skipped declaration...");
       writeFileSync(path, source);
       assertSyntaxError("", desc, [path], { message: "Expected expression", line: 1, column: 4 });
     }
+    // So does a look at a parameter list that a scan has passed, which reads the
+    // list by its tokens' places.
+    for (const [desc, fileName, column, source] of [
+      ["a '<>=' in a default of a list looked at again", "taken.js", 4, "([[):(a=b<(a=<A<>=[[]]])=>"],
+      ["a '<>=' in a nest of such defaults", "taken.tsx", 5, "(a=():(a=b<(a=b<(a=<>={[((({[(({[(())]}))]})))]})))=>"],
+    ] as const) {
+      const path = join(tmp, fileName);
+      writeFileSync(path, source);
+      assertSyntaxError("", desc, [path], { message: "Expected expression", line: 1, column });
+    }
   } finally {
     clean(tmp);
   }
@@ -19175,6 +19185,16 @@ const work = (text) => {
           { fileName }),
         unit: "comparisons",
       }, 250, { bound: 1.8, timeout: 180_000 });
+    // A list in a nest is read once, not by the scan of each group around it,
+    // and a parameter list that is looked at again is not copied for that.
+    const longList = "a,".repeat(40);
+    for (const [label, refused, shape] of [
+      ["comparisons in a nest of function types in a conditional's other branch", false,
+        { ...inDefault, open: "{ k: (a = b < ", inner: "1", close: ") => u }", before: `${inDefault.before}a ? (b) : ` }],
+      ["long defaults in a nest of parameter lists that are looked at again", true,
+        { before: "", open: `(a=():(b=[${longList}`, inner: "1", close: "])=>)=>", after: "" }],
+    ] as const)
+      expectGrowsLinearly(label, tmp, growth(shape, refused), 25, { bound: 1.8, timeout: 180_000 });
   } finally {
     clean(tmp);
   }

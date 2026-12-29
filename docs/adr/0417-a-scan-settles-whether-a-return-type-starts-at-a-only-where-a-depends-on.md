@@ -41,7 +41,11 @@ conditional whose consequent the arrow function is in. So `c ? (x): { [await / 2
   counted from what the inner ones found (#3553). The parse takes the settled answer instead of counting again.
 - **How many conditionals are open is counted without the guesses before it.** Each `:` names the one before it in the
   expression, and what those started is settled first (`SplitConsequents`).
-- **The scan's tokens are put back as they were** where reading on split a `>` off a `>=` or `>>` that the scan had taken.
+- **The scan's tokens are put back as they were** where a read that starts before the scan's cursor split a `>` off a `>=`
+  or `>>` that the scan had taken. The lexer keeps a token only when it drops it (`KeepTokens`), so a read that splits none
+  copies none. The undo of a split cannot do this by itself: it does not know the scan's cursor, and a read that starts at
+  the cursor, as nearly all do, wants its tokens dropped. A list that such a read tried at a `<` is not read again by the
+  scan of each group around it (`SharesArgumentStarts`).
 - **A default in a function type is stepped over in a type argument list that is erased.** The type grammar reads the
   list with the rest of the type. A list in code that runs still takes no default (ADR 0345).
 - **The name after `asserts` takes no type arguments,** in code that runs and in types: `1 as (x: any) => asserts x < 2`

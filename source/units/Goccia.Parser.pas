@@ -1274,6 +1274,7 @@ type
     function ScanAwaitIsOperator(const AState: TScanLexicalState): Boolean;
     function RelexTakenTokens(const ATaken: TGocciaKeptTokens;
       const AFrom, AUntil, ALexUntil: Integer): Boolean;
+    function SharesArgumentStarts(const AIndex: Integer): Boolean;
     function PutBackTakenTokens(const AUntil: Integer): Boolean;
     function SplitReturnTypeEnd(const ASplit: TScanSplit): Integer;
     function SplitConsequents(const ASplit: TScanSplit): Integer;
@@ -18664,7 +18665,10 @@ var
           Exit(False);
       Start := FCurrent;
       if Assigned(FLexer) then
+      begin
         StartLexer := FLexer.CreateCheckpoint;
+        FLexer.KeepTokens;
+      end;
       FCurrent := Levels[Depth].ReturnColon + 1;
       try
         try
@@ -18683,21 +18687,21 @@ var
       finally
         RewindTo(Start);
         if Assigned(FLexer) then
+        begin
           FLexer.RestoreCheckpoint(StartLexer);
+          PutBackTakenTokens(Start);
+        end;
       end;
     end;
     // The '=>' comes after the word.
     Result := Levels[Depth].ReturnArrowOffset > Word.StartOffset;
   end;
 
-  // The memo for the '<' at the cursor: none, so that the parser's own serves,
-  // when no token after it is lexed yet, and this scan's otherwise
-  // (TryReadTypeArgumentList). What the parser's memo holds serves the scans
-  // after this one too, so a '<' in a nest of groups is not read again by the
-  // scan of each group around it.
+  // The memo for the '<' at the cursor: none where the parser's own serves
+  // (SharesArgumentStarts), and this scan's otherwise.
   function StartsAtCursor: TGocciaTypeArgumentStarts;
   begin
-    if FCurrent = FTokens.Count - 1 then
+    if SharesArgumentStarts(FCurrent) then
       Exit(nil);
     if not Assigned(Starts) then
       Starts := TGocciaTypeArgumentStarts.Create;
@@ -21200,6 +21204,7 @@ const
 var
   Offset, SavedCurrent, SavedDepth: Integer;
   SavedLexer: TGocciaLexerCheckpoint;
+  LooksBack: Boolean;
 begin
   if (FTokens[ABracketIndex + 2].TokenType <> gttIn) or
      not StandsInParameterPattern(AStack) then
@@ -21216,22 +21221,30 @@ begin
   SavedDepth := FNestingDepth;
   if Assigned(FLexer) then
     SavedLexer := FLexer.CreateCheckpoint;
+  LooksBack := Assigned(FLexer) and (ABracketIndex < FCurrent);
+  if LooksBack then
+    FLexer.KeepTokens;
   FCurrent := ABracketIndex;
   try
-    Result := SkipPatternKeyExpression(AStack.Count);
-  except
-    // A lexer error, or a template literal past the nesting limit, which leaves
-    // the levels it entered open. The key is a mapped type's then, whose reader
-    // reports what is wrong with it.
-    on E: TGocciaSyntaxError do
-    begin
-      if EndsOutermostList(E) then
-        raise;
-      FNestingDepth := SavedDepth;
-      Result := False;
+    try
+      Result := SkipPatternKeyExpression(AStack.Count);
+    except
+      // A lexer error, or a template literal past the nesting limit, which
+      // leaves the levels it entered open. The key is a mapped type's then,
+      // whose reader reports what is wrong with it.
+      on E: TGocciaSyntaxError do
+      begin
+        if EndsOutermostList(E) then
+          raise;
+        FNestingDepth := SavedDepth;
+        Result := False;
+      end;
     end;
+  finally
+    FCurrent := SavedCurrent;
+    if LooksBack then
+      PutBackTakenTokens(SavedLexer.TokenCount);
   end;
-  FCurrent := SavedCurrent;
   if not Result and Assigned(FLexer) then
     FLexer.RestoreCheckpoint(SavedLexer);
 end;
@@ -21394,7 +21407,7 @@ function TGocciaParser.TrySkipTypeExpressionCallTypeArguments(
   const AUseLexer, ARuns, AInClassHead: Boolean;
   const AStarts: TGocciaTypeArgumentStarts): Boolean;
 var
-  SavedCurrent: Integer;
+  SavedCurrent, ListEnd, EndOffset: Integer;
   SavedLexer: TGocciaLexerCheckpoint;
   DummyRanges: TGocciaTypeRangeArray;
   Use: TGocciaTypeArgumentUse;
@@ -21402,6 +21415,7 @@ var
   Matched, Instantiation: Boolean;
 begin
   Result := False;
+  Matched := False;
   if (AIndex < 0) or (AIndex >= FTokens.Count) then
     Exit;
   // Whether a '<<' opens a list takes a look that can split a '>' off a longer
@@ -21414,8 +21428,13 @@ begin
     Exit;
 
   SavedCurrent := FCurrent;
+  ListEnd := -1;
+  EndOffset := 0;
   if (not AUseLexer) and Assigned(FLexer) then
+  begin
     SavedLexer := FLexer.CreateCheckpoint;
+    FLexer.KeepTokens;
+  end;
   FCurrent := AIndex;
   // Reading the type ranges of each list taken here, which hold every list
   // nested in it, made a nest of calls in computed keys take time in
@@ -21439,13 +21458,24 @@ begin
     else
       Matched := TryCollectCallExpressionTypeArguments(DummyRanges,
         Instantiation, False, AStarts);
-    if Matched and (AUseLexer or (FCurrent <= ALastIndex + 1)) then
+    if Matched then
     begin
-      AIndex := FCurrent;
-      Result := True;
+      ListEnd := FCurrent;
+      EndOffset := FTokens[ListEnd - 1].EndOffset;
     end;
   finally
     Dec(FTypeRangesDropped);
+    // The caller reads on by index in tokens that a scan has taken. A key in
+    // the list can have split a '>' off a '>=', `<{ [a as B<C>= 1]: D }>`,
+    // whether the list then read or not, so they are put back.
+    if (not AUseLexer) and Assigned(FLexer) and
+       PutBackTakenTokens(SavedLexer.TokenCount) and Matched then
+    begin
+      ListEnd := AIndex + 1;
+      while FTokens[ListEnd - 1].EndOffset < EndOffset do
+        Inc(ListEnd);
+    end;
+    Result := Matched and (AUseLexer or (ListEnd <= ALastIndex + 1));
     if not AUseLexer then
     begin
       FCurrent := SavedCurrent;
@@ -21455,6 +21485,8 @@ begin
     else if not Result then
       FCurrent := AIndex;
   end;
+  if Result then
+    AIndex := ListEnd;
 end;
 
 // Steps AIndex over an expression inside type syntax (a computed key after '['
@@ -22120,7 +22152,7 @@ var
              (not ProbeNeedsOperand) then
           begin
             ProbeTypeArgumentStarts := nil;
-            if (not AUseLexer) or (ScanIndex < FTokens.Count - 1) then
+            if not SharesArgumentStarts(ScanIndex) then
             begin
               if not Assigned(LocalTypeArgumentStarts) then
                 LocalTypeArgumentStarts := TGocciaTypeArgumentStarts.Create;
@@ -22843,7 +22875,7 @@ begin
           if (TokenType in [gttLess, gttLeftShift]) and (not NeedsOperand) then
           begin
             ActiveTypeArgumentStarts := nil;
-            if (not AUseLexer) or (AIndex < FTokens.Count - 1) then
+            if not SharesArgumentStarts(AIndex) then
             begin
               if not Assigned(LocalTypeArgumentStarts) then
                 LocalTypeArgumentStarts := TGocciaTypeArgumentStarts.Create;
@@ -30940,6 +30972,16 @@ begin
      ((FStaticBlockFunctionDepth = AState.FunctionDepth) or
       ((AState.FunctionDepth = 0) and (FModuleSource or
        (FDetectModuleGoal and not FScriptAwaitFallback)))));
+end;
+
+// Whether the parser's own memo, which other scans share, serves the '<' at
+// AIndex (TryReadTypeArgumentList), and not one of the scan's own: no token after
+// it is lexed yet, or the scan of a key kept those that are. The scan of a group
+// in a nest then does not read again what the groups in it had read.
+function TGocciaParser.SharesArgumentStarts(const AIndex: Integer): Boolean;
+begin
+  Result := (AIndex = FTokens.Count - 1) or
+    (FTokens[AIndex].StartOffset < FKeptTokensEnd);
 end;
 
 (* Puts the tokens of ATaken back where a read since then left others between
