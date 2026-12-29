@@ -25237,8 +25237,9 @@ await section("Memory budget: the job queue's growth stays within the limit (#36
 });
 
 // A spread copies an array in pieces, and still charges one instruction unit
-// for each value and each hole, once (#3712): a hole ends its piece, and the
-// next piece must not pay again for the values the last one paid for.
+// for each value and each hole, once (#3712), so the limit ends it as it would
+// a loop that reads them one by one. The exact counts are in
+// scripts/engine/embedding-instruction-counts-test.pas.
 await section("Instruction budget: a spread charges each value and each hole of an array once (#3712)...", async () => {
   const tmp = makeTmp();
   try {
