@@ -2029,11 +2029,7 @@ begin
   Offset := Previous.Span.OffsetAtPosition(ALine, AColumn);
   if Offset < 0 then
     Exit(TGocciaSourceSpan.Empty);
-
-  EndOffset := Previous.Span.EndOffset;
-  if EndOffset < Offset then
-    EndOffset := Offset;
-  Result := Previous.Span.InSameSource(Offset, EndOffset);
+  Result := SourceSpanFromOffset(Offset);
 end;
 
 { The span from AToken's start to the end of the last token consumed: what
@@ -2045,9 +2041,9 @@ begin
   Result := SourceSpanFromOffset(AToken.StartOffset);
 end;
 
-{ SourceSpanFromToken from the token's start offset: for a reader that parses
-  more tokens before it builds the span, and so keeps the offset rather than
-  the token, which a growing token list can move. }
+{ The span from AStartOffset to the end of the last token consumed. A reader
+  that keeps where its first token starts builds its span from that, with no
+  line and column worked out only to be turned back into an offset. }
 function TGocciaParser.SourceSpanFromOffset(
   const AStartOffset: Integer): TGocciaSourceSpan;
 var
@@ -2468,7 +2464,8 @@ const
     TGocciaExportClassDeclaration,
     TGocciaExportDefaultDeclaration,
     TGocciaEnumDeclaration,
-    TGocciaExportEnumDeclaration);
+    TGocciaExportEnumDeclaration,
+    TGocciaImportDeclaration);
   DECL_FUNCTION = Cardinal(1) shl 0;
   DECL_EXPORT_FUNCTION = Cardinal(1) shl 1;
   DECL_NAMESPACE = Cardinal(1) shl 2;
@@ -2478,6 +2475,7 @@ const
   DECL_EXPORT_DEFAULT = Cardinal(1) shl 6;
   DECL_ENUM = Cardinal(1) shl 7;
   DECL_EXPORT_ENUM = Cardinal(1) shl 8;
+  DECL_IMPORT = Cardinal(1) shl 9;
 
 procedure ValidateStatementListDeclarations(
   const ANodes: array of TGocciaASTNode;
@@ -2535,8 +2533,8 @@ begin
       // other declaration of its name, before or after it, is one too many,
       // and so is a function or class after it (TS2434). A namespace that is
       // not instantiated declares no value at all.
-      // one lookup per node class in place of a chain of `is` tests
-      // (Goccia.ClassMask): a long statement list made nine per statement
+      // the node's class, looked up in a cache by class (Goccia.ClassMask),
+      // in place of a chain of `is` tests
       DeclMask := ClassMaskOf(DeclMaskCache, DeclMaskClasses, Node);
       Namespace := nil;
       if (DeclMask and DECL_NAMESPACE) <> 0 then
@@ -17376,19 +17374,6 @@ begin
   Result.AdoptArena(Arena);
 end;
 
-threadvar   { per thread: each one fills its own, so none reads a half-written entry }
-  { thread-owned: what holds of a Pascal class, whichever engine asks }
-  TopLevelMaskCache: TClassMaskCache;
-const
-  { what ParseProgram asks of each top-level statement, by one lookup per node
-    class in place of three `is` tests per statement (Goccia.ClassMask) }
-  TopLevelMaskClasses: array[0..2] of TClass = (
-    TGocciaExportClassDeclaration,
-    TGocciaExportDefaultDeclaration,
-    TGocciaImportDeclaration);
-  TOP_LEVEL_EXPORT_CLASS_OR_DEFAULT = Cardinal(3);
-  TOP_LEVEL_IMPORT = Cardinal(4);
-
 function TGocciaParser.ParseProgram: TGocciaProgram;
 var
   Statements: TObjectList<TGocciaStatement>;
@@ -17396,7 +17381,7 @@ var
   DeclarationCount, I, Steps: Integer;
   IsModuleGoal: Boolean;
   Stmt: TGocciaStatement;
-  StmtMask: Cardinal;
+  StatementMask: Cardinal;
   SavedStrictModeActive: Boolean;
   SavedStrictModeSourceActive: Boolean;
   InDirectivePrologue: Boolean;
@@ -17448,11 +17433,12 @@ begin
         FTopLevelStatementNext := True;
         Stmt := Statement;
         Statements.Add(Stmt);
-        StmtMask := ClassMaskOf(TopLevelMaskCache, TopLevelMaskClasses, Stmt);
+        // ValidateStatementListDeclarations' cache, in place of `is` tests
+        StatementMask := ClassMaskOf(DeclMaskCache, DeclMaskClasses, Stmt);
         // `@dec export class C {}` starts with its decorators, which
         // IsModuleDeclarationStart does not look past.
         if not FModuleDeclarationStart.Found and
-           ((StmtMask and TOP_LEVEL_EXPORT_CLASS_OR_DEFAULT) <> 0) then
+           ((StatementMask and (DECL_EXPORT_CLASS or DECL_EXPORT_DEFAULT)) <> 0) then
         begin
           FModuleDeclarationStart.Found := True;
           FModuleDeclarationStart.IsImport := False;
@@ -17462,7 +17448,7 @@ begin
           FModuleDeclarationStart.EndOffset := Stmt.Span.StartOffset + 1;
         end;
         if FDetectModuleGoal and not FModuleSyntaxDetected and
-           ((StmtMask and TOP_LEVEL_EXPORT_CLASS_OR_DEFAULT) <> 0) then
+           ((StatementMask and (DECL_EXPORT_CLASS or DECL_EXPORT_DEFAULT)) <> 0) then
           FModuleSyntaxDetected := True;
         if InDirectivePrologue then
         begin
@@ -17501,8 +17487,8 @@ begin
         if Steps <= 0 then
           CheckCompileLimits(Steps);
         if IsModuleGoal or
-           ((ClassMaskOf(TopLevelMaskCache, TopLevelMaskClasses,
-              Statements[I]) and TOP_LEVEL_IMPORT) = 0) then
+           ((ClassMaskOf(DeclMaskCache, DeclMaskClasses,
+              Statements[I]) and DECL_IMPORT) = 0) then
         begin
           DeclarationNodes[DeclarationCount] := Statements[I];
           Inc(DeclarationCount);

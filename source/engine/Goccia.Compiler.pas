@@ -481,7 +481,6 @@ end;
 
 procedure PatternNames(P: TGocciaDestructuringPattern; L: TStringList); forward;
 procedure MarkNamespaceBindings(L: TList<TGocciaASTNode>); forward;
-function NamespaceOf(X: TGocciaASTNode): TGocciaNamespaceDeclaration; forward;
 
 { the threadvar through a noinline accessor: FPC 3.3.1 b3 miscompiled its plain load in CompileFunction (an
   absolute relocation; t/threads/NOTES.md) }
@@ -5002,7 +5001,9 @@ const
     TGocciaFunctionDeclaration,
     TGocciaUsingDeclaration,
     TGocciaEnumDeclaration,
-    TGocciaExportDefaultDeclaration);
+    TGocciaExportDefaultDeclaration,
+    TGocciaNamespaceDeclaration,
+    TGocciaExportNamespaceDeclaration);
 
 procedure TCompiler.HoistBlock(L: TList<TGocciaASTNode>);
 var I: Integer; N: TGocciaASTNode; VD: TGocciaVariableDeclaration; K: Integer; FD: TGocciaFunctionDeclaration;
@@ -5060,7 +5061,9 @@ begin
     begin
       { a namespace that does not merge: a lexical binding (let, as tsc's var N is assigned), uninitialized until
         the declaration runs }
-      NsD := NamespaceOf(N);
+      if (HoistMask and Cardinal(128)) <> 0 then NsD := TGocciaNamespaceDeclaration(N)
+      else if (HoistMask and Cardinal(256)) <> 0 then NsD := TGocciaExportNamespaceDeclaration(N).Declaration
+      else NsD := nil;
       if (NsD <> nil) and NsD.IsInstantiated and NsD.DeclaresBinding then
       begin
         DeclaringLexical := True;
@@ -5265,7 +5268,7 @@ begin
   for I := 0 to L.Count - 1 do
   begin
     ListStep(Steps);
-    { HoistMaskClasses' TGocciaUsingDeclaration: one cached lookup per node class in place of an `is` test }
+    { HoistMaskClasses' TGocciaUsingDeclaration, looked up in a cache by class, in place of an `is` test }
     if (ClassMaskOf(HoistMaskCache, HoistMaskClasses, L[I]) and Cardinal(16)) <> 0 then
     begin
       CompileUsingList(L, nil, True);
@@ -5569,22 +5572,15 @@ begin
       Into.Add(TGocciaNamespaceDeclaration(L[I]));
 end;
 
-threadvar
-  { thread-owned: what holds of a Pascal class, whichever engine asks }
-  NamespaceKinds: TKindCache;
-const
-  NamespaceClasses: array[0..1] of TClass = (TGocciaNamespaceDeclaration, TGocciaExportNamespaceDeclaration);
-
-{ asked of every statement of a list, several times over (MarkNamespaceBindings), so one cached lookup in place of
-  two `is` tests }
+{ asked of every statement of a list, several times over (MarkNamespaceBindings): HoistBlock's class masks, looked up
+  in a cache by class, in place of two `is` tests }
 function NamespaceOf(X: TGocciaASTNode): TGocciaNamespaceDeclaration;
+var Mask: Cardinal;
 begin
-  Result := nil;
-  if X = nil then Exit;
-  case KindOf(NamespaceKinds, NamespaceClasses, X) of
-    0: Result := TGocciaNamespaceDeclaration(X);
-    1: Result := TGocciaExportNamespaceDeclaration(X).Declaration;
-  end;
+  Mask := ClassMaskOf(HoistMaskCache, HoistMaskClasses, X);
+  if (Mask and Cardinal(128)) <> 0 then Result := TGocciaNamespaceDeclaration(X)
+  else if (Mask and Cardinal(256)) <> 0 then Result := TGocciaExportNamespaceDeclaration(X).Declaration
+  else Result := nil;
 end;
 
 { Every declaration in Group is one namespace (one name, merged): each gets what all of them export, added to what

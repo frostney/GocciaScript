@@ -14,6 +14,5 @@ ThreadStateAddOwned(VarNameKinds, SizeOf(VarNameKinds), 'Goccia.Compiler.VarName
 ThreadStateAddOwned(LexNameKinds, SizeOf(LexNameKinds), 'Goccia.Compiler.LexNameKinds');
 ThreadStateAddOwned(AnnexBKinds, SizeOf(AnnexBKinds), 'Goccia.Compiler.AnnexBKinds');
 ThreadStateAddOwned(HoistMaskCache, SizeOf(HoistMaskCache), 'Goccia.Compiler.HoistMaskCache');
-ThreadStateAddOwned(NamespaceKinds, SizeOf(NamespaceKinds), 'Goccia.Compiler.NamespaceKinds');
 ThreadStateAddOwned(StmtKinds, SizeOf(StmtKinds), 'Goccia.Compiler.StmtKinds');
 ThreadStateAddOwned(ModuleDeclKinds, SizeOf(ModuleDeclKinds), 'Goccia.Compiler.ModuleDeclKinds');
