@@ -1,0 +1,160 @@
+/*---
+description: A character class matches each of its members, however many ranges it is written with and in whatever order
+features: [RegExp, Unicode]
+---*/
+
+// ES2026 §22.2.2.9 CompileToCharSet sets no limit on a class. The compiler used
+// to hold 4,096 ranges and drop a single character past them without an error,
+// or refuse the pattern for a property past them (#3834).
+
+// Every second code point from U+4E00, so that no two members touch.
+const member = (i) => String.fromCodePoint(0x4e00 + 2 * i);
+const neighbour = (i) => String.fromCodePoint(0x4e01 + 2 * i);
+const COUNT = 6000;
+const indexes = Array.from({ length: COUNT }, (_, i) => i);
+const orders = [
+  ["ascending", (i) => i],
+  ["descending", (i) => COUNT - 1 - i],
+  // 3,571 and 6,000 share no factor, so each index appears once.
+  ["scattered", (i) => (i * 3571) % COUNT],
+];
+const flagSets = ["", "u", "v", "i", "iu", "iv"];
+
+describe("a class of 6,000 single characters", () => {
+  test.each(orders)("matches every member written %s", (_, place) => {
+    const members = indexes.map((i) => member(place(i))).join("");
+    for (const flags of flagSets) {
+      const inside = new RegExp("^[" + members + "]$", flags);
+      expect(indexes.filter((i) => !inside.test(member(i)))).toEqual([]);
+      expect(indexes.filter((i) => inside.test(neighbour(i)))).toEqual([]);
+      const outside = new RegExp("^[^" + members + "]$", flags);
+      expect(indexes.filter((i) => outside.test(member(i)))).toEqual([]);
+      expect(outside.test(neighbour(0))).toBe(true);
+    }
+  });
+
+  test("matches a member written as a range, an escape or a class escape after them", () => {
+    const members = indexes.map(member).join("");
+    for (const flags of flagSets) {
+      const pattern = new RegExp("^[" + members + "\\x61-\\x66\\d\\s]$", flags);
+      expect(["a", "c", "f", "0", "9", " "].filter((c) => !pattern.test(c))).toEqual([]);
+      expect(pattern.test("g")).toBe(false);
+    }
+  });
+
+  test("keeps the characters that case folding adds", () => {
+    const members = indexes.map(member).join("");
+    expect(new RegExp("^[" + members + "k]$", "i").test("K")).toBe(true);
+    expect(new RegExp("^[" + members + "k]$", "i").test("\u212A")).toBe(false);
+    for (const flags of ["iu", "iv"]) {
+      const pattern = new RegExp("^[" + members + "k]$", flags);
+      expect(["k", "K", "\u212A"].filter((c) => !pattern.test(c))).toEqual([]);
+    }
+  });
+});
+
+describe("a class of many properties", () => {
+  const properties =
+    "\\p{L}\\p{N}\\p{P}\\p{S}\\p{Z}\\p{M}\\p{Alphabetic}\\p{ID_Start}\\p{ID_Continue}\\p{Lowercase}\\p{Uppercase}";
+
+  test("compiles and matches in each unicode mode", () => {
+    for (const flags of ["u", "v", "iu", "iv"]) {
+      const inside = new RegExp("^[" + properties + "]$", flags);
+      expect(["a", "Z", "0", "!", "+", " ", "\u0301", "\u4E00"].filter((c) => !inside.test(c))).toEqual([]);
+      expect(inside.test("\0")).toBe(false);
+      const outside = new RegExp("^[^" + properties + "]$", flags);
+      expect(outside.test("a")).toBe(false);
+      expect(outside.test("\0")).toBe(true);
+    }
+  });
+
+  test("matches an emoji whether the emoji property stands first or last", () => {
+    const emoji = "\u{1FAF8}";
+    expect(new RegExp("^[" + properties + "\\p{RGI_Emoji}]$", "v").test(emoji)).toBe(true);
+    expect(new RegExp("^[\\p{RGI_Emoji}" + properties + "]$", "v").test(emoji)).toBe(true);
+  });
+
+  test("a property named many times is the property", () => {
+    const pattern = new RegExp("^[" + "\\p{L}\\P{L}".repeat(200) + "]$", "u");
+    expect(pattern.test("a")).toBe(true);
+    expect(pattern.test("\0")).toBe(true);
+    const letters = new RegExp("^[" + "\\p{L}".repeat(200) + "]$", "u");
+    expect(letters.test("a")).toBe(true);
+    expect(letters.test("1")).toBe(false);
+  });
+});
+
+describe("set operations on classes of 6,000 characters", () => {
+  const members = indexes.map(member).join("");
+  const even = indexes.filter((i) => i % 2 === 0).map(member).join("");
+
+  test("an intersection keeps the shared members", () => {
+    const both = new RegExp("^[[" + members + "]&&[" + even + "]]$", "v");
+    expect(indexes.filter((i) => both.test(member(i)) !== (i % 2 === 0))).toEqual([]);
+  });
+
+  test("a subtraction drops the members on its right", () => {
+    const rest = new RegExp("^[[" + members + "]--[" + even + "]]$", "v");
+    expect(indexes.filter((i) => rest.test(member(i)) !== (i % 2 === 1))).toEqual([]);
+  });
+
+  test("a chain of 3,000 subtractions drops each operand", () => {
+    const chain = indexes.filter((i) => i % 2 === 0).map((i) => "--" + member(i)).join("");
+    for (const flags of ["v", "iv"]) {
+      const rest = new RegExp("^[[" + members + "]" + chain + "]$", flags);
+      expect(indexes.filter((i) => rest.test(member(i)) !== (i % 2 === 1))).toEqual([]);
+    }
+  });
+
+  test("a complement nested in a class matches the characters outside it", () => {
+    const pattern = new RegExp("^[[^" + members + "]" + member(5) + "]$", "v");
+    expect(pattern.test(neighbour(0))).toBe(true);
+    expect(pattern.test(member(5))).toBe(true);
+    expect(pattern.test(member(6))).toBe(false);
+  });
+});
+
+test("set operations combine more than two operands", () => {
+  const matched = (source, flags = "v") => {
+    const pattern = new RegExp("^" + source + "$", flags);
+    return ["a", "b", "c", "k", "K", "\u212A", "5", "_"].filter((c) => pattern.test(c)).join("");
+  };
+  expect(matched("[\\w&&[a-c5]&&[^b]]")).toBe("ac5");
+  expect(matched("[\\w--[a-c]--\\d]")).toBe("kK_");
+  expect(matched("[\\w--[a-c]--\\d]", "iv")).toBe("kK\u212A_");
+  expect(matched("[\\w--k]", "iv")).toBe("abc5_");
+  expect(matched("[\\w&&\\P{Lowercase}&&[^_]]")).toBe("K5");
+  expect(matched("[a&&b]")).toBe("");
+  expect(matched("[[]--a]")).toBe("");
+});
+
+test("a range keeps its ends whatever number of members stands before it", () => {
+  for (const count of Array.from({ length: 70 }, (_, i) => i)) {
+    const before = indexes.slice(0, count).map(member).join("");
+    for (const flags of ["", "u"]) {
+      const pattern = new RegExp("^[" + before + "a-\\x66\\x70-t\\d]$", flags);
+      expect("abfpt05".split("").filter((c) => !pattern.test(c))).toEqual([]);
+      expect("`gou".split("").filter((c) => pattern.test(c))).toEqual([]);
+      expect(indexes.slice(0, count).filter((i) => !pattern.test(member(i)))).toEqual([]);
+    }
+  }
+});
+
+test("a class escape beside a dash makes no range without the u flag, and is an error with it", () => {
+  const matched = (source) => {
+    const pattern = new RegExp("^[" + source + "]$");
+    return ["-", "0", "9", "a", "m", "z", ":"].filter((c) => pattern.test(c)).join("");
+  };
+  expect(matched("\\d-z")).toBe("-09z");
+  expect(matched("a-\\d")).toBe("-09a");
+  expect(matched("\\x61-\\d")).toBe("-09a");
+  expect(matched("\\d-")).toBe("-09");
+  expect(matched("a-")).toBe("-a");
+  expect(matched("\\d-a-z")).toBe("-09az");
+  expect(matched("a-\\d-z")).toBe("-09az");
+  expect(matched("\\d-\\d-z")).toBe("-09z");
+  for (const source of ["[\\d-z]", "[a-\\d]", "[\\x61-\\p{L}]"]) {
+    expect(() => new RegExp(source, "u")).toThrow(SyntaxError);
+  }
+  expect(() => new RegExp("[z-\\x61]")).toThrow(SyntaxError);
+});

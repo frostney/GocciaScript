@@ -4,6 +4,9 @@ unit Goccia.RegExp.&Program;
 
 interface
 
+uses
+  Goccia.UnicodeICU;
+
 type
   TRegExpCodeArray = array of UInt32;
 
@@ -20,12 +23,8 @@ type
 
   TRegExpStringSequenceArray = array of TRegExpStringSequence;
 
-  TRegExpCharRange = record
-    Lo: Cardinal;
-    Hi: Cardinal;
-  end;
-
-  TRegExpCharRangeArray = array of TRegExpCharRange;
+  TRegExpCharRange = TUnicodePropertyRange;
+  TRegExpCharRangeArray = TUnicodePropertyRangeArray;
 
   TRegExpCharClass = record
     Ranges: TRegExpCharRangeArray;
@@ -71,8 +70,74 @@ type
   end;
 
 function RegExpProgramBytes(const AProgram: TRegExpProgram): Int64;
+// Sorts the first ACount ranges and merges those that overlap or touch, in
+// place. Ranges that are in order already are not sorted again.
+procedure NormalizeCharRanges(var ARanges: array of TRegExpCharRange;
+  var ACount: Integer);
 
 implementation
+
+procedure SwapCharRanges(var ALeft, ARight: TRegExpCharRange); inline;
+var
+  Range: TRegExpCharRange;
+begin
+  Range := ALeft;
+  ALeft := ARight;
+  ARight := Range;
+end;
+
+// Moves the range at ARoot down the heap that ends at ALast.
+procedure SiftCharRangeDown(var ARanges: array of TRegExpCharRange;
+  ARoot: Integer; const ALast: Integer);
+var
+  Child: Integer;
+begin
+  while ARoot * 2 + 1 <= ALast do
+  begin
+    Child := ARoot * 2 + 1;
+    if (Child < ALast) and (ARanges[Child].Lo < ARanges[Child + 1].Lo) then
+      Inc(Child);
+    if ARanges[ARoot].Lo >= ARanges[Child].Lo then
+      Exit;
+    SwapCharRanges(ARanges[ARoot], ARanges[Child]);
+    ARoot := Child;
+  end;
+end;
+
+procedure NormalizeCharRanges(var ARanges: array of TRegExpCharRange;
+  var ACount: Integer);
+var
+  I, Last: Integer;
+begin
+  I := 1;
+  while (I < ACount) and (ARanges[I - 1].Lo <= ARanges[I].Lo) do
+    Inc(I);
+  if I < ACount then
+  begin
+    for I := (ACount - 2) div 2 downto 0 do
+      SiftCharRangeDown(ARanges, I, ACount - 1);
+    for I := ACount - 1 downto 1 do
+    begin
+      SwapCharRanges(ARanges[0], ARanges[I]);
+      SiftCharRangeDown(ARanges, 0, I - 1);
+    end;
+  end;
+  if ACount <= 1 then
+    Exit;
+  Last := 0;
+  for I := 1 to ACount - 1 do
+    if ARanges[I].Lo <= ARanges[Last].Hi + 1 then
+    begin
+      if ARanges[I].Hi > ARanges[Last].Hi then
+        ARanges[Last].Hi := ARanges[I].Hi;
+    end
+    else
+    begin
+      Inc(Last);
+      ARanges[Last] := ARanges[I];
+    end;
+  ACount := Last + 1;
+end;
 
 function RegExpProgramBytes(const AProgram: TRegExpProgram): Int64;
 var
