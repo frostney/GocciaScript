@@ -449,6 +449,7 @@ ThreadStateAdd(GenNextNative, SizeOf(GenNextNative), 'Goccia.VM.GenNextNative');
 {$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OTplLiveTryPC, SizeOf(OTplLiveTryPC), 'Goccia.VM.OTplLiveTryPC');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OTplLiveCov, SizeOf(OTplLiveCov), 'Goccia.VM.OTplLiveCov');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OWritten, SizeOf(OWritten), 'Goccia.VM.OWritten');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OExitLive, SizeOf(OExitLive), 'Goccia.VM.OExitLive');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OInTry, SizeOf(OInTry), 'Goccia.VM.OInTry');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OInlTry, SizeOf(OInlTry), 'Goccia.VM.OInlTry');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OLeaveFbPC, SizeOf(OLeaveFbPC), 'Goccia.VM.OLeaveFbPC');{$ENDIF}
