@@ -9644,7 +9644,10 @@ begin
     LoadIdentInternal('%home', H);
   end;
   { 13.3.7.1 step 2: GetThisBinding (a ReferenceError before super()) comes before the key expression }
-  if InDerivedCtor then
+  { opGetSuper reads this from register 0. In an arrow that holds the value the arrow was called with, which nothing
+    reads: the enclosing function's this replaces it }
+  if FS.IsArrow then LoadThis(0)
+  else if InDerivedCtor then
   begin
     K := AllocReg;
     LoadThis(K);
