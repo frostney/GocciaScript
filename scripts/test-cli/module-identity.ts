@@ -151,6 +151,83 @@ export function verifyModuleIdentity() {
     assert.match(metaUrl, /^file:\/\/.*\/real\/meta\.mjs$/, linkFirst);
     assert.equal(metaResolved, metaUrl.replace(/meta\.mjs$/, "sibling.mjs"), linkFirst);
 
+    // A vi.mock specifier resolves from the test file's real path, as its imports do, so the mock applies whichever
+    // name the file is run under (#3766). An error of the factory still shows the name the run was given.
+    write("real/mocked.mjs", ["export const v = 1;"]);
+    write("real/importer.mjs", ['export { v as w } from "./mocked.mjs";']);
+    const mockTest = (path: string, mocked: string, importer: string, expected: number, ...calls: string[]) =>
+      write(path, [
+        'import { vi } from "vitest";',
+        `import { v } from "${mocked}";`,
+        `import { w } from "${importer}";`,
+        ...calls,
+        `test("mock", () => { expect([v, w]).toEqual([${expected}, ${expected}]); });`,
+      ]);
+    mockTest("real/mock.test.js", "./mocked.mjs", "./importer.mjs", 2, 'vi.mock("./mocked.mjs", () => ({ v: 2 }));');
+    for (const name of ["real", "linked"]) run(TESTRUNNER, "-P", "--no-progress", `${name}/mock.test.js`);
+    // the mocked module is matched by its file, whichever name the call and the importers use, and the last call wins
+    mockTest("mock-by-link.test.js", "./real/mocked.mjs", "./real/importer.mjs", 2,
+      'vi.mock("./linked/mocked.mjs", () => ({ v: 2 }));');
+    mockTest("mock-of-link.test.js", "./linked/mocked.mjs", "./real/importer.mjs", 2,
+      'vi.mock("./linked/mocked.mjs", () => ({ v: 3 }));', 'vi.mock("./real/mocked.mjs", () => ({ v: 2 }));');
+    mockTest("unmock-by-link.test.js", "./linked/mocked.mjs", "./real/importer.mjs", 1,
+      'vi.mock("./real/mocked.mjs", () => ({ v: 2 }));', 'vi.unmock("./linked/mocked.mjs");');
+    for (const name of ["mock-by-link", "mock-of-link", "unmock-by-link"])
+      run(TESTRUNNER, "-P", "--no-progress", `${name}.test.js`);
+    // every name reaches one record, whose factory runs once
+    write("mock-once.test.js", [
+      'import { vi } from "vitest";',
+      'import * as direct from "./real/mocked.mjs";',
+      'import * as linked from "./linked/mocked.mjs";',
+      'vi.mock("./linked/mocked.mjs", () => ({ v: (globalThis.factoryRuns = (globalThis.factoryRuns ?? 0) + 1) }));',
+      'test("mock", async () => {',
+      "  expect(direct === linked && direct === (await import(\"./linked/mocked.mjs\"))).toBe(true);",
+      "  expect([direct.v, globalThis.factoryRuns]).toEqual([1, 1]);",
+      "});",
+    ]);
+    run(TESTRUNNER, "-P", "--no-progress", "mock-once.test.js");
+    // two files whose names differ only in case are two modules, where the volume keeps such names apart
+    write("real/twin.mjs", ["export const v = 1;"]);
+    if (!existsSync(join(real, "TWIN.mjs"))) {
+      write("real/TWIN.mjs", ["export const v = 1;"]);
+      for (const mocked of ["./real/twin.mjs", "./linked/twin.mjs"]) {
+        write("mock-twin.test.js", [
+          'import { vi } from "vitest";',
+          'import { v as lower } from "./real/twin.mjs";',
+          'import { v as upper } from "./real/TWIN.mjs";',
+          'import { v as upperLinked } from "./linked/TWIN.mjs";',
+          `vi.mock("${mocked}", () => ({ v: 2 }));`,
+          'test("mock", () => { expect([lower, upper, upperLinked]).toEqual([2, 1, 1]); });',
+        ]);
+        run(TESTRUNNER, "-P", "--no-progress", "mock-twin.test.js");
+      }
+    }
+    // a hard link whose name differs only in case shares the record, and so the mock
+    if (hardLinked) {
+      mockTest("mock-hard.test.js", "./real/hard.mjs", "./hard-importer.mjs", 2,
+        'vi.mock("./real/hard.mjs", () => ({ v: 3 }));', 'vi.mock("./linked/HARD.mjs", () => ({ v: 2 }));');
+      write("hard-importer.mjs", ['export { v as w } from "./real/HARD.mjs";']);
+      write("unmock-hard.test.js", [
+        'import { vi } from "vitest";',
+        'import * as hard from "./real/hard.mjs";',
+        'vi.mock("./real/hard.mjs", () => ({ v: 2 }));',
+        'vi.unmock("./real/HARD.mjs");',
+        'test("mock", () => { expect(Object.keys(hard)).toEqual(["identity"]); });',
+      ]);
+      for (const name of ["mock-hard", "unmock-hard"]) run(TESTRUNNER, "-P", "--no-progress", `${name}.test.js`);
+    }
+    write("real/mock-throws.test.js", [
+      'import { vi } from "vitest";',
+      'import { v } from "./mocked.mjs";',
+      'vi.mock("./mocked.mjs", () => ({ v: (() => { throw new Error("factory"); })() }));',
+      'test("mock", () => { expect(v).toBe(2); });',
+    ]);
+    const mockThrows = spawnSync([resolve(TESTRUNNER), "-P", "--no-progress", "linked/mock-throws.test.js"],
+      { cwd: project, stdout: "pipe", stderr: "pipe" });
+    const mockThrowsOutput = `${mockThrows.stdout}${mockThrows.stderr}`.replaceAll("\r\n", "\n");
+    assert.equal(mockThrows.exitCode, 1, mockThrowsOutput);
+    assert.match(mockThrowsOutput, /^ {2}--> linked[\\/]mock-throws\.test\.js:3:\d+$/m, mockThrowsOutput);
+
     if (process.platform !== "win32") {
       write("real/relative.mjs", [
         'export { identity } from "./dep.mjs";',
@@ -183,6 +260,14 @@ export function verifyModuleIdentity() {
       const libOutput = run(RUNNER, "lib-main.mjs", "--unsafe-shadowrealm", "--allow-read=.");
       assert.ok(libOutput.includes("lib imports: real directory | real directory | real directory\n"), libOutput);
       assert.match(libOutput, /^lib meta: file:\/\/\S*\/fb\/lib\.mjs file:\/\/\S*\/fb\/sib\.mjs$/m, libOutput);
+
+      // So does a symlinked test file's vi.mock: it mocks the module beside the real file.
+      mockTest("fb/mock.test.js", "./sib-mock.mjs", "./sib-importer.mjs", 2,
+        'vi.mock("./sib-mock.mjs", () => ({ v: 2 }));');
+      for (const dir of ["fa", "fb"]) write(`${dir}/sib-mock.mjs`, ["export const v = 1;"]);
+      write("fb/sib-importer.mjs", ['export { v as w } from "./sib-mock.mjs";']);
+      symlinkSync(join(project, "fb", "mock.test.js"), join(project, "fa", "mock.test.js"));
+      run(TESTRUNNER, "-P", "--no-progress", "--allow-read=.", "fa/mock.test.js");
 
       // Stack traces and diagnostics name a module reached through a symlink by its real file, as import.meta does
       // and as Node does, whichever spelling loaded it first; the entry keeps the name it was run under.

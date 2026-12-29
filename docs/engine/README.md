@@ -24,7 +24,7 @@ the Web Tooling Benchmark.
 |---|---|
 | `source/engine/` | the engine: `Goccia.Core` (values, cells, shapes, GC), `Goccia.Compiler`, `Goccia.Instructions`, `Goccia.VM`, `Goccia.ObjModel` and the built-in units; `goccia.dpr` is the command-line host |
 | `source/engine/prelude/` | built-ins written in JavaScript (RegExp's spec layer, Set methods, iterator helpers, disposal, base64); compiled at start-up, snapshotted into the binary by the build |
-| `scripts/engine/` | build, gate, gcstress and wall-clock scripts; `run262.py` is the contract-4 test262 runner (its host object, `$262.js`, is `source/engine/prelude/test262host.js`) |
+| `scripts/engine/` | build, gate, gcstress and wall-clock scripts; `ci/` holds the tests the Engine workflow runs; `run262.py` is the contract-4 test262 runner (its host object, `$262.js`, is `source/engine/prelude/test262host.js`) |
 | `docs/engine/` | this file and [design.md](design.md) |
 
 ## Build
@@ -399,7 +399,7 @@ prints its console output and its failure, but no banner and no `--print` value,
 GocciaRunner also leaves the failure out.
 
 `--audit-log` opens each engine's events with `capabilities.effective`. Then come the decisions of the Function
-constructor, a ShadowRealm, `eval` and a `node_modules` grant, each at the script's call site. An event that cannot
+constructor, a ShadowRealm and a `node_modules` grant, each at the script's call site. An event that cannot
 be written ends the run past every handler with `Fatal error: capability audit delivery failed: ...`.
 
 ### FFI
@@ -763,7 +763,7 @@ holds the expected lines.
 
 `.github/workflows/engine.yml` runs part of this in CI on pull requests, each job when the pull request changes a file it reads
 ([which jobs a pull request runs](../build-system.md#which-jobs-a-pull-request-runs)), and in full on pushes to `main` and `feat/g2-**`,
-with the FPC build `toolchain.lock` pins, as the rest of CI. On Linux x86-64 three jobs build what they run: GocciaTestRunner over
+with the FPC build `toolchain.lock` pins, as the rest of CI. Its tests, except test262, stand in `scripts/engine/ci` ([Adding an engine test](../contributing/workflow.md#adding-an-engine-test)). On Linux x86-64 three jobs build what they run: GocciaTestRunner over
 `tests/` with `--heap-snapshots` and again with the JIT (`--jobs=1 --timeout=0`, so each file's hot code can reach the
 compiled tiers) and the bytecode-file round trip over `tests/`, GocciaTest262Runner over the pinned test262 twice on two runners side by side (the JIT at its default threshold, and at `GOCCIA_JIT_HOT=1`, where every run compiles what it calls), and the limits test, the HTML-like comments test, the early-errors test, the command-line options test, the `run262.py` gate test, the
 tampered bytecode-file test and a 1,000-case grammar fuzz campaign. `platform-build` builds GocciaTestRunner for
@@ -772,7 +772,7 @@ on `x86_64-darwin` both switch Spotlight indexing off right after their checkout
 On both macOS targets `platform-build` also runs `scripts/engine/limit-timer-on-time-test.pas` and
 `scripts/engine/test-deadline-end-test.pas` against the units it built ([Execution limits](#execution-limits)).
 For Linux on aarch64 and the two Windows targets it builds `scripts/engine/limit-timer-kept-test.pas`, which `platform-test` runs.
-For i386-win32 it also builds the engine and runs the `scripts/engine/regress/` scripts its step lists with a 16 KB
+For i386-win32 it also builds the engine and runs the `scripts/engine/regress/` scripts that `platform-test.sh` lists with a 16 KB
 nursery and `--gc-verify`, and `realm-setup-moves.js` again with a 4 KB nursery, which collects at calls in a realm's setup
 that a 16 KB one passes over ([#2662](https://github.com/frostney/GocciaScript/issues/2662)), since i386 orders a call's
 arguments differently and the scheduled GC-stress workflow runs on Linux x86-64 only. Any
