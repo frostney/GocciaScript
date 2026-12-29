@@ -155,6 +155,72 @@ function viaElementAfterLoop(i, p) {
   for (let k = 0; k < 4; k++) s += table[k];
   return s + table[(fresh(i), 2)];
 }
+// an instruction's register keeps its old value until the instruction's last step, its write: a value written there
+// before the instruction's last allocation would be cleared (#3733). Each binding below gets its next value on a back
+// edge, from an instruction that allocates or calls
+function viaRebinding(i) {
+  const text = "text" + i;
+  const holder = { get made() { return fresh(i); }, 7: fresh(i) };
+  const converted = { valueOf() { fresh(60); return i; }, toString() { fresh(61); return "s" + i; } };
+  const answers = new Proxy(holder, { has: () => { fresh(62); return true; }, deleteProperty: () => { fresh(63); return true; } });
+  class Kind { static [Symbol.hasInstance]() { fresh(64); return true; } }
+  let sum = 0;
+  for (let k = 0; k < 3; k++) {
+    const joined = text + k;
+    const filled = `${converted}-${k}`;
+    const made = holder.made;
+    const element = holder[k + 7] ?? made;
+    const array = [k, made.n];
+    const object = { k, array };
+    const negated = -converted;
+    const less = converted < fresh(65).n;
+    const present = k in answers;
+    const removed = delete answers[k];
+    const instance = holder instanceof Kind;
+    const pattern = /a+/g;
+    const read = () => [joined, filled, made, element, array, object];
+    sum += joined.length - text.length + filled.length - converted.toString().length + made.n + element.n + array[1];
+    sum += object.array[0] - k - negated + (present && removed && instance && pattern.global && typeof less === "boolean");
+    sum += read().length;
+  }
+  return sum;
+}
+// a closure's captures are read one by one, each making the variable's cell
+function viaManyCaptures(i) {
+  let a = i, b = 1, c = 1, d = 1, e = 1, f = 1, g = 1, h = 1, j = 1;
+  let k = 1, l = 1, m = 1, n = 1, o = 1, p = 1, q = 1, r = 1, s = 1;
+  let sum = 0;
+  for (let t = 0; t < 2; t++) {
+    const total = () => a + b + c + d + e + f + g + h + j + k + l + m + n + o + p + q + r + s;
+    sum += total();
+  }
+  return sum;
+}
+function viaHeldAcrossThrow(i) {
+  const holder = { get made() { fresh(66); throw fresh(1); } };
+  let value = fresh(i);
+  try { value = holder.made; } catch (error) { return value.n + error.n; }
+  return -1;
+}
+function* freshItems(i) { yield fresh(i); yield fresh(i + 1); fresh(67); }
+function viaLastItem(i) {
+  let last = fresh(0);
+  for (last of freshItems(i)) fresh(68);
+  return last.n;
+}
+function viaKeys(i) {
+  let sum = i;
+  for (let k = 0; k < 2; k++) for (const key in { a: fresh(k), b: k }) sum += key.length;
+  return sum;
+}
+function* delegated(i) { const kept = fresh(i); yield* freshItems(i); return kept; }
+function viaDelegation(i) {
+  let sum = 0;
+  for (const item of delegated(i)) sum += item.n;
+  const steps = delegated(i);
+  sum += steps.next().value.n + steps.next().value.n + steps.next().value.n;
+  return sum;
+}
 const plainTable = { table: [10, 20, 30, 40] };
 const typedTable = { table: new Int32Array([10, 20, 30, 40]) };
 
@@ -181,6 +247,12 @@ for (let i = 0; i < TURNS; i++) {
   check(viaCapturedGenerator(i), 2 * i + 1, "generator with a captured local");
   check(viaElementAfterLoop(i, plainTable), 130, "an array's element after a loop");
   check(viaElementAfterLoop(i, typedTable), 130, "a typed array's element after a loop");
+  check(viaRebinding(i), 3 * (1 + 2 + 3 * i + i + 1 + 6), "rebinding");
+  check(viaManyCaptures(i), 2 * (i + 17), "many captures");
+  check(viaHeldAcrossThrow(i), i + 1, "a value held across a throw");
+  check(viaLastItem(i), i + 1, "a loop's last item");
+  check(viaKeys(i), i + 4, "for-in");
+  check(viaDelegation(i), 5 * i + 2, "yield*");
 }
 Promise.resolve().then(() => Promise.resolve()).then(() => {
   check(asyncSum, (TURNS * (TURNS - 1)) / 2, "await");

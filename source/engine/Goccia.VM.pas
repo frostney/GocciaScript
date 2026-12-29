@@ -11207,7 +11207,8 @@ begin
   Result := Int32(L);
 end;
 
-{ FastLoop's opClosure (as Execute's): the closure of the running frame's child template Idx in R[A] }
+{ opClosure, in every tier: the closure of the running frame's child template Idx in R[A], which holds its old value
+  until the closure is made (Goccia.GCLive.inc's last writes) }
 procedure XFastClosure(Fr: PFrame; R: PValue; A: NativeInt; Idx: Integer); noinline;
 var T: PFuncTemplate; NP, J, NP2: Integer; Ups: PValueArray; V: TValue; O: PObj; Shape: PShape;
 begin
@@ -11261,20 +11262,21 @@ begin
   begin
     Ups := NewValueArray(NP);
     Ups^.Len := NP;
-    R[A] := MkPtr(Ups);   { keep it rooted while upvalues allocate }
+    PushRoot(MkPtr(Ups));   { while upvalues allocate }
     for J := 0 to NP - 1 do
     begin
       NP2 := GCMinorCount;
       if T^.Upvals[J].FromParentLocal then V := FindOrOpenUpval(Fr^.Base + T^.Upvals[J].Index)
       else V := PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[T^.Upvals[J].Index];
-      if GCVerify and not NurseryCellOK(R[A]) then
+      if GCVerify and not NurseryCellOK(RootAt(TempTop - 1)) then
       begin
         XReportBadUps(J, NP2, Fr^.Base + A, Fr^.Base, Fr^.Tpl);
         StopOnEngineCheck('captured register');
       end;
-      ValueArrayStore(PValueArray(PtrOf(R[A])), J, V);
+      ValueArrayStore(PValueArray(PtrOf(RootAt(TempTop - 1))), J, V);
     end;
-    O := NewClosure(T, R[A]);
+    O := NewClosure(T, RootAt(TempTop - 1));
+    PopRoots(1);
   end
   else
     O := NewClosure(T, VUndefined);
@@ -13498,33 +13500,7 @@ LReload:
           end;
         end;
 
-      opClosure:
-        begin
-          T := Tpl^.Children[I shr 40];
-          NP := Length(T^.Upvals);
-          if NP > 0 then
-          begin
-            Ups := NewValueArray(NP);
-            Ups^.Len := NP;
-            R[A] := MkPtr(Ups);   { keep it rooted while upvalues allocate }
-            for J := 0 to NP - 1 do
-            begin
-              NP2 := GCMinorCount;
-              if T^.Upvals[J].FromParentLocal then V := FindOrOpenUpval(Fr^.Base + T^.Upvals[J].Index)
-              else V := PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[T^.Upvals[J].Index];
-              if GCVerify and not NurseryCellOK(R[A]) then
-              begin
-                XReportBadUps(J, NP2, Fr^.Base + A, Fr^.Base, Tpl);
-                StopOnEngineCheck('captured register');
-              end;
-              ValueArrayStore(PValueArray(PtrOf(R[A])), J, V);
-            end;
-            O := NewClosure(T, R[A]);
-          end
-          else
-            O := NewClosure(T, VUndefined);
-          R[A] := MkPtr(O);
-        end;
+      opClosure: XFastClosure(Fr, R, A, I shr 40);
       opClassSetup:
         begin
           Fr^.PC := PC;
