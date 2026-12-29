@@ -13,7 +13,7 @@
   const MODULE_ONLY = mode === 'module-only';
   const { Date, Error, String } = G;
   const defineProperty = Object.defineProperty, getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
-  const setPrototypeOf = Object.setPrototypeOf, apply = Reflect.apply;
+  const getPrototypeOf = Object.getPrototypeOf, setPrototypeOf = Object.setPrototypeOf, apply = Reflect.apply;
   const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);
   const hasOwn = uncurryThis(Object.prototype.hasOwnProperty);
   const DatePrototypeGetTime = uncurryThis(Date.prototype.getTime);
@@ -65,48 +65,61 @@
     // for chaining is this shim
     const timers = makeTimers();
 
-    // vi.fn and vi.spyOn are the registry Vitest drains in clearAllMocks, resetAllMocks and restoreAllMocks, so
-    // registration happens here rather than inside `mock` and `spyOn` themselves: those are also GocciaScript globals,
-    // and a suite that never touches `vi` should not pay for a registry it cannot drain
-    const createdMocks = [], createdSpies = [];
+    // what vi.fn and vi.spyOn register, as Vitest 4.1.10 does (@vitest/spy): every mock, spies included, for
+    // clearAllMocks and resetAllMocks, which reach it for as long as the file runs, and what each spy put aside, for
+    // the next restoreAllMocks alone. Registration happens here rather than inside `mock` and `spyOn` themselves:
+    // those are also GocciaScript globals, and a suite that never touches `vi` should not pay for a registry it cannot
+    // drain
+    const createdMocks = [], displaced = [];
     const registerMock = (...args) => {
       const created = apply(mock, undefined, args);
       append(createdMocks, created);
       return created;
     };
-    // the spy records the descriptor it displaced, because restoreAllMocks puts that descriptor back without touching
-    // the recorded calls. Calling mockRestore() there instead would clear them, which is what the direct member does
-    // and the bulk one does not
+    // the function that a spy on target[key] would wrap
+    const spiedUpon = (target, key, access) => {
+      if (access !== 'get' && access !== 'set') return target[key];
+      for (let object = target; object !== null; object = getPrototypeOf(object)) {
+        const found = getOwnPropertyDescriptor(object, key);
+        if (found !== undefined) return setPrototypeOf(found, null)[access];
+      }
+    };
+    // a method that is a mock already stays the mock it is, as in Vitest, so no spy ever covers another. Otherwise the
+    // descriptor the spy displaced is recorded, because restoreAllMocks puts it back without touching the recorded
+    // calls. Calling mockRestore() there instead would clear them, which is what the direct member does and the bulk
+    // one does not
     const registerSpy = (target, key, ...rest) => {
       const previous = getOwnPropertyDescriptor(target, key);
       if (previous !== undefined) setPrototypeOf(previous, null);
+      const current = spiedUpon(target, key, rest[0]);
+      if (isMock(current)) return current;
       const args = [target, key];
       for (let i = 0; i < rest.length; i++) append(args, rest[i]);
       const created = apply(spyOn, undefined, args);
-      append(createdSpies, { mock: created, target, key, previous });
+      append(createdMocks, created);
+      append(displaced, { target, key, previous });
       return created;
     };
     // Vitest semantics: clear drops recorded calls, reset also drops the implementations added after creation, and
     // restore reverts a spy to the method it replaced while leaving bare vi.fn mocks alone
     const clearAllMocks = () => {
       for (let i = 0; i < createdMocks.length; i++) createdMocks[i].mockClear();
-      for (let i = 0; i < createdSpies.length; i++) createdSpies[i].mock.mockClear();
       return vi;
     };
     const resetAllMocks = () => {
       for (let i = 0; i < createdMocks.length; i++) createdMocks[i].mockReset();
-      for (let i = 0; i < createdSpies.length; i++) createdSpies[i].mock.mockReset();
       return vi;
     };
     // descriptor-only, and deliberately not mock.mockRestore(): the bulk member reverts the target and leaves the spy
-    // reporting the calls it recorded, so a suite can still assert on them afterwards. The spies stay registered, as
-    // they do in Vitest, so a later clearAllMocks still reaches that history
+    // reporting the calls it recorded, so a suite can still assert on them afterwards. A spy is restored once: what the
+    // file puts in the method's place after that stays
     const restoreAllMocks = () => {
-      for (let i = 0; i < createdSpies.length; i++) {
-        const { target, key, previous } = createdSpies[i];
+      for (let i = 0; i < displaced.length; i++) {
+        const { target, key, previous } = displaced[i];
         if (previous !== undefined) defineProperty(target, key, previous);
         else delete target[key];
       }
+      displaced.length = 0;
       return vi;
     };
 

@@ -723,11 +723,11 @@ Further divergences from Vitest worth knowing:
 
 | Member | Status |
 |---|---|
-| `vi.fn`, `vi.spyOn` | Supported — the engine's `mock` and `spyOn`, registered so the bulk members below can drain them |
+| `vi.fn`, `vi.spyOn` | Supported — the engine's `mock` and `spyOn`, registered so the bulk members below can drain them; `vi.spyOn` on a method that is a mock already returns that mock |
 | `vi.mocked`, `vi.isMockFunction`, `vi.defineHelper` | Supported, as in Vitest; a `defineHelper` helper's failure keeps its own stack, where Vitest's points at the caller |
 | `vi.stubGlobal`, `vi.unstubAllGlobals` | Supported |
 | `vi.stubEnv`, `vi.unstubAllEnvs` | Supported, over an injected `process.env` |
-| `vi.clearAllMocks`, `vi.resetAllMocks`, `vi.restoreAllMocks` | Supported |
+| `vi.clearAllMocks`, `vi.resetAllMocks`, `vi.restoreAllMocks` | Supported — `restoreAllMocks` restores each spy once and keeps its recorded calls, and the other two still reach it afterwards |
 | The fake-timer family | Supported — see [Fake timers](#fake-timers) |
 | `vi.waitFor`, `vi.waitUntil` | Throws — async polling, which needs a suspension point |
 | `vi.hoisted` | Throws |

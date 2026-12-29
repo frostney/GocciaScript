@@ -26,6 +26,51 @@ describe("mock semantics (vitest-documented behavior)", () => {
     s.mockRestore();
     expect(o.f()).toBe("orig");
   });
+  test("a spied method spied on again keeps its spy, and restoreAllMocks its original", () => {
+    const f = () => "orig";
+    const o = { f };
+    const s = vi.spyOn(o, "f").mockReturnValue("one");
+    expect(vi.spyOn(o, "f").mockReturnValue("two")).toBe(s);
+    expect(o.f()).toBe("two");
+    vi.restoreAllMocks();
+    expect(o.f).toBe(f);
+    expect(s).toHaveBeenCalledTimes(1);
+  });
+  test("restoreAllMocks restores a spy once, and clearAllMocks and resetAllMocks still reach it", () => {
+    const o = { f: () => "orig" };
+    const s = vi.spyOn(o, "f").mockReturnValue("fake");
+    o.f();
+    vi.restoreAllMocks();
+    o.f = () => "replaced since";
+    vi.restoreAllMocks();
+    expect(o.f()).toBe("replaced since");
+    expect(s).toHaveBeenCalledTimes(1);
+    vi.clearAllMocks();
+    expect(s).toHaveBeenCalledTimes(0);
+    expect(s()).toBe("fake");
+    vi.resetAllMocks();
+    expect(s()).toBe("orig");
+  });
+  test("restoreAllMocks restores spies in the order they were made", () => {
+    const o = { f: () => "orig" };
+    vi.spyOn(o, "f").mockRestore();
+    const replaced = () => "replaced";
+    o.f = replaced;
+    vi.spyOn(o, "f");
+    vi.restoreAllMocks();
+    expect(o.f).toBe(replaced);
+  });
+  test("a spy on an accessor, an inherited method or a mock keeps the mock there is", () => {
+    const o = { get size() { return 1; }, bare: vi.fn() };
+    const size = vi.spyOn(o, "size", "get");
+    expect(vi.spyOn(o, "size", "get")).toBe(size);
+    expect(vi.spyOn(o, "bare")).toBe(o.bare);
+    const inheriting = Object.create({ f: () => "orig" });
+    const s = vi.spyOn(Object.getPrototypeOf(inheriting), "f");
+    expect(vi.spyOn(inheriting, "f")).toBe(s);
+    expect(Object.keys(inheriting)).toEqual([]);
+    vi.restoreAllMocks();
+  });
   test("asymmetric matcher inside toHaveBeenCalledWith", () => {
     const m = vi.fn();
     m({ id: "abc", n: 7 });
