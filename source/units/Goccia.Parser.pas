@@ -890,6 +890,8 @@ type
     // What each scan for the end of an AssignmentExpression found, for the
     // probes after it (SkipAssignmentExpressionForProbe, KnownColonRun).
     FProbeEnds: TGocciaProbeEnds;
+    // Set while ReturnTypedArrowClosesConsequents counts the ':' after a body.
+    FCountsBodyColons: Boolean;
     // By the source offset of the ':' (SplitReturnTypeEnd).
     FSplitReads: TGocciaSplitReads;
     // Each `:` that a scan met whose meaning it guessed (TScanSplit), so that
@@ -1399,6 +1401,7 @@ type
       const ACount: Integer);
     procedure NoteTypeLookback(const AIndex: Integer); {$IFDEF FPC}inline;{$ENDIF}
     function KnownColonRun(const AKey: Integer; out AComplete: Boolean): Integer;
+    procedure BreakRead;
     procedure EnterConsequentFunction;
     procedure InitConsequentScanState(out AState: TScanLexicalState;
       const AIsAsync: Boolean);
@@ -18288,7 +18291,10 @@ function TGocciaParser.ReturnTypedArrowClosesConsequents(
 var
   I: Integer;
   ArrowIndex, Run: Integer;
+  SavedDepth, SavedGroupStart, SavedKeysScanned: Integer;
+  SavedBracketTop, SavedRecordableFrom: Integer;
   RunComplete, OuterRefused: Boolean;
+  SavedUncounted, SavedTypeRead, SavedArrowTypeRead: Boolean;
   BodyLexer: TGocciaLexerCheckpoint;
   RowState: TScanLexicalState;
   Read: TGocciaSplitRead;
@@ -18334,46 +18340,82 @@ begin
   ArrowIndex := FCurrent;
   if Assigned(FLexer) then
     BodyLexer := FLexer.CreateCheckpoint;
+  SavedDepth := FNestingDepth;
+  SavedGroupStart := FScannedGroupStart;
+  SavedKeysScanned := FKeysScanned;
+  SavedBracketTop := FScanBracketTop;
+  SavedRecordableFrom := FScanRecordableFrom;
+  SavedUncounted := FProbeUncounted;
+  SavedTypeRead := FTypeReadActive;
+  SavedArrowTypeRead := FArrowReturnTypeRead;
   OuterRefused := FProbeRefused;
   FProbeRefused := False;
   try
-    Advance; // '=>'
-    // The scans in a row go on with one state: a `:` that ends one may begin a
-    // return type instead, whose arrow function the next scan then reads
-    // (`c ? (x): T => async (): U => await y : z`).
-    InitConsequentScanState(RowState, AIsAsync);
-    SkipAssignmentExpressionForProbe(False, nil, @RowState); // the arrow's body
-    Result := True;
-    for I := 1 to FConditionalConsequentDepth do
-    begin
-      if not CheckWithLexicalGoal(gttColon, glgInputElementDiv) then
-        Exit(False);
-      AdvanceScanLexicalState(RowState, gttColon);
-      Advance; // ':'
-      if I < FConditionalConsequentDepth then
-        // that conditional's alternate
-        SkipAssignmentExpressionForProbe(False, nil, @RowState);
-    end;
-    // Read on over the alternates that follow, for the probes in this body and
-    // in them: each finds its ':' in what these scans found.
     try
-      repeat
-        SkipAssignmentExpressionForProbe(False, nil, @RowState);
+      FCountsBodyColons := True;
+      Advance; // '=>'
+      // The scans in a row go on with one state: a `:` that ends one may begin a
+      // return type instead, whose arrow function the next scan then reads
+      // (`c ? (x): T => async (): U => await y : z`).
+      InitConsequentScanState(RowState, AIsAsync);
+      SkipAssignmentExpressionForProbe(False, nil, @RowState); // the arrow's body
+      Result := True;
+      for I := 1 to FConditionalConsequentDepth do
+      begin
         if not CheckWithLexicalGoal(gttColon, glgInputElementDiv) then
-          Break;
+          Exit(False);
         AdvanceScanLexicalState(RowState, gttColon);
-        Advance;
-      until False;
+        Advance; // ':'
+        if I < FConditionalConsequentDepth then
+          // that conditional's alternate
+          SkipAssignmentExpressionForProbe(False, nil, @RowState);
+      end;
+      FCountsBodyColons := False;
+      // Read on over the alternates that follow, for the probes in this body and
+      // in them: each finds its ':' in what these scans found.
+      try
+        repeat
+          SkipAssignmentExpressionForProbe(False, nil, @RowState);
+          if not CheckWithLexicalGoal(gttColon, glgInputElementDiv) then
+            Break;
+          AdvanceScanLexicalState(RowState, gttColon);
+          Advance;
+        until False;
+      except
+        on E: TGocciaLexerError do
+          ;
+      end;
     except
-      on E: TGocciaLexerError do
-        ;
+      // What does not read as an arrow function is none.
+      on EGocciaLookBroken do
+      begin
+        Result := False;
+        FNestingDepth := SavedDepth;
+        FScannedGroupStart := SavedGroupStart;
+        FKeysScanned := SavedKeysScanned;
+        FScanBracketTop := SavedBracketTop;
+        FScanRecordableFrom := SavedRecordableFrom;
+        FProbeUncounted := SavedUncounted;
+        FTypeReadActive := SavedTypeRead;
+        FArrowReturnTypeRead := SavedArrowTypeRead;
+      end;
     end;
   finally
+    FCountsBodyColons := False;
     FProbeRefused := OuterRefused;
     FCurrent := ArrowIndex;
     if Assigned(FLexer) then
       FLexer.RestoreCheckpoint(BodyLexer);
   end;
+end;
+
+// Says that no expression holds the token at the cursor of a scan, which ends
+// the look it stands in, and the count of the ':' after an arrow function's body
+// (ReturnTypedArrowClosesConsequents).
+procedure TGocciaParser.BreakRead;
+begin
+  if FLookTemplate.InLook or FCountsBodyColons then
+    raise EGocciaLookBroken.Create('');
 end;
 
 // How many ':' end the scans in a row from the scan that starts after the
@@ -19436,7 +19478,7 @@ var
       Broken := False;
     end;
     if Broken then
-      raise EGocciaLookBroken.Create('');
+      BreakRead;
   end;
 
   function SkipClassHead: Boolean; forward;
@@ -19480,9 +19522,9 @@ var
               ReachedEnd := True;
               Exit;
             end;
-            if FLookTemplate.InLook and (Peek.TokenType in
-                 [gttRightParen, gttRightBracket, gttSemicolon]) then
-              raise EGocciaLookBroken.Create('');
+            if Peek.TokenType in
+                 [gttRightParen, gttRightBracket, gttSemicolon] then
+              BreakRead;
             AdvanceScanLexicalState(RowState,
               PeekWithLexicalGoal(glgInputElementDiv).TokenType);
             Advance;
@@ -19964,8 +20006,7 @@ begin
       end;
       if ReachedEnd then
         Continue;
-      if FLookTemplate.InLook then
-        CheckLook;
+      CheckLook;
       if HeadResumed then
       begin
         HeadResumed := False;

@@ -19059,6 +19059,19 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
         throw new Error(`${JSON.stringify(source)} should run, got exit ${ran.exitCode} ${JSON.stringify(ran.json.error ?? ran.json.output)}`);
     }
 
+    // In a Script `await` can be a name. `c ? async(x) : y => await / 2` then calls
+    // `async`: read as an async arrow function's operator, `await` would take a
+    // regular expression up to the '/' in the string or template after it, and
+    // an operand right after that, before a ':', is none of an expression.
+    writeFileSync(path, `const c = 1, y = 9, async = (x) => x, await = 4;
+console.log((c ? async(3) : y => await / 2) + "/ 2:", [(0 ? async(c) : y => await / 2)][0](1) + \`/ y:\`);
+const f = (p = c ? async(y) : y => await / 2 + "/ 2:") => p;
+console.log((c ? async(y) : (y) => [await / 2]) + "/ [)] 2:", c ? async(c) : y => await / 2 + "/ 2:", f());
+`);
+    const named = runLoaderJson("", [path]);
+    if (named.exitCode !== 0 || normalizeLineEndings(named.json.output) !== "3/ 2: 2/ y:\n9/ [)] 2: 1 9\n")
+      throw new Error(`a call of 'async' before a division of the name 'await' should run, got exit ${named.exitCode} ${JSON.stringify(named.json.error ?? named.json.output)}`);
+
     // A key that is broken deep inside a nest is refused at every depth. One
     // nested past the depth limit cannot be read, so a list that holds it is
     // refused too; under the limit the list was taken and the key ran.
