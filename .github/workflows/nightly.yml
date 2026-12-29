@@ -24,8 +24,8 @@ name: Nightly
 # nightly-workflows/<the directory's tree SHA>, at every commit that changes
 # them, and a commit is a candidate when main or such a branch has its workflow
 # files. If main changes them again before `keep` has run, and no other branch
-# has the old ones, GitHub refuses the branch too: that run fails, and only that
-# commit's build is passed over. A push with the job token starts no workflow.
+# has the old ones, GitHub refuses the branch too: that run fails, and the builds
+# with those files are passed over. A push with the job token starts no workflow.
 #
 # "Run workflow" publishes the newest passing build at once, without asking
 # whether it is ahead of the last nightly.
