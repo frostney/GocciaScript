@@ -812,7 +812,7 @@ end;
   inlined callee's frame, reads from each PC on): an instruction not known here reads every register; the
   parameters and the registers closures capture are live throughout }
 function OTplLiveOf(T: PFuncTemplate; Off: Integer): TQWordArr;
-var N, PC, W, R1, R2, NR, WF, WT, K, B: Integer; I: QWord; Op: TOp; Changed, AllIn: Boolean; Cur, Always, Gen, Kill: array of QWord;
+var N, PC, W, R1, R2, NR, WF, WT, K, B: Integer; I: QWord; Op: TOp; Changed, AllIn: Boolean; Cur, HCur, Always, Gen, Kill: array of QWord;
   ERd: array[0..63] of Integer; HT, HA, TryPC, S1, S2: array of Integer; Cov: TOBoolArr; All: array of Boolean;
   procedure SetBit(R: Integer);
   begin
@@ -833,17 +833,17 @@ var N, PC, W, R1, R2, NR, WF, WT, K, B: Integer; I: QWord; Op: TOp; Changed, All
     if (P < 0) or (P > N) then begin for J := 0 to OLiveW - 1 do Cur[J] := not QWord(0); Exit; end;
     for J := 0 to OLiveW - 1 do Cur[J] := Cur[J] or Result[P * OLiveW + J];
   end;
-  { a handler's target P: what it reads but its exception register E (the throw writes that one) }
+  { into HCur, a handler's target P: what it reads but its exception register E (the throw writes that one) }
   procedure OrHandler(P, E: Integer);
   var J: Integer; M: QWord;
   begin
-    if (P < 0) or (P > N) then begin for J := 0 to OLiveW - 1 do Cur[J] := not QWord(0); Exit; end;
+    if (P < 0) or (P > N) then begin for J := 0 to OLiveW - 1 do HCur[J] := not QWord(0); Exit; end;
     Inc(E, Off);
     for J := 0 to OLiveW - 1 do
     begin
       M := Result[P * OLiveW + J];
       if (E >= 0) and (E < ORegs) and (E shr 6 = J) then M := M and not (QWord(1) shl (E and 63));
-      Cur[J] := Cur[J] or M;
+      HCur[J] := HCur[J] or M;
     end;
   end;
 begin
@@ -852,6 +852,7 @@ begin
   FillChar(Result[0], Length(Result) * 8, 0);
   for W := 0 to OLiveW - 1 do Result[N * OLiveW + W] := not QWord(0);
   SetLength(Cur, OLiveW);
+  SetLength(HCur, OLiveW);
   SetLength(Always, OLiveW);
   for W := 0 to OLiveW - 1 do Always[W] := 0;
   { (the parameters and captured registers: SetBit into Gen's row 0 of a one-row scratch, copied to Always) }
@@ -938,10 +939,12 @@ begin
     Changed := False;
     for PC := N - 1 downto 0 do
     begin
-      for W := 0 to OLiveW - 1 do Cur[W] := 0;
+      for W := 0 to OLiveW - 1 do begin Cur[W] := 0; HCur[W] := 0; end;
       { live out }
       OrFrom(S1[PC]);
       OrFrom(S2[PC]);
+      { a throw reaches a handler before the instruction's writes: what the handlers read is live before it even
+        when it writes that register itself }
       for K := 0 to High(HT) do if Cov[K * (N + 1) + PC] then OrHandler(HT[K], HA[K]);
       { live in }
       AllIn := All[PC];
@@ -950,7 +953,7 @@ begin
       begin
         if AllIn then Cur[W] := not QWord(0)
         else Cur[W] := (Cur[W] and not Kill[B + W]) or Gen[B + W];
-        Cur[W] := Cur[W] or Always[W];
+        Cur[W] := Cur[W] or HCur[W] or Always[W];
         if Result[B + W] <> Cur[W] then
         begin
           Result[B + W] := Cur[W];

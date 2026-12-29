@@ -1,8 +1,9 @@
-// a loop compiled inside an inner catch or finally block that throws to an outer handler: the outer handler reads
-// the locals the loop wrote last (#3737). The locals below are read in the outer handler only, after a throw from
-// an embedded property read, from an inlined callee and after a guard's exit to the baseline, one to three
-// handlers deep, in functions and generators. inFinally (a finally block entered without a throw is no handler) and
-// tryInCatch (its region ends at the loop's try) gave the right values before too: they are here for the other side
+// a throw from optimized code gives the handler the value every local has then (#3737). First a loop inside an inner
+// catch or finally block that throws to an outer handler, one to three handlers deep, in functions and generators:
+// the locals are read in the outer handler only, after a throw from an embedded property read, from an inlined callee
+// and after a guard's exit to the baseline. inFinally (a finally block entered without a throw is no handler) and
+// tryInCatch (its region ends at the loop's try) gave the right values before too: they are here for the other side.
+// Then a read that throws and writes the local itself, in a plain try too
 let bad = 0;
 function check(what, got, want) { if (!Object.is(got, want)) { bad++; console.log('FAIL', what, got, want); } }
 const ok = { x: { y: 1 } }, no = { x: null };
@@ -86,6 +87,40 @@ function leaves(n, o, v) {
   } catch (e) { return acc + ':' + t + ':' + last; }
   return -1;
 }
+// the read that throws also writes the local: the handler reads what the loop gave it before
+function assignInCatch(n, o) {
+  let a = 0;
+  try {
+    try { throw 1; } catch (e) {
+      for (let i = 0; i < n; i++) { a = i + 1; const p = i === n - 1 ? o.x : ok.x; a = p.y; }
+    }
+  } catch (e) { return a; }
+  return -1;
+}
+function assignInFinally(n, o) {
+  let a = 0;
+  try {
+    try { throw 1; } finally {
+      for (let i = 0; i < n; i++) { a = i + 1; const p = i === n - 1 ? o.x : ok.x; a = p.y; }
+    }
+  } catch (e) { return a; }
+}
+function assignInTry(n, o) {
+  let a = 0;
+  try {
+    for (let i = 0; i < n; i++) { a = i + 1; const p = i === n - 1 ? o.x : ok.x; a = p.y; }
+  } catch (e) { return a; }
+  return -1;
+}
+function assignFromCallee(n, o) {
+  let a = 0;
+  try {
+    try { throw 1; } catch (e) {
+      for (let i = 0; i < n; i++) { a = i + 1; a = read(i === n - 1 ? o : ok, i); }
+    }
+  } catch (e) { return a; }
+  return -1;
+}
 function* gen(n, o) {
   let acc = 0;
   try {
@@ -103,6 +138,8 @@ const cases = [
   ['kinds', kinds, n => (sum(n) + 0.5) + ':s' + (n - 1) + ':' + (n - 1)], ['callee', callee, sum],
   ['leaves', leaves, n => sum(n) + ':a' + (n - 1) + ':' + (n - 1), 'a'],
   ['generator', (n, o) => gen(n, o).next().value, sum],
+  ['assigned in catch', assignInCatch, n => n], ['assigned in finally', assignInFinally, n => n],
+  ['assigned in try', assignInTry, n => n], ['assigned from a callee', assignFromCallee, n => n],
 ];
 for (const [name, f, want, v] of cases) {
   for (let k = 0; k < 400; k++) f(50 + (k % 7), ok, 1);
