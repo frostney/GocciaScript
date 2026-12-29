@@ -10211,6 +10211,14 @@ var Save, O, K, V, R, J: Integer; A: TGocciaAssignmentExpression; PA: TGocciaPro
       end;
     end;
   end;
+  { Dest is a variable's own register (y = o.p = v, let y = (y = 1)): E's store can throw or run code that reads the
+    variable, which still has its old value or its hole then, so the value reaches Dest after the store }
+  procedure ToVariableLast;
+  begin
+    V := AllocReg;
+    CompileAssign(E, V);
+    Emit(Ins(opMov, Dest, V, 0));
+  end;
 begin
   Save := FS.FreeReg;
   Discard := TopDiscard;
@@ -10231,6 +10239,7 @@ begin
       else ExprTo(A.Value, R);
       if (Dest <> R) and not Discard then Emit(Ins(opMov, Dest, R, 0));
     end
+    else if IsVarReg(Dest) then ToVariableLast
     else if (WithsFor(A.Name, WithIdxScratch) > 0) or (not PureRead(A.Value) and IsGlobalRef(A.Name)) then
     begin
       { a namespace's export is tsc's N.x = ..., a property assignment that names no function }
@@ -10239,15 +10248,6 @@ begin
       ResolveName(A.Name, AssignTargetNode(A), Rf);
       CompileFieldValue(A.Value, Dest, AName);
       StoreIdentRef(A.Name, Rf, Dest);
-    end
-    else if ResolveLocal(FS, A.Name, R) and (R = Dest) then
-    begin
-      { the binding's own register as the destination (let y = (y = 1)): the value goes elsewhere first, so the
-        store's TDZ check still sees the hole }
-      V := AllocReg;
-      CompileFieldValue(A.Value, V, AName);
-      StoreIdent(A.Name, V, False, AssignTargetNode(A));
-      Emit(Ins(opMov, Dest, V, 0));
     end
     else
     begin
@@ -10267,6 +10267,9 @@ begin
     CA := TGocciaComputedPropertyAssignmentExpression(E);
     EmitSuperSet('', CA.PropertyExpression, CA.Value, Dest, CA.ObjectExpr);
   end
+  else if IsVarReg(Dest) and ((E is TGocciaPropertyAssignmentExpression) or
+          (E is TGocciaComputedPropertyAssignmentExpression) or (E is TGocciaPrivatePropertyAssignmentExpression)) then
+    ToVariableLast
   else if E is TGocciaPropertyAssignmentExpression then
   begin
     { the base is read before the value: a local's own register only when the value cannot run code that
@@ -10479,8 +10482,8 @@ begin
         Emit(Ins(opIncI, R, R, Delta));
         if (Dest <> R) and not Discard then Emit(Ins(opMov, Dest, R, 0));
       end
-      { x = x++: the old value is what x gets, and nothing reads x between the update and that store, so the new
-        value is not made }
+      { x = x++: the old value is what x gets, and nothing reads x before it does (a store in between, as in
+        x = o.p = x++, takes the value in a register of its own), so the new value is not made }
       else if Dest = R then Emit(Ins(opToNumeric, R, R, 0))
       else
       begin

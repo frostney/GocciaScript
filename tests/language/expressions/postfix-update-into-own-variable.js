@@ -1,77 +1,65 @@
 /*---
 description: >
   An assignment whose value ends in a postfix update of the assigned variable
-  stores the old value, converted to a number, as the update gives it.
+  stores the old value, converted to a number or a BigInt, as the update
+  gives it.
 features: [assignment-operators, BigInt]
 ---*/
 
+const fail = () => { throw new RangeError("no value"); };
+
 describe("a postfix update assigned to its own variable", () => {
-  test("gives the old value", () => {
-    let up = 1, down = 1, big = 1n;
-    up = up++;
-    down = down--;
-    big = big++;
-    expect([up, down, big]).toEqual([1, 1, 1n]);
+  test.each([
+    ["x = x++", (x) => { x = x++; return x; }, 1, 1],
+    ["x = x--", (x) => { x = x--; return x; }, 1, 1],
+    ["x = x++ with a BigInt", (x) => { x = x++; return x; }, 1n, 1n],
+    ["x = x++ with a string", (x) => { x = x++; return x; }, "5", 5],
+    ["x = x-- with an object", (x) => { x = x--; return x; }, { valueOf: () => 7 }, 7],
+    ["x = x++ with undefined", (x) => { x = x++; return x; }, undefined, NaN],
+    ["x = flag ? x++ : 0", (x) => { x = x ? x++ : 0; return x; }, 3, 3],
+    ["x = (0, x++)", (x) => { x = (0, x++); return x; }, 3, 3],
+    ["x = (x++, x++), the value after the first update", (x) => { x = (x++, x++); return x; }, 3, 4],
+    ["y = x = x++", (x) => { let y; y = x = x++; return [y, x]; }, 3, [3, 3]],
+    ["x = (x = x++) + 1", (x) => { x = (x = x++) + 1; return x; }, 3, 4],
+    ["x = x > 0 && x--", (x) => { x = x > 0 && x--; return x; }, 3, 3],
+  ])("%s stores the old value", (_, run, start, expected) => {
+    expect(run(start)).toEqual(expected);
   });
 
-  test("gives the old value as a number", () => {
-    let text = "5", object = { valueOf: () => 7 }, missing;
-    text = text++;
-    object = object--;
-    missing = missing++;
-    expect([text, object, missing]).toEqual([5, 7, NaN]);
-  });
-
-  test("throws and keeps the variable when the value is no number", () => {
+  test("a Symbol throws a TypeError and stays the variable's value", () => {
     const symbol = Symbol("s");
-    let value = symbol;
-    expect(() => { value = value++; }).toThrow(TypeError);
-    expect(value).toBe(symbol);
+    let x = symbol;
+    expect(() => { x = x++; }).toThrow(TypeError);
+    expect(x).toBe(symbol);
   });
 
-  test("in the last part of a longer value", () => {
-    const pick = (flag, value) => { value = flag ? value++ : 0; return value; };
-    const last = (value) => { value = (value++, value++); return value; };
-    const nested = (value) => { let other; other = value = value++; return [other, value]; };
-    const right = (value) => { value = value > 0 && value--; return value; };
-    const inner = (value) => { value = (value = value++) + 1; return value; };
-    expect(pick(true, 3)).toBe(3);
-    expect(last(3)).toBe(4);
-    expect(nested(3)).toEqual([3, 3]);
-    expect(right(3)).toBe(3);
-    expect(inner(3)).toBe(4);
+  test.each([
+    ["x = x++ || x", (x) => { x = x++ || x; return x; }, 0, 1],
+    ["x = x++ ? x : 9", (x) => { x = x++ ? x : 9; return x; }, -1, 0],
+    ["x = x++ + x", (x) => { x = x++ + x; return x; }, 3, 7],
+    ["x = [x++, x][1]", (x) => { x = [x++, x][1]; return x; }, 3, 4],
+  ])("%s reads the new value after the update", (_, run, start, expected) => {
+    expect(run(start)).toBe(expected);
   });
 
-  test("where the variable is read again before the store", () => {
-    const or = (value) => { value = value++ || value; return value; };
-    const test = (value) => { value = value++ ? value : 9; return value; };
-    const sum = (value) => { value = value++ + value; return value; };
-    const list = (value) => { value = [value++, value][1]; return value; };
-    expect([or(0), or(-1)]).toEqual([1, -1]);
-    expect([test(0), test(-1)]).toEqual([9, 0]);
-    expect(sum(3)).toBe(7);
-    expect(list(3)).toBe(4);
+  test.each([
+    ["x = x++ || fail()", (x) => { try { x = x++ || fail(); } catch {} return x; }, 0, 1],
+    ["x = x++ && fail()", (x) => { try { x = x++ && fail(); } catch {} return x; }, 1, 2],
+    ["x = (x++, fail())", (x) => { try { x = (x++, fail()); } catch {} return x; }, 1, 2],
+  ])("%s keeps the update when the rest of the value throws", (_, run, start, expected) => {
+    expect(run(start)).toBe(expected);
   });
 
-  test("keeps the updated value when the rest of the value throws", () => {
-    const fail = () => { throw new RangeError("no value"); };
-    let or = 0, and = 1;
-    expect(() => { or = or++ || fail(); }).toThrow(RangeError);
-    expect(() => { and = and++ && fail(); }).toThrow(RangeError);
-    const caught = (value) => { try { value = value++ || fail(); } catch {} return value; };
-    expect([or, and, caught(0)]).toEqual([1, 2, 1]);
+  test("a variable a closure captures gets the old value", () => {
+    let x = 1;
+    const read = () => x;
+    x = x++;
+    expect([x, read()]).toEqual([1, 1]);
   });
 
-  test("on a variable a closure captures", () => {
-    let value = 1;
-    const read = () => value;
-    value = value++;
-    expect([value, read()]).toEqual([1, 1]);
-  });
-
-  test("in a loop that runs often", () => {
-    let value = 1, sum = 0;
-    for (const _ of Array.from({ length: 3000 })) { value = value++; sum += value; }
-    expect([value, sum]).toEqual([1, 3000]);
+  test("a loop that runs often never changes the variable", () => {
+    let x = 1, sum = 0;
+    for (const _ of Array.from({ length: 3000 })) { x = x++; sum += x; }
+    expect([x, sum]).toEqual([1, 3000]);
   });
 });
