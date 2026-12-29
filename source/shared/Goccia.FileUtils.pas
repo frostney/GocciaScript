@@ -77,6 +77,13 @@ function FindAllFilesExcludingDirectories(const ADirectory: string;
 function IsAbsoluteHostPath(const APath: string): Boolean;
 function ExpandHostFileName(const APath: string): string;
 
+{$IFDEF WASI}
+{ SysUtils.ExtractFileDir, except that the directory of `C:/x` is `C:/`, as on
+  Windows. WASI's runtime has no drives, so SysUtils answers `C:`, which names
+  no directory that a host on Windows preopens. }
+function ExtractFileDir(const AFileName: string): string;
+{$ENDIF}
+
 { True when APath is a filesystem root, a path that ends in a separator and
   is its own directory: `/`, or on Windows a drive root such as `C:\`. }
 function IsHostRootPath(const APath: string): Boolean;
@@ -848,6 +855,16 @@ begin
     (APath[2] = ':') and
     ((APath[3] = '\') or (APath[3] = '/')) and
     (UpCase(APath[1]) >= 'A') and (UpCase(APath[1]) <= 'Z');
+end;
+{$ENDIF}
+
+{$IFDEF WASI}
+function ExtractFileDir(const AFileName: string): string;
+begin
+  Result := SysUtils.ExtractFileDir(AFileName);
+  if (Length(Result) = 2) and IsAbsoluteHostPath(Copy(AFileName, 1, 3)) and
+     (Result[2] = ':') then
+    Result := Copy(AFileName, 1, 3);
 end;
 {$ENDIF}
 
