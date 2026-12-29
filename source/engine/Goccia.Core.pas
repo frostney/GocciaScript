@@ -1998,10 +1998,17 @@ threadvar
   HeapLimit: Int64;
   SharedLimit: THeapShare;
 
-{ what the engine holds of its limit, without the shared blocks: they count in every engine, and once for all of them }
+{ what the engine holds of its limit while another one has the thread, without the shared blocks: they count in every
+  engine, and once for all of them. The nursery's used part counts as in HeapRoom, as what its cells can take in old
+  space: a collection while the engine waits (HeapMakeRoom), or once it goes on, moves them there, and the other engine
+  must not have taken those bytes by then }
 function HeapHeldBytes: Int64;
+var Top, Start: PByte;
 begin
-  Result := HeapUsedBytes;
+  Result := GCOldBytes;
+  Top := NurseryTop;
+  Start := NurseryStart;
+  Result := Result + PromotedAtMost(Top - Start);
   Result := Result + HeapChargedExternalBytes - HeapExternalBytes;
 end;
 
