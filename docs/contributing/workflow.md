@@ -157,12 +157,10 @@ the branch's current head SHA rather than the newest run. The Engine workflow
 ### Adding an engine test
 
 The Engine workflow's tests, except test262, stand in `scripts/engine/ci`, not in
-`.github/workflows/engine.yml`. The nightly can publish only a commit whose
-workflow files are `main`'s, so a test added to the workflow would rule out
-every commit before it
-([#3824](https://github.com/frostney/GocciaScript/issues/3824)). Change
-`engine.yml` only for the jobs themselves, such as their runners, toolchain or
-artifacts.
+`.github/workflows/engine.yml`: they run outside GitHub too, and a pull request
+that changes one runs only the jobs that read its script, where a change to
+`engine.yml` runs every job of both workflows. Change `engine.yml` only for the
+jobs themselves, such as their runners, toolchain or artifacts.
 
 | Script | Job | Runs on |
 |---|---|---|

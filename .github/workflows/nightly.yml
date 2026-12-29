@@ -17,11 +17,15 @@ name: Nightly
 # and recreating the `nightly` release. A cancelled or failed CI run is never
 # published, because only a successful run is looked for.
 #
-# Only a commit whose `.github/workflows` files are main's is a candidate:
-# GitHub refuses to move the tag to any other, and the job token can never
-# have the `workflows` permission it would take. After a workflow change on
-# main, the run skips until a commit with the new workflow files passes CI,
-# and the published nightly stays as it is.
+# GitHub moves the tag only to a commit whose `.github/workflows` files are
+# each on some branch; for any other it wants the `workflows` permission,
+# which the job token can never have. main has them only until its next
+# workflow change, and a CI run takes hours. So `keep` below makes a branch,
+# nightly-workflows/<the directory's tree SHA>, at every commit that changes
+# them, and a commit is a candidate when main or such a branch has its workflow
+# files. If main changes them again before `keep` has run, GitHub refuses the
+# branch too: that run fails, and only that commit's build is passed over. A
+# push with the job token starts no workflow.
 #
 # "Run workflow" publishes the newest passing build at once, without asking
 # whether it is ahead of the last nightly.
@@ -35,17 +39,44 @@ on:
     # queued at minute zero.
     - cron: "23 */3 * * *"
   workflow_dispatch:
+  # For `keep` alone
+  push:
+    branches: [main]
+    paths: [".github/workflows/**"]
 
 permissions:
   contents: read
 
 jobs:
+  keep:
+    if: github.repository == 'frostney/GocciaScript' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      # Make the branch.
+      contents: write
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - name: Keep this commit's workflow files on a branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BRANCH="nightly-workflows/$(git rev-parse HEAD:.github/workflows)"
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          # --force: the branch is there already when a change was undone
+          git -c "http.https://github.com/.extraheader=${AUTH}" \
+            push --force origin "HEAD:refs/heads/${BRANCH}"
+
   nightly:
     # Never from a fork, and a manual run only from main: this job replaces
     # the published release.
     if: >-
       github.repository == 'frostney/GocciaScript' &&
-      github.ref == 'refs/heads/main'
+      github.ref == 'refs/heads/main' &&
+      github.event_name != 'push'
     concurrency:
       group: nightly-release
       cancel-in-progress: false
@@ -53,7 +84,8 @@ jobs:
     permissions:
       # Download the build artifacts of the CI run being published.
       actions: read
-      # Delete and recreate the `nightly` release and tag.
+      # Delete and recreate the `nightly` release and tag, and delete the
+      # branches of `keep` it no longer needs.
       contents: write
     defaults:
       run:
@@ -61,8 +93,9 @@ jobs:
     steps:
       # Which build to publish, and whether there is anything new: the newest
       # CI run that succeeded, for a push or started by hand on main, on a
-      # commit with main's workflow files, and whether its commit is ahead of
-      # (or diverged from) the one the `nightly` release names.
+      # commit whose workflow files main or a branch of `keep` has, and whether
+      # its commit is ahead of (or diverged from) the one the `nightly` release
+      # names.
       - name: Find the newest passing build
         id: check
         env:
@@ -85,13 +118,12 @@ jobs:
           SHAS="$(gh api "repos/${GITHUB_REPOSITORY}/commits?sha=main&per_page=30" --jq '.[].sha')"
           MAIN_SHA="${SHAS%%$'\n'*}"
 
-          # Only a commit whose `.github/workflows` tree is main's can be
-          # published. GitHub refuses to move a tag to a commit whose
-          # workflow files differ from main's ("refusing to allow a GitHub
-          # App to create or update workflow ... without `workflows`
-          # permission"), and the job token can never have that permission.
-          # The directory's tree SHA, from the contents listing of
-          # `.github`, is equal exactly when every workflow file is.
+          # GitHub refuses to move a tag to a commit with a workflow file that
+          # is on no branch ("refusing to allow a GitHub App to create or
+          # update workflow ... without `workflows` permission"), and the job
+          # token can never have that permission. The directory's tree SHA,
+          # from the contents listing of `.github`, is equal exactly when
+          # every workflow file is, and names the branches of `keep`.
           workflows_tree() {
             gh api "repos/${GITHUB_REPOSITORY}/contents/.github?ref=$1" \
               --jq '.[] | select(.name == "workflows" and .type == "dir") | .sha'
@@ -101,6 +133,7 @@ jobs:
             echo "::error::Could not read the .github/workflows tree of main (${MAIN_SHA::8})."
             exit 1
           fi
+          KEPT="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/git/matching-refs/heads/nightly-workflows/" --jq '.[].ref')"
 
           RUN=""
           PASSED=0
@@ -112,17 +145,17 @@ jobs:
             fi
             PASSED=$((PASSED + 1))
             TREE="$(workflows_tree "$SHA")"
-            if [ "$TREE" = "$MAIN_TREE" ]; then
+            if [ "$TREE" = "$MAIN_TREE" ] || grep -qxF "refs/heads/nightly-workflows/${TREE}" <<< "$KEPT"; then
               break
             fi
-            echo "${SHA::8} passed CI, but its .github/workflows differs from main's (${MAIN_SHA::8}): GitHub would refuse to move the tag there."
+            echo "${SHA::8} passed CI, but neither main (${MAIN_SHA::8}) nor a nightly-workflows branch has its .github/workflows: GitHub could refuse to move the tag there."
             RUN=""
           done
           if [ -z "$RUN" ]; then
             if [ "$PASSED" -eq 0 ]; then
               echo "None of the newest 30 commits on main has a successful CI run: nothing to publish."
             else
-              echo "::notice::None of the ${PASSED} commits with a successful CI run among the newest 30 on main has main's .github/workflows: nothing to publish, and the nightly release was not changed."
+              echo "::notice::None of the ${PASSED} commits with a successful CI run among the newest 30 on main has a .github/workflows that main or a nightly-workflows branch has: nothing to publish, and the nightly release was not changed."
             fi
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -267,11 +300,10 @@ jobs:
           # wants a `workflows` permission the job token cannot have: it
           # answered "HTTP 403: Resource not accessible by integration"
           # after the old release was already deleted. A git push of the tag
-          # needs only `contents: write`, provided the commit's workflow
-          # files are main's, which the check step made sure of. If GitHub
-          # refuses the push anyway (a workflow change landed on main since
-          # that check), the step stops here and the published nightly stays
-          # as it was.
+          # needs only `contents: write`, provided a branch has each of the
+          # commit's workflow files, which the check step made sure of. If
+          # GitHub refuses the push anyway, the step stops here and the
+          # published nightly stays as it was.
           AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           git -c "http.https://github.com/.extraheader=${AUTH}" \
             push --force origin "${TARGET_SHA}:refs/tags/nightly"
@@ -297,3 +329,20 @@ jobs:
           )" \
             --prerelease \
             gocciascript-nightly-*.tar.gz gocciascript-nightly-*.zip
+
+      # The nightly only moves forward on main, so the workflow files of the
+      # commits before the published one are needed no longer, unless they are
+      # its own. A branch left behind costs nothing: the next nightly deletes it.
+      - name: Delete the branches this nightly has passed
+        if: steps.check.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          OWN="origin/nightly-workflows/$(git rev-parse HEAD:.github/workflows)"
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git for-each-ref --merged HEAD --format='%(refname:lstrip=2)' refs/remotes/origin/nightly-workflows/ |
+            while read -r BRANCH; do
+              [ "$BRANCH" != "$OWN" ] || continue
+              git -c "http.https://github.com/.extraheader=${AUTH}" push origin --delete "${BRANCH#origin/}"
+            done
