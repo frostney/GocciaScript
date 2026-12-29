@@ -40,12 +40,12 @@ describe("a super property read in an arrow function", () => {
       id = 7;
       dot() { return (() => super.method(1))(); }
       computed(key) { return (() => super[key](2))(); }
-      tag() { return (() => super.method`t`)()[1]; }
+      tag() { return (() => super.method`t`)().slice(0, 2); }
     }
     const child = new Child();
     expect(child.dot()).toEqual([7, 7, 1]);
     expect(child.computed("method")).toEqual([7, 7, 2]);
-    expect(child.tag()).toBe(7);
+    expect(child.tag()).toEqual([7, 7]);
   });
 
   test("in a getter, a setter and an async method", async () => {
@@ -54,6 +54,7 @@ describe("a super property read in an arrow function", () => {
       get read() { return (() => super.label)(); }
       set write(target) { target.value = (() => super.label)(); }
       async later() { await null; return (async () => { await null; return super.label; })(); }
+      async laterKey() { return (async () => super[await Promise.resolve("label")])(); }
     }
     const child = new Child();
     const target = {};
@@ -61,6 +62,7 @@ describe("a super property read in an arrow function", () => {
     expect(child.read).toBe(7);
     expect(target.value).toBe(7);
     expect(await child.later()).toBe(7);
+    expect(await child.laterKey()).toBe(7);
   });
 
   test("in a constructor, after super() has run", () => {
@@ -97,6 +99,7 @@ describe("a super property read in an arrow function", () => {
       static { fromBlock = (() => super.label)(); }
     }
     expect(Child.method()).toBe(8);
+    // an arrow ignores the this it is called with
     expect(Child.read.call({ id: 1 })).toBe(8);
     expect(fromBlock).toBe(8);
   });
@@ -128,6 +131,17 @@ describe("a super property read in an arrow function", () => {
   test("throws a TypeError when the home object has no prototype", () => {
     const object = { __proto__: null, read() { return (() => super.label)(); } };
     expect(() => object.read()).toThrow(TypeError);
+  });
+
+  test("keeps its receiver while the key's conversion allocates", () => {
+    class Child extends Parent {
+      constructor(id) { super(); this.id = id; }
+      read() {
+        const key = { toString() { return Array.from({ length: 2000 }, (_, i) => "part" + i).length && "label"; } };
+        return [1].map(() => super[key])[0];
+      }
+    }
+    expect(Array.from({ length: 50 }, (_, i) => new Child("id" + i).read())).toEqual(Array.from({ length: 50 }, (_, i) => "id" + i));
   });
 
   test("in a loop that runs often", () => {

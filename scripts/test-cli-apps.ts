@@ -25151,7 +25151,7 @@ await section("Memory budget: a native loop that fills a list stays within the l
 // optional chain and destructuring with one (with a rest element too), `in`, hasOwnProperty,
 // Object.hasOwn, propertyIsEnumerable, Object.getOwnPropertyDescriptor,
 // Reflect.get, has, getOwnPropertyDescriptor and deleteProperty, delete,
-// super[k], and [[Get]] of an array, a string, a function, a Map and an object with no
+// super[k] (in an arrow function too, #3883), and [[Get]] of an array, a string, a function, a Map and an object with no
 // prototype; and import.meta.resolve, whose module registry is read by key.
 // The same key read 40 times read all 40 on main too. A negative integer key
 // is no array index either: 1,000,000 different ones are read under 32 MiB,
@@ -25177,6 +25177,7 @@ await section("Memory budget: a read of a key no object holds keeps nothing (#36
       ["Reflect.deleteProperty", "Reflect.deleteProperty(o, k);"],
       ["delete o[k]", "delete o[k];"],
       ["super[k]", "({ m(key) { return super[key]; } }).m(k);"],
+      ["super[k] in an arrow function", "({ m(key) { return (() => super[key])(); } }).m(k);"],
       ["an array's [[Get]]", "[][k];"],
       ["a string's [[Get]]", '"abc"[k];'],
       ["a function's [[Get]]", "Math.max[k];"],

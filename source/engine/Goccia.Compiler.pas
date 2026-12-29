@@ -9542,18 +9542,9 @@ end;
 
 procedure TCompiler.CompileSuperMember(const Key: UnicodeString; KeyExpr: TGocciaExpression; Dest: Integer;
   SuperNode: TGocciaASTNode);
-var H, Save, K, B: Integer;
+var H, Save, K: Integer;
 begin
   Save := FS.FreeReg;
-  { an arrow function has no this of its own, and opGetSuper reads register 0: the enclosing function's this goes
-    into a register, which opGetSuperB reads }
-  if FS.IsArrow then
-  begin
-    EvalSuperRef(Key, KeyExpr, B, K, SuperNode);
-    Emit(Ins(opGetSuperB, Dest, B, K));
-    FreeTo(Save);
-    Exit;
-  end;
   H := HomeRegister(SuperNode);
   if H < 0 then
   begin
@@ -9561,7 +9552,10 @@ begin
     LoadIdentInternal('%home', H);
   end;
   { 13.3.7.1 step 2: GetThisBinding (a ReferenceError before super()) comes before the key expression }
-  if InDerivedCtor then
+  { opGetSuper reads this from register 0. In an arrow that holds the value the arrow was called with, which nothing
+    reads: the enclosing function's this replaces it }
+  if FS.IsArrow then LoadThis(0)
+  else if InDerivedCtor then
   begin
     K := AllocReg;
     LoadThis(K);
