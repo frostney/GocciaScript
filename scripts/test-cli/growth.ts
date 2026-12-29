@@ -37,10 +37,12 @@
  * of a table) cannot hide a regression in the work or stand in for it.
  */
 
-import { writeFileSync } from "fs";
-import { join } from "path";
+import { readFileSync, writeFileSync } from "fs";
+import { join, resolve } from "path";
 
 import { normalizeLineEndings, runLoaderJson } from "./assertions";
+import { TEST262RUNNER } from "./binaries";
+import { spawnSync } from "./spawn";
 
 /** The larger size is this many times the smaller one. One run of the
  * larger against FACTOR runs of the smaller comes to about 1 for linear
@@ -84,6 +86,22 @@ export function measureGrowth(bound: number, run: () => GrowthRound[]): Growth {
     const withinBound = fastestRatio <= bound && medianRatio <= bound;
     if (withinBound || runs === GROWTH_RUNS) return { rounds, small, large, fastestRatio, medianRatio, withinBound };
   }
+}
+
+/** A program run on GocciaTest262Runner's host, as a module from `dir`, in
+ * runLoaderJson's shape: what it printed is the output. */
+function runOnTest262Host(path: string, dir: string, args: string[], timeout: number):
+  { exitCode: number; json: { ok: boolean; output: string; error: string }; stderr: string } {
+  const proc = spawnSync([resolve(TEST262RUNNER), "--eval-host", "--source-type=module", ...args], {
+    stdin: new TextEncoder().encode(readFileSync(path, "utf8")),
+    stdout: "pipe",
+    stderr: "pipe",
+    cwd: dir,
+    timeout,
+  });
+  const stderr = proc.stderr.toString();
+  const exitCode = proc.exitCode ?? -1;
+  return { exitCode, json: { ok: exitCode === 0, output: proc.stdout.toString(), error: stderr }, stderr };
 }
 
 /** The work a growth check times, as the text of a module. */
@@ -183,18 +201,21 @@ export function growthVerdict(
 }
 
 /**
- * Runs a timing program through the loader and returns the rounds it printed
- * as JSON, each a pair of times in ms. `runs` names what was timed, for the
- * errors, which carry the loader's error and stderr or the output that was not
- * JSON. Shared by expectGrowsLinearly and checks that time two ways of doing
+ * Runs a timing program through the loader, or with `test262Host` the program
+ * at its path as a module on GocciaTest262Runner's host from its directory,
+ * and returns the rounds it printed as JSON, each a pair of times in ms.
+ * `runs` names what was timed, for the errors, which carry the loader's error
+ * and stderr or the output that was not JSON. Shared by expectGrowsLinearly and checks that time two ways of doing
  * one piece of work in the same alternating rounds.
  */
 export function readTimedRounds(
   runs: string,
   args: string[],
-  opts: { timeout: number; bin?: string },
+  opts: { timeout: number; bin?: string; test262Host?: { path: string; dir: string } },
 ): GrowthRound[] {
-  const res = runLoaderJson("", args, { timeout: opts.timeout, bin: opts.bin });
+  const res = opts.test262Host
+    ? runOnTest262Host(opts.test262Host.path, opts.test262Host.dir, args, opts.timeout)
+    : runLoaderJson("", args, { timeout: opts.timeout, bin: opts.bin });
   if (res.exitCode !== 0 || res.json.ok !== true)
     throw new Error(`the timed ${runs} should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}; ` +
       `stderr ${JSON.stringify(res.stderr)}`);
@@ -220,21 +241,27 @@ export function readTimedRounds(
  * measure a new bound's by both readings.
  * `timeout` only guards each process against a hang: it should let the
  * regression finish its rounds, so that it fails on its ratio. `bin` names
- * another loader binary.
+ * another loader binary. `test262Host` runs the program as a module on
+ * GocciaTest262Runner's host (`--eval-host`), whose profile is unrestricted,
+ * so that its sources go through the pre-parser the loader's restricted
+ * profile leaves out; its imports resolve against `tmp`, and `work.args` go to
+ * the runner.
  */
 export function expectGrowsLinearly(
   label: string,
   tmp: string,
   work: GrowthWork,
   smallSize: number,
-  opts: { bound: number; timeout: number; bin?: string },
+  opts: { bound: number; timeout: number; bin?: string; test262Host?: boolean },
 ): void {
   const sizes = [smallSize, smallSize * GROWTH_FACTOR];
   const path = join(tmp, "growth.js");
   writeFileSync(path, growthProgram(work, smallSize));
   const growth = measureGrowth(opts.bound, () => {
     try {
-      return readTimedRounds(work.runs, [...(work.args ?? []), path], opts);
+      return opts.test262Host
+        ? readTimedRounds(work.runs, work.args ?? [], { timeout: opts.timeout, test262Host: { path, dir: tmp } })
+        : readTimedRounds(work.runs, [...(work.args ?? []), path], { timeout: opts.timeout, bin: opts.bin });
     } catch (error) {
       // Work that grows with the square of its size may not finish its rounds
       // before the timeout.
