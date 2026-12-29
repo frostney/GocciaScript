@@ -813,6 +813,11 @@ function ThrowMemoryLimit(const Msg: UnicodeString = ''): Boolean;
   ThrowMemoryLimit (a fetch's body, rejected): counted toward the run's end; True when it ends the run, at the next back
   edge or call. AtOnce: it ends it as the last of a row, with no throw to do so later (ThrowMemoryLimit counts its own) }
 function NoteReserveRefusal(AtOnce: Boolean = True): Boolean;
+{ ThrowMemoryLimit for a refusal that a host's callback let out: it counts whatever the callback did in between }
+function ThrowHostRefusal(AError: EHeapExternalMemoryLimit): Boolean;
+{ ARefusal, which a host kept, is about to reach the script as an error of the host's own, thrown next: counted. True:
+  the run ends, and nothing is to be thrown }
+function CountHostRefusal(const ARefusal: THeapRefusal): Boolean;
 { HeapReserve(Bytes), else ThrowMemoryLimit: the check before an allocation whose size the script chose (an array's
   elements, a built string). Collects: the caller's values are rooted, as for the allocation itself }
 function ReserveHeap(Bytes: Int64): Boolean;
@@ -5132,6 +5137,18 @@ begin
     MemDelivering := False;
   end;
   Result := False;
+end;
+
+function ThrowHostRefusal(AError: EHeapExternalMemoryLimit): Boolean;
+begin
+  HeapPutRefusal(AError.Refusal);
+  Result := ThrowMemoryLimit;
+end;
+
+function CountHostRefusal(const ARefusal: THeapRefusal): Boolean;
+begin
+  HeapPutRefusal(ARefusal);
+  Result := NoteReserveRefusal(FrameTop = 0);
 end;
 
 function ReserveHeap(Bytes: Int64): Boolean;

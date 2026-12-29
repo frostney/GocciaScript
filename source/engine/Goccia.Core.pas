@@ -451,7 +451,24 @@ type
     procedure Clear;
   end;
   PHeapExternalCharge = ^THeapExternalCharge;
-  EHeapExternalMemoryLimit = class(Exception);
+  { a refused reservation, as it counts toward the run's end (ReserveRefusedBytes, ReserveRefusedOld, ReserveRefusedLack),
+    and the heap that refused it. Bytes 0: none that counts }
+  THeapRefusal = record
+    Bytes, Old, Lack: Int64;
+    Heap: Pointer;
+  end;
+  EHeapExternalMemoryLimit = class(Exception)
+  public
+    { what was refused, for the script that gets the error (Goccia.VM's ThrowHostRefusal, CountHostRefusal): other
+      reservations that the host makes before then do not touch it }
+    Refusal: THeapRefusal;
+    { for the reservation that was refused just now. Create's has no refusal, and its error counts nothing }
+    constructor CreateRefused(const AMessage: string);
+  end;
+{ the last refused reservation, which is on record no more: one that its host handles itself counts nothing }
+function HeapTakeRefusal: THeapRefusal;
+{ ARefusal on record again, none if another engine's heap refused it }
+procedure HeapPutRefusal(const ARefusal: THeapRefusal);
 { counts ABytes more that the host keeps because of the script, until the engine ends; False: past the memory limit }
 function HeapKeepForHost(ABytes: Int64): Boolean;
 { ABytes of it were not kept after all }
@@ -2570,6 +2587,30 @@ end;
 procedure THeapExternalCharge.Clear;
 begin
   Release(FBytes);
+end;
+
+function HeapTakeRefusal: THeapRefusal;
+begin
+  Result.Bytes := ReserveRefusedBytes;
+  Result.Old := ReserveRefusedOld;
+  Result.Lack := ReserveRefusedLack;
+  Result.Heap := NurseryStart;
+  ReserveRefusedBytes := 0;
+end;
+
+procedure HeapPutRefusal(const ARefusal: THeapRefusal);
+begin
+  ReserveRefusedBytes := 0;
+  if ARefusal.Heap <> NurseryStart then Exit;
+  ReserveRefusedOld := ARefusal.Old;
+  ReserveRefusedLack := ARefusal.Lack;
+  ReserveRefusedBytes := ARefusal.Bytes;
+end;
+
+constructor EHeapExternalMemoryLimit.CreateRefused(const AMessage: string);
+begin
+  inherited Create(AMessage);
+  Refusal := HeapTakeRefusal;
 end;
 
 function HeapKeepForHost(ABytes: Int64): Boolean;

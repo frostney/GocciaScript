@@ -1741,7 +1741,7 @@ begin
   finally
     FState.EndUse(Use);
   end;
-  if not Held then raise EHeapExternalMemoryLimit.Create(SErrorMemoryLimitExceeded);
+  if not Held then raise EHeapExternalMemoryLimit.CreateRefused(SErrorMemoryLimitExceeded);
 end;
 
 function TGocciaEngine.Memory: TGocciaMemoryStats;
