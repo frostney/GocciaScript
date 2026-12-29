@@ -19143,6 +19143,18 @@ const work = (text) => {
     expectGrowsLinearly("a chain of arrow functions in the other branch before a division in a return type", tmp,
       growth({ ...inDefault, open: "a ? (b) : x => ", inner: "a ? (b): { [a<c> / 2]: 1 } => 1 : 2", close: "" }, false), 50,
       { bound: 16, timeout: 180_000 });
+    // Each '<' before a bracket is tried once as the start of the type
+    // arguments that the bracket would be in. A try copies no token unless it
+    // changed one, and a list that failed is not read again.
+    for (const [label, fileName, open] of [
+      ["comparisons", "t.js", "<x"], ["comparisons", "t.ts", "<x"], ["comparisons with '>='", "t.ts", "<x>=x"],
+      ["comparisons with divisions in brackets", "t.js", "<[x / 2]"], ["comparisons with divisions in brackets", "t.ts", "<[x / 2]"],
+    ] as const)
+      expectGrowsLinearly(`${label} before a regular expression in a conditional's other branch (${fileName})`, tmp, {
+        ...parseWork({ before: "const f = (p = async () => 0 ? (b) : x", open, inner: "", close: "", after: " < [await /x/]) => p;\n" },
+          { fileName }),
+        unit: "comparisons",
+      }, 250, { bound: 1.8, timeout: 180_000 });
   } finally {
     clean(tmp);
   }

@@ -166,9 +166,9 @@ type
   // for how many consequents that arrow function is one. It is one for every
   // number up to the ':' that follow its body and for none above, so an answer
   // for one number holds for others: Closes is the largest known to be closed,
-  // Leaves the smallest known not to be. ScanSplitOpensList adds how far the '<' after it were tried, as a source
-  // offset, and where the last type argument list that one of them opened
-  // starts and ends.
+  // Leaves the smallest known not to be. ScanSplitOpensList adds how far the '<'
+  // after it were tried, as a source offset, and where the last type argument
+  // list that one of them opened starts and ends.
   TGocciaSplitRead = record
     ArrowOffset, Closes, Leaves: Integer;
     TriedUntil, ListStart, ListEnd: Integer;
@@ -550,16 +550,6 @@ type
         Colon, Angle, Consequents, FunctionDepth: Integer;
         OpenQuestions, Previous, Place, Spare: Integer;
         IsAsync, AwaitIsOperator, YieldIsOperator, IsErased: Boolean;
-      end;
-      // The tokens a scan has taken from the one at First on, kept before a
-      // read that goes back to it (RememberTakenTokens).
-      TTakenToken = record
-        TokenType: TGocciaTokenType;
-        StartOffset, EndOffset: Integer;
-      end;
-      TTakenTokens = record
-        First: Integer;
-        Tokens: array of TTakenToken;
       end;
       // What a scan knows at one bracket depth (FScanBracketTop).
       TScanLevel = record
@@ -1282,10 +1272,9 @@ type
       out AIsUseStrict, AHasStrictForbiddenEscape: Boolean): Boolean;
     function IsAwaitOperatorContext: Boolean;
     function ScanAwaitIsOperator(const AState: TScanLexicalState): Boolean;
-    procedure RememberTakenTokens(const AFirst: Integer;
-      out ATaken: TTakenTokens);
-    function PutBackTakenTokens(const ATaken: TTakenTokens;
-      const AUntil: Integer): Boolean;
+    function RelexTakenTokens(const ATaken: TGocciaKeptTokens;
+      const AFrom, AUntil, ALexUntil: Integer): Boolean;
+    function PutBackTakenTokens(const AUntil: Integer): Boolean;
     function SplitReturnTypeEnd(const ASplit: TScanSplit): Integer;
     function SplitConsequents(const ASplit: TScanSplit): Integer;
     function SpareConsequents(const ASplit: TScanSplit): Integer;
@@ -30952,51 +30941,35 @@ begin
        (FDetectModuleGoal and not FScriptAwaitFallback)))));
 end;
 
-// Keeps what the tokens from AFirst on are, for PutBackTakenTokens.
-procedure TGocciaParser.RememberTakenTokens(const AFirst: Integer;
-  out ATaken: TTakenTokens);
-var
-  I: Integer;
-begin
-  ATaken.First := AFirst;
-  ATaken.Tokens := nil;
-  SetLength(ATaken.Tokens, FTokens.Count - AFirst);
-  for I := 0 to High(ATaken.Tokens) do
-  begin
-    ATaken.Tokens[I].TokenType := FTokens[AFirst + I].TokenType;
-    ATaken.Tokens[I].StartOffset := FTokens[AFirst + I].StartOffset;
-    ATaken.Tokens[I].EndOffset := FTokens[AFirst + I].EndOffset;
-  end;
-end;
-
-(* Puts the tokens of ATaken back where the read since then left others before
-  AUntil, the cursor of the scan that took them. False where they are the same.
+(* Puts the tokens of ATaken back where a read since then left others between
+  AFrom and AUntil: those up to ALexUntil are lexed again from the first other
+  one on. False where they are the same.
 
   A read of a type splits a '>' off a '>=' or a '>>' that the scan took as one
   operator (SplitGreater), `(x: A<B>= 1) => T`. The tokens after it then moved
   on by one, or, where the rest of it joined the next '>' to a '=>',
   `a < b >=> c`, stand where they stood. A read that failed undid the split, and
   with it dropped every token from there on (TGocciaLexer.RestoreCheckpoint). *)
-function TGocciaParser.PutBackTakenTokens(const ATaken: TTakenTokens;
-  const AUntil: Integer): Boolean;
+function TGocciaParser.RelexTakenTokens(const ATaken: TGocciaKeptTokens;
+  const AFrom, AUntil, ALexUntil: Integer): Boolean;
 var
   Goal: TGocciaLexicalGoal;
   I, Index: Integer;
 begin
-  I := 0;
-  Index := ATaken.First;
+  Index := Max(AFrom, ATaken.First);
+  I := ATaken.First + ATaken.Count - 1 - Index;
   while (Index < AUntil) and (Index < FTokens.Count) and
         (FTokens[Index].TokenType = ATaken.Tokens[I].TokenType) and
         (FTokens[Index].EndOffset = ATaken.Tokens[I].EndOffset) do
   begin
-    Inc(I);
+    Dec(I);
     Inc(Index);
   end;
   Result := Index < AUntil;
   if not Result then
     Exit;
   FLexer.SkipTo(ATaken.Tokens[I].StartOffset, Index);
-  while I <= High(ATaken.Tokens) do
+  while Index < ALexUntil do
   begin
     case ATaken.Tokens[I].TokenType of
       gttRegex:
@@ -31010,9 +30983,21 @@ begin
     // A '>' that the scan had split off itself.
     if FTokens[Index].EndOffset > ATaken.Tokens[I].EndOffset then
       FLexer.SplitGreater(Index);
-    Inc(I);
+    Dec(I);
     Inc(Index);
   end;
+end;
+
+// Ends the lexer's KeepTokens, and puts the tokens from then back where the
+// read since left others before AUntil, the cursor of the scan that took them.
+// False where they are the same.
+function TGocciaParser.PutBackTakenTokens(const AUntil: Integer): Boolean;
+var
+  Taken: TGocciaKeptTokens;
+begin
+  Taken := FLexer.EndKeepTokens;
+  Result := RelexTakenTokens(Taken, Taken.First, AUntil,
+    Taken.First + Taken.Count);
 end;
 
 (* Where the return type ends that starts at the ':' of ASplit, a conditional's
@@ -31035,7 +31020,6 @@ end;
   each level. *)
 function TGocciaParser.SplitReturnTypeEnd(const ASplit: TScanSplit): Integer;
 var
-  Taken: TTakenTokens;
   Read: TGocciaSplitRead;
   ColonOffset, Start, SavedDepth, SavedGroupStart, SavedKeysScanned: Integer;
   SavedBracketTop, SavedRecordableFrom, BodyEnd, I: Integer;
@@ -31099,7 +31083,7 @@ begin
   if Assigned(FLexer) then
   begin
     StartLexer := FLexer.CreateCheckpoint;
-    RememberTakenTokens(ASplit.Colon, Taken);
+    FLexer.KeepTokens;
   end;
   Inc(FNestingDepth);
   FScannedGroupStart := -1;
@@ -31187,7 +31171,7 @@ begin
     FArrowReturnTypeRead := SavedArrowTypeRead;
     FCurrent := Start;
     if Assigned(FLexer) then
-      if not PutBackTakenTokens(Taken, Start) then
+      if not PutBackTakenTokens(Start) then
         // The first body can end before the cursor where several consequents
         // are open: `a ? b ? (x): T => x : await / 2 : 1`, asked at the '/'.
         if not Accepted or (BodyEnd < Start) then
@@ -31305,13 +31289,23 @@ end;
 // reads alike.
 //
 // Every '<' is tried once, however many brackets come after it: a later bracket
-// goes back to the last one that asked, or is in the list found for it.
+// goes back to the last one that asked, or is in the list found for it. The
+// outermost is tried first: a list that fails answers for those in it
+// (SkipTypeArgumentList), so that a run of comparisons is read once, and one
+// that holds the bracket may hold later ones too.
 function TGocciaParser.ScanSplitOpensList(
   const AEntry: TScanBracketEntry): Boolean;
+type
+  TLess = record
+    Index, Offset: Integer;
+  end;
 var
-  Start, Index, ColonOffset, BracketOffset: Integer;
+  Start, Index, Same, ColonOffset, BracketOffset, Count: Integer;
   Read: TGocciaSplitRead;
-  Taken: TTakenTokens;
+  // Those to try, the outermost last.
+  Lesses: array of TLess;
+  Starts: TGocciaTypeArgumentStarts;
+  Known: TGocciaTypeArgumentUses;
   TypeArguments: TGocciaTypeRangeArray;
   Instantiation: Boolean;
 begin
@@ -31328,28 +31322,57 @@ begin
   // A scan that comes again asks about a bracket before the last one.
   if BracketOffset < Read.TriedUntil then
     Read.TriedUntil := 0;
-  Start := FCurrent;
+  Lesses := nil;
+  Count := 0;
   Index := AEntry.StartIndex - 1;
-  while not Result and (Index >= AEntry.Split.Angle - 1) and
+  while (Index >= AEntry.Split.Angle - 1) and
         (FTokens[Index].StartOffset >= Read.TriedUntil) do
   begin
     if FTokens[Index].TokenType in [gttLess, gttLeftShift] then
     begin
-      if Assigned(FLexer) then
-        RememberTakenTokens(Index, Taken);
-      FCurrent := Index;
-      Result := TryCollectCallExpressionTypeArguments(TypeArguments,
-        Instantiation) and (FTokens[FCurrent - 1].StartOffset > BracketOffset);
-      if Result then
-      begin
-        Read.ListStart := FTokens[Index].StartOffset;
-        Read.ListEnd := FTokens[FCurrent - 1].StartOffset;
-      end;
-      FCurrent := Start;
-      if Assigned(FLexer) then
-        PutBackTakenTokens(Taken, Start);
+      if Count = Length(Lesses) then
+        SetLength(Lesses, Count * 2 + 4);
+      Lesses[Count].Index := Index;
+      Lesses[Count].Offset := FTokens[Index].StartOffset;
+      Inc(Count);
     end;
     Dec(Index);
+  end;
+  if Count > 0 then
+  begin
+    Start := FCurrent;
+    Same := 0;
+    if Assigned(FLexer) then
+      FLexer.KeepTokens;
+    Starts := TGocciaTypeArgumentStarts.Create;
+    try
+      while not Result and (Count > 0) do
+      begin
+        Dec(Count);
+        if Starts.TryGetValue(Lesses[Count].Offset, Known) and
+           (Known = []) then
+          Continue;
+        Index := Lesses[Count].Index;
+        // A try changes no token before its own '<'.
+        if Assigned(FLexer) then
+          RelexTakenTokens(FLexer.KeptTokens, Same, Index + 1, Index + 1);
+        Same := Index;
+        FCurrent := Index;
+        Result := TryCollectCallExpressionTypeArguments(TypeArguments,
+          Instantiation, False, Starts) and
+          (FTokens[FCurrent - 1].StartOffset > BracketOffset);
+        if Result then
+        begin
+          Read.ListStart := Lesses[Count].Offset;
+          Read.ListEnd := FTokens[FCurrent - 1].StartOffset;
+        end;
+      end;
+    finally
+      Starts.Free;
+      FCurrent := Start;
+      if Assigned(FLexer) then
+        PutBackTakenTokens(Start);
+    end;
   end;
   Read.TriedUntil := BracketOffset;
   FSplitReads.AddOrSetValue(ColonOffset, Read);
