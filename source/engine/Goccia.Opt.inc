@@ -921,7 +921,9 @@ begin
       opGetIter: begin ClrBit(OA(I)); ClrBit(OA(I) + 1); SetBit(OB_(I)); end;
       opIterClose: SetBit(OA(I));
       opIterCloseThrow: begin SetBit(OA(I)); SetBit(OB_(I)); end;
-      opCheckHole: SetBit(OA(I));
+      opCheckHole, opIterCheckObj: SetBit(OA(I));
+      { the result of a step in A, from the iterator record in B and B + 1 }
+      opIterCallNext: begin ClrBit(OA(I)); SetBit(OB_(I)); SetBit(OB_(I) + 1); end;
       { (A the resumption's value, written when it resumes) }
       opYield: begin ClrBit(OA(I)); SetBit(OB_(I)); end;
     else
@@ -8328,9 +8330,13 @@ begin
         opNew: begin R := OQuickCall(P); if R > 0 then Inc(Num, R) else Inc(Other, -R); end;
         opNewObj: Inc(Num);
         opDefProp: ;
+        { a pattern with a hole asks this once, and only an iterator of the script's own takes the hole's opIterCallNext
+          step, which leaves the region: neither says anything of the loop around the pattern }
+        opJNotArrIdx: if OB_(I) <> 0 then Inc(Other);
+        opIterCallNext: ;
       else Inc(Other);
       end;
-      if Op in [opRet, opRetUndef, opThrow, opThrowConst] then Break;
+      if Op in [opRet, opRetUndef, opThrow, opThrowConst, opIterCallNext] then Break;
       if (Op = opJmp) or OIsCondJump(Op) then
       begin
         T := P + 1 + OC(I);

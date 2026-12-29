@@ -74,41 +74,56 @@ describe("a hole in an array pattern", () => {
     expect(log).toEqual(["next 1", "done 1", "value 1", "next 2", "done 2"]);
   });
 
-  test("works the same in assignments, parameters, defaults and loop heads", () => {
-    const expected = ["next 1", "done 1", "next 2", "done 2", "value 2", "return"];
-    let target;
-    const forms = {
-      assignment: (iterable) => {
+  let target;
+  test.each([
+    [
+      "an assignment",
+      (iterable) => {
         [, target] = iterable;
         return target;
       },
-      parameter: ([, second]) => second,
-      "default value": (iterable) => {
+    ],
+    ["a parameter", ([, second]) => second],
+    [
+      "a pattern with a default value",
+      (iterable) => {
         const [, second = 0] = iterable;
         return second;
       },
-      "nested pattern": (iterable) => {
+    ],
+    [
+      "a nested pattern",
+      (iterable) => {
         const { inner: [, second] } = { inner: iterable };
         return second;
       },
-      "loop head": (iterable) => {
+    ],
+    [
+      "a declaration in a loop head",
+      (iterable) => {
         for (const [, second] of [iterable]) return second;
       },
-      "assignment in a loop head": (iterable) => {
+    ],
+    [
+      "an assignment in a loop head",
+      (iterable) => {
         for ([, target] of [iterable]) return target;
       },
-      "catch parameter": (iterable) => {
+    ],
+    [
+      "a catch parameter",
+      (iterable) => {
         try {
           throw iterable;
         } catch ([, second]) {
           return second;
         }
       },
-    };
-    for (const [name, form] of Object.entries(forms)) {
-      const log = [];
-      expect([name, form(counter(9, log)), log]).toEqual([name, 2, expected]);
-    }
+    ],
+  ])("reads done and not value in %s", (_, form) => {
+    const log = [];
+    expect(form(counter(9, log))).toBe(2);
+    expect(log).toEqual(["next 1", "done 1", "next 2", "done 2", "value 2", "return"]);
   });
 
   test("a value getter that throws is not reached", () => {
@@ -132,23 +147,26 @@ describe("a hole in an array pattern", () => {
     expect(log).toEqual(["return"]);
   });
 
-  test("a next() or a done that throws does not close the iterator", () => {
-    const log = [];
-    const failing = {
-      next: () => {
-        throw new RangeError("next failed");
+  test.each([
+    [
+      "next()",
+      () => {
+        throw new RangeError("failed");
       },
-      done: () => ({
+    ],
+    [
+      "a done getter",
+      () => ({
         get done() {
-          throw new RangeError("done failed");
+          throw new RangeError("failed");
         },
       }),
-    };
-    for (const [name, next] of Object.entries(failing)) {
-      expect(() => {
-        const [, second] = stepping(next, log);
-      }).toThrow(new RangeError(`${name} failed`));
-    }
+    ],
+  ])("does not close the iterator when %s throws", (_, next) => {
+    const log = [];
+    expect(() => {
+      const [, second] = stepping(next, log);
+    }).toThrow(RangeError);
     expect(log).toEqual([]);
   });
 
@@ -175,17 +193,29 @@ describe("a hole in an array pattern", () => {
     expect(log).toEqual(["return"]);
   });
 
-  test("skips an element of a built-in iterable", () => {
-    const pick = (iterable) => {
-      const [, second = "none"] = iterable;
-      return second;
-    };
-    expect(pick([1, 2])).toBe(2);
-    expect(pick([1])).toBe("none");
-    expect(pick("ab")).toBe("b");
-    expect(pick(new Set([1, 2]))).toBe(2);
-    expect(pick(new Map([[1, 2], [3, 4]]))).toEqual([3, 4]);
-    expect(pick(new Uint8Array([1, 2]))).toBe(2);
+  test.each([
+    ["an array", [1, 2, 3], 2, [3]],
+    ["a string", "abc", "b", ["c"]],
+    ["a Set", new Set([1, 2, 3]), 2, [3]],
+    ["a Map", new Map([[1, 2], [3, 4], [5, 6]]), [3, 4], [[5, 6]]],
+    ["a typed array", new Uint8Array([1, 2, 3]), 2, [3]],
+  ])("skips an element of %s", (_, iterable, expected, others) => {
+    const [, second, ...rest] = iterable;
+    expect(second).toEqual(expected);
+    expect(rest).toEqual(others);
+  });
+
+  test.each([
+    ["an array", [1]],
+    ["a string", "a"],
+    ["a Set", new Set([1])],
+    ["a Map", new Map([[1, 2]])],
+    ["a typed array", new Uint8Array([1])],
+  ])("ends %s at the hole", (_, iterable) => {
+    const [first, , third = "none", ...rest] = iterable;
+    expect(first).toEqual([...iterable][0]);
+    expect(third).toBe("none");
+    expect(rest).toEqual([]);
   });
 
   test("does not read the skipped value of an array with an iterator of its own", () => {
