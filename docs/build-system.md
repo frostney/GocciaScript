@@ -70,7 +70,7 @@ Five scripts run before every build (`[prebuild]`), and all but the last before 
 
 `build/generated` comes before `source/generated` on the include path, so this repository's programs carry the version from git, and a project that compiles the engine from source gets the committed include with the last release's version. The date is today's, or `GOCCIA_BUILD_DATE` (`yyyy-mm-dd`) when it is set.
 
-After a program is linked, `scripts/hooks/finish-program.pas` applies and checks a Win32 program's [SafeSEH table](contributing/win32-safeseh.md) and keeps its map in `build/maps/<mode>/`, and runs `scripts/engine/tlsscan.py` over an engine program for Linux x86-64.
+After a program is linked, `scripts/hooks/finish-program.pas` applies and checks a Win32 program's [SafeSEH table](contributing/win32-safeseh.md) and keeps its map in `build/maps/<mode>/`, runs `scripts/engine/tlsscan.py` over an engine program for Linux x86-64, and gives GocciaRunner and GocciaREPL for macOS a main thread with the 64 MiB stack a file's thread has.
 
 ### Build Specific Components
 

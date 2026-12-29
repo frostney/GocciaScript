@@ -13642,6 +13642,42 @@ await section("REPL: banner...", async () => {
   if (!out.includes("(bytecode)")) throw new Error(`Banner should contain "(bytecode)", got: ${out.slice(0, 200)}`);
 });
 
+// macOS opens windows and menus on the main thread only (#3895); a script it runs there keeps a file thread's 64 MiB
+// stack, which its default main thread does not have
+if (process.platform === "darwin")
+  await section("GocciaRunner and REPL: on macOS a run's only script runs on the main thread, with a file thread's stack...", () => {
+    const tmp = makeTmp();
+    try {
+      const native = (name: string) => `FFI.open("/usr/lib/libSystem.B.dylib").bind("${name}", { args: [], returns: "i32" })()`;
+      const depth = "((at) => at(at, 0))((at, n) => { try { return at(at, n + 1); } catch { return n; } })";
+      const source = `console.log("main " + ${native("pthread_main_np")}); console.log("deep " + (${depth} > 100000));\n`;
+      const file = join(tmp, "only.js");
+      writeFileSync(file, source);
+      const other = join(tmp, "other.js");
+      writeFileSync(other, source);
+      const expectRun = (what: string, command: string[], expected: string[], input = "") => {
+        const proc = spawnSync(command, { stdin: new TextEncoder().encode(input), stdout: "pipe", stderr: "pipe" });
+        const text = proc.stdout.toString() + proc.stderr.toString();
+        const found = text.match(/main [01]|deep (?:true|false)/g) ?? [];
+        if (proc.exitCode !== 0 || found.join() !== expected.join())
+          throw new Error(`${what}: expected ${expected.join()}, got exit ${proc.exitCode}: ${text.slice(0, 600)}`);
+      };
+      const onMain = ["main 1", "deep true"];
+      const onWorker = ["main 0", "deep true"];
+      expectRun("a file", [RUNNER, "--allow-ffi", file], onMain);
+      expectRun("a file with a time limit", [RUNNER, "--allow-ffi", "--timeout=60000", file], onMain);
+      expectRun("a file with coverage", [RUNNER, "--allow-ffi", "--coverage", file], onMain);
+      expectRun("stdin", [RUNNER, "--allow-ffi"], onMain, source);
+      const empty = join(tmp, "empty");
+      mkdirSync(empty);
+      expectRun("a file and a directory without scripts", [RUNNER, "--allow-ffi", file, empty], onMain);
+      expectRun("two files", [RUNNER, "--allow-ffi", file, other], [...onWorker, ...onWorker]);
+      expectRun("the REPL", [REPL, "--allow-ffi"], onMain, source);
+    } finally {
+      clean(tmp);
+    }
+  });
+
 await section("REPL: expression evaluation...", async () => {
   const out = await $`echo '2 + 2;' | ${REPL} 2>&1`.text();
   if (!out.includes("4")) throw new Error(`Expression 2+2 should produce 4, got: ${out}`);
@@ -21812,6 +21848,15 @@ await section("Runner: --hide-paths shows diagnostic files relative to the confi
     if (hidden.exitCode === 0) throw new Error(`The run should fail on boom(): ${hidden.out}`);
     expectIn(hidden.out, "    at stack (src/lib.mjs:1:28)", "an imported module's frame");
     expectIn(hidden.out, "    at <module> (main.mjs:3:13)", "the entry's frame");
+    // An error that ends the run outside the engine, here from writing the source map
+    writeFileSync(join(proj, "tags.jsx"), "const element = <a></b>;\n");
+    for (const output of [[], ["--output=compact-json"]]) {
+      const failed = run([join(proj, "tags.jsx"), "--hide-paths", "--source-map", ...output], proj);
+      if (failed.exitCode === 0) throw new Error(`The source map should fail: ${failed.out}`);
+      // On a thread of its own, where other systems run the script, the error loses its file (#3913).
+      if (process.platform === "darwin") expectIn(failed.out, "tags.jsx", `the file of a source map's error ${output}`);
+      expectNoDirectory(failed.out, proj, `a source map's error ${output}`);
+    }
     expectIn(hidden.out, "    at where (<external>/other.mjs:1:28)", "a module outside the root");
     expectIn(hidden.out, "  --> src/lib.mjs:4:9", "the uncaught error's location");
     expectIn(hidden.out, "   4 |   throw new Error(\"boom\");", "the code frame still reads the real file");

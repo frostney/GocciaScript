@@ -7,8 +7,10 @@
     (scripts/engine/tlsscan.py). It is skipped, with a note, where python3 or binutils is missing.
   - WebAssembly, release builds: runs Binaryen's wasm-opt on the module (ADR 0256). GOCCIA_WASM_OPT=0 turns that off,
     1 requires wasm-opt on PATH, and any other value names the program. Unset, a missing wasm-opt is skipped.
+  - macOS, programs with --main-stack: gives the main thread the 64 MiB stack a file's thread has, for a program that runs
+    a script there (Goccia.ThreadLaunch MainThreadRunsOnlyWork). FPC does not pass $M on to Apple's linker.
 
-    instantfpc -Fusource/shared -Fisource/shared scripts/hooks/finish-program.pas [--engine | --library] }
+    instantfpc -Fusource/shared -Fisource/shared scripts/hooks/finish-program.pas [--engine [--main-stack] | --library] }
 
 {$mode delphi}
 {$H+}
@@ -137,6 +139,66 @@ begin
     Fail('Cannot replace the module with wasm-opt''s output');
 end;
 
+{ The size is in the LC_MAIN load command, which the program's signature covers: it is signed again, as the linker does
+  (linker-signed: strip then renews the signature too). }
+procedure SetMainStack(const AProgram: string);
+const
+  MAIN_STACK = 64 * 1024 * 1024;
+  MACHO_64_MAGIC = $FEEDFACF;
+  LOAD_COMMAND_MAIN = $80000028;
+type
+  TMachHeader64 = packed record
+    Magic, CPUType, CPUSubtype, FileType, CommandCount, CommandsSize, Flags, Reserved: LongWord;
+  end;
+  TLoadCommand = packed record
+    Command, Size: LongWord;
+  end;
+  TMainCommand = packed record
+    EntryOffset, StackSize: QWord;
+  end;
+var
+  Image: TFileStream;
+  Header: TMachHeader64;
+  LoadCommand: TLoadCommand;
+  Main: TMainCommand;
+  Next: Int64;
+  I: LongWord;
+  Found: Boolean;
+  Output: string;
+begin
+  Found := False;
+  Image := TFileStream.Create(AProgram, fmOpenReadWrite);
+  try
+    Image.ReadBuffer(Header, SizeOf(Header));
+    if Header.Magic <> MACHO_64_MAGIC then
+      Fail('Not a 64-bit Mach-O program: ' + AProgram);
+    I := 0;
+    while (I < Header.CommandCount) and not Found do
+    begin
+      Next := Image.Position;
+      Image.ReadBuffer(LoadCommand, SizeOf(LoadCommand));
+      Next := Next + LoadCommand.Size;
+      if LoadCommand.Command = LOAD_COMMAND_MAIN then
+      begin
+        Image.ReadBuffer(Main, SizeOf(Main));
+        Main.StackSize := MAIN_STACK;
+        Image.Seek(-SizeOf(Main), soCurrent);
+        Image.WriteBuffer(Main, SizeOf(Main));
+        Found := True;
+      end;
+      Image.Position := Next;
+      Inc(I);
+    end;
+  finally
+    Image.Free;
+  end;
+  if not Found then
+    Fail('No LC_MAIN load command in ' + AProgram);
+  if not RunCommand('codesign', ['--force', '--sign', '-', '--options', 'linker-signed', AProgram], Output,
+    [poStderrToOutPut]) then
+    Fail('codesign failed:' + LineEnding + Output);
+end;
+
 var
   Target, Linked: string;
 begin
@@ -154,6 +216,8 @@ begin
       if GetEnvironmentVariable('LWPT_BUILD_MODE') = 'release' then
         OptimizeModule(Linked);
     end
+    else if (Pos('-darwin', Target) > 0) and (ParamStr(2) = '--main-stack') then
+      SetMainStack(Linked)
     {$IF DEFINED(LINUX) AND DEFINED(CPUX86_64)}
     else if (Target = 'x86_64-linux') and ((ParamStr(1) = '--engine') or (ParamStr(1) = '--library')) then
       CheckThreadVarRelocations(GetEnvironmentVariable('LWPT_BUILD_OBJECT_DIR'))
