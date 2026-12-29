@@ -187,7 +187,8 @@ begin
   R := RunCase(True, NEST_TIGHT, 300, 1000000000000, Took);
   if (R.FailureKind <> sfkTimeout) and (Trim(R.Output) <> 'timeout') then
     Fail(AEngines + ', nested deadline: ' + R.Output + R.ErrorMessage)
-  else if (Took < 290) or (Took > 1500) then Fail(Format('%s, nested deadline: the run took %d ms', [AEngines, Took]));
+  { the nested run gets four fifths of the time (ADR 0400) }
+  else if (Took < 230) or (Took > 1500) then Fail(Format('%s, nested deadline: the run took %d ms', [AEngines, Took]));
   R := RunCase(True, TIGHT, 10000, 20000000, Took);
   if Pos('instruction limit', R.ErrorMessage) = 0 then
     Fail(AEngines + ', cap: ' + SandboxFailureKindName(R.FailureKind) + ' ' + R.ErrorMessage);

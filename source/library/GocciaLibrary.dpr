@@ -12,7 +12,8 @@ library goccia;
   - It runs under the engine's floating-point settings and gives the host its own back, whichever way it returns
     (Goccia.FloatingPoint), and a host's callback runs under the host's.
   - No exception leaves the library: each becomes a status and an error. An engine fault, after which the engine's
-    memory cannot be trusted, ends the process with its diagnostic as in every application (ADR 0201).
+    memory cannot be trusted, ends the process with its diagnostic as in every application (ADR 0201). What the
+    processor refuses, such as a bad memory access, is the program's to handle (LeaveToProgram).
   - A thread without an engine keeps nothing of the library's: neither what the engine's units hold for a thread nor
     what Free Pascal's runtime does. A host's thread can live on without calling the library again, and the library can
     only give its memory back when it is unloaded if no thread holds any.
@@ -27,10 +28,14 @@ uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   SysUtils,
 
+  Goccia.Capabilities,
+  Goccia.CapabilityAudit,
+  Goccia.ConsoleStreams,
   Goccia.Core,
   Goccia.Embed,
   Goccia.EngineFault,
   Goccia.EngineSwitch,
+  {$IFDEF GOCCIA_FAULT_INJECTION}Goccia.FaultInjection,{$ENDIF}
   Goccia.FloatingPoint,
   Goccia.Handles,
   Goccia.SourcePipeline,
@@ -41,6 +46,7 @@ uses
 
 type
   PPWord = ^PWord;
+  PPByte = ^PByte;
 
 {$I Goccia.LibraryInterface.inc}
 
@@ -54,9 +60,24 @@ type
   TGocciaConfigObject = class
   public
     Profile: TLangProfile;
-    TimeLimitMs: Int64;
+    TimeLimitMs, InstructionLimit, MemoryLimit: Int64;
+    Capabilities: TGocciaCapabilities;
+    { the console writes to the standard streams }
+    Console: Boolean;
+    Deterministic: Boolean;
     constructor Create;
   end;
+
+  { a callback that a host sets for an engine, with its data. A call of it holds it too, so one that replaces itself
+    is cleaned up once it has returned }
+  THostCallback = class
+  public
+    Code: CodePointer;
+    Data: Pointer;
+    CleanUp: TGocciaLibraryCleanUp;
+    Holds: Integer;
+  end;
+  THostCallbackKind = (hcConsole, hcAudit, hcRejection, hcFault);
 
   { an engine as the host has it: its number is its values' (Goccia.Handles), which every goccia_value holds too }
   TGocciaEngineObject = class
@@ -71,10 +92,15 @@ type
     { the call goccia_stop can end, under the group's lock }
     Stop: IGocciaAbortHandle;
     Ticket: UInt64;
+    ConsoleOn: Boolean;
+    { hcFault under the group's lock }
+    Callbacks: array[THostCallbackKind] of THostCallback;
     { the group's next engine }
     Next: TGocciaEngineObject;
     destructor Destroy; override;
-    procedure DropLine(const AMethod, ALine: UnicodeString);
+    procedure WriteLine(const AMethod, ALine: UnicodeString);
+    procedure Audit(const AEvent: TGocciaCapabilityAuditEvent);
+    procedure Rejected(const AReason: TGocciaHandle);
   end;
 
   { what NewFunction's data is }
@@ -100,6 +126,7 @@ type
     Texts: array[TGocciaErrorTexts] of TErrorText;
   end;
   PErrorRecord = ^TErrorRecord;
+  PPErrorRecord = ^PErrorRecord;
 
   { a call that fails with a status of the library's own }
   ELibraryFailure = class(Exception)
@@ -114,7 +141,7 @@ type
   end;
 
   { a host's callback returned AStatus, which ends the script and is returned from the call that ran it }
-  ECallbackFailure = class(Exception)
+  ECallbackFailure = class(EGocciaHostStop)
   public
     Status: TGocciaLibraryStatus;
     { the callback's error, the exception's until TakeError }
@@ -133,8 +160,9 @@ var
 threadvar
   { the engine this thread used last, or nil }
   ThreadEngine: TGocciaEngineObject;
-  { the host's settings around the innermost call into the library }
+  { the host's settings around the innermost call into the library, CallDepth of them: 0 on the library's own threads }
   HostSettings: TGocciaFloatingPointState;
+  CallDepth: Integer;
 
 { ---- the system's memory, which a host's thread can free without the runtime keeping anything for it ---- }
 
@@ -156,6 +184,51 @@ end;
 {$ELSE}
 function SystemAllocate(ASize: PtrUInt): Pointer; cdecl; external 'c' name 'malloc';
 procedure SystemFree(AMemory: Pointer); cdecl; external 'c' name 'free';
+{$ENDIF}
+
+{ ---- faults of the processor's ---- }
+
+{$IFDEF MSWINDOWS}
+{ On Unix such a fault is a signal, and the library handles none. On Windows it is an exception that passes every frame of
+  the thread's, and Free Pascal's runtime asks ExceptObjProc for an object of it wherever Pascal code has a handler. With
+  this function there is none, so the runtime passes the fault on to the frames of the program's. }
+
+type
+  TFaultPointers = record
+    { the EXCEPTION_RECORD, which begins with the exception's code, and the CONTEXT }
+    ExceptionRecord: PUInt32;
+    Context: Pointer;
+  end;
+
+function UnhandledExceptionFilter(var APointers: TFaultPointers): Int32; stdcall; external 'kernel32';
+procedure RtlCaptureContext(AContext: Pointer); stdcall; external 'kernel32';
+function GetCurrentProcess: THandle; stdcall; external 'kernel32';
+function TerminateProcess(AProcess: THandle; AExitCode: UInt32): LongBool; stdcall; external 'kernel32';
+
+const
+  CONTEXT_ALIGNMENT = 16;
+  { of a CONTEXT, 1232 bytes on x64 }
+  CONTEXT_ROOM = 4096;
+
+var
+  FaultContext: array[0..CONTEXT_ROOM - 1] of Byte;
+
+{ On a thread of the library's own no frame is the program's, and the runtime's outermost handler would print an error of
+  its own and run the program's exit code. So this does what the system does with an exception that nobody handles: the
+  program's unhandled exception filter gets it, and the process ends with its code. }
+function LeaveToProgram(ACode: Int32; ARecord: Pointer): TObject;
+var
+  Pointers: TFaultPointers;
+begin
+  Result := nil;
+  if CallDepth > 0 then
+    Exit;
+  Pointers.ExceptionRecord := ARecord;
+  Pointers.Context := Align(@FaultContext[0], CONTEXT_ALIGNMENT);
+  RtlCaptureContext(Pointers.Context);
+  UnhandledExceptionFilter(Pointers);
+  TerminateProcess(GetCurrentProcess, Pointers.ExceptionRecord^);
+end;
 {$ENDIF}
 
 { ---- the engines by number ---- }
@@ -220,10 +293,6 @@ begin
   { in this order: the clean-ups that the engine's end runs can still let go of values }
   Engine.Free;
   inherited Destroy;
-end;
-
-procedure TGocciaEngineObject.DropLine(const AMethod, ALine: UnicodeString);
-begin
 end;
 
 constructor TGocciaConfigObject.Create;
@@ -356,21 +425,29 @@ end;
 
 { Gives back all that the engine's units and Free Pascal's runtime keep for the calling thread, which has no engine.
   Detaching does not finalize thread variables, so the units let go of theirs first. The variables' own place, 84 KiB on
-  Linux x64, is the run-time library's and stays until the thread ends. }
+  Linux x64, is the run-time library's and stays until the thread ends. It is the end of the thread's outermost call. }
 procedure ReleaseThread;
+var
+  Cleaned: Boolean;
 begin
+  Cleaned := False;
   try
+    {$IFDEF GOCCIA_FAULT_INJECTION}
+    InjectFaultAt('thread-cleanup');
+    {$ENDIF}
     RunThreadvarCleanups;
+    Cleaned := True;
   except
     on E: Exception do
     begin
       if IsEngineFault(E) then
         AbortOnEngineFault(FAULT_SITE, E);
       { what the thread still holds stays until it ends }
-      Exit;
     end;
   end;
-  DetachThread;
+  Dec(CallDepth);
+  if Cleaned then
+    DetachThread;
 end;
 
 { every exported function that returns a status, but the three for any thread }
@@ -381,6 +458,7 @@ begin
   EnterGocciaFloatingPointScope(Host);
   Outer := HostSettings;
   HostSettings := Host;
+  Inc(CallDepth);
   if AError <> nil then
     AError^ := nil;
   Result := GOCCIA_OK;
@@ -401,9 +479,14 @@ begin
       end;
     end;
   end;
-  HostSettings := Outer;
-  if EnginesOnThread = 0 then
-    ReleaseThread;
+  { a clean-up of the thread's can still meet a fault, whose callbacks run under the host's settings }
+  if (CallDepth = 1) and (EnginesOnThread = 0) then
+    ReleaseThread
+  else
+  begin
+    HostSettings := Outer;
+    Dec(CallDepth);
+  end;
   LeaveGocciaFloatingPointScope(Host);
 end;
 
@@ -479,6 +562,17 @@ begin
   SetString(Result, PWideChar(AText), ALength);
 end;
 
+function TakeBytes(const ABytes: PByte; const ALength: PtrUInt; const AName: UnicodeString): TBytes;
+begin
+  if (ABytes = nil) and (ALength > 0) then
+    Invalid(AName, 'is NULL');
+  if ALength > High(Integer) then
+    Invalid(AName, 'has more bytes than the engine can take');
+  SetLength(Result, ALength);
+  if ALength > 0 then
+    Move(ABytes^, Result[0], ALength);
+end;
+
 type
   TValueList = array[0..MaxInt div SizeOf(TGocciaLibraryValue) - 1] of TGocciaLibraryValue;
   PValueList = ^TValueList;
@@ -517,6 +611,27 @@ begin
   WriteUTF8Chars(PWideChar(AText), Length(AText), PByte(AResult^));
   AResult^[Size] := #0;
   ALength^ := Size;
+end;
+
+{ no text is NULL, not "" }
+procedure GiveTextOrNull(const AResult: PPAnsiChar; const ALength: PPtrUInt; const AText: UnicodeString);
+begin
+  if AText <> '' then
+    GiveText(AResult, ALength, AText)
+  else
+  begin
+    AResult^ := nil;
+    ALength^ := 0;
+  end;
+end;
+
+procedure GiveBytes(const AResult: PPByte; const ALength: PPtrUInt; const ABytes: TBytes);
+begin
+  { no bytes are a pointer to free too }
+  AResult^ := NewText(Length(ABytes) + 1);
+  if Length(ABytes) > 0 then
+    Move(ABytes[0], AResult^^, Length(ABytes));
+  ALength^ := Length(ABytes);
 end;
 
 procedure GiveCodeUnits(const AResult: PPWord; const ALength: PPtrUInt; const AText: UnicodeString);
@@ -732,6 +847,322 @@ begin
   TGocciaConfigObject(AConfig).TimeLimitMs := AMilliseconds;
 end;
 
+procedure DoConfigSetInstructionLimit(const AConfig: TGocciaLibraryConfig; const AInstructions: Int64);
+begin
+  if AInstructions < 0 then
+    Invalid('instructions', 'is negative');
+  TGocciaConfigObject(AConfig).InstructionLimit := AInstructions;
+end;
+
+procedure DoConfigSetMemoryLimit(const AConfig: TGocciaLibraryConfig; const ABytes: Int64);
+begin
+  if ABytes < 0 then
+    Invalid('bytes', 'is negative');
+  TGocciaConfigObject(AConfig).MemoryLimit := ABytes;
+end;
+
+function EngineCapability(const ACapability: TGocciaLibraryCapability): TGocciaCapability;
+begin
+  case ACapability of
+    GOCCIA_CAPABILITY_READ: Result := gcRead;
+    GOCCIA_CAPABILITY_NET: Result := gcNet;
+  else
+    Result := gcFFI;
+  end;
+end;
+
+{ a blank scope would mean every scope there is (Goccia.Capabilities) }
+procedure SetScope(const AConfig: TGocciaConfigObject; const ACapability: TGocciaLibraryCapability;
+  const AScope: UnicodeString; const AAllow: Boolean);
+begin
+  if Trim(AScope) = '' then
+    Invalid('scope', 'names nothing');
+  try
+    if AAllow then
+      AConfig.Capabilities := AConfig.Capabilities.Allow(EngineCapability(ACapability), string(AScope))
+    else
+      AConfig.Capabilities := AConfig.Capabilities.Deny(EngineCapability(ACapability), string(AScope));
+  except
+    on E: EGocciaCapabilityScopeError do
+      Invalid('scope', 'is refused: ' + UnicodeString(E.Message));
+  end;
+end;
+
+procedure DoConfigAllow(const AConfig: TGocciaLibraryConfig; const ACapability: TGocciaLibraryCapability;
+  const AScope: UnicodeString);
+begin
+  SetScope(TGocciaConfigObject(AConfig), ACapability, AScope, True);
+end;
+
+procedure DoConfigAllowAll(const AConfig: TGocciaLibraryConfig; const ACapability: TGocciaLibraryCapability);
+var
+  Config: TGocciaConfigObject;
+begin
+  Config := TGocciaConfigObject(AConfig);
+  Config.Capabilities := Config.Capabilities.Allow(EngineCapability(ACapability));
+end;
+
+procedure DoConfigDeny(const AConfig: TGocciaLibraryConfig; const ACapability: TGocciaLibraryCapability;
+  const AScope: UnicodeString);
+begin
+  SetScope(TGocciaConfigObject(AConfig), ACapability, AScope, False);
+end;
+
+procedure DoConfigSetConsole(const AConfig: TGocciaLibraryConfig; const AEnabled: Boolean);
+begin
+  TGocciaConfigObject(AConfig).Console := AEnabled;
+end;
+
+procedure DoConfigSetDeterministic(const AConfig: TGocciaLibraryConfig; const AEnabled: Boolean);
+begin
+  TGocciaConfigObject(AConfig).Deterministic := AEnabled;
+end;
+
+{ ---- the callbacks of an engine ---- }
+
+procedure CleanUpHostCallback(AData: Pointer);
+var
+  Callback: THostCallback;
+  CleanUp: TGocciaLibraryCleanUp;
+  Data: Pointer;
+  Own: TGocciaFloatingPointState;
+begin
+  Callback := THostCallback(AData);
+  CleanUp := Callback.CleanUp;
+  Data := Callback.Data;
+  Callback.Free;
+  if not Assigned(CleanUp) then
+    Exit;
+  LeaveGocciaFloatingPointScope(HostSettings);
+  CleanUp(Data);
+  EnterGocciaFloatingPointScope(Own);
+end;
+
+procedure DropHold(const AEngine: TGocciaEngineObject; const ACallback: THostCallback);
+begin
+  Dec(ACallback.Holds);
+  if ACallback.Holds = 0 then
+    AEngine.Table.CleanUpNow(ACallback, CleanUpHostCallback);
+end;
+
+{ nil for ACode nil, which takes a callback away: its data stays the host's }
+function NewCallback(const ACode: CodePointer; const AData: Pointer; const ACleanUp: TGocciaLibraryCleanUp): THostCallback;
+begin
+  Result := nil;
+  if ACode = nil then
+    Exit;
+  {$IFDEF GOCCIA_FAULT_INJECTION}
+  InjectFaultAt('new-callback');
+  {$ENDIF}
+  Result := THostCallback.Create;
+  Result.Code := ACode;
+  Result.Data := AData;
+  Result.CleanUp := ACleanUp;
+  Result.Holds := 1;
+end;
+
+{ needs no memory: a caller that changes the engine too has made AFresh before that }
+procedure SetCallback(const AEngine: TGocciaEngineObject; const AKind: THostCallbackKind; const AFresh: THostCallback);
+var
+  Group: Integer;
+  Old: THostCallback;
+begin
+  Group := GroupOf(AEngine.Number);
+  EnterCriticalSection(EngineLocks[Group]);
+  Old := AEngine.Callbacks[AKind];
+  AEngine.Callbacks[AKind] := AFresh;
+  LeaveCriticalSection(EngineLocks[Group]);
+  if Old <> nil then
+    DropHold(AEngine, Old);
+end;
+
+type
+  TCallbackCall = function(const ACallback: THostCallback; const AError: PPErrorRecord): TGocciaLibraryStatus
+    is nested;
+
+{ Runs ACall, which calls the engine's callback of that kind, as the host's code; its failure ends the script. ACall
+  raises nothing: its texts are made before. }
+procedure CallCallback(const AEngine: TGocciaEngineObject; const AKind: THostCallbackKind; const ACall: TCallbackCall);
+var
+  Callback: THostCallback;
+  Code: THostCode;
+  Own: TGocciaFloatingPointState;
+  Error: PErrorRecord;
+  Status: TGocciaLibraryStatus;
+begin
+  Callback := AEngine.Callbacks[AKind];
+  Inc(Callback.Holds);
+  Error := nil;
+  AEngine.Table.BeginHostCode(Code);
+  LeaveGocciaFloatingPointScope(HostSettings);
+  Status := ACall(Callback, @Error);
+  EnterGocciaFloatingPointScope(Own);
+  AEngine.Table.EndHostCode(Code);
+  DropHold(AEngine, Callback);
+  if Status <> GOCCIA_OK then
+    raise ECallbackFailure.Create(Status, Error);
+  FreeError(Error);
+end;
+
+{ as every text that the library gives: an unpaired surrogate becomes U+FFFD }
+function HostText(const AText: UnicodeString): RawByteString;
+begin
+  SetLength(Result, UTF8CharsLength(PWideChar(AText), Length(AText)));
+  WriteUTF8Chars(PWideChar(AText), Length(AText), PByte(PAnsiChar(Result)));
+end;
+
+procedure TGocciaEngineObject.WriteLine(const AMethod, ALine: UnicodeString);
+var
+  Method, Line: RawByteString;
+
+  function Call(const ACallback: THostCallback; const AError: PPErrorRecord): TGocciaLibraryStatus;
+  begin
+    Result := TGocciaLibraryConsole(ACallback.Code)(Number, ACallback.Data, PAnsiChar(Method), Length(Method),
+      PAnsiChar(Line), Length(Line), PGocciaLibraryError(AError));
+  end;
+
+begin
+  if Callbacks[hcConsole] <> nil then
+  begin
+    {$IFDEF GOCCIA_FAULT_INJECTION}
+    InjectFaultAt('console-text');
+    {$ENDIF}
+    Method := HostText(AMethod);
+    Line := HostText(ALine);
+    CallCallback(Self, hcConsole, Call);
+  end
+  else if ConsoleOn then
+    WriteConsoleLine(ConsoleMethodWritesToStderr(string(AMethod)), ALine);
+end;
+
+procedure TGocciaEngineObject.Audit(const AEvent: TGocciaCapabilityAuditEvent);
+var
+  Event: RawByteString;
+
+  function Call(const ACallback: THostCallback; const AError: PPErrorRecord): TGocciaLibraryStatus;
+  begin
+    Result := TGocciaLibraryAudit(ACallback.Code)(Number, ACallback.Data, PAnsiChar(Event), Length(Event),
+      PGocciaLibraryError(AError));
+  end;
+
+begin
+  try
+    {$IFDEF GOCCIA_FAULT_INJECTION}
+    InjectFaultAt('audit-text');
+    {$ENDIF}
+    Event := HostText(UnicodeString(AEvent.ToJSON));
+  except
+    { the engine makes a stop of any other exception of a sink's }
+    on E: EOutOfMemory do
+      raise ECallbackFailure.Create(GOCCIA_OUT_OF_MEMORY, NewError(GOCCIA_OUT_OF_MEMORY,
+        ['', UnicodeString(E.ClassName + ': ' + E.Message), '', ''], 0, 0, Default(TGocciaHandle)));
+  end;
+  CallCallback(Self, hcAudit, Call);
+end;
+
+procedure TGocciaEngineObject.Rejected(const AReason: TGocciaHandle);
+
+  function Call(const ACallback: THostCallback; const AError: PPErrorRecord): TGocciaLibraryStatus;
+  begin
+    Result := TGocciaLibraryRejection(ACallback.Code)(Number, ACallback.Data, @AReason, PGocciaLibraryError(AError));
+  end;
+
+begin
+  CallCallback(Self, hcRejection, Call);
+end;
+
+procedure DoOnConsole(const AEngine: TGocciaEngineObject; const ACallback: TGocciaLibraryConsole; const AData: Pointer;
+  const ACleanUp: TGocciaLibraryCleanUp);
+begin
+  SetCallback(AEngine, hcConsole, NewCallback(@ACallback, AData, ACleanUp));
+end;
+
+procedure DoOnAudit(const AEngine: TGocciaEngineObject; const ACallback: TGocciaLibraryAudit; const AData: Pointer;
+  const ACleanUp: TGocciaLibraryCleanUp);
+var
+  Fresh: THostCallback;
+begin
+  Fresh := NewCallback(@ACallback, AData, ACleanUp);
+  { an engine without a sink does not collect what it would say }
+  if @ACallback <> nil then
+    AEngine.Engine.AuditSink := AEngine.Audit
+  else
+    AEngine.Engine.AuditSink := nil;
+  SetCallback(AEngine, hcAudit, Fresh);
+end;
+
+procedure DoOnUnhandledRejection(const AEngine: TGocciaEngineObject; const ACallback: TGocciaLibraryRejection;
+  const AData: Pointer; const ACleanUp: TGocciaLibraryCleanUp);
+var
+  Fresh: THostCallback;
+begin
+  Fresh := NewCallback(@ACallback, AData, ACleanUp);
+  if @ACallback <> nil then
+    AEngine.Engine.OnUnhandledRejection := AEngine.Rejected
+  else
+    AEngine.Engine.OnUnhandledRejection := nil;
+  SetCallback(AEngine, hcRejection, Fresh);
+end;
+
+procedure DoOnFault(const AEngine: TGocciaEngineObject; const ACallback: TGocciaLibraryFault; const AData: Pointer;
+  const ACleanUp: TGocciaLibraryCleanUp);
+begin
+  SetCallback(AEngine, hcFault, NewCallback(@ACallback, AData, ACleanUp));
+end;
+
+{ The engine's memory is damaged and the process ends (Goccia.EngineFault), on whichever thread found it: every engine's
+  callback hears of it, since the engines share the process's memory. No thread that waits for this one holds a lock. }
+procedure TellFault(const AMessage: string);
+var
+  Group: Integer;
+  Engine: TGocciaEngineObject;
+  Callback: THostCallback;
+  Text: RawByteString;
+begin
+  Text := HostText(UnicodeString(AMessage));
+  if CallDepth > 0 then
+    LeaveGocciaFloatingPointScope(HostSettings);
+  for Group := 0 to High(Engines) do
+  begin
+    EnterCriticalSection(EngineLocks[Group]);
+    Engine := Engines[Group];
+    while Engine <> nil do
+    begin
+      Callback := Engine.Callbacks[hcFault];
+      if Callback <> nil then
+        TGocciaLibraryFault(Callback.Code)(Callback.Data, PAnsiChar(Text), Length(Text));
+      Engine := Engine.Next;
+    end;
+    LeaveCriticalSection(EngineLocks[Group]);
+  end;
+end;
+
+procedure DoSetFetch(const AEngine: TGocciaEngineObject; const AHandler: TGocciaLibraryValue);
+begin
+  AEngine.Engine.SetFetchFunction(AHandler);
+end;
+
+procedure DoNetAllows(const AEngine: TGocciaEngineObject; const AUrl, AMethod, AAddress: UnicodeString;
+  out AAllowed: Boolean);
+begin
+  if not IsFetchMethod(string(AMethod)) then
+    Invalid('method', 'is none that fetch has');
+  AAllowed := AEngine.Engine.NetAllows(string(AUrl), string(AMethod), string(AAddress));
+end;
+
+{ ---- modules ---- }
+
+procedure DoDefineModule(const AEngine: TGocciaEngineObject; const AName: UnicodeString;
+  const AExports: TGocciaLibraryValue);
+begin
+  AEngine.Engine.DefineModule(AName, AExports);
+end;
+
+procedure DoSetModuleLoader(const AEngine: TGocciaEngineObject; const ALoader: TGocciaLibraryValue);
+begin
+  AEngine.Engine.SetModuleLoader(ALoader);
+end;
+
 { ---- engines ---- }
 
 procedure DoEngineNew(const AConfig: TGocciaLibraryConfig; out AEngine: TGocciaLibraryEngine);
@@ -746,9 +1177,14 @@ begin
     begin
       Engine.Engine.Profile := TGocciaConfigObject(AConfig).Profile;
       Engine.Engine.TimeoutMs := TGocciaConfigObject(AConfig).TimeLimitMs;
+      Engine.Engine.MaxInstructions := TGocciaConfigObject(AConfig).InstructionLimit;
+      Engine.Engine.MaxMemory := TGocciaConfigObject(AConfig).MemoryLimit;
+      Engine.Engine.Capabilities := TGocciaConfigObject(AConfig).Capabilities;
+      Engine.Engine.Deterministic := TGocciaConfigObject(AConfig).Deterministic;
+      Engine.ConsoleOn := TGocciaConfigObject(AConfig).Console;
     end;
     Engine.Engine.ResultForm := grfValue;
-    Engine.Engine.OnConsole := Engine.DropLine;
+    Engine.Engine.OnConsole := Engine.WriteLine;
     Engine.Values := Engine.Engine.Values;
     Engine.Table := Engine.Values as TGocciaValues;
     Engine.Number := Engine.Table.Number;
@@ -764,6 +1200,7 @@ end;
 procedure DoEngineFree(const AEngine: TGocciaEngineObject);
 var
   Ended: TGocciaEngine;
+  Kind: THostCallbackKind;
 begin
   { it refuses inside a call of the engine's, and is whole then }
   Ended := AEngine.Engine;
@@ -771,6 +1208,9 @@ begin
   AEngine.Engine := nil;
   ThreadEngine := nil;
   RemoveEngine(AEngine);
+  for Kind := Low(THostCallbackKind) to High(THostCallbackKind) do
+    if AEngine.Callbacks[Kind] <> nil then
+      CleanUpHostCallback(AEngine.Callbacks[Kind]);
   AEngine.Free;
 end;
 
@@ -854,6 +1294,27 @@ begin
   Scope := AEngine.Values.OpenScope;
   try
     Outcome := AEngine.Engine.Start(string(AName), ASource);
+  except
+    AEngine.Values.CloseScope(Scope);
+    raise;
+  end;
+  FinishEntry(AEngine, Scope, Outcome);
+  AResult := Outcome.Value;
+end;
+
+procedure DoRunBytecode(const AEngine: TGocciaEngineObject; const AName: UnicodeString; const ABytecode: TBytes;
+  out AResult: TGocciaLibraryValue);
+var
+  Scope: TGocciaHandleScope;
+  Outcome: TGocciaRunResult;
+  Bytes: RawByteString;
+begin
+  SetLength(Bytes, Length(ABytecode));
+  if Length(ABytecode) > 0 then
+    Move(ABytecode[0], PAnsiChar(Bytes)^, Length(ABytecode));
+  Scope := AEngine.Values.OpenScope;
+  try
+    Outcome := AEngine.Engine.StartArtifact(string(AName), Bytes);
   except
     AEngine.Values.CloseScope(Scope);
     raise;
@@ -978,7 +1439,60 @@ begin
   ACount := AEngine.Values.HeldCount;
 end;
 
-{ ---- values ---- }
+{ ---- making values ---- }
+
+procedure DoNewUndefined(const AEngine: TGocciaEngineObject; out AResult: TGocciaLibraryValue);
+begin
+  AResult := AEngine.Values.Undefined;
+end;
+
+procedure DoNewNull(const AEngine: TGocciaEngineObject; out AResult: TGocciaLibraryValue);
+begin
+  AResult := AEngine.Values.Null;
+end;
+
+procedure DoNewBoolean(const AEngine: TGocciaEngineObject; const ABoolean: Boolean; out AResult: TGocciaLibraryValue);
+begin
+  AResult := AEngine.Values.NewBoolean(ABoolean);
+end;
+
+procedure DoNewBigint(const AEngine: TGocciaEngineObject; const ANumber: Int64; out AResult: TGocciaLibraryValue);
+begin
+  AResult := AEngine.Values.NewBigInt(ANumber);
+end;
+
+procedure DoNewBigintText(const AEngine: TGocciaEngineObject; const ADigits: UnicodeString;
+  out AResult: TGocciaLibraryValue);
+begin
+  AResult := AEngine.Values.NewBigInt(ADigits);
+end;
+
+procedure DoNewObject(const AEngine: TGocciaEngineObject; out AResult: TGocciaLibraryValue);
+begin
+  AResult := AEngine.Values.NewObject;
+end;
+
+procedure DoNewArray(const AEngine: TGocciaEngineObject; const AItems: array of TGocciaLibraryValue;
+  out AResult: TGocciaLibraryValue);
+begin
+  AResult := AEngine.Values.NewArray(AItems);
+end;
+
+procedure DoNewBytes(const AEngine: TGocciaEngineObject; const ABytes: TBytes; out AResult: TGocciaLibraryValue);
+begin
+  AResult := AEngine.Values.NewBytes(ABytes);
+end;
+
+procedure DoNewError(const AEngine: TGocciaEngineObject; const AName: UnicodeString; const AMessage: UnicodeString;
+  out AResult: TGocciaLibraryValue);
+begin
+  AResult := AEngine.Values.NewError(AName, AMessage);
+end;
+
+procedure DoParseJson(const AEngine: TGocciaEngineObject; const AJson: UnicodeString; out AResult: TGocciaLibraryValue);
+begin
+  AResult := AEngine.Values.ParseJSON(AJson);
+end;
 
 procedure DoNewNumber(const AEngine: TGocciaEngineObject; const ANumber: Double; out AResult: TGocciaLibraryValue);
 begin
@@ -996,10 +1510,41 @@ begin
   AResult := AEngine.Values.NewString(AText);
 end;
 
+{ ---- reading values ---- }
+
 procedure DoTypeOf(const AEngine: TGocciaEngineObject; const AValue: TGocciaLibraryValue;
   out AType: TGocciaLibraryType);
 begin
   AType := Ord(AEngine.Values.TypeOf(AValue));
+end;
+
+procedure DoIs(const AEngine: TGocciaEngineObject; const AValue: TGocciaLibraryValue;
+  const AKind: TGocciaLibraryObjectKind; out AResult: Boolean);
+begin
+  case AKind of
+    GOCCIA_KIND_ARRAY: AResult := AEngine.Values.IsArray(AValue);
+    GOCCIA_KIND_ERROR: AResult := AEngine.Values.IsError(AValue);
+    GOCCIA_KIND_BYTES: AResult := AEngine.Values.IsBytes(AValue);
+  else
+    AResult := AEngine.Values.IsPromise(AValue);
+  end;
+end;
+
+procedure DoIsInstance(const AEngine: TGocciaEngineObject; const AValue: TGocciaLibraryValue;
+  const AConstructor: TGocciaLibraryValue; out AResult: Boolean);
+begin
+  AResult := AEngine.Values.IsInstanceOf(AValue, AConstructor);
+end;
+
+procedure DoEquals(const AEngine: TGocciaEngineObject; const ALeft: TGocciaLibraryValue;
+  const ARight: TGocciaLibraryValue; out AResult: Boolean);
+begin
+  AResult := AEngine.Values.StrictEquals(ALeft, ARight);
+end;
+
+procedure DoToBoolean(const AEngine: TGocciaEngineObject; const AValue: TGocciaLibraryValue; out AResult: Boolean);
+begin
+  AResult := AEngine.Values.ToBoolean(AValue);
 end;
 
 procedure DoToNumber(const AEngine: TGocciaEngineObject; const AValue: TGocciaLibraryValue; out AResult: Double);
@@ -1017,6 +1562,29 @@ begin
   AText := AEngine.Values.ToText(AValue);
 end;
 
+procedure DoToInt64(const AEngine: TGocciaEngineObject; const AValue: TGocciaLibraryValue; out AResult: Int64);
+begin
+  AResult := AEngine.Values.ToBigInt64(AValue);
+end;
+
+procedure DoToBigintText(const AEngine: TGocciaEngineObject; const AValue: TGocciaLibraryValue;
+  out ADigits: UnicodeString);
+begin
+  ADigits := AEngine.Values.ToBigIntText(AValue);
+end;
+
+procedure DoToBytes(const AEngine: TGocciaEngineObject; const AValue: TGocciaLibraryValue; out ABytes: TBytes);
+begin
+  ABytes := AEngine.Values.ToBytes(AValue);
+end;
+
+procedure DoToJson(const AEngine: TGocciaEngineObject; const AValue: TGocciaLibraryValue; out AJson: UnicodeString);
+begin
+  AJson := AEngine.Values.ToJSON(AValue);
+end;
+
+{ ---- properties ---- }
+
 procedure DoGlobal(const AEngine: TGocciaEngineObject; out AResult: TGocciaLibraryValue);
 begin
   AResult := AEngine.Values.GlobalObject;
@@ -1026,6 +1594,77 @@ procedure DoGet(const AEngine: TGocciaEngineObject; const AObject: TGocciaLibrar
   out AResult: TGocciaLibraryValue);
 begin
   AResult := AEngine.Values.GetProperty(AObject, AName);
+end;
+
+procedure DoGetKey(const AEngine: TGocciaEngineObject; const AObject: TGocciaLibraryValue;
+  const AKey: TGocciaLibraryValue; out AResult: TGocciaLibraryValue);
+begin
+  AResult := AEngine.Values.GetProperty(AObject, AKey);
+end;
+
+procedure DoGetIndex(const AEngine: TGocciaEngineObject; const AObject: TGocciaLibraryValue; const AIndex: UInt32;
+  out AResult: TGocciaLibraryValue);
+begin
+  AResult := AEngine.Values.GetElement(AObject, AIndex);
+end;
+
+procedure DoSet(const AEngine: TGocciaEngineObject; const AObject: TGocciaLibraryValue; const AName: UnicodeString;
+  const AValue: TGocciaLibraryValue);
+begin
+  AEngine.Values.SetProperty(AObject, AName, AValue);
+end;
+
+procedure DoSetKey(const AEngine: TGocciaEngineObject; const AObject: TGocciaLibraryValue;
+  const AKey: TGocciaLibraryValue; const AValue: TGocciaLibraryValue);
+begin
+  AEngine.Values.SetProperty(AObject, AKey, AValue);
+end;
+
+procedure DoSetIndex(const AEngine: TGocciaEngineObject; const AObject: TGocciaLibraryValue; const AIndex: UInt32;
+  const AValue: TGocciaLibraryValue);
+begin
+  AEngine.Values.SetElement(AObject, AIndex, AValue);
+end;
+
+procedure DoHas(const AEngine: TGocciaEngineObject; const AObject: TGocciaLibraryValue; const AName: UnicodeString;
+  out AResult: Boolean);
+begin
+  AResult := AEngine.Values.HasProperty(AObject, AName);
+end;
+
+procedure DoHasKey(const AEngine: TGocciaEngineObject; const AObject: TGocciaLibraryValue;
+  const AKey: TGocciaLibraryValue; out AResult: Boolean);
+begin
+  AResult := AEngine.Values.HasProperty(AObject, AKey);
+end;
+
+procedure DoDelete(const AEngine: TGocciaEngineObject; const AObject: TGocciaLibraryValue; const AName: UnicodeString;
+  out ADeleted: Boolean);
+begin
+  ADeleted := AEngine.Values.DeleteProperty(AObject, AName);
+end;
+
+procedure DoDeleteKey(const AEngine: TGocciaEngineObject; const AObject: TGocciaLibraryValue;
+  const AKey: TGocciaLibraryValue; out ADeleted: Boolean);
+begin
+  ADeleted := AEngine.Values.DeleteProperty(AObject, AKey);
+end;
+
+procedure DoKeys(const AEngine: TGocciaEngineObject; const AObject: TGocciaLibraryValue;
+  out AResult: TGocciaLibraryValue);
+begin
+  AResult := AEngine.Values.Keys(AObject);
+end;
+
+procedure DoLength(const AEngine: TGocciaEngineObject; const AObject: TGocciaLibraryValue; out ALength: Int64);
+begin
+  ALength := AEngine.Values.LengthOf(AObject);
+end;
+
+procedure DoDefineGlobal(const AEngine: TGocciaEngineObject; const AName: UnicodeString;
+  const AValue: TGocciaLibraryValue);
+begin
+  AEngine.Values.DefineGlobal(AName, AValue);
 end;
 
 { ---- functions ---- }
@@ -1048,6 +1687,12 @@ begin
     if None.IsSet then
       AEngine.Values.Release(None);
   end;
+end;
+
+procedure DoConstruct(const AEngine: TGocciaEngineObject; const AConstructor: TGocciaLibraryValue;
+  const AArguments: array of TGocciaLibraryValue; out AResult: TGocciaLibraryValue);
+begin
+  AResult := AEngine.Values.Construct(AConstructor, AArguments);
 end;
 
 { a script calls a host's function }
@@ -1142,6 +1787,91 @@ begin
   raise ELibraryFailure.Create(GOCCIA_CALLBACK_FAILED, AMessage);
 end;
 
+{ ---- pointers of the host's ---- }
+
+type
+  { what Attach's pointer is: the host's own, and who frees it }
+  TTiedPointer = record
+    Data: Pointer;
+    CleanUp: TGocciaLibraryCleanUp;
+  end;
+  PTiedPointer = ^TTiedPointer;
+
+procedure CleanUpTied(AData: Pointer);
+var
+  Tied: TTiedPointer;
+  Own: TGocciaFloatingPointState;
+begin
+  Tied := PTiedPointer(AData)^;
+  Dispose(PTiedPointer(AData));
+  if not Assigned(Tied.CleanUp) then
+    Exit;
+  LeaveGocciaFloatingPointScope(HostSettings);
+  Tied.CleanUp(Tied.Data);
+  EnterGocciaFloatingPointScope(Own);
+end;
+
+procedure DoAttach(const AEngine: TGocciaEngineObject; const AObject: TGocciaLibraryValue; const ATag: Pointer;
+  const APointer: Pointer; const ACleanUp: TGocciaLibraryCleanUp);
+var
+  Tied: PTiedPointer;
+begin
+  if APointer = nil then
+  begin
+    AEngine.Values.Attach(AObject, ATag, nil);
+    Exit;
+  end;
+  New(Tied);
+  Tied^.Data := APointer;
+  Tied^.CleanUp := ACleanUp;
+  try
+    AEngine.Values.Attach(AObject, ATag, Tied, CleanUpTied);
+  except
+    Dispose(Tied);
+    raise;
+  end;
+end;
+
+procedure DoAttached(const AEngine: TGocciaEngineObject; const AObject: TGocciaLibraryValue; const ATag: Pointer;
+  out APointer: Pointer);
+var
+  Tied: PTiedPointer;
+begin
+  APointer := nil;
+  Tied := AEngine.Values.Attached(AObject, ATag);
+  if Tied <> nil then
+    APointer := Tied^.Data;
+end;
+
+{ ---- promises ---- }
+
+procedure DoPromiseNew(const AEngine: TGocciaEngineObject; out APromise: TGocciaLibraryValue;
+  out ASettler: TGocciaLibraryValue);
+begin
+  APromise := AEngine.Values.NewPromise(ASettler);
+end;
+
+procedure DoPromiseResolve(const AEngine: TGocciaEngineObject; const ASettler: TGocciaLibraryValue;
+  const AValue: TGocciaLibraryValue);
+begin
+  AEngine.Values.SettlePromise(ASettler, AValue, False);
+end;
+
+procedure DoPromiseReject(const AEngine: TGocciaEngineObject; const ASettler: TGocciaLibraryValue;
+  const AReason: TGocciaLibraryValue);
+begin
+  AEngine.Values.SettlePromise(ASettler, AReason, True);
+end;
+
+procedure DoPromiseResult(const AEngine: TGocciaEngineObject; const APromise: TGocciaLibraryValue;
+  out AState: TGocciaLibraryPromiseState; out AResult: TGocciaLibraryValue);
+var
+  State: TGocciaPromiseState;
+begin
+  AResult := AEngine.Values.PromiseResult(APromise, State);
+  AState := Ord(State);
+end;
+
 { ---- loading and unloading ---- }
 
 { The library is unloaded or the process ends. A thread of the host's can still let go of a value then, or wake or stop an
@@ -1170,6 +1900,10 @@ begin
   for I := 0 to High(EngineLocks) do
     InitCriticalSection(EngineLocks[I]);
   AddExitProc(ForgetEngines);
+  SetEngineFaultHook(TellFault);
+  {$IFDEF MSWINDOWS}
+  ExceptObjProc := @LeaveToProgram;
+  {$ENDIF}
 end;
 
 begin
