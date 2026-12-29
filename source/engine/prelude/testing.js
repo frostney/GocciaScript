@@ -979,12 +979,13 @@
     put(test.only, 'for', makeFor('test.for', (title, fn) => test.only(title, fn), 'test'));
     put(test.todo, 'for', makeFor('test.for', (title) => test.todo(title), 'todo'));
 
-    // a hook is any callable, a callable Proxy included
+    // a hook is any callable, a callable Proxy included; one registered once the tests run (in a test or another hook)
+    // is never called, as in Vitest 4.1.10
     function hook(kind) {
       return (...args) => {
         requireExactly(args, 1, kind);
         if (typeof arg(args, 0) !== 'function') throw new TypeError(`${kind} expects a function argument`);
-        append(current[kind], arg(args, 0));
+        if (registration === 'open') append(current[kind], arg(args, 0));
       };
     }
     const beforeAll = hook('beforeAll'), afterAll = hook('afterAll');
@@ -4690,9 +4691,10 @@
       }
       if (suite.runMode === 'run' && c.length > 0 && !running) suite.runMode = 'skip';
     }
-    async function runHooks(list) {
+    // a suite's beforeAll hooks in the order they were registered, its afterAll hooks (lastFirst) in the reverse order
+    async function runHooks(list, lastFirst) {
       for (let i = 0; i < list.length; i++) {
-        const fn = list[i];
+        const fn = list[lastFirst ? list.length - 1 - i : i];
         let r;
         // a hook that throws: what it queued goes with it, before any of it runs
         try { r = fn(); } catch (e) { discardPendingWork(); throw e; }
@@ -4962,7 +4964,7 @@
         const items = suite.children;
         // a failed beforeAll skips the suite's tests and its descendants' tests
         if (!skipAll) {
-          const u = await runUnit(() => runHooks(suite.beforeAll), false);
+          const u = await runUnit(() => runHooks(suite.beforeAll, false), false);
           if (unitFailed(u)) { hookFailure('beforeAll', suite, u); skipAll = true; }
         }
         for (let ii = 0; ii < items.length; ii++) {
@@ -5130,7 +5132,8 @@
           const afterHooks = chainHooks(suite, 'afterEach');
           const afterError = await runEachHooks(afterHooks);
           if (afterError !== NONE) fail('Callback threw an exception: ' + describeThrown(afterError));
-          const fins = finishedHooks; finishedHooks = null;
+          // the last registered first, as the afterEach hooks (chainHooks)
+          const fins = ArrayPrototypeReverse(finishedHooks); finishedHooks = null;
           for (let fi = 0; fi < fins.length; fi++) {
             const fn = fins[fi];
             try { await fn(); } catch (e) {
@@ -5169,7 +5172,7 @@
         }
         if (!skipAll) {
           // what the file's own afterAll leaves runs once the report is done
-          const u = await runUnit(() => runHooks(suite.afterAll), suite !== root && suite.afterAll.length > 0);
+          const u = await runUnit(() => runHooks(suite.afterAll, true), suite !== root && suite.afterAll.length > 0);
           if (unitFailed(u)) hookFailure('afterAll', suite, u);
         }
         return runnable;
