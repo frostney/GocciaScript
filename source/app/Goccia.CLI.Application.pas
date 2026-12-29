@@ -81,6 +81,7 @@ type
     procedure WarnUnreadSandboxSection(
       const AVerdict: TGocciaConfigTrustVerdict);
     function CommandLineGrantDescription: string;
+    function CoverageRequested: Boolean;
     procedure ShutdownSingletons;
     procedure OpenLogFile;
     procedure CloseLogFile;
@@ -1589,14 +1590,31 @@ begin
   // Override point for subclasses
 end;
 
-procedure InitializeCoverageIfEnabled(const AOptions: TGocciaCoverageOptions);
-begin
-  if AOptions.Enabled.Present or AOptions.Format.Present or
-     AOptions.OutputPath.Present then
+function TGocciaCLIApplication.CoverageRequested: Boolean;
+var
+  TurnedOff: TConfigEntryArray;
+
+  { Whether AOption asks for coverage. A config's `"coverage": false` holds
+    against an option that this config or one it extends sets. }
+  function AskedForBy(const AOption: TOptionBase): Boolean;
+  var
+    Named: TConfigEntryArray;
   begin
-    TGocciaCoverageTracker.Initialize;
-    TGocciaCoverageTracker.Instance.Enabled := True;
+    if AOption.FromCommandLine or (TurnedOff = nil) then
+      Exit(AOption.Present);
+    Named := EffectiveConfigEntries(FRootConfigEntries, AOption);
+    Result := (Named <> nil) and not ConfigIsOrExtends(FRootConfigEntries,
+      TurnedOff[0].SourcePath, Named[0].SourcePath);
   end;
+
+begin
+  if FCoverageOptions.Enabled.Present then
+    Exit(True);
+  { not present, so a value that a config gives it is false }
+  TurnedOff := EffectiveConfigEntries(FRootConfigEntries,
+    FCoverageOptions.Enabled);
+  Result := AskedForBy(FCoverageOptions.Format) or
+    AskedForBy(FCoverageOptions.OutputPath);
 end;
 
 procedure ShutdownCoverageIfEnabled(const AOptions: TGocciaCoverageOptions);
@@ -1655,8 +1673,11 @@ end;
 
 procedure TGocciaCLIApplication.InitializeSingletons;
 begin
-  if Assigned(FCoverageOptions) then
-    InitializeCoverageIfEnabled(FCoverageOptions);
+  if Assigned(FCoverageOptions) and CoverageRequested then
+  begin
+    TGocciaCoverageTracker.Initialize;
+    TGocciaCoverageTracker.Instance.Enabled := True;
+  end;
   if Assigned(FProfilerOptions) then
     InitializeProfilerIfEnabled(FProfilerOptions);
 end;

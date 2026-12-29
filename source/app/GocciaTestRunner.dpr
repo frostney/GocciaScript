@@ -165,7 +165,6 @@ type
     procedure ExecuteWithPaths(const APaths: TStringList); override;
     function ShouldApplyRootConfig(const APaths: TStringList; const AConfigPath: string;
       const AExplicitConfig: Boolean): Boolean; override;
-    procedure Validate; override;
     procedure AddPerFileInputs(const AInputs: TStrings); override;
     function FileRunMakesMoreEngines: Boolean; override;
   end;
@@ -276,7 +275,6 @@ begin
     Result := False;
 end;
 
-{ a coverage format or output asks for coverage }
 { the inputs each file's engine reads: the engine options', then --globals }
 procedure TGocciaTestRunnerApp.AddPerFileInputs(const AInputs: TStrings);
 begin
@@ -289,13 +287,6 @@ end;
 function TGocciaTestRunnerApp.FileRunMakesMoreEngines: Boolean;
 begin
   Result := FHeapSnapshots.Present;
-end;
-
-procedure TGocciaTestRunnerApp.Validate;
-begin
-  inherited Validate;
-  if CoverageOptions.Format.Present or CoverageOptions.OutputPath.Present then
-    CoverageOptions.Enabled.Apply('');
 end;
 
 function TGocciaTestRunnerApp.IsJsonOutput: Boolean;

@@ -91,6 +91,11 @@ procedure ApplyConfigEntries(const AEntries: TConfigEntryArray;
 function EffectiveConfigEntries(const AEntries: TConfigEntryArray;
   const AOption: TOptionBase): TConfigEntryArray;
 
+{ Whether the config file AConfig is ABase or extends it, through any number of
+  levels. Both are SourcePaths of AEntries, in ParseConfigFile's order. }
+function ConfigIsOrExtends(const AEntries: TConfigEntryArray;
+  const AConfig, ABase: string): Boolean;
+
 { The checks ApplyConfigEntries makes, without applying anything, plus the
   value check (CheckValue) of a TInt64Option. For per-file configs, which are read
   through FindConfigEntry instead of being applied to the options. Options
@@ -706,6 +711,21 @@ begin
   Result := Copy(Result, FoundCount - Count, Count);
 end;
 
+function ConfigIsOrExtends(const AEntries: TConfigEntryArray;
+  const AConfig, ABase: string): Boolean;
+var
+  I: Integer;
+begin
+  { An `extends` chain is a line: the one whose entries come first extends the
+    other. }
+  for I := 0 to High(AEntries) do
+    if AEntries[I].SourcePath = AConfig then
+      Exit(True)
+    else if AEntries[I].SourcePath = ABase then
+      Exit(False);
+  Result := False;
+end;
+
 procedure ApplyConfigEntry(const AEntry: TConfigEntry;
   const AOption: TOptionBase);
 begin
@@ -728,33 +748,16 @@ end;
 procedure ApplyConfigEntries(const AEntries: TConfigEntryArray;
   const AOptions: TOptionArray);
 var
-  Applied: TOptionArray;
   Effective: TConfigEntryArray;
   Option: TOptionBase;
   I, J: Integer;
-
-  { False the first time it is asked about an option. }
-  function AlreadyApplied(const AOption: TOptionBase): Boolean;
-  var
-    K: Integer;
-  begin
-    for K := 0 to High(Applied) do
-      if Applied[K] = AOption then
-        Exit(True);
-    SetLength(Applied, Length(Applied) + 1);
-    Applied[High(Applied)] := AOption;
-    Result := False;
-  end;
-
 begin
-  Applied := nil;
   for I := 0 to High(AEntries) do
   begin
     Option := FindOptionByName(AOptions, AEntries[I].Key);
     { An accepted object (a modules descriptor map) is read by its owner. }
     if (Option = nil) or not CheckConfigEntry(AEntries[I], Option) or
-       (AEntries[I].Kind = cvkObject) or AlreadyApplied(Option) or
-       Option.Present then
+       (AEntries[I].Kind = cvkObject) or Option.Present then
       Continue;
 
     Effective := EffectiveConfigEntries(AEntries, Option);

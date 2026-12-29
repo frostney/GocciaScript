@@ -228,9 +228,9 @@ begin
   FOutputFile.WritesHostFile := True;
 end;
 
-{ The index in the formats of the report that --output names the file of: the last one. When a config names both, it
-  is the last of the config that names the file, so a config that adds a format to its base's leaves the base's
-  report file as it was. }
+{ The index in the formats of the report that --output names the file of: the last one. When a config names the file, it
+  is the last that this config or one it extends names, if there is one, so a config that adds a format to those of its
+  base leaves the base's report file as it was. }
 function TGocciaBenchmarkRunnerApp.OutputFileReport: Integer;
 var
   Formats, Outputs: TConfigEntryArray;
@@ -242,7 +242,7 @@ begin
   if Length(Outputs) = 0 then
     Exit;
   for I := High(Formats) downto 0 do
-    if Formats[I].SourcePath = Outputs[0].SourcePath then
+    if ConfigIsOrExtends(RootConfigEntries, Outputs[0].SourcePath, Formats[I].SourcePath) then
       Exit(I);
 end;
 

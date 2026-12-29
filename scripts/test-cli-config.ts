@@ -667,9 +667,42 @@ console.log("Config extends: BenchmarkRunner's output keeps the format of the co
 
     writeFileSync(join(tmp, "base.json"), '{"format": ["json"], "output": "report"}\n');
     expectFormat("The base names format and file, the child adds a format", { format: ["csv"] }, "json");
+    writeFileSync(join(tmp, "base.json"), '{"format": ["csv", "json"], "output": "report"}\n');
+    expectFormat("The base names two formats and the file, the child adds one", { format: ["csv"] }, "json");
+    writeFileSync(join(tmp, "base.json"), '{"extends": "./far.json", "output": "report"}\n');
+    writeFileSync(join(tmp, "far.json"), '{"format": ["json"]}\n');
+    expectFormat("The base names the file for its own base's format, the child adds one", { format: ["csv"] }, "json");
     writeFileSync(join(tmp, "base.json"), '{"format": ["json"]}\n');
     expectFormat("The child names format and file", { format: ["csv"], output: "report" }, "csv");
     expectFormat("The child names the file for its base's format", { output: "report" }, "json");
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Config extends: a child's coverage: false holds against its base's coverage-format and coverage-output...");
+for (const [label, bin, source] of [
+  ["GocciaRunner", RUNNER, "const a = 1;\n"],
+  ["GocciaTestRunner", TESTRUNNER, 'test("t", () => { expect(1).toBe(1); });\n'],
+] as const) {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "a.js"), source);
+    const expectCoverage = (what: string, base: object, child: object, args: string[], expected: boolean) => {
+      writeFileSync(join(tmp, "base.json"), JSON.stringify(base));
+      writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ extends: "./base.json", ...child }));
+      const { exitCode, combined } = runCwd(bin, [...args, "a.js"], tmp);
+      const written = existsSync(join(tmp, "c.info"));
+      rmSync(join(tmp, "c.info"), { force: true });
+      if (exitCode !== 0 || written !== expected || combined.includes("Coverage Summary") !== expected)
+        throw new Error(`${label}, ${what}: coverage should be ${expected ? "on" : "off"}, got: ${combined}`);
+    };
+    const lcov = { "coverage-format": "lcov", "coverage-output": "c.info" };
+    expectCoverage("the base asks for a file", { coverage: true, ...lcov }, { coverage: false }, [], false);
+    expectCoverage("one config says both", {}, { coverage: false, ...lcov }, [], false);
+    expectCoverage("the child asks for a file", { coverage: false }, lcov, [], true);
+    expectCoverage("the command line asks", lcov, { coverage: false }, ["--coverage"], true);
+    expectCoverage("the command line names the format", lcov, { coverage: false }, ["--coverage-format=lcov"], true);
   } finally {
     clean(tmp);
   }

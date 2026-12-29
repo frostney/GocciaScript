@@ -1047,6 +1047,9 @@ begin
   ExpectValues(['"alias": ["b=1"]', '"alias": [""]', '"alias": ["a=1"]'],
     'b=1');
   ExpectValues(['', '"alias": ["b=1"]', '"alias": []'], 'b=1');
+  { an empty string beside a value is left out, on either side of it }
+  ExpectValues(['"alias": ["", "b=1"]', '"alias": ["a=1"]'], 'a=1,b=1');
+  ExpectValues(['"alias": ["b=1", ""]', '"alias": ["a=1"]'], 'a=1,b=1');
 end;
 
 procedure TConfigFileTests.TestExtendsListEntriesKeepTheirFile;
