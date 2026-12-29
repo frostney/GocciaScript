@@ -26,3 +26,10 @@ test("String.prototype.toUpperCase maps Latin-1 special cases and long ASCII str
   const longAscii = "a".repeat(70000);
   expect(longAscii.toUpperCase()).toBe("A".repeat(70000));
 });
+
+test("String.prototype.toUpperCase maps the case pairs Unicode 18.0.0 adds", () => {
+  // U+0277 LATIN SMALL LETTER CLOSED OMEGA gains U+A7DD as its uppercase in 18.0.0
+  expect("\u0277".toUpperCase()).toBe("\uA7DD");
+  expect("\uAB4B".toUpperCase()).toBe("\uAB6C");
+  expect("\u{1DF41}".toUpperCase()).toBe("\u{1DF40}");
+});

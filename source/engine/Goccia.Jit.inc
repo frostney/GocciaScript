@@ -9692,7 +9692,7 @@ begin
   OVCode := nil; OVTpl := nil; OVPC := nil; OVFb := nil; OVRole := nil; OVSite := nil; OVFrame := nil;
   OSites := nil; OInlBan := nil; OFS := nil; OPhiArg := nil; ORepl := nil; OOrder := nil; OSiteTop := nil;
   OElided := nil; OVDesc := nil; OVDropReg := nil; OLive := nil; OTplLive := nil; OHandlerLive := nil;
-  OTplLiveTryPC := nil; OTplLiveCov := nil; OTplLiveCovT := nil; OInTry := nil; OInlTry := nil; OIterDone := nil; ONumUse := nil; OMap := nil;
+  OTplLiveTryPC := nil; OTplLiveCov := nil; OWritten := nil; OInTry := nil; OInlTry := nil; OIterDone := nil; ONumUse := nil; OMap := nil;
   OUpvNode := nil; OUpvEp := nil; OUpvBlk := nil; OGuards := nil; OGuardJumps := nil; OGJ := nil; OCold := nil;
   OBranchFix := nil;
 end;

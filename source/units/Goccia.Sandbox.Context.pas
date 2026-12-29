@@ -778,12 +778,8 @@ end;
 
 procedure TGocciaSandboxContext.StoreFile(const APath: string;
   const AData: TBytes);
-var
-  Path: string;
 begin
-  Path := FFs.Normalize(APath);
-  FFs.MakeDirectory(SandboxParentPath(Path), True);
-  FFs.WriteAllBytes(Path, AData);
+  FFs.StoreAllBytes(APath, AData);
 end;
 
 function TGocciaSandboxContext.Changes: TGocciaSandboxChangeArray;

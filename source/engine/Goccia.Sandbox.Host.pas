@@ -274,8 +274,7 @@ begin
      ADestinationFs.IsDirectory(TargetPath) then
     TargetPath := ADestinationFs.Normalize(SandboxJoinPath(TargetPath,
       SourceStat.Name));
-  ADestinationFs.MakeDirectory(SandboxParentPath(TargetPath), True);
-  ADestinationFs.WriteAllBytes(TargetPath, ASourceFs.ReadAllBytes(
+  ADestinationFs.StoreAllBytes(TargetPath, ASourceFs.ReadAllBytes(
     ASourcePath));
 end;
 

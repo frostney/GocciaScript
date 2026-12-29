@@ -41,6 +41,16 @@ describe.runIf(isIntl && typeof Intl.ListFormat !== "undefined")("Intl.ListForma
     ]);
   });
 
+  test("gives a long list an element part for each item, in order", () => {
+    const items = Array.from({ length: 1000 }, (_, i) => (i % 3 === 0 ? ", and " : "item " + i));
+    for (const [type, last] of [["conjunction", ", and "], ["disjunction", ", or "]]) {
+      const parts = new Intl.ListFormat("en-US", { type }).formatToParts(items);
+      expect(parts.filter((part) => part.type === "element").map((part) => part.value)).toEqual(items);
+      expect(parts.filter((_, i) => i % 2 === 1)).toEqual(items.slice(1).map((_, i) =>
+        ({ type: "literal", value: i === items.length - 2 ? last : ", " })));
+    }
+  });
+
   test("formats undefined as an empty parts list", () => {
     const lf = new Intl.ListFormat("en-US");
     expect(lf.formatToParts(undefined)).toEqual([]);

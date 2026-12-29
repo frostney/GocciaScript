@@ -812,7 +812,8 @@ function InterLockedExchange64(var Target: Int64; Source: Int64): Int64;
 {$ENDIF}
 
 { ---- file paths ---- }
-{ S names a file from the root: a leading /, and on Windows a leading \ or a drive (C:\ or C:/) }
+{ S names a file from the root: a leading /, on Windows a leading \, and there and on WASI a drive (C:\ or C:/), since
+  a WASI host on Windows can preopen a directory under such a name }
 function IsAbsoluteFilePath(const S: UnicodeString): Boolean;
 
 { ---- memory from the system ---- }
@@ -979,9 +980,12 @@ begin
   if S = '' then Exit(False);
   Result := S[1] = '/';
   {$IFDEF MSWINDOWS}
+  Result := Result or (S[1] = '\');
+  {$ENDIF}
+  {$IF DEFINED(MSWINDOWS) OR DEFINED(WASI)}
   if not Result then
-    Result := (S[1] = '\') or ((Length(S) >= 3) and (S[2] = ':') and (S[3] in ['\', '/']) and
-      (((S[1] >= 'A') and (S[1] <= 'Z')) or ((S[1] >= 'a') and (S[1] <= 'z'))));
+    Result := (Length(S) >= 3) and (S[2] = ':') and (S[3] in ['\', '/']) and
+      (((S[1] >= 'A') and (S[1] <= 'Z')) or ((S[1] >= 'a') and (S[1] <= 'z')));
   {$ENDIF}
 end;
 

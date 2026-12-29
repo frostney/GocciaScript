@@ -249,6 +249,23 @@ for f in opt-inline-recv opt-phi-unbox opt-new-array opt-string-fold opt-exit-ba
 done
 STEP
 
+# Optimized code keeps a loop's locals in registers, and a throw has to give the handler the value each has then. It
+# did not for a loop in an inner try's handler, for a local the throwing instruction writes, for one with its first
+# value again, and after a failed guard of an inlined call (#3737). Each of the script's 16 functions, and the callee
+# `twice`, must get a region, or it would test the baseline JIT.
+step "A throw from optimized code gives the handler the value every local has then" <<'STEP'
+for mode in GOCCIA_JIT=0 GOCCIA_JIT=1 GOCCIA_JIT_HOT=1; do
+  out=$(env "$mode" GOCCIA_OPTLOG=1 build/engine/goccia scripts/engine/regress/opt-inner-handler-locals.js \
+    2> "$RUNNER_TEMP/optlog.txt") || true
+  printf '%s\n' "$out"
+  last=$(printf '%s\n' "$out" | tail -1)
+  n=$(awk '/^opt .* ok TRUE/ { print $2 }' "$RUNNER_TEMP/optlog.txt" | sort -u | wc -l)
+  printf '%s: %s, %s functions optimized\n' "$mode" "$last" "$n"
+  test "$last" = ok
+  test "$mode" = GOCCIA_JIT=0 || test "$n" -eq 17
+done
+STEP
+
 # Compiled code called a compiled function inline without the interpreter's realm switch, so another realm's
 # function saw the caller's global object, literal prototypes and error constructors (#2505). $262.js gives
 # the script $262.createRealm (so it is not in scripts/engine/regress, whose scripts the GC-stress runners run

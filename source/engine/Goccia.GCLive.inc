@@ -169,11 +169,9 @@ end;
 
 { the PCs of T's code each of its handlers covers (Cover[H * (CodeLen + 1) + PC], H its opTry's place among them
   in code order): what its opTry reaches before its own opEndTry, an inner try's opTry and opEndTry passed in
-  pairs, and with InnerHandlers what an inner try's handler reaches, as it runs inside this one. A PC reached at two
-  depths (code this does not follow): that handler covers every PC. The optimizing tier's liveness (Goccia.Opt.inc)
-  takes it without InnerHandlers, as its own copy did before the collector shared it, which leaves an inner handler's
-  code outside the outer try there (#3737) }
-function GCTryCover(T: PFuncTemplate; const TryPC: array of Integer; InnerHandlers: Boolean): TGCBoolArr;
+  pairs, and what an inner try's handler reaches, as it runs inside this one. A PC reached at two depths (code this
+  does not follow): that handler covers every PC }
+function GCTryCover(T: PFuncTemplate; const TryPC: array of Integer): TGCBoolArr;
 var N, H, P, D, NW, Tg: Integer; I: QWord; Op: TOp; Depth, WPC, WD: array of Integer; Bad: Boolean;
   procedure Push(At, Dp: Integer);
   begin
@@ -210,7 +208,7 @@ begin
         opTry:
           begin
             Push(P + 1, D + 1);
-            if InnerHandlers then Push(Tg, D);
+            Push(Tg, D);
           end;
         opEndTry: if D > 0 then Push(P + 1, D - 1);
       else
@@ -340,7 +338,7 @@ begin
   { past the end: nothing more is read but what is always read }
   for K := 0 to Wd - 1 do LiveIn[N * Wd + K] := Always[K];
   if Int64(Length(TryPC)) * (N + 1) > GCLIVE_MAX_COVER then Exit;
-  if Length(TryPC) > 0 then Cov := GCTryCover(T, TryPC, True) else Cov := nil;
+  if Length(TryPC) > 0 then Cov := GCTryCover(T, TryPC) else Cov := nil;
   SetLength(Cur, Wd);
   SetLength(HCur, Wd);
   Work := 0;
