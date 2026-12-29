@@ -248,47 +248,6 @@ const
   { Added to twice the count when the write-back's path array grows. }
   PATH_CAPACITY_STEP = 16;
 
-function EnsureSandboxAbsolute(const APath: string): string;
-var
-  Path: string;
-begin
-  Path := NormalizeSandboxPathSeparators(APath);
-  if Path = '' then
-    Exit(SANDBOX_SEPARATOR);
-  if Path[1] = SANDBOX_SEPARATOR then
-    Result := Path
-  else
-    Result := SANDBOX_SEPARATOR + Path;
-end;
-
-function SandboxPathHasTrailingSeparator(const APath: string): Boolean;
-var
-  Path: string;
-begin
-  Path := NormalizeSandboxPathSeparators(APath);
-  Result := (Path <> '') and (Path[Length(Path)] = SANDBOX_SEPARATOR);
-end;
-
-function SandboxJoinPath(const ABase, AName: string): string;
-begin
-  if ABase = SANDBOX_SEPARATOR then
-    Result := SANDBOX_SEPARATOR + AName
-  else
-    Result := ABase + SANDBOX_SEPARATOR + AName;
-end;
-
-function SandboxParentPath(const APath: string): string;
-var
-  SlashIndex: Integer;
-begin
-  Result := SANDBOX_SEPARATOR;
-  SlashIndex := Length(APath);
-  while (SlashIndex > 1) and (APath[SlashIndex] <> SANDBOX_SEPARATOR) do
-    Dec(SlashIndex);
-  if SlashIndex > 1 then
-    Result := Copy(APath, 1, SlashIndex - 1);
-end;
-
 { True when APath is ARoot or lies under it. Both are absolute host paths
   without a trailing separator, except a root, which keeps its own. }
 function HostPathIsWithin(const APath, ARoot: string): Boolean;
@@ -728,8 +687,7 @@ end;
 
 procedure TSandboxHostInputs.CopyFile(const AHostPath, ASandboxPath: string);
 begin
-  FFs.MakeDirectory(SandboxParentPath(ASandboxPath), True);
-  FFs.WriteAllBytes(ASandboxPath, ReadHostBytes(AHostPath));
+  FFs.StoreAllBytes(ASandboxPath, ReadHostBytes(AHostPath));
 end;
 
 function TSandboxHostInputs.ListDirectory(const AHold: THostDirectoryHold;

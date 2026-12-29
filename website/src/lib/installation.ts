@@ -16,8 +16,8 @@ import {
 import type { System } from "@/lib/os";
 
 // The words and the code of the Installation page, shared by the page and its
-// Markdown alternate. The outputs are those of release 0.21.0, with the version
-// of the latest release in them. That of the Windows script was printed by
+// Markdown alternate. The outputs are those of a real run, with the version of
+// the latest release in them. That of the Windows script was printed by
 // PowerShell on another system, with a Windows user's directory put in.
 
 export const INSTALLATION_TITLE = "Install GocciaScript";
@@ -35,8 +35,9 @@ export type InstallWay = CodeSample & {
   link: Link;
 };
 
-/** What a page shows as the version when it cannot read the latest one. */
-const EXAMPLE_VERSION = "0.21.0";
+/** Where a version goes, in a site that was built with no release's engine, such
+ *  as a checkout. */
+const EXAMPLE_VERSION = "x.y.z";
 const tagOf = (release: ReleaseInfo | null) =>
   release?.tagName ?? EXAMPLE_VERSION;
 

@@ -97,6 +97,13 @@ const PROHIBITED_COMBINED_FILES = new Map<string, string>([
 // remain present; stale entries fail the check.
 const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
   [
+    "tests/built-ins/FFI/ffi-v2-stack-aggregates.js",
+    {
+      reason:
+        "one calling-convention contract that a small struct or union on the stack lies where C has it, in a call and in a callback alike",
+    },
+  ],
+  [
     "tests/built-ins/URL/wpt-setters.js",
     {
       reason:

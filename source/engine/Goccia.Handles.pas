@@ -39,6 +39,8 @@ type
   public
     { whether it was ever given; not whether it is still held }
     function IsSet: Boolean;
+    { the engine that gave it (TGocciaValues.Number), 0 when it is not set }
+    property EngineNumber: Int64 read FEngine;
   end;
 
   { a scope (IGocciaValues.OpenScope) }
@@ -82,6 +84,8 @@ type
     procedure Become(AOther: EGocciaValueError);
   public
     destructor Destroy; override;
+    { Thrown's hold, which is the caller's from here on }
+    function TakeThrown: TGocciaHandle;
     property Status: TGocciaValueStatus read FStatus;
     { gvsThrown: the value. The exception holds it: Retain it to keep it longer }
     property Thrown: TGocciaHandle read FThrown;
@@ -338,6 +342,15 @@ type
     procedure RunDueCleanUps;
     { a clean-up is running: the engine takes no entry }
     property Cleaning: Boolean read FCleaning;
+    { the engine's number in every handle and scope it gives: no other engine of the process has or gets it }
+    property Number: Int64 read FNumber;
+    { Release for the shared library, whose callers' threads are not all Free Pascal's: False when AHandle, which is this
+      engine's, has no hold left. It raises nothing and touches no thread variable, so that a thread that only lets go
+      of values keeps nothing of the library's. AHere: the calling thread is the engine's }
+    function TryRelease(const AHandle: TGocciaHandle; AHere: Boolean): Boolean;
+    { a scope as one number, and the open scope of a number; one that is closed or another engine's is gvsReleased }
+    function ScopeNumber(const AScope: TGocciaHandleScope): UInt64;
+    function ScopeOf(ANumber: UInt64): TGocciaHandleScope;
     { a hold on AValue that no scope has (a run's result) }
     function TakeUnscoped(AValue: TValue): TGocciaHandle;
     { the exception for Pending, which it takes: what a script threw, or the limit that ended it }
@@ -470,6 +483,12 @@ destructor EGocciaValueError.Destroy;
 begin
   if FValues <> nil then FValues.Release(FThrown);
   inherited Destroy;
+end;
+
+function EGocciaValueError.TakeThrown: TGocciaHandle;
+begin
+  Result := FThrown;
+  FThrown := Default(TGocciaHandle);
 end;
 
 function TGocciaHandle.IsSet: Boolean;
@@ -714,16 +733,20 @@ begin
 end;
 
 procedure TGocciaValues.Release(const AHandle: TGocciaHandle);
-var S: PHandleSlot; Last: Boolean; Head, Was: LongInt;
 begin
   if AHandle.FEngine = 0 then Exit;
-  if AHandle.FEngine <> FNumber then RefuseHandle(AHandle);
-  if FEnded <> 0 then Exit;
-  if AHandle.FSlot >= UInt32(FSlotCount) then RefuseHandle(AHandle);
+  if (AHandle.FEngine <> FNumber) or not TryRelease(AHandle, ValuesNow = Self) then RefuseHandle(AHandle);
+end;
+
+function TGocciaValues.TryRelease(const AHandle: TGocciaHandle; AHere: Boolean): Boolean;
+var S: PHandleSlot; Last: Boolean; Head, Was: LongInt;
+begin
+  if FEnded <> 0 then Exit(True);
+  if AHandle.FSlot >= UInt32(FSlotCount) then Exit(False);
   S := SlotAt(AHandle.FSlot);
-  if not TryLower(S, AHandle.FTurn, Last) then RefuseHandle(AHandle);
-  if not Last then Exit;
-  if ValuesNow = Self then
+  Result := TryLower(S, AHandle.FTurn, Last);
+  if not Result or not Last then Exit;
+  if AHere then
   begin
     FreeSlot(AHandle.FSlot, S);
     Exit;
@@ -769,6 +792,22 @@ begin
     raise ValueError(gvsReleased, 'The scope is closed');
   if Result < FScopeFloor then
     raise ValueError(gvsRefused, 'The scope was opened outside the host''s function that runs, which cannot close it');
+end;
+
+{ the serial with the engine's number mixed in: an open scope of another engine is no scope here }
+function TGocciaValues.ScopeNumber(const AScope: TGocciaHandleScope): UInt64;
+begin
+  Result := UInt64(AScope.FSerial) xor (UInt64(FNumber) shl 40);
+end;
+
+function TGocciaValues.ScopeOf(ANumber: UInt64): TGocciaHandleScope;
+begin
+  CheckUsable;
+  Result.FEngine := FNumber;
+  Result.FSerial := Int64(ANumber xor (UInt64(FNumber) shl 40));
+  Result.FIndex := FScopeCount - 1;
+  while (Result.FIndex > 0) and (FScopes[Result.FIndex].Serial > Result.FSerial) do Dec(Result.FIndex);
+  if Result.FIndex < 0 then Result.FIndex := FScopeCount;
 end;
 
 { closes scope AIndex and those in it }
@@ -890,12 +929,15 @@ end;
 
 { AOk False: raises what is pending }
 procedure TGocciaValues.Need(var AUse: TValuesUse; AOk: Boolean);
+var E: TObject; Addr: CodePointer;
 begin
   { what ended the script ends the use, though something on the way took its error (an async function's promise, a
     host's function that caught it) }
   if AUse.RunsScript and (AbortKind <> 0) then
   begin
-    RaiseHostException;
+    { not RaiseHostException: this is not the end of an entry, and the host's function may handle it }
+    E := TakeHostException(Addr);
+    if E <> nil then raise E at Addr;
     AOk := False;
   end;
   AUse.Returned := True;

@@ -42,7 +42,7 @@ describe("a ; between an object type's members in an expression inside a type", 
     let mapped: (p: T = x as { -readonly [K in { a: T; b: T }["a"]]-?: { a: T; b: T }; d: T }) => void;
     let negative: (p: T = x as -1 | { a: -1; b: T } | Shapes.in | { in: T; instanceof(): T; c: T }) => void;
     let variance: (p: T = x as <in out U extends { a: T; b: T } = { a: T; b: T }>(y: U) => { a: T; b: T }) => void;
-    let defaults: (p: T = x as (y: T, z: { a: T; b: T }) => [in: { a: T; b: T }]) => void;
+    let defaults: (p: T = x as (y: T, z: { a: T; b: T }) => [out: { a: T; b: T }]) => void;
     let key: (p: T = x as { [f + g]: { a: T; b: T }; [k: string]: { a: T; b: T } }) => void;
     let following: (p: T = [x as T - 1, x as { a: T; b: T }]) => void;
     expect(typeof mapped).toBe("undefined");

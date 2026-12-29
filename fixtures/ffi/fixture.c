@@ -927,3 +927,138 @@ void ffi_v2_capture_large_callback_result_on_foreign_thread(
   ffi_v2_last_large_callback_sum =
     call.result.first + call.result.second + call.result.third;
 }
+
+// -- FFI v2 callbacks and the registers they must keep ---------------------
+
+typedef double (*ffi_v2_f64_callback)(double value);
+
+// Calls back with a value of its own in both halves of xmm6 to xmm15, which a
+// Windows x64 callee has to keep. Returns a bit for each half that changed, the
+// lower half of xmm6 first. No other ABI has the callee keep whole vector
+// registers, so it only calls back elsewhere.
+int32_t ffi_v2_xmm_halves_changed_by_callback(ffi_v2_f64_callback callback,
+                                              double value) {
+#if defined(_WIN64) && defined(__x86_64__)
+  static const int count = 160;
+  unsigned char before[160], after[160];
+  // The callee may change rax and rcx, so both are read and written.
+  ffi_v2_f64_callback target = callback;
+  const double *argument = &value;
+  int32_t changed = 0;
+  for (int i = 0; i < count; i++) before[i] = (unsigned char)(i * 7 + 1);
+  __asm__ volatile(
+      "movups (%[in]), %%xmm6\n\t"
+      "movups 16(%[in]), %%xmm7\n\t"
+      "movups 32(%[in]), %%xmm8\n\t"
+      "movups 48(%[in]), %%xmm9\n\t"
+      "movups 64(%[in]), %%xmm10\n\t"
+      "movups 80(%[in]), %%xmm11\n\t"
+      "movups 96(%[in]), %%xmm12\n\t"
+      "movups 112(%[in]), %%xmm13\n\t"
+      "movups 128(%[in]), %%xmm14\n\t"
+      "movups 144(%[in]), %%xmm15\n\t"
+      "movsd (%[argument]), %%xmm0\n\t"
+      "movq %%rsp, %%rbx\n\t"
+      "andq $-16, %%rsp\n\t"
+      "subq $32, %%rsp\n\t"
+      "call *%[target]\n\t"
+      "movq %%rbx, %%rsp\n\t"
+      "movups %%xmm6, (%[out])\n\t"
+      "movups %%xmm7, 16(%[out])\n\t"
+      "movups %%xmm8, 32(%[out])\n\t"
+      "movups %%xmm9, 48(%[out])\n\t"
+      "movups %%xmm10, 64(%[out])\n\t"
+      "movups %%xmm11, 80(%[out])\n\t"
+      "movups %%xmm12, 96(%[out])\n\t"
+      "movups %%xmm13, 112(%[out])\n\t"
+      "movups %%xmm14, 128(%[out])\n\t"
+      "movups %%xmm15, 144(%[out])\n\t"
+      : [target] "+a"(target), [argument] "+c"(argument)
+      : [in] "S"(before), [out] "D"(after)
+      : "rbx", "rdx", "r8", "r9", "r10", "r11", "cc", "memory", "xmm0", "xmm1",
+        "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10",
+        "xmm11", "xmm12", "xmm13", "xmm14", "xmm15");
+  for (int i = 0; i < count; i++)
+    if (before[i] != after[i]) changed |= 1 << (i / 8);
+  return changed;
+#else
+  callback(value);
+  return 0;
+#endif
+}
+
+// -- Small aggregates on the stack ----------------------------------------
+//
+// On ARM64 the first eight integers fill the registers, so `before`, the
+// aggregate and `after` are on the stack. A call gives before * 1e8 + parts *
+// 100 + after, which has the digits of each value in a place of its own.
+
+typedef struct { uint8_t first, second, third; } ffi_v2_bytes3;
+typedef struct { int32_t first; } ffi_v2_int1;
+typedef struct { int32_t first, second, third; } ffi_v2_int3;
+typedef union { ffi_v2_int3 as_ints; uint8_t as_bytes[12]; } ffi_v2_int3_union;
+typedef struct { float first, second; } ffi_v2_float2;
+typedef struct { int32_t values[5]; } ffi_v2_int5;
+
+#define FFI_V2_SPILLED(name, type, parts, ...) \
+  typedef double (*ffi_v2_spilled_##name##_callback)( \
+    int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, \
+    uint8_t, type, uint8_t \
+  ); \
+  double ffi_v2_spilled_##name( \
+    int32_t a, int32_t b, int32_t c, int32_t d, int32_t e, int32_t f, \
+    int32_t g, int32_t h, uint8_t before, type value, uint8_t after \
+  ) { \
+    if (a + b + c + d + e + f + g + h != 36) return -1.0; \
+    return before * 1e8 + (parts) * 100.0 + after; \
+  } \
+  double ffi_v2_call_spilled_##name##_callback( \
+    ffi_v2_spilled_##name##_callback callback \
+  ) { \
+    type value = __VA_ARGS__; \
+    return callback(1, 2, 3, 4, 5, 6, 7, 8, 9, value, 14); \
+  }
+
+FFI_V2_SPILLED(bytes3, ffi_v2_bytes3,
+  value.first * 1e4 + value.second * 1e2 + value.third, { 11, 12, 13 })
+FFI_V2_SPILLED(int1, ffi_v2_int1, value.first, { 111213 })
+FFI_V2_SPILLED(int3, ffi_v2_int3,
+  value.first * 1e4 + value.second * 1e2 + value.third, { 11, 12, 13 })
+FFI_V2_SPILLED(int3_union, ffi_v2_int3_union,
+  value.as_ints.first * 1e4 + value.as_ints.second * 1e2 + value.as_ints.third,
+  { { 11, 12, 13 } })
+
+// The same with the aggregate and `after` in the variadic tail. `kind` is the
+// ninth fixed integer, on the stack on ARM64, and says what the tail starts
+// with: an integer, three bytes, three integers, two floats, three doubles or
+// five integers.
+double ffi_variadic_spilled(
+  int32_t a, int32_t b, int32_t c, int32_t d, int32_t e, int32_t f, int32_t g,
+  int32_t h, int32_t kind, ...
+) {
+  double parts = 0.0;
+  va_list args;
+  if (a + b + c + d + e + f + g + h != 36) return -1.0;
+  va_start(args, kind);
+  if (kind == 0) {
+    parts = va_arg(args, int);
+  } else if (kind == 1) {
+    ffi_v2_bytes3 value = va_arg(args, ffi_v2_bytes3);
+    parts = value.first * 1e4 + value.second * 1e2 + value.third;
+  } else if (kind == 2) {
+    ffi_v2_int3 value = va_arg(args, ffi_v2_int3);
+    parts = value.first * 1e4 + value.second * 1e2 + value.third;
+  } else if (kind == 3) {
+    ffi_v2_float2 value = va_arg(args, ffi_v2_float2);
+    parts = value.first * 1e4 + value.second;
+  } else if (kind == 4) {
+    ffi_v2_large_vector value = va_arg(args, ffi_v2_large_vector);
+    parts = value.first * 1e4 + value.second * 1e2 + value.third;
+  } else if (kind == 5) {
+    ffi_v2_int5 value = va_arg(args, ffi_v2_int5);
+    parts = value.values[0] * 1e4 + value.values[2] * 1e2 + value.values[4];
+  }
+  parts = parts * 100.0 + va_arg(args, int);
+  va_end(args);
+  return parts;
+}

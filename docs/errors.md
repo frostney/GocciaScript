@@ -248,13 +248,14 @@ than claiming that the sandbox performed an operating-system call.
 | Virtual filesystem failure | `code` | Message description |
 |----------------------------|--------|---------------------|
 | Invalid path | `EINVAL` | `invalid argument` |
+| New name or path over its [longest length](built-ins.md#sandbox-modules) | `ENAMETOOLONG` | `name too long` |
 | Path not found | `ENOENT` | `no such file or directory` |
 | Path already exists | `EEXIST` | `file already exists` |
 | Path component is not a directory | `ENOTDIR` | `not a directory` |
 | File operation targets a directory | `EISDIR` | `illegal operation on a directory` |
 | Directory is not empty | `ENOTEMPTY` | `directory not empty` |
 | File or directory is busy | `EBUSY` | `resource busy or locked` |
-| Sandbox byte quota exceeded | `ENOSPC` | `no space left on device` |
+| Sandbox quota of bytes, or of files and directories, exceeded. The write changes nothing, but a redirection of the shell's (`>`, `>>`) has opened its file before | `ENOSPC` | `no space left on device` |
 | Write to a path the embedder marked read-only ([ADR 0144](adr/0144-read-only-paths-are-enforced-by-the-virtual-filesystem.md)) | `EROFS` | `read-only file system` |
 | Unexpected unclassified filesystem failure (internal fallback) | `EIO` | `i/o error` |
 
@@ -384,7 +385,8 @@ different failure carrying no `code` — with the default resolver, which resolv
 against the host filesystem, `import "./dep.js"` where `dep.js` does not exist
 fails there. `import()` rejects with a plain `Error` reading
 `Module not found: "./dep.js"`, and a static import fails the run with it:
-`TGocciaRunResult.ErrorResolvedPath` gives the host the path the resolution tried.
+`TGocciaRunResult.ErrorResolvedPath` gives the host the path the resolution tried,
+or the address for a relative import in a virtual module.
 Resolution messages name only the specifier as written (see above), matching
 the refusal below.
 

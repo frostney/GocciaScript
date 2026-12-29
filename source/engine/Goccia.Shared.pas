@@ -98,15 +98,15 @@ implementation
 
 uses
   Math, Goccia.CriticalSections, Goccia.ThreadCleanupRegistry,
-  Goccia.ThreadState;
+  Goccia.TimingUtils, Goccia.ThreadState;
 
 function WaitDeadline(TimeoutMs: Double): QWord;
 const LongestWaitMs = 1e15;
 begin
   if IsInfinite(TimeoutMs) then Exit(High(QWord));
   if TimeoutMs > LongestWaitMs then Exit(High(QWord) - 1);
-  if TimeoutMs <= 0 then Exit(GetTickCount64);
-  Result := GetTickCount64 + QWord(Trunc(DCeil(TimeoutMs)));
+  if TimeoutMs <= 0 then Exit(GetTickMilliseconds);
+  Result := GetTickMilliseconds + QWord(Trunc(DCeil(TimeoutMs)));
 end;
 
 { ---------------- blocks ---------------- }
@@ -402,7 +402,7 @@ begin
     LeaveCriticalSection(WaitLock);
     if Notified then Break;
     if (InterruptWord <> nil) and (InterruptWord^ <> 0) then Break;
-    Now_ := GetTickCount64;
+    Now_ := GetTickMilliseconds;
     if Now_ >= Deadline then Break;
     {$IFDEF GOCCIA_NO_THREADS}
     { no other agent can notify on a host without threads, and its events do not wait: the time passes asleep }

@@ -78,7 +78,7 @@ A body that does not decode (malformed, cut short, a wrong checksum, or more tha
 
 HTTPS uses SecureTransport on macOS, SChannel on Windows, and OpenSSL on Linux. On Linux the first HTTPS request loads OpenSSL once for the whole process, so concurrent first requests share that load. If OpenSSL is missing, every HTTPS request rejects with a `TypeError` saying that HTTPS requires OpenSSL.
 
-With OpenSSL each new connection reads the trust store, so a changed `SSL_CERT_FILE` or `SSL_CERT_DIR`, or a CA file replaced at the same path, holds from the next connection on ([ADR 0396](adr/0396-each-https-connection-reads-the-trust-store.md)). No TLS session is kept for a later connection.
+With OpenSSL the process reads the trust store once, and again for the next connection after `SSL_CERT_FILE` or `SSL_CERT_DIR` changes, the CA file is changed or replaced, or an entry is added to, replaced in or removed from a certificate directory in use (those `SSL_CERT_DIR` names, or OpenSSL's default) ([ADR 0414](adr/0414-an-https-connection-reads-the-trust-store-again-only-after-a-change.md)). A certificate file that is overwritten in place in such a directory, or the changed target of a link there, is not noticed: a certificate that was already loaded can stay trusted until the next such change or a restart. No TLS session is kept for a later connection.
 
 ### Network capability
 
@@ -148,8 +148,7 @@ what `bytesAllocated` tracks](garbage-collector.md#what-bytesallocated-tracks).
 The capability set and the ceiling belong to one engine: embedders fix the set
 at engine construction and set `FetchMaxResponseBytes` on the engine. Each
 request carries them to the worker that performs it, so two engines, such as a
-sandbox `runScript` child (which runs on a thread of its own) and its parent,
-neither see nor change each other's policy. An embedder can answer requests
+sandbox `runScript` child and its parent, neither see nor change each other's policy. An embedder can answer requests
 itself through the engine's fetch transport, after every check `fetch` makes;
 see [Embedding — Fetch Transport](embedding.md#fetch-transport).
 

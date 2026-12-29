@@ -78,6 +78,7 @@ uses
 
   Goccia.ChildProcess,
   Goccia.FileUtils,
+  Goccia.TimingUtils,
 
   Goccia.Base64;
 
@@ -373,13 +374,13 @@ begin
     FileClose(Result.Handle);
   until False;
   {$ELSE}
-  Deadline := GetTickCount64 + LOCK_TIMEOUT_MS;
+  Deadline := GetTickMilliseconds + LOCK_TIMEOUT_MS;
   repeat
     Result.Handle := FileCreate(Result.Path, fmShareExclusive, 0);
     if Result.Handle <> THandle(-1) then
       Exit;
     Sleep(LOCK_RETRY_MS);
-  until GetTickCount64 > Deadline;
+  until GetTickMilliseconds > Deadline;
   raise ETest262Correction.CreateFmt('cannot lock %s: another run holds it',
     [Result.Path]);
   {$ENDIF}
