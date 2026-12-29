@@ -81,13 +81,11 @@ type
     FHostFailed: Boolean;
     { of a nested run: when the time its caller gave it is over (a tick of GetTickMilliseconds, 0 none), the
       instructions that its caller gave it (nil no limit), how many of them the caller set aside, and its share of the
-      memory limit. FCallersShare is the caller's own, when it got that for this run, and FCallerRested its
-      HeapRestsAt from before }
+      memory limit. FCallersShare is the caller's own, when it got that for this run }
     FEndsBy: QWord;
     FAllowance: IGocciaInstructionBudget;
     FSetAside: Int64;
     FHeapShare, FCallersShare: THeapShare;
-    FCallerRested: Integer;
     procedure TakeCallersLimits;
     procedure GiveBackLimits;
     procedure EndShares;
@@ -101,6 +99,7 @@ type
     procedure EndOnAbort(const AKind: TGocciaAbort; const AErrorText: string);
     procedure EndAs(const AKind: TGocciaSandboxFailureKind; const AMessage: string);
     procedure Execute;
+    procedure ExecuteNested;
     procedure MarkAttached;
   public
     Context: TGocciaSandboxContext;
@@ -450,9 +449,6 @@ begin
     SetHeapShare(FCallersShare);
   end;
   FHeapShare := THeapShare.Create(HeapShare);
-  { the caller waits in a built-in whose values are all rooted }
-  FCallerRested := HeapRestsAt;
-  HeapRestsAt := TempTop + 1;
   Left := LimitInstructionsLeft;
   Budget := LimitBudget;
   if (Left < 0) and (Budget = nil) then
@@ -477,7 +473,6 @@ procedure TGocciaSandboxRun.EndShares;
 begin
   if FHeapShare <> nil then
   begin
-    HeapRestsAt := FCallerRested;
     FreeAndNil(FHeapShare);
     HeapReturns;
   end;
@@ -487,12 +482,13 @@ begin
   FreeAndNil(FCallersShare);
 end;
 
-{ after the nested run's engine is gone, which held some of them in reserve }
+{ after the nested run's engine is gone, which held some of them in reserve: the caller has all of them again }
 procedure TGocciaSandboxRun.GiveBackLimits;
 begin
   EndShares;
   if FSetAside > 0 then
     LimitGiveBack(InstructionBudgetLeft(FAllowance));
+  FSetAside := 0;
 end;
 
 { a nested run's engine as its caller's is: OnConfigureEngine then changes what the host wants otherwise. A template's
@@ -689,6 +685,8 @@ begin
       try
         FreeAndNil(Engine);
       finally
+        { before OnRunEnded, which may use the caller's engine }
+        GiveBackLimits;
         FreeAndNil(FResolver);
         if FConfigured and Assigned(FHost.OnRunEnded) then
         begin
@@ -724,6 +722,14 @@ begin
   FResult.Output := Output.Text;
   if FResult.ErrorMessage <> '' then
     FResult.ErrorOutput := FResult.ErrorMessage + sLineBreak;
+end;
+
+{ inside the caller's engine, which counts as in use: one that is idle, when the host starts a nested run, would
+  otherwise be put aside for the new engine and not be the thread's again when that is gone }
+procedure TGocciaSandboxRun.ExecuteNested;
+begin
+  TakeCallersLimits;
+  Execute;
 end;
 
 procedure TGocciaSandboxRun.MarkAttached;
@@ -913,19 +919,18 @@ begin
       Run.FOuterStop := RunAbortSignal;
       { a deterministic child draws a stream forked from its caller's }
       Run.FRandomRoot := AParent.Engine.ForkRandom;
-      { last, as the end of the run gives back what it did not use }
-      Run.TakeCallersLimits;
     end;
     OwnsJit := (AParent = nil) and FCompileRuns and JitClaimThread;
     Inc(FRunsUnderWay);
     try
-      Run.Execute;
+      if AParent <> nil then
+        AParent.Engine.Within(Run.ExecuteNested)
+      else
+        Run.Execute;
     finally
       Dec(FRunsUnderWay);
       if OwnsJit then
         JitReleaseThread;
-      if AParent <> nil then
-        Run.GiveBackLimits;
     end;
     if Run.FHostFailed then
       raise EGocciaSandboxHostException.Create(Run.FResult.ErrorMessage);

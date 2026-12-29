@@ -60,8 +60,9 @@ running one cannot free. So before the running engine is refused, and when a ful
 quarter of its ceiling, the engines of the same call that wait are collected too, one after another, until there is room.
 Each is collected once while it waits, as it makes no new garbage meanwhile. An engine is collected where it waits for
 a nested run, or in a host function called with handles: the script's values are all rooted there, since such a function
-can allocate in its own engine as well. In another callback, such as `OnConsole`, a built-in may hold a value that no
-collection would find. An engine that waits there for another one keeps its garbage until it goes on.
+can allocate in its own engine as well. In another callback, such as `OnConsole` or the audit sink, a built-in may hold
+a value that no collection would find. An engine that waits there for a run that the host started keeps its garbage until
+it goes on, and so does an attached engine that was idle.
 
 An engine takes 1 to 2 MB before its script starts. A nested run whose engine alone does not fit ends as
 `"resource-limit"` before its first step. Without that, each depth could add an engine to a limit that is used up.

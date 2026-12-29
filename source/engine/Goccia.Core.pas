@@ -406,9 +406,10 @@ procedure HeapCollect;
   another until they do: their garbage is no reason to refuse this one, whose own values stay where they are }
 function HeapMakeRoom(Bytes: Int64): Boolean;
 threadvar
-  { TempTop + 1 where code of the host's runs that may use the engine's values, so that the engine can be collected
-    while another one has the thread; 0 for nowhere. The thread is at that place, and in no call further in, while
-    TempTop is what it was: a call that runs script roots something first }
+  { TempTop + 1 in a native whose values are all rooted, so that the engine can be collected while another one has the
+    thread; 0 for nowhere. Only such a native sets it, for its own call. The thread is at that place, and in no call
+    further in, while TempTop is what it was: a call that a host makes from there roots the async context first
+    (Goccia.Handles' StartUse). One that opens an entry roots nothing, but then no native runs, and this is 0 }
   HeapRestsAt: Integer;
 var
   { HeapCollect in an engine that waits (FWaiting), from Goccia.EngineSwitch }

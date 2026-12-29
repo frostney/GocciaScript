@@ -29,6 +29,7 @@ uses
   Goccia.Sandbox,
   Goccia.Sandbox.Context,
   Goccia.Sandbox.Host,
+  Goccia.SandboxShell,
   Goccia.SandboxVirtualFileSystem,
   Goccia.VM,
   TestingPascalLibrary,
@@ -134,11 +135,18 @@ type
     Relimits: Boolean;
     { the instructions that the run At reports, as its failure is formatted }
     Reported: QWord;
+    { where the host starts /needs.js itself, inside a run: sink or line, once, and how it ended; and what it makes with
+      the caller's engine when a nested run has ended: an ArrayBuffer of this many bytes, and a call of its spin() }
+    Starts, Started: string;
+    MakesAtEnd: Integer;
+    MadeAtEnd: string;
     constructor Create;
     destructor Destroy; override;
     procedure Here(const AWhat: string);
     procedure Configure(const ARun: TGocciaSandboxRun);
     procedure Act(const ARun: TGocciaSandboxRun);
+    procedure StartOwn(const AWhere: string);
+    procedure MakeAtEnd(AEngine: TGocciaEngine);
     procedure RunEnded(const ARun: TGocciaSandboxRun);
     function TemplateFor(const ARun: TGocciaSandboxRun): TGocciaEngineTemplate;
     function FormatFailure(const ARun: TGocciaSandboxRun; const AResult: TGocciaRunResult): string;
@@ -368,7 +376,7 @@ begin
     Root := ARun.Engine.CaptureAbortHandle;
     RootEngine := ARun.Engine;
     ARun.Engine.InstructionBudget := RootBudget;
-    if Raises = 'audit' then ARun.Engine.AuditSink := Sink;
+    if (Raises = 'audit') or (Starts = 'sink') then ARun.Engine.AuditSink := Sink;
   end;
   if (NestedMemory <> 0) and (ARun.Depth > 0) then ARun.Engine.MaxMemory := Max(0, NestedMemory);
   if ARun.Depth = At then
@@ -464,6 +472,33 @@ begin
     'a global was set after the time was over');
 end;
 
+{ a nested run that no script asked for: the caller is in the middle of whatever built-in led here }
+procedure TBox.StartOwn(const AWhere: string);
+var
+  R: TExecResult;
+begin
+  if Starts <> AWhere then Exit;
+  Starts := '';
+  R := Host.Context.Shell.Exec('goccia /needs.js');
+  Started := Trim(R.Output + R.ErrorOutput);
+end;
+
+{ what a run held is its caller's again when the host hears of its end }
+procedure TBox.MakeAtEnd(AEngine: TGocciaEngine);
+var
+  V: IGocciaValues;
+  F, Global: TGocciaHandle;
+begin
+  V := AEngine.Values;
+  try
+    F := V.NewNumber(MakesAtEnd);
+    Global := V.GlobalObject;
+    MadeAtEnd := string(V.ToText(V.Call(V.GetProperty(Global, 'spin'), V.Undefined, [F])));
+  except
+    on E: EGocciaValueError do MadeAtEnd := E.Message;
+  end;
+end;
+
 procedure TBox.RunEnded(const ARun: TGocciaSandboxRun);
 var
   D, Caller: TRunData;
@@ -488,6 +523,7 @@ begin
     end;
   end;
   D.Free;
+  if (MakesAtEnd > 0) and (ARun.Parent <> nil) then MakeAtEnd(ARun.Parent.Engine);
   if (Raises = 'ended') and (ARun.Depth = At) then raise EArgumentException.Create('the end failed');
 end;
 
@@ -511,12 +547,18 @@ begin
   Here('LogLine');
   Lines.Add(ALine);
   if (ALine = 'there') and (Stopper <> nil) then InterlockedExchange(Stopper.There, 1);
+  if ALine = 'throwing' then StartOwn('line');
   if (Raises = 'line') and (ALine = 'throwing') then raise EArgumentException.Create('the console failed');
 end;
 
 procedure TBox.Sink(const AEvent: TGocciaCapabilityAuditEvent);
 begin
   Here('the audit sink');
+  if Raises <> 'audit' then
+  begin
+    StartOwn('sink');
+    Exit;
+  end;
   raise Exception.Create('the sink is full');
 end;
 
@@ -987,6 +1029,121 @@ begin
         Box.CallsBack := False;
       end;
   finally
+    Box.Free;
+  end;
+end;
+
+{ what a nested run had is its caller's again when OnRunEnded is called }
+procedure CheckEnds;
+const
+  MB = 1024 * 1024;
+var
+  Box: TBox;
+begin
+  Box := TBox.Create;
+  try
+    Box.At := 0;
+    Box.MaxMemory := 16 * MB;
+    Box.MakesAtEnd := 6 * MB;
+    Box.Write('/fills.js', 'const held = []; try { while (true) held.push(new Array(10000).fill(1)); } ' +
+      'catch { console.log(held.length > 100); }');
+    Expect(Box, NEST + 'globalThis.spin = (n) => new ArrayBuffer(n).byteLength; ' +
+      'console.log(runScript("/fills.js").stdout.trim());', 'true', 'a run that fills the limit');
+    Check(Box.MadeAtEnd = IntToStr(6 * MB), 'the memory of a run that ended: ' + Box.MadeAtEnd);
+    { and the instructions: a run gets all but a small part of them }
+    Box.MaxMemory := 0;
+    Box.Host.MaxInstructions := 2000000;
+    Box.Write('/fills.js', 'console.log("short");');
+    Expect(Box, NEST + 'globalThis.spin = (n) => { let sum = 0; while (sum < 100000) sum += 1; return sum; }; ' +
+      'console.log(runScript("/fills.js").stdout.trim());', 'short', 'a run that leaves instructions');
+    Check(Box.MadeAtEnd = '100000', 'the instructions of a run that ended: ' + Box.MadeAtEnd);
+  finally
+    Box.Free;
+  end;
+end;
+
+{ a nested run that the host starts itself, from a callback in the middle of one of the caller's built-ins: the caller
+  is not collected there, and has its values afterwards }
+procedure CheckStartedByHost;
+const
+  MB = 1024 * 1024;
+  MINE = 'globalThis.mine = Array.from({ length: 1000 }, (_, i) => ({ i })); ' +
+    'globalThis.whole = () => mine.every((o, i) => o.i === i); let held = new Array(1500000).fill(1); held = null; ';
+  LEAVES = 'fs.existsSync("../../../value.js")';
+  FEW = 'console.log(new ArrayBuffer(200000).byteLength);';
+  MANY = 'console.log(new ArrayBuffer(8 * 1024 * 1024).byteLength);';
+var
+  Box: TBox;
+  Engine: TGocciaEngine;
+  E: TGocciaRunResult;
+  F: TGocciaHandle;
+  Where, Text, Needs, Prints: string;
+
+  { AMany: three quarters of the limit are garbage, which stays }
+  procedure Told(AMany: Boolean; const AWhat: string);
+  begin
+    if AMany then
+      Check(Pos('memory limit exceeded', Box.Started) > 0, AWhat + ', much: ' + Box.Started)
+    else
+      Check(Box.Started = '200000', AWhat + ', little: ' + Box.Started);
+    Box.Started := '';
+  end;
+
+begin
+  Box := TBox.Create;
+  Engine := nil;
+  try
+    Box.At := 0;
+    Box.MaxMemory := 16 * MB;
+    for Needs in TArray<string>.Create(FEW, MANY) do
+    begin
+      Box.Write('/needs.js', Needs);
+      for Where in TArray<string>.Create('sink', 'line') do
+      begin
+        Text := 'console.log("throwing")';
+        Prints := 'throwing' + sLineBreak;
+        if Where = 'sink' then
+        begin
+          Text := LEAVES;
+          Prints := '';
+        end;
+        Box.Starts := Where;
+        Expect(Box, 'import fs from "fs"; ' + MINE + Text + '; console.log(whole());', Prints + 'true', 'started from ' + Where);
+        Told(Needs = MANY, 'started from ' + Where);
+        { with a host function further out, whose place is one where its engine can be collected }
+        Box.Starts := Where;
+        Box.CallsBack := True;
+        Box.Write('/calls.js', 'host("x");');
+        Expect(Box, 'import fs from "fs"; ' + NEST + MINE + 'globalThis.spin = () => ' + Text +
+          '; runScript("/calls.js"); console.log(whole());', Prints + 'true', 'called back, and started from ' + Where);
+        Told(Needs = MANY, 'called back, and started from ' + Where);
+        Box.CallsBack := False;
+      end;
+    end;
+    { an attached engine that does nothing when the host starts a run, and is then called back without arguments }
+    Engine := TGocciaEngine.Create;
+    Engine.MaxMemory := 16 * MB;
+    Engine.AuditSink := Box.Sink;
+    Box.Host.Attach(Engine);
+    E := Engine.Run('/entry.js', 'import fs from "fs"; ' + MINE + 'globalThis.spin = () => ' + LEAVES + ';');
+    Check(E.Ok, 'an attached engine: ' + string(E.ErrorMessage));
+    Box.RootEngine := Engine;
+    Box.CallsBack := True;
+    for Needs in TArray<string>.Create(FEW, MANY) do
+    begin
+      Box.Write('/needs.js', Needs);
+      Box.Starts := 'here';
+      Box.StartOwn('here');
+      Told(Needs = MANY, 'started while the attached engine is idle');
+      Box.Starts := 'sink';
+      Check(Box.Host.Context.Shell.Exec('goccia /calls.js').ExitCode = 0, 'a run that calls the idle engine back');
+      Told(Needs = MANY, 'started from the idle engine''s function');
+      F := Engine.Values.GetProperty(Engine.Values.GlobalObject, 'whole');
+      Check(Engine.Values.ToText(Engine.Values.Call(F, Engine.Values.Undefined, [])) = 'true', 'the idle engine''s values');
+      Engine.Values.Release(F);
+    end;
+  finally
+    Engine.Free;
     Box.Free;
   end;
 end;
@@ -1686,6 +1843,8 @@ begin
   Named('the whole', CheckWhole);
   Named('the memory', CheckMemory);
   Named('garbage', CheckGarbage);
+  Named('ends', CheckEnds);
+  Named('started by the host', CheckStartedByHost);
   Named('host exceptions', CheckHostExceptions);
   Named('audit', CheckAudit);
   Named('attached', CheckAttached);
