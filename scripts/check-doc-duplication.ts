@@ -13,12 +13,14 @@
  *   npx tsx scripts/check-doc-duplication.ts                # scan project root
  *   npx tsx scripts/check-doc-duplication.ts --suggest       # include fix suggestions
  *   npx tsx scripts/check-doc-duplication.ts --json          # JSON output
+ *   npx tsx scripts/check-doc-duplication.ts docs/a.md       # only duplicates with a copy in docs/a.md
+ *   npx tsx scripts/check-doc-duplication.ts docs/           # scan docs/ alone
  *   DOC_DUP_MIN_WORDS=15 npx tsx ...                         # tune exact threshold
  */
 
-import { readFileSync } from "fs";
-import { join, relative, basename, dirname } from "path";
-import { fileURLToPath } from "url";
+import { readFileSync, realpathSync, statSync } from "fs";
+import { join, relative, basename, dirname, isAbsolute, sep } from "path";
+import { fileURLToPath, pathToFileURL } from "url";
 import { findMarkdownFiles } from "./doc-checks/markdown-files";
 
 // ── Types ──────────────────────────────────────────────────────────────
@@ -65,8 +67,8 @@ interface FuzzyCluster {
 interface Suggestion {
   type: "exact" | "fuzzy";
   canonical: { file: string; line: number; section: string | null; slug: string | null };
-  duplicates: { file: string; line: number; endLine: number; section: string | null }[];
-  linkText: string;
+  // Each duplicate's link to the canonical copy, relative to its own document
+  duplicates: { file: string; line: number; endLine: number; section: string | null; linkText: string }[];
 }
 
 interface HeadingEntry {
@@ -349,19 +351,16 @@ const hashString = (s: string): number => {
   return h >>> 0;
 };
 
-// Modular multiplication that stays within safe integer range (no BigInt)
+// a * b mod m, exactly, without BigInt. The product of a coefficient (below
+// 2^31) and a word hash (below 2^32) is past a double's 2^53 exact range, so b
+// is split into 16-bit halves and every partial result stays below 2^50.
+// MinHash calls this for each hash of each distinct word of each paragraph,
+// tens of millions of times, so it does no more than these few operations.
 const mulMod = (a: number, b: number, m: number): number => {
-  let result = 0;
-  let base = a % m;
-  let exp = b;
-  // exp is at most ~2^31, so log2(exp) iterations max
-  for (const _ of range(32)) {
-    if (exp <= 0) break;
-    if (exp % 2 === 1) result = (result + base) % m;
-    base = (base * 2) % m;
-    exp = Math.floor(exp / 2);
-  }
-  return result;
+  const base = a % m;
+  const high = Math.floor(b / 65536);
+  const low = b % 65536;
+  return (((base * high) % m) * 65536 + base * low) % m;
 };
 
 const LARGE_PRIME = 4294967311;
@@ -402,10 +401,12 @@ const blendedSimilarity = (a: Paragraph, b: Paragraph): number => {
   return 0.6 * uniSim + 0.4 * biSim;
 };
 
+const HASH_RANGE = range(NUM_HASHES);
+
 const minHash = (shingles: Set<number>): Uint32Array => {
   const sig = new Uint32Array(NUM_HASHES).fill(0xFFFFFFFF);
   for (const s of shingles) {
-    for (const i of range(NUM_HASHES)) {
+    for (const i of HASH_RANGE) {
       const [a, b] = hashCoeffs[i];
       const h = (mulMod(a, s, LARGE_PRIME) + b) % LARGE_PRIME;
       if (h < sig[i]) sig[i] = h;
@@ -520,9 +521,21 @@ const filterClustersAgainstExact = (clusters: FuzzyCluster[], exact: Clone[]): F
 
 // ── Suggestion generation ─────────────────────────────────────────────
 
+// A Markdown link from the document `from` to `canonical`'s section. Each
+// path segment is URL-encoded, so a space, "#" or "%" in a name stays part of
+// it. A file on another Windows drive has no relative path and gets a file URL.
+const linkFrom = (from: string, canonical: string, label: string, anchor: string): string => {
+  const rel = relative(dirname(from), canonical);
+  const target = isAbsolute(rel)
+    ? pathToFileURL(canonical).href
+    : rel.split(sep).map(encodeURIComponent).join("/");
+  const prefix = isAbsolute(rel) || target.startsWith("../") ? "" : "./";
+  return `See [${label}](${prefix}${target}${anchor})`;
+};
+
 const generateSuggestions = (
   clones: Clone[], clusters: FuzzyCluster[],
-  headingsByFile: Map<string, HeadingEntry[]>, root: string,
+  headingsByFile: Map<string, HeadingEntry[]>,
 ): Suggestion[] => {
   const suggestions: Suggestion[] = [];
 
@@ -531,14 +544,12 @@ const generateSuggestions = (
     const canon = sorted[0];
     const headings = headingsByFile.get(canon.file) ?? [];
     const slug = findSectionSlug(headings, canon.line);
-    const relPath = relative(root, canon.file);
     const anchor = slug ? `#${slug}` : "";
     const label = canon.section ?? basename(canon.file, ".md");
     suggestions.push({
       type: "exact",
       canonical: { file: canon.file, line: canon.line, section: canon.section, slug },
-      duplicates: sorted.slice(1),
-      linkText: `See [${label}](./${relPath}${anchor})`,
+      duplicates: sorted.slice(1).map((d) => ({ ...d, linkText: linkFrom(d.file, canon.file, label, anchor) })),
     });
   }
 
@@ -546,7 +557,6 @@ const generateSuggestions = (
     const canon = cl.canonical;
     const headings = headingsByFile.get(canon.file) ?? [];
     const slug = findSectionSlug(headings, canon.startLine);
-    const relPath = relative(root, canon.file);
     const anchor = slug ? `#${slug}` : "";
     const label = canon.section ?? basename(canon.file, ".md");
     suggestions.push({
@@ -554,8 +564,8 @@ const generateSuggestions = (
       canonical: { file: canon.file, line: canon.startLine, section: canon.section, slug },
       duplicates: cl.paragraphs.filter((p) => p !== canon).map((p) => ({
         file: p.file, line: p.startLine, endLine: p.endLine, section: p.section,
+        linkText: linkFrom(p.file, canon.file, label, anchor),
       })),
-      linkText: `See [${label}](./${relPath}${anchor})`,
     });
   }
 
@@ -616,12 +626,12 @@ const reportSuggestions = (suggestions: Suggestion[], root: string): void => {
     const canonSec = s.canonical.section ? ` § ${s.canonical.section}` : "";
     console.log(`  ┌─ ${s.type === "exact" ? "Exact" : "Near"}-duplicate #${i + 1}`);
     console.log(`  │  Keep canonical: ${canonRel}:L${s.canonical.line}${canonSec}`);
-    console.log(`  │  Replace ${s.duplicates.length} duplicate(s) with:`);
-    console.log(`  │    ${s.linkText}`);
+    console.log(`  │  Replace ${s.duplicates.length} duplicate(s), each with its link:`);
     for (const d of s.duplicates) {
       const rel = relative(root, d.file);
       const sec = d.section ? ` (§ ${d.section})` : "";
       console.log(`  │  ✂️  ${rel}:L${d.line}-${d.endLine}${sec}`);
+      console.log(`  │       ${d.linkText}`);
     }
     console.log("  └");
   }
@@ -657,8 +667,8 @@ const reportJSON = (clones: Clone[], clusters: FuzzyCluster[], suggestions: Sugg
       canonical: { file: relative(root, s.canonical.file), line: s.canonical.line, section: s.canonical.section },
       replacements: s.duplicates.map((d) => ({
         file: relative(root, d.file), startLine: d.line, endLine: d.endLine, section: d.section,
+        suggestedLink: d.linkText,
       })),
-      suggestedLink: s.linkText,
     })),
   };
   console.log(JSON.stringify(output, null, 2));
@@ -666,17 +676,70 @@ const reportJSON = (clones: Clone[], clusters: FuzzyCluster[], suggestions: Sugg
 
 // ── Main ───────────────────────────────────────────────────────────────
 
+// A directory argument is the tree to scan. A file argument narrows the report
+// to the duplicates that have a copy in that file: it is still compared with
+// every file of the tree, since a duplicate is text found in two places.
+const OPTIONS = new Set(["--json", "--suggest"]);
+
+const fail = (message: string): never => {
+  console.error(`doc-duplication: ${message}`);
+  process.exit(2);
+};
+
+// Options come before a `--`; everything after it is a path, even one that
+// starts with `--`.
+const parseArgs = (argv: string[]): { options: Set<string>; paths: string[] } => {
+  const options = new Set<string>();
+  const paths: string[] = [];
+  let literal = false;
+  for (const arg of argv) {
+    if (!literal && arg === "--") literal = true;
+    else if (!literal && arg.startsWith("--")) {
+      if (!OPTIONS.has(arg)) fail(`unknown option ${arg}`);
+      options.add(arg);
+    } else paths.push(arg);
+  }
+  return { options, paths };
+};
+
+const parsePaths = (paths: string[]): { root: string; only: Set<string> | null } => {
+  const dirs: string[] = [];
+  const only = new Set<string>();
+  for (const p of paths) {
+    // The native realpath follows each symlink before it applies a "..", as
+    // the filesystem does; path.resolve, and fs.realpathSync after it, would
+    // drop the ".." first and name another file.
+    let full = "";
+    try {
+      full = realpathSync.native(p);
+    } catch {
+      fail(`no such file or directory: ${p}`);
+    }
+    const stat = statSync(full);
+    if (stat.isDirectory()) dirs.push(full);
+    else if (stat.isFile()) only.add(full);
+    else fail(`not a file or a directory: ${p}`);
+  }
+  if (dirs.length > 1) fail("give at most one directory to scan");
+  return { root: dirs[0] ?? ROOT, only: only.size > 0 ? only : null };
+};
+
 const main = (): void => {
-  const args = process.argv.slice(2);
-  const jsonMode = args.includes("--json");
-  const suggestMode = args.includes("--suggest");
-  const filtered = args.filter((a) => !a.startsWith("--"));
-  const root = filtered[0] ?? ROOT;
+  const { options, paths } = parseArgs(process.argv.slice(2));
+  const jsonMode = options.has("--json");
+  const suggestMode = options.has("--suggest");
+  const { root, only } = parsePaths(paths);
 
   console.error(`doc-duplication: scanning ${root} (min ${MIN_WORDS} exact, fuzzy ≥${(FUZZY_THRESHOLD * 100).toFixed(0)}%, stopwords filtered)`);
 
   const files = findMarkdownFiles(ROOT, root);
-  if (files.length === 0) { console.error("No markdown files found."); process.exit(0); }
+  if (only) {
+    // A named file outside the scanned tree, or one git ignores, is read too.
+    const scanned = new Set(files.map((f) => realpathSync(f)));
+    for (const f of only) if (!scanned.has(f)) files.push(f);
+    console.error(`  Reporting duplicates in ${[...only].map((f) => relative(ROOT, f)).join(", ")}`);
+  }
+  if (files.length === 0) { console.error("No markdown files found."); return; }
   console.error(`  Found ${files.length} file(s)`);
 
   const headingsByFile = new Map<string, HeadingEntry[]>();
@@ -720,8 +783,14 @@ const main = (): void => {
   let clusters = detectFuzzyClusters(allParagraphs, FUZZY_THRESHOLD);
   clusters = filterClustersAgainstExact(clusters, clones);
 
+  if (only) {
+    const touches = (file: string): boolean => only.has(realpathSync(file));
+    clones = clones.filter((c) => c.locations.some((l) => touches(l.file)));
+    clusters = clusters.filter((cl) => cl.paragraphs.some((p) => touches(p.file)));
+  }
+
   // Suggestions
-  const suggestions = suggestMode ? generateSuggestions(clones, clusters, headingsByFile, root) : [];
+  const suggestions = suggestMode ? generateSuggestions(clones, clusters, headingsByFile) : [];
 
   if (jsonMode) {
     reportJSON(clones, clusters, suggestions, root);
@@ -731,15 +800,13 @@ const main = (): void => {
   }
 
   // Exact clones are hard failures; fuzzy clusters are warnings only
-  // (near-duplicates in API tables and executive summaries are expected)
-  if (clones.length > 0) {
-    process.exit(1);
-  } else if (clusters.length > 0) {
+  // (near-duplicates in API tables and executive summaries are expected).
+  // exitCode, not exit(): exit() can cut off a report still being written to
+  // a pipe, past the pipe's 64 KiB.
+  if (clones.length === 0 && clusters.length > 0) {
     console.error(`\n⚠️  ${clusters.length} fuzzy cluster(s) detected (warnings only — review recommended)`);
-    process.exit(0);
-  } else {
-    process.exit(0);
   }
+  process.exitCode = clones.length > 0 ? 1 : 0;
 };
 
 main();

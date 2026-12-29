@@ -512,15 +512,15 @@ engine that is given the sandbox context (`Goccia.Sandbox`): its modules and dat
 virtual filesystem (`Goccia.Modules` `SetFileReadHook`), and `prelude/sandbox.js` installs the `fs`, `goccia` and
 `goccia:search` modules over `Goccia.Sandbox`'s natives.
 
-A nested run (`runScript`, or the shell's `goccia`) runs in an engine of its own on the same thread,
-inside the native's call. The child inherits its caller's capabilities, at most the time its
-caller has left, and under `--deterministic` a random stream forked from its caller's. Its completion value comes
-back encoded as text (primitives, arrays and own data properties, cycles cut) and is decoded in the caller's realm.
-A child's error reaches its caller with the location only: no code frame and none of the host's suggestions.
+A nested run (`runScript`, or the shell's `goccia`) runs in an engine of its own on the same thread, inside the native's
+call. It has its caller's capabilities, a part of the time, instructions and memory its caller has left
+([ADR 0400](../adr/0400-the-time-and-instructions-of-nested-sandbox-runs-are-their-caller-s.md)), and under `--deterministic`
+a random stream forked from its caller's. Its value comes back encoded as text (primitives, arrays, own data properties,
+cycles cut) for the caller's realm to decode, and its error with the location only: no code frame, no host suggestions.
 
-The child has its own heap, so a collection in it frees nothing of its caller's. When its event loop runs out of
-work while a `FinalizationRegistry` cell still waits on its target, the engine collects once, so a caller's cleanup that
-came due during a nested run still runs.
+The child has its own heap: its collections free nothing of its caller's, which is collected only before the child would
+be refused memory. When its event loop runs out of work while a `FinalizationRegistry` cell still waits on its target,
+the engine collects once, so a caller's cleanup that came due during a nested run still runs.
 
 ### Module reload
 
