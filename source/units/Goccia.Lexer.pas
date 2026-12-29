@@ -1854,6 +1854,7 @@ var
   LeadingZero: Boolean;
   Lexeme: string;
   Steps: Integer;
+  TokenType: TGocciaTokenType;
 
   procedure ConsumeDigitsWithSeparators(const AValidDigits: TSysCharSet);
   var
@@ -2010,23 +2011,23 @@ begin
       raise TGocciaLexerError.Create('Invalid BigInt literal: a leading 0 is not allowed',
         FLine, FColumn, FFileName, GetSourceLines, SSuggestNumberFormatValid);
     Advance;
+    TokenType := gttBigInt;
     Lexeme := Copy(FSource, FStart, FCurrent - FStart - 1); // Exclude 'n'
-    if HasSeparator then
-      Lexeme := WithoutSeparators(Lexeme);
-    AddToken(gttBigInt, Lexeme);
   end
   else
   begin
+    TokenType := gttNumber;
     Lexeme := Copy(FSource, FStart, FCurrent - FStart);
-    if HasSeparator then
-      Lexeme := WithoutSeparators(Lexeme);
-    AddToken(gttNumber, Lexeme);
   end;
   // ES2026 §12.9.3: the source character immediately following a NumericLiteral must not be an IdentifierStart
-  // or DecimalDigit
+  // or DecimalDigit. Raised before the token is added, as every error of the lexer is: a scan that meets one
+  // goes back to the end of the last token, so that the next reading meets it again.
   if CharInSet(Peek, ['0'..'9', 'a'..'z', 'A'..'Z', '$', '_', '\']) then
     raise TGocciaLexerError.Create('Identifier starts immediately after a numeric literal',
       FLine, FColumn, FFileName, GetSourceLines, SSuggestNumberFormatValid);
+  if HasSeparator then
+    Lexeme := WithoutSeparators(Lexeme);
+  AddToken(TokenType, Lexeme);
 end;
 
 function TGocciaLexer.IsSourceIdentifierStartCodePoint(
