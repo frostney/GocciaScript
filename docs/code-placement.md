@@ -25,9 +25,9 @@ when each build ran as one binary ([ADR 0243](adr/0243-pr-benchmark-runs-measure
 
 [`scripts/layout/ld.bfd`](../scripts/layout/ld.bfd) links a program again
 with its code at other addresses, without compiling anything. FPC puts each
-procedure in a section of its own; for each seed, the wrapper makes one
-procedure section, the one whose name hashes lowest with the seed, ask for a
-4096-byte alignment, and keeps `.text` where it starts in the program as
+procedure in a section of its own; for each seed, the wrapper makes the section
+of one linked procedure, the one whose name hashes lowest with the seed, ask for
+a 4096-byte alignment, and keeps `.text` where it starts in the program as
 linked, so the linker pads 0 to 4095 bytes in front of that procedure. Code
 from there on moves and code before it stays, as when a change inserts code
 at one place. Each object's instruction bytes are the same, relocated operands
@@ -49,10 +49,32 @@ takes from its cache. It needs Linux (ELF64 objects) and node.
 `scripts/benchmark-ab.js` takes a build as several binaries, `--baseline` and
 `--candidate` once per layout, and runs repetition *r* of both builds on layout
 *r*; the PR comparison runs five layouts this way. A layout of `GocciaRunner`
-(an entry like `benchmarkrunner-layouts` with the runner's source) is a
-placement control for the AWFY driver, which takes one binary a side: `main`
+(`runner-layouts`, built the same way) is a placement control for the AWFY driver, which takes one binary a side: `main`
 against its own layout shows how far placement alone moves each AWFY benchmark
 on that machine.
+
+### The interpreter's place
+
+The AWFY report runs one binary a side, so its interpreter columns move with
+placement alone. On hosted runners with an AMD EPYC 9V74, the interpreter of one
+pull request ([#3835](https://github.com/frostney/GocciaScript/pull/3835)) was
+29% slower than `main`'s on Bounce, 14% on CD, 11% on List and 6% on Mandelbrot.
+At a later commit of the same change it was level again.
+
+`main` and the pull request, each as linked and at 28 other places, ran on three
+such runners. The same three of the 58 programs were that slow on all three
+runners, and one of them was `main`'s own code. In those three, and in no other,
+the VM's `Execute` started at an address with the remainder 704 modulo 2,048.
+That is what these builds showed, not a rule: a fourth program was 18% slower on
+Bounce with the remainder 1,968, and another one with that remainder was not.
+The stack's place did not matter. An EPYC 7763 depends on placement too: `main`
+as linked was 22% slower on Bounce on one of them. On an EPYC 9V45 and on three
+Intel Xeon models, the two builds were within about 4% of each other.
+
+To judge such a row, build `runner-layouts` from both commits with a few seeds,
+and run the layouts of both on the processor that the report names under its
+table. When some layouts of `main` are as slow as the pull request, or some of
+the pull request's are as fast as `main`, placement can explain the row.
 
 ## Stack places
 

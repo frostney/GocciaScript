@@ -42,7 +42,7 @@ lwpt build --mode release runner      # Release build
 lwpt build --mode release             # Release build of all programs
 ```
 
-`--mode release` strips a program and links only the code it uses; a development build keeps line numbers. The engine's programs are optimized and without range, stack and assertion checks in both modes ([Compiler Flags](#compiler-flags)). The engine's binaries take `--gc-stress` and `--gc-verify` at run time, and `scripts/engine/gcstress.sh` runs them under small nurseries (see [Engine](engine/README.md)). For a program linked with its code at other addresses, as a placement control, build `benchmarkrunner-layouts` ([Code layouts](code-placement.md#code-layouts)).
+`--mode release` strips a program and links only the code it uses; a development build keeps line numbers. The engine's programs are optimized and without range, stack and assertion checks in both modes ([Compiler Flags](#compiler-flags)). The engine's binaries take `--gc-stress` and `--gc-verify` at run time, and `scripts/engine/gcstress.sh` runs them under small nurseries (see [Engine](engine/README.md)). For a program linked with its code at other addresses, as a placement control, build `benchmarkrunner-layouts` or `runner-layouts` ([Code layouts](code-placement.md#code-layouts)).
 
 ### Build Everything
 

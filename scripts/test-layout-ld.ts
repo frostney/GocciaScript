@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { spawnSync } from "./test-cli/spawn";
 
 const require = createRequire(import.meta.url);
-const { procedureSections, textAddress, rankSections, sectionsToMove, shiftSection, scriptObjects, scriptPath, layoutSeeds, ENGINE_PREFIX } = require("./layout/ld.bfd");
+const { procedureSections, textAddress, rankSections, droppedSections, sectionsToMove, shiftSection, scriptObjects, scriptPath, layoutSeeds, ENGINE_PREFIX } = require("./layout/ld.bfd");
 
 let passed = 0;
 
@@ -143,6 +143,28 @@ console.log("rankSections()...");
   assertEqual(rankSections([[], []], "1").length, 0, "no procedure, nothing ranked");
 }
 
+console.log("droppedSections()...");
+{
+  const map = [
+    "Archive member included to satisfy reference by file (symbol)",
+    " .text.n_unit_$$_before",
+    "",
+    "Discarded input sections",
+    "",
+    " .text.n_a      0x0000000000000000       0x10 build/unit.o",
+    " .text.n_goccia.unit_$$_long_name$longint",
+    "                0x0000000000000000       0x1f build dir/unit.o",
+    "",
+    "Memory Configuration",
+    "",
+    " .text.n_unit_$$_kept",
+    "                0x0000000000401000       0x10 build/unit.o",
+    "",
+  ].join("\n");
+  assertEqual([...droppedSections(map)], [".text.n_a", ".text.n_goccia.unit_$$_long_name$longint"], "the sections the map lists as discarded, short names and long");
+  assertEqual(droppedSections("Memory Configuration\n\n .text.n_a 0x0\n").size, 0, "a map without discarded sections: none");
+}
+
 console.log("sectionsToMove()...");
 {
   const section = (name: string) => ({ name: `.text.n_${name}`, alignAt: 0 });
@@ -247,9 +269,11 @@ if (process.platform === "linux" && process.arch === "x64" && binutils("as") && 
     const engineAt = 20;
     const section = (i: number) => (i === engineAt ? ".text.n_goccia.vm_$$_p20" : `.text.n_p${i}`);
     const procedures = Array.from({ length: 40 }, (_, i) => `.section ${section(i)},"ax",@progbits\n.globl p${i}\np${i}: ret\n.skip ${(i * 7) % 40}, 0x90\n`);
+    // 2,000 procedures that nothing calls, which the linker drops: a layout that moved one would be the program's own.
+    const unused = Array.from({ length: 2000 }, (_, i) => `.section .text.n_unused${i},"ax",@progbits\nret\n`);
     writeFileSync(
       join(build, "t.s"),
-      `${procedures.join("")}.section .text.n_start,"ax",@progbits\n.globl _start\n_start: call p0\n mov $60, %eax\n xor %edi, %edi\n syscall\n`,
+      `${unused.join("")}${procedures.join("")}.section .text.n_start,"ax",@progbits\n.globl _start\n_start: ${procedures.map((_, i) => `call p${i}\n`).join("")} mov $60, %eax\n xor %edi, %edi\n syscall\n`,
     );
     const as = spawnSync(["as", "--64", "-o", join(build, "t.o"), join(build, "t.s")]);
     assertEqual(as.exitCode, 0, `as assembles the test program: ${as.stderr.toString()}`);
@@ -257,7 +281,7 @@ if (process.platform === "linux" && process.arch === "x64" && binutils("as") && 
     writeFileSync(join(build, "link.res"), `INPUT(\n"${join(build, "t.o")}"\n)\nSECTIONS\n{\n  .fpcdata : { KEEP (*(.fpc)) }\n}\nINSERT AFTER .data;\n`);
     const program = join(build, "prog");
     const seeds = ["1", "2", "3", "4", "5", "6"];
-    const wrapper = spawnSync(["node", join(import.meta.dir, "layout", "ld.bfd"), "-o", program, "-T", join(build, "link.res"), "-e", "_start"], {
+    const wrapper = spawnSync(["node", join(import.meta.dir, "layout", "ld.bfd"), "-o", program, "-T", join(build, "link.res"), "-e", "_start", "--gc-sections"], {
       env: { ...process.env, GOCCIA_LAYOUT_SEEDS: seeds.join(" "), TMPDIR: build },
     });
     assertEqual(wrapper.exitCode, 0, `the wrapper links the program and its layouts: ${wrapper.stderr.toString()}`);

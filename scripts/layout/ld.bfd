@@ -27,7 +27,9 @@
 // adds one that hashes lower, and relinking the same objects with the same
 // seeds gives the same binaries. A procedure that already sits on a 4096-byte
 // boundary moves nothing, and one an earlier seed took gives that seed's
-// layout again, so a seed then takes the next procedure in its order.
+// layout again, so a seed then takes the next procedure in its order. One that
+// the linker left out of the program (--gc-sections), as the program's link map
+// says, is not among them.
 //
 // A program that has the engine takes its procedures from those linked up to
 // the first one of the interpreter and the JIT (Goccia.VM), so every layout
@@ -130,6 +132,15 @@ function rankSections(objects, seed) {
   return ranked.sort((a, b) => a.key - b.key || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
+// The names of the sections a link map (ld's -Map, in English) lists as left
+// out of the program. A long name stands on a line of its own, its address on
+// the next.
+function droppedSections(map) {
+  const [, rest = ''] = map.split(/^Discarded input sections$/m);
+  const list = rest.split(/^Memory Configuration$/m)[0];
+  return new Set([...list.matchAll(/^ (\S+)(?=\s)/gm)].map((match) => match[1]));
+}
+
 // The objects' sections a seed may take its procedure from: those up to the
 // interpreter's first, in the order they are linked, or all of a program
 // without the engine.
@@ -202,8 +213,8 @@ function realLinker() {
   throw new Error('no ld.bfd or ld on PATH');
 }
 
-function link(linker, args) {
-  const result = spawnSync(linker, args, { stdio: 'inherit' });
+function link(linker, args, env = process.env) {
+  const result = spawnSync(linker, args, { stdio: 'inherit', env });
   if (result.error) throw result.error;
   return result.status ?? 1;
 }
@@ -223,7 +234,8 @@ const MAX_TRIES = 16;
 
 // Links the program once per seed beside the one just linked, each with its
 // code at addresses that differ from the program's and the other seeds'.
-function linkLayouts(linker, args, seeds) {
+// dropped: the procedure sections the program was linked without.
+function linkLayouts(linker, args, seeds, dropped) {
   const outputAt = optionValue(args, '-o');
   const scriptAt = optionValue(args, '-T');
   if (outputAt < 0 || scriptAt < 0) throw new Error('the link has no -o or no -T script; FPC always passes both');
@@ -246,7 +258,7 @@ function linkLayouts(linker, args, seeds) {
       return [];
     }
   });
-  const movable = sectionsToMove(sections);
+  const movable = sectionsToMove(sections).map((object) => object.filter(({ name }) => !dropped.has(name)));
   // The address .text has in the program as linked, so a layout's code
   // before its procedure stays where it was: the linker would otherwise align
   // .text itself to the picked section's 4096 bytes.
@@ -292,11 +304,21 @@ function linkLayouts(linker, args, seeds) {
 function main() {
   const args = process.argv.slice(2);
   const linker = realLinker();
-  const status = link(linker, args);
-  if (status !== 0) return status;
   const seeds = layoutSeeds(process.env.GOCCIA_LAYOUT_SEEDS);
-  if (seeds.length === 0) return 0;
-  return linkLayouts(linker, args, seeds);
+  if (seeds.length === 0) return link(linker, args);
+  const dropped = new Set();
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'goccia-layout-map-'));
+  try {
+    // FPC's own -Map, when the build asks for one (-Xm), stays the program's.
+    const mapAt = optionValue(args, '-Map');
+    const map = mapAt < 0 ? path.join(work, 'program.map') : args[mapAt];
+    const status = link(linker, mapAt < 0 ? [...args, '-Map', map] : args, { ...process.env, LC_ALL: 'C' });
+    if (status !== 0) return status;
+    for (const name of droppedSections(fs.readFileSync(map, 'latin1'))) dropped.add(name);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+  return linkLayouts(linker, args, seeds, dropped);
 }
 
 if (require.main === module) {
@@ -308,4 +330,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { procedureSections, textAddress, textSection, rankSections, sectionsToMove, shiftSection, scriptObjects, scriptPath, layoutSeeds, hash, ENGINE_PREFIX, SHIFT_ALIGNMENT };
+module.exports = { procedureSections, textAddress, textSection, rankSections, droppedSections, sectionsToMove, shiftSection, scriptObjects, scriptPath, layoutSeeds, hash, ENGINE_PREFIX, SHIFT_ALIGNMENT };
