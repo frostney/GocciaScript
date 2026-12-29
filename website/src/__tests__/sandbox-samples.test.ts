@@ -93,8 +93,13 @@ describe.skipIf(!WASM_MODULES_AVAILABLE)(
       const [line, ...rest] = `${stdout}${stderr}`
         .split("\n")
         .filter((text) => text && !RUN_LINE.test(text));
-      if (isDifferentEachTime) expect(shapeOf(line)).toBe(shapeOf(output.text));
-      else expect(line).toBe(output.text);
+      if (isDifferentEachTime) {
+        expect(shapeOf(line)).toBe(shapeOf(output.text));
+        expect(control.choices.map((one) => one.output.text)).not.toContain(
+          line,
+        );
+      }
+      if (!isDifferentEachTime) expect(line).toBe(output.text);
       if (!hasFailed) expect(rest).toEqual([]);
       expect(exitCode).toBe(hasFailed ? 1 : 0);
     });

@@ -141,7 +141,7 @@ export type Control = {
   script: string;
   code: string;
   choices: readonly Choice[];
-  link: { href: string; label: string };
+  links: readonly { href: string; label: string }[];
 };
 
 /** The command that runs a control's script the chosen way. */
@@ -152,7 +152,7 @@ export const choiceCommand = (
 
 export const CONTROLS_TITLE = "Make it yours";
 export const CONTROLS_TEXT =
-  "You choose each of these in your program, or on the command line. Switch one, and see what the same script does.";
+  "You choose each of these in your program, or on the command line. Each script here runs in more than one way.";
 
 const PERMISSIONS = {
   href: "/docs/permissions",
@@ -188,10 +188,13 @@ export const CONTROLS: readonly Control[] = [
         output: { text: "68", tone: "passed" },
       },
     ],
-    link: {
-      href: "/docs/embedding#injecting-custom-globals",
-      label: "Functions of your own",
-    },
+    links: [
+      {
+        href: "/docs/embedding#injecting-custom-globals",
+        label: "Functions of your own",
+      },
+      { href: "/docs/virtual-modules", label: "Modules of your own" },
+    ],
   },
   {
     id: "language",
@@ -229,7 +232,7 @@ console.log(discount("20", "TEN"));`,
         },
       },
     ],
-    link: { href: "/docs/language", label: "What the language supports" },
+    links: [{ href: "/docs/language", label: "What the language supports" }],
   },
   {
     id: "network",
@@ -256,7 +259,7 @@ console.log(res.status);`,
         output: { text: "200", tone: "passed" },
       },
     ],
-    link: PERMISSIONS,
+    links: [PERMISSIONS],
   },
   {
     id: "time",
@@ -285,7 +288,7 @@ console.log(fibonacci(20));`,
         },
       },
     ],
-    link: PERMISSIONS,
+    links: [PERMISSIONS],
   },
   {
     id: "clock",
@@ -327,10 +330,12 @@ export const random = () => 0.99;`,
         output: { text: "1889-05-06T18:30 roll: 20", tone: "passed" },
       },
     ],
-    link: {
-      href: "/docs/host-environment",
-      label: "Time and randomness of your own",
-    },
+    links: [
+      {
+        href: "/docs/host-environment",
+        label: "Time and randomness of your own",
+      },
+    ],
   },
 ];
 

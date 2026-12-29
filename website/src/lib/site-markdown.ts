@@ -321,7 +321,7 @@ export function renderHomeMarkdown(
     CONTROLS_TEXT,
     "",
     ...CONTROLS.flatMap((control) => [
-      `**${control.label}** (${control.flag}): ${control.text} ${link(control.link)}`,
+      `**${control.label}** (${control.flag}): ${control.text} ${control.links.map(link).join(" ")}`,
       "",
       fence(`// ${control.script}\n${control.code}`, "ts"),
       "",

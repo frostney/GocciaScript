@@ -253,7 +253,7 @@ describe("createSiteMarkdown", () => {
     }
     for (const { label, href } of [
       EXAMPLE.link,
-      ...CONTROLS.map(({ link }) => link),
+      ...CONTROLS.flatMap(({ links }) => links),
       ...USES.flatMap(({ links = [] }) => links),
     ])
       expect(markdown).toContain(`[${label}](${href})`);

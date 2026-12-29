@@ -112,7 +112,13 @@ export function SettingControls({ children }: { children: ReactNode }) {
       </VStack>
       <VStack gap={5}>
         <SettingPanel key={id} control={control} />
-        <TextLink href={control.link.href}>{control.link.label}</TextLink>
+        <HStack gap={5} wrap="wrap">
+          {control.links.map(({ href, label }) => (
+            <TextLink key={href} href={href}>
+              {label}
+            </TextLink>
+          ))}
+        </HStack>
       </VStack>
     </>
   );
