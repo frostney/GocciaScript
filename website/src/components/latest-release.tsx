@@ -25,11 +25,11 @@ export function LatestRelease({
         </Text>
       )}
       {release && release.highlights.length > 0 && (
-        <VStack as="ul" gap={1} className="list-disc ps-5">
+        <VStack as="ul" gap={1}>
           {release.highlights.map((highlight) => (
-            <li key={highlight}>
+            <VStack as="li" key={highlight}>
               <Text>{highlight}</Text>
-            </li>
+            </VStack>
           ))}
         </VStack>
       )}
