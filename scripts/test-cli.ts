@@ -2306,6 +2306,43 @@ const work = async (input) => {
     clean(tmp);
   }
 }
+{
+  // The pre-parser, which only an unrestricted profile runs (test262's host
+  // has one, GocciaRunner's restricted default does not), checked each private
+  // name against the class's earlier ones too. That scan only compares atoms,
+  // so it outweighs compiling the class only from tens of thousands of names:
+  // on x86-64 Linux the fixed engine gave 1.3 here, and the scan 4.8.
+  const tmp = mkdtemp("goccia-private-names-preparse-");
+  try {
+    const mods = join(tmp, "mods");
+    mkdirSync(mods);
+    const small = 8000;
+    const files: Record<number, string[]> = {};
+    for (const [size, copies] of [[small, 1 + GROWTH_ROUNDS * GROWTH_FACTOR], [small * GROWTH_FACTOR, GROWTH_ROUNDS]]) {
+      const text = `export class C {\n  ${Array.from({ length: size }, (_, i) => `#p${i};`).join("\n  ")}\n}\n`;
+      files[size] = Array.from({ length: copies }, (_, copy) => {
+        const file = `fields-${size}-${copy}.js`;
+        writeFileSync(join(mods, file), text);
+        return `./mods/${file}`;
+      });
+    }
+    expectGrowsLinearly("a class of private fields on the test262 host", tmp, {
+      source: `const files = ${JSON.stringify(files)};
+const prepare = (size) => ({ files: files[size], next: 0 });
+const work = async (input) => {
+  const ns = await import(input.files[input.next]);
+  input.next = input.next + 1;
+  if (typeof new ns.C() !== "object") throw new Error("the class should construct");
+};`,
+      unit: "names",
+      run: "import",
+      runs: "imports",
+      async: true,
+    }, small, { bound: 2.5, timeout: 300_000, test262Host: true });
+  } finally {
+    clean(tmp);
+  }
+}
 
 console.log("--max-instructions (native work counted once, and by what it covers)...");
 {
