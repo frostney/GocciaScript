@@ -17480,7 +17480,7 @@ await section("Runner sandbox mode: --deterministic stamps every file at the epo
 await section("Runner: a later import() loads a module again after every save, also within one second (#3936)...", async () => {
   const tmp = makeTmp();
   try {
-    await checkModuleReload([RUNNER, "--source-type=module"], tmp);
+    await checkModuleReload([RUNNER, "--source-type=module"], tmp, recordSpawned);
   } finally {
     clean(tmp);
   }
@@ -28617,6 +28617,21 @@ await section("Pipe script paths: process substitution, named pipes, /dev/stdin,
       const out = normalizeLineEndings(res.stdout);
       if (res.timedOut || res.exitCode !== 0 || !containsLine(out, "7"))
         throw new Error(`Imported named pipe failed (exit ${res.exitCode}, timedOut=${res.timedOut}): stdout=${out} stderr=${res.stderr}`);
+
+      // Writing to a pipe sets its modification time, which must not pass for another version of the module.
+      const twiceMain = join(impDir, "twice-main.js");
+      const twicePipe = join(impDir, "twice-pipe.js");
+      writeFileSync(twiceMain, [
+        'import * as first from "./twice-pipe.js";',
+        'console.log("same", first === (await import("./twice-pipe.js")));',
+        "",
+      ].join("\n"));
+      mkfifo(twicePipe);
+      const twiceRes = await runWithFifoPayload(twicePipe, 'console.log("evaluated");\n', [resolve(RUNNER), twiceMain], impDir);
+      const twiceOut = normalizeLineEndings(twiceRes.stdout);
+      if (twiceRes.timedOut || twiceRes.exitCode !== 0 || !containsLine(twiceOut, "same true") ||
+          twiceOut.split("\n").filter((line) => line === "evaluated").length !== 1)
+        throw new Error(`A named pipe imported twice is one module (exit ${twiceRes.exitCode}, timedOut=${twiceRes.timedOut}): stdout=${twiceOut} stderr=${twiceRes.stderr}`);
 
       const throwMain = join(impDir, "throw-main.js");
       const throwPipe = join(impDir, "throw-pipe.js");

@@ -101,7 +101,8 @@ imports resolve from the working directory, as `<cwd>/<stdin>`.
 A later `import()` loads an on-disk source
 module again when its file is newer than the version it has, by the full
 modification time the file system keeps: two saves within one second are two
-versions ([Module reload](engine/README.md#module-reload)).
+versions unless the file system gives both the same time
+([Module reload](engine/README.md#module-reload)).
 
 Read permissions are checked for each import before the module cache is
 consulted. The check follows symlinks to the file being imported.

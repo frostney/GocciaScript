@@ -680,10 +680,12 @@ function RemoveHostTreeBeneath(const ARoot, ARelativePath: string;
   POSIX modes, or the file cannot be examined. }
 function TryHostFileMode(const APath: string; out AMode: Cardinal): Boolean;
 
-{ When the file APath was last modified, in UTC and as precisely as the file
-  system keeps it, to the microsecond a TDateTime holds. SysUtils.FileAge
-  answers whole seconds, on Windows every other one. False where APath names
-  no file, or a directory. }
+{ When the regular file APath was last modified, in UTC and as precisely as
+  the file system keeps it, to the microsecond a TDateTime holds.
+  SysUtils.FileAge answers whole seconds, on Windows every other one; the
+  Lakon lane has only that, in local time. False where APath names no regular
+  file: a pipe's time changes as it is written, not when its content is
+  another. }
 function TryHostFileModifiedTime(const APath: string;
   out AModified: TDateTime): Boolean;
 
@@ -4051,16 +4053,17 @@ begin
 end;
 {$IFEND}
 
+const
+  NANOSECONDS_PER_SECOND = 1000000000;
+
 { One rounding per step, so a later time never gives an earlier TDateTime. }
 function UnixTimeToUTCDateTime(const ASeconds,
   ANanoseconds: Int64): TDateTime;
-const
-  NANOSECONDS_PER_SECOND = 1000000000;
 var
   Seconds: Double;
 begin
-  Seconds := ANanoseconds / NANOSECONDS_PER_SECOND;
-  Seconds := ASeconds + Seconds;
+  Seconds := ASeconds;
+  Seconds := Seconds + ANanoseconds / NANOSECONDS_PER_SECOND;
   Result := UnixDateDelta + Seconds / SecsPerDay;
 end;
 
@@ -4075,9 +4078,9 @@ begin
   AModified := 0;
   Result := TryEncodeUTF8NullTerminated(APath, PathBytes, ErrorOffset) and
     (fpStat(PAnsiChar(@PathBytes[0]), Info) = 0) and
-    not fpS_ISDIR(Info.st_mode);
+    fpS_ISREG(Info.st_mode);
   if Result then
-    AModified := UnixTimeToUTCDateTime(Info.st_mtime,
+    AModified := UnixTimeToUTCDateTime(Int64(Info.st_mtime),
       Info.{$IFDEF LINUX}st_mtime_nsec{$ELSE}st_mtimensec{$ENDIF});
 end;
 {$ELSEIF DEFINED(MSWINDOWS)}
@@ -4103,8 +4106,6 @@ begin
     Ticks mod TICKS_PER_SECOND * NANOSECONDS_PER_TICK);
 end;
 {$ELSEIF DEFINED(WASI)}
-const
-  NANOSECONDS_PER_SECOND = 1000000000;
 var
   Info: __wasi_filestat_t;
   Directory: LongInt;
@@ -4117,13 +4118,14 @@ begin
     (__wasi_path_filestat_get(Directory, __WASI_LOOKUPFLAGS_SYMLINK_FOLLOW,
     PAnsiChar(RelativePath), Length(RelativePath), @Info) =
     __WASI_ERRNO_SUCCESS) and
-    (Info.filetype <> __WASI_FILETYPE_DIRECTORY);
+    (Info.filetype = __WASI_FILETYPE_REGULAR_FILE);
   if Result then
     AModified := UnixTimeToUTCDateTime(Info.mtim div NANOSECONDS_PER_SECOND,
       Info.mtim mod NANOSECONDS_PER_SECOND);
 end;
 {$ELSE}
 begin
+  AModified := 0;
   Result := not HostPathIsMalformed(APath) and FileAge(APath, AModified);
 end;
 {$ENDIF}

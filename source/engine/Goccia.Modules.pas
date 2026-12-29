@@ -2167,7 +2167,7 @@ end;
 function LoadModule(const Address: TModuleAddress; var M: TModRec;
   const CompanionSource: UnicodeString): Boolean;
 var Path, Src, Err, ErrName, Prov, Refusal, SrcDiagPath, SrcImportBase: UnicodeString; I: Integer; V: TValue;
-  Compiled, FromFile, Cacheable: Boolean; Modified: TDateTime; Bytes: RawByteString; Lookup: TModuleCacheLookup;
+  Compiled, FromFile, HasModified, Cacheable: Boolean; Modified: TDateTime; Bytes: RawByteString; Lookup: TModuleCacheLookup;
   Store: TModuleCacheStore; Coverage, CoverageWas, Completion, GivenSource: Boolean;
 begin
   Path := Address.Path;
@@ -2228,6 +2228,7 @@ begin
     Exit(True);
   end;
   Cacheable := False;
+  HasModified := False;
   if Address.ScriptOrigin <> '' then
   begin
     Src := CompanionSource;
@@ -2259,10 +2260,11 @@ begin
       -1: Exit(False);
     end;
     if (I = 0) and Address.VirtualKey then Exit(ModuleReadFailed(Path));
-    { a file's modification time, taken before it is read: a change while it loads makes the next request load it
-      again }
+    { a regular file's modification time, taken before it is read: a change while it loads makes the next request load
+      it again }
     Prov := ProvidedPath;
-    FromFile := (I <> 2) and not ((Prov <> '') and (Prov = Path)) and FileModified(Address.FilePath, Modified);
+    FromFile := (I <> 2) and not ((Prov <> '') and (Prov = Path));
+    HasModified := FromFile and FileModified(Address.FilePath, Modified);
     if (I <> 2) and not ReadSource(Address, Src) then Exit(ModuleReadFailed(Path));
     { the entry and module files go through the host's compiled module cache; a host's source answer does not, nor
       does code compiled with coverage counters, which no profile records }
@@ -2275,8 +2277,8 @@ begin
   M.Address := Address;
   M.Id := Mods.Count;
   M.HostOwned := HostLoading or (FromFile and SameFileAsHostModule(Address));
-  M.HasModified := FromFile;
-  if FromFile then M.Modified := Modified;
+  M.HasModified := HasModified;
+  if HasModified then M.Modified := Modified;
   M.Hash := SourceHashOf(Src, M.TextHash);
   M.DiagPath := DiagnosticPathOf(Address);
   if SrcDiagPath <> '' then M.DiagPath := SrcDiagPath;

@@ -49,33 +49,41 @@ function save(directory, index) {
 }
 
 // Runs [...command, the program] in the empty directory given and makes each save once the program has printed the
-// one before it.
-function checkModuleReload(command, directory) {
+// one before it. note is called with the ended run: its command, exit code and signal, stdout and stderr.
+function checkModuleReload(command, directory, note = () => {}) {
   const imported = (output) => Array.from(output.matchAll(/^import: (\w+)\r?\n/gm), (line) => line[1]);
   const program = path.join(directory, 'main.js');
   fs.writeFileSync(program, PROGRAM);
   save(directory, 0);
   return new Promise((resolve, reject) => {
     const child = spawn(command[0], [...command.slice(1), program], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 });
+    let failure = null;
     let saved = 1;
     let stdout = '';
     let stderr = '';
     child.stderr.on('data', (chunk) => { stderr += chunk; });
     child.stdout.on('data', (chunk) => {
       stdout += chunk;
-      while (saved < SAVES.length && imported(stdout).includes(SAVES[saved - 1][1])) {
-        save(directory, saved);
-        saved += 1;
+      try {
+        while (!failure && saved < SAVES.length && imported(stdout).includes(SAVES[saved - 1][1])) {
+          save(directory, saved);
+          saved += 1;
+        }
+      } catch (error) {
+        failure = error;
+        child.kill();
       }
     });
     child.on('error', reject);
-    child.on('close', (code) => {
+    child.on('close', (code, signal) => {
+      note([...command, program], { exitCode: code, signalCode: signal }, stdout, stderr);
       const expected = SAVES.map(([, printed]) => printed).join(' ');
       const printed = imported(stdout).join(' ');
-      if (code === 0 && printed === expected) resolve();
+      if (failure) reject(failure);
+      else if (code === 0 && printed === expected) resolve();
       else {
         reject(new Error(`a module saved ${SAVES.length} times within one second: import() gave ` +
-          `${JSON.stringify(printed)}, not ${JSON.stringify(expected)} (exit ${code})\n${stderr}`));
+          `${JSON.stringify(printed)}, not ${JSON.stringify(expected)} (exit ${code ?? signal})\n${stderr}`));
       }
     });
   });

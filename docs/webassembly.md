@@ -358,7 +358,8 @@ arithmetic, that `--max-instructions` counts the same in the fast loop as outsid
 instance fails a file that times out alone, and that programs from stdin run, and fail, as elsewhere when the host
 preopens no directory (`run-wasi.js --no-dir`) or only `/.goccia`. It also checks that a script's imports, data files
 included, load from a directory preopened under a relative name or one with a drive, and that `--copy`, `--copy-rw`, `--config`, a config's
-`log` file and a snapshot work with the preopened directory itself. With `--icu-data` it checks that `GocciaRunner`
+`log` file and a snapshot work with the preopened directory itself, that a sandbox run starts nested runs, and that a
+later `import()` loads a module again after every save, also within one second. With `--icu-data` it checks that `GocciaRunner`
 formats with ICU's data when its host offers the file and without locale data when it does not.
 It also runs `scripts/check-wasm-fetch.js`, which runs `fetch` through the device against a local server (a response,
 a compressed one, a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private
