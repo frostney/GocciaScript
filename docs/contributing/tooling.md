@@ -702,7 +702,7 @@ GOCCIA_NURSERY_KB=16 GOCCIA_GC_VERIFY=1 build/GocciaTestRunner -P tests/built-in
   `--gc-verify`, each digest compared with `scripts/engine/digests.txt`;
 - each regression script in `scripts/engine/regress` with 16, 64 and 128 KB
   nurseries, `--gc-verify` and `GOCCIA_HOST=1`; a first line `// goccia-flags: ...`
-  adds options such as `--gc-stress`, and each script prints `ok` last;
+  adds options such as `--gc-stress`, and each script prints `ok` last and exits 0;
 - every test file under `tests/` through `scripts/engine/gcstress-tests.py`, which
   runs it with `build/GocciaTestRunner` (or `GOCCIA_TESTRUNNER_BIN`) as is and with
   a 16 KB nursery and `GOCCIA_GC_VERIFY=1`, and reports a stressed run that differs
