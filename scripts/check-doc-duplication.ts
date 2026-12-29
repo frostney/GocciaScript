@@ -13,11 +13,13 @@
  *   npx tsx scripts/check-doc-duplication.ts                # scan project root
  *   npx tsx scripts/check-doc-duplication.ts --suggest       # include fix suggestions
  *   npx tsx scripts/check-doc-duplication.ts --json          # JSON output
+ *   npx tsx scripts/check-doc-duplication.ts docs/a.md       # only duplicates with a copy in docs/a.md
+ *   npx tsx scripts/check-doc-duplication.ts docs/           # scan docs/ alone
  *   DOC_DUP_MIN_WORDS=15 npx tsx ...                         # tune exact threshold
  */
 
-import { readFileSync } from "fs";
-import { join, relative, basename, dirname } from "path";
+import { existsSync, readFileSync, realpathSync, statSync } from "fs";
+import { join, relative, basename, dirname, resolve } from "path";
 import { fileURLToPath } from "url";
 import { findMarkdownFiles } from "./doc-checks/markdown-files";
 
@@ -349,19 +351,16 @@ const hashString = (s: string): number => {
   return h >>> 0;
 };
 
-// Modular multiplication that stays within safe integer range (no BigInt)
+// a * b mod m, exactly, without BigInt. The product of a coefficient (below
+// 2^31) and a word hash (below 2^32) is past a double's 2^53 exact range, so b
+// is split into 16-bit halves and every partial result stays below 2^50.
+// MinHash calls this for each hash of each distinct word of each paragraph,
+// tens of millions of times, so it does no more than these few operations.
 const mulMod = (a: number, b: number, m: number): number => {
-  let result = 0;
-  let base = a % m;
-  let exp = b;
-  // exp is at most ~2^31, so log2(exp) iterations max
-  for (const _ of range(32)) {
-    if (exp <= 0) break;
-    if (exp % 2 === 1) result = (result + base) % m;
-    base = (base * 2) % m;
-    exp = Math.floor(exp / 2);
-  }
-  return result;
+  const base = a % m;
+  const high = Math.floor(b / 65536);
+  const low = b % 65536;
+  return (((base * high) % m) * 65536 + base * low) % m;
 };
 
 const LARGE_PRIME = 4294967311;
@@ -402,10 +401,12 @@ const blendedSimilarity = (a: Paragraph, b: Paragraph): number => {
   return 0.6 * uniSim + 0.4 * biSim;
 };
 
+const HASH_RANGE = range(NUM_HASHES);
+
 const minHash = (shingles: Set<number>): Uint32Array => {
   const sig = new Uint32Array(NUM_HASHES).fill(0xFFFFFFFF);
   for (const s of shingles) {
-    for (const i of range(NUM_HASHES)) {
+    for (const i of HASH_RANGE) {
       const [a, b] = hashCoeffs[i];
       const h = (mulMod(a, s, LARGE_PRIME) + b) % LARGE_PRIME;
       if (h < sig[i]) sig[i] = h;
@@ -666,16 +667,43 @@ const reportJSON = (clones: Clone[], clusters: FuzzyCluster[], suggestions: Sugg
 
 // ── Main ───────────────────────────────────────────────────────────────
 
+// A directory argument is the tree to scan. A file argument narrows the report
+// to the duplicates that have a copy in that file: it is still compared with
+// every file of the tree, since a duplicate is text found in two places.
+const parsePaths = (paths: string[]): { root: string; only: Set<string> | null } => {
+  const dirs: string[] = [];
+  const only = new Set<string>();
+  for (const p of paths) {
+    const full = resolve(p);
+    if (!existsSync(full)) {
+      console.error(`doc-duplication: no such file or directory: ${p}`);
+      process.exit(2);
+    }
+    if (statSync(full).isDirectory()) dirs.push(full);
+    else only.add(realpathSync(full));
+  }
+  if (dirs.length > 1) {
+    console.error("doc-duplication: give at most one directory to scan");
+    process.exit(2);
+  }
+  return { root: dirs[0] ?? ROOT, only: only.size > 0 ? only : null };
+};
+
 const main = (): void => {
   const args = process.argv.slice(2);
   const jsonMode = args.includes("--json");
   const suggestMode = args.includes("--suggest");
-  const filtered = args.filter((a) => !a.startsWith("--"));
-  const root = filtered[0] ?? ROOT;
+  const { root, only } = parsePaths(args.filter((a) => !a.startsWith("--")));
 
   console.error(`doc-duplication: scanning ${root} (min ${MIN_WORDS} exact, fuzzy ≥${(FUZZY_THRESHOLD * 100).toFixed(0)}%, stopwords filtered)`);
 
   const files = findMarkdownFiles(ROOT, root);
+  if (only) {
+    // A named file outside the scanned tree, or one git ignores, is read too.
+    const scanned = new Set(files.map((f) => realpathSync(f)));
+    for (const f of only) if (!scanned.has(f)) files.push(f);
+    console.error(`  Reporting duplicates in ${[...only].map((f) => relative(ROOT, f)).join(", ")}`);
+  }
   if (files.length === 0) { console.error("No markdown files found."); process.exit(0); }
   console.error(`  Found ${files.length} file(s)`);
 
@@ -719,6 +747,12 @@ const main = (): void => {
   // Pass 2: Fuzzy clusters
   let clusters = detectFuzzyClusters(allParagraphs, FUZZY_THRESHOLD);
   clusters = filterClustersAgainstExact(clusters, clones);
+
+  if (only) {
+    const touches = (file: string): boolean => only.has(realpathSync(file));
+    clones = clones.filter((c) => c.locations.some((l) => touches(l.file)));
+    clusters = clusters.filter((cl) => cl.paragraphs.some((p) => touches(p.file)));
+  }
 
   // Suggestions
   const suggestions = suggestMode ? generateSuggestions(clones, clusters, headingsByFile, root) : [];
