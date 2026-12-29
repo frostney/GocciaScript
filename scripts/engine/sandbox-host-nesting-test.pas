@@ -1264,11 +1264,12 @@ begin
     Check(R.Ok and ((TrimRight(R.Output) = 'ran RangeError') or (TrimRight(R.Output) = 'low RangeError')),
       'nested runs on the least stack: ' + R.Output + R.ErrorMessage);
     Box.Released('nested runs on the least stack');
-    { however far it gets, each level's own error is caught }
+    { however far it gets, each level's own error is caught. In a 32-bit process the address space can be full first }
     Box.Write('/deep.js', DEEP);
     R := Box.Run(DEEP);
-    Check(R.Ok and (TrimRight(R.Output) = 'RangeError'), 'nested runs until the least stack is out: ' + R.Output +
-      R.ErrorMessage);
+    Check(R.Ok and ((TrimRight(R.Output) = 'RangeError')
+      {$IFNDEF CPU64}or (TrimRight(R.Output) = 'resource-limit'){$ENDIF}),
+      'nested runs until the least stack is out: ' + R.Output + R.ErrorMessage);
     Box.Released('nested runs until the least stack is out');
     { the thread is as good as before: a nested run works or is refused as the first was }
     R := Box.Run(NEST + 'let how = ""; try { how = String(runScript("/value.js").ok); } catch (e) { how = e.name; } ' +
