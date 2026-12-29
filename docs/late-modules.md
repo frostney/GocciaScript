@@ -174,6 +174,10 @@ The callback adds names. A file that a script may not read stays out of reach, a
 
 The callback is an import setting: it is [in force from when it is set](embedding.md#module-resolution) until it is changed or set to `nil`. Like a provider it runs on the engine's thread, must not let a Pascal exception escape, and may return `False` with a pending error instead of answering. A module it supplied is not asked for again in the same realm, and stays there when the callback is changed or cleared. Registering its name afterwards is refused.
 
+### A Function That Loads Modules
+
+`Engine.SetModuleLoader(Loader)` sets the callback to a function value, which a script or [the host](embedding.md#injecting-a-native-function) wrote. It is called with the specifier and the importing module's name, and returns source text, a bytecode file's bytes, `undefined` for a module that does not exist, or a promise of one of these. With a promise the module comes later. When it is rejected, the imports get a new error with the text of what it was rejected with. The error is a `TypeError`, `RangeError`, `SyntaxError`, `ReferenceError`, `URIError` or `EvalError` when that was one, and an `Error` otherwise. An unset handle takes the loader away.
+
 ## A Program That Is Not in Files
 
 A host that has every module in a database starts an entry that imports the first one:
