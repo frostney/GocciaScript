@@ -270,24 +270,37 @@ begin
   AReferences[High(AReferences)].Kind := AKind;
 end;
 
+(* Whether AIndex is the key of a `type: ""` that is a whole entry of an
+  attribute list. The engine reads an empty type as none, so the import loads a
+  module. *)
+function IsEmptyType(const ACursor: TTokenCursor;
+  const AIndex: Integer): Boolean;
+begin
+  Result := ACursor.IsKey(AIndex, KEYWORD_TYPE) and
+    ACursor.IsType(AIndex + 1, gttColon) and
+    ACursor.IsLiteralText(AIndex + 2) and
+    (ACursor.Tokens[AIndex + 2].Lexeme = '') and
+    (ACursor.IsType(AIndex + 3, gttComma) or
+     ACursor.IsType(AIndex + 3, gttRightBrace));
+end;
+
 (* `with { type: "json" }` (or `assert`) at AIndex: True when an attribute
-  list follows the specifier, so the import is of data. *)
+  list whose type is not empty follows the specifier, so the import is of
+  data. *)
 function HasImportAttributes(const ACursor: TTokenCursor;
   const AIndex: Integer): Boolean;
 begin
   Result := (ACursor.IsType(AIndex, gttWith) or
     ACursor.IsIdentifier(AIndex, KEYWORD_ASSERT)) and
     ACursor.IsType(AIndex + 1, gttLeftBrace) and
-    (ACursor.IsIdentifier(AIndex + 2, KEYWORD_TYPE) or
-     (ACursor.IsType(AIndex + 2, gttString) and
-      (ACursor.Tokens[AIndex + 2].Lexeme = KEYWORD_TYPE)));
+    ACursor.IsKey(AIndex + 2, KEYWORD_TYPE) and
+    not IsEmptyType(ACursor, AIndex + 2);
 end;
 
-{ The index of the `,` or the closing bracket that ends the property value
-  starting at AIndex, or past the last token when nothing does. The brace that
-  closes a template's substitution is a token of its own, before the part of
-  the template that follows it. }
-function FindValueEnd(const ACursor: TTokenCursor;
+{ The index past the bracket that closes the one at AIndex, or past the last
+  token when nothing does. The brace that closes a template's substitution is a
+  token of its own, before the part of the template that follows it. }
+function SkipBrackets(const ACursor: TTokenCursor;
   const AIndex: Integer): Integer;
 var
   Depth: Integer;
@@ -301,29 +314,99 @@ begin
       gttTemplateMiddle:
         Inc(Depth);
       gttRightParen, gttRightBrace, gttRightBracket:
+        Dec(Depth);
+    end;
+    Inc(Result);
+    if Depth = 0 then
+      Exit;
+  end;
+end;
+
+(* Whether an entry that can name an attribute starts at AIndex, after a comma
+  in an attribute list: `type: v`, `type`, `get type() {}`, `[k]: v` or `...o`,
+  or the list ends there. A type argument, as in `f<number, string>()`, starts
+  none of these, unless it is a type named `type` before another comma. *)
+function StartsAttribute(const ACursor: TTokenCursor;
+  const AIndex: Integer): Boolean;
+var
+  Key, Next: Integer;
+begin
+  Key := AIndex;
+  if ACursor.IsIdentifier(Key, KEYWORD_GET) then
+    Inc(Key);
+  if ACursor.IsType(Key, gttLeftBracket) then
+    Next := SkipBrackets(ACursor, Key)
+  else
+    Next := Key + 1;
+  Result := ACursor.IsType(Key, gttSpread) or
+    ACursor.IsType(Key, gttRightBrace) or
+    ((ACursor.IsType(Key, gttLeftBracket) or
+      ACursor.IsKey(Key, KEYWORD_TYPE)) and
+     (ACursor.IsType(Next, gttColon) or ACursor.IsType(Next, gttLeftParen))) or
+    (ACursor.IsIdentifier(Key, KEYWORD_TYPE) and
+     (ACursor.IsType(Next, gttComma) or ACursor.IsType(Next, gttRightBrace)));
+end;
+
+{ The index of the `,` or the closing bracket that ends the property value
+  starting at AIndex in an attribute list, or past the last token when nothing
+  does. After a `<`, or the `<<` of `f<<T>() => T, U>()`, a comma may stand
+  between type arguments, and then ends the value only when an attribute
+  follows it. }
+function FindValueEnd(const ACursor: TTokenCursor;
+  const AIndex: Integer): Integer;
+var
+  HasLess: Boolean;
+begin
+  HasLess := False;
+  Result := AIndex;
+  while Result <= High(ACursor.Tokens) do
+  begin
+    case ACursor.Tokens[Result].TokenType of
+      gttLeftParen, gttLeftBrace, gttLeftBracket, gttTemplateHead,
+      gttTemplateMiddle:
         begin
-          if Depth = 0 then
-            Exit;
-          Dec(Depth);
+          Result := SkipBrackets(ACursor, Result);
+          Continue;
         end;
+      gttRightParen, gttRightBrace, gttRightBracket:
+        Exit;
+      gttLess, gttLeftShift:
+        HasLess := True;
       gttComma:
-        if Depth = 0 then
+        if not HasLess or StartsAttribute(ACursor, Result + 1) then
           Exit;
     end;
     Inc(Result);
   end;
 end;
 
+(* Whether the attribute list whose `}` is at AIndex is all that an import
+  call's options hold, so that nothing after it can give another list. *)
+function IsWholeOptions(const ACursor: TTokenCursor;
+  const AIndex: Integer): Boolean;
+var
+  Last: Integer;
+begin
+  Last := AIndex + 1;
+  if ACursor.IsType(Last, gttComma) then
+    Inc(Last);
+  Result := ACursor.IsType(Last, gttRightBrace) and
+    (ACursor.IsType(Last + 1, gttComma) or
+     ACursor.IsType(Last + 1, gttRightParen));
+end;
+
 (* Whether AIndex, an import call's second argument, starts with a literal
   `with` key and a list that names something, `{ with: { type: "json" } }`: the
   import is then taken to be of data, because `type` is the only attribute the
   engine accepts. `__proto__: value` sets the list's prototype and names
-  nothing, so a list with only that is as empty as `{}`. Options written
-  another way are not read. *)
+  nothing, and neither does `type: ""`, so a list with only those is as empty as
+  `{}`. After a `type: ""`, options that go on after the list are taken to be of
+  data. Options written another way are not read. *)
 function HasImportOptions(const ACursor: TTokenCursor;
   const AIndex: Integer): Boolean;
 var
   First: Integer;
+  HasEmptyType: Boolean;
 begin
   Result := False;
   if not (ACursor.IsType(AIndex, gttLeftBrace) and
@@ -333,15 +416,18 @@ begin
      ACursor.IsType(AIndex + 3, gttLeftBrace)) then
     Exit;
   First := AIndex + 4;
-  { A second `__proto__: value` is a SyntaxError. }
-  if ACursor.IsKey(First, PROP_PROTO) and
-     ACursor.IsType(First + 1, gttColon) then
+  HasEmptyType := False;
+  while IsEmptyType(ACursor, First) or
+    (ACursor.IsKey(First, PROP_PROTO) and
+     ACursor.IsType(First + 1, gttColon)) do
   begin
+    HasEmptyType := HasEmptyType or IsEmptyType(ACursor, First);
     First := FindValueEnd(ACursor, First + 2);
     if ACursor.IsType(First, gttComma) then
       Inc(First);
   end;
-  Result := not ACursor.IsType(First, gttRightBrace);
+  Result := not ACursor.IsType(First, gttRightBrace) or
+    (HasEmptyType and not IsWholeOptions(ACursor, First));
 end;
 
 { The index of the `from` that ends the clause starting at AIndex, at brace

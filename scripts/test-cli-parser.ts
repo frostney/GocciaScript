@@ -8724,6 +8724,8 @@ console.log("Nests of arrow probes whose tokens are given back...");
         error: `Expected "]" after array elements`, text: nest("(a = `${", "}`) => 1", " + [1)") },
       { label: "assignments in alternates in parentheses (#3728)", unit: "levels", size: 40, numbers: 400, fileName: "t.js",
         text: nest("c ? (a) : (r = ", ")", "") },
+      { label: "alternates whose parameters hold a key that divides (#2882)", unit: "levels", size: 30, fileName: "t.ts",
+        text: nest("c ? (a) : (({ [k in b / 2]: z }) => ", ")", "") },
       { label: "a chain of conditionals on class expressions (#3728)", unit: "levels", size: 100, numbers: 1, fileName: "t.js",
         text: `"class B {}\\n" + ${nest("class extends B {} ? (a) : ", "", "", "x = ")}` },
       { label: "statements with a comparison before a string left open (#3728)", unit: "statements", size: 150, fileName: "t.js",
@@ -8861,6 +8863,17 @@ console.log("A nest of look aheads that meets the nesting limit...");
       column: "r = ".length + open.length * levels + column,
       timeout: 60_000,
     });
+
+  // A key that starts with a name and `in` is read once, however deep its type
+  // goes. When the depth it stands at counted against the limit, each level
+  // the parse reached read the rest of the source again.
+  const keyed = "c ? (a) : ([{ [k in b]: ";
+  refused("300,000 levels of keys in alternates", `r = ${keyed.repeat(300_000)}1${" }])".repeat(300_000)};`, [], {
+    message: "Nesting exceeds the supported limit of 1024 levels",
+    line: 1,
+    column: "r = ".length + keyed.length * 255 + "c ? (".length + 1,
+    timeout: 60_000,
+  });
 
   // A refused level stayed counted (#3826): the first two of these ended in an
   // access violation or not at all, and the third was refused too early. The

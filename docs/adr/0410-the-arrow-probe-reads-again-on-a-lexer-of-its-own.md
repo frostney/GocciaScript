@@ -77,7 +77,9 @@ a token that does not scan kept nothing (#3728).
 - **A return type's read keeps a stretch wherever it ends,** also after a conditional type's `?`, with the state of the
   open conditionals, and up to a token that does not scan. What `ReturnTypedArrowClosesConsequents` asks of a type (do
   its `?` and `:` pair up, does it hold an `=`) is answered from counts kept per token (`TGocciaTypeTokenCounts`), so a
-  stretch no longer carries counts.
+  stretch no longer carries counts. Whether a key such as `[a in b]` is an expression depends on the brackets around it
+  (#3721), so a stretch that a look at them goes below is not kept. The depth such a key stands at in its type counts
+  for the nesting limit only where something in the key asks for the limit.
 - **Source on which a probe's answer depends on tokens an earlier one dropped is read as before.** That happens where a
   class, function or type parameter head fails beyond its keyword, where a `!` and a `/` follow such a keyword, where
   the two readings of a template end at different places, and where the skip of a template meets a `/` that another scan
@@ -108,7 +110,7 @@ every token after it.
 - Nests around a division, a regular expression, a template or a split `>`, nests around a bracket that pairs with none,
   inside a template too, and the three shapes of #3728 parse in time proportional to their size, but for the
   combinations below. The 300 defaults above cost 7,183 probe tokens. `scripts/test-cli-parser.ts` compares one parse of
-  each of 32 shapes with eight of an eighth of its size, and `verifyArrowProbeBound` counts the probe tokens of nests
+  each of 33 shapes with eight of an eighth of its size, and `verifyArrowProbeBound` counts the probe tokens of nests
   with a division.
 - Two combinations still cost the square of their depth ([#3840](https://github.com/frostney/GocciaScript/issues/3840)).
   In one, the parse itself splits the `>=` of a parameter's type, as in `(a: A<T>= 1) =>`, and the nest also holds other
@@ -142,10 +144,10 @@ every token after it.
   40 defaults around one were reported as nesting past the limit. Templates and types that do nest past the limit in
   defaults get the nesting error where the limit is reached, and not at an earlier place, an access violation or no
   answer at all.
-- Generated `.js`, `.ts`, `.jsx` and `.tsx` programs, whole and broken, were parsed 3.4 million times by this parser,
+- Generated `.js`, `.ts`, `.jsx` and `.tsx` programs, whole and broken, were parsed 2.9 million times by this parser,
   with every probe that may run on the second lexer on it, and by the one of `main` with only the count of levels put
-  right. In all that stay below the nesting limit the verdict at each of 36 million probes, the tree and the error were
-  the same. In 38 of those parses a probe left the parse a different number of tokens. In each one that was looked at, a
+  right. In all that stay below the nesting limit the verdict at each of 27 million probes, the tree and the error were
+  the same. In 36 of those parses a probe left the parse a different number of tokens. In each one that was looked at, a
   type reads part of an operator such as `>>` or `>=` and that reading is then given up; nearly all of them are refused.
   At a limit of 40, where nests that meet the limit are short enough to compare many of them, other answers differed
   only where this parser reports the nesting limit. Against `main` itself, no generated program was accepted by one
