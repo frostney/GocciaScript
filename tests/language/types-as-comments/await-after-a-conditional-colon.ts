@@ -143,4 +143,13 @@ describe("a `/` after `a ? (b) :` in a scan ahead", () => {
     const run = async () => (a ? async (b): (y: any) => A<B>=> [(await /[)]/g).source] : 2);
     expect([g()(1), h()(1)(4), await (await run())(1)]).toEqual([{ k: 1 }, 4, ["[)]"]]);
   });
+
+  test("divides after await where a later '/' would end a regular expression", () => {
+    let v: { [f((a ? async (x) : b => await / 2), (c ? 4 / 3 : 1))]: 1 } = 1;
+    let w: { [f(a ? `${`${(a ? async (x) : b => (await / 2))}`}/ 3):` : 2)]: 1 } = 2;
+    let x: { [f(a ? `${((a ? async (x) : b => `${await / c}`) / 3)}` : 2)]: 1 } = 3;
+    let y: { [f(`${(a ? async (x) : b => (await / c) ? (a / 3) : (3))}`)]: 1 } = 4;
+    let z: { [f((a ? async (x) : b => (await / c) ? (a ? /]/ : 1) : 2))]: 1 } = 5;
+    expect([v, w, x, y, z]).toEqual([1, 2, 3, 4, 5]);
+  });
 });

@@ -2178,6 +2178,8 @@ type
   // (TGocciaParser.ScannedGroupClose), which ends the scan of the outermost
   // one. It is no SyntaxError, which a probe would take for its own failure.
   EGocciaUnpairedGroup = class(Exception);
+  // Ends a look (TGocciaParser.SplitReturnTypeEnd) at what no expression holds.
+  EGocciaLookBroken = class(Exception);
   // An arrow function in the body that a look at a conditional's ':' reads,
   // whose return type settles that look too (TGocciaParser.AskSplit).
   EGocciaSplitSettled = class(Exception);
@@ -18601,6 +18603,8 @@ type
     // Whether the operand just stepped over is an asserted type, after which a
     // '<' is a comparison: no call follows an assertion.
     AfterAssertion: Boolean;
+    // The bracket that opened this depth.
+    Opener: TGocciaTokenType;
     // The index of the last ':' at this depth right after a ')', where an
     // arrow's return type may start, or -1, and the source offset of the '=>'
     // the return type read from there reaches, -1 when it reaches none
@@ -19204,6 +19208,34 @@ var
     end;
   end;
 
+  // Ends a look at the token at the cursor where no expression holds it: a
+  // bracket that closes one of another kind, or an operand right after a
+  // regular expression. The regular expression then started at a '/' that
+  // divides, and ended at a later one: `c ? async(x) : y => [await / 2, z / 3]`.
+  procedure CheckLook;
+  var
+    Broken: Boolean;
+  begin
+    case CurrentType of
+      gttRightParen:
+        Broken := Levels[Depth].Opener <> gttLeftParen;
+      gttRightBracket:
+        Broken := Levels[Depth].Opener <> gttLeftBracket;
+      gttRightBrace:
+        Broken := Levels[Depth].Opener <> gttLeftBrace;
+      gttNumber, gttBigInt, gttString, gttTrue, gttFalse, gttNull, gttThis,
+      gttIdentifier:
+        Broken := (Previous.TokenType = gttRegex) and
+          (Token.Lexeme <> KEYWORD_SATISFIES) and
+          (Token.Lexeme <> KEYWORD_IS) and
+          not HasLineTerminatorBetween(Previous, Token);
+    else
+      Broken := False;
+    end;
+    if Broken then
+      raise EGocciaLookBroken.Create('');
+  end;
+
   function SkipClassHead: Boolean; forward;
 
   // A template with substitutions at the cursor, each substitution scanned
@@ -19242,6 +19274,9 @@ var
               ReachedEnd := True;
               Exit;
             end;
+            if FFailedTemplate.InLook and (Peek.TokenType in
+                 [gttRightParen, gttRightBracket, gttSemicolon]) then
+              raise EGocciaLookBroken.Create('');
             AdvanceScanLexicalState(RowState,
               PeekWithLexicalGoal(glgInputElementDiv).TokenType);
             Advance;
@@ -19709,6 +19744,8 @@ begin
       end;
       if ReachedEnd then
         Continue;
+      if FFailedTemplate.InLook then
+        CheckLook;
       if HeadResumed then
       begin
         HeadResumed := False;
@@ -19823,6 +19860,7 @@ begin
             Levels[Depth].Questions := 0;
             Levels[Depth].InNewCallee := False;
             Levels[Depth].AfterAssertion := False;
+            Levels[Depth].Opener := CurrentType;
             Levels[Depth].ReturnColon := -1;
           end;
         gttRightParen, gttRightBracket, gttRightBrace:
@@ -31259,6 +31297,8 @@ begin
           BodyEnd := FTokens.Count - 1;
       end;
       // What does not read as an arrow function is none.
+      on EGocciaLookBroken do
+        Accepted := False;
       on E: TGocciaLexerError do
         Accepted := False;
       on E: TGocciaSyntaxError do
