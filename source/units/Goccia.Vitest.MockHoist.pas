@@ -585,11 +585,11 @@ begin
     Exit;
   Specifier := Literal.StringValue;
 
-  if not TryResolveSpecifier(Specifier, Address, RealPath) then
-    Exit;
-
   if not AAtTopLevel then
     WarnNestedDirective(MemberName, Specifier, ACall);
+
+  if not TryResolveSpecifier(Specifier, Address, RealPath) then
+    Exit;
 
   if MemberName = UNMOCK_MEMBER_NAME then
   begin

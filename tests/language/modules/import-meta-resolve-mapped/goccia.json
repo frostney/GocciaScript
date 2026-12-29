@@ -1,0 +1,13 @@
+{
+  "extends": "../goccia.json",
+  "imports": {
+    "./target.js": "./helpers/target.js",
+    "./folder/": "./helpers/",
+    "./no-extension": "./helpers/target",
+    "./gone.js": "./helpers/gone.js",
+    "named": "./helpers/target.js",
+    "named/": "./helpers/",
+    "named-no-extension": "./helpers/target",
+    "named-gone": "./helpers/gone.js"
+  }
+}

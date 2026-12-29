@@ -212,6 +212,9 @@ type
     procedure TestRoundtripFromInt64;
     procedure TestRoundtripDecimalString;
     procedure TestRoundtripDivModConsistency;
+    procedure TestRadixTextOfGeneratedValues;
+    procedure TestLongProductEqualsItsRowsSum;
+    procedure TestLongConversionsAskTheirLimits;
     procedure TestDivModAgreesForLongDivisors;
     procedure TestDivModOfALongDivisorEqualsKnownValues;
     procedure TestRoundtripFromDoubleToInt64;
@@ -420,6 +423,9 @@ begin
   Test('Roundtrip FromInt64 -> ToInt64', TestRoundtripFromInt64);
   Test('Roundtrip FromDecimalString -> ToString', TestRoundtripDecimalString);
   Test('Roundtrip a = (a/b)*b + (a mod b)', TestRoundtripDivModConsistency);
+  Test('Texts of generated values in every radix, and back', TestRadixTextOfGeneratedValues);
+  Test('A product of long factors equals the sum of its rows', TestLongProductEqualsItsRowsSum);
+  Test('Long conversions and products ask their limits', TestLongConversionsAskTheirLimits);
   Test('Roundtrip a = (a/b)*b + (a mod b) for divisors of 2 to 9 limbs', TestDivModAgreesForLongDivisors);
   Test('Division by a divisor of three and four limbs gives the known values',
     TestDivModOfALongDivisorEqualsKnownValues);
@@ -1465,6 +1471,203 @@ begin
   R := A.Modulo(B);
   Reconstructed := Q.Multiply(B).Add(R);
   Expect<Boolean>(A.Equal(Reconstructed)).ToBe(True);
+end;
+
+var
+  GeneratorState: UInt64;
+
+function NextWord: Cardinal;
+begin
+  GeneratorState := (GeneratorState * 1103515245 + 12345) and $FFFFFFFF;
+  Result := Cardinal(GeneratorState shr 16);
+end;
+
+{ ALimbCount limbs, random or a run of 0 or $FFFFFFFF, the top one not zero }
+function GeneratedValue(const ALimbCount: Integer): TBigInteger;
+var
+  Limbs: TLimbArray;
+  I: Integer;
+  Kind: Cardinal;
+begin
+  SetLength(Limbs, ALimbCount);
+  Kind := NextWord mod 6;
+  for I := 0 to ALimbCount - 1 do
+    case Kind of
+      0: Limbs[I] := 0;
+      1: Limbs[I] := $FFFFFFFF;
+    else
+      Limbs[I] := NextWord * 65536 + NextWord;
+    end;
+  if Limbs[ALimbCount - 1] = 0 then
+    Limbs[ALimbCount - 1] := 1;
+  Result := TBigInteger.FromLimbs(Limbs, False);
+end;
+
+{ The text with one division of the whole number for each digit }
+function TextDigitByDigit(const AValue: TBigInteger;
+  const ARadix: Integer): string;
+var
+  Limbs: TLimbArray;
+  I, Count, Fill: Integer;
+  Rest: UInt64;
+begin
+  Count := AValue.LimbCount;
+  SetLength(Limbs, Count);
+  for I := 0 to Count - 1 do
+    Limbs[I] := AValue.LimbAt(I);
+  SetLength(Result, Count * 32);
+  Fill := Length(Result);
+  while Count > 0 do
+  begin
+    Rest := 0;
+    for I := Count - 1 downto 0 do
+    begin
+      Rest := (Rest shl 32) or Limbs[I];
+      Limbs[I] := Cardinal(Rest div UInt64(ARadix));
+      Rest := Rest mod UInt64(ARadix);
+    end;
+    if Rest < 10 then
+      Result[Fill] := Chr(Ord('0') + Integer(Rest))
+    else
+      Result[Fill] := Chr(Ord('a') + Integer(Rest) - 10);
+    Dec(Fill);
+    if Limbs[Count - 1] = 0 then
+      Dec(Count);
+  end;
+  Result := Copy(Result, Fill + 1, Length(Result) - Fill);
+end;
+
+procedure TBigIntegerTests.TestRadixTextOfGeneratedValues;
+const
+  { around one and two limbs, the leaf of a conversion and its doublings, and
+    long enough for the powers to be multiplied by Karatsuba's method }
+  LIMB_COUNTS: array[0..13] of Integer =
+    (1, 2, 3, 4, 15, 16, 17, 31, 32, 33, 64, 65, 100, 700);
+var
+  Radix, Index, Wrong: Integer;
+  Value, Back: TBigInteger;
+  Text, Expected: string;
+begin
+  GeneratorState := 3649;
+  Wrong := 0;
+  for Radix := 2 to 36 do
+    for Index := 0 to High(LIMB_COUNTS) do
+    begin
+      Value := GeneratedValue(LIMB_COUNTS[Index]);
+      Text := Value.ToRadixString(Radix);
+      Expected := TextDigitByDigit(Value, Radix);
+      if (Text <> Expected) or
+        (Value.Negate.ToRadixString(Radix) <> '-' + Expected) or
+        not TBigInteger.TryFromDigits(@Expected[1], Length(Expected), Radix,
+          Back) or
+        not Back.Equal(Value) then
+        Inc(Wrong);
+    end;
+  Expect<Integer>(Wrong).ToBe(0);
+  Expect<Boolean>(TBigInteger.TryFromDigits(PChar('12a'), 3, 10, Back)).ToBe(
+    False);
+  Expect<Boolean>(TBigInteger.TryFromDigits(PChar('0'), 0, 10, Back)).ToBe(
+    False);
+  { 36^12 - 1, the largest value a short text has }
+  Text := StringOfChar('z', SHORT_DIGITS);
+  Expect<Boolean>(TBigInteger.ShortDigitsValue(PChar(Text), SHORT_DIGITS,
+    36) = 4738381338321616895).ToBe(True);
+  Expect<Boolean>(TBigInteger.ShortDigitsValue(PChar('12a'), 3, 10) = -1).ToBe(
+    True);
+end;
+
+procedure TBigIntegerTests.TestLongProductEqualsItsRowsSum;
+const
+  { either side of the shortest factor that is split, odd ones, and a factor
+    several times as long as the other }
+  LIMB_COUNTS: array[0..5, 0..1] of Integer =
+    ((31, 32), (32, 32), (33, 40), (65, 65), (129, 67), (400, 45));
+var
+  Index, Round, I, Wrong: Integer;
+  X, Y, Sum: TBigInteger;
+begin
+  GeneratorState := 3650;
+  Wrong := 0;
+  for Index := 0 to High(LIMB_COUNTS) do
+    for Round := 1 to 12 do
+    begin
+      X := GeneratedValue(LIMB_COUNTS[Index, 0]);
+      Y := GeneratedValue(LIMB_COUNTS[Index, 1]);
+      Sum := TBigInteger.Zero;
+      for I := Y.LimbCount - 1 downto 0 do
+        Sum := Sum.ShiftLeft(32).Add(
+          X.Multiply(TBigInteger.FromInt64(Y.LimbAt(I))));
+      if not X.Multiply(Y).Equal(Sum) or not Y.Multiply(X).Equal(Sum) then
+        Inc(Wrong);
+    end;
+  Expect<Integer>(Wrong).ToBe(0);
+end;
+
+var
+  LimitLooks: Integer;
+
+function CountLookAndStop: Boolean;
+begin
+  Inc(LimitLooks);
+  Result := True;
+end;
+
+procedure CountStep;
+begin
+  Inc(LimitLooks);
+end;
+
+procedure RaiseAtStep;
+begin
+  raise EAbort.Create('step');
+end;
+
+procedure TBigIntegerTests.TestLongConversionsAskTheirLimits;
+var
+  Value, Back: TBigInteger;
+  Text: string;
+  Raised: Boolean;
+begin
+  GeneratorState := 3651;
+  Value := GeneratedValue(4000);
+  Text := Value.ToRadixString(10);
+
+  { a caller's step runs as a text is read, and can leave by raising }
+  LimitLooks := 0;
+  Expect<Boolean>(TBigInteger.FromDecimalString(Text, CountStep).Equal(
+    Value)).ToBe(True);
+  Expect<Boolean>(LimitLooks > 0).ToBe(True);
+  Raised := False;
+  try
+    TBigInteger.FromDecimalString(Text, RaiseAtStep);
+  except
+    on EAbort do
+      Raised := True;
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
+
+  { the check stops each long operation at its first look }
+  BigIntegerAbortCheck := CountLookAndStop;
+  try
+    LimitLooks := 0;
+    Value.ToRadixString(10);
+    Expect<Integer>(LimitLooks).ToBe(1);
+    LimitLooks := 0;
+    Expect<Boolean>(TBigInteger.TryFromDigits(@Text[1], Length(Text), 10,
+      Back)).ToBe(False);
+    Expect<Integer>(LimitLooks).ToBe(1);
+    LimitLooks := 0;
+    Value.Multiply(Value);
+    Expect<Integer>(LimitLooks).ToBe(1);
+    { a text read without a step, such as a constant of compiled code, does not
+      ask it: that value has to be the right one }
+    LimitLooks := 0;
+    Expect<Boolean>(TBigInteger.FromDecimalString(Text).Equal(Value)).ToBe(
+      True);
+    Expect<Integer>(LimitLooks).ToBe(0);
+  finally
+    BigIntegerAbortCheck := nil;
+  end;
 end;
 
 // The multiply-and-subtract step borrows across limbs and its trial quotient

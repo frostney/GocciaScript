@@ -213,6 +213,16 @@ begin
   WriteLn('ok   what a config names is read from its own tree only');
 end;
 
+{ an entry in the root directory, with no config beside it, has that directory as its project, not the current one }
+procedure CheckRootProject;
+const ROOT = {$IFDEF MSWINDOWS}'C:\'{$ELSE}'/'{$ENDIF};
+var Found: string;
+begin
+  Found := DiscoverProjectRoot(ROOT + 'no-such-entry.mjs');
+  Check(Found = ROOT, 'an entry in ' + ROOT + ' found the project "' + Found + '"');
+  WriteLn('ok   an entry in the root directory has it as its project');
+end;
+
 { a directory with an embedded NUL or an unpaired surrogate in its path holds no file (ADR 0372): the project is found
   above it, never in the file or directory its name begins with }
 procedure CheckMalformedProject;
@@ -312,7 +322,8 @@ begin
       CheckRefusalNames;
       CheckHostModules;
       CheckConfigLoads;
-      CheckMalformedProject;
+      CheckRootProject;
+    CheckMalformedProject;
       CheckMalformedSandboxModules;
       CheckTemplate;
       WriteLn('Module read default: passed');

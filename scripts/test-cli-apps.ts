@@ -21373,6 +21373,64 @@ await section("Runner sandbox mode: --max-fs-bytes and --max-fs-nodes take units
   }
 });
 
+await section("Runner sandbox mode: files hold no more memory than --max-fs-bytes, and a refused write changes nothing...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    // The quota is 9 MiB, and the script is a file too. Each loop would hold 320 MiB that nothing counts if the memory
+    // stayed: a copy of 4 MiB that is refused because its target is open, a file of 8 MiB that is emptied again, and
+    // one that a second write, which is refused, emptied. As it is, /refused0 stays and the rest of that loop is refused.
+    writeFileSync(join(tmp, "hold.js"), [
+      'import fs from "fs";',
+      'import { $ } from "goccia";',
+      'const full = "x".repeat(8 * 1024 * 1024);',
+      'fs.writeFileSync("/half", full.slice(full.length / 2));',
+      'for (const i of Array.from({ length: 80 }, (_, k) => k)) await $`cp /half /open > /open`.nothrow();',
+      'await $`rm /half /open`;',
+      'for (const i of Array.from({ length: 40 }, (_, k) => k)) {',
+      '  fs.writeFileSync("/emptied" + i, full);',
+      '  await $`printf "" > /emptied${i}`;',
+      '}',
+      'let kept = 0;',
+      'for (const i of Array.from({ length: 40 }, (_, k) => k)) {',
+      '  try { fs.writeFileSync("/refused" + i, full); } catch (error) { if (error.code !== "ENOSPC") throw error; }',
+      '  try { fs.writeFileSync("/refused" + i, full + full); } catch (error) { if (error.code !== "ENOSPC") throw error; }',
+      '  if (fs.existsSync("/refused" + i)) kept += fs.statSync("/refused" + i).size;',
+      '}',
+      'console.log("kept " + kept);',
+      'try { fs.appendFileSync("/appended", full); } catch (error) { console.log(error.code + " " + fs.existsSync("/appended")); }',
+      'fs.appendFileSync("/appended", "a");',
+      'fs.appendFileSync("/appended", "b");',
+      'console.log(fs.readFileSync("/appended", "utf8"));',
+    ].join("\n"));
+    const run = await runWithPeakRss([resolve(RUNNER), join(tmp, "hold.js"), "--sandbox", "--source-type=module", "--max-fs-bytes=9MiB"]);
+    if (run.exitCode !== 0 || !["kept 8388608", "ENOSPC false", "ab"].every((line) => containsLine(run.output, line)))
+      throw new Error(`the first file should keep its 8 MiB and what is refused should not be made (exit ${run.exitCode}):\n${run.output}`);
+    assertPeakRssBelow(run, "files under --max-fs-bytes=9MiB", 200 * 1024 * 1024);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner sandbox mode: a new file's name and path have a longest length...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    writeFileSync(join(tmp, "long.js"), [
+      'import fs from "fs";',
+      'fs.writeFileSync("/" + "n".repeat(255), "x");',
+      'try { fs.writeFileSync("/" + "n".repeat(256), "x"); } catch (error) { console.log(error.code + " " + error.message.slice(0, 32)); }',
+      'console.log(fs.readdirSync("/").filter((name) => name.startsWith("n")).length);',
+      'try { fs.mkdirSync("/ddd".repeat(2049), { recursive: true }); } catch (error) { console.log(error.code + " " + fs.existsSync("/ddd")); }',
+      'fs.mkdirSync("/ddd".repeat(2048), { recursive: true });',
+      'try { fs.renameSync("/ddd", "/dddd"); } catch (error) { console.log(error.code + " " + fs.existsSync("/ddd")); }',
+    ].join("\n"));
+    const names = runSandboxCli(["long.js", "--sandbox", "--source-type=module"], { cwd: tmp });
+    if (names.exitCode !== 0 || normalizeLineEndings(names.stdout).trim() !== "ENAMETOOLONG ENAMETOOLONG: name too long, wri\n1\nENAMETOOLONG false\nENAMETOOLONG true")
+      throw new Error(`a name of 256 characters and a path of over 8,192 should be refused (exit ${names.exitCode}):\n${names.stdout}${names.stderr}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner sandbox mode: a discovered config's limits apply...", async () => {
   const tmp = makeNativeTmp();
   try {
@@ -27030,8 +27088,8 @@ await section("Runner: each front-end pass looks at --timeout as it goes: the JS
 // or per statement elsewhere would see none of it. Each takes about half a second on a fast machine. The fraction puts
 // the limit inside that work (expectEarlyStop), and args are the runner's options the source needs.
 const ONE_CONSTRUCT_SOURCES: { label: string; file: string; source: () => string; fraction?: number; args?: string[] }[] = [
-  // a decimal BigInt literal's conversion, whose time grows with the square of its digits
-  { label: "one long decimal BigInt literal", file: "bigint.js", source: () => `const n = ${"7".repeat(150_000)}n;\nconsole.log("RAN");\n` },
+  // a decimal BigInt literal's conversion, whose time grows about threefold when its digits double
+  { label: "one long decimal BigInt literal", file: "bigint.js", source: () => `const n = ${"7".repeat(1_000_000)}n;\nconsole.log("RAN");\n` },
   // a long hexadecimal numeral: its conversion, after the lexer's loop over it, is most of the run
   { label: "one long hexadecimal numeral", file: "hex.js", source: () => `const n = 0x${"f".repeat(32_000_000)};\nconsole.log("RAN");\n`, fraction: 0.7 },
   // a legacy octal numeral: the parser's check of its digits, then its conversion

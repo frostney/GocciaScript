@@ -22,6 +22,9 @@ const afterAllOrder = [];
 const beforeEachOrder = [];
 const afterEachOrder = [];
 const passingOrder = [];
+const teardownOrder = [];
+const throwingOrder = [];
+const lateOrder = [];
 
 describe("failing beforeAll", () => {
   beforeAll(() => {
@@ -175,5 +178,118 @@ describe("passing hook order observation", () => {
       "afterEach",
       "afterAll",
     ]);
+  });
+});
+
+describe("teardown order", () => {
+  afterAll(() => {
+    teardownOrder.push("afterAll 1");
+  });
+  afterAll(async () => {
+    await null;
+    teardownOrder.push("afterAll 2");
+  });
+  afterEach(() => {
+    teardownOrder.push("afterEach 1");
+  });
+  afterEach(() => {
+    teardownOrder.push("afterEach 2");
+  });
+
+  describe("nested teardown order", () => {
+    afterAll(() => {
+      teardownOrder.push("nested afterAll 1");
+    });
+    afterAll(() => {
+      teardownOrder.push("nested afterAll 2");
+    });
+
+    test("test with several onTestFinished callbacks", () => {
+      onTestFinished(() => {
+        teardownOrder.push("finished 1");
+      });
+      onTestFinished(async () => {
+        await null;
+        teardownOrder.push("finished 2");
+      });
+    });
+  });
+});
+
+describe("teardown order observation", () => {
+  test("teardown runs last to first", () => {
+    expect(teardownOrder).toEqual([
+      "afterEach 2",
+      "afterEach 1",
+      "finished 2",
+      "finished 1",
+      "nested afterAll 2",
+      "nested afterAll 1",
+      "afterAll 2",
+      "afterAll 1",
+    ]);
+  });
+});
+
+describe("throwing teardown", () => {
+  afterAll(() => {
+    throwingOrder.push("afterAll 1");
+  });
+  afterAll(() => {
+    throwingOrder.push("afterAll 2");
+    throw new Error("second afterAll boom");
+  });
+  afterAll(() => {
+    throwingOrder.push("afterAll 3");
+  });
+
+  test("test whose second onTestFinished callback throws", () => {
+    onTestFinished(() => {
+      throwingOrder.push("finished 1");
+    });
+    onTestFinished(() => {
+      throwingOrder.push("finished 2");
+      throw new Error("second onTestFinished boom");
+    });
+    onTestFinished(() => {
+      throwingOrder.push("finished 3");
+    });
+  });
+});
+
+describe("throwing teardown observation", () => {
+  test("every onTestFinished callback runs, and a thrown afterAll ends its suite's", () => {
+    expect(throwingOrder).toEqual([
+      "finished 3",
+      "finished 2",
+      "finished 1",
+      "afterAll 3",
+      "afterAll 2",
+    ]);
+  });
+});
+
+describe("hooks registered while tests run", () => {
+  beforeAll(() => {
+    afterEach(() => {
+      lateOrder.push("from beforeAll");
+    });
+  });
+
+  test("test that registers hooks", () => {
+    beforeEach(() => {
+      lateOrder.push("from a test");
+    });
+    onTestFinished(() => {
+      onTestFinished(() => {
+        lateOrder.push("from onTestFinished");
+      });
+    });
+  });
+});
+
+describe("late registration observation", () => {
+  test("a hook registered while tests run is never called", () => {
+    expect(lateOrder).toEqual([]);
   });
 });
