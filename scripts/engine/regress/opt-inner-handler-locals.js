@@ -6,6 +6,7 @@
 // Then a read that throws and writes the local itself, in a plain try too
 let bad = 0;
 function check(what, got, want) { if (!Object.is(got, want)) { bad++; console.log('FAIL', what, got, want); } }
+let armed = false;
 const ok = { x: { y: 1 } }, no = { x: null };
 
 function inCatch(n, o) {
@@ -121,6 +122,40 @@ function assignFromCallee(n, o) {
   } catch (e) { return a; }
   return -1;
 }
+// a and p are changed, written back for the array literal's allocation, and have their first values again when the
+// call throws: those are written back too
+const thrower = v => { const q = [v, v]; if (armed) throw 7; return q.length; };
+function restored(n, o, v, p = 1) {
+  let a = 1, c = null, s = 0;
+  try {
+    try { throw 1; } finally {
+      for (let i = 0; i < 12; i++) {
+        const t = a, u = p;
+        p = i + 2; a = ((i * 3 + s) & 1023) + ((s * 5) & 255) + ((s * 7 + i) & 63) + 5;
+        c = [i]; a = t; p = u; c = thrower(i);
+        try { s += i; } finally { s++; }
+      }
+    }
+  } catch (e) { return a + ':' + p; }
+}
+// another callee, which throws, at a call inlined for the one it always had: the guard leaves for the baseline's call
+const twice = x => x * 2, throws = x => { throw x; };
+function otherCallee(n, o) {
+  let last = -1, acc = 0;
+  try {
+    for (let i = 0; i < n; i++) { last = i; const g = i === n - 1 && o === no ? throws : twice; acc = (acc + g(i)) | 0; last = -7; }
+  } catch (e) { return last; }
+  return acc;
+}
+function otherCalleeInCatch(n, o) {
+  let a = 0;
+  try {
+    try { throw 1; } catch (e) {
+      for (let i = 0; i < n; i++) { a = i; const g = i === n - 1 && o === no ? throws : twice; a = g(i); }
+    }
+  } catch (e) { return a; }
+  return -1;
+}
 function* gen(n, o) {
   let acc = 0;
   try {
@@ -138,11 +173,15 @@ const cases = [
   ['kinds', kinds, n => (sum(n) + 0.5) + ':s' + (n - 1) + ':' + (n - 1)], ['callee', callee, sum],
   ['leaves', leaves, n => sum(n) + ':a' + (n - 1) + ':' + (n - 1), 'a'],
   ['generator', (n, o) => gen(n, o).next().value, sum],
+  ['restored', restored, n => '1:1'], ['another callee', otherCallee, n => n - 1],
+  ['another callee in catch', otherCalleeInCatch, n => n - 1],
   ['assigned in catch', assignInCatch, n => n], ['assigned in finally', assignInFinally, n => n],
   ['assigned in try', assignInTry, n => n], ['assigned from a callee', assignFromCallee, n => n],
 ];
 for (const [name, f, want, v] of cases) {
   for (let k = 0; k < 400; k++) f(50 + (k % 7), ok, 1);
+  armed = true;
   for (let k = 0; k < 20; k++) check(name, f(50 + (k % 7), no, v), want(50 + (k % 7)));
+  armed = false;
 }
 console.log(bad === 0 ? 'ok' : 'FAILED ' + bad);
