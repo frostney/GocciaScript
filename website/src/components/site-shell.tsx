@@ -19,7 +19,6 @@ const PAGES = [
   { label: "Install", href: "/installation" },
   { label: "Docs", href: "/docs" },
   { label: "Playground", href: "/playground" },
-  { label: "Sandbox", href: "/sandbox" },
   {
     label: "Results",
     href: "/results",

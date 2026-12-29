@@ -6,7 +6,9 @@
   A frame's PC is the instruction after the one running (each tier stores it so before anything that can collect),
   or, for a frame that has not started or was just resumed, the next one to run: a row is what the instruction before
   it may still read while it runs (what it reads, what it writes, and what is read after it), together with what is
-  read from the PC on. While an instruction calls (a frame pushed at A + 1, or a native given the registers from A + 2),
+  read from the PC on. A register an instruction writes only once nothing it runs can collect any more (TGCIns.LLo) is
+  left out: until that write it holds the value the instruction replaces, a loop binding's last one, which nothing
+  reads again (#3733). While an instruction calls (a frame pushed at A + 1, or a native given the registers from A + 2),
   the registers from A on belong to the call: GCClearDead stops at A. }
 
 const
@@ -32,6 +34,11 @@ type
     NR, NW: Integer;
     RLo, RHi: array[0..4] of Integer;
     WLo, WHi: array[0..2] of Integer;
+    { the writes among those that are the last thing the instruction does, in every tier: whatever it allocates or
+      calls comes first, so a collection while it runs finds the old value. A tier that writes one of these and then
+      allocates loses the new value to the collection: it makes the write W's }
+    NL: Integer;
+    LLo, LHi: array[0..1] of Integer;
     { a write that may not happen on the way on (a done iterator, a jump): nothing it writes is known dead before it }
     Cond: Boolean;
     Stop: Integer;   { GCK_CALL: the first register of the call }
@@ -62,8 +69,13 @@ var A, B, C, CS: Integer; Op: TOp;
     if G.NW > High(G.WLo) then begin G.Kind := GCK_ALL; Exit; end;
     G.WLo[G.NW] := Lo; G.WHi[G.NW] := Hi; Inc(G.NW);
   end;
+  procedure WLast(Lo, Hi: Integer);
+  begin
+    W(Lo, Hi);
+    G.LLo[G.NL] := Lo; G.LHi[G.NL] := Hi; Inc(G.NL);
+  end;
 begin
-  G.Kind := GCK_NORMAL; G.NR := 0; G.NW := 0; G.Cond := False; G.Stop := MaxRegs; G.FK := -1;
+  G.Kind := GCK_NORMAL; G.NR := 0; G.NW := 0; G.NL := 0; G.Cond := False; G.Stop := MaxRegs; G.FK := -1;
   Op := TOp(I and $FF);
   A := (I shr 8) and $FFFF;
   B := (I shr 24) and $FFFF;
@@ -73,29 +85,31 @@ begin
     opNop, opCovStmt, opCovBranch, opCovFn, opDebugger, opDeclGlobals, opTry, opEndTry, opJmp, opRetUndef,
     opThrowConst, opEvalHint: ;
     opMov: begin R(B, B); W(A, A); end;
-    opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opLoadHole, opGetUpv, opGetGlobal,
-    opTypeofGlobal, opLoadHome, opLoadNewTarget, opGetGLex, opNewPrivName, opNewObj, opClosure, opLoadCallee,
-    opArgCount, opHasGlobalRef, opImportMeta, opDelGlobal, opRegExp, opModGetUC, opModGetU:
+    opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opLoadHole, opGetUpv, opLoadHome,
+    opLoadNewTarget, opGetGLex, opLoadCallee, opArgCount, opHasGlobalRef, opModGetUC, opModGetU:
       W(A, A);
+    opGetGlobal, opTypeofGlobal, opNewPrivName, opNewObj, opClosure, opImportMeta, opDelGlobal, opRegExp:
+      WLast(A, A);
     opSetUpv, opSetGlobal, opDefGlobalFunc, opMakeGLex, opSetGLex, opCheckThis, opThrow, opRet, opArrHole,
     opIterCheckObj, opCheckHole, opCheckType, opMapArgTypes, opJT, opJF, opJNullish, opJNotNullish, opJUndef,
     opJNotUndef, opJNotArrIdx:
       R(A, A);
     opClose: if B > A then W(A, B - 1);
     { (C = base + 1: the base it checks first) }
-    opToPropKey: begin R(B, B); if C <> 0 then R(C - 1, C - 1); W(A, A); end;
+    opToPropKey: begin R(B, B); if C <> 0 then R(C - 1, C - 1); WLast(A, A); end;
     opGetProp, opGetLength, opTypeof, opNot, opToStr, opToNum, opToNumeric, opNeg, opBitNot,
     opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI, opSuperBase, opModGet,
     opDelProp, opWithHas, opWithGet:
-      begin R(B, B); W(A, A); end;
-    opGetMethod: begin R(B, B); W(A, A + 1); end;
+      begin R(B, B); WLast(A, A); end;
+    { (the receiver goes into A + 1 before the read) }
+    opGetMethod: begin R(B, B); W(A + 1, A + 1); WLast(A, A); end;
     opSetProp, opDefProp, opDefField, opArrPush, opSetGlobalRef, opSetProtoLit, opSetHome, opClassField, opDefMethod,
     opDefEnumMember, opArrSpread, opSetFnName, opWithSet, opDefGetter, opDefSetter, opClassSetup, opMakeModCell:
       begin R(A, A); R(B, B); end;
     opObjSpread, opCopyDataProps: begin R(A, A); R(B, B); if C <> 0 then R(C - 1, C - 1); end;
     opGetElem, opIn, opInstanceof, opAdd, opSub, opMul, opDiv, opMod, opPow, opBitAnd, opBitOr, opBitXor, opShl,
     opShr, opUShr, opEq, opNe, opSEq, opSNe, opLt, opLe, opGt, opGe, opDelElem, opGetPriv, opPrivIn:
-      begin R(B, B); R(C, C); W(A, A); end;
+      begin R(B, B); R(C, C); WLast(A, A); end;
     opSetElem, opDefPropC, opDefFieldC, opSetPriv, opDefPrivField, opDefMethodC:
       begin R(A, A); R(B, B); R(C, C); end;
     opAddPriv:
@@ -106,11 +120,12 @@ begin
       end;
     opDefGetterC, opDefSetterC: begin R(A, A); R(B, B); R(C and OPERAND_REG_MASK, C and OPERAND_REG_MASK); end;
     opJNLt, opJNLe, opJNGt, opJNGe, opJNSEq, opJSEq: begin R(A, A); R(B, B); end;
-    opNewArr: begin R(C, C + B - 1); W(A, A); end;
-    opIntrinsic: begin R(A, A + B - 1); W(A, A); end;
-    opGetIter, opGetAsyncIter: begin R(B, B); W(A, A + 1); end;
-    opForIn: begin R(B, B); W(A, A + 1); W(C, C); end;
-    opIterNext, opIterCallNext: begin R(B, B + 1); W(A, A); W(B, B); G.Cond := True; G.FK := A; end;
+    opNewArr: begin R(C, C + B - 1); WLast(A, A); end;
+    opIntrinsic: begin R(A, A + B - 1); WLast(A, A); end;
+    opGetIter: begin R(B, B); WLast(A, A + 1); end;
+    opGetAsyncIter: begin R(B, B); W(A, A + 1); end;
+    opForIn: begin R(B, B); WLast(A, A + 1); WLast(C, C); end;
+    opIterNext, opIterCallNext: begin R(B, B + 1); WLast(A, A); W(B, B); G.Cond := True; G.FK := A; end;
     opIterUnpack: begin R(A, A); W(A, A); W(B, B); G.Cond := True; G.FK := A; end;
     opAsyncIterReturn: begin R(B, B); W(A, A); G.Cond := True; end;
     opIterClose: begin R(A, A); W(A, A); G.Cond := True; end;
@@ -120,8 +135,8 @@ begin
     opYieldStarAsync: begin R(B, B + 4); W(B, B + 4); W(A, A); G.Cond := True; end;
     opWithObj, opTemplateObj: begin R(A, A); W(A, A); G.Cond := True; end;
     opModGetC: begin R(B, B); R(C shr 12, C shr 12); W(A, A); W(C shr 12, C shr 12); G.Cond := True; end;
-    opImport: begin R(B, B); if (C and $FFFF) <> $FFFF then R(C and $FFFF, C and $FFFF); W(A, A); end;
-    opGetSuper: begin R(B, B); if CS < 0 then R(-1 - CS, -1 - CS); W(A, A); end;
+    opImport: begin R(B, B); if (C and $FFFF) <> $FFFF then R(C and $FFFF, C and $FFFF); WLast(A, A); end;
+    opGetSuper: begin R(B, B); if CS < 0 then R(-1 - CS, -1 - CS); WLast(A, A); end;
     opSetSuper: begin R(A, A + 1); R(B, B); if CS < 0 then R(-1 - CS, -1 - CS); end;
     opGetSuperB, opSetSuperB:
       begin
@@ -169,11 +184,9 @@ end;
 
 { the PCs of T's code each of its handlers covers (Cover[H * (CodeLen + 1) + PC], H its opTry's place among them
   in code order): what its opTry reaches before its own opEndTry, an inner try's opTry and opEndTry passed in
-  pairs, and with InnerHandlers what an inner try's handler reaches, as it runs inside this one. A PC reached at two
-  depths (code this does not follow): that handler covers every PC. The optimizing tier's liveness (Goccia.Opt.inc)
-  takes it without InnerHandlers, as its own copy did before the collector shared it, which leaves an inner handler's
-  code outside the outer try there (#3737) }
-function GCTryCover(T: PFuncTemplate; const TryPC: array of Integer; InnerHandlers: Boolean): TGCBoolArr;
+  pairs, and what an inner try's handler reaches, as it runs inside this one. A PC reached at two depths (code this
+  does not follow): that handler covers every PC }
+function GCTryCover(T: PFuncTemplate; const TryPC: array of Integer): TGCBoolArr;
 var N, H, P, D, NW, Tg: Integer; I: QWord; Op: TOp; Depth, WPC, WD: array of Integer; Bad: Boolean;
   procedure Push(At, Dp: Integer);
   begin
@@ -210,7 +223,7 @@ begin
         opTry:
           begin
             Push(P + 1, D + 1);
-            if InnerHandlers then Push(Tg, D);
+            Push(Tg, D);
           end;
         opEndTry: if D > 0 then Push(P + 1, D - 1);
       else
@@ -228,7 +241,7 @@ end;
 { template T's liveness block (GCLIVE_NONE: every register kept) }
 function GCLiveCompute(T: PFuncTemplate): Pointer;
 var N, MR, Wd, PC, K, J, R, Tg: Integer; I: QWord; Op: TOp; G: TGCIns; Changed: Boolean; Work: Int64;
-  Gen, Kill, Wr, LiveIn, Always, Cur, HCur: array of QWord; All, Fall: array of Boolean;
+  Gen, Kill, Wr, LiveIn, Always, Cur, HCur, Last: array of QWord; All, Fall: array of Boolean;
   Jmp, FK: array of Integer;
   HT, HA, TryPC: array of Integer; Cov: TGCBoolArr; L: Pointer; Stops: PInteger; RowP: PQWord;
   procedure SetB(var Bits: array of QWord; Row, Lo, Hi: Integer);
@@ -340,7 +353,7 @@ begin
   { past the end: nothing more is read but what is always read }
   for K := 0 to Wd - 1 do LiveIn[N * Wd + K] := Always[K];
   if Int64(Length(TryPC)) * (N + 1) > GCLIVE_MAX_COVER then Exit;
-  if Length(TryPC) > 0 then Cov := GCTryCover(T, TryPC, True) else Cov := nil;
+  if Length(TryPC) > 0 then Cov := GCTryCover(T, TryPC) else Cov := nil;
   SetLength(Cur, Wd);
   SetLength(HCur, Wd);
   Work := 0;
@@ -374,6 +387,7 @@ begin
     end;
   until not Changed;
   { the rows: row P (a frame's PC P) is what instruction P - 1 may read while it runs, with what is read from P on }
+  SetLength(Last, Wd);
   L := AllocMem(8 + (((N + 1) * 4 + 7) and not 7) + (N + 1) * Wd * 8);
   PInteger(L)[0] := Wd;
   PInteger(L)[1] := N;
@@ -391,11 +405,27 @@ begin
         for K := 0 to Wd - 1 do Cur[K] := not QWord(0)
       else
       begin
-        { what it reads and writes, and what is read after it: where it goes on, and its handlers }
-        for K := 0 to Wd - 1 do Cur[K] := Cur[K] or Gen[J * Wd + K] or Wr[J * Wd + K] or Always[K];
+        { its last writes. With them left out, the row is wrong for a frame whose PC is P before instruction P stores
+          its own, once instruction P - 1 has finished or a jump has reached P: nothing the frame goes on from may
+          allocate a cell then. That holds where a frame is entered with its PC on the next instruction: compiled code
+          or a region entered or left (compiling allocates none), a deoptimization (its objects take NewObjectNoGC), a
+          compiled generator's step that bails. Two states allocate. A generator resumed at a yield*: that row keeps
+          every write. A back edge to P that a spent limit stops (LBackEdge): it throws, so only the handlers that
+          cover P read the frame, and the row has what they read (not always that of P - 1's handlers: P - 1 can be
+          code nothing reaches) }
+        for K := 0 to Wd - 1 do Last[K] := 0;
+        if (PC = N) or not (TOp(T^.Code[PC] and $FF) in [opYieldStar, opYieldStarAsync]) then
+        begin
+          for K := 0 to G.NL - 1 do SetB(Last, 0, G.LLo[K], G.LHi[K]);
+        end;
+        { what it reads and writes, and what is read after it: where it goes on (a last write's old value too, on the
+          way of a jump: a done iterator's step writes no value), and its handlers }
         if Fall[J] then OrRow(Cur, LiveIn, J + 1);
+        for K := 0 to Wd - 1 do
+          Cur[K] := ((Cur[K] or Wr[J * Wd + K]) and not Last[K]) or Gen[J * Wd + K] or Always[K];
         if Jmp[J] <> Low(Integer) then OrRow(Cur, LiveIn, Jmp[J]);
         if Length(HT) > 0 then OrTryRows(J, Cur);
+        if (Length(HT) > 0) and (PC < N) then OrTryRows(PC, Cur);
         if G.Kind = GCK_CALL then Stops[PC] := G.Stop;
       end;
     end;

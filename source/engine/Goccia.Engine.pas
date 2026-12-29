@@ -17,7 +17,6 @@ interface
 
 uses
   Classes,
-  Math,
   SysUtils,
 
   Goccia.Core,
@@ -68,6 +67,7 @@ uses
   Goccia.EngineFault,
   Goccia.EngineSwitch,
   Goccia.Eval,
+  Goccia.FloatingPoint,
   Goccia.HostEnvironment,
   Goccia.Intl,
   Goccia.IterHelpers,
@@ -96,7 +96,7 @@ begin
   MarkThreadHadEngine;
   { JS arithmetic produces NaN and Infinity instead of trapping; the masks are per thread, and a new thread
     starts with the exceptions enabled }
-  SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
+  MaskFloatingPointExceptions;
   if ANurseryBytes <= 0 then ANurseryBytes := EngineNurseryBytes;
   HeapInit(ANurseryBytes);
   VMInit;
@@ -108,7 +108,7 @@ end;
 
 procedure EngineAttachClone;
 begin
-  SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
+  MaskFloatingPointExceptions;
   HeapAttachClone;
   VMAttachClone;
   LazyAttachClone;

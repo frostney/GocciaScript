@@ -19,6 +19,17 @@ on:
     branches:
       - main
       - 'feat/g2-**'
+    # A push to main that changes only the website or documentation starts no run
+    # (docs/build-system.md, "Which merges start CI and Engine"). ci.yml has the same list, which
+    # job-plan.ts checks. The last match decides, and pushes of tags are not filtered.
+    paths:
+      - '**'
+      - '!website/**'
+      - '!docs/**'
+      - '!**/*.md'
+      # the tests read and the archives carry
+      - 'tests/**'
+      - 'fixtures/**'
   pull_request:
   workflow_dispatch:
 
@@ -272,6 +283,7 @@ jobs:
             build/*-test*
             build/engine/goccia.exe
             build/library/*goccia.*
+            build/library/faults/*goccia.*
 
   platform-test:
     name: JavaScript suite (${{ matrix.target }})
