@@ -24,7 +24,7 @@ procedure InitAgentHost;
 implementation
 
 uses
-  Goccia.Engine, Goccia.Shared, Goccia.Atomics, Goccia.Promise, Goccia.ThreadCleanupRegistry, Goccia.EngineFault,
+  Goccia.Engine, Goccia.FloatingPoint, Goccia.Shared, Goccia.Atomics, Goccia.Promise, Goccia.ThreadCleanupRegistry, Goccia.EngineFault,
   Goccia.TimingUtils, Goccia.ThreadState, Goccia.UnicodeStringList;
 
 type
@@ -186,7 +186,10 @@ end;
 
 procedure TAgentThread.Execute;
 var Err: UnicodeString; G, Sab, CbArgs: array[0..1] of TValue; R: TValue; B: PSharedBlock; Id: Double;
+  Started: TGocciaFloatingPointState;
 begin
+  { for the thread's whole life: it may have started with the host's rounding and exceptions }
+  EnterGocciaFloatingPointScope(Started);
   { a fault anywhere in the thread's body, its teardown included, stops the process: escaping Execute it would
     end the thread silently in FatalException (ADR 0201) }
   try
