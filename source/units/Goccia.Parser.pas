@@ -19793,8 +19793,9 @@ begin
   if (FScannedGroupStart < 0) or FLexer.ScansGoalSensitiveToken or
      not ScannedGroupsLexAlike then
     Exit;
-  // The error left the lexer past the character that starts no token; the
-  // caller of the outermost scan is to meet the error there.
+  // The error left the lexer somewhere inside the text that is no token. No
+  // error adds a token before it, so from the end of the last one the caller of
+  // the outermost scan meets it again.
   FLexer.SkipTo(FTokens.At(FTokens.Count - 1).EndOffset, FTokens.Count);
   raise EGocciaUnpairedGroup.Create('');
 end;
