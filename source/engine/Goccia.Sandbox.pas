@@ -420,7 +420,7 @@ end;
 
 { sbWrite(path, data, append): data a string or an ArrayBuffer (sbBytes) }
 function SB_Write(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Path, Op: UnicodeString; Data, Existing, Combined: TBytes; Append_: Boolean;
+var Path, Op: UnicodeString; Data: TBytes; Append_: Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
   Path := StrArg(Args, Argc, 1);
@@ -430,16 +430,7 @@ begin
   Res := VUndefined;
   try
     if Append_ then
-    begin
-      { opening for append refuses a read-only path before the content is copied, and creates a missing file; an
-        append does not read, so the access time stays }
-      Box.Fs.Open(AtCwd(Path), omAppend).Free;
-      Existing := Box.Fs.SnapshotReadAllBytes(AtCwd(Path));
-      SetLength(Combined, Length(Existing) + Length(Data));
-      if Length(Existing) > 0 then Move(Existing[0], Combined[0], Length(Existing));
-      if Length(Data) > 0 then Move(Data[0], Combined[Length(Existing)], Length(Data));
-      Box.Fs.WriteAllBytes(AtCwd(Path), Combined);
-    end
+      Box.Fs.AppendAllBytes(AtCwd(Path), Data)
     else
       Box.Fs.WriteAllBytes(AtCwd(Path), Data);
   except

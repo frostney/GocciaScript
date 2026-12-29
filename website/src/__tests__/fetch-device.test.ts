@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import dns from "node:dns/promises";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -440,6 +441,33 @@ describe("the XMLHttpRequest device", () => {
       });
       expect(decoder.decode(answer.body)).toBe("decoded");
       expect(answer.headers).toEqual([["content-encoding", coding]]);
+    }
+  });
+
+  test("Node WASI host answers .invalid and localhost names without a lookup, a trailing dot included", async () => {
+    const lookup = spyOn(dns, "lookup").mockRejectedValue(
+      new Error("looked up"),
+    );
+    const fetchHost = (host: string) =>
+      performNodeFetch(
+        {
+          ...codedRequest(`http://${host}/`),
+          net: [onlyTo(["*.invalid", "localhost", "*.localhost", "127.0.0.1"])],
+        },
+        { transports: codedServer("gzip", gzipSync("text")).transports },
+      );
+    try {
+      for (const host of ["never.invalid", "never.invalid."]) {
+        await expect(fetchHost(host)).rejects.toThrow(
+          `Failed to resolve host: ${host} (an .invalid name never resolves)`,
+        );
+      }
+      for (const host of ["localhost", "localhost.", "a.localhost."]) {
+        expect(decoder.decode((await fetchHost(host)).body)).toBe("text");
+      }
+      expect(lookup).not.toHaveBeenCalled();
+    } finally {
+      lookup.mockRestore();
     }
   });
 

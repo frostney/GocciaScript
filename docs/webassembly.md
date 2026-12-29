@@ -110,6 +110,10 @@ loader then read an imported data file as JavaScript
 ([#3282](https://github.com/frostney/GocciaScript/issues/3282)). `Goccia.WASIPreopens` writes the runtime's own tables, as it
 offers no call for this, so a new toolchain can break it; the `wasm` job checks it.
 
+On Windows a host can name a directory with its drive, as Wasmtime's `--dir C:\p` does. Such a name is absolute: the
+files are `C:/p/app.js` in paths and `file:///C:/p/app.js` in `import.meta.url`. The runtime's file name functions know
+no drives, so `SysUtils.ExtractFileDir` answers `C:` for `C:/app.js`; `Goccia.FileUtils` has its own for WASI, which answers `C:/`.
+
 With no current directory, `SysUtils.GetCurrentDir` leaves an I/O error pending in the runtime, which silently drops
 the output written after it until a checked write raises it as `EInOutError: Invalid drive specified`
 ([#3280](https://github.com/frostney/GocciaScript/issues/3280)). Code the applications run therefore asks
@@ -353,12 +357,12 @@ checks that both modules import only WASI, that `--timeout` ends a script that n
 arithmetic, that `--max-instructions` counts the same in the fast loop as outside it, that a directory run in one
 instance fails a file that times out alone, and that programs from stdin run, and fail, as elsewhere when the host
 preopens no directory (`run-wasi.js --no-dir`) or only `/.goccia`. It also checks that a script's imports, data files
-included, load from a directory preopened under a relative name, and that `--copy`, `--copy-rw`, `--config`, a config's
+included, load from a directory preopened under a relative name or one with a drive, and that `--copy`, `--copy-rw`, `--config`, a config's
 `log` file and a snapshot work with the preopened directory itself. With `--icu-data` it checks that `GocciaRunner`
 formats with ICU's data when its host offers the file and without locale data when it does not.
 It also runs `scripts/check-wasm-fetch.js`, which runs `fetch` through the device against a local server (a response,
 a compressed one, a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private
-address and a name only `private` allows), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds
+address, a name only `private` allows, and `.invalid` and `localhost` names), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds
 ICU, or restores it from its cache, builds the modules with `--mode release` and runs both scripts under Node 24 (`>=24.15.0`); on a pull
 request it also
 runs the playground's browser runner on them ([Running in the browser](../website/README.md#running-in-the-browser)).

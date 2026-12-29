@@ -1,20 +1,18 @@
 "use client";
 
-import { CodeBlock } from "@astryxdesign/core/CodeBlock";
 import { VStack } from "@astryxdesign/core/VStack";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useState } from "react";
 import { ChoiceRows } from "@/components/choice-rows";
 import { CodePanel } from "@/components/code-panel";
-import { Prose, TextLink } from "@/components/page-section";
+import { TextLink } from "@/components/page-section";
 import { useVisitorOs } from "@/components/visitor-system";
 import {
   CONTROLS,
   CONTROLS_LINK,
   CONTROLS_TITLE,
+  type CodeSample,
   HOSTS,
-  INSTALL_TITLE,
-  type InstallMethod,
   MOVED_SECTIONS,
 } from "@/lib/home";
 import { INSTALL_WAYS } from "@/lib/install-commands";
@@ -25,7 +23,7 @@ const byId = <Item extends { id: string }>(
   id: string,
 ) => items.find((item) => item.id === id) ?? items[0];
 
-/** The same script, run by three hosts. */
+/** The run of the example, in each kind of host. */
 export function HostTabs() {
   const [id, setId] = useState(HOSTS[0].id);
   return (
@@ -36,15 +34,18 @@ export function HostTabs() {
   );
 }
 
-/** The one line that installs GocciaScript on the visitor's machine. */
-export function InstallCommand() {
-  const { code } = INSTALL_WAYS[systemOf(useVisitorOs())];
+const WAYS = Object.values(INSTALL_WAYS);
+
+/** The command that installs GocciaScript, first the one for the visitor's
+ *  machine. */
+export function QuickInstall() {
+  const [chosen, setChosen] = useState<string | null>(null);
+  const system = systemOf(useVisitorOs());
   return (
-    <CodeBlock
-      code={code}
-      language="bash"
-      hasLanguageLabel={false}
-      width="fit-content"
+    <CodePanel
+      sample={byId<CodeSample>(WAYS, chosen ?? system)}
+      tabs={{ label: "Way to install", samples: WAYS, onChange: setChosen }}
+      hasCopyButton
     />
   );
 }
@@ -65,36 +66,6 @@ export function ReachControls({ children }: { children: ReactNode }) {
         <TextLink href={CONTROLS_LINK.href}>{CONTROLS_LINK.label}</TextLink>
       </VStack>
       <CodePanel sample={byId(CONTROLS, id)} />
-    </>
-  );
-}
-
-/** Each way to install, with what it is for. */
-export function InstallMethods({
-  methods,
-  heading,
-  children,
-}: {
-  methods: readonly InstallMethod[];
-  heading: ReactNode;
-  children: ReactNode;
-}) {
-  const [chosen, setChosen] = useState<string | null>(null);
-  const system = systemOf(useVisitorOs());
-  const method = byId(methods, chosen ?? system);
-  return (
-    <>
-      <VStack gap={6}>
-        {heading}
-        <Prose>{method.text}</Prose>
-        {children}
-      </VStack>
-      <CodePanel
-        sample={method}
-        tabs={{ label: INSTALL_TITLE, samples: methods, onChange: setChosen }}
-        isFirst
-        hasCopyButton
-      />
     </>
   );
 }

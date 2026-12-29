@@ -93,7 +93,7 @@ if (results.failed > 0) {
 
 The library a `GocciaRunner` script imports uses the realm's own built-ins, captured before the script started, however the script changed them first: `Object.is = () => false; const { expect } = await import("goccia:test"); expect(1).toBe(1);` passes.
 
-Inside `GocciaTestRunner`, the global `runTests` is the prelude's own: it takes no options and returns a Promise of the result object (`totalTests`, `passed`, `failed`, `skipped`, `totalRunTests`, `assertions`, `suiteErrors`, and `failedTests` as `{ name, error }` records). The runner calls it once more after the file is evaluated, so tests a file runs itself also run again in the runner's pass, which is the one that counts. Until the promise settles, a `test` or `describe` the file calls throws, or, while an `async` `describe` function is collected, is registered in that function's suite; await it. A second call while a run goes on starts once that run has ended.
+Inside `GocciaTestRunner`, the global `runTests` is the prelude's own: it takes no options and returns a Promise of the result object (`totalTests`, `passed`, `failed`, `skipped`, `totalRunTests`, `assertions`, `suiteErrors`, and `failedTests` as `{ name, error }` records). The runner calls it once more after the file is evaluated, so tests a file runs itself also run again in the runner's pass, which is the one that counts. Await it: until the promise settles, a `test` or `describe` the file calls throws and a hook it registers is never called, or, while an `async` `describe` function is collected, each is registered in that function's suite. A second call while a run goes on starts once that run has ended.
 
 ### Available Assertions
 
@@ -384,15 +384,15 @@ All mock matchers use deep equality for argument and return value comparison: th
 
 ### Lifecycle Hooks
 
-`beforeAll` and `afterAll` run once per suite. `beforeEach` and `afterEach` run around every test in the suite and are inherited by nested suites. `onTestFinished` registers a per-test cleanup callback from inside the test body --- it runs after all `afterEach` hooks.
+`beforeAll` and `afterAll` run once per suite. `beforeEach` and `afterEach` run around every test in the suite and are inherited by nested suites. `onTestFinished` registers a per-test cleanup callback from inside the test body --- it runs after all `afterEach` hooks. Set-up runs in the order it was registered and cleanup in the reverse order, as in Vitest 4.1.10 by default:
 
-| Hook | Scope | Runs |
-|------|-------|------|
-| `beforeAll(fn)` | Suite | Once before all tests in the suite |
-| `beforeEach(fn)` | Suite (inherited) | Before each test |
-| `afterEach(fn)` | Suite (inherited) | After each test |
-| `afterAll(fn)` | Suite | Once after all tests in the suite |
-| `onTestFinished(fn)` | Current test | After afterEach, only for the current test |
+| Hook | Scope | Runs | Several run |
+|------|-------|------|-------------|
+| `beforeAll(fn)` | Suite | Once before all tests in the suite | First to last |
+| `beforeEach(fn)` | Suite (inherited) | Before each test | First to last, the outer suite's first |
+| `afterEach(fn)` | Suite (inherited) | After each test | Last to first, the inner suite's first |
+| `afterAll(fn)` | Suite | Once after all tests in the suite | Last to first |
+| `onTestFinished(fn)` | Current test | After afterEach, only for the current test | Last to first |
 
 ```javascript
 describe("with setup", () => {
@@ -432,7 +432,7 @@ test("temporary resource", () => {
 });
 ```
 
-Multiple `onTestFinished` callbacks run in registration order. Callbacks are scoped to the current test --- they do not leak to subsequent tests.
+Callbacks are scoped to the current test --- they do not leak to subsequent tests. A suite's hooks are registered before its tests run: one registered later, in a test or in another hook, is never called, and neither is an `onTestFinished` callback registered by another.
 
 Hooks can also be `async`, allowing `await` in the hook body:
 

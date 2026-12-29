@@ -96,6 +96,12 @@ type
     procedure SetLastPackageDirectory(const APath: string);
     { Names the package directory ProbeGuard is judging candidates in. }
     procedure SetProbePackageDirectory(const APath: string);
+    { AModulePath, a relative or absolute path, as an import map's path key
+      is stored, for the two to be compared: nothing is probed. }
+    function NormalizeSpecifierForMatching(const AModulePath,
+      AImportingFilePath: string): string; virtual;
+    function AliasMatchesModulePath(const AAlias, AModulePath,
+      AImportingFilePath: string): Boolean;
     function ApplyAliases(const AModulePath, AImportingFilePath: string): string;
     function TryResolveWithExtensions(const ABasePath: string; out AResolvedPath: string): Boolean;
     { Resolves a bare specifier against node_modules. The base implementation
@@ -114,11 +120,14 @@ type
     function HasAlias(const AModulePath: string): Boolean;
     procedure SetExtensions(const AExtensions: array of string);
     function Resolve(const AModulePath, AImportingFilePath: string): string; virtual;
-    { The external target (a provider address) an alias maps AModulePath to,
-      which names the module without resolving it: nothing is granted,
-      fetched or probed. False when no alias maps it to one. }
-    function TryExternalAliasTarget(const AModulePath,
-      AImportingFilePath: string; out ATarget: string): Boolean; virtual;
+    { The target an alias maps AModulePath to, without resolving it: nothing
+      is granted, fetched or probed. AIsExternal is True for one that names no
+      path (a provider address). False when no alias maps AModulePath. }
+    function TryAliasTarget(const AModulePath, AImportingFilePath: string;
+      out ATarget: string; out AIsExternal: Boolean): Boolean; virtual;
+    { Whether APath lies inside a materialized provider package, which the
+      base resolver has none of. }
+    function IsProviderPackagePath(const APath: string): Boolean; virtual;
     procedure ValidateCompanionSourcePath(const ASourcePath: string);
 
     property Aliases: TStringStringMap read FAliases;
@@ -236,49 +245,13 @@ begin
   Result := IsAbsolutePath(AModulePath) or IsRelativeModuleSpecifier(AModulePath);
 end;
 
+{ An import map's path key is stored as a host path (LoadImportMap), which on
+  Windows ends in a backslash. }
 function IsPrefixAlias(const AAlias: string): Boolean;
 begin
-  Result := (AAlias <> '') and (AAlias[Length(AAlias)] = ALIAS_SEGMENT_DELIMITER);
-end;
-
-function NormalizeSpecifierForMatching(const AModulePath,
-  AImportingFilePath: string): string;
-var
-  BaseDirectory: string;
-begin
-  if not IsURLLikeModuleSpecifier(AModulePath) then
-    Exit(AModulePath);
-
-  if IsAbsolutePath(AModulePath) then
-    Result := ExpandHostFileName(AModulePath)
-  else
-  begin
-    BaseDirectory := ExtractFilePath(AImportingFilePath);
-    if BaseDirectory = '' then
-      BaseDirectory := HostCurrentDirectory + PathDelim;
-    Result := ExpandHostFileName(BaseDirectory + AModulePath);
-  end;
-
-  Result := EnsureTrailingPathDelimiterIfNeeded(Result, IsPrefixAlias(AModulePath));
-end;
-
-function AliasMatchesModulePath(const AAlias, AModulePath,
-  AImportingFilePath: string): Boolean;
-var
-  MatchPath: string;
-begin
-  if AAlias = '' then
-    Exit(False);
-
-  if IsURLLikeModuleSpecifier(AAlias) then
-    MatchPath := NormalizeSpecifierForMatching(AModulePath, AImportingFilePath)
-  else
-    MatchPath := AModulePath;
-
-  if IsPrefixAlias(AAlias) then
-    Result := Copy(MatchPath, 1, Length(AAlias)) = AAlias
-  else
-    Result := MatchPath = AAlias;
+  Result := (AAlias <> '') and
+    ((AAlias[Length(AAlias)] = ALIAS_SEGMENT_DELIMITER) or
+     (HasTrailingPathDelimiter(AAlias) and IsURLLikeModuleSpecifier(AAlias)));
 end;
 
 constructor EModuleNotFound.CreateNotFound(const ASpecifier,
@@ -330,6 +303,11 @@ begin
   inherited;
 end;
 
+function TModuleResolver.IsProviderPackagePath(const APath: string): Boolean;
+begin
+  Result := False;
+end;
+
 procedure TModuleResolver.AddAlias(const APattern, AReplacement: string);
 begin
   FAliases.AddOrSetValue(APattern, AReplacement);
@@ -367,6 +345,44 @@ begin
   SetLength(FExtensions, Length(AExtensions));
   for I := 0 to High(AExtensions) do
     FExtensions[I] := AExtensions[I];
+end;
+
+function TModuleResolver.NormalizeSpecifierForMatching(const AModulePath,
+  AImportingFilePath: string): string;
+var
+  BaseDirectory: string;
+begin
+  if IsAbsolutePath(AModulePath) then
+    Result := ExpandHostFileName(AModulePath)
+  else
+  begin
+    BaseDirectory := ExtractFilePath(AImportingFilePath);
+    if BaseDirectory = '' then
+      BaseDirectory := HostCurrentDirectory + PathDelim;
+    Result := ExpandHostFileName(BaseDirectory + AModulePath);
+  end;
+
+  Result := EnsureTrailingPathDelimiterIfNeeded(Result, IsPrefixAlias(AModulePath));
+end;
+
+function TModuleResolver.AliasMatchesModulePath(const AAlias, AModulePath,
+  AImportingFilePath: string): Boolean;
+var
+  MatchPath: string;
+begin
+  if AAlias = '' then
+    Exit(False);
+
+  if IsURLLikeModuleSpecifier(AAlias) and
+    IsURLLikeModuleSpecifier(AModulePath) then
+    MatchPath := NormalizeSpecifierForMatching(AModulePath, AImportingFilePath)
+  else
+    MatchPath := AModulePath;
+
+  if IsPrefixAlias(AAlias) then
+    Result := Copy(MatchPath, 1, Length(AAlias)) = AAlias
+  else
+    Result := MatchPath = AAlias;
 end;
 
 function TModuleResolver.ApplyAliases(const AModulePath,
@@ -622,12 +638,16 @@ begin
   Result := True;
 end;
 
-function TModuleResolver.TryExternalAliasTarget(const AModulePath,
-  AImportingFilePath: string; out ATarget: string): Boolean;
+function TModuleResolver.TryAliasTarget(const AModulePath,
+  AImportingFilePath: string; out ATarget: string;
+  out AIsExternal: Boolean): Boolean;
 begin
+  AIsExternal := False;
   ATarget := ApplyAliases(AModulePath, AImportingFilePath);
-  Result := (ATarget <> AModulePath) and IsExternalAliasTarget(ATarget);
-  if not Result then
+  Result := ATarget <> AModulePath;
+  if Result then
+    AIsExternal := IsExternalAliasTarget(ATarget)
+  else
     ATarget := '';
 end;
 
