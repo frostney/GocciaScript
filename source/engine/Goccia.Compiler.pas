@@ -10869,7 +10869,7 @@ type
                                                name (Name its reference) }
 var Save, V, It, I, J, K, Tmp, Exc, H, RS: Integer; OP: TGocciaObjectDestructuringPattern; AP: TGocciaArrayDestructuringPattern;
   Prop: TGocciaDestructuringProperty; Name: UnicodeString; Keys, CompKeys: array of Integer; R: Integer; HasRest: Boolean;
-  Ref: TRef; Idx: Boolean; Slow, Done: Integer;
+  Ref: TRef; Idx: Boolean; Slow, Done, Stepped, Fast, Leave: Integer;
   { an exported const's initialization (NsInitializing) is its stores alone, not the defaults and keys in between }
   InitStores: Boolean;
   { 13.15.5.5 / 13.15.5.6: an assignment target that is not a pattern is evaluated (its reference: the base and the
@@ -11175,6 +11175,18 @@ begin
     It := AllocReg;
     AllocReg;   { the iterator record's next method }
     Exc := AllocReg;
+    Stepped := -1;
+    for I := 0 to AP.Elements.Count - 1 do
+      if (Stepped < 0) and (AP.Elements[I] = nil) then
+      begin
+        { whether a hole's step can be observed: not that of an array with the intrinsic iterator, whose results are
+          plain objects, so opIterNext takes it without making one }
+        Stepped := AllocReg;
+        Emit(Ins(opLoadTrue, Stepped, 0, 0));
+        K := EmitJ(opJNotArrIdx, Src, 0);
+        Emit(Ins(opLoadFalse, Stepped, 0, 0));
+        PatchHere(K);
+      end;
     Emit(Ins(opGetIter, It, Src, 0));
     { 8.6.2 BindingInitialization / 13.15.5 DestructuringAssignmentEvaluation: an abrupt element closes the
       iterator unless it is done }
@@ -11196,12 +11208,33 @@ begin
         PatchHere(K);
         Target(TGocciaRestDestructuringPattern(AP.Elements[I]).Argument, V, Ref);
       end
+      else if AP.Elements[I] = nil then
+      begin
+        { a hole is IteratorStep (7.4.9): next() and the result's done, but not its value, which opIterNext reads.
+          The record is done while either can throw, so neither closes the iterator }
+        Fast := EmitJ(opJF, Stepped, 0);
+        K := EmitJ(opJUndef, It, 0);
+        Tmp := AllocReg;
+        Emit(Ins(opIterCallNext, V, It, 0));
+        Emit(Ins(opMov, Tmp, It, 0));
+        Emit(Ins(opLoadUndef, It, 0, 0));
+        Emit(Ins(opIterCheckObj, V, 0, 0));
+        Emit(Ins(opGetProp, V, V, NewIC('done')));
+        J := EmitJ(opJT, V, 0);
+        Emit(Ins(opMov, It, Tmp, 0));
+        Leave := EmitJ(opJmp, 0, 0);
+        PatchHere(Fast);
+        PatchHere(Emit(Ins(opIterNext, V, It, 0)));
+        PatchHere(K);
+        PatchHere(J);
+        PatchHere(Leave);
+      end
       else
       begin
         Emit(Ins(opLoadUndef, V, 0, 0));
         K := Emit(Ins(opIterNext, V, It, 0));
         PatchHere(K);   { exhausted: value stays undefined }
-        if AP.Elements[I] <> nil then Target(AP.Elements[I], V, Ref);
+        Target(AP.Elements[I], V, Ref);
       end;
       FreeTo(RS);
     end;

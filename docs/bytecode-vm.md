@@ -232,6 +232,7 @@ The compiler lowers syntax to existing instructions where a dedicated opcode wou
 - `&&`, `||` and `!` in a condition become chains of jumps on each operand (`BranchTrue`, `BranchFalse`), except under coverage, which keeps each operator's branch records
 - `for-of` uses `opGetIter`, `opIterNext` and `opIterClose`; `for-in` uses `opForIn`, whose key iterator steps without a call
 - array destructuring in a declaration whose elements are plain names (or elisions) first tests its source with `opJNotArrIdx`: a plain array that an intrinsic array iterator would read the same way (its first elements present, no `return` for the closing to call) has those elements read by index with `opGetElem`; any other source takes the iterator path
+- a hole in an array pattern reads `done` from the iterator's result and not `value` (`opIterCallNext`, `opIterCheckObj`, `opGetProp`); a plain array's intrinsic iterator, whose step no code can observe, takes `opIterNext`, which makes no result object
 - `using` and `await using` call the disposal helpers (`Goccia.Disposal`) held under internal keys on the global object
 - decorators, enums and pattern matching call helpers of the `builtins5` prelude through `opIntrinsic` (`INTRINSIC_*` in `Goccia.VM`)
 - in a prelude, a call of `CreateDataPropertyOrThrow(O, P, V)`, a name no declaration shadows, is `opDefFieldC`, the
