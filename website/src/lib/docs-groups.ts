@@ -106,7 +106,7 @@ const USE: DocsGroup[] = [
   {
     id: "run",
     title: "Run scripts and sandboxes",
-    text: "From the command line, for yourself or for an agent.",
+    text: "From the command line, with the limits you set.",
     entries: [
       {
         path: "docs/build-system.md",

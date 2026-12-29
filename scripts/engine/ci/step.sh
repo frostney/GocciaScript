@@ -17,9 +17,21 @@
 # The log has one group per test and the seconds it took. A failure is an error that names the test, and the tests
 # after it are left out, except those with --always. --timeout 30m ends a test that runs longer.
 
+# A run by hand gets what GitHub's runner sets, or a test would fail, leave out what it runs on one system only, or
+# write a missing snapshot (CI) instead of failing.
+if [[ -z "${RUNNER_OS:-}" ]]; then
+  case $(uname -s) in Linux) RUNNER_OS=Linux ;; Darwin) RUNNER_OS=macOS ;; *) RUNNER_OS=Windows ;; esac
+fi
+own_temp=
+if [[ -z "${RUNNER_TEMP:-}" ]]; then
+  own_temp=$(mktemp -d "${TMPDIR:-/tmp}/goccia-engine-tests.XXXXXX")
+  RUNNER_TEMP=$own_temp
+fi
+export RUNNER_OS RUNNER_TEMP GITHUB_RUN_ID="${GITHUB_RUN_ID:-$(date +%s)}" CI="${CI:-true}"
+
 failed=
 finished=
-trap 'status=$?; if [[ $status == 0 && ( -n "$failed" || -z "$finished" ) ]]; then status=1; fi; exit "$status"' EXIT
+trap 'status=$?; [[ -z "$own_temp" ]] || rm -rf "$own_temp"; if [[ $status == 0 && ( -n "$failed" || -z "$finished" ) ]]; then status=1; fi; exit "$status"' EXIT
 
 step() {
   local always='' limit='' name body status=0 start=$SECONDS

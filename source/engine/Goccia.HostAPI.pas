@@ -20,9 +20,10 @@ type
 
 { the read capability over this thread's module graph (ADR 0122), as GocciaScript's loader judges it: a request's
   every host candidate, and the file it resolves to, is readable when no deny covers it and it is a literal import
-  inside ProjectRoot (outside its .goccia cache), inside the package a literal bare import resolved in, or covered
-  by a read grant; a refusal throws PermissionDenied naming the specifier. Off: no judgment. A sandbox's own files are
-  never judged, nor are the loads a host makes for itself (Goccia.Modules TLoadRules). }
+  inside ProjectRoot or inside the node_modules package a literal bare import resolved in (for the package's own files
+  too, whose literal imports stay in it), outside every .goccia cache there, or covered by a read grant; a refusal
+  throws PermissionDenied naming the specifier. Off: no judgment. A sandbox's own files are never judged, nor are the
+  loads a host makes for itself (Goccia.Modules TLoadRules). }
 procedure SetReadPolicy(On: Boolean; const Caps: TGocciaCapabilities; const ProjectRoot: string;
   Audit: TGocciaReadAudit);
 { while On, what the host loads for a config (its module manifests, globals and host-environment modules) is read
@@ -67,6 +68,12 @@ type
   TConsoleSink = procedure(const Method, Line: UnicodeString) of object;
 { this thread's console sink (nil: lines go to stdout) }
 procedure SetConsoleSink(Sink: TConsoleSink);
+type
+  { told of a promise rejected with Reason that nothing had handled once the ready promise callbacks and the rejection
+    events had run. False, with an exception pending, ends the run }
+  TRejectionSink = function(Reason: TValue): Boolean of object;
+{ this thread's sink of unhandled rejections (nil: none); each rejection it is given is the host's from then on }
+procedure SetRejectionSink(Sink: TRejectionSink);
 { the resolver of this thread's imports: a host's, configured with its import map, aliases and node_modules grant
   (Goccia.Modules.Resolver, not owned); nil for the plain one, which resolves relative and absolute paths only }
 procedure SetHostResolver(R: TModuleResolver);
@@ -204,9 +211,10 @@ type
   TPendingWork = record
     { whether something is left that a turn will run once its time or its answer comes }
     Any: Boolean;
-    { whether the clock of a deterministic engine's timers waits for some of it, which ends in real time, as in a run: a
-      fetch, the embedder's host work or an Atomics.waitAsync wait with a timeout. A wait without one may be a timer's
-      to notify, and an import's module is the host's to supply }
+    { whether the clock of a deterministic engine's timers waits for some of it, which ends in real time: as in a run, a
+      fetch from outside the engine, the embedder's host work or an Atomics.waitAsync wait with a timeout, and a promise
+      that the host settles (Goccia.Handles NewPromise), for which a run does not wait. A wait without a timeout may be
+      a timer's to notify, and an import's module is the host's to supply }
     HoldsClock: Boolean;
     { the milliseconds until a turn has something to run by the clock: 0 now, -1 when nothing is timed. TimerMs is the
       timers', on their own clock, OutsideMs the rest's }
@@ -319,7 +327,7 @@ uses
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
   Goccia.Fetch, Goccia.Sandbox, Goccia.SandboxVirtualFileSystem, Goccia.TimingUtils, Goccia.ThreadCleanupRegistry, Goccia.ConsoleStreams,
   Goccia.EngineFault, Generated.EncodingData, Goccia.RegExpV, Goccia.BigIntV,
-  Goccia.NumberBits, Goccia.ThreadState, Goccia.Compiler;
+  Goccia.NumberBits, Goccia.ThreadState, Goccia.Compiler, Goccia.Handles;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -358,8 +366,8 @@ end;
 {$I Goccia.SandboxPrelude.inc}
 
 type
-  { Goccia.Modules's resolution as the hoister's resolver: a specifier resolves from Base, the test file's real path,
-    as the file's own imports do (ADR 0199) }
+  { Goccia.Modules's resolution as the hoister's resolver: a specifier resolves as it does in an import of the test
+    file, by the run's aliases, import map, packages and permissions, from Base, the file's real path (ADR 0199) }
   TMockResolver = class
     Base: UnicodeString;
     function Resolve(const ASpecifier: string; out AAddress, ARealPath: string): Boolean;
@@ -375,9 +383,16 @@ function TMockResolver.Resolve(const ASpecifier: string; out AAddress, ARealPath
 var Address: UnicodeString;
 begin
   Address := ResolveModuleSpecifier(UnicodeString(ASpecifier), Base);
+  { #0 first: a specifier that does not resolve, or that the run may not import. An import of it fails with that error
+    itself, and one the host made (SetResolveError) is not this resolution's to throw }
+  Result := (Address <> '') and (Address[1] <> #0);
+  if not Result then
+  begin
+    SetResolveError(VUndefined);
+    Exit;
+  end;
   AAddress := string(Address);
   ARealPath := string(HostRealFilePath(Address));
-  Result := AAddress <> '';
 end;
 
 threadvar
@@ -387,6 +402,8 @@ threadvar
   { the name the test file the mocks were hoisted from was compiled under, which each mock module is compiled under
     too: its factory stands at the line and column it was written at there (Goccia.Vitest.MockHoist) }
   MockSourceName: UnicodeString;
+  { the test file's real path, which a factory's import() and import.meta resolve from, as the rest of the file's do }
+  MockImportBase: UnicodeString;
   { the test file HoistTestMocks keeps for the next run's RunHoistedMocks, and its source }
   HoistFile: string;
   HoistSource: UnicodeString;
@@ -2105,6 +2122,14 @@ begin
   ConsoleSink := Sink;
 end;
 
+threadvar
+  RejectionSink: TRejectionSink;
+
+procedure SetRejectionSink(Sink: TRejectionSink);
+begin
+  RejectionSink := Sink;
+end;
+
 { writeLine(line, method) }
 function Host_WriteLine(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Sink: TConsoleSink;
@@ -2512,6 +2537,7 @@ begin
   begin
     Exp := StrFromUnicode(Mock.Source);
     HostSourceDiagPath := MockSourceName;
+    HostSourceImportBase := MockImportBase;
     Exit(2);
   end;
   Factories := NativeModuleFactories;
@@ -3451,13 +3477,30 @@ type
     Root: string;
     ProjectNamed: Boolean;
     Audit: TGocciaReadAudit;
-    { the request being resolved }
+    { the request being resolved, the rules its module's imports follow, and the package that is part of the graph for it:
+      the one a literal specifier is resolved in, or the importing file's own (its canonical root, '' for none) }
     Spec: string;
     Literal: Boolean;
+    Rules: TLoadRules;
     PackageDir: string;
     { the importing file and the resolver of the request (the provider package check's) }
     Importer: string;
     Resolver: TModuleResolver;
+    { the canonical roots of the packages outside the project whose files this engine's literal imports loaded (nil for
+      none): as long as the engine, whose loaded modules can import more of their package at any time }
+    Packages: TStringList;
+    destructor Destroy; override;
+    { a new request: ASpec, which AImporter imports ('' for none), its specifier written in the source or computed }
+    procedure BeginRequest(const ASpec, AImporter: string; ALiteral: Boolean; ARules: TLoadRules;
+      AResolver: TModuleResolver);
+    { the node_modules package Dir ('' for none), where a literal bare specifier finds FileName through the import
+      capability, is part of the graph. A provider package is not: ProviderGraph alone answers for its files (ADR 0348) }
+    procedure EnterPackage(const Dir, FileName: string);
+    { the request loads a file: its package, when it has one outside the project, is remembered in Packages }
+    procedure KeepPackage;
+    { the nearest directory of Packages above Canonical, '' for none }
+    function PackageOf(const Canonical: string): string;
+    function IsPackageGraph(const Canonical: string): Boolean;
     function IsProjectGraph(const Canonical: string): Boolean;
     { Guest: a config's own load asks, which may read the config's tree (SetGuestScope) }
     function Verdict(const Canonical: string; Literal_, Guest: Boolean; out Denial: TReadDenial): Boolean;
@@ -3471,24 +3514,25 @@ threadvar
 
 { the host's check of a provider package's file, which its set-up loads do not reach; called through a local copy, as
   the other procedural threadvars (see CallBenchProgress) }
-function InProviderPackage(const Path, ImportingFile, PackageRoot: string): Boolean;
+function InProviderPackage(const Path, ImportingFile, PackageRoot: string; Rules: TLoadRules): Boolean;
 var H: TProviderGraphCheck;
 begin
   H := ProviderGraph;
-  Result := Assigned(H) and ReachesHostSettings(CurrentLoadRules) and H(Path, ImportingFile, PackageRoot);
+  Result := Assigned(H) and ReachesHostSettings(Rules) and H(Path, ImportingFile, PackageRoot);
 end;
 
-{ whether the load under way is one a config names (SetGuestLoads), not one of a script whose job runs meanwhile }
-function IsConfigLoad: Boolean;
+{ whether a load by Rules is one a config names (SetGuestLoads), not one of a script whose job runs meanwhile }
+function IsConfigLoad(Rules: TLoadRules): Boolean;
 begin
-  Result := GuestLoads and (CurrentLoadRules <> lrEngine);
+  Result := GuestLoads and (Rules <> lrEngine);
 end;
 
-{ whether the read policy judges the load under way: a script's, whenever it runs (a function a host module left behind
-  imports as the guest it runs for), and a config's. The host's own loads are not judged }
-function LoadIsJudged: Boolean;
+{ whether the read policy judges a load by Rules: a script's, whenever it runs (a function a host module left behind
+  imports as the guest it runs for), and a config's. The host's own loads are not judged, and neither is a sandbox's,
+  whose files are its own }
+function LoadIsJudged(Rules: TLoadRules): Boolean;
 begin
-  Result := (CurrentLoadRules = lrEngine) or IsConfigLoad;
+  Result := (ReadPolicy <> nil) and not SandboxActive and ((Rules = lrEngine) or IsConfigLoad(Rules));
 end;
 
 procedure SetProviderGraphCheck(Check: TProviderGraphCheck);
@@ -3548,12 +3592,68 @@ begin
   ReadPolicy.Audit := Audit;
 end;
 
-{ inside the project and outside every .goccia directory in it }
-function TReadPolicy.IsProjectGraph(const Canonical: string): Boolean;
+destructor TReadPolicy.Destroy;
+begin
+  Packages.Free;
+  inherited;
+end;
+
+procedure TReadPolicy.BeginRequest(const ASpec, AImporter: string; ALiteral: Boolean; ARules: TLoadRules;
+  AResolver: TModuleResolver);
+var Canonical: string;
+begin
+  Spec := ASpec;
+  Importer := AImporter;
+  Literal := ALiteral;
+  Rules := ARules;
+  Resolver := AResolver;
+  PackageDir := '';
+  if not Literal or (Importer = '') or (Packages = nil) then Exit;
+  { a literal import made by a file of a granted package may name the package's other files. A project file may not,
+    even when the project lies in such a package (a workspace that links its root) }
+  Canonical := CanonicalCapabilityPath(Importer);
+  if not IsProjectGraph(Canonical) then PackageDir := PackageOf(Canonical);
+end;
+
+procedure TReadPolicy.EnterPackage(const Dir, FileName: string);
+begin
+  if not Literal or (Dir = '') or Resolver.IsProviderPackagePath(FileName) then Exit;
+  PackageDir := CanonicalCapabilityPath(Dir);
+  { a link in node_modules does not open the project's .goccia cache either }
+  if (Root <> '') and IsPathWithinScope(PackageDir, Root) and not IsProjectGraph(PackageDir) then PackageDir := '';
+end;
+
+procedure TReadPolicy.KeepPackage;
+begin
+  if (PackageDir = '') or IsProjectGraph(PackageDir) then Exit;
+  if Packages = nil then
+  begin
+    Packages := TStringList.Create;
+    Packages.CaseSensitive := True;
+    Packages.UseLocale := False;
+    Packages.Sorted := True;
+    Packages.Duplicates := dupIgnore;
+  end;
+  Packages.Add(PackageDir);
+end;
+
+function TReadPolicy.PackageOf(const Canonical: string): string;
+var Parent: string; I: Integer;
+begin
+  Result := Canonical;
+  repeat
+    Parent := ExtractFileDir(Result);
+    if (Parent = '') or (Parent = Result) then Exit('');
+    Result := Parent;
+  until Packages.Find(Result, I);
+end;
+
+{ inside Dir ('' for no directory) and outside every .goccia directory in it, whose files are provider packages }
+function InTree(const Canonical, Dir: string): Boolean;
 var Rel: string; I, Start: Integer;
 begin
-  if (Root = '') or not IsPathWithinScope(Canonical, Root) then Exit(False);
-  Rel := Copy(Canonical, Length(Root) + 1, MaxInt);
+  if (Dir = '') or not IsPathWithinScope(Canonical, Dir) then Exit(False);
+  Rel := Copy(Canonical, Length(Dir) + 1, MaxInt);
   Start := 1;
   for I := 1 to Length(Rel) + 1 do
     if (I > Length(Rel)) or (Rel[I] = PathDelim) then
@@ -3562,6 +3662,18 @@ begin
       Start := I + 1;
     end;
   Result := True;
+end;
+
+{ inside the request's package }
+function TReadPolicy.IsPackageGraph(const Canonical: string): Boolean;
+begin
+  Result := InTree(Canonical, PackageDir);
+end;
+
+{ inside the project }
+function TReadPolicy.IsProjectGraph(const Canonical: string): Boolean;
+begin
+  Result := InTree(Canonical, Root);
 end;
 
 function TReadPolicy.Verdict(const Canonical: string; Literal_, Guest: Boolean; out Denial: TReadDenial): Boolean;
@@ -3573,7 +3685,7 @@ begin
   if Caps.DeniesCanonicalPath(gcRead, Canonical) then Exit(False);
   if Literal_ and IsProjectGraph(Canonical) then Exit(True);
   if Literal_ and Guest and (GuestScopeDir <> '') and IsPathWithinScope(Canonical, GuestScopeDir) then Exit(True);
-  if Literal_ and (PackageDir <> '') and IsPathWithinScope(Canonical, PackageDir) then Exit(True);
+  if Literal_ and IsPackageGraph(Canonical) then Exit(True);
   if Caps.AllowsCanonicalPath(gcRead, Canonical) then Exit(True);
   if not Literal_ then Denial := rdComputedImport
   else if not ProjectNamed then Denial := rdNoProject
@@ -3588,9 +3700,10 @@ var Canonical: string; Denial: TReadDenial; E: EReadRefused;
 begin
   Canonical := CanonicalCapabilityPath(ACandidatePath);
   { a provider package's own file: confined and verified, the import grant covers it }
-  if Assigned(Resolver) and InProviderPackage(ACandidatePath, Importer, Resolver.ProbePackageDirectory) and
+  if InProviderPackage(ACandidatePath, Importer, Resolver.ProbePackageDirectory, Rules) and
      not Caps.DeniesCanonicalPath(gcRead, Canonical) then Exit;
-  if Verdict(Canonical, Literal, IsConfigLoad, Denial) then Exit;
+  EnterPackage(Resolver.ProbePackageDirectory, ACandidatePath);
+  if Verdict(Canonical, Literal, IsConfigLoad(Rules), Denial) then Exit;
   E := EReadRefused.Create(Spec);
   E.Canonical := ReadSubject(Canonical, ACandidatePath);
   E.Denial := Denial;
@@ -3655,9 +3768,12 @@ begin
   Result := DenyResolution('read', ShownSpecifier(Spec), Suggestion);
 end;
 
+{ a virtual module at the address of a file that exists, which its configuration may not have meant; a vi.mock is there
+  to replace the file }
 procedure WarnVirtualShadow(const Key, Path: UnicodeString);
+var Mock: TMockModule;
 begin
-  if not IsAbsoluteFilePath(Path) or not HostFileExists(Path) then Exit;
+  if not IsAbsoluteFilePath(Path) or not HostFileExists(Path) or FindMock(Key, Mock) then Exit;
   if ShadowWarned = nil then ShadowWarned := TStringList.Create;
   if ShadowWarned.IndexOf(Key) >= 0 then Exit;
   ShadowWarned.Add(Key);
@@ -3721,10 +3837,27 @@ begin
   Result := 1;
 end;
 
+{ the file Spec, which Importer imports, resolves to. A judged request (LoadIsJudged) asks the read policy, whose request
+  it is until the next one, about each candidate before the host is asked whether it exists }
+function ResolveUnderPolicy(Resolver: TModuleResolver; const Spec, Importer: string; Judged, Literal: Boolean;
+  Rules: TLoadRules): string;
+var SavedGuard: TModuleResolverProbeGuard;
+begin
+  if not Judged then Exit(Resolver.Resolve(Spec, Importer));
+  ReadPolicy.BeginRequest(Spec, Importer, Literal, Rules, Resolver);
+  SavedGuard := Resolver.ProbeGuard;
+  Resolver.ProbeGuard := ReadPolicy.Probe;
+  try
+    Result := Resolver.Resolve(Spec, Importer);
+  finally
+    Resolver.ProbeGuard := SavedGuard;
+  end;
+end;
+
 function HostResolveSpec(const Spec, Referrer: UnicodeString; out Resolved, RealPath: UnicodeString;
   out VirtualKey: Boolean): Integer;
 var Ref: string; Resolver: TModuleResolver; Candidate: UnicodeString; Guard: Boolean; Policy: TReadPolicy;
-  SavedGuard: TModuleResolverProbeGuard; Canonical: string; Denial: TReadDenial;
+  Canonical: string; Denial: TReadDenial;
   Literal, ProviderAllowed: Boolean;
   SavedPrefer: Boolean;
   SavedDeadline: QWord;
@@ -3757,7 +3890,11 @@ begin
   begin
     Candidate := ResolveRelativeVirtualAddress(Spec, Referrer);
     case LookupHostModuleKey(Candidate, Resolved) of
-      1: Exit(1);
+      1:
+      begin
+        NoteImportSpecifier(Resolved, Spec);
+        Exit(1);
+      end;
       -1: Exit(ResolveLookupFailed);
     end;
     { the module beside one the host supplied is the host's as well, never a file of the working directory }
@@ -3784,6 +3921,7 @@ begin
       1:
       begin
         WarnVirtualShadow(Resolved, Candidate);
+        NoteImportSpecifier(Resolved, Spec);
         Exit(1);
       end;
       -1: Exit(ResolveLookupFailed);
@@ -3794,31 +3932,19 @@ begin
   { a sandbox's paths are its own, rooted at / (ExpandFileName would put a Windows drive in front) }
   else if SandboxActive then Ref := Referrer
   else Ref := ExpandHostFileName(Referrer);
-  { a sandbox's files are its own, and never judged }
   Policy := ReadPolicy;
   { a virtual module's imports are judged too: a config's or a --module definition runs under the script's
     capability set (docs/virtual-modules.md), so it reaches no host file the script could not }
-  Guard := (Policy <> nil) and not SandboxActive and LoadIsJudged;
-  if Guard then
-  begin
-    Policy.Spec := Spec;
-    Policy.Literal := Literal;
-    Policy.PackageDir := '';
-    Policy.Importer := Ref;
-    Policy.Resolver := Resolver;
-    SavedGuard := Resolver.ProbeGuard;
-    Resolver.ProbeGuard := Policy.Probe;
-  end;
+  Guard := LoadIsJudged(CurrentLoadRules);
   try
     SavedPrefer := Resolver.PreferBytecodeCompanions;
     if ResolvingSourcePhase then Resolver.PreferBytecodeCompanions := False;
     SavedDeadline := Resolver.RunDeadline;
     Resolver.RunDeadline := ProviderRunDeadline;
     try
-      Resolved := Resolver.Resolve(Spec, Ref);
+      Resolved := ResolveUnderPolicy(Resolver, Spec, Ref, Guard, Literal, CurrentLoadRules);
     finally
       Resolver.RunDeadline := SavedDeadline;
-      if Guard then Resolver.ProbeGuard := SavedGuard;
       Resolver.PreferBytecodeCompanions := SavedPrefer;
     end;
     { checked before the result is used: a download can finish after the deadline that the timer has already fired,
@@ -3845,19 +3971,18 @@ begin
     begin
       Canonical := RealPath;
       if Canonical = '' then Canonical := CanonicalCapabilityPath(Resolved);
-      { a literal bare import's package (the directory it resolved in) is part of the graph }
-      Policy.PackageDir := '';
-      if Literal and (Resolver.ProbePackageDirectory <> '') then
-        Policy.PackageDir := CanonicalCapabilityPath(Resolver.ProbePackageDirectory);
-      ProviderAllowed := InProviderPackage(Resolved, Ref, Resolver.LastPackageDirectory) and
+      Policy.EnterPackage(Resolver.LastPackageDirectory, Resolved);
+      ProviderAllowed := InProviderPackage(Resolved, Ref, Resolver.LastPackageDirectory, CurrentLoadRules) and
         not Policy.Caps.DeniesCanonicalPath(gcRead, Canonical);
-      if not ProviderAllowed and not Policy.Verdict(Canonical, Literal, IsConfigLoad, Denial) then
+      if not ProviderAllowed and not Policy.Verdict(Canonical, Literal, IsConfigLoad(CurrentLoadRules), Denial) then
       begin
         if (ManifestPath <> '') and (Spec = ManifestPath) then
           Exit(DenyRead(ManifestWritten, ReadSubject(Canonical, Resolved), Denial));
         Exit(DenyRead(Spec, ReadSubject(Canonical, Resolved), Denial));
       end;
-      if Assigned(Policy.Audit) and not ProviderAllowed and not (Literal and Policy.IsProjectGraph(Canonical)) and
+      Policy.KeepPackage;
+      if Assigned(Policy.Audit) and not ProviderAllowed and
+         not (Literal and (Policy.IsProjectGraph(Canonical) or Policy.IsPackageGraph(Canonical))) and
          not Policy.Audit(True, Canonical, 'a read grant covers the path') then
       begin
         SetResolveError(Pending);
@@ -4248,10 +4373,10 @@ begin
   {$IFDEF MSWINDOWS}
   Abs := StringReplace(Abs, '\', '/', [rfReplaceAll]);
   if (Length(Abs) >= 2) and (Abs[1] = '/') and (Abs[2] = '/') then Exit(FILE_URL_SCHEME + PercentEncodePath(Abs));
-  Result := FILE_URL_SCHEME + '///' + PercentEncodePath(Abs);
-  {$ELSE}
-  Result := FILE_URL_SCHEME + '//' + PercentEncodePath(Abs);
   {$ENDIF}
+  { a path that starts with a drive: file:///C:/x }
+  if (Abs <> '') and (Abs[1] <> '/') then Abs := '/' + Abs;
+  Result := FILE_URL_SCHEME + '//' + PercentEncodePath(Abs);
 end;
 
 const
@@ -4676,10 +4801,14 @@ begin
 end;
 
 { metaResolve(modulePath, argc, specifier, module): import.meta.resolve(specifier) of the module (its record's id) at
-  modulePath, as GocciaScript resolves it: an absolute specifier as it is, any other against the module's directory, as a file:
-  URL (the file need not exist) }
+  modulePath, a host module's address or a file: URL. A specifier that an alias or import map maps, or a bare one, gives
+  the address of the module a literal import of it there loads, symbolic links not followed; when that finds no file, or
+  the read policy refuses it before a look at the file, the path it is mapped to, and for an unmapped one the path of
+  that name beside the module. Any other relative or absolute specifier is its path as written, whether or not a file is
+  there }
 function Host_MetaResolve(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Spec, Path, RefPath: string; S: TValue; Ref, Registered: UnicodeString; Resolver: TModuleResolver;
+  Rules: TLoadRules; Mapped, External, Absolute, Relative: Boolean;
 begin
   if (Argc < 2) or (PrimitiveToNumber(Args[2]) < 1) then
     Exit(ThrowTypeError('import.meta.resolve requires a specifier argument'));
@@ -4687,8 +4816,10 @@ begin
   Spec := StrToUnicode(StrOf(S));
   Ref := ArgStr(Args, Argc, 1);
   { as an import of this module resolves }
-  if (Argc >= 4) and IsInt(Args[4]) then Resolver := ResolverUnder(LoadRulesOf(IntOf(Args[4])))
-  else Resolver := ResolverUnder(lrEngine);
+  if (Argc >= 4) and IsInt(Args[4]) then Rules := LoadRulesOf(IntOf(Args[4])) else Rules := lrEngine;
+  Resolver := ResolverUnder(Rules);
+  Relative := IsRelativeSpecifier(Spec);
+  Absolute := (Spec <> '') and ((Spec[1] = '/') or (Spec[1] = '\') or ((Length(Spec) >= 2) and (Spec[2] = ':')));
   Result := True;
   { a host module (a virtual one too) by its key; a relative specifier in a virtual module against its address. A
     refusal of the lookup's copy of the specifier is the script's error, as an import's is (HostResolveSpec) }
@@ -4696,34 +4827,38 @@ begin
     1: Exit(StrFromUnicodeChecked(Registered, Res));
     -1: Exit(False);
   end;
-  if IsVirtualKey(Ref) and IsRelativeSpecifier(Spec) then
+  if IsVirtualKey(Ref) and Relative then
     Exit(StrFromUnicodeChecked(ResolveRelativeVirtualAddress(UnicodeString(Spec), Ref), Res));
   if IsVirtualKey(Ref) or (Ref = '') or (Ref[1] = '<') then RefPath := ''
   { a sandbox's paths are its own, as HostResolveSpec has them }
   else if SandboxActive then RefPath := Ref
   else RefPath := ExpandHostFileName(Ref);
-  { an import-map entry, a bare or a path key, that maps it to a provider package answers with the provider address:
-    resolving it would grant, download and audit a package the script only asked the name of
-    (docs/provider-imports.md). A registered relative address goes first, as HostResolveSpec has it: importing the
-    specifier loads that module, so its address is the answer below }
+  Mapped := False;
+  External := False;
   try
-    if not (IsRelativeSpecifier(Spec) and (Ref <> '') and (Ref[1] <> '<') and
-       not SandboxActive and FindHostModuleKey(UnicodeString(ExpandHostFileName(IncludeTrailingPathDelimiter(
-       ExtractFileDir(ExpandHostFileName(Ref))) + Spec)), Registered)) and
-       Resolver.TryExternalAliasTarget(Spec, RefPath, Path) then
-      Exit(StrFromUnicodeChecked(UnicodeString(Path), Res));
+    { an alias or import-map entry that maps the specifier. A registered relative address goes first, as
+      HostResolveSpec has it: importing the specifier loads that module, so its address is the answer below }
+    if not (Relative and (RefPath <> '') and not SandboxActive and
+       FindHostModuleKey(UnicodeString(ExpandHostFileName(IncludeTrailingPathDelimiter(ExtractFileDir(RefPath)) + Spec)),
+       Registered)) then
+      Mapped := Resolver.TryAliasTarget(Spec, RefPath, Path, External);
+    { one that names a provider package answers with the provider address: resolving it would grant, download and audit
+      a package the script only asked the name of (docs/provider-imports.md) }
+    if External then Exit(StrFromUnicodeChecked(UnicodeString(Path), Res));
   except
     on E: Exception do
       if IsEngineFault(E) then raise;
   end;
-  { a bare specifier through the engine's resolver (its aliases and import map); the file need not exist }
-  if not IsRelativeSpecifier(Spec) and (Spec <> '') and (Spec[1] <> '/') and (Spec[1] <> '\') and
-     not ((Length(Spec) >= 2) and (Spec[2] = ':')) then
+  { the file an import of a mapped or a bare specifier finds there, by the read policy's judgment of a literal import }
+  if Mapped or not (Relative or Absolute or (Spec = '')) then
   begin
     try
-      Path := Resolver.Resolve(Spec, RefPath);
-      if IsVirtualModuleURI(UnicodeString(Path)) then Exit(StrFromUnicodeChecked(UnicodeString(Path), Res));
-      Exit(StrFromUnicodeChecked(ModuleFileURL(Path), Res));
+      Registered := UnicodeString(ResolveUnderPolicy(Resolver, Spec, RefPath, LoadIsJudged(Rules), True, Rules));
+      { a bytecode file's module has the address of the source it was compiled from }
+      if SameText(ExtractFileExt(Registered), '.gbc') and not IsVirtualModuleURI(Registered) then
+        Registered := BytecodeFileModulePath(Registered);
+      if IsVirtualModuleURI(Registered) then Exit(StrFromUnicodeChecked(Registered, Res));
+      Exit(StrFromUnicodeChecked(ModuleFileURL(Registered), Res));
     except
       on E: Exception do
       begin
@@ -4734,11 +4869,16 @@ begin
       end;
     end;
   end;
-  if SandboxActive and not IsVirtualKey(Ref) then
-    Path := SandboxPathOf(Spec, ModuleDirOf(Ref))
-  else if (Spec <> '') and ((Spec[1] = '/') or (Spec[1] = '\') or ((Length(Spec) >= 2) and (Spec[2] = ':'))) then
-    Path := ExpandHostFileName(Spec)
-  else if IsVirtualKey(Ref) then
+  if Mapped then
+  begin
+    if not SandboxActive then Path := ExpandHostFileName(Path);
+  end
+  else if SandboxActive then
+  begin
+    { a virtual module's address is in no directory of the sandbox: its root }
+    if IsVirtualKey(Ref) then Path := SandboxPathOf(Spec, '/') else Path := SandboxPathOf(Spec, ModuleDirOf(Ref));
+  end
+  else if Absolute or IsVirtualKey(Ref) then
     Path := ExpandHostFileName(Spec)
   else
     Path := ExpandHostFileName(ModuleDirOf(Ref) + Spec);
@@ -5494,6 +5634,16 @@ end;
   (TakeEntryEvaluation), and reports the failure itself }
 function Checkpoint: Boolean;
 var Ran: Boolean; Reason: TValue;
+
+  { the first rejection that is still without a handler, to the host's sink }
+  function TellOfRejection: Boolean;
+  var Sink: TRejectionSink; V: TValue;
+  begin
+    Sink := RejectionSink;
+    Ran := Assigned(Sink) and TakeFirstRejection(V);
+    Result := not Ran or Sink(V);
+  end;
+
 begin
   repeat
     if not RunMicrotasks then Exit(False);
@@ -5503,6 +5653,7 @@ begin
       Exit(False);
     end;
     if not RunRejectionTask(Ran) then Exit(False);
+    if not Ran and not TellOfRejection then Exit(False);
   until not Ran;
   ForgetServedModules;
   Result := True;
@@ -5789,38 +5940,38 @@ end;
 
 function RunHoistedMocks(const FileName: string): Boolean;
 var Lines: TStringList; R: TMockResolver; Mocks: TGocciaMockModules; I: Integer; Path: string; Source: UnicodeString;
-  Mock: TMockModule; SavedResolver: TModuleResolver;
+  Mock: TMockModule; Base: UnicodeString; SavedSpecifiers: TDictionary<UnicodeString, UnicodeString>;
 begin
   Result := True;
   if (HoistFile = '') or (HoistFile <> FileName) then Exit;
   Source := HoistSource;
   HoistFile := '';
   HoistSource := '';
-  { the file's specifiers resolve as they did when the hoisting ran before the run, with no host resolver }
-  SavedResolver := ProvidedResolver;
-  ProvidedResolver := nil;
   try
+    if not MentionsModuleMocks(Source) then Exit;
+    Lines := CreateFileTextLines(NormalizeNewlinesToLF(Source, @CheckCompileLimitsNow), @CheckCompileLimitsNow);
+    Path := ExpandHostFileName(FileName);
+    Base := HostRealFilePath(UnicodeString(Path));
+    if Base = '' then Base := UnicodeString(Path);
+    { a load error names a module by the first import of it, which a mock's specifier is not }
+    SavedSpecifiers := ImportSpecifiers;
+    ImportSpecifiers := nil;
+    R := TMockResolver.Create;
     try
-      if not MentionsModuleMocks(Source) then Exit;
-      Lines := CreateFileTextLines(NormalizeNewlinesToLF(Source, @CheckCompileLimitsNow), @CheckCompileLimitsNow);
-      Path := ExpandHostFileName(FileName);
-      R := TMockResolver.Create;
-      try
-        R.Base := HostRealFilePath(UnicodeString(Path));
-        if R.Base = '' then R.Base := UnicodeString(Path);
-        Mocks := CollectModuleMocks(Lines, Path, [ppJSX], R.Resolve);
-      finally
-        R.Free;
-        Lines.Free;
-      end;
-    except
-      on ECompileStopped do Exit(False);
+      R.Base := Base;
+      Mocks := CollectModuleMocks(Lines, Path, [ppJSX], R.Resolve);
+    finally
+      ImportSpecifiers.Free;
+      ImportSpecifiers := SavedSpecifiers;
+      R.Free;
+      Lines.Free;
     end;
-  finally
-    ProvidedResolver := SavedResolver;
+  except
+    on ECompileStopped do Exit(False);
   end;
   if Length(Mocks) = 0 then Exit;
   MockSourceName := UnicodeString(FileName);
+  MockImportBase := Base;
   if not Assigned(MockModules) then
   begin
     MockModules := TDictionary<UnicodeString, TMockModule>.Create(TSeededUnicodeStringComparer.Create);
@@ -5992,6 +6143,13 @@ begin
       if not RunFetchTask then Exit(False);
       Continue;
     end;
+    { a fetch handler answers with the engine's own timers and promise callbacks, so nothing waits for its requests here
+      (Goccia.FetchHandler): what is ready of them goes on, and the loop with it }
+    if FetchWaitsInside and FetchReady(Due) then
+    begin
+      if not FetchPump(True, GetTickMilliseconds) then Exit(False);
+      Continue;
+    end;
     HostPending := EmbedderWorkPending;
     if HostPending then
     begin
@@ -6000,12 +6158,13 @@ begin
       { while an embedder can make progress, take only ready built-in work before returning to it }
       PumpAsyncWaits;
       if not Checkpoint then Exit(False);
-      if FetchPending and (not FetchPump(True, GetTickMilliseconds) or not Checkpoint) then Exit(False);
+      if FetchWaitsOutside and (not FetchPump(True, GetTickMilliseconds) or not Checkpoint) then Exit(False);
       if FetchTaskPending or not EmbedderWorkPending then Continue;
     end
     { async waits and fetches both pending: the waits that fell due settle, then the fetches are waited for until
-      the next wait's timeout, so neither holds the other up }
-    else if FetchPending and AsyncWaitsPending then
+      the next wait's timeout, so neither holds the other up. A fetch handler's requests too, whose signals have a time,
+      while a wait with a timeout keeps the loop here }
+    else if AsyncWaitsPending and (FetchWaitsOutside or (FetchWaitsInside and (NextAsyncDeadline <> High(QWord)))) then
     begin
       PumpAsyncWaits;
       if not Checkpoint then Exit(False);
@@ -6032,7 +6191,7 @@ begin
     end;
     { the fetches that finished settle first; while any is in flight the loop waits for it before the timers, which
       do not keep real time }
-    if FetchPending then
+    if FetchWaitsOutside then
     begin
       if EmbedderWorkPending then
       begin
@@ -6081,6 +6240,16 @@ begin
     begin
       if not PumpEmbedderWork(EmbedderWorkWait) then Exit(False);
       Continue;
+    end;
+    { a request of the fetch handler's may still end by its signal's time }
+    if FetchWaitsInside then
+    begin
+      FetchReady(Due);
+      if Due <> High(QWord) then
+      begin
+        if not FetchPump(True) then Exit(False);
+        Continue;
+      end;
     end;
     { nothing left to run: while a FinalizationRegistry cell still waits on its target, the host collects once
       (it may at any time, 9.13), so a target that died while nothing allocated still has its cleanup run (a
@@ -6188,8 +6357,8 @@ begin
   FetchesReady := FetchReady(Fetches);
   WaitsReady := AsyncWaitsReady(Waits);
   { a wait without a timeout is work once it is notified (WaitsReady): nothing says that it will be }
-  Outside := FetchPending or (Waits <> High(QWord)) or EmbedderWorkPending or ImportsWaiting;
-  Work.HoldsClock := FetchPending or EmbedderWorkPending or (Waits <> High(QWord));
+  Work.HoldsClock := FetchWaitsOutside or EmbedderWorkPending or (Waits <> High(QWord)) or HostPromisesOpen;
+  Outside := FetchPending or Work.HoldsClock or ImportsWaiting;
   Work.OutsideMs := -1;
   if FetchesReady or WaitsReady or (PendingJobCount > 0) or JobErrorHeld or RejectionsPending or FetchTaskPending or
     WeakCleanupPending or (LateArrived and ImportsWaiting) then
@@ -6216,11 +6385,12 @@ end;
 
 { the embedder's work waits for its own wake, for at most Ms, on time of its own: the run's limit gets that time back.
   Its code that runs past Ms is on the run's time, and so is the whole wait when it called the script (the getter of a
-  result it delivers), which nothing tells apart from the waiting }
+  result it delivers), which nothing tells apart from the waiting. An end that the run has beside its limit
+  (LimitEndsBy) holds for the wait too, here and below }
 function PumpWait(Ms: Cardinal): Boolean;
 var Left, Now_: Int64;
 begin
-  Left := LimitsSuspend;
+  Left := LimitsSuspend(True);
   if Left > 0 then LimitsResume(Left + Ms);
   MarkCalls;
   try
@@ -6228,7 +6398,7 @@ begin
   finally
     if Left > 0 then
     begin
-      Now_ := LimitsSuspend;
+      Now_ := LimitsSuspend(True);
       if CallsSinceMark then Left := Max(1, Now_ - Ms)
       else if Now_ < Left then Left := Now_;
       LimitsResume(Left);
@@ -6239,7 +6409,7 @@ end;
 procedure EventWait(E: PRTLEvent; Ms: Cardinal);
 var Left: Int64;
 begin
-  Left := LimitsSuspend;
+  Left := LimitsSuspend(True);
   try
     WaitForRunEvent(E, Ms);
   finally
@@ -6667,6 +6837,7 @@ begin
   MockFiles := nil;
   HoistFile := '';
   MockSourceName := '';
+  MockImportBase := '';
   HoistSource := '';
   ReportJson := '';
   ReportErr := '';

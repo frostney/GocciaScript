@@ -19,8 +19,17 @@ uses
 procedure LaunchThread(const AThread: TThread);
 { Waits for a thread LaunchThread started; without threads it has finished. }
 procedure JoinThread(const AThread: TThread);
+{ Whether a program's only piece of work, which would get a thread with a stack of AStackSize bytes, runs on the main
+  thread instead: on macOS, whose windows and menus work on no other thread, when the main thread's stack is as large
+  (scripts/hooks/finish-program.pas --main-stack). }
+function MainThreadRunsOnlyWork(const AStackSize: NativeUInt): Boolean;
 
 implementation
+
+{$IFDEF DARWIN}
+uses
+  Goccia.NativeStackBounds;
+{$ENDIF}
 
 {$IFDEF GOCCIA_NO_THREADS}
 type
@@ -58,5 +67,18 @@ begin
   AThread.WaitFor;
   {$ENDIF}
 end;
+
+function MainThreadRunsOnlyWork(const AStackSize: NativeUInt): Boolean;
+{$IFDEF DARWIN}
+var
+  Low, Size: NativeUInt;
+begin
+  Result := (GetCurrentThreadID = MainThreadID) and TryGetThreadStackBounds(Low, Size) and (Size >= AStackSize);
+end;
+{$ELSE}
+begin
+  Result := False;
+end;
+{$ENDIF}
 
 end.

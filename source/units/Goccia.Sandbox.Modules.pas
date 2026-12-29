@@ -44,6 +44,9 @@ type
       const AImportMapDirectory: string): string; override;
     function NormalizeImportMapPath(const APath, ABaseDirectory: string): string;
       override;
+    { A sandbox's own path, not the host's, which has a drive on Windows. }
+    function NormalizeSpecifierForMatching(const AModulePath,
+      AImportingFilePath: string): string; override;
     { Sandbox mode has no host filesystem to materialize a provider package
       into, so a provider import is refused (ADR 0122). }
     function ResolveExternalAliasTarget(const AModulePath, ATarget,
@@ -259,6 +262,18 @@ begin
     Result := '/'
   else
     Result := Copy(Result, 1, SlashIndex - 1);
+end;
+
+function TGocciaSandboxModuleResolver.NormalizeSpecifierForMatching(
+  const AModulePath, AImportingFilePath: string): string;
+var
+  ClampedAtRoot: Boolean;
+begin
+  if Pos(#0, AModulePath) > 0 then
+    Exit(AModulePath);
+  Result := EnsureSandboxTrailingSeparatorIfNeeded(
+    FFs.Canonicalize(AModulePath, NormalizeImportBase(AImportingFilePath),
+      ClampedAtRoot), SandboxPathHasTrailingSeparator(AModulePath));
 end;
 
 function TGocciaSandboxModuleResolver.CandidateExists(const APath: string): Boolean;

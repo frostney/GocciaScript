@@ -17,6 +17,8 @@ The Foreign Function Interface calls native shared libraries. It is available on
 
 `FFI.open(path)` checks the path against the `ffi` scopes and throws `PermissionDenied` (`ffi: <path>`) for a library outside them; see [Permissions](permissions.md#read-and-ffi-paths). A path the loader would receive as another name fails to load with a `TypeError` instead of opening a different file; [Permissions](permissions.md#read-and-ffi-paths) has the rule. The path may also be a `file:` URL, as a `URL` object or a string, which is judged as the host path it names: `FFI.open(new URL("./native/libx.so", import.meta.url))` opens a library beside the calling module. A library inside a [provider package](provider-imports.md) is hashed against its lockfile pin before it is loaded.
 
+On macOS a library that opens windows or menus works only on the process's main thread. GocciaRunner runs a script there when it is the run's only one, and GocciaREPL its session; the files of a run with several each get a thread of their own, where such a library ends the process. A [host](embedding.md) that embeds the engine chooses the thread itself.
+
 ## FFI Global Object
 
 | Method/Property | Description |

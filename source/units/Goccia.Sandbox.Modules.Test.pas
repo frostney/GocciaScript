@@ -22,8 +22,11 @@ type
 
   TSandboxModuleTests = class(TTestSuite)
   private
+    FClampReports: Integer;
+    procedure CountRootClamp(const APath, ABase, ACanonicalPath: string);
     procedure TestBoundedReadRejectsBeforeAccess;
     procedure TestResolveRefusesSpecifierWithEmbeddedNul;
+    procedure TestPathAliasMatchesASandboxPath;
   public
     procedure SetupTests; override;
   end;
@@ -39,6 +42,14 @@ begin
     TestBoundedReadRejectsBeforeAccess);
   Test('Sandbox module resolver refuses a specifier or alias target with an embedded NUL',
     TestResolveRefusesSpecifierWithEmbeddedNul);
+  Test('An alias for a path matches the sandbox''s own path, not the host''s',
+    TestPathAliasMatchesASandboxPath);
+end;
+
+procedure TSandboxModuleTests.CountRootClamp(const APath, ABase,
+  ACanonicalPath: string);
+begin
+  Inc(FClampReports);
 end;
 
 procedure TSandboxModuleTests.TestBoundedReadRejectsBeforeAccess;
@@ -133,6 +144,41 @@ begin
       Expect<Boolean>(Raised).ToBe(True);
       Expect<string>(FailureMessage).ToBe(
         Format(MODULE_NOT_FOUND_MESSAGE_FORMAT, ['bad-alias']));
+    finally
+      Resolver.Free;
+    end;
+  finally
+    Fs.Free;
+  end;
+end;
+
+{ An import map's path keys, as LoadImportMap stores them. On Windows the host
+  gives the same specifiers a drive, and everywhere it reads one without an
+  importing file from its current directory. }
+procedure TSandboxModuleTests.TestPathAliasMatchesASandboxPath;
+var
+  Fs: TSandboxVirtualFileSystem;
+  Resolver: TGocciaSandboxModuleResolver;
+begin
+  Fs := TSandboxVirtualFileSystem.Create(1024);
+  try
+    Fs.RootClampCallback := CountRootClamp;
+    Fs.MakeDirectory('/lib');
+    Fs.WriteAllText('/lib/x.js', 'export default 1;');
+    Resolver := TGocciaSandboxModuleResolver.Create(Fs, '/');
+    try
+      Resolver.AddAlias('/x.js', '/lib/x.js');
+      Resolver.AddAlias('/folder/', '/lib/');
+      Expect<string>(Resolver.Resolve('./x.js', '/main.js')).ToBe('/lib/x.js');
+      Expect<string>(Resolver.Resolve('../x.js', '/lib/y.js')).ToBe('/lib/x.js');
+      Expect<string>(Resolver.Resolve('/x.js', '/main.js')).ToBe('/lib/x.js');
+      Expect<string>(Resolver.Resolve('./x.js', '')).ToBe('/lib/x.js');
+      Expect<string>(Resolver.Resolve('./folder/x.js', '/main.js'))
+        .ToBe('/lib/x.js');
+      { Compared, not opened: a '..' that stops at the root is no access. }
+      Expect<string>(Resolver.Resolve('../../x.js', '/main.js'))
+        .ToBe('/lib/x.js');
+      Expect<Integer>(FClampReports).ToBe(0);
     finally
       Resolver.Free;
     end;

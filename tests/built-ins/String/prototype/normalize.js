@@ -65,4 +65,13 @@ describe("String.prototype.normalize", () => {
       "\u00E1" + "\u0316".repeat(5000) + "\u0301".repeat(4999) + "b"
     );
   });
+
+  test("uses the decompositions and combining classes Unicode 18.0.0 adds", () => {
+    // U+209D LATIN SUBSCRIPT SMALL LETTER W is new in 18.0.0, <sub> 0077
+    expect("\u209D".normalize("NFKD")).toBe("w");
+    expect("\u209D".normalize("NFKC")).toBe("w");
+    expect("\u209D".normalize("NFC")).toBe("\u209D");
+    // U+1ADE is new in 18.0.0 with combining class 230, so it sorts after U+0316 (220)
+    expect("a\u1ADE\u0316".normalize("NFD")).toBe("a\u0316\u1ADE");
+  });
 });

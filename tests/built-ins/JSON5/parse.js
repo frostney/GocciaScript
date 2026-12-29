@@ -327,4 +327,11 @@ No \\\\n's!",
     const seen = [RegExp.$1, RegExp.lastMatch, RegExp.input, mod.n];
     expect(seen).toEqual(["keep", "keep", "xkeepx", 31]);
   });
+
+  test("reads a letter Unicode 18.0.0 adds as an unquoted key", () => {
+    // U+A7DD LATIN CAPITAL LETTER CLOSED OMEGA, raw and escaped
+    expect(JSON5.parse("{\uA7DD:1}")).toEqual({ "\uA7DD": 1 });
+    expect(JSON5.parse("{\\uA7DD:1}")).toEqual({ "\uA7DD": 1 });
+    expect(JSON5.parse("{a\u1ADE:1}")).toEqual({ "a\u1ADE": 1 });
+  });
 });
