@@ -159,3 +159,12 @@ describe("a comparison after an asserted type in parentheses, inside an arrow fu
     expect(f()).toBe(4);
   });
 });
+
+describe("divisions after a type argument list in a key", () => {
+  test("a { after the last one is an object literal", () => {
+    let v: { [f(a<b>/c/{}/g/2)]: 1 } = 1;
+    let w: { [a<b>/a<c>/{}/g/2]: 1 } = 2;
+
+    expect(v + w).toBe(3);
+  });
+});

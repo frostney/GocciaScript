@@ -101,11 +101,10 @@ it means two readers of TypeScript's expressions that have to agree.
 - A nest past the parser's nesting limit of 1,024 templates and classes is stepped over in time that grows with its
   length: 1,000 classes in 1,000 templates take 4 ms, where it was 360 ms before. Type syntax before a `/` in the levels
   that are stepped over is read by the scan's token rules alone.
-- Two forms keep the function around a type, since ADR 0401's reader cannot know at the bracket that a type holds it: a
-  function type's parameters in a call's type arguments, `async () => f<(p = await / 2) => T>(1)`, and the return type
-  of an arrow function between a conditional's `?` and `:` in a body that a scan reads,
-  `(p = { *m() { a ? (x): { [yield / 2]: 1 } => 1 : 2; } }) => p`. There `await` and `yield` are the operators, so the
-  `/` starts a regular expression and the program is refused.
+- Two forms are read in the function around the type, since ADR 0401's reader cannot know at the bracket that a type holds
+  it: a function type's parameters in a call's type arguments, `async () => f<(p = await / 2) => T>(1)`, and, in a
+  default, a type or a call's type arguments after `a ? (b) :`, such as `(p = a ? (b): { [await / 2]: 1 } => 1 : 2) => p`.
+  There `await` and `yield` are the operators, so the `/` starts a regular expression and the program is refused.
 - A lexer error inside nested templates left its levels counted. From 46 levels on, a string that is not closed was reported
   as too deep a nest, and 80 levels of templates and asserted keys around one crashed the parser. The levels are now given
   back, so the error is the lexer's at any depth.

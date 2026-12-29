@@ -19678,8 +19678,7 @@ end;
 // Whether every token since the start of the outermost group being scanned
 // lexes alike whoever reads it; one reading's division can be another's regular
 // expression that holds a bracket. A '/' after a name that is no operator
-// (`await`, `yield`, the `of` of a loop, the `is` of a pattern match,
-// `satisfies`) and no `debugger`, a
+// (`await`, `yield`, the `of` of a loop, the `is` of a pattern match), a
 // literal, a ']', the ')' of anything but a statement's head, the '}' of an
 // object, or a '!', '++' or '--' after any of these always divides, and one
 // after an operator or an opening bracket never does. (Where a declaration's
@@ -19757,9 +19756,7 @@ begin
       gttIdentifier:
         Ends := (Token.Lexeme <> KEYWORD_AWAIT) and
           (Token.Lexeme <> KEYWORD_YIELD) and (Token.Lexeme <> KEYWORD_OF) and
-          (Token.Lexeme <> KEYWORD_IS) and
-          (Token.Lexeme <> KEYWORD_SATISFIES) and
-          (Token.Lexeme <> KEYWORD_DEBUGGER);
+          (Token.Lexeme <> KEYWORD_IS);
     else
       Ends := Token.TokenType in ENDS_OPERAND;
     end;

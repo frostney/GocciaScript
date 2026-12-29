@@ -47,6 +47,13 @@ describe("await and yield in a type", () => {
     expect(h()).toBe(3);
   });
 
+  test("await before a function or a class on its line is the operator", () => {
+    let v: { [f(await function () {} / 2)]: 1 } = 1;
+    let w: { [await class {} / 2]: 1 } = 2;
+
+    expect(v + w).toBe(3);
+  });
+
   test("a function in the type makes each an operator", () => {
     let v: { [async () => await /[)]/.x]: 1 } = 1;
     let w: { [f({ *m() { yield /[)]/; } })]: 1 } = 2;
