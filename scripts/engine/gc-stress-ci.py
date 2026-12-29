@@ -9,7 +9,8 @@ is a plain failure and not a finding:
    BAD lines are findings; TIMEOUT lines are not (verifying a deep heap at every collection is slow). FAIL lines
    name files whose plain run did not pass, which the part could not check: the comparison is incomplete.
 2. scripts/engine/regress/*.js through `goccia --gc-verify` (plus a file's `// goccia-flags:` line) at 16, 64 and 128 KB
-   nurseries, with GOCCIA_HOST=1; each prints `ok` last.
+   nurseries, with GOCCIA_HOST=1; each prints `ok` last
+   and exits 0.
 3. test262: the directories where values cross native code while guest code runs, through GocciaTest262Runner
    plainly and with GOCCIA_NURSERY_KB=16 and GOCCIA_GC_VERIFY=1. A run that passes plainly and fails stressed is a
    finding.
@@ -65,9 +66,12 @@ def run_regress(goccia):
                 bad.append("TIMEOUT regress %s (%d KB)" % (name, kb))
                 break
             last = [l for l in proc.stdout.splitlines() if l.strip()][-1:] or [""]
-            if last[0].strip() != "ok" or proc.returncode != 0:
+            printed_ok = last[0].strip() == "ok"
+            if not printed_ok or proc.returncode != 0:
+                # after `ok`, standard error says what went wrong
+                reason = "" if printed_ok else last[0]
                 bad.append("BAD regress %s (%d KB): exit %d, %s" % (name, kb, proc.returncode,
-                                                                   (last[0] or proc.stderr.strip()[-200:])[:200]))
+                                                                   (reason or proc.stderr.strip()[-200:])[:200]))
                 break
     return bad
 

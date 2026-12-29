@@ -23,6 +23,8 @@ check() {
 check 0 "line 2" sh -c 'echo line $((1 + 1)); echo ok'
 check 1 "FAILED 2" sh -c 'echo FAILED $((1 + 1))'
 check 1 "last line: not ok" sh -c 'echo not ok'
+check 1 "last line: ok 2" sh -c 'echo ok $((1 + 1))'
+check 3 "line 2" sh -c 'echo line $((1 + 1)); echo ok; exit 3'
 check 1 "last line: more" sh -c 'echo ok; echo more'
 check 1 "last line: more" sh -c 'echo ok; echo more >&2'
 check 1 "exit status 0" true

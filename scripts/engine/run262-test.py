@@ -656,6 +656,19 @@ with tempfile.TemporaryDirectory(prefix='goccia-run262-test-') as tmp:
         f'rc={p.returncode} out={p.stdout!r} err={p.stderr!r}',
     )
 
+    # a bundle that prints the right digest and then fails, with and without `timeout`
+    wt_late = os.path.join(tmp, 'wt-late')
+    write_file(os.path.join(wt_late, 'web-tooling-sample.js'),
+               'console.log("DIGEST 1:abc123");\nthrow new Error("late");\n')
+    for path in (no_timeout_bin, os.environ['PATH']):
+        env_wt_late = dict(gate_env, GOCCIA_WT_DIR=wt_late, GOCCIA_DIGESTS=digests_ok, PATH=path)
+        p = run_cmd(['sh', GATE, 'wt-late', 'base'], env=env_wt_late)
+        check(
+            'gate-digest-then-failure-fails',
+            p.returncode != 0 and 'web-tooling-sample DIGEST 1:abc123 | exit 1 DIGEST 1:abc123' in p.stdout,
+            f'rc={p.returncode} out={p.stdout!r} err={p.stderr!r}',
+        )
+
 if fails:
     print(f'run262-test: {fails} failed, {passed} passed')
     sys.exit(1)

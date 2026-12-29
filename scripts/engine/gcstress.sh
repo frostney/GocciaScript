@@ -1,8 +1,9 @@
 #!/bin/bash
 # scripts/engine/gcstress.sh [KB]: every Web Tooling (digest) and JetStream bundle (and AWFY bundle, when given,
 # without --gc-verify) under a small nursery (default 256 KB) with --gc-verify; a GC rooting bug shows here long
-# before the default nursery does. Then each scripts/engine/regress/*.js under 16, 64 and 128 KB nurseries (each prints ok last;
-# GOCCIA_HOST gives them GocciaHost.gc()), and every test file under tests/ (scripts/engine/gcstress-tests.py).
+# before the default nursery does. Then each scripts/engine/regress/*.js under 16, 64 and 128 KB nurseries (each prints ok
+# last; GOCCIA_HOST gives them GocciaHost.gc()), and every test file under tests/ (scripts/engine/gcstress-tests.py).
+# A bundle or script that exits with anything but 0 is BAD, whatever it printed.
 #   GOCCIA_WT_DIR  the Web Tooling digest bundles; GOCCIA_JS_DIR  the JetStream bundles (jetstream-*.js);
 #   GOCCIA_AWFY_DIR  the AWFY bundles (awfy-*.js, optional); GOCCIA_ENGINE_BIN  the binary (default build/engine/goccia);
 #   GOCCIA_TESTRUNNER_BIN  the GocciaTestRunner that runs tests/ (default build/GocciaTestRunner)
@@ -21,7 +22,8 @@ run() {
   f=$1; n=$(basename $f .js)
   # AWFY without --gc-verify: verifying after every collection walks the whole heap, and Havlak's takes hours
   case $n in awfy-*) v=;; *) v=--gc-verify;; esac
-  out=$(GOCCIA_NURSERY_KB=$KB timeout 3600 "$ENGINE" $v $f 2>&1)
+  out=$(GOCCIA_NURSERY_KB=$KB timeout 3600 "$ENGINE" $v $f 2>&1); rc=$?
+  [ $rc = 0 ] || { echo "BAD $n: exit $rc, $(echo "$out" | grep -av '^\s*$' | tail -1 | cut -c1-120)"; return; }
   case $n in
     web-tooling-*) d=$(echo "$out" | grep -a DIGEST | head -1); r=$(grep "^$n |" $ref | cut -d'|' -f2 | xargs); [ "$d" = "$r" ] && echo "OK $n" || echo "BAD $n: $(echo "$out" | grep -av '^\s*$' | tail -1 | cut -c1-120)";;
     *) if echo "$out" | grep -q '"verificationPassed":true' || { echo "$out" | grep -q '"verificationKind":"execution' && ! echo "$out" | grep -q Uncaught; }; then echo "OK $n"; else echo "BAD $n: $(echo "$out" | grep -av '^\s*$' | tail -1 | cut -c1-120)"; fi;;
