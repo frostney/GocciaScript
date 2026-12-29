@@ -14,7 +14,8 @@
  * the boundaries, and the match stays whole-line ("ok" never matches "not ok").
  *
  * It also tests how scripts/test-cli/growth.ts judges a growth check's rounds,
- * on recorded ones: no machine can be held up on demand here.
+ * on rounds recorded on held-up machines and on made-up ones: no machine can
+ * be held up on demand here.
  *
  * Run: bun run scripts/test-cli-assertions.ts
  */
@@ -22,7 +23,7 @@
 import { readFileSync } from "fs";
 import { join } from "path";
 import { containsLine, normalizeLineEndings, sourceInputs } from "./test-cli/assertions";
-import { GROWTH_RUNS, type GrowthRound, measureGrowth } from "./test-cli/growth";
+import { GROWTH_RUNS, type GrowthRound, growthVerdict, measureGrowth } from "./test-cli/growth";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 
 let passed = 0;
@@ -203,6 +204,8 @@ console.log("measureGrowth() stops at the first process that is within the bound
   assertEqual([small, large, fastestRatio].join(), [40, 50, 50 / 40].join(), "the fastest of each size, from two rounds");
   assertEqual(medianRatio, 60 / 40, "the median of the rounds' own ratios");
   assertEqual(growthOf(2.5, [[[10, 20], [10, 30]]]).medianRatio, 2.5, "an even number of rounds has two in the middle");
+  assertEqual(growthOf(3, [[[10, 20], [10, 100], [10, 30]]]).medianRatio, 3, "the ratios are sorted as numbers");
+  assertEqual(growthOf(2.5, [[[10, 25], [20, 25]]]).started, 1, "a reading at the bound is within it");
 }
 
 console.log("measureGrowth() times linear work again after a held-up process...");
@@ -211,10 +214,11 @@ console.log("measureGrowth() times linear work again after a held-up process..."
   // smaller stretch alone and no larger one.
   const heldUp: GrowthRound[] = [[43.5, 318.4], [210.4, 229.4], [88.1, 236.4], [134.7, 217.4], [171.9, 291.9],
     [157.5, 255.8], [155.3, 172.4], [112.8, 219.4], [68.2, 138.2]];
-  const { started, rounds, small, large, withinBound } = growthOf(2.5, [heldUp, [[130.2, 140.9], [45.1, 44.8]]]);
+  const quieter: GrowthRound[] = [[130.2, 140.9], [45.1, 44.8]]; // made up
+  const { started, rounds, small, large, withinBound } = growthOf(2.5, [heldUp, quieter]);
   assertEqual(started, 2, "the held-up process is over the bound, the two together are not");
   assertEqual(withinBound, true, "linear work passes");
-  assertEqual(rounds.length, heldUp.length + 2, "every round is kept");
+  assertEqual(rounds.length, heldUp.length + quieter.length, "every round is kept");
   assertEqual([small, large].join(), "43.5,44.8", "the fastest smaller stretch is from the first process, the larger from the second");
 }
 
@@ -226,7 +230,7 @@ console.log("measureGrowth() fails a regression in held-up processes...");
     [76, 310.1], [63.9, 280.5], [70, 98.3]];
   const usual: GrowthRound[] = [[12, 59.2], [12.5, 58.6], [17, 55.7], [12.4, 59.9], [11.2, 58.1], [12.4, 59.2],
     [14.4, 198.5], [69.3, 247.8], [60.6, 254.6]];
-  assert(98.3 / 45.2 < 2.5, "the fastest of each size in the first process are within the bound");
+  assert(measureGrowth(Infinity, () => lucky).fastestRatio < 2.5, "the fastest of each size in the first process are within the bound");
   const processes = Array.from({ length: GROWTH_RUNS }, (_, i) => (i % 2 === 0 ? lucky : usual));
   const { started, fastestRatio, medianRatio, withinBound } = growthOf(2.5, processes);
   assertEqual(started, GROWTH_RUNS, "it is timed to the last process");
@@ -240,6 +244,28 @@ console.log("measureGrowth() fails when either reading stays over the bound...")
   const same = (rounds: GrowthRound[]) => Array.from({ length: GROWTH_RUNS }, () => rounds);
   assertEqual(growthOf(2.5, same([[10, 30], [40, 30], [40, 30]])).withinBound, false, "the fastest alone is over it");
   assertEqual(growthOf(2.5, same([[10, 30], [10, 30], [10, 20]])).withinBound, false, "the median alone is over it");
+}
+
+console.log("growthVerdict() passes a check, or throws what it read...");
+{
+  const verdict = (processes: GrowthRound[][]) => {
+    try {
+      return growthVerdict("a nest", { unit: "levels", run: "read", runs: "reads" }, 50, 2.5, growthOf(2.5, processes));
+    } catch (error) {
+      return `threw ${(error as Error).message}`;
+    }
+  };
+  const same = (rounds: GrowthRound[]) => Array.from({ length: GROWTH_RUNS }, () => rounds);
+  assertEqual(verdict([[[10, 20], [12, 18]]]),
+    "a nest: one read of 400 levels took 1.80 times as long as 8 reads of 50 levels by the fastest of each and 1.75 times " +
+    "by the median round (bound 2.5); fastest of 2 rounds: 8 reads of 50 levels 10.0 ms, one of 400 levels 18.0 ms",
+    "a check within its bound says what it read");
+  const failed = verdict(same([[10, 40]]));
+  assert(failed.startsWith("threw a nest grew too fast with the size: one read of 400 levels took 4.00 times as long"),
+    `a check over its bound throws its readings, got ${failed}`);
+  assert(failed.endsWith("in ms: " + JSON.stringify(same([[10, 40]]).flat())), `and every round, got ${failed}`);
+  for (const stopped of [[[10, 0]], [[0, 0]]] as GrowthRound[][])
+    assert(verdict(same(stopped)).startsWith("threw a nest: the clock did not measure the reads"), "a clock that did not move throws");
 }
 
 console.log(`\ntest-cli assertions: ${passed} assertions passed.`);

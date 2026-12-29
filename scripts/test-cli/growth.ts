@@ -1,6 +1,6 @@
 /**
- * Whether some work grows too fast with its input, judged by times taken inside
- * one process.
+ * Whether some work grows too fast with its input, judged by times taken
+ * inside one process.
  *
  * A check that times one run against a fixed number of milliseconds fails
  * whenever the machine holds that run up (#3168; docs/testing.md has the
@@ -25,8 +25,8 @@
  * unevenly. So a check passes only when both readings are within its bound.
  * While they are not, it runs its program again and reads all the rounds
  * together, in GROWTH_RUNS processes at most. That is not a retry: the rounds
- * already taken stay in, and more of them bring both readings nearer to the
- * work itself, on linear work and on a regression alike.
+ * already taken stay in, and with more of them both readings tend to come
+ * nearer to the work itself, on linear work and on a regression alike.
  *
  * It catches growth near the square of the size, not every growth faster
  * than linear: with sizes eight times apart, work that grows as n^k gives a
@@ -52,7 +52,7 @@ export const GROWTH_FACTOR = 8;
 export const GROWTH_ROUNDS = 9;
 /** The most processes one check times: it starts another only while a reading
  * of all the rounds so far is over its bound. */
-export const GROWTH_RUNS = 5;
+export const GROWTH_RUNS = 8;
 
 /** The times one round measured, in ms: GROWTH_FACTOR runs of the smaller
  * size, and one run of the larger. */
@@ -155,6 +155,33 @@ console.log(JSON.stringify(rounds));
 `;
 }
 
+/** The line a check prints when `growth` is within `bound`. Throws one that
+ * says what was read when it is not, or when the clock did not move. */
+export function growthVerdict(
+  label: string,
+  work: Pick<GrowthWork, "unit" | "run" | "runs">,
+  smallSize: number,
+  bound: number,
+  { rounds, small, large, fastestRatio, medianRatio, withinBound }: Growth,
+): string {
+  const sizes = [smallSize, smallSize * GROWTH_FACTOR];
+  const smaller = `${GROWTH_FACTOR} ${work.runs} of ${sizes[0]} ${work.unit}`;
+  const larger = `one of ${sizes[1]} ${work.unit}`;
+  // Two decimals below 10 ms, so a stretch of a millisecond still shows its spread.
+  const ms = (time: number) => (time < 10 ? time.toFixed(2) : time.toFixed(1));
+  const read = `one ${work.run} of ${sizes[1]} ${work.unit} took ${fastestRatio.toFixed(2)} times as long as ${smaller} ` +
+    `by the fastest of each and ${medianRatio.toFixed(2)} times by the median round`;
+  const times = `fastest of ${rounds.length} rounds: ${smaller} ${ms(small)} ms, ${larger} ${ms(large)} ms`;
+  const each = `each round's ${smaller} and ${larger} in ms: ` +
+    JSON.stringify(rounds.map((round) => round.map((time) => Number(ms(time)))));
+  // A clock that did not move for the larger size would give 0 and pass.
+  if (!(small > 0 && large > 0))
+    throw new Error(`${label}: the clock did not measure the ${work.runs}; ${times}; ${each}`);
+  if (!withinBound)
+    throw new Error(`${label} grew too fast with the size: ${read}, over the bound of ${bound}; ${times}; ${each}`);
+  return `${label}: ${read} (bound ${bound}); ${times}${rounds.length > GROWTH_ROUNDS ? `; ${each}` : ""}`;
+}
+
 /**
  * Asserts that one run of `work` at `smallSize * GROWTH_FACTOR` takes at
  * most `bound` times as long as GROWTH_FACTOR runs at `smallSize`, by both
@@ -165,7 +192,8 @@ console.log(JSON.stringify(rounds));
  * current engine gave and the smallest the regression the check guards
  * against gave, near the middle of the two as a ratio, both measured on the
  * macOS Intel runner (for the parse checks they were closer there than on an
- * arm64 Mac).
+ * arm64 Mac). Those ratios were read from the fastest of each size alone:
+ * measure a new bound's by both readings.
  * `timeout` only guards each process against a hang: it should let the
  * regression finish its rounds, so that it fails on its ratio. `bin` names
  * another loader binary.
@@ -180,7 +208,7 @@ export function expectGrowsLinearly(
   const sizes = [smallSize, smallSize * GROWTH_FACTOR];
   const path = join(tmp, "growth.js");
   writeFileSync(path, growthProgram(work, smallSize));
-  const { rounds, small, large, fastestRatio, medianRatio, withinBound } = measureGrowth(opts.bound, () => {
+  const growth = measureGrowth(opts.bound, () => {
     try {
       const res = runLoaderJson("", [...(work.args ?? []), path], { timeout: opts.timeout, bin: opts.bin });
       if (res.exitCode !== 0 || res.json.ok !== true)
@@ -199,21 +227,7 @@ export function expectGrowsLinearly(
         `${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
   });
-  const smaller = `${GROWTH_FACTOR} ${work.runs} of ${sizes[0]} ${work.unit}`;
-  const larger = `one of ${sizes[1]} ${work.unit}`;
-  // Two decimals below 10 ms, so a stretch of a millisecond still shows its spread.
-  const ms = (time: number) => (time < 10 ? time.toFixed(2) : time.toFixed(1));
-  const read = `one ${work.run} of ${sizes[1]} ${work.unit} took ${fastestRatio.toFixed(2)} times as long as ${smaller} ` +
-    `by the fastest of each and ${medianRatio.toFixed(2)} times by the median round`;
-  const times = `fastest of ${rounds.length} rounds: ${smaller} ${ms(small)} ms, ${larger} ${ms(large)} ms`;
-  const each = `each round's ${smaller} and ${larger} in ms: ` +
-    JSON.stringify(rounds.map((round) => round.map((time) => Number(ms(time)))));
-  // A clock that did not move between the runs would give 0 or NaN and pass.
-  if (!(small > 0 && large > 0))
-    throw new Error(`${label}: the clock did not measure the ${work.runs}; ${times}; ${each}`);
-  if (!withinBound)
-    throw new Error(`${label} grew too fast with the size: ${read}, over the bound of ${opts.bound}; ${times}; ${each}`);
-  console.log(`  ${label}: ${read} (bound ${opts.bound}); ${times}${rounds.length > GROWTH_ROUNDS ? `; ${each}` : ""}`);
+  console.log(`  ${growthVerdict(label, work, smallSize, opts.bound, growth)}`);
 }
 
 /** The text `before`, then `open` repeated `depth` times, `inner`, `close`
