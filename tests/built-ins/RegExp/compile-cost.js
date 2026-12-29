@@ -67,9 +67,11 @@ const nestedLoops = (depth, body) =>
 // first, and take the median of the per-round ratios (#2979). Timing all rounds
 // of one size before the other lets load that shifts between the two stretches
 // skew the ratio past 30 even on linear code. One compile of the small pattern
-// warms the compiler before a single probe of the large pattern sets
-// largeCompiles (at most MAX_LARGE_COMPILES) to run for about MIN_ROUND_MS,
-// well above the clock's resolution, and smallCompiles multiplies it by
+// warms the compiler before the fastest of PROBES compiles of the large pattern
+// sets largeCompiles (at most MAX_LARGE_COMPILES) to run for about
+// MIN_ROUND_MS, well above the clock's resolution. A single probe, held up by
+// load, could set it to one or two compiles, and one stall then decided the
+// ratio of so short a round (#3905). smallCompiles multiplies largeCompiles by
 // large / small, rounded, so that on linear code both halves spend about the
 // same CPU time and, alternating, face the same load on average even when load
 // clamps largeCompiles to 1. Every compile gets a source of its own (one more
@@ -80,6 +82,7 @@ const nestedLoops = (depth, body) =>
 const MIN_ROUND_MS = 20;
 const MAX_LARGE_COMPILES = 100;
 const ROUNDS = 11;
+const PROBES = 5;
 let serial = 0;
 const fresh = (source, count) =>
   Array.from({ length: count }, () => `${source}|z${serial++}`);
@@ -105,10 +108,8 @@ const growth = (make, small, large, makeFresh = fresh) =>
 // compiling smallSource scale times as often as largeSource.
 const costRatio = (smallSource, largeSource, scale, makeFresh = fresh) => {
   new RegExp(makeFresh(smallSource, 1)[0]);
-  const [probeSource] = makeFresh(largeSource, 1);
-  const probeStart = performance.now();
-  new RegExp(probeSource);
-  const probe = Math.max(performance.now() - probeStart, 0.01);
+  const probes = makeFresh(largeSource, PROBES).map((each) => compileBatch([each]));
+  const probe = Math.max(Math.min(...probes), 0.01);
   const largeCompiles = Math.min(
     MAX_LARGE_COMPILES,
     Math.max(1, Math.ceil(MIN_ROUND_MS / probe)),
