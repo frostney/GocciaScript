@@ -1,7 +1,7 @@
 program ValueChainTest;
 
 { Goccia.ValueChain against a plain list of the same operations, chosen by a seeded generator: append, take, drop the
-  last, truncate, split, put, find, read by index, and the walk, on chains of none to a few thousand values. The heap
+  last, truncate, split, put, find, and the walk, on chains of none to a few thousand values. The heap
   collects at every allocation and verifies itself (GCStress, GCVerify), so a segment that moves while another is
   made, or an old segment that forgets a young value, is caught at the allocation it happens at. }
 
@@ -65,7 +65,18 @@ begin
   Failed := True;
 end;
 
-{ the chain at root Slot holds the model's values, by count, by the walk, at both ends and by index }
+{ the place of the value at index I }
+function PlaceOf(Chain: TValue; I: Integer): TChainPos;
+begin
+  ChainFirst(Chain, Result);
+  while I > 0 do
+  begin
+    ChainNext(Result);
+    Dec(I);
+  end;
+end;
+
+{ the chain at root Slot holds the model's values, by count, by the walk and at both ends }
 procedure Compare(Seed, Slot: Integer; const M: TModel; const What: string);
 var At: TChainPos; Found: Boolean; I: Integer; C: TValue;
 begin
@@ -91,10 +102,8 @@ begin
   begin
     if IdOf(ChainAt(At)) <> M[High(M)] then Fail(Seed, What + ': the last');
     { the oldest value is found from the end through every segment, whose links back that checks }
-    if not ChainFindLast(C, ChainGet(C, 0), At) or (IdOf(ChainAt(At)) <> M[0]) then
+    if not ChainFindLast(C, ChainAt(PlaceOf(C, 0)), At) or (IdOf(ChainAt(At)) <> M[0]) then
       Fail(Seed, What + ': the oldest, looked for from the end');
-    I := Below(Length(M));
-    if IdOf(ChainGet(C, I)) <> M[I] then Fail(Seed, What + ': ChainGet');
   end;
 end;
 
@@ -181,7 +190,7 @@ begin
         begin
           V := Mark(Id);
           N := Below(Length(M));
-          ChainSet(RootAt(Slot), N, V);
+          ChainPut(PlaceOf(RootAt(Slot), N), V);
           M[N] := Id;
           Inc(Id);
           Compare(Seed, Slot, M, 'set');
@@ -193,7 +202,7 @@ begin
         V := VUndefined;
         if Below(2) = 0 then V := Mark(Id);
         N := Below(Length(M));
-        Rest := ChainGet(RootAt(Slot), N);
+        Rest := ChainAt(PlaceOf(RootAt(Slot), N));
         N := High(M);
         while M[N] <> IdOf(Rest) do Dec(N);
         if not ChainFindLast(RootAt(Slot), Rest, At) or (ChainAt(At) <> Rest) then Fail(Seed, 'find: not found')

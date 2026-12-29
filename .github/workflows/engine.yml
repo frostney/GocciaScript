@@ -941,6 +941,12 @@ jobs:
           timeout 60 build/late-modules-test
           GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=16 timeout 120 build/late-modules-test
 
+      - name: A list of thousands of waiting imports is gone through once (#3757)
+        run: |
+          scripts/engine/unit-fpc.sh runner \
+            -obuild/waiting-imports-test scripts/engine/waiting-imports-test.pas
+          timeout 120 build/waiting-imports-test
+
       - name: A provider package's download ends at the run's deadline
         run: |
           fixture=$(mktemp -d build/provider-deadline.XXXXXX)
