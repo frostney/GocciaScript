@@ -392,9 +392,11 @@ const
     '    // promiseState''s answer for a promise still pending: [0, undefined]'#10 +
     '    function isPending(state) { return state !== undefined && state[0] === 0; }'#10 +
     '    // the error the host throws when a run''s timers spend its limit (Goccia.HostAPI TimerLimitText)'#10 +
-    '    function isTimerLimit(e) {'#10 +
+    '    function isTimerLimit(e) { return isHostLimit(e, ''Timer limit reached: ''); }'#10 +
+    '    // whether e is an error the host makes when a limit ends what runs: its message starts with text'#10 +
+    '    function isHostLimit(e, text) {'#10 +
     '      if (!isError(e)) return false;'#10 +
-    '      try { return typeof e.message === ''string'' && StringPrototypeStartsWith(e.message, ''Timer limit reached: ''); }'#10 +
+    '      try { return typeof e.message === ''string'' && StringPrototypeStartsWith(e.message, text); }'#10 +
     '      catch { return false; }'#10 +
     '    }'#10 +
     '    function collectThrew(s, e) {'#10 +
@@ -937,11 +939,12 @@ const
     '    const isPendingError = (e) => WeakMapPrototypeGet(pendingErrors, e) === true;'#10 +
     '    // it is no failure wherever it ends up: Vitest 4.1.10 drops one that a timer, a job or an unhandled rejection left'#10 +
     '    if (shared && shared.timers) shared.timers.ignore(isPendingError);'#10 +
-    '    // the first rejection of the list with no handler, as [true, reason], or [false]'#10 +
-    '    function unhandledOf(list) {'#10 +
+    '    // the first rejection of the list with no handler, as [true, reason], or [false]. timedOut: a deadline ended what'#10 +
+    '    // left them, and the error it ended an async function with is that timeout again'#10 +
+    '    function unhandledOf(list, timedOut = false) {'#10 +
     '      return work.unhandled(promiseState === undefined || list.length === 0 ? list : filterList(list, (p) => {'#10 +
     '        const state = promiseState(p);'#10 +
-    '        return state === undefined || !isPendingError(state[1]);'#10 +
+    '        return state === undefined || !(isPendingError(state[1]) || timedOut && isHostLimit(state[1], ''Execution timed out after ''));'#10 +
     '      }));'#10 +
     '    }'#10 +
     '    function jobErrorsLeft() { return filterList(work.jobErrors(), (e) => !isPendingError(e)); }'#10 +
@@ -5112,7 +5115,7 @@ const
     '          // task.result shows the state and the errors; what the runner goes by is run''s, which no test reaches'#10 +
     '          const shown = context.task.result;'#10 +
     '          const setState = (state) => { run.state = state; setMember(shown, ''state'', state); };'#10 +
-    '          const hookArgs = [context, suiteTask(suite)];'#10 +
+    '          const hookArgs = [context];'#10 +
     '          const testMark = work ? work.mark() : 0;'#10 +
     '          // a test has a whole budget of virtual timers, its beforeEach hooks included (ADR 0347)'#10 +
     '          if (shared && shared.timers) { shared.timers.begin(); shared.timers.refill(); }'#10 +
@@ -5125,20 +5128,22 @@ const
     '          // except an assertion''s that the test or a soft matcher threw, whose expect call has counted (an assertion a'#10 +
     '          // hook throws counts again). expect.assertions reads only the calls of expect (assertionCount), not these'#10 +
     '          let otherFailures = 0;'#10 +
-    '          // ended: the test''s result is written; passedAtEnd: as a pass. A soft matcher''s failure can still come after'#10 +
+    '          // ended: the test''s result is written; passedAtEnd, skippedAtEnd: as a pass or a skip. A soft matcher''s failure can still come after'#10 +
     '          // that, from an expectation the test made (kept for afterAll or another test, or a rejection that settles'#10 +
     '          // later): until the file''s result is returned it fails the test there, as Vitest records it on the test'#10 +
     '          let ended = false, passedAtEnd = false, skippedAtEnd = false;'#10 +
     '          // causeText: a line of its own after the console line (causeLine)'#10 +
     '          // errors: what failed the test, for task.result.errors (errorsOf what was thrown, undefined being a value too)'#10 +
     '          const fail = (consoleText, detailText, counted, soft, causeText, errors = [new Error(consoleText)]) => {'#10 +
-    '            if (skippedAtEnd) return;'#10 +
+    '            // (what a body that a deadline ended throws later is no failure of its skipped test)'#10 +
+    '            if (skippedAtEnd && !soft) return;'#10 +
     '            const detail = detailText === undefined ? `${label}: ${consoleText}` : `${label}: ${detailText}`;'#10 +
     '            reportLine(`    \u274C ${item.name}${suiteName !== '''' ? '' in '' + suiteName : ''''}: ${consoleText}`);'#10 +
     '            if (causeText !== undefined) reportLine(`      Caused by: ${causeText}`);'#10 +
     '            endMessage();'#10 +
     '            if (ended) {'#10 +
     '              if (passedAtEnd) { result.passed--; result.failed++; passedAtEnd = false; }'#10 +
+    '              else if (skippedAtEnd) { result.skipped--; result.failed++; skippedAtEnd = false; }'#10 +
     '              append(result.failedTests, { name: detail, error: '''' });'#10 +
     '              if (!counted) result.assertions++;'#10 +
     '              return;'#10 +
@@ -5254,13 +5259,16 @@ const
     '                  timedOut = true;'#10 +
     '                  // what its body still waits on is no longer this test''s to fail'#10 +
     '                  waiter = null;'#10 +
-    '                  // its timers end with it, as the drain after a body that returned leaves none'#10 +
+    '                  // its timers end with it, as the drain after a body that returned leaves none. An exception one threw'#10 +
+    '                  // before the deadline is still the test''s'#10 +
+    '                  const threw = shared.timers ? shared.timers.takeError() : null;'#10 +
     '                  if (shared.timers) {'#10 +
     '                    shared.timers.interrupted(outer);'#10 +
     '                    shared.timers.abandon();'#10 +
     '                    shared.timers.refill();'#10 +
     '                  }'#10 +
     '                  fail(`Test exceeded per-test timeout of ${testTimeoutMs}ms`, `TIMEOUT after ${testTimeoutMs}ms`);'#10 +
+    '                  timerFailure(threw);'#10 +
     '                } else if (r[0] === ''threw'') {'#10 +
     '                  // an exception a timer of the test threw before its timers spent the limit comes first, as a stuck'#10 +
     '                  // test reports it (the host kept it for that: Goccia.HostAPI TimerBudgetSpent)'#10 +
@@ -5320,20 +5328,24 @@ const
     '          if (teardown.length > 0 || ran || hookFailed) await drainTimers();'#10 +
     '          if (hookFailed) abandonFailed();'#10 +
     '          // what the test left: a rejection with no handler, or a queued job that threw, fails it'#10 +
-    '          if (work) {'#10 +
+    '          const takeLeft = async () => {'#10 +
+    '            if (!work) return;'#10 +
     '            if (work.rejectionsPending()) await notifyRejections();'#10 +
-    '            const left = unhandledOf(work.take(testMark));'#10 +
+    '            const left = unhandledOf(work.take(testMark), timedOut);'#10 +
     '            const jobErrors = jobErrorsLeft();'#10 +
-    '            // a test that timed out already failed: its body''s promise, rejected by the expired deadline, is not'#10 +
-    '            // a second failure'#10 +
-    '            if (left[0] && !timedOut) {'#10 +
+    '            if (left[0]) {'#10 +
     '              const reason = describeRejection(left[1]);'#10 +
     '              leftFailure(left[1], ''Unhandled promise rejection: '' + reason, ''unhandled promise rejection: '' + reason);'#10 +
     '            } else if (jobErrors.length > 0)'#10 +
     '              leftFailure(jobErrors[0], ''Uncaught exception in a queued job: '' + describeThrown(jobErrors[0]));'#10 +
+    '          };'#10 +
+    '          await takeLeft();'#10 +
+    '          // a test that only what it left failed has its onTestFailed callbacks called then, and what they leave is its too'#10 +
+    '          if (run.state === ''fail'' && run.failed !== null && await runTestHooks(''failed'', () => false)) {'#10 +
+    '            await drainTimers();'#10 +
+    '            if (hookFailed) abandonFailed();'#10 +
+    '            await takeLeft();'#10 +
     '          }'#10 +
-    '          // a test that only what it left failed has its onTestFailed callbacks called then'#10 +
-    '          if (run.state === ''fail'' && run.failed !== null && await runTestHooks(''failed'', () => false)) await drainTimers();'#10 +
     '          softFailure = null;'#10 +
     '          inTest = false;'#10 +
     '          runningTest = null;'#10 +

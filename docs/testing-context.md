@@ -16,7 +16,7 @@
 | `test(name, fn)` | `(context)` |
 | `test.for(cases)(name, fn)` | `(case, context)` |
 | `test.each(rows)(name, fn)` | The row, without a context, as in Vitest |
-| `beforeEach(fn)`, `afterEach(fn)` | `(context, suite)`: the suite the test is in |
+| `beforeEach(fn)`, `afterEach(fn)` | `(context)` |
 | `beforeAll(fn)`, `afterAll(fn)` | `({}, suite)`: Vitest's first argument holds `test.extend` fixtures, so here it is empty |
 | `onTestFinished(fn)`, `onTestFailed(fn)` | `(context)` |
 | A cleanup that `beforeAll` or `beforeEach` returned | None |
@@ -44,7 +44,7 @@ The context is a function, as Vitest's is, so a test written for a `done` callba
 | `skip(note)`, `skip(condition, note)` | Skips this test; nothing when `condition` is `false` |
 | `task` | The test: `type` (`"test"`), `name`, `fullTestName` (the suites' names and its own, joined by ` > `), `suite`, `mode`, `meta` (an empty object to write on) and `result` |
 
-`task.result.state` is `"run"` while the test runs, and `"pass"`, `"fail"` or `"skip"` in the hooks after it. `task.result.errors` lists what failed the test so far, and is `undefined` until something has. `task.suite` and a hook's `suite` have `type` (`"suite"`), `name`, `fullTestName`, `suite` (the one around it), `mode` and `meta`. A test outside every `describe` has no `task.suite`, and its hooks get a suite with an empty name.
+`task.result.state` is `"run"` while the test runs, and `"pass"`, `"fail"` or `"skip"` in the hooks after it. `task.result.errors` lists what failed the test so far, and is `undefined` until something has. `task.suite` and the `suite` of a `beforeAll` or `afterAll` hook have `type` (`"suite"`), `name`, `fullTestName`, `suite` (the one around it), `mode` and `meta`. A test outside every `describe` has no `task.suite`; the file's own `beforeAll` and `afterAll` hooks get a suite with an empty name.
 
 ## Callbacks of one test
 
@@ -67,6 +67,7 @@ test("needs a display", ({ skip }) => {
 - Its `afterEach` hooks, cleanups and `onTestFinished` callbacks run. When a `beforeEach` hook skips, the later ones and the body do not run.
 - A test that is skipped is not a failed one, whatever failed before or after `skip` was called, and also when the test caught what `skip` threw. A failure that came first is still printed.
 - Its external snapshots are kept.
+- A soft assertion of the skipped test that fails after the test has ended makes it a failed test.
 - An exception from a timer or a queued job, or a rejection with no handler, that the skipped test left behind fails the file, as it does in Vitest. The error `skip` itself throws never does, whoever is left with it.
 - A hook that skips has not failed, so the timers it started run.
 

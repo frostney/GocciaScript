@@ -340,6 +340,22 @@ describe("onTestFailed observation", () => {
   });
 });
 
+describe("a test's hooks and callbacks get the context alone", () => {
+  const counts = [];
+  const counted = (...given) => {
+    counts.push(`${given.length} ${typeof given[0].skip}`);
+  };
+  beforeEach(counted);
+  afterEach(counted);
+  test("in a suite", (...given) => {
+    counted(...given);
+    onTestFinished(counted);
+  });
+  test("each counted one", () => {
+    expect(counts).toEqual(Array.from({ length: 5 }, () => "1 function"));
+  });
+});
+
 describe("a context kept after its test", () => {
   let kept;
   test("keeps it", (context) => {

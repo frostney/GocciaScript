@@ -11702,6 +11702,13 @@ let kept, soft;
 test("ended", (context) => { kept = context; soft = expect.soft(1); });
 test("later", () => { try { kept.skip(); } catch {} soft.toBe(2); });
 `), 1, [1, 1, 0, 0], ['Test "ended": Expected 1 to be 2']);
+    // nor does skip hide what a soft assertion of its test finds later (Vitest reports that only when it has not sent
+    // the test's result yet)
+    check("a late failure of a skipped test", run("late-soft.test.js", `
+let soft, settle;
+test("skipped", ({ skip }) => { soft = expect.soft(1); expect.soft(new Promise((resolve) => { settle = resolve; })).resolves.toBe(4); skip(); });
+test("later", async () => { soft.toBe(2); settle(3); });
+`), 1, [1, 1, 0, 0], ['Test "skipped": Expected 1 to be 2', 'Test "skipped": Expected 3 to be 4']);
 
     // the snapshots of a test that is skipped this time are not obsolete
     const snapshots = (skips: boolean) => `
@@ -11728,6 +11735,27 @@ test("log", () => { expect(seen).toEqual(["deadline 1", "stuck 1"]); });
       'Test "stuck": Test did not finish: it waits on work that never comes',
     ]);
 
+    // what such a test left before the deadline or in a callback fails the file when it is skipped, and the error that
+    // the deadline ended its async functions with does not
+    check("skipped tests that did not end", run("late-left.test.js", `
+${spin}
+const skipped = (name, body) => test(name, async (context) => { context.onTestFailed(() => context.skip()); await body(context); });
+skipped("rejection", () => { Promise.reject(new Error("left before the deadline")); spin(); });
+skipped("timer", () => new Promise(() => { setTimeout(() => { throw new Error("thrown before the deadline"); }, 1); setTimeout(spin, 2); }));
+skipped("callback", ({ onTestFailed }) => { onTestFailed(() => { Promise.reject(new Error("left by a callback")); }); spin(); });
+skipped("stuck", () => { Promise.reject(new Error("left before the wait")); return new Promise(() => {}); });
+skipped("awaited", async () => { await null; spin(); });
+skipped("not awaited", () => { (async () => { await null; spin(); })(); return new Promise(() => {}); });
+skipped("job", () => { Promise.resolve().then(spin); return new Promise(() => {}); });
+test("next", () => {});
+`, ["--test-timeout=200"]), 1, [1, 0, 7, 4], ["left before the deadline", "thrown before the deadline", "left by a callback", "left before the wait"].map((text) => `Uncaught exception outside a test: Error: ${text}`));
+    // (the timeout stays the failure of a test that is not skipped)
+    check("a test that left an error and did not end", run("late-failed.test.js", `
+${spin}
+test("both", () => { Promise.reject(new Error("left")); spin(); });
+test("next", () => {});
+`, ["--test-timeout=200"]), 1, [1, 1, 0, 0], ['Test "both": TIMEOUT after 200ms']);
+
     // onTestFailed runs for a test that only what it left failed
     check("a failure after the test", run("after.test.js", `
 const seen = [];
@@ -11738,6 +11766,22 @@ test("log", () => { expect(seen).toEqual(["timer", "rejection"]); });
 `), 1, [2, 2, 0, 0], [
       'Test "timer": uncaught exception in a timer callback: Error: late',
       'Test "rejection": unhandled promise rejection: Error: left',
+    ]);
+
+    // what such callbacks leave is their test's too, not the next one's
+    check("what a late callback left", run("after-left.test.js", `
+const late = (name, callback) => test(name, ({ onTestFailed }) => { onTestFailed(callback); Promise.reject(new Error("left by " + name)); });
+late("job", () => { queueMicrotask(() => { throw new Error("no"); }); });
+test("innocent", () => {});
+late("rejection", () => { Promise.reject(new Error("no")); });
+test("innocent too", () => {});
+late("skip", (context) => { Promise.reject(new Error("left by its callback")); context.skip(); });
+test("innocent as well", () => {});
+`), 1, [3, 2, 1, 2], [
+      'Test "job": unhandled promise rejection: Error: left by job',
+      'Test "rejection": unhandled promise rejection: Error: left by rejection',
+      "Uncaught exception outside a test: Error: left by skip",
+      "Uncaught exception outside a test: Error: left by its callback",
     ]);
 
     // what a test does to its context or task changes no other's report
