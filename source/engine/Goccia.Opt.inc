@@ -1805,22 +1805,29 @@ begin
   V := OMap[R];
   { a register with R's value number already held as a number (a reused get's copy and the get it copies): that
     (neither captured: only an embedded call writes one today, renewing every number, but an inlined upvalue store
-    would write it without a new one). Held as K, or as an int when K is a double: a double asked for as an int
-    would take ToInt32 below with no guard, where unboxing R checks the speculation }
-  if (V < 0) and (Length(OValId) = ORegs) then
+    would write it without a new one). Of the kind R is speculated to have, which the kinds pass holds it as from
+    here (an int converted for a double): another kind would reach what was compiled for that one unchecked, where
+    unboxing R checks it }
+  SK := vkNone;
+  if V < 0 then
+  begin
+    SK := OSpecR(OCurPC, R);
+    OHeldTag[R] := False;
+  end;
+  if (SK <> vkNone) and (Length(OValId) = ORegs) then
     for R2 := 0 to ORegs - 1 do
       if (R2 <> R) and (OValId[R2] = OValId[R]) and (OMap[R2] >= 0) and
-         ((ON[OMap[R2]].Kind = K) or ((ON[OMap[R2]].Kind = vkInt) and (K = vkDbl))) and (K in [vkInt, vkDbl]) and
+         ((ON[OMap[R2]].Kind = SK) or ((ON[OMap[R2]].Kind = vkInt) and (SK = vkDbl))) and
          not OCaptured[R] and not OCaptured[R2] then
       begin
         V := OMap[R2];
+        if ON[V].Kind <> SK then V := OEmitNode(B, onI2D, vkDbl, V, -1, 0);
         OMap[R] := V;
         Break;
       end;
   if V < 0 then
   begin
     { a tagged register read as a number: unboxed (checked against the speculation), then held as that }
-    SK := OSpecR(OCurPC, R);
     if SK = vkNone then begin OFail := True; Exit(0); end;
     V := OEmitNode(B, onUnbox, SK, -1, -1, R);
     OGuard(V, OCurPC);

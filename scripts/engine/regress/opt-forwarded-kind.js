@@ -14,6 +14,26 @@ function sum(n) { let s = 0; for (let i = 0; i < n; i++) { u = i > 2; const v = 
 function less(n) { let s = 0; for (let i = 0; i < n; i++) { u = i > 2; if (u < 1) s++; } return s; }
 function round(n) { let s = 0; for (let i = 0; i < n; i++) { u = i > 2; s += Math.floor(u); } return s; }
 const array = [10, 11, 12, 13, 14, 15, 16, 17], make = [n => new Float64Array(n), n => new Int32Array(n), n => Array(n).fill(0)];
+// (what a register was taken for ends when other code writes it, here a read that the loop leaves to the baseline, and
+// a number shared by two registers is of the kind each one's code expects: the product is past 32 bits and no index)
+function rewritten(o, y, n) {
+  let wrong = 0, t;
+  for (let i = 0; i < n; i++) { u = i; t = u; t = o[i & 7].v; const w = t & 1; if (array[t * y] !== undefined) wrong++; }
+  return wrong;
+}
+const doubles = new Float64Array(2);
+function shared(o, y, n) {
+  let wrong = 0, d = 0;
+  for (let i = 0; i < n; i++) { const w = o[i & 7].v, t = w; d += w * 1.5; doubles[0] = t; if (array[t * y] !== undefined) wrong++; }
+  return wrong;
+}
+const shapes = v => [{ v }, { a: 1, v }, { b: 1, v }, { c: 1, v }, { d: 1, v }, { e: 1, v }, { f: 1, v }, { g: 1, v }];
+const ones = shapes(1), large = shapes(65536);
+for (const [f, y] of [[rewritten, 1.5], [shared, 9]]) {
+  for (let k = 0; k < 5; k++) f(ones, y, 4);
+  for (let k = 0; k < 3; k++) f(ones, y === 9 ? 9 : 1, 300);
+  for (let k = 0; k < 30; k++) check(f.name, f(large, 65536, 300), 0);
+}
 // (functions of their own: once compiled for an index that can be a double, a loop checks it)
 for (let k = 0; k < 3000; k++) {
   check('read', read(array, 2), 17);
