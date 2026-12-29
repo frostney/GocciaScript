@@ -13632,7 +13632,11 @@ LReload:
           { a suspended generator with the intrinsic next: resumed in this Execute (Kind 4) }
           if (O^.OKind = okGenerator) and (O^.OFlags <= 1) and (R[B + 1] = GenNextFn) and not MultiRealmAny then
           begin
-            if not XGenInline(VB, Fr^.Base + A) then goto LThrow;
+            if not XGenInline(VB, Fr^.Base + A) then
+            begin
+              R[B] := VUndefined;   { no room for its frame: a next() that throws, as below }
+              goto LThrow;
+            end;
             goto LReload;
           end;
           if not IteratorStepRec(VB, R[B + 1], V, Done) then

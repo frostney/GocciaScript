@@ -189,6 +189,16 @@ for f in gen-create-direct opt-virtual-object; do
 done
 STEP
 
+# A for-of's step with no room on the value stack for its generator throws a RangeError and leaves the generator
+# suspended. The interpreter closed the generator as well (#3888), which its last check sees.
+step "A for-of step that runs out of stack leaves its generator suspended in every tier" <<'STEP'
+for tier in GOCCIA_JIT=0 GOCCIA_JIT_HOT= GOCCIA_JIT_HOT=1; do
+  out=$(env $tier build/engine/goccia scripts/engine/regress/jit-gen-direct-step.js 2>&1) || true
+  printf '%s: %s\n' "$tier" "$(printf '%s\n' "$out" | tail -1)"
+  test "$(printf '%s\n' "$out" | tail -1)" = ok || { printf '%s\n' "$out"; exit 1; }
+done
+STEP
+
 # ErrorType compared its unrooted Parent parameter to ErrorProto after allocating, skipping SetProto when
 # ErrorProto moved mid-call (RangeError at 16 KB, AggregateError at 17 KB, a ShadowRealm's AggregateError at 32 KB;
 # #2738), and ErrProto_ToString held the coerced name string unrooted across message.toString(). At 16, 17 and
