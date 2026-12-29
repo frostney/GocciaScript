@@ -670,7 +670,7 @@ test("uses the mocked rate", () => {
 });
 ```
 
-Hoisting works by a pre-pass over the entry test file: before any import is linked, each `vi.mock` specifier is resolved to its absolute address and a generated module is injected into the loader's virtual-module registry, which resolves ahead of files on disk. The factory is inlined into that generated module verbatim, so it runs in its own module scope, lazily, the first time something imports the mocked module. The module is compiled under the test file's name with the factory at the line and column it was written at, so an error it throws points into the test file, and it adds nothing to the file's coverage. One limit: inside a factory that holds a JSX element, a location after the element is off by what its transform changed: by lines after an element over several lines, by columns after one on the same line.
+Hoisting works by a pre-pass over the entry test file: before any import is linked, each `vi.mock` specifier is resolved to its absolute address, from the test file's real path as its imports are ([ADR 0199](adr/0199-import-meta-and-script-imports-follow-the-real-path.md)), and a generated module is injected into the loader's virtual-module registry, which resolves ahead of files on disk. The factory is inlined into that generated module verbatim, so it runs in its own module scope, lazily, the first time something imports the mocked module. The module is compiled under the test file's name with the factory at the line and column it was written at, so an error it throws points into the test file, and it adds nothing to the file's coverage. One limit: inside a factory that holds a JSX element, a location after the element is off by what its transform changed: by lines after an element over several lines, by columns after one on the same line.
 
 Three Vitest behaviors follow from that structure rather than from emulation:
 
@@ -687,7 +687,7 @@ Three Vitest behaviors follow from that structure rather than from emulation:
 - **Isolation is per file.** The runner builds a fresh engine, module loader, and virtual-module registry per test file, so a mock cannot reach another file.
 - **A nested `vi.mock` still hoists, wherever it is written.** The hoister walks the whole file, so a call inside an `if`, a block, a function body, a `test()` callback, a call *callee*, a conditional, an array element, an object property, a class method, or a class static block is hoisted and applied — and a warning is written to stderr naming the file and specifier. This matches Vitest, which walks the whole AST, hoists nested calls, warns, and documents that it will become an error in a future version. Move such a call to the top level.
 
-Matching is by **resolved address**, so a consumer that spells the same file differently still gets the mock, and a mock applies to code under test and to the test file's own import as one shared instance.
+Matching is by **file**: a consumer that names it differently, through a symbolic link or a Windows short name too, still gets the mock, and a mock applies to code under test and to the test file's own import as one shared instance.
 
 #### `vi.mock` — what is not supported
 
