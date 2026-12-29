@@ -188,10 +188,13 @@ function SendSocketBytes(const ASocket: TSocket; const ABuffer: Pointer;
   const ALength: Integer): Integer; inline;
 {$IFDEF UNIX}
 const
+  { MSG_NOSIGNAL in sys/socket.h. FPC 3.2.2 has none for Darwin, and
+    FreeBSD's value for the other BSDs. }
   {$IFDEF DARWIN}
-  SendFlags = $80000; { MSG_NOSIGNAL in sys/socket.h, missing in FPC 3.2.2 }
+  SendFlags = $80000;
   {$ELSE}
-  SendFlags = {$IFDEF LINUX}MSG_NOSIGNAL{$ELSE}0{$ENDIF};
+  SendFlags = {$IF DEFINED(OPENBSD) OR DEFINED(NETBSD) OR DEFINED(DRAGONFLY)}
+    $400{$ELSE}MSG_NOSIGNAL{$ENDIF};
   {$ENDIF}
 {$ENDIF}
 begin

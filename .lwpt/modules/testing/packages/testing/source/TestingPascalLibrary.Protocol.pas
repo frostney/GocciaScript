@@ -29,10 +29,10 @@ uses
 
 {$IFDEF UNIX}
 function CUnsetEnvironmentVariable(AName: PAnsiChar): LongInt; cdecl;
-  {$IFDEF LINUX}
-  external 'c' name 'unsetenv';
-  {$ELSE}
+  {$IFDEF DARWIN}
   external name 'unsetenv';
+  {$ELSE}
+  external 'c' name 'unsetenv';
   {$ENDIF}
 
 { The runtime passes children the array that the process started with. The C

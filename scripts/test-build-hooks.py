@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 REPO = Path(__file__).resolve().parents[1]
 FPC = shutil.which("fpc")
@@ -128,28 +129,46 @@ with tempfile.TemporaryDirectory(prefix="goccia-hooks-") as directory:
     # The prelude snapshot, from a recorder that writes Goccia.Snapshot's magic number and then its entries.
     snapshot = compiled("scripts/hooks/prelude-snapshot.pas")
     recorded = root / "recorded.json"
+    include = root / "build/snapshots/runner/Goccia.PreludeSnapshot.inc"
     recorder = script(root / "recorder", f"""
 import json, os, pathlib, struct, sys
-pathlib.Path({str(recorded)!r}).write_text(json.dumps([sys.argv[1:], os.environ['GOCCIA_NO_SNAPSHOT']]))
+seen = [os.listdir({str(include.parent)!r}), os.path.dirname(os.environ['GOCCIA_SNAPSHOT_OUT'])]
+pathlib.Path({str(recorded)!r}).write_text(json.dumps([sys.argv[1:], os.environ['GOCCIA_NO_SNAPSHOT'], seen]))
 data = struct.pack('<I', 0x33533247)
 for name in ['<goccia:vitest>'] + (['<goccia:sandbox>'] if '--sandbox' in sys.argv else []):
     data += struct.pack('<i', len(name)) + name.encode('utf-16-le') + struct.pack('<Qi', 0, 2) + b'ab'
 pathlib.Path(os.environ['GOCCIA_SNAPSHOT_OUT']).write_bytes(data)
+pathlib.Path(sys.argv[-1]).with_suffix('.gbc').write_bytes(b'as the bundler does')
 """)
-    include = root / "build/snapshots/runner/Goccia.PreludeSnapshot.inc"
     required = ["--require=<goccia:sandbox>", "--require=<goccia:vitest>"]
     run(snapshot, recorder, include.parent, "--sandbox", *required)
-    arguments, without_snapshot = json.loads(recorded.read_text())
+    arguments, without_snapshot, seen = json.loads(recorded.read_text())
     assert arguments[0] == "--sandbox" and len(arguments) == 2 and without_snapshot == "1", arguments
     assert "GocciaPreludeSnapshotSize = " in include.read_text()
     assert [entry.name for entry in include.parent.iterdir()] == [include.name]
     os.utime(include, (1, 1))
     run(snapshot, recorder, include.parent, "--sandbox", *required)
     assert include.stat().st_mtime == 1
+    # The directory never holds a file but the include: a program built beside this one, with the same snapshot, has every
+    # file in it as an input, and lwpt refuses a build whose inputs change (#3770).
+    for listed, beside in (seen, json.loads(recorded.read_text())[2]):
+        assert set(listed) <= {include.name} and Path(beside).resolve() == include.parent.parent.resolve(), (listed, beside)
+    assert [entry.name for entry in include.parent.parent.iterdir()] == [include.parent.name]
+    shared = {}
+    for name, entry in tomllib.loads((REPO / "lwpt.toml").read_text(encoding="utf-8"))["build"].items():
+        # source/generated is an input of every entry, so what writes there runs before all of them, in [prebuild]
+        assert set(entry.get("prebuild", {})) <= {"snapshot"}, (name, entry["prebuild"])
+        if "snapshot" in entry.get("prebuild", {}):
+            _, program, directory, *options = entry["prebuild"]["snapshot"]["args"]
+            assert not any(directory in option for option in options), (name, "writes into its snapshot", options)
+            # nor does the include change under a program: all that write it run one recorder with the same options
+            assert shared.setdefault(directory, (program, options)) == (program, options), (name, shared[directory])
+    assert len(shared) > 1
     # A prelude it must hold and does not stops the build (#2860), as does a recorder that fails.
     assert "has no <goccia:sandbox> entry" in run(snapshot, recorder, include.parent, *required, success=False).stderr
     failing = script(root / "failing", "import sys\nsys.exit(3)\n")
     assert "failed (exit 3)" in run(snapshot, failing, include.parent, success=False).stderr
+    assert [entry.name for entry in include.parent.parent.iterdir()] == [include.parent.name]
     # Hooks of several programs start at once and make the same parent directories (#3035).
     for attempt in range(20):
         started = [subprocess.Popen([str(snapshot), str(recorder), f"race-{attempt}/snapshots/{number}"], cwd=root,

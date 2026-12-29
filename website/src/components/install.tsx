@@ -10,6 +10,7 @@ import {
   SystemChoice,
   SystemCommands,
 } from "@/components/install-panels";
+import { LatestRelease } from "@/components/latest-release";
 import {
   PageHead,
   PageSection,
@@ -18,7 +19,6 @@ import {
   TextLink,
 } from "@/components/page-section";
 import type { ReleaseInfo } from "@/lib/github";
-import { versionText } from "@/lib/home";
 import {
   DOWNLOADS,
   downloads,
@@ -47,7 +47,7 @@ export function Install({ release }: { release: ReleaseInfo | null }) {
             </>
           }
         >
-          <Text color="secondary">{versionText(release)}</Text>
+          <LatestRelease release={release} />
         </InstallWays>
       </Section>
 
