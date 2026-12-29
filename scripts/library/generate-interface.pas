@@ -546,7 +546,7 @@ begin
     if Unbuilt <> nil then
     begin
       Output.Add('/* This library is not finished. It has the functions that GOCCIA_FUNCTIONS lists at the end of this file, and a');
-      Output.Add('   program that calls another one does not link. Its file has no number in its name yet. */');
+      Output.Add('   program that calls another one does not link. */');
       Output.Add('');
     end;
     Output.Add('#ifndef GOCCIA_H');

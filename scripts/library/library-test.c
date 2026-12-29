@@ -2,13 +2,14 @@
 
    One source, built twice by library-test.sh: with LINKED the system loads the library as the program starts, without
    it the program loads it with dlopen or LoadLibrary, and then unloads it too. Each case in CASES runs in both
-   builds, except the one that unloads the library and, on Linux, the one that loads it in a thread that ends. A failed check ends the program at once with status 1 and a message
-   that names the case and says what was expected and what came instead.
+   builds, except those under `#ifndef LINKED`, which load or unload the library themselves. A failed check ends the
+   program at once with status 1 and a message that names the case and says what was expected and what came instead.
 
    To add a case: write a `static void name(void)` that uses `lib` and the helpers below, and put it in CASES. `library-test-loaded
    <library> --case <n>` runs the one at place n of it, from 0 on, and ends with status 2 when there is none. */
 
 #define _GNU_SOURCE
+#include <errno.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -19,10 +20,13 @@
 #include <time.h>
 #include <unistd.h>
 #ifdef _WIN32
+#include <winsock2.h>
 #include <windows.h>
 #include <psapi.h>
 #else
+#include <arpa/inet.h>
 #include <dlfcn.h>
+#include <sys/socket.h>
 #endif
 #if defined(__APPLE__)
 #include <mach/mach.h>
@@ -30,6 +34,7 @@
 #elif defined(__linux__)
 #include <fcntl.h>
 #include <malloc.h>
+#include <netdb.h>
 #include <sys/mman.h>
 #endif
 
@@ -92,9 +97,7 @@ static void load(const char *path) {
 #undef FIND
 }
 
-static void unload(void) {
-  goccia_status status = lib.goccia_shutdown();
-  if (status != GOCCIA_OK) fail("goccia_shutdown returned %d", status);
+static void drop_library(void) {
 #ifdef _WIN32
   if (!FreeLibrary((HMODULE)handle)) fail("FreeLibrary: error %lu", GetLastError());
 #else
@@ -102,6 +105,12 @@ static void unload(void) {
 #endif
   handle = NULL;
   memset(&lib, 0, sizeof lib);
+}
+
+static void unload(void) {
+  goccia_status status = lib.goccia_shutdown();
+  if (status != GOCCIA_OK) fail("goccia_shutdown returned %d", status);
+  drop_library();
 }
 #endif
 
@@ -2401,6 +2410,180 @@ static void use_time_limit(void) {
   destroy(engine);
 }
 
+/* a server of this machine's that takes connections and never answers */
+#ifdef _WIN32
+typedef SOCKET server;
+#define NO_SERVER INVALID_SOCKET
+#else
+typedef int server;
+#define NO_SERVER (-1)
+#define closesocket close
+#endif
+
+static server listen_silently(unsigned *port) {
+  struct sockaddr_in address;
+#ifdef _WIN32
+  int length = sizeof address;
+  static int started;
+  WSADATA data;
+  if (!started++ && WSAStartup(MAKEWORD(2, 2), &data) != 0) fail("WSAStartup");
+#else
+  socklen_t length = sizeof address;
+#endif
+  server s = socket(AF_INET, SOCK_STREAM, 0);
+  memset(&address, 0, sizeof address);
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  if (s == NO_SERVER || bind(s, (struct sockaddr *)&address, sizeof address) != 0 || listen(s, 16) != 0 ||
+      getsockname(s, (struct sockaddr *)&address, &length) != 0)
+    fail("cannot listen on this machine");
+  *port = ntohs(address.sin_port);
+  return s;
+}
+
+enum { REQUESTS = 4 };
+
+/* the server's side of the requests that an engine left: open, so that no request ends by itself */
+struct left_work {
+  server silent, connections[REQUESTS];
+};
+
+/* an engine that is freed with timers set, a time limit that ran and requests on the network */
+static struct left_work leave_work_behind(void) {
+  char text[400];
+  unsigned port;
+  struct left_work left = {listen_silently(&port), {0}};
+  goccia_config *config;
+  goccia_engine engine;
+  int i;
+  WORKS(goccia_config_new, &config);
+  WORKS(goccia_config_set_time_limit, config, 60000);
+  snprintf(text, sizeof text, "127.0.0.1:%u", port);
+  WORKS(goccia_config_allow, config, GOCCIA_CAPABILITY_NET, text, GOCCIA_NUL_TERMINATED);
+  engine = create_with(config);
+  snprintf(text, sizeof text,
+           "globalThis.ended = 0; setTimeout(() => ended++, 1e8); setInterval(() => ended++, 1e7);"
+           "for (let i = 0; i < %d; i++) fetch('http://127.0.0.1:%u/').finally(() => ended++).catch(() => {});",
+           REQUESTS, port);
+  lib.goccia_unref(evaluate(engine, text));
+  WORKS(goccia_run_pending, engine, 1);
+  /* each request has its connection, and waits for the answer */
+  for (i = 0; i < REQUESTS; i++)
+    if ((left.connections[i] = accept(left.silent, NULL, NULL)) == NO_SERVER) fail("no request came");
+  lib.goccia_unref(evaluate(engine, "if (ended) throw ended"));
+  destroy(engine);
+  return left;
+}
+
+static void close_server(struct left_work left) {
+  int i;
+  for (i = 0; i < REQUESTS; i++) closesocket(left.connections[i]);
+  closesocket(left.silent);
+}
+
+/* the process's threads, 0 where the system adds some of its own */
+static int count_threads(void) {
+#if defined(__APPLE__)
+  thread_act_array_t list;
+  mach_msg_type_number_t count, i;
+  if (task_threads(mach_task_self(), &list, &count) != KERN_SUCCESS) fail("task_threads");
+  for (i = 0; i < count; i++) mach_port_deallocate(mach_task_self(), list[i]);
+  vm_deallocate(mach_task_self(), (vm_address_t)list, count * sizeof *list);
+  return (int)count;
+#elif defined(__linux__)
+  char line[200];
+  int count = 0;
+  FILE *file = fopen("/proc/self/status", "r");
+  while (file && fgets(line, sizeof line, file))
+    if (sscanf(line, "Threads: %d", &count) == 1) break;
+  if (!count) fail("cannot read /proc/self/status");
+  fclose(file);
+  return count;
+#else
+  return 0;
+#endif
+}
+
+/* a thread that was joined can be in the system's count for a moment */
+static void expect_threads(int before) {
+  int after, i;
+  for (i = 0; (after = count_threads()) > before && i < 200; i++) nap(10);
+  if (after > before) fail("goccia_shutdown left %d threads of %d", after - before, after);
+}
+
+static void shut_down_with_work_left(void) {
+  struct left_work left;
+  int before;
+  if (lib.goccia_shutdown() != GOCCIA_OK) fail("goccia_shutdown failed");
+  before = count_threads();
+  left = leave_work_behind();
+  if (lib.goccia_shutdown() != GOCCIA_OK) fail("goccia_shutdown failed after requests");
+  expect_threads(before);
+  close_server(left);
+}
+
+#ifdef __linux__
+/* a name server that does not answer: the library's lookups come here, because the system takes a function that the
+   program exports before the C library's own. One of silent.example waits until the program lets it go */
+static struct {
+  pthread_mutex_t lock;
+  pthread_cond_t changed;
+  int waiting, over;
+} lookup = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0};
+
+int getaddrinfo(const char *restrict name, const char *restrict service, const struct addrinfo *restrict hints,
+                struct addrinfo **restrict result) {
+  int (*next)(const char *, const char *, const struct addrinfo *, struct addrinfo **);
+  if (!name || strcmp(name, "silent.example") != 0) {
+    *(void **)&next = dlsym(RTLD_NEXT, "getaddrinfo");
+    return next(name, service, hints, result);
+  }
+  THREADS(pthread_mutex_lock(&lookup.lock));
+  lookup.waiting++;
+  THREADS(pthread_cond_broadcast(&lookup.changed));
+  while (!lookup.over) THREADS(pthread_cond_wait(&lookup.changed, &lookup.lock));
+  THREADS(pthread_mutex_unlock(&lookup.lock));
+  return EAI_AGAIN;
+}
+
+static void *end_lookups_later(void *unused) {
+  (void)unused;
+  nap(500);
+  THREADS(pthread_mutex_lock(&lookup.lock));
+  lookup.over = 1;
+  THREADS(pthread_cond_broadcast(&lookup.changed));
+  THREADS(pthread_mutex_unlock(&lookup.lock));
+  return NULL;
+}
+
+/* goccia_shutdown waits as long as the system takes for a lookup: its thread runs the library's code afterwards */
+static void shut_down_during_a_lookup(void) {
+  goccia_config *config;
+  goccia_engine engine;
+  pthread_t thread;
+  int before, over;
+  if (lib.goccia_shutdown() != GOCCIA_OK) fail("goccia_shutdown failed");
+  before = count_threads();
+  lookup.waiting = lookup.over = 0;
+  WORKS(goccia_config_new, &config);
+  WORKS(goccia_config_allow, config, GOCCIA_CAPABILITY_NET, "silent.example", GOCCIA_NUL_TERMINATED);
+  engine = create_with(config);
+  lib.goccia_unref(evaluate(engine, "fetch('http://silent.example/').catch(() => {})"));
+  THREADS(pthread_mutex_lock(&lookup.lock));
+  while (!lookup.waiting) THREADS(pthread_cond_wait(&lookup.changed, &lookup.lock));
+  THREADS(pthread_mutex_unlock(&lookup.lock));
+  destroy(engine);
+  start(&thread, end_lookups_later, NULL);
+  if (lib.goccia_shutdown() != GOCCIA_OK) fail("goccia_shutdown failed");
+  THREADS(pthread_mutex_lock(&lookup.lock));
+  over = lookup.over;
+  THREADS(pthread_mutex_unlock(&lookup.lock));
+  if (!over) fail("goccia_shutdown did not wait for a name lookup");
+  THREADS(pthread_join(thread, NULL));
+  expect_threads(before);
+}
+#endif
+
 static void shut_down_and_use_again(void) {
   int i;
   for (i = 0; i < 3; i++) {
@@ -2408,6 +2591,7 @@ static void shut_down_and_use_again(void) {
     if (lib.goccia_shutdown() != GOCCIA_OK) fail("goccia_shutdown failed");
   }
   if (lib.goccia_shutdown() != GOCCIA_OK) fail("a second goccia_shutdown failed");
+  for (i = 0; i < 3; i++) shut_down_with_work_left();
 }
 
 static void engine_on_this_thread(void) { use_engine_once(NULL); }
@@ -2484,6 +2668,100 @@ static void unload_and_load_again(void) {
   end_pool();
 }
 
+static void load_and_leave_work(void) {
+  struct left_work left;
+  load(library_path);
+  left = leave_work_behind();
+  unload();
+  close_server(left);
+}
+
+static void unload_with_work_left(void) {
+  unload();
+  expect_steady("unloading the library with timers and requests left", load_and_leave_work, NULL, 2, 8, 8192);
+  load(library_path);
+}
+
+static int is_loaded(const char *path) {
+#ifdef _WIN32
+  return GetModuleHandleA(path) != NULL;
+#else
+  void *found = dlopen(path, RTLD_NOW | RTLD_NOLOAD);
+  if (found) dlclose(found);
+  return found != NULL;
+#endif
+}
+
+/* a program that forgets goccia_shutdown: the library stays for its threads */
+static void unload_without_shutting_down(void) {
+  struct left_work left = leave_work_behind();
+  drop_library();
+  if (!is_loaded(library_path)) fail("the library left its threads without their code");
+  nap(200);
+  load(library_path);
+  use_engine_once(NULL);
+  unload();
+#ifndef __APPLE__
+  /* macOS keeps every library that has thread variables */
+  if (is_loaded(library_path)) fail("the library is still there after goccia_shutdown");
+#endif
+  load(library_path);
+  close_server(left);
+}
+
+#ifndef _WIN32
+/* the program loads the library by a path from its directory, and is in another one when the first engine comes */
+static void loaded_by_a_relative_path(void) {
+  char directory[4096], before[4096], *name;
+  if (!realpath(library_path, directory) || !(name = strrchr(directory, '/')) || !getcwd(before, sizeof before))
+    fail("no path of the library: %s", strerror(errno));
+  *name++ = 0;
+  unload();
+  memmove(name + 2, name, strlen(name) + 1);
+  memcpy(name, "./", 2);
+  if (chdir(directory) != 0) fail("chdir: %s", strerror(errno));
+  load(name);
+  if (chdir("/") != 0) fail("chdir: %s", strerror(errno));
+  use_engine_once(NULL);
+  drop_library();
+  if (chdir(before) != 0) fail("chdir: %s", strerror(errno));
+  if (!is_loaded(library_path)) fail("the library left its threads without their code");
+  load(library_path);
+  if (lib.goccia_shutdown() != GOCCIA_OK) fail("goccia_shutdown failed");
+}
+#endif
+
+#ifdef _WIN32
+/* the library's own ICU is the one beside it. This program is in another directory, where the system looks first.
+   scripts/fetch-windows-icu.sh puts it there, and without it there is nothing to check */
+static void icu_beside_the_library(void) {
+  char pattern[MAX_PATH], path[MAX_PATH];
+  WIN32_FIND_DATAA found;
+  HANDLE search;
+  HMODULE loaded;
+  size_t directory = strlen(library_path);
+  goccia_engine engine;
+  while (directory && !strchr("/\\", library_path[directory - 1])) directory--;
+  snprintf(pattern, sizeof pattern, "%.*sicuin*.dll", (int)directory, library_path);
+  search = FindFirstFileA(pattern, &found);
+  if (search == INVALID_HANDLE_VALUE) {
+    printf("  no ICU beside the library\n");
+    return;
+  }
+  FindClose(search);
+  engine = create();
+  expect(engine, GOCCIA_OK, "new Intl.NumberFormat('de').format(1234.5)", "1.234,5");
+  if (!(loaded = GetModuleHandleA(found.cFileName))) fail("%s was not loaded", found.cFileName);
+  if (!GetModuleFileNameA(loaded, path, sizeof path)) fail("GetModuleFileName: error %lu", GetLastError());
+  destroy(engine);
+  if (GetFullPathNameA(library_path, sizeof pattern, pattern, NULL) == 0) fail("GetFullPathName: error %lu", GetLastError());
+  directory = strlen(pattern);
+  while (directory && pattern[directory - 1] != '\\') directory--;
+  if (_strnicmp(path, pattern, directory) != 0 || strchr(path + directory, '\\')) fail("ICU came from %s", path);
+  printf("  ICU is %s\n", found.cFileName);
+}
+#endif
+
 #ifdef __linux__
 static void *load_and_compute(void *unused) {
   goccia_engine engine;
@@ -2548,6 +2826,9 @@ static const struct {
 #if defined(_WIN32) && defined(__x86_64__)
     {"the registers a call has to keep", vector_registers},
 #endif
+#ifdef __linux__
+    {"shutting down during a name lookup that does not end", shut_down_during_a_lookup},
+#endif
     {"shutting down", shut_down_and_use_again},
     {"nothing stays behind", nothing_stays_behind},
 #ifndef LINKED
@@ -2555,6 +2836,14 @@ static const struct {
     {"loaded by a thread that ended", loaded_by_a_thread_that_ended},
 #endif
     {"unload and load again", unload_and_load_again},
+    {"unload with work left", unload_with_work_left},
+    {"unload without goccia_shutdown", unload_without_shutting_down},
+#ifndef _WIN32
+    {"loaded by a relative path", loaded_by_a_relative_path},
+#endif
+#ifdef _WIN32
+    {"ICU beside the library", icu_beside_the_library},
+#endif
 #endif
 };
 
@@ -2686,11 +2975,25 @@ static void cause_fault(const char *kind, int guarded) {
   fail("the engine went on after the fault %s", kind);
 }
 
+/* goccia_shutdown waits for a thread of an engine that is gone. library-test.sh has each end half a second late */
+static void shut_down_before_a_late_thread(void) {
+  struct left_work left;
+  long long began;
+  left = leave_work_behind();
+  began = now_ms();
+  if (lib.goccia_shutdown() != GOCCIA_OK) fail("goccia_shutdown failed");
+  /* the thread began its half second before the engine was gone from here */
+  if (now_ms() - began < 400) fail("goccia_shutdown did not wait for a request's thread: %lld ms", now_ms() - began);
+  close_server(left);
+  puts("goccia_shutdown waits for a request's thread that ends late");
+}
+
 /* the system has no memory for a text that a callback is to get, or for the callback: the call says so, no callback is
    told, and the engine is whole */
 static void run_out_of_memory(void) {
   static const char MESSAGE[] = "EOutOfMemory: injected";
   struct log console = {0}, audit = {0}, late = {0};
+  goccia_config *config;
   goccia_engine engine = create(), other = create();
   WORKS(goccia_on_console, engine, log_console, &console, clean_log);
   WORKS(goccia_on_audit, engine, log_audit, &audit, clean_log);
@@ -2721,9 +3024,19 @@ static void run_out_of_memory(void) {
   expect_log(&late, "rejection:2;");
   destroy(engine);
   destroy(other);
+  /* the thread of a request goes on too, or the fetch would never settle and goccia_shutdown would not return */
+  WORKS(goccia_config_new, &config);
+  WORKS(goccia_config_allow, config, GOCCIA_CAPABILITY_NET, SIZED("127.0.0.1"));
+  engine = create_with(config);
+  lib.goccia_unref(evaluate(engine, "__gocciaInjectFault('out-of-memory@fetch-worker'); globalThis.answer = 'none';"
+                                    "fetch('http://127.0.0.1:9/').catch((e) => { answer = e.message })"));
+  WORKS(goccia_run_pending, engine, 10000);
+  expect(engine, GOCCIA_OK, "answer", "fetch failed: the request ended without an answer");
+  destroy(engine);
+  if (lib.goccia_shutdown() != GOCCIA_OK) fail("goccia_shutdown failed");
   if (console.cleaned != 1 || audit.cleaned != 1 || late.cleaned != 1)
     fail("%d, %d and %d clean-ups", console.cleaned, audit.cleaned, late.cleaned);
-  puts("without memory for a callback's text, the call says so and the engine goes on");
+  puts("without memory for a callback's text or a request, the program is told and the engine goes on");
 }
 
 static void *watch(void *seconds) {
@@ -2773,6 +3086,10 @@ int main(int argc, char **argv) {
   if (bytecode_path && strcmp(bytecode_path, "--fault") == 0) cause_fault(argc > 3 ? argv[3] : "", argc > 4);
   if (bytecode_path && strcmp(bytecode_path, "--out-of-memory") == 0) {
     run_out_of_memory();
+    return 0;
+  }
+  if (bytecode_path && strcmp(bytecode_path, "--late-thread") == 0) {
+    shut_down_before_a_late_thread();
     return 0;
   }
 #ifdef LINKED

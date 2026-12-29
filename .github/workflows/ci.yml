@@ -282,6 +282,18 @@ jobs:
         # checksum, which would make Windows builds irreproducible.
         run: bash ./.github/scripts/stage-build-artifacts.sh build ci-artifacts ${{ matrix.os == 'darwin' && '--strip' || '' }}
 
+      # Beside the programs' artifact, as a download of its own. -x keeps the names a program looks up in a dylib, and a
+      # change to the file needs a new signature.
+      - name: Stage the shared library
+        run: |
+          mkdir library-artifacts
+          cp build/library/*goccia* library-artifacts/
+          if [ "${{ matrix.os }}" = darwin ]; then
+            strip -x library-artifacts/*.dylib
+            codesign --force --sign - library-artifacts/*.dylib
+          fi
+          bash scripts/fetch-windows-icu.sh ${{ matrix.target }} library-artifacts
+
       - name: Stage compliance runners
         run: |
           for name in GocciaTOMLComplianceRunner GocciaYAMLComplianceRunner; do
@@ -316,7 +328,7 @@ jobs:
       # before anything is uploaded (#2574).
       - name: Check the glibc the Linux binaries need
         if: matrix.os == 'linux'
-        run: bash ./.github/scripts/check-glibc-floor.sh "${{ matrix.target }}" ci-artifacts
+        run: bash ./.github/scripts/check-glibc-floor.sh "${{ matrix.target }}" ci-artifacts library-artifacts
 
       - name: Upload build artifacts
         uses: ./.github/actions/upload-artifact
@@ -324,6 +336,14 @@ jobs:
           name: gocciascript-${{ matrix.target }}
           retention-days: 1
           path: ci-artifacts/*
+          if-no-files-found: error
+
+      - name: Upload the shared library
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: libgoccia-${{ matrix.target }}
+          retention-days: 1
+          path: library-artifacts/*
           if-no-files-found: error
 
   # The applications built with Goccia.FaultInjection's hook, for every
@@ -580,6 +600,22 @@ jobs:
       - name: Build FFI fixture library (Windows 64-bit)
         if: runner.os == 'Windows' && matrix.target != 'i386-win32'
         run: gcc -shared -o fixtures/ffi/libfixture.dll fixtures/ffi/fixture.c
+
+      # The library itself is tested by engine.yml. This is the file that a release carries, in its package
+      - name: Download the shared library
+        uses: ./.github/actions/download-artifact
+        with:
+          name: libgoccia-${{ matrix.target }}
+          path: build/library/
+
+      - name: Use the shared library's package from C
+        if: matrix.target != 'i386-win32'
+        run: bash scripts/library/package-test.sh ${{ matrix.target }}
+
+      - name: Use the shared library's package from C (Windows 32-bit)
+        if: matrix.target == 'i386-win32'
+        shell: msys2 {0}
+        run: CC=gcc bash scripts/library/package-test.sh ${{ matrix.target }}
 
       - name: Compare every Win32 exception registration path
         if: matrix.target == 'i386-win32'
@@ -1766,6 +1802,12 @@ jobs:
               "artifacts/gocciascript-ffi-fixture-${target}"
           done
 
+          targets_list="$(bash ./.github/scripts/package-library-archive.sh --targets)"
+          mapfile -t targets <<< "$targets_list"
+          for target in "${targets[@]}"; do
+            bash ./.github/scripts/package-library-archive.sh "$target" "artifacts/libgoccia-${target}" "${GITHUB_REF_NAME}"
+          done
+
       - name: Generate release notes
         uses: orhun/git-cliff-action@f50e11560dce63f7c33227798f90b924471a88b5 # v4
         id: changelog
@@ -1782,6 +1824,8 @@ jobs:
           files: |
             gocciascript-*.tar.gz
             gocciascript-*.zip
+            libgoccia-*.tar.gz
+            libgoccia-*.zip
 
       # The website vendors engine archives at build time, but a release
       # commit touches only CHANGELOG.md, so nothing under website/ changes

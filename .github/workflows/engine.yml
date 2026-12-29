@@ -271,8 +271,8 @@ jobs:
             build/GocciaTestRunner*
             build/*-test*
             build/engine/goccia.exe
-            build/library/*goccia.*
-            build/library/faults/*goccia.*
+            build/library/*goccia*
+            build/library/faults/*goccia*
 
   platform-test:
     name: JavaScript suite (${{ matrix.target }})
@@ -315,9 +315,11 @@ jobs:
           path: build/
 
       - name: Fetch ICU for Windows
-        # ICU's own Windows build beside the runner, as ci.yml's artifacts carry
-        # it; a no-op for other targets.
-        run: bash scripts/fetch-windows-icu.sh ${{ matrix.target }} build
+        # ICU's own Windows build beside the runner and beside the shared
+        # library, as ci.yml's artifacts carry it; a no-op for other targets.
+        run: |
+          bash scripts/fetch-windows-icu.sh ${{ matrix.target }} build
+          bash scripts/fetch-windows-icu.sh ${{ matrix.target }} build/library
 
       - name: Make the runner executable
         if: runner.os != 'Windows'

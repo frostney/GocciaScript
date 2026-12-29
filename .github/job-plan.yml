@@ -78,6 +78,9 @@ groups:
     - lwpt.cfg
     - lwpt.lock
     - scripts/library/**
+    # its package
+    - LICENSE
+    - packaging/THIRD-PARTY-LICENSES.txt
   # What a run of the JavaScript suite reads: the tests and the fixtures they import, read and load.
   suite:
     - tests/**
@@ -196,6 +199,7 @@ workflows:
         - packages/gocciascript/tests/**
         - scripts/lib/**
         - LICENSE
+        - packaging/THIRD-PARTY-LICENSES.txt
     test:
       # the Pascal unit tests read the network capability vectors (Goccia.Capabilities.Test)
       reads: ["@suite", "@engine", scripts/lib/net-capability-vectors.tsv]
@@ -233,7 +237,7 @@ workflows:
       reads: [scripts/measure-boot-timing.ts]
     # The archives bundle the tests, the fixtures, the benchmarks and the examples.
     release-packaging:
-      reads: ["@suite", benchmarks/**, examples/**]
+      reads: ["@suite", benchmarks/**, examples/**, LICENSE, packaging/THIRD-PARTY-LICENSES.txt]
     test262:
       reads: [scripts/test262-suite-sha.txt]
     test262-merge:

@@ -182,4 +182,5 @@ On Next.js, a server that imports `just-bash` needs `serverExternalPackages: ["j
 
 ## License
 
-MIT. The package contains [ICU](https://icu.unicode.org), under the license in `ICU-LICENSE.txt`.
+MIT. The package contains [ICU](https://icu.unicode.org), under the license in `ICU-LICENSE.txt`, and
+other work under those in `THIRD-PARTY-LICENSES.txt`.

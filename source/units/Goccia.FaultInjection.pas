@@ -30,7 +30,10 @@ unit Goccia.FaultInjection;
                                  a worker thread releases its engine state;
                                  "engine-free", as a host frees an engine;
                                  "fetch-worker", as a thread of the engine's
-                                 begins a request; or
+                                 begins a request; "fetch-left", as such a
+                                 thread ends whose engine is gone, and
+                                 "fetch-ending", once it no longer counts as
+                                 running; or
                                  "shutdown", as an application ends
 
   __gocciaInjectFault('kind@site') has the next arrival at the site cause it,
@@ -59,8 +62,9 @@ unit Goccia.FaultInjection;
     engine-check       one of the engine's own integrity checks failing
                        (StopOnEngineCheck), which stops without raising
 
-  and two that are no faults: "out-of-memory" raises EOutOfMemory, as an
-  allocation that the system refuses does; "mark" writes `injected mark` to the
+  and three that are no faults: "out-of-memory" raises EOutOfMemory, as an
+  allocation that the system refuses does; "slow" keeps the thread for half a
+  second; "mark" writes `injected mark` to the
   calling thread's stdout at once, so a test can tell that the code calling it
   ran }
 
@@ -110,6 +114,8 @@ begin
     RaiseRuntimeError(202)
   else if AKind = 'out-of-memory' then
     raise EOutOfMemory.Create('injected')
+  else if AKind = 'slow' then
+    Sleep(500)
   else if AKind = 'mark' then
   begin
     WriteLn(Output, 'injected mark');

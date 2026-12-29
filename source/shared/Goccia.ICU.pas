@@ -78,6 +78,7 @@ const
     of ICU's C API. The system library is the fallback. }
   ICU_WIN_I18N_PREFIX = 'icuin';
   ICU_WIN_UC_PREFIX = 'icuuc';
+  ICU_WIN_DATA_PREFIX = 'icudt';
   ICU_LIBRARY_PRIMARY = 'icu.dll';
   ICU_LIBRARY_FALLBACK = 'icuin.dll';
   ICU_VERSION_MIN = 70;
@@ -252,20 +253,30 @@ begin
 end;
 
 {$IFDEF MSWINDOWS}
-function TryLoadVersionedWindowsICU(AVersion: Integer;
+{ ADirectory ends in a separator, or is empty for where the system looks. The
+  data comes before the code that needs it, and both before i18n: the system
+  takes a library that is loaded for one of the same name that another asks for,
+  and would look for it beside the program otherwise. }
+function TryLoadVersionedWindowsICU(AVersion: Integer; const ADirectory: string;
   out AHandle: TLibHandle): Boolean;
 var
-  UC: TLibHandle;
+  Data, UC: TLibHandle;
+  Ending: string;
 begin
   Result := False;
-  AHandle := LoadLibrary(ICU_WIN_I18N_PREFIX + IntToStr(AVersion) + '.dll');
-  if AHandle = NilHandle then
-    Exit;
-  UC := LoadLibrary(ICU_WIN_UC_PREFIX + IntToStr(AVersion) + '.dll');
+  AHandle := NilHandle;
+  Ending := IntToStr(AVersion) + '.dll';
+  Data := LoadLibrary(ADirectory + ICU_WIN_DATA_PREFIX + Ending);
+  UC := LoadLibrary(ADirectory + ICU_WIN_UC_PREFIX + Ending);
+  { the code holds it from here }
+  if Data <> NilHandle then
+    UnloadLibrary(Data);
   if UC = NilHandle then
+    Exit;
+  AHandle := LoadLibrary(ADirectory + ICU_WIN_I18N_PREFIX + Ending);
+  if AHandle = NilHandle then
   begin
-    UnloadLibrary(AHandle);
-    AHandle := NilHandle;
+    UnloadLibrary(UC);
     Exit;
   end;
   UCHandle := UC;
@@ -273,24 +284,31 @@ begin
   Result := True;
 end;
 
-{ ICU's own build beside the executable or on PATH, the newest major first (the
-  loader's search order then finds it by name), else the system's icu.dll }
+{ ICU's own build beside the file this code is in, the program or the shared
+  library, or on PATH, the newest major first, else the system's icu.dll }
 function TryLoadWindowsICU(out AHandle: TLibHandle): Boolean;
 var
   Version, Highest, Major: Integer;
+  Own: string;
 begin
   AHandle := NilHandle;
   UCHandle := NilHandle;
   ICUVersionSuffix := '';
-  Highest := HighestICUDllMajorVersionInDir(ExtractFileDir(ParamStr(0)),
-    ICU_WIN_I18N_PREFIX);
+  Own := ExtractFilePath(OwnLibraryPath);
+  Highest := 0;
+  if Own <> '' then
+    Highest := HighestICUDllMajorVersionInDir(Own, ICU_WIN_I18N_PREFIX);
   Major := HighestICUDllMajorVersionInDirList(GetEnvironmentVariable('PATH'),
     ';', ICU_WIN_I18N_PREFIX);
   if Major > Highest then
     Highest := Major;
   for Version := Highest downto ICU_VERSION_MIN do
-    if TryLoadVersionedWindowsICU(Version, AHandle) then
+  begin
+    if (Own <> '') and TryLoadVersionedWindowsICU(Version, Own, AHandle) then
       Exit(True);
+    if TryLoadVersionedWindowsICU(Version, '', AHandle) then
+      Exit(True);
+  end;
   AHandle := LoadLibrary(ICU_LIBRARY_PRIMARY);
   if AHandle = NilHandle then
     AHandle := LoadLibrary(ICU_LIBRARY_FALLBACK);
