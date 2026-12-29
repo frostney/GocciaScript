@@ -6057,10 +6057,10 @@ begin
   if FetchTaskPending then Exit(RunFetchTask);
   if FetchPendingSince(Since) then
   begin
-    if FetchReady(Due) then Exit(FetchPump(True, GetTickMilliseconds));
+    if FetchReady(Due, Since) then Exit(FetchPump(True, GetTickMilliseconds));
     if EmbedderWorkPending then Exit(PumpEmbedderWork(EmbedderWorkSlice));
     { a fetch handler's request without a signal deadline is no reason to wait: only the engine's own work answers it }
-    if FetchWaitsOutside or (Due <> High(QWord)) then Exit(FetchPump(True));
+    if FetchWaitsOutside(Since) or (Due <> High(QWord)) then Exit(FetchPump(True));
   end;
   Ran := False;
   Result := True;

@@ -43,8 +43,9 @@ procedure DefineFetchNatives(N: TValue);
 function FetchPending: Boolean;
 { whether one that started since Mark (FetchMark) is }
 function FetchPendingSince(Mark: Integer): Boolean;
-{ whether one of them waits for something outside the engine, as all do but those a fetch handler answers }
-function FetchWaitsOutside: Boolean;
+{ whether one that started since Since (FetchMark; 0: any) waits for something outside the engine, as all do but those a
+  fetch handler answers }
+function FetchWaitsOutside(Since: Integer = 0): Boolean;
 { whether a request is in flight that a fetch handler answers, or a signal of one that a run dropped is to be aborted }
 function FetchWaitsInside: Boolean;
 { whether a fetch task waits (WHATWG Fetch, queue a fetch task): the response of a request answered without the
@@ -76,8 +77,9 @@ function FetchPump(Block: Boolean; Until_: QWord = 0): Boolean;
   exception pending }
 function FetchSettleReady: Boolean;
 { whether FetchPump would do something without waiting (a request that finished, a fetch handler to call, one that waits
-  for its turn and has a slot since others were cancelled, a signal deadline that passed); otherwise Due is the tick of the next signal deadline, High(QWord) for none }
-function FetchReady(out Due: QWord): Boolean;
+  for its turn and has a slot since others were cancelled, a signal deadline that passed); Due is the tick of the next signal deadline of the
+  requests that started since Since (FetchMark; 0: all), High(QWord) for none }
+function FetchReady(out Due: QWord; Since: Integer = 0): Boolean;
 { while a host that runs pending work in steps waits for every kind of work at once, a request that finishes sets its
   event E too; nil once it waits no longer }
 procedure FetchAlsoWakes(E: PRTLEvent);
@@ -1415,14 +1417,6 @@ end;
 
 { ---------------- settling ---------------- }
 
-function FetchPending: Boolean;
-var I: Integer;
-begin
-  for I := 0 to High(Pendings) do
-    if not Pendings[I].Cancelled then Exit(True);
-  Result := False;
-end;
-
 function FetchPendingSince(Mark: Integer): Boolean;
 var I: Integer;
 begin
@@ -1431,14 +1425,19 @@ begin
   Result := False;
 end;
 
-function FetchWaitsOutside: Boolean;
+function FetchPending: Boolean;
+begin
+  Result := FetchPendingSince(0);
+end;
+
+function FetchWaitsOutside(Since: Integer): Boolean;
 var I, Inside: Integer; Queued: Boolean;
 begin
   Inside := 0;
   Queued := False;
   for I := 0 to High(Pendings) do
     if Pendings[I].Inside then Inc(Inside)
-    else if not Pendings[I].Cancelled then
+    else if (Pendings[I].Id >= Since) and not Pendings[I].Cancelled then
     begin
       if Started(Pendings[I]) then Exit(True);
       Queued := True;
@@ -1634,15 +1633,15 @@ begin
   LeaveCriticalSection(Owner.Lock);
 end;
 
-function FetchReady(out Due: QWord): Boolean;
+function FetchReady(out Due: QWord; Since: Integer): Boolean;
 var I: Integer;
 begin
   Due := High(QWord);
   if Owner = nil then Exit(False);
-  Result := AnswersThere or HostFetchDue;
+  Result := AnswersThere or HostFetchDue or AnyDue(GetTickMilliseconds);
   for I := 0 to High(Pendings) do
-    if (Pendings[I].Deadline <> 0) and (Pendings[I].Deadline < Due) then Due := Pendings[I].Deadline;
-  if Due <= GetTickMilliseconds then Result := True;
+    if (Pendings[I].Id >= Since) and (Pendings[I].Deadline <> 0) and (Pendings[I].Deadline < Due) then
+      Due := Pendings[I].Deadline;
   if not Result and (RunningCount < MAX_FETCH_WORKERS) then
     for I := 0 to High(Pendings) do
       if not Started(Pendings[I]) then Exit(True);

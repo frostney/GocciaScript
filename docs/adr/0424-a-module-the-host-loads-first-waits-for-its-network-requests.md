@@ -38,5 +38,6 @@ names its modules, and one that can await a request can map names to modules it 
 - A globals module or manifest that a config names still has no `fetch`: it runs in a realm without the web APIs.
 - A module that never settles, and leaves a request in flight, fails once that request ends, not at once. An engine
   without a time limit waits as long as the request does, as it does for a script.
-- A fetch function that needs a timer or an `Atomics.waitAsync` wait to answer cannot answer such a module.
+- A fetch function that needs a timer, an `Atomics.waitAsync` wait or a request that an earlier step made to answer
+  cannot answer such a module.
 - No `unhandledrejection` event fires during the wait, as none does while such a module's microtasks run.

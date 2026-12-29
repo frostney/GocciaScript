@@ -177,9 +177,9 @@ The load waits for the response under the `net` capability and
 config file names runs without the web APIs, so it has no `fetch`.
 
 Nothing else that comes later is waited for, such as a timer, an
-`Atomics.waitAsync` wait or a request that an earlier
+`Atomics.waitAsync` wait, or a request that an earlier globals module or
 [step](running-in-steps.md) made. A module still waiting when none of its
-requests is left ends the run with `did not finish evaluating`, as does a
+requests is left fails to load with `did not finish evaluating`, as does a
 manifest that a host function loads during a run and that awaits a request
 ([ADR 0424](adr/0424-a-module-the-host-loads-first-waits-for-its-network-requests.md)).
 

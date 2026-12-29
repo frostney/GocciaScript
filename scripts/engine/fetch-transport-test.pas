@@ -21,6 +21,7 @@ uses
   Goccia.Capabilities,
   Goccia.Sandbox.Host,
   Goccia.Core,
+  Goccia.HostAPI,
   Goccia.Sandbox,
   Goccia.Sandbox.Context,
   Goccia.Embed,
@@ -804,6 +805,26 @@ begin
   Handle.Request;
 end;
 
+{ a host function that loads the manifest AData names during a run, and has its request answered after that: ARes is what
+  the load said }
+type
+  TNestedLoad = class
+    Engine: TGocciaEngine;
+    Transport: TTestTransport;
+    Path, Err: UnicodeString;
+    Loaded: Boolean;
+  end;
+
+procedure LoadsNested(const AValues: IGocciaValues; AData: Pointer; const AThis: TGocciaHandle;
+  const AArgs: array of TGocciaHandle; var ARes: TGocciaHandle);
+var N: TNestedLoad; I: Integer;
+begin
+  N := TNestedLoad(AData);
+  N.Loaded := N.Engine.DefineModuleManifestVirtualModules(N.Path, N.Err);
+  for I := 0 to High(N.Transport.Held) do N.Transport.Held[I].Respond(N.Transport.Answer);
+  N.Transport.Held := nil;
+end;
+
 { a module the host loads before its entry awaits a request as a script does: a globals module, a manifest and a host
   environment. The time limit and a stop request end the wait, a module that awaits what nothing settles still fails
   once its request is answered, and the requests of the steps before it are not waited for (#3917) }
@@ -814,7 +835,8 @@ const
     'export const timeZoneIdentifier = () => zone;';
   UNFINISHED = 'did not finish evaluating';
 var T: TTestTransport; Ref: IGocciaFetchTransport; Engine: TGocciaEngine; Sink: TSink; R: TGocciaRunResult;
-  Err: UnicodeString; Path: string; HostWork: TAnsweringWork; Stopper: TStopThread;
+  Err, Json: UnicodeString; Path: string; HostWork: TAnsweringWork; Stopper: TStopThread; Nested: TNestedLoad;
+  Loaded: Boolean; Aborted: TGocciaAbort; Handler: TGocciaHandle;
 
   procedure NewEngine(const ATransport: IGocciaFetchTransport);
   begin
@@ -1027,6 +1049,70 @@ begin
     NewEngine(nil);
     AnswerBy('/never-answers.js', '(() => new Promise(() => {}))');
     StaysUnfinished('a globals module whose request a function leaves unanswered');
+    WriteModule('export const fetched = await fetch("http://example.test/late", { signal: AbortSignal.timeout(100) })' +
+      '.catch((e) => e.name);');
+    NewEngine(nil);
+    AnswerBy('/never-answers-a-signal.js', '(() => new Promise(() => {}))');
+    Loads('a request with a signal that a function leaves unanswered');
+    Prints('console.log(fetched);', 'TimeoutError', 'the signal''s deadline, with a function');
+
+    { nor is a step's request, with a signal of its own, waited for in place of one that a function leaves unanswered }
+    WriteModule('await fetch("http://example.test/unanswered");');
+    NewEngine(Ref);
+    Engine.ResultForm := grfValue;
+    R := Engine.Run('/never-answers-beside-a-step.js', '(() => new Promise(() => {}))');
+    Check(R.Ok, 'a function that never answers: ' + R.ErrorMessage);
+    Handler := R.Value;
+    Engine.ResultForm := grfString;
+    R := Engine.Start('/step.js', '(async () => console.log(await (await fetch("http://example.test/step",' +
+      ' { signal: AbortSignal.timeout(60000) })).text()))();');
+    Check(R.Ok and R.HasPending, 'a step that awaits a request: ' + R.ErrorMessage);
+    Engine.SetFetchFunction(Handler);
+    Engine.Values.Release(Handler);
+    StaysUnfinished('a globals module whose request is unanswered, beside a step''s');
+    Check((Length(T.Held) = 1) and not T.Held[0].IsCancelled, 'the step''s request goes on beside it');
+    T.Held := nil;
+
+    { a load that a run asks for holds the run up for no request }
+    WriteModule('await fetch("http://example.test/nested"); export default {};');
+    NewEngine(Ref);
+    { (it reads the file as the script would) }
+    Engine.Capabilities := Engine.Capabilities.Allow(gcRead, ExtractFileDir(Path));
+    Nested := TNestedLoad.Create;
+    try
+      Nested.Engine := Engine;
+      Nested.Transport := T;
+      Nested.Path := UnicodeString(Path);
+      Engine.Values.DefineGlobal('load', Engine.Values.NewFunction('load', 0, LoadsNested, Nested));
+      R := Engine.Run('/nested.js', 'load();');
+      Check(R.Ok, 'a run that loads a manifest: ' + R.ErrorMessage);
+      Check(not Nested.Loaded and (Pos(UNFINISHED, string(Nested.Err)) > 0),
+        'a manifest loaded during a run does not wait: ' + string(Nested.Err));
+      FreeAndNil(Engine);
+    finally
+      Nested.Free;
+    end;
+
+    { a stop request between a test file and its suites ends the load and the suites }
+    WriteModule('await fetch("http://example.test/unanswered");');
+    NewEngine(Ref);
+    Engine.TestMode := True;
+    Check(Engine.PrepareHost(Err) and InstallTestingAPI(Err), 'a test host: ' + string(Err));
+    R := Engine.Run('/suite.mjs', 'test("runs", () => {});');
+    Check(R.Ok, 'a test file: ' + R.ErrorMessage);
+    Stopper := TStopThread.Create(True);
+    try
+      Stopper.Handle := Engine.CaptureAbortHandle;
+      Stopper.Start;
+      Loaded := Engine.InjectModuleGlobals(UnicodeString(Path), Err);
+      Stopper.WaitFor;
+    finally
+      Stopper.Free;
+    end;
+    Check(not Loaded and (Pos('cancelled by the host', string(Err)) > 0),
+      'a stop request ends a load before the suites: ' + string(Err));
+    T.Held := nil;
+    Check(not Engine.RunTests(Json, Err, Aborted) and (Aborted = gaHostAbort), 'and the suites: ' + string(Err));
   finally
     T.WaitThreads;
     Engine.Free;
