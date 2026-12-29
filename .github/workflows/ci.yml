@@ -126,6 +126,9 @@ jobs:
       - name: Self-test doc-check file discovery
         run: npx tsx scripts/doc-checks/markdown-files.self-test.ts
 
+      - name: Self-test the doc duplication check's arguments
+        run: npx tsx scripts/doc-checks/doc-duplication.self-test.ts
+
       - name: Check doc duplication
         run: npx tsx scripts/check-doc-duplication.ts
 
