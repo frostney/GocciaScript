@@ -407,25 +407,27 @@ begin
         for K := 0 to Wd - 1 do Cur[K] := not QWord(0)
       else
       begin
-        { its last writes, but for one the way of a jump reads the old value of (a done iterator's step writes no
-          value). With them left out, the row is wrong for a frame whose PC is P once instruction P - 1 has finished:
-          nothing may allocate a cell then, before instruction P stores its own PC. That holds where a frame is entered
-          with its PC on the next instruction: compiled code or a region entered or left (compiling allocates none), a
-          deoptimization (its objects take NewObjectNoGC), a compiled generator's step that bails. A generator resumed
-          at a yield* is the exception, whose resumption can allocate: that row keeps every write }
+        { its last writes. With them left out, the row is wrong for a frame whose PC is P before instruction P stores
+          its own, once instruction P - 1 has finished or a jump has reached P: nothing the frame goes on from may
+          allocate a cell then. That holds where a frame is entered with its PC on the next instruction: compiled code
+          or a region entered or left (compiling allocates none), a deoptimization (its objects take NewObjectNoGC), a
+          compiled generator's step that bails. Two states allocate. A generator resumed at a yield*: that row keeps
+          every write. A back edge to P that a spent limit stops (LBackEdge): it throws, so only the handlers that
+          cover P read the frame, and the row has what they read (not always that of P - 1's handlers: P - 1 can be
+          code nothing reaches) }
         for K := 0 to Wd - 1 do Last[K] := 0;
         if (PC = N) or not (TOp(T^.Code[PC] and $FF) in [opYieldStar, opYieldStarAsync]) then
         begin
           for K := 0 to G.NL - 1 do SetB(Last, 0, G.LLo[K], G.LHi[K]);
-          if (Jmp[J] >= 0) and (Jmp[J] <= N) then
-            for K := 0 to Wd - 1 do Last[K] := Last[K] and not LiveIn[Jmp[J] * Wd + K];
         end;
-        { what it reads and writes, and what is read after it: where it goes on, and its handlers }
+        { what it reads and writes, and what is read after it: where it goes on (a last write's old value too, on the
+          way of a jump: a done iterator's step writes no value), and its handlers }
         if Fall[J] then OrRow(Cur, LiveIn, J + 1);
         for K := 0 to Wd - 1 do
           Cur[K] := ((Cur[K] or Wr[J * Wd + K]) and not Last[K]) or Gen[J * Wd + K] or Always[K];
         if Jmp[J] <> Low(Integer) then OrRow(Cur, LiveIn, Jmp[J]);
         if Length(HT) > 0 then OrTryRows(J, Cur);
+        if (Length(HT) > 0) and (PC < N) then OrTryRows(PC, Cur);
         if G.Kind = GCK_CALL then Stops[PC] := G.Stop;
       end;
     end;

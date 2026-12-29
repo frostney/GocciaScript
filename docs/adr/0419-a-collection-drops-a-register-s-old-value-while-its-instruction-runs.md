@@ -38,11 +38,13 @@ This refines [ADR 0394](0394-a-collection-keeps-only-the-registers-a-frame-still
 - **Not marked:** calls, whose registers are the callee's; `await`, `yield` and `yield*`, which a resumption writes; an
   asynchronous iterator's head; and the instructions that write only sometimes, the read of a compound assignment to a
   `super` property among them. A write of a value that takes no allocation needs no mark.
-- **Nothing allocates a cell while a frame's PC is the next instruction to run.** The row then leaves out what the
-  instruction before it has just written. Entering and leaving compiled code or a region, a deoptimization and a
-  compiled generator's bail are such moments, and none of them allocates one. A generator resumed at a `yield*` runs
-  that instruction again with the PC on it, and its resumption can allocate, so the row before a `yield*` keeps every
-  write.
+- **A frame that goes on from the instruction its PC names allocates no cell before that instruction does.** The row
+  then leaves out what the instruction before it has just written. Entering and leaving compiled code or a region, a
+  deoptimization and a compiled generator's bail are such moments, and none of them allocates one. Two others do:
+  - A generator resumed at a `yield*` runs that instruction again with the PC on it, and its resumption can allocate, so
+    the row before a `yield*` keeps every write.
+  - A loop's back edge that finds the memory limit spent makes the `RangeError` with the PC on the loop's head. It
+    throws, so only handlers read the frame: the row has what the handlers that cover the head read.
 - **A closure's captures are rooted apart from its register.** The new closure's capture array was kept in the closure's
   own register while the captured variables were opened. `XFastClosure` now holds it as a temporary root, and is the one
   implementation of `opClosure` for every tier; the interpreter had a copy.
@@ -51,12 +53,14 @@ This refines [ADR 0394](0394-a-collection-keeps-only-the-registers-a-frame-still
 
 - A loop that gives a binding a new value by one of the marked instructions needs memory for one value at a time, in
   every tier and for code loaded from a bytecode file. That holds for a binding whose register is not one ADR 0394
-  always keeps: a parameter, or a register a closure of the function captures, still holds the old value. A captured
-  register is kept for the whole function, so a loop's binding that shares it is held too.
+  always keeps: a parameter, a Script's global `let`, `const` or `class`, a module's exported binding, or a register a
+  closure of the function captures still holds the old value. A captured register is kept for the whole function, so a
+  loop's binding that shares it is held too.
 - A new instruction starts as `W`. It takes `WLast` once every tier is known to write the register after its last
   allocation or call. A change that makes a tier write earlier has to take the mark away. `--gc-stress` turns a wrong
   mark into an `undefined` result: `live-registers-across-collections.js` runs marked instructions that give a string, a
   BigInt or an object under it in each tier, but has no case for `import()`, `import.meta`, an import binding, the
-  intrinsics or a converted property key. A number or a boolean is no pointer, so no collection clears it.
+  intrinsics, a converted property key or a private name's creation, whose register is always captured. A number or a
+  boolean is no pointer, so no collection clears it.
 - The values ADR 0394 lists as outliving their use still do, but for its first one: that now holds only for the
   instructions that are not marked.

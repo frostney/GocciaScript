@@ -6,7 +6,7 @@
 // allocation, in each tier. The stress sweep verifies the heap at each collection of a small nursery instead: both
 // together take over ten minutes a size.
 // Each function runs 1,100 times, past the optimizing tier's threshold (OPT_HOT, 1,000 calls) as well as the JIT's,
-// so each tier it reaches runs it under collection. Prints ok.
+// so each tier it reaches runs it under collection; five that need fewer say so below. Prints ok.
 const fresh = (n) => ({ n, list: [n, n + 1] });
 const thrower = () => { fresh(0); throw new Error("x"); };
 let failures = 0;
@@ -186,6 +186,7 @@ function viaReads(i) {
   const whole = new Whole(i);
   const names = ["part"];
   const made = new Proxy({}, { get: (target, key) => fresh(key.length) });
+  const sized = { get length() { return fresh(i); } };
   let total = 0;
   for (let k = 0; k < 2; k++) {
     const part = whole.part;
@@ -196,7 +197,9 @@ function viaReads(i) {
     fresh(77);
     const read = globalMade;
     fresh(78);
-    total += part.n + computed.n + answered.n + read.n + whole.method();
+    const measured = sized.length;
+    fresh(89);
+    total += part.n + computed.n + answered.n + read.n + whole.method() + measured.n;
     with (whole) {
       const scoped = part;
       fresh(79);
@@ -222,8 +225,20 @@ function viaOperators(i) {
     fresh(66);
     const total = product + converted;
     fresh(67);
-    sum += Number(negated + product + total);
+    const quotient = product / 3n - converted;
+    fresh(84);
+    const rest = (product % 5n) ** 2n;
+    fresh(85);
+    const bits = ((converted << 2n) >> 1n) | 1n;
+    fresh(86);
+    const masked = ~(converted & 7n) ^ 1n;
+    fresh(87);
+    const extended = text + 1;
+    fresh(88);
+    sum += Number(negated + product + total + quotient);
     if (joined !== text + k || filled !== "s" + i + "-" + k || mixed !== k + "text" + i) return -1;
+    if (rest !== BigInt(((3 * i) % 5) ** 2) || bits !== BigInt((2 * i) | 1)) return -2;
+    if (masked !== BigInt(~(i & 7) ^ 1) || extended !== "text" + i + "1") return -3;
   }
   return sum;
 }
@@ -314,7 +329,7 @@ for (let i = 0; i < TURNS; i++) {
   // 220 times is enough: their collections run in the interpreter's and the baseline JIT's code, in every tier
   if (i % 5 === 0) {
     check(new Whole(i).sum(), 6 * i, "private and super reads");
-    check(viaReads(i), 2 * (4 * i + 74), "reads");
+    check(viaReads(i), 2 * (5 * i + 74), "reads");
     check(viaOperators(i), 3 * 6 * i, "operators");
     check(viaLiterals(i), 6 * i + 15, "literals");
     asyncItems.push(viaAsyncItems(i));

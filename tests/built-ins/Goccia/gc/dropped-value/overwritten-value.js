@@ -126,11 +126,36 @@ describe("a loop binding's last value", () => {
 });
 
 describe("a value still read", () => {
-  test("by a closure that captures the binding", () => {
-    const holder = { get value() { makeBuffer(); return [4]; } };
-    const reads = [];
-    for (const _ of Array.from({ length: RUNS })) { const value = holder.value; reads.push(() => value.length); }
-    expect(reads.map((read) => read())).toEqual([1, 1, 1, 1, 1, 1]);
+  test("by a closure that captures the binding, while the next value is made", () => {
+    let value = [1];
+    const holder = { get next() { makeBuffer(); return [value[0] + 1]; } };
+    for (const _ of Array.from({ length: RUNS })) value = holder.next;
+    expect(value).toEqual([1 + RUNS]);
+  });
+
+  test("by the handler around a loop that the memory limit ends", () => {
+    // the assignment no case reaches stands right before the loop, whose next turn is refused
+    const fill = (start) => {
+      const text = ["k", "ept"].join("");
+      let kept = [text];
+      let held = null;
+      let turn = 0;
+      try {
+        switch (start) {
+          case 1:
+            break;
+            kept = text + turn;
+          case 2:
+            for (; turn >= 0; turn++) held = { held, items: [turn, turn, turn, turn, turn, turn, turn, turn] };
+        }
+      } catch (error) {
+        held = null;
+        return kept;
+      }
+    };
+    // a deep stack, so that the error's own stack text starts a collection
+    const below = (depth) => (depth === 0 ? fill(2) : [below(depth - 1)][0]);
+    expect(below(400)).toEqual(["kept"]);
   });
 
   test("by the instruction that replaces it", () => {
