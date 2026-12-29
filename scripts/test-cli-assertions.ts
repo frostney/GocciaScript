@@ -236,7 +236,7 @@ console.log("measureGrowth() fails a regression in held-up processes...");
   assertEqual(started, GROWTH_RUNS, "it is timed to the last process");
   assertEqual(withinBound, false, "a regression fails");
   assertEqual(fastestRatio, 55.7 / 11.2, "the fastest of all the processes are compared");
-  assert(medianRatio > 4, "the median is over the bound too");
+  assertEqual(medianRatio, (280.5 / 63.9 + 326.4 / 72.2) / 2, "the median is of all the rounds, between those of the two processes");
 }
 
 console.log("measureGrowth() fails when either reading stays over the bound...");
@@ -264,6 +264,11 @@ console.log("growthVerdict() passes a check, or throws what it read...");
   assert(failed.startsWith("threw a nest grew too fast with the size: one read of 400 levels took 4.00 times as long"),
     `a check over its bound throws its readings, got ${failed}`);
   assert(failed.endsWith("in ms: " + JSON.stringify(same([[10, 40]]).flat())), `and every round, got ${failed}`);
+  const over: GrowthRound[] = Array.from({ length: 9 }, () => [10, 40]);
+  const within: GrowthRound[] = Array.from({ length: 10 }, () => [10, 10]);
+  const second = verdict([over, within]);
+  assert(second.startsWith("a nest: one read of 400 levels took 1.00 times as long"), `a second process can pass a check, got ${second}`);
+  assert(second.endsWith("in ms: " + JSON.stringify([...over, ...within])), `and the check then says every round, got ${second}`);
   for (const stopped of [[[10, 0]], [[0, 0]]] as GrowthRound[][])
     assert(verdict(same(stopped)).startsWith("threw a nest: the clock did not measure the reads"), "a clock that did not move throws");
 }
