@@ -2,7 +2,8 @@ program DefaultLocaleTest;
 
 { The default locale of a deterministic engine is en-US, and that of any other engine the machine's (#3920), whatever
   other engines the process has: taking turns on one thread, on several threads at once, one after another on a thread,
-  as clones of an engine template, and as the agents of a test262 run. Run it under a machine locale that is not English, which is its argument:
+  as clones of an engine template, and as the agents of a test262 run. Run it under a machine locale that is not
+  English, which is its argument:
 
   Run it: scripts/engine/unit-fpc.sh engine -obuild/default-locale-test scripts/engine/default-locale-test.pas &&
     LC_ALL=de_DE.UTF-8 build/default-locale-test de-DE }
@@ -11,7 +12,7 @@ program DefaultLocaleTest;
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
-  Classes, SysUtils, Goccia.Embed, Goccia.Test262;
+  Classes, SysUtils, Goccia.Embed, Goccia.Test262, TestingPascalLibrary.FileSystem;
 
 const
   { the default of each kind of formatter, and what a call that names a locale makes of it }
@@ -151,16 +152,17 @@ begin
   Check(Failure = '', Failure);
 end;
 
-{ test262's agents: each runs on a thread and an engine of its own, with the default locale of the engine that started it }
+{ test262's agents: each runs on a thread and an engine of its own, with the default locale of the engine that started
+  it. An ordinary test262 engine after a deterministic one on the thread has the machine's }
 procedure CheckAgents;
 const
   SCRIPT = 'GocciaHost.agent.start(`$262.agent.report(%s); $262.agent.leaving();`);' + LineEnding +
     'let report;' + LineEnding +
     'while ((report = GocciaHost.agent.getReport()) === null) GocciaHost.agent.sleep(1);' + LineEnding +
     'print(report);' + LineEnding;
-var Path: string; Source: TStringList; Kind: Boolean; Outcome: TGocciaT262Outcome; Got, Expected: UnicodeString;
+var Path: string; Source: TStringList; I: Integer; Kind: Boolean; Outcome: TGocciaT262Outcome; Got, Expected: UnicodeString;
 begin
-  Path := GetTempFileName;
+  Path := UniqueTempFileName('goccia-default-locale-');
   try
     Source := TStringList.Create;
     try
@@ -169,8 +171,9 @@ begin
     finally
       Source.Free;
     end;
-    for Kind := False to True do
+    for I := 0 to 2 do
     begin
+      Kind := Odd(I);
       InitTest262Engine(False);
       try
         if Kind then SetTest262Deterministic;

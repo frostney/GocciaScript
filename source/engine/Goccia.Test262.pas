@@ -300,6 +300,9 @@ procedure DoneTest262Engine;
 begin
   LimitsDisarm;
   EngineDone;
+  { the profile's, which the thread's next engine does not have }
+  TimeZoneOverride := '';
+  LocaleOverride := '';
   if T262Randoms <> nil then
   begin
     HostRandom := nil;
