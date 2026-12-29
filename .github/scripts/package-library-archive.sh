@@ -29,8 +29,7 @@
 
 set -euo pipefail
 
-# x86_64-win64 has none: FPC 3.3.1-b22 makes code for it that changes vector registers which a C function has to keep
-# (frostney/fpc-toolchain#153)
+# x86_64-win64 has none yet (#865)
 targets=(aarch64-darwin x86_64-darwin x86_64-linux aarch64-linux i386-win32)
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
