@@ -1999,7 +1999,7 @@ console.log("Unsupported/default-disabled syntax errors by default...");
     expectGrowsLinearly("a nested return type with a type operator at the end of each line", returnTypeTmp,
       parseWork({ before: "const v = c ? (p): unknown => c ? (q): ", open: "keyof\n", inner: "T", close: "", after: " => a : 1 : 2;\n" },
         { fileName: "t.ts" }),
-      500, { bound: 16, timeout: 180_000 });
+      500, { bound: 3, timeout: 180_000 });
   } finally {
     clean(returnTypeTmp);
   }
