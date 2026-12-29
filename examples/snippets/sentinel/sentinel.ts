@@ -14,8 +14,14 @@ const review = (draft: string): string => {
   });
   if (!run.ok) return `It stopped: ${run.error.split("\n")[0]}`;
 
-  const calls = [...run.stdout.matchAll(/^remind \{"owner":"(\w+)","dealId":(\d+)\}$/gm)]
-    .map(([, owner, dealId]) => ({ owner, dealId: Number(dealId) }));
+  const calls = [];
+  for (const [line, call] of run.stdout.matchAll(/^remind (.*)$/gm)) {
+    try {
+      calls.push(JSON.parse(call));
+    } catch {
+      return `It printed "${line}" itself. Call remind(owner, dealId).`;
+    }
+  }
   if (calls.length === 0) return "It reminded nobody. Remind owners of deals over 1000 that are idle for more than 30 days.";
 
   const reminded = new Set();

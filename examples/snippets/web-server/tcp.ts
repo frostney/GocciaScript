@@ -28,14 +28,21 @@ const open = new Set<number>();
 const waiting = new Map<number, () => void>();
 const readable = (fd: number) => new Promise((resolve) => waiting.set(fd, resolve));
 
-// Runs what can run, then sleeps in poll() until a socket has something to read.
+// Lets the engine do its other work: first the promises, then a millisecond for answers to fetch.
+const cell = new Int32Array(new SharedArrayBuffer(4));
+const otherWork = async () => {
+  await fetch("data:,");
+  await Atomics.waitAsync(cell, 0, 0, 1).value;
+};
+
+// Sleeps in poll() until a socket has something to read, or only looks while a request is being answered.
 const loop = async () => {
   while (true) {
-    await fetch("data:,"); // Lets the engine finish its other work first.
+    await otherWork();
     const isIdle = waiting.size === open.size;
     const fds = [...waiting.keys()];
     const polled = Int32Array.from(fds.flatMap((fd) => [fd, POLLIN]));
-    c.poll(polled, fds.length, isIdle ? -1 : 1);
+    c.poll(polled, fds.length, isIdle ? -1 : 0);
 
     for (const [index, fd] of fds.entries()) {
       const events = polled[2 * index + 1] >> 16;

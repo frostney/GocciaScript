@@ -80,6 +80,7 @@ async function runMeanwhile({ command, output, meanwhile = [] }: Run, cwd: strin
       await Bun.sleep(50);
     }
     for (const run of meanwhile) await perform(run, cwd);
+    await Promise.race([server.exited, Bun.sleep(200)]); // One that dies of the last command needs a moment to end.
     if (server.exitCode !== null) throw new Error(`it ended while the other commands ran, with exit code ${server.exitCode}`);
   } finally {
     server.kill();

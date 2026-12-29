@@ -65,5 +65,10 @@ const answer = async (socket, handler) => {
 };
 
 export const serve = async (port: number, handler) => {
-  for await (const socket of listen(port)) answer(socket, handler);
+  for await (const socket of listen(port)) {
+    answer(socket, handler).catch((error) => {
+      console.error(`${error}`); // Not a request this server can read.
+      socket.close();
+    });
+  }
 };

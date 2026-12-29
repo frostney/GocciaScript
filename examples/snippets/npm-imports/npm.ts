@@ -3,7 +3,7 @@
 import fs from "fs";
 
 const CDN = "https://esm.sh/";
-const NPM_IMPORT = /"npm:([^"]+)"/g;
+const NPM_IMPORT = /["']npm:([^"']+)["']/g;
 const PACKAGE_IMPORT = /(?<=(?:from|import)\s*)"(\.{0,2}\/[^"]+)"/g;
 
 // One file name for each address: on esm.sh, /zod@4.1.0 is a module and a folder of others.

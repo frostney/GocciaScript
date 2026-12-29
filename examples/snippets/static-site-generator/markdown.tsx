@@ -1,7 +1,7 @@
 // Enough Markdown for a blog: headings, lists, code, paragraphs, links, bold and italics.
 import { createElement, Html, toHtml } from "./html.ts";
 
-const CODE = /^```(?<language>\w*)\n(?<code>[^]*?)\n```/;
+const CODE = /^```(?<language>\S*).*\n(?<code>[^]*?)\n```/;
 const HEADING = /^(?<hashes>#{1,6}) (?<title>.+)/;
 
 // In `code`, these characters mark nothing.
@@ -23,11 +23,11 @@ const block = (text: string) => {
   if (heading) return createElement(`h${heading.hashes.length}`, null, inline(heading.title));
 
   if (text.startsWith("- ")) {
-    return <ul>{text.split("\n").map((line) => <li>{inline(line.slice(2))}</li>)}</ul>;
+    return <ul>{text.split(/\n(?=- )/).map((line) => <li>{inline(line.slice(2))}</li>)}</ul>;
   }
   return <p>{inline(text)}</p>;
 };
 
 // A heading is one line. Other blocks end at a blank line, a heading or code.
 const BLOCKS = /```[^]*?\n```|(?<=^|\n)#{1,6} .+|\S[^]*?(?=\n(?:\s*\n|#{1,6} |```)|\s*$)/g;
-export const markdown = (text: string) => text.match(BLOCKS).map(block);
+export const markdown = (text: string) => (text.match(BLOCKS) ?? []).map(block);
