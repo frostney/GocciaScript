@@ -1020,7 +1020,9 @@ type
     procedure NoteLegacyArgumentsRead(O: TGocciaExpression);
     procedure CollectAnnexB(Nodes: TList<TGocciaASTNode>; TopLex, Names: TStringList);
     procedure AnnexBWalk(N: TGocciaASTNode; Encl, Names: TStringList);
+    procedure AnnexBWalkInto(N: TGocciaASTNode; Encl, Names: TStringList);
     procedure AnnexBWalkList(L: TList<TGocciaASTNode>; Encl, Names: TStringList);
+    procedure AnnexBWalkListOf(L: TList<TGocciaASTNode>; Encl, Names: TStringList);
     procedure EmitAnnexBCopy(FD: TGocciaFunctionDeclaration);
     procedure EmitSuperSet(const Key: UnicodeString; KeyExpr, Value: TGocciaExpression; Dest: Integer;
       SuperNode: TGocciaASTNode);
@@ -4220,8 +4222,9 @@ threadvar
   LexNameKinds, AnnexBKinds: TKindCache;
 const
   { the nodes LexNamesOf reads a name from }
-  LexNameClasses: array[0..4] of TClass = (TGocciaVariableDeclaration, TGocciaDestructuringDeclaration,
-    TGocciaClassDeclaration, TGocciaEnumDeclaration, TGocciaExportDefaultDeclaration);
+  LexNameClasses: array[0..5] of TClass = (TGocciaVariableDeclaration, TGocciaDestructuringDeclaration,
+    TGocciaClassDeclaration, TGocciaEnumDeclaration, TGocciaExportDefaultDeclaration, TGocciaNamespaceDeclaration);
+  LEXNAME_NAMESPACE = 5;
   { the nodes the Annex B walk looks at or into }
   AnnexBClasses: array[0..10] of TClass = (TGocciaFunctionDeclaration, TGocciaBlockStatement, TGocciaIfStatement,
     TGocciaForStatement, TGocciaForOfStatement, TGocciaForInStatement, TGocciaWhileStatement,
@@ -4236,14 +4239,15 @@ begin
     Dec(Steps);
     if Steps <= 0 then CheckCompileLimits(Steps);
     N := L[I];
+    K := KindOf(LexNameKinds, LexNameClasses, N);
+    if K = Length(LexNameClasses) then Continue;
     { a namespace that runs binds its name lexically, as its own binding or the one it merges with: a block
       function of its name gets no var (B.3.2.1), which would replace the namespace's object }
-    if (N is TGocciaNamespaceDeclaration) and TGocciaNamespaceDeclaration(N).IsInstantiated then
+    if K = LEXNAME_NAMESPACE then
     begin
-      Out_.Add(TGocciaNamespaceDeclaration(N).Name);
+      if TGocciaNamespaceDeclaration(N).IsInstantiated then Out_.Add(TGocciaNamespaceDeclaration(N).Name);
       Continue;
     end;
-    if KindOf(LexNameKinds, LexNameClasses, N) = Length(LexNameClasses) then Continue;
     if (N is TGocciaVariableDeclaration) and not TGocciaVariableDeclaration(N).IsVar then
     begin
       VD := TGocciaVariableDeclaration(N);
@@ -4280,20 +4284,24 @@ end;
   would raise no early error: no enclosing block (nor the top level) declares the name lexically, its own block
   only by function declarations }
 procedure TCompiler.AnnexBWalkList(L: TList<TGocciaASTNode>; Encl, Names: TStringList);
-var I: Integer; Lex, E2: TStringList; FD: TGocciaFunctionDeclaration; Found: Boolean;
+var I: Integer;
 begin
-  { a list with no function declaration and no statement holding one has nothing to walk }
-  Found := False;
+  { a list with no function declaration and no statement holding one has nothing to walk; the walk is out of line,
+    as its string temporaries cost an exception frame per call }
   for I := 0 to L.Count - 1 do
   begin
     CountStep;
     if (L[I] <> nil) and (KindOf(AnnexBKinds, AnnexBClasses, L[I]) < Length(AnnexBClasses)) then
     begin
-      Found := True;
-      Break;
+      AnnexBWalkListOf(L, Encl, Names);
+      Exit;
     end;
   end;
-  if not Found then Exit;
+end;
+
+procedure TCompiler.AnnexBWalkListOf(L: TList<TGocciaASTNode>; Encl, Names: TStringList);
+var I: Integer; Lex, E2: TStringList; FD: TGocciaFunctionDeclaration;
+begin
   Lex := NewNameList;
   E2 := NewNameList;
   try
@@ -4326,7 +4334,29 @@ begin
   end;
 end;
 
+{ AnnexBClasses' block entry; below it is the function declaration, which counts only in a list }
+const
+  ANNEXB_BLOCK = 1;
+
+{ Runs for every statement: a block, the common container, and a statement that holds none (a function declaration
+  only counts in a list) are answered here, without AnnexBWalkInto's exception frame. }
 procedure TCompiler.AnnexBWalk(N: TGocciaASTNode; Encl, Names: TStringList);
+var K: Integer;
+begin
+  if N = nil then Exit;
+  CountStep;
+  K := KindOf(AnnexBKinds, AnnexBClasses, N);
+  if K = ANNEXB_BLOCK then
+  begin
+    if TGocciaBlockStatement(N).NodeCount > 0 then
+      AnnexBWalkList(TList<TGocciaASTNode>(TGocciaBlockStatement(N).Nodes), Encl, Names);
+  end
+  else if (K > ANNEXB_BLOCK) and (K < Length(AnnexBClasses)) then
+    AnnexBWalkInto(N, Encl, Names);
+end;
+
+{ the statements of AnnexBClasses after the block }
+procedure TCompiler.AnnexBWalkInto(N: TGocciaASTNode; Encl, Names: TStringList);
 var L: TList<TGocciaASTNode>; E2: TStringList; I, K: Integer;
   procedure Clause(C: TGocciaASTNode);
   var One: TList<TGocciaASTNode>;
@@ -4345,11 +4375,7 @@ var L: TList<TGocciaASTNode>; E2: TStringList; I, K: Integer;
     else AnnexBWalk(C, Encl, Names);
   end;
 begin
-  if N = nil then Exit;
-  CountStep;
-  if N is TGocciaBlockStatement then
-    AnnexBWalkList(TList<TGocciaASTNode>(TGocciaBlockStatement(N).Nodes), Encl, Names)
-  else if N is TGocciaIfStatement then
+  if N is TGocciaIfStatement then
   begin
     Clause(TGocciaIfStatement(N).Consequent);
     if Assigned(TGocciaIfStatement(N).Alternate) then Clause(TGocciaIfStatement(N).Alternate);
@@ -4784,7 +4810,8 @@ begin
     for I := 0 to Nodes.Count - 1 do
     begin
       CountStep;
-      if Nodes[I] is TGocciaFunctionDeclaration then
+      { AnnexBClasses lists the function declaration first: the cached form of an `is` test }
+      if KindOf(AnnexBKinds, AnnexBClasses, Nodes[I]) = 0 then
         All.AddObject(TGocciaFunctionDeclaration(Nodes[I]).Name, Nodes[I]);
     end;
     EvalSkipLocal := NewNameList;
@@ -4845,9 +4872,17 @@ begin
 end;
 
 procedure TCompiler.CollectVarNames(N: TGocciaASTNode; Names: TStringList; Types: TVarTypes; Shadows: PVarShadow);
+var K, I: Integer;
 begin
   CountStep;
-  if (N <> nil) and (KindOf(VarNameKinds, VarNameClasses, N) < Length(VarNameClasses)) then
+  if N = nil then Exit;
+  K := KindOf(VarNameKinds, VarNameClasses, N);
+  { a block, the common container, here: CollectVarNamesOf's string temporaries cost an exception frame per call
+    (VarNameClasses lists the block third) }
+  if K = 2 then
+    for I := 0 to TGocciaBlockStatement(N).NodeCount - 1 do
+      CollectVarNames(TGocciaBlockStatement(N).Nodes[I], Names, Types, Shadows)
+  else if K < Length(VarNameClasses) then
     CollectVarNamesOf(N, Names, Types, Shadows);
 end;
 
@@ -4895,12 +4930,7 @@ var I, K: Integer; VD: TGocciaVariableDeclaration; CatchShadow: TVarShadow;
   end;
 begin
   if N = nil then Exit;
-  { a block, the common container, without the chain below (VarNameClasses lists it third, as the chain does) }
-  if KindOf(VarNameKinds, VarNameClasses, N) = 2 then
-  begin
-    for I := 0 to TGocciaBlockStatement(N).Nodes.Count - 1 do CollectVarNames(TGocciaBlockStatement(N).Nodes[I], Names, Types, Shadows);
-    Exit;
-  end;
+  { CollectVarNames walks a block itself }
   if N is TGocciaVariableDeclaration then
   begin
     VD := TGocciaVariableDeclaration(N);
@@ -5192,7 +5222,8 @@ begin
     begin
       CountStep;
       N := Nodes[I];
-      if N is TGocciaFunctionDeclaration then
+      { AnnexBClasses lists the function declaration first: the cached form of an `is` test }
+      if KindOf(AnnexBKinds, AnnexBClasses, N) = 0 then
       begin
         if Funcs.IndexOf(TGocciaFunctionDeclaration(N).Name) < 0 then
         begin
@@ -6959,7 +6990,9 @@ begin
       ExprTo(TGocciaExpressionStatement(S).Expression, FS.CplP1 - 1);
       Exit;
     end;
-    if (K in [5..10, 13, 15]) or (S is TGocciaWithStatement) then Emit(Ins(opLoadUndef, FS.CplP1 - 1, 0, 0));
+    { a with statement is none of StmtClasses' own (K = High(StmtClasses)): only then the class test }
+    if (K in [5..10, 13, 15]) or ((K = High(StmtClasses)) and (S is TGocciaWithStatement)) then
+      Emit(Ins(opLoadUndef, FS.CplP1 - 1, 0, 0));
   end;
   case K of
     0: ExprDiscard(TGocciaExpressionStatement(S).Expression);
@@ -6974,7 +7007,7 @@ begin
          FreeTo(R);
        end;
     3: if (AnnexBFuncs <> nil) and AnnexBFuncs.ContainsKey(S) then EmitAnnexBCopy(TGocciaFunctionDeclaration(S));
-    4: if TGocciaBlockStatement(S).Nodes.Count > 0 then
+    4: if TGocciaBlockStatement(S).NodeCount > 0 then
        begin
          PushScope;
          HoistBlock(TList<TGocciaASTNode>(TGocciaBlockStatement(S).Nodes));
@@ -12357,6 +12390,7 @@ begin
           if (Copy(Outer.Scopes[0].Bindings[I].Name, 1, 5) = '%with') and (C.EvalDepth[Outer.Scopes[0].Bindings[I].Reg] = D) then
             C.PushWithEntry(Outer.Scopes[0].Bindings[I].Name, Outer, I, 3, D);
       end;
+      Nodes.Capacity := Prog.Body.Count;
       for I := 0 to Prog.Body.Count - 1 do Nodes.Add(Prog.Body[I]);
       try
         Result := C.CompileFunction('<eval>', Params, nil, True, False, False, False, False, False, nil, Nodes);
@@ -12369,6 +12403,7 @@ begin
     end
     else
     begin
+      Nodes.Capacity := Prog.Body.Count;
       for I := 0 to Prog.Body.Count - 1 do Nodes.Add(Prog.Body[I]);
       Result := C.CompileFunction('<script>', Params, nil, False, False, False, False, False, False, nil, Nodes);
     end;

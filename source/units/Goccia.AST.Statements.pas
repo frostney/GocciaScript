@@ -84,14 +84,24 @@ type
   end;
 
   TGocciaBlockStatement = class(TGocciaStatement)
-  private
+  protected
+    // nil for a block with no statements until something asks for Nodes: an
+    // empty `{}` then costs no list, which is most of what it costs to parse
+    // and free (#3938). Protected for the test that checks it stays nil.
     FNodes: TObjectList<TGocciaASTNode>;
+  private
+    function GetNodes: TObjectList<TGocciaASTNode>; inline;
+    procedure CreateNodes;
   public
     procedure ForEachChild(const AVisitor: TGocciaASTChildVisitor); override;
+    // ANodes may be nil for a block with no statements.
     constructor Create(const ANodes: TObjectList<TGocciaASTNode>;
       const ASpan: TGocciaSourceSpan);
     destructor Destroy; override;
-    property Nodes: TObjectList<TGocciaASTNode> read FNodes;
+    // How many statements the block holds, without creating the list of an
+    // empty block. A reader that walks every statement asks this first.
+    function NodeCount: Integer; inline;
+    property Nodes: TObjectList<TGocciaASTNode> read GetNodes;
   end;
 
   { A function body the parser skipped for a host that compiles it when the
@@ -1078,10 +1088,36 @@ end;
     FNodes := ANodes;
   end;
 
+  function TGocciaBlockStatement.GetNodes: TObjectList<TGocciaASTNode>;
+  begin
+    if FNodes = nil then
+      CreateNodes;
+    Result := FNodes;
+  end;
+
+  // Out of line, so a read of a block that has its list stays a field read.
+  // Two readers of one tree that both find no list keep the same one.
+  procedure TGocciaBlockStatement.CreateNodes;
+  var
+    Created: TObjectList<TGocciaASTNode>;
+  begin
+    Created := TObjectList<TGocciaASTNode>.Create(True);
+    if InterlockedCompareExchange(Pointer(FNodes), Pointer(Created), nil) <> nil then
+      Created.Free;
+  end;
+
+  function TGocciaBlockStatement.NodeCount: Integer;
+  begin
+    if FNodes = nil then
+      Result := 0
+    else
+      Result := FNodes.Count;
+  end;
+
   constructor TGocciaLazyFunctionBody.Create(const ALazyId: Integer;
     const ASpan: TGocciaSourceSpan);
   begin
-    inherited Create(TObjectList<TGocciaASTNode>.Create(True), ASpan);
+    inherited Create(nil, ASpan);
     FLazyId := ALazyId;
   end;
 
@@ -1752,7 +1788,7 @@ procedure TGocciaBlockStatement.ForEachChild(
 var
   I: Integer;
 begin
-  for I := 0 to FNodes.Count - 1 do
+  for I := 0 to NodeCount - 1 do
     AVisitor.VisitChild(FNodes[I]);
 end;
 

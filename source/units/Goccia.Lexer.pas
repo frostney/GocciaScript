@@ -682,8 +682,12 @@ var
   Len: Integer;
 begin
   Len := FCurrent - FStart;
-  if (Length(FTypeTexts[ATokenType]) <> Len) or ((Len > 0) and
-     not CompareMem(Pointer(FTypeTexts[ATokenType]), @FSource[FStart], Len * SizeOf(Char))) then
+  // A one-character token, most punctuation, is compared in place: a call
+  // to CompareMem costs more than the comparison.
+  if (Length(FTypeTexts[ATokenType]) <> Len) or
+     ((Len = 1) and (PChar(Pointer(FTypeTexts[ATokenType]))^ <> FSource[FStart])) or
+     ((Len > 1) and
+      not CompareMem(Pointer(FTypeTexts[ATokenType]), @FSource[FStart], Len * SizeOf(Char))) then
     RefreshTypeText(ATokenType);
   FTokens.Add(ATokenType, FTypeTexts[ATokenType],
     FStart - 1, FCurrent - 1, False);

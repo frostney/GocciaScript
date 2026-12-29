@@ -574,10 +574,17 @@ begin
     Result := CloseIndex;
 end;
 
+// Out of line: the message's arguments would give GetItem, which the parser
+// calls for most tokens, a frame of their own on every call.
+procedure RaiseTokenIndexOutOfBounds(const AIndex, ACount: Integer); noinline;
+begin
+  raise EListError.CreateFmt('Token index %d out of bounds (%d tokens)', [AIndex, ACount]);
+end;
+
 function TGocciaTokenList.GetItem(const AIndex: Integer): TGocciaToken;
 begin
   if (AIndex < 0) or (AIndex >= FCount) then
-    raise EListError.CreateFmt('Token index %d out of bounds (%d tokens)', [AIndex, FCount]);
+    RaiseTokenIndexOutOfBounds(AIndex, FCount);
   Result := At(AIndex);
 end;
 
