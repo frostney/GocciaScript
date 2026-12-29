@@ -1,8 +1,8 @@
 program GocciaREPL;
 
 { GocciaREPL: the options and config, one
-  engine for the session on a thread of its own (an engine's state is its thread's), each input run on it as a
-  Script, so its declarations and imports stay for the next one. `lwpt build repl` builds it as
+  engine for the session on a thread of its own (an engine's state is its thread's; on macOS the main thread), each
+  input run on it as a Script, so its declarations and imports stay for the next one. `lwpt build repl` builds it as
   build/GocciaREPL. }
 
 {$I Goccia.inc}
@@ -49,8 +49,9 @@ type
     FTiming: TFlagOption;
     { the build's prelude snapshot run (GOCCIA_SNAPSHOT_OUT): this file run once, no prompt }
     FSnapshotFile: string;
-    { the session, run by the REPL thread }
+    { the session, run by the REPL thread, or on macOS by the main thread }
     procedure RunSession;
+    procedure RunSessionOnMainThread;
   protected
     procedure Configure; override;
     function UsageLine: string; override;
@@ -130,6 +131,11 @@ begin
     WriteLn('Goccia REPL v' + GetVersion + ' (bytecode)');
   { each thread buffers its own output: the banner goes out before the session thread writes }
   Flush(Output);
+  if MainThreadRunsOnlyWork(FILE_THREAD_STACK) then
+  begin
+    RunSessionOnMainThread;
+    Exit;
+  end;
   Worker := TGocciaREPLThread.Create(True, FILE_THREAD_STACK);
   try
     Worker.FApp := Self;
@@ -142,6 +148,26 @@ begin
   end;
   if ErrorClass <> nil then
     raise ErrorClass.Create(ErrorMessage);
+end;
+
+{ what TGocciaREPLThread.Execute does, on the main thread }
+procedure TGocciaREPLApp.RunSessionOnMainThread;
+begin
+  try
+    try
+      JitTakeThread;
+      RunSession;
+    except
+      on E: Exception do
+      begin
+        if IsEngineFault(E) then
+          AbortOnEngineFault(REPL_FILE_NAME, E);
+        raise;
+      end;
+    end;
+  finally
+    RunThreadvarCleanupsOrAbort(REPL_FILE_NAME);
+  end;
 end;
 
 procedure TGocciaREPLApp.RunSession;
