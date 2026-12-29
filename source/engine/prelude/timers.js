@@ -308,7 +308,10 @@
     return true;
   }
   function begin() { unitFrom = nextId; }
+  // the errors that are no failure of whoever left them: the test runner's, whose context.skip throws one to end a test
+  let isNoFailure = () => false;
   function keep(t, error) {
+    if (isNoFailure(error)) return;
     if (t.root >= unitFrom) { if (parked === null) parked = { error }; return; }
     for (let i = 0; i < strays.length; i++) if (strays[i].root === t.root) return;
     append(strays, { error, root: t.root });
@@ -636,7 +639,7 @@
   }
   // the host, after a limit or a stop request ended an entry, whose timers it dropped
   function stopped() { interrupted({ nesting: 0, ticks: 0, depth: 0 }); }
-  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, drainTest, begin, takeError, strays, refill, add, clear, discard, abandon, abandonOwn, callOwned, abandonFailed, running, interrupted, count: () => MapPrototypeGetSize(queue),
+  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, drainTest, begin, takeError, ignore: (test) => { isNoFailure = test; }, strays, refill, add, clear, discard, abandon, abandonOwn, callOwned, abandonFailed, running, interrupted, count: () => MapPrototypeGetSize(queue),
     queue, oneShots, intervals, hostTasks, rearmed, settle };
   if (exposed) shared.runtimeGlobals.push('setTimeout', 'setInterval', 'clearTimeout', 'clearInterval');
 })

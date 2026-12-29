@@ -67,13 +67,16 @@ test("needs a display", ({ skip }) => {
 - Its `afterEach` hooks, cleanups and `onTestFinished` callbacks run. When a `beforeEach` hook skips, the later ones and the body do not run.
 - A test that is skipped is not a failed one, whatever failed before or after `skip` was called, and also when the test caught what `skip` threw. A failure that came first is still printed.
 - Its external snapshots are kept.
+- An exception from a timer or a queued job, or a rejection with no handler, that the skipped test left behind fails the file, as it does in Vitest. The error `skip` itself throws never does, whoever is left with it.
+- A hook that skips has not failed, so the timers it started run.
 
 ## Differences from Vitest
 
 - `signal`, `annotate` and `test.extend` fixtures are not there.
 - `expect` is the global one, so its calls count for `expect.assertions` with the global's. Vitest's context has an `expect` of its own.
-- `task` and `suite` hold only the members above. `task.result.errors` holds the thrown errors themselves, where Vitest's are copies.
+- `task` and `suite` hold only the members above. `task.result.errors` holds the thrown errors themselves, each one of a thrown array or `AggregateError`, where Vitest's are copies.
 - `onTestFinished` and `onTestFailed` take no timeout.
+- A `skip` that a timer calls after the test's body ended still skips the test, because the timers a test started run before it ends. In Vitest it comes too late unless the test waits for it. In both, a `skip` after the test ended changes nothing.
 - A `beforeAll` or `afterAll` hook with a plain first parameter, `(fixtures, suite) => …`, is taken. Vitest refuses it: there the first parameter must be destructured, as in `({}, suite) => …`.
 - A test that fails only by a rejection, a timer or a queued job it left has its `onTestFailed` callbacks called too. Vitest reports those errors for the whole run.
 

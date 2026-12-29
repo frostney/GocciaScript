@@ -929,10 +929,22 @@ const
     '        super(''test is skipped; abort execution'');'#10 +
     '        put(this, ''code'', ''VITEST_PENDING'');'#10 +
     '        put(this, ''note'', note);'#10 +
+    '        WeakMapPrototypeSet(pendingErrors, this, true);'#10 +
     '      }'#10 +
     '    }'#10 +
-    '    const PendingErrorPrototype = PendingError.prototype;'#10 +
-    '    const isPendingError = (e) => hasPrototype(e, PendingErrorPrototype);'#10 +
+    '    // (known by itself: a prototype walk would run the traps of a Proxy that a timer threw)'#10 +
+    '    const pendingErrors = new WeakMapCtor();'#10 +
+    '    const isPendingError = (e) => WeakMapPrototypeGet(pendingErrors, e) === true;'#10 +
+    '    // it is no failure wherever it ends up: Vitest 4.1.10 drops one that a timer, a job or an unhandled rejection left'#10 +
+    '    if (shared && shared.timers) shared.timers.ignore(isPendingError);'#10 +
+    '    // the first rejection of the list with no handler, as [true, reason], or [false]'#10 +
+    '    function unhandledOf(list) {'#10 +
+    '      return work.unhandled(promiseState === undefined || list.length === 0 ? list : filterList(list, (p) => {'#10 +
+    '        const state = promiseState(p);'#10 +
+    '        return state === undefined || !isPendingError(state[1]);'#10 +
+    '      }));'#10 +
+    '    }'#10 +
+    '    function jobErrorsLeft() { return filterList(work.jobErrors(), (e) => !isPendingError(e)); }'#10 +
     '    // a suite as a hook''s second argument and task.suite show it: what of Vitest''s suite this library has'#10 +
     '    function suiteTask(suite) {'#10 +
     '      if (suite.task === null) {'#10 +
@@ -941,12 +953,26 @@ const
     '      }'#10 +
     '      return suite.task;'#10 +
     '    }'#10 +
+    '    // what a test threw as task.result.errors lists it: each error of an array or an AggregateError, and an Error with'#10 +
+    '    // its text for a value that is no object, as in Vitest 4.1.10 (failTask)'#10 +
+    '    function errorsOf(thrown) {'#10 +
+    '      const out = [];'#10 +
+    '      try {'#10 +
+    '        const list = isArray(thrown) ? thrown : [thrown];'#10 +
+    '        for (let i = 0; i < list.length; i++) {'#10 +
+    '          const e = list[i];'#10 +
+    '          const inner = AggregateErrorPrototype !== null && hasPrototype(e, AggregateErrorPrototype) ? e.errors : undefined;'#10 +
+    '          if (isArray(inner)) for (let j = 0; j < inner.length; j++) append(out, inner[j]); else append(out, e);'#10 +
+    '        }'#10 +
+    '      } catch { return [thrown]; }'#10 +
+    '      return mapList(out, (e) => isObject(e) ? e : new Error(String(e)));'#10 +
+    '    }'#10 +
     '    function refuseTestHook(name) { return () => { throw new Error(`Cannot call "${name}" inside a test hook.`); }; }'#10 +
     '    // object[name] = value, whatever a test made of its context or its task (a frozen object keeps what it has)'#10 +
     '    function setMember(object, name, value) {'#10 +
     '      ReflectDefineProperty(object, name, { __proto__: null, value, writable: true, enumerable: true, configurable: true });'#10 +
     '    }'#10 +
-    '    // a test''s context: what of Vitest 4.1.10''s this library has (docs/testing-api.md, "Test context"). It is a function,'#10 +
+    '    // a test''s context: what of Vitest 4.1.10''s this library has (docs/testing-context.md). It is a function,'#10 +
     '    // as Vitest''s, so that a test written for a done callback fails with a message that says so. run: the test as it'#10 +
     '    // runs, with its onTestFinished and onTestFailed callbacks and whether it is skipped'#10 +
     '    function newContext(item, run, fullTestName) {'#10 +
@@ -4766,7 +4792,8 @@ const
     '          if (stuckTest) throw stuckHook();'#10 +
     '          append(returned, waitedValue(r, waited, v));'#10 +
     '        } catch (e) {'#10 +
-    '          if (over === undefined || !over()) {'#10 +
+    '          // (one that skips its test has not failed, and what it started goes on)'#10 +
+    '          if (!isPendingError(e) && (over === undefined || !over())) {'#10 +
     '            owner.failed = true;'#10 +
     '            if (!followed()) {'#10 +
     '              // once a hook has waited, its jobs have run, and what is queued may be another''s'#10 +
@@ -4920,15 +4947,16 @@ const
     '    async function runUnit(run, drains) {'#10 +
     '      const mark = work ? work.mark() : 0;'#10 +
     '      if (shared && shared.timers) shared.timers.begin();'#10 +
-    '      let error = NONE;'#10 +
-    '      try { await run(); } catch (e) { error = e; }'#10 +
+    '      // skipped: a hook of a suite called the skip of a context that a test kept, which ends the hooks and fails nothing'#10 +
+    '      let error = NONE, skipped = false;'#10 +
+    '      try { await run(); } catch (e) { if (isPendingError(e)) skipped = true; else error = e; }'#10 +
     '      const threw = shared && shared.timers ? (drains && error === NONE ? await shared.timers.drainTest() : shared.timers.takeError()) : null;'#10 +
     '      const timerError = threw !== null ? threw.error : NONE;'#10 +
-    '      if (!work) return { error, rejection: NONE, jobError: NONE, timerError };'#10 +
+    '      if (!work) return { error, skipped, rejection: NONE, jobError: NONE, timerError };'#10 +
     '      if (work.rejectionsPending()) await notifyRejections();'#10 +
-    '      const left = work.unhandled(work.take(mark));'#10 +
-    '      const jobErrors = work.jobErrors();'#10 +
-    '      return { error, rejection: left[0] ? left[1] : NONE, jobError: jobErrors.length > 0 ? jobErrors[0] : NONE, timerError };'#10 +
+    '      const left = unhandledOf(work.take(mark));'#10 +
+    '      const jobErrors = jobErrorsLeft();'#10 +
+    '      return { error, skipped, rejection: left[0] ? left[1] : NONE, jobError: jobErrors.length > 0 ? jobErrors[0] : NONE, timerError };'#10 +
     '    }'#10 +
     '    function chainHooks(suite, kind) {'#10 +
     '      const out = [];'#10 +
@@ -5023,9 +5051,9 @@ const
     '      if (work) {'#10 +
     '        // what the describe bodies and the top level left rejected is notified about before any of it is decided'#10 +
     '        if (work.rejectionsPending()) await notifyRejections();'#10 +
-    '        const outside = work.jobErrors();'#10 +
+    '        const outside = jobErrorsLeft();'#10 +
     '        for (let i = 0; i < outside.length; i++) outsideATest(outside[i]);'#10 +
-    '        const left = work.unhandled(describeRejections);'#10 +
+    '        const left = unhandledOf(describeRejections);'#10 +
     '        if (left[0]) {'#10 +
     '          result.suiteErrors++;'#10 +
     '          append(result.failedTests, { name: ''Unhandled promise rejection outside a test: '' + describeThrown(left[1]),'#10 +
@@ -5050,7 +5078,8 @@ const
     '        const teardownArgs = (i) => i < suite.afterAll.length ? suiteArgs : [];'#10 +
     '        if (runs) {'#10 +
     '          const u = await runUnit(() => runHooks(suite.beforeAll, () => suiteArgs, returned, () => suite.afterAll.length > 0, owners), false);'#10 +
-    '          teardown = teardownOf(suite.afterAll, u.error === NONE ? returned : []);'#10 +
+    '          teardown = teardownOf(suite.afterAll, u.error === NONE && !u.skipped ? returned : []);'#10 +
+    '          if (u.skipped) skipAll = true;'#10 +
     '          if (unitFailed(u)) {'#10 +
     '            hookFailure(''beforeAll'', suite, u);'#10 +
     '            skipAll = true;'#10 +
@@ -5099,11 +5128,11 @@ const
     '          // ended: the test''s result is written; passedAtEnd: as a pass. A soft matcher''s failure can still come after'#10 +
     '          // that, from an expectation the test made (kept for afterAll or another test, or a rejection that settles'#10 +
     '          // later): until the file''s result is returned it fails the test there, as Vitest records it on the test'#10 +
-    '          let ended = false, passedAtEnd = false;'#10 +
+    '          let ended = false, passedAtEnd = false, skippedAtEnd = false;'#10 +
     '          // causeText: a line of its own after the console line (causeLine)'#10 +
-    '          // thrown: what the test or hook threw, for task.result.errors'#10 +
-    '          const fail = (consoleText, detailText, counted, soft, causeText, thrown) => {'#10 +
-    '            if (ended && run.pending) return;'#10 +
+    '          // errors: what failed the test, for task.result.errors (errorsOf what was thrown, undefined being a value too)'#10 +
+    '          const fail = (consoleText, detailText, counted, soft, causeText, errors = [new Error(consoleText)]) => {'#10 +
+    '            if (skippedAtEnd) return;'#10 +
     '            const detail = detailText === undefined ? `${label}: ${consoleText}` : `${label}: ${detailText}`;'#10 +
     '            reportLine(`    \u274C ${item.name}${suiteName !== '''' ? '' in '' + suiteName : ''''}: ${consoleText}`);'#10 +
     '            if (causeText !== undefined) reportLine(`      Caused by: ${causeText}`);'#10 +
@@ -5117,7 +5146,7 @@ const
     '            if (!counted) otherFailures++;'#10 +
     '            setState(''fail'');'#10 +
     '            if (run.errors === undefined) setMember(shown, ''errors'', run.errors = []);'#10 +
-    '            setMember(run.errors, run.errors.length, isObject(thrown) ? thrown : new Error(consoleText));'#10 +
+    '            for (let i = 0; i < errors.length; i++) setMember(run.errors, run.errors.length, errors[i]);'#10 +
     '            if (soft || !hard) append(details, detail);'#10 +
     '            if (!soft) hard = true;'#10 +
     '          };'#10 +
@@ -5133,23 +5162,31 @@ const
     '          const thrownFailure = (e, soft) => {'#10 +
     '            if (skippedBy(e)) return;'#10 +
     '            const replaced = isAssertionError(e) ? assertionReads(e) : undefined;'#10 +
-    '            if (replaced !== undefined) fail(throwValueDetail(replaced.error), undefined, false, soft, undefined, e);'#10 +
+    '            if (replaced !== undefined) fail(throwValueDetail(replaced.error), undefined, false, soft, undefined, errorsOf(e));'#10 +
     '            else if (isAssertionError(e)) assertionFailure(e, soft);'#10 +
-    '            else fail(throwValueDetail(e), undefined, false, soft, undefined, e);'#10 +
+    '            else fail(throwValueDetail(e), undefined, false, soft, undefined, errorsOf(e));'#10 +
     '          };'#10 +
     '          // an assertion''s message, and the line naming its cause (.resolves'' rejection reason, which the message cuts'#10 +
     '          // at 40 characters)'#10 +
     '          const assertionFailure = (e, soft) => {'#10 +
-    '            fail(e.message, undefined, true, soft, causeLine(e), e);'#10 +
+    '            fail(e.message, undefined, true, soft, causeLine(e), errorsOf(e));'#10 +
     '          };'#10 +
     '          softFailure = (e) => {'#10 +
     '            if (reported) throw e;'#10 +
     '            thrownFailure(e, true);'#10 +
     '          };'#10 +
+    '          // an exception or rejection that the test left. It fails the test, and the file when the test is skipped, before'#10 +
+    '          // it or after it: a skipped test has no failure to add it to'#10 +
+    '          const leftBehind = [];'#10 +
+    '          const leftFailure = (e, consoleText, detailText) => {'#10 +
+    '            append(leftBehind, e);'#10 +
+    '            if (!run.pending) fail(consoleText, detailText, false, false, undefined, errorsOf(e));'#10 +
+    '          };'#10 +
     '          const timerFailure = (timerError) => {'#10 +
     '            if (timerError === null) return;'#10 +
     '            const reason = describeRejection(timerError.error);'#10 +
-    '            fail(''Uncaught exception in a timer callback: '' + reason, ''uncaught exception in a timer callback: '' + reason);'#10 +
+    '            leftFailure(timerError.error, ''Uncaught exception in a timer callback: '' + reason,'#10 +
+    '              ''uncaught exception in a timer callback: '' + reason);'#10 +
     '          };'#10 +
     '          const drainTimers = async () => {'#10 +
     '            timerFailure(shared && shared.timers ? await shared.timers.drainTest() : null);'#10 +
@@ -5161,7 +5198,7 @@ const
     '          let hookFailed = false;'#10 +
     '          const hookThrew = (e) => {'#10 +
     '            hookFailed = true;'#10 +
-    '            if (!skippedBy(e)) fail(''Callback threw an exception: '' + describeThrown(e), undefined, false, false, undefined, e);'#10 +
+    '            if (!skippedBy(e)) fail(''Callback threw an exception: '' + describeThrown(e), undefined, false, false, undefined, errorsOf(e));'#10 +
     '          };'#10 +
     '          const body = async () => {'#10 +
     '            // a failed beforeEach skips the body, and what is pending waits for the test''s teardown'#10 +
@@ -5175,18 +5212,20 @@ const
     '            if (stuckTest || timedOut) return;'#10 +
     '            cleanups = given;'#10 +
     '            let ret;'#10 +
-    '            let threw = false;'#10 +
+    '            // skippedOut: the test ended where it called context.skip, and has no assertions to count'#10 +
+    '            let threw = false, skippedOut = false;'#10 +
     '            // --max-stack counts from the test function''s frame, not the runner''s'#10 +
     '            const callTest = shared && shared.deadline && shared.deadline.callTest;'#10 +
-    '            try { ret = callTest ? callTest(item.fn, context) : apply(item.fn, undefined, [context]); } catch (e) { threw = true; thrownFailure(e); }'#10 +
+    '            try { ret = callTest ? callTest(item.fn, context) : apply(item.fn, undefined, [context]); } catch (e) { threw = true; skippedOut = isPendingError(e); thrownFailure(e); }'#10 +
     '            if (!threw && isPromise(ret)) {'#10 +
     '              try { await untilStalled(ret); } catch (rejection) {'#10 +
     '                const replaced = isAssertionError(rejection) ? assertionReads(rejection) : undefined;'#10 +
     '                const e = replaced !== undefined ? replaced.error : rejection;'#10 +
     '                if (isAssertionError(e)) assertionFailure(e);'#10 +
-    '                else if (!skippedBy(e)) {'#10 +
+    '                else if (skippedBy(e)) skippedOut = true;'#10 +
+    '                else {'#10 +
     '                  const reason = describeRejection(e);'#10 +
-    '                  fail(''Returned Promise rejected: '' + reason, ''Promise rejected: '' + reason, false, false, undefined, e);'#10 +
+    '                  fail(''Returned Promise rejected: '' + reason, ''Promise rejected: '' + reason, false, false, undefined, errorsOf(e));'#10 +
     '                }'#10 +
     '              }'#10 +
     '              if (stuckTest || timedOut) return;'#10 +
@@ -5194,7 +5233,8 @@ const
     '            // the timers the test scheduled run before it ends; one a callback threw fails it'#10 +
     '            await drainTimers();'#10 +
     '            // (a soft failure leaves the count to be checked, as in Vitest)'#10 +
-    '            if (!hard && expectedAssertions !== null && assertionCount !== expectedAssertions)'#10 +
+    '            if (hard || skippedOut) return;'#10 +
+    '            if (expectedAssertions !== null && assertionCount !== expectedAssertions)'#10 +
     '              fail(`Expected ${expectedAssertions} assertions, got ${assertionCount}`);'#10 +
     '            if (!hard && needAssertions && assertionCount === 0) fail(''Expected at least one assertion'');'#10 +
     '          };'#10 +
@@ -5282,19 +5322,15 @@ const
     '          // what the test left: a rejection with no handler, or a queued job that threw, fails it'#10 +
     '          if (work) {'#10 +
     '            if (work.rejectionsPending()) await notifyRejections();'#10 +
-    '            const left = work.unhandled(work.take(testMark));'#10 +
-    '            const jobErrors = work.jobErrors();'#10 +
+    '            const left = unhandledOf(work.take(testMark));'#10 +
+    '            const jobErrors = jobErrorsLeft();'#10 +
     '            // a test that timed out already failed: its body''s promise, rejected by the expired deadline, is not'#10 +
     '            // a second failure'#10 +
     '            if (left[0] && !timedOut) {'#10 +
     '              const reason = describeRejection(left[1]);'#10 +
-    '              // (a skipped test has no failure to add it to)'#10 +
-    '              if (run.pending) outsideATest(left[1]);'#10 +
-    '              else fail(''Unhandled promise rejection: '' + reason, ''unhandled promise rejection: '' + reason, false, false, undefined, left[1]);'#10 +
-    '            } else if (jobErrors.length > 0) {'#10 +
-    '              if (run.pending) outsideATest(jobErrors[0]);'#10 +
-    '              else fail(''Uncaught exception in a queued job: '' + describeThrown(jobErrors[0]), undefined, false, false, undefined, jobErrors[0]);'#10 +
-    '            }'#10 +
+    '              leftFailure(left[1], ''Unhandled promise rejection: '' + reason, ''unhandled promise rejection: '' + reason);'#10 +
+    '            } else if (jobErrors.length > 0)'#10 +
+    '              leftFailure(jobErrors[0], ''Uncaught exception in a queued job: '' + describeThrown(jobErrors[0]));'#10 +
     '          }'#10 +
     '          // a test that only what it left failed has its onTestFailed callbacks called then'#10 +
     '          if (run.state === ''fail'' && run.failed !== null && await runTestHooks(''failed'', () => false)) await drainTimers();'#10 +
@@ -5304,9 +5340,12 @@ const
     '          ended = true;'#10 +
     '          result.assertions += assertionCount + otherFailures;'#10 +
     '          if (run.pending) {'#10 +
-    '            // the test''s context skipped it: whatever failed before or after that is not reported, as in Vitest 4.1.10'#10 +
+    '            // the test''s context skipped it: whatever it threw or asserted, before or after that, is no failure, as in'#10 +
+    '            // Vitest 4.1.10, which reports what a test left behind for the whole run'#10 +
+    '            skippedAtEnd = true;'#10 +
     '            setState(''skip'');'#10 +
     '            result.skipped++;'#10 +
+    '            for (let i = 0; i < leftBehind.length; i++) outsideATest(leftBehind[i]);'#10 +
     '            if (snapshotNatives) snapshotNatives.preserve(snapshotTestName);'#10 +
     '            reportLine(`    \u23F8\uFE0F ${item.name}${suiteName !== '''' ? '' in '' + suiteName : ''''}: SKIPPED`);'#10 +
     '          } else if (details.length > 0) {'#10 +

@@ -13,6 +13,7 @@ const refused = [];
 const skipped = [];
 const failed = [];
 const states = [];
+const shown = [];
 
 const message = (fn) => {
   try {
@@ -146,6 +147,21 @@ describe("skipping from the context", () => {
     message(() => context.skip());
     throw new Error("after a skip");
   });
+  test("with assertions to count", ({ onTestFailed, skip }) => {
+    onTestFailed(() => {
+      skipped.push("failed");
+    });
+    expect.assertions(1);
+    skip();
+  });
+  test("with assertions required, after a wait", async ({ onTestFailed, skip }) => {
+    onTestFailed(() => {
+      skipped.push("failed");
+    });
+    expect.hasAssertions();
+    await null;
+    skip();
+  });
 });
 
 describe("skipping from a hook", () => {
@@ -162,6 +178,18 @@ describe("skipping from a hook", () => {
     test("skipped before its body", () => {
       skipped.push("body");
     });
+  });
+  describe("a hook's timer", () => {
+    beforeEach((context) => {
+      setTimeout(() => {
+        skipped.push("timer of a hook that skipped");
+      }, 1);
+      context.skip();
+    });
+    afterEach(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+    test("skipped with a timer", () => {});
   });
   describe("afterEach", () => {
     afterEach((context) => {
@@ -198,7 +226,10 @@ describe("skipping observation", () => {
       "afterEach caught pass",
       "afterEach after a soft failure skip",
       "afterEach then a failure fail",
+      "afterEach with assertions to count skip",
+      "afterEach with assertions required, after a wait skip",
       "afterEach after the skip",
+      "timer of a hook that skipped",
       "body ran",
     ]);
   });
@@ -250,6 +281,46 @@ describe("onTestFailed", () => {
     test("test whose beforeEach fails", () => {
       failed.push("body");
     });
+  });
+});
+
+describe("what the errors are", () => {
+  const thrown = [
+    new TypeError("an error"),
+    "text",
+    undefined,
+    [new Error("first"), new Error("second")],
+    new AggregateError([new Error("third"), "fourth"], "both"),
+  ];
+  thrown.forEach((value, index) => {
+    describe(`thrown ${index}`, () => {
+      afterEach(({ task }) => {
+        shown.push(task.result.errors.map((error) => error.message));
+      });
+      test("in the test", () => {
+        throw value;
+      });
+      test("after a wait", async () => {
+        await null;
+        throw value;
+      });
+    });
+    describe(`thrown ${index} by a hook`, () => {
+      beforeEach(() => {
+        throw value;
+      });
+      afterEach(({ task }) => {
+        shown.push(task.result.errors.map((error) => error.message));
+      });
+      test("in a hook", () => {});
+    });
+  });
+});
+
+describe("errors observation", () => {
+  test("each error of what was thrown is listed", () => {
+    const each = [["an error"], ["text"], ["undefined"], ["first", "second"], ["third", "fourth"]];
+    expect(shown).toEqual(each.flatMap((messages) => [messages, messages, messages]));
   });
 });
 

@@ -11670,7 +11670,38 @@ await section("TestRunner: a test that its context skips or that has onTestFaile
     check("what a skipped test left", run("left.test.js", `
 test("rejection", ({ skip }) => { Promise.reject(new Error("left by a skipped test")); skip(); });
 test("next", () => {});
-`), 1, [1, 0, 1, 1], ["Uncaught exception outside a test: Error: left by a skipped test"]);
+test("timer", ({ skip }) => { setTimeout(() => { throw new Error("left by a timer"); }, 1); skip(); });
+test("before the skip", (context) => { setTimeout(() => { throw new Error("left before the skip"); }, 1); context.onTestFinished(() => { context.skip(); }); });
+test("a callback's timer", ({ onTestFinished, skip }) => { onTestFinished(() => { setTimeout(() => { throw new Error("left by a callback"); }, 1); }); skip(); });
+test("job", ({ skip }) => { queueMicrotask(() => { throw new Error("left by a job"); }); skip(); });
+`), 1, [1, 0, 5, 5], ["a skipped test", "a timer", "before the skip", "a callback", "a job"].map((by) => `Uncaught exception outside a test: Error: left ${by.startsWith("before") ? by : `by ${by}`}`));
+
+    // skip's own error is no failure wherever it ends up: a promise nobody waits for, a timer, a job, a suite's hook,
+    // or a test that a deadline ended while the next one runs
+    check("skips nobody waits for", run("unawaited.test.js", `
+let kept;
+test("keeps", (context) => { kept = context; });
+test("promise", ({ skip }) => { Promise.resolve().then(() => skip()); });
+test("async function", ({ skip }) => { (async () => { await null; skip(); })(); });
+test("timer", ({ skip }) => { setTimeout(skip, 1); });
+test("job", ({ skip }) => { queueMicrotask(() => skip()); });
+test("beside a failure", ({ skip }) => { Promise.resolve().then(() => skip()); Promise.reject(new Error("a real one")); });
+describe("beforeAll", () => { beforeAll(() => kept.skip()); afterAll(() => {}); test("skipped with it", () => { throw new Error("no"); }); });
+describe("afterAll", () => { afterAll(() => kept.skip()); test("passes", () => {}); });
+`), 1, [2, 0, 6, 1], ["Uncaught exception outside a test: Error: a real one"]);
+    check("a skip after the deadline", run("overdue.test.js", `
+const endless = { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) };
+let resume;
+test("overdue", async ({ skip }) => { await new Promise((resolve) => { resume = resolve; Promise.resolve().then(() => { for (const _ of endless); }); }); skip(); });
+test("healthy", async () => { resume(); await null; await null; });
+`, ["--test-timeout=300"]), 1, [1, 1, 0, 0], ['Test "overdue": TIMEOUT after 300ms']);
+
+    // a context kept from an ended test cannot silence that test's later failure
+    check("a late skip and a late failure", run("silenced.test.js", `
+let kept, soft;
+test("ended", (context) => { kept = context; soft = expect.soft(1); });
+test("later", () => { try { kept.skip(); } catch {} soft.toBe(2); });
+`), 1, [1, 1, 0, 0], ['Test "ended": Expected 1 to be 2']);
 
     // the snapshots of a test that is skipped this time are not obsolete
     const snapshots = (skips: boolean) => `
