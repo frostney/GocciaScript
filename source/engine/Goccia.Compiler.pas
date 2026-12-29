@@ -8408,9 +8408,29 @@ end;
 
 { the private methods and accessors of one placement (instance or static) onto the object in register Obj }
 procedure TCompiler.EmitPrivateMethods(Def: TGocciaClassDefinition; Obj: Integer; Static: Boolean);
-var I, J, K, R: Integer; Done: array of Boolean; E: TGocciaClassElement;
+var I, J, K, R: Integer; Done: array of Boolean; E: TGocciaClassElement; Next: array of Integer;
+  Last: TOrderedStringMap<Integer>;
 begin
   SetLength(Done, Length(Def.FElements));
+  { each private getter or setter of this placement, linked to the next one of its name, so that a pair is found
+    without a scan of the elements after it for each accessor }
+  SetLength(Next, Length(Def.FElements));
+  Last := TOrderedStringMap<Integer>.Create;
+  try
+    for I := 0 to High(Def.FElements) do
+    begin
+      Next[I] := -1;
+      E := Def.FElements[I];
+      if E.IsPrivate and (E.IsStatic = Static) and (E.Kind in [cekGetter, cekSetter]) then
+      begin
+        CheckCompileLimitsNow;
+        if Last.TryGetValue(E.Name, J) then Next[J] := I;
+        Last.Add(E.Name, I);
+      end;
+    end;
+  finally
+    Last.Free;
+  end;
   for I := 0 to High(Def.FElements) do
   begin
     E := Def.FElements[I];
@@ -8431,14 +8451,14 @@ begin
       R := AllocRegs(2);
       Emit(Ins(opLoadUndef, R, 0, 0));
       Emit(Ins(opLoadUndef, R + 1, 0, 0));
-      for J := I to High(Def.FElements) do
-        if Def.FElements[J].IsPrivate and (Def.FElements[J].IsStatic = Static) and
-           (Def.FElements[J].Name = E.Name) and (Def.FElements[J].Kind in [cekGetter, cekSetter]) then
-        begin
-          Done[J] := True;
-          if Def.FElements[J].Kind = cekGetter then LoadIdentInternal('%m' + IntToStr(J), R)
-          else LoadIdentInternal('%m' + IntToStr(J), R + 1);
-        end;
+      J := I;
+      while J >= 0 do
+      begin
+        Done[J] := True;
+        if Def.FElements[J].Kind = cekGetter then LoadIdentInternal('%m' + IntToStr(J), R)
+        else LoadIdentInternal('%m' + IntToStr(J), R + 1);
+        J := Next[J];
+      end;
       Emit(Ins(opAddPriv, Obj, R, K or ADDPRIV_ACCESSOR));
     end;
     FreeTo(K);
@@ -8605,8 +8625,6 @@ begin
   end;
 end;
 
-{ 15.7.1 Static Semantics: Early Errors of a ClassBody: element names, one constructor, private names declared once
-  (a getter and a setter of the same staticness may share one) }
 type
   { what a class has declared under one private name: its first declaration's kind and staticness, and how many
     declarations there are (two only for a getter and setter pair) }
@@ -8616,8 +8634,9 @@ type
     Count: Integer;
   end;
 
-{ the private-name part of CheckClassElements for element E: the names declared so far are kept by name, so that a
-  class's n private names are checked in time in n, not n squared }
+{ ES2026 §15.7.1 Static Semantics: Early Errors of a ClassBody, for element E's private name: declared once, or as a
+  getter and a setter of the same staticness. The names declared so far are kept by name, so that a class's n private
+  names are checked in time in n, not n squared. }
 procedure CheckPrivateDeclaration(Declared: TOrderedStringMap<TPrivateDeclaration>; const E: TGocciaClassElement;
   Coords: TGocciaSourceCoordinates; ClassNode: TGocciaASTNode);
 var Prior: TPrivateDeclaration;
@@ -8639,6 +8658,8 @@ begin
   Declared.Add(E.Name, Prior);
 end;
 
+{ 15.7.1 Static Semantics: Early Errors of a ClassBody: element names, one constructor, private names declared once
+  (a getter and a setter of the same staticness may share one) }
 procedure CheckClassElements(Def: TGocciaClassDefinition; ClassNode: TGocciaASTNode);
 var I, Ctors, SecondCtorIdx: Integer; E: TGocciaClassElement; Coords: TGocciaSourceCoordinates;
   Declared: TOrderedStringMap<TPrivateDeclaration>;

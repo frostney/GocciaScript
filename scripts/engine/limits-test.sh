@@ -263,7 +263,7 @@ long_line 'const a = [' , 4000000 '];' > "$D/holes.js"; early_stop holes "$D/hol
 awk 'BEGIN { printf "class C {"; for (i = 0; i < 262144; i++) printf " a%d() {}", i; print " }\nconsole.log(\"ran\");" }' \
   > "$D/class-members.js"
 early_stop class-members "$D/class-members.js" 7 10
-awk 'BEGIN { printf "class C {"; for (i = 0; i < 4096; i++) printf " #a%d() {}", i; print " }\nnew C();\nconsole.log(\"ran\");" }' \
+awk 'BEGIN { printf "class C {"; for (i = 0; i < 262144; i++) printf " #a%d() {}", i; print " }\nnew C();\nconsole.log(\"ran\");" }' \
   > "$D/private-methods.js"
 early_stop private-methods "$D/private-methods.js" 7 10
 awk 'BEGIN { printf "class C {"; for (i = 0; i < 524288; i++) printf " static {}"; print " }\nconsole.log(\"ran\");" }' \

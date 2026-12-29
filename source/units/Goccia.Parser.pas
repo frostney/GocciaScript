@@ -1860,6 +1860,10 @@ function TGocciaPrivateClassContext.DeclareName(const AName: string;
 var
   Existing: TGocciaPrivateNameDeclaration;
 begin
+  // A class declares as many names as its source has, and a reference check
+  // can ask for each of them without reading another token: a look at the
+  // run's limits for each (ADR 0277).
+  CheckCompileLimitsNow;
   if FDeclaredNames.TryGetValue(AName, Existing) then
   begin
     // a pair is already complete, or this one does not pair with the first
@@ -1891,6 +1895,8 @@ end;
 
 function TGocciaPrivateClassContext.HasDeclaration(const AName: string): Boolean;
 begin
+  // as DeclareName
+  CheckCompileLimitsNow;
   Result := FDeclaredNames.ContainsKey(AName);
 end;
 
