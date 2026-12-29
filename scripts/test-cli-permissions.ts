@@ -27,7 +27,7 @@ import {
   writeFileSync,
 } from "fs";
 import { createHash } from "crypto";
-import { join, resolve } from "path";
+import { basename, join, resolve } from "path";
 import {
   BARE,
   BENCHRUNNER,
@@ -717,6 +717,151 @@ console.log("Nothing beyond the project's module graph is granted by default..."
       const refused = run(TESTRUNNER, ["-P", "--no-progress", ...args]);
       expectExit(refused, 1, `vi.mock, ${what}`);
       expectIncludes(refused.stdout, expected, `vi.mock, ${what}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("import.meta.resolve is judged as an import is, and tells nothing of a file it may not read...");
+{
+  const tmp = makeTmp();
+  try {
+    const project = join(tmp, "project");
+    mkdirSync(join(project, "lib"), { recursive: true });
+    mkdirSync(join(tmp, "secret"));
+    writeFileSync(join(project, "goccia.json"), '{"imports": {"@/": "./", "named": "./lib/x", "./x.js": "./lib/x.js"}}');
+    writeFileSync(join(project, "lib", "x.js"), "export default import.meta.url;\n");
+    writeFileSync(join(tmp, "secret", "there.js"), "export default import.meta.url;\n");
+    const entry = join(project, "main.mjs");
+    const answers = (specifiers: string[], ...flags: string[]): string[] => {
+      writeFileSync(entry, `for (const s of ${JSON.stringify(specifiers)}) console.log(import.meta.resolve(s).split("/${basename(tmp)}/").pop());\n`);
+      const result = run(RUNNER, [...flags, entry], { cwd: tmp });
+      expectExit(result, 0, `import.meta.resolve ${flags.join(" ")}`);
+      return result.stdout.trim().split(/\r?\n/).slice(0, specifiers.length);
+    };
+    const same = (actual: string[], expected: string[], label: string) => {
+      if (actual.join("|") !== expected.join("|")) throw new Error(`${label}: got ${actual.join("|")}, expected ${expected.join("|")}`);
+    };
+
+    // There and gone alike: the mapped path, without the extension that only a look at the host would find.
+    const outside = ["@/../secret/there", "@/../secret/gone"];
+    same(answers(outside), ["secret/there", "secret/gone"], "a mapped path outside the project");
+    same(answers(outside, "--allow-read", "--deny-read=secret"), ["secret/there", "secret/gone"], "a mapped path under a deny scope");
+    same(answers(outside, "--allow-read=secret"), ["secret/there.js", "secret/gone"], "a mapped path under a read grant");
+    same(answers(["named", "./x.js", "@/lib/x"]), ["project/lib/x.js", "project/lib/x.js", "project/lib/x.js"], "mapped project files");
+    same(answers(["named", "./x.js", "@/lib/x"], "--deny-read=project/lib"), ["project/lib/x", "project/lib/x.js", "project/lib/x"], "mapped project files under a deny scope");
+
+    // A module loaded from its bytecode companion has its source's address.
+    writeFileSync(join(project, "lib", "typed.ts"), "export default import.meta.url as string;\n");
+    writeFileSync(join(project, "lib", "gone.js"), "export default import.meta.url;\n");
+    for (const name of ["x.js", "typed.ts", "gone.js"]) {
+      expectExit(run(BUNDLER, [join(project, "lib", name)]), 0, `a companion for lib/${name}`);
+      if (!existsSync(join(project, "lib", name.replace(/\.\w+$/, ".gbc")))) throw new Error(`no companion for lib/${name}`);
+    }
+    rmSync(join(project, "lib", "gone.js"));
+    const compiled = ["named", "./x.js", "@/lib/typed", "@/lib/typed.js", "@/lib/gone"];
+    same(answers(compiled, "--prefer-bytecode"), ["x.js", "x.js", "typed.ts", "typed.ts", "gone.js"].map((name) => `project/lib/${name}`), "mapped files with bytecode companions");
+    writeFileSync(entry, 'import x from "named";\nimport t from "@/lib/typed";\nimport g from "@/lib/gone";\nconsole.log(["named", "@/lib/typed", "@/lib/gone"].map((s) => import.meta.resolve(s)).join() === [x, t, g].join());\n');
+    expectIncludes(run(RUNNER, ["--prefer-bytecode", entry], { cwd: tmp }).stdout, "true", "import.meta.resolve gives each companion's import.meta.url");
+    rmSync(join(project, "lib", "gone.gbc"));
+
+    // A refused answer is no read, and no refusal to report.
+    answers(outside, "--audit-log=resolve.jsonl");
+    expectExcludes(readFileSync(join(tmp, "resolve.jsonl"), "utf8"), "secret", "import.meta.resolve of a refused path emits no event");
+    answers(outside, "--allow-read=secret", "--audit-log=allowed.jsonl");
+    expectExcludes(readFileSync(join(tmp, "allowed.jsonl"), "utf8"), '"read.file"', "import.meta.resolve of a granted path emits no event");
+
+    // A sandbox's files are its own: the same answers, by its own paths.
+    writeFileSync(entry, 'import at from "./x.js";\nconsole.log(at, ["./x.js", "named", "@/lib/gone"].map((s) => import.meta.resolve(s)).join(" "));\n');
+    const sandboxed = run(RUNNER, ["--sandbox", "--copy=lib", `--import-map=${join(project, "goccia.json")}`, "main.mjs"], { cwd: project });
+    expectExit(sandboxed, 0, "import.meta.resolve in a sandbox");
+    expectIncludes(sandboxed.stdout, "file:///lib/x.js file:///lib/x.js file:///lib/x.js file:///lib/gone", "import.meta.resolve in a sandbox");
+    writeFileSync(entry, 'import "host:v";\n');
+    const virtual = run(RUNNER, ["--sandbox", '--module=host:v=console.log(import.meta.resolve("nobare"));', "main.mjs"], { cwd: project });
+    expectExit(virtual, 0, "import.meta.resolve in a sandbox's virtual module");
+    expectIncludes(virtual.stdout, "file:///nobare", "import.meta.resolve in a sandbox's virtual module");
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("A package a granted node_modules scope finds outside the project is part of the module graph...");
+{
+  const tmp = makeTmp();
+  try {
+    const project = join(tmp, "app");
+    const modules = join(tmp, "node_modules");
+    const add = (directory: string, files: Record<string, string>) => {
+      for (const [path, text] of Object.entries(files)) {
+        const full = join(directory, ...path.split("/"));
+        mkdirSync(join(full, ".."), { recursive: true });
+        writeFileSync(full, text);
+      }
+    };
+    add(project, { "goccia.json": "{}" });
+    add(tmp, { "outside.js": 'export default "outside";\n' });
+    add(join(modules, "pkg"), {
+      "package.json": '{"name": "pkg", "exports": {".": "./index.js", "./escape": "./escape.js"}}',
+      "index.js": 'import inner from "./lib/inner.js";\nimport dep from "dep";\nexport default `${inner} ${dep}`;\nexport const url = import.meta.url;\nexport const later = () => import("./lib/later.js");\n',
+      "lib/inner.js": 'export default "inner";\n',
+      "lib/later.js": 'export default "later";\n',
+      "escape.js": 'export { default } from "../../outside.js";\n',
+    });
+    add(join(modules, "dep"), { "package.json": '{"name": "dep", "main": "index.js"}', "index.js": 'export { default } from "./value.js";\n', "value.js": 'export default "dep";\n' });
+    const imports = (source: string, ...flags: string[]) => {
+      writeFileSync(join(project, "main.mjs"), source);
+      return run(RUNNER, ["--allow-import=node_modules", ...flags, join(project, "main.mjs")], { cwd: tmp });
+    };
+
+    const uses = 'import p, { url, later } from "pkg";\nconsole.log(p, (await later()).default, import.meta.resolve("pkg") === url);\n';
+    const loaded = imports(uses, "--audit-log=packages.jsonl");
+    expectExit(loaded, 0, "a package above the project");
+    expectIncludes(loaded.stdout, "inner dep later true", "a package above the project");
+    expectExcludes(readFileSync(join(tmp, "packages.jsonl"), "utf8"), '"read.file"', "a package above the project emits no read event");
+
+    // The exemption is the package's: not its neighbours', not a path into it, not a computed import's.
+    const refusals: Array<[string, string, string[], string]> = [
+      ["a package file that leaves the package", 'import p from "pkg/escape";\n', [], "PermissionDenied: read: ../../outside.js"],
+      ["a path into the package", 'import "pkg";\nimport "../node_modules/pkg/index.js";\n', [], "PermissionDenied: read: ../node_modules/pkg/index.js"],
+      ["a computed import of the package", 'await import(["pkg"].join());\n', [], "PermissionDenied: read: pkg"],
+      ["a package under a deny scope", 'import "pkg";\n', ["--deny-read=node_modules/pkg"], "PermissionDenied: read: pkg"],
+      ["a package's file under a deny scope", 'import "pkg";\n', ["--deny-read=node_modules/pkg/lib"], "PermissionDenied: read: ./lib/inner.js"],
+    ];
+    for (const [label, source, flags, message] of refusals) {
+      const refused = imports(source, ...flags);
+      expectExit(refused, 1, label);
+      expectIncludes(refused.combined, message, label);
+    }
+
+    // A linked workspace package counts where it really lives.
+    if (!isWindows) {
+      add(join(tmp, "packages", "linked"), { "package.json": '{"name": "linked", "main": "index.js"}', "index.js": 'export { default } from "./value.js";\n', "value.js": 'export default "linked";\n' });
+      mkdirSync(join(project, "node_modules"));
+      symlinkSync(join(tmp, "packages", "linked"), join(project, "node_modules", "linked"));
+      const linked = imports('import l from "linked";\nconsole.log(l);\n');
+      expectExit(linked, 0, "a linked workspace package");
+      expectIncludes(linked.stdout, "linked", "a linked workspace package");
+
+      // One that contains the project: the project's own files are still held to the project.
+      add(tmp, { "package.json": '{"name": "root", "main": "root.js"}', "root.js": 'export { default } from "./outside.js";\n' });
+      symlinkSync(tmp, join(project, "node_modules", "root"));
+      const root = imports('import r from "root";\nconsole.log(`root:${r}`);\nawait import("../outside.js");\n');
+      expectExit(root, 1, "a project file beside its linked workspace root");
+      expectIncludes(root.stdout, "root:outside", "a linked workspace root");
+      expectIncludes(root.combined, "PermissionDenied: read: ../outside.js", "a project file beside its linked workspace root");
+
+      // Nor does a link open the provider package cache: one to a package around it, by a name or from that
+      // package's own file, or one into it.
+      const cached = "app/.goccia/packages/p/f.js";
+      add(tmp, { [cached]: 'export default "cached";\n', "cache.js": `export { default } from "./${cached}";\n` });
+      add(join(project, ".goccia", "packages", "p"), { "package.json": '{"name": "p", "main": "f.js"}' });
+      symlinkSync(join(project, ".goccia", "packages", "p"), join(project, "node_modules", "cached"));
+      for (const [specifier, refusal] of [[`root/${cached}`, `root/${cached}`], ["root/cache.js", `./${cached}`], ["cached", "cached"]]) {
+        const cache = imports(`import c from "${specifier}";\nconsole.log(c);\n`);
+        expectExit(cache, 1, `the provider package cache by ${specifier}`);
+        expectIncludes(cache.combined, `PermissionDenied: read: ${refusal}`, `the provider package cache by ${specifier}`);
+      }
     }
   } finally {
     clean(tmp);
