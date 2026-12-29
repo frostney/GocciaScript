@@ -1299,6 +1299,8 @@ threadvar
     (MemMarkLack 0: none); MemLetGo: the script has let go of enough of them since. MemDelivering: the refusal's error
     is being made, or what the script holds is being measured (neither refuses again) }
   MemRefusePending, MemDelivering, MemUnsettled, MemLetGo, MemCrossed: Boolean;
+  { what the script held at the last refusals, the newest first, where each was measured first (0: none) }
+  MemHeldLast: array[1..3] of Int64;
   MemLack, MemMarkHeld, MemMarkLack: Int64;
   MemHeldAt, MemLeast: array[1..MEM_SETTLES_MAX] of Int64;
   MemStrikes, MemStrikesBefore, MemSettles, MemSettledStop: Integer;
@@ -2493,6 +2495,12 @@ function CountMemoryRefusal(Lack: Int64): Boolean;
 var I: Integer; Held, Least: Int64;
 begin
   if MemUnsettled and (MemSettles = 0) then Inc(MemStrikes);
+  if MemHeldAt[1] > 0 then
+  begin
+    MemHeldLast[3] := MemHeldLast[2];
+    MemHeldLast[2] := MemHeldLast[1];
+    MemHeldLast[1] := MemHeldAt[1];
+  end;
   for I := 1 to MEM_SETTLES_MAX do
   begin
     Held := MemHeldAt[I];
@@ -2536,7 +2544,11 @@ begin
     { what was let go of is read once for a refusal: further out it would be the built-ins' }
     if MemSettles = 1 then
     begin
-      MemLetGo := MemoryLetGo(Held);
+      { a little of what it had held for long, and less in all than at each of the last three refusals, is progress
+        too: a queue that gives up an entry each time. The error that the script keeps from a row's first refusals on
+        can hide it from the least. (Three, so that texts of two or three lengths in turn are none.) }
+      MemLetGo := MemoryLetGo(Held) or ((HeapHeldGoneLong > 0) and (Held < MemHeldLast[1]) and (Held < MemHeldLast[2])
+        and (Held < MemHeldLast[3]));
       HeapHeldMark;
     end
     else HeapHeldCountAgain;
@@ -3037,6 +3049,7 @@ begin
   MemRefusePending := False;
   MemStrikes := 0;
   MemUnsettled := False;
+  FillChar(MemHeldLast, SizeOf(MemHeldLast), 0);
   MemMarkLack := 0;
   HeapHeldForget;
   LimitRefusedBytes := 0;

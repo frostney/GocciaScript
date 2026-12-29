@@ -1272,7 +1272,7 @@ begin
   finally
     EvalOuterDesc := '';
   end;
-  if not Ok then Exit(ThrowError('SyntaxError', Err));
+  if not Ok then Exit(ThrowCompileError('SyntaxError', Err));
   if not MakeEvalClosure(T, Desc, Clo) then Exit(False);
   Result := CallValue(Clo, VUndefined, nil, 0, Res);
 end;
@@ -1330,12 +1330,12 @@ begin
     Insert('"use strict";', Src, P);
     EvalStrictPrefix := True;
     try
-      if not ParseAndCompile(Src, '<eval>', True, T, Err, 0) then Exit(ThrowError('SyntaxError', Err));
+      if not ParseAndCompile(Src, '<eval>', True, T, Err, 0) then Exit(ThrowCompileError('SyntaxError', Err));
     finally
       EvalStrictPrefix := False;
     end;
   end
-  else if not ParseAndCompile(StrToUnicode(StrOf(Args[1])), '<eval>', True, T, Err, Goal) then Exit(ThrowError('SyntaxError', Err));
+  else if not ParseAndCompile(StrToUnicode(StrOf(Args[1])), '<eval>', True, T, Err, Goal) then Exit(ThrowCompileError('SyntaxError', Err));
   if not MakeScriptClosure(T, Clo) then Exit(False);
   Result := CallValue(Clo, GlobalObj, nil, 0, Res);   { indirect eval: the global environment's this }
 end;

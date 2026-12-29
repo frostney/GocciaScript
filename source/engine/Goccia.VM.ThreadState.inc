@@ -168,6 +168,7 @@ ThreadStateAdd(MemDelivering, SizeOf(MemDelivering), 'Goccia.VM.MemDelivering');
 ThreadStateAdd(MemUnsettled, SizeOf(MemUnsettled), 'Goccia.VM.MemUnsettled');
 ThreadStateAdd(MemLetGo, SizeOf(MemLetGo), 'Goccia.VM.MemLetGo');
 ThreadStateAdd(MemCrossed, SizeOf(MemCrossed), 'Goccia.VM.MemCrossed');
+ThreadStateAdd(MemHeldLast, SizeOf(MemHeldLast), 'Goccia.VM.MemHeldLast');
 ThreadStateAdd(MemLack, SizeOf(MemLack), 'Goccia.VM.MemLack');
 ThreadStateAdd(MemMarkHeld, SizeOf(MemMarkHeld), 'Goccia.VM.MemMarkHeld');
 ThreadStateAdd(MemMarkLack, SizeOf(MemMarkLack), 'Goccia.VM.MemMarkLack');

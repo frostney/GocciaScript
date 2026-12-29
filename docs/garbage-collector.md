@@ -328,7 +328,9 @@ own collection cannot tell: a running built-in's buffer and half-built result ar
   - A refusal at a safe point counts as lacking a single byte (`MEM_LACK_UNKNOWN`). How far that collection was over the
     limit depends on how much had been allocated since the one before it, and says nothing of how little would have done.
 - A refusal also starts a new row when the script holds less, by however little, than at every refusal of the row before
-  it. Every other refusal is one more, and the eighth ends the run.
+  it. So does one where it holds less than at each of the last three (`MemHeldLast`) and dropped something it had held for
+  three: an error that it keeps from the row's first refusals on would hide a queue that gives up one entry at a time.
+- Every other refusal is one more, and the eighth ends the run.
 - A row belongs to one run of one engine: `LimitsDisarm` drops it, and it moves with its engine's state.
 
 **The memory limit is not the end of every loop.** A script can run on when it makes 1 KiB or more in each round and drops

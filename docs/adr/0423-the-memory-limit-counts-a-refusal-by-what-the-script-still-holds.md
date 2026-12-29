@@ -75,6 +75,13 @@ The last one.
 - **It also starts one when the script holds less than at every refusal of the row before it**, by however little.
   Compared with the least and not with the last, built-ins that are called with different temporaries cannot undo the
   row in turn. A refusal measured at more than one frame is compared at each with those measured as often.
+- **Less than at each of the last three refusals starts one too**, when some of what died had been held at three. A
+  script that keeps an error from the row's first refusals on holds that much more from then, which can hide a queue
+  that gives up one entry at a time from the row's least. Three, so that an error text of two or three lengths in turn
+  is not taken for progress.
+- **A refusal while code compiles is a refusal like any other.** `new Function`, `ShadowRealm.prototype.evaluate`
+  and the first call of a function compile regular expressions, which reserve memory. A refused one was a `SyntaxError`
+  in the first two, and counted in none; it is the limit's `RangeError` now.
 - **Every other refusal is one more, and the eighth ends the run where it is measured**, not inside the built-in. One
   that a built-in keeps to itself, so that it was never measured when the next comes, is one more as well.
 - **A host's refusal travels in its exception.** `EHeapExternalMemoryLimit` carries what was refused, and by which engine's
