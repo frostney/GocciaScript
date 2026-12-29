@@ -4694,15 +4694,25 @@ const
     '      }'#10 +
     '      if (suite.runMode === ''run'' && c.length > 0 && !running) suite.runMode = ''skip'';'#10 +
     '    }'#10 +
-    '    // a suite''s beforeAll hooks in the order they were registered, its afterAll hooks (lastFirst) in the reverse order'#10 +
-    '    async function runHooks(list, lastFirst) {'#10 +
+    '    // a suite''s beforeAll hooks, or its teardown, one after another; the first that throws ends them. returned gets'#10 +
+    '    // what each hook that passed gave'#10 +
+    '    async function runHooks(list, returned) {'#10 +
     '      for (let i = 0; i < list.length; i++) {'#10 +
-    '        const fn = list[lastFirst ? list.length - 1 - i : i];'#10 +
+    '        const fn = list[i];'#10 +
     '        let r;'#10 +
     '        // a hook that throws: what it queued goes with it, before any of it runs'#10 +
     '        try { r = fn(); } catch (e) { discardPendingWork(); throw e; }'#10 +
-    '        await r;'#10 +
+    '        append(returned, await r);'#10 +
     '      }'#10 +
+    '    }'#10 +
+    '    // the teardown that follows a suite or a test: its after hooks, then the functions its before hooks returned, each'#10 +
+    '    // the last registered first. One list, so a hook that throws ends what is left of both, as in'#10 +
+    '    // Vitest 4.1.10 (runSuite and runTest: callSuiteHook, then callCleanupHooks, in one try)'#10 +
+    '    function teardownOf(afterHooks, returned) {'#10 +
+    '      const out = [];'#10 +
+    '      for (let i = afterHooks.length - 1; i >= 0; i--) append(out, afterHooks[i]);'#10 +
+    '      for (let i = returned.length - 1; i >= 0; i--) if (typeof returned[i] === ''function'') append(out, returned[i]);'#10 +
+    '      return out;'#10 +
     '    }'#10 +
     '    const NONE = {};'#10 +
     '    // the reporter''s console lines (GocciaTestRunner''s markers), unless the run reports JSON'#10 +
@@ -4751,26 +4761,27 @@ const
     '      try { if (!(''name'' in cause)) return undefined; } catch { return undefined; }'#10 +
     '      return describeRejection(cause);'#10 +
     '    }'#10 +
-    '    // a test''s beforeEach or afterEach hooks: every one runs, a failing one gives up what was pending (its timers and'#10 +
-    '    // jobs), and the first failure is the result (NONE when all passed); a beforeEach hook nothing can settle ends'#10 +
-    '    // them, and so does a test that ended meanwhile (over: its deadline expired, and a later test runs now), whether'#10 +
-    '    // the hook it waited on fulfilled or rejected: what is pending then is the later test''s, and stays'#10 +
-    '    async function runEachHooks(list, before, over) {'#10 +
-    '      let first = NONE;'#10 +
+    '    // a test''s beforeEach hooks, or its teardown: the first that throws ends them and is the result (NONE when all'#10 +
+    '    // passed), and what was pending goes with it (its timers and jobs). For beforeEach hooks, returned gets what each'#10 +
+    '    // one gave, and a hook nothing can settle ends them, and so does a test that ended meanwhile (over: its deadline'#10 +
+    '    // expired, and a later test runs now), whether the hook it waited on fulfilled or rejected: what is pending then'#10 +
+    '    // is the later test''s, and stays'#10 +
+    '    async function runEachHooks(list, returned, over) {'#10 +
     '      for (let i = 0; i < list.length; i++) {'#10 +
     '        const fn = list[i];'#10 +
     '        try {'#10 +
-    '          if (before) {'#10 +
-    '            await untilStalled(fn());'#10 +
-    '            if (stuckTest || over()) return first;'#10 +
-    '          } else await fn();'#10 +
+    '          if (over === undefined) { await fn(); continue; }'#10 +
+    '          const r = fn();'#10 +
+    '          const waited = untilStalled(r);'#10 +
+    '          const v = await waited;'#10 +
+    '          if (stuckTest || over()) return NONE;'#10 +
+    '          append(returned, waited === r ? v : isObject(v) ? v.value : undefined);'#10 +
     '        } catch (e) {'#10 +
-    '          if (before && over()) return first === NONE ? e : first;'#10 +
-    '          discardPendingWork();'#10 +
-    '          if (first === NONE) first = e;'#10 +
+    '          if (over === undefined || !over()) discardPendingWork();'#10 +
+    '          return e;'#10 +
     '        }'#10 +
     '      }'#10 +
-    '      return first;'#10 +
+    '      return NONE;'#10 +
     '    }'#10 +
     '    // what a failed unit left (its queued jobs and real timers) dropped, so none of it runs in the next one'#10 +
     '    function discardPendingWork() {'#10 +
@@ -4798,8 +4809,9 @@ const
     '    // waiter, which each test clears as it starts, so a wait left by a test that timed out ends no later test''s. The'#10 +
     '    // native holds stallFired until it calls it, so it is armed again only after that. The value is read only by an'#10 +
     '    // await, which asks a native promise for its constructor and nothing else; the promise returned is settled with'#10 +
-    '    // no value, so no then is asked of the result, and has its own constructor, so the caller''s await reads nothing a'#10 +
-    '    // script made of Promise.prototype.constructor. A host without the native has the value alone'#10 +
+    '    // the value in a record without a prototype ({ value }; undefined when the wait ended without one), so no then is'#10 +
+    '    // asked of the result, and has its own constructor, so the caller''s await reads nothing a script made of'#10 +
+    '    // Promise.prototype.constructor. A host without the native has the value alone'#10 +
     '    const stalled = work && typeof work.stalled === ''function'' ? work.stalled : undefined;'#10 +
     '    // stuckReason: the error the host hands it when the wait spent the timer limit instead (an interval that keeps'#10 +
     '    // the event loop busy), which the test fails with (#3694); undefined when nothing was left to run'#10 +
@@ -4816,9 +4828,10 @@ const
     '        waiter = resolve;'#10 +
     '        if (!stallArmed) { stallArmed = true; stalled(stallFired); }'#10 +
     '        (async () => {'#10 +
-    '          try { await p; } catch (e) { if (waiter === resolve) waiter = null; reject(e); return; }'#10 +
+    '          let value;'#10 +
+    '          try { value = await p; } catch (e) { if (waiter === resolve) waiter = null; reject(e); return; }'#10 +
     '          if (waiter === resolve) waiter = null;'#10 +
-    '          resolve();'#10 +
+    '          resolve({ __proto__: null, value });'#10 +
     '        })();'#10 +
     '      });'#10 +
     '      return ObjectDefineProperty(waiting, ''constructor'', { __proto__: null, value: PromiseIntrinsic });'#10 +
@@ -4863,7 +4876,7 @@ const
     '      const chain = [];'#10 +
     '      for (let s = suite; s; s = s.parent) append(chain, s);'#10 +
     '      for (let c = chain.length - 1; c >= 0; c--) { const l = chain[c][kind]; for (let i = 0; i < l.length; i++) append(out, l[i]); }'#10 +
-    '      return kind === ''afterEach'' ? ArrayPrototypeReverse(out) : out;'#10 +
+    '      return out;'#10 +
     '    }'#10 +
     '    // registration opens again once a run ends: a file''s own runTests() call (GocciaTestRunner calls it once more) or'#10 +
     '    // the module-only API''s, after which what is registered is collected by the next run'#10 +
@@ -4962,12 +4975,16 @@ const
     '      }'#10 +
     '      async function runSuite(suite, skipped) {'#10 +
     '        // a suite whose mode is not run (interpretModes) runs no hook and no test'#10 +
-    '        let skipAll = skipped || suite.runMode !== ''run'';'#10 +
+    '        const runs = !skipped && suite.runMode === ''run'';'#10 +
+    '        let skipAll = !runs;'#10 +
     '        let runnable = false;'#10 +
     '        const items = suite.children;'#10 +
-    '        // a failed beforeAll skips the suite''s tests and its descendants'' tests'#10 +
-    '        if (!skipAll) {'#10 +
-    '          const u = await runUnit(() => runHooks(suite.beforeAll, false), false);'#10 +
+    '        // a failed beforeAll skips the suite''s tests and its descendants; one that threw ends the beforeAll hooks, and'#10 +
+    '        // what the earlier ones returned is not called (Vitest 4.1.10 loses it with the list)'#10 +
+    '        let returned = [];'#10 +
+    '        if (runs) {'#10 +
+    '          const u = await runUnit(() => runHooks(suite.beforeAll, returned), false);'#10 +
+    '          if (u.error !== NONE) returned = [];'#10 +
     '          if (unitFailed(u)) { hookFailure(''beforeAll'', suite, u); skipAll = true; }'#10 +
     '        }'#10 +
     '        for (let ii = 0; ii < items.length; ii++) {'#10 +
@@ -5047,14 +5064,18 @@ const
     '          const drainTimers = async () => {'#10 +
     '            timerFailure(shared && shared.timers ? await shared.timers.drainTest() : null);'#10 +
     '          };'#10 +
+    '          // what the test''s beforeEach hooks returned, once all of them passed'#10 +
+    '          let cleanups = [];'#10 +
     '          const body = async () => {'#10 +
     '            // a failed beforeEach skips the body; the timers still pending run all the same'#10 +
-    '            const hookError = await runEachHooks(chainHooks(suite, ''beforeEach''), true, () => timedOut);'#10 +
+    '            const given = [];'#10 +
+    '            const hookError = await runEachHooks(chainHooks(suite, ''beforeEach''), given, () => timedOut);'#10 +
     '            if (hookError !== NONE) fail(''Callback threw an exception: '' + describeThrown(hookError));'#10 +
     '            // a test whose deadline expired while it waited starts nothing more: the test that runs now owns the'#10 +
     '            // stall wait and the timers'#10 +
     '            if (stuckTest || timedOut) return;'#10 +
     '            if (hookError === NONE) {'#10 +
+    '              cleanups = given;'#10 +
     '              let ret;'#10 +
     '              let threw = false;'#10 +
     '              // --max-stack counts from the test function''s frame, not the runner''s'#10 +
@@ -5132,10 +5153,10 @@ const
     '              else fail(''Test did not finish: it waits on work that never comes'');'#10 +
     '            }'#10 +
     '          } catch (e) { thrownFailure(e); }'#10 +
-    '          const afterHooks = chainHooks(suite, ''afterEach'');'#10 +
-    '          const afterError = await runEachHooks(afterHooks);'#10 +
+    '          const teardown = teardownOf(chainHooks(suite, ''afterEach''), cleanups);'#10 +
+    '          const afterError = await runEachHooks(teardown);'#10 +
     '          if (afterError !== NONE) fail(''Callback threw an exception: '' + describeThrown(afterError));'#10 +
-    '          // the last registered first, as the afterEach hooks (chainHooks)'#10 +
+    '          // the last registered first, as the afterEach hooks (teardownOf)'#10 +
     '          const fins = ArrayPrototypeReverse(finishedHooks); finishedHooks = null;'#10 +
     '          for (let fi = 0; fi < fins.length; fi++) {'#10 +
     '            const fn = fins[fi];'#10 +
@@ -5145,7 +5166,7 @@ const
     '            }'#10 +
     '          }'#10 +
     '          // the timers those hooks scheduled are the test''s too'#10 +
-    '          if (afterHooks.length > 0 || fins.length > 0) await drainTimers();'#10 +
+    '          if (teardown.length > 0 || fins.length > 0) await drainTimers();'#10 +
     '          // what the test left: a rejection with no handler, or a queued job that threw, fails it'#10 +
     '          if (work) {'#10 +
     '            if (work.rejectionsPending()) await notifyRejections();'#10 +
@@ -5173,10 +5194,15 @@ const
     '            passedAtEnd = true;'#10 +
     '          }'#10 +
     '        }'#10 +
-    '        if (!skipAll) {'#10 +
+    '        // a suite whose beforeAll failed is torn down too'#10 +
+    '        if (runs) {'#10 +
+    '          const teardown = teardownOf(suite.afterAll, returned);'#10 +
+    '          const passed = [];'#10 +
     '          // what the file''s own afterAll leaves runs once the report is done'#10 +
-    '          const u = await runUnit(() => runHooks(suite.afterAll, true), suite !== root && suite.afterAll.length > 0);'#10 +
-    '          if (unitFailed(u)) hookFailure(''afterAll'', suite, u);'#10 +
+    '          const u = await runUnit(() => runHooks(teardown, passed), suite !== root && teardown.length > 0);'#10 +
+    '          // the one that threw is named; what the teardown leaves behind is the afterAll hooks'' when there are any'#10 +
+    '          const cleanup = suite.afterAll.length === 0 || (u.error !== NONE && passed.length >= suite.afterAll.length);'#10 +
+    '          if (unitFailed(u)) hookFailure(cleanup ? ''beforeAll cleanup'' : ''afterAll'', suite, u);'#10 +
     '        }'#10 +
     '        return runnable;'#10 +
     '      }'#10 +

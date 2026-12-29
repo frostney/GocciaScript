@@ -434,19 +434,18 @@ test("temporary resource", () => {
 
 Callbacks are scoped to the current test --- they do not leak to subsequent tests. A suite's hooks are registered before its tests run: one registered later, in a test or in another hook, is never called, and neither is an `onTestFinished` callback registered by another.
 
-Hooks can also be `async`, allowing `await` in the hook body:
+A function that a `beforeAll` or `beforeEach` hook returns, or its promise resolves to, is that hook's cleanup, as in Vitest 4.1.10. A test's cleanups run last to first after its `afterEach` hooks and before its `onTestFinished` callbacks, and one that throws fails the test; a suite's run last to first after its `afterAll` hooks, and one that throws fails the file. Any other value a hook returns is ignored. Hooks and cleanups can be `async`:
 
 ```javascript
 describe("async setup", () => {
   beforeEach(async () => {
-    const data = await Promise.resolve("ready");
-  });
-
-  afterEach(async () => {
-    await Promise.resolve();
+    const server = await startServer();
+    return () => server.stop();
   });
 });
 ```
+
+A hook that throws ends the hooks of its kind, as in Vitest 4.1.10. After a `beforeAll`, the suite's tests and nested suites are skipped and its own `afterAll` hooks run. After a `beforeEach`, the inner suites' `beforeEach` hooks and the test body do not run, and the test's `afterEach` hooks do. After an `afterEach` or `afterAll`, the rest of the list and the cleanups do not run. The cleanups returned before a `beforeAll` or `beforeEach` threw are not called either, so what must be released then belongs in `afterAll`, `afterEach` or `onTestFinished`, whose callbacks all run.
 
 ### Focus, Placeholders, and Parameterized Tests
 

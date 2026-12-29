@@ -11562,6 +11562,81 @@ test("passes", async () => { await new Promise((resolve) => setTimeout(resolve, 
   }
 });
 
+await section("TestRunner: what a cleanup that a beforeAll or beforeEach hook returned does is reported as its own...", async () => {
+  // The counts and the order are compared with Vitest in
+  // scripts/differential/f-lifecycle.test.js. Here: the messages, what a
+  // cleanup leaves behind, and the tests that end in ways only this runner
+  // reports (#3842, #3843).
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "cleanups.test.js");
+    writeFileSync(
+      file,
+      `
+const seen = [];
+const says = (text) => () => { seen.push(text); };
+const boom = (text) => () => { seen.push(text); throw new Error(text); };
+const timer = (text) => () => { seen.push(text); setTimeout(() => { seen.push(text + " timer"); throw new Error(text); }, 5); };
+describe("throws", () => { beforeAll(() => boom("suite cleanup")); beforeEach(() => boom("test cleanup")); afterAll(says("afterAll")); test("one", () => {}); });
+describe("timers", () => { beforeAll(() => timer("suite timer")); beforeEach(() => timer("test timer")); test("two", () => {}); });
+describe("rejects", () => { beforeEach(() => () => { Promise.reject(new Error("left by a cleanup")); }); test("three", () => {}); });
+describe("rejection", () => { beforeAll(() => { Promise.reject(new Error("left by beforeAll")); return says("returned all the same"); }); test("four", () => { seen.push("no"); }); });
+describe("stuck body", () => { beforeEach(() => says("cleanup of a stuck test")); test("five", () => new Promise(() => {})); });
+describe("stuck hook", () => { beforeEach(() => says("no")); beforeEach(() => new Promise(() => {})); beforeEach(says("no")); test("six", () => { seen.push("no"); }); });
+describe("failed", () => { beforeAll(() => { setTimeout(says("no"), 1); throw new Error("beforeAll"); }); afterAll(() => { seen.push("afterAll still"); setTimeout(says("its timer"), 1); }); test("seven", () => {}); });
+test("log", () => { expect(seen).toEqual(["test cleanup", "afterAll", "suite cleanup", "test timer", "test timer timer", "suite timer", "suite timer timer", "returned all the same", "cleanup of a stuck test", "afterAll still", "its timer"]); });
+`,
+    );
+    const run = (path: string, args: string[] = []) => {
+      const proc = spawnSync([resolve(TESTRUNNER), "-P", path, "--no-progress", "--output=json", ...args], {
+        stdout: "pipe", stderr: "pipe", timeout: 60_000,
+      });
+      const result = JSON.parse(proc.stdout.toString()).files[0];
+      return { passed: result.passed, failed: result.failed, skipped: result.skipped, suiteErrors: result.suiteErrors, failures: result.failedTests };
+    };
+    const observed = run(file);
+    const expected = {
+      passed: 1,
+      failed: 5,
+      skipped: 2,
+      suiteErrors: 4,
+      failures: [
+        'Test "one" in suite "throws": Callback threw an exception: Error: test cleanup',
+        'Hook "beforeAll cleanup" in suite "throws" failed: Callback threw an exception: Error: suite cleanup',
+        'Test "two" in suite "timers": uncaught exception in a timer callback: Error: test timer',
+        'Hook "beforeAll cleanup" in suite "timers" failed: Uncaught exception in a timer callback: Error: suite timer',
+        'Test "three" in suite "rejects": unhandled promise rejection: Error: left by a cleanup',
+        'Hook "beforeAll" in suite "rejection" failed: Unhandled promise rejection: Error: left by beforeAll',
+        'Test "five" in suite "stuck body": Test did not finish: it waits on work that never comes',
+        'Test "six" in suite "stuck hook": Test did not finish: it waits on work that never comes',
+        'Hook "beforeAll" in suite "failed" failed: Callback threw an exception: Error: beforeAll',
+      ],
+    };
+    if (JSON.stringify(observed) !== JSON.stringify(expected))
+      throw new Error(`TestRunner should report each cleanup as its own, got ${JSON.stringify(observed, null, 2)}`);
+
+    // a test that --test-timeout ended has its cleanups called, unless a
+    // beforeEach hook was what took the time
+    const late = join(tmp, "late.test.js");
+    writeFileSync(
+      late,
+      `
+const seen = [];
+const endless = { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) };
+const spin = () => { for (const _ of endless); };
+describe("body", () => { beforeEach(() => () => { seen.push("cleanup"); }); test("never ends", spin); });
+describe("hook", () => { beforeEach(() => () => { seen.push("no"); }); beforeEach(spin); test("never starts", () => { seen.push("no"); }); });
+test("log", () => { expect(seen).toEqual(["cleanup"]); });
+`,
+    );
+    const ended = run(late, ["--test-timeout=300"]);
+    if (ended.passed !== 1 || ended.failed !== 2 || ended.suiteErrors !== 0)
+      throw new Error(`TestRunner should call the cleanups of a test that timed out in its body, got ${JSON.stringify(ended, null, 2)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("TestRunner: a file in which no test ran is still told what failed it...", async () => {
   const tmp = makeTmp();
   try {
