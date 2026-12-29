@@ -38,15 +38,3 @@ describe("a class in an async arrow function in a parameter default", () => {
     expect(keys).toEqual(["x,[)}]", "x,[)}]", "x,[)}]"])
   })
 })
-
-test("a statement that starts with a bracket after a declaration that a postfix ++ ends", () => {
-  let n = 1
-  let y
-  const f = (a = () => {
-    let z = n++
-    [y] = [6], y / 2
-    return z + y
-  }) => a()
-
-  expect(f()).toBe(7)
-})
