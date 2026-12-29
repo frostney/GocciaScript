@@ -25,7 +25,7 @@ const refused = (
   desc: string,
   source: string,
   flags: string[],
-  expected: { message: string; line: number; column: number },
+  expected: { message: string; line: number; column: number; timeout?: number },
   dir?: string,
 ) => {
   const inputs = dir == null ? [{ where: "stdin", stdin: source, args: [] as string[] }] : sourceInputs(dir, source);
@@ -8638,6 +8638,258 @@ const work = (text) => parse(text, { fileName: ${JSON.stringify(fileName)} });`,
   } finally {
     clean(tmp);
   }
+}
+
+// -- Nests of arrow probes whose tokens are given back -------------------------
+
+console.log("Nests of arrow probes whose tokens are given back...");
+{
+  // The look ahead that decides whether a "(" opens an arrow function gives
+  // its tokens back when the parse may read one of them under another goal: a
+  // "/", a template with substitutions, a ">" split off ">=". The look ahead
+  // at the next "(" inside them read all of it again, so a nest took the
+  // square of its depth (#2882). A bracket that pairs with none kept the
+  // groups around it from being stepped over (#2885), and three shapes with
+  // conditionals lost what a look ahead had found (#3728). docs/adr has the
+  // decision. goccia:ast's parse of each shape is the work here, caught where
+  // the shape is an error. A nest's levels sit around an array of 20 numbers
+  // per level, or of as many as `numbers` says, so that the reads on main are
+  // long. On x86_64 Linux one read of the larger size took 0.8 to 1.9 times as
+  // long as eight of the smaller; on main it took 4.2 to 8 times. Neither was
+  // measured on the macOS Intel runner.
+  const tmp = mkdtemp("goccia-given-back-probe-");
+  try {
+    const names = `"let r, x, c = 0, a = 1, d = 2, e = 3, T = 1;\\n"`;
+    // size times `open` and then `close`, around the array and `centre`
+    const nest = (open: string, close: string, centre: string, before = "r = ") =>
+      `${names} + ${JSON.stringify(before)} + ${JSON.stringify(open)}.repeat(size) + array + ${JSON.stringify(centre)} + ` +
+      `${JSON.stringify(close)}.repeat(size) + ";\\n"`;
+    const lines = `${names} + "r = c ? (a) : d < e;\\n".repeat(size)`;
+    const shapes: Array<{ label: string; text: string; unit: string; size: number; fileName: string; error?: string; numbers?: number; args?: string[] }> = [
+      { label: "defaults around a division (#2882)", unit: "levels", size: 30, fileName: "t.js",
+        text: nest("(a = ", ") => 1", " / 2") },
+      { label: "defaults around a regular expression (#2882)", unit: "levels", size: 30, fileName: "t.js",
+        text: nest("(a = ", ") => 1", " + /a/.source") },
+      { label: "defaults around a template with a substitution (#2882)", unit: "levels", size: 30, fileName: "t.js",
+        text: nest("(a = ", ") => 1", " + `${1}`") },
+      { label: "defaults after a type that ends in '>=' (#2882)", unit: "levels", size: 30, fileName: "t.ts",
+        text: nest("(a: A<B>= ", ") => 1", "") },
+      { label: "defaults after a type that ends in '>>=' (#2882)", unit: "levels", size: 30, fileName: "t.ts",
+        text: nest("(a: A<A<B>>= ", ") => 1", "") },
+      { label: "defaults after a type that ends in '>>>=' (#2882)", unit: "levels", size: 30, fileName: "t.ts",
+        text: nest("(a: A<A<A<B>>>= ", ") => 1", "") },
+      { label: "defaults after a comparison, around a division (#2882)", unit: "levels", size: 30, fileName: "t.js",
+        text: nest("(a = a >= (", ")) => 1", " / 2") },
+      { label: "comparisons after a conditional, around a division (#2882)", unit: "levels", size: 30, fileName: "t.js",
+        text: nest("(a = c ? (a) : d >= (", ")) => 1", " / 2") },
+      { label: "arrows after a return type that ends in '>=>' (#2882)", unit: "levels", size: 30, fileName: "t.ts",
+        text: nest("(a = (x): A<B>=> (", ")) => 1", " / 2") },
+      { label: "pattern defaults around a division (#2882)", unit: "levels", size: 30, fileName: "t.js",
+        text: nest("({ a = ", " }) => 1", " / 2") },
+      { label: "function bodies in defaults, each with a regular expression (#2882)", unit: "levels", size: 20, fileName: "t.js",
+        text: nest("(a = () => { x = /a/; return ", "; }) => 1", "") },
+      { label: "templates in defaults (#2882)", unit: "levels", size: 30, fileName: "t.js",
+        text: nest("(a = `${", "}`) => 1", "") },
+      { label: "a chain of conditionals around a division (#2882)", unit: "levels", size: 60, fileName: "t.js",
+        text: nest("c ? (a) : ", "", " / 2") },
+      { label: "a chain of conditionals around a template (#2882)", unit: "levels", size: 60, fileName: "t.js",
+        text: nest("c ? (a) : ", "", " + `${1}`") },
+      { label: "conditionals in alternates in parentheses around a division (#2882)", unit: "levels", size: 40, fileName: "t.js",
+        text: nest("c ? (a) : (", ")", " / 2") },
+      { label: "alternates that are a template (#2882)", unit: "levels", size: 40, fileName: "t.js",
+        text: nest("c ? (a) : `${x + (", ")}`", " / 2") },
+      { label: "alternates with a comparison after a default (#2882)", unit: "levels", size: 30, fileName: "t.js",
+        text: nest("c ? (a) : (a = ", "[0] >= 1 / 2) => 1", "") },
+      { label: "a return type with a comparison in its key, after a default (#2882)", unit: "levels", size: 30, fileName: "t.ts",
+        text: nest("c ? (a = ", " / 2): { [a >= 2]: 1 } => 1 : 2", "") },
+      { label: "defaults after a method named class with type parameters (#2882)", unit: "levels", size: 30, fileName: "t.ts",
+        text: nest("(a = ", ") => 1", " / 2", "x = { class<T>(x) { return 1; } };\nr = ") },
+      { label: "defaults after a signature of a method named function (#2882)", unit: "levels", size: 30, fileName: "t.ts",
+        text: nest("(a = ", ") => 1", " / 2", "x = class { function(a: T): void; function(a) {} };\nr = ") },
+      { label: "defaults after a signature of a method named function, without a ';' (#2882)", unit: "levels", size: 30, fileName: "t.ts", args: ["--compat-asi"],
+        text: nest("(a = ", ") => 1", " / 2", "x = class { function(a: T): void\n [a]() {} };\nr = ") },
+      { label: "defaults after a field named class, without a ';' (#2882)", unit: "levels", size: 30, fileName: "t.ts", args: ["--compat-asi"],
+        text: nest("(a = ", ") => 1", " / 2", "x = class { class\n a() {} };\nr = ") },
+      { label: "defaults around '[1)' (#2885)", unit: "levels", size: 40, numbers: 1, fileName: "t.js",
+        error: `Expected "]" after array elements`, text: nest("(a = ", ") => 1", " + [1)") },
+      { label: "defaults around '] [1]' (#2885)", unit: "levels", size: 40, numbers: 1, fileName: "t.js",
+        error: "Expected expression", text: nest("(a = ", ") => 1", " + ] [1]") },
+      { label: "defaults around '{ ( }' (#2885)", unit: "levels", size: 40, numbers: 1, fileName: "t.js",
+        error: "Expected property name", text: nest("(a = ", ") => 1", " + { ( }") },
+      { label: "defaults around '[1)' in a template (#2885)", unit: "levels", size: 30, fileName: "t.js",
+        error: `Expected "]" after array elements`, text: nest("(a = ", ") => 1", " + `${[1)}`") },
+      { label: "conditionals around '[1)' in a template (#2885)", unit: "levels", size: 20, fileName: "t.js",
+        error: `Expected "]" after array elements`, text: nest("c ? (a) : (r = ", ")", " + `${[1)}`") },
+      { label: "templates in defaults around '[1)' (#2885)", unit: "levels", size: 40, fileName: "t.js",
+        error: `Expected "]" after array elements`, text: nest("(a = `${", "}`) => 1", " + [1)") },
+      { label: "assignments in alternates in parentheses (#3728)", unit: "levels", size: 40, numbers: 400, fileName: "t.js",
+        text: nest("c ? (a) : (r = ", ")", "") },
+      { label: "alternates whose parameters hold a key that divides (#2882)", unit: "levels", size: 30, fileName: "t.ts",
+        text: nest("c ? (a) : (({ [k in b / 2]: z }) => ", ")", "") },
+      { label: "a chain of conditionals on class expressions (#3728)", unit: "levels", size: 100, numbers: 1, fileName: "t.js",
+        text: `"class B {}\\n" + ${nest("class extends B {} ? (a) : ", "", "", "x = ")}` },
+      { label: "statements with a comparison before a string left open (#3728)", unit: "statements", size: 150, fileName: "t.js",
+        error: "Unterminated string", text: `${lines} + "r = \\"abc"` },
+      { label: "statements with a comparison before a division", unit: "statements", size: 150, fileName: "t.js",
+        text: `${lines} + "r = d / e;\\n"` },
+    ];
+    for (const { label, text, unit, size, fileName, error, numbers = 20, args = [] } of shapes)
+      expectGrowsLinearly(label, tmp, {
+        source: `import { parse } from "goccia:ast";
+const prepare = (size) => {
+  const array = "[" + "1, ".repeat(size * ${numbers}) + "1]";
+  return ${text};
+};
+const work = (text) => {
+  let message;
+  try {
+    parse(text, { fileName: ${JSON.stringify(fileName)} });
+  } catch (error) {
+    message = error.message.replace(/ \\(\\d+:\\d+\\)$/, "");
+  }
+  if (message !== ${JSON.stringify(error)}) throw new Error("parse gave " + message);
+};`,
+        unit,
+        run: "read",
+        runs: "reads",
+        args: ["--experimental-ast", ...args],
+      }, size, { bound: 2.5, timeout: 180_000 });
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- A token that does not scan inside nested templates -------------------------
+
+console.log("A token that does not scan inside nested templates...");
+{
+  // The look ahead at each "(" reads the templates and meets the token. It
+  // left the levels of nesting it was in counted as open, so the parse was
+  // refused for its nesting, below the limit.
+  const templates = "`${".repeat(40);
+  const tokens: Array<[label: string, token: string, message: string, offset: number]> = [
+    ["a string left open", `"abc`, "Unterminated string", 4],
+    ["a comment left open", "/*abc", "Unterminated block comment", 5],
+    ["a regular expression left open", "/abc", "Unterminated regular expression literal", 4],
+    ["a number with a letter after it", "1a", "Identifier starts immediately after a numeric literal", 1],
+    ["a backslash", "\\q", "Unexpected character: \\", 0],
+  ];
+  for (const before of ["r = " + "(a = ".repeat(40), "r = " + "c ? (a) : ".repeat(40)])
+    for (const [label, token, message, offset] of tokens)
+      refused(`${label} in templates`, before + templates + token, [], {
+        message,
+        line: 1,
+        column: before.length + templates.length + offset + 1,
+      });
+}
+
+// -- What a look ahead on the second lexer leaves to the parse -----------------
+
+console.log("What a look ahead on the second lexer leaves to the parse...");
+{
+  // Which error broken code gives can depend on the tokens the look aheads
+  // before it left lexed, and on the brackets they stepped over. The comment
+  // makes them read enough to run on the second lexer.
+  const comment = `/*${".".repeat(300)}*/`;
+  const broken: Array<[label: string, before: string, after: string, message: string]> = [
+    ["a template in the key of an asserted type", `(a=${comment}([(\`\${b as{[\`\${`, "}`}`)}", "Expected expression"],
+    ["an assertion that ends in brackets of a template", `(a=${comment}b as(=){(({{((={{((\`\${b as[`, "}`))}}))}}))}", `Unexpected "}" in type syntax`],
+    ["a template whose tail follows a '>='", `c?(a):${comment}({`, "`${f<>=}`", "Expected property name"],
+    // A scan for a bracket's end reads the '>=' before the type does.
+    ["a type before a '>=' that a scan read first", `(a=${comment}(p:{[(e/[`, "):>=[]=>", `Unexpected ")" in type syntax`],
+    // These two start on the parse's lexer, and again on the other.
+    ["a look ahead that starts again", "(a", ":=(class<{[`${(}`}``", `Expected ")" after expression`],
+    ["a scan that goes on past a comment left open", "({", "`${b<{[1/*", "Expected property name"],
+    // The scan at the '(' before steps over the keyword and reads the '!' as
+    // an operator, and so the '/' as the start of a regular expression.
+    ["a '!' and a '/' after a function keyword", `(a=${comment}(a=a`, ":(function!/))=>", `Expected ")" after expression`],
+    ["a '!' and a '/' after a class keyword", `(a=${comment}(a=a`, ":(class!/))=>", `Expected ")" after expression`],
+    // The name before the `of` is read with the '>=' as one operator, so this
+    // `of` is the loop's, and the '/' after its '!' starts a regular expression.
+    ["an 'of' after a '>='", `f=(p=(/a/,${comment}(q:\`\${{for(x `, "as A>=of!/{/)z}}`)=>1))=>p;", `Expected "," after a parameter, found "as"`],
+    // The scan of the key and the skip of its template read these '/' under
+    // different goals, and end the template at different places.
+    ["a '/' that a scan and a skip read differently", `(p=${comment}(q:\`\${{[\`\${`, "for(x as a of !/{//}`]:1}}`)=>", "Expected expression"],
+    // The type's '>' and the '=>' after it are read from one '>=>'.
+    ["a '<<' after a '>=>' in a type", `c?(b):(a=${comment}(a)`, ":>=><<)=>/", `Expected ")" after parameters`],
+  ];
+  for (const [label, before, after, message] of broken)
+    refused(label, before + after, [], { message, line: 1, column: before.length + 1 });
+}
+
+// -- A nest of look aheads that meets the nesting limit ------------------------
+
+console.log("A nest of look aheads that meets the nesting limit...");
+{
+  // The look ahead at each "(" steps over the groups inside it that an earlier
+  // one read. One read at a smaller depth may pass the limit from here, and is
+  // read again: the template is refused where it stands, not a "(" before it.
+  // Of the defaults, the parse itself gets no further than the 512th.
+  const nests: Array<[before: string, column: number]> = [
+    ["(a = ".repeat(1024), "(a = ".length * 511 + 1],
+    ["c ? (a) : (r = ".repeat(513), "c ? (a) : (r = ".length * 513 + "[1] + ".length + 1],
+  ];
+  for (const [before, column] of nests)
+    refused("a template past the nesting limit", `r = ${before}[1] + \`\${{ ( }}\``, [], {
+      message: "Nesting exceeds the supported limit of 1024 levels",
+      line: 1,
+      column: "r = ".length + column,
+    });
+
+  // Past the limit, the scan of a template in a type ends the look ahead. Were
+  // it left to each level around the template to read the rest a second time,
+  // this would not end: the time would double with each level.
+  const typed = "(a = `${b as { [";
+  refused("templates in types past the nesting limit", `r = ${typed.repeat(1030)}1${"]: 1 }}`) => 1".repeat(1030)};`, [], {
+    message: "Nesting exceeds the supported limit of 1024 levels",
+    line: 1,
+    column: "r = ".length + typed.length * 1024 + "(a = `${".length + 1,
+    timeout: 60_000,
+  });
+
+  // Nor may a nest far past the limit take the square of its depth to refuse.
+  const deep: Array<[open: string, centre: string, close: string, levels: number, column: number]> = [
+    ["(a = ", "x / 2", ") => 1", 1022, 1],
+    ["(a = ", "[1)", ") => 1", 511, 1],
+    ["(a: A<B>= ", "1", ") => 1", 1022, 1],
+    ["c ? (a) : ", "x / 2", "", 1020, "c ? (".length + 1],
+    ["c ? (a) : (", "x / 2", ")", 510, "c ? (".length + 1],
+    ["class extends B {} ? (a) : ", "1", "", 1020, "class extends B {} ? (".length + 1],
+  ];
+  for (const [open, centre, close, levels, column] of deep)
+    refused(`${open} 100,000 levels deep`, `r = ${open.repeat(100_000)}${centre}${close.repeat(100_000)};`, [], {
+      message: "Nesting exceeds the supported limit of 1024 levels",
+      line: 1,
+      column: "r = ".length + open.length * levels + column,
+      timeout: 60_000,
+    });
+
+  // A key that starts with a name and `in` is read once, however deep its type
+  // goes. When the depth it stands at counted against the limit, each level
+  // the parse reached read the rest of the source again.
+  const keyed = "c ? (a) : ([{ [k in b]: ";
+  refused("300,000 levels of keys in alternates", `r = ${keyed.repeat(300_000)}1${" }])".repeat(300_000)};`, [], {
+    message: "Nesting exceeds the supported limit of 1024 levels",
+    line: 1,
+    column: "r = ".length + keyed.length * 255 + "c ? (".length + 1,
+    timeout: 60_000,
+  });
+
+  // A refused level stayed counted (#3826): the first two of these ended in an
+  // access violation or not at all, and the third was refused too early. The
+  // error is at the template of the level after the ones that fit.
+  const open: Array<[level: string, levels: number, fit: number]> = [
+    ["(a = `${b as [", 1023, 1022],
+    ["(a = `${b as { [", 1024, 1022],
+    ["(a = `${", 520, 518],
+  ];
+  for (const [level, levels, fit] of open)
+    refused("a nest of templates left open", level.repeat(levels), [], {
+      message: "Nesting exceeds the supported limit of 1024 levels",
+      line: 1,
+      column: level.length * fit + "(a = `".length,
+      timeout: 60_000,
+    });
 }
 
 // -- Arrow return types that are function or constructor types ------------------

@@ -65,6 +65,8 @@ type
     FSource: string;
     // The last byte to scan (1-based): Length(FSource), or the end of SetRange's range
     FLimit: Integer;
+    // How far scans that went back since had read (FurthestOffset)
+    FFurthest: Integer;
     FSourceCoordinatesRef: IGocciaSourceCoordinates; // keeps FSourceCoordinates alive
     FSourceCoordinates: TGocciaSourceCoordinates;
     FTokens: TGocciaTokenList;
@@ -113,7 +115,6 @@ type
     function StartsPrivateName: Boolean;
     procedure GrowIdentTable;
     function GetSourceLines: TStringList;
-    function ScanNextTokenUntimed(const ALexicalGoal: TGocciaLexicalGoal): TGocciaToken;
     procedure RecordComment(const AKind: TGocciaCommentKind;
       const AStartOffset, AEndOffset: Integer);
 
@@ -164,6 +165,15 @@ type
     function AppendLineTerminator(var ASB, ARawSB: TStringBuffer): Boolean;
     function AppendTemplateLineContinuation(var ARawSB: TStringBuffer): Boolean;
     procedure ConsumeUnicodeLineTerminator; {$IFDEF FPC}inline;{$ENDIF}
+    function GetScanOffset: Integer;
+    procedure NoteFurthest; {$IFDEF FPC}inline;{$ENDIF}
+  protected
+    // ScanNextToken, without the clock. The token is the last of Tokens.
+    function ScanNextTokenUntimed(
+      const ALexicalGoal: TGocciaLexicalGoal): TGocciaToken; virtual;
+    // Goes on scanning at AOffset (0-based), with the tokens as they are.
+    procedure MoveTo(const AOffset: Integer);
+    property EOFEmitted: Boolean read FEOFEmitted write FEOFEmitted;
   public
     constructor Create(const ASource, AFileName: string); overload;
     // A lexer over ASource whose line index is ACoordinates (built for the
@@ -183,26 +193,36 @@ type
     // Drops the tokens after the first AKeepTokens and continues scanning at
     // AOffset (0-based): a parser skipping a function body it compiles later
     procedure SkipTo(const AOffset, AKeepTokens: Integer);
+    // Drops the tokens after the first ACount and goes on scanning at the
+    // first of them.
+    procedure KeepTokens(const ACount: Integer); virtual;
     destructor Destroy; override;
-    function CreateCheckpoint: TGocciaLexerCheckpoint;
-    procedure RestoreCheckpoint(const ACheckpoint: TGocciaLexerCheckpoint);
+    function CreateCheckpoint: TGocciaLexerCheckpoint; virtual;
+    procedure RestoreCheckpoint(
+      const ACheckpoint: TGocciaLexerCheckpoint); virtual;
     // Splits the first '>' off the '>=', '>>', '>>=', '>>>' or '>>>=' token at
     // ATokenIndex: that token becomes '>', the tokens after it are dropped and
     // the scan continues right behind the '>', so the rest is scanned again
     // ('=', '=>', '>=', ...). In type syntax a '>' closes a type argument list
     // whatever follows it, as in `const xs: Array<number>=[]`. False, and
     // nothing changes, when the token is not one of the five.
-    function SplitGreater(const ATokenIndex: Integer): Boolean;
+    function SplitGreater(const ATokenIndex: Integer): Boolean; virtual;
     // Puts back what SplitGreater split at or after ATokenIndex, by scanning
     // from the first such token again: a parser that moves back to
     // ATokenIndex may read the same source as an expression, where '>=' is
     // one operator.
-    procedure UnsplitFrom(const ATokenIndex: Integer);
+    procedure UnsplitFrom(const ATokenIndex: Integer); virtual;
     // True when a token at or after ACount is goal-sensitive ('/' or a
     // template-tail '}'), i.e. when a speculative scan's look-ahead tokens
     // cannot be reused and must be re-lexed under the parser's real goal
     // (issue #808).
     function HasGoalSensitiveTokenSince(const ACount: Integer): Boolean;
+    // The 0-based offset where the scan goes on, or where an error left it.
+    property ScanOffset: Integer read GetScanOffset;
+    // The greatest ScanOffset since ResetFurthest, scans that went back since
+    // included: a parser that asks how much a look ahead read.
+    function FurthestOffset: Integer;
+    procedure ResetFurthest;
     function ScanNextToken(const ALexicalGoal: TGocciaLexicalGoal): TGocciaToken;
     { Off by default. A speculative parse can re-lex the same span, so the
       recorded set is de-duplicated and ordered by start offset on the way
@@ -477,8 +497,26 @@ begin
   SetRange(AStartOffset, AEndOffset);
 end;
 
+procedure TGocciaLexer.NoteFurthest;
+begin
+  if FCurrent > FFurthest then
+    FFurthest := FCurrent;
+end;
+
+function TGocciaLexer.FurthestOffset: Integer;
+begin
+  NoteFurthest;
+  Result := FFurthest - 1;
+end;
+
+procedure TGocciaLexer.ResetFurthest;
+begin
+  FFurthest := FCurrent;
+end;
+
 procedure TGocciaLexer.SkipTo(const AOffset, AKeepTokens: Integer);
 begin
+  NoteFurthest;
   FTokens.Truncate(AKeepTokens);
   while (FSplitCount > 0) and
         (FSplits[FSplitCount - 1].TokenIndex >= AKeepTokens) do
@@ -486,6 +524,22 @@ begin
   FCurrent := AOffset + 1;
   FEOFEmitted := False;
   FSourceCoordinates.PositionAtOffset(AOffset, FLine, FColumn);
+end;
+
+procedure TGocciaLexer.KeepTokens(const ACount: Integer);
+begin
+  SkipTo(FTokens.At(ACount).StartOffset, ACount);
+end;
+
+procedure TGocciaLexer.MoveTo(const AOffset: Integer);
+begin
+  FCurrent := AOffset + 1;
+  FSourceCoordinates.PositionAtOffset(AOffset, FLine, FColumn);
+end;
+
+function TGocciaLexer.GetScanOffset: Integer;
+begin
+  Result := FCurrent - 1;
 end;
 
 destructor TGocciaLexer.Destroy;
@@ -521,6 +575,7 @@ begin
   if FTokens.Count < ACheckpoint.TokenCount then
     Exit;
 
+  NoteFurthest;
   FCurrent := ACheckpoint.Current;
   FLine := ACheckpoint.Line;
   FColumn := ACheckpoint.Column;

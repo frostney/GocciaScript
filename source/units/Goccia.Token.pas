@@ -63,7 +63,14 @@ type
     FStartOffset: Integer;
     FEndOffset: Integer;
     FType: TGocciaTokenType;
-    FContainsEscape: Boolean;
+    // Bit 0: the token's text holds an escape (TOKEN_HAS_ESCAPE). The bits
+    // above it are, for an opening bracket, how the scan that recorded its
+    // group read it (the GROUP_* constants); for the closing one, how many
+    // levels of nesting that scan went down in it, DEEP_LEVELS when more than
+    // fit (FDeepLevels); for a '>', whether a longer operator was split in an
+    // expression (TOKEN_SPLIT_OPERATOR); and for a number, whether its scan
+    // ended in an error (TOKEN_SCAN_FAILED).
+    FDetail: Byte;
     FOwner: Word;
     // For a bracket of a group the list knows to be closed (RecordGroup),
     // the index of the bracket at its other end plus one; 0 when none. A '<<'
@@ -73,9 +80,13 @@ type
     // as the stored answer of the look-ahead that read that head
     // (TGocciaParser.ReadsGenericFunctionTypeHead). Nothing steps over a group
     // from a '<<' (SkipToRecordedGroupClose steps only from '(', '[' and '{').
+    // Below zero, no bracket closes the group (RecordUnclosedGroup).
     // On a 64-bit target the field fills the record's padding, so a token stays
     // 24 bytes; on a 32-bit one it adds 4.
     FGroupPartner: Integer;
+    function GetContainsEscape: Boolean; inline;
+    function GetSplitOperator: Boolean; inline;
+    function GetScanFailed: Boolean; inline;
     function GetSpan: TGocciaSourceSpan;
     function GetTemplateValue: TGocciaTemplateTokenValue;
     function GetStartLine: Integer;
@@ -101,10 +112,45 @@ type
     // StartOffset up to, not including, EndOffset.
     property StartOffset: Integer read FStartOffset;
     property EndOffset: Integer read FEndOffset;
-    property ContainsEscape: Boolean read FContainsEscape;
+    property ContainsEscape: Boolean read GetContainsEscape;
     property TemplateValue: TGocciaTemplateTokenValue read GetTemplateValue;
+    // Whether this '>' and the token after it are one operator, such as '>=',
+    // that a look ahead over an expression keeps as two
+    // (TGocciaLookAheadLexer.SplitOperator).
+    property SplitOperator: Boolean read GetSplitOperator;
+    // Whether the scan that added this token to a look-ahead lexer's list
+    // raised an error, as after the number in `1a`
+    // (TGocciaTokenList.NoteScanFailed).
+    property ScanFailed: Boolean read GetScanFailed;
   end;
 
+const
+  TOKEN_HAS_ESCAPE = 1;
+  // How the scan that recorded a group read it (TGocciaTokenList.RecordGroup):
+  // the kind of group it took the opening bracket to open, as a number from 1
+  // to 7, or 0 when the reader has no such kind; whether the scan had met
+  // what the parse refuses before the group and by its end; whether a closing
+  // bracket in it, or its own, pairs with none of its kind; and whether a
+  // template literal in it was skipped by its braces alone, or holds such a
+  // closing bracket, so that a scan may read the template either way.
+  GROUP_KIND_UNIT = 2;
+  GROUP_KIND_MASK = 14;
+  GROUP_REFUSED_BEFORE = 16;
+  GROUP_REFUSED_AFTER = 32;
+  GROUP_UNPAIRED = 64;
+  GROUP_TEMPLATE_SKIPPED = 128;
+  // For a template literal, which has no kind: SkipTemplateLiteral read it, or
+  // would read the same tokens.
+  GROUP_READ_BY_BRACES = GROUP_KIND_UNIT;
+  // What GroupClose leaves out: the group's brackets pair up in the reading
+  // of that scan alone.
+  GROUP_READ_ONLY = GROUP_UNPAIRED or GROUP_TEMPLATE_SKIPPED;
+  // How far up the levels of nesting stand in a closing bracket's detail.
+  LEVELS_SHIFT = 1;
+  TOKEN_SPLIT_OPERATOR = 2;
+  TOKEN_SCAN_FAILED = 2;
+
+type
   // A truncation of a token list (TGocciaTokenList.KeptSince): its number and
   // how many tokens it kept.
   TGocciaTokenTruncation = record
@@ -119,9 +165,32 @@ type
     Count, First, Last: Integer;
   end;
 
+  // Indices of tokens, in order.
+  TGocciaTokenIndices = record
+  private
+    FItems: array of Integer;
+    FCount: Integer;
+    // Where the first index after AIndex stands, or would stand.
+    function PlaceAfter(const AIndex: Integer): Integer;
+  public
+    procedure Add(const AIndex: Integer);
+    procedure Remove(const AIndex: Integer);
+    // Takes AIndex and every index after it off.
+    procedure RemoveFrom(const AIndex: Integer); inline;
+    procedure Clear;
+    // The first index after AIndex, or -1.
+    function FirstAfter(const AIndex: Integer): Integer;
+    function Has(const AIndex: Integer): Boolean;
+  end;
+
   // The lexer's tokens in source order. Tokens are only ever removed from the
   // end (a lexer checkpoint rewinds), so token I lives in chunk I div
   // TOKEN_CHUNK at I mod TOKEN_CHUNK.
+  //
+  // The list of a look-ahead lexer (Goccia.Lexer.LookAhead) can also park
+  // tokens: Park takes them off its end without deleting them, and Unpark
+  // puts them back in one step. Parked tokens are not in Count, and the next
+  // token added deletes them, as Truncate would have.
   TGocciaTokenList = class
   private const
     TOKEN_CHUNK_BITS = 12;
@@ -130,6 +199,8 @@ type
     SLASH_TOKENS_GROWTH = 16;
   private
     FCount: Integer;
+    // One past the last parked token, or 0 when none is parked.
+    FStored: Integer;
     FChunks: array of PGocciaTokenRec;
     FCoordinates: TGocciaSourceCoordinates;
     FOwner: Word;
@@ -140,6 +211,7 @@ type
     // later truncation kept fewer tokens than: their stamps and their kept
     // counts both rise from the first entry to the last.
     FTruncationStamp: Integer;
+    FRemovalStamp: Integer;
     FTruncations: array of TGocciaTokenTruncation;
     FTruncationCount: Integer;
     // The indices of the `/`, `/=` and regular expression tokens (SlashRun),
@@ -149,6 +221,22 @@ type
     FSlashSerials: array of Integer;
     FSlashTokenCount: Integer;
     FNextSlashSerial: Integer;
+    // The closing brackets that pair with none of their kind
+    // (NoteUnpairedClose), and what NoteStray notes.
+    FUnpairedCloses: TGocciaTokenIndices;
+    FStrays: TGocciaTokenIndices;
+    // By the index of a group's closing token, the levels of nesting recorded
+    // with the group where the token says DEEP_LEVELS. The number has to be
+    // exact: each group around it adds its own level to it.
+    FDeepLevels: array of Word;
+    // The groups recorded last as never closed (RecordUnclosedGroup): a number
+    // for them, from 1, how many tokens their scan read, and TruncationStamp
+    // then.
+    FUnclosedRun: Integer;
+    FUnclosedSeen: Integer;
+    FUnclosedStamp: Integer;
+    FKeepsReadings: Boolean;
+    procedure DeleteTokens(const AKeep, ACount: Integer);
     procedure NoteTruncation(const AKept: Integer);
     procedure NoteSlashToken(const AType: TGocciaTokenType); inline;
     function GetItem(const AIndex: Integer): TGocciaToken;
@@ -166,6 +254,11 @@ type
     function AddTemplate(const AType: TGocciaTokenType;
       const ACooked, ARaw: string; const ACookedValid: Boolean;
       const AStartOffset, AEndOffset: Integer): TGocciaToken;
+    // A list over the same source, with no token.
+    function CreateEmptyCopy: TGocciaTokenList;
+    // Adds a token of another list over the same source: its type, text,
+    // offsets and whether it holds an escape, not a template's value.
+    procedure AddCopy(const AToken: TGocciaToken);
     // The value of the template token AToken for a reader that asks for some
     // of the list's template tokens in source order. ANext, 0 at first, is
     // where the search goes on, so all of them together cost one walk of the
@@ -184,8 +277,15 @@ type
     // it. A scan that passes the group again can step from one to the other
     // (GroupClose). The parser also records a '<<' in a type with the '>'
     // that closes its function type's type parameters, which pairs no
-    // brackets: the record there says that the '<<' opens two lists.
-    procedure RecordGroup(const AOpenIndex, ACloseIndex: Integer); inline;
+    // brackets: the record there says that the '<<' opens two lists. ALevels
+    // is how many levels of nesting reading the group went down in it.
+    procedure RecordGroup(const AOpenIndex, ACloseIndex: Integer;
+      const ALevels: Integer = 0); overload;
+    // The same by a scan that says how it read the group (GROUP_*) and how
+    // many levels of nesting it went down in it. A group recorded with one of
+    // GROUP_READ_ONLY is for ReadGroupClose alone.
+    procedure RecordGroup(const AOpenIndex, ACloseIndex: Integer;
+      const ADetail: Byte; const ALevels: Integer); overload;
     // The index of the bracket that closes the group the bracket at
     // AOpenIndex opens, as RecordGroup recorded it, or -1 when no record
     // holds for the tokens the list has now. Tokens only go from the end
@@ -193,13 +293,71 @@ type
     // token still points back at the opening one: deleting the closer, or
     // any token before it, deletes the closer too.
     function GroupClose(const AOpenIndex: Integer): Integer; inline;
+    // The same for every group a scan recorded, with how that scan read it
+    // and how many levels it went down, the closing bracket
+    // possibly among the parked tokens.
+    function ReadGroupClose(const AOpenIndex: Integer; out ADetail: Byte;
+      out ALevels: Integer): Integer;
+    // Records that no token of the list closes the group the bracket at
+    // AOpenIndex opens: a scan, with ADetail and ALevels as in RecordGroup,
+    // read from it to the last token, which is the end of the source or the
+    // last before one that does not scan.
+    procedure RecordUnclosedGroup(const AOpenIndex: Integer;
+      const ADetail: Byte; const ALevels: Integer);
+    // Whether such a record holds for the group, and how many tokens the scan
+    // read.
+    function UnclosedGroup(const AOpenIndex: Integer; out ADetail: Byte;
+      out ALevels, ASeen: Integer): Boolean;
+    // Notes that the closing bracket at AIndex is not of the kind of the last
+    // bracket open before it.
+    procedure NoteUnpairedClose(const AIndex: Integer);
+    // The first such closing bracket after AIndex that was noted, or -1.
+    function UnpairedCloseAfter(const AIndex: Integer): Integer;
+    // Notes that the token at AIndex is a closing bracket with no bracket open
+    // before it in the template substitution it stands in, or the head of a
+    // template in whose substitutions the brackets do not pair up, or were not
+    // read by their kinds. The groups around the template are recorded all the
+    // same: a scan of an expression passes a template as one.
+    procedure NoteStray(const AIndex: Integer);
+    // Whether such a token stands between AFrom and ATo: a reader that pairs
+    // the brackets of a template's substitutions too has to meet it.
+    function HasStray(const AFrom, ATo: Integer): Boolean;
+    // Takes the tokens from index ACount on off the list and keeps them
+    // parked.
+    procedure Park(const ACount: Integer);
+    // Puts the parked tokens below index ACount back.
+    procedure Unpark(const ACount: Integer);
+    // Deletes the parked tokens.
+    procedure DeleteParked;
+    // Says that the token at AIndex is not the one a reader saw there before
+    // (KeptSince).
+    procedure NoteChanged(const AIndex: Integer);
+    // Says that the scan that added the last token raised an error.
+    procedure NoteScanFailed;
+    // One past the last token, parked ones included.
+    function StoredCount: Integer; inline;
+    // The next token Unpark would put back, or nil.
+    function NextParked: TGocciaToken; inline;
+    // Gives the token at AIndex another type, text and end: a '>' split off a
+    // longer operator, or that operator again.
+    procedure Reshape(const AIndex: Integer; const AType: TGocciaTokenType;
+      const ALexeme: string; const AEndOffset: Integer;
+      const ASplitOperator: Boolean = False);
     // The fewest tokens any truncation after the one numbered AStamp kept
     // (Delete, Truncate, Reset, Clear), or High(Integer) when none came
     // after it. A reader that saw the first N tokens when TruncationStamp
     // was AStamp sees the same tokens while KeptSince(AStamp) >= N: a token
-    // is only ever replaced after a truncation removed it.
+    // is replaced only after a truncation removed it. Reshape, which only the
+    // look-ahead lexer calls, changes how an operator such as '>=' is stored,
+    // not what a reader that asks for whole operators is told.
     function KeptSince(const AStamp: Integer): Integer;
     property TruncationStamp: Integer read FTruncationStamp;
+    // The number of times tokens were taken off the end, parked or deleted.
+    property RemovalStamp: Integer read FRemovalStamp;
+    // Whether the list keeps, and answers with, the records that only a scan
+    // in the state of the one that made them may use: the groups with one of
+    // GROUP_READ_ONLY and those never closed. True at first.
+    property KeepsReadings: Boolean read FKeepsReadings write FKeepsReadings;
     // The `/`, `/=` and regular expression tokens after AAfter and before
     // ABefore: the tokens a scan lexes under the goal it guesses from the
     // token before. Every other token reads the same for each reader (the
@@ -243,6 +401,7 @@ var
 begin
   inherited Create;
   FCoordinates := ACoordinates;
+  FKeepsReadings := True;
   Slot := 0;
   EnterCriticalSection(GTokenListsLock);
   try
@@ -290,6 +449,8 @@ function TGocciaTokenList.NewSlot: TGocciaToken;
 var
   Chunk: Integer;
 begin
+  if FStored > FCount then
+    DeleteParked;
   Chunk := FCount shr TOKEN_CHUNK_BITS;
   if Chunk >= Length(FChunks) then
   begin
@@ -374,7 +535,7 @@ begin
   Result^.FLexeme := ALexeme;
   Result^.FStartOffset := AStartOffset;
   Result^.FEndOffset := AEndOffset;
-  Result^.FContainsEscape := AContainsEscape;
+  Result^.FDetail := Ord(AContainsEscape) * TOKEN_HAS_ESCAPE;
 end;
 
 function TGocciaTokenList.AddTemplate(const AType: TGocciaTokenType;
@@ -411,6 +572,17 @@ begin
     if FTemplateTokens[I] = AToken then
       Exit(FTemplateValues[I]);
   Result := nil;
+end;
+
+function TGocciaTokenList.CreateEmptyCopy: TGocciaTokenList;
+begin
+  Result := TGocciaTokenList.Create(FCoordinates);
+end;
+
+procedure TGocciaTokenList.AddCopy(const AToken: TGocciaToken);
+begin
+  Add(AToken.TokenType, AToken.Lexeme, AToken.StartOffset, AToken.EndOffset,
+    AToken.ContainsEscape);
 end;
 
 function TGocciaTokenList.TemplateValueInOrder(const AToken: TGocciaToken;
@@ -452,7 +624,6 @@ end;
 
 procedure TGocciaTokenList.Truncate(const ACount: Integer);
 var
-  T: TGocciaToken;
   Keep: Integer;
 begin
   Keep := ACount;
@@ -460,23 +631,107 @@ begin
     Keep := 0;
   if Keep >= FCount then
     Exit;
-  while FCount > Keep do
+  DeleteTokens(Keep, StoredCount);
+  FCount := Keep;
+  FStored := 0;
+  NoteTruncation(FCount);
+end;
+
+// Zeroes the slots of the tokens from index AKeep up to ACount, the last ones
+// stored.
+procedure TGocciaTokenList.DeleteTokens(const AKeep, ACount: Integer);
+var
+  I: Integer;
+  T: TGocciaToken;
+begin
+  for I := ACount - 1 downto AKeep do
   begin
-    T := At(FCount - 1);
+    T := At(I);
     if (FSlashTokenCount > 0) and
-       (FSlashTokens[FSlashTokenCount - 1] = FCount - 1) then
+       (FSlashTokens[FSlashTokenCount - 1] = I) then
       Dec(FSlashTokenCount);
+    FUnpairedCloses.RemoveFrom(I);
+    FStrays.RemoveFrom(I);
     ReleaseTemplate(T);
     T^.FLexeme := '';
     FillChar(T^, SizeOf(TGocciaTokenRec), 0);
-    Dec(FCount);
   end;
+end;
+
+procedure TGocciaTokenList.Park(const ACount: Integer);
+begin
+  if (ACount < 0) or (ACount >= FCount) then
+    Exit;
+  if FStored < FCount then
+    FStored := FCount;
+  FCount := ACount;
+  Inc(FRemovalStamp);
+end;
+
+procedure TGocciaTokenList.Unpark(const ACount: Integer);
+begin
+  if (ACount <= FCount) or (ACount > FStored) then
+    Exit;
+  FCount := ACount;
+  if FCount = FStored then
+    FStored := 0;
+end;
+
+procedure TGocciaTokenList.DeleteParked;
+begin
+  if FStored <= FCount then
+    Exit;
+  DeleteTokens(FCount, FStored);
+  FStored := 0;
   NoteTruncation(FCount);
+end;
+
+procedure TGocciaTokenList.NoteChanged(const AIndex: Integer);
+begin
+  NoteTruncation(AIndex);
+end;
+
+procedure TGocciaTokenList.NoteScanFailed;
+var
+  T: TGocciaToken;
+begin
+  T := At(FCount - 1);
+  T^.FDetail := T^.FDetail or TOKEN_SCAN_FAILED;
+end;
+
+function TGocciaTokenList.StoredCount: Integer;
+begin
+  if FStored > FCount then
+    Result := FStored
+  else
+    Result := FCount;
+end;
+
+function TGocciaTokenList.NextParked: TGocciaToken;
+begin
+  if FStored > FCount then
+    Result := At(FCount)
+  else
+    Result := nil;
+end;
+
+procedure TGocciaTokenList.Reshape(const AIndex: Integer;
+  const AType: TGocciaTokenType; const ALexeme: string;
+  const AEndOffset: Integer; const ASplitOperator: Boolean);
+var
+  T: TGocciaToken;
+begin
+  T := At(AIndex);
+  T^.FType := AType;
+  T^.FDetail := Ord(ASplitOperator) * TOKEN_SPLIT_OPERATOR;
+  T^.FLexeme := ALexeme;
+  T^.FEndOffset := AEndOffset;
 end;
 
 procedure TGocciaTokenList.NoteTruncation(const AKept: Integer);
 begin
   Inc(FTruncationStamp);
+  Inc(FRemovalStamp);
   // An earlier truncation that kept at least as many tokens answers no query
   // this one does not answer with fewer.
   while (FTruncationCount > 0) and
@@ -517,11 +772,14 @@ var
 begin
   // The chunks go too, so a slot needs no zeroing: only its string is
   // released.
-  for I := 0 to FCount - 1 do
+  for I := 0 to StoredCount - 1 do
     At(I)^.FLexeme := '';
   FCount := 0;
+  FStored := 0;
   NoteTruncation(0);
   FSlashTokenCount := 0;
+  FUnpairedCloses.Clear;
+  FStrays.Clear;
   for I := 0 to High(FTemplateValues) do
     Dispose(FTemplateValues[I]);
   FTemplateTokens := nil;
@@ -529,6 +787,7 @@ begin
   for I := 0 to High(FChunks) do
     FreeMem(FChunks[I]);
   FChunks := nil;
+  FDeepLevels := nil;
 end;
 
 procedure TGocciaTokenList.Reset;
@@ -536,42 +795,246 @@ var
   I: Integer;
 begin
   // A slot is zeroed for reuse, as Delete leaves it (see NewSlot).
-  for I := 0 to FCount - 1 do
+  for I := 0 to StoredCount - 1 do
   begin
     At(I)^.FLexeme := '';
     FillChar(At(I)^, SizeOf(TGocciaTokenRec), 0);
   end;
   FCount := 0;
+  FStored := 0;
   NoteTruncation(0);
   FSlashTokenCount := 0;
+  FUnpairedCloses.Clear;
+  FStrays.Clear;
   for I := 0 to High(FTemplateValues) do
     Dispose(FTemplateValues[I]);
   FTemplateTokens := nil;
   FTemplateValues := nil;
 end;
 
-procedure TGocciaTokenList.RecordGroup(const AOpenIndex, ACloseIndex: Integer);
+const
+  DEEP_LEVELS = 127;
+
+procedure TGocciaTokenList.RecordGroup(const AOpenIndex, ACloseIndex: Integer;
+  const ALevels: Integer);
+begin
+  // A record that already pairs the two says more of how the group was read.
+  if (GroupClose(AOpenIndex) <> ACloseIndex) or (ACloseIndex < 0) then
+    RecordGroup(AOpenIndex, ACloseIndex, 0, ALevels);
+end;
+
+procedure TGocciaTokenList.RecordGroup(const AOpenIndex, ACloseIndex: Integer;
+  const ADetail: Byte; const ALevels: Integer);
+var
+  T: TGocciaToken;
 begin
   if (AOpenIndex < 0) or (ACloseIndex <= AOpenIndex) or
-     (ACloseIndex >= FCount) then
+     (ACloseIndex >= FCount) or (ALevels > High(Word)) or
+     (not FKeepsReadings and (ADetail and GROUP_READ_ONLY <> 0)) then
     Exit;
-  At(AOpenIndex)^.FGroupPartner := ACloseIndex + 1;
-  At(ACloseIndex)^.FGroupPartner := AOpenIndex + 1;
+  T := At(AOpenIndex);
+  T^.FGroupPartner := ACloseIndex + 1;
+  T^.FDetail := (T^.FDetail and TOKEN_HAS_ESCAPE) or ADetail;
+  T := At(ACloseIndex);
+  T^.FGroupPartner := AOpenIndex + 1;
+  if ALevels < DEEP_LEVELS then
+    T^.FDetail := (T^.FDetail and TOKEN_HAS_ESCAPE) or (ALevels shl LEVELS_SHIFT)
+  else
+  begin
+    T^.FDetail := (T^.FDetail and TOKEN_HAS_ESCAPE) or (DEEP_LEVELS shl LEVELS_SHIFT);
+    if ACloseIndex >= Length(FDeepLevels) then
+      SetLength(FDeepLevels, ACloseIndex + ACloseIndex div 2 + 1);
+    FDeepLevels[ACloseIndex] := ALevels;
+  end;
+end;
+
+const
+  // One more than the most levels a record of an unclosed group holds.
+  UNCLOSED_LEVELS = 2048;
+
+// FGroupPartner is then the number of the groups recorded with this one and
+// the levels, both in one number below zero.
+procedure TGocciaTokenList.RecordUnclosedGroup(const AOpenIndex: Integer;
+  const ADetail: Byte; const ALevels: Integer);
+const
+  MAX_UNCLOSED_RUN = High(Integer) div UNCLOSED_LEVELS - 1;
+var
+  T: TGocciaToken;
+begin
+  if (AOpenIndex < 0) or (AOpenIndex >= FCount) or
+     (ALevels >= UNCLOSED_LEVELS) or not FKeepsReadings then
+    Exit;
+  if (FUnclosedSeen <> FCount) or
+     (KeptSince(FUnclosedStamp) < FUnclosedSeen) then
+  begin
+    if FUnclosedRun = MAX_UNCLOSED_RUN then
+      Exit;
+    Inc(FUnclosedRun);
+    FUnclosedSeen := FCount;
+    FUnclosedStamp := FTruncationStamp;
+  end;
+  T := At(AOpenIndex);
+  T^.FGroupPartner := -(FUnclosedRun * UNCLOSED_LEVELS + ALevels);
+  T^.FDetail := (T^.FDetail and TOKEN_HAS_ESCAPE) or ADetail;
+end;
+
+function TGocciaTokenList.UnclosedGroup(const AOpenIndex: Integer;
+  out ADetail: Byte; out ALevels, ASeen: Integer): Boolean;
+var
+  T: TGocciaToken;
+begin
+  Result := False;
+  ADetail := 0;
+  ALevels := 0;
+  ASeen := FUnclosedSeen;
+  if (AOpenIndex < 0) or (AOpenIndex >= FCount) or not FKeepsReadings then
+    Exit;
+  T := At(AOpenIndex);
+  Result := (T^.FGroupPartner < 0) and
+    (-T^.FGroupPartner div UNCLOSED_LEVELS = FUnclosedRun) and
+    (KeptSince(FUnclosedStamp) >= FUnclosedSeen);
+  if not Result then
+    Exit;
+  ADetail := T^.FDetail and not TOKEN_HAS_ESCAPE;
+  ALevels := -T^.FGroupPartner mod UNCLOSED_LEVELS;
+end;
+
+procedure TGocciaTokenIndices.Add(const AIndex: Integer);
+const
+  FIRST_INDICES = 8;
+var
+  Place, I: Integer;
+begin
+  Place := PlaceAfter(AIndex);
+  if (Place > 0) and (FItems[Place - 1] = AIndex) then
+    Exit;
+  if FCount = Length(FItems) then
+    SetLength(FItems, FCount * 2 + FIRST_INDICES);
+  for I := FCount downto Place + 1 do
+    FItems[I] := FItems[I - 1];
+  FItems[Place] := AIndex;
+  Inc(FCount);
+end;
+
+procedure TGocciaTokenIndices.Remove(const AIndex: Integer);
+var
+  Place, I: Integer;
+begin
+  Place := PlaceAfter(AIndex) - 1;
+  if (Place < 0) or (FItems[Place] <> AIndex) then
+    Exit;
+  Dec(FCount);
+  for I := Place to FCount - 1 do
+    FItems[I] := FItems[I + 1];
+end;
+
+procedure TGocciaTokenIndices.RemoveFrom(const AIndex: Integer);
+begin
+  if (FCount > 0) and (FItems[FCount - 1] >= AIndex) then
+    FCount := PlaceAfter(AIndex - 1);
+end;
+
+procedure TGocciaTokenIndices.Clear;
+begin
+  FCount := 0;
+end;
+
+function TGocciaTokenIndices.PlaceAfter(const AIndex: Integer): Integer;
+var
+  High, Middle: Integer;
+begin
+  Result := 0;
+  High := FCount;
+  while Result < High do
+  begin
+    Middle := (Result + High) div 2;
+    if FItems[Middle] > AIndex then
+      High := Middle
+    else
+      Result := Middle + 1;
+  end;
+end;
+
+function TGocciaTokenIndices.FirstAfter(const AIndex: Integer): Integer;
+var
+  Place: Integer;
+begin
+  Place := PlaceAfter(AIndex);
+  if Place < FCount then
+    Result := FItems[Place]
+  else
+    Result := -1;
+end;
+
+function TGocciaTokenIndices.Has(const AIndex: Integer): Boolean;
+begin
+  Result := FirstAfter(AIndex - 1) = AIndex;
+end;
+
+procedure TGocciaTokenList.NoteUnpairedClose(const AIndex: Integer);
+begin
+  FUnpairedCloses.Add(AIndex);
+end;
+
+procedure TGocciaTokenList.NoteStray(const AIndex: Integer);
+begin
+  FStrays.Add(AIndex);
+end;
+
+function TGocciaTokenList.UnpairedCloseAfter(const AIndex: Integer): Integer;
+begin
+  Result := FUnpairedCloses.FirstAfter(AIndex);
+end;
+
+function TGocciaTokenList.HasStray(const AFrom, ATo: Integer): Boolean;
+var
+  Stray: Integer;
+begin
+  Stray := FStrays.FirstAfter(AFrom);
+  Result := (Stray >= 0) and (Stray < ATo);
 end;
 
 function TGocciaTokenList.GroupClose(const AOpenIndex: Integer): Integer;
 var
   CloseIndex: Integer;
+  T: TGocciaToken;
 begin
   Result := -1;
   if (AOpenIndex < 0) or (AOpenIndex >= FCount) then
     Exit;
-  CloseIndex := At(AOpenIndex)^.FGroupPartner - 1;
+  T := At(AOpenIndex);
+  CloseIndex := T^.FGroupPartner - 1;
   // A slot written since the record was made starts zeroed and points back
   // at nothing; a later record for the same closer rewrites both ends.
   if (CloseIndex > AOpenIndex) and (CloseIndex < FCount) and
+     (T^.FDetail and GROUP_READ_ONLY = 0) and
      (At(CloseIndex)^.FGroupPartner = AOpenIndex + 1) then
     Result := CloseIndex;
+end;
+
+function TGocciaTokenList.ReadGroupClose(const AOpenIndex: Integer;
+  out ADetail: Byte; out ALevels: Integer): Integer;
+var
+  CloseIndex: Integer;
+  T: TGocciaToken;
+begin
+  Result := -1;
+  ADetail := 0;
+  ALevels := 0;
+  if (AOpenIndex < 0) or (AOpenIndex >= FCount) then
+    Exit;
+  T := At(AOpenIndex);
+  CloseIndex := T^.FGroupPartner - 1;
+  if (CloseIndex > AOpenIndex) and (CloseIndex < StoredCount) and
+     (At(CloseIndex)^.FGroupPartner = AOpenIndex + 1) and
+     (FKeepsReadings or (T^.FDetail and GROUP_READ_ONLY = 0)) then
+  begin
+    ADetail := T^.FDetail and not TOKEN_HAS_ESCAPE;
+    ALevels := At(CloseIndex)^.FDetail shr LEVELS_SHIFT;
+    if ALevels = DEEP_LEVELS then
+      ALevels := FDeepLevels[CloseIndex];
+    Result := CloseIndex;
+  end;
 end;
 
 function TGocciaTokenList.GetItem(const AIndex: Integer): TGocciaToken;
@@ -612,6 +1075,22 @@ begin
     Inc(Index);
   end;
   Result := False;
+end;
+
+function TGocciaTokenRec.GetContainsEscape: Boolean;
+begin
+  Result := FDetail and TOKEN_HAS_ESCAPE <> 0;
+end;
+
+function TGocciaTokenRec.GetSplitOperator: Boolean;
+begin
+  Result := (FType = gttGreater) and (FDetail and TOKEN_SPLIT_OPERATOR <> 0);
+end;
+
+function TGocciaTokenRec.GetScanFailed: Boolean;
+begin
+  Result := (FType in [gttNumber, gttBigInt]) and
+    (FDetail and TOKEN_SCAN_FAILED <> 0);
 end;
 
 function TGocciaTokenRec.GetSpan: TGocciaSourceSpan;

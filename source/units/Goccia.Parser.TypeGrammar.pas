@@ -77,7 +77,7 @@ unit Goccia.Parser.TypeGrammar;
 interface
 
 uses
-  Goccia.HashMap,
+  Goccia.Parser.ProbeMemo,
   Goccia.Token;
 
 type
@@ -85,7 +85,7 @@ type
   // whole holds one whole expression, by the source offset of its '['. A
   // key's expression reads alike wherever it stands, so the parser keeps the
   // answers across runs, and no key is read twice.
-  TGocciaKeyVerdicts = THashMap<Integer, Boolean>;
+  TGocciaKeyVerdicts = TGocciaProbeMemo<Boolean>;
 
   // Where the run stands, which decides what may start it.
   TGocciaTypeGrammarContext = (

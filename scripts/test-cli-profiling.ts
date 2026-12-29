@@ -842,8 +842,8 @@ export function verifyModuleRecordLookupBound(): void {
  * syntax in a return-typed arrow's body inside a conditional is read by the
  * same look-ahead (#3475), and its shapes are checked for both counters;
  * only the arrow probe counter bounds those that hold no type argument list.
- * A nest with a `/` or a template in it costs the square of its depth, since a
- * look-ahead drops the tokens it read when one depends on the lexical goal. */
+ * That holds for a nest with a `/` or a template in it too, although the parse
+ * gets none of the tokens that a look-ahead read there (#2882). */
 export function verifyArrowProbeBound(): void {
   const tmp = mkdtemp("goccia-arrow-probes-");
   try {
@@ -874,9 +874,7 @@ export function verifyArrowProbeBound(): void {
     }
 
     // The same with a division after type syntax in brackets, a pattern or a
-    // template (#3643). The first is what a division of a name costs, and the
-    // rest cost no more than the square either: twice the depth, four times
-    // the tokens.
+    // template (#3643), and of a name.
     const divided: [string, string, string][] = [
       ["(p = (", "x / 2", ")) => p"],
       ["(p = (", "new Box<number> / 2", ")) => p"],
@@ -892,8 +890,8 @@ export function verifyArrowProbeBound(): void {
         compileCounters(tmp, `divided-${depth}`, "ts",
           `const c = 1, x = 3;\nclass Box {}\nconst nest = () => ${open.repeat(depth)}${inner}${close.repeat(depth)};\n`,
           `"${open}${inner}${close}" nested ${depth} deep (.ts)`, ["--compat-function"]).arrowProbeTokens);
-      if (!(short > 0) || long > short * 4.5)
-        throw new Error(`"${open}${inner}${close}" must cost arrow probe tokens within the square of its depth: ${short} at 75 levels, ${long} at 150`);
+      if (!(short > 0) || long > short * 2.5)
+        throw new Error(`"${open}${inner}${close}" must cost arrow probe tokens in proportion to its size: ${short} at 75 levels, ${long} at 150`);
     }
 
     // The probe reads the type syntax in a return-typed arrow's body as the
