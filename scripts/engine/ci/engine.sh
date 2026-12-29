@@ -9,13 +9,16 @@ bash scripts/engine/ci/step-test.sh || { echo "::error::scripts/engine/ci/step.s
 # shellcheck source=scripts/engine/ci/step.sh
 source scripts/engine/ci/step.sh
 
+# Before any build, since a build brings them up to date itself
+step "Check the C interface's files" <<'STEP'
+./scripts/library/generate-interface.pas --check
+STEP
+
 step "Build the engine, GocciaRunner, GocciaBundler and GocciaFuzzHarness" <<'STEP'
 lwpt build --mode release engine runner bundler fuzzharness
 STEP
 
-# lwpt brings the header and the export list up to date itself, so they are compared before it runs
 step "Build the shared library and use it from C" <<'STEP'
-./scripts/library/generate-interface.pas --check
 lwpt build --mode release goccia
 scripts/library/library-test.sh build/engine/goccia
 STEP
