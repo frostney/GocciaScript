@@ -312,6 +312,28 @@ test("a run waits for the place around the run that started it, once that ended"
   await outer;
 });
 
+test("a run that is stopped as it gets its place does not start", async () => {
+  const { runFile, workers } = pool();
+  const controller = new AbortController();
+  const { signal } = controller;
+  const first = runFile("/a.js").then(() => controller.abort());
+  const second = runFile("/b.js", { signal });
+  await first;
+  expect((await second).aborted).toBe(true);
+  expect(workers.length).toBe(1);
+  // and wherever else between its call and its start
+  for (let ticks = 0; ticks < 8; ticks++) {
+    const controller = new AbortController();
+    const { runFile, workers, state } = pool();
+    state.silent = true;
+    const running = runFile("/a.js", { signal: controller.signal });
+    for (let tick = 0; tick < ticks; tick++) await null;
+    controller.abort();
+    expect((await running).aborted).toBe(true);
+    expect(workers.every(({ ended }) => ended)).toBe(true);
+  }
+});
+
 test("a function is not called once its run was stopped", async () => {
   const { run, workers, state } = pool(1, new Int32Array(2));
   state.silent = true;

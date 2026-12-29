@@ -82,9 +82,9 @@ await run('import { list } from "app:orders"; for (const order of await list("op
   `Map` or an object that contains itself, is a `TypeError` in the script, and `undefined` in the last value.
 - **Copies are limited**, so that a script cannot fill your program's memory. A copy has at most `maxMemory` characters,
   where each value or property name counts 8 beside its text, an array, object or `Date` 72, and an error or bytes 328. The
-  arguments of all calls that wait for a promise share that limit, and so do the results the script has not taken yet. A
-  call past it throws a `RangeError` in the script. A last value past it, or one whose getter throws, fails the run,
-  unless you leave it out with `value: false`.
+  arguments of all calls that wait for a promise share that limit, at 1,024 more for each call, and so do the results the
+  script has not taken yet. A call past it throws a `RangeError` in the script. A last value past it, or one whose
+  getter throws, fails the run, unless you leave it out with `value: false`.
 - **An error** your function throws has the same name and message in the script, and nothing else of it. One the script
   does not catch makes the run fail.
 - **A promise** your function returns is a promise in the script. The run waits for it.

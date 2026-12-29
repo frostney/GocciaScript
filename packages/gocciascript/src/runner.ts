@@ -331,6 +331,8 @@ export function createRunner(host: RunnerHost) {
     const place = module && (await enter(around, options.signal));
     if (!place) return toResult(NOTHING, true);
     try {
+      // it can have come between the wait for the place and here
+      if (options.signal?.aborted) return toResult(NOTHING, true);
       return await runOn(
         takeWorker(),
         { module, request, cells: host.createCells(), icu: host.icu },
