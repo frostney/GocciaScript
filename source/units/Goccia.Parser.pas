@@ -147,6 +147,16 @@ type
     Suggestion: string;
   end;
   TGocciaUnpairedGroups = THashMap<Integer, TGocciaUnpairedGroup>;
+  // The template in which a look (TGocciaParser.SplitReturnTypeEnd) met a token
+  // that does not scan, by the source offset it starts at, and how it was read
+  // there (TGocciaParser.SkipTemplateLiteral): the kind of function, and the
+  // guesses it stands in.
+  TGocciaFailedTemplate = record
+    InLook: Boolean;
+    StartOffset, Context, SplitColon, SplitBracket: Integer;
+    IsErased: Boolean;
+    Error: TGocciaKeptLexerError;
+  end;
 
   // Where the scan for the end of an AssignmentExpression stops when it
   // starts after a given '=>' or ':' (TGocciaParser.SkipAssignmentExpressionForProbe):
@@ -946,6 +956,7 @@ type
     // offset of the opening bracket (ScannedGroupClose).
     FUnpairedGroups: TGocciaUnpairedGroups;
     FGroupLexerErrors: array of TGocciaKeptLexerError;
+    FFailedTemplate: TGocciaFailedTemplate;
     // The opening token of the outermost group that ScannedGroupClose is
     // reading, or -1 outside one.
     FScannedGroupStart: Integer;
@@ -1358,6 +1369,7 @@ type
       const ARow: PScanLexicalState = nil);
     procedure SkipGroupForProbe(const AOuter: PScanLexicalState = nil);
     function ScannedGroupsLexAlike: Boolean;
+    procedure RaiseKeptLexerError(const AError: TGocciaKeptLexerError);
     function ScannedGroupContext(const AOuter: PScanLexicalState): Int64;
     procedure EndGroupScansAtLexerError;
     function ScannedGroupClose(var AScannedUntil: Integer;
@@ -10683,6 +10695,15 @@ begin
     SourceSpanAtPosition(Line, Column));
 end;
 
+function KeepLexerError(
+  const AError: TGocciaLexerError): TGocciaKeptLexerError;
+begin
+  Result.Text := AError.Message;
+  Result.Line := AError.Line;
+  Result.Column := AError.Column;
+  Result.Suggestion := AError.Suggestion;
+end;
+
 // Skips a complete template literal whose leading token (gttTemplate or
 // gttTemplateHead) is at the cursor, leaving the cursor just past the closing
 // backtick.  The error-recovery skips below (SkipBlock,
@@ -10716,6 +10737,7 @@ var
   LevelDepth: Integer;
   // How its substitutions read `await` and `yield` (ScanGroupContext).
   Context: Integer;
+  ReadAs: TGocciaFailedTemplate;
 
   function SubstitutionGoal: TGocciaLexicalGoal;
   begin
@@ -10731,6 +10753,7 @@ begin
   end;
 
   Context := 0;
+  ReadAs := Default(TGocciaFailedTemplate);
   if AInHeadSearch then
   begin
     // A state that has entered no group yet leaves nothing to end.
@@ -10738,6 +10761,23 @@ begin
     Context := ScanGroupContext(ScanState);
     if SkipToSearchedTemplateEnd(Context) then
       Exit;
+  end
+  else if FFailedTemplate.InLook and Assigned(AOuter) then
+  begin
+    ReadAs.InLook := True;
+    ReadAs.StartOffset := FTokens[FCurrent].StartOffset;
+    ReadAs.Context := ScanGroupContext(AOuter^);
+    ReadAs.SplitColon := 0;
+    if ScanInConciseBody(AOuter^, FScanBracketTop) then
+      ReadAs.SplitColon := AOuter^.Arrows[AOuter^.ArrowCount - 1].Split.Colon;
+    ReadAs.SplitBracket := AOuter^.SplitBracket;
+    ReadAs.IsErased := AOuter^.IsErased;
+    if (FFailedTemplate.StartOffset = ReadAs.StartOffset) and
+       (FFailedTemplate.Context = ReadAs.Context) and
+       (FFailedTemplate.SplitColon = ReadAs.SplitColon) and
+       (FFailedTemplate.SplitBracket = ReadAs.SplitBracket) and
+       (FFailedTemplate.IsErased = ReadAs.IsErased) then
+      RaiseKeptLexerError(FFailedTemplate.Error);
   end;
   HeadIndex := FCurrent;
   LevelDepth := FNestingDepth;
@@ -10808,13 +10848,21 @@ begin
       // source, with the template it is in still open: it is kept as one that
       // reaches the end, at the depth of nesting it is read at, which the
       // levels the error left unclosed no longer count toward.
-      on TGocciaLexerError do
+      on E: TGocciaLexerError do
       begin
         if AInHeadSearch and Assigned(FLexer) then
         begin
           FNestingDepth := LevelDepth;
           RememberSearchedTemplateToEnd(HeadIndex, Context, FLexer.EndOffset,
             LevelDepth);
+        end
+        // A scan reads each template around this one again after the error, up
+        // to here (SkipTemplateForProbe). Kept, the error is met once, and not
+        // once for each of them.
+        else if ReadAs.InLook then
+        begin
+          FFailedTemplate := ReadAs;
+          FFailedTemplate.Error := KeepLexerError(E);
         end;
         raise;
       end;
@@ -19934,6 +19982,13 @@ begin
   raise EGocciaUnpairedGroup.Create('');
 end;
 
+procedure TGocciaParser.RaiseKeptLexerError(
+  const AError: TGocciaKeptLexerError);
+begin
+  raise TGocciaLexerError.Create(AError.Text, AError.Line, AError.Column,
+    FFileName, FSourceLines, AError.Suggestion);
+end;
+
 // What a scan of the group or the template at the cursor reads it as: the kind
 // of its opening bracket, and how `await` and `yield` read in it
 // (ScanGroupContext). AOuter is the scan the group is in.
@@ -20010,17 +20065,7 @@ var
       Exit;
     Inc(Result);
     SetLength(FGroupLexerErrors, Result + 1);
-    FGroupLexerErrors[Result].Text := AError.Message;
-    FGroupLexerErrors[Result].Line := AError.Line;
-    FGroupLexerErrors[Result].Column := AError.Column;
-    FGroupLexerErrors[Result].Suggestion := AError.Suggestion;
-  end;
-
-  procedure RaiseKeptLexerError(const AIndex: Integer);
-  begin
-    with FGroupLexerErrors[AIndex] do
-      raise TGocciaLexerError.Create(Text, Line, Column, FFileName,
-        FSourceLines, Suggestion);
+    FGroupLexerErrors[Result] := KeepLexerError(AError);
   end;
 
 begin
@@ -20038,7 +20083,7 @@ begin
        (Unpaired.Context = ScannedGroupContext(AOuter)) then
     begin
       if Unpaired.LexerError >= 0 then
-        RaiseKeptLexerError(Unpaired.LexerError);
+        RaiseKeptLexerError(FGroupLexerErrors[Unpaired.LexerError]);
       AScannedUntil := Start + Unpaired.TokenCount;
       Exit;
     end;
@@ -31086,6 +31131,7 @@ var
   Run, Passed, SavedSpare: Integer;
   Accepted, Settled, RunComplete: Boolean;
   StartLexer: TGocciaLexerCheckpoint;
+  SavedTemplate: TGocciaFailedTemplate;
   Body: TScanLexicalState;
 
   // Whether a type and a '=>' follow the ':', with the cursor left at the '=>'.
@@ -31137,6 +31183,10 @@ begin
   SavedArrowTypeRead := FArrowReturnTypeRead;
   SavedSpare := FLookSpare;
   FLookSpare := High(Integer);
+  SavedTemplate := FFailedTemplate;
+  FFailedTemplate := Default(TGocciaFailedTemplate);
+  FFailedTemplate.InLook := True;
+  FFailedTemplate.StartOffset := -1;
   if Assigned(FLexer) then
   begin
     StartLexer := FLexer.CreateCheckpoint;
@@ -31226,6 +31276,7 @@ begin
     FProbeUncounted := SavedUncounted;
     FTypeReadActive := SavedTypeRead;
     FArrowReturnTypeRead := SavedArrowTypeRead;
+    FFailedTemplate := SavedTemplate;
     FCurrent := Start;
     if Assigned(FLexer) then
       if not PutBackTakenTokens(Start) then
