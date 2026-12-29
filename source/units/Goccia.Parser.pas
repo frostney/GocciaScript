@@ -11997,8 +11997,14 @@ begin
     Result := (FCurrent + 2 < FTokens.Count) and
       (FTokens[FCurrent + 2].TokenType in [gttAssign, gttColon]);
   except
+    // A token that does not scan is neither. The lexer goes back before it, so
+    // that the parse meets the error, and not the text after it (#3763).
     on TGocciaLexerError do
-      Result := False;
+    begin
+      if Assigned(FLexer) then
+        FLexer.RestoreCheckpoint(SavedLexer);
+      Exit(False);
+    end;
   end;
   if Assigned(FLexer) and FLexer.HasGoalSensitiveTokenSince(SavedLexer.TokenCount) then
     FLexer.RestoreCheckpoint(SavedLexer);
@@ -13503,18 +13509,26 @@ begin
 end;
 
 // Whether the tokens from AAt are `await`, `using` and a third token, all on
-// one line. Error path only: a token that does not scan is no third token.
+// one line. A token that does not scan is no third token: the lexer goes back
+// before it, for the parse to report it.
 function TGocciaParser.ForHeadStartsWithAwaitUsingAndToken(
   const AAt: Integer): Boolean;
 var
   AwaitToken, UsingToken, Third: TGocciaToken;
+  SavedLexer: TGocciaLexerCheckpoint;
 begin
   Result := False;
+  if Assigned(FLexer) then
+    SavedLexer := FLexer.CreateCheckpoint;
   try
     EnsureToken(AAt + 2, glgInputElementDiv);
   except
     on TGocciaLexerError do
+    begin
+      if Assigned(FLexer) then
+        FLexer.RestoreCheckpoint(SavedLexer);
       Exit;
+    end;
   end;
   if AAt + 2 >= FTokens.Count then
     Exit;
