@@ -49,9 +49,9 @@ takes from its cache. It needs Linux (ELF64 objects) and node.
 `scripts/benchmark-ab.js` takes a build as several binaries, `--baseline` and
 `--candidate` once per layout, and runs repetition *r* of both builds on layout
 *r*; the PR comparison runs five layouts this way. A layout of `GocciaRunner`
-(`runner-layouts`, built the same way) is a placement control for the AWFY driver, which takes one binary a side: `main`
-against its own layout shows how far placement alone moves each AWFY benchmark
-on that machine.
+(`runner-layouts`, built the same way) is a placement control for the AWFY
+driver, which takes one binary a side: `main` against its own layout shows how
+far placement alone moves each AWFY benchmark on that machine.
 
 ### The interpreter's place
 
