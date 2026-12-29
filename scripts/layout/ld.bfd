@@ -136,6 +136,7 @@ function rankSections(objects, seed) {
 // out of the program. A long name stands on a line of its own, its address on
 // the next.
 function droppedSections(map) {
+  if (!/^Memory Configuration$/m.test(map)) throw new Error('the link map is not one that GNU ld writes');
   const [, rest = ''] = map.split(/^Discarded input sections$/m);
   const list = rest.split(/^Memory Configuration$/m)[0];
   return new Set([...list.matchAll(/^ (\S+)(?=\s)/gm)].map((match) => match[1]));
@@ -238,6 +239,7 @@ const MAX_TRIES = 16;
 function linkLayouts(linker, args, seeds, dropped) {
   const outputAt = optionValue(args, '-o');
   const scriptAt = optionValue(args, '-T');
+  const mapAt = optionValue(args, '-Map');
   if (outputAt < 0 || scriptAt < 0) throw new Error('the link has no -o or no -T script; FPC always passes both');
   const script = fs.readFileSync(args[scriptAt], 'utf8');
   const lines = script.split('\n');
@@ -282,6 +284,8 @@ function linkLayouts(linker, args, seeds, dropped) {
         const layoutArgs = [`--section-start=.text=0x${original.addr.toString(16)}`, ...args];
         layoutArgs[outputAt + 1] = output;
         layoutArgs[scriptAt + 1] = copiedScript;
+        // the program's map, when the build asks for one, stays the program's
+        if (mapAt >= 0) layoutArgs[mapAt + 1] = path.join(dir, 'layout.map');
         const status = link(linker, layoutArgs);
         if (status !== 0) return status;
         const text = textSection(fs.readFileSync(output));
@@ -306,15 +310,15 @@ function main() {
   const linker = realLinker();
   const seeds = layoutSeeds(process.env.GOCCIA_LAYOUT_SEEDS);
   if (seeds.length === 0) return link(linker, args);
-  const dropped = new Set();
+  let dropped;
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'goccia-layout-map-'));
   try {
-    // FPC's own -Map, when the build asks for one (-Xm), stays the program's.
+    // FPC passes -Map itself when the build asks for a map (-Xm).
     const mapAt = optionValue(args, '-Map');
     const map = mapAt < 0 ? path.join(work, 'program.map') : args[mapAt];
     const status = link(linker, mapAt < 0 ? [...args, '-Map', map] : args, { ...process.env, LC_ALL: 'C' });
     if (status !== 0) return status;
-    for (const name of droppedSections(fs.readFileSync(map, 'latin1'))) dropped.add(name);
+    dropped = droppedSections(fs.readFileSync(map, 'latin1'));
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }

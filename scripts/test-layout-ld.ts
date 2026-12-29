@@ -163,6 +163,7 @@ console.log("droppedSections()...");
   ].join("\n");
   assertEqual([...droppedSections(map)], [".text.n_a", ".text.n_goccia.unit_$$_long_name$longint"], "the sections the map lists as discarded, short names and long");
   assertEqual(droppedSections("Memory Configuration\n\n .text.n_a 0x0\n").size, 0, "a map without discarded sections: none");
+  throws(() => droppedSections(""), /not one that GNU ld writes/, "another linker's map is refused, not taken for one that drops nothing");
 }
 
 console.log("sectionsToMove()...");
@@ -281,7 +282,7 @@ if (process.platform === "linux" && process.arch === "x64" && binutils("as") && 
     writeFileSync(join(build, "link.res"), `INPUT(\n"${join(build, "t.o")}"\n)\nSECTIONS\n{\n  .fpcdata : { KEEP (*(.fpc)) }\n}\nINSERT AFTER .data;\n`);
     const program = join(build, "prog");
     const seeds = ["1", "2", "3", "4", "5", "6"];
-    const wrapper = spawnSync(["node", join(import.meta.dir, "layout", "ld.bfd"), "-o", program, "-T", join(build, "link.res"), "-e", "_start", "--gc-sections"], {
+    const wrapper = spawnSync(["node", join(import.meta.dir, "layout", "ld.bfd"), "-o", program, "-T", join(build, "link.res"), "-e", "_start", "--gc-sections", "-Map", join(build, "prog.map")], {
       env: { ...process.env, GOCCIA_LAYOUT_SEEDS: seeds.join(" "), TMPDIR: build },
     });
     assertEqual(wrapper.exitCode, 0, `the wrapper links the program and its layouts: ${wrapper.stderr.toString()}`);
@@ -295,6 +296,7 @@ if (process.platform === "linux" && process.arch === "x64" && binutils("as") && 
           .filter(([, type, name]) => type === "T" && /^p\d+$/.test(name))
           .map(([address, , name]) => [name, BigInt(`0x${address}`)]),
       );
+    assert(readFileSync(join(build, "prog.map"), "latin1").includes(`${join(build, "t.o")}`), "the map that the build asked for is the program's, not a layout's");
     const base = symbols(program);
     assertEqual(base.size, 40, "the program has its 40 procedures");
     const layouts = seeds.map((seed) => `${program}-layout${seed}`);

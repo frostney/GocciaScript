@@ -57,24 +57,30 @@ far placement alone moves each AWFY benchmark on that machine.
 
 The AWFY report runs one binary a side, so its interpreter columns move with
 placement alone. On hosted runners with an AMD EPYC 9V74, the interpreter of one
-pull request ([#3835](https://github.com/frostney/GocciaScript/pull/3835)) was
-29% slower than `main`'s on Bounce, 14% on CD, 11% on List and 6% on Mandelbrot.
-At a later commit of the same change it was level again.
+build of a pull request ([#3835](https://github.com/frostney/GocciaScript/pull/3835))
+was 29% slower than `main`'s on Bounce, 14% on CD, 11% on List and 6% on
+Mandelbrot. It stayed slower at all 64 places of the stack that were tried. A
+later commit's was level with `main`'s.
 
-`main` and the pull request, each as linked and at 28 other places, ran on three
-such runners. The same three of the 58 programs were that slow on all three
-runners, and one of them was `main`'s own code. In those three, and in no other,
-the VM's `Execute` started at an address with the remainder 704 modulo 2,048.
-That is what these builds showed, not a rule: a fourth program was 18% slower on
-Bounce with the remainder 1,968, and another one with that remainder was not.
-The stack's place did not matter. An EPYC 7763 depends on placement too: `main`
-as linked was 22% slower on Bounce on one of them. On an EPYC 9V45 and on three
-Intel Xeon models, the two builds were within about 4% of each other.
+`main` and that later commit, each as linked and at 28 other places, then ran on
+three such runners. The same three of the 58 programs were 27% to 29% slower on
+Bounce on all three runners, and one of them was `main`'s own code. In those three
+and in the slow build, and in none of the others, the VM's `Execute` started at an
+address with the remainder 704 modulo 2,048. That is what these builds showed,
+not a rule: a fourth program was 18% to 19% slower on Bounce with the remainder
+1,968, and another one with that remainder was not.
+
+Other processors differ. On two EPYC 7763 runners, one place made Bounce 16% to
+18% slower and another made CD 14% faster. On an EPYC 9V45 and on three Intel
+Xeon models, the slow build was within about 4% of `main`'s.
 
 To judge such a row, build `runner-layouts` from both commits with a few seeds,
-and run the layouts of both on the processor that the report names under its
-table. When some layouts of `main` are as slow as the pull request, or some of
-the pull request's are as fast as `main`, placement can explain the row.
+each in a checkout of its own, since both write to `build/layouts`. Run all of
+them with the AWFY driver's `--engines goccia-interpreter` on the processor that
+the report names under its table. When a layout of `main` is as slow as the pull
+request, or one of the pull request's is as fast as `main`, placement can explain
+the row. Few places are slow, so finding no slow one of `main` does not rule
+placement out.
 
 ## Stack places
 
