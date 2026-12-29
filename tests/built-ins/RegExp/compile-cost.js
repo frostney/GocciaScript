@@ -64,22 +64,26 @@ const nestedLoops = (depth, body) =>
   "(?:".repeat(depth) + "a".repeat(body) + ")*".repeat(depth);
 
 // Pair the large and small patterns inside each round, alternating which runs
-// first, and take the median of the per-round ratios (#2979). Timing all rounds
-// of one size before the other lets load that shifts between the two stretches
-// skew the ratio past 30 even on linear code. One compile of the small pattern
-// warms the compiler before the fastest of PROBES compiles of the large pattern
-// sets largeCompiles (at most MAX_LARGE_COMPILES) to run for about
-// MIN_ROUND_MS, well above the clock's resolution. A single probe, held up by
-// load, could set it to one or two compiles, and one stall then decided the
-// ratio of so short a round (#3905). smallCompiles multiplies largeCompiles by
-// large / small, rounded, so that on linear code both halves spend about the
-// same CPU time and, alternating, face the same load on average even when load
-// clamps largeCompiles to 1. Every compile gets a source of its own (one more
-// alternative, made before the clock starts), so an engine that caches compiled
-// patterns by their source still compiles each one: a cache hit for the small
-// pattern against a compile of the large one would time the cache, not the
-// compiler.
-const MIN_ROUND_MS = 20;
+// first, and take the lower of two readings (#2979, #3905): the median of the
+// per-round ratios, and the fastest large batch over the fastest small one.
+// Timing all rounds of one size before the other lets load that shifts between
+// the two stretches skew the ratio past 30 even on linear code. A stall that
+// lands on the same half of most rounds raises the median, one that spares a
+// single small batch raises the other reading, and load rarely does both. A
+// quadratic cost is near 100 in either.
+// One compile of the small pattern warms the compiler before the fastest of
+// PROBES compiles of the large pattern sets largeCompiles (at most
+// MAX_LARGE_COMPILES) to run for about MIN_ROUND_MS, well above the clock's
+// resolution, and short enough for the file to end within the runner's limit on
+// a busy machine. smallCompiles multiplies it by large / small, rounded, so
+// that on linear code both halves spend about the same CPU time and,
+// alternating, face the same load on average even when load clamps
+// largeCompiles to 1.
+// Every compile gets a source of its own (one more alternative, made before the
+// clock starts), so an engine that caches compiled patterns by their source
+// still compiles each one: a cache hit for the small pattern against a compile
+// of the large one would time the cache, not the compiler.
+const MIN_ROUND_MS = 4;
 const MAX_LARGE_COMPILES = 100;
 const ROUNDS = 11;
 const PROBES = 5;
@@ -116,6 +120,8 @@ const costRatio = (smallSource, largeSource, scale, makeFresh = fresh) => {
   );
   const smallCompiles = largeCompiles * scale;
   const ratios = [];
+  let fastestLarge = Infinity;
+  let fastestSmall = Infinity;
   for (const round of Array.from({ length: ROUNDS }, (_, index) => index)) {
     const smallSources = makeFresh(smallSource, smallCompiles);
     const largeSources = makeFresh(largeSource, largeCompiles);
@@ -129,9 +135,12 @@ const costRatio = (smallSource, largeSource, scale, makeFresh = fresh) => {
       largeTime = compileBatch(largeSources);
     }
     ratios.push(largeTime / smallTime);
+    fastestLarge = Math.min(fastestLarge, largeTime);
+    fastestSmall = Math.min(fastestSmall, smallTime);
   }
   ratios.sort((a, b) => a - b);
-  return ratios[Math.floor(ratios.length / 2)];
+  const median = ratios[Math.floor(ratios.length / 2)];
+  return Math.min(median, fastestLarge / fastestSmall);
 };
 
 describe.runIf(typeof Goccia !== "undefined")("compile cost", () => {
