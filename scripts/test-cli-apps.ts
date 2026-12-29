@@ -11761,7 +11761,7 @@ test("log", async () => { await wait(50); expect(seen).toEqual(["tick", "tick", 
       ],
     });
 
-    // a hook that fails gives up what it left, not what an outer suite's hook or a
+    // a hook or test that fails gives up nothing of an outer suite's hook or of a
     // passing hook of its teardown started: a timer, a queued job, a data: URL's
     // fetch task
     check("a nested failure and the outer suite's work", run("outer.test.js", `
@@ -11793,16 +11793,22 @@ describe("teardown", () => {
   });
   test("c", () => {});
 });
+describe("failing test", () => {
+  let steps;
+  beforeAll(() => { steps = (async () => { for (const step of Array(60).fill(null)) await step; return "steps"; })(); });
+  test("d", () => { Promise.reject(new Error("left by d")); });
+  afterAll(async () => { seen.push(await steps); });
+});
 test("log", async () => {
   await job;
   await later;
   seen.push(await laterFetched);
-  expect(seen).toEqual(["timer", "a", "job", "later", "c"]);
+  expect(seen).toEqual(["timer", "a", "job", "later", "steps", "c"]);
 });
 `), {
       error: "",
       passed: 2,
-      failed: 0,
+      failed: 1,
       skipped: 2,
       suiteErrors: 4,
       failures: [
@@ -11810,6 +11816,7 @@ test("log", async () => {
         'Hook "afterAll" in suite "sync" failed: Callback threw an exception: Error: inner afterAll',
         'Hook "beforeAll" in suite "teardown" failed: Callback threw an exception: Error: beforeAll',
         'Hook "afterAll" in suite "teardown" failed: Callback threw an exception: Error: last afterAll',
+        'Test "d" in suite "failing test": unhandled promise rejection: Error: left by d',
       ],
     });
   } finally {

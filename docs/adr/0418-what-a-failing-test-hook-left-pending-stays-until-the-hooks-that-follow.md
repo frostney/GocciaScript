@@ -23,12 +23,18 @@ Vitest drops nothing when a hook fails, and ends a hook that never settles at it
 
 ## Decision
 
-- **A hook that fails gives up only what it left itself:** the timers, queued jobs, fetch tasks and waiting imports made
-  since it was called. What an earlier hook, test or outer suite left goes on.
-- **It gives that up once the teardown has run.** While hooks, cleanups or `onTestFinished` callbacks of the same suite
-  or test still follow, its work stays for them. What is left of it after them, and after the drain that follows them,
-  is dropped, so it does not reach the next test or suite. What those that passed left stays, as after any other hook.
-- **With nothing to follow, it is given up at once**, before any of it runs, as before.
+- **A hook that fails gives up only what it started itself.** A timer belongs to the hook that started it, at once,
+  after an `await` or from another timer's callback: the runner calls each hook with a mark in the async context, which
+  promise reactions and timers keep. What an earlier hook or an outer suite started goes on, whenever its next step is
+  queued.
+- **It gives its timers up once the teardown has run.** While hooks, cleanups or `onTestFinished` callbacks of the same
+  suite or test still follow, they stay for them. Those left after them, and after the drain that follows them, are
+  dropped, so none reaches the next test or suite. What the hooks that passed left stays, as after any other hook.
+- **With nothing to follow, it gives them up at once**, and when it threw before it returned, the jobs, fetch tasks and
+  imports it queued go too, before any of them runs, as before. A hook that waited before it failed has had its jobs
+  run, and what is queued then may be another hook's, so nothing else is dropped.
+- **A test that fails by a rejection or a job it left drops nothing more.** It dropped every pending job and timer,
+  those of the suites around it included.
 - **A hook, cleanup or `onTestFinished` callback that nothing can settle fails as one that threw**, with
   `Hook did not finish: it waits on work that never comes`, and one that waits while timers spend the timer limit fails
   with the limit's error. The run goes on with what follows a hook that threw. A `beforeEach` hook that waits that way
@@ -36,15 +42,17 @@ Vitest drops nothing when a hook fails, and ends a hook that never settles at it
 
 Not chosen:
 
-- **Dropping the failing hook's own work before the teardown.** An async set-up that fails half-way is the one that
+- **Telling work apart by when it was made.** While a failing hook waits, an earlier hook's promise chain queues its
+  next step, which is then newer than the failing hook, and an outer `afterAll` that awaits the chain never ends.
+- **Dropping the failing hook's timers before the teardown.** An async set-up that fails half-way is the one that
   started what its teardown awaits.
-- **Keeping it for good, as Vitest does.** The next suite's tests would run a failed suite's timers.
+- **Keeping them for good, as Vitest does.** The next suite's tests would run a failed suite's timers.
 
 ## Consequences
 
 - A timer of a failed hook can fire while the teardown runs. When it throws, it is reported as ADR 0353 has it: with the
   test it belongs to, or as "Uncaught exception outside a test" after a `beforeAll`.
-- Work is told apart by when it was made. A step that an earlier hook's promise chain queues while a failing hook waits
-  counts as that hook's.
+- A hook of an outer or a later suite that awaits a timer of a failed hook fails, as one that nothing can settle, where
+  Vitest's goes on.
 - A file whose `beforeAll`, `afterAll`, `afterEach` or `onTestFinished` hook never settles still fails, and now reports
   its other tests.

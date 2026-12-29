@@ -563,6 +563,70 @@ describe("teardown of a failed test that awaits its set-up", () => {
   });
 });
 
+const pause = (ms) => new Promise((resolve) => {
+  setTimeout(resolve, ms);
+});
+
+describe("work of an outer set-up that takes several steps", () => {
+  let timers;
+  let jobs;
+  beforeAll(() => {
+    timers = (async () => {
+      await pause(5);
+      await pause(50);
+      return "timers";
+    })();
+    jobs = (async () => {
+      for (const step of Array(40).fill(null)) await step;
+      return "jobs";
+    })();
+  });
+  beforeAll(() => () => {
+    awaitedOrder.push("outer cleanup");
+  });
+  afterAll(async () => {
+    awaitedOrder.push(`outer afterAll had the ${await timers}`);
+  });
+  afterAll(async () => {
+    awaitedOrder.push(`outer afterAll had the ${await jobs}`);
+  });
+
+  describe("a set-up that throws after a job", () => {
+    beforeAll(async () => {
+      await null;
+      throw new Error("after a job boom");
+    });
+
+    test("test under a set-up that throws after a job", () => {
+      awaitedOrder.push("body");
+    });
+  });
+
+  describe("a set-up that throws after a timer", () => {
+    beforeAll(async () => {
+      await pause(10);
+      throw new Error("after a timer boom");
+    });
+
+    test("test under a set-up that throws after a timer", () => {
+      awaitedOrder.push("body");
+    });
+  });
+});
+
+describe("beforeEach that throws an object with a then", () => {
+  beforeEach(() => {
+    throw { then() {} };
+  });
+  afterEach(() => {
+    awaitedOrder.push("afterEach of the thenable");
+  });
+
+  test("test whose beforeEach throws a thenable", () => {
+    awaitedOrder.push("body");
+  });
+});
+
 describe("awaited set-up observation", () => {
   test("work pending when a hook fails goes on for the hooks after it", () => {
     expect(awaitedOrder).toEqual([
@@ -570,6 +634,10 @@ describe("awaited set-up observation", () => {
       "afterAll had the failed hook's timer",
       "afterEach",
       "finished",
+      "outer afterAll had the jobs",
+      "outer afterAll had the timers",
+      "outer cleanup",
+      "afterEach of the thenable",
     ]);
   });
 });

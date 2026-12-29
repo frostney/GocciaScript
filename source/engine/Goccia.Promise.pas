@@ -44,10 +44,6 @@ function TakeJobErrors: TValue;
 procedure DiscardJobs;
 { drops, without running them, the jobs queued after the oldest Keep }
 procedure DiscardJobsAfter(Keep: Integer);
-{ the count of jobs queued so far on this thread, without those dropped: DiscardJobsFrom(JobMark) later drops the ones
-  queued since and still waiting, and is right again when called twice or with an earlier mark }
-function JobMark: Int64;
-procedure DiscardJobsFrom(Mark: Int64);
 { clears unhandled rejections without allocating the report that TakeRejections returns, and the rejection events
   not yet fired }
 procedure DiscardRejections;
@@ -151,8 +147,6 @@ threadvar
     JobCount the jobs in all (a jkReactions quad's reactions left each count), JobNext the next reaction of the first
     quad when it is a jkReactions one }
   JobHead, JobTailN, JobCount, JobNext: Integer;
-  { the jobs queued so far, without those dropped (JobMark) }
-  JobsQueued: Int64;
   AtomThen, AtomResolve: PStr;
 
 function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
@@ -272,7 +266,6 @@ begin
   ValueArrayStore(Q, J + 3, C);
   Inc(JobTailN);
   Inc(JobCount, Count);
-  Inc(JobsQueued, Count);
 end;
 
 procedure EnqueueJob(Kind: Integer; A, B, C: TValue);
@@ -630,7 +623,6 @@ end;
 procedure DiscardJobs;
 begin
   if JobCount = 0 then Exit;
-  Dec(JobsQueued, JobCount);
   ResetJobs;
 end;
 
@@ -639,8 +631,7 @@ var S: TValue; Q: PValueArray; L, I, N, C, First: Integer;
 begin
   if Keep < 0 then Keep := 0;
   if JobCount <= Keep then Exit;
-  if Keep = 0 then begin DiscardJobs; Exit; end;
-  Dec(JobsQueued, JobCount - Keep);
+  if Keep = 0 then begin ResetJobs; Exit; end;
   { the quads from the oldest, each with the jobs it holds (a jkReactions quad its reactions left), up to the one the
     Keepth job is in, which becomes the queue's end: a jkReactions quad cut there keeps its first reactions (the
     array is the quad's own), and the quads after it, and the segments after those, are dropped }
@@ -673,21 +664,6 @@ begin
   JobTail := S;
   JobTailN := L;
   JobCount := Keep;
-end;
-
-function JobMark: Int64;
-begin
-  Result := JobsQueued;
-end;
-
-procedure DiscardJobsFrom(Mark: Int64);
-var Since: Int64;
-begin
-  { the oldest run first, so those since the mark are the queue's last ones; more of them than still wait when some
-    of them have run }
-  Since := JobsQueued - Mark;
-  if Since <= 0 then Exit;
-  if Since >= JobCount then DiscardJobs else DiscardJobsAfter(JobCount - Integer(Since));
 end;
 
 procedure Settle(P: TValue; State: Integer; V: TValue);

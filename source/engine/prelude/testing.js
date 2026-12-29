@@ -4691,26 +4691,43 @@
       }
       if (suite.runMode === 'run' && c.length > 0 && !running) suite.runMode = 'skip';
     }
-    // hooks one after another; the first that fails ends them. returned gets what each hook that passed gave. A hook
-    // that fails gives up what it left pending, its timers and jobs, before any of it runs, unless something of its
-    // suite or test runs after it (followed), which may wait for that work: left gets it, to be given up once that has
-    // run (ADR 0418)
-    async function runHooks(list, returned, followed, left) {
+    // hooks one after another; the first that fails ends them. returned gets what each hook that passed gave, and owners
+    // each hook's owner, under which its timers are known. A hook that fails gives up what it left pending, its timers
+    // and, when it threw at once, its jobs, before any of it runs, unless something of its suite or test runs after it
+    // (followed), which may wait for that work: its timers are given up once that has run (ADR 0418). over: a test's
+    // beforeEach hooks, which a hook nothing can settle ends without a failure of its own (the test has one), and so
+    // does a test that ended meanwhile (its deadline expired, and a later test runs now), whether the hook it waited on
+    // fulfilled or rejected
+    async function runHooks(list, returned, followed, owners, over) {
       for (let i = 0; i < list.length; i++) {
-        const fn = list[i];
-        const point = workPoint();
+        const owner = { __proto__: null, failed: false };
+        append(owners, owner);
+        const point = work ? work.point() : undefined;
+        let threw = true;
         try {
-          const r = fn();
+          const r = shared && shared.timers ? shared.timers.callOwned(owner, list[i]) : callHook(list[i]);
+          threw = false;
           const waited = untilStalled(r);
           const v = await waited;
+          if (over !== undefined && (stuckTest || over())) return;
           if (stuckTest) throw stuckHook();
           append(returned, waitedValue(r, waited, v));
         } catch (e) {
-          giveUp(point, followed(), left);
+          if (over === undefined || !over()) {
+            owner.failed = true;
+            if (!followed()) {
+              // once a hook has waited, its jobs have run, and what is queued may be another's
+              if (threw && point !== undefined) work.discard(point[0], point[1], point[2]);
+              abandonFailed();
+            }
+          }
           throw e;
         }
       }
     }
+    // a hook called as a plain function, with undefined as this
+    function callHook(fn) { return fn(); }
+    function abandonFailed() { if (shared && shared.timers) shared.timers.abandonFailed(); }
     // the failure of a hook that waited on what nothing can settle, or spent the timer limit: the wait ended, and the
     // timers the limit left go, so what follows the hook has a budget again
     function stuckHook() {
@@ -4777,51 +4794,6 @@
       if (cause === null || typeof cause !== 'object') return undefined;
       try { if (!('name' in cause)) return undefined; } catch { return undefined; }
       return describeRejection(cause);
-    }
-    // a test's beforeEach hooks, as runHooks runs a list, but the first failure is the result (NONE when all passed).
-    // A hook nothing can settle ends them, and so does a test that ended meanwhile (over: its deadline expired, and a
-    // later test runs now), whether the hook it waited on fulfilled or rejected: what is pending then is the later
-    // test's, and stays
-    async function runBeforeEach(list, returned, followed, left, over) {
-      for (let i = 0; i < list.length; i++) {
-        const fn = list[i];
-        const point = workPoint();
-        try {
-          const r = fn();
-          const waited = untilStalled(r);
-          const v = await waited;
-          if (stuckTest || over()) return NONE;
-          append(returned, waitedValue(r, waited, v));
-        } catch (e) {
-          if (!over()) giveUp(point, followed(), left);
-          return e;
-        }
-      }
-      return NONE;
-    }
-    // where the pending work stands now: what is queued later is of the unit that starts here
-    function workPoint() {
-      return { __proto__: null, work: work ? work.point() : undefined, timers: shared && shared.timers ? shared.timers.point() : 0 };
-    }
-    // what a failed unit left since the point (its queued jobs and real timers) dropped, so none of it runs in the next
-    // one; what an earlier unit left stays, since a later hook of that unit's suite may wait for it
-    function discardPendingWork(point) {
-      if (work) work.discard(point.work[0], point.work[1], point.work[2]);
-      if (shared && shared.timers) shared.timers.abandonFrom(point.timers);
-    }
-    // what a unit that failed left since the point: dropped now, or added to left when something follows
-    function giveUp(point, followed, left) {
-      if (followed) append(left, { __proto__: null, from: point, to: workPoint() });
-      else discardPendingWork(point);
-    }
-    // once what followed has run: what the failed units left goes, not what those that followed did, which stays as
-    // after any other unit. Their jobs have run. The last one first, so the places of those before it hold
-    function discardLeft(left) {
-      for (let i = left.length - 1; i >= 0; i--) {
-        const from = left[i].from, to = left[i].to;
-        if (work) work.discardBetween(from.work[1], to.work[1], from.work[2], to.work[2]);
-        if (shared && shared.timers) shared.timers.abandonFrom(from.timers, to.timers);
-      }
     }
     // --test-timeout: run() and the work it waits for under a deadline of ms (the native deadline.callWithin), done
     // called with the native's result; a promise settled once done returned. The native runs that work in an event
@@ -5018,16 +4990,18 @@
         // a failed beforeAll skips the suite's tests and its descendants, and the suite is torn down all the same; one
         // that threw ends the beforeAll hooks, and what the earlier ones returned is not called (Vitest 4.1.10 loses it
         // with the list)
-        const left = [];
+        const owners = [];
+        // a unit that failed by what it left behind: the timers of all its hooks, the owners since from, are given up
+        const giveUp = (u, from) => { if (u.error === NONE) for (let i = from; i < owners.length; i++) owners[i].failed = true; };
         let returned = [], teardown = [];
         if (runs) {
-          const point = workPoint();
-          const u = await runUnit(() => runHooks(suite.beforeAll, returned, () => suite.afterAll.length > 0, left), false);
+          const u = await runUnit(() => runHooks(suite.beforeAll, returned, () => suite.afterAll.length > 0, owners), false);
           teardown = teardownOf(suite.afterAll, u.error === NONE ? returned : []);
           if (unitFailed(u)) {
             hookFailure('beforeAll', suite, u);
             skipAll = true;
-            if (u.error === NONE) giveUp(point, teardown.length > 0, left);
+            giveUp(u, 0);
+            if (teardown.length === 0) abandonFailed();
           }
         }
         for (let ii = 0; ii < items.length; ii++) {
@@ -5051,7 +5025,6 @@
           assertionCount = 0; expectedAssertions = null; needAssertions = false; endMessage();
           finishedHooks = [];
           const testMark = work ? work.mark() : 0;
-          const testPoint = workPoint();
           // a test has a whole budget of virtual timers, its beforeEach hooks included (ADR 0347)
           if (shared && shared.timers) { shared.timers.begin(); shared.timers.refill(); }
           const label = suiteName !== '' ? `Test "${item.name}" in suite "${suiteName}"` : `Test "${item.name}"`;
@@ -5111,15 +5084,16 @@
           const afterHooks = chainHooks(suite, 'afterEach');
           // what the test's beforeEach hooks returned, once all of them passed
           let cleanups = [];
-          const left = [];
+          const owners = [];
           let hookFailed = false;
           const hookThrew = (e) => { hookFailed = true; fail('Callback threw an exception: ' + describeThrown(e)); };
           const body = async () => {
             // a failed beforeEach skips the body, and what is pending waits for the test's teardown
             const given = [];
-            const hookError = await runBeforeEach(chainHooks(suite, 'beforeEach'), given,
-              () => afterHooks.length > 0 || finishedHooks.length > 0, left, () => timedOut);
-            if (hookError !== NONE) { hookThrew(hookError); return; }
+            try {
+              await runHooks(chainHooks(suite, 'beforeEach'), given,
+                () => afterHooks.length > 0 || finishedHooks.length > 0, owners, () => timedOut);
+            } catch (e) { hookThrew(e); return; }
             // a test whose deadline expired while it waited starts nothing more: the test that runs now owns the
             // stall wait and the timers
             if (stuckTest || timedOut) return;
@@ -5202,21 +5176,20 @@
             }
           } catch (e) { thrownFailure(e); }
           const teardown = teardownOf(afterHooks, cleanups);
-          try { await runHooks(teardown, [], () => finishedHooks.length > 0, left); } catch (e) { hookThrew(e); }
+          try { await runHooks(teardown, [], () => finishedHooks.length > 0, owners); } catch (e) { hookThrew(e); }
           // the last registered first, as the afterEach hooks (teardownOf), and each runs whatever another threw
           const fins = ArrayPrototypeReverse(finishedHooks); finishedHooks = null;
           for (let fi = 0; fi < fins.length; fi++) {
-            try { await runHooks([fins[fi]], [], () => fi < fins.length - 1, left); } catch (e) { hookThrew(e); }
+            try { await runHooks([fins[fi]], [], () => fi < fins.length - 1, owners); } catch (e) { hookThrew(e); }
           }
           // the timers those hooks scheduled are the test's too, and so are those a hook that failed left them
           if (teardown.length > 0 || fins.length > 0 || hookFailed) await drainTimers();
-          discardLeft(left);
+          if (hookFailed) abandonFailed();
           // what the test left: a rejection with no handler, or a queued job that threw, fails it
           if (work) {
             if (work.rejectionsPending()) await notifyRejections();
             const left = work.unhandled(work.take(testMark));
             const jobErrors = work.jobErrors();
-            const hadFailure = details.length > 0;
             // a test that timed out already failed: its body's promise, rejected by the expired deadline, is not
             // a second failure
             if (left[0] && !timedOut) {
@@ -5224,7 +5197,6 @@
               fail('Unhandled promise rejection: ' + reason, 'unhandled promise rejection: ' + reason);
             } else if (jobErrors.length > 0)
               fail('Uncaught exception in a queued job: ' + describeThrown(jobErrors[0]));
-            if (details.length > 0 && !hadFailure && !timedOut) discardPendingWork(testPoint);
           }
           softFailure = null;
           inTest = false;
@@ -5239,18 +5211,17 @@
           }
         }
         if (runs) {
-          const passed = [];
-          const point = workPoint();
+          const passed = [], from = owners.length;
           // what the file's own afterAll leaves runs once the report is done
-          const u = await runUnit(() => runHooks(teardown, passed, () => false, left), suite !== root && teardown.length > 0);
+          const u = await runUnit(() => runHooks(teardown, passed, () => false, owners), suite !== root && teardown.length > 0);
           if (unitFailed(u)) {
             // the hook or cleanup that threw is named; what the teardown left behind is any's of it
             const afterAlls = suite.afterAll.length, both = afterAlls > 0 && teardown.length > afterAlls;
             hookFailure(u.error !== NONE ? (passed.length < afterAlls ? 'afterAll' : 'beforeAll cleanup')
               : both ? 'afterAll or beforeAll cleanup' : teardown.length > afterAlls ? 'beforeAll cleanup' : 'afterAll', suite, u);
-            if (u.error === NONE) giveUp(point, false, left);
+            giveUp(u, from);
           }
-          discardLeft(left);
+          abandonFailed();
         }
         return runnable;
       }

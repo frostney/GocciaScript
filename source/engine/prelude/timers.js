@@ -586,18 +586,37 @@
     discard();
     hostTasks.length = 0;
   }
-  // the test runner, after a hook that failed: the real timers started since the point (point(), taken before the hook
-  // ran), up to another (till) when it is given, and those their callbacks started do not run; the others stay
-  function point() { return nextId; }
-  function abandonFrom(from, till = Infinity) {
-    MapPrototypeForEach(queue, (t) => { if (t.root >= from && t.root < till && (!fake || !faked(t))) MapPrototypeDelete(queue, t.id); });
+  // the test runner's hooks: fn called with owner in the async context, which what fn starts keeps, whenever it starts it
+  // (Goccia.Promise). A context that fn entered (enterWith) stays, without the owner
+  const OWNER = {};
+  function without(ctx) {
+    const next = new Map();
+    MapPrototypeForEach(ctx, (v, k) => { if (k !== OWNER) MapPrototypeSet(next, k, v); });
+    return next;
+  }
+  function callOwned(owner, fn) {
+    const saved = n.asyncGet();
+    const own = saved === undefined ? new Map() : without(saved);
+    MapPrototypeSet(own, OWNER, owner);
+    n.asyncSet(own);
+    try { return fn(); } finally {
+      const left = n.asyncGet();
+      n.asyncSet(left === own ? saved : left === undefined ? left : without(left));
+    }
+  }
+  // the test runner, after hooks that failed: the real timers that an owner marked failed started do not run
+  function abandonFailed() {
+    MapPrototypeForEach(queue, (t) => {
+      const owner = t.ctx === undefined ? undefined : MapPrototypeGet(t.ctx, OWNER);
+      if (owner !== undefined && owner.failed && (!fake || !faked(t))) MapPrototypeDelete(queue, t.id);
+    });
   }
   // the test runner, after a unit (a test, a suite's callback) whose wait it ended: the real timers the unit started, and
   // those their callbacks started, go with what waited for a turn, so none of it fires in the next unit's time or spends
   // its limit; the timers of the units before it, an interval the file's own code started among them, stay
   function abandonOwn() {
     parked = null;
-    abandonFrom(unitFrom);
+    MapPrototypeForEach(queue, (t) => { if (t.root >= unitFrom && (!fake || !faked(t))) MapPrototypeDelete(queue, t.id); });
     hostTasks.length = 0;
   }
   // a test's or a describe's own deadline stopped its code wherever it was, a callback's or the queue's here: what that
@@ -617,7 +636,7 @@
   }
   // the host, after a limit or a stop request ended an entry, whose timers it dropped
   function stopped() { interrupted({ nesting: 0, ticks: 0, depth: 0 }); }
-  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, drainTest, begin, takeError, strays, refill, add, clear, discard, abandon, abandonOwn, point, abandonFrom, running, interrupted, count: () => MapPrototypeGetSize(queue),
+  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, drainTest, begin, takeError, strays, refill, add, clear, discard, abandon, abandonOwn, callOwned, abandonFailed, running, interrupted, count: () => MapPrototypeGetSize(queue),
     queue, oneShots, intervals, hostTasks, rearmed, settle };
   if (exposed) shared.runtimeGlobals.push('setTimeout', 'setInterval', 'clearTimeout', 'clearInterval');
 })
