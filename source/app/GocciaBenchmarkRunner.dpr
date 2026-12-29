@@ -89,6 +89,7 @@ type
     FProfiler: TGocciaProfiler;
     FCompileProfiler: TGocciaCompileProfiler;
     function ProfilingEnabled: Boolean;
+    function OutputFileReport: Integer;
     procedure RunBenchmarkFile(AIndex: Integer; ASource: TStringList);
     procedure RunFiles(const AFiles: TStringList; const AStdinSource: TStringList);
     procedure RunAndReport(const AFiles: TStringList; const AStdinSource: TStringList;
@@ -225,6 +226,24 @@ begin
     '"compact-json" emits the json envelope without build, memory, stdout, stderr.');
   FOutputFile := AddString('output', 'Output file path (attaches to last --format)');
   FOutputFile.WritesHostFile := True;
+end;
+
+{ The index in the formats of the report that --output names the file of: the last one. When a config names both, it
+  is the last of the config that names the file, so a config that adds a format to its base's leaves the base's
+  report file as it was. }
+function TGocciaBenchmarkRunnerApp.OutputFileReport: Integer;
+var
+  Formats, Outputs: TConfigEntryArray;
+  I: Integer;
+begin
+  Result := FFormats.Values.Count - 1;
+  Formats := ConfigNamedEntries(FFormats);
+  Outputs := ConfigNamedEntries(FOutputFile);
+  if Length(Outputs) = 0 then
+    Exit;
+  for I := High(Formats) downto 0 do
+    if Formats[I].SourcePath = Outputs[0].SourcePath then
+      Exit(I);
 end;
 
 { --profile-format implies --profile=functions, --profile-deterministic --profile=all }
@@ -683,7 +702,7 @@ begin
       Reports[I].OutputFile := '';
     end;
     if FOutputFile.Present then
-      Reports[ReportCount - 1].OutputFile := FOutputFile.Value;
+      Reports[OutputFileReport].OutputFile := FOutputFile.Value;
   end;
 
   { structured (JSON/CSV) and human-readable (console/text) formats both on stdout would corrupt the structured one }

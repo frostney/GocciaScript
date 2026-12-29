@@ -519,8 +519,11 @@ console.log("Config extends: a child's false holds against its base's true...");
       bin: RUNNER,
       args: ["--sandbox", "a.js"],
       options: ["deterministic", "silent", "print", "strict-types"],
-      source: 'console.log("deterministic:", Date.now() === 0); "result";\n',
-      isOff: (out) => containsLine(out, "deterministic: false") && !out.includes("result"),
+      source:
+        'let count = 1; try { count = "one"; } catch { console.log("strict"); }\n' +
+        'console.log("deterministic:", Date.now() === 0); "result";\n',
+      isOff: (out) =>
+        containsLine(out, "deterministic: false") && !out.includes("strict") && !out.includes("result"),
     },
     {
       label: "GocciaRunner",
@@ -546,7 +549,7 @@ console.log("Config extends: a child's false holds against its base's true...");
       args: ["a.js"],
       options: ["silent", "no-results", "no-progress"],
       source: 'test("t", () => { console.log("shown"); expect(1).toBe(1); });\n',
-      isOff: (out) => containsLine(out, "shown") && out.includes("Passed"),
+      isOff: (out) => containsLine(out, "shown") && out.includes("Passed") && out.includes("[1/1]"),
     },
     {
       label: "GocciaREPL",
@@ -554,8 +557,8 @@ console.log("Config extends: a child's false holds against its base's true...");
       args: [],
       options: ["timing"],
       source: "",
-      stdin: "1 + 1\n",
-      isOff: (out) => out.includes("2") && !out.includes("Execute:"),
+      stdin: "1000 + 1\n",
+      isOff: (out) => out.includes("1001") && !out.includes("Execute:"),
     },
   ];
   for (const { label, bin, args, options, source, stdin, isOff, failsWhenOn } of cases) {
@@ -638,6 +641,35 @@ console.log("Config extends: a child's list entries win over its base's, and an 
     const cleared = runCwd(RUNNER, ["a.mjs"], tmp);
     if (!containsLine(cleared.stdout, "child,undefined,undefined"))
       throw new Error(`An empty list should clear the lists it extends, got: ${cleared.combined}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Config extends: BenchmarkRunner's output keeps the format of the config that names it...");
+{
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "a.js"), 'import { bench } from "goccia:microbench";\nbench("b", () => 1 + 1);\n');
+    const formatOfReport = (child: object): string => {
+      writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ extends: "./base.json", ...child }));
+      const { combined } = runCwd(BENCHRUNNER, ["--no-progress", "a.js"], tmp);
+      if (!existsSync(join(tmp, "report"))) throw new Error(`No report file was written, got: ${combined}`);
+      const report = readFileSync(join(tmp, "report"), "utf8");
+      rmSync(join(tmp, "report"));
+      if (report.startsWith("{")) return "json";
+      return report.split("\n", 1)[0].includes(",") ? "csv" : "other";
+    };
+    const expectFormat = (label: string, child: object, expected: string) => {
+      const actual = formatOfReport(child);
+      if (actual !== expected) throw new Error(`${label}: the report should be ${expected}, got ${actual}`);
+    };
+
+    writeFileSync(join(tmp, "base.json"), '{"format": ["json"], "output": "report"}\n');
+    expectFormat("The base names format and file, the child adds a format", { format: ["csv"] }, "json");
+    writeFileSync(join(tmp, "base.json"), '{"format": ["json"]}\n');
+    expectFormat("The child names format and file", { format: ["csv"], output: "report" }, "csv");
+    expectFormat("The child names the file for its base's format", { output: "report" }, "json");
   } finally {
     clean(tmp);
   }

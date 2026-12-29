@@ -76,8 +76,7 @@ procedure RegisterConfigParser(const AExtension: string;
   keys for other subsystems).
   A removed option's key or a command-line-only key raises TCLIUsageError; a
   flag whose value is not exactly true or false raises TParseError. Options
-  marked RequiresTrust are skipped.
-  For repeatable options, values are accumulated even when Present. }
+  marked RequiresTrust are skipped. }
 procedure ApplyConfigEntries(const AEntries: TConfigEntryArray;
   const AOptions: TOptionArray);
 
@@ -707,17 +706,6 @@ begin
   Result := Copy(Result, FoundCount - Count, Count);
 end;
 
-{ Whether ApplyConfigEntries may give AOption a config's value: a source of
-  higher priority, such as the command line, has not set it. A repeatable
-  option adds to the values it has, unless they are the command line's or it
-  was cleared. }
-function TakesConfigValue(const AOption: TOptionBase): Boolean;
-begin
-  Result := not AOption.Present or
-    ((AOption is TRepeatableOption) and not AOption.FromCommandLine and
-     (TRepeatableOption(AOption).Values.Count > 0));
-end;
-
 procedure ApplyConfigEntry(const AEntry: TConfigEntry;
   const AOption: TOptionBase);
 begin
@@ -766,7 +754,7 @@ begin
     { An accepted object (a modules descriptor map) is read by its owner. }
     if (Option = nil) or not CheckConfigEntry(AEntries[I], Option) or
        (AEntries[I].Kind = cvkObject) or AlreadyApplied(Option) or
-       not TakesConfigValue(Option) then
+       Option.Present then
       Continue;
 
     Effective := EffectiveConfigEntries(AEntries, Option);
