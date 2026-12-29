@@ -17,11 +17,12 @@ aligns a procedure to 16 bytes, so it has one of four places there. The seeds 1
 to 4 moved the code by 2,240, 3,840, 3,328 and 1,216 bytes, all multiples of
 64. All five runs of a build then measured the hot code at one place, and a
 change that moves it to another place got marks. Running the job again gave
-them back, since the layouts are the same.
+part of them again, since the layouts are the same.
 
 The pull request #3870 changed only module resolution. It moved the interpreter
 by 32 bytes and the number built-ins by 48 within their lines, and got 43 marks
-of a slowdown, up to 15.1% for "toString radix 7 past 2^53". That row executes the same number
+of a slowdown, up to 15.1% for "toString radix 7 past 2^53". A second run of the
+same binaries marked 12, nine of them again. That row executes the same number
 of instructions in both builds, within 0.01%. Linked so that both builds have it
 at the same place, it runs within −1.2% to +0.6% of `main` on four hosted
 runners. The place alone moves it by 8.1% to 16.7% (GitHub Actions run
@@ -59,13 +60,15 @@ benchmarks.
 
 | Runner | Only moved, before | Only moved, now | More work, now |
 | --- | ---: | ---: | --- |
-| AMD EPYC 9V45 | 1 | 1, +3.9% | 2: `string repeat` −58.6%, `trim operations` −81.6% |
+| AMD EPYC 9V45 | 1 | 1: `ErrorEvent with every member` +3.9% | 2: `string repeat` −58.6%, `trim operations` −81.6% |
 | AMD EPYC 7763 | 7 | 0 | 2: −61.4%, −78.6% |
-| Intel Xeon 6975P-C | 50 | 1, −1.0% | 2: −34.2%, −55.1% |
+| Intel Xeon 6975P-C | 50 | 1: `fragment with children` −1.0% | 2: −34.2%, −55.1% |
 | Intel Xeon 8370C | 11 | 0 | 2: −58.8%, −66.3% |
 
 "toString radix 7 past 2^53" was marked on two of the four before, at −2.5% and
-−14.5%, and on none now. The median floor grew by 0.3 to 1.7 percentage points,
+−14.5%, and on none now. The loops over `Array(100).keys()` in `float16array.js`
+and `typed-arrays.js`, the other rows #3937 names, had six marks before, all on
+the 6975P-C (−2.5% to −9.5%), and none now. The median floor grew by 0.3 to 1.7 percentage points,
 the most on the 6975P-C, from ±3.0% to ±4.7%. A comparison took as long as
 before, about 16 minutes.
 
@@ -79,6 +82,10 @@ and 1,856 bytes.
 - A benchmark that depends on its place in the line has that whole effect in
   both builds' ranges, so a change of its place makes no mark. Its floor is as
   wide as the effect: a real change of less than that reads `~`.
+- Five runs over four places measure the program's own place twice, as built and
+  in the fourth layout. The median leans to it, so the two builds' medians can
+  still differ: `Float32Array read` reads `~ −7.7% (±13.3%)` for #3870 on the
+  6975P-C.
 - Code linked before the interpreter moves in fewer layouts than the
   interpreter does, as ADR 0397 says, so it does not have all four places. That
   is 9.6% of the code, the run-time library and the command-line units.

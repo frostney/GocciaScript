@@ -22,10 +22,10 @@
 // place moves everything after it. Each object's instruction bytes are the
 // same, linked the same order, and the padding is never executed, so each copy
 // does the same work as the program at other addresses; the relocated
-// operands, such as a call's displacement, take the new addresses. The same
-// seed picks the same procedure in every build that has it, unless a build
-// adds one that hashes lower, and relinking the same objects with the same
-// seeds gives the same binaries. A procedure that already sits on a 4096-byte
+// operands, such as a call's displacement, take the new addresses. A
+// seed tries the procedures in the same order in every build, and relinking
+// the same objects with the same seeds in the same order gives the same
+// binaries. A procedure that already sits on a 4096-byte
 // boundary moves nothing, and one an earlier seed took gives that seed's
 // layout again, so a seed then takes the next procedure in its order.
 //
@@ -35,7 +35,9 @@
 // procedure to 16 bytes, so four layouts put a procedure behind them at each
 // of its four places in a 64-byte cache line, wherever the program has it. A
 // loop's speed depends on that place, and a change that moves a loop to
-// another one is not to look like more work (#3937).
+// another one is not to look like more work (#3937). So two builds can take
+// different procedures for one seed: their layouts are compared all together,
+// not one by one.
 //
 // A program that has the engine takes its procedures from those linked up to
 // the first one of the interpreter and the JIT (Goccia.VM), so every layout
@@ -294,13 +296,13 @@ function linkLayouts(linker, args, seeds) {
         if (text.addr !== original.addr) throw new Error(`${output}: .text starts at 0x${text.addr.toString(16)}, not 0x${original.addr.toString(16)}`);
         // Already on a 4096 boundary: no padding, the program's own layout.
         if (text.contents.equals(original.contents)) continue;
-        // The padding is all that .text grew by.
+        // The padding is all that .text grew by, since no procedure asks for more than 16 bytes.
         shift = text.contents.length - original.contents.length;
         if (linePlace(shift) !== place) continue;
         laidOut = picked;
         break;
       }
-      if (!laidOut) throw new Error(`layout ${seed}: none of the first ${MAX_TRIES} procedures it tried moved code by ${place * PROCEDURE_ALIGNMENT} bytes within a cache line`);
+      if (!laidOut) throw new Error(`layout ${seed}: none of the ${Math.min(candidates.length, MAX_TRIES)} procedures it tried moved code by ${place * PROCEDURE_ALIGNMENT} bytes within a cache line`);
       taken.add(laidOut.name);
       console.error(`layout ${seed}: ${output} (code from ${laidOut.name} in ${path.basename(objects[laidOut.object].file)} on moved by ${shift} bytes)`);
     }

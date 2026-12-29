@@ -263,7 +263,8 @@ if (process.platform === "linux" && process.arch === "x64" && binutils("as") && 
     // FPC's link scripts add to ld's default script, as this one does.
     writeFileSync(join(build, "link.res"), `INPUT(\n"${join(build, "t.o")}"\n)\nSECTIONS\n{\n  .fpcdata : { KEEP (*(.fpc)) }\n}\nINSERT AFTER .data;\n`);
     const program = join(build, "prog");
-    const seeds = ["1", "2", "3", "4", "5", "6"];
+    // From 2 on, so that a seed's turn is not its number.
+    const seeds = ["2", "3", "4", "5", "6", "7", "8", "9"];
     const wrapper = spawnSync(["node", join(import.meta.dir, "layout", "ld.bfd"), "-o", program, "-T", join(build, "link.res"), "-e", "_start"], {
       env: { ...process.env, GOCCIA_LAYOUT_SEEDS: seeds.join(" "), TMPDIR: build },
     });
@@ -296,7 +297,7 @@ if (process.platform === "linux" && process.arch === "x64" && binutils("as") && 
       places.push(Number((laid.get("p39")! - base.get("p39")!) % 64n));
     }
     assertEqual(new Set(moves).size, seeds.length, "each seed moves code from another procedure");
-    assertEqual(places, [16, 32, 48, 0, 16, 32], "the layouts put the code at each place in a cache line in turn");
+    assertEqual(places, [16, 32, 48, 0, 16, 32, 48, 0], "the layouts put the code at each place in a cache line in turn");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
