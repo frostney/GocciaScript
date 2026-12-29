@@ -1288,8 +1288,8 @@ begin
     Expect(Host.Printed, 'run module', 'Run ends what a step left');
     CheckDone(Host.Engine.RunPending(0), 'a step after Run');
     { a run is not paced: it runs each turn of an interval that fell due while the host stalled before it }
-    CheckOk(Host.Engine.Start('/ticks.js', 'let ticks = 0; setInterval(() => { ticks++; }, 20);' +
-      'globalThis.late = () => ticks >= 10;'), 'an interval before a stall');
+    CheckOk(Host.Engine.Start('/ticks.js', 'let ticks = 0; const id = setInterval(() => { ticks++; }, 20);' +
+      'globalThis.late = () => { clearInterval(id); return ticks >= 10; };'), 'an interval before a stall');
     Sleep(300);
     CheckOk(Host.Engine.Run('/late.js', 'setTimeout(() => console.log(late()), 1);'), 'Run after a stall');
     Expect(Host.Printed, 'true', 'the turns of an interval in a run after a stall');
