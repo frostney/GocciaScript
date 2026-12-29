@@ -232,6 +232,8 @@ var
   OLdN: Integer;
   OEndValId: array of array of Integer;
   OEndLd: array of array of TOLoad;
+  OHeldTag: array of Boolean;        { per register: the kinds pass holds it tagged, but OMap has a number for it, a
+                                       value forwarded or reused without a read (OSettle) }
   OReuseT: Integer;                  { the register whose value property get OInstr takes now (-1: it loads) }
   OPropIC: array of PPropIC;         { per GetProp: its IC (a prototype's property: Poly0.Depth and Holder) }
   OPropAcc: array of PFuncTemplate;  { per GetProp: the getter template OAccFold folds (OPropSlot the receiver's slot it reads) }
@@ -2097,6 +2099,54 @@ begin
   Result := (Op = opDefField) or ((Op = opSetProp) and (OPropNew[PC] <> nil));
 end;
 
+{ register R, which the number consumer at PC reads, held as the kinds pass takes it from here: a number forwarded or
+  reused for a tagged register (OHeldTag) is of the kind OSpecR speculates, or goes back into VStack, where the
+  consumer unboxes and checks it like any tagged value. Another kind would reach an index or a result that was
+  compiled for the speculated one }
+procedure OSettle(B, PC, R: Integer);
+var K: Integer;
+begin
+  if (OMap[R] < 0) or not OHeldTag[R] then Exit;
+  OHeldTag[R] := False;
+  K := OSpecR(PC, R);
+  if ON[OMap[R]].Kind = K then Exit;
+  { (an int speculated to be a double: converted, as unboxing it as one would) }
+  if (ON[OMap[R]].Kind = vkInt) and (K = vkDbl) then
+  begin
+    OMap[R] := OGetAs(B, R, vkDbl);
+    Exit;
+  end;
+  OEmitNode(B, onFlush, vkNone, OMap[R], -1, R);
+  OMap[R] := -1;
+end;
+
+{ OSettle for the operands that instruction I at PC reads as numbers (OInferKinds unboxes the same ones) }
+procedure OSettleNums(B, PC: Integer; I: QWord);
+var Op: TOp;
+begin
+  Op := OOpOf(I);
+  case Op of
+    opJNLt, opJNLe, opJNGt, opJNGe: begin OSettle(B, PC, OA(I)); OSettle(B, PC, OB_(I)); end;
+    opGetElem: OSettle(B, PC, OCU(I));
+    opSetElem:
+      begin
+        OSettle(B, PC, OB_(I));
+        if OElemSpec[PC] <> ELEM_ARRAY then OSettle(B, PC, OCU(I));
+      end;
+    opCall:
+      begin
+        OSettle(B, PC, OA(I) + 2);
+        if (ODVSpec[PC] = 2) or ((ODVSpec[PC] = 0) and (OB_(I) = 2)) then OSettle(B, PC, OA(I) + 3);
+      end;
+  else if ONumConsumer(Op) then
+    begin
+      OSettle(B, PC, OB_(I));
+      if not (Op in [opNeg, opBitNot, opToNum, opToNumeric, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI,
+        opShlI, opShrI, opUShrI]) then OSettle(B, PC, OCU(I));
+    end;
+  end;
+end;
+
 { instruction PC (I) of block B into nodes }
 procedure OInstr(B, PC: Integer; I: QWord);
 var Op: TOp; A, X, Y, N, DK: Integer; V: TValue; Ovf: Boolean; D: Double; Imm: Int64;
@@ -2203,6 +2253,8 @@ begin
     end;
     Exit;
   end;
+  OSettleNums(B, PC, I);
+  if OFail then Exit;
   case Op of
     opNop: Exit;
     opGetElem:
@@ -2615,6 +2667,8 @@ begin
     OB[B].TermImm := 0;
     Exit;
   end;
+  OSettleNums(B, PC, I);
+  if OFail then Exit;
   case Op of
     opJT, opJF:
       begin
@@ -3393,6 +3447,8 @@ end;
 procedure ORepair(P, PC, R: Integer; Sh: PShape; Kind: Byte; Cap: Word; Fb: Integer);
 var N: Integer;
 begin
+  { (a number the block holds as a node alone: the check has to find it in VStack, not what R held before) }
+  if OMap[R] >= 0 then OEmitNode(P, onFlush, vkNone, OMap[R], -1, R);
   if OFChkCount >= Length(OFChk) then SetLength(OFChk, OFChkCount * 2 + 16);
   OFChk[OFChkCount].R := R; OFChk[OFChkCount].Shape := Sh; OFChk[OFChkCount].Kind := Kind; OFChk[OFChkCount].Cap := Cap;
   N := OEmitNode(P, onFactCheck, vkNone, -1, -1, OFChkCount or (Int64(Fb) shl 32));
@@ -3805,6 +3861,7 @@ begin
   for K := 0 to OOrderCount - 1 do OB[OOrder[K]].RPO := K;
   { the blocks in that order }
   SetLength(OMap, ORegs);
+  SetLength(OHeldTag, ORegs);
   SetLength(OUpvNode, 0); SetLength(OUpvEp, 0); SetLength(OUpvBlk, 0);
   OUpvEpoch := 0; OUpvB := -1;
   SetLength(OFactShape, ORegs);
@@ -4009,6 +4066,8 @@ begin
          not OCaptured[OB[P].TermX] then
         OObjMark(OValId[OB[P].TermX], B);
     end;
+    { (a predecessor's number for a register the kinds pass holds tagged here) }
+    for R := 0 to ORegs - 1 do OHeldTag[R] := (OMap[R] >= 0) and (OB[B].InKinds[R] = vkTag);
     if B > 0 then
       for PC := OB[B].StartPC to OB[B].EndPC do
       begin
@@ -4030,6 +4089,15 @@ begin
         OPendR := -1;
         OInstr(B, PC, OIns(PC));
         if OFail then Exit;
+        { what it wrote: a captured variable's read and a reused get of any type can have given a number }
+        R := OWrites(OIns(PC));
+        if (R >= 0) and not OEmbed[PC] then
+          case OOpOf(OIns(PC)) of
+            opGetUpv: OHeldTag[R] := OMap[R] >= 0;
+            opGetProp: OHeldTag[R] := (OMap[R] >= 0) and (OPropVK[PC] = vkTag);
+            opMov: OHeldTag[R] := (OMap[R] >= 0) and OHeldTag[OB_(OIns(PC))];
+          else OHeldTag[R] := False;
+          end;
         { a captured register's unboxed value is the instruction's only: VStack holds it }
         for R := 0 to High(OCapList) do OMap[OCapList[R]] := -1;
         { an embedded instruction can change any object's shape (typeof and not none: they forget what they write,
@@ -9780,7 +9848,8 @@ end;
   OBuildSSA left them (Saved); whatever lets an object escape (a store of it, a call that reads it, a comparison,
   a join or a loop's back edge that does not hold it as the other ways in do) excludes the allocations it came
   from, and the pass runs again, until one finds nothing; then a last pass rewrites the nodes. A register written
-  otherwise than by the nodes it tracks (a number in OMap) shows in a frame state that holds it, and drops out }
+  otherwise than by the nodes it tracks (a number in OMap) shows in a frame state that holds it, and drops out; an
+  embedded instruction's frame state leaves out what it flushes before it, so WalkBlock drops those first }
 function OVirtualize: Boolean;
 const
   PH_BASE = 1 shl 28;   { a check pass's stand-in for a phi it would make (PhKind its kind) }
