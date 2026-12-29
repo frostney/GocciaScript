@@ -8,8 +8,8 @@ features: [generators, for-of, destructuring-binding]
 ---*/
 
 // the log of consume(generator), whose yield* steps an iterator with results result(0), result(1), ...
-// limit ends a step that goes on where it should have stopped
-const logOf = (result, consume, limit = 5) => {
+// limit ends a step that goes on where it should have stopped; levels is the number of yield* between the two
+const logOf = (result, consume, { limit = 5, levels = 1 } = {}) => {
   const log = [];
   let steps = 0;
   const inner = {
@@ -17,8 +17,14 @@ const logOf = (result, consume, limit = 5) => {
     next() { if (steps > limit) throw new Error("still running"); log.push("next"); return result(steps++, log); },
     return() { log.push("return"); return {}; },
   };
-  const source = { *values() { yield* inner; } };
-  try { log.push(consume(source.values())); } catch (error) { log.push(error.message); }
+  const source = {
+    *values() { yield* inner; },
+    *outer(level) {
+      try { yield* level > 2 ? source.outer(level - 1) : source.values(); } catch (error) { log.push("caught"); }
+    },
+  };
+  const generator = levels > 1 ? source.outer(levels) : source.values();
+  try { log.push(consume(generator)); } catch (error) { log.push(error.message); }
   return log;
 };
 
@@ -74,7 +80,46 @@ describe("the inner result of yield*", () => {
   test("a loop that runs often stops at the true done", () => {
     const result = (step) => { let reads = 0; return { get done() { return reads++ > 0 && step === 3000; }, value: 1 }; };
     let sum = 0;
-    logOf(result, (generator) => { for (const value of generator) sum += value; }, 3000);
+    logOf(result, (generator) => { for (const value of generator) sum += value; }, { limit: 3000 });
     expect(sum).toBe(3000);
+  });
+
+  // many runs, so that compiled code takes the later ones
+  const logsOf = (...args) => {
+    const logs = Array.from({ length: 200 }, () => JSON.stringify(logOf(...args)));
+    return [...new Set(logs)].map((log) => JSON.parse(log));
+  };
+  const forOf = consumers[0][1];
+
+  test.each([2, 3])("%s nested yield* read done once each and hand the result on", (levels) => {
+    const result = (step, log) => ({
+      get done() { log.push("done"); return step === 1; },
+      get value() { log.push("value"); return step; },
+    });
+    const dones = Array.from({ length: levels + 1 }, () => "done");
+    expect(logsOf(result, forOf, { levels })).toEqual([["next", ...dones, "value", "next", "done", "value", [0]]]);
+  });
+
+  test.each([2, 3])("%s nested yield* do not catch what the loop's read of value throws", (levels) => {
+    const result = () => ({ done: false, get value() { throw new Error("no value"); } });
+    expect(logsOf(result, forOf, { levels })).toEqual([["next", "no value"]]);
+  });
+
+  test("a yield* whose own read of done gives true takes the value of the generator inside it", () => {
+    const result = () => { let reads = 0; return { get done() { return reads++ > 0; }, value: 7 }; };
+    const consume = (generator) => {
+      let taken = null;
+      const outer = { *values() { taken = yield* generator; } };
+      return { seen: [...outer.values()], taken, stillOpen: generator.next().value === 7 };
+    };
+    expect(logsOf(result, consume)).toEqual([["next", "next", { seen: [], taken: 7, stillOpen: true }]]);
+  });
+
+  test("an outer yield* catches what its own read of done throws", () => {
+    const result = () => {
+      let reads = 0;
+      return { get done() { if (reads++ > 0) throw new Error("no done"); return false; }, value: 1 };
+    };
+    expect(logsOf(result, forOf, { levels: 2 })).toEqual([["next", "caught", []]]);
   });
 });

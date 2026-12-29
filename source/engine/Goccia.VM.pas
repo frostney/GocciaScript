@@ -4437,6 +4437,17 @@ begin
   Result := True;
 end;
 
+{ a step's read of the result object Res (7.4.10 IteratorStepValue): its done, then its value unless it is done }
+function IterResultRead(Res: TValue; var Value: TValue; var Done: Boolean): Boolean;
+begin
+  PushRoot(Res);
+  Result := GetV(Res, AtomDone, Value);
+  Done := Result and ToBool(Value);
+  Value := VUndefined;
+  if Result and not Done then Result := GetV(RootAt(TempTop - 1), AtomValue, Value);
+  PopRoots(1);
+end;
+
 function IteratorStepRec(It, NextM: TValue; var Value: TValue; var Done: Boolean): Boolean;
 var R: TValue; K: Byte;
 begin
@@ -4465,14 +4476,7 @@ begin
     if not CallValue(NextM, It, nil, 0, R) then Exit(False);
   end;
   if not IsObject(R) then Exit(ThrowIterResultNotObject(R));
-  PushRoot(R);
-  if not GetV(R, AtomDone, Value) then begin PopRoots(1); Exit(False); end;
-  Done := ToBool(Value);
-  Value := VUndefined;
-  if not Done then
-    if not GetV(RootAt(TempTop - 1), AtomValue, Value) then begin PopRoots(1); Exit(False); end;
-  PopRoots(1);
-  Result := True;
+  Result := IterResultRead(R, Value, Done);
 end;
 
 function ThrowGLexTDZ(I: Integer): Boolean;
@@ -9955,8 +9959,10 @@ end;
 { ---- generators resumed by for-of inside Execute (frame Kind 4) ----
   A for-of step over a suspended generator whose next is the intrinsic one pushes the generator's frame above
   the consumer's instead of a nested Execute: a yield saves it and hands the value to the consumer's register
-  (RetIdx); its completion marks it done and takes the consumer's opIterNext done jump; an exception through
-  it marks it done and leaves the consumer's iterator done (an abrupt next() is not closed). }
+  (RetIdx), a yield* its inner iterator's result, which can end the consumer's loop or throw into it while the
+  generator stays suspended (XGenConsumerTake); its completion marks it done and takes the consumer's opIterNext
+  done jump; an exception through it marks it done and leaves the consumer's iterator done (an abrupt next() is not
+  closed). }
 
 { the generator's frame, restored as GeneratorResume restores it for next(undefined) }
 { FastLoop's opGetProp hit on its first IC entry: a data property, own or on a prototype the entry vouches for.
@@ -10094,16 +10100,12 @@ begin
 end;
 
 { a Kind 4 frame's generator, suspended in a yield*, gives the consumer its inner iterator's result object InnerRes
-  as it is: the consumer's step (7.4.10 IteratorStepValue) reads its done, then its value into VStack[RetIdx]. True
-  done ends the consumer's loop; a read that throws (False) leaves its iterator done, so it is not closed }
+  as it is: the consumer's step reads it, its value into VStack[RetIdx]. True done ends the consumer's loop; a read
+  that throws (False) leaves its iterator done, so it is not closed }
 function XGenConsumerTake(InnerRes: TValue; RetIdx: Integer): Boolean; noinline;
 var V: TValue; Done: Boolean;
 begin
-  PushRoot(InnerRes);
-  Result := GetV(InnerRes, AtomDone, V);
-  Done := Result and ToBool(V);
-  if Result and not Done then Result := GetV(RootAt(TempTop - 1), AtomValue, V);
-  PopRoots(1);
+  Result := IterResultRead(InnerRes, V, Done);
   if Done or not Result then XGenConsumerDone(Done)
   else VStack[RetIdx] := V;
 end;

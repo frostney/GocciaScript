@@ -3298,11 +3298,46 @@ begin
   Result := True;
 end;
 
+{ a stepped generator suspended in a yield* gives the consumer its inner iterator's result object Res as it is: a
+  for-of's step reads it (IterResultRead) for JitGenStep's 0, 1 or -1. A yield* (the consumer's instruction before
+  its PC, which both consumers set) reads its done only: true, its value is the yield*'s own (GenStepRet, 1); false,
+  3 with Res in R[A], for the consumer's own consumer }
+function JitGenStepRaw(Fr: PFrame; A, B: Integer; Res: TValue): Integer; noinline;
+var V: TValue; Ok, Done: Boolean;
+begin
+  if (Fr^.Tpl <> nil) and (Fr^.PC > 0) and (TOp(Fr^.Tpl^.Code[Fr^.PC - 1] and $FF) = opYieldStar) then
+  begin
+    PushRoot(Res);
+    Ok := GetV(Res, AtomDone, V);
+    Done := Ok and ToBool(V);
+    if Done then Ok := GetV(RootAt(TempTop - 1), AtomValue, V);
+    Res := RootAt(TempTop - 1);
+    PopRoots(1);
+    if Ok and not Done then
+    begin
+      VStack[Fr^.Base + A] := Res;
+      Exit(3);
+    end;
+  end
+  else
+  begin
+    Ok := IterResultRead(Res, V, Done);
+    if Ok and not Done then
+    begin
+      VStack[Fr^.Base + A] := V;
+      Exit(0);
+    end;
+  end;
+  VStack[Fr^.Base + B] := VUndefined;
+  GenStepRet := V;
+  if Ok then Result := 1 else Result := -1;
+end;
+
 { JitGenStepAfter's other cases: a suspension at an opYield the compiled body exited to, or the rest of the step
   in the interpreter }
 function JitGenStepRest(Fr: PFrame; A, B: Integer; GF: PFrame; T: PFuncTemplate; Res, SavedTop: Integer): Integer;
   noinline;
-var G: PObj; J: Integer; Ins: QWord; V, Gv, Gen: TValue; Ok, Done: Boolean;
+var G: PObj; J: Integer; Ins: QWord; V, Gv, Gen: TValue; Ok: Boolean;
 begin
   if Res >= 0 then
   begin
@@ -3333,6 +3368,12 @@ begin
       Exit(0);
     end;
     GF^.PC := Res;
+  end
+  else if Res = -8 then
+  begin
+    { suspended by the code's own opYieldStar, its inner result in GenStepRet (JitYieldStarSuspendRaw) }
+    StackTop := SavedTop;
+    Exit(JitGenStepRaw(Fr, A, B, GenStepRet));
   end
   else InjectThrow := True;
   { the rest of the step as GeneratorResume's: a Kind 3 frame in a nested Execute }
@@ -3372,38 +3413,8 @@ begin
   GenYielded := False;
   if GenYieldRaw then
   begin
-    { yield*'s inner result as it is (IteratorStepRec's): its done, then its value }
     GenYieldRaw := False;
-    if not IsObject(V) then
-    begin
-      VStack[Fr^.Base + B] := VUndefined;
-      Exit(Ord(ThrowTypeError('iterator result is not an object')) - 1);
-    end;
-    PushRoot(V);
-    if not GetV(V, AtomDone, Gv) then begin PopRoots(1); VStack[Fr^.Base + B] := VUndefined; Exit(-1); end;
-    Done := ToBool(Gv);
-    if Done then
-    begin
-      { done: a yield* (the consumer's instruction before its PC, which both consumers set) takes the result's
-        value (IteratorValue) as its own; a for-of reads nothing more }
-      GenStepRet := VUndefined;
-      if (Fr^.Tpl <> nil) and (Fr^.PC > 0) and (TOp(Fr^.Tpl^.Code[Fr^.PC - 1] and $FF) = opYieldStar) then
-      begin
-        if not GetV(RootAt(TempTop - 1), AtomValue, Gv) then
-        begin
-          PopRoots(1);
-          VStack[Fr^.Base + B] := VUndefined;
-          Exit(-1);
-        end;
-        GenStepRet := Gv;
-      end;
-      PopRoots(1);
-      VStack[Fr^.Base + B] := VUndefined;
-      Exit(1);
-    end;
-    if not GetV(RootAt(TempTop - 1), AtomValue, Gv) then begin PopRoots(1); VStack[Fr^.Base + B] := VUndefined; Exit(-1); end;
-    PopRoots(1);
-    V := Gv;
+    Exit(JitGenStepRaw(Fr, A, B, V));
   end;
   VStack[Fr^.Base + A] := V;
   Result := 0;
@@ -3455,9 +3466,21 @@ begin
   VStack[J] := V;
 end;
 
+{ JitYieldStarSuspend for an inner result object in R[B + 2] (JitGenStepRaw's 3): kept in GenStepRet for the
+  consumer's own JitGenStepRaw, which runs next }
+procedure JitYieldStarSuspendRaw(Fr: PFrame; PC, B: Integer); noinline;
+var T: PFuncTemplate; V: TValue;
+begin
+  T := Fr^.Tpl;
+  V := VStack[Fr^.Base + B + 2];
+  SuspendKeep(Fr, T, @VStack[Fr^.Base], -(B + 2) - 2, PC, Integer(T^.Code[PC] shr 40), V);
+  GenYielded := False;
+  GenStepRet := V;
+end;
+
 { a compiled consumer's step of generator Gen (opIterNext's, JH_IterNext's), its value into R[A] of frame Fr: 0
-  stepped, 1 done (R[B] the done record), -1 a throw, 2 not stepped (the caller's slow path). JitGenStepStub is its
-  common case in machine code }
+  stepped, 1 done (R[B] the done record), -1 a throw, 2 not stepped (the caller's slow path), 3 a yield*'s step
+  whose inner result goes on as it is (JitGenStepRaw). JitGenStepStub is its common case in machine code }
 function JitGenStep(Fr: PFrame; A, B: Integer; Gen: TValue): Integer;
 var G: PObj; T: PFuncTemplate; GF: PFrame; Res, SavedTop, J, Base, NLive, MR: Integer; State: PValueArray;
   R: PValue;
@@ -3948,10 +3971,10 @@ end;
   a suspended generator whose next is the intrinsic one, in one realm. The inner generator stepped as a compiled
   for-of steps it (JitGenStepStub), its value into R[B + 2]: done, R[A] its return value (GenStepRet) and on; a
   value, the frame suspended at this instruction as the interpreter's opYieldStar suspends a for-of's generator
-  (JitYieldStarSuspend), and -5 to JitGenStep. Not stepped (2): the instruction's exit, nothing changed; a throw:
-  the throw exit }
+  (JitYieldStarSuspend), and -5 to JitGenStep; an inner result object to go on as it is (3), the same with -8
+  (JitYieldStarSuspendRaw). Not stepped (2): the instruction's exit, nothing changed; a throw: the throw exit }
 procedure JitYieldStar(T: PFuncTemplate; PC: Integer; I: QWord);
-var A, B, L1, K: Integer;
+var A, B, L1, LRaw, K: Integer;
 begin
   A := (I shr 8) and $FFFF;
   B := (I shr 24) and $FFFF;
@@ -3998,6 +4021,7 @@ begin
   if JitGenStepStub <> nil then CallAbs(JitGenStepStub) else CallAbs(@JitGenStep);
   AluRI(7, jAX, 2, False);
   JccExit(ccE, PC);
+  LRaw := JccFwd(ccG);
   AluRR($85, jAX, jAX, False);
   JccThrow(ccS);
   L1 := JccFwd(ccNE);
@@ -4010,6 +4034,13 @@ begin
   MovRI(jDX, Cardinal(B));
   CallAbs(@JitYieldStarSuspend);
   MovRI(jAX, $FFFFFFFB);                                      { -5: suspended }
+  JmpEpilogue;
+  PatchHere(LRaw);
+  MovRR(jDI, jR12);
+  MovRI(jSI, Cardinal(PC));
+  MovRI(jDX, Cardinal(B));
+  CallAbs(@JitYieldStarSuspendRaw);
+  MovRI(jAX, $FFFFFFF8);                                      { -8: suspended, the inner result in GenStepRet }
   JmpEpilogue;
   PatchHere(L1);
   MovRFs(jAX, JitFsGenStepRet);
