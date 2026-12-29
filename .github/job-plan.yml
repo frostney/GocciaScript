@@ -50,9 +50,9 @@ read-by-none:
 
 groups:
   # What the programs are built from: the sources, the manifest with its lock and packages, the
-  # hooks it runs and what they read (the preludes' generator, the TLS scan, the test262
-  # corrections, the Win32 SafeSEH manifest), the SafeSEH check, the listing scanners, and the FFI
-  # fixture the Pascal tests open.
+  # hooks it runs and what they read (the generators of the preludes and of the library's
+  # interface, the TLS scan, the test262 corrections, the Win32 SafeSEH manifest), the SafeSEH
+  # check, the listing scanners, and the FFI fixture the Pascal tests open.
   engine:
     - source/**
     - lwpt.toml
@@ -61,6 +61,7 @@ groups:
     - .lwpt/**
     - scripts/hooks/**
     - scripts/generate-preludes.pas
+    - scripts/library/generate-interface.pas
     - toolchain.lock
     - safeseh.pas
     - config/win32-safeseh/**
@@ -266,6 +267,8 @@ workflows:
         - scripts/engine/sandbox-host-jit-test.pas
         - scripts/engine/several-engines-test.pas
       checks:
+        - scripts/engine/ci/step.sh
+        - scripts/engine/ci/suite.sh
         - scripts/engine/testfile-sweep-test.py
         - scripts/engine/jit-limits-test.py
         - scripts/engine/testfile_sweep.py
@@ -283,7 +286,7 @@ workflows:
     platform-build:
       # platform-test runs limit-timer-kept-test, pending-steps-test, value-handles-test, several-engines-test, sandbox-host-nesting-test and the
       # shared library's C test, which use what this job builds
-      reads: ["@engine", "@library", scripts/engine/limit-timer-kept-test.pas, scripts/engine/pending-steps-test.pas, scripts/engine/value-handles-test.pas, scripts/engine/several-engines-test.pas, scripts/engine/sandbox-host-nesting-test.pas, scripts/engine/unit-fpc.sh]
+      reads: ["@engine", "@library", scripts/engine/limit-timer-kept-test.pas, scripts/engine/pending-steps-test.pas, scripts/engine/value-handles-test.pas, scripts/engine/several-engines-test.pas, scripts/engine/sandbox-host-nesting-test.pas, scripts/engine/unit-fpc.sh, scripts/engine/ci/step.sh, scripts/engine/ci/step-test.sh, scripts/engine/ci/platform-build.sh]
       checks: [scripts/engine/limit-timer-on-time-test.pas, scripts/engine/test-deadline-end-test.pas]
     platform-test:
-      reads: ["@suite", scripts/fetch-windows-icu.sh, scripts/engine/regress/**]
+      reads: ["@suite", scripts/fetch-windows-icu.sh, scripts/engine/regress/**, scripts/engine/ci/platform-library.sh, scripts/engine/ci/platform-test.sh]
