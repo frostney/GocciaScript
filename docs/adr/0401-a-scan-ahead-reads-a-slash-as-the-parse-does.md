@@ -85,10 +85,12 @@ Four designs were compared:
   bracket. A function or method body takes its head's kind, async after `async` and a generator after `*`. An arrow
   function's body, block or concise, is async only after `async`, as `ArrowFunction` sets it, and so is every bracket in
   a concise body. A concise body ends at the `:` of a conditional that began before its arrow, at a comma outside type
-  arguments, at the end of its statement, or at the bracket that closes its group. So `await` and `yield` are operators,
-  after which a `/` starts a regular expression and a `{` opens an object literal, where the parse takes them for
-  operators. A scan never changes the parse's own state, so an error that ends a scan leaves nothing to restore. A scan
-  nested in another, over a template substitution or a group, starts with the outer scan's kind and the head it follows.
+  arguments, at the end of its statement, or at the bracket that closes its group. In a class field's initializer, up
+  to the end of the field, `await` is a name whatever async function, static block or module is around the class, as
+  `ParseClassFieldInitializer` reads it. So `await` and `yield` are operators, after which a `/` starts a regular
+  expression and a `{` opens an object literal, where the parse takes them for operators. A scan never changes the
+  parse's own state, so an error that ends a scan leaves nothing to restore. A scan nested in another, over a template
+  substitution or a group, starts with the outer scan's kind and the head it follows.
 - **A scan that starts inside an expression starts with what is around it.** Scans run in a row where one ends at a `:`
   and the next reads on: over the branches after an arrow function in a conditional, and in a template substitution.
   They share one reader state, since that `:` may begin a return type, whose arrow function the next scan then reads
@@ -99,8 +101,9 @@ Four designs were compared:
   tokens. With this reader it also depends on the kind of function around the group, which the two searches come to
   differently: the inner one from the parse, the outer one by following the heads it reads. Each group and template a
   search keeps also keeps that context (`ScanGroupContext`): whether `await` is an operator in it, the kind of function
-  and arrow function around it, whether it is a class body, and its depth of functions against the ones the reading of
-  `await` compares. A later search steps over it only in the same context, and reads it again otherwise.
+  and arrow function around it, whether it is a class body or in a class field's initializer, and its depth of functions
+  against the ones the reading of `await` compares. A later search steps over it only in the same context, and reads it
+  again otherwise.
 - **An object literal after an operator.** A `{` after an operator, `as`, `satisfies`, `extends` or `new` opens an
   object literal, except where it opens a body; after `>`, `>>`, `>>>` or `void` only when no return type is open,
   whose last token may be one of these.
@@ -128,8 +131,9 @@ Four designs were compared:
   division and the parse a regular expression, is gone.
 - `asserts` at the end of a line begins no assertion in TypeScript, so a nested return type ending a line with it is
   still refused, as TypeScript refuses it.
-- The reader is not proven to match the parse on every program. The checks behind this change know no form it still
-  reads otherwise.
+- The reader is not proven to match the parse on every program. The checks behind this change know one form a scan
+  still reads otherwise, in a JavaScript file only: `c ? (n): T => c ? (n): Map<A, B> => n : 1 : 2`
+  ([#3873](https://github.com/frostney/GocciaScript/issues/3873)), which was refused before as well.
 - The reader does a constant amount of work per token, but for two reads: a return type once per `:` before it (#3608),
   and the group before a `=>` that may be a function type's, once. Those reads step over each group already read inside
   what they read, so function types nested through their parameters' defaults cost one read each. What such a group is
