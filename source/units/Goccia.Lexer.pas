@@ -237,6 +237,8 @@ type
     // included, starts with a character whose token depends on the lexical
     // goal: '/' or '}'.
     function ScansGoalSensitiveToken: Boolean;
+    // The same for a '/' alone.
+    function ScansSlash: Boolean;
     function ScanNextToken(const ALexicalGoal: TGocciaLexicalGoal): TGocciaToken;
     { Off by default. A speculative parse can re-lex the same span, so the
       recorded set is de-duplicated and ordered by start offset on the way
@@ -732,6 +734,12 @@ function TGocciaLexer.ScansGoalSensitiveToken: Boolean;
 begin
   Result := (FStart >= 1) and (FStart <= Length(FSource)) and
     CharInSet(FSource[FStart], ['/', '}']);
+end;
+
+function TGocciaLexer.ScansSlash: Boolean;
+begin
+  Result := (FStart >= 1) and (FStart <= Length(FSource)) and
+    (FSource[FStart] = '/');
 end;
 
 function TGocciaLexer.GetSourceLines: TStringList;

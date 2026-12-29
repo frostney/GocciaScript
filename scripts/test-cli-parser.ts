@@ -19082,6 +19082,15 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
       // nesting limit, and past it crashed the parser.
       ["64 levels of templates around a string that is not closed", "let v: { [" + "`${".repeat(64) + "'", "String literals cannot contain unescaped line terminators"],
       ["80 levels of templates and asserted keys around a string that is not closed", "let v: { [" + "`${{} / a as { [".repeat(80) + "'", "String literals cannot contain unescaped line terminators"],
+      // Each level read the rest again, down to the error, for itself and for
+      // each level around it.
+      ["200 levels of templates in parameter defaults around a regular expression that is not closed", "(a = `${".repeat(200) + "/abc", "Unterminated regular expression literal"],
+      ["200 levels of templates in parameter defaults around a string that is not closed", "(a = `${".repeat(200) + "'abc", "String literals cannot contain unescaped line terminators"],
+      // The error a scan met in a template is the refusal only where the type
+      // around the template holds no error before it.
+      ["a second operand before a number that does not scan, in a template in a template", "let v: { [`${`${x y 1a}`}`]: 1 };", 'Unexpected "y" in expression'],
+      ["a second operand before a regular expression that is not closed, in a template", "let v: { [`${a b /[/}`]: 1 };", 'Unexpected "b" in expression'],
+      ["an 'as' before a string that is not closed, in a template literal type in a default", "(q = (1 as `${T as '}`)) => q;", 'Unexpected "as" after the type "T"'],
       ["a ';' after a default 9,000 levels deep", `let v: (p = ${"(".repeat(9_000)}a${")".repeat(9_000)}; f(1)) => void;`, 'Expected "," after a default, found ";"'],
       ["a key past the depth limit in a call's list", `f<{ [${parentheses(12_000)} +]: 1 }>(1);`, "Nesting exceeds the supported limit of 1024 levels"],
     ] as const) {
@@ -19172,6 +19181,16 @@ const work = (text) => {
       ["divisions in the return types of arrow functions in each other's return types", 30, false, { ...inDefault, open: "a ? (b): { [f(a<c> / 2, ", inner: "1", close: ")]: 1 } => 1 : 2" }],
       ["divisions in the return types of arrow functions after others in the other branch", 30, false, { ...inDefault, open: "a ? (b) : (x) => a ? (b): { [a<c> / 2]: 1 } => ", inner: "1", close: " : 2" }],
       ["divisions after await in the return types of async arrow functions in each other's bodies", 30, false, { before: `${names}const h = async () => { const g = (p = `, open: "a ? async (b): { [await / 2]: 1 } => ", inner: "1", close: " : 2", after: ") => p; };\n" }],
+      // A lexer error in a nest of templates is met once: every scan that comes
+      // to one of the templates takes it from there. One read of the larger
+      // size takes 0.9 to 1.3 times as long as eight of the smaller on x86_64
+      // Linux; before, the rows took 6 to 70 times as long.
+      ["templates in parameter defaults around a regular expression that is not closed", 25, true, { before: names, open: "(a = `${", inner: "/abc", close: "" }],
+      ["templates in parameter defaults around a string that is not closed", 25, true, { before: names, open: "(a = `${", inner: "'abc", close: "" }],
+      ["templates in the defaults of destructured parameters around a string that is not closed", 25, true, { before: names, open: "([a = `${", inner: "'abc", close: "" }],
+      ["templates in parameter defaults in a conditional's other branch around a string that is not closed", 25, true, { before: names, open: "c ? (a) : (a = `${", inner: "'abc", close: "" }],
+      ["templates in parameter defaults in a conditional's other branch around a regular expression that is not closed", 25, true, { before: names, open: "c ? (a) : (a = `${", inner: "/abc", close: "" }],
+      ["templates in async arrow functions in a parameter default around a division of an 'await'", 25, true, { before: `${names}const g = (q = `, open: "`${async y => ", inner: "await / 2", close: "}`", after: ") => q;\n" }],
     ] as [string, number, boolean, NestedText][])
       expectGrowsLinearly(`nested ${label}`, tmp, growth(shape, refused), size, { bound: 1.8, timeout: 180_000 });
     // Each ':' of this chain is asked about for every number of conditionals
