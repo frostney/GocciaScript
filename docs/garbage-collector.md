@@ -82,26 +82,27 @@ values this collection would otherwise leave pointing at moved or freed cells (`
 every frame's end, such as a compiled field initializer's frame placed past its constructor's registers, writes the
 slots it exposes instead ([ADR 0209](adr/0209-a-collection-clears-the-dead-pointers-past-the-stack-top.md)).
 
-Below the top, a frame's register is a root only while an instruction of the frame may still read it. Before it
-scans, `ScanRoots` sets to `undefined` every pointer register of each bytecode frame that its template's liveness does
-not name for the frame's PC (`GCClearDead` in `Goccia.GCLive.inc`). The liveness is computed from the template's
-bytecode the first time a collection meets one of its frames, and kept with the template: for each PC, what the
-instruction before it reads and writes while it runs, and what is read from the PC on, the `try` handlers that cover
-it included. A frame's `this`, its parameters, the registers of its `arguments` object, rest parameter, home object,
-`new.target` and async promise, those a closure captures and those a global lexical or module binding lives in always
-count as read. While an instruction calls, the registers from its A register on belong to the call, past the callee's
-last register too: a native the callee calls puts its own call's arguments there once the callee has lowered the top to
-its end. A template whose liveness would be too large to
-compute in a collection (past 16 MiB of rows, `try` blocks times code length past `GCLIVE_MAX_COVER`, or a fixpoint
-past `GCLIVE_MAX_WORK` row words) keeps every register. Every tier stores the frame's PC before anything that can collect: the interpreter at each dispatch, FastLoop
-and the baseline JIT before each helper that allocates, a generator's suspension before it saves the frame. The frame
-of a function into which the optimizing tier inlined a callee keeps every register while that callee runs.
-The walk goes from the top of the stack down to the first frame an earlier collection cleared, that one included, so
-a deep stack is walked once and not at every collection: the frames below have not run since, as the one above has not
-been popped. A cleared frame carries a mark in `TFrame.Argc` (`FRAME_CLEARED`), which the push of another frame in its
-place overwrites.
-`GOCCIA_GC_LIVENESS=0` turns the clearing off
-([ADR 0394](adr/0394-a-collection-keeps-only-the-registers-a-frame-still-reads.md)).
+Below the top, a frame's register is a root only while an instruction of the frame may still read it. Before it scans,
+`ScanRoots` sets to `undefined` every pointer register of each bytecode frame that its template's liveness does not name
+for the frame's PC (`GCClearDead` in `Goccia.GCLive.inc`). The liveness is computed from the template's bytecode the
+first time a collection meets one of its frames, and kept with the template: for each PC, what the instruction before it
+reads and writes while it runs, and what is read from the PC on, the `try` handlers that cover it included. A register
+the instruction writes only as its last step (`WLast` in `GCInsRegs`) does not count as written: it holds the value
+being replaced, which is dropped unless the instruction or a handler reads it ([ADR
+0419](adr/0419-a-collection-drops-a-register-s-old-value-while-its-instruction-runs.md)). A frame's `this`, its
+parameters, the registers of its `arguments` object, rest parameter, home object, `new.target` and async promise, those
+a closure captures and those a global lexical or module binding lives in always count as read. While an instruction
+calls, the registers from its A register on belong to the call, past the callee's last register too: a native the callee
+calls puts its own call's arguments there once the callee has lowered the top to its end. A template whose liveness
+would be too large to compute in a collection (past 16 MiB of rows, `try` blocks times code length past
+`GCLIVE_MAX_COVER`, or a fixpoint past `GCLIVE_MAX_WORK` row words) keeps every register. Every tier stores the frame's
+PC before anything that can collect: the interpreter at each dispatch, FastLoop and the baseline JIT before each helper
+that allocates, a generator's suspension before it saves the frame. The frame of a function into which the optimizing
+tier inlined a callee keeps every register while that callee runs. The walk goes from the top of the stack down to the
+first frame an earlier collection cleared, that one included, so a deep stack is walked once and not at every
+collection: the frames below have not run since, as the one above has not been popped. A cleared frame carries a mark in
+`TFrame.Argc` (`FRAME_CLEARED`), which the push of another frame in its place overwrites. `GOCCIA_GC_LIVENESS=0` turns
+the clearing off ([ADR 0394](adr/0394-a-collection-keeps-only-the-registers-a-frame-still-reads.md)).
 
 `new` of a native or bound constructor runs as a native call does: its `this` slot is set to `undefined` and the top is
 lowered to its last argument while it runs. Once `super()`'s parent has constructed `this`, the registers past the
@@ -110,18 +111,16 @@ a Script's frame returns or throws, the top goes back to the bottom of the stack
 the host runs its jobs or the next Script.
 
 The compiler still empties what an expression evaluated only for its effects leaves: an expression statement, a `for`
-head's init or update, a comma's left operand. Each temporary it wrote a value of its own making to, its result and
-what the VM writes beside an instruction's register included, is set to `undefined` when it ends; one only a load of a
+head's init or update, a comma's left operand. Each temporary it wrote a value of its own making to, its result and what
+the VM writes beside an instruction's register included, is set to `undefined` when it ends; one only a load of a
 binding declared outside the expression or of a constant wrote is left, as the binding holds the same value
-(`ExprDiscard` in `Goccia.Compiler`,
-[ADR 0385](adr/0385-a-discarded-expression-leaves-no-value-it-made-in-a-register.md)). The liveness keeps a register's
-old value while the instruction that overwrites it runs, so without these clears a loop that discards what it allocates
-would keep one turn's value while the next allocates; and the optimizing tier removes the allocation of an object no
-register keeps. Still kept: a register's old value while the instruction writing it runs
-([#3733](https://github.com/frostney/GocciaScript/issues/3733)), the parameters and the other registers that always
-count as read, a suspended generator's or async function's registers, the registers of a callee the optimizing tier
-inlined and its caller's while it runs, a caller's registers past its callee's while the top stays above them, and
-the script's completion value where eval code or the host keeps it.
+(`ExprDiscard` in `Goccia.Compiler`, [ADR
+0385](adr/0385-a-discarded-expression-leaves-no-value-it-made-in-a-register.md)). The clears matter to the optimizing
+tier, which removes the allocation of an object no register keeps. Still kept: a register's old value while an
+instruction whose write is not its last step runs (such as a `for await` head), the parameters and the other registers
+that always count as read, a suspended generator's or async function's registers, the registers of a callee the
+optimizing tier inlined and its caller's while it runs, a caller's registers past its callee's while the top stays above
+them, and the script's completion value where eval code or the host keeps it.
 
 `GCMinorCount` and `GCMajorCount` count collections; `GCEpochNow` changes at every collection of either kind, so a
 native that reads the same epoch before and after a call knows that nothing moved or was freed meanwhile.
@@ -211,7 +210,8 @@ These hold for every native, built-in and host routine in `source/engine` and fo
 - **Store the frame's PC before anything that can collect.** A collection clears the registers a frame will not
   read again, judged from the frame's PC ([Collections](#collections)), so a helper that allocates from FastLoop or
   compiled code is called with the PC past its instruction stored in the frame, or a register it still reads can be
-  cleared. A new opcode is described in `GCInsRegs` (`Goccia.GCLive.inc`), with every register it reads and writes,
+  cleared. A new opcode is described in `GCInsRegs` (`Goccia.GCLive.inc`), with every register it reads (`R`) and
+  writes (`W`, or `WLast` once every tier writes it after the last point where a collection can run),
   and in `GCJumps` and `GCFallsThrough` where it branches or does not go on; one `GCInsRegs` does not describe counts
   as reading every register. Compiled code that reads a register where its instruction does not (the optimizing
   tier's element receiver) asks `GCKeepsReg` whether a collection keeps it there.

@@ -113,7 +113,7 @@ production programs for `i386-win32` to check their
 Pascal tests, with `pr.yml`'s own compiler settings,
 and runs none of them. The Engine workflow runs the JavaScript suite on the
 other platforms. Full CI (`ci.yml`,
-six targets including Windows, macOS and AArch64) runs only on `main`, tags,
+six targets including Windows, macOS and AArch64) runs only on [most merges to `main`](../build-system.md#which-merges-start-ci-and-engine), tags,
 and manual dispatch. Run `gh workflow run ci.yml --ref <branch>` for every
 stacked branch and for any platform-sensitive change: file-system paths,
 processes, sockets or TLS, FFI, time zones, `Int64`/`Double` conversion, `Int64` loop counters or lengths
@@ -219,9 +219,13 @@ step. Delivery is complete when each place that applies to the change has a
 build that contains the merged commit; a merge that changes nothing the
 website or the nightly carries is delivered once CI passes.
 
-- **CI on `main`**, for every merge. The push starts `ci.yml` and
-  `engine.yml`: `gh run list --branch main --commit <full sha>` lists their
-  runs, and both have to end in `success`. A newer push cancels the runs of an
+- **CI on `main`**, for every merge. The push starts `docs.yml`, and, unless
+  the merge changes only the website or documentation, `ci.yml` and
+  `engine.yml` ([which merges start them](../build-system.md#which-merges-start-ci-and-engine)).
+  `gh run list --branch main --commit <full sha>` lists the runs, and each has
+  to end in `success`. A merge that started only `docs.yml` needs no other
+  run, unless it repairs a failed one: then start that workflow by hand with
+  `gh workflow run <file> --ref main`. A newer push that starts them cancels the runs of an
   older `main` commit (`ci.yml` through its `supersede` job,
   [Build System](../build-system.md#ciyml--push-to-main--tags); `engine.yml`
   through its concurrency group, [Gate](../engine/README.md#gate)), so a
