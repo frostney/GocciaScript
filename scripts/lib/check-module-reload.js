@@ -9,8 +9,10 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
-// Imports the module over and over and prints what it gets, whenever that changes.
+// Imports the module over and over and prints what it gets, whenever that changes. GocciaRunner has no timers, so it
+// pauses in Atomics.wait.
 const PROGRAM = `
+const pause = new Int32Array(new SharedArrayBuffer(4));
 const load = async () => {
   try { return String((await import("./rules.js")).version); } catch (error) { return error.name; }
 };
@@ -18,10 +20,10 @@ const stopAt = Date.now() + 30000;
 let last = "";
 for (const turn of Array(100000).keys()) {
   const now = await load();
-  if (now !== last) console.log(now);
+  if (now !== last) console.log("import: " + now);
   last = now;
   if (now === "last" || Date.now() > stopAt) break;
-  await new Promise((resolve) => { setTimeout(resolve, 5); });
+  Atomics.wait(pause, 0, 0, 5);
 }
 `;
 
@@ -49,6 +51,7 @@ function save(directory, index) {
 // Runs [...command, the program] in the empty directory given and makes each save once the program has printed the
 // one before it.
 function checkModuleReload(command, directory) {
+  const imported = (output) => Array.from(output.matchAll(/^import: (\w+)\r?\n/gm), (line) => line[1]);
   const program = path.join(directory, 'main.js');
   fs.writeFileSync(program, PROGRAM);
   save(directory, 0);
@@ -60,7 +63,7 @@ function checkModuleReload(command, directory) {
     child.stderr.on('data', (chunk) => { stderr += chunk; });
     child.stdout.on('data', (chunk) => {
       stdout += chunk;
-      while (saved < SAVES.length && stdout.split(/\r?\n/).slice(0, -1).includes(SAVES[saved - 1][1])) {
+      while (saved < SAVES.length && imported(stdout).includes(SAVES[saved - 1][1])) {
         save(directory, saved);
         saved += 1;
       }
@@ -68,7 +71,7 @@ function checkModuleReload(command, directory) {
     child.on('error', reject);
     child.on('close', (code) => {
       const expected = SAVES.map(([, printed]) => printed).join(' ');
-      const printed = stdout.trim().split(/\s+/).join(' ');
+      const printed = imported(stdout).join(' ');
       if (code === 0 && printed === expected) resolve();
       else {
         reject(new Error(`a module saved ${SAVES.length} times within one second: import() gave ` +
