@@ -3,6 +3,13 @@
 # that passes.
 # One file a line: path  # reason
 
+tests/built-ins/FFI/64-bit-integers.js                                                        # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
+tests/built-ins/FFI/FFIPointer/prototype/copyFrom.js                                          # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
+tests/built-ins/FFI/FFIPointer/prototype/copyTo.js                                            # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
+tests/built-ins/FFI/FFIPointer/prototype/offset.js                                            # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
+tests/built-ins/FFI/FFIPointer/prototype/read.js                                              # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
+tests/built-ins/FFI/FFIPointer/prototype/write.js                                             # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
+tests/built-ins/FFI/FFIType/prototype/at.js                                                   # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/alloc.js                                                                  # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/ffi-v2-array.js                                                           # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/ffi-v2-callback.js                                                        # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
@@ -13,7 +20,9 @@ tests/built-ins/FFI/ffi-v2-stack-aggregates.js                                  
 tests/built-ins/FFI/ffi-v2-struct.js                                                          # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/ffi-v2-types.js                                                           # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/ffi-v2-union.js                                                           # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
+tests/built-ins/FFI/function-pointers.js                                                      # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/nullptr.js                                                                # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
+tests/built-ins/FFI/numbers.js                                                                # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/open-file-url.mjs                                                         # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/open.js                                                                   # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/prototype/arity.js                                                        # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
