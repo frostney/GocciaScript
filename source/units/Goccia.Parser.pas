@@ -10786,6 +10786,7 @@ begin
           case CurrentType of
             gttTemplateHead, gttTemplate:
               begin
+                ScanReaderBefore(ScanState, CurrentType);
                 EnterNesting;
                 SkipTemplateLiteral(AInHeadSearch, @ScanState);
                 LeaveNesting;
@@ -13221,6 +13222,7 @@ begin
         if CurrentType in [gttTemplateHead, gttTemplate] then
         begin
           // The skip reads a `/` in a substitution by the same rule.
+          ScanReaderBefore(ScanState, CurrentType);
           SkipTemplateLiteral(True, @ScanState);
           FinishScanTemplate(ScanState);
           AfterOperatorWord := False;
@@ -13362,6 +13364,7 @@ begin
 
         if CurrentType in [gttTemplateHead, gttTemplate] then
         begin
+          ScanReaderBefore(ScanState, CurrentType);
           SkipTemplateLiteral(True, @ScanState);
           FinishScanTemplate(ScanState);
           Continue;
@@ -13546,6 +13549,7 @@ begin
           Break;
         if CurrentType in [gttTemplateHead, gttTemplate] then
         begin
+          ScanReaderBefore(ScanState, CurrentType);
           SkipTemplateLiteral(False, @ScanState);
           FinishScanTemplate(ScanState);
           Continue;
@@ -19748,6 +19752,7 @@ begin
 
       if CurrentType in [gttTemplateHead, gttTemplate] then
       begin
+        ScanReaderBefore(ScanState, CurrentType);
         if (CurrentType = gttTemplateHead) and not SkipTemplateForProbe then
         begin
           if ReachedEnd then
@@ -21783,6 +21788,8 @@ var
           end;
           ProbeType := ProbeToken.TokenType;
           CloseIndex := -1;
+          if AUseLexer and (ProbeType in [gttTemplate, gttTemplateHead]) then
+            ScanReaderBefore(ProbeState, ProbeType);
           if AUseLexer and (ProbeType in [gttLeftParen, gttLeftBracket,
              gttLeftBrace, gttTemplateHead]) then
             CloseIndex := ScannedGroupClose(ProbeScannedUntil, AArrowProbe,
@@ -22061,6 +22068,8 @@ var
           end;
 
           CloseIndex := -1;
+          if AUseLexer and (ProbeType in [gttTemplate, gttTemplateHead]) then
+            ScanReaderBefore(ProbeState, ProbeType);
           if AUseLexer and (ProbeType in [gttLeftParen, gttLeftBracket,
              gttLeftBrace, gttTemplateHead]) then
             CloseIndex := ScannedGroupClose(ProbeScannedUntil, AArrowProbe,
@@ -22668,6 +22677,8 @@ begin
       // syntax included. The brackets are paired there, and those of the group
       // itself on LocalStack below.
       CloseIndex := -1;
+      if AUseLexer and (TokenType in [gttTemplate, gttTemplateHead]) then
+        ScanReaderBefore(ScanState, TokenType);
       if AUseLexer and (TokenType in [gttLeftParen, gttLeftBracket,
          gttLeftBrace, gttTemplateHead]) then
         CloseIndex := ScannedGroupClose(ScannedUntil, AArrowProbe,
@@ -27869,6 +27880,7 @@ begin
       // miscounted as a structural brace (see SkipTemplateLiteral).
       if CurrentType in [gttTemplateHead, gttTemplate] then
       begin
+        ScanReaderBefore(ScanState, CurrentType);
         SkipErasedTemplate(ScannedUntil);
         FinishScanTemplate(ScanState);
         Continue;
@@ -28201,6 +28213,7 @@ begin
         Break;
       if CurrentType in [gttTemplateHead, gttTemplate] then
       begin
+        ScanReaderBefore(ScanState, CurrentType);
         SkipTemplateLiteral(False, @ScanState);
         FinishScanTemplate(ScanState);
         Continue;
@@ -32103,7 +32116,7 @@ var
     AState.Levels[LevelIndex].SplitColon := sscNone;
     AState.Levels[LevelIndex].Questions := 0;
     EndSplits;
-    if InBracket and FScanBracketStack[Level - 1].ClassBody then
+    if ScanInClassBody(AState, Level) then
       AState.Levels[LevelIndex].MemberStarts := True;
   end;
 
@@ -32226,7 +32239,7 @@ var
   procedure StartInitializer;
   begin
     if (AState.Levels[LevelIndex].Place = sdpType) or
-       (InBracket and FScanBracketStack[Level - 1].ClassBody) then
+       ScanInClassBody(AState, Level) then
       AState.Levels[LevelIndex].Place := sdpInitializer
     else
       AState.Levels[LevelIndex].Place := sdpNone;
@@ -33039,8 +33052,7 @@ begin
         not FScanBracketStack[Level - 1].ClassBody;
     gttLeftParen:
       // An optional method of a class, `m?(): void {}`
-      if (Before = gttQuestion) and InBracket and
-         FScanBracketStack[Level - 1].ClassBody and
+      if (Before = gttQuestion) and ScanInClassBody(AState, Level) and
          (AState.Levels[LevelIndex].Place = sdpNone) and
          (AState.Levels[LevelIndex].Questions > 0) then
       begin
@@ -33619,6 +33631,9 @@ begin
   ScanReaderAfter(AState, ACurrentType);
 end;
 
+// After a scan stepped over a template literal whole: it is an operand. The
+// scan calls ScanReaderBefore at the template's first token, as it does at every
+// other token, so that a line that starts with one ends the statement before it.
 procedure TGocciaParser.FinishScanTemplate(var AState: TScanLexicalState);
 begin
   AdvanceForHeadOnOperand(AState);
