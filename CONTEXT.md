@@ -248,7 +248,7 @@ A named command-line control such as `--source-type=module`, `--output=json`, or
 _Avoid_: CLI flag when the option takes a value.
 
 **CLI flag**:
-A boolean CLI option that toggles behavior by its presence, such as `--print`, `--compat-asi`, or `--unsafe-shadowrealm`. A flag takes no value: `--print=false` is a usage error.
+A boolean CLI option that toggles behavior by its presence, such as `--print`, `--compat-asi`, or `--unsafe-shadowrealm`. A flag takes no value: `--print=false` is a usage error. Only `--deterministic` can carry one, its seed.
 _Avoid_: CLI flag for value-taking controls.
 
 **Positional argument**:

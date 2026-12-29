@@ -65,9 +65,9 @@ A seed picks the profile's random numbers. The same seed gives the same numbers 
 | Command line | `--deterministic=42` | `--deterministic` |
 | Config file | `"deterministic": 42` | `"deterministic": true` |
 | Pascal | `Engine.Deterministic := True; Engine.DeterministicSeed := 42;` | `Engine.Deterministic := True;` |
-| [Shared library](../source/library/goccia.h) | `goccia_config_set_deterministic_seed(config, 42)` after `goccia_config_set_deterministic(config, true)` | `goccia_config_set_deterministic(config, true)` |
+| [Shared library](../source/library/goccia.h) | `goccia_config_set_deterministic_seed(config, 42, NULL)` after `goccia_config_set_deterministic(config, 1, NULL)` | `goccia_config_set_deterministic(config, 1, NULL)` |
 
-A seed is a whole number from 0 to 9007199254740991 (`Number.MAX_SAFE_INTEGER`), and a run without one has seed 0. Anything else is refused before the program starts. The command line wins over a config file, so a plain `--deterministic` runs seed 0 whatever seed the config has.
+A seed is a whole number from 0 to 9007199254740991 (`Number.MAX_SAFE_INTEGER`), and a run without one has seed 0. Anything else is refused before the program starts. A config's number is read as a double first, as JavaScript reads it. The command line wins over a config file, so a plain `--deterministic` runs seed 0 whatever seed the config has.
 
 To test a program under many variations, run it once for each seed. The number of a failing run is all it takes to repeat it:
 

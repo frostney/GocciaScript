@@ -854,6 +854,16 @@ console.log("--deterministic=<seed> (Loader + Bare + Test262)...");
   }
   if (printed.size !== 4) throw new Error(`Each seed should print numbers of its own, got ${[...printed].join(", ")}`);
 
+  const repl = fromStdin([REPL, "--deterministic=42"], "Math.random();\n");
+  if (repl.exitCode !== 0 || !repl.stdout.includes(String(draw(42n, 1n))))
+    throw new Error(`REPL --deterministic=42 expected ${draw(42n, 1n)}, got: ${repl.stdout}${repl.stderr}`);
+  const bench = fromStdin(
+    [BENCHRUNNER, "-", "--deterministic=42", "--no-progress"],
+    `import { bench } from "goccia:microbench";\nconst drawn = Math.random();\nif (drawn !== ${draw(42n, 1n)}) throw new Error("drew " + drawn);\nbench("b", () => 1);\n`,
+  );
+  if (bench.exitCode !== 0)
+    throw new Error(`BenchmarkRunner --deterministic=42 should draw ${draw(42n, 1n)}: ${bench.stdout}${bench.stderr}`);
+
   for (const [value, reason] of [
     ["", "use a non-negative whole number"],
     ["-1", "use a non-negative whole number"],
