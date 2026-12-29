@@ -23,6 +23,11 @@ lwpt build --mode release goccia
 scripts/library/library-test.sh build/engine/goccia
 STEP
 
+step "What a program that uses the shared library is told of an engine fault" <<'STEP'
+lwpt build --mode release goccia-fault-injection
+scripts/library/library-test.sh --faults
+STEP
+
 # FPC 3.3.1 before 3.3.1+10 drops the test in `Inc(N); if (N and 255) = 0`
 # when N is in memory (frostney/fpc-toolchain#23), and returns a function
 # result from a register it moved to after an early Exit (#2232,
@@ -711,6 +716,8 @@ timeout 120 build/pending-steps-test
 # compiled code stops at the same checkpoints: every function compiled on its first entry (ADR 0276)
 if [ "$RUNNER_OS" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
   GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 timeout 120 build/pending-steps-test
+  # and an engine cloned from an image goes in steps as one made from nothing does
+  GOCCIA_CLONE=1 timeout 120 build/pending-steps-test
 fi
 STEP
 
@@ -720,6 +727,14 @@ scripts/engine/unit-fpc.sh engine \
   -obuild/late-modules-test scripts/engine/late-modules-test.pas
 timeout 60 build/late-modules-test
 GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=16 timeout 120 build/late-modules-test
+STEP
+
+# the second run checks the heap at every collection of a small nursery
+step "What a host sets up with values, such as promises, modules and a fetch handler, is held over collections" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/host-values-test scripts/engine/host-values-test.pas
+timeout 60 build/host-values-test
+GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=16 timeout 120 build/host-values-test
 STEP
 
 step "A provider package's download ends at the run's deadline" <<'STEP'
