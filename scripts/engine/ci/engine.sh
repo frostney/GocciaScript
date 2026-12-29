@@ -87,7 +87,7 @@ STEP
 
 # of the engine's programs only goccia has eval, so the JavaScript suite cannot hold this (#3396)
 step "Direct eval resolves a global name before the assigned value runs" <<'STEP'
-test "$(build/engine/goccia scripts/engine/regress/eval-global-name-order.js | tail -1)" = ok
+scripts/engine/ci/prints-ok.sh build/engine/goccia scripts/engine/regress/eval-global-name-order.js
 STEP
 
 step "Execution limits" <<'STEP'
