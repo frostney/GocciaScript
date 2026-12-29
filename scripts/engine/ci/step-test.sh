@@ -13,7 +13,8 @@ mkdir "$directory/temp"
 check() {
   local want="$1:$2" output status=0 got
   { echo 'set -euo pipefail'; echo 'source ./step.sh'; cat; echo 'finished=1'; } > "$directory/script.sh"
-  output=$(env -u RUNNER_OS -u RUNNER_TEMP -u GITHUB_RUN_ID TMPDIR="$directory/temp" bash "$directory/script.sh" 2>&1) || status=$?
+  output=$(env -u RUNNER_OS -u RUNNER_TEMP -u GITHUB_RUN_ID -u CI TMPDIR="$directory/temp" \
+    bash "$directory/script.sh" 2>&1) || status=$?
   got="$status:$({ grep -E '^(::error::|Left out: |Passed in |said )' <<< "$output" || true; } | sed -E 's/ (in|after) [0-9]+ s/ \1 N s/' | tr '\n' '|')"
   if [[ "$got" != "$want" ]]; then
     printf 'expected %s\ngot      %s\n' "$want" "$got" | sed 's/::/: :/g'
@@ -134,10 +135,18 @@ fi
 # a run by hand has what the tests read of GitHub's runner, and removes the folder it made
 check 0 "Passed in N s: by hand|" <<'SCRIPT'
 step "by hand" <<'STEP'
-case $(uname -s) in Linux) [[ $RUNNER_OS == Linux ]] ;; Darwin) [[ $RUNNER_OS == macOS ]] ;; *) [[ $RUNNER_OS == Windows ]] ;; esac
+case $(uname -s) in Linux) want=Linux ;; Darwin) want=macOS ;; *) want=Windows ;; esac
+# not [[ ]], whose failure does not end a script in bash 3.2
+[ "$RUNNER_OS" = "$want" ]
+[ "$GITHUB_RUN_ID" -gt 0 ]
+[ "$CI" = true ]
 echo text > "$RUNNER_TEMP/file"
-(( GITHUB_RUN_ID > 0 ))
 STEP
 SCRIPT
 if [[ -n "$(ls -A "$directory/temp")" ]]; then echo "step.sh left its temporary folder behind"; exit 1; fi
+
+# a folder that was given stays
+mkdir "$directory/given"
+RUNNER_TEMP="$directory/given" bash -c 'source ./step.sh; finished=1'
+if [[ ! -d "$directory/given" ]]; then echo "step.sh removed the runner's temporary folder"; exit 1; fi
 echo "step.sh: all checks passed"
