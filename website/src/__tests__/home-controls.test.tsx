@@ -52,7 +52,7 @@ test("a pressed choice shows its command, its file and its output", async () => 
       expect(box.textContent).toContain(choice.output.text);
       for (const { file } of control.choices)
         if (file)
-          expect(box.textContent?.includes(file.name)).toBe(
+          expect(box.textContent?.includes(file.code)).toBe(
             file === choice.file,
           );
     }
