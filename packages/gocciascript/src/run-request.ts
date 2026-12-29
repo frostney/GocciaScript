@@ -156,6 +156,7 @@ export function toRequest(entry: string, options: RunOptions): RunRequest {
       `--max-fs-bytes=${maxFileBytes}`,
       `--max-fs-nodes=${positive("maxFiles", options.maxFiles, 20_000)}`,
       ...compat.map((name) => `--compat-${name}`),
+      ...(options.virtualTimers ? ["--virtual-timers"] : []),
       ...allowNet.map((scope) => `--allow-net=${scope}`),
     ],
     outputLimit: positive("maxOutput", options.maxOutput, MIB),

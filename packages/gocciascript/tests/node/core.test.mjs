@@ -7,7 +7,7 @@ import { guidance, run, runFile } from "gocciascript";
 import { startSite } from "../site.mjs";
 
 const ENDLESS = "for (const _ of Array(4e9).keys()) {}";
-/** A script has no timers, and waits this way. */
+/** How a script waits in real time. */
 const SLEEP =
   "await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ";
 const text = (files) =>
@@ -296,6 +296,14 @@ test("compat switches old forms on", async () => {
   assert.notEqual((await run(old)).stdout, "3\n");
   const { stdout, stderr } = await run(old, { compat: ["var", "while-loops"] });
   assert.equal(stdout, "3\n", stderr);
+});
+
+test("virtualTimers gives a script timers that take no real time", async () => {
+  const wait = `const start = Date.now();
+    await new Promise((resolve) => setTimeout(resolve, 3 * 86_400_000));
+    console.log(Math.floor((Date.now() - start) / 86_400_000), "days");`;
+  assert.equal((await run(wait, { virtualTimers: true })).stdout, "3 days\n");
+  assert.match((await run(wait)).stderr, /setTimeout is not defined/);
 });
 
 test("a wrong option is a TypeError that names it", async () => {

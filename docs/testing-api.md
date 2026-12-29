@@ -64,7 +64,7 @@ The testing API is installed by `InstallTestingAPI` (`Goccia.HostAPI`), which ru
 | `GocciaBenchmarkRunner` | Yes | No |
 | `GocciaScriptLoaderBare` | No — attaches no runtime | No |
 
-The [timer surface](#fake-timers) — `goccia:timers` and the `setTimeout` family — is installed with the host unless the host turns it off (`TGocciaEngine.ExposeTimers`). `GocciaRunner`, its sandbox mode, `GocciaBenchmarkRunner` and `GocciaScriptLoaderBare` turn it off; `GocciaTestRunner` and `GocciaREPL` keep it. The timers are deterministic and carry no ambient authority either way.
+The [timer surface](#fake-timers) — `goccia:timers` and the `setTimeout` family — is installed with the host unless the host turns it off (`TGocciaEngine.ExposeTimers`). `GocciaBenchmarkRunner` and `GocciaScriptLoaderBare` turn it off, and so does `GocciaRunner`, in sandbox mode too, without [`--virtual-timers`](virtual-timers.md); `GocciaTestRunner` and `GocciaREPL` keep it. The timers are deterministic and carry no ambient authority either way.
 
 An embedder sets `TGocciaEngine.TestMode` for the test framework's host behaviour (no process exit on an uncaught error, the `vitest` shim below) and calls `InstallTestingAPI` after `TGocciaEngine.PrepareHost` to get the API, which installs the testing globals. An embedder that wants Vitest-style tests by import only leaves `TestMode` off and opts in to the shim instead ([below](#the-vitest-compatibility-shim)).
 

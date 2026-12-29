@@ -471,19 +471,30 @@ begin
 end;
 
 procedure TTestSandboxVirtualFileSystem.TestUnixNanosecondsConvertToDateTime;
+var
+  Milliseconds: Int64;
+  Exact: Integer;
 begin
   Expect<Boolean>(SandboxUnixNanosecondsToDateTime(0) =
     EncodeDate(1970, 1, 1)).ToBe(True);
   Expect<Double>(SandboxDateTimeToUnixMilliseconds(
     SandboxUnixNanosecondsToDateTime(0))).ToBe(0);
   { A day and a half second past the epoch, and the same before it. }
-  Expect<Double>(Round(SandboxDateTimeToUnixMilliseconds(
-    SandboxUnixNanosecondsToDateTime(86400500000000)))).ToBe(86400500);
-  Expect<Double>(Round(SandboxDateTimeToUnixMilliseconds(
-    SandboxUnixNanosecondsToDateTime(-86400500000000)))).ToBe(-86400500);
-  Expect<Double>(Round(SandboxDateTimeToUnixMilliseconds(
-    SandboxUnixNanosecondsToDateTime(1700000000123000000)))).ToBe(
-    1700000000123);
+  Expect<Double>(SandboxDateTimeToUnixMilliseconds(
+    SandboxUnixNanosecondsToDateTime(86400500000000))).ToBe(86400500);
+  Expect<Double>(SandboxDateTimeToUnixMilliseconds(
+    SandboxUnixNanosecondsToDateTime(-86400500000000))).ToBe(-86400500);
+  { A whole millisecond comes back as itself, from 1970 to 2262. }
+  Exact := 0;
+  Milliseconds := 1;
+  while Milliseconds < 9223372036854 do
+  begin
+    if SandboxDateTimeToUnixMilliseconds(SandboxUnixNanosecondsToDateTime(
+      Milliseconds * 1000000)) = Milliseconds then
+      Inc(Exact);
+    Inc(Milliseconds, 922337203);
+  end;
+  Expect<Integer>(Exact).ToBe(10001);
 end;
 
 procedure TTestSandboxVirtualFileSystem.TestDefaultQuotasAreBounded;

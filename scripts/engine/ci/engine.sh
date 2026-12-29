@@ -484,6 +484,12 @@ scripts/engine/unit-fpc.sh engine \
 timeout 60 build/host-clock-test
 STEP
 
+step "Under VirtualTimers the clocks go on with the timers, an interval keeps the run going, and nested runs share the time" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/virtual-timers-test scripts/engine/virtual-timers-test.pas
+timeout 60 build/virtual-timers-test
+STEP
+
 # scripts/engine/engine-image-test.pas: the main thread holds the JIT, so its clones must compile the hot
 # function as its built engines do; a build that leaves a global pointing at its memory must be refused
 # (it serves a module through the sandbox's resolver, so it links against the runner's units)

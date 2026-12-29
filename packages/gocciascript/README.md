@@ -48,11 +48,31 @@ other than 0, the error in `stderr`, and the files it wrote until then. A wrong 
 | `maxFiles`, `maxFileBytes` | How many files and directories there may be, and the files' bytes together | 20,000 and 64 MiB |
 | `allowNet` | Where `fetch` may go: `api.example.com`, `*.example.com`, `10.0.0.0/8`, `GET+HEAD api.example.com:8443` | nowhere |
 | `compat` | Older JavaScript forms to switch on ([Syntax](#syntax)) | none |
+| `virtualTimers` | Gives the script [timers that take no real time](#timers) | `false` |
 
 A result also has `deleted`, the paths the script removed. To give a run's files to the next run, remove those, then
 write `files`.
 
 Runs share nothing. Several can go at once, each in a worker of its own that later runs use again.
+
+## Timers
+
+With `virtualTimers: true` a script has `setTimeout`, `setInterval`, `clearTimeout` and `clearInterval`. They run on a
+virtual clock: a wait takes no real time, and `Date` moves on as if it had.
+
+```js
+const { stdout } = await run(
+  `const start = Date.now();
+   await new Promise((resolve) => setTimeout(resolve, 3 * 24 * 60 * 60 * 1000));
+   console.log(Math.floor((Date.now() - start) / 86_400_000), "days");`,
+  { virtualTimers: true },
+);
+
+stdout; // "3 days\n", in milliseconds
+```
+
+Leave them off for a script that waits for something outside it, such as a server it asks again every second: its waits
+would be over at once. [Virtual timers](https://www.gocciascript.dev/docs/virtual-timers) has the details.
 
 ## just-bash
 
@@ -139,7 +159,8 @@ it sees only the files under the current directory.
 ## Syntax
 
 GocciaScript is a modern subset of JavaScript and TypeScript. Scripts use `const` and `let`, `===`, arrow functions,
-classes, modules and `for...of`. `var`, `function`, `==`, `while` and `for (;;)` are left out. There are no timers.
+classes, modules and `for...of`. `var`, `function`, `==`, `while` and `for (;;)` are left out. There are no timers unless
+you [switch them on](#timers).
 
 A model writes that syntax reliably once it is told. `guidance` is the text for its system prompt or for the
 description of your tool:

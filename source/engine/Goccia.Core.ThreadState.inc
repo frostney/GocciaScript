@@ -47,6 +47,7 @@ ThreadStateAdd(EmptyShapeForArray, SizeOf(EmptyShapeForArray), 'Goccia.Core.Empt
 ThreadStateAdd(TimeZoneOverride, SizeOf(TimeZoneOverride), 'Goccia.Core.TimeZoneOverride');
 ThreadStateAdd(HostRandom, SizeOf(HostRandom), 'Goccia.Core.HostRandom');
 ThreadStateAdd(HostClock, SizeOf(HostClock), 'Goccia.Core.HostClock');
+ThreadStateAdd(ClockAheadNs, SizeOf(ClockAheadNs), 'Goccia.Core.ClockAheadNs');
 ThreadStateAdd(TimeOriginMs, SizeOf(TimeOriginMs), 'Goccia.Core.TimeOriginMs');
 ThreadStateAdd(TimeOriginMonoNs, SizeOf(TimeOriginMonoNs), 'Goccia.Core.TimeOriginMonoNs');
 ThreadStateAdd(NativeStackLimit, SizeOf(NativeStackLimit), 'Goccia.Core.NativeStackLimit');

@@ -120,6 +120,7 @@ type
     FSilent: TFlagOption;
     FPrint: TFlagOption;
     FPreferBytecode: TFlagOption;
+    FVirtualTimers: TFlagOption;
     FSourceMap: TStringOption;
     FProfileDeterministic: TFlagOption;
     FHostEnvironmentModule: TStringOption;
@@ -142,6 +143,7 @@ type
     FProfiler: TGocciaProfiler;
     FCompileProfiler: TGocciaCompileProfiler;
     function JobCount(const AFileCount: Integer): Integer;
+    procedure SetVirtualTimers(const AEngine: TGocciaEngine; const AFileConfig: TConfigEntryArray);
     function SandboxDeterministic: Boolean;
     procedure ConfigureSandboxEngine(const ARun: TGocciaSandboxRun);
     function FormatSandboxFailure(const ARun: TGocciaSandboxRun; const AResult: TGocciaRunResult): string;
@@ -394,6 +396,9 @@ begin
     'Print the script''s last value to stdout (mirrors node -p / bun --print / deno eval -p)');
   FPreferBytecode := AddFlag('prefer-bytecode',
     'Load imported modules from companion .gbc files when present');
+  FVirtualTimers := AddFlag('virtual-timers',
+    'Give the script setTimeout and setInterval on a virtual clock: no real time passes while it waits, ' +
+    'and Date moves on as if it had. Do not use it to wait for a server or another program');
   FSourceMap := TStringOption(Add(TOptionalStringOption.Create('source-map',
     'Write a .map source map file (optional: explicit path)')));
   FSourceMap.WritesHostFile := True;
@@ -1175,8 +1180,8 @@ begin
       Engine.Resolver := Resolver;
       Engine.ModuleContentCheck := Grant.CheckContent;
       Engine.ProviderGraph := Grant.ProviderGraph;
-      { GocciaRunner has no timer globals (the test runner does) }
-      Engine.ExposeTimers := False;
+      { GocciaRunner has no timer globals without --virtual-timers (the test runner does) }
+      SetVirtualTimers(Engine, FileConfig);
       Capture.Capturing := IsJsonOutput;
       Capture.Silent := FSilent.Present;
       { an imported goccia:test's reporter (its per-test lines and runTests' results block): muted in a JSON run and
@@ -1778,6 +1783,14 @@ begin
       raise Exception.Create('Path not found: ' + EngineOptions.ShownPath(APaths[I]));
 end;
 
+{ --virtual-timers, or the "virtual-timers" of the config that governs the file: the timer globals and goccia:timers,
+  and the script's clocks with them }
+procedure TGocciaRunnerApp.SetVirtualTimers(const AEngine: TGocciaEngine; const AFileConfig: TConfigEntryArray);
+begin
+  AEngine.VirtualTimers := ResolveFlagOption(FVirtualTimers, AFileConfig);
+  AEngine.ExposeTimers := AEngine.VirtualTimers;
+end;
+
 { --coverage's reports, as GocciaRunner writes them: the summary (and one file's detail), then the LCOV or JSON
   file }
 { ---- sandbox mode ---- }
@@ -1813,6 +1826,7 @@ begin
   { the sandbox's paths are virtual, the guest's own namespace: --hide-paths has nothing to hide }
   ARun.Engine.DiagnosticPathRoot := '';
   ARun.Engine.ConfigJson := HostConfigJson(EngineOptions, EmptyConfig);
+  SetVirtualTimers(ARun.Engine, EmptyConfig);
   { --prefer-bytecode: the sandbox's imports take .gbc companions in its virtual filesystem too }
   if Assigned(ARun.Engine.Resolver) then
     ARun.Engine.Resolver.PreferBytecodeCompanions := ResolveFlagOption(FPreferBytecode, EmptyConfig);
@@ -2122,6 +2136,7 @@ procedure TGocciaRunnerApp.RunSandbox(const ARequest: TGocciaSandboxModeRequest)
 var
   Host: TGocciaSandboxHost;
   FsClock: TSandboxFsClock;
+  HostClock: IGocciaHostClock;
   RunResult: TGocciaSandboxRunResult;
   Report: TStringList;
   EntryPath: string;
@@ -2140,7 +2155,13 @@ begin
   { under --deterministic the filesystem's timestamps read the clock the engines' deterministic profile reads, set
     before the inputs are copied in, so they carry it too }
   if SandboxDeterministic then
-    FsClock := TGocciaSandboxFsHostClock.Create(TGocciaHostEnvironment.DeterministicClock)
+    HostClock := TGocciaHostEnvironment.DeterministicClock
+  else
+    HostClock := nil;
+  if ResolveFlagOption(FVirtualTimers, nil) then
+    FsClock := TGocciaSandboxTimersClock.Create(HostClock)
+  else if Assigned(HostClock) then
+    FsClock := TGocciaSandboxFsHostClock.Create(HostClock)
   else
     FsClock := nil;
   Host := nil;

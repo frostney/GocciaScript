@@ -37,6 +37,10 @@ export type Limits = {
   allowNet?: readonly string[];
   /** JavaScript forms to switch on, by the engine's `--compat-*` names. */
   compat?: readonly CompatName[];
+  /** Gives the script `setTimeout`, `setInterval` and their `clear` functions
+   *  on a virtual clock: a wait takes no real time, and `Date` moves on as if
+   *  it had. Not for a script that waits for a server. Default off. */
+  virtualTimers?: boolean;
 };
 
 export type RunOptions = Limits & {

@@ -579,7 +579,9 @@ end;
 
 function SandboxDateTimeToUnixMilliseconds(const AValue: TDateTime): Double;
 begin
-  Result := (AValue - EncodeDate(1970, 1, 1)) * MillisecondsPerDay;
+  { a TDateTime is a Double of days, which holds an instant of these centuries to a few microseconds: in hundredths
+    of a millisecond, a whole millisecond comes back as itself }
+  Result := Round((AValue - EncodeDate(1970, 1, 1)) * MillisecondsPerDay * 100.0) / 100.0;
 end;
 
 function SandboxUnixNanosecondsToDateTime(
