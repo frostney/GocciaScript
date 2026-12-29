@@ -38,8 +38,8 @@ type
     procedure StartRun;
     // Puts back what the memo held at StartRun, and starts a run.
     procedure UndoRun;
-    // UndoRun or StartRun. No interface over the memos has it: a generic class
-    // that implements one ends the wasm32 compiler with an internal error.
+    // UndoRun or StartRun. No interface over the memos has it: the wasm32
+    // compiler stops at a CORBA interface under $M+ (frostney/fpc-toolchain#223).
     procedure StepRun(const AUndo: Boolean);
   end;
 
