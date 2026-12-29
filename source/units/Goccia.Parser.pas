@@ -2020,7 +2020,7 @@ end;
 function TGocciaParser.SourceSpanAtPosition(const ALine,
   AColumn: Integer): TGocciaSourceSpan;
 var
-  EndOffset, Offset: Integer;
+  Offset: Integer;
 begin
   { Span construction must not call Peek: scanning lookahead under the default
     lexical goal can consume a goal-sensitive slash before its caller selects

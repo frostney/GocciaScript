@@ -5005,6 +5005,14 @@ const
     TGocciaNamespaceDeclaration,
     TGocciaExportNamespaceDeclaration);
 
+{ the namespace X declares, given its HoistMaskClasses mask: itself, the one an export wraps, or nil }
+function NamespaceOfMask(X: TGocciaASTNode; Mask: Cardinal): TGocciaNamespaceDeclaration; inline;
+begin
+  if (Mask and Cardinal(128)) <> 0 then Result := TGocciaNamespaceDeclaration(X)
+  else if (Mask and Cardinal(256)) <> 0 then Result := TGocciaExportNamespaceDeclaration(X).Declaration
+  else Result := nil;
+end;
+
 procedure TCompiler.HoistBlock(L: TList<TGocciaASTNode>);
 var I: Integer; N: TGocciaASTNode; VD: TGocciaVariableDeclaration; K: Integer; FD: TGocciaFunctionDeclaration;
   T: PFuncTemplate; R, Tmp, Steps: Integer; HoistMask: Cardinal; NsD: TGocciaNamespaceDeclaration;
@@ -5061,9 +5069,7 @@ begin
     begin
       { a namespace that does not merge: a lexical binding (let, as tsc's var N is assigned), uninitialized until
         the declaration runs }
-      if (HoistMask and Cardinal(128)) <> 0 then NsD := TGocciaNamespaceDeclaration(N)
-      else if (HoistMask and Cardinal(256)) <> 0 then NsD := TGocciaExportNamespaceDeclaration(N).Declaration
-      else NsD := nil;
+      NsD := NamespaceOfMask(N, HoistMask);
       if (NsD <> nil) and NsD.IsInstantiated and NsD.DeclaresBinding then
       begin
         DeclaringLexical := True;
@@ -5575,12 +5581,8 @@ end;
 { asked of every statement of a list, several times over (MarkNamespaceBindings): HoistBlock's class masks, looked up
   in a cache by class, in place of two `is` tests }
 function NamespaceOf(X: TGocciaASTNode): TGocciaNamespaceDeclaration;
-var Mask: Cardinal;
 begin
-  Mask := ClassMaskOf(HoistMaskCache, HoistMaskClasses, X);
-  if (Mask and Cardinal(128)) <> 0 then Result := TGocciaNamespaceDeclaration(X)
-  else if (Mask and Cardinal(256)) <> 0 then Result := TGocciaExportNamespaceDeclaration(X).Declaration
-  else Result := nil;
+  Result := NamespaceOfMask(X, ClassMaskOf(HoistMaskCache, HoistMaskClasses, X));
 end;
 
 { Every declaration in Group is one namespace (one name, merged): each gets what all of them export, added to what
