@@ -161,6 +161,9 @@ threadvar
     key: a vitest mock module's is the test file its factory was written in (Goccia.HostAPI HostModule), so a location
     in it is the test file's. The loader takes it as the hook returns }
   HostSourceDiagPath: UnicodeString;
+  { the path that source's import(), import.meta and relative specifiers resolve from, when it is not the module's
+    address: a vitest mock module's is the test file's real path. Taken as HostSourceDiagPath is }
+  HostSourceImportBase: UnicodeString;
 { this thread's host resolution hook (nil: none) }
 procedure SetHostResolveHook(Hook: THostResolveHook);
 { Spec as an import in Referrer resolves it: a host module's key, or an absolute path }
@@ -323,7 +326,8 @@ type
       part of what identifies them, which ScriptOrigin is }
     ScriptName: UnicodeString;
     VirtualKey: Boolean;
-    { the base its requests resolve from when it is not FilePath (a Script entry's imports: the entry's), '' none }
+    { the base its requests resolve from when it is not FilePath (a Script entry's imports: the entry's; a mock
+      module: the test file's), '' none }
     ImportBase: UnicodeString;
     function FilePath: UnicodeString;
     function ReferrerPath: UnicodeString;
@@ -1493,8 +1497,10 @@ begin
   begin
     if not Assigned(HostModules) then Exit(ModuleReadFailed(Address.Path));
     K := CallHostModules(Address.Path, '', True, V);
-    { (the name a mock module's source is located under: a typed module locates nothing) }
+    { (the name a mock module's source is located under and the base it resolves from: a typed module has no use for
+      either) }
     HostSourceDiagPath := '';
+    HostSourceImportBase := '';
     if K = -1 then Exit(False);
     if K = HOST_MODULE_LATER then Exit(SourceComesLater(Address.Path));
     if K <> 2 then Exit(ModuleReadFailed(Address.Path));
@@ -2153,12 +2159,13 @@ end;
 
 function LoadModule(const Address: TModuleAddress; var M: TModRec;
   const CompanionSource: UnicodeString): Boolean;
-var Path, Src, Err, ErrName, Prov, Refusal, SrcDiagPath: UnicodeString; I: Integer; V: TValue;
+var Path, Src, Err, ErrName, Prov, Refusal, SrcDiagPath, SrcImportBase: UnicodeString; I: Integer; V: TValue;
   Compiled, FromFile, Cacheable: Boolean; Modified: TDateTime; Bytes: RawByteString; Lookup: TModuleCacheLookup;
   Store: TModuleCacheStore; Coverage, CoverageWas, Completion, GivenSource: Boolean;
 begin
   Path := Address.Path;
   SrcDiagPath := '';
+  SrcImportBase := '';
   if (Length(Path) >= 2) and (Path[1] = #0) and (Path[2] = #1) then
   begin
     { a resolution the host refused with an error of its own }
@@ -2224,11 +2231,14 @@ begin
     Src := '';
     I := 0;
     HostSourceDiagPath := '';
+    HostSourceImportBase := '';
     if Assigned(HostModules) and not GivenSource then
       if Address.VirtualKey then I := CallHostModules(Path, '', False, V)
       else I := CallHostModules(Path, Address.FilePath, False, V);
     SrcDiagPath := HostSourceDiagPath;
     HostSourceDiagPath := '';
+    SrcImportBase := HostSourceImportBase;
+    HostSourceImportBase := '';
     case I of
       1: Exit(MakeHostModule(Address, V, M));
       2: Src := StrToUnicode(StrOf(V));
@@ -2263,6 +2273,7 @@ begin
   M.Hash := SourceHashOf(Src, M.TextHash);
   M.DiagPath := DiagnosticPathOf(Address);
   if SrcDiagPath <> '' then M.DiagPath := SrcDiagPath;
+  if SrcImportBase <> '' then M.Address.ImportBase := SrcImportBase;
   AddRecord(M);
   SetRoot(M, rError, VUndefined);
   ModuleReturnLast := IsCompletionEntry(M);
@@ -4962,6 +4973,7 @@ begin
   ProvidedArtifactPath := '';
   ProvidedArtifactRealPath := '';
   HostSourceDiagPath := '';
+  HostSourceImportBase := '';
 end;
 
 initialization
