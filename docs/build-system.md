@@ -614,7 +614,7 @@ scripts/library/library-test.sh            # use it from C; needs cc, or the com
 - **The JIT.** `goccia_uses_jit` says whether an engine has it. The JIT exists for Linux x64 only ([Baseline JIT](bytecode-vm.md#baseline-jit)), and there it is on in a program that is linked with the library, for one thread at a time, and off after `dlopen` ([#3514](https://github.com/frostney/GocciaScript/issues/3514)).
 - **The C test.** `library-test.sh` compiles [`library-test.c`](../scripts/library/library-test.c) twice, once linked with the library and once loading it with `dlopen` or `LoadLibrary`, and runs both. Each prints whether the JIT is on. The first failed check ends the run with status 1 and says what was expected. Given an engine program (`library-test.sh build/engine/goccia`), it also checks that the program computes the same numbers.
 - **To add a case,** write a function in `library-test.c` and add a line to its `CASES` table.
-- **In CI,** `engine.yml` builds the library and runs the test on every target: Linux x64 in the `engine` job, and the others in `platform-build` and `platform-test`.
+- **In CI,** `engine.yml` builds the library and runs the test on every target: Linux x64 in the `engine` job, and the others in `platform-build` and `platform-test`. The commands stand in `scripts/engine/ci` ([Adding an engine test](contributing/workflow.md#adding-an-engine-test)).
 
 ## Build Output
 

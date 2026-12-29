@@ -256,6 +256,8 @@ workflows:
     suite:
       reads: ["@engine", "@suite"]
       checks:
+        - scripts/engine/ci/step.sh
+        - scripts/engine/ci/suite.sh
         - scripts/engine/testfile-sweep-test.py
         - scripts/engine/testfile_sweep.py
         - scripts/engine/gc-stress-ci.py
@@ -272,7 +274,7 @@ workflows:
     platform-build:
       # platform-test runs limit-timer-kept-test, pending-steps-test, value-handles-test, several-engines-test, sandbox-host-nesting-test and the
       # shared library's C test, which use what this job builds
-      reads: ["@engine", "@library", scripts/engine/limit-timer-kept-test.pas, scripts/engine/pending-steps-test.pas, scripts/engine/value-handles-test.pas, scripts/engine/several-engines-test.pas, scripts/engine/sandbox-host-nesting-test.pas, scripts/engine/unit-fpc.sh]
+      reads: ["@engine", "@library", scripts/engine/limit-timer-kept-test.pas, scripts/engine/pending-steps-test.pas, scripts/engine/value-handles-test.pas, scripts/engine/several-engines-test.pas, scripts/engine/sandbox-host-nesting-test.pas, scripts/engine/unit-fpc.sh, scripts/engine/ci/step.sh, scripts/engine/ci/step-test.sh, scripts/engine/ci/platform-build.sh]
       checks: [scripts/engine/limit-timer-on-time-test.pas, scripts/engine/test-deadline-end-test.pas]
     platform-test:
-      reads: ["@suite", scripts/fetch-windows-icu.sh, scripts/engine/regress/**]
+      reads: ["@suite", scripts/fetch-windows-icu.sh, scripts/engine/regress/**, scripts/engine/ci/platform-library.sh, scripts/engine/ci/platform-test.sh]
