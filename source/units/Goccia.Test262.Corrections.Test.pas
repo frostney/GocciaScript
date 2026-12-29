@@ -74,6 +74,8 @@ type
     procedure TestASecondApplyFindsItAlreadyApplied;
     procedure TestASuiteWithoutTheDirectoryIsLeftAlone;
     procedure TestACorrectionThatAddsAFileApplies;
+    procedure TestAPartOfACorrectionStopsTheRun;
+    procedure TestTheStopNamesTheFileThatDiffers;
     procedure TestAChangedTestStopsTheRun;
     procedure TestARemovedTestStopsTheRun;
     procedure TestACRLFTestIsCorrectedByteForByte;
@@ -115,6 +117,10 @@ begin
     TestASuiteWithoutTheDirectoryIsLeftAlone);
   Test('a correction that adds a file applies',
     TestACorrectionThatAddsAFileApplies);
+  Test('a part of an earlier correction stops the run and says how to clear it',
+    TestAPartOfACorrectionStopsTheRun);
+  Test('the stop names the file that differs, not each file of the correction',
+    TestTheStopNamesTheFileThatDiffers);
   Test('a test changed under the correction stops the run',
     TestAChangedTestStopsTheRun);
   Test('a test the suite removed stops the run', TestARemovedTestStopsTheRun);
@@ -318,6 +324,37 @@ begin
   Expect<string>(ReadSuiteFile(SuiteDir, ADDED_PATH)).ToBe('added();'#10);
   Expect<Boolean>(ApplyTest262Correction(SuiteDir,
     Correction(ADDING_PATCH)) = tcoAlreadyApplied).ToBe(True);
+end;
+
+procedure TTest262CorrectionsTests.TestAPartOfACorrectionStopsTheRun;
+begin
+  { the correction changes one test and adds another; `git checkout .` takes
+    back the first and leaves the added file }
+  WriteSuiteFile(SuiteDir, TEST_PATH, ORIGINAL_TEST);
+  CommitSuite;
+  Expect<Boolean>(ApplyTest262Correction(SuiteDir,
+    Correction(CORRECTION_PATCH + ADDING_PATCH)) = tcoApplied).ToBe(True);
+  Git(SuiteDir, ['checkout', '-q', '.']);
+  Expect<Boolean>(RaisesWith(CORRECTION_PATCH + ADDING_PATCH,
+    'git stash -u')).ToBe(True);
+  Expect<string>(ReadSuiteFile(SuiteDir, TEST_PATH)).ToBe(ORIGINAL_TEST);
+  Git(SuiteDir, ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+    'stash', '-q', '-u']);
+  Expect<Boolean>(ApplyTest262Correction(SuiteDir,
+    Correction(CORRECTION_PATCH + ADDING_PATCH)) = tcoApplied).ToBe(True);
+  Expect<string>(ReadSuiteFile(SuiteDir, ADDED_PATH)).ToBe('added();'#10);
+end;
+
+procedure TTest262CorrectionsTests.TestTheStopNamesTheFileThatDiffers;
+begin
+  { the suite has the correction of two files and a third in another text }
+  WriteSuiteFile(SuiteDir, TEST_PATH, CORRECTED_TEST);
+  WriteSuiteFile(SuiteDir, ADDED_PATH, 'added();'#10);
+  WriteSuiteFile(SuiteDir, CRLF_PATH, 'a();'#13#10'assert(3);'#13#10);
+  Expect<Boolean>(RaisesWith(CORRECTION_PATCH + ADDING_PATCH + CRLF_PATCH,
+    CRLF_PATH)).ToBe(True);
+  Expect<Boolean>(RaisesWith(CORRECTION_PATCH + ADDING_PATCH + CRLF_PATCH,
+    ADDED_PATH)).ToBe(False);
 end;
 
 procedure TTest262CorrectionsTests.TestAChangedTestStopsTheRun;

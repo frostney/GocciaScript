@@ -34,3 +34,10 @@ test("String.prototype.toLowerCase maps Latin-1 and long ASCII strings accuratel
   const longAscii = "A".repeat(70000);
   expect(longAscii.toLowerCase()).toBe("a".repeat(70000));
 });
+
+test("String.prototype.toLowerCase maps the case pairs Unicode 18.0.0 adds", () => {
+  // U+A7DD LATIN CAPITAL LETTER CLOSED OMEGA is new in 18.0.0, lowercase U+0277
+  expect("\uA7DD".toLowerCase()).toBe("\u0277");
+  expect("\uAB6C".toLowerCase()).toBe("\uAB4B");
+  expect("\u{1DF40}".toLowerCase()).toBe("\u{1DF41}");
+});
