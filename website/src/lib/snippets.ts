@@ -13,7 +13,8 @@ export const INSTALL_LINK = {
   label: "Install GocciaScript",
 };
 export const SOURCE_LABEL = "The folder on GitHub";
-export const SECOND_TERMINAL = "In a second terminal, in the same folder, while it runs:";
+export const SECOND_TERMINAL =
+  "In a second terminal, in the same folder, while it runs:";
 
 /** The order of the page. */
 const ORDER = [

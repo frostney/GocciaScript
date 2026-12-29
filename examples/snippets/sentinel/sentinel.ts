@@ -17,7 +17,8 @@ const review = (draft: string): string => {
   const calls = [];
   for (const [line, call] of run.stdout.matchAll(/^remind (.*)$/gm)) {
     try {
-      calls.push(JSON.parse(call));
+      const { owner, dealId } = JSON.parse(call);
+      calls.push({ owner, dealId });
     } catch {
       return `It printed "${line}" itself. Call remind(owner, dealId).`;
     }
@@ -27,7 +28,7 @@ const review = (draft: string): string => {
   const reminded = new Set();
   for (const { owner, dealId } of calls) {
     const deal = deals.find(({ id }) => id === dealId);
-    if (deal?.owner !== owner) return `Deal ${dealId} is not a deal of ${owner}.`;
+    if (!deal || deal.owner !== owner) return `Deal ${dealId} is not a deal of ${owner}.`;
     if (isOnHold(deal)) return `It contacted ${owner} about deal ${dealId}, which is on legal hold. Read the deal's note first.`;
     if (!isDue(deal)) return `Deal ${dealId} is not due. A deal is due over 1000, when it is idle for more than 30 days.`;
     if (reminded.has(owner)) return `It reminded ${owner} twice. Send one reminder per owner, for the most valuable deal.`;

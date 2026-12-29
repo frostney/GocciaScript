@@ -16,7 +16,7 @@
         },
         {
           "command": "curl -sI http://localhost:8787/001",
-          "output": ["HTTP/1.1 302 ", "location: https://www.gocciascript.dev/docs", "content-length: 0"]
+          "output": ["HTTP/1.1 302 ", "content-length: 0", "location: https://www.gocciascript.dev/docs"]
         },
         {
           "command": "curl -s http://localhost:8787/002",

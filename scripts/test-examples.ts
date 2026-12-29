@@ -73,15 +73,16 @@ async function runMeanwhile({ command, output, meanwhile = [] }: Run, cwd: strin
   const files = [stdout, stderr].map((path) => openSync(path, "w"));
   const args = argumentsOf(command);
   const server = Bun.spawn(args, { cwd, stdin: "ignore", stdout: files[0], stderr: files[1] });
+  const hasEnded = () => server.exitCode !== null || server.signalCode !== null; // A signal leaves no exit code.
   try {
     const deadline = Date.now() + 30_000;
     while (!agrees(linesOf(readFileSync(stdout, "utf8")), output)) {
-      if (server.exitCode !== null || Date.now() > deadline) compare("standard output", readFileSync(stdout, "utf8"), output);
+      if (hasEnded() || Date.now() > deadline) compare("standard output", readFileSync(stdout, "utf8"), output);
       await Bun.sleep(50);
     }
     for (const run of meanwhile) await perform(run, cwd);
     await Promise.race([server.exited, Bun.sleep(200)]); // One that dies of the last command needs a moment to end.
-    if (server.exitCode !== null) throw new Error(`it ended while the other commands ran, with exit code ${server.exitCode}`);
+    if (hasEnded()) throw new Error(`it ended while the other commands ran, with ${server.signalCode ?? `exit code ${server.exitCode}`}`);
   } finally {
     server.kill();
     await server.exited;

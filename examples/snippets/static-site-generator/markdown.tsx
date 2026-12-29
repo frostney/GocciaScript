@@ -11,7 +11,7 @@ const inline = (text: string) => new Html(
   toHtml(text)
     .replace(/`(.+?)`/g, (_, code) => `<code>${code.replace(/[*[\]]/g, asEntity)}</code>`)
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-    .replace(/\*(.+?)\*/g, "<em>$1</em>")
+    .replace(/\*(?! )(.+?)\*/g, "<em>$1</em>")
     .replace(/\[(.+?)\]\((.+?)\)/g, '<a href="$2">$1</a>'),
 );
 
