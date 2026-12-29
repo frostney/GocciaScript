@@ -19203,6 +19203,11 @@ const work = (text) => {
         { before: "", open: `(a=():(b=[${longList}`, inner: "1", close: "])=>)=>", after: "" }],
     ] as const)
       expectGrowsLinearly(label, tmp, growth(shape, refused), 25, { bound: 1.8, timeout: 180_000 });
+    // Read as the body of an async arrow function, the '/' starts a regular
+    // expression that does not end. Each template meets that once.
+    expectGrowsLinearly("templates around a division after await in the body of an arrow function after a call of 'async'", tmp,
+      parseWork({ ...inDefault, open: "`${", inner: "await / 2", close: "}`", before: `${inDefault.before}a ? async(b) : c => ` },
+        { fileName: "t.ts", module: false }), 50, { bound: 1.8, timeout: 180_000 });
   } finally {
     clean(tmp);
   }
