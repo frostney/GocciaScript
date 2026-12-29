@@ -274,6 +274,11 @@ test("a script has no network unless its host lists the address", async () => {
   assert.match(refused.stderr, /PermissionDenied: net/);
   const allowed = await run(ask, { allowNet: [site.host] });
   assert.equal(allowed.stdout, "200 site answers /a\n", allowed.stderr);
+  const other = await run(ask, { allowNet: ["example.com"] });
+  assert.match(other.stderr, /PermissionDenied: net/);
+});
+
+test("a fetch is answered while the script waits in short steps", async () => {
   const inSteps = await run(
     `let status = "none";
      ${SLEEP}1).value;
@@ -283,8 +288,6 @@ test("a script has no network unless its host lists the address", async () => {
     { allowNet: [site.host] },
   );
   assert.equal(inSteps.stdout, "200\n", inSteps.stderr);
-  const other = await run(ask, { allowNet: ["example.com"] });
-  assert.match(other.stderr, /PermissionDenied: net/);
 });
 
 test("a script cannot grant itself anything", async () => {

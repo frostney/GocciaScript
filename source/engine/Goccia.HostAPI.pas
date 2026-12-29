@@ -6095,11 +6095,13 @@ begin
   Result := AsyncWaitsPending and (FetchWaitsOutside or (FetchWaitsInside and (NextAsyncDeadline <> High(QWord))));
 end;
 
-{ the async waits' loop returns to the event loop for embedder work, a fetch task, a request (a reaction it ran started
-  one) or a module that arrived }
+{ the async waits' loop returns to the event loop for embedder work, a fetch task, a module that arrived or a request (a
+  reaction it ran started one), the fetch handler's also when no wait is left }
 function OtherWorkPending: Boolean;
+var Due: QWord;
 begin
-  Result := EmbedderWorkPending or FetchTaskPending or LateArrived or AsyncWaitsAndFetchesPending;
+  Result := EmbedderWorkPending or FetchTaskPending or LateArrived or AsyncWaitsAndFetchesPending or
+    (FetchWaitsInside and FetchReady(Due));
 end;
 
 threadvar
@@ -6216,8 +6218,7 @@ begin
     begin
       PumpAsyncWaits;
       if not Checkpoint then Exit(False);
-      if FetchTaskPending or EmbedderWorkPending then Continue;
-      if not FetchPending then Continue;
+      if FetchTaskPending or EmbedderWorkPending or not AsyncWaitsAndFetchesPending then Continue;
       Due := NextAsyncDeadline;
       Cap := GetTickMilliseconds + 50;
       if Due > Cap then Due := Cap;

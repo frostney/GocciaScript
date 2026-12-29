@@ -298,6 +298,15 @@ begin
     'got += steps < 1000 ? " in time" : " late";');
   Check(R.Ok, 'a fetch between waits: ' + string(R.ErrorMessage));
   Expect(AHost.Ask('got'), 'answered in time', 'a fetch between waits');
+  { and one that starts after the last wait, whether the script waits for it or not }
+  R := AHost.Run('globalThis.got = "no answer"; await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1).value;' +
+    'got = await (await fetch("https://api.example.com/")).text();');
+  Check(R.Ok, 'a fetch after a wait: ' + string(R.ErrorMessage));
+  Expect(AHost.Ask('got'), 'answered', 'a fetch after a wait');
+  R := AHost.Run('globalThis.got = "no answer"; await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1).value;' +
+    'fetch("https://api.example.com/").then((r) => r.text()).then((text) => { got = text; });');
+  Check(R.Ok, 'a fetch after a wait that nothing awaits: ' + string(R.ErrorMessage));
+  Expect(AHost.Ask('got'), 'answered', 'a fetch after a wait that nothing awaits');
 end;
 
 { a handler that never answers: what its signal is told, and when }
