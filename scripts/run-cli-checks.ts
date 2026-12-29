@@ -16,17 +16,22 @@
  * reads GOCCIA_FETCH_IPV6_HOST from the environment, so the caller sets them.
  */
 
+import { existsSync } from "node:fs";
 import { availableParallelism } from "node:os";
+import { BUILD_ENTRIES } from "./test-cli/binaries";
+import { programsRunBy } from "./test-cli/programs";
 
 interface Check {
   name: string;
   command: string[];
+  /** The script a bunScript check runs, whose imports name the programs it needs. */
+  script?: string;
   /** Skipped on Windows, where the check cannot run. */
   posixOnly?: boolean;
 }
 
 function bunScript(file: string): Check {
-  return { name: file, command: [process.execPath, "run", `scripts/${file}`] };
+  return { name: file, command: [process.execPath, "run", `scripts/${file}`], script: `scripts/${file}` };
 }
 
 // Longest first, from the macOS runners' times, so the longest check is never
@@ -90,6 +95,17 @@ function selectChecks(names: string[]): Check[] {
   });
 }
 
+// The programs the chosen checks run that are not built, so a run names them
+// and the build that writes them before it starts, instead of a check failing
+// minutes in on a missing file.
+function missingPrograms(checks: Check[]): string[] {
+  const needed = new Set<string>();
+  for (const check of checks) {
+    if (check.script) for (const program of programsRunBy(check.script)) needed.add(program);
+  }
+  return [...needed].filter((program) => !existsSync(program)).sort();
+}
+
 const inActions = process.env.GITHUB_ACTIONS === "true";
 
 function report({ check, exitCode, seconds }: Result, output: string): void {
@@ -136,6 +152,12 @@ async function run(check: Check): Promise<Result> {
 async function main(): Promise<number> {
   const { jobs, names } = parseArgs(process.argv.slice(2));
   const queue = selectChecks(names);
+  const missing = missingPrograms(queue);
+  if (missing.length > 0) {
+    console.error(`These checks run programs that are not built: ${missing.join(", ")}`);
+    console.error(`Build them first: lwpt build ${missing.map((program) => BUILD_ENTRIES[program]).join(" ")}`);
+    return 2;
+  }
   console.log(`Running ${queue.length} CLI checks, ${jobs} at a time`);
   const started = performance.now();
   const results: Result[] = [];

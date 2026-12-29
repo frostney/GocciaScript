@@ -13,3 +13,15 @@ export const TEST262RUNNER = `./build/GocciaTest262Runner${ext}`;
 export const BUNDLER = `./build/GocciaBundler${ext}`;
 export const BENCHRUNNER = `./build/GocciaBenchmarkRunner${ext}`;
 export const FUZZHARNESS = `./build/GocciaFuzzHarness${ext}`;
+
+/** The `lwpt build` entry that writes each program above. */
+export const BUILD_ENTRIES: Readonly<Record<string, string>> = {
+  [RUNNER]: "runner",
+  [BARE]: "loaderbare",
+  [REPL]: "repl",
+  [TESTRUNNER]: "testrunner",
+  [TEST262RUNNER]: "test262runner",
+  [BUNDLER]: "bundler",
+  [BENCHRUNNER]: "benchmarkrunner",
+  [FUZZHARNESS]: "fuzzharness",
+};
