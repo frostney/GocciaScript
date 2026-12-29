@@ -59,6 +59,7 @@ import { HOME_INTRO, HOME_TITLE } from "@/lib/positioning";
 import { linkServedLogo } from "@/lib/readme-logo";
 import {
   ALL_WAYS,
+  newsText,
   releaseNotesLink,
   releaseText,
   statusText,
@@ -146,7 +147,7 @@ function fence(code: string, language = ""): string {
   return [`\`\`\`${language}`, code.trimEnd(), "```"].join("\n");
 }
 
-function list(items: readonly string[]): string {
+function list(items: string[]): string {
   return items.map((item) => `- ${item}`).join("\n");
 }
 
@@ -255,10 +256,9 @@ const link = ({ href, label }: { href: string; label: string }) =>
 /** The latest release, as `LatestRelease` shows it. */
 const releaseLines = (release: ReleaseInfo | null): string[] => [
   ...(release ? [`${releaseText(release)}.`, ""] : []),
-  ...(release && release.highlights.length > 0
-    ? [list(release.highlights), ""]
-    : []),
-  ...[statusText(release)].flatMap((status) => (status ? [status, ""] : [])),
+  ...[newsText(release), statusText(release)].flatMap((text) =>
+    text ? [text, ""] : [],
+  ),
   link(releaseNotesLink(release)),
   "",
 ];

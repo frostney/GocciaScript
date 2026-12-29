@@ -237,7 +237,7 @@ describe("createSiteMarkdown", () => {
     );
     // The release, in its own words, before the example.
     const release = markdown.indexOf(
-      "Version 0.15.0, released on 1 October.\n\n- Several engines on one thread\n\nIt is pre-1.0: options and the host API can change between releases, so pin a version.\n\n[Release notes](https://github.com/frostney/GocciaScript/releases/tag/v0.15.0)",
+      "Version 0.15.0, released on 1 October.\n\nNew: Several engines on one thread\n\nIt is pre-1.0: options and the host API can change between releases, so pin a version.\n\n[Release notes](https://github.com/frostney/GocciaScript/releases/tag/v0.15.0)",
     );
     expect(release).toBeGreaterThan(0);
     expect(release).toBeLessThan(markdown.indexOf(EXAMPLE.title));

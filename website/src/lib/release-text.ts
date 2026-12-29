@@ -16,6 +16,12 @@ export function releaseText(release: ReleaseInfo): string {
     : version;
 }
 
+/** What is new in a release, in the words of its notes. */
+export const newsText = (release: ReleaseInfo | null) =>
+  release && release.highlights.length > 0
+    ? `New: ${release.highlights.join(" · ")}`
+    : null;
+
 export const statusText = (release: ReleaseInfo | null) =>
   isPreStable(release)
     ? "It is pre-1.0: options and the host API can change between releases, so pin a version."

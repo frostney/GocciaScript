@@ -67,7 +67,9 @@ test("the latest release has the version, the day and the notes from GitHub", as
   expect(release).toMatchObject({ tagName: "0.23.0", highlights: HIGHLIGHTS });
   const html = renderToStaticMarkup(<LatestRelease release={release} />);
   expect(html).toContain("Version 0.23.0, released on 28 December");
-  for (const highlight of HIGHLIGHTS) expect(html).toContain(highlight);
+  expect(html).toContain(
+    "New: GocciaScript as a dependency · Several engines on one thread",
+  );
   expect(html).toContain('href="https://example.test/0.23.0"');
 });
 
@@ -143,5 +145,5 @@ test("without GitHub, the site names the release it was built with", () => {
   ).toBeNull();
   const html = renderToStaticMarkup(<LatestRelease release={null} />);
   expect(html).toContain('/releases/latest"');
-  expect(html).not.toContain("Version");
+  expect(html).not.toMatch(/Version|New:/);
 });
