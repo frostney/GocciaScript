@@ -4994,7 +4994,7 @@ threadvar
   { thread-owned: what holds of a Pascal class, whichever engine asks }
   HoistMaskCache: TClassMaskCache;
 const
-  HoistMaskClasses: array[0..6] of TClass = (
+  HoistMaskClasses: array[0..8] of TClass = (
     TGocciaVariableDeclaration,
     TGocciaDestructuringDeclaration,
     TGocciaClassDeclaration,

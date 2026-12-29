@@ -2455,7 +2455,7 @@ threadvar   { per thread: each one fills its own, so none reads a half-written e
   { thread-owned: what holds of a Pascal class, whichever engine asks }
   DeclMaskCache: TClassMaskCache;
 const
-  DeclMaskClasses: array[0..8] of TClass = (
+  DeclMaskClasses: array[0..9] of TClass = (
     TGocciaFunctionDeclaration,
     TGocciaExportFunctionDeclaration,
     TGocciaNamespaceDeclaration,
