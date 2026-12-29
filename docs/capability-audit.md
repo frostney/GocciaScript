@@ -11,7 +11,7 @@ the `AuditSink` property of `TGocciaEngine`; CLI hosts use
 - **The decision, not the outcome** — `allow` means that the operation was permitted, not that it then succeeded
 - **Two ways to receive it** — a Pascal callback on `TGocciaEngine.AuditSink`, or JSON Lines in a file with `--audit-log=<path>`
 - **A failed delivery ends the run** — a sink that raises or a log that cannot be written stops the script, and no `try`/`catch` in it can prevent that
-- **No URL details** — a network event names only the host, without credentials, path or query
+- **URLs in the log** — `net.fetch` names only the host, but `net.dispatch` holds the whole URL of an allowed request, path and query included, so treat a log as sensitive
 
 ## Event Contract
 

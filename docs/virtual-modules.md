@@ -17,7 +17,7 @@ support them.
 - **Modules without files** — a host gives a script modules under addresses of its own, such as `host:settings`, from a string, JSON, text or bytes
 - **Ordinary modules otherwise** — static and dynamic imports, import attributes, `import.meta` and the module cache work as they do for files
 - **Three places to define them** — `--module` and `--modules` on the command line, the `module` and `modules` keys of a config file, or `TGocciaEngine` from Pascal
-- **They win over files** — a virtual module takes precedence over an import map and a file of the same name, with a warning; a clash with a host or `goccia:` module is an error
+- **They win over files** — a virtual module takes precedence over an import map, and over a file of the same name with a warning; a clash with a host or `goccia:` module is an error
 - **The run's limits hold for them** — a manifest or module that is evaluated before the entry has the run's time, instruction, memory and stack limits
 
 ## Definition Schema
