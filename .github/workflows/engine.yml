@@ -272,6 +272,7 @@ jobs:
             build/*-test*
             build/engine/goccia.exe
             build/library/*goccia.*
+            build/library/faults/*goccia.*
 
   platform-test:
     name: JavaScript suite (${{ matrix.target }})
