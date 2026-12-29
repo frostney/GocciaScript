@@ -501,6 +501,23 @@ begin
   end;
 end;
 
+{ an import made while another is resolved leaves that one its type, and is judged by its own }
+procedure TypeOfAnInterruptedImport(Host: THost);
+const IMPORTS = 'globalThis.result = await import("../outside/%s", { with: { type: "text" } }).then(' +
+  '(m) => typeof m.default === "string" ? m.default.trim() : "evaluated", (e) => e.message);';
+begin
+  Host.Engine.Capabilities := TGocciaCapabilities.None.Allow(gcRead, Dir + 'outside');
+  Host.DuringAudit := 'project/imports-text.mjs';
+  Host.Run(UnicodeString(Format(IMPORTS, ['secret.mjs'])));
+  CheckEqual('loaded', Host.DuringAuditError, 'the text import made meanwhile');
+  CheckEqual('export const value = "secret";', Host.Global('result'), 'the text import of a module');
+  Host.DuringAudit := 'project/imports-cjs.mjs';
+  Host.Run(UnicodeString(Format(IMPORTS, ['text.cjs'])));
+  Check(Pos('Module "./lib/plain.cjs" is a CommonJS file', Host.DuringAuditError) > 0,
+    'an import without a type made while one with a type is resolved: ' + Host.DuringAuditError);
+  CheckEqual('module.exports = "text";', Host.Global('result'), 'the text import of a .cjs file');
+end;
+
 procedure RunCase(const Name: string; Test: TCase);
 var Host: THost;
 begin
@@ -529,8 +546,12 @@ begin
     WriteFile('project/manifest.mjs', 'import { value } from "@lib/answer.mjs"; ' +
       'export default { "host:from-manifest": { content: `export default ${value};` } };');
     WriteFile('outside/plain.cjs', 'module.exports = { w: 1 };');
+    WriteFile('outside/text.cjs', 'module.exports = "text";');
     WriteFile('project/lib/plain.cjs', 'export const v = 1;');
     WriteFile('project/imports-cjs.mjs', 'import "./lib/plain.cjs"; export default {};');
+    WriteFile('project/imports-text.mjs', 'import text from "./lib/note.txt" with { type: "text" }; ' +
+      'export default { "host:note": { content: `export default "${text}";` } };');
+    WriteFile('project/lib/note.txt', 'note');
     WriteFile('project/node_modules/cjs/package.json', '{"main":"./index.js"}');
     WriteFile('project/node_modules/cjs/index.js', 'module.exports = { v: 1 };');
     WriteFile('project/node_modules/cjs/index.gbc', 'never read');
@@ -580,6 +601,7 @@ begin
     RunCase('a script''s import while a config''s globals load is judged', ScriptImportDuringConfigLoad);
     RunCase('a script''s import while the host environment loads is judged', ScriptImportDuringHostEnvironment);
     RunCase('a mock replaces a CommonJS package and leaves the host''s resolver as it was', MockOfCommonJS);
+    RunCase('an import keeps its type when another is resolved meanwhile', TypeOfAnInterruptedImport);
   finally
     RemoveTempTree(Dir);
   end;

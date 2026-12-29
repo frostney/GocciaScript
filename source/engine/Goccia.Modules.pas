@@ -137,9 +137,11 @@ procedure DiscardWaitingImportsFrom(Mark: Int64);
 { the waiting imports as a list to put back once their jobs are dropped unrun: the caller roots it }
 function WaitingImportList: TValue;
 procedure PutBackWaitingImports(List: TValue);
-{ this thread's host module hook (nil: none) }
+{ this thread's host module hook (nil: none). StandInHook answers whether the module at a key takes the place of a file,
+  as a vi.mock does: an import of it loads it as one without a type does, whatever type the import names }
 procedure SetHostModuleHook(Hook: THostModuleHook; KeyHook: THostModuleKeyHook = nil;
-  NoSourceHook: THostModuleKeyHook = nil; SupportsFileFormats: Boolean = False);
+  NoSourceHook: THostModuleKeyHook = nil; SupportsFileFormats: Boolean = False;
+  StandInHook: THostModuleKeyHook = nil);
 { 16.2.1.10 HostGetImportMetaProperties / HostFinalizeImportMeta: the host fills a module's import.meta (made
   with a null prototype) once, given the module's address (a host file's canonical path, the base its relative
   imports resolve from) and its record's id (LoadRulesOf); nil leaves it empty }
@@ -289,9 +291,6 @@ function ResolvingSourcePhase: Boolean;
 { whether the request being resolved now names an import type (a with clause's type): a typed import loads the file as
   bytes, text or data, never as module code, so a .cjs file is refused only to an untyped one (ADR 0223) }
 function ResolvingTypedImport: Boolean;
-{ for the host's resolver: the request being resolved imports a module that takes the place of the file its type
-  describes, a vi.mock, so it loads as a request without a type does }
-procedure IgnoreImportType;
 { an entry module given as bytecode (a .gbc entry): Bytes load as the module keyed Path (its ArtifactModulePath)
   when RunModuleFile runs it; '' clears it }
 procedure SetProvidedArtifact(const Path, GbcPath: UnicodeString; const Bytes: RawByteString);
@@ -508,7 +507,7 @@ end;
 
 threadvar
   HostModules: THostModuleHook;
-  HostModuleKey, HostModuleWithoutSource: THostModuleKeyHook;
+  HostModuleKey, HostModuleWithoutSource, HostModuleStandsIn: THostModuleKeyHook;
   HostFileFormats: Boolean;
   HostResolve: THostResolveHook;
   { pre-engine: the file source (SetFileReadHook: a sandbox, an embedder), which a host may set before its engine exists }
@@ -884,11 +883,12 @@ begin
 end;
 
 procedure SetHostModuleHook(Hook: THostModuleHook; KeyHook, NoSourceHook: THostModuleKeyHook;
-  SupportsFileFormats: Boolean);
+  SupportsFileFormats: Boolean; StandInHook: THostModuleKeyHook);
 begin
   HostModules := Hook;
   HostModuleKey := KeyHook;
   HostModuleWithoutSource := NoSourceHook;
+  HostModuleStandsIn := StandInHook;
   HostFileFormats := SupportsFileFormats;
 end;
 
@@ -928,7 +928,8 @@ begin
 end;
 
 threadvar
-  { ResolvingTypedImport: ResolveRequest sets it while it resolves a request with an import type }
+  { ResolvingTypedImport: the request being resolved has an import type (ResolveRequest). The host may resolve another
+    one meanwhile, which has its own answer }
   TypedImportRequest: Boolean;
 
 { a resolution failure travels as its key: #0 and the message (LoadModule throws it) }
@@ -1145,7 +1146,7 @@ end;
 
 { a request key (ModuleRequestKey) resolved against its referrer: its specifier as written, with its import type }
 function ResolveRequest(const Req, Referrer: UnicodeString): TModuleAddress;
-var Spec, AType: UnicodeString;
+var Spec, AType: UnicodeString; Outer: Boolean; StandsIn: THostModuleKeyHook;
 begin
   { a key ModuleRequestParts cannot read, which neither a compile nor a verified bytecode file gives, is taken as a
     specifier with no type }
@@ -1160,15 +1161,20 @@ begin
     Result.Path := Spec;
     Exit;
   end;
-  if AType = '' then Exit(ResolvePath(Spec, Referrer));
-  TypedImportRequest := True;
+  Outer := TypedImportRequest;
+  TypedImportRequest := AType <> '';
   try
     Result := ResolvePath(Spec, Referrer);
-    { a type the engine does not load is refused whatever the module is }
-    if TypedImportRequest or not IsModuleType(AType) then Result.ModuleType := AType;
   finally
-    TypedImportRequest := False;
+    TypedImportRequest := Outer;
   end;
+  { a type the engine does not load is refused whatever the module is }
+  if Result.VirtualKey and IsModuleType(AType) then
+  begin
+    StandsIn := HostModuleStandsIn;
+    if Assigned(StandsIn) and StandsIn(Result.Path) then Exit;
+  end;
+  Result.ModuleType := AType;
 end;
 
 { Different extensions can select the same implicit data or text loader. }
@@ -1701,11 +1707,6 @@ end;
 function ResolvingTypedImport: Boolean;
 begin
   Result := TypedImportRequest;
-end;
-
-procedure IgnoreImportType;
-begin
-  TypedImportRequest := False;
 end;
 
 { request Req of M is evaluated (an eager or deferred import, a re-export), not only a source phase import }

@@ -3375,10 +3375,19 @@ begin
   if Result then ReleaseFallbackName(Key);
 end;
 
+{ a mock's exports are the module whatever type an import of it has: its source is the factory's code, not the JSON, text
+  or bytes the type names }
+function IsMockKey(const Key: UnicodeString): Boolean;
+var Mock: TMockModule;
+begin
+  Result := FindMock(Key, Mock);
+end;
+
 { this thread's host modules are asked for their keys and their code }
 procedure InstallHostModuleHook;
 begin
-  SetHostModuleHook(@HostModule, @IsHostModuleKey, @NativeModuleWithoutSource, IsObject(LoadHostModuleV));
+  SetHostModuleHook(@HostModule, @IsHostModuleKey, @NativeModuleWithoutSource, IsObject(LoadHostModuleV),
+    @IsMockKey);
 end;
 
 { whether an embedder may register Specifier (a native module or a provided one, What in the messages): a virtual
@@ -3957,16 +3966,6 @@ begin
       Result := -1;
     end;
   end;
-end;
-
-{ HostResolveSpec as the engine's resolve hook. A mock's exports are the module whatever type the import has: its source
-  is the factory's code, not the JSON, text or bytes the type names }
-function HostResolve(const Spec, Referrer: UnicodeString; out Resolved, RealPath: UnicodeString;
-  out VirtualKey: Boolean): Integer;
-var Mock: TMockModule;
-begin
-  Result := HostResolveSpec(Spec, Referrer, Resolved, RealPath, VirtualKey);
-  if (Result = 1) and VirtualKey and ResolvingTypedImport and FindMock(Resolved, Mock) then IgnoreImportType;
 end;
 
 { protoFrom(newTarget, default): 10.1.14 GetPrototypeFromConstructor for a host prelude's interface object (DOMException,
@@ -5117,7 +5116,7 @@ begin
       SharedV := RootAt(Base + 2);
       HostPermissionDenied(SharedV);
       ImportMetaInitHook := @HostInitImportMeta;
-      SetHostResolveHook(@HostResolve);
+      SetHostResolveHook(@HostResolveSpec);
     end;
     PopRoots(TempTop - Base);
     if not Result then Exit;
@@ -5188,7 +5187,7 @@ begin
       ImportMetaInitHook := @HostInitImportMeta;
       JSONExportsHook := @HostJSONExports;
       ModuleSpecifierHook := @HostModuleSpecifier;
-      SetHostResolveHook(@HostResolve);
+      SetHostResolveHook(@HostResolveSpec);
       HostIsWhole := True;
     end;
   end;
