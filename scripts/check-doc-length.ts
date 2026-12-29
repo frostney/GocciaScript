@@ -11,12 +11,21 @@
  * Written in GocciaScript-compatible style (arrow functions, const/let,
  * for...of, no var, strict equality) so it can be bootstrapped later.
  *
+ * With --base <rev>, a file the change grows since <rev> must also stay
+ * HEADROOM lines under its limit. Pull requests are checked that way, against
+ * their base, and main against the limit alone. Each pull request is checked
+ * on its own merge with main, so two that grow one file can each pass and still
+ * take it past its limit together; the headroom is what they share. Setting a
+ * file's limit to exactly its length would leave them none.
+ *
  * Usage:
  *   npx tsx scripts/check-doc-length.ts
+ *   npx tsx scripts/check-doc-length.ts --base HEAD      # what a commit grows (the pre-commit hook)
  *   npx tsx scripts/check-doc-length.ts --verbose
  *   DOC_LENGTH_LIMIT=600 npx tsx scripts/check-doc-length.ts
  */
 
+import { spawnSync } from "child_process";
 import { readFileSync } from "fs";
 import { join, relative, dirname } from "path";
 import { fileURLToPath } from "url";
@@ -28,6 +37,10 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..");
 const DEFAULT_LIMIT = parseInt(process.env.DOC_LENGTH_LIMIT ?? "800", 10);
 const VERBOSE = process.argv.includes("--verbose");
+// About the 95th percentile of how much one merged pull request grew one
+// document under docs/ in December 2026 (443 growths: median 3, 90th
+// percentile 23, 95th 40 lines).
+const HEADROOM = 40;
 // Generated history files are expected to grow past the human-doc line budget.
 const EXEMPT_FILES = new Set(["CHANGELOG.md"]);
 
@@ -50,9 +63,48 @@ const parseFileLimit = (content: string): number | null => {
   return null;
 };
 
+// ── Files the change grows ─────────────────────────────────────────────
+
+const parseBase = (args: string[]): string | null => {
+  const index = args.findIndex((a) => a === "--base" || a.startsWith("--base="));
+  if (index < 0) return null;
+  const base = args[index].startsWith("--base=") ? args[index].slice("--base=".length) : args[index + 1];
+  if (!base) {
+    console.error("--base needs a revision, such as HEAD or origin/main");
+    process.exit(2);
+  }
+  return base;
+};
+
+// The repo-relative paths whose line count went up since `base`: added lines
+// outnumber removed ones in git's count from `base` to the working tree. A
+// renamed file counts as new, so it is checked as grown.
+const grownSince = (base: string): Set<string> => {
+  const result = spawnSync("git", ["diff", "--numstat", "--no-renames", base, "--", "*.md", "*.mdx"], {
+    cwd: ROOT,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    console.error(`git diff against ${base} failed (exit ${result.status}): ${result.stderr.trim()}`);
+    process.exit(2);
+  }
+  const grown = new Set<string>();
+  for (const line of result.stdout.split("\n")) {
+    const [added, removed, path] = line.split("\t");
+    if (path && Number(added) > Number(removed)) grown.add(path);
+  }
+  return grown;
+};
+
 // ── Main ───────────────────────────────────────────────────────────────
 
 const main = (): void => {
+  const base = parseBase(process.argv.slice(2));
+  const grown = base === null ? new Set<string>() : grownSince(base);
+  // Failures in files the change grows, whose fix has to leave the headroom
+  let grownFailures = 0;
   const files = findMarkdownFiles(ROOT, ROOT);
   let failures = 0;
   let exemptCount = 0;
@@ -76,8 +128,14 @@ const main = (): void => {
 
     if (lineCount > fileLimit) {
       failures++;
+      if (grown.has(rel)) grownFailures++;
       results.push({ file: rel, lines: lineCount, limit: fileLimit });
       console.log(`  FAIL  ${rel}: ${lineCount} lines (limit ${fileLimit})`);
+    } else if (grown.has(rel) && lineCount > fileLimit - HEADROOM) {
+      failures++;
+      grownFailures++;
+      results.push({ file: rel, lines: lineCount, limit: fileLimit });
+      console.log(`  FAIL  ${rel}: grows to ${lineCount} lines, within ${HEADROOM} of its limit ${fileLimit}`);
     } else if (VERBOSE) {
       console.log(`  OK    ${rel}: ${lineCount}/${fileLimit}`);
     }
@@ -87,11 +145,18 @@ const main = (): void => {
   console.log(
     `\nDiscovered ${files.length} files; exempt ${exemptCount}; checked ${evaluatedCount}; default limit ${DEFAULT_LIMIT} lines.`,
   );
+  if (base !== null) {
+    console.log(`${grown.size} file(s) grow since ${base}; each must stay ${HEADROOM} lines under its limit.`);
+  }
 
   if (failures > 0) {
     console.log(`\n${failures} file(s) exceed their line limit.\n`);
     console.log("To fix: split large files into focused documents, or add a per-file override:");
     console.log("  <!-- doc-length-limit: 1200 -->\n");
+    if (grownFailures > 0) {
+      console.log(`A file this change grows keeps ${HEADROOM} lines under its limit, for the other open pull requests`);
+      console.log(`that grow it too: an override for it is at least its new length plus ${HEADROOM}.\n`);
+    }
     process.exit(1);
   } else {
     console.log("All files within limits.");
