@@ -59,8 +59,8 @@ const DATA_MODULES = [
   kind('rules.json', 'import("./rules.json")', 'module.version', json, '{ "version": }'),
   kind('rules.txt', 'import("./rules.txt")', 'module.content', plain),
   kind('rules.json5', 'import("./rules.json5")', 'module.version', json, '{ version: }'),
-  kind('rules.jsonl', 'import("./rules.jsonl")', 'module.default[0].version', json, '{ "version": }'),
-  kind('rules.csv', 'import("./rules.csv")', 'module.default[0].version', (version) => `version\n${version}\n`),
+  kind('rules.jsonl', 'import("./rules.jsonl")', 'module[0].version', json, '{ "version": }'),
+  kind('rules.csv', 'import("./rules.csv")', 'module[0].version', (version) => `version\n${version}\n`),
   kind('rules.toml', 'import("./rules.toml")', 'module.version', (version) => `version = "${version}"\n`, 'version = \n'),
   kind('rules.yaml', 'import("./rules.yaml")', 'module.version', (version) => `version: ${version}\n`, 'version: [\n'),
 ];
@@ -131,7 +131,7 @@ function checkModuleReload(command, directory, note = () => {}, tested = SOURCE_
       else if (code === 0 && printed === expected) resolve();
       else {
         reject(new Error(`${file} saved ${saves.length} times within one second: import() gave ` +
-          `${JSON.stringify(printed)}, not ${JSON.stringify(expected)} (exit ${code ?? signal})\n${stderr}`));
+          `${JSON.stringify(printed)}, not ${JSON.stringify(expected)} (exit ${code ?? signal})\n${stdout}${stderr}`));
       }
     });
   });

@@ -540,7 +540,8 @@ settled and the file newer loads it again
 new version, and an import that failed is retried. The old record is superseded rather than refilled, so what imported
 it keeps its bindings, and its exports stay in memory until the engine is destroyed
 ([#3951](https://github.com/frostney/GocciaScript/issues/3951)). Under `--deterministic` a sandbox stamps every file
-with the epoch, so nothing reloads.
+with the epoch, so nothing reloads. A data file that did not load leaves no record: each import reads it again,
+whatever its time.
 
 ### GocciaTestRunner
 
