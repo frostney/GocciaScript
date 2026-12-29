@@ -39,13 +39,25 @@ const SAVES = [
 // clock of two-second steps as well.
 const SAVED_AT = Math.floor(Date.now() / 2000) * 2 - 60;
 
-// A save is a rename, so the program sees the new text and its time at once.
+// How long a save waits for the program to close the file, in milliseconds.
+const RENAME_LIMIT = 2000;
+
+// A save is a rename, so the program sees the new text and its time at once. Windows refuses one while the program
+// has the file open, which it has for a moment at each import, so a refused rename is tried again.
 function save(directory, index) {
   const file = path.join(directory, 'rules.js');
   const time = SAVED_AT + (index + 1) / 10;
   fs.writeFileSync(`${file}.new`, SAVES[index][0]);
   fs.utimesSync(`${file}.new`, time, time);
-  fs.renameSync(`${file}.new`, file);
+  const stopAt = Date.now() + RENAME_LIMIT;
+  for (;;) {
+    try {
+      fs.renameSync(`${file}.new`, file);
+      return;
+    } catch (error) {
+      if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || Date.now() > stopAt) throw error;
+    }
+  }
 }
 
 // Runs [...command, the program] in the empty directory given and makes each save once the program has printed the
