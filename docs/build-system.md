@@ -386,6 +386,10 @@ Config keys mirror CLI option names (e.g. `--source-type` -> `"source-type"`, `-
 }
 ```
 
+- **A single value** is the nearest config's, `false`, `0` and `""` included, in every mode and through any number of `extends` levels.
+- **A list** such as `alias`, `global` or `globals` has the values of every config. Those of the base come first, so the child's win where both define the same name.
+- **An empty array** for `alias`, `global` or `globals` clears the values of the configs it extends.
+
 This is useful for test subdirectories that need specific flags. For example, `tests/language/asi/goccia.json` can enable ASI for all tests in that folder:
 
 ```json

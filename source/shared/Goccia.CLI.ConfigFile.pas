@@ -67,9 +67,11 @@ procedure RegisterConfigParser(const AExtension: string;
   AParser: TConfigParseFunc);
 
 { Apply configuration entries to the given options.
-  Each entry whose key matches an option long name or config name is applied.
+  An option whose long name or config name is a key takes the values that
+  EffectiveConfigEntries gives for it.
   Options that are already Present are skipped, so CLI options
-  parsed before this call naturally take precedence.
+  parsed before this call naturally take precedence. A flag's false leaves
+  it unset, so that a per-file config can still turn it on.
   Unknown keys are silently skipped (config files may contain
   keys for other subsystems).
   A removed option's key or a command-line-only key raises TCLIUsageError; a
@@ -78,6 +80,17 @@ procedure RegisterConfigParser(const AExtension: string;
   For repeatable options, values are accumulated even when Present. }
 procedure ApplyConfigEntries(const AEntries: TConfigEntryArray;
   const AOptions: TOptionArray);
+
+{ The entries that decide AOption, of AEntries in ParseConfigFile's order (a
+  config's own before those of the config it extends).
+  An option of a single value, a flag's false included, has one: the nearest
+  config's. A repeatable option has the values of every config, those of an
+  extended config first, so that a reader for which the last value wins takes
+  the nearest config's. A config that gives the option only empty values, such
+  as an empty array, clears it: the configs it extends add nothing, and the
+  result is empty when no nearer config gives a value either. }
+function EffectiveConfigEntries(const AEntries: TConfigEntryArray;
+  const AOption: TOptionBase): TConfigEntryArray;
 
 { The checks ApplyConfigEntries makes, without applying anything, plus the
   value check (CheckValue) of a TInt64Option. For per-file configs, which are read
@@ -88,11 +101,10 @@ procedure ValidateConfigEntries(const AEntries: TConfigEntryArray;
 
 { Parse a configuration file and return its entries without
   applying them.  Handles the "extends" key: if present, the
-  referenced base config is loaded first and its entries appear
-  before the current file's entries (so the child overrides the
-  parent).  The extends path is resolved relative to the config
-  file's directory.  Circular extends chains are detected and
-  raise an exception. }
+  entries of the config it names follow the current file's own, so
+  the first entry of a key is the nearest file's.  The extends path
+  is resolved relative to the config file's directory.  Circular
+  extends chains are detected and raise an exception. }
 function ParseConfigFile(const APath: string): TConfigEntryArray;
 
 { As ParseConfigFile, for a config whose text AContent the caller has read
@@ -495,16 +507,22 @@ begin
   Result := nil;
 end;
 
+{ Whether AEntry carries a value for AOption. }
+function IsValueEntryOf(const AEntry: TConfigEntry;
+  const AOption: TOptionBase): Boolean;
+begin
+  Result := IsValueEntry(AEntry) and
+    (((AOption.ConfigName <> '') and (AEntry.Key = AOption.ConfigName)) or
+     (AEntry.Key = AOption.LongName));
+end;
+
 function FindOptionConfigEntry(const AEntries: TConfigEntryArray;
   const AOption: TOptionBase; out AValue: string): Boolean;
 var
   I: Integer;
 begin
   for I := 0 to High(AEntries) do
-    if IsValueEntry(AEntries[I]) and
-       (((AOption.ConfigName <> '') and
-        (AEntries[I].Key = AOption.ConfigName)) or
-       (AEntries[I].Key = AOption.LongName)) then
+    if IsValueEntryOf(AEntries[I], AOption) then
     begin
       AValue := AEntries[I].Value;
       Exit(True);
@@ -639,57 +657,124 @@ begin
   end;
 end;
 
+function EffectiveConfigEntries(const AEntries: TConfigEntryArray;
+  const AOption: TOptionBase): TConfigEntryArray;
+var
+  Found: TConfigEntryArray;
+  FoundCount, FirstOfFile, NextFile, I, Count: Integer;
+  HasValue: Boolean;
+begin
+  Result := nil;
+  SetLength(Found, Length(AEntries));
+  FoundCount := 0;
+  for I := 0 to High(AEntries) do
+    if IsValueEntryOf(AEntries[I], AOption) then
+    begin
+      Found[FoundCount] := AEntries[I];
+      Inc(FoundCount);
+      if not (AOption is TRepeatableOption) then
+      begin
+        SetLength(Found, FoundCount);
+        Exit(Found);
+      end;
+    end;
+
+  { The nearest config's values go to the end of the result, those of the
+    config it extends before them, and so on until one clears the option. }
+  SetLength(Result, FoundCount);
+  Count := 0;
+  FirstOfFile := 0;
+  while FirstOfFile < FoundCount do
+  begin
+    HasValue := False;
+    NextFile := FirstOfFile;
+    while (NextFile < FoundCount) and
+      (Found[NextFile].SourcePath = Found[FirstOfFile].SourcePath) do
+    begin
+      HasValue := HasValue or (Found[NextFile].Value <> '');
+      Inc(NextFile);
+    end;
+    if not HasValue then
+      Break;
+    for I := NextFile - 1 downto FirstOfFile do
+      if Found[I].Value <> '' then
+      begin
+        Inc(Count);
+        Result[FoundCount - Count] := Found[I];
+      end;
+    FirstOfFile := NextFile;
+  end;
+  Result := Copy(Result, FoundCount - Count, Count);
+end;
+
+{ Whether ApplyConfigEntries may give AOption a config's value: a source of
+  higher priority, such as the command line, has not set it. A repeatable
+  option adds to the values it has, unless they are the command line's or it
+  was cleared. }
+function TakesConfigValue(const AOption: TOptionBase): Boolean;
+begin
+  Result := not AOption.Present or
+    ((AOption is TRepeatableOption) and not AOption.FromCommandLine and
+     (TRepeatableOption(AOption).Values.Count > 0));
+end;
+
+procedure ApplyConfigEntry(const AEntry: TConfigEntry;
+  const AOption: TOptionBase);
+begin
+  if AOption is TFlagOption then
+  begin
+    if AEntry.Value = 'true' then
+      AOption.Apply('');
+    Exit;
+  end;
+  try
+    AOption.Apply(AEntry.Value);
+  except
+    on E: TCLIUsageError do
+      raise;
+    on E: TParseError do
+      RaiseConfigValueError(AEntry, E);
+  end;
+end;
+
 procedure ApplyConfigEntries(const AEntries: TConfigEntryArray;
   const AOptions: TOptionArray);
 var
-  I: Integer;
+  Applied: TOptionArray;
+  Effective: TConfigEntryArray;
   Option: TOptionBase;
+  I, J: Integer;
+
+  { False the first time it is asked about an option. }
+  function AlreadyApplied(const AOption: TOptionBase): Boolean;
+  var
+    K: Integer;
+  begin
+    for K := 0 to High(Applied) do
+      if Applied[K] = AOption then
+        Exit(True);
+    SetLength(Applied, Length(Applied) + 1);
+    Applied[High(Applied)] := AOption;
+    Result := False;
+  end;
+
 begin
+  Applied := nil;
   for I := 0 to High(AEntries) do
   begin
     Option := FindOptionByName(AOptions, AEntries[I].Key);
-    if Option = nil then
-      Continue;
-    if not CheckConfigEntry(AEntries[I], Option) then
-      Continue;
     { An accepted object (a modules descriptor map) is read by its owner. }
-    if AEntries[I].Kind = cvkObject then
+    if (Option = nil) or not CheckConfigEntry(AEntries[I], Option) or
+       (AEntries[I].Kind = cvkObject) or AlreadyApplied(Option) or
+       not TakesConfigValue(Option) then
       Continue;
 
-    { Skip options already set by a higher-priority source (CLI or
-      a child config's explicit empty array).  Repeatable options
-      normally accumulate from config, but not when the CLI set
-      them or when the child config explicitly set an empty array
-      (Present with zero values). }
-    if Option.Present and
-       (not (Option is TRepeatableOption) or
-        Option.FromCommandLine or
-        (TRepeatableOption(Option).Values.Count = 0)) then
-      Continue;
-
-    { Empty-array sentinel: mark the option as present so the
-      explicit empty override is visible, but do not add a value. }
-    if (Option is TRepeatableOption) and
-       (AEntries[I].Value = '') then
-    begin
+    Effective := EffectiveConfigEntries(AEntries, Option);
+    for J := 0 to High(Effective) do
+      ApplyConfigEntry(Effective[J], Option);
+    { Cleared, by an empty array for one: present, without a value. }
+    if (Option is TRepeatableOption) and (Length(Effective) = 0) then
       Option.MarkPresent;
-      Continue;
-    end;
-
-    if Option is TFlagOption then
-    begin
-      if AEntries[I].Value = 'true' then
-        Option.Apply('');
-    end
-    else
-      try
-        Option.Apply(AEntries[I].Value);
-      except
-        on E: TCLIUsageError do
-          raise;
-        on E: TParseError do
-          RaiseConfigValueError(AEntries[I], E);
-      end;
   end;
 end;
 
@@ -781,15 +866,11 @@ begin
 
   BaseEntries := DoParseConfigFile(ExtendsPath, ADepth + 1);
 
-  { Merge: base entries first, then own entries (minus the extends key).
-    When applied, later entries for the same key win because
-    ApplyConfigEntries skips already-Present options.  However, since
-    we want the child to override the parent, child entries must come
-    first so they get applied first. }
+  { The child's own entries (minus the extends key), then the base's: the
+    first entry of a key is the nearest file's (EffectiveConfigEntries). }
   MergedLen := Length(OwnEntries) - 1 + Length(BaseEntries);
   SetLength(Result, MergedLen);
 
-  { Child entries first (skipping the extends key). }
   MergedLen := 0;
   for I := 0 to High(OwnEntries) do
     if I <> ExtendsIndex then
@@ -798,7 +879,6 @@ begin
       Inc(MergedLen);
     end;
 
-  { Then base entries (parent defaults, applied only if not overridden). }
   for I := 0 to High(BaseEntries) do
   begin
     Result[MergedLen] := BaseEntries[I];

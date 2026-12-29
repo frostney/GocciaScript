@@ -1308,42 +1308,14 @@ end;
 
 function TGocciaCLIApplication.ConfigNamedEntries(
   const AOption: TOptionBase): TConfigEntryArray;
-
-  { The root config entry that supplied AValue, so it carries the file that
-    declared it (a base config under `extends` keeps its own). }
-  procedure AddEntryFor(const AValue: string);
-  var
-    I: Integer;
-  begin
-    for I := 0 to High(FRootConfigEntries) do
-      if ((FRootConfigEntries[I].Key = AOption.LongName) or
-          ((AOption.ConfigName <> '') and
-           (FRootConfigEntries[I].Key = AOption.ConfigName))) and
-         (FRootConfigEntries[I].Value = AValue) then
-      begin
-        SetLength(Result, Length(Result) + 1);
-        Result[High(Result)] := FRootConfigEntries[I];
-        Exit;
-      end;
-  end;
-
-var
-  I: Integer;
 begin
   Result := nil;
-  if (not AOption.Present) or AOption.FromCommandLine then
+  if (not AOption.Present) or AOption.FromCommandLine or
+     ((AOption is TStringOption) and (TStringOption(AOption).Value = '')) then
     Exit;
-  { Walk the values the option holds, not the raw entries, so precedence
-    across `extends` (an empty array resetting a base's list) is the one
-    ApplyConfigEntries already settled. }
-  if AOption is TRepeatableOption then
-  begin
-    for I := 0 to TRepeatableOption(AOption).Values.Count - 1 do
-      AddEntryFor(TRepeatableOption(AOption).Values[I]);
-  end
-  else if (AOption is TStringOption) and
-          (TStringOption(AOption).Value <> '') then
-    AddEntryFor(TStringOption(AOption).Value);
+  { The entries whose values ApplyConfigEntries gave the option; each carries
+    the file that declared it (a base config under `extends` keeps its own). }
+  Result := EffectiveConfigEntries(FRootConfigEntries, AOption);
 end;
 
 procedure TGocciaCLIApplication.EmitApplicationAudit(
