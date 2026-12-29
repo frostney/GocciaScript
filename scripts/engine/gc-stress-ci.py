@@ -65,7 +65,7 @@ def run_regress(goccia):
                 bad.append("TIMEOUT regress %s (%d KB)" % (name, kb))
                 break
             last = [l for l in proc.stdout.splitlines() if l.strip()][-1:] or [""]
-            if last[0].strip() != "ok":
+            if last[0].strip() != "ok" or proc.returncode != 0:
                 bad.append("BAD regress %s (%d KB): exit %d, %s" % (name, kb, proc.returncode,
                                                                    (last[0] or proc.stderr.strip()[-200:])[:200]))
                 break

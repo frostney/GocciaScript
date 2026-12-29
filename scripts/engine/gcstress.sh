@@ -37,7 +37,7 @@ regress() {
     rc=$(echo "$r" | sed -n 's/^__rc=//p'); r=$(echo "$r" | grep -av '^__rc=' | grep -av '^\s*$' | tail -1)
     # a timeout is not a failure, but it hides the sizes after it: say so, so it is rerun rather than written off
     [ "$rc" = 124 ] && { echo "TIMEOUT regress-$n ($kb KB): rerun it at 16, 64 and 128 KB"; return; }
-    [ "$r" = "ok" ] || { echo "BAD regress-$n ($kb KB): $(echo "$r" | cut -c1-120)"; return; }
+    [ "$r" = "ok" ] && [ "$rc" = 0 ] || { echo "BAD regress-$n ($kb KB): exit $rc, $(echo "$r" | cut -c1-120)"; return; }
   done
   echo "OK regress-$n"
 }

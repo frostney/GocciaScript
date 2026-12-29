@@ -50,8 +50,8 @@ STEP
 # the result, as scripts/engine/gcstress.sh reads it.
 step "An await whose PromiseResolve throws, under small nurseries with heap verification" <<'STEP'
 for kb in 16 64; do
-  out=$(GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/await-resolve-throws-moves.js)
-  test "$(printf '%s\n' "$out" | tail -1)" = ok
+  scripts/engine/ci/prints-ok.sh env GOCCIA_NURSERY_KB=$kb \
+    build/engine/goccia --gc-verify scripts/engine/regress/await-resolve-throws-moves.js
 done
 STEP
 
@@ -65,12 +65,12 @@ STEP
 # verification stops the run when a push kept the mark, which would hide the frames below from a collection.
 step "A collection clears only registers no instruction reads again, in every tier" <<'STEP'
 for tiers in "GOCCIA_JIT=0" "GOCCIA_JIT_HOT=1 GOCCIA_OPT=0" "GOCCIA_JIT_HOT=1"; do
-  out=$(env $tiers build/engine/goccia --gc-stress scripts/engine/regress/live-registers-across-collections.js)
-  test "$(printf '%s\n' "$out" | tail -1)" = ok
+  scripts/engine/ci/prints-ok.sh env $tiers \
+    build/engine/goccia --gc-stress scripts/engine/regress/live-registers-across-collections.js
   out=$(env $tiers build/engine/goccia --test --gc-stress tests/built-ins/Goccia/gc/dropped-value/native-call-arguments.js)
   printf '%s\n' "$out" | grep -q '"passed":2,"failed":0,'
-  out=$(env $tiers GOCCIA_NURSERY_KB=16 build/engine/goccia --gc-verify scripts/engine/regress/cleared-frame-marks.js)
-  test "$(printf '%s\n' "$out" | tail -1)" = ok
+  scripts/engine/ci/prints-ok.sh env $tiers GOCCIA_NURSERY_KB=16 \
+    build/engine/goccia --gc-verify scripts/engine/regress/cleared-frame-marks.js
 done
 STEP
 
@@ -80,8 +80,8 @@ STEP
 # prints ok last, or bad and the count of mismatches.
 step "Strings built in a buffer with room at both ends match a model under heap verification" <<'STEP'
 for jit in GOCCIA_JIT=0 GOCCIA_JIT_HOT=1; do
-  out=$(env $jit GOCCIA_NURSERY_KB=16 build/engine/goccia --gc-verify scripts/engine/regress/string-buffer-ends.js)
-  test "$(printf '%s\n' "$out" | tail -1)" = ok
+  scripts/engine/ci/prints-ok.sh env $jit GOCCIA_NURSERY_KB=16 \
+    build/engine/goccia --gc-verify scripts/engine/regress/string-buffer-ends.js
 done
 STEP
 
