@@ -4248,10 +4248,10 @@ begin
   {$IFDEF MSWINDOWS}
   Abs := StringReplace(Abs, '\', '/', [rfReplaceAll]);
   if (Length(Abs) >= 2) and (Abs[1] = '/') and (Abs[2] = '/') then Exit(FILE_URL_SCHEME + PercentEncodePath(Abs));
-  Result := FILE_URL_SCHEME + '///' + PercentEncodePath(Abs);
-  {$ELSE}
-  Result := FILE_URL_SCHEME + '//' + PercentEncodePath(Abs);
   {$ENDIF}
+  { a path that starts with a drive: file:///C:/x }
+  if (Abs <> '') and (Abs[1] <> '/') then Abs := '/' + Abs;
+  Result := FILE_URL_SCHEME + '//' + PercentEncodePath(Abs);
 end;
 
 const
