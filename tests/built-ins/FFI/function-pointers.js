@@ -1,0 +1,181 @@
+describe("FFI function pointers", () => {
+  const lib = FFI.open("./fixtures/ffi/libfixture" + FFI.suffix);
+  const Binary = FFI.callback({ args: ["i32", "i32"], returns: "i32" });
+  const Describe = FFI.callback({ args: [], returns: "utf8string" });
+  const Point = FFI.struct({ x: "f64", y: "f64" });
+  const AddPoints = FFI.callback({ args: [Point, Point], returns: Point });
+  const Operations = FFI.struct({
+    version: "i32",
+    add: Binary,
+    multiply: Binary,
+    describe: Describe,
+    addPoints: AddPoints,
+    missing: Binary,
+  });
+  const getOperation = lib.bind("ffi_get_operation", { args: ["utf8string"], returns: Binary });
+  const apply = lib.bind("ffi_apply_operation", { args: [Binary, "i32", "i32"], returns: "i32" });
+
+  afterAll(() => lib.close());
+
+  test("a function pointer C returns is a function, and a null one null", () => {
+    const add = getOperation("add");
+    expect(typeof add).toBe("function");
+    expect(add(40, 2)).toBe(42);
+    expect(getOperation("multiply")(6, 7)).toBe(42);
+    expect(getOperation("divide")).toBe(null);
+  });
+
+  test("it is a function with a length, an address and Function's methods", () => {
+    const add = getOperation("add");
+    expect(add).toBeInstanceOf(Function);
+    expect(add.length).toBe(2);
+    expect(add.name).toBe("");
+    expect(add.call(null, 1, 2)).toBe(3);
+    expect(add.bind(null, 40)(2)).toBe(42);
+    expect([1, 2, 3].map((value) => add(value, 1))).toEqual([2, 3, 4]);
+    const Holder = FFI.struct({ pointer: "pointer" });
+    expect(Holder.create({ pointer: add }).pointer.address).toBe(add.address);
+    const { get } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(add), "address");
+    expect(() => get.call(() => 0)).toThrow(TypeError);
+    expect(() => get.call(lib.bind("add_i32", { args: ["i32", "i32"], returns: "i32" }))).toThrow(TypeError);
+  });
+
+  test("the same pointer gives the same function", () => {
+    expect(getOperation("add")).toBe(getOperation("add"));
+    expect(getOperation("add")).not.toBe(getOperation("multiply"));
+    const Other = FFI.callback({ args: ["i32", "i32"], returns: "u32" });
+    const asOther = Other.at(lib.bind("ffi_identity_pointer", { args: ["pointer"], returns: "pointer" })(getOperation("add")));
+    expect(asOther).not.toBe(getOperation("add"));
+    expect(asOther(-1, 0)).toBe(4294967295);
+  });
+
+  test("calls through a table of functions behind a pointer", () => {
+    const table = Operations.at(lib.bind("ffi_get_operations", { args: [], returns: "pointer" })());
+    expect(table.version).toBe(3);
+    expect(table.add(40, 2)).toBe(42);
+    expect(table.multiply(6, 7)).toBe(42);
+    expect(table.describe()).toBe("integer operations");
+    expect(table.addPoints(Point.create({ x: 1, y: 2 }), Point.create({ x: 3, y: 4 })).y).toBe(6);
+    expect(table.missing).toBe(null);
+    expect(table.add).toBe(getOperation("add"));
+  });
+
+  test("calls through a table C returns by value", () => {
+    const table = lib.bind("ffi_copy_operations", { args: [], returns: Operations })();
+    expect(table.add(40, 2)).toBe(42);
+    expect(table.missing).toBe(null);
+  });
+
+  test("checks the arguments as a bound function does", () => {
+    const add = getOperation("add");
+    expect(() => add(1)).toThrow(TypeError);
+    expect(() => add(1, "2")).toThrow(TypeError);
+    expect(() => add(1, 2 ** 31)).toThrow(RangeError);
+  });
+
+  test("goes back to C as itself, where its own type or a pointer is expected", () => {
+    expect(apply(getOperation("add"), 40, 2)).toBe(42);
+    const isNull = lib.bind("is_null", { args: ["pointer"], returns: "i32" });
+    expect(isNull(getOperation("add"))).toBe(0);
+    const identity = lib.bind("ffi_identity_pointer", { args: ["pointer"], returns: "pointer" });
+    expect(identity(getOperation("add")).address).toBe(getOperation("add").address);
+    // A function of another type is a JavaScript function like any other.
+    const Unary = FFI.callback({ args: ["i32"], returns: "i32" });
+    const call = lib.bind("ffi_v2_call_i32_callback", { args: [Unary, "i32"], returns: "i32" });
+    expect(call(Unary.at(lib.symbol("negate_i32")), 5)).toBe(-5);
+    expect(() => call(getOperation("add"), 5)).toThrow(TypeError);
+  });
+
+  test("a callback receives one as an argument, with a structure C owns", () => {
+    const Node = FFI.struct({ id: "i32", tag: FFI.array("u8", 4), point: Point });
+    const Visit = FFI.callback({ args: [Binary, "pointer"], returns: "i32" });
+    const visit = lib.bind("ffi_visit", { args: [Visit, "pointer"], returns: "i32" });
+    const nodes = lib.bind("ffi_make_nodes", { args: ["i32"], returns: "pointer" })(3);
+    try {
+      expect(visit((operation, node) => operation(Node.at(node).id, 41), nodes)).toBe(42);
+      const third = nodes.offset(2 * lib.bind("ffi_node_size", { args: [], returns: "i32" })());
+      expect(visit((operation, node) => (operation === null ? Node.at(node).id : -1), third)).toBe(3);
+    } finally {
+      lib.bind("ffi_free", { args: ["pointer"], returns: "void" })(nodes);
+    }
+  });
+
+  test("a callback returns one", () => {
+    const Choose = FFI.callback({ args: ["i32"], returns: Binary });
+    const handle = Choose.create((which) => getOperation(which === 0 ? "add" : "multiply"));
+    try {
+      const choose = FFI.struct({ choose: Choose }).create({ choose: handle }).choose;
+      expect(choose(0)(40, 2)).toBe(42);
+      expect(choose(1)(6, 7)).toBe(42);
+    } finally {
+      handle.close();
+    }
+  });
+
+  test("script fills in a table for C to call through", () => {
+    const run = lib.bind("ffi_run_operations", { args: ["pointer", "i32"], returns: "i32" });
+    const mine = Binary.create((left, right) => left * 10 + right);
+    try {
+      expect(run(Operations.create({ add: getOperation("add"), multiply: mine }), 4)).toBe(52);
+    } finally {
+      mine.close();
+    }
+    expect(() => Operations.create({ add: () => 0 })).toThrow(TypeError);
+    expect(() => Operations.create({ describe: getOperation("add") })).toThrow(TypeError);
+  });
+
+  test("a handle read back from a field is callable until it closes", () => {
+    const Holder = FFI.struct({ operation: Binary });
+    const handle = Binary.create((left, right) => left - right);
+    const holder = Holder.create({ operation: handle });
+    const { operation } = holder;
+    try {
+      expect(operation(44, 2)).toBe(42);
+      expect(() => Binary.at(FFI.struct({ p: "pointer" }).create({ p: handle }).p)(1, "x")).toThrow(TypeError);
+    } finally {
+      handle.close();
+    }
+    expect(() => operation(1, 2)).toThrow(TypeError);
+    expect(() => apply(operation, 1, 2)).toThrow(TypeError);
+    expect(() => Holder.create({ operation })).toThrow(TypeError);
+  });
+
+  test("an error a callback throws passes through the function pointer that led to it", () => {
+    const handle = Binary.create(() => {
+      throw new RangeError("from script");
+    });
+    try {
+      const { operation } = FFI.struct({ operation: Binary }).create({ operation: handle });
+      expect(() => operation(1, 2)).toThrow("from script");
+    } finally {
+      handle.close();
+    }
+  });
+
+  test("is refused once its library is closed", () => {
+    const other = FFI.open("./fixtures/ffi/libfixture" + FFI.suffix);
+    const add = other.bind("ffi_get_operation", { args: ["utf8string"], returns: Binary })("add");
+    const table = Operations.at(other.bind("ffi_get_operations", { args: [], returns: "pointer" })());
+    const { multiply } = table;
+    expect(add(1, 2)).toBe(3);
+    other.close();
+    expect(() => add(1, 2)).toThrow(TypeError);
+    expect(() => multiply(1, 2)).toThrow(TypeError);
+    expect(() => table.add).toThrow(TypeError);
+    expect(() => add.address).toThrow(TypeError);
+    expect(() => apply(add, 1, 2)).toThrow(TypeError);
+    // The same code through a library that is open.
+    expect(getOperation("add")(1, 2)).toBe(3);
+  });
+
+  test("keeps many function pointers apart", () => {
+    const memory = lib.bind("ffi_allocate_bytes", { args: ["u32"], returns: "pointer" })(4096);
+    const functions = Array.from({ length: 200 }, (_, i) => Binary.at(memory.offset(i * 16)));
+    Goccia.gc();
+    functions.forEach((each, i) => {
+      expect(each.address).toBe(memory.address + i * 16);
+      expect(Binary.at(memory.offset(i * 16))).toBe(each);
+    });
+    lib.bind("ffi_free", { args: ["pointer"], returns: "void" })(memory);
+  });
+});

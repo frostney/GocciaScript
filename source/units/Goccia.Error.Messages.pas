@@ -396,7 +396,19 @@ const
 
   // FFI errors
   SErrorFFIFuncArgCount = 'FFI function %s expects %d arguments, got %d';
-  SErrorFFIArgMustBeBufferOrNull = 'FFI argument %d must be an ArrayBuffer, TypedArray, FFIPointer, or null';
+  // Where a value the FFI refuses was going, inside the two errors below.
+  SErrorFFIPlaceArgument = 'function %s: argument %d';
+  SErrorFFIPlaceField = 'field %s';
+  SErrorFFIPlaceElement = 'array element %d';
+  SErrorFFIPlaceCallbackResult = 'callback result';
+  SErrorFFIPlaceMemory = 'pointer write';
+  SErrorFFIPlaceOffset = 'memory offset';
+  // place, type name, what the type takes, what it was given
+  SErrorFFINumber = 'FFI %s (%s) must be %s, got %s';
+  SErrorFFIExpectedInteger = 'an integer from %d to %d';
+  SErrorFFIExpectedBigInt = 'a BigInt from %s to %s or a safe integer';
+  SErrorFFIExpectedNumber = 'a number';
+  SErrorFFIMustBePointer = 'FFI %s must be an ArrayBuffer, TypedArray, FFI value, FFIPointer, or null';
   SErrorFFIExternalPointerField = 'A pointer field cannot hold the address of an ArrayBuffer over an embedder''s bytes';
   SErrorFFIBindRequiresNameAndSig = 'bind requires a function name and a signature object';
   SErrorFFIBindSigObject = 'bind second argument must be a signature object { args: [...], returns: "..." }';
@@ -440,7 +452,7 @@ const
   SErrorFFITypeCannotCreateValue = 'Only aggregate and callback FFI types can create values';
   SErrorFFIAggregateFieldValue = 'FFI aggregate field requires a matching aggregate value';
   SErrorFFIAggregateFieldType = 'FFI aggregate field type does not match';
-  SErrorFFICallbackFieldHandle = 'FFI callback fields require a persistent callback handle';
+  SErrorFFICallbackFieldHandle = 'FFI callback fields require a persistent callback handle, a function pointer of that type, or null';
   SErrorFFICallbackFieldType = 'FFI callback field type does not match';
   SErrorFFIPointerFieldValue = 'FFI pointer field requires an FFIPointer or null';
   SErrorFFIVoidAggregateStorage = 'void cannot be stored in an FFI aggregate';
@@ -454,7 +466,7 @@ const
   SErrorFFIVariadicTailRequired = 'Variadic FFI function %s requires one FFI.varargs(types, values) tail argument';
   SErrorFFIVariadicArgumentLimit = 'FFI function %s exceeds the maximum of %d total arguments';
   SErrorFFICallbackAggregateReturn = 'FFI callback returned the wrong aggregate type';
-  SErrorFFICallbackHandleReturn = 'FFI callback return requires an FFICallback handle';
+  SErrorFFICallbackHandleReturn = 'FFI callback return requires an FFICallback handle or a function pointer of that type';
   SErrorFFICallbackReturnType = 'FFI callback return type does not match signature';
   SErrorFFICallbackPointerReturn = 'FFI callback pointer return requires FFIPointer or null';
   SErrorFFICallbackUTF8StringReturn = 'FFI callback cannot return utf8string';
@@ -773,8 +785,18 @@ const
   SErrorIteratorHelperExecuting = 'Iterator helper is already executing';
 
   // FFIPointer errors
-  SErrorFFIPointerRequiresFFIPointer = 'FFIPointer.%s requires an FFIPointer';
+  SErrorFFIPointerRequiresFFIPointer = '%s requires an FFIPointer';
   SErrorFFIPointerLibraryClosed = 'Cannot use an FFI pointer from a closed library';
+  SErrorFFINullPointerAccess = '%s cannot use a null FFIPointer';
+  SErrorFFIOffsetOutsideMemory = 'FFI memory offset leads outside the address space';
+  SErrorFFIReadStringIndex = 'FFIPointer.read of a utf8string reads the text at the pointer and takes no index; read a "pointer" at the index first';
+  SErrorFFIWriteString = 'FFIPointer.write cannot write a utf8string; copy its encoded bytes with copyFrom';
+  SErrorFFICopyBytes = '%s requires an ArrayBuffer, TypedArray, or FFI aggregate value';
+  SErrorFFICopyDetached = '%s cannot use a detached or out-of-bounds buffer';
+  SErrorFFICopyImmutable = '%s cannot write to an immutable ArrayBuffer';
+  SErrorFFITypeCannotView = 'Only aggregate and callback FFI types can be used at a pointer';
+  SErrorFFICallbackAtIndex = 'An FFI callback type''s at() takes a pointer to code and no index';
+  SErrorFFIFunctionPointerReceiver = 'address requires an FFI function pointer';
 
   // Performance errors
   SErrorPerformanceIncompatibleReceiver = 'Method Performance called on incompatible receiver';

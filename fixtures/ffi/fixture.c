@@ -1062,3 +1062,185 @@ double ffi_variadic_spilled(
   va_end(args);
   return parts;
 }
+
+// -- 64-bit integers --------------------------------------------------------
+
+int64_t ffi_identity_i64(int64_t value) {
+  return value;
+}
+
+uint64_t ffi_identity_u64(uint64_t value) {
+  return value;
+}
+
+typedef int64_t (*ffi_i64_callback)(int64_t value, uint64_t limit);
+
+int64_t ffi_call_i64_callback(
+  ffi_i64_callback callback,
+  int64_t value,
+  uint64_t limit
+) {
+  return callback(value, limit);
+}
+
+uint64_t ffi_variadic_last_u64(int32_t count, ...) {
+  va_list args;
+  uint64_t last = 0;
+  va_start(args, count);
+  for (int32_t i = 0; i < count; i++) last = va_arg(args, uint64_t);
+  va_end(args);
+  return last;
+}
+
+// -- Native memory and function pointers --------------------------------------
+//
+// The test runner runs files at once in one process, which share this
+// library's variables. What a test writes is therefore memory it allocated
+// here, and the variables below are never written.
+
+typedef int32_t (*ffi_binary_operation)(int32_t left, int32_t right);
+
+typedef struct ffi_node {
+  int32_t id;
+  uint8_t tag[4];
+  ffi_v2_point point;
+  const char* name;
+  struct ffi_node* next;
+  ffi_binary_operation combine;
+} ffi_node;
+
+static const char* const ffi_node_names[] = { "first", "zw\xc3\xb6lf", "third", NULL };
+
+static int32_t ffi_operation_add(int32_t left, int32_t right) {
+  return left + right;
+}
+
+static int32_t ffi_operation_multiply(int32_t left, int32_t right) {
+  return left * right;
+}
+
+// A linked list of count nodes in one block, for the caller to free.
+ffi_node* ffi_make_nodes(int32_t count) {
+  ffi_node* nodes = (ffi_node*)calloc((size_t)count, sizeof(ffi_node));
+  for (int32_t i = 0; i < count; i++) {
+    nodes[i].id = i + 1;
+    nodes[i].tag[0] = (uint8_t)(0xA0 + i);
+    nodes[i].point.x = i + 0.5;
+    nodes[i].point.y = -i;
+    nodes[i].name = ffi_node_names[i % 3];
+    nodes[i].next = i + 1 < count ? &nodes[i + 1] : NULL;
+    nodes[i].combine = i % 3 == 0 ? ffi_operation_add
+      : i % 3 == 1 ? ffi_operation_multiply : NULL;
+  }
+  return nodes;
+}
+
+int32_t ffi_node_size(void) {
+  return (int32_t)sizeof(ffi_node);
+}
+
+int32_t ffi_sum_node_ids(const ffi_node* node) {
+  int32_t sum = 0;
+  for (; node; node = node->next) sum += node->id;
+  return sum;
+}
+
+int32_t ffi_combine_node(const ffi_node* node, int32_t left, int32_t right) {
+  return node->combine ? node->combine(left, right) : -1;
+}
+
+// Out-parameter: 0 and *found set, or 1 and *found left alone.
+int32_t ffi_find_node(ffi_node* node, int32_t id, ffi_node** found) {
+  for (; node; node = node->next)
+    if (node->id == id) {
+      *found = node;
+      return 0;
+    }
+  return 1;
+}
+
+void* ffi_allocate_bytes(uint32_t size) {
+  uint8_t* bytes = (uint8_t*)malloc(size);
+  for (uint32_t i = 0; i < size; i++) bytes[i] = (uint8_t)i;
+  return bytes;
+}
+
+void ffi_free(void* memory) {
+  free(memory);
+}
+
+const char* const* ffi_get_names(void) {
+  return ffi_node_names;
+}
+
+void* ffi_identity_pointer(void* pointer) {
+  return pointer;
+}
+
+// (void*)-1, what mmap and dlsym's RTLD_NEXT use: no Number holds it exactly.
+void* ffi_get_highest_pointer(void) {
+  return (void*)(intptr_t)-1;
+}
+
+int32_t ffi_is_highest_pointer(void* pointer) {
+  return pointer == (void*)(intptr_t)-1;
+}
+
+typedef struct {
+  int32_t version;
+  ffi_binary_operation add;
+  ffi_binary_operation multiply;
+  const char* (*describe)(void);
+  ffi_v2_point (*add_points)(ffi_v2_point left, ffi_v2_point right);
+  ffi_binary_operation missing;
+} ffi_operations;
+
+static const char* ffi_describe_operations(void) {
+  return "integer operations";
+}
+
+static const ffi_operations ffi_operation_table = {
+  3,
+  ffi_operation_add,
+  ffi_operation_multiply,
+  ffi_describe_operations,
+  ffi_v2_add_points,
+  NULL
+};
+
+const ffi_operations* ffi_get_operations(void) {
+  return &ffi_operation_table;
+}
+
+ffi_operations ffi_copy_operations(void) {
+  return ffi_operation_table;
+}
+
+ffi_binary_operation ffi_get_operation(const char* name) {
+  if (strcmp(name, "add") == 0) return ffi_operation_add;
+  if (strcmp(name, "multiply") == 0) return ffi_operation_multiply;
+  return NULL;
+}
+
+int32_t ffi_apply_operation(
+  ffi_binary_operation operation,
+  int32_t left,
+  int32_t right
+) {
+  return operation(left, right);
+}
+
+// C hands script a function of its own and a structure it owns.
+typedef int32_t (*ffi_visit_callback)(
+  ffi_binary_operation operation,
+  ffi_node* node
+);
+
+int32_t ffi_visit(ffi_visit_callback callback, ffi_node* node) {
+  return callback(node->combine, node);
+}
+
+// A plugin interface: script fills the table in, C calls through it.
+int32_t ffi_run_operations(const ffi_operations* table, int32_t value) {
+  return table->multiply(table->add(value, 1), 2);
+}

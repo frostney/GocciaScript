@@ -194,6 +194,14 @@ _Avoid_: Immediate unload, delayed close.
 A compositional FFI type descriptor for a structure, union, or fixed-length array. Aggregate types may nest and may appear in native by-value argument and return positions.
 _Avoid_: Buffer layout when the value participates in native ABI marshalling.
 
+**FFI view**:
+An FFI aggregate value over native memory rather than an `ArrayBuffer`, made by a type's `at`; every field access goes through its pointer.
+_Avoid_: Live struct, external buffer, copy.
+
+**FFI function pointer**:
+A callable made of a native code address and an FFI callback type, called with that type's signature.
+_Avoid_: Raw callback pointer, bound function (one `library.bind` made).
+
 **Fetch transport**:
 An embedder-supplied answerer for an engine's `fetch` requests, used in place of the network once `fetch` has made its own URL, capability and method decisions. See [Embedding](docs/embedding.md#fetch-transport).
 _Avoid_: HTTP client, network mock, proxy.
