@@ -44,7 +44,7 @@ trap 'rm -rf "$work"' EXIT
 archive="binaryen-${binaryen_version}-${binaryen_host}.tar.gz"
 url="https://github.com/WebAssembly/binaryen/releases/download/${binaryen_version}/${archive}"
 
-curl -fsSL --retry 3 -o "$work/$archive" "$url"
+curl -fsSL --retry 3 --retry-all-errors -o "$work/$archive" "$url"
 actual=$(sha256 "$work/$archive")
 if [ "$actual" != "$binaryen_sha256" ]; then
   echo "::error::$archive SHA-256 mismatch: expected $binaryen_sha256, got $actual" >&2

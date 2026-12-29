@@ -54,11 +54,11 @@ lwpt build --list           # Name every entry
 
 `lwpt.toml` has an entry (`[build.<name>]`) for each program. A build without names builds each entry except those with `default = false`: the recorders below, the fault-injection, fuzzing and layout variants, the Win32 exception probes and the WebAssembly programs. Name one to build it.
 
-Each application embeds the engine's JavaScript preludes compiled. lwpt builds `<name>-recorder` first, the program for this machine without them; `scripts/hooks/prelude-snapshot.pas` runs it once and writes the include `<name>` compiles in.
+Each application embeds the engine's JavaScript preludes compiled. lwpt builds `<name>-recorder` first, the program for this machine without them; `scripts/hooks/prelude-snapshot.pas` runs it once and writes the include `<name>` compiles in. The variants of a program, such as `<name>-faults`, share its recorder and its include, and one `lwpt build` can name them together.
 
 ### What a Build Writes First
 
-Four scripts run before every build (`[prebuild]`) and every test run (`[pretest]`):
+Five scripts run before every build (`[prebuild]`), and all but the last before every test run (`[pretest]`):
 
 | Script | What it does |
 |--------|--------------|
@@ -66,6 +66,7 @@ Four scripts run before every build (`[prebuild]`) and every test run (`[pretest
 | `scripts/generate-preludes.pas` | Brings each prelude's [committed include](adding-built-in-types.md#a-new-prelude-file) in `source/generated` up to date |
 | `scripts/hooks/version-include.pas` | Writes git's version, the commit and the date to `build/generated/Goccia.Version.Generated.inc` |
 | `scripts/hooks/test262-corrections.pas` | Brings the test262 corrections in `source/generated/Goccia.Test262Corrections.inc`, which is committed, up to date |
+| `scripts/library/generate-interface.pas` | Brings the [library interface's](contributing/library-interface.md) committed files up to date |
 
 `build/generated` comes before `source/generated` on the include path, so this repository's programs carry the version from git, and a project that compiles the engine from source gets the committed include with the last release's version. The date is today's, or `GOCCIA_BUILD_DATE` (`yyyy-mm-dd`) when it is set.
 
@@ -613,7 +614,7 @@ scripts/library/library-test.sh            # use it from C; needs cc, or the com
 - **The JIT.** `goccia_uses_jit` says whether an engine has it. The JIT exists for Linux x64 only ([Baseline JIT](bytecode-vm.md#baseline-jit)), and there it is on in a program that is linked with the library, for one thread at a time, and off after `dlopen` ([#3514](https://github.com/frostney/GocciaScript/issues/3514)).
 - **The C test.** `library-test.sh` compiles [`library-test.c`](../scripts/library/library-test.c) twice, once linked with the library and once loading it with `dlopen` or `LoadLibrary`, and runs both. Each prints whether the JIT is on. The first failed check ends the run with status 1 and says what was expected. Given an engine program (`library-test.sh build/engine/goccia`), it also checks that the program computes the same numbers.
 - **To add a case,** write a function in `library-test.c` and add a line to its `CASES` table.
-- **In CI,** `engine.yml` builds the library and runs the test on every target: Linux x64 in the `engine` job, and the others in `platform-build` and `platform-test`.
+- **In CI,** `engine.yml` builds the library and runs the test on every target: Linux x64 in the `engine` job, and the others in `platform-build` and `platform-test`. The commands stand in `scripts/engine/ci` ([Adding an engine test](contributing/workflow.md#adding-an-engine-test)).
 
 ## Build Output
 

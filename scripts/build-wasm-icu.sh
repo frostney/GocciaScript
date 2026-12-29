@@ -56,7 +56,7 @@ trap 'rm -rf "$work"' EXIT
 jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
 
 fetch() { # url sha256 file
-  curl -fsSL --retry 3 -o "$3" "$1"
+  curl -fsSL --retry 3 --retry-all-errors -o "$3" "$1"
   [ "$(sha256 "$3")" = "$2" ] || {
     echo "::error::$(basename "$3") does not have the pinned SHA-256" >&2
     exit 1

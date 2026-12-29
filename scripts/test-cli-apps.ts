@@ -763,21 +763,21 @@ await section("Runners: a specifier is resolved as written, U+0001 and every oth
       const mocked = runIn([TESTRUNNER, "mock.test.js", "--allow-read=.", "--no-progress"]);
       if (mocked.exitCode !== 0) throw new Error(`GocciaTestRunner vi.mock: ${mocked.stdout}${mocked.stderr}`);
     }
-    if (process.platform === "linux") {
-      // a mock still applies to an address that differs only in the case of ASCII letters, as before: on a file
-      // system that ignores case both name one file (two such files can only be made where case counts)
-      writeFileSync(join(tmp, "Dep.js"), 'export const v = "upper";\n');
-      writeFileSync(join(tmp, "dep.js"), 'export const v = "lower";\n');
-      writeFileSync(join(tmp, "case.test.js"), [
-        'import { vi } from "vitest";',
-        'import { v } from "./dep.js";',
-        'vi.mock("./Dep.js", () => ({ v: "mocked" }));',
-        'test("mock", () => { expect(v).toBe("mocked"); });',
-        "",
-      ].join("\n"));
-      const caseMocked = runIn([TESTRUNNER, "case.test.js", "--allow-read=.", "--no-progress"]);
-      if (caseMocked.exitCode !== 0) throw new Error(`GocciaTestRunner vi.mock in another case: ${caseMocked.stdout}${caseMocked.stderr}`);
-    }
+    // a mock applies to a name that differs only in letter case where the file system takes both for one file; where
+    // it keeps two such files apart, the mock of one leaves the other alone, as Vitest 4.1.10 does (#3766)
+    writeFileSync(join(tmp, "Dep.js"), 'export const v = "upper";\n');
+    const oneFile = existsSync(join(tmp, "dep.js"));
+    if (!oneFile) writeFileSync(join(tmp, "dep.js"), 'export const v = "lower";\n');
+    writeFileSync(join(tmp, "case.test.js"), [
+      'import { vi } from "vitest";',
+      'import { v } from "./dep.js";',
+      'vi.mock("./Dep.js", () => ({ v: "mocked" }));',
+      `test("mock", () => { expect(v).toBe("${oneFile ? "mocked" : "lower"}"); });`,
+      "",
+    ].join("\n"));
+    const caseMocked = runIn([TESTRUNNER, "case.test.js", "--allow-read=.", "--no-progress"]);
+    if (caseMocked.exitCode !== 0)
+      throw new Error(`GocciaTestRunner vi.mock in another case: ${caseMocked.stdout}${caseMocked.stderr}`);
     const bundled = runIn([BUNDLER, "entry.js", "--output=entry.gbc"]);
     if (bundled.exitCode !== 0) throw new Error(`GocciaBundler: ${bundled.stdout}${bundled.stderr}`);
     const fromBytecode = runIn([RUNNER, "entry.gbc", "--allow-read=."]);
@@ -12359,6 +12359,7 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
           "  const keep = [];",
           "  for (const _ of Array(100000).keys()) { try { keep.push(new Uint8Array(65536)); } catch (e) { break; } }",
           "  for (const _ of Array(100).keys()) { try { new Uint8Array(1048576); } catch (e) {} }",
+          "  keep.length;",   // still read, so a collection keeps what it holds (ADR 0394)
           "});",
           "",
         ].join("\n"),
@@ -29128,8 +29129,9 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
     // A loop that never ends, so the time and instruction limits do not depend on the machine's speed; a script that
     // catches each refusal until they end it; a recursion deeper than the frame bound.
     const loop = "for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {}";
+    // keep is read last, so it holds its blocks while the 1 MiB requests are refused, in a function too (ADR 0394)
     const keep = "const keep = []; for (const _ of Array(100000).keys()) { try { keep.push(new Uint8Array(65536)); } " +
-      "catch (e) { break; } } for (const _ of Array(100).keys()) { try { new Uint8Array(1048576); } catch (e) {} }";
+      "catch (e) { break; } } for (const _ of Array(100).keys()) { try { new Uint8Array(1048576); } catch (e) {} } keep.length;";
     const deep = "const f = (n) => n === 0 ? 0 : f(n - 1) + 1; f(5000);";
     const limits = [
       { flag: "--timeout=300", type: "TimeoutError", text: "Fatal error: file timed out after 300ms", body: loop },
