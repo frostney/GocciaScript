@@ -14,9 +14,11 @@
  * With --base <rev>, a file the change grows since <rev> must also stay
  * HEADROOM lines under its limit. Pull requests are checked that way, against
  * their base, and main against the limit alone. Each pull request is checked
- * on its own merge with main, so two that grow one file can each pass and still
- * take it past its limit together; the headroom is what they share. Setting a
- * file's limit to exactly its length would leave them none.
+ * on its own merge with main, so pull requests open at the same time that grow
+ * one file can each pass and still take it past its limit together. The
+ * headroom is what they share: main's check fails only when together they grow
+ * the file by more than what was left of it, where a limit set to exactly a
+ * file's length left nothing.
  *
  * Usage:
  *   npx tsx scripts/check-doc-length.ts
@@ -26,7 +28,7 @@
  */
 
 import { spawnSync } from "child_process";
-import { readFileSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 import { join, relative, dirname } from "path";
 import { fileURLToPath } from "url";
 import { findMarkdownFiles } from "./doc-checks/markdown-files";
@@ -76,24 +78,32 @@ const parseBase = (args: string[]): string | null => {
   return base;
 };
 
-// The repo-relative paths whose line count went up since `base`: added lines
-// outnumber removed ones in git's count from `base` to the working tree. A
-// renamed file counts as new, so it is checked as grown.
-const grownSince = (base: string): Set<string> => {
-  const result = spawnSync("git", ["diff", "--numstat", "--no-renames", base, "--", "*.md", "*.mdx"], {
-    cwd: ROOT,
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-  });
+const countLines = (content: string): number => content.split("\n").length;
+
+const git = (args: string[]): { status: number | null; stdout: string; stderr: string } => {
+  const result = spawnSync("git", args, { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   if (result.error) throw result.error;
-  if (result.status !== 0) {
-    console.error(`git diff against ${base} failed (exit ${result.status}): ${result.stderr.trim()}`);
+  return result;
+};
+
+// The repo-relative paths of the Markdown files the working tree changes since
+// `base` whose line count, counted as this check counts it, went up. A file
+// that is new or renamed since `base` counts as grown. Only the working tree is
+// read, so in a commit hook unstaged edits count too.
+const grownSince = (base: string): Set<string> => {
+  // -z: NUL-separated and unquoted, so a name with non-ASCII characters is
+  // spelled as the file listing spells it
+  const changed = git(["diff", "--name-only", "-z", "--no-renames", base, "--", "*.md", "*.mdx"]);
+  if (changed.status !== 0) {
+    console.error(`git diff against ${base} failed (exit ${changed.status}): ${changed.stderr.trim()}`);
     process.exit(2);
   }
   const grown = new Set<string>();
-  for (const line of result.stdout.split("\n")) {
-    const [added, removed, path] = line.split("\t");
-    if (path && Number(added) > Number(removed)) grown.add(path);
+  for (const path of changed.stdout.split("\0").filter((p) => p.length > 0)) {
+    if (!existsSync(join(ROOT, path))) continue;
+    const before = git(["show", `${base}:${path}`]);
+    const now = countLines(readFileSync(join(ROOT, path), "utf-8"));
+    if (before.status !== 0 || now > countLines(before.stdout)) grown.add(path);
   }
   return grown;
 };
@@ -105,6 +115,8 @@ const main = (): void => {
   const grown = base === null ? new Set<string>() : grownSince(base);
   // Failures in files the change grows, whose fix has to leave the headroom
   let grownFailures = 0;
+  let headroomFailures = 0;
+  let grownChecked = 0;
   const files = findMarkdownFiles(ROOT, ROOT);
   let failures = 0;
   let exemptCount = 0;
@@ -120,8 +132,9 @@ const main = (): void => {
       continue;
     }
 
+    if (grown.has(rel)) grownChecked++;
     const content = readFileSync(file, "utf-8");
-    const lineCount = content.split("\n").length;
+    const lineCount = countLines(content);
 
     // Priority: per-file comment > elevated limits map > default
     const fileLimit = parseFileLimit(content) ?? ELEVATED_LIMITS[rel] ?? DEFAULT_LIMIT;
@@ -134,6 +147,7 @@ const main = (): void => {
     } else if (grown.has(rel) && lineCount > fileLimit - HEADROOM) {
       failures++;
       grownFailures++;
+      headroomFailures++;
       results.push({ file: rel, lines: lineCount, limit: fileLimit });
       console.log(`  FAIL  ${rel}: grows to ${lineCount} lines, within ${HEADROOM} of its limit ${fileLimit}`);
     } else if (VERBOSE) {
@@ -146,16 +160,18 @@ const main = (): void => {
     `\nDiscovered ${files.length} files; exempt ${exemptCount}; checked ${evaluatedCount}; default limit ${DEFAULT_LIMIT} lines.`,
   );
   if (base !== null) {
-    console.log(`${grown.size} file(s) grow since ${base}; each must stay ${HEADROOM} lines under its limit.`);
+    console.log(`${grownChecked} checked file(s) grow since ${base}; each must stay ${HEADROOM} lines under its limit.`);
   }
 
   if (failures > 0) {
-    console.log(`\n${failures} file(s) exceed their line limit.\n`);
-    console.log("To fix: split large files into focused documents, or add a per-file override:");
+    const overLimit = failures - headroomFailures;
+    if (overLimit > 0) console.log(`\n${overLimit} file(s) exceed their line limit.`);
+    if (headroomFailures > 0) console.log(`\n${headroomFailures} file(s) grow to within ${HEADROOM} lines of their limit.`);
+    console.log("\nTo fix: split large files into focused documents, or put a per-file override in a file's first 10 lines:");
     console.log("  <!-- doc-length-limit: 1200 -->\n");
     if (grownFailures > 0) {
-      console.log(`A file this change grows keeps ${HEADROOM} lines under its limit, for the other open pull requests`);
-      console.log(`that grow it too: an override for it is at least its new length plus ${HEADROOM}.\n`);
+      console.log(`A file this change grows keeps ${HEADROOM} lines under its limit, for other open pull requests that grow`);
+      console.log(`it too: an override for it is at least its new length plus ${HEADROOM}.\n`);
     }
     process.exit(1);
   } else {
