@@ -2015,6 +2015,31 @@ console.log("Unsupported/default-disabled syntax errors by default...");
   if (normalizeLineEndings(warningAsiRes.json.output) !== "2\n")
     throw new Error(`Expected warning ASI recovery output 2, got: ${warningAsiRes.json.output}`);
 
+  // `asserts` at the end of a line begins no assertion: its operand goes on
+  // its line, as TypeScript reads it, so the nested return-typed arrow ends
+  // there and the conditional around it is refused, with or without ASI
+  // (#3608). The other type operators read on across the line break
+  // (tests/language/types-as-comments/conditional-arrow-return-types.ts).
+  for (const flags of [[], ["--compat-asi"]]) {
+    assertSyntaxError("const c = 1, a = 2;\nconst v = c ? (p): unknown => c ? (q): asserts\nq => a : 1 : 2;\n",
+      `a nested return type ending its line with asserts (${flags.join(" ") || "no options"})`, flags, { line: 3 });
+  }
+
+  // The return type after a `:` is read once for the type operators that end
+  // its lines, not once for each (#3608): one read of 4,000 such lines takes
+  // about as long as eight reads of 500 (scripts/test-cli/growth.ts), 0.8 to 1.1
+  // times in five checks on Linux x86_64. On a build that reads the type at each
+  // line it took 9.7 times as long, in two checks there.
+  const returnTypeTmp = mkdtemp("goccia-return-type-growth-");
+  try {
+    expectGrowsLinearly("a nested return type with a type operator at the end of each line", returnTypeTmp,
+      parseWork({ before: "const v = c ? (p): unknown => c ? (q): ", open: "keyof\n", inner: "T", close: "", after: " => a : 1 : 2;\n" },
+        { fileName: "t.ts" }),
+      500, { bound: 3, timeout: 180_000 });
+  } finally {
+    clean(returnTypeTmp);
+  }
+
   const warningAsiOperatorNameRes = runLoaderJson("var a = keyof\nconsole.log(\"next\")\n", [
     "--warning-unsupported-features",
     "--compat-asi",
@@ -3281,6 +3306,30 @@ console.log("Code inside or beside a type...");
         { fileName: "t.ts" }),
       unit: "parameters",
     }, 6250, { bound: 2.8, timeout: 180_000 });
+    // A return type that is a function type is walked again, over tokens
+    // already lexed, to find its end. That walk steps over each group already
+    // read, so parameters whose defaults nest further function types are not
+    // walked once for each level around them. On x86_64 Linux one read of 200
+    // levels took 1.02 times as long as eight of 25; walking each group again
+    // took 3.44 times.
+    expectGrowsLinearly("function types in return types, nested through their parameter defaults", tmp,
+      parseWork({ before: "const f = ", open: `(p = (x): (y = [${"1, ".repeat(300)}`, inner: "0",
+        close: "]) => number => 1) => p", after: ";\n" }, { fileName: "t.ts" }),
+      25, { bound: 2, timeout: 180_000 });
+    // Where no level closes its `[`, each arrow is read ahead once for every
+    // level around it, so one read of 200 levels takes about 7 times as long
+    // as eight of 25, as the square of the depth gives. A group before a `=>`
+    // that may be a function type's parameters is read once however many of
+    // those scans pass it: read by each, it made that 16 times on x86_64 Linux.
+    expectGrowsLinearly("an unclosed nest of arrow functions in conditionals and parameter defaults", tmp, {
+      source: `const prepare = (depth) =>
+  "const f = " + "[c ? (x) : (y = ".repeat(depth) + "0 0" + ") => 1".repeat(depth) + ";\\n";
+const work = (text) => { try { Function(text); } catch (error) { if (!(error instanceof SyntaxError)) throw error; } };`,
+      unit: "levels",
+      run: "parse",
+      runs: "parses",
+      args: ["--unsafe-function-constructor"],
+    }, 25, { bound: 12, timeout: 180_000 });
   } finally {
     clean(tmp);
   }
@@ -11552,6 +11601,15 @@ console.log("A for head with no ';' of its own...");
   // is a for(;;) head, as with traditional loops on.
   assertPrints('const g = { *m() { for (yield /re/.exec("s"); false; ) {} } };\nconsole.log("after");\n',
     "a for(;;) head that starts with yield and a regular expression, in a generator method, skipped",
+    [warningRecovery], [traditionalWarning, "after"]);
+  // The same with a `)` in the regular expression, which the search for the
+  // head's `;` steps over, and in a generator declared with `function`
+  // (#2783).
+  assertPrints('function* g() { for (yield /[)]/; false;) {} console.log("after"); }\ng().next();\n',
+    "a for(;;) head that starts with yield and a regular expression holding a ), in a generator declared with function, skipped",
+    [warningRecovery, "--compat-function"], [traditionalWarning, "after"]);
+  assertPrints('const o = { *g() { for (yield /[)]/; false;) {} console.log("after"); } };\no.g().next();\n',
+    "a for(;;) head that starts with yield and a regular expression holding a ), in a generator method, skipped",
     [warningRecovery], [traditionalWarning, "after"]);
 
   // `await` begins no for-in or for-of head before a name, or before `using`
