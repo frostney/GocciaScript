@@ -401,7 +401,7 @@ console.log("Removed and command-line-only config keys exit 2...");
 
 console.log("Boolean flags reject values; scope lists validate...");
 {
-  for (const flag of ["--compat-asi=false", "--compat-asi=", "--deterministic=true"]) {
+  for (const flag of ["--compat-asi=false", "--compat-asi=", "--strict-types=true"]) {
     const result = run(RUNNER, [flag, "missing.js"]);
     expectExit(result, 2, flag);
     expectIncludes(result.stderr, "does not take a value", flag);

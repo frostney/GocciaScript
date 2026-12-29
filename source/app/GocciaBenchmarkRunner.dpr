@@ -370,7 +370,7 @@ begin
         Capture.LogLine := HandleConsoleLog;
       if LogFileOpen or FConsoleToStderr then
         Engine.OnConsole := Capture.Emit;
-      Engine.Deterministic := ResolveFlagOption(EngineOptions.Deterministic, FileConfig);
+      ApplyDeterministic(Engine, EngineOptions, FileConfig);
       if AuditLogOpen then
       begin
         Engine.AuditSink := HandleCapabilityAudit;

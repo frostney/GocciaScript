@@ -97,6 +97,9 @@ procedure ApplySettings(const AEngine: TGocciaEngine; const ASettings: TGocciaFi
   so a runner sets its own default first. Apart from ApplySettings because a sandbox run's limits come from its
   host, not the file's settings. }
 procedure ApplyLimits(const AEngine: TGocciaEngine; const ASettings: TGocciaFileSettings);
+{ --deterministic and its seed for a file, as ResolveSeedFlagOption finds them }
+procedure ApplyDeterministic(const AEngine: TGocciaEngine; const AEngineOptions: TGocciaEngineOptions;
+  const AFileConfig: TConfigEntryArray);
 
 { a path a config names, against the config's directory (Goccia.CLI.Application's ConfigInputPath) }
 function ConfigInputPath(const AWritten, AConfigPath: string): string;
@@ -255,6 +258,15 @@ begin
   { The option's Maximum keeps the depth within Integer; a bound keeps compiled code out (Goccia.VM SetMaxFrames). }
   if ASettings.MaxStackSet then
     AEngine.MaxFrames := Integer(ASettings.MaxStack);
+end;
+
+procedure ApplyDeterministic(const AEngine: TGocciaEngine; const AEngineOptions: TGocciaEngineOptions;
+  const AFileConfig: TConfigEntryArray);
+var
+  Seed: Int64;
+begin
+  AEngine.Deterministic := ResolveSeedFlagOption(AEngineOptions.Deterministic, AFileConfig, Seed);
+  AEngine.DeterministicSeed := Seed;
 end;
 
 constructor TGocciaConsoleCapture.Create;

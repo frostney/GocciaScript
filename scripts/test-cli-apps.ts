@@ -16263,8 +16263,17 @@ await section("Runner sandbox mode: deterministic nested engines use stable dist
       { path: "/child.js", text: "Math.random();" },
     ]);
 
-    const expected = "0.8833108082136426|0.6524484863740322";
-    for (let run = 0; run < 2; run++) {
+    const configDir = join(tmp, "config");
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(join(configDir, "goccia.json"), JSON.stringify({ deterministic: 42 }));
+    const seeded = "0.7415648787718233|0.34329192209867343";
+    for (const [flag, expected] of [
+      ["--deterministic", "0.8833108082136426|0.6524484863740322"],
+      ["--deterministic", "0.8833108082136426|0.6524484863740322"],
+      ["--deterministic=0", "0.8833108082136426|0.6524484863740322"],
+      ["--deterministic=42", seeded],
+      [`--config=${configDir}`, seeded],
+    ]) {
       const proc = spawnSync(
         [
           RUNNER,
@@ -16272,14 +16281,14 @@ await section("Runner sandbox mode: deterministic nested engines use stable dist
           `${tree}=/`,
           "--entry=/main.js",
           "--source-type=module",
-          "--deterministic",
+          flag,
         ],
         { stdout: "pipe", stderr: "pipe" },
       );
       const output = proc.stdout.toString().trim();
       if (proc.exitCode !== 0 || output !== expected)
         throw new Error(
-          `Sandbox mode deterministic run ${run + 1} expected ${expected}, got ${output}${proc.stderr.toString()}`,
+          `Sandbox mode ${flag} expected ${expected}, got ${output}${proc.stderr.toString()}`,
         );
     }
   } finally {

@@ -1329,6 +1329,16 @@ static void settings_of_an_engine(void) {
   if (left != GOCCIA_PENDING_WORK || due != 1) fail("the timer is state %d and due in %lld ms", left, (long long)due);
   WORKS(goccia_run_pending, engine, -1);
   expect(engine, GOCCIA_OK, "at", "0");
+  expect(engine, GOCCIA_OK, "first", "0.8833108082136426");
+  destroy(engine);
+  /* a seed gives numbers of its own, which are the same on every machine */
+  WORKS(goccia_config_new, &config);
+  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_config_set_deterministic_seed, config, -1);
+  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_config_set_deterministic_seed, config, INT64_C(9007199254740992));
+  WORKS(goccia_config_set_deterministic, config, 1);
+  WORKS(goccia_config_set_deterministic_seed, config, INT64_C(9007199254740991));
+  engine = create_with(config);
+  expect(engine, GOCCIA_OK, "Math.random() + ' ' + Math.random()", "0.1434526250083874 0.1904899463327181");
   destroy(engine);
 }
 

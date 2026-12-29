@@ -639,7 +639,7 @@ begin
     AEngine.OnWarning := C.Capture.PrintWarning;
     AEngine.OnModuleWarning := C.Capture.PrintModuleWarning;
   end;
-  AEngine.Deterministic := ResolveFlagOption(EngineOptions.Deterministic, C.FileConfig);
+  ApplyDeterministic(AEngine, EngineOptions, C.FileConfig);
   if AuditLogOpen then
   begin
     AEngine.AuditSink := HandleCapabilityAudit;

@@ -38,6 +38,7 @@ uses
   {$IFDEF GOCCIA_FAULT_INJECTION}Goccia.FaultInjection,{$ENDIF}
   Goccia.FloatingPoint,
   Goccia.Handles,
+  Goccia.HostEnvironment,
   Goccia.SourcePipeline,
   Goccia.TextEncoding,
   Goccia.ThreadCleanupRegistry,
@@ -65,6 +66,7 @@ type
     { the console writes to the standard streams }
     Console: Boolean;
     Deterministic: Boolean;
+    DeterministicSeed: Int64;
     constructor Create;
   end;
 
@@ -918,6 +920,13 @@ begin
   TGocciaConfigObject(AConfig).Deterministic := AEnabled;
 end;
 
+procedure DoConfigSetDeterministicSeed(const AConfig: TGocciaLibraryConfig; const ASeed: Int64);
+begin
+  if (ASeed < 0) or (ASeed > TGocciaHostEnvironment.MaximumDeterministicSeed) then
+    Invalid('seed', 'is not from 0 to ' + UnicodeString(IntToStr(TGocciaHostEnvironment.MaximumDeterministicSeed)));
+  TGocciaConfigObject(AConfig).DeterministicSeed := ASeed;
+end;
+
 { ---- the callbacks of an engine ---- }
 
 procedure CleanUpHostCallback(AData: Pointer);
@@ -1181,6 +1190,7 @@ begin
       Engine.Engine.MaxMemory := TGocciaConfigObject(AConfig).MemoryLimit;
       Engine.Engine.Capabilities := TGocciaConfigObject(AConfig).Capabilities;
       Engine.Engine.Deterministic := TGocciaConfigObject(AConfig).Deterministic;
+      Engine.Engine.DeterministicSeed := TGocciaConfigObject(AConfig).DeterministicSeed;
       Engine.ConsoleOn := TGocciaConfigObject(AConfig).Console;
     end;
     Engine.Engine.ResultForm := grfValue;

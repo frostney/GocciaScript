@@ -85,7 +85,11 @@ type
     const DeterministicEpochNanoseconds: Int64 = 0;
     const DeterministicMonotonicNanoseconds: Int64 = 0;
     const DeterministicTimeZone = 'UTC';
+    { the profile's seed when none is given, and the largest that can be: a
+      script, a JSON or TOML config and every host's language hold each whole
+      number up to it exactly (Number.MAX_SAFE_INTEGER) }
     const DeterministicSeed: UInt64 = 0;
+    const MaximumDeterministicSeed: Int64 = 9007199254740991;
 
     constructor Create; overload;
     constructor Create(const AClock: IGocciaHostClock;

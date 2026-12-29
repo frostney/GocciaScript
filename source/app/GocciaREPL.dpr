@@ -235,7 +235,7 @@ begin
     if Engine.SourceKind = gskDetect then
       Engine.SourceKind := gskScript;
     ApplyLimits(Engine, Settings);
-    Engine.Deterministic := ResolveFlagOption(EngineOptions.Deterministic, FileConfig);
+    ApplyDeterministic(Engine, EngineOptions, FileConfig);
     { an input that leaves a rejection nothing handles reports it as its error, and the session goes on }
     Engine.FailOnUnhandledRejection := True;
     if IsColorTerminal then

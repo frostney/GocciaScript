@@ -31,8 +31,8 @@ procedure InitTest262Engine(CannotBlock: Boolean);
 { the engine InitTest262Engine made, ended: a thread that runs another case after it makes a new one }
 procedure DoneTest262Engine;
 { --deterministic for the engine InitTest262Engine made: time frozen at the epoch in UTC, and Math.random from the
-  portable seeded stream (Goccia.HostEnvironment), a realm $262.createRealm makes forking its creator's stream }
-procedure SetTest262Deterministic;
+  portable stream of Seed (Goccia.HostEnvironment), a realm $262.createRealm makes forking its creator's stream }
+procedure SetTest262Deterministic(Seed: Int64);
 { one run on the engine InitTest262Engine made: the harness files in order, then TestFile }
 function RunTest262Case(const Harness: array of string; const TestFile: string; Strict, IsModule: Boolean): TGocciaT262Outcome;
 { what the run's print calls printed, a line each }
@@ -85,7 +85,7 @@ begin
   Streams[Realm] := Streams[Creator].Fork(Forks[Creator]).Fork(1);
 end;
 
-procedure SetTest262Deterministic;
+procedure SetTest262Deterministic(Seed: Int64);
 var Rs: TT262Randoms;
 begin
   UseDeterministicClocks;
@@ -94,7 +94,7 @@ begin
   T262Randoms := TT262Randoms.Create;
   SetLength(T262Randoms.Streams, 1);
   SetLength(T262Randoms.Forks, 1);
-  T262Randoms.Streams[0] := TGocciaSeededHostRandom.Create(TGocciaHostEnvironment.DeterministicSeed);
+  T262Randoms.Streams[0] := TGocciaSeededHostRandom.Create(UInt64(Seed));
   Rs := T262Randoms;
   HostRandom := Rs.Next;
 end;

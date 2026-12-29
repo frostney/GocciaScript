@@ -73,8 +73,9 @@ procedure RegisterConfigParser(const AExtension: string;
   Unknown keys are silently skipped (config files may contain
   keys for other subsystems).
   A removed option's key or a command-line-only key raises TCLIUsageError; a
-  flag whose value is not exactly true or false raises TParseError. Options
-  marked RequiresTrust are skipped.
+  flag whose value is not exactly true or false raises TParseError, and so
+  does a seed flag (TGocciaSeedFlagOption) whose value is not a number either.
+  Options marked RequiresTrust are skipped.
   For repeatable options, values are accumulated even when Present. }
 procedure ApplyConfigEntries(const AEntries: TConfigEntryArray;
   const AOptions: TOptionArray);
@@ -141,6 +142,13 @@ function TryFindConfigEntry(const AEntries: TConfigEntryArray;
 function ResolveFlagOption(const AFlag: TFlagOption;
   const AFileConfig: TConfigEntryArray): Boolean;
 
+{ As ResolveFlagOption for a flag that can carry a seed, with the seed of the
+  place that turned it on: the command line's flag without a seed is seed 0,
+  whatever a config says. ASeed is 0 when the flag is off. The per-file
+  entries have passed ValidateConfigEntries. }
+function ResolveSeedFlagOption(const AFlag: TGocciaSeedFlagOption;
+  const AFileConfig: TConfigEntryArray; out ASeed: Int64): Boolean;
+
 implementation
 
 uses
@@ -159,6 +167,9 @@ const
     own text, as UTF-16, rather than from the option (Goccia.CLI.FileEngine's
     DefineVirtualModules): a value with an unpaired surrogate loses nothing }
   CONFIG_KEY_READ_AGAIN_FROM_CONFIG = 'module';
+  { a boolean entry's Value }
+  CONFIG_TRUE = 'true';
+  CONFIG_FALSE = 'false';
 
 { ── Parser registry ────────────────────────────────────────── }
 
@@ -324,9 +335,9 @@ begin
   if FSkipDepth > 0 then
     Exit;
   if AValue then
-    AddScalar('true', cvkBoolean)
+    AddScalar(CONFIG_TRUE, cvkBoolean)
   else
-    AddScalar('false', cvkBoolean);
+    AddScalar(CONFIG_FALSE, cvkBoolean);
 end;
 
 procedure TConfigJSONParser.OnString(const AValue: string);
@@ -579,6 +590,13 @@ begin
       raise TParseError.CreateFmt('%s: "%s" must be true or false, got %s',
         [ConfigEntryLocation(AEntry), AEntry.Key, DescribeFlagValue(AEntry)]);
   end
+  else if AOption is TGocciaSeedFlagOption then
+  begin
+    if not (AEntry.Kind in [cvkBoolean, cvkNumber]) or AEntry.InArray then
+      raise TParseError.CreateFmt(
+        '%s: "%s" must be true, false or a seed, got %s',
+        [ConfigEntryLocation(AEntry), AEntry.Key, DescribeFlagValue(AEntry)]);
+  end
   else if AOption is TRepeatableOption then
   begin
     if AEntry.Kind in [cvkUnsupported, cvkObject] then
@@ -613,6 +631,15 @@ begin
   Result := not AOption.RequiresTrust;
 end;
 
+{ Whether a checked entry turns AOption on or off, as a flag's always does
+  and a seed flag's does when it is no seed }
+function IsFlagValue(const AEntry: TConfigEntry;
+  const AOption: TOptionBase): Boolean;
+begin
+  Result := (AOption is TFlagOption) or
+    ((AOption is TGocciaSeedFlagOption) and (AEntry.Kind = cvkBoolean));
+end;
+
 procedure ValidateConfigEntries(const AEntries: TConfigEntryArray;
   const AOptions: TOptionArray);
 var
@@ -626,7 +653,8 @@ begin
       Continue;
     { a value of another kind of option is read, and judged, where it is used }
     if not (Option is TInt64Option) or
-       (AEntries[I].Kind in [cvkEmptyArray, cvkObject]) then
+       (AEntries[I].Kind in [cvkEmptyArray, cvkObject]) or
+       IsFlagValue(AEntries[I], Option) then
       Continue;
     try
       Option.CheckValue(AEntries[I].Value);
@@ -676,10 +704,10 @@ begin
       Continue;
     end;
 
-    if Option is TFlagOption then
+    if IsFlagValue(AEntries[I], Option) then
     begin
-      if AEntries[I].Value = 'true' then
-        Option.Apply('');
+      if AEntries[I].Value = CONFIG_TRUE then
+        Option.ApplyExplicit('', False);
     end
     else
       try
@@ -912,9 +940,27 @@ begin
   if AFlag.FromCommandLine then
     Result := True
   else if FindOptionConfigEntry(AFileConfig, AFlag, ValueStr) then
-    Result := ValueStr = 'true'
+    Result := ValueStr = CONFIG_TRUE
   else
     Result := AFlag.Present;
+end;
+
+function ResolveSeedFlagOption(const AFlag: TGocciaSeedFlagOption;
+  const AFileConfig: TConfigEntryArray; out ASeed: Int64): Boolean;
+var
+  ValueStr: string;
+begin
+  if AFlag.FromCommandLine or
+     not FindOptionConfigEntry(AFileConfig, AFlag, ValueStr) then
+  begin
+    Result := AFlag.Present;
+    ASeed := AFlag.ValueOr(0);
+    Exit;
+  end;
+  Result := ValueStr <> CONFIG_FALSE;
+  ASeed := 0;
+  if Result and (ValueStr <> CONFIG_TRUE) then
+    ASeed := AFlag.Parse(ValueStr);
 end;
 
 initialization

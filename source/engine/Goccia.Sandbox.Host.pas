@@ -116,6 +116,8 @@ type
       less }
     TimeoutMilliseconds: Int64;
     Deterministic: Boolean;
+    { the root run's; a nested run's stream is a fork of its caller's }
+    DeterministicSeed: Int64;
     { Silent: Output gets no console line; LogLine gets each one, whatever Silent says }
     Silent: Boolean;
     LogLine: procedure(const AMethod, ALine: string) of object;
@@ -157,6 +159,7 @@ type
     FOnFormatFailure: TGocciaSandboxFailureFormatter;
     FPrintRootResult: Boolean;
     FDeterministic: Boolean;
+    FDeterministicSeed: Int64;
     FCompileRuns: Boolean;
     { the runs under way, an attached engine left out }
     FRunsUnderWay: Integer;
@@ -220,6 +223,8 @@ type
       write FRootCapabilities;
     { the deterministic profile for every run }
     property Deterministic: Boolean read FDeterministic write FDeterministic;
+    { TGocciaEngine.DeterministicSeed of the root run; the streams of the runs it starts follow from it }
+    property DeterministicSeed: Int64 read FDeterministicSeed write FDeterministicSeed;
     { the thread claims the JIT for a root run (JitClaimThread), so its code and that of its nested runs runs compiled;
       a run that finds the claim held runs interpreted. Default False: runs are interpreted, on a thread that holds the
       JIT too. What an attached engine starts runs as the engine's own code does. Compiled code keeps every limit the
@@ -539,6 +544,7 @@ begin
   Engine.Resolver := TGocciaSandboxModuleResolver(FResolver);
   Engine.Capabilities := Capabilities;
   Engine.Deterministic := Deterministic;
+  Engine.DeterministicSeed := DeterministicSeed;
   if FRandomRoot <> nil then
     Engine.RandomRoot := FRandomRoot;
   Engine.OnConsole := CaptureConsole;
@@ -907,6 +913,7 @@ begin
     begin
       Run.Capabilities := FRootCapabilities;
       Run.Deterministic := FDeterministic;
+      Run.DeterministicSeed := FDeterministicSeed;
     end
     else
     begin
