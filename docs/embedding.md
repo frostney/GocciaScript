@@ -1,4 +1,4 @@
-<!-- doc-length-limit: 1010 -->
+<!-- doc-length-limit: 1050 -->
 # Embedding the Engine
 
 <!-- search: run scripts from your own application, host program -->
@@ -215,7 +215,7 @@ A use that fails raises `EGocciaValueError`. Its `Status` says why:
 | `Status` | Meaning |
 |----------|---------|
 | `gvsThrown` | The script threw. `Thrown` is a handle on the value, which the exception holds: `Retain` it to keep it |
-| `gvsTimeout`, `gvsInstructionLimit`, `gvsMemoryLimit`, `gvsStopped` | A limit was spent, or the host asked for a stop |
+| `gvsTimeout`, `gvsInstructionLimit`, `gvsMemoryLimit`, `gvsStopped` | A limit was spent, or the host asked for a stop. `gvsStopped` with `SandboxLimit` True is a limit of the [sandbox](sandbox-host.md#an-engine-of-the-hosts-own)'s, and no stop |
 | `gvsReleased` | The handle or scope was released before |
 | `gvsOtherEngine` | It belongs to another engine |
 | `gvsWrongThread`, `gvsEngineEnded` | The call came from another thread than the engine's, or after the engine was freed |
@@ -752,6 +752,7 @@ Engine.AuditSink := Log.Record_;
 | `Ok` | The run completed |
 | `Compiled` | The entry compiled; False for a syntax error |
 | `Aborted` | `gaNone`, or the limit or host abort that ended the run ([Execution Limits](#execution-limits)) |
+| `SandboxLimit` | With `gaHostAbort`: a limit of `runScript`'s or the sandbox shell's ended the run, not the host ([Outcomes](sandbox-host.md#outcomes)) |
 | `HasInstructionCount`, `InstructionCount` | Whether the entry's execution was counted and the number of units charged in that entry and its event loop; with a shared [instruction budget](#sharing-an-instruction-budget), the whole job's count so far |
 | `ErrorMessage` | The uncaught value as text (`TypeError: bad input`), or the limit's message |
 | `ErrorIsError` | The thrown value had a string `name` or `message`, or was an error the runtime made with a recorded name and message (a `DOMException`: [Reports, workers and the audit log](engine/README.md#reports-workers-and-the-audit-log)), or the source did not compile |

@@ -39,7 +39,13 @@ unit Goccia.FaultInjection;
   __gocciaInjectFault('kind@site') has the next arrival at the site cause it,
   once, on whichever thread arrives. The shared library has sites of its own
   (GocciaLibrary): "console-text" and "audit-text", where it copies a text for
-  a callback, and "new-callback", where it makes room for one.
+  a callback, and "new-callback", where it makes room for one. A sandbox has
+  "sandbox-strings", where it copies a list of strings that the script gave,
+  such as the shell's environment; "shell", at the start of a command of the
+  shell; "nested-files", where a nested run takes over its files; and
+  "nested-engine", before the nested run's engine is made. The table of handles
+  (Goccia.Handles) has "young-handles" and "scoped-handles", where the lists of
+  that name grow.
 
   The kinds, each a real fault raised the way the engine's own bugs raise it:
 

@@ -502,9 +502,11 @@ function AbortErrorName: UnicodeString;
 function AbortErrorMessage: UnicodeString;
 { a host ends the run as a spent limit does (AbortKind 4), past every handler, with an Error of message Msg;
   False, with that error pending, for the native that asked to return }
-function HostAbort(const Msg: UnicodeString): Boolean;
+function HostAbort(const Msg: UnicodeString; AtCeiling: Boolean = False): Boolean;
 { the host abort's message (AbortKind 4) }
 function HostAbortMessage: UnicodeString;
+{ whether the entry was ended by a host abort at a ceiling of the sandbox's (Goccia.Sandbox's SandboxCeiling) }
+function AbortedAtCeiling: Boolean;
 { in the handler of an exception that a host's callback raised: keeps the exception, and has the script it would leave
   end as a host abort ends it (HostAbort), so that every built-in on the way undoes what it had begun.
   RaiseHostException raises it once they have }
@@ -1267,6 +1269,7 @@ threadvar
   LimitRefusedBytes: Int64;
   { the host abort's message (AbortKind 4) }
   HostAbortText: UnicodeString;
+  HostAbortCeiling: Boolean;
   { the memory limit's catchable refusal (ADR 0185): a full collection left the heap over HeapCeiling, and the next
     back edge or call throws a RangeError the script can catch (MemRefusePending). MemStrikeBytes is what the last
     refusal's collection left, MemStrikes how many refusals in a row left no less: past MEM_STRIKES_MAX the limit
@@ -2075,6 +2078,7 @@ begin
   begin
     Kind := 4;
     HostAbortText := SHostRunCancelled;
+    HostAbortCeiling := False;
   end;
   if AbortKind = 0 then AbortKind := Kind;
   Aborting := True;
@@ -2480,9 +2484,13 @@ begin
   MemStrikes := 0;
 end;
 
-function HostAbort(const Msg: UnicodeString): Boolean;
+function HostAbort(const Msg: UnicodeString; AtCeiling: Boolean): Boolean;
 begin
-  if AbortKind = 0 then HostAbortText := Msg;
+  if AbortKind = 0 then
+  begin
+    HostAbortText := Msg;
+    HostAbortCeiling := AtCeiling;
+  end;
   JitBlocked := True;
   XAbort(4);
   Result := False;
@@ -2491,6 +2499,11 @@ end;
 function HostAbortMessage: UnicodeString;
 begin
   Result := HostAbortText;
+end;
+
+function AbortedAtCeiling: Boolean;
+begin
+  Result := (AbortKind = 4) and HostAbortCeiling;
 end;
 
 threadvar
@@ -2586,6 +2599,7 @@ begin
   if AbortKind <> 0 then Exit;
   AbortKind := 4;
   HostAbortText := SHostRunCancelled;
+  HostAbortCeiling := False;
 end;
 
 function AuditDecision(Kind: TAuditKind; Allow: Boolean; const Subject, Reason: UnicodeString): Boolean;
@@ -14880,6 +14894,7 @@ begin
   GTypeRealms := nil;
   GTypeCount := 0;
   HostAbortText := '';
+  HostAbortCeiling := False;
   AuditSiteSource := '';
   Realms := nil;
   RealmValSlots := nil;

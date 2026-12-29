@@ -163,6 +163,7 @@ ThreadStateAdd(LimitHeapBytes, SizeOf(LimitHeapBytes), 'Goccia.VM.LimitHeapBytes
 ThreadStateAdd(MemRefusals, SizeOf(MemRefusals), 'Goccia.VM.MemRefusals');
 ThreadStateAdd(LimitRefusedBytes, SizeOf(LimitRefusedBytes), 'Goccia.VM.LimitRefusedBytes');
 ThreadStateAdd(HostAbortText, SizeOf(HostAbortText), 'Goccia.VM.HostAbortText');
+ThreadStateAdd(HostAbortCeiling, SizeOf(HostAbortCeiling), 'Goccia.VM.HostAbortCeiling');
 ThreadStateAdd(MemRefusePending, SizeOf(MemRefusePending), 'Goccia.VM.MemRefusePending');
 ThreadStateAdd(MemDelivering, SizeOf(MemDelivering), 'Goccia.VM.MemDelivering');
 ThreadStateAdd(MemStrikeBytes, SizeOf(MemStrikeBytes), 'Goccia.VM.MemStrikeBytes');

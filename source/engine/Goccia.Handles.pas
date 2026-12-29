@@ -65,7 +65,7 @@ type
     { what ended the script. A host's function that lets the exception pass throws it on }
     gvsThrown = 16,              { an exception of the script: Thrown has the value }
     gvsTimeout = 17, gvsInstructionLimit = 18, gvsMemoryLimit = 19,   { a spent limit }
-    gvsStopped = 20);            { the host's stop request, or an audit that failed }
+    gvsStopped = 20);            { the host's stop request, an audit that failed, or a sandbox's limit (SandboxLimit) }
 
   { the language's types, a function apart from the other objects as typeof has it }
   TGocciaValueType = (gvtUndefined, gvtNull, gvtBoolean, gvtNumber, gvtString, gvtSymbol, gvtBigInt, gvtObject,
@@ -80,6 +80,7 @@ type
     FThrown: TGocciaHandle;
     FErrorName, FErrorText, FStack, FFileName: UnicodeString;
     FLine, FColumn: Integer;
+    FSandboxLimit: Boolean;
     { AOther's failure in place of its own }
     procedure Become(AOther: EGocciaValueError);
   public
@@ -87,6 +88,8 @@ type
     { Thrown's hold, which is the caller's from here on }
     function TakeThrown: TGocciaHandle;
     property Status: TGocciaValueStatus read FStatus;
+    { gvsStopped at a limit of the sandbox's, as TGocciaRunResult.SandboxLimit says }
+    property SandboxLimit: Boolean read FSandboxLimit;
     { gvsThrown: the value. The exception holds it: Retain it to keep it longer }
     property Thrown: TGocciaHandle read FThrown;
     { the thrown error's name and message (Message is both, in the system's code page), its stack and where it was made,
@@ -344,6 +347,7 @@ type
     function HeldSlot(const AHandle: TGocciaHandle): PHandleSlot;
     function ValueOf(const AHandle: TGocciaHandle): TValue; inline;
     function Take(AValue: TValue): TGocciaHandle;
+    procedure GrowScoped;
     procedure AddToScope(const AHandle: TGocciaHandle);
     function ScopeIndex(const AScope: TGocciaHandleScope): Integer;
     procedure CloseTo(AIndex: Integer);
@@ -365,7 +369,7 @@ type
       const AKey, AValue: TGocciaHandle);
     function AskKeyed(ADelete: Boolean; const AObject: TGocciaHandle; AByName: Boolean; const AName: UnicodeString;
       const AKey: TGocciaHandle): Boolean;
-    procedure AddSettler(const AHandle: TGocciaHandle);
+    procedure NeedSettlerRow;
     procedure ForgetSettlers;
     function TiedPlace(ACell, ATag: Pointer): Integer;
     function FindTied(ACell, ATag: Pointer): Integer;
@@ -477,7 +481,7 @@ type
 { an EGocciaValueError of the engine's, with a message and no thrown value }
 function ValueError(AStatus: TGocciaValueStatus; const AMessage: UnicodeString): EGocciaValueError;
 { the one for a spent limit or a stop request, with its error's name and text }
-function LimitError(AStatus: TGocciaValueStatus; const AName, AText: UnicodeString): EGocciaValueError;
+function LimitError(AStatus: TGocciaValueStatus; const AName, AText: UnicodeString; ASandboxLimit: Boolean): EGocciaValueError;
 { TGocciaValues.PromisesOpen of this thread's engine, False when it has no handles }
 function HostPromisesOpen: Boolean;
 
@@ -485,7 +489,7 @@ implementation
 
 uses
   Math, Goccia.BigIntV, Goccia.JSON, Goccia.ObjModel, Goccia.Promise, Goccia.Thrown, Goccia.Typed,
-  Goccia.TypedArrays, Goccia.EngineFault, Goccia.ThreadState;
+  Goccia.TypedArrays, Goccia.EngineFault, {$IFDEF GOCCIA_FAULT_INJECTION}Goccia.FaultInjection, {$ENDIF}Goccia.ThreadState;
 
 const
   { by AbortKind }
@@ -520,9 +524,10 @@ begin
   Result.FErrorText := AMessage;
 end;
 
-function LimitError(AStatus: TGocciaValueStatus; const AName, AText: UnicodeString): EGocciaValueError;
+function LimitError(AStatus: TGocciaValueStatus; const AName, AText: UnicodeString; ASandboxLimit: Boolean): EGocciaValueError;
 begin
   Result := ValueError(AStatus, AName + ': ' + AText);
+  Result.FSandboxLimit := ASandboxLimit;
   Result.FErrorName := AName;
   Result.FErrorText := AText;
 end;
@@ -538,6 +543,7 @@ begin
   FFileName := AOther.FFileName;
   FLine := AOther.FLine;
   FColumn := AOther.FColumn;
+  FSandboxLimit := AOther.FSandboxLimit;
   Mine := FThrown;
   FThrown := AOther.FThrown;
   AOther.FThrown := Mine;
@@ -663,6 +669,14 @@ end;
 function TGocciaValues.TakeUnscoped(AValue: TValue): TGocciaHandle;
 var I: UInt32; S: PHandleSlot;
 begin
+  { before the slot is taken: a handle that nobody was given could never be let go of }
+  if FYoungCount >= Length(FYoung) then
+  begin
+    {$IFDEF GOCCIA_FAULT_INJECTION}
+    InjectFaultAt('young-handles');
+    {$ENDIF}
+    SetLength(FYoung, FYoungCount * 2 + 64);
+  end;
   if FFree = 0 then
   begin
     TakeOver;
@@ -691,7 +705,6 @@ begin
   S^.Count := 1;
   if IsPtr(AValue) and not S^.Young and GCIsYoung(PtrOf(AValue)) then
   begin
-    if FYoungCount >= Length(FYoung) then SetLength(FYoung, FYoungCount * 2 + 64);
     FYoung[FYoungCount] := I;
     Inc(FYoungCount);
     S^.Young := True;
@@ -703,9 +716,19 @@ begin
 end;
 
 function TGocciaValues.Take(AValue: TValue): TGocciaHandle;
+var Settles: Boolean;
 begin
+  { as in TakeUnscoped, the lists grow first }
+  Settles := FHasSettlers and IsSettler(AValue);
+  if Settles then NeedSettlerRow;
+  if FScopedCount >= Length(FScoped) then GrowScoped;
   Result := TakeUnscoped(AValue);
-  if FHasSettlers and IsSettler(AValue) then AddSettler(Result);
+  if Settles then
+  begin
+    FSettlers[FSettlerCount].Slot := Result.FSlot;
+    FSettlers[FSettlerCount].Turn := Result.FTurn;
+    Inc(FSettlerCount);
+  end;
   if FScopeCount > 0 then AddToScope(Result);
 end;
 
@@ -829,9 +852,17 @@ begin
   until Head = Was;
 end;
 
+procedure TGocciaValues.GrowScoped;
+begin
+  {$IFDEF GOCCIA_FAULT_INJECTION}
+  InjectFaultAt('scoped-handles');
+  {$ENDIF}
+  SetLength(FScoped, FScopedCount * 2 + 32);
+end;
+
+{ the list has room: GrowScoped came before the hold that this notes }
 procedure TGocciaValues.AddToScope(const AHandle: TGocciaHandle);
 begin
-  if FScopedCount >= Length(FScoped) then SetLength(FScoped, FScopedCount * 2 + 32);
   FScoped[FScopedCount].Slot := AHandle.FSlot;
   FScoped[FScopedCount].Turn := AHandle.FTurn;
   Inc(FScopedCount);
@@ -902,6 +933,7 @@ procedure TGocciaValues.CloseScope(const AScope: TGocciaHandleScope; const AKeep
 var I: Integer;
 begin
   I := ScopeIndex(AScope);
+  if FScopedCount >= Length(FScoped) then GrowScoped;
   Retain(AKeep);
   CloseTo(I);
   if FScopeCount > 0 then AddToScope(AKeep);
@@ -1036,7 +1068,7 @@ begin
   if AbortKind <> 0 then
   begin
     Pending := VUndefined;
-    Exit(LimitError(ABORT_STATUS[AbortKind], AbortErrorName, AbortErrorMessage));
+    Exit(LimitError(ABORT_STATUS[AbortKind], AbortErrorName, AbortErrorMessage, AbortedAtCeiling));
   end;
   PushRoot(Pending);
   Pending := VUndefined;
@@ -1234,16 +1266,12 @@ begin
   FSettlerCount := N;
 end;
 
-procedure TGocciaValues.AddSettler(const AHandle: TGocciaHandle);
+{ room for one more in the list }
+procedure TGocciaValues.NeedSettlerRow;
 begin
-  if FSettlerCount >= Length(FSettlers) then
-  begin
-    ForgetSettlers;
-    if FSettlerCount * 2 >= Length(FSettlers) then SetLength(FSettlers, FSettlerCount * 2 + 16);
-  end;
-  FSettlers[FSettlerCount].Slot := AHandle.FSlot;
-  FSettlers[FSettlerCount].Turn := AHandle.FTurn;
-  Inc(FSettlerCount);
+  if FSettlerCount < Length(FSettlers) then Exit;
+  ForgetSettlers;
+  if FSettlerCount * 2 >= Length(FSettlers) then SetLength(FSettlers, FSettlerCount * 2 + 16);
 end;
 
 function TGocciaValues.PromisesOpen: Boolean;

@@ -4,7 +4,7 @@
 
 ## Executive Summary
 
-- **Sandbox mode only** — `fs.globSync`, `fs.glob` and `fs.promises.glob` extend the sandbox `"fs"` module; `grep` and `fuzzyFind` are named exports of the `goccia:search` module, which only sandbox mode installs.
+- **Sandbox mode, or an embedded engine with files in memory** — `fs.globSync`, `fs.glob` and `fs.promises.glob` extend the sandbox `"fs"` module; `grep` and `fuzzyFind` are named exports of the `goccia:search` module, which is there only with them.
 - **One walk, natively** — The search walks the virtual filesystem once in native code and reads each file once; it never changes a timestamp.
 - **Node-shaped names** — `fs.globSync` follows Node's `fs.globSync` for the subset below: results relative to `cwd`, sorted, with directories included.
 - **The engine's own RegExp** — `grep` matches with the same bounded RegExp engine scripts use, so a pattern behaves as it does in `String.prototype.match`.

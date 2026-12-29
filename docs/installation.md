@@ -106,7 +106,7 @@ xattr -dr com.apple.quarantine gocciascript-0.21.0-macos-arm64
 ## The shared library
 
 <!-- search: libgoccia, C header, DLL, dylib, so, embed from Rust, C#, Nim -->
-A program in C, or in a language that calls C, uses the engine as a shared library. It has archives of its own, named `libgoccia-<version>-<system>-<processor>`, from 0.24.0 on for macOS, Linux and Windows on x86. They hold:
+A program in C, or in a language that calls C, uses the engine as a shared library. It has archives of its own, named `libgoccia-<version>-<system>-<processor>`, from 0.24.0 on for macOS, Linux and Windows. They hold:
 
 - `include/goccia.h`, the [header](../source/library/goccia.h), which describes every function
 - `lib`, with the library on macOS and Linux and, on Windows, `goccia.lib` for the linker
