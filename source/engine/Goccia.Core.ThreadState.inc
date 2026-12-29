@@ -80,6 +80,7 @@ ThreadStateAdd(EngineGen, SizeOf(EngineGen), 'Goccia.Core.EngineGen');
 ThreadStateAdd(HeapLimit, SizeOf(HeapLimit), 'Goccia.Core.HeapLimit');
 ThreadStateAdd(SharedLimit, SizeOf(SharedLimit), 'Goccia.Core.SharedLimit');
 ThreadStateAdd(EngineExternalBytes, SizeOf(EngineExternalBytes), 'Goccia.Core.EngineExternalBytes');
+ThreadStateAdd(KeptForHost, SizeOf(KeptForHost), 'Goccia.Core.KeptForHost');
 ThreadStateAdd(AtomTable, SizeOf(AtomTable), 'Goccia.Core.AtomTable');
 ThreadStateAdd(CharAtoms, SizeOf(CharAtoms), 'Goccia.Core.CharAtoms');
 ThreadStateAdd(AtomCount, SizeOf(AtomCount), 'Goccia.Core.AtomCount');

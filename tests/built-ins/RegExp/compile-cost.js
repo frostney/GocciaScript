@@ -63,6 +63,24 @@ const loopsBeforeTail = (n) =>
 const nestedLoops = (depth, body) =>
   "(?:".repeat(depth) + "a".repeat(body) + ")*".repeat(depth);
 
+// Character classes of n characters that do not touch, in an order that sorting
+// has to undo; n that touch, written last to first; n set operations on one
+// class; and a class with a character taken out at each of depth levels (#3834).
+const scatteredClass = (n) =>
+  `[${Array.from({ length: n }, (_, i) =>
+    String.fromCodePoint(0x4e00 + 2 * ((i * 7919) % n)),
+  ).join("")}]`;
+const descendingClass = (n) =>
+  `[${Array.from({ length: n }, (_, i) =>
+    String.fromCodePoint(0x4e00 + n - i),
+  ).join("")}]`;
+const subtractionChain = (n) =>
+  `[${scatteredClass(n)}${Array.from({ length: n }, (_, i) =>
+    `--${String.fromCodePoint(0x4e00 + 2 * i)}`,
+  ).join("")}]`;
+const nestedSubtraction = (depth, n, removed) =>
+  "[".repeat(depth) + scatteredClass(n) + `--${removed}]`.repeat(depth);
+
 // Compare one compile of the large pattern with as many compiles of the small
 // one as BOUND allows, timed as one batch, and take the fastest of each
 // over the rounds. A cost that grows too fast makes the large compile longer
@@ -93,29 +111,30 @@ const freshSingle = (source, count) =>
     { length: count },
     () => `${source}|${String.fromCharCode(0x4E00 + (singleSerial++ % 0x8A00))}`,
   );
-const compileTime = (sources) => {
+const compileTime = (sources, flags) => {
   const start = performance.now();
-  for (const each of sources) new RegExp(each);
+  for (const each of sources) new RegExp(each, flags);
   return performance.now() - start;
 };
 
-// How many compiles of smallSource one of largeSource takes.
-const costRatio = (smallSource, largeSource, makeFresh = fresh) => {
-  new RegExp(makeFresh(smallSource, 1)[0]);
+// How many compiles of smallSource one of largeSource takes, measured against a
+// batch of bound of them.
+const costRatio = (smallSource, largeSource, makeFresh = fresh, flags = "", bound = BOUND) => {
+  new RegExp(makeFresh(smallSource, 1)[0], flags);
   let batch = Infinity;
   let large = Infinity;
   for (const _ of Array.from({ length: ROUNDS })) {
-    batch = Math.min(batch, compileTime(makeFresh(smallSource, BOUND)));
+    batch = Math.min(batch, compileTime(makeFresh(smallSource, bound), flags));
     for (const source of makeFresh(largeSource, LARGE_TRIES)) {
-      large = Math.min(large, compileTime([source]));
+      large = Math.min(large, compileTime([source], flags));
       if (large < batch) break;
     }
   }
-  return (large / batch) * BOUND;
+  return (large / batch) * bound;
 };
 
-const growth = (make, small, large, makeFresh = fresh) =>
-  costRatio(make(small), make(large), makeFresh);
+const growth = (make, small, large, makeFresh = fresh, flags = "") =>
+  costRatio(make(small), make(large), makeFresh, flags);
 
 describe.runIf(typeof Goccia !== "undefined")("compile cost", () => {
   test("30,000 alternatives cost at most about 3 times the linear growth over 3,000", () => {
@@ -573,5 +592,35 @@ describe("backreferences", () => {
     const re = new RegExp("(?<n>a)" + "\\k<n>".repeat(3000));
     expect(re.test("a".repeat(3001))).toBe(true);
     expect(re.test("a".repeat(3000))).toBe(false);
+  });
+});
+
+describe.runIf(typeof Goccia !== "undefined")("compile cost of a character class", () => {
+  test.each(["", "u", "v", "i", "iu", "iv"])(
+    "10,000 scattered characters cost at most about 3 times the linear growth over 1,000 with flags '%s'",
+    (flags) => {
+      expect(growth(scatteredClass, 1000, 10000, fresh, flags)).toBeLessThan(BOUND);
+    },
+  );
+
+  test("10,000 characters written last to first cost at most about 3 times the linear growth over 1,000", () => {
+    expect(growth(descendingClass, 1000, 10000)).toBeLessThan(BOUND);
+  });
+
+  test("10,000 subtractions from a class of 10,000 cost at most about 3 times the linear growth over 1,000", () => {
+    expect(growth(subtractionChain, 1000, 10000, fresh, "v")).toBeLessThan(BOUND);
+  });
+
+  test("500 nested subtractions of a character before a class of 4,000 cost less than 3 times those of one after it", () => {
+    // Only a character before the others is out of order at every level.
+    expect(
+      costRatio(
+        nestedSubtraction(500, 4000, "\u{10FFFF}"),
+        nestedSubtraction(500, 4000, "a"),
+        fresh,
+        "v",
+        3,
+      ),
+    ).toBeLessThan(3);
   });
 });

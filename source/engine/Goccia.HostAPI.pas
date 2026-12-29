@@ -68,6 +68,12 @@ type
   TConsoleSink = procedure(const Method, Line: UnicodeString) of object;
 { this thread's console sink (nil: lines go to stdout) }
 procedure SetConsoleSink(Sink: TConsoleSink);
+type
+  { told of a promise rejected with Reason that nothing had handled once the ready promise callbacks and the rejection
+    events had run. False, with an exception pending, ends the run }
+  TRejectionSink = function(Reason: TValue): Boolean of object;
+{ this thread's sink of unhandled rejections (nil: none); each rejection it is given is the host's from then on }
+procedure SetRejectionSink(Sink: TRejectionSink);
 { the resolver of this thread's imports: a host's, configured with its import map, aliases and node_modules grant
   (Goccia.Modules.Resolver, not owned); nil for the plain one, which resolves relative and absolute paths only }
 procedure SetHostResolver(R: TModuleResolver);
@@ -205,9 +211,10 @@ type
   TPendingWork = record
     { whether something is left that a turn will run once its time or its answer comes }
     Any: Boolean;
-    { whether the clock of a deterministic engine's timers waits for some of it, which ends in real time, as in a run: a
-      fetch, the embedder's host work or an Atomics.waitAsync wait with a timeout. A wait without one may be a timer's
-      to notify, and an import's module is the host's to supply }
+    { whether the clock of a deterministic engine's timers waits for some of it, which ends in real time: as in a run, a
+      fetch from outside the engine, the embedder's host work or an Atomics.waitAsync wait with a timeout, and a promise
+      that the host settles (Goccia.Handles NewPromise), for which a run does not wait. A wait without a timeout may be
+      a timer's to notify, and an import's module is the host's to supply }
     HoldsClock: Boolean;
     { the milliseconds until a turn has something to run by the clock: 0 now, -1 when nothing is timed. TimerMs is the
       timers', on their own clock, OutsideMs the rest's }
@@ -317,10 +324,10 @@ uses
   Goccia.FileUtils, Math, Goccia.MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.ObjModel, Goccia.Instructions, Goccia.VM, Goccia.Thrown, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Shared, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
   Goccia.DiagnosticPaths, Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
   Goccia.AST.Report, Goccia.FileExtensions, Goccia.TextSemantics, Goccia.StringHash, Goccia.TextEncoding, Goccia.HostSemver, Goccia.DataTree,
-  Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
+  Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Messages, Goccia.Error.Suggestions,
   Goccia.Fetch, Goccia.Sandbox, Goccia.SandboxVirtualFileSystem, Goccia.TimingUtils, Goccia.ThreadCleanupRegistry, Goccia.ConsoleStreams,
   Goccia.EngineFault, Generated.EncodingData, Goccia.RegExpV, Goccia.BigIntV,
-  Goccia.NumberBits, Goccia.ThreadState, Goccia.Compiler;
+  Goccia.NumberBits, Goccia.ThreadState, Goccia.Compiler, Goccia.Handles;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -2115,6 +2122,14 @@ begin
   ConsoleSink := Sink;
 end;
 
+threadvar
+  RejectionSink: TRejectionSink;
+
+procedure SetRejectionSink(Sink: TRejectionSink);
+begin
+  RejectionSink := Sink;
+end;
+
 { writeLine(line, method) }
 function Host_WriteLine(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Sink: TConsoleSink;
@@ -2124,6 +2139,8 @@ begin
     try
       Sink(ArgStr(Args, Argc, 2), ArgStr(Args, Argc, 1));
     except
+      { the host has no room to keep the line (TGocciaEngine.ChargeHostMemory) }
+      on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
@@ -3435,10 +3452,23 @@ end;
 
 { a module's key that is a virtual module's address (a URI such as host:pkg/main or https://..., or a registered name),
   not a path. A name in angle brackets is that of code without a file, such as <eval>, for the whole engine (XImport), and
-  no address }
-function IsVirtualKey(const Key: UnicodeString): Boolean;
+  no address. 1 for yes, 0 for no, -1 when the lookup threw (LookupHostModuleKey), its error pending }
+function LookupVirtualKey(const Key: UnicodeString): Integer;
+var Registered: UnicodeString;
 begin
-  Result := IsVirtualModuleURI(Key) or ((Key <> '') and not IsAbsoluteFilePath(Key) and (Key[1] <> '<') and IsHostModuleKey(Key));
+  if IsVirtualModuleURI(Key) then Exit(1);
+  if (Key = '') or IsAbsoluteFilePath(Key) or (Key[1] = '<') then Exit(0);
+  if IsFallbackName(Key) then Exit(1);
+  Result := LookupHostModuleKey(Key, Registered);
+end;
+
+{ LookupVirtualKey as a yes or no: an error the lookup threw is dropped }
+function IsVirtualKey(const Key: UnicodeString): Boolean;
+var Found: Integer;
+begin
+  Found := LookupVirtualKey(Key);
+  if Found < 0 then Pending := VUndefined;
+  Result := Found > 0;
 end;
 
 { ---- the read policy ---- }
@@ -4777,12 +4807,18 @@ begin
   Res := MkNumber(I);
 end;
 
-{ fileURL(path): the file: URL of a module's path }
+{ fileURL(key): a module's import.meta.url: the file: URL of its path, or a virtual module's address as it is, a bare name
+  too }
 function Host_FileURL(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Key: UnicodeString;
 begin
-  { a virtual module's address is its URL already }
-  if IsVirtualModuleURI(ArgStr(Args, Argc, 1)) then Result := StrFromUnicodeChecked(ArgStr(Args, Argc, 1), Res)
-  else Result := StrFromUnicodeChecked(ModuleFileURL(ArgStr(Args, Argc, 1)), Res);
+  Key := ArgStr(Args, Argc, 1);
+  case LookupVirtualKey(Key) of
+    1: Result := StrFromUnicodeChecked(Key, Res);
+    0: Result := StrFromUnicodeChecked(ModuleFileURL(Key), Res);
+  else
+    Result := False;
+  end;
 end;
 
 { metaResolve(modulePath, argc, specifier, module): import.meta.resolve(specifier) of the module (its record's id) at
@@ -4809,7 +4845,12 @@ begin
   { a host module (a virtual one too) by its key; a relative specifier in a virtual module against its address. A
     refusal of the lookup's copy of the specifier is the script's error, as an import's is (HostResolveSpec) }
   case LookupHostModuleKey(UnicodeString(Spec), Registered) of
-    1: Exit(StrFromUnicodeChecked(Registered, Res));
+    1:
+    begin
+      { one named by a file path has that path's file: URL, as its import.meta.url }
+      if IsAbsoluteFilePath(Registered) then Registered := ModuleFileURL(Registered);
+      Exit(StrFromUnicodeChecked(Registered, Res));
+    end;
     -1: Exit(False);
   end;
   if IsVirtualKey(Ref) and Relative then
@@ -5338,10 +5379,19 @@ end;
 threadvar
   SnapshotState: TGocciaSnapshotState;
 
+{ what the matches keep until the file's tests have ended counts against the memory limit, for as long as the engine
+  lives }
+procedure HoldSnapshot(const ABytes: Int64);
+begin
+  if not HeapKeepForHost(ABytes) then raise EHeapExternalMemoryLimit.Create(SErrorMemoryLimitExceeded);
+end;
+
 procedure SetTestSnapshots(const Host: IGocciaSnapshotHost; Mode: TGocciaSnapshotUpdateMode);
 begin
   FreeAndNil(SnapshotState);
-  if Host <> nil then SnapshotState := TGocciaSnapshotState.Create(Host, Mode);
+  if Host = nil then Exit;
+  SnapshotState := TGocciaSnapshotState.Create(Host, Mode);
+  SnapshotState.OnHold := @HoldSnapshot;
 end;
 
 procedure TestSnapshotsDone;
@@ -5384,6 +5434,7 @@ begin
     Passed := SnapshotState.MatchExternal(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2),
       ArgStr(Args, Argc, 3), Msg);
   except
+    on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
     on E: Exception do
     begin
       if IsEngineFault(E) then raise;
@@ -5411,6 +5462,7 @@ begin
       ArgStr(Args, Argc, 3), ArgStr(Args, Argc, 4), (Argc >= 5) and ToBool(Args[5]),
       U8(Src), Line, Col, ArgIndex, Msg);
   except
+    on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
     on E: Exception do
     begin
       if IsEngineFault(E) then raise;
@@ -5425,7 +5477,11 @@ end;
 function Snap_Check(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   if SnapshotState <> nil then
-    SnapshotState.CheckKey(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2), (Argc >= 3) and ToBool(Args[3]));
+    try
+      SnapshotState.CheckKey(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2), (Argc >= 3) and ToBool(Args[3]));
+    except
+      on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
+    end;
   Res := VUndefined;
   Result := True;
 end;
@@ -5619,6 +5675,16 @@ end;
   (TakeEntryEvaluation), and reports the failure itself }
 function Checkpoint: Boolean;
 var Ran: Boolean; Reason: TValue;
+
+  { the first rejection that is still without a handler, to the host's sink }
+  function TellOfRejection: Boolean;
+  var Sink: TRejectionSink; V: TValue;
+  begin
+    Sink := RejectionSink;
+    Ran := Assigned(Sink) and TakeFirstRejection(V);
+    Result := not Ran or Sink(V);
+  end;
+
 begin
   repeat
     if not RunMicrotasks then Exit(False);
@@ -5628,6 +5694,7 @@ begin
       Exit(False);
     end;
     if not RunRejectionTask(Ran) then Exit(False);
+    if not Ran and not TellOfRejection then Exit(False);
   until not Ran;
   ForgetServedModules;
   Result := True;
@@ -6117,6 +6184,13 @@ begin
       if not RunFetchTask then Exit(False);
       Continue;
     end;
+    { a fetch handler answers with the engine's own timers and promise callbacks, so nothing waits for its requests here
+      (Goccia.FetchHandler): what is ready of them goes on, and the loop with it }
+    if FetchWaitsInside and FetchReady(Due) then
+    begin
+      if not FetchPump(True, GetTickMilliseconds) then Exit(False);
+      Continue;
+    end;
     HostPending := EmbedderWorkPending;
     if HostPending then
     begin
@@ -6125,12 +6199,13 @@ begin
       { while an embedder can make progress, take only ready built-in work before returning to it }
       PumpAsyncWaits;
       if not Checkpoint then Exit(False);
-      if FetchPending and (not FetchPump(True, GetTickMilliseconds) or not Checkpoint) then Exit(False);
+      if FetchWaitsOutside and (not FetchPump(True, GetTickMilliseconds) or not Checkpoint) then Exit(False);
       if FetchTaskPending or not EmbedderWorkPending then Continue;
     end
     { async waits and fetches both pending: the waits that fell due settle, then the fetches are waited for until
-      the next wait's timeout, so neither holds the other up }
-    else if FetchPending and AsyncWaitsPending then
+      the next wait's timeout, so neither holds the other up. A fetch handler's requests too, whose signals have a time,
+      while a wait with a timeout keeps the loop here }
+    else if AsyncWaitsPending and (FetchWaitsOutside or (FetchWaitsInside and (NextAsyncDeadline <> High(QWord)))) then
     begin
       PumpAsyncWaits;
       if not Checkpoint then Exit(False);
@@ -6157,7 +6232,7 @@ begin
     end;
     { the fetches that finished settle first; while any is in flight the loop waits for it before the timers, which
       do not keep real time }
-    if FetchPending then
+    if FetchWaitsOutside then
     begin
       if EmbedderWorkPending then
       begin
@@ -6206,6 +6281,16 @@ begin
     begin
       if not PumpEmbedderWork(EmbedderWorkWait) then Exit(False);
       Continue;
+    end;
+    { a request of the fetch handler's may still end by its signal's time }
+    if FetchWaitsInside then
+    begin
+      FetchReady(Due);
+      if Due <> High(QWord) then
+      begin
+        if not FetchPump(True) then Exit(False);
+        Continue;
+      end;
     end;
     { nothing left to run: while a FinalizationRegistry cell still waits on its target, the host collects once
       (it may at any time, 9.13), so a target that died while nothing allocated still has its cleanup run (a
@@ -6313,8 +6398,8 @@ begin
   FetchesReady := FetchReady(Fetches);
   WaitsReady := AsyncWaitsReady(Waits);
   { a wait without a timeout is work once it is notified (WaitsReady): nothing says that it will be }
-  Outside := FetchPending or (Waits <> High(QWord)) or EmbedderWorkPending or ImportsWaiting;
-  Work.HoldsClock := FetchPending or EmbedderWorkPending or (Waits <> High(QWord));
+  Work.HoldsClock := FetchWaitsOutside or EmbedderWorkPending or (Waits <> High(QWord)) or HostPromisesOpen;
+  Outside := FetchPending or Work.HoldsClock or ImportsWaiting;
   Work.OutsideMs := -1;
   if FetchesReady or WaitsReady or (PendingJobCount > 0) or JobErrorHeld or RejectionsPending or FetchTaskPending or
     WeakCleanupPending or (LateArrived and ImportsWaiting) then

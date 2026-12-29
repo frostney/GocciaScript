@@ -15,16 +15,21 @@ import { EXAMPLES, type Example } from "@/lib/examples";
 import { GITHUB_REPO_URL, type ReleaseInfo } from "@/lib/github";
 import {
   CONTROLS,
-  CONTROLS_LINK,
+  CONTROLS_TEXT,
   CONTROLS_TITLE,
   type CodeSample,
+  choiceCommand,
   EMBED,
   EVIDENCE_TITLE,
   EXAMPLE,
   HOSTS,
   INSTALLS,
-  LANGUAGE,
+  OTHER_WAYS_TEXT,
+  OTHER_WAYS_TITLE,
   TRY,
+  USES,
+  USES_TEXT,
+  USES_TITLE,
 } from "@/lib/home";
 import { type Figure, homeFigures } from "@/lib/home-figures";
 import { INSTALL_WAYS } from "@/lib/install-commands";
@@ -293,15 +298,17 @@ export function renderHomeMarkdown(
     "",
     EXAMPLE.text,
     "",
-    `1. ${EXAMPLE.file.step}`,
+    ...EXAMPLE.steps.flatMap(({ step, sample }, index) => [
+      `${index + 1}. ${step}`,
+      "",
+      ...sampleLines(sample),
+      "",
+    ]),
+    link(EXAMPLE.link),
     "",
-    ...sampleLines(EXAMPLE.file.sample),
+    `### ${OTHER_WAYS_TITLE}`,
     "",
-    `2. ${EXAMPLE.script.step}`,
-    "",
-    ...sampleLines(EXAMPLE.script.sample),
-    "",
-    `3. ${EXAMPLE.run.step}`,
+    OTHER_WAYS_TEXT,
     "",
     ...HOSTS.flatMap((host) => [
       `${host.label}:`,
@@ -309,21 +316,37 @@ export function renderHomeMarkdown(
       ...sampleLines(host),
       "",
     ]),
-    EXAMPLE.run.result,
-    "",
-    `${EXAMPLE.usedBy} ${link(EXAMPLE.user)}.`,
-    "",
-    link(EXAMPLE.link),
-    "",
     `## ${CONTROLS_TITLE}`,
     "",
+    CONTROLS_TEXT,
+    "",
     ...CONTROLS.flatMap((control) => [
-      `**${control.label}** (${control.flag}): ${control.text}`,
+      `**${control.label}** (${control.flag}): ${control.text} ${control.links.map(link).join(" ")}`,
       "",
-      ...sampleLines(control),
+      fence(`// ${control.script}\n${control.code}`, "ts"),
       "",
+      ...control.choices.flatMap((choice) => [
+        `${choice.label}:`,
+        "",
+        ...(choice.file
+          ? [fence(`// ${choice.file.name}\n${choice.file.code}`, "ts"), ""]
+          : []),
+        fence(
+          `$ ${choiceCommand(control, choice)}\n${choice.output.text}`,
+          "text",
+        ),
+        "",
+      ]),
     ]),
-    link(CONTROLS_LINK),
+    `## ${USES_TITLE}`,
+    "",
+    USES_TEXT,
+    "",
+    list(
+      USES.map(({ title, text, links = [] }) =>
+        [`**${title}**: ${text}`, ...links.map(link)].join(" "),
+      ),
+    ),
     "",
     `## ${EVIDENCE_TITLE}`,
     "",
@@ -332,12 +355,6 @@ export function renderHomeMarkdown(
         (figure) => `**${figure.value}** ${figure.text}. ${link(figure.link)}`,
       ),
     ),
-    "",
-    `## ${LANGUAGE.title}`,
-    "",
-    LANGUAGE.text,
-    "",
-    link(LANGUAGE.link),
   ].join("\n");
 }
 

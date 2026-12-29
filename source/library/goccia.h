@@ -15,11 +15,12 @@
    goccia_unref, goccia_wake and goccia_stop. The functions that take neither can be called on any thread; one config or
    error is for one thread at a time. Free an engine on its thread before that thread ends.
 
-   Your callbacks run on the engine's thread, inside the call that led to them. For an engine that is inside a call,
-   goccia_run, goccia_run_bytecode, goccia_run_pending, goccia_pending_state and goccia_engine_free are GOCCIA_REFUSED,
-   and goccia_call works. The thread's other engines can be used as ever. Text and values that a callback is passed, and
-   values that it takes from its engine, are good until it returns: goccia_ref a value to keep it. When a function that
-   takes `data` or another pointer with a `clean_up` fails, the pointer stays yours.
+   Your callbacks run on the engine's thread, inside the call that led to them; only goccia_fault can come on another.
+   For an engine that is inside a call, goccia_run, goccia_run_bytecode, goccia_run_pending, goccia_pending_state and
+   goccia_engine_free are GOCCIA_REFUSED, and goccia_call works. The thread's other engines can be used as ever. Text and
+   values that a callback is passed, and values that it takes from its engine, are good until it returns: goccia_ref a
+   value to keep it. When a function that takes `data` or another pointer with a `clean_up` fails, the pointer stays
+   yours.
 
    A goccia_value names a value of the script and keeps it alive. Each one you are given is held once, by the innermost
    open scope or, without one, by you: call goccia_unref when you are done with it. Copying the struct is no second
@@ -194,7 +195,8 @@ typedef int32_t goccia_capability;
 #define GOCCIA_CAPABILITY_NET 2 /* the network through fetch. A scope is a host, "host:port", "*.domain", an address range or "private" */
 #define GOCCIA_CAPABILITY_FFI 3 /* native libraries. A scope is an absolute path */
 
-/* Lets the script reach what `scope` names. A scope that names nothing, such as "", is GOCCIA_INVALID_ARGUMENT. */
+/* Lets the script reach what `scope` names. A scope that names nothing, such as "", is GOCCIA_INVALID_ARGUMENT. One for
+   the network can begin with the methods that it is for, as in "GET+POST api.example.com". */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_config_allow(goccia_config *config, goccia_capability capability,
     const char *scope, size_t scope_length, goccia_error **error);
 
@@ -218,8 +220,10 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_config_set_console(goccia_config *co
 GOCCIA_API goccia_status GOCCIA_CALL goccia_config_set_memory_files(goccia_config *config, int64_t max_bytes,
     int32_t max_entries, goccia_error **error);
 
-/* Whether every run is the same: the clocks start at 0, the time zone is UTC and Math.random repeats itself. Time then
-   passes only in goccia_run_pending, which moves the clock instead of waiting. */
+/* Whether every run is the same: the script's clocks stand still at 0, the time zone is UTC and Math.random repeats
+   itself. Timers have a clock of their own, which only goccia_run_pending moves: it goes on to the next timer at once
+   instead of waiting for it. While an answer from outside is due, that clock stands still, and goccia_run_pending waits
+   in real time. Such an answer is one from the network, and what settles a promise of goccia_promise_new. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_config_set_deterministic(goccia_config *config, int32_t enabled,
     goccia_error **error);
 
@@ -239,7 +243,8 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_uses_jit(goccia_engine engine, int32
     goccia_error **error);
 
 /* Ends the threads that the library keeps for all engines. Call it before you unload the library, once every engine is
-   freed: it is GOCCIA_REFUSED while there is one. The library can be used again afterwards. */
+   freed: it is GOCCIA_REFUSED while there is one. The library can be used again afterwards. A thread of yours that has
+   called the library must not be inside a call, or be ending, while you unload it: join it first. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_shutdown(void);
 
 /* ---- Running ---- */
@@ -533,11 +538,12 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_fail(const char *message, size_t mes
 
 /* Ties a pointer of yours to an object. `tag` is the address of anything of yours, and says what kind of pointer it is.
    An object has one pointer for each tag; attaching another one replaces it, and NULL removes it. `clean_up` may be
-   NULL; it is called when the pointer is replaced or the object is gone. */
+   NULL; it is called when the pointer is replaced or the object is gone. A value that is no object is GOCCIA_REFUSED. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_attach(goccia_engine engine, goccia_value object, const void *tag,
     void *pointer, goccia_clean_up clean_up, goccia_error **error);
 
-/* The pointer that the object has for `tag`, or NULL. So an object that a script passed for another one is found out. */
+/* The pointer that the object has for `tag`, or NULL, also for a value that is no object. So an object that a script
+   passed for another one is found out. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_attached(goccia_engine engine, goccia_value object,
     const void *tag, void **pointer, goccia_error **error);
 
@@ -545,12 +551,13 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_attached(goccia_engine engine, gocci
 
 /* A promise for a script, and the `settler` that you settle it with later. In a callback, goccia_ref the settler to
    have it later. The promise counts as pending work until it is settled, or until the engine's next call after nothing
-   holds the settler any more. */
+   holds the settler any more. A limit or a stop drops it with the other work: it stays pending then, and settling it
+   does nothing. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_promise_new(goccia_engine engine, goccia_value *promise,
     goccia_value *settler, goccia_error **error);
 
-/* Resolves it, on the engine's thread. Another thread that has the answer calls goccia_wake. A second time does
-   nothing. */
+/* Resolves it, on the engine's thread, and runs the promise callbacks that are ready then, as goccia_call does. Another
+   thread that has the answer calls goccia_wake. A second time does nothing. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_promise_resolve(goccia_engine engine, goccia_value settler,
     goccia_value value, goccia_error **error);
 
@@ -571,7 +578,8 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_promise_result(goccia_engine engine,
 
 /* ---- Callbacks ---- */
 
-/* A line that the script wrote. `method` is the console method, such as "log" or "error". */
+/* A line that the script wrote. `method` is the console method, such as "log" or "error". The line is as console prints
+   it, with the "Error: " that it puts before the words of console.error, for example. */
 typedef goccia_status (GOCCIA_CALL *goccia_console)(goccia_engine engine, void *data, const char *method,
     size_t method_length, const char *line, size_t line_length, goccia_error **error);
 
@@ -594,14 +602,20 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_on_audit(goccia_engine engine, gocci
 typedef goccia_status (GOCCIA_CALL *goccia_rejection)(goccia_engine engine, void *data,
     const goccia_value *reason, goccia_error **error);
 
-/* Without a callback nothing tells you of such a rejection. */
+/* Without a callback nothing tells you of such a rejection. One whose "unhandledrejection" event a listener of the
+   script's cancels is handled, and you are not told of it. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_on_unhandled_rejection(goccia_engine engine,
     goccia_rejection callback, void *data, goccia_clean_up clean_up, goccia_error **error);
 
-/* The engine found its own memory damaged. The process ends when this returns. Do not call the library. */
+/* The engine found its own memory damaged. The process ends when this returns. Do not call the library, and do not wait
+   for another thread, which may itself wait in the library until this returns. This is the one callback that can come on
+   any thread, also one of the library's own. The standard error has what a check of the engine's found. */
 typedef void (GOCCIA_CALL *goccia_fault)(void *data, const char *message, size_t message_length);
 
-/* Told before the process ends for a defect of the engine's. */
+/* Told before the process ends for a defect of the engine's. The engines of a process share its memory, so the
+   callback of each engine is told of a defect in any of them. A segmentation fault, an access violation or another
+   fault of the processor's is not among them: the library handles none, and it goes to your program as one of its own.
+   A program that goes on after one that left a call must not use the library again. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_on_fault(goccia_engine engine, goccia_fault callback, void *data,
     goccia_clean_up clean_up, goccia_error **error);
 
@@ -609,19 +623,42 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_on_fault(goccia_engine engine, gocci
    value. It is called with one object: method, url, headers (an array of [name, value]), body (a Uint8Array or null),
    redirect ("follow", "error" or "manual"), timeoutMs (0: none), maxResponseBytes and signal, an AbortSignal that
    aborts when nobody wants the answer any more. It returns an object with status, statusText, headers, body (a string
-   or bytes) and url, or a promise of one. Set it before the engine's first run. No value takes it away.
+   or bytes) and url, or a promise of one. What the object leaves out is 200, "", none, empty and the request's url. When
+   the handler throws or its promise is rejected, the script's fetch is rejected with a TypeError that has the message.
+   goccia_run_pending calls the handler, for at most 16 requests at a time. Set it before the engine's first run. No
+   value takes it away.
 
    The engine checks the host's name in the request's url before the call, and in the answer's url after it: an answer
-   from a place that the config does not allow is refused. It checks nothing in between. A handler that opens
-   connections itself has to check each redirect, and the address that a name stands for, or a script can reach your
-   private network through it. */
+   from a place that the config does not allow is refused. A name that only "private" allows is refused too, because the
+   engine does not see its address: name the host in a scope. It checks nothing in between. A handler that opens
+   connections itself has to ask goccia_net_allows about each redirect and each address, or a script can reach your
+   private network through it. Ask before you put an answer into a value: a script can change the prototypes that your
+   values inherit from, and so read an answer that the engine then refuses. The engine does not know which method a
+   redirect led to. For an answer from another url to a request that is neither GET nor HEAD, the config has to allow
+   both the request's method and GET there. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_set_fetch(goccia_engine engine, goccia_value handler,
     goccia_error **error);
+
+/* Whether the config allows a connection for a request, as the engine's own client asks it. It is for a handler of
+   goccia_set_fetch that opens connections itself. Ask twice for the request's url and for each redirect's, each time
+   with the method that you are about to send: with "" as the address before you look the name up, and with the IPv4 or
+   IPv6 address before you connect to it. A yes without an address is about the name alone and allows no connection.
+   Connect to the very address that you asked about: a client that looks the name up again can get another one. When a
+   name has several, ask about each one that you try. The url is read as the URL Standard has it, so your client has to
+   read it that way too, or it can reach another host than the one that was judged: "http://a.example\@b.example/" is a
+   url of a.example. A redirect to a relative url has to be made a whole one first, in the same way.
+
+   The answer is no for a url that fetch refuses, for an address that is none or that is not the one in the url, and for
+   a name that only "private" allows. A `method` that fetch does not have is GOCCIA_INVALID_ARGUMENT, and so is "". It
+   has GET, HEAD, POST, PUT and DELETE in any case, and PATCH in upper case. */
+GOCCIA_API goccia_status GOCCIA_CALL goccia_net_allows(goccia_engine engine, const char *url,
+    size_t url_length, const char *method, size_t method_length, const char *address, size_t address_length,
+    int32_t *allowed, goccia_error **error);
 
 /* ---- Modules ---- */
 
 /* A module that scripts import by `name`, such as "app:files". It exports the properties that `exports` has when it is
-   first imported. */
+   first imported. A name without a scheme, one that is taken, and `exports` that are no object are GOCCIA_REFUSED. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_define_module(goccia_engine engine, const char *name,
     size_t name_length, goccia_value exports, goccia_error **error);
 
@@ -673,11 +710,19 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_file_list(goccia_engine engine, gocc
   X(goccia_config_free) \
   X(goccia_config_set_language) \
   X(goccia_config_set_time_limit) \
+  X(goccia_config_set_instruction_limit) \
+  X(goccia_config_set_memory_limit) \
+  X(goccia_config_allow) \
+  X(goccia_config_allow_all) \
+  X(goccia_config_deny) \
+  X(goccia_config_set_console) \
+  X(goccia_config_set_deterministic) \
   X(goccia_engine_new) \
   X(goccia_engine_free) \
   X(goccia_uses_jit) \
   X(goccia_shutdown) \
   X(goccia_run) \
+  X(goccia_run_bytecode) \
   X(goccia_pending_state) \
   X(goccia_run_pending) \
   X(goccia_wake) \
@@ -688,20 +733,65 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_file_list(goccia_engine engine, gocc
   X(goccia_scope_open) \
   X(goccia_scope_close) \
   X(goccia_held_count) \
+  X(goccia_new_undefined) \
+  X(goccia_new_null) \
+  X(goccia_new_boolean) \
   X(goccia_new_number) \
   X(goccia_new_string) \
   X(goccia_new_string_utf16) \
+  X(goccia_new_bigint) \
+  X(goccia_new_bigint_text) \
+  X(goccia_new_object) \
+  X(goccia_new_array) \
+  X(goccia_new_bytes) \
+  X(goccia_new_error) \
+  X(goccia_parse_json) \
   X(goccia_type_of) \
+  X(goccia_is) \
+  X(goccia_is_instance) \
+  X(goccia_equals) \
+  X(goccia_to_boolean) \
   X(goccia_to_number) \
   X(goccia_to_text) \
   X(goccia_to_utf16) \
+  X(goccia_to_int64) \
+  X(goccia_to_bigint_text) \
+  X(goccia_to_bytes) \
+  X(goccia_to_json) \
   X(goccia_global) \
   X(goccia_get) \
+  X(goccia_get_key) \
+  X(goccia_get_index) \
+  X(goccia_set) \
+  X(goccia_set_key) \
+  X(goccia_set_index) \
+  X(goccia_has) \
+  X(goccia_has_key) \
+  X(goccia_delete) \
+  X(goccia_delete_key) \
+  X(goccia_keys) \
+  X(goccia_length) \
+  X(goccia_define_global) \
   X(goccia_call) \
+  X(goccia_construct) \
   X(goccia_new_function) \
   X(goccia_throw) \
   X(goccia_throw_error) \
-  X(goccia_fail)
+  X(goccia_fail) \
+  X(goccia_attach) \
+  X(goccia_attached) \
+  X(goccia_promise_new) \
+  X(goccia_promise_resolve) \
+  X(goccia_promise_reject) \
+  X(goccia_promise_result) \
+  X(goccia_on_console) \
+  X(goccia_on_audit) \
+  X(goccia_on_unhandled_rejection) \
+  X(goccia_on_fault) \
+  X(goccia_set_fetch) \
+  X(goccia_net_allows) \
+  X(goccia_define_module) \
+  X(goccia_set_module_loader)
 
 #ifdef __cplusplus
 }

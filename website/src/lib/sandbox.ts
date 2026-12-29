@@ -274,8 +274,8 @@ export const commandLine = ({ files }: RunSample, { args }: RunOption) =>
 /** What the page asks the engine for: the first file run with the option, and
  *  each file with the text the page has for it now. */
 export const sandboxRequest = (
-  { files }: RunSample,
-  { args }: RunOption,
+  { files }: Pick<RunSample, "files">,
+  { args }: Pick<RunOption, "args">,
   textOf = (file: SandboxFile) => file.text,
 ): SandboxRunRequest => ({
   kind: "sandbox",
