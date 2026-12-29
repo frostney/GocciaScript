@@ -120,10 +120,109 @@ begin
   end;
 end;
 
+{ the bytes of the process's anonymous read-execute mappings: compiled code, the JIT's stubs included }
+function CodeBytes: QWord;
+var
+  Maps: TextFile;
+  Line: UnicodeString;
+  Dash, Space, I, Fields: Integer;
+  InField: Boolean;
+begin
+  Result := 0;
+  AssignFile(Maps, '/proc/self/maps');
+  Reset(Maps);
+  try
+    while not Eof(Maps) do
+    begin
+      ReadLn(Maps, Line);
+      Dash := Pos('-', Line);
+      Space := Pos(' ', Line);
+      if (Dash = 0) or (Space < Dash) or (Copy(Line, Space + 1, 4) <> 'r-xp') then Continue;
+      { start-end perms offset dev inode [path]: an anonymous mapping has no path, not even [vdso] }
+      Fields := 0;
+      InField := False;
+      for I := 1 to Length(Line) do
+        if Line[I] = ' ' then InField := False
+        else if not InField then
+        begin
+          InField := True;
+          Inc(Fields);
+        end;
+      if Fields <> 5 then Continue;
+      Inc(Result, StrToQWord('$' + Copy(Line, Dash + 1, Space - Dash - 1)) -
+        StrToQWord('$' + Copy(Line, 1, Dash - 1)));
+    end;
+  finally
+    CloseFile(Maps);
+  end;
+end;
+
+function CodeBytesNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkNumber(CodeBytes);
+  Result := True;
+end;
+
+{ 1 when the code that calls it runs compiled, else 0 }
+function CallerCompiledNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkInt(Ord(Frames[FrameTop - 1].Tpl^.JitState = 1));
+  Result := True;
+end;
+
+{ Eval code runs once: its compiled code's mapping is released when the eval returns, and the next eval's code takes it,
+  instead of each eval keeping a mapping until the engine ends (#3880) }
+procedure CheckEvalCodeReleased;
+const
+  Evals = 2000;
+  Slack = 64 * 4096;   { stubs built on first use }
+var
+  Engine: TGocciaEngine;
+  Profile: TLangProfile;
+  RunResult: TGocciaRunResult;
+  Value: TValue;
+  Before, After, Compiled: Double;
+begin
+  JitSetCompileThreshold(1);
+  Engine := TGocciaEngine.Create;
+  try
+    Profile := Engine.Profile;
+    Profile.ForLoop := True;
+    Engine.Profile := Profile;
+    Engine.ResultForm := grfString;
+    { the realm is set up by the first run. Its host deletes the global eval (ADR 0416); the test, like the test262
+      host, works on the engine's units and puts the realm's %eval% back }
+    Check(Engine.Run('jit-eval-setup.js', '0').Ok, 'setup run failed');
+    Check(IsObject(RealmEvalFn) and SetV(GlobalObj, AtomOf('eval'), RealmEvalFn), 'no %eval% to install');
+    DefineNative(GlobalObj, 'codeBytes', CodeBytesNative, 0);
+    DefineNative(GlobalObj, 'callerCompiled', CallerCompiledNative, 0);
+    { indirect eval (a Script) and direct eval in a function (an arrow in a stand-in for its caller) }
+    RunResult := Engine.Run('jit-eval-release.js',
+      'const direct = (i) => eval("callerCompiled() + 0 * " + i);' +
+      'direct(0); (0, eval)("0");' +
+      'globalThis.before = codeBytes(); globalThis.compiled = 0;' +
+      'for (let i = 0; i < ' + IntToStr(Evals div 2) + '; i++) {' +
+      '  compiled += (0, eval)("callerCompiled()") + direct(i);' +
+      '}' +
+      'globalThis.after = codeBytes(); "done";');
+    Check(RunResult.Ok and (RunResult.ResultText = 'done'),
+      'eval fixture did not finish: ' + RunResult.ResultText + RunResult.ErrorMessage);
+    Check(GetV(GlobalObj, AtomOf('compiled'), Value), 'missing compiled'); Compiled := NumOf(Value);
+    Check(GetV(GlobalObj, AtomOf('before'), Value), 'missing before'); Before := NumOf(Value);
+    Check(GetV(GlobalObj, AtomOf('after'), Value), 'missing after'); After := NumOf(Value);
+    Check(Compiled = Evals, FloatToStr(Compiled) + ' of ' + IntToStr(Evals) + ' evals ran compiled');
+    Check(After - Before < Slack, IntToStr(Evals) + ' evals kept ' + FloatToStr(After - Before) +
+      ' more bytes of code mapped');
+  finally
+    Engine.Free;
+  end;
+end;
+
 begin
   CheckEngine;
   CheckEngine;
   CheckThreadCleanup;
   CheckEngine;
+  CheckEvalCodeReleased;
   WriteLn('JIT permissions: passed');
 end.

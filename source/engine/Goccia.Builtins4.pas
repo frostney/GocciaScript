@@ -1275,6 +1275,7 @@ begin
   if not Ok then Exit(ThrowError('SyntaxError', Err));
   if not MakeEvalClosure(T, Desc, Clo) then Exit(False);
   Result := CallValue(Clo, VUndefined, nil, 0, Res);
+  ReleaseScriptCode(T);
 end;
 
 { where a directive goes after a hashbang comment: past its line terminator (one is added when the comment ends
@@ -1338,6 +1339,7 @@ begin
   else if not ParseAndCompile(StrToUnicode(StrOf(Args[1])), '<eval>', True, T, Err, Goal) then Exit(ThrowError('SyntaxError', Err));
   if not MakeScriptClosure(T, Clo) then Exit(False);
   Result := CallValue(Clo, GlobalObj, nil, 0, Res);   { indirect eval: the global environment's this }
+  ReleaseScriptCode(T);
 end;
 
 { ---------------- Date: UTC fields, setters, parse ---------------- }
