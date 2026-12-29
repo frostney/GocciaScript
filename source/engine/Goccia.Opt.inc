@@ -8330,8 +8330,9 @@ begin
         opNew: begin R := OQuickCall(P); if R > 0 then Inc(Num, R) else Inc(Other, -R); end;
         opNewObj: Inc(Num);
         opDefProp: ;
-        { a pattern with a hole asks this once, and only an iterator of the script's own takes the hole's opIterCallNext
-          step, which leaves the region: neither says anything of the loop around the pattern }
+        { a pattern with a hole asks this with a count of 0, twice at most, and only an iterator of the script's own takes
+          the hole's opIterCallNext step, which leaves the region: neither says anything of the loop around the pattern.
+          A `for await` loop calls next() with the same instruction }
         opJNotArrIdx: if OB_(I) <> 0 then Inc(Other);
         opIterCallNext: ;
       else Inc(Other);

@@ -266,10 +266,10 @@ for mode in GOCCIA_JIT=0 GOCCIA_JIT=1 GOCCIA_JIT_HOT=1; do
 done
 STEP
 
-# A hole in an array pattern has a slow step for an iterator of the script's own. The optimizing tier's estimate counted
-# that step for every source, so the loop around the pattern stayed in the baseline (#3902), and then took every register
-# as read there, so a guard on a dead one dropped the region each time. Each of the script's four functions must get one
-# region and keep it.
+# A hole in an array pattern has a slow step for an iterator of the script's own (#3902). The loop around the pattern
+# stays in the baseline when the optimizing tier's estimate counts that step for every source, and drops its region each
+# time when the tier takes every register as read there. Each of the script's four functions must get a region and keep
+# it.
 step "A hole in an array pattern leaves the loop around it to the optimizing tier" <<'STEP'
 out=$(GOCCIA_OPTLOG=1 build/engine/goccia scripts/engine/regress/opt-pattern-hole-loop.js 2> "$RUNNER_TEMP/optlog.txt") || true
 printf '%s\n' "$out"
