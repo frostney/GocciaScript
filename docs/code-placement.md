@@ -34,9 +34,20 @@ at one place. Each object's instruction bytes are the same, relocated operands
 such as call displacements take the new addresses, and the padding never
 runs, so a layout does the same work as the program at other addresses. In a
 program with the engine, the seeds pick among the procedures linked up to the
-interpreter's first one, so every layout moves the interpreter and the JIT. The
-same objects with the same seed give the same binary. FPC calls it when the build
-passes `-FDscripts/layout`:
+interpreter's first one, so every layout moves the interpreter and the JIT.
+
+A loop's speed also depends on where it starts in a 64-byte cache line, by up to
+17% on the hosted runners
+([#3937](https://github.com/frostney/GocciaScript/issues/3937)). FPC aligns a
+procedure to 16 bytes, so it has one of four places in a line. A seed therefore
+passes over a procedure that moves the code by the wrong distance: the first
+seed's layout moves it by 16 bytes past a multiple of 64, the second's by 32,
+the third's by 48 and the fourth's by 0. The program and its first three layouts
+then have the interpreter at all four places, whichever one a change moved it to
+([ADR 0429](adr/0429-four-benchmark-layouts-in-a-row-put-code-at-each-place-in-a-cache-line.md)).
+
+The same objects with the same seeds in the same order give the same binaries.
+FPC calls the wrapper when the build passes `-FDscripts/layout`:
 
 ```bash
 GOCCIA_LAYOUT_SEEDS="1 2 3 4" lwpt build --mode release --no-cache benchmarkrunner-layouts

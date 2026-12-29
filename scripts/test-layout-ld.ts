@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { spawnSync } from "./test-cli/spawn";
 
 const require = createRequire(import.meta.url);
-const { procedureSections, textAddress, rankSections, sectionsToMove, shiftSection, scriptObjects, scriptPath, layoutSeeds, ENGINE_PREFIX } = require("./layout/ld.bfd");
+const { procedureSections, textAddress, rankSections, sectionsToMove, shiftSection, scriptObjects, scriptPath, layoutSeeds, linePlace, ENGINE_PREFIX } = require("./layout/ld.bfd");
 
 let passed = 0;
 
@@ -232,9 +232,15 @@ console.log("layoutSeeds()...");
   throws(() => layoutSeeds("x"), /whole number/, "a seed is a number");
 }
 
+console.log("linePlace()...");
+{
+  assertEqual([0, 16, 32, 48, 64, 80, 4080].map(linePlace), [0, 1, 2, 3, 0, 1, 3], "a shift's 16-byte step within a 64-byte line");
+}
+
 // The wrapper end to end, on a program GNU as and ld build: its layouts keep
-// .text's start and the code before the moved procedure, move the rest, differ
-// from each other, and run. Linux on x86-64 with binutils only.
+// .text's start and the code before the moved procedure, move the rest, by the
+// distance within a cache line that is the seed's turn, differ from each other,
+// and run. Linux on x86-64 with binutils only.
 const binutils = (tool: string) => spawnSync(["sh", "-c", `command -v ${tool}`]).exitCode === 0;
 if (process.platform === "linux" && process.arch === "x64" && binutils("as") && binutils("ld.bfd") && binutils("nm")) {
   console.log("ld.bfd relinks...");
@@ -246,7 +252,8 @@ if (process.platform === "linux" && process.arch === "x64" && binutils("as") && 
     // p20 is the interpreter's first procedure, so a layout may move p0 to p20's section only.
     const engineAt = 20;
     const section = (i: number) => (i === engineAt ? ".text.n_goccia.vm_$$_p20" : `.text.n_p${i}`);
-    const procedures = Array.from({ length: 40 }, (_, i) => `.section ${section(i)},"ax",@progbits\n.globl p${i}\np${i}: ret\n.skip ${(i * 7) % 40}, 0x90\n`);
+    // Each is aligned to 16 bytes, as FPC's are.
+    const procedures = Array.from({ length: 40 }, (_, i) => `.section ${section(i)},"ax",@progbits\n.balign 16\n.globl p${i}\np${i}: ret\n.skip ${(i * 7) % 40}, 0x90\n`);
     writeFileSync(
       join(build, "t.s"),
       `${procedures.join("")}.section .text.n_start,"ax",@progbits\n.globl _start\n_start: call p0\n mov $60, %eax\n xor %edi, %edi\n syscall\n`,
@@ -275,6 +282,7 @@ if (process.platform === "linux" && process.arch === "x64" && binutils("as") && 
     assertEqual(base.size, 40, "the program has its 40 procedures");
     const layouts = seeds.map((seed) => `${program}-layout${seed}`);
     const moves: number[] = [];
+    const places: number[] = [];
     for (const layout of layouts) {
       assertEqual(String(textAddress(readFileSync(layout))), String(textAddress(readFileSync(program))), `${layout}: .text starts where it did`);
       const laid = symbols(layout);
@@ -285,8 +293,10 @@ if (process.platform === "linux" && process.arch === "x64" && binutils("as") && 
       assert(first <= engineAt, `${layout}: the interpreter moved (from p${first} on)`);
       assertEqual(spawnSync([layout]).exitCode, 0, `${layout} runs`);
       moves.push(first);
+      places.push(Number((laid.get("p39")! - base.get("p39")!) % 64n));
     }
     assertEqual(new Set(moves).size, seeds.length, "each seed moves code from another procedure");
+    assertEqual(places, [16, 32, 48, 0, 16, 32], "the layouts put the code at each place in a cache line in turn");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
