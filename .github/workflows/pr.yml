@@ -372,7 +372,7 @@ jobs:
       - name: Run Pascal unit tests
         run: lwpt test --mode release
 
-  # ci.yml runs the same steps on pushes to main. Keep the two lists identical,
+  # docs.yml runs the same steps on pushes to main. Keep the two lists identical,
   # except that only this one gives the length check a base.
   docs:
     needs: plan
