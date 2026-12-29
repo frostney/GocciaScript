@@ -500,17 +500,17 @@ jobs:
       - name: A throw from optimized code in an inner catch or finally block gives the outer handler its locals
         # The optimizing tier did not count an inner try's handler as code its outer try covers: a loop compiled in
         # such a block kept its locals in registers when it threw, and the outer handler read older values from the
-        # frame (#3737). The script must also compile its nine loops, or it would test the baseline JIT.
+        # frame (#3737). Each of the script's nine functions must get a region, or it would test the baseline JIT.
         run: |
           for mode in GOCCIA_JIT=0 GOCCIA_JIT=1 GOCCIA_JIT_HOT=1; do
             out=$(env "$mode" GOCCIA_OPTLOG=1 build/engine/goccia scripts/engine/regress/opt-inner-handler-locals.js \
               2> "$RUNNER_TEMP/optlog.txt") || true
             printf '%s\n' "$out"
             last=$(printf '%s\n' "$out" | tail -1)
-            n=$(grep -c '^opt .* ok TRUE' "$RUNNER_TEMP/optlog.txt") || true
-            printf '%s: %s, %s regions\n' "$mode" "$last" "$n"
+            n=$(awk '/^opt .* ok TRUE/ { print $2 }' "$RUNNER_TEMP/optlog.txt" | sort -u | wc -l)
+            printf '%s: %s, %s functions optimized\n' "$mode" "$last" "$n"
             test "$last" = ok
-            test "$mode" = GOCCIA_JIT=0 || test "$n" -ge 9
+            test "$mode" = GOCCIA_JIT=0 || test "$n" -eq 9
           done
 
       - name: Another realm's function called from compiled code runs in its own realm

@@ -369,8 +369,7 @@ var
   OTplLive: array of QWord;          { the same in the template's own code (the baseline's), per its PC }
   OHandlerLive: array of QWord;      { what the template's handlers (its opTry targets) read: an embedded
                                        instruction that throws leaves the frame to them as it is in VStack }
-  OTplLiveCovT: PFuncTemplate;      { the last OTplLiveOf's template, its opTry PCs and their GCTryCover }
-  OTplLiveTryPC: array of Integer;
+  OTplLiveTryPC: array of Integer;   { the last OTplLiveOf's template's opTry PCs and their GCTryCover }
   OTplLiveCov: TOBoolArr;
   OInTry: array of Boolean;          { per PC of the template: inside a try (a handler covers it, GCTryCover) }
   OInlTry: array of Boolean;         { per virtual PC: an inlined callee's code whose outermost call is in a try }
@@ -881,7 +880,6 @@ begin
         TryPC[High(TryPC)] := PC;
       end;
   if Length(TryPC) > 0 then Cov := GCTryCover(T, TryPC) else Cov := nil;
-  OTplLiveCovT := T;
   OTplLiveTryPC := TryPC;
   OTplLiveCov := Cov;
   { each instruction once: what it reads (Gen) and writes (Kill), or every register (All), and where it goes on
@@ -1008,17 +1006,6 @@ begin
     { (the coverage OTplLiveOf just found for OT) }
     TryPC := OTplLiveTryPC;
     Cov := OTplLiveCov;
-    if OTplLiveCovT <> OT then
-    begin
-      TryPC := nil;
-      for PC := 0 to OT^.CodeLen - 1 do
-        if OOpOf(OT^.Code[PC]) = opTry then
-        begin
-          SetLength(TryPC, Length(TryPC) + 1);
-          TryPC[High(TryPC)] := PC;
-        end;
-      Cov := GCTryCover(OT, TryPC);
-    end;
     for H := 0 to High(TryPC) do
       for K := 0 to OT^.CodeLen - 1 do
         if Cov[H * (OT^.CodeLen + 1) + K] then OInTry[K] := True;
