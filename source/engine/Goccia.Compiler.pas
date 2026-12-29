@@ -2950,20 +2950,23 @@ begin
   LoadIdentStatic(N, Dest, nil);
 end;
 
+{ N's value into register Dest; a read that throws leaves a variable's own register (y = later) as it was }
 procedure TCompiler.LoadIdentStatic(const N: UnicodeString; Dest: Integer; Node: TGocciaASTNode);
-var Reg, U: Integer; F: TFuncState;
+var Reg, U, T: Integer; F: TFuncState;
 begin
   if ResolveLocal(FS, N, Reg) then
   begin
     if ParamInTDZ(N, Reg) then
     begin
       { a parameter read before its own initialization: a ReferenceError }
-      Emit(Ins(opLoadHole, Dest, 0, 0));
-      Emit(Ins(opCheckHole, Dest, 0, AtomConst(N)));
+      T := AllocReg;
+      Emit(Ins(opLoadHole, T, 0, 0));
+      Emit(Ins(opCheckHole, T, 0, AtomConst(N)));
+      FreeTo(T);
       Exit;
     end;
+    if InTDZ(N) then Emit(Ins(opCheckHole, Reg, 0, AtomConst(N)));
     if Reg <> Dest then Emit(Ins(opMov, Dest, Reg, 0));
-    if InTDZ(N) then Emit(Ins(opCheckHole, Dest, 0, AtomConst(N)));
     Exit;
   end;
   if (N <> 'arguments') or not ImplicitArgumentsFirst then
@@ -2971,8 +2974,15 @@ begin
     U := ResolveUpval(FS, N);
     if U >= 0 then
     begin
-      Emit(Ins(opGetUpv, Dest, U, 0));
-      if InTDZ(N) then Emit(Ins(opCheckHole, Dest, 0, AtomConst(N)));
+      T := Dest;
+      if InTDZ(N) and IsVarReg(Dest) then T := AllocReg;
+      Emit(Ins(opGetUpv, T, U, 0));
+      if InTDZ(N) then Emit(Ins(opCheckHole, T, 0, AtomConst(N)));
+      if T <> Dest then
+      begin
+        Emit(Ins(opMov, Dest, T, 0));
+        FreeTo(T);
+      end;
       Exit;
     end;
   end;
@@ -8350,12 +8360,21 @@ begin
 end;
 
 procedure TCompiler.LoadThis(Dest: Integer);
+var R: Integer;
 begin
   { TypeScript's TS2331 }
   if InNamespaceBody then RaiseEarlyError(SErrorNamespaceThis, FS.CurLine, FS.CurCol);
-  if FS.IsArrow then LoadIdentInternal('%this', Dest)
-  else if Dest <> 0 then Emit(Ins(opMov, Dest, 0, 0));
-  if InDerivedCtor then Emit(Ins(opCheckThis, Dest, 0, 0));
+  { as LoadIdentStatic: a this that is not bound yet leaves a variable's register (y = this) as it was }
+  R := Dest;
+  if InDerivedCtor and IsVarReg(Dest) then R := AllocReg;
+  if FS.IsArrow then LoadIdentInternal('%this', R)
+  else if R <> 0 then Emit(Ins(opMov, R, 0, 0));
+  if InDerivedCtor then Emit(Ins(opCheckThis, R, 0, 0));
+  if R <> Dest then
+  begin
+    Emit(Ins(opMov, Dest, R, 0));
+    FreeTo(R);
+  end;
 end;
 
 { a value whose anonymous function or class definition is named by the computed key in register K }

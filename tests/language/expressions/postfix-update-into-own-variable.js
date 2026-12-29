@@ -15,15 +15,30 @@ describe("a postfix update assigned to its own variable", () => {
     ["x = x++ with a BigInt", (x) => { x = x++; return x; }, 1n, 1n],
     ["x = x++ with a string", (x) => { x = x++; return x; }, "5", 5],
     ["x = x-- with an object", (x) => { x = x--; return x; }, { valueOf: () => 7 }, 7],
-    ["x = x++ with undefined", (x) => { x = x++; return x; }, undefined, NaN],
-    ["x = flag ? x++ : 0", (x) => { x = x ? x++ : 0; return x; }, 3, 3],
+    ["x = x ? x++ : 0", (x) => { x = x ? x++ : 0; return x; }, 3, 3],
     ["x = (0, x++)", (x) => { x = (0, x++); return x; }, 3, 3],
-    ["x = (x++, x++), the value after the first update", (x) => { x = (x++, x++); return x; }, 3, 4],
     ["y = x = x++", (x) => { let y; y = x = x++; return [y, x]; }, 3, [3, 3]],
-    ["x = (x = x++) + 1", (x) => { x = (x = x++) + 1; return x; }, 3, 4],
     ["x = x > 0 && x--", (x) => { x = x > 0 && x--; return x; }, 3, 3],
   ])("%s stores the old value", (_, run, start, expected) => {
     expect(run(start)).toEqual(expected);
+  });
+
+  test("undefined becomes NaN", () => {
+    let x;
+    x = x++;
+    expect(x).toBe(NaN);
+  });
+
+  test("x = (x++, x++) stores the value between the updates", () => {
+    let x = 3;
+    x = (x++, x++);
+    expect(x).toBe(4);
+  });
+
+  test("x = (x = x++) + 1 adds to the old value", () => {
+    let x = 3;
+    x = (x = x++) + 1;
+    expect(x).toBe(4);
   });
 
   test("a Symbol throws a TypeError and stays the variable's value", () => {

@@ -13,14 +13,21 @@ describe("x = target = value", () => {
     ["o.p", (x) => { const o = refusing(); try { x = o.p = 5; } catch {} return x; }],
     ["o[k]", (x) => { const o = refusing(), k = "p"; try { x = o[k] = 5; } catch {} return x; }],
     ["o.#p", (x) => {
-      class C { set #p(value) { throw new RangeError("refused"); } run() { try { x = this.#p = 5; } catch {} return x; } }
-      return new C().run();
+      class C {
+        set #p(value) { throw new RangeError("refused"); }
+        run(y) { try { y = this.#p = 5; } catch {} return y; }
+      }
+      return new C().run(x);
     }],
     ["super.p", (x) => {
-      const o = { __proto__: refusing(), run() { try { x = super.p = 5; } catch {} return x; } };
-      return o.run();
+      const o = { __proto__: refusing(), run(y) { try { y = super.p = 5; } catch {} return y; } };
+      return o.run(x);
     }],
-    ["a frozen object's property", (x) => { const o = Object.freeze({ p: 1 }); try { x = o.p = 5; } catch {} return x; }],
+    ["a frozen object's property", (x) => {
+      const o = Object.freeze({ p: 1 });
+      try { x = o.p = 5; } catch {}
+      return x;
+    }],
     ["a const", (x) => { const c = 0; try { x = c = 5; } catch {} return x; }],
     ["a variable not initialized yet", (x) => { try { x = later = 5; } catch {} let later; return x; }],
   ])("a store to %s that throws leaves x", (_, run) => {
@@ -67,7 +74,7 @@ describe("x = target = value", () => {
     expect(x).toBe(first.next);
   });
 
-  test("in a loop that runs often", () => {
+  test("a setter reads the last value at each step of a loop that runs often", () => {
     const o = { sum: 0, set p(value) { this.sum += x; } };
     let x = 0;
     for (const _ of Array.from({ length: 3000 })) x = o.p = x + 1;
