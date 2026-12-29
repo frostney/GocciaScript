@@ -27221,10 +27221,11 @@ const ONE_CONSTRUCT_SOURCES: { label: string; file: string; source: () => string
   { label: "one long regular expression literal", file: "regexp.js", source: () => `const r = /${"a".repeat(8_000_000)}/;\nconsole.log("RAN");\n`, fraction: 1 / 2 },
   // an array literal of holes: the parser takes each comma with no other token between
   { label: "one array literal of holes", file: "holes.js", source: () => `const a = [${",".repeat(4_000_000)}];\nconsole.log("RAN");\n` },
-  // one class of many methods, of many private methods (each compared with the private names before it), and of many
-  // static blocks: the compile of a class's elements
+  // one class of many methods, classes of many private methods, and one class of many static blocks: the compile of a
+  // class's elements. A private method takes two of a function's 65,535 locals, so the private methods are four classes
+  // of 32,000, each most of what one class can hold.
   { label: "one class of many methods", file: "class-members.js", source: () => `class C { ${Array.from({ length: 262_144 }, (_, i) => `a${i}() {}`).join(" ")} }\nconsole.log("RAN");\n`, fraction: 0.7 },
-  { label: "one class of many private methods", file: "private-methods.js", source: () => `class C { ${Array.from({ length: 4096 }, (_, i) => `#a${i}() {}`).join(" ")} }\nnew C();\nconsole.log("RAN");\n`, fraction: 0.7 },
+  { label: "classes of many private methods", file: "private-methods.js", source: () => Array.from({ length: 4 }, (_, c) => `class C${c} { ${Array.from({ length: 32_000 }, (_, i) => `#a${i}() {}`).join(" ")} }\nnew C${c}();\n`).join("") + `console.log("RAN");\n`, fraction: 0.7 },
   { label: "one class of many static blocks", file: "static-blocks.js", source: () => `class C { ${"static {} ".repeat(524_288)}}\nconsole.log("RAN");\n`, fraction: 1 / 2 },
   // goccia:ast's parse of a source of one long string: the report's copy of the source text
   { label: "goccia:ast parse of one long string", file: "ast-string.js", source: () => `import { parse } from "goccia:ast";\nparse('"' + "a".repeat(16_777_216) + '";');\nconsole.log("RAN");\n`, fraction: 0.3, args: ["--experimental-ast"] },
