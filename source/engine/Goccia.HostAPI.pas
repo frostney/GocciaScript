@@ -2417,6 +2417,20 @@ begin
   Result := ResolvingMock or FindMock(UnicodeString(Path), Mock);
 end;
 
+{ Resolver's answer, with a CommonJS file that a mock replaces resolved instead of refused. Resolver may be the host's,
+  so its own test is put back }
+function ResolveBesideMocks(Resolver: TModuleResolver; const Spec, Importer: string): string;
+var Saved: TModuleResolverReplacementTest;
+begin
+  Saved := Resolver.ReplacementTest;
+  Resolver.ReplacementTest := @MockReplaces;
+  try
+    Result := Resolver.Resolve(Spec, Importer);
+  finally
+    Resolver.ReplacementTest := Saved;
+  end;
+end;
+
 { the module Key as its Provider, or without one the fallback, answers for it }
 function AnsweredModule(const Key: UnicodeString; const Provider: TModuleProvider; var Exp: TValue): Integer;
 var Marker: UnicodeString; I: Integer; Fallback: TModuleFallback; Answer: TModuleProviderAnswer;
@@ -3848,9 +3862,8 @@ begin
     if ResolvingSourcePhase then Resolver.PreferBytecodeCompanions := False;
     SavedDeadline := Resolver.RunDeadline;
     Resolver.RunDeadline := ProviderRunDeadline;
-    Resolver.ReplacementTest := @MockReplaces;
     try
-      Resolved := Resolver.Resolve(Spec, Ref);
+      Resolved := ResolveBesideMocks(Resolver, Spec, Ref);
     finally
       Resolver.RunDeadline := SavedDeadline;
       if Guard then Resolver.ProbeGuard := SavedGuard;
@@ -3860,8 +3873,9 @@ begin
       or after the run's abort }
     if ResolveCutShort then Exit(ResolveTimedOut);
     { a .gbc companion (--prefer-bytecode) is held to its source's package policy: a CommonJS file's companion is
-      refused as the file would be }
-    if SameText(ExtractFileExt(Resolved), '.gbc') and (Resolver.LastCompanionSourcePath <> '') then
+      refused as the file would be, unless a mock replaces it }
+    if SameText(ExtractFileExt(Resolved), '.gbc') and (Resolver.LastCompanionSourcePath <> '') and
+       not MockReplaces(Resolved) then
       Resolver.ValidateCompanionSourcePath(Resolver.LastCompanionSourcePath);
     if FindHostModuleKey(Resolved, Candidate) then
     begin
@@ -4756,7 +4770,7 @@ begin
      not ((Length(Spec) >= 2) and (Spec[2] = ':')) then
   begin
     try
-      Path := Resolver.Resolve(Spec, RefPath);
+      Path := ResolveBesideMocks(Resolver, Spec, RefPath);
       if IsVirtualModuleURI(UnicodeString(Path)) then Exit(StrFromUnicodeChecked(UnicodeString(Path), Res));
       Exit(StrFromUnicodeChecked(ModuleFileURL(Path), Res));
     except

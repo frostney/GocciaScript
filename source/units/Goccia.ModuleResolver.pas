@@ -127,8 +127,9 @@ type
       read FNodeModulesGrant write FNodeModulesGrant;
     property ProbeGuard: TModuleResolverProbeGuard
       read FProbeGuard write FProbeGuard;
-    { Asked for a CommonJS file only, once its package may be imported and its
-      path was probed: a replaced one resolves instead of being refused. }
+    { Asked for a package's CommonJS file only, once the package may be imported
+      and the file was probed: a replaced one resolves instead of being
+      refused. The engine answers it itself while it resolves an import. }
     property ReplacementTest: TModuleResolverReplacementTest
       read FReplacementTest write FReplacementTest;
     { The package directory the last Resolve found a bare specifier in, as

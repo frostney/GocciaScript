@@ -33,6 +33,9 @@ describe("vi.mock of CommonJS", () => {
   test("the package's name and its file reach one mocked module", async () => {
     expect(byPath.commonjsLabel).toBe("mocked commonjs");
     expect(await import("pkg-commonjs")).toBe(byPath);
+    expect(import.meta.resolve("pkg-commonjs")).toBe(
+      import.meta.resolve("./node_modules/pkg-commonjs/index.js"),
+    );
   });
 
   test("replaces a .cjs file, which never runs", async () => {
