@@ -63,6 +63,24 @@ const loopsBeforeTail = (n) =>
 const nestedLoops = (depth, body) =>
   "(?:".repeat(depth) + "a".repeat(body) + ")*".repeat(depth);
 
+// Character classes of n characters that do not touch, in an order that sorting
+// has to undo; n that touch, written last to first; n set operations on one
+// class; and a class with a character taken out at each of depth levels (#3834).
+const scatteredClass = (n) =>
+  `[${Array.from({ length: n }, (_, i) =>
+    String.fromCodePoint(0x4e00 + 2 * ((i * 7919) % n)),
+  ).join("")}]`;
+const descendingClass = (n) =>
+  `[${Array.from({ length: n }, (_, i) =>
+    String.fromCodePoint(0x4e00 + n - i),
+  ).join("")}]`;
+const subtractionChain = (n) =>
+  `[${scatteredClass(n)}${Array.from({ length: n }, (_, i) =>
+    `--${String.fromCodePoint(0x4e00 + 2 * i)}`,
+  ).join("")}]`;
+const nestedSubtraction = (depth, n, removed) =>
+  "[".repeat(depth) + scatteredClass(n) + `--${removed}]`.repeat(depth);
+
 // Pair the large and small patterns inside each round, alternating which runs
 // first, and take the median of the per-round ratios (#2979). Timing all rounds
 // of one size before the other lets load that shifts between the two stretches
@@ -92,22 +110,22 @@ const freshSingle = (source, count) =>
     { length: count },
     () => `${source}|${String.fromCharCode(0x4E00 + (singleSerial++ % 0x8A00))}`,
   );
-const compileBatch = (sources) => {
+const compileBatch = (sources, flags) => {
   const start = performance.now();
-  for (const each of sources) new RegExp(each);
+  for (const each of sources) new RegExp(each, flags);
   return (performance.now() - start) / sources.length;
 };
 
-const growth = (make, small, large, makeFresh = fresh) =>
-  costRatio(make(small), make(large), Math.max(1, Math.round(large / small)), makeFresh);
+const growth = (make, small, large, makeFresh = fresh, flags = "") =>
+  costRatio(make(small), make(large), Math.max(1, Math.round(large / small)), makeFresh, flags);
 
 // The cost of compiling largeSource over that of smallSource, each round
 // compiling smallSource scale times as often as largeSource.
-const costRatio = (smallSource, largeSource, scale, makeFresh = fresh) => {
-  new RegExp(makeFresh(smallSource, 1)[0]);
+const costRatio = (smallSource, largeSource, scale, makeFresh = fresh, flags = "") => {
+  new RegExp(makeFresh(smallSource, 1)[0], flags);
   const [probeSource] = makeFresh(largeSource, 1);
   const probeStart = performance.now();
-  new RegExp(probeSource);
+  new RegExp(probeSource, flags);
   const probe = Math.max(performance.now() - probeStart, 0.01);
   const largeCompiles = Math.min(
     MAX_LARGE_COMPILES,
@@ -121,11 +139,11 @@ const costRatio = (smallSource, largeSource, scale, makeFresh = fresh) => {
     let smallTime;
     let largeTime;
     if (round % 2 === 0) {
-      largeTime = compileBatch(largeSources);
-      smallTime = compileBatch(smallSources);
+      largeTime = compileBatch(largeSources, flags);
+      smallTime = compileBatch(smallSources, flags);
     } else {
-      smallTime = compileBatch(smallSources);
-      largeTime = compileBatch(largeSources);
+      smallTime = compileBatch(smallSources, flags);
+      largeTime = compileBatch(largeSources, flags);
     }
     ratios.push(largeTime / smallTime);
   }
@@ -590,5 +608,35 @@ describe("backreferences", () => {
     const re = new RegExp("(?<n>a)" + "\\k<n>".repeat(3000));
     expect(re.test("a".repeat(3001))).toBe(true);
     expect(re.test("a".repeat(3000))).toBe(false);
+  });
+});
+
+describe.runIf(typeof Goccia !== "undefined")("compile cost of a character class", () => {
+  test.each(["", "u", "v", "i", "iu", "iv"])(
+    "10,000 scattered characters cost at most about 3 times the linear growth over 1,000 with flags '%s'",
+    (flags) => {
+      expect(growth(scatteredClass, 1000, 10000, fresh, flags)).toBeLessThan(30);
+    },
+  );
+
+  test("10,000 characters written last to first cost at most about 3 times the linear growth over 1,000", () => {
+    expect(growth(descendingClass, 1000, 10000)).toBeLessThan(30);
+  });
+
+  test("10,000 subtractions from a class of 10,000 cost at most about 3 times the linear growth over 1,000", () => {
+    expect(growth(subtractionChain, 1000, 10000, fresh, "v")).toBeLessThan(30);
+  });
+
+  test("500 nested subtractions of a character before a class of 4,000 cost less than 3 times those of one after it", () => {
+    // Only a character before the others is out of order at every level.
+    expect(
+      costRatio(
+        nestedSubtraction(500, 4000, "\u{10FFFF}"),
+        nestedSubtraction(500, 4000, "a"),
+        1,
+        fresh,
+        "v",
+      ),
+    ).toBeLessThan(3);
   });
 });

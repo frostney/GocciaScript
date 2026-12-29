@@ -111,7 +111,7 @@ type
     CallsBack: Boolean;
     RootEngine: TGocciaEngine;
     Root: IGocciaAbortHandle;
-    { where a callback raises an exception: line, function, memory (a function's own allocation), format, configure,
+    { where a callback raises an exception: line, room (a long line, for lack of memory), function, memory (a function's own allocation), format, configure,
       ended, or audit }
     Raises: string;
     Template: TGocciaEngineTemplate;
@@ -133,6 +133,8 @@ type
     Mute: string;
     { the run At asks for limits of its own from its engine (LimitWithin) }
     Relimits: Boolean;
+    { the runs keep no text (Silent) }
+    Quiet: Boolean;
     { the instructions that the run At reports, as its failure is formatted }
     Reported: QWord;
     { where the host starts /needs.js itself, inside a run: sink or line, once, and how it ended; and what it makes with
@@ -360,6 +362,7 @@ begin
   if ARun.TimeoutMilliseconds > 0 then Data.EndsAt := GetTickCount64 + QWord(ARun.TimeoutMilliseconds);
   ARun.Data := Data;
   ARun.LogLine := Line;
+  ARun.Silent := Quiet;
   if (ARun.Parent = nil) and (Template = nil) then
   begin
     Profile := ARun.Engine.Profile;
@@ -549,6 +552,8 @@ begin
   if (ALine = 'there') and (Stopper <> nil) then InterlockedExchange(Stopper.There, 1);
   if ALine = 'throwing' then StartOwn('line');
   if (Raises = 'line') and (ALine = 'throwing') then raise EArgumentException.Create('the console failed');
+  if (Raises = 'room') and (Length(ALine) > 1000) then raise EHeapExternalMemoryLimit.Create('no room');
+  if ALine = 'quiet from here' then TGocciaSandboxRun(Alive[Alive.Count - 1]).Silent := True;
 end;
 
 procedure TBox.Sink(const AEvent: TGocciaCapabilityAuditEvent);
@@ -908,11 +913,11 @@ begin
       Box.CallsBack := False;
     end;
     Box.Host.CompileRuns := False;
-    { the result of a run is its caller's, and past the caller's limit the error that its script can catch }
+    { the text that a run prints counts for as long as it runs, and is its caller's then: what fits is kept }
     Box.Write('/prints.js', 'const line = "x".repeat(500000); for (const n of Array(12).keys()) console.log(line);');
-    Expect(Box, NEST + FULL + 'held.length -= 800; let got; try { got = runScript("/prints.js").stdout.length; } ' +
-      'catch (e) { got = e.name; } const holds = held.length > 0; held = null; ' +
-      'console.log(got, holds, runScript("/prints.js").stdout.length > 6000000);', 'RangeError true true', 'a result that does not fit');
+    Expect(Box, NEST + FULL + 'held.length -= 800; const r = runScript("/prints.js"); const holds = held.length > 0; ' +
+      'held = null; console.log(r.failureKind, r.stdout.length > 500000, r.stdout.length < 6000000, holds, ' +
+      'runScript("/prints.js").stdout.length > 6000000);', 'resource-limit true true true true', 'a text that does not fit');
     { an engine from a template shares the limit, with what it has from the template }
     Settings := DefaultHostSettings;
     Settings.ExposeTimers := False;
@@ -973,6 +978,140 @@ begin
     Restores('template', '/value.js');
   finally
     Engine.Free;
+    Box.Free;
+  end;
+end;
+
+type
+  { a host that keeps what its engine's scripts print, and what they give its function }
+  TKeeper = class
+  public
+    Engine: TGocciaEngine;
+    Kept: TStringList;
+    procedure Line(const AMethod, ALine: UnicodeString);
+  end;
+
+procedure TKeeper.Line(const AMethod, ALine: UnicodeString);
+begin
+  Engine.ChargeHostMemory(Length(ALine) * SizeOf(WideChar));
+  Kept.Add(ALine);
+end;
+
+procedure KeepText(const AValues: IGocciaValues; AData: Pointer; const AThis: TGocciaHandle;
+  const AArgs: array of TGocciaHandle; var AResult: TGocciaHandle);
+begin
+  TKeeper(AData).Line('keep', AValues.ToText(AArgs[0]));
+end;
+
+{ text that is kept until a run ends counts against the run's memory limit }
+procedure CheckPrinted;
+const
+  MB = 1024 * 1024;
+  LONG = 'const s = "x".repeat(500000); ';
+  LOOPED = 'for (const n of Array(100).keys()) console.log(s); console.log("after");';
+  { 1 MB each: no more than 16 fit }
+  CAUGHT = 'let n = 0; try { while (true) { console.log(s); n++; } } catch (e) { console.log(e.name, n > 5 && n < 17); }';
+var
+  Box: TBox;
+  Keeper: TKeeper;
+  Compiled: Boolean;
+  R: TGocciaSandboxRunResult;
+  E: TGocciaRunResult;
+  Profile: TLangProfile;
+  F: TGocciaHandle;
+
+  procedure Refuses(ABytes: Int64; const AWhen: string);
+  var
+    Refused: Boolean;
+  begin
+    Refused := False;
+    try
+      Keeper.Engine.ChargeHostMemory(ABytes);
+    except
+      on EHeapExternalMemoryLimit do
+        Refused := True;
+    end;
+    Check(Refused, 'a charge over the limit, ' + AWhen);
+  end;
+
+begin
+  Box := TBox.Create;
+  Keeper := TKeeper.Create;
+  try
+    Box.At := 0;
+    Box.MaxMemory := 16 * MB;
+    for Compiled := False to True do
+    begin
+      Box.Host.CompileRuns := Compiled;
+      { the program that the host started, whose text up to there is in the result }
+      R := Box.Run(LONG + LOOPED);
+      Check(not R.Ok and (R.FailureKind = sfkResourceLimit), 'text without end: ' + SandboxFailureKindName(R.FailureKind));
+      Check((Length(R.Output) > 2500000) and (Length(R.Output) < 8 * MB) and (Copy(R.Output, 1, 3) = 'xxx'),
+        Format('text without end: %d characters', [Length(R.Output)]));
+      Check(Box.Lines.IndexOf('after') < 0, 'text without end: the program went on');
+      Box.Released('text without end');
+      R := Box.Run(LONG + CAUGHT);
+      Check(R.Ok and (Copy(R.Output, Length(TrimRight(R.Output)) - 14, 15) = 'RangeError true'), 'a refused line that is caught: ' +
+        R.ErrorMessage + Copy(R.Output, Length(R.Output) - 40, 41));
+      { characters that take three bytes each where they are kept }
+      R := Box.Run('const s = "\u20ac".repeat(500000); ' + LOOPED);
+      Check((R.FailureKind = sfkResourceLimit) and (Length(R.Output) > 2000000) and (Length(R.Output) < 8 * MB),
+        Format('text outside ASCII without end: %d bytes', [Length(R.Output)]));
+      { short lines, and empty ones }
+      Ends(Box, 'while (true) console.log("");', sfkResourceLimit, 'memory limit exceeded', 'empty lines without end');
+      { a nested run, with what its caller holds, and the caller's room again after it }
+      Box.Write('/prints.js', LONG + LOOPED);
+      Expect(Box, NEST + 'const held = new Array(500000).fill(1); const [a, b] = [1, 2].map(() => { ' +
+        'const r = runScript("/prints.js"); return r.failureKind + " " + (r.stdout.length > 1000000 && r.stdout.length < 6000000); }); ' +
+        'console.log(a, b, held.length);', 'resource-limit true resource-limit true 500000', 'text of a nested run');
+      Box.Write('/prints.js', LONG + CAUGHT);
+      Expect(Box, NEST + 'console.log(runScript("/prints.js").stdout.trim().slice(-15));', 'RangeError true',
+        'a refused line that a nested run catches');
+      { no text is kept }
+      Box.Quiet := True;
+      Expect(Box, LONG + 'for (const n of Array(100).keys()) console.log(s);', '', 'text that is not kept');
+      Box.Quiet := False;
+      { nothing is counted for a line that the host's own LogLine refuses, nor kept once it has set Silent }
+      Box.Raises := 'room';
+      Expect(Box, LONG + 'let refused = 0; for (const n of Array(100).keys()) { try { console.log(s); } catch (e) { ' +
+        'if (e.name === "RangeError") refused++; } } console.log(refused);', '100', 'lines that LogLine refuses');
+      Box.Raises := '';
+      Expect(Box, LONG + 'console.log("kept"); console.log("quiet from here"); for (const n of Array(100).keys()) ' +
+        'console.log(s);', 'kept', 'a host that wants no more text');
+    end;
+    { a host of its own }
+    Keeper.Kept := TStringList.Create;
+    Keeper.Engine := TGocciaEngine.Create;
+    Keeper.Engine.MaxMemory := 16 * MB;
+    Keeper.Engine.OnConsole := Keeper.Line;
+    { before the first run, and between runs, the limit is the one that is set then }
+    Refuses(17 * MB, 'before the first run');
+    Keeper.Engine.MaxMemory := 32 * MB;
+    Keeper.Engine.ChargeHostMemory(17 * MB);
+    Refuses(17 * MB, 'before the first run, under twice the limit');
+    Keeper.Engine.Free;
+    Keeper.Engine := TGocciaEngine.Create;
+    Keeper.Engine.MaxMemory := 16 * MB;
+    Keeper.Engine.OnConsole := Keeper.Line;
+    Profile := Keeper.Engine.Profile;
+    Profile.WhileLoop := True;
+    Keeper.Engine.Profile := Profile;
+    E := Keeper.Engine.Run('/prints.js', LONG + CAUGHT);
+    Check(E.Ok and (Keeper.Kept[Keeper.Kept.Count - 1] = 'RangeError true'), 'a host that keeps the lines: ' +
+      string(E.ErrorMessage));
+    F := Keeper.Engine.Values.NewFunction('keep', 1, KeepText, Keeper);
+    Keeper.Engine.Values.DefineGlobal('keep', F);
+    Keeper.Engine.Values.Release(F);
+    E := Keeper.Engine.Run('/keeps.js', 'try { while (true) keep(s); } catch (e) { keep(e.name); }');
+    Check(E.Ok and (Keeper.Kept[Keeper.Kept.Count - 1] = 'RangeError'), 'a function of the host''s that keeps text: ' +
+      string(E.ErrorMessage));
+    { a lower limit from now on }
+    Keeper.Engine.MaxMemory := 8 * MB;
+    Refuses(1, 'between runs');
+  finally
+    Keeper.Engine.Free;
+    Keeper.Kept.Free;
+    Keeper.Free;
     Box.Free;
   end;
 end;
@@ -1852,6 +1991,7 @@ begin
   Named('the whole', CheckWhole);
   Named('the memory', CheckMemory);
   Named('garbage', CheckGarbage);
+  Named('printed text', CheckPrinted);
   Named('ends', CheckEnds);
   Named('started by the host', CheckStartedByHost);
   Named('host exceptions', CheckHostExceptions);
