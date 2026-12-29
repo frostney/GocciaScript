@@ -497,9 +497,13 @@ var
   GCLimitClearHook: procedure = nil;
 threadvar
   { the last reservation HeapReserve refused after a full collection that ended within HeapCeiling, no larger than
-    HeapCeiling itself (0: none since a reservation fitted), and the heap and charged external bytes that collection
-    left: Goccia.VM's ThrowMemoryLimit counts it toward the run's end when the refusal reaches the script (ADR 0210) }
-  ReserveRefusedBytes, ReserveRefusedOld: Int64;
+    HeapCeiling itself (0: none since a reservation fitted), the heap and charged external bytes that collection
+    left, and how many bytes too few that left for it: Goccia.VM's ThrowMemoryLimit counts it toward the run's end when
+    the refusal reaches the script (ADR 0210) }
+  ReserveRefusedBytes, ReserveRefusedOld, ReserveRefusedLack: Int64;
+  { what the script let go of since HeapHeldMark, in bytes: cells that were live at the two marks before it too (Long,
+    and the shared blocks a collection released), and cells that were not (Short) }
+  HeapHeldGoneLong, HeapHeldGoneShort: Int64;
   { the reservations HeapReserve refused on this thread so far, after its collection (Goccia.VM's MemoryRefusalCount
     adds them: a refused charge's native raises its own exception, as a regular expression's compile does). A refusal
     the native recovers from, retrying smaller, still counts }
@@ -508,6 +512,19 @@ threadvar
     LimitsArm or LimitsDisarm): the memory limit's message when a refusal no script could catch ends a set-up step
     (Goccia.VM EndOnMemoryRefusal) }
   HeapRefusedBytes: Int64;
+{ The cells old space holds are marked as held, right after a full collection, so that the sweeps that follow count
+  those that die (HeapHeldGoneLong, HeapHeldGoneShort, 0 again here). Goccia.VM marks them at each memory refusal, which
+  tells what a script dropped of what it had kept from what each of its rounds makes and drops, whatever their sizes
+  (ADR 0423): the marks count to three, since a promise of one round can live into the next. They lie beside the pages,
+  two bits for a cell (at most 4 KiB for a page of 256 KiB), and are not there before the first refusal }
+procedure HeapHeldMark;
+{ takes back the mark that HeapHeldMark just gave to an error the engine made (AError), its slots and their strings,
+  unless they were marked before: each refusal makes one, whatever the script does }
+procedure HeapHeldSkip(AError: TValue);
+{ counts from 0 again, with the marks as they are }
+procedure HeapHeldCountAgain;
+{ the marks are dropped (the run is over) }
+procedure HeapHeldForget;
 { weak references: GCWeakHook runs after marking/evacuation in every collection, before old space is swept.
   In it, GCSurvives says whether a cell lives on and updates P when the cell moved. The hook must not allocate. }
 var GCWeakHook: procedure = nil;
@@ -1408,6 +1425,8 @@ end;
 const
   PAGE_SIZE = 256 * 1024;
   LARGE_LIMIT = 16384;
+  { the marks at which a cell counts as held for long (HeapHeldMark) }
+  HELD_LONG = 3;
   NUM_CLASSES = 22;
   ClassSizes: array[0..NUM_CLASSES - 1] of Integer =
     (16, 24, 32, 40, 48, 64, 80, 96, 112, 128, 160, 192, 256, 320, 384, 512, 768, 1024, 2048, 4096, 8192, 16384);
@@ -1424,11 +1443,15 @@ type
     CellSize: Integer;
     Bump: PByte;     { cells below Bump have been handed out at least once }
     Limit: PByte;
+    { HeapHeldMark's count of the marks each cell was live at, in a row, up to HELD_LONG: a bit for each cell with its
+      1, then as many with its 2 (nil: no marks) }
+    Held: PByte;
   end;
   PLarge = ^TLarge;
   TLarge = record
     Cell: PCell;
     Next: PLarge;
+    Held: Byte;   { the marks it was live at, in a row, up to HELD_LONG }
   end;
 
 threadvar
@@ -1453,6 +1476,8 @@ threadvar
   { HeapReserve's collection is running (ReserveCollecting), and it ended within the limit (ReserveClearDue): the
     clear of the refusals' count waits for the reservation's outcome }
   ReserveCollecting, ReserveClearDue: Boolean;
+  { HeapHeldMark has marked cells; a collection's finalizers are running }
+  HeldMarked, GCFinalizing: Boolean;
 
 { a major collection runs when old space has grown by the larger of this and its size after the last one }
 var GCMajorFloor: Int64 = 64 * 1024 * 1024; GCMajorGrowthPct: Int64 = 100;
@@ -1543,6 +1568,7 @@ begin
   Result^.Base := GetMem(PAGE_SIZE);
   Result^.CellSize := ClassSizes[Cls];
   Result^.Bump := Result^.Base;
+  Result^.Held := nil;
   Result^.Limit := Result^.Base + (PAGE_SIZE div ClassSizes[Cls]) * ClassSizes[Cls];
   if PageCount >= Length(Pages) then SetLength(Pages, PageCount * 2 + 16);
   Pages[PageCount] := Result;
@@ -1557,7 +1583,7 @@ begin
   if Size > LARGE_LIMIT then
   begin
     Result := GetMem(Size);
-    New(L); L^.Cell := Result; L^.Next := LargeList; LargeList := L;
+    New(L); L^.Cell := Result; L^.Next := LargeList; L^.Held := 0; LargeList := L;
     Result^.Size := Size;
   end
   else
@@ -1935,7 +1961,9 @@ var I, N: Integer;
 begin
   N := GCFinalizeHookCount;
   System.ReadBarrier;
+  GCFinalizing := True;
   for I := 0 to N - 1 do GCFinalizeHooks[I]();
+  GCFinalizing := False;
 end;
 
 function GCSurvives(var P: Pointer): Boolean;
@@ -2160,6 +2188,117 @@ begin
   {$ENDIF}
 end;
 
+function HeldHalf(P: PPage): Integer; inline;
+begin
+  Result := (PAGE_SIZE div P^.CellSize + 7) shr 3;
+end;
+
+{ cell Index of page P died: counted when it was marked, and its marks are gone before another cell takes its place }
+procedure HeldDied(P: PPage; Index: Integer);
+var Ones, Twos: PByte; Bit: Byte;
+begin
+  Ones := P^.Held + Index shr 3;
+  Twos := Ones + HeldHalf(P);
+  Bit := 1 shl (Index and 7);
+  if (Ones^ or Twos^) and Bit = 0 then Exit;
+  if Ones^ and Twos^ and Bit <> 0 then Inc(HeapHeldGoneLong, P^.CellSize) else Inc(HeapHeldGoneShort, P^.CellSize);
+  Ones^ := Ones^ and not Bit;
+  Twos^ := Twos^ and not Bit;
+end;
+
+procedure HeapHeldCountAgain;
+begin
+  HeapHeldGoneLong := 0;
+  HeapHeldGoneShort := 0;
+end;
+
+procedure HeapHeldMark;
+var I, K, Half: Integer; P: PPage; Q, Ones, Twos: PByte; Bit: Byte; L: PLarge;
+begin
+  HeldMarked := True;
+  HeapHeldCountAgain;
+  for I := 0 to PageCount - 1 do
+  begin
+    P := Pages[I];
+    Half := HeldHalf(P);
+    if P^.Held = nil then P^.Held := AllocMem(Half * 2);
+    Q := P^.Base;
+    K := 0;
+    while Q < P^.Bump do
+    begin
+      if PCell(Q)^.Kind <> ckFree then
+      begin
+        { one more, up to 3 }
+        Ones := P^.Held + K shr 3;
+        Twos := Ones + Half;
+        Bit := 1 shl (K and 7);
+        if Ones^ and Bit = 0 then Ones^ := Ones^ or Bit
+        else if Twos^ and Bit = 0 then
+        begin
+          Ones^ := Ones^ and not Bit;
+          Twos^ := Twos^ or Bit;
+        end;
+      end;
+      Inc(Q, P^.CellSize);
+      Inc(K);
+    end;
+  end;
+  L := LargeList;
+  while L <> nil do
+  begin
+    if L^.Held < HELD_LONG then Inc(L^.Held);
+    L := L^.Next;
+  end;
+end;
+
+procedure HeldSkipCell(ACell: Pointer);
+var I, Index: Integer; P: PPage; Ones: PByte; Bit: Byte;
+begin
+  for I := PageCount - 1 downto 0 do
+  begin
+    P := Pages[I];
+    if (PByte(ACell) < P^.Base) or (PByte(ACell) >= P^.Bump) then Continue;
+    Index := (PByte(ACell) - P^.Base) div P^.CellSize;
+    Ones := P^.Held + Index shr 3;
+    Bit := 1 shl (Index and 7);
+    if (Ones + HeldHalf(P))^ and Bit = 0 then Ones^ := Ones^ and not Bit;
+    Exit;
+  end;
+end;
+
+procedure HeapHeldSkip(AError: TValue);
+var O: PObj; I: Integer; V: TValue;
+begin
+  if not IsObject(AError) then Exit;
+  O := ObjOf(AError);
+  HeldSkipCell(O);
+  if O^.Overflow <> nil then HeldSkipCell(O^.Overflow);
+  for I := 0 to O^.Shape^.Count - 1 do
+  begin
+    V := GetSlot(O, I);
+    if IsString(V) then HeldSkipCell(StrOf(V));
+  end;
+end;
+
+procedure HeapHeldForget;
+var I: Integer; L: PLarge;
+begin
+  if not HeldMarked then Exit;
+  HeldMarked := False;
+  HeapHeldCountAgain;
+  for I := 0 to PageCount - 1 do
+  begin
+    FreeMem(Pages[I]^.Held);
+    Pages[I]^.Held := nil;
+  end;
+  L := LargeList;
+  while L <> nil do
+  begin
+    L^.Held := 0;
+    L := L^.Next;
+  end;
+end;
+
 procedure SweepPages;
 var I: Integer; P: PPage; Q: PByte; C: PCell; F: PFreeCell; Cls, K: Integer; L, Prev, Nx: PLarge;
 begin
@@ -2181,7 +2320,10 @@ begin
           Inc(GCOldBytes, P^.CellSize);
         end
         else
+        begin
           C^.Kind := ckFree;
+          if P^.Held <> nil then HeldDied(P, (Q - P^.Base) div P^.CellSize);
+        end;
       end;
       if C^.Kind = ckFree then
       begin
@@ -2205,6 +2347,8 @@ begin
     end
     else
     begin
+      if L^.Held = HELD_LONG then Inc(HeapHeldGoneLong, L^.Cell^.Size)
+      else if L^.Held > 0 then Inc(HeapHeldGoneShort, L^.Cell^.Size);
       FreeMem(L^.Cell);
       if Prev = nil then LargeList := Nx else Prev^.Next := Nx;
       Dispose(L);
@@ -2382,6 +2526,7 @@ begin
       begin
         ReserveRefusedBytes := ReportBytes;
         ReserveRefusedOld := GCOldBytes + HeapChargedExternalBytes;
+        ReserveRefusedLack := ReserveRefusedOld - (HeapCeiling - Bytes);
       end;
     end;
   end;
@@ -2425,7 +2570,8 @@ end;
 procedure HeapExternalAdd(Delta: Int64);
 begin
   InterLockedExchangeAdd64(HeapExternalBytes, Delta);
-  if Delta > 0 then NurseryFitDown;
+  if Delta > 0 then NurseryFitDown
+  else if GCFinalizing then Dec(HeapHeldGoneLong, Delta);
 end;
 
 { whether Size more bytes of old space take the heap past HeapCeiling: then a full collection runs first, and the
@@ -5042,8 +5188,8 @@ end;
 procedure HeapDone;
 var I: Integer; L, Nx: PLarge; Ints: PIntAtoms;
 begin
-  for I := 0 to PageCount - 1 do begin FreeMem(Pages[I]^.Base); Dispose(Pages[I]); end;
-  Pages := nil; PageCount := 0;
+  for I := 0 to PageCount - 1 do begin FreeMem(Pages[I]^.Held); FreeMem(Pages[I]^.Base); Dispose(Pages[I]); end;
+  Pages := nil; PageCount := 0; HeldMarked := False;
   L := LargeList;
   while L <> nil do begin Nx := L^.Next; FreeMem(L^.Cell); Dispose(L); L := Nx; end;
   LargeList := nil;
