@@ -806,6 +806,9 @@ procedure SetErrorHostSuggestion(E: TValue; const Text: UnicodeString);
   the script made them, so each is reserved first: False with the limit's RangeError when one does not fit }
 function SetErrorHeader(E: TValue; const Name, Msg: UnicodeString): Boolean;
 function ErrorHeader(E: TValue; out Name, Msg: UnicodeString): Boolean;
+{ E is a memory refusal's error: it gets the suggestion, and is not counted as memory of the script's for the next
+  refusals (HeapHeldMark) }
+procedure RefusalError(E: TValue; const Suggestion: UnicodeString);
 { the memory limit's RangeError for an allocation refused before it is made (Msg, the limit's own message when
   empty), with the suggestion a refusal at a safe point carries (Goccia.gc() or a higher --max-memory); False }
 function ThrowMemoryLimit(const Msg: UnicodeString = ''): Boolean;
@@ -819,7 +822,8 @@ function MemoryRefusalBetweenJobs: Boolean;
 { ThrowMemoryLimit for a refusal that a host's callback let out: it counts whatever the callback did in between }
 function ThrowHostRefusal(AError: EHeapExternalMemoryLimit): Boolean;
 { ARefusal, which a host kept, is about to reach the script as an error of the host's own, thrown next: counted. True:
-  the run ends, and nothing is to be thrown }
+  the run ends, and nothing is to be thrown. The exception itself must not leave the callback as well: it would be
+  counted again }
 function CountHostRefusal(const ARefusal: THeapRefusal): Boolean;
 { HeapReserve(Bytes), else ThrowMemoryLimit: the check before an allocation whose size the script chose (an array's
   elements, a built string). Collects: the caller's values are rooted, as for the allocation itself }
@@ -1600,6 +1604,12 @@ const
   { a refusal met at a call this deep is the call stack's: reported as a stack overflow at the call }
   MEM_STACK_DEPTH = 1024;
 
+procedure RefusalError(E: TValue; const Suggestion: UnicodeString);
+begin
+  SetErrorHostSuggestion(E, Suggestion);
+  if IsObject(E) and (ObjOf(E)^.OKind = okError) then ObjOf(E)^.OFlags := ObjOf(E)^.OFlags or ofRefusal;
+end;
+
 { a pending refusal, thrown now as the catchable RangeError: AtCall at a call, which a deep stack makes a stack
   overflow. False when a deadline has passed meanwhile, the timeout's abort then going first }
 function DeliverMemoryRefusal(AtCall: Boolean): Boolean; noinline;
@@ -1622,13 +1632,13 @@ begin
     begin
       ThrowError('RangeError', 'Maximum call stack size exceeded');
       E := Pending;
-      SetErrorHostSuggestion(E, SSuggestStackMemoryLimitExceeded);
+      RefusalError(E, SSuggestStackMemoryLimitExceeded);
     end
     else
     begin
       ThrowError('RangeError', SErrorMemoryLimitExceeded);
       E := Pending;
-      SetErrorHostSuggestion(E, SSuggestMemoryLimitExceeded);
+      RefusalError(E, SSuggestMemoryLimitExceeded);
     end;
   finally
     MemDelivering := False;
@@ -2476,9 +2486,9 @@ begin
 end;
 
 { a refusal the script gets counts toward the run's end (ADR 0185, ADR 0210): Lack is how many bytes too few were left.
-  SettleMemoryRefusal judges it, and
-  ends the run at the MEM_STRIKES_MAXth of a row. One before it that a built-in kept to itself, such as
-  `new Promise`, which only rejects its promise, was never judged: it is one more. True: the row is that long already }
+  SettleMemoryRefusal judges it, and ends the run at the MEM_STRIKES_MAXth of a row. One before it that a built-in kept
+  to itself, such as `new Promise`, which only rejects its promise, was never judged: it is one more. True: the row is
+  that long already }
 function CountMemoryRefusal(Lack: Int64): Boolean;
 var I: Integer; Held, Least: Int64;
 begin
@@ -2546,17 +2556,15 @@ begin
   { one still to be thrown waits for the script's next back edge or call }
   if not MemUnsettled or MemRefusePending or Aborting then Exit(False);
   Result := False;
-  if MemSettles = 0 then Result := SettleMemoryRefusal(True) else MemUnsettled := False;
+  if (MemSettles = 0) or MemCrossed then Result := SettleMemoryRefusal(True) else MemUnsettled := False;
+  MemCrossed := False;
   if Result then XAbort(3);
 end;
 
-{ T is the engine's own JavaScript, whose sources are named <...>: a host's <stdin> and the code a script makes from
-  strings are not }
+{ T is the engine's own JavaScript }
 function EngineCode(T: PFuncTemplate): Boolean;
 begin
-  Result := (T <> nil) and (T^.SourceName <> '') and (T^.SourceName[1] = '<') and
-    not IsStdinSourceName(T^.SourceName) and (T^.SourceName <> '<eval>') and (T^.SourceName <> '<Function>') and
-    (T^.SourceName <> '<shadow-realm-eval>');
+  Result := (T <> nil) and (T^.Prelude <> pkNone);
 end;
 
 { Goccia.Core's GCLimitHook: a full collection left more than HeapCeiling live. The next back edge or call throws a
@@ -5117,7 +5125,7 @@ begin
       MemDelivering := True;
       try
         ThrowError('RangeError', Msg);
-        SetErrorHostSuggestion(Pending, SSuggestMemoryLimitExceeded);
+        RefusalError(Pending, SSuggestMemoryLimitExceeded);
       finally
         MemDelivering := False;
       end;
@@ -5137,7 +5145,7 @@ begin
   MemDelivering := True;
   try
     if Msg = '' then ThrowError('RangeError', SErrorMemoryLimitExceeded) else ThrowError('RangeError', Msg);
-    SetErrorHostSuggestion(Pending, SSuggestMemoryLimitExceeded);
+    RefusalError(Pending, SSuggestMemoryLimitExceeded);
   finally
     MemDelivering := False;
   end;
@@ -9914,6 +9922,7 @@ begin
   begin
     State^.Data[T^.MaxRegs + 4 + I * 2] := OpenUpvals[OpenCount - NU + I];
     State^.Data[T^.MaxRegs + 5 + I * 2] := MkInt(PUpval(PtrOf(OpenUpvals[OpenCount - NU + I]))^.StackIndex - Fr^.Base);
+    State^.Data[PUpval(PtrOf(OpenUpvals[OpenCount - NU + I]))^.StackIndex - Fr^.Base] := VUndefined;   { (its upvalue has it) }
   end;
   if (NU > 0) and ((State^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld) then Remember(@State^.Hdr);
   PushRoot(MkPtr(State));
@@ -10126,6 +10135,7 @@ begin
     if U^.StackIndex < 0 then
     begin
       VStack[Base + J] := U^.Value;
+      U^.Value := VUndefined;   { (stale from here on, and a collection would keep what it was) }
       U^.StackIndex := Base + J;
       if OpenCount >= OpenCap then GrowOpenUpvals;
       OpenUpvals[OpenCount] := MkPtr(U);
@@ -10303,6 +10313,7 @@ begin
     if U^.StackIndex < 0 then
     begin
       VStack[Base + J] := U^.Value;
+      U^.Value := VUndefined;   { (stale from here on, and a collection would keep what it was) }
       U^.StackIndex := Base + J;
       if OpenCount >= OpenCap then GrowOpenUpvals;
       OpenUpvals[OpenCount] := MkPtr(U);
@@ -10720,6 +10731,8 @@ begin
     end;
     E^.Data[Off + 1 + J * 2] := OpenUpvals[OpenCount - NU + J];
     E^.Data[Off + 2 + J * 2] := MkInt(PUpval(PtrOf(OpenUpvals[OpenCount - NU + J]))^.StackIndex - Fr^.Base);
+    { its value comes back from the upvalue: a copy here would keep what a closure drops meanwhile }
+    E^.Data[PUpval(PtrOf(OpenUpvals[OpenCount - NU + J]))^.StackIndex - Fr^.Base] := VUndefined;
   end;
   if (E^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld then Remember(@E^.Hdr);
   Dec(HandlerTop, NP);

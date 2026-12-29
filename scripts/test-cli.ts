@@ -3775,6 +3775,7 @@ console.log("--max-memory (builtin result builders survive mid-build collections
       ["a shared buffer of one byte in each round", each(`const shared = new SharedArrayBuffer(1); ${map}; last = shared;`)],
       ["what a rejection's callback is told", "const work = nums.map.bind(nums, (x) => ({ x })); for (const round of Array(40).keys()) await Promise.resolve().then(work).then(() => {}, () => { caught++; RECOVER });"],
       ["what a job in a new promise is refused", each(`await new Promise((done, fail) => queueMicrotask(() => { try { ${map}; done(); } catch (e) { fail(e); } }));`)],
+      ["the properties of objects that grow", "const objects = Array.from({ length: 3000 }, () => ({})); for (const a of Array(300).keys()) { try { for (const o of objects) { try { o['k' + a] = [a]; } catch (e) { caught++; RECOVER } } } catch (e) { caught++; } } last = objects;"],
       ["a list that grows", "const list = []; for (const a of Array(40).keys()) { try { for (const b of Array(2000).keys()) { try { for (const c of Array(2000).keys()) list.push({ c }); } catch (e) { caught++; RECOVER } } } catch (e) { caught++; } } last = list;"],
     ];
     for (const [name, body] of keeps) {
@@ -3791,20 +3792,27 @@ console.log("--max-memory (builtin result builders survive mid-build collections
     // A script that lets go starts the count again: what it built itself when it is refused, an entry of a cache that
     // is full, or a little less each time than at the refusal before.
     const small = "const small = Array.from({ length: 40 }, () => new ArrayBuffer(256));";
-    const goesOn: Array<[string, string]> = [
+    const ballast = "const keep = [1]; let ballast = null; const ask = () => { ballast = null; Goccia.gc(); ballast = new Array(900000).fill(1.5); return new ArrayBuffer(11534336); };";
+    const goesOn: Array<[string, string, string?]> = [
       ["a list of buffers it built", "try { const list = []; for (const _ of Array(1000).keys()) list.push(new ArrayBuffer(65536)); } catch (e) { caught++; RECOVER }"],
       ["a list of objects it built", "try { const list = []; for (const j of Array(1000).keys()) for (const k of Array(1000).keys()) list.push({ j, k }); } catch (e) { caught++; RECOVER }"],
       ["a string it built", "try { let s = ''; for (const j of Array(1000).keys()) for (const k of Array(1000).keys()) s += 'abcdefgh' + k; } catch (e) { caught++; RECOVER }"],
       ["an async function's list", "try { await (async () => { const list = []; for (const _ of Array(1000).keys()) list.push(new ArrayBuffer(65536)); })(); } catch (e) { caught++; RECOVER }"],
       ["a cache's oldest entry", "for (const _ of Array(20).keys()) { try { keep.push(new Uint8Array(65536)); } catch (e) { caught++; keep.shift(); RECOVER } }"],
       ["one small buffer each time", "try { parts.join('-'); } catch (e) { caught++; small.pop(); RECOVER }"],
+      ["the errors it collected", "try { for (const n of Array(1000).keys()) errors.push(new Error(('job ' + n).padEnd(9000, '.'))); } catch (e) { caught++; errors.length = 0; RECOVER }"],
+      // (The closure drops an array of 7 MB, and makes it again, before it asks for 11 MB.)
+      ["a variable that a closure of async code shares", "try { ask(); } catch (e) { caught++; RECOVER } await 0;", ballast],
+      ["a variable that a closure and suspended code share", "await (async () => { try { ask(); } catch (e) { caught++; RECOVER } await 0; })();", ballast],
+      ["a few entries in a rejection's callback, for larger ones", "for (const _ of Array(20).keys()) await Promise.resolve().then(text2).then((s) => { keep.push(s); }, () => { caught++; for (const _ of Array(9).keys()) keep.shift(); RECOVER });"],
+      ["a cache's oldest small shared buffer", "if (round === 0) keep.length -= 40; for (const _ of Array(10).keys()) { try { shared.push(new SharedArrayBuffer(200000)); } catch (e) { caught++; shared.shift(); RECOVER } }"],
       ["a cache's oldest shared buffers", "if (round === 0) keep.length -= 40; try { for (const _ of Array(100).keys()) shared.push(new SharedArrayBuffer(1500000)); } catch (e) { caught++; shared.shift(); shared.shift(); RECOVER }"],
       ["a cache's oldest entry in a rejection's callback", "for (const _ of Array(20).keys()) await Promise.resolve().then(entry).then((bytes) => { keep.push(bytes); }, () => { caught++; keep.shift(); RECOVER });"],
     ];
-    for (const [name, round] of goesOn) {
+    for (const [name, round, own = `${setup} const text2 = big.repeat.bind(big, 2);`] of goesOn) {
       for (const recover of ["", "Goccia.gc();"]) {
         console.log(`--max-memory (letting go starts the row again: ${name}${recover ? ", with " + recover : ""})...`);
-        const src = `${small} const shared = []; const entry = Uint8Array.of.bind(Uint8Array, ...Array(8000).fill(1)); ${setup} let caught = 0; for (const round of Array(30).keys()) { ${round.replace("RECOVER", recover)} } console.log("ran on", caught >= 30, keep.length + small.length + shared.length > 0);\n`;
+        const src = `${small} const shared = []; const errors = []; const entry = Uint8Array.of.bind(Uint8Array, ...Array(8000).fill(1)); ${own} let caught = 0; for (const round of Array(30).keys()) { ${round.replace("RECOVER", recover)} } console.log("ran on", caught >= 30, keep.length + small.length + shared.length > 0);\n`;
         const { exitCode, json } = runLoaderJson(src, ["--max-memory=16777216", "--source-type=module"], { timeout: 120_000 });
         const printed = JSON.stringify(json.output ?? json.stdout ?? json);
         if (exitCode !== 0 || !printed.includes("ran on true true"))
@@ -3823,7 +3831,7 @@ console.log("--max-memory (builtin result builders survive mid-build collections
     for (const [name, loop] of ways) {
       for (const recover of ["", "Goccia.gc();"]) {
         console.log(`--max-memory (the row of refusals: ${name}${recover ? ", with " + recover : ""})...`);
-        for (const [count, ends] of [[7, false], [9, true]] as const) {
+        for (const [count, ends] of [[7, false], [8, true]] as const) {
           const src = `${setup} let caught = 0; ${loop.replace("COUNT", String(count)).replace("RECOVER", recover)} console.log("ran on", caught, keep.length > 0);\n`;
           const { exitCode, json } = runLoaderJson(src, ["--max-memory=16777216", "--source-type=module"], { timeout: 120_000 });
           const printed = JSON.stringify(json.output ?? json.stdout ?? json);

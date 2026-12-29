@@ -316,8 +316,8 @@ own collection cannot tell: a running built-in's buffer and half-built result ar
 - A refusal that reaches no frame of the script's, such as a `fetch`'s that rejects its promise, is measured before the
   next job starts (`MemoryRefusalBetweenJobs`), so before a callback hears of it.
 - That collection marks every cell the script holds (`HeapHeldMark`), and the sweeps after it add up the marked cells
-  that die. The marks count to three refusals (`HELD_LONG`). Error objects, with a new message and stack, are left out:
-  each refusal makes one.
+  that die. The marks count to three refusals (`HELD_LONG`). A refusal's own error (`ofRefusal`) is left out at the first
+  three.
 - The next refusal, or a collection before it, starts a new row when the script has let go of enough (`MemoryLetGo`):
   - Of what it had held for three refusals or longer, at least what the last request lacked, however little that is. A
     cache's old entry counts here.
@@ -331,10 +331,11 @@ own collection cannot tell: a running built-in's buffer and half-built result ar
   it. Every other refusal is one more, and the eighth ends the run.
 - A row belongs to one run of one engine: `LimitsDisarm` drops it, and it moves with its engine's state.
 
-**The memory limit is not the end of every loop.** A script that makes 1 KiB or more in each round, drops it when it is
-refused and starts again lets go of it each time, and can run on: with a list it builds, but also with a log of its last
-few messages, or the promises of several async functions. What it holds does not tell it from a cache that evicts and
-refills. Its memory stays within the limit; the time and instruction limits end it.
+**The memory limit is not the end of every loop.** A script can run on when it makes 1 KiB or more in each round and drops
+it, such as a list it builds, a log of its last few messages, or the promises of several async functions. At a safe point
+it also runs on when it drops anything it had held at three refusals, such as the array and iterator of a loop that tries
+each call three times. What it holds does not tell it from a cache that evicts and refills. Its memory stays within the
+limit; the time and instruction limits end it.
 
 ### Gated growth points
 

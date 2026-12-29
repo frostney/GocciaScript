@@ -325,6 +325,36 @@ end;
 
 { ---- the row of memory refusals ---- }
 
+const
+  { more than the room that a script leaves in CheckRefusalRows }
+  CHARGE = 2 * 1024 * 1024;
+
+var
+  KeptRefusal: THeapRefusal;
+
+function ChargeOther(AVisit: TVisit; const AText: string): string;
+begin
+  AVisit.Other.ChargeHostMemory(CHARGE);
+  Result := AText;
+end;
+
+function KeepRefusal(AVisit: TVisit; const AText: string): string;
+begin
+  Result := AText;
+  try
+    AVisit.Other.ChargeHostMemory(CHARGE);
+  except
+    on E: EHeapExternalMemoryLimit do KeptRefusal := E.Refusal;
+  end;
+end;
+
+{ what KeepRefusal kept, as an error of the host's own }
+function CountKept(AVisit: TVisit; const AText: string): string;
+begin
+  Result := CallOther(AVisit, AText);
+  if not CountHostRefusal(KeptRefusal) then AVisit.Engine.Values.ThrowError('RangeError', 'no room');
+end;
+
 { how a run of AEngine's that asks for too much in rounds ended: its value, or "memory" }
 function Rounds(AEngine: TGocciaEngine; const ASource: UnicodeString): string;
 var
@@ -387,6 +417,20 @@ begin
     R := B.Call(F, B.Values.Undefined, [B.Values.NewNumber(8), B.Values.NewBoolean(True)]);
     Check(R.Aborted = gaMemoryLimit, 'eight refusals in the host''s call: ' + string(R.ErrorMessage));
     Check(Rounds(B, 'held.length = 0; refuse(8, true)') = '0', 'what was refused fits once the script lets go');
+    { a charge for one engine that another engine's callback makes and that is refused: no refusal of the other one's }
+    Eval(B, FULL);
+    InA.Act := ChargeOther;
+    Check(Rounds(A, 'let n = 0; for (let i = 0; i < 40; i++) { try { host(""); } catch { n++; } } n;') = '40',
+      'charges for the other engine that it refuses');
+    { and one for this engine, made while the other one runs: this engine's, when its callback counts it }
+    Own.Other := A;
+    Own.Act := KeepRefusal;
+    Eval(B, 'globalThis.back = () => host("");');
+    InA.Act := CountKept;
+    Check(Rounds(A, 'let n = 0; for (let i = 0; i < 7; i++) { try { host(""); } catch { n++; } } n;') = '7',
+      'seven charges for this engine, refused while the other one runs');
+    Check(Rounds(A, 'let n = 0; for (let i = 0; i < 8; i++) { try { host(""); } catch { n++; } } n;') = 'memory',
+      'eight charges for this engine, refused while the other one runs');
   finally
     B.Free;
     A.Free;

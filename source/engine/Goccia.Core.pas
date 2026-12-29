@@ -90,6 +90,8 @@ const
     collection sets to GCMajorCount when it finds the RegExp alive: the patterns it leaves unset are freed }
   okRegExp = 17;
   { 29: Goccia.RegExpV's RegExp String Iterator (okRegExpStrIter) }
+  { a memory refusal's error: how many of the next marks leave it out (HeapHeldMark), counted down there }
+  ofRefusal = 3;
   ofBigLen = 32;    { an array whose length is past its dense elements (see ArrayLength) }
   { the OFlags bits the object model sets whatever an object's kind: not extensible (8), which [[PreventExtensions]]
     sets, and ofElemGuard (64, Goccia.ObjModel), which an object with elements gets (only arrays and arguments objects
@@ -462,7 +464,8 @@ type
     { what was refused, for the script that gets the error (Goccia.VM's ThrowHostRefusal, CountHostRefusal): other
       reservations that the host makes before then do not touch it }
     Refusal: THeapRefusal;
-    { for the reservation that was refused just now. Create's has no refusal, and its error counts nothing }
+    { for the reservation that was refused just now. One of Create's carries none: what a native of the engine raised it
+      for is still on record for this thread }
     constructor CreateRefused(const AMessage: string);
   end;
 { the last refused reservation, which is on record no more: one that its host handles itself counts nothing }
@@ -537,8 +540,9 @@ threadvar
   tells what a script dropped of what it had kept from what each of its rounds makes and drops, whatever their sizes
   (ADR 0423): the marks count to three, since a promise of one round can live into the next. They lie beside the pages,
   two bits for a cell (at most 4 KiB for a page of 256 KiB), and are not there before the first refusal.
-  An error object is not marked, nor its slots or a string of theirs that no earlier mark found: each refusal makes
-  one, as long as its stack is deep, and a script that keeps only the last lets go of nothing }
+  A refusal's own error (ofRefusal) is not marked the first three times, nor its slots or a string of theirs that no
+  earlier mark found: each refusal makes one, as long as its stack is deep, and a script that keeps only the last lets
+  go of nothing }
 procedure HeapHeldMark;
 { counts from 0 again, with the marks as they are }
 procedure HeapHeldCountAgain;
@@ -2231,32 +2235,9 @@ begin
   HeapHeldGoneShort := 0;
 end;
 
-type
-  TPageList = array of PPage;
-  TCellList = array of PObj;
-
-{ the pages by address }
-procedure SortPages(var A: TPageList; Lo, Hi: Integer);
-var I, J: Integer; Mid: PByte; T: PPage;
-begin
-  I := Lo; J := Hi;
-  Mid := A[(Lo + Hi) div 2]^.Base;
-  repeat
-    while A[I]^.Base < Mid do Inc(I);
-    while A[J]^.Base > Mid do Dec(J);
-    if I <= J then
-    begin
-      T := A[I]; A[I] := A[J]; A[J] := T;
-      Inc(I); Dec(J);
-    end;
-  until I > J;
-  if Lo < J then SortPages(A, Lo, J);
-  if I < Hi then SortPages(A, I, Hi);
-end;
-
 { takes back the mark a cell just got, if it is its first: a constant of the program's or a cell in no page has none }
-procedure HeldTakeBack(const ASorted: TPageList; ACell: Pointer);
-var Lo, Hi, Mid, Index: Integer; P: PPage; Ones: PByte; Bit: Byte; L: PLarge;
+procedure HeldTakeBack(ACell: Pointer);
+var I, Index: Integer; P: PPage; Ones: PByte; Bit: Byte; L: PLarge;
 begin
   if PCell(ACell)^.Size > LARGE_LIMIT then
   begin
@@ -2265,47 +2246,37 @@ begin
     if (L <> nil) and (L^.Held = 1) then L^.Held := 0;
     Exit;
   end;
-  Lo := 0; Hi := High(ASorted);
-  while Lo < Hi do
+  for I := 0 to PageCount - 1 do
   begin
-    Mid := (Lo + Hi + 1) div 2;
-    if ASorted[Mid]^.Base <= PByte(ACell) then Lo := Mid else Hi := Mid - 1;
+    P := Pages[I];
+    if (PByte(ACell) < P^.Base) or (PByte(ACell) >= P^.Bump) then Continue;
+    Index := (PByte(ACell) - P^.Base) div P^.CellSize;
+    Ones := P^.Held + Index shr 3;
+    Bit := 1 shl (Index and 7);
+    if (Ones + HeldHalf(P))^ and Bit = 0 then Ones^ := Ones^ and not Bit;
+    Exit;
   end;
-  if Hi < 0 then Exit;
-  P := ASorted[Lo];
-  if (PByte(ACell) < P^.Base) or (PByte(ACell) >= P^.Bump) then Exit;
-  Index := (PByte(ACell) - P^.Base) div P^.CellSize;
-  Ones := P^.Held + Index shr 3;
-  Bit := 1 shl (Index and 7);
-  if (Ones + HeldHalf(P))^ and Bit = 0 then Ones^ := Ones^ and not Bit;
 end;
 
-procedure HeldSkipErrors(const AErrors: TCellList; ACount: Integer);
-var I, S: Integer; O: PObj; V: TValue; Sorted: TPageList;
+{ takes back the marks of what a refusal's error O holds itself: its slots and their strings }
+procedure HeldSkipRefusal(O: PObj);
+var S: Integer; V: TValue;
 begin
-  if ACount = 0 then Exit;
-  SetLength(Sorted, PageCount);
-  for I := 0 to PageCount - 1 do Sorted[I] := Pages[I];
-  if PageCount > 1 then SortPages(Sorted, 0, PageCount - 1);
-  for I := 0 to ACount - 1 do
+  if O^.Overflow <> nil then HeldTakeBack(O^.Overflow);
+  for S := 0 to O^.Shape^.Count - 1 do
   begin
-    O := AErrors[I];
-    HeldTakeBack(Sorted, O);
-    if O^.Overflow <> nil then HeldTakeBack(Sorted, O^.Overflow);
-    for S := 0 to O^.Shape^.Count - 1 do
-    begin
-      V := GetSlot(O, S);
-      if IsString(V) then HeldTakeBack(Sorted, StrOf(V));
-    end;
+    V := GetSlot(O, S);
+    if IsString(V) then HeldTakeBack(StrOf(V));
   end;
+  Dec(O^.OFlags);
 end;
 
 procedure HeapHeldMark;
-var I, K, Half, Count: Integer; P: PPage; Q, Ones, Twos: PByte; Bit: Byte; L: PLarge; Errors: TCellList;
+var I, K, Half, Count: Integer; P: PPage; Q, Ones, Twos: PByte; Bit: Byte; L: PLarge; Refusals: array of PObj;
 begin
   HeldMarked := True;
   HeapHeldCountAgain;
-  Errors := nil;
+  Refusals := nil;
   Count := 0;
   for I := 0 to PageCount - 1 do
   begin
@@ -2321,11 +2292,11 @@ begin
         Ones := P^.Held + K shr 3;
         Twos := Ones + Half;
         Bit := 1 shl (K and 7);
-        { an error's own bits stay 0 }
-        if (PCell(Q)^.Kind = ckObject) and (PObj(Q)^.OKind = okError) then
+        { a recent refusal's error keeps its bits at 0 }
+        if (PCell(Q)^.Kind = ckObject) and (PObj(Q)^.OKind = okError) and (PObj(Q)^.OFlags and ofRefusal <> 0) then
         begin
-          if Count = Length(Errors) then SetLength(Errors, Count * 2 + 16);
-          Errors[Count] := PObj(Q);
+          if Count = Length(Refusals) then SetLength(Refusals, Count * 2 + 8);
+          Refusals[Count] := PObj(Q);
           Inc(Count);
         end
         { one more, up to 3 }
@@ -2346,7 +2317,7 @@ begin
     if L^.Held < HELD_LONG then Inc(L^.Held);
     L := L^.Next;
   end;
-  HeldSkipErrors(Errors, Count);
+  for I := 0 to Count - 1 do HeldSkipRefusal(Refusals[I]);
 end;
 
 procedure HeapHeldForget;

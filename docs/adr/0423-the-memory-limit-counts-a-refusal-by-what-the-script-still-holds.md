@@ -64,8 +64,8 @@ The last one.
   it runs after that, so what the callback lets go of counts.
 - **That collection marks the cells the script holds.** Two more bits for each cell of a heap page count the refusals it was
   held at, up to three. They are made at the first refusal and dropped with the run. A sweep adds up the marked cells
-  that die. An error object is never marked, nor are its message and stack when they are new: each refusal makes one,
-  and a script that keeps the last one lets go of the one before.
+  that die. The error of a refusal is left out at the first three marks, with its message and stack: each refusal makes
+  one, and a script that keeps the last one lets go of the one before.
 - **A new row starts when what died is at least what the last request lacked**: that request, or another like it, could
   have been met. Cells held at three refusals or longer count whatever their size. Younger ones, and shared buffers,
   whose age is not known, count from 1 KiB on. A script that holds more than before, and more than the limit, has let go
@@ -89,12 +89,14 @@ The last one.
   and off, through a promise or a callback, and when two built-ins take turns, which may take one refusal more.
   `scripts/test-cli.ts` has cases for each, for scripts that let go, and for caches with entries of 100 bytes, 1 KiB
   and 3 KiB that evict one at each refusal.
-- **The memory limit is not the end of every loop.** A script that makes 1 KiB or more itself in each round, and drops it
-  when it is refused, runs on. What it holds does not tell it from a cache that evicts and refills. That covers a list
-  it builds in the `try`, an array literal of a call's arguments that is still being filled, a short log of the last
-  messages, and the promises of several async functions that are awaited together. At a safe point this is always so; a
-  refused reservation must also find that what was dropped covers what it lacked. Such a script's memory stays within
-  the limit, and the time and instruction limits end it.
+- **The memory limit is not the end of every loop.** A script runs on when it makes 1 KiB or more itself in each round
+  and drops it, or drops anything, however small, that it had held at three refusals. What it holds does not tell it from
+  a cache that evicts and refills. That covers a list it builds in the `try`, an array literal of a call's arguments that
+  is still being filled, a short log of the last messages, and the promises of several async functions awaited together,
+  or of `Array.fromAsync`. It also covers an ordinary retry loop, `for (const attempt of [1, 2, 3])` around the refused
+  call: its array and iterator live for three refusals. At a safe point this is always so; a refused reservation must
+  also find that what was dropped covers what it lacked, so the same loop around `join` ends. Such a script's memory
+  stays within the limit, and the time and instruction limits end it.
 - A script that at each refusal swaps an old entry for a new one, and lacked more than the entry's size, ends at the
   eighth. One that only lets go runs on, by however little.
 - A refusal costs one more full collection, and one more again for each built-in with a script callback that its error
