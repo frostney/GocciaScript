@@ -1,16 +1,28 @@
 "use client";
 
+import { Divider } from "@astryxdesign/core/Divider";
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@astryxdesign/core/SegmentedControl";
 import { VStack } from "@astryxdesign/core/VStack";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useState } from "react";
 import { ChoiceRows } from "@/components/choice-rows";
-import { CodePanel } from "@/components/code-panel";
+import {
+  CodePanel,
+  PanelCode,
+  PanelFrame,
+  PanelOutput,
+} from "@/components/code-panel";
 import { TextLink } from "@/components/page-section";
 import { useVisitorOs } from "@/components/visitor-system";
 import {
   CONTROLS,
   CONTROLS_TITLE,
   type CodeSample,
+  type Control,
+  choiceCommand,
   HOSTS,
   MOVED_SECTIONS,
 } from "@/lib/home";
@@ -49,7 +61,42 @@ export function QuickInstall() {
   );
 }
 
-/** What a host can set, one at a time, with the code that shows it. */
+/** A control's script, the ways to run it, and what the chosen way prints. */
+function SettingPanel({ control }: { control: Control }) {
+  const [id, setId] = useState(control.choices[0].id);
+  const choice = byId(control.choices, id);
+  return (
+    <VStack gap={4}>
+      <SegmentedControl label={control.label} value={id} onChange={setId}>
+        {control.choices.map((one) => (
+          <SegmentedControlItem key={one.id} value={one.id} label={one.label} />
+        ))}
+      </SegmentedControl>
+      <PanelFrame label={`${control.label}: ${choice.label}`}>
+        <PanelCode code={control.code} language="ts" />
+        {choice.file && (
+          <>
+            <Divider />
+            <PanelCode
+              code={`// ${choice.file.name}\n${choice.file.code}`}
+              language="ts"
+            />
+          </>
+        )}
+        <Divider />
+        <PanelOutput
+          lines={[
+            { text: `$ ${choiceCommand(control, choice)}`, tone: "dimmed" },
+            choice.output,
+          ]}
+          isLive
+        />
+      </PanelFrame>
+    </VStack>
+  );
+}
+
+/** What a host can set, one at a time, with a script that shows it. */
 export function SettingControls({ children }: { children: ReactNode }) {
   const [id, setId] = useState(CONTROLS[0].id);
   const control = byId(CONTROLS, id);
@@ -65,7 +112,7 @@ export function SettingControls({ children }: { children: ReactNode }) {
         />
       </VStack>
       <VStack gap={5}>
-        <CodePanel sample={control} />
+        <SettingPanel key={id} control={control} />
         <TextLink href={control.link.href}>{control.link.label}</TextLink>
       </VStack>
     </>

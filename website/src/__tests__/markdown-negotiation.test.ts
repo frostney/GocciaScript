@@ -3,6 +3,7 @@ import {
   CONTROLS,
   CONTROLS_TEXT,
   type CodeSample,
+  choiceCommand,
   EXAMPLE,
   HOSTS,
   OTHER_WAYS_TEXT,
@@ -237,10 +238,18 @@ describe("createSiteMarkdown", () => {
     for (const { code, output } of [
       ...EXAMPLE.steps.map(({ sample }) => sample),
       ...HOSTS,
-      ...CONTROLS,
     ] as readonly CodeSample[]) {
       expect(markdown).toContain(`\n${code}\n`);
       for (const { text } of output ?? []) expect(markdown).toContain(text);
+    }
+    for (const control of CONTROLS) {
+      expect(markdown).toContain(`\n${control.code}\n`);
+      for (const choice of control.choices) {
+        expect(markdown).toContain(
+          `$ ${choiceCommand(control, choice)}\n${choice.output.text}\n`,
+        );
+        if (choice.file) expect(markdown).toContain(`\n${choice.file.code}\n`);
+      }
     }
     for (const { label, href } of [
       EXAMPLE.link,

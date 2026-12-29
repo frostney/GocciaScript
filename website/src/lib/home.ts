@@ -117,16 +117,42 @@ export const HOSTS: readonly CodeSample[] = [
   },
 ];
 
-/** What a host can set, with the code that shows it. */
-export type Control = CodeSample & {
+/** One way to run a control's script: the options it is run with, and what it
+ *  then prints. */
+export type Choice = {
+  id: string;
+  label: string;
+  /** What follows the script's name in the command. */
+  options: string;
+  /** The file the options name. */
+  file?: { name: string; code: string };
+  output: OutputLine;
+  /** The output is the machine's own time and a random number, so every run
+   *  prints another. */
+  isDifferentEachTime?: boolean;
+};
+
+/** What a host can set, with a script that shows it. */
+export type Control = {
+  id: string;
+  label: string;
   flag: string;
   text: string;
+  script: string;
+  code: string;
+  choices: readonly Choice[];
   link: { href: string; label: string };
 };
 
+/** The command that runs a control's script the chosen way. */
+export const choiceCommand = (
+  { script }: Pick<Control, "script">,
+  { options }: Pick<Choice, "options">,
+) => ["GocciaRunner", script, options].filter(Boolean).join(" ");
+
 export const CONTROLS_TITLE = "Make it yours";
 export const CONTROLS_TEXT =
-  "You choose each of these in your program, or on the command line.";
+  "You choose each of these in your program, or on the command line. Switch one, and see what the same script does.";
 
 const PERMISSIONS = {
   href: "/docs/permissions",
@@ -137,29 +163,69 @@ export const CONTROLS: readonly Control[] = [
   {
     id: "functions",
     label: "Your own functions and modules",
-    flag: "--module",
-    text: "Scripts call the functions and import the modules you define.",
-    language: "pascal",
-    code: `if not Engine.DefineInlineVirtualModule('app:units=' +
-  'export const toFahrenheit = (c) => c * 1.8 + 32;',
-  '.', Err) then
-  WriteLn(Err);
-
-Engine.Run('main.js',
-  'import { toFahrenheit } from "app:units";' +
-  'say(toFahrenheit(20));');`,
-    output: [{ text: "The script says: 68" }],
+    flag: "--globals, --module",
+    text: "Scripts call the functions and import the modules you give them, and no others.",
+    script: "main.js",
+    code: `console.log(toFahrenheit(20));`,
+    choices: [
+      {
+        id: "without",
+        label: "Without yours",
+        options: "",
+        output: {
+          text: "ReferenceError: toFahrenheit is not defined",
+          tone: "failed",
+        },
+      },
+      {
+        id: "with",
+        label: "With yours",
+        options: "--globals=units.js",
+        file: {
+          name: "units.js",
+          code: "export const toFahrenheit = (c) => c * 1.8 + 32;",
+        },
+        output: { text: "68", tone: "passed" },
+      },
+    ],
     link: { href: "/docs/virtual-modules", label: "Modules of your own" },
   },
   {
     id: "language",
     label: "Language features",
-    flag: "--compat-var",
-    text: "It runs .js, .ts, .jsx and .tsx without a build step. Older forms such as var, function declarations and == are off until you turn them on, each with an option of its own.",
-    language: "ts",
-    code: `var total: number = 6 * 7;
-console.log(total);`,
-    output: [{ text: "42", tone: "passed" }],
+    flag: "--compat-loose-equality, --strict-types",
+    text: "It runs .js, .ts, .jsx and .tsx without a build step. Older forms such as var, function declarations and == are off until you turn them on, each with an option of its own. Types can be checked while the script runs.",
+    script: "discount.ts",
+    code: `const discount = (price: number, coupon: string): number =>
+  coupon == "TEN" ? price * 0.9 : price;
+
+console.log(discount("20", "TEN"));`,
+    choices: [
+      {
+        id: "default",
+        label: "By default",
+        options: "",
+        output: {
+          text: "SyntaxError: '==' (loose equality) is not supported in GocciaScript",
+          tone: "failed",
+        },
+      },
+      {
+        id: "loose",
+        label: "== allowed",
+        options: "--compat-loose-equality",
+        output: { text: "18", tone: "passed" },
+      },
+      {
+        id: "types",
+        label: "Types checked too",
+        options: "--compat-loose-equality --strict-types",
+        output: {
+          text: "TypeError: Type 'string' is not assignable to type 'number'",
+          tone: "failed",
+        },
+      },
+    ],
     link: { href: "/docs/language", label: "What the language supports" },
   },
   {
@@ -167,28 +233,101 @@ console.log(total);`,
     label: "Files and network",
     flag: "--allow-read, --allow-net",
     text: "On the command line, a script can import its own project's modules; in your program, you name their folder. Any other file, and every host, is closed until you allow it.",
-    language: "ts",
+    script: "joke.ts",
     code: `const res = await fetch("https://icanhazdadjoke.com/");
 console.log(res.status);`,
-    output: [
-      { text: "PermissionDenied: net: icanhazdadjoke.com", tone: "failed" },
+    choices: [
+      {
+        id: "closed",
+        label: "Closed",
+        options: "",
+        output: {
+          text: "PermissionDenied: net: icanhazdadjoke.com",
+          tone: "failed",
+        },
+      },
+      {
+        id: "open",
+        label: "One host allowed",
+        options: "--allow-net=icanhazdadjoke.com",
+        output: { text: "200", tone: "passed" },
+      },
     ],
     link: PERMISSIONS,
   },
   {
     id: "time",
     label: "Time and memory",
-    flag: "--timeout=500, --max-memory",
-    text: "Set a time limit, and an endless script is stopped. The memory limit is for the engine's heap; for the whole process, add one of the operating system.",
-    language: "ts",
-    code: `const forever = { [Symbol.iterator]: () => ({
-  next: () => ({ value: 1, done: false }),
-}) };
-for (const x of forever) {}`,
-    output: [
-      { text: "Fatal error: file timed out after 500ms", tone: "failed" },
+    flag: "--max-instructions, --timeout",
+    text: "Set how much work a script may do, how long it may take and how much memory the engine's heap may use. A script that goes over is stopped. For the memory of the whole process, add a limit of the operating system.",
+    script: "fibonacci.ts",
+    code: `const fibonacci = (n: number): number =>
+  n < 2 ? n : fibonacci(n - 1) + fibonacci(n - 2);
+
+console.log(fibonacci(20));`,
+    choices: [
+      {
+        id: "free",
+        label: "No limit",
+        options: "",
+        output: { text: "6765", tone: "passed" },
+      },
+      {
+        id: "limited",
+        label: "10,000 instructions",
+        options: "--max-instructions=10000",
+        output: {
+          text: "Fatal error: Execution exceeded instruction limit of 10000",
+          tone: "failed",
+        },
+      },
     ],
     link: PERMISSIONS,
+  },
+  {
+    id: "clock",
+    label: "Clock and randomness",
+    flag: "--deterministic, --host-environment",
+    text: "A script gets the machine's time and random numbers, the same fixed ones on every run, or those your program makes up.",
+    script: "inn.js",
+    code: `const now = Temporal.Now.plainDateTimeISO();
+const roll = 1 + Math.floor(Math.random() * 20);
+
+console.log(String(now).slice(0, 16), "roll:", roll);`,
+    choices: [
+      {
+        id: "machine",
+        label: "The machine's",
+        options: "",
+        output: { text: "2026-12-29T20:11 roll: 1" },
+        isDifferentEachTime: true,
+      },
+      {
+        id: "fixed",
+        label: "Fixed",
+        options: "--deterministic",
+        output: { text: "1970-01-01T00:00 roll: 18", tone: "passed" },
+      },
+      {
+        id: "yours",
+        label: "Yours",
+        options: "--host-environment=world.js",
+        file: {
+          name: "world.js",
+          code: `const evening = Temporal.Instant.from("1889-05-06T18:30Z");
+
+export const epochNanoseconds = () => evening.epochNanoseconds;
+export const monotonicNanoseconds = () => 0n;
+export const timeZoneIdentifier = () => "UTC";
+export const random = () => 0.99;`,
+        },
+        output: { text: "1889-05-06T18:30 roll: 20", tone: "passed" },
+      },
+    ],
+    link: {
+      href: "/docs/host-environment",
+      label: "Time and randomness of your own",
+    },
   },
 ];
 
