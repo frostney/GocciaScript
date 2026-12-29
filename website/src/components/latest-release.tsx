@@ -1,5 +1,4 @@
 import { HStack } from "@astryxdesign/core/HStack";
-import { List, ListItem } from "@astryxdesign/core/List";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import type { ReactNode } from "react";
@@ -26,11 +25,13 @@ export function LatestRelease({
         </Text>
       )}
       {release && release.highlights.length > 0 && (
-        <List listStyle="disc" density="compact">
+        <VStack as="ul" gap={1} className="list-disc ps-5">
           {release.highlights.map((highlight) => (
-            <ListItem key={highlight} label={highlight} />
+            <li key={highlight}>
+              <Text>{highlight}</Text>
+            </li>
           ))}
-        </List>
+        </VStack>
       )}
       {status && <Prose>{status}</Prose>}
       <HStack gap={6} wrap="wrap">
