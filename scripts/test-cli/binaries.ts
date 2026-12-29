@@ -39,3 +39,23 @@ export const faultProgram = ({ path, entry }: Program): Program => ({
   path: path.replace(/(\.exe)?$/, `FaultInjection${ext}`),
   entry: `${entry}-faults`,
 });
+
+/** Each program above built with the fault-injection hook, under the same names. */
+export const FAULT_PROGRAMS = Object.fromEntries(
+  Object.entries(PROGRAMS).map(([name, program]) => [name, faultProgram(program)]),
+) as Record<keyof typeof PROGRAMS, Program>;
+
+/**
+ * The applications the broad checks run: every program in source/app except
+ * the fuzz harness and the TOML and YAML compliance runners, which a few
+ * checks name on their own.
+ */
+export const APPLICATIONS: readonly Program[] = [
+  PROGRAMS.runner,
+  PROGRAMS.testRunner,
+  PROGRAMS.benchRunner,
+  PROGRAMS.bundler,
+  PROGRAMS.repl,
+  PROGRAMS.bare,
+  PROGRAMS.test262Runner,
+];

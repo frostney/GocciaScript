@@ -18,7 +18,7 @@
 
 import { existsSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { faultProgram, PROGRAMS, type Program } from "./test-cli/binaries";
+import { APPLICATIONS, FAULT_PROGRAMS, PROGRAMS, type Program } from "./test-cli/binaries";
 
 interface Check {
   name: string;
@@ -33,11 +33,10 @@ function bunScript(file: string, programs: readonly Program[]): Check {
   return { name: file, command: [process.execPath, "run", `scripts/${file}`], programs };
 }
 
-const { runner, bare, repl, testRunner, test262Runner, bundler, benchRunner, fuzzHarness } = PROGRAMS;
-// The applications a release ships, which several checks run one after another
-const SHIPPED = [runner, testRunner, benchRunner, bundler, repl, bare, test262Runner];
-// What test-engine-faults.ts runs besides them: every application built with the fault-injection hook
-const FAULT_BUILDS = [...SHIPPED, fuzzHarness, PROGRAMS.tomlRunner, PROGRAMS.yamlRunner].map(faultProgram);
+const { runner, bare, repl, testRunner, bundler, benchRunner, fuzzHarness } = PROGRAMS;
+const SHIPPED = APPLICATIONS;
+// test-engine-faults.ts runs every program built with the fault-injection hook
+const FAULT_BUILDS = Object.values(FAULT_PROGRAMS);
 
 // Longest first, from the macOS runners' times, so the longest check is never
 // the one left running alone at the end. A new scripts/test-cli-*.ts check is
