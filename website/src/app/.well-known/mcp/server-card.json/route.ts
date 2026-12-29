@@ -3,7 +3,7 @@ import {
   MCP_SERVER_CARD_PATH,
   versionFromReleaseTag,
 } from "@/lib/agent-discovery";
-import { fetchLatestRelease } from "@/lib/github";
+import { latestRelease } from "@/lib/latest-release";
 
 export const dynamic = "force-dynamic";
 
@@ -27,7 +27,7 @@ export function buildMcpServerCardResponse(
 export async function GET(req: Request) {
   let tagName = "nightly";
   try {
-    const release = await fetchLatestRelease();
+    const release = await latestRelease();
     tagName = release?.tagName ?? "nightly";
   } catch {
     tagName = "nightly";

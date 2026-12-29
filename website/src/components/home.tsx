@@ -6,15 +6,17 @@ import { Link } from "@astryxdesign/core/Link";
 import { Section } from "@astryxdesign/core/Section";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
+import type { ReactNode } from "react";
 import { CodePanel } from "@/components/code-panel";
 import {
   HostTabs,
-  InstallCommand,
-  InstallMethods,
   MovedSections,
+  QuickInstall,
   ReachControls,
 } from "@/components/home-controls";
+import { LatestRelease } from "@/components/latest-release";
 import {
+  PageHead,
   PageSection,
   Prose,
   SectionHeading,
@@ -22,19 +24,37 @@ import {
 } from "@/components/page-section";
 import type { ReleaseInfo } from "@/lib/github";
 import {
-  ALL_DOWNLOADS,
   CONTROLS_TITLE,
   EMBED,
   EVIDENCE_TITLE,
-  INSTALL_TITLE,
-  installMethods,
+  EXAMPLE,
+  INSTALLS,
   LANGUAGE,
-  SANDBOX,
   TRY,
-  versionText,
 } from "@/lib/home";
 import type { Figure } from "@/lib/home-figures";
 import { HOME_INTRO, HOME_TITLE_PARTS } from "@/lib/positioning";
+import { ALL_WAYS } from "@/lib/release-text";
+
+/** One step of the example: what happens in it, and what there is to see. */
+function Step({
+  number,
+  text,
+  children,
+}: {
+  number: number;
+  text: string;
+  children: ReactNode;
+}) {
+  return (
+    <VStack gap={3}>
+      <Heading level={3}>
+        {number}. {text}
+      </Heading>
+      {children}
+    </VStack>
+  );
+}
 
 function EvidenceFigure({ value, text, link, hasPassed }: Figure) {
   return (
@@ -81,23 +101,48 @@ export function Home({
             <Button variant="primary" size="lg" {...EMBED} />
             <TextLink href={TRY.href}>{TRY.label}</TextLink>
           </HStack>
-          <InstallCommand />
         </VStack>
-        <HostTabs />
+        <VStack gap={5} id="install">
+          <QuickInstall />
+          <Prose>{INSTALLS}</Prose>
+          <LatestRelease release={release}>
+            <TextLink href={ALL_WAYS.href}>{ALL_WAYS.label}</TextLink>
+          </LatestRelease>
+        </VStack>
       </Section>
 
-      <Section variant="page-code-first">
-        <VStack gap={6}>
-          <SectionHeading>{SANDBOX.title}</SectionHeading>
-          <Prose>{SANDBOX.text}</Prose>
-          <Prose>
-            {SANDBOX.usedBy}{" "}
-            <TextLink href={SANDBOX.user.href}>{SANDBOX.user.label}</TextLink>.
-          </Prose>
-          <TextLink href={SANDBOX.link.href}>{SANDBOX.link.label}</TextLink>
+      <PageSection>
+        <VStack gap={8}>
+          <PageHead
+            title={<SectionHeading>{EXAMPLE.title}</SectionHeading>}
+            text={EXAMPLE.text}
+          />
+          <Grid columns={{ minWidth: 340, max: 2 }} columnGap={10} rowGap={6}>
+            <VStack gap={6}>
+              <Step number={1} text={EXAMPLE.file.step}>
+                <CodePanel sample={EXAMPLE.file.sample} />
+              </Step>
+              <Step number={2} text={EXAMPLE.script.step}>
+                <CodePanel sample={EXAMPLE.script.sample} />
+              </Step>
+            </VStack>
+            <VStack gap={6}>
+              <Step number={3} text={EXAMPLE.run.step}>
+                <HostTabs />
+              </Step>
+              <Prose>{EXAMPLE.run.result}</Prose>
+              <Prose>
+                {EXAMPLE.usedBy}{" "}
+                <TextLink href={EXAMPLE.user.href}>
+                  {EXAMPLE.user.label}
+                </TextLink>
+                .
+              </Prose>
+              <TextLink href={EXAMPLE.link.href}>{EXAMPLE.link.label}</TextLink>
+            </VStack>
+          </Grid>
         </VStack>
-        <CodePanel sample={SANDBOX.sample} isFirst />
-      </Section>
+      </PageSection>
 
       <Section variant="page-split">
         <ReachControls>
@@ -136,16 +181,6 @@ export function Home({
           </Prose>
           <TextLink href={LANGUAGE.link.href}>{LANGUAGE.link.label}</TextLink>
         </VStack>
-      </Section>
-
-      <Section variant="page-code-first">
-        <InstallMethods
-          methods={installMethods(release)}
-          heading={<SectionHeading>{INSTALL_TITLE}</SectionHeading>}
-        >
-          <Prose>{versionText(release)}</Prose>
-          <TextLink href={ALL_DOWNLOADS.href}>{ALL_DOWNLOADS.label}</TextLink>
-        </InstallMethods>
       </Section>
     </>
   );

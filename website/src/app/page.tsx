@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { Home } from "@/components/home";
-import { fetchLatestRelease } from "@/lib/github";
 import { homeFigures } from "@/lib/home-figures";
+import { latestRelease } from "@/lib/latest-release";
 import { loadPerformanceView } from "@/lib/performance-view";
 import { buildHomeStructuredData } from "@/lib/positioning";
 import { getSiteUrl } from "@/lib/site-url";
@@ -22,7 +22,7 @@ export const dynamic = "force-dynamic";
 
 export default async function HomePage() {
   const [release, test262, performance] = await Promise.all([
-    fetchLatestRelease(),
+    latestRelease(),
     loadTest262DashboardData(),
     loadPerformanceView(),
   ]);
