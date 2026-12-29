@@ -931,9 +931,12 @@ type
 threadvar
   { the formatters TryAcquireDateTimeFormatter keeps, each for its locale and
     options, and the slot the next one takes; each thread closes its own when
-    its runtime shuts down (CloseCachedDateTimeFormatters) }
+    it ends (CloseCachedDateTimeFormatters) }
+  { thread-owned: ICU formatters, which hold no engine memory and format alike
+    for every engine, so the engines of a thread share the eight }
   DateTimeFormatterCache: array[0..DATE_TIME_FORMATTER_CACHE_SIZE - 1] of
     TCachedDateTimeFormatter;
+  { thread-owned: DateTimeFormatterCache's next slot }
   DateTimeFormatterCacheNext: Integer;
 
 function ICUSucceeded(const AStatus: TICUErrorCode): Boolean;

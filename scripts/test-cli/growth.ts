@@ -108,6 +108,30 @@ console.log(JSON.stringify(rounds));
 }
 
 /**
+ * Runs a timing program through the loader and returns the rounds it printed
+ * as JSON, each a pair of times in ms. `runs` names what was timed, for the
+ * errors, which carry the loader's error and stderr or the output that was not
+ * JSON. Shared by expectGrowsLinearly and checks that time two ways of doing
+ * one piece of work in the same alternating rounds.
+ */
+export function readTimedRounds(
+  runs: string,
+  args: string[],
+  opts: { timeout: number; bin?: string },
+): [number, number][] {
+  const res = runLoaderJson("", args, { timeout: opts.timeout, bin: opts.bin });
+  if (res.exitCode !== 0 || res.json.ok !== true)
+    throw new Error(`the timed ${runs} should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}; ` +
+      `stderr ${JSON.stringify(res.stderr)}`);
+  try {
+    return JSON.parse(normalizeLineEndings(res.json.output));
+  } catch (error) {
+    throw new Error(`the timed ${runs} should print their rounds as JSON, got ${JSON.stringify(res.json.output)}`,
+      { cause: error });
+  }
+}
+
+/**
  * Asserts that one run of `work` at `smallSize * GROWTH_FACTOR` takes at
  * most `bound` times as long as GROWTH_FACTOR runs at `smallSize`, comparing
  * the fastest of GROWTH_ROUNDS alternating rounds in one process. Prints the
@@ -132,16 +156,7 @@ export function expectGrowsLinearly(
   writeFileSync(path, growthProgram(work, smallSize));
   let rounds: [number, number][];
   try {
-    const res = runLoaderJson("", [...(work.args ?? []), path], { timeout: opts.timeout, bin: opts.bin });
-    if (res.exitCode !== 0 || res.json.ok !== true)
-      throw new Error(`the timed ${work.runs} should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}; ` +
-        `stderr ${JSON.stringify(res.stderr)}`);
-    try {
-      rounds = JSON.parse(normalizeLineEndings(res.json.output));
-    } catch (error) {
-      throw new Error(`the timed ${work.runs} should print their rounds as JSON, got ${JSON.stringify(res.json.output)}`,
-        { cause: error });
-    }
+    rounds = readTimedRounds(work.runs, [...(work.args ?? []), path], opts);
   } catch (error) {
     // Work that grows with the square of its size may not finish its rounds
     // before the timeout.

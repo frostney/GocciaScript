@@ -37,7 +37,7 @@ import {
   BENCHRUNNER,
 } from "./test-cli/binaries";
 import { canCapMemory, containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
-import { expectGrowsLinearly } from "./test-cli/growth";
+import { expectGrowsLinearly, readTimedRounds } from "./test-cli/growth";
 import { assertPeakRssBelow, formatMib, type PeakRssRun, runWithPeakRss } from "./test-cli/rss";
 import { mkdtemp, clean } from "./test-cli/tmpdir";
 import { verifyModuleIdentity, verifyReloadedModuleRecord } from "./test-cli/module-identity";
@@ -2288,19 +2288,17 @@ for (const round of Array.from({ length: 9 }, (_, i) => i)) {
 }
 console.log(JSON.stringify(rounds));
 `);
-    const res = runLoaderJson("", [path], { timeout: 120_000 });
-    if (res.exitCode !== 0 || res.json.ok !== true)
-      throw new Error(`the timed formats should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
-    const rounds: [number, number][] = JSON.parse(normalizeLineEndings(res.json.output));
+    const rounds = readTimedRounds("formats", [path], { timeout: 120_000 });
     const kept = Math.min(...rounds.map((round) => round[0]));
     const reopened = Math.min(...rounds.map((round) => round[1]));
     const ratio = kept / reopened;
     const times = `fastest of ${rounds.length} rounds: 90 formats with one formatter ${kept.toFixed(2)} ms, ` +
       `with nine in turn ${reopened.toFixed(2)} ms`;
-    if (!(kept > 0 && reopened > 0)) throw new Error(`the clock did not measure the formats; ${times}`);
+    const each = `each round's two in ms: ${JSON.stringify(rounds.map((round) => round.map((time) => Number(time.toFixed(2)))))}`;
+    if (!(kept > 0 && reopened > 0)) throw new Error(`the clock did not measure the formats; ${times}; ${each}`);
     if (!(ratio <= 0.4))
       throw new Error(`formats with one formatter should not open it again for each call: they took ${ratio.toFixed(2)} ` +
-        `times as long as formats with nine in turn, over the bound of 0.4; ${times}`);
+        `times as long as formats with nine in turn, over the bound of 0.4; ${times}; ${each}`);
     console.log(`  formats with one formatter took ${ratio.toFixed(2)} times as long as with nine in turn (bound 0.4); ${times}`);
   } finally {
     clean(tmp);
