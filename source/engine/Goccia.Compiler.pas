@@ -10479,6 +10479,9 @@ begin
         Emit(Ins(opIncI, R, R, Delta));
         if (Dest <> R) and not Discard then Emit(Ins(opMov, Dest, R, 0));
       end
+      { x = x++: the old value is what x gets, and nothing reads x between the update and that store, so the new
+        value is not made }
+      else if Dest = R then Emit(Ins(opToNumeric, R, R, 0))
       else
       begin
         Emit(Ins(opToNumeric, Dest, R, 0));
