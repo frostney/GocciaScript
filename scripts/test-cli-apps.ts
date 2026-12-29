@@ -11761,8 +11761,8 @@ test("log", async () => { await wait(50); expect(seen).toEqual(["tick", "tick", 
       ],
     });
 
-    // a hook or test that fails gives up nothing of an outer suite's hook or of a
-    // passing hook of its teardown started: a timer, a queued job, a data: URL's
+    // a hook or test that fails gives up nothing that an outer suite's hook, or a
+    // passing hook of its teardown, started: a timer, a queued job, a data: URL's
     // fetch task
     check("a nested failure and the outer suite's work", run("outer.test.js", `
 const seen = [];

@@ -5640,9 +5640,17 @@ begin
 end;
 
 { work.discard(...point): the jobs, fetch tasks and waiting imports made since the point dropped (what a hook that threw
-  queued must not run in the next one); those before it stay }
+  queued must not run in the next one); those before it stay. Without a point, all of them (a benchmark that failed) }
 function Work_Discard(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
+  Res := VUndefined;
+  if Argc = 0 then
+  begin
+    DiscardJobs;
+    DropWaitingImports;
+    DiscardFetchTasks;
+    Exit(True);
+  end;
   if (Argc < 3) or not IsNumber(Args[1]) or not IsNumber(Args[2]) or not IsNumber(Args[3]) then
     Exit(ThrowTypeError('discard needs a point'));
   DiscardJobsAfter(Trunc(NumOf(Args[1])));
@@ -5650,7 +5658,6 @@ begin
   DiscardWaitingImportsFrom(Trunc(NumOf(Args[3])));
   { no import waits: nor does a module that came for one }
   if not ImportsWaiting then DropWaitingImports;
-  Res := VUndefined;
   Result := True;
 end;
 
