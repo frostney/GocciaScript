@@ -1392,7 +1392,11 @@ end;
 
 { what TGocciaFileThread.Execute does, on the main thread }
 procedure TGocciaRunnerApp.RunOnMainThread(const AFileName: string; const ASource: TStringList);
+var
+  PathRoot: UnicodeString;
 begin
+  { how the main thread's own messages show paths, which the run and the clean-ups change }
+  PathRoot := StackPathRoot;
   try
     try
       JitTakeThread;
@@ -1407,6 +1411,7 @@ begin
     end;
   finally
     RunThreadvarCleanupsOrAbort(AFileName);
+    SetStackPathRoot(PathRoot);
   end;
 end;
 

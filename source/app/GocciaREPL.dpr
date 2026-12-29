@@ -27,6 +27,7 @@ uses
   Goccia.CLI.Permissions,
   Goccia.CLI.Stdin,
   Goccia.CLI.Trust,
+  Goccia.DiagnosticPaths,
   Goccia.FileExtensions,
   Goccia.Modules.Configuration,
   Goccia.Modules.Resolver,
@@ -152,7 +153,11 @@ end;
 
 { what TGocciaREPLThread.Execute does, on the main thread }
 procedure TGocciaREPLApp.RunSessionOnMainThread;
+var
+  PathRoot: UnicodeString;
 begin
+  { how the main thread's own messages show paths, which the session and the clean-ups change }
+  PathRoot := StackPathRoot;
   try
     try
       JitTakeThread;
@@ -167,6 +172,7 @@ begin
     end;
   finally
     RunThreadvarCleanupsOrAbort(REPL_FILE_NAME);
+    SetStackPathRoot(PathRoot);
   end;
 end;
 

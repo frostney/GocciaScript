@@ -21848,6 +21848,14 @@ await section("Runner: --hide-paths shows diagnostic files relative to the confi
     if (hidden.exitCode === 0) throw new Error(`The run should fail on boom(): ${hidden.out}`);
     expectIn(hidden.out, "    at stack (src/lib.mjs:1:28)", "an imported module's frame");
     expectIn(hidden.out, "    at <module> (main.mjs:3:13)", "the entry's frame");
+    // An error that ends the run outside the engine, here from writing the source map
+    writeFileSync(join(proj, "tags.jsx"), "const element = <a></b>;\n");
+    for (const output of [[], ["--output=compact-json"]]) {
+      const failed = run([join(proj, "tags.jsx"), "--hide-paths", "--source-map", ...output], proj);
+      if (failed.exitCode === 0) throw new Error(`The source map should fail: ${failed.out}`);
+      expectIn(failed.out, "tags.jsx", `the file of a source map's error ${output}`);
+      expectNoDirectory(failed.out, proj, `a source map's error ${output}`);
+    }
     expectIn(hidden.out, "    at where (<external>/other.mjs:1:28)", "a module outside the root");
     expectIn(hidden.out, "  --> src/lib.mjs:4:9", "the uncaught error's location");
     expectIn(hidden.out, "   4 |   throw new Error(\"boom\");", "the code frame still reads the real file");
