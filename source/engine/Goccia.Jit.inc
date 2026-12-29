@@ -2716,7 +2716,11 @@ begin
       end;
     opToNum, opToNumeric:
       if IsNumber(VA) then R[A] := VA
-      else if IsBigInt(VA) and (Op = opToNumeric) then R[A] := VA
+      else if Op = opToNumeric then
+      begin
+        if not ToNumericV(VA, V) then Exit(False);
+        VStack[Fr^.Base + A] := V;
+      end
       else
       begin
         if not ToNumberV(VA, D) then Exit(False);

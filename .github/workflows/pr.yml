@@ -372,7 +372,8 @@ jobs:
       - name: Run Pascal unit tests
         run: lwpt test --mode release
 
-  # ci.yml runs the same steps on pushes to main. Keep the two lists identical.
+  # docs.yml runs the same steps on pushes to main. Keep the two lists identical,
+  # except that only this one gives the length check a base.
   docs:
     needs: plan
     if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'docs') }}
@@ -380,6 +381,8 @@ jobs:
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
+          # The pull request's merge commit and its first parent, the base it merges into
+          fetch-depth: 2
           persist-credentials: false
 
       - name: Lint Markdown
@@ -397,8 +400,13 @@ jobs:
       - name: Check doc duplication
         run: npx tsx scripts/check-doc-duplication.ts
 
+      - name: Self-test the doc length check's headroom rule
+        run: npx tsx scripts/doc-checks/doc-length.self-test.ts
+
       - name: Check doc file length
-        run: npx tsx scripts/check-doc-length.ts
+        # A file this pull request grows keeps 40 lines under its limit for the
+        # others open at the same time (scripts/check-doc-length.ts).
+        run: npx tsx scripts/check-doc-length.ts --base HEAD^1
 
       - name: Check doc links
         run: npx tsx scripts/check-doc-links.ts

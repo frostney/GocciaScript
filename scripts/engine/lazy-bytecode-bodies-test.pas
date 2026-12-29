@@ -222,13 +222,14 @@ const
   MARKED: array[0..4] of UnicodeString = ('inAsync', 'inGenerator', 'inGetter', 'inField', 'inFieldFunction');
   MARKS: array[0..4] of UnicodeString = ('90071992547409931', '90071992547409932', '90071992547409933',
     '90071992547409934', '90071992547409935');
-  { bodies that take far longer to read than SHORT_MS: a long BigInt, many that are not, and plain code }
+  { bodies that take several times SHORT_MS to read, on a fast machine too (#3942): a long BigInt, many that are not,
+    and plain code }
   LONG: array[0..2] of UnicodeString = ('a long BigInt', 'many BigInts', 'much code');
   SHORT_MS: array[0..2] of Integer = (30, 30, 5);
   LONG_DIGITS = 500000;
   MANY = 1500;
   MANY_DIGITS = 4000;
-  STATEMENTS = 150000;
+  STATEMENTS = 750000;
 
 { what an arrow function that takes long to read answers, a BigInt: LONG's }
 function LongBody(AKind: Integer): UnicodeString;

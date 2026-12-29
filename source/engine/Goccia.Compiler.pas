@@ -4994,14 +4994,24 @@ threadvar
   { thread-owned: what holds of a Pascal class, whichever engine asks }
   HoistMaskCache: TClassMaskCache;
 const
-  HoistMaskClasses: array[0..6] of TClass = (
+  HoistMaskClasses: array[0..8] of TClass = (
     TGocciaVariableDeclaration,
     TGocciaDestructuringDeclaration,
     TGocciaClassDeclaration,
     TGocciaFunctionDeclaration,
     TGocciaUsingDeclaration,
     TGocciaEnumDeclaration,
-    TGocciaExportDefaultDeclaration);
+    TGocciaExportDefaultDeclaration,
+    TGocciaNamespaceDeclaration,
+    TGocciaExportNamespaceDeclaration);
+
+{ the namespace X declares, given its HoistMaskClasses mask: itself, the one an export wraps, or nil }
+function NamespaceOfMask(X: TGocciaASTNode; Mask: Cardinal): TGocciaNamespaceDeclaration; inline;
+begin
+  if (Mask and Cardinal(128)) <> 0 then Result := TGocciaNamespaceDeclaration(X)
+  else if (Mask and Cardinal(256)) <> 0 then Result := TGocciaExportNamespaceDeclaration(X).Declaration
+  else Result := nil;
+end;
 
 procedure TCompiler.HoistBlock(L: TList<TGocciaASTNode>);
 var I: Integer; N: TGocciaASTNode; VD: TGocciaVariableDeclaration; K: Integer; FD: TGocciaFunctionDeclaration;
@@ -5055,13 +5065,12 @@ begin
     else if ((HoistMask and Cardinal(8)) <> 0) and not GlobalTop and
             ((EvalSkipLocal = nil) or (EvalSkipLocal.IndexOf(TGocciaFunctionDeclaration(N).Name) < 0)) then
       DeclareLocal(TGocciaFunctionDeclaration(N).Name, False, N)
-    else if (N is TGocciaNamespaceDeclaration) or (N is TGocciaExportNamespaceDeclaration) then
+    else
     begin
       { a namespace that does not merge: a lexical binding (let, as tsc's var N is assigned), uninitialized until
         the declaration runs }
-      if N is TGocciaNamespaceDeclaration then NsD := TGocciaNamespaceDeclaration(N)
-      else NsD := TGocciaExportNamespaceDeclaration(N).Declaration;
-      if NsD.IsInstantiated and NsD.DeclaresBinding then
+      NsD := NamespaceOfMask(N, HoistMask);
+      if (NsD <> nil) and NsD.IsInstantiated and NsD.DeclaresBinding then
       begin
         DeclaringLexical := True;
         DeclareLocal(NsD.Name, False, N);
@@ -5265,7 +5274,12 @@ begin
   for I := 0 to L.Count - 1 do
   begin
     ListStep(Steps);
-    if L[I] is TGocciaUsingDeclaration then begin CompileUsingList(L, nil, True); Exit; end;
+    { HoistMaskClasses' TGocciaUsingDeclaration, looked up in a cache by class, in place of an `is` test }
+    if (ClassMaskOf(HoistMaskCache, HoistMaskClasses, L[I]) and Cardinal(16)) <> 0 then
+    begin
+      CompileUsingList(L, nil, True);
+      Exit;
+    end;
   end;
   for I := 0 to L.Count - 1 do
   begin
@@ -5564,11 +5578,11 @@ begin
       Into.Add(TGocciaNamespaceDeclaration(L[I]));
 end;
 
+{ asked of every statement of a list, several times over (MarkNamespaceBindings): HoistBlock's class masks, looked up
+  in a cache by class, in place of two `is` tests }
 function NamespaceOf(X: TGocciaASTNode): TGocciaNamespaceDeclaration;
 begin
-  if X is TGocciaNamespaceDeclaration then Result := TGocciaNamespaceDeclaration(X)
-  else if X is TGocciaExportNamespaceDeclaration then Result := TGocciaExportNamespaceDeclaration(X).Declaration
-  else Result := nil;
+  Result := NamespaceOfMask(X, ClassMaskOf(HoistMaskCache, HoistMaskClasses, X));
 end;
 
 { Every declaration in Group is one namespace (one name, merged): each gets what all of them export, added to what
@@ -7940,25 +7954,49 @@ begin
   else Result := -1;
 end;
 
-{ the same for instance field-order entry I: an entry without its element's index is the instance field of its name
-  (and privacy) that comes as many times before in the elements as the name comes before in the field order }
-function DecoratedFieldEntry(Def: TGocciaClassDefinition; I: Integer): Integer;
-var J, N: Integer; F: TGocciaFieldOrderEntry;
+type
+  TFieldDecorations = array of Integer;
+
+{ the same for every instance field-order entry, by its index: an entry without its element's index is the instance
+  field of its name (and privacy) that comes as many times before in the elements as the name comes before in the
+  field order. The elements of each name are chained in one pass and each entry takes the next of its name, so that a
+  class's n fields take time in n, not n squared. }
+function DecoratedFieldEntries(Def: TGocciaClassDefinition): TFieldDecorations;
+var I, J: Integer; Next: array of Integer; Heads: TOrderedStringMap<Integer>; Key: UnicodeString;
 begin
-  F := Def.FFieldOrder[I];
-  if F.ElementIndex >= 0 then Exit(DecoratedElement(Def, F.ElementIndex));
-  N := 0;
-  for J := 0 to I - 1 do
-    if (Def.FFieldOrder[J].ElementIndex < 0) and (Def.FFieldOrder[J].Name = F.Name) and
-       (Def.FFieldOrder[J].IsPrivate = F.IsPrivate) then Inc(N);
-  for J := 0 to High(Def.FElements) do
-    if (Def.FElements[J].Kind = cekField) and not Def.FElements[J].IsStatic and not Def.FElements[J].IsComputed and
-       (Def.FElements[J].IsPrivate = F.IsPrivate) and (Def.FElements[J].Name = F.Name) then
+  SetLength(Result, Length(Def.FFieldOrder));
+  for I := 0 to High(Result) do Result[I] := -1;
+  { an undecorated class's elements have no decorators: every entry has none }
+  if not ClassIsDecorated(Def) then Exit;
+  SetLength(Next, Length(Def.FElements));
+  Heads := TOrderedStringMap<Integer>.Create;
+  try
+    for J := High(Def.FElements) downto 0 do
+      if (Def.FElements[J].Kind = cekField) and not Def.FElements[J].IsStatic and not Def.FElements[J].IsComputed then
+      begin
+        CheckCompileLimitsNow;   { as many as the class's source has: a look at the run's limits for each }
+        if Def.FElements[J].IsPrivate then Key := '#' + Def.FElements[J].Name else Key := '.' + Def.FElements[J].Name;
+        if not Heads.TryGetValue(Key, Next[J]) then Next[J] := -1;
+        Heads[Key] := J;
+      end;
+    for I := 0 to High(Def.FFieldOrder) do
     begin
-      if N = 0 then Exit(DecoratedElement(Def, J));
-      Dec(N);
+      CheckCompileLimitsNow;
+      if Def.FFieldOrder[I].ElementIndex >= 0 then
+        Result[I] := DecoratedElement(Def, Def.FFieldOrder[I].ElementIndex)
+      else
+      begin
+        if Def.FFieldOrder[I].IsPrivate then Key := '#' + Def.FFieldOrder[I].Name else Key := '.' + Def.FFieldOrder[I].Name;
+        if Heads.TryGetValue(Key, J) and (J >= 0) then
+        begin
+          Result[I] := DecoratedElement(Def, J);
+          Heads[Key] := Next[J];
+        end;
+      end;
     end;
-  Result := -1;
+  finally
+    Heads.Free;
+  end;
 end;
 
 function ClassHasInstanceInit(Def: TGocciaClassDefinition): Boolean;
@@ -8384,9 +8422,29 @@ end;
 
 { the private methods and accessors of one placement (instance or static) onto the object in register Obj }
 procedure TCompiler.EmitPrivateMethods(Def: TGocciaClassDefinition; Obj: Integer; Static: Boolean);
-var I, J, K, R: Integer; Done: array of Boolean; E: TGocciaClassElement;
+var I, J, K, R: Integer; Done: array of Boolean; E: TGocciaClassElement; Next: array of Integer;
+  Last: TOrderedStringMap<Integer>;
 begin
   SetLength(Done, Length(Def.FElements));
+  { each private getter or setter of this placement, linked to the next one of its name, so that a pair is found
+    without a scan of the elements after it for each accessor }
+  SetLength(Next, Length(Def.FElements));
+  Last := TOrderedStringMap<Integer>.Create;
+  try
+    for I := 0 to High(Def.FElements) do
+    begin
+      Next[I] := -1;
+      E := Def.FElements[I];
+      if E.IsPrivate and (E.IsStatic = Static) and (E.Kind in [cekGetter, cekSetter]) then
+      begin
+        CheckCompileLimitsNow;
+        if Last.TryGetValue(E.Name, J) then Next[J] := I;
+        Last.Add(E.Name, I);
+      end;
+    end;
+  finally
+    Last.Free;
+  end;
   for I := 0 to High(Def.FElements) do
   begin
     E := Def.FElements[I];
@@ -8407,14 +8465,14 @@ begin
       R := AllocRegs(2);
       Emit(Ins(opLoadUndef, R, 0, 0));
       Emit(Ins(opLoadUndef, R + 1, 0, 0));
-      for J := I to High(Def.FElements) do
-        if Def.FElements[J].IsPrivate and (Def.FElements[J].IsStatic = Static) and
-           (Def.FElements[J].Name = E.Name) and (Def.FElements[J].Kind in [cekGetter, cekSetter]) then
-        begin
-          Done[J] := True;
-          if Def.FElements[J].Kind = cekGetter then LoadIdentInternal('%m' + IntToStr(J), R)
-          else LoadIdentInternal('%m' + IntToStr(J), R + 1);
-        end;
+      J := I;
+      while J >= 0 do
+      begin
+        Done[J] := True;
+        if Def.FElements[J].Kind = cekGetter then LoadIdentInternal('%m' + IntToStr(J), R)
+        else LoadIdentInternal('%m' + IntToStr(J), R + 1);
+        J := Next[J];
+      end;
       Emit(Ins(opAddPriv, Obj, R, K or ADDPRIV_ACCESSOR));
     end;
     FreeTo(K);
@@ -8446,7 +8504,7 @@ end;
 
 procedure TCompiler.EmitClassInit(Def: TGocciaClassDefinition; Static: Boolean);
 var I, V, K, C, D: Integer; F: TGocciaFieldOrderEntry; E: TGocciaClassElement; T: PFuncTemplate;
-  NoParams: TGocciaParameterArray;
+  NoParams: TGocciaParameterArray; Decorations: TFieldDecorations;
 begin
   SetLength(NoParams, 0);
   if not Static then
@@ -8460,10 +8518,11 @@ begin
       EmitIntrinsic(INTRINSIC_DEC_INSTANCE, C, 2);
       FreeTo(C);
     end;
+    Decorations := DecoratedFieldEntries(Def);
     for I := 0 to High(Def.FFieldOrder) do
     begin
       F := Def.FFieldOrder[I];
-      D := DecoratedFieldEntry(Def, I);
+      D := Decorations[I];
       V := AllocReg;
       K := AllocReg;
       if F.IsAutoAccessorStorage and (F.ElementIndex >= 0) then
@@ -8580,48 +8639,80 @@ begin
   end;
 end;
 
+type
+  { what a class has declared under one private name: its first declaration's kind and staticness, and how many
+    declarations there are (two only for a getter and setter pair) }
+  TPrivateDeclaration = record
+    Kind: TGocciaClassElementKind;
+    IsStatic: Boolean;
+    Count: Integer;
+  end;
+
+{ ES2026 §15.7.1 Static Semantics: Early Errors of a ClassBody, for element E's private name: declared once, or as a
+  getter and a setter of the same staticness. The names declared so far are kept by name, so that a class's n private
+  names are checked in time in n, not n squared. }
+procedure CheckPrivateDeclaration(Declared: TOrderedStringMap<TPrivateDeclaration>; const E: TGocciaClassElement;
+  Coords: TGocciaSourceCoordinates; ClassNode: TGocciaASTNode);
+var Prior: TPrivateDeclaration;
+begin
+  if Declared.TryGetValue(E.Name, Prior) then
+  begin
+    { a declared pair takes no third declaration, and a second one must pair with the first }
+    if (Prior.Count > 1) or
+       not (((E.Kind = cekGetter) and (Prior.Kind = cekSetter)) or ((E.Kind = cekSetter) and (Prior.Kind = cekGetter))) or
+       (E.IsStatic <> Prior.IsStatic) then
+      RaisePartEarlyError('Identifier ''#' + E.Name + ''' has already been declared', Coords, E.Key, E.StartOffset, E.EndOffset, ClassNode);
+    Inc(Prior.Count);
+    Declared[E.Name] := Prior;
+    Exit;
+  end;
+  Prior.Kind := E.Kind;
+  Prior.IsStatic := E.IsStatic;
+  Prior.Count := 1;
+  Declared.Add(E.Name, Prior);
+end;
+
 { 15.7.1 Static Semantics: Early Errors of a ClassBody: element names, one constructor, private names declared once
   (a getter and a setter of the same staticness may share one) }
 procedure CheckClassElements(Def: TGocciaClassDefinition; ClassNode: TGocciaASTNode);
-var I, J, Ctors, SecondCtorIdx: Integer; E, F: TGocciaClassElement; Coords: TGocciaSourceCoordinates;
+var I, Ctors, SecondCtorIdx: Integer; E: TGocciaClassElement; Coords: TGocciaSourceCoordinates;
+  Declared: TOrderedStringMap<TPrivateDeclaration>;
 begin
   if ClassNode <> nil then Coords := ClassNode.Span.Coordinates else Coords := nil;
   Ctors := 0;
   SecondCtorIdx := -1;
-  for I := 0 to High(Def.FElements) do
-  begin
-    CheckCompileLimitsNow;   { a class's elements are as many as its source has: a look at the run's limits for each }
-    E := Def.FElements[I];
-    if E.Kind = cekStaticBlock then Continue;
-    if E.IsPrivate then
+  Declared := TOrderedStringMap<TPrivateDeclaration>.Create;
+  try
+    for I := 0 to High(Def.FElements) do
     begin
-      if E.Name = 'constructor' then
-        RaisePartEarlyError('Classes may not have a private field named ''#constructor''', Coords, E.Key, E.StartOffset, E.EndOffset, ClassNode);
-      for J := 0 to I - 1 do
+      CheckCompileLimitsNow;   { a class's elements are as many as its source has: a look at the run's limits for each }
+      E := Def.FElements[I];
+      if E.Kind = cekStaticBlock then Continue;
+      if E.IsPrivate then
       begin
-        F := Def.FElements[J];
-        if (F.Kind = cekStaticBlock) or not F.IsPrivate or (F.Name <> E.Name) then Continue;
-        if not (((E.Kind = cekGetter) and (F.Kind = cekSetter)) or ((E.Kind = cekSetter) and (F.Kind = cekGetter))) or
-           (E.IsStatic <> F.IsStatic) then
-          RaisePartEarlyError('Identifier ''#' + E.Name + ''' has already been declared', Coords, E.Key, E.StartOffset, E.EndOffset, ClassNode);
+        if E.Name = 'constructor' then
+          RaisePartEarlyError('Classes may not have a private field named ''#constructor''', Coords, E.Key, E.StartOffset, E.EndOffset, ClassNode);
+        CheckPrivateDeclaration(Declared, E, Coords, ClassNode);
+        Continue;
       end;
-      Continue;
-    end;
-    if E.IsComputed then Continue;
-    if (E.Kind = cekField) and (E.Name = 'constructor') then
-      RaisePartEarlyError('Classes may not have a field named ''constructor''', Coords, E.Key, E.StartOffset, E.EndOffset, ClassNode);
-    if E.IsStatic and (E.Name = 'prototype') and (E.Kind <> cekStaticBlock) then
-      RaisePartEarlyError('Classes may not have a static property named ''prototype''', Coords, E.Key, E.StartOffset, E.EndOffset, ClassNode);
-    if not E.IsStatic and (E.Name = 'constructor') then
-    begin
-      if (E.Kind in [cekGetter, cekSetter, cekAccessor]) or ((E.Kind = cekMethod) and (E.IsGenerator or E.IsAsync)) then
-        RaisePartEarlyError('Class constructor may not be an accessor, a generator or async', Coords, E.Key, E.StartOffset, E.EndOffset, ClassNode);
-      if E.Kind = cekMethod then
+      if E.IsComputed then Continue;
+      if (E.Kind = cekField) and (E.Name = 'constructor') then
+        RaisePartEarlyError('Classes may not have a field named ''constructor''', Coords, E.Key, E.StartOffset, E.EndOffset, ClassNode);
+      if E.IsStatic and (E.Name = 'prototype') and (E.Kind <> cekStaticBlock) then
+        RaisePartEarlyError('Classes may not have a static property named ''prototype''', Coords, E.Key, E.StartOffset, E.EndOffset, ClassNode);
+      if not E.IsStatic and (E.Name = 'constructor') then
       begin
-        Inc(Ctors);
-        if Ctors = 2 then SecondCtorIdx := I;
+        if (E.Kind in [cekGetter, cekSetter, cekAccessor]) or ((E.Kind = cekMethod) and (E.IsGenerator or E.IsAsync)) then
+          RaisePartEarlyError('Class constructor may not be an accessor, a generator or async', Coords, E.Key, E.StartOffset, E.EndOffset, ClassNode);
+        if E.Kind = cekMethod then
+        begin
+          Inc(Ctors);
+          if Ctors = 2 then SecondCtorIdx := I;
+        end;
       end;
     end;
+  finally
+    Declared.Free;
   end;
   if Ctors > 1 then
   begin
@@ -8668,11 +8759,12 @@ end;
 procedure TCompiler.CompileClass(Def: TGocciaClassDefinition; ClassNode: TGocciaASTNode; Dest: Integer; const NameHint: UnicodeString);
 var Base, Ctor, Proto, Parent, Tmp, I, R, KeyReg, Target: Integer; CtorMethod: TGocciaClassMethod; T: PFuncTemplate;
   Derived: Boolean; NoParams: TGocciaParameterArray; Self_: Integer; E: TGocciaClassElement;
-  PrivNames: TStringList; Name, CName: UnicodeString; CtorT: PFuncTemplate; Decorated: Boolean; DecReg, IterBase: Integer;
+  PrivNames: TOrderedStringMap<Boolean>; Name, CName: UnicodeString; CtorT: PFuncTemplate; Decorated: Boolean; DecReg, IterBase: Integer;
   NameRegP1: Integer;
   procedure AddPriv(const N: string);
   begin
-    if (N <> '') and (PrivNames.IndexOf(N) < 0) then PrivNames.Add(N);
+    { Add keeps a name already there where it was }
+    if N <> '' then PrivNames.Add(N, True);
   end;
 begin
   { 15.7.1: all of a class, its name included, is strict mode code }
@@ -8714,11 +8806,10 @@ begin
      not Def.SuperClassExpression.Parenthesized then
     RaiseEarlyError('Unexpected token: an arrow function is not a class heritage', Def.SuperClassExpression);
   CheckClassElements(Def, ClassNode);
-  { the private environment: a fresh key per private name }
-  PrivNames := TStringList.Create;
+  { the private environment: a fresh key per private name, in the order the class first names it; a map keyed by
+    name with exact code-unit equality, so that a class's n private names take time in n, not n squared }
+  PrivNames := TOrderedStringMap<Boolean>.Create;
   try
-    PrivNames.CaseSensitive := True;
-    PrivNames.UseLocale := False;   { exact code-unit comparison: a locale collation equates distinct names }
     for I := 0 to High(Def.FElements) do
     begin
       CheckCompileLimitsNow;   { a class's elements are as many as its source has: a look at the run's limits for each }
@@ -8730,10 +8821,11 @@ begin
       CheckCompileLimitsNow;
       if Def.FFieldOrder[I].IsPrivate then AddPriv(Def.FFieldOrder[I].Name);
     end;
-    for I := 0 to PrivNames.Count - 1 do
+    { nothing is removed, so every entry index holds a name }
+    for I := 0 to PrivNames.EntryCount - 1 do
     begin
-      R := DeclareLocalInternal(PrivKeyName(PrivNames[I]), True);
-      Emit(Ins(opNewPrivName, R, 0, AtomConst('#' + PrivNames[I])));
+      R := DeclareLocalInternal(PrivKeyName(PrivNames.KeyAtEntry(I)), True);
+      Emit(Ins(opNewPrivName, R, 0, AtomConst('#' + PrivNames.KeyAtEntry(I))));
     end;
   finally
     PrivNames.Free;
@@ -9552,7 +9644,10 @@ begin
     LoadIdentInternal('%home', H);
   end;
   { 13.3.7.1 step 2: GetThisBinding (a ReferenceError before super()) comes before the key expression }
-  if InDerivedCtor then
+  { opGetSuper reads this from register 0. In an arrow that holds the value the arrow was called with, which nothing
+    reads: the enclosing function's this replaces it }
+  if FS.IsArrow then LoadThis(0)
+  else if InDerivedCtor then
   begin
     K := AllocReg;
     LoadThis(K);
