@@ -686,6 +686,38 @@ console.log("Nothing beyond the project's module graph is granted by default..."
     expectIncludes(opened.stdout, "pkg 42", "--allow-import=node_modules");
     const ceiling = run(RUNNER, ["--allow-import=node_modules=project", join("project", "bare.mjs")], { cwd: tmp });
     expectIncludes(ceiling.stdout, "pkg 42", "--allow-import=node_modules=<dir> relative to cwd");
+
+    // A vi.mock grants nothing: a module the test file may not import stays refused, with the import's own error, and a
+    // factory's import() is refused as the test file's is.
+    writeFileSync(join(tmp, "outside.js"), "export default 1;\n");
+    const mockTest = (name: string, specifier: string, load = `import(${JSON.stringify(specifier)})`) => {
+      writeFileSync(join(project, name), [
+        'import { vi } from "vitest";',
+        `vi.mock(${JSON.stringify(specifier)}, () => ({ default: "mocked", load: () => import("../outside.js") }));`,
+        `test("t", async () => { expect(await ${load}.catch((e) => e.name + ": " + e.message)).toBe(""); });`,
+        "",
+      ].join("\n"));
+      return join(project, name);
+    };
+    const packageMock = mockTest("mock-package.test.js", "pkg");
+    const nodeModules = "--allow-import=node_modules";
+    for (const [what, args, expected] of [
+      ["no grant", [packageMock], 'Expected Error: Cannot resolve bare module specifier "pkg"'],
+      ["--deny-import", [nodeModules, "--deny-import=node_modules", packageMock], "Expected PermissionDenied: import: pkg"],
+      ["--deny-read", [nodeModules, `--deny-read=${join(project, "node_modules")}`, packageMock],
+        "Expected PermissionDenied: read: pkg"],
+      ["outside the project", [mockTest("mock-outside.test.js", "../outside.js")],
+        "Expected PermissionDenied: read: ../outside.js"],
+      ["outside the project, by an alias",
+        ["--alias", `out=${join(tmp, "outside.js")}`, mockTest("mock-alias.test.js", "out")],
+        "Expected PermissionDenied: read: out"],
+      ["a factory's import()", [nodeModules, mockTest("mock-factory.test.js", "pkg", '(await import("pkg")).load()')],
+        "Expected PermissionDenied: read: ../outside.js"],
+    ] as [string, string[], string][]) {
+      const refused = run(TESTRUNNER, ["-P", "--no-progress", ...args]);
+      expectExit(refused, 1, `vi.mock, ${what}`);
+      expectIncludes(refused.stdout, expected, `vi.mock, ${what}`);
+    }
   } finally {
     clean(tmp);
   }
