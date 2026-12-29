@@ -6039,12 +6039,23 @@ begin
   if Due - Now_ < Result then Result := Due - Now_;
 end;
 
-{ Goccia.Modules' ModuleHostTaskHook: a globals module's top-level await can wait on a fetch task (a data: URL's
-  response), which needs no event loop turn }
-function RunModuleFetchTask(out Ran: Boolean): Boolean;
+{ Goccia.Modules' ModuleHostTaskHook: a module the host evaluates before its entry waits on fetch() alone, for a fetch
+  task (a data: URL's response) or for a request in flight, as RunEventLoopIn waits for it. No timer, async wait or
+  cleanup runs meanwhile. The embedder's work does, because an answer may depend on it }
+function RunModuleFetchWork(out Ran: Boolean): Boolean;
+var Due: QWord; Inside, Outside: Boolean;
 begin
-  Ran := FetchTaskPending;
-  if Ran then Result := RunFetchTask else Result := True;
+  Ran := True;
+  if FetchTaskPending then Exit(RunFetchTask);
+  Inside := FetchWaitsInside;
+  if Inside and FetchReady(Due) then Exit(FetchPump(True, GetTickMilliseconds));
+  Outside := FetchWaitsOutside;
+  if (Inside or Outside) and EmbedderWorkPending then
+    Exit(PumpEmbedderWork(EmbedderWorkWait) and RunMicrotasks and FetchPump(True, GetTickMilliseconds));
+  { a fetch handler's request without a signal deadline is no reason to wait: only the engine's own work answers it }
+  if Outside or (Inside and (Due <> High(QWord))) then Exit(FetchPump(True));
+  Ran := False;
+  Result := True;
 end;
 
 { the async waits' loop returns to the event loop for embedder work, a fetch task (a reaction it ran queued one) or a
@@ -6856,7 +6867,7 @@ initialization
   RegisterThreadvarCleanup(@GocciaHostAPIThreadvarCleanup);
   { a module load failure records the path its missing module resolved to }
   TakeLoadFailureResolved := @TakeResolveCandidate;
-  ModuleHostTaskHook := @RunModuleFetchTask;
+  ModuleHostTaskHook := @RunModuleFetchWork;
   { SysUtils fills TrueBoolStrs and FalseBoolStrs on the first BoolToStr(B, True), without a lock: fill them here, on
     the main thread before any engine thread starts, so every later call only reads them }
   BoolToStr(True, True);

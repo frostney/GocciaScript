@@ -43,7 +43,7 @@ function ReachesHostSettings(Rules: TLoadRules): Boolean; inline;
 { the rules an import of the module with this record id would follow now }
 function LoadRulesOf(ModuleId: Integer): TLoadRules;
 { a module a host evaluates before its entry (a globals module, a module manifest): loaded, linked and evaluated
-  (its top-level await settled through the microtasks and the host's ModuleHostTaskHook tasks), its namespace in NS;
+  (its top-level await settled through the microtasks and the host's ModuleHostTaskHook work), its namespace in NS;
   the jobs it leaves are the entry's. It loads by the rules SetHostLoadRules set }
 function EvaluateModuleNamespace(const Path: UnicodeString; var NS: TValue): Boolean;
 { whether the entry RunModuleFile ran, or the imports StartScriptImports did, are still evaluating: a top-level await
@@ -153,8 +153,9 @@ var ModuleSpecifierHook: function(const Path: UnicodeString): UnicodeString = ni
 { a data file's parse failure: the pending SyntaxError again as `Failed to parse <What>: <detail>`, which names the
   file. Any other pending error, such as a limit's, stays as it is. False }
 function DataParseFailed(const What: UnicodeString): Boolean;
-{ the host's tasks a module it evaluates before its entry may wait on, which need no event loop turn (a data: URL's
-  fetch task, ADR 0284): runs the next one, Ran telling whether one ran; False when script failed. nil: none }
+{ the host's work a module it evaluates before its entry may wait on, which is what fetch() has under way: does the next
+  of it, waiting for a request in flight, Ran telling whether there was any; False when script failed or a limit or a
+  stop request ended the wait. nil: none }
 var ModuleHostTaskHook: function(out Ran: Boolean): Boolean = nil;
 threadvar
   { the name a host module hook's answer of source (2) is compiled and located under, when it is not the module's
