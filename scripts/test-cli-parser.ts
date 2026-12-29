@@ -3585,6 +3585,20 @@ console.log("Code inside or after a skipped declaration...");
       if (res.exitCode !== 0 || JSON.stringify(res.json.output) !== JSON.stringify(["ok"]))
         throw new Error(`${source.slice(0, 30)}... nested ${deep} levels deep should parse, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
     }
+
+    // A scan that settles what a conditional's ':' starts goes back before its
+    // cursor and reads a type there, which splits the '>' off a '>='. It puts
+    // the tokens back (ADR 0417), so each source is refused where the
+    // conditional lacks its first branch, not at a token that is gone. The '>='
+    // before a '>' becomes a '>' and a '=>', as many tokens as before.
+    for (const [desc, source] of [
+      ["a '>=' and a '>' that a return type's read joins to a '=>'", "(a=?():[()<>=>u<abstract new(a="],
+      ["a '>=' before a bracket that may be in a call's type arguments", "(p=?():<<>=[a<b>/"],
+    ]) {
+      const path = join(tmp, "taken.ts");
+      writeFileSync(path, source);
+      assertSyntaxError("", desc, [path], { message: "Expected expression", line: 1, column: 4 });
+    }
   } finally {
     clean(tmp);
   }

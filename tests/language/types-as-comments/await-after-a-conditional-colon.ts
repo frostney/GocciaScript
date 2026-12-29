@@ -136,4 +136,11 @@ describe("a `/` after `a ? (b) :` in a scan ahead", () => {
     const l = (p = c ? (b) : (x: A<B>= 1) => a<b> /2/g) => p;
     expect([g()(1)(2), h()(1)(3), k()(1), l()]).toEqual([2, 3, { k: 5 }, 2]);
   });
+
+  test("reads on past a return type whose '>' is written together with the '=>'", async () => {
+    const g = (p = a ? (b): (y: any) => A<B>=> ({ k: f(1 as { [f(a<b> / 2)]: 1 }) }) : 2) => p;
+    const h = (p = a ? (b): (y: any) => A<B>=> (a ? (x): { [a<b> / 2]: 1 } => x : 3) : 2) => p;
+    const run = async () => (a ? async (b): (y: any) => A<B>=> [(await /[)]/g).source] : 2);
+    expect([g()(1), h()(1)(4), await (await run())(1)]).toEqual([{ k: 1 }, 4, ["[)]"]]);
+  });
 });
