@@ -79,13 +79,22 @@ type
     pndSetter
   );
 
+  // What a class has declared under one private name: the first declaration's
+  // kind and placement, and how many declarations there are (two only for a
+  // getter and setter pair).
+  TGocciaPrivateNameDeclaration = record
+    Kind: TGocciaPrivateNameDeclarationKind;
+    IsStatic: Boolean;
+    Count: Integer;
+  end;
+
   TGocciaPrivateClassContext = class
   private
-    FDeclaredNames: TUnicodeStringList;
+    // Keyed by name, so that a class's n declarations and references take time
+    // in n, not n squared: test262's start-unicode-*-class tests declare some
+    // 8,000 private names in one class.
+    FDeclaredNames: TOrderedStringMap<TGocciaPrivateNameDeclaration>;
     FReferences: array of TGocciaPrivateNameReference;
-    function DeclarationNameOf(const AEntry: string): string;
-    function DeclarationKindOf(const AEntry: string): TGocciaPrivateNameDeclarationKind;
-    function DeclarationStaticOf(const AEntry: string): Boolean;
     function IsAccessorPair(const AExistingKind, ANewKind: TGocciaPrivateNameDeclarationKind;
       const AExistingStatic, ANewStatic: Boolean): Boolean;
   public
@@ -1826,48 +1835,13 @@ const
 constructor TGocciaPrivateClassContext.Create;
 begin
   inherited Create;
-  FDeclaredNames := TUnicodeStringList.Create;
+  FDeclaredNames := TOrderedStringMap<TGocciaPrivateNameDeclaration>.Create;
 end;
 
 destructor TGocciaPrivateClassContext.Destroy;
 begin
   FDeclaredNames.Free;
   inherited;
-end;
-
-function TGocciaPrivateClassContext.DeclarationNameOf(
-  const AEntry: string): string;
-var
-  FirstSep, SecondSep: Integer;
-begin
-  FirstSep := Pos(':', AEntry);
-  SecondSep := Pos(':', Copy(AEntry, FirstSep + 1, MaxInt));
-  if SecondSep > 0 then
-    SecondSep := SecondSep + FirstSep;
-  if SecondSep > 0 then
-    Result := Copy(AEntry, SecondSep + 1, MaxInt)
-  else
-    Result := AEntry;
-end;
-
-function TGocciaPrivateClassContext.DeclarationKindOf(
-  const AEntry: string): TGocciaPrivateNameDeclarationKind;
-begin
-  if AEntry = '' then
-    Exit(pndField);
-  case AEntry[1] of
-    '1': Result := pndMethod;
-    '2': Result := pndGetter;
-    '3': Result := pndSetter;
-  else
-    Result := pndField;
-  end;
-end;
-
-function TGocciaPrivateClassContext.DeclarationStaticOf(
-  const AEntry: string): Boolean;
-begin
-  Result := (Length(AEntry) >= 3) and (AEntry[3] = '1');
 end;
 
 function TGocciaPrivateClassContext.IsAccessorPair(
@@ -1879,28 +1853,34 @@ begin
      ((AExistingKind = pndSetter) and (ANewKind = pndGetter)));
 end;
 
+// ES2026 §15.7.1 Static Semantics: Early Errors (ClassBody): a private name
+// may be declared twice only as a getter and a setter that are both static or
+// both not, and in no other declaration.
 function TGocciaPrivateClassContext.DeclareName(const AName: string;
   const AKind: TGocciaPrivateNameDeclarationKind;
   const AIsStatic: Boolean): Boolean;
 var
-  Entry: string;
-  I: Integer;
+  Existing: TGocciaPrivateNameDeclaration;
 begin
-  // The search reads every name the class declared so far, as many as its
-  // source has: a look at the run's limits at each call (Goccia.NativeLimits).
+  // A class declares as many names as its source has, and a reference check
+  // can ask for each of them without reading another token: a look at the
+  // run's limits for each (ADR 0277).
   CheckCompileLimitsNow;
-  for I := 0 to FDeclaredNames.Count - 1 do
-    if DeclarationNameOf(FDeclaredNames[I]) = AName then
-    begin
-      if IsAccessorPair(DeclarationKindOf(FDeclaredNames[I]), AKind,
-        DeclarationStaticOf(FDeclaredNames[I]), AIsStatic) then
-        Continue;
+  if FDeclaredNames.TryGetValue(AName, Existing) then
+  begin
+    // a pair is already complete, or this one does not pair with the first
+    if (Existing.Count > 1) or
+       not IsAccessorPair(Existing.Kind, AKind, Existing.IsStatic, AIsStatic) then
       Exit(False);
-    end;
+    Inc(Existing.Count);
+    FDeclaredNames[AName] := Existing;
+    Exit(True);
+  end;
 
-  Entry := Chr(Ord('0') + Ord(AKind)) + ':' +
-    Chr(Ord('0') + Ord(AIsStatic)) + ':' + AName;
-  FDeclaredNames.Add(Entry);
+  Existing.Kind := AKind;
+  Existing.IsStatic := AIsStatic;
+  Existing.Count := 1;
+  FDeclaredNames.Add(AName, Existing);
   Result := True;
 end;
 
@@ -1916,15 +1896,10 @@ begin
 end;
 
 function TGocciaPrivateClassContext.HasDeclaration(const AName: string): Boolean;
-var
-  I: Integer;
 begin
-  // as DeclareName: a search of every declared name, a look at the limits
+  // as DeclareName
   CheckCompileLimitsNow;
-  for I := 0 to FDeclaredNames.Count - 1 do
-    if DeclarationNameOf(FDeclaredNames[I]) = AName then
-      Exit(True);
-  Result := False;
+  Result := FDeclaredNames.ContainsKey(AName);
 end;
 
 function TGocciaPrivateClassContext.ReferenceCount: Integer;
