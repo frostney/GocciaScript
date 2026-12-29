@@ -1,0 +1,55 @@
+# Examples
+
+Programs to copy and change. A folder with an `example.json` is one example: [`snippets/`](snippets) has the ones on [gocciascript.dev/snippets](https://www.gocciascript.dev/snippets). `scripts/test-examples.ts` runs each of them and compares what it prints with its `example.json`, and the website shows the same files.
+
+The files directly in this folder are single scripts that `GocciaRunner` runs without options. The ones in `_experimental/` need options, which each names at its top.
+
+## `example.json`
+
+```json
+{
+  "title": "Web server",
+  "text": "One or two sentences: what it is, and what is worth a look.",
+  "files": ["server.ts", "http.ts", "package.json"],
+  "setup": "npm install",
+  "network": "registry.npmjs.org",
+  "systems": ["darwin", "linux"],
+  "runs": [
+    {
+      "command": "GocciaRunner server.ts --allow-ffi",
+      "output": ["http://localhost:8787"],
+      "meanwhile": [
+        {
+          "command": "curl -s http://localhost:8787/hello",
+          "output": ["hello", { "varies": "after 12 ms" }]
+        }
+      ]
+    }
+  ]
+}
+```
+
+| Key | What it says |
+|-----|--------------|
+| `title`, `text` | What the website shows above the program |
+| `files` | Every file of the folder but `example.json`, the one to read first in front. The check runs the example in a folder that has only these |
+| `setup` | A command to give once, first. Optional |
+| `network` | A host the example needs. When it does not answer, the check leaves the example out and says so. Optional |
+| `systems` | The systems it runs on, as Node.js names them: `darwin`, `linux`, `win32`. All when left out |
+| `runs` | The commands to give, one after another |
+
+A run has:
+
+| Key | What it says |
+|-----|--------------|
+| `command` | A program and its arguments, as in a shell, with quotes but without a pipe. `GocciaRunner`, `GocciaTestRunner` and the others are the built ones; any other program comes from the `PATH` |
+| `output` | The lines it prints on standard output, without the two lines about the script and its times that `GocciaRunner` adds. `{ "varies": "…" }` is a line whose numbers differ on each run |
+| `errors` | The lines it prints on standard error. Not compared when left out |
+| `exitCode` | `0` when left out |
+| `meanwhile` | Runs for a second terminal. The command is then one that runs until it is stopped, and these start when it has printed its `output` |
+
+Run one example with the programs in `build/`:
+
+```sh
+bun run scripts/test-examples.ts snippets/static-site-generator
+```

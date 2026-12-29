@@ -39,7 +39,7 @@ const SHIPPED = APPLICATIONS;
 const FAULT_BUILDS = Object.values(FAULT_PROGRAMS);
 
 // Longest first, from the macOS runners' times, so the longest check is never
-// the one left running alone at the end. A new scripts/test-cli-*.ts check is
+// the one left running alone at the end. A new check is
 // added here, not as a workflow step, with the built programs it runs (a
 // GOCCIA_BIN override runs another test runner in the differential check).
 const CHECKS: Check[] = [
@@ -53,6 +53,7 @@ const CHECKS: Check[] = [
   bunScript("test-cli-config.ts", [runner, testRunner, benchRunner, bundler, repl]),
   bunScript("test-cli-sandbox-search.ts", [runner]),
   bunScript("test-cli-lexer.ts", [runner]),
+  bunScript("test-examples.ts", [runner, testRunner]),
   bunScript("test-cli-differential.ts", process.env.GOCCIA_BIN ? [] : [testRunner]),
   bunScript("test-cli-embedded-resources.ts", [runner]),
   bunScript("test-cli-ffi-callback-slots.ts", [testRunner]),
