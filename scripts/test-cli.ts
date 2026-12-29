@@ -2256,6 +2256,57 @@ console.log("BigInt texts, nested joins and formatToParts (time that follows the
   }
 }
 
+console.log("Intl.DateTimeFormat keeps its formatter open between calls...");
+{
+  // A format opened an ICU formatter and closed it again on every call:
+  // 0.3 to 0.8 ms, where a format with an open one takes tens of microseconds,
+  // so test262's compare-to-temporal.js, about 15,000 formatToParts calls,
+  // took 7 s. The engine now keeps the last eight formatters it opened.
+  // Formatting with one set of options is timed against formatting with nine
+  // in turn, which the eight kept never hold, in one process and in rounds
+  // that alternate which goes first (as scripts/test-cli/growth.ts times
+  // sizes): reopening on every call gave a ratio near 1, and keeping the
+  // formatter 0.1 or less on x86-64 Linux.
+  const tmp = mkdtemp("goccia-date-formatters-");
+  try {
+    const path = join(tmp, "formatters.js");
+    writeFileSync(path, `const fields = { year: "numeric", month: "numeric", day: "numeric", hour: "numeric" };
+const one = new Intl.DateTimeFormat("en-US", { ...fields, timeZone: "UTC" });
+const nine = Array.from({ length: 9 }, (_, i) => new Intl.DateTimeFormat("en-US", { ...fields, timeZone: "Etc/GMT-" + (i + 1) }));
+const calls = Array.from({ length: 90 }, (_, i) => i);
+const read = (formatters) => {
+  const start = performance.now();
+  for (const i of calls) formatters[i % formatters.length].formatToParts(i * 86400000);
+  return performance.now() - start;
+};
+read([one]);
+read(nine);
+const rounds = [];
+for (const round of Array.from({ length: 9 }, (_, i) => i)) {
+  if (round % 2 === 0) { const kept = read([one]); rounds.push([kept, read(nine)]); }
+  else { const reopened = read(nine); rounds.push([read([one]), reopened]); }
+}
+console.log(JSON.stringify(rounds));
+`);
+    const res = runLoaderJson("", [path], { timeout: 120_000 });
+    if (res.exitCode !== 0 || res.json.ok !== true)
+      throw new Error(`the timed formats should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+    const rounds: [number, number][] = JSON.parse(normalizeLineEndings(res.json.output));
+    const kept = Math.min(...rounds.map((round) => round[0]));
+    const reopened = Math.min(...rounds.map((round) => round[1]));
+    const ratio = kept / reopened;
+    const times = `fastest of ${rounds.length} rounds: 90 formats with one formatter ${kept.toFixed(2)} ms, ` +
+      `with nine in turn ${reopened.toFixed(2)} ms`;
+    if (!(kept > 0 && reopened > 0)) throw new Error(`the clock did not measure the formats; ${times}`);
+    if (!(ratio <= 0.4))
+      throw new Error(`formats with one formatter should not open it again for each call: they took ${ratio.toFixed(2)} ` +
+        `times as long as formats with nine in turn, over the bound of 0.4; ${times}`);
+    console.log(`  formats with one formatter took ${ratio.toFixed(2)} times as long as with nine in turn (bound 0.4); ${times}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
 console.log("--max-instructions (native work counted once, and by what it covers)...");
 {
   // Work that already counts itself is not charged a second time by the poll.
