@@ -252,7 +252,6 @@ output = "build/library/faults/goccia"
 kind = "library"
 default = false
 flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-dGOCCIA_FAULT_INJECTION"]
-prebuild = { interface = { command = "instantfpc", args = ["scripts/library/generate-interface.pas"] } }
 postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--library"], link-files = true } }
 
 [build.testrunner-faults]
