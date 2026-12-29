@@ -3949,6 +3949,16 @@ begin
   end;
 end;
 
+{ HostResolveSpec as the engine's resolve hook. A mock's exports are the module whatever type the import has: its source
+  is the factory's code, not the JSON, text or bytes the type names }
+function HostResolve(const Spec, Referrer: UnicodeString; out Resolved, RealPath: UnicodeString;
+  out VirtualKey: Boolean): Integer;
+var Mock: TMockModule;
+begin
+  Result := HostResolveSpec(Spec, Referrer, Resolved, RealPath, VirtualKey);
+  if (Result = 1) and VirtualKey and ResolvingTypedImport and FindMock(Resolved, Mock) then IgnoreImportType;
+end;
+
 { protoFrom(newTarget, default): 10.1.14 GetPrototypeFromConstructor for a host prelude's interface object (DOMException,
   Blob, File): newTarget's prototype property when it is an object, else default. GetFunctionRealm(newTarget) runs as
   it does for a built-in, so a revoked proxy, also behind a bound function, is a TypeError }
@@ -5097,7 +5107,7 @@ begin
       SharedV := RootAt(Base + 2);
       HostPermissionDenied(SharedV);
       ImportMetaInitHook := @HostInitImportMeta;
-      SetHostResolveHook(@HostResolveSpec);
+      SetHostResolveHook(@HostResolve);
     end;
     PopRoots(TempTop - Base);
     if not Result then Exit;
@@ -5168,7 +5178,7 @@ begin
       ImportMetaInitHook := @HostInitImportMeta;
       JSONExportsHook := @HostJSONExports;
       ModuleSpecifierHook := @HostModuleSpecifier;
-      SetHostResolveHook(@HostResolveSpec);
+      SetHostResolveHook(@HostResolve);
       HostIsWhole := True;
     end;
   end;

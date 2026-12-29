@@ -289,6 +289,9 @@ function ResolvingSourcePhase: Boolean;
 { whether the request being resolved now names an import type (a with clause's type): a typed import loads the file as
   bytes, text or data, never as module code, so a .cjs file is refused only to an untyped one (ADR 0223) }
 function ResolvingTypedImport: Boolean;
+{ for the host's resolver: the request being resolved imports a module that takes the place of the file its type
+  describes, a vi.mock, so it loads as a request without a type does }
+procedure IgnoreImportType;
 { an entry module given as bytecode (a .gbc entry): Bytes load as the module keyed Path (its ArtifactModulePath)
   when RunModuleFile runs it; '' clears it }
 procedure SetProvidedArtifact(const Path, GbcPath: UnicodeString; const Bytes: RawByteString);
@@ -1134,6 +1137,12 @@ begin
   if (Src <> '') and (Src[1] = #$FEFF) then Delete(Src, 1, 1);
 end;
 
+{ whether AType is an import type the engine loads (LoadTypedModule) }
+function IsModuleType(const AType: UnicodeString): Boolean;
+begin
+  Result := (AType = 'json') or (AType = 'text') or (AType = 'bytes');
+end;
+
 { a request key (ModuleRequestKey) resolved against its referrer: its specifier as written, with its import type }
 function ResolveRequest(const Req, Referrer: UnicodeString): TModuleAddress;
 var Spec, AType: UnicodeString;
@@ -1155,10 +1164,11 @@ begin
   TypedImportRequest := True;
   try
     Result := ResolvePath(Spec, Referrer);
+    { a type the engine does not load is refused whatever the module is }
+    if TypedImportRequest or not IsModuleType(AType) then Result.ModuleType := AType;
   finally
     TypedImportRequest := False;
   end;
-  Result.ModuleType := AType;
 end;
 
 { Different extensions can select the same implicit data or text loader. }
@@ -1490,7 +1500,7 @@ function LoadTypedModule(const Address: TModuleAddress; var M: TModRec): Boolean
 var K: Integer; AType, Src: UnicodeString; B: RawByteString; V, Tbl: TValue; Encoded: TBytes;
 begin
   AType := Address.ModuleType;
-  if (AType <> 'json') and (AType <> 'text') and (AType <> 'bytes') then
+  if not IsModuleType(AType) then
     Exit(ThrowTypeError('Unsupported module type ''' + AType + ''''));
   { a host's virtual module (an address, not a path) reinterprets the source it stores }
   if Address.VirtualKey then
@@ -1691,6 +1701,11 @@ end;
 function ResolvingTypedImport: Boolean;
 begin
   Result := TypedImportRequest;
+end;
+
+procedure IgnoreImportType;
+begin
+  TypedImportRequest := False;
 end;
 
 { request Req of M is evaluated (an eager or deferred import, a re-export), not only a source phase import }
