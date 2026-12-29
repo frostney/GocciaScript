@@ -11583,8 +11583,8 @@ describe("rejects", () => { beforeEach(() => () => { Promise.reject(new Error("l
 describe("rejection", () => { beforeAll(() => { Promise.reject(new Error("left by beforeAll")); return says("returned all the same"); }); test("four", () => { seen.push("no"); }); });
 describe("stuck body", () => { beforeEach(() => says("cleanup of a stuck test")); test("five", () => new Promise(() => {})); });
 describe("stuck hook", () => { beforeEach(() => says("no")); beforeEach(() => new Promise(() => {})); beforeEach(says("no")); test("six", () => { seen.push("no"); }); });
-describe("failed", () => { beforeAll(() => { setTimeout(says("no"), 1); throw new Error("beforeAll"); }); afterAll(() => { seen.push("afterAll still"); setTimeout(says("its timer"), 1); }); test("seven", () => {}); });
-test("log", () => { expect(seen).toEqual(["test cleanup", "afterAll", "suite cleanup", "test timer", "test timer timer", "suite timer", "suite timer timer", "returned all the same", "cleanup of a stuck test", "afterAll still", "its timer"]); });
+describe("mixed", () => { beforeAll(() => () => { Promise.reject(new Error("left by one of them")); }); afterAll(() => {}); test("seven", () => {}); });
+test("log", () => { expect(seen).toEqual(["test cleanup", "afterAll", "suite cleanup", "test timer", "test timer timer", "suite timer", "suite timer timer", "returned all the same", "cleanup of a stuck test"]); });
 `,
     );
     const run = (path: string, args: string[] = []) => {
@@ -11596,9 +11596,9 @@ test("log", () => { expect(seen).toEqual(["test cleanup", "afterAll", "suite cle
     };
     const observed = run(file);
     const expected = {
-      passed: 1,
+      passed: 2,
       failed: 5,
-      skipped: 2,
+      skipped: 1,
       suiteErrors: 4,
       failures: [
         'Test "one" in suite "throws": Callback threw an exception: Error: test cleanup',
@@ -11609,7 +11609,7 @@ test("log", () => { expect(seen).toEqual(["test cleanup", "afterAll", "suite cle
         'Hook "beforeAll" in suite "rejection" failed: Unhandled promise rejection: Error: left by beforeAll',
         'Test "five" in suite "stuck body": Test did not finish: it waits on work that never comes',
         'Test "six" in suite "stuck hook": Test did not finish: it waits on work that never comes',
-        'Hook "beforeAll" in suite "failed" failed: Callback threw an exception: Error: beforeAll',
+        'Hook "afterAll or beforeAll cleanup" in suite "mixed" failed: Unhandled promise rejection: Error: left by one of them',
       ],
     };
     if (JSON.stringify(observed) !== JSON.stringify(expected))
@@ -11632,6 +11632,186 @@ test("log", () => { expect(seen).toEqual(["cleanup"]); });
     const ended = run(late, ["--test-timeout=300"]);
     if (ended.passed !== 1 || ended.failed !== 2 || ended.suiteErrors !== 0)
       throw new Error(`TestRunner should call the cleanups of a test that timed out in its body, got ${JSON.stringify(ended, null, 2)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a teardown has the work pending when a hook failed, and one nothing can settle fails alone...", async () => {
+  // ADR 0418. What the same files do in Vitest is compared in
+  // scripts/differential/f-lifecycle.test.js, but for the waits nothing can
+  // settle, which Vitest ends at its timeout.
+  const tmp = makeTmp();
+  try {
+    const run = (name: string, source: string, args: string[] = []) => {
+      const file = join(tmp, name);
+      writeFileSync(file, source);
+      const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", ...args], {
+        stdout: "pipe", stderr: "pipe", timeout: 60_000,
+      });
+      const result = JSON.parse(proc.stdout.toString()).files[0];
+      return { error: result.errorMessage, passed: result.passed, failed: result.failed, skipped: result.skipped, suiteErrors: result.suiteErrors, failures: result.failedTests };
+    };
+    const check = (what: string, observed: unknown, expected: unknown) => {
+      if (JSON.stringify(observed) !== JSON.stringify(expected))
+        throw new Error(`TestRunner (${what}) should report ${JSON.stringify(expected, null, 2)}, got ${JSON.stringify(observed, null, 2)}`);
+    };
+    const never = "Callback threw an exception: Error: Hook did not finish: it waits on work that never comes";
+    check("hooks nothing can settle", run("stuck.test.js", `
+const seen = [];
+const says = (text) => () => { seen.push(text); };
+const never = (text) => () => { seen.push(text); return new Promise(() => {}); };
+describe("beforeAll", () => { beforeAll(never("ba")); beforeAll(says("no")); afterAll(says("aa")); test("a", () => {}); });
+describe("afterAll", () => { beforeAll(() => says("no")); afterAll(says("no")); afterAll(never("aa stuck")); test("b", () => {}); });
+describe("cleanup", () => { beforeAll(() => never("suite cleanup")); beforeEach(() => never("test cleanup")); test("c", () => {}); });
+describe("afterEach", () => { afterEach(says("no")); afterEach(never("ae")); test("d", () => { onTestFinished(says("fin")); }); });
+describe("onTestFinished", () => { test("e", () => { onTestFinished(says("fin 1")); onTestFinished(never("fin 2")); }); });
+test("log", () => { expect(seen).toEqual(["ba", "aa", "aa stuck", "test cleanup", "suite cleanup", "ae", "fin", "fin 2", "fin 1"]); });
+afterAll(never("the file's"));
+`), {
+      error: "",
+      passed: 2,
+      failed: 3,
+      skipped: 1,
+      suiteErrors: 4,
+      failures: [
+        `Hook "beforeAll" in suite "beforeAll" failed: ${never}`,
+        `Hook "afterAll" in suite "afterAll" failed: ${never}`,
+        `Test "c" in suite "cleanup": ${never}`,
+        `Hook "beforeAll cleanup" in suite "cleanup" failed: ${never}`,
+        `Test "d" in suite "afterEach": ${never}`,
+        `Test "e" in suite "onTestFinished": ${never}`,
+        `Hook "afterAll" in suite "" failed: ${never}`,
+      ],
+    });
+
+    // an interval keeps the loop busy: the wait spends the timer limit, and
+    // what follows has a budget again
+    const interval = run("interval.test.js", `
+const seen = [];
+const ticks = () => { setInterval(() => {}, 1); return new Promise(() => {}); };
+const later = (text) => async () => { await new Promise((r) => setTimeout(r, 5)); seen.push(text); };
+describe("beforeAll", () => { beforeAll(ticks); afterAll(later("afterAll")); test("a", () => {}); });
+describe("afterEach", () => { afterEach(ticks); test("b", () => { onTestFinished(later("finished")); }); });
+test("log", async () => { await later("log")(); expect(seen).toEqual(["afterAll", "finished", "log"]); });
+`);
+    check("hooks that spend the timer limit",
+      { ...interval, failures: interval.failures.map((line: string) => line.replace(/(Timer limit reached): .*/s, "$1")) }, {
+        error: "",
+        passed: 1,
+        failed: 1,
+        skipped: 1,
+        suiteErrors: 1,
+        failures: [
+          'Hook "beforeAll" in suite "beforeAll" failed: Callback threw an exception: Error: Timer limit reached',
+          'Test "b" in suite "afterEach": Callback threw an exception: Error: Timer limit reached',
+        ],
+      });
+
+    // the deadline drops the timer the cleanup awaits
+    check("a cleanup that awaits what --test-timeout dropped", run("dropped.test.js", `
+const endless = { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) };
+let ready;
+describe("s", () => {
+  beforeEach(() => { ready = new Promise((r) => setTimeout(r, 5000)); return async () => { await ready; }; });
+  test("never ends", () => { for (const _ of endless); });
+});
+test("next", () => {});
+`, ["--test-timeout=300"]), {
+      error: "",
+      passed: 1,
+      failed: 1,
+      skipped: 0,
+      suiteErrors: 0,
+      failures: ['Test "never ends" in suite "s": TIMEOUT after 300ms'],
+    });
+
+    // what a failed hook left runs no longer than its teardown, whether that
+    // waits, passes or throws, and an exception of it is told apart
+    check("what is left after the teardown", run("left.test.js", `
+const seen = [];
+const says = (text) => () => { seen.push(text); };
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+describe("suite", () => {
+  beforeAll(() => { setInterval(says("tick"), 10); setTimeout(() => { throw new Error("of the failed hook"); }, 1); throw new Error("beforeAll"); });
+  afterAll(async () => { await wait(25); seen.push("afterAll"); });
+  test("a", () => {});
+});
+describe("test", () => {
+  beforeEach(() => { setInterval(says("each tick"), 10); throw new Error("beforeEach"); });
+  afterEach(async () => { await wait(25); seen.push("afterEach"); throw new Error("afterEach"); });
+  test("b", () => { seen.push("no"); });
+});
+describe("no teardown", () => {
+  beforeAll(() => { setTimeout(says("no"), 1); queueMicrotask(says("no")); throw new Error("alone"); });
+  test("c", () => {});
+});
+test("log", async () => { await wait(50); expect(seen).toEqual(["tick", "tick", "afterAll", "each tick", "each tick", "afterEach"]); });
+`), {
+      error: "",
+      passed: 1,
+      failed: 1,
+      skipped: 2,
+      suiteErrors: 3,
+      failures: [
+        'Hook "beforeAll" in suite "suite" failed: Callback threw an exception: Error: beforeAll',
+        'Test "b" in suite "test": Callback threw an exception: Error: beforeEach',
+        'Hook "beforeAll" in suite "no teardown" failed: Callback threw an exception: Error: alone',
+        "Uncaught exception outside a test: Error: of the failed hook",
+      ],
+    });
+
+    // a hook that fails gives up what it left, not what an outer suite's hook or a
+    // passing hook of its teardown started: a timer, a queued job, a data: URL's
+    // fetch task
+    check("a nested failure and the outer suite's work", run("outer.test.js", `
+const seen = [];
+const says = (text) => () => { seen.push(text); };
+let timer, job, fetched, later, laterFetched;
+describe("outer", () => {
+  beforeAll(() => {
+    timer = new Promise((r) => setTimeout(r, 5));
+    fetched = fetch("data:,a").then((r) => r.text());
+  });
+  describe("inner", () => {
+    beforeAll(() => { setTimeout(says("no timer"), 1); fetch("data:,b").then(says("no fetch")); queueMicrotask(says("no job")); throw new Error("inner"); });
+    test("a", () => {});
+  });
+  afterAll(async () => { await timer; seen.push("timer"); seen.push(await fetched); });
+});
+describe("sync", () => {
+  afterAll(() => { queueMicrotask(says("no job")); throw new Error("inner afterAll"); });
+  afterAll(() => { job = Promise.resolve().then(says("job")); });
+  test("b", () => {});
+});
+describe("teardown", () => {
+  beforeAll(() => { setInterval(says("no interval"), 1); throw new Error("beforeAll"); });
+  afterAll(() => { throw new Error("last afterAll"); });
+  afterAll(() => {
+    later = new Promise((r) => setTimeout(r, 5)).then(says("later"));
+    laterFetched = fetch("data:,c").then((r) => r.text());
+  });
+  test("c", () => {});
+});
+test("log", async () => {
+  await job;
+  await later;
+  seen.push(await laterFetched);
+  expect(seen).toEqual(["timer", "a", "job", "later", "c"]);
+});
+`), {
+      error: "",
+      passed: 2,
+      failed: 0,
+      skipped: 2,
+      suiteErrors: 4,
+      failures: [
+        'Hook "beforeAll" in suite "outer > inner" failed: Callback threw an exception: Error: inner',
+        'Hook "afterAll" in suite "sync" failed: Callback threw an exception: Error: inner afterAll',
+        'Hook "beforeAll" in suite "teardown" failed: Callback threw an exception: Error: beforeAll',
+        'Hook "afterAll" in suite "teardown" failed: Callback threw an exception: Error: last afterAll',
+      ],
+    });
   } finally {
     clean(tmp);
   }
@@ -11822,15 +12002,15 @@ await section("TestRunner: a file that fails with work still queued does not rea
         throw new Error(`TestRunner (${failedHook.name} hook) should drop the timer a failed async hook left, got exit ${proc.exitCode}: ${output.slice(-600)}`);
     }
 
-    // Only the hook that failed loses its timer: one that succeeds after it
-    // keeps the timer it scheduled, which runs at the end of the next test.
+    // Only the hook that failed loses its timer: one that passed before it
+    // keeps the timer it scheduled, which runs at the end of the test.
     const keptTimer = join(tmp, "kept-timer.test.js");
     writeFileSync(
       keptTimer,
       [
         'describe("hooks", () => {',
-        '  beforeEach(() => { setTimeout(() => console.log("leaked " + "timer ran"), 0); expect("hook value").toBe("expected"); });',
         '  beforeEach(() => { setTimeout(() => console.log("kept " + "timer ran"), 0); });',
+        '  beforeEach(() => { setTimeout(() => console.log("leaked " + "timer ran"), 0); expect("hook value").toBe("expected"); });',
         '  test("runs", async () => {',
         "    await new Promise((resolve) => setTimeout(resolve, 30));",
         "  });",

@@ -586,12 +586,18 @@
     discard();
     hostTasks.length = 0;
   }
+  // the test runner, after a hook that failed: the real timers started since the point (point(), taken before the hook
+  // ran), up to another (till) when it is given, and those their callbacks started do not run; the others stay
+  function point() { return nextId; }
+  function abandonFrom(from, till = Infinity) {
+    MapPrototypeForEach(queue, (t) => { if (t.root >= from && t.root < till && (!fake || !faked(t))) MapPrototypeDelete(queue, t.id); });
+  }
   // the test runner, after a unit (a test, a suite's callback) whose wait it ended: the real timers the unit started, and
   // those their callbacks started, go with what waited for a turn, so none of it fires in the next unit's time or spends
   // its limit; the timers of the units before it, an interval the file's own code started among them, stay
   function abandonOwn() {
     parked = null;
-    MapPrototypeForEach(queue, (t) => { if (t.root >= unitFrom && (!fake || !faked(t))) MapPrototypeDelete(queue, t.id); });
+    abandonFrom(unitFrom);
     hostTasks.length = 0;
   }
   // a test's or a describe's own deadline stopped its code wherever it was, a callback's or the queue's here: what that
@@ -611,7 +617,7 @@
   }
   // the host, after a limit or a stop request ended an entry, whose timers it dropped
   function stopped() { interrupted({ nesting: 0, ticks: 0, depth: 0 }); }
-  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, drainTest, begin, takeError, strays, refill, add, clear, discard, abandon, abandonOwn, running, interrupted, count: () => MapPrototypeGetSize(queue),
+  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, drainTest, begin, takeError, strays, refill, add, clear, discard, abandon, abandonOwn, point, abandonFrom, running, interrupted, count: () => MapPrototypeGetSize(queue),
     queue, oneShots, intervals, hostTasks, rearmed, settle };
   if (exposed) shared.runtimeGlobals.push('setTimeout', 'setInterval', 'clearTimeout', 'clearInterval');
 })

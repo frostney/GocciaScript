@@ -44,10 +44,12 @@ function FetchTaskPending: Boolean;
 function RunFetchTask: Boolean;
 { the waiting fetch tasks dropped: a failed run's, or a failed test unit's (what it left must not run in the next) }
 procedure DiscardFetchTasks;
-{ the count of fetch tasks this engine has queued: DiscardFetchTasksFrom(FetchTaskMark) later drops the ones queued
-  since and still waiting }
+{ the count of fetch tasks this engine has queued, without those dropped: DiscardFetchTasksFrom(FetchTaskMark) later
+  drops the ones queued since and still waiting, and is right again when called twice or with an earlier mark }
 function FetchTaskMark: Int64;
 procedure DiscardFetchTasksFrom(Mark: Int64);
+{ DiscardFetchTasksFrom, up to the mark Till }
+procedure DiscardFetchTasksBetween(Mark, Till: Int64);
 { whether a fetch task queued before Mark still waits }
 function FetchTaskPendingBefore(Mark: Int64): Boolean;
 { the id the next request gets: FetchCancelFrom(FetchMark) later cancels every request started since }
@@ -269,7 +271,7 @@ threadvar
   SettleFn, PendingCompletions: TValue;
   { the prelude's fetch tasks, a JS array of functions (fetchRegister's third argument) }
   FetchTasks: TValue;
-  { the fetch tasks that left the queue, run or dropped: with the queue's length, the count ever queued }
+  { the fetch tasks that left the queue's front to run: with the queue's length, the count queued and not dropped }
   FetchTasksGone: Int64;
   RootedGen: Integer;
   { the entries' storage, charged against the memory limit }
@@ -1328,17 +1330,25 @@ begin
 end;
 
 procedure DiscardFetchTasksFrom(Mark: Int64);
-var Keep: Int64; Len: Integer;
+begin
+  DiscardFetchTasksBetween(Mark, High(Int64));
+end;
+
+procedure DiscardFetchTasksBetween(Mark, Till: Int64);
+var Keep, Next: Int64; Len, I: Integer;
 begin
   if not SameEngine(RootedGen) or not IsObject(FetchTasks) then Exit;
   Len := ArrayLen(ObjOf(FetchTasks));
   { the tasks queued before Mark that still wait are the queue's first ones }
   Keep := Mark - FetchTasksGone;
   if Keep < 0 then Keep := 0;
-  if Keep >= Len then Exit;
-  Inc(FetchTasksGone, Len - Keep);
-  { Keep is below Len, an Integer }
-  ArraySetLength(ObjOf(FetchTasks), Integer(Keep));
+  Next := Till - FetchTasksGone;
+  if Next > Len then Next := Len;
+  if Keep >= Next then Exit;
+  { both are at most Len, an Integer }
+  for I := Integer(Next) to Len - 1 do
+    ValueArrayStore(ObjOf(FetchTasks)^.Elements, Integer(Keep) + I - Integer(Next), ObjOf(FetchTasks)^.Elements^.Data[I]);
+  ArraySetLength(ObjOf(FetchTasks), Len - Integer(Next - Keep));
 end;
 
 function FetchTaskPendingBefore(Mark: Int64): Boolean;

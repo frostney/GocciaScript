@@ -31,6 +31,7 @@ const afterFailedAfterEach = [];
 const cleanupOrder = [];
 const failedCleanupOrder = [];
 const lostCleanupOrder = [];
+const awaitedOrder = [];
 
 describe("failing beforeAll", () => {
   beforeAll(() => {
@@ -503,6 +504,73 @@ describe("cleanups after an afterAll that fails", () => {
 describe("afterAll before cleanups observation", () => {
   test("an afterAll that throws ends the cleanups too", () => {
     expect(lostCleanupOrder).toEqual(["body", "afterAll"]);
+  });
+});
+
+describe("teardown of a failed suite that awaits its set-up", () => {
+  let ready;
+  let half;
+  beforeAll(() => {
+    ready = new Promise((resolve) => {
+      setTimeout(resolve, 5);
+    });
+  });
+  beforeAll(async () => {
+    half = new Promise((resolve) => {
+      setTimeout(resolve, 5);
+    });
+    throw new Error("set-up boom");
+  });
+  afterAll(async () => {
+    await half;
+    awaitedOrder.push("afterAll had the failed hook's timer");
+  });
+  afterAll(async () => {
+    await ready;
+    awaitedOrder.push("afterAll had the earlier hook's timer");
+  });
+
+  test("test under a set-up that fails", () => {
+    awaitedOrder.push("body");
+  });
+});
+
+describe("teardown of a failed test that awaits its set-up", () => {
+  let ready;
+  beforeEach(() => {
+    ready = new Promise((resolve) => {
+      setTimeout(resolve, 5);
+    });
+    onTestFinished(async () => {
+      await ready;
+      awaitedOrder.push("finished");
+    });
+  });
+  beforeEach(() => {
+    throw new Error("each set-up boom");
+  });
+  afterEach(async () => {
+    await ready;
+    awaitedOrder.push("afterEach");
+    ready = new Promise((resolve) => {
+      setTimeout(resolve, 5);
+    });
+    throw new Error("each teardown boom");
+  });
+
+  test("test whose set-up fails", () => {
+    awaitedOrder.push("body");
+  });
+});
+
+describe("awaited set-up observation", () => {
+  test("work pending when a hook fails goes on for the hooks after it", () => {
+    expect(awaitedOrder).toEqual([
+      "afterAll had the earlier hook's timer",
+      "afterAll had the failed hook's timer",
+      "afterEach",
+      "finished",
+    ]);
   });
 });
 

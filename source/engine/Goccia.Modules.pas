@@ -131,9 +131,9 @@ function PreloadModule(const Specifier: UnicodeString): TValue;
 { drops the waiting imports, their promises unsettled, with the jobs a failed run leaves (DiscardFailedRunWork) }
 procedure DiscardWaitingImports;
 { the count of import() calls and waiting entries so far: DiscardWaitingImportsFrom(ImportMark) later drops the waiting
-  ones made since }
+  ones made since, up to the mark Till }
 function ImportMark: Int64;
-procedure DiscardWaitingImportsFrom(Mark: Int64);
+procedure DiscardWaitingImportsFrom(Mark: Int64; Till: Int64 = High(Int64));
 { the waiting imports as a list to put back once their jobs are dropped unrun: the caller roots it }
 function WaitingImportList: TValue;
 procedure PutBackWaitingImports(List: TValue);
@@ -4273,7 +4273,7 @@ begin
   Result := ImportsMade;
 end;
 
-procedure DiscardWaitingImportsFrom(Mark: Int64);
+procedure DiscardWaitingImportsFrom(Mark: Int64; Till: Int64);
 var I, J, Kept: Integer; E, Rec: PValueArray;
 begin
   if not ImportsWaiting then Exit;
@@ -4282,7 +4282,7 @@ begin
   begin
     E := ObjOf(WaitingImports)^.Elements;
     Rec := PValueArray(PtrOf(ObjOf(E^.Data[I * 2])^.Aux1));
-    if NumOf(Rec^.Data[IMPORT_NUMBER]) >= Mark then Continue;
+    if (NumOf(Rec^.Data[IMPORT_NUMBER]) >= Mark) and (NumOf(Rec^.Data[IMPORT_NUMBER]) < Till) then Continue;
     for J := 0 to 1 do ValueArrayStore(E, Kept * 2 + J, E^.Data[I * 2 + J]);
     Inc(Kept);
   end;
