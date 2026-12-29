@@ -45,6 +45,8 @@ describe("await and yield in a type", () => {
     expect(f()).toEqual([1, "[)]"]);
     const h = (p: { [g(await / 2)]: 1 } = 3) => p;
     expect(h()).toBe(3);
+    const k = (p = 4 as unknown as <U>({ [g(await / 2)]: z }: any) => U) => p;
+    expect(k()).toBe(4);
   });
 
   test("await before a function or a class on its line is the operator", () => {

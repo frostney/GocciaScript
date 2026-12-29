@@ -149,14 +149,31 @@ describe("a comparison after an asserted type in parentheses, inside an arrow fu
     const f = (a = n as (any) < 2 > /[)]/) => a;
     const g = (a = [n satisfies (any) < 2 > /"/, 7]) => a;
 
+    const h = (
+      a = n as { [`${n as (x: any) => asserts x < 2 > /[)]/}`]: 1 },
+    ) => a;
+
     expect(f()).toBe(false);
     expect(g()).toEqual([false, 7]);
+    expect(h()).toBe(n);
   });
 
   test("an imported type takes type arguments", () => {
     const f = (a: any = 8 as import("./x")<1> / 2) => a;
 
     expect(f()).toBe(4);
+  });
+});
+
+describe("division after an assertion of an assertion, inside an arrow function's parameter default", () => {
+  test("the last type is an object type", () => {
+    const n: any = 8;
+    const f = (a = n as unknown as { x: 1 } / 2) => a;
+    const g = (a = [n satisfies any as { x: 1 } as { y: 1 } / 4, 7]) => a;
+    const h = (a = [n as const as (x: 1) => { y: 1 }, 9]) => a[1] / 3;
+    let v: { [n as unknown as { x: 1 } / 2]: 1 } = 5 as any;
+
+    expect([f(), g(), h(), v]).toEqual([4, [2, 7], 3, 5]);
   });
 });
 

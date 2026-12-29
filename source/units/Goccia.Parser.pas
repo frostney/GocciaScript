@@ -31838,13 +31838,18 @@ var
           Result := Before = gttRightParen;
         gttLeftBracket:
           Result := not ScanLineBreakBeforeCurrent;
+        gttLeftParen:
+          // `x as <U>(p) => T`
+          Result := ClosesLeadingTypeParameters(FCurrent - 1, AssertedStart);
         gttLess, gttLeftShift:
           Result := not ScanLineBreakBeforeCurrent and
             (((Before = gttRightParen) and
               (AState.ClosedGroupBefore = gttImport)) or
              ((Before = gttIdentifier) and
               ((ScanTypeAt(FCurrent - 2) = gttDot) or
-               not IsPrimitiveTypeName(FTokens[FCurrent - 1].Lexeme))));
+               (not IsPrimitiveTypeName(FTokens[FCurrent - 1].Lexeme) and
+                // `(x) => asserts x`
+                not ScanIsWordAt(FCurrent - 2, KEYWORD_ASSERTS)))));
         gttExtends:
           begin
             Result := not ScanLineBreakBeforeCurrent;
@@ -31877,6 +31882,19 @@ var
   // Follows the type of an assertion at the token's depth; True where the
   // token belongs to it, and so to nothing else the reader follows there.
   function FollowAssertedType: Boolean;
+
+    procedure StartAssertion;
+    begin
+      with AState.Levels[LevelIndex] do
+      begin
+        Asserted := True;
+        AssertedStart := FCurrent + 1;
+        AssertedAngleDepth := 0;
+        AssertedExtends := False;
+        AssertedQuestions := 0;
+      end;
+    end;
+
   begin
     Result := False;
     with AState.Levels[LevelIndex] do
@@ -31884,13 +31902,7 @@ var
       if not Asserted then
       begin
         if ScanStartsAssertion(AState) then
-        begin
-          Asserted := True;
-          AssertedStart := FCurrent + 1;
-          AssertedAngleDepth := 0;
-          AssertedExtends := False;
-          AssertedQuestions := 0;
-        end;
+          StartAssertion;
         Exit;
       end;
       if AssertedAngleDepth > 0 then
@@ -31915,7 +31927,10 @@ var
       Result := Asserted;
       AState.BraceInAssertedType := Result and (AType = gttLeftBrace);
       if Result and (AType in [gttLess, gttLeftShift]) then
-        CountAngle(AssertedAngleDepth);
+        CountAngle(AssertedAngleDepth)
+      // `x as unknown as { n: 1 }`
+      else if not Result and ScanStartsAssertion(AState) then
+        StartAssertion;
     end;
   end;
 
