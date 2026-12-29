@@ -5,7 +5,7 @@
  * Writes a throwaway tree of Markdown files outside any git repository (so the
  * checker walks it) and runs the checker on it as a contributor would: a
  * directory to scan, files that narrow the report, and arguments it refuses.
- * Needs Unix symbolic links and mkfifo; CI runs it on ubuntu-latest.
+ * Needs Unix symbolic links and /dev/null; CI runs it on ubuntu-latest.
  *
  * Usage:
  *   npx tsx scripts/doc-checks/doc-duplication.self-test.ts
@@ -18,7 +18,7 @@ import { clean, mkdtemp } from "../test-cli/tmpdir";
 
 const CHECKER = join(__dirname, "..", "check-doc-duplication.ts");
 
-// 40 words, past the checker's 35-word threshold for an exact duplicate
+// Past the checker's 35-word threshold for an exact duplicate
 const SHARED =
   "The collector walks every reachable object from the roots and marks it, then sweeps the heap " +
   "and returns each unmarked cell to the free list, so a program that drops its last reference " +
@@ -49,7 +49,14 @@ try {
   write(tree, "docs/c.md", OTHER);
   write(parent, "outside.md", SHARED);
   symlinkSync(join(tree, "docs/guide"), join(tree, "guide-link"));
-  writeFileSync(join(tree, "--dashed.md"), `# dashed\n\n${SHARED}\n`);
+  // Prose of its own: naming it is what makes a run that finds other clones pass
+  writeFileSync(join(tree, "--dashed.md"), `# dashed\n\nA page whose name starts with two dashes and whose text appears nowhere else.\n`);
+  // A name with a space and a "#", which a suggested link has to encode
+  write(parent, "names/a#b c.md", OTHER);
+  write(parent, "names/sub/d.md", OTHER);
+  // Enough copies that the JSON report is past a pipe's 64 KiB
+  const many = join(parent, "many");
+  for (let i = 0; i < 400; i++) write(many, `page-${i}.md`, SHARED);
 
   // The checker runs from the tree, with this process's own TypeScript loader
   // (its execArgv), since the tree has no packages to load one from.
@@ -80,8 +87,12 @@ try {
   const unrelated = run(".", "docs/c.md");
   check("a named file with no copy passes", unrelated.status === 0, unrelated.out);
 
-  const outside = run("docs", "../outside.md");
-  check("a named file outside the scanned tree is compared with it", outside.status === 1, outside.out);
+  const outside = run("docs", "../outside.md", "--json");
+  check(
+    "a named file outside the scanned tree is compared with it",
+    outside.status === 1 && outside.stdout.includes("outside.md"),
+    outside.out,
+  );
 
   // guide-link/../a.md is docs/a.md through the link, not ./a.md (which does not exist)
   const throughLink = run(".", "guide-link/../c.md");
@@ -90,7 +101,7 @@ try {
   check("a path through a symlink names the file it reaches", throughLinkCopy.status === 1, throughLinkCopy.out);
 
   const dashed = run(".", "--", "--dashed.md");
-  check("a path after -- is a path", dashed.status === 1 && dashed.out.includes("--dashed.md"), dashed.out);
+  check("a path after -- is a path", dashed.status === 0 && dashed.out.includes("--dashed.md"), dashed.out);
 
   // docs/a.md sorts first, so it is the copy to keep and docs/guide/b.md links to it
   const suggested = run("docs", "docs/guide/b.md", "--json", "--suggest");
@@ -102,6 +113,31 @@ try {
     links.length > 0 && links.every((link: string) => link.includes("](../a.md")),
     JSON.stringify(json.suggestions, null, 2),
   );
+
+  const encoded = run("../names", "--json", "--suggest");
+  const encodedLinks = JSON.parse(encoded.stdout).suggestions.flatMap(
+    (s: { replacements: { suggestedLink: string }[] }) => s.replacements.map((r) => r.suggestedLink));
+  check(
+    "a suggested link encodes a space and a # in a name",
+    encodedLinks.length === 1 && encodedLinks[0].includes("](../a%23b%20c.md"),
+    encoded.out,
+  );
+
+  // Through a pipe whose reader starts a second late, as a slow consumer
+  // would: a checker that exits as soon as it has written loses all but the
+  // first 64 KiB the pipe holds.
+  const big = spawnSync(
+    "sh",
+    ["-c", '"$@" 2>/dev/null | (sleep 1; cat)', "sh", process.execPath, ...process.execArgv, CHECKER, "../many", "--json", "--suggest"],
+    { cwd: tree, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: { ...process.env, GIT_CEILING_DIRECTORIES: parent, GIT_DIR: "" } },
+  );
+  let parsed = false;
+  try {
+    parsed = JSON.parse(big.stdout).exact.length === 1;
+  } catch {
+    parsed = false;
+  }
+  check("a JSON report past 64 KiB reaches a slow pipe whole", big.stdout.length > 65536 && parsed, `${big.stdout.length} bytes`);
 
   for (const [label, args] of [
     ["a missing path", [".", "docs/missing.md"]],

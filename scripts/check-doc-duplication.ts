@@ -19,8 +19,8 @@
  */
 
 import { readFileSync, realpathSync, statSync } from "fs";
-import { join, relative, basename, dirname } from "path";
-import { fileURLToPath } from "url";
+import { join, relative, basename, dirname, isAbsolute, sep } from "path";
+import { fileURLToPath, pathToFileURL } from "url";
 import { findMarkdownFiles } from "./doc-checks/markdown-files";
 
 // ── Types ──────────────────────────────────────────────────────────────
@@ -521,10 +521,16 @@ const filterClustersAgainstExact = (clusters: FuzzyCluster[], exact: Clone[]): F
 
 // ── Suggestion generation ─────────────────────────────────────────────
 
-// A Markdown link from the document `from` to `canonical`'s section.
+// A Markdown link from the document `from` to `canonical`'s section. Each
+// path segment is URL-encoded, so a space, "#" or "%" in a name stays part of
+// it. A file on another Windows drive has no relative path and gets a file URL.
 const linkFrom = (from: string, canonical: string, label: string, anchor: string): string => {
-  const path = relative(dirname(from), canonical).split("\\").join("/");
-  return `See [${label}](${path.startsWith("../") ? path : `./${path}`}${anchor})`;
+  const rel = relative(dirname(from), canonical);
+  const target = isAbsolute(rel)
+    ? pathToFileURL(canonical).href
+    : rel.split(sep).map(encodeURIComponent).join("/");
+  const prefix = isAbsolute(rel) || target.startsWith("../") ? "" : "./";
+  return `See [${label}](${prefix}${target}${anchor})`;
 };
 
 const generateSuggestions = (
@@ -733,7 +739,7 @@ const main = (): void => {
     for (const f of only) if (!scanned.has(f)) files.push(f);
     console.error(`  Reporting duplicates in ${[...only].map((f) => relative(ROOT, f)).join(", ")}`);
   }
-  if (files.length === 0) { console.error("No markdown files found."); process.exit(0); }
+  if (files.length === 0) { console.error("No markdown files found."); return; }
   console.error(`  Found ${files.length} file(s)`);
 
   const headingsByFile = new Map<string, HeadingEntry[]>();
@@ -794,15 +800,13 @@ const main = (): void => {
   }
 
   // Exact clones are hard failures; fuzzy clusters are warnings only
-  // (near-duplicates in API tables and executive summaries are expected)
-  if (clones.length > 0) {
-    process.exit(1);
-  } else if (clusters.length > 0) {
+  // (near-duplicates in API tables and executive summaries are expected).
+  // exitCode, not exit(): exit() can cut off a report still being written to
+  // a pipe, past the pipe's 64 KiB.
+  if (clones.length === 0 && clusters.length > 0) {
     console.error(`\n⚠️  ${clusters.length} fuzzy cluster(s) detected (warnings only — review recommended)`);
-    process.exit(0);
-  } else {
-    process.exit(0);
   }
+  process.exitCode = clones.length > 0 ? 1 : 0;
 };
 
 main();
