@@ -136,6 +136,7 @@ var
   Refused: Boolean;
 begin
   Refused := False;
+  CompileRegExp('[a]', '', @CheckTestWorkspace);
   try
     CompileRegExp('[' + SeparateCharacters($4E00, 2000) + ']', '',
       @CheckTestWorkspace);

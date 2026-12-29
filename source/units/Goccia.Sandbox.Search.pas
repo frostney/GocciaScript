@@ -253,6 +253,46 @@ begin
   Result := 0;
 end;
 
+procedure CheckSandboxRegexWorkspace(const ABytes: Int64);
+begin
+  CheckNativeWork;
+  if ABytes <= 0 then
+    Exit;
+  ReserveNativeBytes(ABytes);
+  ReleaseNativeBytes(ABytes);
+end;
+
+{ APattern compiled under the run's limits and the memory limit; what it holds
+  is reserved in AReservedBytes, for the caller to release. A pattern that does
+  not compile raises ESandboxGrepPatternError. }
+function CompileSearchPattern(const APattern, AFlags: string;
+  const AMatchCodePoints: Boolean; out AReservedBytes: Int64): TRegExpProgram;
+var
+  Bytes: Int64;
+begin
+  AReservedBytes := 0;
+  CheckSandboxRegexWorkspace((Int64(Length(AFlags)) + Length(APattern)) *
+    BYTES_PER_CODE_UNIT);
+  try
+    Result := CompileRegExp(APattern, AFlags, @CheckSandboxRegexWorkspace,
+      @CheckNativeLimits, AMatchCodePoints);
+  except
+    on E: ENativeMemoryLimit do
+      raise;
+    on E: ENativeWorkStopped do
+      raise;
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then
+        raise;
+      raise ESandboxGrepPatternError.Create(E.Message);
+    end;
+  end;
+  Bytes := RegExpProgramBytes(Result);
+  ReserveNativeBytes(Bytes);
+  AReservedBytes := Bytes;
+end;
+
 function SandboxGrep(const AFileSystem: TSandboxVirtualFileSystem;
   const AFiles: TSandboxSearchFileArray;
   const AOptions: TGocciaSandboxGrepOptions): TGocciaSandboxGrepResult;
@@ -264,7 +304,8 @@ var
   Failure: TSandboxGrepFailureTable;
   FileIndex, LineIndex, ContextIndex, Column, Count, ErrorOffset,
     First, ContextStart, ContextEnd, LineCount: Integer;
-  BytesRead, TextBytes, LineBytes, KeptBytes, FailureBytes, IndexBytes: Int64;
+  BytesRead, TextBytes, LineBytes, KeptBytes, FailureBytes, IndexBytes,
+    ProgramBytes: Int64;
   Bytes: TBytes;
   Lines: TSandboxGrepLines;
   Match: TGocciaSandboxGrepMatch;
@@ -285,17 +326,6 @@ begin
     Flags := IGNORE_CASE_FLAGS
   else
     Flags := NO_FLAGS;
-  try
-    CompiledProgram := CompileRegExpProgram(Source, Flags);
-  except
-    on E: Exception do
-    begin
-      if IsEngineFault(E) then
-        raise;
-      raise ESandboxGrepPatternError.Create(E.Message);
-    end;
-  end;
-
   FailureBytes := 0;
   if Literal then
   begin
@@ -305,7 +335,10 @@ begin
   end;
   Count := 0;
   BytesRead := 0;
+  ProgramBytes := 0;
   try
+    CompiledProgram := CompileSearchPattern(Source, Flags, False,
+      ProgramBytes);
     if Literal then
       Failure := BuildFailureTable(AOptions.Pattern);
     for FileIndex := 0 to High(AFiles) do
@@ -421,30 +454,24 @@ begin
         Break;
     end;
   except
+    ReleaseNativeBytes(ProgramBytes);
     ReleaseNativeBytes(FailureBytes);
     ReleaseNativeBytes(Result.ReservedBytes);
     raise;
   end;
   Failure := nil;
+  CompiledProgram := Default(TRegExpProgram);
+  ReleaseNativeBytes(ProgramBytes);
   ReleaseNativeBytes(FailureBytes);
   SetLength(Result.Matches, Count);
 end;
 
 { TSandboxSearchRegex }
 
-procedure CheckSandboxRegexWorkspace(const ABytes: Int64);
-begin
-  CheckNativeWork;
-  if ABytes <= 0 then
-    Exit;
-  ReserveNativeBytes(ABytes);
-  ReleaseNativeBytes(ABytes);
-end;
-
 constructor TSandboxSearchRegex.Create(const APattern: string;
   const ALiteral, AIgnoreCase: Boolean);
 var
-  NeededBytes, TextBytes: Int64;
+  NeededBytes: Int64;
 begin
   inherited Create;
   FPattern := APattern;
@@ -476,30 +503,7 @@ begin
     Exit;
   end;
 
-  TextBytes := (Int64(Length(FFlags)) + Int64(Length(FSource))) *
-    BYTES_PER_CODE_UNIT;
-  CheckSandboxRegexWorkspace(TextBytes);
-  try
-    FProgram := CompileRegExp(FSource, FFlags, @CheckSandboxRegexWorkspace,
-      @CheckNativeLimits, True);
-  except
-    on E: ENativeMemoryLimit do
-      raise;
-    on E: ENativeWorkStopped do
-      raise;
-    on E: Exception do
-    begin
-      if IsEngineFault(E) then
-        raise;
-      raise ESandboxGrepPatternError.Create(E.Message);
-    end;
-  end;
-  NeededBytes := RegExpProgramBytes(FProgram);
-  if NeededBytes > 0 then
-  begin
-    ReserveNativeBytes(NeededBytes);
-    FProgramBytes := NeededBytes;
-  end;
+  FProgram := CompileSearchPattern(FSource, FFlags, True, FProgramBytes);
 end;
 
 destructor TSandboxSearchRegex.Destroy;

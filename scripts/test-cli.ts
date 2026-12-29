@@ -2346,13 +2346,14 @@ console.log("--timeout (native regex scan)...");
 
 console.log("--timeout (regex compile)...");
 {
-  // Each nested class goes over all 40,000 members once more, so the pattern
-  // takes longer to compile than the loader is given here. Only a compile that
-  // looks at the deadline as it goes ends with the TimeoutError in time.
+  // Each nested class goes over all 3,900 members once more, so the whole
+  // pattern takes about half a minute to compile. Only a compile that looks at
+  // the deadline as it goes ends with the TimeoutError in the 10 seconds the
+  // loader has here.
   const compile = `
-const members = Array.from({ length: 40000 }, (_, i) => String.fromCodePoint(0x10000 + 2 * i)).join("");
+const members = Array.from({ length: 3900 }, (_, i) => String.fromCodePoint(0x4e00 + 2 * i)).join("");
 const nested = "[".repeat(1000) + "[" + members + "]" + "--a]".repeat(1000);
-new RegExp(nested.repeat(100), "v");
+new RegExp(nested.repeat(1000), "v");
 `;
   const { exitCode, json } = runLoaderJson(compile, ["--timeout=500"], { timeout: 10_000 });
   if (exitCode !== 1) throw new Error(`Regex-compile timeout exit code should be 1, got ${exitCode}`);
@@ -2791,6 +2792,8 @@ console.log('buffer allocated', re.source.length);
     // padding exists. Each control keeps the input and the padding and leaves out
     // the RegExp operation (for the literal, a string literal of its source).
     const unrolled = "(?:a{1000}){2000}";
+    // 60,000 members, no two next to each other, are as many ranges
+    const longClass = `[${Array.from({ length: 60_000 }, (_, i) => String.fromCodePoint(0x10000 + 2 * i)).join("")}]`;
     const operations: Record<string, { input: string; operation: string; control: string }> = {
       compile: {
         input: `const source = ${JSON.stringify(unrolled)};`,
@@ -2801,6 +2804,11 @@ console.log('buffer allocated', re.source.length);
         input: "",
         operation: `console.log(/${unrolled}/.source.length);`,
         control: `console.log(${JSON.stringify(unrolled)}.length);`,
+      },
+      "compile of a long class": {
+        input: `const source = ${JSON.stringify(longClass)};`,
+        operation: 'console.log(new RegExp(source, "u").source.length);',
+        control: "console.log(source.length);",
       },
       match: {
         input: `const re = /^(a)*$/; const input = "a".repeat(${1024 * 1024});`,

@@ -54,10 +54,10 @@ const
   // instructions; a lookaround target has one bit less (LOOK_TARGET_MASK).
   REGEXP_MAX_OPERAND = $FFFFFF;
   REGEXP_MAX_PROGRAM_LENGTH = REGEXP_MAX_OPERAND;
-  // The characters read, instructions written and ranges of character classes
-  // gone over between two calls of a compile's step (TRegExpCompileStep).
+  // A compile's step (TRegExpCompileStep) is called once this many more
+  // characters read, instructions written and ranges of character classes gone
+  // over have been counted. A pass over a class counts its ranges first.
   REGEXP_STEP_WORK = 4096;
-  SErrorClassEscapeInRange = 'Invalid regular expression: character class escape in range';
   SErrorRegExpTooLarge = 'Invalid regular expression: regular expression too large';
   // A group, lookaround or nested class past Goccia.NestingLimit's
   // MAX_NESTING_DEPTH.
@@ -82,9 +82,8 @@ type
   ERegExpQuantifierLimit = class(ERegExpLimit);
 
   TRegExpWorkspaceCheck = procedure(const ABytes: Int64);
-  { A look at the caller's limits, made every REGEXP_STEP_WORK characters the
-    compile reads, instructions it writes or ranges of character classes it
-    goes over; it stops the compile by raising. }
+  { A look at the caller's limits, made as REGEXP_STEP_WORK says; it stops the
+    compile by raising. }
   TRegExpCompileStep = procedure;
 
 { AStep, when given, is called as TRegExpCompileStep says; every caller that
@@ -317,7 +316,7 @@ type
     procedure NormalizeRanges(var ARanges: TRegExpRangeList);
     procedure ComplementRanges(var ARanges: TRegExpRangeList);
     procedure CloseUnderCaseFolding(var ARanges: TRegExpRangeList);
-    procedure AddBuiltinCharClass(AEscapeChar: Char;
+    procedure AddBuiltinCharClass(const AEscapeChar: Char;
       var ARanges: TRegExpRangeList);
     procedure AddWordCharacterRanges(var ARanges: TRegExpRangeList);
     procedure EmitUnicodePropertyClass(const APropertyName: string; ANegated: Boolean);
@@ -966,7 +965,7 @@ begin
   AddRange(ARanges, Ord('a'), Ord('z'));
 end;
 
-procedure TRegExpCompiler.AddBuiltinCharClass(AEscapeChar: Char;
+procedure TRegExpCompiler.AddBuiltinCharClass(const AEscapeChar: Char;
   var ARanges: TRegExpRangeList);
 var
   Word: TRegExpRangeList;
@@ -1871,6 +1870,8 @@ const
   CLASS_SET_IDENTITY_ESCAPES = ['^', '$', '\', '.', '*', '+', '?', '(', ')',
     '[', ']', '{', '}', '|', '/', '&', '-', '!', '#', '%', ',', ':', ';',
     '<', '=', '>', '@', '`', '~'];
+  SErrorClassEscapeInRange =
+    'Invalid regular expression: character class escape in range';
   SErrorClassSetOperation =
     'Invalid regular expression: invalid set operation in character class';
   SErrorNegatedClassStrings =

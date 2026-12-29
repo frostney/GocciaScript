@@ -457,6 +457,7 @@ const
   // instead of testing every pair (a case-insensitive literal character is
   // a class of one).
   SMALL_CLASS_CODE_POINTS = 256;
+  MIN_ADDITION_CAPACITY = 8;
 
 type
   TCaseFoldAdditions = record
@@ -491,7 +492,8 @@ begin
   if ContainsCodePoint(ARanges, ACount, ACodePoint) then
     Exit;
   if AAdditions.Count = Length(AAdditions.Ranges) then
-    SetLength(AAdditions.Ranges, AAdditions.Count * 2 + 8);
+    SetLength(AAdditions.Ranges, AAdditions.Count * 2 +
+      MIN_ADDITION_CAPACITY);
   AAdditions.Ranges[AAdditions.Count].Lo := ACodePoint;
   AAdditions.Ranges[AAdditions.Count].Hi := ACodePoint;
   Inc(AAdditions.Count);
@@ -566,7 +568,7 @@ var
   Additions: TCaseFoldAdditions;
   CodePoint, Target: Cardinal;
   First, I, Last: Integer;
-  HasMember: Boolean;
+  HasMember, IsMember, LacksMember: Boolean;
 begin
   Additions := Default(TCaseFoldAdditions);
   if CodePointCount(ARanges, ACount) <= SMALL_CLASS_CODE_POINTS then
@@ -586,15 +588,18 @@ begin
     begin
       Target := APairs[AOrder[First]].Target;
       HasMember := ContainsCodePoint(ARanges, ACount, Target);
+      LacksMember := not HasMember;
       Last := First;
       while (Last < Length(AOrder)) and
             (APairs[AOrder[Last]].Target = Target) do
       begin
-        HasMember := HasMember or
-          ContainsCodePoint(ARanges, ACount, APairs[AOrder[Last]].Source);
+        IsMember := ContainsCodePoint(ARanges, ACount,
+          APairs[AOrder[Last]].Source);
+        HasMember := HasMember or IsMember;
+        LacksMember := LacksMember or not IsMember;
         Inc(Last);
       end;
-      if HasMember then
+      if HasMember and LacksMember then
         AddPairsOfTarget(Additions, ARanges, ACount, APairs, AOrder, First);
       First := Last;
     end;
