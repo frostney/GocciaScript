@@ -6088,11 +6088,18 @@ begin
   if Ran then Result := RunFetchTask else Result := True;
 end;
 
-{ the async waits' loop returns to the event loop for embedder work, a fetch task (a reaction it ran queued one) or a
-  module that arrived }
-function HostWorkOrFetchTaskPending: Boolean;
+{ async waits and fetches both wait, and the event loop waits for them together. A fetch handler's requests count while a
+  wait with a timeout keeps the loop there }
+function AsyncWaitsAndFetchesPending: Boolean;
 begin
-  Result := EmbedderWorkPending or FetchTaskPending or LateArrived;
+  Result := AsyncWaitsPending and (FetchWaitsOutside or (FetchWaitsInside and (NextAsyncDeadline <> High(QWord))));
+end;
+
+{ the async waits' loop returns to the event loop for embedder work, a fetch task, a request (a reaction it ran started
+  one) or a module that arrived }
+function OtherWorkPending: Boolean;
+begin
+  Result := EmbedderWorkPending or FetchTaskPending or LateArrived or AsyncWaitsAndFetchesPending;
 end;
 
 threadvar
@@ -6205,7 +6212,7 @@ begin
     { async waits and fetches both pending: the waits that fell due settle, then the fetches are waited for until
       the next wait's timeout, so neither holds the other up. A fetch handler's requests too, whose signals have a time,
       while a wait with a timeout keeps the loop here }
-    else if AsyncWaitsPending and (FetchWaitsOutside or (FetchWaitsInside and (NextAsyncDeadline <> High(QWord)))) then
+    else if AsyncWaitsAndFetchesPending then
     begin
       PumpAsyncWaits;
       if not Checkpoint then Exit(False);
@@ -6219,8 +6226,8 @@ begin
     end
     else
     begin
-      if not RunHostLoop(False, @HostWorkOrFetchTaskPending) then Exit(False);
-      if HostWorkOrFetchTaskPending then Continue;
+      if not RunHostLoop(False, @OtherWorkPending) then Exit(False);
+      if OtherWorkPending then Continue;
     end;
     { a FinalizationRegistry's cleanup: one job (one dead cell) at a time, the microtasks it queues before the
       next (9.13 HostEnqueueFinalizationRegistryCleanupJob) }

@@ -26309,6 +26309,20 @@ await section("Runner: the idle wait for an Atomics.waitAsync timeout neither de
     "]);",
     "console.log('winner ' + winner + ' ' + (Date.now() - raceStart < 1000 ? 'prompt' : 'late'));",
   ].join("\n");
+  // A script that waits in short steps until its fetch is answered. The fetch
+  // starts after a first wait, so a reaction of the waits' own loop starts it.
+  const fetchInSteps = [
+    "const view = new Int32Array(new SharedArrayBuffer(4));",
+    "const wait = (ms) => Atomics.waitAsync(view, 0, 0, ms).value;",
+    "await wait(1);",
+    "let status = 'none';",
+    `fetch('${url}').then((response) => { status = response.status; });`,
+    "for (const _ of Array(1000).keys()) {",
+    "  if (status !== 'none') break;",
+    "  await wait(10);",
+    "}",
+    "console.log('answer ' + status);",
+  ].join("\n");
   // A nested run has no waiter of its own and ends without waiting out its
   // caller's.
   const nested = [
@@ -26326,6 +26340,7 @@ await section("Runner: the idle wait for an Atomics.waitAsync timeout neither de
     for (const [name, files, expected] of [
       ["fetch during a waiter", { "/main.js": fetchFirst }, ["fetch prompt", "waiter timed-out on time"]],
       ["waiter during a slow fetch", { "/main.js": waiterFirst }, ["winner waiter prompt"]],
+      ["fetch between waiters", { "/main.js": fetchInSteps }, ["answer 200"]],
       ["nested run during a waiter", { "/main.js": nested, "/child.js": "console.log('child ran');\n" }, ["child prompt", "child ok true", "waiter timed-out"]],
     ] as const) {
       const run = await runNestedFetchSandbox({ ...files }, []);

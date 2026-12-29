@@ -274,6 +274,15 @@ test("a script has no network unless its host lists the address", async () => {
   assert.match(refused.stderr, /PermissionDenied: net/);
   const allowed = await run(ask, { allowNet: [site.host] });
   assert.equal(allowed.stdout, "200 site answers /a\n", allowed.stderr);
+  const inSteps = await run(
+    `let status = "none";
+     ${SLEEP}1).value;
+     fetch("${site.url}/a").then((r) => { status = r.status; });
+     for (const _ of Array(200).keys()) { if (status !== "none") break; ${SLEEP}10).value; }
+     console.log(status);`,
+    { allowNet: [site.host] },
+  );
+  assert.equal(inSteps.stdout, "200\n", inSteps.stderr);
   const other = await run(ask, { allowNet: ["example.com"] });
   assert.match(other.stderr, /PermissionDenied: net/);
 });

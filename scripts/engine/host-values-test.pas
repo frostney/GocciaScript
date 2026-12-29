@@ -287,6 +287,17 @@ begin
     '.then(async (r) => { got.push(r.headers.get("n") + await r.text()) });');
   Check(R.Ok, 'the fetches: ' + string(R.ErrorMessage));
   Expect(AHost.Ask('got.sort(); got.length + got[0] + got[39]'), '4010104949', 'the answers');
+  { a request that starts between two waits is answered while the script goes on waiting in short steps }
+  H := AHost.Value('(async () => ({ body: "answered" }))');
+  AHost.Engine.SetFetchFunction(H);
+  AHost.V.Release(H);
+  R := AHost.Run('const cell = new Int32Array(new SharedArrayBuffer(4)); globalThis.got = "no answer";' +
+    'const wait = (ms) => Atomics.waitAsync(cell, 0, 0, ms).value; await wait(1); let steps = 0;' +
+    'fetch("https://api.example.com/").then((r) => r.text()).then((text) => { got = text; });' +
+    'for (const _ of Array(1000).keys()) { if (got !== "no answer") break; steps++; await wait(10); }' +
+    'got += steps < 1000 ? " in time" : " late";');
+  Check(R.Ok, 'a fetch between waits: ' + string(R.ErrorMessage));
+  Expect(AHost.Ask('got'), 'answered in time', 'a fetch between waits');
 end;
 
 { a handler that never answers: what its signal is told, and when }
