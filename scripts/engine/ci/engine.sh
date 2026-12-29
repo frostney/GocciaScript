@@ -484,6 +484,12 @@ scripts/engine/unit-fpc.sh engine \
 timeout 60 build/host-clock-test
 STEP
 
+step "A deterministic engine's default locale is en-US, and every other engine's the machine's, in one process" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/default-locale-test scripts/engine/default-locale-test.pas
+LC_ALL=de_DE.UTF-8 timeout 60 build/default-locale-test de-DE
+STEP
+
 # scripts/engine/engine-image-test.pas: the main thread holds the JIT, so its clones must compile the hot
 # function as its built engines do; a build that leaves a global pointing at its memory must be refused
 # (it serves a module through the sandbox's resolver, so it links against the runner's units)

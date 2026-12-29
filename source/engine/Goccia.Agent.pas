@@ -34,7 +34,7 @@ type
   public
     Source: UnicodeString;
     Ceiling: Int64;   { the starting thread's HeapCeiling, the agent's engine's too }
-    Zone: UnicodeString;   { the starting thread's TimeZoneOverride, the agent's too }
+    Zone, Locale: UnicodeString;   { the starting thread's TimeZoneOverride and LocaleOverride, the agent's too }
     { the pending broadcast, guarded by AgentLock }
     MsgBlock: PSharedBlock;
     MsgId: Double;
@@ -173,6 +173,7 @@ begin
   Source := ASource;
   Ceiling := HeapCeiling;
   Zone := TimeZoneOverride;
+  Locale := LocaleOverride;
   MsgEvent := RTLEventCreate;
   FreeOnTerminate := False;
   inherited Create(True);
@@ -199,6 +200,7 @@ begin
       try
         EngineInit;
         TimeZoneOverride := Zone;
+        LocaleOverride := Locale;
         try
           AddRoot(@BroadcastCallback); AddRoot(@AgentObj);
           BroadcastCallback := VUndefined;
