@@ -235,7 +235,8 @@ such as a `systemd-run` scope or a container, when one is set, else physical mem
 What counts against the ceiling is old space (`GCOldBytes`) plus the external bytes charged to it. The shared
 counter covers SharedArrayBuffer blocks and a sandbox search's native working memory. Each engine also tracks
 its own `THeapExternalCharge` reservations, including retained RegExp programs and matcher storage and the text
-buffers of `Array.prototype.join`, `JSON.stringify` and `String.prototype.replace` while they build. And it charges
+buffers of `Array.prototype.join`, `JSON.stringify` and `String.prototype.replace` while they build, and what the
+host keeps because of the script until the engine ends (`HeapKeepForHost`), such as printed lines. And it charges
 its own structures for keys and layouts (`HeapNativeCharge`): atoms, key atoms and symbols, which live as long as the
 engine (`HeapPermanentBytes`), and each shape's record and the key, flag and hash arrays it owns (`ShapeRecharge`),
 given back when the shape is freed. The built-ins' share of these and of old space sets the smallest ceiling a

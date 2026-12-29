@@ -201,12 +201,12 @@ type
     function KeptSince(const AStamp: Integer): Integer;
     property TruncationStamp: Integer read FTruncationStamp;
     // The `/`, `/=` and regular expression tokens after AAfter and before
-    // ABefore: the tokens a scan lexes under the goal it guesses from the
-    // token before. Every other token reads the same for each reader (the
-    // part of a template after a substitution is lexed only under the
-    // template-tail goal). Tokens are removed from the end only, so two runs
-    // with the same first and last serial hold the same tokens, and so do all
-    // the tokens before the last of them.
+    // ABefore: the tokens a scan lexes under the goal its own reading gives
+    // them (ScanGoal in Goccia.Parser). Every other token reads the same for
+    // each reader (the part of a template after a substitution is lexed only
+    // under the template-tail goal). Tokens are removed from the end only, so
+    // two runs with the same first and last serial hold the same tokens, and so
+    // do all the tokens before the last of them.
     function SlashRun(const AAfter, ABefore: Integer): TGocciaSlashRun;
     // Whether a template token, one with no substitution included, stands at
     // or after AIndex.

@@ -699,15 +699,27 @@ console.log("Nothing beyond the project's module graph is granted by default..."
       ].join("\n"));
       return join(project, name);
     };
-    const packageMock = mockTest("mock-package.test.js", "pkg");
     const nodeModules = "--allow-import=node_modules";
+    // a mocked CommonJS module is refused by the permission as well, not as CommonJS
+    mkdirSync(join(project, "node_modules", "cjs"));
+    writeFileSync(join(project, "node_modules", "cjs", "package.json"), '{"name": "cjs", "main": "index.js"}\n');
+    writeFileSync(join(project, "node_modules", "cjs", "index.js"), "module.exports = 1;\n");
+    writeFileSync(join(tmp, "outside.cjs"), "module.exports = 1;\n");
     for (const [what, args, expected] of [
-      ["no grant", [packageMock], 'Expected Error: Cannot resolve bare module specifier "pkg"'],
-      ["--deny-import", [nodeModules, "--deny-import=node_modules", packageMock], "Expected PermissionDenied: import: pkg"],
-      ["--deny-read", [nodeModules, `--deny-read=${join(project, "node_modules")}`, packageMock],
-        "Expected PermissionDenied: read: pkg"],
+      ...["pkg", "cjs"].flatMap((name) => {
+        const packageMock = mockTest(`mock-${name}.test.js`, name);
+        return [
+          [`${name}, no grant`, [packageMock], `Expected Error: Cannot resolve bare module specifier "${name}"`],
+          [`${name}, --deny-import`, [nodeModules, "--deny-import=node_modules", packageMock],
+            `Expected PermissionDenied: import: ${name}`],
+          [`${name}, --deny-read`, [nodeModules, `--deny-read=${join(project, "node_modules")}`, packageMock],
+            `Expected PermissionDenied: read: ${name}`],
+        ];
+      }),
       ["outside the project", [mockTest("mock-outside.test.js", "../outside.js")],
         "Expected PermissionDenied: read: ../outside.js"],
+      ["a .cjs file outside the project", [mockTest("mock-outside-cjs.test.js", "../outside.cjs")],
+        "Expected PermissionDenied: read: ../outside.cjs"],
       ["outside the project, by an alias",
         ["--alias", `out=${join(tmp, "outside.js")}`, mockTest("mock-alias.test.js", "out")],
         "Expected PermissionDenied: read: out"],

@@ -2952,20 +2952,23 @@ begin
   LoadIdentStatic(N, Dest, nil);
 end;
 
+{ N's value into register Dest; a read that throws leaves a variable's own register (y = later) as it was }
 procedure TCompiler.LoadIdentStatic(const N: UnicodeString; Dest: Integer; Node: TGocciaASTNode);
-var Reg, U: Integer; F: TFuncState;
+var Reg, U, T: Integer; F: TFuncState;
 begin
   if ResolveLocal(FS, N, Reg) then
   begin
     if ParamInTDZ(N, Reg) then
     begin
       { a parameter read before its own initialization: a ReferenceError }
-      Emit(Ins(opLoadHole, Dest, 0, 0));
-      Emit(Ins(opCheckHole, Dest, 0, AtomConst(N)));
+      T := AllocReg;
+      Emit(Ins(opLoadHole, T, 0, 0));
+      Emit(Ins(opCheckHole, T, 0, AtomConst(N)));
+      FreeTo(T);
       Exit;
     end;
+    if InTDZ(N) then Emit(Ins(opCheckHole, Reg, 0, AtomConst(N)));
     if Reg <> Dest then Emit(Ins(opMov, Dest, Reg, 0));
-    if InTDZ(N) then Emit(Ins(opCheckHole, Dest, 0, AtomConst(N)));
     Exit;
   end;
   if (N <> 'arguments') or not ImplicitArgumentsFirst then
@@ -2973,8 +2976,15 @@ begin
     U := ResolveUpval(FS, N);
     if U >= 0 then
     begin
-      Emit(Ins(opGetUpv, Dest, U, 0));
-      if InTDZ(N) then Emit(Ins(opCheckHole, Dest, 0, AtomConst(N)));
+      T := Dest;
+      if InTDZ(N) and IsVarReg(Dest) then T := AllocReg;
+      Emit(Ins(opGetUpv, T, U, 0));
+      if InTDZ(N) then Emit(Ins(opCheckHole, T, 0, AtomConst(N)));
+      if T <> Dest then
+      begin
+        Emit(Ins(opMov, Dest, T, 0));
+        FreeTo(T);
+      end;
       Exit;
     end;
   end;
@@ -8421,12 +8431,21 @@ begin
 end;
 
 procedure TCompiler.LoadThis(Dest: Integer);
+var R: Integer;
 begin
   { TypeScript's TS2331 }
   if InNamespaceBody then RaiseEarlyError(SErrorNamespaceThis, FS.CurLine, FS.CurCol);
-  if FS.IsArrow then LoadIdentInternal('%this', Dest)
-  else if Dest <> 0 then Emit(Ins(opMov, Dest, 0, 0));
-  if InDerivedCtor then Emit(Ins(opCheckThis, Dest, 0, 0));
+  { as LoadIdentStatic: a this that is not bound yet leaves a variable's register (y = this) as it was }
+  R := Dest;
+  if InDerivedCtor and IsVarReg(Dest) then R := AllocReg;
+  if FS.IsArrow then LoadIdentInternal('%this', R)
+  else if R <> 0 then Emit(Ins(opMov, R, 0, 0));
+  if InDerivedCtor then Emit(Ins(opCheckThis, R, 0, 0));
+  if R <> Dest then
+  begin
+    Emit(Ins(opMov, Dest, R, 0));
+    FreeTo(R);
+  end;
 end;
 
 { a value whose anonymous function or class definition is named by the computed key in register K }
@@ -10339,6 +10358,14 @@ var Save, O, K, V, R, J: Integer; A: TGocciaAssignmentExpression; PA: TGocciaPro
       end;
     end;
   end;
+  { Dest is a variable's own register (y = o.p = v, let y = (y = 1)): E's store can throw or run code that reads the
+    variable, which still has its old value or its hole then, so the value reaches Dest after the store }
+  procedure ToVariableLast;
+  begin
+    V := AllocReg;
+    CompileAssign(E, V);
+    Emit(Ins(opMov, Dest, V, 0));
+  end;
 begin
   Save := FS.FreeReg;
   Discard := TopDiscard;
@@ -10359,6 +10386,7 @@ begin
       else ExprTo(A.Value, R);
       if (Dest <> R) and not Discard then Emit(Ins(opMov, Dest, R, 0));
     end
+    else if IsVarReg(Dest) then ToVariableLast
     else if (WithsFor(A.Name, WithIdxScratch) > 0) or (not PureRead(A.Value) and IsGlobalRef(A.Name)) then
     begin
       { a namespace's export is tsc's N.x = ..., a property assignment that names no function }
@@ -10367,15 +10395,6 @@ begin
       ResolveName(A.Name, AssignTargetNode(A), Rf);
       CompileFieldValue(A.Value, Dest, AName);
       StoreIdentRef(A.Name, Rf, Dest);
-    end
-    else if ResolveLocal(FS, A.Name, R) and (R = Dest) then
-    begin
-      { the binding's own register as the destination (let y = (y = 1)): the value goes elsewhere first, so the
-        store's TDZ check still sees the hole }
-      V := AllocReg;
-      CompileFieldValue(A.Value, V, AName);
-      StoreIdent(A.Name, V, False, AssignTargetNode(A));
-      Emit(Ins(opMov, Dest, V, 0));
     end
     else
     begin
@@ -10395,6 +10414,9 @@ begin
     CA := TGocciaComputedPropertyAssignmentExpression(E);
     EmitSuperSet('', CA.PropertyExpression, CA.Value, Dest, CA.ObjectExpr);
   end
+  else if IsVarReg(Dest) and ((E is TGocciaPropertyAssignmentExpression) or
+          (E is TGocciaComputedPropertyAssignmentExpression) or (E is TGocciaPrivatePropertyAssignmentExpression)) then
+    ToVariableLast
   else if E is TGocciaPropertyAssignmentExpression then
   begin
     { the base is read before the value: a local's own register only when the value cannot run code that
@@ -10607,6 +10629,9 @@ begin
         Emit(Ins(opIncI, R, R, Delta));
         if (Dest <> R) and not Discard then Emit(Ins(opMov, Dest, R, 0));
       end
+      { x = x++: the old value is what x gets, and nothing reads x before it does (a store in between, as in
+        x = o.p = x++, takes the value in a register of its own), so the new value is not made }
+      else if Dest = R then Emit(Ins(opToNumeric, R, R, 0))
       else
       begin
         Emit(Ins(opToNumeric, Dest, R, 0));

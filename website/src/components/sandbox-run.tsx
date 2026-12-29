@@ -7,7 +7,7 @@ import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import dynamic from "next/dynamic";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { ChoiceRows } from "@/components/choice-rows";
+import { ChoiceRows, ChoiceSwitch } from "@/components/choice-rows";
 import {
   CodePanel,
   PanelCode,
@@ -147,25 +147,19 @@ export function RunPanel({
     }
   };
 
-  const choices = options.length > 1 && (
+  const choices = choice && options.length > 1 && (
     <>
       <HStack padding={3} gap={3} wrap="wrap" vAlign="center">
         <Text color="dimmed">{choice}</Text>
-        <HStack role="group" aria-label={choice} gap={1} wrap="wrap">
-          {options.map((one) => (
-            <Button
-              key={one.label}
-              size="sm"
-              label={one.label}
-              variant={one === option ? "choice-on" : "choice"}
-              aria-pressed={one === option}
-              onClick={() => {
-                setLabel(one.label);
-                forgetRun();
-              }}
-            />
-          ))}
-        </HStack>
+        <ChoiceSwitch
+          label={choice}
+          options={options.map((one) => ({ id: one.label, label: one.label }))}
+          value={option.label}
+          onChange={(next) => {
+            setLabel(next);
+            forgetRun();
+          }}
+        />
       </HStack>
       <Divider />
     </>

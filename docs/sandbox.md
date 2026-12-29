@@ -244,7 +244,7 @@ The counts are for the requests that lead to these tool calls, as JSON, with the
 ## What to add yourself
 
 - **A wall around the process.** Nobody outside the project has audited the sandbox yet. Run code from strangers in a container, in a virtual machine or as a user with few rights. [Vision](../VISION.md#reference-host-a-sandbox-for-ai-agents) says what the sandbox promises.
-- **A limit on the whole process.** `--max-memory` counts the script's data, not all that the process uses. For a hard limit, set one in the operating system or the container too.
+- **A limit on the whole process.** `--max-memory` counts the script's data and what it prints, not all that the process uses. For a hard limit, set one in the operating system or the container too.
 - **No code from strings.** The sandbox counts on `--unsafe-function-constructor` and `--unsafe-shadowrealm` being off, as they are without an option. Leave them off for code you do not trust.
 - **A fixed version.** GocciaScript is pre-1.0, and options can change between releases. Install a version you tested, and read the [changelog](../CHANGELOG.md) before you upgrade.
 
