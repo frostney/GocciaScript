@@ -10,9 +10,10 @@ name: Engine
 # the JS suite on the target's own runner, where it must pass in full. Only Linux x86-64 has the
 # JIT; the other targets run the interpreter.
 #
-# The tests stand in scripts/engine/ci, not here: they run outside GitHub too,
-# and a pull request that changes this file runs every job of pr.yml and of this
-# workflow (docs/contributing/workflow.md, "Adding an engine test").
+# The tests, except test262, stand in scripts/engine/ci, not here: they run
+# outside GitHub too, and a pull request that changes this file runs every job of
+# pr.yml and of this workflow (docs/contributing/workflow.md, "Adding an engine
+# test").
 
 on:
   push:
