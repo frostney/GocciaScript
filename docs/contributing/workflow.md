@@ -224,6 +224,9 @@ website or the nightly carries is delivered once CI passes.
   on `main` whose runs completed, which contains it. A run that failed is
   handled under `git-workflow`'s
   [default-branch health](https://github.com/frostney/known-good-route/blob/main/git-workflow/SKILL.md#default-branch-health).
+  A push that changes a workflow file also starts `Nightly`, whose `keep` job
+  only makes a branch: it publishes nothing, and a branch GitHub refuses costs
+  no more than a nightly of that one commit.
 - **The website**, for a change to one of the `site_paths` in
   `website/scripts/vercel-ignore.sh`, such as anything under `docs/` or
   `website/`. [gocciascript.dev](https://www.gocciascript.dev) publishes
