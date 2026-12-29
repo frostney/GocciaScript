@@ -29,6 +29,8 @@ RUNTIME_UNITS = {
     "SOCKETS",
     "TRANSPORTSECURITY",
 }
+# Threadvars of the unit SYSTEM that have a public name: a library's block of thread variables (from FPC 3.3.1+23 on)
+SYSTEM_PUBLIC_NAMES = {"FPC_TLSBLOCK", "FPC_TLSBLOCK_ENDS"}
 ANCHOR = "GOCCIA.THREADSTATE", "ANCHOR"
 
 
@@ -39,6 +41,9 @@ def symbols(program):
     for line in table.splitlines():
         part = line.split()
         if len(part) < 8 or part[3] != "TLS" or part[6] == "UND":
+            continue
+        if part[7] in SYSTEM_PUBLIC_NAMES:
+            found["SYSTEM", part[7]] = int(part[1], 16), int(part[2], 0)
             continue
         name = re.match(r"(?:U|TC)_\$?(?:P\$)?(.+?)_\$\$_(.+)$", part[7])
         if name is None:

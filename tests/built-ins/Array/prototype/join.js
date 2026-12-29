@@ -151,3 +151,87 @@ describe("Array.prototype.join of many elements", () => {
     expect(array.join()).toBe(Array.from({ length: LENGTH }, (_, i) => i).join());
   });
 });
+
+describe("Array.prototype.join of a deep nest", () => {
+  // arrays being joined are searched another way once they are many. The WebAssembly build ends calls nested through
+  // built-ins at 250, two for each level here; scripts/test-cli.ts joins deeper nests
+  const DEPTH = 120;
+  const nest = (inner, levels = DEPTH) => Array.from({ length: levels }).reduce((value) => [value], inner);
+  const depths = [1, 14, 15, 16, 17, 18, 31, 32, 33, 64, 65, DEPTH];
+
+  test("joins to its innermost elements", () => {
+    for (const levels of depths) expect(nest([1, [2, 3]], levels).join()).toBe("1,2,3");
+  });
+
+  test("a cycle back to any of its levels joins as empty", () => {
+    for (const levels of depths) {
+      const innermost = [1];
+      const all = [innermost];
+      for (const _ of Array(levels)) all.unshift([all[0]]);
+      innermost.push(...all, 2);
+      expect(all[0].join()).toBe("1," + ",".repeat(all.length) + "2");
+      // and each level can be joined again afterwards
+      innermost.length = 1;
+      for (const array of all) expect(array.join()).toBe("1");
+    }
+  });
+
+  test("arrays beside each other are joined each time they are met", () => {
+    const shared = nest(["s"], 40);
+    expect(nest([shared, shared, [shared]], 40).join()).toBe("s,s,s");
+  });
+
+  test("a cycle is found after a collection deep inside moved the arrays", () => {
+    // new arrays, so the collection moves them; each level has a mark of its own, which shows if it is joined again
+    const innermost = [];
+    const all = [innermost];
+    for (const _ of Array(40)) all.unshift([all[0], "-"]);
+    const collect = { toString: () => { Goccia.gc(); return "gc"; } };
+    innermost.push(...all, collect, ...all, [all[20], "x"]);
+    const empty = Array(all.length).fill("").join();
+    expect(all[0].join()).toBe(empty + ",gc," + empty + ",,x" + ",-".repeat(40));
+  });
+
+  test("arrays side by side at each depth join, and a cycle there joins as empty", () => {
+    for (const levels of [6, 7, 8, 9, 14, 15, 16, 17]) {
+      const outer = [];
+      outer.push(nest([[1], [outer], [[2]], [[outer, 3]]], levels));
+      expect(outer.join()).toBe("1,,2,,3");
+    }
+  });
+
+  test("a cycle through a getter joins as empty", () => {
+    const outer = [];
+    const getter = { length: 1, get 0() { return outer; }, toString: Array.prototype.join };
+    outer.push(nest([getter, 1], 40));
+    expect(outer.join()).toBe(",1");
+  });
+
+  test("a cycle through a toString that joins again joins as empty", () => {
+    const outer = [];
+    outer.push(nest([{ toString: () => "<" + outer.join() + ">" }], 40));
+    expect(outer.join()).toBe("<>");
+  });
+
+  test("a proxy of an array being joined is another object, whose elements are met inside it", () => {
+    const outer = [];
+    outer.push(nest([new Proxy(outer, {}), 1], 40));
+    expect(outer.join()).toBe(",1");
+  });
+
+  test("a conversion that throws deep inside leaves no level marked", () => {
+    const thrower = { fail: true, toString() { if (this.fail) throw new Error("stop"); return "ok"; } };
+    const nested = nest([thrower]);
+    expect(() => nested.join()).toThrow(Error);
+    thrower.fail = false;
+    expect(nested.join()).toBe("ok");
+  });
+
+  test("toLocaleString goes through the same levels", () => {
+    const nested = nest([1, 2]);
+    expect(nested.toLocaleString()).toBe("1,2");
+    const cycle = [1];
+    cycle.push(nest([cycle]));
+    expect(cycle.toLocaleString()).toBe("1,");
+  });
+});

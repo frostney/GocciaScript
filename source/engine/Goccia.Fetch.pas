@@ -354,16 +354,10 @@ end;
 
 { a host the net rules allow by name and no request may be sent to }
 procedure RefuseHost(const AHost: string);
-var Refusal: string; {$IFDEF GOCCIA_NO_SOCKETS} Name: string; {$ENDIF}
+var Refusal: string;
 begin
   Refusal := HTTPHostRefusal(AHost);
   if Refusal <> '' then raise EHTTPError.Create(Refusal);
-  {$IFDEF GOCCIA_NO_SOCKETS}
-  { the client answers this for an .invalid name (RFC 6761, 6.4) only where it has sockets }
-  Name := '.' + LowerCase(AHost);
-  if Name.EndsWith('.invalid') or Name.EndsWith('.invalid.') then
-    raise EHTTPError.CreateFmt('Failed to resolve host: %s (an .invalid name never resolves)', [AHost]);
-  {$ENDIF}
 end;
 
 { the engine's net rules on every hop: before the name is looked up, and again for the address it resolved to; the

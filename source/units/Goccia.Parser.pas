@@ -550,6 +550,7 @@ type
         Colon, Angle, Consequents, FunctionDepth: Integer;
         OpenQuestions, Previous, Place, Spare: Integer;
         IsAsync, AwaitIsOperator, YieldIsOperator, IsErased: Boolean;
+        InFieldInitializer: Boolean;
       end;
       // The tokens a scan has taken from the one at First on, kept before a
       // read that goes back to it (RememberTakenTokens).
@@ -677,6 +678,7 @@ type
         ArrowSplit: TScanSplit;
         HoldsNoType: Boolean;
         SplitFunctionDepth, SavedSplitBracket: Integer;
+        SavedInFieldInitializer: Boolean;
       end;
       TScanLexicalState = record
         NeedsOperand: Boolean;
@@ -738,6 +740,9 @@ type
         // the scans of what is in its brackets: the depth it began at, and the
         // conditionals' consequents its `:` stands in, or 0 in any other scan.
         LookBase, LookConsequents: Integer;
+        // Whether that is in a class field's initializer, as
+        // FInClassFieldInitializer says for the parse.
+        InFieldInitializer: Boolean;
       end;
       PScanLexicalState = ^TScanLexicalState;
       // FInAsyncFunction, FInGeneratorFunction and FFunctionDepth at a
@@ -1508,6 +1513,11 @@ type
     function ScanInMemberList(const AState: TScanLexicalState;
       const ALevel: Integer): Boolean;
     function ScanStartsAssertion(var AState: TScanLexicalState): Boolean;
+    function ScanInClassBody(const AState: TScanLexicalState;
+      const ALevel: Integer): Boolean;
+    function ScanInFieldInitializer(const AState: TScanLexicalState;
+      const ALevel: Integer): Boolean;
+    procedure EnterScanFieldInitializer(var AState: TScanLexicalState);
     function ScanInConciseBody(const AState: TScanLexicalState;
       const ALevel: Integer): Boolean;
     function TokenContinuesExpression(
@@ -29739,7 +29749,7 @@ begin
     end;
   end;
 
-  { the conversion's time grows with the square of the digit count: it looks at the run's limits as it goes }
+  { a long literal takes a while: the conversion looks at the run's limits as it goes }
   Result := TBigInteger.FromDecimalString(ALexeme, @CheckCompileLimitsNow).ToString;
 end;
 
@@ -29766,7 +29776,7 @@ begin
     end;
   end;
 
-  { the conversion's time grows with the square of the digit count: it looks at the run's limits as it goes }
+  { a long literal takes a while: the conversion looks at the run's limits as it goes }
   Result := TBigInteger.FromDecimalString(ALexeme, @CheckCompileLimitsNow);
 end;
 
@@ -30707,6 +30717,9 @@ begin
       AState.LookBase := AOuter^.LookBase;
       AState.LookConsequents := AOuter^.LookConsequents;
     end;
+    AState.InFieldInitializer := AOuter^.InFieldInitializer;
+    if ScanInFieldInitializer(AOuter^, FScanBracketTop) then
+      EnterScanFieldInitializer(AState);
     // A conditional in a substitution has its own `?`, none of the outer's.
     if ScanInConciseBody(AOuter^, FScanBracketTop) then
     begin
@@ -30723,6 +30736,7 @@ begin
     AState.FunctionDepth := FFunctionDepth;
     AState.IsErased := False;
     AState.SplitBracket := 0;
+    AState.InFieldInitializer := FInClassFieldInitializer;
   end;
 end;
 
@@ -30881,6 +30895,33 @@ begin
      FScanBracketStack[ALevel - 1].ClassBody);
 end;
 
+// Whether the bracket depth ALevel is right in a class body.
+function TGocciaParser.ScanInClassBody(const AState: TScanLexicalState;
+  const ALevel: Integer): Boolean;
+begin
+  Result := (ALevel > AState.EnclosingBase) and
+    FScanBracketStack[ALevel - 1].ClassBody;
+end;
+
+// Whether the bracket depth ALevel is the one of a class field's initializer.
+function TGocciaParser.ScanInFieldInitializer(const AState: TScanLexicalState;
+  const ALevel: Integer): Boolean;
+begin
+  Result := ScanInClassBody(AState, ALevel) and
+    (ALevel - AState.StackBase < Length(AState.Levels)) and
+    (AState.Levels[ALevel - AState.StackBase].Place = sdpInitializer);
+end;
+
+// For what is inside a bracket or a template in a class field's initializer:
+// it is in no async function around the class, as ParseClassFieldInitializer
+// reads it.
+procedure TGocciaParser.EnterScanFieldInitializer(
+  var AState: TScanLexicalState);
+begin
+  AState.AsyncFunction := 0;
+  AState.InFieldInitializer := True;
+end;
+
 // Whether the bracket depth ALevel is the one of the innermost arrow
 // function's concise body.
 function TGocciaParser.ScanInConciseBody(const AState: TScanLexicalState;
@@ -30918,7 +30959,7 @@ begin
     (Ord(InConciseBody) shl 2) or
     (Ord(InConciseBody and
       AState.Arrows[AState.ArrowCount - 1].IsAsync) shl 3) or
-    (Ord(FInClassFieldInitializer) shl 4) or
+    (Ord(AState.InFieldInitializer) shl 4) or
     (Ord((FScanBracketTop > 0) and
       FScanBracketStack[FScanBracketTop - 1].ClassBody) shl 5) or
     (Ord(AState.FunctionDepth = 0) shl 6) or
@@ -30938,15 +30979,18 @@ end;
 
 // Whether `await` is the operator where the scan reads, as
 // IsAwaitOperatorContext says where the parse reads. In an arrow function's
-// body it is when the arrow is async, as ArrowFunction sets it.
+// body it is when the arrow is async, as ArrowFunction sets it, and elsewhere
+// in a class field's initializer it is a name.
 function TGocciaParser.ScanAwaitIsOperator(
   const AState: TScanLexicalState): Boolean;
 begin
   // An arrow's concise body (`async (x) => await /re/`)
   if ScanInConciseBody(AState, FScanBracketTop) then
     Exit(AState.Arrows[AState.ArrowCount - 1].IsAsync);
+  if ScanInFieldInitializer(AState, FScanBracketTop) then
+    Exit(False);
   Result := (AState.AsyncFunction > 0) or
-    (not FInClassFieldInitializer and
+    (not AState.InFieldInitializer and
      ((FStaticBlockFunctionDepth = AState.FunctionDepth) or
       ((AState.FunctionDepth = 0) and (FModuleSource or
        (FDetectModuleGoal and not FScriptAwaitFallback)))));
@@ -31126,6 +31170,7 @@ begin
         Body.GeneratorFunction := Ord(ASplit.YieldIsOperator);
         Body.FunctionDepth := ASplit.FunctionDepth;
         Body.IsErased := ASplit.IsErased;
+        Body.InFieldInitializer := ASplit.InFieldInitializer;
         Body.LookBase := Body.StackBase;
         Body.LookConsequents := ASplit.Consequents;
         Advance;
@@ -31480,6 +31525,8 @@ begin
   FScanBracketStack[FScanBracketTop].ArrowSplit := Default(TScanSplit);
   FScanBracketStack[FScanBracketTop].HoldsNoType := False;
   FScanBracketStack[FScanBracketTop].SavedSplitBracket := AState.SplitBracket;
+  FScanBracketStack[FScanBracketTop].SavedInFieldInitializer :=
+    AState.InFieldInitializer;
   Inc(FScanBracketTop);
 end;
 
@@ -31542,6 +31589,8 @@ begin
   AState.FunctionDepth := FScanBracketStack[FScanBracketTop].SavedFunctionDepth;
   AState.IsErased := FScanBracketStack[FScanBracketTop].SavedIsErased;
   AState.SplitBracket := FScanBracketStack[FScanBracketTop].SavedSplitBracket;
+  AState.InFieldInitializer :=
+    FScanBracketStack[FScanBracketTop].SavedInFieldInitializer;
   if ScanBracketCloseType(Result) <> ACloseType then
   begin
     FScanRecordableFrom := FScanBracketTop;
@@ -31946,6 +31995,8 @@ var
         not ScanInConciseBody(AState, Level);
       Split.FunctionDepth := AState.FunctionDepth;
       Split.IsErased := AState.IsErased;
+      Split.InFieldInitializer := AState.InFieldInitializer or
+        ScanInFieldInitializer(AState, Level);
       if FSplitCount = Length(FSplits) then
         SetLength(FSplits, FSplitCount * 2 + 8);
       FSplits[FSplitCount] := Split;
@@ -32136,14 +32187,20 @@ var
 
   // Follows the declaration at the token's own depth.
   procedure FollowDeclaration;
+  var
+    InClassBody: Boolean;
   begin
-    if (AType in [gttLet, gttConst, gttVar]) and not IsMemberName then
+    // A word right in a class body names a member: `{ let = 1; type = 2 }`.
+    InClassBody := ScanInClassBody(AState, Level);
+    if (AType in [gttLet, gttConst, gttVar]) and not IsMemberName and
+       not InClassBody then
     begin
       AState.Levels[LevelIndex].Place := sdpBinding;
       Exit;
     end;
     // `type T = ...` and `interface T {}` where a statement starts
     if ScanIsWordAt(FCurrent, KEYWORD_TYPE) and not IsMemberName and
+       not InClassBody and
        (StartsStatement or
         (FAutomaticSemicolonInsertion and ScanLineBreakBeforeCurrent)) then
     begin
@@ -32151,6 +32208,7 @@ var
       Exit;
     end;
     if ScanIsWordAt(FCurrent, KEYWORD_INTERFACE) and not IsMemberName and
+       not InClassBody and
        (StartsStatement or ScanLineBreakBeforeCurrent) then
     begin
       AState.Levels[LevelIndex].Place := sdpInterfaceName;
@@ -32159,8 +32217,7 @@ var
     case AState.Levels[LevelIndex].Place of
       sdpNone:
         // A class field's initializer
-        if (AType = gttAssign) and InBracket and
-           FScanBracketStack[Level - 1].ClassBody then
+        if (AType = gttAssign) and InClassBody then
           AState.Levels[LevelIndex].Place := sdpInitializer;
       sdpBinding:
         if IsIdentifierBindingToken(AType) or
@@ -32214,7 +32271,8 @@ var
             (FScanBracketStack[Level - 1].Kind = sbkForHeadParen) and
             (AState.Levels[LevelIndex].Questions = 0)) then
           AState.Levels[LevelIndex].Place := sdpNone
-        else if (AType = gttComma) and not InTypeAngles then
+        else if (AType = gttComma) and not InTypeAngles and
+                not InClassBody then
           AState.Levels[LevelIndex].Place := sdpBinding;
       sdpAliasName, sdpInterfaceName:
         if IsIdentifierBindingToken(AType) and
@@ -32585,7 +32643,8 @@ var
         if (SplitColon = sscNone) or (SplitAngleDepth = 0) then
           Exit;
         EndSplitInDoubt;
-        if Place = sdpInitializer then
+        if (Place = sdpInitializer) and
+           not ScanInClassBody(AState, Level) then
           Place := sdpBinding;
       end;
       if (SplitColon <> sscNone) and SplitInDoubt and
@@ -33077,6 +33136,8 @@ begin
     LevelIndex := ScanLevelIndex(AState);
     AState.Levels[LevelIndex] := Default(TScanLevel);
     Top := FScanBracketTop - 1;
+    if ScanInFieldInitializer(AState, Top) then
+      EnterScanFieldInitializer(AState);
     AfterArrow := (AType = gttLeftBrace) and
       (AState.BodyArrowIndex = FCurrent - 1);
     // A bracket in an arrow function's concise body is in that function, as

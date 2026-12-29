@@ -49,6 +49,6 @@ part("indexOf", (TA) => {
   return new TA([1001n, 2n]).indexOf(base + 1n) === 0 && new TA([9999n, 2n]).indexOf(base + 1n) === -1;
 });
 
-// The stress drivers go by the last line, the i386 step of the Engine workflow by the exit status.
+// The stress drivers go by the last line, the i386 step of scripts/engine/ci/platform-test.sh by the exit status.
 if (bad !== 0) throw new Error("FAILED " + bad);
 console.log("ok");

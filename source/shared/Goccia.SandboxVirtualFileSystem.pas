@@ -9,12 +9,18 @@
     - a name is the UTF-16 text it was given, in every locale: names are
       kept and compared as UTF-16, never converted to the process code
       page, so two names that differ in any code unit are two entries
-    - files are TBytes: a whole-file write holds exactly its bytes, and
-      writes through a handle grow the buffer by doubling; directories are
-      children sorted by name (deterministic listings in code point order,
-      CompareSandboxNames)
+    - files are TBytes: a whole-file write holds exactly its bytes, writes
+      through a handle grow the buffer by doubling, and a file made shorter
+      gives its buffer back, so between two writes a buffer is never more
+      than 64 bytes or twice its file's size, whichever is larger;
+      directories are children sorted by name (deterministic listings in
+      code point order, CompareSandboxNames)
     - streaming handles (TSandboxFsFile) with seek / truncate / append
-    - a byte quota so a sandboxed workload cannot balloon host memory
+    - a byte quota and a limit on the number of files and directories, so a
+      sandboxed workload cannot balloon host memory; a name is at most
+      MAX_SANDBOX_NAME_LENGTH long and a path MAX_SANDBOX_PATH_LENGTH,
+      because they count towards neither. A write that a quota refuses
+      changes nothing
     - Fork - deep-clone the whole tree for run-and-discard execution
       (copy-on-write is the optimisation path once the semantics are
       proven; a deep copy keeps the baseline semantics simple)
@@ -36,6 +42,16 @@ uses
   Classes,
   Generics.Collections,
   SysUtils;
+
+const
+  { The longest name of a file or directory, in UTF-16 code units: what
+    macOS and Windows allow, and at least what Linux does. }
+  MAX_SANDBOX_NAME_LENGTH = 255;
+  { The longest path of a file or directory, in UTF-16 code units: twice what
+    a call can name on Linux, so a deeper tree of the host's can still be
+    copied in. A list of what changed holds each path whole, and the routines
+    that walk a tree call themselves for each directory on the way down. }
+  MAX_SANDBOX_PATH_LENGTH = 8192;
 
 type
   TStringArray = array of string;
@@ -66,6 +82,9 @@ type
 
   ESandboxFsError = class(Exception);
   ESandboxFsInvalidPath = class(ESandboxFsError);
+  { A new name longer than MAX_SANDBOX_NAME_LENGTH, or a new path longer than
+    MAX_SANDBOX_PATH_LENGTH. }
+  ESandboxFsNameTooLong = class(ESandboxFsError);
   ESandboxFsNotFound = class(ESandboxFsError);
   ESandboxFsExists = class(ESandboxFsError);
   ESandboxFsNotADirectory = class(ESandboxFsError);
@@ -103,8 +122,13 @@ type
     function FindChild(const AName: string): TSandboxFsNode;
     procedure AttachChild(const AChild: TSandboxFsNode;
       const ATime: TDateTime);
+    { AttachChild for a child that nothing else holds: frees it when it cannot
+      be attached. }
+    procedure AdoptChild(const AChild: TSandboxFsNode;
+      const ATime: TDateTime);
     procedure DetachChild(const AChild: TSandboxFsNode;
       const ATime: TDateTime);
+    procedure CopyContent(const ASource: TSandboxFsNode);
   public
     constructor Create(const AName: string; const AKind: TSandboxFsNodeKind;
       const ATime: TDateTime);
@@ -141,13 +165,33 @@ type
       const ATime: TDateTime): TSandboxFsNode;
     function SubtreeBytes(const ANode: TSandboxFsNode): Int64;
     function SubtreeNodes(const ANode: TSandboxFsNode): Integer;
+    function SubtreePathLength(const ANode: TSandboxFsNode): Integer;
     function SubtreeHasOpenHandles(const ANode: TSandboxFsNode): Boolean;
+    procedure EnsureClosed(const ANode: TSandboxFsNode);
     function IsDescendantOf(const ANode, AAncestor: TSandboxFsNode): Boolean;
     procedure EnsureGrowth(const ADelta: Int64);
     procedure EnsureNodeGrowth(const ADelta: Integer);
     procedure GrowFile(const ANode: TSandboxFsNode; const ANewSize: Int64);
     procedure ValidateLeafName(const AName: string);
-    function CreateFileNode(const ACanonicalPath: string): TSandboxFsNode;
+    { ABelow is the length of the longest path below ACanonicalPath that is
+      to come with it. }
+    procedure EnsurePathLength(const ACanonicalPath: string;
+      const ABelow: Integer);
+    { How many of ASegments' last entries do not exist. 0 too when a file is
+      where a directory has to be. }
+    function MissingSegments(const ASegments: TStringArray): Integer;
+    { Refuses to make the last AMissing entries of the path ACanonicalPath,
+      whose segments are ASegments. }
+    procedure EnsureCreatable(const ACanonicalPath: string;
+      const ASegments: TStringArray; const AMissing: Integer);
+    { ABytes is what the caller goes on to write, which the byte quota has
+      to allow before the file is made. }
+    function CreateFileNode(const ACanonicalPath: string;
+      const ABytes: Int64): TSandboxFsNode;
+    { Open for a caller that goes on to write ABytes: when the byte quota
+      refuses them, no file is made and none is emptied. }
+    function OpenToWrite(const APath: string;
+      const AMode: TSandboxFsOpenMode; const ABytes: Int64): TSandboxFsFile;
     function IsReadOnlyCanonical(const ACanonicalPath: string): Boolean;
     function HoldsReadOnlyCanonical(const ACanonicalPath: string): Boolean;
     procedure EnsureWritable(const ACanonicalPath: string);
@@ -193,7 +237,11 @@ type
     function IsReadOnly(const APath: string): Boolean;
 
     procedure WriteAllBytes(const APath: string; const AData: TBytes);
+    { WriteAllBytes that also makes the directories the file needs. A refused
+      one makes none. }
+    procedure StoreAllBytes(const APath: string; const AData: TBytes);
     procedure WriteAllText(const APath: string; const AText: string);
+    procedure AppendAllBytes(const APath: string; const AData: TBytes);
     procedure AppendAllText(const APath: string; const AText: string);
     function ReadAllBytes(const APath: string): TBytes;
     function ReadAllText(const APath: string): string;
@@ -203,8 +251,8 @@ type
     function SnapshotReadAllBytes(const APath: string): TBytes;
     function SnapshotReadAllText(const APath: string): string;
     { The bytes the file APath's buffer holds: its size after WriteAllBytes
-      or WriteAllText, more while it grows through a handle, whose writes
-      double the buffer. }
+      or WriteAllText, up to 64 bytes or twice its size, whichever is larger,
+      after writes through a handle, which double the buffer. }
     function SnapshotAllocatedBytes(const APath: string): Int64;
     { Whether the file APath and the file AOtherPath in AOther hold the same
       bytes, compared in place a machine word at a time without copying
@@ -274,8 +322,6 @@ function NormalizeSandboxPathSeparators(const APath: string): string;
 function EnsureSandboxAbsolute(const APath: string): string;
 function SandboxPathHasTrailingSeparator(const APath: string): Boolean;
 function SandboxJoinPath(const ABase, AName: string): string;
-{ '/' for a path at the root, and for the root. }
-function SandboxParentPath(const APath: string): string;
 
 { The order of sandbox names and paths: by Unicode code point, which for
   well-formed text is the order of their UTF-8 bytes, compared code unit by
@@ -306,6 +352,8 @@ procedure SortSandboxStrings(var AItems: TStringArray;
 implementation
 
 uses
+  Math,
+
   Goccia.TextEncoding,
   Goccia.TimingUtils;
 
@@ -313,6 +361,8 @@ const
   PathSeparator = '/';
   AlternatePathSeparator = '\';
   MillisecondsPerDay = 24 * 60 * 60 * 1000;
+  { how much of a name or path that is too long its error shows }
+  SHOWN_NAME_LENGTH = 32;
 
 function NormalizeSandboxPathSeparators(const APath: string): string;
 var
@@ -351,6 +401,7 @@ begin
   Result := Result + AName;
 end;
 
+{ '/' for a path at the root, and for the root. }
 function SandboxParentPath(const APath: string): string;
 var
   Path: string;
@@ -668,6 +719,25 @@ begin
   FChangedAt := ATime;
 end;
 
+procedure TSandboxFsNode.AdoptChild(const AChild: TSandboxFsNode;
+  const ATime: TDateTime);
+begin
+  try
+    AttachChild(AChild, ATime);
+  except
+    AChild.Free;
+    raise;
+  end;
+end;
+
+procedure TSandboxFsNode.CopyContent(const ASource: TSandboxFsNode);
+begin
+  FSize := ASource.FSize;
+  SetLength(FData, FSize);
+  if FSize > 0 then
+    System.Move(ASource.FData[0], FData[0], FSize);
+end;
+
 procedure TSandboxFsNode.DetachChild(const AChild: TSandboxFsNode;
   const ATime: TDateTime);
 var
@@ -868,6 +938,21 @@ begin
   if (AName = '') or (AName = '.') or (AName = '..') or
     (Pos(PathSeparator, AName) > 0) or (Pos(#0, AName) > 0) then
     raise ESandboxFsInvalidPath.CreateFmt('%s: invalid name', [AName]);
+  if Length(AName) > MAX_SANDBOX_NAME_LENGTH then
+    raise ESandboxFsNameTooLong.CreateFmt(
+      '%s...: name too long: %d UTF-16 code units, at most %d are allowed',
+      [Copy(AName, 1, SHOWN_NAME_LENGTH), Length(AName),
+      MAX_SANDBOX_NAME_LENGTH]);
+end;
+
+procedure TSandboxVirtualFileSystem.EnsurePathLength(
+  const ACanonicalPath: string; const ABelow: Integer);
+begin
+  if Length(ACanonicalPath) + ABelow > MAX_SANDBOX_PATH_LENGTH then
+    raise ESandboxFsNameTooLong.CreateFmt(
+      '%s...: path too long: %d UTF-16 code units, at most %d are allowed',
+      [Copy(ACanonicalPath, 1, SHOWN_NAME_LENGTH),
+      Length(ACanonicalPath) + ABelow, MAX_SANDBOX_PATH_LENGTH]);
 end;
 
 procedure TSandboxVirtualFileSystem.EnsureGrowth(const ADelta: Int64);
@@ -980,7 +1065,7 @@ begin
 end;
 
 function TSandboxVirtualFileSystem.CreateFileNode(
-  const ACanonicalPath: string): TSandboxFsNode;
+  const ACanonicalPath: string; const ABytes: Int64): TSandboxFsNode;
 var
   Parent: TSandboxFsNode;
   LeafName: string;
@@ -990,6 +1075,8 @@ begin
   EnsureNodeGrowth(1);
   Parent := ResolveParent(ACanonicalPath, LeafName);
   ValidateLeafName(LeafName);
+  EnsurePathLength(ACanonicalPath, 0);
+  EnsureGrowth(ABytes);
   Time := CurrentTime;
   Result := TSandboxFsNode.Create(LeafName, nkFile, Time);
   Parent.AttachChild(Result, Time);
@@ -1050,6 +1137,41 @@ begin
     Result[Index] := StatOf(Node.FChildren[Index]);
 end;
 
+function TSandboxVirtualFileSystem.MissingSegments(
+  const ASegments: TStringArray): Integer;
+var
+  Current: TSandboxFsNode;
+  Index: Integer;
+begin
+  Current := FRoot;
+  for Index := 0 to High(ASegments) do
+  begin
+    if Current.FKind <> nkDirectory then
+      Break;
+    Current := Current.FindChild(ASegments[Index]);
+    if Current = nil then
+      Exit(Length(ASegments) - Index);
+  end;
+  Result := 0;
+end;
+
+procedure TSandboxVirtualFileSystem.EnsureCreatable(
+  const ACanonicalPath: string; const ASegments: TStringArray;
+  const AMissing: Integer);
+var
+  Index: Integer;
+begin
+  if AMissing = 0 then
+    Exit;
+  { A path under a read-only one is read-only too, so checking the deepest
+    path checks every entry. }
+  EnsureWritable(ACanonicalPath);
+  EnsureNodeGrowth(AMissing);
+  for Index := Length(ASegments) - AMissing to High(ASegments) do
+    ValidateLeafName(ASegments[Index]);
+  EnsurePathLength(ACanonicalPath, 0);
+end;
+
 procedure TSandboxVirtualFileSystem.MakeDirectory(const APath: string;
   const ARecursive: Boolean);
 begin
@@ -1065,7 +1187,6 @@ var
   Next: TSandboxFsNode;
   Index: Integer;
   Time: TDateTime;
-  MissingCount: Integer;
 begin
   Result := '';
   Canonical := Normalize(APath);
@@ -1077,25 +1198,13 @@ begin
   end;
 
   Segments := SplitPath(Canonical);
-  MissingCount := 0;
-  Current := FRoot;
-  for Index := 0 to High(Segments) do
+  if ARecursive then
+    EnsureCreatable(Canonical, Segments, MissingSegments(Segments))
+  else if MissingSegments(Segments) > 0 then
   begin
-    if Current.FKind <> nkDirectory then
-      Break;
-    Next := Current.FindChild(Segments[Index]);
-    if Next = nil then
-    begin
-      MissingCount := High(Segments) - Index + 1;
-      Break;
-    end;
-    Current := Next;
-  end;
-  { A path under a read-only one is read-only too, so checking the deepest
-    path checks every directory this call would create. }
-  if MissingCount > 0 then
     EnsureWritable(Canonical);
-  EnsureNodeGrowth(MissingCount);
+    EnsureNodeGrowth(1);
+  end;
 
   Current := FRoot;
   for Index := 0 to High(Segments) do
@@ -1110,6 +1219,7 @@ begin
         raise ESandboxFsNotFound.CreateFmt(
           '%s: no such file or directory', [Canonical]);
       ValidateLeafName(Segments[Index]);
+      EnsurePathLength(Canonical, 0);
       Time := CurrentTime;
       Next := TSandboxFsNode.Create(Segments[Index], nkDirectory, Time);
       Current.AttachChild(Next, Time);
@@ -1149,6 +1259,23 @@ begin
         SubtreeNodes(ANode.FChildren[Index]);
 end;
 
+{ The length of the longest path below ANode, from ANode on. }
+function TSandboxVirtualFileSystem.SubtreePathLength(
+  const ANode: TSandboxFsNode): Integer;
+var
+  Child: TSandboxFsNode;
+  Index: Integer;
+begin
+  Result := 0;
+  if ANode.FKind = nkDirectory then
+    for Index := 0 to ANode.FChildren.Count - 1 do
+    begin
+      Child := ANode.FChildren[Index];
+      Result := Max(Result, 1 + Length(Child.FName) +
+        SubtreePathLength(Child));
+    end;
+end;
+
 function TSandboxVirtualFileSystem.SubtreeHasOpenHandles(
   const ANode: TSandboxFsNode): Boolean;
 var
@@ -1162,6 +1289,13 @@ begin
       if SubtreeHasOpenHandles(
         ANode.FChildren[Index]) then
         Exit(True);
+end;
+
+procedure TSandboxVirtualFileSystem.EnsureClosed(const ANode: TSandboxFsNode);
+begin
+  if SubtreeHasOpenHandles(ANode) then
+    raise ESandboxFsBusy.CreateFmt('%s: resource busy (open handle)',
+      [ANode.FullPath]);
 end;
 
 function TSandboxVirtualFileSystem.IsDescendantOf(const ANode,
@@ -1193,9 +1327,7 @@ begin
     not ARecursive then
     raise ESandboxFsNotEmpty.CreateFmt('%s: directory not empty',
       [Node.FullPath]);
-  if SubtreeHasOpenHandles(Node) then
-    raise ESandboxFsBusy.CreateFmt('%s: resource busy (open handle)',
-      [Node.FullPath]);
+  EnsureClosed(Node);
   FUsedBytes := FUsedBytes - SubtreeBytes(Node);
   FNodeCount := FNodeCount - SubtreeNodes(Node);
   Time := CurrentTime;
@@ -1217,9 +1349,7 @@ begin
     raise ESandboxFsInvalidPath.Create('/: cannot move the root');
   EnsureTreeWritable(SourceNode.FullPath,
     SourceNode.FKind = nkDirectory);
-  if SubtreeHasOpenHandles(SourceNode) then
-    raise ESandboxFsBusy.CreateFmt('%s: resource busy (open handle)',
-      [SourceNode.FullPath]);
+  EnsureClosed(SourceNode);
 
   DestCanonical := Normalize(ADestination);
   DestNode := LookupNode(DestCanonical);
@@ -1246,6 +1376,8 @@ begin
     raise ESandboxFsInvalidPath.CreateFmt(
       '%s: cannot move a directory into itself',
       [SourceNode.FullPath]);
+  EnsurePathLength(ChildPath(DestParent, LeafName),
+    SubtreePathLength(SourceNode));
 
   if Assigned(DestNode) then
   begin
@@ -1269,24 +1401,20 @@ function TSandboxVirtualFileSystem.CloneNodePreservingMetadata(
   const ASource: TSandboxFsNode): TSandboxFsNode;
 var
   Index: Integer;
-  Child: TSandboxFsNode;
 begin
   Result := TSandboxFsNode.Create(ASource.FName, ASource.FKind,
     ASource.FBirthTime);
-  if ASource.FKind = nkFile then
-  begin
-    Result.FSize := ASource.FSize;
-    SetLength(Result.FData, ASource.FSize);
-    if ASource.FSize > 0 then
-      System.Move(ASource.FData[0], Result.FData[0], ASource.FSize);
-  end
-  else
-    for Index := 0 to ASource.FChildren.Count - 1 do
-    begin
-      Child := CloneNodePreservingMetadata(
-        ASource.FChildren[Index]);
-      Result.AttachChild(Child, ASource.FModifiedAt);
-    end;
+  try
+    if ASource.FKind = nkFile then
+      Result.CopyContent(ASource)
+    else
+      for Index := 0 to ASource.FChildren.Count - 1 do
+        Result.AdoptChild(CloneNodePreservingMetadata(
+          ASource.FChildren[Index]), ASource.FModifiedAt);
+  except
+    Result.Free;
+    raise;
+  end;
   Result.FAccessedAt := ASource.FAccessedAt;
   Result.FModifiedAt := ASource.FModifiedAt;
   Result.FChangedAt := ASource.FChangedAt;
@@ -1297,24 +1425,20 @@ function TSandboxVirtualFileSystem.CloneNodeForCopy(
   const ASource: TSandboxFsNode; const ATime: TDateTime): TSandboxFsNode;
 var
   Index: Integer;
-  Child: TSandboxFsNode;
 begin
   ASource.FAccessedAt := ATime;
   Result := TSandboxFsNode.Create(ASource.FName, ASource.FKind, ATime);
-  if ASource.FKind = nkFile then
-  begin
-    Result.FSize := ASource.FSize;
-    SetLength(Result.FData, ASource.FSize);
-    if ASource.FSize > 0 then
-      System.Move(ASource.FData[0], Result.FData[0], ASource.FSize);
-  end
-  else
-    for Index := 0 to ASource.FChildren.Count - 1 do
-    begin
-      Child := CloneNodeForCopy(
-        ASource.FChildren[Index], ATime);
-      Result.AttachChild(Child, ATime);
-    end;
+  try
+    if ASource.FKind = nkFile then
+      Result.CopyContent(ASource)
+    else
+      for Index := 0 to ASource.FChildren.Count - 1 do
+        Result.AdoptChild(CloneNodeForCopy(ASource.FChildren[Index], ATime),
+          ATime);
+  except
+    Result.Free;
+    raise;
+  end;
 end;
 
 procedure TSandboxVirtualFileSystem.CopyPath(const ASource, ADestination: string;
@@ -1360,6 +1484,8 @@ begin
     raise ESandboxFsInvalidPath.CreateFmt(
       '%s: cannot copy a directory into itself',
       [SourceNode.FullPath]);
+  EnsurePathLength(ChildPath(DestParent, LeafName),
+    SubtreePathLength(SourceNode));
 
   ReplacedBytes := 0;
   ReplacedNodes := 0;
@@ -1377,6 +1503,10 @@ begin
         [DestNode.FullPath]);
   end;
 
+  { Before the copy is made, which a refusal to delete the file it replaces
+    would leave to nobody. }
+  if Assigned(DestNode) then
+    EnsureClosed(DestNode);
   EnsureGrowth(SubtreeBytes(SourceNode) - ReplacedBytes);
   EnsureNodeGrowth(SubtreeNodes(SourceNode) - ReplacedNodes);
   Time := CurrentTime;
@@ -1384,7 +1514,7 @@ begin
   if Assigned(DestNode) then
     DeletePath(DestNode.FullPath);
   Clone.FName := LeafName;
-  DestParent.AttachChild(Clone, Time);
+  DestParent.AdoptChild(Clone, Time);
   FUsedBytes := FUsedBytes + SubtreeBytes(Clone);
   FNodeCount := FNodeCount + SubtreeNodes(Clone);
 end;
@@ -1406,33 +1536,44 @@ begin
     Node.FChangedAt := Time;
   end
   else
-    CreateFileNode(Canonical);
+    CreateFileNode(Canonical, 0);
 end;
 
 procedure TSandboxVirtualFileSystem.WriteAllBytes(const APath: string;
   const AData: TBytes);
 var
   Handle: TSandboxFsFile;
-  Node: TSandboxFsNode;
 begin
-  Handle := Open(APath, omWrite);
+  Handle := OpenToWrite(APath, omWrite, Length(AData));
   try
     { The whole content is known, so the buffer holds exactly its bytes
-      rather than the power of two GrowFile rounds a growing file up to.
-      The quota is checked before the buffer is allocated, and the old
-      buffer is released first rather than copied into the new one. }
-    Node := Handle.FNode;
-    EnsureGrowth(Length(AData) - Node.FSize);
-    if Length(Node.FData) <> Length(AData) then
-    begin
-      Node.FData := nil;
-      SetLength(Node.FData, Length(AData));
-    end;
+      rather than the power of two GrowFile rounds a growing file up to. }
+    SetLength(Handle.FNode.FData, Length(AData));
     if Length(AData) > 0 then
       Handle.Write(AData[0], Length(AData));
   finally
     Handle.Free;
   end;
+end;
+
+procedure TSandboxVirtualFileSystem.StoreAllBytes(const APath: string;
+  const AData: TBytes);
+var
+  Canonical: string;
+  Segments: TStringArray;
+  Missing: Integer;
+begin
+  Canonical := Normalize(APath);
+  Segments := SplitPath(Canonical);
+  Missing := MissingSegments(Segments);
+  { With its directory there, WriteAllBytes checks all of it. }
+  if Missing > 1 then
+  begin
+    EnsureCreatable(Canonical, Segments, Missing);
+    EnsureGrowth(Length(AData));
+    MakeDirectory(SandboxParentPath(Canonical), True);
+  end;
+  WriteAllBytes(Canonical, AData);
 end;
 
 procedure TSandboxVirtualFileSystem.WriteAllText(const APath: string;
@@ -1441,17 +1582,24 @@ begin
   WriteAllBytes(APath, EncodeUTF8WithReplacement(AText));
 end;
 
-procedure TSandboxVirtualFileSystem.AppendAllText(const APath: string;
-  const AText: string);
+procedure TSandboxVirtualFileSystem.AppendAllBytes(const APath: string;
+  const AData: TBytes);
 var
   Handle: TSandboxFsFile;
 begin
-  Handle := Open(APath, omAppend);
+  Handle := OpenToWrite(APath, omAppend, Length(AData));
   try
-    Handle.WriteText(AText);
+    if Length(AData) > 0 then
+      Handle.Write(AData[0], Length(AData));
   finally
     Handle.Free;
   end;
+end;
+
+procedure TSandboxVirtualFileSystem.AppendAllText(const APath: string;
+  const AText: string);
+begin
+  AppendAllBytes(APath, EncodeUTF8WithReplacement(AText));
 end;
 
 function TSandboxVirtualFileSystem.ReadAllBytes(const APath: string): TBytes;
@@ -1556,6 +1704,12 @@ end;
 
 function TSandboxVirtualFileSystem.Open(const APath: string;
   const AMode: TSandboxFsOpenMode): TSandboxFsFile;
+begin
+  Result := OpenToWrite(APath, AMode, 0);
+end;
+
+function TSandboxVirtualFileSystem.OpenToWrite(const APath: string;
+  const AMode: TSandboxFsOpenMode; const ABytes: Int64): TSandboxFsFile;
 var
   Canonical: string;
   Node: TSandboxFsNode;
@@ -1574,8 +1728,12 @@ begin
     if AMode = omRead then
       raise ESandboxFsNotFound.CreateFmt('%s: no such file or directory',
         [Canonical]);
-    Node := CreateFileNode(Canonical);
-  end;
+    Node := CreateFileNode(Canonical, ABytes);
+  end
+  else if AMode = omWrite then
+    EnsureGrowth(ABytes - Node.FSize)
+  else
+    EnsureGrowth(ABytes);
 
   Result := TSandboxFsFile.Create(Self, Node, AMode);
 end;
@@ -1600,6 +1758,8 @@ begin
     begin
       FFs.FUsedBytes := FFs.FUsedBytes - FNode.FSize;
       FNode.FSize := 0;
+      { the quota counts the bytes no longer, so they are not kept either }
+      FNode.FData := nil;
       FNode.FModifiedAt := FFs.CurrentTime;
       FNode.FChangedAt := FNode.FModifiedAt;
       FPosition := 0;
@@ -1706,6 +1866,10 @@ begin
   begin
     FFs.FUsedBytes := FFs.FUsedBytes - (FNode.FSize - ASize);
     FNode.FSize := ASize;
+    { at a half and not at every cut, so that cutting a large file shorter
+      step by step does not move it each time }
+    if ASize <= Length(FNode.FData) div 2 then
+      SetLength(FNode.FData, ASize);
   end;
   if FPosition > FNode.FSize then
     FPosition := FNode.FSize;
