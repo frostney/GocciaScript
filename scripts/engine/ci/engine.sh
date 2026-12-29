@@ -244,20 +244,23 @@ for f in opt-inline-recv opt-phi-unbox opt-new-array opt-string-fold opt-exit-ba
 done
 STEP
 
-# Optimized code keeps a loop's locals in registers, and a throw has to give the handler the value each has then. It
-# did not for a loop in an inner try's handler, for a local the throwing instruction writes, for one with its first
-# value again, and after a failed guard of an inlined call (#3737). Each of the script's 16 functions, and the callee
-# `twice`, must get a region, or it would test the baseline JIT.
-step "A throw from optimized code gives the handler the value every local has then" <<'STEP'
-for mode in GOCCIA_JIT=0 GOCCIA_JIT=1 GOCCIA_JIT_HOT=1; do
-  out=$(env "$mode" GOCCIA_OPTLOG=1 build/engine/goccia scripts/engine/regress/opt-inner-handler-locals.js \
-    2> "$RUNNER_TEMP/optlog.txt") || true
-  printf '%s\n' "$out"
-  last=$(printf '%s\n' "$out" | tail -1)
-  n=$(awk '/^opt .* ok TRUE/ { print $2 }' "$RUNNER_TEMP/optlog.txt" | sort -u | wc -l)
-  printf '%s: %s, %s functions optimized\n' "$mode" "$last" "$n"
-  test "$last" = ok
-  test "$mode" = GOCCIA_JIT=0 || test "$n" -eq 17
+# Optimized code keeps a loop's locals in registers, and gives the frame the value each has where it leaves: at a
+# throw, for a handler, and at an exit, for the code that runs on. Handlers read older values (#3737), an exit wrote
+# back a register that a call had overwritten (#3853), and one at an inlined call left out a local that only a branch
+# the region had folded away reads (#3859). Each of a script's functions must get a region, or it would test the
+# baseline JIT: the number is how many do, inlined callees that get one of their own included.
+step "A throw or an exit from optimized code leaves every local the value it has then" <<'STEP'
+for script in opt-inner-handler-locals:17 opt-exit-locals:10; do
+  for mode in GOCCIA_JIT=0 GOCCIA_JIT=1 GOCCIA_JIT_HOT=1; do
+    out=$(env "$mode" GOCCIA_OPTLOG=1 build/engine/goccia "scripts/engine/regress/${script%:*}.js" \
+      2> "$RUNNER_TEMP/optlog.txt") || true
+    printf '%s\n' "$out"
+    last=$(printf '%s\n' "$out" | tail -1)
+    n=$(awk '/^opt .* ok TRUE/ { print $2 }' "$RUNNER_TEMP/optlog.txt" | sort -u | wc -l)
+    printf '%s, %s: %s, %s functions optimized\n' "${script%:*}" "$mode" "$last" "$n"
+    test "$last" = ok
+    test "$mode" = GOCCIA_JIT=0 || test "$n" -eq "${script#*:}"
+  done
 done
 STEP
 

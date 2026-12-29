@@ -372,6 +372,9 @@ var
   OTplLiveTryPC: array of Integer;   { the last OTplLiveOf's template's opTry PCs and their GCTryCover }
   OTplLiveCov: TOBoolArr;
   OWritten: array of Boolean;        { per register: an instruction of the region writes it (OElemCheckSet) }
+  OExitLive: array of QWord;         { per virtual PC past the template's code: what runs on after an exit there reads,
+                                       the inlined frames' code and the template's after the call (InlExit), or the
+                                       template's from its call on at the call's own guard and dispatch }
   OInTry: array of Boolean;          { per PC of the template: inside a try (a handler covers it, GCTryCover) }
   OInlTry: array of Boolean;         { per virtual PC: code of an inlined call in a try (its guard's and dispatch's,
                                        and its callee's, whose outermost call is) }
@@ -468,11 +471,13 @@ end;
 function OIsNum(K: Integer): Boolean; inline;
 begin Result := (K = vkInt) or (K = vkDbl); end;
 
-{ (at the template's own instructions, also what its baseline code reads from there: a failed guard runs it) }
+{ (also what the code an exit there goes on with reads: a failed guard's value can take a branch the region left out) }
 function OLiveAt(PC, R: Integer): Boolean; inline;
 begin
   Result := ((OLive[PC * OLiveW + (R shr 6)] and (QWord(1) shl (R and 63))) <> 0) or
     ((PC < OT^.CodeLen) and (R < OT^.MaxRegs) and ((OTplLive[PC * OLiveW + (R shr 6)] and (QWord(1) shl (R and 63))) <> 0)) or
+    ((PC > OT^.CodeLen) and (PC * OLiveW < Length(OExitLive)) and
+     ((OExitLive[PC * OLiveW + (R shr 6)] and (QWord(1) shl (R and 63))) <> 0)) or
     { an inlined call in a try, its guard's exit or its callee's code: what the template's handlers read (a throw
       there reaches them) }
     ((PC > OT^.CodeLen) and (R < OT^.MaxRegs) and (PC < Length(OInlTry)) and OInlTry[PC] and
@@ -1086,6 +1091,15 @@ begin
   for S := 0 to OSiteCount - 1 do
     if not OSites[S].IsNew and not OSites[S].IsFI then SiteLive[S] := OTplLiveOf(OSites[S].Tc, OSites[S].A + 1);
   SetLength(Cur, OLiveW);
+  SetLength(OExitLive, OVLen * OLiveW);
+  for PC := OT^.CodeLen + 1 to OVLen - 1 do
+  begin
+    if OVFrame[PC] < 0 then
+      for W := 0 to OLiveW - 1 do Cur[W] := OTplLive[OVPC[PC] * OLiveW + W]
+    else if not InlExit(PC) then
+      for W := 0 to OLiveW - 1 do Cur[W] := not QWord(0);
+    for W := 0 to OLiveW - 1 do OExitLive[PC * OLiveW + W] := Cur[W];
+  end;
   SetLength(BOut, OBCount * OLiveW);
   SetLength(BWalked, OBCount);
   for B := 0 to OBCount - 1 do BWalked[B] := False;
@@ -4545,9 +4559,9 @@ var Pos, K, B, J, N, S, P, W, NW, Ph, F, NClob: Integer; Changed, Cross: Boolean
     begin
       M := OB[B].Nodes[T];
       ClrB(Cur, M);
-      if not OHasNodeX(ON[M].Op) then Continue;
-      Mark(ON[M].X);
+      if OHasNodeX(ON[M].Op) then Mark(ON[M].X);
       if OHasNodeY(M) then Mark(ON[M].Y);
+      { (a node without operands too: an embedded instruction reads its flushed values and its frame state) }
       if ON[M].FS >= 0 then
         for Q := ON[M].FS to ON[M].FS + ON[M].FSN - 1 do Mark(OFS[Q].Node);
       if ON[M].Op = onEmbed then
