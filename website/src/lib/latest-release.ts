@@ -1,3 +1,4 @@
+import { unstable_cache } from "next/cache";
 import manifest from "@/generated/vendor-manifest.json";
 import {
   fetchLatestRelease,
@@ -25,19 +26,21 @@ export function builtInRelease({
   };
 }
 
-/** How long a page waits for GitHub. The limit is not a signal of the request,
- *  since Next.js drops that one when it renews a stored answer. */
-const LOOKUP_LIMIT_MS = 3000;
+// A failed read throws out of the cached function: the last good answer is then
+// served until a read succeeds.
+const loadLatestRelease = unstable_cache(
+  fetchLatestRelease,
+  // A change to what is kept needs a new version.
+  ["latest-release", "1"],
+  { revalidate: 1800 },
+);
 
 /** The latest release, with what its notes put first. */
-export async function latestRelease(
-  limitMs = LOOKUP_LIMIT_MS,
-): Promise<ReleaseInfo | null> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const limit = new Promise<null>((resolve) => {
-    timer = setTimeout(resolve, limitMs, null);
-  });
-  const release = await Promise.race([fetchLatestRelease(), limit]);
-  clearTimeout(timer);
-  return release ?? builtInRelease(manifest as VendorManifest);
+export async function latestRelease(): Promise<ReleaseInfo | null> {
+  try {
+    return await loadLatestRelease();
+  } catch (error) {
+    console.error("No latest release from GitHub:", error);
+    return builtInRelease(manifest as VendorManifest);
+  }
 }

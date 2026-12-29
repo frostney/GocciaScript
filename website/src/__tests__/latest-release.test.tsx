@@ -89,12 +89,39 @@ test("a release has its year in another year, and its status before 1.0", () => 
 });
 
 test("a page does not wait for a GitHub that never answers", async () => {
-  const fetched = spyOn(globalThis, "fetch").mockReturnValue(
-    new Promise<Response>(() => {}),
+  const timeout = spyOn(AbortSignal, "timeout").mockReturnValue(
+    AbortSignal.abort(),
   );
-  const release = await latestRelease(1);
+  const fetched = spyOn(globalThis, "fetch").mockImplementation(
+    ((_url: string, { signal, cache }: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        // Next.js drops the signal of a request that it stores itself.
+        if (signal?.aborted && cache === "no-store") reject(signal.reason);
+      })) as typeof fetch,
+  );
+  await expect(fetchLatestRelease()).rejects.toThrow();
   fetched.mockRestore();
-  expect(release).toEqual(builtInRelease(manifest as VendorManifest));
+  timeout.mockRestore();
+});
+
+test("a failed answer is not kept: it throws out of the cached function", async () => {
+  for (const response of [
+    new Response("", { status: 503 }),
+    Response.json({ message: "Not Found" }),
+  ]) {
+    const fetched = spyOn(globalThis, "fetch").mockResolvedValue(response);
+    await expect(fetchLatestRelease()).rejects.toThrow();
+    fetched.mockRestore();
+  }
+});
+
+test("a page without the latest release has the one the site was built with", async () => {
+  // The cache works only inside Next.js, so here every read fails.
+  const logged = spyOn(console, "error").mockImplementation(() => {});
+  expect(await latestRelease()).toEqual(
+    builtInRelease(manifest as VendorManifest),
+  );
+  logged.mockRestore();
 });
 
 test("without GitHub, the site names the release it was built with", () => {
