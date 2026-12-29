@@ -236,34 +236,44 @@ STEP
 # string comparisons fold only when every way into their block agrees (#2578), an exit into the baseline
 # gives its code back the inline caches it keeps in r14, and ** runs as the baseline's code inside a region
 # (objects, BigInts, a TypeError), and a loop's region ends at the loops outside its nest (rebuilt after a
-# deopt); each script warms its code up, then gives it the values that fail those checks (or fills the
-# nursery), at the default threshold and with every function compiled at once.
+# deopt), an exit of an embedded call makes no removed object over the call's operands (#3863), a property read
+# reuses only a value of the kind the code after it expects, and a number reused or forwarded where that code
+# checks an object is in the register it checks, and is checked where that code reads a number of another kind
+# (#3864, #3866, #3867); each script warms its code up, then gives it the values that fail those checks (or fills
+# the nursery), at the default threshold and with every function compiled at once, and with the JIT off for the
+# results the script expects.
 step "Optimized code's speculations and folds hold for the values that defeat them" <<'STEP'
 for f in opt-inline-recv opt-phi-unbox opt-new-array opt-string-fold opt-exit-baseline-ics opt-pow-embed \
-  opt-region-loop-nest; do
-  for hot in "" 1; do
-    out=$(GOCCIA_JIT_HOT=$hot build/engine/goccia scripts/engine/regress/$f.js 2>&1) || true
-    printf '%s (GOCCIA_JIT_HOT=%s): %s\n' "$f" "$hot" "$(printf '%s\n' "$out" | tail -1)"
+  opt-region-loop-nest opt-embed-virtual opt-get-reuse-kind opt-number-receiver opt-forwarded-kind; do
+  for mode in GOCCIA_JIT=0 GOCCIA_JIT_HOT= GOCCIA_JIT_HOT=1; do
+    out=$(env "$mode" build/engine/goccia scripts/engine/regress/$f.js 2>&1) || true
+    printf '%s (%s): %s\n' "$f" "$mode" "$(printf '%s\n' "$out" | tail -1)"
     test "$(printf '%s\n' "$out" | tail -1)" = ok || { printf '%s\n' "$out"; exit 1; }
   done
 done
 STEP
 
-# Optimized code keeps a loop's locals in registers, and a throw has to give the handler the value each has then. It
-# did not for a loop in an inner try's handler, for a local the throwing instruction writes, for one with its first
-# value again, and after a failed guard of an inlined call (#3737). Each of the script's 16 functions, and the callee
-# `twice`, must get a region, or it would test the baseline JIT.
-step "A throw from optimized code gives the handler the value every local has then" <<'STEP'
-for mode in GOCCIA_JIT=0 GOCCIA_JIT=1 GOCCIA_JIT_HOT=1; do
-  out=$(env "$mode" GOCCIA_OPTLOG=1 build/engine/goccia scripts/engine/regress/opt-inner-handler-locals.js \
-    2> "$RUNNER_TEMP/optlog.txt") || true
-  printf '%s\n' "$out"
-  last=$(printf '%s\n' "$out" | tail -1)
-  n=$(awk '/^opt .* ok TRUE/ { print $2 }' "$RUNNER_TEMP/optlog.txt" | sort -u | wc -l)
-  printf '%s: %s, %s functions optimized\n' "$mode" "$last" "$n"
-  test "$last" = ok
-  test "$mode" = GOCCIA_JIT=0 || test "$n" -eq 17
+# Optimized code keeps a loop's locals in registers, and gives the frame the value each has where it leaves: at a
+# throw, for a handler, and at an exit, for the code that runs on. Handlers read older values (#3737), an exit wrote
+# back a register that a call had overwritten (#3853), and one at an inlined call left out a local that only a branch
+# the region had folded away reads (#3859). Each of a script's functions must get a region, or it would test the
+# baseline JIT: the number is how many do, inlined callees that get one of their own included.
+step "A throw or an exit from optimized code leaves every local the value it has then" <<'STEP'
+for script in opt-inner-handler-locals:17 opt-exit-locals:12; do
+  for mode in GOCCIA_JIT=0 GOCCIA_JIT=1 GOCCIA_JIT_HOT=1; do
+    out=$(env "$mode" GOCCIA_OPTLOG=1 build/engine/goccia "scripts/engine/regress/${script%:*}.js" \
+      2> "$RUNNER_TEMP/optlog.txt") || true
+    printf '%s\n' "$out"
+    last=$(printf '%s\n' "$out" | tail -1)
+    n=$(awk '/^opt .* ok TRUE/ { print $2 }' "$RUNNER_TEMP/optlog.txt" | sort -u | wc -l)
+    printf '%s, %s: %s, %s functions optimized\n' "${script%:*}" "$mode" "$last" "$n"
+    test "$last" = ok
+    test "$mode" = GOCCIA_JIT=0 || test "$n" -eq "${script#*:}"
+  done
 done
+# (opt-exit-locals' last log) an exit that wrote back more than is read kept this function's object from being removed
+grep '^virt staysVirtual ' "$RUNNER_TEMP/optlog.txt"
+if grep '^virt staysVirtual ' "$RUNNER_TEMP/optlog.txt" | grep -v ' allocs 1 virtual 1 '; then exit 1; fi
 STEP
 
 # Compiled code called a compiled function inline without the interpreter's realm switch, so another realm's
