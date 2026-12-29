@@ -307,6 +307,22 @@ begin
     'fetch("https://api.example.com/").then((r) => r.text()).then((text) => { got = text; });');
   Check(R.Ok, 'a fetch after a wait that nothing awaits: ' + string(R.ErrorMessage));
   Expect(AHost.Ask('got'), 'answered', 'a fetch after a wait that nothing awaits');
+  { nor is the answer held up once no wait is left: the fastest of twenty, as one alone may be late on a busy machine }
+  R := AHost.Run('globalThis.got = 1000; for (const _ of Array(20).keys()) {' +
+    'await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1).value; const start = performance.now();' +
+    'await fetch("https://api.example.com/"); got = Math.min(got, performance.now() - start); }');
+  Check(R.Ok, 'the time to an answer after a wait: ' + string(R.ErrorMessage));
+  Expect(AHost.Ask('got < 25 ? "at once" : got'), 'at once', 'the time to an answer after a wait');
+  { requests that follow each other do not hold up the wait that ends them, whether they start before or after one }
+  AHost.Engine.TimeoutMs := 60000;
+  R := AHost.Run('const cell = new Int32Array(new SharedArrayBuffer(4)); globalThis.got = "";' +
+    'const wait = (ms) => Atomics.waitAsync(cell, 0, 0, ms).value; const ask = async (state) => {' +
+    'for (const _ of Array(1e9).keys()) { if (state.over) break; await fetch("https://api.example.com/"); } };' +
+    'for (const first of [false, true]) { if (first) await wait(1); const state = { over: false };' +
+    'const asked = ask(state); await wait(50); state.over = true; await asked; got += "ended "; }');
+  AHost.Engine.TimeoutMs := 0;
+  Check(R.Ok, 'requests until a wait ends: ' + string(R.ErrorMessage));
+  Expect(AHost.Ask('got'), 'ended ended ', 'requests until a wait ends');
 end;
 
 { a handler that never answers: what its signal is told, and when }

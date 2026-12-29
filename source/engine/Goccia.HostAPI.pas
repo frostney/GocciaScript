@@ -6194,9 +6194,15 @@ begin
       Continue;
     end;
     { a fetch handler answers with the engine's own timers and promise callbacks, so nothing waits for its requests here
-      (Goccia.FetchHandler): what is ready of them goes on, and the loop with it }
+      (Goccia.FetchHandler): what is ready of them goes on, and the loop with it. The waits that fell due settle first,
+      as the answers may start requests for as long as a wait lasts }
     if FetchWaitsInside and FetchReady(Due) then
     begin
+      if AsyncWaitsPending then
+      begin
+        PumpAsyncWaits;
+        if not Checkpoint then Exit(False);
+      end;
       if not FetchPump(True, GetTickMilliseconds) then Exit(False);
       Continue;
     end;
@@ -6218,7 +6224,7 @@ begin
     begin
       PumpAsyncWaits;
       if not Checkpoint then Exit(False);
-      if FetchTaskPending or EmbedderWorkPending or not AsyncWaitsAndFetchesPending then Continue;
+      if FetchTaskPending or EmbedderWorkPending or LateArrived or not AsyncWaitsAndFetchesPending then Continue;
       Due := NextAsyncDeadline;
       Cap := GetTickMilliseconds + 50;
       if Due > Cap then Due := Cap;

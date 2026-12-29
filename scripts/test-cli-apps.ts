@@ -26335,6 +26335,7 @@ await section("Runner: the idle wait for an Atomics.waitAsync timeout neither de
     "console.log('child ok ' + child.ok);",
     "console.log('waiter ' + (await waited));",
   ].join("\n");
+  const tmp = makeTmp();
   const failures: string[] = [];
   try {
     for (const [name, files, expected] of [
@@ -26351,8 +26352,19 @@ await section("Runner: the idle wait for an Atomics.waitAsync timeout neither de
       else if (JSON.stringify(lines) !== JSON.stringify(expected))
         failures.push(`${label}: should print ${JSON.stringify(expected)}, got ${JSON.stringify(lines)}`);
     }
+    // The test runner waits in loops of its own.
+    const suite = join(tmp, "steps.test.js");
+    writeFileSync(suite, `test("steps", async () => {\n${fetchInSteps}\nexpect(status).toBe(200);\n});\n`);
+    const command = [resolve(TESTRUNNER), suite, "-P", "--allow-net=127.0.0.1", "--no-progress"];
+    const tests = Bun.spawn(command, { stdout: "pipe", stderr: "pipe", timeout: 20_000 });
+    const [stdout, stderr] = await Promise.all([new Response(tests.stdout).text(), new Response(tests.stderr).text()]);
+    await tests.exited;
+    recordSpawned(command, tests, stdout, stderr);
+    if (tests.exitCode !== 0)
+      failures.push(`test runner, fetch between waiters: should exit 0, got ${tests.exitCode}:\n${stdout}${stderr}`);
   } finally {
     server.stop(true);
+    clean(tmp);
   }
   if (failures.length > 0)
     throw new Error(`${failures.length} case(s) failed:\n${failures.join("\n")}`);
