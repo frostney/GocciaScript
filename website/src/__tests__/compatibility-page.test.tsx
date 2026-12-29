@@ -171,7 +171,7 @@ describe("compatibility page", () => {
       </AppRouterContext>,
     );
 
-  test("leads with the count, each area, and what is not covered", () => {
+  test("leads with the count and each area", () => {
     const html = page();
     expect(html).toContain("100 of 100 tests of test262 pass</h1>");
     expect(html).toContain("Latest run: 23 December.");
@@ -181,8 +181,6 @@ describe("compatibility page", () => {
       html.indexOf(">Annex B</h3>"),
     );
     expect(html).toContain("40 of 40 tests<");
-    expect(html).toContain("What the count does not tell you</h2>");
-    expect(html).toContain('href="/docs/language-tables#tc39-proposals"');
     expect(html).toContain(
       "Counted as runs, 100 of 100 non-strict and 100 of 100 strict runs pass.",
     );
@@ -267,13 +265,12 @@ describe("compatibility page", () => {
     }
   });
 
-  test("says why there is nothing to show, and still what is not covered", () => {
+  test("says why there is nothing to show", () => {
     const html = page({
       data: createTest262DashboardFallback("error", "Failed to read: 503"),
     });
     expect(html).toContain("test262, JavaScript&#x27;s own test suite</h1>");
     expect(html).toContain("Failed to read: 503");
-    expect(html).toContain("What the count does not tell you");
     expect(html).not.toContain("Over time");
     expect(html).not.toContain("undefined");
   });

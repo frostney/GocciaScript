@@ -18,7 +18,9 @@
 //   redirect that leaves the origin drops Authorization, Cookie and
 //   Proxy-Authorization, twenty redirects are followed and a twenty-first is
 //   refused, and a redirect to another scheme is refused;
-// - without the device, fetch() fails without connecting, as before.
+// - without the device, fetch() fails without connecting, as before;
+// - .invalid and localhost names, a trailing dot included, get the same
+//   answer with the device and without it.
 //
 //   node scripts/check-wasm-fetch.js <GocciaRunner module>
 //
@@ -312,6 +314,28 @@ async function checkFetch(runner, options = []) {
       `ok TypeError Failed to connect to host: 127.0.0.1 (this build has no network sockets)`,
     ]);
     console.log(`${runner}: without the device, fetch() fails without connecting`);
+
+    // hosts whose answer needs no lookup get it with the device and without: RFC 6761's names, a trailing dot included
+    const known = path.join(dir, 'known.js');
+    const knownUrls = ['http://never.invalid/', 'http://never.invalid./', `http://localhost:${server.port}/ok`,
+      `http://localhost.:${server.port}/ok`];
+    fs.writeFileSync(known, [
+      `for (const url of ${JSON.stringify(knownUrls)}) {`,
+      '  try { console.log(url, (await fetch(url)).status); }',
+      '  catch (e) { console.log(url, e.name, e.message); }',
+      '}',
+      '',
+    ].join('\n'));
+    for (const [host, deviceOptions] of [['with the device', ['--fetch-device']], ['without the device', []]]) {
+      const answers = await runModule(runner, dir, deviceOptions, ['--allow-net=never.invalid,localhost', known]);
+      expectLines(`names known without a lookup, ${host}`, answers.output, [
+        `${knownUrls[0]} TypeError Failed to resolve host: never.invalid (an .invalid name never resolves)`,
+        `${knownUrls[1]} TypeError Failed to resolve host: never.invalid. (an .invalid name never resolves)`,
+        `${knownUrls[2]} PermissionDenied net: localhost:${server.port}`,
+        `${knownUrls[3]} PermissionDenied net: localhost.:${server.port}`,
+      ]);
+    }
+    console.log(`${runner}: .invalid and localhost names are answered alike with and without the device`);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
     await server.close();

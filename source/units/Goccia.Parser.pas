@@ -29539,7 +29539,7 @@ begin
     end;
   end;
 
-  { the conversion's time grows with the square of the digit count: it looks at the run's limits as it goes }
+  { a long literal takes a while: the conversion looks at the run's limits as it goes }
   Result := TBigInteger.FromDecimalString(ALexeme, @CheckCompileLimitsNow).ToString;
 end;
 
@@ -29566,7 +29566,7 @@ begin
     end;
   end;
 
-  { the conversion's time grows with the square of the digit count: it looks at the run's limits as it goes }
+  { a long literal takes a while: the conversion looks at the run's limits as it goes }
   Result := TBigInteger.FromDecimalString(ALexeme, @CheckCompileLimitsNow);
 end;
 

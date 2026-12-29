@@ -12,12 +12,7 @@ import {
   TextLink,
 } from "@/components/page-section";
 import { TrendChart } from "@/components/trend-chart";
-import {
-  compatibilityReading,
-  modesReading,
-  NOT_COVERED,
-  NOT_COVERED_TITLE,
-} from "@/lib/compatibility-text";
+import { compatibilityReading, modesReading } from "@/lib/compatibility-text";
 import {
   type Area,
   areaName,
@@ -95,23 +90,6 @@ export function Compatibility({
               ))}
             </Grid>
           )}
-        </VStack>
-      </PageSection>
-
-      <PageSection>
-        <VStack gap={8}>
-          <Heading level={2} type="display-3" textWrap="balance">
-            {NOT_COVERED_TITLE}
-          </Heading>
-          <Grid columns={{ minWidth: 300, max: 2 }} columnGap={10} rowGap={8}>
-            {NOT_COVERED.map(({ title, text, link }) => (
-              <VStack key={title} gap={2} hAlign="start">
-                <Heading level={3}>{title}</Heading>
-                <Prose>{text}</Prose>
-                <TextLink href={link.href}>{link.label}</TextLink>
-              </VStack>
-            ))}
-          </Grid>
         </VStack>
       </PageSection>
 

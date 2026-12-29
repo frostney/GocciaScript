@@ -29,17 +29,16 @@ type
     function Now: TDateTime; override;
   end;
 
-  { A sandbox clock that, once armed, replaces a host file with a FIFO the
-    first time the sandbox asks it the time: a copy of a file into a new
-    sandbox directory asks when it makes the directory, after copy-in has
-    judged the file by its name and before it opens it. }
-  TSwapToFifoClock = class(TSandboxFsClock)
+  { Replaces a host file with a FIFO the first time the sandbox reports a path
+    that leaves its root: copy-in works out where the file goes after it judged
+    the file by its name and before it opens it. }
+  TSwapToFifo = class
   private
     FPath: string;
-    FArmed: Boolean;
+    FSwapped: Boolean;
   public
-    procedure Arm(const APath: string);
-    function Now: TDateTime; override;
+    constructor Create(const APath: string);
+    procedure Clamped(const APath, ABase, ACanonicalPath: string);
   end;
 
   {$IF DEFINED(UNIX) OR DEFINED(MSWINDOWS)}
@@ -587,24 +586,22 @@ begin
 end;
 {$ENDIF}
 
-procedure TSwapToFifoClock.Arm(const APath: string);
+constructor TSwapToFifo.Create(const APath: string);
 begin
+  inherited Create;
   FPath := APath;
-  FArmed := True;
 end;
 
-function TSwapToFifoClock.Now: TDateTime;
+procedure TSwapToFifo.Clamped(const APath, ABase, ACanonicalPath: string);
 begin
-  if FArmed then
-  begin
-    FArmed := False;
-    {$IFDEF UNIX}
-    if not DeleteFile(FPath) or
-       (FpMkfifo(PAnsiChar(AnsiString(FPath)), FIFO_MODE) <> 0) then
-      raise Exception.Create('could not swap ' + FPath + ' for a FIFO');
-    {$ENDIF}
-  end;
-  Result := SysUtils.Now;
+  if FSwapped then
+    Exit;
+  FSwapped := True;
+  {$IFDEF UNIX}
+  if not DeleteFile(FPath) or
+     (FpMkfifo(PAnsiChar(AnsiString(FPath)), FIFO_MODE) <> 0) then
+    raise Exception.Create('could not swap ' + FPath + ' for a FIFO');
+  {$ENDIF}
 end;
 
 { The refusal AInputs gives for copying AInput to ASandboxPath, under a
@@ -677,28 +674,24 @@ end;
 procedure TSandboxHostInputsTests.TestFifoSwappedInAfterTheNameCheckRejected;
 {$IFDEF UNIX}
 var
-  Clock: TSwapToFifoClock;
-  Fs: TSandboxVirtualFileSystem;
-  Inputs: TSandboxHostInputs;
+  Swap: TSwapToFifo;
 {$ENDIF}
 begin
   {$IFDEF UNIX}
   { The read checks what it opened, so the swap gets the same refusal as a
-    FIFO the name check saw, and nothing waits on it. }
+    FIFO the name check saw, and nothing waits on it or is made for it. }
   WriteHostFile('later.txt', 'regular when checked');
-  Clock := TSwapToFifoClock.Create;
-  Fs := TSandboxVirtualFileSystem.Create(SWAP_TEST_QUOTA_BYTES, Clock);
-  Inputs := TSandboxHostInputs.Create(Fs);
+  Swap := TSwapToFifo.Create(HostPath('later.txt'));
   try
-    Clock.Arm(HostPath('later.txt'));
-    Expect<string>(SpecialFileError(Inputs, HostPath('later.txt'),
-      '/sub/later.txt')).ToBe(SPECIAL_FILE_REFUSAL +
+    FFs.RootClampCallback := Swap.Clamped;
+    Expect<string>(SpecialFileError(FInputs, HostPath('later.txt'),
+      '/../sub/later.txt')).ToBe(SPECIAL_FILE_REFUSAL +
       HostPath('later.txt'));
-    Expect<Boolean>(Fs.IsFile('/sub/later.txt')).ToBe(False);
+    Expect<Boolean>(Swap.FSwapped).ToBe(True);
+    Expect<Boolean>(FFs.Exists('/sub')).ToBe(False);
   finally
-    Inputs.Free;
-    Fs.Free;
-    Clock.Free;
+    FFs.RootClampCallback := nil;
+    Swap.Free;
   end;
   {$ENDIF}
 end;
