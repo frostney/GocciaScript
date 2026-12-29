@@ -30,13 +30,13 @@ This refines [ADR 0394](0394-a-collection-keeps-only-the-registers-a-frame-still
   leaves such a register out while the instruction runs. The row still names it when the instruction reads it, when a
   handler that covers the instruction reads it, when it is one of the registers that always count as read, and, for an
   iterator's step, when it is read where a finished iterator jumps to: that step writes no item.
-- **Marked:** arithmetic, comparison and conversion (a property key's included), `in`, `instanceof` and `delete`,
-  property, element, private, `super`, `with`, import binding and global reads, a method read's function (not its
+- **Marked:** arithmetic, comparison and conversion (a property key's included), `!`, `typeof`, `in`, `instanceof` and
+  `delete`, property, element, private, `super`, `with`, import binding and global reads, a method read's function (not its
   receiver, which it writes first), object, array, closure and regular expression literals, a private name's creation,
   `import()` and `import.meta`, the intrinsics, a `for…of` or `for…in` head and the step of a synchronous iterator or an
   asynchronous iterator's `next` call.
 - **Not marked:** calls, whose registers are the callee's; `await`, `yield` and `yield*`, which a resumption writes; an
-  asynchronous iterator's head; and the instructions that write only sometimes, the read of a compound assignment to a
+  asynchronous iterator's head; and most instructions that write only sometimes, the read of a compound assignment to a
   `super` property among them. A write of a value that takes no allocation needs no mark.
 - **A frame that goes on from the instruction its PC names allocates no cell before that instruction does.** The row
   then leaves out what the instruction before it has just written. Entering and leaving compiled code or a region, a

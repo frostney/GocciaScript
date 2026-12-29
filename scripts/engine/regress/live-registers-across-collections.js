@@ -199,6 +199,9 @@ function viaReads(i) {
     fresh(78);
     const measured = sized.length;
     fresh(89);
+    const kind = typeof globalMade;
+    fresh(92);
+    if (kind !== "object") return -1;
     total += part.n + computed.n + answered.n + read.n + whole.method() + measured.n;
     with (whole) {
       const scoped = part;
@@ -235,9 +238,14 @@ function viaOperators(i) {
     fresh(87);
     const extended = text + 1;
     fresh(88);
+    let raised = product - total;
+    fresh(90);
+    const next = ++raised;
+    fresh(91);
     sum += Number(negated + product + total + quotient);
     if (joined !== text + k || filled !== "s" + i + "-" + k || mixed !== k + "text" + i) return -1;
     if (rest !== BigInt(((3 * i) % 5) ** 2) || bits !== BigInt((2 * i) | 1)) return -2;
+    if (raised !== BigInt(1 - i) || next !== raised) return -4;
     if (masked !== BigInt(~(i & 7) ^ 1) || extended !== "text" + i + "1") return -3;
   }
   return sum;
