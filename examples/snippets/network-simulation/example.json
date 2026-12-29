@@ -1,6 +1,6 @@
 {
   "title": "Network simulation",
-  "text": "A test of 5,000 worlds, each with its own slow packets and slow bank. In world 1431 a customer pays twice, and the same seed shows how, line by line. With one await moved, nobody does.",
+  "text": "A test of 5,000 worlds, each with its own slow packets and slow bank. In world 1431 a customer pays twice, and the same seed shows how, line by line. Once the service remembers a charge before the bank has answered, nobody does.",
   "files": ["payments.ts", "payments-fixed.ts", "simulation.test.ts", "world.ts", "checkout.ts"],
   "runs": [
     {

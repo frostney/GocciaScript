@@ -14,4 +14,6 @@ const refund = async (orderId: string) => {
   await step("confirm", () => sendMail(order.customer, `€${order.total} is on its way. Reference ${reference}.`));
 };
 
-refund("A-1042");
+// Caught, so that the run ends well: a run that fails does not write the journal
+// to disk. The step that failed is not in it, and the next run tries it again.
+refund("A-1042").catch((error) => console.log(`stopped: ${error.message}`));

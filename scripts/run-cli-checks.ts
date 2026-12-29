@@ -4,7 +4,8 @@
  *
  * Runs the CLI behaviour checks the workflows' `cli` jobs run, several at a
  * time. Each check is its own process with its own temporary directories and
- * ephemeral ports, so they do not share state. A check's output is printed
+ * ephemeral ports, so they do not share state. Only test-examples.ts has fixed
+ * ports, those of the example servers. A check's output is printed
  * whole once it finishes, and the run fails when any check fails.
  *
  * Usage: bun run scripts/run-cli-checks.ts [--jobs=N] [name ...]

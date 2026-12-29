@@ -15,6 +15,7 @@ import {
 import { SnippetFiles } from "@/components/snippet-files";
 import { outputText, type Run, type ShownExample } from "@/lib/example-folders";
 import {
+  INSTALL_LINK,
   SECOND_TERMINAL,
   SNIPPETS,
   SNIPPETS_INTRO,
@@ -80,6 +81,7 @@ export function Snippets() {
             <VStack maxWidth="38rem">
               <Prose>{SNIPPETS_INTRO}</Prose>
             </VStack>
+            <TextLink href={INSTALL_LINK.href}>{INSTALL_LINK.label}</TextLink>
           </VStack>
           <Grid columns={{ minWidth: 220, max: 3 }} gap={3}>
             {SNIPPETS.map(({ id, title }) => (

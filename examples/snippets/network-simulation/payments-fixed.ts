@@ -6,6 +6,7 @@ export const createPayments = (chargeCard) => {
     if (receipts.has(order)) return receipts.get(order);
     const receipt = chargeCard(order);
     receipts.set(order, receipt);
+    receipt.catch(() => receipts.delete(order)); // A charge that failed may be tried again.
     return receipt;
   };
 };

@@ -2,29 +2,32 @@
 // esm.sh, which serves npm as modules, and stay in memory: nothing is installed.
 import fs from "fs";
 
-const CDN = "https://esm.sh";
-const IMPORTED_PATH = /(?:from|import)\s*"(\.{0,2}\/[^"]+)"/g;
+const CDN = "https://esm.sh/";
+const NPM_IMPORT = /"npm:([^"]+)"/g;
+const PACKAGE_IMPORT = /(?<=(?:from|import)\s*)"(\.{0,2}\/[^"]+)"/g;
 
-// A module gets the path here that it has on esm.sh, so that the packages'
-// own imports find each other without a change.
-const download = async (path: string) => {
-  if (fs.existsSync(path)) return;
-  fs.mkdirSync(path.replace(/[^/]*$/, ""), { recursive: true });
-  fs.writeFileSync(path, ""); // Taken: a second import does not download it again.
+// One file name for each address: on esm.sh, /zod@4.1.0 is a module and a folder of others.
+const fileOf = (url: URL) => `/npm/${url.pathname.slice(1).replaceAll("/", "+")}`;
 
-  const response = await fetch(CDN + path);
-  if (!response.ok) throw new Error(`${response.status} for ${response.url}`);
-  const source = await response.text();
-  fs.writeFileSync(path, source);
-  await downloadImports(source, response.url);
+const download = async (url: URL) => {
+  const file = fileOf(url);
+  if (fs.existsSync(file)) return;
+  fs.writeFileSync(file, ""); // Taken: a second import does not download it again.
+
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`${response.status} for ${url}`);
+  fs.writeFileSync(file, await withFiles(await response.text(), PACKAGE_IMPORT, response.url));
 };
 
-const downloadImports = (source: string, url: string) =>
-  Promise.all([...source.matchAll(IMPORTED_PATH)].map(([, path]) => download(new URL(path, url).pathname)));
+// Downloads what `source` imports, and gives the source that imports the files.
+const withFiles = async (source: string, imports: RegExp, base: string) => {
+  const urls = [...source.matchAll(imports)].map(([, path]) => new URL(path, base));
+  await Promise.all(urls.map(download));
+  return source.replace(imports, (_, path) => `"${fileOf(new URL(path, base))}"`);
+};
 
+fs.mkdirSync("/npm");
 for (const file of fs.globSync("/src/**/*.ts")) {
-  const source = fs.readFileSync(file, "utf8").replaceAll('"npm:', '"/');
-  fs.writeFileSync(file, source);
-  await downloadImports(source, CDN + file);
+  fs.writeFileSync(file, await withFiles(fs.readFileSync(file, "utf8"), NPM_IMPORT, CDN));
 }
 await import("/src/booking.ts");

@@ -7,7 +7,11 @@ export const SNIPPETS_TITLE = "Snippets";
 export const SNIPPETS_INTRO =
   "Small programs to copy and change. Each is a folder that runs with GocciaScript 0.23.0 or later. The runner's own lines, such as the time a script took, are left out here.";
 export const SNIPPETS_DESCRIPTION =
-  "Nine small programs for GocciaScript, each with its source, its command and its output: a site generator, a web server, a WebSocket chat, durable steps and more.";
+  "Small programs for GocciaScript, each with its source, its command and its output: a site generator, a web server, a WebSocket chat, durable steps and more.";
+export const INSTALL_LINK = {
+  href: "/installation",
+  label: "Install GocciaScript",
+};
 export const SOURCE_LABEL = "The folder on GitHub";
 export const SECOND_TERMINAL = "In a second terminal, while it runs:";
 

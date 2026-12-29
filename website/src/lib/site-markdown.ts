@@ -104,6 +104,7 @@ import {
 } from "@/lib/sandbox";
 import { SITE_DESCRIPTION } from "@/lib/site-url";
 import {
+  INSTALL_LINK,
   SECOND_TERMINAL,
   SNIPPETS,
   SNIPPETS_DESCRIPTION,
@@ -723,6 +724,8 @@ function snippetsMarkdown(): string {
     `# ${SNIPPETS_TITLE}`,
     "",
     SNIPPETS_INTRO,
+    "",
+    link(INSTALL_LINK),
     "",
     ...SNIPPETS.flatMap((snippet) => [
       `## ${snippet.title}`,

@@ -1,6 +1,6 @@
 import fs from "fs";
 import * as YAML from "goccia:yaml";
-import { createElement } from "./html.ts";
+import { createElement, Html } from "./html.ts";
 import { markdown } from "./markdown.tsx";
 import { language, title as siteTitle } from "./site.toml";
 
@@ -19,7 +19,7 @@ const Page = ({ title, children }) => (
     <head>
       <meta charset="utf-8" />
       <title>{title}</title>
-      <style>{"body { font: 18px/1.6 Georgia; max-width: 36rem; margin: auto }"}</style>
+      <style>{new Html("body { font: 18px/1.6 Georgia; max-width: 36rem; margin: auto }")}</style>
     </head>
     <body>
       <header><a href="index.html">{siteTitle}</a></header>

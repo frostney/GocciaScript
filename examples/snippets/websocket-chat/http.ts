@@ -2,7 +2,7 @@
 import { listen } from "./tcp.ts";
 
 const HEAD_END = "\r\n\r\n";
-const latin1 = new TextDecoder("latin1");
+const toText = (bytes: Uint8Array) => String.fromCharCode(...bytes);
 const toBytes = (text: string) => Uint8Array.from(text, (character) => character.charCodeAt(0));
 
 // The engine has Response, and no Request: this is one, with the same methods to read the body.
@@ -50,7 +50,7 @@ const writeResponse = async (socket, response) => {
 const answer = async (socket, handler) => {
   let input = "";
   for await (const chunk of socket) {
-    input += latin1.decode(chunk);
+    input += toText(chunk);
     let next;
     while ((next = readRequest(input))) {
       input = input.slice(next.end);

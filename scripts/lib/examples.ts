@@ -48,7 +48,9 @@ export type ExampleFolder = Example & { folder: string };
 type Kind = (value: unknown) => boolean;
 const isText: Kind = (value) => typeof value === "string" && value !== "";
 const isNumber: Kind = (value) => typeof value === "number";
+const isSystem: Kind = (value) => value === "darwin" || value === "linux" || value === "win32";
 const listOf = (kind: Kind): Kind => (value) => Array.isArray(value) && value.every(kind);
+const someOf = (kind: Kind): Kind => (value) => listOf(kind)(value) && (value as unknown[]).length > 0;
 const isLine: Kind = (value) =>
   typeof value === "string" || (typeof value === "object" && value !== null && hasShape(value, { varies: isText }));
 
@@ -60,12 +62,14 @@ const hasShape = (value: unknown, needed: Record<string, Kind>, optional: Record
     Object.entries(value).every(([key, one]) => Object.hasOwn(kinds, key) && kinds[key](one));
 };
 const isRun: Kind = (value) =>
-  hasShape(value, { command: isText, output: listOf(isLine) }, { errors: listOf(isLine), exitCode: isNumber, meanwhile: listOf(isRun) });
+  hasShape(value, { command: isText, output: listOf(isLine) }, { errors: listOf(isLine), exitCode: isNumber }) ||
+  // A program that runs until it is stopped has no exit code of its own.
+  hasShape(value, { command: isText, output: listOf(isLine), meanwhile: someOf(isRun) });
 const isExample: Kind = (value) =>
   hasShape(
     value,
-    { title: isText, text: isText, files: listOf(isText), runs: listOf(isRun) },
-    { setup: isText, network: isText, systems: listOf(isText) },
+    { title: isText, text: isText, files: someOf(isText), runs: someOf(isRun) },
+    { setup: isText, network: isText, systems: someOf(isSystem) },
   );
 
 /** Every example below `root`, the repository's `examples/`, by path. */

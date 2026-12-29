@@ -3,7 +3,8 @@
 import { parse } from "goccia:ast";
 import { calculate } from "./money.ts";
 
-export const run = (source: string, given) => {
+export const run = (rule: string, given) => {
+  const { root, source } = parse(rule, { expressions: true });
   const names = new Map(Object.entries(given));
   const textOf = (node) => source.slice(node.start, node.end);
 
@@ -15,7 +16,7 @@ export const run = (source: string, given) => {
   const evaluate = (node) => {
     switch (node.kind) {
       case "NumericLiteral":
-        return Number(textOf(node));
+        return Number(textOf(node).replaceAll("_", ""));
       case "ParenthesizedExpression":
       case "ExpressionStatement":
         return evaluate(node.children[0]);
@@ -36,8 +37,8 @@ export const run = (source: string, given) => {
       }
       case "VariableDeclaration": {
         const name = textOf(node).match(/^const (\w+) =/)?.[1];
-        if (!name) fail(node, "write: const name = value;");
-        names.set(name, evaluate(node.children.at(-1)));
+        if (!name || node.children.length > 1) fail(node, "write: const name = value;");
+        names.set(name, evaluate(node.children[0]));
         return undefined;
       }
       default:
@@ -45,6 +46,5 @@ export const run = (source: string, given) => {
     }
   };
 
-  const { root } = parse(source, { expressions: true });
   return root.children.map(evaluate).at(-1);
 };

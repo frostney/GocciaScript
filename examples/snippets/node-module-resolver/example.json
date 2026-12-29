@@ -1,6 +1,6 @@
 {
   "title": "Node module resolver",
-  "text": "Node's require() in one file. It finds packages in node_modules as Node does, and runs React from npm on an engine without Node.",
+  "text": "Enough of Node's require() in one file to run React from npm on an engine without Node. It looks for packages in node_modules, from the folder of the file upwards.",
   "files": ["require.ts", "app.tsx", "package.json", "goccia.json"],
   "network": "https://registry.npmjs.org/react",
   "setup": "npm install",

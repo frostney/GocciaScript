@@ -46,7 +46,7 @@ A run has:
 | `output` | The lines it prints on standard output, without the two lines about the script and its times that `GocciaRunner` adds. `{ "varies": "…" }` is a line whose numbers differ on each run |
 | `errors` | The lines it prints on standard error. Not compared when left out |
 | `exitCode` | `0` when left out |
-| `meanwhile` | Runs for a second terminal. The command is then one that runs until it is stopped, and these start when it has printed its `output` |
+| `meanwhile` | Runs for a second terminal. The command is then one that runs until it is stopped, and these start when it has printed its `output`. It has no `errors` and no `exitCode` |
 
 Run one example with the programs in `build/`:
 

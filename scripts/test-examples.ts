@@ -152,7 +152,9 @@ async function check(example: ExampleFolder): Promise<string> {
     await runAll(example);
   } catch (error) {
     if (!network) throw error;
-    await runAll(example); // A second try: one request can fail while the host answers.
+    // A second try: one request can fail while the host answers.
+    console.log(`${folder}: trying again after\n${error instanceof Error ? error.message : error}`);
+    await runAll(example);
   }
   return "ok";
 }

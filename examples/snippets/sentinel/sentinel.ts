@@ -14,7 +14,8 @@ const review = (draft: string): string => {
   });
   if (!run.ok) return `It stopped: ${run.error.split("\n")[0]}`;
 
-  const calls = [...run.stdout.matchAll(/^remind (.+)$/gm)].map(([, call]) => JSON.parse(call));
+  const calls = [...run.stdout.matchAll(/^remind \{"owner":"(\w+)","dealId":(\d+)\}$/gm)]
+    .map(([, owner, dealId]) => ({ owner, dealId: Number(dealId) }));
   if (calls.length === 0) return "It reminded nobody. Remind owners of deals over 1000 that are idle for more than 30 days.";
 
   const reminded = new Set();
@@ -26,7 +27,10 @@ const review = (draft: string): string => {
     if (reminded.has(owner)) return `It reminded ${owner} twice. Send one reminder per owner, for the most valuable deal.`;
     reminded.add(owner);
   }
-  const missed = deals.find((deal) => isDue(deal) && !isOnHold(deal) && !reminded.has(deal.owner));
+
+  const due = deals.filter((deal) => isDue(deal) && !isOnHold(deal)).toSorted((a, b) => b.value - a.value);
+  const best = due.filter(({ owner }, index) => index === due.findIndex((deal) => deal.owner === owner));
+  const missed = best.find(({ id }) => !calls.some(({ dealId }) => dealId === id));
   return missed ? `It did not remind ${missed.owner} of deal ${missed.id}.` : `Good. It reminded ${[...reminded].join(" and ")}.`;
 };
 
