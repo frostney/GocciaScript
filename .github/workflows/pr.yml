@@ -397,6 +397,9 @@ jobs:
       - name: Check doc duplication
         run: npx tsx scripts/check-doc-duplication.ts
 
+      - name: Self-test the doc length check's headroom rule
+        run: npx tsx scripts/doc-checks/doc-length.self-test.ts
+
       - name: Check doc file length
         # A file this pull request grows keeps 40 lines under its limit for the
         # others open at the same time (scripts/check-doc-length.ts).

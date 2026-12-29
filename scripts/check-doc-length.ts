@@ -39,9 +39,11 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..");
 const DEFAULT_LIMIT = parseInt(process.env.DOC_LENGTH_LIMIT ?? "800", 10);
 const VERBOSE = process.argv.includes("--verbose");
-// About the 95th percentile of how much one merged pull request grew one
-// document under docs/ in December 2026 (443 growths: median 3, 90th
-// percentile 23, 95th 40 lines).
+// About the 95th percentile of how much one merged pull request grew one page:
+// `git log --first-parent --numstat` on main from 29 Nov to 29 Dec 2026, net
+// added lines per commit for each page under docs/ outside docs/adr/, new pages
+// included, gave 443 growths with a median of 3, a 90th percentile of 23 and a
+// 95th of 40 lines.
 const HEADROOM = 40;
 // Generated history files are expected to grow past the human-doc line budget.
 const EXEMPT_FILES = new Set(["CHANGELOG.md"]);
@@ -149,7 +151,7 @@ const main = (): void => {
       grownFailures++;
       headroomFailures++;
       results.push({ file: rel, lines: lineCount, limit: fileLimit });
-      console.log(`  FAIL  ${rel}: grows to ${lineCount} lines, within ${HEADROOM} of its limit ${fileLimit}`);
+      console.log(`  FAIL  ${rel}: new, renamed or grown to ${lineCount} lines, within ${HEADROOM} of its limit ${fileLimit}`);
     } else if (VERBOSE) {
       console.log(`  OK    ${rel}: ${lineCount}/${fileLimit}`);
     }
@@ -171,7 +173,7 @@ const main = (): void => {
     console.log("  <!-- doc-length-limit: 1200 -->\n");
     if (grownFailures > 0) {
       console.log(`A file this change grows keeps ${HEADROOM} lines under its limit, for other open pull requests that grow`);
-      console.log(`it too: an override for it is at least its new length plus ${HEADROOM}.\n`);
+      console.log(`it too: an override for it is at least its new length plus ${HEADROOM}, and more for a page that often grows.\n`);
     }
     process.exit(1);
   } else {
