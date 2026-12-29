@@ -14,7 +14,7 @@ test("typed and accessor fields in an arrow function's parameter default inside 
         c: { d: number } = { d: await / 2 };
         e = id<string, number>(await / 2);
         f = await! / 2;
-        g = (await as number) / 2;
+        g = await / 2 as number;
         accessor h: number = await / 2;
       }): any => new C();
       return f();
