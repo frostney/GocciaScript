@@ -10,7 +10,7 @@
 ADR 0243 runs each build over five code layouts, so that a benchmark's range
 covers how far the place of its code moves it. A seed picks the procedure from
 which the code moves by its name alone, and the distance is whatever is left to
-the next 4,096-byte boundary: 0 to 4,095 bytes, in steps of 16.
+the next 4,096-byte boundary: 0 to 4,080 bytes, in steps of 16.
 
 A loop's speed also depends on where it starts in a 64-byte cache line. FPC
 aligns a procedure to 16 bytes, so it has one of four places there. The seeds 1
@@ -33,13 +33,19 @@ runners. The place alone moves it by 8.1% to 16.7% (GitHub Actions run
 **A layout moves the code by a given distance within the cache line.** The
 first seed's layout moves it by 16 bytes past a multiple of 64, the second's by
 32, the third's by 48, the fourth's by 0, and so on in turn. `scripts/layout/ld.bfd`
-passes over a procedure that moves the code by another distance and takes the
-next one in the seed's order. The program as built and its four layouts then
+takes the first procedure in the seed's order that moves the code by that
+distance. It works the distance out from the procedure's address in the
+program, which it reads from the linker's map, so it links each layout once and
+one more time for the map. The program as built and its four layouts then
 have the interpreter at all four places, whichever one it has in the program.
 Seeds, layouts and runs stay as many as they were.
 
 **Considered:**
 
+- *Linking with one procedure after another until the distance fits.* The
+  objects have three times the procedures that the program keeps, and one that
+  the linker drops moves nothing. The benchmark runner took up to 51 links for
+  a seed, and any limit on them fails a build now and then.
 - *Other seeds.* Seeds that reach four places in today's program reach others
   once a change moves the procedures they pick.
 - *Aligning procedures to 64 bytes.* It would change the program that ships,
@@ -72,10 +78,15 @@ the 6975P-C (−2.5% to −9.5%), and none now. The median floor grew by 0.3 to 
 the most on the 6975P-C, from ±3.0% to ±4.7%. A comparison took as long as
 before, about 16 minutes.
 
-Counted from the link maps of the benchmark runner and its four layouts, 90.4%
-of the code's bytes have a start at all four places: the interpreter, the JIT
-and what is linked behind them. The four links move the code by 2,256, 160, 816
-and 1,856 bytes.
+The link maps of the benchmark runner and its four layouts give the procedures
+that have all four places, as shares of the code's bytes. The four layouts move
+the code by 2,256, 160, 816 and 1,856 bytes.
+
+| Code | Share | Places |
+| --- | ---: | --- |
+| The interpreter, the JIT and what is linked behind them | 85.9% | all four, in every build |
+| Before them, behind enough of the procedures the seeds took | 4.5% | all four, in this build |
+| The rest before them | 9.6% | one to three |
 
 ## Consequences
 
@@ -87,8 +98,8 @@ and 1,856 bytes.
   still differ: `Float32Array read` reads `~ −7.7% (±13.3%)` for #3870 on the
   6975P-C.
 - Code linked before the interpreter moves in fewer layouts than the
-  interpreter does, as ADR 0397 says, so it does not have all four places. That
-  is 9.6% of the code, the run-time library and the command-line units.
+  interpreter does, as ADR 0397 says, so most of it does not have all four places. It is
+  14.1% of the code: the run-time library and the command-line units.
 - What lies within a procedure moves with it. A change inside a procedure still
   moves the loops behind it, and the layouts cover that too, since they move
   the procedure to each place.
@@ -98,6 +109,3 @@ and 1,856 bytes.
 - A place in a 32-byte or 64-byte line is covered. What depends on the address
   modulo a page, or on the distance between two procedures, is sampled as
   before.
-- About one procedure in four fits, so a seed links the program about four
-  times instead of once. The whole build of the runner and its layouts went
-  from 60 to 74 seconds to 65 to 76.

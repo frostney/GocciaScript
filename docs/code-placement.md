@@ -40,10 +40,11 @@ A loop's speed also depends on where it starts in a 64-byte cache line, by up to
 17% on the hosted runners
 ([#3937](https://github.com/frostney/GocciaScript/issues/3937)). FPC aligns a
 procedure to 16 bytes, so it has one of four places in a line. A seed therefore
-passes over a procedure that moves the code by the wrong distance: the first
-seed's layout moves it by 16 bytes past a multiple of 64, the second's by 32,
-the third's by 48 and the fourth's by 0. The program and its first three layouts
-then have the interpreter at all four places, whichever one a change moved it to
+takes a procedure only if it moves the code by the right distance, which the
+wrapper works out from the linker's map: the first seed's layout moves it by 16
+bytes past a multiple of 64, the second's by 32, the third's by 48 and the
+fourth's by 0. The program and its first three layouts then have the interpreter
+at all four places, whichever one a change moved it to
 ([ADR 0429](adr/0429-four-benchmark-layouts-in-a-row-put-code-at-each-place-in-a-cache-line.md)).
 
 The same objects with the same seeds in the same order give the same binaries.
