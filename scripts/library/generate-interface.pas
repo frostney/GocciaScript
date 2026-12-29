@@ -12,7 +12,7 @@
     ./scripts/library/generate-interface.pas            writes the ones that changed
     ./scripts/library/generate-interface.pas --check    fails when one is out of date
 
-  Run it from the repository root. lwpt also runs it before it builds the library (lwpt.toml). }
+  Run it from the repository root. lwpt also runs it before every build (lwpt.toml). }
 
 {$mode delphi}
 {$H+}

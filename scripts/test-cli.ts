@@ -2205,6 +2205,57 @@ console.log("Map and Set lookups of BigInt keys (a constant expected number of c
   }
 }
 
+console.log("BigInt texts, nested joins and formatToParts (time that follows the size)...");
+{
+  // Each once took time with the square of its size: a BigInt's text with a
+  // division of the whole number for each digit (#3649), and its reading with
+  // a multiplication for each (#3649), the join of a nested array with a
+  // comparison against every array around it (#3599), and a list's parts with
+  // a look at every part for each (#3650). A power-of-two radix is now
+  // linear, and so are the join and the parts. The other radixes split the
+  // number in two and multiply by Karatsuba's method, which nears n^1.58 on
+  // long numbers; one of 16 limbs, about 154 digits, or fewer is not split.
+  // On x86-64 Linux most runs give 3.6 to 4.2 for toString(10) and 4.1 to 4.6
+  // for BigInt(text); dividing or multiplying the whole number for each digit
+  // gave 7.6 and 7.0 or more. The nested join gives 1.1 to 2.6, and gave 5.4
+  // or more.
+  const tmp = mkdtemp("goccia-native-growth-");
+  try {
+    const timeout = 120_000;
+    const text = (radix: number) => ({
+      source: [
+        "const prepare = (size) => 3n ** BigInt(size);",
+        `const work = (value) => { if (value.toString(${radix}).length < 9) throw new Error("too short"); };`,
+      ].join("\n"),
+      unit: "powers of three", run: "text", runs: "texts",
+    });
+    expectGrowsLinearly("BigInt toString(2)", tmp, text(2), 10_000, { bound: 2.8, timeout });
+    expectGrowsLinearly("BigInt toString(32)", tmp, text(32), 10_000, { bound: 2.8, timeout });
+    expectGrowsLinearly("BigInt toString(10)", tmp, text(10), 20_000, { bound: 6.2, timeout });
+    expectGrowsLinearly("BigInt(text)", tmp, {
+      source: 'const prepare = (size) => "7".repeat(size);\nconst work = (text) => BigInt(text);',
+      unit: "digits", run: "conversion", runs: "conversions",
+    }, 10_000, { bound: 6.5, timeout });
+    expectGrowsLinearly("the join of a nested array", tmp, {
+      source: [
+        "const prepare = (size) => Array.from({ length: size }).reduce((inner) => [inner], [1]);",
+        'const work = (nested) => { if (nested.join() !== "1") throw new Error("joined wrong"); };',
+      ].join("\n"),
+      unit: "levels", run: "join", runs: "joins",
+    }, 2_000, { bound: 4, timeout });
+    expectGrowsLinearly("Intl.ListFormat formatToParts", tmp, {
+      source: [
+        'const format = new Intl.ListFormat("en");',
+        'const prepare = (size) => Array.from({ length: size }, (_, i) => "x" + i);',
+        'const work = (items) => { if (format.formatToParts(items).length !== items.length * 2 - 1) throw new Error("parts missing"); };',
+      ].join("\n"),
+      unit: "items", run: "call", runs: "calls",
+    }, 500, { bound: 2.8, timeout });
+  } finally {
+    clean(tmp);
+  }
+}
+
 console.log("--max-instructions (native work counted once, and by what it covers)...");
 {
   // Work that already counts itself is not charged a second time by the poll.
@@ -3657,7 +3708,8 @@ console.log("--max-memory (builtin result builders survive mid-build collections
   // run going, also once the script has dropped everything and filled the heap again, and the eighth ends it.
   for (const [count, ends] of [[7, false], [8, true]] as const) {
     console.log(`--max-memory (the row of refusals: ${count} ${ends ? "end" : "leave"} the run)...`);
-    const row = `keep.pop(); Goccia.gc(); for (const _ of Array(${count}).keys()) { try { new Uint8Array(1048576); } catch (e) {} }`;
+    // keep is read after the requests, so the block's own keep holds its blocks while they are refused (ADR 0394)
+    const row = `keep.pop(); Goccia.gc(); for (const _ of Array(${count}).keys()) { try { new Uint8Array(1048576); } catch (e) {} } keep.length;`;
     const src = ends
       ? `${fill} ${row} console.log("ran on");\n`
       : `${fill} ${row} keep.length = 0; Goccia.gc(); { ${fill} ${row} } console.log("ran on");\n`;

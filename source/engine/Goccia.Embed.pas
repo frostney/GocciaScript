@@ -692,8 +692,8 @@ type
       phase import of a source text module gives one }
     property JSModuleSources: Boolean read FJSModuleSources write FJSModuleSources;
     { the read capability's module-graph exemption (ADR 0122): a literal import inside this directory (canonical) needs
-      no read grant. '' until the host sets it: no exemption, so only a read grant lets a script import a file (ADR
-      0348). DiscoverProjectRoot finds the directory the command-line programs set. A sandbox's files are its own, and
+      no read grant. '' until the host sets it: only a read grant, or a package the resolver's NodeModulesGrant lets it
+      find, lets a script import a file then (ADR 0348). DiscoverProjectRoot finds the directory the command-line programs set. A sandbox's files are its own, and
       judged by neither }
     property ProjectRoot: string read FProjectRoot write SetProjectRoot;
     { what the host loads for a config between these (its manifests and globals modules) is read under the run's
@@ -1684,7 +1684,7 @@ const
   NAMES: array[0..2] of string = ('goccia.json', 'goccia.json5', 'goccia.toml');
 var EntryDirectory, Directory, Parent: string; I: Integer;
 begin
-  EntryDirectory := ExcludeTrailingPathDelimiter(ExtractFilePath(ExpandHostFileName(EntryFileName)));
+  EntryDirectory := ExcludeTrailingHostPathDelimiter(ExtractFilePath(ExpandHostFileName(EntryFileName)));
   if EntryDirectory = '' then EntryDirectory := HostCurrentDirectory;
   Directory := EntryDirectory;
   while Directory <> '' do

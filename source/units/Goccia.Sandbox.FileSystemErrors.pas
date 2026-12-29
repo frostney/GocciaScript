@@ -42,6 +42,7 @@ const
   ERRNO_EINVAL = -4071;
   ERRNO_EIO = -4070;
   ERRNO_EISDIR = -4068;
+  ERRNO_ENAMETOOLONG = -4064;
   ERRNO_ENOENT = -4058;
   ERRNO_ENOSPC = -4055;
   ERRNO_ENOTDIR = -4052;
@@ -53,6 +54,7 @@ const
   ERRNO_EINVAL = -ESysEINVAL;
   ERRNO_EIO = -ESysEIO;
   ERRNO_EISDIR = -ESysEISDIR;
+  ERRNO_ENAMETOOLONG = -ESysENAMETOOLONG;
   ERRNO_ENOENT = -ESysENOENT;
   ERRNO_ENOSPC = -ESysENOSPC;
   ERRNO_ENOTDIR = -ESysENOTDIR;
@@ -66,6 +68,7 @@ const
   ERRNO_EINVAL = -22;
   ERRNO_EIO = -5;
   ERRNO_EISDIR = -21;
+  ERRNO_ENAMETOOLONG = -36;
   ERRNO_ENOENT = -2;
   ERRNO_ENOSPC = -28;
   ERRNO_ENOTDIR = -20;
@@ -81,6 +84,12 @@ begin
     Result.Code := 'EINVAL';
     Result.Errno := ERRNO_EINVAL;
     Result.Description := 'invalid argument';
+  end
+  else if AException is ESandboxFsNameTooLong then
+  begin
+    Result.Code := 'ENAMETOOLONG';
+    Result.Errno := ERRNO_ENAMETOOLONG;
+    Result.Description := 'name too long';
   end
   else if AException is ESandboxFsNotFound then
   begin

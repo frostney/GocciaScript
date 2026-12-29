@@ -93,7 +93,7 @@ if (results.failed > 0) {
 
 The library a `GocciaRunner` script imports uses the realm's own built-ins, captured before the script started, however the script changed them first: `Object.is = () => false; const { expect } = await import("goccia:test"); expect(1).toBe(1);` passes.
 
-Inside `GocciaTestRunner`, the global `runTests` is the prelude's own: it takes no options and returns a Promise of the result object (`totalTests`, `passed`, `failed`, `skipped`, `totalRunTests`, `assertions`, `suiteErrors`, and `failedTests` as `{ name, error }` records). The runner calls it once more after the file is evaluated, so tests a file runs itself also run again in the runner's pass, which is the one that counts. Until the promise settles, a `test` or `describe` the file calls throws, or, while an `async` `describe` function is collected, is registered in that function's suite; await it. A second call while a run goes on starts once that run has ended.
+Inside `GocciaTestRunner`, the global `runTests` is the prelude's own: it takes no options and returns a Promise of the result object (`totalTests`, `passed`, `failed`, `skipped`, `totalRunTests`, `assertions`, `suiteErrors`, and `failedTests` as `{ name, error }` records). The runner calls it once more after the file is evaluated, so tests a file runs itself also run again in the runner's pass, which is the one that counts. Await it: until the promise settles, a `test` or `describe` the file calls throws and a hook it registers is never called, or, while an `async` `describe` function is collected, each is registered in that function's suite. A second call while a run goes on starts once that run has ended.
 
 ### Available Assertions
 
@@ -384,15 +384,15 @@ All mock matchers use deep equality for argument and return value comparison: th
 
 ### Lifecycle Hooks
 
-`beforeAll` and `afterAll` run once per suite. `beforeEach` and `afterEach` run around every test in the suite and are inherited by nested suites. `onTestFinished` registers a per-test cleanup callback from inside the test body --- it runs after all `afterEach` hooks.
+`beforeAll` and `afterAll` run once per suite. `beforeEach` and `afterEach` run around every test in the suite and are inherited by nested suites. `onTestFinished` registers a per-test cleanup callback from inside the test body --- it runs after all `afterEach` hooks. Set-up runs in the order it was registered and cleanup in the reverse order, as in Vitest 4.1.10 by default:
 
-| Hook | Scope | Runs |
-|------|-------|------|
-| `beforeAll(fn)` | Suite | Once before all tests in the suite |
-| `beforeEach(fn)` | Suite (inherited) | Before each test |
-| `afterEach(fn)` | Suite (inherited) | After each test |
-| `afterAll(fn)` | Suite | Once after all tests in the suite |
-| `onTestFinished(fn)` | Current test | After afterEach, only for the current test |
+| Hook | Scope | Runs | Several run |
+|------|-------|------|-------------|
+| `beforeAll(fn)` | Suite | Once before all tests in the suite | First to last |
+| `beforeEach(fn)` | Suite (inherited) | Before each test | First to last, the outer suite's first |
+| `afterEach(fn)` | Suite (inherited) | After each test | Last to first, the inner suite's first |
+| `afterAll(fn)` | Suite | Once after all tests in the suite | Last to first |
+| `onTestFinished(fn)` | Current test | After afterEach, only for the current test | Last to first |
 
 ```javascript
 describe("with setup", () => {
@@ -432,7 +432,7 @@ test("temporary resource", () => {
 });
 ```
 
-Multiple `onTestFinished` callbacks run in registration order. Callbacks are scoped to the current test --- they do not leak to subsequent tests.
+Callbacks are scoped to the current test --- they do not leak to subsequent tests. A suite's hooks are registered before its tests run: one registered later, in a test or in another hook, is never called, and neither is an `onTestFinished` callback registered by another.
 
 Hooks can also be `async`, allowing `await` in the hook body:
 
@@ -670,7 +670,7 @@ test("uses the mocked rate", () => {
 });
 ```
 
-Hoisting works by a pre-pass over the entry test file: before any import is linked, each `vi.mock` specifier is resolved to its absolute address and a generated module is injected into the loader's virtual-module registry, which resolves ahead of files on disk. The factory is inlined into that generated module verbatim, so it runs in its own module scope, lazily, the first time something imports the mocked module. The module is compiled under the test file's name with the factory at the line and column it was written at, so an error it throws points into the test file, and it adds nothing to the file's coverage. One limit: inside a factory that holds a JSX element, a location after the element is off by what its transform changed: by lines after an element over several lines, by columns after one on the same line.
+Hoisting works by a pre-pass over the entry test file: before any import is linked, each `vi.mock` specifier is resolved as an import of it in the test file is: from the file's real path ([ADR 0199](adr/0199-import-meta-and-script-imports-follow-the-real-path.md)), by the run's [packages, import map and aliases](module-resolution.md), and under its permissions, so a mock of a module that the file may not import leaves the import refused. A generated module is injected into the loader's virtual-module registry, which resolves ahead of files on disk. The factory is inlined into that generated module verbatim, so it runs in its own module scope, lazily, the first time something imports the mocked module. An `import()`, `import.meta.url` and `import.meta.resolve` in it resolve from the test file, not from the mocked module. The module is compiled under the test file's name with the factory at the line and column it was written at, so an error it throws points into the test file, and it adds nothing to the file's coverage. One limit: inside a factory that holds a JSX element, a location after the element is off by what its transform changed: by lines after an element over several lines, by columns after one on the same line.
 
 Three Vitest behaviors follow from that structure rather than from emulation:
 
@@ -687,7 +687,7 @@ Three Vitest behaviors follow from that structure rather than from emulation:
 - **Isolation is per file.** The runner builds a fresh engine, module loader, and virtual-module registry per test file, so a mock cannot reach another file.
 - **A nested `vi.mock` still hoists, wherever it is written.** The hoister walks the whole file, so a call inside an `if`, a block, a function body, a `test()` callback, a call *callee*, a conditional, an array element, an object property, a class method, or a class static block is hoisted and applied — and a warning is written to stderr naming the file and specifier. This matches Vitest, which walks the whole AST, hoists nested calls, warns, and documents that it will become an error in a future version. Move such a call to the top level.
 
-Matching is by **resolved address**, so a consumer that spells the same file differently still gets the mock, and a mock applies to code under test and to the test file's own import as one shared instance.
+Matching is by **file**: a consumer that names it differently, through a symbolic link or a Windows short name too, still gets the mock, and a mock applies to code under test and to the test file's own import as one shared instance. That includes an import inside a package, which Vitest leaves real because it does not transform a package in `node_modules`.
 
 #### `vi.mock` — what is not supported
 
@@ -715,6 +715,7 @@ Further divergences from Vitest worth knowing:
 
 - A missing export is reported **eagerly, at link time**, as `Module "./m.js" has no export named "x"`; Vitest reports it lazily, at property access. GocciaScript raises it as a `SyntaxError` before any module of the test file's graph evaluates.
 - In the hosts that hoist, an **aliased or namespaced callee silently does nothing**: `import { vi as v } from "vitest"; v.mock(...)` is not hoisted and never applies. This is Vitest parity — Vitest's hoist is a syntactic transform that matches only the literal `vi.mock` / `vitest.mock` spellings — but it is silent in both, so prefer the literal spelling. In the module-only opt-in every spelling throws at the call, as nothing is hoisted there.
+- A **mocked CommonJS package is refused** when it is imported, as the package itself is ([module resolution](module-resolution.md)); Vitest applies the mock.
 - A **non-string specifier is skipped**, since the address cannot be resolved before evaluation.
 - A test-file `var` (under `--compat-var`) referenced from a factory is a `ReferenceError` under module source type, where Vitest yields `undefined`. Under script source type a static import sees `undefined`, as in Vitest, and a dynamic `import()` resolves the variable, as for `const` in the table above.
 

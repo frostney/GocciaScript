@@ -35,7 +35,9 @@ end;
 
 procedure CheckClassWorkspace(const ABytes: Int64);
 begin
-  if ABytes > 24 * 1024 then
+  { one class's contents fit, two at once do not: each takes 32 KB,
+    MAX_CHAR_RANGES ranges of 8 bytes }
+  if ABytes > 48 * 1024 then
     raise ETestWorkspaceLimit.Create('test class workspace limit');
 end;
 

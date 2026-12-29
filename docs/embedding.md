@@ -33,11 +33,11 @@ gocciascript = { source = "frostney/GocciaScript", version = "^0.23.0", include 
 [compiler]
 default = "fpc"
 
-# The engine uses lwpt's cli and httpclient packages with Unicode strings, and does not compile without these defines.
+# The engine uses lwpt's httpclient package with Unicode strings, and does not compile without this define.
 [compiler.profiles.fpc]
 driver = "fpc"
 version = "3.3.1"
-args = ["-dCLI_UNICODE_STRINGS", "-dHTTPCLIENT_UNICODE_STRINGS"]
+args = ["-dHTTPCLIENT_UNICODE_STRINGS"]
 
 # The program without a snapshot, which the prebuild script below runs once to record one.
 [build.hello-recorder]
@@ -57,9 +57,11 @@ prebuild = { snapshot = { command = "instantfpc", args = [".lwpt/modules/goccias
 
 The engine is not written for the range, stack and assertion checks of a development build, so the flags turn them off in both modes. The snapshot is optional: without `hello-recorder`, `depends`, `prebuild` and the `-Fi` flag, the program works and [compiles its preludes](#prelude-snapshot) each time it creates an engine.
 
+`Goccia.Embed` and `Goccia.Sandbox.Host` do not use lwpt's `cli` package, so a program that does can keep that package's default strings. The units that do use it need `-dCLI_UNICODE_STRINGS` too, for the whole build: `Goccia.Application`, the `Goccia.CLI.*` units of `source/shared` and most units of `source/app`.
+
 A program compiled without lwpt needs the same defines and flags, for WebAssembly also `-dHTTPCLIENT_NO_SOCKETS` ([defines](webassembly.md#what-the-host-lacks)), and these paths:
 
-- units from `source/engine`, `source/units`, `source/shared` and `source/generated` (and `source/app` for `Goccia.CLI.*` helpers), and from the `source` directories of lwpt's `semver`, `cli` and `httpclient` packages;
+- units from `source/engine`, `source/units`, `source/shared` and `source/generated` (and `source/app` for `Goccia.CLI.*` helpers), and from the `source` directories of the `semver` and `httpclient` packages of lwpt 1.1.0 or later (and of `cli` for the units above that use it);
 - includes from the same directories. `source/generated` holds each JS prelude of `source/engine/prelude` as a Pascal constant, an empty `Goccia.PreludeSnapshot.inc` and a version include with the last release's version, so a checkout compiles without a step before it (this repository's build writes a snapshot and a version include of its own, which FPC finds first);
 - the compiled resources of `source/generated` (`*.res`) in the unit output directory.
 
@@ -262,6 +264,15 @@ Show(Engine.Run('session', 'x + limits.max'));               // 52
 ```
 
 (`Show` prints `ResultText`; `retries` and `limits` are injected in [Injecting Custom Globals](#injecting-custom-globals).) A Module's declarations stay in that module.
+
+### Running a Module Again
+
+<!-- search: run edited source again, hot reload, notebook, same file name -->
+A Module can run again under the same file name, with the same source or an edited one. Each run compiles and evaluates what it is given, whatever the name's extension is:
+
+- What it imports stays loaded and is not evaluated again. For its files, see [Module reload](engine/README.md#module-reload). A module that the engine's set-up imported before any run, such as a globals module's import of the program, has run already. The first run given its unchanged text, whatever its line ends are, does not evaluate it a second time and has no result value; the next one does.
+- A later `import` of its own address gets the latest run's module, not the file's text. The resolver still has to find that file. A module that imported an earlier one keeps that one, such as a module in a cycle with the entry. A run whose source does not parse leaves the module of the run before it in place. Any other failed run replaces it: a module that threw gives its error, one with an import that failed to load or link is loaded and linked again, and one that a limit or a stop request ended [loads from the file](#module-evaluations-an-abort-cut-short). One that ran to its end is a module like any other, even when the run failed after that, such as at the text of its result.
+- Functions, timers and promises that an earlier run left go on as they were, unless a later `Run` fails or a limit stops one: that [discards the pending work](#execution-limits) of all of them. What its module exported can be collected from the first run after it has ended, unless something imported the module: then it stays until the engine is destroyed, as every imported module does. The compiled code of each run stays that long too ([ADR 0139](adr/0139-a-reload-links-into-the-cached-module-record.md)).
 
 ### Reading Return Values
 
@@ -685,12 +696,12 @@ Engine.AuditSink := Log.Record_;
 
 | Capability | Granted | Not granted (`TGocciaCapabilities.None`, the default) |
 |------------|---------|---------|
-| `read` | An import may read files the grant covers | A literal import may read files inside `ProjectRoot`, when the host set it. A computed import (`import(variable)`) and anything outside throw `PermissionDenied` |
+| `read` | An import may read files the grant covers | A literal import may read files inside `ProjectRoot`, when the host set it, and inside a package that `NodeModulesGrant` lets a literal bare specifier find ([The module-graph exemption](permissions.md#the-module-graph-exemption)). A computed import (`import(variable)`) and anything outside throw `PermissionDenied` |
 | `net` | `fetch` checks each destination, before the lookup and against the address it resolved to | Every network request is refused; a [`data:` URL](built-ins-fetch.md#data-urls) is answered locally |
 | `ffi` | The `FFI` global is installed; `FFI.open` judges each library path | No `FFI` |
 | `import` | Answered by the resolver's callbacks ([above](#bare-specifiers-and-node_modules)) | The same |
 
-`ProjectRoot` is empty until the host sets it; until then no folder is exempt. A host that runs scripts with files of their own adds `Engine.ProjectRoot := DiscoverProjectRoot(FileName);`, or names the folder itself ([ADR 0348](adr/0348-a-pascal-host-names-the-folder-a-script-s-imports-may-read.md)). `DiscoverProjectRoot` is the folder the command-line programs use: that of the nearest `goccia.json`, `goccia.json5` or `goccia.toml` above the entry, else the entry's own (`''`, no project, when that path has an embedded NUL or an unpaired surrogate). A refusal's `ErrorSuggestion` names the file and what to set; with a `ProjectRoot` set it gives the grant as the command line spells it, where `--allow-read=<dir>` is `Allow(gcRead, '<dir>')` here. Modules the host supplies (native, provided and virtual ones), the loads it makes to set the engine up between runs and a sandbox's files need neither; what a config names is judged ([Module Resolution](#module-resolution)). A provider package's files need a check in `ProviderGraph`, or a `read` grant for the folder they are installed in. `FetchMaxResponseBytes` caps a response body (0: 8 MiB).
+`ProjectRoot` is empty until the host sets it; until then only such a package is exempt. A host that runs scripts with files of their own adds `Engine.ProjectRoot := DiscoverProjectRoot(FileName);`, or names the folder itself ([ADR 0348](adr/0348-a-pascal-host-names-the-folder-a-script-s-imports-may-read.md)). `DiscoverProjectRoot` is the folder the command-line programs use: that of the nearest `goccia.json`, `goccia.json5` or `goccia.toml` above the entry, else the entry's own (`''`, no project, when that path has an embedded NUL or an unpaired surrogate). A refusal's `ErrorSuggestion` names the file and what to set; with a `ProjectRoot` set it gives the grant as the command line spells it, where `--allow-read=<dir>` is `Allow(gcRead, '<dir>')` here. Modules the host supplies (native, provided and virtual ones), the loads it makes to set the engine up between runs and a sandbox's files need neither; what a config names is judged ([Module Resolution](#module-resolution)). A provider package's files need a check in `ProviderGraph`, or a `read` grant for the folder they are installed in. `FetchMaxResponseBytes` caps a response body (0: 8 MiB).
 
 `AuditSink` (a `TGocciaCapabilityAuditSink`, `Goccia.CapabilityAudit`) receives every decision made for a script, during a run or between two, at the script's call site: the `Function` constructor's, a `ShadowRealm`'s, an `FFI.open`'s, a `fetch`'s and the read policy's ([Capability Audit](capability-audit.md)). `TGocciaCapabilityAuditEvent.ToJSON` gives the audit log's line:
 
@@ -904,7 +915,7 @@ Every application in `source/app` embeds the engine through `TGocciaEngine`, exc
 
 ## Application Base Class
 
-`TGocciaApplication` (`Goccia.Application`) gives a host application the standard lifecycle without a CLI dependency: `RunApplication` creates it, calls `Execute`, routes an exception to the virtual `HandleError`, and returns the exit code (0 success, 1 error, 2 for a `TCLIUsageError`).
+`TGocciaApplication` (`Goccia.Application`) gives a host application the standard lifecycle without the command-line layer of `source/app` (it takes `TCLIUsageError` and its exit code from lwpt's `cli` package, so it needs [`-dCLI_UNICODE_STRINGS`](#building-an-embedding)): `RunApplication` creates it, calls `Execute`, routes an exception to the virtual `HandleError`, and returns the exit code (0 success, 1 error, 2 for a `TCLIUsageError`).
 
 ```pascal
 type

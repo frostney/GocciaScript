@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /** Human-readable test summaries must not coerce realm-less report arrays. */
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { RUNNER, TESTRUNNER } from "./test-cli/binaries";
 import { containsLine, normalizeLineEndings } from "./test-cli/assertions";
@@ -128,8 +128,9 @@ function verifyFailureReasons(binary: string, tmp: string): void {
  */
 function verifyLimitReasons(binary: string, tmp: string): void {
   const loop = "for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {}";
+  // keep is read last, so it holds its blocks while the 1 MiB requests are refused, in a function too (ADR 0394)
   const memory = "const keep = []; for (const _ of Array(100000).keys()) { try { keep.push(new Uint8Array(65536)); } " +
-    "catch (e) { break; } } for (const _ of Array(100).keys()) { try { new Uint8Array(1048576); } catch (e) {} }";
+    "catch (e) { break; } } for (const _ of Array(100).keys()) { try { new Uint8Array(1048576); } catch (e) {} } keep.length;";
   const place = (body: string): Record<string, string> => ({
     top: `${body}\ntest("never run", () => {});\n`,
     describe: `describe("d", () => { ${body} test("never run", () => {}); });\n`,
@@ -734,8 +735,8 @@ function verifyAsyncSuites(binary: string, tmp: string): void {
  * after a JSX element whose children the transform moved; the generated code adds no line of its own.
  */
 function verifyMockLocations(binary: string, tmp: string): void {
-  // the real path, without 8.3 short names on Windows: a mock applies only when the test file is named by it
-  const dir = join(realpathSync.native(tmp), "mock-locations");
+  // the temporary directory as the system names it, an 8.3 short name on GitHub's Windows runners: a mock applies there
+  const dir = join(tmp, "mock-locations");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "dep.js"), "export const v = 1;\n");
   const vi = 'import { vi } from "vitest";';

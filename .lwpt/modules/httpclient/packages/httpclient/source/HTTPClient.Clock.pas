@@ -36,17 +36,18 @@ const
 {$IFDEF UNIX}
 const
   REALTIME_CLOCK = 0;
-  {$IF DEFINED(DARWIN) OR DEFINED(FREEBSD)}
+  {$IF DEFINED(DARWIN) OR DEFINED(FREEBSD) OR DEFINED(DRAGONFLY)}
   { Darwin's CLOCK_MONOTONIC_RAW, as its CLOCK_MONOTONIC counts whole
-    microseconds; FreeBSD's CLOCK_MONOTONIC. }
+    microseconds; the CLOCK_MONOTONIC of FreeBSD and DragonFly. }
   MONOTONIC_CLOCK = 4;
   {$ELSE}
-  MONOTONIC_CLOCK = 1;
+  MONOTONIC_CLOCK = {$IF DEFINED(OPENBSD) OR DEFINED(NETBSD)}3{$ELSE}1{$ENDIF};
   {$ENDIF}
 
 type
-  TClockTime = record
-    Seconds: clong;
+  { OpenBSD counts 64-bit seconds on 32-bit processors too, unaligned. }
+  TClockTime = packed record
+    Seconds: {$IFDEF OPENBSD}Int64{$ELSE}clong{$ENDIF};
     Nanoseconds: clong;
   end;
 

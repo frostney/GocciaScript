@@ -195,7 +195,8 @@ implementation
 uses
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}BaseUnix,{$IFEND}
   Goccia.ConsoleStreams,
-  Goccia.ThreadState;
+  Goccia.ThreadState,
+  Goccia.TimingUtils;
 
 procedure FpcHandleError(AErrno: LongInt); external name 'FPC_HANDLEERROR';
 
@@ -329,8 +330,8 @@ procedure WaitAndTerminate;
 var
   Deadline: QWord;
 begin
-  Deadline := GetTickCount64 + DIAGNOSTIC_WAIT_MS;
-  while (GDiagnosticWritten = 0) and (GetTickCount64 < Deadline) do
+  Deadline := GetTickMilliseconds + DIAGNOSTIC_WAIT_MS;
+  while (GDiagnosticWritten = 0) and (GetTickMilliseconds < Deadline) do
     Sleep(1);
   TerminateProcessNow(EXIT_CODE_ENGINE_FAULT);
 end;
