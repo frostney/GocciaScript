@@ -384,15 +384,15 @@ All mock matchers use deep equality for argument and return value comparison: th
 
 ### Lifecycle Hooks
 
-`beforeAll` and `afterAll` run once per suite. `beforeEach` and `afterEach` run around every test in the suite and are inherited by nested suites. `onTestFinished` registers a per-test cleanup callback from inside the test body --- it runs after all `afterEach` hooks.
+`beforeAll` and `afterAll` run once per suite. `beforeEach` and `afterEach` run around every test in the suite and are inherited by nested suites. `onTestFinished` registers a per-test cleanup callback from inside the test body --- it runs after all `afterEach` hooks. Set-up runs in the order it was registered and cleanup in the reverse order, as in Vitest 4.1.10 by default:
 
-| Hook | Scope | Runs |
-|------|-------|------|
-| `beforeAll(fn)` | Suite | Once before all tests in the suite |
-| `beforeEach(fn)` | Suite (inherited) | Before each test |
-| `afterEach(fn)` | Suite (inherited) | After each test |
-| `afterAll(fn)` | Suite | Once after all tests in the suite |
-| `onTestFinished(fn)` | Current test | After afterEach, only for the current test |
+| Hook | Scope | Runs | Several run |
+|------|-------|------|-------------|
+| `beforeAll(fn)` | Suite | Once before all tests in the suite | First to last |
+| `beforeEach(fn)` | Suite (inherited) | Before each test | First to last, the outer suite's first |
+| `afterEach(fn)` | Suite (inherited) | After each test | Last to first, the inner suite's first |
+| `afterAll(fn)` | Suite | Once after all tests in the suite | Last to first |
+| `onTestFinished(fn)` | Current test | After afterEach, only for the current test | Last to first |
 
 ```javascript
 describe("with setup", () => {
@@ -432,7 +432,7 @@ test("temporary resource", () => {
 });
 ```
 
-Multiple `onTestFinished` callbacks run in registration order. Callbacks are scoped to the current test --- they do not leak to subsequent tests.
+Callbacks are scoped to the current test --- they do not leak to subsequent tests. A suite's hooks are registered before its tests run: one registered later, in a test or in another hook, is never called, and neither is an `onTestFinished` callback registered by another.
 
 Hooks can also be `async`, allowing `await` in the hook body:
 
