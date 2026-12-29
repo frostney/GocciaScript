@@ -11,7 +11,7 @@
  */
 
 import { createRequire } from "node:module";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "./test-cli/spawn";
@@ -282,10 +282,20 @@ if (process.platform === "linux" && process.arch === "x64" && binutils("as") && 
     writeFileSync(join(build, "link.res"), `INPUT(\n"${join(build, "t.o")}"\n)\nSECTIONS\n{\n  .fpcdata : { KEEP (*(.fpc)) }\n}\nINSERT AFTER .data;\n`);
     const program = join(build, "prog");
     const seeds = ["1", "2", "3", "4", "5", "6"];
-    const wrapper = spawnSync(["node", join(import.meta.dir, "layout", "ld.bfd"), "-o", program, "-T", join(build, "link.res"), "-e", "_start", "--gc-sections", "-Map", join(build, "prog.map")], {
-      env: { ...process.env, GOCCIA_LAYOUT_SEEDS: seeds.join(" "), TMPDIR: build },
-    });
-    assertEqual(wrapper.exitCode, 0, `the wrapper links the program and its layouts: ${wrapper.stderr.toString()}`);
+    const wrap = (output: string, layoutSeeds: string[], ...extra: string[]) => {
+      const wrapper = spawnSync(["node", join(import.meta.dir, "layout", "ld.bfd"), "-o", output, "-T", join(build, "link.res"), "-e", "_start", "--gc-sections", ...extra], {
+        env: { ...process.env, GOCCIA_LAYOUT_SEEDS: layoutSeeds.join(" "), TMPDIR: build },
+      });
+      assertEqual(wrapper.exitCode, 0, `the wrapper links the program and its layouts: ${wrapper.stderr.toString()}`);
+    };
+    // As the layout entries of lwpt.toml build, without a map, then with the map of a build that asks for one.
+    const mapless = join(build, "mapless");
+    wrap(mapless, seeds.slice(0, 1));
+    wrap(program, seeds, "-Map", join(build, "prog.map"));
+    for (const suffix of ["", "-layout1"]) {
+      assert(readFileSync(mapless + suffix).equals(readFileSync(program + suffix)), `the map changes nothing in the program${suffix}`);
+    }
+    assertEqual(readdirSync(build).filter((name) => name.startsWith("goccia-layout-")).length, 0, "no temporary directory is left");
     const symbols = (file: string) =>
       new Map(
         spawnSync(["nm", file])

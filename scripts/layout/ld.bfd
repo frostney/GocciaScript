@@ -40,8 +40,10 @@
 // Only that section's header changes: a copy of its object is written to a
 // temporary directory with its sh_addralign rewritten, and a copy of FPC's
 // link script names it in place of the original. The link also gets
-// --section-start=.text at the address .text had. Everything else on the
-// command line passes to the real linker as it came.
+// --section-start=.text at the address .text had. With seeds, the program's
+// link writes a link map, a temporary one unless the build asks for a map, and
+// a layout's link keeps off the build's. Everything else on the command line
+// passes to the real linker as it came.
 //
 // The real linker is GOCCIA_LAYOUT_LD when set, else ld.bfd and then ld from
 // PATH outside this directory. Linux on x86-64 and AArch64 (ELF64, little
