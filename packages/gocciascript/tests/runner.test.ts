@@ -3,6 +3,8 @@
 import { expect, jest, test } from "bun:test";
 import type { RunOutput } from "../src/run-request";
 import { createRunner, type WorkerHandle } from "../src/runner";
+import { encodeValue, toBytes } from "../src/value-copy";
+import type { Answer } from "../src/worker-messages";
 
 const output: RunOutput = {
   stdout: new TextEncoder().encode("ran\n"),
@@ -11,14 +13,17 @@ const output: RunOutput = {
   exitCode: 0,
   diff: null,
   note: null,
+  value: null,
+  refusal: null,
 };
 
 /** A runner whose workers answer unless `silent` says otherwise, and end for
  *  good when they are terminated. */
 function pool() {
-  const workers: (WorkerHandle & { ended: boolean })[] = [];
+  const workers: (WorkerHandle & { ended: boolean; answers: Answer[] })[] = [];
   const state = {
     silent: false,
+    refuses: false,
     module: Promise.resolve({} as WebAssembly.Module),
   };
   const runner = createRunner({
@@ -26,24 +31,29 @@ function pool() {
     startWorker() {
       const worker = {
         ended: false,
+        answers: [] as Answer[],
         post() {
           if (!worker.ended && !state.silent)
             queueMicrotask(() => worker.onMessage({ type: "output", output }));
         },
-        answer() {},
+        answer: (answer: Answer) => void worker.answers.push(answer),
         hold() {},
         terminate() {
           worker.ended = true;
         },
         onMessage() {},
         onError() {},
-      } as WorkerHandle & { ended: boolean };
+      } as WorkerHandle & { ended: boolean; answers: Answer[] };
       workers.push(worker);
       return worker;
     },
     loadModule: () => state.module,
     icu: null,
     createCells: () => null,
+    inContext: (call) => call,
+    checkFunctions() {
+      if (state.refuses) throw new Error("no functions here");
+    },
     answer: async () => null,
   });
   return { ...runner, workers, state };
@@ -132,4 +142,84 @@ test("a run that is stopped does not wait for the module", async () => {
   const { aborted } = await run("1;", { signal: AbortSignal.timeout(1) });
   expect(aborted).toBe(true);
   expect(workers).toEqual([]);
+});
+
+const call = (id: number) =>
+  ({
+    type: "question",
+    id,
+    question: { about: "call", request: toBytes("c0:0:1000:a0:") },
+  }) as const;
+
+test("a worker's call is answered, and not once its run is over", async () => {
+  const { run, workers, state } = pool();
+  state.silent = true;
+  let settle = (_: string) => {};
+  const later = () =>
+    new Promise<string>((resolve) => {
+      settle = resolve;
+    });
+  const running = run("later();", { functions: { later } });
+  await Bun.sleep(1);
+  const [worker] = workers;
+  worker.onMessage(call(1));
+  expect(worker.answers.map(({ id }) => id)).toEqual([1]);
+  worker.onMessage({ type: "output", output });
+  await running;
+  const next = run("1;");
+  await Bun.sleep(1);
+  settle("for the first run");
+  await Bun.sleep(1);
+  expect(worker.answers.length).toBe(1);
+  worker.onMessage({ type: "output", output });
+  expect((await next).stdout).toBe("ran\n");
+  expect(workers.length).toBe(1);
+});
+
+test("the script's value is the result's", async () => {
+  const { run, workers, state } = pool();
+  state.silent = true;
+  const running = run("6 * 7;");
+  await Bun.sleep(1);
+  const value = toBytes(encodeValue({ n: 42 }, 99));
+  workers[0].onMessage({ type: "output", output: { ...output, value } });
+  expect((await running).value).toEqual({ n: 42 });
+});
+
+test("a function the engine refuses fails the run, and not its worker", async () => {
+  const { run, workers, state } = pool();
+  state.silent = true;
+  const running = run("1;", { functions: { print() {} } });
+  await Bun.sleep(1);
+  workers[0].onMessage({
+    type: "output",
+    output: { ...output, refusal: "functions: no" },
+  });
+  await expect(running).rejects.toThrow(new TypeError("functions: no"));
+  expect(workers[0].ended).toBe(false);
+});
+
+test("a host that cannot give functions refuses them alone", async () => {
+  const { run, state } = pool();
+  state.refuses = true;
+  await expect(run("1;", { functions: { say() {} } })).rejects.toThrow(
+    "no functions here",
+  );
+  expect((await run("1;")).stdout).toBe("ran\n");
+});
+
+test("a function that blocks the host past the limit does not lose the result", async () => {
+  const { run, workers, state } = pool();
+  state.silent = true;
+  const running = run("1;", { timeoutMs: 1 });
+  while (workers.length === 0) await Bun.sleep(0);
+  jest.useFakeTimers();
+  try {
+    workers[0].onMessage({ type: "started" });
+    jest.advanceTimersByTime(2001);
+    workers[0].onMessage({ type: "output", output });
+  } finally {
+    jest.useRealTimers();
+  }
+  expect((await running).stdout).toBe("ran\n");
 });

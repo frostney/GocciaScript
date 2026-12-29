@@ -15,6 +15,13 @@ export const COMPAT_NAMES = [
 ] as const;
 export type CompatName = (typeof COMPAT_NAMES)[number];
 
+/** A function a program gives a script. It gets copies of the script's
+ *  arguments, and the script gets a copy of what it returns, or an error with
+ *  the name and message of the one it throws. When it returns a promise, so it
+ *  does in the script. */
+// biome-ignore lint/suspicious/noExplicitAny: a program types its own parameters
+export type HostFunction = (...args: any[]) => unknown;
+
 /** What a host lets a script do. Every entry point takes these. */
 export type Limits = {
   /** The most time a script may run, in milliseconds: at most 2,147,481,647.
@@ -35,6 +42,11 @@ export type Limits = {
    *  (`GET+HEAD api.example.com`). A private address must be listed as an
    *  address or range. Without it a script has no network. */
   allowNet?: readonly string[];
+  /** Functions of your own the script gets as globals, by name. */
+  functions?: Readonly<Record<string, HostFunction>>;
+  /** Functions of your own the script can import, by module and name:
+   *  `{ "app:files": { list } }` for `import { list } from "app:files"`. */
+  modules?: Readonly<Record<string, Readonly<Record<string, HostFunction>>>>;
   /** JavaScript forms to switch on, by the engine's `--compat-*` names. */
   compat?: readonly CompatName[];
 };
@@ -72,6 +84,10 @@ export type RunResult = {
   truncated: boolean;
   /** Whether `signal` stopped the run. */
   aborted: boolean;
+  /** A copy of the script's last value: 42 for `6 * 7`. For a promise it is
+   *  what the promise was fulfilled with. What cannot be copied, such as a
+   *  function, is `undefined`, and so is the value of a script that failed. */
+  value: unknown;
   /** The files the script wrote, by absolute path, in the form
    *  `RunOptions.files` takes: a path that ends in `/` is a new
    *  directory. A script that failed or ran out of time keeps its files too. */

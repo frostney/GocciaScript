@@ -1,6 +1,7 @@
 /** The part of a run that happens in the worker, on Node and in a browser. */
 
 import type { FetchDeviceHandler } from "./fetch-device";
+import { createHostDevice, type Until } from "./host-device";
 import { toOutput } from "./run-request";
 import { runWasi } from "./wasi-shim";
 import { CELL, type RunMessage, type WorkerMessage } from "./worker-messages";
@@ -17,10 +18,23 @@ export async function runInWorker(
     /** ICU's data under its file's name, when the run is offered it. */
     icu?: { name: string; load: () => Uint8Array | null };
     fetch: FetchDeviceHandler;
+    /** For the program's functions: ask for a call, take what came back, and
+     *  wait for it. */
+    call(request: Uint8Array): number;
+    take(id: number): Uint8Array | null | undefined;
+    until: Until;
+    /** Whether `until` gives promises. */
+    suspends: boolean;
   },
 ): Promise<void> {
   let noIcu = false;
   const { icu } = services;
+  const device = createHostDevice({
+    names: request.hostNames,
+    call: services.call,
+    take: (id) => services.take(id) ?? undefined,
+    until: services.until,
+  });
   const icuData = icu && {
     name: icu.name,
     load: () => {
@@ -42,10 +56,12 @@ export async function runInWorker(
       stop: cells?.subarray(CELL.STOP, CELL.STOP + 1),
       icuData,
       fetchDevice: request.allowNet.length > 0 ? services.fetch : undefined,
+      hostDevice: device.handler,
+      suspends: request.hasFunctions && services.suspends,
       onHostWait: (waiting) => post({ type: "waiting", waiting }),
       onStart: () => post({ type: "started" }),
     });
-    const output = toOutput(result);
+    const output = toOutput(result, device.left);
     if (noIcu) output.note ??= NO_ICU;
     post({ type: "output", output });
   } catch (error) {

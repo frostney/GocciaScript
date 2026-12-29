@@ -98,6 +98,7 @@ async function inPage(siteUrl) {
   const abortMs = performance.now() - started;
   const refused = await goccia(ask);
   const allowed = await goccia(ask, { allowNet: [new URL(siteUrl).host] });
+  const value = (await goccia("6 * 7")).value;
   return {
     isolated: globalThis.crossOriginIsolated,
     intl: intl.stdout + intl.stderr,
@@ -111,6 +112,103 @@ async function inPage(siteUrl) {
     aborted: { aborted: aborted.aborted, ms: abortMs, kept: kept(aborted) },
     refused: refused.stderr,
     allowed: allowed.stdout + allowed.stderr,
+    value,
+  };
+}
+
+/** What scripts with functions of the page's do there, or why they cannot. */
+async function functionsInPage(siteUrl) {
+  const { goccia } = globalThis;
+  const said = [];
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const functions = {
+    say: (text) => {
+      said.push(`The script says: ${text}`);
+    },
+    same: (...values) => values,
+    later: async (ms) => {
+      await sleep(ms);
+      return document.title;
+    },
+    fail() {
+      throw new RangeError("too far");
+    },
+    never: () => new Promise(() => {}),
+    count: (n) => n + 1,
+  };
+  const failed = (error) => `${error.name}: ${error.message}`;
+  const first = await goccia('say("good morning")', { functions }).catch(
+    failed,
+  );
+  if (typeof first === "string") return { unavailable: first };
+  const all = await goccia(
+    `import { list } from "app:files";
+     const caught = (() => { try { fail(); } catch (e) { return String(e); } })();
+     const deep = (n) => (n === 0 ? count(0) : deep(n - 1) + 1);
+     const nested = (n) => (n === 0 ? [] : [nested(n - 1)]);
+     const depth = (v) => (v.length === 0 ? 0 : depth(v[0]) + 1);
+     const text = await (await fetch("${siteUrl}/a")).text();
+     let calls = 0;
+     for (const _ of Array(2000).keys()) calls = count(calls);
+     [list(), caught, deep(1500), depth(same(nested(900))[0]), text, calls,
+       await Promise.all([later(100), later(1)]), same(1n, new Uint8Array([1]), undefined)]`,
+    {
+      functions,
+      modules: { "app:files": { list: () => ["a"] } },
+      allowNet: [new URL(siteUrl).host],
+    },
+  );
+  const keep = 'import fs from "fs"; fs.writeFileSync("kept", "1");';
+  const kept = ({ files }) => new TextDecoder().decode(files["/kept"]);
+  const started = performance.now();
+  const late = await goccia(`${keep} await never();`, {
+    functions,
+    timeoutMs: 200,
+  });
+  const lateMs = performance.now() - started;
+  const endless = await goccia(
+    `${keep} say(1); for (const _ of Array(4e9).keys()) {}`,
+    { functions, timeoutMs: 200 },
+  );
+  const aborted = await goccia(`${keep} await never();`, {
+    functions,
+    signal: AbortSignal.timeout(300),
+    timeoutMs: 30_000,
+  });
+  const abortMs = performance.now() - started;
+  const recursion = await goccia(
+    "const f = (n) => f(n + 1) + 1; let name; try { f(0); } catch (e) { name = e.name; } name",
+    { functions },
+  );
+  const taken = await goccia("1", { functions: { console() {} } }).catch(
+    failed,
+  );
+  const both = await Promise.all(
+    [1, 2].map((n) =>
+      goccia("await me()", {
+        functions: {
+          me: async () => {
+            await sleep(20 / n);
+            return n;
+          },
+        },
+      }),
+    ),
+  );
+  return {
+    said,
+    all: String(
+      JSON.stringify(all.value, (_, v) =>
+        typeof v === "bigint" ? `${v}n` : v,
+      ),
+    ),
+    stderr: all.stderr,
+    late: { stderr: late.stderr, kept: kept(late), ms: lateMs },
+    endless: { stderr: endless.stderr, kept: kept(endless) },
+    aborted: { aborted: aborted.aborted, ms: abortMs, kept: kept(aborted) },
+    recursion: recursion.value ?? recursion.stderr,
+    taken,
+    both: both.map(({ value }) => value),
   };
 }
 
@@ -139,6 +237,36 @@ for (const browserName of browsers) {
         assert.equal(seen.aborted.kept, seen.isolated ? "1" : "");
         assert.match(seen.refused, /PermissionDenied: net/);
         assert.equal(seen.allowed, "site answers /a\n");
+        assert.equal(seen.value, 42);
+
+        const called = await page.evaluate(functionsInPage, site.url);
+        const title = await page.title();
+        assert.equal(called.unavailable, undefined);
+        assert.equal(called.stderr, "");
+        assert.deepEqual(called.said.slice(0, 1), [
+          "The script says: good morning",
+        ]);
+        assert.deepEqual(JSON.parse(called.all), [
+          ["a"],
+          "RangeError: too far",
+          1501,
+          900,
+          "site answers /a",
+          2000,
+          [title, title],
+          ["1n", { 0: 1 }, null],
+        ]);
+        assert.match(called.late.stderr, /timed out after 200ms/);
+        assert.equal(called.late.kept, "1");
+        assert.ok(called.late.ms < 2000);
+        assert.match(called.endless.stderr, /timed out after 200ms/);
+        assert.equal(called.endless.kept, "1");
+        assert.equal(called.aborted.aborted, true);
+        assert.ok(called.aborted.ms < 4000);
+        assert.equal(called.aborted.kept, seen.isolated ? "1" : "");
+        assert.equal(called.recursion, "RangeError");
+        assert.match(called.taken, /^TypeError: .* has a global "console"/);
+        assert.deepEqual(called.both, [1, 2]);
       } finally {
         await browser.close();
       }

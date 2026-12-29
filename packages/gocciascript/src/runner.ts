@@ -4,6 +4,7 @@
  * starting one costs more than the module's own start.
  */
 
+import { callHostFunction, hostFunctionsOf } from "./host-functions";
 import {
   GRACE_MS,
   type RunOutput,
@@ -13,8 +14,14 @@ import {
   toRequest,
   toResult,
 } from "./run-request";
-import type { RunOptions, RunResult, RunSourceOptions } from "./types";
+import type {
+  HostFunction,
+  RunOptions,
+  RunResult,
+  RunSourceOptions,
+} from "./types";
 import {
+  type Answer,
   CELL,
   type Cells,
   type IcuFile,
@@ -26,13 +33,15 @@ import {
 /** How long a worker may take to start the module: a page may have to load the
  *  worker's script, which is no time of the run's. */
 const START_LIMIT_MS = 30_000;
+/** How long the messages that wait have to arrive once a run is out of time. */
+const LAST_LOOK_MS = 50;
 /** How long an idle worker is kept. */
 const IDLE_MS = 10_000;
 
 export type WorkerHandle = {
   post(message: RunMessage): void;
-  /** Hand the worker the answer to its question. */
-  answer(bytes: Uint8Array | null, cells: Cells): void;
+  /** Hand the worker the answer to a question. */
+  answer(answer: Answer, cells: Cells | null): void;
   /** Whether the worker keeps the process alive. */
   hold(held: boolean): void;
   terminate(): void;
@@ -46,9 +55,15 @@ export type RunnerHost = {
   loadModule(): Promise<WebAssembly.Module>;
   icu: IcuFile | null;
   createCells(): Cells | null;
+  /** `call`, which then runs in the asynchronous context this is called in. */
+  inContext<Args extends unknown[]>(
+    call: (...args: Args) => void,
+  ): (...args: Args) => void;
+  /** Throws where a script cannot get functions. */
+  checkFunctions(): void;
   /** Answers a worker's question, before `signal` aborts. */
   answer(
-    question: Question,
+    question: Exclude<Question, { about: "call" }>,
     request: RunRequest,
     signal: AbortSignal,
   ): Promise<Uint8Array | null>;
@@ -61,6 +76,8 @@ const NOTHING: RunOutput = {
   exitCode: null,
   diff: null,
   note: null,
+  value: null,
+  refusal: null,
 };
 
 /** What `loading` gives, or `null` as soon as `signal` aborts. */
@@ -137,19 +154,23 @@ export function createRunner(host: RunnerHost) {
   const runOn = (
     worker: WorkerHandle,
     message: RunMessage,
+    functions: HostFunction[],
     options: RunOptions,
   ) =>
     new Promise<RunResult>((resolve, reject) => {
       const { signal } = options;
       const { cells } = message;
+      const call = host.inContext(callHostFunction);
       const limit = timeoutOf(options) + GRACE_MS;
       const ended = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
       let aborted = false;
+      let over = false;
 
       const finish = (settle: () => void) => {
         // What a worker posted before it was terminated can still arrive.
         worker.onMessage = () => {};
+        over = true;
         clearTimeout(timer);
         signal?.removeEventListener("abort", abort);
         ended.abort();
@@ -161,10 +182,15 @@ export function createRunner(host: RunnerHost) {
         const stderr = new TextEncoder().encode(reason);
         finish(() => resolve(toResult({ ...NOTHING, stderr }, aborted)));
       };
-      const expire = () =>
-        terminate(
+      /** Where a function kept this thread past the limit, the worker's result
+       *  waits behind this timer: take what is there first. */
+      const expire = () => {
+        timer = setTimeout(
+          terminate,
+          LAST_LOOK_MS,
           "gocciascript: the script did not stop at its time limit, and its output and files are lost\n",
         );
+      };
       const fail = (error: Error) => {
         worker.terminate();
         finish(() => reject(error));
@@ -187,10 +213,21 @@ export function createRunner(host: RunnerHost) {
           if (event.type === "started" || !event.waiting)
             timer = setTimeout(expire, limit);
         } else if (event.type === "question") {
-          host.answer(event.question, message.request, ended.signal).then(
-            (bytes) => cells && worker.answer(bytes, cells),
-            () => cells && worker.answer(null, cells),
-          );
+          const { id, question } = event;
+          const answer = (bytes: Uint8Array | null) => {
+            // the worker may have another run by now
+            if (!over) worker.answer({ id, bytes }, cells);
+          };
+          if (question.about === "call")
+            call(functions, id, question.request, answer);
+          else
+            host
+              .answer(question, message.request, ended.signal)
+              .then(answer, () => answer(null));
+        } else if (event.type === "output" && event.output.refusal !== null) {
+          const { refusal } = event.output;
+          keepWorker(worker);
+          finish(() => reject(new TypeError(refusal)));
         } else if (event.type === "output") {
           const result = toResult(event.output, aborted);
           // An aborted run ends as one at its time limit does, which the
@@ -222,6 +259,8 @@ export function createRunner(host: RunnerHost) {
     options: RunOptions = {},
   ): Promise<RunResult> => {
     const request = toRequest(path, options);
+    const { functions } = hostFunctionsOf(options);
+    if (functions.length > 0) host.checkFunctions();
     if (options.signal?.aborted) return toResult(NOTHING, true);
     const module = await orAborted(host.loadModule(), options.signal);
     if (!module || !(await enter(options.signal)))
@@ -230,6 +269,7 @@ export function createRunner(host: RunnerHost) {
       return await runOn(
         takeWorker(),
         { module, request, cells: host.createCells(), icu: host.icu },
+        functions,
         options,
       );
     } finally {

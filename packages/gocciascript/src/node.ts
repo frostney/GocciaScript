@@ -2,6 +2,7 @@
  * `gocciascript` on Node.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { MessageChannel, Worker } from "node:worker_threads";
@@ -65,9 +66,10 @@ function startWorker(): WorkerHandle {
   });
   const handle: WorkerHandle = {
     post: (message: RunMessage) => worker.postMessage(message),
-    answer(bytes, cells) {
-      answers.postMessage(bytes);
-      Atomics.store(cells, CELL.ANSWERED, 1);
+    answer(answer, cells) {
+      if (!cells) return;
+      answers.postMessage(answer);
+      Atomics.add(cells, CELL.ANSWERED, 1);
       Atomics.notify(cells, CELL.ANSWERED);
     },
     hold: (held) => (held ? worker.ref() : worker.unref()),
@@ -87,6 +89,9 @@ const runner = createRunner({
   loadModule: once(compileModule),
   icu: null,
   createCells: () => new Int32Array(new SharedArrayBuffer(8)),
+  // a worker's messages arrive in the context of the run that started it
+  inContext: (call) => AsyncLocalStorage.bind(call),
+  checkFunctions: () => {},
   async answer(question, { allowNet }, signal) {
     if (question.about === "icu") return await icuData();
     // The request says what the engine allows; what the host allows holds
@@ -111,6 +116,7 @@ export const runFile: (
 export { guidance } from "./guidance";
 export type {
   CompatName,
+  HostFunction,
   Limits,
   RunOptions,
   RunResult,

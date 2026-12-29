@@ -47,12 +47,49 @@ other than 0, the error in `stderr`, and the files it wrote until then. A wrong 
 | `maxOutput` | The bytes kept of `stdout`, and of `stderr`. `truncated` says that there was more | 1 MiB |
 | `maxFiles`, `maxFileBytes` | How many files and directories there may be, and the files' bytes together | 20,000 and 64 MiB |
 | `allowNet` | Where `fetch` may go: `api.example.com`, `*.example.com`, `10.0.0.0/8`, `GET+HEAD api.example.com:8443` | nowhere |
+| `functions`, `modules` | Your own functions, as globals and as modules ([Give it functions](#give-it-functions)) | none |
 | `compat` | Older JavaScript forms to switch on ([Syntax](#syntax)) | none |
 
-A result also has `deleted`, the paths the script removed. To give a run's files to the next run, remove those, then
+A result has `value`, a copy of the script's last value, and `deleted`, the paths the script removed. To give a run's files to the next run, remove those, then
 write `files`.
 
 Runs share nothing. Several can go at once, each in a worker of its own that later runs use again.
+
+## Give it functions
+
+```js
+const { value } = await run("6 * 7");
+value; // 42
+
+await run('say("good morning")', {
+  functions: { say: (text) => console.log(`The script says: ${text}`) },
+});
+// prints: The script says: good morning
+```
+
+`functions` are globals. `modules` are for `import`; their names need a scheme such as `app:`:
+
+```js
+await run('import { list } from "app:orders"; for (const order of await list("open")) console.log(order.id);', {
+  modules: { "app:orders": { list: async (state) => await database.orders(state) } },
+});
+```
+
+- **Values are copied**, in both directions: strings, numbers, BigInt, booleans, `null`, `undefined`, arrays, objects,
+  `Date`, errors and bytes. Any typed array or `ArrayBuffer` arrives as a `Uint8Array` of its bytes, and an instance of a
+  class as a plain object. Anything else, such as a function, a `Map` or an object that contains itself, is a `TypeError`
+  in the script. A copy is at most `maxMemory` characters long, and so are the arguments of all calls that wait for a
+  promise.
+- **An error** your function throws has the same name and message in the script, and nothing else of it. One the script
+  does not catch makes the run fail.
+- **A promise** your function returns is a promise in the script. The run waits for it.
+- **`timeoutMs` counts the time your functions take.** A promise that never settles ends with the run. A function that
+  blocks your own thread blocks your program, and no limit of the script's can stop it.
+- **A name the language or the engine already has**, such as `console`, rejects the run with a `TypeError`.
+- **A script can call only what you give it**, with any arguments it likes, so check them. A script it starts with
+  `runScript` does not get your functions.
+
+just-bash and eve take `functions` and `modules` too.
 
 ## just-bash
 
@@ -166,6 +203,7 @@ seconds, after which the script runs without it. A run also rejects when its wor
 
 In a browser:
 
+- A run with `functions` or `modules` needs Chrome or Edge 137, Firefox 153 or Safari 27, and rejects in an older one.
 - A script's `fetch` is the page's: CORS applies, and only the address before and after a redirect is checked. A
   request to the page's own origin carries the user's cookies, so list that origin in `allowNet` only for scripts that
   may act as the user.

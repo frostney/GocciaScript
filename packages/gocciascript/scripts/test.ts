@@ -91,7 +91,7 @@ const groups: Record<string, () => Promise<void> | void> = {
     run(project, "bun", [
       // Bun gives a test 5 s, and one here makes 300 runs
       ...["test", "--timeout", "60000"],
-      ...["./core.test.mjs", "./just-bash.test.mjs"],
+      ...["./core.test.mjs", "./functions.test.mjs", "./just-bash.test.mjs"],
     ]);
   },
 

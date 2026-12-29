@@ -200,6 +200,32 @@ page's own allowed hosts only. A browser cannot do all that the server's client 
 `scripts/lib/fetch-device-codec.mjs`, the browser's runner included
 ([Running in the browser](../website/README.md#running-in-the-browser)).
 
+## Functions of the host
+
+A host gives a script functions of its own, and reads its completion value, through a second file in `/.goccia`, `host`
+([ADR 0422](adr/0422-a-program-gives-a-script-functions-through-a-device-file.md)). `GocciaRunner` opens it in
+[sandbox mode](build-system.md#gocciarunner-sandbox-mode), for the run that its command line names, and not for what
+that run starts itself.
+
+The file stays open for the run and takes one request after another. What is written is the request, the first read
+after it performs it, and the answer ends where a read gives nothing. Both are UTF-16 text, low byte first:
+
+| Request | Meaning | Answer |
+| --- | --- | --- |
+| `h` | What does the script get? | `v` when the host wants the completion value, then `<string><string>` for each function: its module, empty for a global, and its name. A function's number is its place in the list |
+| `c<n>:<ms>:<most>:<value>` | Call function `n` with an array of arguments. `ms` is the time the run has left (0: no limit), `most` the longest answer in characters | `r<value>` it returned, `x<value>` it threw, `p<id>:` it returned a promise, `l` it did not answer in time |
+| `w<ms>:` | Wait at most `ms` for promises to settle | `r<id>:<value>` or `x<id>:<value>` for each that did |
+| `v<value>` | The completion value | none |
+| `!<string>` | A function the script cannot have, and why. The run ends | none |
+
+`source/engine/Goccia.ValueCopy.pas` lists the forms of `<value>` and `<string>`. `source/app/Goccia.CLI.HostDevice.pas`
+is the engine's side, and `host-device.ts`, `host-functions.ts` and `value-copy.ts` in `packages/gocciascript/src` are the
+package's.
+
+A host performs a call while the module waits in a read. The package's worker blocks on Node. In a browser it suspends
+the module with [JavaScript Promise Integration](https://github.com/WebAssembly/js-promise-integration), for runs with
+functions only.
+
 ## ICU
 
 The modules link ICU4C 79.1 from `build/wasm-icu`, where `scripts/build-wasm-icu.sh build/wasm-icu` puts it, and read ICU's data from a file their host offers
@@ -291,9 +317,10 @@ whose module does not start; a visitor who ticked Run in browser sees that error
   [sandbox mode](build-system.md#gocciarunner-sandbox-mode)'s command line and its JSON diff into the result, and
   `src/runner.ts` keeps the workers, which later runs use again. The compiled module is shared; an instance, its memory
   and its files never are.
-- **On Node** the worker asks the thread that started it for ICU's data and for each request of a script, and blocks
-  until the answer is there. `scripts/lib/fetch-device-perform.mjs` makes the requests, as it does for
-  `scripts/run-wasi.js --fetch-device`. **In a browser** the worker does both itself.
+- **On Node** the worker asks the thread that started it for ICU's data, each request of a script and each call of a
+  [function](#functions-of-the-host), and blocks until the answer is there. `scripts/lib/fetch-device-perform.mjs` makes the requests, as it does for
+  `scripts/run-wasi.js --fetch-device`. **In a browser** the worker loads the data and makes the
+  requests itself, and the page calls its functions.
 - **`browser.ts`, `node.ts`, `just-bash.ts`, `eve.ts` and `cli.ts`** are the entry points. The last one runs the module
   on `node:wasi` instead, on the real files.
 
