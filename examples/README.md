@@ -2,7 +2,7 @@
 
 Programs to copy and change. A folder with an `example.json` is one example: [`snippets/`](snippets) has the ones on [gocciascript.dev/snippets](https://www.gocciascript.dev/snippets). `scripts/test-examples.ts` runs each of them and compares what it prints with its `example.json`, and the website shows the same files.
 
-The files directly in this folder are single scripts that `GocciaRunner` runs without options. The ones in `_experimental/` need options, which each names at its top.
+The files directly in this folder are single scripts that `GocciaRunner` runs without options. `_experimental/` has scripts for unfinished features, and scripts that need options; its `.js` files give their command at the top.
 
 ## `example.json`
 

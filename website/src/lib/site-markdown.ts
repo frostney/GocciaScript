@@ -11,6 +11,7 @@ import {
   docsPageTitle,
   docsSource,
 } from "@/lib/docs-source";
+import { outputText, type Run } from "@/lib/example-folders";
 import { EXAMPLES, type Example } from "@/lib/examples";
 import { GITHUB_REPO_URL, type ReleaseInfo } from "@/lib/github";
 import {
@@ -102,6 +103,14 @@ import {
   TASK,
 } from "@/lib/sandbox";
 import { SITE_DESCRIPTION } from "@/lib/site-url";
+import {
+  SECOND_TERMINAL,
+  SNIPPETS,
+  SNIPPETS_DESCRIPTION,
+  SNIPPETS_INTRO,
+  SNIPPETS_TITLE,
+  SOURCE_LABEL,
+} from "@/lib/snippets";
 import type { Figures } from "@/lib/tables";
 import {
   countShare,
@@ -125,7 +134,8 @@ export type MarkdownRoute =
   | { kind: "performance" }
   | { kind: "results" }
   | { kind: "playground" }
-  | { kind: "sandbox" };
+  | { kind: "sandbox" }
+  | { kind: "snippets" };
 
 const EMPTY_EXAMPLE: Example = {
   id: "",
@@ -148,7 +158,10 @@ function frontmatter(title: string, description: string): string {
 }
 
 function fence(code: string, language = ""): string {
-  return [`\`\`\`${language}`, code.trimEnd(), "```"].join("\n");
+  // Longer than any fence in the code, such as a Markdown file's.
+  const inside = code.match(/`{3,}/g) ?? [];
+  const mark = "`".repeat(Math.max(2, ...inside.map((run) => run.length)) + 1);
+  return [`${mark}${language}`, code.trimEnd(), mark].join("\n");
 }
 
 function list(items: string[]): string {
@@ -193,6 +206,7 @@ export function resolveMarkdownRoute(
   if (section === "results") return { kind: "results" };
   if (section === "playground") return { kind: "playground" };
   if (section === "sandbox") return { kind: "sandbox" };
+  if (section === "snippets") return { kind: "snippets" };
   return null;
 }
 
@@ -690,6 +704,46 @@ function sandboxMarkdown(): string {
   ].join("\n");
 }
 
+/** A command of a snippet, and what it printed. */
+function runLines({ command, output, meanwhile }: Run): string[] {
+  return [
+    fence(command, "sh"),
+    "",
+    ...(output.length > 0
+      ? [fence(output.map(outputText).join("\n"), "text"), ""]
+      : []),
+    ...(meanwhile ? [SECOND_TERMINAL, "", ...meanwhile.flatMap(runLines)] : []),
+  ];
+}
+
+function snippetsMarkdown(): string {
+  return [
+    frontmatter("Snippets - GocciaScript", SNIPPETS_DESCRIPTION),
+    "",
+    `# ${SNIPPETS_TITLE}`,
+    "",
+    SNIPPETS_INTRO,
+    "",
+    ...SNIPPETS.flatMap((snippet) => [
+      `## ${snippet.title}`,
+      "",
+      snippet.text,
+      "",
+      fence(snippet.get, "sh"),
+      "",
+      ...snippet.runs.flatMap(runLines),
+      ...snippet.files.flatMap(({ name, text }) => [
+        `\`${name}\`:`,
+        "",
+        fence(text, name.split(".").at(-1)),
+        "",
+      ]),
+      link({ href: snippet.sourceUrl, label: SOURCE_LABEL }),
+      "",
+    ]),
+  ].join("\n");
+}
+
 export async function createSiteMarkdown(
   segments: readonly string[] | undefined,
   searchParams = new URLSearchParams(),
@@ -725,5 +779,7 @@ export async function createSiteMarkdown(
       return playgroundMarkdown(searchParams);
     case "sandbox":
       return sandboxMarkdown();
+    case "snippets":
+      return snippetsMarkdown();
   }
 }

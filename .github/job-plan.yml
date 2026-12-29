@@ -148,6 +148,8 @@ workflows:
         - logo-dark.svg
         - scripts/cross-engine-report.js
         - scripts/lib/**
+        # the programs of the Snippets page
+        - examples/**
         # the WebAssembly host the site shares with the npm package
         - packages/gocciascript/src/**
         - packages/gocciascript/tsconfig.json
