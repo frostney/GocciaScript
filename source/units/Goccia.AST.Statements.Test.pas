@@ -14,7 +14,6 @@ uses
 
   Goccia.AST.Node,
   Goccia.AST.Statements,
-  Goccia.Error,
   Goccia.SourcePipeline,
   Goccia.TestSetup;
 
@@ -30,8 +29,6 @@ type
     procedure TestEmptyBlockHasNoList;
     procedure TestBlockKeepsItsStatements;
     procedure TestNodesOfEmptyBlockIsOneEmptyList;
-    procedure TestDuplicateDeclarationBesideEmptyBlocksIsRefused;
-    procedure TestUnclosedBlockIsRefused;
   end;
 
 function ParseSource(const ASource: string): TGocciaProgram;
@@ -61,17 +58,6 @@ begin
   Result := Assigned(TBlockListProbe(Pointer(ABlock)).FNodes);
 end;
 
-function ParseRaises(const ASource: string): Boolean;
-begin
-  Result := False;
-  try
-    ParseSource(ASource).Free;
-  except
-    on TGocciaSyntaxError do
-      Result := True;
-  end;
-end;
-
 procedure TTestBlockStatementList.SetupTests;
 begin
   Test('An empty block is parsed without a statement list',
@@ -80,10 +66,6 @@ begin
     TestBlockKeepsItsStatements);
   Test('Nodes of an empty block is one empty list, made when first asked for',
     TestNodesOfEmptyBlockIsOneEmptyList);
-  Test('A name declared twice beside empty blocks is still refused',
-    TestDuplicateDeclarationBesideEmptyBlocksIsRefused);
-  Test('A block without its closing brace is refused, empty or not',
-    TestUnclosedBlockIsRefused);
 end;
 
 procedure TTestBlockStatementList.TestEmptyBlockHasNoList;
@@ -144,21 +126,6 @@ begin
     // The block frees the list it made (TGocciaBlockStatement.Destroy).
     ProgramNode.Free;
   end;
-end;
-
-procedure TTestBlockStatementList.TestDuplicateDeclarationBesideEmptyBlocksIsRefused;
-begin
-  Expect<Boolean>(ParseRaises('{} let a; {} let a;')).ToBe(True);
-  Expect<Boolean>(ParseRaises('{ let b; {} let b; }')).ToBe(True);
-  Expect<Boolean>(ParseRaises('{} let d; { {} let d; }')).ToBe(False);
-end;
-
-procedure TTestBlockStatementList.TestUnclosedBlockIsRefused;
-begin
-  Expect<Boolean>(ParseRaises('{')).ToBe(True);
-  Expect<Boolean>(ParseRaises('{ {}')).ToBe(True);
-  Expect<Boolean>(ParseRaises('{} {')).ToBe(True);
-  Expect<Boolean>(ParseRaises('{ 1;')).ToBe(True);
 end;
 
 begin

@@ -4223,6 +4223,7 @@ const
     TGocciaBlockStatement, TGocciaIfStatement, TGocciaForStatement, TGocciaWhileStatement,
     TGocciaDoWhileStatement, TGocciaForOfStatement, TGocciaForInStatement, TGocciaTryStatement,
     TGocciaSwitchStatement, TGocciaWithStatement);
+  VARNAME_BLOCK = 2;
 
 { runs for every statement; most hold no var binding, and CollectVarNamesOf's
   string temporaries cost an exception frame per call }
@@ -4239,6 +4240,9 @@ const
   AnnexBClasses: array[0..10] of TClass = (TGocciaFunctionDeclaration, TGocciaBlockStatement, TGocciaIfStatement,
     TGocciaForStatement, TGocciaForOfStatement, TGocciaForInStatement, TGocciaWhileStatement,
     TGocciaDoWhileStatement, TGocciaWithStatement, TGocciaTryStatement, TGocciaSwitchStatement);
+  { AnnexBClasses' positions read by name; the function declaration counts only in a list }
+  ANNEXB_FUNCTION = 0;
+  ANNEXB_BLOCK = 1;
 
 procedure LexNamesOf(L: TList<TGocciaASTNode>; Out_: TStringList);
 var I, K, Steps: Integer; N: TGocciaASTNode; VD: TGocciaVariableDeclaration;
@@ -4290,9 +4294,6 @@ begin
   for I := 0 to Nodes.Count - 1 do AnnexBWalk(Nodes[I], TopLex, Names);   { AnnexBWalk counts the steps }
 end;
 
-{ B.3.2.1 step 29 / B.3.2.2 / B.3.2.3: a FunctionDeclaration in a block qualifies when a var of its name there
-  would raise no early error: no enclosing block (nor the top level) declares the name lexically, its own block
-  only by function declarations }
 procedure TCompiler.AnnexBWalkList(L: TList<TGocciaASTNode>; Encl, Names: TStringList);
 var I: Integer;
 begin
@@ -4309,6 +4310,9 @@ begin
   end;
 end;
 
+{ B.3.2.1 step 29 / B.3.2.2 / B.3.2.3: a FunctionDeclaration in a block qualifies when a var of its name there
+  would raise no early error: no enclosing block (nor the top level) declares the name lexically, its own block
+  only by function declarations }
 procedure TCompiler.AnnexBWalkListOf(L: TList<TGocciaASTNode>; Encl, Names: TStringList);
 var I: Integer; Lex, E2: TStringList; FD: TGocciaFunctionDeclaration;
 begin
@@ -4343,10 +4347,6 @@ begin
     E2.Free;
   end;
 end;
-
-{ AnnexBClasses' block entry; below it is the function declaration, which counts only in a list }
-const
-  ANNEXB_BLOCK = 1;
 
 { Runs for every statement: a block, the common container, and a statement that holds none (a function declaration
   only counts in a list) are answered here, without AnnexBWalkInto's exception frame. }
@@ -4820,8 +4820,8 @@ begin
     for I := 0 to Nodes.Count - 1 do
     begin
       CountStep;
-      { AnnexBClasses lists the function declaration first: the cached form of an `is` test }
-      if KindOf(AnnexBKinds, AnnexBClasses, Nodes[I]) = 0 then
+      { the cached form of an `is` test }
+      if KindOf(AnnexBKinds, AnnexBClasses, Nodes[I]) = ANNEXB_FUNCTION then
         All.AddObject(TGocciaFunctionDeclaration(Nodes[I]).Name, Nodes[I]);
     end;
     EvalSkipLocal := NewNameList;
@@ -4887,9 +4887,8 @@ begin
   CountStep;
   if N = nil then Exit;
   K := KindOf(VarNameKinds, VarNameClasses, N);
-  { a block, the common container, here: CollectVarNamesOf's string temporaries cost an exception frame per call
-    (VarNameClasses lists the block third) }
-  if K = 2 then
+  { a block, the common container, here: CollectVarNamesOf's string temporaries cost an exception frame per call }
+  if K = VARNAME_BLOCK then
     for I := 0 to TGocciaBlockStatement(N).NodeCount - 1 do
       CollectVarNames(TGocciaBlockStatement(N).Nodes[I], Names, Types, Shadows)
   else if K < Length(VarNameClasses) then
@@ -5232,8 +5231,8 @@ begin
     begin
       CountStep;
       N := Nodes[I];
-      { AnnexBClasses lists the function declaration first: the cached form of an `is` test }
-      if KindOf(AnnexBKinds, AnnexBClasses, N) = 0 then
+      { the cached form of an `is` test }
+      if KindOf(AnnexBKinds, AnnexBClasses, N) = ANNEXB_FUNCTION then
       begin
         if Funcs.IndexOf(TGocciaFunctionDeclaration(N).Name) < 0 then
         begin
@@ -7821,8 +7820,12 @@ begin
       nothing reads ExcReg again, so it is cleared, and an exception the block drops, or never bound, is
       reclaimable while the block runs (a finally handler writes ExcReg again when it catches) }
     Emit(Ins(opLoadUndef, ExcReg, 0, 0));
-    HoistBlock(TList<TGocciaASTNode>(S.CatchBlock.Nodes));
-    StmtList(S.CatchBlock.Nodes);
+    { an empty catch block declares and runs nothing, as an empty block statement does (StmtCore) }
+    if S.CatchBlock.NodeCount > 0 then
+    begin
+      HoistBlock(TList<TGocciaASTNode>(S.CatchBlock.Nodes));
+      StmtList(S.CatchBlock.Nodes);
+    end;
     if Length(MissL) > 0 then
     begin
       J := EmitJ(opJmp, 0, 0);

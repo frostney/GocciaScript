@@ -85,9 +85,10 @@ type
 
   TGocciaBlockStatement = class(TGocciaStatement)
   protected
-    // nil for a block with no statements until something asks for Nodes: an
-    // empty `{}` then costs no list, which is most of what it costs to parse
-    // and free (#3938). Protected for the test that checks it stays nil.
+    // May be nil when the block has no statements: the parser leaves it nil
+    // for an empty `{}` statement until something asks for Nodes, which is
+    // most of what such a block cost to parse and free (#3938). Other empty
+    // bodies may still have a list. Protected for the test that checks it.
     FNodes: TObjectList<TGocciaASTNode>;
   private
     function GetNodes: TObjectList<TGocciaASTNode>; inline;
