@@ -523,6 +523,68 @@ console.log("Config with imports...");
   }
 }
 
+console.log("Config import-map: a relative path resolves from the directory of the config that declares it...");
+{
+  const tmp = makeTmp();
+  try {
+    // In a sandbox a map's address is a sandbox path, whichever directory holds the map: each map names another file.
+    const project = join(tmp, "project");
+    mkdirSync(join(project, "shared"), { recursive: true });
+    const sandboxCopies: string[] = [];
+    for (const [i, dir] of [".", "project", "project/shared"].entries()) {
+      const source = `export const from = ${JSON.stringify(dir)};\n`;
+      writeFileSync(join(tmp, dir, "x.js"), source);
+      writeFileSync(join(project, `s${i}.js`), source);
+      sandboxCopies.push(`--copy=project/s${i}.js=/s${i}.js`);
+      writeFileSync(join(tmp, dir, "map.json"), JSON.stringify({ imports: { x: "./x.js", s: `./s${i}.js` } }));
+    }
+    const importLine = 'import { from } from "x";\n';
+    writeFileSync(join(project, "a.mjs"), `${importLine}console.log("from:", from);\n`);
+    writeFileSync(
+      join(project, "a.test.js"),
+      `${importLine}test("t", () => { console.log("from:", from); expect(1).toBe(1); });\n`,
+    );
+    writeFileSync(
+      join(project, "a.bench.js"),
+      `import { bench } from "goccia:microbench";\n${importLine}console.log("from:", from);\nbench("b", () => 1);\n`,
+    );
+    writeFileSync(join(project, "s.mjs"), 'import { from } from "s";\nconsole.log("from:", from);\n');
+    const replLine = 'import("x").then((m) => console.log("from:", m.from));\n';
+    const config = join("project", "goccia.json");
+    const programs: [bin: string, args: string[], stdin?: string][] = [
+      [RUNNER, [join("project", "a.mjs")]],
+      [TESTRUNNER, ["--no-progress", join("project", "a.test.js")]],
+      [BENCHRUNNER, ["--no-progress", join("project", "a.bench.js")]],
+      [REPL, [`--config=${config}`, "--allow-read=."], replLine],
+      [RUNNER, [`--config=${config}`, ...sandboxCopies, join("project", "s.mjs")]],
+    ];
+    const expectFrom = (label: string, expected: string) => {
+      for (const [bin, args, stdin] of programs) {
+        const { stdout, combined } = runCwd(bin, args, tmp, { stdin });
+        // The REPL prints its prompt before the line on Windows.
+        if (!stdout.split(/\r?\n/).some((line) => line.endsWith(`from: ${expected}`)))
+          throw new Error(`${label}, ${bin} ${args.join(" ")}: expected "${expected}", got: ${combined}`);
+      }
+    };
+    writeFileSync(join(tmp, config), '{"import-map": "./map.json"}\n');
+    expectFrom("A root config's import-map", "project");
+    writeFileSync(join(tmp, config), '{"extends": "./shared/base.json"}\n');
+    writeFileSync(join(project, "shared", "base.json"), '{"import-map": "map.json"}\n');
+    expectFrom("A base config's import-map", "project/shared");
+    const commandLine = runCwd(RUNNER, ["--import-map=map.json", "--allow-read=.", join("project", "a.mjs")], tmp);
+    if (!containsLine(commandLine.stdout, "from: ."))
+      throw new Error(`--import-map should resolve from the working directory, got: ${commandLine.combined}`);
+
+    // Install mode reads the same option: it names the map it looks for.
+    rmSync(join(project, "shared", "map.json"));
+    const install = runCwd(RUNNER, [`--config=${config}`, "--install"], tmp, { expectFail: true });
+    if (!install.combined.includes(join("shared", "map.json")))
+      throw new Error(`--install should look for the base config's import-map beside it, got: ${install.combined}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- Config extends (base + child) ----------------------------------------------
 
 console.log("Config extends...");

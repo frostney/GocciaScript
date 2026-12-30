@@ -206,6 +206,9 @@ type
       otherwise. Subclasses may override to confine paths derived from
       config-set outputs. }
     procedure ConfineConfigOutputPaths(const AEntries: TConfigEntryArray); virtual;
+    { Gives an import-map value from the root config the path it names, against
+      the directory of the config file that declared it. }
+    procedure ResolveConfigImportMapPath;
     { Sends an event the application itself decides through the capability
       audit log, when one is open. Main thread only. }
     procedure EmitApplicationAudit(const AKind: TGocciaCapabilityKind;
@@ -1314,6 +1317,27 @@ begin
   end;
 end;
 
+{ The path AEntry's value names, against the directory of its config file. }
+function ConfigEntryPath(const AEntry: TConfigEntry): string;
+begin
+  if IsAbsoluteFilePath(AEntry.Value) then
+    Result := ExpandHostFileName(AEntry.Value)
+  else
+    Result := ExpandHostFileName(IncludeTrailingPathDelimiter(
+      ExtractFileDir(AEntry.SourcePath)) + AEntry.Value);
+end;
+
+procedure TGocciaCLIApplication.ResolveConfigImportMapPath;
+var
+  Entries: TConfigEntryArray;
+begin
+  if not Assigned(FEngineOptions) then
+    Exit;
+  Entries := ConfigNamedEntries(FEngineOptions.ImportMap);
+  if Entries <> nil then
+    FEngineOptions.ImportMap.Apply(ConfigEntryPath(Entries[0]));
+end;
+
 function TGocciaCLIApplication.ConfigNamedEntries(
   const AOption: TOptionBase): TConfigEntryArray;
 begin
@@ -1726,16 +1750,6 @@ begin
   Result := False;
 end;
 
-{ The path AEntry's value names, against the directory of its config file. }
-function ConfigEntryPath(const AEntry: TConfigEntry): string;
-begin
-  if IsAbsoluteFilePath(AEntry.Value) then
-    Result := ExpandHostFileName(AEntry.Value)
-  else
-    Result := ExpandHostFileName(IncludeTrailingPathDelimiter(
-      ExtractFileDir(AEntry.SourcePath)) + AEntry.Value);
-end;
-
 procedure TGocciaCLIApplication.AddOptionInputs(const AInputs: TStrings;
   const AOption: TOptionBase);
 var
@@ -1761,8 +1775,7 @@ end;
 
 procedure TGocciaCLIApplication.AddEngineOptionInputs(const AInputs: TStrings);
 begin
-  { an import map is read against the working directory wherever it is named
-    (ConfigureModuleResolver) }
+  { a config's is its whole path by now (ResolveConfigImportMapPath) }
   if FEngineOptions.ImportMap.Present then
     AInputs.Add(FEngineOptions.ImportMap.LongName + '=' +
       FEngineOptions.ImportMap.Value);
@@ -2239,6 +2252,7 @@ begin
         engine through the governing config's trust verdict. }
       ApplyConfigEntries(RootConfigEntries, FAllOptions);
       ConfineConfigOutputPaths(RootConfigEntries);
+      ResolveConfigImportMapPath;
       { A malformed permissions block fails the run before anything else. }
       ReadConfigPermissionRequest(RootConfigEntries, ConfigPath);
     end
