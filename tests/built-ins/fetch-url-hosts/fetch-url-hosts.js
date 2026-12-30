@@ -6,9 +6,9 @@ features: [fetch, URL]
 // This directory's goccia.json allows *.hosts.invalid. The client answers an .invalid name as never resolving without a
 // DNS lookup, so an allowed request rejects with a TypeError naming its host, one the capability refuses with
 // PermissionDenied, and a URL that is none with a TypeError that says so.
-const outcome = async (url) => {
+const outcome = async (url, init) => {
   try {
-    await fetch(url);
+    await fetch(url, init);
     return "resolved";
   } catch (e) {
     if (e instanceof PermissionDenied) return `denied ${e.scope}`;
@@ -45,6 +45,16 @@ describe("fetch of a URL new URL() refuses", () => {
     expect(await outcome("http://u@other.invalid/")).toBe("TypeError: Invalid fetch URL: userinfo is not allowed");
     expect(await outcome("http://a.hosts.invalid:0/")).toBe("TypeError: Invalid fetch URL: port 0 cannot be requested");
     expect(await outcome("about:blank")).toBe("TypeError: Invalid fetch URL: 'about:blank' has no host");
+  });
+
+  test("the URL's error comes before the checks of the options only where new Request(url, options) has it first", async () => {
+    // Fetch Standard, the Request constructor: the URL parses and has no credentials, then window must be null
+    const init = { window: 1 };
+    expect(await outcome("http://a%00.hosts.invalid/", init)).toBe(refused("http://a%00.hosts.invalid/"));
+    expect(await outcome("ftp://u:p@a.hosts.invalid/", init)).toBe("TypeError: Invalid fetch URL: userinfo is not allowed");
+    for (const url of ["http://a.hosts.invalid:0/", "about:blank", "ftp://a.hosts.invalid/", "http://other.invalid/"]) {
+      expect(await outcome(url, init)).toBe("TypeError: Failed to execute 'fetch': RequestInit's window member must be null.");
+    }
   });
 });
 

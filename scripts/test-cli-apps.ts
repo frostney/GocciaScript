@@ -23118,10 +23118,20 @@ await section("Loader: a URL's tabs and line breaks reach no request line, Host 
       },
     },
   });
-  const tls = Bun.listen({
+  const tls = Bun.listen<{ text: string }>({
     hostname: "127.0.0.1",
     port: 0,
-    socket: { data(socket, chunk) { hellos.push(chunk.toString("latin1")); socket.end(); } },
+    socket: {
+      open(socket) { socket.data = { text: "" }; },
+      data(socket, chunk) {
+        socket.data.text += chunk.toString("latin1");
+        // a TLS record: type, version (2 bytes), length (2 bytes), content; the client may send it in pieces
+        const { text } = socket.data;
+        if (text.length < 5 || text.length < 5 + text.charCodeAt(3) * 256 + text.charCodeAt(4)) return;
+        hellos.push(text);
+        socket.end();
+      },
+    },
   });
   tlsPort = tls.port;
   try {

@@ -35,7 +35,9 @@ rather than when: the `net` layer already ran the URL parser outside that heap f
   the client, the transports, the fetch device and the package provider read their URLs, are built on it.
 - **The URL's error comes first.** `fetchCheck` parses the URL once, on the host's side. One that does not parse, has a
   username or password, has port 0 or has no host is a `TypeError`, whatever `net` allows. Only then does `net` judge the
-  host, for any method and then for the request's.
+  host, for any method and then for the request's. When a check of `new Request(url, options)` fails first, `fetchCheck`
+  answers only what that constructor refuses before its checks, a URL that does not parse or has credentials: port 0 and
+  a missing host are the request's faults, not the URL's.
 - **The host that is judged is the host that is used.** The name lookup, the `Host` header and TLS take the URL that
   parse serialized.
 - **A redirect and a transport's final URL are held to the same parse.** A `Location` it refuses is a network error

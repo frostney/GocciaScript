@@ -849,14 +849,14 @@ begin
     Pending := E;
 end;
 
-{ fetchCheck(url[, method]): the URL read by the parser new URL() uses, and a TypeError for one it refuses, one with
-  credentials and one that names nothing to connect to, whatever the net capability allows. Then, given a method, the
-  host that parse gave, the one the request goes to, judged by the net capability, first for any method and then for
+{ fetchCheck(url[, method]): the URL read by the parser new URL() uses, and a TypeError for one it refuses and one with
+  credentials, whatever the net capability allows. Then, given a method, a TypeError for one that names nothing to
+  connect to, and the host that parse gave, the one the request goes to, judged by the net capability, first for any method and then for
   this one. All of it comes before any lookup or body copy, so a refused request has no observable side effect. The
   serialized URL is kept for fetchStart, which takes it rather than parsing the same URL again (#2466) }
 function Fetch_Check(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var URL, Method, Subject, Refusal, Serialized: string; Parsed: THTTPParsedURL; S, M: TValue;
-  Verdict: TGocciaRequestURLVerdict;
+  Verdict: TGocciaRequestURLVerdict; Refused: Boolean;
 begin
   Res := VUndefined;
   if not ToStringV(ArgOf(Args, Argc, 1), S) then Exit(False);
@@ -874,9 +874,12 @@ begin
     { a host's IDNA polls the run's limits (CheckNativeWork); a refusal leaves the engine's error pending }
     on ENativeWorkStopped do Exit(False);
   end;
-  { a scheme fetch() has no request for is judged like any other destination, and the client's TypeError when allowed;
-    a URL without a host leaves nothing to judge }
-  if not (Verdict in [ruvAccepted, ruvUnsupportedScheme]) or (Parsed.Host = '') then
+  { asked without a method, after a check of new Request(input, init) failed, it says only what that refuses before its
+    checks: a URL that does not parse or has credentials. A request about to be sent also needs a port and a host. A
+    scheme fetch() has no request for is judged like any other destination, and the client's TypeError when allowed }
+  if Method = '' then Refused := Verdict in [ruvInvalid, ruvCredentials]
+  else Refused := not (Verdict in [ruvAccepted, ruvUnsupportedScheme]) or (Parsed.Host = '');
+  if Refused then
   begin
     if Verdict = ruvUnsupportedScheme then Refusal := QuoteRequestURL(URL) + ' has no host'
     else Refusal := RequestURLRefusal(Verdict, URL, Parsed);
