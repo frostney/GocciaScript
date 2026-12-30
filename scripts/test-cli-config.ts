@@ -722,7 +722,6 @@ console.log("Config extends: a relative alias resolves from the directory of the
     if (process.platform !== "win32")
       targets.push(["https://example.com/m.js", pathToFileURL(join(tmp, "shared", "https:/example.com/m.js")).href]);
     writeConfigs([], [], targets.map(([target], i) => `key${i}=${target}`));
-    rmSync(join(tmp, "goccia.json"));
     writeFileSync(join(tmp, "goccia.json"), '{"extends": "./shared/base.json"}\n');
     writeFileSync(
       join(tmp, "c.mjs"),
