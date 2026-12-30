@@ -650,15 +650,15 @@ test("a call the script saw fail was not made", async () => {
     },
   };
   // as many promises as fill their list, in a heap with no room for a longer one
+  // what the script needs once the heap is full, it makes before that
   const { stdout, stderr } = await run(
     `for (const _ of Array(8192).keys()) wait();
-     const fill = [];
+     const fill = [], tries = Array(3000), made = Array(30).fill(false), turns = made.keys();
      for (const size of [2 ** 19, 2 ** 16, 2 ** 13, 2 ** 11, 2 ** 10, 2 ** 8])
-       for (const _ of Array(3000).keys()) try { fill.push(new Uint8Array(size)); } catch { break; }
-     const made = [];
-     for (const n of Array(30).keys()) { try { order(n); made.push(n); } catch {} fill.pop(); }
+       try { for (const _ of tries) fill.push(new Uint8Array(size)); } catch {}
+     for (const n of turns) { try { order(n); made[n] = true; } catch {} fill.pop(); }
      fill.length = 0;
-     console.log(made.join());
+     console.log([...made.keys()].filter((n) => made[n]).join());
      throw new Error("end");`,
     { functions, maxMemory: 16 * 2 ** 20, timeoutMs: 30_000 },
   );
