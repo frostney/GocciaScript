@@ -9,6 +9,11 @@ bash scripts/engine/ci/step-test.sh || { echo "::error::scripts/engine/ci/step.s
 # shellcheck source=scripts/engine/ci/step.sh
 source scripts/engine/ci/step.sh
 
+# prints-ok.sh decides whether a script that ends with `ok` passed
+step "A script that prints ok and then fails or crashes fails its test" <<'STEP'
+bash scripts/engine/ci/prints-ok-test.sh
+STEP
+
 # Before any build, since a build brings them up to date itself
 step "Check the C interface's files" <<'STEP'
 ./scripts/library/generate-interface.pas --check
@@ -21,6 +26,11 @@ STEP
 step "Build the shared library and use it from C" <<'STEP'
 lwpt build --mode release goccia
 scripts/library/library-test.sh build/engine/goccia
+STEP
+
+step "What a program that uses the shared library is told of an engine fault" <<'STEP'
+lwpt build --mode release goccia-fault-injection
+scripts/library/library-test.sh --faults
 STEP
 
 # FPC 3.3.1 before 3.3.1+10 drops the test in `Inc(N); if (N and 255) = 0`
@@ -40,8 +50,8 @@ STEP
 # the result, as scripts/engine/gcstress.sh reads it.
 step "An await whose PromiseResolve throws, under small nurseries with heap verification" <<'STEP'
 for kb in 16 64; do
-  out=$(GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/await-resolve-throws-moves.js)
-  test "$(printf '%s\n' "$out" | tail -1)" = ok
+  scripts/engine/ci/prints-ok.sh env GOCCIA_NURSERY_KB=$kb \
+    build/engine/goccia --gc-verify scripts/engine/regress/await-resolve-throws-moves.js
 done
 STEP
 
@@ -55,12 +65,12 @@ STEP
 # verification stops the run when a push kept the mark, which would hide the frames below from a collection.
 step "A collection clears only registers no instruction reads again, in every tier" <<'STEP'
 for tiers in "GOCCIA_JIT=0" "GOCCIA_JIT_HOT=1 GOCCIA_OPT=0" "GOCCIA_JIT_HOT=1"; do
-  out=$(env $tiers build/engine/goccia --gc-stress scripts/engine/regress/live-registers-across-collections.js)
-  test "$(printf '%s\n' "$out" | tail -1)" = ok
+  scripts/engine/ci/prints-ok.sh env $tiers \
+    build/engine/goccia --gc-stress scripts/engine/regress/live-registers-across-collections.js
   out=$(env $tiers build/engine/goccia --test --gc-stress tests/built-ins/Goccia/gc/dropped-value/native-call-arguments.js)
   printf '%s\n' "$out" | grep -q '"passed":2,"failed":0,'
-  out=$(env $tiers GOCCIA_NURSERY_KB=16 build/engine/goccia --gc-verify scripts/engine/regress/cleared-frame-marks.js)
-  test "$(printf '%s\n' "$out" | tail -1)" = ok
+  scripts/engine/ci/prints-ok.sh env $tiers GOCCIA_NURSERY_KB=16 \
+    build/engine/goccia --gc-verify scripts/engine/regress/cleared-frame-marks.js
 done
 STEP
 
@@ -70,14 +80,14 @@ STEP
 # prints ok last, or bad and the count of mismatches.
 step "Strings built in a buffer with room at both ends match a model under heap verification" <<'STEP'
 for jit in GOCCIA_JIT=0 GOCCIA_JIT_HOT=1; do
-  out=$(env $jit GOCCIA_NURSERY_KB=16 build/engine/goccia --gc-verify scripts/engine/regress/string-buffer-ends.js)
-  test "$(printf '%s\n' "$out" | tail -1)" = ok
+  scripts/engine/ci/prints-ok.sh env $jit GOCCIA_NURSERY_KB=16 \
+    build/engine/goccia --gc-verify scripts/engine/regress/string-buffer-ends.js
 done
 STEP
 
 # of the engine's programs only goccia has eval, so the JavaScript suite cannot hold this (#3396)
 step "Direct eval resolves a global name before the assigned value runs" <<'STEP'
-test "$(build/engine/goccia scripts/engine/regress/eval-global-name-order.js | tail -1)" = ok
+scripts/engine/ci/prints-ok.sh build/engine/goccia scripts/engine/regress/eval-global-name-order.js
 STEP
 
 step "Execution limits" <<'STEP'
@@ -175,16 +185,13 @@ for f in array-destructuring-index-path gen-complete-at-return gen-direct-typed 
   gen-yield-compiled-suspend gen-yield-live-registers gen-yield-star-direct iter-protocol-cached \
   map-pair-inline opt-typeof-inlined-atom opt-folded-branch-join yield-star-try-suspend; do
   for hot in "" 1; do
-    out=$(GOCCIA_JIT_HOT=$hot GOCCIA_NURSERY_KB=64 build/engine/goccia --gc-verify scripts/engine/regress/$f.js 2>&1) || true
-    printf '%s: %s\n' "$f" "$(printf '%s\n' "$out" | tail -1)"
-    test "$(printf '%s\n' "$out" | tail -1)" = ok
+    scripts/engine/ci/prints-ok.sh env GOCCIA_JIT_HOT=$hot GOCCIA_NURSERY_KB=64 \
+      build/engine/goccia --gc-verify scripts/engine/regress/$f.js
   done
 done
 for f in gen-create-direct opt-virtual-object; do
   for hot in "" 1; do
-    out=$(GOCCIA_JIT_HOT=$hot build/engine/goccia scripts/engine/regress/$f.js 2>&1) || true
-    printf '%s: %s\n' "$f" "$(printf '%s\n' "$out" | tail -1)"
-    test "$(printf '%s\n' "$out" | tail -1)" = ok
+    scripts/engine/ci/prints-ok.sh env GOCCIA_JIT_HOT=$hot build/engine/goccia scripts/engine/regress/$f.js
   done
 done
 STEP
@@ -203,9 +210,7 @@ STEP
 # An out-of-range double (NaN, ±Infinity, past 2^63) in a bitwise operand deopts; with no frame state of its
 # own, the region resumed the function at its first instruction and ran its loops again (#2459).
 step "A deopt from an optimized loop's ToInt32 resumes at its instruction" <<'STEP'
-out=$(build/engine/goccia scripts/engine/regress/opt-toint32-deopt.js 2>&1) || true
-printf '%s\n' "$out"
-test "$(printf '%s\n' "$out" | tail -1)" = ok
+scripts/engine/ci/prints-ok.sh build/engine/goccia scripts/engine/regress/opt-toint32-deopt.js
 STEP
 
 # Baseline code that reached an inner loop's header from before the loop went into the optimized region
@@ -214,14 +219,10 @@ STEP
 # and was never dropped. The script's log has a deopt or two, not one per outer iteration (499).
 step "A region past its deopt bound is not entered again at a loop's header" <<'STEP'
 for hot in "" 1; do
-  out=$(GOCCIA_JIT_HOT=$hot GOCCIA_OPTLOG=1 build/engine/goccia scripts/engine/regress/opt-loop-entry-deopt.js \
-    2> "$RUNNER_TEMP/optlog.txt") || true
-  printf '%s\n' "$out"
-  last=$(printf '%s\n' "$out" | tail -1)
+  scripts/engine/ci/prints-ok.sh --log "$RUNNER_TEMP/optlog.txt" env GOCCIA_JIT_HOT=$hot GOCCIA_OPTLOG=1 \
+    build/engine/goccia scripts/engine/regress/opt-loop-entry-deopt.js
   n=$(grep -c '^deopt ' "$RUNNER_TEMP/optlog.txt") || true
-  printf 'GOCCIA_JIT_HOT=%s: %s, %s deopts\n' "$hot" "$last" "$n"
-  test "$last" = ok || tail -20 "$RUNNER_TEMP/optlog.txt"
-  test "$last" = ok
+  echo "$n deopts"
   test "$n" -le 3
 done
 STEP
@@ -231,17 +232,39 @@ STEP
 # string comparisons fold only when every way into their block agrees (#2578), an exit into the baseline
 # gives its code back the inline caches it keeps in r14, and ** runs as the baseline's code inside a region
 # (objects, BigInts, a TypeError), and a loop's region ends at the loops outside its nest (rebuilt after a
-# deopt); each script warms its code up, then gives it the values that fail those checks (or fills the
-# nursery), at the default threshold and with every function compiled at once.
+# deopt), an exit of an embedded call makes no removed object over the call's operands (#3863), a property read
+# reuses only a value of the kind the code after it expects, and a number reused or forwarded where that code
+# checks an object is in the register it checks, and is checked where that code reads a number of another kind
+# (#3864, #3866, #3867); each script warms its code up, then gives it the values that fail those checks (or fills
+# the nursery), at the default threshold and with every function compiled at once, and with the JIT off for the
+# results the script expects.
 step "Optimized code's speculations and folds hold for the values that defeat them" <<'STEP'
 for f in opt-inline-recv opt-phi-unbox opt-new-array opt-string-fold opt-exit-baseline-ics opt-pow-embed \
-  opt-region-loop-nest; do
-  for hot in "" 1; do
-    out=$(GOCCIA_JIT_HOT=$hot build/engine/goccia scripts/engine/regress/$f.js 2>&1) || true
-    printf '%s (GOCCIA_JIT_HOT=%s): %s\n' "$f" "$hot" "$(printf '%s\n' "$out" | tail -1)"
-    test "$(printf '%s\n' "$out" | tail -1)" = ok || { printf '%s\n' "$out"; exit 1; }
+  opt-region-loop-nest opt-embed-virtual opt-get-reuse-kind opt-number-receiver opt-forwarded-kind; do
+  for mode in GOCCIA_JIT=0 GOCCIA_JIT_HOT= GOCCIA_JIT_HOT=1; do
+    scripts/engine/ci/prints-ok.sh env "$mode" build/engine/goccia scripts/engine/regress/$f.js
   done
 done
+STEP
+
+# Optimized code keeps a loop's locals in registers, and gives the frame the value each has where it leaves: at a
+# throw, for a handler, and at an exit, for the code that runs on. Handlers read older values (#3737), an exit wrote
+# back a register that a call had overwritten (#3853), and one at an inlined call left out a local that only a branch
+# the region had folded away reads (#3859). Each of a script's functions must get a region, or it would test the
+# baseline JIT: the number is how many do, inlined callees that get one of their own included.
+step "A throw or an exit from optimized code leaves every local the value it has then" <<'STEP'
+for script in opt-inner-handler-locals:17 opt-exit-locals:12; do
+  for mode in GOCCIA_JIT=0 GOCCIA_JIT=1 GOCCIA_JIT_HOT=1; do
+    scripts/engine/ci/prints-ok.sh --log "$RUNNER_TEMP/optlog.txt" env "$mode" GOCCIA_OPTLOG=1 \
+      build/engine/goccia "scripts/engine/regress/${script%:*}.js"
+    n=$(awk '/^opt .* ok TRUE/ { print $2 }' "$RUNNER_TEMP/optlog.txt" | sort -u | wc -l)
+    echo "$n functions optimized"
+    test "$mode" = GOCCIA_JIT=0 || test "$n" -eq "${script#*:}"
+  done
+done
+# (opt-exit-locals' last log) an exit that wrote back more than is read kept this function's object from being removed
+grep '^virt staysVirtual ' "$RUNNER_TEMP/optlog.txt"
+if grep '^virt staysVirtual ' "$RUNNER_TEMP/optlog.txt" | grep -v ' allocs 1 virtual 1 '; then exit 1; fi
 STEP
 
 # Compiled code called a compiled function inline without the interpreter's realm switch, so another realm's
@@ -255,12 +278,12 @@ step "Another realm's function called from compiled code runs in its own realm" 
 export GOCCIA_JIT=1
 script=scripts/engine/test262-host/jit-realm-call.js
 for hot in "" 1; do
-  out=$(GOCCIA_JIT_HOT=$hot build/engine/goccia --test262 --harness '$262.js' "$script" 2>&1) || true
-  printf '%s\n' "$out"
-  test "$(printf '%s\n' "$out" | grep -v $'^\x1e' | tail -1)" = ok
+  scripts/engine/ci/prints-ok.sh env GOCCIA_JIT_HOT=$hot \
+    build/engine/goccia --test262 --harness '$262.js' "$script"
 done
-log=$(GOCCIA_OPTLOG=1 build/engine/goccia --test262 --harness '$262.js' "$script" 2>&1 |
-  grep -E '^opt (globals|reads) ') || true
+scripts/engine/ci/prints-ok.sh --log "$RUNNER_TEMP/optlog.txt" env GOCCIA_OPTLOG=1 \
+  build/engine/goccia --test262 --harness '$262.js' "$script"
+log=$(grep -E '^opt (globals|reads) ' "$RUNNER_TEMP/optlog.txt") || true
 printf '%s\n' "$log"
 printf '%s\n' "$log" | grep -q '^opt globals '
 printf '%s\n' "$log" | grep -q '^opt reads '
@@ -305,11 +328,12 @@ scripts/engine/unit-fpc.sh runner \
 timeout 30 bash scripts/engine/jit-setup-test.sh
 STEP
 
-step "A thread that does not hold the JIT never enters it" <<'STEP'
+step "Several threads compile and run compiled code at the same time" <<'STEP'
 export GOCCIA_JIT=1
 scripts/engine/unit-fpc.sh engine \
   -obuild/jit-thread-test scripts/engine/jit-thread-test.pas
-timeout 20 build/jit-thread-test
+timeout 120 build/jit-thread-test
+GOCCIA_JIT_HOT=1 timeout 120 build/jit-thread-test
 STEP
 
 # the same program with heaptrc linked in (-gh). Its report must say 0 unfreed blocks: what the JIT allocates
@@ -320,7 +344,7 @@ export GOCCIA_JIT=1
 scripts/engine/unit-fpc.sh engine -gh \
   -obuild/jit-thread-heaptrc-test scripts/engine/jit-thread-test.pas
 rm -f build/jit-thread-heaptrc.log
-GOCCIA_OPTLOG=1 HEAPTRC="log=build/jit-thread-heaptrc.log" timeout 60 build/jit-thread-heaptrc-test \
+GOCCIA_OPTLOG=1 HEAPTRC="log=build/jit-thread-heaptrc.log" timeout 120 build/jit-thread-heaptrc-test 4 \
   2> build/jit-thread-opt.log || { cat build/jit-thread-opt.log; exit 1; }
 cat build/jit-thread-opt.log build/jit-thread-heaptrc.log
 grep -qE '^opt run .* inlined [1-9]' build/jit-thread-opt.log ||
@@ -456,13 +480,19 @@ scripts/engine/unit-fpc.sh engine \
 timeout 120 build/consecutive-engines-gcstress-test
 STEP
 
+step "A deterministic engine's default locale is en-US, and every other engine's the machine's, in one process" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/default-locale-test scripts/engine/default-locale-test.pas
+LC_ALL=de_DE.UTF-8 timeout 60 build/default-locale-test de-DE
+STEP
+
 step "The engine's own clock is what a mocked one is laid over, and a mock ends with its engine" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/host-clock-test scripts/engine/host-clock-test.pas
 timeout 60 build/host-clock-test
 STEP
 
-# scripts/engine/engine-image-test.pas: the main thread holds the JIT, so its clones must compile the hot
+# scripts/engine/engine-image-test.pas: the main thread's clones must compile the hot
 # function as its built engines do; a build that leaves a global pointing at its memory must be refused
 # (it serves a module through the sandbox's resolver, so it links against the runner's units)
 step "Engines cloned from an engine image run as built engines do, on fresh and reused threads, with the JIT and under GCStress" <<'STEP'
@@ -473,6 +503,12 @@ out=$(timeout 300 "$fixture/engine-image-test")
 printf '%s\n' "$out"
 grep -q '^main thread (GCStress False): .* compiled$' <<< "$out"
 grep -q '^main thread (GCStress True): .* compiled$' <<< "$out"
+STEP
+
+step "Under VirtualTimers the clocks go on with the timers, an interval keeps the run going, and nested runs share the time" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/virtual-timers-test scripts/engine/virtual-timers-test.pas
+timeout 60 build/virtual-timers-test
 STEP
 
 # scripts/engine/engine-image-manager-test.pas: the wrappers forward to the manager taken at start-up, which
@@ -532,9 +568,8 @@ STEP
 step "Temporal and Intl of a realm that has not set them up yet are its own to another realm" <<'STEP'
 script=scripts/engine/test262-host/lazy-setup-realms.js
 for lazy in 1 0; do
-  out=$(GOCCIA_LAZY_SETUP=$lazy build/engine/goccia --test262 --harness '$262.js' "$script" 2>&1) || true
-  printf '%s\n' "$out"
-  test "$(printf '%s\n' "$out" | grep -v $'^\x1e' | tail -1)" = ok
+  scripts/engine/ci/prints-ok.sh env GOCCIA_LAZY_SETUP=$lazy \
+    build/engine/goccia --test262 --harness '$262.js' "$script"
 done
 STEP
 
@@ -578,6 +613,8 @@ step "An embedder's bytecode is read function by function, on the first call" <<
 scripts/engine/unit-fpc.sh engine \
   -obuild/lazy-bytecode-bodies-test scripts/engine/lazy-bytecode-bodies-test.pas
 timeout 60 build/lazy-bytecode-bodies-test
+GOCCIA_JIT_HOT=1 timeout 60 build/lazy-bytecode-bodies-test
+GOCCIA_JIT=0 timeout 60 build/lazy-bytecode-bodies-test
 STEP
 
 step "Embedders can opt in to Vitest with module-only tests" <<'STEP'
@@ -694,6 +731,8 @@ timeout 120 build/pending-steps-test
 # compiled code stops at the same checkpoints: every function compiled on its first entry (ADR 0276)
 if [ "$RUNNER_OS" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
   GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 timeout 120 build/pending-steps-test
+  # and an engine cloned from an image goes in steps as one made from nothing does
+  GOCCIA_CLONE=1 timeout 120 build/pending-steps-test
 fi
 STEP
 
@@ -703,6 +742,14 @@ scripts/engine/unit-fpc.sh engine \
   -obuild/late-modules-test scripts/engine/late-modules-test.pas
 timeout 60 build/late-modules-test
 GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=16 timeout 120 build/late-modules-test
+STEP
+
+# the second run checks the heap at every collection of a small nursery
+step "What a host sets up with values, such as promises, modules and a fetch handler, is held over collections" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/host-values-test scripts/engine/host-values-test.pas
+timeout 60 build/host-values-test
+GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=16 timeout 120 build/host-values-test
 STEP
 
 step "A provider package's download ends at the run's deadline" <<'STEP'
@@ -719,16 +766,17 @@ scripts/engine/unit-fpc.sh runner \
 timeout 60 "$fixture/sandbox-host-aborts-test"
 STEP
 
-# -Xs- keeps the symbols, which show that the sandbox host links no unit of the command line
+# -Xs- keeps the symbols, which show that the sandbox host links no unit of the command line. The test makes
+# hundreds of engines, and the runner's flags have the prelude that they need compiled ahead of time
 step "Nested sandbox runs are on the caller's thread, and stops, limits, small stacks and host exceptions reach them" <<'STEP'
 fixture=$(mktemp -d build/sandbox-host-nesting.XXXXXX)
-scripts/engine/unit-fpc.sh engine -Xs- \
+scripts/engine/unit-fpc.sh runner -Xs- \
   -o"$fixture/sandbox-host-nesting-test" scripts/engine/sandbox-host-nesting-test.pas
 nm "$fixture/sandbox-host-nesting-test" > "$fixture/symbols"
 grep -q 'GOCCIA\.SANDBOX\.HOST' "$fixture/symbols"
 if grep -m 3 '\(GOCCIA\.\)\?CLI\.' "$fixture/symbols"; then exit 1; fi
 timeout 120 "$fixture/sandbox-host-nesting-test"
-GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=64 timeout 180 "$fixture/sandbox-host-nesting-test"
+GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=64 timeout 300 "$fixture/sandbox-host-nesting-test"
 STEP
 
 step "Sandbox runs and their nested runs start as clones of an engine template and print what built engines print" <<'STEP'

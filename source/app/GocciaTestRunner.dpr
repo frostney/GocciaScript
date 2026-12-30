@@ -184,25 +184,18 @@ type
   end;
 
 procedure TGocciaTestThread.Execute;
-var
-  OwnsJit: Boolean;
 begin
   { its standard streams' writes take the process's lock, so no other thread's overlap them (Goccia.ConsoleStreams) }
   SerializeStandardStreams;
   { a file that would start while another thread reports a fault does not (ADR 0201) }
   StopIfEngineFaultReported;
   try
-    OwnsJit := InterlockedCompareExchange(JitOwned, 1, 0) = 0;
     try
-      if OwnsJit then
-        JitTakeThread;
       try
         FApp.RunTestFile(FIndex, FSource);
       finally
         if FOwnsSource then
           FSource.Free;
-        if OwnsJit then
-          InterLockedExchange(JitOwned, 0);
       end;
     except
       on E: Exception do
@@ -627,8 +620,7 @@ begin
   { a rejection the file's top level leaves fails the file before its tests run }
   AEngine.FailOnUnhandledRejection := True;
   { the console of a parallel run, or under --silent or a JSON report, is not printed }
-  C.Capture.Capturing := IsJsonOutput;
-  C.Capture.Silent := FSilent.Present or FParallel;
+  C.Capture.Silent := FSilent.Present or FParallel or IsJsonOutput;
   if LogFileOpen then
     C.Capture.LogLine := HandleConsoleLog;
   AEngine.OnConsole := C.Capture.Emit;

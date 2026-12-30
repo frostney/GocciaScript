@@ -85,7 +85,7 @@ begin
 end;
 
 type
-  { a thread that takes over the JIT, compiles code and ends without freeing its engine, as a host that skips
+  { a thread that compiles code and ends without freeing its engine, as a host that skips
     teardown does: its thread cleanup unmaps the code }
   TLeakingEngineThread = class(TThread)
   public
@@ -98,7 +98,6 @@ type
 procedure TLeakingEngineThread.Execute;
 begin
   try
-    JitTakeThread;
     { the engine is never freed }
     CodeAddress := RunFixture(TGocciaEngine.Create, 'jit-thread.js');
     RunThreadvarCleanups;
@@ -119,7 +118,6 @@ begin
   finally
     Thread.Free;
   end;
-  JitTakeThread;
 end;
 
 begin

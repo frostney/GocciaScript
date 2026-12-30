@@ -14,9 +14,15 @@ type
     FLen: Integer;
     FCap: Integer;
     function GetLength: Integer; {$IFDEF FPC}inline;{$ENDIF}
+    { for ALength characters more, 0 when a string cannot be that long }
+    function CapacityFor(const ALength: Integer): Integer;
+    procedure GrowFor(const ALength: Integer);
   public
     class function Create(const ACapacity: Integer = DEFAULT_CAPACITY): TStringBuffer; static; {$IFDEF FPC}inline;{$ENDIF}
     procedure Append(const S: UnicodeString); {$IFDEF FPC}inline;{$ENDIF}
+    { the bytes that the buffer takes more once ALength characters are appended; more than any memory has when a string
+      cannot be that long, which Append raises EOutOfMemory for }
+    function GrowthFor(const ALength: Integer): Int64;
     procedure AppendChar(const C: WideChar); {$IFDEF FPC}inline;{$ENDIF}
     // Replaces the character at AIndex, which counts from 1.
     procedure ReplaceChar(const AIndex: Integer; const C: WideChar);
@@ -28,6 +34,9 @@ type
   end;
 
 implementation
+
+uses
+  SysUtils;
 
 class function TStringBuffer.Create(const ACapacity: Integer): TStringBuffer;
 begin
@@ -41,11 +50,8 @@ end;
 
 procedure TStringBuffer.AppendChar(const C: WideChar);
 begin
-  if FLen + 1 > FCap then
-  begin
-    FCap := FCap * 2;
-    SetLength(FData, FCap);
-  end;
+  if FLen >= FCap then
+    GrowFor(1);
   Inc(FLen);
   FData[FLen] := C;
 end;
@@ -56,19 +62,50 @@ begin
   FData[AIndex] := C;
 end;
 
+function TStringBuffer.CapacityFor(const ALength: Integer): Integer;
+var
+  Capacity, Needed: Int64;
+begin
+  Needed := Int64(FLen) + ALength;
+  if Needed > High(Integer) then
+    Exit(0);
+  Capacity := FCap;
+  while Capacity < Needed do
+    Capacity := Capacity * 2;
+  if Capacity > High(Integer) then
+    Capacity := High(Integer);
+  Result := Capacity;
+end;
+
+procedure TStringBuffer.GrowFor(const ALength: Integer);
+var
+  Capacity: Integer;
+begin
+  Capacity := CapacityFor(ALength);
+  if Capacity = 0 then
+    raise EOutOfMemory.Create('A string cannot be this long');
+  SetLength(FData, Capacity);
+  FCap := Capacity;
+end;
+
+function TStringBuffer.GrowthFor(const ALength: Integer): Int64;
+var
+  Capacity: Integer;
+begin
+  Capacity := CapacityFor(ALength);
+  if Capacity = 0 then
+    Exit(High(Int64) div 4);
+  Result := Int64(Capacity - FCap) * SizeOf(WideChar);
+end;
+
 procedure TStringBuffer.Append(const S: UnicodeString);
 var
-  SLen, NewCap: Integer;
+  SLen: Integer;
 begin
   SLen := System.Length(S);
   if SLen = 0 then Exit;
-  if FLen + SLen > FCap then
-  begin
-    NewCap := FCap;
-    while NewCap < FLen + SLen do NewCap := NewCap * 2;
-    FCap := NewCap;
-    SetLength(FData, FCap);
-  end;
+  if SLen > FCap - FLen then
+    GrowFor(SLen);
   Move(S[1], FData[FLen + 1], SLen * SizeOf(WideChar));
   Inc(FLen, SLen);
 end;

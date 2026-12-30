@@ -208,6 +208,10 @@ type
       resolves '..' with clamping at root, rejects NUL bytes. }
     function Normalize(const APath: string;
       const ABase: string = '/'): string;
+    { Normalize for a path that is only compared, never opened: a '..' that
+      stops at root is left to the caller and not reported. }
+    function Canonicalize(const APath, ABase: string;
+      out AClampedAtRoot: Boolean): string;
 
     function Exists(const APath: string): Boolean;
     function IsFile(const APath: string): Boolean;
@@ -574,8 +578,18 @@ begin
 end;
 
 function SandboxDateTimeToUnixMilliseconds(const AValue: TDateTime): Double;
+const
+  LAST_MILLISECOND = High(Int64) div 1000000;
+var
+  Whole: Int64;
 begin
   Result := (AValue - EncodeDate(1970, 1, 1)) * MillisecondsPerDay;
+  { a TDateTime is a Double of days, which holds an instant of these centuries to about a microsecond. One
+    that is stored as a whole millisecond is comes back as that millisecond }
+  if not (Abs(Result) < LAST_MILLISECOND) then Exit;
+  Whole := Round(Result);
+  if SandboxUnixNanosecondsToDateTime(Whole * 1000000) = AValue then
+    Result := Whole;
 end;
 
 function SandboxUnixNanosecondsToDateTime(
@@ -800,6 +814,16 @@ end;
 function TSandboxVirtualFileSystem.Normalize(const APath: string;
   const ABase: string): string;
 var
+  ClampedAtRoot: Boolean;
+begin
+  Result := Canonicalize(APath, ABase, ClampedAtRoot);
+  if ClampedAtRoot and Assigned(FRootClampCallback) then
+    FRootClampCallback(APath, ABase, Result);
+end;
+
+function TSandboxVirtualFileSystem.Canonicalize(const APath, ABase: string;
+  out AClampedAtRoot: Boolean): string;
+var
   Path: string;
   Base: string;
   Combined: string;
@@ -810,7 +834,6 @@ var
   Segment: string;
   Start: Integer;
   Index: Integer;
-  ClampedAtRoot: Boolean;
 
   procedure PushSegment(const AValue: string);
   begin
@@ -821,7 +844,7 @@ var
       if SegmentCount > 0 then
         Dec(SegmentCount)
       else
-        ClampedAtRoot := True;
+        AClampedAtRoot := True;
       { at root, '..' clamps - the jail has no upstairs }
       Exit;
     end;
@@ -832,7 +855,7 @@ var
   end;
 
 begin
-  ClampedAtRoot := False;
+  AClampedAtRoot := False;
   Path := NormalizeSandboxPathSeparators(APath);
   Base := NormalizeSandboxPathSeparators(ABase);
   if (Pos(#0, Path) > 0) or (Pos(#0, Base) > 0) then
@@ -861,8 +884,6 @@ begin
     Result := Result + PathSeparator + Segments[Index];
   if Result = '' then
     Result := PathSeparator;
-  if ClampedAtRoot and Assigned(FRootClampCallback) then
-    FRootClampCallback(APath, ABase, Result);
 end;
 
 function TSandboxVirtualFileSystem.LookupNode(

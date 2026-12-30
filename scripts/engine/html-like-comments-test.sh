@@ -30,11 +30,12 @@ JS
 
 # check FLAGS EXPECTED: the output of html.js, lazily and eagerly compiled
 check() {
-  local flags=$1 want=$2 lazy got
+  local flags=$1 want=$2 lazy got status
   for lazy in 1 0; do
     got=$(GOCCIA_LAZY=$lazy "$ENGINE" $flags "$D/html.js" 2>&1)
-    if [ "$got" != "$want" ]; then
-      echo "FAIL flags '$flags' GOCCIA_LAZY=$lazy: got '$got', want '$want'"
+    status=$?
+    if [ "$got" != "$want" ] || [ $status -ne 0 ]; then
+      echo "FAIL flags '$flags' GOCCIA_LAZY=$lazy: got '$got' (exit $status), want '$want'"
       fails=$((fails + 1))
     fi
   done

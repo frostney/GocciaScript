@@ -342,14 +342,19 @@ type
     Name: string;
     Offset: Integer;
   end;
+  TGocciaStatementLabels = array of TGocciaStatementLabel;
+  PGocciaStatementLabels = ^TGocciaStatementLabels;
 
   TGocciaStatement = class(TGocciaASTNode)
   private
-    FLabels: array of TGocciaStatementLabel;
+    // nil until a label is added. Few statements have one, and a managed
+    // field here would have freeing every statement finalize it (#3938).
+    FLabels: PGocciaStatementLabels;
     function GetLabelCount: Integer;
     function GetLabel(const AIndex: Integer): string;
     function GetLabelOffset(const AIndex: Integer): Integer;
   public
+    destructor Destroy; override;
     procedure AddLabel(const AName: string; const AOffset: Integer);
     property LabelCount: Integer read GetLabelCount;
     property Labels[const AIndex: Integer]: string read GetLabel;
@@ -928,29 +933,41 @@ end;
 
 { TGocciaStatement }
 
+destructor TGocciaStatement.Destroy;
+begin
+  if Assigned(FLabels) then
+    Dispose(FLabels);
+  inherited;
+end;
+
 function TGocciaStatement.GetLabelCount: Integer;
 begin
-  Result := Length(FLabels);
+  if Assigned(FLabels) then
+    Result := Length(FLabels^)
+  else
+    Result := 0;
 end;
 
 function TGocciaStatement.GetLabel(const AIndex: Integer): string;
 begin
-  Result := FLabels[AIndex].Name;
+  Result := FLabels^[AIndex].Name;
 end;
 
 function TGocciaStatement.GetLabelOffset(const AIndex: Integer): Integer;
 begin
-  Result := FLabels[AIndex].Offset;
+  Result := FLabels^[AIndex].Offset;
 end;
 
 procedure TGocciaStatement.AddLabel(const AName: string; const AOffset: Integer);
 var
   Index: Integer;
 begin
-  Index := Length(FLabels);
-  SetLength(FLabels, Index + 1);
-  FLabels[Index].Name := AName;
-  FLabels[Index].Offset := AOffset;
+  if not Assigned(FLabels) then
+    New(FLabels);
+  Index := Length(FLabels^);
+  SetLength(FLabels^, Index + 1);
+  FLabels^[Index].Name := AName;
+  FLabels^[Index].Offset := AOffset;
 end;
 
 { TGocciaProgram }

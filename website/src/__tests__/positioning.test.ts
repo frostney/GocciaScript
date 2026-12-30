@@ -1,7 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import path from "node:path";
 import { buildGocciaApiSkillMd, buildLlmsTxt } from "@/lib/agent-discovery";
-import { CONTROLS, EXAMPLE, LANGUAGE, MOVED_SECTIONS } from "@/lib/home";
+import {
+  CONTROLS,
+  CONTROLS_TEXT,
+  EXAMPLE,
+  MOVED_SECTIONS,
+  OTHER_WAYS_TEXT,
+  USES,
+  USES_TEXT,
+} from "@/lib/home";
 import {
   buildHomeStructuredData,
   FACTS,
@@ -73,9 +81,10 @@ describe("what the site says GocciaScript is", () => {
       GOCCIASCRIPT_META_DESCRIPTION,
       EXAMPLE.title,
       EXAMPLE.text,
-      EXAMPLE.run.result,
-      LANGUAGE.title,
-      LANGUAGE.text,
+      OTHER_WAYS_TEXT,
+      CONTROLS_TEXT,
+      USES_TEXT,
+      ...USES.map(({ text }) => text),
       ...CONTROLS.map(({ text }) => text),
       ...FACTS.map(({ text }) => text),
     ];
@@ -112,9 +121,23 @@ describe("what the site says GocciaScript is", () => {
   // CONTRIBUTING.md, "How we describe GocciaScript".
   test("embedding comes first, and the agents' sandbox is one host", () => {
     expect(GOCCIASCRIPT_SUMMARY).toMatch(
-      /engine to embed.+The host chooses.+sandbox mode.+AI agents.+example of a host/,
+      /engine to embed.+The host adds functions.+chooses.+sandbox mode.+AI agents.+example of a host/,
     );
-    expect(`${HOME_TITLE} ${HOME_INTRO}`).not.toMatch(/agent|sandbox/i);
+    // On the home page it is one of the things to build, and the last.
+    const { steps, ...example } = EXAMPLE;
+    for (const text of [
+      HOME_TITLE,
+      HOME_INTRO,
+      example.title,
+      example.text,
+      OTHER_WAYS_TEXT,
+      CONTROLS_TEXT,
+      ...steps.map(({ step }) => step),
+      ...CONTROLS.map(({ text }) => text),
+      USES_TEXT,
+      ...USES.slice(0, -1).flatMap(({ title, text }) => [title, text]),
+    ])
+      expect(text).not.toMatch(/agent|sandbox/i);
   });
 
   test("Node.js compatibility is a rule, never a non-goal", async () => {
@@ -132,15 +155,30 @@ describe("what the site says GocciaScript is", () => {
   });
 });
 
-test("every docs page a link of the home page names is there", () => {
+test("every page of the site a link of the home page names is there", () => {
   for (const target of [
-    LANGUAGE.link.href,
+    EXAMPLE.link.href,
+    ...CONTROLS.flatMap(({ links }) => links.map((one) => one.href)),
+    ...USES.flatMap(({ links = [] }) =>
+      links.map(({ href }) => href).filter((href) => href.startsWith("/")),
+    ),
     ...FACTS.map(({ docs }) => docs),
     ...MOVED_SECTIONS.values(),
   ]) {
     const [page] = target.slice(1).split("#");
     expect(resolveMarkdownRoute(page.split("/")), target).not.toBeNull();
   }
+});
+
+test("each thing to build has its clip and the clip's picture", async () => {
+  for (const { id } of USES)
+    for (const kind of ["mp4", "webp"]) {
+      const file = path.join(
+        import.meta.dir,
+        `../../public/home/${id}.${kind}`,
+      );
+      expect(await Bun.file(file).exists(), file).toBe(true);
+    }
 });
 
 /** Each `id` the home page had before its redesign. */

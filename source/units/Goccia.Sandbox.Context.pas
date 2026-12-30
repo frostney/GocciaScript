@@ -155,7 +155,8 @@ type
     { A nested run's completion value for the calling program's realm: the
       engine's values are its own, so the child encodes it
       (Goccia.Sandbox EncodeSandboxValue) and the caller decodes it in its
-      realm. }
+      realm. The root run's when the host was asked for it
+      (TGocciaSandboxHost.CopyRootResult). }
     ResultEncoded: string;
     HasResultEncoded: Boolean;
     { The root run's completion value as --print shows it, when the host was

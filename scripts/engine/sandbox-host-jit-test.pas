@@ -1,9 +1,9 @@
 program SandboxHostJitTest;
 
-{ TGocciaSandboxHost.CompileRuns: the thread claims the JIT for a root run, so its hot code and that of its nested
-  runs runs compiled under the instruction cap and deadline the host sets, and stops at either in time; the claim is
-  free again once the run ends. Without the option both are interpreted. The same holds when every engine is a clone
-  of an engine template's image (OnEngineTemplate, ADR 0274).
+{ TGocciaSandboxHost.CompileRuns (ADR 0276): the hot code of a root run and of its nested runs runs compiled under the
+  instruction cap and deadline the host sets, and stops at either in time; root runs at the same time all compile.
+  Without the option all are interpreted. The same holds when every engine is a clone of an engine template's image
+  (OnEngineTemplate, ADR 0274).
   Prints "Sandbox host JIT: passed". }
 
 {$mode delphiunicode}{$H+}
@@ -121,6 +121,13 @@ const
     'console.log("root " + jitState(hot) + " " + s);' + LineEnding +
     'const child = runScript("/child.js");' + LineEnding +
     'console.log(child.stdout.trim());' + LineEnding;
+  { nested runs that start and end inside a loop that runs compiled already }
+  NEST_IN_LOOP = 'import { runScript } from "goccia"; const hot = (n) => n + 3; let s = 0;' + LineEnding +
+    'for (let i = 0; i < 200; i++) {' + LineEnding +
+    '  s += hot(i);' + LineEnding +
+    '  if (i % 50 === 49) s += runScript("/child.js").stdout.trim().endsWith(" 12512500") ? 1 : 1000000;' + LineEnding +
+    '}' + LineEnding +
+    'console.log("root " + jitState(hot) + " " + s);';
   NEST_TIGHT = 'import { runScript } from "goccia"; console.log(runScript("/tight.js").failureKind);';
 
 procedure Expect(const AWhat: string; const R: TGocciaSandboxRunResult; const AOutput: string);
@@ -130,9 +137,25 @@ begin
       R.ErrorMessage]));
 end;
 
+type
+  TSideRun = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    Outcome: TGocciaSandboxRunResult;
+  end;
+
+procedure TSideRun.Execute;
+var Took: QWord;
+begin
+  Outcome := RunCase(True, MAIN, 10000, 1000000000, Took);
+  { a thread of a host's own gives back what the engine's units keep for it }
+  RunThreadvarCleanups;
+end;
+
 { every case, on the engines RunCase gives (Template's clones, or built) }
 procedure RunCases(const AEngines: string);
-var R: TGocciaSandboxRunResult; Took: QWord; Compiled: string;
+var R: TGocciaSandboxRunResult; Took: QWord; Compiled: string; Sides: array[1..4] of TSideRun; I: Integer;
 begin
   {$IFDEF GOCCIA_JIT}Compiled := 'compiled';{$ELSE}Compiled := 'interpreted';{$ENDIF}
   if GetEnvironmentVariable('GOCCIA_JIT') = '0' then Compiled := 'interpreted';
@@ -140,15 +163,22 @@ begin
   R := RunCase(True, MAIN, 10000, 1000000000, Took);
   Expect(AEngines + ', CompileRuns', R, 'root ' + Compiled + ' 12512500' + LineEnding +
     'child ' + Compiled + ' 12512500');
+  { the caller's compiled code goes on after its nested runs have compiled and freed theirs }
+  R := RunCase(True, NEST_IN_LOOP, 10000, 1000000000, Took);
+  Expect(AEngines + ', nested runs in a compiled loop', R, 'root ' + Compiled + ' 20504');
   { without the option, nothing compiles }
   R := RunCase(False, MAIN, 10000, 1000000000, Took);
   Expect(AEngines + ', no CompileRuns', R, 'root interpreted 12512500' + LineEnding +
     'child interpreted 12512500');
-  { the claim went back after each run }
-  {$IFDEF GOCCIA_JIT}
-  if not JitClaimThread then Fail(AEngines + ': the root run kept the JIT claim')
-  else JitReleaseThread;
-  {$ENDIF}
+  { root runs side by side: each compiles }
+  for I := Low(Sides) to High(Sides) do Sides[I] := TSideRun.Create(False);
+  for I := Low(Sides) to High(Sides) do
+  begin
+    Sides[I].WaitFor;
+    Expect(Format('%s, side by side %d', [AEngines, I]), Sides[I].Outcome, 'root ' + Compiled + ' 12512500' +
+      LineEnding + 'child ' + Compiled + ' 12512500');
+    Sides[I].Free;
+  end;
   { a compiled loop that allocates nothing stops at the deadline, and at the cap }
   R := RunCase(True, TIGHT, 300, 1000000000000, Took);
   if R.FailureKind <> sfkTimeout then
@@ -157,7 +187,8 @@ begin
   R := RunCase(True, NEST_TIGHT, 300, 1000000000000, Took);
   if (R.FailureKind <> sfkTimeout) and (Trim(R.Output) <> 'timeout') then
     Fail(AEngines + ', nested deadline: ' + R.Output + R.ErrorMessage)
-  else if (Took < 290) or (Took > 1500) then Fail(Format('%s, nested deadline: the run took %d ms', [AEngines, Took]));
+  { the nested run gets four fifths of the time (ADR 0400) }
+  else if (Took < 230) or (Took > 1500) then Fail(Format('%s, nested deadline: the run took %d ms', [AEngines, Took]));
   R := RunCase(True, TIGHT, 10000, 20000000, Took);
   if Pos('instruction limit', R.ErrorMessage) = 0 then
     Fail(AEngines + ', cap: ' + SandboxFailureKindName(R.FailureKind) + ' ' + R.ErrorMessage);

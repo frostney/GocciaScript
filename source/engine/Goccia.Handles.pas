@@ -109,6 +109,9 @@ type
     handles (anything else is gvsRefused), and it must not raise }
   TGocciaCleanUp = procedure(AData: Pointer);
 
+  { what became of a promise }
+  TGocciaPromiseState = (gpsPending, gpsFulfilled, gpsRejected);
+
   { an engine's values as handles (TGocciaEngine.Values). Every routine but Release is for the engine's thread and
     raises EGocciaValueError. One that gives a handle gives it with one hold, which belongs to the innermost open scope
     and without one to the caller. The interface may be kept after the engine is freed; its handles are gone then }
@@ -146,6 +149,9 @@ type
     function NewError(const AName, AMessage: UnicodeString): TGocciaHandle;
     { JSON.parse of AText }
     function ParseJSON(const AText: UnicodeString): TGocciaHandle;
+    { a pending promise, and the settler that the host settles it with later (SettlePromise). While a handle holds the
+      settler and the promise is not settled, the engine has work left (TGocciaRunResult.HasPending) }
+    function NewPromise(out ASettler: TGocciaHandle): TGocciaHandle;
     { a function that calls AFunction with AData. ACleanUp (nil: none) is called once with AData, on the engine's thread
       and never inside a collection: some time after the script and the host have let the function go, and at the latest
       when the engine is freed. When NewFunction itself fails, AData stays the caller's }
@@ -159,6 +165,7 @@ type
     function IsError(const AHandle: TGocciaHandle): Boolean;
     { an ArrayBuffer, a SharedArrayBuffer, a typed array or a DataView: what ToBytes reads }
     function IsBytes(const AHandle: TGocciaHandle): Boolean;
+    function IsPromise(const AHandle: TGocciaHandle): Boolean;
     { AHandle instanceof AConstructor }
     function IsInstanceOf(const AHandle, AConstructor: TGocciaHandle): Boolean;
     { === }
@@ -200,6 +207,21 @@ type
     { throws from a host's function: raises gvsThrown with AValue, or with a new error (NewError) }
     procedure Throw(const AValue: TGocciaHandle);
     procedure ThrowError(const AName, AMessage: UnicodeString);
+    { ---- promises ---- }
+    { resolves the promise of ASettler with AValue, or rejects it. Nothing for one that is settled, or that a limit or a
+      stop request dropped with the rest of the engine's work }
+    procedure SettlePromise(const ASettler, AValue: TGocciaHandle; AReject: Boolean);
+    { what became of APromise, and what it was fulfilled or rejected with (unset while it is pending). The host has a
+      rejection then: it is no longer one that nobody handled }
+    function PromiseResult(const APromise: TGocciaHandle; out AState: TGocciaPromiseState): TGocciaHandle;
+    { ---- pointers of the host's ---- }
+    { ties APointer to the object AObject, which has one pointer for each ATag (an address of the host's, never read):
+      another one takes its place, and nil takes it away. ACleanUp (nil: none) is called once with APointer: here, when
+      it is replaced, and otherwise as a function's is, once the object is gone. When Attach fails, APointer stays the
+      caller's }
+    procedure Attach(const AObject: TGocciaHandle; ATag, APointer: Pointer; ACleanUp: TGocciaCleanUp = nil);
+    { the pointer of AObject for ATag, nil without one }
+    function Attached(const AObject: TGocciaHandle; ATag: Pointer): Pointer;
     { AValue as a global constant of every script and module compiled from now on; a TypeError for a name that a
       built-in or a script has }
     procedure DefineGlobal(const AName: UnicodeString; const AValue: TGocciaHandle);
@@ -247,15 +269,23 @@ type
       1: (State: Int64);
   end;
 
+  { a pointer of the host's that goes with an object: a function's data, or one that Attach tied }
   THostFunctionRow = record
     Code: TGocciaHostFunction;
-    Data: Pointer;
+    Data, Tag: Pointer;
     CleanUp: TGocciaCleanUp;
-    { the function object, not a root: nil while it is made and once a collection found it dead }
+    { the object, not a root: nil while it is made and once a collection found it dead }
     Cell: Pointer;
-    { hfFree: Next is the free list's next row, its index + 1; hfDue: the list of rows to clean up }
-    State: (hfFree, hfMaking, hfLive, hfDue);
+    { hfFree: Next is the free list's next row, its index + 1; hfDue: the list of rows to clean up; hfTied: the rows of
+      its place in FTied }
+    State: (hfFree, hfMaking, hfLive, hfTied, hfDue);
     Next: Integer;
+  end;
+
+  { a stretch of the host's code that the engine calls: the handles it takes are held until it returns }
+  THostCode = record
+  private
+    FScope, FFloor: Integer;
   end;
 
   TGocciaValues = class(TInterfacedObject, IGocciaValues)
@@ -291,6 +321,15 @@ type
     FFreeFunction, FDueFunction: Integer;
     FYoungFunctions: array of Integer;
     FYoungFunctionCount: Integer;
+    { the hfTied rows by object and tag: the first row of each place, its index + 1 (the length is a power of two) }
+    FTied: array of Integer;
+    FTiedCount: Integer;
+    { the handles given of settlers, for as long as the settler's promise may be open: those that no longer count go when
+      they are looked at }
+    FSettlers: array of record Slot, Turn: UInt32; end;
+    FSettlerCount: Integer;
+    { whether NewPromise made one }
+    FHasSettlers: Boolean;
     FCleaning: Boolean;
     function SlotAt(AIndex: UInt32): PHandleSlot; inline;
     function NewSlot: UInt32;
@@ -326,6 +365,15 @@ type
       const AKey, AValue: TGocciaHandle);
     function AskKeyed(ADelete: Boolean; const AObject: TGocciaHandle; AByName: Boolean; const AName: UnicodeString;
       const AKey: TGocciaHandle): Boolean;
+    procedure AddSettler(const AHandle: TGocciaHandle);
+    procedure ForgetSettlers;
+    function TiedPlace(ACell, ATag: Pointer): Integer;
+    function FindTied(ACell, ATag: Pointer): Integer;
+    procedure Tie(ARow: Integer);
+    procedure Untie(ARow: Integer; ACell: Pointer);
+    procedure GrowTied;
+    procedure MakeDue(ARow: Integer);
+    procedure NeedYoungRow;
     function AddFunctionRow: Integer;
     procedure FreeFunctionRow(ARow: Integer);
     procedure SweepFunctions;
@@ -340,6 +388,15 @@ type
     procedure EndEngine;
     { runs the clean-ups that collections since the last use made due (the engine calls it as an entry ends) }
     procedure RunDueCleanUps;
+    { the host's code runs between the two (a sink, an event of the engine's) }
+    procedure BeginHostCode(out ACode: THostCode);
+    procedure EndHostCode(const ACode: THostCode);
+    { calls ACleanUp with AData as the engine calls a function's: it may only release handles meanwhile }
+    procedure CleanUpNow(AData: Pointer; ACleanUp: TGocciaCleanUp);
+    { whether a promise of NewPromise is open and the host can still settle it }
+    function PromisesOpen: Boolean;
+    { those promises stay pending for good: the run they belong to was dropped }
+    procedure DropPromises;
     { a clean-up is running: the engine takes no entry }
     property Cleaning: Boolean read FCleaning;
     { the engine's number in every handle and scope it gives: no other engine of the process has or gets it }
@@ -375,12 +432,14 @@ type
     function NewBytes(const ABytes: TBytes): TGocciaHandle;
     function NewError(const AName, AMessage: UnicodeString): TGocciaHandle;
     function ParseJSON(const AText: UnicodeString): TGocciaHandle;
+    function NewPromise(out ASettler: TGocciaHandle): TGocciaHandle;
     function NewFunction(const AName: UnicodeString; ALength: Integer; AFunction: TGocciaHostFunction;
       AData: Pointer = nil; ACleanUp: TGocciaCleanUp = nil): TGocciaHandle;
     function TypeOf(const AHandle: TGocciaHandle): TGocciaValueType;
     function IsArray(const AHandle: TGocciaHandle): Boolean;
     function IsError(const AHandle: TGocciaHandle): Boolean;
     function IsBytes(const AHandle: TGocciaHandle): Boolean;
+    function IsPromise(const AHandle: TGocciaHandle): Boolean;
     function IsInstanceOf(const AHandle, AConstructor: TGocciaHandle): Boolean;
     function StrictEquals(const ALeft, ARight: TGocciaHandle): Boolean;
     function ToBoolean(const AHandle: TGocciaHandle): Boolean;
@@ -406,6 +465,10 @@ type
     function Construct(const AConstructor: TGocciaHandle; const AArgs: array of TGocciaHandle): TGocciaHandle;
     procedure Throw(const AValue: TGocciaHandle);
     procedure ThrowError(const AName, AMessage: UnicodeString);
+    procedure SettlePromise(const ASettler, AValue: TGocciaHandle; AReject: Boolean);
+    function PromiseResult(const APromise: TGocciaHandle; out AState: TGocciaPromiseState): TGocciaHandle;
+    procedure Attach(const AObject: TGocciaHandle; ATag, APointer: Pointer; ACleanUp: TGocciaCleanUp = nil);
+    function Attached(const AObject: TGocciaHandle; ATag: Pointer): Pointer;
     procedure DefineGlobal(const AName: UnicodeString; const AValue: TGocciaHandle);
     function FromRaw(AValue: TValue): TGocciaHandle;
     function ToRaw(const AHandle: TGocciaHandle): TValue;
@@ -415,6 +478,8 @@ type
 function ValueError(AStatus: TGocciaValueStatus; const AMessage: UnicodeString): EGocciaValueError;
 { the one for a spent limit or a stop request, with its error's name and text }
 function LimitError(AStatus: TGocciaValueStatus; const AName, AText: UnicodeString): EGocciaValueError;
+{ TGocciaValues.PromisesOpen of this thread's engine, False when it has no handles }
+function HostPromisesOpen: Boolean;
 
 implementation
 
@@ -440,6 +505,8 @@ threadvar
 var
   { the engines given a table so far }
   EngineNumbers: Int64 = 0;
+
+function IsSettler(V: TValue): Boolean; forward;
 
 function ValuesNow: TGocciaValues; noinline;
 begin
@@ -638,6 +705,7 @@ end;
 function TGocciaValues.Take(AValue: TValue): TGocciaHandle;
 begin
   Result := TakeUnscoped(AValue);
+  if FHasSettlers and IsSettler(AValue) then AddSettler(Result);
   if FScopeCount > 0 then AddToScope(Result);
 end;
 
@@ -1138,7 +1206,143 @@ begin
   end;
 end;
 
+{ ---- promises ---- }
+
+function SettlerNative(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
+begin
+  Result := ThrowTypeError('This promise is settled by the host alone');
+end;
+
+{ whether V is a settler: its data is the promise, undefined once it is settled }
+function IsSettler(V: TValue): Boolean;
+begin
+  Result := IsObject(V) and (ObjOf(V)^.OKind = okNative) and (ObjOf(V)^.Native = Pointer(@SettlerNative));
+end;
+
+{ the handles that no longer hold a settler, and those of settled promises, out of the list }
+procedure TGocciaValues.ForgetSettlers;
+var I, N: Integer; S: PHandleSlot;
+begin
+  N := 0;
+  for I := 0 to FSettlerCount - 1 do
+  begin
+    S := SlotAt(FSettlers[I].Slot);
+    if (S^.Turn <> FSettlers[I].Turn) or (ObjOf(S^.Value)^.Aux1 = VUndefined) then Continue;
+    FSettlers[N] := FSettlers[I];
+    Inc(N);
+  end;
+  FSettlerCount := N;
+end;
+
+procedure TGocciaValues.AddSettler(const AHandle: TGocciaHandle);
+begin
+  if FSettlerCount >= Length(FSettlers) then
+  begin
+    ForgetSettlers;
+    if FSettlerCount * 2 >= Length(FSettlers) then SetLength(FSettlers, FSettlerCount * 2 + 16);
+  end;
+  FSettlers[FSettlerCount].Slot := AHandle.FSlot;
+  FSettlers[FSettlerCount].Turn := AHandle.FTurn;
+  Inc(FSettlerCount);
+end;
+
+function TGocciaValues.PromisesOpen: Boolean;
+begin
+  ForgetSettlers;
+  Result := FSettlerCount > 0;
+end;
+
+procedure TGocciaValues.DropPromises;
+var I: Integer;
+begin
+  ForgetSettlers;
+  for I := 0 to FSettlerCount - 1 do ObjOf(SlotAt(FSettlers[I].Slot)^.Value)^.Aux1 := VUndefined;
+  FSettlerCount := 0;
+end;
+
+function HostPromisesOpen: Boolean;
+var T: TGocciaValues;
+begin
+  T := EngineValues;
+  Result := (T <> nil) and T.FHasSettlers and T.PromisesOpen;
+end;
+
+function TGocciaValues.NewPromise(out ASettler: TGocciaHandle): TGocciaHandle;
+var U: TValuesUse;
+begin
+  Result := Default(TGocciaHandle);
+  ASettler := Default(TGocciaHandle);
+  try
+    BeginUse(U, False);
+    try
+      PushRoot(NewPendingPromise);
+      PushRoot(NewDataNative(SettlerNative, 0, RootAt(U.Base)));
+      FHasSettlers := True;
+      Need(U, True);
+      ASettler := Take(RootAt(U.Base + 1));
+      Result := Take(RootAt(U.Base));
+    finally
+      EndUse(U);
+    end;
+  except
+    { the use can end with a limit after both were given: a settler that nobody has would keep the engine waiting }
+    Release(ASettler);
+    Release(Result);
+    ASettler := Default(TGocciaHandle);
+    raise;
+  end;
+end;
+
+procedure TGocciaValues.SettlePromise(const ASettler, AValue: TGocciaHandle; AReject: Boolean);
+var U: TValuesUse; V, P: TValue;
+begin
+  CheckUsable;
+  if not IsSettler(ValueOf(ASettler)) then raise ValueError(gvsRefused, 'This value settles no promise');
+  HeldSlot(AValue);
+  BeginUse(U, True);
+  try
+    V := ValueOf(ASettler);
+    P := ObjOf(V)^.Aux1;
+    if P <> VUndefined then
+    begin
+      ObjOf(V)^.Aux1 := VUndefined;
+      if AReject then RejectPendingPromise(P, ValueOf(AValue)) else ResolvePendingPromise(P, ValueOf(AValue));
+    end;
+    Need(U, True);
+  finally
+    EndUse(U);
+  end;
+end;
+
+function TGocciaValues.PromiseResult(const APromise: TGocciaHandle; out AState: TGocciaPromiseState): TGocciaHandle;
+var U: TValuesUse; V: TValue; State: Integer;
+begin
+  AState := gpsPending;
+  Result := Default(TGocciaHandle);
+  if not IsPromise(APromise) then raise ValueError(gvsRefused, 'This value is no promise');
+  BeginUse(U, False);
+  try
+    State := PromiseStatus(ValueOf(APromise), V);
+    if State <> 0 then
+    begin
+      PushRoot(V);
+      if State = 2 then MarkRejectionHandled(ValueOf(APromise));
+      Result := Give(U, True, RootAt(U.Base));
+      AState := TGocciaPromiseState(State);
+    end
+    else Need(U, True);
+  finally
+    EndUse(U);
+  end;
+end;
+
 { ---- type tests ---- }
+
+function TGocciaValues.IsPromise(const AHandle: TGocciaHandle): Boolean;
+begin
+  CheckUsable;
+  Result := IsPromiseValue(ValueOf(AHandle));
+end;
 
 function TGocciaValues.TypeOf(const AHandle: TGocciaHandle): TGocciaValueType;
 var V: TValue;
@@ -1564,6 +1768,19 @@ begin
   Result := ValuesNow.CallFunction(Row, AArgs, AArgc, ARes);
 end;
 
+procedure TGocciaValues.BeginHostCode(out ACode: THostCode);
+begin
+  ACode.FFloor := FScopeFloor;
+  ACode.FScope := OpenScope.FIndex;
+  FScopeFloor := FScopeCount;
+end;
+
+procedure TGocciaValues.EndHostCode(const ACode: THostCode);
+begin
+  FScopeFloor := ACode.FFloor;
+  CloseTo(ACode.FScope);
+end;
+
 { the function with its arguments as handles, in a scope that the caller closes }
 procedure TGocciaValues.RunHostFunction(ARow: Integer; AArgs: PValue; AArgc: Integer; var ARes: TValue);
 var Few: array[0..FEW_ARGS - 1] of TGocciaHandle; Many: array of TGocciaHandle; List: PHandleList;
@@ -1582,6 +1799,7 @@ begin
   end;
   for I := 0 to AArgc - 1 do List^[I] := Take(AArgs[I + 1]);
   Res := Default(TGocciaHandle);
+  HeapRestsAt := TempTop + 1;
   Code(Held, Data, This, Slice(List^, AArgc), Res);
   if Res.IsSet then ARes := ValueOf(Res) else ARes := VUndefined;
 end;
@@ -1597,10 +1815,11 @@ begin
 end;
 
 function TGocciaValues.CallFunction(ARow: Integer; AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
-var Scope: TGocciaHandleScope; Base, Floor: Integer;
+var Scope: TGocciaHandleScope; Base, Floor, Rested: Integer;
 begin
   { the function stays alive while it runs, so its data does }
   Base := TempTop;
+  Rested := HeapRestsAt;
   PushRoot(NativeSelf);
   Floor := FScopeFloor;
   Scope := OpenScope;
@@ -1615,6 +1834,7 @@ begin
         on E: EGocciaValueError do
           { a mistake with a handle is the host's own }
           if E.Status < gvsThrown then raise else Result := ThrowCaught(E);
+        on E: EHeapExternalMemoryLimit do Result := ThrowMemoryLimit;
       end;
     except
       on E: Exception do
@@ -1625,6 +1845,7 @@ begin
       end;
     end;
   finally
+    HeapRestsAt := Rested;
     FScopeFloor := Floor;
     CloseTo(Scope.FIndex);
     PopRoots(TempTop - Base);
@@ -1650,6 +1871,12 @@ begin
   FFunctions[Result].State := hfMaking;
 end;
 
+{ room for one more row that the next minor collection looks at }
+procedure TGocciaValues.NeedYoungRow;
+begin
+  if FYoungFunctionCount >= Length(FYoungFunctions) then SetLength(FYoungFunctions, FYoungFunctionCount * 2 + 16);
+end;
+
 procedure TGocciaValues.FreeFunctionRow(ARow: Integer);
 begin
   FFunctions[ARow] := Default(THostFunctionRow);
@@ -1668,7 +1895,7 @@ begin
   try
     try
       NeedRoom(U, AName, 1);
-      if FYoungFunctionCount >= Length(FYoungFunctions) then SetLength(FYoungFunctions, FYoungFunctionCount * 2 + 16);
+      NeedYoungRow;
       Row := AddFunctionRow;
       V := NewNativeFunctionData(HostFunctionNative, AName, ALength, UInt32(Row));
       Result := Give(U, True, V);
@@ -1690,16 +1917,132 @@ begin
   end;
 end;
 
-{ after a collection: the functions that died are due for their clean-up, which runs once no collection does }
+{ ---- pointers tied to objects ---- }
+
+{ ACell's and ATag's place in FTied, by where they are: neither is read }
+function TGocciaValues.TiedPlace(ACell, ATag: Pointer): Integer;
+var H: UInt64;
+begin
+  H := (UInt64(PtrUInt(ACell)) shr 3) and $FFFFFFFF * $9E3779B1;
+  H := H xor (UInt64(PtrUInt(ATag)) and $FFFFFFFF * $85EBCA77);
+  Result := Integer((H xor (H shr 29)) and UInt64(High(FTied)));
+end;
+
+{ the row of ACell and ATag, -1 without one }
+function TGocciaValues.FindTied(ACell, ATag: Pointer): Integer;
+begin
+  if FTiedCount = 0 then Exit(-1);
+  Result := FTied[TiedPlace(ACell, ATag)] - 1;
+  while (Result >= 0) and ((FFunctions[Result].Cell <> ACell) or (FFunctions[Result].Tag <> ATag)) do
+    Result := FFunctions[Result].Next - 1;
+end;
+
+{ ARow into its place }
+procedure TGocciaValues.Tie(ARow: Integer);
+var Place: Integer;
+begin
+  Place := TiedPlace(FFunctions[ARow].Cell, FFunctions[ARow].Tag);
+  FFunctions[ARow].Next := FTied[Place];
+  FTied[Place] := ARow + 1;
+  Inc(FTiedCount);
+end;
+
+{ ARow out of the place it has with ACell, the object where it was when it was put there }
+procedure TGocciaValues.Untie(ARow: Integer; ACell: Pointer);
+var Link: ^Integer;
+begin
+  Link := @FTied[TiedPlace(ACell, FFunctions[ARow].Tag)];
+  while Link^ <> ARow + 1 do Link := @FFunctions[Link^ - 1].Next;
+  Link^ := FFunctions[ARow].Next;
+  Dec(FTiedCount);
+end;
+
+{ room for one more: no more rows than places }
+procedure TGocciaValues.GrowTied;
+const FIRST_PLACES = 64;
+var I: Integer; Places: array of Integer;
+begin
+  if FTiedCount < Length(FTied) then Exit;
+  if FTied = nil then I := FIRST_PLACES else I := Length(FTied) * 2;
+  { nothing changes when there is no memory for it }
+  Places := nil;
+  SetLength(Places, I);
+  FTied := Places;
+  FTiedCount := 0;
+  for I := 0 to FFunctionCount - 1 do if FFunctions[I].State = hfTied then Tie(I);
+end;
+
+procedure TGocciaValues.MakeDue(ARow: Integer);
+begin
+  FFunctions[ARow].Cell := nil;
+  FFunctions[ARow].State := hfDue;
+  FFunctions[ARow].Next := FDueFunction;
+  FDueFunction := ARow + 1;
+end;
+
+procedure TGocciaValues.Attach(const AObject: TGocciaHandle; ATag, APointer: Pointer; ACleanUp: TGocciaCleanUp);
+var V: TValue; Cell: Pointer; Row, Old: Integer;
+begin
+  CheckUsable;
+  V := ValueOf(AObject);
+  if not IsObject(V) then raise ValueError(gvsRefused, 'Only an object can have a pointer');
+  Cell := PtrOf(V);
+  Row := -1;
+  if APointer <> nil then
+  begin
+    { all that can fail comes first }
+    GrowTied;
+    NeedYoungRow;
+    Row := AddFunctionRow;
+  end;
+  Old := FindTied(Cell, ATag);
+  if Old >= 0 then
+  begin
+    Untie(Old, Cell);
+    MakeDue(Old);
+  end;
+  if Row >= 0 then
+  begin
+    FFunctions[Row].Data := APointer;
+    FFunctions[Row].Tag := ATag;
+    FFunctions[Row].CleanUp := ACleanUp;
+    FFunctions[Row].Cell := Cell;
+    FFunctions[Row].State := hfTied;
+    Tie(Row);
+    { the object may be in the nursery }
+    FYoungFunctions[FYoungFunctionCount] := Row;
+    Inc(FYoungFunctionCount);
+  end;
+  RunDueCleanUps;
+end;
+
+function TGocciaValues.Attached(const AObject: TGocciaHandle; ATag: Pointer): Pointer;
+var V: TValue; Row: Integer;
+begin
+  CheckUsable;
+  Result := nil;
+  V := ValueOf(AObject);
+  if not IsObject(V) then Exit;
+  Row := FindTied(PtrOf(V), ATag);
+  if Row >= 0 then Result := FFunctions[Row].Data;
+end;
+
+{ after a collection: the functions that died are due for their clean-up, which runs once no collection does, and so are
+  the pointers of the objects that did }
 procedure TGocciaValues.SweepFunctions;
   procedure Look(ARow: Integer);
+  var Was: Pointer; Lives: Boolean;
   begin
-    if FFunctions[ARow].State <> hfLive then Exit;
-    if GCSurvives(FFunctions[ARow].Cell) then Exit;
-    FFunctions[ARow].Cell := nil;
-    FFunctions[ARow].State := hfDue;
-    FFunctions[ARow].Next := FDueFunction;
-    FDueFunction := ARow + 1;
+    if not (FFunctions[ARow].State in [hfLive, hfTied]) then Exit;
+    Was := FFunctions[ARow].Cell;
+    Lives := GCSurvives(FFunctions[ARow].Cell);
+    if Lives and (FFunctions[ARow].Cell = Was) then Exit;
+    if FFunctions[ARow].State = hfTied then
+    begin
+      Untie(ARow, Was);
+      if Lives then Tie(ARow);
+    end;
+    if not Lives then MakeDue(ARow);
   end;
 var I: Integer;
 begin
@@ -1741,6 +2084,25 @@ begin
   end;
 end;
 
+procedure TGocciaValues.CleanUpNow(AData: Pointer; ACleanUp: TGocciaCleanUp);
+var U: TEngineUse; Was: Boolean;
+begin
+  if FEnded <> 0 then
+  begin
+    ACleanUp(AData);
+    Exit;
+  end;
+  Was := FCleaning;
+  FCleaning := True;
+  FState.BeginUse(U);
+  try
+    ACleanUp(AData);
+  finally
+    FState.EndUse(U);
+    FCleaning := Was;
+  end;
+end;
+
 procedure TGocciaValues.RunDueCleanUps;
 begin
   if FDueFunction <> 0 then RunCleanUps;
@@ -1755,12 +2117,10 @@ begin
   FScopeCount := 0;
   FScopedCount := 0;
   for I := 0 to FFunctionCount - 1 do
-    if FFunctions[I].State = hfLive then
-    begin
-      FFunctions[I].State := hfDue;
-      FFunctions[I].Next := FDueFunction;
-      FDueFunction := I + 1;
-    end;
+    if FFunctions[I].State in [hfLive, hfTied] then MakeDue(I);
+  FTied := nil;
+  FTiedCount := 0;
+  FSettlerCount := 0;
   FCleaning := False;
   { one that raises, though it must not, keeps no other from running; after an engine fault none can be trusted to }
   First := nil;

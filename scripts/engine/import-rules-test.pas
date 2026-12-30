@@ -3,7 +3,7 @@ program ImportRulesTest;
 { Whose rules a module load follows (docs/embedding.md, Module resolution): an import() a script makes uses its
   engine's resolver, content check, compiled module cache, provider package check and read policy whenever it runs,
   between two runs and while the host's own set-up loads a module included; a set-up load between runs reaches none of
-  them. Prints "Import rules: passed". }
+  them; and a mock leaves the host's resolver as the host set it. Prints "Import rules: passed". }
 
 {$mode delphiunicode}{$H+}
 
@@ -16,6 +16,7 @@ uses
   Goccia.Embed,
   Goccia.FileExtensions,
   Goccia.HostAPI,
+  Goccia.ModuleResolver,
   Goccia.Modules.Resolver,
   Goccia.ObjModel,
   Goccia.VM,
@@ -32,6 +33,10 @@ type
     Resolver: TGocciaModuleResolver;
     Log: TStringList;
     Runs: Integer;
+    { a manifest that Audit defines the modules of, once, while the import it is told of is being resolved, and what
+      became of it }
+    DuringAudit: string;
+    DuringAuditError: UnicodeString;
     constructor Create;
     destructor Destroy; override;
     procedure ContentCheck(const Path: UnicodeString; const B: RawByteString);
@@ -40,6 +45,8 @@ type
     { the provider package check: it admits packaged.mjs, which no grant covers }
     function InPackage(const Path, ImportingFile, PackageRoot: string): Boolean;
     procedure Audit(const Event: TGocciaCapabilityAuditEvent);
+    { the node_modules grant: all of it }
+    function Grant(const Specifier, ImportingDirectory: string; out Ceiling: string): Boolean;
     { each run is an entry of its own: a module is evaluated once in an engine }
     procedure Run(const Source: UnicodeString);
     { calls the script's global function Name, as a host does between runs }
@@ -139,9 +146,20 @@ begin
 end;
 
 procedure THost.Audit(const Event: TGocciaCapabilityAuditEvent);
+var Manifest: string;
 begin
   if Event.Decision = gcdAllow then Log.Add('allow ' + ExtractFileName(Event.Subject))
   else Log.Add('deny ' + ExtractFileName(Event.Subject));
+  if DuringAudit = '' then Exit;
+  Manifest := Dir + DuringAudit;
+  DuringAudit := '';
+  if Engine.DefineModuleManifestVirtualModules(UnicodeString(Manifest), DuringAuditError) then DuringAuditError := 'loaded';
+end;
+
+function THost.Grant(const Specifier, ImportingDirectory: string; out Ceiling: string): Boolean;
+begin
+  Ceiling := '';
+  Result := True;
 end;
 
 procedure THost.Run(const Source: UnicodeString);
@@ -445,6 +463,61 @@ begin
   CheckEqual('check, lookup, store', UnicodeString(Host.Calls('answer.mjs')), 'the calls for its aliased import');
 end;
 
+function ReplacesNothing(const Path: string): Boolean;
+begin
+  Result := False;
+end;
+
+{ a CommonJS package that has a .gbc companion too: refused, unless a mock replaces it. The host's resolver keeps the
+  replacement test the host gave it, after an answer and after a refusal }
+procedure MockOfCommonJS(Host: THost);
+const SOURCE = 'import { vi } from "vitest"; import { v } from "cjs"; vi.mock("cjs", () => ({ v: 2 })); ' +
+  'import { w } from "../outside/plain.cjs"; vi.mock("../outside/plain.cjs", () => ({ w: 3 })); ' +
+  'globalThis.seen = [v, w].join(); globalThis.result = await import("cjs-real").then(() => "loaded", (e) => e.message);';
+var Err: UnicodeString; Kept: TModuleResolverReplacementTest;
+begin
+  Err := '';
+  Host.Resolver.NodeModulesGrant := Host.Grant;
+  Host.Resolver.PreferBytecodeCompanions := True;
+  Host.Resolver.ReplacementTest := ReplacesNothing;
+  Host.Engine.Capabilities := TGocciaCapabilities.None.Allow(gcRead, Dir + 'outside');
+  Host.Engine.TestMode := True;
+  Check(Host.Engine.PrepareHost(Err) and InstallTestingAPI(Err), 'no testing API: ' + Err);
+  try
+    { the read of the second mock's file is audited while its specifier is resolved: an import of a .cjs file made then
+      is one as any other }
+    Host.DuringAudit := 'project/imports-cjs.mjs';
+    HoistTestMocks(Dir + 'project' + PathDelim + 'main1.mjs', SOURCE);
+    Host.Run(SOURCE);
+    CheckEqual('2,3', Host.Global('seen'), 'the mocked modules');
+    CheckEqual('Package "cjs-real" resolved to a CommonJS file (index.js); GocciaScript loads only ES modules',
+      Host.Global('result'), 'the package without a mock');
+    Check(Pos('Module "./lib/plain.cjs" is a CommonJS file', Host.DuringAuditError) > 0,
+      'an import while a mock''s specifier is resolved: ' + Host.DuringAuditError);
+    Kept := Host.Resolver.ReplacementTest;
+    Check(@Kept = @ReplacesNothing, 'the resolver lost the host''s replacement test');
+  finally
+    Host.Engine.EndTests;
+  end;
+end;
+
+{ an import made while another is resolved leaves that one its type, and is judged by its own }
+procedure TypeOfAnInterruptedImport(Host: THost);
+const IMPORTS = 'globalThis.result = await import("../outside/%s", { with: { type: "text" } }).then(' +
+  '(m) => typeof m.default === "string" ? m.default.trim() : "evaluated", (e) => e.message);';
+begin
+  Host.Engine.Capabilities := TGocciaCapabilities.None.Allow(gcRead, Dir + 'outside');
+  Host.DuringAudit := 'project/imports-text.mjs';
+  Host.Run(UnicodeString(Format(IMPORTS, ['secret.mjs'])));
+  CheckEqual('loaded', Host.DuringAuditError, 'the text import made meanwhile');
+  CheckEqual('export const value = "secret";', Host.Global('result'), 'the text import of a module');
+  Host.DuringAudit := 'project/imports-cjs.mjs';
+  Host.Run(UnicodeString(Format(IMPORTS, ['text.cjs'])));
+  Check(Pos('Module "./lib/plain.cjs" is a CommonJS file', Host.DuringAuditError) > 0,
+    'an import without a type made while one with a type is resolved: ' + Host.DuringAuditError);
+  CheckEqual('module.exports = "text";', Host.Global('result'), 'the text import of a .cjs file');
+end;
+
 procedure RunCase(const Name: string; Test: TCase);
 var Host: THost;
 begin
@@ -472,6 +545,19 @@ begin
     WriteFile('project/lib/answer.mjs', 'export const value = 42;');
     WriteFile('project/manifest.mjs', 'import { value } from "@lib/answer.mjs"; ' +
       'export default { "host:from-manifest": { content: `export default ${value};` } };');
+    WriteFile('outside/plain.cjs', 'module.exports = { w: 1 };');
+    WriteFile('outside/text.cjs', 'module.exports = "text";');
+    WriteFile('project/lib/plain.cjs', 'export const v = 1;');
+    WriteFile('project/imports-cjs.mjs', 'import "./lib/plain.cjs"; export default {};');
+    WriteFile('project/imports-text.mjs', 'import text from "./lib/note.txt" with { type: "text" }; ' +
+      'export default { "host:note": { content: `export default "${text}";` } };');
+    WriteFile('project/lib/note.txt', 'note');
+    WriteFile('project/node_modules/cjs/package.json', '{"main":"./index.js"}');
+    WriteFile('project/node_modules/cjs/index.js', 'module.exports = { v: 1 };');
+    WriteFile('project/node_modules/cjs/index.gbc', 'never read');
+    WriteFile('project/node_modules/cjs-real/package.json', '{"main":"./index.js"}');
+    WriteFile('project/node_modules/cjs-real/index.js', 'module.exports = { v: 1 };');
+    WriteFile('project/node_modules/cjs-real/index.gbc', 'never read');
     WriteFile('outside/secret.mjs', 'export const value = "secret";');
     WriteFile('outside/packaged.mjs', 'export const value = "packaged";');
     WriteFile('outside/config.mjs', 'import "./config-part.mjs"; for (const i of [1, 2, 3, 4, 5, 6, 7, 8]) await i; ' +
@@ -514,6 +600,8 @@ begin
     RunCase('a Function made of a string called by a set-up module is judged', DynamicFunctionCalledBySetUp);
     RunCase('a script''s import while a config''s globals load is judged', ScriptImportDuringConfigLoad);
     RunCase('a script''s import while the host environment loads is judged', ScriptImportDuringHostEnvironment);
+    RunCase('a mock replaces a CommonJS package and leaves the host''s resolver as it was', MockOfCommonJS);
+    RunCase('an import keeps its type when another is resolved meanwhile', TypeOfAnInterruptedImport);
   finally
     RemoveTempTree(Dir);
   end;
