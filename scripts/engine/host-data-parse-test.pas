@@ -150,13 +150,15 @@ function ModulesOfConfig(const Text: UnicodeString): UnicodeString;
 var
   E: TGocciaEngine;
   R: TGocciaRunResult;
+  Defined: Boolean;
   Err: UnicodeString;
 begin
   WriteTextFile(Dir + '/extending.json', Text);
   E := NewEngine;
   try
     E.ResultForm := grfString;
-    Check(E.DefineConfigVirtualModules(UnicodeString(Dir) + '/extending.json', Err), Text + ': ' + Err);
+    Defined := E.DefineConfigVirtualModules(UnicodeString(Dir) + '/extending.json', Err);
+    Check(Defined, Text + ': ' + Err);
     R := E.Run(UnicodeString(Dir) + '/found.js',
       'globalThis.found = []; for (const name of ["from-one", "from-two", "inline-one", "inline-two"]) { ' +
       '  try { await import(name); found.push(name); } catch {} }');

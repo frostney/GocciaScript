@@ -1720,26 +1720,20 @@ begin
   Result := False;
 end;
 
-procedure AddConfigEntryInputs(const AInputs: TStrings;
-  const AOption: TOptionBase; const AEntries: TConfigEntryArray);
-var
-  I: Integer;
-  Path: string;
+{ The path AEntry's value names, against the directory of its config file. }
+function ConfigEntryPath(const AEntry: TConfigEntry): string;
 begin
-  for I := 0 to High(AEntries) do
-  begin
-    if IsAbsoluteFilePath(AEntries[I].Value) then
-      Path := ExpandHostFileName(AEntries[I].Value)
-    else
-      Path := ExpandHostFileName(IncludeTrailingPathDelimiter(
-        ExtractFileDir(AEntries[I].SourcePath)) + AEntries[I].Value);
-    AInputs.Add(AOption.LongName + '=' + Path);
-  end;
+  if IsAbsoluteFilePath(AEntry.Value) then
+    Result := ExpandHostFileName(AEntry.Value)
+  else
+    Result := ExpandHostFileName(IncludeTrailingPathDelimiter(
+      ExtractFileDir(AEntry.SourcePath)) + AEntry.Value);
 end;
 
 procedure TGocciaCLIApplication.AddOptionInputs(const AInputs: TStrings;
   const AOption: TOptionBase);
 var
+  Entries: TConfigEntryArray;
   I: Integer;
 begin
   if not AOption.Present then
@@ -1754,7 +1748,9 @@ begin
       AInputs.Add(AOption.LongName + '=' + TStringOption(AOption).Value);
     Exit;
   end;
-  AddConfigEntryInputs(AInputs, AOption, ConfigNamedEntries(AOption));
+  Entries := ConfigNamedEntries(AOption);
+  for I := 0 to High(Entries) do
+    AInputs.Add(AOption.LongName + '=' + ConfigEntryPath(Entries[I]));
 end;
 
 procedure TGocciaCLIApplication.AddEngineOptionInputs(const AInputs: TStrings);
@@ -1770,10 +1766,28 @@ end;
 
 procedure TGocciaCLIApplication.AddRootConfigManifestInputs(
   const AInputs: TStrings);
+var
+  Cleared: Boolean;
+  Entry: TConfigEntry;
+  I: Integer;
 begin
-  AddConfigEntryInputs(AInputs, FEngineOptions.ModuleManifests,
-    EffectiveConfigEntries(FRootConfigEntries,
-      FEngineOptions.ModuleManifests));
+  { The nearest config's entries come first. As in the engine, only an empty
+    array clears the configs one extends, not another value without a path, and
+    of two equal keys in one config the last is its value. }
+  Cleared := False;
+  for I := 0 to High(FRootConfigEntries) do
+  begin
+    Entry := FRootConfigEntries[I];
+    if Cleared and
+       (Entry.SourcePath <> FRootConfigEntries[I - 1].SourcePath) then
+      Break;
+    if Entry.Key <> FEngineOptions.ModuleManifests.LongName then
+      Continue;
+    Cleared := Entry.Kind = cvkEmptyArray;
+    if (Entry.Kind = cvkString) and (Entry.Value <> '') then
+      AInputs.Add(FEngineOptions.ModuleManifests.LongName + '=' +
+        ConfigEntryPath(Entry));
+  end;
 end;
 
 procedure TGocciaCLIApplication.RefuseRereadPipeInputs(const APaths: TStrings);

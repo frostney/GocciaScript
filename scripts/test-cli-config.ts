@@ -2946,9 +2946,14 @@ console.log("Config extends: an empty modules or module list clears the virtual 
       if (made.exitCode !== 0) throw new Error(`mkfifo ${pipe} failed: ${made.stderr.toString()}`);
       writeFileSync(join(tmp, "b.mjs"), readFileSync(join(tmp, "a.mjs")));
       writeChain({}, {}, { modules: ["./pipe.json"] });
-      const refused = runCwd(RUNNER, ["a.mjs", "b.mjs"], tmp, { expectFail: true });
-      if (!refused.combined.includes("pipe.json\" is not a regular file"))
-        throw new Error(`A base's piped manifest should be refused for two files, got: ${refused.combined}`);
+      // Only an empty array clears: with any other value the engine reads the base's manifest. The last of two equal
+      // keys is the config's value.
+      for (const modules of ["", '"modules": {}', '"modules": ""', '"modules": [""]', '"modules": [], "modules": {}']) {
+        writeFileSync(join(tmp, "goccia.json"), `{${[`"extends": "./middle.json"`, modules].filter(Boolean).join(", ")}}\n`);
+        const refused = runCwd(RUNNER, ["a.mjs", "b.mjs"], tmp, { expectFail: true });
+        if (!refused.combined.includes("pipe.json\" is not a regular file"))
+          throw new Error(`With ${modules || "no modules"}, a base's pipe should be refused for two files, got: ${refused.combined}`);
+      }
       writeChain({}, { modules: [] }, { modules: ["./pipe.json"] });
       const ran = runCwd(RUNNER, ["a.mjs", "b.mjs"], tmp);
       if (ran.stdout.split(/\r?\n/).filter((line) => line === "found=inline").length !== 2)
