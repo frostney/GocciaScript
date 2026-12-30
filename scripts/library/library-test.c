@@ -336,7 +336,8 @@ static long memory(void) {
 #if defined(_WIN32)
   HEAP_OPTIMIZE_RESOURCES_INFORMATION heaps = {HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, 0};
   PROCESS_MEMORY_COUNTERS counters;
-  /* the system's heaps keep freed memory for later, tens of MB after some hundred engines, and return it when asked */
+  /* the system's heaps keep freed memory for later, tens of MB after some hundred engines, and return what they can of it
+     when asked */
   if (!HeapSetInformation(NULL, HeapOptimizeResources, &heaps, sizeof heaps))
     fail("HeapSetInformation: error %lu", GetLastError());
   if (!GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof counters))
