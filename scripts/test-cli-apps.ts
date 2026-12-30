@@ -14187,9 +14187,9 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
   // then writes signal/ready.json, and the script polls for it with a computed
   // import, which needs a read grant for that directory only.
   //
-  // Two limits decide (#3987). A request holds its slot while its connection is
-  // open, so in every round the server must see the connections close within
-  // HELD_LIMIT_MS of the aborts. The answer also has to come within
+  // Two limits decide, for both programs (#3987). A request holds its slot while
+  // its connection is open, so in every round the server must see the last one
+  // close within HELD_LIMIT_MS of the aborts. The answer also has to come within
   // ANSWER_LIMIT_MS, but it needs the machine to run another worker, the server
   // and the engine first, so a round with only a late answer is repeated. On
   // 4-processor Windows runners with 12 busy processes the answer took up to
@@ -14200,11 +14200,23 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
   const ROUNDS = 3;
   const seen = new Map<object, { opened: number; closed?: number }>();
   let awaitsHandshake = false;
-  /** How long the last of the round's connections stayed open, from `since` or its own opening, whichever is later. */
-  const heldMs = async (since: number): Promise<number> => {
+  /** When the last of the round's connections closed, after `since` or, without it, after its own opening. */
+  const closedAfter = async (since?: number): Promise<number> => {
     // The program has ended, so what is still open here has only its close event outstanding.
     for (let i = 0; i < 100 && [...seen.values()].some((c) => c.closed === undefined); i++) await Bun.sleep(10);
-    return Math.max(...[...seen.values()].map((c) => (c.closed ?? Infinity) - Math.max(c.opened, since)));
+    return Math.max(...[...seen.values()].map((c) => (c.closed ?? Infinity) - (since ?? c.opened)));
+  };
+  /** Runs rounds of `attempt`, which gives both times of one in ms from the aborts, until the limits have decided. */
+  const decide = async (label: string, attempt: () => Promise<{ closed: number; answered: number }>) => {
+    for (let round = 1; ; round++) {
+      seen.clear();
+      const { closed, answered } = await attempt();
+      const times = `answered after ${answered} ms, the last connection closed ${closed} ms after the aborts (round ${round})`;
+      if (closed > HELD_LIMIT_MS) throw new Error(`${label}: the aborted requests should end at once: ${times}`);
+      if (answered < ANSWER_LIMIT_MS) return;
+      if (round === ROUNDS) throw new Error(`${label}: the request after the aborted ones should be answered at once: ${times}`);
+      console.log(`  ${label}: ${times}: only the answer was late, so once more`);
+    }
   };
   const tmp = makeNativeTmp();
   // Set up inside the try, so a listener that fails to start still leaves no
@@ -14277,8 +14289,7 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
       );
       const command = [RUNNER, `--allow-net=127.0.0.1`, `--allow-read=${signalDir}`, ...extra, join(tmp, "slots.js")];
       const label = [`${scheme} to ${origins} origin(s)`, ...extra].join(" ");
-      for (let round = 1; ; round++) {
-        seen.clear();
+      await decide(label, async () => {
         rmSync(ready, { force: true });
         const run = Bun.spawn(command, {
           stdout: "pipe",
@@ -14292,51 +14303,53 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
         const lines = normalizeLineEndings(out).split("\n").slice(0, 3);
         if (lines[0] === "not connected")
           throw new Error(`${label}: ${shared ? "a handshake should have begun" : "16 connections should have been open"} within 15 s before the aborts: ${seen.size} connections ${err}`);
-        const held = await heldMs(Number(lines[0]));
+        const closed = await closedAfter(Number(lines[0]));
         const answer = lines[2]?.match(/^200 (\d+)$/);
-        const times = `${answer ? `answered after ${answer[1]} ms` : "not answered"}, the last connection closed ${held} ms after the aborts`;
         if (lines[1] !== "true" || !answer)
-          throw new Error(`${label}: the aborted requests should reject and the one after them be answered: ${times}, got ${JSON.stringify(lines)} ${err}`);
+          throw new Error(`${label}: the aborted requests should reject and the one after them be answered: got ${JSON.stringify(lines)}, the last connection closed ${closed} ms after the aborts ${err}`);
         // Requests that waited for the first one's handshake may connect once it
         // is aborted, so only the other cases have a fixed number.
         if (!shared && seen.size !== 16)
           throw new Error(`${label}: sixteen requests should have run and the waiting four never connected: ${seen.size} connections`);
-        if (held > HELD_LIMIT_MS)
-          throw new Error(`${label}: the aborted requests should end at once: ${times} (round ${round})`);
-        if (Number(answer[1]) < ANSWER_LIMIT_MS) break;
-        if (round === ROUNDS)
-          throw new Error(`${label}: the request after the aborted ones should be answered at once: ${times} (round ${round})`);
-        console.log(`  ${label}: ${times}: only the answer was late, so once more`);
-      }
+        return { closed, answered: Number(answer[1]) };
+      });
     }
 
-    // A timed-out test drops its requests as an abort does: sixteen tests that
-    // each time out on the silent server leave the request after them a slot.
-    // That request is the afterAll hook's, which the per-test timeout does not
-    // limit: 100 ms were too short for an answer on a machine with 4 busy
-    // processes. The timeout also gives each socket one, 100 ms plus 2 s of
-    // slack, after which a slot is free without the abort. So the connections
-    // decide: each may be open for the timeout and then the limit above.
-    seen.clear();
+    // A timed-out test drops its requests as an abort does, so the request after
+    // a test with sixteen gets a slot at once. It is the afterAll hook's, which
+    // the per-test timeout does not limit. The server does not see when the test
+    // timed out, so each connection counts from its opening, less the timeout.
+    // The per-test timeout also gives each socket one, 2 s longer, after which a
+    // slot is free without the abort: later than HELD_LIMIT_MS allows.
+    awaitsHandshake = false;
+    const TEST_TIMEOUT_MS = 500;
     const suite = join(tmp, "slots.test.js");
-    const lines = ['describe("slots", () => {'];
-    for (const i of Array.from({ length: 16 }, (_, k) => k))
-      lines.push(`  test("hangs ${i}", async () => { await fetch("http://127.0.0.1:${silents[0].port}/${i}"); });`);
-    lines.push(`  afterAll(async () => { console.log("still fetches", (await fetch("http://127.0.0.1:${answering.port}/")).status); });`);
-    lines.push("});", "");
-    writeFileSync(suite, lines.join("\n"));
+    writeFileSync(
+      suite,
+      [
+        `test("hangs", async () => { await Promise.all(Array.from({ length: 16 }, (_, i) => fetch("http://127.0.0.1:${silents[0].port}/" + i))); });`,
+        "afterAll(async () => {",
+        "  const started = Date.now();",
+        `  const response = await fetch("http://127.0.0.1:${answering.port}/");`,
+        '  console.log("after the timeout:", response.status, Date.now() - started);',
+        "});",
+        "",
+      ].join("\n"),
+    );
     const reportPath = join(tmp, "slots.json");
-    const suiteCommand = [resolve(TESTRUNNER), suite, "-P", "--allow-net=127.0.0.1", "--test-timeout=100", "--no-progress", `--output=${reportPath}`];
-    const tests = Bun.spawn(suiteCommand, { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
-    const [suiteStdout, suiteStderr] = await Promise.all([new Response(tests.stdout).text(), new Response(tests.stderr).text()]);
-    await tests.exited;
-    recordSpawned(suiteCommand, tests, suiteStdout, suiteStderr);
-    const held = await heldMs(0);
-    if (held > 100 + HELD_LIMIT_MS)
-      throw new Error(`16 timed-out tests should end their requests at once: a connection was open for ${held} ms`);
-    const report = JSON.parse(readFileSync(reportPath, "utf-8"));
-    if (report.failed !== 16 || report.passed !== 0 || !suiteStdout.includes("still fetches 200"))
-      throw new Error(`16 tests timed out on a silent server should leave the request after them a slot, got ${report.passed}/${report.failed}:\n${suiteStdout}`);
+    const suiteCommand = [resolve(TESTRUNNER), suite, "-P", "--allow-net=127.0.0.1", `--test-timeout=${TEST_TIMEOUT_MS}`, "--no-progress", `--output=${reportPath}`];
+    await decide("a timed-out test", async () => {
+      const tests = Bun.spawn(suiteCommand, { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+      const [suiteStdout, suiteStderr] = await Promise.all([new Response(tests.stdout).text(), new Response(tests.stderr).text()]);
+      await tests.exited;
+      recordSpawned(suiteCommand, tests, suiteStdout, suiteStderr);
+      const closed = (await closedAfter()) - TEST_TIMEOUT_MS;
+      const report = JSON.parse(readFileSync(reportPath, "utf-8"));
+      const answer = suiteStdout.match(/after the timeout: 200 (\d+)/);
+      if (report.failed !== 1 || report.passed !== 0 || !answer)
+        throw new Error(`a test timed out on a silent server should leave the request after it a slot, got ${report.passed}/${report.failed}, the last connection closed ${closed} ms after the timeout:\n${suiteStdout}`);
+      return { closed, answered: Number(answer[1]) };
+    });
   } finally {
     for (const silent of silents) silent.stop(true);
     answering?.stop(true);
