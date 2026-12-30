@@ -22,6 +22,9 @@ type
 
     function CreateTempDirectory: string;
     procedure WriteFixtureFile(const APath, AText: string);
+    { Writes one config per text, each extending the next, and returns the
+      path of the first. A text is the config's keys and values. }
+    function WriteConfigChain(const AMembers: array of string): string;
     procedure WriteTextFile(const APath, AText: string);
 
     { ParseJSONConfig (built-in) }
@@ -69,6 +72,13 @@ type
     { extends }
     procedure TestExtendsLoadsBaseConfig;
     procedure TestExtendsChildOverridesParent;
+    procedure TestExtendsChildFalseHoldsAgainstBaseTrue;
+    procedure TestExtendsFalseAnywhereInTheChainHolds;
+    procedure TestExtendsFalseYieldsToCommandLineAndPerFileConfig;
+    procedure TestExtendsChildSingleValuesHold;
+    procedure TestExtendsListPutsBaseValuesFirst;
+    procedure TestExtendsEmptyListClearsWhatItExtends;
+    procedure TestExtendsListEntriesKeepTheirFile;
     procedure TestExtendsCircularRaises;
 
     { RegisterConfigParser }
@@ -149,6 +159,20 @@ begin
 
   Test('extends loads base config entries', TestExtendsLoadsBaseConfig);
   Test('extends child overrides parent values', TestExtendsChildOverridesParent);
+  Test('extends child false holds against a base true',
+    TestExtendsChildFalseHoldsAgainstBaseTrue);
+  Test('extends false anywhere in the chain holds against a farther true',
+    TestExtendsFalseAnywhereInTheChainHolds);
+  Test('extends child false yields to the command line and a per-file config',
+    TestExtendsFalseYieldsToCommandLineAndPerFileConfig);
+  Test('extends child string, number and enum hold, empty and 0 included',
+    TestExtendsChildSingleValuesHold);
+  Test('extends list has the values of the base before those of the child',
+    TestExtendsListPutsBaseValuesFirst);
+  Test('extends empty list clears the values of the configs it extends',
+    TestExtendsEmptyListClearsWhatItExtends);
+  Test('extends list entries keep the file that declared them',
+    TestExtendsListEntriesKeepTheirFile);
   Test('extends circular chain raises', TestExtendsCircularRaises);
 
   Test('RegisterConfigParser enables custom format', TestRegisterAndUseCustomParser);
@@ -212,6 +236,27 @@ procedure TConfigFileTests.WriteFixtureFile(const APath, AText: string);
 begin
   ForceDirectories(ExtractFileDir(APath));
   Goccia.FileUtils.WriteUTF8FileText(APath, AText);
+end;
+
+function TConfigFileTests.WriteConfigChain(
+  const AMembers: array of string): string;
+var
+  Dir, Text: string;
+  I: Integer;
+begin
+  Dir := IncludeTrailingPathDelimiter(CreateTempDirectory);
+  for I := 0 to High(AMembers) do
+  begin
+    Text := AMembers[I];
+    if I < High(AMembers) then
+    begin
+      if Text <> '' then
+        Text := ', ' + Text;
+      Text := Format('"extends": "config%d.json"', [I + 1]) + Text;
+    end;
+    WriteTextFile(Format('%sconfig%d.json', [Dir, I]), '{' + Text + '}');
+  end;
+  Result := Dir + 'config0.json';
 end;
 
 function ConfigErrorMessage(const AEntries: TConfigEntryArray;
@@ -864,6 +909,166 @@ begin
   finally
     Mode.Free;
     Flag.Free;
+  end;
+end;
+
+procedure TConfigFileTests.TestExtendsChildFalseHoldsAgainstBaseTrue;
+var
+  Flag, OtherFlag: TFlagOption;
+begin
+  Flag := TFlagOption.Create('feature', 'Flag');
+  OtherFlag := TFlagOption.Create('other', 'Flag');
+  try
+    ApplyConfigFile(WriteConfigChain(['"feature": false',
+      '"feature": true, "other": true']), [Flag, OtherFlag]);
+
+    Expect<Boolean>(Flag.Present).ToBe(False);
+    Expect<Boolean>(OtherFlag.Present).ToBe(True);
+  finally
+    Flag.Free;
+    OtherFlag.Free;
+  end;
+end;
+
+procedure TConfigFileTests.TestExtendsFalseAnywhereInTheChainHolds;
+
+  procedure ExpectFeature(const AMembers: array of string;
+    const AExpected: Boolean);
+  var
+    Flag: TFlagOption;
+  begin
+    Flag := TFlagOption.Create('feature', 'Flag');
+    try
+      ApplyConfigFile(WriteConfigChain(AMembers), [Flag]);
+      Expect<Boolean>(Flag.Present).ToBe(AExpected);
+    finally
+      Flag.Free;
+    end;
+  end;
+
+begin
+  ExpectFeature(['"feature": false', '', '', '"feature": true'], False);
+  ExpectFeature(['', '"feature": false', '"feature": true'], False);
+  ExpectFeature(['"feature": true', '"feature": false', '"feature": true'],
+    True);
+  ExpectFeature(['', '"feature": true', '"feature": false'], True);
+end;
+
+procedure TConfigFileTests.TestExtendsFalseYieldsToCommandLineAndPerFileConfig;
+var
+  Flag: TFlagOption;
+  RootPath: string;
+  FileConfig: TConfigEntryArray;
+begin
+  RootPath := WriteConfigChain(['"feature": false', '"feature": true']);
+  Flag := TFlagOption.Create('feature', 'Flag');
+  try
+    ApplyConfigFile(RootPath, [Flag]);
+    Expect<Boolean>(ResolveFlagOption(Flag, nil)).ToBe(False);
+    FileConfig := ParseConfigFile(WriteConfigChain(['"feature": true']));
+    Expect<Boolean>(ResolveFlagOption(Flag, FileConfig)).ToBe(True);
+  finally
+    Flag.Free;
+  end;
+
+  Flag := TFlagOption.Create('feature', 'Flag');
+  try
+    Flag.Apply('');
+    Flag.MarkFromCommandLine;
+    ApplyConfigFile(RootPath, [Flag]);
+    Expect<Boolean>(Flag.Present).ToBe(True);
+  finally
+    Flag.Free;
+  end;
+end;
+
+procedure TConfigFileTests.TestExtendsChildSingleValuesHold;
+var
+  Path: TStringOption;
+  Limit: TCountOption;
+  Mode: TEnumOption<TTestMode>;
+begin
+  Path := TStringOption.Create('output', 'Output path');
+  Limit := TCountOption.Create('limit', 'Limit');
+  Mode := TEnumOption<TTestMode>.Create('mode', 'Execution mode');
+  try
+    ApplyConfigFile(WriteConfigChain([
+      '"output": "", "limit": 0, "mode": "interpreted"',
+      '"output": "base.json", "limit": 7, "mode": "bytecode"']),
+      [Path, Limit, Mode]);
+
+    Expect<Boolean>(Path.Present).ToBe(True);
+    Expect<string>(Path.Value).ToBe('');
+    Expect<Boolean>(Limit.Present).ToBe(True);
+    Expect<Int64>(Limit.Value).ToBe(0);
+    Expect<Boolean>(Mode.Matches(tmInterpreted)).ToBe(True);
+  finally
+    Path.Free;
+    Limit.Free;
+    Mode.Free;
+  end;
+end;
+
+procedure TConfigFileTests.TestExtendsListPutsBaseValuesFirst;
+var
+  List: TRepeatableOption;
+begin
+  List := TRepeatableOption.Create('alias', 'Aliases');
+  try
+    ApplyConfigFile(WriteConfigChain(['"alias": ["a=1", "b=1"]', '',
+      '"alias": "a=2"', '"alias": ["a=3", "c=3"]']), [List]);
+
+    Expect<string>(List.Values.CommaText).ToBe('a=3,c=3,a=2,a=1,b=1');
+  finally
+    List.Free;
+  end;
+end;
+
+procedure TConfigFileTests.TestExtendsEmptyListClearsWhatItExtends;
+
+  procedure ExpectValues(const AMembers: array of string;
+    const AExpected: string);
+  var
+    List: TRepeatableOption;
+  begin
+    List := TRepeatableOption.Create('alias', 'Aliases');
+    try
+      ApplyConfigFile(WriteConfigChain(AMembers), [List]);
+      Expect<Boolean>(List.Present).ToBe(True);
+      Expect<string>(List.Values.CommaText).ToBe(AExpected);
+    finally
+      List.Free;
+    end;
+  end;
+
+begin
+  ExpectValues(['"alias": []', '"alias": ["a=1"]'], '');
+  ExpectValues(['"alias": ["b=1"]', '"alias": []', '"alias": ["a=1"]'], 'b=1');
+  ExpectValues(['"alias": ["b=1"]', '"alias": [""]', '"alias": ["a=1"]'],
+    'b=1');
+  ExpectValues(['', '"alias": ["b=1"]', '"alias": []'], 'b=1');
+  { an empty string beside a value is left out, on either side of it }
+  ExpectValues(['"alias": ["", "b=1"]', '"alias": ["a=1"]'], 'a=1,b=1');
+  ExpectValues(['"alias": ["b=1", ""]', '"alias": ["a=1"]'], 'a=1,b=1');
+end;
+
+procedure TConfigFileTests.TestExtendsListEntriesKeepTheirFile;
+var
+  List: TRepeatableOption;
+  Path: string;
+  Entries: TConfigEntryArray;
+begin
+  List := TRepeatableOption.Create('globals', 'Globals files');
+  try
+    Path := WriteConfigChain(['"globals": ["./g.json"]',
+      '"globals": ["./g.json"]']);
+    Entries := EffectiveConfigEntries(ParseConfigFile(Path), List);
+
+    Expect<Integer>(Length(Entries)).ToBe(2);
+    Expect<string>(ExtractFileName(Entries[0].SourcePath)).ToBe('config1.json');
+    Expect<string>(ExtractFileName(Entries[1].SourcePath)).ToBe('config0.json');
+  finally
+    List.Free;
   end;
 end;
 

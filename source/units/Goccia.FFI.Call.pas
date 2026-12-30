@@ -588,8 +588,11 @@ asm
 @@store_double:
   fstp qword ptr [ebx + 20]
 @@return_stored:
-  mov ecx, [ebx + 8]
-  add esp, ecx
+  { EDI is where ESP was before the arguments: REP MOVSB ended there, and the
+    callee preserves it. Adding the size of the arguments instead would be
+    right for cdecl only: a stdcall callee, such as a Windows API function, has
+    removed them itself. }
+  mov esp, edi
   pop edi
   pop esi
   pop ebx

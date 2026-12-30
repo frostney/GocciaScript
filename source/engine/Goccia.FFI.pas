@@ -27,7 +27,7 @@ procedure FFIDone;
 implementation
 
 uses
-  {$IFDEF LINUX}BaseUnix,{$ENDIF}
+  {$IFDEF LINUX}BaseUnix, Goccia.DynamicLibraries, Goccia.FFI.NeededLibraries, Goccia.NativeLimits,{$ENDIF}
   SysUtils, Math,
   Goccia.CapabilityAudit, Goccia.DiagnosticPaths, Goccia.Error.Messages, Goccia.Error.Suggestions, Goccia.FFI.ABI, Goccia.FFI.Call, Goccia.FFI.LibraryGuard,
   Goccia.FFI.CallbackSlots, Goccia.FFI.Types, Goccia.FFI.UTF8String, Goccia.URI,
@@ -1777,13 +1777,21 @@ const
   UNRESOLVED_REASON = 'the library''s real path ' + HOST_REAL_PATH_UNKNOWN_CLAUSE + ', so no ffi scope describes it';
   {$IFDEF LINUX}
   PATH_NOT_UTF8_REASON = 'the opened library''s own path is not UTF-8, so no ffi scope describes it';
+  { also how deep LoadNeeded goes; what is left out, the loader looks for }
+  MAX_NEEDED_LIBRARIES = 512;
+type
+  { a library that LoadNeeded met; Handle stays NilHandle for the one that is opened and for one that does not load }
+  TNeededLibrary = record
+    Path: UnicodeString;
+    Handle: TLibHandle;
+  end;
   {$ENDIF}
 var LibPath, ShownLib, RawLoadPath, LoadPath, URLPath, PinnedLoadPath, PinnedPath, Reported, Detail: UnicodeString;
   PathRefusal: UnicodeString;
   Allowed, IsBare: Boolean;
   Guard: TGocciaFFILibraryGuard; Id: Integer; O: PObj; Resolver: TModuleResolver; IsProvider: Boolean;
   LibBytes: TBytes; ReadErr, WinPinned: string;
-  {$IFDEF LINUX}Fd: LongInt; PinnedBytes: RawByteString;{$ENDIF}
+  {$IFDEF LINUX}Fd: LongInt; PinnedBytes: RawByteString; Needed: array of TNeededLibrary; NeededError: UnicodeString;{$ENDIF}
   {$IFDEF MSWINDOWS}Pin: THandle; HoldingPin: Boolean;{$ENDIF}
 
   function Deny(const Suggestion, Reason: UnicodeString): Boolean;
@@ -1794,11 +1802,11 @@ var LibPath, ShownLib, RawLoadPath, LoadPath, URLPath, PinnedLoadPath, PinnedPat
 
   { ADR 0122: a library inside a provider package must be the bytes its lockfile pins (read through the pinned
     descriptor or handle where the platform has one; that fixes which file loads, not its contents) }
-  function VerifyProvider(BytesRead: Boolean): Boolean;
+  function VerifyProvider(const Path: UnicodeString; BytesRead: Boolean): Boolean;
   begin
     if not BytesRead then Exit(ThrowTypeError('Failed to load library: ' + ShownLib));
     try
-      TGocciaModuleResolver(Resolver).VerifyProviderContent(UTF8Encode(LoadPath), LibBytes);
+      TGocciaModuleResolver(Resolver).VerifyProviderContent(UTF8Encode(Path), LibBytes);
     except
       on E: Exception do
       begin
@@ -1809,6 +1817,56 @@ var LibPath, ShownLib, RawLoadPath, LoadPath, URLPath, PinnedLoadPath, PinnedPat
     end;
     Result := True;
   end;
+
+  {$IFDEF LINUX}
+  { notes the file open as AFd in Needed; False for one that is there already, as in a circle, or past the limit }
+  function NoteNeeded(AFd: LongInt): Boolean;
+  var Path: UnicodeString; Index: Integer;
+  begin
+    if Length(Needed) >= MAX_NEEDED_LIBRARIES then Exit(False);
+    Path := HostPathFromUTF8Bytes(fpReadLink(RawByteString('/proc/self/fd/' + IntToStr(AFd))));
+    for Index := 0 to High(Needed) do
+      if Needed[Index].Path = Path then Exit(False);
+    SetLength(Needed, Length(Needed) + 1);
+    Needed[High(Needed)].Path := Path;
+    Result := True;
+  end;
+
+  { loads what the library open as AFd, from Directory, needs from its run path (Goccia.FFI.NeededLibraries), each after
+    what it needs itself. One inside a provider package is checked against its pin before what it says is used, and is
+    checked, read and loaded through one descriptor, as the library itself. One that does not load is left out; when
+    the library does not load either, NeededError says why: the loader would only name the one that is missing to it }
+  function LoadNeeded(AFd: LongInt; const Directory: UnicodeString; const ChainPaths: TArray<UnicodeString>): Boolean;
+  var Name, Path: UnicodeString; NeededFile: THandle; Needs: TLibraryNeeds; Pinned: Boolean; Index: Integer;
+  begin
+    if not NoteNeeded(AFd) or not ReadNeeds(THandle(AFd), Directory, Needs) then Exit(True);
+    for Name in Needs.Names do
+    begin
+      if not OpenNeeded(Name, Needs, ChainPaths, Path, NeededFile) then Continue;
+      try
+        Pinned := IsProvider and TGocciaModuleResolver(Resolver).IsProviderPackagePath(UTF8Encode(Path));
+        if Pinned and not VerifyProvider(Path, ReadHostHandleBytes(NeededFile, LibBytes, ReadErr)) then Exit(False);
+        Index := Length(Needed);
+        if not LoadNeeded(LongInt(NeededFile), ExtractFileDir(Path), Concat(Needs.RPaths, ChainPaths)) then Exit(False);
+        if (Index = Length(Needed)) or (Pinned and not LoaderNameOf(LongInt(NeededFile), Path)) then Continue;
+        Needed[Index].Handle := LoadLibrary(Path);
+        if (Needed[Index].Handle = NilHandle) and (NeededError = '') then NeededError := ShownLoadError(Path);
+      finally
+        FpClose(NeededFile);
+      end;
+    end;
+    Result := True;
+  end;
+
+  { the library holds what it needs from now on }
+  procedure ReleaseNeeded;
+  var Index: Integer;
+  begin
+    for Index := 0 to High(Needed) do
+      if Needed[Index].Handle <> NilHandle then UnloadLibrary(Needed[Index].Handle);
+    Needed := nil;
+  end;
+  {$ENDIF}
 
 begin
   if Argc < 1 then Exit(ThrowTypeError(SErrorFFIOpenRequiresPath));
@@ -1862,7 +1920,8 @@ begin
   if not IsBare then
   begin
     Fd := FpOpen(RawByteString(UTF8Encode(LoadPath)), O_RDONLY);
-    if Fd < 0 then Exit(ThrowTypeError('Failed to load library: ' + ShownLib));
+    if Fd < 0 then
+      Exit(ThrowTypeError('Failed to load library: ' + ShownLib + ' (' + UTF8Decode(SysErrorMessage(fpGetErrno)) + ')'));
     if not LoaderNameOf(Fd, PinnedLoadPath) then
     begin
       FpClose(Fd);
@@ -1881,7 +1940,7 @@ begin
       Exit(Deny(Format('the ffi capability does not cover %s', [ShownHostPath(UTF8Encode(PinnedPath))]),
         CHANGED_REASON));
     end;
-    if IsProvider and not VerifyProvider(ReadHostHandleBytes(THandle(Fd), LibBytes, ReadErr)) then
+    if IsProvider and not VerifyProvider(LoadPath, ReadHostHandleBytes(THandle(Fd), LibBytes, ReadErr)) then
     begin
       FpClose(Fd);
       Exit(False);
@@ -1905,7 +1964,7 @@ begin
       Exit(Deny(Format('the ffi capability does not cover %s', [ShownHostPath(UTF8Encode(PinnedPath))]),
         CHANGED_REASON));
     end;
-    if IsProvider and not VerifyProvider(ReadHostHandleBytes(Pin, LibBytes, ReadErr)) then
+    if IsProvider and not VerifyProvider(LoadPath, ReadHostHandleBytes(Pin, LibBytes, ReadErr)) then
     begin
       ClosePinnedHostFile(Pin);
       Exit(False);
@@ -1924,24 +1983,35 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
-        Exit(VerifyProvider(False));
+        Exit(VerifyProvider(LoadPath, False));
       end;
     end;
-    if not VerifyProvider(True) then Exit(False);
+    if not VerifyProvider(LoadPath, True) then Exit(False);
   end;
   {$IFEND}
   try
+    {$IFDEF LINUX}
+    try
+      if not IsBare and not LoadNeeded(Fd, ExtractFileDir(PinnedPath), nil) then Exit(False);
+    except
+      on ENativeWorkStopped do Exit(False);
+    end;
+    {$ENDIF}
     try
       Guard := TGocciaFFILibraryGuard.Create(LibPath, PinnedLoadPath);
     except
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        {$IFDEF LINUX}
+        if NeededError <> '' then Exit(ThrowTypeError('Failed to load library: ' + ShownLib + NeededError));
+        {$ENDIF}
         Exit(ThrowTypeError(E.Message));
       end;
     end;
   finally
     {$IFDEF LINUX}
+    ReleaseNeeded;
     if Fd >= 0 then FpClose(Fd);
     {$ENDIF}
     {$IFDEF MSWINDOWS}

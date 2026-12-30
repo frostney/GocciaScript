@@ -9,8 +9,8 @@
 # modules package-release-archive.sh --wasm-modules lists instead, as
 # <name>.wasm, checked for presence, with ICU's data under icu/ and its
 # license. Every archive must carry each file of the checkout's fixtures/
-# (git ls-files), which its tests read, and a native one the FFI fixture
-# library for its platform (#2874).
+# (git ls-files), which its tests read, and the licences, and a native one the
+# FFI fixture library for its platform (#2874).
 #
 # Run from the repository root, like stage-build-artifacts.sh, so the
 # entrypoint list matches the binaries that script stages.
@@ -116,6 +116,8 @@ for archive in "$@"; do
   fi
 
   echo "Checking $archive"
+  require_entry '^LICENSE$'
+  require_entry '^THIRD-PARTY-LICENSES[.]txt$'
   case "$root" in
     *-wasm32-wasip1)
       for module in "${wasm_modules[@]}"; do

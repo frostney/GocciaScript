@@ -43,7 +43,7 @@ function ReachesHostSettings(Rules: TLoadRules): Boolean; inline;
 { the rules an import of the module with this record id would follow now }
 function LoadRulesOf(ModuleId: Integer): TLoadRules;
 { a module a host evaluates before its entry (a globals module, a module manifest): loaded, linked and evaluated
-  (its top-level await settled through the microtasks and the host's ModuleHostTaskHook tasks), its namespace in NS;
+  (its top-level await settled through the microtasks and the host's ModuleHostTaskHook work), its namespace in NS;
   the jobs it leaves are the entry's. It loads by the rules SetHostLoadRules set }
 function EvaluateModuleNamespace(const Path: UnicodeString; var NS: TValue): Boolean;
 { whether the entry RunModuleFile ran, or the imports StartScriptImports did, are still evaluating: a top-level await
@@ -155,9 +155,12 @@ var ModuleSpecifierHook: function(const Path: UnicodeString): UnicodeString = ni
 { a data file's parse failure: the pending SyntaxError again as `Failed to parse <What>: <detail>`, which names the
   file. Any other pending error, such as a limit's, stays as it is. False }
 function DataParseFailed(const What: UnicodeString): Boolean;
-{ the host's tasks a module it evaluates before its entry may wait on, which need no event loop turn (a data: URL's
-  fetch task, ADR 0284): runs the next one, Ran telling whether one ran; False when script failed. nil: none }
-var ModuleHostTaskHook: function(out Ran: Boolean): Boolean = nil;
+{ the host's work a module it evaluates before its entry may wait on, which is what fetch() has under way: does the next
+  of it, Ran telling whether there was any, and waits while a request made since Since (ModuleHostWorkMark's answer
+  then, High(Integer) for no wait) is in flight; False when script failed or a limit or a stop request ended the wait.
+  nil: none }
+var ModuleHostTaskHook: function(Since: Integer; out Ran: Boolean): Boolean = nil;
+  ModuleHostWorkMark: function: Integer = nil;
 threadvar
   { the name a host module hook's answer of source (2) is compiled and located under, when it is not the module's
     key: a vitest mock module's is the test file its factory was written in (Goccia.HostAPI HostModule), so a location
@@ -2330,7 +2333,7 @@ begin
   if not Compiled then
   begin
     M.Errored := True;
-    ThrowError(ErrName, Err);
+    ThrowCompileError(ErrName, Err);
     if ParseErrorLine > 0 then
       RecordLoadFailure(True, DiagnosticSource(M), ParseErrorLine, ParseErrorColumn, ErrName, ParseErrorSuggestion);
     SetRoot(M, rError, Pending);
@@ -3806,8 +3809,12 @@ begin
 end;
 
 function EvaluateModuleNamespace(const Path: UnicodeString; var NS: TValue): Boolean;
-var M: TModRec; P, R: TValue; Ran: Boolean; SavedRules: TLoadRules;
+var M: TModRec; P, R: TValue; Ran: Boolean; SavedRules: TLoadRules; Since: Integer;
 begin
+  { what the script or an earlier step has under way is not this module's to wait for, and a load that a callback of a
+    run asks for (lrEngine) holds that run up for no request }
+  if (HostLoadRules = lrEngine) or not Assigned(ModuleHostWorkMark) then Since := High(Integer)
+  else Since := ModuleHostWorkMark;
   SavedRules := LoadRules;
   LoadRules := HostLoadRules;
   try
@@ -3822,7 +3829,7 @@ begin
   begin
     if not RunMicrotasks then begin PopRoots(1); Exit(False); end;
     if (PromiseStatus(RootAt(TempTop - 1), R) <> 0) or not Assigned(ModuleHostTaskHook) then Break;
-    if not ModuleHostTaskHook(Ran) then begin PopRoots(1); Exit(False); end;
+    if not ModuleHostTaskHook(Since, Ran) then begin PopRoots(1); Exit(False); end;
     if not Ran then Break;
   end;
   P := RootAt(TempTop - 1);

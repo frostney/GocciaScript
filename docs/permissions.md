@@ -1,6 +1,6 @@
 # Permissions
 
-<!-- doc-length-limit: 1050 -->
+<!-- doc-length-limit: 1120 -->
 <!-- The single reference for grants, config trust, and sandbox mode (ADR 0122). -->
 <!-- search: security, allow, deny, block or restrict file and network access -->
 
@@ -86,6 +86,10 @@ audited as `the library changed between the ffi check and the load`. A bare libr
 has no directory part and is searched for by the platform loader, which no
 path scope can describe: it is allowed only when every layer allows `ffi`
 unscoped and no layer has an `ffi` deny scope.
+
+A grant for a library covers the libraries it needs, on every platform: the `ffi` scopes judge only what a script
+opens. On Linux `FFI.open` loads those that the library finds in its own directory (`$ORIGIN`) before it
+([ADR 0432](adr/0432-ffi-loads-a-library-s-neighbours-first.md)).
 
 A path the loader would receive as another name fails to load after the capability decision, and the `TypeError`
 says why (`Failed to load library: <path> (<reason>)`): one written with an embedded NUL or an unpaired surrogate,

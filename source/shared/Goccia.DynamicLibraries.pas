@@ -24,23 +24,31 @@ const
   NilHandle = TLibHandle(0);
 
 function LoadLibrary(const APath: string): TLibHandle;
+{ Why the last LoadLibrary on this thread gave NilHandle, in the platform's
+  words; '' when it does not say. Ask before any other call to the loader. }
+function LoadLibraryError: string;
 procedure UnloadLibrary(const AHandle: TLibHandle);
 function GetProcedureAddress(const AHandle: TLibHandle;
   const AName: string): Pointer;
 { The file the platform loader actually mapped for AHandle, where the
   platform can say (Windows: GetModuleFileNameW); empty elsewhere. }
 function LoadedLibraryPath(const AHandle: TLibHandle): string;
+{ The file that holds this code: the program, or the shared library it is
+  linked into. Empty where LoadedLibraryPath is. }
+function OwnLibraryPath: string;
 
 implementation
 
 {$IFNDEF GOCCIA_NO_DYNAMIC_LIBRARIES}
   {$IFDEF FPC}
-    {$IFDEF MSWINDOWS}
 uses
-  Windows;
+    {$IFDEF MSWINDOWS}
+  Windows,
     {$ENDIF}
+  SysUtils;
   {$ELSE}
 uses
+  System.SysUtils,
   Winapi.Windows;
   {$ENDIF}
 {$ENDIF}
@@ -54,6 +62,19 @@ begin
     Result := DynLibs.LoadLibrary(APath);
     {$ELSE}
     Result := TLibHandle(Winapi.Windows.LoadLibraryW(PWideChar(APath)));
+    {$ENDIF}
+  {$ENDIF}
+end;
+
+function LoadLibraryError: string;
+begin
+  {$IFDEF GOCCIA_NO_DYNAMIC_LIBRARIES}
+  Result := '';
+  {$ELSE}
+    {$IFDEF FPC}
+    Result := Trim(UTF8ToString(RawByteString(DynLibs.GetLoadErrorStr)));
+    {$ELSE}
+    Result := Trim(SysErrorMessage(GetLastError));
     {$ENDIF}
   {$ENDIF}
 end;
@@ -119,6 +140,34 @@ begin
     SetString(WidePath, PWideChar(@Buffer[0]), Length_);
     Result := string(WidePath);
   end;
+  {$ENDIF}
+  {$ENDIF}
+end;
+
+{$IFNDEF GOCCIA_NO_DYNAMIC_LIBRARIES}
+{$IFDEF MSWINDOWS}
+function GetModuleHandleExW(AFlags: UInt32; AAddress: Pointer;
+  out AModule: TLibHandle): LongBool; stdcall; external 'kernel32';
+{$ENDIF}
+{$ENDIF}
+
+function OwnLibraryPath: string;
+{$IFNDEF GOCCIA_NO_DYNAMIC_LIBRARIES}
+{$IFDEF MSWINDOWS}
+const
+  FLAG_UNCHANGED_REFCOUNT = 2;
+  FLAG_FROM_ADDRESS = 4;
+var
+  Module: TLibHandle;
+{$ENDIF}
+{$ENDIF}
+begin
+  Result := '';
+  {$IFNDEF GOCCIA_NO_DYNAMIC_LIBRARIES}
+  {$IFDEF MSWINDOWS}
+  if GetModuleHandleExW(FLAG_UNCHANGED_REFCOUNT or FLAG_FROM_ADDRESS,
+    @LoadedLibraryPath, Module) then
+    Result := LoadedLibraryPath(Module);
   {$ENDIF}
   {$ENDIF}
 end;

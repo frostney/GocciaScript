@@ -37,7 +37,7 @@ import {
   OTHER_WAYS_TEXT,
   OTHER_WAYS_TITLE,
   TRY,
-  USES,
+  USE_GROUPS,
   USES_TEXT,
   USES_TITLE,
 } from "@/lib/home";
@@ -73,9 +73,9 @@ import {
 import { HOME_INTRO, HOME_TITLE } from "@/lib/positioning";
 import { linkServedLogo } from "@/lib/readme-logo";
 import {
-  ALL_WAYS,
   newsText,
-  releaseNotesLink,
+  notesText,
+  OTHER_INSTALLS,
   releaseText,
   statusText,
 } from "@/lib/release-text";
@@ -159,7 +159,7 @@ function frontmatter(title: string, description: string): string {
   ].join("\n");
 }
 
-function fence(code: string, language = ""): string {
+export function fence(code: string, language = ""): string {
   // Longer than any fence in the code, such as a Markdown file's.
   const inside = code.match(/`{3,}/g) ?? [];
   const mark = "`".repeat(Math.max(2, ...inside.map((run) => run.length)) + 1);
@@ -273,13 +273,17 @@ function sampleLines({ code, language, output }: CodeSample): string[] {
 const link = ({ href, label }: { href: string; label: string }) =>
   `[${label}](${href})`;
 
+/** The options that set something, as code. */
+const optionsOf = ({ flags }: { flags: readonly string[] }) =>
+  flags.map((flag) => `\`${flag}\``).join(", ");
+
 /** The latest release, as `LatestRelease` shows it. */
-const releaseLines = (release: ReleaseInfo | null): string[] => [
+const releaseLines = (release: ReleaseInfo | null, more = ""): string[] => [
   ...(release ? [`${releaseText(release)}.`, ""] : []),
   ...[newsText(release), statusText(release)].flatMap((text) =>
     text ? [text, ""] : [],
   ),
-  link(releaseNotesLink(release)),
+  [notesText(release), more].filter(Boolean).join(" "),
   "",
 ];
 
@@ -306,9 +310,7 @@ export function renderHomeMarkdown(
     ]),
     INSTALLS,
     "",
-    ...releaseLines(release),
-    link(ALL_WAYS),
-    "",
+    ...releaseLines(release, OTHER_INSTALLS),
     `## ${EXAMPLE.title}`,
     "",
     EXAMPLE.text,
@@ -319,8 +321,6 @@ export function renderHomeMarkdown(
       ...sampleLines(sample),
       "",
     ]),
-    link(EXAMPLE.link),
-    "",
     `### ${OTHER_WAYS_TITLE}`,
     "",
     OTHER_WAYS_TEXT,
@@ -336,7 +336,7 @@ export function renderHomeMarkdown(
     CONTROLS_TEXT,
     "",
     ...CONTROLS.flatMap((control) => [
-      `**${control.label}** (${control.flag}): ${control.text} ${control.links.map(link).join(" ")}`,
+      `**${control.label}** (${optionsOf(control)}): ${control.text} ${control.more}`,
       "",
       fence(`// ${control.script}\n${control.code}`, "ts"),
       "",
@@ -357,19 +357,17 @@ export function renderHomeMarkdown(
     "",
     USES_TEXT,
     "",
-    list(
-      USES.map(({ title, text, links = [] }) =>
-        [`**${title}**: ${text}`, ...links.map(link)].join(" "),
-      ),
-    ),
-    "",
+    ...USE_GROUPS.flatMap((group) => [
+      `### ${group.title}`,
+      "",
+      group.text,
+      "",
+      list(group.uses.map(({ title, text }) => `**${title}**: ${text}`)),
+      "",
+    ]),
     `## ${EVIDENCE_TITLE}`,
     "",
-    list(
-      figures.map(
-        (figure) => `**${figure.value}** ${figure.text}. ${link(figure.link)}`,
-      ),
-    ),
+    list(figures.map((figure) => `**${figure.value}** ${figure.text}`)),
   ].join("\n");
 }
 
@@ -682,7 +680,7 @@ function sandboxMarkdown(): string {
     LIMITS_ALWAYS,
     "",
     ...LIMITS.flatMap((limit) => [
-      `### ${limit.label}: \`${limit.flag}\``,
+      `### ${limit.label}: ${optionsOf(limit)}`,
       "",
       limit.text,
       "",

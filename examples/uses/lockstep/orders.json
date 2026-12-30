@@ -1,0 +1,14 @@
+{
+  "orders": [
+    { "tick": 20, "side": "red", "squad": 0, "go": [104, 46] },
+    { "tick": 105, "side": "blue", "squad": 1, "go": [142, 74] },
+    { "tick": 150, "side": "red", "squad": 1, "go": [96, 96] },
+    { "tick": 230, "side": "blue", "squad": 2, "go": [150, 120] },
+    { "tick": 330, "side": "blue", "squad": 0, "go": [150, 34] },
+    { "tick": 430, "side": "red", "squad": 2, "go": [100, 132] },
+    { "tick": 560, "side": "red", "squad": 0, "go": [150, 66] },
+    { "tick": 700, "side": "blue", "squad": 1, "go": [110, 110] },
+    { "tick": 820, "side": "red", "squad": 1, "go": [176, 100] },
+    { "tick": 930, "side": "blue", "squad": 0, "go": [84, 40] }
+  ]
+}

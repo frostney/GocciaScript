@@ -244,6 +244,13 @@ export const gocciaTheme = defineTheme({
       // The title of a page is set in short lines.
       "type:display-2": { ...display, maxWidth: "15ch" },
       "type:display-3": display,
+      // A group within a section.
+      "type:group": {
+        ...display,
+        fontSize: "clamp(26px, 2.8vw, 32px)",
+        lineHeight: "1.15",
+        fontWeight: "400",
+      },
     },
     // Code is on a dark panel in both themes.
     "code-block": {
