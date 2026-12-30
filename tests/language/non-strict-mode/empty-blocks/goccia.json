@@ -2,6 +2,5 @@
   "compat-function": true,
   "compat-label": true,
   "compat-non-strict-mode": true,
-  "compat-var": true,
-  "unsafe-function-constructor": true
+  "compat-var": true
 }

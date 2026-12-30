@@ -3067,7 +3067,7 @@ begin
     end;
     if IsCatch and Assigned(Body) then
     begin
-      SetLength(DeclarationNodes, TGocciaBlockStatement(Body).Nodes.Count);
+      SetLength(DeclarationNodes, TGocciaBlockStatement(Body).NodeCount);
       for I := 0 to High(DeclarationNodes) do
         DeclarationNodes[I] := TGocciaBlockStatement(Body).Nodes[I];
       ValidateStatementListDeclarations(DeclarationNodes, False, True,
@@ -9994,8 +9994,6 @@ begin
     Result := ThrowStatement
   else if Match(gttTry) then
     Result := TryStatement
-  else if Match(gttLeftBrace) then
-    Result := BlockStatement
   // TC39 Explicit Resource Management: using x = expr;
   // Disambiguate: 'using' followed by identifier is a declaration,
   // 'using(' or 'using.x' is an expression (function call / member access).

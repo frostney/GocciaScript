@@ -1007,7 +1007,7 @@ begin
     Exit;
 
   Block := TGocciaBlockStatement(ABody);
-  for I := 0 to Block.Nodes.Count - 1 do
+  for I := 0 to Block.NodeCount - 1 do
   begin
     if DirectiveStatementIsUseStrict(Block.Nodes[I],
       ContinuesDirectivePrologue) then
@@ -1096,14 +1096,11 @@ end;
   end;
 
   // Out of line, so a read of a block that has its list stays a field read.
-  // Two readers of one tree that both find no list keep the same one.
+  // A tree is read on the thread of the engine that parsed it, so this write
+  // needs no synchronisation.
   procedure TGocciaBlockStatement.CreateNodes;
-  var
-    Created: TObjectList<TGocciaASTNode>;
   begin
-    Created := TObjectList<TGocciaASTNode>.Create(True);
-    if InterlockedCompareExchange(Pointer(FNodes), Pointer(Created), nil) <> nil then
-      Created.Free;
+    FNodes := TObjectList<TGocciaASTNode>.Create(True);
   end;
 
   function TGocciaBlockStatement.NodeCount: Integer;

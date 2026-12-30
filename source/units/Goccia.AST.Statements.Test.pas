@@ -1,6 +1,6 @@
-{ A block's statement list (#3938): an empty block `{}` is parsed without a
+(* A block's statement list (#3938): an empty block `{}` is parsed without a
   list, which was most of what each one cost to parse and free, and a reader
-  that asks for the list still gets one. }
+  that asks for the list still gets one. *)
 
 program Goccia.AST.Statements.Test;
 
@@ -141,8 +141,7 @@ begin
     Expect<Boolean>(TObject(Block.Nodes) = First).ToBe(True);
     Expect<Integer>(Block.NodeCount).ToBe(0);
   finally
-    { The block frees the list it made; heaptrc, which the memory-safety job
-      runs, would show one left behind. }
+    // The block frees the list it made (TGocciaBlockStatement.Destroy).
     ProgramNode.Free;
   end;
 end;
