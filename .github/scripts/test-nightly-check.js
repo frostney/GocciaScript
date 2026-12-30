@@ -12,8 +12,9 @@ const WORKFLOW = resolve(__dirname, '../workflows/nightly.yml');
 function checkStep() {
   const lines = readFileSync(WORKFLOW, 'utf8').split('\n');
   const id = lines.findIndex((line) => line.trim() === 'id: check');
+  const next = lines.findIndex((line, i) => i > id && line.trim().startsWith('- '));
   const run = lines.findIndex((line, i) => i > id && line.trim() === 'run: |');
-  assert.ok(id > 0 && run > id, 'nightly.yml has a step with the id check');
+  assert.ok(id > 0 && run > id && run < next, 'nightly.yml has a step with the id check and a `run: |`');
   const indent = lines[run].search(/\S/) + 2;
   const body = [];
   for (const line of lines.slice(run + 1)) {
@@ -33,9 +34,9 @@ const url = new URL(path, 'http://github/');
 const query = url.searchParams;
 const fail = (message) => { console.error('gh: ' + message); process.exit(1); };
 let answer, match;
+if (github.broken && url.pathname.startsWith(github.broken)) fail('Server Error (HTTP 502)');
 if (url.pathname === '/releases/tags/nightly') {
   if (github.release === undefined) fail('Not Found (HTTP 404)');
-  if (github.release === null) fail('Server Error (HTTP 502)');
   answer = { body: github.release };
 } else if (url.pathname === '/commits') {
   const size = Number(query.get('per_page'));
@@ -48,7 +49,11 @@ if (url.pathname === '/releases/tags/nightly') {
 } else if (url.pathname === '/actions/workflows/ci.yml/runs') {
   answer = { workflow_runs: github.runs.filter((run) => run.head_sha === query.get('head_sha')) };
 } else if ((match = /^\\/actions\\/runs\\/(\\d+)\\/artifacts$/.exec(url.pathname))) {
-  answer = { artifacts: [{ name: 'gocciascript-x86_64-linux', expired: github.expired.includes(Number(match[1])) }] };
+  answer = { artifacts: [
+    { name: 'gocciascript-x86_64-linux', expired: github.expired.includes(Number(match[1])) },
+    { name: 'gocciascript-release-x86_64-linux', expired: false },
+    { name: 'gocciascript-ffi-fixture-x86_64-linux', expired: false },
+  ] };
 } else if ((match = /^\\/compare\\/(\\w+)\\.\\.\\.(\\w+)$/.exec(url.pathname))) {
   const [base, head] = [github.commits.indexOf(match[1]), github.commits.indexOf(match[2])];
   answer = { status: base < 0 ? 'diverged' : head < base ? 'ahead' : head === base ? 'identical' : 'behind' };
@@ -118,16 +123,23 @@ describe('the build a nightly publishes', { concurrency: 4 }, () => {
     publishes(await check({ commits: main(400), release: notes(sha(60)), runs }), 40, 8);
   });
 
+  test('the newest passing run of a commit is used, not a newer cancelled one', async () => {
+    const runs = [passed(40, 8), passed(40, 3), passed(40, 10, { conclusion: 'cancelled' })];
+    publishes(await check({ commits: main(400), release: notes(sha(60)), runs }), 40, 8);
+  });
+
   test('no passing run since the last nightly: nothing is published', async () => {
     const state = { commits: main(400), release: notes(sha(43)) };
     skips(await check(state), /None of these 44 commits has a successful CI run/);
     skips(await check({ ...state, runs: [passed(43, 5)] }), /is identical relative to the last nightly/);
   });
 
-  test('a run by hand counts on main only, and a push run counts', async () => {
+  test('a run by hand counts on main only, and a push run counts for a tag too', async () => {
     const state = { commits: main(400), release: notes(sha(43)) };
     skips(await check({ ...state, runs: [passed(35, 5, { head_branch: 'other' })] }), /None of these 44 commits/);
-    publishes(await check({ ...state, runs: [passed(35, 5, { event: 'push' })] }), 35, 5);
+    for (const head_branch of ['main', '1.0.0']) {
+      publishes(await check({ ...state, runs: [passed(35, 5, { event: 'push', head_branch })] }), 35, 5);
+    }
   });
 
   test('commits before the last nightly are not looked at', async () => {
@@ -162,9 +174,17 @@ describe('the build a nightly publishes', { concurrency: 4 }, () => {
   });
 
   test('a release that cannot be read stops the step', async () => {
-    const result = await check({ commits: main(400), release: null, runs: [passed(3, 5)] });
+    const result = await check({ commits: main(400), broken: '/releases/', runs: [passed(3, 5)] });
     assert.notEqual(result.status, 0);
     assert.match(result.log, /Could not read the nightly release/);
+  });
+
+  test('commits or runs that cannot be read stop the step', async () => {
+    for (const broken of ['/commits', '/actions/workflows/']) {
+      const result = await check({ commits: main(400), release: notes(sha(43)), broken, runs: [passed(3, 5)] });
+      assert.notEqual(result.status, 0, result.log);
+      assert.equal(result.skip, undefined, result.log);
+    }
   });
 
   test('a run by hand publishes the last nightly\'s own commit again', async () => {
@@ -179,7 +199,7 @@ describe('the build a nightly publishes', { concurrency: 4 }, () => {
     publishes(await check({ ...state, kept: ['tree-old'] }), 35, 5);
   });
 
-  test('expired builds are not published', async () => {
+  test('expired builds are not published, whatever else the run still has', async () => {
     const state = { commits: main(400), release: notes(sha(60)), runs: [passed(35, 5)], expired: [5] };
     skips(await check(state), /have expired/);
   });
