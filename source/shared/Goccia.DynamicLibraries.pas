@@ -24,6 +24,9 @@ const
   NilHandle = TLibHandle(0);
 
 function LoadLibrary(const APath: string): TLibHandle;
+{ Why the last LoadLibrary on this thread gave NilHandle, in the platform's
+  words; '' when it does not say. Ask before any other call to the loader. }
+function LoadLibraryError: string;
 procedure UnloadLibrary(const AHandle: TLibHandle);
 function GetProcedureAddress(const AHandle: TLibHandle;
   const AName: string): Pointer;
@@ -38,12 +41,14 @@ implementation
 
 {$IFNDEF GOCCIA_NO_DYNAMIC_LIBRARIES}
   {$IFDEF FPC}
-    {$IFDEF MSWINDOWS}
 uses
-  Windows;
+    {$IFDEF MSWINDOWS}
+  Windows,
     {$ENDIF}
+  SysUtils;
   {$ELSE}
 uses
+  System.SysUtils,
   Winapi.Windows;
   {$ENDIF}
 {$ENDIF}
@@ -57,6 +62,19 @@ begin
     Result := DynLibs.LoadLibrary(APath);
     {$ELSE}
     Result := TLibHandle(Winapi.Windows.LoadLibraryW(PWideChar(APath)));
+    {$ENDIF}
+  {$ENDIF}
+end;
+
+function LoadLibraryError: string;
+begin
+  {$IFDEF GOCCIA_NO_DYNAMIC_LIBRARIES}
+  Result := '';
+  {$ELSE}
+    {$IFDEF FPC}
+    Result := Trim(UTF8ToString(RawByteString(DynLibs.GetLoadErrorStr)));
+    {$ELSE}
+    Result := Trim(SysErrorMessage(GetLastError));
     {$ENDIF}
   {$ENDIF}
 end;
