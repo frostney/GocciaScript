@@ -549,12 +549,13 @@ end;
 { The import map is --import-map when given, which install mode never edits, else the goccia.json found walking up
   from the working directory (created by --add when there is none). A root config in another format keeps the
   import map from being edited too. The capability set is the command line's plus the trusted requests of the
-  config governing the import map, as for a run. }
+  config governing the import map, as for a run: for a map that the root config names, the root config's directory
+  decides which that is, not the map's own, which can lie outside the project when a base config declares it. }
 procedure TGocciaRunnerApp.RunInstallMode;
 var
   Capabilities: TGocciaCapabilities;
   Editable: Boolean;
-  ImportMapPath, Key, Spec, Error: string;
+  GovernedPath, ImportMapPath, Key, Spec, Error: string;
   Installer: TGocciaPackageInstaller;
   Request: TGocciaInstallRequest;
   Transport: TGocciaHTTPProviderTransport;
@@ -617,8 +618,11 @@ begin
   Request.CheckRefs := FCheckRefs.Present;
   Request.AcceptMovedTags := FAcceptMovedTags.Present;
 
-  ValidateFileConfig(ImportMapPath);
-  Capabilities := ResolveEngineCapabilities(DiscoverFileConfigPath(ImportMapPath), ImportMapPath);
+  GovernedPath := ImportMapPath;
+  if EngineOptions.ImportMap.Present and not EngineOptions.ImportMap.FromCommandLine then
+    GovernedPath := RootConfigPath;
+  ValidateFileConfig(GovernedPath);
+  Capabilities := ResolveEngineCapabilities(DiscoverFileConfigPath(GovernedPath), GovernedPath);
 
   Transport := TGocciaHTTPProviderTransport.Create;
   try
@@ -726,8 +730,7 @@ var
 begin
   if FSandboxActive then
   begin
-    if EngineOptions.ImportMap.Present then
-      AInputs.Add(EngineOptions.ImportMap.LongName + '=' + EngineOptions.ImportMap.Value);
+    AddOptionInputs(AInputs, EngineOptions.ImportMap);
     if EngineOptions.ModuleManifests.FromCommandLine then
       for I := 0 to EngineOptions.ModuleManifests.Values.Count - 1 do
         AInputs.Add(EngineOptions.ModuleManifests.LongName + '=' + EngineOptions.ModuleManifests.Values[I]);
@@ -1059,7 +1062,7 @@ begin
     if Entry.Value <> '' then
     begin
       Written := Entry.Value;
-      Result := ConfigInputPath(Entry.Value, Entry.SourcePath);
+      Result := ResolveConfigPath(Entry.Value, Entry.SourcePath);
     end;
   end;
   if Result = '' then
@@ -2122,8 +2125,8 @@ begin
         Break;
       end;
     end;
-  { sandbox mode resolves only the command line's import map, so the root config's provider entries do nothing
-    there }
+  { sandbox mode resolves only a map that --import-map or the root config's import-map names, so the provider entries
+    of the root config's own imports do nothing there }
   for J := 0 to High(Entries) do
     if (Copy(Entries[J].Key, 1, Length(IMPORTS_CONFIG_PREFIX)) = IMPORTS_CONFIG_PREFIX) and
        IsProviderAddress(Entries[J].Value) then

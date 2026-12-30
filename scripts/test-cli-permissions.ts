@@ -2395,7 +2395,7 @@ console.log("Provider imports: import scopes, the lockfile, the cache, and --cac
     }
 
     // Sandbox mode has no host filesystem to materialize a package into. It
-    // ignores the root config's import map, saying so once for its provider
+    // ignores the root config's imports, saying so once for their provider
     // entries, and refuses a provider entry of an explicit --import-map.
     seed(project);
     const ignored = run(RUNNER, ["--sandbox", app]);

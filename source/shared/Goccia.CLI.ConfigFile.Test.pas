@@ -107,6 +107,7 @@ type
     procedure TestResolveFlagOptionMixedAliasExtendsPrecedence;
     procedure TestResolveFlagOptionDefaultsFalse;
     procedure TestResolveSeedFlagOption;
+    procedure TestResolveConfigPath;
   protected
     procedure BeforeAll; override;
     procedure AfterAll; override;
@@ -206,6 +207,8 @@ begin
     TestResolveFlagOptionMixedAliasExtendsPrecedence);
   Test('ResolveFlagOption defaults to False when nothing is set', TestResolveFlagOptionDefaultsFalse);
   Test('ResolveSeedFlagOption takes the seed from what turned the flag on', TestResolveSeedFlagOption);
+  Test('ResolveConfigPath joins only a relative value to the config''s directory',
+    TestResolveConfigPath);
 end;
 
 procedure TConfigFileTests.BeforeAll;
@@ -1927,6 +1930,30 @@ begin
   finally
     Flag.Free;
   end;
+end;
+
+procedure TConfigFileTests.TestResolveConfigPath;
+var
+  ConfigPath: string;
+begin
+  ConfigPath := ExpandHostFileName('/configs/goccia.json');
+  Expect<string>(ResolveConfigPath('a/m.json', ConfigPath)).ToBe(
+    ExpandHostFileName('/configs/a/m.json'));
+  Expect<string>(ResolveConfigPath('../m.json', ConfigPath)).ToBe(
+    ExpandHostFileName('/m.json'));
+  Expect<string>(ResolveConfigPath('/other/m.json', ConfigPath)).ToBe(
+    ExpandHostFileName('/other/m.json'));
+  {$IFDEF MSWINDOWS}
+  Expect<string>(ResolveConfigPath('\other\m.json', ConfigPath)).ToBe(
+    ExpandHostFileName('\other\m.json'));
+  Expect<string>(ResolveConfigPath('D:\other\m.json', ConfigPath)).ToBe(
+    'D:\other\m.json');
+  {$ENDIF}
+  {$IFDEF UNIX}
+  { A colon is an ordinary character of a name here. }
+  Expect<string>(ResolveConfigPath('m:map.json', ConfigPath)).ToBe(
+    '/configs/m:map.json');
+  {$ENDIF}
 end;
 
 begin

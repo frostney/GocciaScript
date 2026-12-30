@@ -571,6 +571,24 @@ console.log("Config import-map: a relative path resolves from the directory of t
     writeFileSync(join(tmp, config), '{"extends": "./shared/base.json"}\n');
     writeFileSync(join(project, "shared", "base.json"), '{"import-map": "map.json"}\n');
     expectFrom("A base config's import-map", "project/shared");
+
+    // An absolute path stays as it is: on Windows also one with a leading separator and no drive. A name with a colon
+    // is a relative path elsewhere.
+    const map = join(project, "map.json");
+    const spellings = [map];
+    if (process.platform === "win32") {
+      spellings.push(map.slice(2), map.slice(2).replaceAll("\\", "/"));
+    } else {
+      writeFileSync(join(project, "m:map.json"), readFileSync(map));
+      spellings.push("m:map.json");
+    }
+    for (const spelling of spellings) {
+      writeFileSync(join(tmp, config), JSON.stringify({ "import-map": spelling }));
+      const spelled = runCwd(RUNNER, [join("project", "a.mjs")], tmp);
+      if (!containsLine(spelled.stdout, "from: project"))
+        throw new Error(`"import-map": ${JSON.stringify(spelling)} should name project/map.json, got: ${spelled.combined}`);
+    }
+    writeFileSync(join(tmp, config), '{"extends": "./shared/base.json"}\n');
     const commandLine = runCwd(RUNNER, ["--import-map=map.json", "--allow-read=.", join("project", "a.mjs")], tmp);
     if (!containsLine(commandLine.stdout, "from: ."))
       throw new Error(`--import-map should resolve from the working directory, got: ${commandLine.combined}`);
@@ -580,6 +598,18 @@ console.log("Config import-map: a relative path resolves from the directory of t
     const install = runCwd(RUNNER, [`--config=${config}`, "--install"], tmp, { expectFail: true });
     if (!install.combined.includes(join("shared", "map.json")))
       throw new Error(`--install should look for the base config's import-map beside it, got: ${install.combined}`);
+
+    // The project's permissions govern --install also when the map lies outside the project, beside the base config.
+    mkdirSync(join(tmp, "outside"));
+    writeFileSync(join(tmp, "outside", "base.json"), '{"import-map": "map.json"}\n');
+    writeFileSync(join(tmp, "outside", "map.json"), '{"imports": {"lib": "github:frostney/other@v2/index.js"}}\n');
+    writeFileSync(
+      join(tmp, config),
+      '{"extends": "../outside/base.json", "permissions": {"deny-import": ["github:frostney"]}}\n',
+    );
+    const denied = runCwd(RUNNER, ["--install", "--allow-import=github"], project, { expectFail: true });
+    if (!denied.combined.includes("refused by the import deny github:frostney"))
+      throw new Error(`--install should keep the project's deny-import, got: ${denied.combined}`);
   } finally {
     clean(tmp);
   }

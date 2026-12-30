@@ -137,12 +137,12 @@ package file makes of its own files, whether the specifier is literal or
 computed: resolution there is confined to pinned files, each verified when it
 loads, so no `read` grant is involved.
 
-Sandbox mode resolves only an `--import-map` given on its command line, and
-never the root config's import map; when that map has provider entries it
-warns once, `<config> sets provider imports, which GocciaRunner sandbox mode
-does not apply; ignoring them`. A provider entry of an explicit
-`--import-map` is refused with `PermissionDenied`, since sandbox mode grants
-no `import` capability.
+Sandbox mode resolves only an import map that `--import-map` or the root
+config's `import-map` names, and never the root config's `imports`; when those
+have provider entries it warns once, `<config> sets provider imports, which
+GocciaRunner sandbox mode does not apply; ignoring them`. A provider entry of a
+named map is refused with `PermissionDenied`, since sandbox mode grants no
+`import` capability.
 
 Importing never implies FFI. A package that ships native libraries still needs
 `--allow-ffi` for the cache path, such as

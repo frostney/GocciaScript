@@ -92,6 +92,10 @@ procedure ApplyConfigEntries(const AEntries: TConfigEntryArray;
 function EffectiveConfigEntries(const AEntries: TConfigEntryArray;
   const AOption: TOptionBase): TConfigEntryArray;
 
+{ The path that the value AWritten of the config file AConfigPath names: a
+  relative one is against that config's directory. }
+function ResolveConfigPath(const AWritten, AConfigPath: string): string;
+
 { Whether the config file AConfig is ABase or extends it, through any number of
   levels. Both are SourcePaths of AEntries, in ParseConfigFile's order. }
 function ConfigIsOrExtends(const AEntries: TConfigEntryArray;
@@ -737,6 +741,17 @@ begin
     FirstOfFile := NextFile;
   end;
   Result := Copy(Result, FoundCount - Count, Count);
+end;
+
+function ResolveConfigPath(const AWritten, AConfigPath: string): string;
+begin
+  { `C:x` is against the working directory of its drive, not the config's. }
+  if IsAbsoluteHostPath(AWritten)
+     {$IFNDEF UNIX}or (ExtractFileDrive(AWritten) <> ''){$ENDIF} then
+    Result := ExpandHostFileName(AWritten)
+  else
+    Result := ExpandHostFileName(IncludeTrailingPathDelimiter(
+      ExtractFileDir(AConfigPath)) + AWritten);
 end;
 
 function ConfigIsOrExtends(const AEntries: TConfigEntryArray;
