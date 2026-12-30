@@ -70,9 +70,9 @@ test("an example that needs a later version says so, and has no Run button", () 
 
 test("a page without an engine says why it has no Run button", () => {
   const html = renderToStaticMarkup(<Examples engine={null} />);
-  expect(html.split("the page has no engine that runs in a browser")).toHaveLength(
-    EXAMPLE_PROGRAMS.length + 1,
-  );
+  expect(
+    html.split("the page has no engine that runs in a browser"),
+  ).toHaveLength(EXAMPLE_PROGRAMS.length + 1);
 });
 
 test("the commands for Windows are programs, not PowerShell's own", () => {
