@@ -45,7 +45,7 @@ function FetchPending: Boolean;
   network, which a name lookup is not. Any thread may call it }
 procedure JoinLeftFetches;
 { whether one of them waits for something outside the engine, as all do but those a fetch handler answers }
-function FetchWaitsOutside: Boolean;
+function FetchWaitsOutside(Since: Integer = 0 { FetchMark: only those that started since }): Boolean;
 { whether a request is in flight that a fetch handler answers, or a signal of one that a run dropped is to be aborted }
 function FetchWaitsInside: Boolean;
 { whether a fetch task waits (WHATWG Fetch, queue a fetch task): the response of a request answered without the
@@ -63,6 +63,8 @@ procedure DiscardFetchTasksFrom(Mark: Int64);
 function FetchTaskPendingBefore(Mark: Int64): Boolean;
 { the id the next request gets: FetchCancelFrom(FetchMark) later cancels every request started since }
 function FetchMark: Integer;
+{ whether a request that started since Mark is in flight }
+function FetchPendingSince(Mark: Integer): Boolean;
 { the requests started since Mark stop being waited for, as their signals' aborts stop them (fetchCancel): a test
   that timed out leaves no request for the next one to wait on. False when the sink could not record their abandoned
   events (the run then ends) }
@@ -77,8 +79,9 @@ function FetchPump(Block: Boolean; Until_: QWord = 0): Boolean;
   exception pending }
 function FetchSettleReady: Boolean;
 { whether FetchPump would do something without waiting (a request that finished, a fetch handler to call, one that waits
-  for its turn and has a slot since others were cancelled, a signal deadline that passed); otherwise Due is the tick of the next signal deadline, High(QWord) for none }
-function FetchReady(out Due: QWord): Boolean;
+  for its turn and has a slot since others were cancelled, a signal deadline that passed); Due is the tick of the next signal deadline of the
+  requests that started since Since (FetchMark; 0: all), High(QWord) for none }
+function FetchReady(out Due: QWord; Since: Integer = 0): Boolean;
 { while a host that runs pending work in steps waits for every kind of work at once, a request that finishes sets its
   event E too; nil once it waits no longer }
 procedure FetchAlsoWakes(E: PRTLEvent);
@@ -1487,22 +1490,27 @@ end;
 
 { ---------------- settling ---------------- }
 
-function FetchPending: Boolean;
+function FetchPendingSince(Mark: Integer): Boolean;
 var I: Integer;
 begin
   for I := 0 to High(Pendings) do
-    if not Pendings[I].Cancelled then Exit(True);
+    if (Pendings[I].Id >= Mark) and not Pendings[I].Cancelled then Exit(True);
   Result := False;
 end;
 
-function FetchWaitsOutside: Boolean;
+function FetchPending: Boolean;
+begin
+  Result := FetchPendingSince(0);
+end;
+
+function FetchWaitsOutside(Since: Integer): Boolean;
 var I, Inside: Integer; Queued: Boolean;
 begin
   Inside := 0;
   Queued := False;
   for I := 0 to High(Pendings) do
     if Pendings[I].Inside then Inc(Inside)
-    else if not Pendings[I].Cancelled then
+    else if (Pendings[I].Id >= Since) and not Pendings[I].Cancelled then
     begin
       if Started(Pendings[I]) then Exit(True);
       Queued := True;
@@ -1698,15 +1706,15 @@ begin
   LeaveCriticalSection(Owner.Lock);
 end;
 
-function FetchReady(out Due: QWord): Boolean;
+function FetchReady(out Due: QWord; Since: Integer): Boolean;
 var I: Integer;
 begin
   Due := High(QWord);
   if Owner = nil then Exit(False);
-  Result := AnswersThere or HostFetchDue;
+  Result := AnswersThere or HostFetchDue or AnyDue(GetTickMilliseconds);
   for I := 0 to High(Pendings) do
-    if (Pendings[I].Deadline <> 0) and (Pendings[I].Deadline < Due) then Due := Pendings[I].Deadline;
-  if Due <= GetTickMilliseconds then Result := True;
+    if (Pendings[I].Id >= Since) and (Pendings[I].Deadline <> 0) and (Pendings[I].Deadline < Due) then
+      Due := Pendings[I].Deadline;
   if not Result and (RunningCount < MAX_FETCH_WORKERS) then
     for I := 0 to High(Pendings) do
       if not Started(Pendings[I]) then Exit(True);

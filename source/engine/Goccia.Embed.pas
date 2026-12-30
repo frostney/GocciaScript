@@ -426,6 +426,7 @@ type
     { Goccia.Handles' TValuesOpen and TValuesClose }
     function OpenValues(ARunsScript: Boolean): Boolean;
     procedure BindStop(var L: TStopLink; const AHandle: IRunAbortSignal);
+    procedure StopSuites;
     function UnbindStop(var L: TStopLink): Boolean;
     function BeginValues(ARunsScript: Boolean): EGocciaValueError;
     procedure LeaveValues(out ALate: Boolean);
@@ -525,11 +526,12 @@ type
     { whether the engine is a clone of a template's image (CreateFrom) }
     property Cloned: Boolean read FCloned;
     { Call on the engine thread before an entry (Run, RunArtifact, Start, StartArtifact, Call or RunPending). The returned
-      handle targets that one entry. }
+      handle targets that one entry. A request of it also stops a use of Values that runs script, and a set-up step that
+      loads modules, before that entry. }
     function CaptureAbortHandle: IGocciaAbortHandle;
     { for an engine whose entries, uses of Values and set-up steps run inside another engine's: AOuter is the signal of
-      that entry (Goccia.VM RunAbortSignal, nil for none), and a request that stops it stops these too, beside the own
-      handles of the entries and uses. Call it between entries }
+      that entry (Goccia.VM RunAbortSignal, nil for none), and a request that stops it stops these too, beside their own
+      handles. Call it between entries }
     procedure FollowStop(const AOuter: IRunAbortSignal);
     { for such an engine too: what the outer engine gives it of its own time, instructions and memory, for all that it
       runs together, its set-up steps included. AEndsBy is a tick of GetTickMilliseconds (0: no end), AAllowance a
@@ -538,8 +540,8 @@ type
       The properties below can lower these limits and not raise them. Call it once, before the first set-up step: an
       engine that has them already refuses others with an EGocciaValueError }
     procedure LimitWithin(AEndsBy: QWord; const AAllowance: IGocciaInstructionBudget; AHeapShare: THeapShare);
-    { For a host whose use of Values was what it captured AHandle for: a later request of it stops nothing. Without effect
-      while an entry or such a use is under way, and when AHandle is not the one captured last. }
+    { For a host whose use of Values, or set-up step that loads modules, was what it captured AHandle for: a later request
+      of it stops nothing. Without effect while an entry or such a use is under way, and when AHandle is not the one captured last. }
     procedure DropAbortHandle(const AHandle: IGocciaAbortHandle);
     function Run(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
     { Run for a bytecode file (a .gbc entry, Goccia.Artifact): its recorded goal unless SourceKind names one (a
@@ -814,7 +816,7 @@ type
     property FailOnUnhandledRejection: Boolean read FFailOnUnhandledRejection write FFailOnUnhandledRejection;
     { 0 for none }
     property TimeoutMs: Int64 read FTimeoutMs write FTimeoutMs;
-    { the limit that stopped the last set-up step (gaNone: none): InjectModuleGlobals, InjectDataGlobals,
+    { the limit or stop request that ended the last set-up step (gaNone: none): InjectModuleGlobals, InjectDataGlobals,
       InjectInlineGlobal, DefineModuleManifestVirtualModules, DefineManifestVirtualModules, DefineConfigVirtualModules
       or DefineInlineVirtualModule, which the host reports as it reports a run's; SetupAbortFile is the file the step
       read or evaluated then (a config's manifest rather than the config), '' for a --global value or a --module
@@ -2581,6 +2583,10 @@ begin
   end;
   { what its code calls enters nothing beside it }
   OpenScope(S.Entry);
+  { a captured handle stops a load of modules, which can wait for a request, and stays for the entry it was captured for,
+    as with a use of Values }
+  if Loads then BindStop(S.Stop, FNextRunAbort)
+  else if S.Limited then BindStop(S.Stop, nil);
   { the suites' discard keeps the marks their entry took }
   if not S.Limited then Exit;
   TakeMarks;
@@ -2597,8 +2603,6 @@ begin
   { the memory limit from the first step on: what a step keeps alive stays counted while the entry runs }
   ApplyMemoryLimit;
   SetMaxFrames(FMaxFrames);
-  { a captured handle is for the next entry, and not for this }
-  BindStop(S.Stop, nil);
 end;
 
 procedure TGocciaEngine.EndSetUp(var S: TSetUpScope; const Path: UnicodeString; var Ok: Boolean;
@@ -2666,7 +2670,8 @@ begin
         DisarmLimits;
         { a request that came after the last look is still the outer entry's, and stops what comes next }
         UnbindStop(S.Stop);
-      end;
+      end
+      else if UnbindStop(S.Stop) then StopSuites;
       CloseScope(S.Entry);
     end;
   end;
@@ -3166,6 +3171,13 @@ begin
   LeaveStep;
 end;
 
+{ a stop request that came between a test or benchmark file and its suites ends them too }
+procedure TGocciaEngine.StopSuites;
+begin
+  HostAbort(SHostRunCancelled);
+  Pending := VUndefined;
+end;
+
 { the end of a use's limits and of its abort handle; ALate: the handle has a request. One that comes between a test or
   benchmark file and its suites ends them too, whose limits its end would disarm }
 procedure TGocciaEngine.LeaveValues(out ALate: Boolean);
@@ -3175,11 +3187,7 @@ begin
     if not FSuiteLimits then DisarmLimits;
   finally
     ALate := UnbindStop(FValuesStop);
-    if ALate and FSuiteLimits then
-    begin
-      HostAbort(SHostRunCancelled);
-      Pending := VUndefined;
-    end;
+    if ALate and FSuiteLimits then StopSuites;
   end;
 end;
 
