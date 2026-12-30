@@ -8581,6 +8581,7 @@ begin
     { this is bound by super() }
     SavedTop := StackTop;
     ArgBase := StackTop;
+    if StackOver(ArgBase + Argc + 2) then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
     VStack[ArgBase] := VHole;
     if Args <> nil then Move(Args^, VStack[ArgBase + 1], Argc * SizeOf(TValue));
     StackTop := ArgBase + Argc + 1;
