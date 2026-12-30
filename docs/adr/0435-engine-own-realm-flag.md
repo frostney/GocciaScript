@@ -28,8 +28,9 @@ shift and once after, in two functions with frames of different size. Between th
 engine's own thread writes `MultiRealm`, when it creates a realm, so it cannot change while a call is set up. No engine
 hands another one a function to call directly, so another engine's realms do not matter to it.
 
-**Compiled code never hands back a call whose registers have shifted.** Everything that can refuse it is asked before the shift. A
-native function nests no compiled code, so `XJitCall` calls it at any depth.
+**Compiled code never hands back a call whose registers have shifted.** Everything that can refuse it is asked before the shift.
+`XJitCall` calls a native function at any depth: the call adds no compiled frame, and a function the native calls back
+is checked against the stack on its own way in (`CallValue`).
 
 Reading the process's variable once per call and passing the answer on was the alternative. It would have left every
 thread of a process without compiled calls once one of them had a `ShadowRealm`.

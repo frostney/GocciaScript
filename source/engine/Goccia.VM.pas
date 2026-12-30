@@ -14976,6 +14976,7 @@ begin
   ADOk := False;
   INShape := nil;
   AIShapeA := nil; AIShapeB := nil; SIShapeA := nil; SIShapeB := nil;
+  GCShapeGP := nil; GCSlotGP := -1;
   GIShapeGP := nil; GIShapeIP := nil; GIOkGP := False; GIOkIP := False;
   HIFPShape := nil; HIPlainShape := nil;
   { typeof's result atoms: a previous engine's on this thread went with its heap }

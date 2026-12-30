@@ -1592,9 +1592,10 @@ end;
   -1 a throw pending (the frames above the caller gone). A callee whose code stops early is finished by a nested
   Execute; one that throws out of a nested call is handed to it with the throw. Fr^.PC is past the call.
   Never 1 once the registers have shifted down a place (f.call, uncurryThis(f)), here or in XJitUncurry: the
-  interpreter would run the instruction again on the shifted registers (#4001). So a native callee, which nests no
-  compiled code, is called however deep the thread is, and what the shift's own checks found is not asked again (the
-  limit timer's thread may have dropped the frame bound since) }
+  interpreter would run the instruction again on the shifted registers (#4001). So a native callee is called however
+  deep the thread is: it adds no compiled frame, and a function it calls back asks how deep the thread is itself
+  (CallValue's ReentryTooDeep). What the shift's own checks found is not asked again (the limit timer's thread may
+  have dropped the frame bound since) }
 { the interpreter's checkpoint after a native call (Execute's and FastLoop's opCall): a cancellation the native
   requested or that arrived while it ran ends the run before the next call. 0 goes on, -1 the abort's throw }
 function XJitAfterNative: Integer;
