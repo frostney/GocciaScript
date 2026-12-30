@@ -594,31 +594,41 @@ const
     '  // the test runner''s hooks: fn called with args and with owner in the async context, which what fn starts keeps, whenever it starts it'#10 +
     '  // (Goccia.Promise). A context that fn entered (enterWith) stays, without the owner'#10 +
     '  const OWNER = {};'#10 +
-    '  function without(ctx) {'#10 +
+    '  function ownerOf(ctx) { return ctx === undefined ? undefined : MapPrototypeGet(ctx, OWNER); }'#10 +
+    '  // ctx with owner as its owner, without one when owner is undefined'#10 +
+    '  function ownedBy(ctx, owner) {'#10 +
     '    const next = new Map();'#10 +
-    '    MapPrototypeForEach(ctx, (v, k) => { if (k !== OWNER) MapPrototypeSet(next, k, v); });'#10 +
+    '    if (ctx !== undefined) MapPrototypeForEach(ctx, (v, k) => { if (k !== OWNER) MapPrototypeSet(next, k, v); });'#10 +
+    '    if (owner !== undefined) MapPrototypeSet(next, OWNER, owner);'#10 +
     '    return next;'#10 +
     '  }'#10 +
     '  function callOwned(owner, fn, args) {'#10 +
     '    const saved = n.asyncGet();'#10 +
-    '    const own = saved === undefined ? new Map() : without(saved);'#10 +
-    '    MapPrototypeSet(own, OWNER, owner);'#10 +
+    '    const own = ownedBy(saved, owner);'#10 +
     '    n.asyncSet(own);'#10 +
     '    try { return ReflectApply(fn, undefined, args); } finally {'#10 +
     '      const left = n.asyncGet();'#10 +
-    '      n.asyncSet(left === own ? saved : left === undefined ? left : without(left));'#10 +
+    '      n.asyncSet(left === own ? saved : left === undefined ? left : ownedBy(left, undefined));'#10 +
     '    }'#10 +
+    '  }'#10 +
+    '  // node:async_hooks, where a script runs a function in a context it captured (AsyncResource, AsyncLocalStorage.bind and'#10 +
+    '  // snapshot): that context with the owner of the code that runs now. What the function starts is that code''s, a hook''s'#10 +
+    '  // say, whoever captured the context: neither another hook''s, which may have failed, nor nobody''s'#10 +
+    '  function restored(ctx) {'#10 +
+    '    const owner = ownerOf(n.asyncGet());'#10 +
+    '    return ownerOf(ctx) === owner ? ctx : ownedBy(ctx, owner);'#10 +
     '  }'#10 +
     '  // the test runner, after hooks that failed: the real timers that an owner marked failed started do not run'#10 +
     '  function abandonFailed() {'#10 +
     '    MapPrototypeForEach(queue, (t) => {'#10 +
-    '      const owner = t.ctx === undefined ? undefined : MapPrototypeGet(t.ctx, OWNER);'#10 +
+    '      const owner = ownerOf(t.ctx);'#10 +
     '      if (owner !== undefined && owner.failed && (!fake || !faked(t))) MapPrototypeDelete(queue, t.id);'#10 +
     '    });'#10 +
     '  }'#10 +
-    '  // the test runner, after a unit (a test, a suite''s callback) whose wait it ended: the real timers the unit started, and'#10 +
-    '  // those their callbacks started, go with what waited for a turn, so none of it fires in the next unit''s time or spends'#10 +
-    '  // its limit; the timers of the units before it, an interval the file''s own code started among them, stay'#10 +
+    '  // the test runner, after a test''s own function or a suite''s callback whose wait it ended: the real timers the unit'#10 +
+    '  // started, a test''s beforeEach hooks included, and those their callbacks started, go with what waited for a turn, so'#10 +
+    '  // none of it fires in the next unit''s time or spends its limit; the timers of the units before it, an interval the'#10 +
+    '  // file''s own code started among them, stay'#10 +
     '  function abandonOwn() {'#10 +
     '    parked = null;'#10 +
     '    MapPrototypeForEach(queue, (t) => { if (t.root >= unitFrom && (!fake || !faked(t))) MapPrototypeDelete(queue, t.id); });'#10 +
@@ -641,7 +651,7 @@ const
     '  }'#10 +
     '  // the host, after a limit or a stop request ended an entry, whose timers it dropped'#10 +
     '  function stopped() { interrupted({ nesting: 0, ticks: 0, depth: 0 }); }'#10 +
-    '  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, drainTest, begin, takeError, strays, refill, add, clear, discard, abandon, abandonOwn, callOwned, abandonFailed, running, interrupted, count: () => MapPrototypeGetSize(queue),'#10 +
+    '  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, drainTest, begin, takeError, strays, refill, add, clear, discard, abandon, abandonOwn, callOwned, restored, abandonFailed, running, interrupted, count: () => MapPrototypeGetSize(queue),'#10 +
     '    queue, oneShots, intervals, hostTasks, rearmed, settle };'#10 +
     '  if (exposed) shared.runtimeGlobals.push(''setTimeout'', ''setInterval'', ''clearTimeout'', ''clearInterval'');'#10 +
     '})'#10;

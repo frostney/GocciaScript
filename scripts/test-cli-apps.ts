@@ -12022,6 +12022,142 @@ test("log", async () => {
         'Test "d" in suite "failing test": unhandled promise rejection: Error: left by d',
       ],
     });
+
+    // a hook whose wait spends the timer limit fails as one that threw: what the
+    // hooks before it started goes on for the teardown, whichever of them spent
+    // the limit, and its own timers go after the teardown
+    const limited = (observed: { failures: string[] }) =>
+      ({ ...observed, failures: observed.failures.map((line) => line.replace(/(Timer limit reached): .*/s, "$1")) });
+    const limit = "Error: Timer limit reached";
+    const ticker = `
+const seen = [];
+const ticker = () => {
+  const waiting = [];
+  setInterval(() => { for (const tell of waiting.splice(0)) tell(); }, 10);
+  return () => new Promise((resolve) => { waiting.push(resolve); });
+};
+const nothing = () => new Promise(() => {});
+let tick;
+`;
+    check("the timers of the hooks before one that spends the limit", limited(run("before-the-limit.test.js", `${ticker}
+describe("beforeAll", () => { beforeAll(() => { tick = ticker(); }); beforeAll(nothing); afterAll(async () => { await tick(); seen.push("afterAll"); }); test("a", () => {}); });
+describe("beforeEach", () => { beforeEach(() => { tick = ticker(); }); beforeEach(nothing); afterEach(async () => { await tick(); seen.push("afterEach"); }); test("b", () => { seen.push("no"); onTestFinished(() => {}); }); });
+describe("afterEach", () => { afterEach(nothing); afterEach(() => { tick = ticker(); }); test("c", () => { onTestFinished(async () => { await tick(); seen.push("finished"); }); }); });
+describe("its own", () => { beforeAll(() => { tick = ticker(); return nothing(); }); afterAll(async () => { await tick(); seen.push("own"); }); test("d", () => {}); });
+describe("its own, each", () => { beforeEach(() => { tick = ticker(); return nothing(); }); afterEach(async () => { await tick(); seen.push("own each"); }); test("e", () => {}); });
+describe("given up", () => { beforeAll(() => { setInterval(() => { seen.push("no"); }, 10000); return nothing(); }); test("f", () => {}); });
+test("log", async () => { seen.length = 5; await new Promise((resolve) => setTimeout(resolve, 20000)); expect(seen).toEqual(["afterAll", "afterEach", "finished", "own", "own each"]); });
+`)), {
+      error: "",
+      passed: 1,
+      failed: 3,
+      skipped: 3,
+      suiteErrors: 3,
+      failures: [
+        `Hook "beforeAll" in suite "beforeAll" failed: Callback threw an exception: ${limit}`,
+        `Test "b" in suite "beforeEach": ${limit}`,
+        `Test "c" in suite "afterEach": Callback threw an exception: ${limit}`,
+        `Hook "beforeAll" in suite "its own" failed: Callback threw an exception: ${limit}`,
+        `Test "e" in suite "its own, each": ${limit}`,
+        `Hook "beforeAll" in suite "given up" failed: Callback threw an exception: ${limit}`,
+      ],
+    });
+
+    // each hook after it that waits on nothing spends a limit of its own, so the
+    // run ends all the same; an exception a timer of the test threw before the
+    // limit is its first failure, the one the report lists
+    check("hooks that wait on nothing after one that spent the limit", limited(run("each-its-limit.test.js", `${ticker}
+describe("suite", () => { beforeAll(() => { ticker(); }); beforeAll(nothing); afterAll(nothing); test("a", () => {}); });
+describe("test", () => {
+  beforeEach(() => { ticker(); setTimeout(() => { throw new Error("of the first hook"); }, 1); });
+  beforeEach(nothing);
+  afterEach(nothing);
+  test("b", () => {});
+});
+describe("finished", () => { afterEach(() => { ticker(); }); test("c", () => { for (const _ of [1, 2, 3]) onTestFinished(nothing); }); });
+test("log", async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+`)), {
+      error: "",
+      passed: 1,
+      failed: 2,
+      skipped: 1,
+      suiteErrors: 2,
+      failures: [
+        `Hook "beforeAll" in suite "suite" failed: Callback threw an exception: ${limit}`,
+        `Hook "afterAll" in suite "suite" failed: Callback threw an exception: ${limit}`,
+        'Test "b" in suite "test": uncaught exception in a timer callback: Error: of the first hook',
+        `Test "c" in suite "finished": Callback threw an exception: ${limit}`,
+      ],
+    });
+
+    // a function a hook runs in a context captured elsewhere starts timers of
+    // that hook, not of nobody or of the hook that captured the context, and
+    // sees the captured AsyncLocalStorage values
+    check("timers started in a captured async context", run("captured.test.js", `
+import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
+const store = new AsyncLocalStorage(), other = new AsyncLocalStorage();
+const forms = () => {
+  const resource = new AsyncResource("captured");
+  const snapshot = AsyncLocalStorage.snapshot();
+  return {
+    runInAsyncScope: (f) => resource.runInAsyncScope(f),
+    resourceBind: resource.bind((f) => f()),
+    staticBind: AsyncResource.bind((f) => f()),
+    storageBind: AsyncLocalStorage.bind((f) => f()),
+    snapshot: (f) => snapshot(f),
+    nested: (f) => snapshot(() => other.run("inner", () => resource.runInAsyncScope(f))),
+    afterAwait: (f) => { snapshot(async () => { await null; f(); }); },
+    run: (f) => other.run("other", f),
+    exit: (f) => other.exit(f),
+    enterWith: (f) => { other.enterWith("entered"); f(); },
+  };
+};
+const captured = (all) => Object.keys(all).slice(0, 7);
+const fired = [], values = [];
+const outside = store.run("outside", forms);
+let inside, ready;
+describe("failed", () => {
+  beforeAll(async () => {
+    for (const name of Object.keys(outside)) outside[name](() => { values.push(store.getStore()); setTimeout(() => { fired.push(name); }, 5); });
+    inside = store.run("inside", forms);
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    throw new Error("set-up");
+  });
+  test("a", () => {});
+});
+describe("failed each", () => {
+  beforeEach(() => {
+    for (const name of Object.keys(outside)) outside[name](() => setTimeout(() => { fired.push("each " + name); }, 5));
+    throw new Error("set-up");
+  });
+  test("b", () => {});
+});
+describe("later", () => {
+  beforeAll(() => {
+    ready = Promise.all(captured(inside).map((name) => new Promise((resolve) => {
+      inside[name](() => { const value = store.getStore(); setTimeout(() => resolve([name, value, store.getStore()]), 5); });
+    })));
+  });
+  describe("nested", () => { beforeAll(() => { throw new Error("nested"); }); test("c", () => {}); });
+  afterAll(async () => { fired.push(await ready); });
+});
+test("log", async () => {
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(fired).toEqual([captured(inside).map((name) => [name, "inside", "inside"])]);
+  expect(values.sort()).toEqual([...Array(7).fill("outside"), undefined, undefined, undefined]);
+});
+`), {
+      error: "",
+      passed: 1,
+      failed: 1,
+      skipped: 2,
+      suiteErrors: 2,
+      failures: [
+        'Hook "beforeAll" in suite "failed" failed: Callback threw an exception: Error: set-up',
+        'Test "b" in suite "failed each": Callback threw an exception: Error: set-up',
+        'Hook "beforeAll" in suite "later > nested" failed: Callback threw an exception: Error: nested',
+      ],
+    });
   } finally {
     clean(tmp);
   }

@@ -591,31 +591,41 @@
   // the test runner's hooks: fn called with args and with owner in the async context, which what fn starts keeps, whenever it starts it
   // (Goccia.Promise). A context that fn entered (enterWith) stays, without the owner
   const OWNER = {};
-  function without(ctx) {
+  function ownerOf(ctx) { return ctx === undefined ? undefined : MapPrototypeGet(ctx, OWNER); }
+  // ctx with owner as its owner, without one when owner is undefined
+  function ownedBy(ctx, owner) {
     const next = new Map();
-    MapPrototypeForEach(ctx, (v, k) => { if (k !== OWNER) MapPrototypeSet(next, k, v); });
+    if (ctx !== undefined) MapPrototypeForEach(ctx, (v, k) => { if (k !== OWNER) MapPrototypeSet(next, k, v); });
+    if (owner !== undefined) MapPrototypeSet(next, OWNER, owner);
     return next;
   }
   function callOwned(owner, fn, args) {
     const saved = n.asyncGet();
-    const own = saved === undefined ? new Map() : without(saved);
-    MapPrototypeSet(own, OWNER, owner);
+    const own = ownedBy(saved, owner);
     n.asyncSet(own);
     try { return ReflectApply(fn, undefined, args); } finally {
       const left = n.asyncGet();
-      n.asyncSet(left === own ? saved : left === undefined ? left : without(left));
+      n.asyncSet(left === own ? saved : left === undefined ? left : ownedBy(left, undefined));
     }
+  }
+  // node:async_hooks, where a script runs a function in a context it captured (AsyncResource, AsyncLocalStorage.bind and
+  // snapshot): that context with the owner of the code that runs now. What the function starts is that code's, a hook's
+  // say, whoever captured the context: neither another hook's, which may have failed, nor nobody's
+  function restored(ctx) {
+    const owner = ownerOf(n.asyncGet());
+    return ownerOf(ctx) === owner ? ctx : ownedBy(ctx, owner);
   }
   // the test runner, after hooks that failed: the real timers that an owner marked failed started do not run
   function abandonFailed() {
     MapPrototypeForEach(queue, (t) => {
-      const owner = t.ctx === undefined ? undefined : MapPrototypeGet(t.ctx, OWNER);
+      const owner = ownerOf(t.ctx);
       if (owner !== undefined && owner.failed && (!fake || !faked(t))) MapPrototypeDelete(queue, t.id);
     });
   }
-  // the test runner, after a unit (a test, a suite's callback) whose wait it ended: the real timers the unit started, and
-  // those their callbacks started, go with what waited for a turn, so none of it fires in the next unit's time or spends
-  // its limit; the timers of the units before it, an interval the file's own code started among them, stay
+  // the test runner, after a test's own function or a suite's callback whose wait it ended: the real timers the unit
+  // started, a test's beforeEach hooks included, and those their callbacks started, go with what waited for a turn, so
+  // none of it fires in the next unit's time or spends its limit; the timers of the units before it, an interval the
+  // file's own code started among them, stay
   function abandonOwn() {
     parked = null;
     MapPrototypeForEach(queue, (t) => { if (t.root >= unitFrom && (!fake || !faked(t))) MapPrototypeDelete(queue, t.id); });
@@ -638,7 +648,7 @@
   }
   // the host, after a limit or a stop request ended an entry, whose timers it dropped
   function stopped() { interrupted({ nesting: 0, ticks: 0, depth: 0 }); }
-  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, drainTest, begin, takeError, strays, refill, add, clear, discard, abandon, abandonOwn, callOwned, abandonFailed, running, interrupted, count: () => MapPrototypeGetSize(queue),
+  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, drainTest, begin, takeError, strays, refill, add, clear, discard, abandon, abandonOwn, callOwned, restored, abandonFailed, running, interrupted, count: () => MapPrototypeGetSize(queue),
     queue, oneShots, intervals, hostTasks, rearmed, settle };
   if (exposed) shared.runtimeGlobals.push('setTimeout', 'setInterval', 'clearTimeout', 'clearInterval');
 })
