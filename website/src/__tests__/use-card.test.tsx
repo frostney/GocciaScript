@@ -44,7 +44,9 @@ async function withCard(
     mouse: (type: "over" | "out") => Promise<void>;
     press: () => Promise<void>;
     fail: () => Promise<void>;
+    starts: () => Promise<void>;
     shows: () => { video: string | null; button: string };
+    layers: () => string[];
   }) => Promise<void>,
 ) {
   const box = page.document.createElement("div");
@@ -66,6 +68,11 @@ async function withCard(
         }),
       press: () => send("button", "click", { button: 0 }),
       fail: () => send("video", "error", {}),
+      starts: () => send("video", "playing", {}),
+      layers: () =>
+        [...box.querySelectorAll("img, video")].map((layer) =>
+          [layer.localName, layer.getAttribute("data-clip")].join(" ").trim(),
+        ),
       shows: () => ({
         video: box.querySelector("video")?.getAttribute("src") ?? null,
         button: String(
@@ -98,6 +105,16 @@ test("the clip plays while the mouse is over the card", () =>
     expect(shows()).toEqual({ video, button: "Play" });
     await mouse("out");
     expect(shows()).toEqual(AT_REST);
+  }));
+
+test("the picture stays under the clip, which is seen once it plays", () =>
+  withCard(async ({ mouse, starts, layers }) => {
+    await mouse("over");
+    expect(layers()).toEqual(["img", "video loading"]);
+    await starts();
+    expect(layers()).toEqual(["img", "video playing"]);
+    await mouse("out");
+    expect(layers()).toEqual(["img"]);
   }));
 
 test("the button plays the clip until it is pressed again", () =>

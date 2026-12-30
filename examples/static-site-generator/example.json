@@ -1,25 +1,32 @@
 {
   "title": "Static site generator",
-  "text": "Markdown posts and a TOML file become a blog. The layouts are JSX, without React and without a build step.",
+  "text": "MDX posts and a TOML file become a blog. A post has components in it, such as a recipe that works out its own percentages. MDX's own compiler comes from npm while the site is built.",
   "files": [
     "build.tsx",
-    "markdown.tsx",
-    "html.ts",
+    "components.tsx",
+    "content/dough-by-numbers.mdx",
+    "content/oven-spring.mdx",
     "site.toml",
-    "content/oven-spring.md",
-    "content/dough-by-numbers.md"
+    "jsx-runtime.ts",
+    "esm-sh.ts",
+    "goccia.json"
   ],
+  "network": "https://esm.sh/@mdx-js/mdx@3?bundle&target=deno",
   "page": { "shows": "out/index.html" },
   "runs": [
     {
-      "command": "GocciaRunner build.tsx --copy-rw .=/",
-      "output": ["out/oven-spring.html", "out/dough-by-numbers.html", "out/index.html"]
+      "command": "GocciaRunner build.tsx --copy-rw .=/ --allow-net=esm.sh",
+      "output": [
+        "out/oven-spring.html",
+        "out/dough-by-numbers.html",
+        "out/index.html"
+      ]
     },
     {
       "command": "cat out/index.html",
       "output": [
         "<!doctype html>",
-        "<html lang=\"en-GB\"><head><meta charset=\"utf-8\"><title>Field Notes</title><style>body { font: 18px/1.6 Georgia; max-width: 36rem; margin: auto }</style></head><body><header><a href=\"index.html\">Field Notes</a></header><main><ul><li><a href=\"oven-spring.html\">Why bread rises twice</a>, 24 December 2026</li><li><a href=\"dough-by-numbers.html\">Dough by numbers</a>, 1 December 2026</li></ul></main></body></html>"
+        "<html lang=\"en-GB\"><head><meta charset=\"utf-8\"><title>Field Notes</title><style>body { font: 18px/1.6 Georgia; max-width: 36rem; margin: auto; padding: 1rem } td { padding-right: 2rem }</style></head><body><header><a href=\"index.html\">Field Notes</a></header><main><ul><li><a href=\"oven-spring.html\">Why bread rises twice</a>, <time>24 December 2026</time></li><li><a href=\"dough-by-numbers.html\">Dough by numbers</a>, <time>1 December 2026</time></li></ul></main></body></html>"
       ]
     }
   ]

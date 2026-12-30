@@ -12,7 +12,7 @@ export const EXAMPLES_INTRO = `Programs to run and change in this page, or to ta
 /** For the page's Markdown, where nothing runs. */
 export const EXAMPLES_INTRO_TO_READ = `Programs to take with you: ${ABOUT_FOLDERS}`;
 export const EXAMPLES_DESCRIPTION =
-  "Programs for GocciaScript, each with its source, its command and its output: a site generator, a web server, a WebSocket chat, durable steps and more.";
+  "Programs for GocciaScript with their source, commands and output: a linter that also formats, a bundler, a web server, a deterministic simulation.";
 export const INSTALL_LINK = {
   href: "/installation",
   label: "Install GocciaScript",
@@ -30,14 +30,16 @@ export const onWindows = ({ runs }: ShownExample): string =>
 /** The order of the page. */
 const ORDER = [
   "static-site-generator",
+  "lint-and-format",
+  "bundler",
   "web-server",
   "websocket-chat",
+  "deterministic-simulation",
+  "durable-refund",
+  "sentinel",
+  "rule-language",
   "node-module-resolver",
   "npm-imports",
-  "durable-refund",
-  "rule-language",
-  "network-simulation",
-  "sentinel",
 ];
 
 const folders = examplesOf();

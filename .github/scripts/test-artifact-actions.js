@@ -609,6 +609,15 @@ function artifactPatternToRegex(pattern) {
   return new RegExp(`^${escaped}$`);
 }
 
+// '{a,b}-*' downloads what 'a-*' and 'b-*' do.
+function patternAlternatives(pattern) {
+  const braces = /(?<!\$\{?)\{([^{}]*,[^{}]*)\}/.exec(pattern);
+  if (!braces) return [pattern];
+  const before = pattern.slice(0, braces.index);
+  const after = pattern.slice(braces.index + braces[0].length);
+  return braces[1].split(',').flatMap(choice => patternAlternatives(before + choice + after));
+}
+
 function uploadNameToRegex(name) {
   // Replace GitHub Actions expressions like ${{ matrix.target }} with wildcards.
   const replaced = name.replace(/\$\{\{[^}]+\}\}/g, '*');
@@ -637,16 +646,18 @@ test('every download-artifact reader matches an upload artifact name', () => {
     for (const [jobId, { steps }] of jobs) {
       for (const step of steps) {
         if (step.uses !== SHARED_DOWNLOAD_USES) continue;
-        const target = step.with.name || step.with.pattern;
-        if (!target) continue; // download-all (e.g. ci.yml release)
-        const targetRe = uploadNameToRegex(target);
-        const matches = producerUploads.some(
-          up => up === target || targetRe.test(up) || uploadNameToRegex(up).test(target.replace(/\$\{\{[^}]+\}\}/g, 'x')),
-        );
-        assert.ok(
-          matches,
-          `${file} job ${jobId} downloads "${target}", which matches no upload in ${producerFile}`,
-        );
+        const wanted = step.with.name || step.with.pattern;
+        if (!wanted) continue; // download-all (e.g. ci.yml release)
+        for (const target of step.with.name ? [wanted] : patternAlternatives(wanted)) {
+          const targetRe = uploadNameToRegex(target);
+          const matches = producerUploads.some(
+            up => up === target || targetRe.test(up) || uploadNameToRegex(up).test(target.replace(/\$\{\{[^}]+\}\}/g, 'x')),
+          );
+          assert.ok(
+            matches,
+            `${file} job ${jobId} downloads "${target}", which matches no upload in ${producerFile}`,
+          );
+        }
       }
     }
   }

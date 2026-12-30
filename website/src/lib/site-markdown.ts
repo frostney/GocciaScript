@@ -160,7 +160,7 @@ function frontmatter(title: string, description: string): string {
   ].join("\n");
 }
 
-function fence(code: string, language = ""): string {
+export function fence(code: string, language = ""): string {
   // Longer than any fence in the code, such as a Markdown file's.
   const inside = code.match(/`{3,}/g) ?? [];
   const mark = "`".repeat(Math.max(2, ...inside.map((run) => run.length)) + 1);

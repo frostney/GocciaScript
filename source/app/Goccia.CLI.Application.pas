@@ -81,6 +81,7 @@ type
     procedure WarnUnreadSandboxSection(
       const AVerdict: TGocciaConfigTrustVerdict);
     function CommandLineGrantDescription: string;
+    function CoverageRequested: Boolean;
     procedure ShutdownSingletons;
     procedure OpenLogFile;
     procedure CloseLogFile;
@@ -1308,42 +1309,14 @@ end;
 
 function TGocciaCLIApplication.ConfigNamedEntries(
   const AOption: TOptionBase): TConfigEntryArray;
-
-  { The root config entry that supplied AValue, so it carries the file that
-    declared it (a base config under `extends` keeps its own). }
-  procedure AddEntryFor(const AValue: string);
-  var
-    I: Integer;
-  begin
-    for I := 0 to High(FRootConfigEntries) do
-      if ((FRootConfigEntries[I].Key = AOption.LongName) or
-          ((AOption.ConfigName <> '') and
-           (FRootConfigEntries[I].Key = AOption.ConfigName))) and
-         (FRootConfigEntries[I].Value = AValue) then
-      begin
-        SetLength(Result, Length(Result) + 1);
-        Result[High(Result)] := FRootConfigEntries[I];
-        Exit;
-      end;
-  end;
-
-var
-  I: Integer;
 begin
   Result := nil;
-  if (not AOption.Present) or AOption.FromCommandLine then
+  if (not AOption.Present) or AOption.FromCommandLine or
+     ((AOption is TStringOption) and (TStringOption(AOption).Value = '')) then
     Exit;
-  { Walk the values the option holds, not the raw entries, so precedence
-    across `extends` (an empty array resetting a base's list) is the one
-    ApplyConfigEntries already settled. }
-  if AOption is TRepeatableOption then
-  begin
-    for I := 0 to TRepeatableOption(AOption).Values.Count - 1 do
-      AddEntryFor(TRepeatableOption(AOption).Values[I]);
-  end
-  else if (AOption is TStringOption) and
-          (TStringOption(AOption).Value <> '') then
-    AddEntryFor(TStringOption(AOption).Value);
+  { The entries whose values ApplyConfigEntries gave the option; each carries
+    the file that declared it (a base config under `extends` keeps its own). }
+  Result := EffectiveConfigEntries(FRootConfigEntries, AOption);
 end;
 
 procedure TGocciaCLIApplication.EmitApplicationAudit(
@@ -1617,14 +1590,31 @@ begin
   // Override point for subclasses
 end;
 
-procedure InitializeCoverageIfEnabled(const AOptions: TGocciaCoverageOptions);
-begin
-  if AOptions.Enabled.Present or AOptions.Format.Present or
-     AOptions.OutputPath.Present then
+function TGocciaCLIApplication.CoverageRequested: Boolean;
+var
+  TurnedOff: TConfigEntryArray;
+
+  { Whether AOption asks for coverage. A config's `"coverage": false` holds
+    against an option that this config or one it extends sets. }
+  function AskedForBy(const AOption: TOptionBase): Boolean;
+  var
+    Named: TConfigEntryArray;
   begin
-    TGocciaCoverageTracker.Initialize;
-    TGocciaCoverageTracker.Instance.Enabled := True;
+    if AOption.FromCommandLine or (TurnedOff = nil) then
+      Exit(AOption.Present);
+    Named := EffectiveConfigEntries(FRootConfigEntries, AOption);
+    Result := (Named <> nil) and not ConfigIsOrExtends(FRootConfigEntries,
+      TurnedOff[0].SourcePath, Named[0].SourcePath);
   end;
+
+begin
+  if FCoverageOptions.Enabled.Present then
+    Exit(True);
+  { not present, so a value that a config gives it is false }
+  TurnedOff := EffectiveConfigEntries(FRootConfigEntries,
+    FCoverageOptions.Enabled);
+  Result := AskedForBy(FCoverageOptions.Format) or
+    AskedForBy(FCoverageOptions.OutputPath);
 end;
 
 procedure ShutdownCoverageIfEnabled(const AOptions: TGocciaCoverageOptions);
@@ -1683,8 +1673,11 @@ end;
 
 procedure TGocciaCLIApplication.InitializeSingletons;
 begin
-  if Assigned(FCoverageOptions) then
-    InitializeCoverageIfEnabled(FCoverageOptions);
+  if Assigned(FCoverageOptions) and CoverageRequested then
+  begin
+    TGocciaCoverageTracker.Initialize;
+    TGocciaCoverageTracker.Instance.Enabled := True;
+  end;
   if Assigned(FProfilerOptions) then
     InitializeProfilerIfEnabled(FProfilerOptions);
 end;

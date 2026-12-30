@@ -9,7 +9,7 @@ The files directly in this folder are single scripts that `GocciaRunner` runs wi
 ```json
 {
   "title": "Web server",
-  "text": "One or two sentences: what it is, and what is worth a look.",
+  "text": "A few sentences: what it is, and what is worth a look.",
   "files": ["server.ts", "http.ts", "package.json"],
   "setup": "npm install",
   "network": "https://registry.npmjs.org/hono",

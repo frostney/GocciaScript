@@ -102,6 +102,9 @@ type
   TGocciaRunResult = record
     Ok: Boolean;
     Aborted: TGocciaAbort;
+    { gaHostAbort at a limit of the sandbox's: the nesting of runScript, a quota that leaves an isolated run nothing, what
+      the shell takes on, or an embedder's own (Goccia.Sandbox's SandboxCeiling) }
+    SandboxLimit: Boolean;
     { the entry was compiled: False for a syntax error, whose message is in ErrorMessage }
     Compiled: Boolean;
     IsModule: Boolean;
@@ -252,6 +255,9 @@ type
       Memory's count }
     FSetUpCollections: Integer;
     FExposeTimers: Boolean;
+    FVirtualTimers: Boolean;
+    { StartClockAhead's }
+    FClockStart: Int64;
     FBare: Boolean;
     FResultForm: TGocciaResultForm;
     FOnConsole: TGocciaConsoleEvent;
@@ -619,6 +625,14 @@ type
     { a deterministic run's stream for a child engine (a sandbox's nested run), forked from realm 0's as a realm's
       is; nil when the run is not deterministic. Call it on the engine's thread. }
     function ForkRandom: IGocciaHostRandom;
+    { how far the script's clocks are ahead of the host's, in nanoseconds: what its timers waited (VirtualTimers) }
+    function ClockAhead: Int64;
+    { for an engine that runs inside a call of another's script, as a sandbox's nested run does: its script's clocks
+      start so far ahead, as the other's are then. Before the first run or PrepareHost }
+    procedure StartClockAhead(Nanoseconds: Int64);
+    { and for that other engine, once the call is over: the time its nested engine's timers waited passed for its
+      script's clocks and timers too }
+    procedure PassTime(Nanoseconds: Int64);
     { a decision of the host's own (a node_modules grant) to AuditSink, at the script's call site, during a run on
       the engine's thread: False when the sink raised, the run then ending (gaHostAbort) }
     function Audit(Kind: TGocciaCapabilityKind; Allow: Boolean; const Subject, Reason: string): Boolean;
@@ -688,6 +702,13 @@ type
     { setTimeout and the other timer globals, and goccia:timers (True by default); without them the timer queue
       still serves the host's own users (AbortSignal.timeout) }
     property ExposeTimers: Boolean read FExposeTimers write FExposeTimers;
+    { a run lives in the time of its timers, for a script whose waiting is to look like waiting (ADR 0426, GocciaRunner's
+      --virtual-timers): Date, Temporal.Now and performance.now() go on by what a timer waited, although no real time
+      passed, and an interval that nothing clears keeps the run going, up to the timer limit. False by default: the
+      clocks do not follow the timers, and a run ends once only intervals are left. What a sandbox's nested run with it
+      waited passes for its caller's clocks and timers, also without it on the caller. Needs ExposeTimers for the
+      script's own timers. Set it before a run }
+    property VirtualTimers: Boolean read FVirtualTimers write FVirtualTimers;
     { GocciaScriptLoaderBare's engine, the core without a runtime: the global object of Goccia.HostAPI's bare host
       (print, Goccia, no console or web APIs) and no module content provider, so an import of a file it may read
       (ProjectRoot, Capabilities) fails with ERR_MODULE_LOADING_UNSUPPORTED }
@@ -1731,18 +1752,20 @@ begin
 end;
 
 procedure TGocciaEngine.ChargeHostMemory(ABytes: Int64);
-var Use: TEngineUse; Held: Boolean;
+var Use: TEngineUse; Refused: EHeapExternalMemoryLimit;
 begin
   if ABytes <= 0 then Exit;
+  Refused := nil;
   BeginUse(Use);
   try
     { between entries the ceiling may be an earlier MaxMemory's, or none yet }
     if FState.Entries = 0 then ApplyMemoryLimit;
-    Held := HeapKeepForHost(ABytes);
+    { made here, where the refusal is this engine's: another one may be current again after EndUse }
+    if not HeapKeepForHost(ABytes) then Refused := EHeapExternalMemoryLimit.CreateRefused(SErrorMemoryLimitExceeded);
   finally
     FState.EndUse(Use);
   end;
-  if not Held then raise EHeapExternalMemoryLimit.Create(SErrorMemoryLimitExceeded);
+  if Refused <> nil then raise Refused;
 end;
 
 function TGocciaEngine.Memory: TGocciaMemoryStats;
@@ -1942,6 +1965,8 @@ begin
   AuditHook := nil;
   HostRandom := nil;
   HostClock := nil;
+  ClockAheadNs := 0;
+  ClocksFollowTimers := False;
   TimeZoneOverride := '';
   LocaleOverride := '';
   { a clock the script mocked (fake timers, a set system time) is not the thread's next engine's }
@@ -2088,6 +2113,35 @@ begin
   end;
 end;
 
+function TGocciaEngine.ClockAhead: Int64;
+var Use: TEngineUse;
+begin
+  BeginUse(Use);
+  try
+    Result := ClockAheadNs;
+  finally
+    FState.EndUse(Use);
+  end;
+end;
+
+procedure TGocciaEngine.StartClockAhead(Nanoseconds: Int64);
+begin
+  FClockStart := Nanoseconds;
+end;
+
+procedure TGocciaEngine.PassTime(Nanoseconds: Int64);
+var Use: TEngineUse;
+begin
+  if Nanoseconds <= 0 then Exit;
+  BeginUse(Use);
+  try
+    ClockAheadNs := AheadOf(Nanoseconds);
+    TimersPassed(Nanoseconds / 1000000);
+  finally
+    FState.EndUse(Use);
+  end;
+end;
+
 { the host's globals for these settings (InstallHost's, and an engine image's capture) }
 function InstallHostFor(const S: TGocciaHostSettings; var Err: UnicodeString): Boolean;
 begin
@@ -2117,6 +2171,8 @@ end;
   the inspect depth and the stack path root; the clocks too unless they are in place (a clone's image has them) }
 procedure TGocciaEngine.ApplyEngineSettings(Clocks: Boolean);
 begin
+  ClockAheadNs := FClockStart;
+  if FClockStart <> 0 then TimeOriginInit;
   if FDeterministic then
   begin
     { before the host's globals: performance.timeOrigin is the clock when they install }
@@ -2963,6 +3019,7 @@ procedure ReportHostCancellation(var R: TGocciaRunResult);
 begin
   R.Ok := False;
   R.Aborted := gaHostAbort;
+  R.SandboxLimit := False;
   R.ErrorIsError := True;
   R.ErrorName := 'Error';
   R.ErrorText := SHostRunCancelled;
@@ -3026,10 +3083,10 @@ end;
 function AbortError(const R: TGocciaRunResult): EGocciaValueError;
 begin
   case R.Aborted of
-    gaTimeout: Result := LimitError(gvsTimeout, R.ErrorName, R.ErrorText);
-    gaInstructionLimit: Result := LimitError(gvsInstructionLimit, R.ErrorName, R.ErrorText);
-    gaMemoryLimit: Result := LimitError(gvsMemoryLimit, R.ErrorName, R.ErrorText);
-    gaHostAbort: Result := LimitError(gvsStopped, R.ErrorName, R.ErrorText);
+    gaTimeout: Result := LimitError(gvsTimeout, R.ErrorName, R.ErrorText, False);
+    gaInstructionLimit: Result := LimitError(gvsInstructionLimit, R.ErrorName, R.ErrorText, False);
+    gaMemoryLimit: Result := LimitError(gvsMemoryLimit, R.ErrorName, R.ErrorText, False);
+    gaHostAbort: Result := LimitError(gvsStopped, R.ErrorName, R.ErrorText, R.SandboxLimit);
   else
     Result := ValueError(gvsRefused, R.ErrorMessage);
   end;
@@ -3083,7 +3140,7 @@ begin
   begin
     ApplyMemoryLimit;
     if not FSuiteLimits then LimitsArm(0, 0);
-    if not SetUpFitsShare then Exit(LimitError(gvsMemoryLimit, AbortErrorName, AbortErrorMessage));
+    if not SetUpFitsShare then Exit(LimitError(gvsMemoryLimit, AbortErrorName, AbortErrorMessage, False));
     Exit;
   end;
   { a captured abort handle binds after the set-up and is looked at before anything runs, as an entry's is (RunEntered);
@@ -3500,6 +3557,7 @@ begin
       begin
         EnvAbortName := AbortErrorName;
         EnvAbortMessage := AbortErrorMessage;
+        R.SandboxLimit := AbortedAtCeiling;
       end;
       { each step runs whatever the one before it did (the discard calls the embedder's own Discard, which may
         raise) }
@@ -3957,6 +4015,7 @@ begin
   { coverage: the run's code compiled with a line for every source line, and run through the coverage hook }
   CompileCoverage := FCoverage;
   CoverageOn := FCoverage;
+  ClocksFollowTimers := FVirtualTimers;
 end;
 
 { what an abort drops starts here: at this entry, or at the first of the steps whose work is still left }
@@ -4109,7 +4168,7 @@ begin
     end;
     PopRoots(1);
     if (Waited.Template <> nil) and (AbortKind = 0) then
-      if FStepping then Result := RunReadyCallbacks(Result) else Result := Result and RunEventLoop;
+      if FStepping then Result := RunReadyCallbacks(Result) else Result := Result and RunEventLoopIn(FVirtualTimers);
     if not Result then
     begin
       Key := Waited.Key;
@@ -4125,11 +4184,11 @@ end;
 { a run's event loop, then the entries of earlier steps that it let go on, which it runs to their end too. A test
   file whose own code awaits a run of its tests (runTests()) while nothing is left and a unit of that run waits: the
   loop goes on as the runner's own pass runs it (RunTestSuites), so the unit fails alone and the file goes on, as it
-  would in that pass (ADR 0392, ADR 0393) }
+  would in that pass (ADR 0392, ADR 0393). Under VirtualTimers the intervals keep the run going }
 function TGocciaEngine.RunToEnd(var Key: UnicodeString; var FileName: string): Boolean;
 begin
-  Result := RunEventLoop;
-  while Result and AnyWaiting(True) do Result := RunWaiting(Key, FileName) and RunEventLoop;
+  Result := RunEventLoopIn(FVirtualTimers);
+  while Result and AnyWaiting(True) do Result := RunWaiting(Key, FileName) and RunEventLoopIn(FVirtualTimers);
   while Result and EntryEvaluationPending and UnitWaits do
   begin
     Result := RunEventLoopIn(True);
@@ -4200,6 +4259,7 @@ begin
   if FAllowance <> nil then ReportSharedCount(R)
   else R.HasInstructionCount := ReadInstructionCount(R.InstructionCount);
   R.Aborted := AbortOf(AbortKind);
+  R.SandboxLimit := AbortedAtCeiling;
   if AbortKind = 0 then Exit;
   R.ErrorName := AbortErrorName;
   R.ErrorText := AbortErrorMessage;

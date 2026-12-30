@@ -1442,6 +1442,17 @@ p:where(:not([class*="astryx-"])) {
   }
 }
 
+/* A card's clip, over its picture. */
+[data-clip] {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+[data-clip="playing"] {
+  opacity: 1;
+}
+
 /* Route transition animation */
 @keyframes routeIn {
   from {

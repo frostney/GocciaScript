@@ -260,7 +260,8 @@ website or the nightly carries is delivered once CI passes.
   A page other than an ADR has its
   [place in the menu](../../website/README.md#the-docs-menu) by hand.
 - **The nightly prerelease**, for a change to what its archives carry: the
-  programs built from `source/`, and `tests/`, `fixtures/`, `benchmarks/` and `examples/`.
+  programs and the shared library built from `source/`, `tests/`, `fixtures/`, `benchmarks/`, `examples/`, and
+  the licences (`LICENSE` and `packaging/THIRD-PARTY-LICENSES.txt`).
   `nightly.yml` republishes the `nightly` release from a `main` commit whose
   `ci.yml` run passed, for its push or started by hand on `main`;
   [Build System](../build-system.md#ciyml--push-to-main--tags) says which
