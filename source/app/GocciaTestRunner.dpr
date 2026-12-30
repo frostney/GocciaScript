@@ -43,7 +43,6 @@ uses
   Goccia.Coverage.Report,
   Goccia.FileExtensions,
   Goccia.JSON.Utils,
-  Goccia.Modules.Configuration,
   Goccia.Modules.NodeResolution,
   Goccia.Modules.Resolver,
   Goccia.ScriptLoader.Input,
@@ -676,7 +675,7 @@ end;
 
 procedure TGocciaTestRunnerApp.RunTestFile(AIndex: Integer; ASource: TStringList);
 var
-  FileName, FileConfigPath, AliasBaseDirectory: string;
+  FileName, FileConfigPath: string;
   FileConfig: TConfigEntryArray;
   Verdict: TGocciaConfigTrustVerdict;
   Capabilities: TGocciaCapabilities;
@@ -797,12 +796,7 @@ begin
     Resolver.ProviderGrant := Grant.GrantProvider;
     Resolver.ProviderAudit := Grant.AuditProvider;
     Resolver.ProviderCachedOnly := ResolveFlagOption(EngineOptions.CachedOnly, FileConfig);
-    if EngineOptions.Aliases.FromCommandLine or (RootConfigPath = '') then
-      AliasBaseDirectory := HostCurrentDirectory
-    else
-      AliasBaseDirectory := ExtractFilePath(RootConfigPath);
-    ConfigureModuleResolver(Resolver, FileName, EngineOptions.ImportMap.ValueOr(''),
-      EngineOptions.Aliases.Values, AliasBaseDirectory);
+    ConfigureResolver(Resolver, FileName);
     { --coverage: this thread's tracker, the file registered in the run's }
     if Assigned(FCoverageMain) then
     begin

@@ -6400,7 +6400,8 @@ await section("Loader: relative aliases use the invocation or config directory..
       );
 
     const baseConfigDirectory = join(tmp, "base-config");
-    mkdirSync(baseConfigDirectory, { recursive: true });
+    mkdirSync(join(baseConfigDirectory, "src"), { recursive: true });
+    writeFileSync(join(baseConfigDirectory, "src", "value.js"), 'export const value = "base-config";\n');
     writeFileSync(
       join(baseConfigDirectory, "goccia.json"),
       JSON.stringify({ alias: ["@/=./src/"] }),
@@ -6412,7 +6413,7 @@ await section("Loader: relative aliases use the invocation or config directory..
         "source-type": "module",
         "unsafe-shadowrealm": true,
         // Config scopes resolve from the config file's directory.
-        permissions: { "allow-read": ["./src"] },
+        permissions: { "allow-read": ["../base-config/src"] },
       }),
     );
     const configProc = spawnSync(
@@ -6420,11 +6421,11 @@ await section("Loader: relative aliases use the invocation or config directory..
       { cwd: tmp, stdout: "pipe", stderr: "pipe" },
     );
     if (configProc.exitCode !== 0 ||
-        !containsLine(configProc.stdout.toString(), "project-root") ||
-        !containsLine(configProc.stdout.toString(), "child-project-root"))
+        !containsLine(configProc.stdout.toString(), "base-config") ||
+        !containsLine(configProc.stdout.toString(), "child-base-config"))
       throw new Error(
         `Loader inherited relative config alias should resolve from ` +
-        `the active config directory: ${configProc.stdout}${configProc.stderr}`,
+        `the directory of the config that declares it: ${configProc.stdout}${configProc.stderr}`,
       );
   } finally {
     clean(tmp);
