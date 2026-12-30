@@ -686,7 +686,7 @@ console.log("Config extends: a relative alias resolves from the directory of the
       [RUNNER, ["a.mjs"]],
       [TESTRUNNER, ["--no-progress", "a.test.js"]],
       [BENCHRUNNER, ["--no-progress", "a.bench.js"]],
-      [REPL, ["--allow-read=."], replLine],
+      [REPL, [], replLine],
     ];
     for (const [bin, args, stdin] of programs) {
       const { stdout, combined } = runCwd(bin, args, tmp, { stdin });
@@ -699,7 +699,7 @@ console.log("Config extends: a relative alias resolves from the directory of the
     writeFileSync(join(tmp, "b.mjs"), 'import { from } from "base/m.js";\nconsole.log("from:", from);\n');
     const commandLine = runCwd(
       RUNNER,
-      ["--config=../goccia.json", "--alias=base/=./lib/", "--allow-read=.", "../b.mjs"],
+      ["--config=../goccia.json", "--alias=base/=./lib/", "../b.mjs"],
       join(tmp, "work"),
     );
     if (!containsLine(commandLine.stdout, "from: work"))
