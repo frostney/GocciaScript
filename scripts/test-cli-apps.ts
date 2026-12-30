@@ -16295,6 +16295,68 @@ await section("Runner sandbox mode: deterministic nested engines use stable dist
   }
 });
 
+// #3920: the profile fixes the default locale, in a nested run too, and leaves it the machine's without it. ICU reads
+// LC_ALL everywhere but on Windows, where the machine's locale is a setting of the user's.
+await section("Loader: --deterministic makes en-US the default locale...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const script = [
+      "[new Intl.NumberFormat().resolvedOptions().locale, (1234.5).toLocaleString(), 1234n.toLocaleString(),",
+      '  new Date(0).toLocaleDateString(undefined, { timeZone: "UTC" }), "I".toLocaleLowerCase(),',
+      '  [1234.5].toLocaleString(), (1234.5).toLocaleString("de-DE")].join(" ")',
+    ].join("\n");
+    const tree = writeSandboxTree(tmp, {
+      "/main.js": 'import { runScript } from "goccia";\nconsole.log(runScript("/report.js").result);\n',
+      "/report.js": script,
+    });
+    const file = join(tree, "report.js");
+    const configDir = join(tmp, "configured");
+    mkdirSync(configDir);
+    writeFileSync(join(configDir, "goccia.json"), JSON.stringify({ deterministic: true }));
+    writeFileSync(join(configDir, "report.js"), script);
+    const report = (locale: string, args: string[]) => {
+      const proc = spawnSync([RUNNER, ...args], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, LC_ALL: locale },
+      });
+      if (proc.exitCode !== 0) throw new Error(`${args.join(" ")} exited ${proc.exitCode}: ${proc.stderr.toString()}`);
+      // after the lines about the run that --print writes
+      return proc.stdout.toString().trim().split(/\r?\n/).at(-1) ?? "";
+    };
+    const sandboxed = ["--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"];
+    const plain = report("tr_TR.UTF-8", ["--print", file]);
+    if (process.platform !== "win32" && !plain.startsWith("tr-TR 1.234,5 1.234 "))
+      throw new Error(`a run without the profile should keep the machine's locale, got ${plain}`);
+    const expected = "en-US 1,234.5 1,234 1/1/1970 i 1,234.5 1.234,5";
+    for (const locale of ["tr_TR.UTF-8", "de_DE.UTF-8", "C"])
+      for (const args of [
+        ["--deterministic", "--print", file],
+        ["--print", join(configDir, "report.js")],
+        ["--deterministic", ...sandboxed],
+      ]) {
+        const output = report(locale, args);
+        if (output !== expected)
+          throw new Error(`${args.join(" ")} under ${locale} should print ${expected}, got ${output}`);
+      }
+    if (process.platform !== "win32" && !report("tr_TR.UTF-8", sandboxed).startsWith("tr-TR "))
+      throw new Error("a nested run without the profile should keep the machine's locale");
+    // ICU has no German of Zimbabwe, so only a machine set to it makes it a locale the engine has.
+    const named = join(tmp, "named.js");
+    writeFileSync(named, 'new Intl.NumberFormat("de-ZW").resolvedOptions().locale');
+    for (const [args, locale] of [
+      [["--print", named], "de-ZW"],
+      [["--deterministic", "--print", named], "de"],
+    ] as const) {
+      const output = report("de_ZW.UTF-8", [...args]);
+      if (process.platform !== "win32" && output !== locale)
+        throw new Error(`${args.join(" ")} on a machine set to de-ZW should resolve de-ZW to ${locale}, got ${output}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 // Ten unrelated uniform numbers all fall within 0.1 of each other with probability about 1e-8; ten engines created back
 // to back from a time-based seed without mixing printed first values within 0.016 of each other (#2272).
 await section("Runner sandbox mode: nested engines created back to back get unrelated Math.random streams...", async () => {

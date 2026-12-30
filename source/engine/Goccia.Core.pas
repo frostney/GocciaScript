@@ -886,7 +886,7 @@ procedure NativeGuardRestore(Old: PtrUInt); noinline;
   margin is smaller in the same proportion }
 function NativeStackShare(Bytes: PtrUInt): PtrUInt; noinline;
 
-{ ---- a host's environment: time zone and randomness ---- }
+{ ---- a host's environment: time zone, locale and randomness ---- }
 type
   { Math.random's next value in realm Realm (a host's seeded stream or provider); False with the provider's
     exception pending }
@@ -897,6 +897,8 @@ type
 threadvar
   { the zone Date, Intl and Temporal.Now take in place of TZ and the system's ('' for none) }
   TimeZoneOverride: UnicodeString;
+  { the default locale Intl and the toLocale methods take in place of the system's ('' for none) }
+  LocaleOverride: UnicodeString;
   { a host's Math.random (nil: the engine's own) }
   HostRandom: THostRandomFn;
   { a host's clocks (nil: the system's) }
@@ -5112,6 +5114,7 @@ procedure GocciaCoreThreadvarCleanup;
 begin
   CurProfile := Default(TLangProfile);
   TimeZoneOverride := '';
+  LocaleOverride := '';
   Pages := nil;
   GrayStack := nil;
   EphKeys := nil;
