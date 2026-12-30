@@ -315,7 +315,8 @@ type
       compiles it (LazyCompileHook) }
     Lazy: Pointer;
     { the baseline JIT (Goccia.Jit.inc): Jit the machine code (nil: none), JitTable its entry address for each
-      instruction, JitState 0 not tried, 1 compiled, 2 not compiled (unsupported template) }
+      instruction, JitState 0 not tried, 1 compiled, 2 not compiled (unsupported template) or its code released
+      (ReleaseScriptCode) }
     Jit: Pointer;
     JitTable: Pointer;
     JitState: Byte;

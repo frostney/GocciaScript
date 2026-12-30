@@ -253,7 +253,7 @@ jobs:
         if: steps.check.outputs.skip != 'true'
         uses: ./.github/actions/download-artifact
         with:
-          pattern: gocciascript-*
+          pattern: '{gocciascript,libgoccia}-*'
           path: artifacts/
           run-id: ${{ steps.check.outputs.run_id }}
           github-token: ${{ github.token }}
@@ -284,6 +284,18 @@ jobs:
               missing+=("$target (FFI fixture library)")
             fi
           done
+          # The commit can be one from before the shared library had an archive:
+          # its nightly has none.
+          library_targets=()
+          if [ -f ./.github/scripts/package-library-archive.sh ]; then
+            library_targets_list="$(bash ./.github/scripts/package-library-archive.sh --targets)"
+            mapfile -t library_targets <<< "$library_targets_list"
+          fi
+          for target in "${library_targets[@]}"; do
+            if [ ! -d "artifacts/libgoccia-${target}" ]; then
+              missing+=("$target (shared library)")
+            fi
+          done
           if [ "${#missing[@]}" -gt 0 ]; then
             echo "::error::Missing build artifacts for: ${missing[*]}. The existing nightly release was not changed."
             exit 1
@@ -292,6 +304,9 @@ jobs:
           for target in "${targets[@]}"; do
             bash ./.github/scripts/package-release-archive.sh "$target" "artifacts/gocciascript-${target}" nightly \
               "artifacts/gocciascript-ffi-fixture-${target}"
+          done
+          for target in "${library_targets[@]}"; do
+            bash ./.github/scripts/package-library-archive.sh "$target" "artifacts/libgoccia-${target}" nightly
           done
 
       - name: Update nightly release
@@ -316,6 +331,19 @@ jobs:
               missing+=("$archive")
             fi
           done
+          archives=(gocciascript-nightly-*.tar.gz gocciascript-nightly-*.zip)
+          # as in the step above
+          if [ -f ./.github/scripts/package-library-archive.sh ]; then
+            targets_list="$(bash ./.github/scripts/package-library-archive.sh --targets)"
+            mapfile -t targets <<< "$targets_list"
+            for target in "${targets[@]}"; do
+              archive="$(bash ./.github/scripts/package-library-archive.sh --archive-name "$target" nightly)"
+              if [ ! -s "$archive" ]; then
+                missing+=("$archive")
+              fi
+            done
+            archives+=(libgoccia-nightly-*.tar.gz libgoccia-nightly-*.zip)
+          fi
           if [ "${#missing[@]}" -gt 0 ]; then
             echo "::error::Missing nightly archives: ${missing[*]}. The existing nightly release was not changed."
             exit 1
@@ -355,7 +383,7 @@ jobs:
           EOF
           )" \
             --prerelease \
-            gocciascript-nightly-*.tar.gz gocciascript-nightly-*.zip
+            "${archives[@]}"
 
       # The nightly only moves forward on main, so the workflow files of the
       # commits before the published one are needed no longer, unless they are

@@ -15459,30 +15459,33 @@ await section("Runner: a script that catches every refused fetch still ends at -
   // Each call is let through by net, its URL checked, then charged as it waits; past the limit every call is refused
   // and the script catches the rejection and goes on. The refusals must count as a row and end the run while the loop
   // is still calling: when fetch() built a URL object to check the URL, that copy was refused first, what each
-  // refusal's collection left varied with how far the parse got, and the loop ran on until --timeout
+  // refusal's collection left varied with how far the parse got, and the loop ran on until --timeout. With a
+  // collection after each refusal the row is the same (ADR 0423)
   const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const tmp = makeNativeTmp();
   try {
     const url = `http://127.0.0.1:${silent.port}/`;
-    const { out, exitCode } = await runFetchScript(
-      tmp,
-      "caught.js",
-      [
-        `const url = ${JSON.stringify(url)} + "\u20ac".repeat(20000);`,
-        "let refused = 0;",
-        "for (const _ of Array.from({ length: 400 })) {",
-        "  fetch(url).catch(() => { refused++; });",
-        "  await null;",
-        "}",
-        'console.log("loop-done", refused);',
-      ],
-      ["--max-memory=32MiB", "--timeout=20s"],
-    );
-    if (exitCode === 0 || !(REFUSED_RESERVATION.test(out) || LIVE_HEAP_OVER_LIMIT.test(out)))
-      throw new Error(`the caught refusals should end the run at --max-memory (exit ${exitCode}):\n${out}`);
-    // a line of its own: an error's source excerpt can show the line that prints the word
-    if (/^loop-done \d+$/m.test(out))
-      throw new Error(`the eighth refusal should end the run before all 400 calls are made:\n${out}`);
+    for (const recover of ["", " Goccia.gc();"]) {
+      const { out, exitCode } = await runFetchScript(
+        tmp,
+        "caught.js",
+        [
+          `const url = ${JSON.stringify(url)} + "\u20ac".repeat(20000);`,
+          "let refused = 0;",
+          "for (const _ of Array.from({ length: 400 })) {",
+          `  fetch(url).catch(() => { refused++;${recover} });`,
+          "  await null;",
+          "}",
+          'console.log("loop-done", refused);',
+        ],
+        ["--max-memory=32MiB", "--timeout=20s"],
+      );
+      if (exitCode === 0 || !(REFUSED_RESERVATION.test(out) || LIVE_HEAP_OVER_LIMIT.test(out)))
+        throw new Error(`the caught refusals should end the run at --max-memory (exit ${exitCode}):\n${out}`);
+      // a line of its own: an error's source excerpt can show the line that prints the word
+      if (/^loop-done \d+$/m.test(out))
+        throw new Error(`the eighth refusal should end the run before all 400 calls are made:\n${out}`);
+    }
   } finally {
     silent.stop(true);
     clean(tmp);
@@ -15555,10 +15558,10 @@ await section("Runner: Headers does not copy a large header value character by c
 });
 
 await section("Runner: refused fetches with a large plain header value end at the memory limit...", async () => {
-  // A run ends at the eighth refusal in a row, of either kind, and a row starts again when a refusal, or a later
-  // collection that ends within the limit, leaves less live than the last refusal did (ADR 0210). Before #2847
+  // A run ends at the eighth refusal in a row, of either kind, and a row starts again when the script has let go of
+  // something it held (ADR 0423). Before #2847
   // normalizeValue's per-character copy took the heap over the limit: the calls were refused at the next safe point,
-  // and the collection after each, which freed that copy, left less and started the row again. Traced on that code,
+  // and the collection after each, which freed that copy, started the row again by the rule of that time. Traced then,
   // this loop got 190 refusals and never two in a row, made all 300 calls and then waited on the accepted requests
   // until --timeout. A plain value is no longer copied: what is refused is the request's own reservation, the call
   // leaves nothing behind for a collection to free, and the eighth refusal ends the run. Which kind the eighth is

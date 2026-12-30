@@ -26,6 +26,7 @@ STEP
 step "Build the shared library and use it from C" <<'STEP'
 lwpt build --mode release goccia
 scripts/library/library-test.sh build/engine/goccia
+scripts/library/package-test.sh x86_64-linux
 STEP
 
 step "What a program that uses the shared library is told of an engine fault" <<'STEP'

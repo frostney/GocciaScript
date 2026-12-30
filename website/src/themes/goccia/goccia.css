@@ -378,6 +378,14 @@
     letter-spacing: -0.012em;
   }
 
+  .astryx-heading[data-type="group"] {
+    font-family: var(--font-family-heading);
+    letter-spacing: -0.012em;
+    font-size: clamp(26px, 2.8vw, 32px);
+    line-height: 1.15;
+    font-weight: 400;
+  }
+
   .astryx-code-block {
     color-scheme: dark;
     color: var(--ink);

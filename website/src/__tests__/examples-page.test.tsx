@@ -7,7 +7,7 @@ import { Examples } from "@/components/examples";
 import { buildLlmsTxt } from "@/lib/agent-discovery";
 import { outputText } from "@/lib/example-folders";
 import { EXAMPLE_PROGRAMS } from "@/lib/examples-page";
-import { createSiteMarkdown } from "@/lib/site-markdown";
+import { createSiteMarkdown, fence } from "@/lib/site-markdown";
 
 const FOLDERS = path.join(import.meta.dir, "../../../examples");
 const ids = EXAMPLE_PROGRAMS.map(({ id }) => id);
@@ -61,8 +61,10 @@ test("the Markdown has every command, file and line of output", async () => {
       expect(markdown).toContain(run.output.map(outputText).join("\n"));
     }
   }
-  // A file with fences of its own is inside a longer one.
-  expect(markdown).toMatch(/^`{4,}md$/m);
+});
+
+test("a file with fences of its own is inside a longer one", () => {
+  expect(fence("```js\n1\n```", "md")).toBe("````md\n```js\n1\n```\n````");
 });
 
 test("the sitemap and llms.txt name the page", () => {

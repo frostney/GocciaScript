@@ -29,6 +29,8 @@ procedure DoConfigAllowAll(const AConfig: TGocciaLibraryConfig;
 procedure DoConfigDeny(const AConfig: TGocciaLibraryConfig; const ACapability: TGocciaLibraryCapability;
   const AScope: UnicodeString); forward;
 procedure DoConfigSetConsole(const AConfig: TGocciaLibraryConfig; const AEnabled: Boolean); forward;
+procedure DoConfigSetMemoryFiles(const AConfig: TGocciaLibraryConfig; const AMaxBytes: Int64;
+  const AMaxEntries: Int32); forward;
 procedure DoConfigSetDeterministic(const AConfig: TGocciaLibraryConfig; const AEnabled: Boolean); forward;
 procedure DoConfigSetDeterministicSeed(const AConfig: TGocciaLibraryConfig; const ASeed: Int64); forward;
 procedure DoEngineNew(const AConfig: TGocciaLibraryConfig; out AEngine: TGocciaLibraryEngine); forward;
@@ -163,6 +165,12 @@ procedure DoNetAllows(const AEngine: TGocciaEngineObject; const AUrl: UnicodeStr
 procedure DoDefineModule(const AEngine: TGocciaEngineObject; const AName: UnicodeString;
   const AExports: TGocciaLibraryValue); forward;
 procedure DoSetModuleLoader(const AEngine: TGocciaEngineObject; const ALoader: TGocciaLibraryValue); forward;
+procedure DoFileWrite(const AEngine: TGocciaEngineObject; const APath: UnicodeString;
+  const AContent: TBytes); forward;
+procedure DoFileRead(const AEngine: TGocciaEngineObject; const APath: UnicodeString;
+  out AContent: TBytes); forward;
+procedure DoFileRemove(const AEngine: TGocciaEngineObject; const APath: UnicodeString); forward;
+procedure DoFileList(const AEngine: TGocciaEngineObject; out AResult: TGocciaLibraryValue); forward;
 
 function GocciaConfigNew(AConfig: PGocciaLibraryConfig;
   AError: PGocciaLibraryError): TGocciaLibraryStatus; cdecl;
@@ -284,6 +292,19 @@ function GocciaConfigSetConsole(AConfig: TGocciaLibraryConfig; AEnabled: Int32;
   begin
     NeedPointer(AConfig, 'config');
     DoConfigSetConsole(AConfig, TakeBoolean(AEnabled));
+  end;
+
+begin
+  Result := Guarded(Run, AError);
+end;
+
+function GocciaConfigSetMemoryFiles(AConfig: TGocciaLibraryConfig; AMaxBytes: Int64; AMaxEntries: Int32;
+  AError: PGocciaLibraryError): TGocciaLibraryStatus; cdecl;
+
+  procedure Run;
+  begin
+    NeedPointer(AConfig, 'config');
+    DoConfigSetMemoryFiles(AConfig, AMaxBytes, AMaxEntries);
   end;
 
 begin
@@ -1790,6 +1811,82 @@ begin
   Result := Guarded(Run, AError);
 end;
 
+function GocciaFileWrite(AEngine: TGocciaLibraryEngine; APath: PAnsiChar; APathLength: PtrUInt;
+  AContent: PByte; AContentLength: PtrUInt; AError: PGocciaLibraryError): TGocciaLibraryStatus; cdecl;
+
+  procedure Run;
+  var
+    Engine: TGocciaEngineObject;
+  begin
+    Engine := EngineOf(AEngine);
+    DoFileWrite(Engine, TakeText(APath, APathLength, 'path'), TakeBytes(AContent, AContentLength, 'content'));
+  end;
+
+begin
+  Result := Guarded(Run, AError);
+end;
+
+function GocciaFileRead(AEngine: TGocciaLibraryEngine; APath: PAnsiChar; APathLength: PtrUInt;
+  AContent: PPByte; AContentLength: PPtrUInt; AError: PGocciaLibraryError): TGocciaLibraryStatus; cdecl;
+
+  procedure Run;
+  var
+    Engine: TGocciaEngineObject;
+    GivenContent: TBytes;
+  begin
+    Engine := EngineOf(AEngine);
+    NeedPointer(AContent, 'content');
+    NeedPointer(AContentLength, 'content_length');
+    DoFileRead(Engine, TakeText(APath, APathLength, 'path'), GivenContent);
+    GiveBytes(AContent, AContentLength, GivenContent);
+  end;
+
+begin
+  Result := Guarded(Run, AError);
+  if Result <> GOCCIA_OK then
+  begin
+    ClearResult(AContent, SizeOf(AContent^));
+    ClearResult(AContentLength, SizeOf(AContentLength^));
+  end;
+end;
+
+function GocciaFileRemove(AEngine: TGocciaLibraryEngine; APath: PAnsiChar; APathLength: PtrUInt;
+  AError: PGocciaLibraryError): TGocciaLibraryStatus; cdecl;
+
+  procedure Run;
+  var
+    Engine: TGocciaEngineObject;
+  begin
+    Engine := EngineOf(AEngine);
+    DoFileRemove(Engine, TakeText(APath, APathLength, 'path'));
+  end;
+
+begin
+  Result := Guarded(Run, AError);
+end;
+
+function GocciaFileList(AEngine: TGocciaLibraryEngine; AResult: PGocciaLibraryValue;
+  AError: PGocciaLibraryError): TGocciaLibraryStatus; cdecl;
+
+  procedure Run;
+  var
+    Engine: TGocciaEngineObject;
+    GivenResult: TGocciaLibraryValue;
+  begin
+    Engine := EngineOf(AEngine);
+    NeedPointer(AResult, 'result');
+    DoFileList(Engine, GivenResult);
+    AResult^ := GivenResult;
+  end;
+
+begin
+  Result := Guarded(Run, AError);
+  if Result <> GOCCIA_OK then
+  begin
+    ClearResult(AResult, SizeOf(AResult^));
+  end;
+end;
+
 { C puts an underscore before a name on macOS, and the compiler exports a name given here as it is }
 exports
 {$IFDEF DARWIN}
@@ -1817,6 +1914,7 @@ exports
   GocciaConfigAllowAll name '_goccia_config_allow_all',
   GocciaConfigDeny name '_goccia_config_deny',
   GocciaConfigSetConsole name '_goccia_config_set_console',
+  GocciaConfigSetMemoryFiles name '_goccia_config_set_memory_files',
   GocciaConfigSetDeterministic name '_goccia_config_set_deterministic',
   GocciaConfigSetDeterministicSeed name '_goccia_config_set_deterministic_seed',
   GocciaEngineNew name '_goccia_engine_new',
@@ -1893,7 +1991,11 @@ exports
   GocciaSetFetch name '_goccia_set_fetch',
   GocciaNetAllows name '_goccia_net_allows',
   GocciaDefineModule name '_goccia_define_module',
-  GocciaSetModuleLoader name '_goccia_set_module_loader';
+  GocciaSetModuleLoader name '_goccia_set_module_loader',
+  GocciaFileWrite name '_goccia_file_write',
+  GocciaFileRead name '_goccia_file_read',
+  GocciaFileRemove name '_goccia_file_remove',
+  GocciaFileList name '_goccia_file_list';
 {$ELSE}
   GocciaInterfaceVersion name 'goccia_interface_version',
   GocciaInterfaceLevel name 'goccia_interface_level',
@@ -1919,6 +2021,7 @@ exports
   GocciaConfigAllowAll name 'goccia_config_allow_all',
   GocciaConfigDeny name 'goccia_config_deny',
   GocciaConfigSetConsole name 'goccia_config_set_console',
+  GocciaConfigSetMemoryFiles name 'goccia_config_set_memory_files',
   GocciaConfigSetDeterministic name 'goccia_config_set_deterministic',
   GocciaConfigSetDeterministicSeed name 'goccia_config_set_deterministic_seed',
   GocciaEngineNew name 'goccia_engine_new',
@@ -1995,5 +2098,9 @@ exports
   GocciaSetFetch name 'goccia_set_fetch',
   GocciaNetAllows name 'goccia_net_allows',
   GocciaDefineModule name 'goccia_define_module',
-  GocciaSetModuleLoader name 'goccia_set_module_loader';
+  GocciaSetModuleLoader name 'goccia_set_module_loader',
+  GocciaFileWrite name 'goccia_file_write',
+  GocciaFileRead name 'goccia_file_read',
+  GocciaFileRemove name 'goccia_file_remove',
+  GocciaFileList name 'goccia_file_list';
 {$ENDIF}

@@ -2,7 +2,7 @@
 # Embedding the Engine
 
 <!-- search: run scripts from your own application, host program -->
-*For Pascal developers who want to embed the GocciaScript engine in their own applications.*
+*For Pascal developers who want to embed the GocciaScript engine in their own applications. For other languages, there is [a shared library](installation.md#the-shared-library) with a C header.*
 
 ## Executive Summary
 
@@ -215,7 +215,7 @@ A use that fails raises `EGocciaValueError`. Its `Status` says why:
 | `Status` | Meaning |
 |----------|---------|
 | `gvsThrown` | The script threw. `Thrown` is a handle on the value, which the exception holds: `Retain` it to keep it |
-| `gvsTimeout`, `gvsInstructionLimit`, `gvsMemoryLimit`, `gvsStopped` | A limit was spent, or the host asked for a stop |
+| `gvsTimeout`, `gvsInstructionLimit`, `gvsMemoryLimit`, `gvsStopped` | A limit was spent, or the host asked for a stop. `gvsStopped` with `SandboxLimit` True is a limit of the [sandbox](sandbox-host.md#an-engine-of-the-hosts-own)'s, and no stop |
 | `gvsReleased` | The handle or scope was released before |
 | `gvsOtherEngine` | It belongs to another engine |
 | `gvsWrongThread`, `gvsEngineEnded` | The call came from another thread than the engine's, or after the engine was freed |
@@ -478,7 +478,7 @@ Engine.OnConsole := Host.Console;
 
 `GocciaRunner` captures the console this way for its JSON output (`Goccia.CLI.FileEngine` `TGocciaConsoleCapture`), and `TGocciaSandboxHost` collects each run's lines in its result's `Output`.
 
-A line costs the engine nothing once `OnConsole` returns. A host that keeps the lines counts them against [`MaxMemory`](#memory-limit), as both of these do, or a script that prints without end fills the process: call `Engine.ChargeHostMemory(Bytes)` in the handler before you store the line. Past the limit it raises `EHeapExternalMemoryLimit` (`Goccia.Core`); let that leave the handler, and `console.log` throws the script the catchable `RangeError` of any refused allocation. The bytes count for as long as the engine lives. A [host function](#injecting-a-native-function) that keeps what a script hands it does the same.
+A line costs the engine nothing once `OnConsole` returns. A host that keeps the lines counts them against [`MaxMemory`](#memory-limit), as both of these do, or a script that prints without end fills the process: call `Engine.ChargeHostMemory(Bytes)` in the handler before you store the line. Past the limit it raises `EHeapExternalMemoryLimit` (`Goccia.Core`); let that leave the handler, and `console.log` throws the script the catchable `RangeError` of any refused allocation. It then counts toward [the eight that end the run](garbage-collector.md#the-row-of-refusals), whatever the handler did in between. A charge that the handler deals with itself does not count. A value that the engine refuses to make there, such as `Values.NewBytes` past the limit, counts as any refused allocation does, even when the handler drops that error. The bytes count for as long as the engine lives. A [host function](#injecting-a-native-function) that keeps what a script hands it does the same. To throw an error of its own instead, it first passes the exception's `Refusal` to `CountHostRefusal` (`Goccia.VM`), and throws nothing when that is `True`: the run ends. It does not let the exception out as well, which would count it twice.
 
 ## Parse Warnings
 
@@ -517,7 +517,7 @@ if not Engine.PrepareHost(Err) or
 |------|---------|
 | `InjectInlineGlobal(Name, ValueText, Err)` | One global: `ValueText` read as JSON, or as that string when it is not JSON (`--global name=value`) |
 | `InjectDataGlobals(Text, Ext, Path, Err)` | Each own enumerable property of the object `Text` parses to, by the parser for `Ext` (`.json`, `.json5`, `.jsonc`, `.toml`, `.yaml`, `.yml`; `--globals=settings.json`) |
-| `InjectModuleGlobals(Path, Err)` | Each named export of the JavaScript or TypeScript module at `Path`, evaluated in this engine (`--globals=units.js`) |
+| `InjectModuleGlobals(Path, Err)` | Each named export of the JavaScript or TypeScript module at `Path`, evaluated in this engine (`--globals=units.js`), which waits for [the requests it awaits](virtual-modules.md#requests-at-the-top-level) |
 
 `InjectInlineGlobal('Math', '1', Err)` fails with `Cannot override built-in global "Math" via globals injection.`
 
@@ -753,6 +753,7 @@ Engine.AuditSink := Log.Record_;
 | `Ok` | The run completed |
 | `Compiled` | The entry compiled; False for a syntax error |
 | `Aborted` | `gaNone`, or the limit or host abort that ended the run ([Execution Limits](#execution-limits)) |
+| `SandboxLimit` | With `gaHostAbort`: a limit of `runScript`'s or the sandbox shell's ended the run, not the host ([Outcomes](sandbox-host.md#outcomes)) |
 | `HasInstructionCount`, `InstructionCount` | Whether the entry's execution was counted and the number of units charged in that entry and its event loop; with a shared [instruction budget](#sharing-an-instruction-budget), the whole job's count so far |
 | `ErrorMessage` | The uncaught value as text (`TypeError: bad input`), or the limit's message |
 | `ErrorIsError` | The thrown value had a string `name` or `message`, or was an error the runtime made with a recorded name and message (a `DOMException`: [Reports, workers and the audit log](engine/README.md#reports-workers-and-the-audit-log)), or the source did not compile |
@@ -852,7 +853,7 @@ cancelled before it started made nothing, so it leaves what earlier runs queued 
 
 The handle targets one entry. A late request cannot affect the next run, even if the same engine is reused.
 Use a fresh handle for every run. Capturing again before the run replaces the earlier handle, whose requests then do
-nothing. A use of `Values` that runs script is stopped by the handle too, and leaves it to the entry it was captured for. When that use was all the host captured it for, call `Engine.DropAbortHandle(Handle)` after it, so that a late request does not stop the next entry. A request that lands while the run finishes still reports `gaHostAbort`, unless the run already ended at
+nothing. A use of `Values` that runs script is stopped by the handle too, as is a set-up step that evaluates modules (a globals module, a manifest or a config's modules). Both leave it to the entry it was captured for. When they were all the host captured it for, call `Engine.DropAbortHandle(Handle)` after them, so that a late request does not stop the next entry. A request that lands while the run finishes still reports `gaHostAbort`, unless the run already ended at
 one of its limits, which it then reports. A cancelled run has no completion value. The handle holds nothing of the engine once its run ended, so the requesting thread and the engine's
 thread may each release their reference whenever they are done with it.
 A run with an armed handle keeps the JIT: compiled code polls the handle at its back edges and after each native call ([ADR 0276](adr/0276-compiled-code-keeps-a-runs-limits.md)). The handle has expired by the time `RunTests` or
