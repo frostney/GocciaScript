@@ -7,6 +7,7 @@
 mod program;
 
 use program::{checkout, Script};
+use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 use std::{env, fs, panic, rc::Rc, thread};
 
@@ -24,6 +25,32 @@ fn run_once(expected: &str) {
     let lines = printed.clone();
     checkout(Rc::new(move |line| *lines.borrow_mut() += &(line + "\n"))).unwrap();
     assert_eq!(*printed.borrow(), expected);
+}
+
+extern "C" {
+    fn goccia_held_count(engine: u64, count: *mut i64, error: *mut *mut c_void) -> i32;
+}
+
+/// An engine takes its values along when it ends, so one that this program does not let go of shows only before that.
+fn values_let_go_of() {
+    let script = Script::new().unwrap();
+    script
+        .define("held", |engine, _| {
+            let mut count = 0;
+            assert_eq!(unsafe { goccia_held_count(engine, &mut count, std::ptr::null_mut()) }, 0);
+            Ok(count as f64)
+        })
+        .unwrap();
+    let held = || script.number(&script.run("held.js", "held()").unwrap()).unwrap();
+    let before = held();
+    script.run("functions.js", "globalThis.same = (x) => x; globalThis.later = async (x) => x").unwrap();
+    script.define("other", |_, _| Ok(1.0)).unwrap();
+    let list = script.json("[1, 2]").unwrap();
+    assert_eq!(script.text(&script.call("same", &list).unwrap()).unwrap(), "1,2");
+    assert_eq!(script.text(&script.settled(&script.call("later", &list).unwrap()).unwrap()).unwrap(), "1,2");
+    assert!(script.run("error.js", "throw {}").is_err());
+    drop(list);
+    assert_eq!(held(), before, "values are still held");
 }
 
 /// Reads a text and an error of 1 MB each: one that is not freed shows.
@@ -59,9 +86,15 @@ fn expect_steady(what: &str, first: i32, rounds: i32, round: impl Fn()) {
 }
 
 fn panic_in_a_callback() {
-    let alive = Arc::new(Mutex::new(1));
+    let alive = Arc::new(Mutex::new(2));
     let counted = Counted(alive.clone());
+    let listening = Counted(alive.clone());
     let script = Script::new().unwrap();
+    script
+        .on_unhandled_rejection(move |_, _| {
+            let _kept = &listening;
+        })
+        .unwrap();
     script
         .define("fail", move |_, _| {
             let _kept = &counted;
@@ -75,12 +108,13 @@ fn panic_in_a_callback() {
     assert_eq!(script.text(&text).unwrap(), "TypeError: the program's function panicked");
     drop(text);
     drop(script);
-    assert_eq!(*alive.lock().unwrap(), 0, "the closure outlived its engine");
+    assert_eq!(*alive.lock().unwrap(), 0, "a closure outlived its engine");
 }
 
 fn main() {
     let expected: &'static str = fs::read_to_string(env::args().nth(1).unwrap()).unwrap().leak();
     panic_in_a_callback();
+    values_let_go_of();
     expect_steady("Rust: engines one after another", 40, 200, || run_once(expected));
     expect_steady("Rust: long texts and errors", 10, 40, read_much);
     expect_steady("Rust: engines on threads that end, 4 at a time", 10, 60, || {

@@ -81,6 +81,7 @@ public sealed class Script : IDisposable
         Check(goccia_get(engine, global.Value, bytes, (nuint)bytes.Length, out var value, out var error), error);
         using var function = new Held(value);
         Check(goccia_call(engine, function.Value, default, [argument.Value], 1, out var result, out error), error);
+        GC.KeepAlive(argument); // or .NET could let go of the value as soon as it has been read, before the call
         return new Held(result);
     }
 
@@ -111,10 +112,16 @@ public sealed class Script : IDisposable
     public double Number(Held value)
     {
         Check(goccia_to_number(engine, value.Value, out var number, out var error), error);
+        GC.KeepAlive(value);
         return number;
     }
 
-    public string Text(Held value) => ToText(engine, value.Value);
+    public string Text(Held value)
+    {
+        var text = ToText(engine, value.Value);
+        GC.KeepAlive(value);
+        return text;
+    }
 
     /// <summary>Runs what is left to do until the promise is settled, and gives its value.</summary>
     public Held Settled(Held promise)
@@ -122,6 +129,7 @@ public sealed class Script : IDisposable
         while (true)
         {
             Check(goccia_promise_result(engine, promise.Value, out var state, out var value, out var error), error);
+            GC.KeepAlive(promise);
             if (state != PromisePending) return new Held(value);
             RunPending();
         }

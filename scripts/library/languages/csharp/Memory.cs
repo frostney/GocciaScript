@@ -7,6 +7,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
@@ -18,6 +19,7 @@ public static class Memory
     {
         var expected = File.ReadAllText(arguments[0]);
         ExceptionInACallback();
+        ValuesLetGoOf();
         ExpectSteady("C#: engines one after another", 100, 200, () => RunOnce(expected));
         ExpectSteady("C#: long texts and errors", 20, 40, ReadMuch);
         ExpectSteady("C#: engines on threads that end, 4 at a time", 10, 60, () =>
@@ -41,6 +43,40 @@ public static class Memory
         Checkout.Run(line => printed.Append(line).Append('\n'));
         if (printed.ToString() != expected) throw new InvalidOperationException($"it printed\n{printed}");
     }
+
+    [DllImport("goccia", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int goccia_held_count(ulong engine, out long count, nint error);
+
+    // An engine takes its values along when it ends, so one that this program does not let go of shows only before that
+    private static void ValuesLetGoOf()
+    {
+        using var script = new Script();
+        script.Define("held", (engine, _) =>
+            goccia_held_count(engine, out var count, 0) == Goccia.Ok ? count : throw new InvalidOperationException());
+        double Held()
+        {
+            using var count = script.Run("held.js", "held()");
+            return script.Number(count);
+        }
+        var before = Held();
+        script.Run("functions.js", "globalThis.same = (x) => x; globalThis.later = async (x) => x").Dispose();
+        script.Define("other", (_, _) => 1);
+        using (var list = script.Json("[1, 2]"))
+        using (var same = script.Call("same", list))
+        using (var promise = script.Call("later", list))
+        using (var later = script.Settled(promise))
+            if (script.Text(same) != "1,2" || script.Text(later) != "1,2") throw new InvalidOperationException();
+        try { script.Run("error.js", "throw {}").Dispose(); }
+        catch (ScriptException) { }
+        if (Held() != before) throw new InvalidOperationException("values are still held");
+        // what is not disposed of is let go of by .NET's collector
+        LeaveOne(script);
+        Collect();
+        if (Held() != before) throw new InvalidOperationException("a value that nothing refers to is still held");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void LeaveOne(Script script) => script.Json("[1, 2]");
 
     // Reads a text and an error of 1 MB each: one that is not freed shows
     private static void ReadMuch()
@@ -70,22 +106,26 @@ public static class Memory
     {
         var kept = Define(out var script);
         Collect();
-        if (!kept.IsAlive) throw new InvalidOperationException("a closure was collected that the library can call");
+        if (!kept.All(closure => closure.IsAlive)) throw new InvalidOperationException("a closure was collected that the library can call");
         using (var text = script.Run("fail.js", "try { fail(1) } catch (error) { String(error) }"))
             if (script.Text(text) != "TypeError: no way out") throw new InvalidOperationException(script.Text(text));
         script.Dispose();
         Collect();
-        if (kept.IsAlive) throw new InvalidOperationException("a closure outlived its engine");
+        if (kept.Any(closure => closure.IsAlive)) throw new InvalidOperationException("a closure outlived its engine");
     }
 
-    // a method of its own, so that no variable keeps the closure
+    // a method of its own, so that no variable keeps the closures
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static WeakReference Define(out Script script)
+    private static WeakReference[] Define(out Script script)
     {
         script = new Script();
-        var captured = new object();
-        script.Define("fail", (_, _) => throw new InvalidOperationException(captured is null ? "" : "no way out"));
-        return new WeakReference(captured);
+        // a closure that uses nothing of its method is kept by .NET for the whole program
+        var calls = 0;
+        HostFunction fail = (_, _) => throw new InvalidOperationException(++calls == 1 ? "no way out" : "again");
+        Listener listen = (_, _) => calls++;
+        script.Define("fail", fail);
+        script.OnUnhandledRejection(listen);
+        return [new WeakReference(fail), new WeakReference(listen)];
     }
 
     // The memory that the process has, in KiB

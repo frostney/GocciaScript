@@ -108,18 +108,19 @@ def read_header(path):
 def read_rust(text, path):
     declared = Declarations()
     text = re.sub(r"//.*$", "", text, flags=re.M)
-    opaque = set()
 
     def type_of(words):
         words = " ".join(words.split())
         for pointer in ("*const ", "*mut "):
             if words.startswith(pointer):
                 return (pointer.strip(), type_of(words[len(pointer):]))
+        # only a function pointer is NULL as None
         optional = re.fullmatch(r"Option<(\w+)>", words)
-        name = optional.group(1) if optional else words
-        kind = NUMBERS["rs"].get(name) or declared.names.get(name)
+        if optional and declared.names.get(optional.group(1)) in declared.callbacks:
+            return declared.names[optional.group(1)]
+        kind = NUMBERS["rs"].get(words) or declared.names.get(words)
         if kind is None:
-            raise Problem(f"{path}: it does not say what `{name}` is")
+            raise Problem(f"{path}: it does not say what `{words}` is")
         return kind
 
     def parameters(words):
@@ -128,9 +129,7 @@ def read_rust(text, path):
     def struct(name, body):
         fields = [part.split(":")[1].strip() for part in split(body)]
         declared.names[name] = "goccia_" + snake(name)
-        if fields == ["[u8; 0]"]:
-            opaque.add(name)
-        else:
+        if fields != ["[u8; 0]"]:
             declared.structs["goccia_" + snake(name)] = [type_of(field) for field in fields]
 
     def callback(name, given, result):
@@ -146,8 +145,12 @@ def read_rust(text, path):
     text = take(text, r"^#\[derive\([\w, ]+\)\]$", lambda: None)
     text = take(text, r"^pub type (\w+) = (\w+);", lambda name, kind: declared.names.update({name: type_of(kind)}))
     text = take(text, r"#\[repr\(C\)\]\s*pub struct (\w+) \{(.*?)\}", struct)
-    text = take(text, r"^pub const (\w+): \w+ = (\d+);",
-                lambda name, value: declared.constants.update({"GOCCIA_" + name: int(value)}))
+    def constant(name, kind, value):
+        if type_of(kind) not in ("i32", "u32"):
+            raise Problem(f"{path}: GOCCIA_{name} is no 32-bit number")
+        declared.constants["GOCCIA_" + name] = int(value)
+
+    text = take(text, r"^pub const (\w+): (\w+) = (\d+);", constant)
     text = take(text, r"^pub type (\w+) =\s+extern \"C\" fn\((.*?)\)(?: -> (\w+))?;", callback)
     text = take(text, r"^#\[link\(name = \"goccia\"\)\]\s*extern \"C\" \{(.*?)^\}", functions)
     nothing_left(text, path)
@@ -159,20 +162,31 @@ def read_csharp(text, path):
     text = re.sub(r"//.*$", "", text, flags=re.M)
 
     def type_of(words):
-        words = re.sub(r"\[MarshalAs\([^\]]*\)\]", "", words).strip()
-        for pointer in ("out ", "ref ", "in "):
-            if words.startswith(pointer):
-                return ("*", type_of(words[len(pointer):]))
+        for word, pointer in (("out ", "*mut"), ("ref ", "*mut"), ("in ", "*const")):
+            if words.startswith(word):
+                return (pointer, type_of(words[len(word):]))
         array = re.fullmatch(r"(\w+)\[\]\??", words)
         if array:
-            return ("*", type_of(array.group(1)))
+            return ("*const", type_of(array.group(1)))
         kind = "pointer" if words == "nint" else NUMBERS["cs"].get(words) or declared.names.get(words)
         if kind is None:
             raise Problem(f"{path}: it does not say what `{words}` is")
         return kind
 
     def parameters(words):
-        return [type_of(re.sub(r"\w+$", "", part)) for part in split(words)]
+        return [type_of(re.sub(r"\w+$", "", part).strip()) for part in split(words)]
+
+    def callback_parameters(words):
+        """.NET makes an array of one element unless it is told which parameter has the count, the one after it here."""
+        parts = split(words)
+        for index, part in enumerate(parts):
+            told = re.match(r"\[MarshalAs\(UnmanagedType\.LPArray, SizeParamIndex = (\d+)\)\] (?=\w+\[\])", part)
+            if bool(told) != ("[] " in part or "[]? " in part) or \
+                    told and (int(told.group(1)) != index + 1 or not parts[index + 1:][:1][0].startswith("nuint ")):
+                raise Problem(f"{path}: .NET does not learn how long this array is: {part}")
+            if told:
+                parts[index] = part[told.end():]
+        return parameters(", ".join(parts))
 
     def struct(name, body):
         kind, names = re.fullmatch(r"\s*private (\w+) ([\w, ]+);\s*", body).groups()
@@ -180,7 +194,7 @@ def read_csharp(text, path):
         declared.names[name] = "goccia_" + snake(name)
 
     def callback(result, name, given):
-        declared.callbacks["goccia_" + snake(name)] = (type_of(result), parameters(given))
+        declared.callbacks["goccia_" + snake(name)] = (type_of(result), callback_parameters(given))
         declared.names[name] = "goccia_" + snake(name)
 
     text = take(text, r"^(?:using|namespace) [\w.]+;", lambda: None)
@@ -199,13 +213,11 @@ def read_csharp(text, path):
 
 
 def same(said, true):
-    """C# says less than the header: nint is any pointer, and neither it nor `out` says const or char."""
+    """C# has nint for any pointer, and byte for char."""
     if said == "pointer":
-        return isinstance(true, tuple) or true in ("goccia_function", "goccia_clean_up")
-    if isinstance(said, tuple) and said[0] == "*":
-        return isinstance(true, tuple) and (same(said[1], true[1]) or (said[1], true[1]) == ("u8", "char"))
+        return isinstance(true, tuple)
     if isinstance(said, tuple) and isinstance(true, tuple):
-        return said[0] == true[0] and same(said[1], true[1])
+        return said[0] == true[0] and (same(said[1], true[1]) or (said[1], true[1]) == ("u8", "char"))
     return said == true
 
 
@@ -255,6 +267,11 @@ BREAKS = {
         ("a smaller struct", "private_b: u64", "private_b: u32", "goccia_value"),
         ("a callback with less", "    arguments_count: usize,\n    result: *mut Value,\n    error: *mut *mut Error,\n)",
          "    result: *mut Value,\n    error: *mut *mut Error,\n)", "goccia_function"),
+        ("a constant of another width", "THROWN: Status = 16", "THROWN: u8 = 16", "GOCCIA_THROWN"),
+        ("an option that is no pointer", "goccia_shutdown() -> Status", "goccia_shutdown() -> Option<Status>",
+         "Option<Status>"),
+        ("a pointer that may be written to", "error: *const Error) -> i32", "error: *mut Error) -> i32",
+         "goccia_error_line"),
         ("a line it cannot read", "pub type Engine = u64;", "pub type Engine = u64;\nstatic mut X: u8 = 0;",
          "cannot read this"),
     ],
@@ -269,6 +286,16 @@ BREAKS = {
         ("another constant", "Thrown = 16", "Thrown = 17", "GOCCIA_THROWN"),
         ("a smaller struct", "private ulong privateA", "private uint privateA", "goccia_value"),
         ("a callback with less", "in Value reason, out nint error", "in Value reason", "goccia_rejection"),
+        ("an array whose length .NET does not learn", "[MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 4)] ", "",
+         "how long this array is"),
+        ("an array with another one's length", "SizeParamIndex = 4", "SizeParamIndex = 0", "how long this array is"),
+        ("a number that .NET converts", "nuint sourceLength, int kind",
+         "nuint sourceLength, [MarshalAs(UnmanagedType.I1)] int kind", "MarshalAs"),
+        ("a result that is only read", "out Value result, out nint error);\n\n    [DllImport(Library, CallingConvention = "
+         "CallingConvention.Cdecl)]\n    public static extern int goccia_pending_state", "in Value result, out nint "
+         "error);\n\n    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]\n    public static extern int "
+         "goccia_pending_state", "goccia_run"),
+        ("an argument that is written to", "in Value reason", "out Value reason", "goccia_rejection"),
         ("a line it cannot read", "public const int Ok = 0;", "public const int Ok = 0;\npublic static byte x;",
          "cannot read this"),
     ],

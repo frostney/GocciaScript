@@ -18,6 +18,31 @@ proc runOnce() =
   checkout(proc (line: string) = printed.add line & "\n")
   doAssert printed == $expected, printed
 
+proc goccia_held_count(engine: Engine, count: ptr int64, error: ptr ptr Error): Status {.importc, header: "goccia.h",
+                       cdecl, raises: [], gcsafe.}
+
+proc useValues(script: Script) =
+  discard script.run("functions.js", "globalThis.same = (x) => x; globalThis.later = async (x) => x")
+  script.define "other", proc (engine: Engine, arguments: openArray[Value]): float = 1
+  let list = script.json("[1, 2]")
+  doAssert script.text(script.call("same", list)) == "1,2"
+  doAssert script.text(script.settled(script.call("later", list))) == "1,2"
+  doAssertRaises(ScriptError): discard script.run("error.js", "throw {}")
+
+proc held(script: Script): float = script.number(script.run("held.js", "held()"))
+
+proc valuesLetGoOf() =
+  ## An engine takes its values along when it ends, so one that this program does not let go of shows only before that.
+  ## Nim lets go of what a procedure made when the procedure ends.
+  let script = newScript()
+  script.define "held", proc (engine: Engine, arguments: openArray[Value]): float =
+    var count: int64
+    doAssert goccia_held_count(engine, addr count, nil) == GOCCIA_OK
+    float(count)
+  let before = script.held
+  script.useValues()
+  doAssert script.held == before, "values are still held"
+
 proc readMuch() =
   ## Reads a text and an error of 1 MB each: one that is not freed shows.
   let script = newScript()
@@ -46,21 +71,25 @@ proc expectSteady(what: string, first, rounds: int, round: proc ()) =
   doAssert false, what & " left memory behind"
 
 proc defineFailing(script: Script, alive: ptr int) =
-  let counted = new Counted
+  let
+    counted = new Counted
+    listening = new Counted
   counted.alive = alive
+  listening.alive = alive
+  script.onUnhandledRejection proc (engine: Engine, reason: Value) = doAssert listening.alive != nil
   script.define "fail", proc (engine: Engine, arguments: openArray[Value]): float =
-    doAssert counted.alive[] == 1
+    doAssert counted.alive[] == 2
     let nothing: seq[float] = @[]
     nothing[arguments.len] # an IndexDefect
 
 proc exceptionInACallback() =
-  var alive = 1
+  var alive = 2
   block:
     let script = newScript()
     script.defineFailing(addr alive)
     let text = script.run("fail.js", "try { fail(1) } catch (error) { String(error) }")
     doAssert script.text(text).startsWith("TypeError: index out of bounds"), script.text(text)
-  doAssert alive == 0, "the closure outlived its engine"
+  doAssert alive == 0, "a closure outlived its engine"
 
 proc onAThread() {.thread.} = runOnce()
 
@@ -68,6 +97,7 @@ let text = readFile(paramStr(1))
 expected = cast[cstring](allocShared0(text.len + 1))
 copyMem(expected, text.cstring, text.len)
 exceptionInACallback()
+valuesLetGoOf()
 expectSteady("Nim: engines one after another", 40, 200, proc () = runOnce())
 expectSteady("Nim: long texts and errors", 10, 40, proc () = readMuch())
 expectSteady("Nim: engines on threads that end, 4 at a time", 10, 60, proc () =

@@ -44,20 +44,34 @@ static void check(goccia_status status, goccia_error **error) {
 static goccia_status GOCCIA_CALL price(goccia_engine engine, void *data, const goccia_value *self,
                                        const goccia_value *arguments, size_t count, goccia_value *result,
                                        goccia_error **error) {
+  static const char UNKNOWN[] = "no price for ";
   const struct product *product = data;
-  char *name, message[100];
+  char *name, *message;
+  size_t length;
   goccia_status status;
   (void)self;
   if (count == 0)
     return goccia_throw_error(engine, "TypeError", GOCCIA_NUL_TERMINATED, "price needs a name", GOCCIA_NUL_TERMINATED,
                               error);
-  status = goccia_to_text(engine, arguments[0], &name, NULL, error);
+  status = goccia_to_text(engine, arguments[0], &name, &length, error);
   if (status != GOCCIA_OK) return status;
-  while (product->name && strcmp(product->name, name) != 0) product++;
-  snprintf(message, sizeof message, "no price for %s", name);
+  /* the script's text can contain a NUL, so its length counts */
+  while (product->name && (strlen(product->name) != length || memcmp(product->name, name, length) != 0)) product++;
+  if (product->name) {
+    goccia_free(name);
+    return goccia_new_number(engine, product->price, result, error);
+  }
+  message = malloc(sizeof UNKNOWN + length);
+  if (message) {
+    memcpy(message, UNKNOWN, sizeof UNKNOWN - 1);
+    memcpy(message + sizeof UNKNOWN - 1, name, length);
+    status = goccia_throw_error(engine, "TypeError", GOCCIA_NUL_TERMINATED, message, sizeof UNKNOWN - 1 + length, error);
+  } else {
+    status = GOCCIA_OUT_OF_MEMORY;
+  }
+  free(message);
   goccia_free(name);
-  if (product->name) return goccia_new_number(engine, product->price, result, error);
-  return goccia_throw_error(engine, "TypeError", GOCCIA_NUL_TERMINATED, message, GOCCIA_NUL_TERMINATED, error);
+  return status;
 }
 
 /* a promise was rejected, and nothing in the script handles it. Without this callback nobody would know */

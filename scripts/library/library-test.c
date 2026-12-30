@@ -978,10 +978,14 @@ static void expect_property(goccia_engine engine, goccia_value object, const cha
 static void expect_json(goccia_engine engine, goccia_value value, const char *wanted) {
   char *json;
   size_t length;
-  WORKS(goccia_to_json, engine, value, &json, &length);
-  if (!wanted ? json != NULL || length : !json || strcmp(json, wanted) || length != strlen(wanted))
-    fail("expected JSON %s and got %s", wanted ? wanted : "NULL", json ? json : "NULL");
-  lib.goccia_free(json);
+  int asked;
+  for (asked = 0; asked < 2; asked++) {
+    WORKS(goccia_to_json, engine, value, &json, asked ? &length : NULL);
+    if (!wanted ? json != NULL : !json || strcmp(json, wanted))
+      fail("expected JSON %s and got %s", wanted ? wanted : "NULL", json ? json : "NULL");
+    if (asked && length != (wanted ? strlen(wanted) : 0)) fail("%lu bytes of JSON %s", (unsigned long)length, wanted);
+    lib.goccia_free(json);
+  }
 }
 
 static goccia_value text_value(goccia_engine engine, const char *text) {
@@ -1028,6 +1032,9 @@ static void values_made_and_read(void) {
   WORKS(goccia_new_bigint_text, engine, SIZED("0x123456789abcdef0123456789"), &value);
   WORKS(goccia_to_bigint_text, engine, value, &digits, &length);
   if (strcmp(digits, "90144042682896311822508713865") || length != strlen(digits)) fail("a BigInt's digits are %s", digits);
+  lib.goccia_free(digits);
+  WORKS(goccia_to_bigint_text, engine, value, &digits, NULL);
+  if (strcmp(digits, "90144042682896311822508713865")) fail("without a length a BigInt's digits are %s", digits);
   lib.goccia_free(digits);
   WORKS(goccia_to_int64, engine, value, &number);
   if ((uint64_t)number != 0xabcdef0123456789ull)
