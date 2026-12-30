@@ -8,6 +8,7 @@ export class Html {
 }
 
 const ENTITIES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
+const NEEDS_TRUE = /^aria-|^draggable$/; // For these, true is a word. For others, such as hidden, the name is enough.
 const NO_CONTENT = ["meta", "link", "img", "br", "hr"];
 
 // Text is escaped, and HTML made here stays as it is.
@@ -25,7 +26,7 @@ export const jsx = (tag, { children, ...attributes }) => {
 
   const written = Object.entries(attributes)
     .filter(([, value]) => ![false, null, undefined].includes(value))
-    .map(([name, value]) => ` ${name}="${toHtml(value)}"`)
+    .map(([name, value]) => ` ${name}="${toHtml(NEEDS_TRUE.test(name) ? String(value) : value)}"`)
     .join("");
   const rest = NO_CONTENT.includes(tag) ? "" : `${toHtml(children)}</${tag}>`;
   return new Html(`<${tag}${written}>${rest}`);

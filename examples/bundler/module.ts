@@ -96,7 +96,7 @@ export const readModule = (file: string, text: string) => {
       module.exports.set("default", { local: isNamed ? declaration.id.name : "default" });
       if (isNamed) addDeclaration(declaration);
       else {
-        const value = { start: node.start + "export default".length, end: node.end };
+        const value = { start: node.start + source.slice(node.start).match(/^export\s+default/)[0].length, end: node.end };
         add(value, isPure(declaration), null, source[node.end - 1] === ";" ? "" : ";").push("default");
       }
     } else if (type.endsWith("Declaration")) {

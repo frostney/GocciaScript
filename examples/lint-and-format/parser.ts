@@ -40,6 +40,8 @@ const tokensOf = (text: string, tree) => {
   const typesEnd = new Set(); // Where <…> ends, since the >> of Map<string, Set<string>> is two tokens.
   visit(tree, ({ type, range, typeArguments, expression, argument }, parent) => {
     if (type === "Identifier" && parent.type !== "MetaProperty") names.add(range[0]);
+    const word = parent?.type === "MemberExpression" ? text.slice(...range) : "";
+    if (KEYWORDS.has(word) || word === "await") parts.push({ range, jsx: false }); // box.new / b is no RegExp.
     if (type.startsWith("TSTypeParameter")) typesEnd.add(range[1]);
     const isInJsx = /^JSX(?!ExpressionContainer|Spread)/.test(parent?.type);
     if ((type === "JSXElement" || type === "JSXFragment") && !isInJsx) parts.push({ range, jsx: true });
@@ -48,7 +50,7 @@ const tokensOf = (text: string, tree) => {
       parts.push({ range: expression.range, jsx: false });
     }
     if (type === "JSXSpreadAttribute") parts.push({ range: argument.range, jsx: false });
-    if (type === "TSNonNullExpression") parts.push({ range: [range[1] - 1, range[1]], jsx: false }); // a! / b is no RegExp.
+    if (type === "TSNonNullExpression") parts.push({ range: [range[1] - 1, range[1]], jsx: false }); // Nor is a! / b.
   });
 
   const tokens = [];
@@ -74,7 +76,7 @@ const tokensOf = (text: string, tree) => {
       const name = type === "PrivateIdentifier" ? value.slice(1) : text.slice(start, end);
       tokens.push({ type: typeOf(type, value, start), value: name, range: [start, end] });
     }
-    rest = `${rest.slice(0, from)}]${" ".repeat(to - from - 1)}${rest.slice(to)}`;
+    rest = `${rest.slice(0, from)}${"]".padEnd(to - from)}${rest.slice(to)}`;
   }
 
   const lines = [0, ...text.matchAll(/\r\n|[\n\r\u2028\u2029]/g).map((found) => found.index + found[0].length)];

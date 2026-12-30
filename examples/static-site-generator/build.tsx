@@ -7,6 +7,8 @@ import { title as siteTitle } from "./site.toml";
 
 const { compile } = await npm("@mdx-js/mdx@3?bundle&target=deno");
 
+const isDay = (date) => /^\d{4}-\d\d-\d\d$/.test(date) && !Number.isNaN(Date.parse(date));
+
 const readPost = async (path: string) => {
   const module = `${path}.js`;
   const options = { jsxImportSource: "..", elementAttributeNameCase: "html" };
@@ -16,7 +18,7 @@ const readPost = async (path: string) => {
   fs.writeFileSync(module, String(value));
   const { default: Content, title, date } = await import(module);
   fs.rmSync(module);
-  if (!title || Number.isNaN(Date.parse(date))) throw new Error(`${path} has to export a title and a date`);
+  if (!title || !isDay(date)) throw new Error(`${path} has to export a title, and a date such as "2026-12-24"`);
   return { Content, title, date, file: path.split("/").pop().replace(".mdx", ".html") };
 };
 
