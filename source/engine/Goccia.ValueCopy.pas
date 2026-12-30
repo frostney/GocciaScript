@@ -61,7 +61,8 @@ type
     procedure PutText(const AText: UnicodeString);
     { a string's form }
     procedure PutStringText(const AText: UnicodeString);
-    { AValue's form. False with an exception pending: what a getter threw, a refusal above, or the run's limit }
+    { AValue's form. False with an exception pending: what a getter threw, a refusal above, the run's limit, or a
+      RangeError where the native stack is too low for the value's levels }
     function Put(AValue: TValue): Boolean;
     { the head of an array's form, whose ACount elements the caller puts next }
     function PutArrayHead(ACount: Integer): Boolean;
@@ -414,13 +415,15 @@ begin
         Refused := 'a cycle';
     if (Refused = '') and (ADepth > MAX_COPY_DEPTH) then
       Refused := 'a value nested too deeply';
+    if (Refused = '') and (ObjOf(AValue)^.OKind <> okArray) then
+      Refused := UncopiedKind(AValue);
     { the value has a copy, and this is no place to make it: never undefined in its stead }
     if (Refused = '') and NativeStackLow then
       Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
     if (Refused = '') and (ObjOf(AValue)^.OKind = okArray) then
       Exit(PutArray(AValue, ADepth, APath));
-  end;
-  if Refused = '' then
+  end
+  else
     Refused := UncopiedKind(AValue);
   if Refused = '' then
     Exit(PutObject(AValue, ADepth, APath));

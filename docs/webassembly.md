@@ -76,15 +76,16 @@ The module runs without threads, sockets or FFI:
   A nested sandbox run (`runScript`, the shell's `goccia`) works as elsewhere, on the module's one thread.
 - Intl has locale data only when the module links ICU and its host offers ICU's data ([ICU](#icu)); FFI refuses, and
   an OS error carries no code.
-- The host's call stack is all the native recursion has. A recursion through built-ins ends in a `RangeError`
-  after 300 nested calls, and one that re-enters the interpreter from a built-in (a callback) after 250; proxies
-  forward at most 800 deep, JSON nests at most 1,000 deep, `flat` 2,400, and source code 256 levels (with syntax
-  trees at most 1,536 tall). The levels of JSON, of `flat` and of a value copied to a host's function or out of a nested
-  sandbox run count toward the 300 calls (4 levels of JSON or a copy as one call, 8 of `flat`). So a getter that starts
-  such a built-in again ends in the `RangeError` too, and each call around one lowers how deep it goes: from about 50
-  callbacks on for JSON and copies, and from the first for `flat`. These were measured against V8's default WebAssembly
-  stack of 984 KB; other native recursion, a getter behind many proxies among it, has no limit of its own and can still
-  overflow the host's stack, which ends the module.
+- The host's call stack is all the native recursion has. A recursion through built-ins ends in a `RangeError` after
+  300 nested calls, and one that re-enters the interpreter from a built-in (a callback) after 250; proxies forward at
+  most 800 deep, JSON nests at most 1,000 deep, `flat` 2,400, and source code 256 levels (with syntax trees at most
+  1,536 tall). The levels of JSON, of `flat` and of a value copied to a host's function or out of a nested sandbox run
+  count toward the 300 calls (4 levels of JSON or a copy as one call, 8 of `flat`). So a getter that starts such a
+  built-in again ends in the `RangeError` too, and each call around one lowers how deep it goes: from about 50
+  callbacks on for JSON and copies, and from the first for `flat`. A callback at the bottom of such a value (a getter,
+  a reviver) needs room for 50 calls more. These were measured against V8's default WebAssembly stack of 984 KB; other
+  native recursion, a getter behind many proxies among it, has no limit of its own and can still overflow the host's
+  stack, which ends the module.
 - Linear memory has no lazy virtual mappings, so the default nursery is 1 MiB (`EngineNurseryBytes`), the temp root
   stack (`TempRoots`), gray stack, remembered list, and chunked call-frame stack (`FrameChunks`) start small and grow
   on demand up to their full limits, and the value stack (`VStack`) uses `GetMem` instead of `AllocMem` so WebAssembly's
@@ -271,7 +272,7 @@ branches on `WASI`.
 | `GOCCIA_NO_SOCKETS` | socket API | a network request goes to the host's fetch device, or fails before it connects without one; URL and host checks still run. lwpt's HTTP client has a define of its own for this, `HTTPCLIENT_NO_SOCKETS`, which the WebAssembly entries in `lwpt.toml` pass |
 | `GOCCIA_NO_DYNAMIC_LIBRARIES` | shared libraries | FFI libraries are not found; ICU is there only when linked in (`GOCCIA_STATIC_ICU`, [ICU](#icu)) |
 | `GOCCIA_NO_THREADS` | threads (only `wasm32-wasip1threads` has them) | `Goccia.ThreadLaunch` runs a thread's work on the caller's thread; the deadline is polled from the instruction counter |
-| `GOCCIA_HIDDEN_CALL_STACK` | call stack in linear memory | the native stack guard counts nested calls (`NATIVE_DEPTH_MAX` in `Goccia.Core`) instead of reading addresses |
+| `GOCCIA_HIDDEN_CALL_STACK` | call stack in linear memory | the native stack guard counts nested calls and the levels of the values that natives walk (`NATIVE_DEPTH_MAX` in `Goccia.Core`) instead of reading addresses |
 
 The clocks read WASI's `clock_time_get` to the nanosecond (`Goccia.TimingUtils`).
 
