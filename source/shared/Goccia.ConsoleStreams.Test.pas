@@ -25,6 +25,8 @@ type
     procedure TestSerializeIsIdempotent;
     procedure TestHandlesShareAFile;
     procedure TestUnopenedStreamsDropTheLine;
+    procedure TestAReaderThatHasGoneIsNoError;
+    procedure TestAFailedWriteIsReportedAtTheEnd;
     procedure TestUTF8WritesIgnoreTheFileCodePage;
     {$IFDEF LINUX}
     procedure TestThreadsLoseNoLineOnAMemfd;
@@ -117,6 +119,155 @@ begin
     Expect<Boolean>(Thread.FatalException = nil).ToBe(True);
   finally
     Thread.Free;
+  end;
+end;
+
+type
+  { Points the standard streams of its thread at FOutput and FError, writes FConsoleLines console lines and FLines of
+    its own to each with I/O checks on, and answers what a program that ends with 0 ends with }
+  TStreamWriterThread = class(TThread)
+  private
+    FOutput, FError: THandle;
+    FConsoleLines, FLines: Integer;
+    FReachedTheEnd: Boolean;
+    FStreamFailure: Boolean;
+    FExitCode: Integer;
+  protected
+    procedure Execute; override;
+  end;
+
+procedure TStreamWriterThread.Execute;
+var
+  I: Integer;
+begin
+  TextRec(Output).Handle := FOutput;
+  TextRec(ErrOutput).Handle := FError;
+  SerializeStandardStreams;
+  try
+    for I := 1 to FConsoleLines do
+    begin
+      WriteConsoleLine(False, UnicodeString(StringOfChar('x', LONG_LINE_PADDING)));
+      WriteConsoleLine(True, UnicodeString(StringOfChar('x', LONG_LINE_PADDING)));
+    end;
+    for I := 1 to FLines do
+    begin
+      WriteLn(Output, StringOfChar('x', LONG_LINE_PADDING));
+      Flush(Output);
+      WriteLn(ErrOutput, StringOfChar('x', LONG_LINE_PADDING));
+      Flush(ErrOutput);
+    end;
+    FReachedTheEnd := True;
+  except
+    on E: Exception do
+      FStreamFailure := IsStandardStreamFailure(E);
+  end;
+  FExitCode := StandardStreamsExitCode(0);
+end;
+
+procedure RunStreamWriter(const AOutput, AError: THandle; const AConsoleLines, ALines: Integer;
+  out AReachedTheEnd, AStreamFailure: Boolean; out AExitCode: Integer);
+var
+  Thread: TStreamWriterThread;
+begin
+  Thread := TStreamWriterThread.Create(True);
+  try
+    Thread.FOutput := AOutput;
+    Thread.FError := AError;
+    Thread.FConsoleLines := AConsoleLines;
+    Thread.FLines := ALines;
+    Thread.Start;
+    Thread.WaitFor;
+    AReachedTheEnd := Thread.FReachedTheEnd;
+    AStreamFailure := Thread.FStreamFailure;
+    AExitCode := Thread.FExitCode;
+  finally
+    Thread.Free;
+  end;
+end;
+
+{ the writing end of a pipe whose reading end is closed }
+function PipeWithoutReader: THandle;
+var
+  {$IFDEF UNIX}
+  Ends: TFilDes;
+  {$ELSE}
+  Reader: THandle;
+  {$ENDIF}
+begin
+  {$IFDEF UNIX}
+  FpPipe(Ends);
+  FpClose(Ends[0]);
+  Result := THandle(Ends[1]);
+  {$ELSE}
+  CreatePipe(Reader, Result, nil, 0);
+  CloseHandle(Reader);
+  {$ENDIF}
+end;
+
+{ with SIGPIPE ignored, as a shell's `trap '' PIPE` and GitHub's runners leave it to their children }
+procedure TConsoleStreamsTests.TestAReaderThatHasGoneIsNoError;
+var
+  Pipe: THandle;
+  ReachedTheEnd, StreamFailure: Boolean;
+  Code: Integer;
+  {$IFDEF UNIX}
+  Before: SignalHandler;
+  {$ENDIF}
+begin
+  Pipe := PipeWithoutReader;
+  {$IFDEF UNIX}
+  Before := FpSignal(SIGPIPE, SignalHandler(SIG_IGN));
+  {$ENDIF}
+  try
+    RunStreamWriter(Pipe, Pipe, 1, 2, ReachedTheEnd, StreamFailure, Code);
+  finally
+    {$IFDEF UNIX}
+    FpSignal(SIGPIPE, Before);
+    {$ENDIF}
+    FileClose(Pipe);
+  end;
+  Expect<Boolean>(ReachedTheEnd).ToBe(True);
+  Expect<Integer>(Code).ToBe(0);
+end;
+
+{ A handle open for reading stands for the disk that is full: the system refuses every write to it. A console line
+  that is lost is no failure of the program, and the program's own write is. The last test here: the failure stays for
+  the rest of the process. }
+procedure TConsoleStreamsTests.TestAFailedWriteIsReportedAtTheEnd;
+var
+  EmptyPath, ErrorsPath: string;
+  ReadOnly, Written: THandle;
+  ReachedTheEnd, StreamFailure: Boolean;
+  Code: Integer;
+  Report: TStringList;
+begin
+  Report := TStringList.Create;
+  EmptyPath := UniqueTempFileName('goccia-console-streams-');
+  FileClose(FileCreate(EmptyPath));
+  ReadOnly := FileOpen(EmptyPath, fmOpenRead or fmShareDenyNone);
+  ErrorsPath := UniqueTempFileName('goccia-console-streams-');
+  Written := FileCreate(ErrorsPath);
+  try
+    try
+      RunStreamWriter(ReadOnly, ReadOnly, 1, 0, ReachedTheEnd, StreamFailure, Code);
+      Expect<Boolean>(ReachedTheEnd).ToBe(True);
+      Expect<Integer>(Code).ToBe(0);
+      RunStreamWriter(ReadOnly, Written, 0, 1, ReachedTheEnd, StreamFailure, Code);
+      Expect<Boolean>(ReachedTheEnd).ToBe(False);
+      Expect<Boolean>(StreamFailure).ToBe(True);
+      Expect<Integer>(Code).ToBe(1);
+    finally
+      FileClose(Written);
+      FileClose(ReadOnly);
+    end;
+    Report.LoadFromFile(ErrorsPath);
+    Expect<Integer>(Report.Count).ToBe(1);
+    Expect<Boolean>(Pos('Error: cannot write to standard output: ', Report[0]) = 1).ToBe(True);
+    Expect<Boolean>(Pos('Disk Full', Report[0]) = 0).ToBe(True);
+  finally
+    Report.Free;
+    DeleteFile(ErrorsPath);
+    DeleteFile(EmptyPath);
   end;
 end;
 
@@ -290,6 +441,8 @@ begin
   {$IFDEF LINUX}
   Test('Threads writing one memfd through every standard output record lose no line', TestThreadsLoseNoLineOnAMemfd);
   {$ENDIF}
+  Test('A write to a pipe whose reader has gone is no error', TestAReaderThatHasGoneIsNoError);
+  Test('A failed write of the program''s own is reported as it ends', TestAFailedWriteIsReportedAtTheEnd);
 end;
 
 begin

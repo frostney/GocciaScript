@@ -21,6 +21,7 @@ uses
 
   CLI.Options,
   CLI.Units,
+  Goccia.ConsoleStreams,
   Goccia.FileUtils,
   Goccia.ProcessEncoding,
   Goccia.TextSemantics,
@@ -290,7 +291,7 @@ begin
     if Arg = '--help' then
     begin
       PrintUsage(Output);
-      Halt(0);
+      Halt(StandardStreamsExitCode(0));
     end
     else if Arg = '--compat-label' then
       AOptions.LabelStatementsEnabled := True
@@ -593,7 +594,7 @@ begin
   except
     on E: TCLIUsageError do
     begin
-      WriteLn(ErrOutput, 'Error: ', E.Message);
+      WriteErrorLine(E);
       ExitCode := EXIT_CODE_USAGE;
     end;
     on E: Exception do
@@ -604,8 +605,10 @@ begin
           AbortOnEngineFault(Options.FileName, E)
         else
           AbortOnEngineFault(BARE_PROGRAM_NAME, E);
-      WriteLn(ErrOutput, 'Error: ', E.Message);
+      WriteErrorLine(E);
       ExitCode := 1;
     end;
   end;
+  { a standard stream that could not be written fails the run (Goccia.ConsoleStreams) }
+  ExitCode := StandardStreamsExitCode(ExitCode);
 end.

@@ -625,7 +625,7 @@ begin
     if (Argument = '--help') or (Argument = '-h') then
     begin
       PrintUsage;
-      Halt(0);
+      Halt(StandardStreamsExitCode(0));
     end
     else if (Argument = '--verbose') or (Argument = '-v') then
       FOptions.Verbose := True
@@ -2388,12 +2388,12 @@ begin
           and exits 1. }
         on E: TCLIUsageError do
         begin
-          WriteLn(ErrOutput, 'Error: ', E.Message);
+          WriteErrorLine(E);
           ExitCode := EXIT_CODE_USAGE;
         end;
         on E: TParseError do
         begin
-          WriteLn(ErrOutput, 'Error: ', E.Message);
+          WriteErrorLine(E);
           ExitCode := 1;
         end;
         on E: Exception do
@@ -2401,7 +2401,7 @@ begin
           { a fault outside every case's run (a case's own is graded as its crash outcome): ADR 0201 }
           if IsEngineFault(E) then
             AbortOnEngineFault('GocciaTest262Runner', E);
-          WriteLn(ErrOutput, 'Error: ', E.Message);
+          WriteErrorLine(E);
           ExitCode := 1;
         end;
       end;
@@ -2416,4 +2416,6 @@ begin
       raise;
     end;
   end;
+  { a standard stream that could not be written fails the run (Goccia.ConsoleStreams) }
+  ExitCode := StandardStreamsExitCode(ExitCode);
 end.

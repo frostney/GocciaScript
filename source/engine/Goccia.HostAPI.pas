@@ -3844,8 +3844,8 @@ begin
   if ShadowWarned = nil then ShadowWarned := TStringList.Create;
   if ShadowWarned.IndexOf(Key) >= 0 then Exit;
   ShadowWarned.Add(Key);
-  WriteLn(ErrOutput, 'Warning: virtual module "', UTF8Encode(Key), '" shadows module "',
-    UTF8Encode(StackSourceForDisplay(Path)), '".');
+  { never an error of the engine's: in the library, standard error is the host program's }
+  WriteConsoleLine(True, 'Warning: virtual module "' + Key + '" shadows module "' + StackSourceForDisplay(Path) + '".');
 end;
 
 const

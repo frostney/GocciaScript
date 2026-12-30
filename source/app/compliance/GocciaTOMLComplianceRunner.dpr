@@ -20,6 +20,7 @@ uses
   Goccia.TextFiles,
   Goccia.TOML,
 
+  Goccia.ConsoleStreams,
   Goccia.FileUtils,
   Goccia.ProcessEncoding,
   Goccia.StringBuffer,
@@ -536,27 +537,27 @@ end;
 begin
   if HasCommandLineFlag('worker') then
     RunWorker
-  else if HasCommandLineFlag('help') then
-  begin
-    PrintUsage;
-    ExitCode := 0;
-  end
   else
   begin
     try
       {$IFDEF GOCCIA_FAULT_INJECTION}
       InjectFaultAt('startup');
       {$ENDIF}
-      ExitCode := RunCoordinator;
+      if HasCommandLineFlag('help') then
+        PrintUsage
+      else
+        ExitCode := RunCoordinator;
     except
       on E: Exception do
       begin
         { each case runs in a worker process of its own; a fault in the coordinator itself ends the run (ADR 0201) }
         if IsEngineFault(E) then
           AbortOnEngineFault('GocciaTOMLComplianceRunner', E);
-        WriteLn('Error: ', E.Message);
+        WriteErrorLine(E);
         ExitCode := 2;
       end;
     end;
   end;
+  { a standard stream that could not be written fails the run (Goccia.ConsoleStreams) }
+  ExitCode := StandardStreamsExitCode(ExitCode);
 end.

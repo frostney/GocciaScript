@@ -11,13 +11,22 @@
   child for its piped output, takes both writes at one offset, and the second
   overwrites the first (#2352). Standard output and standard error have a
   lock each, one for both when they are the same file, so a writer blocked
-  on a full stdout does not hold up stderr. }
+  on a full stdout does not hold up stderr.
+
+  The same place says what a failed write means. A reader that has gone wants
+  no more output: the write counts as done, whatever the program was writing,
+  so it goes on and ends as it would have. Any other failure is remembered
+  for the program's end (StandardStreamsExitCode); the RTL gives each the
+  text "Disk Full". }
 
 unit Goccia.ConsoleStreams;
 
 {$I Goccia.inc}
 
 interface
+
+uses
+  SysUtils;
 
 { True for the console methods whose lines go to standard error. }
 function ConsoleMethodWritesToStderr(const AMethod: string): Boolean;
@@ -49,6 +58,21 @@ procedure WriteUTF8Line(var F: Text; const AText: UnicodeString);
   nothing. }
 procedure SerializeStandardStreams;
 
+{ True when AException is a failed write of a standard stream. Its text is the RTL's "Disk Full", whatever failed, so
+  the program leaves its report to StandardStreamsExitCode. }
+function IsStandardStreamFailure(const AException: Exception): Boolean;
+
+{ Tells what ended the program, as `Error: <its message>` on standard error, unless IsStandardStreamFailure. Never
+  raises, so it is safe in a program's last exception handler, where a second failed write would end the program with
+  the RTL's own report. }
+procedure WriteErrorLine(const AException: Exception);
+
+{ The last step of a program that would end with AExitCode: writes out what the calling thread still holds for its
+  standard streams, which the RTL would do as the process ends, without a word about a failure. When a write of one has
+  failed on any thread, other than because its reader had gone, says so on standard error and answers 1 in place of 0.
+  A console line's own failure doesn't count. Never raises. }
+function StandardStreamsExitCode(const AExitCode: Integer): Integer;
+
 { True when AFirst and ASecond are one open file, as standard output and standard error are after 2>&1: the same
   device and inode on Unix; on Windows the same handle, or the same kernel object (CompareObjectHandles, where the
   system has it) }
@@ -59,7 +83,6 @@ implementation
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
   {$IFDEF MSWINDOWS}Windows,{$ENDIF}
-  SysUtils,
 
   { initialized first: on Windows it replaces the main thread's write functions for a console, which
     SerializeStandardStreams then wraps }
@@ -72,10 +95,20 @@ type
   PTextFunc = ^TTextFunc;
 
 const
+  { fd_write's EPIPE, WASI preview 1's errno `pipe` }
+  WASI_ERRNO_PIPE = 64;
   { where a serialized text file keeps, in its UserData, the write function it had and its stream's lock: past the
     console writer Goccia.ConsoleOutput keeps at the start }
   SAVED_WRITE_OFFSET = 17;
   SAVED_LOCK_OFFSET = SAVED_WRITE_OFFSET + SizeOf(CodePointer);
+  { a failed write for which the system named no error, as one that took a part of the bytes }
+  UNNAMED_ERROR = -1;
+
+type
+  TStandardStream = (ssOutput, ssError);
+
+const
+  STREAM_NAMES: array[TStandardStream] of string = ('standard output', 'standard error');
 
 var
   { recursive, so a whole line can hold its stream's lock while each flush in it takes it again; never freed, since
@@ -83,6 +116,62 @@ var
   GOutputLock, GErrorLock: TRTLCriticalSection;
   { standard error's lock: standard output's when the two are the same file }
   GErrorLockOf: PRTLCriticalSection;
+  { the system's error for the last write of each stream that failed, 0 for none; under the stream's lock }
+  GFailure: array[TStandardStream] of Integer;
+
+function StreamOf(var ATextRec: TextRec): TStandardStream;
+begin
+  if (@ATextRec = @TextRec(ErrOutput)) or (@ATextRec = @TextRec(StdErr)) then
+    Result := ssError
+  else
+    Result := ssOutput;
+end;
+
+{ A write that takes a part of the bytes leaves the last error as it was, so it is cleared before each }
+procedure ClearLastOSError;
+begin
+  {$IF DEFINED(UNIX)}
+  fpSetErrNo(0);
+  {$ELSEIF DEFINED(MSWINDOWS)}
+  SetLastError(0);
+  {$IFEND}
+end;
+
+{ True for the errors of a write to a pipe or socket whose other end is closed. A socket whose peer left with bytes
+  unread answers "connection reset" once; Bun gives a child sockets for its piped output. }
+function ReaderHasGone(const AError: Integer): Boolean;
+begin
+  {$IF DEFINED(UNIX)}
+  Result := (AError = ESysEPIPE) or (AError = ESysECONNRESET);
+  {$ELSEIF DEFINED(MSWINDOWS)}
+  Result := (AError = ERROR_NO_DATA) or (AError = ERROR_BROKEN_PIPE) or (AError = ERROR_PIPE_NOT_CONNECTED);
+  {$ELSEIF DEFINED(WASI)}
+  Result := AError = WASI_ERRNO_PIPE;
+  {$ELSE}
+  Result := False;
+  {$IFEND}
+end;
+
+{ Calls the write function that ATextRec had, under its stream's lock }
+procedure WriteThrough(var ATextRec: TextRec);
+var
+  Error: Integer;
+begin
+  ClearLastOSError;
+  PTextFunc(@ATextRec.UserData[SAVED_WRITE_OFFSET])^(ATextRec);
+  if InOutRes = 0 then
+    Exit;
+  Error := GetLastOSError;
+  if ReaderHasGone(Error) then
+  begin
+    ATextRec.BufPos := 0;
+    InOutRes := 0;
+  end
+  else if Error <> 0 then
+    GFailure[StreamOf(ATextRec)] := Error
+  else
+    GFailure[StreamOf(ATextRec)] := UNNAMED_ERROR;
+end;
 
 function LockOf(var ATextRec: TextRec): PRTLCriticalSection;
 begin
@@ -103,7 +192,7 @@ begin
   Lock := LockOf(ATextRec);
   EnterCriticalSection(Lock^);
   try
-    PTextFunc(@ATextRec.UserData[SAVED_WRITE_OFFSET])^(ATextRec);
+    WriteThrough(ATextRec);
   finally
     LeaveCriticalSection(Lock^);
   end;
@@ -189,12 +278,25 @@ begin
     (AMethod = 'assert') or (AMethod = 'trace');
 end;
 
-{ Drops what a failed write left in F's buffer: the RTL keeps the unwritten
-  tail of a line whose write failed, and would write it before the next line
-  or when the program ends, where nothing holds off the SIGPIPE it raises. }
-procedure DiscardUnwritten(var F: Text);
+{ Writes ALine to F, AStream's text file, whose lock the caller holds. What F still holds is the program's own and goes
+  first: its failure counts (StandardStreamsExitCode), and the line's does not. The RTL can keep the unwritten tail of a
+  line whose write failed, and would write it before the next line or when the program ends, where nothing holds off
+  the SIGPIPE it raises: so it is dropped with the line. }
+procedure WriteWholeLine(var F: Text; const AStream: TStandardStream; const ALine: UnicodeString);
+var
+  Failure: Integer;
 begin
-  TextRec(F).BufPos := 0;
+  {$PUSH}{$I-}
+  Flush(F);
+  InOutRes := 0;
+  Failure := GFailure[AStream];
+  WriteLn(F, ALine);
+  Flush(F);
+  if InOutRes <> 0 then
+    TextRec(F).BufPos := 0;
+  InOutRes := 0;
+  GFailure[AStream] := Failure;
+  {$POP}
 end;
 
 procedure WriteConsoleLine(const AToStderr: Boolean; const ALine: UnicodeString);
@@ -211,21 +313,17 @@ begin
   {$ENDIF}
   BeginSigPipeGuard(Guard);
   try
-    {$I-}
     if AToStderr then
     begin
       { what this thread still holds for stdout goes first, under stdout's lock (LockedWrite) }
+      {$PUSH}{$I-}
       Flush(Output);
-      if InOutRes <> 0 then
-        DiscardUnwritten(Output);
       InOutRes := 0;
+      {$POP}
       { the streams' own locks, which SerializeStandardStreams gave them; a record not open for output has none }
       EnterCriticalSection(GErrorLockOf^);
       try
-        WriteLn(ErrOutput, ALine);
-        Flush(ErrOutput);
-        if InOutRes <> 0 then
-          DiscardUnwritten(ErrOutput);
+        WriteWholeLine(ErrOutput, ssError, ALine);
       finally
         LeaveCriticalSection(GErrorLockOf^);
       end;
@@ -234,16 +332,11 @@ begin
     begin
       EnterCriticalSection(GOutputLock);
       try
-        WriteLn(Output, ALine);
-        Flush(Output);
-        if InOutRes <> 0 then
-          DiscardUnwritten(Output);
+        WriteWholeLine(Output, ssOutput, ALine);
       finally
         LeaveCriticalSection(GOutputLock);
       end;
     end;
-    {$I+}
-    InOutRes := 0;
   finally
     { A long line goes out in several writes, and one that succeeds after a
       failed one clears the failure, so a SIGPIPE is looked for whatever the
@@ -255,6 +348,50 @@ begin
       ReleasePipeSignal(TextRec(ErrOutput).Handle, ErrHeld);
     {$ENDIF}
   end;
+end;
+
+function IsStandardStreamFailure(const AException: Exception): Boolean;
+begin
+  Result := (AException is EInOutError) and ((GFailure[ssOutput] <> 0) or (GFailure[ssError] <> 0));
+end;
+
+procedure WriteErrorLine(const AException: Exception);
+begin
+  if not IsStandardStreamFailure(AException) then
+    WriteConsoleLine(True, UnicodeString('Error: ' + AException.Message));
+end;
+
+function StandardStreamsExitCode(const AExitCode: Integer): Integer;
+var
+  Stream: TStandardStream;
+  Line: string;
+
+  procedure FlushQuietly(var F: Text);
+  begin
+    {$PUSH}{$I-}
+    Flush(F);
+    InOutRes := 0;
+    {$POP}
+  end;
+
+begin
+  Result := AExitCode;
+  SerializeStandardStreams;
+  InOutRes := 0;
+  FlushQuietly(Output);
+  FlushQuietly(StdOut);
+  FlushQuietly(ErrOutput);
+  FlushQuietly(StdErr);
+  for Stream := Low(TStandardStream) to High(TStandardStream) do
+    if GFailure[Stream] <> 0 then
+    begin
+      Line := 'Error: cannot write to ' + STREAM_NAMES[Stream];
+      if GFailure[Stream] <> UNNAMED_ERROR then
+        Line := Line + ': ' + Trim(SysErrorMessage(GFailure[Stream]));
+      WriteConsoleLine(True, UnicodeString(Line));
+      if Result = 0 then
+        Result := 1;
+    end;
 end;
 
 { The RTL writes a string to a text file as it is when the string's code page is the file's, and converts it to the

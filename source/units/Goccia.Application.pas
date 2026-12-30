@@ -13,6 +13,8 @@ type
   TGocciaApplication = class
   private
     FName: string;
+    { HandleError, and its line on standard error when it could not write }
+    procedure ReportError(const AException: Exception);
   protected
     procedure Execute; virtual; abstract;
     procedure HandleError(const AException: Exception); virtual;
@@ -34,6 +36,7 @@ implementation
 uses
   CLI.Options,
 
+  Goccia.ConsoleStreams,
   Goccia.EngineFault,
   Goccia.Error,
   {$IFDEF GOCCIA_FAULT_INJECTION}
@@ -59,6 +62,19 @@ begin
     WriteLn('Error: ', AException.Message);
 end;
 
+procedure TGocciaApplication.ReportError(const AException: Exception);
+begin
+  try
+    HandleError(AException);
+    Flush(Output);
+  except
+    { the stream it went to takes no more output: Run ends with that failure
+      too (StandardStreamsExitCode) }
+    on EInOutError do
+      WriteConsoleLine(True, UnicodeString('Error: ' + AException.Message));
+  end;
+end;
+
 class procedure TGocciaApplication.ProcessEnding(const AExitCode: LongInt);
 begin
 end;
@@ -79,7 +95,7 @@ begin
     { An unusable invocation: the command did no work (CLI conventions). }
     on E: TCLIUsageError do
     begin
-      WriteLn(ErrOutput, 'Error: ', E.Message);
+      WriteErrorLine(E);
       Result := EXIT_CODE_USAGE;
     end;
     on E: Exception do
@@ -88,10 +104,16 @@ begin
         main thread, outside any file (ADR 0201) }
       if IsEngineFault(E) then
         AbortOnEngineFault(FName, E);
-      HandleError(E);
+      { a failed write of a standard stream ended the work: reported below, by
+        its own cause }
+      if not IsStandardStreamFailure(E) then
+        ReportError(E);
       Result := 1;
     end;
   end;
+  { the script's or the tests' own failure is in the program's ExitCode }
+  if (StandardStreamsExitCode(Result) <> 0) and (ExitCode = 0) and (Result = 0) then
+    Result := 1;
 end;
 
 class function TGocciaApplication.RunApplication(
