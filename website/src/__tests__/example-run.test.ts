@@ -13,6 +13,7 @@ import {
   runCommands,
 } from "@/lib/example-run";
 import { downloadOf, EXAMPLE_PROGRAMS } from "@/lib/examples-page";
+import { MAX_OUTPUT_BYTES } from "@/lib/runner-protocol";
 import type { PageRunResult } from "@/lib/sandbox-engine";
 import { runWasmRequest } from "@/lib/wasm-runner";
 import type { SandboxRunRequest } from "@/lib/wasm-worker-protocol";
@@ -371,6 +372,17 @@ describe.skipIf(!WASM_MODULES_AVAILABLE)("in a page", () => {
     },
     60_000,
   );
+
+  test("a replay may print more than a run on the playground", async () => {
+    const program = `console.log("x".repeat(${2 * MAX_OUTPUT_BYTES}));`;
+    const printed = await replayOnce(
+      { runs: [{ command: "GocciaRunner long.ts", output: [] }] },
+      { "long.ts": program },
+      [],
+      execute,
+    );
+    expect(printed?.lines[0].text).toHaveLength(2 * MAX_OUTPUT_BYTES);
+  });
 
   /** An example's server, as the page runs it, perhaps with an edited file. */
   function start(id: string, edits: Files = {}) {
