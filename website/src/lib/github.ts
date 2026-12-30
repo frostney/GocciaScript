@@ -43,7 +43,7 @@ export function releaseHighlights(notes: string): string[] {
     .split(/^### Highlights[ \t]*$/m, 2);
   const [own] = highlights.split(/^#{1,3} /m, 1);
   return [...own.matchAll(/^#### (.+)$/gm)]
-    .map(([, heading]) => heading.replaceAll("`", "").trim())
+    .map(([, heading]) => heading.trim())
     .filter((heading) => !NOT_NEWS.test(heading));
 }
 

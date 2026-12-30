@@ -12,7 +12,7 @@ import {
   PanelFrame,
   PanelOutput,
 } from "@/components/code-panel";
-import { TextLink } from "@/components/page-section";
+import { Prose } from "@/components/page-section";
 import { useVisitorOs } from "@/components/visitor-system";
 import {
   CONTROLS,
@@ -112,13 +112,7 @@ export function SettingControls({ children }: { children: ReactNode }) {
       </VStack>
       <VStack gap={5}>
         <SettingPanel key={id} control={control} />
-        <HStack gap={5} wrap="wrap">
-          {control.links.map(({ href, label }) => (
-            <TextLink key={href} href={href}>
-              {label}
-            </TextLink>
-          ))}
-        </HStack>
+        <Prose>{control.more}</Prose>
       </VStack>
     </>
   );

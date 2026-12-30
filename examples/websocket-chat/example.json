@@ -1,6 +1,6 @@
 {
   "title": "WebSocket chat",
-  "text": "Open the page in two tabs and talk to yourself. The WebSocket protocol is one file on top of the web server's two. It needs --allow-ffi and has no HTTPS.",
+  "text": "Open the page in two tabs and talk to yourself. The WebSocket protocol is one file on top of the web server's two. It needs `--allow-ffi` and has no HTTPS.",
   "files": ["chat.ts", "websocket.ts", "sha1.ts", "http.ts", "tcp.ts", "page.html", "visitors.mjs", "goccia.json"],
   "page": {
     "note": "A browser has no sockets, so `tcp.page.ts` runs here in place of `tcp.ts`. Each time you send a message, the page starts the server again and gives it all the messages so far.",

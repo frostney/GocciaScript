@@ -41,7 +41,7 @@ Code that worked in 0.22.0 can behave differently.
 `.replaceAll("\n", "\r\n");
 const HIGHLIGHTS = [
   "GocciaScript as a dependency",
-  "Several engines on one thread",
+  "Several engines on one `thread`",
 ];
 
 test("a release's highlights are the headings its notes put first", () => {
@@ -67,7 +67,7 @@ test("the latest release has the version, the day and the notes from GitHub", as
   expect(release).toMatchObject({ tagName: "0.23.0", highlights: HIGHLIGHTS });
   const html = renderToStaticMarkup(<LatestRelease release={release} />);
   expect(html).toContain("Version 0.23.0, released on 28 December");
-  expect(html).toContain(
+  expect(html.replace(/<[^>]+>/g, "")).toContain(
     "New: GocciaScript as a dependency · Several engines on one thread",
   );
   expect(html).toContain('href="https://example.test/0.23.0"');

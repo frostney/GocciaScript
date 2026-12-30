@@ -7,7 +7,6 @@ import {
   MachineCommands,
 } from "@/components/example-workbench";
 import {
-  OptionText,
   PageSection,
   Prose,
   SectionHeading,
@@ -38,9 +37,7 @@ function ExampleProgram({
     <Section variant="page-split">
       <VStack gap={6}>
         <SectionHeading id={id}>{title}</SectionHeading>
-        <Prose>
-          <OptionText>{text}</OptionText>
-        </Prose>
+        <Prose>{text}</Prose>
         <MachineCommands example={example} />
         <TextLink href={sourceUrl}>{SOURCE_LABEL}</TextLink>
       </VStack>

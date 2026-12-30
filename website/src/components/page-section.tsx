@@ -5,6 +5,7 @@ import { Section } from "@astryxdesign/core/Section";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import type { ReactNode } from "react";
+import { InlineText, linkElement } from "@/components/inline-text";
 
 /** One part of a page: as wide as the window with 1160px of content, and a
  *  hairline above it. The first part of a page is its `top`. The look is the
@@ -59,25 +60,8 @@ export function SectionHeading({
   );
 }
 
-/** A text in which a line never ends between the hyphens and the name of a
- *  command-line option. */
-export function OptionText({ children }: { children: string }) {
-  return children.split(/(--[\w-]+)/).map((part, index) =>
-    // Every second part is an option. The theme's rule for code wraps, so the
-    // text inside it says that it does not.
-    index % 2 === 1 ? (
-      <Text key={index} type="code" color="inherit">
-        <Text type="inherit" textWrap="nowrap">
-          {part}
-        </Text>
-      </Text>
-    ) : (
-      part
-    ),
-  );
-}
-
-/** A paragraph of a page. */
+/** A paragraph of a page. A text in it is one of the site's texts, with its code
+ *  and its links. */
 export function Prose({ children }: { children: ReactNode }) {
   return (
     <Text
@@ -88,14 +72,16 @@ export function Prose({ children }: { children: ReactNode }) {
       color="secondary"
       textWrap="pretty"
     >
-      {children}
+      {typeof children === "string" ? (
+        <InlineText>{children}</InlineText>
+      ) : (
+        children
+      )}
     </Text>
   );
 }
 
-/** A link in a page's text. Next.js loads a page before it is asked for. A file,
- *  such as the JSON of all runs or an install script, is a plain link, so that
- *  only a visitor who wants it loads it. */
+/** A link on a line of its own. A link in a sentence is part of its text. */
 export function TextLink({
   href,
   children,
@@ -105,7 +91,7 @@ export function TextLink({
 }) {
   return (
     <Link
-      as={/^\/(api\/|install(\.ps1)?$)|\.md$/.test(href) ? "a" : undefined}
+      as={linkElement(href)}
       href={href}
       type="large"
       weight="normal"

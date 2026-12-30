@@ -288,6 +288,13 @@ export const gocciaTheme = {
       "type:display-3": {
         "fontFamily": "var(--font-family-heading)",
         "letterSpacing": "-0.012em"
+      },
+      "type:group": {
+        "fontFamily": "var(--font-family-heading)",
+        "letterSpacing": "-0.012em",
+        "fontSize": "clamp(26px, 2.8vw, 32px)",
+        "lineHeight": "1.15",
+        "fontWeight": "400"
       }
     },
     "code-block": {
