@@ -170,6 +170,13 @@ begin
   Result := True;
 end;
 
+{ the address of the calling code's compiled entry, 0 when it has none }
+function CallerCodeNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkNumber(PtrUInt(Frames[FrameTop - 1].Tpl^.Jit));
+  Result := True;
+end;
+
 { Eval code runs once: its compiled code's mapping is released when the eval returns, and the next code that fits takes
   it, instead of each eval keeping a mapping until the engine ends (#3880). Every other indirect eval's code takes
   several pages, so the spare is replaced by a larger one and then taken by smaller code. The Function constructor's
@@ -183,7 +190,7 @@ var
   Profile: TLangProfile;
   RunResult: TGocciaRunResult;
   Value: TValue;
-  Before, After, Compiled: Double;
+  Before, After, Compiled, First, Second: Double;
 begin
   JitSetCompileThreshold(1);
   Engine := TGocciaEngine.Create;
@@ -199,6 +206,7 @@ begin
     Check(IsObject(RealmEvalFn) and SetV(GlobalObj, AtomOf('eval'), RealmEvalFn), 'no %eval% to install');
     DefineNative(GlobalObj, 'codeBytes', CodeBytesNative, 0);
     DefineNative(GlobalObj, 'callerCompiled', CallerCompiledNative, 0);
+    DefineNative(GlobalObj, 'callerCode', CallerCodeNative, 0);
     { indirect eval (a Script) and direct eval in a function (an arrow in a stand-in for its caller) }
     RunResult := Engine.Run('jit-eval-release.js',
       'const direct = (i) => eval("callerCompiled() + 0 * " + i);' +
@@ -209,7 +217,9 @@ begin
       '  compiled += (0, eval)(i % 2 ? "callerCompiled()" : large) + direct(i);' +
       '  new Function("return " + i);' +
       '}' +
-      'globalThis.after = codeBytes(); "done";');
+      'globalThis.after = codeBytes();' +
+      { the second eval's code takes the mapping the first released: without the spare it would be mapped past it }
+      'globalThis.first = (0, eval)("callerCode()"); globalThis.second = (0, eval)("callerCode()"); "done";');
     Check(RunResult.Ok and (RunResult.ResultText = 'done'),
       'eval fixture did not finish: ' + RunResult.ResultText + RunResult.ErrorMessage);
     Check(GetV(GlobalObj, AtomOf('compiled'), Value), 'missing compiled'); Compiled := NumOf(Value);
@@ -218,6 +228,10 @@ begin
     Check(Compiled = Evals, FloatToStr(Compiled) + ' of ' + IntToStr(Evals) + ' evals ran compiled');
     Check(After - Before < Slack, IntToStr(Evals) + ' evals kept ' + FloatToStr(After - Before) +
       ' more bytes of code mapped');
+    Check(GetV(GlobalObj, AtomOf('first'), Value), 'missing first'); First := NumOf(Value);
+    Check(GetV(GlobalObj, AtomOf('second'), Value), 'missing second'); Second := NumOf(Value);
+    Check((First <> 0) and (First = Second), 'an eval''s code did not take the mapping the eval before it released: ' +
+      FloatToStr(First) + ' then ' + FloatToStr(Second));
   finally
     Engine.Free;
   end;

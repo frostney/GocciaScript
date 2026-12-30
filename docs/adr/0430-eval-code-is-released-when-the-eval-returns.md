@@ -30,23 +30,28 @@ engine's list. The eval native (`G_Eval`, `EvalInCaller`), the `Function` constr
 function, `ShadowRealm.prototype.evaluate` and the test262 host's `evalScript` call it. Code with an optimized region
 installed keeps its mappings until the engine ends, as before.
 
-**The released mapping is the engine's spare, and the next publication that fits takes it.** The spare stays sealed
-read-execute. `JitPublish` makes it write-only, copies, seals it read-execute again and serializes every core
+**The released mapping is the engine's spare, and the next template's code that fits takes it.** The spare stays
+sealed read-execute. A shared stub never takes it: the stubs are the thread's and outlive the engine, which unmaps its
+spare when it ends. `JitPublish` makes it write-only, copies, seals it read-execute again and serializes every core
 (ADR 0186) before the entry is exposed. A page is never writable and executable at once, and code that can still run
 is never written. The engine keeps one spare, the larger when a second is released, and unmaps it when it ends.
 
 ## Consequences
 
 - At threshold 1, `S7.8.5_A1.1_T2.js` takes as many page faults (72,000) and as much peak memory (140 MB) as at the
-  default threshold. Its system time falls from 2.3 s to about 1.7 s: each eval keeps two `mprotect` calls and the
-  barrier, the price of sealing (ADR 0194) and of serializing (ADR 0186).
+  default threshold. Its system time falls from 2.31-2.42 s to 1.69-1.94 s, against about 0.3 s at the default
+  threshold (single runs on a loaded machine). Each eval still makes three system calls, two `mprotect` and the
+  barrier, as it made three before (`mmap`, `mprotect` and the barrier): the price of sealing (ADR 0194) and of
+  serializing (ADR 0186). In isolation those three cost 0.43 s per 131,072 publications; the rest of the gap was not
+  broken down.
 - Only the code of the run-once template itself goes. A function the eval code creates and calls has a template and
   code of its own, which stay until the engine ends, as every other function's do.
-- The spare goes to the next publication that fits, an ordinary function's included, which then keeps it until the
-  engine ends.
+- The spare goes to the next template's code that fits, an ordinary function's included, which then keeps it until
+  the engine ends.
 - The eval's bytecode template still lives until the engine ends, as every template does.
 - A publication's mapping may now have held earlier code. The barrier after the copy is what makes that safe on every
-  core, as it already was for a fresh page that a core had fetched from before. Where `membarrier` has no `SYNC_CORE`,
+  core, as it already was for a new mapping at an address a core had fetched from before. Where `membarrier` has no `SYNC_CORE`,
   only the writing core serializes, the hazard ADR 0186 already accepts for that case.
 - `jit-permissions-test` checks that evals, small and of several pages, run compiled and leave less than 64 pages of
-  code more mapped, and that `Function` constructor calls do too.
+  code more mapped, that `Function` constructor calls do too, and that an eval's code takes the mapping the eval before
+  it released.

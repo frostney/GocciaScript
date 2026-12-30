@@ -134,8 +134,8 @@ type
 threadvar
   JitCodeMappings: array of TJitCodeMapping;
   JitCodeMappingCount: Integer;
-  { the sealed mapping of code nothing runs any more (ReleaseScriptCode), Size its pages' bytes: the next publication
-    that fits takes it, instead of a new mapping (nil Address: none) }
+  { the sealed mapping of code nothing runs any more (ReleaseScriptCode), Size its pages' bytes: the next template's
+    code that fits takes it, instead of a new mapping (nil Address: none) }
   JitSpareCode: TJitCodeMapping;
   JitCompiled: Boolean;            { the engine compiled something: it counts in JitEngines }
   JitPlaceTried: Boolean;          { JitHasPlace looked for a place }
@@ -6140,6 +6140,7 @@ begin
   if AShared and (JitStubMappingCount > High(JitStubMappings)) then Exit;
   Code := nil;
   Size := JitLen;
+  { not a shared stub's: the stubs are the thread's and outlive this engine, which unmaps its spare when it ends }
   if not AShared and (JitSpareCode.Address <> nil) and (PtrUInt(JitLen) <= JitSpareCode.Size) then
   begin
     { write-only again: a page is never writable and executable at once }
