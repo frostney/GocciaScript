@@ -1,6 +1,6 @@
 {
   "title": "Linter and formatter",
-  "text": "This puts ESLint's rules and Prettier's printer into one program that parses each file once. It reads your `eslint.config.js` and `.prettierrc`, and reports and formats as the two tools do.",
+  "text": "This puts ESLint's rules and Prettier's printer into one program, and they share a syntax tree where they can. It reads your `eslint.config.js` and `.prettierrc`, and reports and formats as the two tools do.",
   "files": [
     "tidy.ts",
     "parser.ts",

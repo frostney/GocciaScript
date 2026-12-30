@@ -7,7 +7,7 @@ export const EXAMPLES_TITLE = "Examples";
 export const EXAMPLES_INTRO =
   "These are programs you can copy and change. Each one is a folder, and you need [GocciaScript 0.23.0 or later](/installation) to run it. The runner also prints how long a script took, which isn't shown here.";
 export const EXAMPLES_DESCRIPTION =
-  "Programs for GocciaScript with their source, commands and output, such as a linter that also formats, a bundler, a web server and a deterministic simulation.";
+  "You can copy these programs for GocciaScript with their source, commands and output, such as a linter that also formats, a bundler, a web server and a deterministic simulation.";
 /** What an example is, and where its folder is. */
 export const exampleText = ({ text, sourceUrl }: ShownExample) =>
   `${text} You can find [the folder on GitHub](${sourceUrl}).`;

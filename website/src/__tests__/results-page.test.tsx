@@ -18,6 +18,7 @@ import { renderResultsMarkdown } from "@/lib/site-markdown";
 import type { Test262DashboardData } from "@/lib/test262-dashboard";
 import { EPYC, performanceData, run, suite, XEON } from "./performance-fixture";
 import { onTheDayOfTheFixtures } from "./today-fixture";
+import { expectPageMarked } from "./unmarked-code";
 
 onTheDayOfTheFixtures();
 
@@ -153,6 +154,7 @@ describe("results page", () => {
         props.performance,
         props.checks,
       );
+      expectPageMarked(markdown);
       expect(links(markdown, /\]\(([^)]+)\)/g)).toEqual(
         links(html, /href="([^"]+)"/g),
       );

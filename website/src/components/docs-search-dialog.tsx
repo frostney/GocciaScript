@@ -13,6 +13,7 @@ import type { SearchableItem } from "@astryxdesign/core/Typeahead";
 import { VStack } from "@astryxdesign/core/VStack";
 import { useRouter } from "next/navigation";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { InlineText } from "@/components/inline-text";
 import type { DocsMatch } from "@/lib/docs-search";
 
 export type DocsSearchDialogProps = {
@@ -107,7 +108,11 @@ export function DocsSearchDialog({
       renderItem={(item) =>
         item.auxiliaryData && <Match match={item.auxiliaryData.match} />
       }
-      emptyBootstrapText="Type a word, an option such as --max-memory, or an error message."
+      emptyBootstrapText={
+        <InlineText>
+          Type a word, an option such as `--max-memory` or an error message.
+        </InlineText>
+      }
       emptySearchText={<NoResults hasFailed={hasFailed} />}
     />
   );

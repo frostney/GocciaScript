@@ -14,7 +14,13 @@ import * as performance from "@/lib/performance-text";
 import * as positioning from "@/lib/positioning";
 import * as results from "@/lib/results-text";
 import * as sandbox from "@/lib/sandbox";
+import {
+  createSiteMarkdown,
+  renderHomeMarkdown,
+  renderInstallationMarkdown,
+} from "@/lib/site-markdown";
 import { TEST262_COUNT_NOTE } from "@/lib/test262-counts";
+import { expectCodeMarked, expectPageMarked } from "./unmarked-code";
 
 const TEXT =
   "Turn on `--allow-net`, as [the `fetch` guide](/docs/fetch) says, or [run](/install) `a b`.";
@@ -67,10 +73,6 @@ function sentences(value: unknown, key = ""): string[] {
   );
 }
 
-/** Options, file endings, calls, operators and the names of programs. */
-const CODE =
-  /(?:^|\s)--[a-z]|(?<!Node)\.(?:[jt]sx?|m[jt]s)\b|\w\(\)|[!=]==?|\b(?:var|eval|node_modules|Goccia[A-Z]\w*Runner|GocciaRunner)\b|\b[A-Za-z]+\.(?:prototype|random|now)\b/;
-
 test("code in a text is marked as code, and no text has a long dash", () => {
   const texts = [
     home,
@@ -103,13 +105,25 @@ test("code in a text is marked as code, and no text has a long dash", () => {
     TEST262_COUNT_NOTE,
   ])
     expect(texts).toContain(text);
-  for (const text of texts) {
-    const words = inlineParts(text)
-      .filter(({ kind }) => kind !== "code")
-      .map((part) => part.text.replace(/`[^`]*`/g, ""))
-      .join("");
-    expect(words).not.toMatch(CODE);
-    expect(words).not.toContain("—");
-  }
-  for (const { label } of EXAMPLES) expect(label).not.toContain("—");
+  for (const text of texts) expectCodeMarked(text);
+  for (const { label } of EXAMPLES) expectCodeMarked(label);
+});
+
+test.each([
+  "Pass --timeout to stop it.",
+  "Put it into goccia.json.",
+  "Give a script setTimeout.",
+  "GocciaREPL runs each line.",
+  "GocciaBundler makes one file.",
+  "It runs a .tsx file.",
+  "It is quick — and small.",
+])("the check finds %p", (text) => {
+  expect(() => expectCodeMarked(text)).toThrow();
+});
+
+test("a page's Markdown has its code marked, titles included", async () => {
+  for (const path of [["docs"], ["sandbox"], ["examples"], ["playground"]])
+    expectPageMarked((await createSiteMarkdown(path)) ?? "");
+  expectPageMarked(renderInstallationMarkdown(null));
+  expectPageMarked(renderHomeMarkdown(null, homeFigures(null, null)));
 });

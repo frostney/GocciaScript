@@ -47,7 +47,6 @@ import {
 import { GITHUB_REPO_URL } from "@/lib/github";
 import { codeProblem } from "@/lib/goccia-code-limit";
 import type { GocciaToolPayload } from "@/lib/goccia-tool-schema";
-import { plainText } from "@/lib/inline-text";
 import {
   browserCanRunModules,
   type EngineChoice,
@@ -1304,7 +1303,9 @@ export function Playground({
                 onMouseLeave={() => setHoveredExampleId(null)}
               >
                 <span>{e.label}</span>
-                <small>{plainText(e.desc)}</small>
+                <small>
+                  <InlineText>{e.desc}</InlineText>
+                </small>
               </Button>
             ))}
           </div>

@@ -1,5 +1,9 @@
 import { type CheckResult, loadCheckResults } from "@/lib/check-runs";
-import { compatibilityReading, modesReading } from "@/lib/compatibility-text";
+import {
+  compatibilityMore,
+  compatibilityReading,
+  modesReading,
+} from "@/lib/compatibility-text";
 import { compatibilityFigures } from "@/lib/compatibility-view";
 import { resolveRepositoryLinks } from "@/lib/docs-links";
 import { docsList } from "@/lib/docs-list";
@@ -21,7 +25,7 @@ import {
   exampleText,
   SECOND_TERMINAL,
 } from "@/lib/examples-page";
-import { GITHUB_REPO_URL, type ReleaseInfo } from "@/lib/github";
+import type { ReleaseInfo } from "@/lib/github";
 import {
   CONTROLS,
   CONTROLS_TEXT,
@@ -61,6 +65,7 @@ import {
   HOW_TO_READ,
   performanceClaim,
   performanceFigures,
+  performanceMore,
   whatIsShown,
   workloadsReading,
 } from "@/lib/performance-text";
@@ -69,6 +74,7 @@ import {
   type PerformanceView,
   selectedCpu,
 } from "@/lib/performance-view";
+import { PLAYGROUND_DESCRIPTION, PLAYGROUND_TEXT } from "@/lib/playground-text";
 import { HOME_INTRO, HOME_TITLE } from "@/lib/positioning";
 import { linkServedLogo } from "@/lib/readme-logo";
 import {
@@ -375,7 +381,8 @@ export function renderInstallationMarkdown(
 ): string {
   const samples = (all: readonly CodeSample[]) =>
     all.flatMap((sample) => [
-      `${sample.label}:`,
+      // The name of a file, or of a system.
+      `${/\.\w+$/.test(sample.label) ? `\`${sample.label}\`` : sample.label}:`,
       "",
       ...sampleLines(sample),
       "",
@@ -471,14 +478,11 @@ export function renderCompatibilityMarkdown(
     TEST262_COUNT_NOTE,
     "",
     ...(latest ? [modesReading(latest), ""] : []),
-    "## Links",
-    "",
-    list([
-      "[Compatibility page, with charts](/compatibility)",
-      "[How test262 is run](/docs/test262)",
-      ...(latest ? [`[The latest result as JSON](${latest.jsonUrl})`] : []),
-      `[CI workflow](${GITHUB_REPO_URL}/actions/workflows/ci.yml)`,
-    ]),
+    compatibilityMore(
+      latest || null,
+      data.source.workflowUrl,
+      "[the page with charts](/compatibility)",
+    ),
   ].join("\n");
 }
 
@@ -544,14 +548,7 @@ export function renderPerformanceMarkdown(view: PerformanceView): string {
     "## How it is measured",
     "",
     ...HOW_MEASURED.flatMap((text) => [text, ""]),
-    "## Links",
-    "",
-    list([
-      "[Performance page, with charts](/performance)",
-      "[Method and commands](/docs/benchmarks)",
-      "[Every run as JSON](/api/performance/dashboard)",
-      `[CI workflow](${GITHUB_REPO_URL}/actions/workflows/ci.yml)`,
-    ]),
+    `${performanceMore(view.suites.awfy?.latest.runUrl ?? null)} [The page itself](/performance) has charts.`,
   ].join("\n");
 }
 
@@ -603,19 +600,17 @@ function playgroundMarkdown(searchParams: URLSearchParams): string {
   const example = pickExample(requested, "coffee-typed");
 
   return [
-    frontmatter(
-      "Playground - GocciaScript",
-      "Run GocciaScript from the browser with example programs and selectable engine versions.",
-    ),
+    frontmatter("Playground - GocciaScript", PLAYGROUND_DESCRIPTION),
     "",
     "# Playground",
     "",
-    "Run GocciaScript from the browser. Choose an example and an engine version, toggle ASI, and execute the script. Versions up to 0.14 also offer their tree-walk interpreter through `--mode`; bytecode is the default for every version and the only backend from 0.15. A version whose release published WebAssembly modules runs in the visitor's browser by default on browsers supporting WebAssembly exception handling (`exnref`: Chrome/Edge 137+, Firefox 131+, Safari 18.4+); every other version runs on the server. Unticking the Run in browser checkbox sends that visitor's runs to the server, and the page remembers the choice; a browser that cannot run the modules also runs on the server, and so does a default browser run whose module does not start, while a visitor who ticked the checkbox sees that error instead. The browser engine reaches the same allowed hosts through the browser, with the limits the browser sets ([WebAssembly — Fetch through the host](/docs/webassembly#fetch-through-the-host)), and formats Intl with the locales its ICU data holds.",
-    "",
+    ...PLAYGROUND_TEXT.flatMap((text) => [text, ""]),
     "## Examples",
     "",
     list(
-      EXAMPLES.map((item) => `\`${item.id}\` - ${item.label}: ${item.desc}`),
+      EXAMPLES.map(
+        (item) => `**${item.label}** (\`${item.id}\`): ${item.desc}`,
+      ),
     ),
     "",
     "## Selected example",

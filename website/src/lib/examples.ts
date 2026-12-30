@@ -25,7 +25,7 @@ export const EXAMPLES: Example[] = [
     id: "types",
     ext: "ts",
     label: "TypeScript without a build step",
-    desc: "You can run TypeScript as it is. The types do nothing by default, as in the TC39 proposal, and `--strict-types` checks them while the script runs.",
+    desc: "You can run a TypeScript file without compiling it first. Types do nothing by default, as in the TC39 proposal, and `--strict-types` checks the supported ones while the script runs.",
     code: `// Proposal-compatible default: annotations have no runtime effect.
 // Runs directly — no transpilation step.
 
@@ -91,8 +91,8 @@ console.log("Null prototype:", Object.getPrototypeOf(OrderStatus) === null);`,
   },
   {
     id: "generator-style",
-    label: "Generator methods and yield",
-    desc: "Generator methods, `yield`, `yield*` and iterator helpers.",
+    label: "Generators",
+    desc: "This uses generator methods, `yield`, `yield*` and iterator helpers.",
     code: `// Generator method shorthand is default GocciaScript syntax.
 const sequences = {
   *numbers(start, count, step = 1) {
@@ -126,8 +126,8 @@ console.log("Range sum:", sum);`,
   },
   {
     id: "pattern-matching",
-    label: "Pattern matching with match and is",
-    desc: "Pattern matching from the TC39 proposal, with `match` and `is`.",
+    label: "Pattern matching (TC39 proposal)",
+    desc: "You can match a value against a pattern with `match` and `is`.",
     code: `// TC39 pattern matching proposal syntax.
 const describe = (event) => match (event) {
   { type: "order", items: [const drink, const qty] }:
@@ -156,7 +156,7 @@ for (const order is { total: const total } if (total > 10) of orders) {
   },
   {
     id: "resources",
-    label: "Resources with using and await using",
+    label: "Cleaning up resources",
     desc: "`using` and `await using` (ES2027) clean up at the end of a block, in reverse order. `DisposableStack` is for when you don't know how many resources there will be.",
     code: `// Explicit resource management: automatic cleanup at block exit.
 class Grinder {
@@ -211,8 +211,8 @@ class SteamWand {
   },
   {
     id: "test-runner",
-    label: "Tests with describe, test and expect",
-    desc: "A test suite with assertions, run by `GocciaTestRunner`.",
+    label: "A test suite",
+    desc: "These tests use `describe`, `test` and `expect`, and `GocciaTestRunner` runs them.",
     runner: "test",
     code: `// Runs with GocciaTestRunner, so describe/test/expect are available.
 const menu = [
@@ -255,7 +255,7 @@ describe("coffee order helpers", () => {
   {
     id: "coffee",
     label: "Coffee shop: a class",
-    desc: "A class with `#private` fields, getters and array methods.",
+    desc: "This class has `#private` fields and getters, and uses array methods.",
     code: `// A class with private fields
 class CoffeeShop {
   #name = "Goccia Coffee";
@@ -287,7 +287,7 @@ console.log("Menu:", shop.getMenu());`,
     id: "coffee-typed",
     ext: "ts",
     label: "Coffee shop: types and enums",
-    desc: "Types, enums, interfaces, private fields, getters and generic `Record` types in one program.",
+    desc: "This program has types, enums, interfaces, private fields, getters and generic `Record` types.",
     code: `// Types-as-comments, enums, private fields: all of it is stock GocciaScript.
 type Currency = "USD" | "EUR" | "GBP";
 
@@ -332,8 +332,8 @@ console.log(\`Your total: \${total}\`);`,
   },
   {
     id: "fetch",
-    label: "Async code and fetch",
-    desc: "Top-level `await`, `async` arrow functions, and `fetch` to the hosts that `--allow-net` names.",
+    label: "Async code and requests",
+    desc: "This uses top-level `await` and `async` arrow functions. `fetch` only reaches the hosts that `--allow-net` names.",
     code: `const fetchJoke = async () => {
   const res = await fetch("https://icanhazdadjoke.com/", {
     headers: { Accept: "application/json" },
@@ -357,8 +357,8 @@ console.log("Brew queue:", results);`,
   },
   {
     id: "temporal",
-    label: "Dates with Temporal",
-    desc: "Dates, times and calendars with the `Temporal` API.",
+    label: "Dates and times",
+    desc: "This works with dates, times and calendars through the `Temporal` API.",
     code: `// Today's instant in Rome
 const now = Temporal.Now.zonedDateTimeISO("Europe/Rome");
 console.log("Now in Rome:", now.toString());
@@ -417,7 +417,7 @@ console.log("CSV rows:", rows);`,
   {
     id: "binary",
     label: "Typed arrays",
-    desc: "`ArrayBuffer` and typed arrays for binary data. All views share the same memory.",
+    desc: "You can work with binary data in an `ArrayBuffer`. All typed arrays on it share the same memory.",
     code: `// 16 bytes of backing storage
 const buf = new ArrayBuffer(16);
 
@@ -440,7 +440,7 @@ console.log("decoded:", new TextDecoder().decode(bytes));`,
   {
     id: "decorators",
     label: "Decorators",
-    desc: "Decorators (stage 2.7) that wrap object methods.",
+    desc: "These decorators wrap the methods of an object. Decorators are a TC39 proposal at stage 2.7.",
     code: `const log = (value, context) => {
   return ({
     [context.name](...args) {
@@ -479,7 +479,7 @@ console.log("fib(6) =", m.fib(6));`,
   {
     id: "fibfizz",
     label: "FizzBuzz and Fibonacci",
-    desc: "Classic algorithms with array methods, generator methods and `for...of`, without traditional `for` loops.",
+    desc: "These use array methods, generator methods and `for...of`, because `for` loops with a counter are off by default.",
     code: `// FizzBuzz via map
 const fizzbuzz = (n) =>
   Array.from({ length: n }, (_, i) => {

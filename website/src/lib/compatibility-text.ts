@@ -33,9 +33,10 @@ export function modesReading({ summary }: Test262TimelinePoint): string {
   return `If you count runs instead, ${runs.join(" and ")} runs pass.`;
 }
 
-/** Where the results themselves are. */
+/** Where the results themselves are, and the same page in another form. */
 export const compatibilityMore = (
   latest: Pick<Test262TimelinePoint, "runUrl" | "jsonUrl"> | null,
   runsUrl: string,
+  otherForm = "[this page as Markdown](/compatibility.md)",
 ) =>
-  `The docs explain [how test262 is run](/docs/test262). You can also open ${latest ? `the [latest run](${latest.runUrl}), [its results as JSON](${latest.jsonUrl})` : `[every run on GitHub](${runsUrl})`} or [this page as Markdown](/compatibility.md).`;
+  `The docs explain [how test262 is run](/docs/test262). You can also open ${latest ? `the [latest run](${latest.runUrl}), [its results as JSON](${latest.jsonUrl})` : `[every run on GitHub](${runsUrl})`} or ${otherForm}.`;

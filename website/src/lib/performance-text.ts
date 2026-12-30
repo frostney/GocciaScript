@@ -21,7 +21,7 @@ export function performanceClaim(view: PerformanceView): string {
 }
 
 export const HOW_TO_READ =
-  "Each figure is the time GocciaScript takes for the same work, with QuickJS as 1.00×. Lower is faster.";
+  "Each figure is the time an engine takes for the same work, with QuickJS as 1.00×. Lower is faster.";
 
 /** The days it names say how old the figures are. */
 export const whatIsShown = ({ since, until, latest }: PerformanceSuiteView) =>
