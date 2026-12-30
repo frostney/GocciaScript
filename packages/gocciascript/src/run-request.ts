@@ -146,6 +146,9 @@ export function toRequest(entry: string, options: RunOptions): RunRequest {
         `compat: ${JSON.stringify(name)} is not one of ${COMPAT_NAMES.join(", ")}`,
       );
   }
+  const { virtualTimers = false } = options;
+  if (typeof virtualTimers !== "boolean")
+    throw new TypeError("virtualTimers must be true or false");
   const allowNet = checkedAllowNet(options.allowNet);
   const maxFileBytes = positive("maxFileBytes", options.maxFileBytes, 64 * MIB);
   const { functions, names } = hostFunctionsOf(options);
@@ -167,6 +170,7 @@ export function toRequest(entry: string, options: RunOptions): RunRequest {
       `--max-fs-bytes=${maxFileBytes}`,
       `--max-fs-nodes=${positive("maxFiles", options.maxFiles, 20_000)}`,
       ...compat.map((name) => `--compat-${name}`),
+      ...(virtualTimers ? ["--virtual-timers"] : []),
       ...allowNet.map((scope) => `--allow-net=${scope}`),
     ],
     outputLimit: positive("maxOutput", options.maxOutput, MIB),

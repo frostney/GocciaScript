@@ -103,6 +103,7 @@ begin
   InitIntrinsics;
   { performance's time origin: the system's clocks (a host that mocks or provides them takes it again) }
   HostClock := nil;
+  ClockAheadNs := 0;
   TimeOriginInit;
 end;
 

@@ -48,3 +48,9 @@ declare module '@astryxdesign/core/Button' {
     'choice-on': true;
   }
 }
+
+declare module '@astryxdesign/core/Heading' {
+  interface HeadingTypeMap {
+    'group': true;
+  }
+}

@@ -204,4 +204,28 @@ pathlib.Path(sys.argv[sys.argv.index('-o') + 1]).write_bytes(b'optimized')
     refusing = script(root / "refusing", "import sys\nprint('synthetic failure', file=sys.stderr)\nsys.exit(1)\n")
     assert "synthetic failure" in run(finish, "--engine", success=False, GOCCIA_WASM_OPT=refusing, **wasm).stderr
 
+
+    # The shared library: what it exports is what the header lists, its name has the interface's number, and its code
+    # needs no change when it is loaded. An ELF library from the C compiler stands in for it.
+    if sys.platform == "linux" and shutil.which("cc"):
+        library = compiled("scripts/hooks/finish-library.pas")
+        (root / "source/library").mkdir(parents=True)
+        (root / "source/library/goccia.h").write_text(
+            "#define GOCCIA_INTERFACE_VERSION 3\n#define GOCCIA_FUNCTIONS(X) \\\n  X(goccia_one) \\\n  X(goccia_two)\n")
+        linked = root / "linked.so"
+
+        def finish(source, *flags, name="libgoccia.so.3", **expected):
+            subprocess.run(["cc", "-shared", "-nostdlib", "-x", "c", "-", "-o", str(linked), *flags], input=source,
+                           text=True, check=True, capture_output=True)
+            return run(library, LWPT_BUILD_OUTPUT=linked, LWPT_BUILD_PUBLIC_OUTPUT=root / name, **expected)
+        both = "int goccia_one(void) { return 1; } int goccia_two(void) { return 2; }"
+        assert "exports the 2 functions" in finish(both, "-fPIC").stdout
+        assert "does not export: goccia_two" in finish("int goccia_one(void) { return 1; }", "-fPIC", success=False).stderr
+        assert "does not list: other" in finish(both + " int other(void) { return 3; }", "-fPIC", success=False).stderr
+        assert "set interface-version" in finish(both, "-fPIC", name="libgoccia.so.2", success=False).stderr
+        if os.uname().machine == "x86_64":
+            fixed = "static int number; int *goccia_one(void) { return &number; } int goccia_two(void) { return 2; }"
+            flags = ("-fno-pic", "-mcmodel=large", "-Wl,-z,notext")
+            assert "text relocations" in finish(fixed, *flags, success=False).stderr
+
 print("the build hooks behave as expected")

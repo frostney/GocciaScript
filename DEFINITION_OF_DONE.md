@@ -37,5 +37,5 @@ Verify the merged revision against every applicable destination in [Workflow —
 
 - **CI on `main`** — Confirm `docs.yml`, and `ci.yml` and `engine.yml` when the merge started them, succeed on the merge commit (or a later `main` commit containing it if superseded). A merge that changes only the website or documentation [starts neither of the two](docs/build-system.md#which-merges-start-ci-and-engine).
 - **Website and playground** — For changes matched by `website/scripts/vercel-ignore.sh`, wait for Vercel production deployment to finish, then open the changed page(s) on `https://www.gocciascript.dev` in a real browser (and run a real script on `https://www.gocciascript.dev/playground` for playground changes).
-- **Nightly prerelease** — For changes shipped in the nightly archives (`source/`, `tests/`, `fixtures/`, `benchmarks/`, `examples/`), confirm the `nightly` release includes the merge commit and passes its archive check.
+- **Nightly prerelease** — For changes shipped in the nightly archives (`source/`, `tests/`, `fixtures/`, `benchmarks/`, `examples/`, `LICENSE`, `packaging/THIRD-PARTY-LICENSES.txt`), confirm the `nightly` release includes the merge commit and passes its archive check.
 - **Governance- or CI-only changes outside `site_paths` and nightly archives** — Confirm the merged files and passing `main` CI runs.

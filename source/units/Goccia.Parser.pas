@@ -1748,6 +1748,9 @@ type
       const AOperator: TGocciaTokenType; const ARight: TGocciaExpression;
       const ASpan: TGocciaSourceSpan): TGocciaExpression;
     procedure RejectAssignmentOnlyOperand(const AOperand: TGocciaExpression);
+    function LineBreakEndsArrowFunction(
+      const ALeft: TGocciaExpression): Boolean;
+    procedure ReadSlashAfterArrowFunction;
     procedure RaiseChainAfterPostfixUpdate(const AOperator,
       ANext: TGocciaToken);
     function Unary: TGocciaExpression;
@@ -5334,6 +5337,8 @@ begin
         (FAllowInExpression or
          (PeekWithLexicalGoal(glgInputElementDiv).TokenType <> gttIn)) do
   begin
+    if LineBreakEndsArrowFunction(Result) then
+      Break;
     Op := Advance;
     Result := MakeBinary(Result, Op.TokenType, Shift,
       Op.Span);
@@ -5475,6 +5480,8 @@ begin
   Result := Multiplication;
   while PeekWithLexicalGoal(glgInputElementDiv).TokenType in [gttPlus, gttMinus] do
   begin
+    if LineBreakEndsArrowFunction(Result) then
+      Break;
     Op := Advance;
     Result := MakeBinary(Result, Op.TokenType,
       Multiplication, Op.Span);
@@ -5489,6 +5496,8 @@ begin
   Result := Exponentiation;
   while PeekWithLexicalGoal(glgInputElementDiv).TokenType in [gttStar, gttSlash, gttPercent] do
   begin
+    if LineBreakEndsArrowFunction(Result) then
+      Break;
     Op := Advance;
     Result := MakeBinary(Result, Op.TokenType,
       Exponentiation, Op.Span);
@@ -5511,6 +5520,36 @@ begin
       'An arrow function or yield expression must be parenthesized to be an operand',
       AOperand.Line, AOperand.Column, FFileName, FSourceLines,
       SSuggestExpressionExpected);
+end;
+
+{ Asked at a comparison, additive or multiplicative operator that would take
+  ALeft as its left operand. ES2026 §12.10.1: no operator takes an arrow
+  function as its operand (RejectAssignmentOnlyOperand), so after a line break
+  ASI ends the statement or the field before the operator. `*`, `+`, `-`, `in`,
+  `instanceof` and the `<` of a type parameter list can then start a statement
+  or a class member; the others are refused where the next one would start. On
+  the same line, and without ASI, the operator is refused. }
+function TGocciaParser.LineBreakEndsArrowFunction(
+  const ALeft: TGocciaExpression): Boolean;
+begin
+  Result := FAutomaticSemicolonInsertion and
+    (ALeft.ClassType = TGocciaArrowFunctionExpression) and
+    not ALeft.Parenthesized and HasLineTerminatorBeforePeek;
+end;
+
+{ A `/` or `/=` on the line after an arrow function divides nothing either: it
+  starts the regular expression that the next statement starts with, so it is
+  scanned as one before an operator loop or the end of the expression asks for
+  it. One already scanned as one, for an arrow function inside, stays. }
+procedure TGocciaParser.ReadSlashAfterArrowFunction;
+begin
+  if not FAutomaticSemicolonInsertion or not Assigned(FLexer) or
+     not (PeekWithLexicalGoal(glgInputElementDiv).TokenType in
+       [gttSlash, gttSlashAssign]) or
+     not HasLineTerminatorBeforePeek then
+    Exit;
+  FLexer.SkipTo(Peek.Span.StartOffset, FCurrent);
+  EnsureToken(FCurrent, glgInputElementRegExp);
 end;
 
 procedure TGocciaParser.RaiseChainAfterPostfixUpdate(const AOperator,
@@ -5881,11 +5920,15 @@ function TGocciaParser.Call: TGocciaExpression;
 begin
   Result := Primary;
   // ES2026 §15.3: an ArrowFunction is an AssignmentExpression, never a
-  // MemberExpression, so a block-bodied one takes no call or member suffix:
-  // `() => {}` then `[` or `(` on the next line ends the statement by ASI
+  // MemberExpression, so it takes no call or member suffix: after `() => {}`,
+  // or `() => n++`, whose body takes none either, a `[` or `(` on the next line
+  // starts a statement or a class member of its own by ASI
   if (Result is TGocciaArrowFunctionExpression) and
-     (Previous.TokenType = gttRightBrace) then
+     not Result.Parenthesized then
+  begin
+    ReadSlashAfterArrowFunction;
     Exit;
+  end;
   case PeekWithLexicalGoal(glgInputElementDiv).TokenType of
     gttLeftParen, gttDot, gttOptionalChaining, gttLeftBracket,
     gttNot, gttIncrement, gttDecrement, gttTemplate, gttTemplateHead, gttLess,
@@ -9523,6 +9566,7 @@ begin
       ArrowFn.SourceRange := ExtractSourceRangeLazy(Line, Column);
       ArrowFn.DirectEvalUsage := ArrowDirectEvalUsage;
       Result := ArrowFn;
+      ReadSlashAfterArrowFunction;
       Exit;
     end;
   end;

@@ -2,7 +2,6 @@ import { Button } from "@astryxdesign/core/Button";
 import { Grid } from "@astryxdesign/core/Grid";
 import { Heading } from "@astryxdesign/core/Heading";
 import { HStack } from "@astryxdesign/core/HStack";
-import { Link } from "@astryxdesign/core/Link";
 import { Section } from "@astryxdesign/core/Section";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
@@ -13,6 +12,7 @@ import {
   QuickInstall,
   SettingControls,
 } from "@/components/home-controls";
+import { InlineText } from "@/components/inline-text";
 import { LatestRelease } from "@/components/latest-release";
 import {
   PageHead,
@@ -34,13 +34,13 @@ import {
   OTHER_WAYS_TEXT,
   OTHER_WAYS_TITLE,
   TRY,
-  USES,
+  USE_GROUPS,
   USES_TEXT,
   USES_TITLE,
 } from "@/lib/home";
 import type { Figure } from "@/lib/home-figures";
 import { HOME_INTRO, HOME_TITLE_PARTS } from "@/lib/positioning";
-import { ALL_WAYS } from "@/lib/release-text";
+import { OTHER_INSTALLS } from "@/lib/release-text";
 
 const [first, second, third] = EXAMPLE.steps;
 
@@ -65,7 +65,7 @@ function Step({
   );
 }
 
-function EvidenceFigure({ value, text, link, hasPassed }: Figure) {
+function EvidenceFigure({ value, text, hasPassed }: Figure) {
   return (
     <VStack gap={1}>
       <Text
@@ -76,12 +76,7 @@ function EvidenceFigure({ value, text, link, hasPassed }: Figure) {
         {value}
       </Text>
       <Text color="secondary" display="block">
-        {text}
-      </Text>
-      <Text display="block">
-        <Link href={link.href} color="primary" hasUnderline>
-          {link.label}
-        </Link>
+        <InlineText>{text}</InlineText>
       </Text>
     </VStack>
   );
@@ -114,9 +109,7 @@ export function Home({
         <VStack gap={5} id="install">
           <QuickInstall />
           <Prose>{INSTALLS}</Prose>
-          <LatestRelease release={release}>
-            <TextLink href={ALL_WAYS.href}>{ALL_WAYS.label}</TextLink>
-          </LatestRelease>
+          <LatestRelease release={release} more={OTHER_INSTALLS} />
         </VStack>
       </Section>
 
@@ -133,7 +126,6 @@ export function Home({
             </VStack>
             <VStack gap={8}>
               <Step number={3} {...third} />
-              <TextLink href={EXAMPLE.link.href}>{EXAMPLE.link.label}</TextLink>
               <VStack gap={3}>
                 <Heading level={3}>{OTHER_WAYS_TITLE}</Heading>
                 <Prose>{OTHER_WAYS_TEXT}</Prose>
@@ -157,11 +149,27 @@ export function Home({
             title={<SectionHeading>{USES_TITLE}</SectionHeading>}
             text={USES_TEXT}
           />
-          <Grid columns={{ minWidth: 300, max: 2 }} columnGap={8} rowGap={10}>
-            {USES.map((use) => (
-              <UseCard key={use.id} {...use} />
+          <VStack gap={10}>
+            {USE_GROUPS.map(({ id, title, text, uses }) => (
+              <VStack key={id} gap={5}>
+                <VStack gap={1}>
+                  <Heading level={3} type="group">
+                    {title}
+                  </Heading>
+                  <Prose>{text}</Prose>
+                </VStack>
+                <Grid
+                  columns={{ minWidth: 300, max: uses.length === 3 ? 3 : 2 }}
+                  columnGap={8}
+                  rowGap={8}
+                >
+                  {uses.map((use) => (
+                    <UseCard key={use.id} {...use} />
+                  ))}
+                </Grid>
+              </VStack>
             ))}
-          </Grid>
+          </VStack>
         </VStack>
       </PageSection>
 
@@ -172,7 +180,7 @@ export function Home({
             {[figures.slice(0, 2), figures.slice(2)].map((pair) => (
               <Grid key={pair[0].value} columns={2} gap={8}>
                 {pair.map((figure) => (
-                  <EvidenceFigure key={figure.link.label} {...figure} />
+                  <EvidenceFigure key={figure.value} {...figure} />
                 ))}
               </Grid>
             ))}
