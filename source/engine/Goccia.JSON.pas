@@ -771,47 +771,14 @@ begin
   PopRoots(4);
 end;
 
-{ copies SV (a string TValue) into S; for long strings, copies in chunks and polls the run's deadline or abort
-  without charging extra instruction units, so a deadline that passes during the copy ends the parse there }
-function JCopySource(SV: TValue; var S: UnicodeString): Boolean; noinline;
-const
-  JSON_COPY_CHUNK = 65536;
-var
-  Len, Off, Chunk: Integer;
-begin
-  Len := StrOf(SV)^.Len;
-  if Len <= JSON_COPY_CHUNK then
-  begin
-    S := StrToUnicode(StrOf(SV));
-    Exit(True);
-  end;
-  PushRoot(SV);
-  SetLength(S, Len);
-  Off := 0;
-  while Off < Len do
-  begin
-    if (Off > 0) and not PollInstructionUnits(0) then
-    begin
-      S := '';
-      PopRoots(1);
-      Exit(False);
-    end;
-    Chunk := Len - Off;
-    if Chunk > JSON_COPY_CHUNK then Chunk := JSON_COPY_CHUNK;
-    Move(StrChars(StrOf(RootAt(TempTop - 1)))[Off], S[Off + 1], Chunk * SizeOf(WideChar));
-    Inc(Off, Chunk);
-  end;
-  PopRoots(1);
-  Result := True;
-end;
-
 { 25.5.1 JSON.parse(text, reviver) }
 function JSON_Parse(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var SV, V: TValue; J: TJParser; Rec: TJRec; Saved: UnicodeString;
 begin
   if not ToStringV(Arg(Args, Argc, 1), SV) then Exit(False);
   PushRoot(Arg(Args, Argc, 2));
-  if not JCopySource(SV, J.S) then begin PopRoots(1); Exit(False); end;
+  { the copy looks at the deadline and a host's abort, and charges nothing }
+  if not StrToUnicodeChecked(StrOf(SV), J.S) then begin PopRoots(1); Exit(False); end;
   J.P := 1;
   J.N := Length(J.S);
   J.Depth := 0;

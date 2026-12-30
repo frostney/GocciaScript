@@ -7,7 +7,6 @@ import { Fragment } from "react";
 import { PanelCode, PanelFrame, PanelOutput } from "@/components/code-panel";
 import { ExampleFiles } from "@/components/example-files";
 import {
-  OptionText,
   PageSection,
   Prose,
   SectionHeading,
@@ -51,9 +50,7 @@ function ExampleProgram({ example }: { example: ShownExample }) {
     <Section variant="page-split">
       <VStack gap={6}>
         <SectionHeading id={id}>{title}</SectionHeading>
-        <Prose>
-          <OptionText>{text}</OptionText>
-        </Prose>
+        <Prose>{text}</Prose>
         <PanelFrame label={`${title}: how to run it`}>
           <PanelCode code={get} language="command" hasCopyButton />
           {runs.map((run) => (

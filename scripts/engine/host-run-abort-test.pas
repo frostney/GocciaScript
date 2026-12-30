@@ -9,6 +9,7 @@ uses
   Goccia.Capabilities,
   Goccia.Core,
   Goccia.Embed,
+  Goccia.InstructionBudget,
   Goccia.RegExp.Compiler,
   Goccia.Regex,
   Goccia.VM;
@@ -719,79 +720,144 @@ begin
   Check(RunResult.Ok and (RunResult.ResultText = '42'), 'an engine cancelled in a JSON.parse could not be reused');
 end;
 
-{ The handle ends a JSON.parse inside the copy of its text that it makes before it reads (#2999): the copy goes in
-  pieces with a look at the limits between them. The argument's toString says the run is ready and hands over a text
-  whose first code unit fails the parse, so the parse's time is the copy's. That time is taken without a request as
-  the fastest of three runs, the text doubling until it is 60 ms or 256 million code units; the request comes halfway
-  through the copy, and the stopped run must end within a quarter of the copy's time after it, where a copy read whole
-  goes on for half of it.
-  A request or a run that a busy machine delayed proves nothing, so such an attempt is made again, three in all. }
-procedure CheckAbortDuringJSONCopy(AEngine: TGocciaEngine);
-const
-  FIRST_COUNT = 32000000;
-  { the text and the copy JSON.parse makes of it take 1 GiB at this length }
-  LAST_COUNT = 256000000;
-  { the copy's time the text doubles towards, and the least it may take at the longest text }
-  WANTED_COPY_MS = 60;
-  LEAST_COPY_MS = 20;
-var
-  Clock: TReadyClock;
-  Requester: TAbortRequester;
-  RunResult: TGocciaRunResult;
-  Source: UnicodeString;
-  Count, Attempt, Sample: Integer;
-  CopyMs, SampleMs, FinishedAt, RanOnMs: QWord;
+type
+  { a shared budget without a cap. A look at the run's limits that charges nothing asks it with a charge of 0, so it
+    sees each such look from the time the run prints "ready" to the next line it prints, and requests the run's abort at
+    look number AAbortAt }
+  TAbortAtLook = class(TInterfacedObject, IGocciaInstructionBudget)
+  private
+    FHandle: IGocciaAbortHandle;
+    FAbortAt: Integer;
+    FWatching: Boolean;
+  public
+    Looks: Integer;
+    { the lines after "ready" }
+    Output: UnicodeString;
+    constructor Create(const AHandle: IGocciaAbortHandle; AAbortAt: Integer);
+    procedure Console(const AMethod, ALine: UnicodeString);
+    function Limit: Int64;
+    function Count: QWord;
+    function CountWithout(AUnits: QWord): QWord;
+    function TryCharge(AUnits: QWord): Boolean;
+    function Reserve(AMinUnits, AMaxUnits: QWord): QWord;
+    procedure Refund(AUnits: QWord);
+  end;
+
+constructor TAbortAtLook.Create(const AHandle: IGocciaAbortHandle; AAbortAt: Integer);
 begin
-  Count := FIRST_COUNT;
-  Clock := TReadyClock.Create;
-  try
-    AEngine.OnConsole := Clock.Console;
-    repeat
-      { in a block: the engine keeps a script's top-level bindings from one run to the next }
-      Source := '{ const text = "x".repeat(' + IntToStr(Count) + '); let name = "";' +
-        'try { JSON.parse({ toString() { console.log("ready"); return text; } }); } catch (e) { name = e.name; }' +
-        ' name; }';
-      CopyMs := High(QWord);
-      for Sample := 1 to 3 do
-      begin
-        Clock.ReadyAt := 0;
-        RunResult := AEngine.Run('copy.js', Source);
-        FinishedAt := GetTickCount64;
-        Check(RunResult.Ok and (RunResult.ResultText = 'SyntaxError') and (Clock.ReadyAt <> 0),
-          'the copy without a request failed: ' + RunResult.ResultText + RunResult.ErrorMessage);
-        SampleMs := FinishedAt - Clock.ReadyAt;
-        if SampleMs < CopyMs then CopyMs := SampleMs;
-        if (CopyMs < WANTED_COPY_MS) and (Count < LAST_COUNT) then Break;
-      end;
-      if (CopyMs >= WANTED_COPY_MS) or (Count >= LAST_COUNT) then Break;
-      Count := Count * 2;
-    until False;
-  finally
-    AEngine.OnConsole := nil;
-    Clock.Free;
-  end;
-  Check(CopyMs >= LEAST_COPY_MS, 'the longest copy takes ' + IntToStr(CopyMs) + ' ms: too short to time a request against');
-  for Attempt := 1 to 3 do
+  inherited Create;
+  FHandle := AHandle;
+  FAbortAt := AAbortAt;
+end;
+
+procedure TAbortAtLook.Console(const AMethod, ALine: UnicodeString);
+begin
+  FWatching := ALine = 'ready';
+  if not FWatching then Output := Output + ALine;
+end;
+
+function TAbortAtLook.Limit: Int64;
+begin
+  Result := 0;
+end;
+
+function TAbortAtLook.Count: QWord;
+begin
+  Result := 0;
+end;
+
+function TAbortAtLook.CountWithout(AUnits: QWord): QWord;
+begin
+  Result := 0;
+end;
+
+function TAbortAtLook.TryCharge(AUnits: QWord): Boolean;
+begin
+  if FWatching and (AUnits = 0) then
   begin
-    Requester := TAbortRequester.Create(AEngine.CaptureAbortHandle, '', CopyMs div 2);
-    try
-      AEngine.OnConsole := Requester.Console;
-      RunResult := AEngine.Run('copy.js', Source);
-      FinishedAt := GetTickCount64;
-      Check(Requester.ReadyAt <> 0, 'the run never reached its JSON.parse: ' + RunResult.ErrorMessage);
-      Requester.WaitFor;
-      if FinishedAt > Requester.RequestedAt then RanOnMs := FinishedAt - Requester.RequestedAt
-      else RanOnMs := 0;
-    finally
-      AEngine.OnConsole := nil;
-      Requester.Free;
-    end;
-    { a request that came after the copy finds the run ended without a cancellation: an attempt made again }
-    if (RunResult.Aborted = gaHostAbort) and (RanOnMs < CopyMs div 4) then Break;
-    Check(Attempt < 3, 'a request in the copy of ' + IntToStr(Count) + ' code units that a JSON.parse makes, a copy of ' +
-      IntToStr(CopyMs) + ' ms, did not end it there: the run ended ' + IntToStr(RanOnMs) + ' ms after the request (' +
-      RunResult.ResultText + RunResult.ErrorMessage + ')');
+    Inc(Looks);
+    if Looks = FAbortAt then FHandle.Request;
   end;
+  Result := True;
+end;
+
+function TAbortAtLook.Reserve(AMinUnits, AMaxUnits: QWord): QWord;
+begin
+  Result := AMaxUnits;
+end;
+
+procedure TAbortAtLook.Refund(AUnits: QWord);
+begin
+end;
+
+{ The handle ends a parse in the two passes over the whole text that it makes before it reads (#2999, #3950): the copy
+  of the text, with a look at the limits after each 65,536 code units, and the YAML and TOML parsers' scan for control
+  characters, with one after each 4,096. Each text fails its parse at a control character. Where that is the first code
+  unit of 200,001, only the copy can look before the error; where it is the last of 40,001, the copy is one piece and
+  only the scan can. A text of 9 code units ends with the error and no look. A long one ends with the abort at the look
+  that requests it: once the pass's first, and once its last, so that the pass looks all the way through. No clock is
+  read }
+procedure CheckAbortBeforeReading(AEngine: TGocciaEngine);
+const
+  JSON_TEXT = 'Promise.resolve(JSON.parse)';
+  YAML_TEXT = 'import("goccia:yaml").then((m) => m.parse)';
+  YAML_DOCUMENTS = 'import("goccia:yaml").then((m) => m.parseDocuments)';
+  TOML_TEXT = 'import("goccia:toml").then((m) => m.parse)';
+  FIRST_FAILS = '"\u0001" + "x".repeat(COUNT)';
+  LAST_FAILS = '" ".repeat(COUNT) + "\u0001"';
+  COPIED = '200000';
+  SCANNED = '40000';
+  { the looks of a whole pass: 200,000 div 65,536 and 40,000 div 4,096 }
+  COPY_LOOKS = 3;
+  SCAN_LOOKS = 9;
+  Passes: array[0..6] of record
+    Parse, Text, Count: UnicodeString;
+    Looks: Integer;
+  end = (
+    (Parse: JSON_TEXT; Text: FIRST_FAILS; Count: COPIED; Looks: COPY_LOOKS),
+    (Parse: YAML_TEXT; Text: FIRST_FAILS; Count: COPIED; Looks: COPY_LOOKS),
+    (Parse: YAML_DOCUMENTS; Text: FIRST_FAILS; Count: COPIED; Looks: COPY_LOOKS),
+    (Parse: TOML_TEXT; Text: FIRST_FAILS; Count: COPIED; Looks: COPY_LOOKS),
+    (Parse: YAML_TEXT; Text: LAST_FAILS; Count: SCANNED; Looks: SCAN_LOOKS),
+    (Parse: YAML_DOCUMENTS; Text: LAST_FAILS; Count: SCANNED; Looks: SCAN_LOOKS),
+    (Parse: TOML_TEXT; Text: LAST_FAILS; Count: SCANNED; Looks: SCAN_LOOKS)
+  );
+var
+  I, Round, AbortAt: Integer;
+  Count, Got: UnicodeString;
+  Watch: TAbortAtLook;
+  Budget: IGocciaInstructionBudget;
+  RunResult: TGocciaRunResult;
+begin
+  for I := Low(Passes) to High(Passes) do
+    for Round := 0 to 2 do
+    begin
+      { the short text, whose run is to make no look; then the long one twice }
+      AbortAt := Round;
+      if Round = 2 then AbortAt := Passes[I].Looks;
+      if Round = 0 then Count := '8' else Count := Passes[I].Count;
+      Watch := TAbortAtLook.Create(AEngine.CaptureAbortHandle, AbortAt);
+      Budget := Watch;
+      AEngine.InstructionBudget := Budget;
+      AEngine.OnConsole := Watch.Console;
+      try
+        { charCodeAt joins the text's parts before the run is watched }
+        RunResult := AEngine.Run('before-reading.js', '{ const COUNT = ' + Count + '; const text = ' + Passes[I].Text +
+          '; text.charCodeAt(0); ' + Passes[I].Parse + '.then((parse) => { console.log("ready");' +
+          'try { parse(text); } catch (e) { console.log(e.name); } finally { console.log("finally"); } }); }');
+      finally
+        AEngine.OnConsole := nil;
+        AEngine.InstructionBudget := nil;
+      end;
+      Got := Passes[I].Parse + ' of ' + Passes[I].Text + ', COUNT ' + Count + ': ' + IntToStr(Watch.Looks) + ' looks, "' +
+        Watch.Output + '" ' + RunResult.ErrorMessage;
+      if AbortAt > 0 then
+        Check((RunResult.Aborted = gaHostAbort) and (Watch.Looks = AbortAt) and (Watch.Output = ''),
+          'look ' + IntToStr(AbortAt) + ' at the limits should end the parse: ' + Got)
+      else
+        Check(RunResult.Ok and (Watch.Looks = 0) and (Watch.Output = 'SyntaxErrorfinally'),
+          'a short text should fail its parse without a look at the limits: ' + Got);
+    end;
 end;
 
 { The handle ends a YAML.parse or TOML.parse inside one long scalar or string (#2999), and the engine then parses
@@ -1338,7 +1404,7 @@ begin
     CheckPreStartKeepsEarlierWork(Engine);
     CheckNativeRequestThenThrow(Engine);
     CheckNativeRequestThenReturn(Engine);
-    CheckAbortDuringJSONCopy(Engine);
+    CheckAbortBeforeReading(Engine);
     CheckAbortDuringDataSpan(Engine);
     CheckYAMLPlainScalarEndsWithItsScan(Engine);
     CheckStringBuiltinsLook(Engine);

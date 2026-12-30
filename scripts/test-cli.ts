@@ -2150,7 +2150,7 @@ console.log("Map and Set lookups of BigInt keys (a constant expected number of c
   // Intel runner, in 628 checks of the keys and 627 of the powers on the
   // current engine, 120 of each alone and the rest beside the CLI checks, the
   // larger pass took at most 1.30 and 1.51 times as long as the smaller ones,
-  // judged by the first nine rounds as the check judges, and at most 2.61 and
+  // by the fastest of each in the first nine rounds, and at most 2.61 and
   // 1.53 over any nine consecutive rounds of 25. The one-bucket hash took at
   // least 7.54 times as long on the keys (39 checks), and the hash that
   // ignored low zero limbs at least 5.44 times on the powers by the first
@@ -2265,7 +2265,8 @@ console.log("Classes of many private names (time that follows the count)...");
   // (test262's start-unicode-*-class tests declare some 8,000 in one class and
   // took up to 8 s). Each module holds one class, imported once, so that each
   // run compiles it. On x86-64 Linux the fixed engine gave 1.0 to 1.7 for
-  // fields, methods and getter and setter pairs, and the walks gave 6.9 or more.
+  // fields, methods and getter and setter pairs, and the walks gave 6.5 or
+  // more, by both readings of scripts/test-cli/growth.ts.
   const tmp = mkdtemp("goccia-private-names-");
   try {
     const mods = join(tmp, "mods");
@@ -2311,7 +2312,8 @@ const work = async (input) => {
   // has one, GocciaRunner's restricted default does not), checked each private
   // name against the class's earlier ones too. That scan only compares atoms,
   // so it outweighs compiling the class only from tens of thousands of names:
-  // on x86-64 Linux the fixed engine gave 1.3 here, and the scan 4.8.
+  // on x86-64 Linux the fixed engine gave 1.0 to 1.5 here by both readings,
+  // and the scan 3.3 to 4.8.
   const tmp = mkdtemp("goccia-private-names-preparse-");
   try {
     const mods = join(tmp, "mods");

@@ -197,6 +197,18 @@ for f in gen-create-direct opt-virtual-object; do
 done
 STEP
 
+# A for-of's step with no room on the value stack for its generator throws a RangeError and leaves the generator
+# suspended. The interpreter closed the generator as well (#3888), which its check of the generators left at the end
+# sees. A signal can end the process after its ok, so the exit status counts too.
+step "A for-of step that runs out of stack leaves its generator suspended in every tier" <<'STEP'
+for tier in GOCCIA_JIT=0 GOCCIA_JIT_HOT= GOCCIA_JIT_HOT=1; do
+  status=0
+  out=$(env $tier build/engine/goccia scripts/engine/regress/jit-gen-direct-step.js 2>&1) || status=$?
+  printf '%s: %s, exit %s\n' "$tier" "$(printf '%s\n' "$out" | tail -1)" "$status"
+  test "$status $(printf '%s\n' "$out" | tail -1)" = '0 ok' || { printf '%s\n' "$out"; exit 1; }
+done
+STEP
+
 # ErrorType compared its unrooted Parent parameter to ErrorProto after allocating, skipping SetProto when
 # ErrorProto moved mid-call (RangeError at 16 KB, AggregateError at 17 KB, a ShadowRealm's AggregateError at 32 KB;
 # #2738), and ErrProto_ToString held the coerced name string unrooted across message.toString(). At 16, 17 and
@@ -266,6 +278,21 @@ done
 # (opt-exit-locals' last log) an exit that wrote back more than is read kept this function's object from being removed
 grep '^virt staysVirtual ' "$RUNNER_TEMP/optlog.txt"
 if grep '^virt staysVirtual ' "$RUNNER_TEMP/optlog.txt" | grep -v ' allocs 1 virtual 1 '; then exit 1; fi
+STEP
+
+# A hole in an array pattern has a slow step for an iterator of the script's own (#3902). The loop around the pattern
+# stays in the baseline when the optimizing tier's estimate counts that step for every source, and drops its region each
+# time when the tier takes every register as read there. Each of the script's four functions must get a region and keep
+# it.
+step "A hole in an array pattern leaves the loop around it to the optimizing tier" <<'STEP'
+out=$(GOCCIA_OPTLOG=1 build/engine/goccia scripts/engine/regress/opt-pattern-hole-loop.js 2> "$RUNNER_TEMP/optlog.txt") || true
+printf '%s\n' "$out"
+functions=$(awk '/^opt .* ok TRUE/ { print $2 }' "$RUNNER_TEMP/optlog.txt" | sort -u | wc -l)
+regions=$(grep -c '^opt .* ok TRUE' "$RUNNER_TEMP/optlog.txt") || true
+printf '%s functions optimized, %s regions\n' "$functions" "$regions"
+test "$(printf '%s\n' "$out" | tail -1)" = ok
+test "$functions" -eq 4
+test "$regions" -le 8
 STEP
 
 # Compiled code called a compiled function inline without the interpreter's realm switch, so another realm's
