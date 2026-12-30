@@ -30,13 +30,22 @@ unit Goccia.FaultInjection;
                                  a worker thread releases its engine state;
                                  "engine-free", as a host frees an engine;
                                  "fetch-worker", as a thread of the engine's
-                                 begins a request; or
+                                 begins a request; "fetch-left", as such a
+                                 thread ends whose engine is gone, and
+                                 "fetch-ending", once it no longer counts as
+                                 running; or
                                  "shutdown", as an application ends
 
   __gocciaInjectFault('kind@site') has the next arrival at the site cause it,
   once, on whichever thread arrives. The shared library has sites of its own
   (GocciaLibrary): "console-text" and "audit-text", where it copies a text for
-  a callback, and "new-callback", where it makes room for one.
+  a callback, and "new-callback", where it makes room for one. A sandbox has
+  "sandbox-strings", where it copies a list of strings that the script gave,
+  such as the shell's environment; "shell", at the start of a command of the
+  shell; "nested-files", where a nested run takes over its files; and
+  "nested-engine", before the nested run's engine is made. The table of handles
+  (Goccia.Handles) has "young-handles" and "scoped-handles", where the lists of
+  that name grow.
 
   The kinds, each a real fault raised the way the engine's own bugs raise it:
 
@@ -59,8 +68,9 @@ unit Goccia.FaultInjection;
     engine-check       one of the engine's own integrity checks failing
                        (StopOnEngineCheck), which stops without raising
 
-  and two that are no faults: "out-of-memory" raises EOutOfMemory, as an
-  allocation that the system refuses does; "mark" writes `injected mark` to the
+  and three that are no faults: "out-of-memory" raises EOutOfMemory, as an
+  allocation that the system refuses does; "slow" keeps the thread for half a
+  second; "mark" writes `injected mark` to the
   calling thread's stdout at once, so a test can tell that the code calling it
   ran }
 
@@ -110,6 +120,8 @@ begin
     RaiseRuntimeError(202)
   else if AKind = 'out-of-memory' then
     raise EOutOfMemory.Create('injected')
+  else if AKind = 'slow' then
+    Sleep(500)
   else if AKind = 'mark' then
   begin
     WriteLn(Output, 'injected mark');

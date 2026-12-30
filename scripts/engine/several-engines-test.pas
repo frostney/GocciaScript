@@ -5,10 +5,11 @@ program SeveralEnginesTest;
   The cases. Engines freed in every order leave the others as they were. Engines that call one another through host
   functions keep apart, with script errors and the host's own exceptions crossing between them. What cannot work is
   refused by name. A deadline, a stop request, an instruction and a memory limit reach the engine they are for and no
-  other. A waiter of Atomics.waitAsync, a suspended generator, a handle that another thread releases, native code that
-  calls back and a module that the host supplies later all find their engine, whichever is current. An engine that
-  cannot be made leaves the others alone, and one engine's fetch requests hold up no other's. No global of the program
-  is left pointing into the memory of the engine that was left.
+  other, and so do the refusals of a memory limit, whose row belongs to one run. A waiter of Atomics.waitAsync, a
+  suspended generator, a handle that another thread releases, native code that calls back and a module that the host
+  supplies later all find their engine, whichever is current. An engine that cannot be made leaves the others alone,
+  and one engine's fetch requests hold up no other's. No global of the program is left pointing into the memory of the
+  engine that was left.
 
   The model. A random walk makes, runs, collects, suspends and frees engines, built ones and clones, at every depth of
   calls between them, and compares every engine with what the host knows of it after each step that no engine's call is
@@ -319,6 +320,122 @@ begin
     A.Free;
     InA.Free;
     InB.Free;
+  end;
+end;
+
+{ ---- the row of memory refusals ---- }
+
+const
+  { more than the room that a script leaves in CheckRefusalRows }
+  CHARGE = 2 * 1024 * 1024;
+
+var
+  KeptRefusal: THeapRefusal;
+
+function ChargeOther(AVisit: TVisit; const AText: string): string;
+begin
+  AVisit.Other.ChargeHostMemory(CHARGE);
+  Result := AText;
+end;
+
+function KeepRefusal(AVisit: TVisit; const AText: string): string;
+begin
+  Result := AText;
+  try
+    AVisit.Other.ChargeHostMemory(CHARGE);
+  except
+    on E: EHeapExternalMemoryLimit do KeptRefusal := E.Refusal;
+  end;
+end;
+
+{ what KeepRefusal kept, as an error of the host's own }
+function CountKept(AVisit: TVisit; const AText: string): string;
+begin
+  Result := CallOther(AVisit, AText);
+  if not CountHostRefusal(KeptRefusal) then AVisit.Engine.Values.ThrowError('RangeError', 'no room');
+end;
+
+{ how a run of AEngine's that asks for too much in rounds ended: its value, or "memory" }
+function Rounds(AEngine: TGocciaEngine; const ASource: UnicodeString): string;
+var
+  R: TGocciaRunResult;
+begin
+  AEngine.ResultForm := grfString;
+  R := AEngine.Run('/rounds.js', '{ ' + ASource + ' }');
+  if R.Aborted = gaMemoryLimit then Exit('memory');
+  Check(R.Ok, string(ASource) + ': ' + string(R.ErrorMessage));
+  Result := string(R.ResultText);
+end;
+
+{ The eighth refusal in a row that a script catches, keeping what it holds, ends the run (ADR 0423), whether the
+  script's own code catches it or a function that the host calls has thrown it. A row is one run's: seven in the next
+  run, or in another engine in the middle of it, are not added }
+procedure CheckRefusalRows;
+const
+  FULL = 'globalThis.held = []; globalThis.part = "abcdefgh".repeat(4096); ' +
+    'for (let i = 0; i < 100000; i++) { try { held.push(new Uint8Array(65536)); } catch { break; } } held.length -= 8; ' +
+    'globalThis.ask = () => Array(64).fill(part).join("-"); ' +
+    'globalThis.refuse = (n, collect) => { let caught = 0; for (let i = 0; i < n; i++) { try { ask(); } catch (e) { ' +
+    'if (e instanceof RangeError) caught++; if (collect) Goccia.gc(); } } return caught; }; Goccia.gc(); held.length > 8;';
+var
+  A, B: TGocciaEngine;
+  InA, Own: TVisit;
+  F: TGocciaHandle;
+  R: TGocciaRunResult;
+begin
+  A := NewEngine;
+  B := NewEngine;
+  InA := TVisit.Create(A, B);
+  Own := TVisit.Create(B, B);
+  try
+    A.MaxMemory := 24 * 1024 * 1024;
+    B.MaxMemory := 24 * 1024 * 1024;
+    Expect(A, FULL, 'true', 'the first engine is full');
+    Expect(B, FULL, 'true', 'the second engine is full');
+    Check(Rounds(A, 'refuse(7, false)') = '7', 'seven refusals');
+    Check(Rounds(A, 'refuse(7, true)') = '7', 'seven refusals in the next run');
+    Check(Rounds(A, 'refuse(8, false)') = 'memory', 'eight refusals');
+    Check(Rounds(A, 'refuse(8, true)') = 'memory', 'eight refusals with a collection after each');
+    { another engine's, in the middle of this one's }
+    InA.Act := RunOther;
+    Check(Rounds(A, '[refuse(4, true), host("refuse(7, true)"), refuse(3, true)].join()') = '4,7,3',
+      'another engine''s refusals between this one''s');
+    Check(Rounds(A, '[refuse(4, true), host("refuse(7, true)"), refuse(4, true)].join()') = 'memory',
+      'this engine''s row goes on after another''s');
+    Check(Rounds(B, 'refuse(7, true)') = '7', 'the other engine after it');
+    { refused in a function that the host calls, and caught by the script that called the host }
+    Eval(B, 'globalThis.back = () => ask();');
+    Own.Act := CallOther;
+    Check(Rounds(B, 'let n = 0; for (let i = 0; i < 7; i++) { try { host(""); } catch { n++; Goccia.gc(); } } n;') = '7',
+      'seven refusals in a function the host calls');
+    Check(Rounds(B, 'let n = 0; for (let i = 0; i < 8; i++) { try { host(""); } catch { n++; Goccia.gc(); } } n;') = 'memory',
+      'eight refusals in a function the host calls');
+    { and in one that the host calls with no script running }
+    F := B.Values.GetProperty(B.Values.GlobalObject, 'refuse');
+    R := B.Call(F, B.Values.Undefined, [B.Values.NewNumber(7), B.Values.NewBoolean(True)]);
+    Check(R.Ok, 'seven refusals in the host''s call: ' + string(R.ErrorMessage));
+    R := B.Call(F, B.Values.Undefined, [B.Values.NewNumber(8), B.Values.NewBoolean(True)]);
+    Check(R.Aborted = gaMemoryLimit, 'eight refusals in the host''s call: ' + string(R.ErrorMessage));
+    Check(Rounds(B, 'held.length = 0; refuse(8, true)') = '0', 'what was refused fits once the script lets go');
+    { a charge for one engine that another engine's callback makes and that is refused: no refusal of the other one's }
+    Eval(B, FULL);
+    InA.Act := ChargeOther;
+    Check(Rounds(A, 'let n = 0; for (let i = 0; i < 40; i++) { try { host(""); } catch { n++; } } n;') = '40',
+      'charges for the other engine that it refuses');
+    { and one for this engine, made while the other one runs: this engine's, when its callback counts it }
+    Own.Other := A;
+    Own.Act := KeepRefusal;
+    Eval(B, 'globalThis.back = () => host("");');
+    InA.Act := CountKept;
+    Check(Rounds(A, 'let n = 0; for (let i = 0; i < 7; i++) { try { host(""); } catch { n++; } } n;') = '7',
+      'seven charges for this engine, refused while the other one runs');
+    Check(Rounds(A, 'let n = 0; for (let i = 0; i < 8; i++) { try { host(""); } catch { n++; } } n;') = 'memory',
+      'eight charges for this engine, refused while the other one runs');
+  finally
+    B.Free;
+    A.Free;
+    InA.Free;
+    Own.Free;
   end;
 end;
 
@@ -2086,6 +2203,7 @@ begin
   begin
     CheckOrders;
     CheckCalls;
+    CheckRefusalRows;
     CheckRefusals;
     CheckWaiting;
     CheckLateModules;

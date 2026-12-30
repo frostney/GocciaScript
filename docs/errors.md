@@ -45,7 +45,10 @@ string, throws its `RangeError` at once, with the same suggestion, and counts
 toward those eight refusals, so a script that keeps the heap full and keeps
 asking ends too, with `An allocation of N bytes does not fit under the memory
 limit of M bytes`. A single request larger than the whole limit never counts:
-a script can keep asking for one and go on.
+a script can keep asking for one and go on. The count starts again when the
+script lets go of something it held; [the row of
+refusals](garbage-collector.md#the-row-of-refusals) says what is enough, and
+which scripts run on until a time or instruction limit ends them.
 
 The same limits bound what a file's engine parses or evaluates before its
 entry, such as a manifest or a globals module, and a limit spent there is

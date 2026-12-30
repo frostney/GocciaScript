@@ -2,8 +2,8 @@
 
 # Packages one target's downloaded build artifact into a release archive, the
 # way the tagged release (ci.yml) and the nightly prerelease (nightly.yml)
-# publish it: the shipped binaries plus tests/, the fixtures/ those tests
-# read, benchmarks/ and examples/ under a single
+# publish it: the shipped binaries and licences plus tests/, the fixtures/
+# those tests read, benchmarks/ and examples/ under a single
 # gocciascript-<label>-<platform>/ directory. A native archive also carries
 # the FFI tests' fixture library built for its target (ci.yml's test job builds
 # it on that target's runner and uploads it as gocciascript-ffi-fixture-<target>),
@@ -163,6 +163,7 @@ else
   bash "$script_dir/stage-build-artifacts.sh" "$artifact_dir" "$pkg_dir"
 fi
 
+cp LICENSE packaging/THIRD-PARTY-LICENSES.txt "$pkg_dir/"
 cp -R tests/ "$pkg_dir/tests/"
 # The tests import, read and load files from fixtures/ (#2874). Only the files
 # git tracks go in: a library a local fixtures/ffi/build.sh run left there is

@@ -946,6 +946,9 @@ const
   SErrorSemverInvalidIncrement = 'invalid increment argument: %s';
   SErrorJSON5StringifyError = 'JSON5.stringify error: %s';
 
+  // A nested run or a shell command that the machine, and no limit, stopped
+  SErrorNoMemoryForNestedWork = 'the machine has no memory for a run of runScript or a shell command';
+
   // GC memory limit
   SErrorMemoryLimitExceeded = 'Allocation failed: GC heap size exceeds the configured memory limit';
 
