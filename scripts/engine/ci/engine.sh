@@ -365,7 +365,7 @@ GOCCIA_JIT_HOT=1 timeout 120 build/jit-thread-test
 STEP
 
 # A process makes its first ShadowRealm once, so that part runs in a process of its own each time: without the fix
-# between one run in six and one in four gave a wrong answer (#4001).
+# about one run in four gave a wrong answer (#4001).
 step "A compiled call runs once, near the end of the native stack and while another thread makes its first ShadowRealm" <<'STEP'
 export GOCCIA_JIT=1
 scripts/engine/unit-fpc.sh engine \
