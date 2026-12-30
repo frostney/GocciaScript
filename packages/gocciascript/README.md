@@ -1,11 +1,12 @@
 # gocciascript
 
 GocciaScript is a JavaScript engine to embed. This package runs it inside your Node, Bun or browser program, and you
-extend it with functions of your own. What a script can do beyond the language is what you give it, so you can build the
+extend it with functions of your own. What a script can reach outside itself is what you give it, so you can build the
 scripting your program needs: plugins, formulas, rules, a tool for an agent.
 
 It is the [GocciaScript](https://github.com/frostney/GocciaScript) engine as WebAssembly, with nothing to compile and no
-dependencies. TypeScript runs as it is. Files, network, time and memory are what you set for each run.
+dependencies. Scripts are [modern JavaScript](#syntax) and can have TypeScript's types, with no build step. Files,
+network, time and memory are what you set for each run.
 
 GocciaScript is pre-1.0: the API may change between releases, so pin a version.
 
@@ -27,6 +28,9 @@ await run('say("good morning")', {
 // prints: The script says: good morning
 ```
 
+A script that fails does not reject the promise: `value` is then `undefined`, `exitCode` is not 0 and `stderr` has the
+error.
+
 `functions` are globals. `modules` are for `import`; their names need a scheme such as `app:`:
 
 ```js
@@ -35,7 +39,8 @@ await run('import { list } from "app:orders"; for (const order of await list("op
 });
 ```
 
-just-bash and eve take `functions` and `modules` too.
+In a browser, both need a [newer version](#where-it-runs) than a run without them. The [just-bash](#just-bash) command
+and the [eve](#eve) sandbox take them too.
 
 ### What crosses
 
@@ -79,9 +84,8 @@ result.files["/total.txt"]; // a Uint8Array with "5"
 
 `runFile("src/main.ts", { files })` runs one of the files, which can import the others.
 
-A script that throws, has a syntax error or reaches a limit does not reject the promise. Its result has an `exitCode`
-other than 0, the error in `stderr`, and the files it wrote until then. A wrong option does reject it, with a
-`TypeError`.
+The result of a script that throws, has a syntax error or runs out of time has the files it wrote until then. A wrong
+option rejects the promise, with a `TypeError`.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
@@ -107,10 +111,12 @@ Runs share nothing. Several can go at once, each in a worker of its own that lat
 ## Syntax
 
 GocciaScript is a modern subset of JavaScript and TypeScript. Scripts use `const` and `let`, `===`, arrow functions,
-classes, modules and `for...of`. `var`, `function`, `==`, `while` and `for (;;)` are left out. There are no timers.
+classes, modules and `for...of`, and a semicolon ends each statement. `var`, `function`, `==`, `while` and `for (;;)`
+are left out. There are no timers. Of TypeScript, `constructor(public x: number)`, `<T>value` and `const enum` are
+syntax errors.
 
-A model writes that syntax reliably once it is told. `guidance` is the text for its system prompt or for the
-description of your tool:
+If a language model writes your scripts, tell it that syntax: `guidance` is the text for its system prompt or for the
+description of your tool.
 
 ```js
 import { guidance } from "gocciascript";
@@ -151,14 +157,16 @@ On Next.js, a server that imports `just-bash` needs `serverExternalPackages: ["j
 
 ## Code you did not write
 
-A script has no access to your program, its files, its environment or the network beyond what a run's options give it, and
-it is stopped at `timeoutMs` and `maxMemory`. That also makes the package a way to run code you do not trust, such as a
-user's formula or a script a model wrote. Then:
+A script has no access to your program, its files, its environment or the network beyond what a run's options give it,
+and it is stopped at `timeoutMs`. Its heap cannot grow past `maxMemory`: a script that needs more gets a `RangeError`,
+which it can catch. The process as a whole can use more memory than that.
+
+So the package is also a way to run code you do not trust, such as a user's formula or a script a model wrote. Then:
 
 - list only the functions and `allowNet` addresses the script needs, and check the arguments your functions get;
 - set `timeoutMs`, `maxMemory` and `maxOutput` to what the job needs;
 - remember that a function of yours runs with your program's rights;
-- put a boundary of your own around the process for code that may attack it. Nobody outside the project has audited the
+- put a boundary of your own, with a memory limit, around the process for code that may attack it. Nobody outside the project has audited the
   sandbox yet.
 
 ## just-bash
