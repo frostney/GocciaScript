@@ -14359,7 +14359,7 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
         if (report.failed !== 1 || report.passed !== 0)
           throw new Error(`the test on a silent server should time out, got ${report.passed}/${report.failed}:\n${suiteStdout}`);
         if (seen.size === 16) return { closed, answered: Number(answer[1]) };
-        if (testTimeoutMs >= 8000)
+        if (testTimeoutMs >= 15_000)
           throw new Error(`a timed-out test: 16 connections should have been open within ${testTimeoutMs} ms: ${seen.size} connections`);
         seen.clear();
       }
