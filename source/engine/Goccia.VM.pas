@@ -998,7 +998,9 @@ const
   REALM_MAX = 127;
 threadvar
   CurRealm: Integer;
-  MultiRealm: Boolean;   { a second realm exists }
+  { the engine has a second realm, until it ends: calls and returns go through Execute, which switches realms. The
+    engine's own, not the process's: a call reads it more than once, and no other thread may set it in between }
+  MultiRealm: Boolean;
   RealmInit: Boolean;    { CreateRealm is running the Init procedures for a new realm }
   IntrinsicsInit: Boolean;   { InitIntrinsics is running: a native given a prototype property is a constructor }
   { 13.2.8.4 the realm's [[TemplateMap]]: template objects by tagged-template site (an array, created on first use;
@@ -13434,8 +13436,8 @@ LReload:
           if (ObjOf(VA)^.OKind = okFunction) and (not MultiRealm or (FnRealm(ObjOf(VA)) = CurRealm)) then
           begin
             { a bytecode parent's frame, in this Execute (XSuperPush; its return binds this). A parent of another
-              realm goes through Construct, which switches to it; one of this realm stays here once any thread has a
-              second realm too, or a chain of default constructors would recurse on the native stack }
+              realm goes through Construct, which switches to it; one of this realm stays here once the engine has
+              a second realm too, or a chain of default constructors would recurse on the native stack }
             J := XSuperPush(VA, A, Argc);
             if J < 0 then goto LThrow;
             if J > 0 then goto LReload;

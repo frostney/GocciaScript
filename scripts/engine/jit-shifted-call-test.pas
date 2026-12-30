@@ -7,7 +7,7 @@ program JitShiftedCallTest;
 
   realm: THREADS threads run compiled loops while another thread makes its first ShadowRealm, which happens once in a
     process, so the caller runs this many times. Every loop gives the right answer, and only the thread that made the
-    ShadowRealm has more than one realm.
+    ShadowRealm has more than one realm, there only in the engine that made it.
   floor: compiled code recurses (not in tail position, which keeps the native stack) past the native stack that is
     left for it (JitTooDeep) and makes such calls at every depth, from starts of the native stack a few bytes apart.
     Every call gives the right answer.
@@ -63,6 +63,14 @@ type
   public
     Problem: UnicodeString;
   end;
+
+{ AProblem of the ended AThread when it has one, else the exception that ended it, else '' }
+function Outcome(AThread: TThread; const AProblem: UnicodeString): UnicodeString;
+begin
+  Result := AProblem;
+  if (Result = '') and (AThread.FatalException <> nil) then
+    Result := 'a thread ended with ' + (AThread.FatalException as Exception).Message;
+end;
 
 function NewEngine: TGocciaEngine;
 var
@@ -121,13 +129,23 @@ end;
 
 procedure TRealmMaker.Execute;
 var
-  Engine: TGocciaEngine;
+  Engine, Other: TGocciaEngine;
 begin
   Engine := NewEngine;
   try
     if MultiRealm then Problem := 'a new engine has more than one realm'
     else Problem := Mismatch(Engine, 'String(new ShadowRealm().evaluate("6 * 7"));', '42');
-    if (Problem = '') and not MultiRealm then Problem := 'the ShadowRealm''s thread has one realm';
+    if (Problem = '') and not MultiRealm then Problem := 'the ShadowRealm''s engine has one realm';
+    { another engine of the thread, used between two uses of this one }
+    Other := NewEngine;
+    try
+      if Problem = '' then Problem := Mismatch(Other, '6 * 7;', '42');
+      if (Problem = '') and MultiRealm then Problem := 'the thread''s other engine has more than one realm';
+    finally
+      Other.Free;
+    end;
+    if Problem = '' then Problem := Mismatch(Engine, '6 * 7;', '42');
+    if (Problem = '') and not MultiRealm then Problem := 'the ShadowRealm''s engine lost its realm to the other engine';
   finally
     Engine.Free;
   end;
@@ -149,16 +167,16 @@ begin
     Callers[I].Start;
   end;
   for I := 0 to THREADS - 1 do
-    while not Callers[I].Ready do Sleep(1);
+    while not (Callers[I].Ready or Callers[I].Finished) do Sleep(1);
   Maker := TRealmMaker.Create(False);
   Maker.WaitFor;
-  Problem := Maker.Problem;
+  Problem := Outcome(Maker, Maker.Problem);
   Maker.Free;
   for I := 0 to THREADS - 1 do Callers[I].Stop := True;
   for I := 0 to THREADS - 1 do
   begin
     Callers[I].WaitFor;
-    if Problem = '' then Problem := Callers[I].Problem;
+    if Problem = '' then Problem := Outcome(Callers[I], Callers[I].Problem);
     Callers[I].Free;
   end;
   if Problem <> '' then raise Exception.Create(Problem);
@@ -203,7 +221,7 @@ begin
   Deep := TDeepCaller.Create(True, STACK_BYTES);
   Deep.Start;
   Deep.WaitFor;
-  Problem := Deep.Problem;
+  Problem := Outcome(Deep, Deep.Problem);
   Deep.Free;
   if Problem <> '' then raise Exception.Create(Problem);
 end;

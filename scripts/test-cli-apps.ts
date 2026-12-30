@@ -28284,9 +28284,9 @@ await section("Runner and TestRunner: a cancelled fetch frees its worker slot on
 });
 
 await section("Runner and TestRunner: throws after super() in a lone process do not fault (#2715)...", async () => {
-  // Once any file creates a second realm, FastLoop's opRet hands every return to Execute for the rest of the
-  // process, so a run of the whole suite never takes FastLoop's super() return. Each check below runs in a
-  // process of its own, with one realm. Every check runs before the section fails, so one run names them all.
+  // An engine with a second realm hands every return to Execute and never takes FastLoop's super() return, so each
+  // check below has one realm. It runs in a process of its own, which a fault ends without the others. Every check
+  // runs before the section fails, so one run names them all.
   const failures: string[] = [];
   const loneTestFiles = [
     "tests/language/modules/import-defer-symbol-like-keys.js",
