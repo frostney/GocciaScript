@@ -205,8 +205,7 @@ type
       const ABaselineStat, ACurrentStat: TSandboxFsStat);
     procedure AppendUnifiedMetadataChange(var AResult: string;
       const APath: string; const ABaselineStat,
-      ACurrentStat: TSandboxFsStat;
-  const ALineBreak: string);
+      ACurrentStat: TSandboxFsStat; const ALineBreak: string);
   public
     { AClock stamps every file and directory the context's filesystem holds,
       from its root on, and the baseline CaptureBaseline forks keeps it; nil
