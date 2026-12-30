@@ -5,6 +5,7 @@ import { Section } from "@astryxdesign/core/Section";
 import { VStack } from "@astryxdesign/core/VStack";
 import { Fragment } from "react";
 import { PanelCode, PanelFrame, PanelOutput } from "@/components/code-panel";
+import { ExampleFiles } from "@/components/example-files";
 import {
   OptionText,
   PageSection,
@@ -12,16 +13,15 @@ import {
   SectionHeading,
   TextLink,
 } from "@/components/page-section";
-import { SnippetFiles } from "@/components/snippet-files";
 import { outputText, type Run, type ShownExample } from "@/lib/example-folders";
 import {
+  EXAMPLE_PROGRAMS,
+  EXAMPLES_INTRO,
+  EXAMPLES_TITLE,
   INSTALL_LINK,
   SECOND_TERMINAL,
-  SNIPPETS,
-  SNIPPETS_INTRO,
-  SNIPPETS_TITLE,
   SOURCE_LABEL,
-} from "@/lib/snippets";
+} from "@/lib/examples-page";
 
 /** A command to copy, and what it printed. */
 function RunLines({ run }: { run: Run }) {
@@ -45,8 +45,8 @@ function RunLines({ run }: { run: Run }) {
   );
 }
 
-function Snippet({ snippet }: { snippet: ShownExample }) {
-  const { id, title, text, files, get, runs, sourceUrl } = snippet;
+function ExampleProgram({ example }: { example: ShownExample }) {
+  const { id, title, text, files, get, runs, sourceUrl } = example;
   return (
     <Section variant="page-split">
       <VStack gap={6}>
@@ -64,27 +64,27 @@ function Snippet({ snippet }: { snippet: ShownExample }) {
         </PanelFrame>
         <TextLink href={sourceUrl}>{SOURCE_LABEL}</TextLink>
       </VStack>
-      <SnippetFiles title={title} files={files} />
+      <ExampleFiles title={title} files={files} />
     </Section>
   );
 }
 
-export function Snippets() {
+export function Examples() {
   return (
     <>
       <PageSection isTop>
         <VStack gap={8}>
           <VStack gap={6}>
             <Heading level={1} type="display-2" textWrap="balance">
-              {SNIPPETS_TITLE}
+              {EXAMPLES_TITLE}
             </Heading>
             <VStack maxWidth="38rem">
-              <Prose>{SNIPPETS_INTRO}</Prose>
+              <Prose>{EXAMPLES_INTRO}</Prose>
             </VStack>
             <TextLink href={INSTALL_LINK.href}>{INSTALL_LINK.label}</TextLink>
           </VStack>
           <Grid columns={{ minWidth: 220, max: 3 }} gap={3}>
-            {SNIPPETS.map(({ id, title }) => (
+            {EXAMPLE_PROGRAMS.map(({ id, title }) => (
               <TextLink key={id} href={`#${id}`}>
                 {title}
               </TextLink>
@@ -92,8 +92,8 @@ export function Snippets() {
           </Grid>
         </VStack>
       </PageSection>
-      {SNIPPETS.map((snippet) => (
-        <Snippet key={snippet.id} snippet={snippet} />
+      {EXAMPLE_PROGRAMS.map((example) => (
+        <ExampleProgram key={example.id} example={example} />
       ))}
     </>
   );

@@ -13,6 +13,15 @@ import {
 } from "@/lib/docs-source";
 import { outputText, type Run } from "@/lib/example-folders";
 import { EXAMPLES, type Example } from "@/lib/examples";
+import {
+  EXAMPLE_PROGRAMS,
+  EXAMPLES_DESCRIPTION,
+  EXAMPLES_INTRO,
+  EXAMPLES_TITLE,
+  INSTALL_LINK,
+  SECOND_TERMINAL,
+  SOURCE_LABEL,
+} from "@/lib/examples-page";
 import { GITHUB_REPO_URL, type ReleaseInfo } from "@/lib/github";
 import {
   CONTROLS,
@@ -103,15 +112,6 @@ import {
   TASK,
 } from "@/lib/sandbox";
 import { SITE_DESCRIPTION } from "@/lib/site-url";
-import {
-  INSTALL_LINK,
-  SECOND_TERMINAL,
-  SNIPPETS,
-  SNIPPETS_DESCRIPTION,
-  SNIPPETS_INTRO,
-  SNIPPETS_TITLE,
-  SOURCE_LABEL,
-} from "@/lib/snippets";
 import type { Figures } from "@/lib/tables";
 import {
   countShare,
@@ -136,7 +136,7 @@ export type MarkdownRoute =
   | { kind: "results" }
   | { kind: "playground" }
   | { kind: "sandbox" }
-  | { kind: "snippets" };
+  | { kind: "examples" };
 
 const EMPTY_EXAMPLE: Example = {
   id: "",
@@ -207,7 +207,7 @@ export function resolveMarkdownRoute(
   if (section === "results") return { kind: "results" };
   if (section === "playground") return { kind: "playground" };
   if (section === "sandbox") return { kind: "sandbox" };
-  if (section === "snippets") return { kind: "snippets" };
+  if (section === "examples") return { kind: "examples" };
   return null;
 }
 
@@ -705,7 +705,7 @@ function sandboxMarkdown(): string {
   ].join("\n");
 }
 
-/** A command of a snippet, and what it printed. */
+/** A command of an example, and what it printed. */
 function runLines({ command, output, meanwhile }: Run): string[] {
   return [
     fence(command, "sh"),
@@ -717,31 +717,31 @@ function runLines({ command, output, meanwhile }: Run): string[] {
   ];
 }
 
-function snippetsMarkdown(): string {
+function examplesMarkdown(): string {
   return [
-    frontmatter("Snippets - GocciaScript", SNIPPETS_DESCRIPTION),
+    frontmatter("Examples - GocciaScript", EXAMPLES_DESCRIPTION),
     "",
-    `# ${SNIPPETS_TITLE}`,
+    `# ${EXAMPLES_TITLE}`,
     "",
-    SNIPPETS_INTRO,
+    EXAMPLES_INTRO,
     "",
     link(INSTALL_LINK),
     "",
-    ...SNIPPETS.flatMap((snippet) => [
-      `## ${snippet.title}`,
+    ...EXAMPLE_PROGRAMS.flatMap((example) => [
+      `## ${example.title}`,
       "",
-      snippet.text,
+      example.text,
       "",
-      fence(snippet.get, "sh"),
+      fence(example.get, "sh"),
       "",
-      ...snippet.runs.flatMap(runLines),
-      ...snippet.files.flatMap(({ name, text }) => [
+      ...example.runs.flatMap(runLines),
+      ...example.files.flatMap(({ name, text }) => [
         `\`${name}\`:`,
         "",
         fence(text, name.split(".").at(-1)),
         "",
       ]),
-      link({ href: snippet.sourceUrl, label: SOURCE_LABEL }),
+      link({ href: example.sourceUrl, label: SOURCE_LABEL }),
       "",
     ]),
   ].join("\n");
@@ -782,7 +782,7 @@ export async function createSiteMarkdown(
       return playgroundMarkdown(searchParams);
     case "sandbox":
       return sandboxMarkdown();
-    case "snippets":
-      return snippetsMarkdown();
+    case "examples":
+      return examplesMarkdown();
   }
 }

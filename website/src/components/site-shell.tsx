@@ -18,7 +18,7 @@ import { chooseTheme } from "@/lib/theme";
 const PAGES = [
   { label: "Install", href: "/installation" },
   { label: "Docs", href: "/docs" },
-  { label: "Snippets", href: "/snippets" },
+  { label: "Examples", href: "/examples" },
   { label: "Playground", href: "/playground" },
   {
     label: "Results",

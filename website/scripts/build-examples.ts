@@ -4,7 +4,7 @@
  *
  *   - `src/generated/example-folders.json`, every example with the text of its
  *     files, which `src/lib/example-folders.ts` imports;
- *   - `public/<folder>.tgz`, such as `public/snippets/web-server.tgz`, the
+ *   - `public/examples/<folder>.tgz`, such as `public/examples/web-server.tgz`, the
  *     folder to download.
  *
  * `postinstall`, `dev`, `build`, `test` and `typecheck` run it.
@@ -15,7 +15,7 @@ import path from "node:path";
 import { readExamples } from "../../scripts/lib/examples";
 
 const EXAMPLES = path.join(import.meta.dirname, "../../examples");
-const PUBLIC = path.join(import.meta.dirname, "../public");
+const PUBLIC = path.join(import.meta.dirname, "../public/examples");
 const OUTPUT = path.join(
   import.meta.dirname,
   "../src/generated/example-folders.json",

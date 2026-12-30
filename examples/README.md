@@ -1,6 +1,6 @@
 # Examples
 
-Programs to copy and change. A folder with an `example.json` is one example: [`snippets/`](snippets) has the ones on [gocciascript.dev/snippets](https://www.gocciascript.dev/snippets). `scripts/test-examples.ts` runs each of them and compares what it prints with its `example.json`, and the website shows the same files.
+Programs to copy and change. A folder with an `example.json` is one example. The ones directly in this folder are on [gocciascript.dev/examples](https://www.gocciascript.dev/examples). `scripts/test-examples.ts` runs each of them and compares what it prints with its `example.json`, and the website shows the same files.
 
 The files directly in this folder are single scripts that `GocciaRunner` runs without options. `_experimental/` has scripts for unfinished features, and scripts that need options; its `.js` files give their command at the top.
 
@@ -51,5 +51,5 @@ A run has:
 Run one example with the programs in `build/`:
 
 ```sh
-bun run scripts/test-examples.ts snippets/static-site-generator
+bun run scripts/test-examples.ts static-site-generator
 ```

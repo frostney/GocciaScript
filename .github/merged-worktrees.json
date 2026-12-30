@@ -11,6 +11,6 @@
     "website/src/generated/",
     "website/vendor/",
     "website/public/engines/",
-    "website/public/snippets/"
+    "website/public/examples/"
   ]
 }

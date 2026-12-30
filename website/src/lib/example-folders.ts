@@ -22,15 +22,18 @@ export type ShownExample = Omit<ExampleFolder, "files"> & {
 
 type Folder = Omit<ExampleFolder, "files"> & { files: SourceFile[] };
 
-/** Every example of a group, such as `snippets`, by the name of its folder. */
-export function examplesOf(group: string): Map<string, ShownExample> {
+/** The examples directly in `examples/`, or in a folder of it such as `uses`,
+ *  by the name of their own folder. */
+export function examplesOf(group = ""): Map<string, ShownExample> {
+  const start = group === "" ? "" : `${group}/`;
   return new Map(
     (folders as Folder[])
-      .filter(({ folder }) => folder.startsWith(`${group}/`))
+      .filter(({ folder }) => folder.startsWith(start))
+      .filter(({ folder }) => !folder.slice(start.length).includes("/"))
       .map((example) => {
-        const id = example.folder.slice(group.length + 1);
+        const id = example.folder.slice(start.length);
         const get = [
-          `curl -L ${CANONICAL_SITE_URL}${example.folder}.tgz | tar xz`,
+          `curl -L ${CANONICAL_SITE_URL}examples/${example.folder}.tgz | tar xz`,
           `cd ${id}`,
           ...(example.setup ? [example.setup] : []),
         ].join("\n");

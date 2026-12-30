@@ -20,7 +20,7 @@ const LANGUAGE_OF: Record<string, CodeLanguage> = {
 };
 
 /** The files of an example, one at a time. The page's HTML has them all. */
-export function SnippetFiles({
+export function ExampleFiles({
   title,
   files,
 }: {

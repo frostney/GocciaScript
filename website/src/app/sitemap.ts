@@ -18,7 +18,7 @@ export function buildSitemap(
   const top = [
     "/",
     "/docs",
-    "/snippets",
+    "/examples",
     "/installation",
     "/results",
     "/compatibility",

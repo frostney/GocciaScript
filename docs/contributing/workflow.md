@@ -297,9 +297,9 @@ knows by itself, such as `node_modules/`, `build/` and `website/.next/`:
 | `fixtures/ffi/libfixture.dylib`, `.so`, `.dll`, `fixtures/ffi/.link/` | `fixtures/ffi/build.sh` |
 | `.lwpt/sessions/`, `.lwpt/workers/`, `.lwpt/install.lock` | `lwpt` |
 | `website/.source/` | `fumadocs-mdx`, in the site's `postinstall` |
-| `website/src/generated/` | `ensure-generated-manifest.ts` in the site's `postinstall`, `fetch-binaries.ts` in its `prebuild` ([Playground engines](../../website/README.md#playground-engines)), `build-examples.ts` in its `postinstall`, `dev`, `build`, `test` and `typecheck` ([The snippets](../../website/README.md#the-snippets)), and `build-docs-search.ts` in its `dev` and `build` ([The docs search](../../website/README.md#the-docs-search)) |
+| `website/src/generated/` | `ensure-generated-manifest.ts` in the site's `postinstall`, `fetch-binaries.ts` in its `prebuild` ([Playground engines](../../website/README.md#playground-engines)), `build-examples.ts` in its `postinstall`, `dev`, `build`, `test` and `typecheck` ([The examples](../../website/README.md#the-examples)), and `build-docs-search.ts` in its `dev` and `build` ([The docs search](../../website/README.md#the-docs-search)) |
 | `website/vendor/`, `website/public/engines/` | `fetch-binaries.ts` in the site's `prebuild` ([Playground engines](../../website/README.md#playground-engines)) |
-| `website/public/snippets/` | `build-examples.ts`, as above |
+| `website/public/examples/` | `build-examples.ts`, as above |
 
 A change that adds an ignored path a build or a script writes adds it to that
 file. A path that can hold something a person asked for or put there stays

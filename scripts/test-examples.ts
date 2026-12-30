@@ -9,7 +9,7 @@
  *
  * An example runs in a temporary folder that has only the files it names.
  *
- * Usage: bun run scripts/test-examples.ts [folder ...]   (snippets/durable-refund)
+ * Usage: bun run scripts/test-examples.ts [folder ...]   (durable-refund)
  */
 
 import { copyFileSync, mkdirSync, openSync, closeSync, readFileSync } from "node:fs";
