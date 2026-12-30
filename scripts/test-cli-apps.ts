@@ -17541,16 +17541,22 @@ await section("Runner: a module version a newer file replaced is freed once noth
           'const third = import("/big.js").then(note);',
           'console.log("under way:", (await Promise.all([second, third])).join(), "left:", await left());',
           "// each version is also imported by a module that does not link, and by one that is only loaded (import.source)",
+          "// beside it a data module, a cycle and a module that awaits are written again",
           "for (const version of [4, 5, 6, 7, 8]) {",
           "  save(version);",
-          '  if (note(await import("/big.js")) !== version) throw new Error("version " + version + " did not load");',
+          '  write("/data.json", `{ "rows": [${version}] }`);',
+          '  write("/one.js", `import "/two.js"; export const rows = [${version}];`);',
+          '  write("/two.js", `import { rows as others } from "/one.js"; export const rows = [${version}, () => others];`);',
+          '  write("/waits.js", `await null; export const rows = [${version}];`);',
+          '  for (const path of ["/big.js", "/data.json", "/one.js", "/two.js", "/waits.js"])',
+          '    if (note(await import(path)) !== version) throw new Error(path + " did not load version " + version);',
           '  write("/unlinked.js", `import { missing } from "/big.js"; // ${version}`);',
           '  const failure = await import("/unlinked.js").catch((error) => error.name);',
           '  if (failure !== "SyntaxError") throw new Error("an import of a missing export gave " + failure);',
           '  write("/source.js", `import "/big.js"; // ${version}`);',
           '  await import.source("/source.js").catch(() => {});',
           "}",
-          'console.log("later ones left:", await left());',
+          'console.log("later ones left:", await left(), "of", seen.length);',
           'const passed = await import("/passes-on.js");',
           'console.log("kept:", [namespace.version, now(), importer.read(), deferred.version, passed.version].join());',
           'console.log("rows:", [namespace, deferred, passed].map(({ rows }) => rows[0]).join());',
@@ -17570,7 +17576,7 @@ await section("Runner: a module version a newer file replaced is freed once noth
     const res = spawnSync([RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
       { stdout: "pipe", stderr: "pipe" });
     const out = normalizeLineEndings(res.stdout.toString());
-    for (const line of ["under way: 2,3 left: 1", "later ones left: 1", "kept: 1,1,1,1,1", "rows: 1,1,1", "thrown: first 2 first"])
+    for (const line of ["under way: 2,3 left: 1", "later ones left: 5 of 27", "kept: 1,1,1,1,1", "rows: 1,1,1", "thrown: first 2 first"])
       if (res.exitCode !== 0 || !containsLine(out, line))
         throw new Error(`A replaced module version: expected "${line}" (exit ${res.exitCode}):\n${out}${res.stderr.toString()}`);
   } finally {

@@ -2969,7 +2969,8 @@ end;
 function LoadWholeGraph(Root: TModRec; L: TList<TModRec>): Boolean;
 var M: TModRec;
 begin
-  { what loads now can be a newer version of Root's file }
+  { what loads now can be a newer version of Root's file. The caller goes on with Root, so nothing is let go of after
+    (LetGo) }
   Inc(Root.Holds);
   try
     while not CollectGraph(Root, L, M) do
@@ -3757,7 +3758,11 @@ begin
   Address.ScriptName := ScriptName;
   { its requests resolve from the entry's real file (NewScriptReferrer) }
   Address.ImportBase := ScriptBaseOf(ScriptId);
-  if not LoadEntry(Address, Source, M, R) then Exit(False);
+  if not LoadEntry(Address, Source, M, R) then
+  begin
+    if M <> nil then Supersede(M);
+    Exit(False);
+  end;
   Imports := M;
   if not IsObject(R) then R := EvaluateModule(M);
   PushRoot(R);
@@ -3772,13 +3777,15 @@ end;
 function FinishScriptImports(Evaluation: TValue; Imports: TObject): Boolean;
 var M: TModRec; R: TValue; I: Integer;
 begin
+  M := TModRec(Imports);
+  { its address is this run's, and the globals bound here hold the cells they read: nothing asks for it again }
+  if M <> nil then Supersede(M);
   case PromiseStatus(Evaluation, R) of
     1: ;
     2: begin Pending := R; Exit(False); end;
   else
     Exit(ThrowTypeError('await: Promise did not settle'));
   end;
-  M := TModRec(Imports);
   if (M = nil) or (M.Info = nil) then Exit(ThrowTypeError('The Script entry''s imports did not load'));
   for I := 0 to High(M.Info.Imports) do
     if M.Info.Imports[I].LocalName <> '' then
@@ -3901,7 +3908,7 @@ const
   IMPORT_STACK = 4;        { the frames of the call (StackFramesNow): its failure, found in a job, is located there }
   IMPORT_NUMBER = 5;       { which import() of the engine it is (ImportsMade) }
   IMPORT_MODULE = 6;       { the module's id, once it is linked or an import() that waits found it; an entry's, from the
-                             start }
+                             start. Undefined again once the import is done with it (DropImportModule) }
   IMPORT_DEPS_LEFT = 7;    { import.defer(): the asynchronous dependencies still evaluating }
   IMPORT_FIELDS = 8;
   { IMPORT_FLAGS }
@@ -3943,8 +3950,8 @@ begin
   LetGo(Mods[IntOf(V)]);
 end;
 
-{ the module of the import record rooted at Rec, held until DropImportModule; an import that is dropped before it
-  settles, as at the end of a run, keeps it held }
+{ the module of the import record rooted at Rec, held until DropImportModule. An import that is dropped before it
+  settles, as at the end of a failed run, keeps it held: it can still be put back (PutBackWaitingImports) }
 procedure SetImportModule(Rec: Integer; M: TModRec);
 begin
   Inc(M.Holds);
@@ -4863,13 +4870,19 @@ end;
   has not settled (Holds) or its requests are loading, and while a record that is itself needed, or was not superseded
   so, has it among its requests: that one's namespace may be made later, and an export passed on is looked up in the
   module it comes from. What a script holds, a namespace or a function say, keeps the cells it reads by itself
-  (ReleaseEvaluated) }
+  (ReleaseEvaluated). The imports of a Script that ran, and an earlier run's entry that did not link, go likewise; an
+  entry that evaluated is ReleaseEarlierEntries' }
 procedure ReleaseReplaced;
 
   function Replaced(M: TModRec): Boolean;
   begin
-    Result := M.Superseded and M.HasModified and not M.EarlierEntry and
-      ((M.Status = msEvaluated) or ((M.Status = msNew) and (M.RequestsState <> 1)));
+    case M.Status of
+      msNew: Result := M.Superseded and (M.RequestsState <> 1);
+      msEvaluated:
+        Result := M.Superseded and ((M.HasModified and not M.EarlierEntry) or (M.Address.ScriptOrigin <> ''));
+    else
+      Result := False;
+    end;
   end;
 
 var M, D: TModRec; Needed: TList<TModRec>; IsNeeded, KeepError: TArray<Boolean>; I: Integer;
