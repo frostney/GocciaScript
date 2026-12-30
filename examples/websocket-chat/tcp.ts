@@ -1,28 +1,49 @@
-// TCP from the C library: `for await (const socket of listen(8787))`.
-const isMac = Goccia.build.os === "darwin";
-const libc = FFI.open(isMac ? "/usr/lib/libSystem.B.dylib" : "libc.so.6");
-const bind = (name: string, ...args: string[]) => libc.bind(name, { args, returns: "i32" });
+// TCP from the system's own library: `for await (const socket of listen(8787))`.
+const { os, arch } = Goccia.build;
+const isWindows = os === "windows";
+const isMac = os === "darwin";
 
+const library = FFI.open(isWindows ? "ws2_32.dll" : isMac ? "/usr/lib/libSystem.B.dylib" : "libc.so.6");
+const bind = (name: string, args: string[], returns = "i32") => library.bind(name, { args, returns });
+
+// Windows has names of its own for some of it, and a socket as wide as a pointer.
+const is32Bit = arch === "x86";
+const handle = !isWindows ? "i32" : is32Bit ? "u32" : "u64";
+const size = isWindows ? "i32" : is32Bit ? "u32" : "u64";
 const c = {
-  socket: bind("socket", "i32", "i32", "i32"),
-  setsockopt: bind("setsockopt", "i32", "i32", "i32", "pointer", "u32"),
-  bind: bind("bind", "i32", "pointer", "u32"),
-  listen: bind("listen", "i32", "i32"),
-  accept: bind("accept", "i32", "pointer", "pointer"),
-  recv: bind("recv", "i32", "pointer", "u64", "i32"),
-  send: bind("send", "i32", "pointer", "u64", "i32"),
-  poll: bind("poll", "pointer", "u64", "i32"),
-  close: bind("close", "i32"),
-  signal: bind("signal", "i32", "i64"),
+  socket: bind("socket", ["i32", "i32", "i32"], handle),
+  setsockopt: bind("setsockopt", [handle, "i32", "i32", "pointer", "i32"]),
+  bind: bind("bind", [handle, "pointer", "i32"]),
+  listen: bind("listen", [handle, "i32"]),
+  accept: bind("accept", [handle, "pointer", "pointer"], handle),
+  recv: bind("recv", [handle, "pointer", size, "i32"]),
+  send: bind("send", [handle, "pointer", size, "i32"]),
+  poll: bind(isWindows ? "WSAPoll" : "poll", ["pointer", isMac || isWindows ? "u32" : size, "i32"]),
+  close: bind(isWindows ? "closesocket" : "close", [handle]),
 };
-const AF_INET = 2;
-const SOCK_STREAM = 1;
-const [SOL_SOCKET, SO_REUSEADDR] = isMac ? [0xffff, 4] : [1, 2];
-const [SIGPIPE, SIG_IGN] = [13, 1];
-const POLLIN = 1;
+const [AF_INET, SOCK_STREAM] = [2, 1];
+const POLLIN = isWindows ? 0x300 : 1;
 
-// A client that hangs up must not end the program.
-c.signal(SIGPIPE, SIG_IGN);
+if (isWindows) {
+  bind("WSAStartup", ["u16", "pointer"])(0x202, new Uint8Array(512));
+} else {
+  // A client that hangs up must not end the program.
+  const [SIGPIPE, SIG_IGN] = [13, 1];
+  bind("signal", ["i32", size])(SIGPIPE, SIG_IGN);
+}
+
+// What poll() takes for each socket: the socket, two bytes to ask for, and two for the answer.
+const wide = handle === "u64";
+const entrySize = wide ? 16 : 8;
+const poll = (sockets: number[], timeout: number) => {
+  const entries = new DataView(new ArrayBuffer(sockets.length * entrySize));
+  for (const [index, socket] of sockets.entries()) {
+    entries.setUint32(index * entrySize, socket, true);
+    entries.setInt16(index * entrySize + (wide ? 8 : 4), POLLIN, true);
+  }
+  c.poll(entries.buffer, sockets.length, timeout);
+  return sockets.filter((_, index) => entries.getInt16(index * entrySize + (wide ? 10 : 6), true) !== 0);
+};
 
 const open = new Set<number>();
 const waiting = new Map<number, () => void>();
@@ -40,13 +61,7 @@ const loop = async () => {
   while (true) {
     await otherWork();
     const isIdle = waiting.size === open.size;
-    const fds = [...waiting.keys()];
-    const polled = Int32Array.from(fds.flatMap((fd) => [fd, POLLIN]));
-    c.poll(polled, fds.length, isIdle ? -1 : 0);
-
-    for (const [index, fd] of fds.entries()) {
-      const events = polled[2 * index + 1] >> 16;
-      if (events === 0) continue;
+    for (const fd of poll([...waiting.keys()], isIdle ? -1 : 0)) {
       const wake = waiting.get(fd);
       waiting.delete(fd);
       wake();
@@ -83,7 +98,9 @@ class Socket {
 // Listens on 127.0.0.1 only: put a server with HTTPS in front to serve others.
 export const listen = (port: number) => {
   const server = c.socket(AF_INET, SOCK_STREAM, 0);
-  c.setsockopt(server, SOL_SOCKET, SO_REUSEADDR, new Int32Array([1]), 4);
+  // Free the port at once when the program ends, as Windows does by itself.
+  const [SOL_SOCKET, SO_REUSEADDR] = isMac ? [0xffff, 4] : [1, 2];
+  if (!isWindows) c.setsockopt(server, SOL_SOCKET, SO_REUSEADDR, new Int32Array([1]), 4);
 
   const family = isMac ? [16, AF_INET] : [AF_INET, 0];
   const address = Uint8Array.from([...family, port >> 8, port & 255, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);

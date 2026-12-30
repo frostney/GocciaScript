@@ -1,8 +1,7 @@
 {
   "title": "Web server",
-  "text": "A link shortener with Hono from npm. The HTTP server under it is two files that call the C library's sockets. It needs --allow-ffi, runs on macOS and Linux, and has no HTTPS.",
+  "text": "A link shortener with Hono from npm. The HTTP server under it is two files that call the system's sockets. It needs --allow-ffi and has no HTTPS.",
   "files": ["server.ts", "http.ts", "tcp.ts", "package.json", "goccia.json"],
-  "systems": ["darwin", "linux"],
   "network": "https://registry.npmjs.org/hono",
   "setup": "npm install",
   "runs": [
@@ -11,7 +10,7 @@
       "output": ["http://localhost:8787"],
       "meanwhile": [
         {
-          "command": "curl -s http://localhost:8787/links -d '{ \"url\": \"https://www.gocciascript.dev/docs\" }'",
+          "command": "curl -s http://localhost:8787/links -d https://www.gocciascript.dev/docs",
           "output": ["{\"short\":\"http://localhost:8787/001\"}"]
         },
         {
