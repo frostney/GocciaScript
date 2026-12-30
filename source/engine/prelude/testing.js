@@ -4709,8 +4709,13 @@
           threw = false;
           const waited = untilStalled(r);
           const v = await waited;
-          if (over !== undefined && (stuckTest || over())) return;
-          if (stuckTest) throw stuckHook();
+          if (over !== undefined && over()) return;
+          if (stuckTest) {
+            if (over === undefined) throw stuckHook();
+            owner.failed = true;
+            if (!followed()) abandonFailed();
+            return;
+          }
           append(returned, waitedValue(r, waited, v));
         } catch (e) {
           if (over === undefined || !over()) {
@@ -4728,14 +4733,15 @@
     // a hook called as a plain function, with undefined as this
     function callHook(fn) { return fn(); }
     function abandonFailed() { if (shared && shared.timers) shared.timers.abandonFailed(); }
-    // the failure of a hook that waited on what nothing can settle, or spent the timer limit: the wait ended, and the
-    // timers the limit left go, so what follows the hook has a budget again
+    // the failure of a hook that waited on what nothing can settle, or whose wait spent the timer limit: the wait ended,
+    // and what follows the hook has a whole limit again. Its timers go as those of a hook that threw do (runHooks), and
+    // those of the hooks that passed stay, though one of them may have spent the limit: each later wait ends at a limit
+    // of its own, so the run still ends
     function stuckHook() {
       const reason = stuckReason;
       stuckTest = false;
       stuckReason = undefined;
       if (reason === undefined) return new Error('Hook did not finish: it waits on work that never comes');
-      shared.timers.abandonOwn();
       shared.timers.refill();
       return reason;
     }
@@ -5096,7 +5102,8 @@
             } catch (e) { hookThrew(e); return; }
             // a test whose deadline expired while it waited starts nothing more: the test that runs now owns the
             // stall wait and the timers
-            if (stuckTest || timedOut) return;
+            if (timedOut) return;
+            if (stuckTest) { hookFailed = true; return; }
             cleanups = given;
             let ret;
             let threw = false;
@@ -5162,13 +5169,15 @@
               // timeout; its afterEach hooks and onTestFinished callbacks run, and the next test
               // (an exception a timer of its threw first, as the drain it did not reach reports one). A wait whose
               // timers spent the limit fails with the limit's error, and only the timers the test started go: an
-              // interval the file's own code started is left to the next drain, which drops it as after any test (#3694)
+              // interval the file's own code started is left to the next drain, which drops it as after any test (#3694).
+              // A beforeEach hook that waited so fails as one that threw: its timers go once the test's teardown has run,
+              // and those of the hooks before it stay for that teardown (ADR 0418)
               const reason = stuckReason;
               stuckTest = false;
               stuckReason = undefined;
               if (shared.timers) {
                 timerFailure(shared.timers.takeError());
-                if (reason !== undefined) shared.timers.abandonOwn(); else shared.timers.abandon();
+                if (!hookFailed) { if (reason !== undefined) shared.timers.abandonOwn(); else shared.timers.abandon(); }
                 shared.timers.refill();
               }
               if (reason !== undefined) thrownFailure(reason);

@@ -4712,8 +4712,13 @@ const
     '          threw = false;'#10 +
     '          const waited = untilStalled(r);'#10 +
     '          const v = await waited;'#10 +
-    '          if (over !== undefined && (stuckTest || over())) return;'#10 +
-    '          if (stuckTest) throw stuckHook();'#10 +
+    '          if (over !== undefined && over()) return;'#10 +
+    '          if (stuckTest) {'#10 +
+    '            if (over === undefined) throw stuckHook();'#10 +
+    '            owner.failed = true;'#10 +
+    '            if (!followed()) abandonFailed();'#10 +
+    '            return;'#10 +
+    '          }'#10 +
     '          append(returned, waitedValue(r, waited, v));'#10 +
     '        } catch (e) {'#10 +
     '          if (over === undefined || !over()) {'#10 +
@@ -4731,14 +4736,15 @@ const
     '    // a hook called as a plain function, with undefined as this'#10 +
     '    function callHook(fn) { return fn(); }'#10 +
     '    function abandonFailed() { if (shared && shared.timers) shared.timers.abandonFailed(); }'#10 +
-    '    // the failure of a hook that waited on what nothing can settle, or spent the timer limit: the wait ended, and the'#10 +
-    '    // timers the limit left go, so what follows the hook has a budget again'#10 +
+    '    // the failure of a hook that waited on what nothing can settle, or whose wait spent the timer limit: the wait ended,'#10 +
+    '    // and what follows the hook has a whole limit again. Its timers go as those of a hook that threw do (runHooks), and'#10 +
+    '    // those of the hooks that passed stay, though one of them may have spent the limit: each later wait ends at a limit'#10 +
+    '    // of its own, so the run still ends'#10 +
     '    function stuckHook() {'#10 +
     '      const reason = stuckReason;'#10 +
     '      stuckTest = false;'#10 +
     '      stuckReason = undefined;'#10 +
     '      if (reason === undefined) return new Error(''Hook did not finish: it waits on work that never comes'');'#10 +
-    '      shared.timers.abandonOwn();'#10 +
     '      shared.timers.refill();'#10 +
     '      return reason;'#10 +
     '    }'#10 +
@@ -5099,7 +5105,8 @@ const
     '            } catch (e) { hookThrew(e); return; }'#10 +
     '            // a test whose deadline expired while it waited starts nothing more: the test that runs now owns the'#10 +
     '            // stall wait and the timers'#10 +
-    '            if (stuckTest || timedOut) return;'#10 +
+    '            if (timedOut) return;'#10 +
+    '            if (stuckTest) { hookFailed = true; return; }'#10 +
     '            cleanups = given;'#10 +
     '            let ret;'#10 +
     '            let threw = false;'#10 +
@@ -5165,13 +5172,15 @@ const
     '              // timeout; its afterEach hooks and onTestFinished callbacks run, and the next test'#10 +
     '              // (an exception a timer of its threw first, as the drain it did not reach reports one). A wait whose'#10 +
     '              // timers spent the limit fails with the limit''s error, and only the timers the test started go: an'#10 +
-    '              // interval the file''s own code started is left to the next drain, which drops it as after any test (#3694)'#10 +
+    '              // interval the file''s own code started is left to the next drain, which drops it as after any test (#3694).'#10 +
+    '              // A beforeEach hook that waited so fails as one that threw: its timers go once the test''s teardown has run,'#10 +
+    '              // and those of the hooks before it stay for that teardown (ADR 0418)'#10 +
     '              const reason = stuckReason;'#10 +
     '              stuckTest = false;'#10 +
     '              stuckReason = undefined;'#10 +
     '              if (shared.timers) {'#10 +
     '                timerFailure(shared.timers.takeError());'#10 +
-    '                if (reason !== undefined) shared.timers.abandonOwn(); else shared.timers.abandon();'#10 +
+    '                if (!hookFailed) { if (reason !== undefined) shared.timers.abandonOwn(); else shared.timers.abandon(); }'#10 +
     '                shared.timers.refill();'#10 +
     '              }'#10 +
     '              if (reason !== undefined) thrownFailure(reason);'#10 +
