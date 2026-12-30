@@ -58,17 +58,17 @@ test("a visitor's window has a frame only once there is a page for it", async ()
     ),
   );
   expect(box.querySelectorAll("iframe").length).toBe(0);
-  await answer("<p>One</p>");
+  await answer("<body>One</body>");
   const first = box.querySelector("iframe");
-  expect(first?.getAttribute("srcDoc")).toContain("<p>One</p>");
+  expect(first?.getAttribute("srcDoc")).toContain("<body>One</body>");
 
   await press();
   expect(box.querySelectorAll("iframe").length).toBe(0);
   await press();
   expect(box.querySelectorAll("iframe").length).toBe(0);
-  await answer("<p>Two</p>");
+  await answer("<body>Two</body>");
   const second = box.querySelector("iframe");
-  expect(second?.getAttribute("srcDoc")).toContain("<p>Two</p>");
+  expect(second?.getAttribute("srcDoc")).toContain("<body>Two</body>");
   expect(second === first).toBe(false);
   await act(async () => root.unmount());
 });
