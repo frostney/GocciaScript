@@ -1117,6 +1117,135 @@ begin
   end;
 end;
 
+type
+  { what a host's callback does between a charge that is refused and its end }
+  TAfterwards = (awNothing, awString, awBytes, awGlobal, awCharge, awOwnError, awDrop, awDropAndRefuse,
+    awDropAndMake);
+
+  TCharger = class
+  public
+    Engine: TGocciaEngine;
+    Afterwards: TAfterwards;
+    Bytes: Integer;
+    procedure Line(const AMethod, ALine: UnicodeString);
+  end;
+
+procedure TCharger.Line(const AMethod, ALine: UnicodeString);
+var
+  V: IGocciaValues;
+  Large: TBytes;
+begin
+  try
+    Engine.ChargeHostMemory(Bytes);
+  except
+    on E: EHeapExternalMemoryLimit do
+    begin
+      V := Engine.Values;
+      case Afterwards of
+        awString: V.Release(V.NewString(UnicodeString(StringOfChar('l', 2500))));
+        awBytes: V.Release(V.NewBytes(TBytes.Create(1, 2, 3)));
+        awGlobal: V.DefineGlobal('logged', V.NewNumber(1));
+        awCharge: Engine.ChargeHostMemory(10);
+        awOwnError:
+        begin
+          V.Release(V.NewString(UnicodeString(StringOfChar('l', 2500))));
+          { the run ends: nothing is thrown }
+          if CountHostRefusal(E.Refusal) then Exit;
+          V.ThrowError('RangeError', 'the shelf is full');
+        end;
+        awDrop: Exit;
+        awDropAndRefuse: raise EHeapExternalMemoryLimit.Create('no room');
+        awDropAndMake:
+        begin
+          { a value that does not fit either, whose error the callback drops too }
+          try
+            SetLength(Large, Bytes);
+            V.Release(V.NewBytes(Large));
+          except
+          end;
+          Exit;
+        end;
+      end;
+      raise;
+    end;
+  end;
+end;
+
+procedure ChargeText(const AValues: IGocciaValues; AData: Pointer; const AThis: TGocciaHandle;
+  const AArgs: array of TGocciaHandle; var AResult: TGocciaHandle);
+begin
+  TCharger(AData).Line('keepText', AValues.ToText(AArgs[0]));
+end;
+
+{ a refused charge that reaches the script is one of the eight that end its run (ADR 0423), whatever the callback did
+  before it let the error out; one that the callback handles itself is none, neither then nor at a later error. A value
+  that the engine refuses to make for the callback is one, whoever drops its error }
+procedure CheckRefusedCharges;
+const
+  { with charges of 50,000 bytes, and room for what a callback makes itself: 40,000 to 90,000 bytes are left }
+  FULL = 'globalThis.room = new ArrayBuffer(40000); for (const i of Array(1000).keys()) { try { keepText(""); } ' +
+    'catch { break; } } globalThis.room = null;';
+  CALLS: array[0..4] of string = ('console.log("a")', 'keepText("a")', 'console.log("x".repeat(i % 2 ? 1000 : 200))',
+    'keepText("x".repeat(i % 2 ? 1000 : 200))', '[1].map(() => keepText("a"))');
+var
+  Charger: TCharger;
+  After: TAfterwards;
+  Call, Rounds: Integer;
+  Collect, What: string;
+  R: TGocciaRunResult;
+  F: TGocciaHandle;
+begin
+  Charger := TCharger.Create;
+  try
+    for Call := 0 to High(CALLS) do
+    begin
+      for After := Low(TAfterwards) to High(TAfterwards) do
+      begin
+        { console.log's host has no error of its own to throw }
+        if (After = awOwnError) and (Pos('console', CALLS[Call]) = 1) then Continue;
+        for Rounds := 0 to 3 do
+        begin
+          { that seven leave the run going does not depend on what the callback does }
+          if (Rounds < 2) and not (After in [awNothing, awDrop, awDropAndRefuse]) then Continue;
+          if Odd(Rounds) then Collect := 'Goccia.gc();' else Collect := '';
+          Charger.Engine := TGocciaEngine.Create;
+          try
+            Charger.Engine.MaxMemory := 16 * 1024 * 1024;
+            Charger.Engine.ResultForm := grfString;
+            Charger.Engine.OnConsole := Charger.Line;
+            F := Charger.Engine.Values.NewFunction('keepText', 1, ChargeText, Charger);
+            Charger.Engine.Values.DefineGlobal('keepText', F);
+            Charger.Engine.Values.Release(F);
+            Charger.Afterwards := awNothing;
+            Charger.Bytes := 50000;
+            R := Charger.Engine.Run('/fills.js', UnicodeString(FULL));
+            Check(R.Ok, 'a host that keeps until it is refused: ' + string(R.ErrorMessage));
+            Charger.Afterwards := After;
+            Charger.Bytes := 100000;
+            { seven leave the run going, and an eighth ends it; a charge that is dropped, or refused by the host alone,
+              never does }
+            if After in [awDrop, awDropAndRefuse, awDropAndMake] then What := '40'
+            else if Rounds < 2 then What := '7' else What := '8';
+            R := Charger.Engine.Run('/asks.js', UnicodeString(Format('{ let n = 0; for (const i of Array(%s).keys()) { ' +
+              'try { %s; } catch (e) { if (e instanceof RangeError) n++; %s } } n; }', [What, CALLS[Call], Collect])));
+            if (What = '8') or (After = awDropAndMake) then
+              Check(R.Aborted = gaMemoryLimit, Format('%s, %s %s times, after %d: %s %s', [CALLS[Call], Collect, What, Ord(After),
+                string(R.ResultText), string(R.ErrorMessage)]))
+            else
+              Check(R.Ok and ((R.ResultText = UnicodeString(What)) or ((After = awDrop) and (R.ResultText = '0'))),
+                Format('%s, %s %s times, after %d: %s %s', [CALLS[Call], Collect, What, Ord(After), string(R.ResultText),
+                string(R.ErrorMessage)]));
+          finally
+            FreeAndNil(Charger.Engine);
+          end;
+        end;
+      end;
+    end;
+  finally
+    Charger.Free;
+  end;
+end;
+
 { a refusal means that the memory is in use: an engine that waits is collected before that }
 procedure CheckGarbage;
 const
@@ -2023,6 +2152,7 @@ begin
   Named('the whole', CheckWhole);
   Named('the memory', CheckMemory);
   Named('garbage', CheckGarbage);
+  Named('refused charges', CheckRefusedCharges);
   Named('printed text', CheckPrinted);
   Named('ends', CheckEnds);
   Named('started by the host', CheckStartedByHost);

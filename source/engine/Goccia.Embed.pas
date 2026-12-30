@@ -1749,18 +1749,20 @@ begin
 end;
 
 procedure TGocciaEngine.ChargeHostMemory(ABytes: Int64);
-var Use: TEngineUse; Held: Boolean;
+var Use: TEngineUse; Refused: EHeapExternalMemoryLimit;
 begin
   if ABytes <= 0 then Exit;
+  Refused := nil;
   BeginUse(Use);
   try
     { between entries the ceiling may be an earlier MaxMemory's, or none yet }
     if FState.Entries = 0 then ApplyMemoryLimit;
-    Held := HeapKeepForHost(ABytes);
+    { made here, where the refusal is this engine's: another one may be current again after EndUse }
+    if not HeapKeepForHost(ABytes) then Refused := EHeapExternalMemoryLimit.CreateRefused(SErrorMemoryLimitExceeded);
   finally
     FState.EndUse(Use);
   end;
-  if not Held then raise EHeapExternalMemoryLimit.Create(SErrorMemoryLimitExceeded);
+  if Refused <> nil then raise Refused;
 end;
 
 function TGocciaEngine.Memory: TGocciaMemoryStats;

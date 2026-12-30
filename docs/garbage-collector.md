@@ -291,15 +291,53 @@ refuses at the next safe point, not at the allocation
    into it at that `await` (`AsyncStep`, `AsyncGenResume`), so its own `try`/`catch` sees it as it sees one met inside
    it.
 3. A deadline already passed wins: the timeout aborts the run instead.
-4. Each refusal records what its collection left. Eight refusals in a row (`MEM_STRIKES_MAX`), each leaving no less
-   than the one before, end the run past every handler with `Live heap of N bytes exceeds the memory limit of M bytes`
-   (`AbortKind` 3; GocciaRunner's JSON report names it `MemoryLimitError`). A collection that ends within the limit
-   resets the count (`GCLimitClearHook`) when it leaves less than the last refusal's did; the one a refused reservation
-   ran resets nothing (below).
+4. Eight refusals in a row (`MEM_STRIKES_MAX`) end the run past every handler with `Live heap of N bytes exceeds the
+   memory limit of M bytes` (`AbortKind` 3; GocciaRunner's JSON report names it `MemoryLimitError`), as [counted
+   below](#the-row-of-refusals).
 
 The error therefore lands at a loop head or a call rather than at the allocating expression, and an allocation-heavy
 native finishes before the refusal. Making the refusal's own error does not refuse again, and `LimitsDisarm` drops a
 refusal the run never reached a safe point for.
+
+### The row of refusals
+
+A script that catches every refusal and keeps what it holds must still end, whichever built-in refuses it and whether
+or not it calls `Goccia.gc()`. So the row is counted by what the *script* holds
+([ADR 0423](adr/0423-the-memory-limit-counts-a-refusal-by-what-the-script-still-holds.md)), which the refused request's
+own collection cannot tell: a running built-in's buffer and half-built result are still live in it.
+
+- `CountMemoryRefusal` notes the refusal and how many bytes too few that collection left.
+- Where the error reaches a frame of the script's, `Execute`'s `LThrow` runs one more full collection
+  (`SettleMemoryRefusal`). The built-ins the error came through are gone by then, while the frame still has what the
+  script was building. An error that leaves one script function through a built-in into another is measured again
+  there, at most `MEM_SETTLES_MAX` times and where it is caught.
+- The engine's own JavaScript, such as `console.log`, is a built-in like the others: `MemoryRefusalLeaves` ends its frames
+  first, and clears the registers of the call that threw.
+- A refusal that reaches no frame of the script's, such as a `fetch`'s that rejects its promise, is measured before the
+  next job starts (`MemoryRefusalBetweenJobs`), so before a callback hears of it.
+- That collection marks every cell the script holds (`HeapHeldMark`), and the sweeps after it add up the marked cells
+  that die. The marks count to three refusals (`HELD_LONG`). A refusal's own error (`ofRefusal`) is left out at the first
+  three.
+- The next refusal, or a collection before it, starts a new row when the script has let go of enough (`MemoryLetGo`):
+  - Of what it had held for three refusals or longer, at least what the last request lacked, however little that is. A
+    cache's old entry counts here.
+  - With younger memory and shared buffers, at least that much too, and at least 1 KiB (`MEM_ROUND_BYTES`). The function
+    and the arguments that each round makes for its call, and drops, are less.
+  - A script that holds more than before, and more than the limit, has let go of nothing: a list that grows drops its old
+    elements each time.
+  - A refusal at a safe point counts as lacking a single byte (`MEM_LACK_UNKNOWN`). How far that collection was over the
+    limit depends on how much had been allocated since the one before it, and says nothing of how little would have done.
+- A refusal also starts a new row when the script holds less, by however little, than at every refusal of the row before
+  it. So does one where it holds less than at each of the last three (`MemHeldLast`) and dropped something it had held for
+  three: an error that it keeps from the row's first refusals on would hide a queue that gives up one entry at a time.
+- Every other refusal is one more, and the eighth ends the run.
+- A row belongs to one run of one engine: `LimitsDisarm` drops it, and it moves with its engine's state.
+
+**The memory limit is not the end of every loop.** A script can run on when it makes 1 KiB or more in each round and drops
+it, such as a list it builds, a log of its last few messages, or the promises of several async functions. At a safe point
+it also runs on when it drops anything it had held at three refusals, such as the array and iterator of a loop that tries
+each call three times. What it holds does not tell it from a cache that evicts and refills. Its memory stays within the
+limit; the time and instruction limits end it.
 
 ### Gated growth points
 
@@ -323,15 +361,13 @@ What the engine has instead are **explicit reservations**: before an allocation 
 engine can refuse cleanly, a native calls `HeapReserve(Bytes)`, or `ReserveHeap(Bytes)` (`Goccia.VM`), which throws the
 refusal itself. It succeeds when the bytes fit under the ceiling; otherwise it runs a full collection and tests again.
 A reservation that still does not fit is a catchable `RangeError` at once, with the same suggestion as a refusal at a
-safe point (`ThrowMemoryLimit`). When its collection ended within the limit, that collection resets nothing; the
-reservation is recorded (`ReserveRefusedBytes`), and once its refusal reaches the script, through `ThrowMemoryLimit` or a
-fetch's rejected body (`NoteReserveRefusal`), it counts toward the eight as one at a safe point does. The last in that
-row ends the run at once, past every handler, with `An allocation of N bytes does not fit under the memory limit of M
-bytes`. A native that retries a smaller request and fits (a builder's halved growth) clears the record, so nothing
-counts. A request larger than the limit itself never counts and resets nothing, so a script that keeps asking for one
-runs on; one a little smaller that the engine's own baseline already leaves no room for does count. A collection that
-ends within the limit outside a reservation, such as `Goccia.gc()` in the script's `catch`, resets the count only when
-it leaves less than the last refusal's collection did
+safe point (`ThrowMemoryLimit`). When its collection ended within the limit, the reservation is recorded
+(`ReserveRefusedBytes`), and once its refusal reaches the script, through `ThrowMemoryLimit` or a fetch's rejected body
+(`NoteReserveRefusal`), it counts toward [the eight](#the-row-of-refusals) as one at a safe point does. The last in that
+row ends the run, past every handler, with `An allocation of N bytes does not fit under the memory limit of M bytes`. A
+native that retries a smaller request and fits (a builder's halved growth) clears the record, so nothing
+counts. A request larger than the limit itself never counts, so a script that keeps asking for one runs on; one a little
+smaller that the engine's own baseline already leaves no room for does count
 ([ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)). The callers are `ArrayBuffer` and typed array construction (the bytes, or a resizable
 buffer's maximum), `SharedArrayBuffer` blocks (`Goccia.Atomics`), a `Response`'s body, URL, status text and headers
 (`Goccia.Fetch`), the sandbox's file reads and search memory (`Goccia.Sandbox`), an array's elements allocated at once
@@ -483,6 +519,7 @@ The gate that runs this, and when to run it, is described in [Engine README — 
 - [Engine README](engine/README.md) — limits, reports and the gate
 - [ADR 0185](adr/0185-g2-refuses-memory-at-the-next-safe-point.md) — the memory limit's refusal at the next safe point
 - [ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md) — a refused reservation counts toward the limit's end
+- [ADR 0423](adr/0423-the-memory-limit-counts-a-refusal-by-what-the-script-still-holds.md) — the row of refusals is counted by what the script holds
 - [ADR 0389](adr/0389-a-read-of-a-key-no-object-holds-makes-no-atom.md) — a read of a key no object holds makes no atom
 - [Heap Snapshots](heap-snapshots.md) — writing what a value reaches and restoring it in a fresh engine
 - [Embedding](embedding.md) — `TGocciaEngine` and its limits
