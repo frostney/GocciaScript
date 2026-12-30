@@ -24,7 +24,7 @@ All notable changes to GocciaScript are documented in this file.
 #### Faster dates, big numbers and formatting
 
 - Most `Date` operations are up to ten times as fast on Linux x64 and Intel Macs (#3739).
-- An `Intl.DateTimeFormat` that is used again formats at least ten times as fast (#3903).
+- `format` and `formatToParts` of an `Intl.DateTimeFormat` that is used again are at least ten times as fast (#3903).
 - Large BigInts are read and printed much faster: one of 80,000 digits becomes text in about 40 ms instead of 1.5 s (#3813).
 
 #### Unicode 18
@@ -42,7 +42,7 @@ All notable changes to GocciaScript are documented in this file.
 - `y = y++` keeps the old value of a local variable (#3900), `++` and `--` accept an object that converts to a BigInt (#3893), and `super.x` in an arrow function calls a getter with the right `this` (#3897).
 - On Linux, a script that opens two libraries by path gets both, where the second was the first one again (#3978). On ARM Macs, C functions get small structs and variadic arguments right when they are passed on the stack (#3755).
 - On macOS, a script that `GocciaRunner` runs can open a window again (#3910).
-- With `--max-memory`, a loop that replaces a large string or array no longer needs memory for the old one too (#3759, #3909).
+- With `--max-memory`, a loop in a function that replaces a large string or array in a local variable no longer needs memory for the old one too, unless a closure uses the variable (#3759, #3909).
 - An answer to `fetch` arrives while the script waits with `Atomics.waitAsync` (#3964).
 - Packages that `--allow-import=node_modules` finds above the project, as in a monorepo, load (#3832). `--add`, `--install` and `--update` also pin what a package imports with `import.defer()`, `import.source()`, a template or an empty type (#3775, #3821).
 
@@ -54,7 +54,9 @@ Code that worked in 0.23.0 can behave differently. Every bytecode file (`.gbc`) 
 
 - **Regular expressions:** `/[\d-a-z]/` matches a digit, `-`, `a` or `z`, no longer the letters between (#3887). With `i` but without `u` or `v`, a Greek letter with iota subscript no longer matches its capital, as in `/\u1f80/i.test("\u1f88")` (#3963).
 - **`{ __proto__: __proto__ }`** sets the object's prototype, where it made an own property (#3792).
-- **Errors in code that never runs** are reported before anything runs, such as `if (false) g() = {y = 1};` in non-strict code. With `--warning-unsupported-features`, so are those in skipped statements, such as `var yield = 1;` (#3795).
+- **Errors in code that never runs** are reported before anything runs, such as `if (false) g() = {y = 1};` in non-strict code. With `--warning-unsupported-features`, so are those in skipped statements, such as `var yield = 1;` in strict code (#3795).
+- **`i = i++`** on a local variable leaves it as it is, where it used to count up (#3900).
+- **Error positions:** a repeated name is reported where it repeats, and a bad enum value at the value, no longer at the start of the declaration or the last member (#3732).
 - **`--deterministic`** also sets the default locale to `en-US`, where it was the machine's (#3929).
 
 **TypeScript**
@@ -67,28 +69,32 @@ Code that worked in 0.23.0 can behave differently. Every bytecode file (`.gbc`) 
 - **Virtual modules:** `./x.js` in a virtual module such as `mem:/a.js` means the virtual module `mem:/x.js`, never a file (#3793). `import.meta.url` in one with a bare name, such as `addr`, is that name and no longer a `file:` URL, so `new URL("./data.txt", import.meta.url)` throws there (#3838).
 - **A script in `/`** or directly on a Windows drive has that directory as its project, so its imports may read any file below it. Before, the project was the current directory (#3862).
 - **Lockfiles:** `--install --frozen` can fail for a package whose lockfile misses files that are now found. Run `--install` once (#3775, #3821).
-- **Configuration:** a path in `globals`, `modules`, `alias` or a permission that holds half of a surrogate pair is an error, where it named another file or nothing (#3677).
+- **Configuration:** a path in `globals`, `modules`, `alias` or a permission that holds half of a surrogate pair is an error, where it named another file or nothing. An import map given to `--install` has to exist (#3677).
 
 **Tests**
 
 - **`describe`** functions run after the rest of the file, no longer where they stand. Code after a `describe` cannot use what its function sets up (#3751).
 - **Cleanup:** `afterAll` hooks and `onTestFinished` callbacks run last to first. A hook that is registered inside a running test or hook is ignored (#3850).
+- **`test`** called inside a running test throws, as in Vitest. Put the inner tests in a `describe` (#3751).
 - **`vi.spyOn`** on a method that is already a mock of `vi` returns that mock, not a second one (#3928).
-- **`vi.mock`** calls that had no effect before now apply, such as those for packages (#3845).
+- **`vi.mock`** calls that had no effect before now apply, such as those for packages. A relative path in a mock's factory starts from the test file, no longer from the mocked module (#3845).
 
 **Sandbox and command line**
 
 - Scripts that a sandboxed script starts share its limits, so raise `--timeout`, `--max-instructions` or `--max-memory` if they need more together (#3835).
-- What a sandboxed script prints counts against `--max-memory`, and so does printed text that `--output=json` collects. At the limit `console.log` throws a `RangeError`. With `--silent`, the JSON report leaves printed text out (#3898).
-- A new file name in the sandbox has at most 255 characters and a path 8,192. A write that a quota refuses leaves the file as it was, where it used to empty it (#3831).
+- What a sandboxed script prints counts against `--max-memory`, and so does printed text that `--output=json` or `compact-json` collects. At the limit `console.log` throws a `RangeError`. With `--silent`, the JSON report leaves printed text out (#3898).
+- A new file name in the sandbox has at most 255 UTF-16 code units and a path 8,192; a longer one fails with `ENAMETOOLONG`. A write that a quota refuses leaves the file as it was, where it used to empty it. The shell's `>` still empties its file first (#3831).
+- `result` of `runScript` is a true copy: a date, a BigInt, bytes or an error keeps its type, and a `Map`, a `Set` or a function is `undefined`. Most of these were plain objects before (#3922).
 
 **Pascal hosts and builds from source**
 
 - **Building:** a project that depends on GocciaScript needs lwpt's packages in version 1.1.0 (#3817). Releases are built with Free Pascal 3.3.1+23 (#3822). `-dCLI_UNICODE_STRINGS` is only needed with units that use lwpt's `cli` package (#3817).
-- **Sandbox:** `TGocciaSandboxHost` is in `Goccia.Sandbox.Host`, no longer in `Goccia.CLI.SandboxHost`, and `CompileRootRuns` is `CompileRuns`. Runs and callbacks are on the thread that calls `Run` and use its stack. An exception from a nested run's callback ends the whole run (#3740).
+- **Sandbox:** `TGocciaSandboxHost` is in `Goccia.Sandbox.Host`, no longer in `Goccia.CLI.SandboxHost`, and `CompileRootRuns` is `CompileRuns`. Runs and callbacks are on the thread that calls `Run` and use its stack. An exception from a callback while a nested run executes ends the whole run; one from `OnConfigureEngine` or `OnEngineTemplate` still ends only that nested run. `TGocciaSandboxDiffFormat` is in `Goccia.Sandbox.Context` (#3740).
+- **Nested runs:** the host's time, instruction and memory limits hold for a run and all it starts together, and `OnConfigureEngine` can lower them for a nested run, not raise them (#3835). A nested run starts with its caller's language profile, configuration, timers, permissions and audit sink ([guide](https://www.gocciascript.dev/docs/sandbox-host#nested-runs)) (#3740).
 - **Threads:** delete calls of `JitTakeThread`, `JitClaimThread` and `JitReleaseThread`. Each thread compiles its own code, and `JitInterpretThread(True)` keeps one in the interpreter (#3738).
 - **Bytecode:** the last parameter of `LoadArtifact` is a set of options. `[aloKeepSuspensionLiveness]` stands for the former `True` (#3761).
 - **Running a module again** under the same file name runs it again, where the second run did nothing (#3803).
+- **Floating point:** making an engine masks floating-point exceptions for its own thread only, no longer for threads started later. If those divide by zero, call `SetExceptionMask` in them (#3796).
 - **Kept output:** a host that keeps the lines from `OnConsole` should count them with `Engine.ChargeHostMemory`, or a script that prints without end can still fill the process (#3898).
 
 
@@ -202,7 +208,7 @@ Code that worked in 0.23.0 can behave differently. Every bytecode file (`.gbc`) 
 - feat(npm): a program gives a script functions of its own and gets its last value (#3922)
 - feat(library): a C program answers fetch and modules, makes promises, and ties pointers to objects (#3811) — the C library is in the source only; no release archive holds it yet
 - feat(engine): move the Unicode tables to 18.0.0, so identifiers, `\p{…}`, case mapping, URL and JSON5 know its new characters (#2809) (#3841)
-- feat(embedding)!: run programs over files in memory from any host, nested runs included, on the caller's thread (#3740) — breaking for hosts of `TGocciaSandboxHost`: its unit is `Goccia.Sandbox.Host`, `CompileRootRuns` is `CompileRuns` and compiles nested runs too, callbacks arrive on the thread that called `Run`, with that thread's stack, an exception from a nested run's callback ends the whole run, and `TGocciaSandboxDiffFormat` is in `Goccia.Sandbox.Context` (docs/sandbox-host.md)
+- feat(embedding)!: run programs over files in memory from any host, nested runs included, on the caller's thread (#3740) — breaking for hosts of `TGocciaSandboxHost`: its unit is `Goccia.Sandbox.Host`, `CompileRootRuns` is `CompileRuns` and compiles nested runs too, callbacks arrive on the thread that called `Run`, with that thread's stack, an exception from a callback while a nested run executes ends the whole run, and `TGocciaSandboxDiffFormat` is in `Goccia.Sandbox.Context` (docs/sandbox-host.md)
 - feat(library): call GocciaScript from C and any language that can, through a versioned C interface with statuses, counted values and callbacks (#3729) — the C library is in the source only; no release archive holds it yet
 - feat(engine): a host can have its bytecode read function by function, on the first call (#3761)
 
