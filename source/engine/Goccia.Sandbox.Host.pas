@@ -156,6 +156,7 @@ type
     FOnEngineTemplate: TGocciaSandboxEngineTemplateSource;
     FOnFormatFailure: TGocciaSandboxFailureFormatter;
     FPrintRootResult: Boolean;
+    FCopyRootResult: Boolean;
     FDeterministic: Boolean;
     FCompileRuns: Boolean;
     { the runs under way, an attached engine left out }
@@ -238,6 +239,10 @@ type
     { the root run's completion value as String gives it (ResultText) }
     property PrintRootResult: Boolean read FPrintRootResult
       write FPrintRootResult;
+    { the root run's completion value as a nested run's comes back (ResultEncoded), for a host that takes it out of the
+      engine. PrintRootResult goes first. OnConfigureEngine may still set either }
+    property CopyRootResult: Boolean read FCopyRootResult
+      write FCopyRootResult;
   end;
 
 implementation
@@ -534,8 +539,6 @@ begin
   Engine.ExposeTimers := False;
   Engine.MaxInstructions := FHost.MaxInstructions;
   Engine.InspectDepth := FHost.InspectDepth;
-  if FHost.PrintRootResult then
-    Engine.ResultForm := grfString;
 end;
 
 procedure TGocciaSandboxRun.Configure;
@@ -559,6 +562,12 @@ begin
     FConfigured := True;
     FHost.OnConfigureEngine(Self);
   end;
+  if Parent <> nil then
+    Exit;
+  if FHost.PrintRootResult then
+    Engine.ResultForm := grfString
+  else if FHost.CopyRootResult then
+    Engine.ResultForm := grfSandbox;
 end;
 
 procedure TGocciaSandboxRun.Classify(const AResult: TGocciaRunResult);
@@ -568,7 +577,7 @@ begin
     FResult.Ok := True;
     FResult.ExitCode := 0;
     FResult.FailureKind := sfkNone;
-    if Parent <> nil then
+    if Engine.ResultForm = grfSandbox then
     begin
       FResult.ResultEncoded := AResult.ResultText;
       FResult.HasResultEncoded := AResult.HasResult;
