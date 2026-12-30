@@ -81,6 +81,26 @@ const subtractionChain = (n) =>
 const nestedSubtraction = (depth, n, removed) =>
   "[".repeat(depth) + scatteredClass(n) + `--${removed}]`.repeat(depth);
 
+// A \q{…} of n strings of two characters in an order that sorting has to undo,
+// each ending in the given character; an operator between two of them; n
+// subtractions from one, each of another string; and a class of n characters,
+// half of them in two strings and half in a chain that takes short ones away
+// (#3875).
+const stringDisjunction = (n, end) =>
+  `\\q{${Array.from({ length: n }, (_, i) =>
+    String.fromCodePoint(0x4e00 + 2 * ((i * 7919) % n)) + end,
+  ).join("|")}}`;
+const stringOperation = (operator, end) => (n) =>
+  `[${stringDisjunction(n, "a")}${operator}${stringDisjunction(n, end)}]`;
+const stringSubtractionChain = (n) =>
+  `[${stringDisjunction(n, "a")}${Array.from({ length: n }, (_, i) =>
+    `--\\q{${String.fromCodePoint(0x4e00 + 2 * i)}a}`,
+  ).join("")}]`;
+const shortFromLongStrings = (n) => {
+  const long = "a".repeat(n / 4);
+  return `[\\q{${long}b|${long}c}${"--\\q{xy|zz|ww}".repeat(n / 28)}]`;
+};
+
 // Compare one compile of the large pattern with as many compiles of the small
 // one as BOUND allows, timed as one batch, and take the fastest of each
 // over the rounds. A cost that grows too fast makes the large compile longer
@@ -609,6 +629,20 @@ describe.runIf(typeof Goccia !== "undefined")("compile cost of a character class
 
   test("10,000 subtractions from a class of 10,000 cost at most about 3 times the linear growth over 1,000", () => {
     expect(growth(subtractionChain, 1000, 10000, fresh, "v")).toBeLessThan(BOUND);
+  });
+
+  test.each([
+    ["subtractions of strings that are not there", stringOperation("--", "b")],
+    ["subtractions of every string", stringOperation("--", "a")],
+    ["intersections with no string in common", stringOperation("&&", "b")],
+    ["intersections with the same strings", stringOperation("&&", "a")],
+    ["strings with a chain of as many subtractions", stringSubtractionChain],
+  ])("10,000 %s cost at most about 3 times the linear growth over 1,000", (_, make) => {
+    expect(growth(make, 1000, 10000, fresh, "v")).toBeLessThan(BOUND);
+  });
+
+  test("80,000 characters of short strings taken from long ones cost at most about 3 times the linear growth over 8,000", () => {
+    expect(growth(shortFromLongStrings, 8000, 80000, fresh, "v")).toBeLessThan(BOUND);
   });
 
   test("500 nested subtractions of a character before a class of 4,000 cost less than 3 times those of one after it", () => {
