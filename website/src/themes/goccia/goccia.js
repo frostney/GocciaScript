@@ -142,13 +142,15 @@ export const gocciaTheme = {
         "colorScheme": "dark",
         "color": "var(--ink)",
         "backgroundColor": "var(--paper-2)",
-        "borderColor": "var(--rule-soft)"
+        "borderColor": "var(--rule-soft)",
+        "--color-background-muted": "var(--paper-3)"
       },
       "variant:code-first": {
         "colorScheme": "dark",
         "color": "var(--ink)",
         "backgroundColor": "var(--paper-2)",
-        "borderColor": "var(--rule-soft)"
+        "borderColor": "var(--rule-soft)",
+        "--color-background-muted": "var(--paper-3)"
       },
       "variant:row": {
         "backgroundColor": "transparent",

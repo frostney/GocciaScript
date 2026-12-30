@@ -212,6 +212,7 @@
     color: var(--ink);
     background-color: var(--paper-2);
     border-color: var(--rule-soft);
+    --color-background-muted: var(--paper-3);
   }
 
   .astryx-card[data-variant="code-first"] {
@@ -219,6 +220,7 @@
     color: var(--ink);
     background-color: var(--paper-2);
     border-color: var(--rule-soft);
+    --color-background-muted: var(--paper-3);
   }
 
   .astryx-card[data-variant="row"] {
