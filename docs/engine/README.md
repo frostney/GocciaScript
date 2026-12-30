@@ -532,12 +532,12 @@ the engine collects once, so a caller's cleanup that came due during a nested ru
 
 ### Module reload
 
-A module record read from a file remembers when the file was last modified (`Goccia.Modules`, the host's file
-system, or a sandbox's virtual one through `SetFileTimeHook`). A request that finds the record settled and the file
-newer loads it again ([ADR 0139](../adr/0139-a-reload-links-into-the-cached-module-record.md)): a changed module
-gives a later `import()` its new version, and an import that failed is retried. The old record is superseded rather
-than refilled, so what imported it keeps its bindings. Under `--deterministic` a sandbox stamps every file with the
-epoch, so nothing reloads.
+A module record read from a regular file remembers when the file was last modified (`Goccia.Modules`): the host's file system
+says so to the microsecond (`TryHostFileModifiedTime`), or a sandbox's virtual one through `SetFileTimeHook`. A request
+that finds the record settled and the file newer loads it again
+([ADR 0139](../adr/0139-a-reload-links-into-the-cached-module-record.md)): a changed module gives a later `import()` its
+new version, and an import that failed is retried. The old record is superseded rather than refilled, so what imported
+it keeps its bindings. Under `--deterministic` a sandbox stamps every file with the epoch, so nothing reloads.
 
 ### GocciaTestRunner
 

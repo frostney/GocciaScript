@@ -166,6 +166,11 @@ function InjectModuleGlobals(const Path: UnicodeString; var Err: UnicodeString):
 function DefineModuleManifestVirtualModules(const Path: UnicodeString; var Err: UnicodeString): Boolean;
 { a run starts, a script's or its tests': it has its whole budget of virtual timers }
 procedure StartRunTimers;
+threadvar
+  { the script's clocks (Date, performance.now) go on by what its virtual timers wait (ADR 0426) }
+  ClocksFollowTimers: Boolean;
+{ a nested run ended whose timers waited Ms: the time of this engine's timers went on too }
+procedure TimersPassed(Ms: Double);
 { the jobs the script queued, then the timers in due order on the virtual clock, each followed by the jobs it
   queued, until none is left (False: an uncaught exception, in Pending) }
 function RunEventLoop: Boolean;
@@ -2150,7 +2155,7 @@ begin
       Sink(ArgStr(Args, Argc, 2), ArgStr(Args, Argc, 1));
     except
       { the host has no room to keep the line (TGocciaEngine.ChargeHostMemory) }
-      on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
+      on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
@@ -3393,10 +3398,19 @@ begin
   if Result then ReleaseFallbackName(Key);
 end;
 
+{ a mock's exports are the module whatever type an import of it has: its source is the factory's code, not the JSON, text
+  or bytes the type names }
+function IsMockKey(const Key: UnicodeString): Boolean;
+var Mock: TMockModule;
+begin
+  Result := FindMock(Key, Mock);
+end;
+
 { this thread's host modules are asked for their keys and their code }
 procedure InstallHostModuleHook;
 begin
-  SetHostModuleHook(@HostModule, @IsHostModuleKey, @NativeModuleWithoutSource, IsObject(LoadHostModuleV));
+  SetHostModuleHook(@HostModule, @IsHostModuleKey, @NativeModuleWithoutSource, IsObject(LoadHostModuleV),
+    @IsMockKey);
 end;
 
 { whether an embedder may register Specifier (a native module or a provided one, What in the messages): a virtual
@@ -4303,6 +4317,22 @@ begin
   Result := True;
 end;
 
+{ passTime(ms): the virtual timers' clock goes on by ms without real time passing, and the script's clocks with it when
+  they follow the timers }
+function Host_PassTime(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if ClocksFollowTimers and (Argc >= 1) then PassScriptTime(PrimitiveToNumber(Args[1]));
+  Res := VUndefined;
+  Result := True;
+end;
+
+{ clocksFollowTimers(): whether they do }
+function Host_ClocksFollowTimers(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkBool(ClocksFollowTimers);
+  Result := True;
+end;
+
 { timeOrigin(): performance.timeOrigin (Goccia.Core TimeOriginInit) }
 function Host_TimeOrigin(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Ms: Double;
@@ -5093,6 +5123,8 @@ begin
   DefineNative(RootAt(TempTop - 1), 'writeLine', Host_WriteLine, 1);
   DefineNative(RootAt(TempTop - 1), 'semver', Host_Semver, 6);
   DefineNative(RootAt(TempTop - 1), 'setClock', Host_SetClock, 2);
+  DefineNative(RootAt(TempTop - 1), 'passTime', Host_PassTime, 1);
+  DefineNative(RootAt(TempTop - 1), 'clocksFollowTimers', Host_ClocksFollowTimers, 0);
   DefineNative(RootAt(TempTop - 1), 'realNow', Host_RealNow, 0);
   DefineNative(RootAt(TempTop - 1), 'timeOrigin', Host_TimeOrigin, 0);
   DefineNative(RootAt(TempTop - 1), 'asyncGet', Host_AsyncGet, 0);
@@ -5435,7 +5467,7 @@ threadvar
   lives }
 procedure HoldSnapshot(const ABytes: Int64);
 begin
-  if not HeapKeepForHost(ABytes) then raise EHeapExternalMemoryLimit.Create(SErrorMemoryLimitExceeded);
+  if not HeapKeepForHost(ABytes) then raise EHeapExternalMemoryLimit.CreateRefused(SErrorMemoryLimitExceeded);
 end;
 
 procedure SetTestSnapshots(const Host: IGocciaSnapshotHost; Mode: TGocciaSnapshotUpdateMode);
@@ -5486,7 +5518,7 @@ begin
     Passed := SnapshotState.MatchExternal(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2),
       ArgStr(Args, Argc, 3), Msg);
   except
-    on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
+    on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
     on E: Exception do
     begin
       if IsEngineFault(E) then raise;
@@ -5514,7 +5546,7 @@ begin
       ArgStr(Args, Argc, 3), ArgStr(Args, Argc, 4), (Argc >= 5) and ToBool(Args[5]),
       U8(Src), Line, Col, ArgIndex, Msg);
   except
-    on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
+    on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
     on E: Exception do
     begin
       if IsEngineFault(E) then raise;
@@ -5532,7 +5564,7 @@ begin
     try
       SnapshotState.CheckKey(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2), (Argc >= 3) and ToBool(Args[3]));
     except
-      on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
+      on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
     end;
   Res := VUndefined;
   Result := True;
@@ -6455,6 +6487,12 @@ function SetTimersPaced(On: Boolean): Boolean;
 var R: TValue;
 begin
   Result := CallTimers('setPaced', MkBool(On), R);
+end;
+
+procedure TimersPassed(Ms: Double);
+var R: TValue;
+begin
+  if IsObject(FireNextV) and not AskTimers('passed', MkNumber(Ms), R) then Pending := VUndefined;
 end;
 
 procedure RecoverTimers;

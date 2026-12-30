@@ -90,6 +90,8 @@ const
     collection sets to GCMajorCount when it finds the RegExp alive: the patterns it leaves unset are freed }
   okRegExp = 17;
   { 29: Goccia.RegExpV's RegExp String Iterator (okRegExpStrIter) }
+  { a memory refusal's error: how many of the next marks leave it out (HeapHeldMark), counted down there }
+  ofRefusal = 3;
   ofBigLen = 32;    { an array whose length is past its dense elements (see ArrayLength) }
   { the OFlags bits the object model sets whatever an object's kind: not extensible (8), which [[PreventExtensions]]
     sets, and ofElemGuard (64, Goccia.ObjModel), which an object with elements gets (only arrays and arguments objects
@@ -429,6 +431,11 @@ function HeapPeakBytes: Int64;
   RangeError refuses (an ArrayBuffer's bytes). Collects: the caller's values stay rooted. ReportBytes is the requested
   size recorded when refused (defaults to Bytes) }
 function HeapReserve(Bytes: Int64; ReportBytes: Int64 = -1): Boolean;
+{ after a refusal's full collection, which can end a few bytes within the limit: a shape or an atom that the script's
+  catch block makes would take the heap past it, and the next allocation would refuse again (HeapNativeCharge). So
+  charges ask for a collection only NURSERY_MIN_ROOM past what that one left. Every full collection sets the bound anew:
+  called after HeapReserve's, and after the one that measures what the script holds (Goccia.VM's SettleMemoryRefusal) }
+procedure HeapSpareCharges;
 { the reservation a heap cell of Size bytes needs before it is made (ADR 0202): none for one that starts in the
   nursery (AllocCell: at most a sixteenth of the nursery's bound), which the nursery's bound holds (NurseryFitCeiling
   and NurseryFitDown keep it within the room HeapCeiling leaves, at least NURSERY_MIN_ROOM). One that starts in old
@@ -453,7 +460,25 @@ type
     procedure Clear;
   end;
   PHeapExternalCharge = ^THeapExternalCharge;
-  EHeapExternalMemoryLimit = class(Exception);
+  { a refused reservation, as it counts toward the run's end (ReserveRefusedBytes, ReserveRefusedLack), and the heap
+    that refused it. Bytes 0: none that counts }
+  THeapRefusal = record
+    Bytes, Lack: Int64;
+    Heap: Pointer;
+  end;
+  EHeapExternalMemoryLimit = class(Exception)
+  public
+    { what was refused, for the script that gets the error (Goccia.VM's ThrowHostRefusal, CountHostRefusal): other
+      reservations that the host makes before then do not touch it }
+    Refusal: THeapRefusal;
+    { for the reservation that was refused just now. One of Create's carries none: what a native of the engine raised it
+      for is still on record for this thread }
+    constructor CreateRefused(const AMessage: string);
+  end;
+{ the last refused reservation, which is on record no more: one that its host handles itself counts nothing }
+function HeapTakeRefusal: THeapRefusal;
+{ ARefusal on record again, none if another engine's heap refused it }
+procedure HeapPutRefusal(const ARefusal: THeapRefusal);
 { counts ABytes more that the host keeps because of the script, until the engine ends; False: past the memory limit }
 function HeapKeepForHost(ABytes: Int64): Boolean;
 { ABytes of it were not kept after all }
@@ -503,20 +528,33 @@ var
   GCLimitClearHook: procedure = nil;
 threadvar
   { the last reservation HeapReserve refused after a full collection that ended within HeapCeiling, no larger than
-    HeapCeiling itself (0: none since a reservation fitted), and the heap and charged external bytes that collection
-    left: Goccia.VM's ThrowMemoryLimit counts it toward the run's end when the refusal reaches the script (ADR 0210) }
-  ReserveRefusedBytes, ReserveRefusedOld: Int64;
+    HeapCeiling itself (0: none since a reservation fitted), and how many bytes too few that collection left for it:
+    Goccia.VM's ThrowMemoryLimit counts it toward the run's end when the refusal reaches the script (ADR 0210) }
+  ReserveRefusedBytes, ReserveRefusedLack: Int64;
+  { what the script let go of since HeapHeldMark, in bytes: cells that were live at the two marks before it too (Long),
+    and cells that were not, with the shared blocks a collection released, whose age is not known (Short) }
+  HeapHeldGoneLong, HeapHeldGoneShort: Int64;
   { the reservations HeapReserve refused on this thread so far, after its collection (Goccia.VM's MemoryRefusalCount
     adds them: a refused charge's native raises its own exception, as a regular expression's compile does). A refusal
     the native recovers from, retrying smaller, still counts }
   HeapRefusals: Int64;
-  { the refusals in a row that left no less than the one before (Goccia.VM CountMemoryRefusal counts them, and
-    MemoryLimitClear ends the row) }
-  MemStrikes: Integer;
   { the bytes of the last reservation HeapReserve refused after its collection, of any size (0: none since Goccia.VM's
     LimitsArm or LimitsDisarm): the memory limit's message when a refusal no script could catch ends a set-up step
     (Goccia.VM EndOnMemoryRefusal) }
   HeapRefusedBytes: Int64;
+{ The cells old space holds are marked as held, right after a full collection, so that the sweeps that follow count
+  those that die (HeapHeldGoneLong, HeapHeldGoneShort, 0 again here). Goccia.VM marks them at each memory refusal, which
+  tells what a script dropped of what it had kept from what each of its rounds makes and drops, whatever their sizes
+  (ADR 0423): the marks count to three, since a promise of one round can live into the next. They lie beside the pages,
+  two bits for a cell (at most 4 KiB for a page of 256 KiB), and are not there before the first refusal.
+  A refusal's own error (ofRefusal) is not marked the first three times, nor its slots or a string of theirs that no
+  earlier mark found: each refusal makes one, as long as its stack is deep, and a script that keeps only the last lets
+  go of nothing }
+procedure HeapHeldMark;
+{ counts from 0 again, with the marks as they are }
+procedure HeapHeldCountAgain;
+{ the marks are dropped (the run is over) }
+procedure HeapHeldForget;
 { weak references: GCWeakHook runs after marking/evacuation in every collection, before old space is swept.
   In it, GCSurvives says whether a cell lives on and updates P when the cell moved. The hook must not allocate. }
 var GCWeakHook: procedure = nil;
@@ -908,6 +946,8 @@ threadvar
   HostRandom: THostRandomFn;
   { a host's clocks (nil: the system's) }
   HostClock: THostClockFn;
+  { how far the script's clocks are ahead of those, in nanoseconds: what its virtual timers waited (PassScriptTime) }
+  ClockAheadNs: Int64;
   { performance.timeOrigin (epoch milliseconds) and the monotonic time performance.now() counts from
     (TimeOriginInit) }
   TimeOriginMs: Double;
@@ -921,10 +961,15 @@ procedure SetClockOverride(EpochMs, MonoMs: Double); noinline;
 function EpochOverride(out Ms: Double): Boolean; noinline;
 { True with Ms the mocked monotonic time }
 function MonoOverride(out Ms: Double): Boolean; noinline;
-{ the epoch and monotonic times in nanoseconds a script reads under the mock: a host's clock, else the system's;
-  False with the host clock's exception pending }
+{ the epoch and monotonic times in nanoseconds a script reads under the mock: a host's clock, else the system's, and
+  ClockAheadNs on top; False with the host clock's exception pending }
 function HostEpochNs(out Ns: Int64): Boolean; noinline;
 function HostMonoNs(out Ns: Int64): Boolean; noinline;
+{ the script's clocks go on by Ms milliseconds that no real time took. They stop at the last instant their count of
+  nanoseconds holds }
+procedure PassScriptTime(Ms: Double);
+{ Ns with what the script's clocks are ahead, at most the last instant }
+function AheadOf(Ns: Int64): Int64;
 { HostEpochNs in whole milliseconds, the ones before the instant (floor, for an instant before the epoch) }
 function HostEpochMs(out Ms: Double): Boolean;
 { performance.now(): the milliseconds since the time origin, or the mock's monotonic time as it is; False with the
@@ -1195,22 +1240,37 @@ begin
   if Result then Ms := MonoOverrideP1 - 1 else Ms := 0;
 end;
 
+function AheadOf(Ns: Int64): Int64;
+var Ahead: Int64;
+begin
+  Ahead := ClockAheadNs;
+  if Ns > High(Int64) - Ahead then Result := High(Int64) else Result := Ns + Ahead;
+end;
+
+procedure PassScriptTime(Ms: Double);
+const LONGEST_MS = High(Int64) div 1000000;
+begin
+  if not (Ms > 0) then Exit;
+  if Ms >= LONGEST_MS then ClockAheadNs := High(Int64)
+  else ClockAheadNs := AheadOf(Trunc(Ms) * 1000000 + Round(Frac(Ms) * 1000000));
+end;
+
 function HostEpochNs(out Ns: Int64): Boolean;
 var F: THostClockFn;
 begin
   F := HostClock;
-  if Assigned(F) then Exit(F(0, Ns));
-  Ns := GetEpochNanoseconds;
   Result := True;
+  if Assigned(F) then Result := F(0, Ns) else Ns := GetEpochNanoseconds;
+  if Result then Ns := AheadOf(Ns);
 end;
 
 function HostMonoNs(out Ns: Int64): Boolean;
 var F: THostClockFn;
 begin
   F := HostClock;
-  if Assigned(F) then Exit(F(1, Ns));
-  Ns := GetNanoseconds;
   Result := True;
+  if Assigned(F) then Result := F(1, Ns) else Ns := GetNanoseconds;
+  if Result then Ns := AheadOf(Ns);
 end;
 
 function HostEpochMs(out Ms: Double): Boolean;
@@ -1419,6 +1479,8 @@ end;
 const
   PAGE_SIZE = 256 * 1024;
   LARGE_LIMIT = 16384;
+  { the marks at which a cell counts as held for long (HeapHeldMark) }
+  HELD_LONG = 3;
   NUM_CLASSES = 22;
   ClassSizes: array[0..NUM_CLASSES - 1] of Integer =
     (16, 24, 32, 40, 48, 64, 80, 96, 112, 128, 160, 192, 256, 320, 384, 512, 768, 1024, 2048, 4096, 8192, 16384);
@@ -1451,11 +1513,15 @@ type
     CellSize: Integer;
     Bump: PByte;     { cells below Bump have been handed out at least once }
     Limit: PByte;
+    { HeapHeldMark's count of the marks each cell was live at, in a row, up to HELD_LONG: a bit for each cell with its
+      1, then as many with its 2 (nil: no marks) }
+    Held: PByte;
   end;
   PLarge = ^TLarge;
   TLarge = record
     Cell: PCell;
     Next: PLarge;
+    Held: Byte;   { the marks it was live at, in a row, up to HELD_LONG }
   end;
 
 threadvar
@@ -1474,13 +1540,15 @@ threadvar
   RememberedTop: Integer;
   InMinor: Boolean;
   { HeapNativeCharge's: every structure's bytes, the permanent ones among them; ChargeCheckAt the heap and charged
-    bytes past which a charge asks for a collection (ChargePending), set by each major collection and raised by a
-    refused reservation (HeapReserve) }
+    bytes past which a charge asks for a collection (ChargePending), set by each major collection and raised
+    after a refusal's (HeapSpareCharges) }
   StructBytes, PermBytes, ChargeCheckAt: Int64;
   ChargePending: Boolean;
   { HeapReserve's collection is running (ReserveCollecting), and it ended within the limit (ReserveClearDue): the
     clear of the refusals' count waits for the reservation's outcome }
   ReserveCollecting, ReserveClearDue: Boolean;
+  { HeapHeldMark has marked cells; a collection's finalizers are running }
+  HeldMarked, GCFinalizing: Boolean;
 
 { a major collection runs when old space has grown by the larger of this and its size after the last one }
 var GCMajorFloor: Int64 = 64 * 1024 * 1024; GCMajorGrowthPct: Int64 = 100;
@@ -1571,6 +1639,7 @@ begin
   Result^.Base := GetMem(PAGE_SIZE);
   Result^.CellSize := ClassSizes[Cls];
   Result^.Bump := Result^.Base;
+  Result^.Held := nil;
   Result^.Limit := Result^.Base + (PAGE_SIZE div ClassSizes[Cls]) * ClassSizes[Cls];
   if PageCount >= Length(Pages) then SetLength(Pages, PageCount * 2 + 16);
   Pages[PageCount] := Result;
@@ -1585,7 +1654,7 @@ begin
   if Size > LARGE_LIMIT then
   begin
     Result := GetMem(Size);
-    New(L); L^.Cell := Result; L^.Next := LargeList; LargeList := L;
+    New(L); L^.Cell := Result; L^.Next := LargeList; L^.Held := 0; LargeList := L;
     Result^.Size := Size;
   end
   else
@@ -1963,7 +2032,9 @@ var I, N: Integer;
 begin
   N := GCFinalizeHookCount;
   System.ReadBarrier;
+  GCFinalizing := True;
   for I := 0 to N - 1 do GCFinalizeHooks[I]();
+  GCFinalizing := False;
 end;
 
 function GCSurvives(var P: Pointer): Boolean;
@@ -2195,6 +2266,134 @@ begin
   {$ENDIF}
 end;
 
+function HeldHalf(P: PPage): Integer; inline;
+begin
+  Result := (PAGE_SIZE div P^.CellSize + 7) shr 3;
+end;
+
+{ cell Index of page P died: counted when it was marked, and its marks are gone before another cell takes its place }
+procedure HeldDied(P: PPage; Index: Integer);
+var Ones, Twos: PByte; Bit: Byte;
+begin
+  Ones := P^.Held + Index shr 3;
+  Twos := Ones + HeldHalf(P);
+  Bit := 1 shl (Index and 7);
+  if (Ones^ or Twos^) and Bit = 0 then Exit;
+  if Ones^ and Twos^ and Bit <> 0 then Inc(HeapHeldGoneLong, P^.CellSize) else Inc(HeapHeldGoneShort, P^.CellSize);
+  Ones^ := Ones^ and not Bit;
+  Twos^ := Twos^ and not Bit;
+end;
+
+procedure HeapHeldCountAgain;
+begin
+  HeapHeldGoneLong := 0;
+  HeapHeldGoneShort := 0;
+end;
+
+{ takes back the mark a cell just got, if it is its first: a constant of the program's or a cell in no page has none }
+procedure HeldTakeBack(ACell: Pointer);
+var I, Index: Integer; P: PPage; Ones: PByte; Bit: Byte; L: PLarge;
+begin
+  if PCell(ACell)^.Size > LARGE_LIMIT then
+  begin
+    L := LargeList;
+    while (L <> nil) and (Pointer(L^.Cell) <> ACell) do L := L^.Next;
+    if (L <> nil) and (L^.Held = 1) then L^.Held := 0;
+    Exit;
+  end;
+  for I := 0 to PageCount - 1 do
+  begin
+    P := Pages[I];
+    if (PByte(ACell) < P^.Base) or (PByte(ACell) >= P^.Bump) then Continue;
+    Index := (PByte(ACell) - P^.Base) div P^.CellSize;
+    Ones := P^.Held + Index shr 3;
+    Bit := 1 shl (Index and 7);
+    if (Ones + HeldHalf(P))^ and Bit = 0 then Ones^ := Ones^ and not Bit;
+    Exit;
+  end;
+end;
+
+{ takes back the marks of what a refusal's error O holds itself: its slots and their strings }
+procedure HeldSkipRefusal(O: PObj);
+var S: Integer; V: TValue;
+begin
+  if O^.Overflow <> nil then HeldTakeBack(O^.Overflow);
+  for S := 0 to O^.Shape^.Count - 1 do
+  begin
+    V := GetSlot(O, S);
+    if IsString(V) then HeldTakeBack(StrOf(V));
+  end;
+  Dec(O^.OFlags);
+end;
+
+procedure HeapHeldMark;
+var I, K, Half, Count: Integer; P: PPage; Q, Ones, Twos: PByte; Bit: Byte; L: PLarge; Refusals: array of PObj;
+begin
+  HeldMarked := True;
+  HeapHeldCountAgain;
+  Refusals := nil;
+  Count := 0;
+  for I := 0 to PageCount - 1 do
+  begin
+    P := Pages[I];
+    Half := HeldHalf(P);
+    if P^.Held = nil then P^.Held := AllocMem(Half * 2);
+    Q := P^.Base;
+    K := 0;
+    while Q < P^.Bump do
+    begin
+      if PCell(Q)^.Kind <> ckFree then
+      begin
+        Ones := P^.Held + K shr 3;
+        Twos := Ones + Half;
+        Bit := 1 shl (K and 7);
+        { a recent refusal's error keeps its bits at 0 }
+        if (PCell(Q)^.Kind = ckObject) and (PObj(Q)^.OKind = okError) and (PObj(Q)^.OFlags and ofRefusal <> 0) then
+        begin
+          if Count = Length(Refusals) then SetLength(Refusals, Count * 2 + 8);
+          Refusals[Count] := PObj(Q);
+          Inc(Count);
+        end
+        { one more, up to 3 }
+        else if Ones^ and Bit = 0 then Ones^ := Ones^ or Bit
+        else if Twos^ and Bit = 0 then
+        begin
+          Ones^ := Ones^ and not Bit;
+          Twos^ := Twos^ or Bit;
+        end;
+      end;
+      Inc(Q, P^.CellSize);
+      Inc(K);
+    end;
+  end;
+  L := LargeList;
+  while L <> nil do
+  begin
+    if L^.Held < HELD_LONG then Inc(L^.Held);
+    L := L^.Next;
+  end;
+  for I := 0 to Count - 1 do HeldSkipRefusal(Refusals[I]);
+end;
+
+procedure HeapHeldForget;
+var I: Integer; L: PLarge;
+begin
+  if not HeldMarked then Exit;
+  HeldMarked := False;
+  HeapHeldCountAgain;
+  for I := 0 to PageCount - 1 do
+  begin
+    FreeMem(Pages[I]^.Held);
+    Pages[I]^.Held := nil;
+  end;
+  L := LargeList;
+  while L <> nil do
+  begin
+    L^.Held := 0;
+    L := L^.Next;
+  end;
+end;
+
 procedure SweepPages;
 var I: Integer; P: PPage; Q: PByte; C: PCell; F: PFreeCell; Cls, K: Integer; L, Prev, Nx: PLarge;
 begin
@@ -2216,7 +2415,10 @@ begin
           Inc(GCOldBytes, P^.CellSize);
         end
         else
+        begin
           C^.Kind := ckFree;
+          if P^.Held <> nil then HeldDied(P, (Q - P^.Base) div P^.CellSize);
+        end;
       end;
       if C^.Kind = ckFree then
       begin
@@ -2240,6 +2442,8 @@ begin
     end
     else
     begin
+      if L^.Held = HELD_LONG then Inc(HeapHeldGoneLong, L^.Cell^.Size)
+      else if L^.Held > 0 then Inc(HeapHeldGoneShort, L^.Cell^.Size);
       FreeMem(L^.Cell);
       if Prev = nil then LargeList := Nx else Prev^.Next := Nx;
       Dispose(L);
@@ -2391,6 +2595,11 @@ begin
   end;
 end;
 
+procedure HeapSpareCharges;
+begin
+  ChargeCheckAt := Max(ChargeCheckAt, GCOldBytes + HeapChargedExternalBytes + NURSERY_MIN_ROOM);
+end;
+
 function HeapReserve(Bytes: Int64; ReportBytes: Int64 = -1): Boolean;
 var Fits, Rounding: Boolean;
 begin
@@ -2398,9 +2607,8 @@ begin
   if not Fits then
   begin
     { bytes that fit beside the heap as it stands, and not beside what the nursery's cells can take in old space, may
-      fit once the survivors are there. Any others take the full collection, and so does every one in a row of
-      refusals: only that collection finds what the script freed since the last, and ends the row (GCLimitClearHook) }
-    Rounding := (MemStrikes = 0) and (Bytes <= HeapCeiling - HeapUsedBytes - HeapChargedExternalBytes);
+      fit once the survivors are there. Any others take the full collection }
+    Rounding := Bytes <= HeapCeiling - HeapUsedBytes - HeapChargedExternalBytes;
     CollectMinor;
     Fits := Rounding and HeapHasRoom(Bytes);
   end;
@@ -2422,9 +2630,7 @@ begin
   begin
     Inc(HeapRefusals);
     if ReportBytes > 0 then HeapRefusedBytes := ReportBytes else HeapRefusedBytes := Bytes;
-    { the collection can have ended a few bytes within the limit: a shape or an atom the script's catch block makes
-      would take the heap past it, and the next allocation would refuse again (HeapNativeCharge) }
-    ChargeCheckAt := Max(ChargeCheckAt, GCOldBytes + HeapChargedExternalBytes + NURSERY_MIN_ROOM);
+    HeapSpareCharges;
   end;
   ReserveRefusedBytes := 0;
   { the collection ended within the limit: room made is the clear it would have run; a reservation it could not make
@@ -2443,7 +2649,7 @@ begin
       if ReportBytes <= HeapCeiling then
       begin
         ReserveRefusedBytes := ReportBytes;
-        ReserveRefusedOld := GCOldBytes + HeapChargedExternalBytes;
+        ReserveRefusedLack := GCOldBytes + HeapChargedExternalBytes - (HeapCeiling - Bytes);
       end;
     end;
   end;
@@ -2484,6 +2690,28 @@ begin
   Release(FBytes);
 end;
 
+function HeapTakeRefusal: THeapRefusal;
+begin
+  Result.Bytes := ReserveRefusedBytes;
+  Result.Lack := ReserveRefusedLack;
+  Result.Heap := NurseryStart;
+  ReserveRefusedBytes := 0;
+end;
+
+procedure HeapPutRefusal(const ARefusal: THeapRefusal);
+begin
+  ReserveRefusedBytes := 0;
+  if ARefusal.Heap <> NurseryStart then Exit;
+  ReserveRefusedLack := ARefusal.Lack;
+  ReserveRefusedBytes := ARefusal.Bytes;
+end;
+
+constructor EHeapExternalMemoryLimit.CreateRefused(const AMessage: string);
+begin
+  inherited Create(AMessage);
+  Refusal := HeapTakeRefusal;
+end;
+
 function HeapKeepForHost(ABytes: Int64): Boolean;
 begin
   Result := KeptForHost.TryGrow(ABytes);
@@ -2497,7 +2725,8 @@ end;
 procedure HeapExternalAdd(Delta: Int64);
 begin
   InterLockedExchangeAdd64(HeapExternalBytes, Delta);
-  if Delta > 0 then NurseryFitDown;
+  if Delta > 0 then NurseryFitDown
+  else if GCFinalizing then Dec(HeapHeldGoneShort, Delta);
 end;
 
 { whether Size more bytes of old space take the heap past HeapCeiling: then a full collection runs first, and the
@@ -5120,8 +5349,8 @@ end;
 procedure HeapDone;
 var I: Integer; L, Nx: PLarge; Ints: PIntAtoms;
 begin
-  for I := 0 to PageCount - 1 do begin FreeMem(Pages[I]^.Base); Dispose(Pages[I]); end;
-  Pages := nil; PageCount := 0;
+  for I := 0 to PageCount - 1 do begin FreeMem(Pages[I]^.Held); FreeMem(Pages[I]^.Base); Dispose(Pages[I]); end;
+  Pages := nil; PageCount := 0; HeldMarked := False;
   L := LargeList;
   while L <> nil do begin Nx := L^.Next; FreeMem(L^.Cell); Dispose(L); L := Nx; end;
   LargeList := nil;

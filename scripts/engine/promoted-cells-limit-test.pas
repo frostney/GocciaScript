@@ -22,10 +22,16 @@ program PromotedCellsLimitTest;
   a sixteenth of the nursery's bound. WaitingCellPast fills the nursery with strings that take nearly twice their size
   in old space, all of them rooted, and has such a cell find it full.
 
-  The last program recovers from each refusal: it drops a cache before the next one, so a full collection in between
-  finds less than the last refusal left, and the row that ends a run at the eighth refusal (ADR 0185) never forms. The
-  reservation that would not fit beside the nursery's garbage has to run that full collection, not the minor one
-  alone. }
+  A refusal counts toward the end of the run as any other does (ADR 0423), whatever the size of the cells that filled the
+  nursery: a program that catches every one and keeps what it made ends at the eighth, and one that drops it runs on.
+
+  The room for the catch block lasts past the collection that measures what the script holds, which sets the bound for
+  charges anew (HeapSpareCharges). The heap has to end within the limit by less than the new shapes take, so
+  CatchBlockRefusals tries many limits a few bytes apart.
+
+  The last program recovers from each refusal: it drops a cache before the next one, without which the request would
+  have fitted, so no refusal is one more of the row that ends a run at the eighth (ADR 0423). In between, a reservation
+  that does not fit beside the nursery's garbage has collected. }
 
 {$mode delphiunicode}{$H+}
 
@@ -41,6 +47,8 @@ type
     Name, Setup, Step: UnicodeString;
     { the bytes of the largest cell or block a step cannot do without, beside what the program keeps }
     Needs: Integer;
+    { what lets go of what the steps kept, when that is not all in kept }
+    Drop: UnicodeString;
   end;
 
 const
@@ -74,8 +82,8 @@ const
     (Name: 'a string that grows beside arrays of 130 elements';
      Setup: 'const text = "0123456789".repeat(50000), last = Math.floor((limit - 4700000) / 2112);';
      Step: 'if (n === last) text + "2".repeat(600); kept = { kept, values: new Array(130).fill(0) };'; Needs: 1001300),
-    (Name: 'then on one pending promise'; Setup: 'const p = new Promise(() => {}); const f = () => {};';
-     Step: 'p.then(f);'; Needs: 0),
+    (Name: 'then on one pending promise'; Setup: 'let p = new Promise(() => {}); const f = () => {};';
+     Step: 'p.then(f);'; Needs: 0; Drop: 'p = new Promise(() => {});'),
     { a refusal inside f rejects its promise, and the loop would go on to the next one }
     (Name: 'an await of one pending promise in each call';
      Setup: 'let started = 0; const p = new Promise(() => {}); const f = async () => { started++; await p; };';
@@ -83,11 +91,25 @@ const
   );
 
   RECOVER_LIMIT = 16 * 1024 * 1024;
-  { a cache of 2 MB, 4 MB of nursery garbage and an array of 10.5 MB: more than the limit, less without the garbage }
+  { a cache of 2 MB, 4 MB of nursery garbage and an array of 10.5 MB: more than the limit, less without the garbage. The
+    array of 14.8 MB that is refused fits without the cache }
   RECOVER = 'let cache = new Array(250000).fill(1), junk, refused = 0; for (let round = 0; round < 12; round++) { ' +
     'cache = null; for (let i = 0; i < 3700; i++) junk = new Array(130).fill(0); junk = new Array(1312500).fill(0); ' +
-    'junk = null; cache = new Array(250000).fill(1); try { new Array(2000000).fill(0); } catch (e) { refused++; } } ' +
+    'junk = null; cache = new Array(250000).fill(1); try { new Array(1850000).fill(0); } catch (e) { refused++; } } ' +
     'refused;';
+
+  { the programs whose steps keep one more cell or a few, and nothing else }
+  ROW_PROGRAMS: array[0..6] of Integer = (0, 1, 2, 3, 4, 5, 10);
+  ROW_LIMITS = 4;
+  { MEM_STRIKES_MAX in Goccia.VM }
+  ROW = 8;
+
+  CATCH_LIMITS = 130;
+  CATCH_STEP = 24;
+  { blocks of 3,000 bytes leave up to that much, and the refusal's own error takes about 1,000 of it }
+  CATCH_BLOCK = 'const keep = []; let again = 0; try { for (;;) keep.push(new ArrayBuffer(3000)); } catch (e) {} ' +
+    'try { new ArrayBuffer(100000); } catch (e) { const made = []; try { for (let i = 0; i < 6; i++) { const o = {}; ' +
+    'o["p" + i] = 1; o["q" + i] = o; made.push(o); } } catch (f) { again = 1; } keep.length = 0; } "again " + again;';
 
 var
   VMLimitHook: procedure = nil;
@@ -124,6 +146,62 @@ begin
         R.ErrorMessage);
   finally
     Engine.Free;
+  end;
+end;
+
+{ P catches Rounds refusals, and lets go of what it made at each or keeps it: whether it ran on }
+function RunsOn(const P: TProgram; Limit: Int64; Rounds: Integer; LetsGo: Boolean): Boolean;
+var Engine: TGocciaEngine; R: TGocciaRunResult; Recover: UnicodeString;
+begin
+  Recover := '';
+  if LetsGo then Recover := ' kept = null; ' + P.Drop;
+  Engine := NewEngineUnder(Limit);
+  try
+    R := Engine.Run('/row.js', 'let kept = null, n = 0, refused = 0; ' + P.Setup + ' for (let round = 0; round < ' +
+      IntToStr(Rounds) + '; round++) { try { for (;;) { ' + P.Step + ' n++; } } catch (e) { refused++;' + Recover +
+      ' } } refused;');
+    Result := R.Ok and (R.ResultText = IntToStr(Rounds));
+    if not R.Ok and (Pos('exceeds the memory limit', R.ErrorMessage) = 0) and
+       (Pos('does not fit under the memory limit', R.ErrorMessage) = 0) then
+      raise Exception.Create('the row of ' + string(P.Name) + ' ended with ' + string(R.ErrorMessage));
+  finally
+    Engine.Free;
+  end;
+end;
+
+{ the limits at which a program catches one refusal more, or one less, than the row has }
+function RowFailures: Integer;
+var I, J: Integer; Limit: Int64; Seven, Eight, Freed: Boolean;
+begin
+  Result := 0;
+  for I := 0 to High(ROW_PROGRAMS) do
+    for J := 0 to ROW_LIMITS - 1 do
+    begin
+      Limit := FIRST_LIMIT + Int64(J) * 5 * LIMIT_STEP;
+      Seven := RunsOn(PROGRAMS[ROW_PROGRAMS[I]], Limit, ROW - 1, False);
+      Eight := RunsOn(PROGRAMS[ROW_PROGRAMS[I]], Limit, ROW, False);
+      Freed := RunsOn(PROGRAMS[ROW_PROGRAMS[I]], Limit, 3 * ROW, True);
+      if Seven and not Eight and Freed then Continue;
+      Inc(Result);
+      WriteLn(ErrOutput, 'FAIL the row of ', PROGRAMS[ROW_PROGRAMS[I]].Name, ' at ', Limit, ': after seven refusals it ran on ',
+        Seven, ', after eight ', Eight, ', and letting go each time ', Freed);
+    end;
+end;
+
+{ the limits at which the first new shapes of a catch block are refused as well }
+function CatchBlockRefusals: Integer;
+var I: Integer; Engine: TGocciaEngine; R: TGocciaRunResult;
+begin
+  Result := 0;
+  for I := 0 to CATCH_LIMITS - 1 do
+  begin
+    Engine := NewEngineUnder(FIRST_LIMIT + I * CATCH_STEP);
+    try
+      R := Engine.Run('/catch-block.js', CATCH_BLOCK);
+      if not R.Ok or (R.ResultText <> 'again 0') then Inc(Result);
+    finally
+      Engine.Free;
+    end;
   end;
 end;
 
@@ -253,6 +331,13 @@ begin
     Most := Max(Most, Past);
   end;
   WriteLn('     a cell that waits for the nursery''s collection: at most ', Most, ' bytes past the limit');
+  Inc(Failed, RowFailures);
+  I := CatchBlockRefusals;
+  if I > 0 then
+  begin
+    Inc(Failed, I);
+    WriteLn(ErrOutput, 'FAIL new shapes in a catch block are refused as well at ', I, ' of ', CATCH_LIMITS, ' limits');
+  end;
   if not Recovers then Inc(Failed);
   if Failed > 0 then
   begin

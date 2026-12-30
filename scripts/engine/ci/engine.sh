@@ -26,6 +26,7 @@ STEP
 step "Build the shared library and use it from C" <<'STEP'
 lwpt build --mode release goccia
 scripts/library/library-test.sh build/engine/goccia
+scripts/library/package-test.sh x86_64-linux
 STEP
 
 step "What a program that uses the shared library is told of an engine fault" <<'STEP'
@@ -503,6 +504,12 @@ out=$(timeout 300 "$fixture/engine-image-test")
 printf '%s\n' "$out"
 grep -q '^main thread (GCStress False): .* compiled$' <<< "$out"
 grep -q '^main thread (GCStress True): .* compiled$' <<< "$out"
+STEP
+
+step "Under VirtualTimers the clocks go on with the timers, an interval keeps the run going, and nested runs share the time" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/virtual-timers-test scripts/engine/virtual-timers-test.pas
+timeout 60 build/virtual-timers-test
 STEP
 
 # scripts/engine/engine-image-manager-test.pas: the wrappers forward to the manager taken at start-up, which

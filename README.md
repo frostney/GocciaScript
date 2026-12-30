@@ -15,8 +15,10 @@ project's static module graph, a script reaches no filesystem, network or
 process unless the host grants it
 ([permissions](docs/permissions.md), [capability audit events](docs/capability-audit.md)),
 and a run can be made deterministic, with a fixed clock and seeded randomness.
-Today the host is a FreePascal application; see
-[Embedding the Engine](docs/embedding.md).
+The host is a FreePascal application
+([Embedding the Engine](docs/embedding.md)), or a program in C or a language that
+calls C, through
+[the shared library](docs/installation.md#the-shared-library).
 
 [![test262 tests passing on main, live from the compatibility dashboard](https://img.shields.io/endpoint?url=https%3A%2F%2Fwww.gocciascript.dev%2Fapi%2Ftest262%2Fbadge)](https://www.gocciascript.dev/compatibility)
 [![CI](https://github.com/frostney/GocciaScript/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/frostney/GocciaScript/actions/workflows/ci.yml)
@@ -49,7 +51,7 @@ Today the host is a FreePascal application; see
   V8 or other runtime to install beside the binary (HTTPS on Linux uses the
   system's OpenSSL). Prebuilt for
   macOS and Linux (x64 and arm64) and Windows (x64 and x86), and embeddable
-  in FreePascal applications.
+  in FreePascal applications and, as a shared library, in other languages.
 - **Modern JavaScript and TypeScript.** ES modules, classes with private
   fields, async/await, Temporal, Intl, TC39 type annotations run directly, and
   a Vitest-compatible test runner. GocciaScript also tracks TC39 proposals,
@@ -467,6 +469,16 @@ For repeatable profile counts across a file or directory, use `--profile-determi
 
 For custom providers, pass a JavaScript module to `--host-environment` or implement the Pascal host interfaces. See [Host Environment](docs/host-environment.md) for both examples and the provider contract.
 
+### Wait Without Waiting
+
+`--virtual-timers` gives a script `setTimeout` and `setInterval` on a virtual clock. A wait of three days takes no real time, and `Date` reads three days later:
+
+```bash
+./build/GocciaRunner example.js --virtual-timers
+```
+
+The config key is `"virtual-timers": true`. Do not use it for a script that waits for a server or another program: its waits are over at once. See [Virtual Timers](docs/virtual-timers.md).
+
 ### Start the REPL
 
 ```bash
@@ -646,6 +658,7 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [Running Programs over Files in Memory](docs/sandbox-host.md) | Pascal hosts that run untrusted or generated programs: the files, quotas, nested runs, limits and outcomes |
 | [Running an Engine in Steps](docs/running-in-steps.md) | Pascal hosts with a loop of their own: calls, pending work and timers in real time |
 | [Modules the Host Supplies Later](docs/late-modules.md) | Pascal hosts whose modules take time to arrive, or have names not known in advance |
+| [Virtual Timers](docs/virtual-timers.md) | `--virtual-timers`: `setTimeout` for a script, what `Date` reads after a wait, and when not to use it |
 | [Host Environment](docs/host-environment.md) | Injecting JavaScript-visible clock, time-zone, and random providers |
 | [Permissions](docs/permissions.md) | The capability model: `read`, `net`, `ffi`, `import`, deny-wins, the module-graph exemption, `PermissionDenied` |
 | [Installing GocciaScript](docs/installation.md) | What the install commands do, which systems the tools run on, installing from an archive, and removing them |

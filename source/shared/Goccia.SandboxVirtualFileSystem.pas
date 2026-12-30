@@ -578,8 +578,18 @@ begin
 end;
 
 function SandboxDateTimeToUnixMilliseconds(const AValue: TDateTime): Double;
+const
+  LAST_MILLISECOND = High(Int64) div 1000000;
+var
+  Whole: Int64;
 begin
   Result := (AValue - EncodeDate(1970, 1, 1)) * MillisecondsPerDay;
+  { a TDateTime is a Double of days, which holds an instant of these centuries to about a microsecond. One
+    that is stored as a whole millisecond is comes back as that millisecond }
+  if not (Abs(Result) < LAST_MILLISECOND) then Exit;
+  Whole := Round(Result);
+  if SandboxUnixNanosecondsToDateTime(Whole * 1000000) = AValue then
+    Result := Whole;
 end;
 
 function SandboxUnixNanosecondsToDateTime(
