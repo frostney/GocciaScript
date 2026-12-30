@@ -1,7 +1,8 @@
-library goccia;
+library goccia_1;
 
-{ Free Pascal writes the name above into a Windows library as its file name, and a program linked with the library asks
-  for that file: it has to be the output's name in lwpt.toml. }
+{ Free Pascal writes the name above into a Windows library as its file name, and GNU's linker gives it to a program that
+  is linked with the library itself. It is the output's name in lwpt.toml, with an underscore for the hyphen that a name
+  cannot have: scripts/hooks/finish-library.pas puts the hyphen there. }
 
 { libgoccia: the engine as a shared library for a program written in any language (docs/build-system.md, Shared
   Library). goccia.interface defines what it exports, and Goccia.LibraryExports.inc, generated from it, has the exported
@@ -36,6 +37,7 @@ uses
   Goccia.EngineFault,
   Goccia.EngineSwitch,
   {$IFDEF GOCCIA_FAULT_INJECTION}Goccia.FaultInjection,{$ENDIF}
+  Goccia.Fetch,
   Goccia.FloatingPoint,
   Goccia.Handles,
   Goccia.SourcePipeline,
@@ -156,6 +158,9 @@ var
   Engines: array[0..ENGINE_GROUPS - 1] of TGocciaEngineObject;
   EngineLocks: array[0..ENGINE_GROUPS - 1] of TRTLCriticalSection;
   VersionText: RawByteString;
+  { the library's own reference to itself, from the first engine to goccia_shutdown, under HoldLock }
+  HoldLock: TRTLCriticalSection;
+  OwnHandle: Pointer = nil;
 
 threadvar
   { the engine this thread used last, or nil }
@@ -184,6 +189,67 @@ end;
 {$ELSE}
 function SystemAllocate(ASize: PtrUInt): Pointer; cdecl; external 'c' name 'malloc';
 procedure SystemFree(AMemory: Pointer); cdecl; external 'c' name 'free';
+{$ENDIF}
+
+{ ---- the library's hold on itself ----
+
+  An engine can leave threads behind that wait for the next one or for the network, and goccia_shutdown ends them. A
+  host that unloads the library without it would take their code away under them, so the library holds itself in memory
+  until then: the host's unloading only gives up its own hold. }
+
+{$IFDEF MSWINDOWS}
+const
+  GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS = 4;
+
+function GetModuleHandleExW(AFlags: UInt32; AAddress: Pointer; out AModule: Pointer): LongBool; stdcall;
+  external 'kernel32';
+function FreeLibrary(AModule: Pointer): LongBool; stdcall; external 'kernel32';
+
+{ nil when the system does not give it }
+function OpenOwnLibrary: Pointer;
+begin
+  if not GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, @EngineLocks, Result) then
+    Result := nil;
+end;
+
+procedure CloseOwnLibrary(const AHandle: Pointer);
+begin
+  FreeLibrary(AHandle);
+end;
+{$ELSE}
+type
+  { Dl_info }
+  TAddressInfo = record
+    FileName: PAnsiChar;
+    FileBase: Pointer;
+    SymbolName: PAnsiChar;
+    SymbolAddress: Pointer;
+  end;
+
+const
+  SYSTEM_LOADER = {$IFDEF DARWIN}'c'{$ELSE}'dl'{$ENDIF};
+  RTLD_LAZY = 1;
+  { only a library that is loaded already }
+  RTLD_NOLOAD = {$IFDEF DARWIN}$10{$ELSE}4{$ENDIF};
+
+function dladdr(AAddress: Pointer; out AInfo: TAddressInfo): Int32; cdecl; external SYSTEM_LOADER;
+function dlopen(AFileName: PAnsiChar; AMode: Int32): Pointer; cdecl; external SYSTEM_LOADER;
+function dlclose(AHandle: Pointer): Int32; cdecl; external SYSTEM_LOADER;
+
+{ nil when the system does not give it }
+function OpenOwnLibrary: Pointer;
+var
+  Info: TAddressInfo;
+begin
+  Result := nil;
+  if dladdr(@EngineLocks, Info) <> 0 then
+    Result := dlopen(Info.FileName, RTLD_LAZY or RTLD_NOLOAD);
+end;
+
+procedure CloseOwnLibrary(const AHandle: Pointer);
+begin
+  dlclose(AHandle);
+end;
 {$ENDIF}
 
 { ---- faults of the processor's ---- }
@@ -268,10 +334,15 @@ var
   Group: Integer;
 begin
   Group := GroupOf(AEngine.Number);
+  { a shutdown at the same time finds the engine, or comes before it }
+  EnterCriticalSection(HoldLock);
+  if OwnHandle = nil then
+    OwnHandle := OpenOwnLibrary;
   EnterCriticalSection(EngineLocks[Group]);
   AEngine.Next := Engines[Group];
   Engines[Group] := AEngine;
   LeaveCriticalSection(EngineLocks[Group]);
+  LeaveCriticalSection(HoldLock);
 end;
 
 procedure RemoveEngine(const AEngine: TGocciaEngineObject);
@@ -1219,10 +1290,11 @@ begin
   AResult := AEngine.Engine.UsesJit;
 end;
 
-{ the engine's kept timers (Goccia.VM) are the only threads that outlive an engine }
+{ the threads that outlive an engine are its kept timers (Goccia.VM) and the requests it left (Goccia.Fetch) }
 function GocciaShutdown: TGocciaLibraryStatus; cdecl;
 
-  procedure Run;
+  { under HoldLock }
+  procedure EndThreads;
   var
     Group: Integer;
     Used: Boolean;
@@ -1236,6 +1308,25 @@ function GocciaShutdown: TGocciaLibraryStatus; cdecl;
         raise ELibraryFailure.Create(GOCCIA_REFUSED, 'An engine is left');
     end;
     EndIdleLimitTimers;
+    JoinLeftFetches;
+  end;
+
+  procedure Run;
+  var
+    Own: Pointer;
+  begin
+    Own := nil;
+    EnterCriticalSection(HoldLock);
+    try
+      EndThreads;
+      Own := OwnHandle;
+      OwnHandle := nil;
+    finally
+      LeaveCriticalSection(HoldLock);
+    end;
+    { the host, which called this, holds the library too }
+    if Own <> nil then
+      CloseOwnLibrary(Own);
   end;
 
 begin
@@ -1891,6 +1982,9 @@ begin
     DoneCriticalSection(EngineLocks[Group]);
     {$ENDIF}
   end;
+  {$IFNDEF UNIX}
+  DoneCriticalSection(HoldLock);
+  {$ENDIF}
 end;
 
 procedure MakeLocks;
@@ -1899,6 +1993,7 @@ var
 begin
   for I := 0 to High(EngineLocks) do
     InitCriticalSection(EngineLocks[I]);
+  InitCriticalSection(HoldLock);
   AddExitProc(ForgetEngines);
   SetEngineFaultHook(TellFault);
   {$IFDEF MSWINDOWS}

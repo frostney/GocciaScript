@@ -11,6 +11,14 @@ bash scripts/engine/ci/step-test.sh || { echo "::error::scripts/engine/ci/step.s
 source scripts/engine/ci/step.sh
 export ENGINE_TARGET=$1
 
+if [[ $ENGINE_TARGET == *-win* ]]; then
+step "Link with the shared library's import library, as Microsoft's compiler does" <<'STEP'
+bits=64
+if [[ $ENGINE_TARGET == i386-win32 ]]; then bits=32; fi
+cmd //c 'scripts\library\link-test.cmd' $bits
+STEP
+fi
+
 # Linux's GC stress runs never see what i386 does differently, such as the order it evaluates a call's
 # arguments in: a root read before an allocating argument went stale there (#2311).
 if [[ $ENGINE_TARGET == i386-win32 ]]; then

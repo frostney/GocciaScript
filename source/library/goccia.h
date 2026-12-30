@@ -13,7 +13,8 @@
    An engine belongs to the thread that made it, and a thread can have several. On another thread, a function that takes
    an engine or a value returns GOCCIA_WRONG_THREAD and does nothing, except the three that any thread may call:
    goccia_unref, goccia_wake and goccia_stop. The functions that take neither can be called on any thread; one config or
-   error is for one thread at a time. Free an engine on its thread before that thread ends.
+   error is for one thread at a time. Free an engine on its thread before that thread ends. A child process that `fork`
+   makes has none of the library's threads: use the library in the parent only.
 
    Your callbacks run on the engine's thread, inside the call that led to them; only goccia_fault can come on another.
    For an engine that is inside a call, goccia_run, goccia_run_bytecode, goccia_run_pending, goccia_pending_state and
@@ -31,7 +32,7 @@
    is followed by a NUL that its length does not count. */
 
 /* This library is not finished. It has the functions that GOCCIA_FUNCTIONS lists at the end of this file, and a
-   program that calls another one does not link. Its file has no number in its name yet. */
+   program that calls another one does not link. */
 
 #ifndef GOCCIA_H
 #define GOCCIA_H
@@ -243,9 +244,16 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_engine_free(goccia_engine engine, go
 GOCCIA_API goccia_status GOCCIA_CALL goccia_uses_jit(goccia_engine engine, int32_t *result,
     goccia_error **error);
 
-/* Ends the threads that the library keeps for all engines. Call it before you unload the library, once every engine is
-   freed: it is GOCCIA_REFUSED while there is one. The library can be used again afterwards. A thread of yours that has
-   called the library must not be inside a call, or be ending, while you unload it: join it first. */
+/* Ends every thread that the engines have left, and returns once they have ended. Call it before you unload the
+   library, once every engine is freed: it is GOCCIA_REFUSED while there is one. It cancels no name lookup that a fetch
+   of a freed engine still waits for, but waits until the system ends it. That can take many seconds when a name server does
+   not answer, so do not call it on the thread of a user interface. An engine that another thread makes meanwhile waits
+   for it too. On Windows, do not call it from a DllMain: a thread cannot end while one runs, so the call would never
+   return. Elsewhere, do not call it from the destructor of a library that is being unloaded: a name lookup can need the
+   loader, which waits for the destructor. The library can be used again afterwards.
+
+   Without this call the library stays in memory, with its threads, after you unload it. A thread of yours that has called
+   the library must not be inside a call, or be ending, while you unload it: join it first. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_shutdown(void);
 
 /* ---- Running ---- */

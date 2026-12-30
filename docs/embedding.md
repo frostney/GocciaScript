@@ -2,7 +2,7 @@
 # Embedding the Engine
 
 <!-- search: run scripts from your own application, host program -->
-*For Pascal developers who want to embed the GocciaScript engine in their own applications.*
+*For Pascal developers who want to embed the GocciaScript engine in their own applications. For other languages, there is [a shared library](installation.md#the-shared-library) with a C header.*
 
 ## Executive Summary
 
