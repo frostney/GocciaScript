@@ -27,6 +27,10 @@ All notable changes to GocciaScript are documented in this file.
 - `format` and `formatToParts` of an `Intl.DateTimeFormat` that is used again are at least ten times as fast (#3903).
 - Large BigInts are read and printed much faster: one of 80,000 digits becomes text in about 40 ms instead of 1.6 s (#3813).
 
+#### Timers that take no real time
+
+- `GocciaRunner --virtual-timers` gives a script `setTimeout` and `setInterval`. A wait of three days is over at once, and the script's clocks go on by three days ([guide](https://www.gocciascript.dev/docs/virtual-timers)) (#3949).
+
 #### Unicode 18
 
 - Identifiers, `\p{…}`, upper and lower case, normalization, URLs and JSON5 know the characters of Unicode 18.0.0 (#3841).
@@ -206,6 +210,7 @@ Code that worked in 0.23.0 can behave differently. Every bytecode file (`.gbc`) 
 
 ### 🚀 Added
 
+- feat(cli): GocciaRunner --virtual-timers gives a script setTimeout, and a wait of three days takes no real time (#3949)
 - feat(website): an Examples page with nine programs to copy, which CI runs (#3943)
 - feat(jit): run compiled code in a library opened with dlopen, and on several threads at once (#3738)
 - feat(npm): a program gives a script functions of its own and gets its last value (#3922)
