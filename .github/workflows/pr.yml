@@ -481,6 +481,9 @@ jobs:
       - name: Check the shared artifact upload and download actions
         run: node --test .github/scripts/test-artifact-actions.js
 
+      - name: Check which build the nightly publishes
+        run: node --test .github/scripts/test-nightly-check.js
+
   # The website's own checks. Vercel only builds the site, so without this job a
   # lint or test failure under website/ reached main unnoticed.
   website:
