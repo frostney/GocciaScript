@@ -170,8 +170,10 @@ begin
   Result := True;
 end;
 
-{ Eval code runs once: its compiled code's mapping is released when the eval returns, and the next eval's code takes it,
-  instead of each eval keeping a mapping until the engine ends (#3880) }
+{ Eval code runs once: its compiled code's mapping is released when the eval returns, and the next code that fits takes
+  it, instead of each eval keeping a mapping until the engine ends (#3880). Every other indirect eval's code takes
+  several pages, so the spare is replaced by a larger one and then taken by smaller code. The Function constructor's
+  wrapper, which only makes the function, runs once too }
 procedure CheckEvalCodeReleased;
 const
   Evals = 2000;
@@ -188,6 +190,7 @@ begin
   try
     Profile := Engine.Profile;
     Profile.ForLoop := True;
+    Profile.FunctionCtor := True;
     Engine.Profile := Profile;
     Engine.ResultForm := grfString;
     { the realm is set up by the first run. Its host deletes the global eval (ADR 0416); the test, like the test262
@@ -199,10 +202,12 @@ begin
     { indirect eval (a Script) and direct eval in a function (an arrow in a stand-in for its caller) }
     RunResult := Engine.Run('jit-eval-release.js',
       'const direct = (i) => eval("callerCompiled() + 0 * " + i);' +
-      'direct(0); (0, eval)("0");' +
+      'globalThis.x = 0; const large = "callerCompiled()" + " + x".repeat(400);' +
+      'direct(0); (0, eval)(large); new Function("return 0");' +
       'globalThis.before = codeBytes(); globalThis.compiled = 0;' +
       'for (let i = 0; i < ' + IntToStr(Evals div 2) + '; i++) {' +
-      '  compiled += (0, eval)("callerCompiled()") + direct(i);' +
+      '  compiled += (0, eval)(i % 2 ? "callerCompiled()" : large) + direct(i);' +
+      '  new Function("return " + i);' +
       '}' +
       'globalThis.after = codeBytes(); "done";');
     Check(RunResult.Ok and (RunResult.ResultText = 'done'),

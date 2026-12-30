@@ -14821,6 +14821,7 @@ begin
     if (Code < Start) or (Code - Start >= Mapping.Size) then Continue;
     FreeTemplateJitState(T);
     T^.Jit := nil; T^.JitCall := nil; T^.JitEnter := nil; T^.JitResume := nil;
+    T^.JitCallKind := 0;   { the call stub's sign of JitState 1 }
     T^.JitState := 2;
     Last := JitCodeMappingCount - 1;
     JitCodeMappings[I] := JitCodeMappings[Last];

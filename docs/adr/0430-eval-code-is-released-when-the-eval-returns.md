@@ -26,8 +26,9 @@ read-execute, barrier), and 0.09 s for the barrier alone.
 **Eval code's compiled code is released when the eval returns.** Eval code runs once. After its call returns nothing
 enters it again: its closure is the eval native's own and never reaches a script. `ReleaseScriptCode` frees the
 template's entry tables, marks it not compiled, so it would run in the interpreter, and takes its mapping out of the
-engine's list. The eval native (`G_Eval`, `EvalInCaller`), `ShadowRealm.prototype.evaluate` and the test262 host's
-`evalScript` call it. Code with an optimized region installed keeps its mappings until the engine ends, as before.
+engine's list. The eval native (`G_Eval`, `EvalInCaller`), the `Function` constructor's wrapper, which only makes the
+function, `ShadowRealm.prototype.evaluate` and the test262 host's `evalScript` call it. Code with an optimized region
+installed keeps its mappings until the engine ends, as before.
 
 **The released mapping is the engine's spare, and the next publication that fits takes it.** The spare stays sealed
 read-execute. `JitPublish` makes it write-only, copies, seals it read-execute again and serializes every core
@@ -39,7 +40,13 @@ is never written. The engine keeps one spare, the larger when a second is releas
 - At threshold 1, `S7.8.5_A1.1_T2.js` takes as many page faults (72,000) and as much peak memory (140 MB) as at the
   default threshold. Its system time falls from 2.3 s to about 1.7 s: each eval keeps two `mprotect` calls and the
   barrier, the price of sealing (ADR 0194) and of serializing (ADR 0186).
+- Only the code of the run-once template itself goes. A function the eval code creates and calls has a template and
+  code of its own, which stay until the engine ends, as every other function's do.
+- The spare goes to the next publication that fits, an ordinary function's included, which then keeps it until the
+  engine ends.
 - The eval's bytecode template still lives until the engine ends, as every template does.
 - A publication's mapping may now have held earlier code. The barrier after the copy is what makes that safe on every
-  core, as it already was for a fresh page that a core had fetched from before.
-- `jit-permissions-test` checks that 2,000 evals run compiled and leave less than 64 pages of code more mapped.
+  core, as it already was for a fresh page that a core had fetched from before. Where `membarrier` has no `SYNC_CORE`,
+  only the writing core serializes, the hazard ADR 0186 already accepts for that case.
+- `jit-permissions-test` checks that evals, small and of several pages, run compiled and leave less than 64 pages of
+  code more mapped, and that `Function` constructor calls do too.
