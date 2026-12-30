@@ -205,6 +205,10 @@ _Avoid_: HTTP client, network mock, proxy.
 **Fetch device**:
 The file `/.goccia/fetch` a WebAssembly build's host offers, through which the applications' fetch transport hands each request to that host. See [WebAssembly](docs/webassembly.md#fetch-through-the-host).
 
+**Host device**:
+The file `/.goccia/host` a WebAssembly build's host offers, through which a sandbox run gets functions of that host's program and gives back its completion value. See [WebAssembly](docs/webassembly.md#functions-of-the-host).
+_Avoid_: Callback bridge, native binding.
+
 **Shim**:
 A GocciaScript-provided legacy ECMAScript surface layered over a newer native capability so conformance can include old names without making them the recommended path for new code.
 _Avoid_: Polyfill, compatibility flag.

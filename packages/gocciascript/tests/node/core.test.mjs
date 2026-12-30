@@ -33,6 +33,7 @@ test("a script prints, and its exit code is 0", async () => {
       stderr: "",
       truncated: false,
       aborted: false,
+      value: undefined,
       files: {},
       deleted: [],
     },

@@ -479,12 +479,6 @@ scripts/engine/unit-fpc.sh engine \
 timeout 120 build/consecutive-engines-gcstress-test
 STEP
 
-step "Under VirtualTimers the clocks go on with the timers, an interval keeps the run going, and nested runs share the time" <<'STEP'
-scripts/engine/unit-fpc.sh engine \
-  -obuild/virtual-timers-test scripts/engine/virtual-timers-test.pas
-timeout 60 build/virtual-timers-test
-STEP
-
 step "The engine's own clock is what a mocked one is laid over, and a mock ends with its engine" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/host-clock-test scripts/engine/host-clock-test.pas
@@ -502,6 +496,12 @@ out=$(timeout 300 "$fixture/engine-image-test")
 printf '%s\n' "$out"
 grep -q '^main thread (GCStress False): .* compiled$' <<< "$out"
 grep -q '^main thread (GCStress True): .* compiled$' <<< "$out"
+STEP
+
+step "Under VirtualTimers the clocks go on with the timers, an interval keeps the run going, and nested runs share the time" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/virtual-timers-test scripts/engine/virtual-timers-test.pas
+timeout 60 build/virtual-timers-test
 STEP
 
 # scripts/engine/engine-image-manager-test.pas: the wrappers forward to the manager taken at start-up, which

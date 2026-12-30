@@ -37,6 +37,9 @@ uses
   Goccia.CLI.JSON.Reporter,
   Goccia.CLI.FileSettings,
   Goccia.CLI.FileEngine,
+  {$IFDEF GOCCIA_NO_SOCKETS}
+  Goccia.CLI.HostDevice,
+  {$ENDIF}
   Goccia.CLI.OptionTraits,
   Goccia.CLI.Options,
   Goccia.CLI.Permissions,
@@ -138,6 +141,10 @@ type
     FSandboxActive: Boolean;
     FSandboxRequestedByArguments: Boolean;
     FSandboxHost: TGocciaSandboxHost;
+    {$IFDEF GOCCIA_NO_SOCKETS}
+    { what the host gives the root run, nil when it offers no device }
+    FHostDevice: TGocciaHostDevice;
+    {$ENDIF}
     { --profile: the main thread's profilers, which each file's thread records into (profiled files run one at a
       time, as GocciaRunner runs them on its one reporting thread) }
     FProfiler: TGocciaProfiler;
@@ -1863,6 +1870,15 @@ begin
       end;
     end;
   end;
+  {$IFDEF GOCCIA_NO_SOCKETS}
+  { the script the host started gets them, and what that script starts does not: nothing could keep them from a script
+    it trusts less }
+  if (FHostDevice <> nil) and (ARun.Parent = nil) then
+  begin
+    FHostDevice.Install(ARun.Engine);
+    FSandboxHost.CopyRootResult := FHostDevice.ValueWanted;
+  end;
+  {$ENDIF}
   { the command line's virtual modules are the user's own: a --modules manifest is read from the host }
   SandboxHostReads(True);
   try
@@ -2200,7 +2216,14 @@ begin
     end;
     Host.CaptureBaseline;
 
+    {$IFDEF GOCCIA_NO_SOCKETS}
+    FHostDevice := OpenHostDevice;
+    {$ENDIF}
     RunResult := RunSandboxHost(Host, EntryPath);
+    {$IFDEF GOCCIA_NO_SOCKETS}
+    if (FHostDevice <> nil) and RunResult.HasResultEncoded then
+      FHostDevice.SendValue(RunResult.ResultEncoded);
+    {$ENDIF}
     if RunResult.Output <> '' then
       Write(RunResult.Output);
     if RunResult.ErrorOutput <> '' then
@@ -2237,6 +2260,9 @@ begin
   finally
     FSandboxHost := nil;
     Host.Free;
+    {$IFDEF GOCCIA_NO_SOCKETS}
+    FreeAndNil(FHostDevice);
+    {$ENDIF}
     FsClock.Free;
   end;
 end;

@@ -21252,6 +21252,51 @@ await section("Runner sandbox mode: without --print the last value is not copied
   }
 });
 
+await section("Runner sandbox mode: a runScript result is a copy that keeps what a value is...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const tree = writeSandboxTree(tmp, [
+      {
+        path: "/main.js",
+        text: [
+          'import { runScript } from "goccia";',
+          'const { ok, result: r } = runScript("/child.js");',
+          'const kind = (v) => v instanceof Object ? v.constructor.name : typeof v;',
+          'console.log(ok, r.map(kind).join());',
+          'console.log(r[0] === -(2n ** 70n), Object.is(r[1], -0), r[2] === undefined, r[3].getTime(), r[4].join(), String(r[5]), r[6] === "\\ud800");',
+          'console.log(Object.keys(r[7]).join(), Object.getPrototypeOf(r[7]) === Object.prototype, r[7].self, r[8], r[9]);',
+          'console.log(runScript("/promise.js").result, runScript("/deep.js").result.length);',
+          'const failed = runScript("/getter.js"); console.log(failed.ok, failed.result, failed.stderr.split("\\n")[0]);',
+        ].join("\n"),
+      },
+      {
+        path: "/child.js",
+        text: [
+          'const cycle = JSON.parse(\'{ "__proto__": 1 }\');',
+          "cycle.self = cycle;",
+          'Object.defineProperty(cycle, "hidden", { value: 1 });',
+          '[-(2n ** 70n), -0, undefined, new Date(5), new Uint8Array([0, 255, 7]), new RangeError("far"), "\\ud800", cycle, new Map(), () => 1];',
+        ].join("\n"),
+      },
+      { path: "/promise.js", text: "Promise.resolve([1]).then(([n]) => n + 1);" },
+      { path: "/deep.js", text: "Array.from({ length: 5000 }).reduce((inner) => [inner], []);" },
+      { path: "/getter.js", text: '({ get a() { throw new Error("from the getter"); } });' },
+    ]);
+    const proc = runSandboxCli(["--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"], { cwd: tmp });
+    const expected = [
+      "true bigint,number,undefined,Date,Uint8Array,RangeError,string,Object,undefined,undefined",
+      "true true true 5 0,255,7 RangeError: far true",
+      "__proto__,self true undefined undefined undefined",
+      "2 1",
+      "false null Error: from the getter",
+    ].join("\n");
+    if (proc.exitCode !== 0 || proc.stdout.trim() !== expected)
+      throw new Error(`A runScript result should be a copy of the child's value, got (exit ${proc.exitCode}):\n${proc.stdout}${proc.stderr}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner sandbox mode: --diff prints JSON with metadata, or unified...", async () => {
   const tmp = makeNativeTmp();
   try {
