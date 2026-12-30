@@ -1,8 +1,8 @@
 unit Goccia.HTTP;
 
 { How GocciaScript uses lwpt's HTTP client (the httpclient package): the URLs
-  it sends, which the engine's own URL parser reads, the hosts and request text
-  it refuses, and the limits a request starts from.
+  it sends, which the engine's own URL parser reads, the request text it
+  refuses, and the limits a request starts from.
 
   Uses no sockets, so a layer that hands a request to something other than the
   client, such as an embedder's fetch transport or the fetch device of a
@@ -38,44 +38,59 @@ type
 function GocciaHTTPRequestOptions(
   const ATimeoutMilliseconds: Integer): THTTPRequestOptions;
 
-{ The request URL the client sends (WHATWG Fetch, https://fetch.spec.whatwg.org/:
-  a request's URL is what the URL Standard's parser returns): an absolute
-  http(s) URL parsed and serialized without its fragment, so the scheme and
-  host are lowercase and dot segments are removed (https://h/a/./b/../c is
-  https://h/a/c), and a domain with a non-ASCII code point takes its UTS #46
-  ToASCII form, as new URL() gives it (https://bücher.example/ is
-  https://xn--bcher-kva.example/). A domain ToASCII refuses keeps its code
-  points, for HTTPHostRefusal. Anything else the URL Standard's parser
-  refuses, a URL with a control character and a scheme other than http and
-  https come back as given, for ParseHTTPRequestURL to refuse or accept. }
+type
+  { What Goccia.URL.Parser makes of a request's URL. }
+  TGocciaRequestURLVerdict = (
+    { an http(s) URL the client sends }
+    ruvAccepted,
+    { a URL with another scheme, which may have no host }
+    ruvUnsupportedScheme,
+    { port 0, which nothing listens on }
+    ruvPortZero,
+    { a username or password, which new Request(input) refuses }
+    ruvCredentials,
+    { no URL: new URL() refuses it }
+    ruvInvalid);
+
+{ AURL as new URL() reads it (WHATWG Fetch, https://fetch.spec.whatwg.org/: a
+  request's URL is what the URL Standard's parser returns). Every other
+  function here reads a URL with it, so the `net` checks, the name lookup, the
+  Host header and TLS see the one host the URL Standard gives. AParsed has the
+  URL's parts, the host without the brackets of an IPv6 literal and '' where
+  the URL has none; ASerialized is the URL without its fragment. Both are
+  empty for ruvInvalid. Raises ENativeWorkStopped when a limit of the run ends
+  the UTS #46 ToASCII of a non-ASCII host. }
+function ReadHTTPRequestURL(const AURL: string; out AParsed: THTTPParsedURL;
+  out ASerialized: string): TGocciaRequestURLVerdict;
+{ AText with each control character and line separator (U+0000 to U+001F,
+  U+007F to U+009F, U+2028 and U+2029) written as its \u escape: a URL as a
+  script gave it, for a message or an audit. }
+function EscapeControlCharacters(const AText: string): string;
+{ AURL in quotes for an error's message, through EscapeControlCharacters. Only
+  the start of a long URL, then an ellipsis: a script that catches the error in
+  a loop does not pay for a copy of its URL each time. }
+function QuoteRequestURL(const AURL: string): string;
+{ Why a URL of AVerdict is refused, '' for ruvAccepted. }
+function RequestURLRefusal(const AVerdict: TGocciaRequestURLVerdict;
+  const AURL: string; const AParsed: THTTPParsedURL): string;
+
+{ The request URL the client sends: AURL serialized without its fragment.
+  Raises EHTTPError unless ReadHTTPRequestURL accepts AURL. }
 function NormalizeHTTPRequestURL(const AURL: string): string;
 
 { A redirect's target (WHATWG Fetch, HTTP-redirect fetch): the Location value
   parsed by the URL Standard's parser with the redirecting response's URL as
   the base, so a relative, ./, ../, absolute-path, query-only and
   scheme-relative Location are resolved against that URL, then serialized
-  without its fragment, its host converted as NormalizeHTTPRequestURL
-  converts one. Raises EHTTPError when the value does not parse (a
+  without its fragment. Raises EHTTPError when the value does not parse (a
   network error). }
 function ResolveHTTPRedirectURL(const ABaseURL, ALocation: string): string;
 
-{ The parts of an absolute URL, its host in lower case and without the brackets
-  of an IPv6 literal. Raises EHTTPError for a control character, user
-  information (unless AAllowUserInfo), a malformed scheme, authority or port,
-  and, with ARequireSupportedScheme, a scheme other than http and https. }
+{ The parts of an absolute URL. Raises EHTTPError unless ReadHTTPRequestURL
+  accepts AURL; without ARequireSupportedScheme, another scheme is accepted
+  too when the URL has a host. }
 function ParseHTTPRequestURL(const AURL: string;
-  const ARequireSupportedScheme: Boolean = True;
-  const AAllowUserInfo: Boolean = False): THTTPParsedURL;
-{ The host a capability audit names for AURL, user information or not. A
-  request to it is still held to ParseHTTPRequestURL. }
-function HTTPURLAuditHost(const AURL: string): string;
-
-{ Why GocciaScript refuses a request's host before its name is looked up, or
-  '' when it does not: an empty host, an IPv6 literal with a zone, or a name
-  with a non-ASCII code unit (one UTS #46 ToASCII refused, as
-  NormalizeHTTPRequestURL converts every other). The client refuses the last
-  one too, but without its position. }
-function HTTPHostRefusal(const AHost: string): string;
+  const ARequireSupportedScheme: Boolean = True): THTTPParsedURL;
 
 { A value with a control character (a tab only where AAllowTab) raises
   EHTTPError `Invalid HTTP <AKind>`. }
@@ -96,7 +111,7 @@ uses
 
   HTTPClient.ContentCodings,
 
-  Goccia.StringIndex,
+  Goccia.StringBuffer,
   Goccia.URL.Parser;
 
 { TGocciaHTTPURLParser }
@@ -135,211 +150,136 @@ end;
 
 { URLs }
 
-{ A bracketed authority must hold an IPv6 literal, not an arbitrary name:
-  without this check ParseHTTPRequestURL would strip the brackets off
-  `[allowed.example]` and hand back `allowed.example` as a valid host, so a
-  malformed URL would slip past the invalid-URL reject+audit path in
-  Goccia.Fetch's fetchCheck. This is deliberately a plausibility gate,
-  not a full RFC 4291 parser: the address portion must contain a ':' and use
-  only IPv6-legal characters (hex digits, ':', '.', for embedded IPv4), with an
-  optional non-empty '%zone' suffix (RFC 6874), which is enough to keep a
-  hostname from masquerading as an IPv6 literal. }
-function IsPlausibleIPv6Literal(const AContent: string): Boolean;
+function ReadHTTPRequestURL(const AURL: string; out AParsed: THTTPParsedURL;
+  out ASerialized: string): TGocciaRequestURLVerdict;
+const
+  HTTP_DEFAULT_PORT = 80;
+  HTTPS_DEFAULT_PORT = 443;
 var
-  I, PercentPos: Integer;
-  AddressPart: string;
-  HasColon: Boolean;
+  URL: TGocciaURLRecord;
 begin
-  Result := False;
-  if AContent = '' then
-    Exit;
-  PercentPos := Pos('%', AContent);
-  if PercentPos > 0 then
-  begin
-    // A zone identifier follows '%'; require it to be non-empty and validate
-    // only the address portion that precedes it.
-    if PercentPos = Length(AContent) then
-      Exit;
-    AddressPart := Copy(AContent, 1, PercentPos - 1);
-  end
-  else
-    AddressPart := AContent;
-  if AddressPart = '' then
-    Exit;
-  HasColon := False;
-  for I := 1 to Length(AddressPart) do
-    case AddressPart[I] of
-      '0'..'9', 'a'..'f', 'A'..'F', '.':
-        ;
-      ':':
-        HasColon := True;
+  AParsed := Default(THTTPParsedURL);
+  ASerialized := '';
+  URL := ParseURL(AURL);
+  if not URL.IsValid then
+    Exit(ruvInvalid);
+  ASerialized := SerializeURL(URL, True);
+  AParsed.Scheme := URL.Scheme;
+  { The parser lowercases a domain, but not the host of a scheme it has no
+    rules for. }
+  AParsed.Host := LowerCase(URL.Host);
+  if (AParsed.Host <> '') and (AParsed.Host[1] = '[') then
+    AParsed.Host := Copy(AParsed.Host, 2, Length(AParsed.Host) - 2);
+  AParsed.Port := URL.Port;
+  if URL.Port = URL_NULL_PORT then
+    if URL.Scheme = 'https' then
+      AParsed.Port := HTTPS_DEFAULT_PORT
     else
-      Exit;
-    end;
-  Result := HasColon;
+      AParsed.Port := HTTP_DEFAULT_PORT;
+  AParsed.Path := SerializePath(URL);
+  if not URL.HasNullQuery then
+    AParsed.Path := AParsed.Path + '?' + URL.Query;
+  if URLHasCredentials(URL) then
+    Exit(ruvCredentials);
+  if AParsed.Port = 0 then
+    Exit(ruvPortZero);
+  if (URL.Scheme <> 'http') and (URL.Scheme <> 'https') then
+    Exit(ruvUnsupportedScheme);
+  Result := ruvAccepted;
 end;
 
-{ A URI scheme must match RFC 3986 §3.1 syntax —
-  scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) — i.e. non-empty, first
-  character a letter, remaining characters letters/digits/'+'/'-'/'.'. Without
-  this gate ParseHTTPRequestURL would accept an empty scheme (`://allowed.example`) or
-  one with illegal characters (`ht*tp://allowed.example`) whenever
-  ARequireSupportedScheme is False, returning a bare host that skips the fetch
-  invalid-URL reject+audit path in Goccia.Fetch's fetchCheck. The scheme
-  is validated on the raw (case-preserved) text; letter-case does not affect
-  validity. }
-function IsValidURIScheme(const AScheme: string): Boolean;
-var
-  I: Integer;
-begin
-  Result := False;
-  if AScheme = '' then
-    Exit;
-  case AScheme[1] of
-    'a'..'z', 'A'..'Z':
-      ;
-  else
-    Exit;
-  end;
-  for I := 2 to Length(AScheme) do
-    case AScheme[I] of
-      'a'..'z', 'A'..'Z', '0'..'9', '+', '-', '.':
-        ;
+function EscapeControlCharacters(const AText: string): string;
+
+  function IsControl(const ACharacter: Char): Boolean;
+  begin
+    case Ord(ACharacter) of
+      0..$1F, $7F..$9F, $2028, $2029:
+        Result := True;
     else
-      Exit;
+      Result := False;
     end;
-  Result := True;
+  end;
+
+var
+  Escaped: TStringBuffer;
+  First, I: Integer;
+begin
+  First := 1;
+  while (First <= Length(AText)) and not IsControl(AText[First]) do
+    Inc(First);
+  if First > Length(AText) then
+    Exit(AText);
+  Escaped := TStringBuffer.Create(Length(AText) + 16);
+  Escaped.Append(Copy(AText, 1, First - 1));
+  for I := First to Length(AText) do
+    if IsControl(AText[I]) then
+      Escaped.Append('\u' + IntToHex(Ord(AText[I]), 4))
+    else
+      Escaped.AppendChar(AText[I]);
+  Result := Escaped.ToString;
+end;
+
+function QuoteRequestURL(const AURL: string): string;
+const
+  MAXIMUM_QUOTED_LENGTH = 500;
+var
+  Quoted: Integer;
+begin
+  if Length(AURL) <= MAXIMUM_QUOTED_LENGTH then
+    Exit('''' + EscapeControlCharacters(AURL) + '''');
+  Quoted := MAXIMUM_QUOTED_LENGTH;
+  if (AURL[Quoted] >= #$D800) and (AURL[Quoted] <= #$DBFF) then
+    Dec(Quoted); // a high surrogate, whose other half is left out
+  Result := '''' + EscapeControlCharacters(Copy(AURL, 1, Quoted)) +
+    WideChar($2026) + '''';
+end;
+
+function RequestURLRefusal(const AVerdict: TGocciaRequestURLVerdict;
+  const AURL: string; const AParsed: THTTPParsedURL): string;
+begin
+  case AVerdict of
+    ruvUnsupportedScheme:
+      Result := 'Unsupported scheme: ' + AParsed.Scheme;
+    ruvPortZero:
+      Result := 'port 0 cannot be requested';
+    ruvCredentials:
+      Result := 'userinfo is not allowed';
+    ruvInvalid:
+      Result := QuoteRequestURL(AURL) + ' is not a valid URL';
+  else
+    Result := '';
+  end;
+end;
+
+{ ReadHTTPRequestURL, raising for a URL the client does not send }
+function AcceptedRequestURL(const AURL: string;
+  const ARequireSupportedScheme: Boolean;
+  out ASerialized: string): THTTPParsedURL;
+var
+  Verdict: TGocciaRequestURLVerdict;
+  Refusal: string;
+begin
+  Verdict := ReadHTTPRequestURL(AURL, Result, ASerialized);
+  if (Verdict = ruvAccepted) or ((Verdict = ruvUnsupportedScheme) and
+     not ARequireSupportedScheme and (Result.Host <> '')) then
+    Exit;
+  Refusal := RequestURLRefusal(Verdict, AURL, Result);
+  if Verdict <> ruvUnsupportedScheme then
+    Refusal := 'Invalid URL: ' + Refusal;
+  raise EHTTPError.Create(Refusal);
+end;
+
+function NormalizeHTTPRequestURL(const AURL: string): string;
+begin
+  AcceptedRequestURL(AURL, True, Result);
 end;
 
 function ParseHTTPRequestURL(const AURL: string;
-  const ARequireSupportedScheme: Boolean;
-  const AAllowUserInfo: Boolean): THTTPParsedURL;
+  const ARequireSupportedScheme: Boolean): THTTPParsedURL;
 var
-  S, Rest, HostContent, RawScheme: string;
-  I, AuthorityEnd, ColonCount, ParsedPort: Integer;
-  PortText: string;
+  Serialized: string;
 begin
-  Result.Scheme := '';
-  Result.Host := '';
-  Result.Port := 0;
-  Result.Path := '/';
-
-  S := AURL;
-  for I := 1 to Length(S) do
-    if (Ord(S[I]) < 32) or (Ord(S[I]) = 127) then
-      raise EHTTPError.Create('Invalid URL: control character');
-
-  // Scheme
-  I := Pos('://', S);
-  if I > 0 then
-  begin
-    RawScheme := Copy(S, 1, I - 1);
-    if not IsValidURIScheme(RawScheme) then
-      raise EHTTPError.Create('Invalid URL: malformed scheme');
-    Result.Scheme := LowerCase(RawScheme);
-    Rest := Copy(S, I + 3, Length(S));
-  end
-  else
-    raise EHTTPError.Create('Invalid URL: missing scheme');
-
-  if ARequireSupportedScheme and
-     (Result.Scheme <> 'http') and (Result.Scheme <> 'https') then
-    raise EHTTPError.Create('Unsupported scheme: ' + Result.Scheme);
-
-  AuthorityEnd := Length(Rest) + 1;
-  for I := 1 to Length(Rest) do
-    // CharInSet: `in` would convert a non-ASCII character to '?' first and end the authority at it
-    if CharInSet(Rest[I], ['/', '?', '#']) then
-    begin
-      AuthorityEnd := I;
-      Break;
-    end;
-  if AuthorityEnd <= Length(Rest) then
-  begin
-    Result.Path := Copy(Rest, AuthorityEnd, MaxInt);
-    Rest := Copy(Rest, 1, AuthorityEnd - 1);
-    I := Pos('#', Result.Path);
-    if I > 0 then
-      Delete(Result.Path, I, MaxInt);
-    if (Result.Path <> '') and (Result.Path[1] = '?') then
-      Result.Path := '/' + Result.Path;
-  end;
-
-  I := LastCharIndex('@', Rest);
-  if I > 0 then
-  begin
-    if not AAllowUserInfo then
-      raise EHTTPError.Create('Invalid URL: userinfo is not allowed');
-    Rest := Copy(Rest, I + 1, MaxInt);
-  end;
-
-  // Parse host:port
-  if (Length(Rest) > 0) and (Rest[1] = '[') then
-  begin
-    // IPv6 — strip brackets for DNS resolution
-    I := Pos(']', Rest);
-    if I > 1 then
-    begin
-      HostContent := Copy(Rest, 2, I - 2);
-      if not IsPlausibleIPv6Literal(HostContent) then
-        raise EHTTPError.Create('Invalid URL: malformed IPv6 authority');
-      Result.Host := LowerCase(HostContent);
-      Rest := Copy(Rest, I + 1, Length(Rest));
-      if (Length(Rest) > 0) and (Rest[1] = ':') then
-      begin
-        PortText := Copy(Rest, 2, MaxInt);
-        ParsedPort := StrToIntDef(PortText, -1);
-        if (ParsedPort < 1) or (ParsedPort > 65535) then
-          raise EHTTPError.Create('Invalid URL: invalid port');
-        Result.Port := ParsedPort;
-      end
-      else if Rest <> '' then
-        raise EHTTPError.Create('Invalid URL: malformed IPv6 authority');
-    end
-    else
-      raise EHTTPError.Create('Invalid URL: malformed IPv6 authority');
-  end
-  else
-  begin
-    ColonCount := 0;
-    for I := 1 to Length(Rest) do
-      if Rest[I] = ':' then
-        Inc(ColonCount);
-    if ColonCount > 1 then
-      raise EHTTPError.Create('Invalid URL: IPv6 address must use brackets');
-    I := Pos(':', Rest);
-    if I > 0 then
-    begin
-      Result.Host := LowerCase(Copy(Rest, 1, I - 1));
-      PortText := Copy(Rest, I + 1, MaxInt);
-      ParsedPort := StrToIntDef(PortText, -1);
-      if (ParsedPort < 1) or (ParsedPort > 65535) then
-        raise EHTTPError.Create('Invalid URL: invalid port');
-      Result.Port := ParsedPort;
-    end
-    else
-      Result.Host := LowerCase(Rest);
-  end;
-
-  if Result.Host = '' then
-    raise EHTTPError.Create('Invalid URL: empty host');
-
-  // Default ports
-  if Result.Port = 0 then
-  begin
-    if Result.Scheme = 'https' then
-      Result.Port := 443
-    else
-      Result.Port := 80;
-  end;
-
-  if Result.Path = '' then
-    Result.Path := '/';
-end;
-
-function HTTPURLAuditHost(const AURL: string): string;
-begin
-  Result := ParseHTTPRequestURL(AURL, False, True).Host;
+  Result := AcceptedRequestURL(AURL, ARequireSupportedScheme, Serialized);
 end;
 
 { A header value read off the wire is a byte sequence held one byte per
@@ -365,81 +305,18 @@ begin
   end;
 end;
 
-{ An http(s) URL parsed as fetch() sends it: a non-ASCII domain through
-  UTS #46 ToASCII, as the URL Standard's host parser does. A domain ToASCII
-  refuses is parsed again keeping its code points (AKeepNonASCIIDomain), so
-  it reaches the refusal of a non-ASCII host (HTTPHostRefusal), and the `net`
-  checks, as the name the script wrote. }
-function ParseRequestRecord(const AURL: string): TGocciaURLRecord; overload;
-begin
-  Result := ParseURL(AURL);
-  if not Result.IsValid then
-    Result := ParseURL(AURL, True);
-end;
-
-{ As ParseRequestRecord, against ABase (a redirect's Location) }
-function ParseRequestRecord(const AURL: string;
-  const ABase: TGocciaURLRecord): TGocciaURLRecord; overload;
-begin
-  Result := ParseURLWithBase(AURL, ABase);
-  if not Result.IsValid then
-    Result := ParseURLWithBase(AURL, ABase, True);
-end;
-
-function NormalizeHTTPRequestURL(const AURL: string): string;
-var
-  Parsed: TGocciaURLRecord;
-  I: Integer;
-begin
-  Result := AURL;
-  for I := 1 to Length(AURL) do
-    if (Ord(AURL[I]) < 32) or (Ord(AURL[I]) = 127) then
-      Exit;
-  { The parser percent-encodes the path's and the query's non-ASCII code
-    points as UTF-8, and gives a non-ASCII domain its UTS #46 ToASCII form,
-    so the `net` checks and the client see the name new URL() would. }
-  Parsed := ParseRequestRecord(AURL);
-  if Parsed.IsValid and ((Parsed.Scheme = 'http') or
-     (Parsed.Scheme = 'https')) then
-    Result := SerializeURL(Parsed, True);
-end;
-
 function ResolveHTTPRedirectURL(const ABaseURL, ALocation: string): string;
 var
-  Base, Target: TGocciaURLRecord;
-  Location: string;
+  Target: TGocciaURLRecord;
 begin
-  Location := PercentEncodeHeaderBytes(ALocation);
-  { As for a request URL, a non-ASCII domain gets its ToASCII form, and one
-    ToASCII refuses keeps its name for the client to refuse. }
-  Base := ParseRequestRecord(ABaseURL);
-  if Base.IsValid then
-    Target := ParseRequestRecord(Location, Base)
-  else
-    Target := ParseRequestRecord(Location);
+  Target := ParseURLWithBase(PercentEncodeHeaderBytes(ALocation),
+    ParseURL(ABaseURL));
   if not Target.IsValid then
     raise EHTTPError.Create('Invalid URL: malformed redirect location');
   Result := SerializeURL(Target, True);
 end;
 
-{ Hosts and request text }
-
-function HTTPHostRefusal(const AHost: string): string;
-const
-  LAST_ASCII = $7F;
-var
-  I: Integer;
-begin
-  if AHost = '' then
-    Exit('Failed to resolve host: (empty)');
-  if (Pos(':', AHost) > 0) and (Pos('%', AHost) > 0) then
-    Exit('Scoped IPv6 literals are not supported by HTTP');
-  for I := 1 to Length(AHost) do
-    if Ord(AHost[I]) > LAST_ASCII then
-      Exit(Format('HTTP host contains a non-ASCII code unit at offset %d',
-        [I - 1]));
-  Result := '';
-end;
+{ Request text }
 
 procedure ValidateHTTPRequestText(const AValue, AKind: string;
   const AAllowTab: Boolean);

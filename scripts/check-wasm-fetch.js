@@ -105,6 +105,15 @@ function startServer() {
         response.writeHead(200, 'OK', { 'content-type': 'text/plain' });
         response.end(`${request.headers.host} ${request.headers['user-agent']}`);
         return;
+      case '/tabbed':
+        // a tab is the one control character a header value can hold, and no part of the URL
+        response.writeHead(302, 'Found', { location: `http://127.0.\t0.1:${port}/o\tk` });
+        response.end();
+        return;
+      case '/bad-host':
+        response.writeHead(302, 'Found', { location: `http://127.0.0.1%00:${port}/ok` });
+        response.end();
+        return;
       case '/ftp':
         response.writeHead(302, 'Found', { location: `ftp://127.0.0.1:${port}/file` });
         response.end();
@@ -199,6 +208,10 @@ async function checkFetch(runner, options = []) {
       `await show("hang", fetch("${base}/hang", { signal: AbortSignal.timeout(${SIGNAL_TIMEOUT_MS}) }));`,
       `await show("away", fetch("${base}/redirect-away"));`,
       'await show("denied", fetch("http://not-allowed.invalid/"));',
+      `await show("tabs", fetch(" http://127.0.\\t0.1:${server.port}/o\\r\\nk\\t"));`,
+      `await show("tabbed", fetch("${base}/tabbed"));`,
+      `await show("bad", fetch("http://127.0.0.1%00:${server.port}/ok"));`,
+      `await show("bad-host", fetch("${base}/bad-host"));`,
       '',
     ].join('\n'));
     const engineArgs = [`--allow-net=127.0.0.1:${server.port}`, `--max-fetch-bytes=${CEILING}`, script];
@@ -215,11 +228,18 @@ async function checkFetch(runner, options = []) {
       'hang TimeoutError',
       `away PermissionDenied net: localhost:${server.port}`,
       'denied PermissionDenied net: not-allowed.invalid',
+      `tabs 200 OK ${base}/ok false device hello device`,
+      `tabbed 200 OK ${base}/ok true device hello device`,
+      `bad TypeError Invalid fetch URL: 'http://127.0.0.1%00:${server.port}/ok' is not a valid URL`,
+      'bad-host TypeError Invalid URL: malformed redirect location',
     ]);
     const requests = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
     const urls = requests.map((request) => request.url);
     if (urls.some((url) => url.includes('not-allowed.invalid'))) {
       throw new Error(`the device received a request the engine should have refused:\n${urls.join('\n')}`);
+    }
+    if (urls.some((url) => /[\0-\x20\x7f]|%00/.test(url))) {
+      throw new Error(`the device received a URL as the script wrote it, not as it parses:\n${JSON.stringify(urls)}`);
     }
     if (requests[0].maxResponseBytes !== CEILING || requests[0].redirect !== 'follow' || requests[0].method !== 'GET') {
       throw new Error(`the device received an unexpected request: ${JSON.stringify(requests[0])}`);

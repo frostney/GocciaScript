@@ -46,7 +46,7 @@ consulted it, allow and deny alike:
 | `capabilities.effective` | The engine's capability set, as JSON in `subject`; once per root engine |
 | `read.file` | A host read that needed the `read` capability; `subject` is the canonical path, or, in a denial whose reason says the real path is unknown, the requested path made absolute with its links not followed ([ADR 0263](adr/0263-a-path-whose-real-path-is-unknown-is-refused-not-judged-by-its-spelling.md)) |
 | `net.fetch` | A `net` decision for a fetch destination: the host name, the address it resolved to, and every redirect hop |
-| `net.dispatch` | An allowed fetch request reached the dispatch boundary; `subject` is the URL as the script passed it, before the host's ASCII form ([ADR 0221](adr/0221-fetch-and-net-scopes-give-a-non-ascii-host-its-ascii-form.md)) |
+| `net.dispatch` | An allowed fetch request reached the dispatch boundary; `subject` is the URL as the script passed it, before the host's ASCII form, with each control character and line break written as `\uXXXX` ([ADR 0221](adr/0221-fetch-and-net-scopes-give-a-non-ascii-host-its-ascii-form.md)) |
 | `ffi.open` | An `ffi` decision for a library-open attempt |
 | `import.node-modules` | An `import` decision for a bare specifier resolved against `node_modules`; one a virtual module, import-map alias, or host module serves never reaches `node_modules` and emits none |
 | `import.provider` | A [provider import](provider-imports.md) decision: the grant for a package, each file fetched, and each cached or loaded file checked against its pin |
@@ -71,10 +71,13 @@ config still contributes its `deny-*` permissions.
 
 `net.fetch` subjects contain only the checked host. URL user information,
 paths, and query parameters are not included in host-authorization events.
-A `fetch` URL that the `net` layer cannot use is refused with the reason
-`fetch URL is invalid` and, as its subject, the URL's host when one can be read,
-as from a URL with credentials, or else `<invalid URL>`
-([fetch](built-ins-fetch.md#fetch)).
+A `fetch` URL that `new URL()` refuses, or that `fetch` cannot request, is
+refused with the reason `fetch URL is invalid` and, as its subject, the URL's
+host when it has one, as a URL with credentials does, or else `<invalid URL>`
+([fetch](built-ins-fetch.md#fetch)). A redirect's `Location` that does not parse
+names no host, so it has no event of its own: the events are those of the hops
+before it, and the request rejects with a `TypeError`. Neither has the invalid
+final URL of an embedder's transport.
 Static imports inside the project, and those that reach a package by its bare
 name through a granted `node_modules` scope or stay inside it, are exempt from `read`
 ([the module graph](permissions.md#the-module-graph-exemption)) and emit

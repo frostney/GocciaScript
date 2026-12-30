@@ -111,8 +111,7 @@ uses
 
   Goccia.HTTP,
   Goccia.JSON.Utils,
-  Goccia.JSONParser,
-  Goccia.URL.Parser;
+  Goccia.JSONParser;
 
 const
   LINE_FEED = 10;
@@ -546,12 +545,10 @@ var
   Parsed: THTTPParsedURL;
   HostAddress, Address: TNetworkAddress;
 begin
-  { ParseHTTPRequestURL reads a port such as $1F90, which fetch() and a
-    redirect refuse }
-  if not IsFetchMethod(AMethod) or not ParseURL(AURL).IsValid then
+  if not IsFetchMethod(AMethod) then
     Exit(False);
   try
-    Parsed := ParseHTTPRequestURL(NormalizeHTTPRequestURL(AURL));
+    Parsed := ParseHTTPRequestURL(AURL);
   except
     on EHTTPError do
       Exit(False);

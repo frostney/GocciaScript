@@ -8,6 +8,9 @@ non-ASCII host; their other decisions stand.
 **Related:** [#2449](https://github.com/frostney/GocciaScript/issues/2449), [#2411](https://github.com/frostney/GocciaScript/pull/2411),
 [Permissions — net scopes](../permissions.md#net-scopes-and-private-ranges), [Fetch](../built-ins-fetch.md)
 
+**Refined by [ADR 0434](0434-one-parser-reads-every-fetch-url.md):** a host ToASCII refuses makes a URL that does not
+parse, for a redirect's `Location` too, so the `net` checks never judge one as written.
+
 ## Context
 
 Since #2411 the URL parser gives a special-scheme domain with a non-ASCII code point its UTS #46 ToASCII form
