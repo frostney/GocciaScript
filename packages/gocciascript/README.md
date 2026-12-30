@@ -166,8 +166,8 @@ So the package is also a way to run code you do not trust, such as a user's form
 - list only the functions and `allowNet` addresses the script needs, and check the arguments your functions get;
 - set `timeoutMs`, `maxMemory` and `maxOutput` to what the job needs;
 - remember that a function of yours runs with your program's rights;
-- put a boundary of your own, with a memory limit, around the process for code that may attack it. Nobody outside the project has audited the
-  sandbox yet.
+- put a boundary of your own, with a memory limit, around the process for code that may attack it. Nobody outside the
+  project has audited the sandbox yet.
 
 ## just-bash
 
