@@ -778,6 +778,8 @@ function ThrowTypeError(const Msg: UnicodeString): Boolean;
   counted at 128 code units. False with the limit's RangeError pending when they do not fit. Collects }
 function ReserveErrorText(MsgLen: Int64; Extra: Int64 = 0; NameLen: Int64 = 0): Boolean;
 function MakeError(Proto: TValue; const Msg: UnicodeString): TValue;
+{ the prototype of the engine error Kind names, or Error's: read from the realm's intrinsics, which are roots }
+function ErrorProtoOfKind(const Kind: UnicodeString): TValue;
 { gives the error E (just made) its stack property when the profile wants stack traces; otherwise (the
   conformance host) only its provenance, the site it was made at. Reserved, for an error the script makes (its
   constructor), whose stack is as long as the message it gave: the stack's text is reserved first, and when it does
@@ -5298,7 +5300,6 @@ begin
     ThrowMemoryLimit;
 end;
 
-{ the prototype of the engine error Kind names, read from the realm's intrinsics, which are roots }
 function ErrorProtoOfKind(const Kind: UnicodeString): TValue;
 begin
   if Kind = 'TypeError' then Result := TypeErrorProto

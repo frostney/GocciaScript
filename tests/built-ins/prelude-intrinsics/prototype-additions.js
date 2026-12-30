@@ -1,6 +1,6 @@
 /*---
 description: Prelude built-ins build their descriptors, records and lists so that a field or index a script adds to Object.prototype or Array.prototype is never read or written
-features: [Intl, Temporal, Response, Uint8Array, structuredClone, iterator-helpers, explicit-resource-management, decorators, experimental-ast]
+features: [Intl, Temporal, Response, Uint8Array, structuredClone, iterator-helpers, explicit-resource-management, decorators, experimental-ast, vitest]
 ---*/
 
 import * as JSON5 from "goccia:json5";
@@ -11,6 +11,7 @@ import * as YAML from "goccia:yaml";
 import { parse } from "goccia:ast";
 import * as JSONL from "goccia:jsonl";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { vi } from "vitest";
 import { withPrototypeAdditions } from "./helpers/tripwire.js";
 
 const clean = (fn, names) => {
@@ -366,4 +367,15 @@ describe("testing", () => {
     expect(target.method()).toBe(1);
     clean(() => f.mockRestore(), NAMES);
   });
+});
+
+test("vi.spyOn, and the members that drain spies", () => {
+  const target = { read: () => "real" };
+  const NAMES = ["target", "key", "previous"];
+  const spy = clean(() => vi.spyOn(target, "read"), NAMES);
+  expect(clean(() => vi.spyOn(target, "read"), NAMES)).toBe(spy);
+  clean(() => vi.clearAllMocks(), NAMES);
+  clean(() => vi.resetAllMocks(), NAMES);
+  clean(() => vi.restoreAllMocks(), NAMES);
+  expect(target.read).not.toBe(spy);
 });
