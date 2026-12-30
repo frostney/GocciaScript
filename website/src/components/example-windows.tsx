@@ -31,7 +31,9 @@ const reasonOf = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
 /** A page of a program, without an origin of its own: it can run its scripts
- *  and reach nothing of this site. */
+ *  and reach nothing of this site. Each page gets a frame of its own, and only
+ *  once there is one: Chrome often never draws a sandboxed frame whose document
+ *  changes soon after it was made. */
 function Frame({
   title,
   html,
@@ -57,8 +59,10 @@ function Frame({
     window.addEventListener("message", listen);
     return () => window.removeEventListener("message", listen);
   });
+  if (!html) return <VStack height={height} />;
   return (
     <iframe
+      key={html}
       ref={(frame) => {
         own.current = frame;
         if (typeof ref === "function") ref(frame);
