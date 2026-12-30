@@ -9,6 +9,7 @@
     "content/oven-spring.md",
     "content/dough-by-numbers.md"
   ],
+  "page": { "shows": "out/index.html" },
   "runs": [
     {
       "command": "GocciaRunner build.tsx --copy-rw .=/",

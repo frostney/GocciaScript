@@ -2,7 +2,7 @@
  * One run on a version's WebAssembly module, with `wasi-shim.ts` in place of
  * the process. A playground run has the same arguments, input and response body
  * as the API route that spawns the native binary (`goccia-api.ts`). A run of the
- * Sandbox page has the arguments and files that page shows.
+ * Sandbox or the Examples page has the arguments and files that page shows.
  *
  * The browser runs this in a Web Worker (`src/workers/wasm-runner.worker.ts`);
  * the tests run it in Node against a real module. No Node or DOM imports.
@@ -24,6 +24,8 @@ import {
 } from "@/lib/wasm-worker-protocol";
 import {
   createXhrFetchDevice,
+  type FetchDeviceHandler,
+  parseFetchDeviceRequest,
   type XhrConstructor,
 } from "../../../packages/gocciascript/src/fetch-device";
 import { runWasi } from "../../../packages/gocciascript/src/wasi-shim";
@@ -47,7 +49,7 @@ function invocation(request: WasmRunRequest) {
   const empty = new Uint8Array(0);
   if (request.kind === "sandbox") {
     return {
-      program: "GocciaRunner",
+      program: request.program ?? "GocciaRunner",
       args: request.args,
       resultFile: null,
       stdin: empty,
@@ -83,6 +85,21 @@ function invocation(request: WasmRunRequest) {
   };
 }
 
+/** `device`, saying which address it waits for. */
+const announced =
+  (
+    device: FetchDeviceHandler,
+    onHostWait: (waiting: boolean, url?: string) => void,
+  ): FetchDeviceHandler =>
+  (bytes) => {
+    onHostWait(true, parseFetchDeviceRequest(bytes)?.url);
+    try {
+      return device(bytes);
+    } finally {
+      onHostWait(false);
+    }
+  };
+
 /** Run `request` in a fresh instance of `module`. `onStart` fires once the
  *  module is instantiated, just before it runs, so a caller can start its
  *  wall-clock limit there rather than while the module loads; `onOutput`
@@ -99,12 +116,21 @@ export async function runWasmRequest(
     onOutput?: (stream: "stdout" | "stderr", data: Uint8Array) => void;
     XMLHttpRequest?: XhrConstructor;
     icuData?: { name: string; load: () => Uint8Array | null };
-    onHostWait?: (waiting: boolean) => void;
+    onHostWait?: (waiting: boolean, url?: string) => void;
   } = {},
 ): Promise<Record<string, unknown>> {
   const decoder = new TextDecoder();
   const { program, args, resultFile, stdin, directory, files, hosts } =
     invocation(request);
+
+  const device = hosts
+    ? createXhrFetchDevice({
+        net: [onlyTo(hosts)],
+        XMLHttpRequest: hooks.XMLHttpRequest,
+      })
+    : undefined;
+  const isSandbox = request.kind === "sandbox";
+  const hasFreeDownloads = isSandbox && request.hasFreeDownloads;
 
   const result = await runWasi(module, {
     args: [program, ...args],
@@ -114,12 +140,10 @@ export async function runWasmRequest(
     stdoutLimit: MAX_OUTPUT_BYTES,
     stderrLimit: MAX_OUTPUT_BYTES,
     fileSizeLimit: MAX_GUEST_FILE_BYTES,
-    fetchDevice: hosts
-      ? createXhrFetchDevice({
-          net: [onlyTo(hosts)],
-          XMLHttpRequest: hooks.XMLHttpRequest,
-        })
-      : undefined,
+    fetchDevice:
+      device && hasFreeDownloads && hooks.onHostWait
+        ? announced(device, hooks.onHostWait)
+        : device,
     icuData: hooks.icuData,
     onHostWait: hooks.onHostWait,
     onStart: hooks.onStart,
@@ -141,6 +165,14 @@ export async function runWasmRequest(
     exitCode: result.exitCode,
     signal: result.killed ? "SIGKILL" : null,
     truncated: result.stdoutTruncated,
+    files: isSandbox
+      ? Object.fromEntries(
+          Object.entries(result.files).map(([name, bytes]) => [
+            name,
+            decoder.decode(bytes),
+          ]),
+        )
+      : undefined,
     trap: result.trap,
   });
 }

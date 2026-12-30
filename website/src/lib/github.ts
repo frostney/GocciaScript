@@ -109,6 +109,13 @@ function compareSemver(a: Semver, b: Semver): number {
   return a.major - b.major || a.minor - b.minor || a.patch - b.patch;
 }
 
+/** Whether a release is `first` or a later one; false for a tag that is no
+ *  release, such as `nightly`. */
+export function isAtLeast(tag: string, first: string): boolean {
+  const [one, other] = [parseSemverTag(tag), parseSemverTag(first)];
+  return one !== null && other !== null && compareSemver(one, other) >= 0;
+}
+
 /** Pick up to three release tags by precedence, newest-first.
  *
  *  Each slot points at the **latest patch** within its target line —

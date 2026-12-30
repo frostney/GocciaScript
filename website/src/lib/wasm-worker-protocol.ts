@@ -25,16 +25,21 @@ export type PlaygroundRunRequest = {
   features: VendorFeatureSet | undefined;
 };
 
-/** A run of GocciaRunner's sandbox mode, as the Sandbox page shows it: the
- *  arguments are the ones on the page, relative to the directory with the
- *  files. */
+/** A run as the Sandbox and Examples pages show it: the arguments are the ones
+ *  on the page, relative to the directory with the files. */
 export type SandboxRunRequest = {
   kind: "sandbox";
+  /** GocciaRunner when it is left out. */
+  program?: GuestProgram;
   args: string[];
   files: Record<string, string>;
   /** The hosts `args` allows, where the browser may send requests. */
   allowNet: string[];
+  /** The run's time stands still while it waits for one of them. */
+  hasFreeDownloads?: boolean;
 };
+
+export type GuestProgram = "GocciaRunner" | "GocciaTestRunner";
 
 export type WasmRunRequest = PlaygroundRunRequest | SandboxRunRequest;
 
@@ -67,9 +72,10 @@ export type WasmWorkerResponse =
       data: Uint8Array;
     }
   | { type: "result"; id: number; body: Record<string, unknown> }
-  /** The host is loading a file for the module (ICU's data) and the run's
-   *  time stands still until `waiting` is false again. */
-  | { type: "waiting"; id: number; waiting: boolean }
+  /** The host is loading a file for the module (ICU's data, or the `url` the
+   *  script asked for) and the run's time stands still until `waiting` is false
+   *  again. */
+  | { type: "waiting"; id: number; waiting: boolean; url?: string }
   /** `status` is the server's answer to the request for the module. A 404
    *  usually means a newer deployment replaced the module the page has. */
   | { type: "failed"; id: number; message: string; status?: number };
@@ -106,6 +112,8 @@ export type GuestRunOutcome = {
   exitCode: number | null;
   signal: string | null;
   truncated: boolean;
+  /** The files of its directory when it ended. */
+  files?: Record<string, string>;
   /** What the module trapped with, if it did. */
   trap?: { name: string; message: string } | null;
 };
@@ -117,12 +125,13 @@ export function guestRunBody(
   outcome: GuestRunOutcome,
 ): Record<string, unknown> {
   if (request.kind === "sandbox") {
-    const { stdout, stderr, exitCode, signal, trap } = outcome;
+    const { stdout, stderr, exitCode, signal, trap, files } = outcome;
     return {
       stdout,
       stderr: trap ? `${stderr}${trap.name}: ${trap.message}\n` : stderr,
       exitCode,
       signal,
+      ...(files ? { files } : {}),
     };
   }
   const body = buildResponseBody(

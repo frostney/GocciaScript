@@ -7,7 +7,7 @@ import type { ExampleFolder, OutputLine } from "../../../scripts/lib/examples";
 import { GITHUB_REPO_URL } from "./github";
 import { CANONICAL_SITE_URL } from "./site-url";
 
-export type { Run } from "../../../scripts/lib/examples";
+export type { PageRun, Run } from "../../../scripts/lib/examples";
 
 export type SourceFile = { name: string; text: string };
 
@@ -17,10 +17,16 @@ export type ShownExample = Omit<ExampleFolder, "files"> & {
   files: SourceFile[];
   /** The commands that bring it to the visitor's machine. */
   get: string;
+  getOnWindows: string;
   sourceUrl: string;
+  /** Where a page gets the files it needs and does not show, if any. */
+  pageFilesUrl?: string;
 };
 
-type Folder = Omit<ExampleFolder, "files"> & { files: SourceFile[] };
+type Folder = Omit<ExampleFolder, "files"> & {
+  files: SourceFile[];
+  hasPageFiles: boolean;
+};
 
 /** The examples directly in `examples/`, or in a folder of it such as `uses`,
  *  by the name of their own folder. */
@@ -30,18 +36,30 @@ export function examplesOf(group = ""): Map<string, ShownExample> {
     (folders as Folder[])
       .filter(({ folder }) => folder.startsWith(start))
       .filter(({ folder }) => !folder.slice(start.length).includes("/"))
-      .map((example) => {
+      .map(({ hasPageFiles, ...example }) => {
         const id = example.folder.slice(start.length);
-        const get = [
-          `curl -L ${CANONICAL_SITE_URL}examples/${example.folder}.tgz | tar xz`,
-          `cd ${id}`,
-          ...(example.setup ? [example.setup] : []),
+        const archive = `${CANONICAL_SITE_URL}examples/${example.folder}.tgz`;
+        const enter = [`cd ${id}`, ...(example.setup ? [example.setup] : [])];
+        const get = [`curl -L ${archive} | tar xz`, ...enter].join("\n");
+        // PowerShell changes the bytes that go through a pipe, and its `curl`
+        // is another program in Windows.
+        const getOnWindows = [
+          `curl.exe -LO ${archive}`,
+          `tar -xf ${id}.tgz`,
+          ...enter,
         ].join("\n");
         const sourceUrl = `${GITHUB_REPO_URL}/tree/main/examples/${example.folder}`;
-        return [id, { ...example, id, get, sourceUrl }];
+        const shown = { ...example, id, get, getOnWindows, sourceUrl };
+        if (!hasPageFiles) return [id, shown];
+        const pageFilesUrl = `/examples/${example.folder}.page.json`;
+        return [id, { ...shown, pageFilesUrl }];
       }),
   );
 }
+
+/** A command as Windows has it: `curl` alone is a command of PowerShell. */
+export const commandOnWindows = (command: string): string =>
+  command.replace(/^curl /, "curl.exe ");
 
 export const outputText = (line: OutputLine): string =>
   typeof line === "string" ? line : line.varies;

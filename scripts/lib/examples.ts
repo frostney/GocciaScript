@@ -37,9 +37,25 @@ export interface Example {
   /** A URL the example needs. The check leaves the example out, and says so,
    *  when it does not answer. */
   network?: string;
-  /** The systems it runs on, when not on all: "darwin", "linux", "win32". */
-  systems?: string[];
+  page?: PageRun;
   runs: Run[];
+}
+
+/** How the website runs an example in the visitor's browser. */
+export interface PageRun {
+  /** The first version whose browser build runs it; any when left out. */
+  from?: string;
+  /** What a browser does not have, for the visitor. */
+  note?: string;
+  /** Files that take the place of others there, such as `tcp.page.ts` for
+   *  `tcp.ts`. They lie in the folder, and a visitor does not download them. */
+  instead?: Record<string, string>;
+  /** A file the last run writes, to show as a page. */
+  shows?: string;
+  /** Requests to send to a server, for its address bar. */
+  requests?: { method: string; path: string; body?: string }[];
+  /** The people whose windows show a server's page side by side. */
+  visitors?: string[];
 }
 
 /** An example and its folder's path below `examples/`, with `/` in it. */
@@ -48,7 +64,6 @@ export type ExampleFolder = Example & { folder: string };
 type Kind = (value: unknown) => boolean;
 const isText: Kind = (value) => typeof value === "string" && value !== "";
 const isNumber: Kind = (value) => typeof value === "number";
-const isSystem: Kind = (value) => value === "darwin" || value === "linux" || value === "win32";
 const listOf = (kind: Kind): Kind => (value) => Array.isArray(value) && value.every(kind);
 const someOf = (kind: Kind): Kind => (value) => listOf(kind)(value) && (value as unknown[]).length > 0;
 const isLine: Kind = (value) =>
@@ -65,11 +80,15 @@ const isRun: Kind = (value) =>
   hasShape(value, { command: isText, output: listOf(isLine) }, { errors: listOf(isLine), exitCode: isNumber }) ||
   // A program that runs until it is stopped has no exit code of its own.
   hasShape(value, { command: isText, output: listOf(isLine), meanwhile: someOf(isRun) });
+const isRequest: Kind = (value) => hasShape(value, { method: isText, path: isText }, { body: isText });
+const isFileMap: Kind = (value) => typeof value === "object" && value !== null && Object.values(value).every(isText);
+const isPageRun: Kind = (value) =>
+  hasShape(value, {}, { from: isText, note: isText, instead: isFileMap, shows: isText, requests: someOf(isRequest), visitors: someOf(isText) });
 const isExample: Kind = (value) =>
   hasShape(
     value,
     { title: isText, text: isText, files: someOf(isText), runs: someOf(isRun) },
-    { setup: isText, network: isText, systems: someOf(isSystem) },
+    { setup: isText, network: isText, page: isPageRun },
   );
 
 /** Every example below `root`, the repository's `examples/`, by path. */

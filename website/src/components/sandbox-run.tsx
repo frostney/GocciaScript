@@ -99,9 +99,11 @@ export function RunPanel({
         engine,
         sandboxRequest(sample, option, textOf),
         controller.signal,
-        () => {
-          startedAt = performance.now();
-          show({ state: "running" });
+        {
+          onStarted: () => {
+            startedAt = performance.now();
+            show({ state: "running" });
+          },
         },
       );
       show(

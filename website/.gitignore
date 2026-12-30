@@ -41,8 +41,9 @@
 # as static files for the playground's browser runner, never committed
 /public/engines/
 
-# the repository's examples to download, written by `scripts/build-examples.ts`
-/public/**/*.tgz
+# the repository's examples to download, and what they need in the page, written
+# by `scripts/build-examples.ts`
+/public/examples/
 
 # production
 /build

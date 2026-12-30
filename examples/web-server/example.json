@@ -4,6 +4,15 @@
   "files": ["server.ts", "http.ts", "tcp.ts", "package.json", "goccia.json"],
   "network": "https://registry.npmjs.org/hono",
   "setup": "npm install",
+  "page": {
+    "note": "A browser has no sockets. Here, tcp.page.ts takes the place of tcp.ts: with each request, the page runs the server again on every request so far.",
+    "instead": { "tcp.ts": "tcp.page.ts" },
+    "requests": [
+      { "method": "POST", "path": "/links", "body": "https://www.gocciascript.dev/docs" },
+      { "method": "GET", "path": "/001" },
+      { "method": "GET", "path": "/002" }
+    ]
+  },
   "runs": [
     {
       "command": "GocciaRunner server.ts --allow-ffi --allow-import=node_modules",

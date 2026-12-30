@@ -1,11 +1,11 @@
-import { Divider } from "@astryxdesign/core/Divider";
 import { Grid } from "@astryxdesign/core/Grid";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Section } from "@astryxdesign/core/Section";
 import { VStack } from "@astryxdesign/core/VStack";
-import { Fragment } from "react";
-import { PanelCode, PanelFrame, PanelOutput } from "@/components/code-panel";
-import { ExampleFiles } from "@/components/example-files";
+import {
+  ExampleWorkbench,
+  MachineCommands,
+} from "@/components/example-workbench";
 import {
   OptionText,
   PageSection,
@@ -13,40 +13,39 @@ import {
   SectionHeading,
   TextLink,
 } from "@/components/page-section";
-import { outputText, type Run, type ShownExample } from "@/lib/example-folders";
+import type { ShownExample } from "@/lib/example-folders";
 import {
   EXAMPLE_PROGRAMS,
   EXAMPLES_INTRO,
   EXAMPLES_TITLE,
   INSTALL_LINK,
-  SECOND_TERMINAL,
   SOURCE_LABEL,
+  whyOnlyShown,
 } from "@/lib/examples-page";
+import type { SandboxEngine } from "@/lib/sandbox-engine";
 
-/** A command to copy, and what it printed. */
-function RunLines({ run }: { run: Run }) {
+/** What a browser downloads for the first run of an example. */
+function downloadOf(
+  { runs }: ShownExample,
+  { bytes = 0, testBytes = 0 }: SandboxEngine,
+): number {
+  const has = (program: string) =>
+    runs.some(({ command }) => command.startsWith(`${program} `));
   return (
-    <>
-      <Divider />
-      <PanelCode code={run.command} language="command" hasCopyButton />
-      <PanelOutput
-        lines={run.output.map((line) => ({ text: outputText(line) }))}
-      />
-      {run.meanwhile && (
-        <>
-          <Divider />
-          <PanelOutput lines={[{ text: SECOND_TERMINAL, tone: "dimmed" }]} />
-          {run.meanwhile.map((one) => (
-            <RunLines key={one.command} run={one} />
-          ))}
-        </>
-      )}
-    </>
+    (has("GocciaRunner") ? bytes : 0) +
+    (has("GocciaTestRunner") ? testBytes : 0)
   );
 }
 
-function ExampleProgram({ example }: { example: ShownExample }) {
-  const { id, title, text, files, get, runs, sourceUrl } = example;
+function ExampleProgram({
+  example,
+  engine,
+}: {
+  example: ShownExample;
+  engine: SandboxEngine | null;
+}) {
+  const { id, title, text, sourceUrl } = example;
+  const why = engine ? whyOnlyShown(example, engine.version) : undefined;
   return (
     <Section variant="page-split">
       <VStack gap={6}>
@@ -54,22 +53,20 @@ function ExampleProgram({ example }: { example: ShownExample }) {
         <Prose>
           <OptionText>{text}</OptionText>
         </Prose>
-        <PanelFrame label={`${title}: how to run it`}>
-          <PanelCode code={get} language="command" hasCopyButton />
-          {runs.map((run) => (
-            <Fragment key={run.command}>
-              <RunLines run={run} />
-            </Fragment>
-          ))}
-        </PanelFrame>
+        <MachineCommands example={example} />
         <TextLink href={sourceUrl}>{SOURCE_LABEL}</TextLink>
       </VStack>
-      <ExampleFiles title={title} files={files} />
+      <ExampleWorkbench
+        example={example}
+        engine={why ? null : engine}
+        bytes={engine ? downloadOf(example, engine) : undefined}
+        why={why}
+      />
     </Section>
   );
 }
 
-export function Examples() {
+export function Examples({ engine }: { engine: SandboxEngine | null }) {
   return (
     <>
       <PageSection isTop>
@@ -93,7 +90,7 @@ export function Examples() {
         </VStack>
       </PageSection>
       {EXAMPLE_PROGRAMS.map((example) => (
-        <ExampleProgram key={example.id} example={example} />
+        <ExampleProgram key={example.id} example={example} engine={engine} />
       ))}
     </>
   );

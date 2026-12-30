@@ -63,10 +63,13 @@ export function SectionHeading({
  *  command-line option. */
 export function OptionText({ children }: { children: string }) {
   return children.split(/(--[\w-]+)/).map((part, index) =>
-    // Every second part is an option.
+    // Every second part is an option. The theme's rule for code wraps, so the
+    // text inside it says that it does not.
     index % 2 === 1 ? (
-      <Text key={index} type="code" color="inherit" textWrap="nowrap">
-        {part}
+      <Text key={index} type="code" color="inherit">
+        <Text type="inherit" textWrap="nowrap">
+          {part}
+        </Text>
       </Text>
     ) : (
       part
