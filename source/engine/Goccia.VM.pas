@@ -2249,18 +2249,22 @@ end;
 function PollInstructionUnits(Units: QWord): Boolean;
 begin
   if InstrCounted and not ChargeInstructions(Units) then Exit(AbortInstructions);
-  { a zero charge also sees a shared cap another engine spent, which the local units do not show }
-  if (Units = 0) and SharedCapSpent then
+  { no charge never brings the counter to its slow path, where a run without a timer thread looks at the clock, and
+    does not show a shared cap another engine spent: both are asked here }
+  if Units = 0 then
   begin
-    InstrLeft := -1;
-    Exit(AbortInstructions);
+    PollLimitTimer;
+    if SharedCapSpent then
+    begin
+      InstrLeft := -1;
+      Exit(AbortInstructions);
+    end;
   end;
   Result := (Interrupt = 0) or AbortInterrupted;
 end;
 
 function PollDeadlineLimits: Boolean;
 begin
-  PollLimitTimer;
   Result := PollInstructionUnits(0);
 end;
 
@@ -2334,9 +2338,9 @@ begin
   Left := MATCH_LOOP_POLL_STEPS;
   Units := Owed;
   Owed := 0;
-  { without threads only the run itself sees the deadline pass, and a charge of no units (a loop that builds the
-    result) does not reach the instruction counter's slow path, where it looks }
-  PollLimitTimer;
+  { without threads only the run itself sees the deadline pass, and a charge as small as this one seldom brings the
+    instruction counter to its slow path, where it looks. No charge (a loop that builds the result) looks by itself }
+  if Units > 0 then PollLimitTimer;
   Result := PollInstructionUnits(QWord(Units));
 end;
 
@@ -2355,8 +2359,6 @@ end;
   search, the regex matcher it runs) charged to the run's limits, as PollInstructionUnits charges the engine's own }
 function ChargeNativeWork(const AUnits: QWord): Boolean;
 begin
-  { a charge counts towards the look at the clock of a run without a timer thread, no charge does not }
-  if AUnits = 0 then PollLimitTimer;
   Result := PollInstructionUnits(AUnits);
 end;
 

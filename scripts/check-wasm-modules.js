@@ -4,7 +4,8 @@
 // - each module imports only WASI preview 1;
 // - GocciaRunner ends at its --timeout a script that never stops, and one
 //   stuck in a BigInt operation, which on WebAssembly has no timer thread to
-//   do it;
+//   do it, and one whose deadline passes while a TextDecoder writes its text,
+//   which charges no instructions;
 // - GocciaRunner's --max-instructions stops at the same instruction whether the
 //   fast loop or the full interpreter charges it;
 // - GocciaTestRunner runs a directory in one instance: a file that times out
@@ -80,6 +81,33 @@ function checkTimeout(runner, name, source) {
     }
     console.log(`${runner}: ${name} times out after ${r.elapsed} ms`);
   });
+}
+
+// TextDecoder.prototype.decode reads its bytes twice: a first pass charges them to the instruction counter, which reads
+// the clock once in 8,192 units, and a second one only looks at the limits, once in 4,096 bytes. The module's clock
+// stands still here but for 1 ms at each reading, so nothing depends on the machine's speed: for 2^21 bytes the first
+// pass takes 256 ms of that time and the second 512. The limit falls in the second pass when its looks read the clock.
+// When they do not, the run prints its last line and ends well
+function checkUnchargedLooks(runner) {
+  const decodes = [
+    ['utf-8', 'new Uint8Array(2 ** 21)'],
+    ['utf-16le', 'new Uint8Array(2 ** 21)'],
+    ['gbk', 'new Uint8Array(2 ** 21)'],
+    ['windows-1253', 'new Uint8Array(2 ** 21)'],
+    ['windows-1253', 'new Uint8Array(new SharedArrayBuffer(2 ** 21))'],
+  ];
+  for (const [encoding, bytes] of decodes) {
+    const source = `const bytes = ${bytes};\nconst decoder = new TextDecoder("${encoding}", { fatal: true });\n` +
+      'console.log("decoding");\ndecoder.decode(bytes);\nconsole.log("decoded");\n';
+    withScratch({ 'script.js': source }, (dir) => {
+      const r = runModule(runner, dir, ['--timeout=500ms', path.join(dir, 'script.js')], ['--clock-step', '1']);
+      if (r.status !== 1 || !r.output.includes('decoding') || !r.output.includes('timed out after 500ms')) {
+        throw new Error(`a ${encoding} decode of ${bytes} did not time out while it wrote its text ` +
+          `(exit ${r.status}):\n${r.output}`);
+      }
+    });
+  }
+  console.log(`${runner}: a decode times out while it writes its text, in ${decodes.length} decoders`);
 }
 
 // Loops, calls, accessors, constructors, generators, callbacks from built-ins, and caught throws
@@ -409,6 +437,7 @@ async function main() {
   await checkImports(testRunner);
   checkTimeout(runner, 'a script that never stops', 'let i = 0;\nwhile (true) { i++; }\n');
   checkTimeout(runner, 'a BigInt operation', 'const x = (1n << 4000000n) - 1n;\nconsole.log(String(x * x).length);\n');
+  checkUnchargedLooks(runner);
   checkInstructionCount(runner);
   checkDirectoryRun(testRunner);
   checkNoDirectory(runner, testRunner);
