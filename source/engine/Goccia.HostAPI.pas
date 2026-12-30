@@ -5841,7 +5841,7 @@ end;
 function Work_MarkNoFailure(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   if (Argc >= 1) and IsObject(Args[1]) and (ObjOf(Args[1])^.OKind = okError) then
-    SetKindFlags(ObjOf(Args[1]), ofNoFailure);
+    ObjOf(Args[1])^.OFlags := ObjOf(Args[1])^.OFlags or ofNoFailure;
   Res := VUndefined;
   Result := True;
 end;
