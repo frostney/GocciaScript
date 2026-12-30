@@ -42,6 +42,14 @@ const
   { the registers past STACK_MAX that deferred set-up code may take (StackLimit), as SETUP_FRAMES }
   SETUP_SLOTS = 65536;
   STACK_CAP = STACK_MAX + SETUP_SLOTS;
+  {$IFDEF GOCCIA_COMMIT_STEPS}
+  { the registers and the frames that OSCommit makes usable at a time }
+  STACK_STEP = 128 * 1024;
+  FRAME_STEP = 4096;
+  { the registers that can be used past the ones a check has found room for: native code and a frame's fill write a few
+    of them without a check of their own }
+  STACK_SPARE = SETUP_SLOTS;
+  {$ENDIF}
   INTRINSIC_CLASS = $80000000;   { TObj.Pad of a function: a built-in class (MarkIntrinsicClass) }
 
 const
@@ -173,8 +181,8 @@ var
   { 13.2.8.4 GetTemplateObject: SetIntegrityLevel(frozen) of the raw strings array and of the template (Goccia.ObjModel) }
   TemplateFreezeHook: function(T: TValue): Boolean = nil;
 threadvar
-  { the frame bound every call checks (FramesFull): FrameLimitBase (FRAME_MAX, or SetMaxFrames'), 0 once a limit
-    is spent so that the next call aborts }
+  { the frame bound every call checks (FramesFull): FrameLimitBase (FRAME_MAX, or SetMaxFrames'; FrameBound), 0 once a
+    limit is spent so that the next call aborts }
   FrameLimit, FrameLimitBase: Integer;
   { the run's instructions are counted, each charged to InstrLeft before it runs: by Execute, which then runs no
     FastLoop, and on a host without threads, where a deadline counts them too, also by FastLoopCounted }
@@ -202,6 +210,11 @@ threadvar
   StackTop: Integer;          { first value-stack slot not used by any frame }
   { the register bound every call checks: STACK_MAX, and STACK_CAP while deferred set-up code runs (RunSetup) }
   StackLimit: Integer;
+  {$IFDEF GOCCIA_COMMIT_STEPS}
+  { that bound is StackBound here, and StackLimit and FrameLimit no more than what can be used without another step:
+    StackUsable less STACK_SPARE, and FrameCap }
+  StackBound, StackUsable, FrameCap: Integer;
+  {$ENDIF}
   {$IFDEF CPUWASM}
   FrameChunks: array[0..FRAME_CHUNK_COUNT - 1] of PFrame;
   FrameCap: Integer;
@@ -1581,6 +1594,12 @@ begin
   {$ENDIF}
 end;
 
+{ what FrameLimit is while no stop holds it at 0 }
+function FrameBound: Integer; inline;
+begin
+  Result := {$IFDEF GOCCIA_COMMIT_STEPS}Min(FrameLimitBase, FrameCap){$ELSE}FrameLimitBase{$ENDIF};
+end;
+
 { the frame bound at its base again, unless a stop holds it at 0; a stop another thread publishes between the look
   at the interrupt and the write is in force again afterwards (RestoreStops), so the frame bound is 0 while the
   interrupt is set }
@@ -1590,7 +1609,7 @@ begin
   begin
     { tests only: a stop published from here is inside the window }
     if Assigned(FrameBoundWindowHook) then FrameBoundWindowHook(Where);
-    FrameLimit := FrameLimitBase;
+    FrameLimit := FrameBound;
   end;
   RestoreStops;
 end;
@@ -2040,20 +2059,67 @@ begin
   {$ENDIF}
 end;
 
+{$IFDEF GOCCIA_COMMIT_STEPS}
+{ whether the frame bound is reached or a stop holds FrameLimit at 0; else the next frames can be used (EOutOfMemory
+  when the system refuses them). A stop that another thread stores meanwhile stays }
+function GrowFrames: Boolean; noinline;
+var Limit, Cap: Integer;
+begin
+  Limit := FrameLimit;
+  if (Limit = 0) or (FrameTop >= FrameLimitBase - 2) then Exit(True);
+  Result := False;
+  Cap := Min((FrameTop + 2) div FRAME_STEP * FRAME_STEP + FRAME_STEP, FRAME_CAP);
+  if Cap > FrameCap then
+  begin
+    OSCommit(@Frames[FrameCap], PtrUInt(Cap - FrameCap) * SizeOf(TFrame));
+    FrameCap := Cap;
+  end;
+  InterLockedCompareExchange(FrameLimit, FrameBound, Limit);
+end;
+{$ENDIF}
+
 function FramesFull: Boolean; inline;
 var L, T: Integer;
 begin
   L := FrameLimit;
   T := FrameTop;
-  Result := T >= L - 2;
+  { one expression, which FPC compiles to a compare and a jump, as without the steps }
+  Result := (T >= L - 2) {$IFDEF GOCCIA_COMMIT_STEPS}and GrowFrames{$ENDIF};
 end;
+
+{ the register bound every call checks }
+procedure SetStackBound(Bound: Integer);
+begin
+  {$IFDEF GOCCIA_COMMIT_STEPS}
+  StackBound := Bound;
+  StackLimit := Min(Bound, StackUsable - STACK_SPARE);
+  {$ELSE}
+  StackLimit := Bound;
+  {$ENDIF}
+end;
+
+{$IFDEF GOCCIA_COMMIT_STEPS}
+{ whether Top is past the register bound; else the registers up to it, and STACK_SPARE more, can be used (EOutOfMemory
+  when the system refuses them) }
+function GrowStack(Top: Integer): Boolean; noinline;
+var Usable: Integer;
+begin
+  if Top >= StackBound then Exit(True);
+  Result := False;
+  Usable := Min((Top + STACK_SPARE) div STACK_STEP * STACK_STEP + STACK_STEP, STACK_CAP);
+  if Usable <= StackUsable then Exit;
+  OSCommit(@VStack[StackUsable], PtrUInt(Usable - StackUsable) * SizeOf(TValue));
+  StackUsable := Usable;
+  SetStackBound(StackBound);
+end;
+{$ENDIF}
 
 { Top past the register bound (StackLimit), read in a statement of its own (docs/core-patterns.md) }
 function StackOver(Top: Integer): Boolean; inline;
 var L: Integer;
 begin
   L := StackLimit;
-  Result := Top >= L;
+  Result := (Top >= L) {$IFDEF GOCCIA_COMMIT_STEPS}and GrowStack(Top){$ENDIF};
 end;
 
 function ValueStackFull(Top: Integer): Boolean;
@@ -2733,7 +2799,7 @@ begin
   Aborting := False;
   AbortKind := 0;
   Interrupt := 0;
-  FrameLimit := FrameLimitBase;
+  FrameLimit := FrameBound;
   ReadWriteBarrier;
   { a stop that came meanwhile is in force again: its stores may be the ones just undone }
   if MemRefusePending or LimitDeadlinePassed then
@@ -3085,7 +3151,7 @@ begin
   Interrupt := 0;
   Aborting := False;
   AbortKind := 0;
-  FrameLimit := FrameLimitBase;
+  FrameLimit := FrameBound;
   InstrCounted := False;
   ReleaseSharedBudget;
   InstrLeft := INSTR_UNCOUNTED;
@@ -3219,7 +3285,7 @@ begin
     (DeliverMemoryRefusal). Cleared here, the refusal would never reach the script, and no later one would be made }
   if MemRefusePending then Exit;
   Interrupt := 0;
-  FrameLimit := FrameLimitBase;
+  FrameLimit := FrameBound;
   RestoreRunAbort;
 end;
 
@@ -3678,13 +3744,13 @@ begin
   InstrCounted := False;
   CoverageOn := False;
   ProfileOn := False;
-  SavedStack := StackLimit;
+  SavedStack := {$IFDEF GOCCIA_COMMIT_STEPS}StackBound{$ELSE}StackLimit{$ENDIF};
   SavedJit := JitBlocked;
   HeapCeiling := 0;
   { the reserve past a script's deepest call; compiled code checks the script's bounds, so it does not run here }
   FrameLimitBase := FRAME_CAP;
-  FrameLimit := FRAME_CAP;
-  StackLimit := STACK_CAP;
+  FrameLimit := FrameBound;
+  SetStackBound(STACK_CAP);
   JitBlocked := True;
   { the profiler's allocations: the objects the build makes are not the running function's }
   SavedObjects := ObjectsMade;
@@ -3705,7 +3771,7 @@ begin
     NurseryFitCeiling;
     FrameLimitBase := SavedBase;
     FrameLimit := SavedLimit;
-    StackLimit := SavedStack;
+    SetStackBound(SavedStack);
     JitBlocked := SavedJit;
     if Result then Pending := RootAt(TempTop - 1);
     PopRoots(1);
@@ -14831,15 +14897,33 @@ begin
   GLexTypes := nil; GTypeKeys := nil; GTypeCodes := nil; GTypeRealms := nil; GTypeCount := 0;
 end;
 
+{ the register stack, and the frame stack where it is one block: zeroed pages on first touch }
+procedure StacksInit;
+begin
+  VStack := OSAllocReserved(STACK_CAP * SizeOf(TValue),
+    {$IFDEF GOCCIA_COMMIT_STEPS}STACK_STEP{$ELSE}STACK_CAP{$ENDIF} * SizeOf(TValue));
+  if VStack = nil then raise EOutOfMemory.Create('cannot reserve the register stack');
+  {$IFNDEF CPUWASM}
+  Frames := OSAllocReserved(FRAME_CAP * SizeOf(TFrame),
+    {$IFDEF GOCCIA_COMMIT_STEPS}FRAME_STEP{$ELSE}FRAME_CAP{$ENDIF} * SizeOf(TFrame));
+  if Frames = nil then raise EOutOfMemory.Create('cannot reserve the call frame stack');
+  {$ENDIF}
+  {$IFDEF GOCCIA_COMMIT_STEPS}
+  StackUsable := STACK_STEP;
+  FrameCap := FRAME_STEP;
+  {$ENDIF}
+  SetStackBound(STACK_MAX);
+end;
+
 procedure VMAttachClone;
 begin
   {$IFDEF CPUWASM}
   raise Exception.Create('an engine image cannot be cloned on WebAssembly');
   {$ELSE}
-  VStack := OSAllocReserved(STACK_CAP * SizeOf(TValue));
-  if VStack = nil then raise EOutOfMemory.Create('cannot reserve the register stack');
-  Frames := OSAllocReserved(FRAME_CAP * SizeOf(TFrame));
-  if Frames = nil then raise EOutOfMemory.Create('cannot reserve the call frame stack');
+  StacksInit;
+  {$IFDEF GOCCIA_COMMIT_STEPS}
+  FrameLimit := FrameBound;
+  {$ENDIF}
   JitBlocked := JitBlockedNow;
   { the floors from this thread's stack guard (HeapAttachClone's StackGuardInit), as the image's set-up had them }
   ReentryFloor := 0;
@@ -14853,7 +14937,8 @@ begin
   {$IFDEF CPUWASM}
   Result := [@VStack, @JitBlocked, @ReentryFloor, @ReentryBackstop];
   {$ELSE}
-  Result := [@VStack, @Frames, @JitBlocked, @ReentryFloor, @ReentryBackstop];
+  Result := [@VStack, @Frames, {$IFDEF GOCCIA_COMMIT_STEPS}@StackLimit, @StackBound, @StackUsable, @FrameLimit, @FrameCap, {$ENDIF}
+    @JitBlocked, @ReentryFloor, @ReentryBackstop];
   {$ENDIF}
 end;
 
@@ -14936,26 +15021,19 @@ begin
   NativeDepthLent := 0;
   {$ENDIF}
   GCDescribeNative := @DescribeTemplate;
-  { Zeroed pages on first touch: an eager GetMem + FillChar of the 32 MB stack
-    was 8,192 page faults and 32 MB of RSS in every run, empty script included. }
-  VStack := OSAllocReserved(STACK_CAP * SizeOf(TValue));
-  if VStack = nil then raise EOutOfMemory.Create('cannot reserve the register stack');
+  { not GetMem + FillChar of the 32 MB: 8,192 page faults and 32 MB of RSS in every run, empty script included. The
+    frames' about 11 MB likewise (#2861) }
+  StacksInit;
   StackTop := 0;
-  StackLimit := STACK_MAX;
   {$IFDEF CPUWASM}
   FillChar(FrameChunks, SizeOf(FrameChunks), 0);
   FrameChunks[0] := AllocMem(FRAME_CHUNK_SIZE * SizeOf(TFrame));
   if FrameChunks[0] = nil then raise EOutOfMemory.Create('cannot reserve the call frame stack');
   FrameCap := FRAME_CHUNK_SIZE;
-  {$ELSE}
-  { zeroed pages on first touch, as the register stack's: SetLength(Frames, FRAME_MAX) zero-filled all 200,003 frames
-    (about 11 MB) in every engine's set-up, a script that never recurses included (#2861) }
-  Frames := OSAllocReserved(FRAME_CAP * SizeOf(TFrame));
-  if Frames = nil then raise EOutOfMemory.Create('cannot reserve the call frame stack');
   {$ENDIF}
   FrameTop := 0;
   FrameLimitBase := FRAME_MAX;
-  FrameLimit := FRAME_MAX;
+  FrameLimit := FrameBound;
   { compiled code charges every instruction: with nothing counted, from a counter it never runs out of }
   if not InstrCounted then InstrLeft := INSTR_UNCOUNTED;
   { a new thread's first engine runs its preludes before any limit is armed: blocked from here on a thread that is

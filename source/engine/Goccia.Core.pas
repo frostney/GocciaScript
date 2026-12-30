@@ -19,7 +19,7 @@ type
 const
   { the kinds of typed array (Goccia.Typed's TAKindCount; Goccia.VM checks they agree) }
   TA_WATCHED_KINDS = 12;
-  { the temp root stack's capacity (TempRoots): 32 MB of address space, committed as used }
+  { the temp root stack's capacity (TempRoots): 32 MB of address space, used as it fills }
   TEMP_ROOTS_MAX = 4 * 1024 * 1024;
   TAG_INT     = QWord($FFF9000000000000);
   TAG_SPECIAL = QWord($FFFA000000000000);
@@ -579,15 +579,21 @@ procedure Remember(Container: PCell);
 threadvar
   { the values natives keep rooted while they allocate, as a stack: a mapping of TEMP_ROOTS_MAX values whose pages
     are committed as they are touched, so a native recursion that roots values at every level (a Proxy chain) has
-    room long after the native stack guard (NativeStackLow) has stopped it. On WebAssembly, linear memory has no
-    lazy virtual mappings, so TempRoots starts small and grows on demand up to TEMP_ROOTS_MAX. }
+    room long after the native stack guard (NativeStackLow) has stopped it. Windows commits no page by itself, and
+    WebAssembly's linear memory has no lazy virtual mappings: there only the first values can be used,
+    and PushRoot has more made usable, up to TEMP_ROOTS_MAX: on WebAssembly in a larger block, their number in
+    TempCap, and on Windows in place, their number in the word before the first (TempCapOf), which PushRoot reads
+    without a third thread variable. }
   TempRoots: PValue;
   TempTop: Integer;
   {$IFDEF CPUWASM}
   TempCap: Integer;
   {$ENDIF}
-{$IFDEF CPUWASM}
+{$IF DEFINED(CPUWASM) OR DEFINED(GOCCIA_COMMIT_STEPS)}
 procedure GrowTempRoots;
+{$ENDIF}
+{$IFDEF GOCCIA_COMMIT_STEPS}
+function TempCapOf(Roots: PValue): PInteger; inline;
 {$ENDIF}
 procedure PushRoot(V: TValue); inline;
 function RootAt(I: Integer): TValue; inline;
@@ -860,8 +866,15 @@ function IsAbsoluteFilePath(const S: UnicodeString): Boolean;
 { Size bytes of zeroed memory whose pages the system supplies on first touch (nil when it has none) }
 function OSAllocZeroed(Size: PtrUInt): Pointer;
 { Size bytes of reserved memory whose pages the system supplies on first touch: on WebAssembly a recycled block from
-  an earlier engine in the same instance is reused without re-zeroing (fresh memory.grow pages are already zeroed) }
-function OSAllocReserved(Size: PtrUInt): Pointer;
+  an earlier engine in the same instance is reused without re-zeroing (fresh memory.grow pages are already zeroed).
+  Under GOCCIA_COMMIT_STEPS only the first Usable bytes are, and OSCommit has to make the others so (nil when the
+  system has not even those) }
+function OSAllocReserved(Size, Usable: PtrUInt): Pointer;
+{$IFDEF GOCCIA_COMMIT_STEPS}
+{ makes Size bytes from P, inside a block of OSAllocReserved's, usable (zeroed; what already was keeps its content), or
+  raises EOutOfMemory when the system has no more memory to commit }
+procedure OSCommit(P: Pointer; Size: PtrUInt);
+{$ENDIF}
 procedure OSFree(P: Pointer; Size: PtrUInt);
 
 { ---- the deadline on a host without threads ---- }
@@ -1038,9 +1051,10 @@ begin
   {$ENDIF}
 end;
 
-{$IFDEF CPUWASM}
+{$IF DEFINED(CPUWASM) OR DEFINED(GOCCIA_COMMIT_STEPS)}
 const
-  TEMP_ROOTS_INIT = 512;
+  { the temp roots that can be used from the start; GrowTempRoots doubles them }
+  TEMP_ROOTS_INIT = {$IFDEF CPUWASM}512{$ELSE}32768{$ENDIF};
 {$ENDIF}
 
 function OSAllocZeroed(Size: PtrUInt): Pointer;
@@ -1055,17 +1069,32 @@ begin
   {$ENDIF}
 end;
 
-function OSAllocReserved(Size: PtrUInt): Pointer;
+function OSAllocReserved(Size, Usable: PtrUInt): Pointer;
 begin
   {$IFDEF CPUWASM}
   { FPC's wasm32 SysOSAlloc grows linear memory via memory.grow (already zeroed by the WebAssembly spec) and owns
     its linear brk pointer, so calling GetMem avoids both overlapping SysOSAlloc and AllocMem's FillChar pass }
   if Size = 0 then Exit(nil);
   Result := GetMem(Size);
+  {$ELSEIF DEFINED(GOCCIA_COMMIT_STEPS)}
+  Result := VirtualAlloc(nil, Size, MEM_RESERVE, PAGE_READWRITE);
+  if (Result <> nil) and (VirtualAlloc(Result, Usable, MEM_COMMIT, PAGE_READWRITE) = nil) then
+  begin
+    OSFree(Result, Size);
+    Result := nil;
+  end;
   {$ELSE}
   Result := OSAllocZeroed(Size);
   {$ENDIF}
 end;
+
+{$IFDEF GOCCIA_COMMIT_STEPS}
+procedure OSCommit(P: Pointer; Size: PtrUInt);
+begin
+  if VirtualAlloc(P, Size, MEM_COMMIT, PAGE_READWRITE) = nil then
+    raise EOutOfMemory.Create('cannot commit more of an engine stack');
+end;
+{$ENDIF}
 
 procedure OSFree(P: Pointer; Size: PtrUInt);
 begin
@@ -1557,13 +1586,28 @@ begin
   Result := Gen = G;
 end;
 
+{$IFNDEF CPUWASM}
+procedure TempRootsInit;
+begin
+  {$IFDEF GOCCIA_COMMIT_STEPS}
+  TempRoots := OSAllocReserved(TEMP_ROOTS_MAX * SizeOf(TValue), TEMP_ROOTS_INIT * SizeOf(TValue));
+  {$ELSE}
+  TempRoots := OSAllocZeroed(TEMP_ROOTS_MAX * SizeOf(TValue));
+  {$ENDIF}
+  if TempRoots = nil then raise EOutOfMemory.Create('cannot reserve the temp root stack');
+  {$IFDEF GOCCIA_COMMIT_STEPS}
+  Inc(TempRoots);
+  TempCapOf(TempRoots)^ := TEMP_ROOTS_INIT - 1;
+  {$ENDIF}
+end;
+{$ENDIF}
+
 procedure HeapAttachClone;
 begin
   {$IFDEF CPUWASM}
   raise Exception.Create('an engine image cannot be cloned on WebAssembly');
   {$ELSE}
-  TempRoots := OSAllocZeroed(TEMP_ROOTS_MAX * SizeOf(TValue));
-  if TempRoots = nil then raise EOutOfMemory.Create('cannot reserve the temp root stack');
+  TempRootsInit;
   TempTop := 0;
   StackGuardInit;
   {$ENDIF}
@@ -1601,7 +1645,7 @@ begin
   {$ELSE}
   SetLength(GrayStack, 65536);
   SetLength(RememberedList, 65536);
-  TempRoots := OSAllocZeroed(TEMP_ROOTS_MAX * SizeOf(TValue));
+  TempRootsInit;
   {$ENDIF}
   TempTop := 0;
   { a limit set before the heap (goccia's --max-memory, an agent's, a test262 case's) bounds the set-up's nursery too }
@@ -2748,7 +2792,35 @@ begin
 end;
 {$ENDIF}
 
+{$IFDEF GOCCIA_COMMIT_STEPS}
+function TempCapOf(Roots: PValue): PInteger; inline;
+begin
+  Result := PInteger(Roots - 1);
+end;
+
+procedure GrowTempRoots; noinline;
+var Usable, More: Integer;
+begin
+  { with the word before the first }
+  Usable := TempCapOf(TempRoots)^ + 1;
+  More := Min(Usable, TEMP_ROOTS_MAX - Usable);
+  if More = 0 then raise EOutOfMemory.Create('temp root stack overflow');
+  OSCommit(@TempRoots[Usable - 1], PtrUInt(More) * SizeOf(TValue));
+  TempCapOf(TempRoots)^ := Usable + More - 1;
+end;
+{$ENDIF}
+
 procedure PushRoot(V: TValue); inline;
+{$IFDEF GOCCIA_COMMIT_STEPS}
+var R: PValue; T: Integer;
+begin
+  R := TempRoots;
+  T := TempTop;
+  if T >= TempCapOf(R)^ then GrowTempRoots;
+  R[T] := V;
+  TempTop := T + 1;
+end;
+{$ELSE}
 begin
   {$IFDEF CPUWASM}
   if TempTop >= TempCap then GrowTempRoots;
@@ -2756,6 +2828,7 @@ begin
   TempRoots[TempTop] := V;
   Inc(TempTop);
 end;
+{$ENDIF}
 function RootAt(I: Integer): TValue; inline; begin Result := TempRoots[I]; end;
 procedure PopRoots(N: Integer); inline;
 begin
@@ -5322,6 +5395,9 @@ begin
   if TempRoots <> nil then FreeMem(TempRoots);
   TempCap := 0;
   {$ELSE}
+  {$IFDEF GOCCIA_COMMIT_STEPS}
+  if TempRoots <> nil then Dec(TempRoots);
+  {$ENDIF}
   OSFree(TempRoots, TEMP_ROOTS_MAX * SizeOf(TValue));
   {$ENDIF}
   TempRoots := nil; TempTop := 0;

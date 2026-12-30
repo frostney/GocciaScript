@@ -596,12 +596,69 @@ static void language_switches(void) {
   }
 }
 
+static const char TO_THE_DEEPEST_CALL[] =
+    "function down() { return down() + 1; } try { down(); } catch (error) { error.name }";
+
 static void deep_recursion(void) {
   goccia_engine engine = create();
-  expect(engine, GOCCIA_OK,
-         "function down() { return down() + 1; } try { down(); } catch (error) { error.name }", "RangeError");
+  expect(engine, GOCCIA_OK, TO_THE_DEEPEST_CALL, "RangeError");
   destroy(engine);
 }
+
+/* an engine reserves the addresses of stacks for the deepest script, and takes memory for the part that is used: an
+   engine that did little holds no more than this, on Windows too, where memory counts once it is committed */
+static void memory_of_live_engines(void) {
+  enum { ENGINES = 8, MOST = 24 << 10 }; /* KiB */
+  goccia_engine engines[ENGINES];
+  long before, each;
+  int i;
+  destroy(create());
+  before = memory();
+  for (i = 0; i < ENGINES; i++) {
+    engines[i] = create();
+    expect(engines[i], GOCCIA_OK, "[1, 2, 3].map((n) => n * 2).join()", "2,4,6");
+  }
+  each = (memory() - before) / ENGINES;
+  printf("  %ld KiB for each engine that lives\n", each);
+  if (each > MOST) fail("%ld KiB for each engine that lives, more than %d", each, MOST);
+  for (i = 0; i < ENGINES; i++) destroy(engines[i]);
+}
+
+#ifdef _WIN32
+/* lets the process commit `more` bytes and no others, or with 0 what the system has. It stays in the job it was put in */
+static void allow_more_memory(size_t more) {
+  static HANDLE job;
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
+  PROCESS_MEMORY_COUNTERS counters;
+  if (!job && (!(job = CreateJobObjectA(NULL, NULL)) || !AssignProcessToJobObject(job, GetCurrentProcess())))
+    fail("a job for the process: error %lu", GetLastError());
+  if (!GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof counters))
+    fail("GetProcessMemoryInfo: error %lu", GetLastError());
+  memset(&limits, 0, sizeof limits);
+  if (more) {
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+    limits.ProcessMemoryLimit = counters.PagefileUsage + more;
+  }
+  if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits))
+    fail("SetInformationJobObject: error %lu", GetLastError());
+}
+
+/* the system refuses the memory for a call that is deeper than any before it: the program is told, no code of the
+   script's goes on, and the engine is whole */
+static void no_memory_for_a_deeper_call(void) {
+  goccia_engine engine = create();
+  struct outcome got;
+  expect(engine, GOCCIA_OK, "1 + 1", "2");
+  allow_more_memory(4 << 20);
+  got = run(engine, TO_THE_DEEPEST_CALL, sizeof TO_THE_DEEPEST_CALL - 1);
+  allow_more_memory(0);
+  if (got.status != GOCCIA_OUT_OF_MEMORY) fail("without memory for a call: status %d, %s", got.status, got.text);
+  printf("  %s\n", got.text);
+  free(got.text);
+  expect(engine, GOCCIA_OK, TO_THE_DEEPEST_CALL, "RangeError");
+  destroy(engine);
+}
+#endif
 
 /* ---- cases: the interface ---- */
 
@@ -996,6 +1053,25 @@ static goccia_value text_value(goccia_engine engine, const char *text) {
     WORKS(function, __VA_ARGS__, &answer_);                                       \
     if (answer_ != (wanted)) fail(#function "(" #__VA_ARGS__ ") gave %d", answer_); \
   } while (0)
+
+/* the engine keeps a call's values in a stack of its own meanwhile, which grows */
+static void many_arguments(void) {
+  enum { MANY = 200000 };
+  goccia_engine engine = create();
+  goccia_value *arguments = malloc(MANY * sizeof *arguments), function, result, none = {0};
+  size_t i;
+  if (!arguments) fail("no memory");
+  arguments[0] = evaluate(engine, "'argument'");
+  for (i = 1; i < MANY; i++) arguments[i] = arguments[0];
+  function = evaluate(engine, "(...all) => all.length + all[0] + all.at(-1)");
+  for (i = 0; i < 2; i++) {
+    WORKS(goccia_call, engine, function, none, arguments, MANY, &result);
+    expect_text(engine, result, SIZED("200000argumentargument"));
+    lib.goccia_unref(result);
+  }
+  free(arguments);
+  destroy(engine);
+}
 
 static void values_made_and_read(void) {
   static const uint8_t BYTES[] = {0, 255, 7};
@@ -3712,6 +3788,10 @@ static const struct {
     {"language features and embedded data", language_and_data},
     {"language switches", language_switches},
     {"deep recursion", deep_recursion},
+#ifdef _WIN32
+    {"no memory for a deeper call", no_memory_for_a_deeper_call},
+#endif
+    {"memory of live engines", memory_of_live_engines},
     {"version and statuses", version_and_statuses},
     {"text in and out", text_in_and_out},
     {"values and scopes", values_and_scopes},
@@ -3719,6 +3799,7 @@ static const struct {
     {"errors in detail", errors_in_detail},
     {"callbacks", callbacks},
     {"values made and read", values_made_and_read},
+    {"a call with many arguments", many_arguments},
     {"pointers attached to objects", attached_pointers},
     {"promises", promises},
     {"console, audit and rejections", what_a_program_is_told},
