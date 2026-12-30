@@ -19250,6 +19250,39 @@ const work = (text) => {
     expectGrowsLinearly("a chain of arrow functions in the other branch before a division in a return type", tmp,
       growth({ ...inDefault, open: "a ? (b) : x => ", inner: "a ? (b): { [a<c> / 2]: 1 } => 1 : 2", close: "" }, false), 50,
       { bound: 16, timeout: 180_000 });
+    // How the arrow functions around such a ':' read is settled with it, also
+    // where many of them follow each other. One name read by a guess that could
+    // not come out otherwise is not asked about. `await` is a name in script
+    // code alone, which Function reads. The rows give 1.0 to 1.9 on x86_64
+    // Linux; while a `?` did not keep which of them had ended, the last gave 5.
+    const scriptGrowth = (shape: NestedText) => ({
+      source: `const shape = ${JSON.stringify(shape)};
+const prepare = (size) => shape.before + shape.open.repeat(size) + shape.inner + shape.close.repeat(size) + shape.after;
+const work = (text) => Function(text);`,
+      unit: "levels",
+      run: "read",
+      runs: "reads",
+      args: ["--unsafe-function-constructor"],
+    });
+    for (const [label, shape] of [
+      ["divisions after await behind many ':' in a row", { ...inDefault, open: "a ? async (b) : x => await / 2 + ", inner: "1", close: "" }],
+      ["divisions after await behind many ':' in a row in an async function", { before: `${names}const h = async () => { const g = (p = `, open: "a ? async (b) : x => await / 2 + ", inner: "1", close: "", after: ") => p; };\n" }],
+      ["divisions after a name 'await' in the branches after arrow functions in brackets", { ...inDefault, open: "a ? (b): {} => [", inner: "1", close: "] : [await / 2]" }],
+      ["a division after await in the conditionals after async arrow functions", { ...inDefault, open: "a ? a ? (b): {} => async (p) => 1 : a ? await / 2 : 1 : ", inner: "1", close: "" }],
+    ] as [string, NestedText][])
+      expectGrowsLinearly(`nested ${label}`, tmp, scriptGrowth(shape), 30, { bound: 3, timeout: 180_000 });
+    // Each ':' of this chain is asked about for the numbers of conditionals that
+    // the ones before it leave open, as in the chain above (measured 1.1 to 1.7).
+    expectGrowsLinearly("divisions after await in return types in a chain of other branches after calls of 'async'", tmp,
+      scriptGrowth({ ...inDefault, open: "a ? async (b) : x => a ? async (b): { [await / 2]: 1 } => 1 : ", inner: "1", close: "" }), 30,
+      { bound: 4, timeout: 180_000 });
+    // A ':' of this nest reads otherwise for every way the branches after it
+    // can read, and each reading goes to the end of the nest. The limit on them
+    // (OTHER_READINGS_BASE in Goccia.Parser.pas) leaves the square of the depth
+    // (measured 7 to 9), not its cube (31 without it).
+    expectGrowsLinearly("a nest of 'async' calls or arrow functions before divisions after await", tmp,
+      scriptGrowth({ ...inDefault, open: "a ? b ? async (x) : y => ", inner: "1", close: " : await / 2" }), 30,
+      { bound: 16, timeout: 180_000 });
     // Each '<' before a bracket is tried once as the start of the type
     // arguments that the bracket would be in. A try copies no token unless it
     // changed one, and a list that failed is not read again.
@@ -19277,6 +19310,92 @@ const work = (text) => {
     expectGrowsLinearly("templates around a division after await in the body of an arrow function after a call of 'async'", tmp,
       parseWork({ ...inDefault, open: "`${", inner: "await / 2", close: "}`", before: `${inDefault.before}a ? async(b) : c => ` },
         { fileName: "t.ts", module: false }), 50, { bound: 1.8, timeout: 180_000 });
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- Type arguments in a return type, after a list that failed -----------------
+
+console.log("Type arguments in a return type, whatever list was read before them...");
+{
+  // In a type a list after a name is one in a JavaScript file too, so the '/'
+  // after it divides. The scan of the default takes the '<' for a comparison
+  // until the '=>' shows that the key is in a return type. That a list after
+  // `new` compared, in the line before, says nothing about it (#3956).
+  const program = "const c = true;\nconst r = (z = c ? (a): { [f<T> / 2]: 1 } => 2 : 3) => z;\nconsole.log(r()(1));\n";
+  const tmp = mkdtemp("goccia-return-type-lists-");
+  try {
+    for (const name of ["case.js", "case.jsx", "case.mjs", "case.ts"])
+      for (const before of ["", "const q = () => new C < T > /2/g;\n"]) {
+        const file = join(tmp, name);
+        writeFileSync(file, before + program);
+        const { exitCode, json } = runLoaderJson("", [file]);
+        if (exitCode !== 0 || normalizeLineEndings(json.output) !== "2\n")
+          throw new Error(`A list in a return type, ${name}${before && ", after one that compares"}: expected 2, got ${JSON.stringify(json.output)}, ${JSON.stringify(json.error)}`);
+      }
+
+    // The look that reads the key as a type's reads `f < 1 >` as a list there,
+    // and the body of the inner arrow function to the ']'. In the key of an
+    // object that runs, the '/' starts a regular expression, and the body ends
+    // at the ':'.
+    for (const name of ["case.js", "case.ts"]) {
+      const file = join(tmp, name);
+      writeFileSync(file, 'const c = false, a = 1, f = 5;\nconst r = c ? (a) : ({ [[c ? (): T => (f < 1 > /]/) : 2]]: "body" });\nconsole.log(r[2]);\n');
+      const { exitCode, json } = runLoaderJson("", [file]);
+      if (exitCode !== 0 || normalizeLineEndings(json.output) !== "body\n")
+        throw new Error(`An arrow function's body in a key that a look read as a type's, ${name}: expected body, got ${JSON.stringify(json.output)}, ${JSON.stringify(json.error)}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- await and yield behind a guessed return type ------------------------------
+
+console.log("A '/' after await where a conditional's ':' could start a return type...");
+{
+  // Inside a conditional the ':' after `(x)` starts a return type or the other
+  // branch. Whether `await` is the operator behind it can depend on several
+  // such ':' at once, and what one scan found out holds only where another
+  // reads `await` as it did (#3956). Each value depends on where the arrow
+  // functions end.
+  const header = 'const await = 8;\nconst a = 4, b = 2, c = 1, d = 0, x = "x", z = 3, f = (v) => v;\nconst async = (v) => "called " + v;\n';
+  const rows: ReadonlyArray<readonly [label: string, expression: string, print: string, expected: string]> = [
+    ["a regular expression in an async function's other branch", "async function () { return c ? c ? (): {} => c ? (): T => 1 : 2 : (await /[)]/) : c; }", "r().then((v) => console.log(v()()))", "1"],
+    // TypeScript takes `async(x)` for a call here, as `/ 2) : z /` would be a
+    // regular expression in an async arrow function's body.
+    ["a call of 'async' before a division", "c ? c ? async(x) : y => d ? (e): T => 1 : (await / 2) : z / 3", "console.log(r)", "called x"],
+    ["a division in the branch after a call of 'async'", "c ? d ? async(x) : y => d ? (e): T => 1 : (await / 2) : z / 3", "console.log(r())", "4"],
+    ["divisions in a return type and after it", "c ? d ? async(x) : y => d ? (e): { [await / 2]: 1 } => 1 : await / 2 : z / 3", "console.log(r())", "4"],
+    ["divisions in two other branches", "c ? d ? async(x) : y => c ? (): {} => a / 2 : (await / b) : x => [await / a]", "console.log(r()())", "2"],
+    ["a division in brackets in a return type", "d ? async(x) : y => d ? async(x) : y => d ? (x): { [[await / a]]: 1 } => a / 2 : d ? async(x) : y => b", "console.log(r()()())", "2"],
+    ["divisions in the body of a return-typed arrow function and after it", "d ? async(x) : y => c ? (x): { [(await / b)]: 1 } => c ? (x): T => f(await / 2) : await / a : (f(await / 2))", "console.log(r()()())", "4"],
+    ["a division in brackets behind '()'", "d ? (x) : y => d ? async(x) : y => c ? (): { [[await / a]]: 1 } => a : y", "console.log(r()()())", "4"],
+    ["divisions in a template and in brackets", "((x) => c ? d ? async(x) : y => c ? (): {} => [await / a] : `${await / 2}` : c ? (await / b) : (await / b))", "console.log(r()()()[0])", "2"],
+    ["a comparison with a key", "c ? (): {} => async () => f<{ [(await /]/)]: 1 } : f", "r()().then((v) => console.log(v))", "true"],
+    // The ':' after a call's arguments or an operand starts no return type.
+    ["a call before the ':'", "(p = c ? f(x) : y => c ? async(b) : x => a ? (b) : x => a : (await /]/) : (/]/)) => p", "console.log(r())", "x"],
+    ["a call of a group before the ':'", "(p = c ? (f)(x) : y => c ? async(b) : x => a ? (b) : x => a : (await /]/) : (/]/)) => p", "console.log(r())", "x"],
+    // A ':' that ends no arrow function's body after all goes on with it.
+    ["a nest of async arrow functions that more than one ':' ends", "(p = a ? (b) : async(x) => a ? async(b) : x => a ? async(b) : x => a ? async(b) : x => a ? (b) : async(x) => a ? async(b) : x => a ? async(b) : x => a ? async(b) : x => 1 : (await /]/) : (await /]/) : (await /]/)) => p", "console.log(r())", "2"],
+    // The body of the async arrow function ended at the first ':', and the
+    // conditional after it does not open it again.
+    ["a conditional after an async arrow function's body", "(p = d ? (): {} => async (q) => 1 : c ? await / 2 : 2) => p", "console.log(r())", "4"],
+    // TypeScript reads comparisons here too.
+    ["a key in a call's type arguments", "c ? (): {} => async () => f<{ [(await /]/)]: 1 }>(b) : f", "r()().then((v) => console.log(v))", "false"],
+  ];
+  const tmp = mkdtemp("goccia-guessed-returns-");
+  try {
+    for (const [label, expression, print, expected] of rows)
+      for (const name of ["case.js", "case.ts"])
+        for (const before of ["", "const q = () => new C < T > /2/g;\n"]) {
+          const file = join(tmp, name);
+          writeFileSync(file, `${header}${before}const r = ${expression};\n${print};\n`);
+          const { exitCode, json } = runLoaderJson("", ["--compat-function", file]);
+          if (exitCode !== 0 || normalizeLineEndings(json.output) !== `${expected}\n`)
+            throw new Error(`${label}, ${name}${before && ", after a list that compares"}: expected ${expected}, got ${JSON.stringify(json.output)}, ${JSON.stringify(json.error)}`);
+        }
   } finally {
     clean(tmp);
   }
