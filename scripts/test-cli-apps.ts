@@ -14345,6 +14345,7 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
           ].join("\n"),
         );
         const command = [resolve(TESTRUNNER), suite, "-P", "--allow-net=127.0.0.1", `--test-timeout=${testTimeoutMs}`, "--no-progress", `--output=${reportPath}`];
+        rmSync(reportPath, { force: true });
         const tests = Bun.spawn(command, { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
         const [suiteStdout, suiteStderr] = await Promise.all([new Response(tests.stdout).text(), new Response(tests.stderr).text()]);
         await tests.exited;
