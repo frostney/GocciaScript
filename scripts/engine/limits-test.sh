@@ -217,9 +217,9 @@ early_stop() {
   # not one of the timed runs: under GOCCIA_PHASES the lexer reads the clock at each token
   got=$(GOCCIA_PHASES=1 timeout 120 "$ENGINE" "$file" 2> "$D/phases"); rc=$?
   load=$(sed -n 's/^phases ms: load \([0-9][0-9]*\) .*/\1/p' "$D/phases")
-  case "$got ${load:-none}" in
-    ran*[0-9]) ;;
-    *) echo "FAIL $name-unlimited: exit $rc, output: $got $(tail -5 "$D/phases") (want ran ... and a load time)"; fails=$((fails + 1)); return ;;
+  case "$rc $got ${load:-none}" in
+    "0 ran"*[0-9]) ;;
+    *) echo "FAIL $name-unlimited: exit $rc, output: $got $(tail -5 "$D/phases") (want exit 0, ran ... and a load time)"; fails=$((fails + 1)); return ;;
   esac
   for attempt in 1 2 3; do
     whole=$(( $(median3 "$(run_ms "$file")" "$(run_ms "$file")" "$(run_ms "$file")") - START_MS - load ))
