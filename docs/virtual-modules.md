@@ -169,6 +169,28 @@ as the same limit in its code ends it, and a nested run's `failureKind` is
 Each file of a run has an engine of its own, so its set-up runs again under
 fresh limits.
 
+## Requests at the Top Level
+
+A module that the host loads before the entry (a JavaScript or TypeScript
+manifest, a `--globals` module, a `host-environment` module) can await a
+`fetch()` at its top level, as a module that a script imports can:
+
+```javascript
+const response = await fetch("https://cdn.example/app.js");
+export default { "app:remote": { content: await response.text() } };
+```
+
+The load waits for the response under the `net` capability and
+[limits](#limits) that hold for the step. A globals module or manifest that a
+config file names runs without the web APIs, so it has no `fetch`.
+
+Nothing else that comes later is waited for, such as a timer, an
+`Atomics.waitAsync` wait, or a request that an earlier globals module or
+[step](running-in-steps.md) made. A module still waiting when none of its
+requests is left fails to load with `did not finish evaluating`, as does a
+manifest that a host function loads during a run and that awaits a request
+([ADR 0424](adr/0424-a-module-the-host-loads-first-waits-for-its-network-requests.md)).
+
 ## Resolution and Collisions
 
 Configured names are canonical module addresses. Relative imports inside a

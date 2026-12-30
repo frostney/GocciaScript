@@ -722,6 +722,9 @@ function MakeEvalClosure(T: PFuncTemplate; Desc: TValue; var Clo: TValue): Boole
 function RunScript(T: PFuncTemplate): Boolean;
 function RunScriptRes(T: PFuncTemplate; var Res: TValue): Boolean;   { Res: the completion value }
 function MakeScriptClosure(T: PFuncTemplate; var Clo: TValue): Boolean;
+{ releases the compiled code of T, eval code or a script compiled at run time whose one run has returned, which
+  nothing runs again; T runs in the interpreter if it is ever entered again }
+procedure ReleaseScriptCode(T: PFuncTemplate);
 
 { helpers for natives (all may allocate and run JS) }
 function CallValue(F, This: TValue; Args: PValue; Argc: Integer; var Res: TValue): Boolean;
@@ -14682,6 +14685,8 @@ begin
   end;
   JitCodeMappings := nil;
   JitCodeMappingCount := 0;
+  if JitSpareCode.Address <> nil then Fpmunmap(JitSpareCode.Address, JitSpareCode.Size);
+  JitSpareCode.Address := nil;
   { the thread's next engine looks for itself: the memory or the place this one missed may be there again }
   JitPlaceTried := False;
   JitNoPlace := False;
@@ -15062,6 +15067,46 @@ end;
 begin
   T^.JitTable := nil;
   T^.Opt := nil;
+end;
+{$ENDIF}
+
+{ Eval code runs once, so nothing enters its code after the run returns: without this, each eval kept a mapping until
+  the engine ended. The mapping stays sealed as the engine's spare, which the next eval's code takes (JitPublish)
+  without a new mapping; the larger of two spares is kept. Code with an optimized region installed (a direct eval in
+  a function is an arrow, which the optimizing tier may take) keeps its mappings until the engine ends: they are more
+  than the baseline's }
+procedure ReleaseScriptCode(T: PFuncTemplate);
+{$IFDEF GOCCIA_JIT}
+var I, Last: Integer; Code, Start: PtrUInt; Mapping: TJitCodeMapping;
+begin
+  if (T = nil) or (T^.JitState <> 1) then Exit;
+  if (T^.Opt <> nil) and (POptInfo(T^.Opt)^.Table <> nil) then Exit;
+  Code := PtrUInt(T^.Jit);
+  for I := Min(JitCodeMappingCount, Length(JitCodeMappings)) - 1 downto 0 do
+  begin
+    Mapping := JitCodeMappings[I];
+    Start := PtrUInt(Mapping.Address);
+    if (Code < Start) or (Code - Start >= Mapping.Size) then Continue;
+    FreeTemplateJitState(T);
+    T^.Jit := nil; T^.JitCall := nil; T^.JitEnter := nil; T^.JitResume := nil;
+    T^.JitCallKind := 0;   { the call stub's sign of JitState 1 }
+    T^.JitState := 2;
+    Last := JitCodeMappingCount - 1;
+    JitCodeMappings[I] := JitCodeMappings[Last];
+    JitCodeMappingCount := Last;
+    Mapping.Size := (Mapping.Size + JIT_PAGE - 1) and not PtrUInt(JIT_PAGE - 1);
+    if JitSpareCode.Address = nil then JitSpareCode := Mapping
+    else if Mapping.Size > JitSpareCode.Size then
+    begin
+      Fpmunmap(JitSpareCode.Address, JitSpareCode.Size);
+      JitSpareCode := Mapping;
+    end
+    else Fpmunmap(Mapping.Address, Mapping.Size);
+    Exit;
+  end;
+end;
+{$ELSE}
+begin
 end;
 {$ENDIF}
 

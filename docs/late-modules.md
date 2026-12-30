@@ -155,7 +155,7 @@ The time a host takes to answer counts against no limit while `RunPending` waits
 
 ### Where Nothing Can Wait
 
-A globals module, a [host environment](host-environment.md) module, a manifest and any other module the host loads to set the engine up run to their end at once, as does a load that starts inside a host callback, such as a provider that itself runs an import. There a module that comes later is an error: `The module 'app:/greeting.js' comes later, and nothing can wait for it here`. The callback may still answer with the module at once.
+A globals module, a [host environment](host-environment.md) module, a manifest and any other module the host loads to set the engine up run to their end before the entry, and a load that starts inside a host callback, such as a provider that itself runs an import, runs to its end in the callback. The first group can wait [for a request](virtual-modules.md#requests-at-the-top-level), but neither can wait for a module, so one that comes later is an error: `The module 'app:/greeting.js' comes later, and nothing can wait for it here`. The callback may still answer with the module at once.
 
 ## A Callback for Every Name
 
