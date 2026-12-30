@@ -11993,6 +11993,21 @@ test("beside a failure", ({ skip }) => { Promise.resolve().then(() => skip()); P
 describe("beforeAll", () => { beforeAll(() => kept.skip()); afterAll(() => {}); test("skipped with it", () => { throw new Error("no"); }); });
 describe("afterAll", () => { afterAll(() => kept.skip()); test("passes", () => {}); });
 `), 1, [2, 0, 6, 1], ["Uncaught exception outside a test: Error: a real one"]);
+    // Nor does an error lose or gain that mark at a memory refusal, which counts in the same flags of its error how
+    // many refusals ago it was (#3965): however many follow, a refusal nobody caught fails the file and a skip does not.
+    for (const after of [0, 1, 2, 3]) {
+      check(`a skip and a refusal, ${after} refusals later`, run("refusals.test.js", `
+const keep = Array.from({ length: 40 }, () => new ArrayBuffer(262144));
+const refusal = () => { try { return new Uint8Array(12000000); } catch (error) { return error; } };
+const errors = [];
+test("skips", ({ skip }) => { try { skip(); } catch (error) { errors.push(error); throw error; } });
+test("refused", () => {
+  errors.push(refusal());
+  for (const _ of Array(${after})) expect(refusal()).toBeInstanceOf(RangeError);
+  for (const error of errors) Promise.reject(error);
+});
+`, ["--max-memory=16777216"]), 1, [0, 1, 1, 0], ["Test \"refused\": unhandled promise rejection: RangeError: Array buffer allocation of 12000000 bytes exceeds the memory limit of 16777216 bytes"]);
+    }
     // nor after the last test: a promise or a job that takes any number of turns, what the file's afterAll left in a
     // timeout or interval; a real error after it still fails the file
     const turns = (count: number) => `
