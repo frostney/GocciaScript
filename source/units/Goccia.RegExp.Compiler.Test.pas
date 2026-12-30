@@ -22,6 +22,7 @@ type
     procedure TestWorkspaceLimitRefusesALongClass;
     procedure TestRepeatedMembersTakeNoMemory;
     procedure TestRangesAreSortedAndMerged;
+    procedure TestStringSetOperationsCountTheirSteps;
     procedure TestWorkspaceLimitCountsBackwardTerms;
     procedure TestQuantifierLimitIsItsOwnKind;
   public
@@ -51,6 +52,22 @@ begin
   PeakWorkspace := 0;
   CompileRegExp(APattern, AFlags, @RecordWorkspace);
   Result := PeakWorkspace;
+end;
+
+var
+  StepCount: Integer;
+
+procedure RecordStep;
+begin
+  Inc(StepCount);
+end;
+
+{ how often compiling APattern looks at the caller's limits }
+function StepsOf(const APattern, AFlags: string): Integer;
+begin
+  StepCount := 0;
+  CompileRegExp(APattern, AFlags, nil, @RecordStep);
+  Result := StepCount;
 end;
 
 { ACount characters from AFirst on that do not touch }
@@ -94,6 +111,8 @@ begin
     TestRepeatedMembersTakeNoMemory);
   Test('character ranges are sorted and merged in place',
     TestRangesAreSortedAndMerged);
+  Test('a set operation on strings counts its steps, and few',
+    TestStringSetOperationsCountTheirSteps);
   Test('the workspace limit includes copied lookbehind terms',
     TestWorkspaceLimitCountsBackwardTerms);
   Test('a repetition count past the limit is its own kind, whatever the pattern says',
@@ -161,6 +180,45 @@ begin
   Expect<Boolean>(WorkspaceOf('[' + Repeated + ']', '') <=
     WorkspaceOf('[' + Members + ']', '') +
     4 * COUNT * SizeOf(TRegExpCharRange)).ToBe(True);
+end;
+
+procedure TRegExpCompilerTests.TestStringSetOperationsCountTheirSteps;
+
+  // \q{...} of ACount strings of two characters, the last one first
+  function Strings(const ACount: Integer; const AEnd: string): string;
+  var
+    I: Integer;
+  begin
+    Result := '\q{';
+    for I := ACount - 1 downto 0 do
+      Result := Result + Char($4E00 + I) + AEnd + '|';
+    Result := Result + 'zz}';
+  end;
+
+  procedure ExpectSteps(const AOperator: string);
+  const
+    COUNT = 1000;
+    LARGE_COUNT = 16000;
+  var
+    Joined, Small, Large: Integer;
+  begin
+    Joined := StepsOf('[' + Strings(LARGE_COUNT, 'a') +
+      Strings(LARGE_COUNT, 'b') + ']', 'v');
+    Small := StepsOf('[' + Strings(COUNT, 'a') + AOperator +
+      Strings(COUNT, 'b') + ']', 'v');
+    Large := StepsOf('[' + Strings(LARGE_COUNT, 'a') + AOperator +
+      Strings(LARGE_COUNT, 'b') + ']', 'v');
+    { each string is gone over at least once more than in a union }
+    Expect<Boolean>(Large >= Joined + 2 * LARGE_COUNT div REGEXP_STEP_WORK)
+      .ToBe(True);
+    { 16 times the strings: 16 times the steps of a linear pass, about 22 of a
+      sort, 256 of a comparison of each with each }
+    Expect<Boolean>(Large <= 40 * (Small + 1)).ToBe(True);
+  end;
+
+begin
+  ExpectSteps('--');
+  ExpectSteps('&&');
 end;
 
 procedure TRegExpCompilerTests.TestRangesAreSortedAndMerged;

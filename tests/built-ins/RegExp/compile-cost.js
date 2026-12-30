@@ -81,6 +81,20 @@ const subtractionChain = (n) =>
 const nestedSubtraction = (depth, n, removed) =>
   "[".repeat(depth) + scatteredClass(n) + `--${removed}]`.repeat(depth);
 
+// A \q{…} of n strings of two characters in an order that sorting has to undo,
+// each ending in one of the given characters; an operator between two of them;
+// and n operators on one, each with a string of its own (#3875).
+const stringDisjunction = (n, end) =>
+  `\\q{${Array.from({ length: n }, (_, i) =>
+    String.fromCodePoint(0x4e00 + 2 * ((i * 7919) % n)) + end,
+  ).join("|")}}`;
+const stringOperation = (operator, end) => (n) =>
+  `[${stringDisjunction(n, "a")}${operator}${stringDisjunction(n, end)}]`;
+const stringOperationChain = (operator, operand) => (n) =>
+  `[${stringDisjunction(n, "a")}${Array.from({ length: n }, (_, i) =>
+    `${operator}\\q{${operand(i)}}`,
+  ).join("")}]`;
+
 // Pair the large and small patterns inside each round, alternating which runs
 // first, and take the median of the per-round ratios (#2979). Timing all rounds
 // of one size before the other lets load that shifts between the two stretches
@@ -625,6 +639,23 @@ describe.runIf(typeof Goccia !== "undefined")("compile cost of a character class
 
   test("10,000 subtractions from a class of 10,000 cost at most about 3 times the linear growth over 1,000", () => {
     expect(growth(subtractionChain, 1000, 10000, fresh, "v")).toBeLessThan(30);
+  });
+
+  test.each([
+    ["subtractions of strings that are not there", stringOperation("--", "b")],
+    ["subtractions of every string", stringOperation("--", "a")],
+    ["intersections with no string in common", stringOperation("&&", "b")],
+    ["intersections with the same strings", stringOperation("&&", "a")],
+    [
+      "strings with a chain of as many subtractions",
+      stringOperationChain("--", (i) => String.fromCodePoint(0x4e00 + 2 * i) + "a"),
+    ],
+    [
+      "strings with a chain of as many intersections",
+      stringOperationChain("&&", () => "\u4e00a"),
+    ],
+  ])("10,000 %s cost at most about 3 times the linear growth over 1,000", (_, make) => {
+    expect(growth(make, 1000, 10000, fresh, "v")).toBeLessThan(30);
   });
 
   test("500 nested subtractions of a character before a class of 4,000 cost less than 3 times those of one after it", () => {
