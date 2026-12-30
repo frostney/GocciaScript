@@ -3795,7 +3795,7 @@ begin
       PopRoots(1);
       PushRoot(Completion);
       { the Script's top level has run, or never will, and nothing enters it again: its compiled code goes (ADR 0430).
-        A Script that waits on its imports keeps it until RunWaiting runs it }
+        A Script that waits on its imports has not run yet; RunWaiting releases its code after its run }
       if not Waits then ReleaseScriptCode(T);
       if Steps then Result.Ok := RunReadyCallbacks(Result.Ok)
       else Result.Ok := Result.Ok and RunToEnd(FailedKey, FailedFile);

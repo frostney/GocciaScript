@@ -92,7 +92,7 @@ The engine builds for every target GocciaScript ships: Linux and macOS on x86-64
 i386. Only Linux x86-64 has the JIT (`GOCCIA_JIT` in `Goccia.Checks.inc`): it emits code for the System V calling convention
 and names its thread's variables by their distance ([ADR 0399](../adr/0399-every-thread-compiles-its-own-code.md)). Each JIT publication is written to a private writable mapping and sealed
 read-execute before use. An engine frees its own compiled code when it ends, and a thread's last engine the stubs they share.
-The code of eval code and of a Script's top level, which run once, is released when the eval returns or the Script's top level ends, and the next code that fits reuses its mapping (`ReleaseScriptCode`).
+The code of eval code and of a Script's top level that `TGocciaEngine` runs, which run once, is released when the eval returns or the Script's top level ends, and the next code that fits reuses its mapping (`ReleaseScriptCode`).
 See [ADR 0194](../adr/0194-jit-code-mappings-are-sealed-read-execute.md) and [ADR 0430](../adr/0430-eval-code-is-released-when-the-eval-returns.md).
 The other targets run the interpreter. With `FPC_TARGET_CPU` and
 `FPC_TARGET_OS` naming another platform, the snapshot comes from a program built for the host
