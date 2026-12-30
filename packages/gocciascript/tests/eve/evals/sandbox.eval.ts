@@ -55,6 +55,9 @@ console.log(batch.filter((row) => row.amount > mean * 2).map((row) => row.id).jo
         bash(
           `goccia -e '${FS} fs.writeFileSync("big", "x".repeat(11 * 2 ** 20));'; goccia -e '${FS} console.log(fs.readFileSync("big", "utf8").length);'; rm big`,
         ),
+        bash(
+          `goccia -e 'import { list } from "app:orders"; console.log(await shout("good morning"), list());'`,
+        ),
         ["glob", { pattern: "**/*.txt" }],
         ["grep", { pattern: "t-2", outputMode: "content" }],
       ]),
@@ -79,6 +82,7 @@ console.log(batch.filter((row) => row.amount > mean * 2).map((row) => row.id).jo
       site1,
       curl,
       big,
+      shouted,
       glob,
       grep,
     ] = text;
@@ -104,6 +108,7 @@ console.log(batch.filter((row) => row.amount > mean * 2).map((row) => row.id).jo
     t.check(curl, includes("site answers /curl"));
     t.check(curl, includes("network rules refuse example.com"));
     t.check(big, includes(String(11 * 2 ** 20)));
+    t.check(shouted, includes("GOOD MORNING [ 'order 7' ]"));
     t.check(glob, includes("/workspace/found.txt"));
     t.check(grep, includes("batch.json"));
 

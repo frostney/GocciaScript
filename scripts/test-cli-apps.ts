@@ -13363,7 +13363,7 @@ await section("BenchmarkRunner: file, stdin, JSON output, profiles and the micro
       );
       if (proc.exitCode !== 0) throw new Error(`Default-jobs benchmark exit ${proc.exitCode}: ${proc.stderr.toString()}`);
       const json = JSON.parse(readFileSync(multiBenchOut, "utf-8"));
-      // ADR 0240: files measured side by side share the processors and the JIT
+      // ADR 0240: files measured side by side share the processors
       if (json.workers.used !== 1 || json.jobCount !== 1)
         throw new Error(`Benchmark default should run one file at a time, got workers ${JSON.stringify(json.workers)}, jobCount ${json.jobCount}`);
       if (json.totalBenchmarks !== 2) throw new Error(`Default-jobs benchmark totalBenchmarks should be 2, got ${json.totalBenchmarks}`);
@@ -16290,6 +16290,68 @@ await section("Runner sandbox mode: deterministic nested engines use stable dist
         throw new Error(
           `Sandbox mode deterministic run ${run + 1} expected ${expected}, got ${output}${proc.stderr.toString()}`,
         );
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+// #3920: the profile fixes the default locale, in a nested run too, and leaves it the machine's without it. ICU reads
+// LC_ALL everywhere but on Windows, where the machine's locale is a setting of the user's.
+await section("Loader: --deterministic makes en-US the default locale...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const script = [
+      "[new Intl.NumberFormat().resolvedOptions().locale, (1234.5).toLocaleString(), 1234n.toLocaleString(),",
+      '  new Date(0).toLocaleDateString(undefined, { timeZone: "UTC" }), "I".toLocaleLowerCase(),',
+      '  [1234.5].toLocaleString(), (1234.5).toLocaleString("de-DE")].join(" ")',
+    ].join("\n");
+    const tree = writeSandboxTree(tmp, {
+      "/main.js": 'import { runScript } from "goccia";\nconsole.log(runScript("/report.js").result);\n',
+      "/report.js": script,
+    });
+    const file = join(tree, "report.js");
+    const configDir = join(tmp, "configured");
+    mkdirSync(configDir);
+    writeFileSync(join(configDir, "goccia.json"), JSON.stringify({ deterministic: true }));
+    writeFileSync(join(configDir, "report.js"), script);
+    const report = (locale: string, args: string[]) => {
+      const proc = spawnSync([RUNNER, ...args], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, LC_ALL: locale },
+      });
+      if (proc.exitCode !== 0) throw new Error(`${args.join(" ")} exited ${proc.exitCode}: ${proc.stderr.toString()}`);
+      // after the lines about the run that --print writes
+      return proc.stdout.toString().trim().split(/\r?\n/).at(-1) ?? "";
+    };
+    const sandboxed = ["--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"];
+    const plain = report("tr_TR.UTF-8", ["--print", file]);
+    if (process.platform !== "win32" && !plain.startsWith("tr-TR 1.234,5 1.234 "))
+      throw new Error(`a run without the profile should keep the machine's locale, got ${plain}`);
+    const expected = "en-US 1,234.5 1,234 1/1/1970 i 1,234.5 1.234,5";
+    for (const locale of ["tr_TR.UTF-8", "de_DE.UTF-8", "C"])
+      for (const args of [
+        ["--deterministic", "--print", file],
+        ["--print", join(configDir, "report.js")],
+        ["--deterministic", ...sandboxed],
+      ]) {
+        const output = report(locale, args);
+        if (output !== expected)
+          throw new Error(`${args.join(" ")} under ${locale} should print ${expected}, got ${output}`);
+      }
+    if (process.platform !== "win32" && !report("tr_TR.UTF-8", sandboxed).startsWith("tr-TR "))
+      throw new Error("a nested run without the profile should keep the machine's locale");
+    // ICU has no German of Zimbabwe, so only a machine set to it makes it a locale the engine has.
+    const named = join(tmp, "named.js");
+    writeFileSync(named, 'new Intl.NumberFormat("de-ZW").resolvedOptions().locale');
+    for (const [args, locale] of [
+      [["--print", named], "de-ZW"],
+      [["--deterministic", "--print", named], "de"],
+    ] as const) {
+      const output = report("de_ZW.UTF-8", [...args]);
+      if (process.platform !== "win32" && output !== locale)
+        throw new Error(`${args.join(" ")} on a machine set to de-ZW should resolve de-ZW to ${locale}, got ${output}`);
     }
   } finally {
     clean(tmp);
@@ -21106,6 +21168,51 @@ await section("Runner sandbox mode: without --print the last value is not copied
   }
 });
 
+await section("Runner sandbox mode: a runScript result is a copy that keeps what a value is...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const tree = writeSandboxTree(tmp, [
+      {
+        path: "/main.js",
+        text: [
+          'import { runScript } from "goccia";',
+          'const { ok, result: r } = runScript("/child.js");',
+          'const kind = (v) => v instanceof Object ? v.constructor.name : typeof v;',
+          'console.log(ok, r.map(kind).join());',
+          'console.log(r[0] === -(2n ** 70n), Object.is(r[1], -0), r[2] === undefined, r[3].getTime(), r[4].join(), String(r[5]), r[6] === "\\ud800");',
+          'console.log(Object.keys(r[7]).join(), Object.getPrototypeOf(r[7]) === Object.prototype, r[7].self, r[8], r[9]);',
+          'console.log(runScript("/promise.js").result, runScript("/deep.js").result.length);',
+          'const failed = runScript("/getter.js"); console.log(failed.ok, failed.result, failed.stderr.split("\\n")[0]);',
+        ].join("\n"),
+      },
+      {
+        path: "/child.js",
+        text: [
+          'const cycle = JSON.parse(\'{ "__proto__": 1 }\');',
+          "cycle.self = cycle;",
+          'Object.defineProperty(cycle, "hidden", { value: 1 });',
+          '[-(2n ** 70n), -0, undefined, new Date(5), new Uint8Array([0, 255, 7]), new RangeError("far"), "\\ud800", cycle, new Map(), () => 1];',
+        ].join("\n"),
+      },
+      { path: "/promise.js", text: "Promise.resolve([1]).then(([n]) => n + 1);" },
+      { path: "/deep.js", text: "Array.from({ length: 5000 }).reduce((inner) => [inner], []);" },
+      { path: "/getter.js", text: '({ get a() { throw new Error("from the getter"); } });' },
+    ]);
+    const proc = runSandboxCli(["--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"], { cwd: tmp });
+    const expected = [
+      "true bigint,number,undefined,Date,Uint8Array,RangeError,string,Object,undefined,undefined",
+      "true true true 5 0,255,7 RangeError: far true",
+      "__proto__,self true undefined undefined undefined",
+      "2 1",
+      "false null Error: from the getter",
+    ].join("\n");
+    if (proc.exitCode !== 0 || proc.stdout.trim() !== expected)
+      throw new Error(`A runScript result should be a copy of the child's value, got (exit ${proc.exitCode}):\n${proc.stdout}${proc.stderr}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner sandbox mode: --diff prints JSON with metadata, or unified...", async () => {
   const tmp = makeNativeTmp();
   try {
@@ -21880,15 +21987,18 @@ await section("Runner: --hide-paths shows diagnostic files relative to the confi
     if (hidden.exitCode === 0) throw new Error(`The run should fail on boom(): ${hidden.out}`);
     expectIn(hidden.out, "    at stack (src/lib.mjs:1:28)", "an imported module's frame");
     expectIn(hidden.out, "    at <module> (main.mjs:3:13)", "the entry's frame");
-    // An error that ends the run outside the engine, here from writing the source map
+    // An error that writing the source map meets first is the run's own report, on a thread of its own too (#3913)
     writeFileSync(join(proj, "tags.jsx"), "const element = <a></b>;\n");
-    for (const output of [[], ["--output=compact-json"]]) {
-      const failed = run([join(proj, "tags.jsx"), "--hide-paths", "--source-map", ...output], proj);
-      if (failed.exitCode === 0) throw new Error(`The source map should fail: ${failed.out}`);
-      // On a thread of its own, where other systems run the script, the error loses its file (#3913).
-      if (process.platform === "darwin") expectIn(failed.out, "tags.jsx", `the file of a source map's error ${output}`);
-      expectNoDirectory(failed.out, proj, `a source map's error ${output}`);
+    const tags = join(proj, "tags.jsx");
+    for (const files of [[tags], [tags, tags]]) {
+      const failed = run([...files, "--hide-paths", "--source-map"], proj);
+      if (failed.exitCode !== 1) throw new Error(`The wrong tag should fail the run: ${failed.out}`);
+      expectIn(failed.out, "  --> tags.jsx:1:24\n   1 | const element = <a></b>;", `a wrong tag with --source-map, ${files.length} file(s)`);
+      expectNoDirectory(failed.out, proj, `a wrong tag with --source-map, ${files.length} file(s)`);
     }
+    const failedJson = run([tags, "--hide-paths", "--source-map", "--output=compact-json"], proj);
+    expectIn(failedJson.out, '"line":1,"column":24,"fileName":"tags.jsx"', "a wrong tag with --source-map in JSON");
+    expectNoDirectory(failedJson.out, proj, "a wrong tag with --source-map in JSON");
     expectIn(hidden.out, "    at where (<external>/other.mjs:1:28)", "a module outside the root");
     expectIn(hidden.out, "  --> src/lib.mjs:4:9", "the uncaught error's location");
     expectIn(hidden.out, "   4 |   throw new Error(\"boom\");", "the code frame still reads the real file");
@@ -22251,6 +22361,9 @@ await section("Runner: --hide-paths resolves per file: the command line, then th
     expectIn(nestedOn, "  --> sub/throws.mjs:1:7", "a nested config's true, relative to the root config's directory");
     expectIn(nestedOn, `${sep}sub${sep}goccia.json declares a "sandbox" section`,
       "the nested config's warning follows the root config");
+    writeFileSync(join(proj, "sub", "tags.jsx"), "const element = <a></b>;\n");
+    const nestedMap = spawn(RUNNER, ["--config=goccia.json", join(proj, "sub", "tags.jsx"), "--source-map"]);
+    expectIn(nestedMap, "  --> sub/tags.jsx:1:24", "a nested config's true for an error writing the source map meets");
     const topOff = spawn(RUNNER, ["--config=goccia.json", join(proj, "throws.mjs")]);
     expectIn(topOff, `${sep}throws.mjs:1:7`, "the root config's false for its own file");
     expectPath(topOff, "the root config's false for its own file");
@@ -25251,8 +25364,8 @@ await section("Memory budget: a native loop that fills a list stays within the l
 // optional chain and destructuring with one (with a rest element too), `in`, hasOwnProperty,
 // Object.hasOwn, propertyIsEnumerable, Object.getOwnPropertyDescriptor,
 // Reflect.get, has, getOwnPropertyDescriptor and deleteProperty, delete,
-// super[k], and [[Get]] of an array, a string, a function, a Map and an object with no
-// prototype; and import.meta.resolve, whose module registry is read by key.
+// super[k], in an arrow function too, and [[Get]] of an array, a string, a function, a Map
+// and an object with no prototype; and import.meta.resolve, whose module registry is read by key.
 // The same key read 40 times read all 40 on main too. A negative integer key
 // is no array index either: 1,000,000 different ones are read under 32 MiB,
 // given as numbers or as objects that convert to them, where main kept the
@@ -25277,6 +25390,7 @@ await section("Memory budget: a read of a key no object holds keeps nothing (#36
       ["Reflect.deleteProperty", "Reflect.deleteProperty(o, k);"],
       ["delete o[k]", "delete o[k];"],
       ["super[k]", "({ m(key) { return super[key]; } }).m(k);"],
+      ["super[k] in an arrow function", "({ m(key) { return (() => super[key])(); } }).m(k);"],
       ["an array's [[Get]]", "[][k];"],
       ["a string's [[Get]]", '"abc"[k];'],
       ["a function's [[Get]]", "Math.max[k];"],
@@ -26332,6 +26446,35 @@ await section("Runner: the idle wait for an Atomics.waitAsync timeout neither de
     "]);",
     "console.log('winner ' + winner + ' ' + (Date.now() - raceStart < 1000 ? 'prompt' : 'late'));",
   ].join("\n");
+  // A script that waits in short steps until its fetch is answered. The fetch
+  // starts after a first wait, so a reaction of the waits' own loop starts it.
+  const fetchInSteps = [
+    "const view = new Int32Array(new SharedArrayBuffer(4));",
+    "const wait = (ms) => Atomics.waitAsync(view, 0, 0, ms).value;",
+    "await wait(1);",
+    "let status = 'none';",
+    `fetch('${url}').then((response) => { status = response.status; });`,
+    "for (const _ of Array(1000).keys()) {",
+    "  if (status !== 'none') break;",
+    "  await wait(10);",
+    "}",
+    "console.log('answer ' + status);",
+  ].join("\n");
+  // Waiters that are notified at once do not sleep while a slow fetch is in
+  // flight.
+  const notified = [
+    "const view = new Int32Array(new SharedArrayBuffer(4));",
+    "await Atomics.waitAsync(view, 0, 0, 1).value;",
+    `const response = fetch('${url}slow');`,
+    "const notifyStart = Date.now();",
+    "for (const _ of Array(40).keys()) {",
+    "  const waited = Atomics.waitAsync(view, 0, 0, 20000).value;",
+    "  Atomics.notify(view, 0);",
+    "  await waited;",
+    "}",
+    "console.log('notified ' + (Date.now() - notifyStart < 1000 ? 'prompt' : 'late'));",
+    "console.log('answer ' + (await response).status);",
+  ].join("\n");
   // A nested run has no waiter of its own and ends without waiting out its
   // caller's.
   const nested = [
@@ -26344,11 +26487,14 @@ await section("Runner: the idle wait for an Atomics.waitAsync timeout neither de
     "console.log('child ok ' + child.ok);",
     "console.log('waiter ' + (await waited));",
   ].join("\n");
+  const tmp = makeTmp();
   const failures: string[] = [];
   try {
     for (const [name, files, expected] of [
       ["fetch during a waiter", { "/main.js": fetchFirst }, ["fetch prompt", "waiter timed-out on time"]],
       ["waiter during a slow fetch", { "/main.js": waiterFirst }, ["winner waiter prompt"]],
+      ["fetch between waiters", { "/main.js": fetchInSteps }, ["answer 200"]],
+      ["notified waiters during a slow fetch", { "/main.js": notified }, ["notified prompt", "answer 200"]],
       ["nested run during a waiter", { "/main.js": nested, "/child.js": "console.log('child ran');\n" }, ["child prompt", "child ok true", "waiter timed-out"]],
     ] as const) {
       const run = await runNestedFetchSandbox({ ...files }, []);
@@ -26359,8 +26505,19 @@ await section("Runner: the idle wait for an Atomics.waitAsync timeout neither de
       else if (JSON.stringify(lines) !== JSON.stringify(expected))
         failures.push(`${label}: should print ${JSON.stringify(expected)}, got ${JSON.stringify(lines)}`);
     }
+    // The test runner waits in loops of its own.
+    const suite = join(tmp, "steps.test.js");
+    writeFileSync(suite, `test("steps", async () => {\n${fetchInSteps}\nexpect(status).toBe(200);\n});\n`);
+    const command = [resolve(TESTRUNNER), suite, "-P", "--allow-net=127.0.0.1", "--no-progress"];
+    const tests = Bun.spawn(command, { stdout: "pipe", stderr: "pipe", timeout: 20_000 });
+    const [stdout, stderr] = await Promise.all([new Response(tests.stdout).text(), new Response(tests.stderr).text()]);
+    await tests.exited;
+    recordSpawned(command, tests, stdout, stderr);
+    if (tests.exitCode !== 0)
+      failures.push(`test runner, fetch between waiters: should exit 0, got ${tests.exitCode}:\n${stdout}${stderr}`);
   } finally {
     server.stop(true);
+    clean(tmp);
   }
   if (failures.length > 0)
     throw new Error(`${failures.length} case(s) failed:\n${failures.join("\n")}`);
@@ -26827,6 +26984,96 @@ await section("Runner sandbox mode: --timeout, --max-instructions and --max-memo
     ].join("\n");
     if (memory.stdout !== expectedMemory)
       throw new Error(`Sandbox mode --max-memory=64MiB should hold for a script and its nested runs, got:\n${memory.combined}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner and TestRunner: text that is kept until the run ends counts against --max-memory (#3837)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const limit = "--max-memory=32MiB";
+    // 200 lines of 1 MB; printed as they come they need no memory
+    const lines = 'const s = "x".repeat(1000000);\nfor (const n of Array(200).keys()) console.log(s);\n';
+    const file = join(tmp, "prints.js");
+    writeFileSync(file, lines);
+    const ceiling = 700 * 1024 * 1024;
+    const plain = await runWithPeakRss([resolve(RUNNER), file, limit]);
+    if (plain.exitCode !== 0 || plain.output.length < 200_000_000)
+      throw new Error(`printed text should count for nothing (exit ${plain.exitCode}, ${plain.output.length} characters)`);
+    assertPeakRssBelow(plain, "text printed as it comes under --max-memory=32MiB", 160 * 1024 * 1024);
+    const captured = await runWithPeakRss([resolve(RUNNER), file, "--output=json", limit]);
+    if (captured.exitCode === 0 || !refusedByMemoryLimit(captured.output))
+      throw new Error(`--output=json should keep text within ${limit} (exit ${captured.exitCode}): ${captured.output.slice(-600)}`);
+    assertPeakRssBelow(captured, "text that --output=json keeps under --max-memory=32MiB", ceiling);
+    // with --silent the report has none of it
+    for (const format of ["--output=json", "--output=compact-json"]) {
+      const silent = await runWithPeakRss([resolve(RUNNER), file, "--silent", format, limit]);
+      if (silent.exitCode !== 0 || silent.output.includes("xxxx"))
+        throw new Error(`--silent ${format} should keep no text (exit ${silent.exitCode}): ${silent.output.slice(-600)}`);
+      assertPeakRssBelow(silent, `text printed under --silent ${format}`, 160 * 1024 * 1024);
+    }
+    // a compact report keeps each line once, a full one twice, in "stdout" too: 4.5 million characters fit once
+    const some = join(tmp, "some.js");
+    writeFileSync(some, 'const s = "x".repeat(500000);\nfor (const n of Array(9).keys()) console.log(s);\n');
+    const [full, compact] = await Promise.all(["--output=json", "--output=compact-json"].map((format) =>
+      runWithPeakRss([resolve(RUNNER), some, format, "--max-memory=28MiB"])));
+    if (full.exitCode === 0 || !refusedByMemoryLimit(full.output) || compact.exitCode !== 0)
+      throw new Error(`a compact report should need less room (full exit ${full.exitCode}, compact exit ${compact.exitCode}): ${compact.output.slice(-600)}`);
+    const tree = writeSandboxTree(tmp, {
+      "/prints.js": lines,
+      "/main.js": 'import { runScript } from "goccia";\nconst r = runScript("/prints.js");\nconsole.log(r.failureKind, r.stdout.length > 1000000);\n',
+    }, "prints-tree");
+    for (const entry of ["/prints.js", "/main.js"]) {
+      const run = await runWithPeakRss([resolve(RUNNER), "--copy", `${tree}=/`, `--entry=${entry}`, limit]);
+      const nested = entry === "/main.js";
+      if (nested ? run.exitCode !== 0 || !run.output.includes("resource-limit true") : run.exitCode === 0 || !run.output.includes("memory limit exceeded"))
+        throw new Error(`the sandbox should keep the text of ${entry} within ${limit} (exit ${run.exitCode}): ${run.output.slice(-600)}`);
+      assertPeakRssBelow(run, `the text of ${entry} in a sandbox under --max-memory=32MiB`, ceiling);
+    }
+    // the test runner's JSON report has no printed text, so nothing is kept of it
+    const test = join(tmp, "prints.test.js");
+    writeFileSync(test, `test("prints", () => {\n${lines}});\n`);
+    for (const format of ["--output=json", "--output=compact-json"]) {
+      const report = await runWithPeakRss([resolve(TESTRUNNER), test, "--no-progress", format, limit]);
+      if (report.exitCode !== 0 || report.output.includes("xxxx"))
+        throw new Error(`a test report should leave out what the tests print (${format}, exit ${report.exitCode}): ${report.output.slice(-600)}`);
+      assertPeakRssBelow(report, `a test that prints, ${format} under --max-memory=32MiB`, 160 * 1024 * 1024);
+    }
+    const snapshots = join(tmp, "snapshots.test.js");
+    writeFileSync(snapshots, 'const s = "x".repeat(1000000);\nfor (const n of Array(200).keys()) test("t" + n, () => { expect(s + n).toMatchSnapshot(); });\n');
+    // hints alone, whose keys are kept too, and one inline snapshot that is written again and again: kept once
+    const hints = join(tmp, "hints.test.js");
+    writeFileSync(hints, 'test("hints", () => {\n  const s = "x".repeat(1000000);\n  for (const n of Array(200).keys()) expect(1).toMatchInlineSnapshot("1", s + n);\n});\n');
+    for (const [what, kept] of [["snapshots", snapshots], ["snapshot hints", hints]]) {
+      const written = await runWithPeakRss([resolve(TESTRUNNER), kept, "--no-progress", "--update-snapshots", limit]);
+      if (written.exitCode === 0 || !refusedByMemoryLimit(written.output))
+        throw new Error(`${what} should be kept within ${limit} (exit ${written.exitCode}): ${written.output.slice(-600)}`);
+      assertPeakRssBelow(written, `${what} kept under --max-memory=32MiB`, ceiling);
+    }
+    const again = join(tmp, "again.test.js");
+    writeFileSync(again, 'test("again", () => {\n  const s = "x".repeat(1000000);\n  for (const n of Array(100).keys()) expect(s).toMatchInlineSnapshot();\n});\n');
+    const once = await runWithPeakRss([resolve(TESTRUNNER), again, "--no-progress", "--update-snapshots", limit]);
+    if (once.exitCode !== 0) throw new Error(`one inline snapshot should be held once (exit ${once.exitCode}): ${once.output.slice(-600)}`);
+    // the test262 host's print: a refused line leaves its room free, and none of it is built past the limit
+    const probe = join(tmp, "print-probe.js");
+    writeFileSync(probe, [
+      'const s = "x".repeat(1000000);',
+      "const refused = (work) => { try { work(); return 'kept'; } catch (e) { return e.name; } };",
+      "const line = refused(() => print(...Array(200).fill(s)));",
+      "print(line, s);",
+      "const lines = refused(() => { for (const n of Array(200).keys()) print(s); });",
+      "throw new Error(line + ' ' + lines);",
+      "",
+    ].join("\n"));
+    const eval262 = [TEST262RUNNER, "--eval-host", limit];
+    const printed = spawnSync(eval262, { stdin: readFileSync(probe), stdout: "pipe", stderr: "pipe" });
+    if (!printed.stdout.toString().startsWith("RangeError xxxx") || !printed.stderr.toString().includes("Error: RangeError RangeError"))
+      throw new Error(`print should keep its text within ${limit} (exit ${printed.exitCode}): ${printed.stderr.toString().slice(-600)}`);
+    if (process.platform !== "win32") {
+      const measured = await runWithPeakRss(["sh", "-c", 'exec "$@" < "$0"', probe, ...eval262]);
+      assertPeakRssBelow(measured, "text that print keeps under --max-memory=32MiB", 260 * 1024 * 1024);
+    }
   } finally {
     clean(tmp);
   }

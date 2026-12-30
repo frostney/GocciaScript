@@ -335,6 +335,10 @@ imported: it runs as a Script
 [ADR 0223](adr/0223-an-imported-cjs-file-is-refused-as-commonjs.md), which
 amends ADR 0212.
 
+A CommonJS file that a test file replaces with
+[`vi.mock`](testing-api.md#vimock--what-is-supported) is not loaded, so an
+import of it gets the mock instead of this refusal, in a package too.
+
 A resolved file inside a package is classified before it is loaded:
 
 - `.mjs` and `.mts` are ES modules, and `.cjs` is CommonJS, both regardless of

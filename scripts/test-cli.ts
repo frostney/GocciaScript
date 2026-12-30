@@ -6,7 +6,7 @@
  * --compat-asi, --source-type, .mjs source-type inference, .cjs Script entries, imported .cjs refusals, --compat-var, --compat-loose-equality, --compat-non-strict-mode,
  * --compat-for-in-loop, --compat-while-loops, --compat-annex-b, --warning-unsupported-features,
  * --timeout, --max-instructions, --max-memory, --max-stack, --log,
- * example scripts.
+ * example scripts (test-examples.ts runs the ones in folders of their own).
  */
 
 import {
@@ -2481,6 +2481,22 @@ console.log("--timeout (native regex scan)...");
   if (json.error?.type !== "TimeoutError") throw new Error(`Expected TimeoutError, got ${json.error?.type}`);
 }
 
+console.log("--timeout (regex compile)...");
+{
+  // Each nested class goes over all 3,900 members once more, so the whole
+  // pattern takes about half a minute to compile. Only a compile that looks at
+  // the deadline as it goes ends with the TimeoutError in the 10 seconds the
+  // loader has here.
+  const compile = `
+const members = Array.from({ length: 3900 }, (_, i) => String.fromCodePoint(0x4e00 + 2 * i)).join("");
+const nested = "[".repeat(1000) + "[" + members + "]" + "--a]".repeat(1000);
+new RegExp(nested.repeat(1000), "v");
+`;
+  const { exitCode, json } = runLoaderJson(compile, ["--timeout=500"], { timeout: 10_000 });
+  if (exitCode !== 1) throw new Error(`Regex-compile timeout exit code should be 1, got ${exitCode}`);
+  if (json.error?.type !== "TimeoutError") throw new Error(`Expected TimeoutError, got ${json.error?.type}`);
+}
+
 // -- --timeout must escape promise boundaries (dynamic import) ------------------
 //
 // The deadline abort must not be convertible into a JS-catchable rejection:
@@ -2913,6 +2929,8 @@ console.log('buffer allocated', re.source.length);
     // padding exists. Each control keeps the input and the padding and leaves out
     // the RegExp operation (for the literal, a string literal of its source).
     const unrolled = "(?:a{1000}){2000}";
+    // 60,000 members, no two next to each other, are as many ranges
+    const longClass = `[${Array.from({ length: 60_000 }, (_, i) => String.fromCodePoint(0x10000 + 2 * i)).join("")}]`;
     const operations: Record<string, { input: string; operation: string; control: string }> = {
       compile: {
         input: `const source = ${JSON.stringify(unrolled)};`,
@@ -2923,6 +2941,11 @@ console.log('buffer allocated', re.source.length);
         input: "",
         operation: `console.log(/${unrolled}/.source.length);`,
         control: `console.log(${JSON.stringify(unrolled)}.length);`,
+      },
+      "compile of a long class": {
+        input: `const source = ${JSON.stringify(longClass)};`,
+        operation: 'console.log(new RegExp(source, "u").source.length);',
+        control: "console.log(source.length);",
       },
       match: {
         input: `const re = /^(a)*$/; const input = "a".repeat(${1024 * 1024});`,
@@ -7488,8 +7511,8 @@ console.log("Global injection (TestRunner)...");
 // -- Example scripts (Loader) ---------------------------------------------------
 
 console.log("Example scripts...");
-const stableExamples = [...new Bun.Glob("**/*.js").scanSync({ cwd: "examples" })]
-  .filter((path) => !path.split("/").some((segment) => segment.startsWith("_")))
+// The examples in folders of their own run in test-examples.ts.
+const stableExamples = [...new Bun.Glob("*.js").scanSync({ cwd: "examples" })]
   .sort()
   .map((path) => join("examples", path));
 await $`${RUNNER} ${stableExamples}`.quiet();

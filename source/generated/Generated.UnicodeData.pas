@@ -12,7 +12,7 @@ const
   GeneratedUnicodeDataVersion = '18.0.0';
   GeneratedUnicodeDataResourceName = 'GOCCIA_UCD';
   GeneratedUnicodeDataEntryCount = 1773;
-  GeneratedUnicodeDataBlobByteCount = 344084;
+  GeneratedUnicodeDataBlobByteCount = 343868;
 
 {$IFDEF LAKON}
 // Lakon (WASM/WASI) has no Windows-resource embedding; the same

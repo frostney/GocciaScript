@@ -1,0 +1,2 @@
+const goods = shirts * 19.95 * EUR;
+goods + 5 * USD;

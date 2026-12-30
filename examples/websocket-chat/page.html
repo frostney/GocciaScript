@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <title>Chat</title>
+  <style>body { font: 18px/1.6 sans-serif; max-width: 30rem; margin: 3rem auto }</style>
+  <form><input autofocus aria-label="Message" placeholder="Say something"></form>
+  <ul></ul>
+  <script>
+    const name = prompt("Your name?") || "Somebody";
+    const socket = new WebSocket(`ws://${location.host}/?name=${encodeURIComponent(name)}`);
+    socket.onmessage = ({ data }) => {
+      const line = document.createElement("li");
+      line.textContent = data;
+      document.querySelector("ul").append(line);
+    };
+    document.querySelector("form").onsubmit = (event) => {
+      event.preventDefault();
+      const [input] = event.target;
+      socket.send(input.value);
+      input.value = "";
+    };
+  </script>
+</html>

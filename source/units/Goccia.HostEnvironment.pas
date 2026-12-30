@@ -85,6 +85,7 @@ type
     const DeterministicEpochNanoseconds: Int64 = 0;
     const DeterministicMonotonicNanoseconds: Int64 = 0;
     const DeterministicTimeZone = 'UTC';
+    const DeterministicLocale = 'en-US';
     const DeterministicSeed: UInt64 = 0;
 
     constructor Create; overload;

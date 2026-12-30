@@ -452,6 +452,10 @@ type
   end;
   PHeapExternalCharge = ^THeapExternalCharge;
   EHeapExternalMemoryLimit = class(Exception);
+{ counts ABytes more that the host keeps because of the script, until the engine ends; False: past the memory limit }
+function HeapKeepForHost(ABytes: Int64): Boolean;
+{ ABytes of it were not kept after all }
+procedure HeapDropForHost(ABytes: Int64);
 function HeapChargedExternalBytes: Int64;
 const
   { what the native allocator adds to each block it hands out (FPC's heap manager: its size word, rounded up) }
@@ -882,7 +886,7 @@ procedure NativeGuardRestore(Old: PtrUInt); noinline;
   margin is smaller in the same proportion }
 function NativeStackShare(Bytes: PtrUInt): PtrUInt; noinline;
 
-{ ---- a host's environment: time zone and randomness ---- }
+{ ---- a host's environment: time zone, locale and randomness ---- }
 type
   { Math.random's next value in realm Realm (a host's seeded stream or provider); False with the provider's
     exception pending }
@@ -893,6 +897,8 @@ type
 threadvar
   { the zone Date, Intl and Temporal.Now take in place of TZ and the system's ('' for none) }
   TimeZoneOverride: UnicodeString;
+  { the default locale Intl and the toLocale methods take in place of the system's ('' for none) }
+  LocaleOverride: UnicodeString;
   { a host's Math.random (nil: the engine's own) }
   HostRandom: THostRandomFn;
   { a host's clocks (nil: the system's) }
@@ -2239,6 +2245,7 @@ end;
 
 threadvar
   EngineExternalBytes: Int64;
+  KeptForHost: THeapExternalCharge;
 
 function HeapChargedExternalBytes: Int64; noinline;
 var EngineBytes, Struct: Int64;
@@ -2420,6 +2427,16 @@ end;
 procedure THeapExternalCharge.Clear;
 begin
   Release(FBytes);
+end;
+
+function HeapKeepForHost(ABytes: Int64): Boolean;
+begin
+  Result := KeptForHost.TryGrow(ABytes);
+end;
+
+procedure HeapDropForHost(ABytes: Int64);
+begin
+  KeptForHost.Release(ABytes);
 end;
 
 procedure HeapExternalAdd(Delta: Int64);
@@ -5085,6 +5102,7 @@ begin
   TempRoots := nil; TempTop := 0;
   GCOldBytes := 0; GCOldBytesAtMajor := 0; GCPromotedBytes := 0; GCMinorCount := 0; GCMajorCount := 0;
   GCAllocatedBytes := 0; GCPeakBytes := 0;
+  KeptForHost.Clear;
   { the atoms, symbols and shapes charged were freed above }
   StructBytes := 0; PermBytes := 0; ChargeCheckAt := 0; ChargePending := False; FreshDict := nil;
 end;
@@ -5096,6 +5114,7 @@ procedure GocciaCoreThreadvarCleanup;
 begin
   CurProfile := Default(TLangProfile);
   TimeZoneOverride := '';
+  LocaleOverride := '';
   Pages := nil;
   GrayStack := nil;
   EphKeys := nil;

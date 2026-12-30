@@ -137,9 +137,11 @@ procedure DiscardWaitingImportsFrom(Mark: Int64);
 { the waiting imports as a list to put back once their jobs are dropped unrun: the caller roots it }
 function WaitingImportList: TValue;
 procedure PutBackWaitingImports(List: TValue);
-{ this thread's host module hook (nil: none) }
+{ this thread's host module hook (nil: none). StandInHook answers whether the module at a key takes the place of a file,
+  as a vi.mock does: an import of it loads it as one without a type does, whatever type the import names }
 procedure SetHostModuleHook(Hook: THostModuleHook; KeyHook: THostModuleKeyHook = nil;
-  NoSourceHook: THostModuleKeyHook = nil; SupportsFileFormats: Boolean = False);
+  NoSourceHook: THostModuleKeyHook = nil; SupportsFileFormats: Boolean = False;
+  StandInHook: THostModuleKeyHook = nil);
 { 16.2.1.10 HostGetImportMetaProperties / HostFinalizeImportMeta: the host fills a module's import.meta (made
   with a null prototype) once, given the module's address (a host file's canonical path, the base its relative
   imports resolve from) and its record's id (LoadRulesOf); nil leaves it empty }
@@ -508,7 +510,7 @@ end;
 
 threadvar
   HostModules: THostModuleHook;
-  HostModuleKey, HostModuleWithoutSource: THostModuleKeyHook;
+  HostModuleKey, HostModuleWithoutSource, HostModuleStandsIn: THostModuleKeyHook;
   HostFileFormats: Boolean;
   HostResolve: THostResolveHook;
   { pre-engine: the file source (SetFileReadHook: a sandbox, an embedder), which a host may set before its engine exists }
@@ -880,11 +882,12 @@ begin
 end;
 
 procedure SetHostModuleHook(Hook: THostModuleHook; KeyHook, NoSourceHook: THostModuleKeyHook;
-  SupportsFileFormats: Boolean);
+  SupportsFileFormats: Boolean; StandInHook: THostModuleKeyHook);
 begin
   HostModules := Hook;
   HostModuleKey := KeyHook;
   HostModuleWithoutSource := NoSourceHook;
+  HostModuleStandsIn := StandInHook;
   HostFileFormats := SupportsFileFormats;
 end;
 
@@ -924,7 +927,8 @@ begin
 end;
 
 threadvar
-  { ResolvingTypedImport: ResolveRequest sets it while it resolves a request with an import type }
+  { ResolvingTypedImport: the request being resolved has an import type (ResolveRequest). The host may resolve another
+    one meanwhile, which has its own answer }
   TypedImportRequest: Boolean;
 
 { a resolution failure travels as its key: #0 and the message (LoadModule throws it) }
@@ -1133,9 +1137,15 @@ begin
   if (Src <> '') and (Src[1] = #$FEFF) then Delete(Src, 1, 1);
 end;
 
+{ whether AType is an import type the engine loads (LoadTypedModule) }
+function IsModuleType(const AType: UnicodeString): Boolean;
+begin
+  Result := (AType = 'json') or (AType = 'text') or (AType = 'bytes');
+end;
+
 { a request key (ModuleRequestKey) resolved against its referrer: its specifier as written, with its import type }
 function ResolveRequest(const Req, Referrer: UnicodeString): TModuleAddress;
-var Spec, AType: UnicodeString;
+var Spec, AType: UnicodeString; Outer: Boolean; StandsIn: THostModuleKeyHook;
 begin
   { a key ModuleRequestParts cannot read, which neither a compile nor a verified bytecode file gives, is taken as a
     specifier with no type }
@@ -1150,12 +1160,18 @@ begin
     Result.Path := Spec;
     Exit;
   end;
-  if AType = '' then Exit(ResolvePath(Spec, Referrer));
-  TypedImportRequest := True;
+  Outer := TypedImportRequest;
+  TypedImportRequest := AType <> '';
   try
     Result := ResolvePath(Spec, Referrer);
   finally
-    TypedImportRequest := False;
+    TypedImportRequest := Outer;
+  end;
+  { a type the engine does not load is refused whatever the module is }
+  if Result.VirtualKey and IsModuleType(AType) then
+  begin
+    StandsIn := HostModuleStandsIn;
+    if Assigned(StandsIn) and StandsIn(Result.Path) then Exit;
   end;
   Result.ModuleType := AType;
 end;
@@ -1489,7 +1505,7 @@ function LoadTypedModule(const Address: TModuleAddress; var M: TModRec): Boolean
 var K: Integer; AType, Src: UnicodeString; B: RawByteString; V, Tbl: TValue; Encoded: TBytes;
 begin
   AType := Address.ModuleType;
-  if (AType <> 'json') and (AType <> 'text') and (AType <> 'bytes') then
+  if not IsModuleType(AType) then
     Exit(ThrowTypeError('Unsupported module type ''' + AType + ''''));
   { a host's virtual module (an address, not a path) reinterprets the source it stores }
   if Address.VirtualKey then

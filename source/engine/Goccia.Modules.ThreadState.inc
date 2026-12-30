@@ -32,6 +32,7 @@ ThreadStateAdd(ResolveErrorV, SizeOf(ResolveErrorV), 'Goccia.Modules.ResolveErro
 ThreadStateAdd(HostModules, SizeOf(HostModules), 'Goccia.Modules.HostModules');
 ThreadStateAdd(HostModuleKey, SizeOf(HostModuleKey), 'Goccia.Modules.HostModuleKey');
 ThreadStateAdd(HostModuleWithoutSource, SizeOf(HostModuleWithoutSource), 'Goccia.Modules.HostModuleWithoutSource');
+ThreadStateAdd(HostModuleStandsIn, SizeOf(HostModuleStandsIn), 'Goccia.Modules.HostModuleStandsIn');
 ThreadStateAdd(HostFileFormats, SizeOf(HostFileFormats), 'Goccia.Modules.HostFileFormats');
 ThreadStateAdd(HostResolve, SizeOf(HostResolve), 'Goccia.Modules.HostResolve');
 ThreadStateAddContext(FileRead, SizeOf(FileRead), 'Goccia.Modules.FileRead');
