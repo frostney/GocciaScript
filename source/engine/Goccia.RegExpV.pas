@@ -122,6 +122,7 @@ begin
       on E: EHeapExternalMemoryLimit do raise;
       { the step's stop is not the pattern's error }
       on E: ECompileStopped do raise;
+      on E: ENativeWorkStopped do raise;
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
@@ -157,13 +158,16 @@ begin
   end;
 end;
 
+{ a pattern compiled while a script runs: the run's limits looked at as it goes, charging no instruction units, as for
+  any built-in that reads a whole string }
 function GetCompiled(const Pattern, Flags: UnicodeString; var C: PCompiled): Boolean;
 var Msg: UnicodeString;
 begin
   try
-    Result := TryCompile(Pattern, Flags, C, Msg);
+    Result := TryCompile(Pattern, Flags, C, Msg, @CheckNativeLimits);
   except
     on EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
+    on ENativeWorkStopped do Exit(False);
   end;
   if not Result then ThrowError('SyntaxError', Msg);
 end;

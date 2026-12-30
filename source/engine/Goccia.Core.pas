@@ -452,6 +452,10 @@ type
   end;
   PHeapExternalCharge = ^THeapExternalCharge;
   EHeapExternalMemoryLimit = class(Exception);
+{ counts ABytes more that the host keeps because of the script, until the engine ends; False: past the memory limit }
+function HeapKeepForHost(ABytes: Int64): Boolean;
+{ ABytes of it were not kept after all }
+procedure HeapDropForHost(ABytes: Int64);
 function HeapChargedExternalBytes: Int64;
 const
   { what the native allocator adds to each block it hands out (FPC's heap manager: its size word, rounded up) }
@@ -2242,6 +2246,7 @@ end;
 
 threadvar
   EngineExternalBytes: Int64;
+  KeptForHost: THeapExternalCharge;
 
 function HeapChargedExternalBytes: Int64; noinline;
 var EngineBytes, Struct: Int64;
@@ -2423,6 +2428,16 @@ end;
 procedure THeapExternalCharge.Clear;
 begin
   Release(FBytes);
+end;
+
+function HeapKeepForHost(ABytes: Int64): Boolean;
+begin
+  Result := KeptForHost.TryGrow(ABytes);
+end;
+
+procedure HeapDropForHost(ABytes: Int64);
+begin
+  KeptForHost.Release(ABytes);
 end;
 
 procedure HeapExternalAdd(Delta: Int64);
@@ -5088,6 +5103,7 @@ begin
   TempRoots := nil; TempTop := 0;
   GCOldBytes := 0; GCOldBytesAtMajor := 0; GCPromotedBytes := 0; GCMinorCount := 0; GCMajorCount := 0;
   GCAllocatedBytes := 0; GCPeakBytes := 0;
+  KeptForHost.Clear;
   { the atoms, symbols and shapes charged were freed above }
   StructBytes := 0; PermBytes := 0; ChargeCheckAt := 0; ChargePending := False; FreshDict := nil;
 end;

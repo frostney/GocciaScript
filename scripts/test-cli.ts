@@ -37,7 +37,7 @@ import {
   BENCHRUNNER,
 } from "./test-cli/binaries";
 import { canCapMemory, containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
-import { expectGrowsLinearly, readTimedRounds } from "./test-cli/growth";
+import { expectGrowsLinearly, GROWTH_FACTOR, GROWTH_ROUNDS, readTimedRounds } from "./test-cli/growth";
 import { assertPeakRssBelow, formatMib, type PeakRssRun, runWithPeakRss } from "./test-cli/rss";
 import { mkdtemp, clean } from "./test-cli/tmpdir";
 import { verifyModuleIdentity, verifyReloadedModuleRecord } from "./test-cli/module-identity";
@@ -2256,6 +2256,94 @@ console.log("BigInt texts, nested joins and formatToParts (time that follows the
   }
 }
 
+console.log("Classes of many private names (time that follows the count)...");
+{
+  // A class's private names were each checked against every name declared
+  // before them: by the parser's early-error check, the compiler's own, the
+  // compiler's list of the class's private keys and its match of each field
+  // with its element, so a class of n private names took time in n squared
+  // (test262's start-unicode-*-class tests declare some 8,000 in one class and
+  // took up to 8 s). Each module holds one class, imported once, so that each
+  // run compiles it. On x86-64 Linux the fixed engine gave 1.0 to 1.7 for
+  // fields, methods and getter and setter pairs, and the walks gave 6.9 or more.
+  const tmp = mkdtemp("goccia-private-names-");
+  try {
+    const mods = join(tmp, "mods");
+    mkdirSync(mods);
+    const small = 500;
+    const shapes: Record<string, (i: number) => string> = {
+      fields: (i) => `#p${i};`,
+      methods: (i) => `#m${i}() {}`,
+      "getter and setter pairs": (i) => `get #a${i}() { return 1; } set #a${i}(v) {}`,
+    };
+    for (const [shape, element] of Object.entries(shapes)) {
+      const files: Record<number, string[]> = {};
+      // the warm-up and GROWTH_FACTOR imports a round of the smaller size, one a round of the larger
+      for (const [size, copies] of [[small, 1 + GROWTH_ROUNDS * GROWTH_FACTOR], [small * GROWTH_FACTOR, GROWTH_ROUNDS]]) {
+        const text = `export class C {\n  ${Array.from({ length: size }, (_, i) => element(i)).join("\n  ")}\n}\n`;
+        files[size] = Array.from({ length: copies }, (_, copy) => {
+          const file = `${shape.replaceAll(" ", "-")}-${size}-${copy}.js`;
+          writeFileSync(join(mods, file), text);
+          return `./mods/${file}`;
+        });
+      }
+      expectGrowsLinearly(`a class of private ${shape}`, tmp, {
+        source: `const files = ${JSON.stringify(files)};
+const prepare = (size) => ({ files: files[size], next: 0 });
+const work = async (input) => {
+  const ns = await import(input.files[input.next]);
+  input.next = input.next + 1;
+  if (typeof new ns.C() !== "object") throw new Error("the class should construct");
+};`,
+        unit: "names",
+        run: "import",
+        runs: "imports",
+        args: [`--allow-read=${tmp}`],
+        async: true,
+      }, small, { bound: 3.4, timeout: 300_000 });
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+{
+  // The pre-parser, which only an unrestricted profile runs (test262's host
+  // has one, GocciaRunner's restricted default does not), checked each private
+  // name against the class's earlier ones too. That scan only compares atoms,
+  // so it outweighs compiling the class only from tens of thousands of names:
+  // on x86-64 Linux the fixed engine gave 1.3 here, and the scan 4.8.
+  const tmp = mkdtemp("goccia-private-names-preparse-");
+  try {
+    const mods = join(tmp, "mods");
+    mkdirSync(mods);
+    const small = 8000;
+    const files: Record<number, string[]> = {};
+    for (const [size, copies] of [[small, 1 + GROWTH_ROUNDS * GROWTH_FACTOR], [small * GROWTH_FACTOR, GROWTH_ROUNDS]]) {
+      const text = `export class C {\n  ${Array.from({ length: size }, (_, i) => `#p${i};`).join("\n  ")}\n}\n`;
+      files[size] = Array.from({ length: copies }, (_, copy) => {
+        const file = `fields-${size}-${copy}.js`;
+        writeFileSync(join(mods, file), text);
+        return `./mods/${file}`;
+      });
+    }
+    expectGrowsLinearly("a class of private fields on the test262 host", tmp, {
+      source: `const files = ${JSON.stringify(files)};
+const prepare = (size) => ({ files: files[size], next: 0 });
+const work = async (input) => {
+  const ns = await import(input.files[input.next]);
+  input.next = input.next + 1;
+  if (typeof new ns.C() !== "object") throw new Error("the class should construct");
+};`,
+      unit: "names",
+      run: "import",
+      runs: "imports",
+      async: true,
+    }, small, { bound: 2.5, timeout: 300_000, test262Host: true });
+  } finally {
+    clean(tmp);
+  }
+}
+
 console.log("Intl.DateTimeFormat keeps its formatter open between calls...");
 {
   // A format opened an ICU formatter and closed it again on every call:
@@ -2390,6 +2478,22 @@ console.log("--timeout (native regex scan)...");
 {
   const { exitCode, json } = runLoaderJson(regexTimeoutScan, ["--timeout=50"], { timeout: 10_000 });
   if (exitCode !== 1) throw new Error(`Regex-scan timeout exit code should be 1, got ${exitCode}`);
+  if (json.error?.type !== "TimeoutError") throw new Error(`Expected TimeoutError, got ${json.error?.type}`);
+}
+
+console.log("--timeout (regex compile)...");
+{
+  // Each nested class goes over all 3,900 members once more, so the whole
+  // pattern takes about half a minute to compile. Only a compile that looks at
+  // the deadline as it goes ends with the TimeoutError in the 10 seconds the
+  // loader has here.
+  const compile = `
+const members = Array.from({ length: 3900 }, (_, i) => String.fromCodePoint(0x4e00 + 2 * i)).join("");
+const nested = "[".repeat(1000) + "[" + members + "]" + "--a]".repeat(1000);
+new RegExp(nested.repeat(1000), "v");
+`;
+  const { exitCode, json } = runLoaderJson(compile, ["--timeout=500"], { timeout: 10_000 });
+  if (exitCode !== 1) throw new Error(`Regex-compile timeout exit code should be 1, got ${exitCode}`);
   if (json.error?.type !== "TimeoutError") throw new Error(`Expected TimeoutError, got ${json.error?.type}`);
 }
 
@@ -2825,6 +2929,8 @@ console.log('buffer allocated', re.source.length);
     // padding exists. Each control keeps the input and the padding and leaves out
     // the RegExp operation (for the literal, a string literal of its source).
     const unrolled = "(?:a{1000}){2000}";
+    // 60,000 members, no two next to each other, are as many ranges
+    const longClass = `[${Array.from({ length: 60_000 }, (_, i) => String.fromCodePoint(0x10000 + 2 * i)).join("")}]`;
     const operations: Record<string, { input: string; operation: string; control: string }> = {
       compile: {
         input: `const source = ${JSON.stringify(unrolled)};`,
@@ -2835,6 +2941,11 @@ console.log('buffer allocated', re.source.length);
         input: "",
         operation: `console.log(/${unrolled}/.source.length);`,
         control: `console.log(${JSON.stringify(unrolled)}.length);`,
+      },
+      "compile of a long class": {
+        input: `const source = ${JSON.stringify(longClass)};`,
+        operation: 'console.log(new RegExp(source, "u").source.length);',
+        control: "console.log(source.length);",
       },
       match: {
         input: `const re = /^(a)*$/; const input = "a".repeat(${1024 * 1024});`,

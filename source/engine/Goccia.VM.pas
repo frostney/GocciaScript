@@ -778,6 +778,8 @@ function ThrowTypeError(const Msg: UnicodeString): Boolean;
   counted at 128 code units. False with the limit's RangeError pending when they do not fit. Collects }
 function ReserveErrorText(MsgLen: Int64; Extra: Int64 = 0; NameLen: Int64 = 0): Boolean;
 function MakeError(Proto: TValue; const Msg: UnicodeString): TValue;
+{ the prototype of the engine error Kind names, or Error's: read from the realm's intrinsics, which are roots }
+function ErrorProtoOfKind(const Kind: UnicodeString): TValue;
 { gives the error E (just made) its stack property when the profile wants stack traces; otherwise (the
   conformance host) only its provenance, the site it was made at. Reserved, for an error the script makes (its
   constructor), whose stack is as long as the message it gave: the stack's text is reserved first, and when it does
@@ -2353,6 +2355,8 @@ end;
   search, the regex matcher it runs) charged to the run's limits, as PollInstructionUnits charges the engine's own }
 function ChargeNativeWork(const AUnits: QWord): Boolean;
 begin
+  { a charge counts towards the look at the clock of a run without a timer thread, no charge does not }
+  if AUnits = 0 then PollLimitTimer;
   Result := PollInstructionUnits(AUnits);
 end;
 
@@ -5296,7 +5300,6 @@ begin
     ThrowMemoryLimit;
 end;
 
-{ the prototype of the engine error Kind names, read from the realm's intrinsics, which are roots }
 function ErrorProtoOfKind(const Kind: UnicodeString): TValue;
 begin
   if Kind = 'TypeError' then Result := TypeErrorProto
@@ -10843,12 +10846,12 @@ begin
   {$POP}
 end;
 
-procedure XReportBadUps(J, GcBefore, Reg, Base: Integer; Tpl: PFuncTemplate); noinline;
+procedure XReportBadUps(J, GcBefore, Base: Integer; Tpl: PFuncTemplate); noinline;
 begin
   {$PUSH}{$I-}   { the finding is written with I/O checks off: a failed write cannot raise }
   BeginEngineCheckReport;
   WriteLn(ErrOutput, 'opClosure: ups went bad at J=', J, ' gc before ', GcBefore, ' after ', GCMinorCount,
-    ' StackTop ', StackTop, ' reg ', Reg, ' base ', Base, ' maxregs ', Tpl^.MaxRegs, ' frames ', FrameTop,
+    ' StackTop ', StackTop, ' temp root ', TempTop - 1, ' base ', Base, ' maxregs ', Tpl^.MaxRegs, ' frames ', FrameTop,
     ' fn ', DescribeTemplate(Tpl));
   {$POP}
 end;
@@ -11292,7 +11295,8 @@ begin
   Result := Int32(L);
 end;
 
-{ FastLoop's opClosure (as Execute's): the closure of the running frame's child template Idx in R[A] }
+{ opClosure, in every tier: the closure of the running frame's child template Idx in R[A], which holds its old value
+  until the closure is made (Goccia.GCLive.inc's last writes) }
 procedure XFastClosure(Fr: PFrame; R: PValue; A: NativeInt; Idx: Integer); noinline;
 var T: PFuncTemplate; NP, J, NP2: Integer; Ups: PValueArray; V: TValue; O: PObj; Shape: PShape;
 begin
@@ -11346,20 +11350,21 @@ begin
   begin
     Ups := NewValueArray(NP);
     Ups^.Len := NP;
-    R[A] := MkPtr(Ups);   { keep it rooted while upvalues allocate }
+    PushRoot(MkPtr(Ups));   { while upvalues allocate }
     for J := 0 to NP - 1 do
     begin
       NP2 := GCMinorCount;
       if T^.Upvals[J].FromParentLocal then V := FindOrOpenUpval(Fr^.Base + T^.Upvals[J].Index)
       else V := PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[T^.Upvals[J].Index];
-      if GCVerify and not NurseryCellOK(R[A]) then
+      if GCVerify and not NurseryCellOK(RootAt(TempTop - 1)) then
       begin
-        XReportBadUps(J, NP2, Fr^.Base + A, Fr^.Base, Fr^.Tpl);
+        XReportBadUps(J, NP2, Fr^.Base, Fr^.Tpl);
         StopOnEngineCheck('captured register');
       end;
-      ValueArrayStore(PValueArray(PtrOf(R[A])), J, V);
+      ValueArrayStore(PValueArray(PtrOf(RootAt(TempTop - 1))), J, V);
     end;
-    O := NewClosure(T, R[A]);
+    O := NewClosure(T, RootAt(TempTop - 1));
+    PopRoots(1);
   end
   else
     O := NewClosure(T, VUndefined);
@@ -12842,7 +12847,13 @@ LReload:
         begin
           VA := R[(I shr 24) and $FFFF];
           if IsNumber(VA) then R[A] := VA
-          else if IsBigInt(VA) and (TOp(I and $FF) = opToNumeric) then R[A] := VA
+          else if TOp(I and $FF) = opToNumeric then
+          begin
+            { 7.1.3 ToNumeric: a BigInt stays one, also the one an object converts to }
+            Fr^.PC := PC;
+            if not ToNumericV(VA, V) then goto LThrow;
+            R[A] := V;
+          end
           else
           begin
             Fr^.PC := PC;
@@ -13583,33 +13594,7 @@ LReload:
           end;
         end;
 
-      opClosure:
-        begin
-          T := Tpl^.Children[I shr 40];
-          NP := Length(T^.Upvals);
-          if NP > 0 then
-          begin
-            Ups := NewValueArray(NP);
-            Ups^.Len := NP;
-            R[A] := MkPtr(Ups);   { keep it rooted while upvalues allocate }
-            for J := 0 to NP - 1 do
-            begin
-              NP2 := GCMinorCount;
-              if T^.Upvals[J].FromParentLocal then V := FindOrOpenUpval(Fr^.Base + T^.Upvals[J].Index)
-              else V := PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[T^.Upvals[J].Index];
-              if GCVerify and not NurseryCellOK(R[A]) then
-              begin
-                XReportBadUps(J, NP2, Fr^.Base + A, Fr^.Base, Tpl);
-                StopOnEngineCheck('captured register');
-              end;
-              ValueArrayStore(PValueArray(PtrOf(R[A])), J, V);
-            end;
-            O := NewClosure(T, R[A]);
-          end
-          else
-            O := NewClosure(T, VUndefined);
-          R[A] := MkPtr(O);
-        end;
+      opClosure: XFastClosure(Fr, R, A, I shr 40);
       opClassSetup:
         begin
           Fr^.PC := PC;
