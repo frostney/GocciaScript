@@ -35,13 +35,13 @@ Read-only first, one approval checkpoint, then apply, then hand off:
 
 ### 1. Preflight
 - Apply `git-workflow`'s clean-worktree and fresh-base preflight; stop if it fails.
-- `build.pas` retries a target once from a clean unit directory when FPC reports stale compiled state, so a build failure that survives that retry is a source failure; do not clean pre-emptively after a merge, branch switch, or generated-resource change (see `docs/contributing/tooling.md` § Stale FPC Build Artifacts).
+- A build never needs cleaning after a merge, branch switch, or generated-resource change (see `docs/contributing/tooling.md` § Stale FPC Build Artifacts).
 
 ### 2. Verify green — the DEFINITION_OF_DONE gate (reused, not restated)
 ```bash
-./build.pas testrunner
+lwpt build testrunner
 ./build/GocciaTestRunner -P tests
-./format.pas --check
+lwpt format --check
 ```
 When the website is in scope, also run its configured checks: `cd website` then `bun test`, the Biome lint, and `tsc --noEmit` (see `website/package.json` scripts). **Read `website/AGENTS.md` first — this is _not_ the Next.js you know; consult `node_modules/next/dist/docs/` before any website edit.** A red gate is a hard blocker → stop.
 
@@ -61,10 +61,12 @@ bun scripts/check-doc-length.ts
 Then the **two-layer currency check** nothing else covers — stale numbers and misleading prose across **both** `docs/*.md` **and** the website's `.ts/.tsx` copy (the structural checks above are markdown-only):
 
 **Layer 1 — deterministic candidate sweep.** Grep all docs and website source for hand-maintained quantitative/framing claims: percentages, `test262`, MB sizes, ES-year, `TOML`/`YAML` versions, and subset-framing words (`subset`, `only a`, `partial`). Produce a `file:line` candidate list. Marketing copy is **duplicated** across these — check them together so a claim doesn't get fixed in one and left stale in another:
-- `website/src/components/landing.tsx`
+- `website/src/lib/home.ts`
+- `website/src/lib/home-figures.ts`
+- `website/src/lib/positioning.ts`
+- `website/src/lib/check-runs.ts`
 - `website/src/lib/site-markdown.ts`
 - `website/src/lib/agent-discovery.ts`
-- `website/src/lib/landing-data.ts`
 
 **Layer 2 — verify each candidate against the source of truth.** Fan out to subagents when the surface is large. Check every numeric, factual, and characterization claim against:
 - the **code** (does the feature exist? is the flag spelled right, e.g. `--compat-asi`?),

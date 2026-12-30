@@ -31,4 +31,12 @@ describe.runIf(isIntl)("Intl constructor supportedLocalesOf", () => {
       expect(result[0]).toBe("de-u-co-phonebk");
     }
   });
+
+  test("finds ICU's language and regional locales, and no other language", () => {
+    if (!hasFullICU) return;
+    const requested = ["en", "ar-EG", "zh-Hant-TW", "es-419", "xx", "xx-DE"];
+    for (const constructor of constructors) {
+      expect(constructor.supportedLocalesOf(requested)).toEqual(["en", "ar-EG", "zh-Hant-TW", "es-419"]);
+    }
+  });
 });

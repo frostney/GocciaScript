@@ -1,9 +1,11 @@
 unit Goccia.Engine;
-{ One engine per thread.
+{ An engine's set-up and end, on the thread that runs it.
 
   Every piece of engine state (heap, atoms, shapes, stacks, builtins, the job
   queue) is a threadvar, so a thread that calls EngineInit has an engine of
   its own and shares nothing with the others: values never cross threads.
+  EngineInit is for a thread that has none; TGocciaEngine (Goccia.Embed) gives
+  a thread several, by swapping the threadvars (Goccia.EngineSwitch).
   With FPC's native ELF TLS (the -dtls_threadvars toolchain) a threadvar costs
   about what a global does: single-thread runs execute 0-0.7% more
   instructions than with globals. }
@@ -15,7 +17,6 @@ interface
 
 uses
   Classes,
-  Math,
   SysUtils,
 
   Goccia.Core,
@@ -32,7 +33,7 @@ var
   {$ELSE}
   EngineNurseryBytes: SizeInt = 8 * 1024 * 1024;
   {$ENDIF}
-{ builds this thread's engine: heap, VM, builtins and the JS preludes; NurseryBytes 0 EngineNurseryBytes }
+{ builds this thread's engine, which must have none: heap, VM, builtins and the JS preludes; NurseryBytes 0 EngineNurseryBytes }
 procedure EngineInit(ANurseryBytes: SizeInt = 0);
 { a realm's intrinsics and global object (the builtins' Init procedures, after HeapInit and VMInit) }
 procedure InitIntrinsics;
@@ -42,13 +43,14 @@ procedure EngineDone;
   masks, the stacks and stack guard, the JIT's state, the engine's lazy set-up number and the time origin; EngineAttachedVars lists the threadvars it
   sets, which an engine image leaves out }
 procedure EngineAttachClone;
-{ the deterministic profile's clocks and time zone for this thread's engine, and performance's time origin under them
-  (Goccia.HostEnvironment) }
+{ the deterministic profile's clocks, time zone and default locale for this thread's engine, and performance's time
+  origin under them (Goccia.HostEnvironment) }
 procedure UseDeterministicClocks;
 function EngineAttachedVars: TArray<Pointer>;
-{ parses, compiles and runs Source as a script, then the microtasks it queued; Err gets an uncaught error's
-  message }
-function EngineRunScript(const ASource, AFileName: UnicodeString; var AErr: UnicodeString): Boolean;
+{ parses, compiles and runs Source as a script, then the microtasks and async waits it left; Err gets an uncaught
+  error's message. AAwaitsNotify as in RunHostLoop: another thread may notify the waits (test262's agents). }
+function EngineRunScript(const ASource, AFileName: UnicodeString; var AErr: UnicodeString;
+  AAwaitsNotify: Boolean = False): Boolean;
 
 implementation
 
@@ -62,7 +64,10 @@ uses
   Goccia.Builtins5,
   Goccia.Date,
   Goccia.Disposal,
+  Goccia.EngineFault,
+  Goccia.EngineSwitch,
   Goccia.Eval,
+  Goccia.FloatingPoint,
   Goccia.HostEnvironment,
   Goccia.Intl,
   Goccia.IterHelpers,
@@ -76,6 +81,7 @@ uses
   Goccia.ShadowRealm,
   Goccia.Shared,
   Goccia.Temporal,
+  Goccia.Temporal.Calendar,
   Goccia.ThreadState,
   Goccia.Typed,
   Goccia.TypedArrays,
@@ -83,23 +89,27 @@ uses
 
 procedure EngineInit(ANurseryBytes: SizeInt);
 begin
+  { (one that TGocciaEngine is making is current already, and one that is saved would come back over this one) }
+  if ThreadHasEngine or ((EnginesOnThread > 0) and (CurrentEngine = nil)) then
+    raise Exception.Create('This thread has an engine: end it, or make both with TGocciaEngine');
   { a clone that follows this engine on the thread clears what its teardown leaves (Goccia.Clone) }
   MarkThreadHadEngine;
   { JS arithmetic produces NaN and Infinity instead of trapping; the masks are per thread, and a new thread
     starts with the exceptions enabled }
-  SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
+  MaskFloatingPointExceptions;
   if ANurseryBytes <= 0 then ANurseryBytes := EngineNurseryBytes;
   HeapInit(ANurseryBytes);
   VMInit;
   InitIntrinsics;
   { performance's time origin: the system's clocks (a host that mocks or provides them takes it again) }
   HostClock := nil;
+  ClockAheadNs := 0;
   TimeOriginInit;
 end;
 
 procedure EngineAttachClone;
 begin
-  SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
+  MaskFloatingPointExceptions;
   HeapAttachClone;
   VMAttachClone;
   LazyAttachClone;
@@ -110,6 +120,7 @@ procedure UseDeterministicClocks;
 begin
   HostClock := TGocciaHostEnvironment.DeterministicTime;
   TimeZoneOverride := TGocciaHostEnvironment.DeterministicTimeZone;
+  LocaleOverride := TGocciaHostEnvironment.DeterministicLocale;
   TimeOriginInit;
 end;
 
@@ -119,33 +130,45 @@ begin
 end;
 
 procedure InitIntrinsics;
-var WasBlocked, WasInitializing: Boolean;
+var WasBlocked, WasInitializing: Boolean; Refusals: Int64;
 begin
+  Refusals := MemoryRefusalCount;
   WasBlocked := BeginJitSetup;
   WasInitializing := IntrinsicsInit;
   IntrinsicsInit := True;
   try
-    InitBuiltins;
-    InitBuiltins2;
-    InitRegExp;
-    InitEval;
-    InitPromise;
-    InitBuiltins3;
-    InitBuiltins4;
-    InitAtomics;
-    InitObjModel;
-    InitArrayProto;
-    InitIterHelpers;
-    InitTypedArrays;
-    InitDisposal;
-    InitModules;
-    InitBuiltins5;
-    InitTemporal;
-    InitJSON;
-    InitDate;
-    InitIntl;
-    InitShadowRealm;
-    RecordTypedArrayGuard;
+    try
+      InitBuiltins;
+      InitBuiltins2;
+      InitRegExp;
+      InitEval;
+      InitPromise;
+      InitBuiltins3;
+      InitBuiltins4;
+      InitAtomics;
+      InitObjModel;
+      InitArrayProto;
+      InitIterHelpers;
+      InitTypedArrays;
+      InitDisposal;
+      InitModules;
+      InitBuiltins5;
+      InitTemporal;
+      InitJSON;
+      InitDate;
+      InitIntl;
+      InitShadowRealm;
+      RecordTypedArrayGuard;
+    except
+      on E: Exception do
+      begin
+        { a prelude the memory limit refused ends its installer with a plain Exception: the limit is smaller than the
+          set-up, which the host reports as a spent limit (EMemoryLimitSetup) }
+        if (HeapCeiling > 0) and (MemoryRefusalCount <> Refusals) and not IsEngineFault(E) then
+          raise EMemoryLimitSetup.Create(UTF8Encode(SetupMemoryLimitMessage));
+        raise;
+      end;
+    end;
   finally
     IntrinsicsInit := WasInitializing;
     EndJitSetup(WasBlocked);
@@ -157,6 +180,10 @@ begin
     one into a local before an allocation went on with a forwarding cell (`iterator.next is not a function`). A
     --gc-stress run collected during set-up and so never saw it; with this every run starts as one did. }
   CollectMinor;
+  { a refusal the set-up's last steps met, still waiting for a back edge or call, would reach the host's first call
+    or the script's first line: it is the set-up's too }
+  if (HeapCeiling > 0) and (MemoryRefusalCount <> Refusals) and MemoryRefusalOutstanding then
+    raise EMemoryLimitSetup.Create(UTF8Encode(SetupMemoryLimitMessage));
 end;
 
 procedure EngineDone;
@@ -171,14 +198,16 @@ begin
   FreeAllTemplates;
   FreeLazySources;
   RegExpDone;
+  FreeLunisolarCaches;
 end;
 
-function EngineRunScript(const ASource, AFileName: UnicodeString; var AErr: UnicodeString): Boolean;
+function EngineRunScript(const ASource, AFileName: UnicodeString; var AErr: UnicodeString;
+  AAwaitsNotify: Boolean): Boolean;
 var T: PFuncTemplate; S: TValue;
 begin
   AErr := '';
   if not ParseAndCompile(ASource, AFileName, False, T, AErr, 1) then Exit(False);
-  Result := RunScript(T) and RunMicrotasks and RunHostLoop;
+  Result := RunScript(T) and RunMicrotasks and RunHostLoop(AAwaitsNotify);
   if not Result then
   begin
     if ToStringV(Pending, S) and IsString(S) then AErr := StrToUnicode(StrOf(S)) else AErr := 'uncaught exception';

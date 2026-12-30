@@ -4,6 +4,7 @@ program Goccia.Builtins.Testing.Snapshots.Test;
 
 uses
   Classes,
+  SysUtils,
 
   TestingPascalLibrary,
 
@@ -12,12 +13,18 @@ uses
 type
   TSnapshotStateTests = class(TTestSuite)
   private
+    { how often the state asked for room, and which time it is refused, 0 for never }
+    class var FHeldCalls, FRefuseAt: Integer;
+    class procedure CountHold(const ABytes: Int64); static;
     procedure TestLocalRunCreatesMissingSnapshot;
     procedure TestNoUpdateFailsMissingSnapshot;
     procedure TestNoUpdateFailsStaleSnapshot;
     procedure TestUpdateReplacesStaleAndRemovesObsolete;
     procedure TestSnapshotFileRoundTripsEscapedContent;
-    procedure TestPropertyMismatchDoesNotWriteSnapshot;
+    procedure TestCheckedKeyCountsAndKeepsItsSnapshot;
+    procedure TestCheckedKeyWritesNoSnapshotFile;
+    procedure TestKeptTextIsHeldBeforeItIsStored;
+    procedure TestRefusedHoldKeepsUncheckedSnapshots;
     procedure TestInlineSnapshotQueuesSourceEdit;
     procedure TestExistingInlineSnapshotWorksWithoutPersistentSource;
     procedure TestMissingInlineSnapshotRejectsStdin;
@@ -49,8 +56,14 @@ begin
     TestUpdateReplacesStaleAndRemovesObsolete);
   Test('Snapshot files round-trip escaped template content',
     TestSnapshotFileRoundTripsEscapedContent);
-  Test('Property mismatch does not write a snapshot',
-    TestPropertyMismatchDoesNotWriteSnapshot);
+  Test('A checked key counts and keeps its snapshot',
+    TestCheckedKeyCountsAndKeepsItsSnapshot);
+  Test('A checked key writes no snapshot file',
+    TestCheckedKeyWritesNoSnapshotFile);
+  Test('What the state keeps is held before it is stored, and once',
+    TestKeptTextIsHeldBeforeItIsStored);
+  Test('A refused hold keeps the snapshots that were not checked',
+    TestRefusedHoldKeepsUncheckedSnapshots);
   Test('Inline snapshot queues a source edit',
     TestInlineSnapshotQueuesSourceEdit);
   Test('Existing inline snapshot works without persistent source',
@@ -96,7 +109,7 @@ begin
   State := TGocciaSnapshotState.Create(HostRef, sumNone);
   try
     Expect<Boolean>(State.MatchExternal('crlf', '', #10 + 'value' + #10,
-      True, Failure)).ToBe(True);
+      Failure)).ToBe(True);
   finally
     State.Free;
     HostRef := nil;
@@ -138,8 +151,7 @@ begin
     '/* unterminated');
   State := TGocciaSnapshotState.Create(HostRef, sumNone);
   try
-    Expect<Boolean>(State.MatchExternal('valid', '', 'old', True,
-      Failure)).ToBe(False);
+    Expect<Boolean>(State.MatchExternal('valid', '', 'old', Failure)).ToBe(False);
     Expect<Boolean>(Pos('is missing', Failure) > 0).ToBe(True);
   finally
     State.Free;
@@ -162,9 +174,8 @@ begin
   try
     Expect<Boolean>(State.MatchExternal(
       'key 99999999999999999999999999999999999999999999999999', '',
-      'large', True, Failure)).ToBe(True);
-    Expect<Boolean>(State.MatchExternal('key 2', '', 'small', True,
-      Failure)).ToBe(True);
+      'large', Failure)).ToBe(True);
+    Expect<Boolean>(State.MatchExternal('key 2', '', 'small', Failure)).ToBe(True);
     State.Finish(Errors);
     Expect<Integer>(Errors.Count).ToBe(0);
     Expect<Boolean>(Pos('key 2', Host.SnapshotContent) < Pos(
@@ -190,10 +201,8 @@ begin
   State := TGocciaSnapshotState.Create(HostRef, sumNew);
   Errors := TStringList.Create;
   try
-    Expect<Boolean>(State.MatchExternal('t -', '', 'dash', True,
-      Failure)).ToBe(True);
-    Expect<Boolean>(State.MatchExternal('t .', '', 'dot', True,
-      Failure)).ToBe(True);
+    Expect<Boolean>(State.MatchExternal('t -', '', 'dash', Failure)).ToBe(True);
+    Expect<Boolean>(State.MatchExternal('t .', '', 'dot', Failure)).ToBe(True);
     State.Finish(Errors);
     Expect<Integer>(Errors.Count).ToBe(0);
     Expect<Boolean>(Pos('t . 1', Host.SnapshotContent) <
@@ -294,8 +303,7 @@ begin
   State := TGocciaSnapshotState.Create(HostRef, sumNew);
   Errors := TStringList.Create;
   try
-    Expect<Boolean>(State.MatchExternal('suite > creates', '', '42', True,
-      Failure)).ToBe(True);
+    Expect<Boolean>(State.MatchExternal('suite > creates', '', '42', Failure)).ToBe(True);
     State.Finish(Errors);
     Expect<Integer>(Errors.Count).ToBe(0);
     Expect<Boolean>(Host.SnapshotExists).ToBe(True);
@@ -317,8 +325,7 @@ begin
   HostRef := TGocciaMemorySnapshotHost.Create;
   State := TGocciaSnapshotState.Create(HostRef, sumNone);
   try
-    Expect<Boolean>(State.MatchExternal('missing', '', '42', True,
-      Failure)).ToBe(False);
+    Expect<Boolean>(State.MatchExternal('missing', '', '42', Failure)).ToBe(False);
     Expect<Boolean>(Pos('is missing', Failure) > 0).ToBe(True);
   finally
     State.Free;
@@ -339,8 +346,7 @@ begin
     'exports[`stale 1`] = `old`;' + #10);
   State := TGocciaSnapshotState.Create(HostRef, sumNew);
   try
-    Expect<Boolean>(State.MatchExternal('stale', '', 'new', True,
-      Failure)).ToBe(False);
+    Expect<Boolean>(State.MatchExternal('stale', '', 'new', Failure)).ToBe(False);
     Expect<Boolean>(Pos('mismatched', Failure) > 0).ToBe(True);
   finally
     State.Free;
@@ -364,8 +370,7 @@ begin
   State := TGocciaSnapshotState.Create(HostRef, sumAll);
   Errors := TStringList.Create;
   try
-    Expect<Boolean>(State.MatchExternal('kept', '', 'new', True,
-      Failure)).ToBe(True);
+    Expect<Boolean>(State.MatchExternal('kept', '', 'new', Failure)).ToBe(True);
     State.Finish(Errors);
     Expect<Integer>(Errors.Count).ToBe(0);
     Expect<Boolean>(Pos('exports[`kept 1`] = `new`;',
@@ -392,7 +397,7 @@ begin
   Errors := TStringList.Create;
   try
     Expect<Boolean>(State.MatchExternal('escaped', '',
-      'a`b\c${value}', True, Failure)).ToBe(True);
+      'a`b\c${value}', Failure)).ToBe(True);
     State.Finish(Errors);
   finally
     Errors.Free;
@@ -402,15 +407,16 @@ begin
   State := TGocciaSnapshotState.Create(HostRef, sumNone);
   try
     Expect<Boolean>(State.MatchExternal('escaped', '',
-      'a`b\c${value}', True, Failure)).ToBe(True);
+      'a`b\c${value}', Failure)).ToBe(True);
   finally
     State.Free;
     HostRef := nil;
   end;
 end;
 
-procedure TSnapshotStateTests.TestPropertyMismatchDoesNotWriteSnapshot;
+procedure TSnapshotStateTests.TestCheckedKeyCountsAndKeepsItsSnapshot;
 var
+  Errors: TStringList;
   Failure: string;
   Host: TGocciaMemorySnapshotHost;
   HostRef: IGocciaSnapshotHost;
@@ -418,15 +424,190 @@ var
 begin
   Host := TGocciaMemorySnapshotHost.Create;
   HostRef := Host;
+  Host.WriteSnapshotFile('// Snapshot v1' + #10#10 +
+    'exports[`t 1`] = `one`;' + #10#10 +
+    'exports[`t 2`] = `two`;' + #10#10 +
+    'exports[`t > h 1`] = `three`;' + #10);
   State := TGocciaSnapshotState.Create(HostRef, sumAll);
+  Errors := TStringList.Create;
   try
-    Expect<Boolean>(State.MatchExternal('properties', '', '', False,
-      Failure)).ToBe(False);
-    Expect<string>(Failure).ToBe('Snapshot properties mismatched');
-    Expect<Boolean>(Host.SnapshotExists).ToBe(False);
+    { a matcher that stopped early: t 1 is counted and checked }
+    State.CheckKey('t', '', False);
+    { an inline matcher's: t > h 1 is counted, its external entry left unchecked }
+    State.CheckKey('t', 'h', True);
+    { a key no file holds writes nothing }
+    State.CheckKey('new', '', False);
+    Expect<Boolean>(State.MatchExternal('t', '', 'two', Failure)).ToBe(True);
+    State.Finish(Errors);
+    Expect<Integer>(Errors.Count).ToBe(0);
+    Expect<Boolean>(Pos('exports[`t 1`] = `one`;', Host.SnapshotContent) > 0)
+      .ToBe(True);
+    Expect<Boolean>(Pos('exports[`t 2`] = `two`;', Host.SnapshotContent) > 0)
+      .ToBe(True);
+    Expect<Boolean>(Pos('t > h 1', Host.SnapshotContent) > 0).ToBe(False);
+    Expect<Boolean>(Pos('new 1', Host.SnapshotContent) > 0).ToBe(False);
   finally
+    Errors.Free;
     State.Free;
     HostRef := nil;
+  end;
+end;
+
+procedure TSnapshotStateTests.TestCheckedKeyWritesNoSnapshotFile;
+var
+  Errors: TStringList;
+  Host: TGocciaMemorySnapshotHost;
+  HostRef: IGocciaSnapshotHost;
+  State: TGocciaSnapshotState;
+begin
+  Host := TGocciaMemorySnapshotHost.Create;
+  HostRef := Host;
+  State := TGocciaSnapshotState.Create(HostRef, sumAll);
+  Errors := TStringList.Create;
+  try
+    { a matcher that stopped early, with no snapshot file yet }
+    State.CheckKey('t', '', False);
+    State.CheckKey('t', 'h', True);
+    State.Finish(Errors);
+    Expect<Integer>(Errors.Count).ToBe(0);
+    Expect<Boolean>(Host.SnapshotExists).ToBe(False);
+  finally
+    Errors.Free;
+    State.Free;
+    HostRef := nil;
+  end;
+end;
+
+class procedure TSnapshotStateTests.CountHold(const ABytes: Int64);
+begin
+  Inc(FHeldCalls);
+  if FHeldCalls = FRefuseAt then
+    raise EOutOfMemory.Create('refused');
+end;
+
+{ a counter for each key, one record for a snapshot with its key, one for all edits of an inline snapshot; a refusal
+  stores nothing }
+procedure TSnapshotStateTests.TestKeptTextIsHeldBeforeItIsStored;
+var
+  Errors: TStringList;
+  Failure: string;
+  Host: TGocciaMemorySnapshotHost;
+  HostRef: IGocciaSnapshotHost;
+  Raised: string;
+  State: TGocciaSnapshotState;
+begin
+  Host := TGocciaMemorySnapshotHost.Create;
+  HostRef := Host;
+  State := TGocciaSnapshotState.Create(HostRef, sumAll);
+  Errors := TStringList.Create;
+  try
+    FHeldCalls := 0;
+    FRefuseAt := 0;
+    State.OnHold := @CountHold;
+    State.MatchExternal('kept', '', 'value', Failure);
+    Expect<Integer>(FHeldCalls).ToBe(2);
+    State.MatchInline('inline', '', 'value', '', False, 'example.js', 7, 12, 0, Failure);
+    Expect<Integer>(FHeldCalls).ToBe(4);
+    { the same place again: the key's counter is there, and so is the edit }
+    State.MatchInline('inline', '', 'value', '', False, 'example.js', 7, 12, 0, Failure);
+    Expect<Integer>(FHeldCalls).ToBe(4);
+    Expect<Integer>(Host.InlineEditCount).ToBe(1);
+    { another text there is no second edit }
+    Raised := '';
+    try
+      State.MatchInline('inline', '', 'other', '', False, 'example.js', 7, 12, 0, Failure);
+    except
+      on E: Exception do
+        Raised := E.Message;
+    end;
+    Expect<string>(Raised).ToBe('Conflicting inline snapshots at example.js:7:12');
+    Expect<Integer>(Host.InlineEditCount).ToBe(1);
+    State.CheckKey('checked', 'hint', False);
+    Expect<Integer>(FHeldCalls).ToBe(5);
+    { the snapshot itself is refused, and then an inline one }
+    FRefuseAt := FHeldCalls + 2;
+    Raised := '';
+    try
+      State.MatchExternal('refused', '', 'value', Failure);
+    except
+      on E: EOutOfMemory do
+        Raised := E.Message;
+    end;
+    Expect<string>(Raised).ToBe('refused');
+    Expect<Integer>(FHeldCalls).ToBe(FRefuseAt);
+    FRefuseAt := FHeldCalls + 2;
+    Raised := '';
+    try
+      State.MatchInline('refused too', '', 'value', '', False, 'example.js', 9, 12, 0, Failure);
+    except
+      on E: EOutOfMemory do
+        Raised := E.Message;
+    end;
+    Expect<string>(Raised).ToBe('refused');
+    Expect<Integer>(Host.InlineEditCount).ToBe(1);
+    State.Finish(Errors);
+    Expect<Integer>(Errors.Count).ToBe(0);
+    Expect<Boolean>(Pos('exports[`kept 1`]', Host.SnapshotContent) > 0).ToBe(True);
+    Expect<Integer>(Pos('refused', Host.SnapshotContent)).ToBe(0);
+  finally
+    Errors.Free;
+    State.Free;
+    HostRef := nil;
+  end;
+end;
+
+{ the test that asks for `seeded 1` has no room for the name's counter: --update-snapshots does not take that for a
+  snapshot that no test has, and the test's second snapshot does not take the first one's place. Another name goes on }
+procedure TSnapshotStateTests.TestRefusedHoldKeepsUncheckedSnapshots;
+const
+  NEW_VALUE: array[TGocciaSnapshotUpdateMode] of string = ('value', 'value', 'changed');
+var
+  Errors: TStringList;
+  Failure: string;
+  Host: TGocciaMemorySnapshotHost;
+  HostRef: IGocciaSnapshotHost;
+  Mode: TGocciaSnapshotUpdateMode;
+  Refused: Boolean;
+  State: TGocciaSnapshotState;
+begin
+  for Mode in [sumNone, sumAll] do
+  begin
+    Host := TGocciaMemorySnapshotHost.Create;
+    HostRef := Host;
+    Host.WriteSnapshotFile('// Snapshot v1' + #10#10 +
+      'exports[`other 1`] = `value`;' + #10#10 +
+      'exports[`seeded 1`] = `value`;' + #10#10 +
+      'exports[`seeded 2`] = `second`;' + #10);
+    State := TGocciaSnapshotState.Create(HostRef, Mode);
+    Errors := TStringList.Create;
+    try
+      FHeldCalls := 0;
+      FRefuseAt := 1;
+      State.OnHold := @CountHold;
+      Refused := False;
+      try
+        State.MatchExternal('seeded', '', 'value', Failure);
+      except
+        on EOutOfMemory do
+          Refused := True;
+      end;
+      Expect<Boolean>(Refused).ToBe(True);
+      Expect<Boolean>(State.MatchExternal('seeded', '', 'second', Failure)).ToBe(False);
+      Expect<string>(Failure).ToBe('Snapshot `seeded` has no number: there was no memory to count an earlier one');
+      Expect<Boolean>(State.MatchInline('seeded', '', 'second', '', False, 'example.js', 3, 5, 0, Failure)).ToBe(False);
+      Expect<Boolean>(State.MatchExternal('other', '', NEW_VALUE[Mode], Failure)).ToBe(True);
+      State.Finish(Errors);
+      Expect<Integer>(Errors.Count).ToBe(0);
+      Expect<Boolean>(Host.SnapshotExists).ToBe(True);
+      Expect<Integer>(Host.InlineEditCount).ToBe(0);
+      Expect<Boolean>(Pos('exports[`other 1`] = `' + NEW_VALUE[Mode] + '`;', Host.SnapshotContent) > 0).ToBe(True);
+      Expect<Boolean>(Pos('exports[`seeded 1`] = `value`;', Host.SnapshotContent) > 0).ToBe(True);
+      Expect<Boolean>(Pos('exports[`seeded 2`] = `second`;', Host.SnapshotContent) > 0).ToBe(True);
+    finally
+      Errors.Free;
+      State.Free;
+      HostRef := nil;
+    end;
   end;
 end;
 
@@ -444,7 +625,7 @@ begin
   Errors := TStringList.Create;
   try
     Expect<Boolean>(State.MatchInline('inline', '', 'value', '', False,
-      True, 'inline.test.js', 4, 28, 0, Failure)).ToBe(True);
+      'inline.test.js', 4, 28, 0, Failure)).ToBe(True);
     State.Finish(Errors);
     Expect<Integer>(Host.InlineEditCount).ToBe(1);
     Expect<Integer>(Host.InlineEdit(0).Line).ToBe(4);
@@ -470,7 +651,7 @@ begin
   State := TGocciaSnapshotState.Create(HostRef, sumNew);
   try
     Expect<Boolean>(State.MatchInline('stdin', '', 'value', 'value', True,
-      True, '', 1, 1, 0, Failure)).ToBe(True);
+      '', 1, 1, 0, Failure)).ToBe(True);
   finally
     State.Free;
     HostRef := nil;
@@ -487,7 +668,7 @@ begin
   State := TGocciaSnapshotState.Create(HostRef, sumNew);
   try
     Expect<Boolean>(State.MatchInline('stdin', '', 'value', '', False,
-      True, '', 1, 1, 0, Failure)).ToBe(False);
+      '', 1, 1, 0, Failure)).ToBe(False);
     Expect<Boolean>(Pos('stdin', Failure) > 0).ToBe(True);
   finally
     State.Free;
@@ -518,17 +699,17 @@ begin
   Errors := TStringList.Create;
   try
     Expect<Boolean>(State.MatchExternal('high', '',
-      '"a' + LONE_HIGH + 'b"', True, Failure)).ToBe(True);
+      '"a' + LONE_HIGH + 'b"', Failure)).ToBe(True);
     Expect<Boolean>(State.MatchExternal('low', '',
-      '"a' + LONE_LOW + 'b"', True, Failure)).ToBe(True);
+      '"a' + LONE_LOW + 'b"', Failure)).ToBe(True);
     Expect<Boolean>(State.MatchExternal('boundaries', '',
       '"' + BEFORE_SURROGATES + LONE_HIGH + '|' + LONE_HIGH_MAX + '|' +
       LONE_LOW + '|' + LONE_LOW_MAX + AFTER_SURROGATES +
       LONE_HIGH + LONE_LOW + LONE_HIGH_MAX + LONE_LOW_MAX + '"',
-      True, Failure)).ToBe(True);
+      Failure)).ToBe(True);
     Expect<Boolean>(State.MatchExternal('mixed', '',
       '"' + LONE_LOW + LONE_HIGH + LONE_HIGH + SURROGATE_PAIR +
-      LONE_LOW + '\' + LONE_HIGH + '\uD800"', True, Failure)).ToBe(True);
+      LONE_LOW + '\' + LONE_HIGH + '\uD800"', Failure)).ToBe(True);
     State.Finish(Errors);
     Expect<Integer>(Errors.Count).ToBe(0);
     Expect<Boolean>(Pos('exports[`high 1`] = `"a\uD800b"`;',
@@ -550,29 +731,28 @@ begin
   State := TGocciaSnapshotState.Create(HostRef, sumNone);
   try
     Expect<Boolean>(State.MatchExternal('high', '',
-      '"a' + LONE_HIGH + 'b"', True, Failure)).ToBe(True);
+      '"a' + LONE_HIGH + 'b"', Failure)).ToBe(True);
     Expect<Boolean>(State.MatchExternal('low', '',
-      '"a' + LONE_LOW + 'b"', True, Failure)).ToBe(True);
+      '"a' + LONE_LOW + 'b"', Failure)).ToBe(True);
     Expect<Boolean>(State.MatchExternal('boundaries', '',
       '"' + BEFORE_SURROGATES + LONE_HIGH + '|' + LONE_HIGH_MAX + '|' +
       LONE_LOW + '|' + LONE_LOW_MAX + AFTER_SURROGATES +
       LONE_HIGH + LONE_LOW + LONE_HIGH_MAX + LONE_LOW_MAX + '"',
-      True, Failure)).ToBe(True);
+      Failure)).ToBe(True);
     Expect<Boolean>(State.MatchExternal('mixed', '',
       '"' + LONE_LOW + LONE_HIGH + LONE_HIGH + SURROGATE_PAIR +
-      LONE_LOW + '\' + LONE_HIGH + '\uD800"', True, Failure)).ToBe(True);
+      LONE_LOW + '\' + LONE_HIGH + '\uD800"', Failure)).ToBe(True);
   finally
     State.Free;
   end;
 
   State := TGocciaSnapshotState.Create(HostRef, sumNone);
   try
-    Expect<Boolean>(State.MatchExternal('high', '', '"ab"', True,
-      Failure)).ToBe(False);
+    Expect<Boolean>(State.MatchExternal('high', '', '"ab"', Failure)).ToBe(False);
     Expect<Boolean>(Pos('Expected: "a\uD800b"', Failure) > 0).ToBe(True);
     Expect<Boolean>(Pos('Received: "ab"', Failure) > 0).ToBe(True);
     Expect<Boolean>(State.MatchExternal('low', '', '"a' + LONE_HIGH + 'b"',
-      True, Failure)).ToBe(False);
+      Failure)).ToBe(False);
     Expect<Boolean>(Pos('Expected: "a\uDC00b"', Failure) > 0).ToBe(True);
     Expect<Boolean>(Pos('Received: "a\uD800b"', Failure) > 0).ToBe(True);
   finally
@@ -581,12 +761,11 @@ begin
 
   State := TGocciaSnapshotState.Create(HostRef, sumNone);
   try
-    Expect<Boolean>(State.MatchExternal('high', '', '"a\uD800b"', True,
-      Failure)).ToBe(False);
+    Expect<Boolean>(State.MatchExternal('high', '', '"a\uD800b"', Failure)).ToBe(False);
     Expect<Boolean>(Pos('Expected: "a\uD800b"', Failure) > 0).ToBe(True);
     Expect<Boolean>(Pos('Received: "a\\uD800b"', Failure) > 0).ToBe(True);
     Expect<Boolean>(State.MatchExternal('low', '',
-      '"a' + REPLACEMENT_CHAR + 'b"', True, Failure)).ToBe(False);
+      '"a' + REPLACEMENT_CHAR + 'b"', Failure)).ToBe(False);
   finally
     State.Free;
     HostRef := nil;
@@ -610,17 +789,17 @@ begin
   Errors := TStringList.Create;
   try
     Expect<Boolean>(State.MatchExternal('s' + LONE_HIGH + 'n', '', '"high"',
-      True, Failure)).ToBe(True);
+      Failure)).ToBe(True);
     Expect<Boolean>(State.MatchExternal('s\uDC00' + LONE_LOW + 'n', '', '"low"',
-      True, Failure)).ToBe(True);
+      Failure)).ToBe(True);
     Expect<Boolean>(State.MatchExternal('sn', '', '"plain"',
-      True, Failure)).ToBe(True);
+      Failure)).ToBe(True);
     Expect<Boolean>(State.MatchExternal('hinted', 'h' + LONE_HIGH, '"h-high"',
-      True, Failure)).ToBe(True);
+      Failure)).ToBe(True);
     Expect<Boolean>(State.MatchExternal('hinted', 'h' + LONE_LOW, '"h-low"',
-      True, Failure)).ToBe(True);
+      Failure)).ToBe(True);
     Expect<Boolean>(State.MatchExternal('hinted', 'h', '"h-plain"',
-      True, Failure)).ToBe(True);
+      Failure)).ToBe(True);
     State.Finish(Errors);
     Expect<Integer>(Errors.Count).ToBe(0);
     Expect<Boolean>(Pos('exports[`s\uD800n 1`] = `"high"`;',
@@ -646,7 +825,7 @@ begin
     State.PreserveTestSnapshots('s' + LONE_HIGH + 'n');
     State.PreserveTestSnapshots('hinted');
     Expect<Boolean>(State.MatchExternal('sn', '', '"plain"',
-      True, Failure)).ToBe(True);
+      Failure)).ToBe(True);
     State.Finish(Errors);
     Expect<Integer>(Errors.Count).ToBe(1);
     Expect<string>(Errors[0]).ToBe('Obsolete snapshot: s\\uDC00\uDC00n 1');
@@ -676,7 +855,7 @@ begin
   try
     Expect<Boolean>(State.MatchExternal('escapes', '',
       '"a' + LONE_HIGH + 'b' + LONE_LOW + SURROGATE_PAIR + '"',
-      True, Failure)).ToBe(True);
+      Failure)).ToBe(True);
   finally
     State.Free;
     HostRef := nil;
@@ -703,18 +882,15 @@ begin
     'exports[`pair-escapes 1`] = `"\uD83D\uDE00"`;' + #10);
   State := TGocciaSnapshotState.Create(HostRef, sumNone);
   try
-    Expect<Boolean>(State.MatchExternal('bad-hex', '', '"uZZZZ"', True,
-      Failure)).ToBe(True);
-    Expect<Boolean>(State.MatchExternal('empty-brace', '', '"u{}"', True,
-      Failure)).ToBe(True);
+    Expect<Boolean>(State.MatchExternal('bad-hex', '', '"uZZZZ"', Failure)).ToBe(True);
+    Expect<Boolean>(State.MatchExternal('empty-brace', '', '"u{}"', Failure)).ToBe(True);
     Expect<Boolean>(State.MatchExternal('out-of-range', '', '"u{110000}"',
-      True, Failure)).ToBe(True);
-    Expect<Boolean>(State.MatchExternal('truncated', '', 'uD8', True,
       Failure)).ToBe(True);
+    Expect<Boolean>(State.MatchExternal('truncated', '', 'uD8', Failure)).ToBe(True);
     Expect<Boolean>(State.MatchExternal('escaped-backslash', '', '"\uD800"',
-      True, Failure)).ToBe(True);
+      Failure)).ToBe(True);
     Expect<Boolean>(State.MatchExternal('pair-escapes', '',
-      '"' + SURROGATE_PAIR + '"', True, Failure)).ToBe(True);
+      '"' + SURROGATE_PAIR + '"', Failure)).ToBe(True);
   finally
     State.Free;
     HostRef := nil;

@@ -381,8 +381,7 @@ begin
     B := B + StrToUnicode(StrOf(SV));
   end;
   PopRoots(1);
-  Res := StrFromUnicode(B);
-  Result := True;
+  Result := StrFromUnicodeChecked(B, Res);
 end;
 
 function TAP_Join(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := TAJoin(Args, Argc, Res, False); end;
@@ -1066,6 +1065,18 @@ var D: Double;
 begin
   if not ToNumberV(Arg(Args, Argc, 1), D) then Exit(False);
   Res := MkNumber(HalfToDouble(DoubleToHalf(D)));
+  Result := True;
+end;
+
+function NewUint8Array(const Bytes: TBytes; out V: TValue): Boolean;
+var Buf: TValue;
+begin
+  V := VUndefined;
+  if Length(Bytes) > MAX_BUFFER_BYTES then Exit(ThrowError('RangeError', 'Array buffer allocation failed'));
+  if not ReserveHeap(BufferBytes(Length(Bytes))) then Exit(False);
+  Buf := MkPtr(NewArrayBuffer(Length(Bytes), ArrayBufferProtoV));
+  if Length(Bytes) > 0 then Move(Bytes[0], BufferData(ObjOf(Buf))^, Length(Bytes));
+  V := MkPtr(NewTypedArray(taUint8, Buf, 0, Length(Bytes), TAProtosV[taUint8]));
   Result := True;
 end;
 

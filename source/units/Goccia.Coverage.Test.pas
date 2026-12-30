@@ -8,6 +8,7 @@ uses
   TestingPascalLibrary,
 
   Goccia.Coverage,
+  Goccia.SourceMap,
   Goccia.TestSetup;
 
 type
@@ -32,6 +33,7 @@ type
     procedure TestEntryAndImportSpellingsShareOneRecord;
     procedure TestResolvedSourcePathSurvivesCanonicalization;
     procedure TestCanonicalPathIsRepoRelativeUnderARepository;
+    procedure TestLocationsTranslateThroughASourceMap;
   end;
 
 const
@@ -80,6 +82,8 @@ begin
     TestResolvedSourcePathSurvivesCanonicalization);
   Test('canonical path is repo-relative under a repository',
     TestCanonicalPathIsRepoRelativeUnderARepository);
+  Test('a location translates through a source map, its start and its end each on its own',
+    TestLocationsTranslateThroughASourceMap);
 end;
 
 { A temporary file the canonicalizer can actually stat.  Returned as the
@@ -554,6 +558,52 @@ begin
     end;
   finally
     DeleteFile(SourceFile);
+  end;
+end;
+
+{ A JSX transform's map: generated line 2 starts where source line 2 does, and from column 30 of that line the
+  code goes on at source line 4, column 4 (the element's text took lines 2 to 4); generated line 6 has its first
+  mapping at column 10, at source line 10, column 12, and generated line 8 at column 10, at source line 12,
+  column 0. }
+procedure TTestCoverage.TestLocationsTranslateThroughASourceMap;
+var
+  Map: TGocciaSourceMap;
+  Translated: TGocciaCoverageLoc;
+begin
+  Map := TGocciaSourceMap.Create;
+  try
+    Map.AddSource('');
+    Map.AddMapping(2, 0, 0, 1, 0);
+    Map.AddMapping(2, 30, 0, 3, 4);
+    Map.AddMapping(6, 10, 0, 9, 12);
+    Map.AddMapping(8, 10, 0, 11, 0);
+    { before the element: as written }
+    Translated := TranslateCoverageLoc(Map, Loc(2, 10, 2, 20));
+    Expect<string>(CoverageLocKey(Translated)).ToBe('2:10-2:20');
+    { from before the element to after it: the end lies after the text's line breaks }
+    Translated := TranslateCoverageLoc(Map, Loc(2, 5, 2, 35));
+    Expect<string>(CoverageLocKey(Translated)).ToBe('2:5-4:9');
+    { an end exactly where a mapping starts goes on from that mapping; one column before, from the one before }
+    Translated := TranslateCoverageLoc(Map, Loc(2, 25, 2, 30));
+    Expect<string>(CoverageLocKey(Translated)).ToBe('2:25-4:4');
+    Translated := TranslateCoverageLoc(Map, Loc(2, 25, 2, 29));
+    Expect<string>(CoverageLocKey(Translated)).ToBe('2:25-2:29');
+    { a position before its line's first mapping belongs to that mapping }
+    Translated := TranslateCoverageLoc(Map, Loc(6, 2, 6, 12));
+    Expect<string>(CoverageLocKey(Translated)).ToBe('10:4-10:14');
+    { ... and stays at its line's first column when that mapping starts there in the source }
+    Translated := TranslateCoverageLoc(Map, Loc(8, 2, 8, 12));
+    Expect<string>(CoverageLocKey(Translated)).ToBe('12:0-12:2');
+    { a later line with no mapping of its own: as far below the last mapping's line as it is in the code }
+    Translated := TranslateCoverageLoc(Map, Loc(3, 2, 3, 8));
+    Expect<string>(CoverageLocKey(Translated)).ToBe('5:2-5:8');
+    { Istanbul's empty location, and no map at all, stay as they are }
+    Translated := TranslateCoverageLoc(Map, Loc(0, 0, 0, 0));
+    Expect<string>(CoverageLocKey(Translated)).ToBe('0:0-0:0');
+    Translated := TranslateCoverageLoc(nil, Loc(3, 2, 3, 8));
+    Expect<string>(CoverageLocKey(Translated)).ToBe('3:2-3:8');
+  finally
+    Map.Free;
   end;
 end;
 

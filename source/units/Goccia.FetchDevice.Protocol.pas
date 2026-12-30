@@ -13,7 +13,7 @@ interface
 uses
   SysUtils,
 
-  HTTPTypes,
+  HTTPClient.Types,
 
   Goccia.Capabilities;
 
@@ -90,15 +90,29 @@ function FetchDeviceFinalURLRefused(const ACapabilities: TGocciaCapabilities;
   const ARequestURL, AFinalURL: string; out AScope, AReason: string;
   const AMethod: string = ''; const ARedirected: Boolean = False;
   const AFinalMethod: string = ''): Boolean;
+{ Whether ACapabilities let a host that opens connections itself send AMethod
+  to AURL, as given in a request or a redirect: before it looks the name up,
+  with AAddress empty, and for an address the name resolved to. The checks
+  are the client's of the engine, and FetchDeviceDestinationRefused's of a
+  name that only the private scope allows. False for an AURL that fetch()
+  refuses, an AAddress that is no address or not the one AURL names, and a
+  method fetch() does not have, the empty one included. Raises ENativeWorkStopped, as
+  NormalizeHTTPRequestURL does. }
+function FetchDeviceDestinationAllowed(
+  const ACapabilities: TGocciaCapabilities;
+  const AURL, AMethod, AAddress: string): Boolean;
 
 implementation
 
 uses
   Math,
 
-  JSONParser,
+  HTTPClient.NetworkAddress,
 
-  Goccia.JSON.Utils;
+  Goccia.HTTP,
+  Goccia.JSON.Utils,
+  Goccia.JSONParser,
+  Goccia.URL.Parser;
 
 const
   LINE_FEED = 10;
@@ -471,7 +485,7 @@ begin
   AScope := '';
   AReason := '';
   try
-    Parsed := ParseHTTPURL(AURL);
+    Parsed := ParseHTTPRequestURL(AURL);
   except
     { the engine refuses an invalid URL itself }
     on EHTTPError do
@@ -523,6 +537,36 @@ begin
     Exit(False);
   Result := FetchDeviceDestinationRefused(ACapabilities, TargetURL, AScope,
     AReason, EffectiveMethod);
+end;
+
+function FetchDeviceDestinationAllowed(
+  const ACapabilities: TGocciaCapabilities;
+  const AURL, AMethod, AAddress: string): Boolean;
+var
+  Parsed: THTTPParsedURL;
+  HostAddress, Address: TNetworkAddress;
+begin
+  { ParseHTTPRequestURL reads a port such as $1F90, which fetch() and a
+    redirect refuse }
+  if not IsFetchMethod(AMethod) or not ParseURL(AURL).IsValid then
+    Exit(False);
+  try
+    Parsed := ParseHTTPRequestURL(NormalizeHTTPRequestURL(AURL));
+  except
+    on EHTTPError do
+      Exit(False);
+  end;
+  Result := ACapabilities.AllowsNetHostUnresolved(Parsed.Host, Parsed.Port,
+    AMethod);
+  if not Result or (AAddress = '') then
+    Exit;
+  { a host that is an address has no other }
+  if TryParseIPAddress(Parsed.Host, HostAddress) then
+    Result := TryParseIPAddress(AAddress, Address) and
+      AddressesEqual(HostAddress, Address)
+  else
+    Result := ACapabilities.AllowsNetAddress(Parsed.Host, Parsed.Port,
+      AAddress, AMethod);
 end;
 
 end.

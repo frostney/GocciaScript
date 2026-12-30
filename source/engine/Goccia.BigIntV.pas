@@ -9,7 +9,7 @@ unit Goccia.BigIntV;
 interface
 
 uses
-  SysUtils, Math, BigInteger, Goccia.Core;
+  SysUtils, Math, Goccia.BigInteger, Goccia.Core;
 
 const
   ckBigInt = 9;

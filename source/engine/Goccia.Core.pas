@@ -40,6 +40,11 @@ const
   VTrue      = TAG_SPECIAL or 3;
   VHole      = TAG_SPECIAL or 4;
 
+  { the longest string the engine makes (V8's String::kMaxLength): a builder or a concatenation that would make a longer
+    one throws RangeError 'Invalid string length'. Goccia.TextEncoding's MAX_TEXT_LENGTH, the longest source, is the
+    same }
+  MAX_STRING_LENGTH = 536870888;
+
   { cell kinds }
   ckFree = 0;
   ckForward = 1;
@@ -85,6 +90,8 @@ const
     collection sets to GCMajorCount when it finds the RegExp alive: the patterns it leaves unset are freed }
   okRegExp = 17;
   { 29: Goccia.RegExpV's RegExp String Iterator (okRegExpStrIter) }
+  { a memory refusal's error: how many of the next marks leave it out (HeapHeldMark), counted down there }
+  ofRefusal = 3;
   ofBigLen = 32;    { an array whose length is past its dense elements (see ArrayLength) }
   { the OFlags bits the object model sets whatever an object's kind: not extensible (8), which [[PreventExtensions]]
     sets, and ofElemGuard (64, Goccia.ObjModel), which an object with elements gets (only arrays and arguments objects
@@ -107,8 +114,10 @@ const
   cfEmulatesUndefined = 32;   { B.3.6 [[IsHTMLDDA]]: typeof "undefined", ToBoolean false, == undefined and null }
   cfEphKey = 128;    { a cell some ephemeron (WeakMap entry, table owner) waits on during a collection: marking or
                        evacuating it notes it (GCEphKeyCount) }
-  cfSlice = 64;      { with cfBuffered: a ckString whose characters are a flat string's, at an Int32 offset after the
-                       pointer (a long substring shares its parent's characters instead of copying them) }
+  cfSlice = 64;      { with cfBuffered: a ckString whose characters are a flat string's or a concatenation buffer's
+                       (TStrBuf), at an Int32 offset after the pointer (a long substring shares its parent's
+                       characters instead of copying them; a concatenation's result that starts past a buffer's
+                       first character reads them in place) }
   ckStrBuf = 11;
 
   { property flags }
@@ -137,11 +146,18 @@ type
     Chars: array[0..0] of WideChar;
   end;
 
+  { a concatenation's growable buffer: its text is Chars[Start .. Used - 1], with free room before Start and after
+    Used up to the cell's end (StrBufCap: the capacity is the cell's, which a size class can make larger than the one
+    asked for). Nothing in [Start, Used) is ever rewritten, so every view of it keeps its text: a view that ends at
+    Used may have more appended in place, one that starts at Start may have more prepended in place. A view from
+    Chars[0] is a buffered string (cfBuffered); one from further in is a slice of the buffer (cfBuffered or cfSlice)
+    whose offset counts from where a flat string's characters start (STRBUF_SLICE_SHIFT fewer), so it reads the buffer
+    as a slice reads a flat string (StrChars, the JIT's character read). Hdr.Extra holds sbPrepended and sbAppended }
   PStrBuf = ^TStrBuf;
   TStrBuf = packed record
     Hdr: TCellHeader;
-    Cap: Int32;
-    Used: Int32;      { chars written: views of length Used may append in place }
+    Start: Int32;     { the start of the text: 0, or at least STRBUF_SLICE_SHIFT, so a slice's offset is not negative }
+    Used: Int32;      { the end of the text }
     Chars: array[0..0] of WideChar;
   end;
 
@@ -255,10 +271,6 @@ function MkDouble(D: Double): TValue; inline;
 function MkArith(D: Double): TValue; inline;
 function DoubleOf(V: TValue): Double; inline;
 function MkNumber(D: Double): TValue; inline;
-{ 6.1.6.1.3 Number::exponentiate }
-function NumberExponentiate(B, E: Double): Double;
-{ 6.1.6.1.6 Number::remainder (C fmod: the truncating remainder, sign of the dividend) }
-function NumberRemainder(N, D: Double): Double; inline;
 { ToInt32 of an integer, or of a double below 2^53 in magnitude, else False (the general case) }
 function QuickInt32(V: TValue; out I: Int32): Boolean; inline;
 { floor / ceil / Math.round on doubles over their whole range (FPC's Floor and Ceil return a 32-bit Integer);
@@ -317,6 +329,8 @@ threadvar
   { the objects NewObject made on this thread while CountObjects is set (the profiler's allocations) }
   ObjectsMade: Int64;
 
+{ the calling thread has an engine }
+function ThreadHasEngine: Boolean; noinline;
 function CurrentInterruptWord: PLongInt; noinline;
 procedure HeapInit(NurseryBytes: SizeInt);
 { an engine cloned into this thread (Goccia.Clone, ADR 0274): what HeapInit makes for the thread rather than for the
@@ -341,6 +355,10 @@ procedure CollectMajor;
   NURSERY_MIN_ROOM), so that the collection that tests the limit runs before the heap can pass it. Never below the
   cells allocated already (IsYoung tests against the bound); a minor collection applies it to the emptied nursery }
 procedure NurseryFitCeiling;
+{ NurseryFitCeiling's bound after old space or the charged bytes grew without a minor collection (a cell born old, a
+  charge): lowered to the room they leave, never raised and never below the cells allocated already, so the nursery's
+  used part does not take the heap past HeapCeiling before the next collection tests it }
+procedure NurseryFitDown;
 const
   NURSERY_MIN_ROOM = 64 * 1024;
 threadvar
@@ -348,6 +366,59 @@ threadvar
     would take the heap past it collects, tests again and is refused; 0 none. Each thread's engine its own: a
     runner's workers run files with different limits side by side (an agent's thread takes its starter's) }
   HeapCeiling: Int64;
+type
+  { one engine's part in a memory limit that holds for several: for an engine and all that run inside its calls, at
+    every depth. Of such engines one at a time runs. What the others hold is noted when the thread leaves them
+    (HeapLeaves) and taken off the limit of the next one when it gets the thread (HeapReturns), so each may take what
+    is free at the time, and an engine that a callback of an inner one calls may too. An engine that waits is collected
+    before one of the others is refused memory (HeapMakeRoom). Inner shares are freed before outer ones, each after its
+    engine }
+  THeapShare = class
+  private
+    FOuter: THeapShare;
+    { the engine's own limit, 0 while it has none; what it holds; and what it and the shares inside it hold }
+    FLimit, FHeld, FWhole: Int64;
+    { the outermost share, and the shares of its engines from its FNewest on, each FOlder made before }
+    FFirst, FNewest, FOlder: THeapShare;
+    { for HeapCollectWaiting while the engine waits: the engine as Goccia.EngineSwitch knows it, nil once it has been
+      collected, and when it waits where it cannot be (HeapRestsAt) }
+    FWaiting: TObject;
+    procedure Hold(Bytes: Int64);
+    function Room: Int64;
+  public
+    { inside AOuter's engine; nil: no engine's }
+    constructor Create(AOuter: THeapShare);
+    destructor Destroy; override;
+  end;
+
+{ the engine's memory limit from here on: HeapCeiling, within what the engine's share leaves it, and the nursery's bound
+  under that }
+procedure HeapLimitTo(Limit: Int64);
+{ the ceiling that Limit would give the engine }
+function HeapLimitWithin(Limit: Int64): Int64;
+{ the engine's share, nil for none }
+function HeapShare: THeapShare;
+procedure SetHeapShare(Share: THeapShare);
+{ for Goccia.EngineSwitch: the thread leaves the engine, AEngine, for another one, and gets back to it }
+procedure HeapLeaves(AEngine: TObject);
+procedure HeapReturns;
+{ collects the engine, which only has the thread for that, whatever it holds }
+procedure HeapCollect;
+{ whether Bytes more fit under HeapCeiling, after collections of the engines that wait under the same limit, one after
+  another until they do: their garbage is no reason to refuse this one, whose own values stay where they are }
+function HeapMakeRoom(Bytes: Int64): Boolean;
+threadvar
+  { TempTop + 1 in a native whose values are all rooted, so that the engine can be collected while another one has the
+    thread; 0 for nowhere. Only such a native sets it, for its own call. The thread is at that place, and in no call
+    further in, while TempTop is what it was: a call that a host makes from there roots the async context first
+    (Goccia.Handles' StartUse). One that opens an entry roots nothing, but then no native runs, and this is 0 }
+  HeapRestsAt: Integer;
+var
+  { HeapCollect in an engine that waits (FWaiting), from Goccia.EngineSwitch }
+  HeapCollectWaiting: procedure(AEngine: TObject) = nil;
+{ whether what the engine holds is within HeapCeiling, after a full collection when it is not yet: the caller's values
+  stay rooted }
+function HeapWithinCeiling: Boolean;
 { the old generation and the nursery's used part (Goccia.gc.bytesAllocated) }
 function HeapUsedBytes: Int64;
 { every byte the heap has allocated since HeapInit, garbage included (a CLI report's allocatedDuringRunBytes) }
@@ -358,6 +429,18 @@ function HeapPeakBytes: Int64;
   allocation a RangeError refuses (an ArrayBuffer's bytes). Collects: the caller's values stay rooted. ReportBytes
   is the requested size recorded when refused (defaults to Bytes) }
 function HeapReserve(Bytes: Int64; ReportBytes: Int64 = -1): Boolean;
+{ the reservation a heap cell of Size bytes needs before it is made (ADR 0202): none for one that starts in the
+  nursery (AllocCell: at most a sixteenth of the nursery's bound), which the nursery's bound holds (NurseryFitCeiling
+  and NurseryFitDown keep it within the room HeapCeiling leaves, at least NURSERY_MIN_ROOM). One that starts in old
+  space is HeapReserve of the bytes old space charges for it, which counts the nursery's used part as AllocCell's
+  limit test does. Collects only when that does not fit: the caller's values stay rooted }
+function HeapReserveCell(Size: Int64): Boolean;
+{ HeapReserveCell for a flat string of Len code units (NewString) }
+function HeapReserveString(Len: Int64): Boolean;
+{ NewString(Len) after HeapReserveString(Len), in one call: False when the string does not fit under HeapCeiling after
+  a full collection, with nothing made, S nil and the refusal recorded for the caller's RangeError (Goccia.VM's
+  NewStringChecked throws it). Collects }
+function NewStringReserved(Len: Integer; out S: PStr): Boolean;
 { Native storage owned by one engine. Charge growth before allocating and release it when the owner frees it.
   A match holding an unrooted heap pointer can ask for a check that never collects. }
 type
@@ -370,7 +453,29 @@ type
     procedure Clear;
   end;
   PHeapExternalCharge = ^THeapExternalCharge;
-  EHeapExternalMemoryLimit = class(Exception);
+  { a refused reservation, as it counts toward the run's end (ReserveRefusedBytes, ReserveRefusedLack), and the heap
+    that refused it. Bytes 0: none that counts }
+  THeapRefusal = record
+    Bytes, Lack: Int64;
+    Heap: Pointer;
+  end;
+  EHeapExternalMemoryLimit = class(Exception)
+  public
+    { what was refused, for the script that gets the error (Goccia.VM's ThrowHostRefusal, CountHostRefusal): other
+      reservations that the host makes before then do not touch it }
+    Refusal: THeapRefusal;
+    { for the reservation that was refused just now. One of Create's carries none: what a native of the engine raised it
+      for is still on record for this thread }
+    constructor CreateRefused(const AMessage: string);
+  end;
+{ the last refused reservation, which is on record no more: one that its host handles itself counts nothing }
+function HeapTakeRefusal: THeapRefusal;
+{ ARefusal on record again, none if another engine's heap refused it }
+procedure HeapPutRefusal(const ARefusal: THeapRefusal);
+{ counts ABytes more that the host keeps because of the script, until the engine ends; False: past the memory limit }
+function HeapKeepForHost(ABytes: Int64): Boolean;
+{ ABytes of it were not kept after all }
+procedure HeapDropForHost(ABytes: Int64);
 function HeapChargedExternalBytes: Int64;
 const
   { what the native allocator adds to each block it hands out (FPC's heap manager: its size word, rounded up) }
@@ -384,7 +489,8 @@ const
   (HeapPermanentBytes), and shapes with the key, flag and hash arrays they own, freed with their prototype or, for a
   dictionary shape, its object. Delta is what was allocated (negative: freed). A charge that takes the heap over
   HeapCeiling asks for a collection: the next nursery allocation runs it; a permanent charge that alone passes the
-  ceiling, which no collection can undo, marks the refusal at once (GCLimitHook). Never collects or allocates }
+  ceiling, which no collection of the engine can undo, marks the refusal at once (GCLimitHook), once the engines that
+  wait under the same limit have made what room they can. Never collects the engine or allocates }
 procedure HeapNativeCharge(Delta: Int64; Permanent: Boolean);
 function HeapNativeBytes: Int64;
 function HeapPermanentBytes: Int64;
@@ -415,9 +521,33 @@ var
   GCLimitClearHook: procedure = nil;
 threadvar
   { the last reservation HeapReserve refused after a full collection that ended within HeapCeiling, no larger than
-    HeapCeiling itself (0: none since a reservation fitted), and the heap and charged external bytes that collection
-    left: Goccia.VM's ThrowMemoryLimit counts it toward the run's end when the refusal reaches the script (ADR 0210) }
-  ReserveRefusedBytes, ReserveRefusedOld: Int64;
+    HeapCeiling itself (0: none since a reservation fitted), and how many bytes too few that collection left for it:
+    Goccia.VM's ThrowMemoryLimit counts it toward the run's end when the refusal reaches the script (ADR 0210) }
+  ReserveRefusedBytes, ReserveRefusedLack: Int64;
+  { what the script let go of since HeapHeldMark, in bytes: cells that were live at the two marks before it too (Long),
+    and cells that were not, with the shared blocks a collection released, whose age is not known (Short) }
+  HeapHeldGoneLong, HeapHeldGoneShort: Int64;
+  { the reservations HeapReserve refused on this thread so far, after its collection (Goccia.VM's MemoryRefusalCount
+    adds them: a refused charge's native raises its own exception, as a regular expression's compile does). A refusal
+    the native recovers from, retrying smaller, still counts }
+  HeapRefusals: Int64;
+  { the bytes of the last reservation HeapReserve refused after its collection, of any size (0: none since Goccia.VM's
+    LimitsArm or LimitsDisarm): the memory limit's message when a refusal no script could catch ends a set-up step
+    (Goccia.VM EndOnMemoryRefusal) }
+  HeapRefusedBytes: Int64;
+{ The cells old space holds are marked as held, right after a full collection, so that the sweeps that follow count
+  those that die (HeapHeldGoneLong, HeapHeldGoneShort, 0 again here). Goccia.VM marks them at each memory refusal, which
+  tells what a script dropped of what it had kept from what each of its rounds makes and drops, whatever their sizes
+  (ADR 0423): the marks count to three, since a promise of one round can live into the next. They lie beside the pages,
+  two bits for a cell (at most 4 KiB for a page of 256 KiB), and are not there before the first refusal.
+  A refusal's own error (ofRefusal) is not marked the first three times, nor its slots or a string of theirs that no
+  earlier mark found: each refusal makes one, as long as its stack is deep, and a script that keeps only the last lets
+  go of nothing }
+procedure HeapHeldMark;
+{ counts from 0 again, with the marks as they are }
+procedure HeapHeldCountAgain;
+{ the marks are dropped (the run is over) }
+procedure HeapHeldForget;
 { weak references: GCWeakHook runs after marking/evacuation in every collection, before old space is swept.
   In it, GCSurvives says whether a cell lives on and updates P when the cell moved. The hook must not allocate. }
 var GCWeakHook: procedure = nil;
@@ -470,12 +600,30 @@ function NewString(Len: Integer): PStr;
 function StrFromUnicode(const S: UnicodeString): TValue;
 function StrToUnicode(S: PStr): UnicodeString;
 function StrHash(S: PStr): UInt32;
+const
+  { the Try functions on strings and atoms look at the deadline and a host's abort after this many code units }
+  STR_CMP_POLL_UNITS = 65536;
+{ makes S's hash ahead of StrHash, which cannot stop. False: the run is to stop, and S has no hash }
+function TryStrHash(S: PStr): Boolean;
 function StrEquals(A, B: PStr): Boolean;
+{ False: the run is to stop, and Eq is not the answer }
+function TryStrEquals(A, B: PStr; out Eq: Boolean): Boolean;
 function Atomize(S: PStr): PStr;
 function AtomOf(const S: UnicodeString): PStr;
+{ Atomize and AtomOf, which look at the limits as they hash, compare and copy the text. False: the run is to stop, and
+  no atom was made }
+function TryAtomize(S: PStr; out Atom: PStr): Boolean;
+{ the atom of S's text, or nil when there is none: none is made (a read of a key no object holds, #3634). A found atom
+  is kept in S as Atomize keeps it }
+function FindAtom(S: PStr): PStr;
+{ FindAtom, which looks at the limits as it hashes and compares a long text. False: the run is to stop, and Atom is not
+  the answer }
+function TryFindAtom(S: PStr; out Atom: PStr): Boolean;
+function TryAtomOf(const S: UnicodeString; out Atom: PStr): Boolean;
 { the atom for Len characters at P (interned on first sight): the scanner's identifiers, straight from the source }
 function AtomOfChars(P: PWideChar; Len: Integer): PStr;
-{ AtomOfChars with the characters' FNV-1a hash already computed (HashChars' loop, before its 0 -> 1) }
+{ AtomOfChars with H the characters' hash before its finish: Goccia.StringHash's StringHashStart, then each
+  character's step with StringHashUnit and STRING_HASH_PRIME }
 function AtomOfCharsHashed(P: PWideChar; Len: Integer; H: UInt32): PStr;
 { the atom of an integer's decimal text (ToString of an integral Number), without an RTL string }
 function IntAtom(I: Int64): PStr;
@@ -496,11 +644,27 @@ const
     never exposed to JavaScript directly. Its Hash field holds UsedStart (0..Len): characters at indices
     >= UsedStart are immutable forever, and indices < UsedStart are free prefix space. }
   kfPrependBuf = 8;
+  { a concatenation buffer's Hdr.Extra: sbPrepended once a prepend made the buffer or wrote into it, sbAppended once
+    an append wrote into it in place or copied a buffered string into it, sbPrependedInPlace once a prepend wrote into
+    it in place; a new buffer carries the marks of the buffer it copies. Only a prepend whose carried marks show an
+    earlier one gives a new buffer room at the front: all of it once prepends have written in place and no append has
+    (a run of prepends), else half, so that a wrap of a once-prefixed string still appends in place. A one-off
+    "<" + s + ">" copies s once, and an append makes no room before the text }
+  sbPrepended = 1;
+  sbAppended = 2;
+  sbPrependedInPlace = 4;
+  { the code units between where a concatenation buffer's characters start and where a flat string's do (4 on 64-bit
+    targets, 2 on 32-bit): a slice of a buffer from its code unit K holds the offset K - STRBUF_SLICE_SHIFT }
+  STRBUF_SLICE_SHIFT = (SizeOf(TStr) - SizeOf(TStrBuf)) div SizeOf(WideChar);
   { PrependChars status codes }
   PREPEND_OK = 0;
   PREPEND_TOO_LONG = 1;
   PREPEND_NO_MEMORY = 2;
 function NewKeyAtom(const Text: UnicodeString; Flags: Word): PStr;
+{ NewKeyAtom of an atom's text, with the atom's hash }
+function NewKeyAtomOf(Atom: PStr; Flags: Word): PStr;
+{ NewKeyAtomOf, which looks at the limits as it copies the text. False: the run is to stop, and no key was made }
+function TryNewKeyAtomOf(Atom: PStr; Flags: Word; out Key: PStr): Boolean;
 { a permanent cell allocated outside the atom tables (a Symbol, a BigInt a snapshot holds): HeapDone frees it with
   the engine's heap }
 procedure AddPermanentCell(P: Pointer);
@@ -508,6 +672,17 @@ procedure AddPermanentCell(P: Pointer);
   compiler: 0 AddDisposableResource, 1 DisposeResources, 2 its async form }
 function UsingKey(I: Integer): PStr;
 function KeyPayload(K: PStr): PValue; inline;
+{ A followed by B. A result of 256 or more code units is a view of a growable buffer (TStrBuf): B appended in place
+  when A ends where its buffer's text ends and room follows, A prepended in place when B starts where its buffer's
+  text starts and room precedes, else both written into a new buffer: 1,024 code units for a result of 512 or fewer,
+  made at once as a short string is; a larger one is reserved first (ADR 0202, ConcatBufferCap): twice the result
+  when that fits, else the result and half the room left beside it. The room goes after the text, or, for a prepend to a
+  string a prepend made, half before it, or all before it once prepends have written in place (the sb marks). VHole, which no concatenation is, when the result would be
+  longer than MAX_STRING_LENGTH, tested before anything else, so nothing is reserved, collected or allocated (the
+  caller throws RangeError 'Invalid string length'); VUndefined, which no concatenation is either, when not even the
+  result fits under HeapCeiling after a full collection, with nothing allocated and the refusal recorded for the
+  caller's RangeError (Goccia.VM's ConcatStringsValue and ConcatRefused throw both); a TValue rather than a Boolean and
+  an out parameter, so that the result of the common case comes back in a register. Collects }
 function ConcatStrings(A, B: PStr): TValue;
 { Prepends Prefix[0..PrefixLen-1] (static, non-GC memory) to string S, sharing a growable prepend backing
   buffer via cfSlice views so repeated prepends stay O(n) in memory and time. }
@@ -523,6 +698,7 @@ function SubString(S: PStr; Start, Len: Integer; out Res: TValue): Boolean;
   safe point as any other). Collects }
 function ShortSubString(S: PStr; Start, Len: Integer): TValue;
 function StrCompare(A, B: PStr): Integer;
+function TryStrCompare(A, B: PStr; out Cmp: Integer): Boolean;
 
 { ---- shapes ---- }
 function RootShapeFor(Proto: TValue): PShape;
@@ -556,7 +732,7 @@ var
     made in, as its proof that no setter or read-only property on the chain applies. Shared by the agents'
     threads (a global loads cheaper than a threadvar): another agent's bump only costs a cache miss. }
   ProtoEpoch: Integer;
-  { Goccia.VM's: forgets the cached add transitions of this agent's code (a bump is rare: the walk is cheap enough) }
+  { Goccia.VM's: forgets the cached add transitions of this agent's code (those CacheAddTransition listed) }
   ProtoChangeHook: procedure = nil;
 threadvar
   { Goccia.VM's megamorphic get cache: (shape, key) entries for sites whose inline cache is full (nil until one is) }
@@ -598,6 +774,12 @@ procedure SetProto(O: PObj; P: TValue);
 procedure ProtoChanged;
 procedure ArraySetLength(A: PObj; NewLen: Integer);
 procedure ArrayPush(A: PObj; V: TValue);
+{ ArrayPush with the growth of A's elements reserved before it is made (HeapReserveCell, ADR 0202), for a native loop
+  that pushes as many values as the script's input decides and reaches no safe point at which an unreserved growth
+  would be refused: False, with A unchanged and the refusal recorded for the caller's RangeError (Goccia.VM's
+  ArrayPushChecked throws it), when the grown elements do not fit after a full collection. Collects: A and V stay
+  rooted }
+function ArrayPushReserved(A: PObj; V: TValue): Boolean;
 function ArrayLen(A: PObj): Integer; inline;
 { an array's length: past its elements' when ofBigLen is set (the indices past them are shape properties) }
 function ArrayLength(A: PObj): Int64; inline;
@@ -608,6 +790,11 @@ procedure ArraySetLengthSparse(A: PObj; NewLen: Int64);
 { deletes an array's shape index properties at or past NewLen from the last; Result the length left }
 function ArrayDropShapeIndices(P: PObj; NewLen: Int64): Int64;
 procedure EnsureElementsCap(A: PObj; Need: Integer);
+{ EnsureElementsCap with the grown elements reserved before they are made (HeapReserveCell, ADR 0202), for a native
+  loop that grows one array by as much as the script's input decides and reaches no safe point at which an unreserved
+  growth would be refused: False, with A unchanged and the refusal recorded for the caller's RangeError, when they do
+  not fit after a full collection. Collects: A stays rooted }
+function EnsureElementsCapReserved(A: PObj; Need: Integer): Boolean;
 procedure ValueArrayStore(VA: PValueArray; I: Integer; V: TValue); inline;
 
 { ---- conversions without calling JS ---- }
@@ -665,7 +852,8 @@ function InterLockedExchange64(var Target: Int64; Source: Int64): Int64;
 {$ENDIF}
 
 { ---- file paths ---- }
-{ S names a file from the root: a leading /, and on Windows a leading \ or a drive (C:\ or C:/) }
+{ S names a file from the root: a leading /, on Windows a leading \, and there and on WASI a drive (C:\ or C:/), since
+  a WASI host on Windows can preopen a directory under such a name }
 function IsAbsoluteFilePath(const S: UnicodeString): Boolean;
 
 { ---- memory from the system ---- }
@@ -691,9 +879,17 @@ function InterruptPending: Boolean; inline;
 { records how far this thread's native stack may grow (its bounds from the system, a margin kept for the
   error path); call it on the thread, before deep recursion is possible }
 procedure StackGuardInit;
+{ the guard again with Bytes more of the stack kept free above its margin, for the native code a host lets a script
+  call (Goccia.VM SetNativeStackReserve): at most half the stack, and always RESERVE_LEAVES left, so nothing on a stack
+  of that size or less; nothing either where the bounds are unknown }
+procedure StackGuardReserve(Bytes: PtrUInt);
 { True once less than the margin of the native stack is left: a native recursion (a Proxy without traps around a
   prototype cycle, a chain of bound functions) then throws a RangeError instead of overflowing the stack }
 function NativeStackLow: Boolean; noinline;
+{ whether a program that starts now, in an engine of its own, can use Bytes of the native stack before the first of the
+  guards refuses it (the nesting checks, the highest: StackGuardReserve); where the stack's bounds are not known, by the
+  calls that a nested use of the thread takes (NATIVE_DEPTH_LOAN) }
+function NativeStackHolds(Bytes: PtrUInt): Boolean; noinline;
 { the address below which NativeStackLow is True (0: unguarded) }
 function NativeGuardLimit: PtrUInt;
 {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
@@ -722,8 +918,11 @@ function NativeDepthLimit: Integer; noinline;
   for NativeGuardRestore }
 function NativeGuardLend(Bytes: PtrUInt): PtrUInt; noinline;
 procedure NativeGuardRestore(Old: PtrUInt); noinline;
+{ Bytes, a distance measured against the guard's margin, as it is on this thread's stack: less on a small one, whose
+  margin is smaller in the same proportion }
+function NativeStackShare(Bytes: PtrUInt): PtrUInt; noinline;
 
-{ ---- a host's environment: time zone and randomness ---- }
+{ ---- a host's environment: time zone, locale and randomness ---- }
 type
   { Math.random's next value in realm Realm (a host's seeded stream or provider); False with the provider's
     exception pending }
@@ -734,10 +933,14 @@ type
 threadvar
   { the zone Date, Intl and Temporal.Now take in place of TZ and the system's ('' for none) }
   TimeZoneOverride: UnicodeString;
+  { the default locale Intl and the toLocale methods take in place of the system's ('' for none) }
+  LocaleOverride: UnicodeString;
   { a host's Math.random (nil: the engine's own) }
   HostRandom: THostRandomFn;
   { a host's clocks (nil: the system's) }
   HostClock: THostClockFn;
+  { how far the script's clocks are ahead of those, in nanoseconds: what its virtual timers waited (PassScriptTime) }
+  ClockAheadNs: Int64;
   { performance.timeOrigin (epoch milliseconds) and the monotonic time performance.now() counts from
     (TimeOriginInit) }
   TimeOriginMs: Double;
@@ -751,10 +954,15 @@ procedure SetClockOverride(EpochMs, MonoMs: Double); noinline;
 function EpochOverride(out Ms: Double): Boolean; noinline;
 { True with Ms the mocked monotonic time }
 function MonoOverride(out Ms: Double): Boolean; noinline;
-{ the epoch and monotonic times in nanoseconds a script reads under the mock: a host's clock, else the system's;
-  False with the host clock's exception pending }
+{ the epoch and monotonic times in nanoseconds a script reads under the mock: a host's clock, else the system's, and
+  ClockAheadNs on top; False with the host clock's exception pending }
 function HostEpochNs(out Ns: Int64): Boolean; noinline;
 function HostMonoNs(out Ns: Int64): Boolean; noinline;
+{ the script's clocks go on by Ms milliseconds that no real time took. They stop at the last instant their count of
+  nanoseconds holds }
+procedure PassScriptTime(Ms: Double);
+{ Ns with what the script's clocks are ahead, at most the last instant }
+function AheadOf(Ns: Int64): Int64;
 { HostEpochNs in whole milliseconds, the ones before the instant (floor, for an instant before the epoch) }
 function HostEpochMs(out Ms: Double): Boolean;
 { performance.now(): the milliseconds since the time origin, or the mock's monotonic time as it is; False with the
@@ -768,9 +976,9 @@ function TimeOriginInit: Boolean;
 implementation
 
 uses
-  {$IFDEF UNIX}BaseUnix,{$ENDIF} NumericText, TimingUtils, NativeStackBounds, Goccia.ThreadCleanupRegistry, Goccia.NumberExponentiation,
-  Goccia.EngineFault, Goccia.CMath,
-  Goccia.ThreadState;
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} Goccia.NumericText, Goccia.TimingUtils, Goccia.NativeStackBounds, Goccia.ThreadCleanupRegistry,
+  Goccia.EngineFault, Goccia.StringHash,
+  Goccia.NumberBits, Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -821,9 +1029,12 @@ begin
   if S = '' then Exit(False);
   Result := S[1] = '/';
   {$IFDEF MSWINDOWS}
+  Result := Result or (S[1] = '\');
+  {$ENDIF}
+  {$IF DEFINED(MSWINDOWS) OR DEFINED(WASI)}
   if not Result then
-    Result := (S[1] = '\') or ((Length(S) >= 3) and (S[2] = ':') and (S[3] in ['\', '/']) and
-      (((S[1] >= 'A') and (S[1] <= 'Z')) or ((S[1] >= 'a') and (S[1] <= 'z'))));
+    Result := (Length(S) >= 3) and (S[2] = ':') and (S[3] in ['\', '/']) and
+      (((S[1] >= 'A') and (S[1] <= 'Z')) or ((S[1] >= 'a') and (S[1] <= 'z')));
   {$ENDIF}
 end;
 
@@ -871,29 +1082,65 @@ end;
 const
   { what the native stack keeps for the error path and the runtime once the guard trips }
   NATIVE_STACK_MARGIN = 512 * 1024;
-  { how far above the guard the shared nesting checks refuse: Goccia.VM's REENTRY_HEADROOM (128 KiB) and 64 KiB more for
-    the frames between a parse and the re-entry that runs it }
-  NESTING_CHECK_HEADROOM = 192 * 1024;
+  { what it keeps where the shared nesting checks refuse: above the guard by Goccia.VM's REENTRY_HEADROOM (128 KiB) and
+    64 KiB more for the frames between a parse and the re-entry that runs it }
+  NESTING_CHECK_MARGIN = NATIVE_STACK_MARGIN + 192 * 1024;
+  { a small stack keeps a part of itself instead (MarginOf), in 64ths: a quarter for the guard, and little more for the
+    nesting checks, so that the 172 levels of the deepest real code (Goccia.NestingLimit) fit a stack of 1 MiB }
+  SMALL_STACK = 1024 * 1024;
+  NATIVE_STACK_PART = 16;
+  NESTING_CHECK_PART = 17;
+  { what a host's reserve (StackGuardReserve) never takes: the floors above, the JIT's a little higher, and as much
+    again for the script and the host's preludes }
+  RESERVE_LEAVES = 2 * 1024 * 1024;
 
 threadvar
   NativeStackLimit: PtrUInt;   { 0: unguarded }
+  NativeStackMargin: PtrUInt;  { the margin of a stack too small for NATIVE_STACK_MARGIN, else 0 }
   CurProfile: TLangProfile;
   { the mocked clocks, each held as its value + 1 so the zero a new thread starts with means none }
   EpochOverrideP1, MonoOverrideP1: Double;
   EpochOverridden, MonoOverridden: Boolean;
 
+{ what a stack of Size bytes keeps free: APart 64ths of one of SMALL_STACK or less. A larger one keeps all past what
+  SMALL_STACK leaves to use, up to AMost, so that no stack leaves a script less than a smaller one does }
+function MarginOf(Size: NativeUInt; APart: Integer; AMost: NativeUInt): NativeUInt;
+begin
+  Result := Size div 64 * NativeUInt(APart);
+  if Size > SMALL_STACK then Result := Size - SMALL_STACK div 64 * NativeUInt(64 - APart);
+  if Result > AMost then Result := AMost;
+end;
+
 procedure StackGuardInit;
+begin
+  StackGuardReserve(0);
+end;
+
+procedure StackGuardReserve(Bytes: PtrUInt);
 var Low, Size: NativeUInt;
 begin
   NativeStackLimit := 0;
-  if TryGetThreadStackBounds(Low, Size) and (Size > 2 * NATIVE_STACK_MARGIN) then
+  NativeStackMargin := 0;
+  if TryGetThreadStackBounds(Low, Size) then
   begin
-    NativeStackLimit := Low + NATIVE_STACK_MARGIN;
-    { the shared parser's and pattern compiler's nesting checks (Goccia.NestingLimit): above Goccia.VM's re-entry floor
-      (REENTRY_HEADROOM above this guard), with room to run what they produce, so code nested too deep for the stack
-      left is a SyntaxError where it is parsed, not a RangeError when it runs }
-    SetNativeStackLimit(NativeStackLimit + NESTING_CHECK_HEADROOM);
+    NativeStackMargin := MarginOf(Size, NATIVE_STACK_PART, NATIVE_STACK_MARGIN);
+    if NativeStackMargin = NATIVE_STACK_MARGIN then NativeStackMargin := 0;
+    if Size <= RESERVE_LEAVES then Bytes := 0
+    else if Bytes > Size - RESERVE_LEAVES then Bytes := Size - RESERVE_LEAVES;
+    if Bytes > Size div 2 then Bytes := Size div 2;
+    Low := Low + Bytes;
+    NativeStackLimit := Low + NativeStackShare(NATIVE_STACK_MARGIN);
+    { the shared parser's and pattern compiler's nesting checks (Goccia.NestingLimit): on a stack that is not small above
+      Goccia.VM's re-entry floor (REENTRY_HEADROOM above this guard), with room to run what they produce, so code nested
+      too deep for the stack left is a SyntaxError where it is parsed, not a RangeError when it runs }
+    SetNativeStackLimit(Low + MarginOf(Size, NESTING_CHECK_PART, NESTING_CHECK_MARGIN), NativeStackMargin <> 0);
   end;
+end;
+
+function NativeStackShare(Bytes: PtrUInt): PtrUInt;
+begin
+  Result := Bytes;
+  if NativeStackMargin <> 0 then Result := Bytes div 1024 * NativeStackMargin div (NATIVE_STACK_MARGIN div 1024);
 end;
 
 function NativeGuardLend(Bytes: PtrUInt): PtrUInt;
@@ -944,6 +1191,18 @@ begin
   Result := Interrupt <> 0;
 end;
 
+function NativeStackHolds(Bytes: PtrUInt): Boolean;
+var Here: Byte; Limit: PtrUInt; {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Depth: Integer;{$ENDIF}
+begin
+  Limit := NativeStackLimit;
+  Result := (Limit = 0) or
+    (PtrUInt(@Here) >= Limit + NativeStackShare(NESTING_CHECK_MARGIN - NATIVE_STACK_MARGIN) + Bytes);
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  Depth := NativeDepth;
+  if Depth + NATIVE_DEPTH_LOAN >= NativeDepthLimit then Result := False;
+  {$ENDIF}
+end;
+
 function NativeStackLow: Boolean;
 var Here: Byte; {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Depth: Integer;{$ENDIF}
 begin
@@ -974,22 +1233,37 @@ begin
   if Result then Ms := MonoOverrideP1 - 1 else Ms := 0;
 end;
 
+function AheadOf(Ns: Int64): Int64;
+var Ahead: Int64;
+begin
+  Ahead := ClockAheadNs;
+  if Ns > High(Int64) - Ahead then Result := High(Int64) else Result := Ns + Ahead;
+end;
+
+procedure PassScriptTime(Ms: Double);
+const LONGEST_MS = High(Int64) div 1000000;
+begin
+  if not (Ms > 0) then Exit;
+  if Ms >= LONGEST_MS then ClockAheadNs := High(Int64)
+  else ClockAheadNs := AheadOf(Trunc(Ms) * 1000000 + Round(Frac(Ms) * 1000000));
+end;
+
 function HostEpochNs(out Ns: Int64): Boolean;
 var F: THostClockFn;
 begin
   F := HostClock;
-  if Assigned(F) then Exit(F(0, Ns));
-  Ns := GetEpochNanoseconds;
   Result := True;
+  if Assigned(F) then Result := F(0, Ns) else Ns := GetEpochNanoseconds;
+  if Result then Ns := AheadOf(Ns);
 end;
 
 function HostMonoNs(out Ns: Int64): Boolean;
 var F: THostClockFn;
 begin
   F := HostClock;
-  if Assigned(F) then Exit(F(1, Ns));
-  Ns := GetNanoseconds;
   Result := True;
+  if Assigned(F) then Result := F(1, Ns) else Ns := GetNanoseconds;
+  if Result then Ns := AheadOf(Ns);
 end;
 
 function HostEpochMs(out Ms: Double): Boolean;
@@ -1119,10 +1393,7 @@ end;
 function DoubleOf(V: TValue): Double; inline; begin Result := PDouble(@V)^; end;
 function DTrunc(D: Double): Double;
 begin
-  if IsNan(D) or IsInfinite(D) then Exit(D);
-  Result := Int(D);
-  { a zero takes D's sign bit: trunc(-0.5) and trunc(-0) are -0 }
-  if Result = 0 then PQWord(@Result)^ := PQWord(@D)^ and QWord($8000000000000000);
+  Result := WholePart(D);
 end;
 
 function DFloor(D: Double): Double;
@@ -1146,39 +1417,10 @@ end;
 { 21.3.2.28 Math.round: ties toward +Infinity, -0 for -0.5 <= x < 0 }
 function DRound(D: Double): Double;
 begin
-  if IsNan(D) or IsInfinite(D) or (Int(D) = D) then Exit(D);
+  if IsNan(D) or IsInfinite(D) or (WholePart(D) = D) then Exit(D);
   if (D < 0) and (D >= -0.5) then Exit(-0.0);
   Result := DFloor(D);
   if D - Result >= 0.5 then Result := Result + 1;
-end;
-
-{ ES2026 6.1.6.1.3 Number::exponentiate. Exponent -1 and, on macOS and hosts without a C math library, every
-  exponent through Goccia.NumberExponentiation, a port of the pow glibc and
-  musl ship (Arm optimized-routines), as macOS's libm rounds a subnormal result differently and fdlibm's pow is not
-  correctly rounded (10 ** -5 is 9.999999999999999e-6); elsewhere the system's
-  pow, which is faster (glibc ships that algorithm), except where ECMAScript differs: a NaN exponent, and |base| 1
-  with an infinite exponent, are NaN }
-function NumberExponentiate(B, E: Double): Double;
-begin
-  if IsNan(E) then Exit(NaN);
-  if IsInfinite(E) and (Abs(B) = 1) then Exit(NaN);
-  { a positive finite base to the power 0.5: its square root, correctly rounded on every target (the Universal
-    CRT's pow is not) }
-  if (E = 0.5) and (B > 0) and not IsInfinite(B) then Exit(Sqrt(B));
-  { exponent -1: the correctly rounded 1 / x, which libm's pow (within an ULP) misses for about one base in a
-    thousand; Goccia.NumberExponentiation divides, or for |x| >= 2^1022 rounds the reciprocal in integer
-    arithmetic }
-  if E = -1 then Exit(NumberExponentiation(B, E));
-  {$IF DEFINED(DARWIN) OR DEFINED(GOCCIA_NO_LIBM)}
-  Result := NumberExponentiation(B, E);
-  {$ELSE}
-  Result := libm_pow(B, E);
-  {$IFEND}
-end;
-
-function NumberRemainder(N, D: Double): Double; inline;
-begin
-  Result := libm_fmod(N, D);
 end;
 
 function QuickInt32(V: TValue; out I: Int32): Boolean; inline;
@@ -1230,6 +1472,8 @@ end;
 const
   PAGE_SIZE = 256 * 1024;
   LARGE_LIMIT = 16384;
+  { the marks at which a cell counts as held for long (HeapHeldMark) }
+  HELD_LONG = 3;
   NUM_CLASSES = 22;
   ClassSizes: array[0..NUM_CLASSES - 1] of Integer =
     (16, 24, 32, 40, 48, 64, 80, 96, 112, 128, 160, 192, 256, 320, 384, 512, 768, 1024, 2048, 4096, 8192, 16384);
@@ -1246,11 +1490,15 @@ type
     CellSize: Integer;
     Bump: PByte;     { cells below Bump have been handed out at least once }
     Limit: PByte;
+    { HeapHeldMark's count of the marks each cell was live at, in a row, up to HELD_LONG: a bit for each cell with its
+      1, then as many with its 2 (nil: no marks) }
+    Held: PByte;
   end;
   PLarge = ^TLarge;
   TLarge = record
     Cell: PCell;
     Next: PLarge;
+    Held: Byte;   { the marks it was live at, in a row, up to HELD_LONG }
   end;
 
 threadvar
@@ -1275,6 +1523,8 @@ threadvar
   { HeapReserve's collection is running (ReserveCollecting), and it ended within the limit (ReserveClearDue): the
     clear of the refusals' count waits for the reservation's outcome }
   ReserveCollecting, ReserveClearDue: Boolean;
+  { HeapHeldMark has marked cells; a collection's finalizers are running }
+  HeldMarked, GCFinalizing: Boolean;
 
 { a major collection runs when old space has grown by the larger of this and its size after the last one }
 var GCMajorFloor: Int64 = 64 * 1024 * 1024; GCMajorGrowthPct: Int64 = 100;
@@ -1285,6 +1535,11 @@ threadvar
 function CurrentInterruptWord: PLongInt;
 begin
   Result := @Interrupt;
+end;
+
+function ThreadHasEngine: Boolean; noinline;
+begin
+  Result := NurseryStart <> nil;
 end;
 
 function FirstInEngine(var Gen: Integer): Boolean;
@@ -1316,7 +1571,7 @@ end;
 
 function HeapAttachedVars: TArray<Pointer>;
 begin
-  Result := [@TempRoots, @TempTop, @NativeStackLimit, @TimeOriginMs, @TimeOriginMonoNs];
+  Result := [@TempRoots, @TempTop, @NativeStackLimit, @NativeStackMargin, @TimeOriginMs, @TimeOriginMonoNs];
 end;
 
 procedure HeapInit(NurseryBytes: SizeInt);
@@ -1349,6 +1604,8 @@ begin
   TempRoots := OSAllocZeroed(TEMP_ROOTS_MAX * SizeOf(TValue));
   {$ENDIF}
   TempTop := 0;
+  { a limit set before the heap (goccia's --max-memory, an agent's, a test262 case's) bounds the set-up's nursery too }
+  NurseryFitDown;
 end;
 
 
@@ -1358,6 +1615,7 @@ begin
   Result^.Base := GetMem(PAGE_SIZE);
   Result^.CellSize := ClassSizes[Cls];
   Result^.Bump := Result^.Base;
+  Result^.Held := nil;
   Result^.Limit := Result^.Base + (PAGE_SIZE div ClassSizes[Cls]) * ClassSizes[Cls];
   if PageCount >= Length(Pages) then SetLength(Pages, PageCount * 2 + 16);
   Pages[PageCount] := Result;
@@ -1372,7 +1630,7 @@ begin
   if Size > LARGE_LIMIT then
   begin
     Result := GetMem(Size);
-    New(L); L^.Cell := Result; L^.Next := LargeList; LargeList := L;
+    New(L); L^.Cell := Result; L^.Next := LargeList; L^.Held := 0; LargeList := L;
     Result^.Size := Size;
   end
   else
@@ -1415,6 +1673,21 @@ begin
   if Result then GCStress := False;
 end;
 
+{ whether a cell of Size bytes starts in the nursery: AllocCell's test, on the size it rounds to (the reservations below
+  ask it before a cell is made) }
+function StartsYoung(Size: Int64): Boolean; inline;
+begin
+  Result := (Size + 7) and not 7 <= (NurseryLimit - NurseryStart) div 16;
+end;
+
+{ a cell of OldSize bytes born old would pass the major trigger, or take old space, the nursery's used part (the cell
+  joins old space while those bytes are still held) and the charged bytes past the limit }
+function OldCellCollects(OldSize: SizeInt): Boolean; inline;
+begin
+  Result := (GCOldBytes + OldSize - GCOldBytesAtMajor > Max(GCMajorFloor, GCOldBytesAtMajor * GCMajorGrowthPct div 100))
+    or OverCeiling(OldSize + (NurseryTop - NurseryStart));
+end;
+
 function AllocCell(Size: SizeInt; Kind: Byte): PCell;
 var OldSize: SizeInt;
 begin
@@ -1435,16 +1708,20 @@ begin
     end;
     { direct old-space allocation still counts toward the major trigger, with the bytes AllocOld charges for it: a
       small cell's size class (2,064 bytes take 4,096), so that a cell the test let through does not find the heap
-      over the limit once it is made, and refuse with no collection before it }
+      over the limit once it is made, and refuse with no collection before it. The limit's test counts the nursery's
+      used part as well (OldCellCollects). When the nursery's garbage alone took the heap past the limit, the minor
+      collection is enough; the major one, which tests the limit, runs when the test still holds after it }
     OldSize := Size;
     if OldSize <= LARGE_LIMIT then OldSize := ClassSizes[ClassOf[OldSize shr 3]];
-    if (GCOldBytes + OldSize - GCOldBytesAtMajor > Max(GCMajorFloor, GCOldBytesAtMajor * GCMajorGrowthPct div 100)) or
-       OverCeiling(OldSize) then
+    if OldCellCollects(OldSize) then
     begin
       CollectMinor;
-      CollectMajor;
+      if OldCellCollects(OldSize) then CollectMajor;
+      if OverCeiling(OldSize) then HeapMakeRoom(OldSize);
     end;
     Result := AllocOld(Size, Kind);
+    { the room the nursery's bound was fitted to is smaller by the cell }
+    NurseryFitDown;
     { born old: the stores that fill it (a rest parameter's or an arguments array's elements, copied without a
       write barrier as into a young cell) may put young values in it, so it starts remembered }
     if (Kind = ckValueArray) or (Kind = ckObject) then Remember(Result);
@@ -1731,7 +2008,9 @@ var I, N: Integer;
 begin
   N := GCFinalizeHookCount;
   System.ReadBarrier;
+  GCFinalizing := True;
   for I := 0 to N - 1 do GCFinalizeHooks[I]();
+  GCFinalizing := False;
 end;
 
 function GCSurvives(var P: Pointer): Boolean;
@@ -1762,6 +2041,144 @@ begin
     if Room < NURSERY_MIN_ROOM then Room := NURSERY_MIN_ROOM;
     if Room > Size then Room := Size;
   end;
+  Lim := NurseryStart + Room;
+  Top := NurseryTop;
+  if Lim < Top then Lim := Top;
+  NurseryLimit := Lim;
+end;
+
+threadvar
+  { HeapLimitTo's limit }
+  HeapLimit: Int64;
+  SharedLimit: THeapShare;
+
+{ what the engine holds of its limit, without the shared blocks: they count in every engine, and once for all of them }
+function HeapHeldBytes: Int64;
+begin
+  Result := HeapUsedBytes;
+  Result := Result + HeapChargedExternalBytes - HeapExternalBytes;
+end;
+
+constructor THeapShare.Create(AOuter: THeapShare);
+begin
+  inherited Create;
+  FOuter := AOuter;
+  if AOuter = nil then FFirst := Self else FFirst := AOuter.FFirst;
+  FOlder := FFirst.FNewest;
+  FFirst.FNewest := Self;
+end;
+
+destructor THeapShare.Destroy;
+begin
+  Hold(0);
+  FFirst.FNewest := FOlder;
+  inherited Destroy;
+end;
+
+procedure THeapShare.Hold(Bytes: Int64);
+var Share: THeapShare; More: Int64;
+begin
+  More := Bytes - FHeld;
+  FHeld := Bytes;
+  Share := Self;
+  while Share <> nil do
+  begin
+    Inc(Share.FWhole, More);
+    Share := Share.FOuter;
+  end;
+end;
+
+{ the most that the engine may hold: what the others leave of each limit that it is under }
+function THeapShare.Room: Int64;
+var Share: THeapShare;
+begin
+  Result := High(Int64);
+  Share := Self;
+  while Share <> nil do
+  begin
+    if (Share.FLimit > 0) and (Share.FLimit - Share.FWhole + FHeld < Result) then
+      Result := Share.FLimit - Share.FWhole + FHeld;
+    Share := Share.FOuter;
+  end;
+  { never 0, which is no limit }
+  Result := Max(1, Result);
+end;
+
+function HeapShare: THeapShare;
+begin
+  Result := SharedLimit;
+end;
+
+function HeapLimitWithin(Limit: Int64): Int64;
+var Share: THeapShare;
+begin
+  Result := Limit;
+  Share := SharedLimit;
+  if Share = nil then Exit;
+  Share.FLimit := Limit;
+  Result := Share.Room;
+end;
+
+procedure HeapCeilingTo(Ceiling: Int64);
+begin
+  HeapCeiling := Ceiling;
+  { the last major collection tested a ceiling that may have been higher }
+  if ChargeCheckAt > Ceiling then ChargeCheckAt := Ceiling;
+end;
+
+procedure HeapLimitTo(Limit: Int64);
+begin
+  HeapLimit := Limit;
+  HeapCeilingTo(HeapLimitWithin(Limit));
+  NurseryFitCeiling;
+end;
+
+procedure HeapLeaves(AEngine: TObject);
+var Share: THeapShare;
+begin
+  Share := SharedLimit;
+  if Share = nil then Exit;
+  Share.Hold(HeapHeldBytes);
+  if HeapRestsAt = TempTop + 1 then Share.FWaiting := AEngine;
+end;
+
+procedure SetHeapShare(Share: THeapShare);
+var Limit: Int64;
+begin
+  SharedLimit := Share;
+  { an engine that no step has begun in has no limit yet }
+  Limit := HeapLimit;
+  if Limit <= 0 then Exit;
+  HeapCeilingTo(HeapLimitWithin(Limit));
+  { a charge that waits for its collection has cut the nursery's bound to its top (HeapNativeCharge) }
+  if not ChargePending then NurseryFitCeiling;
+end;
+
+procedure HeapReturns;
+var Share: THeapShare;
+begin
+  Share := SharedLimit;
+  if Share = nil then Exit;
+  Share.FWaiting := nil;
+  SetHeapShare(Share);
+end;
+
+procedure HeapCollect;
+begin
+  { no refusal here: the ceiling is set again when the engine gets the thread (HeapReturns) }
+  HeapCeiling := 0;
+  CollectMinor;
+  CollectMajor;
+end;
+
+procedure NurseryFitDown;
+var Room: Int64; Lim, Top: PByte;
+begin
+  if (HeapCeiling <= 0) or InMinor then Exit;
+  Room := HeapCeiling - GCOldBytes;
+  Room := Room - HeapChargedExternalBytes;
+  if Room < NURSERY_MIN_ROOM then Room := NURSERY_MIN_ROOM;
+  if Room >= NurseryLimit - NurseryStart then Exit;
   Lim := NurseryStart + Room;
   Top := NurseryTop;
   if Lim < Top then Lim := Top;
@@ -1818,6 +2235,134 @@ begin
   {$ENDIF}
 end;
 
+function HeldHalf(P: PPage): Integer; inline;
+begin
+  Result := (PAGE_SIZE div P^.CellSize + 7) shr 3;
+end;
+
+{ cell Index of page P died: counted when it was marked, and its marks are gone before another cell takes its place }
+procedure HeldDied(P: PPage; Index: Integer);
+var Ones, Twos: PByte; Bit: Byte;
+begin
+  Ones := P^.Held + Index shr 3;
+  Twos := Ones + HeldHalf(P);
+  Bit := 1 shl (Index and 7);
+  if (Ones^ or Twos^) and Bit = 0 then Exit;
+  if Ones^ and Twos^ and Bit <> 0 then Inc(HeapHeldGoneLong, P^.CellSize) else Inc(HeapHeldGoneShort, P^.CellSize);
+  Ones^ := Ones^ and not Bit;
+  Twos^ := Twos^ and not Bit;
+end;
+
+procedure HeapHeldCountAgain;
+begin
+  HeapHeldGoneLong := 0;
+  HeapHeldGoneShort := 0;
+end;
+
+{ takes back the mark a cell just got, if it is its first: a constant of the program's or a cell in no page has none }
+procedure HeldTakeBack(ACell: Pointer);
+var I, Index: Integer; P: PPage; Ones: PByte; Bit: Byte; L: PLarge;
+begin
+  if PCell(ACell)^.Size > LARGE_LIMIT then
+  begin
+    L := LargeList;
+    while (L <> nil) and (Pointer(L^.Cell) <> ACell) do L := L^.Next;
+    if (L <> nil) and (L^.Held = 1) then L^.Held := 0;
+    Exit;
+  end;
+  for I := 0 to PageCount - 1 do
+  begin
+    P := Pages[I];
+    if (PByte(ACell) < P^.Base) or (PByte(ACell) >= P^.Bump) then Continue;
+    Index := (PByte(ACell) - P^.Base) div P^.CellSize;
+    Ones := P^.Held + Index shr 3;
+    Bit := 1 shl (Index and 7);
+    if (Ones + HeldHalf(P))^ and Bit = 0 then Ones^ := Ones^ and not Bit;
+    Exit;
+  end;
+end;
+
+{ takes back the marks of what a refusal's error O holds itself: its slots and their strings }
+procedure HeldSkipRefusal(O: PObj);
+var S: Integer; V: TValue;
+begin
+  if O^.Overflow <> nil then HeldTakeBack(O^.Overflow);
+  for S := 0 to O^.Shape^.Count - 1 do
+  begin
+    V := GetSlot(O, S);
+    if IsString(V) then HeldTakeBack(StrOf(V));
+  end;
+  Dec(O^.OFlags);
+end;
+
+procedure HeapHeldMark;
+var I, K, Half, Count: Integer; P: PPage; Q, Ones, Twos: PByte; Bit: Byte; L: PLarge; Refusals: array of PObj;
+begin
+  HeldMarked := True;
+  HeapHeldCountAgain;
+  Refusals := nil;
+  Count := 0;
+  for I := 0 to PageCount - 1 do
+  begin
+    P := Pages[I];
+    Half := HeldHalf(P);
+    if P^.Held = nil then P^.Held := AllocMem(Half * 2);
+    Q := P^.Base;
+    K := 0;
+    while Q < P^.Bump do
+    begin
+      if PCell(Q)^.Kind <> ckFree then
+      begin
+        Ones := P^.Held + K shr 3;
+        Twos := Ones + Half;
+        Bit := 1 shl (K and 7);
+        { a recent refusal's error keeps its bits at 0 }
+        if (PCell(Q)^.Kind = ckObject) and (PObj(Q)^.OKind = okError) and (PObj(Q)^.OFlags and ofRefusal <> 0) then
+        begin
+          if Count = Length(Refusals) then SetLength(Refusals, Count * 2 + 8);
+          Refusals[Count] := PObj(Q);
+          Inc(Count);
+        end
+        { one more, up to 3 }
+        else if Ones^ and Bit = 0 then Ones^ := Ones^ or Bit
+        else if Twos^ and Bit = 0 then
+        begin
+          Ones^ := Ones^ and not Bit;
+          Twos^ := Twos^ or Bit;
+        end;
+      end;
+      Inc(Q, P^.CellSize);
+      Inc(K);
+    end;
+  end;
+  L := LargeList;
+  while L <> nil do
+  begin
+    if L^.Held < HELD_LONG then Inc(L^.Held);
+    L := L^.Next;
+  end;
+  for I := 0 to Count - 1 do HeldSkipRefusal(Refusals[I]);
+end;
+
+procedure HeapHeldForget;
+var I: Integer; L: PLarge;
+begin
+  if not HeldMarked then Exit;
+  HeldMarked := False;
+  HeapHeldCountAgain;
+  for I := 0 to PageCount - 1 do
+  begin
+    FreeMem(Pages[I]^.Held);
+    Pages[I]^.Held := nil;
+  end;
+  L := LargeList;
+  while L <> nil do
+  begin
+    L^.Held := 0;
+    L := L^.Next;
+  end;
+end;
+
 procedure SweepPages;
 var I: Integer; P: PPage; Q: PByte; C: PCell; F: PFreeCell; Cls, K: Integer; L, Prev, Nx: PLarge;
 begin
@@ -1839,7 +2384,10 @@ begin
           Inc(GCOldBytes, P^.CellSize);
         end
         else
+        begin
           C^.Kind := ckFree;
+          if P^.Held <> nil then HeldDied(P, (Q - P^.Base) div P^.CellSize);
+        end;
       end;
       if C^.Kind = ckFree then
       begin
@@ -1863,6 +2411,8 @@ begin
     end
     else
     begin
+      if L^.Held = HELD_LONG then Inc(HeapHeldGoneLong, L^.Cell^.Size)
+      else if L^.Held > 0 then Inc(HeapHeldGoneShort, L^.Cell^.Size);
       FreeMem(L^.Cell);
       if Prev = nil then LargeList := Nx else Prev^.Next := Nx;
       Dispose(L);
@@ -1897,6 +2447,7 @@ end;
 
 threadvar
   EngineExternalBytes: Int64;
+  KeptForHost: THeapExternalCharge;
 
 function HeapChargedExternalBytes: Int64; noinline;
 var EngineBytes, Struct: Int64;
@@ -1954,6 +2505,7 @@ begin
   if Permanent then Inc(PermBytes, Delta);
   Ceiling := HeapCeiling;
   if (Delta <= 0) or (Ceiling <= 0) or (AbortKind = 3) then Exit;
+  NurseryFitDown;
   Now := HeapUsedBytes + HeapChargedExternalBytes;
   if (Now > Ceiling) and (Now > ChargeCheckAt) and not ChargePending then
   begin
@@ -1962,9 +2514,12 @@ begin
     Top := NurseryTop;
     NurseryLimit := Top;
   end;
-  { what lives as long as the engine already fills the ceiling: no collection can make room }
+  { what lives as long as the engine already fills the ceiling: no collection of the engine's can make room }
   if Permanent and (PermBytes + HeapExternalBytes > Ceiling) and Assigned(GCLimitHook) then
-    GCLimitHook;
+  begin
+    HeapMakeRoom(0);
+    if PermBytes + HeapExternalBytes > HeapCeiling then GCLimitHook;
+  end;
 end;
 
 
@@ -1973,6 +2528,27 @@ var Ceiling: Int64;
 begin
   Ceiling := HeapCeiling;
   Result := (Ceiling <= 0) or (Bytes <= Ceiling - HeapUsedBytes - HeapChargedExternalBytes);
+end;
+
+function HeapMakeRoom(Bytes: Int64): Boolean;
+var Own, Share: THeapShare; Waiting: TObject;
+begin
+  Result := HeapHasRoom(Bytes);
+  Own := SharedLimit;
+  if Result or (Own = nil) then Exit;
+  Share := Own.FFirst.FNewest;
+  while (Share <> nil) and not Result do
+  begin
+    Waiting := Share.FWaiting;
+    if (Waiting <> nil) and (Share <> Own) then
+    begin
+      HeapCollectWaiting(Waiting);
+      { until it had the thread again there is nothing more to collect }
+      Share.FWaiting := nil;
+      Result := HeapHasRoom(Bytes);
+    end;
+    Share := Share.FOlder;
+  end;
 end;
 
 function HeapReserve(Bytes: Int64; ReportBytes: Int64 = -1): Boolean;
@@ -1991,7 +2567,12 @@ begin
   finally
     ReserveCollecting := False;
   end;
-  Result := HeapHasRoom(Bytes);
+  Result := HeapMakeRoom(Bytes);
+  if not Result then
+  begin
+    Inc(HeapRefusals);
+    if ReportBytes > 0 then HeapRefusedBytes := ReportBytes else HeapRefusedBytes := Bytes;
+  end;
   ReserveRefusedBytes := 0;
   { the collection ended within the limit: room made is the clear it would have run; a reservation it could not make
     room for is recorded, so that a refusal the script then gets counts (a request larger than the limit itself never
@@ -2009,10 +2590,24 @@ begin
       if ReportBytes <= HeapCeiling then
       begin
         ReserveRefusedBytes := ReportBytes;
-        ReserveRefusedOld := GCOldBytes + HeapChargedExternalBytes;
+        ReserveRefusedLack := GCOldBytes + HeapChargedExternalBytes - (HeapCeiling - Bytes);
       end;
     end;
   end;
+end;
+
+function HeapReserveCell(Size: Int64): Boolean;
+begin
+  if StartsYoung(Size) then Exit(True);
+  Result := HeapReserve(CellBytes(Size));
+end;
+
+function HeapReserveString(Len: Int64): Boolean;
+var Size: Int64;
+begin
+  { HeapReserveCell written out: a short string's check is one call (the case conversions, fromCharCode) }
+  Size := SizeOf(TStr) - SizeOf(WideChar) + Len * SizeOf(WideChar);
+  Result := StartsYoung(Size) or HeapReserve(CellBytes(Size));
 end;
 
 function THeapExternalCharge.TryGrow(const ABytes: Int64; const ACanCollect: Boolean): Boolean;
@@ -2022,6 +2617,7 @@ begin
   ReserveRefusedBytes := 0;   { (a smaller retry that fits: the native recovered, so no refusal reached the script) }
   Inc(EngineExternalBytes, ABytes);
   Inc(FBytes, ABytes);
+  NurseryFitDown;
 end;
 
 procedure THeapExternalCharge.Release(const ABytes: Int64);
@@ -2035,9 +2631,43 @@ begin
   Release(FBytes);
 end;
 
+function HeapTakeRefusal: THeapRefusal;
+begin
+  Result.Bytes := ReserveRefusedBytes;
+  Result.Lack := ReserveRefusedLack;
+  Result.Heap := NurseryStart;
+  ReserveRefusedBytes := 0;
+end;
+
+procedure HeapPutRefusal(const ARefusal: THeapRefusal);
+begin
+  ReserveRefusedBytes := 0;
+  if ARefusal.Heap <> NurseryStart then Exit;
+  ReserveRefusedLack := ARefusal.Lack;
+  ReserveRefusedBytes := ARefusal.Bytes;
+end;
+
+constructor EHeapExternalMemoryLimit.CreateRefused(const AMessage: string);
+begin
+  inherited Create(AMessage);
+  Refusal := HeapTakeRefusal;
+end;
+
+function HeapKeepForHost(ABytes: Int64): Boolean;
+begin
+  Result := KeptForHost.TryGrow(ABytes);
+end;
+
+procedure HeapDropForHost(ABytes: Int64);
+begin
+  KeptForHost.Release(ABytes);
+end;
+
 procedure HeapExternalAdd(Delta: Int64);
 begin
   InterLockedExchangeAdd64(HeapExternalBytes, Delta);
+  if Delta > 0 then NurseryFitDown
+  else if GCFinalizing then Dec(HeapHeldGoneShort, Delta);
 end;
 
 { whether Size more bytes of old space take the heap past HeapCeiling: then a full collection runs first, and the
@@ -2050,6 +2680,16 @@ begin
   if Kind = 3 then Exit(False);
   Old := GCOldBytes;
   Result := Old + Size + HeapChargedExternalBytes > HeapCeiling;
+end;
+
+function HeapWithinCeiling: Boolean;
+var Ceiling: Int64;
+begin
+  Ceiling := HeapCeiling;
+  if (Ceiling <= 0) or HeapHasRoom(0) then Exit(True);
+  CollectMinor;
+  CollectMajor;
+  Result := HeapHasRoom(0);
 end;
 
 procedure CollectMajor;
@@ -2079,6 +2719,8 @@ begin
     one leaves them past it, once they have grown by a sixteenth of it more: a charge after each property added
     while a refusal is on its way to a safe point does not collect each time }
   ChargePending := False;
+  { nor is one that has little room left kept collecting while others wait with garbage }
+  if (HeapCeiling > 0) and (SharedLimit <> nil) then HeapMakeRoom(HeapCeiling div 4);
   Left := GCOldBytesAtMajor + HeapChargedExternalBytes;
   if (HeapCeiling > 0) and (Left > HeapCeiling) then
     ChargeCheckAt := Left + Max(Int64(NURSERY_MIN_ROOM), HeapCeiling div 16)
@@ -2163,6 +2805,20 @@ begin
   Result^.Atom := nil;
 end;
 
+function NewStringReserved(Len: Integer; out S: PStr): Boolean;
+var Size: Int64;
+begin
+  Size := SizeOf(TStr) - SizeOf(WideChar) + Int64(Len) * SizeOf(WideChar);
+  { (HeapReserveString's test: a string that starts in the nursery is made at once) }
+  if not StartsYoung(Size) and not HeapReserve(CellBytes(Size)) then
+  begin
+    S := nil;
+    Exit(False);
+  end;
+  S := NewString(Len);
+  Result := True;
+end;
+
 function StrFromUnicode(const S: UnicodeString): TValue;
 var P: PStr;
 begin
@@ -2177,19 +2833,118 @@ begin
   if S^.Len > 0 then Move(StrChars(S)[0], Result[1], S^.Len * SizeOf(WideChar));
 end;
 
+{ A string's hash is Goccia.StringHash's: seeded for the process, so that a script cannot choose keys or names that
+  share the low bits the atom table, shapes and dictionaries index by (#3661). 0 stands for "not hashed yet", so a
+  hash of 0 is taken as 1. }
+
 function HashChars(P: PWideChar; Len: Integer): UInt32;
-var I: Integer; H: UInt32;
 begin
-  H := 2166136261;
-  for I := 0 to Len - 1 do H := (H xor Ord(P[I])) * 16777619;
-  if H = 0 then H := 1;
-  Result := H;
+  Result := HashUTF16Units(P, Len);
+  if Result = 0 then Result := 1;
 end;
 
 function StrHash(S: PStr): UInt32;
 begin
   if S^.Hash = 0 then S^.Hash := HashChars(StrChars(S), S^.Len);
   Result := S^.Hash;
+end;
+
+{ HashChars, which looks at the limits between pieces (Goccia.StringHash's HashUnitsFrom). False: the run is to
+  stop }
+function TryHashChars(P: PWideChar; Len: Integer; out H: UInt32): Boolean;
+var Done, Run: Integer; Wide: UInt32;
+begin
+  H := StringHashStart;
+  Wide := 0;
+  Done := 0;
+  while Done < Len do
+  begin
+    Run := Len - Done;
+    if Run > STR_CMP_POLL_UNITS then Run := STR_CMP_POLL_UNITS;
+    H := HashUnitsFrom(H, @P[Done], Run, Wide);
+    Inc(Done, Run);
+    if (Done < Len) and InterruptPending then Exit(False);
+  end;
+  if Wide > $FF then
+  begin
+    H := StringHashStart;
+    Done := 0;
+    while Done < Len do
+    begin
+      Run := Len - Done;
+      if Run > STR_CMP_POLL_UNITS then Run := STR_CMP_POLL_UNITS;
+      H := HashFoldedUnitsFrom(H, @P[Done], Run);
+      Inc(Done, Run);
+      if (Done < Len) and InterruptPending then Exit(False);
+    end;
+  end;
+  H := StringHashFinish(H);
+  if H = 0 then H := 1;
+  Result := True;
+end;
+
+function TryStrHash(S: PStr): Boolean;
+var H: UInt32;
+begin
+  if S^.Hash <> 0 then Exit(True);
+  Result := TryHashChars(StrChars(S), S^.Len, H);
+  if Result then S^.Hash := H;
+end;
+
+{ whether the N code units at PA and at PB are the same, looking at the limits between pieces. False: the run is to
+  stop, and Eq is not the answer }
+function TryUnitsEqual(PA, PB: PWideChar; N: Integer; out Eq: Boolean): Boolean; noinline;
+var Done, Run: Integer;
+begin
+  Done := 0;
+  while Done < N do
+  begin
+    Run := N - Done;
+    if Run > STR_CMP_POLL_UNITS then Run := STR_CMP_POLL_UNITS;
+    if CompareByte(PA[Done], PB[Done], Run * SizeOf(WideChar)) <> 0 then
+    begin
+      Eq := False;
+      Exit(True);
+    end;
+    Inc(Done, Run);
+    if (Done < N) and InterruptPending then
+    begin
+      Eq := False;
+      Exit(False);
+    end;
+  end;
+  Eq := True;
+  Result := True;
+end;
+
+{ copies N code units, looking at the limits between pieces. False: the run is to stop, and the copy is not whole }
+function TryCopyUnits(Src, Dst: PWideChar; N: Integer): Boolean;
+var Done, Run: Integer;
+begin
+  Done := 0;
+  while Done < N do
+  begin
+    Run := N - Done;
+    if Run > STR_CMP_POLL_UNITS then Run := STR_CMP_POLL_UNITS;
+    Move(Src[Done], Dst[Done], Run * SizeOf(WideChar));
+    Inc(Done, Run);
+    if (Done < N) and InterruptPending then Exit(False);
+  end;
+  Result := True;
+end;
+
+function TryStrEquals(A, B: PStr; out Eq: Boolean): Boolean;
+begin
+  if A = B then begin Eq := True; Exit(True); end;
+  if A^.Len <> B^.Len then begin Eq := False; Exit(True); end;
+  if (A^.Atom <> nil) and (A^.Atom = B^.Atom) then begin Eq := True; Exit(True); end;
+  if (A^.Hash <> 0) and (B^.Hash <> 0) and (A^.Hash <> B^.Hash) then begin Eq := False; Exit(True); end;
+  if A^.Len <= STR_CMP_POLL_UNITS then
+  begin
+    Eq := CompareByte(StrChars(A)[0], StrChars(B)[0], A^.Len * 2) = 0;
+    Exit(True);
+  end;
+  Result := TryUnitsEqual(StrChars(A), StrChars(B), A^.Len, Eq);
 end;
 
 function StrEquals(A, B: PStr): Boolean;
@@ -2199,6 +2954,52 @@ begin
   if (A^.Atom <> nil) and (A^.Atom = B^.Atom) then Exit(True);
   if (A^.Hash <> 0) and (B^.Hash <> 0) and (A^.Hash <> B^.Hash) then Exit(False);
   Result := CompareByte(StrChars(A)[0], StrChars(B)[0], A^.Len * 2) = 0;
+end;
+
+function TryStrCompareLong(A, B: PStr; out Cmp: Integer): Boolean; noinline;
+var Done, Run, I, N: Integer; PA, PB: PWideChar;
+begin
+  PA := StrChars(A);
+  PB := StrChars(B);
+  N := Min(A^.Len, B^.Len);
+  Done := 0;
+  while Done < N do
+  begin
+    Run := N - Done;
+    if Run > STR_CMP_POLL_UNITS then Run := STR_CMP_POLL_UNITS;
+    if CompareByte(PA[Done], PB[Done], Run * SizeOf(WideChar)) <> 0 then
+    begin
+      for I := Done to Done + Run - 1 do
+        if PA[I] <> PB[I] then
+        begin
+          Cmp := Ord(PA[I]) - Ord(PB[I]);
+          Exit(True);
+        end;
+    end;
+    Inc(Done, Run);
+    if (Done < N) and InterruptPending then
+    begin
+      Cmp := 0;
+      Exit(False);
+    end;
+  end;
+  Cmp := A^.Len - B^.Len;
+  Result := True;
+end;
+
+function TryStrCompare(A, B: PStr; out Cmp: Integer): Boolean;
+var I, N: Integer;
+begin
+  N := Min(A^.Len, B^.Len);
+  if N > STR_CMP_POLL_UNITS then Exit(TryStrCompareLong(A, B, Cmp));
+  for I := 0 to N - 1 do
+    if StrChars(A)[I] <> StrChars(B)[I] then
+    begin
+      Cmp := Ord(StrChars(A)[I]) - Ord(StrChars(B)[I]);
+      Exit(True);
+    end;
+  Cmp := A^.Len - B^.Len;
+  Result := True;
 end;
 
 function StrCompare(A, B: PStr): Integer;
@@ -2245,26 +3046,72 @@ begin
   end;
 end;
 
-function AtomInsert(P: PWideChar; Len: Integer; H: UInt32): PStr;
-var J: Integer; Size: SizeInt;
+{ AtomFind, which looks at the limits as it compares a text of the same hash. False: the run is to stop }
+function TryAtomFind(P: PWideChar; Len: Integer; H: UInt32; out Atom: PStr): Boolean;
+var J: Integer; Eq: Boolean;
 begin
-  if (AtomCount + 1) * 2 > Length(AtomTable) then AtomGrow;
-  Size := (SizeOf(TStr) - SizeOf(WideChar) + Len * 2 + 7) and not 7;
+  if Length(AtomTable) = 0 then AtomGrow;
+  J := Integer(H) and AtomMask;
+  while True do
+  begin
+    Atom := AtomTable[J];
+    if Atom = nil then Exit(True);
+    if (Atom^.Hash = H) and (Atom^.Len = Len) then
+    begin
+      if not TryUnitsEqual(StrChars(Atom), P, Len, Eq) then Exit(False);
+      if Eq then Exit(True);
+    end;
+    J := (J + 1) and AtomMask;
+  end;
+end;
+
+{ the permanent string of an atom or a key atom, Size bytes with room for Len characters, which the caller copies in
+  before LinkAtom or LinkKeyAtom makes it known and charges it }
+function NewAtomBlock(Size: SizeInt; Len: Integer; H: UInt32; Extra: Word): PStr; inline;
+begin
   if Size < 16 then Size := 16;
   Result := GetMem(Size);
-  HeapNativeCharge(Size + NATIVE_BLOCK_OVERHEAD, True);
   Result^.Hdr.Size := Size;
   Result^.Hdr.Kind := ckString;
   Result^.Hdr.Flags := cfPermanent or cfOld;
+  Result^.Hdr.Extra := Extra;
   Result^.Len := Len;
   Result^.Hash := H;
   Result^.Atom := Result;
-  Result^.Hdr.Extra := 0;
-  if Len > 0 then Move(P^, StrChars(Result)[0], Len * 2);
-  J := Integer(H) and AtomMask;
+end;
+
+function AtomTextSize(Len: Integer): SizeInt; inline;
+begin
+  Result := (SizeOf(TStr) - SizeOf(WideChar) + Len * 2 + 7) and not 7;
+end;
+
+procedure LinkAtom(A: PStr); inline;
+var J: Integer;
+begin
+  HeapNativeCharge(A^.Hdr.Size + NATIVE_BLOCK_OVERHEAD, True);
+  if (AtomCount + 1) * 2 > Length(AtomTable) then AtomGrow;
+  J := Integer(A^.Hash) and AtomMask;
   while AtomTable[J] <> nil do J := (J + 1) and AtomMask;
-  AtomTable[J] := Result;
+  AtomTable[J] := A;
   Inc(AtomCount);
+end;
+
+function AtomInsert(P: PWideChar; Len: Integer; H: UInt32): PStr;
+begin
+  Result := NewAtomBlock(AtomTextSize(Len), Len, H, 0);
+  if Len > 0 then Move(P^, StrChars(Result)[0], Len * 2);
+  LinkAtom(Result);
+end;
+
+{ the atom of Len characters at P, whose hash is H, made on first sight. False: the run is to stop, and none was made }
+function TryAtomOfCharsHashed(P: PWideChar; Len: Integer; H: UInt32; out Atom: PStr): Boolean;
+begin
+  if not TryAtomFind(P, Len, H, Atom) then Exit(False);
+  if Atom <> nil then Exit(True);
+  Atom := NewAtomBlock(AtomTextSize(Len), Len, H, 0);
+  Result := TryCopyUnits(P, StrChars(Atom), Len);
+  if Result then LinkAtom(Atom)
+  else FreeMem(Atom);
 end;
 
 threadvar
@@ -2286,7 +3133,7 @@ end;
 
 function KeyPayloadOffset(Len: Integer): SizeInt; inline;
 begin
-  Result := (SizeOf(TStr) - SizeOf(WideChar) + Len * 2 + 7) and not 7;
+  Result := AtomTextSize(Len);
 end;
 
 threadvar
@@ -2301,30 +3148,46 @@ begin
   end;
 end;
 
-function NewKeyAtom(const Text: UnicodeString; Flags: Word): PStr;
-var Size: SizeInt;
+procedure LinkKeyAtom(A: PStr);
 begin
-  Size := KeyPayloadOffset(Length(Text)) + 8;
-  if Size < 16 then Size := 16;
-  Result := GetMem(Size);
-  HeapNativeCharge(Size + NATIVE_BLOCK_OVERHEAD, True);
-  Result^.Hdr.Size := Size;
-  Result^.Hdr.Kind := ckString;
-  Result^.Hdr.Flags := cfPermanent or cfOld;
-  Result^.Hdr.Extra := Flags;
-  Result^.Len := Length(Text);
-  if Text <> '' then Move(Text[1], StrChars(Result)[0], Length(Text) * 2);
-  Result^.Hash := HashChars(StrChars(Result), Length(Text));
-  if Result^.Hash = 0 then Result^.Hash := 1;
-  Result^.Atom := Result;
-  PValue(PByte(Result) + KeyPayloadOffset(Length(Text)))^ := VUndefined;
+  HeapNativeCharge(A^.Hdr.Size + NATIVE_BLOCK_OVERHEAD, True);
+  PValue(PByte(A) + KeyPayloadOffset(A^.Len))^ := VUndefined;
   if KeyAtomCount >= Length(KeyAtoms) then
   begin
     HeapNativeCharge(Int64(KeyAtomCount + 64) * SizeOf(PStr), True);
     SetLength(KeyAtoms, KeyAtomCount * 2 + 64);
   end;
-  KeyAtoms[KeyAtomCount] := Result;
+  KeyAtoms[KeyAtomCount] := A;
   Inc(KeyAtomCount);
+end;
+
+{ the key atom of Len characters at P, whose hash is Hash }
+function NewKeyAtomHashed(P: PWideChar; Len: Integer; Hash: UInt32; Flags: Word): PStr;
+begin
+  Result := NewAtomBlock(KeyPayloadOffset(Len) + 8, Len, Hash, Flags);
+  if Len > 0 then Move(P^, StrChars(Result)[0], Len * SizeOf(WideChar));
+  LinkKeyAtom(Result);
+end;
+
+function NewKeyAtom(const Text: UnicodeString; Flags: Word): PStr;
+var P: PWideChar;
+begin
+  if Text = '' then P := nil else P := @Text[1];
+  Result := NewKeyAtomHashed(P, Length(Text), HashChars(P, Length(Text)), Flags);
+end;
+
+function NewKeyAtomOf(Atom: PStr; Flags: Word): PStr;
+begin
+  Result := NewKeyAtomHashed(StrChars(Atom), Atom^.Len, StrHash(Atom), Flags);
+end;
+
+function TryNewKeyAtomOf(Atom: PStr; Flags: Word; out Key: PStr): Boolean;
+begin
+  { an atom has its hash }
+  Key := NewAtomBlock(KeyPayloadOffset(Atom^.Len) + 8, Atom^.Len, StrHash(Atom), Flags);
+  Result := TryCopyUnits(StrChars(Atom), StrChars(Key), Atom^.Len);
+  if Result then LinkKeyAtom(Key)
+  else FreeMem(Key);
 end;
 
 function KeyPayload(K: PStr): PValue; inline;
@@ -2343,8 +3206,33 @@ begin
   if (S^.Hdr.Flags and cfOld) <> 0 then ;   { atoms are permanent: no barrier needed }
 end;
 
+function TryAtomize(S: PStr; out Atom: PStr): Boolean;
+begin
+  Atom := PStr(S^.Atom);
+  if Atom <> nil then Exit(True);
+  Result := TryStrHash(S) and TryAtomOfCharsHashed(StrChars(S), S^.Len, S^.Hash, Atom);
+  if Result then S^.Atom := Atom;
+end;
+
+function FindAtom(S: PStr): PStr;
+begin
+  Result := PStr(S^.Atom);
+  if Result <> nil then Exit;
+  Result := AtomFind(StrChars(S), S^.Len, StrHash(S));
+  if Result <> nil then S^.Atom := Result;
+end;
+
+function TryFindAtom(S: PStr; out Atom: PStr): Boolean;
+begin
+  Atom := PStr(S^.Atom);
+  if Atom <> nil then Exit(True);
+  Result := TryStrHash(S) and TryAtomFind(StrChars(S), S^.Len, S^.Hash, Atom);
+  if Result and (Atom <> nil) then S^.Atom := Atom;
+end;
+
 function AtomOfCharsHashed(P: PWideChar; Len: Integer; H: UInt32): PStr;
 begin
+  H := StringHashFinish(H);
   if H = 0 then H := 1;
   Result := AtomFind(P, Len, H);
   if Result = nil then Result := AtomInsert(P, Len, H);
@@ -2365,6 +3253,13 @@ begin
   H := HashChars(P, Length(S));
   Result := AtomFind(P, Length(S), H);
   if Result = nil then Result := AtomInsert(P, Length(S), H);
+end;
+
+function TryAtomOf(const S: UnicodeString; out Atom: PStr): Boolean;
+var H: UInt32; P: PWideChar;
+begin
+  if S = '' then P := nil else P := @S[1];
+  Result := TryHashChars(P, Length(S), H) and TryAtomOfCharsHashed(P, Length(S), H, Atom);
 end;
 
 type
@@ -2436,62 +3331,51 @@ begin
   Result := MkPtr(S);
 end;
 
-{ concatenation of 256+ chars builds a view on a growable buffer: appending to the newest view of a buffer
-  writes in place, so repeated s += x is amortised linear. Older views keep their length and stay valid,
-  because nothing below a buffer's used length is ever rewritten. }
-function ConcatStrings(A, B: PStr): TValue;
-var R: PStr; LA, LB, Total, Cap: Integer; Buf: PStrBuf;
+{ the size of a concatenation buffer of Cap code units }
+function StrBufCellSize(Cap: Int64): Int64; inline;
 begin
-  LA := A^.Len; LB := B^.Len;
-  if LA = 0 then Exit(MkPtr(B));
-  if LB = 0 then Exit(MkPtr(A));
-  Total := LA + LB;
-  if Total < 256 then
-  begin
-    PushRoot(MkPtr(A)); PushRoot(MkPtr(B));
-    R := NewString(Total);
-    A := StrOf(RootAt(TempTop - 2)); B := StrOf(RootAt(TempTop - 1));
-    PopRoots(2);
-    Move(StrChars(A)^, StrChars(R)^, LA * 2);
-    Move(StrChars(B)^, StrChars(R)[LA], LB * 2);
-    Exit(MkPtr(R));
-  end;
-  PushRoot(MkPtr(A)); PushRoot(MkPtr(B));
-  if ((A^.Hdr.Flags and (cfBuffered or cfSlice)) = cfBuffered) and (StrBufOf(A)^.Used = LA) and (StrBufOf(A)^.Cap >= Total) then
-    Buf := StrBufOf(A)   { A is the newest view and the buffer has room: append in place }
-  else
-  begin
-    Cap := Total * 2;
-    if Cap < 1024 then Cap := 1024;
-    Buf := PStrBuf(AllocCell(SizeOf(TStrBuf) - SizeOf(WideChar) + Cap * SizeOf(WideChar), ckStrBuf));
-    Buf^.Cap := Cap;
-    Buf^.Used := 0;
-    A := StrOf(RootAt(TempTop - 2));
-    Move(StrChars(A)^, Buf^.Chars[0], LA * 2);
-    Buf^.Used := LA;
-  end;
-  PushRoot(MkPtr(Buf));
-  R := PStr(AllocCell(SizeOf(TStr) - SizeOf(WideChar) + SizeOf(Pointer), ckString));
-  Buf := PStrBuf(PtrOf(RootAt(TempTop - 1)));
-  B := StrOf(RootAt(TempTop - 2));
-  PopRoots(3);
-  Move(StrChars(B)^, Buf^.Chars[LA], LB * 2);
-  Buf^.Used := Total;
-  R^.Len := Total;
-  R^.Hash := 0;
-  R^.Atom := nil;
-  R^.Hdr.Flags := R^.Hdr.Flags or cfBuffered;
-  PPointer(@R^.Chars[0])^ := Buf;
-  { the view may be old (allocated past the nursery limit) while the buffer is young }
-  WriteBarrier(@R^.Hdr, MkPtr(Buf));
-  Result := MkPtr(R);
+  Result := SizeOf(TStrBuf) - SizeOf(WideChar) + Cap * SizeOf(WideChar);
 end;
 
-{ the atom of one code unit (out of CopyShortSubString: the UnicodeString temporary would give it an exception
-  frame) }
-function CharAtom(C: WideChar): PStr; noinline;
+{ the code units a concatenation buffer holds: as many as its cell has room for }
+function StrBufCap(B: PStrBuf): Integer; inline;
 begin
-  Result := AtomOf(UnicodeString(C));
+  { (a buffer's cell is never smaller than its header: a shift, not a signed division) }
+  Result := Integer((B^.Hdr.Size - UInt32(SizeOf(TStrBuf) - SizeOf(WideChar))) shr 1);
+end;
+
+{ whether a concatenation buffer of Cap code units fits without a collection: one that starts in the nursery always
+  (HeapReserveCell), one that starts in old space when its bytes fit under HeapCeiling now }
+function StrBufFits(Cap: Int64): Boolean; inline;
+var Size: Int64;
+begin
+  Size := StrBufCellSize(Cap);
+  Result := StartsYoung(Size) or HeapHasRoom(CellBytes(Size));
+end;
+
+{ the capacity of the new buffer a concatenation of Total code units, more than 512, grows into, reserved before it is
+  made (ADR 0202): twice the result when that fits, tested before any collection and again after the one the result's
+  own reservation runs when it is needed; else the result and half the room left beside it. Each regrowth copies the
+  string, and while the heap is nearly full the reservation that precedes it collects, so a growth by a share of the
+  room rather than by what one append needs keeps a run of appends to a few regrowths before the limit refuses one: the
+  old buffer and the new one are both alive while the string is copied, so no buffer past half the room can be
+  regrown, and half the room left reaches it at once. -1 when not even the result fits after a full collection, with
+  the refusal recorded. Collects: the caller's strings stay rooted. Out of ConcatStrings, so that the short
+  concatenations it makes keep a small frame }
+function ConcatBufferCap(Total: Integer): Integer; noinline;
+var Room: Int64;
+begin
+  Result := Total * 2;
+  if StrBufFits(Result) then Exit;
+  if not HeapReserveCell(StrBufCellSize(Total)) then Exit(-1);
+  if StrBufFits(Result) then Exit;
+  { the bytes under HeapCeiling beside the result's own buffer, half of them in code units of two bytes; less than
+    the doubled buffer, which did not fit }
+  Room := HeapCeiling - HeapUsedBytes - HeapChargedExternalBytes - CellBytes(StrBufCellSize(Total));
+  if Room <= 0 then Exit(Total);
+  Result := Total + Integer(Min(Int64(Total), Room div 4));
+  { a size class can round a small cell past the room: then the result alone, which is reserved }
+  if not StrBufFits(Result) then Result := Total;
 end;
 
 const
@@ -2511,6 +3395,228 @@ begin
   PPointer(@Result^.Chars[0])^ := Backing;
   PInt32(@Result^.Chars[4])^ := Start;
   WriteBarrier(@Result^.Hdr, MkPtr(Backing));
+end;
+
+{ the concatenation buffer S's text lives in, and its offset there: nil for a flat string or a slice of one }
+function ViewBuf(S: PStr; out Off: Integer): PStrBuf; inline;
+var P: PCell;
+begin
+  Off := 0;
+  Result := nil;
+  case S^.Hdr.Flags and (cfBuffered or cfSlice) of
+    cfBuffered: Result := PStrBuf(PPointer(@S^.Chars[0])^);
+    cfBuffered or cfSlice:
+      begin
+        P := PCell(PPointer(@S^.Chars[0])^);
+        if P^.Kind = ckStrBuf then
+        begin
+          Result := PStrBuf(P);
+          Off := PInt32(@S^.Chars[4])^ + STRBUF_SLICE_SHIFT;
+        end;
+      end;
+  end;
+end;
+
+{ a view of Len code units of the buffer rooted at RootIdx, from Off (0, or at least STRBUF_SLICE_SHIFT): a buffered
+  string from Chars[0], else a slice }
+function NewBufView(RootIdx, Off, Len: Integer): PStr;
+var Buf: PStrBuf;
+begin
+  if Off > 0 then Exit(NewSliceFromRoot(RootIdx, Off - STRBUF_SLICE_SHIFT, Len));
+  Result := PStr(AllocCell(SizeOf(TStr) - SizeOf(WideChar) + SizeOf(Pointer), ckString));
+  Buf := PStrBuf(PtrOf(RootAt(RootIdx)));
+  Result^.Len := Len;
+  Result^.Hash := 0;
+  Result^.Atom := nil;
+  Result^.Hdr.Flags := Result^.Hdr.Flags or cfBuffered;
+  PPointer(@Result^.Chars[0])^ := Buf;
+  { the view may be old (allocated past the nursery limit) while the buffer is young }
+  WriteBarrier(@Result^.Hdr, MkPtr(Buf));
+end;
+
+{ ConcatStrings' every case but the three it takes itself (a short result, an append in place to a view from its
+  buffer's start, a one-off of two flat strings): a prepend in place, an append to a view further in, a new buffer
+  for an operand in a buffer. Apart, so that the common cases run with no more locals and saved registers than they
+  need }
+function ConcatStringsSlow(A, B: PStr; LA, LB, Total: Integer): TValue; noinline;
+var
+  R: PStr; Cap, OffA, OffB, Front: Integer; BufA, BufB, Buf: PStrBuf;
+  AtEnd, AtStart, RoomBefore, Prepend: Boolean; Marks: Word;
+begin
+  { in place: B after A in A's buffer when A ends where its buffer's text ends, or A before B in B's when B starts
+    where its buffer's text starts; where both have room, the one that copies less (room before B is usable when
+    the new start is 0 or a slice can start there) }
+  BufA := ViewBuf(A, OffA);
+  BufB := ViewBuf(B, OffB);
+  AtEnd := (BufA <> nil) and (OffA + LA = BufA^.Used);
+  AtStart := (BufB <> nil) and (OffB = BufB^.Start);
+  RoomBefore := AtStart and (BufB^.Start >= LA) and
+    ((BufB^.Start = LA) or (BufB^.Start - LA >= STRBUF_SLICE_SHIFT));
+  PushRoot(MkPtr(A)); PushRoot(MkPtr(B));
+  if AtEnd and (StrBufCap(BufA) - BufA^.Used >= LB) and not (RoomBefore and (LA < LB)) then
+  begin
+    PushRoot(MkPtr(BufA));
+    R := NewBufView(TempTop - 1, OffA, Total);
+    Buf := PStrBuf(PtrOf(RootAt(TempTop - 1)));
+    B := StrOf(RootAt(TempTop - 2));
+    PopRoots(3);
+    Move(StrChars(B)^, Buf^.Chars[Buf^.Used], LB * 2);
+    Inc(Buf^.Used, LB);
+    Buf^.Hdr.Extra := Buf^.Hdr.Extra or sbAppended;
+    Exit(MkPtr(R));
+  end;
+  if RoomBefore then
+  begin
+    PushRoot(MkPtr(BufB));
+    R := NewBufView(TempTop - 1, OffB - LA, Total);
+    Buf := PStrBuf(PtrOf(RootAt(TempTop - 1)));
+    A := StrOf(RootAt(TempTop - 3));
+    PopRoots(3);
+    Dec(Buf^.Start, LA);
+    Move(StrChars(A)^, Buf^.Chars[Buf^.Start], LA * 2);
+    Buf^.Hdr.Extra := Buf^.Hdr.Extra or (sbPrepended or sbPrependedInPlace);
+    Exit(MkPtr(R));
+  end;
+  { a new buffer. A prepend (A the shorter, B flat or at its buffer's start, so that a prefix made by its own
+    concatenation counts) carries B's buffer's marks and adds its own; anything else carries A's buffer's and, when A
+    is in one, adds an append's, so that a wrap after a prepend splits the room between both ends. The capacity is an
+    append's: one of the least, 1,024 code units, is as bounded as a short string and is made at once; a larger one
+    is reserved before it is made (A and B stay rooted across the collection a reservation may run). The room beyond
+    the result goes after it, as for appends, unless this is a prepend and the marks carried show an earlier one: then
+    all before it when they show prepends in place and no append, else half before and half after }
+  Prepend := (LA < LB) and ((BufB = nil) or AtStart);
+  Marks := 0;
+  if Prepend then
+  begin
+    if BufB <> nil then Marks := BufB^.Hdr.Extra;
+  end
+  else if BufA <> nil then Marks := BufA^.Hdr.Extra or sbAppended;
+  if Total <= 512 then Cap := 1024
+  else
+  begin
+    Cap := ConcatBufferCap(Total);
+    if Cap < 0 then
+    begin
+      PopRoots(2);
+      Exit(VUndefined);
+    end;
+  end;
+  Front := 0;
+  if Prepend and ((Marks and sbPrepended) <> 0) then
+  begin
+    if (Marks and (sbAppended or sbPrependedInPlace)) = sbPrependedInPlace then Front := Cap - Total
+    else Front := (Cap - Total) div 2;
+    if Front < STRBUF_SLICE_SHIFT then Front := 0;
+  end;
+  if Prepend then Marks := Marks or sbPrepended;
+  Buf := PStrBuf(AllocCell(StrBufCellSize(Cap), ckStrBuf));
+  Buf^.Start := Front;
+  Buf^.Used := Front + Total;
+  Buf^.Hdr.Extra := Marks;
+  A := StrOf(RootAt(TempTop - 2));
+  B := StrOf(RootAt(TempTop - 1));
+  Move(StrChars(A)^, Buf^.Chars[Front], LA * 2);
+  Move(StrChars(B)^, Buf^.Chars[Front + LA], LB * 2);
+  PushRoot(MkPtr(Buf));
+  R := NewBufView(TempTop - 1, Front, Total);
+  PopRoots(3);
+  Result := MkPtr(R);
+end;
+
+{ concatenation of 256+ chars builds a view on a growable buffer with room at either end: appending to a view that
+  ends where the buffer's text ends writes in place, and so does prepending to a view that starts where it starts,
+  so repeated s += x and s = x + s are amortised linear. Older views keep their text, because nothing between a
+  buffer's start and its used length is ever rewritten. }
+function ConcatStrings(A, B: PStr): TValue;
+var R: PStr; LA, LB, Total, Cap: Integer; Buf: PStrBuf;
+begin
+  LA := A^.Len; LB := B^.Len;
+  if LA = 0 then Exit(MkPtr(B));
+  if LB = 0 then Exit(MkPtr(A));
+  { each length is at most MAX_STRING_LENGTH, so the sum stays within Integer }
+  Total := LA + LB;
+  if Total > MAX_STRING_LENGTH then Exit(VHole);
+  if Total < 256 then
+  begin
+    PushRoot(MkPtr(A)); PushRoot(MkPtr(B));
+    R := NewString(Total);
+    A := StrOf(RootAt(TempTop - 2)); B := StrOf(RootAt(TempTop - 1));
+    PopRoots(2);
+    Move(StrChars(A)^, StrChars(R)^, LA * 2);
+    Move(StrChars(B)^, StrChars(R)[LA], LB * 2);
+    Exit(MkPtr(R));
+  end;
+  { the run of appends: A a view from its buffer's start that ends where the text ends (so the text starts at 0),
+    room after it, and B no longer than A (a longer B may prepend in place for less, which ConcatStringsSlow weighs) }
+  if ((A^.Hdr.Flags and (cfBuffered or cfSlice)) = cfBuffered) and (LB <= LA) then
+  begin
+    Buf := StrBufOf(A);
+    if (Buf^.Used = LA) and (StrBufCap(Buf) - LA >= LB) then
+    begin
+      PushRoot(MkPtr(B)); PushRoot(MkPtr(Buf));
+      R := PStr(AllocCell(SizeOf(TStr) - SizeOf(WideChar) + SizeOf(Pointer), ckString));
+      Buf := PStrBuf(PtrOf(RootAt(TempTop - 1)));
+      B := StrOf(RootAt(TempTop - 2));
+      PopRoots(2);
+      Move(StrChars(B)^, Buf^.Chars[LA], LB * 2);
+      Buf^.Used := Total;
+      Buf^.Hdr.Extra := Buf^.Hdr.Extra or sbAppended;
+      R^.Len := Total;
+      R^.Hash := 0;
+      R^.Atom := nil;
+      R^.Hdr.Flags := R^.Hdr.Flags or cfBuffered;
+      PPointer(@R^.Chars[0])^ := Buf;
+      { the view may be old (allocated past the nursery limit) while the buffer is young }
+      WriteBarrier(@R^.Hdr, MkPtr(Buf));
+      Exit(MkPtr(R));
+    end;
+  end;
+  { a one-off: neither operand in a buffer (a flat string, not a slice), so neither end can be written in place. A new
+    buffer, as ConcatStringsSlow makes it: an append's capacity and room after the text, and a prepend's mark when A is
+    the shorter, so that a second prepend makes room at the front }
+  if ((A^.Hdr.Flags or B^.Hdr.Flags) and cfBuffered) = 0 then
+  begin
+    PushRoot(MkPtr(A)); PushRoot(MkPtr(B));
+    if Total <= 512 then Cap := 1024
+    else
+    begin
+      Cap := ConcatBufferCap(Total);
+      if Cap < 0 then
+      begin
+        PopRoots(2);
+        Exit(VUndefined);
+      end;
+    end;
+    Buf := PStrBuf(AllocCell(StrBufCellSize(Cap), ckStrBuf));
+    Buf^.Start := 0;
+    Buf^.Used := Total;
+    if LA < LB then Buf^.Hdr.Extra := sbPrepended
+    else Buf^.Hdr.Extra := 0;
+    A := StrOf(RootAt(TempTop - 2));
+    B := StrOf(RootAt(TempTop - 1));
+    PopRoots(2);
+    Move(StrChars(A)^, Buf^.Chars[0], LA * 2);
+    Move(StrChars(B)^, Buf^.Chars[LA], LB * 2);
+    PushRoot(MkPtr(Buf));
+    R := PStr(AllocCell(SizeOf(TStr) - SizeOf(WideChar) + SizeOf(Pointer), ckString));
+    Buf := PStrBuf(PtrOf(RootAt(TempTop - 1)));
+    PopRoots(1);
+    R^.Len := Total;
+    R^.Hash := 0;
+    R^.Atom := nil;
+    R^.Hdr.Flags := R^.Hdr.Flags or cfBuffered;
+    PPointer(@R^.Chars[0])^ := Buf;
+    WriteBarrier(@R^.Hdr, MkPtr(Buf));
+    Exit(MkPtr(R));
+  end;
+  Result := ConcatStringsSlow(A, B, LA, LB, Total);
+end;
+
+{ the atom of one code unit (out of CopyShortSubString: the UnicodeString temporary would give it an exception
+  frame) }
+function CharAtom(C: WideChar): PStr; noinline;
+begin
+  Result := AtomOf(UnicodeString(C));
 end;
 
 function PrependChars(Prefix: PWideChar; PrefixLen: Integer; S: PStr; MaxLen: Integer; out Res: TValue): Integer;
@@ -2546,7 +3652,8 @@ begin
   if (S^.Hdr.Flags and (cfBuffered or cfSlice)) = (cfBuffered or cfSlice) then
   begin
     Backing := PStr(PPointer(@S^.Chars[0])^);
-    if Backing^.Hdr.Extra = kfPrependBuf then
+    { a slice of a flat string, not of a concatenation buffer (whose Hdr.Extra holds other marks) }
+    if (Backing^.Hdr.Kind = ckString) and (Backing^.Hdr.Extra = kfPrependBuf) then
     begin
       FromPrependBuf := True;
       Start := PInt32(@S^.Chars[4])^;
@@ -2667,8 +3774,11 @@ begin
     Res := CopyShortSubString(S, Start, Len);
     Exit;
   end;
-  { a long substring of a flat string or a slice: a slice of the flat string (no copy) }
-  if ((S^.Hdr.Flags and cfBuffered) = 0) or ((S^.Hdr.Flags and cfSlice) <> 0) then
+  { a long substring of a flat string or a slice of one: a slice of the flat string (no copy). A slice of a
+    concatenation buffer takes the copy below, as a buffered string does, so that a short piece kept does not keep
+    the whole buffer alive }
+  if ((S^.Hdr.Flags and cfBuffered) = 0) or (((S^.Hdr.Flags and cfSlice) <> 0) and
+    (PCell(PPointer(@S^.Chars[0])^)^.Kind <> ckStrBuf)) then
   begin
     if (S^.Hdr.Flags and cfSlice) <> 0 then
     begin
@@ -3475,6 +4585,7 @@ begin
     { (remembered as AllocCell's old-born cells are: what fills it may be young) }
     C := AllocOld(Size, ckObject);
     Remember(C);
+    NurseryFitDown;
     Inc(GCAllocatedBytes, C^.Size);
     if HeapUsedBytes > GCPeakBytes then GCPeakBytes := HeapUsedBytes;
   end;
@@ -3968,8 +5079,11 @@ end;
 
 { a value array's next capacity past Cap that holds Need: twice Cap, or, when that would not fit under HeapCeiling,
   Need and a sixteenth more, so the last growth before the limit does not allocate twice what is used. Never less:
-  growth stays geometric, and a growth that does not fit is refused after it is made, as any old-space cell is (one
-  that grew by a single slot would copy the whole array, and collect, at every add) }
+  growth stays geometric (one that grew by a single slot would copy the whole array, and collect, at every add). The
+  growth of an array a script grows by an index, a push, a splice, an unshift, a spread or a longer length is reserved
+  before it is made (Goccia.VM's EnsureElementsCapChecked and ArrayPushChecked); other growth that does not fit, such as
+  Object.defineProperty's of an array or a pending promise's list of reactions, is refused after it is made, as any
+  old-space cell is }
 function GrowValueCap(Cap, Need, Least: Integer): Integer;
 var Snug: Int64;
 begin
@@ -3981,12 +5095,10 @@ begin
   if Snug < Result then Result := Snug;
 end;
 
-procedure EnsureElementsCap(A: PObj; Need: Integer);
-var E, NE: PValueArray; NewCap: Integer;
+{ A's elements moved into a new value array of NewCap slots }
+procedure GrowElementsTo(A: PObj; NewCap: Integer);
+var E, NE: PValueArray;
 begin
-  E := A^.Elements;
-  if Need <= Integer(E^.Cap) then Exit;
-  NewCap := GrowValueCap(Integer(E^.Cap), Need, 8);
   PushRoot(MkPtr(A));
   NE := NewValueArray(NewCap);
   A := ObjOf(RootAt(TempTop - 1));
@@ -3997,6 +5109,26 @@ begin
   A^.Elements := NE;
   WriteBarrier(@A^.Hdr, MkPtr(NE));
   if (NE^.Hdr.Flags and cfOld) <> 0 then Remember(@NE^.Hdr);
+end;
+
+procedure EnsureElementsCap(A: PObj; Need: Integer);
+var E: PValueArray;
+begin
+  E := A^.Elements;
+  if Need <= Integer(E^.Cap) then Exit;
+  GrowElementsTo(A, GrowValueCap(Integer(E^.Cap), Need, 8));
+end;
+
+function EnsureElementsCapReserved(A: PObj; Need: Integer): Boolean;
+var E: PValueArray; NewCap: Integer;
+begin
+  E := A^.Elements;
+  if Need <= Integer(E^.Cap) then Exit(True);
+  NewCap := GrowValueCap(Integer(E^.Cap), Need, 8);
+  PushRoot(MkPtr(A));
+  Result := HeapReserveCell(SizeOf(TValueArray) - SizeOf(TValue) + Int64(NewCap) * SizeOf(TValue));
+  if Result then GrowElementsTo(ObjOf(RootAt(TempTop - 1)), NewCap);
+  PopRoots(1);
 end;
 
 procedure ArraySetLength(A: PObj; NewLen: Integer);
@@ -4032,17 +5164,42 @@ begin
   Inc(E^.Len);
 end;
 
+function ArrayPushReserved(A: PObj; V: TValue): Boolean;
+var E: PValueArray;
+begin
+  E := A^.Elements;
+  if E^.Len >= E^.Cap then
+  begin
+    PushRoot(MkPtr(A)); PushRoot(V);
+    if not EnsureElementsCapReserved(A, E^.Len + 1) then
+    begin
+      PopRoots(2);
+      Exit(False);
+    end;
+    A := ObjOf(RootAt(TempTop - 2)); V := RootAt(TempTop - 1);
+    PopRoots(2);
+    E := A^.Elements;
+  end;
+  E^.Data[E^.Len] := V;
+  WriteBarrier(@E^.Hdr, V);
+  Inc(E^.Len);
+  Result := True;
+end;
+
 { ---------------- conversions ---------------- }
 
 function NumberToStr(D: Double): TValue;
 begin
-  Result := StrFromUnicode(NumericText.NumberToString(D));
+  Result := StrFromUnicode(Goccia.NumericText.NumberToString(D));
 end;
 
 { cold: the RTL string of the conversion stays out of PrimitiveToNumber's frame }
 function StringToNumberV(V: TValue): Double; noinline;
+var S: PStr;
 begin
-  Result := NumericText.StringToNumber(StrToUnicode(StrOf(V)));
+  S := StrOf(V);
+  if not Goccia.NumericText.TryStringToNumberChars(StrChars(S), S^.Len, @InterruptPending, Result) then
+    Result := NaN;
 end;
 
 function PrimitiveToNumber(V: TValue): Double;
@@ -4117,7 +5274,7 @@ begin
   if V < DOUBLE_LIMIT then
   begin
     D := PDouble(@V)^;
-    if (D >= 0) and (D < 4294967295.0) and (Frac(D) = 0) then begin Idx := Trunc(D); Exit(True); end;
+    if (D >= 0) and (D < 4294967295.0) and IsWhole(D) then begin Idx := Trunc(D); Exit(True); end;
     Exit(False);
   end;
   if IsString(V) then Exit(IndexFromString(StrOf(V), Idx));
@@ -4127,8 +5284,8 @@ end;
 procedure HeapDone;
 var I: Integer; L, Nx: PLarge; Ints: PIntAtoms;
 begin
-  for I := 0 to PageCount - 1 do begin FreeMem(Pages[I]^.Base); Dispose(Pages[I]); end;
-  Pages := nil; PageCount := 0;
+  for I := 0 to PageCount - 1 do begin FreeMem(Pages[I]^.Held); FreeMem(Pages[I]^.Base); Dispose(Pages[I]); end;
+  Pages := nil; PageCount := 0; HeldMarked := False;
   L := LargeList;
   while L <> nil do begin Nx := L^.Next; FreeMem(L^.Cell); Dispose(L); L := Nx; end;
   LargeList := nil;
@@ -4170,6 +5327,7 @@ begin
   TempRoots := nil; TempTop := 0;
   GCOldBytes := 0; GCOldBytesAtMajor := 0; GCPromotedBytes := 0; GCMinorCount := 0; GCMajorCount := 0;
   GCAllocatedBytes := 0; GCPeakBytes := 0;
+  KeptForHost.Clear;
   { the atoms, symbols and shapes charged were freed above }
   StructBytes := 0; PermBytes := 0; ChargeCheckAt := 0; ChargePending := False; FreshDict := nil;
 end;
@@ -4181,6 +5339,7 @@ procedure GocciaCoreThreadvarCleanup;
 begin
   CurProfile := Default(TLangProfile);
   TimeZoneOverride := '';
+  LocaleOverride := '';
   Pages := nil;
   GrayStack := nil;
   EphKeys := nil;

@@ -1,0 +1,427 @@
+# GocciaScript's package, build, tests and formatter for lwpt (docs/build-system.md, ADR 0355).
+
+[package]
+name = "gocciascript"
+version = "0.24.0"
+units = ["source/engine", "source/units", "source/shared", "source/generated", "source/app"]
+
+# lwpt's packages, committed in .lwpt/ (docs/build-system.md).
+[dependencies]
+semver = { source = "frostney/lwpt", version = "1.1.0", include = ["packages/semver/**"], exclude = ["**/*.Test.pas"] }
+cli = { source = "frostney/lwpt", version = "1.1.0", include = ["packages/cli/**"], exclude = ["**/*.Test.pas"] }
+httpclient = { source = "frostney/lwpt", version = "1.1.0", include = ["packages/httpclient/lwpt.toml", "packages/httpclient/source/*.*"], exclude = ["**/*.Test.pas", "**/Tests.*"] }
+
+[dev-dependencies]
+testing = { source = "frostney/lwpt", version = "1.1.0", include = ["packages/testing/**"], exclude = ["**/*.Test.pas"] }
+
+# The compiler is the fpc on PATH. toolchain.lock names the exact build; CI installs that one.
+[compiler]
+default = "fpc"
+
+# lwpt's cli and httpclient packages compile with GocciaScript's Unicode strings.
+[compiler.profiles.fpc]
+driver = "fpc"
+version = "3.3.1"
+args = ["-dCLI_UNICODE_STRINGS", "-dHTTPCLIENT_UNICODE_STRINGS"]
+
+# Assembles through scripts/afl/as, which adds AFL++'s instrumentation.
+[compiler.profiles.afl]
+driver = "fpc"
+version = "3.3.1"
+args = ["-dCLI_UNICODE_STRINGS", "-dHTTPCLIENT_UNICODE_STRINGS", "-Aas", "-FDscripts/afl"]
+inputs = ["scripts/afl"]
+
+# Links through scripts/layout/ld.bfd, which also links copies with their code at other addresses (ADR 0243).
+[compiler.profiles.layout]
+driver = "fpc"
+version = "3.3.1"
+args = ["-dCLI_UNICODE_STRINGS", "-dHTTPCLIENT_UNICODE_STRINGS", "-FDscripts/layout"]
+inputs = ["scripts/layout"]
+
+# What runs before a build or a test run: a warning when the compiler is not the build toolchain.lock pins, the
+# committed prelude includes and test262 corrections brought up to date, and the version include with git's version, the
+# commit and the date, in build/generated, which comes before source/generated on the include path. Before a build, the
+# committed files of the library's interface as well: as a hook of [build.goccia] it would change source/generated, an
+# input of every entry, while other entries are building, and lwpt refuses those.
+[prebuild]
+toolchain = { command = "instantfpc", args = ["scripts/hooks/check-toolchain.pas"] }
+preludes = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/generate-preludes.pas"] }
+version = { command = "instantfpc", args = ["scripts/hooks/version-include.pas"] }
+test262-corrections = { command = "instantfpc", args = ["scripts/hooks/test262-corrections.pas"] }
+library-interface = { command = "instantfpc", args = ["scripts/library/generate-interface.pas"] }
+
+[pretest]
+toolchain = { command = "instantfpc", args = ["scripts/hooks/check-toolchain.pas"] }
+preludes = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/generate-preludes.pas"] }
+version = { command = "instantfpc", args = ["scripts/hooks/version-include.pas"] }
+test262-corrections = { command = "instantfpc", args = ["scripts/hooks/test262-corrections.pas"] }
+
+[test]
+flags = ["-FaGoccia.TestSupport", "-Fibuild/generated"]
+timeout-seconds = 600
+fail-on-leftovers = true
+
+[test.postbuild]
+finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas"], link-files = true }
+
+# The engine keeps its own style: renamed parameters would break its nested routines and with blocks.
+[format]
+include = ["*.pas", "scripts/*.pas", "scripts/hooks/*.pas", "scripts/library/*.pas", "source/app/compliance/*.pas", "source/app/compliance/*.dpr", "source/library/*.dpr"]
+exclude = ["source/engine/**"]
+group-uses = true
+sort-uses = true
+
+# Each engine program carries its preludes compiled. <name>-recorder is the program built for this machine without them;
+# the prebuild hook of <name> runs it once and writes the include that <name> compiles in. The engine's code is not
+# written for the development build's range, stack and assertion checks, so its flags are the same in both modes.
+
+[build.runner-recorder]
+source = "source/app/GocciaRunner.dpr"
+output = "build/recorders/runner"
+default = false
+target = { os = "{platform.os}", architecture = "{platform.arch}" }
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated"]
+
+[build.runner]
+source = "source/app/GocciaRunner.dpr"
+output = "build/GocciaRunner"
+depends = ["runner-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/runner"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/runner", "build/snapshots/runner", "--sandbox", "--require=<goccia:sandbox>", "--require=<goccia:vitest>"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine", "--main-stack"], link-files = true } }
+
+[build.testrunner-recorder]
+source = "source/app/GocciaTestRunner.dpr"
+output = "build/recorders/testrunner"
+default = false
+target = { os = "{platform.os}", architecture = "{platform.arch}" }
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated"]
+
+[build.testrunner]
+source = "source/app/GocciaTestRunner.dpr"
+output = "build/GocciaTestRunner"
+depends = ["testrunner-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/testrunner"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/testrunner", "build/snapshots/testrunner"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+
+[build.loaderbare-recorder]
+source = "source/app/GocciaScriptLoaderBare.dpr"
+output = "build/recorders/loaderbare"
+default = false
+target = { os = "{platform.os}", architecture = "{platform.arch}" }
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated"]
+
+[build.loaderbare]
+source = "source/app/GocciaScriptLoaderBare.dpr"
+output = "build/GocciaScriptLoaderBare"
+depends = ["loaderbare-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/loaderbare"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/loaderbare", "build/snapshots/loaderbare"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+
+[build.test262runner-recorder]
+source = "source/app/GocciaTest262Runner.dpr"
+output = "build/recorders/test262runner"
+default = false
+target = { os = "{platform.os}", architecture = "{platform.arch}" }
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated"]
+
+[build.test262runner]
+source = "source/app/GocciaTest262Runner.dpr"
+output = "build/GocciaTest262Runner"
+depends = ["test262runner-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/test262runner"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/test262runner", "build/snapshots/test262runner"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+
+[build.benchmarkrunner-recorder]
+source = "source/app/GocciaBenchmarkRunner.dpr"
+output = "build/recorders/benchmarkrunner"
+default = false
+target = { os = "{platform.os}", architecture = "{platform.arch}" }
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated"]
+
+[build.benchmarkrunner]
+source = "source/app/GocciaBenchmarkRunner.dpr"
+output = "build/GocciaBenchmarkRunner"
+depends = ["benchmarkrunner-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/benchmarkrunner"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/benchmarkrunner", "build/snapshots/benchmarkrunner", "--benchmark"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+
+[build.bundler-recorder]
+source = "source/app/GocciaBundler.dpr"
+output = "build/recorders/bundler"
+default = false
+target = { os = "{platform.os}", architecture = "{platform.arch}" }
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated"]
+
+[build.bundler]
+source = "source/app/GocciaBundler.dpr"
+output = "build/GocciaBundler"
+depends = ["bundler-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/bundler"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/bundler", "build/snapshots/bundler"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+
+[build.repl-recorder]
+source = "source/app/GocciaREPL.dpr"
+output = "build/recorders/repl"
+default = false
+target = { os = "{platform.os}", architecture = "{platform.arch}" }
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated"]
+
+[build.repl]
+source = "source/app/GocciaREPL.dpr"
+output = "build/GocciaREPL"
+depends = ["repl-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/repl"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/repl", "build/snapshots/repl"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine", "--main-stack"], link-files = true } }
+
+[build.fuzzharness-recorder]
+source = "source/app/GocciaFuzzHarness.dpr"
+output = "build/recorders/fuzzharness"
+default = false
+target = { os = "{platform.os}", architecture = "{platform.arch}" }
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated"]
+
+[build.fuzzharness]
+source = "source/app/GocciaFuzzHarness.dpr"
+output = "build/GocciaFuzzHarness"
+depends = ["fuzzharness-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/fuzzharness"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/fuzzharness", "build/snapshots/fuzzharness"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+
+[build.engine-recorder]
+source = "source/engine/goccia.dpr"
+output = "build/recorders/engine"
+default = false
+target = { os = "{platform.os}", architecture = "{platform.arch}" }
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated"]
+
+[build.engine]
+source = "source/engine/goccia.dpr"
+output = "build/engine/goccia"
+depends = ["engine-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/engine"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/engine", "build/snapshots/engine"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+
+# The engine as a shared library (docs/build-system.md, Shared Library). interface-version is the interface's own number,
+# which finish-library.pas compares with goccia.h. A library cannot run itself, so GocciaRunner's recorder writes its
+# prelude snapshot, the sandbox's prelude included. In the source's first line the name is the Windows file's, with an
+# underscore for the hyphen.
+# -Cg: without it Free Pascal links GCC's crtbegin.o for programs into an ARM64 Linux library, and an older GCC's has text
+# relocations. The other systems compile a library this way anyway, or ignore the flag with a warning (Windows).
+[build.goccia]
+source = "source/library/GocciaLibrary.dpr"
+output = "build/library/goccia"
+kind = "library"
+interface-version = "1"
+default = false
+depends = ["runner-recorder"]
+flags = ["-Cg", "-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/library"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/runner", "build/snapshots/library", "--sandbox", "--require=<goccia:sandbox>"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--library"], link-files = true }, library = { command = "instantfpc", args = ["scripts/hooks/finish-library.pas"] } }
+
+[build.tomlcompliancerunner]
+source = "source/app/compliance/GocciaTOMLComplianceRunner.dpr"
+output = "build/GocciaTOMLComplianceRunner"
+flags = ["-FaGoccia.TestSupport", "-Fibuild/generated"]
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas"], link-files = true } }
+
+[build.yamlcompliancerunner]
+source = "source/app/compliance/GocciaYAMLComplianceRunner.dpr"
+output = "build/GocciaYAMLComplianceRunner"
+flags = ["-FaGoccia.TestSupport", "-Fibuild/generated"]
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas"], link-files = true } }
+
+# With Goccia.FaultInjection's hook, for scripts/test-engine-faults.ts. Nothing ships them.
+
+[build.runner-faults]
+source = "source/app/GocciaRunner.dpr"
+output = "build/GocciaRunnerFaultInjection"
+default = false
+depends = ["runner-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/runner", "-dGOCCIA_FAULT_INJECTION"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/runner", "build/snapshots/runner", "--sandbox", "--require=<goccia:sandbox>", "--require=<goccia:vitest>"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine", "--main-stack"], link-files = true } }
+
+# The shared library with Goccia.FaultInjection's hook, for library-test.sh --faults. Its name does not end in -faults, so
+# the jobs that build the programs of that name leave it out. The file is called as the shipped library is, because that
+# name is in the source too.
+[build.goccia-fault-injection]
+source = "source/library/GocciaLibrary.dpr"
+output = "build/library/faults/goccia"
+kind = "library"
+interface-version = "1"
+default = false
+depends = ["runner-recorder"]
+flags = ["-Cg", "-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/library", "-dGOCCIA_FAULT_INJECTION"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/runner", "build/snapshots/library", "--sandbox", "--require=<goccia:sandbox>"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--library"], link-files = true }, library = { command = "instantfpc", args = ["scripts/hooks/finish-library.pas"] } }
+
+[build.testrunner-faults]
+source = "source/app/GocciaTestRunner.dpr"
+output = "build/GocciaTestRunnerFaultInjection"
+default = false
+depends = ["testrunner-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/testrunner", "-dGOCCIA_FAULT_INJECTION"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/testrunner", "build/snapshots/testrunner"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+
+[build.loaderbare-faults]
+source = "source/app/GocciaScriptLoaderBare.dpr"
+output = "build/GocciaScriptLoaderBareFaultInjection"
+default = false
+depends = ["loaderbare-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/loaderbare", "-dGOCCIA_FAULT_INJECTION"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/loaderbare", "build/snapshots/loaderbare"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+
+[build.test262runner-faults]
+source = "source/app/GocciaTest262Runner.dpr"
+output = "build/GocciaTest262RunnerFaultInjection"
+default = false
+depends = ["test262runner-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/test262runner", "-dGOCCIA_FAULT_INJECTION"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/test262runner", "build/snapshots/test262runner"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+
+[build.benchmarkrunner-faults]
+source = "source/app/GocciaBenchmarkRunner.dpr"
+output = "build/GocciaBenchmarkRunnerFaultInjection"
+default = false
+depends = ["benchmarkrunner-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/benchmarkrunner", "-dGOCCIA_FAULT_INJECTION"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/benchmarkrunner", "build/snapshots/benchmarkrunner", "--benchmark"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+
+[build.bundler-faults]
+source = "source/app/GocciaBundler.dpr"
+output = "build/GocciaBundlerFaultInjection"
+default = false
+depends = ["bundler-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/bundler", "-dGOCCIA_FAULT_INJECTION"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/bundler", "build/snapshots/bundler"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+
+[build.repl-faults]
+source = "source/app/GocciaREPL.dpr"
+output = "build/GocciaREPLFaultInjection"
+default = false
+depends = ["repl-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/repl", "-dGOCCIA_FAULT_INJECTION"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/repl", "build/snapshots/repl"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine", "--main-stack"], link-files = true } }
+
+[build.fuzzharness-faults]
+source = "source/app/GocciaFuzzHarness.dpr"
+output = "build/GocciaFuzzHarnessFaultInjection"
+default = false
+depends = ["fuzzharness-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/fuzzharness", "-dGOCCIA_FAULT_INJECTION"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/fuzzharness", "build/snapshots/fuzzharness"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+
+[build.tomlcompliancerunner-faults]
+source = "source/app/compliance/GocciaTOMLComplianceRunner.dpr"
+output = "build/GocciaTOMLComplianceRunnerFaultInjection"
+default = false
+flags = ["-Fibuild/generated", "-dGOCCIA_FAULT_INJECTION"]
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas"], link-files = true } }
+
+[build.yamlcompliancerunner-faults]
+source = "source/app/compliance/GocciaYAMLComplianceRunner.dpr"
+output = "build/GocciaYAMLComplianceRunnerFaultInjection"
+default = false
+flags = ["-Fibuild/generated", "-dGOCCIA_FAULT_INJECTION"]
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas"], link-files = true } }
+
+# For fuzz.yml: the harness with AFL++'s instrumentation and the engine's checks on, and programs under heaptrc.
+
+[build.fuzzharness-afl]
+source = "source/app/GocciaFuzzHarness.dpr"
+output = "build/GocciaFuzzHarnessAfl"
+default = false
+compiler = "afl"
+depends = ["fuzzharness-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-gl", "-Ct", "-Cr", "-Sa", "-Fibuild/generated", "-Fibuild/snapshots/fuzzharness"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/fuzzharness", "build/snapshots/fuzzharness"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+
+[build.fuzzharness-heaptrc]
+source = "source/app/GocciaFuzzHarness.dpr"
+output = "build/GocciaFuzzHarnessHeaptrc"
+default = false
+depends = ["fuzzharness-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-gh", "-gl", "-Fibuild/generated", "-Fibuild/snapshots/fuzzharness"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/fuzzharness", "build/snapshots/fuzzharness"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+
+[build.testrunner-heaptrc]
+source = "source/app/GocciaTestRunner.dpr"
+output = "build/GocciaTestRunnerHeaptrc"
+default = false
+depends = ["testrunner-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-gh", "-gl", "-Fibuild/generated", "-Fibuild/snapshots/testrunner"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/testrunner", "build/snapshots/testrunner"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+
+# The benchmark runner with GOCCIA_LAYOUT_SEEDS' copies beside it (docs/code-placement.md).
+[build.benchmarkrunner-layouts]
+source = "source/app/GocciaBenchmarkRunner.dpr"
+output = "build/layouts/GocciaBenchmarkRunner"
+default = false
+compiler = "layout"
+depends = ["benchmarkrunner-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/benchmarkrunner"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/benchmarkrunner", "build/snapshots/benchmarkrunner", "--benchmark"] } }
+postbuild = { layouts = { command = "sh", args = ["-c", "mkdir -p build/layouts && cp \"$LWPT_BUILD_OUTPUT\"-layout* build/layouts/"] } }
+
+# GocciaRunner the same way: a placement control for the AWFY driver.
+[build.runner-layouts]
+source = "source/app/GocciaRunner.dpr"
+output = "build/layouts/GocciaRunner"
+default = false
+compiler = "layout"
+depends = ["runner-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/runner"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/runner", "build/snapshots/runner", "--sandbox", "--require=<goccia:sandbox>", "--require=<goccia:vitest>"] } }
+postbuild = { layouts = { command = "sh", args = ["-c", "mkdir -p build/layouts && cp \"$LWPT_BUILD_OUTPUT\"-layout* build/layouts/"] } }
+
+# The exception probes CI runs on 32-bit Windows beside a copy without its SafeSEH table (docs/contributing/win32-safeseh.md).
+[build.win32-exceptions]
+source = "source/shared/Goccia.Win32Exceptions.Test.pas"
+output = "build/Goccia.Win32Exceptions.Test.exe"
+default = false
+target = { os = "win32", architecture = "i386" }
+flags = ["-FaGoccia.TestSupport", "-Fibuild/generated"]
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas"], link-files = true } }
+
+# The WebAssembly programs (docs/webassembly.md), with ICU from scripts/build-wasm-icu.sh build/wasm-icu. wasm-ld cannot
+# read the symbols FPC writes for its debug information, so they have none, and --compress-relocations needs a stripped
+# module, so they have no function names either (-Xs).
+
+[build.runner-wasm]
+source = "source/app/GocciaRunner.dpr"
+output = "build/wasm32-wasip1/GocciaRunner"
+default = false
+depends = ["runner-recorder"]
+target = { os = "wasip1", architecture = "wasm32" }
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/runner", "-Xe", "-CTwasmexceptions", "-g-", "-Xs", "-k--compress-relocations", "-k-O2", "-k--keep-section=target_features", "-dGOCCIA_STATIC_ICU", "-dHTTPCLIENT_NO_SOCKETS", "-Flbuild/wasm-icu/lib"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/runner", "build/snapshots/runner", "--sandbox", "--require=<goccia:sandbox>", "--require=<goccia:vitest>"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+
+[build.testrunner-wasm]
+source = "source/app/GocciaTestRunner.dpr"
+output = "build/wasm32-wasip1/GocciaTestRunner"
+default = false
+depends = ["testrunner-recorder"]
+target = { os = "wasip1", architecture = "wasm32" }
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/testrunner", "-Xe", "-CTwasmexceptions", "-g-", "-Xs", "-k--compress-relocations", "-k-O2", "-k--keep-section=target_features", "-dGOCCIA_STATIC_ICU", "-dHTTPCLIENT_NO_SOCKETS", "-Flbuild/wasm-icu/lib"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/testrunner", "build/snapshots/testrunner"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }

@@ -67,7 +67,8 @@ describe("toBeInstanceOf", () => {
     expect(new BatchError("x")).not.toBeInstanceOf(NestedError);
   });
 
-  test("prints its subject once, so a getter in it runs once", () => {
+  // Vitest 4.1.10's message reads the getter once (measured); the text prints it without calling it
+  test("prints its subject without running a getter in it, which Vitest's message reads once", () => {
     let reads = 0;
     const subject = new Plain();
     Object.defineProperty(subject, "w", {
@@ -83,7 +84,7 @@ describe("toBeInstanceOf", () => {
     } catch (e) {
       message = e.message;
     }
-    expect(message).toBe("Expected Plain{ w: 2 } to be an instance of Sibling");
+    expect(message).toBe("Expected Plain{ w: [Getter] } to be an instance of Sibling");
     expect(reads).toBe(1);
   });
 

@@ -207,10 +207,11 @@ ${facts(origin)}
 - Homepage: ${absoluteUrl(origin, "/")}
 - Questions and answers: ${absoluteUrl(origin, "/docs/questions")}
 - Language policy: ${absoluteUrl(origin, "/docs/language")}
+- Programs to copy, each with its source, command and output: ${absoluteUrl(origin, "/examples")}
 - What is tested, with the latest results: ${absoluteUrl(origin, "/results")}
 - Live ECMAScript compatibility dashboard: ${absoluteUrl(origin, "/compatibility")}
 - Concise live compatibility summary: ${absoluteUrl(origin, COMPATIBILITY_MARKDOWN_PATH)}
-- WebAssembly module and npm package, for browsers, Node.js, Bun, WebAssembly runtimes and agents: ${absoluteUrl(origin, "/webassembly")}
+- WebAssembly module and npm package, to run scripts inside a Node, Bun or browser program or in a WebAssembly runtime: ${absoluteUrl(origin, "/webassembly")}
 - FreePascal embedding API: ${absoluteUrl(origin, "/docs/embedding")}
 - Source repository: https://github.com/frostney/GocciaScript
 

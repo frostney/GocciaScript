@@ -84,9 +84,8 @@ implementation
 uses
   SysUtils,
 
-  TextSemantics,
-
-  Goccia.RegExp.Compiler;
+  Goccia.RegExp.Compiler,
+  Goccia.TextSemantics;
 
 const
   EMPTY_REGEX = '(?:)';

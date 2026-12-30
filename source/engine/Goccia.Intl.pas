@@ -1,11 +1,11 @@
 unit Goccia.Intl;
 { ECMA-402 (Intl): the objects and their option processing are a JS prelude (prelude/intl.js -> Goccia.Intl.inc);
-  the locale data and the formatting come from the shared units Goccia's Intl uses: BCP47 and
-  IntlLocaleResolver (language tags), IntlICU (ICU, loaded at run time) and Goccia.Intl.CLDRData (the CLDR data
+  the locale data and the formatting come from the shared units Goccia's Intl uses: Goccia.BCP47 and
+  Goccia.IntlLocaleResolver (language tags), Goccia.IntlICU (ICU, loaded at run time) and Goccia.Intl.CLDRData (the CLDR data
   embedded in the binary), through one native, intlOp(op, ...), given to the prelude.
     0 isValidTag(tag)                       -> Boolean (IsStructurallyValidLanguageTag)
     1 canonicalize(tag)                     -> String, or null for a tag that is not valid
-    2 availableLocales()                    -> Array of Strings
+    2 isAvailableLocale(tag)                -> Boolean (a canonical tag without a Unicode extension)
     3 defaultLocale()                       -> String
     4 calendars(locale)                     -> Array (the locale's preferred first)
     5 collations(locale)                    -> Array
@@ -27,6 +27,8 @@ unit Goccia.Intl;
     26 timeZoneId(tz)                       -> the identifier in its case from the time zone database, or null
     27 systemTimeZone()                     -> String
     28 selectPluralDecimal(locale, opts, decimalString, ordinal) -> category as opts round it, or undefined
+    29 hasAvailableLocales()                -> Boolean, false without ICU
+    32 isDate(value)                        -> Boolean (has [[DateValue]])
     50 boundaries(locale, granularity, text) -> [end, wordLike, end, wordLike, ...] in UTF-16 units, or undefined
     41 relativeTimePattern(locale, unit)    -> [future, past] CLDR patterns with {0}, or undefined
     40 compare(locale, a, b, sensitivity, ignorePunctuation, numeric, caseFirst) -> -1, 0 or 1
@@ -52,10 +54,13 @@ procedure InitIntl;
 implementation
 
 uses
-  SysUtils, Math, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Snapshot, IntlTypes, BCP47, IntlLocaleResolver,
-  IntlICU, Goccia.Intl.CLDRData, Goccia.Temporal.TimeZone, Goccia.Temporal, Goccia.Builtins, TextSemantics, Goccia.LazySetup, Goccia.RegExpV;
+  SysUtils, Math, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Snapshot, Goccia.IntlTypes, Goccia.BCP47, Goccia.IntlLocaleResolver,
+  Goccia.IntlICU, Goccia.Intl.CLDRData, Goccia.Temporal.TimeZone, Goccia.Temporal, Goccia.Builtins, Goccia.TextSemantics, Goccia.LazySetup, Goccia.RegExpV;
 
 {$I Goccia.Intl.inc}
+
+const
+  okDate = 18;
 
 type
   TArgs = PValue;
@@ -75,16 +80,30 @@ begin
   if (K <= Argc) and IsNumber(Args[K]) then Result := Trunc(NumOf(Args[K])) else Result := 0;
 end;
 
-function UStr(const S: string): TValue;
+{ a string Intl made, often as long as one the script gave it (a list, a decimal, a locale's private use subtags):
+  reserved, with the limit's RangeError when it does not fit (StrFromUnicodeChecked), after which Refused is set and
+  every later one is undefined with nothing allocated; Intl_Op then fails }
+function UStr(var Refused: Boolean; const S: string): TValue;
 begin
-  Result := StrFromUnicode(S);
+  Result := VUndefined;
+  if Refused then Exit;
+  if not StrFromUnicodeChecked(S, Result) then
+  begin
+    Refused := True;
+    Result := VUndefined;
+  end;
 end;
 
-function StrArray(const A: IntlTypes.TStringArray): TValue;
-var I: Integer;
+function StrArray(var Refused: Boolean; const A: Goccia.IntlTypes.TStringArray): TValue;
+var I: Integer; V: TValue;
 begin
   PushRoot(MkPtr(NewArray(0, Length(A) + 1)));
-  for I := 0 to High(A) do ArrayPush(ObjOf(RootAt(TempTop - 1)), UStr(A[I]));
+  { the string first, then the array from its root: UStr can collect }
+  for I := 0 to High(A) do
+  begin
+    V := UStr(Refused, A[I]);
+    ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
+  end;
   Result := RootAt(TempTop - 1);
   PopRoots(1);
 end;
@@ -123,17 +142,35 @@ begin
   for I := 0 to High(P) do P[I].Value := MapDigits(P[I].Value, NS);
 end;
 
-function PartsArray(const P: TIntlFormatPartArray): TValue;
-var I: Integer;
+function PartsArray(var Refused: Boolean; const P: TIntlFormatPartArray): TValue;
+var I: Integer; V: TValue;
 begin
   PushRoot(MkPtr(NewArray(0, Length(P) + 1)));
   for I := 0 to High(P) do
   begin
+    { as many parts as the input has, with no safe point between them: each polls the limits, so that a memory
+      refusal ends the loop (the RangeError pending, as a refused string's is) }
+    if Refused or not PollInterrupt then
+    begin
+      Refused := True;
+      Break;
+    end;
     PushRoot(MkPtr(NewArray(0, 2)));
-    ArrayPush(ObjOf(RootAt(TempTop - 1)), UStr(P[I].PartType));
-    ArrayPush(ObjOf(RootAt(TempTop - 1)), UStr(P[I].Value));
-    if (P[I].Source <> '') or (P[I].UnitIdentifier <> '') then ArrayPush(ObjOf(RootAt(TempTop - 1)), UStr(P[I].Source));
-    if P[I].UnitIdentifier <> '' then ArrayPush(ObjOf(RootAt(TempTop - 1)), UStr(P[I].UnitIdentifier));
+    { each string first, then the array from its root: UStr can collect }
+    V := UStr(Refused, P[I].PartType);
+    ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
+    V := UStr(Refused, P[I].Value);
+    ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
+    if (P[I].Source <> '') or (P[I].UnitIdentifier <> '') then
+    begin
+      V := UStr(Refused, P[I].Source);
+      ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
+    end;
+    if P[I].UnitIdentifier <> '' then
+    begin
+      V := UStr(Refused, P[I].UnitIdentifier);
+      ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
+    end;
     ArrayPush(ObjOf(RootAt(TempTop - 2)), RootAt(TempTop - 1));
     PopRoots(1);
   end;
@@ -142,7 +179,7 @@ begin
 end;
 
 { the strings of a JS Array (non-strings are skipped: the prelude passes strings) }
-function ArgStrings(Args: TArgs; Argc, K: Integer): IntlTypes.TStringArray;
+function ArgStrings(Args: TArgs; Argc, K: Integer): Goccia.IntlTypes.TStringArray;
 var A: PObj; I, N: Integer;
 begin
   SetLength(Result, 0);
@@ -315,34 +352,17 @@ begin
   Result.TimeZoneName := S(17);
 end;
 
-{ a string the UTF-8 round trip of the ICU calls keeps: no lone surrogate }
-function NoLoneSurrogate(const S: UnicodeString): Boolean;
-var I: Integer; C: Word;
+{ the case mapping entries of a language transformCase names: 'az', 'lt', 'tr', or '' for the default mapping }
+function CaseMappingRulesOf(const Language: string): TCaseMappingRules;
 begin
-  I := 1;
-  while I <= Length(S) do
-  begin
-    C := Ord(S[I]);
-    if (C >= $D800) and (C <= $DBFF) and (I < Length(S)) and (Ord(S[I + 1]) >= $DC00) and (Ord(S[I + 1]) <= $DFFF) then
-      Inc(I, 2)
-    else if (C >= $D800) and (C <= $DFFF) then Exit(False)
-    else Inc(I);
-  end;
-  Result := True;
-end;
-
-{ Goccia.Builtins' CaseMapHook: ICU's full case mapping (Locale '' the root's) }
-function IntlCaseMap(const S: UnicodeString; const Locale: string; Upper: Boolean; var R: UnicodeString): Boolean;
-var O: string;
-begin
-  if not NoLoneSurrogate(S) then Exit(False);
-  if Upper then Result := TryICUUpperCase(Locale, S, O) else Result := TryICULowerCase(Locale, S, O);
-  if Result then R := O;
+  if (Language = 'az') or (Language = 'tr') then Result := cmrTurkic
+  else if Language = 'lt' then Result := cmrLithuanian
+  else Result := cmrDefault;
 end;
 
 { intlOp 20: a number (or a decimal string) formatted, as a string or parts. A numbering system newer than the
   host ICU's data fails there: the number is then formatted in Latin digits and mapped to the system's }
-procedure FormatNumberOp(Args: TArgs; Argc: Integer; var Res: TValue);
+procedure FormatNumberOp(var Refused: Boolean; Args: TArgs; Argc: Integer; var Res: TValue);
 var Loc, NS, S: string; Opts: TIntlNumberFormatOptions; P: TIntlFormatPartArray; Dec, Parts, Ok: Boolean; Pass: Integer;
 begin
   Loc := SArg(Args, Argc, 2);
@@ -356,7 +376,7 @@ begin
     begin
       if (NS = '') or (DateTimeZeroDigit(UnicodeString(NS)) = '') then Exit;
       Opts.NumberingSystem := '';
-      Loc := StringReplace(Loc, '-u-nu-' + NS, '', []);
+      Loc := StringReplace(Loc, '@numbers=' + NS, '', []);
     end;
     if Parts then
     begin
@@ -365,7 +385,7 @@ begin
       if Ok then
       begin
         MapPartDigits(P, NS);
-        Res := PartsArray(P);
+        Res := PartsArray(Refused, P);
         Exit;
       end;
     end
@@ -375,7 +395,7 @@ begin
       else Ok := TryICUFormatNumber(Loc, DArg(Args, Argc, 4), Opts, S);
       if Ok then
       begin
-        Res := UStr(MapDigits(S, NS));
+        Res := UStr(Refused, MapDigits(S, NS));
         Exit;
       end;
     end;
@@ -384,8 +404,8 @@ end;
 
 function Intl_Op(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var S, T, Sym1, Sym2: string; U: UnicodeString; Sens: TIntlCollatorSensitivity; RP: TIntlRelativeTimePattern; BI: TIntlBreakIterator;
-  G: TIntlSegmenterGranularity; Pos: Integer; Dg, W1, W2, W3, W4: Integer; WA: PObj; A: IntlTypes.TStringArray; P: TIntlFormatPartArray; Rules: TIntlPluralRuleSet;
-  Ordinal: Boolean; PluralType: TIntlPluralType; N: Integer;
+  G: TIntlSegmenterGranularity; Pos: Integer; Dg, W1, W2, W3, W4: Integer; WA: PObj; A: Goccia.IntlTypes.TStringArray; P: TIntlFormatPartArray; Rules: TIntlPluralRuleSet;
+  Ordinal: Boolean; PluralType: TIntlPluralType; N: Integer; Refused: Boolean; V: TValue;
   procedure Add(const C: string);
   begin
     SetLength(A, N + 1);
@@ -395,41 +415,45 @@ var S, T, Sym1, Sym2: string; U: UnicodeString; Sens: TIntlCollatorSensitivity; 
 begin
   Result := True;
   Res := VUndefined;
+  Refused := False;
   case IArg(Args, Argc, 1) of
     0: Res := MkBool(IsStructurallyValidLanguageTag(SArg(Args, Argc, 2)));
     1:
       begin
         S := CanonicalizeUnicodeLocaleId(SArg(Args, Argc, 2));
-        if S = '' then Res := VNull else Res := UStr(S);
+        if S = '' then Res := VNull else Res := UStr(Refused, S);
       end;
-    2: Res := StrArray(AvailableLocaleList);
-    3: Res := UStr(DefaultLocale);
+    { a host's locale in place of the system's: neither the default nor available for being the system's }
+    2: Res := MkBool(IsAvailableLocale(SArg(Args, Argc, 2), LocaleOverride = ''));
+    3:
+      if LocaleOverride <> '' then Res := UStr(Refused, string(LocaleOverride))
+      else Res := UStr(Refused, DefaultLocale);
     4:
-      if TryICUGetLocaleCalendars(SArg(Args, Argc, 2), A) then Res := StrArray(A)
-      else Res := StrArray(nil);
+      if TryICUGetLocaleCalendars(SArg(Args, Argc, 2), A) then Res := StrArray(Refused, A)
+      else Res := StrArray(Refused, nil);
     5:
-      if TryICUGetLocaleCollations(SArg(Args, Argc, 2), A) then Res := StrArray(A)
-      else Res := StrArray(nil);
+      if TryICUGetLocaleCollations(SArg(Args, Argc, 2), A) then Res := StrArray(Refused, A)
+      else Res := StrArray(Refused, nil);
     6:
-      if TryGetLocaleNumberingSystems(SArg(Args, Argc, 2), A) then Res := StrArray(A)
-      else Res := StrArray(nil);
+      if TryGetLocaleNumberingSystems(SArg(Args, Argc, 2), A) then Res := StrArray(Refused, A)
+      else Res := StrArray(Refused, nil);
     7:
-      if TryGetLocaleHourCycles(SArg(Args, Argc, 2), SArg(Args, Argc, 3), A) then Res := StrArray(A)
-      else Res := StrArray(nil);
+      if TryGetLocaleHourCycles(SArg(Args, Argc, 2), SArg(Args, Argc, 3), A) then Res := StrArray(Refused, A)
+      else Res := StrArray(Refused, nil);
     8:
-      if TryICUMaximizeLocale(SArg(Args, Argc, 2), S) then Res := UStr(S) else Res := VNull;
+      if TryICUMaximizeLocale(SArg(Args, Argc, 2), S) then Res := UStr(Refused, S) else Res := VNull;
     9:
-      if TryICUMinimizeLocale(SArg(Args, Argc, 2), S) then Res := UStr(S) else Res := VNull;
+      if TryICUMinimizeLocale(SArg(Args, Argc, 2), S) then Res := UStr(Refused, S) else Res := VNull;
     10:
       begin
         if (Argc >= 4) and ToBool(Args[4]) then Ordinal := True else Ordinal := False;
         if Ordinal then
         begin
-          if TryICUSelectPlural(SArg(Args, Argc, 2), DArg(Args, Argc, 3), iptOrdinal, S) then Res := UStr(S)
-          else Res := UStr('other');
+          if TryICUSelectPlural(SArg(Args, Argc, 2), DArg(Args, Argc, 3), iptOrdinal, S) then Res := UStr(Refused, S)
+          else Res := UStr(Refused, 'other');
         end
-        else if TryICUSelectPlural(SArg(Args, Argc, 2), DArg(Args, Argc, 3), iptCardinal, S) then Res := UStr(S)
-        else Res := UStr('other');
+        else if TryICUSelectPlural(SArg(Args, Argc, 2), DArg(Args, Argc, 3), iptCardinal, S) then Res := UStr(Refused, S)
+        else Res := UStr(Refused, 'other');
       end;
     11:
       begin
@@ -445,50 +469,50 @@ begin
           if Rules.Many <> '' then Add('many');
         end;
         Add('other');
-        Res := StrArray(A);
+        Res := StrArray(Refused, A);
       end;
     12:
       if TryICUFormatList(SArg(Args, Argc, 2), ArgStrings(Args, Argc, 3), ListType(SArg(Args, Argc, 4)),
-         ListStyle(SArg(Args, Argc, 5)), S) then Res := UStr(S);
+         ListStyle(SArg(Args, Argc, 5)), S) then Res := UStr(Refused, S);
     13:
       if TryICUFormatListToParts(SArg(Args, Argc, 2), ArgStrings(Args, Argc, 3), ListType(SArg(Args, Argc, 4)),
-         ListStyle(SArg(Args, Argc, 5)), P) then Res := PartsArray(P);
+         ListStyle(SArg(Args, Argc, 5)), P) then Res := PartsArray(Refused, P);
     14:
       if TryICUFormatRelativeTime(SArg(Args, Argc, 2), DArg(Args, Argc, 3), RelUnit(SArg(Args, Argc, 4)),
          TIntlRelativeTimeNumeric(Ord(SArg(Args, Argc, 5) = 'auto')), RelStyle(SArg(Args, Argc, 6)), S) then
-        Res := UStr(S);
+        Res := UStr(Refused, S);
     15:
       if TryICUFormatRelativeTimeToParts(SArg(Args, Argc, 2), DArg(Args, Argc, 3), RelUnit(SArg(Args, Argc, 4)),
          TIntlRelativeTimeNumeric(Ord(SArg(Args, Argc, 5) = 'auto')), RelStyle(SArg(Args, Argc, 6)), P) then
-        Res := PartsArray(P);
+        Res := PartsArray(Refused, P);
     16:
       begin
         T := SArg(Args, Argc, 4);
         if TryICUGetDisplayName(SArg(Args, Argc, 2), SArg(Args, Argc, 3), DisplayType(T),
-           DisplayStyle(SArg(Args, Argc, 5)), S) and (S <> '') then Res := UStr(S);
+           DisplayStyle(SArg(Args, Argc, 5)), S) and (S <> '') then Res := UStr(Refused, S);
       end;
-    17: Res := StrArray(IntlTypes.TStringArray(GetAvailablePrimaryTimeZoneIdentifiers));
+    17: Res := StrArray(Refused, Goccia.IntlTypes.TStringArray(GetAvailablePrimaryTimeZoneIdentifiers));
     18:
-      if TryICUGetCurrencyCodes(A) then Res := StrArray(A);
-    20: FormatNumberOp(Args, Argc, Res);
+      if TryICUGetCurrencyCodes(A) then Res := StrArray(Refused, A);
+    20: FormatNumberOp(Refused, Args, Argc, Res);
     21:
       if (Argc >= 6) and ToBool(Args[6]) then
       begin
         if (Argc >= 7) and ToBool(Args[7]) then
         begin
           if TryICUFormatNumberDecimalRangeToParts(SArg(Args, Argc, 2), SArg(Args, Argc, 4), SArg(Args, Argc, 5),
-             NumOpts(Args[3]), P) then Res := PartsArray(P);
+             NumOpts(Args[3]), P) then Res := PartsArray(Refused, P);
         end
         else if TryICUFormatNumberDecimalRange(SArg(Args, Argc, 2), SArg(Args, Argc, 4), SArg(Args, Argc, 5),
-          NumOpts(Args[3]), S) then Res := UStr(S);
+          NumOpts(Args[3]), S) then Res := UStr(Refused, S);
       end
       else if (Argc >= 7) and ToBool(Args[7]) then
       begin
         if TryICUFormatNumberRangeToParts(SArg(Args, Argc, 2), DArg(Args, Argc, 4), DArg(Args, Argc, 5),
-           NumOpts(Args[3]), P) then Res := PartsArray(P);
+           NumOpts(Args[3]), P) then Res := PartsArray(Refused, P);
       end
       else if TryICUFormatNumberRange(SArg(Args, Argc, 2), DArg(Args, Argc, 4), DArg(Args, Argc, 5),
-        NumOpts(Args[3]), S) then Res := UStr(S);
+        NumOpts(Args[3]), S) then Res := UStr(Refused, S);
     22:
       if TryGetCurrencyInfo('en', SArg(Args, Argc, 2), Sym1, Sym2, Dg) then Res := MkInt(Dg) else Res := MkInt(2);
     50:
@@ -501,11 +525,14 @@ begin
         begin
           PushRoot(MkPtr(NewArray(0, 16)));
           try
+            { as many boundaries as the text has, with no safe point between them: each polls the limits and each
+              growth is reserved, and a refusal is the limit's RangeError (Refused fails the operation) }
             while TryICUBreakIteratorNext(BI, Pos) do
             begin
-              ArrayPush(ObjOf(RootAt(TempTop - 1)), MkInt(Pos));
-              if G = isgWord then ArrayPush(ObjOf(RootAt(TempTop - 1)), MkBool(TryICUBreakIteratorGetRuleStatus(BI) >= 100))
-              else ArrayPush(ObjOf(RootAt(TempTop - 1)), VFalse);
+              if not PollInterrupt then begin Refused := True; Break; end;
+              if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), MkInt(Pos)) then begin Refused := True; Break; end;
+              if G = isgWord then V := MkBool(TryICUBreakIteratorGetRuleStatus(BI) >= 100) else V := VFalse;
+              if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), V) then begin Refused := True; Break; end;
             end;
           finally
             ICUBreakIteratorClose(BI);
@@ -516,17 +543,16 @@ begin
       end;
     60:
       { the case mapping of String.prototype.toLocaleLowerCase / toLocaleUpperCase }
-      begin
-        if IntlCaseMap(StrToUnicode(StrOf(Args[3])), SArg(Args, Argc, 2), Args[4] = VTrue, U) then Res := StrFromUnicode(U)
-        else if Args[4] = VTrue then Res := StrFromUnicode(ECMAScriptDefaultUpperCase(StrToUnicode(StrOf(Args[3]))))
-        else Res := StrFromUnicode(ECMAScriptDefaultLowerCase(StrToUnicode(StrOf(Args[3]))));
-      end;
+      Result := CaseConvert(Args[3], Args[4] = VTrue, Res, CaseMappingRulesOf(SArg(Args, Argc, 2)));
     41:
       if TryGetRelativeTimePattern(SArg(Args, Argc, 2), RelUnit(SArg(Args, Argc, 3)), RP) then
       begin
         PushRoot(MkPtr(NewArray(0, 2)));
-        ArrayPush(ObjOf(RootAt(TempTop - 1)), UStr(RP.Future));
-        ArrayPush(ObjOf(RootAt(TempTop - 1)), UStr(RP.Past));
+        { each string first, then the array from its root: UStr can collect }
+        V := UStr(Refused, RP.Future);
+        ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
+        V := UStr(Refused, RP.Past);
+        ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
         Res := RootAt(TempTop - 1);
         PopRoots(1);
       end;
@@ -543,9 +569,9 @@ begin
     26:
       begin
         S := SArg(Args, Argc, 2);
-        if SameText(S, 'UTC') then Res := UStr('UTC')
-        else if TryCanonicalizeTimeZoneIdentifierCase(S, T) and IsValidTimeZone(T) then Res := UStr(T)
-        else if IsValidTimeZone(S) then Res := UStr(S)
+        if SameText(S, 'UTC') then Res := UStr(Refused, 'UTC')
+        else if TryCanonicalizeTimeZoneIdentifierCase(S, T) and IsValidTimeZone(T) then Res := UStr(Refused, T)
+        else if IsValidTimeZone(S) then Res := UStr(Refused, S)
         else Res := VNull;
       end;
     27:
@@ -554,14 +580,14 @@ begin
         S := TimeZoneOverride;
         if S = '' then S := GetEnvironmentVariable('TZ');
         if (S <> '') and (S[1] = ':') then Delete(S, 1, 1);
-        if SameText(S, 'UTC') then Res := UStr('UTC')
+        if SameText(S, 'UTC') then Res := UStr(Refused, 'UTC')
         else
         begin
           if not ((S <> '') and TryCanonicalizeTimeZoneIdentifierCase(S, T) and IsValidTimeZone(T)) then
             T := GetSystemTimeZoneId;
           { a link's primary identifier (Etc/UTC is UTC), as Temporal's SystemTimeZoneIdentifier gives it }
           if TryKnownPrimaryTimeZoneIdentifier(T, S) then T := S;
-          Res := UStr(T);
+          Res := UStr(Refused, T);
         end;
       end;
     28:
@@ -569,27 +595,29 @@ begin
       begin
         if (Argc >= 5) and ToBool(Args[5]) then PluralType := iptOrdinal else PluralType := iptCardinal;
         if TryICUSelectPluralDecimal(SArg(Args, Argc, 2), SArg(Args, Argc, 4), NumOpts(Args[3]), PluralType, S) then
-          Res := UStr(S);
+          Res := UStr(Refused, S);
       end;
+    29: Res := MkBool(HasAvailableLocales);
     30:
       if (Argc >= 5) and ToBool(Args[5]) then
       begin
         if TryICUFormatDateTimeToParts(SArg(Args, Argc, 2), DArg(Args, Argc, 4), DTOpts(Args[3]), P) then
-          Res := PartsArray(P);
+          Res := PartsArray(Refused, P);
       end
-      else if TryICUFormatDateTime(SArg(Args, Argc, 2), DArg(Args, Argc, 4), DTOpts(Args[3]), S) then Res := UStr(S);
+      else if TryICUFormatDateTime(SArg(Args, Argc, 2), DArg(Args, Argc, 4), DTOpts(Args[3]), S) then Res := UStr(Refused, S);
     31:
       if (Argc >= 6) and ToBool(Args[6]) then
       begin
         if TryICUFormatDateTimeRangeToParts(SArg(Args, Argc, 2), DArg(Args, Argc, 4), DArg(Args, Argc, 5),
-           DTOpts(Args[3]), P) then Res := PartsArray(P);
+           DTOpts(Args[3]), P) then Res := PartsArray(Refused, P);
       end
       else if TryICUFormatDateTimeRange(SArg(Args, Argc, 2), DArg(Args, Argc, 4), DArg(Args, Argc, 5),
-        DTOpts(Args[3]), S) then Res := UStr(S);
+        DTOpts(Args[3]), S) then Res := UStr(Refused, S);
+    32: Res := MkBool((Argc >= 2) and IsObject(Args[2]) and (ObjOf(Args[2])^.OKind = okDate));
     23:
-      if TryGetLocaleTimeZones(SArg(Args, Argc, 2), A) then Res := StrArray(A);
+      if TryGetLocaleTimeZones(SArg(Args, Argc, 2), A) then Res := StrArray(Refused, A);
     24:
-      if TryGetLocaleTextDirection(SArg(Args, Argc, 2), S) then Res := UStr(S) else Res := UStr('ltr');
+      if TryGetLocaleTextDirection(SArg(Args, Argc, 2), S) then Res := UStr(Refused, S) else Res := UStr(Refused, 'ltr');
     25:
       if TryGetLocaleWeekInfo(SArg(Args, Argc, 2), W1, W2, W3, W4) then
       begin
@@ -599,13 +627,19 @@ begin
         Res := MkPtr(WA);
       end;
   end;
+  { a string refused on the way (UStr), or the growth of the segmenter's boundary array (operation 50): its RangeError
+    is pending }
+  if Refused then
+  begin
+    Res := VUndefined;
+    Result := False;
+  end;
 end;
 
 procedure InitIntl;
 var T: PFuncTemplate; Err: UnicodeString; Clo, Fn, R: TValue; CA: array[0..5] of TValue; Ok: Boolean; Mark: Integer;
 begin
   Mark := LazyMark;
-  CaseMapHook := @IntlCaseMap;
   if not CompilePrelude('<intl>', IntlSrc, pkBuiltins, T, Err) then raise Exception.Create('intl prelude: ' + string(Err));
   if not MakeScriptClosure(T, Clo) then raise Exception.Create('intl prelude closure');
   if not CallValue(Clo, VUndefined, nil, 0, Fn) then raise Exception.Create('intl prelude run');

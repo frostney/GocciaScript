@@ -256,9 +256,17 @@ describe("the equals an expect.extend matcher is given", () => {
 
     // A documented difference: Vitest's toBeOneOf compares with no testers, so
     // it takes any two Sets as equal here.
-    test("toBeOneOf compares its candidates as toEqual does", () => {
+    test("toBeOneOf still compares a Set's members", () => {
       expect(equals(new Set([2]), expect.toBeOneOf([new Set([1])]))).toBe(false);
       expect(equals(new Set([1]), expect.toBeOneOf([new Set([1])]))).toBe(true);
+    });
+
+    // Vitest's toBeOneOf compares with no testers, so without iterableEquality
+    test("toBeOneOf does not compare what another iterable yields", () => {
+      const iterable = (xs) => Object.create({ *[Symbol.iterator]() { yield* xs; } });
+      const text = (extra) => Object.assign(new String("a"), extra);
+      expect(equals(iterable([1]), expect.toBeOneOf([iterable([2])]))).toBe(true);
+      expect(text({ x: 1 })).toBeOneOf([text({ x: 2 })]);
     });
 
     test("objectContaining and arrayContaining compare with the testers given", () => {
@@ -625,5 +633,27 @@ describe("the equals an expect.extend matcher is given, on matchers whose sample
     sample.push(m1);
     expect(equals(m1, expect.arrayContaining([m3]))).toBe(false);
     expect(equals(m1, expect.arrayContaining([m3]), [iterableEquality])).toBe(false);
+  });
+});
+
+// this.equals compared symbol keys and own indices before toEqual did: these guard the code they now share
+describe("the equals an expect.extend matcher is given compares symbol keys and own indices as Vitest's does", () => {
+  const s = Symbol("s");
+
+  test("a symbol key counts, with or without strictCheck", () => {
+    expect(equals({ [s]: 1 }, { [s]: 1 })).toBe(true);
+    expect(equals({ [s]: 1 }, { [s]: 2 })).toBe(false);
+    expect(equals({ [s]: 1 }, {}, [], true)).toBe(false);
+    expect({ [s]: 1 }).not.toEqualLoosely({});
+  });
+
+  test("a symbol key holding undefined counts", () => {
+    expect(equals({ [s]: undefined }, {})).toBe(false);
+    expect(equals({ [s]: undefined }, { [s]: undefined }, [], true)).toBe(true);
+  });
+
+  test("a hole stays a hole when the prototype holds its index", () => {
+    const indexedPrototype = Object.assign(Object.create(Array.prototype), { 0: 1 });
+    expect(equals(Object.setPrototypeOf([, 2], indexedPrototype), [1, 2])).toBe(false);
   });
 });

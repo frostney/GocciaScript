@@ -48,6 +48,14 @@ describe("data module load failures", () => {
       "Failed to parse JSON5 module", specifier);
   });
 
+  test("a file name that holds '=' is named by its specifier too, the first one it was imported by", async () => {
+    const first = "../../../fixtures/modules/malformed=json5=module.json5";
+    expectSpecifierOnly(await importFailureMessage(first),
+      "Failed to parse JSON5 module", first);
+    expectSpecifierOnly(await importFailureMessage("../../../fixtures/../fixtures/modules/malformed=json5=module.json5"),
+      "Failed to parse JSON5 module", first);
+  });
+
   test("JSON5 parse failure counts CR line ends in its message without position properties", async () => {
     const specifier = "../../../fixtures/modules/malformed-json5-cr.json5";
     const error = await importFailure(specifier);

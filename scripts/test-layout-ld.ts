@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { spawnSync } from "./test-cli/spawn";
 
 const require = createRequire(import.meta.url);
-const { procedureSections, textAddress, rankSections, shiftSection, scriptObjects, scriptPath, layoutSeeds } = require("./layout/ld.bfd");
+const { procedureSections, textAddress, rankSections, sectionsToMove, shiftSection, scriptObjects, scriptPath, layoutSeeds, mapAddresses, mapKey, shiftAt, linePlace, ENGINE_PREFIX } = require("./layout/ld.bfd");
 
 let passed = 0;
 
@@ -143,6 +143,26 @@ console.log("rankSections()...");
   assertEqual(rankSections([[], []], "1").length, 0, "no procedure, nothing ranked");
 }
 
+console.log("sectionsToMove()...");
+{
+  const section = (name: string) => ({ name: `.text.n_${name}`, alignAt: 0 });
+  const objects = [
+    [section("system_$$_a"), section("system_$$_b")],
+    [section("goccia.vm$_$tlimittimer_$__$$_run"), section("goccia.vm_$$_first"), section("goccia.vm_$$_fastloop")],
+    [section("goccia.embed_$$_c")],
+  ];
+  const names = (sections: Array<Array<{ name: string }>>) => sections.map((object) => object.map(({ name }) => name.slice(8)));
+  assertEqual(
+    names(sectionsToMove(objects)),
+    [["system_$$_a", "system_$$_b"], ["goccia.vm$_$tlimittimer_$__$$_run", "goccia.vm_$$_first"], []],
+    "nothing behind the interpreter's first procedure, so every layout moves the interpreter",
+  );
+  assertEqual(names(sectionsToMove([objects[0], objects[2]])), names([objects[0], objects[2]]), "a program without the engine: any procedure");
+  // The prefix is the interpreter unit's name: without it every procedure could be picked again, and nothing would say so.
+  const unit = /^unit ([\w.]+);/m.exec(readFileSync(join(import.meta.dir, "..", "source", "engine", "Goccia.VM.pas"), "utf8"))?.[1];
+  assertEqual(ENGINE_PREFIX, `.text.n_${unit?.toLowerCase()}_$$_`, "the interpreter's unit has the name its procedures are found by");
+}
+
 console.log("shiftSection()...");
 {
   const { bytes, alignAt } = elfObject([
@@ -170,7 +190,7 @@ console.log("scriptObjects()...");
     'SEARCH_DIR("/usr/lib/")',
     "INPUT(",
     "/lib/x86_64-linux-gnu/crti.o",
-    "build/compiled/targets/benchmarkrunner/GocciaBenchmarkRunner.o",
+    "build/units/benchmarkrunner/GocciaBenchmarkRunner.o",
     "/opt/fpc/units/rtl/system.o",
     ")",
     "INPUT(",
@@ -188,7 +208,7 @@ console.log("scriptObjects()...");
     scriptObjects(script),
     [
       { file: "/lib/x86_64-linux-gnu/crti.o", line: 2 },
-      { file: "build/compiled/targets/benchmarkrunner/GocciaBenchmarkRunner.o", line: 3 },
+      { file: "build/units/benchmarkrunner/GocciaBenchmarkRunner.o", line: 3 },
       { file: "/opt/fpc/units/rtl/system.o", line: 4 },
     ],
     "the objects of the INPUT lists, in order, with their lines, without libraries",
@@ -212,9 +232,39 @@ console.log("layoutSeeds()...");
   throws(() => layoutSeeds("x"), /whole number/, "a seed is a number");
 }
 
+console.log("mapAddresses()...");
+{
+  const map = [
+    "Discarded input sections",
+    "",
+    " .text.n_gone   0x0000000000000000       0x10 /a b/t.o",
+    "",
+    "Linker script and memory map",
+    "",
+    " *(.text .stub .text.*)",
+    " .text.n_p1     0x0000000000401000       0x17 /a b/t.o",
+    " .text.n_a_long_name$$boolean",
+    "                0x0000000000401020       0x30 /a b/u.o",
+    "                0x0000000000401020                a_long_name$$boolean",
+    "",
+  ].join("\n");
+  assertEqual(
+    [...mapAddresses(map)].map(([key, address]) => [key, Number(address)]),
+    [[mapKey("/a b/t.o", ".text.n_p1"), 0x401000], [mapKey("/a b/u.o", ".text.n_a_long_name$$boolean"), 0x401020]],
+    "the procedures a map places, and none the linker dropped",
+  );
+  assertEqual([0x401000n, 0x401010n, 0x401ff0n].map(shiftAt), [0, 4080, 16], "the padding up to the next 4096-byte boundary");
+}
+
+console.log("linePlace()...");
+{
+  assertEqual([0, 16, 32, 48, 64, 80, 4080].map(linePlace), [0, 1, 2, 3, 0, 1, 3], "a shift's 16-byte step within a 64-byte line");
+}
+
 // The wrapper end to end, on a program GNU as and ld build: its layouts keep
-// .text's start and the code before the moved procedure, move the rest, differ
-// from each other, and run. Linux on x86-64 with binutils only.
+// .text's start and the code before the moved procedure, move the rest, by the
+// distance within a cache line that is the seed's turn, differ from each other,
+// and run. Linux on x86-64 with binutils only.
 const binutils = (tool: string) => spawnSync(["sh", "-c", `command -v ${tool}`]).exitCode === 0;
 if (process.platform === "linux" && process.arch === "x64" && binutils("as") && binutils("ld.bfd") && binutils("nm")) {
   console.log("ld.bfd relinks...");
@@ -223,18 +273,24 @@ if (process.platform === "linux" && process.arch === "x64" && binutils("as") && 
     // A space in the path: FPC then quotes the object in its link script.
     const build = join(dir, "build dir");
     mkdirSync(build);
-    const procedures = Array.from({ length: 40 }, (_, i) => `.section .text.n_p${i},"ax",@progbits\n.globl p${i}\np${i}: ret\n.skip ${(i * 7) % 40}, 0x90\n`);
+    // p20 is the interpreter's first procedure, so a layout may move p0 to p20's section only.
+    const engineAt = 20;
+    const section = (i: number) => (i === engineAt ? ".text.n_goccia.vm_$$_p20" : `.text.n_p${i}`);
+    // Each is aligned to 16 bytes, as FPC's are. Behind each are two that nothing uses, which the linker drops.
+    const procedures = Array.from({ length: 40 }, (_, i) => `.section ${section(i)},"ax",@progbits\n.balign 16\n.globl p${i}\np${i}: ret\n.skip ${(i * 7) % 40}, 0x90\n${["a", "b"].map((x) => `.section .text.n_unused${i}${x},"ax",@progbits\n.balign 16\nret\n`).join("")}`);
     writeFileSync(
       join(build, "t.s"),
-      `${procedures.join("")}.section .text.n_start,"ax",@progbits\n.globl _start\n_start: call p0\n mov $60, %eax\n xor %edi, %edi\n syscall\n`,
+      `${procedures.join("")}.section .text.n_start,"ax",@progbits\n.globl _start\n_start: lea used(%rip), %rax\n call p0\n mov $60, %eax\n xor %edi, %edi\n syscall\n.section .data.used,"aw",@progbits\nused: ${Array.from({ length: 40 }, (_, i) => `.quad p${i}`).join("\n")}\n`,
     );
     const as = spawnSync(["as", "--64", "-o", join(build, "t.o"), join(build, "t.s")]);
     assertEqual(as.exitCode, 0, `as assembles the test program: ${as.stderr.toString()}`);
     // FPC's link scripts add to ld's default script, as this one does.
     writeFileSync(join(build, "link.res"), `INPUT(\n"${join(build, "t.o")}"\n)\nSECTIONS\n{\n  .fpcdata : { KEEP (*(.fpc)) }\n}\nINSERT AFTER .data;\n`);
     const program = join(build, "prog");
-    const wrapper = spawnSync(["node", join(import.meta.dir, "layout", "ld.bfd"), "-o", program, "-T", join(build, "link.res"), "-e", "_start"], {
-      env: { ...process.env, GOCCIA_LAYOUT_SEEDS: "1 2 3", TMPDIR: build },
+    // From 2 on, so that a seed's turn is not its number.
+    const seeds = ["2", "3", "4", "5", "6", "7", "8", "9"];
+    const wrapper = spawnSync(["node", join(import.meta.dir, "layout", "ld.bfd"), "-o", program, "-T", join(build, "link.res"), "-e", "_start", "--gc-sections"], {
+      env: { ...process.env, GOCCIA_LAYOUT_SEEDS: seeds.join(" "), TMPDIR: build },
     });
     assertEqual(wrapper.exitCode, 0, `the wrapper links the program and its layouts: ${wrapper.stderr.toString()}`);
     const symbols = (file: string) =>
@@ -249,19 +305,23 @@ if (process.platform === "linux" && process.arch === "x64" && binutils("as") && 
       );
     const base = symbols(program);
     assertEqual(base.size, 40, "the program has its 40 procedures");
-    const layouts = ["1", "2", "3"].map((seed) => `${program}-layout${seed}`);
-    const moves: string[] = [];
+    const layouts = seeds.map((seed) => `${program}-layout${seed}`);
+    const moves: number[] = [];
+    const places: number[] = [];
     for (const layout of layouts) {
       assertEqual(String(textAddress(readFileSync(layout))), String(textAddress(readFileSync(program))), `${layout}: .text starts where it did`);
       const laid = symbols(layout);
       const moved = [...base.keys()].filter((name) => laid.get(name) !== base.get(name));
       assert(moved.length > 0, `${layout}: some code moved`);
-      const first = Number(moved[0].slice(1));
+      const first = Math.min(...moved.map((name) => Number(name.slice(1))));
       assert([...base.keys()].every((name) => (Number(name.slice(1)) < first) === (laid.get(name) === base.get(name))), `${layout}: code before the moved procedure stays, and from it on moves`);
+      assert(first <= engineAt, `${layout}: the interpreter moved (from p${first} on)`);
       assertEqual(spawnSync([layout]).exitCode, 0, `${layout} runs`);
-      moves.push(moved[0]);
+      moves.push(first);
+      places.push(Number((laid.get("p39")! - base.get("p39")!) % 64n));
     }
-    assertEqual(new Set(moves).size, 3, "each seed moves code from another procedure");
+    assertEqual(new Set(moves).size, seeds.length, "each seed moves code from another procedure");
+    assertEqual(places, [16, 32, 48, 0, 16, 32, 48, 0], "the layouts put the code at each place in a cache line in turn");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -25,3 +25,31 @@ describe("expect.arrayContaining", () => {
     );
   });
 });
+
+describe("expect.arrayContaining compares symbol keys as toEqual does", () => {
+  const s = Symbol("s");
+
+  test("a member's symbol key counts", () => {
+    expect([{ [s]: 1 }]).toEqual(expect.arrayContaining([{ [s]: 1 }]));
+    expect([{ [s]: 1 }]).not.toEqual(expect.arrayContaining([{ [s]: 2 }]));
+    expect([{ [s]: 1 }]).not.toEqual(expect.arrayContaining([{}]));
+  });
+});
+
+describe("expect.arrayContaining skips the received array's holes, as Vitest does", () => {
+  test("a hole holds no undefined element", () => {
+    expect([, 1]).not.toEqual(expect.arrayContaining([undefined]));
+  });
+
+  test("a hole matches nothing under expect.not.arrayContaining", () => {
+    expect([,]).toEqual(expect.not.arrayContaining([expect.objectContaining({})]));
+  });
+});
+
+describe("a direct asymmetricMatch call compares without iterableEquality, as Vitest's does", () => {
+  test("what an iterable yields is not compared", () => {
+    const iterable = (xs) => Object.create({ *[Symbol.iterator]() { yield* xs; } });
+    expect(expect.arrayContaining([iterable([2])]).asymmetricMatch([iterable([1])])).toBe(true);
+    expect(expect.arrayContaining([iterable([2])]).asymmetricMatch([2])).toBe(false);
+  });
+});

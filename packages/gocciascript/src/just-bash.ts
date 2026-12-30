@@ -97,6 +97,7 @@ export function goccia(limits: Limits = {}): Command {
         files,
         cwd: ctx.fs.resolvePath(ctx.cwd, "."),
         stdin,
+        value: false,
         signal: ctx.signal,
       });
       // just-bash refuses a stopped command its file system.

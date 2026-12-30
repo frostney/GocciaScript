@@ -9,16 +9,18 @@ unit Goccia.Builtins;
 interface
 
 uses
-  SysUtils, Math, DateUtils, Goccia.Core, Goccia.Instructions, Goccia.VM;
+  SysUtils, Math, DateUtils, Goccia.TextSemantics, Goccia.Core, Goccia.Instructions, Goccia.VM;
 
 procedure InitBuiltins;
 { Math.random's own stream from Seed (the engine's is fixed until a host seeds it: the conformance and benchmark
   host keeps runs repeatable) }
 procedure SeedMathRandom(Seed: QWord);
-var
-  { Goccia.Intl's full Unicode case mapping (Locale '' the root's) and normalization (Form NFC, NFD, NFKC or NFKD) }
-  CaseMapHook: function(const S: UnicodeString; const Locale: string; Upper: Boolean; var R: UnicodeString): Boolean = nil;
+{ a new Symbol whose description is Desc }
 function NewSymbolValue(const Desc: UnicodeString): TValue;
+{ NewSymbolValue of an atom's text }
+function NewSymbolOf(Desc: PStr): TValue;
+{ NewSymbolOf, which looks at the run's limits as it copies a long text. False: the run is to stop }
+function NewSymbolOfChecked(Desc: PStr; var Res: TValue): Boolean;
 { empties an internal map without allocation or JS dispatch, even after a spent execution limit }
 procedure DiscardMapEntries(Map: TValue);
 function MapCount(M: TValue): Integer; inline;
@@ -27,12 +29,18 @@ threadvar
   { set by an embedder (Goccia.Engine) to take this thread's console output; nil writes to stdout }
   ConsoleSink: procedure(const Line: UnicodeString);
 
+{ the realm's own %AggregateError.prototype% (Goccia.Promise's Promise.any), whatever the global has become }
+function AggregateErrorPrototype: TValue; noinline;
+{ 22.1.3.28 / 22.1.3.30 Unicode's case mapping, looking at the limits; Rules adds those of az and tr or of lt
+  (Goccia.Intl's toLocaleLowerCase and toLocaleUpperCase) }
+function CaseConvert(V: TValue; Upper: Boolean; var Res: TValue; Rules: TCaseMappingRules = cmrDefault): Boolean;
+
 implementation
 
 uses
-  NumericText, Goccia.ObjModel, BigInteger, Goccia.BigIntV, TextSemantics, UnicodeNormalization, Goccia.Error.Messages
-  {$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF}, Goccia.CMath,
-  Goccia.ThreadState;
+  Goccia.NumericText, Goccia.ObjModel, Goccia.BigInteger, Goccia.BigIntV, Goccia.UnicodeNormalization, Goccia.Error.Messages
+  {$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF}, Goccia.FdLibm, Goccia.NumberExponentiation,
+  Goccia.NumberBits, Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -113,37 +121,47 @@ end;
 
 { ---------------- global functions ---------------- }
 
-{ TrimString(S, start): the StrWhiteSpaceChar code units (WhiteSpace and LineTerminator) at its start removed }
-function TrimJSStart(const S: UnicodeString): UnicodeString;
-var I: Integer;
+{ 7.1.4.1 StrWhiteSpaceChar: WhiteSpace or LineTerminator }
+function IsJSWhite(C: WideChar): Boolean; inline;
 begin
-  I := 1;
-  while I <= Length(S) do
-  begin
-    case Ord(S[I]) of
-      9..13, 32, $A0, $1680, $2000..$200A, $2028, $2029, $202F, $205F, $3000, $FEFF: Inc(I);
-    else Break;
-    end;
+  case Ord(C) of
+    9..13, 32, $A0, $1680, $2000..$200A, $2028, $2029, $202F, $205F, $3000, $FEFF: Result := True;
+  else Result := False;
   end;
-  Result := Copy(S, I, MaxInt);
 end;
+
+const
+  PARSE_POLL_UNITS = 16384;
 
 { 19.2.5 parseInt }
 function G_ParseInt(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var S: PStr; T: UnicodeString; I, J, Sign, D: Integer; Radix: Int64; RD: Double; Acc: Double; StripPrefix: Boolean;
+var S: PStr; P: PWideChar; N, I, J, SigStart, Sign, D, PollLeft: Integer; Radix: Int64; RD, Acc: Double;
+  StripPrefix: Boolean; C: WideChar;
 begin
   if not StrArg(Args, Argc, 1, S) then Exit(False);
-  T := TrimJSStart(StrToUnicode(S));
   { ToInt32(radix) }
   if (Argc < 2) or (Args[2] = VUndefined) then RD := 0
   else if not NumArg(Args, Argc, 2, RD) then Exit(False);
+  if Argc >= 1 then S := StrOf(Args[1]) else S := AtomOf('undefined');
   if IsNaN(RD) or IsInfinite(RD) then Radix := 0
-  else
+  else Radix := Int32(DoubleToUint32Mod(RD));
+
+  P := StrChars(S);
+  N := S^.Len;
+  I := 0;
+  PollLeft := PARSE_POLL_UNITS;
+  while (I < N) and IsJSWhite(P[I]) do
   begin
-    Radix := Int32(DoubleToUint32Mod(RD));
+    Inc(I);
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := PARSE_POLL_UNITS;
+      if not PollDeadlineLimits then Exit(False);
+    end;
   end;
-  Sign := 1; I := 1;
-  if (I <= Length(T)) and ((T[I] = '-') or (T[I] = '+')) then begin if T[I] = '-' then Sign := -1; Inc(I); end;
+  Sign := 1;
+  if (I < N) and ((P[I] = '-') or (P[I] = '+')) then begin if P[I] = '-' then Sign := -1; Inc(I); end;
   StripPrefix := True;
   if Radix <> 0 then
   begin
@@ -151,28 +169,49 @@ begin
     if Radix <> 16 then StripPrefix := False;
   end
   else Radix := 10;
-  if StripPrefix and (I + 1 <= Length(T)) and (T[I] = '0') and ((T[I + 1] = 'x') or (T[I + 1] = 'X')) then
+  if StripPrefix and (I + 1 < N) and (P[I] = '0') and ((P[I + 1] = 'x') or (P[I + 1] = 'X')) then
   begin
     Inc(I, 2);
     Radix := 16;
   end;
   J := I;
+  SigStart := -1;
   Acc := 0;
-  while I <= Length(T) do
+  PollLeft := PARSE_POLL_UNITS;
+  while I < N do
   begin
-    case T[I] of
-      '0'..'9': D := Ord(T[I]) - 48;
-      'a'..'z': D := Ord(T[I]) - 87;
-      'A'..'Z': D := Ord(T[I]) - 55;
+    C := P[I];
+    case C of
+      '0'..'9': D := Ord(C) - 48;
+      'a'..'z': D := Ord(C) - 87;
+      'A'..'Z': D := Ord(C) - 55;
     else Break;
     end;
     if D >= Radix then Break;
-    Acc := Acc * Radix + D;
+    if SigStart < 0 then
+    begin
+      if D <> 0 then
+      begin
+        SigStart := I;
+        Acc := D;
+      end;
+    end
+    else Acc := Acc * Radix + D;
     Inc(I);
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := PARSE_POLL_UNITS;
+      if not PollDeadlineLimits then Exit(False);
+    end;
   end;
   if I = J then begin Res := MkDouble(NaN); Exit(True); end;
   { a long decimal numeral: its value rounded once (the accumulation above rounds at every digit) }
-  if (Radix = 10) and (I - J > 15) then Acc := StringToNumber(Copy(T, J, I - J));
+  if (Radix = 10) and (SigStart >= 0) and (I - SigStart > 15) then
+  begin
+    if not TryDecimalTextToNumberChars(P + SigStart, I - SigStart, @InterruptPending, Acc) then
+      Exit(PollDeadlineLimits);
+  end;
   if Acc = 0 then
   begin
     if Sign < 0 then Res := MkDouble(-0.0) else Res := MkInt(0);
@@ -196,39 +235,85 @@ end;
 
 { 19.2.4 parseFloat: the longest prefix that is a StrDecimalLiteral }
 function G_ParseFloat(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var S: PStr; T: UnicodeString; I, J, P, Digits: Integer;
+var S: PStr; P: PWideChar; N, Start, I, J, Q, Digits, PollLeft: Integer; D: Double;
 begin
   if not StrArg(Args, Argc, 1, S) then Exit(False);
-  T := TrimJSStart(StrToUnicode(S));
-  I := 1;
-  if (I <= Length(T)) and ((T[I] = '-') or (T[I] = '+')) then Inc(I);
-  if Copy(T, I, 8) = 'Infinity' then
+  P := StrChars(S);
+  N := S^.Len;
+  I := 0;
+  PollLeft := PARSE_POLL_UNITS;
+  while (I < N) and IsJSWhite(P[I]) do
   begin
-    if T[1] = '-' then Res := MkDouble(NegInfinity) else Res := MkDouble(Infinity);
+    Inc(I);
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := PARSE_POLL_UNITS;
+      if not PollDeadlineLimits then Exit(False);
+    end;
+  end;
+  Start := I;
+  if (I < N) and ((P[I] = '-') or (P[I] = '+')) then Inc(I);
+  if (I + 8 <= N) and (P[I] = 'I') and (P[I + 1] = 'n') and (P[I + 2] = 'f') and (P[I + 3] = 'i') and
+     (P[I + 4] = 'n') and (P[I + 5] = 'i') and (P[I + 6] = 't') and (P[I + 7] = 'y') then
+  begin
+    if P[Start] = '-' then Res := MkDouble(NegInfinity) else Res := MkDouble(Infinity);
     Exit(True);
   end;
   J := I;
-  while (I <= Length(T)) and CharInSet(T[I], ['0'..'9']) do Inc(I);
-  Digits := I - J;
-  if (I <= Length(T)) and (T[I] = '.') then
+  PollLeft := PARSE_POLL_UNITS;
+  while (I < N) and (P[I] >= '0') and (P[I] <= '9') do
   begin
-    P := I + 1;
-    while (P <= Length(T)) and CharInSet(T[P], ['0'..'9']) do Inc(P);
-    Inc(Digits, P - I - 1);
-    if Digits > 0 then I := P;
-  end;
-  if Digits = 0 then begin Res := MkDouble(NaN); Exit(True); end;
-  if (I <= Length(T)) and CharInSet(T[I], ['e', 'E']) then
-  begin
-    P := I + 1;
-    if (P <= Length(T)) and CharInSet(T[P], ['+', '-']) then Inc(P);
-    if (P <= Length(T)) and CharInSet(T[P], ['0'..'9']) then
+    Inc(I);
+    Dec(PollLeft);
+    if PollLeft = 0 then
     begin
-      while (P <= Length(T)) and CharInSet(T[P], ['0'..'9']) do Inc(P);
-      I := P;
+      PollLeft := PARSE_POLL_UNITS;
+      if not PollDeadlineLimits then Exit(False);
     end;
   end;
-  Res := MkNumber(StringToNumber(Copy(T, 1, I - 1)));
+  Digits := I - J;
+  if (I < N) and (P[I] = '.') then
+  begin
+    Q := I + 1;
+    PollLeft := PARSE_POLL_UNITS;
+    while (Q < N) and (P[Q] >= '0') and (P[Q] <= '9') do
+    begin
+      Inc(Q);
+      Dec(PollLeft);
+      if PollLeft = 0 then
+      begin
+        PollLeft := PARSE_POLL_UNITS;
+        if not PollDeadlineLimits then Exit(False);
+      end;
+    end;
+    Inc(Digits, Q - I - 1);
+    if Digits > 0 then I := Q;
+  end;
+  if Digits = 0 then begin Res := MkDouble(NaN); Exit(True); end;
+  if (I < N) and ((P[I] = 'e') or (P[I] = 'E')) then
+  begin
+    Q := I + 1;
+    if (Q < N) and ((P[Q] = '+') or (P[Q] = '-')) then Inc(Q);
+    if (Q < N) and (P[Q] >= '0') and (P[Q] <= '9') then
+    begin
+      PollLeft := PARSE_POLL_UNITS;
+      while (Q < N) and (P[Q] >= '0') and (P[Q] <= '9') do
+      begin
+        Inc(Q);
+        Dec(PollLeft);
+        if PollLeft = 0 then
+        begin
+          PollLeft := PARSE_POLL_UNITS;
+          if not PollDeadlineLimits then Exit(False);
+        end;
+      end;
+      I := Q;
+    end;
+  end;
+  if not TryDecimalTextToNumberChars(P + Start, I - Start, @InterruptPending, D) then
+    Exit(PollDeadlineLimits);
+  Res := MkNumber(D);
   Result := True;
 end;
 
@@ -266,7 +351,7 @@ begin
     if not ToStringV(Args[I], S) then Exit(False);
     Line := Line + StrToUnicode(StrOf(S));
   end;
-  if Assigned(ConsoleSink) then CallConsoleSink(Line) else WriteLn(UTF8Encode(Line));
+  if Assigned(ConsoleSink) then CallConsoleSink(Line) else WriteLn(Line);
   Res := VUndefined;
   Result := True;
 end;
@@ -320,24 +405,18 @@ begin
   Result := True;
 end;
 
+{ 20.1.2.2 Object.create(O, Properties) }
 function Object_Create(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var P, F, R: TValue; CallArgs: array[0..1] of TValue;
+var P: TValue;
 begin
   P := Arg(Args, Argc, 1);
   if not (IsObject(P) or (P = VNull)) then Exit(ThrowTypeError('Object prototype may only be an Object or null'));
   Res := NewObjWithProto(P);
-  if Arg(Args, Argc, 2) <> VUndefined then
-  begin
-    { the properties argument: Object.defineProperties(O, Properties) }
-    PushRoot(Res);
-    if not GetV(GlobalObj, AtomOf('Object'), F) then begin PopRoots(1); Exit(False); end;
-    if not GetV(F, AtomOf('defineProperties'), F) then begin PopRoots(1); Exit(False); end;
-    CallArgs[0] := RootAt(TempTop - 1); CallArgs[1] := Args[2];
-    if not CallValue(F, VUndefined, @CallArgs[0], 2, R) then begin PopRoots(1); Exit(False); end;
-    Res := RootAt(TempTop - 1);
-    PopRoots(1);
-  end;
-  Result := True;
+  if Arg(Args, Argc, 2) = VUndefined then Exit(True);
+  PushRoot(Res);
+  Result := ObjectDefineProperties(RootAt(TempTop - 1), Args[2]);
+  Res := RootAt(TempTop - 1);
+  PopRoots(1);
 end;
 
 function Object_Keys(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
@@ -548,8 +627,8 @@ end;
 function ObjProto_HasOwnProperty(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var K: PStr; O: PObj; Idx: Int64; V: TValue; F: Byte;
 begin
-  if not ToPropKey(Arg(Args, Argc, 1), K) then Exit(False);
-  if not IsObject(Args[0]) then begin Res := VFalse; Exit(True); end;
+  if not ToReadKey(Args[0], Arg(Args, Argc, 1), True, K) then Exit(False);
+  if not IsObject(Args[0]) or (K = nil) then begin Res := VFalse; Exit(True); end;
   O := ObjOf(Args[0]);
   if (O^.Elements <> nil) and IndexFromString(K, Idx) then
     Res := MkBool((Idx < O^.Elements^.Len) and (O^.Elements^.Data[Idx] <> VHole))
@@ -774,8 +853,9 @@ begin
     if IsNumber(LenV) then
     begin
       D := NumOf(LenV);
-      if IsInfinite(D) then begin if D > 0 then L := D else L := 0; end
-      else if not IsNaN(D) then L := Max(Trunc(D) - Max(Argc - 1, 0), 0);
+      { in doubles: a length may be past any 64-bit integer }
+      if not IsNaN(D) then L := DTrunc(D) - Max(Argc - 1, 0);
+      if L <= 0 then L := 0;
     end;
   end;
   ObjOf(RootAt(TempTop - 1))^.Slots[0] := MkNumber(L);
@@ -839,19 +919,14 @@ begin
   begin
     T := PFuncTemplate(O^.Native);
     { the source a host reads too (Goccia.VM ScriptFunctionSource) }
-    if ScriptFunctionSource(Args[0], Src) then
-    begin
-      Res := StrFromUnicode(Src);
-      Exit(True);
-    end;
+    if ScriptFunctionSource(Args[0], Src) then Exit(StrFromUnicodeChecked(Src, Res));
     { a built-in written in a prelude: its name property (set by SetFunctionName: "[Symbol.match]", "get x") }
     if (ShapeLookup(O^.Shape, AtomName) = 1) and IsString(O^.Slots[1]) then Nm := StrToUnicode(StrOf(O^.Slots[1]))
     else if T^.Name <> nil then Nm := StrToUnicode(T^.Name);
   end
   else if (O^.OKind = okNative) and IsString(O^.Aux1) then Nm := StrToUnicode(StrOf(O^.Aux1))
   else if (O^.OKind = okProxy) and (O^.Native <> nil) then Nm := StrToUnicode(PStr(O^.Native));
-  Res := StrFromUnicode('function ' + NativeFunctionName(Nm) + '() { [native code] }');
-  Result := True;
+  Result := StrFromUnicodeChecked('function ' + NativeFunctionName(Nm) + '() { [native code] }', Res);
 end;
 
 { ---------------- Array ---------------- }
@@ -862,7 +937,7 @@ begin
   if (Argc = 1) and IsNumber(Args[1]) then
   begin
     D := NumOf(Args[1]);
-    if (D < 0) or (D > 4294967295.0) or (Frac(D) <> 0) then Exit(ThrowError('RangeError', 'Invalid array length'));
+    if (D < 0) or (D > 4294967295.0) or not IsWhole(D) then Exit(ThrowError('RangeError', 'Invalid array length'));
     if D > ArrayDenseMax then
     begin
       A := NewArray(0, 0);
@@ -984,7 +1059,7 @@ begin
     if not ToObjectV(Args[0], O) then Exit(False);
     PushRoot(O);
     if not GetV(O, AtomLength, LenV) or not ToNumberV(LenV, L) then begin PopRoots(1); Exit(False); end;
-    if IsNaN(L) or (L < 0) then L := 0 else L := Int(Min(L, 9007199254740991.0));
+    if IsNaN(L) or (L < 0) then L := 0 else L := WholePart(Min(L, 9007199254740991.0));
     if L + Argc > 9007199254740991.0 then begin PopRoots(1); Exit(ThrowTypeError('Pushing would exceed the maximum array length')); end;
     for I := 1 to Argc do
       if not SetElemVT(RootAt(TempTop - 1), MkNumber(L + I - 1), Args[I]) then begin PopRoots(1); Exit(False); end;
@@ -1391,7 +1466,7 @@ threadvar
   SortFailed: Boolean;
 
 function SortLess(A, B: TValue; var Less: Boolean): Boolean;
-var CallArgs: array[0..1] of TValue; R: TValue; D: Double; SA, SB: TValue;
+var CallArgs: array[0..1] of TValue; R: TValue; D: Double; SA, SB: TValue; Cmp: Integer;
 begin
   if A = VUndefined then begin Less := False; Exit(True); end;
   if B = VUndefined then begin Less := True; Exit(True); end;
@@ -1409,7 +1484,8 @@ begin
   if not ToStringV(RootAt(TempTop - 2), SB) then begin PopRoots(2); Exit(False); end;
   SA := RootAt(TempTop - 1);
   PopRoots(2);
-  Less := StrCompare(StrOf(SA), StrOf(SB)) < 0;
+  if not TryStrCompare(StrOf(SA), StrOf(SB), Cmp) then Exit(PollDeadlineLimits);
+  Less := Cmp < 0;
   Result := True;
 end;
 
@@ -1538,7 +1614,10 @@ begin
   else if (CurNewTarget = VUndefined) and IsPtr(Args[1]) and (PCell(PtrOf(Args[1]))^.Kind = ckSymbol) then
   begin
     V := PValue(PByte(PtrOf(Args[1])) + 8)^;
-    if IsString(V) then V := StrFromUnicode('Symbol(' + StrToUnicode(StrOf(V)) + ')')
+    if IsString(V) then
+    begin
+      if not StrFromUnicodeChecked('Symbol(' + StrToUnicode(StrOf(V)) + ')', V) then Exit(False);
+    end
     else V := StrFromUnicode('Symbol()');
   end
   else if not ToStringV(Args[1], V) then Exit(False);
@@ -1566,7 +1645,8 @@ begin
       value past Int64 is the CPU's: x86 gives the low bits of 2^63, aarch64 saturates) }
     Codes[I - 1] := Word(DoubleToUint32Mod(D) and $FFFF);
   end;
-  S := NewString(Argc);
+  { a code unit for each argument, which a spread can make millions of: reserved }
+  if not NewStringChecked(Argc, S) then Exit(False);
   for I := 1 to Argc do StrChars(S)[I - 1] := WideChar(Codes[I - 1]);
   Res := MkPtr(S);
   Result := True;
@@ -1629,32 +1709,358 @@ begin
   Result := True;
 end;
 
+type
+  { Crochemore-Perrin Two-Way critical factorization of a non-empty search string.
+    Holds only scalar values (no pointers into heap strings), so split and replaceAll
+    can keep it on the stack across allocations, collections and script callbacks.
+    PrepareTwoWay's plan is for FindInTwoWay; PrepareTwoWayReverse's reads the search string
+    from its end and stays inside LastFindInTwoWay. }
+  TStringSearchPlan = record
+    Prepared: Boolean;
+    Periodic: Boolean;
+    Ell: Integer;
+    Period: Integer;
+  end;
+
+const
+  { extra comparison slack before switching from the direct scan to Two-Way search }
+  STRING_SEARCH_FALLBACK_SLACK = 64;
+  { the shortest partial match that counts towards the switch }
+  STRING_SEARCH_COUNTED_MATCH = 8;
+
+{ Maximal suffix of the N characters Q[0], Q[Step], Q[2 * Step], ... under standard (Invert = False) or
+  reversed (Invert = True) character order: Step is 1 for a search string read forwards, and -1 with Q at its last
+  character for one read backwards; Crochemore & Perrin, "Two-Way String-Matching", JACM 38(3), 1991. }
+procedure MaximalSuffix(Q: PWideChar; Step, N: Integer; Invert: Boolean; out Ell, Per: Integer);
+var Ms, J, K, P: Integer; A, B: WideChar;
+begin
+  Ms := -1;
+  J := 0;
+  K := 1;
+  P := 1;
+  while J + K < N do
+  begin
+    A := Q[(J + K) * Step];
+    B := Q[(Ms + K) * Step];
+    if A = B then
+    begin
+      if K = P then begin Inc(J, P); K := 1; end
+      else Inc(K);
+    end
+    else if (not Invert and (A < B)) or (Invert and (A > B)) then
+    begin
+      Inc(J, K);
+      K := 1;
+      P := J - Ms;
+    end
+    else
+    begin
+      Ms := J;
+      J := Ms + 1;
+      K := 1;
+      P := 1;
+    end;
+  end;
+  Ell := Ms + 1;
+  Per := P;
+end;
+
+procedure PrepareTwoWay(Q: PWideChar; N: Integer; out Plan: TStringSearchPlan); noinline;
+var Ell1, P1, Ell2, P2, Ell, Per: Integer;
+begin
+  MaximalSuffix(Q, 1, N, False, Ell1, P1);
+  MaximalSuffix(Q, 1, N, True, Ell2, P2);
+  if Ell1 >= Ell2 then begin Ell := Ell1; Per := P1; end
+  else begin Ell := Ell2; Per := P2; end;
+  Plan.Prepared := True;
+  Plan.Ell := Ell;
+  { equal only when Per is the period of the whole search string, which is then longer than Ell }
+  if CompareByte(Q[0], Q[Per], SizeInt(Ell) * SizeOf(WideChar)) = 0 then
+  begin
+    Plan.Periodic := True;
+    Plan.Period := Per;
+  end
+  else
+  begin
+    Plan.Periodic := False;
+    if Ell >= N - Ell then Plan.Period := Ell + 1
+    else Plan.Period := N - Ell + 1;
+  end;
+end;
+
+{ the Two-Way search from From on. LastFindInTwoWay below is the same search read from the end: a change to one belongs
+  in the other. They stay apart so that neither pays for a direction at each character }
+function FindInTwoWay(P: PWideChar; SLen: Integer; Q: PWideChar; N, From: Integer;
+  var Plan: TStringSearchPlan): Integer; noinline;
+var Last, Pos_, Ell, Per, Mem, I, J: Integer; Pivot: WideChar;
+begin
+  Last := SLen - N;
+  if From > Last then Exit(-1);
+  if not Plan.Prepared then PrepareTwoWay(Q, N, Plan);
+  Ell := Plan.Ell;
+  Per := Plan.Period;
+  Pivot := Q[Ell];
+  Pos_ := From;
+  if Plan.Periodic then
+  begin
+    Mem := 0;
+    while Pos_ <= Last do
+    begin
+      if Mem <= Ell then
+      begin
+        if P[Pos_ + Ell] <> Pivot then
+        begin
+          Inc(Pos_);
+          Mem := 0;
+          while (Pos_ <= Last) and (P[Pos_ + Ell] <> Pivot) do Inc(Pos_);
+          if Pos_ > Last then Exit(-1);
+        end;
+        I := Ell + 1;
+      end
+      else I := Mem;
+      while (I < N) and (P[Pos_ + I] = Q[I]) do Inc(I);
+      if I < N then
+      begin
+        Inc(Pos_, I - Ell + 1);
+        Mem := 0;
+      end
+      else
+      begin
+        J := Ell - 1;
+        while (J >= Mem) and (P[Pos_ + J] = Q[J]) do Dec(J);
+        if J < Mem then Exit(Pos_);
+        Inc(Pos_, Per);
+        Mem := N - Per;
+      end;
+    end;
+  end
+  else
+  begin
+    while Pos_ <= Last do
+    begin
+      if P[Pos_ + Ell] <> Pivot then
+      begin
+        Inc(Pos_);
+        while (Pos_ <= Last) and (P[Pos_ + Ell] <> Pivot) do Inc(Pos_);
+        if Pos_ > Last then Exit(-1);
+      end;
+      I := Ell + 1;
+      while (I < N) and (P[Pos_ + I] = Q[I]) do Inc(I);
+      if I < N then
+        Inc(Pos_, I - Ell + 1)
+      else
+      begin
+        J := Ell - 1;
+        while (J >= 0) and (P[Pos_ + J] = Q[J]) do Dec(J);
+        if J < 0 then Exit(Pos_);
+        Inc(Pos_, Per);
+      end;
+    end;
+  end;
+  Result := -1;
+end;
+
+procedure PrepareTwoWayReverse(Q: PWideChar; N: Integer; out Plan: TStringSearchPlan); noinline;
+var Ell1, P1, Ell2, P2, Ell, Per: Integer;
+begin
+  MaximalSuffix(Q + (N - 1), -1, N, False, Ell1, P1);
+  MaximalSuffix(Q + (N - 1), -1, N, True, Ell2, P2);
+  if Ell1 >= Ell2 then begin Ell := Ell1; Per := P1; end
+  else begin Ell := Ell2; Per := P2; end;
+  Plan.Prepared := True;
+  Plan.Ell := Ell;
+  { QRev[0..Ell-1] equals QRev[Per..Per+Ell-1] iff the same forward slices of Q are equal }
+  if CompareByte(Q[N - Ell], Q[N - Per - Ell], SizeInt(Ell) * SizeOf(WideChar)) = 0 then
+  begin
+    Plan.Periodic := True;
+    Plan.Period := Per;
+  end
+  else
+  begin
+    Plan.Periodic := False;
+    if Ell >= N - Ell then Plan.Period := Ell + 1
+    else Plan.Period := N - Ell + 1;
+  end;
+end;
+
+{ FindInTwoWay read from the end, from Start down to 0: a change to one belongs in the other }
+function LastFindInTwoWay(P, Q: PWideChar; N, Start: Integer): Integer; noinline;
+var Plan: TStringSearchPlan; Base, LastIdx, Pos_, Ell, Per, Mem, I, J: Integer; Pivot: WideChar;
+begin
+  if Start < 0 then Exit(-1);
+  PrepareTwoWayReverse(Q, N, Plan);
+  Ell := Plan.Ell;
+  Per := Plan.Period;
+  LastIdx := N - 1;
+  Base := Start + LastIdx;
+  Pivot := Q[LastIdx - Ell];
+  Pos_ := 0;
+  if Plan.Periodic then
+  begin
+    Mem := 0;
+    while Pos_ <= Start do
+    begin
+      if Mem <= Ell then
+      begin
+        if P[Base - Pos_ - Ell] <> Pivot then
+        begin
+          Inc(Pos_);
+          Mem := 0;
+          while (Pos_ <= Start) and (P[Base - Pos_ - Ell] <> Pivot) do Inc(Pos_);
+          if Pos_ > Start then Exit(-1);
+        end;
+        I := Ell + 1;
+      end
+      else I := Mem;
+      while (I < N) and (P[Base - Pos_ - I] = Q[LastIdx - I]) do Inc(I);
+      if I < N then
+      begin
+        Inc(Pos_, I - Ell + 1);
+        Mem := 0;
+      end
+      else
+      begin
+        J := Ell - 1;
+        while (J >= Mem) and (P[Base - Pos_ - J] = Q[LastIdx - J]) do Dec(J);
+        if J < Mem then Exit(Start - Pos_);
+        Inc(Pos_, Per);
+        Mem := N - Per;
+      end;
+    end;
+  end
+  else
+  begin
+    while Pos_ <= Start do
+    begin
+      if P[Base - Pos_ - Ell] <> Pivot then
+      begin
+        Inc(Pos_);
+        while (Pos_ <= Start) and (P[Base - Pos_ - Ell] <> Pivot) do Inc(Pos_);
+        if Pos_ > Start then Exit(-1);
+      end;
+      I := Ell + 1;
+      while (I < N) and (P[Base - Pos_ - I] = Q[LastIdx - I]) do Inc(I);
+      if I < N then
+        Inc(Pos_, I - Ell + 1)
+      else
+      begin
+        J := Ell - 1;
+        while (J >= 0) and (P[Base - Pos_ - J] = Q[LastIdx - J]) do Dec(J);
+        if J < 0 then Exit(Start - Pos_);
+        Inc(Pos_, Per);
+      end;
+    end;
+  end;
+  Result := -1;
+end;
+
+{ compares Q[0..N-1] with P at every position from Start to Last. Found: Result is the first match. Otherwise Result is
+  the position to go on from: past Last when none is left, or earlier when partial matches have cost more than twice
+  the characters passed and the slack. Only partial matches of STRING_SEARCH_COUNTED_MATCH characters and more count:
+  shorter ones cost a constant per position, and ordinary text is full of them. }
+function ScanForward(P, Q: PWideChar; N, Start, Last: Integer; out Found: Boolean): Integer;
+var At, AtLast: PWideChar; J: Integer; F: WideChar; Work: Int64;
+begin
+  F := Q[0];
+  Work := 0;
+  At := P + Start;
+  AtLast := P + Last;
+  while At <= AtLast do
+  begin
+    if At^ = F then
+    begin
+      J := 1;
+      while (J < N) and (At[J] = Q[J]) do Inc(J);
+      if J = N then begin Found := True; Exit(Integer(At - P)); end;
+      if J >= STRING_SEARCH_COUNTED_MATCH then
+      begin
+        Inc(Work, J);
+        if Work > Int64(At - P - Start) * 2 + STRING_SEARCH_FALLBACK_SLACK then begin Inc(At); Break; end;
+      end;
+    end;
+    Inc(At);
+  end;
+  Found := False;
+  Result := Integer(At - P);
+end;
+
+{ ScanForward from Start down to 0, comparing from the last character: Result is below 0 when none is left. A change to
+  one belongs in the other }
+function ScanBackward(P, Q: PWideChar; N, Start: Integer; out Found: Boolean): Integer;
+var LastChar, Stop: PWideChar; J: Integer; L: WideChar; Work: Int64;
+begin
+  { both strings are read back from their last character: LastChar - J is compared with Q - J }
+  Q := Q + (N - 1);
+  L := Q^;
+  Work := 0;
+  Stop := P + (N - 1);
+  LastChar := Stop + Start;
+  while LastChar >= Stop do
+  begin
+    if LastChar^ = L then
+    begin
+      J := 1;
+      while (J < N) and (LastChar[-J] = Q[-J]) do Inc(J);
+      if J = N then begin Found := True; Exit(Integer(LastChar - Stop)); end;
+      if J >= STRING_SEARCH_COUNTED_MATCH then
+      begin
+        Inc(Work, J);
+        if Work > Int64(Start - (LastChar - Stop)) * 2 + STRING_SEARCH_FALLBACK_SLACK then begin Dec(LastChar); Break; end;
+      end;
+    end;
+    Dec(LastChar);
+  end;
+  Found := False;
+  Result := Integer(LastChar - Stop);
+end;
+
 { the first index at or after From (an Int64: a script's position is clamped here, never truncated first) where Sub
-  starts in S, or -1 }
-function FindIn(S, Sub: PStr; From: Int64): Integer;
-var I, J, N, Last: Integer; P, Q: PWideChar; F: WideChar;
+  starts in S, or -1. Plan keeps a prepared Two-Way factorization across repeated searches (split, replaceAll). }
+function FindInPlan(S, Sub: PStr; From: Int64; var Plan: TStringSearchPlan): Integer;
+var N, Last: Integer; Found: Boolean; P, Q: PWideChar;
 begin
   if From > S^.Len then From := S^.Len;
   if From < 0 then From := 0;
-  if Sub^.Len = 0 then Exit(Integer(From));
+  N := Sub^.Len;
+  if N = 0 then Exit(Integer(From));
+  Last := S^.Len - N;
+  if From > Last then Exit(-1);
   { nothing here allocates: the character pointers stay valid }
   P := StrChars(S);
   Q := StrChars(Sub);
-  N := Sub^.Len;
-  F := Q[0];
-  Last := S^.Len - N;
-  I := Integer(From);
-  while I <= Last do
+  Result := Integer(From);
+  if not Plan.Prepared then
   begin
-    if P[I] = F then
-    begin
-      J := 1;
-      while (J < N) and (P[I + J] = Q[J]) do Inc(J);
-      if J = N then Exit(I);
-    end;
-    Inc(I);
+    Result := ScanForward(P, Q, N, Result, Last, Found);
+    if Found then Exit;
+    if Result > Last then Exit(-1);
   end;
-  Result := -1;
+  Result := FindInTwoWay(P, S^.Len, Q, N, Result, Plan);
+end;
+
+function FindIn(S, Sub: PStr; From: Int64): Integer;
+var Plan: TStringSearchPlan;
+begin
+  Plan.Prepared := False;
+  Result := FindInPlan(S, Sub, From, Plan);
+end;
+
+{ the last index at or before X (an Int64: clamped here) where Sub starts in S, or -1 }
+function LastFindIn(S, Sub: PStr; X: Int64): Integer;
+var N: Integer; Found: Boolean; P, Q: PWideChar;
+begin
+  if X < 0 then X := 0;
+  N := Sub^.Len;
+  Result := S^.Len - N;
+  if X < Result then Result := Integer(X);
+  if Result < 0 then Exit(-1);
+  if N = 0 then Exit;
+  { nothing here allocates: the character pointers stay valid }
+  P := StrChars(S);
+  Q := StrChars(Sub);
+  Result := ScanBackward(P, Q, N, Result, Found);
+  if Found or (Result < 0) then Exit;
+  Result := LastFindInTwoWay(P, Q, N, Result);
 end;
 
 { Convert searchString (Args[1], rooted in Args[1] when present) and position
@@ -1686,22 +2092,12 @@ begin
 end;
 
 function StrProto_LastIndexOf(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var S, Sub: PStr; I, J, Start: Integer; Ok: Boolean; X: Int64;
+var S, Sub: PStr; X: Int64;
 begin
   if not ThisStr(Args, S) then Exit(False);
   { ES2026 §22.1.3.11 step 7: a NaN position searches from the end (SearchArgs's NaNPos) }
   if not SearchArgs(Args, Argc, MaxInt, MaxInt, S, Sub, X) then Exit(False);
-  if X < 0 then X := 0;
-  Start := S^.Len - Sub^.Len;
-  if X < Start then Start := X;
-  for I := Start downto 0 do
-  begin
-    Ok := True;
-    for J := 0 to Sub^.Len - 1 do
-      if StrChars(S)[I + J] <> StrChars(Sub)[J] then begin Ok := False; Break; end;
-    if Ok then begin Res := MkInt(I); Exit(True); end;
-  end;
-  Res := MkInt(-1);
+  Res := MkInt(LastFindIn(S, Sub, X));
   Result := True;
 end;
 
@@ -1797,40 +2193,73 @@ begin
 end;
 
 { 22.1.3.28 / 22.1.3.30 toLowerCase / toUpperCase: ASCII in place (the string itself when nothing changes), the
-  rest by the full default case mapping (special casing and final sigma included) }
-function CaseConvert(V: TValue; Upper: Boolean; var Res: TValue): Boolean;
-var S: PStr; I, N: Integer; C: WideChar; Ascii, Change: Boolean; U, R: UnicodeString;
+  rest by the full default case mapping (special casing and final sigma included). Rules: a language with entries of
+  its own (ECMA-402 19.1.2 TransformCase) }
+function CaseConvert(V: TValue; Upper: Boolean; var Res: TValue; Rules: TCaseMappingRules): Boolean;
+const
+  CASE_ASCII_POLL_UNITS = 65536;
+var S, OutS: PStr; P, Dst: PWideChar; I, N, ChunkEnd: Integer; C: WideChar; Ascii, Change: Boolean; R: UnicodeString;
 begin
   S := StrOf(V);
   N := S^.Len;
-  Ascii := True; Change := False;
-  for I := 0 to N - 1 do
+  P := StrChars(S);
+  { az and tr map an ASCII i to another letter }
+  Ascii := Rules <> cmrTurkic; Change := False;
+  I := 0;
+  while Ascii and (I < N) do
   begin
-    C := StrChars(S)[I];
-    if Ord(C) >= 128 then begin Ascii := False; Break; end;
-    if Upper then Change := Change or ((C >= 'a') and (C <= 'z'))
-    else Change := Change or ((C >= 'A') and (C <= 'Z'));
+    ChunkEnd := I + CASE_ASCII_POLL_UNITS;
+    if ChunkEnd > N then ChunkEnd := N;
+    while I < ChunkEnd do
+    begin
+      C := P[I];
+      if Ord(C) >= 128 then begin Ascii := False; Break; end;
+      if Upper then Change := Change or ((C >= 'a') and (C <= 'z'))
+      else Change := Change or ((C >= 'A') and (C <= 'Z'));
+      Inc(I);
+    end;
+    if not Ascii then Break;
+    if (I < N) and not PollDeadlineLimits then Exit(False);
   end;
   if Ascii then
   begin
     if not Change then begin Res := V; Exit(True); end;
-    SetLength(U, N);
-    for I := 0 to N - 1 do
+    PushRoot(V);
+    if not NewStringChecked(N, OutS) then begin PopRoots(1); Exit(False); end;
+    S := StrOf(RootAt(TempTop - 1));
+    PopRoots(1);
+    P := StrChars(S);
+    Dst := StrChars(OutS);
+    I := 0;
+    while I < N do
     begin
-      C := StrChars(S)[I];
-      if Upper and (C >= 'a') and (C <= 'z') then C := WideChar(Ord(C) - 32)
-      else if not Upper and (C >= 'A') and (C <= 'Z') then C := WideChar(Ord(C) + 32);
-      U[I + 1] := C;
+      ChunkEnd := I + CASE_ASCII_POLL_UNITS;
+      if ChunkEnd > N then ChunkEnd := N;
+      if Upper then
+        while I < ChunkEnd do
+        begin
+          C := P[I];
+          if (C >= 'a') and (C <= 'z') then C := WideChar(Ord(C) - 32);
+          Dst[I] := C;
+          Inc(I);
+        end
+      else
+        while I < ChunkEnd do
+        begin
+          C := P[I];
+          if (C >= 'A') and (C <= 'Z') then C := WideChar(Ord(C) + 32);
+          Dst[I] := C;
+          Inc(I);
+        end;
+      if (I < N) and not PollDeadlineLimits then Exit(False);
     end;
-    Res := StrFromUnicode(U);
+    Res := MkPtr(OutS);
     Exit(True);
   end;
-  { the default case mapping (Unicode's, with special casing and final sigma) of the engine's own generated
+  { the case mapping (Unicode's, with special casing and final sigma) of the engine's own generated
     Unicode data: the host ICU's may be older }
-  U := StrToUnicode(S);
-  if Upper then R := ECMAScriptDefaultUpperCase(U) else R := ECMAScriptDefaultLowerCase(U);
-  Res := StrFromUnicode(R);
-  Result := True;
+  if not TryMapECMAScriptCaseChars(P, N, Upper, Rules, @InterruptPending, R) then Exit(PollDeadlineLimits);
+  Result := StrFromWideCharsChecked(PWideChar(R), Length(R), Res);
 end;
 
 function StrProto_ToUpper(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
@@ -1879,8 +2308,7 @@ begin
       Inc(I);
     end;
   end;
-  Res := StrFromUnicode(U);
-  Result := True;
+  Result := StrFromUnicodeChecked(U, Res);
 end;
 
 function StrProto_IsWellFormed(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
@@ -1891,14 +2319,6 @@ end;
 function StrProto_ToWellFormed(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 begin
   Result := WellFormed(Args, True, Res);
-end;
-
-function IsJSWhite(C: WideChar): Boolean; inline;
-begin
-  case Ord(C) of
-    9..13, 32, $A0, $1680, $2000..$200A, $2028, $2029, $202F, $205F, $3000, $FEFF: Result := True;
-  else Result := False;
-  end;
 end;
 
 function TrimMode(Args: TArgs; var Res: TValue; Mode: Integer): Boolean;
@@ -1930,10 +2350,13 @@ begin
 end;
 
 { 22.1.3.15 String.prototype.normalize ( [ form ] ): NFC by default; an ASCII string is every form already. The
-  forms come from UnicodeNormalization's pinned Unicode data, not the host's ICU, so a result is the same on every
+  forms come from Goccia.UnicodeNormalization's pinned Unicode data, not the host's ICU, so a result is the same on every
   host, one without ICU included }
 function StrProto_Normalize(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var S: PStr; F: TValue; Form: UnicodeString; I: Integer; Ascii: Boolean; Kind: TUnicodeNormalizationForm;
+const
+  NORM_ASCII_POLL_UNITS = 65536;
+var S: PStr; P: PWideChar; F: TValue; Form, R: UnicodeString; I, N, ChunkEnd: Integer; Ascii: Boolean;
+  Kind: TUnicodeNormalizationForm;
 begin
   if not ThisStr(Args, S) then Exit(False);
   if Arg(Args, Argc, 1) = VUndefined then Form := 'NFC'
@@ -1948,39 +2371,92 @@ begin
   else if Form = 'NFKD' then Kind := unfNFKD
   else Exit(ThrowError('RangeError', 'The normalization form should be one of NFC, NFD, NFKC, NFKD.'));
   S := StrOf(Args[0]);
+  N := S^.Len;
+  P := StrChars(S);
   Ascii := True;
-  for I := 0 to S^.Len - 1 do
-    if Ord(StrChars(S)[I]) >= 128 then begin Ascii := False; Break; end;
-  if Ascii then Res := Args[0]
-  else Res := StrFromUnicode(NormalizeUnicode(StrToUnicode(S), Kind));
+  I := 0;
+  while I < N do
+  begin
+    ChunkEnd := I + NORM_ASCII_POLL_UNITS;
+    if ChunkEnd > N then ChunkEnd := N;
+    while I < ChunkEnd do
+    begin
+      if Ord(P[I]) >= 128 then begin Ascii := False; Break; end;
+      Inc(I);
+    end;
+    if not Ascii then Break;
+    if (I < N) and not PollDeadlineLimits then Exit(False);
+  end;
+  if Ascii then begin Res := Args[0]; Exit(True); end;
+  if not TryNormalizeUnicodeChars(P, N, Kind, @InterruptPending, R) then Exit(PollDeadlineLimits);
+  Result := StrFromWideCharsChecked(PWideChar(R), Length(R), Res);
+end;
+
+const
+  { the code units a native copy into a string writes between two looks at the run's limits }
+  COPY_POLL_UNITS = 65536;
+
+{ Writes Count code units at ADest: the ASourceLen (above 0) code units at ASource over and over, the last time in
+  part. What is written already is copied on, so a short source costs no more than a long one. A look at the run's
+  limits, one instruction unit, after each copy of COPY_POLL_UNITS: writing hundreds of millions of code units into fresh
+  memory takes long. A look never collects, so both pointers may be into heap strings. False with the abort pending }
+function RepeatCodeUnits(ADest, ASource: PWideChar; ASourceLen, ACount: Int64): Boolean;
+var
+  Done, Offset, Run: Int64;
+  From: PWideChar;
+begin
+  Done := 0;
+  while Done < ACount do
+  begin
+    if Done < ASourceLen then
+    begin
+      From := ASource + Done;
+      Run := ASourceLen - Done;
+    end
+    else
+    begin
+      Offset := Done mod ASourceLen;
+      From := ADest + Offset;
+      Run := Done - Offset;
+    end;
+    Run := Min(Min(Run, COPY_POLL_UNITS), ACount - Done);
+    Move(From^, ADest[Done], Run * SizeOf(WideChar));
+    Inc(Done, Run);
+    if (Run < COPY_POLL_UNITS) or (Done = ACount) then Continue;
+    PollDeadline;
+    if not PollInstructionUnits(1) then Exit(False);
+  end;
   Result := True;
 end;
 
 { 22.1.3.19 String.prototype.repeat ( count ) }
 function StrProto_Repeat(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var S, R: PStr; D: Double; N, L: Int64; I: SizeInt;
+var S, R: PStr; D: Double; N, L: Int64;
 begin
   if not ThisStr(Args, S) then Exit(False);
   if Arg(Args, Argc, 1) = VUndefined then D := 0
   else if not NumArg(Args, Argc, 1, D) then Exit(False);
   if IsNaN(D) then D := 0;
-  if (D < 0) or IsInfinite(D) then Exit(ThrowError('RangeError', 'Invalid count value: ' + FloatToStr(D)));
+  if (D <= -1) or IsInfinite(D) then Exit(ThrowError('RangeError', 'Invalid count value: ' + FloatToStr(D)));
+  D := WholePart(D);
   S := StrOf(Args[0]);
-  N := Trunc(D);
   L := S^.Len;
-  if (N = 0) or (L = 0) then begin Res := MkPtr(AtomOf('')); Exit(True); end;
-  if L * N > MAX_STRING_LENGTH then Exit(ThrowError('RangeError', 'Invalid string length'));
+  if (D = 0) or (L = 0) then begin Res := MkPtr(AtomOf('')); Exit(True); end;
+  { compared as a Double: a count past 2^63 has no Int64, and L * N of a smaller one can pass it }
+  if D > MAX_STRING_LENGTH div L then Exit(ThrowError('RangeError', 'Invalid string length'));
+  N := Trunc(D);
   { built in the heap string itself, refused before it is made when it does not fit }
   if not ReserveHeap(StringBytes(L * N)) then Exit(False);
   R := NewString(L * N);
   S := StrOf(Args[0]);
-  for I := 0 to N - 1 do Move(StrChars(S)[0], StrChars(R)[I * L], L * SizeOf(WideChar));
+  if not RepeatCodeUnits(StrChars(R), StrChars(S), L, L * N) then Exit(False);
   Res := MkPtr(R);
   Result := True;
 end;
 
 function StrProto_Pad(Args: TArgs; Argc: Integer; var Res: TValue; AtStart: Boolean): Boolean;
-var S, F, R: PStr; N: Int64; I: SizeInt; TL, PL, At: Integer; Fill: UnicodeString;
+const SPACE: WideChar = ' ';
+var S, F, R: PStr; N: Int64; TL, PL, FillLen: Integer; Fill, Pad, Text: PWideChar;
 begin
   if not ThisStr(Args, S) then Exit(False);
   if not IntArg(Args, Argc, 1, 0, N) then Exit(False);
@@ -1990,10 +2466,10 @@ begin
   if (Argc >= 2) and (Args[2] <> VUndefined) then
   begin
     if not StrArg(Args, Argc, 2, F) then Exit(False);
-    Fill := StrToUnicode(F);
+    FillLen := F^.Len;
   end
-  else Fill := ' ';
-  if Fill = '' then begin Res := Args[0]; Exit(True); end;
+  else FillLen := 1;
+  if FillLen = 0 then begin Res := Args[0]; Exit(True); end;
   if N > MAX_STRING_LENGTH then Exit(ThrowError('RangeError', 'Invalid string length'));
   { built in the heap string itself, refused before it is made when it does not fit: the filler repeated and
     truncated to N - TL code units, before or after the string }
@@ -2001,10 +2477,12 @@ begin
   R := NewString(N);
   S := StrOf(Args[0]);
   PL := N - TL;
-  if AtStart then At := 0 else At := TL;
-  for I := 0 to PL - 1 do StrChars(R)[At + I] := Fill[I mod Length(Fill) + 1];
-  if AtStart then At := PL else At := 0;
-  if TL > 0 then Move(StrChars(S)[0], StrChars(R)[At], TL * SizeOf(WideChar));
+  { read again: the reservation can collect }
+  if (Argc >= 2) and (Args[2] <> VUndefined) then Fill := @StrChars(StrOf(Args[2]))[0] else Fill := @SPACE;
+  Pad := @StrChars(R)[0];
+  Text := Pad;
+  if AtStart then Inc(Text, PL) else Inc(Pad, TL);
+  if not RepeatCodeUnits(Pad, Fill, FillLen, PL) or not RepeatCodeUnits(Text, @StrChars(S)[0], TL, TL) then Exit(False);
   Res := MkPtr(R);
   Result := True;
 end;
@@ -2014,15 +2492,14 @@ function StrProto_PadEnd(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 begin Result := StrProto_Pad(Args, Argc, Res, False); end;
 
 function StrProto_Split(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var S, Sep: PStr; A: PObj; I, P, Start: Integer; Part: TValue; LimD: Double; Lim: Int64;
+var S, Sep: PStr; A: PObj; I, P, Start: Integer; Part: TValue; LimD: Double; Lim: Int64; Plan: TStringSearchPlan;
 begin
   if not ThisStr(Args, S) then Exit(False);
   Lim := 4294967295;
   if Arg(Args, Argc, 2) <> VUndefined then
   begin
     if not ToNumberV(Args[2], LimD) then Exit(False);
-    if IsNaN(LimD) or IsInfinite(LimD) then Lim := 0
-    else Lim := Int64(Trunc(LimD)) and $FFFFFFFF;   { ToUint32 }
+    Lim := DoubleToUint32Mod(LimD);   { ToUint32 }
   end;
   { 22.1.3.23 steps 5-6: ToString(separator) before the limit's early return }
   if Arg(Args, Argc, 1) <> VUndefined then
@@ -2052,10 +2529,11 @@ begin
   end
   else
   begin
+    Plan.Prepared := False;
     Start := 0;
     while True do
     begin
-      P := FindIn(StrOf(Args[0]), StrOf(RootAt(TempTop - 1)), Start);
+      P := FindInPlan(StrOf(Args[0]), StrOf(RootAt(TempTop - 1)), Start, Plan);
       if P < 0 then Break;
       if not PollInterrupt then begin PopRoots(2); Exit(False); end;
       if not SubStringValue(StrOf(Args[0]), Start, P - Start, Part) then begin PopRoots(2); Exit(False); end;
@@ -2127,7 +2605,7 @@ end;
 function StrProto_Replace(Args: TArgs; Argc: Integer; var Res: TValue; All: Boolean): Boolean;
 var S, Pat, Rep, RS: PStr; T, P, R, U: UnicodeString; Positions: array of Integer; N, I, Pos_, Last, Adv, Used: Integer;
   CR, M: TValue; CallArgs: array[0..2] of TValue; Functional: Boolean; Charge: THeapExternalCharge;
-  Grown: Int64; Cap, PollLeft, Owed: Integer;
+  Grown: Int64; Cap, PollLeft, Owed: Integer; Plan: TStringSearchPlan;
   { room in U for Extra more code units: within MAX_STRING_LENGTH, and U's growth charged against the memory limit
     before it is made (U is outside the heap; after a collection when it does not fit: the values are rooted here).
     U grows by doubling, or by halves of that down to what is needed when twice does not fit, and the text is moved
@@ -2218,7 +2696,8 @@ begin
   Adv := Max(1, Length(P));
   PollLeft := MATCH_LOOP_POLL_STEPS;
   Owed := 0;
-  Pos_ := FindIn(StrOf(Args[0]), StrOf(RootAt(TempTop - 1)), 0);
+  Plan.Prepared := False;
+  Pos_ := FindInPlan(StrOf(Args[0]), StrOf(RootAt(TempTop - 1)), 0, Plan);
   while Pos_ >= 0 do
   begin
     { a look at the run's limits every MATCH_LOOP_POLL_STEPS matches, each match one instruction unit }
@@ -2247,7 +2726,7 @@ begin
     Inc(Owed);
     if not All then Break;
     if Pos_ + Adv > Length(T) then Break;
-    Pos_ := FindIn(StrOf(Args[0]), StrOf(RootAt(TempTop - 1)), Pos_ + Adv);
+    Pos_ := FindInPlan(StrOf(Args[0]), StrOf(RootAt(TempTop - 1)), Pos_ + Adv, Plan);
   end;
   PopRoots(1);
   if (Owed > 0) and not PollMatchLoop(PollLeft, Owed) then
@@ -2280,7 +2759,7 @@ begin
     if Positions[I] > Last then Put(@T[Last + 1], Positions[I] - Last);
     if Functional then
     begin
-      M := StrFromUnicode(P);
+      if not StrFromUnicodeChecked(P, M) then Break;
       CallArgs[0] := M; CallArgs[1] := MkInt(Positions[I]); CallArgs[2] := RootAt(TempTop - 1);
       if not CallValue(RootAt(TempTop - 2), VUndefined, @CallArgs[0], 3, CR) then Break;
       if not ToStringV(CR, M) then Break;
@@ -2330,7 +2809,7 @@ begin
   begin
     PushRoot(Res);
     if not ToStringV(Args[I], V) then begin PopRoots(1); Exit(False); end;
-    Res := ConcatStrings(StrOf(RootAt(TempTop - 1)), StrOf(V));
+    if not ConcatStringsValue(StrOf(RootAt(TempTop - 1)), StrOf(V), Res) then begin PopRoots(1); Exit(False); end;
     PopRoots(1);
   end;
   Result := True;
@@ -2350,7 +2829,7 @@ var S, T: PStr; C: Integer;
 begin
   if not ThisStr(Args, S) then Exit(False);
   if not StrArg(Args, Argc, 1, T) then Exit(False);
-  C := StrCompare(StrOf(Args[0]), T);
+  if not TryStrCompare(StrOf(Args[0]), T, C) then Exit(PollDeadlineLimits);
   if C < 0 then Res := MkInt(-1) else if C > 0 then Res := MkInt(1) else Res := MkInt(0);
   Result := True;
 end;
@@ -2386,7 +2865,7 @@ begin
   V := Arg(Args, Argc, 1);
   if not IsNumber(V) then begin Res := VFalse; Exit(True); end;
   D := NumOf(V);
-  Res := MkBool(not IsNaN(D) and not IsInfinite(D) and (Frac(D) = 0));
+  Res := MkBool(not IsNaN(D) and not IsInfinite(D) and IsWhole(D));
   Result := True;
 end;
 
@@ -2402,7 +2881,7 @@ var D: Double; Radix: Int64; N: Int64; Neg: Boolean; S: UnicodeString; Dg: Integ
 begin
   if not ThisNum(Args, D) then Exit(False);
   if not IntArg(Args, Argc, 1, 10, Radix) then Exit(False);
-  if (Radix = 10) or IsNaN(D) or IsInfinite(D) or (Frac(D) <> 0) then begin Res := NumberToStr(D); Exit(True); end;
+  if (Radix = 10) or IsNaN(D) or IsInfinite(D) or not IsWhole(D) then begin Res := NumberToStr(D); Exit(True); end;
   N := Trunc(D); Neg := N < 0; if Neg then N := -N;
   S := '';
   repeat
@@ -2459,19 +2938,19 @@ begin
     2: D := DCeil(D);
     3: D := DRound(D);
     4: D := Sqrt(D);
-    5: D := c_sin(D);
-    6: D := c_cos(D);
-    7: D := c_tan(D);
-    8: D := c_atan(D);
-    9: D := c_exp(D);
-    10: D := c_log(D);
+    5: D := FdlibmSin(D);
+    6: D := FdlibmCos(D);
+    7: D := FdlibmTan(D);
+    8: D := FdlibmAtan(D);
+    9: D := FdlibmExp(D);
+    10: D := FdlibmLog(D);
     11: D := DTrunc(D);
     12: if D > 0 then D := 1 else if D < 0 then D := -1;
-    13: D := c_asin(D);
-    14: D := c_acos(D);
-    15: D := c_log2(D);
-    16: D := c_log10(D);
-    17: D := c_cbrt(D);
+    13: D := FdlibmAsin(D);
+    14: D := FdlibmAcos(D);
+    15: D := FdlibmLog2(D);
+    16: D := FdlibmLog10(D);
+    17: D := FdlibmCbrt(D);
   end;
   Res := MkNumber(D);
   Result := True;
@@ -2560,7 +3039,7 @@ var A, B: Double;
 begin
   if not NumArg(Args, Argc, 1, A) then Exit(False);
   if not NumArg(Args, Argc, 2, B) then Exit(False);
-  Res := MkNumber(NumberExponentiate(A, B));
+  Res := MkNumber(NumberExponentiation(A, B));
   Result := True;
 end;
 
@@ -2569,7 +3048,7 @@ var A, B: Double;
 begin
   if not NumArg(Args, Argc, 1, A) then Exit(False);
   if not NumArg(Args, Argc, 2, B) then Exit(False);
-  Res := MkNumber(c_atan2(A, B));
+  Res := MkNumber(FdlibmAtan2(A, B));
   Result := True;
 end;
 
@@ -2590,7 +3069,7 @@ begin
   if Inf then begin Res := MkDouble(Infinity); Exit(True); end;
   if NaNSeen then begin Res := MkDouble(NaN); Exit(True); end;
   if M = 0 then begin Res := MkInt(0); Exit(True); end;
-  if Argc = 2 then begin Res := MkNumber(c_hypot(Vals[0], Vals[1])); Exit(True); end;
+  if Argc = 2 then begin Res := MkNumber(FdlibmHypot(Vals[0], Vals[1])); Exit(True); end;
   S := 0;
   for I := 0 to Argc - 1 do S := S + Sqr(Vals[I] / M);
   Res := MkNumber(Sqrt(S) * M);
@@ -2874,7 +3353,8 @@ begin
       DefineOwn(RootAt(TempTop - 1), AtomCause, M, pfHidden);
     end;
   end;
-  AttachStack(RootAt(TempTop - 1));
+  { the stack, as long as the message: reserved }
+  if not AttachStack(RootAt(TempTop - 1), True) then begin PopRoots(1); Exit(False); end;
   Res := RootAt(TempTop - 1);
   PopRoots(1);
   Result := True;
@@ -2903,6 +3383,11 @@ begin Result := MakeErrorCtor(URIErrorProto, Args, Argc, Res); end;
 threadvar
   AggregateErrorProto, ErrorCtorV: TValue;
 
+function AggregateErrorPrototype: TValue;
+begin
+  Result := AggregateErrorProto;
+end;
+
 { 20.5.7.1.1 AggregateError(errors, message, options): the errors property is the list the iterable yields }
 function AggregateError_Ctor(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var It, V: TValue; Done: Boolean;
@@ -2912,11 +3397,15 @@ begin
   PushRoot(MkPtr(NewArray(0, 4)));
   if not GetIterator(Arg(Args, Argc, 1), It) then begin PopRoots(2); Exit(False); end;
   PushRoot(It);
+  { as many values as the iterable yields, and a string's or an array's iterator runs no script code between them: each
+    step polls the limits, and the list's growth is reserved first, so that the list stays within the memory limit
+    (IteratorToList closes no iterator on an abrupt end, and neither does a limit) }
   while True do
   begin
+    if not PollInterrupt then begin PopRoots(3); Exit(False); end;
     if not IteratorStep(RootAt(TempTop - 1), V, Done) then begin PopRoots(3); Exit(False); end;
     if Done then Break;
-    ArrayPush(ObjOf(RootAt(TempTop - 2)), V);
+    if not ArrayPushChecked(ObjOf(RootAt(TempTop - 2)), V) then begin PopRoots(3); Exit(False); end;
   end;
   DefineOwn(RootAt(TempTop - 3), AtomErrors, RootAt(TempTop - 2), pfHidden);
   Res := RootAt(TempTop - 3);
@@ -2944,7 +3433,7 @@ begin
   { ES2026 §20.5.3.4 steps 7-9: omit ": " when either string is empty }
   if StrOf(SN)^.Len = 0 then Res := SM
   else if StrOf(SM)^.Len = 0 then Res := SN
-  else Res := StrFromUnicode(StrToUnicode(StrOf(SN)) + ': ' + StrToUnicode(StrOf(SM)));
+  else if not StrFromUnicodeChecked(StrToUnicode(StrOf(SN)) + ': ' + StrToUnicode(StrOf(SM)), Res) then Exit(False);
   Result := True;
 end;
 
@@ -2953,7 +3442,8 @@ end;
 var
   SymbolCounter: Integer = 0;
 
-function NewSymbol(const Desc: UnicodeString): TValue;
+{ the Symbol described by Desc whose key atom is Key }
+function SymbolWithKey(Desc, Key: PStr): TValue;
 var C: PByte;
 begin
   C := GetMem(24);
@@ -2964,10 +3454,27 @@ begin
   PCell(C)^.Extra := 0;
   AddPermanentCell(C);
   Inc(SymbolCounter);
-  PValue(C + 8)^ := MkPtr(AtomOf(Desc));
-  PPointer(C + 16)^ := NewKeyAtom(Desc, kfSymbol);
+  PValue(C + 8)^ := MkPtr(Desc);
+  PPointer(C + 16)^ := Key;
   Result := MkPtr(C);
-  KeyPayload(PStr(PPointer(C + 16)^))^ := Result;   { symbols are permanent cells }
+  KeyPayload(Key)^ := Result;   { symbols are permanent cells }
+end;
+
+function NewSymbolOf(Desc: PStr): TValue;
+begin
+  Result := SymbolWithKey(Desc, NewKeyAtomOf(Desc, kfSymbol));
+end;
+
+function NewSymbolOfChecked(Desc: PStr; var Res: TValue): Boolean;
+var Key: PStr;
+begin
+  Result := NewKeyAtomOfChecked(Desc, kfSymbol, Key);
+  if Result then Res := SymbolWithKey(Desc, Key);
+end;
+
+function NewSymbol(const Desc: UnicodeString): TValue;
+begin
+  Result := NewSymbolOf(AtomOf(Desc));
 end;
 
 function NewSymbolValue(const Desc: UnicodeString): TValue;
@@ -2982,7 +3489,7 @@ begin
   if (Argc >= 1) and (Args[1] <> VUndefined) then
   begin
     if not StrArg(Args, Argc, 1, S) then Exit(False);
-    Res := NewSymbol(StrToUnicode(S));
+    if not AtomizeChecked(S, S) or not NewSymbolOfChecked(S, Res) then Exit(False);
   end
   else
   begin
@@ -3069,6 +3576,13 @@ var Ix: PValueArray;
 begin
   Ix := MapIndex(M);
   Result := (Ix^.Data[MIX_ADDR] = MkInt(0)) or (IntOf(Ix^.Data[MIX_EPOCH]) = Int32(GCMinorCount));
+end;
+
+{ makes the hash of a long string key ahead of MapFind and MapAppend, which cannot stop inside it. False with the
+  abort of a run that is to stop pending. It allocates only that abort's error }
+function MapKeyHashed(K: TValue): Boolean; inline;
+begin
+  Result := not IsString(K) or StrHashChecked(StrOf(K));
 end;
 
 { never allocates: the index when it is current, a scan otherwise }
@@ -3239,12 +3753,25 @@ begin
   Result := MkPtr(O);
 end;
 
-procedure MapAppend(M, K, V: TValue);
-var E, NE, Ix: PValueArray; N, Cap: Integer;
+{ entry K, V appended to M. The entries' growth is reserved before it is made, and the index's after the entries
+  have grown, so that the new entries count and the old ones can be collected (HeapReserveCell, ADR 0202), and a
+  table an iterable fills stays within the memory limit: False, with M's contents unchanged (its entries may have
+  grown room) and the refusal recorded for the caller's RangeError (ThrowMemoryLimit), when one does not fit after a
+  full collection. Collects: M, K and V stay rooted }
+function MapAppend(M, K, V: TValue): Boolean;
+var E, NE, Ix: PValueArray; N, Cap, IxCap: Integer;
 begin
   PushRoot(M); PushRoot(K); PushRoot(V);
   E := MapEntries(M);
   N := E^.Len;
+  if (N + 2 > Integer(E^.Cap)) and
+    not HeapReserveCell(SizeOf(TValueArray) - SizeOf(TValue) + Int64(E^.Cap) * 2 * SizeOf(TValue)) then
+  begin
+    PopRoots(3);
+    Exit(False);
+  end;
+  M := RootAt(TempTop - 3);
+  E := MapEntries(M);
   if N + 2 > Integer(E^.Cap) then
   begin
     NE := NewValueArray(E^.Cap * 2);
@@ -3258,9 +3785,20 @@ begin
     { the entries keep their places: an iterator in the old list goes on at the same index in the new one }
     if (E^.Hdr.Extra and MEL_ITERATED) <> 0 then MapListForward(E, NE, False);
   end;
-  { room in the index for one more entry, current for this GC epoch }
+  { room in the index for one more entry, current for this GC epoch; a larger index reserved first (MapRebuild's for
+    N div 2 + 1 entries) }
   Ix := MapIndex(RootAt(TempTop - 3));
   Cap := IntOf(Ix^.Data[MIX_MASK]) + 1;
+  if (N div 2 + 1) * 2 > Cap then
+  begin
+    IxCap := 8;
+    while IxCap < (N div 2 + 1) * 2 + 2 do IxCap := IxCap * 2;
+    if not HeapReserveCell(SizeOf(TValueArray) - SizeOf(TValue) + Int64(MIX_SLOTS + IxCap) * SizeOf(TValue)) then
+    begin
+      PopRoots(3);
+      Exit(False);
+    end;
+  end;
   if not MapIndexValid(RootAt(TempTop - 3)) or ((N div 2 + 1) * 2 > Cap) then
   begin
     M := RootAt(TempTop - 3);
@@ -3276,6 +3814,7 @@ begin
   E^.Len := N + 2;
   MapIndexInsert(MapIndex(M), E, N div 2);
   SetMapCount(M, MapCount(M) + 1);
+  Result := True;
 end;
 
 { 24.1.1.2 AddEntriesFromIterable (Pairs: [key, value] entry objects) / 24.2.1.1 Set step 8: Adder called on
@@ -3297,6 +3836,10 @@ begin
   PushRoot(It); PushRoot(NextM);
   while True do
   begin
+    { as many entries as the iterable yields, and with a built-in iterator and adder no step reaches a back edge or a
+      call to script: each polls the limits, so that a collection that found the heap over the memory limit is refused
+      here rather than after the whole table is built (an abrupt completion, which closes the iterator) }
+    if not PollInterrupt then Exit(Fail(True));
     if not IteratorStepRec(RootAt(Base + 2), RootAt(Base + 3), V, Done) then Exit(Fail(False));
     if Done then Break;
     PushRoot(V);
@@ -3382,6 +3925,7 @@ var I: Integer;
 begin
   if not ThisMap(Args, okMap) then Exit(False);
   MapEnsureIndex(Args[0]);
+  if not MapKeyHashed(Arg(Args, Argc, 1)) then Exit(False);
   I := MapFind(Args[0], Arg(Args, Argc, 1));
   if I < 0 then Res := VUndefined else Res := MapEntries(Args[0])^.Data[I + 1];
   Result := True;
@@ -3394,9 +3938,10 @@ begin
   MapEnsureIndex(Args[0]);
   K := Arg(Args, Argc, 1);
   if IsNumber(K) then begin if NumOf(K) = 0 then K := MkInt(0) else K := MkNumber(NumOf(K)); end;
+  if not MapKeyHashed(K) then Exit(False);
   I := MapFind(Args[0], K);
   if I >= 0 then ValueArrayStore(MapEntries(Args[0]), I + 1, Arg(Args, Argc, 2))
-  else MapAppend(Args[0], K, Arg(Args, Argc, 2));
+  else if not MapAppend(Args[0], K, Arg(Args, Argc, 2)) then Exit(ThrowMemoryLimit);
   Res := Args[0];
   Result := True;
 end;
@@ -3405,6 +3950,7 @@ function MapProto_Has(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 begin
   if not MapLikeThis(Args) then Exit(False);
   MapEnsureIndex(Args[0]);
+  if not MapKeyHashed(Arg(Args, Argc, 1)) then Exit(False);
   Res := MkBool(MapFind(Args[0], Arg(Args, Argc, 1)) >= 0);
   Result := True;
 end;
@@ -3414,6 +3960,7 @@ var I: Integer; E: PValueArray;
 begin
   if not MapLikeThis(Args) then Exit(False);
   MapEnsureIndex(Args[0]);
+  if not MapKeyHashed(Arg(Args, Argc, 1)) then Exit(False);
   I := MapFind(Args[0], Arg(Args, Argc, 1));
   if I < 0 then begin Res := VFalse; Exit(True); end;
   E := MapEntries(Args[0]);
@@ -3469,7 +4016,8 @@ begin
   MapEnsureIndex(Args[0]);
   K := Arg(Args, Argc, 1);
   if IsNumber(K) then begin if NumOf(K) = 0 then K := MkInt(0) else K := MkNumber(NumOf(K)); end;
-  if MapFind(Args[0], K) < 0 then MapAppend(Args[0], K, K);
+  if not MapKeyHashed(K) then Exit(False);
+  if (MapFind(Args[0], K) < 0) and not MapAppend(Args[0], K, K) then Exit(ThrowMemoryLimit);
   Res := Args[0];
   Result := True;
 end;

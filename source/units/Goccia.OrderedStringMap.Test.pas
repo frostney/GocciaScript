@@ -5,10 +5,11 @@ program Goccia.OrderedStringMap.Test;
 uses
   SysUtils,
 
-  OrderedStringMap,
   TestingPascalLibrary,
 
-  Goccia.TestSetup;
+  Goccia.OrderedStringMap,
+  Goccia.TestSetup,
+  Goccia.TextSemantics;
 
 type
   { Refusal raised by the instrumented gate below. A distinct class so a test
@@ -68,7 +69,79 @@ type
     procedure TestRefusedGrowthLeavesTheMapUnchanged;
     procedure TestMapStaysUsableAfterARefusal;
     procedure TestRefusedCompactionLeavesTheMapUnchanged;
+    procedure TestKeysBuiltToCollideUnderDJB2StayLinear;
   end;
+
+{ ACount keys, AFirst first, whose hashes share AFirst's home bucket in a map
+  of ABucketCount buckets. The hash is seeded for the process (#3661), so the
+  keys are searched for under the seed of this run. }
+function KeysSharingBucket(const AFirst: string; ABucketCount,
+  ACount: Integer): TArray<string>;
+var
+  Home: Cardinal;
+  N, I: Integer;
+  Key: string;
+begin
+  SetLength(Result, ACount);
+  Result[0] := AFirst;
+  Home := UTF16StringHash(AFirst) and Cardinal(ABucketCount - 1);
+  N := 1;
+  I := 0;
+  while N < ACount do
+  begin
+    Key := 'k' + IntToStr(I);
+    if (Key <> AFirst) and
+       ((UTF16StringHash(Key) and Cardinal(ABucketCount - 1)) = Home) then
+    begin
+      Result[N] := Key;
+      Inc(N);
+    end;
+    Inc(I);
+  end;
+end;
+
+{ 2^ABlocks keys made of the blocks 'Aa' and 'B@', which have the same DJB2
+  hash, so every key has the same DJB2 hash as every other }
+function DJB2CollidingKeys(ABlocks: Integer): TArray<string>;
+var
+  I, B: Integer;
+  Key: string;
+begin
+  SetLength(Result, 1 shl ABlocks);
+  for I := 0 to High(Result) do
+  begin
+    Key := 'x';
+    for B := 0 to ABlocks - 1 do
+      if (I shr B) and 1 = 0 then
+        Key := Key + 'Aa'
+      else
+        Key := Key + 'B@';
+    Result[I] := Key;
+  end;
+end;
+
+{ the buckets that looking up every key of AKeys in a map of them visits }
+function TotalProbes(const AKeys: TArray<string>): Int64;
+var
+  Map: TOrderedStringMap<Integer>;
+  I, Value, Probes: Integer;
+begin
+  Result := 0;
+  Map := TOrderedStringMap<Integer>.Create;
+  try
+    for I := 0 to High(AKeys) do
+      Map.Add(AKeys[I], I);
+    for I := 0 to High(AKeys) do
+    begin
+      if not Map.TryGetValueWithProbes(AKeys[I], Value, Probes) or
+         (Value <> I) then
+        Exit(-1);
+      Inc(Result, Probes);
+    end;
+  finally
+    Map.Free;
+  end;
+end;
 
 constructor TGatedStringMap.Create(AInitialCapacity: Integer);
 begin
@@ -145,27 +218,32 @@ begin
     TestMapStaysUsableAfterARefusal);
   Test('Refused compaction leaves the map unchanged',
     TestRefusedCompactionLeavesTheMapUnchanged);
+  Test('Keys built to collide under DJB2 stay linear',
+    TestKeysBuiltToCollideUnderDJB2StayLinear);
 end;
 
 procedure TTestOrderedStringMap.TestReuseDeletedBucketClearsDeletedCount;
 var
   Map: TOrderedStringMap<Integer>;
+  Keys: TArray<string>;
 begin
   Map := TOrderedStringMap<Integer>.Create(16);
   try
-    Map.Add('Aa', 1);
+    // Keys[1] has Keys[0]'s home bucket, which Keys[0]'s removal leaves a
+    // tombstone in.
+    Keys := KeysSharingBucket('Aa', Map.Capacity, 2);
+    Map.Add(Keys[0], 1);
     Map.Add('b', 2);
 
-    Expect<Boolean>(Map.Remove('Aa')).ToBe(True);
+    Expect<Boolean>(Map.Remove(Keys[0])).ToBe(True);
     Expect<Integer>(Map.DeletedCount).ToBe(1);
 
-    // These strings have the same full additive hash, before mixing.
-    Map.Add('B@', 3);
+    Map.Add(Keys[1], 3);
 
     Expect<Integer>(Map.DeletedCount).ToBe(0);
     Expect<Integer>(Map.Count).ToBe(2);
     Expect<Boolean>(Map.ContainsKey('b')).ToBe(True);
-    Expect<Boolean>(Map.ContainsKey('B@')).ToBe(True);
+    Expect<Boolean>(Map.ContainsKey(Keys[1])).ToBe(True);
   finally
     Map.Free;
   end;
@@ -174,32 +252,33 @@ end;
 procedure TTestOrderedStringMap.TestCountedLookupsIncludeCollisionsAndTombstones;
 var
   Map: TOrderedStringMap<Integer>;
+  Keys: TArray<string>;
   Value, Probes: Integer;
 begin
   Map := TOrderedStringMap<Integer>.Create(16);
   try
-    // Aa and B@ have equal full additive hashes, so these four distinct
-    // strings collide even after mixing. This checks real bucket visits.
-    Map.Add('AaAa', 1);
-    Map.Add('AaB@', 2);
-    Map.Add('B@Aa', 3);
-    Expect<Boolean>(Map.TryGetValueWithProbes('AaAa', Value, Probes)).ToBe(True);
+    // Four distinct keys with one home bucket. This checks real bucket visits.
+    Keys := KeysSharingBucket('AaAa', Map.Capacity, 4);
+    Map.Add(Keys[0], 1);
+    Map.Add(Keys[1], 2);
+    Map.Add(Keys[2], 3);
+    Expect<Boolean>(Map.TryGetValueWithProbes(Keys[0], Value, Probes)).ToBe(True);
     Expect<Integer>(Probes).ToBe(1);
     Expect<Integer>(Value).ToBe(1);
-    Expect<Boolean>(Map.TryGetValueWithProbes('B@Aa', Value, Probes)).ToBe(True);
+    Expect<Boolean>(Map.TryGetValueWithProbes(Keys[2], Value, Probes)).ToBe(True);
     Expect<Integer>(Probes).ToBe(3);
     Expect<Integer>(Value).ToBe(3);
-    Expect<Boolean>(Map.TryGetValueWithProbes('B@B@', Value, Probes)).ToBe(False);
+    Expect<Boolean>(Map.TryGetValueWithProbes(Keys[3], Value, Probes)).ToBe(False);
     Expect<Integer>(Probes).ToBe(4);
     Expect<Integer>(Value).ToBe(0);
-    Map.Remove('AaAa');
-    Expect<Boolean>(Map.TryGetValueWithProbes('B@Aa', Value, Probes)).ToBe(True);
+    Map.Remove(Keys[0]);
+    Expect<Boolean>(Map.TryGetValueWithProbes(Keys[2], Value, Probes)).ToBe(True);
     Expect<Integer>(Probes).ToBe(3);
-    Expect<Boolean>(Map.TryGetValueWithProbes('AaAa', Value, Probes)).ToBe(False);
+    Expect<Boolean>(Map.TryGetValueWithProbes(Keys[0], Value, Probes)).ToBe(False);
     Expect<Integer>(Probes).ToBe(4);
-    Map.Add('B@B@', 4);
+    Map.Add(Keys[3], 4);
     Expect<Integer>(Map.DeletedCount).ToBe(0);
-    Expect<Boolean>(Map.TryGetValueWithProbes('B@B@', Value, Probes)).ToBe(True);
+    Expect<Boolean>(Map.TryGetValueWithProbes(Keys[3], Value, Probes)).ToBe(True);
     Expect<Integer>(Probes).ToBe(1);
     Expect<Integer>(Value).ToBe(4);
   finally
@@ -594,6 +673,23 @@ begin
   finally
     Map.Free;
   end;
+end;
+
+procedure TTestOrderedStringMap.TestKeysBuiltToCollideUnderDJB2StayLinear;
+var
+  Small, Large: Int64;
+begin
+  // A fixed hash lets a file choose names that all share one probe run, so
+  // that looking up n of them visits n * n / 2 buckets: twice the names, four
+  // times the visits. The seeded hash spreads them, and twice the names visit
+  // about twice the buckets. The two sizes are compared in one process.
+  Small := TotalProbes(DJB2CollidingKeys(10));
+  Large := TotalProbes(DJB2CollidingKeys(11));
+  Expect<Boolean>(Small > 0).ToBe(True);
+  Expect<Boolean>(Large > 0).ToBe(True);
+  Expect<Boolean>(Large < 3 * Small).ToBe(True);
+  // and each name is found in a few visits on average, not hundreds
+  Expect<Boolean>(Large < 4 * 2048).ToBe(True);
 end;
 
 begin

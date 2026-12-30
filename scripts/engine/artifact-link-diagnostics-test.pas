@@ -28,6 +28,13 @@ begin
     AResult.ErrorFile + ':' + IntToStr(AResult.ErrorLine) + ':' + IntToStr(AResult.ErrorColumn));
 end;
 
+{ an engine whose scripts import the modules in ADirectory }
+function NewEngine(const ADirectory: UnicodeString): TGocciaEngine;
+begin
+  Result := TGocciaEngine.Create;
+  Result.ProjectRoot := string(ADirectory);
+end;
+
 procedure CheckCase(const APath, ASource: UnicodeString; ALine, AColumn: Integer;
   AGoal: TGocciaSourceKind = gskModule; const AExport: UnicodeString = 'missing');
 var
@@ -36,7 +43,7 @@ var
   Bytes: TBytes;
   Bytecode: RawByteString;
 begin
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngine(ExtractFilePath(APath));
   try
     Engine.SourceKind := AGoal;
     RunResult := Engine.Run(APath, ASource);
@@ -45,7 +52,7 @@ begin
     Engine.Free;
   end;
 
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngine(ExtractFilePath(APath));
   try
     Engine.SourceKind := AGoal;
     Check(Engine.CompileArtifact(APath, ASource, Bytes, RunResult), 'could not compile: ' + RunResult.ErrorMessage);
@@ -54,7 +61,7 @@ begin
   end;
   SetString(Bytecode, PAnsiChar(@Bytes[0]), Length(Bytes));
 
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngine(ExtractFilePath(APath));
   try
     RunResult := Engine.RunArtifact(ChangeFileExt(APath, '.gbc'), Bytecode);
     CheckError('artifact', APath, RunResult, ALine, AColumn, AExport);
@@ -71,7 +78,7 @@ var
   Bytes, InvalidBytes: TBytes;
   ErrorText: UnicodeString;
 begin
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngine(ExtractFilePath(APath));
   try
     Check(Engine.CompileArtifact(APath, 'import { present } from "./dep.mjs";', Bytes, RunResult),
       'could not compile malformed-location fixture: ' + RunResult.ErrorMessage);
@@ -99,7 +106,7 @@ var
   Engine: TGocciaEngine;
   RunResult: TGocciaRunResult;
 begin
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngine(ExtractFilePath(AEntry));
   try
     Engine.ResultForm := grfString;
     RunResult := Engine.Run(AEntry, 'await import("./dynamic.mjs");');
@@ -122,7 +129,7 @@ var
   Engine: TGocciaEngine;
   RunResult: TGocciaRunResult;
 begin
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngine(ExtractFilePath(AEntry));
   try
     RunResult := Engine.Run(AEntry,
       'const failed = await import("./load-failure.mjs").then(() => false, error => error.message.includes("absent.mjs"));'#10 +
@@ -187,21 +194,21 @@ begin
   finally
     Files.Free;
   end;
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngine(ADirectory);
   try
     CheckRun(Engine, 'a throw after a caught load failure', Entry,
       'await import("./load-failure.mjs").catch(() => {});'#10 + 'throw new Error("x");', 'Error', Entry, 2, 7);
   finally
     Engine.Free;
   end;
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngine(ADirectory);
   try
     CheckRun(Engine, 'an uncaught load failure', Entry, 'await import("./load-failure.mjs");', 'RuntimeError',
       Failure, 1, 1);
   finally
     Engine.Free;
   end;
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngine(ADirectory);
   try
     CheckRun(Engine, 'an uncaught retry of a caught load failure', Entry,
       'await import("./load-failure.mjs").catch(() => {});'#10 + 'await import("./load-failure.mjs");',
@@ -209,7 +216,7 @@ begin
   finally
     Engine.Free;
   end;
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngine(ADirectory);
   try
     CheckRun(Engine, 'a load failure after a caught parse failure', Entry,
       'await import("./malformed.mjs").catch(() => {});'#10 + 'await import("./load-failure.mjs");',
@@ -218,7 +225,7 @@ begin
     Engine.Free;
   end;
   { an object made from a caught failure's error inherits none of its record }
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngine(ADirectory);
   try
     RunResult := Engine.Run(Entry,
       'const caught = await import("./load-failure.mjs").catch((error) => error);'#10 +
@@ -238,7 +245,7 @@ begin
     Files.Free;
   end;
   Factory := TPrimitiveFailure.Create;
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngine(ADirectory);
   try
     Err := '';
     Check(Engine.DefineNativeModule('test:error', Factory.MakeError, Err), 'could not define the module: ' + Err);
@@ -255,7 +262,7 @@ begin
   { an importer under a directory whose name holds U+0001 keeps its location in the record (a specifier cannot
     hold it, but a host's entry path can) }
   Check(ForceDirectories(string(ADirectory + 'odd'#1'dir')), 'could not create the odd directory');
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngine(ADirectory);
   try
     CheckRun(Engine, 'a load failure under an odd directory name', ADirectory + 'odd'#1'dir/entry.mjs',
       'const before = 1;'#10 + 'import "./absent.mjs";', 'RuntimeError', ADirectory + 'odd'#1'dir/entry.mjs', 2, 1);
@@ -263,7 +270,7 @@ begin
     Engine.Free;
   end;
   Factory := TPrimitiveFailure.Create;
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngine(ADirectory);
   try
     Err := '';
     Check(Engine.DefineNativeModule('test:primitive', Factory.Make, Err), 'could not define the module: ' + Err);
@@ -273,7 +280,7 @@ begin
     Engine.Free;
   end;
   { an engine of its own: a failed run records its error in the module evaluations it started }
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngine(ADirectory);
   try
     Err := '';
     Check(Engine.DefineNativeModule('test:primitive', Factory.Make, Err), 'could not define the module: ' + Err);
@@ -299,7 +306,7 @@ var
   ErrorText: UnicodeString;
   Observations: Integer;
 begin
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngine(ExtractFilePath(AEntry));
   try
     Engine.TestMode := True;
     Engine.HeapSnapshots := True;
@@ -327,7 +334,7 @@ var
   Observations, SourceLine, SourceColumn: Integer;
   Restored: TValue;
 begin
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngine(ExtractFilePath(AEntry));
   try
     Engine.TestMode := True;
     Engine.HeapSnapshots := True;
@@ -343,7 +350,7 @@ begin
     Engine.Free;
   end;
 
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngine(ExtractFilePath(AEntry));
   try
     Engine.TestMode := True;
     Engine.HeapSnapshots := True;
@@ -371,7 +378,7 @@ var
   Engine: TGocciaEngine;
   RunResult: TGocciaRunResult;
 begin
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngine(ExtractFilePath(AEntry));
   try
     Engine.SourceKind := gskModule;
     RunResult := Engine.Run(ACompanion, 'export const v = 23;');
@@ -384,7 +391,7 @@ begin
     Engine.Free;
   end;
 
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngine(ExtractFilePath(AEntry));
   try
     Engine.ResultForm := grfString;
     Engine.SourceKind := gskScript;
@@ -407,7 +414,7 @@ var
   Bytes: TBytes;
   Artifact: RawByteString;
 begin
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngine(ExtractFilePath(AEntry));
   try
     Engine.ResultForm := grfString;
     Engine.SourceKind := gskScript;
@@ -418,7 +425,7 @@ begin
     Engine.Free;
   end;
   SetString(Artifact, PAnsiChar(@Bytes[0]), Length(Bytes));
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngine(ExtractFilePath(AEntry));
   try
     Engine.ResultForm := grfString;
     RunResult := Engine.RunArtifact(ChangeFileExt(AEntry, '.gbc'), Artifact);

@@ -18,8 +18,8 @@ function SymbolRegistryObject: TValue;
 implementation
 
 uses
-  SysUtils, Math, DateUtils, TimingUtils, Goccia.VM, Goccia.Builtins, Goccia.EngineFault,
-  Goccia.ThreadState;
+  SysUtils, Math, DateUtils, Goccia.TimingUtils, Goccia.VM, Goccia.Builtins, Goccia.EngineFault,
+  Goccia.NumberBits, Goccia.ThreadState;
 
 const
   okDate = 18;
@@ -152,10 +152,10 @@ function Symbol_For(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var S: TValue; K: PStr; I: Integer;
 begin
   if not ToStringV(Arg(Args, Argc, 1), S) then Exit(False);
-  K := Atomize(StrOf(S));
+  if not AtomizeChecked(StrOf(S), K) then Exit(False);
   I := GetOwnSlot(ObjOf(SymbolRegistry), K);
   if I >= 0 then begin Res := GetSlot(ObjOf(SymbolRegistry), I); Exit(True); end;
-  S := NewSymbolValue(StrToUnicode(K));
+  if not NewSymbolOfChecked(K, S) then Exit(False);
   PushRoot(S);
   AddProperty(ObjOf(SymbolRegistry), K, S, pfDefault);
   Res := RootAt(TempTop - 1);
@@ -250,15 +250,19 @@ end;
 function Object_GetOwnPropertyDescriptor(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var K: PStr;
 begin
-  if not ToPropKey(Arg(Args, Argc, 2), K) then Exit(False);
+  if not ToReadKey(Arg(Args, Argc, 1), Arg(Args, Argc, 2), True, K) then Exit(False);
+  { a key held nowhere (never for undefined or null): no own property }
+  if K = nil then begin Res := VUndefined; Exit(True); end;
   Result := DescriptorOf(Arg(Args, Argc, 1), K, Res);
 end;
 
 function ObjProto_PropertyIsEnumerable(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var K: PStr; O: PObj; Idx: Int64; S: Integer;
 begin
-  if not ToPropKey(Arg(Args, Argc, 1), K) then Exit(False);
+  if not ToReadKey(Args[0], Arg(Args, Argc, 1), True, K) then Exit(False);
   Res := VFalse;
+  { a key held nowhere (never for undefined or null): no own property }
+  if K = nil then Exit(True);
   if IsString(Args[0]) then
   begin
     Res := MkBool(IndexFromString(K, Idx) and (Idx < StrOf(Args[0])^.Len));
@@ -297,29 +301,6 @@ begin
   end;
   Res := RootAt(TempTop - 1);
   PopRoots(1);
-  Result := True;
-end;
-
-function Object_DefineProperties(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var Keys, D, DP: TValue; I, N: Integer; K: PStr; CallArgs: array[0..2] of TValue;
-begin
-  if not IsObject(Arg(Args, Argc, 1)) then Exit(ThrowTypeError('Object.defineProperties called on non-object'));
-  if not IsObject(Arg(Args, Argc, 2)) then begin Res := Args[1]; Exit(True); end;
-  if not GetV(GlobalObj, AtomOf('Object'), DP) then Exit(False);
-  if not GetV(DP, AtomOf('defineProperty'), DP) then Exit(False);
-  Scratch2 := DP;
-  if not OwnKeys(ObjOf(Args[2]), True, Keys) then Exit(False);
-  PushRoot(Keys);
-  N := ArrayLen(ObjOf(Keys));
-  for I := 0 to N - 1 do
-  begin
-    K := Atomize(StrOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]));
-    if not GetV(Args[2], K, D) then begin PopRoots(1); Exit(False); end;
-    CallArgs[0] := Args[1]; CallArgs[1] := MkPtr(K); CallArgs[2] := D;
-    if not CallValue(Scratch2, VUndefined, @CallArgs[0], 3, DP) then begin PopRoots(1); Exit(False); end;
-  end;
-  PopRoots(1);
-  Res := Args[1];
   Result := True;
 end;
 
@@ -421,7 +402,7 @@ begin
 end;
 
 function Object_Is(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var A, B: TValue; X, Y: Double;
+var A, B: TValue; X, Y: Double; Cmp: Integer;
 begin
   A := Arg(Args, Argc, 1); B := Arg(Args, Argc, 2);
   if IsNumber(A) and IsNumber(B) then
@@ -430,7 +411,12 @@ begin
     if IsNaN(X) or IsNaN(Y) then Res := MkBool(IsNaN(X) and IsNaN(Y))
     else Res := MkBool((X = Y) and ((X <> 0) or ((PQWord(@X)^ shr 63) = (PQWord(@Y)^ shr 63))));
   end
-  else Res := MkBool(StrictEquals(A, B));
+  else
+  begin
+    Cmp := StrictEqualsStatus(A, B);
+    if Cmp < 0 then Exit(PollDeadlineLimits);
+    Res := MkBool(Cmp <> 0);
+  end;
   Result := True;
 end;
 
@@ -604,7 +590,7 @@ begin
   if IsDouble(V) then
   begin
     D := DoubleOf(V);
-    if not IsNaN(D) and not IsInfinite(D) and (Frac(D) = 0) and (Abs(D) <= 9007199254740991.0) then Res := VTrue;
+    if not IsNaN(D) and not IsInfinite(D) and IsWhole(D) and (Abs(D) <= 9007199254740991.0) then Res := VTrue;
   end;
   Result := True;
 end;
@@ -650,8 +636,7 @@ begin
   { @@toStringTag, looked up on the value (primitives through their prototype) }
   if not GetElemV(V, SymToStringTag, T) then Exit(False);
   if IsString(T) then Tag := StrToUnicode(StrOf(T));
-  Res := StrFromUnicode('[object ' + Tag + ']');
-  Result := True;
+  Result := StrFromUnicodeChecked('[object ' + Tag + ']', Res);
 end;
 
 { ---------------- Reflect ---------------- }
@@ -728,7 +713,8 @@ function Reflect_Has(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var K: PStr; Found: Boolean;
 begin
   if not IsObject(Arg(Args, Argc, 1)) then Exit(ThrowTypeError('Reflect.has called on non-object'));
-  if not ToPropKey(Arg(Args, Argc, 2), K) then Exit(False);
+  if not ToReadKey(Args[1], Arg(Args, Argc, 2), False, K) then Exit(False);
+  if K = nil then begin Res := VFalse; Exit(True); end;
   if not HasPropertyV(Args[1], K, Found) then Exit(False);
   Res := MkBool(Found);
   Result := True;
@@ -777,7 +763,7 @@ var C, G: TValue; M: TValue;
 begin
   AddRoot(@DateProto); AddRoot(@WeakMapProto); AddRoot(@WeakSetProto); AddRoot(@Scratch); AddRoot(@Scratch2);
   AddRoot(@SymbolRegistry);
-  RealmVals([@DateProto, @WeakMapProto, @WeakSetProto]);
+  RealmVals([@DateProto, @WeakMapProto, @WeakSetProto, @Scratch, @Scratch2]);
   { 20.4.2.2: the GlobalSymbolRegistry is shared by all realms }
   if not RealmInit then SymbolRegistry := MkPtr(NewPlainObject(VNull, 8));
 
@@ -838,7 +824,6 @@ begin
   Scratch := Lookup(GlobalObj, 'Object');
   N(Scratch, 'getOwnPropertyDescriptor', Object_GetOwnPropertyDescriptor, 2);
   N(Scratch, 'getOwnPropertyDescriptors', Object_GetOwnPropertyDescriptors, 1);
-  N(Scratch, 'defineProperties', Object_DefineProperties, 2);
   N(Scratch, 'getOwnPropertySymbols', Object_GetOwnPropertySymbols, 1);
   N(Scratch, 'assign', Object_Assign3, 2);
   N(Scratch, 'freeze', Object_Freeze3, 1);

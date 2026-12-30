@@ -8,19 +8,21 @@ uses
   Classes,
   SysUtils,
 
-  CLI.ConfigFile,
   CLI.Options,
-  CriticalSections,
 
   Goccia.Application,
   Goccia.Capabilities,
   Goccia.CapabilityAudit,
+  Goccia.CLI.Arguments,
+  Goccia.CLI.ConfigFile,
   Goccia.CLI.FileSettings,
   Goccia.CLI.Options,
+  Goccia.CLI.OptionTraits,
   Goccia.CLI.Permissions,
   Goccia.CLI.StandardDescriptors,
   Goccia.CLI.Stdin,
   Goccia.CLI.Trust,
+  Goccia.CriticalSections,
   Goccia.ScriptLoader.SourceRegistry;
 
 type
@@ -46,12 +48,15 @@ type
     FCoverageOptions: TGocciaCoverageOptions;
     FProfilerOptions: TGocciaProfilerOptions;
     FSandboxOptions: TGocciaSandboxOptions;
-    FOwnedOptions: TOptionBaseList;
+    FOwnedOptions: TOptionList;
     FAllOptions: TOptionArray;
     FSourceRegistry: TGocciaSourceRegistry;
     FRootConfigPath: string;
+    FRootConfigKey: string;
     FRootConfigExplicit: Boolean;
     FRootConfigEntries: TConfigEntryArray;
+    FRootConfigHeld: Boolean;
+    FRootConfigText: string;
     FWarnLock: TGocciaCriticalSection;
     FWarned: TStringList;
     FTrust: TRepeatableOption;
@@ -76,6 +81,7 @@ type
     procedure WarnUnreadSandboxSection(
       const AVerdict: TGocciaConfigTrustVerdict);
     function CommandLineGrantDescription: string;
+    function CoverageRequested: Boolean;
     procedure ShutdownSingletons;
     procedure OpenLogFile;
     procedure CloseLogFile;
@@ -83,7 +89,7 @@ type
     procedure CloseAuditLog;
     procedure ValidateOutputPaths;
   protected
-    { writes one event to --audit-log (an engine's CapabilityAuditSink); raises when the write fails }
+    { writes one event to --audit-log (an engine's AuditSink); raises when the write fails }
     procedure HandleCapabilityAudit(
       const AEvent: TGocciaCapabilityAuditEvent);
     procedure Configure; virtual; abstract;
@@ -258,6 +264,29 @@ type
     function DefaultJobCount: Integer; virtual;
     { True iff --multifile was passed (or set in goccia.json). }
     function MultifileEnabled: Boolean;
+    { The inputs each file's engine reads for itself, as "option=path"
+      lines: none by default. A tool whose engines each read them overrides
+      it (AddEngineOptionInputs adds --import-map and --modules). }
+    procedure AddPerFileInputs(const AInputs: TStrings); virtual;
+    { Whether one file's run can make more than one engine, each set up as
+      the first and so reading the same inputs: none by default. }
+    function FileRunMakesMoreEngines: Boolean; virtual;
+    procedure AddEngineOptionInputs(const AInputs: TStrings);
+    { The modules manifests the root config and each config it extends name
+      (their "modules" paths), against the directory of the config that
+      names each: the engines read every one of them, beside the command
+      line's --modules (Goccia.HostAPI's DefineConfigVirtualModules). }
+    procedure AddRootConfigManifestInputs(const AInputs: TStrings);
+    { each value of AOption as an "option=path" line: a command-line value
+      as written, a root config's against the directory of the config that
+      names it, where the engines read --globals, --modules and
+      --host-environment }
+    procedure AddOptionInputs(const AInputs: TStrings; const AOption: TOptionBase);
+    { A pipe can be read once: a per-file input that is not a regular file
+      is refused, naming its option and path, when the run can make more than
+      one engine: APaths can run more than one file (more than one path, a
+      directory, or --multifile), or FileRunMakesMoreEngines. }
+    procedure RefuseRereadPipeInputs(const APaths: TStrings);
     { Single canonical source text loader.  All runners and workers should
       load source text through this method instead of calling
       CreateFileTextLines(ReadUTF8FileText(...)) directly.
@@ -294,6 +323,11 @@ type
     function ConfigNamedEntries(const AOption: TOptionBase): TConfigEntryArray;
     property CoverageOptions: TGocciaCoverageOptions read FCoverageOptions;
     property ProfilerOptions: TGocciaProfilerOptions read FProfilerOptions;
+    property RootConfigEntries: TConfigEntryArray read FRootConfigEntries;
+    { Whether the root config is not a regular file (a pipe), so it was read
+      once and its text is held: RootConfigText, for every later reader. }
+    property RootConfigHeld: Boolean read FRootConfigHeld;
+    property RootConfigText: string read FRootConfigText;
     property SandboxOptions: TGocciaSandboxOptions read FSandboxOptions;
     property LogFileOpen: Boolean read FLogFileOpen;
     { whether --audit-log is open: a host that makes its own engines installs HandleCapabilityAudit then }
@@ -326,30 +360,29 @@ uses
   Generics.Collections,
   Math,
 
-  CLI.Parser,
+  CLI.Help,
   CLI.Units,
-  FileUtils,
-  HostOutputFiles,
-  ProcessEncoding,
-  ProcessorDetection,
-  TextEncoding,
-  TextSemantics,
 
-  Goccia.CLI.Help,
   Goccia.Coverage,
   Goccia.DataTree,
   Goccia.DiagnosticPaths,
   Goccia.EngineFault,
   Goccia.Error.Suggestions,
   Goccia.FileExtensions,
+  Goccia.FileUtils,
   Goccia.FloatingPoint,
+  Goccia.HostOutputFiles,
   Goccia.Keywords.Reserved,
   Goccia.Modules.Configuration,
+  Goccia.ProcessEncoding,
+  Goccia.ProcessorDetection,
   Goccia.Profiler,
   Goccia.Profiler.Compile,
   Goccia.ScriptLoader.Globals,
   Goccia.ScriptLoader.Input,
+  Goccia.TextEncoding,
   Goccia.TextFiles,
+  Goccia.TextSemantics,
   Goccia.TOML;
 
 const
@@ -406,7 +439,7 @@ end;
 
 { Extract top-level key-value pairs from a parsed TOML document, flattening
   one level of nested tables to `parent.child` keys (the ParseJSONConfig
-  contract in CLI.ConfigFile). }
+  contract in Goccia.CLI.ConfigFile). }
 procedure AppendNodeEntries(const AObject: TGocciaDataNode;
   const APrefix: string; const ANested: Boolean;
   var AEntries: TConfigEntryArray; var ACount: Integer);
@@ -534,7 +567,7 @@ end;
 constructor TGocciaCLIApplication.Create(const AName: string);
 begin
   inherited Create(AName);
-  FOwnedOptions := TOptionBaseList.Create(True);
+  FOwnedOptions := TOptionList.Create;
   FEngineOptions := nil;
   FCoverageOptions := nil;
   FProfilerOptions := nil;
@@ -546,6 +579,7 @@ begin
   FMultifile := nil;
   FConfig := nil;
   FRootConfigPath := '';
+  FRootConfigKey := '';
   // Created eagerly on the main thread so worker threads that read
   // through SourceRegistry.Load never race on first-access creation.
   FSourceRegistry := TGocciaSourceRegistry.Create;
@@ -603,8 +637,8 @@ begin
     TRUST_GROUP);
   FAcceptConfigPermissions := TFlagOption.Create(
     ACCEPT_CONFIG_PERMISSIONS_FLAG,
-    'Apply config permission requests for this run without trusting them ' +
-    '(short: -P)', TRUST_GROUP);
+    'Apply config permission requests for this run without trusting them',
+    TRUST_GROUP);
   FAcceptConfigPermissions.ShortName := ACCEPT_CONFIG_PERMISSIONS_SHORT_FLAG;
   FIgnoreConfigPermissions := TFlagOption.Create(
     IGNORE_CONFIG_PERMISSIONS_FLAG,
@@ -612,6 +646,9 @@ begin
     'grants only', TRUST_GROUP);
   FTrustStore := TPathOption.Create(TRUST_STORE_FLAG,
     'Use this trust store file instead of the per-user default', TRUST_GROUP);
+  FTrust.NamesHostPath := True;
+  FUntrust.NamesHostPath := True;
+  FTrustStore.NamesHostPath := True;
   FTrust.CommandLineOnly := True;
   FUntrust.CommandLineOnly := True;
   FListTrusted.CommandLineOnly := True;
@@ -678,9 +715,11 @@ begin
       '--ignore-config-permissions', [ModeName]);
 end;
 
+{ the trust store's variables hold paths: their bytes are read as UTF-8, as
+  every file name is (ADR 0340) }
 function GetEnvironmentValue(const AName: string): string;
 begin
-  Result := LocaleEnvironmentVariable(AName);
+  Result := EnvironmentHostPath(AName);
 end;
 
 function TGocciaCLIApplication.ExclusiveModeName: string;
@@ -756,7 +795,7 @@ end;
 procedure TGocciaCLIApplication.BuildAllOptions;
 var
   Combined: array of TOptionArray;
-  Count, I: Integer;
+  Count: Integer;
 begin
   Count := 0;
   SetLength(Combined, 5);
@@ -785,13 +824,8 @@ begin
     Inc(Count);
   end;
 
-  if FOwnedOptions.Count > 0 then
-  begin
-    SetLength(Combined[Count], FOwnedOptions.Count);
-    for I := 0 to FOwnedOptions.Count - 1 do
-      Combined[Count][I] := FOwnedOptions[I];
-    Inc(Count);
-  end;
+  Combined[Count] := FOwnedOptions.Options;
+  Inc(Count);
 
   SetLength(Combined, Count);
   FAllOptions := ConcatOptions(Combined);
@@ -868,7 +902,16 @@ end;
 function TGocciaCLIApplication.LoadFileConfig(
   const APath: string): TConfigEntryArray;
 begin
-  Result := ParseConfigFile(APath);
+  { A piped root config can be read once: its held text answers however its
+    path is spelled (the trust gate asks by its key, whose directory has its
+    links resolved), parsed under the path asked for, so each entry's
+    SourcePath is that path, as reading the file gives. }
+  if FRootConfigHeld and (FRootConfigPath <> '') and
+     ((ExpandFileName(APath) = FRootConfigPath) or
+      (TrustKeyForPath(APath) = FRootConfigKey)) then
+    Result := ParseConfigText(APath, FRootConfigText)
+  else
+    Result := ParseConfigFile(APath);
   ValidateConfigEntries(Result, FAllOptions);
 end;
 
@@ -1203,9 +1246,10 @@ procedure TGocciaCLIApplication.ConfineConfigOutputPath(const ARawValue, APath,
 var
   PathRefusal, Problem: string;
 begin
-  { Refuse embedded NULs, unpaired surrogates, and resolved paths whose
-    characters the locale's code page cannot spell before confinement or
-    registration can drop or replace them. }
+  { Refuse embedded NULs and unpaired surrogates before confinement or
+    registration can drop or replace them. The file-system code page is
+    UTF-8 in every locale (ADR 0340), so every other path is written by the
+    UTF-8 bytes it was judged by. }
   PathRefusal := HostPathCodePageRefusal(ARawValue, APath);
   if PathRefusal <> '' then
     RaiseConfigPathRefused(APath, AConfigPath, AKey, PathRefusal);
@@ -1217,7 +1261,7 @@ begin
       [AConfigPath, AKey, APath, Problem, AOptionLongName]);
   { The check above is the state now; the write may come at the end of the
     run. Pin the route so the write cannot be carried elsewhere by a
-    directory swapped for a link in between (HostOutputFiles). }
+    directory swapped for a link in between (Goccia.HostOutputFiles). }
   RegisterConfinedHostOutput(APath, CanonicalCapabilityPath(APath),
     CanonicalCapabilityPath(ExtractFileDir(AConfigPath)));
 end;
@@ -1253,9 +1297,9 @@ begin
       Continue;
     { Relative to the file that wrote it, like a permission scope. }
     if IsAbsoluteFilePath(Value) then
-      Path := ExpandFileName(Value)
+      Path := ExpandHostFileName(Value)
     else
-      Path := ExpandFileName(IncludeTrailingPathDelimiter(
+      Path := ExpandHostFileName(IncludeTrailingPathDelimiter(
         ExtractFileDir(Entry.SourcePath)) + Value);
     ConfineConfigOutputPath(Value, Path, Entry.SourcePath, Key,
       Option.LongName);
@@ -1265,42 +1309,14 @@ end;
 
 function TGocciaCLIApplication.ConfigNamedEntries(
   const AOption: TOptionBase): TConfigEntryArray;
-
-  { The root config entry that supplied AValue, so it carries the file that
-    declared it (a base config under `extends` keeps its own). }
-  procedure AddEntryFor(const AValue: string);
-  var
-    I: Integer;
-  begin
-    for I := 0 to High(FRootConfigEntries) do
-      if ((FRootConfigEntries[I].Key = AOption.LongName) or
-          ((AOption.ConfigName <> '') and
-           (FRootConfigEntries[I].Key = AOption.ConfigName))) and
-         (FRootConfigEntries[I].Value = AValue) then
-      begin
-        SetLength(Result, Length(Result) + 1);
-        Result[High(Result)] := FRootConfigEntries[I];
-        Exit;
-      end;
-  end;
-
-var
-  I: Integer;
 begin
   Result := nil;
-  if (not AOption.Present) or AOption.FromCommandLine then
+  if (not AOption.Present) or AOption.FromCommandLine or
+     ((AOption is TStringOption) and (TStringOption(AOption).Value = '')) then
     Exit;
-  { Walk the values the option holds, not the raw entries, so precedence
-    across `extends` (an empty array resetting a base's list) is the one
-    ApplyConfigEntries already settled. }
-  if AOption is TRepeatableOption then
-  begin
-    for I := 0 to TRepeatableOption(AOption).Values.Count - 1 do
-      AddEntryFor(TRepeatableOption(AOption).Values[I]);
-  end
-  else if (AOption is TStringOption) and
-          (TStringOption(AOption).Value <> '') then
-    AddEntryFor(TStringOption(AOption).Value);
+  { The entries whose values ApplyConfigEntries gave the option; each carries
+    the file that declared it (a base config under `extends` keeps its own). }
+  Result := EffectiveConfigEntries(FRootConfigEntries, AOption);
 end;
 
 procedure TGocciaCLIApplication.EmitApplicationAudit(
@@ -1574,14 +1590,31 @@ begin
   // Override point for subclasses
 end;
 
-procedure InitializeCoverageIfEnabled(const AOptions: TGocciaCoverageOptions);
-begin
-  if AOptions.Enabled.Present or AOptions.Format.Present or
-     AOptions.OutputPath.Present then
+function TGocciaCLIApplication.CoverageRequested: Boolean;
+var
+  TurnedOff: TConfigEntryArray;
+
+  { Whether AOption asks for coverage. A config's `"coverage": false` holds
+    against an option that this config or one it extends sets. }
+  function AskedForBy(const AOption: TOptionBase): Boolean;
+  var
+    Named: TConfigEntryArray;
   begin
-    TGocciaCoverageTracker.Initialize;
-    TGocciaCoverageTracker.Instance.Enabled := True;
+    if AOption.FromCommandLine or (TurnedOff = nil) then
+      Exit(AOption.Present);
+    Named := EffectiveConfigEntries(FRootConfigEntries, AOption);
+    Result := (Named <> nil) and not ConfigIsOrExtends(FRootConfigEntries,
+      TurnedOff[0].SourcePath, Named[0].SourcePath);
   end;
+
+begin
+  if FCoverageOptions.Enabled.Present then
+    Exit(True);
+  { not present, so a value that a config gives it is false }
+  TurnedOff := EffectiveConfigEntries(FRootConfigEntries,
+    FCoverageOptions.Enabled);
+  Result := AskedForBy(FCoverageOptions.Format) or
+    AskedForBy(FCoverageOptions.OutputPath);
 end;
 
 procedure ShutdownCoverageIfEnabled(const AOptions: TGocciaCoverageOptions);
@@ -1640,8 +1673,11 @@ end;
 
 procedure TGocciaCLIApplication.InitializeSingletons;
 begin
-  if Assigned(FCoverageOptions) then
-    InitializeCoverageIfEnabled(FCoverageOptions);
+  if Assigned(FCoverageOptions) and CoverageRequested then
+  begin
+    TGocciaCoverageTracker.Initialize;
+    TGocciaCoverageTracker.Instance.Enabled := True;
+  end;
   if Assigned(FProfilerOptions) then
     InitializeProfilerIfEnabled(FProfilerOptions);
 end;
@@ -1672,6 +1708,108 @@ end;
 function TGocciaCLIApplication.MultifileEnabled: Boolean;
 begin
   Result := Assigned(FMultifile) and FMultifile.Present;
+end;
+
+procedure TGocciaCLIApplication.AddPerFileInputs(const AInputs: TStrings);
+begin
+end;
+
+function TGocciaCLIApplication.FileRunMakesMoreEngines: Boolean;
+begin
+  Result := False;
+end;
+
+procedure TGocciaCLIApplication.AddOptionInputs(const AInputs: TStrings;
+  const AOption: TOptionBase);
+var
+  Entries: TConfigEntryArray;
+  I: Integer;
+  Path: string;
+begin
+  if not AOption.Present then
+    Exit;
+  if AOption.FromCommandLine then
+  begin
+    if AOption is TRepeatableOption then
+      for I := 0 to TRepeatableOption(AOption).Values.Count - 1 do
+        AInputs.Add(AOption.LongName + '=' +
+          TRepeatableOption(AOption).Values[I])
+    else if AOption is TStringOption then
+      AInputs.Add(AOption.LongName + '=' + TStringOption(AOption).Value);
+    Exit;
+  end;
+  Entries := ConfigNamedEntries(AOption);
+  for I := 0 to High(Entries) do
+  begin
+    if IsAbsoluteFilePath(Entries[I].Value) then
+      Path := ExpandHostFileName(Entries[I].Value)
+    else
+      Path := ExpandHostFileName(IncludeTrailingPathDelimiter(
+        ExtractFileDir(Entries[I].SourcePath)) + Entries[I].Value);
+    AInputs.Add(AOption.LongName + '=' + Path);
+  end;
+end;
+
+procedure TGocciaCLIApplication.AddEngineOptionInputs(const AInputs: TStrings);
+begin
+  { an import map is read against the working directory wherever it is named
+    (ConfigureModuleResolver) }
+  if FEngineOptions.ImportMap.Present then
+    AInputs.Add(FEngineOptions.ImportMap.LongName + '=' +
+      FEngineOptions.ImportMap.Value);
+  AddOptionInputs(AInputs, FEngineOptions.ModuleManifests);
+  AddRootConfigManifestInputs(AInputs);
+end;
+
+procedure TGocciaCLIApplication.AddRootConfigManifestInputs(
+  const AInputs: TStrings);
+var
+  I: Integer;
+  Path: string;
+begin
+  for I := 0 to High(FRootConfigEntries) do
+    if (FRootConfigEntries[I].Key = FEngineOptions.ModuleManifests.LongName) and
+       (FRootConfigEntries[I].Kind = cvkString) and
+       (FRootConfigEntries[I].Value <> '') then
+    begin
+      if IsAbsoluteFilePath(FRootConfigEntries[I].Value) then
+        Path := ExpandHostFileName(FRootConfigEntries[I].Value)
+      else
+        Path := ExpandHostFileName(IncludeTrailingPathDelimiter(ExtractFileDir(
+          FRootConfigEntries[I].SourcePath)) + FRootConfigEntries[I].Value);
+      AInputs.Add(FEngineOptions.ModuleManifests.LongName + '=' + Path);
+    end;
+end;
+
+procedure TGocciaCLIApplication.RefuseRereadPipeInputs(const APaths: TStrings);
+var
+  Inputs: TStringList;
+  ManyFiles: Boolean;
+  I: Integer;
+  InputPath: string;
+begin
+  ManyFiles := (APaths.Count > 1) or MultifileEnabled;
+  for I := 0 to APaths.Count - 1 do
+    if HostDirectoryExists(APaths[I]) then
+      ManyFiles := True;
+  if not ManyFiles and not FileRunMakesMoreEngines then
+    Exit;
+  Inputs := TStringList.Create;
+  try
+    AddPerFileInputs(Inputs);
+    for I := 0 to Inputs.Count - 1 do
+    begin
+      InputPath := Inputs.ValueFromIndex[I];
+      if HostFileExists(InputPath) and
+         not HostPathNamesRegularFile(InputPath) then
+        raise TCLIUsageError.CreateFmt(
+          '--%s: "%s" is not a regular file, which can be read only once, ' +
+          'and this run can make more than one engine, each reading it',
+          [Inputs.Names[I], ShownPath(InputPath)]);
+    end;
+  finally
+    Inputs.Free;
+  end;
 end;
 
 function TGocciaCLIApplication.SourceRegistry: TGocciaSourceRegistry;
@@ -1710,6 +1848,18 @@ var
   FullSource: TStringList;
   Sections: TObjectList<TStringList>;
   Section: TStringList;
+
+  { A pipe cannot be read a second time: its text is registered under its
+    name, and the registry owns it. }
+  procedure HoldPipeSource;
+  begin
+    if not HostPathNamesRegularFile(FileName) then
+    begin
+      SourceRegistry.Register(FileName, FullSource);
+      FullSource := nil;
+    end;
+  end;
+
 begin
   Result := TStringList.Create;
   try
@@ -1754,6 +1904,7 @@ begin
         // incorrectly fall through to the pass-through branch.
         if not ContainsMultifileSeparator(FullSource) then
         begin
+          HoldPipeSource;
           Result.Add(FileName);
           Continue;
         end;
@@ -1765,6 +1916,7 @@ begin
         // matches pre-fix behaviour for that edge case.
         if Sections.Count = 0 then
         begin
+          HoldPipeSource;
           Result.Add(FileName);
           Continue;
         end;
@@ -1873,6 +2025,7 @@ begin
     begin
       Candidate := IncludeTrailingPathDelimiter(Expanded) +
         CONFIG_FILE_BASE_NAME + CONFIG_FILE_EXTENSIONS[E];
+      { a pipe too: its text is read once and held (RootConfigText) }
       if FileExists(Candidate) then
         Exit(Candidate);
     end;
@@ -1890,7 +2043,7 @@ end;
 procedure TGocciaCLIApplication.Execute;
 var
   Paths: TStringList;
-  ConfigPath, ConfigStartDir: string;
+  ConfigPath, ConfigStartDir, WorkingDirectoryRefusal: string;
   RootConfigEntries: TConfigEntryArray;
   I: Integer;
 
@@ -1912,6 +2065,7 @@ begin
 
   FJobs := TIntegerOption.Create('jobs', 'Number of parallel worker threads');
   FJobs.ShortName := 'j';
+  FJobs.AllowAttachedShortValue := True;
 
   FLog := TStringOption.Create('log', 'Write console output to a log file');
   FAuditLog := TStringOption.Create('audit-log',
@@ -1925,6 +2079,7 @@ begin
 
   FConfig := TStringOption.Create('config',
     'Path to a config file or a directory containing one (skips auto-discovery)');
+  FConfig.NamesHostPath := True;
 
   CreateTrustOptions;
 
@@ -1946,13 +2101,22 @@ begin
   FAllOptions := ConcatOptions([FAllOptions, TrustOptions]);
 
   { Parse CLI first so we know the entry file. }
-  Paths := ParseCommandLine(FAllOptions);
+  Paths := ParseCommandLine(FAllOptions, True);
   try
     if FHelp.Present then
     begin
       Write(BuildHelpText);
       Exit;
     end;
+
+    { A file name is the UTF-8 of its text (ADR 0340). A working directory
+      whose name is not UTF-8 has no text: a path relative to it, a config
+      found from it and a scope given as `.` would each name the directory
+      whose name has U+FFFD in place of those bytes, so the run ends here,
+      after --help and before the first relative path is resolved. }
+    WorkingDirectoryRefusal := HostWorkingDirectoryRefusal;
+    if WorkingDirectoryRefusal <> '' then
+      raise TCLIUsageError.Create(WorkingDirectoryRefusal);
 
     { --trust, --untrust, and --list-trusted manage the trust store and run
       nothing, so they come before the no-argument rule. }
@@ -2024,7 +2188,17 @@ begin
        ShouldApplyRootConfig(Paths, ConfigPath, FConfig.Present) then
     begin
       FRootConfigPath := ConfigPath;
-      RootConfigEntries := ParseConfigFile(ConfigPath);
+      FRootConfigKey := TrustKeyForPath(ConfigPath);
+      { a pipe can be read once: its text is held for the engines' virtual
+        modules (RootConfigText) }
+      FRootConfigHeld := not HostPathNamesRegularFile(ConfigPath);
+      if FRootConfigHeld then
+      begin
+        FRootConfigText := ReadUTF8FileText(ConfigPath);
+        RootConfigEntries := ParseConfigText(ConfigPath, FRootConfigText);
+      end
+      else
+        RootConfigEntries := ParseConfigFile(ConfigPath);
       FRootConfigEntries := RootConfigEntries;
       { unsafe-* keys are RequiresTrust and skipped here: they reach an
         engine through the governing config's trust verdict. }
@@ -2034,7 +2208,10 @@ begin
       ReadConfigPermissionRequest(RootConfigEntries, ConfigPath);
     end
     else
+    begin
       FRootConfigPath := '';
+      FRootConfigKey := '';
+    end;
     { the root --hide-paths shows files relative to: the root config's
       directory, else the working directory (ADR 0225). Whether a file's paths
       are hidden resolves per file (ADR 0229); the main thread's messages,
@@ -2061,6 +2238,7 @@ begin
 
     Validate;
     ValidateOutputPaths;
+    RefuseRereadPipeInputs(Paths);
 
     if FLog.Present then
       OpenLogFile;

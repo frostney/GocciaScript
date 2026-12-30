@@ -42,6 +42,7 @@ const
   SSuggestOpenParenExpression = 'Add ''('' before the expression';
   SSuggestOpenParenGetterParameterList = 'Add ''('' to start the getter parameter list';
   SSuggestOpenParenSetterParameterList = 'Add ''('' to start the setter parameter list';
+  SSuggestRemoveAccessorTypeParameters = 'Remove the type parameters: a getter or setter takes none';
   SSuggestOpenParenMethodParameterList = 'Add ''('' to start the method parameter list';
   SSuggestOpenParenCatchClause = 'Add ''('' to start the catch clause';
   SSuggestOpenParenSwitchExpression = 'Add ''('' before the switch expression';
@@ -58,6 +59,7 @@ const
   SSuggestOpenBraceNamespaceBody = 'Add ''{'' to start the body (e.g., declare namespace Shapes { ... })';
   SSuggestOpenBraceModuleBody = 'Add ''{'' to start the body (e.g., declare module Shapes { ... })';
   SSuggestOpenBraceImportList = 'Add ''{'' to start the import list';
+  SSuggestTypeOnlySideEffectImport = 'A type-only import loads nothing: drop ''type'' to load the module for its effects, or name what it imports';
   SSuggestOpenBraceExportOrDeclaration = 'Add ''{'' or a declaration after export';
   SSuggestOpenBraceSwitchBody = 'Add ''{'' to start the switch body';
   SSuggestAddWhileAfterDo = 'Add ''while (condition)'' after the do block';
@@ -103,6 +105,7 @@ const
   SSuggestAwaitInAsyncBody = 'Await the value in the body of an async function';
   SSuggestValidAssignmentTarget = 'Only variables and properties can be assigned to';
   SSuggestValidIncrementTarget = 'Only variables and properties can be incremented or decremented (e.g., x++ or obj.x--)';
+  SSuggestParenthesizeUpdate = 'Wrap the update in parentheses to use its result, e.g. (x++).toString()';
 
   // Enums
   SSuggestEnumName = 'Enums require a name: enum MyEnum { ... }';
@@ -116,8 +119,11 @@ const
   SSuggestClassMemberSyntax = 'Class members can be methods, properties, or accessors. Type modifiers (public, private, readonly) are supported as comments';
   SSuggestClassMemberExpectedSyntax = 'Class members can be: methods name() {}, properties name = value, or typed declarations name: Type;';
   SSuggestDecoratorsOnlyClasses = 'Decorators can only be applied to class declarations, class expressions, or class elements';
+  SSuggestDecoratorParenthesized = 'Wrap any other expression in parentheses: @(expression)';
   SSuggestDecoratorsOneSideOfExport = 'Put all of the class''s decorators either before "export" or after it';
   SSuggestStaticBlockNoDecorators = 'Remove the decorator — static blocks cannot be decorated';
+  SSuggestLeftShiftBeforeClassBody = 'Put a space between the two ''<'', or break the line after the type arguments: before a ''{'' or ''implements'' on their line, ''<<'' is a shift';
+  SSuggestIndexSignatureNoDecorators = 'Remove the decorator: an index signature is erased with the class''s types, so its code would never run';
   SSuggestGetterNoParameters = 'Getters must have no parameters — remove the parameters';
   SSuggestSetterOneParameter = 'Setters take exactly one parameter: set name(value) { ... }';
   SSuggestProvideSetterParameterName = 'Provide a name for the setter parameter';
@@ -138,10 +144,36 @@ const
   SSuggestMatchTypeBrackets = 'Match each opening and closing bracket in the type syntax';
   SSuggestCallAfterType = 'A type takes no call: end the statement before the ''('', or parenthesize an assertion to call its value: (x as T)(y)';
   SSuggestStatementAfterType = 'The type ends here: add a '';'' before the statement that follows it';
+  SSuggestMemberAfterType = 'The type ends here: add a '';'' before the member, declaration or statement that follows it';
+  SSuggestStaticBeforeAccessor = 'Write ''static'' before ''accessor'': static accessor x = 1';
+  SSuggestAccessorOnlyOnField = 'Remove ''accessor'': a getter or setter is an accessor already';
   SSuggestTypeSyntaxOperator = 'Types are joined with ''|'', ''&'', ''extends'' or a type argument list — two type names cannot sit side by side';
+  SSuggestNotTypeSyntax = 'A type holds no expression or statement, so this would be erased with it and never run: end the type before it, or write the code outside the type';
+  SSuggestCodeAfterType = 'The type ends here, and what follows would be erased with it: end the statement after the type, or write the code outside it';
+  SSuggestTypeOperandExpected = 'Write a type here';
+  SSuggestEmptyTypeParameterList = 'Name a type parameter between "<" and ">", or remove the empty "<>"';
+  SSuggestModifierOnThisParameter = 'Remove the modifier: a "this" parameter only declares the type of "this"';
+  SSuggestInitializerInType = 'A property in a type takes no initializer, so its code would never run: write the value in a class or an object';
+  SSuggestAccessorBodyInType = 'An accessor in an object type has no body: end its signature with '';'' and write the body in a class or an object';
+  SSuggestJSDocType = 'JSDoc types such as *, ?T and function(T) are only valid in documentation comments: write any, T | null or (a: T) => R';
+  SSuggestDecoratorInType = 'A parameter of a function type takes no decorator, so its code would never run';
+  SSuggestAmbientInitializer = 'An initializer in an ambient declaration is erased with it, so it can only be a string, a number, a bigint, a boolean or an enum member (E.A): write the value in a declaration that runs';
+  SSuggestAmbientImplementation = 'An ambient declaration has no body, so its code would never run: end the signature with '';'' and write the body in a declaration without ''declare''';
+  SSuggestAmbientEnumValue = 'An ambient enum is erased, so a member''s value can only be a constant: numbers, strings, other members and the arithmetic and bitwise operators between them; write the value in an enum without ''declare''';
+  SSuggestComputedNameInDeclaration = 'A declaration that is erased whole runs no code, so a computed name in it can only be a literal or a name and its members, such as [Symbol.iterator]: compute the key in code that runs';
+  SSuggestAmbientParameterDefault = 'An ambient declaration has no body, so a parameter''s default would never run: drop it, or mark the parameter optional with ''?''';
+  SSuggestAmbientClassMember = 'An ambient class holds properties, methods, accessors and index signatures without bodies: write code in a class without ''declare''';
+  SSuggestPrivateNameInType = 'A type names a member by its public name only, `typeof this.#a` included: write the private member''s type out, or name a public member';
+  SSuggestExpressionInType = 'A computed property name or a default in a type holds one whole expression, which TypeScript would refuse unfinished: finish the expression, or remove it';
+  SSuggestOperatorAfterType = 'An annotation holds only a type: move the computation out of it';
   SSuggestGenericFunctionTypeNesting = 'Name an inner type with a type alias, so that fewer ''<<'' nest at the start of one type argument list';
   SSuggestDefiniteAssignmentNoInitializer = 'Remove the ''!'' — a declaration with an initializer is already assigned';
   SSuggestDefiniteAssignmentNotOnConst = 'Remove the ''!'' — a const is always assigned at its declaration';
+  SSuggestDefiniteAssignmentInstanceField = 'Remove the ''!'' — only an instance field that is neither abstract nor declare can carry it (e.g., x!: number)';
+  SSuggestDeclareFieldOnly = 'Use ''declare'' only on a field (e.g., declare x: number;); remove it from methods, accessors and private names';
+  SSuggestDeclareFieldNoInitializer = 'Remove the initializer, or the ''declare'': a declare field defines nothing, so its value would never be set';
+  SSuggestDeclareFieldNoDecorators = 'Remove the decorators, or the ''declare'': a declare field defines nothing for them to decorate';
+  SSuggestDeclareFieldComputedName = 'Name a declare field with a literal or a dotted name (e.g., declare [Symbol.iterator]: () => Iterator<T>): its name is never evaluated';
 
   // Imports and exports
   SSuggestImportMetaSyntax = 'Use import.meta to access module metadata (e.g., import.meta.url)';
@@ -150,6 +182,7 @@ const
   SSuggestStringImportAs = 'Use: import { "name" as localName } from "module"';
   SSuggestImportReservedWordAs = 'Rename it with "as": import { name as localName } from "module"';
   SSuggestStringExportAs = 'Use: export { localName as "export-name" }';
+  SSuggestExportNameSurrogatePair = 'A surrogate (U+D800 to U+DFFF) in an export name needs the other half of its pair, e.g., "\ud83d\ude00"';
   SSuggestDestructuringExportDeclareFirst = 'Declare first, then export: const x = ...; export { x };';
 
   // Destructuring
@@ -157,6 +190,7 @@ const
   SSuggestDestructuringArrayOrObject = 'Use array destructuring [a, b] or object destructuring { x, y }';
   SSuggestDestructuringInvalidTarget = 'Destructuring targets must be variables or properties, not expressions';
   SSuggestDestructuringRestLast = 'Nothing may follow a rest element or rest property: remove what comes after it';
+  SSuggestRestElementDefault = 'A rest element or rest property takes what is left and has no default: remove the "= value"';
   SSuggestObjectPatternPropertyName = 'Use: { name }, { name: alias }, or { name = default }';
 
   // Control flow
@@ -456,7 +490,12 @@ const
   // Capability denials (ADR 0122). %s is the canonical host path; the
   // second %s the directory a grant would name.
   SSuggestReadNotGranted = 'the read capability does not cover %s; grant it with --allow-read=%s, or "allow-read" in the "permissions" block of goccia.json';
-  SSuggestReadComputed = 'a computed import() specifier is not part of the module graph, so %s needs a read grant: --allow-read=%s, or "allow-read" in the "permissions" block of goccia.json';
+  // The two for a host that named no project, so a Pascal one: every command-line program names it.
+  SSuggestReadNoProject = 'the host named no project directory, so nothing covers %0:s; set the engine''s ProjectRoot to the ' +
+    'directory a script''s literal imports may read, or grant gcRead for %1:s in its Capabilities';
+  SSuggestReadComputedNoProject = 'the specifier of a computed import() or of ShadowRealm importValue() is not part of the module graph, so %s needs a read grant: ' +
+    'allow gcRead for %s in the engine''s Capabilities';
+  SSuggestReadComputed = 'the specifier of a computed import() or of ShadowRealm importValue() is not part of the module graph, so %s needs a read grant: --allow-read=%s, or "allow-read" in the "permissions" block of goccia.json';
   SSuggestReadDenied = 'a read deny (--deny-read or "deny-read" in goccia.json) covers %s';
   SSuggestReadUnresolved = 'the real path of %s has no text form in this process, or the host could not resolve it, ' +
     'so no read scope can describe it and no grant allows it';

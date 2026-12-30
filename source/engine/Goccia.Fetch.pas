@@ -1,12 +1,12 @@
 unit Goccia.Fetch;
 { fetch() (docs/built-ins-fetch.md): the host side of prelude/fetch.js's fetch. fetchCheck judges a URL's
   host by the engine's net capability before anything else, synchronously; fetchStart hands the request to a worker
-  thread, which performs it with HTTPClient (the shared network client), checking the net capability on every hop,
+  thread, which performs it with HTTPClient (lwpt's httpclient package), checking the net capability on every hop,
   before the name is looked up and again against the address it resolved to; the event loop (Goccia.HostAPI) settles
   each finished request through the prelude's settle function.
 
   A run's requests belong to its engine: FetchDone detaches the ones still running, whose answers are dropped. At
-  most 16 requests of a thread are in flight at once, each on its own worker; the ones past that wait their turn, in
+  most 16 requests of an engine are in flight at once, each on its own worker; the ones past that wait their turn, in
   the order they were made, with no thread of their own, and start as workers finish. A waiting request is the
   engine's as a running one is: its storage counts against the memory limit, its signal's deadline runs from the
   call, the run waits for it, and an abort or an aborted run drops it before it starts. A running request that is
@@ -18,7 +18,11 @@ unit Goccia.Fetch;
   comes through the request's exchange, its IGocciaFetchResponder, from any thread, and joins the workers' finished
   requests, so it settles at the next pump as theirs do. A transport's request holds its slot until it leaves the
   pending set: settled, aborted or discarded. FetchOverNetwork performs a request as a worker does, for a transport
-  that forwards it. }
+  that forwards it.
+
+  An engine with a fetch handler (Goccia.FetchHandler, ADR 0411) has a function of its own answer in the same way. That
+  function may need the engine's timers and promise callbacks to answer, so its requests are no work outside the engine:
+  the event loop never stands still for them (FetchWaitsOutside). }
 {$mode delphiunicode}{$H+}
 {$I Goccia.Checks.inc}
 {$MINFPCONSTPREC 64}
@@ -27,7 +31,7 @@ unit Goccia.Fetch;
 interface
 
 uses
-  Goccia.Capabilities, Goccia.Core, Goccia.FetchTransport, HTTPTypes, NetworkCancellation;
+  Goccia.Capabilities, Goccia.Core, Goccia.FetchTransport, HTTPClient.Cancellation, HTTPClient.Types;
 
 { the engine's net capability set, response-body ceiling (0: the default) and fetch transport (nil: none, every
   request goes to the network), before its host is installed }
@@ -37,6 +41,13 @@ procedure SetFetchPolicy(const Caps: TGocciaCapabilities; MaxResponseBytes: Inte
 procedure DefineFetchNatives(N: TValue);
 { whether a request of this engine is in flight }
 function FetchPending: Boolean;
+{ waits for the threads of requests that were in flight when their engine was freed: each stops at its next step on the
+  network, which a name lookup is not. Any thread may call it }
+procedure JoinLeftFetches;
+{ whether one of them waits for something outside the engine, as all do but those a fetch handler answers }
+function FetchWaitsOutside(Since: Integer = 0 { FetchMark: only those that started since }): Boolean;
+{ whether a request is in flight that a fetch handler answers, or a signal of one that a run dropped is to be aborted }
+function FetchWaitsInside: Boolean;
 { whether a fetch task waits (WHATWG Fetch, queue a fetch task): the response of a request answered without the
   network, a data: URL's, which the event loop delivers before it waits on any host work }
 function FetchTaskPending: Boolean;
@@ -48,8 +59,12 @@ procedure DiscardFetchTasks;
   since and still waiting }
 function FetchTaskMark: Int64;
 procedure DiscardFetchTasksFrom(Mark: Int64);
+{ whether a fetch task queued before Mark still waits }
+function FetchTaskPendingBefore(Mark: Int64): Boolean;
 { the id the next request gets: FetchCancelFrom(FetchMark) later cancels every request started since }
 function FetchMark: Integer;
+{ whether a request that started since Mark is in flight }
+function FetchPendingSince(Mark: Integer): Boolean;
 { the requests started since Mark stop being waited for, as their signals' aborts stop them (fetchCancel): a test
   that timed out leaves no request for the next one to wait on. False when the sink could not record their abandoned
   events (the run then ends) }
@@ -60,6 +75,19 @@ procedure DiscardFetches;
   (whose signals are then observed), for the run's interrupt, or until the tick Until_ (0: none). False when script
   failed or the run ended }
 function FetchPump(Block: Boolean; Until_: QWord = 0): Boolean;
+{ settles every request whose answer is there or whose signal's deadline passed, and waits for nothing. False with an
+  exception pending }
+function FetchSettleReady: Boolean;
+{ whether FetchPump would do something without waiting (a request that finished, a fetch handler to call, one that waits
+  for its turn and has a slot since others were cancelled, a signal deadline that passed); Due is the tick of the next signal deadline of the
+  requests that started since Since (FetchMark; 0: all), High(QWord) for none }
+function FetchReady(out Due: QWord; Since: Integer = 0): Boolean;
+{ while a host that runs pending work in steps waits for every kind of work at once, a request that finishes sets its
+  event E too; nil once it waits no longer }
+procedure FetchAlsoWakes(E: PRTLEvent);
+{ On: the time limit of the call or step that starts a request ends that call alone, and the request goes on after it
+  (a host that runs pending work in steps); off, a request has the time its run has left }
+procedure SetFetchOutlivesCall(On: Boolean);
 { the engine is torn down: its requests in flight are detached, their answers dropped }
 procedure FetchDone;
 { performs ARequest over the network as fetch() does with no transport (the net capability checked on every redirect
@@ -70,8 +98,8 @@ procedure FetchDone;
   conforming server's response meets unchanged. AOnExchange, when given, is told of every hop the request made, with
   its headers, the address it connected to and how long each step took, before AResponder is answered
   (THTTPExchangeEvent).
-  AConnections, when given, are the connections it shares with the caller's other requests (CreateHTTPConnections,
-  HTTPClient); without them it closes its own. Cancelling ACancellation ends it, during a name lookup once
+  AConnections, when given, are the connections it shares with the caller's other requests (THTTPConnectionPool,
+  HTTPClient.Connections); without them it closes its own. Cancelling ACancellation ends it, during a name lookup once
   that returns }
 procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder;
   const AOnExchange: THTTPExchangeEvent = nil; const AConnections: THTTPConnections = nil;
@@ -80,11 +108,11 @@ procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const A
 implementation
 
 uses
-  SysUtils, Classes, Math, HTTPClient, NetworkAddress, ThreadLaunch, Goccia.URL.Parser,
-  Goccia.Builtins,
+  SysUtils, Classes, Math, HTTPClient, HTTPClient.Connections, HTTPClient.NetworkAddress, Goccia.HTTP, Goccia.ThreadLaunch, Goccia.URL.Parser,
+  Goccia.Builtins, Goccia.FetchHandler, {$IFDEF GOCCIA_FAULT_INJECTION}Goccia.FaultInjection, {$ENDIF}
   Goccia.Error.Messages,
-  Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, CriticalSections, TextEncoding,
-  Goccia.ThreadState;
+  Goccia.Error.Suggestions, Goccia.FloatingPoint, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, Goccia.CriticalSections, Goccia.TextEncoding,
+  Goccia.TimingUtils, Goccia.ThreadState;
 
 const
   MAX_FETCH_WORKERS = 16;
@@ -105,8 +133,11 @@ const
   TRANSPORT_INVALID_URL = 'fetch transport answered an invalid URL';
   { the audit reason of a destination a transport refused without saying why }
   TRANSPORT_REFUSED_DESTINATION = 'the fetch transport refused this destination';
-  { the built-in client's wording, so a transport's oversized answer reads as the network's does }
+  { a response body over the ceiling, the network's and a transport's alike }
   RESPONSE_BODY_LIMIT = 'HTTP response body exceeds %d byte limit';
+  REQUEST_TIMED_OUT = 'HTTP request timed out';
+  REQUEST_CANCELLED = 'HTTP request cancelled';
+  REQUEST_WITHOUT_ANSWER = 'fetch failed: the request ended without an answer';
   { an exchange's answer: none yet, taken, or refused for good (cancelled) }
   EXCHANGE_OPEN = 0;
   EXCHANGE_ANSWERED = 1;
@@ -154,6 +185,8 @@ type
   public
     Lock: TRTLCriticalSection;
     Wake: PRTLEvent;
+    { FetchAlsoWakes' event, read and set under Lock }
+    AlsoWakes: PRTLEvent;
     Done: TList;
     { closed when the engine ends; a worker still running then closes its own as it finishes }
     Connections: THTTPConnections;
@@ -161,6 +194,7 @@ type
     Refs: LongInt;
     constructor Create;
     destructor Destroy; override;
+    procedure List(Finished: TObject);
     procedure Release;
   end;
 
@@ -217,6 +251,8 @@ type
     Worker: TFetchWorker;
     { the transport's exchange, with the entry's reference to it (nil: none) }
     Exchange: TFetchExchange;
+    { the exchange is the fetch handler's to answer }
+    Inside: Boolean;
     { the request, kept for its worker until it starts }
     URL, Method: string;
     Headers: THTTPHeaders;
@@ -224,10 +260,10 @@ type
     Redirect: THTTPRedirectMode;
     { the bytes of the entry charged against the memory limit (Charge), until it is removed }
     Bytes: Int64;
-    { GetTickCount64 at which the pump next has the signals observed for the request (0: none): its signal's deadline,
+    { GetTickMilliseconds at which the pump next has the signals observed for the request (0: none): its signal's deadline,
       then for a request still waiting a recheck shortly after }
     Deadline: QWord;
-    { GetTickCount64 at the request's signal deadline (0: none): the socket's timeout when it starts, and for a
+    { GetTickMilliseconds at the request's signal deadline (0: none): the socket's timeout when it starts, and for a
       waiting request the time past which it never starts }
     SignalDeadline: QWord;
     { the fetch() call, which the hop decisions are attributed to }
@@ -255,6 +291,8 @@ threadvar
   RootedGen: Integer;
   { the entries' storage, charged against the memory limit }
   Charge: THeapExternalCharge;
+  { SetFetchOutlivesCall }
+  OutlivesCall: Boolean;
   { the URL fetchCheck last allowed, as the script gave it and normalized: fetchStart, called next for the same
     fetch(), takes the normalized one rather than normalizing the URL again (#2466) }
   CheckedURL, CheckedNormalizedURL: string;
@@ -267,7 +305,7 @@ begin
   InitCriticalSection(Lock);
   Wake := RTLEventCreate;
   Done := TList.Create;
-  Connections := CreateHTTPConnections;
+  Connections := THTTPConnectionPool.Create;
   Refs := 1;
 end;
 
@@ -278,6 +316,13 @@ begin
   RTLEventDestroy(Wake);
   DoneCriticalSection(Lock);
   inherited Destroy;
+end;
+
+{ a finished request listed, under Lock }
+procedure TFetchOwner.List(Finished: TObject);
+begin
+  Done.Add(Finished);
+  if AlsoWakes <> nil then RTLEventSetEvent(AlsoWakes);
 end;
 
 procedure TFetchOwner.Release;
@@ -324,6 +369,14 @@ begin
   end;
 end;
 
+{ a host the net rules allow by name and no request may be sent to }
+procedure RefuseHost(const AHost: string);
+var Refusal: string;
+begin
+  Refusal := HTTPHostRefusal(AHost);
+  if Refusal <> '' then raise EHTTPError.Create(Refusal);
+end;
+
 { the engine's net rules on every hop: before the name is looked up, and again for the address it resolved to; the
   first hop's name was judged by fetchCheck, so only later hops record a name decision }
 function TFetchWorker.CheckDestination(const AMethod, AHost: string; const APort: Integer;
@@ -334,13 +387,18 @@ begin
   if AResolvedAddress = '' then
   begin
     Inc(NameChecks);
-    if NameChecks = 1 then Exit;
+    if NameChecks = 1 then
+    begin
+      if Result then RefuseHost(AHost);
+      Exit;
+    end;
   end;
   N := Length(Hops);
   SetLength(Hops, N + 1);
   Hops[N].Allowed := Result;
   Hops[N].Host := AHost;
   Hops[N].Reason := AReason;
+  if Result and (AResolvedAddress = '') then RefuseHost(AHost);
 end;
 
 { one request over the network with the built-in client: the response, or the network error (and the scope the
@@ -349,21 +407,21 @@ procedure PerformRequest(const AURL, AMethod: string; const AHeaders: THTTPHeade
   ARedirect: THTTPRedirectMode; ATimeoutMs, AMaxBytes: Integer; AHostCheck: THTTPMethodHostCheck;
   AConnections: THTTPConnections; ACancellation: TNetworkCancellation; AOnExchange: THTTPExchangeEvent;
   out AOk: Boolean; out AResponse: THTTPResponse; out AError, AScope: string);
-var Policy: THTTPRequestPolicy;
+var Options: THTTPRequestOptions;
 begin
   AOk := False;
   AResponse := Default(THTTPResponse);
   AError := '';
   AScope := '';
-  Policy := DefaultHTTPPolicy;
-  Policy.MaxResponseBytes := AMaxBytes;
-  Policy.MethodHostCheck := AHostCheck;
-  Policy.RedirectMode := ARedirect;
-  Policy.Connections := AConnections;
-  Policy.Cancellation := ACancellation;
-  Policy.OnExchange := AOnExchange;
   try
-    AResponse := HTTPRequest(AMethod, AURL, AHeaders, ABody, nil, ATimeoutMs, Policy);
+    Options := GocciaHTTPRequestOptions(ATimeoutMs);
+    Options.MaxResponseBodyBytes := AMaxBytes;
+    Options.MethodHostCheck := AHostCheck;
+    Options.RedirectMode := ARedirect;
+    Options.Connections := AConnections;
+    Options.Cancellation := ACancellation;
+    Options.OnExchange := AOnExchange;
+    AResponse := HTTPRequest(AMethod, AURL, ABody, WithGocciaUserAgent(AHeaders), Options);
     AOk := True;
   except
     on E: EHTTPDestinationDenied do
@@ -371,6 +429,9 @@ begin
       AError := E.Message;
       AScope := E.Scope;
     end;
+    on E: EHTTPResponseTooLarge do AError := Format(RESPONSE_BODY_LIMIT, [AMaxBytes]);
+    on E: EHTTPRequestTimeout do AError := REQUEST_TIMED_OUT;
+    on E: EHTTPRequestCancelled do AError := REQUEST_CANCELLED;
     on E: EHTTPError do AError := E.Message;
     on E: Exception do
     begin
@@ -380,27 +441,103 @@ begin
   end;
 end;
 
-procedure TFetchWorker.Execute;
-var O: TFetchOwner;
+var
+  { the workers whose engine was freed before they finished: how many still run, and the last that finished. Under
+    LeftLock }
+  LeftLock: TRTLCriticalSection;
+  LeftRunning: Integer = 0;
+  LastLeft: TFetchWorker = nil;
+
+{ the last step of AWorker, whose engine is gone. It joins and frees the one that did this before it, so one ended thread
+  at most waits for that, and joining the last (JoinLeftFetches) is joining them all }
+procedure LeaveFetch(AWorker: TFetchWorker);
+var Before: TFetchWorker;
 begin
+  { it can wait long for the one that frees it: what it carried goes now }
+  AWorker.URL := '';
+  AWorker.Headers := nil;
+  AWorker.Body := nil;
+  AWorker.Hops := nil;
+  AWorker.Response := Default(THTTPResponse);
+  EnterCriticalSection(LeftLock);
+  Before := LastLeft;
+  LastLeft := AWorker;
+  Dec(LeftRunning);
+  LeaveCriticalSection(LeftLock);
+  {$IFDEF GOCCIA_FAULT_INJECTION}
+  InjectFaultAt('fetch-ending');
+  {$ENDIF}
+  if Before = nil then Exit;
+  JoinThread(Before);
+  Before.Free;
+end;
+
+procedure JoinLeftFetches;
+const POLL_MS = 1;
+var Last: TFetchWorker; Running: Boolean;
+begin
+  repeat
+    Last := nil;
+    EnterCriticalSection(LeftLock);
+    Running := LeftRunning > 0;
+    if not Running then
+    begin
+      Last := LastLeft;
+      LastLeft := nil;
+    end;
+    LeaveCriticalSection(LeftLock);
+    if Running then Sleep(POLL_MS);
+  until not Running;
+  if Last = nil then Exit;
+  JoinThread(Last);
+  Last.Free;
+end;
+
+procedure TFetchWorker.Execute;
+var O: TFetchOwner; Left: Boolean; Started: TGocciaFloatingPointState;
+begin
+  { for the thread's whole life: it may have started with the host's exceptions enabled, and the system's TLS library
+    and resolver, which the request goes through, expect the usual settings }
+  EnterGocciaFloatingPointScope(Started);
   { a fault anywhere in the thread's body, its teardown included, stops the process: escaping Execute it would
     end the thread silently in FatalException (ADR 0201) }
   try
-    PerformRequest(URL, Method, Headers, Body, Redirect, TimeoutMs, MaxBytes, CheckDestination, Owner.Connections,
-      Cancellation, nil, Ok, Response, ErrorMessage, DeniedScope);
+    try
+      {$IFDEF GOCCIA_FAULT_INJECTION}
+      InjectFaultAt('fetch-worker');
+      {$ENDIF}
+      PerformRequest(URL, Method, Headers, Body, Redirect, TimeoutMs, MaxBytes, CheckDestination, Owner.Connections,
+        Cancellation, nil, Ok, Response, ErrorMessage, DeniedScope);
+    except
+      { PerformRequest answers every error, but can run out of memory while it writes the message. The thread goes on, or
+        the fetch would never settle and JoinLeftFetches would wait for ever }
+      on E: Exception do
+      begin
+        if IsEngineFault(E) then AbortOnEngineFault('<fetch>', E);
+        Ok := False;
+        ErrorMessage := REQUEST_WITHOUT_ANSWER;
+      end;
+    end;
     O := Owner;
     EnterCriticalSection(O.Lock);
     try
-      { the engine gone: no one frees the worker but itself. A cancelled request's worker still goes to Done, where
-        the engine frees it and its slot (its entry names it until then) }
+      { the engine gone: the next worker so left frees this one (LeaveFetch). A cancelled request's worker still goes to
+        Done, where the engine frees it and its slot (its entry names it until then) }
       if Cancelled then Response := Default(THTTPResponse);
-      if O.Detached then FreeOnTerminate := True
-      else O.Done.Add(Self);
+      Left := O.Detached;
+      if not Left then O.List(Self);
     finally
       LeaveCriticalSection(O.Lock);
     end;
     RTLEventSetEvent(O.Wake);
     O.Release;
+    if Left then
+    begin
+      {$IFDEF GOCCIA_FAULT_INJECTION}
+      InjectFaultAt('fetch-left');
+      {$ENDIF}
+      LeaveFetch(Self);
+    end;
   except
     on E: Exception do
     begin
@@ -472,7 +609,7 @@ end;
 function IsClientResponseURL(const AURL: string): Boolean;
 begin
   try
-    ParseHTTPURL(AURL);
+    ParseHTTPRequestURL(AURL);
     Result := ParseURL(AURL, True).IsValid;
   except
     on EHTTPError do Result := False;
@@ -508,7 +645,7 @@ begin
   Result := '';
   AScope := '';
   try
-    Parsed := ParseHTTPURL(AURL);
+    Parsed := ParseHTTPRequestURL(AURL);
     if not DestinationVerdict(Caps, AMethod, Parsed.Host, Parsed.Port, '', Reason, MethodDenied) then
     begin
       AScope := HTTPDestinationScope(Parsed);
@@ -585,7 +722,7 @@ begin
       ErrorMessage := AError;
       DeniedScope := AScope;
       Hold;
-      Owner.Done.Add(Self);
+      Owner.List(Self);
       Listed := True;
     end;
   finally
@@ -609,7 +746,7 @@ begin
     if I < 0 then
     begin
       Hold;
-      Owner.Done.Add(Self);
+      Owner.List(Self);
     end;
   finally
     LeaveCriticalSection(Owner.Lock);
@@ -674,6 +811,7 @@ function TNetworkHopCheck.CheckDestination(const AMethod, AHost: string; const A
   const AResolvedAddress: string; out AReason: string; out AMethodDenied: Boolean): Boolean;
 begin
   Result := DestinationVerdict(Caps, AMethod, AHost, APort, AResolvedAddress, AReason, AMethodDenied);
+  if Result and (AResolvedAddress = '') then RefuseHost(AHost);
 end;
 
 procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder;
@@ -685,7 +823,7 @@ begin
   Timeout := ARequest.TimeoutMilliseconds;
   if Timeout > 0 then Timeout := Integer(Min(Int64(Timeout) + FETCH_DEADLINE_SLACK_MS, High(Integer)));
   MaxBytes := ARequest.MaxResponseBytes;
-  if MaxBytes <= 0 then MaxBytes := DEFAULT_MAX_RESPONSE_BODY_BYTES;
+  if MaxBytes <= 0 then MaxBytes := DEFAULT_FETCH_RESPONSE_BYTES;
   Check := TNetworkHopCheck.Create;
   try
     Check.Caps := ARequest.Capabilities;
@@ -705,7 +843,7 @@ begin
   Goccia.Fetch.Caps := Caps;
   Goccia.Fetch.Transport := Transport;
   if MaxResponseBytes > 0 then Goccia.Fetch.MaxResponseBytes := MaxResponseBytes
-  else Goccia.Fetch.MaxResponseBytes := DEFAULT_MAX_RESPONSE_BODY_BYTES;
+  else Goccia.Fetch.MaxResponseBytes := DEFAULT_FETCH_RESPONSE_BYTES;
 end;
 
 function ArgOf(Args: PValue; Argc, I: Integer): TValue; inline;
@@ -756,7 +894,7 @@ begin
       Normalized := CheckedNormalizedURL
     else
       Normalized := NormalizeHTTPRequestURL(URL);
-    Parsed := ParseHTTPURL(Normalized, False);
+    Parsed := ParseHTTPRequestURL(Normalized, False);
   except
     { a host's IDNA polls the run's limits (CheckNativeWork); a refusal leaves the engine's error pending }
     on ENativeWorkStopped do Exit(False);
@@ -871,8 +1009,14 @@ begin
     if Started(Pendings[I]) then Inc(Result);
 end;
 
-{ the waiting request P handed to the engine's transport ATransport, with an exchange for its answer: the time left
-  before the run's deadline or the signal's, whichever is sooner. A request the built-in client would refuse to send
+{ the milliseconds the run's time limit leaves a request that starts now, 0 for no end }
+function RequestTimeLeft: Int64;
+begin
+  if OutlivesCall then Result := 0 else Result := LimitRemainingMs;
+end;
+
+{ the waiting request P handed to the engine's transport ATransport, or without one to its fetch handler, with an
+  exchange for its answer: the time left before the run's deadline or the signal's, whichever is sooner. A request the built-in client would refuse to send
   fails with its error without reaching the transport; a transport that raises cancels the request, which fails with
   that error }
 procedure StartExchange(var P: TPendingFetch; const ATransport: IGocciaFetchTransport);
@@ -883,6 +1027,7 @@ begin
   { the entry's reference }
   X.Hold;
   P.Exchange := X;
+  P.Inside := ATransport = nil;
   Request.Method := P.Method;
   Request.URL := P.URL;
   Request.Headers := P.Headers;
@@ -904,15 +1049,20 @@ begin
     run's ends the run, whose discard cancels the exchange, and the signal's aborts the request when the pump observes
     it }
   if LimitDeadlinePassed then Exit;
-  Timeout := LimitRemainingMs;
+  Timeout := RequestTimeLeft;
   if P.SignalDeadline <> 0 then
   begin
-    Now_ := GetTickCount64;
+    Now_ := GetTickMilliseconds;
     if P.SignalDeadline <= Now_ + 1 then Exit;
     SignalMs := P.SignalDeadline - Now_ - 1;
     if (Timeout <= 0) or (SignalMs < Timeout) then Timeout := SignalMs;
   end;
   Request.TimeoutMilliseconds := Integer(Min(Max(Timeout, 0), High(Integer)));
+  if P.Inside then
+  begin
+    AskHostFetch(P.Id, Request, X);
+    Exit;
+  end;
   try
     ATransport.Fetch(Request, X);
   except
@@ -929,22 +1079,23 @@ end;
   aborts the signal, which rejects the request with the signal's reason (Fetch, "abort fetch"). A socket timeout at
   the same moment must not settle the request first: the pump observes a passed signal deadline before it takes a
   finished worker, but a worker that timed out just before the deadline passed would still be taken, so on a loaded
-  runner the script would catch a TypeError instead. The slack keeps each deadline first. Both are read when the
+  runner the script would catch a TypeError instead. The slack keeps each deadline first, unless the machine's time
+  is set forward on macOS, where the HTTP client reads the wall clock (frostney/lwpt#725). Both are read when the
   request starts: the time it waited for a slot is already off them }
 procedure StartWorker(var P: TPendingFetch);
 var W: TFetchWorker; Timeout, SignalMs: Int64; Now_: QWord; T: IGocciaFetchTransport;
 begin
-  T := Transport;
-  if T <> nil then
+  if HostFetchSet then T := nil else T := Transport;
+  if (T <> nil) or HostFetchSet then
   begin
     StartExchange(P, T);
     Exit;
   end;
-  Timeout := LimitRemainingMs;
+  Timeout := RequestTimeLeft;
   if Timeout > 0 then Timeout := Timeout + FETCH_DEADLINE_SLACK_MS;
   if P.SignalDeadline <> 0 then
   begin
-    Now_ := GetTickCount64;
+    Now_ := GetTickMilliseconds;
     if P.SignalDeadline > Now_ then SignalMs := P.SignalDeadline - Now_ else SignalMs := 0;
     if (Timeout = 0) or (SignalMs + FETCH_DEADLINE_SLACK_MS < Timeout) then
       Timeout := SignalMs + FETCH_DEADLINE_SLACK_MS;
@@ -967,7 +1118,7 @@ begin
   { the worker has its own copies now }
   P.Headers := nil;
   P.Body := nil;
-  { on a host without threads the request runs now, to its end (ThreadLaunch) }
+  { on a host without threads the request runs now, to its end (Goccia.ThreadLaunch) }
   LaunchThread(W);
 end;
 
@@ -994,7 +1145,7 @@ begin
     { read for each request: handing one to a transport takes the time its Fetch takes. The run's deadline is read
       here too, not only from the timer thread's flag, which it sets once it is scheduled }
     if (Interrupt <> 0) or LimitDeadlinePassed then Exit;
-    Now_ := GetTickCount64;
+    Now_ := GetTickMilliseconds;
     if not Started(Pendings[I]) and ((Pendings[I].SignalDeadline = 0) or (Pendings[I].SignalDeadline > Now_)) then
     begin
       StartWorker(Pendings[I]);
@@ -1004,7 +1155,7 @@ begin
 end;
 
 { fetchStart(url, method, headers, redirect, signalTimeoutMs, body): the request's id. It starts on a worker when one
-  of the thread's MAX_FETCH_WORKERS slots is free, and otherwise waits its turn behind the requests made before it.
+  of the engine's MAX_FETCH_WORKERS slots is free, and otherwise waits its turn behind the requests made before it.
   headers is an array of [name, value] pairs; redirect 0 follow, 1 error, 2 manual; signalTimeoutMs the time left on
   the request's AbortSignal.timeout (-1 none); body is a TypedArray (its bytes), a string (sent as UTF-8, an unpaired
   surrogate as U+FFFD) or null/undefined. The request keeps the one copy of the body made here: fetch() passes a view
@@ -1017,7 +1168,7 @@ var URL, Method, Checked: string; S, H, P, E, B: TValue; I, N, Id: Integer; Len,
 begin
   { the signal's time left was read just before this call: its deadline runs from here, before the audit sink, the
     URL's normalization and the reservation take their time }
-  Entered := GetTickCount64;
+  Entered := GetTickMilliseconds;
   if not ToStringV(ArgOf(Args, Argc, 1), S) then Exit(False);
   URL := StrToUnicode(StrOf(S));
   if not ToStringV(ArgOf(Args, Argc, 2), S) then Exit(False);
@@ -1048,7 +1199,7 @@ begin
   { the signal's time left, rounded up to whole milliseconds and held to a range a tick count adds safely; a
     negative value (no signal, or one without a timeout) means none }
   if IsNumber(ArgOf(Args, Argc, 5)) and (NumOf(Args[5]) >= 0) then
-    SignalMs := Ceil64(Min(NumOf(Args[5]), 1.0 * High(Integer)))
+    SignalMs := Trunc(DCeil(Min(NumOf(Args[5]), 1.0 * High(Integer))))
   else
     SignalMs := -1;
   if not AuditDecision(akNetDispatch, True, URL, 'fetch dispatch is allowed') then Exit(False);
@@ -1115,6 +1266,7 @@ begin
   Pendings[N].Id := Id;
   Pendings[N].Worker := nil;
   Pendings[N].Exchange := nil;
+  Pendings[N].Inside := False;
   Pendings[N].URL := URL;
   Pendings[N].Method := Method;
   Pendings[N].Headers := Headers;
@@ -1191,6 +1343,7 @@ begin
   X := Pendings[I].Exchange;
   if X <> nil then
   begin
+    if Pendings[I].Inside then DropFetchQuestion(Pendings[I].Id, True);
     { the transport sees IsCancelled, an answer it gives later is refused, and one it gave is taken off the list:
       the entry leaves the pending set now, and its slot with it }
     X.Cancel;
@@ -1210,7 +1363,7 @@ begin
     RemovePending(I);
     Exit;
   end;
-  if Transport = nil then
+  if (Transport = nil) and not HostFetchSet then
     Result := AuditAbandoned(Pendings[I]);
   if Pendings[I].Worker = nil then
   begin
@@ -1239,6 +1392,8 @@ begin
   Result := True;
   I := PendingIndex(Trunc(NumOf(ArgOf(Args, Argc, 1))));
   if I < 0 then Exit;
+  { the prelude aborts the fetch handler's signal itself, with the script's reason }
+  if Pendings[I].Inside then DropFetchQuestion(Pendings[I].Id, False);
   Result := CancelRequest(I);
 end;
 
@@ -1289,9 +1444,15 @@ begin
   ArraySetLength(ObjOf(FetchTasks), Integer(Keep));
 end;
 
+function FetchTaskPendingBefore(Mark: Int64): Boolean;
+begin
+  Result := FetchTaskPending and (FetchTasksGone < Mark);
+end;
+
 { fetchRegister(settle, pending, tasks): the prelude's settle function, called as settle(id, kind, ...): kind 0 a
   response (status, statusText, [[name, value]...], body ArrayBuffer or null, url, redirected); 1 a rejection (the
-  error); 2 a signal deadline passed (the signals are observed); 3 nothing (a call the run's interrupt ends). tasks:
+  error); 2 a signal deadline passed (the signals are observed); 3 nothing (a call the run's interrupt ends); 4 and 5 are
+  the fetch handler's (Goccia.FetchHandler RunHostFetch). tasks:
   the fetch tasks waiting, an array of functions RunFetchTask takes from the front }
 function Fetch_Register(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
@@ -1303,34 +1464,67 @@ begin
 end;
 
 procedure DefineFetchNatives(N: TValue);
+var First: Boolean;
 begin
-  if FirstInEngine(RootedGen) then
+  First := FirstInEngine(RootedGen);
+  if First then
   begin
     AddRoot(@SettleFn);
     AddRoot(@PendingCompletions);
     AddRoot(@FetchTasks);
+    { (a further realm's natives leave the queue to the first one's fetch) }
+    SettleFn := VUndefined;
+    PendingCompletions := VUndefined;
+    FetchTasks := VUndefined;
+    FetchTasksGone := 0;
   end;
-  SettleFn := VUndefined;
-  PendingCompletions := VUndefined;
-  FetchTasks := VUndefined;
-  FetchTasksGone := 0;
-  if MaxResponseBytes <= 0 then MaxResponseBytes := DEFAULT_MAX_RESPONSE_BODY_BYTES;
+  if MaxResponseBytes <= 0 then MaxResponseBytes := DEFAULT_FETCH_RESPONSE_BYTES;
   PushRoot(N);
   DefineNative(RootAt(TempTop - 1), 'fetchCheck', Fetch_Check, 1);
   DefineNative(RootAt(TempTop - 1), 'fetchStart', Fetch_Start, 5);
   DefineNative(RootAt(TempTop - 1), 'fetchCancel', Fetch_Cancel, 1);
   DefineNative(RootAt(TempTop - 1), 'fetchRegister', Fetch_Register, 3);
+  DefineHostFetchNatives(TempTop - 1, First);
   PopRoots(1);
 end;
 
 { ---------------- settling ---------------- }
 
-function FetchPending: Boolean;
+function FetchPendingSince(Mark: Integer): Boolean;
 var I: Integer;
 begin
   for I := 0 to High(Pendings) do
-    if not Pendings[I].Cancelled then Exit(True);
+    if (Pendings[I].Id >= Mark) and not Pendings[I].Cancelled then Exit(True);
   Result := False;
+end;
+
+function FetchPending: Boolean;
+begin
+  Result := FetchPendingSince(0);
+end;
+
+function FetchWaitsOutside(Since: Integer): Boolean;
+var I, Inside: Integer; Queued: Boolean;
+begin
+  Inside := 0;
+  Queued := False;
+  for I := 0 to High(Pendings) do
+    if Pendings[I].Inside then Inc(Inside)
+    else if (Pendings[I].Id >= Since) and not Pendings[I].Cancelled then
+    begin
+      if Started(Pendings[I]) then Exit(True);
+      Queued := True;
+    end;
+  { a request that has not started waits for the handler's own when those hold every slot }
+  Result := Queued and (Inside < MAX_FETCH_WORKERS);
+end;
+
+function FetchWaitsInside: Boolean;
+var I: Integer;
+begin
+  for I := 0 to High(Pendings) do
+    if Pendings[I].Inside then Exit(True);
+  Result := HostFetchDue;
 end;
 
 function FetchTaskPending: Boolean;
@@ -1389,7 +1583,7 @@ end;
   at its fetch() call }
 function SettleAnswer(AOk: Boolean; const AResponse: THTTPResponse; const AError, AScope: string;
   const AHops: array of THop; const P: TPendingFetch): Boolean;
-var I, Base: Integer; B: PObj; HasBody: Boolean; Len, Need: Int64; E, Pair: TValue; URL: string;
+var I, Base: Integer; B: PObj; HasBody: Boolean; Len, Need, Report: Int64; E, Pair: TValue; URL: string;
 begin
   for I := 0 to High(AHops) do
   begin
@@ -1406,7 +1600,12 @@ begin
     begin
       if AScope <> '' then
       begin
-        if not NewPermissionDenied('net', AScope, '', E) then Exit(False);
+        { a PermissionDenied that does not fit rejects the fetch with the limit's RangeError, as any other error }
+        if not NewPermissionDenied('net', AScope, '', E) then
+        begin
+          E := Pending;
+          Pending := VUndefined;
+        end;
       end
       else
         E := MakeError(TypeErrorProto, AError);
@@ -1418,24 +1617,29 @@ begin
     Len := Length(AResponse.Body);
     URL := AResponse.FinalURL;
     if URL = '' then URL := P.URL;
-    Need := 0;
+    { the URL, the status text and the headers are reserved with or without a body: the URL is as long as the script
+      made it }
+    Need := ValueArrayBytes(Length(AResponse.Headers)) + ObjectCellBytes +
+      StringBytes(Length(AResponse.StatusText)) + StringBytes(Length(URL));
+    for I := 0 to High(AResponse.Headers) do
+      Inc(Need, ValueArrayBytes(2) + ObjectCellBytes +
+        StringBytes(Length(AResponse.Headers[I].Name)) + StringBytes(Length(AResponse.Headers[I].Value)));
     if HasBody then
     begin
       RootShapeFor(RealmArrayBufferProto);
-      Need := BufferBytes(Len) + ValueArrayBytes(Length(AResponse.Headers)) + ObjectCellBytes +
-        StringBytes(Length(AResponse.StatusText)) + StringBytes(Length(URL));
-      for I := 0 to High(AResponse.Headers) do
-        Inc(Need, ValueArrayBytes(2) + ObjectCellBytes +
-          StringBytes(Length(AResponse.Headers[I].Name)) + StringBytes(Length(AResponse.Headers[I].Value)));
-    end;
-    if HasBody and not HeapReserve(Need, Len) then
+      Inc(Need, BufferBytes(Len));
+      Report := Len;
+    end
+    else
+      Report := Need;
+    if not HeapReserve(Need, Report) then
     begin
       { a refusal the script gets, as the promise's rejection: it counts toward the run's end (ADR 0210) }
       NoteReserveRefusal;
       PushRoot(MakeError(RangeErrorProto,
         'Allocation failed: GC heap size exceeds the configured memory limit'));
       { the suggestion every early refusal carries (ThrowMemoryLimit's) }
-      SetErrorHostSuggestion(RootAt(TempTop - 1), SSuggestMemoryLimitExceeded);
+      RefusalError(RootAt(TempTop - 1), SSuggestMemoryLimitExceeded);
       Exit(Settle([MkInt(P.Id), MkInt(1), RootAt(TempTop - 1)]));
     end;
     PushRoot(MkPtr(NewArray(0, Length(AResponse.Headers))));
@@ -1494,8 +1698,55 @@ begin
       Pendings[I].Deadline := Now_ + SIGNAL_RECHECK_MS;
 end;
 
+function AnswersThere: Boolean;
+begin
+  if Owner = nil then Exit(False);
+  EnterCriticalSection(Owner.Lock);
+  Result := Owner.Done.Count > 0;
+  LeaveCriticalSection(Owner.Lock);
+end;
+
+function FetchReady(out Due: QWord; Since: Integer): Boolean;
+var I: Integer;
+begin
+  Due := High(QWord);
+  if Owner = nil then Exit(False);
+  Result := AnswersThere or HostFetchDue or AnyDue(GetTickMilliseconds);
+  for I := 0 to High(Pendings) do
+    if (Pendings[I].Id >= Since) and (Pendings[I].Deadline <> 0) and (Pendings[I].Deadline < Due) then
+      Due := Pendings[I].Deadline;
+  if not Result and (RunningCount < MAX_FETCH_WORKERS) then
+    for I := 0 to High(Pendings) do
+      if not Started(Pendings[I]) then Exit(True);
+end;
+
+function FetchSettleReady: Boolean;
+var Passes: Integer;
+begin
+  { a pump that observes a signal leaves the answers to the next one }
+  for Passes := 0 to Length(Pendings) do
+  begin
+    if not FetchPump(True, GetTickMilliseconds) then Exit(False);
+    if not AnswersThere then Break;
+  end;
+  Result := True;
+end;
+
+procedure FetchAlsoWakes(E: PRTLEvent);
+begin
+  if Owner = nil then Exit;
+  EnterCriticalSection(Owner.Lock);
+  Owner.AlsoWakes := E;
+  LeaveCriticalSection(Owner.Lock);
+end;
+
+procedure SetFetchOutlivesCall(On: Boolean);
+begin
+  OutlivesCall := On;
+end;
+
 function FetchPump(Block: Boolean; Until_: QWord): Boolean;
-var Taken: TList; I, K, Waits: Integer; W: TFetchWorker; X: TFetchExchange; P: TPendingFetch; Now_, Earliest: QWord;
+var Taken: TList; I, K: Integer; W: TFetchWorker; X: TFetchExchange; P: TPendingFetch; Now_, Earliest: QWord;
   Refused: array of THop;
   Settled: Boolean;
   Slice: Cardinal;
@@ -1504,18 +1755,17 @@ begin
   if Owner = nil then Exit;
   { a slot a failed pump left free }
   if not StartWaiting then Exit(False);
+  { the caller runs the promise callbacks that this queues before it waits for the answers }
+  if HostFetchDue then Exit(RunHostFetch(SettleFn));
   if Block then
     while True do
     begin
-      EnterCriticalSection(Owner.Lock);
-      Waits := Owner.Done.Count;
-      LeaveCriticalSection(Owner.Lock);
-      if Waits > 0 then Break;
+      if AnswersThere then Break;
       if not FetchPending then Exit;
       { the run's deadline passed (InterruptPending looks at it where no timer thread sets the interrupt): a call into
         script ends the run }
       if InterruptPending then Exit(Settle([MkInt(-1), MkInt(3)]));
-      Now_ := GetTickCount64;
+      Now_ := GetTickMilliseconds;
       Earliest := 0;
       for I := 0 to High(Pendings) do
         if (Pendings[I].Deadline <> 0) and ((Earliest = 0) or (Pendings[I].Deadline < Earliest)) then
@@ -1538,7 +1788,7 @@ begin
   { a signal whose deadline passed is observed before any answer is delivered: its abort rejects the request with the
     signal's reason and cancels it, so an answer that arrived late (a transport can answer at any moment) does not
     fulfil it first. The answers wait for the next pump }
-  Now_ := GetTickCount64;
+  Now_ := GetTickMilliseconds;
   if AnyDue(Now_) then
   begin
     ObserveDue(Now_);
@@ -1560,7 +1810,7 @@ begin
         where an abort finds them }
       if I > 0 then
       begin
-        Now_ := GetTickCount64;
+        Now_ := GetTickMilliseconds;
         if AnyDue(Now_) then
         begin
           ObserveDue(Now_);
@@ -1677,6 +1927,8 @@ begin
   FetchTasks := VUndefined;
   { the transport goes with its engine: a pooled thread's next engine installs its own }
   Transport := nil;
+  HostFetchDone;
+  OutlivesCall := False;
   { so does a URL fetchCheck kept for a fetch() that never started }
   CheckedURL := '';
   CheckedNormalizedURL := '';
@@ -1687,7 +1939,16 @@ begin
     try
       Owner.Detached := True;
       for I := 0 to High(Pendings) do
-        if Pendings[I].Worker <> nil then Pendings[I].Worker.Cancel
+        if Pendings[I].Worker <> nil then
+        begin
+          Pendings[I].Worker.Cancel;
+          if Owner.Done.IndexOf(Pendings[I].Worker) < 0 then
+          begin
+            EnterCriticalSection(LeftLock);
+            Inc(LeftRunning);
+            LeaveCriticalSection(LeftLock);
+          end;
+        end
         else if Pendings[I].Exchange <> nil then Pendings[I].Exchange.Cancel;
       for I := 0 to Owner.Done.Count - 1 do
         if TObject(Owner.Done[I]) is TFetchExchange then Listed.Add(Owner.Done[I])
@@ -1734,4 +1995,8 @@ end;
 initialization
   {$I Goccia.Fetch.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaFetchThreadvarCleanup);
+  InitCriticalSection(LeftLock);
+finalization
+  { a program that ends with one running leaves it its lock }
+  if LeftRunning = 0 then DoneCriticalSection(LeftLock);
 end.

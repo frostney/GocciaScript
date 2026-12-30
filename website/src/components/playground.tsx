@@ -22,6 +22,7 @@ import {
   SparkleIcon,
   TerminalIcon,
 } from "@/components/icons";
+import { InlineText } from "@/components/inline-text";
 import { useRunShortcut } from "@/components/visitor-system";
 import {
   BrowserEngine,
@@ -56,6 +57,7 @@ import {
   WASM_EXNREF_MIN_BROWSERS,
 } from "@/lib/playground-engine";
 import { loadCode, saveCode } from "@/lib/playground-storage";
+import { readSourceTests, sourceTestLines } from "@/lib/playground-tests";
 import { runtimeTelemetryProperties } from "@/lib/run-telemetry";
 import {
   runnerBinaryKind,
@@ -112,341 +114,6 @@ function matchVendoredVersion(
     if (canonicalVersion(v) === target) return v;
   }
   return null;
-}
-
-type SourceTestCase = {
-  name: string;
-  suite: string | null;
-  status: "only" | "skip" | "todo" | null;
-  assertions: number;
-};
-type SourceTestStatus = SourceTestCase["status"];
-
-function blankOutRange(source: string, start: number, end: number) {
-  let result = "";
-  for (let i = start; i < end; i++) {
-    result += source[i] === "\n" ? "\n" : " ";
-  }
-  return result;
-}
-
-function stripCommentsAndStringLiterals(source: string): string {
-  let stripped = "";
-  let i = 0;
-
-  while (i < source.length) {
-    const char = source[i];
-    const next = source[i + 1];
-
-    if (char === "/" && next === "/") {
-      const start = i;
-      i += 2;
-      while (i < source.length && source[i] !== "\n") i++;
-      stripped += blankOutRange(source, start, i);
-      continue;
-    }
-
-    if (char === "/" && next === "*") {
-      const start = i;
-      i += 2;
-      while (
-        i < source.length &&
-        !(source[i] === "*" && source[i + 1] === "/")
-      ) {
-        i++;
-      }
-      i = Math.min(i + 2, source.length);
-      stripped += blankOutRange(source, start, i);
-      continue;
-    }
-
-    if (char === '"' || char === "'" || char === "`") {
-      const quote = char;
-      const start = i;
-      i++;
-      while (i < source.length) {
-        if (source[i] === "\\") {
-          i += 2;
-          continue;
-        }
-        if (source[i] === quote) {
-          i++;
-          break;
-        }
-        i++;
-      }
-      stripped += blankOutRange(source, start, i);
-      continue;
-    }
-
-    stripped += char;
-    i++;
-  }
-
-  return stripped;
-}
-
-function readStringLiteral(
-  source: string,
-  cursor: number,
-): { value: string; end: number } | null {
-  while (/\s/.test(source[cursor] ?? "")) cursor++;
-  const quote = source[cursor];
-  if (quote !== '"' && quote !== "'" && quote !== "`") return null;
-
-  let value = "";
-  cursor++;
-  while (cursor < source.length) {
-    const char = source[cursor];
-    if (char === "\\") {
-      value += source.slice(cursor, cursor + 2);
-      cursor += 2;
-      continue;
-    }
-    if (char === quote) return { value, end: cursor + 1 };
-    value += char;
-    cursor++;
-  }
-
-  return null;
-}
-
-function findCallEnd(source: string, openParen: number): number {
-  let depth = 0;
-  for (let i = openParen; i < source.length; i++) {
-    const char = source[i];
-    if (char === "(") depth++;
-    if (char === ")") {
-      depth--;
-      if (depth === 0) return i;
-    }
-  }
-  return source.length - 1;
-}
-
-function skipPredicateChains(source: string, cursor: number): number {
-  while (true) {
-    while (/\s/.test(source[cursor] ?? "")) cursor++;
-    const match = source.slice(cursor).match(/^\.(?:runIf|skipIf|each)\s*\(/);
-    if (!match) return cursor;
-    cursor += match[0].length - 1;
-    cursor = findCallEnd(source, cursor) + 1;
-    while (/\s/.test(source[cursor] ?? "")) cursor++;
-    if (source[cursor] === "(") cursor++;
-  }
-}
-
-function countExpectCalls(source: string): number {
-  return (
-    stripCommentsAndStringLiterals(source).match(/\bexpect\s*\(/g)?.length ?? 0
-  );
-}
-
-function findBlockEnd(source: string, bodyStart: number): number {
-  let depth = 0;
-  for (let i = bodyStart; i < source.length; i++) {
-    const char = source[i];
-    if (char === "{") depth++;
-    if (char === "}") {
-      depth--;
-      if (depth === 0) return i;
-    }
-  }
-  return source.length;
-}
-
-function findExpressionEnd(source: string, bodyStart: number): number {
-  let parenDepth = 0;
-  let bracketDepth = 0;
-  let braceDepth = 0;
-  for (let i = bodyStart; i < source.length; i++) {
-    const char = source[i];
-    if (char === "(") parenDepth++;
-    if (char === ")") {
-      if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
-        return Math.max(bodyStart, i - 1);
-      }
-      parenDepth--;
-    }
-    if (char === "[") bracketDepth++;
-    if (char === "]") bracketDepth--;
-    if (char === "{") braceDepth++;
-    if (char === "}") {
-      if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
-        return Math.max(bodyStart, i - 1);
-      }
-      braceDepth--;
-    }
-    if (
-      (char === "," || char === ";") &&
-      parenDepth === 0 &&
-      bracketDepth === 0 &&
-      braceDepth === 0
-    ) {
-      return Math.max(bodyStart, i - 1);
-    }
-  }
-  return source.length - 1;
-}
-
-function findCallbackBody(
-  source: string,
-  cursor: number,
-): { start: number; end: number } | null {
-  let parenDepth = 1;
-  while (cursor < source.length) {
-    const char = source[cursor];
-    const next = source[cursor + 1];
-    if (char === "{") {
-      return { start: cursor, end: findBlockEnd(source, cursor) };
-    }
-    if (char === "=" && next === ">") {
-      cursor += 2;
-      while (/\s/.test(source[cursor] ?? "")) cursor++;
-      if (source[cursor] === "{") {
-        return { start: cursor, end: findBlockEnd(source, cursor) };
-      }
-      return { start: cursor, end: findExpressionEnd(source, cursor) };
-    }
-    if (char === "(") parenDepth++;
-    if (char === ")") {
-      parenDepth--;
-      if (parenDepth === 0) return null;
-    }
-    if (char === ";") return null;
-    cursor++;
-  }
-  return null;
-}
-
-function extractSourceTests(source: string): SourceTestCase[] {
-  const structureSource = stripCommentsAndStringLiterals(source);
-  const tests: SourceTestCase[] = [];
-  const suites: {
-    name: string;
-    bodyStart: number;
-    bodyEnd: number;
-    status: SourceTestStatus;
-  }[] = [];
-  const suiteStart =
-    /\bdescribe(?:\.(?:runIf|skipIf|each)\s*\([^)]*\)|\.(?:only|skip|todo))*\s*\(/g;
-  let suiteMatch = suiteStart.exec(structureSource);
-
-  while (suiteMatch) {
-    const titleStart = skipPredicateChains(
-      structureSource,
-      suiteStart.lastIndex,
-    );
-    const suiteName = readStringLiteral(source, titleStart);
-    const status =
-      (suiteMatch[0].match(/\.(only|skip|todo)\s*\(/)?.[1] as
-        | "only"
-        | "skip"
-        | "todo"
-        | undefined) ?? null;
-    const body = findCallbackBody(structureSource, titleStart);
-    if (suiteName && body) {
-      suites.push({
-        name: suiteName.value,
-        bodyStart: body.start,
-        bodyEnd: body.end,
-        status,
-      });
-    }
-    suiteMatch = suiteStart.exec(structureSource);
-  }
-
-  const testStart =
-    /\b(?:test|it)(?:\.(?:runIf|skipIf|each)\s*\([^)]*\)|\.(?:only|skip|todo))*\s*\(/g;
-  let match = testStart.exec(structureSource);
-  const findSuite = (start: number, end: number) =>
-    suites
-      .filter(
-        (candidate) => start > candidate.bodyStart && end < candidate.bodyEnd,
-      )
-      .sort((a, b) => b.bodyStart - a.bodyStart || a.bodyEnd - b.bodyEnd)[0] ??
-    null;
-
-  while (match) {
-    const titleStart = skipPredicateChains(
-      structureSource,
-      testStart.lastIndex,
-    );
-    const testName = readStringLiteral(source, titleStart);
-    const status =
-      (match[0].match(/\.(only|skip|todo)\s*\(/)?.[1] as
-        | "only"
-        | "skip"
-        | "todo"
-        | undefined) ?? null;
-    const body = findCallbackBody(structureSource, titleStart);
-    if (!testName) {
-      match = testStart.exec(structureSource);
-      continue;
-    }
-
-    if (!body) {
-      if (status === "skip" || status === "todo") {
-        const suite = findSuite(match.index, match.index);
-        tests.push({
-          name: testName.value,
-          suite: suite?.name ?? null,
-          status: status ?? suite?.status ?? null,
-          assertions: 0,
-        });
-      }
-      match = testStart.exec(structureSource);
-      continue;
-    }
-
-    const suite = findSuite(body.start, body.end);
-    tests.push({
-      name: testName.value,
-      suite: suite?.name ?? null,
-      status: status ?? suite?.status ?? null,
-      assertions: countExpectCalls(source.slice(body.start, body.end + 1)),
-    });
-    testStart.lastIndex = body.end + 1;
-    match = testStart.exec(structureSource);
-  }
-
-  return tests;
-}
-
-function testStatusKey(test: Pick<SourceTestCase, "name" | "suite">) {
-  return `${test.suite ?? ""}\u0000${test.name}`;
-}
-
-function failedTestNames(data: {
-  files?: unknown[];
-  results?: unknown[];
-  failedTests?: unknown[];
-}) {
-  const names = new Set<string>();
-  const rows = Array.isArray(data.files)
-    ? data.files
-    : Array.isArray(data.results)
-      ? data.results
-      : [];
-  const addFailedTest = (failed: unknown) => {
-    if (typeof failed !== "string") return;
-    const quoted = failed.match(/Test "([^"]+)"(?: in suite "([^"]+)")?/);
-    names.add(
-      quoted
-        ? testStatusKey({ name: quoted[1], suite: quoted[2] ?? null })
-        : failed,
-    );
-  };
-  if (Array.isArray(data.failedTests)) {
-    for (const failed of data.failedTests) addFailedTest(failed);
-  }
-  for (const row of rows) {
-    if (!row || typeof row !== "object") continue;
-    const failedTests = (row as { failedTests?: unknown }).failedTests;
-    if (!Array.isArray(failedTests)) continue;
-    for (const failed of failedTests) addFailedTest(failed);
-  }
-  return names;
 }
 
 type PlaygroundProps = {
@@ -922,7 +589,7 @@ export function Playground({
             ...headLines,
             {
               kind: "err",
-              text: `Rate limit exceeded — try again in ${retry}s.`,
+              text: `You've hit the rate limit. Try again in ${retry} seconds.`,
             },
           ]);
           return;
@@ -952,40 +619,7 @@ export function Playground({
         });
       }
       if (runner === "test" && typeof data.totalTests === "number") {
-        const failures = failedTestNames(data);
-        const sourceTests = extractSourceTests(code);
-        const statusKeyCounts = new Map<string, number>();
-        const hasOnly = sourceTests.some(
-          (sourceTest) => sourceTest.status === "only",
-        );
-        for (const sourceTest of sourceTests) {
-          const key = testStatusKey(sourceTest);
-          statusKeyCounts.set(key, (statusKeyCounts.get(key) ?? 0) + 1);
-        }
-        for (const sourceTest of sourceTests) {
-          const key = testStatusKey(sourceTest);
-          if ((statusKeyCounts.get(key) ?? 0) > 1) continue;
-          const failed = failures.has(key);
-          const focusedOut = hasOnly && sourceTest.status !== "only";
-          const statusText =
-            sourceTest.status === "skip"
-              ? "SKIP"
-              : sourceTest.status === "todo"
-                ? "TODO"
-                : focusedOut
-                  ? "SKIP"
-                  : failed
-                    ? "FAIL"
-                    : "PASS";
-          lines.push({
-            kind: failed && !focusedOut ? "err" : "log",
-            text: `${statusText} ${
-              sourceTest.suite ? `${sourceTest.suite} > ` : ""
-            }${sourceTest.name}${
-              sourceTest.status === "only" ? " [only]" : ""
-            } (${sourceTest.assertions} assertions)`,
-          });
-        }
+        lines.push(...sourceTestLines(readSourceTests(code), data));
         lines.push({
           kind: data.ok === false || data.failed ? "err" : "log",
           text: `${data.passed ?? 0}/${data.totalTests} tests passed${
@@ -1006,7 +640,7 @@ export function Playground({
         lines.push({ kind: "err", text: data.rawStdout.trimEnd() });
       }
       const runMs = scriptDurationMs(data.timing);
-      const tail = `— exit ${data.exitCode ?? "?"}${
+      const tail = `exit ${data.exitCode ?? "?"}${
         runMs !== undefined ? ` · ${runMs.toFixed(2)}ms` : ""
       }${formatMemorySegments(data.memory)}${cached ? " · (cached)" : ""}`;
       lines.push({ kind: "meta", text: tail });
@@ -1669,7 +1303,9 @@ export function Playground({
                 onMouseLeave={() => setHoveredExampleId(null)}
               >
                 <span>{e.label}</span>
-                <small>{e.desc}</small>
+                <small>
+                  <InlineText>{e.desc}</InlineText>
+                </small>
               </Button>
             ))}
           </div>
@@ -1712,7 +1348,9 @@ export function Playground({
               <TerminalIcon size={14} /> {editorFilename}
               <span className="ml-auto text-[0.7rem]">{lineCount} lines</span>
             </div>
-            <p className="pg-example-desc">{example.desc}</p>
+            <p className="pg-example-desc">
+              <InlineText>{example.desc}</InlineText>
+            </p>
             <div className="pg-editor">
               <pre className="pg-gutter" ref={gutterRef} aria-hidden="true">
                 {gutter}
@@ -1730,7 +1368,7 @@ export function Playground({
                 <textarea
                   ref={taRef}
                   id={editorId}
-                  aria-label={`GocciaScript editor — ${example.label}`}
+                  aria-label={`GocciaScript editor: ${example.label}`}
                   {...editorExit.field}
                   spellCheck={false}
                   value={code}

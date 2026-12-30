@@ -50,7 +50,10 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@86b958be53d6a2e5b7ff8dd1ee0eed8187d0ba12 # tag 3.3.1-b19 (fpc-toolchain#86), ahead of v1
+        uses: frostney/fpc-toolchain@f24fc57953daa209cbef725169c09218bbde337b # tag 3.3.1-b23 (fpc-toolchain#217), ahead of v1
+
+      - name: Set up lwpt
+        uses: ./.github/actions/setup-lwpt
 
       - name: Read test262 pin
         id: test262-pin
@@ -74,7 +77,10 @@ jobs:
           persist-credentials: false
 
       - name: Build the engine, the test runner and the test262 runner
-        run: ./build.pas --prod engine testrunner test262runner
+        run: lwpt build --mode release engine testrunner test262runner
+
+      - name: Build FFI fixture library
+        run: ./fixtures/ffi/build.sh
 
       - name: Run plainly and under stress, and compare
         id: stress

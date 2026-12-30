@@ -3,7 +3,7 @@
 #
 #   DEST/lib/libicuuc.a, libicui18n.a  ICU's common and i18n libraries, built with wasi-sdk's clang
 #   DEST/lib/libicudata.a              ICU's empty built-in data, which sends ICU to its data file
-#   DEST/lib/libgocciaicu.a            scripts/wasm-icu/icu-symbols.c: the table that source/shared/ICU.pas resolves
+#   DEST/lib/libgocciaicu.a            scripts/wasm-icu/icu-symbols.c: the table that source/shared/Goccia.ICU.pas resolves
 #                                      ICU's functions from, and the call that points ICU at its data
 #   DEST/icudt79l.dat                  ICU's data for the locales and services scripts/wasm-icu/data-filter.json keeps,
 #                                      which a host offers the module as /.goccia/icu/icudt79l.dat
@@ -56,7 +56,7 @@ trap 'rm -rf "$work"' EXIT
 jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
 
 fetch() { # url sha256 file
-  curl -fsSL --retry 3 -o "$3" "$1"
+  curl -fsSL --retry 3 --retry-all-errors -o "$3" "$1"
   [ "$(sha256 "$3")" = "$2" ] || {
     echo "::error::$(basename "$3") does not have the pinned SHA-256" >&2
     exit 1

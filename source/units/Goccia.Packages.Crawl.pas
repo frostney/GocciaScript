@@ -6,16 +6,19 @@ unit Goccia.Packages.Crawl;
   Install mode starts from the files the import map's entries name and
   follows what each module says it needs, literally:
 
-  - `import … from "./x"`, `import "./x"`, `export … from "./x"`, and
-    `import("./x")` name modules, which are fetched and followed in turn;
+  - `import … from "./x"`, `import "./x"`, `export … from "./x"`,
+    `import("./x")`, `import.defer("./x")` and `import.source("./x")` name
+    modules, which are fetched and followed in turn;
   - the same with an import attribute (`with`, type json) names a data
     file, fetched but not parsed;
   - `new URL("./x", import.meta.url)` and `import.meta.resolve("./x")` name
     assets such as native libraries, fetched but not parsed.
 
-  Inside a package only relative specifiers are allowed: a bare, absolute,
-  URL, or `github:` specifier is refused (no transitive provider packages),
-  and so is one that leaves the repository or names a `goccia.*` file.
+  In a call or a `new URL`, a template without substitutions names a file as
+  a string does. Inside a package only relative specifiers are allowed: a
+  bare, absolute, URL, or `github:` specifier is refused (no transitive
+  provider packages), and so is one that leaves the repository or names a
+  `goccia.*` file.
   Computed specifiers are not followed; a package that needs a file only a
   computed specifier reaches must name it literally somewhere. Modules are
   tokenized by the engine's own parser, so a specifier inside a string,
@@ -132,10 +135,6 @@ function IsRelativeSpecifier(const ASpecifier: string): Boolean;
 implementation
 
 uses
-  StringIndex,
-  TextEncoding,
-  TextSemantics,
-
   Goccia.Constants.ConstructorNames,
   Goccia.Constants.PropertyNames,
   Goccia.EngineFault,
@@ -145,6 +144,9 @@ uses
   Goccia.Keywords.Reserved,
   Goccia.Packages.Address,
   Goccia.SourcePipeline,
+  Goccia.StringIndex,
+  Goccia.TextEncoding,
+  Goccia.TextSemantics,
   Goccia.Token;
 
 const
@@ -218,6 +220,9 @@ type
       const AType: TGocciaTokenType): Boolean;
     function IsIdentifier(const AIndex: Integer;
       const AName: string): Boolean;
+    function IsKey(const AIndex: Integer; const AName: string): Boolean;
+    function IsLiteralText(const AIndex: Integer): Boolean;
+    function IsPropertyName(const AIndex: Integer): Boolean;
   end;
 
 function TTokenCursor.IsType(const AIndex: Integer;
@@ -233,6 +238,30 @@ begin
   Result := IsType(AIndex, gttIdentifier) and (Tokens[AIndex].Lexeme = AName);
 end;
 
+{ A property's key that is written as a name or as a string. }
+function TTokenCursor.IsKey(const AIndex: Integer;
+  const AName: string): Boolean;
+begin
+  Result := IsIdentifier(AIndex, AName) or
+    (IsType(AIndex, gttString) and (Tokens[AIndex].Lexeme = AName));
+end;
+
+{ A string, or a template without substitutions: its token's lexeme is the
+  text it stands for. }
+function TTokenCursor.IsLiteralText(const AIndex: Integer): Boolean;
+begin
+  Result := IsType(AIndex, gttString) or IsType(AIndex, gttTemplate);
+end;
+
+{ Whether the keyword at AIndex names a property, after `.` or `?.`, as in
+  `o.import("./x.js")` and `o?.export`. Comments and line breaks are no
+  tokens, and a private name such as `#import` is an identifier. }
+function TTokenCursor.IsPropertyName(const AIndex: Integer): Boolean;
+begin
+  Result := IsType(AIndex - 1, gttDot) or
+    IsType(AIndex - 1, gttOptionalChaining);
+end;
+
 procedure AddReference(var AReferences: TGocciaLiteralReferences;
   const ASpecifier: string; const AKind: TGocciaReferenceKind);
 begin
@@ -241,17 +270,164 @@ begin
   AReferences[High(AReferences)].Kind := AKind;
 end;
 
+(* Whether AIndex is the key of a `type: ""` that is a whole entry of an
+  attribute list. The engine reads an empty type as none, so the import loads a
+  module. *)
+function IsEmptyType(const ACursor: TTokenCursor;
+  const AIndex: Integer): Boolean;
+begin
+  Result := ACursor.IsKey(AIndex, KEYWORD_TYPE) and
+    ACursor.IsType(AIndex + 1, gttColon) and
+    ACursor.IsLiteralText(AIndex + 2) and
+    (ACursor.Tokens[AIndex + 2].Lexeme = '') and
+    (ACursor.IsType(AIndex + 3, gttComma) or
+     ACursor.IsType(AIndex + 3, gttRightBrace));
+end;
+
 (* `with { type: "json" }` (or `assert`) at AIndex: True when an attribute
-  list follows the specifier, so the import is of data. *)
+  list whose type is not empty follows the specifier, so the import is of
+  data. *)
 function HasImportAttributes(const ACursor: TTokenCursor;
   const AIndex: Integer): Boolean;
 begin
   Result := (ACursor.IsType(AIndex, gttWith) or
     ACursor.IsIdentifier(AIndex, KEYWORD_ASSERT)) and
     ACursor.IsType(AIndex + 1, gttLeftBrace) and
-    (ACursor.IsIdentifier(AIndex + 2, KEYWORD_TYPE) or
-     (ACursor.IsType(AIndex + 2, gttString) and
-      (ACursor.Tokens[AIndex + 2].Lexeme = KEYWORD_TYPE)));
+    ACursor.IsKey(AIndex + 2, KEYWORD_TYPE) and
+    not IsEmptyType(ACursor, AIndex + 2);
+end;
+
+{ The index past the bracket that closes the one at AIndex, or past the last
+  token when nothing does. The brace that closes a template's substitution is a
+  token of its own, before the part of the template that follows it. }
+function SkipBrackets(const ACursor: TTokenCursor;
+  const AIndex: Integer): Integer;
+var
+  Depth: Integer;
+begin
+  Depth := 0;
+  Result := AIndex;
+  while Result <= High(ACursor.Tokens) do
+  begin
+    case ACursor.Tokens[Result].TokenType of
+      gttLeftParen, gttLeftBrace, gttLeftBracket, gttTemplateHead,
+      gttTemplateMiddle:
+        Inc(Depth);
+      gttRightParen, gttRightBrace, gttRightBracket:
+        Dec(Depth);
+    end;
+    Inc(Result);
+    if Depth = 0 then
+      Exit;
+  end;
+end;
+
+(* Whether an entry that can name an attribute starts at AIndex, after a comma
+  in an attribute list: `type: v`, `type`, `get type() {}`, `[k]: v` or `...o`,
+  or the list ends there. A type argument, as in `f<number, string>()`, starts
+  none of these, unless it is a type named `type` before another comma. *)
+function StartsAttribute(const ACursor: TTokenCursor;
+  const AIndex: Integer): Boolean;
+var
+  Key, Next: Integer;
+begin
+  Key := AIndex;
+  if ACursor.IsIdentifier(Key, KEYWORD_GET) then
+    Inc(Key);
+  if ACursor.IsType(Key, gttLeftBracket) then
+    Next := SkipBrackets(ACursor, Key)
+  else
+    Next := Key + 1;
+  Result := ACursor.IsType(Key, gttSpread) or
+    ACursor.IsType(Key, gttRightBrace) or
+    ((ACursor.IsType(Key, gttLeftBracket) or
+      ACursor.IsKey(Key, KEYWORD_TYPE)) and
+     (ACursor.IsType(Next, gttColon) or ACursor.IsType(Next, gttLeftParen))) or
+    (ACursor.IsIdentifier(Key, KEYWORD_TYPE) and
+     (ACursor.IsType(Next, gttComma) or ACursor.IsType(Next, gttRightBrace)));
+end;
+
+{ The index of the `,` or the closing bracket that ends the property value
+  starting at AIndex in an attribute list, or past the last token when nothing
+  does. After a `<`, or the `<<` of `f<<T>() => T, U>()`, a comma may stand
+  between type arguments, and then ends the value only when an attribute
+  follows it. }
+function FindValueEnd(const ACursor: TTokenCursor;
+  const AIndex: Integer): Integer;
+var
+  HasLess: Boolean;
+begin
+  HasLess := False;
+  Result := AIndex;
+  while Result <= High(ACursor.Tokens) do
+  begin
+    case ACursor.Tokens[Result].TokenType of
+      gttLeftParen, gttLeftBrace, gttLeftBracket, gttTemplateHead,
+      gttTemplateMiddle:
+        begin
+          Result := SkipBrackets(ACursor, Result);
+          Continue;
+        end;
+      gttRightParen, gttRightBrace, gttRightBracket:
+        Exit;
+      gttLess, gttLeftShift:
+        HasLess := True;
+      gttComma:
+        if not HasLess or StartsAttribute(ACursor, Result + 1) then
+          Exit;
+    end;
+    Inc(Result);
+  end;
+end;
+
+(* Whether the attribute list whose `}` is at AIndex is all that an import
+  call's options hold, so that nothing after it can give another list. *)
+function IsWholeOptions(const ACursor: TTokenCursor;
+  const AIndex: Integer): Boolean;
+var
+  Last: Integer;
+begin
+  Last := AIndex + 1;
+  if ACursor.IsType(Last, gttComma) then
+    Inc(Last);
+  Result := ACursor.IsType(Last, gttRightBrace) and
+    (ACursor.IsType(Last + 1, gttComma) or
+     ACursor.IsType(Last + 1, gttRightParen));
+end;
+
+(* Whether AIndex, an import call's second argument, starts with a literal
+  `with` key and a list that names something, `{ with: { type: "json" } }`: the
+  import is then taken to be of data, because `type` is the only attribute the
+  engine accepts. `__proto__: value` sets the list's prototype and names
+  nothing, and neither does `type: ""`, so a list with only those is as empty as
+  `{}`. After a `type: ""`, options that go on after the list are taken to be of
+  data. Options written another way are not read. *)
+function HasImportOptions(const ACursor: TTokenCursor;
+  const AIndex: Integer): Boolean;
+var
+  First: Integer;
+  HasEmptyType: Boolean;
+begin
+  Result := False;
+  if not (ACursor.IsType(AIndex, gttLeftBrace) and
+     (ACursor.IsType(AIndex + 1, gttWith) or
+      ACursor.IsKey(AIndex + 1, KEYWORD_WITH)) and
+     ACursor.IsType(AIndex + 2, gttColon) and
+     ACursor.IsType(AIndex + 3, gttLeftBrace)) then
+    Exit;
+  First := AIndex + 4;
+  HasEmptyType := False;
+  while IsEmptyType(ACursor, First) or
+    (ACursor.IsKey(First, PROP_PROTO) and
+     ACursor.IsType(First + 1, gttColon)) do
+  begin
+    HasEmptyType := HasEmptyType or IsEmptyType(ACursor, First);
+    First := FindValueEnd(ACursor, First + 2);
+    if ACursor.IsType(First, gttComma) then
+      Inc(First);
+  end;
+  Result := not ACursor.IsType(First, gttRightBrace) or
+    (HasEmptyType and not IsWholeOptions(ACursor, First));
 end;
 
 { The index of the `from` that ends the clause starting at AIndex, at brace
@@ -302,6 +478,24 @@ var
       AddReference(Result, Cursor.Tokens[ASpecifierIndex].Lexeme, crkModule);
   end;
 
+  (* The arguments of import(…), import.defer(…) or import.source(…), whose
+    `(` is at AParenIndex: ("./x"), ("./x",) or ("./x", options). *)
+  procedure AddDynamic(const AParenIndex: Integer);
+  var
+    Kind: TGocciaReferenceKind;
+  begin
+    if not (Cursor.IsType(AParenIndex, gttLeftParen) and
+       Cursor.IsLiteralText(AParenIndex + 1) and
+       (Cursor.IsType(AParenIndex + 2, gttRightParen) or
+        Cursor.IsType(AParenIndex + 2, gttComma))) then
+      Exit;
+    Kind := crkModule;
+    if HasImportOptions(Cursor, AParenIndex + 3) and
+       Cursor.IsType(AParenIndex + 2, gttComma) then
+      Kind := crkData;
+    AddReference(Result, Cursor.Tokens[AParenIndex + 1].Lexeme, Kind);
+  end;
+
 begin
   Result := nil;
   Options := TGocciaSourcePipeline.DefaultOptions;
@@ -340,28 +534,16 @@ begin
   I := 0;
   while I <= High(Cursor.Tokens) do
   begin
+    { A property named import, export or new loads nothing. }
+    if Cursor.IsPropertyName(I) then
+    begin
+      Inc(I);
+      Continue;
+    end;
     case Cursor.Tokens[I].TokenType of
       gttImport:
-        if Cursor.IsType(I - 1, gttDot) then
-          { A property named import. }
-        else if Cursor.IsType(I + 1, gttLeftParen) then
-        begin
-          (* import("./x") and import("./x", { with: … }) *)
-          if Cursor.IsType(I + 2, gttString) and
-             (Cursor.IsType(I + 3, gttRightParen) or
-              Cursor.IsType(I + 3, gttComma)) then
-          begin
-            if Cursor.IsType(I + 3, gttComma) and
-               Cursor.IsType(I + 4, gttLeftBrace) and
-               (Cursor.IsType(I + 5, gttWith) or
-                Cursor.IsIdentifier(I + 5, KEYWORD_WITH)) and
-               Cursor.IsType(I + 6, gttColon) and
-               Cursor.IsType(I + 7, gttLeftBrace) then
-              AddReference(Result, Cursor.Tokens[I + 2].Lexeme, crkData)
-            else
-              AddReference(Result, Cursor.Tokens[I + 2].Lexeme, crkModule);
-          end;
-        end
+        if Cursor.IsType(I + 1, gttLeftParen) then
+          AddDynamic(I + 1)
         else if Cursor.IsType(I + 1, gttDot) then
         begin
           { import.meta.resolve("./x") }
@@ -369,9 +551,14 @@ begin
              Cursor.IsType(I + 3, gttDot) and
              Cursor.IsIdentifier(I + 4, PROP_RESOLVE) and
              Cursor.IsType(I + 5, gttLeftParen) and
-             Cursor.IsType(I + 6, gttString) and
-             Cursor.IsType(I + 7, gttRightParen) then
-            AddReference(Result, Cursor.Tokens[I + 6].Lexeme, crkAsset);
+             Cursor.IsLiteralText(I + 6) and
+             (Cursor.IsType(I + 7, gttRightParen) or
+              (Cursor.IsType(I + 7, gttComma) and
+               Cursor.IsType(I + 8, gttRightParen))) then
+            AddReference(Result, Cursor.Tokens[I + 6].Lexeme, crkAsset)
+          else if Cursor.IsIdentifier(I + 2, KEYWORD_DEFER) or
+             Cursor.IsIdentifier(I + 2, KEYWORD_SOURCE) then
+            AddDynamic(I + 3);
         end
         else if Cursor.IsType(I + 1, gttString) then
           AddStatic(I + 1)
@@ -395,7 +582,8 @@ begin
         { new URL("./x", import.meta.url) }
         if Cursor.IsIdentifier(I + 1, CONSTRUCTOR_URL) and
            Cursor.IsType(I + 2, gttLeftParen) and
-           Cursor.IsType(I + 3, gttString) and Cursor.IsType(I + 4, gttComma) and
+           Cursor.IsLiteralText(I + 3) and
+           Cursor.IsType(I + 4, gttComma) and
            Cursor.IsType(I + 5, gttImport) and Cursor.IsType(I + 6, gttDot) and
            Cursor.IsIdentifier(I + 7, KEYWORD_META) and
            Cursor.IsType(I + 8, gttDot) and

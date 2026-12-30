@@ -4,6 +4,13 @@ features: [String.prototype.split]
 ---*/
 
 import { builtText, flatText, TEXT_LENGTH } from "./helpers/built-strings.js";
+import {
+  buildDifferentialCorpus,
+  manyNearMatches,
+  periodicSingle,
+  plainSplit,
+  searchGrowth,
+} from "./helpers/search-cost-fixtures.js";
 
 test("String.prototype.split splits strings", () => {
   const str = "hello world";
@@ -72,6 +79,29 @@ test("String.prototype.split with limits and edge cases", () => {
   expect("a,b,c".split(",", -Infinity)).toEqual([]);
   expect("a,b,c".split(",", 4294967297)).toEqual(["a"]);
   expect("a,b,c".split(",", -4294967295)).toEqual(["a"]);
+});
+
+test("String.prototype.split converts large limits modulo 2^32 (ToUint32)", () => {
+  const cases = [
+    [2 ** 32, 0],
+    [-(2 ** 32), 0],
+    [2 ** 53, 0],
+    [-(2 ** 53), 0],
+    [2 ** 53 + 2, 2],
+    [-(2 ** 53) - 2, 2],
+    [2 ** 63, 0],
+    [-(2 ** 63), 0],
+    [2 ** 63 + 2048, 2],
+    [-(2 ** 63) - 4096, 2],
+    [2 ** 64, 0],
+    [-(2 ** 64), 0],
+    [Infinity, 0],
+    [-Infinity, 0],
+    [NaN, 0],
+  ];
+  for (const [limit, expectedLength] of cases) {
+    expect("a,b".split(",", limit).length).toBe(expectedLength);
+  }
 });
 
 test("String.prototype.split supports regex separators", () => {
@@ -328,4 +358,25 @@ test("String.prototype.split of a built string keeps the unpaired surrogates of 
   expect(parts.length).toBe(41);
   expect(parts[0]).toBe("ab\u{1F600}c\uD800d\uDC00");
   expect(parts[39].charCodeAt(5)).toBe(0xd800);
+});
+
+test("String.prototype.split matches a plain search over generated repetitive strings and lone surrogates", () => {
+  const corpus = buildDifferentialCorpus();
+  for (const [text, sep] of corpus) {
+    expect(text.split(sep)).toEqual(plainSplit(text, sep, undefined));
+    expect(text.split(sep, 2)).toEqual(plainSplit(text, sep, 2));
+    expect(text.split(sep, 0)).toEqual([]);
+  }
+});
+
+describe.runIf(typeof Goccia !== "undefined")("String.prototype.split search cost", () => {
+  const run = (h, p) => h.split(p);
+
+  test("periodic single-character separator stays linear", () => {
+    expect(searchGrowth(periodicSingle, 5000, 50000, run)).toBeLessThan(30);
+  });
+
+  test("a long near match before each match stays linear", () => {
+    expect(searchGrowth(manyNearMatches, 5000, 50000, run)).toBeLessThan(30);
+  });
 });

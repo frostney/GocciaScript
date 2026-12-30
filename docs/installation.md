@@ -7,6 +7,7 @@
 - **One command** — A script installs the runner, the test runner and the prompt on macOS, Linux and Windows; Homebrew works on macOS and Linux
 - **Any version** — The script takes a version and a directory; run it again to upgrade
 - **By hand** — Each release has one archive per system, with every tool in it
+- **For other languages** — A separate archive has the engine as a shared library with a C header
 - **Systems** — macOS and Linux on x64 and arm64, Windows on x64 and x86, and WebAssembly
 
 The commands are on the [Installation page](https://www.gocciascript.dev/installation) and in the [README](../README.md#install).
@@ -40,6 +41,7 @@ To remove GocciaScript, delete the files in that directory whose names start wit
 
 ## What it runs on
 
+<!-- search: platforms, operating systems, processor architecture, deployment -->
 - **macOS** — On Apple silicon and Intel
 - **Linux** — With glibc, 2.29 or later on x64 and 2.17 or later on arm64. The programs do not start on Alpine, which uses musl. HTTPS needs the system's OpenSSL, and `Intl` uses the system's ICU where there is one
 - **Windows** — On x64, and on x86 with a processor that has SSE2: a Pentium 4, an Athlon 64 or later ([ADR 0191](adr/0191-fpc-i386-builds-compute-doubles-in-sse2.md))
@@ -54,6 +56,7 @@ Each [release](https://github.com/frostney/GocciaScript/releases) has an archive
 - `GocciaTest262Runner` and `GocciaFuzzHarness`, which test the engine itself
 - the directories `tests`, `fixtures`, `benchmarks` and `examples`
 - on Windows, the ICU libraries for `Intl`, and their license
+- the licences of GocciaScript and of what it contains
 
 The WebAssembly archive has the same directories, two modules, `GocciaRunner.wasm` and `GocciaTestRunner.wasm`, and the data for `Intl` in `icu`.
 
@@ -99,6 +102,20 @@ xattr -dr com.apple.quarantine gocciascript-0.21.0-macos-arm64
 ```
 
 `curl`, the install script and Homebrew set no mark.
+
+## The shared library
+
+<!-- search: libgoccia, C header, DLL, dylib, so, embed from Rust, C#, Nim -->
+A program in C, or in a language that calls C, uses the engine as a shared library. It has archives of its own, named `libgoccia-<version>-<system>-<processor>`, from 0.24.0 on for macOS, Linux and Windows. They hold:
+
+- `include/goccia.h`, the [header](../source/library/goccia.h), which describes every function
+- `lib`, with the library on macOS and Linux and, on Windows, `goccia.lib` for the linker
+- `bin`, on Windows, with `goccia-1.dll` and the ICU libraries for `Intl`, which stay in one directory
+- the licences of GocciaScript and of what it contains
+
+On macOS and Linux, compile with `-I<directory>/include -L<directory>/lib -lgoccia`. The program needs to find the library when it runs, for example through `-Wl,-rpath,<directory>/lib`.
+
+The number in the library's file name is [the interface's own](contributing/library-interface.md#numbers). It is not GocciaScript's version, and changes when a program has to be compiled again.
 
 ## Build it from source
 

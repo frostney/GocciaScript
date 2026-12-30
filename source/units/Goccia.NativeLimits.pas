@@ -27,15 +27,20 @@ procedure LeaveNativeDataDepth;
   (ENativeWorkStopped). A thread with no VM
   has no run, so there it checks nothing. }
 procedure CheckNativeWork;
+{ CheckNativeWork without a charge: the deadline, a budget another engine
+  spent and a host's abort, for a pass over a whole input or tree that every
+  parse makes, so that the run's instruction count stays what the parse
+  itself charges. }
+procedure CheckNativeLimits;
 function CheckedNativeByteSize(const AElementCount,
   AElementSize: Int64): Int64;
 procedure ReserveNativeBytes(const ABytes: Int64);
 procedure ReleaseNativeBytes(const ABytes: Int64);
-{ StringJoin's gate: before a native join allocates ABytes, for its tables or
+{ Goccia.StringJoin's gate: before a native join allocates ABytes, for its tables or
   its result, raises ENativeMemoryLimit "Invalid string length" for a result
   no string can hold (TOO_LONG_RESULT_BYTES). }
 procedure CheckStringResultBytes(const ABytes: Int64);
-{ StringJoin's charge: reserves ABytes when positive, as ReserveNativeBytes
+{ Goccia.StringJoin's charge: reserves ABytes when positive, as ReserveNativeBytes
   does, with its catchable RangeError when they do not fit, and releases
   -ABytes when negative. }
 procedure ChargeJoinBytes(const ABytes: Int64);
@@ -83,7 +88,7 @@ const
   COMPILE_LIMIT_STEPS = 1024;
 
 threadvar
-  { thread-owned: the embedder's native memory charge, set on the thread before or after its engine exists }
+  { pre-engine: the embedder's native memory charge, set before or after its engine exists }
   NativeBytesHook: TNativeBytesHook;
   { Set by the engine (Goccia.VM) for the life of the thread's VM: what
     CheckNativeWork charges. }
@@ -105,8 +110,8 @@ procedure CheckCompileLimits(var ACountdown: Integer);
 { CheckCompileLimits's look taken now, with no countdown: at a step that
   is costly enough to look at each time (a search of a list as long as the
   source, a class element), and as the step a pass over a whole text or a
-  conversion takes when it belongs to a compile (TextSemantics TTextPassStep,
-  BigInteger TBigIntegerStep, Goccia.RegExp.Compiler TRegExpCompileStep). }
+  conversion takes when it belongs to a compile (Goccia.TextSemantics TTextPassStep,
+  Goccia.BigInteger TBigIntegerStep, Goccia.RegExp.Compiler TRegExpCompileStep). }
 procedure CheckCompileLimitsNow;
 
 { Waits up to ATimeoutMilliseconds for AEvent, set by a thread the caller
@@ -120,10 +125,9 @@ function WaitForNativeEvent(const AEvent: PRTLEvent;
 implementation
 
 uses
-  StringJoin,
-
   Goccia.Error.Messages,
   Goccia.Error.Suggestions,
+  Goccia.StringJoin,
   Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
@@ -174,14 +178,26 @@ begin
   Result := True;
 end;
 
-procedure CheckNativeWork;
+{ the work hook with AUnits units: CheckNativeWork's and CheckNativeLimits'
+  one body }
+procedure PollNativeWork(const AUnits: QWord);
 var
   H: TNativeWorkHook;
 begin
   { one threadvar read, and the call through the local copy }
   H := NativeWorkHook;
-  if Assigned(H) and not H(1) then
+  if Assigned(H) and not H(AUnits) then
     raise ENativeWorkStopped.Create('native work stopped by the run''s limits');
+end;
+
+procedure CheckNativeWork;
+begin
+  PollNativeWork(1);
+end;
+
+procedure CheckNativeLimits;
+begin
+  PollNativeWork(0);
 end;
 
 procedure CheckCompileLimits(var ACountdown: Integer);

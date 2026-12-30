@@ -377,4 +377,17 @@ describe("FFI.struct", () => {
 
     expect(results).toEqual([5, 20, 45, 80]);
   });
+
+  test("a definition's getter may define a union", () => {
+    const Tagged = FFI.struct({
+      get value() { return FFI.union({ whole: "u32", part: "u16" }); },
+      get tag() { return new Set(["u32"]).has("u32") ? "u32" : "u8"; },
+    });
+    const tagged = Tagged.create({ tag: 9 });
+    tagged.value.whole = 7;
+
+    expect(Tagged.size).toBe(8);
+    expect(tagged.value.whole).toBe(7);
+    expect(tagged.tag).toBe(9);
+  });
 });

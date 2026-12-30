@@ -2,8 +2,8 @@
 
 # Packages one target's downloaded build artifact into a release archive, the
 # way the tagged release (ci.yml) and the nightly prerelease (nightly.yml)
-# publish it: the shipped binaries plus tests/, the fixtures/ those tests
-# read, benchmarks/ and examples/ under a single
+# publish it: the shipped binaries and licences plus tests/, the fixtures/
+# those tests read, benchmarks/ and examples/ under a single
 # gocciascript-<label>-<platform>/ directory. A native archive also carries
 # the FFI tests' fixture library built for its target (ci.yml's test job builds
 # it on that target's runner and uploads it as gocciascript-ffi-fixture-<target>),
@@ -142,11 +142,11 @@ if [ "$target" = "wasm32-wasip1" ]; then
   # they run in a WASI host, not as executables.
   mkdir -p "$pkg_dir"
   for module in "${wasm_modules[@]}"; do
-    if [ ! -f "$artifact_dir/$module" ]; then
-      echo "::error::Missing WebAssembly module $module in $artifact_dir"
+    if [ ! -f "$artifact_dir/wasm32-wasip1/$module" ]; then
+      echo "::error::Missing WebAssembly module $module in $artifact_dir/wasm32-wasip1"
       exit 1
     fi
-    cp "$artifact_dir/$module" "$pkg_dir/$module.wasm"
+    cp "$artifact_dir/wasm32-wasip1/$module" "$pkg_dir/$module.wasm"
   done
   # ci.yml's wasm job uploads them from build/wasm-icu (scripts/build-wasm-icu.sh)
   icu_data=("$artifact_dir"/wasm-icu/icudt*l.dat)
@@ -163,6 +163,7 @@ else
   bash "$script_dir/stage-build-artifacts.sh" "$artifact_dir" "$pkg_dir"
 fi
 
+cp LICENSE packaging/THIRD-PARTY-LICENSES.txt "$pkg_dir/"
 cp -R tests/ "$pkg_dir/tests/"
 # The tests import, read and load files from fixtures/ (#2874). Only the files
 # git tracks go in: a library a local fixtures/ffi/build.sh run left there is

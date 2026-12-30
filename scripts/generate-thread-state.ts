@@ -4,14 +4,21 @@
  * a `ThreadStateAdd(Name, SizeOf(Name), 'Unit.Name')` per threadvar, under the conditional directives that hold
  * the declaration. The unit includes it in its initialization section, so Goccia.ThreadState knows every piece of
  * a thread's engine state by address and size: an engine image (Goccia.Clone, ADR 0274) saves and restores exactly
- * these, on every platform, native TLS included (where FPC emits no threadvar tables).
+ * these, and a thread that changes engine (Goccia.EngineSwitch) swaps them, on every platform, native TLS included
+ * (where FPC emits no threadvar tables).
  *
- * A threadvar that belongs to the thread and not to its engine (set before an engine exists, or kept across the
- * thread's engines) is marked in its threadvar section with a comment before its declaration:
+ * A comment before its declaration, in its threadvar section, sorts a threadvar that is not that:
  *
- *   { thread-owned: <why> }
+ *   { pre-engine: <why> }     the engine's, but a host may set it before the engine exists: it moves with its engine
+ *                             and is in no image (ThreadStateAddContext)
+ *   { thread-owned: <why> }   the thread's, whichever engine it runs: nothing saves it (ThreadStateAddOwned)
  *
- * and is listed in the include as a comment only. Threadvars in an include file (`{$I x.inc}`) belong to the unit
+ * and one after the word `threadvar` itself, for every threadvar of that section:
+ *
+ *   threadvar { thread-scratch: <why> }   what a call fills for itself and no later one reads, or puts
+ *                                         back to its resting value, or a hint: nothing saves it (ThreadStateAddScratch)
+ *
+ * Threadvars in an include file (`{$I x.inc}`) belong to the unit
  * that includes it, under the conditions around the include.
  *
  * Usage:
@@ -38,8 +45,16 @@ const SECTION_END = new Set([
 /** what may follow a procedural type's `;` and still belong to the declaration */
 const CALLING = new Set(["cdecl", "stdcall", "register", "pascal", "safecall", "oldfpccall", "mwpascal", "varargs"]);
 
-type Token = { kind: "directive" | "owned" | "string" | "word" | "symbol"; text: string };
-export type ThreadVar = { name: string; conditions: string[]; owned: string | null };
+type Token = { kind: "directive" | "mark" | "string" | "word" | "symbol"; text: string };
+type Mark = "pre-engine" | "thread-owned" | "thread-scratch";
+export type ThreadVar = { name: string; conditions: string[]; mark: Mark | null };
+
+const REGISTER: Record<Mark | "engine", string> = {
+  engine: "ThreadStateAdd",
+  "pre-engine": "ThreadStateAddContext",
+  "thread-owned": "ThreadStateAddOwned",
+  "thread-scratch": "ThreadStateAddScratch",
+};
 
 function tokenize(src: string): Token[] {
   const out: Token[] = [];
@@ -53,8 +68,8 @@ function tokenize(src: string): Token[] {
       const body = src.slice(i + 1, j);
       if (body.startsWith("$")) out.push({ kind: "directive", text: src.slice(i, j + 1) });
       else {
-        const m = /^\s*thread-owned:\s*([\s\S]*?)\s*$/.exec(body);
-        if (m) out.push({ kind: "owned", text: m[1].replace(/\s+/g, " ") });
+        const m = /^\s*(pre-engine|thread-owned|thread-scratch):\s*\S/.exec(body);
+        if (m) out.push({ kind: "mark", text: m[1] });
       }
       i = j + 1;
     } else if (src.startsWith("(*", i)) {
@@ -124,7 +139,8 @@ export function scanUnit(
   // the section state runs through includes as the compiler reads them: an include inside a threadvar section
   // declares threadvars, and one that opens or ends a section leaves it so for the text after it
   let inSection = false;
-  let owned: string | null = null;
+  let mark: Mark | null = null;
+  let scratch = false;
 
   const walk = (tokens: Token[], file: string, depth: number) => {
     if (depth > 16) throw new Error(`${file}: includes nested too deeply`);
@@ -167,7 +183,9 @@ export function scanUnit(
       }
       if (lower === "threadvar") {
         inSection = true;
-        owned = null;
+        mark = null;
+        scratch = tokens[i + 1]?.kind === "mark" && tokens[i + 1].text === "thread-scratch";
+        if (scratch) i++;
         i++;
         continue;
       }
@@ -175,8 +193,10 @@ export function scanUnit(
         i++;
         continue;
       }
-      if (t.kind === "owned") {
-        owned = t.text;
+      if (t.kind === "mark") {
+        if (scratch || t.text === "thread-scratch")
+          throw new Error(`${file}: a thread-scratch mark covers a whole section, right after \`threadvar\``);
+        mark = t.text as Mark;
         i++;
         continue;
       }
@@ -209,8 +229,8 @@ export function scanUnit(
         i++;
         if (tokens[i]?.text === ";") i++;
       }
-      for (const name of names) vars.push({ name, conditions: conditions(), owned });
-      owned = null;
+      for (const name of names) vars.push({ name, conditions: conditions(), mark: scratch ? "thread-scratch" : mark });
+      mark = null;
     }
   };
 
@@ -221,14 +241,13 @@ export function scanUnit(
 
 export function renderInclude(unit: string, vars: ThreadVar[]): string {
   const lines = [
-    `{ generated by scripts/generate-thread-state.ts from ${unit}'s threadvars: do not edit. Each is this thread's`,
-    `  engine state, registered for an engine image (Goccia.ThreadState, ADR 0274); a thread-owned one is listed only }`,
+    `{ generated by scripts/generate-thread-state.ts from ${unit}'s threadvars: do not edit. Goccia.ThreadState says`,
+    `  what each kind is for }`,
   ];
   for (const v of vars) {
     const open = v.conditions.join("");
     const close = "{$ENDIF}".repeat(v.conditions.length);
-    if (v.owned !== null) lines.push(`{ thread-owned: ${unit}.${v.name} }`);
-    else lines.push(`${open}ThreadStateAdd(${v.name}, SizeOf(${v.name}), '${unit}.${v.name}');${close}`);
+    lines.push(`${open}${REGISTER[v.mark ?? "engine"]}(${v.name}, SizeOf(${v.name}), '${unit}.${v.name}');${close}`);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -281,14 +300,12 @@ function plan(): { plans: Plan[]; problems: string[] } {
         continue;
       }
       const include = scanned.unit + SUFFIX;
-      // a unit whose threadvars are all thread-owned registers nothing and needs no include
-      if (scanned.vars.every((v) => v.owned !== null)) continue;
       plans.push({
         unitFile: file,
         unit: scanned.unit,
         include: join(dirname(file), include),
         text: renderInclude(scanned.unit, scanned.vars),
-        registered: scanned.vars.filter((v) => v.owned === null).length,
+        registered: scanned.vars.length,
       });
     }
   }
@@ -309,7 +326,6 @@ function wiringProblems(p: Plan): string[] {
   const src = readFileSync(p.unitFile, "utf8");
   const out: string[] = [];
   const rel = relative(ROOT, p.unitFile);
-  if (p.registered === 0) return out;
   const init = src.search(/^initialization\b/im);
   const inc = src.indexOf(`{$I ${p.unit}${SUFFIX}}`);
   if (inc < 0 || init < 0 || inc < init) out.push(`${rel}: its initialization section must {$I ${p.unit}${SUFFIX}}`);
@@ -325,6 +341,9 @@ threadvar
   X, Y: Integer;
   { thread-owned: the run this thread carries }
   Run: TObject;
+  { pre-engine: the file source,
+    set by the host }
+  Files: Pointer;
 {$IFDEF UNIX}
   H: procedure(P: Pointer); cdecl;
 {$ELSE}
@@ -337,23 +356,30 @@ implementation
 {$I part.inc}
 {$ENDIF}
 var G: Integer;
+threadvar { thread-scratch: a pass's own }
+  S1: Integer;
+  { and its list }
+  S2: array of Byte;
 threadvar Z: array[0..3] of array of Byte;
 initialization
 end.`;
   const part = "threadvar\n  P1: string;\n";
   const vars = "  { thread-owned: kept across engines }\n  Kept: Pointer;\n  Pending: Pointer;\n";
   const r = scanUnit(src, (n) => (n === "part.inc" ? part : n === "vars.inc" ? vars : null));
-  const got = r.vars.map((v) => `${v.name}|${v.conditions.join("")}|${v.owned ?? ""}`);
+  const got = r.vars.map((v) => `${v.name}|${v.conditions.join("")}|${v.mark ?? ""}`);
   const want = [
     "X||",
     "Y||",
-    "Run||the run this thread carries",
+    "Run||thread-owned",
+    "Files||pre-engine",
     "H|{$IFDEF UNIX}|",
     "R|{$IFDEF UNIX}{$ELSE}|",
-    "Kept||kept across engines",
+    "Kept||thread-owned",
     "Pending||",
     "Q||",
     "P1|{$IF DEFINED(FOO)}|",
+    "S1||thread-scratch",
+    "S2||thread-scratch",
     "Z||",
   ];
   if (r.unit !== "A.B" || JSON.stringify(got) !== JSON.stringify(want)) {
@@ -363,6 +389,8 @@ end.`;
   const text = renderInclude("A.B", r.vars);
   if (!text.includes("{$IFDEF UNIX}{$ELSE}ThreadStateAdd(R, SizeOf(R), 'A.B.R');{$ENDIF}"))
     throw new Error(`self-test: render\n${text}`);
+  if (!text.includes("ThreadStateAddOwned(Run, ") || !text.includes("ThreadStateAddScratch(S2, ") || !text.includes("ThreadStateAddContext(Files, "))
+    throw new Error(`self-test: kinds\n${text}`);
   console.log("self-test passed");
 }
 

@@ -103,6 +103,70 @@ describe("template literal type arguments", () => {
   });
 });
 
+describe("mapped types beside and around template literal types", () => {
+  test("a template in the as clause, the key's type or the value's type", () => {
+    expect(identity<{ [K in "a" as `x${K}`]: K }>(1)).toBe(1);
+    expect(identity<{ [K in `x${string}`]: K }>(2)).toBe(2);
+    expect(identity<{ [K in "a"]: `x${K}` }>(3)).toBe(3);
+  });
+
+  test("on a constructor, with and without an argument list", () => {
+    expect(new Box<{ [K in "a" as `x${K}`]: K }>(5).value).toBe(5);
+    expect((new Box<{ [K in "a" as `x${K}`]: K }>).value).toBe(1);
+  });
+
+  test("on a tagged template", () => {
+    const tag = (strings) => strings.raw.join("|");
+
+    expect(tag<{ [K in "a"]: `x${K}` }>`a${1}b`).toBe("a|b");
+  });
+
+  test("beside a template in another type argument", () => {
+    expect(identity<{ [K in "a"]: K }, `x${string}`>(1)).toBe(1);
+    expect(identity<`x${string}`, { [K in "a"]: K }>(2)).toBe(2);
+  });
+
+  test("with the readonly and ? modifiers, signed and unsigned", () => {
+    expect(identity<{ readonly [K in "a"]?: `x${K}` }>(1)).toBe(1);
+    expect(identity<{ +readonly [K in "a"]+?: `x${K}` }>(2)).toBe(2);
+    expect(identity<{ -readonly [K in "a"]-?: `x${K}` }>(3)).toBe(3);
+  });
+
+  test("with a semicolon after the value type, and without a value type", () => {
+    expect(identity<{ [K in "a"]: `x${K}`; }>(1)).toBe(1);
+    // prettier-ignore
+    expect(identity<{
+      [K in "a" as `x${K}`]?
+    }>(2)).toBe(2);
+  });
+
+  test("with a key named like a contextual keyword", () => {
+    expect(identity<{ [as in "a" as `x${as}`]: as }>(1)).toBe(1);
+  });
+
+  test("nested in each other, in another type and in a substitution", () => {
+    expect(identity<{ [K in "a"]: { [J in K as `x${J}`]: J } }>(1)).toBe(1);
+    expect(identity<Array<{ [K in "a" as Uppercase<`x${K}`>]: K }>>(2)).toBe(2);
+    expect(identity<{ [K in "a" as "b" | `x${K}`]: K }["b"]>(3)).toBe(3);
+    expect(identity<`${keyof { [K in "a"]: 1 }}`>(4)).toBe(4);
+  });
+
+  test("after a comparison chain that fails at an expression", () => {
+    const a = 1;
+    const b = 2;
+    const results = [
+      a < `${a + b}` < b < a < b < a < b < a < b < a < b < a < b < a < b < a < b < a < b < a,
+      identity<{ [K in "a" as `x${K}`]: K }>(6),
+    ];
+
+    expect(results).toEqual([false, 6]);
+  });
+
+  test("an object with a member named readonly is still read", () => {
+    expect(identity<{ readonly: `x${string}` }>(1)).toBe(1);
+  });
+});
+
 describe("comparisons with templates and calls", () => {
   const a = 1;
   const b = 2;
@@ -126,6 +190,31 @@ describe("comparisons with templates and calls", () => {
     expect(a < `${/x/.source}` > (c)).toBe(false);
   });
 
+  test("an object type whose computed key holds in is a call's type argument", () => {
+    const box = new Box();
+
+    // TypeScript's parser reads the key as an expression, so the list holds a
+    // type and the call takes it (#3598).
+    // prettier-ignore
+    expect(identity < { [(c in box) + "k"]: `${b}` } > (c)).toBe(c);
+  });
+
+  test("an expression where a mapped type has its value type keeps the comparison reading", () => {
+    const box = new Box();
+
+    // prettier-ignore
+    expect(a < { [b in box]: `${two()}` } > (c)).toBe(false);
+    // prettier-ignore
+    expect(typeof (new Box < { [b in box]: `${two()}` } > (c))).toBe("boolean");
+  });
+
+  test("another member after what looks like a mapped type keeps the comparison reading", () => {
+    const box = new Box();
+
+    // prettier-ignore
+    expect(a < { [b in box]: `${b}`, k: 1 } > (c)).toBe(false);
+  });
+
   test("a tagged template in a substitution keeps the comparison reading", () => {
     const tag = (strings) => strings.raw.join("");
 
@@ -133,7 +222,7 @@ describe("comparisons with templates and calls", () => {
     expect(a < `${tag`x`}` > (c)).toBe(false);
   });
 
-  test("a template without substitutions is scanned as before", () => {
+  test("a template without substitutions is a type", () => {
     const read = { read: () => "ready" };
 
     expect(identity<`plain`>(9)).toBe(9);
@@ -217,15 +306,15 @@ describe("comparisons with templates and calls", () => {
 [0]}` > (c))).toBe("boolean");
   });
 
-  test("type arguments after a new with no argument list are not a tag's", () => {
-    const tag = () => class {};
+  test("type arguments before a template inside new belong to the tag", () => {
+    const tag = (strings: TemplateStringsArray) => class {
+      label = strings[0];
+    };
 
-    // `new tag<T>`x`` would call tag first; that form is not read, so it is
-    // not run in the opposite order either.
     // prettier-ignore
-    expect(() => new tag<`id-${string}`>`ok`).toThrow(TypeError);
+    expect(new tag<`id-${string}`>`ok`().label).toBe("ok");
     // prettier-ignore
-    expect(() => new (tag)<`id-${string}`>`ok`).toThrow(TypeError);
+    expect(new (tag)<`id-${string}`>`ok`().label).toBe("ok");
   });
 
   test("a call between the angle brackets keeps the comparison reading", () => {

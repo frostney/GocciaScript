@@ -8,15 +8,14 @@ uses
   Classes,
   Generics.Collections,
 
-  UnicodeStringList,
-
   Goccia.AST.Node,
   Goccia.JSX.Transformer,
   Goccia.Lexer,
   Goccia.OriginMap,
   Goccia.Parser,
   Goccia.SourceMap,
-  Goccia.Token;
+  Goccia.Token,
+  Goccia.UnicodeStringList;
 
 type
   TGocciaPreprocessor = (ppJSX);
@@ -63,7 +62,9 @@ type
   end;
 
   { One token of TGocciaSourcePipelineResult.Tokens. Offsets index the text
-    the lexer read, which is the preprocessed text when a preprocessor ran. }
+    the lexer read, which is the preprocessed text when a preprocessor ran.
+    The Lexeme of a template without substitutions is the text it stands for,
+    as a string's is; the parts of one with substitutions have none. }
   TGocciaSourceToken = record
     TokenType: TGocciaTokenType;
     Lexeme: string;
@@ -234,18 +235,18 @@ implementation
 uses
   SysUtils,
 
-  OrderedStringMap,
-  TextSemantics,
-  TimingUtils,
-
   Goccia.AST.BindingPatterns,
   Goccia.AST.Statements,
   Goccia.Error,
   Goccia.Error.Messages,
   Goccia.FileExtensions,
   Goccia.NativeLimits,
+  Goccia.OrderedStringMap,
+  Goccia.Profiler.Compile,
   Goccia.SourceSpan,
-  Goccia.ThreadState;
+  Goccia.TextSemantics,
+  Goccia.ThreadState,
+  Goccia.TimingUtils;
 
 threadvar
   // Non-owning "active scope" pointer, save/restored around each pipeline run
@@ -316,16 +317,17 @@ begin
   AJSXComments := nil;
 
   // '.ts' sources never contain JSX, so '<' stays type syntax there: running
-  // the transformer would rewrite generic annotations such as
-  // `const g: <T>(x: T) => T` into a bogus JSX element before the parser sees
-  // them. Every other extension keeps its current behaviour, including JSX in
-  // '.js' (transformed, with the non-JSX-extension warning).
+  // the transformer would rewrite a generic arrow function such as
+  // `<T>(x: T) => x` into a bogus JSX element before the parser sees it.
+  // Every other extension keeps its current behaviour, including JSX in '.js'
+  // (transformed, with the non-JSX-extension warning).
   if (ppJSX in AOptions.Preprocessors) and
      not IsJSXExcludedExtension(ExtractFileExt(AFileName)) then
   begin
     JSXResult := TGocciaJSXTransformer.Transform(Result, AFileName,
       DEFAULT_JSX_FACTORY_NAME, DEFAULT_JSX_FRAGMENT_NAME,
-      AOptions.CollectTokens, AOptions.CollectComments);
+      AOptions.CollectTokens, AOptions.CollectComments,
+      cfASI in AOptions.Compatibility);
     Result := JSXResult.Source;
     ASourceMap := JSXResult.SourceMap;
     AOriginMap := JSXResult.OriginMap;
@@ -366,14 +368,10 @@ type
     declarations instead of quadratic. }
   TModuleDeclaredNames = TOrderedStringMap<Boolean>;
 
-  { Where an import declaration binds a name, for the early error that
-    reports a later conflict at that declaration. }
-  TModuleImportBindingSite = record
-    Line: Integer;
-    Column: Integer;
-  end;
-
-  TModuleImportBindingSites = TOrderedStringMap<TModuleImportBindingSite>;
+  { The import declaration that binds each imported name, for the early error
+    that reports a later conflict at the name; its position is found only
+    when that error is raised (#2769). }
+  TModuleImportBindingSites = TOrderedStringMap<TGocciaImportDeclaration>;
 
 procedure AddNameOnce(const ANames: TModuleDeclaredNames;
   const AName: string);
@@ -474,18 +472,27 @@ var
   VarNames: TModuleDeclaredNames;
   Steps: Integer;
 
-  procedure AddImportedName(const AName: string);
+  { raises AName's redeclaration at the AOccurrence-th (from 1) place where
+    ADecl binds it (#2769), or at ADecl when that place is not recorded }
+  procedure RaiseImportRedeclaration(const ADecl: TGocciaImportDeclaration;
+    const AName: string; const AOccurrence: Integer = 1);
   var
-    Site: TModuleImportBindingSite;
+    Line, Column: Integer;
+  begin
+    Line := ADecl.Line;
+    Column := ADecl.Column;
+    ADecl.Span.MovePositionToOffset(ADecl.SpecifierOffset(AName, AOccurrence),
+      Line, Column);
+    RaiseModuleRedeclaration(AName, AFileName, ASourceLines, Line, Column);
+  end;
+
+  procedure AddImportedName(const AName: string);
   begin
     if AName = '' then
       Exit;
     if ImportedNames.ContainsKey(AName) then
-      RaiseModuleRedeclaration(AName, AFileName, ASourceLines,
-        ImportDecl.Line, ImportDecl.Column);
-    Site.Line := ImportDecl.Line;
-    Site.Column := ImportDecl.Column;
-    ImportedNames.Add(AName, Site);
+      RaiseImportRedeclaration(ImportDecl, AName);
+    ImportedNames.Add(AName, ImportDecl);
   end;
 
 begin
@@ -507,8 +514,7 @@ begin
       begin
         ImportDecl := TGocciaImportDeclaration(Stmt);
         if ImportDecl.DuplicateBinding <> '' then
-          RaiseModuleRedeclaration(ImportDecl.DuplicateBinding, AFileName,
-            ASourceLines, ImportDecl.Line, ImportDecl.Column);
+          RaiseImportRedeclaration(ImportDecl, ImportDecl.DuplicateBinding, 2);
         AddImportedName(ImportDecl.NamespaceName);
         for ImportPair in ImportDecl.Imports do
           AddImportedName(ImportPair.Key);
@@ -528,8 +534,7 @@ begin
     for ImportedPair in ImportedNames do
       if LexicalNames.ContainsKey(ImportedPair.Key) or
          VarNames.ContainsKey(ImportedPair.Key) then
-        RaiseModuleRedeclaration(ImportedPair.Key, AFileName, ASourceLines,
-          ImportedPair.Value.Line, ImportedPair.Value.Column);
+        RaiseImportRedeclaration(ImportedPair.Value, ImportedPair.Key);
   finally
     ImportedNames.Free;
     LexicalNames.Free;
@@ -698,12 +703,14 @@ var
   Parser: TGocciaParser;
   ParserOptions: TGocciaParserOptions;
   ParserWarning: TGocciaParserWarning;
+  NextTemplate: Integer;
   PreprocessorSourceMap: TGocciaSourceMap;
   PreprocessorOriginMap: TGocciaOriginMap;
   PreprocessorJSXTokens: TGocciaJSXTokenArray;
   PreprocessorJSXComments: TGocciaCommentSpanArray;
   StartTime, ParseStart, ParseEnd, ParsePhaseTime: Int64;
   OrigLine, OrigCol, I, Steps: Integer;
+  CompileProfiler: TGocciaCompileProfiler;
 begin
   AParseAsModule := False;
   Steps := COMPILE_LIMIT_STEPS;
@@ -767,6 +774,9 @@ begin
         ParserOptions.ScriptAwaitFallback := AScriptAwaitFallback;
         Parser.ApplyOptions(ParserOptions);
         try
+          CompileProfiler := TGocciaCompileProfiler.Instance;
+          if Assigned(CompileProfiler) and Assigned(Result.FSourceMap) then
+            CompileProfiler.PushSourceMap(AFileName, Result.FSourceMap);
           try
             Inc(AParsePassCount);
             ParseStart := GetNanoseconds;
@@ -807,6 +817,8 @@ begin
               ValidateModuleEarlyErrors(Result.FProgramNode, AFileName,
                 Lexer.SourceLines);
           finally
+            if Assigned(CompileProfiler) and Assigned(Result.FSourceMap) then
+              CompileProfiler.PopSourceMap;
             // Capture even a failed parse, while the lexer still owns its scan time.
             ParseEnd := GetNanoseconds;
             Inc(ALexTime, (ParseStart - StartTime) + Lexer.ScanTimeNanoseconds);
@@ -820,10 +832,15 @@ begin
           if AOptions.CollectTokens then
           begin
             SetLength(Result.FTokens, Lexer.Tokens.Count);
+            NextTemplate := 0;
             for I := 0 to Lexer.Tokens.Count - 1 do
             begin
               Result.FTokens[I].TokenType := Lexer.Tokens[I].TokenType;
-              Result.FTokens[I].Lexeme := Lexer.Tokens[I].Lexeme;
+              if Lexer.Tokens[I].TokenType = gttTemplate then
+                Result.FTokens[I].Lexeme := Lexer.Tokens.TemplateValueInOrder(
+                  Lexer.Tokens[I], NextTemplate).Cooked
+              else
+                Result.FTokens[I].Lexeme := Lexer.Tokens[I].Lexeme;
               Result.FTokens[I].StartOffset :=
                 Lexer.Tokens[I].Span.StartOffset;
               Result.FTokens[I].EndOffset := Lexer.Tokens[I].Span.EndOffset;

@@ -20,9 +20,10 @@ uses
   Goccia.TextFiles,
   Goccia.TOML,
 
-  FileUtils,
-  ProcessEncoding,
-  StringBuffer;
+  Goccia.FileUtils,
+  Goccia.ProcessEncoding,
+  Goccia.StringBuffer,
+  Goccia.TimingUtils;
 
 const
   SUITE_NAME = 'toml-test';
@@ -497,7 +498,7 @@ begin
   Executor := TTOMLComplianceExecutor.Create(ExpandFileName(LocaleParamStr(0)),
     SuiteDirectory, TimeoutMilliseconds);
   Coordinator := TComplianceCoordinator.Create(Executor);
-  StartedAt := GetTickCount64;
+  StartedAt := GetTickMilliseconds;
   try
     Results := Coordinator.Run(Cases, Jobs);
   finally
@@ -505,7 +506,7 @@ begin
     Executor.Free;
     Cases.Free;
   end;
-  DurationMilliseconds := GetTickCount64 - StartedAt;
+  DurationMilliseconds := GetTickMilliseconds - StartedAt;
   Summary := SummarizeComplianceResults(Results);
 
   ReportJSON := Format(

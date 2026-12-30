@@ -191,6 +191,12 @@ describe("failed property write messages", () => {
     expect(messageOf(() => { a.length = 0; })).toBe("Cannot delete property '1' of [object Array]");
   });
 
+  test("a length shrink stopped by a non-configurable element through a proxy without a trap", () => {
+    const a = [1, 2, 3];
+    Object.defineProperty(a, 1, { value: 2, configurable: false });
+    expect(messageOf(() => { new Proxy(a, {}).length = 0; })).toBe("Cannot delete property '1' of [object Array]");
+  });
+
   test("an index past a read-only length through a proxy without a trap", () => {
     const a = [1];
     Object.defineProperty(a, "length", { writable: false });

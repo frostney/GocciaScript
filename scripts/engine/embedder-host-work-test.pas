@@ -222,6 +222,7 @@ var
   PromiseSlots: TPromiseSlots;
   ProviderDir: string;
   Discards: Integer;
+  Charged: Int64;
 begin
   PromiseSlots[0] := VUndefined;
   PromiseSlots[1] := VUndefined;
@@ -280,6 +281,49 @@ begin
       'const answer = await hostPromise(); Atomics.notify(a, 0); await held; answer;';
     RunResult := Engine.Run('external-async.mjs', Source);
     Check(RunResult.Ok and (RunResult.ResultText = '42'), 'an async wait blocked host work: ' + RunResult.ErrorMessage);
+    { a wait that nothing notifies ends no run late, and a later run can still notify it }
+    RunResult := Engine.Run('endless-wait.js', 'globalThis.cells = new Int32Array(new SharedArrayBuffer(4)); ' +
+      'globalThis.woken = "no"; Atomics.waitAsync(cells, 0, 0).value.then((state) => { woken = state; }); 1;');
+    Check(RunResult.Ok, 'a wait without a timeout held the run: ' + RunResult.ErrorMessage);
+    RunResult := Engine.Run('notify-later.js', 'Atomics.notify(cells, 0);');
+    Check(RunResult.Ok and (RunResult.ResultText = '1'), 'a later run found no wait to notify: ' + RunResult.ResultText +
+      RunResult.ErrorMessage);
+    RunResult := Engine.Run('woken.js', 'woken;');
+    Check(RunResult.Ok and (RunResult.ResultText = 'ok'), 'a wait of an earlier run did not end: ' + RunResult.ResultText +
+      RunResult.ErrorMessage);
+    { one whose buffer the script dropped is not another buffer's, which may be made at its address. The buffer is a
+      function's, since a script's own registers keep their last values until the next run }
+    CollectMinor;
+    CollectMajor;
+    Charged := HeapExternalBytes;
+    RunResult := Engine.Run('dropped-buffer.js', 'woken = "no"; (() => { Atomics.waitAsync(new Int32Array(' +
+      'new SharedArrayBuffer(1048576)), 0, 0).value.then((state) => { woken = state; }); })(); 1;');
+    Check(RunResult.Ok, 'a wait on a buffer that is dropped: ' + RunResult.ErrorMessage);
+    CollectMinor;
+    CollectMajor;
+    Check(HeapExternalBytes < Charged + 1048576, 'a dropped buffer that a wait names keeps its bytes');
+    RunResult := Engine.Run('other-buffers.js', 'Array.from({ length: 100 }, () => ' +
+      'Atomics.notify(new Int32Array(new SharedArrayBuffer(4)), 0)).join("");');
+    Check(RunResult.Ok and (RunResult.ResultText = UnicodeString(StringOfChar('0', 100))),
+      'other buffers notified a wait: ' + RunResult.ResultText + RunResult.ErrorMessage);
+    { nor does it keep what waits for it, once nothing can notify it }
+    CollectMinor;
+    CollectMajor;
+    Charged := HeapExternalBytes;
+    RunResult := Engine.Run('dropped-reaction.js', '(() => { const payload = new SharedArrayBuffer(1048576);' +
+      'Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0).value.then(() => payload.byteLength); })(); 1;');
+    Check(RunResult.Ok, 'a wait on a buffer that is dropped, with a reaction: ' + RunResult.ErrorMessage);
+    CollectMinor;
+    CollectMajor;
+    RunResult := Engine.Run('after-reaction.js', '1;');
+    CollectMinor;
+    CollectMajor;
+    Check(RunResult.Ok and (HeapExternalBytes < Charged + 1048576),
+      'a wait that nothing can notify keeps what its reaction holds');
+    { a finite timeout is waited for, however long it is }
+    Engine.TimeoutMs := 200;
+    RunResult := Engine.Run('longest-wait.js', 'Atomics.waitAsync(cells, 0, 0, Number.MAX_VALUE); 1;');
+    Check(RunResult.Aborted = gaTimeout, 'a run did not wait for its longest timeout: ' + RunResult.ResultText);
     Engine.TimeoutMs := 0;
 
     if not ABare and (ParamCount = 1) then
@@ -323,6 +367,16 @@ begin
     RunResult := Engine.Run('external-reuse.mjs', 'await hostPromise();');
     Check(RunResult.Ok and (RunResult.ResultText = '42') and (Work.Discards = 3),
       'the next run could not deliver new host work: ' + RunResult.ErrorMessage);
+
+    if not ABare then
+    begin
+      { a module that throws once its host work came ends its run there: a timer that is due does not run }
+      RunResult := Engine.Run('external-late-throw.mjs', 'hostReady(); await hostPromise(); hostPromise();' +
+        'setTimeout(() => { throw new Error("timer"); }, 0); throw new RangeError("entry");');
+      Check(not RunResult.Ok and (RunResult.ErrorName = 'RangeError') and not Work.HasPending,
+        'a timer ran after its module had failed: ' + RunResult.ErrorName + ': ' + RunResult.ErrorMessage);
+      Work.Ready := False;
+    end;
 
     { host environments that start host work release it when the run fails: one that throws, and one that loads
       before an entry that does not compile (a bare engine has no module content provider, so it cannot load one) }
@@ -449,8 +503,9 @@ var
   RunResult: TGocciaRunResult;
   PromiseSlots: TPromiseSlots;
   Handle: IGocciaAbortHandle;
-  WithHandle: Boolean;
+  WithHandle, InSteps: Boolean;
 begin
+  for InSteps := False to True do
   for WithHandle := False to True do
   begin
     PromiseSlots[0] := VUndefined;
@@ -462,9 +517,11 @@ begin
       Engine.SetHostWork(Work);
       Work.ForcePending := True;
       if WithHandle then Handle := Engine.CaptureAbortHandle;
-      RunResult := Engine.Run('external-unprepared.mjs', '42;');
+      if InSteps then RunResult := Engine.RunPending(0)
+      else RunResult := Engine.Run('external-unprepared.mjs', '42;');
       Check(not RunResult.Ok and (RunResult.Aborted = gaNone) and (Work.Discards = 1) and not Work.HasPending,
-        'a host that failed to prepare kept host work (handle ' + BoolToStr(WithHandle, True) + '): ' +
+        'a host that failed to prepare kept host work (handle ' + BoolToStr(WithHandle, True) + ', in steps ' +
+        BoolToStr(InSteps, True) + '): ' +
         RunResult.ErrorMessage);
     finally
       Handle := nil;
@@ -536,6 +593,42 @@ begin
   end;
 end;
 
+{ A test whose promise nothing can settle fails alone: the event loop has nothing left while it waits, so the test
+  library fails it with a message that says so, runs its afterEach hook and onTestFinished callback, and runs the next
+  test, and the suites finish. }
+procedure CheckStalledTest;
+var
+  Engine: TGocciaEngine;
+  Json, Err: UnicodeString;
+  Aborted: TGocciaAbort;
+  RunResult: TGocciaRunResult;
+  PromiseSlots: TPromiseSlots;
+  Ok: Boolean;
+begin
+  Engine := nil;
+  try
+    Engine := NewTestEngine(PromiseSlots);
+    RunResult := Engine.Run('stalled.test.js',
+      'const log = [];' +
+      'afterEach(() => { log.push("afterEach"); });' +
+      'test("a", () => { log.push("a"); });' +
+      'test("never", async () => { onTestFinished(() => { log.push("finished"); });' +
+      '  await new Promise(() => {}); });' +
+      'test("b", () => { expect(log).toEqual(["a", "afterEach", "afterEach", "finished"]); });');
+    Check(RunResult.Ok, 'stalled test file did not load: ' + RunResult.ErrorMessage);
+    Json := '';
+    Err := '';
+    Aborted := gaNone;
+    Ok := Engine.RunTests(Json, Err, Aborted);
+    Check(Ok and (Aborted = gaNone) and (Err = '') and (Pos('"passed":2', Json) > 0) and
+      (Pos('"failed":1', Json) > 0) and (Pos('Test \"never\": Test did not finish: it waits on work that never comes',
+      Json) > 0), 'a test whose promise nothing settles did not fail alone: ' + Json + Err);
+  finally
+    Engine.Free;
+    FreeAndNil(Work);
+  end;
+end;
+
 { An embedder's Discard that raises while a failed run is cleaned up: the exception reaches the embedder, and the rest
   of the clean-up still runs, so the run's limits are disarmed, its root is popped, and nothing it left pending (a
   job, a timer) runs in the next run on the same engine, which runs as a first run does }
@@ -598,5 +691,6 @@ begin
   CheckTestTimeout;
   CheckLateDelivery;
   CheckFailedSuite;
+  CheckStalledTest;
   WriteLn('Embedder host work: passed');
 end.

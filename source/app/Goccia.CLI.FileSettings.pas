@@ -11,10 +11,11 @@ unit Goccia.CLI.FileSettings;
 interface
 
 uses
-  CLI.ConfigFile,
   CLI.Options,
 
+  Goccia.CLI.ConfigFile,
   Goccia.CLI.Options,
+  Goccia.CLI.OptionTraits,
   Goccia.CLI.Permissions,
   Goccia.SourcePipeline;
 

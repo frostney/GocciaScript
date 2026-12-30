@@ -39,7 +39,7 @@ function MaterializeSnapshotTemplate(T: PFuncTemplate): Boolean;
 implementation
 
 uses
-  BigInteger, Goccia.BigIntV, Goccia.Eval, Goccia.Lazy, Goccia.Compiler, ProcessEncoding;
+  Goccia.BigInteger, Goccia.BigIntV, Goccia.Eval, Goccia.Lazy, Goccia.Compiler, Goccia.ProcessEncoding;
 
 {$I Goccia.PreludeSnapshot.inc}
 
@@ -152,12 +152,12 @@ end;
 
 var SnapshotStarted: Boolean = False;
 
-{ GOCCIA_SNAPSHOT_OUT names the file the entries are appended to (build.pas turns it into the include), a path in the
-  locale's code page (LocaleEnvironmentVariable) }
+{ GOCCIA_SNAPSHOT_OUT names the file the entries are appended to (scripts/hooks/prelude-snapshot.pas turns it into the include), a path whose
+  bytes are read as UTF-8, as every file name is (EnvironmentHostPath, ADR 0340) }
 procedure AppendEntry(const Name, Source: UnicodeString; T: PFuncTemplate);
 var Path: string; F: TFileStream; M: TMemoryStream;
 begin
-  Path := LocaleEnvironmentVariable('GOCCIA_SNAPSHOT_OUT');
+  Path := EnvironmentHostPath('GOCCIA_SNAPSHOT_OUT');
   if Path = '' then Exit;
   M := TMemoryStream.Create;
   try
@@ -305,7 +305,7 @@ begin
   if Lazy and not T^.IsClassCtor and (GetSnapshotEager = 0) then
   begin
     New(St);
-    St^.Src := nil;
+    St^ := Default(TLazyStub);
     St^.SnapPos := R.P;
     T^.Lazy := St;
     T^.FastCall := False;

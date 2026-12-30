@@ -4,14 +4,14 @@ pre-commit:
   commands:
     format-pascal:
       glob: "**/*.{pas,dpr}"
-      # The engine is outside ./format.pas's own scope (source/app, units, shared, build.pas, format.pas): its
-      # parameter renaming breaks the engine's nested routines and with-blocks. Its test programs in scripts/engine
-      # keep the engine's style too, so the hook leaves one alone when a commit stages it (a merge of main with
-      # conflicts in them, say).
+      # lwpt.toml leaves the engine out of the formatter's scope. Its test programs in scripts/engine keep the engine's
+      # style too, so the hook leaves one alone when a commit stages it (a merge of main with conflicts in them, say).
+      # .lwpt holds lwpt's packages as `lwpt install` wrote them.
       exclude:
+        - ".lwpt/**"
         - "source/engine/**"
         - "scripts/engine/**"
-      run: ./format.pas {staged_files}
+      run: lwpt format {staged_files}
       stage_fixed: true
     lint-markdown:
       # Only the staged Markdown files, each as a literal path; the script
@@ -28,7 +28,10 @@ pre-commit:
       run: npx tsx scripts/check-doc-duplication.ts
     check-doc-length:
       glob: "**/*.md"
-      run: npx tsx scripts/check-doc-length.ts
+      # A file the commit grows keeps 40 lines under its limit, as pr.yml checks. A merge is compared with the branch it
+      # takes in, as pr.yml compares a pull request's merge commit with its base, so main's own growth is not counted.
+      # Unquoted: lefthook before 2.2.4 passes inner double quotes to sh on Windows unescaped. Both revisions are one word.
+      run: npx tsx scripts/check-doc-length.ts --base $(git rev-parse -q --verify MERGE_HEAD || echo HEAD)
     check-conformance-claims:
       glob: "**/*.{md,mdx,ts,tsx,mts,js,jsx,mjs,cjs,json,yml,yaml,sh,ps1,txt}"
       run: npx tsx scripts/check-conformance-claims.ts

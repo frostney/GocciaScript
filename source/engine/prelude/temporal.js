@@ -3593,12 +3593,20 @@
       // the month code of the date an instant (in integral milliseconds) has in a time zone and a non-ISO calendar
       monthCode(cal, tz, ms) {
         return NonISOCalendarISOToDate(cal, GetISODateTimeFor(tz, Big(ms) * 1000000n).isoDate).monthCode;
-      }
+      },
+      // Date.prototype.toTemporalInstant's steps 4 and 5: the instant of a Date's time value t (an integral Number in
+      // the range a Date holds, so the instant is valid), made with CreateTemporalInstant
+      instantOfDate(t) { return CreateTemporalInstant(Big(t) * 1000000n); }
     };
     built = { ns: Temporal, internals: internals };
     for (var hi = 0; hi < onBuilt.length; hi++) onBuilt[hi](built);
     return internals;
   });
   lazy.property(group, G, "Temporal", 5);
-  return { group: group, whenBuilt: whenBuilt };
+  // the instant Date.prototype.toTemporalInstant returns (Goccia.Date), from this realm's build, which it runs when
+  // nothing has yet: a script that replaces or deletes Temporal, Temporal.Instant or one of its methods does not
+  // reach it
+  var force = lazy.force;
+  function instantOfDate(t) { return force(group).instantOfDate(t); }
+  return { group: group, whenBuilt: whenBuilt, instantOfDate: instantOfDate };
 })

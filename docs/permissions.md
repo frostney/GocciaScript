@@ -1,7 +1,8 @@
 # Permissions
 
-<!-- doc-length-limit: 1040 -->
+<!-- doc-length-limit: 1120 -->
 <!-- The single reference for grants, config trust, and sandbox mode (ADR 0122). -->
+<!-- search: security, allow, deny, block or restrict file and network access -->
 
 *The capability model: what an engine may reach outside its process, how grants and denies combine, and how a denial surfaces.*
 
@@ -9,7 +10,7 @@
 
 - **One immutable set per engine** — `TGocciaCapabilities` grants `read`, `net`, `ffi`, and `import`; the engine receives it at construction and never changes it
 - **Deny by default, deny wins** — an engine created without a set gets `None`, and a deny always beats an allow regardless of the order they were added in
-- **The module graph is exempt** — static imports with literal specifiers of files inside the project need no `read` grant; every other host read does
+- **The module graph is exempt** — static imports with literal specifiers of files inside the project or a package `import` grants need no `read` grant; every other host read does
 - **Nested contexts only narrow** — ShadowRealm children, sandbox `runScript` children, and test262 realms inherit their parent's set and can never reach more
 - **Denials are catchable and auditable** — a denied operation fails with `PermissionDenied` (thrown, or the rejection of the promise a dynamic `import()` or `fetch` returns) naming the capability and the requested scope, never a host path, and emits an audit event
 - **One command-line grammar** — `--allow-<cap>[=scope,...]` and `--deny-<cap>[=scope,...]`, a `permissions` block in config files, and `--max-*` limits with units
@@ -65,7 +66,7 @@ path whose real path is unknown is refused whatever the grants, on Linux, macOS 
 names that do not exist yet included: its real path has no text form here (on Linux, a link to a name that is not
 UTF-8), or `realpath` fails for a reason other than a missing name (a link loop, a directory the process may not search, a name or a path longer than the host's limit, whether or not anything is there). The denial is audited with the reason `the path's real path has no text form in this process, or the host could not resolve it, so no read scope can judge it`, and for `FFI.open` with `the library's real path has no text form in this process, or the host could not resolve it, so no ffi scope describes it`. A scope of that kind is an invalid value and ends the run at start, a `--deny-read` below a directory the process may not search included; Windows is unchanged ([ADR 0263](adr/0263-a-path-whose-real-path-is-unknown-is-refused-not-judged-by-its-spelling.md)).
 
-A path with an embedded NUL that reaches a capability check, as from `FFI.open` or a config `globals` data file, is judged by the text before the NUL, the file a host call reading the name would reach, so a deny scope on that file covers it; a call allowed to go on then refuses the path itself. An import with a NUL is `Module not found` before any check, so it is never `PermissionDenied` and no read is audited. A scope with an embedded NUL is an invalid value and ends the run at start ([ADR 0296](adr/0296-a-path-with-an-embedded-nul-opens-nothing.md)).
+A path with an embedded NUL that reaches a capability check, as from `FFI.open` or a config `globals` data file, is judged by the text before the NUL, the file a host call reading the name would reach, so a deny scope on that file covers it; a call allowed to go on then refuses the path itself. An import with a NUL is `Module not found` before any check, so it is never `PermissionDenied` and no read is audited. A scope with an embedded NUL, an import scope's `node_modules=<dir>` included ([ADR 0372](adr/0372-a-path-with-an-unpaired-surrogate-names-no-file.md)), is an invalid value and ends the run at start ([ADR 0296](adr/0296-a-path-with-an-embedded-nul-opens-nothing.md)). A path with an unpaired surrogate names no file on any platform: no host call opens it, and a capability judges it as written, as a name that is not there. An import with one is `Module not found` before any check, so neither a `--deny-read` nor an `--allow-read` of the file named without it decides it, and no read is audited. A `read`, `ffi` or `import` scope with one, an import scope's `node_modules=<dir>` included, is an invalid value and ends the run at start ([ADR 0372](adr/0372-a-path-with-an-unpaired-surrogate-names-no-file.md)).
 
 `FFI.open("./lib.so")` is judged, and then loaded, at its canonical path. A
 directory on that path could be swapped between the check and the load, so the
@@ -86,11 +87,14 @@ has no directory part and is searched for by the platform loader, which no
 path scope can describe: it is allowed only when every layer allows `ffi`
 unscoped and no layer has an `ffi` deny scope.
 
+A grant for a library covers the libraries it needs, on every platform: the `ffi` scopes judge only what a script
+opens. On Linux `FFI.open` loads those that the library finds in its own directory (`$ORIGIN`) before it
+([ADR 0432](adr/0432-ffi-loads-a-library-s-neighbours-first.md)).
+
 A path the loader would receive as another name fails to load after the capability decision, and the `TypeError`
 says why (`Failed to load library: <path> (<reason>)`): one written with an embedded NUL or an unpaired surrogate,
-on every platform, and, on macOS, Linux and other Unix systems under an ASCII (`C`, `POSIX`), ISO-8859-1 or
-ISO-8859-15 locale, a bare name with a non-ASCII character or a path that has one once resolved, its working
-directory included (every other locale runs as UTF-8, where such a path loads). On Linux an opened file whose own
+on every platform. Every other path is sent as the UTF-8 bytes it was judged by, in every locale
+([ADR 0340](adr/0340-a-file-name-is-utf-8-in-every-locale.md)). On Linux an opened file whose own
 path is not UTF-8, which a link swapped between the check and the open can lead to, is denied, audited as `the opened library's own path is not UTF-8, so no ffi scope describes it`. The rule and what it gives up are recorded in [ADR 0262](adr/0262-a-library-or-base-config-is-opened-only-by-the-utf-8-bytes-that-were-judged.md).
 
 ### `net` scopes and private ranges
@@ -104,7 +108,7 @@ path is not UTF-8, which a link swapped between the check and the open can lead 
 | `*.example.com` | any subdomain of `example.com`, not `example.com` itself |
 | `203.0.113.7`, `[2001:db8::1]:8080` | that address literal |
 | `10.0.0.0/8`, `2001:db8::/32` | any address literal in the range |
-| `private` | every private, loopback, and link-local destination |
+| `private` | every destination that is not globally reachable: private, loopback, link-local and the like |
 
 Any `net` allow or deny scope may begin with an optional uppercase or case-insensitive method prefix (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, or a `+`-joined combination such as `GET+HEAD`, followed by a space) to restrict that scope to those HTTP methods; an unprefixed scope covers all supported methods, the ones that change data on the server included, so a read-only grant is written `GET+HEAD`. A deny covers a whole host only without a prefix or with all six methods: `GET+HEAD+POST` lets the other three through ([ADR 0310](adr/0310-fetch-supports-put-patch-and-delete-requests.md)). Using `+` avoids colliding with the comma delimiter used in `--allow-net` and `--deny-net` lists. Duplicate or unknown methods in a prefix are invalid scopes. On redirects, each hop is judged with the method actually sent on that hop: `307` and `308` keep it, `303` changes every method but `HEAD` to `GET`, and `301` and `302` change only `POST` to `GET`. When a host is allowed for another method but not the requested one, `PermissionDenied` names the method and destination (for example `net: POST api.example.com`).
 
@@ -119,28 +123,31 @@ and `fetch` give a request's host, so `bücher.example` and
 a denial names the scope in that form. A scope ToASCII refuses is invalid, and
 so is one whose `*`, `/` or `private` only mapping makes, such as a full-width
 `＊` ([ADR 0221](adr/0221-fetch-and-net-scopes-give-a-non-ascii-host-its-ascii-form.md)). An IP or CIDR scope matches only a URL that names an
-address; host names are never resolved to match one. An IPv4-mapped IPv6
-address (`::ffff:169.254.169.254`) is judged as the IPv4 address it names. An IP
-or CIDR **deny** also matches the IPv4 host a NAT64 (`64:ff9b::/96`) or 6to4
-(`2002::/16`) address reaches: a deny on `169.254.169.254` covers
-`64:ff9b::a9fe:a9fe` and `2002:a9fe:a9fe::1`. An **allow** does not extend that
-way — a 6to4 prefix names a relay site, not the IPv4 host, and NAT64 follows
-the same rule — so allowing `10.0.0.5` does not allow `2002:a00:5::1` or
-`64:ff9b::a00:5`; name those spellings explicitly to reach them.
+address; host names are never resolved to match one. A host that ends in a number is an address or nothing, as in
+the URL Standard, so `010.0.0.1` and `8.8.8` are invalid scopes, as is an address with a zone identifier. An
+IPv4-mapped IPv6 address (`::ffff:169.254.169.254`) is judged as the IPv4 address it names. An IP
+or CIDR **deny** also matches the IPv4 host a NAT64 (`64:ff9b::/96`), 6to4
+(`2002::/16`) or IPv4-compatible (`::/96`) address stands for: a deny on
+`169.254.169.254` covers `64:ff9b::a9fe:a9fe`, `2002:a9fe:a9fe::1` and
+`::a9fe:a9fe`. An **allow** does not extend that way — a 6to4 prefix names a relay
+site, not the IPv4 host, and NAT64 follows the same rule — so allowing `10.0.0.5`
+does not allow `2002:a00:5::1` or `64:ff9b::a00:5`; name those spellings
+explicitly to reach them.
 
-Private, loopback, link-local, CGNAT, and similar ranges are denied unless they
-are **named**: either the `private` scope is allowed, or the destination address
-is covered by an explicit IP or CIDR allow. An unscoped allow does not name
-them, but an explicit range does, however broad: `0.0.0.0/0` covers loopback,
-RFC 1918, and the `169.254.169.254` metadata address too. An address scope with
-a port names the address for that port only: `127.0.0.1:18765` lifts the
-private refusal for port 18765, not for port 22, whether the URL names the
-address or a host name that resolves to it. A `private` **deny**
-wins over every allow, explicit addresses and ranges included. The
-[IANA IPv6 special-purpose registry](https://www.iana.org/assignments/iana-ipv6-special-registry/)
-defines the non-public IPv6 ranges. IPv4-mapped addresses, well-known NAT64
-(`64:ff9b::/96`) and 6to4 (`2002::/16`) also apply the IPv4 rules to the
-address they carry. Deprecated IPv4-compatible addresses are non-public.
+Private, loopback, link-local, CGNAT, documentation, benchmarking, and similar ranges, every one
+that is not globally reachable, are denied unless they are **named**: either the `private` scope
+is allowed, or the destination address is covered by an explicit IP or CIDR allow. An unscoped
+allow does not name them, but an explicit range does, however broad: `0.0.0.0/0` covers
+loopback, RFC 1918, and the `169.254.169.254` metadata address too. An address scope with a port
+names the address for that port only: `127.0.0.1:18765` lifts the private refusal for port
+18765, not for port 22, whether the URL names the address or a host name that resolves to it. A
+`private` **deny** wins over every allow, explicit addresses and ranges included. The IANA
+special-purpose registries for
+[IPv4](https://www.iana.org/assignments/iana-ipv4-special-registry/) and
+[IPv6](https://www.iana.org/assignments/iana-ipv6-special-registry/) define these ranges.
+IPv4-mapped, deprecated IPv4-compatible and well-known NAT64 (`64:ff9b::/96`) addresses are
+judged as the IPv4 address they carry. A 6to4 address (`2002::/16`) is never public, whatever
+IPv4 address it carries.
 
 Fetch checks the URL's host before lookup and each numeric address before
 connecting. A rejected address is skipped, and the fetch fails with
@@ -188,15 +195,16 @@ Code needs to import its own files. Reads of the host filesystem made by a
 `bytes` imports, and `import()` whose specifier is a string literal — of a file
 inside the **project** need no `read` grant. Neither does the file a literal
 bare specifier resolved to through the `import` capability, nor a literal import
-made by a file of that package that stays inside the package's canonical root.
-A path that merely contains a `node_modules` segment is no grant: a relative or
+made by a file of that package (not of the project) that stays inside its canonical
+root. A path that merely contains a `node_modules` segment is no grant: a relative or
 absolute import of `./node_modules/x/file` is judged like any other path, by
-where it canonically lives. Nor is the provider package cache: a path inside
-any `.goccia` directory of the project is outside the exemption, and its
-files load without a read grant only as a resolved provider package. The
-project is the directory of the
-nearest `goccia.json`, `goccia.json5`, or `goccia.toml` above the entry file,
-or the entry file's own directory when there is none (the `ProjectRoot` property of `TGocciaEngine`).
+where it canonically lives. Nor is the provider package cache: a path inside any
+`.goccia` directory of the project or the package is outside the exemption, and its
+files load without a read grant only as a resolved provider package. For the
+command-line programs the project is the directory of the nearest `goccia.json`,
+`goccia.json5` or `goccia.toml` above the entry file, or the entry file's own.
+A Pascal host names it in `TGocciaEngine.ProjectRoot`; until it does, only a
+package's files are exempt ([ADR 0348](adr/0348-a-pascal-host-names-the-folder-a-script-s-imports-may-read.md)).
 
 Everything else needs a `read` grant covering the canonical path:
 
@@ -205,8 +213,9 @@ Everything else needs a `read` grant covering the canonical path:
   inside the project (`ShadowRealm.prototype.importValue` counts as computed);
 - a `bytes` or data import outside the project.
 
-A computed specifier is detected at compile time: the bytecode compiler emits
-`OP_COMPUTED_IMPORT_SPECIFIER` before the import opcode.
+A computed `import()` specifier is detected at compile time: the bytecode
+compiler emits `OP_COMPUTED_IMPORT_SPECIFIER` before the import opcode. An
+`importValue` call is marked when it runs, whatever its specifier.
 
 A **deny** removes the exemption too. A deny scope covering a project file
 refuses even its static imports, and an unscoped `read` deny refuses every host
@@ -242,15 +251,18 @@ but refuses the extensionless computed `import("/x/mod")`, whose first candidate
 `/x/mod` it does not cover. Grant the directory, or write the extension.
 
 The path a request finally resolves to is judged again before any cache serves
-it. `import.meta.resolve` runs the same judgment and, when a candidate is
-refused, answers with the unprobed URL instead — for an aliased specifier, the
-path the alias maps it to.
+it. `import.meta.resolve` runs the same judgment, always as for a literal import (so a
+computed name can show which project file it finds), and when a candidate is refused
+answers with the unprobed URL: for an aliased one, its mapped path. It emits no `read` event.
 
 ## PermissionDenied
 
 A denial raises a `PermissionDenied`, an `Error` subclass registered with the
 core error constructors; a refused dynamic `import()` or `fetch` rejects its
-promise with it rather than throwing. It is always the realm's own constructor, the one the
+promise with it rather than throwing. A refused `ShadowRealm.prototype.importValue`
+rejects with a `TypeError` of the calling realm instead, since no object may cross
+from the other realm; the host-side report still has the suggestion. A
+`PermissionDenied` is always the realm's own constructor, the one the
 host installed before any script ran: a script that replaces or deletes
 `globalThis.PermissionDenied` does not change the error a denial raises, and
 none of its code runs during the check.
@@ -276,17 +288,17 @@ settings resolve it, or an engine's `DiagnosticPathRoot`, relative to the root
 or as `<external>/<name>`:
 [Errors — Hidden paths](errors.md#hidden-paths)) and how to grant it: `--allow-read=<dir>`
 or `"allow-read"` in a `permissions` block for a read the capability does not
-cover (with a note that a computed `import()` is outside the module graph),
+cover (with a note that a computed `import()` and `importValue` are outside the module graph),
 `--allow-ffi[=<dir>]` for a library, `--allow-net=<host>` or `private` for a
 host. When a deny refused the request it names the deny instead: the read or
 ffi deny covering the path, or the net deny scope that matched the host
 (`refused by the net deny example.com`, `127.0.0.0/8`, or `private`), since
 no allow can override it.
 The suggestion also travels on the error object (never as a guest-visible
-property), so a denial that surfaces through a rejected `import()` or
-`fetch()` promise still reports it. A denial is located at the
+property), so a denial that surfaces through a rejected `import()`,
+`importValue` or `fetch()` promise still reports it. A denial is located at the
 guest request that caused it: the `import` or `export … from` declaration, the
-`import()` expression, or the `fetch()`/`FFI.open()` call — each at the
+`import()` expression, or the `importValue()`/`fetch()`/`FFI.open()` call — each at the
 position the parser records for that expression.
 
 ## Audit events
@@ -324,6 +336,7 @@ uses
   Goccia.Embed;
 
 Engine := TGocciaEngine.Create;
+Engine.ProjectRoot := '/srv/app';   { its literal imports read this folder }
 Engine.Capabilities := TGocciaCapabilities.None
   .Allow(gcRead, '/srv/app/data')
   .Deny(gcRead, '/srv/app/data/secrets')
@@ -340,12 +353,12 @@ RunResult := Engine.Run('/srv/app/main.js', Source);
 | `.Grants`, `.Allows`, `.AllowsPath`, `.AllowsUnscoped`, `.AllowsNetHost`, `.AllowsNetAddress`, `.NodeModulesCeiling`, `.DeniesAll`, `.DeniesPath`, `.DeniesNodeModules`, `.AllowsProviderPackage`, `.ProviderPackageDenyScope` | Queries |
 | `.ExplainNetHostDenial` | The host-side reason a net host is refused, for audit |
 | `.ToJSON` | The layers, as `capabilities.effective` reports them |
-| `TGocciaEngine.Capabilities` | The run's set; set it before the host is prepared. With it, module reads are judged by its `read` scopes and the module-graph exemption, `fetch` by its `net` scopes, and the `FFI` global is installed when it grants `ffi`. Without it, module reads are not judged, every network `fetch` is refused (a [`data:` URL](built-ins-fetch.md#data-urls) is answered locally) and there is no `FFI` |
-| `Engine.ProjectRoot` | The exemption's project directory; override before running |
+| `TGocciaEngine.Capabilities` | The engine's set, `TGocciaCapabilities.None` until the host sets it; set it before the host is prepared (later, it reaches module reads only). Module reads are judged by its `read` scopes and the module-graph exemption, `fetch` by its `net` scopes (a [`data:` URL](built-ins-fetch.md#data-urls) is answered locally), and the `FFI` global is installed when it grants `ffi` |
+| `Engine.ProjectRoot` | The exemption's project directory; in force from when it is set. Empty until then: only a granted package's files are exempt. `DiscoverProjectRoot(FileName)` gives the one the command-line programs use for an entry |
 | `Engine.FetchMaxResponseBytes` | Response-body ceiling for `fetch` (0 = default, 8 MiB) |
-| `Engine.AuditSink` | Receives each capability decision of the run ([Capability Audit](capability-audit.md)) |
+| `Engine.AuditSink` | Receives each capability decision, during a run or between two ([Capability Audit](capability-audit.md)) |
 
-The `import` capability's `node_modules` scope is answered by the run's resolver
+The `import` capability's `node_modules` scope is answered by the engine's resolver
 (`TGocciaEngine.Resolver`), which the CLI tools build with the set; see
 [Embedding — Bare Specifiers and node_modules](embedding.md#bare-specifiers-and-node_modules).
 
@@ -480,9 +493,10 @@ allow-ffi = ["../fixtures/ffi"]
   and the `sandbox` section's `copy-rw` inputs and `diff-file` resolve against
   the declaring file and fail with status 1 if they lead outside it, through a
   symbolic link or otherwise, if they contain an embedded NUL or unpaired
-  surrogate, or (for confined outputs and `sandbox.diff-file`) if the resolved
-  path contains a character the locale's single-byte code page cannot spell
-  ([ADR 0292](adr/0292-confined-config-outputs-and-sandbox-paths-refuse-malformed-and.md);
+  surrogate. A path is written as its UTF-8 bytes in every locale, so `lé.log`
+  or `d€.json` is that file under `C` and ISO-8859-1 too
+  ([ADR 0340](adr/0340-a-file-name-is-utf-8-in-every-locale.md),
+  [ADR 0292](adr/0292-confined-config-outputs-and-sandbox-paths-refuse-malformed-and.md);
   see [Build System](build-system.md#configuration-file-gocciajson)). The check
   holds until the write: the file is opened from the config's directory, held
   to the identity it had when the config was read, one directory at a time
@@ -767,32 +781,30 @@ never reachable from the guest.
 - A host name is read as its UTF-8 bytes in every locale, so the file `é.txt`
   in a copied directory `tree` is `/tree/é.txt` in the sandbox under `C`,
   ISO-8859-1 and ISO-8859-15 as under a UTF-8 locale, and write-back writes an
-  edit to the file it came from or, in a locale that cannot spell the name,
-  skips it ([Write-back](#write-back),
-  [ADR 0268](adr/0268-copy-in-reads-a-host-name-as-its-utf-8-bytes-in-every-locale.md)).
+  edit to the file it came from ([Write-back](#write-back),
+  [ADR 0268](adr/0268-copy-in-reads-a-host-name-as-its-utf-8-bytes-in-every-locale.md),
+  [ADR 0340](adr/0340-a-file-name-is-utf-8-in-every-locale.md)).
   A name below a copied directory whose bytes are not UTF-8 stops the copy,
   each byte outside UTF-8 shown as `\xHH`:
   `Copy path has a name that is not UTF-8 (not supported): <path>` (exit 1).
 - A command-line path (the host and sandbox parts of `--copy` and `--copy-rw`,
-  `--entry`, the entry file, an `--alias` value) is read as the UTF-8 of the
-  bytes it was given as, and so is the working directory a relative one is
-  joined to. A path whose bytes are not UTF-8, in an argument or in the
-  working directory's own name, reaches sandbox mode as those bytes only under
-  ISO-8859-1 and ISO-8859-15, and is refused there: a host path with
-  `copy path is not UTF-8, which sandbox mode reads a host name as under every locale`
-  (exit 1), the entry file with
-  `the entry <path> is not UTF-8, which sandbox mode reads a host name as under every locale`
-  (exit 1), and a sandbox path or an alias with
-  `the sandbox path is not UTF-8, which sandbox mode reads a path as under every locale`
-  (exit 2). Under a UTF-8 locale reading the command line has already turned
-  each such byte into U+FFFD, and under `C` or `POSIX` each non-ASCII byte too,
-  before sandbox mode reads the path, so the path is not found; name it in a
-  config or run under a UTF-8 locale.
-- A config path is read as written there. A relative entry of a config whose
-  own directory has a name that is not UTF-8 is refused under ISO-8859-1 and
-  ISO-8859-15 with `the config's directory has a name that is not UTF-8`
-  (exit 2), by the run that uses the entry: a run that ignores the config's
-  requests or has not accepted them is not stopped by the name.
+  `--entry`, `--cwd`, the entry file, an `--alias`) is read as the UTF-8
+  of the bytes it was given as, in every locale, as every path option is
+  ([ADR 0340](adr/0340-a-file-name-is-utf-8-in-every-locale.md)). An argument
+  whose bytes are not UTF-8 is refused before the run with
+  `[<option>] <value>: the path's bytes are not UTF-8, and a file name is UTF-8 in every locale`
+  (exit 2), and a program started in a working directory whose name is not
+  UTF-8 ends after `--help` with `the working directory's name is not UTF-8:
+  <path>; run from a directory whose name is UTF-8`, each byte outside UTF-8
+  shown as `\xHH` (exit 2); in one whose name the system does not give, such
+  as one deeper than the 4,096 bytes Linux gives, it ends with `the working
+  directory's name cannot be read: <reason>; run from another directory`
+  (exit 2). The rule is not only sandbox mode's: it holds for every program
+  built on `Goccia.CLI.Application`, for `GocciaScriptLoaderBare` and for the
+  `goccia` binary ([Build System](build-system.md#executive-summary)), while
+  the development tools that read `ParamStr` themselves, the test262 runner
+  among them, read their arguments as ADR 0340 describes.
+- A config path is read as written there.
 - The default target is `/<basename>`, for files and directories alike, so
   `--copy src` lands at `/src`. `dir=/x` copies the directory's contents into
   `/x`, and `dir=/` into the root.
@@ -807,12 +819,14 @@ never reachable from the guest.
 - Symbolic links are refused rather than followed, anywhere in a copied tree:
   `Copy path is a symlink (not supported): <path>` (exit 1, see
   [ADR 0071](adr/0071-reject-symlinks-in-sandbox-seed-imports.md)).
+- Each copied directory is opened without following a link and held open while it is listed and read, and everything below it is opened from that open directory, never by its path again, so a directory or file another process swaps for a link during the copy is refused or not found, never read through (POSIX directory descriptors with `O_NOFOLLOW`). Windows reaches each name by its directory's path instead: the directory is held without delete sharing, so it cannot be renamed or deleted meanwhile, and a file or directory opened below it is kept only when the system reports it directly in that directory, so a junction put in on the way is refused. The WebAssembly build has no links and reaches everything by path. Links among the ancestors of the input itself are still followed. Each directory level holds one open descriptor (a handle on Windows) until its copy ends, so a tree deeper than the process's open-file limit fails with that reason.
+- A directory copy-in cannot open or list, the input itself included, ends the copy before the script runs, as an unreadable file does: `Copy path could not be read: <path> (<reason>)` (exit 1). So does a listing that fails part of the way. An empty directory is copied as an empty directory. The WebAssembly build cannot tell a listing that failed from an empty directory, so there an unlistable directory is copied empty.
 - Anything else that is neither a regular file nor a directory, such as a
   FIFO, a socket or a device, is refused without being read, so copy-in never
   waits on it: `Copy path is not a regular file (not supported): <path>`
-  (exit 1). Its type is judged from its name before anything is opened; on
-  POSIX the read checks the opened file again, so one swapped in after that
-  check is refused the same way.
+  (exit 1). Its type is judged before anything is opened; on POSIX the read
+  checks the opened file again, so one swapped in after that check is refused
+  the same way.
 
 The positional entry file is copied, without write-back, to `/<basename>` — unless it lies
 inside a copied input, in which case it runs at that input's sandbox path and is
@@ -844,7 +858,8 @@ the host paths they were copied from, including new files created inside a
 - when any input was copied with `--copy-rw`, changes under a `--copy`
   input, or outside every input, are reported as skipped; a run with
   no `--copy-rw` input writes nothing and prints no `write-back:` report;
-- a deletion is never applied; nor is a file written under a name its encoding for the host would change: one whose name has an unpaired surrogate, or a character the locale's encoding cannot spell (any non-ASCII one under `C` or `POSIX`), is reported as skipped with the reason and the run exits 1, while any other name is written as its UTF-8 bytes ([ADR 0265](adr/0265-write-back-skips-a-name-the-locale-cannot-spell-instead-of-writing.md)); the same holds for the part of an input's own path that the write has to spell: a file input whose own name has such a character is skipped with `has a character in its path that this locale's encoding cannot spell`, and a config input whose route from its config's directory has one cannot be pinned, so once the run changes a file under it nothing is written. A command-line directory input is opened by its UTF-8 bytes, so its own path may have such a character (`--copy-rw d€` under ISO-8859-1) and its files are still written;
+- a deletion is never applied; nor is a file written under a name its encoding for the host would change: one whose name has an unpaired surrogate is reported as skipped with the reason and the run exits 1, while any other name is written as its UTF-8 bytes in every locale ([ADR 0265](adr/0265-write-back-skips-a-name-the-locale-cannot-spell-instead-of-writing.md), [ADR 0340](adr/0340-a-file-name-is-utf-8-in-every-locale.md));
+- a file is written only under its own name. macOS's default volume and Windows fold letter case, macOS also treats a composed `é` and `e` with a combining accent as one name, and Windows also finds a file by its short 8.3 name or with trailing dots or spaces. When the host directory a write goes to already holds the name, or a directory on the way, under another spelling, the file is skipped with `the host directory already has README.md, which its volume does not tell apart from readme.md` (`… already has readme.md under another spelling …` when the held name could not be read, and `the host directory could not be listed to check how it spells …` with the system's reason when the directory could not be asked) and the run exits 1; other files are still written ([ADR 0341](adr/0341-write-back-writes-a-file-only-under-the-spelling-the-host-directory-holds.md)). So a new `readme.md` cannot replace a host `README.md`, and of two new names the volume holds for one, the first in the report's order is written; a rename that only changes case is skipped too. The directory is asked, not the volume, so where names keep their case both files are written; on POSIX one write-back lists each directory once, and again for any name not in that listing exactly as written. The input's own path is the one the user named and is not checked;
 - a symbolic link met at write-back, at the file or on its way, is refused
   and the run exits 1 (other files are still written): copy-in already
   refuses links, so one found then was planted during the run; so is a file below a path whose real path is unknown for a reason other than its length (a write goes one name at a time and has no path limit);
@@ -939,9 +954,8 @@ sandbox mode warn that they ignore the section instead of asking for trust.
 **Confinement.** The host paths a config can write — its `copy-rw` inputs and
 its `diff-file` — must lie inside the declaring config's own directory tree,
 judged canonically, so a symbolic link cannot lead out of it; paths with an
-embedded NUL or unpaired surrogate (`copy`, `copy-rw`, `diff-file`) and
-`diff-file` paths with characters the locale's single-byte code page cannot
-spell are also refused
+embedded NUL or unpaired surrogate (`copy`, `copy-rw`, `diff-file`) are also
+refused
 ([ADR 0292](adr/0292-confined-config-outputs-and-sandbox-paths-refuse-malformed-and.md));
 otherwise the run fails with status 1, naming the key and the config. The same
 values on the command line may name any path.
@@ -960,14 +974,14 @@ Limits are settings, not capabilities. Each takes a unit:
 
 | Option | Value | `0` means |
 |---|---|---|
-| `--timeout` | a duration: `500ms`, `5s`, `2m`, or plain milliseconds, counted from the moment the file is handed to the engine, so its compile counts too | no timeout |
+| `--timeout` | a duration: `500ms`, `5s`, `2m`, or plain milliseconds, counted from the moment the file is handed to the engine, so its compile counts too; each step before the entry (a manifest, a globals module) has a window of its own ([Virtual Modules § Limits](virtual-modules.md#limits)) | no timeout |
 | `--max-memory` | a size: `64MiB`, `1GiB`, or plain bytes | the default: half the memory available, at most 8 GB (700 MB on a 32-bit build) |
 | `--max-instructions` | a count | no limit |
 | `--max-stack` | a count | no limit |
 | `--max-fetch-bytes` | a size (default `8MiB`) | the default |
 | `--max-fs-bytes`, `--max-fs-nodes` (sandbox) | a size (default `16MiB`) / a count (default 4096) | rejected |
 
-fetch also runs at most 16 requests at once on each host thread. The cap is
+fetch also runs at most 16 requests at once in each engine. The cap is
 not a setting: later requests wait their turn, in call order, and their
 storage counts against `--max-memory` (see
 [fetch's runtime limits](built-ins-fetch.md#runtime-behavior-and-limits)).

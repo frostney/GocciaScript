@@ -2,7 +2,12 @@ import {
   fetchDeployedBrowserModule,
   moduleAfterRedeploy,
 } from "@/lib/browser-engine";
-import type { RunOutput, RunSample, SandboxFile } from "@/lib/run-sample";
+import {
+  type RunOutput,
+  type RunSample,
+  type SandboxFile,
+  valueText,
+} from "@/lib/run-sample";
 import type { BrowserModule } from "@/lib/wasm-worker-protocol";
 import type { PackageOption } from "@/lib/webassembly";
 import { createBrowserRunner } from "../../../packages/gocciascript/src/browser-runner";
@@ -79,6 +84,7 @@ export function packageOutput({
   stdout,
   stderr,
   exitCode,
+  value,
   files,
 }: Awaited<ReturnType<ReturnType<typeof createRunner>["runFile"]>>): RunOutput {
   const written = Object.entries(files).map(([path, bytes]) => [
@@ -89,6 +95,7 @@ export function packageOutput({
     stdout,
     stderr,
     exitCode,
+    ...(value !== undefined && { value: valueText(value) }),
     ...(written.length > 0 && { written: Object.fromEntries(written) }),
   };
 }

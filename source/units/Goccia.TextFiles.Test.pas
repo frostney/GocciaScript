@@ -5,9 +5,10 @@ program Goccia.TextFiles.Test;
 uses
   SysUtils,
 
-  FileUtils,
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
 
+  Goccia.FileUtils,
   Goccia.TestSetup,
   Goccia.TextFiles;
 

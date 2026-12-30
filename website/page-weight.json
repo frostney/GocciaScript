@@ -35,6 +35,10 @@
     "js": 296,
     "css": 40
   },
+  "/examples": {
+    "js": 281,
+    "css": 40
+  },
   "/webassembly": {
     "js": 300,
     "css": 40

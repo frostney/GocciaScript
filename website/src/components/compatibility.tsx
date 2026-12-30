@@ -5,18 +5,12 @@ import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import { ChoiceButtons, ChoicePicker } from "@/components/choices";
 import { FiguresAsTables } from "@/components/figures";
-import {
-  PageHead,
-  PageSection,
-  Prose,
-  TextLink,
-} from "@/components/page-section";
+import { PageHead, PageSection, Prose } from "@/components/page-section";
 import { TrendChart } from "@/components/trend-chart";
 import {
+  compatibilityMore,
   compatibilityReading,
   modesReading,
-  NOT_COVERED,
-  NOT_COVERED_TITLE,
 } from "@/lib/compatibility-text";
 import {
   type Area,
@@ -95,23 +89,6 @@ export function Compatibility({
               ))}
             </Grid>
           )}
-        </VStack>
-      </PageSection>
-
-      <PageSection>
-        <VStack gap={8}>
-          <Heading level={2} type="display-3" textWrap="balance">
-            {NOT_COVERED_TITLE}
-          </Heading>
-          <Grid columns={{ minWidth: 300, max: 2 }} columnGap={10} rowGap={8}>
-            {NOT_COVERED.map(({ title, text, link }) => (
-              <VStack key={title} gap={2} hAlign="start">
-                <Heading level={3}>{title}</Heading>
-                <Prose>{text}</Prose>
-                <TextLink href={link.href}>{link.label}</TextLink>
-              </VStack>
-            ))}
-          </Grid>
         </VStack>
       </PageSection>
 
@@ -214,25 +191,9 @@ export function Compatibility({
             <VStack gap={5}>
               <Prose>{TEST262_COUNT_NOTE}</Prose>
               {latest && <Prose>{modesReading(latest)}</Prose>}
-              <HStack gap={5} wrap="wrap">
-                <TextLink href="/docs/test262">How test262 is run</TextLink>
-                {latest && (
-                  <>
-                    <TextLink href={latest.runUrl}>Latest run</TextLink>
-                    <TextLink href={latest.jsonUrl}>
-                      Its results as JSON
-                    </TextLink>
-                  </>
-                )}
-                {!latest && (
-                  <TextLink href={data.source.workflowUrl}>
-                    Every run on GitHub
-                  </TextLink>
-                )}
-                <TextLink href="/compatibility.md">
-                  This page as Markdown
-                </TextLink>
-              </HStack>
+              <Prose>
+                {compatibilityMore(latest ?? null, data.source.workflowUrl)}
+              </Prose>
             </VStack>
           </Grid>
           {latest && (

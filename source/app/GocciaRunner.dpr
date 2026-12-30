@@ -2,10 +2,10 @@ program GocciaRunner;
 
 { GocciaRunner: the command line, configs, trust and capability policy (the
   base class), each entry file run by a TGocciaEngine (Goccia.Embed).
-  `./build.pas runner` builds it as build/GocciaRunner.
+  `lwpt build runner` builds it as build/GocciaRunner.
 
   Sandbox mode runs each program on an engine over the virtual filesystem
-  (Goccia.CLI.SandboxHost).
+  (Goccia.Sandbox.Host).
 
   Install mode (--add, --remove, --install, --update) is the old runner's
   (Goccia.Packages.Install); provider imports resolve through the shared
@@ -20,24 +20,27 @@ uses
   Classes,
   SysUtils,
 
-  CLI.ConfigFile,
+  Goccia.CLI.Arguments,
+  Goccia.CLI.ConfigFile,
   CLI.Options,
-  CLI.Parser,
-  ConsoleStreams,
-  FileUtils,
-  SandboxHostInputs,
-  SandboxVirtualFileSystem,
-  TextEncoding,
-  TextSemantics,
-  ThreadLaunch,
-  TimingUtils,
+  Goccia.ConsoleStreams,
+  Goccia.FileUtils,
+  Goccia.SandboxHostInputs,
+  Goccia.SandboxVirtualFileSystem,
+  Goccia.TextEncoding,
+  Goccia.TextSemantics,
+  Goccia.ThreadLaunch,
+  Goccia.TimingUtils,
 
   Goccia.Application,
   Goccia.CLI.Application,
   Goccia.CLI.JSON.Reporter,
   Goccia.CLI.FileSettings,
   Goccia.CLI.FileEngine,
-  Goccia.CLI.SandboxHost,
+  {$IFDEF GOCCIA_NO_SOCKETS}
+  Goccia.CLI.HostDevice,
+  {$ENDIF}
+  Goccia.CLI.OptionTraits,
   Goccia.CLI.Options,
   Goccia.CLI.Permissions,
   Goccia.CLI.SandboxMode,
@@ -75,6 +78,7 @@ uses
   Goccia.Embed,
   Goccia.HostAPI,
   Goccia.Sandbox,
+  Goccia.Sandbox.Host,
   Goccia.VM,
   Goccia.ThreadCleanupRegistry;
 
@@ -119,6 +123,7 @@ type
     FSilent: TFlagOption;
     FPrint: TFlagOption;
     FPreferBytecode: TFlagOption;
+    FVirtualTimers: TFlagOption;
     FSourceMap: TStringOption;
     FProfileDeterministic: TFlagOption;
     FHostEnvironmentModule: TStringOption;
@@ -136,11 +141,16 @@ type
     FSandboxActive: Boolean;
     FSandboxRequestedByArguments: Boolean;
     FSandboxHost: TGocciaSandboxHost;
+    {$IFDEF GOCCIA_NO_SOCKETS}
+    { what the host gives the root run, nil when it offers no device }
+    FHostDevice: TGocciaHostDevice;
+    {$ENDIF}
     { --profile: the main thread's profilers, which each file's thread records into (profiled files run one at a
       time, as GocciaRunner runs them on its one reporting thread) }
     FProfiler: TGocciaProfiler;
     FCompileProfiler: TGocciaCompileProfiler;
     function JobCount(const AFileCount: Integer): Integer;
+    procedure SetVirtualTimers(const AEngine: TGocciaEngine; const AFileConfig: TConfigEntryArray);
     function SandboxDeterministic: Boolean;
     procedure ConfigureSandboxEngine(const ARun: TGocciaSandboxRun);
     function FormatSandboxFailure(const ARun: TGocciaSandboxRun; const AResult: TGocciaRunResult): string;
@@ -165,11 +175,16 @@ type
     { a file that failed before it ran, in a JSON report: not ok, with the error's type and message }
     { the file named as the run's output names it (--hide-paths) }
     procedure ReportSetupFailure(AReportIndex: Integer; const AFileName, AErrorType, AMessage: string;
-      AStart: Int64);
+      AStart: Int64); overload;
+    procedure ReportSetupFailure(AReportIndex: Integer; const AFileName: string; const AErrorInfo: TCLIJSONErrorInfo;
+      AStart: Int64); overload;
     procedure ReportLoadFailure(AReportIndex: Integer; const AFileName: string; const E: Exception;
       AStart: Int64);
+    { AOnly: the run has no other script }
+    procedure RunEntry(const AFileName: string; const ASource: TStringList; const AOnly: Boolean);
+    procedure RunOnMainThread(const AFileName: string; const ASource: TStringList);
     procedure RunOnWorker(const AFileName: string; const ASource: TStringList);
-    procedure RunFile(const AFileName: string);
+    procedure RunFile(const AFileName: string; const AOnly: Boolean);
     function InjectGlobals(const AEngine: TGocciaEngine; out AError: string): Boolean;
     function DefineVirtualModules(const AEngine: TGocciaEngine; const AFileConfigPath: string;
       out AError: string): Boolean;
@@ -190,6 +205,8 @@ type
     function ExtraHelpText: string; override;
     procedure ValidateCommandLine(const APaths: TStringList); override;
     procedure Validate; override;
+    procedure AddPerFileInputs(const AInputs: TStrings); override;
+    function FileRunMakesMoreEngines: Boolean; override;
     function InstallModeActive: Boolean;
     function ExclusiveModeName: string; override;
     procedure ValidateInstallMode(const APaths: TStringList);
@@ -201,10 +218,11 @@ type
     procedure ExecuteWithPaths(const APaths: TStringList); override;
     procedure AfterExecute; override;
     { AHidePaths: --hide-paths as the file's config resolves it }
-    procedure WriteRunSourceMap(const AFileName: string; const ASource: TStringList; const AHidePaths: Boolean);
+    procedure WriteRunSourceMap(const AFileName: string; const ASource: TStringList; const AHidePaths,
+      AAutomaticSemicolonInsertion: Boolean);
     { an entry's source lines; none for a bytecode file, whose bytes the run reads (ReadBytecodeFile) }
     function LoadEntrySource(const AFileName: string): TStringList;
-    procedure RunFileList(const AFiles: TStringList);
+    procedure RunFileList(const AFiles: TStringList; const AOnly: Boolean);
   end;
 
 type
@@ -227,10 +245,9 @@ type
 
 procedure TGocciaFileThread.Execute;
 var
-  OwnsJit: Boolean;
   Start: Int64;
 begin
-  { its standard streams' writes take the process's lock, so no other thread's overlap them (ConsoleStreams) }
+  { its standard streams' writes take the process's lock, so no other thread's overlap them (Goccia.ConsoleStreams) }
   SerializeStandardStreams;
   { a file that would start while another thread reports a fault does not (ADR 0201) }
   StopIfEngineFaultReported;
@@ -258,17 +275,12 @@ begin
         end;
       end;
     end;
-    OwnsJit := InterlockedCompareExchange(JitOwned, 1, 0) = 0;
     try
-      if OwnsJit then
-        JitTakeThread;
       try
         FApp.RunSource(FFileName, FSource, FReportIndex);
       finally
         if FOwnsSource then
           FSource.Free;
-        if OwnsJit then
-          InterLockedExchange(JitOwned, 0);
       end;
     except
       on E: Exception do
@@ -284,6 +296,64 @@ begin
   finally
     { this thread's engine state: FPC does not finalize managed threadvars }
     RunThreadvarCleanupsOrAbort(FFileName);
+  end;
+end;
+
+type
+  { A sandbox's root run, and the nested runs inside it, on a thread with a file thread's stack, so that native
+    recursion reaches as deep as it does there. }
+  TGocciaSandboxThread = class(TThread)
+  private
+    FHost: TGocciaSandboxHost;
+    FEntryPath: string;
+    FResult: TGocciaSandboxRunResult;
+    { what Run raised: the audit log could not take an event }
+    FAuditFailure: string;
+    FFailure: string;
+  protected
+    procedure Execute; override;
+  end;
+
+procedure TGocciaSandboxThread.Execute;
+begin
+  try
+    try
+      FResult := FHost.Run(FEntryPath);
+    except
+      on E: EGocciaCapabilityAuditDeliveryError do
+        FAuditFailure := E.Message;
+      on E: Exception do
+      begin
+        if IsEngineFault(E) then
+          AbortOnEngineFault(FEntryPath, E);
+        FFailure := E.Message;
+        if FFailure = '' then
+          FFailure := E.ClassName;
+      end;
+    end;
+  finally
+    { this thread's engine state: FPC does not finalize managed threadvars }
+    RunThreadvarCleanupsOrAbort(FEntryPath);
+  end;
+end;
+
+function RunSandboxHost(const AHost: TGocciaSandboxHost; const AEntryPath: string): TGocciaSandboxRunResult;
+var
+  Worker: TGocciaSandboxThread;
+begin
+  Worker := TGocciaSandboxThread.Create(True, FILE_THREAD_STACK);
+  try
+    Worker.FHost := AHost;
+    Worker.FEntryPath := AEntryPath;
+    LaunchThread(Worker);
+    JoinThread(Worker);
+    if Worker.FAuditFailure <> '' then
+      raise EGocciaCapabilityAuditDeliveryError.Create(Worker.FAuditFailure);
+    if Worker.FFailure <> '' then
+      raise Exception.Create(Worker.FFailure);
+    Result := Worker.FResult;
+  finally
+    Worker.Free;
   end;
 end;
 
@@ -327,13 +397,18 @@ begin
     'Print the script''s last value to stdout (mirrors node -p / bun --print / deno eval -p)');
   FPreferBytecode := AddFlag('prefer-bytecode',
     'Load imported modules from companion .gbc files when present');
+  FVirtualTimers := AddFlag('virtual-timers',
+    'Give the script setTimeout and setInterval on a virtual clock: no real time passes while it waits, ' +
+    'and Date moves on as if it had. Do not use it to wait for a server or another program');
   FSourceMap := TStringOption(Add(TOptionalStringOption.Create('source-map',
     'Write a .map source map file (optional: explicit path)')));
   FSourceMap.WritesHostFile := True;
   FHostEnvironmentModule := AddString('host-environment',
     'Configure script-visible time and randomness from a module with named exports');
+  FHostEnvironmentModule.NamesHostPath := True;
   FGlobalFiles := AddRepeatable('globals',
     'Inject globals from a JSON/JSON5/TOML/YAML file or a module with named exports');
+  FGlobalFiles.NamesHostPath := True;
   FInlineGlobals := AddRepeatable('global',
     'Inject a single global; value is parsed as JSON or kept as a string');
 
@@ -366,6 +441,12 @@ begin
   FFrozen.CommandLineOnly := True;
   FCheckRefs.CommandLineOnly := True;
   FAcceptMovedTags.CommandLineOnly := True;
+  { Each value names an import-map key, as --alias's does. A path key is
+    spelled as a file name, so all four read the key as UTF-8 in every
+    locale and the same bytes name the same entry (ADR 0366). }
+  FAddPackages.NamesHostPath := True;
+  FRemovePackages.NamesHostPath := True;
+  FUpdatePackages.NamesHostPath := True;
 end;
 
 { Host mode grants everything the command line and trusted config ask for. Sandbox mode loads no host files and has
@@ -484,7 +565,7 @@ var
 begin
   if EngineOptions.ImportMap.Present then
   begin
-    ImportMapPath := ExpandFileName(EngineOptions.ImportMap.Value);
+    ImportMapPath := ExpandHostFileName(EngineOptions.ImportMap.Value);
     Editable := False;
   end
   else
@@ -638,6 +719,33 @@ end;
 { A root-config sandbox section switches sandbox mode on too; decided here so a host-mode option gets the
   sandbox-mode error rather than a host-mode check's. Its trust is checked in ExecuteWithPaths, once the audit log
   is open. --ignore-config-permissions ignores the section. }
+{ the inputs each file's engine reads: the engine options', then --globals and --host-environment. A sandbox run's
+  engines (the root and each runScript child, ConfigureSandboxEngine) read only the import map and the command line's
+  --modules }
+procedure TGocciaRunnerApp.AddPerFileInputs(const AInputs: TStrings);
+var
+  I: Integer;
+begin
+  if FSandboxActive then
+  begin
+    if EngineOptions.ImportMap.Present then
+      AInputs.Add(EngineOptions.ImportMap.LongName + '=' + EngineOptions.ImportMap.Value);
+    if EngineOptions.ModuleManifests.FromCommandLine then
+      for I := 0 to EngineOptions.ModuleManifests.Values.Count - 1 do
+        AInputs.Add(EngineOptions.ModuleManifests.LongName + '=' + EngineOptions.ModuleManifests.Values[I]);
+    Exit;
+  end;
+  AddEngineOptionInputs(AInputs);
+  AddOptionInputs(AInputs, FGlobalFiles);
+  AddOptionInputs(AInputs, FHostEnvironmentModule);
+end;
+
+{ a sandbox run: each runScript or shell goccia child is an engine of its own, set up as the root's }
+function TGocciaRunnerApp.FileRunMakesMoreEngines: Boolean;
+begin
+  Result := FSandboxActive;
+end;
+
 procedure TGocciaRunnerApp.Validate;
 var
   Verdict: TGocciaConfigTrustVerdict;
@@ -822,7 +930,7 @@ function TGocciaRunnerApp.DefineVirtualModules(const AEngine: TGocciaEngine; con
   out AError: string): Boolean;
 begin
   Result := Goccia.CLI.FileEngine.DefineVirtualModules(AEngine, RootConfigPath, AFileConfigPath, EngineOptions,
-    AError);
+    AError, RootConfigHeld, RootConfigText);
 end;
 
 function TGocciaRunnerApp.DefineCommandLineVirtualModules(const AEngine: TGocciaEngine; out AError: string): Boolean;
@@ -856,6 +964,8 @@ end;
   limit's error and an open error name it (--hide-paths) }
 function ReadBytecodeFile(const AFileName, AShownName: string): RawByteString;
 var
+  Bytes: TBytes;
+  ExceededLimit: Boolean;
   Stream: TFileStream;
 begin
   Result := '';
@@ -869,11 +979,21 @@ begin
     end;
   end;
   try
-    if Stream.Size > GOCCIA_GBC_MAX_FILE_BYTES then
-      raise Exception.CreateFmt('Bytecode file %s exceeds the %d byte limit', [AShownName, GOCCIA_GBC_MAX_FILE_BYTES]);
-    SetLength(Result, Stream.Size);
-    if Stream.Size > 0 then
-      Stream.ReadBuffer(Result[1], Stream.Size);
+    try
+      if not ReadStreamHandleBytes(Stream.Handle, AFileName,
+         GOCCIA_GBC_MAX_FILE_BYTES, Bytes, ExceededLimit) then
+        raise Exception.CreateFmt('Bytecode file %s exceeds the %d byte limit',
+          [AShownName, GOCCIA_GBC_MAX_FILE_BYTES]);
+    except
+      on E: EReadError do
+      begin
+        E.Message := MessageNamingFileAs(E.Message, AFileName, AShownName);
+        raise;
+      end;
+    end;
+    SetLength(Result, Length(Bytes));
+    if Length(Bytes) > 0 then
+      Move(Bytes[0], Result[1], Length(Bytes));
   finally
     Stream.Free;
   end;
@@ -882,7 +1002,7 @@ end;
 { --source-map: the JSX transform's map of the file (GocciaRunner's WriteSourceMapIfEnabled), beside it as
   <file>.map or at the path given; nothing for a file the transform leaves alone }
 procedure TGocciaRunnerApp.WriteRunSourceMap(const AFileName: string; const ASource: TStringList;
-  const AHidePaths: Boolean);
+  const AHidePaths, AAutomaticSemicolonInsertion: Boolean);
 var
   Transformed: TGocciaJSXTransformResult;
   MapPath, Text: string;
@@ -891,7 +1011,15 @@ begin
     Exit;
   { the text as the source pipeline joins it, and the original as the map's source content, as GocciaScript's }
   Text := StringListToSourceText(ASource);
-  Transformed := TGocciaJSXTransformer.Transform(Text, AFileName);
+  { read as the run reads it: semicolons decide what a container's text holds }
+  try
+    Transformed := TGocciaJSXTransformer.Transform(Text, AFileName, DEFAULT_JSX_FACTORY_NAME,
+      DEFAULT_JSX_FRAGMENT_NAME, False, False, AAutomaticSemicolonInsertion);
+  except
+    { the run transforms the file the same way next, and reports this error as it does every syntax error }
+    on TGocciaSyntaxError do
+      Exit;
+  end;
   try
     if Assigned(Transformed.SourceMap) then
       Transformed.SourceMap.SetSourceContent(0, Text);
@@ -920,7 +1048,7 @@ begin
   if FHostEnvironmentModule.FromCommandLine then
   begin
     Written := FHostEnvironmentModule.Value;
-    Result := ExpandFileName(Written);
+    Result := ExpandHostFileName(Written);
   end
   else
   begin
@@ -947,6 +1075,9 @@ begin
     { an absolute path as the file's diagnostics show it (--hide-paths); a relative one as written }
     if IsAbsoluteHostPath(Written) then
       Written := EngineOptions.ShownPathWhen(Written, ResolveFlagOption(EngineOptions.HidePaths, AFileConfig));
+    { a path with an embedded NUL or an unpaired surrogate names no file; said so (ADR 0372) }
+    if HostPathIsMalformed(Result) then
+      raise EFOpenError.Create('Module not found: "' + Written + '" (' + HOST_PATH_MALFORMED_REASON + ')');
     raise EFOpenError.Create('Module not found: "' + Written + '"');
   end;
 end;
@@ -972,10 +1103,25 @@ var
   Capabilities: TGocciaCapabilities;
   Effective: TGocciaCapabilityAuditEvent;
   HostError, SetupAbort: TGocciaRunResult;
-  SetupInfo: TCLIJSONErrorInfo;
+  Located: Boolean;
   { the file as its own lines name it (--hide-paths, resolved from the config it runs under) }
   ShownName: string;
   HidePaths: Boolean;
+
+  { a spent limit stopped a set-up step (a manifest or a global): reported as the run's would be (a TimeoutError in
+    JSON), naming the file that spent it; False when no limit stopped it }
+  function ReportedSetupAbort: Boolean;
+  begin
+    Result := SetupAbortOf(Engine, GlobalsError, SetupAbort);
+    if not Result then
+      Exit;
+    if IsJsonOutput then
+      ReportSetupFailure(AReportIndex, AFileName, ErrorInfoOf(AFileName, SetupAbort, Engine), Start)
+    else
+      WriteLn(FailureText(AFileName, SetupAbort, nil, Engine, '', nil, False, True, IsColorTerminal));
+    ExitCode := 1;
+  end;
+
 begin
   Start := GetNanoseconds;
   { the console capture, which also prints the parse warnings (not in a JSON report, as GocciaRunner) }
@@ -1041,10 +1187,11 @@ begin
       Engine.Resolver := Resolver;
       Engine.ModuleContentCheck := Grant.CheckContent;
       Engine.ProviderGraph := Grant.ProviderGraph;
-      { GocciaRunner has no timer globals (the test runner does) }
-      Engine.ExposeTimers := False;
-      Capture.Capturing := IsJsonOutput;
+      { GocciaRunner has no timer globals without --virtual-timers (the test runner does) }
+      SetVirtualTimers(Engine, FileConfig);
       Capture.Silent := FSilent.Present;
+      Capture.Capturing := IsJsonOutput and not Capture.Silent;
+      Capture.OutputOnly := IsCompactJsonOutput;
       { an imported goccia:test's reporter (its per-test lines and runTests' results block): muted in a JSON run and
         by --silent }
       TestReporterOn := not IsJsonOutput and not FSilent.Present;
@@ -1055,7 +1202,10 @@ begin
       else if FPrint.Present and not FQuietWorkers then
         Engine.ResultForm := grfString;
       if Capture.Capturing or Capture.Silent or LogFileOpen then
+      begin
+        Capture.Engine := Engine;
         Engine.OnConsole := Capture.Emit;
+      end;
       Engine.FailOnUnhandledRejection := True;
       Engine.Deterministic := ResolveFlagOption(EngineOptions.Deterministic, FileConfig) or
         FProfileDeterministic.Present;
@@ -1119,18 +1269,18 @@ begin
       { a module definition that cannot apply is a configuration error, as GocciaRunner's }
       if not DefineVirtualModules(Engine, FileConfigPath, GlobalsError) then
       begin
-        { an error a manifest threw, by its name (a refused read's PermissionDenied); in a JSON report the
-          file's entry carries it, so nothing is printed ahead of the envelope }
-        if Engine.DescribeHostError(HostError) and HostError.ErrorIsError and (HostError.ErrorName <> '') then
-        begin
-          if IsJsonOutput then
-            ReportSetupFailure(AReportIndex, AFileName, ToWellFormedUTF16(HostError.ErrorName),
-              ToWellFormedUTF16(HostError.ErrorText), Start)
-          else
-            WriteLn('Fatal error: ', ToWellFormedUTF16(HostError.ErrorName), ': ', ToWellFormedUTF16(HostError.ErrorText));
-        end
+        if ReportedSetupAbort then
+          Exit;
+        { an error a manifest threw is reported as the run's would be, located where it threw; one without a location
+          (a refused read's PermissionDenied) by its name. In a JSON report the file's entry carries it, so nothing
+          is printed ahead of the envelope }
+        Located := LocatedSetupFailure(Engine, GlobalsError, HostError);
+        if IsJsonOutput and HostError.ErrorIsError and (HostError.ErrorName <> '') then
+          ReportSetupFailure(AReportIndex, AFileName, ErrorInfoOf(AFileName, HostError, Engine), Start)
         else if IsJsonOutput then
           ReportSetupFailure(AReportIndex, AFileName, 'Exception', GlobalsError, Start)
+        else if Located then
+          WriteLn(FailureText(AFileName, HostError, nil, Engine, '', nil, False, True, IsColorTerminal))
         else
           WriteLn('Fatal error: ', GlobalsError);
         ExitCode := 1;
@@ -1138,46 +1288,34 @@ begin
       end;
       if not InjectGlobals(Engine, GlobalsError) then
       begin
-        { a spent limit stopped a globals module: reported as the run's would be (a TimeoutError in JSON) }
-        if Engine.SetupAborted <> gaNone then
-        begin
-          SetupAbort := Default(TGocciaRunResult);
-          SetupAbort.Aborted := Engine.SetupAborted;
-          SetupAbort.ErrorText := UnicodeString(GlobalsError);
-          SetupInfo := ErrorInfoOf(AFileName, SetupAbort, Engine);
-          if IsJsonOutput then
-            ReportSetupFailure(AReportIndex, AFileName, SetupInfo.ErrorType, SetupInfo.Message, Start)
-          else
-            WriteLn('Fatal error: ', SetupInfo.Message);
-          ExitCode := 1;
+        if ReportedSetupAbort then
           Exit;
-        end;
+        Located := LocatedSetupFailure(Engine, GlobalsError, HostError);
         if IsJsonOutput then
         begin
-          { the file's entry in the JSON report carries the error, by its name when it has one }
-          if Engine.DescribeHostError(HostError) and HostError.ErrorIsError and (HostError.ErrorName <> '') then
-            ReportSetupFailure(AReportIndex, AFileName, ToWellFormedUTF16(HostError.ErrorName),
-              ToWellFormedUTF16(HostError.ErrorText), Start)
+          { the file's entry in the JSON report carries the error, by its name and place when it has them }
+          if HostError.ErrorIsError and (HostError.ErrorName <> '') then
+            ReportSetupFailure(AReportIndex, AFileName, ErrorInfoOf(AFileName, HostError, Engine), Start)
           else
             ReportSetupFailure(AReportIndex, AFileName, 'RuntimeError', GlobalsError, Start);
           Exit;
         end;
-        { a globals module that threw is reported as the run's error would be, located where it threw }
-        if Engine.DescribeHostError(HostError) and HostError.ErrorIsError and (HostError.ErrorLine > 0) then
-          WriteLn(FailureText(UTF8Encode(HostError.ErrorFile), HostError, nil, Engine, '', nil, True, True,
-            IsColorTerminal))
-        { an error without a location of its own (a refused import's PermissionDenied) keeps its name }
+        { a globals module that threw or did not load is reported as the run's error would be, without its source: a
+          host-owned module's is not shown (docs/module-resolution.md, Runtime code frames) }
+        if Located then
+          WriteLn(FailureText(AFileName, HostError, nil, Engine, '', nil, False, True, IsColorTerminal))
+        { an error without a location of its own (a data file that does not parse, a file that is not there or may not
+          be read) keeps its name, and its message says which file it is: no place in the entry is at fault }
         else if HostError.ErrorIsError and (HostError.ErrorName <> '') then
-          WriteLn(FormatErrorWithSourceContext(ToWellFormedUTF16(HostError.ErrorName), ToWellFormedUTF16(HostError.ErrorText),
-            ShownName, 0, 0, ASource, IsColorTerminal, ''))
+          WriteLn(FormatErrorWithSourceContext(ToWellFormedUTF16(HostError.ErrorName),
+            ToWellFormedUTF16(HostError.ErrorText), '', 0, 0, nil, IsColorTerminal))
         else
-          WriteLn(FormatErrorWithSourceContext('RuntimeError', GlobalsError,
-            ShownName, 0, 0, ASource, IsColorTerminal, ''));
+          WriteLn(FormatErrorWithSourceContext('RuntimeError', GlobalsError, '', 0, 0, nil, IsColorTerminal));
         ExitCode := 1;
         Exit;
       end;
       if FSourceMap.Present then
-        WriteRunSourceMap(AFileName, ASource, HidePaths);
+        WriteRunSourceMap(AFileName, ASource, HidePaths, cfASI in Settings.Compatibility);
       { a bytecode file (GocciaBundler's output) runs from its bytes }
       if SameText(ExtractFileExt(AFileName), EXT_GBC) then
         RunResult := Engine.RunArtifact(AFileName, ReadBytecodeFile(AFileName, ShownName))
@@ -1218,7 +1356,7 @@ begin
       end;
       if not RunResult.Ok then
       begin
-        ReportFailure(AFileName, RunResult, ASource, Engine, UTF8Encode(Engine.HostEnvironment));
+        ReportFailure(AFileName, RunResult, ASource, Engine, Engine.HostEnvironment);
         ExitCode := 1;
         Exit;
       end;
@@ -1232,7 +1370,7 @@ begin
         FormatDuration(GetNanoseconds - Start));
       { --print: the bare value, after the banner (node -p) }
       if RunResult.HasResult then
-        WriteLn(UTF8Encode(RunResult.ResultText));
+        WriteLn(RunResult.ResultText);
     finally
       Engine.Free;
       Resolver.Free;
@@ -1257,6 +1395,38 @@ begin
     end;
   finally
     Capture.Free;
+  end;
+end;
+
+procedure TGocciaRunnerApp.RunEntry(const AFileName: string; const ASource: TStringList; const AOnly: Boolean);
+begin
+  if AOnly and MainThreadRunsOnlyWork(FILE_THREAD_STACK) then
+    RunOnMainThread(AFileName, ASource)
+  else
+    RunOnWorker(AFileName, ASource);
+end;
+
+{ what TGocciaFileThread.Execute does, on the main thread }
+procedure TGocciaRunnerApp.RunOnMainThread(const AFileName: string; const ASource: TStringList);
+var
+  PathRoot: UnicodeString;
+begin
+  { how the main thread's own messages show paths, which the run and the clean-ups change }
+  PathRoot := StackPathRoot;
+  try
+    try
+      RunSource(AFileName, ASource, -1);
+    except
+      on E: Exception do
+      begin
+        if IsEngineFault(E) then
+          AbortOnEngineFault(AFileName, E);
+        raise;
+      end;
+    end;
+  finally
+    RunThreadvarCleanupsOrAbort(AFileName);
+    SetStackPathRoot(PathRoot);
   end;
 end;
 
@@ -1298,13 +1468,13 @@ begin
     Result := LoadSourceFile(AFileName);
 end;
 
-procedure TGocciaRunnerApp.RunFile(const AFileName: string);
+procedure TGocciaRunnerApp.RunFile(const AFileName: string; const AOnly: Boolean);
 var
   Source: TStringList;
 begin
   Source := LoadEntrySource(AFileName);
   try
-    RunOnWorker(AFileName, Source);
+    RunEntry(AFileName, Source, AOnly);
   finally
     Source.Free;
   end;
@@ -1376,15 +1546,24 @@ end;
 procedure TGocciaRunnerApp.ReportSetupFailure(AReportIndex: Integer; const AFileName, AErrorType,
   AMessage: string; AStart: Int64);
 var
+  Info: TCLIJSONErrorInfo;
+begin
+  Info := DefaultCLIJSONErrorInfo;
+  Info.ErrorType := AErrorType;
+  Info.Message := AMessage;
+  Info.FileName := ShownPathFor(AFileName);
+  ReportSetupFailure(AReportIndex, AFileName, Info, AStart);
+end;
+
+procedure TGocciaRunnerApp.ReportSetupFailure(AReportIndex: Integer; const AFileName: string;
+  const AErrorInfo: TCLIJSONErrorInfo; AStart: Int64);
+var
   Report: TGocciaFileReport;
 begin
   Report := Default(TGocciaFileReport);
   Report.FileName := ShownPathFor(AFileName);
   Report.Ok := False;
-  Report.ErrorInfo := DefaultCLIJSONErrorInfo;
-  Report.ErrorInfo.ErrorType := AErrorType;
-  Report.ErrorInfo.Message := AMessage;
-  Report.ErrorInfo.FileName := Report.FileName;
+  Report.ErrorInfo := AErrorInfo;
   Report.Timing.TotalTimeNanoseconds := GetNanoseconds - AStart;
   Report.Timing.ExecuteTimeNanoseconds := Report.Timing.TotalTimeNanoseconds;
   { one after another, the reports are appended }
@@ -1400,8 +1579,8 @@ end;
 
 { a list of files or --multifile sections in text output, as GocciaRunner's RunScripts runs a directory: at once
   when more than one worker is allowed (RunScriptsParallel), else one after another with a blank line between
-  them (RunScriptsSequentially) }
-procedure TGocciaRunnerApp.RunFileList(const AFiles: TStringList);
+  them (RunScriptsSequentially); AOnly: the run has no other files }
+procedure TGocciaRunnerApp.RunFileList(const AFiles: TStringList; const AOnly: Boolean);
 var
   J: Integer;
 begin
@@ -1423,7 +1602,7 @@ begin
     begin
       if J > 0 then
         WriteLn;
-      RunFile(AFiles[J]);
+      RunFile(AFiles[J], AOnly and (AFiles.Count = 1));
     end;
 end;
 
@@ -1431,6 +1610,7 @@ procedure TGocciaRunnerApp.ExecuteWithPaths(const APaths: TStringList);
 var
   I: Integer;
   Source, Files, Found, Names, Single: TStringList;
+  OnlyFile: Boolean;
   Verdict: TGocciaConfigTrustVerdict;
   SandboxCommandLine: TGocciaSandboxCommandLine;
   SandboxRequest: TGocciaSandboxModeRequest;
@@ -1513,7 +1693,7 @@ begin
             WriteLn;
           Source := LoadSourceFile(Names[I]);
           try
-            RunOnWorker(Names[I], Source);
+            RunEntry(Names[I], Source, Names.Count = 1);
           finally
             Source.Free;
           end;
@@ -1524,7 +1704,7 @@ begin
     end
     else
       try
-        RunOnWorker(STDIN_FILE_NAME, Source);
+        RunEntry(STDIN_FILE_NAME, Source, True);
       finally
         Source.Free;
       end;
@@ -1561,7 +1741,7 @@ begin
         if Found.Count > 1 then
           RunFilesParallel(Found)
         else if Found.Count = 1 then
-          RunFile(Found[0]);
+          RunFile(Found[0], True);
       finally
         Found.Free;
       end;
@@ -1569,6 +1749,7 @@ begin
       Exit;
     end;
     ValidateFileConfigs(Files);
+    OnlyFile := Files.Count = 1;
   finally
     Files.Free;
   end;
@@ -1580,7 +1761,7 @@ begin
       try
         Files := ExpandMultifileFiles(Found);
         try
-          RunFileList(Files);
+          RunFileList(Files, OnlyFile);
         finally
           Files.Free;
         end;
@@ -1597,7 +1778,7 @@ begin
           Single.Add(APaths[I]);
           Files := ExpandMultifileFiles(Single);
           try
-            RunFileList(Files);
+            RunFileList(Files, OnlyFile);
           finally
             Files.Free;
           end;
@@ -1606,10 +1787,18 @@ begin
         end;
       end
       else
-        RunFile(APaths[I]);
+        RunFile(APaths[I], OnlyFile);
     end
     else
       raise Exception.Create('Path not found: ' + EngineOptions.ShownPath(APaths[I]));
+end;
+
+{ --virtual-timers, or the "virtual-timers" of the config that governs the file: the timer globals and goccia:timers,
+  and the script's clocks with them }
+procedure TGocciaRunnerApp.SetVirtualTimers(const AEngine: TGocciaEngine; const AFileConfig: TConfigEntryArray);
+begin
+  AEngine.VirtualTimers := ResolveFlagOption(FVirtualTimers, AFileConfig);
+  AEngine.ExposeTimers := AEngine.VirtualTimers;
 end;
 
 { --coverage's reports, as GocciaRunner writes them: the summary (and one file's detail), then the LCOV or JSON
@@ -1635,6 +1824,10 @@ var
   Verdict: TGocciaConfigTrustVerdict;
   Effective: TGocciaCapabilityAuditEvent;
   Error: string;
+  Abort: EGocciaSandboxSetUpAbort;
+  Failure: TGocciaRunResult;
+  Described: string;
+  SpentFile: UnicodeString;
 begin
   EmptyConfig := nil;
   Verdict := FileConfigVerdict('');
@@ -1643,6 +1836,7 @@ begin
   { the sandbox's paths are virtual, the guest's own namespace: --hide-paths has nothing to hide }
   ARun.Engine.DiagnosticPathRoot := '';
   ARun.Engine.ConfigJson := HostConfigJson(EngineOptions, EmptyConfig);
+  SetVirtualTimers(ARun.Engine, EmptyConfig);
   { --prefer-bytecode: the sandbox's imports take .gbc companions in its virtual filesystem too }
   if Assigned(ARun.Engine.Resolver) then
     ARun.Engine.Resolver.PreferBytecodeCompanions := ResolveFlagOption(FPreferBytecode, EmptyConfig);
@@ -1675,11 +1869,46 @@ begin
       end;
     end;
   end;
+  {$IFDEF GOCCIA_NO_SOCKETS}
+  { the script the host started gets them, and what that script starts does not: nothing could keep them from a script
+    it trusts less }
+  if (FHostDevice <> nil) and (ARun.Parent = nil) then
+  begin
+    FHostDevice.Install(ARun.Engine);
+    FSandboxHost.CopyRootResult := FHostDevice.ValueWanted;
+  end;
+  {$ENDIF}
   { the command line's virtual modules are the user's own: a --modules manifest is read from the host }
   SandboxHostReads(True);
   try
     if not DefineCommandLineVirtualModules(ARun.Engine, Error) then
-      raise Exception.Create(Error);
+    begin
+      { a spent limit ends the run as the same limit in its code does; the root's report names the host file that
+        spent it (shown as --hide-paths says), which a nested run's caller does not see }
+      if ARun.Engine.SetupAborted <> gaNone then
+      begin
+        Abort := EGocciaSandboxSetUpAbort.Create(Error);
+        Abort.Aborted := ARun.Engine.SetupAborted;
+        SpentFile := ARun.Engine.SetupAbortFile;
+      end
+      else
+      begin
+        { --max-memory's first refusal left uncaught in a step's code: the limit too, as in the entry (the engine
+          marks it with its suggestion, which a script cannot set) }
+        Described := Error;
+        LocatedSetupFailure(ARun.Engine, Described, Failure);
+        if (Failure.ErrorSuggestion <> SSuggestMemoryLimitExceeded) and
+           (Failure.ErrorSuggestion <> SSuggestStackMemoryLimitExceeded) then
+          raise Exception.Create(Error);
+        Abort := EGocciaSandboxSetUpAbort.Create(UTF8Encode(Failure.ErrorText));
+        Abort.Aborted := gaMemoryLimit;
+        SpentFile := Failure.ErrorFile;
+      end;
+      if (ARun.Parent = nil) and (SpentFile <> '') then
+        Abort.Location := '  --> ' + EngineOptions.ShownPathWhen(UTF8Encode(SpentFile),
+          ResolveFlagOption(EngineOptions.HidePaths, EmptyConfig));
+      raise Abort;
+    end;
   finally
     SandboxHostReads(False);
   end;
@@ -1694,8 +1923,8 @@ begin
 end;
 
 { The sandbox path to run. A host entry inside a copied input runs from there; any other host entry is copied,
-  without write-back, to /<basename>. The entry is the command line's text, which the RTL spelled in the process
-  code page; copy-in reads a host name as its UTF-8 bytes under every locale, so it takes the entry the same way. }
+  without write-back, to /<basename>. The parser read the entry from the argument's bytes as UTF-8, as copy-in
+  reads every host name (ADR 0340). }
 function TGocciaRunnerApp.ResolveSandboxEntry(const AHost: TGocciaSandboxHost;
   const ARequest: TGocciaSandboxModeRequest): string;
 var
@@ -1703,9 +1932,7 @@ var
 begin
   if ARequest.EntrySandbox <> '' then
     Exit(AHost.Context.Fs.Normalize(ARequest.EntrySandbox));
-  if not HostPathFromCodePageText(ARequest.EntryHost, EntryHost) then
-    raise Exception.CreateFmt('the entry %s is not UTF-8, which sandbox mode reads a host name as under every ' +
-      'locale', [ARequest.EntryHost]);
+  EntryHost := ARequest.EntryHost;
   if AHost.Inputs.SandboxPathOfHostFile(EntryHost, Result) then
     Exit;
   Target := DefaultSandboxPathFor(EntryHost, EntryHost, 'the entry');
@@ -1779,7 +2006,16 @@ begin
     ConfigPath := RootConfigPath;
     if ConfigPath = '' then
     begin
+      { on Linux and macOS a path is the text of the argument's bytes as UTF-8,
+        as the parser reads it (ADR 0340); an argument whose bytes are not UTF-8
+        names no file and is kept as the parser shows it. Elsewhere the parser's
+        text is the path. }
       Arguments := GetCommandLineArguments;
+      {$IFDEF UNIX}
+      for I := 0 to High(Arguments) do
+        if ParamHostPath(I + 1, Candidate) then
+          Arguments[I] := Candidate;
+      {$ENDIF}
       StartDirectory := '';
       for I := 0 to High(Arguments) do
       begin
@@ -1794,6 +2030,7 @@ begin
           if HostDirectoryExists(Candidate) then
           begin
             for J := 0 to High(CONFIG_FILE_EXTENSIONS) do
+              { as ResolveExplicitConfigPath finds it; a pipe is not parsed here (below) }
               if FileExists(IncludeTrailingPathDelimiter(Candidate) +
                  CONFIG_FILE_BASE_NAME + CONFIG_FILE_EXTENSIONS[J]) then
               begin
@@ -1820,10 +2057,15 @@ begin
         ConfigPath := DiscoverConfigFile(StartDirectory, [CONFIG_FILE_BASE_NAME], CONFIG_FILE_EXTENSIONS);
       end;
     end;
-    if (ConfigPath = '') or not FileExists(ConfigPath) then
-      Exit;
-    EnsureConfigParsersRegistered;
-    Entries := ParseConfigFile(ConfigPath);
+    if RootConfigPath <> '' then
+      Entries := RootConfigEntries
+    else
+    begin
+      if (ConfigPath = '') or not HostPathNamesRegularFile(ConfigPath) then
+        Exit;
+      EnsureConfigParsersRegistered;
+      Entries := ParseConfigFile(ConfigPath);
+    end;
     for I := 0 to High(Entries) do
       if (Entries[I].Key = SANDBOX_CONFIG_KEY) or
          (Copy(Entries[I].Key, 1, Length(SANDBOX_CONFIG_KEY) + 1) = SANDBOX_CONFIG_KEY + '.') then
@@ -1913,6 +2155,7 @@ procedure TGocciaRunnerApp.RunSandbox(const ARequest: TGocciaSandboxModeRequest)
 var
   Host: TGocciaSandboxHost;
   FsClock: TSandboxFsClock;
+  HostClock: IGocciaHostClock;
   RunResult: TGocciaSandboxRunResult;
   Report: TStringList;
   EntryPath: string;
@@ -1931,7 +2174,13 @@ begin
   { under --deterministic the filesystem's timestamps read the clock the engines' deterministic profile reads, set
     before the inputs are copied in, so they carry it too }
   if SandboxDeterministic then
-    FsClock := TGocciaSandboxFsHostClock.Create(TGocciaHostEnvironment.DeterministicClock)
+    HostClock := TGocciaHostEnvironment.DeterministicClock
+  else
+    HostClock := nil;
+  if ResolveFlagOption(FVirtualTimers, nil) then
+    FsClock := TGocciaSandboxTimersClock.Create(HostClock)
+  else if Assigned(HostClock) then
+    FsClock := TGocciaSandboxFsHostClock.Create(HostClock)
   else
     FsClock := nil;
   Host := nil;
@@ -1957,10 +2206,23 @@ begin
       Host.CopyIn(ARequest.Inputs[I].HostPath, ARequest.Inputs[I].SandboxPath,
         ARequest.Inputs[I].ReadWrite, ARequest.Inputs[I].Pin);
     EntryPath := ResolveSandboxEntry(Host, ARequest);
-    Host.SetWorkingDirectory(ARequest.Cwd);
+    try
+      Host.SetWorkingDirectory(ARequest.Cwd);
+    except
+      on E: ESandboxFsNotFound do
+        raise TCLIUsageError.CreateFmt('--cwd %s: the sandbox has no such ' +
+          'directory; copy one there with --copy <host>=%s', [ARequest.Cwd, ARequest.Cwd]);
+    end;
     Host.CaptureBaseline;
 
-    RunResult := Host.Run(EntryPath);
+    {$IFDEF GOCCIA_NO_SOCKETS}
+    FHostDevice := OpenHostDevice;
+    {$ENDIF}
+    RunResult := RunSandboxHost(Host, EntryPath);
+    {$IFDEF GOCCIA_NO_SOCKETS}
+    if (FHostDevice <> nil) and RunResult.HasResultEncoded then
+      FHostDevice.SendValue(RunResult.ResultEncoded);
+    {$ENDIF}
     if RunResult.Output <> '' then
       Write(RunResult.Output);
     if RunResult.ErrorOutput <> '' then
@@ -1997,6 +2259,9 @@ begin
   finally
     FSandboxHost := nil;
     Host.Free;
+    {$IFDEF GOCCIA_NO_SOCKETS}
+    FreeAndNil(FHostDevice);
+    {$ENDIF}
     FsClock.Free;
   end;
 end;
@@ -2005,6 +2270,7 @@ procedure TGocciaRunnerApp.AfterExecute;
 var
   Mode: Goccia.CLI.Options.TGocciaProfileMode;
   Opcodes, Functions, Compile: Boolean;
+  Source: TStringList;
 begin
   { the profile reports, as GocciaRunner prints and writes them (host mode only) }
   if (not FSandboxActive) and ProfilerOptions.Mode.Present and Assigned(FProfiler) then
@@ -2041,10 +2307,25 @@ begin
     if not IsJsonOutput then
     begin
       PrintCoverageSummary(FCoverageMain);
-      { the line listing reads the entry as source text: a bytecode file is not }
-      if (FCoveragePaths.Count = 1) and FileExists(FCoveragePaths[0]) and
-         not SameText(ExtractFileExt(FCoveragePaths[0]), EXT_GBC) then
-        PrintCoverageDetail(FCoverageMain, FCoveragePaths[0]);
+      { the line listing reads the entry as source text: a bytecode file is not, and a pipe is read once, so its
+        listing comes from the text a --multifile run registered for it }
+      if (FCoveragePaths.Count = 1) and not SameText(ExtractFileExt(FCoveragePaths[0]), EXT_GBC) then
+      begin
+        if SourceRegistry.IsRegistered(FCoveragePaths[0]) then
+        begin
+          Source := LoadSourceFile(FCoveragePaths[0]);
+          try
+            PrintCoverageDetail(FCoverageMain, FCoveragePaths[0], Source);
+          finally
+            Source.Free;
+          end;
+        end
+        else if HostPathNamesRegularFile(FCoveragePaths[0]) then
+          PrintCoverageDetail(FCoverageMain, FCoveragePaths[0])
+        else
+          WriteLn('No line listing for ', EngineOptions.ShownPath(FCoveragePaths[0]),
+            ': it is not a regular file, and it was read once.');
+      end;
     end;
     if CoverageOptions.Format.Matches(cfLcov) and (CoverageOptions.OutputPath.ValueOr('') <> '') then
       WriteCoverageLcov(FCoverageMain, CoverageOptions.OutputPath.Value);

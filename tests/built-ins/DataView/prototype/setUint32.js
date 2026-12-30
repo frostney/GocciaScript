@@ -31,6 +31,31 @@ describe("DataView.prototype.setUint32", () => {
     expect(bytes[3]).toBe(0x00);
   });
 
+  test("converts powers of two at and beyond 2^32 modulo 2^32", () => {
+    const view = new DataView(new ArrayBuffer(4));
+    const cases = [
+      [2 ** 32, 0],
+      [-(2 ** 32), 0],
+      [2 ** 53, 0],
+      [-(2 ** 53), 0],
+      [2 ** 53 + 2, 2],
+      [-(2 ** 53) - 2, 4294967294],
+      [2 ** 63, 0],
+      [-(2 ** 63), 0],
+      [2 ** 63 + 2048, 2048],
+      [-(2 ** 63) - 4096, 4294963200],
+      [2 ** 64, 0],
+      [-(2 ** 64), 0],
+      [Infinity, 0],
+      [-Infinity, 0],
+      [NaN, 0],
+    ];
+    for (const [input, expected] of cases) {
+      view.setUint32(0, input);
+      expect(view.getUint32(0)).toBe(expected);
+    }
+  });
+
   test("converts the index before the value and validates bounds afterward", () => {
     const calls = [];
     const view = new DataView(new ArrayBuffer(4));

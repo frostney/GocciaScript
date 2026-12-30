@@ -4,7 +4,8 @@
 // - each module imports only WASI preview 1;
 // - GocciaRunner ends at its --timeout a script that never stops, and one
 //   stuck in a BigInt operation, which on WebAssembly has no timer thread to
-//   do it;
+//   do it, and one whose deadline passes in a pass of a TextDecoder that
+//   charges no instructions;
 // - GocciaRunner's --max-instructions stops at the same instruction whether the
 //   fast loop or the full interpreter charges it;
 // - GocciaTestRunner runs a directory in one instance: a file that times out
@@ -19,6 +20,9 @@
 // - GocciaRunner's fetch() goes through the host's fetch device when the host
 //   offers one, and fails without connecting when it does not
 //   (check-wasm-fetch.js);
+// - a sandbox run (--sandbox) starts nested runs, on the module's one thread;
+// - import() loads a module again after every save, also within one second
+//   (lib/check-module-reload.js);
 // - with --icu-data, the directory of ICU's data from scripts/build-wasm-icu.sh:
 //   GocciaRunner formats with a locale's data when the host offers the file,
 //   formats as a module without ICU does when it offers none, and finds the
@@ -34,6 +38,7 @@ const os = require('os');
 const path = require('path');
 
 const { checkFetch } = require('./check-wasm-fetch');
+const { checkModuleReload } = require('./lib/check-module-reload');
 
 const RUN_WASI = path.join(__dirname, 'run-wasi.js');
 const WASI_MODULE = 'wasi_snapshot_preview1';
@@ -79,6 +84,35 @@ function checkTimeout(runner, name, source) {
     }
     console.log(`${runner}: ${name} times out after ${r.elapsed} ms`);
   });
+}
+
+// TextDecoder.prototype.decode first charges its bytes to the instruction counter, which reads the clock once in 8,192
+// units: it counts the text, looks for a byte without a code point (a single-byte encoding), or copies the bytes of a
+// SharedArrayBuffer. Then a pass only looks at the limits, once in 4,096 bytes: it writes the text, or looks for such a
+// byte in the copy. The module's clock stands still here but for 1 ms at each reading, so nothing depends on the
+// machine's speed. The run reads it about 120 times before the decode, 256 times in the first pass over 2^21 bytes and
+// 512 times in the second. The limit falls in the middle of the second when its looks read the clock. When they do not,
+// the run prints its last line and ends well
+function checkUnchargedLooks(runner) {
+  const decodes = [
+    ['utf-8', 'new Uint8Array(2 ** 21)'],
+    ['utf-16le', 'new Uint8Array(2 ** 21)'],
+    ['gbk', 'new Uint8Array(2 ** 21)'],
+    ['windows-1253', 'new Uint8Array(2 ** 21)'],
+    ['windows-1253', 'new Uint8Array(new SharedArrayBuffer(2 ** 21))'],
+  ];
+  for (const [encoding, bytes] of decodes) {
+    const source = `const bytes = ${bytes};\nconst decoder = new TextDecoder("${encoding}", { fatal: true });\n` +
+      'console.log("decoding");\ndecoder.decode(bytes);\nconsole.log("decoded");\n';
+    withScratch({ 'script.js': source }, (dir) => {
+      const r = runModule(runner, dir, ['--timeout=640ms', path.join(dir, 'script.js')], ['--clock-step', '1']);
+      if (r.status !== 1 || !r.output.includes('decoding') || !r.output.includes('timed out after 640ms')) {
+        throw new Error(`a ${encoding} decode of ${bytes} did not time out in the pass that charges nothing ` +
+          `(exit ${r.status}):\n${r.output}`);
+      }
+    });
+  }
+  console.log(`${runner}: ${decodes.length} decodes time out in a pass that charges nothing`);
 }
 
 // Loops, calls, accessors, constructors, generators, callbacks from built-ins, and caught throws
@@ -143,7 +177,7 @@ function checkDirectoryRun(testRunner) {
 
 // FreePascal's runtime takes the first preopened directory as the current one and has none without: asking it for one
 // (SysUtils.GetCurrentDir) then leaves an I/O error pending that drops the output that follows or ends the run
-// (HostCurrentDirectory in source/shared/FileUtils.pas)
+// (HostCurrentDirectory in source/shared/Goccia.FileUtils.pas)
 function checkNoDirectory(runner, testRunner) {
   const logs = 'console.log("from stdin", 1 + 1);\n';
   const throws = 'console.log("before");\nthrow new TypeError("boom");\n';
@@ -191,7 +225,7 @@ function checkNoDirectory(runner, testRunner) {
 
 // FreePascal's runtime keeps a preopened directory's name as the host spells it, so under a relative one an expanded
 // path was not absolute, and the module loader took an imported data file for JavaScript
-// (source/shared/WASIPreopens.pas). Its ExpandFileName also got the first component of a path wrong.
+// (source/shared/Goccia.WASIPreopens.pas). Its ExpandFileName also got the first component of a path wrong.
 function checkDirectoryNames(runner, testRunner) {
   const names = ['data.json', 'data.toml', 'data.yaml', 'table.csv', 'module.js'];
   const imports = (prefix) => ['{ json }', '{ toml }', '{ yaml }', '{ "0" as row }', '{ js }']
@@ -212,9 +246,14 @@ function checkDirectoryNames(runner, testRunner) {
       'test("reads", () => { expect([json, toml, yaml, js]).toEqual([1, 2, 3, 5]); });\n',
     'beside/data.json': '{"json":6}\n',
     'project/outside.js': 'import { json } from "../beside/data.json";\nconsole.log("beside", json);\n',
-    ...Object.fromEntries([['app', '/app/'], ['js', '/js/'], ['root', '/']].map(([name, directory]) =>
+    ...Object.fromEntries([['app', '/app/'], ['js', '/js/'], ['root', '/'], ['drive', 'C:/p/'],
+      ['drive-root', 'C:/']].map(([name, directory]) =>
       [`project/same-${name}.js`, `import * as a from "./module.js";\nimport * as b from "${directory}module.js";\n` +
         'console.log("same", a === b);\n'])),
+    'project/base.json': '{"timeout": 60000}\n',
+    'project/extends-drive.json': '{"extends": "C:/p/base.json"}\n',
+    'project/extends-drive-root.json': '{"extends": "C:/base.json"}\n',
+    'project/url.js': 'export const url = import.meta.url;\nconsole.log(url);\n',
     'project/nested.js': 'import { json } from "./shared/data.json";\nimport { json as rooted } from "/shared/data.json";\n' +
       'console.log("nested", json, rooted);\n',
   }, (dir) => {
@@ -234,6 +273,14 @@ function checkDirectoryNames(runner, testRunner) {
       [runner, ['--allow-read', '/sub/main.js'], 0, [output]],
       [runner, ['same-root.js'], 0, ['same true']],
     ];
+    // on Windows, a host names a directory with its drive (#3361)
+    const drive = (directory, name) => [
+      [runner, [`${directory}main.js`], 0, [output]],
+      [runner, ['--allow-read', `${directory}sub/main.js`], 0, [output]],
+      [runner, ['url.js'], 0, [`file:///${directory}url.js`]],
+      [runner, [`same-${name}.js`], 0, ['same true']],
+      [runner, [`--config=extends-${name}.json`, 'main.js'], 0, [output]],
+    ];
     const hosts = [
       ['.', [], cases],
       // also what WasmEdge makes of --dir /app:<host>
@@ -246,6 +293,11 @@ function checkDirectoryNames(runner, testRunner) {
       // two levels or more above /host/cwd, so its name is /
       ['../..', [], [...cases, ...rooted]],
       ['../../..', [], [...cases, ...rooted]],
+      ['C:\\p', [], [...cases, ...drive('C:/p/', 'drive'), [runner, ['C:\\p\\main.js'], 0, [output]]]],
+      ['C:/p', [], [...cases, ...drive('C:/p/', 'drive')]],
+      ['C:\\', [], [...cases, ...drive('C:/', 'drive-root')]],
+      // Node's host does not find `.` in a directory whose name ends with a slash, which --copy asks for
+      ['C:/', [], drive('C:/', 'drive-root')],
       ['.', ['--dir', `${path.join(dir, 'beside')}::../beside`],
         [[runner, ['--allow-read', 'outside.js'], 0, ['beside 6']]]],
       ['.', ['--dir', `${path.join(dir, 'beside')}::shared`],
@@ -261,13 +313,13 @@ function checkDirectoryNames(runner, testRunner) {
         }
       }
     }
-    console.log(`${runner}, ${testRunner}: imports load from a directory preopened as ., app, /app, js, /js, /, ../.. ` +
-      'or ../../.., and from others beside and below it');
+    console.log(`${runner}, ${testRunner}: imports load from a directory preopened as ., app, /app, js, /js, /, ../.., ` +
+      '../../.., C:\\p, C:/p, C:\\ or C:/, and from others beside and below it');
   });
 }
 
 // FreePascal's runtime finds what lies below a preopened directory, but not the directory at its own name
-// (HostDirectoryExists in source/shared/FileUtils.pas)
+// (HostDirectoryExists in source/shared/Goccia.FileUtils.pas)
 function checkPreopenedDirectory(runner, testRunner) {
   withScratch({
     'main.js': 'console.log("ran", typeof first);\n',
@@ -342,17 +394,72 @@ function parseArguments(argv) {
   return { icuData, runner: modules[0], testRunner: modules[1] };
 }
 
+// A sandbox run and the runs its scripts start are all on the module's one thread (docs/sandbox-host.md)
+function checkSandbox(runner) {
+  const nested = 'import { runScript } from "goccia";\n';
+  const files = {
+    'value.js': '({ a: [1, 2] });\n',
+    'nested.js': `${nested}const kept = [1, 2, 3];\nconst r = runScript("/value.js");\n` +
+      'console.log(JSON.stringify(r.result), kept.join());\n',
+    'shell.js': 'import { $ } from "goccia";\nconsole.log((await $`goccia /value.js && echo ran`.text()).trim());\n',
+    'spins.js': 'console.log("spinning");\nwhile (true) {}\n',
+    'late.js': `${nested}const r = runScript("/spins.js");\nconsole.log(r.failureKind);\n`,
+    // each run starts the next until the host's stack or the nesting limit ends it
+    'deep.js': `${nested}let how;\ntry { const r = runScript("/deep.js"); how = r.ok ? r.stdout.trim() : r.failureKind; }\n` +
+      'catch (e) { how = e.name; }\nconsole.log(how);\n',
+    // recurses until the stack is out, and tries a nested run on the way back until one works
+    'dig.js': `${nested}const names = new Set();\nconst dig = () => {\n  let got = "low";\n` +
+      '  try { got = [1].map(dig)[0]; } catch (e) { names.add(e.name); }\n' +
+      '  if (got === "low") try { if (runScript("/value.js").ok) got = "ran"; } catch (e) { names.add(e.name); }\n' +
+      '  return got;\n};\nconsole.log(dig(), [...names].join());\n',
+  };
+  // [arguments, exit codes, what the output holds: one of these]
+  const cases = [
+    [['--entry=/nested.js'], [0], ['{"a":[1,2]} 1,2,3']],
+    [['--entry=/shell.js'], [0], ['ran']],
+    [['--compat-while-loops', `--timeout=${TIMEOUT_MS}`, '--entry=/late.js'], [0, 1], ['timeout', 'timed out']],
+    [['--entry=/deep.js'], [0], ['RangeError', 'resource-limit']],
+    [['--entry=/dig.js'], [0], ['ran RangeError']],
+  ];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wasm-sandbox-'));
+  try {
+    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text);
+    for (const [args, statuses, texts] of cases) {
+      const r = runModule(runner, dir, ['--sandbox', `--copy=${dir}=/`, ...args]);
+      if (!statuses.includes(r.status) || !texts.some((text) => r.output.includes(text)))
+        throw new Error(`${runner} --sandbox ${args.join(' ')}: exit ${r.status}, not ${statuses.join(' or ')} with ` +
+          `${texts.join(' or ')}\n${r.output}`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log(`${runner}: a sandbox run and its nested runs work on the module's one thread`);
+}
+
+async function checkReload(runner) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'goccia-wasm-check-'));
+  try {
+    await checkModuleReload([process.execPath, '--no-warnings', RUN_WASI, '--dir', dir, path.resolve(runner)], dir);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log(`${runner}: import() loads a module again after every save within one second`);
+}
+
 async function main() {
   const { icuData, runner, testRunner } = parseArguments(process.argv.slice(2));
   await checkImports(runner);
   await checkImports(testRunner);
   checkTimeout(runner, 'a script that never stops', 'let i = 0;\nwhile (true) { i++; }\n');
   checkTimeout(runner, 'a BigInt operation', 'const x = (1n << 4000000n) - 1n;\nconsole.log(String(x * x).length);\n');
+  checkUnchargedLooks(runner);
   checkInstructionCount(runner);
   checkDirectoryRun(testRunner);
   checkNoDirectory(runner, testRunner);
   checkDirectoryNames(runner, testRunner);
   checkPreopenedDirectory(runner, testRunner);
+  checkSandbox(runner);
+  await checkReload(runner);
   if (icuData) checkIntl(runner, icuData);
   await checkFetch(runner, icuData ? ['--icu-data', icuData] : []);
 }

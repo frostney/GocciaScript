@@ -99,21 +99,21 @@ implementation
 
 uses
   Math,
+  Pipes,
   Process,
   StrUtils,
   SysUtils,
 
-  ChildProcess,
-  ConsoleStreams,
-  FileUtils,
-  Pipes,
-  ProcessEncoding,
-  ProcessorDetection,
-  StringBuffer,
-  TextEncoding,
-
+  Goccia.ChildProcess,
+  Goccia.ConsoleStreams,
   Goccia.EngineFault,
-  Goccia.JSON.Utils;
+  Goccia.FileUtils,
+  Goccia.JSON.Utils,
+  Goccia.ProcessEncoding,
+  Goccia.ProcessorDetection,
+  Goccia.StringBuffer,
+  Goccia.TextEncoding,
+  Goccia.TimingUtils;
 
 procedure DrainPipe(const APipe: TInputPipeStream; const ATarget: TStream);
 var
@@ -169,7 +169,7 @@ begin
     if ACurrentDirectory <> '' then
       ProcessRunner.CurrentDirectory := ACurrentDirectory;
     ProcessRunner.Options := [poUsePipes, poStderrToOutPut];
-    StartedAt := GetTickCount64;
+    StartedAt := GetTickMilliseconds;
     try
       ProcessRunner.Execute;
       Result.Started := True;
@@ -177,7 +177,7 @@ begin
       begin
         DrainPipe(ProcessRunner.Output, StdOutStream);
         if (ATimeoutMilliseconds > 0) and
-           (GetTickCount64 - StartedAt >= QWord(ATimeoutMilliseconds)) then
+           (GetTickMilliseconds - StartedAt >= QWord(ATimeoutMilliseconds)) then
         begin
           Result.TimedOut := True;
           ProcessRunner.Terminate(124);
@@ -196,7 +196,7 @@ begin
         Result.ErrorMessage := E.Message;
       end;
     end;
-    Result.DurationMilliseconds := GetTickCount64 - StartedAt;
+    Result.DurationMilliseconds := GetTickMilliseconds - StartedAt;
     Result.StdOutText := StreamAsUTF8Text(StdOutStream);
     Result.StdErrText := StreamAsUTF8Text(StdErrStream);
   finally
@@ -458,7 +458,7 @@ end;
 
 procedure TComplianceWorker.Execute;
 begin
-  { its standard streams' writes take the process's lock, so no other thread's overlap them (ConsoleStreams) }
+  { its standard streams' writes take the process's lock, so no other thread's overlap them (Goccia.ConsoleStreams) }
   SerializeStandardStreams;
   FCoordinator.RunCases;
 end;

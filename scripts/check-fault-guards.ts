@@ -4,8 +4,8 @@
  * an ordinary result (docs/adr/0201-every-application-stops-on-an-engine-fault.md).
  *
  * A catch-all is an `on E: Exception do` arm, or an `except` block with no
- * `on` arms. Each one in source/engine, source/units and source/app (Pascal
- * tests aside) must do one of these:
+ * `on` arms. Each one in source/engine, source/units, source/app and
+ * source/library (Pascal tests aside) must do one of these:
  *
  * - re-raise unconditionally (`raise;` as a statement of its own, the
  *   free-and-re-raise cleanup handlers);
@@ -16,7 +16,7 @@
  *   ordinary result (a fuzz harness that counts it as a finding, a
  *   conformance case graded as a crash).
  *
- * The check reads the code's layout, which ./format.pas keeps regular: a
+ * The check reads the code's layout, which lwpt format keeps regular: a
  * handler's `except` and its closing `end` share an indentation.
  *
  * A catch-all arm is an `on ...: Exception do` arm or an except block's
@@ -33,7 +33,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const TREES = ["source/engine", "source/units", "source/app"];
+const TREES = ["source/engine", "source/units", "source/app", "source/library"];
 const SKIPPED_DIRECTORIES = new Set(["source/engine/tools"]);
 // the engine's own development programs (build/engine/goccia and its threads
 // probe), which are not applications under source/app

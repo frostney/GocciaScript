@@ -23,6 +23,14 @@ try {
   redeclaredError = error;
 }
 
+var computed: number = 1;
+let computedError;
+try {
+  var computed: string = (() => 2)();
+} catch (error) {
+  computedError = error;
+}
+
 describe("top-level var under strict types", () => {
   test("a rejected initializer throws and leaves the var undefined", () => {
     expect(lateError).toBeInstanceOf(TypeError);
@@ -32,6 +40,11 @@ describe("top-level var under strict types", () => {
   test("a redeclaration's initializer is checked against its own annotation too", () => {
     expect(redeclaredError).toBeInstanceOf(TypeError);
     expect(redeclared).toBe(1);
+  });
+
+  test("a redeclaration whose initializer runs code is checked in the same way", () => {
+    expect(computedError).toBeInstanceOf(TypeError);
+    expect(computed).toBe(1);
   });
 
   test("an assignment of the annotated type is stored", () => {

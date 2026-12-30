@@ -5,9 +5,8 @@ unit Goccia.Benchmark.Reporter;
 interface
 
 uses
-  StringBuffer,
-
-  Goccia.CLI.JSON.Reporter;
+  Goccia.CLI.JSON.Reporter,
+  Goccia.StringBuffer;
 
 type
   TBenchmarkEntry = record
@@ -44,6 +43,10 @@ type
     TotalBenchmarks: Integer;
     DurationNanoseconds: Int64;
     DeterministicProfile: Boolean;
+    { the file's error object in a JSON report when the runner gives one (a spent limit, by its own type and
+      message); without it a failed file is a BenchmarkError }
+    HasErrorInfo: Boolean;
+    ErrorInfo: TCLIJSONErrorInfo;
   end;
 
   TBenchmarkReportFormat = (brfConsole, brfText, brfCSV, brfJSON,
@@ -94,13 +97,12 @@ uses
   Math,
   SysUtils,
 
-  ConsoleStreams,
-  CSVFields,
-  HostOutputFiles,
-  NumericText,
-  TimingUtils,
-
-  Goccia.JSON.Utils;
+  Goccia.ConsoleStreams,
+  Goccia.CSVFields,
+  Goccia.HostOutputFiles,
+  Goccia.JSON.Utils,
+  Goccia.NumericText,
+  Goccia.TimingUtils;
 
 type
   TBenchmarkCSVField = (bcfFile, bcfSuite, bcfName, bcfOpsPerSec,
@@ -839,6 +841,8 @@ begin
 
     if FileOk then
       FileErrorJSON := 'null'
+    else if FFiles[F].HasErrorInfo then
+      FileErrorJSON := BuildCLIErrorObjectJSON(FFiles[F].ErrorInfo)
     else
     begin
       ErrorInfo := DefaultCLIJSONErrorInfo;

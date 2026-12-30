@@ -5,7 +5,7 @@ unit Goccia.Intl.CLDRData;
 interface
 
 uses
-  IntlTypes;
+  Goccia.IntlTypes;
 
 function TryGetLikelySubtags(const ATag: string; out AMaximized: string): Boolean;
 function TryGetLanguageAlias(const ATag: string; out AReplacement: string): Boolean;
@@ -28,13 +28,13 @@ function TryGetCurrencyInfo(const ALocale, ACurrency: string;
   out ASymbol, ANarrowSymbol: string; out ADigits: Integer): Boolean;
 function TryGetNumberSymbol(const ALocale, ASymbolName: string;
   out AValue: string): Boolean;
-function TryGetLocaleCalendars(const ARegion: string; out ACalendars: IntlTypes.TStringArray): Boolean;
-function TryGetLocaleCollations(out ACollations: IntlTypes.TStringArray): Boolean;
+function TryGetLocaleCalendars(const ARegion: string; out ACalendars: Goccia.IntlTypes.TStringArray): Boolean;
+function TryGetLocaleCollations(out ACollations: Goccia.IntlTypes.TStringArray): Boolean;
 function TryGetLocaleHourCycles(const ALocale, ARegion: string;
-  out AHourCycles: IntlTypes.TStringArray): Boolean;
+  out AHourCycles: Goccia.IntlTypes.TStringArray): Boolean;
 function TryGetLocaleNumberingSystems(const ALocale: string;
-  out ANumberingSystems: IntlTypes.TStringArray): Boolean;
-function TryGetLocaleTimeZones(const ARegion: string; out ATimeZones: IntlTypes.TStringArray): Boolean;
+  out ANumberingSystems: Goccia.IntlTypes.TStringArray): Boolean;
+function TryGetLocaleTimeZones(const ARegion: string; out ATimeZones: Goccia.IntlTypes.TStringArray): Boolean;
 function TryGetLocaleTextDirection(const ALocale: string; out ADirection: string): Boolean;
 function TryGetLocaleWeekInfo(const ARegion: string; out AFirstDay,
   AWeekendStart, AWeekendEnd, AMinimalDays: Integer): Boolean;
@@ -46,11 +46,10 @@ uses
   Classes,
   SysUtils,
 
-  EmbeddedResourceReader,
   Generated.IntlData,
-  LazyPublishedCache,
-
-  Goccia.EngineFault;
+  Goccia.EmbeddedResourceReader,
+  Goccia.EngineFault,
+  Goccia.LazyPublishedCache;
 
 const
   CLDR_DATA_MAGIC: TEmbeddedResourceMagic =
@@ -151,6 +150,24 @@ begin
   until Result;
 end;
 
+{ AKey against the ALength UTF-8 bytes of a key at AOffset, in the order the sections are sorted in: their keys are
+  ASCII, so a byte is a UTF-16 code unit. Negative, 0 or positive. }
+function CompareKeyBytes(const AKey: string; const ABuffer: TBytes; AOffset, ALength: Integer): Integer;
+var
+  Index, Shared: Integer;
+begin
+  Shared := Length(AKey);
+  if ALength < Shared then
+    Shared := ALength;
+  for Index := 0 to Shared - 1 do
+  begin
+    Result := Ord(AKey[Index + 1]) - ABuffer[AOffset + Index];
+    if Result <> 0 then
+      Exit;
+  end;
+  Result := Length(AKey) - ALength;
+end;
+
 function TryGetKeyValue(const ABuffer: TBytes; ADataOffset, ADataLength: Integer;
   const AKey: string; out AValue: string): Boolean;
 var
@@ -160,7 +177,6 @@ var
   EntryOffset: Integer;
   KeyOffset, KeyLength, ValueOffset, ValueLength: Integer;
   AbsoluteKeyOffset: Int64;
-  EntryKey: string;
   CompareResult: Integer;
 begin
   Result := False;
@@ -209,8 +225,7 @@ begin
     if not HasBytesAvailable(ABuffer, Integer(AbsoluteKeyOffset), KeyLength) then
       Exit;
 
-    EntryKey := CopyStringFromBytes(ABuffer, Integer(AbsoluteKeyOffset), KeyLength);
-    CompareResult := CompareStr(AKey, EntryKey);
+    CompareResult := CompareKeyBytes(AKey, ABuffer, Integer(AbsoluteKeyOffset), KeyLength);
 
     if CompareResult = 0 then
     begin
@@ -295,7 +310,7 @@ begin
     Result := TryLookupSimple(ASectionName, '001', AValue);
 end;
 
-function SplitSpaceSeparated(const AValue: string): IntlTypes.TStringArray;
+function SplitSpaceSeparated(const AValue: string): Goccia.IntlTypes.TStringArray;
 var
   Count, StartIndex, Index: Integer;
 begin
@@ -670,7 +685,7 @@ begin
   Result := TryLookupWithFallback('number-symbols/', ALocale, ASymbolName, AValue);
 end;
 
-function TryGetLocaleCalendars(const ARegion: string; out ACalendars: IntlTypes.TStringArray): Boolean;
+function TryGetLocaleCalendars(const ARegion: string; out ACalendars: Goccia.IntlTypes.TStringArray): Boolean;
 var
   Value: string;
 begin
@@ -681,7 +696,7 @@ begin
     SetLength(ACalendars, 0);
 end;
 
-function TryGetLocaleCollations(out ACollations: IntlTypes.TStringArray): Boolean;
+function TryGetLocaleCollations(out ACollations: Goccia.IntlTypes.TStringArray): Boolean;
 var
   Value: string;
 begin
@@ -693,7 +708,7 @@ begin
 end;
 
 function TryGetLocaleHourCycles(const ALocale, ARegion: string;
-  out AHourCycles: IntlTypes.TStringArray): Boolean;
+  out AHourCycles: Goccia.IntlTypes.TStringArray): Boolean;
 var
   Value: string;
 begin
@@ -709,7 +724,7 @@ begin
 end;
 
 function TryGetLocaleNumberingSystems(const ALocale: string;
-  out ANumberingSystems: IntlTypes.TStringArray): Boolean;
+  out ANumberingSystems: Goccia.IntlTypes.TStringArray): Boolean;
 var
   Value: string;
 begin
@@ -723,7 +738,7 @@ begin
     SetLength(ANumberingSystems, 0);
 end;
 
-function TryGetLocaleTimeZones(const ARegion: string; out ATimeZones: IntlTypes.TStringArray): Boolean;
+function TryGetLocaleTimeZones(const ARegion: string; out ATimeZones: Goccia.IntlTypes.TStringArray): Boolean;
 var
   Value: string;
 begin
@@ -880,33 +895,33 @@ begin
   AValue := '';
 end;
 
-function TryGetLocaleCalendars(const ARegion: string; out ACalendars: IntlTypes.TStringArray): Boolean;
+function TryGetLocaleCalendars(const ARegion: string; out ACalendars: Goccia.IntlTypes.TStringArray): Boolean;
 begin
   Result := False;
   SetLength(ACalendars, 0);
 end;
 
-function TryGetLocaleCollations(out ACollations: IntlTypes.TStringArray): Boolean;
+function TryGetLocaleCollations(out ACollations: Goccia.IntlTypes.TStringArray): Boolean;
 begin
   Result := False;
   SetLength(ACollations, 0);
 end;
 
 function TryGetLocaleHourCycles(const ALocale, ARegion: string;
-  out AHourCycles: IntlTypes.TStringArray): Boolean;
+  out AHourCycles: Goccia.IntlTypes.TStringArray): Boolean;
 begin
   Result := False;
   SetLength(AHourCycles, 0);
 end;
 
 function TryGetLocaleNumberingSystems(const ALocale: string;
-  out ANumberingSystems: IntlTypes.TStringArray): Boolean;
+  out ANumberingSystems: Goccia.IntlTypes.TStringArray): Boolean;
 begin
   Result := False;
   SetLength(ANumberingSystems, 0);
 end;
 
-function TryGetLocaleTimeZones(const ARegion: string; out ATimeZones: IntlTypes.TStringArray): Boolean;
+function TryGetLocaleTimeZones(const ARegion: string; out ATimeZones: Goccia.IntlTypes.TStringArray): Boolean;
 begin
   Result := False;
   SetLength(ATimeZones, 0);

@@ -10,8 +10,9 @@
 
 ## Build behavior
 
-Every FPC `i386-win32` executable built by `build.pas` or the full CI compiler
-driver receives a SafeSEH table before the build succeeds. Windows can then
+Every `i386-win32` executable `lwpt build` or `lwpt test` links receives a SafeSEH
+table before it is published: the `postbuild` script
+`scripts/hooks/finish-program.pas` adds and checks it. Windows can then
 validate exception handlers against the table instead of querying virtual memory
 for each frame. The post-link step is Pascal and adds no Python requirement to
 local builds. Other targets, including `x86_64-win64`, keep their existing output.
@@ -23,26 +24,27 @@ images fail the build: signed or relocatable images, existing load configuration
 unknown handlers, changed audited objects, and malformed or unsupported PE layouts
 are never silently accepted. Sign an executable only after this step.
 
-For cross-compilation, `FPC_TARGET_CPU=i386 FPC_TARGET_OS=win32 ./build.pas --prod`
+For cross-compilation, `FPC_TARGET_CPU=i386 FPC_TARGET_OS=win32 lwpt build --mode release`
 selects the target; install that target's FPC units first. CI uses the same
 post-link implementation and checks every staged `.exe` before upload. Pull
 request CI's `win32-link` job builds the production programs for this target
 whenever a change can alter what one links
 ([Build System](../build-system.md#pryml--pull-requests) lists them), so a
 linked toolchain object the manifest has not reviewed fails the pull request,
-not `main`.
+not `main`. Its `win32-tests` job does the same for the Pascal tests, on Windows,
+since lwpt compiles a test where it runs.
 
 Each unpinned input must be a compiler output in the build's designated unit
 directory and match a unique repository source. Finalization records source and
-object hashes in `<map>.safeseh-inputs`, bound to the map, image and compiler
+object hashes in `<map>.safeseh-inputs` in `build/maps/<mode>/`, bound to the map, image and compiler
 version. Keep this receipt beside the map for staged checks after compiler
 scratch files are deleted. Receipts are local build evidence, not signatures;
 the sources and pinned toolchain objects must remain available for checking.
 
 ## Reviewed registrations
 
-The manifest records the exact `-iW` version (`3.3.1+19`) and complete object
-SHA-256 values from the `3.3.1-b19` toolchain release. It covers supported
+The manifest records the exact `-iW` version (`3.3.1+23`) and complete object
+SHA-256 values from the `3.3.1-b23` toolchain release. It covers supported
 linked units that register handlers as well as the objects defining them.
 The map supplies their final addresses; it is not the completeness proof.
 
@@ -72,7 +74,7 @@ SEH handler until the manifest classifies it. An ordinary routine gets a
 implementation, and its section:
 
 ```text
-source-nonseh ../../source/app/Goccia.CLI.SandboxHost.pas <sha256> .text.n_goccia.cli.sandboxhost$_$tgocciasandboxrun_$__$$_handlerootclamp$hz1z1piekcdc
+source-nonseh ../../source/shared/Goccia.SandboxVirtualFileSystem.Test.pas <sha256> .text.n_p$sandboxvirtualfilesystemtest$_$ttestsandboxvirtualfilesystem_$__$$_handlerootclamp$hz1z1piekcdc
 ```
 
 The digest covers the routine from its header through the semicolon after its
@@ -100,7 +102,7 @@ and `--digests` refuses it too, because the helper reads the manifest the same
 way. To migrate one, for example on a branch that predates format 2:
 
 1. Bring the format 2 tooling onto the branch first (merge `main`, which has
-   `safeseh.pas`, `FPCSafeSEH.pas` and the `FPCRoutineSource.pas` locator),
+   `safeseh.pas`, `Goccia.FPCSafeSEH.pas` and the `Goccia.FPCRoutineSource.pas` locator),
    keeping the branch's own manifest to migrate; format 1 tooling cannot
    produce routine digests.
 2. In your working copy, change the manifest's first line to `FPC-SAFESEH 2`.
@@ -117,11 +119,11 @@ The locator refuses whatever it cannot pin exactly, and the build fails
 instead of falling back to a wider span. [ADR 0180](../adr/0180-reviewed-non-seh-routines-are-pinned-to-their-own-source.md)
 lists the cases, among them overloads of a reviewed name, conditionals that
 change what the parse sees, and includes that change the block structure.
-Rename or restructure the code, or extend `source/shared/FPCRoutineSource.pas`
+Rename or restructure the code, or extend `source/shared/Goccia.FPCRoutineSource.pas`
 with tests. An error that says a file cannot be parsed names the line to fix;
 until then every entry in that file fails, whether or not its routine changed.
 
-`FPCSafeSEH.Test` runs the same check on the repository manifest in pull
+`Goccia.FPCSafeSEH.Test` runs the same check on the repository manifest in pull
 request CI, so an edited pinned routine fails there before the Win32 build.
 
 ## Re-auditing a toolchain update

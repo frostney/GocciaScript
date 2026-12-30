@@ -16,7 +16,8 @@ unit Goccia.Artifact;
     module   a Module's record (TModuleInfo); a Script's import text (ScriptImportSource, an explicit Script's
              imports run as a module first)
     template the top-level template and, nested, every function in it (each upvalue: its descriptor, then the
-             name of the binding it captures)
+             name of the binding it captures; then its source text, and the length of the rest of it, its body: the
+             code, the tables and the functions in it, which a host's load can leave for the first call)
   Strings are UTF-16 code units, a u32 length first (-1: none). Constants carry an explicit kind (a double,
   an int32, undefined, null, a boolean, a string or a BigInt's decimal text): never raw value bits, which
   could forge a pointer or a hole. A tagged template's site number is stored relative to the file's first
@@ -32,7 +33,7 @@ uses
   SysUtils, Classes, Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.Bytecode.Profile;
 
 const
-  GOCCIA_GBC_VERSION = 208;
+  GOCCIA_GBC_VERSION = 212;
   GOCCIA_GBC_RUNTIME_TAG = 'goccia-engine';
   { the bounds every reader applies; SaveArtifact keeps a file to the first, so that it writes none a reader refuses }
   GOCCIA_GBC_MAX_FILE_BYTES = 64 * 1024 * 1024;
@@ -57,14 +58,30 @@ type
   hold (a lazy function not compiled yet, a constant of another kind, a filled inline cache) and for a file larger
   than GOCCIA_GBC_MAX_FILE_BYTES, which every reader refuses }
 function SaveArtifact(const A: TGocciaArtifact): TBytes;
-{ reads and verifies Size bytes at Data (borrowed for the call only): False with Err set when they are not a
-  valid bytecode file for this engine. The templates are registered with this thread's engine (they live as
-  long as it); their ModuleId is ModuleId and their SourceName RuntimeName (the module's logical address).
-  A suspension's live register count is the compiler's proof, which a file cannot be trusted to carry: the verifier
-  sets it to every register, unless KeepSuspensionLiveness says the bytes are this engine's own (Goccia.Modules'
-  compiled module cache, which only passes bytes it knows this process wrote). }
+type
+  TGocciaArtifactLoadOption = (
+    { the bytes are this engine's own (Goccia.Modules' compiled module cache, which only passes bytes it knows this
+      process wrote): a suspension's live register count is taken from them. It is the compiler's proof, which a file
+      cannot be trusted to carry, so without this the verifier sets it to every register. }
+    aloKeepSuspensionLiveness,
+    { Data stays where it is, unchanged, until this thread's engine is done with (a host's own bytecode, linked into
+      its program): a function in it is read and verified on its first call, a class constructor and a field initializer
+      with what holds it. A body the reader or the verifier refuses is that call's SyntaxError. The run's limits stop
+      the reading of a body as they stop the compile of one. }
+    aloLazyBodies,
+    { the functions' source texts are left out: they count as built-ins wherever a function's text tells the two
+      apart (Function.prototype.toString, a pattern's constructor, a class in the console) }
+    aloWithoutSource);
+  TGocciaArtifactLoadOptions = set of TGocciaArtifactLoadOption;
+
+{ reads and verifies Size bytes at Data (borrowed for the call only, but for aloLazyBodies): False with Err set when they
+  are not a valid bytecode file for this engine. The templates are registered with this thread's engine (they live as
+  long as it); their ModuleId is ModuleId and their SourceName RuntimeName (the module's logical address). }
 function LoadArtifact(Data: PByte; Size: Int64; const RuntimeName: UnicodeString; ModuleId: Integer;
-  out A: TGocciaArtifact; var Err: UnicodeString; KeepSuspensionLiveness: Boolean = False): Boolean;
+  out A: TGocciaArtifact; var Err: UnicodeString; Options: TGocciaArtifactLoadOptions = []): Boolean;
+{ reads and verifies the body of T, a function an aloLazyBodies load left for its first call (T^.Lazy a PLazyStub with
+  Bodies set): False with an exception pending when the file's bytes are refused }
+function ReadArtifactBody(T: PFuncTemplate): Boolean;
 { whether the bytes start as a bytecode file of any engine (the magic) }
 function LooksLikeArtifact(Data: PByte; Size: Int64): Boolean;
 { the source path a bytecode file of this engine records (its header only, checked as LoadArtifact checks it):
@@ -83,8 +100,8 @@ function CurrentArtifactProfile(Module, ModuleSource: Boolean; out Unrestricted:
 implementation
 
 uses
-  TypInfo, BigInteger, Goccia.BigIntV, Goccia.VM, Goccia.SourceSpan, Goccia.EngineFault,
-  Goccia.ThreadState;
+  TypInfo, Goccia.BigInteger, Goccia.BigIntV, Goccia.VM, Goccia.SourceSpan, Goccia.EngineFault,
+  Goccia.Lazy, Goccia.NativeLimits, Goccia.ThreadState, Goccia.TextSemantics, Goccia.StringHash;
 
 const
   MAGIC: array[0..3] of Byte = (Ord('G'), Ord('B'), Ord('C'), 0);
@@ -226,7 +243,7 @@ begin
 end;
 
 procedure TWriter.Template(T, Parent: PFuncTemplate; Depth: Integer);
-var I, K, Flags, Start, Len: Integer; V: TValue; Ins_: QWord; Src: string; IC: PPropIC;
+var I, K, Flags, Start, Len: Integer; BodyAt: Int64; BodyLen: Integer; V: TValue; Ins_: QWord; Src: string; IC: PPropIC;
 begin
   if T^.Lazy <> nil then raise EGocciaArtifact.Create('a function not compiled yet (lazy)');
   Str(T^.Name);
@@ -249,6 +266,33 @@ begin
       raise EGocciaArtifact.Create('an upvalue without the name of the binding it captures');
     Str(T^.UpvalNames[I]);
   end;
+  { Function.prototype.toString: a range of one of the sources, or text of its own }
+  if T^.SourceRange.GetRange(Src, Start, Len) then
+  begin
+    U8(1);
+    I32(SourceIndex(Src));
+    I32(Start);
+    I32(Len);
+  end
+  else
+  begin
+    U8(0);
+    Text(T^.SourceRange.Get);
+  end;
+  { a class's field initializer is a function of the constructor's parent too (Goccia.Compiler makes its closure
+    there): its index among the parent's children, -1 for none }
+  K := -1;
+  if T^.FieldInit <> nil then
+  begin
+    if Parent <> nil then
+      for I := 0 to High(Parent^.Children) do
+        if Parent^.Children[I] = T^.FieldInit then begin K := I; Break; end;
+    if K < 0 then raise EGocciaArtifact.Create('a field initializer that is not a function of its class''s scope');
+  end;
+  I32(K);
+  { the body's length, set once it is written }
+  I32(0);
+  BodyAt := S.Size;
   { code: a tagged template's site relative to the file's first }
   I32(T^.CodeLen); I32(T^.EntryPC);
   for I := 0 to T^.CodeLen - 1 do
@@ -311,32 +355,57 @@ begin
   end;
   I32(Length(T^.GdiFuncs));
   for I := 0 to High(T^.GdiFuncs) do Str(T^.GdiFuncs[I]);
-  { Function.prototype.toString: a range of one of the sources, or text of its own }
-  if T^.SourceRange.GetRange(Src, Start, Len) then
-  begin
-    U8(1);
-    I32(SourceIndex(Src));
-    I32(Start);
-    I32(Len);
-  end
-  else
-  begin
-    U8(0);
-    Text(T^.SourceRange.Get);
-  end;
   I32(Length(T^.Children));
   for I := 0 to High(T^.Children) do Template(T^.Children[I], T, Depth + 1);
-  { a class's field initializer is a function of the constructor's parent too (Goccia.Compiler makes its closure
-    there): its index among the parent's children, -1 for none }
-  K := -1;
-  if T^.FieldInit <> nil then
+  BodyLen := S.Size - BodyAt;
+  S.Position := BodyAt - SizeOf(BodyLen);
+  I32(BodyLen);
+  S.Position := S.Size;
+end;
+
+const
+  { An entry's import name as a bytecode file holds it: the kinds of import that are not of a name (ModNamespace,
+    ModDeferNamespace, ModSource) as these texts, and a name of one of these texts with ESCAPED_NAME_MARK before it.
+    The mark is a lone surrogate, which no name holds (VerifyModuleInfo refuses one), so neither form is read as the
+    other, and a file that holds a kind reads as it did before names were told apart from kinds (#3660). }
+  FILE_NAMESPACE = '*namespace*';
+  FILE_DEFER_NAMESPACE = '*defernamespace*';
+  FILE_SOURCE = '*source*';
+  ESCAPED_NAME_MARK = #$DC00;
+
+function IsFileKindText(const N: UnicodeString): Boolean;
+begin
+  Result := (Length(N) > 0) and (N[1] = '*') and ((N = FILE_NAMESPACE) or (N = FILE_DEFER_NAMESPACE) or
+    (N = FILE_SOURCE));
+end;
+
+function FileImportName(const N: UnicodeString): UnicodeString;
+begin
+  if N = ModNamespace then Result := FILE_NAMESPACE
+  else if N = ModDeferNamespace then Result := FILE_DEFER_NAMESPACE
+  else if N = ModSource then Result := FILE_SOURCE
+  else if IsFileKindText(N) then Result := ESCAPED_NAME_MARK + N
+  else Result := N;
+end;
+
+{ FileImportName undone; any other text with the mark stays as it is, for VerifyModuleInfo to refuse }
+function MemoryImportName(const N: UnicodeString): UnicodeString;
+begin
+  if Length(N) = 0 then Result := N
+  else if N[1] = '*' then
   begin
-    if Parent <> nil then
-      for I := 0 to High(Parent^.Children) do
-        if Parent^.Children[I] = T^.FieldInit then begin K := I; Break; end;
-    if K < 0 then raise EGocciaArtifact.Create('a field initializer that is not a function of its class''s scope');
-  end;
-  I32(K);
+    if N = FILE_NAMESPACE then Result := ModNamespace
+    else if N = FILE_DEFER_NAMESPACE then Result := ModDeferNamespace
+    else if N = FILE_SOURCE then Result := ModSource
+    else Result := N;
+  end
+  else if (N[1] = ESCAPED_NAME_MARK) and IsFileKindText(Copy(N, 2, MaxInt)) then Result := Copy(N, 2, MaxInt)
+  else Result := N;
+end;
+
+function IsImportKind(const N: UnicodeString): Boolean;
+begin
+  Result := (N = ModNamespace) or (N = ModDeferNamespace) or (N = ModSource);
 end;
 
 procedure WriteModuleInfo(W: TWriter; Info: TModuleInfo);
@@ -349,7 +418,7 @@ procedure WriteModuleInfo(W: TWriter; Info: TModuleInfo);
       W.Text(E[I].ExportName);
       W.Text(E[I].LocalName);
       W.Text(E[I].Request);
-      W.Text(E[I].ImportName);
+      W.Text(FileImportName(E[I].ImportName));
       W.I32(E[I].Slot);
       W.I32(E[I].SourceLine);
       W.I32(E[I].SourceColumn);
@@ -435,6 +504,10 @@ end;
 type
   TReader = record
     P, Limit: PByte;
+    { the body of a function that is called: its caller's run may be stopped while it is read (Goccia.NativeLimits
+      CheckCompileLimits), Steps reads from now }
+    IsBodyOfCall: Boolean;
+    Steps: Integer;
     procedure Need(N: Int64);
     function U8: Byte;
     function U16: Word;
@@ -442,7 +515,11 @@ type
     function U64: QWord;
     { a count of items at least MinBytes each, checked against what is left }
     function Count(MinBytes: Integer): Integer;
+    { the length of a text in UTF-16 units, 0 for none; all of it is there }
+    function TextLen: Integer;
     function Text: UnicodeString;
+    { past a text, unread }
+    procedure SkipText;
     function Str: PStr;
   end;
 
@@ -454,6 +531,10 @@ end;
 procedure TReader.Need(N: Int64);
 begin
   if (N < 0) or (N > Limit - P) then Fail('truncated bytecode file');
+  if not IsBodyOfCall then Exit;
+  { (a long text counts by its length) }
+  Dec(Steps, 1 + N shr 6);
+  if Steps <= 0 then CheckCompileLimits(Steps);
 end;
 
 function TReader.U8: Byte; begin Need(1); Result := P^; Inc(P); end;
@@ -468,16 +549,24 @@ begin
   Need(Int64(Result) * MinBytes);
 end;
 
+function TReader.TextLen: Integer;
+begin
+  Result := I32;
+  if Result < -1 then Fail('invalid string length in bytecode file');
+  if Result < 0 then Exit(0);
+  Need(Int64(Result) * 2);
+end;
+
+procedure TReader.SkipText;
+begin
+  Inc(P, TextLen * 2);
+end;
+
 function TReader.Text: UnicodeString;
 var N: Integer;
 begin
-  N := I32;
-  if N <= 0 then
-  begin
-    if N < -1 then Fail('invalid string length in bytecode file');
-    Exit('');
-  end;
-  Need(Int64(N) * 2);
+  N := TextLen;
+  if N = 0 then Exit('');
   SetLength(Result, N);
   Move(P^, Result[1], N * 2);
   Inc(P, N * 2);
@@ -496,12 +585,19 @@ begin
 end;
 
 type
-  TLoadState = record
+  { what reading a function of a file needs beside its bytes: one for a load, kept by the stubs of the functions it left
+    for their first call }
+  TLoadState = class(TInterfacedObject)
+  public
     Sources: array of UnicodeString;
     SiteBase, SiteCount: Integer;
     RuntimeName: UnicodeString;
     ModuleId: Integer;
+    Options: TGocciaArtifactLoadOptions;
   end;
+
+const
+  WRONG_LENGTH = 'a function of another length than its bytecode file says';
 
 function ValidBigIntText(const S: UnicodeString): Boolean;
 var I, First: Integer;
@@ -514,11 +610,14 @@ begin
     if (S[I] < '0') or (S[I] > '9') then Exit(False);
 end;
 
+procedure ReadBody(var R: TReader; St: TLoadState; T: PFuncTemplate; Depth: Integer); forward;
+procedure ReadStubBody(T: PFuncTemplate; IsBodyOfCall: Boolean); forward;
+procedure DropStub(T: PFuncTemplate); forward;
+
 { FieldInitIdx: the template's field initializer as an index among its parent's children (-1 none), which the
   parent resolves }
-function ReadTemplate(var R: TReader; var St: TLoadState; Depth: Integer; out FieldInitIdx: Integer): PFuncTemplate;
-var T: PFuncTemplate; I, N, Flags, SrcIdx, Start, Len, Site: Integer; Ins_, Bits: QWord; Kind, B: Byte;
-  BigText: UnicodeString; P: PStr; FI: array of Integer;
+function ReadTemplate(var R: TReader; St: TLoadState; Depth: Integer; out FieldInitIdx: Integer): PFuncTemplate;
+var T: PFuncTemplate; I, Flags, SrcIdx, Start, Len: Integer; B: Byte; Rest: PByte; Stub: PLazyStub;
 begin
   if Depth > GOCCIA_GBC_MAX_DEPTH then Fail(Format('functions nested more than %d deep', [GOCCIA_GBC_MAX_DEPTH]));
   New(T);
@@ -555,6 +654,48 @@ begin
     T^.UpvalNames[I] := R.Str;
     if (T^.UpvalNames[I] = nil) or (T^.UpvalNames[I]^.Len = 0) then Fail('invalid upvalue name in bytecode file');
   end;
+  case R.U8 of
+    0: if aloWithoutSource in St.Options then R.SkipText else T^.SourceRange.SetText(R.Text);
+    1:
+      begin
+        SrcIdx := R.I32; Start := R.I32; Len := R.I32;
+        if (SrcIdx < 0) or (SrcIdx > High(St.Sources)) or (Start < 0) or (Len < 0) or
+           (not (aloWithoutSource in St.Options) and (Int64(Start) + Len > Length(St.Sources[SrcIdx]))) then
+          Fail('invalid source range in bytecode file');
+        if (Len > 0) and not (aloWithoutSource in St.Options) then T^.SourceRange.SetRange(St.Sources[SrcIdx], Start, Len);
+      end;
+  else
+    Fail('invalid source text tag in bytecode file');
+  end;
+  T^.SourceName := St.RuntimeName;
+  T^.ModuleId := St.ModuleId;
+  FieldInitIdx := R.I32;
+  if FieldInitIdx < -1 then Fail('invalid field initializer in bytecode file');
+  if (FieldInitIdx >= 0) and (Depth = 1) then Fail('field initializer on a top level in bytecode file');
+  Len := R.Count(1);
+  Rest := R.P + Len;
+  if (aloLazyBodies in St.Options) and (Depth > 1) and not T^.IsClassCtor then
+  begin
+    New(Stub);
+    Stub^ := Default(TLazyStub);
+    Stub^.SnapPos := R.P;
+    Stub^.BodyEnd := Rest;
+    Stub^.Depth := Depth;
+    Stub^.Bodies := St;
+    T^.Lazy := Stub;
+    T^.FastCall := False;
+    R.P := Rest;
+    Exit;
+  end;
+  ReadBody(R, St, T, Depth);
+  if R.P <> Rest then Fail(WRONG_LENGTH);
+end;
+
+{ what a function's head leaves: its code, tables and functions. T cannot be called before VerifyTree finishes it }
+procedure ReadBody(var R: TReader; St: TLoadState; T: PFuncTemplate; Depth: Integer);
+var I, N, Site: Integer; Ins_, Bits: QWord; Kind, B: Byte; BigText: UnicodeString; P: PStr; FI: array of Integer;
+  Init: PFuncTemplate; Step: TBigIntegerStep;
+begin
   T^.CodeLen := R.Count(8);
   T^.EntryPC := R.I32;
   SetLength(T^.Code, T^.CodeLen);
@@ -610,7 +751,10 @@ begin
         begin
           BigText := R.Text;
           if not ValidBigIntText(BigText) then Fail('invalid BigInt constant in bytecode file');
-          T^.Consts[I] := BigToValue(TBigInteger.FromDecimalString(string(BigText)), True);
+          { (one of a few thousand digits takes as long as a thousand instructions, a long one much longer) }
+          if R.IsBodyOfCall then CheckCompileLimitsNow;
+          if R.IsBodyOfCall then Step := @CheckCompileLimitsNow else Step := nil;
+          T^.Consts[I] := BigToValue(TBigInteger.FromDecimalString(string(BigText), Step), True);
         end;
     else
       Fail('unknown constant kind in bytecode file');
@@ -643,21 +787,6 @@ begin
   end;
   SetLength(T^.GdiFuncs, R.Count(4));
   for I := 0 to High(T^.GdiFuncs) do T^.GdiFuncs[I] := R.Str;
-  case R.U8 of
-    0: T^.SourceRange.SetText(R.Text);
-    1:
-      begin
-        SrcIdx := R.I32; Start := R.I32; Len := R.I32;
-        if (SrcIdx < 0) or (SrcIdx > High(St.Sources)) or (Start < 0) or (Len < 0) or
-           (Int64(Start) + Len > Length(St.Sources[SrcIdx])) then
-          Fail('invalid source range in bytecode file');
-        if Len > 0 then T^.SourceRange.SetRange(St.Sources[SrcIdx], Start, Len);
-      end;
-  else
-    Fail('invalid source text tag in bytecode file');
-  end;
-  T^.SourceName := St.RuntimeName;
-  T^.ModuleId := St.ModuleId;
   SetLength(T^.Children, R.Count(4));
   SetLength(FI, Length(T^.Children));
   for I := 0 to High(T^.Children) do T^.Children[I] := nil;
@@ -667,25 +796,30 @@ begin
     if FI[I] >= 0 then
     begin
       if (FI[I] > High(T^.Children)) or (FI[I] = I) then Fail('invalid field initializer in bytecode file');
-      T^.Children[I]^.FieldInit := T^.Children[FI[I]];
+      Init := T^.Children[FI[I]];
+      { a construction reads more of it than a call's frame does. It is verified with the function read here }
+      if Init^.Lazy <> nil then
+      begin
+        ReadStubBody(Init, R.IsBodyOfCall);
+        DropStub(Init);
+      end;
+      T^.Children[I]^.FieldInit := Init;
     end;
-  FieldInitIdx := R.I32;
-  if FieldInitIdx < -1 then Fail('invalid field initializer in bytecode file');
-  if (FieldInitIdx >= 0) and (Depth = 1) then Fail('field initializer on a top level in bytecode file');
-  { the cached parts: constant and IC bases, the call and capture flags }
-  FinishTemplate(T);
 end;
 
 function ReadModuleInfo(var R: TReader): TModuleInfo;
   procedure Entries(var E: array of TModEntry);
-  var I: Integer;
+  var I: Integer; S: UnicodeString;
   begin
     for I := 0 to High(E) do
     begin
       E[I].ExportName := R.Text;
       E[I].LocalName := R.Text;
       E[I].Request := R.Text;
-      E[I].ImportName := R.Text;
+      S := R.Text;
+      { a file holds a kind as its text (FileImportName), never in the form a record holds it, which is no name }
+      if IsImportKind(S) then Fail('module name that is not well-formed UTF-16 in bytecode file');
+      E[I].ImportName := MemoryImportName(S);
       E[I].Slot := R.I32;
       E[I].SourceLine := R.I32;
       E[I].SourceColumn := R.I32;
@@ -737,6 +871,29 @@ const
   { registers an instruction can name (A and B are 16-bit) }
   MAX_REGS = $FFFF;
 
+{ reads the body of T that the load left in its stub, which stays }
+procedure ReadStubBody(T: PFuncTemplate; IsBodyOfCall: Boolean);
+var R: TReader; St: TLoadState; Stub: PLazyStub;
+begin
+  Stub := PLazyStub(T^.Lazy);
+  St := Stub^.Bodies as TLoadState;
+  R := Default(TReader);
+  R.P := Stub^.SnapPos;
+  R.Limit := Stub^.BodyEnd;
+  R.IsBodyOfCall := IsBodyOfCall;
+  { the functions in it are the same Script's or module's, also when the host named that after the load
+    (Goccia.Modules MarkScriptTemplates) }
+  St.ModuleId := T^.ModuleId;
+  ReadBody(R, St, T, Stub^.Depth);
+  if R.P <> R.Limit then Fail(WRONG_LENGTH);
+end;
+
+procedure DropStub(T: PFuncTemplate);
+begin
+  Dispose(PLazyStub(T^.Lazy));
+  T^.Lazy := nil;
+end;
+
 procedure Reject(T: PFuncTemplate; PC: Integer; const Msg: string);
 var N: UnicodeString;
 begin
@@ -747,8 +904,9 @@ begin
     raise EGocciaArtifact.CreateFmt('invalid bytecode in %s: %s', [string(N), Msg]);
 end;
 
-{ the template-level invariants: register layout, tables, upvalues against the parent }
-procedure VerifyTemplateShape(T, Parent: PFuncTemplate; IsTop: Boolean);
+{ the invariants of a function's head, which is all a closure is made from: its name, kind and register layout, and its
+  upvalues against the parent, which makes the closure }
+procedure VerifyHead(T, Parent: PFuncTemplate; IsTop: Boolean);
   procedure OptReg(R: Integer; const What: string);
   begin
     if (R < -1) or (R >= T^.MaxRegs) then Reject(T, -1, Format('%s register %d outside 0..%d', [What, R, T^.MaxRegs - 1]));
@@ -765,6 +923,37 @@ begin
   OptReg(T^.NewTargetReg, 'new.target');
   OptReg(T^.AsyncReg, 'promise');
   if T^.Length < 0 then Reject(T, -1, 'negative length');
+  { the baseline JIT's callee fill needs two registers past the parameters (the compiler leaves six) }
+  if T^.NumParams + 2 > T^.MaxRegs then Reject(T, -1, Format('%d parameters in %d registers', [T^.NumParams, T^.MaxRegs]));
+  if T^.Name = nil then Reject(T, -1, 'no name');
+  if T^.IsDerived and not T^.IsClassCtor then Reject(T, -1, 'derived but not a class constructor');
+  if T^.IsClassCtor and (T^.IsArrow or T^.IsGenerator or T^.IsAsync) then
+    Reject(T, -1, 'class constructor that is an arrow, a generator or async');
+  if T^.IsAsync and not T^.IsGenerator and (T^.AsyncReg < 0) then
+    Reject(T, -1, 'async function without its promise register');
+  if IsTop then
+  begin
+    if not T^.TopLevel then Reject(T, -1, 'top level not marked so');
+    if Length(T^.Upvals) <> 0 then Reject(T, -1, 'top level with upvalues');
+  end
+  else
+  begin
+    if T^.TopLevel then Reject(T, -1, 'nested function marked as a top level');
+    for I := 0 to High(T^.Upvals) do
+      if T^.Upvals[I].FromParentLocal then
+      begin
+        if (T^.Upvals[I].Index < 0) or (T^.Upvals[I].Index >= Parent^.MaxRegs) then
+          Reject(T, -1, Format('upvalue %d names register %d of its parent', [I, T^.Upvals[I].Index]));
+      end
+      else if (T^.Upvals[I].Index < 0) or (T^.Upvals[I].Index > High(Parent^.Upvals)) then
+        Reject(T, -1, Format('upvalue %d names upvalue %d of its parent', [I, T^.Upvals[I].Index]));
+  end;
+end;
+
+{ the invariants of its body's tables }
+procedure VerifyTables(T: PFuncTemplate; IsTop: Boolean);
+var I: Integer;
+begin
   if T^.CodeLen < 1 then Reject(T, -1, 'no code');
   if (T^.EntryPC < 0) or (T^.EntryPC >= T^.CodeLen) then Reject(T, -1, Format('entry %d outside the code', [T^.EntryPC]));
   for I := 0 to High(T^.CallSites) do
@@ -790,57 +979,260 @@ begin
     if T^.GdiTypedVars[I] = nil then Reject(T, -1, 'typed global var without a name');
   if ((Length(T^.GdiLexTypes) <> 0) or (Length(T^.GdiTypedVars) <> 0)) and (T^.GdiKind = 0) then
     Reject(T, -1, 'global declaration types without global declarations');
-  if (T^.GdiKind <> 0) and not (IsTop and T^.TopLevel) then Reject(T, -1, 'global declarations outside a top level');
-  if IsTop then
-  begin
-    if not T^.TopLevel then Reject(T, -1, 'top level not marked so');
-    if Length(T^.Upvals) <> 0 then Reject(T, -1, 'top level with upvalues');
-  end
-  else
-  begin
-    if T^.TopLevel then Reject(T, -1, 'nested function marked as a top level');
-    for I := 0 to High(T^.Upvals) do
-      if T^.Upvals[I].FromParentLocal then
-      begin
-        if (T^.Upvals[I].Index < 0) or (T^.Upvals[I].Index >= Parent^.MaxRegs) then
-          Reject(T, -1, Format('upvalue %d names register %d of its parent', [I, T^.Upvals[I].Index]));
-      end
-      else if (T^.Upvals[I].Index < 0) or (T^.Upvals[I].Index > High(Parent^.Upvals)) then
-        Reject(T, -1, Format('upvalue %d names upvalue %d of its parent', [I, T^.Upvals[I].Index]));
-  end;
+  if (T^.GdiKind <> 0) and not IsTop then Reject(T, -1, 'global declarations outside a top level');
 end;
 
-procedure VerifyCode(T: PFuncTemplate); forward;
+procedure VerifyCode(T: PFuncTemplate; IsBodyOfCall: Boolean); forward;
 
-procedure VerifyTree(T, Parent: PFuncTemplate; IsTop: Boolean);
-var I: Integer;
+{ verifies a function whose body was read, and those read in it. Only one that passed is finished: until then no engine
+  tier runs its code (FastCall is False, and its code, caches and constants have no base). IsBodyOfCall: the run's limits
+  stop it, as they do the read }
+procedure VerifyTree(T: PFuncTemplate; IsTop, IsBodyOfCall: Boolean);
+var I: Integer; FieldInit: PFuncTemplate;
 begin
-  VerifyTemplateShape(T, Parent, IsTop);
-  VerifyCode(T);
+  VerifyTables(T, IsTop);
+  VerifyCode(T, IsBodyOfCall);
   { a field initializer is one of the parent's children (the reader made it so): verified as that }
-  for I := 0 to High(T^.Children) do VerifyTree(T^.Children[I], T, False);
+  for I := 0 to High(T^.Children) do
+  begin
+    VerifyHead(T^.Children[I], T, False);
+    { one left for its first call is verified then }
+    if T^.Children[I]^.Lazy = nil then VerifyTree(T^.Children[I], False, IsBodyOfCall);
+  end;
+  { the cached parts: constant and IC bases, the call and capture flags. A constructor is finished without its field
+    initializer, as the compiler finishes it before the class around it adds one: it does not make the constructor
+    itself one that captures, which the inliner leaves alone }
+  FieldInit := T^.FieldInit;
+  T^.FieldInit := nil;
+  FinishTemplate(T);
+  T^.FieldInit := FieldInit;
 end;
 
-procedure VerifyModuleInfo(const A: TGocciaArtifact);
-  procedure Entries(const AEntries: array of TModEntry; RequireLocation: Boolean);
-  var Entry: TModEntry;
-  begin
-    for Entry in AEntries do
-    begin
-      if (Entry.Slot < -1) or (Entry.Slot >= A.Info.SlotCount) then
-        Reject(A.Top, -1, Format('module cell %d outside 0..%d', [Entry.Slot, A.Info.SlotCount - 1]));
-      if (Entry.SourceLine < 0) or (Entry.SourceColumn < 0) or
-         (Entry.SourceLine > GOCCIA_GBC_MAX_FILE_BYTES) or (Entry.SourceColumn > GOCCIA_GBC_MAX_FILE_BYTES) or
-         ((Entry.SourceLine = 0) <> (Entry.SourceColumn = 0)) or (RequireLocation and (Entry.SourceLine = 0)) then
-        Reject(A.Top, -1, 'invalid module declaration location');
-    end;
+{ The module record check's tables: names found by hash in a table sized once for the count it will hold, so that
+  each lookup and addition is a probe or two, with no allocation, growth or storage charge (#3605). The names come
+  from the file, so the hash is Goccia.StringHash's, seeded when the process starts: a file cannot choose names that
+  all fall into one run of slots. A table holds each name's text without a reference of its own: every name it is
+  given is a string of the record, which outlives the check. }
+type
+  TNameTable = record
+    Names: array of Pointer; { the text of a name of the record, not counted as a reference }
+    Values: array of Integer;
+    Slots: array of Integer; { 1 + an index into Names; 0 for an empty slot }
+    Count, Mask: Integer;
   end;
+
+procedure NameTableInit(var T: TNameTable; Capacity: Integer);
+var Size: Integer;
+begin
+  Size := 8;
+  while Size < 2 * Capacity do Size := Size * 2;
+  SetLength(T.Slots, Size);
+  FillChar(T.Slots[0], Size * SizeOf(Integer), 0);
+  SetLength(T.Names, Capacity);
+  SetLength(T.Values, Capacity);
+  T.Count := 0;
+  T.Mask := Size - 1;
+end;
+
+{ the slot Name is in, or the empty slot it would take; Index its index in Names, or -1 }
+function NameTableProbe(const T: TNameTable; const Name: UnicodeString; out Index: Integer): Integer;
+begin
+  Result := Integer(HashUnicodeString(Name) and Cardinal(T.Mask));
+  while T.Slots[Result] <> 0 do
+  begin
+    Index := T.Slots[Result] - 1;
+    if UnicodeString(T.Names[Index]) = Name then Exit;
+    Result := (Result + 1) and T.Mask;
+  end;
+  Index := -1;
+end;
+
+function NameTableFind(const T: TNameTable; const Name: UnicodeString; out Value: Integer): Boolean;
+var Index: Integer;
+begin
+  NameTableProbe(T, Name, Index);
+  Result := Index >= 0;
+  if Result then Value := T.Values[Index] else Value := -1;
+end;
+
+{ adds Name with Value; False, adding nothing, when it is there already }
+function NameTableAdd(var T: TNameTable; const Name: UnicodeString; Value: Integer): Boolean;
+var Slot, Index: Integer;
+begin
+  Slot := NameTableProbe(T, Name, Index);
+  Result := Index < 0;
+  if not Result then Exit;
+  T.Names[T.Count] := Pointer(Name);
+  T.Values[T.Count] := Value;
+  Inc(T.Count);
+  T.Slots[Slot] := T.Count;
+end;
+
+{ A module's record as CollectModule writes it, its parts checked against one another, since the linker, the evaluator
+  and the namespace builder look one part up by another and trust what they find (#3605):
+  - Requests: each in ModuleRequestKey's form, none twice, each at the place of a declaration (a place: a line and a
+    column, both positive);
+  - EvalOrder: each entry a request of Requests, no request twice in one phase;
+  - Imports: entry I in cell I, under a local name no other import has, from a request of Requests, at the place of
+    its declaration; a namespace or named import needs its request evaluated eagerly, a deferred namespace's
+    deferred, a source phase import's neither. An import name is a kind (ModNamespace, ModDeferNamespace, ModSource)
+    or a name, which no kind can spell (#3660);
+  - LocalExports: a local name no import has and no request; the cells after the imports, one for each local name in
+    the order the names first come, so two exports of one binding share its cell; no place;
+  - IndirectExports: no local name and no cell, a request of Requests in the phase its import name needs, as an
+    import's, at the place of its declaration;
+  - no export name twice among the local and indirect exports, and every name of the record well-formed UTF-16, as
+    the compiler refuses a string export name that is not; each star export a request evaluated eagerly;
+  - every request used: named by an entry or by EvalOrder. A deferred phase only for a request a
+    deferred namespace import names. EvalOrder's order among its entries is not checked: any order links;
+  - the cell count the imports and the local names make, and the module's function a generator, async exactly when
+    the record says the module has top-level await.
+  One pass over each part, each request and name found through a seeded table (TNameTable): expected time in
+  proportion to the entries. }
+procedure VerifyModuleInfo(const A: TGocciaArtifact);
+const
+  { what a request's entries are, as bits }
+  U_EAGER = 1;          { an eager entry in EvalOrder }
+  U_DEFERRED = 2;       { a deferred entry in EvalOrder }
+  U_SOURCE = 4;         { a source phase import }
+  U_NEED_EAGER = 8;     { a namespace or named import, an indirect export or a star export of it }
+  U_NEED_DEFERRED = 16; { a deferred namespace import of it }
+var
+  Info: TModuleInfo;
+  Requests, ImportNames, LocalCells, ExportNames: TNameTable;
+  Uses_: array of Integer;
+  I, N, NextCell: Integer;
+
+  procedure Bad(const Msg: string);
+  begin
+    Reject(A.Top, -1, Msg);
+  end;
+
+  { a declaration's line and column, both 0 for none: only shown in messages, so any positive pair the compiler can
+    write, a declaration past the 64 MiB a file may hold included }
+  procedure Location(Line, Column: Integer; Required: Boolean);
+  begin
+    if (Line < 0) or (Column < 0) or ((Line = 0) <> (Column = 0)) or (Required <> (Line > 0)) then
+      Bad('invalid module declaration location');
+  end;
+
+  { an entry's request: one of the record's requests; a key in no form the compiler writes is reported as such }
+  function RequestOf(const Key: UnicodeString): Integer;
+  var
+    KeySpec, KeyType: UnicodeString;
+  begin
+    if NameTableFind(Requests, Key, Result) then Exit;
+    if not ModuleRequestParts(Key, KeySpec, KeyType) then Bad('invalid module request');
+    Bad('module entry names a request the module does not have');
+  end;
+
+  { what an import or an indirect export of ImportName from request R needs of R }
+  procedure Needs(R: Integer; const ImportName: UnicodeString);
+  begin
+    if ImportName = ModSource then Uses_[R] := Uses_[R] or U_SOURCE
+    else if ImportName = ModDeferNamespace then Uses_[R] := Uses_[R] or U_NEED_DEFERRED
+    else Uses_[R] := Uses_[R] or U_NEED_EAGER;
+  end;
+
+  { a name of the record as a source can spell it: the compiler refuses a string export name that is not well-formed
+    UTF-16, and a binding's name holds no lone surrogate either }
+  procedure Name(const AName: UnicodeString);
+  begin
+    if not IsWellFormedUTF16(AName) then Bad('module name that is not well-formed UTF-16');
+  end;
+
+  { an import's or an indirect export's import name: a kind, or a name }
+  procedure ImportName_(const AName: UnicodeString);
+  begin
+    if not IsImportKind(AName) then Name(AName);
+  end;
+
+  procedure AddExportName(const Name_: UnicodeString);
+  begin
+    Name(Name_);
+    if not NameTableAdd(ExportNames, Name_, 0) then Bad('module export name declared twice');
+  end;
+
+var Spec, AType: UnicodeString; Cell, Bit: Integer;
 begin
   if A.Info = nil then Exit;
-  if (A.Info.SlotCount < 0) or (A.Info.SlotCount > MAX_REGS) then Reject(A.Top, -1, 'module cell count');
-  Entries(A.Info.Imports, True);
-  Entries(A.Info.LocalExports, False);
-  Entries(A.Info.IndirectExports, True);
+  Info := A.Info;
+  { the compiler gives a module at most MODCELL_CONST cells (cell indices below it) }
+  if (Info.SlotCount < 0) or (Info.SlotCount > MODCELL_CONST) then Bad('module cell count');
+  NameTableInit(Requests, Length(Info.Requests));
+  NameTableInit(ImportNames, Length(Info.Imports));
+  NameTableInit(LocalCells, Length(Info.LocalExports));
+  NameTableInit(ExportNames, Length(Info.LocalExports) + Length(Info.IndirectExports));
+  SetLength(Uses_, Length(Info.Requests));
+  for I := 0 to High(Info.Requests) do
+  begin
+    if not ModuleRequestParts(Info.Requests[I], Spec, AType) then Bad('invalid module request');
+    if not NameTableAdd(Requests, Info.Requests[I], I) then Bad('module request named twice');
+    Location(Info.RequestLines[I], Info.RequestColumns[I], True);
+    Uses_[I] := 0;
+  end;
+  for I := 0 to High(Info.EvalOrder) do
+  begin
+    N := RequestOf(Info.EvalOrder[I].Req);
+    if Info.EvalOrder[I].Eager then Bit := U_EAGER else Bit := U_DEFERRED;
+    if Uses_[N] and Bit <> 0 then Bad('module evaluation order names a request twice in one phase');
+    Uses_[N] := Uses_[N] or Bit;
+  end;
+  for I := 0 to High(Info.Imports) do
+    with Info.Imports[I] do
+    begin
+      if Slot <> I then Bad(Format('module import %d in cell %d', [I, Slot]));
+      if (ExportName <> '') or (LocalName = '') then Bad('invalid module import');
+      Name(LocalName);
+      ImportName_(ImportName);
+      if not NameTableAdd(ImportNames, LocalName, I) then Bad('module binding imported twice');
+      Needs(RequestOf(Request), ImportName);
+      Location(SourceLine, SourceColumn, True);
+    end;
+  NextCell := Length(Info.Imports);
+  for I := 0 to High(Info.LocalExports) do
+    with Info.LocalExports[I] do
+    begin
+      if (Request <> '') or (ImportName <> '') or (LocalName = '') or NameTableFind(ImportNames, LocalName, Cell) then
+        Bad('invalid local module export');
+      Name(LocalName);
+      AddExportName(Info.LocalExports[I].ExportName);
+      if not NameTableFind(LocalCells, LocalName, Cell) then
+      begin
+        Cell := NextCell;
+        NameTableAdd(LocalCells, LocalName, Cell);
+        Inc(NextCell);
+      end;
+      if Slot <> Cell then Bad(Format('local module export in cell %d, expected %d', [Slot, Cell]));
+      Location(SourceLine, SourceColumn, False);
+    end;
+  for I := 0 to High(Info.IndirectExports) do
+    with Info.IndirectExports[I] do
+    begin
+      if (LocalName <> '') or (Slot <> -1) then Bad('invalid indirect module export');
+      ImportName_(ImportName);
+      AddExportName(Info.IndirectExports[I].ExportName);
+      Needs(RequestOf(Request), ImportName);
+      Location(SourceLine, SourceColumn, True);
+    end;
+  for I := 0 to High(Info.StarExports) do
+  begin
+    N := RequestOf(Info.StarExports[I]);
+    Uses_[N] := Uses_[N] or U_NEED_EAGER;
+  end;
+  if Info.SlotCount <> NextCell then Bad(Format('module cell count %d, expected %d', [Info.SlotCount, NextCell]));
+  for I := 0 to High(Uses_) do
+  begin
+    if Uses_[I] = 0 then Bad('module request no entry uses');
+    if (Uses_[I] and U_NEED_EAGER <> 0) and (Uses_[I] and U_EAGER = 0) then
+      Bad('module request missing from the eager evaluation order');
+    if (Uses_[I] and U_DEFERRED <> 0) and (Uses_[I] and U_NEED_DEFERRED = 0) then
+      Bad('module request deferred without a deferred namespace import');
+    if (Uses_[I] and U_NEED_DEFERRED <> 0) and (Uses_[I] and U_DEFERRED = 0) then
+      Bad('module request missing from the deferred evaluation order');
+  end;
+  if not A.Top^.IsGenerator or (A.Top^.IsAsync <> Info.HasTLA) then
+    Bad('module function does not match the module''s top-level await');
 end;
 
 var
@@ -879,7 +1271,7 @@ begin
 end;
 
 threadvar
-  { LoadArtifact's KeepSuspensionLiveness, for the verifier }
+  { LoadArtifact's aloKeepSuspensionLiveness, for the verifier }
   KeepLiveness: Boolean;
 
 procedure VerifyArtifact(const A: TGocciaArtifact);
@@ -892,7 +1284,8 @@ begin
     Scramble(A.Top);
   end;
   VerifyModuleInfo(A);
-  VerifyTree(A.Top, nil, True);
+  VerifyHead(A.Top, nil, True);
+  VerifyTree(A.Top, True, False);
 end;
 
 {$I Goccia.ArtifactVerify.inc}
@@ -937,6 +1330,7 @@ begin
   if (Size < 0) or (Size > GOCCIA_GBC_MAX_FILE_BYTES) then
     Fail(Format('bytecode file exceeds the %d byte limit', [GOCCIA_GBC_MAX_FILE_BYTES]));
   if not LooksLikeArtifact(Data, Size) then Fail('not a GocciaScript bytecode file');
+  R := Default(TReader);
   R.P := Data + 4;
   R.Limit := Data + Size;
   Version := R.U16;
@@ -1007,17 +1401,21 @@ begin
 end;
 
 function LoadArtifact(Data: PByte; Size: Int64; const RuntimeName: UnicodeString; ModuleId: Integer;
-  out A: TGocciaArtifact; var Err: UnicodeString; KeepSuspensionLiveness: Boolean): Boolean;
-var R: TReader; St: TLoadState; I: Integer;
+  out A: TGocciaArtifact; var Err: UnicodeString; Options: TGocciaArtifactLoadOptions): Boolean;
+var R: TReader; St: TLoadState; Held: IInterface; I: Integer;
 begin
   Result := False;
   A := Default(TGocciaArtifact);
-  KeepLiveness := KeepSuspensionLiveness;
+  KeepLiveness := aloKeepSuspensionLiveness in Options;
+  St := TLoadState.Create;
+  Held := St;
+  St.Options := Options;
   try
     ReadHead(R, Data, Size, A.SourcePath);
     ReadProfile(R, A.Profile, A.Unrestricted);
     SetLength(St.Sources, R.Count(4));
-    for I := 0 to High(St.Sources) do St.Sources[I] := R.Text;
+    for I := 0 to High(St.Sources) do
+      if aloWithoutSource in Options then R.SkipText else St.Sources[I] := R.Text;
     St.SiteCount := R.I32;
     if (St.SiteCount < 0) or (St.SiteCount > $7FFFFF) then Fail('invalid tagged template count in bytecode file');
     { each site is an instruction of the code that follows }
@@ -1048,6 +1446,48 @@ begin
     end;
   end;
   KeepLiveness := False;
+end;
+
+function ReadArtifactBody(T: PFuncTemplate): Boolean;
+var Stub: PLazyStub; Head: TFuncTemplate; Mark: Integer;
+begin
+  Stub := PLazyStub(T^.Lazy);
+  if Stub^.Refusal <> '' then Exit(ThrowError('SyntaxError', Stub^.Refusal));
+  Result := True;
+  Head := T^;
+  Mark := TemplateMark;
+  KeepLiveness := aloKeepSuspensionLiveness in (Stub^.Bodies as TLoadState).Options;
+  try
+    try
+      ReadStubBody(T, True);
+      { it waits for nothing now, which VerifyTree finishes it as; a refusal puts the stub back }
+      T^.Lazy := nil;
+      VerifyTree(T, False, True);
+      Dispose(Stub);
+    except
+      on E: Exception do
+      begin
+        { nothing of what was read stays: the function is again the head that waits }
+        T^ := Head;
+        FreeTemplatesFrom(Mark);
+        if IsEngineFault(E) then raise;
+        { the run's limits stopped the reading, or it failed after they were spent: the error is the abort's, as for a
+          first call's compile (Goccia.Eval LazyCompileIn) }
+        if (E is ECompileStopped) or CompileStopDue(True) then
+          Result := ThrowError(AbortErrorName, AbortErrorMessage)
+        else if E is EGocciaArtifact then
+        begin
+          { the bytes do not change: each later call is refused with the same message }
+          Stub^.Refusal := UnicodeString(E.Message);
+          Result := ThrowError('SyntaxError', Stub^.Refusal);
+        end
+        { no memory for it now: a later call may find some }
+        else Result := ThrowError('RangeError', UnicodeString(E.Message));
+      end;
+    end;
+  finally
+    KeepLiveness := False;
+  end;
 end;
 
 initialization

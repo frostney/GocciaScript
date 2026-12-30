@@ -2,7 +2,7 @@ unit Goccia.DataTree.JSON;
 
 { JSON text as a data tree (Goccia.DataTree), free of any engine's values, for
   host-side readers of JSON files such as import maps: the strict JSON grammar
-  of the shared parser (JSONParser), its errors (EJSONParseError) and its
+  of the shared parser (Goccia.JSONParser), its errors (EJSONParseError) and its
   nesting limit. A repeated key keeps its first position and takes the last
   value, as JSON.parse's object does (ES2026 §25.5.1.1, CreateDataProperty). }
 
@@ -20,7 +20,7 @@ function ParseJSONDataTree(const AText: string): TGocciaDataTree;
 implementation
 
 uses
-  JSONParser;
+  Goccia.JSONParser;
 
 type
   TDataTreeJSONParser = class(TAbstractJSONParser)

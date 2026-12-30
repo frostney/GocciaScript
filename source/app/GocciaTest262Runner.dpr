@@ -19,23 +19,24 @@ uses
   StrUtils,
   SysUtils,
 
-  ChildProcess,
+  Goccia.ChildProcess,
   CLI.Options,
   CLI.Units,
-  ConsoleStreams,
-  FileUtils,
-  GlobBraces,
-  HostOutputFiles,
-  ProcessEncoding,
-  StandardInput,
-  StringBuffer,
-  TextSemantics,
-  TimingUtils,
+  Goccia.ConsoleStreams,
+  Goccia.FileUtils,
+  Goccia.GlobBraces,
+  Goccia.HostOutputFiles,
+  Goccia.ProcessEncoding,
+  Goccia.StandardInput,
+  Goccia.StringBuffer,
+  Goccia.TextSemantics,
+  Goccia.TimingUtils,
 
-  NumericText,
+  Goccia.NumericText,
 
   Goccia.Capabilities,
   Goccia.CLI.Options,
+  Goccia.CLI.OptionTraits,
   Goccia.JSON.Utils,
   Goccia.Profiler,
   Goccia.Profiler.Report,
@@ -55,7 +56,7 @@ uses
   Goccia.Test262.Corrections,
   Goccia.ThreadCleanupRegistry;
 
-{ TEST262_CORRECTIONS: scripts/test262-patches, compiled in by build.pas }
+{ TEST262_CORRECTIONS: scripts/test262-patches, compiled in by scripts/hooks/test262-corrections.pas }
 {$I Goccia.Test262Corrections.inc}
 
 const
@@ -538,6 +539,17 @@ var
   ParseError: string;
   FlagIndex: Integer;
 
+  { A file name is UTF-8 in every locale (ADR 0340), and a worker is given its paths as UTF-8 (TChildProcess): on
+    Unix an argument whose bytes are UTF-8 is read as that text; any other is read as before }
+  function ArgumentText(const AIndex: Integer): string;
+  begin
+    {$IFDEF UNIX}
+    if ParamHostPath(AIndex, Result) then
+      Exit;
+    {$ENDIF}
+    Result := LocaleParamStr(AIndex);
+  end;
+
   function ArgumentValue(const AName: string): string;
   begin
     if StartsStr(AName + '=', Argument) then
@@ -547,7 +559,7 @@ var
       Inc(I);
       if I > ParamCount then
         raise TCLIUsageError.Create(AName + ' requires a value');
-      Result := LocaleParamStr(I);
+      Result := ArgumentText(I);
     end;
     if Result = '' then
       raise TCLIUsageError.Create(AName + ' requires a value');
@@ -600,7 +612,7 @@ begin
   I := 1;
   while I <= ParamCount do
   begin
-    Argument := LocaleParamStr(I);
+    Argument := ArgumentText(I);
     RejectUnsupportedSettingArgument(Argument, TEST262_PROGRAM_NAME,
       [grsTimeout, grsMaxMemory]);
     for FlagIndex := Low(TEST262_BOOLEAN_FLAGS) to High(TEST262_BOOLEAN_FLAGS) do
@@ -1681,7 +1693,8 @@ var
   WaitMilliseconds, LeftMilliseconds: Int64;
   {$ENDIF}
 begin
-  Executable := ExpandFileName(LocaleParamStr(0));
+  { the program's own path, a file name: UTF-8 in every locale (ADR 0340) }
+  Executable := ExpandFileName(ParamStr(0));
   { one null device for every worker's output, opened here: TProcess's iotNull opens it per worker with a lock
     (FileOpen on POSIX takes an exclusive flock for reading) that each worker would hold for its whole life, so only
     one could start at a time }
@@ -2272,7 +2285,7 @@ begin
     if FOptions.HostEvalDeterministic then SetTest262Deterministic;
     Outcome := RunTest262Case([HostPath], ProbePath, False,
       FOptions.HostEvalModule);
-    Write(UTF8Encode(Test262PrintText));
+    Write(Test262PrintText);
     Flush(Output);
     if Outcome.Kind <> 'ok' then
     begin
@@ -2347,7 +2360,7 @@ begin
   { a fault anywhere in the coordinator's own lifetime, its construction and
     destruction and the build's snapshot stage included, stops it (ADR 0201) }
   try
-    { build.pas snapshots the compiled preludes from a run with GOCCIA_SNAPSHOT_OUT set: a host's, as the other apps
+    { the build snapshots the compiled preludes from a run with GOCCIA_SNAPSHOT_OUT set: a host's, as the other apps
       take them }
     if GetEnvironmentVariable('GOCCIA_SNAPSHOT_OUT') <> '' then
     begin

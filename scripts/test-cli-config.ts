@@ -19,6 +19,7 @@ import {
   symlinkSync,
 } from "fs";
 import { join, resolve } from "path";
+import { pathToFileURL } from "url";
 import {
   RUNNER,
   REPL,
@@ -32,8 +33,6 @@ import {
   LATIN1_LOCALE,
   UTF8_LOCALE,
   MALFORMED_PATH,
-  PATH_NOT_IN_ENCODING,
-  PATH_NOT_IN_CODE_PAGE,
 } from "./test-cli/host-paths";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 import { $, spawnSync } from "./test-cli/spawn";
@@ -498,6 +497,217 @@ console.log("Config extends from subdirectory...");
   }
 }
 
+// -- Config extends: a child's value holds against its base's --------------------
+
+console.log("Config extends: a child's false holds against its base's true...");
+{
+  // Each option is one that only the root config decides, so nothing looks the child's entry up again later.
+  const cases: {
+    label: string;
+    bin: string;
+    args: string[];
+    options: string[];
+    source: string;
+    stdin?: string;
+    /** Whether the output is that of a run with the options off. */
+    isOff: (combined: string) => boolean;
+    /** Whether the run with the options on ends in an error. */
+    failsWhenOn?: boolean;
+  }[] = [
+    {
+      label: "GocciaRunner --sandbox",
+      bin: RUNNER,
+      args: ["--sandbox", "a.js"],
+      options: ["deterministic", "silent", "print", "strict-types"],
+      source:
+        'let count = 1; try { count = "one"; } catch { console.log("strict"); }\n' +
+        'console.log("deterministic:", Date.now() === 0); "result";\n',
+      isOff: (out) =>
+        containsLine(out, "deterministic: false") && !out.includes("strict") && !out.includes("result"),
+    },
+    {
+      label: "GocciaRunner",
+      bin: RUNNER,
+      args: ["a.js"],
+      options: ["silent", "print", "coverage"],
+      source: 'console.log("shown"); "result";\n',
+      isOff: (out) => containsLine(out, "shown") && !out.includes("result") && !out.includes("Coverage Summary"),
+    },
+    {
+      label: "GocciaRunner --multifile",
+      bin: RUNNER,
+      args: ["a.js"],
+      options: ["multifile"],
+      // The "---" line is text, unless --multifile splits the file there, which leaves the literal unclosed.
+      source: "const text = `\n---\n`; console.log(text.trim());\n",
+      isOff: (out) => containsLine(out, "---"),
+      failsWhenOn: true,
+    },
+    {
+      label: "GocciaTestRunner",
+      bin: TESTRUNNER,
+      args: ["a.js"],
+      options: ["silent", "no-results", "no-progress"],
+      source: 'test("t", () => { console.log("shown"); expect(1).toBe(1); });\n',
+      isOff: (out) => containsLine(out, "shown") && out.includes("Passed") && out.includes("[1/1]"),
+    },
+    {
+      label: "GocciaREPL",
+      bin: REPL,
+      args: [],
+      options: ["timing"],
+      source: "",
+      stdin: "1000 + 1\n",
+      isOff: (out) => out.includes("1001") && !out.includes("Execute:"),
+    },
+  ];
+  for (const { label, bin, args, options, source, stdin, isOff, failsWhenOn } of cases) {
+    const tmp = makeTmp();
+    try {
+      const all = (value: boolean) => Object.fromEntries(options.map((option) => [option, value]));
+      const run = (expectFail = false) => runCwd(bin, args, tmp, { stdin, expectFail }).combined;
+      writeFileSync(join(tmp, "a.js"), source);
+
+      writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ extends: "./base.json", ...all(false) }));
+      writeFileSync(join(tmp, "base.json"), JSON.stringify(all(true)));
+      const off = run();
+      if (!isOff(off)) throw new Error(`${label}: the child's false should hold for ${options}, got: ${off}`);
+
+      // The middle config's false holds as well, below a config that says nothing.
+      writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ extends: "./middle.json" }));
+      writeFileSync(join(tmp, "middle.json"), JSON.stringify({ extends: "./base.json", ...all(false) }));
+      const middle = run();
+      if (!isOff(middle)) throw new Error(`${label}: a middle false should hold for ${options}, got: ${middle}`);
+
+      // Guard: the base's true is inherited where no nearer config names the option.
+      writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ extends: "./base.json" }));
+      const on = run(failsWhenOn);
+      if (isOff(on)) throw new Error(`${label}: the base's true should be inherited for ${options}, got: ${on}`);
+    } finally {
+      clean(tmp);
+    }
+  }
+}
+
+console.log("Config extends: a flag on the command line wins over a config's false in sandbox mode...");
+{
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "base.json"), '{"deterministic": true}\n');
+    writeFileSync(join(tmp, "goccia.json"), '{"extends": "./base.json", "deterministic": false}\n');
+    writeFileSync(join(tmp, "a.js"), 'console.log("deterministic:", Date.now() === 0);\n');
+    const out = runCwd(RUNNER, ["--sandbox", "--deterministic", "a.js"], tmp);
+    if (!containsLine(out.stdout, "deterministic: true"))
+      throw new Error(`--deterministic should win over the config's false, got: ${out.combined}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Config extends: a child's list entries win over its base's, and an empty list clears them...");
+{
+  const tmp = makeTmp();
+  try {
+    for (const dir of ["shared/lib", "lib"]) mkdirSync(join(tmp, dir), { recursive: true });
+    writeFileSync(join(tmp, "shared", "lib", "m.js"), 'export const from = "base";\n');
+    writeFileSync(join(tmp, "lib", "m.js"), 'export const from = "child";\n');
+    // Both configs name ./g.json, each its own.
+    writeFileSync(join(tmp, "shared", "g.json"), '{"fileValue": "base", "onlyBase": true}\n');
+    writeFileSync(join(tmp, "g.json"), '{"fileValue": "child"}\n');
+    writeFileSync(
+      join(tmp, "shared", "base.json"),
+      '{"global": ["value=base", "kept=base"], "globals": ["./g.json"]}\n',
+    );
+    writeFileSync(join(tmp, "near.json"), '{"extends": "./shared/base.json", "alias": ["@/=./shared/lib/"]}\n');
+    writeFileSync(
+      join(tmp, "goccia.json"),
+      '{"extends": "./near.json", "global": ["value=child"], "globals": ["./g.json"], "alias": ["@/=./lib/"]}\n',
+    );
+    writeFileSync(
+      join(tmp, "a.mjs"),
+      'import { from } from "@/m.js";\nconsole.log([value, kept, fileValue, onlyBase, from].join());\n',
+    );
+    const merged = runCwd(RUNNER, ["a.mjs"], tmp);
+    if (!containsLine(merged.stdout, "child,base,child,true,child"))
+      throw new Error(`The child's list entries should win over its base's, got: ${merged.combined}`);
+    writeFileSync(join(tmp, "s.mjs"), 'import { from } from "@/m.js";\nconsole.log("from", from);\n');
+    const sandboxed = runCwd(RUNNER, ["--copy=lib=/lib", "--copy=shared=/shared", "s.mjs"], tmp);
+    if (!containsLine(sandboxed.stdout, "from child"))
+      throw new Error(`The child's alias should win over its base's in sandbox mode, got: ${sandboxed.combined}`);
+
+    writeFileSync(join(tmp, "middle.json"), '{"extends": "./shared/base.json", "global": [], "globals": []}\n');
+    writeFileSync(join(tmp, "goccia.json"), '{"extends": "./middle.json", "global": ["value=child"]}\n');
+    writeFileSync(join(tmp, "a.mjs"), "console.log([value, typeof kept, typeof fileValue].join());\n");
+    const cleared = runCwd(RUNNER, ["a.mjs"], tmp);
+    if (!containsLine(cleared.stdout, "child,undefined,undefined"))
+      throw new Error(`An empty list should clear the lists it extends, got: ${cleared.combined}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Config extends: BenchmarkRunner's output keeps the format of the config that names it...");
+{
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "a.js"), 'import { bench } from "goccia:microbench";\nbench("b", () => 1 + 1);\n');
+    const formatOfReport = (child: object): string => {
+      writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ extends: "./base.json", ...child }));
+      const { combined } = runCwd(BENCHRUNNER, ["--no-progress", "a.js"], tmp);
+      if (!existsSync(join(tmp, "report"))) throw new Error(`No report file was written, got: ${combined}`);
+      const report = readFileSync(join(tmp, "report"), "utf8");
+      rmSync(join(tmp, "report"));
+      if (report.startsWith("{")) return "json";
+      return report.split("\n", 1)[0].includes(",") ? "csv" : "other";
+    };
+    const expectFormat = (label: string, child: object, expected: string) => {
+      const actual = formatOfReport(child);
+      if (actual !== expected) throw new Error(`${label}: the report should be ${expected}, got ${actual}`);
+    };
+
+    writeFileSync(join(tmp, "base.json"), '{"format": ["json"], "output": "report"}\n');
+    expectFormat("The base names format and file, the child adds a format", { format: ["csv"] }, "json");
+    writeFileSync(join(tmp, "base.json"), '{"format": ["csv", "json"], "output": "report"}\n');
+    expectFormat("The base names two formats and the file, the child adds one", { format: ["csv"] }, "json");
+    writeFileSync(join(tmp, "base.json"), '{"extends": "./far.json", "output": "report"}\n');
+    writeFileSync(join(tmp, "far.json"), '{"format": ["json"]}\n');
+    expectFormat("The base names the file for its own base's format, the child adds one", { format: ["csv"] }, "json");
+    writeFileSync(join(tmp, "base.json"), '{"format": ["json"]}\n');
+    expectFormat("The child names format and file", { format: ["csv"], output: "report" }, "csv");
+    expectFormat("The child names the file for its base's format", { output: "report" }, "json");
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Config extends: a child's coverage: false holds against its base's coverage-format and coverage-output...");
+for (const [label, bin, source] of [
+  ["GocciaRunner", RUNNER, "const a = 1;\n"],
+  ["GocciaTestRunner", TESTRUNNER, 'test("t", () => { expect(1).toBe(1); });\n'],
+] as const) {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "a.js"), source);
+    const expectCoverage = (what: string, base: object, child: object, args: string[], expected: boolean) => {
+      writeFileSync(join(tmp, "base.json"), JSON.stringify(base));
+      writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ extends: "./base.json", ...child }));
+      const { exitCode, combined } = runCwd(bin, [...args, "a.js"], tmp);
+      const written = existsSync(join(tmp, "c.info"));
+      rmSync(join(tmp, "c.info"), { force: true });
+      if (exitCode !== 0 || written !== expected || combined.includes("Coverage Summary") !== expected)
+        throw new Error(`${label}, ${what}: coverage should be ${expected ? "on" : "off"}, got: ${combined}`);
+    };
+    const lcov = { "coverage-format": "lcov", "coverage-output": "c.info" };
+    expectCoverage("the base asks for a file", { coverage: true, ...lcov }, { coverage: false }, [], false);
+    expectCoverage("one config says both", {}, { coverage: false, ...lcov }, [], false);
+    expectCoverage("the child asks for a file", { coverage: false }, lcov, [], true);
+    expectCoverage("the command line asks", lcov, { coverage: false }, ["--coverage"], true);
+    expectCoverage("the command line names the format", lcov, { coverage: false }, ["--coverage-format=lcov"], true);
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- Config extends loads the file it names, whatever the locale's encoding -----
 
 if (process.platform !== "win32") {
@@ -520,9 +730,11 @@ if (process.platform !== "win32") {
     mkdirSync(join(proj, "acc"));
     writeFileSync(join(proj, "acc", "ext-é.json"), '{"compat-asi": true}\n');
     writeFileSync(join(proj, "bytes.json"), '{"extends": "./acc/ext-\\u00c3\\u00a9.json"}\n');
+    writeFileSync(join(proj, "accok.json"), '{"extends": "./acc/ext-\\u00e9.json"}\n');
     writeFileSync(join(proj, "app.js"), "const x = 7\nx\n");
 
     const args = (configFile: string): string[] => ["--print", `--config=${configFile}`, "app.js"];
+    const NOT_FOUND = "Config extends target not found:";
     // The message names the path and then the reason, since the path it shows may be that of a file that exists.
     const expectNotFound = (configFile: string, env: Record<string, string>, label: string, reason: string): void => {
       const res = runCwd(RUNNER, args(configFile), proj, { env, expectFail: true });
@@ -549,27 +761,31 @@ if (process.platform !== "win32") {
       MALFORMED_PATH,
     );
 
-    // A character the locale's encoding lacks must never be written as '?' and load the '?'-named file beside it.
+    // A file name is the UTF-8 of its text in every locale (ADR 0340): an accented base config loads under C and
+    // ISO-8859-1 as under UTF-8, and a name that is not there is never read as the '?'-named file beside it.
+    for (const env of [ASCII_LOCALE, LATIN1_LOCALE]) {
+      const accented = runCwd(RUNNER, args("accok.json"), proj, { env });
+      if (!containsLine(accented.stdout, "7"))
+        throw new Error(`extends naming acc/ext-é.json should load under LC_ALL=${env.LC_ALL}, got: ${accented.combined}`);
+    }
     expectNotFound(
       "accent.json",
       ASCII_LOCALE,
-      "extends with an accented name beside a ?-named config under LC_ALL=C",
-      PATH_NOT_IN_ENCODING,
+      "extends with an accented name that is not there, beside a ?-named config, under LC_ALL=C",
+      NOT_FOUND,
     );
 
-    // A single-byte locale also converts a character it has, to bytes that UTF-8 reads as another name: under
-    // ISO-8859-1 the characters U+00C3 U+00A9 become C3 A9, the UTF-8 of U+00E9, so a config that spells
-    // acc/ext-é.json as those two characters must not load it.
+    // The characters U+00C3 U+00A9 are the name C3 83 C2 A9, not C3 A9 (the UTF-8 of U+00E9), so a config that
+    // spells acc/ext-é.json as those two characters does not load it under ISO-8859-1.
     expectNotFound(
       "bytes.json",
       LATIN1_LOCALE,
       "extends naming an accented config by its bytes in Latin-1 under ISO-8859-1",
-      PATH_NOT_IN_ENCODING,
+      NOT_FOUND,
     );
 
-    // On Linux a file name is any byte string. Under a single-byte locale a non-ASCII path is refused whatever
-    // the bytes, so a base config named with the single byte E9, which is U+00E9 in ISO-8859-1, is not loaded
-    // there.
+    // On Linux a file name is any byte string. A base config named with the single byte E9, which is U+00E9 in
+    // ISO-8859-1, has no text, so ext-é.json does not name it under ISO-8859-1 either.
     if (process.platform === "linux") {
       const made = spawnSync(
         ["sh", "-c", 'cp "$1" "$(printf \'%s/ext-\\351.json\' "$2")"', "sh", join(proj, "ext-e.json"), proj],
@@ -581,7 +797,7 @@ if (process.platform !== "win32") {
         "accent.json",
         LATIN1_LOCALE,
         "extends naming a file by the byte E9 under ISO-8859-1",
-        PATH_NOT_IN_ENCODING,
+        NOT_FOUND,
       );
     }
   } finally {
@@ -963,13 +1179,19 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
       for (const name of ["?", "log-?.log", "out-?.gbc", "diff-?.json", "f-?.txt"])
         baselineProj.add(name);
 
-      const encodingCases: { label: string; config: string; bin: string; args: string[]; env: Record<string, string> }[] = [
+      const encodingCases: {
+        label: string; config: string; bin: string; args: string[]; env: Record<string, string>; expect: string;
+        // for a path in the directory é, the one file written there
+        inside?: string;
+      }[] = [
         {
           label: "config log with accented directory beside '?' under LC_ALL=C",
           config: '{"log": "./\\u00e9/out.log"}\n',
           bin: RUNNER,
           args: ["app.js"],
           env: ASCII_LOCALE,
+          expect: "é",
+          inside: "out.log",
         },
         {
           label: "config log with accented filename beside 'log-?.log' under LC_ALL=C",
@@ -977,6 +1199,7 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
           bin: RUNNER,
           args: ["app.js"],
           env: ASCII_LOCALE,
+          expect: "log-é.log",
         },
         {
           label: "config bundler output with accented directory beside '?' under LC_ALL=C",
@@ -984,6 +1207,8 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
           bin: BUNDLER,
           args: ["app.js"],
           env: ASCII_LOCALE,
+          expect: "é",
+          inside: "out.gbc",
         },
         {
           label: "config bundler output targeting accented directory beside '?' under LC_ALL=C",
@@ -991,6 +1216,8 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
           bin: BUNDLER,
           args: ["app.js"],
           env: ASCII_LOCALE,
+          expect: "é",
+          inside: "app.gbc",
         },
         {
           label: "config bundler output with accented filename beside 'out-?.gbc' under LC_ALL=C",
@@ -998,6 +1225,7 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
           bin: BUNDLER,
           args: ["app.js"],
           env: ASCII_LOCALE,
+          expect: "out-é.gbc",
         },
         {
           label: "config sandbox.diff-file with accented directory beside '?' under LC_ALL=C",
@@ -1005,6 +1233,8 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
           bin: RUNNER,
           args: ["-P", "sb-write.js"],
           env: ASCII_LOCALE,
+          expect: "é",
+          inside: "diff.json",
         },
         {
           label: "config sandbox.diff-file with accented filename beside 'diff-?.json' under LC_ALL=C",
@@ -1012,6 +1242,7 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
           bin: RUNNER,
           args: ["-P", "sb-write.js"],
           env: ASCII_LOCALE,
+          expect: "diff-é.json",
         },
         {
           label: "config log with euro sign under ISO-8859-1",
@@ -1019,6 +1250,7 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
           bin: RUNNER,
           args: ["app.js"],
           env: LATIN1_LOCALE,
+          expect: "€.log",
         },
         {
           label: "config sandbox.diff-file with euro sign under ISO-8859-1",
@@ -1026,20 +1258,32 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
           bin: RUNNER,
           args: ["-P", "sb-write.js"],
           env: LATIN1_LOCALE,
+          expect: "€.json",
         },
       ];
 
+      // A file name is the UTF-8 of its text in every locale (ADR 0340): each path is written under its own name,
+      // é and € alike, and never as the '?'-named file beside it.
+      const accentedDir = join(proj, "é");
+      mkdirSync(accentedDir);
+      baselineProj.add("é");
       for (const c of encodingCases) {
         writeFileSync(join(proj, "goccia.json"), c.config);
-        const res = runCwd(c.bin, c.args, proj, { env: c.env, expectFail: true });
-        if (res.exitCode !== 1)
-          throw new Error(`${c.label} should exit 1, got ${res.exitCode}: ${res.combined}`);
-        if (!res.combined.includes(PATH_NOT_IN_CODE_PAGE))
-          throw new Error(`${c.label} should fail with ${PATH_NOT_IN_CODE_PAGE}, got exit ${res.exitCode}: ${res.combined}`);
-        if (res.combined.includes("RAN"))
-          throw new Error(`${c.label} should refuse before running the script: ${res.combined}`);
+        const res = runCwd(c.bin, c.args, proj, { env: c.env });
+        if (res.exitCode !== 0)
+          throw new Error(`${c.label} should exit 0, got ${res.exitCode}: ${res.combined}`);
         assertOutsideUntouched(c.label, res.combined);
-        assertNoExtraProjEntries(c.label);
+        const extras = readdirSync(proj).filter((name) => !baselineProj.has(name));
+        const wrote = c.expect === "é"
+          ? JSON.stringify(readdirSync(accentedDir)) === JSON.stringify([c.inside])
+          : extras.includes(c.expect);
+        if (!wrote)
+          throw new Error(`${c.label} should write ${c.expect}, got proj/ ${JSON.stringify(extras)} and é/ ` +
+            `${JSON.stringify(readdirSync(accentedDir))}: ${res.combined}`);
+        if (extras.some((name) => name !== c.expect))
+          throw new Error(`${c.label} created unexpected entries in proj/: ${JSON.stringify(extras)}`);
+        for (const name of extras) rmSync(join(proj, name), { recursive: true, force: true });
+        for (const name of readdirSync(accentedDir)) rmSync(join(accentedDir, name), { recursive: true, force: true });
       }
 
       // sandbox.copy-rw looks up host names by UTF-8 bytes even under LC_ALL=C, so f-é.txt
@@ -2476,13 +2720,13 @@ console.log("A manifest's relative address is a module even with no file at that
     );
     writeFileSync(join(directory, "overlay.js"), 'export default -1;\n');
     const virtualAlias = JSON.stringify(join(alias, "nested", "virt.js"));
-    const virtualKey = JSON.stringify(join(realpathSync.native(directory), "nested", "virt.js"));
+    const virtualUrl = JSON.stringify(pathToFileURL(join(realpathSync.native(directory), "nested", "virt.js")).href);
     writeFileSync(entry, [
       'import * as relative from "./nested/virt.js";',
       `import * as absolute from ${virtualAlias};`,
       `import value from ${JSON.stringify(join(alias, "overlay.js"))};`,
       'import neighbor from "../neighbor.js";',
-      `const canonical = import.meta.resolve(${virtualAlias}) === ${virtualKey};`,
+      `const canonical = import.meta.resolve(${virtualAlias}) === ${virtualUrl};`,
       'console.log("virtual", relative === absolute, canonical, relative.default, value, neighbor);',
     ].join("\n"));
     for (const root of [directory, alias]) {

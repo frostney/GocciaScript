@@ -109,4 +109,17 @@ describe("ShadowRealm.prototype.importValue", () => {
     expect(await a.importValue("../helpers/import-value.js", "x")).toBe(1);
     expect(await b.importValue("../helpers/import-value.js", "x")).toBe(1);
   });
+
+  test("needs a read grant for a file of the project that no grant covers", async () => {
+    // ../goccia.json grants ./helpers alone; the literal import below needs no grant
+    const { default: number } = await import("../not-granted.json");
+    expect(number).toBe(7);
+    const refused = new ShadowRealm().importValue("../not-granted.json", "default");
+    const error = await refused.catch((reason) => reason);
+    expect(Object.getPrototypeOf(error)).toBe(TypeError.prototype);
+    expect(error.message).toBe(
+      "ShadowRealm.prototype.importValue: the module could not be loaded, or threw",
+    );
+    expect(Object.getOwnPropertyNames(error).includes("scope")).toBe(false);
+  });
 });

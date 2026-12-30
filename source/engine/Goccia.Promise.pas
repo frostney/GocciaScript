@@ -9,7 +9,12 @@ unit Goccia.Promise;
   a promise object (a capability of %Promise% itself, settled directly: no resolving functions are made), or a
   value array [promise, resolve, reject] from NewPromiseCapability of another constructor. An await reaction
   holds the suspended async function instead of handlers and resumes it.
-  Jobs are quads [kind, a, b, c] in one ring buffer, so queueing a job allocates nothing. }
+  Jobs are quads [kind, a, b, c] in a chain of segments of JOB_SEG_JOBS jobs each, so queueing a job allocates
+  nothing until a segment fills, and then only one small segment: the queue never copies what it holds, and its
+  growth is a cell as small as the nursery's, which the memory limit's collections test as any other (#3669). A
+  promise settled with several reactions queues one quad for all of them, [jkReactions, its reaction array, value,
+  state], whose reactions run one job each, in order, before the quad leaves the queue: settling allocates nothing
+  however many reactions wait, and JobCount counts each reaction. }
 {$mode delphiunicode}{$H+}
 {$I Goccia.Checks.inc}
 {$MINFPCONSTPREC 64}
@@ -60,51 +65,88 @@ procedure MarkRejectionNotified(P: TValue; Canceled: Boolean);
 procedure DiscardRejectionTasks;
 { the jobs queued and not yet run }
 function PendingJobCount: Integer;
+{ the first exception a queued callback threw that was kept (JobErrorsToHost), taken off the list; False for none }
+function TakeJobError(out E: TValue): Boolean;
+function JobErrorHeld: Boolean;
+{ the first promise rejected with no handler, as TakeUnhandledRejection finds it, no longer tracked, nor those before
+  it: a host that runs pending work in steps reports each once }
+function TakeFirstRejection(out Reason: TValue): Boolean;
+{ whether a tracked rejection has no handler still; those that no longer count are forgotten, so that a host whose
+  scripts handle their rejections late keeps no list of them }
+function RejectionHeld: Boolean;
+{ the tracked rejections forgotten; the events about them still fire }
+procedure ForgetRejections;
+{ P's rejection, made or still to come, is the host's: no longer reported as one without a handler, by event or error }
+procedure MarkRejectionHandled(P: TValue);
 threadvar
   JobErrorsToHost: Boolean;
   { while a test file's suites are collected, a recorded job error drops the jobs behind it (the runner's own work
-    is not queued yet), and the host the pending timers and fetch tasks too, before the next runs }
+    is not queued yet), and the host the pending timers, fetch tasks and waiting imports too, before the next runs }
   JobErrorsDropWork: Boolean;
-  JobErrorDropsTimers, JobErrorDropsFetchTasks: Boolean;
+  JobErrorDropsTimers, JobErrorDropsHostTasks: Boolean;
 { a pending promise of this engine, and settling one from native code (Goccia.Atomics' waitAsync) }
 function NewPendingPromise: TValue;
 procedure ResolvePendingPromise(P, V: TValue);
 function IsPromiseValue(V: TValue): Boolean;
 procedure RejectPendingPromise(P, Reason: TValue);
+{ whether P stays pending because an exception of the host's ended what would have rejected it }
+function PromiseCutShort(P: TValue): Boolean;
 { 0 pending, 1 fulfilled, 2 rejected; the result (value or reason) once settled }
 function PromiseStatus(P: TValue; var Result_: TValue): Integer;
 { a job that calls F with no arguments, after the current job (Goccia.Modules: import()'s loading) }
 procedure EnqueueCallback(F: TValue);
+{ the same in the async context Ctx, a value GetAsyncContext gave }
+procedure EnqueueCallbackIn(F, Ctx: TValue);
 { 27.2.5.4.1 PerformPromiseThen(P, OnF, OnR, Cap) for a promise P of this engine; Cap a pending promise
   (Goccia.ShadowRealm's importValue) }
 procedure PromiseThenNative(P, OnF, OnR, Cap: TValue);
+{ a native that carries the value Data (its Aux1), which it reads with SelfData before it calls anything else }
+function NewDataNative(Fn: TNativeFn; Length: Integer; Data: TValue): TValue;
+function SelfData: TValue; inline;
+{ %AsyncGeneratorPrototype%.next as the engine made it, whatever a script put in its place }
+function AsyncGeneratorNext: TValue; noinline;
 { the async context (the AsyncContext proposal's snapshot, a host's value: node:async_hooks' store map): a
   promise reaction made by then or await keeps the one current when it was made and runs in it }
 function GetAsyncContext: TValue;
 procedure SetAsyncContext(V: TValue);
+{ the context as an entry of the host's finds it, for the one that a limit or a stop request ends in the middle of a
+  callback: no script code runs after that to put it back }
+procedure KeepAsyncContext;
+procedure RestoreAsyncContext;
 
 implementation
 
 uses
-  SysUtils, Math, Goccia.Error.Messages, Goccia.Instructions, Goccia.VM, Goccia.Weak,
+  SysUtils, Math, Goccia.Error.Messages, Goccia.Instructions, Goccia.VM, Goccia.Builtins, Goccia.Weak,
   Goccia.ThreadState;
 
 const
   okPromise = 20;
   psPending = 0; psFulfilled = 1; psRejected = 2;
-  { a promise's OFlags: [[PromiseIsHandled]], in the outstanding rejected promises set, its report canceled }
-  pfHandled = 1; pfOutstanding = 2; pfReportCanceled = 4;
+  { a promise's OFlags: [[PromiseIsHandled]], in the outstanding rejected promises set, its report canceled,
+    PromiseCutShort }
+  pfHandled = 1; pfOutstanding = 2; pfReportCanceled = 4; pfCutShort = 16;
   rkThen = 0; rkAwait = 1;
-  jkReaction = 1; jkThenable = 2; jkCallback = 3;
+  jkReaction = 1; jkThenable = 2; jkCallback = 3; jkReactions = 4;
+  { a job segment: slot 0 the next segment (undefined for none), then JOB_SEG_JOBS quads, 4,088 bytes in all, so
+    that it starts in a nursery of 64 KiB (a sixteenth of it, AllocCell) }
+  JOB_SEG_JOBS = 127;
+  JOB_SEG_SLOTS = 1 + 4 * JOB_SEG_JOBS;
 
 type
   TArgs = PValue;
 
 threadvar
-  PromiseProto, PromiseCtor, ThenFn, Jobs, Scratch: TValue;
+  { Jobs the oldest segment, JobTail the newest, JobSpare one drained segment kept for the next growth }
+  PromiseProto, PromiseCtor, ThenFn, AsyncGenNextFn, Jobs, JobTail, JobSpare, Scratch: TValue;
   AsyncCtx: TValue;
+  { KeepAsyncContext's }
+  EntryAsyncCtx: TValue;
   AsyncCtxRootedGen: Integer;
-  JobHead, JobCount: Integer;
+  { JobHead the first quad's index in Jobs (JOB_SEG_JOBS once Jobs is drained), JobTailN the quads in JobTail,
+    JobCount the jobs in all (a jkReactions quad's reactions left each count), JobNext the next reaction of the first
+    quad when it is a jkReactions one }
+  JobHead, JobTailN, JobCount, JobNext: Integer;
   AtomThen, AtomResolve: PStr;
 
 function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
@@ -168,6 +210,16 @@ begin
   AsyncCtx := V;
 end;
 
+procedure KeepAsyncContext;
+begin
+  EntryAsyncCtx := AsyncCtx;
+end;
+
+procedure RestoreAsyncContext;
+begin
+  AsyncCtx := EntryAsyncCtx;
+end;
+
 { ---------------- jobs ---------------- }
 
 function PendingJobCount: Integer;
@@ -175,38 +227,64 @@ begin
   Result := JobCount;
 end;
 
-procedure EnqueueJob(Kind: Integer; A, B, C: TValue);
-var Q, N: PValueArray; Cap, I, J: Integer;
+{ an empty job segment }
+function NewJobSegment: PValueArray;
 begin
-  Q := VA(Jobs);
-  Cap := Integer(Q^.Len) div 4;
-  if JobCount = Cap then
+  { its slots undefined, as NewValueArray makes them }
+  Result := NewValueArray(JOB_SEG_SLOTS);
+  Result^.Len := JOB_SEG_SLOTS;
+end;
+
+{ a quad that holds Count jobs (1 but for jkReactions) }
+procedure EnqueueJobs(Kind: Integer; A, B, C: TValue; Count: Integer);
+var Q, N: PValueArray; J: Integer;
+begin
+  if JobTailN = JOB_SEG_JOBS then
   begin
-    PushRoot(A); PushRoot(B); PushRoot(C);
-    N := NewValueArray(Cap * 8);
-    N^.Len := Cap * 8;
-    Q := VA(Jobs);
-    for I := 0 to JobCount - 1 do
+    { the newest segment is full: a segment linked after it, the spare one or a new one (nothing is copied) }
+    if JobSpare <> VUndefined then
     begin
-      J := ((JobHead + I) mod Cap) * 4;
-      N^.Data[I * 4] := Q^.Data[J]; N^.Data[I * 4 + 1] := Q^.Data[J + 1];
-      N^.Data[I * 4 + 2] := Q^.Data[J + 2]; N^.Data[I * 4 + 3] := Q^.Data[J + 3];
+      N := VA(JobSpare);
+      JobSpare := VUndefined;
+    end
+    else
+    begin
+      PushRoot(A); PushRoot(B); PushRoot(C);
+      N := NewJobSegment;
+      C := RootAt(TempTop - 1); B := RootAt(TempTop - 2); A := RootAt(TempTop - 3);
+      PopRoots(3);
     end;
-    for I := JobCount * 4 to Cap * 8 - 1 do N^.Data[I] := VUndefined;
-    if (N^.Hdr.Flags and cfOld) <> 0 then Remember(@N^.Hdr);
-    Jobs := MkPtr(N);
-    JobHead := 0;
-    Cap := Cap * 2;
-    C := RootAt(TempTop - 1); B := RootAt(TempTop - 2); A := RootAt(TempTop - 3);
-    PopRoots(3);
-    Q := VA(Jobs);
+    ValueArrayStore(VA(JobTail), 0, MkPtr(N));
+    JobTail := MkPtr(N);
+    JobTailN := 0;
   end;
-  J := ((JobHead + JobCount) mod Cap) * 4;
-  ValueArrayStore(Q, J, MkInt(Kind));
+  Q := VA(JobTail);
+  J := 1 + JobTailN * 4;
+  Q^.Data[J] := MkInt(Kind);
   ValueArrayStore(Q, J + 1, A);
   ValueArrayStore(Q, J + 2, B);
   ValueArrayStore(Q, J + 3, C);
-  Inc(JobCount);
+  Inc(JobTailN);
+  Inc(JobCount, Count);
+end;
+
+procedure EnqueueJob(Kind: Integer; A, B, C: TValue);
+begin
+  EnqueueJobs(Kind, A, B, C, 1);
+end;
+
+{ the queue empty, in one segment (the newest), its slots cleared from the first job's on }
+procedure ResetJobs;
+var Q: PValueArray; I: Integer;
+begin
+  Jobs := JobTail;
+  Q := VA(Jobs);
+  Q^.Data[0] := VUndefined;
+  for I := 1 to JOB_SEG_SLOTS - 1 do Q^.Data[I] := VUndefined;
+  JobHead := 0;
+  JobTailN := 0;
+  JobCount := 0;
+  JobNext := 0;
 end;
 
 { ---------------- promise core ---------------- }
@@ -423,6 +501,59 @@ begin
   end;
 end;
 
+function TakeFirstRejection(out Reason: TValue): Boolean;
+var I, J, N: Integer; E: PValueArray; P: TValue;
+begin
+  Reason := VUndefined;
+  Result := False;
+  if not SameEngine(RejectedRootedGen) or not IsObject(Rejected) then Exit;
+  N := ArrayLen(ObjOf(Rejected));
+  I := 0;
+  while (I < N) and not Result do
+  begin
+    P := ObjOf(Rejected)^.Elements^.Data[I];
+    Result := IsObject(P) and ((ObjOf(P)^.OFlags and (pfHandled or pfReportCanceled)) = 0);
+    if Result then Reason := ObjOf(P)^.Aux1;
+    Inc(I);
+  end;
+  if I = 0 then Exit;
+  E := ObjOf(Rejected)^.Elements;
+  for J := I to N - 1 do E^.Data[J - I] := E^.Data[J];
+  ArraySetLength(ObjOf(Rejected), N - I);
+end;
+
+function RejectionHeld: Boolean;
+var I, N: Integer; E: PValueArray; P: TValue;
+begin
+  Result := False;
+  if not SameEngine(RejectedRootedGen) or not IsObject(Rejected) then Exit;
+  E := ObjOf(Rejected)^.Elements;
+  N := 0;
+  for I := 0 to ArrayLen(ObjOf(Rejected)) - 1 do
+  begin
+    P := E^.Data[I];
+    if not IsObject(P) or ((ObjOf(P)^.OFlags and (pfHandled or pfReportCanceled)) <> 0) then Continue;
+    E^.Data[N] := P;
+    Inc(N);
+  end;
+  ArraySetLength(ObjOf(Rejected), N);
+  Result := N > 0;
+end;
+
+procedure ForgetRejections;
+begin
+  if SameEngine(RejectedRootedGen) and IsObject(Rejected) then ArraySetLength(ObjOf(Rejected), 0);
+end;
+
+procedure MarkRejectionHandled(P: TValue);
+begin
+  if not IsPromise(P) or ((ObjOf(P)^.OFlags and pfHandled) <> 0) then Exit;
+  ObjOf(P)^.OFlags := ObjOf(P)^.OFlags or pfHandled;
+  if ObjOf(P)^.Pad <> psRejected then Exit;
+  UntrackRejection(P);
+  RejectionHandled(P);
+end;
+
 procedure DiscardRejections;
 begin
   if SameEngine(RejectedRootedGen) and IsObject(Rejected) then ArraySetLength(ObjOf(Rejected), 0);
@@ -471,34 +602,72 @@ begin
   JobErrors := VUndefined;
 end;
 
+function JobErrorHeld: Boolean;
+begin
+  Result := SameEngine(JobErrorsRootedGen) and IsObject(JobErrors) and (ArrayLen(ObjOf(JobErrors)) > 0);
+end;
+
+function TakeJobError(out E: TValue): Boolean;
+var D: PValueArray; I, N: Integer;
+begin
+  E := VUndefined;
+  Result := JobErrorHeld;
+  if not Result then Exit;
+  N := ArrayLen(ObjOf(JobErrors));
+  D := ObjOf(JobErrors)^.Elements;
+  E := D^.Data[0];
+  for I := 1 to N - 1 do D^.Data[I - 1] := D^.Data[I];
+  ArraySetLength(ObjOf(JobErrors), N - 1);
+end;
+
 procedure DiscardJobs;
-var Q: PValueArray; I: Integer;
 begin
   if JobCount = 0 then Exit;
-  Q := VA(Jobs);
-  for I := 0 to Integer(Q^.Len) - 1 do Q^.Data[I] := VUndefined;
-  JobHead := 0;
-  JobCount := 0;
+  ResetJobs;
 end;
 
 procedure DiscardJobsAfter(Keep: Integer);
-var Q: PValueArray; Cap, I, J, K: Integer;
+var S: TValue; Q: PValueArray; L, I, N, C, First: Integer;
 begin
   if Keep < 0 then Keep := 0;
   if JobCount <= Keep then Exit;
-  Q := VA(Jobs);
-  Cap := Integer(Q^.Len) div 4;
-  for I := Keep to JobCount - 1 do
+  if Keep = 0 then begin ResetJobs; Exit; end;
+  { the quads from the oldest, each with the jobs it holds (a jkReactions quad its reactions left), up to the one the
+    Keepth job is in, which becomes the queue's end: a jkReactions quad cut there keeps its first reactions (the
+    array is the quad's own), and the quads after it, and the segments after those, are dropped }
+  S := Jobs;
+  L := JobHead;
+  First := JobNext;
+  N := Keep;
+  while True do
   begin
-    J := ((JobHead + I) mod Cap) * 4;
-    for K := 0 to 3 do Q^.Data[J + K] := VUndefined;
+    if L = JOB_SEG_JOBS then
+    begin
+      S := VA(S)^.Data[0];
+      L := 0;
+    end;
+    Q := VA(S);
+    if IntOf(Q^.Data[1 + L * 4]) = jkReactions then C := ArrayLen(ObjOf(Q^.Data[2 + L * 4])) - First else C := 1;
+    First := 0;
+    Inc(L);
+    if N <= C then
+    begin
+      if N < C then
+        ArraySetLength(ObjOf(Q^.Data[2 + (L - 1) * 4]), ArrayLen(ObjOf(Q^.Data[2 + (L - 1) * 4])) - (C - N));
+      Break;
+    end;
+    Dec(N, C);
   end;
+  Q := VA(S);
+  Q^.Data[0] := VUndefined;
+  for I := 1 + L * 4 to JOB_SEG_SLOTS - 1 do Q^.Data[I] := VUndefined;
+  JobTail := S;
+  JobTailN := L;
   JobCount := Keep;
-  if JobCount = 0 then JobHead := 0;
 end;
 
 procedure Settle(P: TValue; State: Integer; V: TValue);
-var O: PObj; R: TValue; I, N: Integer;
+var O: PObj; R: TValue; N: Integer;
 begin
   O := ObjOf(P);
   if O^.Pad <> psPending then Exit;
@@ -518,21 +687,21 @@ begin
   R := O^.Aux2;
   O^.Aux2 := VUndefined;
   if R = VUndefined then Exit;
-  PushRoot(R); PushRoot(V);
-  if IsObject(R) then
+  { 27.2.1.8 TriggerPromiseReactions: a job for each reaction, in order; several in one quad that holds the array
+    (no other holds it now), so that settling allocates nothing in proportion to them }
+  if not IsObject(R) then EnqueueJob(jkReaction, R, V, MkInt(State))
+  else
   begin
     N := ArrayLen(ObjOf(R));
-    for I := 0 to N - 1 do
-      EnqueueJob(jkReaction, ObjOf(RootAt(TempTop - 2))^.Elements^.Data[I], RootAt(TempTop - 1), MkInt(State));
-  end
-  else
-    EnqueueJob(jkReaction, R, V, MkInt(State));
-  PopRoots(2);
+    if N > 0 then EnqueueJobs(jkReactions, R, V, MkInt(State), N);
+  end;
 end;
 
 procedure RejectPromise(P, Reason: TValue);
 begin
-  Settle(P, psRejected, Reason);
+  { an exception of the host's ends the script, which sees nothing of it }
+  if HostExceptionHeld then ObjOf(P)^.OFlags := ObjOf(P)^.OFlags or pfCutShort
+  else Settle(P, psRejected, Reason);
 end;
 
 { 27.2.1.3.2 Promise Resolve Functions, steps 7-16 }
@@ -853,11 +1022,12 @@ procedure AsyncGenDrain(G: TValue); forward;
 
 { 27.6.3.4 AsyncGeneratorCompleteStep: the front request settles with a throw (Throwing) or an iterator result }
 procedure AGCompleteStep(G: TValue; Throwing: Boolean; V: TValue; Done: Boolean);
-var Q: PObj; Req, P: TValue; I, N: Integer;
+var Q: PObj; Req, P: TValue; I, N: Integer; Module: Boolean;
 begin
   Q := AGQueue(G);
   N := ArrayLen(Q);
   if N = 0 then Exit;
+  Module := PFuncTemplate(ObjOf(ObjOf(G)^.Aux1)^.Native)^.TopLevel;
   Req := Q^.Elements^.Data[0];
   for I := 1 to N - 1 do Q^.Elements^.Data[I - 1] := Q^.Elements^.Data[I];
   ArraySetLength(Q, N - 1);
@@ -867,7 +1037,10 @@ begin
   begin
     PushRoot(P);
     V := NewIterResult(V, Done);
-    ResolvePromise(RootAt(TempTop - 1), V);
+    { a module's function: only the engine sees its end (16.2.1.6.1.3.2 ExecuteAsyncModule), so no then of
+      Object.prototype's is looked up on it }
+    if Module then Settle(RootAt(TempTop - 1), psFulfilled, V)
+    else ResolvePromise(RootAt(TempTop - 1), V);
     PopRoots(1);
   end;
 end;
@@ -1334,20 +1507,51 @@ begin
 end;
 
 function RunMicrotasks: Boolean;
-var Q: PValueArray; J, Kind: Integer; A, B, C, R: TValue;
+var Q: PValueArray; J, Kind: Integer; A, B, C, R: TValue; Last: Boolean;
 begin
   Result := True;
   while JobCount > 0 do
   begin
+    if MemoryRefusalBetweenJobs then Exit(False);
     Q := VA(Jobs);
-    J := JobHead * 4;
+    if JobHead = JOB_SEG_JOBS then
+    begin
+      { the oldest segment is drained: the next one is the oldest, and this one the spare (or garbage) }
+      Jobs := Q^.Data[0];
+      Q^.Data[0] := VUndefined;
+      if JobSpare = VUndefined then JobSpare := MkPtr(Q);
+      JobHead := 0;
+      Q := VA(Jobs);
+    end;
+    J := 1 + JobHead * 4;
     Kind := IntOf(Q^.Data[J]);
     { 9.10 ClearKeptObjects: the previous job's synchronous run is over }
     ClearKeptObjects;
-    A := Q^.Data[J + 1]; B := Q^.Data[J + 2]; C := Q^.Data[J + 3];
-    Q^.Data[J + 1] := VUndefined; Q^.Data[J + 2] := VUndefined; Q^.Data[J + 3] := VUndefined;
-    JobHead := (JobHead + 1) mod (Integer(Q^.Len) div 4);
+    B := Q^.Data[J + 2]; C := Q^.Data[J + 3];
+    if Kind = jkReactions then
+    begin
+      { a settled promise's next reaction: the quad stays the oldest until its last one is taken, and the slot is
+        cleared, so a reaction that has run (its derived promise and result) is not kept alive by the ones after it }
+      A := ObjOf(Q^.Data[J + 1])^.Elements^.Data[JobNext];
+      ObjOf(Q^.Data[J + 1])^.Elements^.Data[JobNext] := VUndefined;
+      Inc(JobNext);
+      Last := JobNext >= ArrayLen(ObjOf(Q^.Data[J + 1]));
+      Kind := jkReaction;
+    end
+    else
+    begin
+      A := Q^.Data[J + 1];
+      Last := True;
+    end;
+    if Last then
+    begin
+      Q^.Data[J + 1] := VUndefined; Q^.Data[J + 2] := VUndefined; Q^.Data[J + 3] := VUndefined;
+      Inc(JobHead);
+      JobNext := 0;
+    end;
     Dec(JobCount);
+    { the queue empty: the jobs this one queues start its segment again (it is the newest) }
+    if JobCount = 0 then begin JobHead := 0; JobTailN := 0; end;
     { a spent execution limit ends the run: the job that met it may have caught the abort (a reaction rejects) }
     if Aborting then Exit(False);
     case Kind of
@@ -1372,7 +1576,7 @@ begin
             begin
               DiscardJobs;
               JobErrorDropsTimers := True;
-              JobErrorDropsFetchTasks := True;
+              JobErrorDropsHostTasks := True;
               Exit(True);
             end;
           end;
@@ -1381,7 +1585,6 @@ begin
     end;
     if Aborting then Exit(False);
   end;
-  JobHead := 0;
 end;
 
 { ---------------- constructor and statics ---------------- }
@@ -1574,24 +1777,14 @@ end;
 const
   ckAll = 0; ckAllSettled = 1; ckAny = 2;
 
-{ the shared intrinsic %AggregateError.prototype% (made by Goccia.Builtins4) }
-function AggregateErrorProto: TValue;
-var C, P: TValue;
-begin
-  Result := ErrorProto;
-  if GetV(GlobalObj, AtomOf('AggregateError'), C) and IsObject(C) and GetV(C, AtomPrototype, P) and IsObject(P) then
-    Result := P;
-  Pending := VUndefined;
-end;
-
 function FinishCombinator(St: TValue): Boolean;
 var E: TValue; O: PObj;
 begin
   if IntOf(VA(St)^.Data[3]) = ckAny then
   begin
-    { 27.2.4.3.1 step 8.c: a new AggregateError whose errors property holds the reasons }
+    { 27.2.4.3.1 steps 5.b.ii.1 and 5.e.vii.1: a new AggregateError whose errors property holds the reasons }
     PushRoot(St);
-    E := AggregateErrorProto;
+    E := AggregateErrorPrototype;
     O := NewObject(RootShapeFor(E), 4, okError);
     PushRoot(MkPtr(O));
     E := StrFromUnicode('All promises were rejected');
@@ -1706,6 +1899,10 @@ begin
   IterDone := False;
   while True do
   begin
+    { nothing in a step reaches a back edge or a call to script when the iterable and Resolve are built in (an
+      array, %Promise%), so the loop polls: a collection that found the heap over the limit is refused here,
+      rejecting the result, rather than at the script's next call after a million steps }
+    if not PollInterrupt then Break;
     if not IteratorStep(RootAt(TempTop - 2), V, Done) then begin IterDone := True; Break; end;
     if Done then
     begin
@@ -1722,7 +1919,12 @@ begin
       Exit(True);
     end;
     PushRoot(V);
-    if Kind <> 3 then ArrayPush(ObjOf(VA(RootAt(TempTop - 2))^.Data[0]), VUndefined);
+    { the values list's growth reserved first (ArrayPushChecked), so that the list stays within the memory limit }
+    if (Kind <> 3) and not ArrayPushChecked(ObjOf(VA(RootAt(TempTop - 2))^.Data[0]), VUndefined) then
+    begin
+      PopRoots(1);
+      Break;
+    end;
     A[0] := RootAt(TempTop - 1);
     if not CallValue(RootAt(TempTop - 4), RootAt(CB), @A[0], 1, NextP) then begin PopRoots(1); Break; end;
     PushRoot(NextP);
@@ -1816,7 +2018,7 @@ begin
 end;
 
 procedure InitPromise;
-var Q: PValueArray; I: Integer; F: TValue;
+var Q: PValueArray; F: TValue;
   { the function is made before the target is read: an argument list that read it first would keep its old cell
     when the allocation moves it (i386-win32 reads arguments in that order, #2662) }
   procedure Def(var Target: TValue; Key: PStr; Fn: TNativeFn; const Name: UnicodeString; Data: UInt32);
@@ -1826,35 +2028,38 @@ var Q: PValueArray; I: Integer; F: TValue;
     DefineOwn(Target, Key, Fun, pfHidden);
   end;
 begin
-  AddRoot(@PromiseProto); AddRoot(@PromiseCtor); AddRoot(@ThenFn); AddRoot(@Jobs); AddRoot(@Scratch);
+  AddRoot(@PromiseProto); AddRoot(@PromiseCtor); AddRoot(@ThenFn); AddRoot(@AsyncGenNextFn); AddRoot(@Jobs); AddRoot(@JobTail); AddRoot(@JobSpare);
+  AddRoot(@Scratch);
   if FirstInEngine(AsyncCtxRootedGen) then
   begin
-    AddRoot(@AsyncCtx);
+    AddRoot(@AsyncCtx); AddRoot(@EntryAsyncCtx);
     AsyncCtx := VUndefined;
+    EntryAsyncCtx := VUndefined;
   end;
   AtomThen := AtomOf('then');
   AtomResolve := AtomOf('resolve');
-  RealmVals([@PromiseProto, @PromiseCtor, @ThenFn]);
+  RealmVals([@PromiseProto, @PromiseCtor, @ThenFn, @AsyncGenNextFn, @Scratch]);
   { the agent's job queue (9.5): all realms share it }
   if not RealmInit then
   begin
-    Q := NewValueArray(256);
-    Q^.Len := 256;
-    for I := 0 to 255 do Q^.Data[I] := VUndefined;
+    Q := NewJobSegment;
     Jobs := MkPtr(Q);
-    JobHead := 0; JobCount := 0;
+    JobTail := Jobs;
+    JobSpare := VUndefined;
+    JobHead := 0; JobTailN := 0; JobCount := 0; JobNext := 0;
     { a test runner's attribution is its engine's: an engine made after a test host on this thread reports a
       throwing callback as uncaught }
     JobErrorsToHost := False;
     JobErrorsDropWork := False;
     JobErrorDropsTimers := False;
-    JobErrorDropsFetchTasks := False;
+    JobErrorDropsHostTasks := False;
   end;
   AsyncStartHook := @AsyncStart;
   AsyncGenStartHook := @AsyncGenStart;
   AsyncFromSyncHook := @AsyncFromSync;
   if not RealmInit then AtomAGQueue := NewKeyAtom('asyncGeneratorQueue', kfInternal);   { one per agent }
   Def(AsyncGeneratorProto, AtomNext, AsyncGen_Method, 'next', 0);
+  GetV(AsyncGeneratorProto, AtomNext, AsyncGenNextFn);
   Def(AsyncGeneratorProto, AtomOf('return'), AsyncGen_Method, 'return', 2);
   Def(AsyncGeneratorProto, AtomOf('throw'), AsyncGen_Method, 'throw', 1);
   Def(AsyncFromSyncIterProto, AtomNext, ASMethod, 'next', 0);
@@ -1884,6 +2089,11 @@ begin
   DefineOwn(GlobalObj, AtomOf('queueMicrotask'), F, pfDefault);
 end;
 
+function AsyncGeneratorNext: TValue;
+begin
+  Result := AsyncGenNextFn;
+end;
+
 function NewPendingPromise: TValue;
 begin
   Result := NewPromiseObj(PromiseProto);
@@ -1894,6 +2104,11 @@ begin
   RejectPromise(P, Reason);
 end;
 
+function PromiseCutShort(P: TValue): Boolean;
+begin
+  Result := (ObjOf(P)^.OFlags and pfCutShort) <> 0;
+end;
+
 function PromiseStatus(P: TValue; var Result_: TValue): Integer;
 begin
   Result := ObjOf(P)^.Pad;
@@ -1902,7 +2117,12 @@ end;
 
 procedure EnqueueCallback(F: TValue);
 begin
-  EnqueueJob(jkCallback, F, AsyncCtx, VUndefined);
+  EnqueueCallbackIn(F, AsyncCtx);
+end;
+
+procedure EnqueueCallbackIn(F, Ctx: TValue);
+begin
+  EnqueueJob(jkCallback, F, Ctx, VUndefined);
 end;
 
 procedure ResolvePendingPromise(P, V: TValue);

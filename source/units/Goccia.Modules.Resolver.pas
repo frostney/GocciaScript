@@ -7,10 +7,9 @@ interface
 uses
   SysUtils,
 
-  OrderedStringMap,
-
   Goccia.Error,
   Goccia.ModuleResolver,
+  Goccia.OrderedStringMap,
   Goccia.Packages.Address,
   Goccia.Packages.Store,
   Goccia.Packages.Transport;
@@ -61,8 +60,8 @@ type
     destructor Destroy; override;
     { No alias applies to a provider package's own imports (Resolve), so
       none names a module for one. }
-    function TryExternalAliasTarget(const AModulePath,
-      AImportingFilePath: string; out ATarget: string): Boolean; override;
+    function TryAliasTarget(const AModulePath, AImportingFilePath: string;
+      out ATarget: string; out AIsExternal: Boolean): Boolean; override;
     class function DiscoverProjectConfig(const AStartDirectory: string): string; static;
     procedure LoadImportMap(const APath: string);
     function Resolve(const AModulePath,
@@ -72,8 +71,7 @@ type
       inside a materialized provider package and ABytes are not the bytes
       its lockfile pins. }
     procedure VerifyProviderContent(const APath: string; const ABytes: TBytes);
-    { Whether APath lies inside a materialized provider package. }
-    function IsProviderPackagePath(const APath: string): Boolean;
+    function IsProviderPackagePath(const APath: string): Boolean; override;
 
     property ProviderGrant: TGocciaProviderGrant
       read FProviderGrant write FProviderGrant;
@@ -118,13 +116,12 @@ function FormatHostErrorDiagnostic(const AError: TGocciaError;
 implementation
 
 uses
-  FileUtils,
-
   Goccia.DataTree,
   Goccia.DataTree.JSON,
   Goccia.DiagnosticPaths,
   Goccia.Execution.CallSite,
   Goccia.FileExtensions,
+  Goccia.FileUtils,
   Goccia.TextFiles;
 
 const
@@ -317,14 +314,16 @@ begin
       'own files', [Package.Key, AModulePath]), ACandidatePath);
 end;
 
-function TGocciaModuleResolver.TryExternalAliasTarget(const AModulePath,
-  AImportingFilePath: string; out ATarget: string): Boolean;
+function TGocciaModuleResolver.TryAliasTarget(const AModulePath,
+  AImportingFilePath: string; out ATarget: string;
+  out AIsExternal: Boolean): Boolean;
 begin
   ATarget := '';
+  AIsExternal := False;
   if Assigned(ProviderPackageOf(AImportingFilePath)) then
     Exit(False);
-  Result := inherited TryExternalAliasTarget(AModulePath, AImportingFilePath,
-    ATarget);
+  Result := inherited TryAliasTarget(AModulePath, AImportingFilePath, ATarget,
+    AIsExternal);
 end;
 
 function TGocciaModuleResolver.Resolve(const AModulePath,
@@ -334,7 +333,7 @@ var
   Package: TGocciaMaterializedPackage;
 begin
   ResetCompanionResolution;
-  if HostPathHasNul(AModulePath) then
+  if HostPathIsMalformed(AModulePath) then
     raise EModuleNotFound.CreateNotFound(AModulePath, '');
   { A package names its own files by relative specifier. An absolute path
     is let through to CheckPathCandidate, which keeps it inside the package:
@@ -446,7 +445,9 @@ begin
   begin
     CandidatePath := IncludeTrailingPathDelimiter(CurrentDirectory) +
       PROJECT_CONFIG_FILE_NAME;
-    if HostFileExists(CandidatePath) then
+    { Only a regular file, or a link to one, is a config: reading a FIFO
+      that has the name would wait for a writer before the run starts. }
+    if HostPathNamesRegularFile(CandidatePath) then
       Exit(CandidatePath);
 
     ParentDirectory := ExtractFileDir(CurrentDirectory);
@@ -469,6 +470,11 @@ var
   ImportsNode, ValueNode: TGocciaDataNode;
 begin
   ImportMapPath := ExpandHostFileName(APath);
+  { a path with an embedded NUL or an unpaired surrogate names no file: said
+    so, as a missing file under a UTF-8 locale may show a name that exists }
+  if HostPathIsMalformed(ImportMapPath) then
+    raise Exception.Create('Import map not found: ' + ImportMapPath + ' (' +
+      HOST_PATH_MALFORMED_REASON + ')');
   if not HostFileExists(ImportMapPath) then
     raise Exception.Create('Import map not found: ' + ImportMapPath);
 

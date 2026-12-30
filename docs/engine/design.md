@@ -1,5 +1,13 @@
 # Engine design
 
+## Executive Summary
+
+- **Values** — one 64-bit word each, NaN-boxed; numbers never allocate
+- **Memory** — a copying nursery and a mark-and-sweep old space with precise roots; young cells move, so code reads a cell pointer again after any allocation
+- **Objects** — shapes with inline caches for own properties, prototype hits and added properties
+- **Execution** — register bytecode on one value stack; the hot instructions run in a small loop that makes no calls and allocates nothing
+- **Built-ins** — mostly native Pascal; where the spec's steps matter more than speed they are JavaScript, compiled into a snapshot in the binary, with native fast paths for unmodified objects
+
 ## Values
 
 `TValue` is a NaN-boxed `QWord`. Doubles are stored as themselves below `$FFF9 0000 0000 0000` (NaN is
@@ -15,7 +23,8 @@ Every heap thing is a cell with an 8-byte header: kind, flags (mark, old, rememb
 - Old space: size-class free lists in 256 KiB pages (`PAGE_SIZE` in `Goccia.Core`), larger cells as separate allocations; a major GC marks
   precisely and sweeps to the free lists.
 - Write barrier: storing a young pointer into an old cell remembers the old cell.
-- Roots: the value stack, frame records, registered globals and the temporary root stack natives use. Atoms
+- Roots: the value stack (less each frame's registers that no instruction of it reads again, which a collection
+  first sets to `undefined`), frame records, registered globals and the temporary root stack natives use. Atoms
   (interned property keys), shapes and function templates are outside the collected heap.
 - Prototypes: a shape names its prototype, and a minor GC keeps every shape's prototype alive. A major GC marks
   a prototype only through what reaches it, objects through their shapes included, and retires the shapes of
@@ -57,8 +66,11 @@ runs calls of plain bytecode functions and their returns, so a call does not end
 
 `Goccia.Compiler` walks Goccia's AST once per function. Declarations are hoisted per block; let, const and class
 get TDZ checks only where a read can precede the declaration. Modules compile to a generator over a table of
-binding cells. A direct eval in function code compiles its source as an arrow inside a stand-in for the
-caller: the call site records every binding it sees, and the eval code reaches them as upvalues.
+binding cells. A direct eval in function code, or in global code where it sees more than a Script's own
+declarations, compiles its source as an arrow inside a stand-in for the caller. The call site records every binding
+and `with` object it sees except a Script's own declarations, which are global. The `let`, `const` and `class` at the
+top of evaluated global code are recorded too. The eval code reaches them as upvalues, while a non-strict direct eval
+in global code still declares its `var` and `function` bindings on the global environment.
 
 ## Built-ins
 

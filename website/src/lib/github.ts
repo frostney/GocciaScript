@@ -27,7 +27,25 @@ export type ReleaseInfo = {
   htmlUrl: string;
   publishedAt: string | null;
   assets: readonly { name: string; url: string; bytes: number }[];
+  /** What its notes put first, in their words. */
+  highlights: readonly string[];
 };
+
+/** The part of a release's notes with what someone who upgrades has to know. It
+ *  and the fixes are no news about what the release can do. */
+const NOT_NEWS = /^(?:fixed|fixes|upgrade notes)\b/i;
+
+/** The headings under "Highlights" in a release's notes. The notes are written
+ *  for each release, so a page that shows these needs no change for one. */
+export function releaseHighlights(notes: string): string[] {
+  const [, highlights = ""] = notes
+    .replaceAll("\r", "")
+    .split(/^### Highlights[ \t]*$/m, 2);
+  const [own] = highlights.split(/^#{1,3} /m, 1);
+  return [...own.matchAll(/^#### (.+)$/gm)]
+    .map(([, heading]) => heading.trim())
+    .filter((heading) => !NOT_NEWS.test(heading));
+}
 
 // Pre-1.0 = the major version is 0. While in 0.x.y the public API is not
 // stabilized; breaking changes can land between any two releases.
@@ -38,41 +56,39 @@ export function isPreStable(release: ReleaseInfo | null | undefined): boolean {
   return Number(m[1]) === 0;
 }
 
-export async function fetchLatestRelease(): Promise<ReleaseInfo | null> {
-  try {
-    const res = await fetchFromGitHub("releases/latest", {
-      next: { revalidate: 1800 },
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      tag_name?: string;
-      name?: string | null;
-      html_url?: string;
-      published_at?: string | null;
-      assets?: { name: string; browser_download_url: string; size: number }[];
-    };
-    if (
-      typeof data.tag_name !== "string" ||
-      typeof data.html_url !== "string"
-    ) {
-      return null;
-    }
-    return {
-      tagName: data.tag_name,
-      name: data.name ?? null,
-      htmlUrl: data.html_url,
-      publishedAt: data.published_at ?? null,
-      assets: (data.assets ?? []).map(
-        ({ name, browser_download_url, size }) => ({
-          name,
-          url: browser_download_url,
-          bytes: size,
-        }),
-      ),
-    };
-  } catch {
-    return null;
+/** The latest release as GitHub has it; it throws when GitHub does not say. A
+ *  page asks `latestRelease`. */
+export async function fetchLatestRelease(): Promise<ReleaseInfo> {
+  const response = await fetchFromGitHub("releases/latest", {
+    cache: "no-store",
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!response.ok) {
+    throw new Error(`GitHub answered ${response.status} for the release`);
   }
+  const data = (await response.json()) as {
+    tag_name?: string;
+    name?: string | null;
+    html_url?: string;
+    published_at?: string | null;
+    body?: string | null;
+    assets?: { name: string; browser_download_url: string; size: number }[];
+  };
+  if (typeof data.tag_name !== "string" || typeof data.html_url !== "string") {
+    throw new Error("GitHub's answer has no release");
+  }
+  return {
+    tagName: data.tag_name,
+    name: data.name ?? null,
+    htmlUrl: data.html_url,
+    publishedAt: data.published_at ?? null,
+    assets: (data.assets ?? []).map(({ name, browser_download_url, size }) => ({
+      name,
+      url: browser_download_url,
+      bytes: size,
+    })),
+    highlights: releaseHighlights(data.body ?? ""),
+  };
 }
 
 export type Semver = {

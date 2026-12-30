@@ -68,12 +68,13 @@ uses
   Classes,
   SysUtils,
 
-  ProcessEncoding,
-  TextEncoding,
-  TextSemantics,
+  Goccia.FileUtils,
+  Goccia.ProcessEncoding,
+  Goccia.TextEncoding,
+  Goccia.TextSemantics,
 
-  SandboxShell,
-  SandboxVirtualFileSystem,
+  Goccia.SandboxShell,
+  Goccia.SandboxVirtualFileSystem,
 
   Goccia.CLI.Stdin,
   Goccia.Fuzz.Generator,
@@ -562,14 +563,14 @@ begin
   Result := True;
 end;
 
-{ Reads a file whose on-disk length is checked against the cap before any of
-  it is read, from the handle that was checked, so the path cannot be
-  swapped for a larger file in between. }
+{ Reads a file through one handle, refusing it once it passes the cap: a
+  regular file's length is checked before any of it is read, a pipe's as it
+  arrives, so the path cannot be swapped for a larger file in between. }
 function ReadBoundedFile(const AFileName: string; out ABytes: TBytes;
   out ADetail: string): Boolean;
 var
+  ExceededLimit: Boolean;
   Input: TFileStream;
-  Size: Int64;
 begin
   ADetail := '';
   SetLength(ABytes, 0);
@@ -580,15 +581,12 @@ begin
   end;
   Input := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyWrite);
   try
-    Size := Input.Size;
-    if Size > FUZZ_MAX_INPUT_BYTES then
+    if not ReadStreamHandleBytes(Input.Handle, AFileName, FUZZ_MAX_INPUT_BYTES,
+       ABytes, ExceededLimit) then
     begin
       ADetail := Format('input exceeds %d bytes', [FUZZ_MAX_INPUT_BYTES]);
       Exit(False);
     end;
-    SetLength(ABytes, Size);
-    if Size > 0 then
-      Input.ReadBuffer(ABytes[0], Size);
   finally
     Input.Free;
   end;
@@ -1267,7 +1265,7 @@ begin
 end;
 
 begin
-  { build.pas snapshots the compiled preludes from a run with
+  { the build snapshots the compiled preludes from a run with
     GOCCIA_SNAPSHOT_OUT set: a host's, as the other apps take them }
   if GetEnvironmentVariable('GOCCIA_SNAPSHOT_OUT') <> '' then
   begin

@@ -6,10 +6,12 @@ interface
 
 uses
   Classes,
-  Generics.Collections;
+  Generics.Collections,
+
+  Goccia.DiagnosticPaths;
 
 const
-  STDIN_FILE_NAME = '<stdin>';
+  STDIN_FILE_NAME = STDIN_SOURCE_NAME;
   STDIN_PATH_MARKER = '-';
 
   { A multifile separator is a line whose trimmed content equals exactly
@@ -19,7 +21,7 @@ const
 
 function IsStdinPath(const APath: string): Boolean;
 { The program on standard input, decoded as UTF-8 and split into lines as a
-  file named on the command line is (StandardInput). Raises EConvertError at
+  file named on the command line is (Goccia.StandardInput). Raises EConvertError at
   the first byte that is not UTF-8. }
 function ReadSourceFromStdin: TStringList;
 
@@ -75,12 +77,13 @@ uses
   StrUtils,
   SysUtils,
 
-  StandardInput,
-  TextSemantics;
+  Goccia.StandardInput,
+  Goccia.TextEncoding,
+  Goccia.TextSemantics;
 
 const
-  PART_INFIX_OPEN  = '[part';
-  PART_INFIX_CLOSE = ']';
+  PART_INFIX_OPEN  = SECTION_PART_OPEN;
+  PART_INFIX_CLOSE = SECTION_PART_CLOSE;
 
 function IsStdinPath(const APath: string): Boolean;
 begin
@@ -118,10 +121,19 @@ var
   procedure AddSection(const AEnd: Integer);
   var
     SectionText: string;
+    I: Integer;
   begin
     SectionText := Copy(Text, SectionStart, AEnd - SectionStart);
-    if Trim(SectionText) <> '' then
-      Result.Add(CreateFileTextLines(SectionText));
+    { a section has content when one of its lines does, as
+      MultifileSectionLineOffset (Goccia.TestRunner.SnapshotHost) counts
+      sections: Trim leaves U+2028 and U+2029, which end lines here }
+    for I := 1 to Length(SectionText) do
+      if (SectionText[I] > ' ') and
+         not IsSourceLineTerminator(SectionText[I]) then
+      begin
+        Result.Add(CreateFileTextLines(SectionText));
+        Exit;
+      end;
   end;
 
 begin
@@ -133,10 +145,11 @@ begin
     PreviousLineEnd := 1;
     while LineStart <= Length(Text) do
     begin
-      { a line ends at CR, LF or CR LF, as CreateTextLines splits it }
+      { a line ends where CreateFileTextLines ends it, so a separator is
+        found here on the lines ContainsMultifileSeparator reads (#2949) }
       LineEnd := LineStart;
-      while (LineEnd <= Length(Text)) and (Text[LineEnd] <> #13) and
-        (Text[LineEnd] <> #10) do
+      while (LineEnd <= Length(Text)) and
+        not IsSourceLineTerminator(Text[LineEnd]) do
         Inc(LineEnd);
       NextLineStart := LineEnd + 1;
       if (LineEnd < Length(Text)) and (Text[LineEnd] = #13) and

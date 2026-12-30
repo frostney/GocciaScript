@@ -6,13 +6,13 @@ import { HStack } from "@astryxdesign/core/HStack";
 import { Section } from "@astryxdesign/core/Section";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
+import { ExampleStep } from "@/components/example-step";
+import { InlineText } from "@/components/inline-text";
 import {
-  CodeText,
   PageHead,
   PageSection,
   Prose,
   SectionHeading,
-  TextLink,
 } from "@/components/page-section";
 import {
   FirstRun,
@@ -25,13 +25,20 @@ import {
 import type { ReleaseInfo } from "@/lib/github";
 import { NPM_INSTALL } from "@/lib/install-commands";
 import {
+  AGENT_TEXT,
   AGENT_TITLE,
+  CROSSING_TEXT,
+  CROSSING_TITLE,
   DIFFERENCES,
-  DIFFERENCES_LINK,
+  DIFFERENCES_TEXT,
   DIFFERENCES_TITLE,
+  EXTEND_STEPS,
+  EXTEND_TEXT,
+  EXTEND_TITLE,
+  HOSTS_TEXT,
   HOSTS_TITLE,
   type ModuleSizes,
-  moduleDownload,
+  moduleText,
   NEEDS_TEXT,
   NEEDS_TITLE,
   npmVersionText,
@@ -44,6 +51,8 @@ import {
   WASM_TITLE,
 } from "@/lib/webassembly";
 
+const [first, second, third] = EXTEND_STEPS;
+
 export function WebAssemblyPage({
   engine,
   sizes,
@@ -55,26 +64,16 @@ export function WebAssemblyPage({
   release: ReleaseInfo | null;
   npmVersion: string | null;
 }) {
-  const download = moduleDownload(release);
   return (
     <>
       <Section variant="page-hero">
         <VStack gap={6}>
           <Heading level={1} type="display-2" textWrap="balance">
-            {WASM_TITLE.before} <em>{WASM_TITLE.file}</em> {WASM_TITLE.after}
+            {WASM_TITLE}
           </Heading>
           <VStack maxWidth="30rem">
             <Prose>{WASM_INTRO}</Prose>
           </VStack>
-          <HStack gap={6} wrap="wrap" vAlign="center">
-            <Button
-              variant="primary"
-              size="lg"
-              label="Add it to your agent"
-              href="#agent"
-            />
-            <TextLink href={download.href}>{download.label}</TextLink>
-          </HStack>
           <VStack gap={2}>
             <CodeBlock
               code={NPM_INSTALL}
@@ -85,48 +84,52 @@ export function WebAssemblyPage({
             {npmVersion && (
               <Text color="secondary">{npmVersionText(npmVersion)}</Text>
             )}
+            <Text color="secondary">
+              <InlineText>{moduleText(release)}</InlineText>
+            </Text>
           </VStack>
+          <HStack>
+            <Button
+              variant="primary"
+              size="lg"
+              label="Add your functions"
+              href="#functions"
+            />
+          </HStack>
         </VStack>
         <FirstRun engine={engine} />
-      </Section>
-
-      <Section variant="page-split">
-        <FrameworkTabs>
-          <SectionHeading id="agent">{AGENT_TITLE}</SectionHeading>
-        </FrameworkTabs>
-      </Section>
-
-      <Section variant="page-code-first">
-        <SessionTurns>
-          <SectionHeading id="session">{SESSION_TITLE}</SectionHeading>
-          <Prose>{SESSION_TEXT}</Prose>
-        </SessionTurns>
       </Section>
 
       <PageSection>
         <VStack gap={8}>
           <PageHead
-            title={<SectionHeading id="size">{SIZE_TITLE}</SectionHeading>}
-            text={sizes ? sizeText(sizes) : undefined}
+            title={
+              <SectionHeading id="functions">{EXTEND_TITLE}</SectionHeading>
+            }
+            text={EXTEND_TEXT}
           />
-          <Grid columns={{ minWidth: 220, max: 4 }} gap={8}>
-            {sizeFigures(sizes).map(({ value, text }) => (
-              <VStack key={value} gap={1}>
-                <Text type="figure" display="block">
-                  {value}
-                </Text>
-                <Text color="secondary" display="block">
-                  {text}
-                </Text>
+          <Grid columns={{ minWidth: 340, max: 2 }} columnGap={10} rowGap={8}>
+            <VStack gap={8}>
+              <ExampleStep number={1} {...first} />
+              <ExampleStep number={2} {...second} />
+            </VStack>
+            <VStack gap={8}>
+              <ExampleStep number={3} {...third} />
+              <VStack gap={3}>
+                <Heading level={3}>{CROSSING_TITLE}</Heading>
+                {CROSSING_TEXT.map((text) => (
+                  <Prose key={text}>{text}</Prose>
+                ))}
               </VStack>
-            ))}
+            </VStack>
           </Grid>
         </VStack>
       </PageSection>
 
       <Section variant="page-split">
-        <HostTabs download={download}>
+        <HostTabs release={release}>
           <SectionHeading id="hosts">{HOSTS_TITLE}</SectionHeading>
+          <Prose>{HOSTS_TEXT}</Prose>
         </HostTabs>
       </Section>
 
@@ -137,21 +140,55 @@ export function WebAssemblyPage({
         </NeedControls>
       </Section>
 
+      {sizes && (
+        <PageSection>
+          <VStack gap={8}>
+            <PageHead
+              title={<SectionHeading id="size">{SIZE_TITLE}</SectionHeading>}
+              text={sizeText(sizes)}
+            />
+            <Grid columns={{ minWidth: 220, max: 3 }} gap={8}>
+              {sizeFigures(sizes).map(({ value, text }) => (
+                <VStack key={value} gap={1}>
+                  <Text type="figure" display="block">
+                    {value}
+                  </Text>
+                  <Text color="secondary" display="block">
+                    <InlineText>{text}</InlineText>
+                  </Text>
+                </VStack>
+              ))}
+            </Grid>
+          </VStack>
+        </PageSection>
+      )}
+
+      <Section variant="page-split">
+        <FrameworkTabs>
+          <SectionHeading id="agent">{AGENT_TITLE}</SectionHeading>
+          {AGENT_TEXT.map((text) => (
+            <Prose key={text}>{text}</Prose>
+          ))}
+        </FrameworkTabs>
+      </Section>
+
+      <Section variant="page-code-first">
+        <SessionTurns>
+          <SectionHeading id="session">{SESSION_TITLE}</SectionHeading>
+          <Prose>{SESSION_TEXT}</Prose>
+        </SessionTurns>
+      </Section>
+
       <Section variant="page-split">
         <VStack gap={6}>
           <SectionHeading id="differences">{DIFFERENCES_TITLE}</SectionHeading>
-          <TextLink href={DIFFERENCES_LINK.href}>
-            {DIFFERENCES_LINK.label}
-          </TextLink>
+          <Prose>{DIFFERENCES_TEXT}</Prose>
         </VStack>
         <VStack gap={6}>
-          {DIFFERENCES.map(({ title, text, link }) => (
+          {DIFFERENCES.map(({ title, text }) => (
             <VStack key={title} gap={2} hAlign="start">
               <Heading level={3}>{title}</Heading>
-              <Prose>
-                <CodeText>{text}</CodeText>
-              </Prose>
-              {link && <TextLink href={link.href}>{link.label}</TextLink>}
+              <Prose>{text}</Prose>
             </VStack>
           ))}
         </VStack>

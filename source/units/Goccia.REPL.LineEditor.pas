@@ -7,7 +7,7 @@ interface
 uses
   Classes{$IFNDEF UNIX},
 
-  StandardInput{$ENDIF};
+  Goccia.StandardInput{$ENDIF};
 
 type
   TLineReadResult = (lrLine, lrExit);
@@ -40,7 +40,7 @@ implementation
 uses
   SysUtils
   {$IFDEF UNIX},
-  TextEncoding,
+  Goccia.TextEncoding,
   BaseUnix,
   termio
   {$ENDIF};

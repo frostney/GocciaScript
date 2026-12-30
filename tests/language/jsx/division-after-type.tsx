@@ -409,6 +409,12 @@ describe("division after a new expression's list that holds", () => {
     expect(el.children).toEqual([2]);
   });
 
+  test("a mapped type that renames its keys with a template", () => {
+    // prettier-ignore
+    const el = <p>{new Box<{ [K in "a" as `x${K}`]: number }>/5}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
   test("the three inside each other", () => {
     // prettier-ignore
     const el = <p>{new Box<{ m: new () => Array<`a-${"b" | "c"}`> }, `${Box<`x${number}`>["k"]}`>/5}</p>;

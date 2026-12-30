@@ -82,6 +82,7 @@ begin
       opLoadTrue: R[A] := VTrue;
       opLoadFalse: R[A] := VFalse;
       opLoadHole: R[A] := VHole;
+      opArgCount: R[A] := MkInt(Fr^.Argc and FRAME_ARGC);
       opGetUpv:
         begin
           U := PUpval(PtrOf(PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[PWord(PByte(IP) - 5)^]));
@@ -277,17 +278,23 @@ LGetProp:
           end;
           goto LBail;
         end;
-      opClosure: XFastClosure(Fr, R, A, PCardinal(PByte(IP) - 4)^ shr 8);
+      opClosure:
+        begin
+          Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
+          XFastClosure(Fr, R, A, PCardinal(PByte(IP) - 4)^ shr 8);
+        end;
       opDefProp:
         begin
           { a bytecode file's code: Execute checks the receiver }
           if Fr^.Tpl^.Loaded then goto LBail;
+          Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
           XFastDefProp(R[A], PStr(PtrOf(K[PCardinal(PByte(IP) - 4)^ shr 8])), R[PWord(PByte(IP) - 5)^]);
         end;
       opNewObj:
         begin
           { an object literal's object, as Execute (a collection here is safe: no local holds a cell across
-            instructions, the registers are roots up to StackTop) }
+            instructions, and the PC stored first tells the collection which registers the frame still reads) }
+          Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
           XFastNewObj(R, A, PCardinal(PByte(IP) - 4)^ shr 8);
         end;
       opSetProp:
@@ -613,6 +620,16 @@ LSetPropSlow:
           end
           else goto LBail;
         end;
+      { an assignment's reference: a name the cache holds is there }
+      opHasGlobalRef:
+        if FastHasGlobal(@ICs[(PCardinal(PByte(IP) - 4)^ shr 8)]) then R[A] := VTrue else goto LBail;
+      { the cached slot of the global object }
+      opSetGlobal:
+        if not FastSetGlobal(@ICs[(PCardinal(PByte(IP) - 4)^ shr 8)], R[A]) then goto LBail;
+      { the same, where opHasGlobalRef found the name }
+      opSetGlobalRef:
+        if (R[PWord(PByte(IP) - 5)^] <> VTrue) or
+           not FastSetGlobal(@ICs[(PCardinal(PByte(IP) - 4)^ shr 8)], R[A]) then goto LBail;
       opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI:
         begin
           VA := R[PWord(PByte(IP) - 5)^];
@@ -669,7 +686,11 @@ LSetPropSlow:
           if VA = VB then Bool := not IsDouble(VA) or (PDouble(@VA)^ = PDouble(@VA)^)
           else if ((VA shr 48) = TAG_PTR_HI) and ((VB shr 48) = TAG_PTR_HI) then
           begin
-            if IsString(VA) and IsString(VB) then Bool := FastStrEquals(StrOf(VA), StrOf(VB))
+            if IsString(VA) and IsString(VB) then
+            begin
+              if (StrOf(VA)^.Len > STR_CMP_POLL_UNITS) and (StrOf(VA)^.Len = StrOf(VB)^.Len) then goto LBail;
+              Bool := FastStrEquals(StrOf(VA), StrOf(VB));
+            end
             else if IsBigInt(VA) and IsBigInt(VB) then goto LBail
             else Bool := False;   { objects and symbols: the same one only }
           end
@@ -721,7 +742,11 @@ LSetPropSlow:
               Bool := True;
           end
           else if IsNumber(VA) and IsNumber(VB) then Bool := NumOf(VA) = NumOf(VB)
-          else if IsString(VA) and IsString(VB) then Bool := FastStrEquals(StrOf(VA), StrOf(VB))
+          else if IsString(VA) and IsString(VB) then
+          begin
+            if (StrOf(VA)^.Len > STR_CMP_POLL_UNITS) and (StrOf(VA)^.Len = StrOf(VB)^.Len) then goto LBail;
+            Bool := FastStrEquals(StrOf(VA), StrOf(VB));
+          end
           else if (VA = VB) and not IsBigInt(VA) then Bool := True
           else goto LBail;
           if TOp(PByte(IP)[-8]) = opNe then Bool := not Bool;
@@ -815,7 +840,11 @@ LSetPropSlow:
           if VA = VB then Bool := not IsDouble(VA) or (PDouble(@VA)^ = PDouble(@VA)^)
           else if ((VA shr 48) = TAG_PTR_HI) and ((VB shr 48) = TAG_PTR_HI) then
           begin
-            if IsString(VA) and IsString(VB) then Bool := FastStrEquals(StrOf(VA), StrOf(VB))
+            if IsString(VA) and IsString(VB) then
+            begin
+              if (StrOf(VA)^.Len > STR_CMP_POLL_UNITS) and (StrOf(VA)^.Len = StrOf(VB)^.Len) then goto LBail;
+              Bool := FastStrEquals(StrOf(VA), StrOf(VB));
+            end
             else if IsBigInt(VA) and IsBigInt(VB) then goto LBail
             else Bool := False;   { objects and symbols: the same one only }
           end
@@ -1046,6 +1075,7 @@ LSetPropSlow:
           if (Fr^.Kind <> 4) or MultiRealmAny then goto LBail;
           PushRoot(R[PWord(PByte(IP) - 5)^]);
           J := Fr^.RetIdx;
+          Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
           SaveSuspension(Fr, Fr^.Tpl, R, A, Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3), Integer((PCardinal(PByte(IP) - 4)^ shr 8)));
           GenYielded := False;
           VS[J] := RootAt(TempTop - 1);
@@ -1080,6 +1110,7 @@ LSetPropSlow:
             if Fr^.Kind = 4 then
             begin
               { a for-of's generator completes (as Execute): done, its consumer's loop ends }
+              Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
               XGenInlineReturn(Fr);
               Fr := FrameAt(FrameTop - 1);
               T := Fr^.Tpl;
@@ -1139,6 +1170,7 @@ LSetPropSlow:
           begin
             { super()'s construction: this bound in the frame that called it, its field initializers' frame
               above it (XSuperReturn); a second super() throws from that frame }
+            Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
             Fr := XSuperReturn(Fr, V);
             if Fr = nil then
             begin

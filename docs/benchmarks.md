@@ -10,7 +10,7 @@
 - **CI integration** — PR workflow posts benchmark comparison comments from interleaved runs, marking only changes beyond each benchmark's measured noise floor; main CI retains deterministic profile reports
 - **Environment tuning** — Calibration time, warmup iterations, and measurement rounds configurable via environment variables
 - **Cross-engine AWFY lane** — `scripts/awfy-driver.js` runs pinned AWFY and `perf/probes/` diagnostics under GocciaScript (with its JIT and as the interpreter), QuickJS, `node --jitless`, JavaScriptCore with its JIT off and on, and Node, timed warm with the engine order alternating, without mixing them into the benchmark-runner corpus
-- **Work and placement** — The PR comparison runs each build over five code layouts, and the AWFY driver's `--counters` records instructions retired and cache misses per Goccia sample, so an A/B tells work from code layout ([Code Placement](code-placement.md))
+- **Work and placement** — The PR comparison runs each build over five code layouts and stack places, and the AWFY driver's `--counters` records instructions retired and cache misses per Goccia sample, so an A/B tells work from code layout ([Code Placement](code-placement.md))
 - **JetStream 3 reference lane** — `scripts/jetstream-driver.js` runs a frozen, shell-portable subset of the pinned JetStream 3 corpus under the same engines while preserving upstream workload source
 - **Performance page** — Main-branch AWFY and JetStream reports feed [`/performance`](https://www.gocciascript.dev/performance), which shows GocciaScript with its JIT and as the interpreter relative to QuickJS, for each hosted CPU on its own ([ADR 0318](adr/0318-the-performance-page-compares-on-one-cpu-and-sends-one-view.md))
 - **Web Tooling Goccia lane** — `scripts/web-tooling-driver.js` runs every pinned V8 Web Tooling workload under GocciaScript only and publishes retained JSON artifacts
@@ -21,7 +21,7 @@ GocciaScript includes a benchmark runner for measuring execution performance. Be
 
 ```bash
 # Build the GocciaBenchmarkRunner
-./build.pas benchmarkrunner
+lwpt build benchmarkrunner
 
 # Run all benchmarks
 ./build/GocciaBenchmarkRunner benchmarks
@@ -34,7 +34,7 @@ printf 'import { bench, group } from "goccia:microbench"; group("stdin", () => {
 printf 'import { bench, group } from "goccia:microbench"; group("stdin", () => { bench("sum", () => 1 + 1); });\n' | ./build/GocciaBenchmarkRunner - --source-type=module
 
 # Run 2 files at once (default: one at a time; files side by side share the
-# processors and only one holds the JIT, so their timings move between runs)
+# processors, so their timings move between runs)
 ./build/GocciaBenchmarkRunner benchmarks --jobs=2
 
 # Run bytecode benchmarks with VM profiler data
@@ -227,12 +227,12 @@ The `GocciaBenchmarkRunner` program:
 2. Scans the provided path for script files (`.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.mts`), skipping anything under a `helpers/` directory.
 3. For each file, creates a fresh `TGocciaEngine` (`Goccia.Embed`) on a thread of its own, with the loader's host (no timer globals) and the benchmark API (`InstallBenchmarkAPI`, which `Goccia.HostAPI` implements with the `goccia:microbench` prelude, `source/engine/prelude/microbench.js`).
 4. Loads and executes the source so benchmark files import `"goccia:microbench"` and register groups and benchmarks.
-5. Measures compile time (lexing and parsing included) and execution time (the script and its benchmarks) with nanosecond precision via `TimingUtils.GetNanoseconds`. Lexing and parsing are not timed on their own, so the report's lex and parse fields are 0.
+5. Measures compile time (lexing and parsing included) and execution time (the script and its benchmarks) with nanosecond precision via `Goccia.TimingUtils.GetNanoseconds`. Lexing and parsing are not timed on their own, so the report's lex and parse fields are 0.
 6. `group()` calls execute immediately, registering nested `bench()` entries.
 7. After the script finishes, the runner auto-runs any benchmarks that were registered but not already consumed by a script-callable `run()`:
    - **Setup:** Advances generator callbacks to their first `yield` (timed) when a benchmark uses generator-style setup.
    - **Warmup:** Configurable iterations to stabilize (default 5). The yielded function or plain benchmark function is called for each iteration.
-   - **Calibrate:** Scales batch size until it runs for at least the target calibration time (default 200ms). Uses nanosecond-resolution timing via `TimingUtils` (`clock_gettime` with `CLOCK_MONOTONIC` on Linux and `CLOCK_MONOTONIC_RAW` on macOS, where `CLOCK_MONOTONIC` only advances in whole microseconds; `QueryPerformanceCounter` on Windows).
+   - **Calibrate:** Scales batch size until it runs for at least the target calibration time (default 200ms). Uses nanosecond-resolution timing via `Goccia.TimingUtils` (`clock_gettime` with `CLOCK_MONOTONIC` on Linux and `CLOCK_MONOTONIC_RAW` on macOS, where `CLOCK_MONOTONIC` only advances in whole microseconds; `QueryPerformanceCounter` on Windows).
    - **Measure:** Runs multiple measurement rounds (default 7, `GOCCIA_BENCH_ROUNDS`, at most 50). A full collection runs before the warm-up and again after calibration, so the rounds start from a collected heap; the collector is not paused during the rounds. After all rounds, IQR-based outlier filtering removes noise spikes before computing the coefficient of variation (CV%) and median values.
    - **Sample:** Individually times at most 10,000 calibrated invocations. This separate pass leaves historical ops/sec and variance semantics unchanged and cannot add more invocations than calibration selected.
    - **Teardown:** Closes generator callbacks after measurement (timed), running `finally` cleanup when present.
@@ -338,7 +338,7 @@ Benchmark Summary
 The excerpt comes from the old engine. The phase line now also shows `Compile:`, a figure
 that includes lexing and parsing, and its `Lex:` and `Parse:` figures are zero.
 
-Phase durations are auto-formatted by `FormatDuration` from `TimingUtils`: values below 0.5µs display as `ns`, values below 0.5ms as `µs`, values below 10s as `ms` with two decimal places, and larger values as `s`.
+Phase durations are auto-formatted by `FormatDuration` from `Goccia.TimingUtils`: values below 0.5µs display as `ns`, values below 0.5ms as `µs`, values below 10s as `ms` with two decimal places, and larger values as `s`.
 
 The `±X.XX%` column shows the coefficient of variation across measurement rounds. It is omitted when variance is zero (e.g., with a single measurement round).
 
@@ -373,12 +373,12 @@ paths are `benchmark-profiles/runs/<artifactId>/aggregate.json.gz`,
 
 ### PR Benchmark Comparison
 
-The PR workflow (`.github/workflows/pr.yml`) builds the benchmark runner of the PR's base commit (`main`) and of the PR in a `benchmark-layouts` job and benchmarks both **on the same runner**, so deltas reflect the diff rather than cross-runner variance (issue #815, [ADR 0076](adr/0076-same-runner-benchmark-comparison.md)). [`scripts/benchmark-ab.js`](../scripts/benchmark-ab.js) runs each file in a process of its own, one at a time, the two builds alternating over five runs on fresh binary copies (`GOCCIA_BENCH_CALIBRATION_MS=50`, one round), as the AWFY driver does ([ADR 0240](adr/0240-pr-micro-benchmarks-run-one-file-at-a-time-interleaved-with-a-measured.md)). The `benchmark-layouts` job also links each runner four more times with its code at other addresses, and run *r* of both builds runs layout *r* ([Code Placement](code-placement.md#code-layouts), [ADR 0243](adr/0243-pr-benchmark-runs-measure-other-code-layouts.md)). The comparison logic lives in [`scripts/benchmark-compare.js`](../scripts/benchmark-compare.js) (unit-tested by `scripts/test-benchmark-compare.ts` and `scripts/test-benchmark-ab.ts`). It posts a collapsible comparison comment on the PR; each benchmark file gets its own table:
+The PR workflow (`.github/workflows/pr.yml`) builds the benchmark runner of `main` and of the PR in a `benchmark-layouts` job and benchmarks both **on the same runner**, so deltas reflect the diff rather than cross-runner variance (issue #815, [ADR 0076](adr/0076-same-runner-benchmark-comparison.md)). The PR's build is the merge commit GitHub makes for the PR, and `main`'s is that merge's first parent, the commit of `main` that the PR is merged into, so the two differ by the PR alone however far `main` has moved ([ADR 0406](adr/0406-the-pr-benchmark-comparison-builds-main-at-the-commit-the-pr-is-merged.md)). [`scripts/benchmark-ab.js`](../scripts/benchmark-ab.js) runs each file in a process of its own, one at a time, the two builds alternating over five runs on fresh binary copies (`GOCCIA_BENCH_CALIBRATION_MS=50`, one round), as the AWFY driver does ([ADR 0240](adr/0240-pr-micro-benchmarks-run-one-file-at-a-time-interleaved-with-a-measured.md)). The `benchmark-layouts` job also links each runner four more times with its code at other addresses, and run *r* of both builds runs layout *r* ([Code Placement](code-placement.md#code-layouts), [ADR 0243](adr/0243-pr-benchmark-runs-measure-other-code-layouts.md)). Each run also starts the benchmark thread's stack at another place ([Stack places](code-placement.md#stack-places), [ADR 0397](adr/0397-each-pr-benchmark-run-starts-its-stack-at-another-place.md)). The comparison logic lives in [`scripts/benchmark-compare.js`](../scripts/benchmark-compare.js) (unit-tested by `scripts/test-benchmark-compare.ts` and `scripts/test-benchmark-ab.ts`). It posts a collapsible comparison comment on the PR; each benchmark file gets its own table:
 
 - Each table row shows a benchmark's same-runner `main` and PR median runs, each with its slowest and fastest run, in ops/sec, in the form `10,000 [9,500..10,500] → 9,200 [8,700..9,700]`, followed by the `Δ`
 - A change is marked only when every PR run sits outside every `main` run **and** the medians differ by more than the benchmark's **noise floor**, the wider of the two builds' run-to-run ranges as measured in that PR run; anything else is unchanged noise
 - Unchanged rows show their delta and floor as `~ +1.2% (±3.4%)`, and the summary the median benchmark's floor
-- Because the runs cycle through each build's code layouts, a benchmark's range includes how far the sampled layouts moved it, so a change within that range is not marked: a mark is a difference larger than both builds' ranges, placement included ([Code Placement](code-placement.md)). Five layouts sample placement rather than bound it, so a mark can still be placement now and then. A change smaller than a benchmark's range reads `~` however real it is; its floor says how large a change it would take. Without both builds' layouts, each build runs as one binary, `build-main`'s and `build`'s, and the comment says that a mark may then be placement. A failed `benchmark-layouts` leg also fails the run; layouts it built but the `benchmark` job could not download leave only that job's warning
+- Because the runs cycle through each build's code layouts and stack places, a benchmark's range includes how far the sampled ones moved it, so a change within that range is not marked: a mark is a difference larger than both builds' ranges, placement included ([Code Placement](code-placement.md)). The layouts put the interpreter at each of its four places in a 64-byte cache line ([ADR 0429](adr/0429-four-benchmark-layouts-in-a-row-put-code-at-each-place-in-a-cache-line.md)); they sample placement otherwise rather than bound it, so a mark can still be placement now and then. A change smaller than a benchmark's range reads `~` however real it is; its floor says how large a change it would take. Without both builds' layouts, each build runs as one binary, `build-main`'s and `build`'s, and the comment says that a mark may then be placement. A failed `benchmark-layouts` leg also fails the run; layouts it built but the `benchmark` job could not download leave only that job's warning
 - Each run gets 2 minutes. After 25 minutes `main` runs no more and each remaining file runs once on the PR build, so the PR's failures still count; rows `main` could not measure in time read `⏱ not measured on main`, apart from 🆕 benchmarks `main` lacks or fails, a benchmark with fewer than three runs a side reads `~ … (too few runs)`, and one that ran fewer layouts than the header names says how many, as `🔴 -20.0% (3 of 5 layouts)`
 - Results are **grouped by file**, each in a collapsible `<details>` section, auto-expanded when it has an improvement or regression
 - Each file summary counts improved, regressed, unchanged, new and not-measured benchmarks
@@ -571,11 +571,11 @@ run a dedicated diagnostic pass; do not mix profiled timings into ratio claims.
 
 ### Judging a change by work and placement
 
-A binary's speed depends on where its code sits as well as on what it
-executes ([#1917](https://github.com/frostney/GocciaScript/issues/1917)).
-[Code Placement](code-placement.md) describes the code layouts the PR
-comparison runs over and the AWFY driver's hardware counters, which tell work
-from placement.
+A binary's speed depends on where its code sits ([#1917](https://github.com/frostney/GocciaScript/issues/1917))
+and where its thread's stack starts ([#3723](https://github.com/frostney/GocciaScript/issues/3723)),
+as well as on what it executes. [Code Placement](code-placement.md) describes
+the code layouts and stack places the PR comparison runs over and the AWFY
+driver's hardware counters, which tell work from placement.
 
 ### Issue Acceptance Criteria
 
@@ -667,6 +667,7 @@ leaves diagnostic report data.
 
 ### The Performance Page
 
+<!-- search: how fast, speed, compared with other engines, V8 -->
 [`/performance`](https://www.gocciascript.dev/performance) shows the AWFY and JetStream results of the main branch.
 
 - **What a figure is** — An engine's time for the same work, with QuickJS as `1.00×`: lower is faster (AWFY: `engine time / QuickJS time`). A JetStream score is higher when the engine is faster, so there it is `QuickJS score / engine score`, which reads the same way. A suite's figure is the geometric mean over its workloads.

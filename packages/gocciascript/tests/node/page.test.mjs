@@ -7,7 +7,7 @@ import path from "node:path";
 import { after, test } from "node:test";
 
 // scripts/test.ts writes it from the page's own source
-const { files, justBash, node, session } = JSON.parse(
+const { files, justBash, node, session, steps } = JSON.parse(
   readFileSync(new URL("page.json", import.meta.url), "utf8"),
 );
 // in this project, where the package is installed
@@ -17,15 +17,23 @@ for (const [name, text] of Object.entries({
   ...files,
   "shell.mjs": justBash,
   "node.mjs": node.code,
+  "steps.mjs": steps.map(({ code }) => code).join("\n\n"),
 }))
   writeFileSync(path.join(project, name), text);
 
-test("the Node.js code prints what the page shows", () => {
-  const printed = execFileSync(process.execPath, ["node.mjs"], {
+const printedBy = (file) =>
+  execFileSync(process.execPath, [file], {
     cwd: project,
     encoding: "utf8",
-  });
-  assert.equal(printed.trimEnd(), node.output);
+  }).trimEnd();
+
+test("the Node.js code prints what the page shows", () => {
+  assert.equal(printedBy("node.mjs"), node.output);
+});
+
+test("the steps print what the page shows", () => {
+  const output = steps.map((step) => step.output).join("\n");
+  assert.equal(printedBy("steps.mjs"), output);
 });
 
 test("the agent's session reads what the page shows", async (t) => {

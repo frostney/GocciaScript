@@ -1,5 +1,6 @@
 # Virtual Module Configuration
 
+<!-- search: module from a string or JSON, module in memory -->
 Virtual modules let a host supply ECMAScript modules without writing them to
 the ambient filesystem. Use them for host-provided application dependencies;
 use global injection only when application code must consume an implicit
@@ -11,10 +12,19 @@ import attributes, Import Bytes, source and defer phases, relative imports,
 the same paths as filesystem modules where the module kind and enabled flags
 support them.
 
+## Executive Summary
+
+- **Modules without files** — a host gives a script modules under addresses of its own, such as `host:settings`, from a string, JSON, text or bytes
+- **Ordinary modules otherwise** — static and dynamic imports, import attributes, `import.meta` and the module cache work as they do for files
+- **Three places to define them** — `--module` and `--modules` on the command line, the `module` and `modules` keys of a config file, or `TGocciaEngine` from Pascal
+- **They win over files** — a virtual module takes precedence over an import map, and over a file of the same name with a warning; a clash with a host or `goccia:` module is an error
+- **The run's limits hold for them** — a manifest or module that is evaluated before the entry has the run's time, instruction, memory and stack limits
+
 ## Definition Schema
 
 A module map is an object whose keys are module addresses and whose values are
-descriptors. Every descriptor has `content` and may have `type`:
+descriptors. Every descriptor has `content` and may have `type`, each as its own
+property: a `type` the descriptor inherits does not count ([ADR 0352](adr/0352-the-host-reads-its-data-with-the-realm-s-own-json-parse-and-by-its-own-properties.md)):
 
 ```json
 {
@@ -47,6 +57,14 @@ Use `--module` for an inline definition:
 ./build/GocciaRunner app.mjs \
   --module='host:data={"type":"json","content":{"answer":42}}'
 ```
+
+On Linux and macOS the name before the first `=` is read from the argument's
+bytes as UTF-8 in every locale, as a path is and as a config's `module` entry
+is UTF-8 text, so `--module='./é.js=…'` defines the module an import of
+`./é.js` reaches under `C` or ISO-8859-1 too. A name whose bytes are not UTF-8
+fails with status 2 and the message a path argument gets. The source or
+descriptor after it is text in the locale's code page, as `--global`'s value is
+([ADR 0366](adr/0366-a-module-name-or-import-map-key-argument-is-utf-8-in-every-locale-and.md)).
 
 Use repeatable `--modules` options for bulk manifests:
 
@@ -111,16 +129,84 @@ The shared CLI hosts expose these options. In sandbox mode `GocciaRunner`
 applies them after installing its runtime modules, so attempts to shadow `fs` or `goccia`
 are configuration errors.
 
+## Limits
+
+What a file's engine parses or evaluates before its entry runs under the run's
+limits, in every runner that takes it: a `--modules` manifest and a config's
+`modules`, `--globals` modules and data files, `--global` values, `--module`
+definitions and the `host-environment` module
+([ADR 0367](adr/0367-every-step-before-the-entry-runs-under-the-runs-limits.md)).
+
+- **`--timeout` and `--max-instructions`** count from the start of each step,
+  with a deadline and a budget of their own of the run's values. The entry's
+  own starts when it is handed to the engine. An embedder's shared instruction
+  budget is charged for every step, as for the entry
+  ([Embedding § Sharing an instruction budget](embedding.md#sharing-an-instruction-budget)).
+  Installing the names of a data file or a globals module counts one
+  instruction for each name and looks at the deadline, so a file of many
+  names ends at either limit too. A step that finishes after its deadline
+  has passed ends as a timeout.
+- **`--max-memory`** is one budget for the file's engine. A step's allocations
+  count against it, and what a step keeps alive, such as a global's value or a
+  virtual module's source, stays counted while the entry runs. A step meets the
+  limit as an entry does: a catchable `RangeError` first, the spent limit when
+  the refusals go on. A refusal while the host parses a data file ends the step
+  as the spent limit does, since no script can catch it.
+- **`--max-stack`** counts from the step's own first frame.
+- **The audit log** gets the capability decisions a step's code makes, as it
+  gets the entry's.
+
+A step that spends a limit ends the file before its entry runs, with exit
+status 1. The report gives the limit's own text, followed by the file that
+spent it: `Fatal error: file timed out after 300ms` and then an indented `-->`
+line with the file's full path, or `--> m.js` under `--hide-paths`. In a JSON
+report the error has the limit's own `type` (`TimeoutError`,
+`InstructionLimitError`, `MemoryLimitError`) and that file as its `fileName`.
+A `--global` or `--module` value has no file of its own: its report has no
+`-->` line, and its JSON error names the entry. Under `--sandbox` the run ends
+as the same limit in its code ends it, and a nested run's `failureKind` is
+`timeout` or `resource-limit`; only the root's report names the file.
+Each file of a run has an engine of its own, so its set-up runs again under
+fresh limits.
+
+## Requests at the Top Level
+
+A module that the host loads before the entry (a JavaScript or TypeScript
+manifest, a `--globals` module, a `host-environment` module) can await a
+`fetch()` at its top level, as a module that a script imports can:
+
+```javascript
+const response = await fetch("https://cdn.example/app.js");
+export default { "app:remote": { content: await response.text() } };
+```
+
+The load waits for the response under the `net` capability and
+[limits](#limits) that hold for the step. A globals module or manifest that a
+config file names runs without the web APIs, so it has no `fetch`.
+
+Nothing else that comes later is waited for, such as a timer, an
+`Atomics.waitAsync` wait, or a request that an earlier globals module or
+[step](running-in-steps.md) made. A module still waiting when none of its
+requests is left fails to load with `did not finish evaluating`, as does a
+manifest that a host function loads during a run and that awaits a request
+([ADR 0424](adr/0424-a-module-the-host-loads-first-waits-for-its-network-requests.md)).
+
 ## Resolution and Collisions
 
 Configured names are canonical module addresses. Relative imports inside a
-virtual JavaScript module resolve from that module's address. `import.meta.url`
-returns the canonical address, and `import.meta.resolve()` uses the same loader
-resolution seam.
+virtual JavaScript module resolve from that module's address: `./x.js` in
+`mem:/a.js` is `mem:/x.js`, and in a module named `addr` it is `x.js`. When no
+module has that address, the import fails with `Module not found`. It never means
+a file, nor an alias or import map's entry for one. `import.meta.url` returns the
+canonical address, `addr` in that module, and `import.meta.resolve()` uses the
+same loader resolution seam.
 
-For a virtual module named by a host file path, the loader resolves the parent
-directory through aliases such as symlinks, junctions and Windows short names.
-The configured filename can name a virtual module even when no file exists.
+A virtual module named by a host file path imports the files beside it. The
+loader resolves its parent directory through aliases such as symlinks, junctions
+and Windows short names. The configured filename can name a virtual module even
+when no file exists. A `file:` URL as a name is an address like any other URL.
+Do not start a name with `<`: the engine names code without a file that way, such
+as `<eval>`, so a relative import in such a module does not resolve from its name.
 
 Virtual definitions take precedence over import maps and filesystem modules.
 When both a virtual definition and filesystem resolution match, the loader
@@ -132,6 +218,7 @@ records, values, evaluation state, and caches.
 
 ## Embedding API
 
+<!-- search: register or define a module from Pascal -->
 `TGocciaEngine` (`Goccia.Embed`) defines virtual modules before `Run`, after
 `PrepareHost`; each call returns False with the reason in `Err`:
 

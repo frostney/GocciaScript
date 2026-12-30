@@ -13,8 +13,8 @@ procedure InitBuiltins2;
 implementation
 
 uses
-  SysUtils, Math, BigInteger, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.BigIntV, Goccia.Typed, Goccia.Builtins,
-  Goccia.ThreadState;
+  SysUtils, Math, Goccia.BigInteger, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.BigIntV, Goccia.Typed, Goccia.Builtins,
+  Goccia.NumberBits, Goccia.ThreadState;
 
 type
   TArgs = PValue;
@@ -119,7 +119,7 @@ begin
   if IsNumber(V) then
   begin
     D := NumOf(V);
-    if IsNaN(D) or IsInfinite(D) or (Frac(D) <> 0) then Exit(ThrowError('RangeError', 'The number cannot be converted to a BigInt because it is not an integer'));
+    if IsNaN(D) or IsInfinite(D) or not IsWhole(D) then Exit(ThrowError('RangeError', 'The number cannot be converted to a BigInt because it is not an integer'));
     Res := BigToValue(TBigInteger.FromDouble(D));
     Exit(True);
   end;
@@ -136,7 +136,7 @@ end;
 
 { 21.2.3.3 toString ( [ radix ] ) }
 function BigProto_ToString(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var Radix: Int64; B: TValue;
+var Radix: Int64; B: TValue; Text: UnicodeString;
 begin
   if not ThisBig(Args[0], B) then Exit(False);
   PushRoot(B);
@@ -146,10 +146,10 @@ begin
     if (Radix < 2) or (Radix > 36) then begin PopRoots(1); Exit(ThrowError('RangeError', 'toString() radix must be between 2 and 36')); end;
   end
   else Radix := 10;
-  Res := StrFromUnicode(BigToString(RootAt(TempTop - 1), Radix));
+  Text := BigToString(RootAt(TempTop - 1), Radix);
   PopRoots(1);
   { the conversion stops at a spent limit (TBigInteger's abort check) }
-  Result := PollInterrupt;
+  Result := PollInterrupt and StrFromUnicodeChecked(Text, Res);
 end;
 
 { 21.2.3.4 valueOf, 21.2.3.2 toLocaleString }
@@ -159,11 +159,11 @@ begin
 end;
 
 function BigProto_ToLocaleString(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var B: TValue;
+var B: TValue; Text: UnicodeString;
 begin
   if not ThisBig(Args[0], B) then Exit(False);
-  Res := StrFromUnicode(BigToString(B, 10));
-  Result := PollInterrupt;
+  Text := BigToString(B, 10);
+  Result := PollInterrupt and StrFromUnicodeChecked(Text, Res);
 end;
 
 { ---------------- ArrayBuffer ---------------- }
@@ -454,7 +454,7 @@ begin
       2: if Size = 4 then begin F := D; Move(F, B, 4); end else Move(D, B, 8);
     else
       begin
-        if IsNaN(D) or IsInfinite(D) then U64 := 0 else U64 := QWord(Int64(Trunc(D)));
+        U64 := DoubleToUint32Mod(D);
         Move(U64, B, 8);
       end;
     end;
@@ -542,7 +542,7 @@ begin
   AddRoot(@TypedArrayProto); AddRoot(@ArrayBufferProto); AddRoot(@DataViewProto); AddRoot(@Scratch);
   AddRoot(@BigIntProto);
   RealmValRange(@TAProtos[0], Length(TAProtos));
-  RealmVals([@TypedArrayProto, @ArrayBufferProto, @DataViewProto, @PromiseProto, @TypedArrayCtor]);
+  RealmVals([@TypedArrayProto, @ArrayBufferProto, @DataViewProto, @PromiseProto, @TypedArrayCtor, @Scratch]);
 
   { generators }
   GeneratorProto := MkPtr(NewPlainObject(IteratorProto, 4));

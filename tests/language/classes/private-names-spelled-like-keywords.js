@@ -87,6 +87,20 @@ describe("private names spelled like keywords", () => {
     expect(new C().read()).toBe(1);
   });
 
+  test("a method named #get, a field named #set and a static method named #set", () => {
+    class C {
+      #get() { return 1; }
+      #set = 2;
+      read() { return [this.#get(), this.#set]; }
+    }
+    class D {
+      static #set(v) { return v * 2; }
+      static run(v) { return D.#set(v); }
+    }
+    expect(new C().read()).toEqual([1, 2]);
+    expect(D.run(3)).toBe(6);
+  });
+
   test("a method named #set is not a setter", () => {
     class C { #set() { return 1; } call() { return this.#set(); } }
     expect(new C().call()).toBe(1);

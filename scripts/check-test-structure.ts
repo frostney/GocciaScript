@@ -97,6 +97,20 @@ const PROHIBITED_COMBINED_FILES = new Map<string, string>([
 // remain present; stale entries fail the check.
 const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
   [
+    "tests/built-ins/FFI/ffi-v2-stack-aggregates.js",
+    {
+      reason:
+        "one calling-convention contract that a small struct or union on the stack lies where C has it, in a call and in a callback alike",
+    },
+  ],
+  [
+    "tests/built-ins/Intl/DateTimeFormat/prototype/format-many-formatters.js",
+    {
+      reason:
+        "one contract that format and formatToParts, which share the ICU formatters a thread keeps open, each still format with their own locale and options when the two interleave across more formatters than are kept",
+    },
+  ],
+  [
     "tests/built-ins/URL/wpt-setters.js",
     {
       reason:
@@ -181,6 +195,34 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     },
   ],
   [
+    "tests/built-ins/Goccia/expect/functionMessages.js",
+    {
+      reason:
+        "one display contract that a failure message prints a function by its own name and kind, across every assertion that prints a value",
+    },
+  ],
+  [
+    "tests/built-ins/Goccia/expect/assertionCount.js",
+    {
+      reason:
+        "one counting contract that expect.assertions and expect.hasAssertions count calls of expect, whatever each kind of matcher then does",
+    },
+  ],
+  [
+    "tests/built-ins/Goccia/expect/scriptMatchers.js",
+    {
+      reason:
+        "one equality contract that an object whose asymmetricMatch is a function is a matcher in every comparison the matchers share",
+    },
+  ],
+  [
+    "tests/built-ins/Goccia/expect/softAssertions.js",
+    {
+      reason:
+        "one contract that expect.soft gives each kind of matcher, .not, .resolves, .rejects and an expect.extend matcher the soft form",
+    },
+  ],
+  [
     "tests/built-ins/Temporal/removed-methods.js",
     {
       reason:
@@ -241,6 +283,27 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     {
       reason:
         "one GetMethod contract that a user iterator's return that is not callable reports the catalogue's text, across syntax (for...of, for await, destructuring, yield*), a Set method, an iterator helper and an async iterator's disposal",
+    },
+  ],
+  [
+    "tests/built-ins/Headers/prototype/required-arguments.js",
+    {
+      reason:
+        "one Web IDL contract, the argument count checked before any argument converts, across append, delete, get, has, set and forEach",
+    },
+  ],
+  [
+    "tests/built-ins/Response/argument-conversion.js",
+    {
+      reason:
+        "one Web IDL contract, the arguments converted in order and once each, across the Response constructor, json() and redirect(), which share ResponseInit and the unsigned short status",
+    },
+  ],
+  [
+    "tests/built-ins/Timers/argument-conversion.js",
+    {
+      reason:
+        "one Web IDL contract, a TimerHandler then a long, across setTimeout, setInterval, clearTimeout and clearInterval",
     },
   ],
   [
@@ -318,6 +381,20 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     {
       reason:
         "one contract that no built-in function other than the constructors the standards name is a constructor or has an own prototype, checked by one walk from the global object and the hidden roots its helper lists, in the main realm and in a ShadowRealm",
+    },
+  ],
+  [
+    "tests/built-ins/console/format-specifiers.js",
+    {
+      reason:
+        "one contract that every console method taking the Console Standard's data applies the format specifiers without running the value's code, checked across those methods as one matrix",
+    },
+  ],
+  [
+    "tests/built-ins/console/class-names.js",
+    {
+      reason:
+        "one contract that naming a printed object's class runs none of its code, checked across every console method and specifier that names a value as one matrix",
     },
   ],
 ]);
@@ -487,10 +564,10 @@ const codeOnly = (text: string): string => {
   return out.join("");
 };
 
-// The testing API's modifiers (source/engine/prelude/testing.js). each, runIf
-// and skipIf return a registrar, so only a second call registers anything.
-const TEST_MODIFIERS = new Set(["only", "skip", "todo", "each", "runIf", "skipIf"]);
-const REGISTRAR_FACTORIES = new Set(["each", "runIf", "skipIf"]);
+// The testing API's modifiers (source/engine/prelude/testing.js). each, for,
+// runIf and skipIf return a registrar, so only a second call registers anything.
+const TEST_MODIFIERS = new Set(["only", "skip", "todo", "each", "for", "runIf", "skipIf"]);
+const REGISTRAR_FACTORIES = new Set(["each", "for", "runIf", "skipIf"]);
 
 // The index just past the parenthesis or template that closes the one at
 // `open` in code-only text (a template's substitutions may hold parentheses and
@@ -641,6 +718,8 @@ const selfTest = (): number => {
     ["a table", true, 'test.each([[1], [2]])("x %d", (n) => {});\n'],
     ["a tagged table", true, "test.each`\n  a | b\n  ${1} | ${2}\n`(\"$a\", () => {});\n"],
     ["a focused table", true, 'test.only.each([[1]])("x", () => {});\n'],
+    ["a for table", true, 'describe.skip.for([[1]])("x %d", ([n]) => {});\n'],
+    ["a tagged for table", true, "test.for`\n  a\n  ${1}\n`(\"$a\", () => {});\n"],
     ["through globalThis", true, 'globalThis.test("x", () => {});\n'],
     ["a namespace import", true, 'import * as testing from "goccia:test";\ntesting.test("x", () => {});\n'],
     ["an aliased import", true, 'import { test as check } from "goccia:test";\ncheck("x", () => {});\n'],

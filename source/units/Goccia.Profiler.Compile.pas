@@ -23,9 +23,10 @@ unit Goccia.Profiler.Compile;
 interface
 
 uses
-  HashMap,
-  OrderedStringMap,
-  StringBuffer;
+  Goccia.HashMap,
+  Goccia.OrderedStringMap,
+  Goccia.SourceMap,
+  Goccia.StringBuffer;
 
 type
   { Each counter counts work whose amount a linear compile keeps
@@ -71,11 +72,13 @@ type
     ccDirectEvalRecordProbes,
     ccTypeArgumentProbeTokens,
     // Tokens the arrow-function probe steps through to decide whether a '('
-    // opens an arrow's parameters (IsArrowFunction and the three skips it
-    // calls). A group the probe steps over whole costs its closing bracket
-    // only. Tokens inside a template's substitutions and inside a type
-    // annotation are passed by routines other callers share and are not
-    // counted.
+    // opens an arrow's parameters (IsArrowFunction and the skips it calls),
+    // those in a template's substitutions included (ADR 0375). A group the
+    // probe steps over whole costs its closing bracket only. Tokens inside a
+    // type annotation are not counted. Type syntax at the top level of a
+    // default is counted (ADR 0333), and so is the reading of a pattern's
+    // computed key in a type argument list, and the stepping over it again
+    // once its tokens are gone (ADR 0368).
     ccArrowProbeTokens,
     // Parameters visited by the accumulating default-initializer proof.
     ccParameterInitializerVisits,
@@ -89,7 +92,24 @@ type
     // counts the names each compared: 1 once the list is hashed (16 names or
     // more), the names scanned below that.
     ccModuleNameLookups,
-    ccModuleNameProbes);
+    ccModuleNameProbes,
+    // The module loader's searches for a module record: a loaded module by its
+    // address (FindModule) or by the name it was loaded under
+    // (FindModuleByPath), a record of the host's for the same file, the
+    // specifier a module was first imported by, and a record in a set of
+    // records a graph walk keeps (the modules met so far, the resolutions
+    // asked so far). The second counts the records each
+    // compared: through a table, those kept under its key (usually one);
+    // the records walked below that.
+    ccModuleRecordLookups,
+    ccModuleRecordProbes,
+    // Searches among one module's requests: the compiler's, before it adds a
+    // request or a phase of one, and the loader's, for the module a request
+    // names and whether it is evaluated. The second counts the requests each
+    // compared: 1 once the list is searched through a table (16 requests or
+    // more), the requests walked below that.
+    ccModuleRequestLookups,
+    ccModuleRequestProbes);
 
   TGocciaCompileCounters = array[TGocciaCompileCounter] of Int64;
 
@@ -118,6 +138,11 @@ type
     Source: Pointer;
     LastLexNanoseconds: Int64;
     LastTokens: Int64;
+  end;
+
+  TGocciaCompileSourceMapFrame = record
+    SourceFile: string;
+    SourceMap: TGocciaSourceMap;
   end;
 
   TGocciaCompileProfiler = class
@@ -150,6 +175,10 @@ type
     // parsed and compiled (BeginUnit).
     FUnitNames: array of string;
     FUnitCount: Integer;
+    // Active preprocessor source maps translating generated parser/compiler
+    // positions back to the original file so parse and compile records meet.
+    FSourceMaps: array of TGocciaCompileSourceMapFrame;
+    FSourceMapCount: Integer;
     // Each distinct run-time source (kind and text), by its ordinal.
     FUnitIdentities: TOrderedStringMap<Integer>;
     FGeneration: Integer;
@@ -214,6 +243,13 @@ type
     procedure EndUnitTo(const ADepth: Integer);
     property UnitDepth: Integer read FUnitCount;
 
+    // Translates generated positions for AFile through ASourceMap while active,
+    // so parse and compile phases of a preprocessed file merge at original
+    // source coordinates.
+    procedure PushSourceMap(const AFile: string;
+      const ASourceMap: TGocciaSourceMap);
+    procedure PopSourceMap;
+
     // Engine code (bootstrap shims) is left out of the report.
     procedure ExcludeFile(const AFile: string);
     function IsExcluded(const AFile: string): Boolean;
@@ -247,7 +283,11 @@ const
     'parameterInitializerVisits',
     'parameterInitializerSourceChecks',
     'moduleNameLookups',
-    'moduleNameProbes');
+    'moduleNameProbes',
+    'moduleRecordLookups',
+    'moduleRecordProbes',
+    'moduleRequestLookups',
+    'moduleRequestProbes');
 
   COMPILE_COUNTER_LABELS: array[TGocciaCompileCounter] of string = (
     'Nodes compiled',
@@ -269,7 +309,11 @@ const
     'Parameter-initializer visits',
     'Parameter-initializer source checks',
     'Module-name lookups',
-    'Module-name probes');
+    'Module-name probes',
+    'Module-record lookups',
+    'Module-record probes',
+    'Module-request lookups',
+    'Module-request probes');
 
 procedure PrintCompileProfile(const AProfiler: TGocciaCompileProfiler);
 { The "compile" section of the profile JSON, without a trailing comma: empty
@@ -282,10 +326,10 @@ implementation
 uses
   SysUtils,
 
-  NumericText,
-  TimingUtils,
-
-  Goccia.JSON.Utils;
+  Goccia.JSON.Utils,
+  Goccia.NumericText,
+  Goccia.ThreadState,
+  Goccia.TimingUtils;
 
 const
   MAX_COMPILE_FUNCTIONS_DISPLAYED = 20;
@@ -332,6 +376,7 @@ begin
   FTarget := -1;
   FPhase := cphNone;
   FSavedCount := 0;
+  FSourceMapCount := 0;
   FSource := nil;
   FillChar(FActive, SizeOf(FActive), 0);
   FillChar(FUnattributed, SizeOf(FUnattributed), 0);
@@ -417,16 +462,26 @@ function TGocciaCompileProfiler.FunctionFor(const AFile: string;
   const ALine, AColumn: Integer): Integer;
 var
   Key, FileName: string;
+  Line, Column: Integer;
 begin
   if FUnitCount > 0 then
     FileName := FUnitNames[FUnitCount - 1]
   else
     FileName := AFile;
-  Key := IntToStr(ALine) + ':' + IntToStr(AColumn and $FFFF) + ':' + FileName;
+  if (FSourceMapCount = 0) or (ALine <= 0) or
+     (FSourceMaps[FSourceMapCount - 1].SourceMap = nil) or
+     (FileName <> FSourceMaps[FSourceMapCount - 1].SourceFile) or
+     not FSourceMaps[FSourceMapCount - 1].SourceMap.Translate(
+       ALine, AColumn, Line, Column) then
+  begin
+    Line := ALine;
+    Column := AColumn;
+  end;
+  Key := IntToStr(Line) + ':' + IntToStr(Column and $FFFF) + ':' + FileName;
   if FFunctionIndex.TryGetValue(Key, Result) then
   begin
-    if AColumn > FFunctions[Result].Column then
-      FFunctions[Result].Column := AColumn;
+    if Column > FFunctions[Result].Column then
+      FFunctions[Result].Column := Column;
     Exit;
   end;
   if FFunctionCount >= Length(FFunctions) then
@@ -434,9 +489,9 @@ begin
   Result := FFunctionCount;
   FFunctions[Result] := Default(TGocciaCompileFunctionProfile);
   FFunctions[Result].SourceFile := FileName;
-  FFunctions[Result].Line := ALine;
-  FFunctions[Result].Column := AColumn;
-  if (ALine = 0) and (AColumn = 0) then
+  FFunctions[Result].Line := Line;
+  FFunctions[Result].Column := Column;
+  if (Line = 0) and (Column = 0) then
     FFunctions[Result].Name := '<module>';
   Inc(FFunctionCount);
   FFunctionIndex.Add(Key, Result);
@@ -630,6 +685,26 @@ begin
   if AName <> '' then
     FFunctions[Index].Name := AName;
   FFunctions[Index].Instructions := AInstructions;
+end;
+
+procedure TGocciaCompileProfiler.PushSourceMap(const AFile: string;
+  const ASourceMap: TGocciaSourceMap);
+begin
+  if FSourceMapCount >= Length(FSourceMaps) then
+    SetLength(FSourceMaps, FSourceMapCount * 2 + 4);
+  FSourceMaps[FSourceMapCount].SourceFile := AFile;
+  FSourceMaps[FSourceMapCount].SourceMap := ASourceMap;
+  Inc(FSourceMapCount);
+end;
+
+procedure TGocciaCompileProfiler.PopSourceMap;
+begin
+  if FSourceMapCount > 0 then
+  begin
+    Dec(FSourceMapCount);
+    FSourceMaps[FSourceMapCount].SourceFile := '';
+    FSourceMaps[FSourceMapCount].SourceMap := nil;
+  end;
 end;
 
 procedure TGocciaCompileProfiler.ExcludeFile(const AFile: string);
@@ -1065,5 +1140,8 @@ begin
   AppendCounters(ABuffer, Report.Totals);
   ABuffer.Append(#10'  }');
 end;
+
+initialization
+  {$I Goccia.Profiler.Compile.ThreadState.inc}
 
 end.

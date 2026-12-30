@@ -224,7 +224,7 @@ describe("a matcher's sample", () => {
     );
   });
 
-  test("an expect.extend matcher prints by name when a getter in its sample throws, and in full the next time", () => {
+  test("an expect.extend matcher's sample whose getter throws once is read again, as Vitest's stringify reads it", () => {
     let reads = 0;
     const sample = {
       get g() {
@@ -234,11 +234,13 @@ describe("a matcher's sample", () => {
       },
     };
     const m = expect.toBeDivisibleBy(sample);
-    // the failure is still reported: the getter's error does not take its place
-    expect(messageOf(() => expect({ n: 1 }).toEqual({ n: m }))).toBe("Expected { n: 1 } to equal { n: toBeDivisibleBy }");
-    expect(messageOf(() => expect({ n: 1 }).toEqual({ n: m }))).toBe(
-      'Expected { n: 1 } to equal { n: toBeDivisibleBy<Object {\n  "g": 1,\n}> }',
-    );
+    // Vitest 4.1.10 prints each argument again without toJSON when printing it throws, so the failure is reported:
+    // 2 reads, then 1 in the next message (measured); the text prints the getter without calling it
+    const text = 'Expected { n: 1 } to equal { n: toBeDivisibleBy<Object {\n  "g": [Getter],\n}> }';
+    expect(messageOf(() => expect({ n: 1 }).toEqual({ n: m }))).toBe(text);
+    expect(reads).toBe(2);
+    expect(messageOf(() => expect({ n: 1 }).toEqual({ n: m }))).toBe(text);
+    expect(reads).toBe(3);
   });
 
   test("a matcher whose sample holds it prints [Circular] there", () => {
@@ -254,7 +256,7 @@ describe("a matcher's sample", () => {
 describe("every message that prints a value", () => {
   const matcher = () => ({ n: expect.any(Number) });
 
-  test("toBeInstanceOf, which reads a matcher's sample once", () => {
+  test("toBeInstanceOf, which reads a matcher's sample once, as Vitest's message does", () => {
     let reads = 0;
     const sample = {
       get g() {
@@ -263,7 +265,7 @@ describe("every message that prints a value", () => {
       },
     };
     expect(messageOf(() => expect(new Box(expect.toBeDivisibleBy(sample))).toBeInstanceOf(Error))).toBe(
-      'Expected Box{ v: toBeDivisibleBy<Object {\n  "g": 1,\n}> } to be an instance of Error',
+      'Expected Box{ v: toBeDivisibleBy<Object {\n  "g": [Getter],\n}> } to be an instance of Error',
     );
     expect(reads).toBe(1);
   });
@@ -324,13 +326,13 @@ describe("every message that prints a value", () => {
 
   test("rejects, of a promise that resolved", async () => {
     expect(await messageOfAsync(() => expect(Promise.resolve(matcher())).rejects.toEqual(1))).toBe(
-      "Expected Promise to reject but it resolved with: { n: Any<Number> }",
+      'promise resolved "{ n: Any<Number> }" instead of rejecting',
     );
   });
 
   test("resolves, of a promise that rejected", async () => {
     expect(await messageOfAsync(() => expect(Promise.reject(matcher())).resolves.toEqual(1))).toBe(
-      "Expected Promise to resolve but it rejected with: { n: Any<Number> }",
+      'promise rejected "{ n: Any<Number> }" instead of resolving',
     );
   });
 });
@@ -343,7 +345,7 @@ describe("what a script cannot change", () => {
       $$typeof: Symbol.for("jest.asymmetricMatcher"),
     };
     expect(messageOf(() => expect({ n: 1 }).toEqual({ n: lookalike }))).toBe(
-      "Expected { n: 1 } to equal { n: { asymmetricMatch: {}, toAsymmetricMatcher: {}, $$typeof: Symbol(jest.asymmetricMatcher) } }",
+      "Expected { n: 1 } to equal { n: { asymmetricMatch: [Function asymmetricMatch], toAsymmetricMatcher: [Function toAsymmetricMatcher], $$typeof: Symbol(jest.asymmetricMatcher) } }",
     );
   });
 

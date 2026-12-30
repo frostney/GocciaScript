@@ -2089,3 +2089,651 @@ describe("toEqual reads every value of both sides and counts the defined keys be
     expect([1]).toEqual([undefinedOrOne()]);
   });
 });
+
+describe("toEqual compares an object's own enumerable symbol keys, as Vitest does", () => {
+  class Boom extends Error {}
+  const s = Symbol("s");
+  const t = Symbol("t");
+  const messageOf = (f) => {
+    try {
+      f();
+    } catch (e) {
+      return e.message;
+    }
+    return undefined;
+  };
+
+  test("symbol keys holding different values differ", () => {
+    expect({ [s]: 1 }).not.toEqual({ [s]: 2 });
+  });
+
+  test("an object with a symbol key differs from one without it", () => {
+    expect({ [s]: 1 }).not.toEqual({});
+    expect({}).not.toEqual({ [s]: 1 });
+  });
+
+  test("a symbol key holding undefined still counts, unlike a string key", () => {
+    expect({}).not.toEqual({ [s]: undefined });
+    expect({ [s]: undefined }).not.toEqual({});
+    expect({ k: undefined }).toEqual({});
+  });
+
+  test("an expected symbol key holding undefined matches nothing, as Vitest's hasDefinedKey refuses it", () => {
+    expect({ [s]: undefined }).not.toEqual({ [s]: undefined });
+    expect({ [s]: 1 }).not.toEqual({ [s]: undefined });
+  });
+
+  test("equal symbol keys match in any order", () => {
+    expect({ [s]: 1, [t]: 2 }).toEqual({ [t]: 2, [s]: 1 });
+  });
+
+  test("a symbol key that is not enumerable is not compared", () => {
+    expect(Object.defineProperty({}, s, { value: 1, enumerable: false })).toEqual({});
+  });
+
+  test("an array's symbol keys count", () => {
+    expect(Object.assign([1], { [s]: 1 })).not.toEqual([1]);
+    expect(Object.assign([1], { [s]: 1 })).toEqual(Object.assign([1], { [s]: 1 }));
+  });
+
+  test("an error's and a class instance's symbol keys count", () => {
+    class Box {}
+    expect(Object.assign(new Error("e"), { [s]: 1 })).not.toEqual(new Error("e"));
+    expect(Object.assign(new Box(), { [s]: 1 })).not.toEqual(new Box());
+  });
+
+  test("a Set's or Map's symbol keys are not compared, as Vitest compares iterables by their members", () => {
+    expect(Object.assign(new Set([1]), { [s]: 1 })).toEqual(new Set([1]));
+    expect(Object.assign(new Map([[1, 1]]), { [s]: 1 })).toEqual(new Map([[1, 1]]));
+  });
+
+  test("a String object's or typed array's symbol keys are not compared, as Vitest compares only their entries", () => {
+    expect(Object.assign(new String("a"), { [s]: 1 })).toEqual(new String("a"));
+    expect(Object.assign(new Uint8Array([1]), { [s]: 1 })).toEqual(new Uint8Array([1]));
+  });
+
+  test("the symbol keys are compared before the string keys", () => {
+    const throwing = Object.defineProperty({ a: 2 }, s, {
+      get() {
+        throw new Boom("read");
+      },
+      enumerable: true,
+    });
+    expect(() => expect({ a: 1, [s]: 1 }).not.toEqual(throwing)).toThrow(Boom);
+  });
+
+  test("a symbol getter runs once on the received side and twice on the expected side", () => {
+    const log = [];
+    const logged = (side) =>
+      Object.defineProperty({}, s, {
+        get() {
+          log.push(side);
+          return 1;
+        },
+        enumerable: true,
+      });
+    expect(logged("received")).toEqual(logged("expected"));
+    expect(log).toEqual(["expected", "received", "expected"]);
+  });
+
+  test("a failure message prints an object's symbol keys", () => {
+    class Point {}
+    expect(messageOf(() => expect({ [s]: 1 }).toEqual({ [s]: 2 }))).toBe(
+      "Expected { [Symbol(s)]: 1 } to equal { [Symbol(s)]: 2 }",
+    );
+    expect(messageOf(() => expect(Object.assign(new Point(), { [s]: 1 })).toEqual({}))).toBe(
+      "Expected { [Symbol(s)]: 1 } to equal {}",
+    );
+  });
+
+  test("a failure message prints no symbol key of an array, as Vitest prints none", () => {
+    expect(messageOf(() => expect(Object.assign([1], { [s]: 1 })).toEqual([1]))).toBe(
+      "Expected [ 1 ] to equal [ 1 ] (the difference is not printed)",
+    );
+  });
+
+  test("a failure message prints no symbol key of a String object, as Vitest prints none", () => {
+    expect(messageOf(() => expect(Object.assign(new String("a"), { [s]: 1 })).toEqual(1))).toBe(
+      "Expected { 0: 'a' } to equal 1",
+    );
+  });
+
+  test("a failure message prints no symbol key of an error, as Vitest prints none", () => {
+    expect(messageOf(() => expect(Object.assign(new Error("e"), { [s]: 1 })).toEqual(new Error("e")))).toBe(
+      "Expected Error: e to equal Error: e (the difference is not printed)",
+    );
+  });
+
+  test("a failure message prints no symbol key of a Date, a RegExp, a Promise, a WeakMap or a WeakSet", () => {
+    for (const value of [new Date(0), /x/, Promise.resolve(1), new WeakMap(), new WeakSet()]) {
+      const plain = messageOf(() => expect(Object.assign(value, { k: 2 })).toEqual(1));
+      expect(messageOf(() => expect(Object.assign(value, { [s]: 1 })).toEqual(1))).toBe(plain);
+    }
+  });
+
+  test("a failure message prints no symbol key of an object tagged as a primitive, as Vitest prints its tag", () => {
+    const tagged = () => Object.defineProperty({ k: 2 }, Symbol.toStringTag, { value: "Number", enumerable: true });
+    const plain = messageOf(() => expect(tagged()).toEqual(1));
+    expect(messageOf(() => expect(Object.assign(tagged(), { [s]: 1 })).toEqual(1))).toBe(plain);
+  });
+
+  test("building the message runs no symbol getter of a String object", () => {
+    const received = Object.defineProperty(new String("a"), s, {
+      get() {
+        throw new Error("read");
+      },
+      enumerable: true,
+    });
+    expect(messageOf(() => expect(received).toEqual(1))).toBe("Expected { 0: 'a' } to equal 1");
+  });
+});
+
+describe("toEqual lists the expected object's keys after it reads the received object's values, as Vitest does", () => {
+  test("a received getter that adds a key to the expected object makes them differ", () => {
+    const b = { x: 1 };
+    const a = {
+      get x() {
+        b.y = 1;
+        return 1;
+      },
+    };
+    expect(a).not.toEqual(b);
+  });
+
+  test("a received getter that adds a symbol key to the expected object makes them differ", () => {
+    const s = Symbol("s");
+    const b = { x: 1 };
+    const a = {
+      get x() {
+        b[s] = 1;
+        return 1;
+      },
+    };
+    expect(a).not.toEqual(b);
+  });
+
+  test("a received String object's getter that adds an entry to the expected one makes them differ", () => {
+    const b = Object.assign(new String("a"), { x: 1 });
+    const a = Object.defineProperty(new String("a"), "x", {
+      get() {
+        b.y = 1;
+        return 1;
+      },
+      enumerable: true,
+    });
+    expect(a).not.toEqual(b);
+  });
+
+  test("a received error's getter that adds a key to the expected error makes them differ", () => {
+    const b = Object.assign(new Error("e"), { x: 1 });
+    const a = Object.defineProperty(new Error("e"), "x", {
+      get() {
+        b.y = 1;
+        return 1;
+      },
+      enumerable: true,
+    });
+    expect(a).not.toEqual(b);
+  });
+
+  test("a received typed array's getter that adds an entry to the expected one makes them differ, below an array too", () => {
+    const pair = () => {
+      const b = Object.assign(new Uint8Array([1]), { x: 1 });
+      const a = Object.defineProperty(new Uint8Array([1]), "x", {
+        get() {
+          b.y = 1;
+          return 1;
+        },
+        enumerable: true,
+      });
+      return { a, b };
+    };
+    const top = pair();
+    expect(top.a).not.toEqual(top.b);
+    const below = pair();
+    expect([below.a]).not.toEqual([below.b]);
+  });
+
+  test("toStrictEqual reads no value before it lists the expected keys, so the same getter changes nothing there", () => {
+    const b = { x: 1 };
+    const a = {
+      get x() {
+        b.y = 1;
+        return 1;
+      },
+    };
+    expect(a).toStrictEqual(b);
+  });
+});
+
+// an array prototype that holds index 0
+const indexedPrototype = () => Object.assign(Object.create(Array.prototype), { 0: 1 });
+
+describe("toEqual counts only an array's own indices, as Vitest does", () => {
+  // an array with a hole at 0 whose prototype holds index 0
+  const holeOverIndex = () => Object.setPrototypeOf([, 2], indexedPrototype());
+
+  test("a hole whose index the prototype holds stays a hole", () => {
+    expect(holeOverIndex()).not.toEqual([1, 2]);
+  });
+
+  test("an element the expected array holds differs from a hole the prototype fills", () => {
+    expect([1, 2]).not.toEqual(holeOverIndex());
+  });
+
+  test("two holes that the prototype fills are equal", () => {
+    expect(holeOverIndex()).toEqual([, 2]);
+  });
+
+  test("an index on Array.prototype is no element", () => {
+    Array.prototype[0] = 1;
+    try {
+      expect([, 2]).not.toEqual([1, 2]);
+      expect([1, 2]).not.toEqual([, 2]);
+    } finally {
+      delete Array.prototype[0];
+      Array.prototype.length = 0;
+    }
+  });
+
+  test("an index on an Array subclass's prototype is no element", () => {
+    class List extends Array {}
+    List.prototype[0] = 1;
+    const a = Object.setPrototypeOf([, 2], List.prototype);
+    expect(a).not.toEqual(Object.setPrototypeOf([1, 2], List.prototype));
+  });
+
+  test("a Proxy's hole stays a hole when its target's prototype holds the index", () => {
+    expect(new Proxy(holeOverIndex(), {})).not.toEqual([1, 2]);
+  });
+});
+
+describe("toContainEqual compares symbol keys and own indices as toEqual does", () => {
+  const s = Symbol("s");
+
+  test("a member's symbol key counts", () => {
+    expect([{ [s]: 1 }]).toContainEqual({ [s]: 1 });
+    expect([{ [s]: 1 }]).not.toContainEqual({ [s]: 2 });
+    expect([{}]).not.toContainEqual({ [s]: 1 });
+  });
+
+  test("a member's hole stays a hole when the prototype holds its index", () => {
+    const holey = Object.setPrototypeOf([, 2], indexedPrototype());
+    expect([holey]).not.toContainEqual([1, 2]);
+  });
+});
+
+describe("toEqual counts only an array's own indices whatever its length and other keys", () => {
+  // twenty elements (or length), more than the short-array check covers, with index 0 a hole over the prototype's 1
+  const longPair = (length = 20) => {
+    const long = Array.from({ length }, (_, i) => i);
+    const holey = Object.setPrototypeOf(long.slice(), indexedPrototype());
+    delete holey[0];
+    long[0] = 1;
+    return { long, holey };
+  };
+
+  test("a hole in a long array stays a hole when the prototype holds its index", () => {
+    const { long, holey } = longPair();
+    expect(holey).not.toEqual(long);
+  });
+
+  test("a hole in a long expected array stays a hole when the prototype holds its index", () => {
+    const { long, holey } = longPair();
+    expect(long).not.toEqual(holey);
+  });
+
+  test("a hole stays a hole at eight elements, the longest array the short check covers", () => {
+    const { long, holey } = longPair(8);
+    expect(holey).not.toEqual(long);
+    expect(long).not.toEqual(holey);
+  });
+
+  test("a hole stays a hole at nine elements, the shortest array the prototype walk covers", () => {
+    const { long, holey } = longPair(9);
+    expect(holey).not.toEqual(long);
+    expect(long).not.toEqual(holey);
+  });
+
+  test("an index a prototype lists after another key is no element", () => {
+    // a Proxy lists its keys in its trap's order, so the index is not its first key
+    const listed = (t, k) => k === "x" || k === "0";
+    const proto = new Proxy(Object.create(Array.prototype), {
+      ownKeys: () => ["x", "0"],
+      getOwnPropertyDescriptor: (t, k) =>
+        listed(t, k)
+          ? { value: k === "0" ? 1 : 0, writable: true, enumerable: true, configurable: true }
+          : Reflect.getOwnPropertyDescriptor(t, k),
+      has: (t, k) => listed(t, k) || Reflect.has(t, k),
+      get: (t, k, r) => (k === "0" ? 1 : k === "x" ? 0 : Reflect.get(t, k, r)),
+    });
+    const holey = Object.setPrototypeOf([, 2], proto);
+    expect(holey).not.toEqual([1, 2]);
+    expect([1, 2]).not.toEqual(holey);
+  });
+
+  test("an index on Object.prototype is no element, even after a comparison that found none there", () => {
+    const { long, holey } = longPair();
+    Object.setPrototypeOf(holey, Array.prototype);
+    expect(holey).not.toEqual(long);
+    // the prototype's value is the element's, so only counting the hole as no element tells them apart
+    Object.prototype[0] = 1;
+    try {
+      expect(holey).not.toEqual(long);
+      expect([, 2]).not.toEqual([1, 2]);
+    } finally {
+      delete Object.prototype[0];
+    }
+  });
+
+  test("a hole stays a hole in an array that also holds a named key", () => {
+    const holey = Object.assign(Object.setPrototypeOf([, 2], indexedPrototype()), { x: 1 });
+    expect(holey).not.toEqual(Object.assign([1, 2], { x: 1 }));
+  });
+
+  test("an array that holds every index compares its elements whatever its prototype holds", () => {
+    expect(Object.setPrototypeOf([1, 2], indexedPrototype())).toEqual([1, 2]);
+    expect(Object.setPrototypeOf([5, 2], indexedPrototype())).not.toEqual([1, 2]);
+  });
+});
+
+describe("toEqual compares two iterables as Vitest's iterableEquality does", () => {
+  const iterable = (xs) => ({ *[Symbol.iterator]() { yield* xs; } });
+  const generator = (xs) => ({ *g() { yield* xs; } }).g();
+  class SubSet extends Set {}
+  class SubMap extends Map {}
+
+  test("two custom iterables compare what they yield, in order", () => {
+    expect(iterable([1])).toEqual(iterable([1]));
+    expect(iterable([1])).not.toEqual(iterable([2]));
+    expect(iterable([1, 2])).not.toEqual(iterable([2, 1]));
+    expect(iterable([1])).not.toEqual(iterable([1, 1]));
+  });
+
+  test("two iterables with different constructors differ", () => {
+    class Yielding {
+      *[Symbol.iterator]() {
+        yield 1;
+      }
+    }
+    expect(new Yielding()).not.toEqual(iterable([1]));
+    expect(new SubSet([1])).not.toEqual(new Set([1]));
+    expect(new Set()).not.toEqual(new SubSet());
+    expect(new SubMap([[1, 1]])).not.toEqual(new Map([[1, 1]]));
+  });
+
+  test("the constructor is read from the object, an own one included", () => {
+    expect(Object.assign(new Set([1]), { constructor: Map })).not.toEqual(new Set([1]));
+    const a = iterable([1]);
+    Object.defineProperty(a, "constructor", { value: Array });
+    expect(a).not.toEqual(iterable([1]));
+  });
+
+  test("a typed array subclass or an own constructor makes two typed arrays differ", () => {
+    class Bytes extends Uint8Array {}
+    expect(new Bytes([1])).not.toEqual(new Uint8Array([1]));
+    expect(Object.defineProperty(new Uint8Array([1]), "constructor", { value: Int8Array })).not.toEqual(new Uint8Array([1]));
+  });
+
+  test("URLSearchParams and Headers compare their entries", () => {
+    expect(new URLSearchParams("a=1")).toEqual(new URLSearchParams("a=1"));
+    expect(new URLSearchParams("a=1")).not.toEqual(new URLSearchParams("a=2"));
+    expect(new URLSearchParams("a=1&b=2")).not.toEqual(new URLSearchParams("b=2&a=1"));
+    expect(new Headers({ a: "1" })).toEqual(new Headers({ a: "1" }));
+    expect(new Headers({ a: "1" })).not.toEqual(new Headers({ a: "2" }));
+  });
+
+  test("an iterator read only once is read on both sides, so a generator never equals itself once it has values", () => {
+    const g = generator([1, 2]);
+    expect(g).not.toEqual(g);
+    expect(generator([])).toEqual(generator([]));
+    expect(generator([1, 2])).toEqual(generator([1, 2]));
+    const once = generator([1]);
+    expect({ a: once }).not.toEqual({ a: once });
+  });
+
+  test("an iterator that throws propagates", () => {
+    const throwing = { *[Symbol.iterator]() { throw new SyntaxError("stop"); } };
+    expect(() => expect(throwing).toEqual(iterable([1]))).toThrow(SyntaxError);
+  });
+
+  test("an endless iterator on either side ends the comparison once the other is done", () => {
+    const naturals = Object.create({
+      *from(i) {
+        yield i;
+        yield* this.from(i + 1);
+      },
+      [Symbol.iterator]() {
+        return this.from(0);
+      },
+    });
+    expect(naturals).not.toEqual(iterable([0, 1]));
+    expect(iterable([0, 1])).not.toEqual(naturals);
+  });
+
+  test("own keys beside the iteration take part, as Object.entries lists them", () => {
+    expect(Object.assign(iterable([1]), { x: 1 })).not.toEqual(Object.assign(iterable([1]), { x: 2 }));
+    // iterators on the prototype, so the two hold no other own key
+    const inherited = () => Object.create({ *[Symbol.iterator]() { yield 1; } });
+    expect(Object.assign(inherited(), { x: undefined })).not.toEqual(inherited());
+    expect(Object.assign(new String("a"), { x: 1 })).not.toEqual(new String("a"));
+  });
+
+  test("a Set's or a Map's own keys do not take part", () => {
+    expect(Object.assign(new Set([1]), { x: 1 })).toEqual(new Set([1]));
+    expect(Object.assign(new Map([[1, 1]]), { x: 1 })).toEqual(new Map([[1, 1]]));
+  });
+
+  test("a Set or a Map whose tag was changed compares in order", () => {
+    const tagged = (c) => Object.defineProperty(c, Symbol.toStringTag, { value: "X" });
+    expect(tagged(new Set([1, 2]))).not.toEqual(new Set([2, 1]));
+    expect(tagged(new Set([1, 2]))).toEqual(new Set([1, 2]));
+    expect(tagged(new Map([[1, 1], [2, 2]]))).not.toEqual(new Map([[2, 2], [1, 1]]));
+  });
+
+  test("a Set or a Map whose iterator was removed compares by its class and own keys", () => {
+    const noIterator = (c) => Object.defineProperty(c, Symbol.iterator, { value: undefined });
+    expect(noIterator(new Set([1]))).toEqual(noIterator(new Set([2])));
+    expect(noIterator(new Map([[1, 1]]))).toEqual(noIterator(new Map([[1, 2]])));
+    expect(Object.assign(noIterator(new Set([1])), { x: 1 })).not.toEqual(noIterator(new Set([1])));
+  });
+
+  test("a Set whose size is undefined compares in order", () => {
+    class Unsized extends Set {
+      get size() {
+        return undefined;
+      }
+    }
+    expect(new Unsized([1, 2])).not.toEqual(new Unsized([2, 1]));
+    expect(new Unsized([1, 2])).toEqual(new Unsized([1, 2]));
+  });
+
+  test("an object tagged as a Set, with a size, compares without order", () => {
+    const setLike = (xs) =>
+      Object.create({
+        [Symbol.toStringTag]: "Set",
+        size: xs.length,
+        has: (x) => xs.includes(x),
+        *[Symbol.iterator]() {
+          yield* xs;
+        },
+      });
+    expect(setLike([1, 2])).toEqual(setLike([2, 1]));
+    expect(setLike([1, 2])).not.toEqual(setLike([1, 3]));
+  });
+
+  test("a size that differs makes two iterables differ before they are read", () => {
+    let read = false;
+    // size and iterator on the prototype, so the two hold no own key
+    const sized = (n) =>
+      Object.create({
+        get size() {
+          return n;
+        },
+        *[Symbol.iterator]() {
+          read = true;
+          yield 1;
+        },
+      });
+    expect(sized(1)).not.toEqual(sized(2));
+    expect(read).toBe(false);
+  });
+
+  test("a cycle through what an iterable yields ends", () => {
+    const yieldingItself = (v) => {
+      const o = Object.create({
+        *[Symbol.iterator]() {
+          yield o;
+          yield v;
+        },
+      });
+      return o;
+    };
+    expect(yieldingItself(1)).toEqual(yieldingItself(1));
+    expect(yieldingItself(1)).not.toEqual(yieldingItself(2));
+  });
+
+  // what Vitest recognises by Immutable.js's sentinel keys, on the prototype so that the two hold no own key
+  const immutable = (flags, xs) =>
+    Object.create({
+      ...flags,
+      size: xs.length,
+      has: (x) => xs.some((y) => y === x || (Array.isArray(y) && y[0] === x)),
+      get: (k) => xs.find((y) => y[0] === k)[1],
+      *[Symbol.iterator]() {
+        yield* xs;
+      },
+    });
+
+  test("an unordered Immutable.js set or keyed collection compares without order", () => {
+    const set = (xs) => immutable({ "@@__IMMUTABLE_SET__@@": true }, xs);
+    const keyed = (xs) => immutable({ "@@__IMMUTABLE_KEYED__@@": true }, xs);
+    expect(set([1, 2])).toEqual(set([2, 1]));
+    expect(keyed([[1, "a"], [2, "b"]])).toEqual(keyed([[2, "b"], [1, "a"]]));
+    expect(keyed([[1, "a"]])).not.toEqual(keyed([[1, "b"]]));
+  });
+
+  test("an ordered Immutable.js collection or a record compares in order and no own keys", () => {
+    const orderedSet = (xs) => immutable({ "@@__IMMUTABLE_SET__@@": true, "@@__IMMUTABLE_ORDERED__@@": true }, xs);
+    expect(orderedSet([1, 2])).not.toEqual(orderedSet([2, 1]));
+    const record = (x) =>
+      Object.assign(Object.create({ "@@__IMMUTABLE_RECORD__@@": true, *[Symbol.iterator]() { yield 1; } }), { x });
+    expect(record(1)).toEqual(record(2));
+  });
+
+  test("an iterable identical to itself is still compared, so its own keys are read", () => {
+    let reads = 0;
+    const a = Object.defineProperty(iterable([1]), "x", {
+      enumerable: true,
+      get: () => {
+        reads++;
+        return 1;
+      },
+    });
+    expect(a).toEqual(a);
+    expect(reads).toBeGreaterThan(0);
+  });
+});
+
+describe("toEqual compares errors as Vitest's isErrorEqual does", () => {
+  test("a cause inherited by the expected error is compared", () => {
+    class Caused extends Error {
+      get cause() {
+        return { a: 1 };
+      }
+    }
+    expect(new Error("e", { cause: { a: 2 } })).not.toEqual(new Caused("e"));
+    expect(new Error("e", { cause: { a: 1 } })).toEqual(new Caused("e"));
+  });
+
+  test("names are compared with ===", () => {
+    const named = (n) => Object.defineProperty(new Error("e"), "name", { value: n });
+    expect(named({ a: 1 })).not.toEqual(named({ a: 1 }));
+  });
+});
+
+describe("toEqual compares every own enumerable key of an array, as Vitest does", () => {
+  test("a named key on either side makes two arrays differ", () => {
+    expect(Object.assign([1], { x: 1 })).not.toEqual([1]);
+    expect([1]).not.toEqual(Object.assign([1], { x: 1 }));
+    expect(Object.assign([1], { x: 1 })).toEqual(Object.assign([1], { x: 1 }));
+    expect(Object.assign([1], { x: undefined })).toEqual([1]);
+    expect("a".match(/a/)).not.toEqual(["a"]);
+  });
+
+  test("a named key differs below a Set or a Map too", () => {
+    expect(new Set([Object.assign([1], { x: 1 })])).not.toEqual(new Set([[1]]));
+    expect(new Map([[1, Object.assign([1], { x: 1 })]])).not.toEqual(new Map([[1, [1]]]));
+  });
+
+  test("a non-enumerable index is no element", () => {
+    expect(Object.defineProperty([1, 2], "0", { enumerable: false })).toEqual([, 2]);
+  });
+
+  test("an index a Proxy on the prototype chain answers is no element", () => {
+    const proto = new Proxy(Object.create(Array.prototype), {
+      has: (t, k) => k === "0" || Reflect.has(t, k),
+      get: (t, k, r) => (k === "0" ? 1 : Reflect.get(t, k, r)),
+    });
+    expect(Object.setPrototypeOf([, 2], proto)).not.toEqual([1, 2]);
+  });
+});
+
+describe("a failure whose two sides print alike says that the difference is not printed", () => {
+  const messageOf = (f) => {
+    try {
+      f();
+    } catch (e) {
+      return e.message;
+    }
+    return undefined;
+  };
+  const named = () => Object.assign([1], { x: 1 });
+
+  test("an array's named key", () => {
+    expect(messageOf(() => expect(named()).toEqual([1]))).toBe("Expected [ 1 ] to equal [ 1 ] (the difference is not printed)");
+  });
+
+  test("under toStrictEqual and toMatchObject too", () => {
+    expect(messageOf(() => expect(named()).toStrictEqual([1]))).toBe(
+      "Expected [ 1 ] to strictly equal [ 1 ] (the difference is not printed)",
+    );
+    expect(messageOf(() => expect(named()).toMatchObject([1]))).toBe(
+      "Expected [ 1 ] to match object [ 1 ] (the difference is not printed)",
+    );
+  });
+
+  test("an inherited cause", () => {
+    class Caused extends Error {
+      #cause;
+      constructor(cause) {
+        super("e");
+        this.#cause = cause;
+      }
+      get cause() {
+        return this.#cause;
+      }
+    }
+    expect(messageOf(() => expect(new Caused(2)).toEqual(new Caused(1)))).toBe(
+      "Expected Error: e to equal Error: e (the difference is not printed)",
+    );
+  });
+
+  test("a negated failure, whose two sides are equal, gets no note", () => {
+    expect(messageOf(() => expect([1]).not.toEqual([1]))).toBe("Expected [ 1 ] not to equal [ 1 ]");
+  });
+});
+
+describe("a comparison that meets one object at every level", () => {
+  // #3431's tenth case: each level is a fresh comparison inside the matcher, so no cycle is found and the stack
+  // overflows, as Vitest's does; telling o apart from a Set or a Map is done once, not again at every level
+  test("ends with a RangeError, as Vitest's overflows its stack", () => {
+    const o = {};
+    const received = [o];
+    o.p = received;
+    const s = {};
+    const matcher = expect.arrayContaining([s]);
+    s.p = matcher;
+    expect(() => expect(received).toEqual(matcher)).toThrow(RangeError);
+  });
+});

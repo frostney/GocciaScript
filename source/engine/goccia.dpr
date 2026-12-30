@@ -5,8 +5,8 @@ program goccia;
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, Math,
   Goccia.Lexer, Goccia.Parser, Goccia.SourcePipeline, Goccia.AST.Node, Goccia.Token,
-  Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.VM, Goccia.Scan, Goccia.PreParse, Goccia.Lazy, Goccia.Builtins, Goccia.Builtins2, Goccia.RegExpV, Goccia.Eval, Goccia.Builtins3, Goccia.Promise, Goccia.Builtins4, Goccia.Atomics, Goccia.Agent, Goccia.Engine, Goccia.ObjModel, Goccia.ArrayProto, Goccia.IterHelpers, Goccia.TypedArrays, Goccia.Disposal, Goccia.Modules, Goccia.Builtins5, Goccia.Temporal, Goccia.JSON, Goccia.Date, Goccia.Intl, Goccia.HostAPI, Goccia.Weak, Goccia.Embed, Goccia.Test262, CLI.ConfigFile, CLI.Options, CLI.Units,
-  Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, Goccia.NativeLimits, TextSemantics, ProcessEncoding;
+  Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.VM, Goccia.Scan, Goccia.PreParse, Goccia.Lazy, Goccia.Builtins, Goccia.Builtins2, Goccia.RegExpV, Goccia.Eval, Goccia.Builtins3, Goccia.Promise, Goccia.Builtins4, Goccia.Atomics, Goccia.Agent, Goccia.Engine, Goccia.ObjModel, Goccia.ArrayProto, Goccia.IterHelpers, Goccia.TypedArrays, Goccia.Disposal, Goccia.Modules, Goccia.Builtins5, Goccia.Temporal, Goccia.JSON, Goccia.Date, Goccia.Intl, Goccia.HostAPI, Goccia.Weak, Goccia.Embed, Goccia.Test262, Goccia.CLI.ConfigFile, CLI.Options, CLI.Units,
+  Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, Goccia.NativeLimits, Goccia.FileUtils, Goccia.TextEncoding, Goccia.TextSemantics, Goccia.ProcessEncoding, Goccia.EngineFault, Goccia.UnicodeStringList;
 
 type
   TSampler = class(TThread)
@@ -95,30 +95,68 @@ begin
   end;
 end;
 
-{ --test: the file's suites registered (Err: the uncaught error while registering them, '' for none), run them;
-  their result as one JSON line on stdout, a throw while registering or running a suite error }
-procedure ReportTests(const Err: UnicodeString);
-var Json, E, Late: UnicodeString;
+type
+  { the limits the command line gives a file's run, each 0 for none: --timeout in milliseconds, --max-instructions and
+    --max-stack (--max-memory is HeapCeiling). Both modes that run a file take them from here: the plain run arms them
+    itself, and --test gives them to its engine (TGocciaEngine), which arms them as GocciaTestRunner's engine does. The
+    test262 host takes none (its own options refuse them) }
+  TRunLimits = record
+    TimeoutMs, MaxInstructions: Int64;
+    MaxStack: Integer;
+  end;
+
+{ a spent limit as GocciaRunner and GocciaTestRunner name it (Goccia.CLI.FileEngine AbortErrorInfoOf): the deadline and
+  the budget the command line gave, and a memory limit or the host's abort by its own text (Text) }
+function SpentLimitText(Aborted: TGocciaAbort; const Limits: TRunLimits; const Text: UnicodeString): UnicodeString;
 begin
-  if Err <> '' then E := Err
-  else if RunTestSuites(Json, E, Late) and (Late = '') then
+  case Aborted of
+    gaTimeout: Result := 'file timed out after ' + UnicodeString(IntToStr(Limits.TimeoutMs)) + 'ms';
+    gaInstructionLimit: Result := 'Execution exceeded instruction limit of ' + UnicodeString(IntToStr(Limits.MaxInstructions));
+  else Result := Text;
+  end;
+end;
+
+{ --test: the suite error line, which says why the file has no report, and exit 0 }
+procedure ReportSuiteError(const E: UnicodeString);
+begin
+  WriteLn('__GOCCIATEST__ ', UTF8Encode('{"suiteError":' + JsonQuote(ToWellFormedUTF16(E)) + '}'));
+  Halt(0);
+end;
+
+{ --test: the file's entry ran (R), then its suites under the same limits (TGocciaEngine.RunTests); their result as one
+  JSON line on stdout. A throw while registering or running a suite, or a limit spent anywhere from the entry's
+  compile to the end of the report, is the suite error: a spent limit by its own text (SpentLimitText), as
+  GocciaTestRunner reports the file }
+procedure ReportTests(Engine: TGocciaEngine; const R: TGocciaRunResult; const Limits: TRunLimits);
+var Json, E: UnicodeString; Aborted: TGocciaAbort;
+begin
+  if R.Aborted <> gaNone then ReportSuiteError(SpentLimitText(R.Aborted, Limits, R.ErrorText));
+  if not R.Ok then ReportSuiteError(R.ErrorMessage);
+  Json := ''; E := ''; Aborted := gaNone;
+  if Engine.RunTests(Json, E, Aborted) and (Engine.LateError = '') then
   begin
     // a report's text is well-formed before it is encoded: an unpaired surrogate is U+FFFD, not dropped
     WriteLn('__GOCCIATEST__ ', UTF8Encode(ToWellFormedUTF16(Json)));
     Halt(0);
   end;
-  { an exception the work the suites left threw after their report: this dev entry reports it as the suite error,
-    without the report, where GocciaTestRunner keeps the report and adds the error as one more failure }
-  if E = '' then E := Late;
-  WriteLn('__GOCCIATEST__ ', UTF8Encode('{"suiteError":' + JsonQuote(ToWellFormedUTF16(E)) + '}'));
-  Halt(0);
+  if Aborted <> gaNone then ReportSuiteError(SpentLimitText(Aborted, Limits, E));
+  { RunTests names suites that did not finish with an error of their own, else GocciaTestRunner's text for them; suites
+    that finished leave only an exception the work they left threw after their report, which this dev entry reports
+    as the suite error, without the report, where GocciaTestRunner keeps the report and adds the error as one more
+    failure }
+  if E = '' then E := Engine.LateError;
+  ReportSuiteError(E);
 end;
 
-{ --test: the language profile and source type of the nearest goccia.json (CLI.ConfigFile, as the CLIs find
+var
+  { --max-memory was given: its value, 0 for the default ceiling, wins over a test file's goccia.json }
+  MaxMemoryGiven: Boolean;
+
+{ --test: the language profile and source type of the nearest goccia.json (Goccia.CLI.ConfigFile, as the CLIs find
   it); without one, the recommended profile }
 procedure LoadTestConfig(const FileName: string; out Prof: TLangProfile; out SourceType: string;
   out ConfigJson: UnicodeString; out Caps: TGocciaCapabilities; out ModuleSources: Boolean);
-var Path, V, SizeErr, Scope: string; Entries: TConfigEntryArray; I, J: Integer; Done: TStringList;
+var Path, V, SizeErr, Scope: string; Entries: TConfigEntryArray; I, J: Integer; Done: TUnicodeStringList;
   Vals: UnicodeString; Bytes: Int64; Req: TGocciaConfigPermissionRequest; Cap: TGocciaCapability;
   function Flag(const Key: string): Boolean;
   var V: string;
@@ -163,16 +201,16 @@ begin
   ModuleSources := Flag('experimental-js-module-source');
   if not FindConfigEntry(Entries, 'source-type', SourceType) then SourceType := '';
   { --max-memory wins over the file }
-  if (HeapCeiling <= 0) and FindConfigEntry(Entries, 'max-memory', V) and TryParseByteSize(V, Bytes, SizeErr) and
+  if not MaxMemoryGiven and FindConfigEntry(Entries, 'max-memory', V) and TryParseByteSize(V, Bytes, SizeErr) and
      (Bytes > 0) then
     HeapCeiling := Bytes;
   { every key as a JSON string (an array's elements as a list), the first entry for a key winning }
   ConfigJson := '{';
-  Done := TStringList.Create;
+  Done := TUnicodeStringList.Create;
   try
     for I := 0 to High(Entries) do
     begin
-      if (Entries[I].Kind in [cvkUnsupported, cvkObject]) or (Done.IndexOf(Entries[I].Key) >= 0) then Continue;
+      if (Entries[I].Kind in [cvkUnsupported, cvkObject]) or Done.HasString(Entries[I].Key) then Continue;
       Done.Add(Entries[I].Key);
       if Length(ConfigJson) > 1 then ConfigJson := ConfigJson + ',';
       if Entries[I].InArray or (Entries[I].Kind = cvkEmptyArray) then
@@ -182,11 +220,11 @@ begin
           if (Entries[J].Key = Entries[I].Key) and Entries[J].InArray then
           begin
             if Vals <> '' then Vals := Vals + ',';
-            Vals := Vals + JsonQuote(UTF8Decode(Entries[J].Value));
+            Vals := Vals + JsonQuote(Entries[J].Value);
           end;
-        ConfigJson := ConfigJson + JsonQuote(UTF8Decode(Entries[I].Key)) + ':[' + Vals + ']';
+        ConfigJson := ConfigJson + JsonQuote(Entries[I].Key) + ':[' + Vals + ']';
       end
-      else ConfigJson := ConfigJson + JsonQuote(UTF8Decode(Entries[I].Key)) + ':' + JsonQuote(UTF8Decode(Entries[I].Value));
+      else ConfigJson := ConfigJson + JsonQuote(Entries[I].Key) + ':' + JsonQuote(Entries[I].Value);
     end;
   finally
     Done.Free;
@@ -194,17 +232,35 @@ begin
   ConfigJson := ConfigJson + '}';
 end;
 
+{ a memory limit the engine's set-up does not fit under, as a spent limit is reported (ExitOnSpentLimit): the fatal
+  line and exit 1 }
+procedure ExitOnSetupMemoryLimit;
+begin
+  WriteLn('Fatal error: ', UTF8Encode(SetupMemoryLimitMessage));
+  Halt(1);
+end;
+
 { --test FILE: GocciaTestRunner's run of one test file. The engine with the test framework API (prelude/testing.js)
   and the host's globals, the file under its goccia.json profile as a script or a module (source-type, .mjs, or a
-  top-level import or export declaration), then its suites. Packages under node_modules, a config's virtual modules
-  and globals, and snapshots are GocciaTestRunner's alone, so the test-file sweeps run that (ADR 0300) }
-procedure RunTestFile(const FileName: string; const SrcText: UnicodeString);
+  top-level import or export declaration), then its suites, under the command line's limits (Limits) from the
+  entry's compile to the end of the suites' report, as GocciaTestRunner runs a file. --compat-annex-b (AnnexB) adds
+  HTML-like comments to the config's profile. Packages under node_modules, a config's virtual modules and globals, and
+  snapshots are GocciaTestRunner's alone, so the test-file sweeps run that (ADR 0300) }
+procedure RunTestFile(const FileName: string; const SrcText: UnicodeString; const Limits: TRunLimits; AnnexB: Boolean);
 var Prof: TLangProfile; SourceType: string; Err, ConfigJson: UnicodeString; Engine: TGocciaEngine; R: TGocciaRunResult;
-  Caps: TGocciaCapabilities; ModuleSources: Boolean;
+  Caps: TGocciaCapabilities; ModuleSources, Ok: Boolean; Refusals: Int64;
 begin
   LoadTestConfig(FileName, Prof, SourceType, ConfigJson, Caps, ModuleSources);
-  Engine := TGocciaEngine.Create;   { lives until ReportTests ends the process }
+  if AnnexB then Prof.AnnexB := True;
+  { the engine's creation (its set-up and what follows it) and the host's set-up: a refusal met there is the set-up's }
+  Refusals := MemoryRefusalCount;
+  try
+    Engine := TGocciaEngine.Create;   { lives until ReportTests ends the process }
+  except
+    on EMemoryLimitSetup do ExitOnSetupMemoryLimit;
+  end;
   Engine.Capabilities := Caps;
+  Engine.ProjectRoot := DiscoverProjectRoot(FileName);
   { GOCCIA_COVERAGE=1: the file runs under coverage (its results must not change) }
   if GetEnvironmentVariable('GOCCIA_COVERAGE') = '1' then
   begin
@@ -218,10 +274,19 @@ begin
   Engine.TestMode := True;
   { --max-memory, else the file's config (LoadTestConfig) }
   if HeapCeiling > 0 then Engine.MaxMemory := HeapCeiling;
+  { the engine arms them when the entry is handed to it, keeps them through its suites and disarms them after their
+    report (TGocciaEngine.Run, RunTests) }
+  Engine.TimeoutMs := Limits.TimeoutMs;
+  Engine.MaxInstructions := Limits.MaxInstructions;
+  Engine.MaxFrames := Limits.MaxStack;
   if SourceType = 'module' then Engine.SourceKind := gskModule
   else if SourceType = 'script' then Engine.SourceKind := gskScript;
   Err := '';
-  if not (Engine.PrepareHost(Err) and InstallTestingAPI(Err)) then
+  Ok := Engine.PrepareHost(Err) and InstallTestingAPI(Err);
+  { the host's set-up runs under the limit too: a refusal it met ends it, or waits for the file's first line }
+  if (HeapCeiling > 0) and (MemoryRefusalCount <> Refusals) and (not Ok or MemoryRefusalOutstanding) then
+    ExitOnSetupMemoryLimit;
+  if not Ok then
   begin
     WriteLn('__GOCCIATEST__ setup error: ', UTF8Encode(Err));
     Halt(4);
@@ -229,8 +294,7 @@ begin
   SetActiveProfile(Prof);
   HoistTestMocks(FileName, SrcText);
   R := Engine.Run(FileName, SrcText);
-  if R.Ok then Err := '' else Err := R.ErrorMessage;
-  ReportTests(Err);
+  ReportTests(Engine, R, Limits);
 end;
 
 procedure ReportSamples;
@@ -441,7 +505,7 @@ const
     (Name: '--gc-stress';        ShortName: '';   ValueMetavar: '';           Description: 'Run a minor collection on every allocation (major every 8th)'),
     (Name: '--gc-verify';        ShortName: '';   ValueMetavar: '';           Description: 'Verify the GC heap before and after every collection'),
     (Name: '--trace-throw';      ShortName: '';   ValueMetavar: '';           Description: 'Trace thrown exceptions'),
-    (Name: '--max-memory';       ShortName: '';   ValueMetavar: '<size>';     Description: 'Heap memory ceiling (bytes, KiB, MiB, or GiB)'),
+    (Name: '--max-memory';       ShortName: '';   ValueMetavar: '<size>';     Description: 'Heap memory ceiling (bytes, KiB, MiB, or GiB; 0 for the default)'),
     (Name: '--timeout';          ShortName: '';   ValueMetavar: '<duration>'; Description: 'Execution time limit, its compile included (e.g. 500ms, 5s, 2m, or plain milliseconds)'),
     (Name: '--max-instructions'; ShortName: '';   ValueMetavar: '<n>';        Description: 'Maximum bytecode and native instruction units (0 disables)'),
     (Name: '--max-stack';        ShortName: '';   ValueMetavar: '<n>';        Description: 'Maximum call frame depth below entry (0 uses VM bound)')
@@ -529,11 +593,12 @@ var
   I, OptIdx: Integer;
   Strict, IsModule, EndOfOptions, HasFile, HasEq: Boolean;
   Harness: array of string;
-  TestFile, Arg, OptName, OptVal: string;
+  TestFile, Arg, OptName, OptVal, WorkingDirectoryRefusal, PathRefusal: string;
   OptId: TTest262OptionId;
   O: TGocciaT262Outcome;
 begin
   Strict := False; IsModule := False; EndOfOptions := False; HasFile := False; TestFile := '';
+  PathRefusal := '';
   I := 2;
   while I <= ParamCount do
   begin
@@ -569,7 +634,8 @@ begin
           t262Harness:
           begin
             SetLength(Harness, Length(Harness) + 1);
-            Harness[High(Harness)] := LocaleParamStr(I);
+            if (not ParamHostPath(I, Harness[High(Harness)])) and (PathRefusal = '') then
+              PathRefusal := HostPathNotUTF8Message('--harness', ParamBytes(I));
           end;
         else
           UsageError('internal: option ' + TEST262_OPTIONS[OptId].Name + ' is declared but not handled', TEST262_USAGE_LINE);
@@ -583,7 +649,9 @@ begin
       if HasFile then
         UsageError('Unexpected file argument: ' + Arg + ' (already have ' + TestFile + ')', TEST262_USAGE_LINE);
       HasFile := True;
-      TestFile := Arg;
+      { a path that is not UTF-8 is refused once the options are read, so --help after it still answers }
+      if (not ParamHostPath(I, TestFile)) and (PathRefusal = '') then
+        PathRefusal := HostPathNotUTF8Message('', ParamBytes(I));
     end;
     Inc(I);
   end;
@@ -592,46 +660,53 @@ begin
     WriteLn(ErrOutput, TEST262_USAGE_LINE);
     Halt(EXIT_CODE_USAGE);
   end;
+  if PathRefusal <> '' then
+    UsageError(PathRefusal, TEST262_USAGE_LINE);
+  { as the main path below: a working directory whose name is not UTF-8 has no text (ADR 0340) }
+  WorkingDirectoryRefusal := HostWorkingDirectoryRefusal;
+  if WorkingDirectoryRefusal <> '' then
+  begin
+    WriteLn(ErrOutput, 'Error: ', WorkingDirectoryRefusal);
+    Halt(EXIT_CODE_USAGE);
+  end;
   InitTest262Engine(GetEnvironmentVariable('GOCCIA_CANNOT_BLOCK') <> '');
   O := RunTest262Case(Harness, TestFile, Strict, IsModule);
-  Write(UTF8Encode(Test262PrintText));
+  Write(Test262PrintText);
   WriteLn(#$1E'GocciaT262 {"kind":', UTF8Encode(JsonQuote(ToWellFormedUTF16(O.Kind))), ',"name":',
     UTF8Encode(JsonQuote(ToWellFormedUTF16(O.Name))), ',"message":', UTF8Encode(JsonQuote(ToWellFormedUTF16(O.Message))),
     ',"file":', UTF8Encode(JsonQuote(O.FileName)), '}');
   Flush(Output);
 end;
 
-{ a spent limit, as GocciaRunner reports it: the fatal line and exit 1; nothing when no limit is spent }
-procedure ExitOnSpentLimit(TimeoutMs, MaxInstr: Int64);
+{ GOCCIA_AGENT: the run has the agents of the test262 host, threads that can notify a wait of the main one }
+function AgentsWanted: Boolean;
 begin
-  if AbortKind = 1 then
+  Result := GetEnvironmentVariable('GOCCIA_AGENT') <> '';
+end;
+
+{ a spent limit, as GocciaRunner reports it: the fatal line and exit 1; nothing when no limit is spent }
+procedure ExitOnSpentLimit(const Limits: TRunLimits);
+const SPENT: array[1..3] of TGocciaAbort = (gaTimeout, gaInstructionLimit, gaMemoryLimit);
+begin
+  if (AbortKind >= 1) and (AbortKind <= 3) then
   begin
-    WriteLn('Fatal error: file timed out after ', TimeoutMs, 'ms');
-    Halt(1);
-  end;
-  if AbortKind = 2 then
-  begin
-    WriteLn('Fatal error: Execution exceeded instruction limit of ', MaxInstr);
-    Halt(1);
-  end;
-  if AbortKind = 3 then
-  begin
-    WriteLn('Fatal error: ', UTF8Encode(MemoryLimitMessage));
+    WriteLn('Fatal error: ', UTF8Encode(SpentLimitText(SPENT[AbortKind], Limits, MemoryLimitMessage)));
     Halt(1);
   end;
 end;
 
 var
-  FS: TFileStream; Raw: RawByteString; SrcText: UnicodeString; PP: TPreParser; LazySrc: TLazySource; L: TGocciaLexer; P: TGocciaParser; Prog: TGocciaProgram; T: PFuncTemplate;
-  Opts: TGocciaParserOptions; Ok, TestMode, EndOfOptions, HasFile, HasEq: Boolean; EntryProfile: TLangProfile; MaxMem, TimeoutMs, MaxInstr, MaxStack: Int64; SizeErr, FileName, Arg, OptName, OptVal: string; OptId: TMainOptionId; S: TValue; I, OptIdx, NTokens: Integer; T0, T1, T2, T3, T4, H0, H1: QWord;
+  RawBytes: TBytes; Raw: RawByteString; SrcText: UnicodeString; PP: TPreParser; LazySrc: TLazySource; L: TGocciaLexer; P: TGocciaParser; Prog: TGocciaProgram; T: PFuncTemplate;
+  Opts: TGocciaParserOptions; Ok, TestMode, EndOfOptions, HasFile, HasEq: Boolean; EntryProfile: TLangProfile; MaxMem, MaxStack: Int64; Limits: TRunLimits; SizeErr, FileName, Arg, OptName, OptVal, WorkingDirectoryProblem, PathRefusal: string; OptId: TMainOptionId; S: TValue; I, OptIdx, NTokens: Integer; T0, T1, T2, T3, T4, H0, H1: QWord;
 begin
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   if ParamStr(1) = '--test262' then begin RunTest262Host; Halt(0); end;
   FileName := '';
+  PathRefusal := '';
   HasFile := False;
   EndOfOptions := False;
   TestMode := False;
-  TimeoutMs := 0; MaxInstr := 0; MaxStack := 0;
+  Limits := Default(TRunLimits); MaxStack := 0;
   { the whole language (an unrestricted profile); --compat-annex-b adds B.1.1 HTML-like comments, which only that
     switch turns on (ADR 0222) }
   EntryProfile := Default(TLangProfile);
@@ -669,27 +744,29 @@ begin
         case OptId of
           optMaxMemory:
           begin
-            if not TryParseByteSize(OptVal, MaxMem, SizeErr) or (MaxMem <= 0) then
+            { 0 is the engine's default ceiling, as for GocciaRunner }
+            if not TryParseByteSize(OptVal, MaxMem, SizeErr) then
             begin
               WriteLn(ErrOutput, 'Invalid value for --max-memory: ', Arg, ' (', SizeErr, ')');
-              Halt(EXIT_CODE_USAGE);
+              Halt(1);
             end;
             HeapCeiling := MaxMem;
+            MaxMemoryGiven := True;
           end;
           optTimeout:
           begin
-            if not TryParseDurationMilliseconds(OptVal, TimeoutMs, SizeErr) or (TimeoutMs < 0) then
+            if not TryParseDurationMilliseconds(OptVal, Limits.TimeoutMs, SizeErr) or (Limits.TimeoutMs < 0) then
             begin
               WriteLn(ErrOutput, 'Invalid value for --timeout: ', Arg, ' (', SizeErr, ')');
-              Halt(EXIT_CODE_USAGE);
+              Halt(1);
             end;
           end;
           optMaxInstructions:
           begin
-            if not TryStrToInt64(OptVal, MaxInstr) or (MaxInstr < 0) then
+            if not TryStrToInt64(OptVal, Limits.MaxInstructions) or (Limits.MaxInstructions < 0) then
             begin
               WriteLn(ErrOutput, 'Invalid value for --max-instructions: ', Arg);
-              Halt(EXIT_CODE_USAGE);
+              Halt(1);
             end;
           end;
           optMaxStack:
@@ -697,8 +774,9 @@ begin
             if not TryStrToInt64(OptVal, MaxStack) or (MaxStack < 0) or (MaxStack > High(Integer)) then
             begin
               WriteLn(ErrOutput, 'Invalid value for --max-stack: ', Arg);
-              Halt(EXIT_CODE_USAGE);
+              Halt(1);
             end;
+            Limits.MaxStack := Integer(MaxStack);
           end;
         else
           UsageError('internal: option ' + MAIN_OPTIONS[OptId].Name + ' is declared but not handled', USAGE_LINE);
@@ -712,12 +790,25 @@ begin
       if HasFile then
         UsageError('Unexpected file argument: ' + Arg + ' (already have ' + FileName + ')', USAGE_LINE);
       HasFile := True;
-      FileName := Arg;
+      { a file name is UTF-8 in every locale (ADR 0340): the path is read from the argument's bytes; one that is not
+        UTF-8 is refused once the options are read, so --help after it still answers }
+      if not ParamHostPath(I, FileName) then
+        PathRefusal := HostPathNotUTF8Message('', ParamBytes(I));
     end;
   end;
   if not HasFile then
   begin
     WriteLn(ErrOutput, USAGE_LINE);
+    Halt(EXIT_CODE_USAGE);
+  end;
+  if PathRefusal <> '' then
+    UsageError(PathRefusal, USAGE_LINE);
+  { as the CLI programs (Goccia.CLI.Application), after --help: a working directory whose name is not UTF-8 has no
+    text, so no path relative to it names the right file (ADR 0340) }
+  WorkingDirectoryProblem := HostWorkingDirectoryRefusal;
+  if WorkingDirectoryProblem <> '' then
+  begin
+    WriteLn(ErrOutput, 'Error: ', WorkingDirectoryProblem);
     Halt(EXIT_CODE_USAGE);
   end;
   { as GocciaRunner reports it, not as an unhandled EFOpenError }
@@ -730,24 +821,32 @@ begin
   T0 := GetTickCount64;
   { the file's bytes, decoded once (a string list would decode, split and join the lines again) }
   try
-    FS := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
+    RawBytes := ReadFileBytes(FileName);
   except
-    on E: EFOpenError do
+    on E: EStreamError do
     begin
       WriteLn(ErrOutput, 'Error: ', E.Message);
       Halt(1);
     end;
   end;
-  try
-    SetLength(Raw, FS.Size);
-    if FS.Size > 0 then FS.ReadBuffer(Raw[1], FS.Size);
-  finally
-    FS.Free;
-  end;
+  SetLength(Raw, Length(RawBytes));
+  if Length(RawBytes) > 0 then Move(RawBytes[0], Raw[1], Length(RawBytes));
+  RawBytes := nil;
   if (Length(Raw) >= 3) and (Raw[1] = #$EF) and (Raw[2] = #$BB) and (Raw[3] = #$BF) then Delete(Raw, 1, 3);
   SrcText := DecodeSource(Raw);
   Raw := '';
-  if TestMode then RunTestFile(FileName, SrcText);
+  try
+    CheckTextLength(Length(SrcText));
+  except
+    on E: ETextTooLong do
+    begin
+      WriteLn('parse error: ', E.Message);
+      Halt(1);
+    end;
+  end;
+  if TestMode then RunTestFile(FileName, SrcText, Limits, EntryProfile.AnnexB);
+  { without --max-memory, or with 0, the default ceiling, as GocciaRunner and --test (InstallHostGlobals) have it }
+  if HeapCeiling <= 0 then HeapCeiling := DefaultHeapCeiling;
   { GOCCIA_NURSERY_KB / GOCCIA_NURSERY_MB (Goccia.Engine reads them), else 8 MB (1 MiB on WebAssembly) }
   HeapInit(EngineNurseryBytes);
   VMInit;
@@ -756,16 +855,20 @@ begin
     with TSampler.Create(False) do FreeOnTerminate := True;
   if GetEnvironmentVariable('GOCCIA_WATCHDOG') <> '' then
     with TWatchdog.Create(True) do begin Secs := StrToInt(GetEnvironmentVariable('GOCCIA_WATCHDOG')); FreeOnTerminate := True; Start; end;
-  InitIntrinsics;
+  try
+    InitIntrinsics;
+  except
+    on EMemoryLimitSetup do ExitOnSetupMemoryLimit;
+  end;
   { GOCCIA_HOST: the hidden GocciaHost object (GocciaHost.gc() collects now) for scripts/engine/regress, as test262 runs have it }
   if GetEnvironmentVariable('GOCCIA_HOST') <> '' then InstallHostHooks;
   { test262 hosts: $262agent (Goccia.Agent), and a main agent that may not block (flag CanBlockIsFalse) }
-  if GetEnvironmentVariable('GOCCIA_AGENT') <> '' then InitAgentHost;
+  if AgentsWanted then InitAgentHost;
   AgentCannotSuspend := GetEnvironmentVariable('GOCCIA_CANNOT_BLOCK') <> '';
   { the limits count from the moment the file is handed to the pre-parse: the pre-parse, the parse and the compile
     look at the deadline as they go (Goccia.NativeLimits CheckCompileLimits), as GocciaRunner's run does. The engine
     is set up first, so its preludes run outside the limits, as before }
-  LimitsArm(TimeoutMs, MaxInstr);
+  LimitsArm(Limits.TimeoutMs, Limits.MaxInstructions);
   T1 := GetTickCount64;
   { the functions the pre-parse finds eligible are compiled on their first call (Goccia.Lazy); GOCCIA_LAZY=0 compiles
     everything now }
@@ -782,7 +885,7 @@ begin
         LazySrc := BuildLazySource(SrcText, FileName, PP);
       except
         on EScanError do LazySrc := nil;
-        on ECompileStopped do ExitOnSpentLimit(TimeoutMs, MaxInstr);
+        on ECompileStopped do ExitOnSpentLimit(Limits);
       end;
     finally
       PP.Free;
@@ -822,11 +925,12 @@ begin
   except
     on E: Exception do
     begin
+      if IsEngineFault(E) then AbortOnEngineFault(FileName, E);
       { the run's limits stopped the parse, or its deadline passed before the parse failed on its own: the limit's
         exit, as RecordCompileFailure reports such a failure (the look reads the clock) }
-      if (E is ECompileStopped) or CompileStopDue(True) then ExitOnSpentLimit(TimeoutMs, MaxInstr);
+      if (E is ECompileStopped) or CompileStopDue(True) then ExitOnSpentLimit(Limits);
       WriteLn('parse error: ', E.Message);
-      Halt(2);
+      Halt(1);
     end;
   end;
   { the AST holds no token (but spans point at the lexer's coordinates): free the tokens before compiling, whose
@@ -859,9 +963,10 @@ begin
   except
     on E: Exception do
     begin
-      if (E is ECompileStopped) or CompileStopDue(True) then ExitOnSpentLimit(TimeoutMs, MaxInstr);
+      if IsEngineFault(E) then AbortOnEngineFault(FileName, E);
+      if (E is ECompileStopped) or CompileStopDue(True) then ExitOnSpentLimit(Limits);
       WriteLn('compile error: ', E.Message);
-      Halt(3);
+      Halt(1);
     end;
   end;
   T4 := GetTickCount64;
@@ -883,15 +988,15 @@ begin
     WriteLn(ErrOutput, 'templates ', StatTpl, '; code ', StatCode * 8 div 1024, ' KB (capacity); consts ', StatConsts * 8 div 1024,
       ' KB; lines ', StatLines * 4 div 1024, ' KB; ICs ', StatICs, ' x ', SizeOf(TPropIC), ' B = ', StatICs * SizeOf(TPropIC) div 1024, ' KB');
   end;
-  SetMaxFrames(MaxStack);
+  SetMaxFrames(Limits.MaxStack);
   Ok := RunScript(T);
-  if Ok then Ok := RunMicrotasks;
-  if Ok then Ok := RunHostLoop;   { Atomics.waitAsync }
-  { FinalizationRegistry cleanup jobs, each followed by the microtasks it queued }
+  { Atomics.waitAsync: only with the agents does another thread notify }
+  if Ok then Ok := RunMicrotasks and RunHostLoop(AgentsWanted);
+  { FinalizationRegistry cleanup jobs, each followed by the microtasks it queued and the async waits it notified }
   while Ok and WeakCleanupPending do
   begin
     ClearKeptObjects;
-    Ok := RunWeakCleanup and RunMicrotasks;
+    Ok := RunWeakCleanup and RunMicrotasks and RunHostLoop(AgentsWanted);
   end;
   if GetEnvironmentVariable('GOCCIA_OPSTATS') <> '' then
   begin
@@ -909,7 +1014,7 @@ begin
       LazySetupNs div 1000000, ' parse ', LazyParseNs div 1000000, ', ', LazyTokens, ' tokens, ', LazyChars,
       ' chars)');
   if GetEnvironmentVariable('GOCCIA_SAMPLE') <> '' then ReportSamples;
-  ExitOnSpentLimit(TimeoutMs, MaxInstr);
+  ExitOnSpentLimit(Limits);
   LimitsDisarm;
   if not Ok then
   begin

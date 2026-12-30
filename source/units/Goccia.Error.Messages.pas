@@ -15,6 +15,9 @@ const
   // Node's wording.
   SErrorUndefinedVariable = '%s is not defined';
 
+  // Syntax errors of destructuring assignment.
+  SErrorRestElementDefault = 'Rest element may not have a default initializer';
+
   // Type errors — function calls.
   // One form for every non-callable callee: what goes in the slot is the
   // callee as the author wrote it when that is known, and the runtime type
@@ -463,6 +466,8 @@ const
   SErrorFFICallbackForeignThread = 'FFI callback was invoked from a foreign runtime thread';
   SErrorFFICallbackClosed = 'Cannot use a closed FFI callback';
   SErrorFFICallbackSlotLimit = 'FFI supports a maximum of %d active callbacks per process';
+  SErrorFFIBindingLimit = 'FFI supports a maximum of %d bound functions per engine';
+  SErrorFFIAggregateFieldLimit = 'FFI supports a maximum of %d struct and union fields and array elements per engine';
   SErrorFFIAggregateBackingStore = 'FFI aggregate backing ArrayBuffer is detached or out of bounds';
   SErrorFFICallLayoutLimit = 'FFI signature exceeds the native call layout limit';
   SErrorFFIInvalidCompiledSignature = 'FFI signature is not valid for the current platform ABI';
@@ -543,6 +548,8 @@ const
   SErrorNamespaceArguments = '''arguments'' cannot be referenced in a namespace body';
   SErrorNamespaceNewTarget = 'new.target cannot be used in a namespace body';
   SErrorEnumMemberAutoNotNumber = 'Enum member ''%s'' has no initializer, and the member before it, ''%s'', is not a number';
+  SErrorAmbientEnumValue = 'An ambient enum member''s value must be a constant';
+  SErrorAmbientImplementation = 'An ambient declaration has no body, found %s';
   SErrorClassDecoratorReturn = 'Class decorator must return a class or undefined';
   SErrorMethodDecoratorReturn = 'Method decorator must return a function or undefined';
   SErrorGetterDecoratorReturn = 'Getter decorator must return a function or undefined';
@@ -936,16 +943,19 @@ const
   SErrorMapGroupByRequiresIterable = 'Map.groupBy requires an iterable as first argument';
   SErrorMapGroupByRequiresCallback = 'Map.groupBy requires a callback function as second argument';
   SErrorMathClampInvalidRange = 'Invalid range in Math.clamp';
-  SErrorSemverInvalidIncrement = 'invalid increment';
+  SErrorSemverInvalidIncrement = 'invalid increment argument: %s';
   SErrorJSON5StringifyError = 'JSON5.stringify error: %s';
+
+  // A nested run or a shell command that the machine, and no limit, stopped
+  SErrorNoMemoryForNestedWork = 'the machine has no memory for a run of runScript or a shell command';
 
   // GC memory limit
   SErrorMemoryLimitExceeded = 'Allocation failed: GC heap size exceeds the configured memory limit';
 
   // Fetch API
-  SErrorFetchRequiresURL = 'fetch requires a URL argument';
+  SErrorFetchRequiresURL = 'Failed to execute ''fetch'': 1 argument required, but only 0 present.';
   SErrorFetchUnsupportedMethod = 'fetch does not support method ''%s''; only GET, HEAD, POST, PUT, PATCH (in upper case), and DELETE are allowed';
-  SErrorFetchInvalidRedirect = 'fetch redirect option ''%s'' is not a valid redirect mode';
+  SErrorFetchInvalidRedirect = 'Failed to %s: The provided value ''%s'' is not a valid enum value of type RequestRedirect.';
   SErrorHeadersNotHeaders = 'Headers method called on non-Headers object';
   SErrorHeadersForEachNotCallable = 'Headers.prototype.forEach: callback is not a function';
   SErrorResponseNotResponse = 'Response method called on non-Response object';

@@ -1,8 +1,8 @@
 program GocciaREPL;
 
 { GocciaREPL: the options and config, one
-  engine for the session on a thread of its own (an engine's state is its thread's), each input run on it as a
-  Script, so its declarations and imports stay for the next one. `./build.pas repl` builds it as
+  engine for the session on a thread of its own (an engine's state is its thread's; on macOS the main thread), each
+  input run on it as a Script, so its declarations and imports stay for the next one. `lwpt build repl` builds it as
   build/GocciaREPL. }
 
 {$I Goccia.inc}
@@ -12,11 +12,11 @@ uses
   Classes,
   SysUtils,
 
-  CLI.ConfigFile,
+  Goccia.CLI.ConfigFile,
   CLI.Options,
-  FileUtils,
-  ThreadLaunch,
-  TimingUtils,
+  Goccia.FileUtils,
+  Goccia.ThreadLaunch,
+  Goccia.TimingUtils,
 
   Goccia.Application,
   Goccia.Capabilities,
@@ -27,6 +27,7 @@ uses
   Goccia.CLI.Permissions,
   Goccia.CLI.Stdin,
   Goccia.CLI.Trust,
+  Goccia.DiagnosticPaths,
   Goccia.FileExtensions,
   Goccia.Modules.Configuration,
   Goccia.Modules.Resolver,
@@ -49,8 +50,9 @@ type
     FTiming: TFlagOption;
     { the build's prelude snapshot run (GOCCIA_SNAPSHOT_OUT): this file run once, no prompt }
     FSnapshotFile: string;
-    { the session, run by the REPL thread }
+    { the session, run by the REPL thread, or on macOS by the main thread }
     procedure RunSession;
+    procedure RunSessionOnMainThread;
   protected
     procedure Configure; override;
     function UsageLine: string; override;
@@ -72,7 +74,6 @@ procedure TGocciaREPLThread.Execute;
 begin
   try
     try
-      JitTakeThread;
       FApp.RunSession;
     except
       on E: Exception do
@@ -114,7 +115,7 @@ var
   ErrorClass: ExceptClass;
   ErrorMessage: string;
 begin
-  { build.pas compiles the preludes into the binary from a run of an empty file with GOCCIA_SNAPSHOT_OUT set }
+  { the build compiles the preludes into the binary from a run of an empty file with GOCCIA_SNAPSHOT_OUT set }
   if (APaths.Count = 1) and (GetEnvironmentVariable('GOCCIA_SNAPSHOT_OUT') <> '') then
     FSnapshotFile := APaths[0]
   else if APaths.Count > 0 then
@@ -130,6 +131,11 @@ begin
     WriteLn('Goccia REPL v' + GetVersion + ' (bytecode)');
   { each thread buffers its own output: the banner goes out before the session thread writes }
   Flush(Output);
+  if MainThreadRunsOnlyWork(FILE_THREAD_STACK) then
+  begin
+    RunSessionOnMainThread;
+    Exit;
+  end;
   Worker := TGocciaREPLThread.Create(True, FILE_THREAD_STACK);
   try
     Worker.FApp := Self;
@@ -142,6 +148,30 @@ begin
   end;
   if ErrorClass <> nil then
     raise ErrorClass.Create(ErrorMessage);
+end;
+
+{ what TGocciaREPLThread.Execute does, on the main thread }
+procedure TGocciaREPLApp.RunSessionOnMainThread;
+var
+  PathRoot: UnicodeString;
+begin
+  { how the main thread's own messages show paths, which the session and the clean-ups change }
+  PathRoot := StackPathRoot;
+  try
+    try
+      RunSession;
+    except
+      on E: Exception do
+      begin
+        if IsEngineFault(E) then
+          AbortOnEngineFault(REPL_FILE_NAME, E);
+        raise;
+      end;
+    end;
+  finally
+    RunThreadvarCleanupsOrAbort(REPL_FILE_NAME);
+    SetStackPathRoot(PathRoot);
+  end;
 end;
 
 procedure TGocciaREPLApp.RunSession;
@@ -211,9 +241,15 @@ begin
     else
       Engine.ResultForm := grfREPL;
     { the configs' and the command line's virtual modules, as GocciaREPL's CreateEngine applies them }
-    if not DefineVirtualModules(Engine, RootConfigPath, FileConfigPath, EngineOptions, SetupError) then
+    if not DefineVirtualModules(Engine, RootConfigPath, FileConfigPath, EngineOptions, SetupError,
+        RootConfigHeld, RootConfigText) then
     begin
-      WriteLn('Error: ', SetupError);
+      { a spent limit stopped a manifest: its own text and the file that spent it, as GocciaRunner reports it }
+      if SetupAbortOf(Engine, SetupError, RunResult) or LocatedSetupFailure(Engine, SetupError, RunResult) then
+        WriteLn(FailureText(REPL_FILE_NAME, RunResult, nil, Engine, '', nil, False, True, IsColorTerminal,
+          Engine.TimeoutMs, Engine.MaxInstructions))
+      else
+        WriteLn('Error: ', SetupError);
       ExitCode := 1;
       Exit;
     end;
@@ -241,7 +277,7 @@ begin
       if RunResult.Ok then
       begin
         if RunResult.HasResult then
-          WriteLn(UTF8Encode(RunResult.ResultText));
+          WriteLn(RunResult.ResultText);
       end
       else
         WriteLn(FailureText(REPL_FILE_NAME, RunResult, Source, Engine, '', nil, True, True, IsColorTerminal,

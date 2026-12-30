@@ -179,4 +179,63 @@ describe("TextEncoder.prototype.encodeInto", () => {
     expect(() => enc.encodeInto("ok", new DataView(new ArrayBuffer(4)))).toThrow(TypeError);
     expect(() => enc.encodeInto("ok", new ArrayBuffer(4))).toThrow(TypeError);
   });
+
+  // the engine reads a text above 262,144 code units in pieces of that length
+  const PREFIXES = [262_142, 262_143, 262_144].map((length) => "a".repeat(length));
+
+  test("encodes a surrogate pair of a long string whole, also across two pieces", () => {
+    for (const prefix of PREFIXES) {
+      const target = new Uint8Array(prefix.length + 5);
+      expect(enc.encodeInto(prefix + "\uD83D\uDE00z", target)).toEqual({ read: prefix.length + 3, written: prefix.length + 5 });
+      expect(Array.from(target.subarray(prefix.length - 1))).toEqual([0x61, 0xF0, 0x9F, 0x98, 0x80, 0x7A]);
+    }
+  });
+
+  test("leaves out a surrogate pair of a long string that does not fit whole", () => {
+    for (const prefix of PREFIXES) {
+      const target = new Uint8Array(prefix.length + 2);
+      expect(enc.encodeInto(prefix + "\uD83D\uDE00z", target)).toEqual({ read: prefix.length, written: prefix.length });
+    }
+  });
+});
+
+describe("TextEncoder.prototype.encodeInto's argument conversion (Web IDL)", () => {
+  test("a Symbol source is a TypeError, and nothing is written", () => {
+    const d = new Uint8Array(4);
+    expect(() => new TextEncoder().encodeInto(Symbol("a"), d)).toThrow(TypeError);
+    expect(() => new TextEncoder().encodeInto(Object(Symbol("a")), d)).toThrow(TypeError);
+    expect(Array.from(d)).toEqual([0, 0, 0, 0]);
+  });
+
+  test("the source converts before the destination is checked", () => {
+    expect(() => new TextEncoder().encodeInto({ toString() { throw new RangeError("source"); } }, 5)).toThrow(RangeError);
+    const log = [];
+    expect(() => new TextEncoder().encodeInto({ toString() { log.push("source"); return "a"; } }, [])).toThrow(TypeError);
+    expect(log).toEqual(["source"]);
+  });
+
+  test("fewer than two arguments is a TypeError before the source converts", () => {
+    const log = [];
+    const source = { toString() { log.push("source"); return "a"; } };
+    expect(() => new TextEncoder().encodeInto()).toThrow("2 arguments required, but only 0 present");
+    expect(() => new TextEncoder().encodeInto(source)).toThrow("2 arguments required, but only 1 present");
+    expect(log).toEqual([]);
+  });
+
+  test("an undefined destination converts the source, then fails the destination check", () => {
+    const log = [];
+    const source = { toString() { log.push("source"); return "a"; } };
+    expect(() => new TextEncoder().encodeInto(source, undefined)).toThrow("parameter 2 is not of type 'Uint8Array'");
+    expect(log).toEqual(["source"]);
+  });
+
+  test("an undefined source is the string \"undefined\" when both arguments are given", () => {
+    const d = new Uint8Array(16);
+    expect(new TextEncoder().encodeInto(undefined, d)).toEqual({ read: 9, written: 9 });
+    expect(new TextDecoder().decode(d.subarray(0, 9))).toBe("undefined");
+  });
+
+  test("the receiver is checked before the argument count", () => {
+    expect(() => TextEncoder.prototype.encodeInto.call({})).toThrow("Illegal invocation");
+  });
 });

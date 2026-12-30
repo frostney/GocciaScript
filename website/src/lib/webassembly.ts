@@ -3,7 +3,6 @@ import {
   GITHUB_RELEASES_URL,
   GITHUB_REPO_URL,
   type ReleaseInfo,
-  versionOfTag,
 } from "@/lib/github";
 import type { CodeSample, OutputLine } from "@/lib/home";
 import { wasmDownload } from "@/lib/install-commands";
@@ -27,32 +26,71 @@ import type { RunOptions } from "../../../packages/gocciascript/src/types";
 // session in an eve agent, the browser code, `npx`, Wasmtime, Wasmer and the
 // AI SDK.
 
-export const WASM_TITLE = {
-  before: "JavaScript in a sandbox, in one",
-  file: ".wasm",
-  after: "file",
-} as const;
+export const WASM_TITLE =
+  "Run scripts inside your Node, Bun or browser program";
 export const WASM_INTRO =
-  "Give your agent its own JavaScript, or run scripts in a browser, in Node or in a WebAssembly runtime. A script reaches only the files its host shares.";
+  "GocciaScript is a JavaScript engine to embed, and the npm package `gocciascript` has it as WebAssembly. Your program can run JavaScript and TypeScript with it, give the scripts your own functions, and decide which files and hosts they can use.";
 export const WASM_DESCRIPTION =
-  "GocciaScript as one WebAssembly file: a JavaScript sandbox for browsers, Node.js, Bun, WebAssembly runtimes, and agents with eve or just-bash.";
+  "Run JavaScript and TypeScript inside a Node, Bun or browser program with GocciaScript as WebAssembly. Give scripts your own functions, and decide which files and hosts they can use.";
 
 export const npmVersionText = (version: string) =>
-  `Version ${version}.${/^0\./.test(version) ? " It is pre-1.0 and can still change, so pin a version." : ""}`;
+  `Version ${version} is on npm.${/^0\./.test(version) ? " It's pre-1.0 and the API can change between releases, so pin a version." : ""}`;
 
 /** The release's archive with the module, or all releases. */
-export function moduleDownload(release: ReleaseInfo | null) {
-  if (!release)
-    return { href: GITHUB_RELEASES_URL, label: "Download the module" };
-  return {
-    href: wasmDownload(release.tagName).url,
-    label: `Download the module, ${versionOfTag(release.tagName)}`,
-  };
-}
+export const moduleUrl = (release: ReleaseInfo | null) =>
+  release ? wasmDownload(release.tagName).url : GITHUB_RELEASES_URL;
+
+export const moduleText = (release: ReleaseInfo | null) =>
+  `You can also [download the module on its own](${moduleUrl(release)}) and [run it in Wasmtime or Wasmer](/webassembly#hosts).`;
+
+const README_URL = `${GITHUB_REPO_URL}/tree/main/packages/gocciascript`;
 
 /** The options of the package that a script on the page runs with. */
 export type PackageOption = RunOption & {
-  options: Pick<RunOptions, "allowNet" | "compat" | "maxMemory" | "timeoutMs">;
+  options: Pick<
+    RunOptions,
+    | "allowNet"
+    | "compat"
+    | "functions"
+    | "maxMemory"
+    | "timeoutMs"
+    | "virtualTimers"
+  >;
+};
+
+/** The script that every host on the page runs, with the function it calls. */
+export const PRICE: SandboxFile = {
+  name: "price.ts",
+  language: "ts",
+  text: `const { customer, total } = order();
+const discount = total > 100 ? 0.1 : 0;
+
+console.log(\`\${customer} gets \${discount * 100}% off\`);
+total * (1 - discount);
+`,
+};
+
+/** What the page runs first: a script that calls a function of the page. */
+export const FIRST_RUN: RunSample<PackageOption> = {
+  id: "price",
+  files: [PRICE],
+  program: {
+    name: "page.ts",
+    language: "ts",
+    text: `const functions = {
+  order: () => ({ customer: "Ada", total: 120 }),
+};
+`,
+  },
+  options: [
+    {
+      label: "With functions",
+      options: {
+        functions: { order: () => ({ customer: "Ada", total: 120 }) },
+      },
+      output: { ...printed("Ada gets 10% off\n"), value: "108" },
+    },
+  ],
 };
 
 const OUTLIERS: SandboxFile = {
@@ -68,23 +106,90 @@ console.log(odd.map((t) => \`\${t.id}: \${t.amount}\`).join("\\n"));
 };
 const OUTLIER: readonly OutputLine[] = [{ text: "t-103: 910" }];
 
-export const FIRST_RUN: RunSample<PackageOption> = {
+/** The same for a browser that cannot give a script functions. */
+export const FIRST_RUN_WITHOUT_FUNCTIONS: RunSample<PackageOption> = {
   id: "outliers",
   files: [OUTLIERS, BATCH],
   options: [
     {
-      label: "500 ms",
-      options: { timeoutMs: 500 },
+      label: "Without functions",
+      options: {},
       output: printed("t-103: 910\n"),
     },
   ],
 };
 
-export const AGENT_TITLE = "Your agent’s own sandbox";
-export const AGENT_LINK = {
-  href: `${GITHUB_REPO_URL}/tree/main/packages/gocciascript#readme`,
-  label: "Every option of the package",
-} as const;
+export const EXTEND_TITLE = "Give a script your own functions";
+export const EXTEND_TEXT =
+  "These steps come from one Node program. If a script fails, the promise still resolves. The result's `exitCode` is then not `0`, and `stderr` has the error.";
+
+/** One program, step by step, as on the home page. */
+export const EXTEND_STEPS: readonly { step: string; sample: CodeSample }[] = [
+  {
+    step: "Run a line of JavaScript",
+    sample: {
+      id: "run",
+      label: "Run a line of JavaScript",
+      language: "ts",
+      code: `import { run } from "gocciascript";
+
+const { value } = await run("6 * 7");
+console.log(value);`,
+      output: [{ text: "42" }],
+    },
+  },
+  {
+    step: "Give the script one of your functions",
+    sample: {
+      id: "say",
+      label: "Give the script one of your functions",
+      language: "ts",
+      code: `await run('say("good morning")', {
+  functions: {
+    say: (text) => console.log(\`The script says: \${text}\`),
+  },
+});`,
+      output: [{ text: "The script says: good morning" }],
+    },
+  },
+  {
+    step: "Let the script import your functions",
+    sample: {
+      id: "modules",
+      label: "Let the script import your functions",
+      language: "ts",
+      code: `const orders = [
+  { id: "o-17", state: "open" },
+  { id: "o-18", state: "paid" },
+];
+const list = async (state) =>
+  orders.filter((order) => order.state === state);
+
+const script = \`
+  import { list } from "app:orders";
+  const open = await list("open");
+  open.map((order) => order.id);
+\`;
+const result = await run(script, {
+  modules: { "app:orders": { list } },
+});
+console.log(result.value);`,
+      output: [{ text: "[ 'o-17' ]" }],
+    },
+  },
+];
+
+export const CROSSING_TITLE = "Which values you can pass";
+export const CROSSING_TEXT = [
+  "Values are copied in both directions: strings, numbers, arrays, objects, dates, errors and bytes. Anything else, such as a function or a `Map`, throws a `TypeError` in the script. If your function returns a promise, the script gets a promise.",
+  `The name of a module needs a scheme, such as \`app:\`. A script can call your functions with any arguments it likes, so check them. The package's README has [the rules for values, promises and errors](${README_URL}#what-crosses-between-a-script-and-your-functions).`,
+];
+
+export const AGENT_TITLE = "Let an agent run its own scripts";
+export const AGENT_TEXT = [
+  "An agent can use the package as its sandbox. The examples also give the model `guidance`, a text from the package that says how to write scripts for the engine.",
+  "Nobody outside the project has audited the sandbox yet. If the code may come from strangers, isolate the process as well. The Sandbox page says [what you still need to add](/sandbox#what-to-add-yourself).",
+];
 
 /** One file to write, or one command to enter. */
 export type Step = Pick<CodeSample, "code" | "language"> & { title: string };
@@ -106,9 +211,9 @@ export const FRAMEWORKS: readonly Framework[] = [
     id: "eve",
     label: "eve",
     text: [
-      "For eve, Vercel’s agent framework. The agent’s sandbox becomes a just-bash shell with one more command, `goccia`, which runs JavaScript and TypeScript on the agent’s files. The agent uses it in pipes, loops and redirects like any other command.",
-      "It takes the place of Vercel Sandbox or Docker, eve’s defaults, and runs in the process of your agent, with no container, virtual machine or service. The files stay from one turn to the next. On Vercel Functions they last only while the instance stays warm.",
-      "The guidance tells the model how to write scripts for the engine. eve needs Node.js 24 or later.",
+      "[eve](https://github.com/vercel/eve) is Vercel's framework for agents. With `gocciascript/eve`, the agent's sandbox is a shell from [just-bash](https://github.com/vercel-labs/just-bash), which is written in TypeScript and has its own file system. The shell gets an extra command, `goccia`, which runs JavaScript and TypeScript on the agent's files.",
+      "In your eve project, install the two packages, add the first two files and set `build` in your `agent.ts`. You need Node.js 24 or later.",
+      "By default, eve uses Vercel Sandbox or Docker. This sandbox runs in your agent's own process instead, without a container or a virtual machine. The files stay from one turn to the next. On Vercel Functions they only last while the instance stays warm, so save what you need to keep somewhere else.",
     ],
     steps: [
       install("gocciascript just-bash"),
@@ -148,12 +253,17 @@ export default defineAgent({
     id: "just-bash",
     label: "just-bash",
     text: [
-      "For any agent that uses just-bash, a shell and a file system written in TypeScript. `goccia` is one more command in it, which runs JavaScript and TypeScript on the shell’s files.",
-      "It works in pipes, loops and redirects like any other command. The script changes the shell’s files and never yours.",
-      "Add the guidance to your model’s instructions. It says how to write scripts for the engine.",
+      "[just-bash](https://github.com/vercel-labs/just-bash) is a shell with its own file system, written in TypeScript, and you can use it in any agent. The package adds a command to it called `goccia`, which runs JavaScript and TypeScript on the shell's files. It works in pipes, loops and redirects like any other command.",
+      "A script changes the shell's files and never yours. `goccia()` takes your own `functions` and the same limits as `run`. The example reads the same `batch.json` as [the example for files](/webassembly#options).",
+      'On a Next.js server, add `serverExternalPackages: ["just-bash"]` to `next.config`.',
     ],
     steps: [
       install("gocciascript just-bash"),
+      {
+        title: OUTLIERS.name,
+        language: "ts",
+        code: OUTLIERS.text.trimEnd(),
+      },
       {
         title: "shell.mjs",
         language: "ts",
@@ -182,9 +292,9 @@ console.log(stdout);`,
     id: "ai-sdk",
     label: "AI SDK",
     text: [
-      "For an agent without a shell. The model sends one script, and reads what it printed.",
-      "The script sees no files here. To share some, give `run` the option `files`. Its result also has the files that the script wrote.",
-      "The guidance in the description tells the model how to write scripts for the engine.",
+      "If your agent has no shell, you can give it `run` as a tool of the [AI SDK](https://ai-sdk.dev). The model sends one script and reads what it printed, its errors and its exit code.",
+      "The script here sees no files. You can share some with the option `files`. If the model should see what the script wrote, return the result's `files` as well.",
+      "If you pass `functions`, tell the model about them in the description.",
     ],
     steps: [
       install("gocciascript ai zod"),
@@ -212,9 +322,9 @@ export const goccia = tool({
 
 export const SESSION_TITLE = "What the agent sees";
 export const SESSION_TEXT =
-  "Commands an eve agent entered, with the result it read. The time limit was one second.";
+  "An eve agent entered these commands and read these results. We had set its time limit to one second.";
 
-export type Turn = CodeSample & { flag: string; text: string };
+export type Turn = CodeSample & { flags: readonly string[]; text: string };
 
 const stopped = (error: string): readonly OutputLine[] => [
   { text: "[stderr]", tone: "dimmed" },
@@ -226,8 +336,8 @@ export const SESSION: readonly Turn[] = [
   {
     id: "run",
     label: "Run a script",
-    flag: "goccia",
-    text: "It imports what is beside it, TypeScript and JSON included.",
+    flags: ["goccia"],
+    text: "The agent wrote `outliers.ts`, which imports the JSON file beside it.",
     language: "bash",
     code: "goccia outliers.ts | tee found.txt",
     output: OUTLIER,
@@ -235,8 +345,8 @@ export const SESSION: readonly Turn[] = [
   {
     id: "write",
     label: "Write files",
-    flag: "fs",
-    text: "A script changes the agent’s files, never yours.",
+    flags: ["fs"],
+    text: "A script changes the agent's files and never yours.",
     language: "bash",
     code: `goccia -e 'import fs from "fs";
   fs.writeFileSync("n.json", "[1,2]");'
@@ -245,9 +355,9 @@ cat n.json`,
   },
   {
     id: "endless",
-    label: "Script that never ends",
-    flag: "timeoutMs",
-    text: "The script stops, and the agent reads why.",
+    label: "A script that never ends",
+    flags: ["timeoutMs"],
+    text: "The script is stopped, and the agent reads why.",
     language: "bash",
     code: "goccia -e 'for (const _ of Array(4e9).keys()) {}'",
     output: stopped("file timed out after 1000ms"),
@@ -255,11 +365,12 @@ cat n.json`,
   {
     id: "memory",
     label: "Too much memory",
-    flag: "maxMemory",
-    text: "64 MiB, unless you choose another limit.",
+    flags: ["maxMemory"],
+    text: "A script can use 64 MiB, unless you set another limit.",
     language: "bash",
     code: `goccia -e 'const rows = [];
-  for (const i of Array(1e8).keys()) rows.push({ i });'`,
+  for (const i of Array(1e8).keys())
+    rows.push("x".repeat(1e6) + i);'`,
     output: stopped(
       "memory limit exceeded: Allocation failed: GC heap size exceeds the configured memory limit",
     ),
@@ -267,8 +378,8 @@ cat n.json`,
   {
     id: "network",
     label: "Network",
-    flag: "allowNet",
-    text: "Closed until you name a host, for scripts and curl alike.",
+    flags: ["allowNet"],
+    text: "Scripts and `curl` can't reach any host until you allow it.",
     language: "bash",
     code: `goccia -e 'const answer = fetch("https://example.com/");
   console.log(await answer.catch(String));'`,
@@ -306,144 +417,221 @@ export function moduleSizes({
     : null;
 }
 
-export const SIZE_TITLE = "Small enough to ship";
+export const SIZE_TITLE = "What a browser downloads";
 export const sizeText = ({ version }: ModuleSizes) =>
-  `Sizes of ${version === "nightly" ? "the nightly build" : `version ${version}`}, sent with Brotli compression.`;
+  `These are the sizes of ${version === "nightly" ? "the nightly build" : `version ${version}`}, if your server compresses them with Brotli. The package has no dependencies.`;
 
-export function sizeFigures(sizes: ModuleSizes | null) {
-  return [
-    ...(sizes
-      ? [
-          {
-            value: formatDownload(sizes.download),
-            text: `to download the engine${sizes.unpacked ? `, ${formatDownload(sizes.unpacked)} unpacked` : ""}`,
-          },
-        ]
-      : []),
-    ...(sizes?.localeData
-      ? [
-          {
-            value: `+${formatDownload(sizes.localeData)}`,
-            text: "of locale data, which a browser loads when a script first uses Intl",
-          },
-        ]
-      : []),
-    {
-      value: "0",
-      text: "other packages needed. For eve, add just-bash",
-    },
-    {
-      value: "1",
-      text: "interface for a host of your own: WASI preview 1, the standard system calls for WebAssembly",
-    },
-  ];
-}
+export const sizeFigures = ({
+  download,
+  unpacked,
+  localeData,
+}: ModuleSizes) => [
+  {
+    value: formatDownload(download),
+    text: `for the engine${unpacked ? `, which is ${formatDownload(unpacked)} once it's unpacked` : ""}`,
+  },
+  ...(localeData
+    ? [
+        {
+          value: `+${formatDownload(localeData)}`,
+          text: "for the locale data, which a browser only downloads when a script uses `Intl`",
+        },
+      ]
+    : []),
+];
 
-export const HOSTS_TITLE = "Run it in your host";
+export const HOSTS_TITLE = "Where you can run it";
+export const HOSTS_TEXT =
+  "Each of these runs the same script, `price.ts`, and gives it a function called `order`.";
 
 export type WasmHost = CodeSample & {
-  versions: string;
-  text: string;
+  text: readonly string[];
   /** Whether it takes the module itself, not the package. */
   usesModule?: true;
 };
+
+/** What a host needs, and where the module comes from if it takes that. */
+export const hostText = (
+  { label, text, usesModule }: Pick<WasmHost, "label" | "text" | "usesModule">,
+  release: ReleaseInfo | null,
+) =>
+  usesModule
+    ? [
+        `${label} runs the engine's WebAssembly file without the npm package. [Download the archive](${moduleUrl(release)}) and unpack it. Next to \`GocciaRunner.wasm\`, make a folder called \`scripts\` and put \`price.ts\` in it.`,
+        ...text,
+      ]
+    : text;
+
+/** The function as a file, for the command line. */
+const ORDER_FILE = (path: string) =>
+  `echo 'export const order = () =>
+  ({ customer: "Ada", total: 120 });' > ${path}`;
+const PRICED: readonly OutputLine[] = [
+  { text: "Ada gets 10% off" },
+  { text: "108" },
+];
+const TIMES = "It also prints how long the run took, which isn't shown here.";
 
 export const HOSTS: readonly WasmHost[] = [
   {
     id: "node",
     label: "Node.js and Bun",
-    versions:
-      "Node.js 22.12 or later, or Bun 1.3 or later. Checked with Node.js 24.18 and Bun 1.4.5.",
-    text: "Each script runs in a worker, so your program goes on meanwhile. The result also has the exit code, the errors and the files the script wrote.",
+    text: [
+      "Each script runs in a worker, so your program carries on in the meantime. The result has the script's last `value`, what it printed, its exit code and the files it wrote.",
+      "You need Node.js 22.12 or Bun 1.3, or a later version. We ran this with Node.js 24.18 and Bun 1.4.5. Up to Node.js 24.14, the first run turns on V8's `--experimental-wasm-exnref` for your whole process.",
+    ],
     language: "ts",
     code: `import { readFile } from "node:fs/promises";
 import { runFile } from "gocciascript";
 
 const files = {
-  "outliers.ts": await readFile("outliers.ts", "utf8"),
-  "batch.json": await readFile("batch.json", "utf8"),
+  "price.ts": await readFile("price.ts", "utf8"),
 };
-const { stdout } = await runFile("outliers.ts", {
+const order = () => ({ customer: "Ada", total: 120 });
+const { stdout, value } = await runFile("price.ts", {
   files,
+  functions: { order },
   timeoutMs: 500,
 });
-console.log(stdout);`,
-    output: OUTLIER,
+console.log(stdout + value);`,
+    output: PRICED,
   },
   {
     id: "browser",
     label: "Browser",
-    versions:
-      "Chrome and Edge 137, Firefox 131, Safari 18.4, or later. Vite and Next.js need no configuration.",
-    text: "The same package. It loads the engine for the first script, as this page does, and keeps it for the next ones.",
+    text: [
+      "It's the same package, and Vite and Next.js need no configuration for it. The first run downloads the engine, and the runs after it use the same download.",
+      "You need Chrome or Edge 137, Firefox 131 or Safari 18.4, or a later version. If you pass `functions` or `modules`, you need at least Firefox 153 or Safari 27.",
+      `A content security policy has to allow \`'wasm-unsafe-eval'\` for scripts and \`blob:\` for workers. The package's README says [what else to add](${README_URL}#where-it-runs).`,
+    ],
     language: "ts",
     code: `import { runFile } from "gocciascript";
 
-const text = (path: string) => fetch(path).then((res) => res.text());
-const files = {
-  "outliers.ts": await text("/outliers.ts"),
-  "batch.json": await text("/batch.json"),
-};
-const { stdout } = await runFile("outliers.ts", {
+const response = await fetch("/price.ts");
+const files = { "price.ts": await response.text() };
+const order = () => ({ customer: "Ada", total: 120 });
+const { stdout, value } = await runFile("price.ts", {
   files,
+  functions: { order },
   timeoutMs: 500,
 });
-document.body.append(stdout);`,
-    output: OUTLIER,
+document.body.append(stdout + value);`,
+    output: PRICED,
   },
   {
     id: "command",
     label: "Command line",
-    versions: "Node.js 22.12 or later.",
-    text: "It works on your own files. The options decide what a script may read, write and reach. After the output it prints how long the run took, which is left out here.",
+    text: [
+      `\`npx gocciascript\` runs a script on your real files, and [its permissions](/docs/permissions) decide what the script may read, write and reach. You write the functions in JavaScript and name their file with \`--globals\`. ${TIMES}`,
+      "You need Node.js 22.12 or later.",
+    ],
     language: "bash",
-    code: "npx gocciascript outliers.ts --timeout=500",
-    output: OUTLIER,
+    code: `${ORDER_FILE("order.js")}
+
+npx gocciascript price.ts --globals=order.js \\
+  --print --timeout=500`,
+    output: PRICED,
   },
   {
     id: "wasmtime",
     label: "Wasmtime",
-    versions: "Wasmtime 47 or later. Checked with Wasmtime 52.0.1.",
-    text: "Share one folder, under the name the script will see. After the output the runner prints how long the run took, which is left out here.",
+    text: [
+      `\`--dir\` lets the script see that folder as \`/app\`, and \`--globals\` names the file with your functions. ${TIMES}`,
+      "If your own program runs the module and has the functions, the docs describe [how it answers the script's calls](/docs/webassembly#functions-of-the-host). You need Wasmtime 47 or later, and we ran this with 52.0.1.",
+    ],
     usesModule: true,
     language: "bash",
-    code: `wasmtime run --dir scripts::/app \\
-  GocciaRunner.wasm /app/outliers.ts --timeout=500`,
-    output: OUTLIER,
+    code: `${ORDER_FILE("scripts/order.js")}
+
+wasmtime run --dir scripts::/app GocciaRunner.wasm \\
+  /app/price.ts --globals=/app/order.js \\
+  --print --timeout=500`,
+    output: PRICED,
   },
   {
     id: "wasmer",
     label: "Wasmer",
-    versions: "Checked with Wasmer 7.6.",
-    text: "Share one folder, under the name the script will see. After the output the runner prints how long the run took, which is left out here.",
+    text: [
+      `\`--volume\` lets the script see that folder as \`/app\`, and \`--globals\` names the file with your functions. ${TIMES}`,
+      "If your own program runs the module and has the functions, the docs describe [how it answers the script's calls](/docs/webassembly#functions-of-the-host). We ran this with Wasmer 7.6.",
+    ],
     usesModule: true,
     language: "bash",
-    code: `wasmer run --volume ./scripts:/app \\
-  GocciaRunner.wasm -- /app/outliers.ts --timeout=500`,
-    output: OUTLIER,
+    code: `${ORDER_FILE("scripts/order.js")}
+
+wasmer run --volume ./scripts:/app GocciaRunner.wasm -- \\
+  /app/price.ts --globals=/app/order.js \\
+  --print --timeout=500`,
+    output: PRICED,
   },
 ];
 
-export const NEEDS_TITLE = "Give it only what it needs";
+export const NEEDS_TITLE = "What a script can use";
 export const NEEDS_TEXT =
-  "Choose an option, change it, or edit the script and run it here.";
-export const NEEDS_LINK = {
-  href: AGENT_LINK.href,
-  label: "All options, and how files come and go",
-} as const;
+  "Pick an option, then change it or edit the script and run it right here.";
+export const NEEDS_MORE = `Under each script you see the call that runs it, and \`files\` holds the files shown. The package's README lists [every option and its default](${README_URL}#files-output-and-limits).`;
 
 export type Need = RunSample<PackageOption> & {
   label: string;
-  flag: string;
+  flags: readonly string[];
   text: string;
 };
 
+const ORDERS = [
+  { id: "o-17", state: "open", total: 120 },
+  { id: "o-18", state: "paid", total: 95 },
+  { id: "o-19", state: "open", total: 40 },
+];
+
 export const NEEDS: readonly Need[] = [
+  {
+    id: "functions",
+    label: "Your functions",
+    flags: ["functions", "modules"],
+    text: "You can give a script functions as globals, or as modules to import. They run in your program and can return a promise.",
+    files: [
+      {
+        name: "open-orders.ts",
+        language: "ts",
+        text: `const open = await orders("open");
+for (const { id, total } of open) {
+  console.log(\`\${id}: €\${total}\`);
+}
+`,
+      },
+    ],
+    program: {
+      name: "page.ts",
+      language: "ts",
+      text: `const rows = [
+  { id: "o-17", state: "open", total: 120 },
+  { id: "o-18", state: "paid", total: 95 },
+  { id: "o-19", state: "open", total: 40 },
+];
+const functions = {
+  orders: async (state) =>
+    rows.filter((row) => row.state === state),
+};
+`,
+    },
+    options: [
+      {
+        label: "orders",
+        options: {
+          functions: {
+            orders: async (state) =>
+              ORDERS.filter((row) => row.state === state),
+          },
+        },
+        output: printed("o-17: €120\no-19: €40\n"),
+      },
+    ],
+  },
   {
     id: "files",
     label: "Files",
-    flag: "files",
-    text: "A script sees the files you pass, and none of yours. The files it wrote come back in the result.",
+    flags: ["files"],
+    text: "A script sees only the files you pass. The result has the files it wrote.",
     files: [
       {
         name: "report.ts",
@@ -470,8 +658,8 @@ console.log(fs.existsSync("/etc/passwd"));
   {
     id: "network",
     label: "Network",
-    flag: "allowNet",
-    text: "Closed until you name a host. In a browser, the host must also allow your page (CORS).",
+    flags: ["allowNet"],
+    text: "A script can't reach any host until you name it. In a browser, the host also has to allow requests from your page (CORS). Requests to your page's own address carry the user's cookies.",
     choice: "Hosts it may reach",
     files: [
       {
@@ -503,11 +691,11 @@ console.log(await reach("example.com"));
   {
     id: "intl",
     label: "Dates and numbers",
-    flag: "Intl",
-    text: "Formatted for a region, with nothing to set. The package brings the locale data.",
+    flags: ["Intl"],
+    text: "A script can format dates and numbers for 22 locales, and the package includes their data. Any other locale falls back to the default one.",
     files: [
       {
-        name: "price.ts",
+        name: "format.ts",
         language: "ts",
         text: `const price = new Intl.NumberFormat("de-DE", {
   style: "currency",
@@ -529,10 +717,37 @@ console.log(day.format(new Date("2026-12-24")));
     ],
   },
   {
+    id: "timers",
+    label: "Timers",
+    flags: ["virtualTimers"],
+    text: "A script gets `setTimeout` and `setInterval` if you turn them on. They use a virtual clock, so a wait of three days is over at once and `Date` still moves on by three days. Leave them off if a script waits for something outside it, such as a server.",
+    files: [
+      {
+        name: "reminder.ts",
+        language: "ts",
+        text: `const day = 24 * 60 * 60 * 1000;
+const sleep = (ms: number) =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+
+const start = Date.now();
+await sleep(3 * day);
+console.log(\`\${Math.floor((Date.now() - start) / day)} days later\`);
+`,
+      },
+    ],
+    options: [
+      {
+        label: "On",
+        options: { virtualTimers: true },
+        output: printed("3 days later\n"),
+      },
+    ],
+  },
+  {
     id: "time",
     label: "Time",
-    flag: "timeoutMs",
-    text: "Five seconds, unless you choose another limit. What the script wrote until then is kept.",
+    flags: ["timeoutMs"],
+    text: "A script is stopped after five seconds, unless you set another limit. The time your own functions take counts too. You still get the files it wrote, unless the engine needs more than two seconds past the limit to hand them over.",
     choice: "Time limit",
     files: [
       {
@@ -567,8 +782,8 @@ for (const n of Array(4_000_000_000).keys()) {}
   {
     id: "memory",
     label: "Memory",
-    flag: "maxMemory",
-    text: "Caps the memory for the script’s data. 64 MiB, unless you choose another limit.",
+    flags: ["maxMemory"],
+    text: "The script's data can take up 64 MiB, unless you set another limit. A script that goes past it gets a `RangeError`, which it can catch. If it keeps going, it's stopped. Your process as a whole can use more memory than that.",
     choice: "Memory limit",
     files: [
       {
@@ -597,8 +812,8 @@ console.log(\`\${orders.length} orders in memory\`);
   {
     id: "compat",
     label: "Existing code",
-    flag: "compat",
-    text: "Scripts are modern JavaScript and TypeScript. To run code you already have, name the older forms it uses.",
+    flags: ["compat"],
+    text: "Scripts use a modern subset of JavaScript and TypeScript, and every statement ends with a semicolon. If your code uses older forms such as `var`, `function` or `==`, you can turn each one on.",
     files: [
       {
         name: "total.js",
@@ -628,6 +843,7 @@ export function packageCall(
   { options }: PackageOption,
 ): string {
   const shown = Object.entries(options).map(([name, value]) => {
+    if (name === "functions") return name;
     const text =
       typeof value === "number" && value % (1024 * 1024) === 0
         ? `${value / (1024 * 1024)} * 1024 * 1024`
@@ -638,46 +854,24 @@ export function packageCall(
 }
 
 export const DIFFERENCES_TITLE = "How it differs from the native build";
-export const DIFFERENCES_LINK = {
-  href: "/docs/webassembly",
-  label: "WebAssembly reference",
-} as const;
+export const DIFFERENCES_TEXT =
+  "GocciaScript also comes as a native program for macOS, Linux and Windows. The docs describe [how a run of the WebAssembly version differs](/docs/webassembly#how-a-run-differs).";
 
-export const DIFFERENCES: readonly {
-  title: string;
-  text: string;
-  link?: { href: string; label: string };
-}[] = [
+export const DIFFERENCES: readonly { title: string; text: string }[] = [
   {
     title: "Speed",
-    text: "Scripts run in the interpreter. The JIT compiler is in the native build for Linux on x64 only. A time limit slows a script only a little. The Are We Fast Yet benchmarks took 1.07 times as long with one as without, in December 2026 on Node.js 24.18 and a Mac with Apple silicon.",
-    link: {
-      href: `${GITHUB_REPO_URL}/blob/main/docs/adr/0309-counted-runs-take-a-fast-loop-on-hosts-without-threads.md`,
-      label: "The measurement",
-    },
+    text: `Scripts run in the interpreter, because only the native build for Linux on x64 has the JIT compiler. A time limit makes a script a little slower. With one, the Are We Fast Yet benchmarks took [1.07 times as long](${GITHUB_REPO_URL}/blob/main/docs/adr/0309-counted-runs-take-a-fast-loop-on-hosts-without-threads.md) as without. We measured that in December 2026 with Node.js 24.18 on a Mac with Apple silicon.`,
   },
   {
     title: "Network",
-    text: "WASI has no sockets. The package makes the requests for a script. In Wasmtime or Wasmer, `fetch` fails unless a host of your own answers it.",
-    link: {
-      href: "/docs/webassembly#fetch-through-the-host",
-      label: "How a host answers fetch",
-    },
+    text: "The module can't open a connection itself, so the package makes a script's requests. In Wasmtime and Wasmer, `fetch` fails unless [the program that runs the module makes the requests](/docs/webassembly#fetch-through-the-host).",
   },
   {
     title: "Deep recursion",
-    text: "It nearly always ends in a `RangeError`. Where the host has a small stack, it can end the module instead. The package starts a new instance for each script, so the next one is not affected.",
+    text: "Recursion that goes too deep nearly always ends in a `RangeError`. If the program around it has a small stack, it can end the module instead. The package starts a new instance for each script, so the next script isn't affected.",
   },
   {
-    title: "Native code",
-    text: "No threads, and no calls into native libraries.",
-  },
-  {
-    title: "Code from strangers",
-    text: "Nobody outside the project has audited the sandbox yet. Add a wall of your own around the process.",
-    link: {
-      href: "/sandbox#what-to-add-yourself",
-      label: "What to add yourself",
-    },
+    title: "Threads and native libraries",
+    text: "The module has no threads and can't call native libraries.",
   },
 ];

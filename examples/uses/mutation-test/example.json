@@ -1,0 +1,19 @@
+{
+  "title": "Mutation test",
+  "text": "It reads the syntax tree of price.ts, changes one operator at a time and runs the checks on each mutant in a new engine. One survives: no check covers a total of exactly 50. The parser module goccia:ast is experimental.",
+  "files": [
+    "mutate.ts",
+    "price.ts",
+    "price.check.ts"
+  ],
+  "runs": [
+    {
+      "command": "GocciaRunner mutate.ts --copy .=/ --experimental-ast",
+      "output": [
+        "killed    line 2, && becomes ||",
+        "SURVIVED  line 2, >= becomes >",
+        "killed    line 2, - becomes +"
+      ]
+    }
+  ]
+}

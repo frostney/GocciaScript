@@ -21,28 +21,28 @@ export type Check = {
 export const CHECKS: readonly Check[] = [
   {
     workflow: "ci.yml",
-    when: "Every change",
-    what: "40,000+ JavaScript tests, on macOS, Linux and Windows and on the WebAssembly build. test262 and the benchmarks run with them.",
+    when: "Every change to the engine",
+    what: "More than 40,000 JavaScript tests run on macOS, Linux and Windows, and on the WebAssembly build. test262 and the benchmarks run with them.",
     run: "CI run",
     isCancelledByPush: true,
   },
   {
     workflow: "fuzz.yml",
     when: "Every night",
-    what: "AFL++ runs the engine on programs it has changed at random. The tests run again under two memory checkers, heaptrc and Valgrind.",
+    what: "AFL++ changes programs, runs them in the engine and keeps the ones that reach new code. The tests also run again under two memory checkers, `heaptrc` and Valgrind.",
     run: "fuzzing and memory run",
   },
   {
     workflow: "live-fetch.yml",
     when: "Every day",
     what: "The latest nightly build for macOS fetches 40 pages of this site over HTTPS.",
-    run: "fetch run",
+    run: "download test",
   },
   {
     workflow: "gc-stress.yml",
     when: "Every week",
-    what: "The tests run with a garbage collection every few kilobytes. The heap is checked after each one.",
-    run: "garbage collection run",
+    what: "The tests run with a garbage collection every few kilobytes, and the heap is checked after each one.",
+    run: "stress test",
   },
 ];
 

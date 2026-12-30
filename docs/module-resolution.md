@@ -28,9 +28,17 @@ first that answers:
    `github:<owner>/<repo>@<ref>[/<path>]` names a lockfile-pinned provider
    package instead of a path; see [Provider Imports](provider-imports.md).
 3. **Relative and absolute paths** — `./`, `../`, and host-absolute
-   specifiers, resolved against the importing file's directory.
+   specifiers, resolved against the importing file's directory. In a virtual
+   module whose name is no file path, `./` and `../` resolve against that name
+   and mean only a module of step 1 or 5, never a file, an alias or an import
+   map's entry; see
+   [Resolution and Collisions](virtual-modules.md#resolution-and-collisions).
 4. **Bare specifiers** — a package name, resolved against `node_modules` only
    when the capability below has been granted.
+5. **The embedding host's callback** — a name none of these knows goes to
+   `Engine.ModuleFallback`, when the host set one. Beside a module that is no
+   file it is asked for the address before that import fails; see
+   [A callback for every name](late-modules.md#a-callback-for-every-name).
 
 Steps 2–4 all end in the same extension probe: the exact path first, then the
 TypeScript source candidates for a `.js`-style specifier, then each configured
@@ -42,6 +50,27 @@ A specifier containing a NUL character (`U+0000`), or one whose alias,
 to a registered module: it fails with `Module not found` naming the specifier as
 written before any file is probed or opened
 ([ADR 0296](adr/0296-a-path-with-an-embedded-nul-opens-nothing.md)).
+An alias, `imports` entry or package target that gives an unpaired surrogate
+fails the same way, as a specifier with one does (below), in every locale and
+on every platform
+([ADR 0372](adr/0372-a-path-with-an-unpaired-surrogate-names-no-file.md)).
+`import.meta.resolve` of a specifier that holds either opens nothing: its `file:` URL writes a NUL as
+`%00` and an unpaired surrogate as U+FFFD's bytes, `%EF%BF%BD`, as Node's does.
+
+Every other character of a specifier is part of the name it is resolved as:
+U+0001 and the other control characters, U+007F and U+2028 included, so
+`import("./data/key.txt\x01text")` looks for a file of that name and, with
+none there, fails with `Module not found` naming the specifier as written. An
+import's type comes only from its `type` import attribute; the engine keeps the
+two apart, so no text in a specifier is ever read as a type. A specifier with
+an unpaired surrogate has no UTF-8 spelling and so names no host file: it fails
+with `Module not found` naming it as written (an absolute one under
+`--hide-paths` as that option shows a host path), before any file is probed or any
+read is decided, unless a registered virtual module has that exact address. A
+sandbox file whose name has one cannot be imported either
+([ADR 0360](adr/0360-an-import-with-an-unpaired-surrogate-is-a-missing-module.md)). Node reads a specifier as
+a URL instead, which drops a tab, line feed or carriage return from it and
+spells an unpaired surrogate as U+FFFD.
 
 Within a realm, an on-disk module is loaded once per canonical file path and
 module type. Import attributes and implicit data and text formats can select
@@ -53,17 +82,35 @@ also applies to the entry module. Relative imports resolve from the file's
 canonical directory, and so do the imports and `import()` calls of a Script
 entry reached through a symlink, and a ShadowRealm's `importValue`.
 `import.meta.url` names the canonical path and `import.meta.resolve` resolves
-against it, as in Node, whichever spelling loaded the module first; it computes
-its result lexically, without following symlinks in the result. Coverage
+against it, as in Node, whichever spelling loaded the module first. A relative
+or absolute specifier that no alias or import map maps answers with its path as
+written, whether or not a file is there. A mapped or a bare specifier answers
+with the file an import of it finds, or for a bytecode file its source. When there
+is none, or the [`read` capability](permissions.md#the-module-graph-exemption)
+refuses it, a mapped one answers with the mapped path and a bare one with the
+path of that name beside the module. Symlinks in the result are not followed. Coverage
 records use the canonical path too, and so do an imported module's stack frames
 and diagnostics, whichever spelling loaded it first: its error location, code
 frame, parse and link errors. The entry keeps the name it was run under
 ([ADR 0217](adr/0217-stack-traces-and-diagnostics-name-a-module-by-its-real-path.md)).
-The loader can reload an on-disk source
-module when it detects a newer version.
+A module read from standard input is named `<stdin>` in every report, and a
+`--multifile` section of it `<stdin>[partN]`: its run-time, parse and link
+errors, its code frame, `--output=json`'s `fileName`, its stack frames,
+coverage and profiles. Its `import.meta.url` and its relative
+imports resolve from the working directory, as `<cwd>/<stdin>`.
+A later `import()` loads an on-disk source
+module again when its file is newer than the version it has, by the full
+modification time the file system keeps: two saves within one second are two
+versions unless the file system gives both the same time
+([Module reload](engine/README.md#module-reload)).
 
 Read permissions are checked for each import before the module cache is
 consulted. The check follows symlinks to the file being imported.
+A resolved path is looked up, checked and read by the UTF-8 bytes of its text
+in every locale, so under `C` or an ISO-8859-1 locale `./lib/é.js`, an import
+map's or an alias's target and the entry file name the same file as under a
+UTF-8 one, and a read deny covers the file that is read
+([ADR 0340](adr/0340-a-file-name-is-utf-8-in-every-locale.md)).
 
 ## Enabling `node_modules`
 
@@ -288,6 +335,10 @@ imported: it runs as a Script
 [ADR 0223](adr/0223-an-imported-cjs-file-is-refused-as-commonjs.md), which
 amends ADR 0212.
 
+A CommonJS file that a test file replaces with
+[`vi.mock`](testing-api.md#vimock--what-is-supported) is not loaded, so an
+import of it gets the mock instead of this refusal, in a package too.
+
 A resolved file inside a package is classified before it is loaded:
 
 - `.mjs` and `.mts` are ES modules, and `.cjs` is CommonJS, both regardless of
@@ -421,8 +472,8 @@ value's `stack` string:
   embedding forms) are host-owned, and so is every module they import, even
   when guest code calls an exported host function later. The loader checks
   ownership on the importing module record (`IsHostOwnedModule` in `ImportJob`).
-  An error thrown inside a host-owned module shows its location line but **no
-  source excerpt**.
+  An error in a host-owned module (a throw, a syntax error, an import that
+  does not load) shows its location line but **no source excerpt**.
 
 - **Canonical file identity.** A guest import of a file the host already loaded
   under another name — through a symlink, a hardlink or a case alias — is

@@ -14,9 +14,9 @@ procedure InitBuiltins4;
 implementation
 
 uses
-  SysUtils, Math, DateUtils, BigInteger, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Builtins, Goccia.Eval, Goccia.Snapshot, Goccia.Compiler,
-  Goccia.CMath,
-  Goccia.ThreadState;
+  SysUtils, Math, DateUtils, Goccia.BigInteger, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Builtins, Goccia.Eval, Goccia.Snapshot, Goccia.Compiler,
+  Goccia.FdLibm,
+  Goccia.NumberBits, Goccia.ThreadState;
 
 type
   TArgs = PValue;
@@ -490,7 +490,7 @@ begin
     logarithm, then settled exactly. (Burger and Dybvig place it by the interval's top instead, which avoids a carry
     but, when the top reaches a power of the radix above X, leaves out the closer one-digit values below it; only a
     subnormal with a mantissa of a few bits has so wide an interval.) }
-  Point := Ceil(Ln(X) / Ln(Radix) - 1e-9);
+  Point := Trunc(DCeil(Ln(X) / Ln(Radix) - 1e-9));
   if Point >= 0 then NatMultiplyPower(S, Radix, Point)
   else
   begin
@@ -798,7 +798,7 @@ var IntPart, Frac_, Rem: Double; Digit, IC, FC: Integer;
 begin
   IC := RadixTextMax div 2;
   FC := IC;
-  IntPart := Int(D);
+  IntPart := WholePart(D);
   Frac_ := D - IntPart;
   if Frac_ > 0 then
   begin
@@ -817,7 +817,7 @@ begin
     Dec(IC); Text.Chars[IC] := '0';
   end;
   repeat
-    Rem := IntPart - Int(IntPart / Radix) * Radix;
+    Rem := IntPart - WholePart(IntPart / Radix) * Radix;
     if Rem < 0 then Rem := Rem + Radix;
     if Rem >= Radix then Rem := Rem - Radix;
     Dec(IC); Text.Chars[IC] := RadixDigitChars[Trunc(Rem) + 1];
@@ -837,7 +837,7 @@ begin
   begin
     if not NumArg(Args, Argc, 1, RD) then Exit(False);
     if IsNaN(RD) then RD := 0;
-    RD := Int(RD);
+    RD := WholePart(RD);
   end;
   if (RD < 2) or (RD > 36) then Exit(ThrowError('RangeError', 'toString() radix must be between 2 and 36'));
   Radix := Trunc(RD);
@@ -886,22 +886,21 @@ end;
 
 { ---------------- Math ---------------- }
 
-{ the C library's functions (IEEE 754 signed zeros and infinities, nearly correctly rounded) }
+{ fdlibm's functions (Goccia.FdLibm) and fround, the same bits on every target (ADR 0323) }
 function MathFn(Args: TArgs; Argc: Integer; var Res: TValue; Which: Integer): Boolean;
 var X: Double;
 begin
   if not NumArg(Args, Argc, 1, X) then Exit(False);
   case Which of
-    0: X := c_log1p(X);
-    1: X := c_expm1(X);
-    2: X := c_cosh(X);
-    3: X := c_sinh(X);
-    4: X := c_tanh(X);
-    5: X := c_acosh(X);
-    6: X := c_asinh(X);
-    7: X := c_atanh(X);
+    0: X := FdlibmLog1p(X);
+    1: X := FdlibmExpm1(X);
+    2: X := FdlibmCosh(X);
+    3: X := FdlibmSinh(X);
+    4: X := FdlibmTanh(X);
+    5: X := FdlibmAcosh(X);
+    6: X := FdlibmAsinh(X);
+    7: X := FdlibmAtanh(X);
     8: X := Single(X);   { fround }
-    9: X := Ln(X) / Ln(2);   { fallback log2 }
   end;
   Res := MkNumber(X);
   Result := True;
@@ -960,48 +959,135 @@ end;
 { ---------------- URI coding (ECMA-262 Encode / Decode) ---------------- }
 
 const
-  URIUnreservedMarks = '-_.!~*''()';
-  URIReserved = ';/?:@&=+$,#';
+  URI_POLL_UNITS = 16384;
+  URI_INITIAL_CAP = 65536;
+  URI_HEX: array[0..15] of WideChar = (
+    '0', '1', '2', '3', '4', '5', '6', '7',
+    '8', '9', 'A', 'B', 'C', 'D', 'E', 'F'
+  );
 
-function URIEncode(const S: UnicodeString; const Extra: UnicodeString; var Res: TValue): Boolean;
-var I, CP: Integer; C: WideChar; Out_, Hex: UnicodeString; U8: RawByteString; J: Integer;
+function IsURIUnescaped(C: Word; KeepReserved: Boolean): Boolean; inline;
 begin
-  Out_ := '';
-  I := 1;
-  while I <= Length(S) do
-  begin
-    C := S[I];
-    if ((C >= 'a') and (C <= 'z')) or ((C >= 'A') and (C <= 'Z')) or ((C >= '0') and (C <= '9')) or
-       (Pos(C, URIUnreservedMarks) > 0) or (Pos(C, Extra) > 0) then
-    begin
-      Out_ := Out_ + C;
-      Inc(I);
-      Continue;
-    end;
-    CP := Ord(C);
-    if (CP >= $DC00) and (CP <= $DFFF) then Exit(ThrowError('URIError', 'URI malformed'));
-    if (CP >= $D800) and (CP <= $DBFF) then
-    begin
-      if (I = Length(S)) or (Ord(S[I + 1]) < $DC00) or (Ord(S[I + 1]) > $DFFF) then Exit(ThrowError('URIError', 'URI malformed'));
-      U8 := UTF8Encode(Copy(S, I, 2));
-      Inc(I, 2);
-    end
-    else
-    begin
-      U8 := UTF8Encode(UnicodeString(C));
-      Inc(I);
-    end;
-    for J := 1 to Length(U8) do
-    begin
-      Hex := UnicodeString(IntToHex(Ord(U8[J]), 2));
-      Out_ := Out_ + '%' + Hex;
-    end;
+  if (C >= Ord('a')) and (C <= Ord('z')) then Exit(True);
+  if (C >= Ord('A')) and (C <= Ord('Z')) then Exit(True);
+  if (C >= Ord('0')) and (C <= Ord('9')) then Exit(True);
+  case C of
+    Ord('-'), Ord('_'), Ord('.'), Ord('!'), Ord('~'), Ord('*'), Ord(''''), Ord('('), Ord(')'):
+      Exit(True);
+    Ord(';'), Ord('/'), Ord('?'), Ord(':'), Ord('@'), Ord('&'), Ord('='), Ord('+'), Ord('$'), Ord(','), Ord('#'):
+      Exit(KeepReserved);
   end;
-  Res := StrFromUnicode(Out_);
+  Result := False;
+end;
+
+function URIEnsureCap(var Out_: UnicodeString; var Cap: Integer; Need: Int64): Boolean;
+var NewCap: Int64;
+begin
+  if Need > MAX_STRING_LENGTH then
+  begin
+    Out_ := '';
+    Exit(ThrowError('RangeError', 'Invalid string length'));
+  end;
+  if Need <= Cap then Exit(True);
+  NewCap := Cap;
+  if NewCap < 16 then NewCap := 16;
+  while NewCap < Need do NewCap := NewCap * 2;
+  if NewCap > MAX_STRING_LENGTH then NewCap := MAX_STRING_LENGTH;
+  Cap := Integer(NewCap);
+  SetLength(Out_, Cap);
   Result := True;
 end;
 
-function HexVal(C: WideChar): Integer;
+function URIEncodeChars(P: PWideChar; N: Integer; KeepReserved: Boolean; var Res: TValue): Boolean;
+var
+  I, OutLen, OutCap, PollLeft: Integer;
+  CP, C2: Cardinal;
+  Out_: UnicodeString;
+  B0, B1, B2, B3: Byte;
+  procedure PutByte(B: Byte); inline;
+  begin
+    Out_[OutLen + 1] := '%';
+    Out_[OutLen + 2] := URI_HEX[B shr 4];
+    Out_[OutLen + 3] := URI_HEX[B and $0F];
+    Inc(OutLen, 3);
+  end;
+begin
+  if N <= 0 then begin Res := MkPtr(AtomOf('')); Exit(True); end;
+  OutCap := N;
+  if OutCap > URI_INITIAL_CAP then OutCap := URI_INITIAL_CAP;
+  SetLength(Out_, OutCap);
+  OutLen := 0;
+  I := 0;
+  PollLeft := URI_POLL_UNITS;
+  while I < N do
+  begin
+    CP := Ord(P[I]);
+    if (CP < 128) and IsURIUnescaped(Word(CP), KeepReserved) then
+    begin
+      if OutLen + 1 > OutCap then
+        if not URIEnsureCap(Out_, OutCap, Int64(OutLen) + 1) then Exit(False);
+      Inc(OutLen);
+      Out_[OutLen] := P[I];
+      Inc(I);
+    end
+    else
+    begin
+      if (CP >= $DC00) and (CP <= $DFFF) then Exit(ThrowError('URIError', 'URI malformed'));
+      if (CP >= $D800) and (CP <= $DBFF) then
+      begin
+        if (I + 1 >= N) then Exit(ThrowError('URIError', 'URI malformed'));
+        C2 := Ord(P[I + 1]);
+        if (C2 < $DC00) or (C2 > $DFFF) then Exit(ThrowError('URIError', 'URI malformed'));
+        CP := $10000 + ((CP - $D800) shl 10) + (C2 - $DC00);
+        Inc(I, 2);
+      end
+      else Inc(I);
+
+      if CP <= $7F then
+      begin
+        if OutLen + 3 > OutCap then
+          if not URIEnsureCap(Out_, OutCap, Int64(OutLen) + 3) then Exit(False);
+        PutByte(Byte(CP));
+      end
+      else if CP <= $7FF then
+      begin
+        if OutLen + 6 > OutCap then
+          if not URIEnsureCap(Out_, OutCap, Int64(OutLen) + 6) then Exit(False);
+        B0 := $C0 or Byte(CP shr 6);
+        B1 := $80 or Byte(CP and $3F);
+        PutByte(B0); PutByte(B1);
+      end
+      else if CP <= $FFFF then
+      begin
+        if OutLen + 9 > OutCap then
+          if not URIEnsureCap(Out_, OutCap, Int64(OutLen) + 9) then Exit(False);
+        B0 := $E0 or Byte(CP shr 12);
+        B1 := $80 or Byte((CP shr 6) and $3F);
+        B2 := $80 or Byte(CP and $3F);
+        PutByte(B0); PutByte(B1); PutByte(B2);
+      end
+      else
+      begin
+        if OutLen + 12 > OutCap then
+          if not URIEnsureCap(Out_, OutCap, Int64(OutLen) + 12) then Exit(False);
+        B0 := $F0 or Byte(CP shr 18);
+        B1 := $80 or Byte((CP shr 12) and $3F);
+        B2 := $80 or Byte((CP shr 6) and $3F);
+        B3 := $80 or Byte(CP and $3F);
+        PutByte(B0); PutByte(B1); PutByte(B2); PutByte(B3);
+      end;
+    end;
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := URI_POLL_UNITS;
+      if not PollDeadlineLimits then Exit(False);
+    end;
+  end;
+  Result := StrFromWideCharsChecked(PWideChar(Out_), OutLen, Res);
+end;
+
+function HexVal(C: WideChar): Integer; inline;
 begin
   case C of
     '0'..'9': Result := Ord(C) - Ord('0');
@@ -1011,65 +1097,116 @@ begin
   end;
 end;
 
+function IsURIReservedByte(B: Integer): Boolean; inline;
+begin
+  case B of
+    Ord(';'), Ord('/'), Ord('?'), Ord(':'), Ord('@'), Ord('&'), Ord('='), Ord('+'), Ord('$'), Ord(','), Ord('#'):
+      Result := True;
+  else Result := False;
+  end;
+end;
+
 { 19.2.6.5 Decode: each escape sequence is one UTF-8 encoded code point (no overlong form, no surrogate, at most
   U+10FFFF); a single byte in Keep stays escaped }
-function URIDecode(const S: UnicodeString; const Keep: UnicodeString; var Res: TValue): Boolean;
-var I, B, N, K, Start, O: Integer; CP: Cardinal; Out_: UnicodeString;
-  function HexAt(P: Integer): Integer;
+function URIDecodeChars(P: PWideChar; Len: Integer; KeepReserved: Boolean; var Res: TValue): Boolean;
+var
+  I, B, N, K, Start, O, OutCap, PollLeft: Integer;
+  CP: Cardinal;
+  Out_: UnicodeString;
+  function HexAt(Pos: Integer): Integer; inline;
+  var H1, H2: Integer;
   begin
-    if (P + 2 > Length(S)) or (S[P] <> '%') or (HexVal(S[P + 1]) < 0) or (HexVal(S[P + 2]) < 0) then Exit(-1);
-    Result := HexVal(S[P + 1]) * 16 + HexVal(S[P + 2]);
-  end;
-  procedure Put(C: WideChar); inline;
-  begin
-    Inc(O);
-    Out_[O] := C;
+    if (Pos + 2 >= Len) or (P[Pos] <> '%') then Exit(-1);
+    H1 := HexVal(P[Pos + 1]);
+    H2 := HexVal(P[Pos + 2]);
+    if (H1 < 0) or (H2 < 0) then Exit(-1);
+    Result := (H1 shl 4) or H2;
   end;
 begin
-  SetLength(Out_, Length(S));   { each escape sequence decodes to fewer code units than it has }
+  if Len <= 0 then begin Res := MkPtr(AtomOf('')); Exit(True); end;
+  OutCap := Len;
+  if OutCap > URI_INITIAL_CAP then OutCap := URI_INITIAL_CAP;
+  SetLength(Out_, OutCap);
   O := 0;
-  I := 1;
-  while I <= Length(S) do
+  I := 0;
+  PollLeft := URI_POLL_UNITS;
+  while I < Len do
   begin
-    if S[I] <> '%' then begin Put(S[I]); Inc(I); Continue; end;
-    Start := I;
-    B := HexAt(I);
-    if B < 0 then Exit(ThrowError('URIError', 'URI malformed'));
-    Inc(I, 3);
-    if B < $80 then
+    if P[I] <> '%' then
     begin
-      if Pos(WideChar(B), Keep) > 0 then
-      begin
-        Put(S[Start]); Put(S[Start + 1]); Put(S[Start + 2]);
-      end
-      else Put(WideChar(B));
-      Continue;
-    end;
-    if (B and $E0) = $C0 then begin N := 1; CP := B and $1F; end
-    else if (B and $F0) = $E0 then begin N := 2; CP := B and $0F; end
-    else if (B and $F8) = $F0 then begin N := 3; CP := B and $07; end
-    else Exit(ThrowError('URIError', 'URI malformed'));
-    for K := 1 to N do
-    begin
-      B := HexAt(I);
-      if (B < 0) or ((B and $C0) <> $80) then Exit(ThrowError('URIError', 'URI malformed'));
-      CP := (CP shl 6) or Cardinal(B and $3F);
-      Inc(I, 3);
-    end;
-    if ((N = 1) and (CP < $80)) or ((N = 2) and (CP < $800)) or ((N = 3) and (CP < $10000)) or
-       ((CP >= $D800) and (CP <= $DFFF)) or (CP > $10FFFF) then
-      Exit(ThrowError('URIError', 'URI malformed'));
-    if CP < $10000 then Put(WideChar(CP))
+      if O + 1 > OutCap then
+        if not URIEnsureCap(Out_, OutCap, Int64(O) + 1) then Exit(False);
+      Inc(O);
+      Out_[O] := P[I];
+      Inc(I);
+    end
     else
     begin
-      Dec(CP, $10000);
-      Put(WideChar($D800 + (CP shr 10)));
-      Put(WideChar($DC00 + (CP and $3FF)));
+      Start := I;
+      B := HexAt(I);
+      if B < 0 then Exit(ThrowError('URIError', 'URI malformed'));
+      Inc(I, 3);
+      if B < $80 then
+      begin
+        if KeepReserved and IsURIReservedByte(B) then
+        begin
+          if O + 3 > OutCap then
+            if not URIEnsureCap(Out_, OutCap, Int64(O) + 3) then Exit(False);
+          Out_[O + 1] := P[Start];
+          Out_[O + 2] := P[Start + 1];
+          Out_[O + 3] := P[Start + 2];
+          Inc(O, 3);
+        end
+        else
+        begin
+          if O + 1 > OutCap then
+            if not URIEnsureCap(Out_, OutCap, Int64(O) + 1) then Exit(False);
+          Inc(O);
+          Out_[O] := WideChar(B);
+        end;
+      end
+      else
+      begin
+        if (B and $E0) = $C0 then begin N := 1; CP := B and $1F; end
+        else if (B and $F0) = $E0 then begin N := 2; CP := B and $0F; end
+        else if (B and $F8) = $F0 then begin N := 3; CP := B and $07; end
+        else Exit(ThrowError('URIError', 'URI malformed'));
+        for K := 1 to N do
+        begin
+          B := HexAt(I);
+          if (B < 0) or ((B and $C0) <> $80) then Exit(ThrowError('URIError', 'URI malformed'));
+          CP := (CP shl 6) or Cardinal(B and $3F);
+          Inc(I, 3);
+        end;
+        if ((N = 1) and (CP < $80)) or ((N = 2) and (CP < $800)) or ((N = 3) and (CP < $10000)) or
+           ((CP >= $D800) and (CP <= $DFFF)) or (CP > $10FFFF) then
+          Exit(ThrowError('URIError', 'URI malformed'));
+        if CP < $10000 then
+        begin
+          if O + 1 > OutCap then
+            if not URIEnsureCap(Out_, OutCap, Int64(O) + 1) then Exit(False);
+          Inc(O);
+          Out_[O] := WideChar(CP);
+        end
+        else
+        begin
+          if O + 2 > OutCap then
+            if not URIEnsureCap(Out_, OutCap, Int64(O) + 2) then Exit(False);
+          Dec(CP, $10000);
+          Out_[O + 1] := WideChar($D800 + (CP shr 10));
+          Out_[O + 2] := WideChar($DC00 + (CP and $3FF));
+          Inc(O, 2);
+        end;
+      end;
+    end;
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := URI_POLL_UNITS;
+      if not PollDeadlineLimits then Exit(False);
     end;
   end;
-  SetLength(Out_, O);
-  Res := StrFromUnicode(Out_);
-  Result := True;
+  Result := StrFromWideCharsChecked(PWideChar(Out_), O, Res);
 end;
 
 function StrArg(Args: TArgs; Argc, I: Integer; var S: UnicodeString): Boolean;
@@ -1080,32 +1217,47 @@ begin
   Result := True;
 end;
 
-function G_EncodeURIComponent(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var S: UnicodeString;
+function StrArgPStr(Args: TArgs; Argc, I: Integer; var S: PStr): Boolean;
+var V: TValue;
 begin
-  if not StrArg(Args, Argc, 1, S) then Exit(False);
-  Result := URIEncode(S, '', Res);
+  if I <= Argc then
+  begin
+    if IsString(Args[I]) then begin S := StrOf(Args[I]); Exit(True); end;
+    if not ToStringV(Args[I], V) then Exit(False);
+    Args[I] := V;
+    S := StrOf(V);
+    Exit(True);
+  end;
+  S := AtomOf('undefined');
+  Result := True;
+end;
+
+function G_EncodeURIComponent(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
+var S: PStr;
+begin
+  if not StrArgPStr(Args, Argc, 1, S) then Exit(False);
+  Result := URIEncodeChars(StrChars(S), S^.Len, False, Res);
 end;
 
 function G_EncodeURI(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var S: UnicodeString;
+var S: PStr;
 begin
-  if not StrArg(Args, Argc, 1, S) then Exit(False);
-  Result := URIEncode(S, URIReserved, Res);
+  if not StrArgPStr(Args, Argc, 1, S) then Exit(False);
+  Result := URIEncodeChars(StrChars(S), S^.Len, True, Res);
 end;
 
 function G_DecodeURIComponent(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var S: UnicodeString;
+var S: PStr;
 begin
-  if not StrArg(Args, Argc, 1, S) then Exit(False);
-  Result := URIDecode(S, '', Res);
+  if not StrArgPStr(Args, Argc, 1, S) then Exit(False);
+  Result := URIDecodeChars(StrChars(S), S^.Len, False, Res);
 end;
 
 function G_DecodeURI(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var S: UnicodeString;
+var S: PStr;
 begin
-  if not StrArg(Args, Argc, 1, S) then Exit(False);
-  Result := URIDecode(S, URIReserved, Res);
+  if not StrArgPStr(Args, Argc, 1, S) then Exit(False);
+  Result := URIDecodeChars(StrChars(S), S^.Len, True, Res);
 end;
 
 { ---------------- indirect eval ---------------- }
@@ -1120,9 +1272,10 @@ begin
   finally
     EvalOuterDesc := '';
   end;
-  if not Ok then Exit(ThrowError('SyntaxError', Err));
+  if not Ok then Exit(ThrowCompileError('SyntaxError', Err));
   if not MakeEvalClosure(T, Desc, Clo) then Exit(False);
   Result := CallValue(Clo, VUndefined, nil, 0, Res);
+  ReleaseScriptCode(T);
 end;
 
 { where a directive goes after a hashbang comment: past its line terminator (one is added when the comment ends
@@ -1178,14 +1331,15 @@ begin
     Insert('"use strict";', Src, P);
     EvalStrictPrefix := True;
     try
-      if not ParseAndCompile(Src, '<eval>', True, T, Err, 0) then Exit(ThrowError('SyntaxError', Err));
+      if not ParseAndCompile(Src, '<eval>', True, T, Err, 0) then Exit(ThrowCompileError('SyntaxError', Err));
     finally
       EvalStrictPrefix := False;
     end;
   end
-  else if not ParseAndCompile(StrToUnicode(StrOf(Args[1])), '<eval>', True, T, Err, Goal) then Exit(ThrowError('SyntaxError', Err));
+  else if not ParseAndCompile(StrToUnicode(StrOf(Args[1])), '<eval>', True, T, Err, Goal) then Exit(ThrowCompileError('SyntaxError', Err));
   if not MakeScriptClosure(T, Clo) then Exit(False);
   Result := CallValue(Clo, GlobalObj, nil, 0, Res);   { indirect eval: the global environment's this }
+  ReleaseScriptCode(T);
 end;
 
 { ---------------- Date: UTC fields, setters, parse ---------------- }
@@ -1216,8 +1370,8 @@ var YY, MM: Integer; Days: Double;
 begin
   if IsNaN(Y) or IsNaN(Mo) or IsNaN(D) or IsNaN(H) or IsNaN(Mi) or IsNaN(S) or IsNaN(Ms) or
      IsInfinite(Y) or IsInfinite(Mo) or IsInfinite(D) then Exit(NaN);
-  YY := Trunc(Y) + Floor(Trunc(Mo) / 12);
-  MM := Trunc(Mo) - Floor(Trunc(Mo) / 12) * 12;
+  YY := Trunc(Y) + Trunc(DFloor(Trunc(Mo) / 12));
+  MM := Trunc(Mo) - Trunc(DFloor(Trunc(Mo) / 12)) * 12;
   if (YY < 1) or (YY > 9999) then Exit(NaN);
   Days := EncodeDate(YY, MM + 1, 1) - UnixDateDelta + Trunc(D) - 1;
   Result := Days * 86400000.0 + Trunc(H) * 3600000.0 + Trunc(Mi) * 60000.0 + Trunc(S) * 1000.0 + Trunc(Ms);
@@ -1409,7 +1563,7 @@ begin
   DefineNative(GlobalObj, 'decodeURI', G_DecodeURI, 1);
   DefineNative(GlobalObj, 'eval', G_Eval, 1);
   AddRoot(@RealmEvalFn);
-  RealmVals([@RealmEvalFn]);
+  RealmVals([@RealmEvalFn, @Scratch]);
   RealmEvalFn := Lookup(GlobalObj, 'eval');
   Scratch := Lookup(GlobalObj, 'Date');
   DefineNative(Scratch, 'UTC', Date_UTC, 7);

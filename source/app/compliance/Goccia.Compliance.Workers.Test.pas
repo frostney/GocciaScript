@@ -10,7 +10,7 @@ uses
   Process,
   SysUtils,
 
-  ProcessorDetection,
+  Goccia.ProcessorDetection,
   TestingPascalLibrary,
 
   Goccia.CLI.Application,

@@ -28,6 +28,8 @@ type
 const
   ofElemGuard = 64;     { element writes go through the checked path }
   ofLenReadOnly = 128;  { an array's length is not writable }
+  ENUMERATE_KEYS = 0;   { EnumerableOwn's Kind; 1 the values }
+  ENUMERATE_ENTRIES = 2;   { each a [key, value] array }
 
 { 6.2.6.5 ToPropertyDescriptor; the descriptor's values are rooted by the caller }
 function ToPropertyDescriptor(V: TValue; var D: TPropDesc): Boolean;
@@ -43,12 +45,20 @@ function SetWithReceiver(O: TValue; Key: PStr; V, Receiver: TValue; var Ok: Bool
 { [[DefineOwnProperty]]: Ok the success flag (DefinePropertyOrThrow turns False into a TypeError) }
 function DefineOwnPropertyV(O: TValue; Key: PStr; const DIn: TPropDesc; var Ok: Boolean): Boolean;
 function DefinePropertyOrThrow(O: TValue; Key: PStr; const D: TPropDesc): Boolean;
+{ 20.1.2.3.1 ObjectDefineProperties(O, Properties): roots O and ToObject(Properties) itself }
+function ObjectDefineProperties(O, Props: TValue): Boolean;
 { 7.3.15 SetIntegrityLevel (Frozen: frozen, else sealed); Ok False when a proxy refused }
 function SetIntegrityLevel(O: TValue; Frozen: Boolean; var Ok: Boolean): Boolean;
 { 7.3.16 TestIntegrityLevel }
 function TestIntegrityLevel(O: TValue; Frozen: Boolean; var Res: Boolean): Boolean;
+{ 7.2.2 IsArray: a proxy is what its target is, a revoked one a TypeError }
+function IsArrayV(V: TValue; var R: Boolean): Boolean;
 { [[PreventExtensions]] }
 function PreventExtensionsV(O: TValue; var Ok: Boolean): Boolean;
+{ [[Delete]] of the object O: Ok False when the property stays }
+function DeletePropertyV(O: TValue; Key: PStr; var Ok: Boolean): Boolean;
+{ 7.3.23 EnumerableOwnProperties of the object O, as an array: Kind ENUMERATE_KEYS, or its values or entries }
+function EnumerableOwn(O: TValue; Kind: Integer; var Res: TValue): Boolean;
 { [[OwnPropertyKeys]] as an array: integer keys ascending, strings in order, then symbols }
 function OwnPropertyKeysV(O: TValue; var Res: TValue): Boolean;
 { 7.1.18 ToObject }
@@ -539,7 +549,7 @@ begin
   PushRoot(O);
   if not ArrayLengthFromValue(D.Value, NewLen) then begin PopRoots(1); Exit(False); end;
   { the conversions ran the value's valueOf, which may have failed a write of its own: this define's refusals below
-    are read-only ones }
+    are read-only ones, but for a shrink a non-configurable element stops (sfDeleteStopped) }
   SetFailReason := sfReadOnly;
   O := RootAt(TempTop - 1);
   PopRoots(1);
@@ -562,6 +572,8 @@ begin
     begin
       ArraySetLengthAny(P, I);
       if D.HasWritable and not D.Writable then ArrayLockLength(P);
+      SetFailReason := sfDeleteStopped;
+      SetFailIndex := I - 1;
       Ok := False;
       Exit(True);
     end;
@@ -574,6 +586,17 @@ begin
   P := ObjOf(O);
   if D.HasWritable and not D.Writable then ArrayLockLength(P);
   Result := True;
+end;
+
+{ 10.4.2.4 ArraySetLength with a descriptor of only a value: the [[DefineOwnProperty]] of an array's length that an
+  ordinary [[Set]] makes (10.1.9.2 step 2.d.iv), for the VM's assignment (ArraySetLengthHook) }
+function ArraySetLengthValue(A, V: TValue; var Ok: Boolean): Boolean;
+var D: TPropDesc;
+begin
+  EmptyDesc(D);
+  D.HasValue := True;
+  D.Value := V;
+  Result := ArrayDefineLength(A, D, Ok);
 end;
 
 { 10.5.6 [[DefineOwnProperty]] of a proxy, through its trap }
@@ -838,8 +861,6 @@ begin
   Result := True;
 end;
 
-function EnumerableOwn(O: TValue; Kind: Integer; var Res: TValue): Boolean; forward;
-
 { a proxy's string keys, through its ownKeys trap }
 function Obj_StringKeys(PV: TValue; var Res: TValue): Boolean;
 var Keys, KV: TValue; I, N: Integer;
@@ -973,24 +994,38 @@ begin
   end;
 end;
 
+{ appends the symbol keys of the object rooted at TempTop - 2, in shape order, to the array rooted at TempTop - 1.
+  ChargeAll charges every shape entry it looks at, for a caller that has not listed the string keys (whose listing
+  charges each); otherwise only the symbols are charged }
+function PushShapeSymbols(ChargeAll: Boolean): Boolean;
+var KV: TValue; I: Integer; A: PObj; IsSym: Boolean;
+begin
+  A := ObjOf(RootAt(TempTop - 2));
+  for I := 0 to A^.Shape^.Count - 1 do
+  begin
+    IsSym := (A^.Shape^.Keys[I]^.Hdr.Extra and kfSymbol) <> 0;
+    if not (ChargeAll or IsSym) then Continue;
+    if not PollInterrupt then Exit(False);
+    A := ObjOf(RootAt(TempTop - 2));
+    if IsSym then
+    begin
+      KV := KeyToValue(A^.Shape^.Keys[I]);
+      ArrayPush(ObjOf(RootAt(TempTop - 1)), KV);
+      A := ObjOf(RootAt(TempTop - 2));
+    end;
+  end;
+  Result := True;
+end;
+
 function OwnPropertyKeysV(O: TValue; var Res: TValue): Boolean;
-var Keys, Syms: TValue; I, N: Integer; A: PObj;
+var Keys: TValue;
 begin
   if ObjOf(O)^.OKind = okProxy then Exit(ProxyOwnKeys(O, Res));
   PushRoot(O);
   if not OwnKeys(ObjOf(O), False, Keys) then begin PopRoots(1); Exit(False); end;
   PushRoot(Keys);
   { the symbol keys after the strings }
-  A := ObjOf(RootAt(TempTop - 2));
-  for I := 0 to A^.Shape^.Count - 1 do
-    if (A^.Shape^.Keys[I]^.Hdr.Extra and kfSymbol) <> 0 then
-    begin
-      if not PollInterrupt then begin PopRoots(2); Exit(False); end;
-      A := ObjOf(RootAt(TempTop - 2));
-      Syms := KeyToValue(A^.Shape^.Keys[I]);
-      ArrayPush(ObjOf(RootAt(TempTop - 1)), Syms);
-      A := ObjOf(RootAt(TempTop - 2));
-    end;
+  if not PushShapeSymbols(False) then begin PopRoots(2); Exit(False); end;
   Res := RootAt(TempTop - 1);
   PopRoots(2);
   Result := True;
@@ -1048,8 +1083,14 @@ begin
     Skip := False;
     for J := 0 to ArrayLen(ObjOf(RootAt(TempTop - 4))) - 1 do
     begin
-      { an excluded key is a property key already (a string, a symbol, or an index as a number) }
-      if not ToPropKey(ObjOf(RootAt(TempTop - 4))^.Elements^.Data[J], X) then begin PopRoots(4); Exit(False); end;
+      { an excluded key is a property key already (a string, a symbol, or an index as a number); one with no atom
+        is none of Src's own keys, which are atoms, and gets none (ToReadKey, ADR 0389) }
+      if not ToReadKey(RootAt(TempTop - 2), ObjOf(RootAt(TempTop - 4))^.Elements^.Data[J], True, X) then
+      begin
+        PopRoots(4);
+        Exit(False);
+      end;
+      if X = nil then Continue;
       K := KeyOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]);
       if (X = K) or (((X^.Hdr.Extra and kfSymbol) = 0) and ((K^.Hdr.Extra and kfSymbol) = 0) and
          (StrCompare(X, K) = 0)) then
@@ -1187,59 +1228,107 @@ function ProxySetOM(PV: TValue; Key: PStr; V, Receiver: TValue; var Ok: Boolean)
 
 { 10.1.9.2 OrdinarySetWithOwnDescriptor with an explicit receiver (Reflect.set) }
 function SetWithReceiver(O: TValue; Key: PStr; V, Receiver: TValue; var Ok: Boolean): Boolean;
-var D, Ex: TPropDesc; Found, FoundEx: Boolean; P, R: TValue; ND: TPropDesc; Idx: Int64; U: PUpval;
+var D, Ex: TPropDesc; Found, FoundEx: Boolean; Cur, P, R: TValue; ND: TPropDesc; Idx: Int64; U: PUpval; Base: Integer;
 begin
-  if ObjOf(O)^.OKind = okProxy then Exit(ProxySetOM(O, Key, V, Receiver, Ok));
-  { strict-types: a typed var's property of a global object as its own receiver, a setter's value included }
-  if (O = Receiver) and not GlobalTypeOK(ObjOf(O), Key, V) then Exit(False);
-  { 10.4.4.4 a mapped arguments object as its own receiver: a mapped index's parameter too }
-  if (ObjOf(O)^.OKind = okArgumentsOrd) and (O = Receiver) then
-  begin
-    U := ArgsMapCell(ObjOf(O), Key, Idx);
-    if (U <> nil) and not ArgsMapStore(ObjOf(O), U, Idx, V) then Exit(False);
-  end;
-  { 10.4.6.9 a namespace's [[Set]]: false }
-  if ObjOf(O)^.OKind = okModuleNS then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
-  { 10.4.5.5 a typed array's [[Set]] of a canonical numeric key: its own receiver stores (TypedArraySetElement,
-    true); another receiver gets nothing for an invalid index (true), OrdinarySet for a valid one }
-  if (ObjOf(O)^.OKind = okTypedArray) and (CanonicalNumericNonIndex(Key) or IndexFromString(Key, Idx)) then
-  begin
-    if ViewImmutable(ObjOf(O)) then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
-    if O = Receiver then
-    begin
-      Ok := True;
-      if CanonicalNumericNonIndex(Key) then Exit(TAStoreValue(O, -1, V));
-      Exit(TAStoreValue(O, Idx, V));
-    end;
-    if CanonicalNumericNonIndex(Key) or TAOutOfBounds(ObjOf(O)) or (Idx >= TALength(ObjOf(O))) then
-    begin
-      Ok := True;
-      Exit(True);
-    end;
-  end;
   Ok := False;
   SetFailReason := sfReadOnly;
+  Base := TempTop;
+  { the object the walk is at, the value and the receiver, Base .. Base + 2; a loop, since a prototype chain may be
+    longer than the native stack is deep }
   PushRoot(O); PushRoot(V); PushRoot(Receiver);
   Result := False;
-  if not GetOwnPropertyV(O, Key, D, Found) then begin PopRoots(3); Exit; end;
-  if not Found then
+  while True do
   begin
-    if not Object_GetPrototypeOfV(RootAt(TempTop - 3), P) then begin PopRoots(3); Exit; end;
-    if IsObject(P) then
+    Cur := RootAt(Base);
+    if ObjOf(Cur)^.OKind = okProxy then
     begin
-      Result := SetWithReceiver(P, Key, RootAt(TempTop - 2), RootAt(TempTop - 1), Ok);
+      V := RootAt(Base + 1);
+      Receiver := RootAt(Base + 2);
+      PopRoots(3);
+      Exit(ProxySetOM(Cur, Key, V, Receiver, Ok));
+    end;
+    { strict-types: a typed var's property of a global object as its own receiver, a setter's value included }
+    if (GTypeCount <> 0) and (Cur = RootAt(Base + 2)) and
+       not GlobalTypeOK(ObjOf(Cur), Key, RootAt(Base + 1)) then
+    begin
       PopRoots(3);
       Exit;
     end;
-    DataDesc(D, VUndefined, True, True, True);
+    { 10.4.4.4 a mapped arguments object as its own receiver: a mapped index's parameter too }
+    if (ObjOf(Cur)^.OKind = okArgumentsOrd) and (Cur = RootAt(Base + 2)) then
+    begin
+      U := ArgsMapCell(ObjOf(Cur), Key, Idx);
+      if (U <> nil) and not ArgsMapStore(ObjOf(Cur), U, Idx, RootAt(Base + 1)) then
+      begin
+        PopRoots(3);
+        Exit;
+      end;
+      Cur := RootAt(Base);
+    end;
+    { 10.4.6.9 a namespace's [[Set]]: false }
+    if ObjOf(Cur)^.OKind = okModuleNS then
+    begin
+      SetFailReason := sfReadOnly;
+      Ok := False;
+      PopRoots(3);
+      Exit(True);
+    end;
+    { 10.4.5.5 a typed array's [[Set]] of a canonical numeric key: its own receiver stores (TypedArraySetElement,
+      true); another receiver gets nothing for an invalid index (true), OrdinarySet for a valid one }
+    if (ObjOf(Cur)^.OKind = okTypedArray) and (CanonicalNumericNonIndex(Key) or IndexFromString(Key, Idx)) then
+    begin
+      if ViewImmutable(ObjOf(Cur)) then
+      begin
+        SetFailReason := sfReadOnly;
+        Ok := False;
+        PopRoots(3);
+        Exit(True);
+      end;
+      if Cur = RootAt(Base + 2) then
+      begin
+        Ok := True;
+        if CanonicalNumericNonIndex(Key) then Result := TAStoreValue(Cur, -1, RootAt(Base + 1))
+        else Result := TAStoreValue(Cur, Idx, RootAt(Base + 1));
+        PopRoots(3);
+        Exit;
+      end;
+      if CanonicalNumericNonIndex(Key) or TAOutOfBounds(ObjOf(Cur)) or (Idx >= TALength(ObjOf(Cur))) then
+      begin
+        Ok := True;
+        PopRoots(3);
+        Exit(True);
+      end;
+    end;
+    { ordinary plain object without the key: no elements, no virtual properties, no allocations }
+    if (ObjOf(Cur)^.OKind = okPlain) and (ObjOf(Cur)^.Elements = nil) and
+       (ShapeLookup(ObjOf(Cur)^.Shape, Key) < 0) then
+    begin
+      P := ObjOf(Cur)^.Shape^.Proto;
+      if not IsObject(P) then
+      begin
+        DataDesc(D, VUndefined, True, True, True);
+        Break;
+      end;
+      TempRoots[Base] := P;
+      Continue;
+    end;
+    if not GetOwnPropertyV(Cur, Key, D, Found) then begin PopRoots(3); Exit; end;
+    if Found then Break;
+    P := ObjOf(RootAt(Base))^.Shape^.Proto;
+    if not IsObject(P) then
+    begin
+      DataDesc(D, VUndefined, True, True, True);
+      Break;
+    end;
+    TempRoots[Base] := P;
   end;
   if IsDataDesc(D) or not IsAccessorDesc(D) then
   begin
     if not D.Writable then begin PopRoots(3); Exit(True); end;
-    if not IsObject(RootAt(TempTop - 1)) then begin SetFailReason := sfPrimitiveBase; PopRoots(3); Exit(True); end;
-    if not GetOwnPropertyV(RootAt(TempTop - 1), Key, Ex, FoundEx) then begin PopRoots(3); Exit; end;
+    if not IsObject(RootAt(Base + 2)) then begin SetFailReason := sfPrimitiveBase; PopRoots(3); Exit(True); end;
+    if not GetOwnPropertyV(RootAt(Base + 2), Key, Ex, FoundEx) then begin PopRoots(3); Exit; end;
     EmptyDesc(ND);
-    ND.HasValue := True; ND.Value := RootAt(TempTop - 2);
+    ND.HasValue := True; ND.Value := RootAt(Base + 1);
     if FoundEx then
     begin
       if IsAccessorDesc(Ex) or not Ex.Writable then
@@ -1257,12 +1346,13 @@ begin
       ND.HasConfigurable := True; ND.Configurable := True;
     end;
     SetFailReason := sfReadOnly;
-    Result := DefineOwnPropertyV(RootAt(TempTop - 1), Key, ND, Ok);
-    { the receiver refused the definition: ProxyDefineOwnProperty recorded a trap's refusal; otherwise name the step
-      from the receiver (through its proxies to the target), read through the root, which a collection kept current }
-    if Result and not Ok and (SetFailReason <> sfProxyDefine) then
+    Result := DefineOwnPropertyV(RootAt(Base + 2), Key, ND, Ok);
+    { the receiver refused the definition: ProxyDefineOwnProperty recorded a trap's refusal, ArrayDefineLength a shrink
+      a non-configurable element stopped; otherwise name the step from the receiver (through its proxies to the
+      target), read through the root, which a collection kept current }
+    if Result and not Ok and (SetFailReason <> sfProxyDefine) and (SetFailReason <> sfDeleteStopped) then
     begin
-      R := RootAt(TempTop - 1);
+      R := RootAt(Base + 2);
       while IsObject(R) and (ObjOf(R)^.OKind = okProxy) do R := ObjOf(R)^.Aux1;
       SetFailReason := sfReadOnly;
       if IsObject(R) and not FoundEx then
@@ -1277,15 +1367,15 @@ begin
   if not IsCallable(D.Set_) then
   begin
     SetFailReason := sfGetterOnly;
-    if IsObject(RootAt(TempTop - 1)) then NoteSetFailName(RootAt(TempTop - 1)) else NoteSetFailName(RootAt(TempTop - 3));
+    if IsObject(RootAt(Base + 2)) then NoteSetFailName(RootAt(Base + 2)) else NoteSetFailName(RootAt(Base));
     PopRoots(3);
     Exit(True);
   end;
   { strict-types: the setter of a typed var's accessor on a global object takes only a value of the var's type,
     whatever the receiver (a proxy forwarding to the global object, an object inheriting from it) }
-  if not GlobalTypeOK(ObjOf(RootAt(TempTop - 3)), Key, RootAt(TempTop - 2)) then begin PopRoots(3); Exit(False); end;
-  V := RootAt(TempTop - 2);
-  Result := CallValue(D.Set_, RootAt(TempTop - 1), @V, 1, R);
+  if (GTypeCount <> 0) and not GlobalTypeOK(ObjOf(RootAt(Base)), Key, RootAt(Base + 1)) then begin PopRoots(3); Exit(False); end;
+  V := RootAt(Base + 1);
+  Result := CallValue(D.Set_, RootAt(Base + 2), @V, 1, R);
   Ok := Result;
   PopRoots(3);
 end;
@@ -1402,8 +1492,10 @@ var O: TValue; K: PStr; D: TPropDesc; Found: Boolean;
 begin
   if not ToObjectV(Arg(Args, Argc, 1), O) then Exit(False);
   PushRoot(O);
-  if not ToPropKey(Arg(Args, Argc, 2), K) then begin PopRoots(1); Exit(False); end;
-  Result := GetOwnPropertyV(RootAt(TempTop - 1), K, D, Found);
+  if not ToReadKey(O, Arg(Args, Argc, 2), True, K) then begin PopRoots(1); Exit(False); end;
+  { a key held nowhere: no own property }
+  if K = nil then begin Found := False; EmptyDesc(D); Result := True; end
+  else Result := GetOwnPropertyV(RootAt(TempTop - 1), K, D, Found);
   PopRoots(1);
   if Result then Res := FromPropertyDescriptor(D, Found);
 end;
@@ -1491,7 +1583,9 @@ end;
 function ObjProto_HasOwn(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var K: PStr; O: TValue; D: TPropDesc; Found: Boolean;
 begin
-  if not ToPropKey(Arg(Args, Argc, 1), K) then Exit(False);
+  if not ToReadKey(Args[0], Arg(Args, Argc, 1), True, K) then Exit(False);
+  { a key held nowhere (never for undefined or null): no own property }
+  if K = nil then begin Res := VFalse; Exit(True); end;
   if IsObject(Args[0]) and (ObjOf(Args[0])^.OKind = okPlain) and (ObjOf(Args[0])^.Elements = nil) then
   begin
     Res := MkBool(ShapeLookup(ObjOf(Args[0])^.Shape, K) >= 0);
@@ -1507,8 +1601,10 @@ end;
 function ObjProto_PropIsEnum(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var K: PStr; O: TValue; D: TPropDesc; Found: Boolean;
 begin
-  if not ToPropKey(Arg(Args, Argc, 1), K) then Exit(False);
+  if not ToReadKey(Args[0], Arg(Args, Argc, 1), True, K) then Exit(False);
   if not ToObjectV(Args[0], O) then Exit(False);
+  { a key held nowhere: no own property }
+  if K = nil then begin Res := VFalse; Exit(True); end;
   if not GetOwnPropertyV(O, K, D, Found) then Exit(False);
   Res := MkBool(Found and D.Enumerable);
   Result := True;
@@ -1544,7 +1640,7 @@ begin
   if not ThisSymbol(Args[0], S) then Exit(False);
   D := SymbolDescription(S);
   if D = VUndefined then Res := StrFromUnicode('Symbol()')
-  else Res := StrFromUnicode('Symbol(' + StrToUnicode(StrOf(D)) + ')');
+  else Exit(StrFromUnicodeChecked('Symbol(' + StrToUnicode(StrOf(D)) + ')', Res));
   Result := True;
 end;
 
@@ -1653,9 +1749,31 @@ function Reflect_Get2(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var K: PStr; Rcv: TValue;
 begin
   if not NeedTarget(Args, Argc, 'get') then Exit(False);
-  if not ToPropKey(Arg(Args, Argc, 2), K) then Exit(False);
+  if not ToReadKey(Args[1], Arg(Args, Argc, 2), False, K) then Exit(False);
+  if K = nil then begin Res := VUndefined; Exit(True); end;
   if Argc >= 3 then Rcv := Args[3] else Rcv := Args[1];
   Result := GetFromObject(ObjOf(Args[1]), K, Rcv, Res);
+end;
+
+function IsArrayV(V: TValue; var R: Boolean): Boolean;
+begin
+  R := False;
+  while IsObject(V) do
+  begin
+    if ObjOf(V)^.OKind = okArray then begin R := True; Break; end;
+    if ObjOf(V)^.OKind <> okProxy then Break;
+    if not IsObject(ObjOf(V)^.Aux2) then
+      Exit(ThrowTypeError('Cannot perform ''IsArray'' on a proxy that has been revoked'));
+    V := ObjOf(V)^.Aux1;
+  end;
+  Result := True;
+end;
+
+function DeletePropertyV(O: TValue; Key: PStr; var Ok: Boolean): Boolean;
+begin
+  if ObjOf(O)^.OKind = okProxy then Exit(ProxyDelete(O, Key, Ok));
+  Ok := DeleteIfConfigurable(ObjOf(O), Key);
+  Result := True;
 end;
 
 { 28.1.4 Reflect.deleteProperty }
@@ -1663,12 +1781,10 @@ function Reflect_DeleteProperty2(Args: TArgs; Argc: Integer; var Res: TValue): B
 var K: PStr; Ok: Boolean;
 begin
   if not NeedTarget(Args, Argc, 'deleteProperty') then Exit(False);
-  if not ToPropKey(Arg(Args, Argc, 2), K) then Exit(False);
-  if ObjOf(Args[1])^.OKind = okProxy then
-  begin
-    if not ProxyDelete(Args[1], K, Ok) then Exit(False);
-  end
-  else Ok := DeleteIfConfigurable(ObjOf(Args[1]), K);
+  if not ToReadKey(Args[1], Arg(Args, Argc, 2), True, K) then Exit(False);
+  { a key held nowhere: nothing to delete }
+  if K = nil then begin Res := VTrue; Exit(True); end;
+  if not DeletePropertyV(Args[1], K, Ok) then Exit(False);
   Res := MkBool(Ok);
   Result := True;
 end;
@@ -1678,7 +1794,8 @@ function Reflect_Has2(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var K: PStr; Found: Boolean;
 begin
   if not NeedTarget(Args, Argc, 'has') then Exit(False);
-  if not ToPropKey(Arg(Args, Argc, 2), K) then Exit(False);
+  if not ToReadKey(Args[1], Arg(Args, Argc, 2), False, K) then Exit(False);
+  if K = nil then begin Res := VFalse; Exit(True); end;
   if not HasPropertyV(Args[1], K, Found) then Exit(False);
   Res := MkBool(Found);
   Result := True;
@@ -1727,7 +1844,7 @@ begin
     K := InlinedFrameCount(I);
     if N + 1 + K > Length(Acts) then SetLength(Acts, N + 1 + K + 8);
     Acts[N].Closure := FrameAt(I)^.Closure; Acts[N].Tpl := FrameAt(I)^.Tpl;
-    Acts[N].Base := FrameAt(I)^.Base; Acts[N].Argc := FrameAt(I)^.Argc;
+    Acts[N].Base := FrameAt(I)^.Base; Acts[N].Argc := FrameAt(I)^.Argc and FRAME_ARGC;
     Inc(N);
     for J := 0 to K - 1 do
     begin
@@ -1874,6 +1991,19 @@ begin
   if not ToObjectV(Arg(Args, Argc, 1), O) then Exit(False);
   Sym := NativeData = 1;
   if (ObjOf(O)^.OKind <> okProxy) and not Sym then Exit(OwnKeys(ObjOf(O), False, Res));
+  { the symbols OwnPropertyKeysV lists after the strings, which are the shape's symbol keys: read from the shape,
+    so an array's or typed array's elements are not listed as strings only to be dropped, each shape entry charged as
+    the string listing charged it. A module namespace keeps the full listing, whose OwnKeys evaluates a deferred
+    module first }
+  if not (ObjOf(O)^.OKind in [okProxy, okModuleNS]) then
+  begin
+    PushRoot(O);
+    PushRoot(MkPtr(NewArray(0, 4)));
+    if not PushShapeSymbols(True) then begin PopRoots(2); Exit(False); end;
+    Res := RootAt(TempTop - 1);
+    PopRoots(2);
+    Exit(True);
+  end;
   if not OwnPropertyKeysV(O, Keys) then Exit(False);
   PushRoot(Keys);
   PushRoot(MkPtr(NewArray(0, 4)));
@@ -1947,6 +2077,7 @@ begin
   TemplateCache := VUndefined;
   RealmVals([@TemplateCache]);
   SetReceiverHook := @SetWithReceiver;
+  ArraySetLengthHook := @ArraySetLengthValue;
   SetProtoHook := @SetPrototypeOfV;
   ProxyCheckHook := @ProxyCheckOM;
   ToObjectHook := @ToObjectV;

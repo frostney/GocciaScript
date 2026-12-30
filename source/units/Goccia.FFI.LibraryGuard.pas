@@ -5,7 +5,7 @@ unit Goccia.FFI.LibraryGuard;
 interface
 
 uses
-  DynamicLibraries;
+  Goccia.DynamicLibraries;
 
 type
   TGocciaFFIDependentGuard = class
@@ -42,7 +42,7 @@ type
     procedure ReleaseOwner;
     function FindSymbol(const AName: string): Pointer;
     { The file the platform loader mapped, where it can say; see
-      DynamicLibraries.LoadedLibraryPath. }
+      Goccia.DynamicLibraries.LoadedLibraryPath. }
     function LoadedPath: string;
     function ClosedErrorMessage: string; override;
     procedure Close;
@@ -50,15 +50,19 @@ type
     property Path: string read FPath;
   end;
 
+{ The loader's reason for not loading ALoadPath, in brackets for the end of a
+  message; '' when it gives none. It can name host files, so it is left out
+  when diagnostics hide paths. }
+function ShownLoadError(const ALoadPath: string): string;
+
 implementation
 
 uses
   SysUtils,
 
-  FileUtils,
-
   Goccia.DiagnosticPaths,
-  Goccia.Error.Messages;
+  Goccia.Error.Messages,
+  Goccia.FileUtils;
 
 { APath, the library as the script named it, in a message: an absolute path as
   diagnostics show it (--hide-paths, Goccia.DiagnosticPaths) }
@@ -68,6 +72,14 @@ begin
     Result := ShownHostPath(APath)
   else
     Result := APath;
+end;
+
+function ShownLoadError(const ALoadPath: string): string;
+begin
+  Result := LoadLibraryError;
+  if StackPathRoot <> '' then Result := '';
+  Result := StringReplace(Result, ALoadPath + ': ', '', [rfReplaceAll]);
+  if Result <> '' then Result := ' (' + Result + ')';
 end;
 
 constructor TGocciaFFILibraryGuard.Create(const APath: string);
@@ -82,7 +94,8 @@ begin
   FOwnerAttached := True;
   FHandle := LoadLibrary(ALoadPath);
   if FHandle = NilHandle then
-    raise Exception.Create('Failed to load library: ' + ShownLibraryPath(APath));
+    raise Exception.Create('Failed to load library: ' +
+      ShownLibraryPath(APath) + ShownLoadError(ALoadPath));
 end;
 
 destructor TGocciaFFILibraryGuard.Destroy;

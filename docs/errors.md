@@ -5,9 +5,9 @@
 ## Executive Summary
 
 - **Error types** -- `Error`, `TypeError`, `ReferenceError`, `RangeError`, `SyntaxError`, `URIError`, `AggregateError`, `SuppressedError`, plus the uncatchable resource ceilings `TimeoutError` (`--timeout`), `InstructionLimitError` (`--max-instructions`) and `MemoryLimitError` (`--max-memory`)
-- **`--max-memory` refuses at the next safe point** -- a full collection that leaves more live than the limit makes the next back edge or call throw a **catchable** `RangeError`, so a script can drop what it holds and go on; eight refusals in a row that free nothing end the run with the **uncatchable** `MemoryLimitError`. An explicit reservation that does not fit, such as an `ArrayBuffer`'s bytes, an array's elements or a built string, is a `RangeError` at once and counts toward the eight, unless it alone is larger than the whole limit ([ADR 0185](adr/0185-g2-refuses-memory-at-the-next-safe-point.md), [ADR 0202](adr/0202-the-memory-limit-counts-keys-and-shapes-and-refuses-sized-allocations-first.md), [ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md))
+- **`--max-memory` refuses at the next safe point** -- a full collection that leaves more live than the limit makes the next back edge or call throw a **catchable** `RangeError`, so a script can drop what it holds and go on; eight refusals in a row that free nothing end the run with the **uncatchable** `MemoryLimitError`. An explicit reservation that does not fit, such as an `ArrayBuffer`'s bytes, an array's elements or a built string, is a `RangeError` at once and counts toward the eight, unless it alone is larger than the whole limit. So does text that is kept until the run ends: what a script prints in sandbox mode, with `--output=json` or `compact-json`, and a test file's snapshots. Text that is printed as it comes counts for nothing ([ADR 0185](adr/0185-g2-refuses-memory-at-the-next-safe-point.md), [ADR 0202](adr/0202-the-memory-limit-counts-keys-and-shapes-and-refuses-sized-allocations-first.md), [ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md))
 - **Engine-integrity faults** -- Not an error type at all: an access violation, a failed internal assertion or another engine fault is never turned into a JavaScript error; it unwinds past every `catch` to the host, because a script cannot meaningfully continue on top of one, and the application stops with an `Engine fault:` diagnostic and exit code `70`. See [ADR 0109](adr/0109-engine-integrity-faults-are-uncatchable.md) and [ADR 0201](adr/0201-every-application-stops-on-an-engine-fault.md)
-- **Parser and early syntax errors** -- Displayed with source context, a caret at the error's position (some errors report the start of the declaration or function they are in rather than the offending name, such as a duplicate `export default`, which reports its `export` keyword), and optional suggestion text (e.g., "Use 'let' or 'const' instead")
+- **Parser and early syntax errors** -- Displayed with source context, a caret at the error's position (a repeated name is reported where it repeats; a few errors report the start of the declaration they are in, such as a duplicate `export default`, which reports its `export` keyword), and optional suggestion text (e.g., "Use 'let' or 'const' instead")
 - **Runtime errors** -- Carry `name`, `message`, `stack`, and optional `cause`; catchable with `try`/`catch`/`finally`. A promise left rejected with no handler is reported as an uncaught error and fails the run
 - **Sandbox filesystem errors** -- Use real `Error` objects with Node-shaped `code`, `errno`, `path`, `syscall`, and optional `dest` metadata
 - **Module loading errors** -- Script-visible failures name only the specifier as written; the expanded host path reaches hosts through the typed exception and human-readable CLI output, never through `error.message` (the JSON envelope's `error.fileName` remains a host-side path, as it is for every error type)
@@ -30,7 +30,7 @@ GocciaScript supports the standard ECMAScript error constructors plus the resour
 | [`SuppressedError`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/SuppressedError) | Disposal error during explicit resource management (`using`/`await using`); wraps both the new and suppressed error | [SuppressedError](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/SuppressedError) |
 | `TimeoutError` | The run exceeded the `--timeout` limit, while it compiled or while it ran (CLI only; not a JS-visible constructor) | -- |
 | `InstructionLimitError` | Execution exceeded the `--max-instructions` budget (CLI only; not a JS-visible constructor) | -- |
-| `MemoryLimitError` | Eight `--max-memory` refusals in a row freed nothing: the live heap still exceeds the limit (`Live heap of N bytes exceeds ...`), or a reservation still does not fit under it (`An allocation of N bytes does not fit under ...`). Each refusal before it is a catchable `RangeError` (CLI only; not a JS-visible constructor) | -- |
+| `MemoryLimitError` | Eight `--max-memory` refusals in a row freed nothing, or one refused the host's parse of a data file before the entry ([Virtual Modules § Limits](virtual-modules.md#limits)): the live heap still exceeds the limit (`Live heap of N bytes exceeds ...`), or a reservation still does not fit under it (`An allocation of N bytes does not fit under ...`). Each refusal before it is a catchable `RangeError` (CLI only; not a JS-visible constructor) | -- |
 
 The last three are resource ceilings rather than in-language errors. Script
 `try`/`catch` cannot observe them: they unwind past
@@ -45,7 +45,15 @@ string, throws its `RangeError` at once, with the same suggestion, and counts
 toward those eight refusals, so a script that keeps the heap full and keeps
 asking ends too, with `An allocation of N bytes does not fit under the memory
 limit of M bytes`. A single request larger than the whole limit never counts:
-a script can keep asking for one and go on.
+a script can keep asking for one and go on. The count starts again when the
+script lets go of something it held; [the row of
+refusals](garbage-collector.md#the-row-of-refusals) says what is enough, and
+which scripts run on until a time or instruction limit ends them.
+
+The same limits bound what a file's engine parses or evaluates before its
+entry, such as a manifest or a globals module, and a limit spent there is
+reported with the same type and text at the file that spent it
+([Virtual Modules § Limits](virtual-modules.md#limits)).
 
 Another thread stops a run through the handle `TGocciaEngine.CaptureAbortHandle`
 returns ([Aborting a Run from Another Thread](embedding.md#aborting-a-run-from-another-thread)):
@@ -106,9 +114,11 @@ SyntaxError: Expected ";" after variable declaration
    4 | console.log(z);
 ```
 
-Some errors report the start of the declaration or function they are in rather than the offending name: a duplicate `export default` reports its `export` keyword, and a duplicate parameter the start of its function.
+A duplicate parameter or declared name reports the name where it repeats, the later of the two; a class or function declaration that repeats a name reports the start of that declaration, and a duplicate `export default` its `export` keyword. An enum member whose value is not a Number, String, Symbol or BigInt is reported at the start of its initializer.
 
 An error at a token that spans lines is reported where the token starts, not on the line it ends on. A string with a line continuation or an unescaped U+2028 or U+2029 starts at its opening quote. A template literal with a line break starts at its opening backtick, and the part of it after a `${…}` at the character after that substitution's `}`.
+
+U+2028 and U+2029 end a line wherever they stand, as LF, CR and CR LF do, for an error's position, the line shown under it, the lines `--coverage` prints and the lines a `--multifile` input is split at alike.
 
 A message that quotes a character of the source names the whole character, whatever its length: `new Function("const a = 1 \u{1F600}")` throws `SyntaxError: Unexpected character: 😀`, the whole of U+1F600 rather than the first of the two UTF-16 code units it takes, as it names `©` or `☃`. So do the message for a regular expression's refused modifier flag, `JSON5: invalid character` from `goccia:json5` and a `.json5` or `.jsonc` import, and the JSON parser's `Unexpected character`, `Invalid escape character` and `Invalid hex digit in unicode escape` for every JSON file the engine reads itself, such as `goccia.json`, `package.json`, an import map or `goccia.lock.json` (a `.json` import and `JSON.parse` quote no character). A sandbox shell message that names one character of a command does the same: `$("sort -😀")` fails with `sort: unknown option -😀`, as `unknown option -` does from every command that reads its flags one letter at a time, and as `sed`'s `unknown s flag` and `unsupported sed command` do. An unpaired surrogate, which a printed message cannot carry (it reaches the reader as U+FFFD, see [Runtime Error Display](#runtime-error-display)), is named by its code point: `Unexpected character: U+D83D`. The regular expression a message quotes in full is left as written, as is a whole argument a shell message quotes, such as `head`'s, `tail`'s, `cut`'s, `xargs`'s or `tree`'s `unknown option`; an unpaired surrogate in either still prints as U+FFFD. A JSX error names a non-ASCII character by its code point in hex, so the message stays ASCII: `JSX: Unsupported attribute syntax at "\x1f600"`.
 
@@ -177,9 +187,19 @@ Before that, such a promise fires a cancelable `unhandledrejection` event at the
 
 ### Timer callbacks
 
-A timer callback that throws is an uncaught error, as a throwing `queueMicrotask` callback is, and as Node treats an exception that reaches its event loop. It is never delivered to a frame that was awaiting, so no `try` in the script catches it. The run fails with it, located where it was thrown, and the work still pending goes with the run, so no later timer fires. `GocciaRunner`, which has no timer globals but runs `AbortSignal.timeout`'s abort on the timer queue, prints it in the format above and exits 1; with `--output=json` it is the envelope's `error`. The REPL reports it as it reports a line that throws and keeps the session. An embedder's `Run` returns it as the run's error. Under the [test runner](testing-api.md#without-fake-timers) it fails the test that scheduled the timer instead, or the file when it runs after the file's report, when no test is left. [ADR 0214](adr/0214-a-timer-callbacks-exception-outside-a-test-runner-fails-the-run.md) records the decision.
+A timer callback that throws is an uncaught error, as a throwing `queueMicrotask` callback is, and as Node treats an exception that reaches its event loop. It is never delivered to a frame that was awaiting, so no `try` in the script catches it. The run fails with it, located where it was thrown, and the work still pending goes with the run, so no later timer fires. `GocciaRunner`, which has timer globals only with [`--virtual-timers`](virtual-timers.md) but always runs `AbortSignal.timeout`'s abort on the timer queue, prints it in the format above and exits 1; with `--output=json` it is the envelope's `error`. The REPL reports it as it reports a line that throws and keeps the session. An embedder's `Run` returns it as the run's error. Under the [test runner](testing-api.md#without-fake-timers) it fails the test or hook that scheduled the timer instead, or the file when the timer was scheduled while the file loaded, outlived its `beforeAll` hook or runs after the report. [ADR 0214](adr/0214-a-timer-callbacks-exception-outside-a-test-runner-fails-the-run.md) records the decision.
 
 Before it becomes the run's uncaught error, such an exception, like an event listener's and `reportError`'s, is reported to the global object's `error` event, and an `error` listener that calls `preventDefault()` handles it: the run goes on ([The global object's error event](built-ins-fetch.md#the-global-objects-error-event), [ADR 0260](adr/0260-global-object-is-an-eventtarget-and-reports-exceptions.md)). `GocciaScriptLoaderBare` has no global events, so there it is uncaught at once.
+
+### The timer limit
+
+No time passes between the virtual timers of a run (a host that [runs the engine in steps](running-in-steps.md) has real ones, without this limit), so timers that keep starting timers would never let a run end. A run may therefore fire 10,000 of the timers started, or repeated by an interval, since its first timer fired. When another one is due, the run fails with an uncaught error, and the work still pending goes with it:
+
+```text
+Error: Timer limit reached: 10000 timers started or repeated since the run's first timer fired have run, and another is due. No real time passes between timers, so timers that keep starting timers would never let the run end
+```
+
+The timers that already waited when the first one fired cost nothing, however many there are. Each run on an engine has the whole budget, so a REPL's next line and an embedder's next `Run` do. A file's benchmarks count as one run. Clear an interval, or end a chain, once its work is done: with [`--virtual-timers`](virtual-timers.md) an interval keeps the run going, so one that is never cleared ends it here. [Without fake timers](testing-api.md#without-fake-timers) says what the limit means for a test, and [ADR 0347](adr/0347-a-run-fires-at-most-10-000-of-the-virtual-timers-started-since-its-first.md) records the decision.
 
 ## Error Properties
 
@@ -231,13 +251,14 @@ than claiming that the sandbox performed an operating-system call.
 | Virtual filesystem failure | `code` | Message description |
 |----------------------------|--------|---------------------|
 | Invalid path | `EINVAL` | `invalid argument` |
+| New name or path over its [longest length](built-ins.md#sandbox-modules) | `ENAMETOOLONG` | `name too long` |
 | Path not found | `ENOENT` | `no such file or directory` |
 | Path already exists | `EEXIST` | `file already exists` |
 | Path component is not a directory | `ENOTDIR` | `not a directory` |
 | File operation targets a directory | `EISDIR` | `illegal operation on a directory` |
 | Directory is not empty | `ENOTEMPTY` | `directory not empty` |
 | File or directory is busy | `EBUSY` | `resource busy or locked` |
-| Sandbox byte quota exceeded | `ENOSPC` | `no space left on device` |
+| Sandbox quota of bytes, or of files and directories, exceeded. The write changes nothing, but a redirection of the shell's (`>`, `>>`) has opened its file before | `ENOSPC` | `no space left on device` |
 | Write to a path the embedder marked read-only ([ADR 0144](adr/0144-read-only-paths-are-enforced-by-the-virtual-filesystem.md)) | `EROFS` | `read-only file system` |
 | Unexpected unclassified filesystem failure (internal fallback) | `EIO` | `i/o error` |
 
@@ -284,6 +305,12 @@ path, not resolution alone:
 A cached module that changed on disk is reloaded through the request that
 reached it, so a reload that fails names that request's specifier too.
 
+A data file the host loads for a script, given to `--globals` or `--modules` or
+named by a config, fails before the entry runs and ends that entry's run, so no
+script sees its message. The message names the file by its path:
+`Failed to parse the globals file "config.toml": <parse detail>`, and for a
+manifest `Failed to parse the module manifest "/work/modules.json": …`.
+
 See [ADR 0108 — Specifier-only module resolution errors](adr/0108-specifier-only-module-resolution-errors.md).
 
 Hosts keep the resolution diagnostic on the **human-readable** output path. The
@@ -299,8 +326,12 @@ RuntimeError: Module not found: "./missing.js"
   Resolved to: /home/user/project/missing.js
 ```
 
-The `-->` line names the importing file, as its path was passed on the command
-line, at the import declaration that asked for the module.
+The `-->` line names the importing file at the import declaration that asked
+for the module, as its other errors name it: the entry, here a Script, by the
+name it was run under, which a host may make absolute, a bytecode Script by its
+bytecode file's path with its source's extension, and an imported module by its
+real path
+([ADR 0217](adr/0217-stack-traces-and-diagnostics-name-a-module-by-its-real-path.md)).
 
 A failed `import()` that nothing catches is located at the `import()` call, with
 a code frame:
@@ -357,7 +388,8 @@ different failure carrying no `code` — with the default resolver, which resolv
 against the host filesystem, `import "./dep.js"` where `dep.js` does not exist
 fails there. `import()` rejects with a plain `Error` reading
 `Module not found: "./dep.js"`, and a static import fails the run with it:
-`TGocciaRunResult.ErrorResolvedPath` gives the host the path the resolution tried.
+`TGocciaRunResult.ErrorResolvedPath` gives the host the path the resolution tried,
+or the address for a relative import in a virtual module.
 Resolution messages name only the specifier as written (see above), matching
 the refusal below.
 
@@ -404,6 +436,7 @@ provider.
 
 ### Stack Traces
 
+<!-- search: line number and column of an error, where an error happened -->
 The `stack` property contains a V8-style formatted string with the error header followed by `at` frames. Each frame shows the function name (or `<anonymous>`), the file path, and the line and column number. Frames are listed from innermost (most recent) to outermost. A module imported through a symlink is named by its real file, as its `import.meta.url` is; the entry keeps the name it was run under ([ADR 0217](adr/0217-stack-traces-and-diagnostics-name-a-module-by-its-real-path.md)).
 
 ```javascript
@@ -471,7 +504,7 @@ It covers every line a run prints that names a host file:
 
 The code frame is still read from the real file. A name that is not a host file, such as `<stdin>` or a virtual module's address, is shown as it is.
 
-What the program computes for itself is unchanged: `import.meta.url`, `import.meta.resolve()`, and a relative import specifier as the source wrote it, which a `PermissionDenied` message quotes. The report files an operator asks for are unchanged too: the audit log and coverage and profile reports, as is the path stored in a `.gbc` header. So are errors in the configuration itself, which stop the run (an invalid config value, a missing `extends` target or import map, configs whose permissions are not trusted), and commands that are not a script run, such as `--trust` and `--install`. Sandbox mode already shows only virtual paths, so the option changes nothing there ([ADR 0225](adr/0225-hidden-paths-show-files-relative-to-the-config.md), [ADR 0228](adr/0228-hidden-paths-cover-every-line-and-hold-for-the-run.md), [ADR 0229](adr/0229-hidden-paths-resolve-per-file.md)).
+What the program computes for itself is unchanged: `import.meta.url`, `import.meta.resolve()`, and a relative import specifier as the source wrote it, which a `PermissionDenied` message quotes. The report files an operator asks for are unchanged too: the audit log and coverage and profile reports, as is the path stored in a `.gbc` header. So are errors in the configuration itself, which stop the run (an invalid config value, a missing `extends` target or import map, configs whose permissions are not trusted), and commands that are not a script run, such as `--trust` and `--install`. Sandbox mode already shows only virtual paths, so the option changes only one line there: the host file of a `--modules` manifest that spent a limit before the root's entry, which it shows relative to the working directory ([ADR 0225](adr/0225-hidden-paths-show-files-relative-to-the-config.md), [ADR 0228](adr/0228-hidden-paths-cover-every-line-and-hold-for-the-run.md), [ADR 0229](adr/0229-hidden-paths-resolve-per-file.md)).
 
 ## Error.cause
 

@@ -6,9 +6,10 @@ uses
   Classes,
   SysUtils,
 
-  FileUtils,
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
 
+  Goccia.FileUtils,
   Goccia.ModuleResolver,
   Goccia.Modules.ContentProvider,
   Goccia.TestSetup;
@@ -36,11 +37,14 @@ type
     procedure TestApplyAliasesLeavesUnmatchedSpecifierUnchanged;
     procedure TestApplyAliasesUsesLongestPrefixAlias;
     procedure TestApplyAliasesMatchesNormalizedRelativeSpecifier;
+    procedure TestApplyAliasesMapsWhatIsBelowAFolderPath;
     procedure TestResolveFailureForRelativeSpecifierHidesHostPath;
     procedure TestResolveFailureForAliasHidesHostPath;
     procedure TestResolveRefusesSpecifierWithEmbeddedNulBeforeProbe;
     procedure TestResolveRefusesPackageTargetWithEmbeddedNul;
     procedure TestFileSystemContentRefusesPathWithEmbeddedNul;
+    procedure TestResolveRefusesSpecifierWithUnpairedSurrogateBeforeProbe;
+    procedure TestAliasTargetIsNamedWithoutProbing;
   public
     procedure SetupTests; override;
   end;
@@ -65,6 +69,7 @@ begin
   Test('ApplyAliases leaves unmatched specifier unchanged', TestApplyAliasesLeavesUnmatchedSpecifierUnchanged);
   Test('ApplyAliases uses longest prefix alias', TestApplyAliasesUsesLongestPrefixAlias);
   Test('ApplyAliases matches normalized relative specifier', TestApplyAliasesMatchesNormalizedRelativeSpecifier);
+  Test('ApplyAliases maps what is below a folder''s host path', TestApplyAliasesMapsWhatIsBelowAFolderPath);
   Test('Resolve failure for relative specifier hides the host path', TestResolveFailureForRelativeSpecifierHidesHostPath);
   Test('Resolve failure for alias hides the host path', TestResolveFailureForAliasHidesHostPath);
   Test('Resolve refuses a specifier or alias target with an embedded NUL before probing',
@@ -73,6 +78,9 @@ begin
     TestResolveRefusesPackageTargetWithEmbeddedNul);
   Test('File system module content refuses a path with an embedded NUL',
     TestFileSystemContentRefusesPathWithEmbeddedNul);
+  Test('Resolve refuses a specifier or alias target with an unpaired surrogate before probing',
+    TestResolveRefusesSpecifierWithUnpairedSurrogateBeforeProbe);
+  Test('TryAliasTarget names the mapped path without probing it', TestAliasTargetIsNamedWithoutProbing);
 end;
 
 procedure TModuleResolverTests.RecordProbe(const ACandidatePath: string);
@@ -187,6 +195,30 @@ begin
     Expect<string>(Resolver.ExposedApplyAliases('../shared/math.js',
       ImportingFilePath)).ToBe(ProjectDirectory + 'vendor' + PathDelim +
       'math.js');
+  finally
+    Resolver.Free;
+  end;
+end;
+
+{ LoadImportMap stores the key "./shared/" so, with the host's delimiter at the
+  end: on Windows a backslash (#3852). }
+procedure TModuleResolverTests.TestApplyAliasesMapsWhatIsBelowAFolderPath;
+var
+  ImportingFilePath, ProjectDirectory: string;
+  Resolver: TTestModuleResolver;
+begin
+  Resolver := CreateResolver;
+  try
+    ProjectDirectory := IncludeTrailingPathDelimiter(GetCurrentDir);
+    ImportingFilePath := ProjectDirectory + 'main.js';
+    Resolver.AddAlias(ProjectDirectory + 'shared' + PathDelim,
+      ProjectDirectory + 'vendor' + PathDelim);
+
+    Expect<string>(Resolver.ExposedApplyAliases('./shared/deep/math.js',
+      ImportingFilePath)).ToBe(ProjectDirectory + 'vendor' + PathDelim +
+      'deep' + PathDelim + 'math.js');
+    Expect<string>(Resolver.ExposedApplyAliases('./shared.js',
+      ImportingFilePath)).ToBe('./shared.js');
   finally
     Resolver.Free;
   end;
@@ -351,6 +383,66 @@ begin
   end;
 end;
 
+procedure TModuleResolverTests.TestResolveRefusesSpecifierWithUnpairedSurrogateBeforeProbe;
+const
+  REPLACEMENT = Char($FFFD);
+  SPECIFIERS: array[0..3] of string = ('./present.js' + Char($D800),
+    './pre' + Char($DC00) + 'sent.js', Char($DBFF) + './present.js',
+    './present.js' + Char($DC00) + Char($D800));
+var
+  EntryPath, TempDir: string;
+  Raised: Boolean;
+  Resolver: TTestModuleResolver;
+  I: Integer;
+
+  procedure ExpectRefused(const ASpecifier: string);
+  begin
+    FProbeCalled := False;
+    Raised := False;
+    try
+      Resolver.Resolve(ASpecifier, EntryPath);
+    except
+      on E: EModuleNotFound do
+        Raised := True;
+    end;
+    Expect<Boolean>(Raised).ToBe(True);
+    Expect<Boolean>(FProbeCalled).ToBe(False);
+  end;
+
+begin
+  TempDir := CreateUniqueTempDir('goccia_resolver_surrogate_');
+  try
+    { the files a conversion that dropped the surrogate, or put U+FFFD in
+      its place, would reach }
+    WriteUTF8FileText(TempDir + PathDelim + 'present.js', 'export const x = 1;');
+    WriteUTF8FileText(TempDir + PathDelim + 'present.js' + REPLACEMENT,
+      'export const x = 2;');
+    WriteUTF8FileText(TempDir + PathDelim + 'pre' + REPLACEMENT + 'sent.js',
+      'export const x = 3;');
+    EntryPath := TempDir + PathDelim + 'entry.js';
+    Resolver := TTestModuleResolver.Create(TempDir);
+    try
+      Resolver.ProbeGuard := RecordProbe;
+      Resolver.AddAlias('bad-alias', './present.js' + Char($D800));
+      for I := 0 to High(SPECIFIERS) do
+        ExpectRefused(SPECIFIERS[I]);
+      ExpectRefused('bad-alias');
+      { a surrogate pair is a character: the specifier is probed }
+      FProbeCalled := False;
+      try
+        Resolver.Resolve('./present-' + Char($D83D) + Char($DE00) + '.js', EntryPath);
+      except
+        on E: EModuleNotFound do;
+      end;
+      Expect<Boolean>(FProbeCalled).ToBe(True);
+    finally
+      Resolver.Free;
+    end;
+  finally
+    RemoveTempTree(TempDir);
+  end;
+end;
+
 procedure TModuleResolverTests.TestResolveRefusesPackageTargetWithEmbeddedNul;
 var
   EntryPath, FailureMessage, ModulesDirectory, TempDir: string;
@@ -472,6 +564,33 @@ begin
   finally
     Provider.Free;
     RemoveTempTree(TempDir);
+  end;
+end;
+
+procedure TModuleResolverTests.TestAliasTargetIsNamedWithoutProbing;
+var
+  External: Boolean;
+  Resolver: TTestModuleResolver;
+  Target: string;
+begin
+  Resolver := CreateResolver;
+  try
+    Resolver.AddAlias(MISSING_ALIAS_PREFIX, MISSING_ALIAS_REPLACEMENT);
+    FProbeCalled := False;
+    Resolver.ProbeGuard := RecordProbe;
+
+    Expect<Boolean>(Resolver.TryAliasTarget(MISSING_ALIAS_SPECIFIER, '',
+      Target, External)).ToBe(True);
+    Expect<string>(Target).ToBe(Resolver.BaseDirectory +
+      MISSING_ALIAS_REPLACEMENT + 'definitely-missing-probe.js');
+    Expect<Boolean>(External).ToBe(False);
+
+    Expect<Boolean>(Resolver.TryAliasTarget(MISSING_RELATIVE_SPECIFIER, '',
+      Target, External)).ToBe(False);
+    Expect<string>(Target).ToBe('');
+    Expect<Boolean>(FProbeCalled).ToBe(False);
+  finally
+    Resolver.Free;
   end;
 end;
 

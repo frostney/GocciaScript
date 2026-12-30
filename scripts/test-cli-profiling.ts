@@ -5,6 +5,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { BENCHRUNNER, BUNDLER, RUNNER } from "./test-cli/binaries";
+import { expectGrowsLinearly, GROWTH_FACTOR, GROWTH_ROUNDS } from "./test-cli/growth";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { spawnSync } from "./test-cli/spawn";
 
@@ -100,7 +101,8 @@ const COMPILE_COUNTERS = [
   "localListScans", "parameterNameProbes", "bindingNameLookups",
   "bindingNameProbes", "directEvalRecordProbes", "typeArgumentProbeTokens",
   "arrowProbeTokens", "parameterInitializerVisits", "parameterInitializerSourceChecks",
-  "moduleNameLookups", "moduleNameProbes",
+  "moduleNameLookups", "moduleNameProbes", "moduleRecordLookups", "moduleRecordProbes",
+  "moduleRequestLookups", "moduleRequestProbes",
 ];
 
 /** --profile=compile: one record per source function and file, parse and
@@ -267,21 +269,38 @@ export function verifyCompileCounterGrowth(): void {
         ].join("\n"),
       };
     };
+    // A program of n modules, one importing each of the others, counts the
+    // searches for a module record and among one module's requests. Only
+    // those counters are taken from its run, so its other work leaves the
+    // shapes above as the other counters' measure.
+    const recordShapes = (n: number): Record<string, string> => {
+      const range = Array.from({ length: n }, (_, i) => i);
+      return {
+        ...Object.fromEntries(range.map((i) => [`module-leaf-${n}-${i}.mjs`, `export const l = ${i};`])),
+        [`module-records-${n}.mjs`]: [
+          ...range.map((i) => `import { l as l${i} } from "./module-leaf-${n}-${i}.mjs";`),
+          `console.log(l${n - 1});`,
+        ].join("\n"),
+      };
+    };
+    const recordCounters = ["moduleRecordLookups", "moduleRecordProbes", "moduleRequestLookups", "moduleRequestProbes"];
     const totals: Record<string, number>[] = [];
     // Every size keeps more than 64 locals in a scope, past the point where
     // lookups switch from a scan to a hashed index.
     for (const n of [80, 160, 320]) {
       writeFileSync(join(tmp, `shapes-${n}.js`), shapes(n));
-      for (const [name, text] of Object.entries(moduleShapes(n))) writeFileSync(join(tmp, name), text);
+      for (const [name, text] of Object.entries({ ...moduleShapes(n), ...recordShapes(n) }))
+        writeFileSync(join(tmp, name), text);
       const total: Record<string, number> = {};
-      for (const base of [`shapes-${n}.js`, `module-shapes-${n}.mjs`]) {
+      for (const base of [`shapes-${n}.js`, `module-shapes-${n}.mjs`, `module-records-${n}.mjs`]) {
         const output = join(tmp, `${base}.json`);
         const proc = spawnSync([resolve(RUNNER), join(tmp, base), "--profile=compile", `--profile-output=${output}`],
           { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
         if (proc.exitCode !== 0)
           throw new Error(`counter shapes (${base}) exited ${proc.exitCode}: ${proc.stderr.toString()}`);
         const counters: Record<string, number> = JSON.parse(readFileSync(output, "utf-8")).compile.counters;
-        for (const counter of COMPILE_COUNTERS) total[counter] = (total[counter] ?? 0) + counters[counter];
+        const taken = base.startsWith("module-records-") ? recordCounters : COMPILE_COUNTERS;
+        for (const counter of taken) total[counter] = (total[counter] ?? 0) + counters[counter];
       }
       totals.push(total);
     }
@@ -318,11 +337,11 @@ export function verifyCompileCounterGrowth(): void {
  * and returns the counters of its compile profile. `what` names the source in
  * the error for a run that fails. */
 function compileCounters(tmp: string, base: string, extension: string, text: string,
-  what: string): Record<string, number> {
+  what: string, flags: string[] = []): Record<string, number> {
   const source = join(tmp, `${base}.${extension}`);
   const output = join(tmp, `${base}.json`);
   writeFileSync(source, text);
-  const proc = spawnSync([resolve(RUNNER), source, "--profile=compile", `--profile-output=${output}`],
+  const proc = spawnSync([resolve(RUNNER), source, ...flags, "--profile=compile", `--profile-output=${output}`],
     { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
   if (proc.exitCode !== 0)
     throw new Error(`${what} exited ${proc.exitCode}: ${proc.stderr.toString()}`);
@@ -331,21 +350,22 @@ function compileCounters(tmp: string, base: string, extension: string, text: str
 
 /** A chain of `<` that opens no type argument list costs probe tokens in
  * proportion to its length, whatever ends it (#2673). Every `<` in the chain
- * is probed. A probe that fails records where it failed, so the probes from
- * the later `<` stop at the next of them instead of scanning to the end
- * again. Each chain is compiled at two lengths, the second twice the first:
- * linear work doubles the count and quadratic work quadruples it.
+ * is probed. A probe remembers what each `<` it passes opens, so a later
+ * probe from one of them that opens no list reads nothing again. Each chain
+ * is compiled at two lengths, the second twice the first: linear work doubles
+ * the count and quadratic work quadruples it.
  *
  * A chain with a closing part nests: every `<` has a `>` and an argument
- * list, and only the innermost is a type argument list. What turns each
- * outer one away sits after the `,` behind the list it encloses, at its own
- * top level: a `?` with no `extends`, or a `-` that is no number's sign. */
+ * list, and only the innermost is a type argument list. Each outer one holds
+ * the construction or call around the next, which is no type. Without a `>`
+ * the brackets hold the next `<`. */
 export function verifyTypeArgumentProbeBound(): void {
   const tmp = mkdtemp("goccia-type-argument-probes-");
   try {
-    // The file extension, one link of the chain, what ends the chain, and
-    // what closes each link.
-    const chains: [string, string, string, string?][] = [
+    // The file extension, one link of the chain, what ends the chain, what
+    // closes each link, and the shorter length, which is less for links that
+    // nest in the parser and so count towards its nesting limit.
+    const chains: [string, string, string, string?, number?][] = [
       ["js", "new A < ", "0"],
       ["js", "new A < ", "b + 1"],
       ["js", "new A < ", "b ? 1 : 2"],
@@ -366,14 +386,113 @@ export function verifyTypeArgumentProbeBound(): void {
       ["js", "new A < ", "1", " > (0), y - 1"],
       ["ts", "new A < ", "1", " > (0), y ? 1 : 2"],
       ["ts", "a < ", "1", " > (0), y ? 1 : 2"],
+      ["js", "new A < (", "b", ")", 250],
+      ["ts", "a < (", "b - 1", ")", 250],
+      ["ts", "a < { x: [", "b - 1", "] }", 250],
     ];
-    for (const [extension, link, tail, closing = ""] of chains) {
-      const [short, long] = [1000, 2000].map((length) =>
+    for (const [extension, link, tail, closing = "", shorter = 1000] of chains) {
+      const [short, long] = [shorter, shorter * 2].map((length) =>
         compileCounters(tmp, `chain-${length}`, extension,
           `const chain = () => (${link.repeat(length)}${tail}${closing.repeat(length)});\n`,
           `a chain of "${link}" ending in "${tail}${closing}" (.${extension})`).typeArgumentProbeTokens);
       if (!(short > 0) || long > short * 2.5)
-        throw new Error(`a chain of "${link}" ending in "${tail}${closing}" (.${extension}) must cost probe tokens in proportion to its length: ${short} at 1000 links, ${long} at 2000`);
+        throw new Error(`a chain of "${link}" ending in "${tail}${closing}" (.${extension}) must cost probe tokens in proportion to its length: ${short} at ${shorter} links, ${long} at ${shorter * 2}`);
+    }
+
+    // A computed key of a destructured parameter is an expression, which can
+    // hold another list with such a key, and the '(' before the pattern may
+    // open a type instead (ADR 0368). Neither may read each level twice, which
+    // would double the cost with every level. A list that holds no types drops
+    // the tokens it read, so comparisons nested in keys may cost the square of
+    // their depth: four times as much at twice the depth. A key counts as arrow
+    // probe tokens, so the two counters are taken together.
+    const nests: [string, (n: number) => string, number?][] = [
+      ["keys in the lists of keys", (n) => `${"f<({ [".repeat(n)}a + b${"]: c }: T) => void>(1)".repeat(n)}`],
+      ["keys in the lists of keys in a conditional", (n) => `${"f<({ [a ? (b) : ".repeat(n)}a + b${"]: c }: T) => void>(1)".repeat(n)}`],
+      ["comparisons with objects whose keys compare", (n) => `${"a < ({ [".repeat(n)}a + b${"]: c }, 1) > (1)".repeat(n)}`, 4.5],
+      ["mapped types in parentheses", (n) => `f<${"({ [K in T]: ".repeat(n)}U${" })".repeat(n)}>(1)`],
+      ["patterns in patterns", (n) => `f<(${"{ [a + b]: ".repeat(n)}c${" }".repeat(n)}: T) => void>(1)`],
+    ];
+    for (const [what, text, growth = 2.5] of nests) {
+      const [short, long] = [40, 80].map((n) => {
+        const counters = compileCounters(tmp, `nest-${n}`, "ts",
+          `const nest = () => ${text(n)};\n`, `${what}, ${n} deep (.ts)`);
+        return counters.typeArgumentProbeTokens + counters.arrowProbeTokens;
+      });
+      if (!(short > 0) || long > short * growth)
+        throw new Error(`${what} (.ts) must cost at most ${growth} times the probe tokens at twice the depth: ${short} at 40 levels, ${long} at 80`);
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
+/** The bound verifyCollidingModuleNamesStayLinear holds an import of eight times the names to, against eight
+ * imports of the smaller size. On Linux x86-64 this engine gave 1.34 and 1.42 for the DJB2-built names from source
+ * and from .gbc and 1.72 for the FNV-built ones from .gbc; the unseeded hashes before #3661 gave 6.81, 7.54 and
+ * 5.47. */
+const COLLIDING_NAMES_BOUND = 3;
+
+/** Names built to collide under a fixed hash load in time that grows with their count (#3661): each table that
+ * holds a program's or a file's names hashes them with a seed the process chooses when it starts. Two families of
+ * names, each of 2^k strings of k two-character blocks: "Ab" and "BA" share a DJB2 hash, and "AB" and
+ * "\u8041\u8042" share the low 16 bits of an unseeded FNV-1a hash, which a table of up to 65,536 slots indexes by.
+ * The work growth.ts times is an import of a module that exports one binding under each of n names, and a count of
+ * its namespace's keys; each run imports a copy of its own, all written before the clock starts. The bytecode pass
+ * imports the .gbc files by name, so it reads bytecode, not source. A table that keeps every name in one probe run
+ * takes about eight times as long, against the eight smaller imports, for eight times the names. The FNV-built
+ * names are imported from .gbc only: a 16-bit collision keeps them to 32,768, and at that size reading their source
+ * text costs most of an import, so the unseeded hash gave only 2.78 from source against 1.37 here, too close for a
+ * bound. The .gbc import reaches the same atom table. */
+export function verifyCollidingModuleNamesStayLinear(bins: { runner?: string; bundler?: string } = {}): void {
+  const tmp = mkdtemp("goccia-colliding-names-");
+  try {
+    // [blocks of the smaller size, the files imported]: an FNV-built name collides in tables of up to 65,536 slots,
+    // so its larger size, eight times the smaller, stays under that
+    const families: Record<string, [[string, string], number, string[]]> = {
+      djb2: [["Ab", "BA"], 10, [".mjs", ".gbc"]],
+      fnv: [["AB", "\u8041\u8042"], 12, [".gbc"]],
+    };
+    const mods = join(tmp, "mods");
+    mkdirSync(mods);
+    const specs: Record<string, Record<number, string[]>> = {};
+    for (const [family, [[zero, one], k]] of Object.entries(families)) {
+      specs[family] = {};
+      // the warm-up and GROWTH_FACTOR imports a round of the smaller size, one a round of the larger
+      for (const [blocks, copies] of [[k, 1 + GROWTH_ROUNDS * GROWTH_FACTOR], [k + 3, GROWTH_ROUNDS]]) {
+        const names = Array.from({ length: 1 << blocks }, (_, i) =>
+          "x" + Array.from({ length: blocks }, (_, b) => ((i >> b) & 1 ? one : zero)).join(""));
+        const text = `const v = 1;\nexport { ${names.map((n) => `v as ${n}`).join(", ")} };\n`;
+        specs[family][1 << blocks] = Array.from({ length: copies }, (_, copy) => {
+          const file = `${family}-${blocks}-${copy}`;
+          writeFileSync(join(mods, `${file}.mjs`), text);
+          return file;
+        });
+      }
+    }
+    const bundled = spawnSync([resolve(bins.bundler ?? BUNDLER), mods], { stdout: "pipe", stderr: "pipe", timeout: 300_000 });
+    if (bundled.exitCode !== 0)
+      throw new Error(`the colliding-name modules must compile, got exit ${bundled.exitCode}: ` +
+        `${bundled.stderr.toString()}${bundled.stdout.toString()}`);
+    for (const [family, [, k, exts]] of Object.entries(families)) {
+      for (const ext of exts) {
+        const files = Object.fromEntries(Object.entries(specs[family]).map(([size, names]) =>
+          [size, names.map((name) => `./mods/${name}${ext}`)]));
+        expectGrowsLinearly(`importing names built to collide under ${family} from ${ext}`, tmp, {
+          source: `const files = ${JSON.stringify(files)};
+const prepare = (size) => ({ size, files: files[size], next: 0 });
+const work = async (input) => {
+  const ns = await import(input.files[input.next]);
+  input.next = input.next + 1;
+  if (Object.keys(ns).length !== input.size) throw new Error("expected " + input.size + " names");
+};`,
+          unit: "names",
+          run: "import",
+          runs: "imports",
+          args: [`--allow-read=${tmp}`],
+          async: true,
+        }, 1 << k, { bound: COLLIDING_NAMES_BOUND, timeout: 300_000, bin: bins.runner === undefined ? undefined : resolve(bins.runner) });
+      }
     }
   } finally {
     clean(tmp);
@@ -543,6 +662,170 @@ export function verifyModuleNameLookupBound(): void {
     const total: number = profile.counters.moduleNameLookups;
     if (recorded !== want.f + want.g + want.main + want.dep || !(total > recorded))
       throw new Error(`the loader's module-name lookups must be in the totals only: the records hold ${recorded}, the totals ${total}`);
+    // The searches among a module's requests the compiler makes as it adds
+    // one are in that module's `<module>` record, and the loader's, for the
+    // module a request names, in the totals only; the searches for a module
+    // record are all the loader's (#3016).
+    const sumOf = (counter: string, keep: (record: FunctionRecord) => boolean): number =>
+      records.filter(keep).reduce((sum, record) => sum + (record.counters[counter] ?? 0), 0);
+    const requestsIn = {
+      main: sumOf("moduleRequestLookups", (record) => record.name === "<module>" && record.sourceFile.endsWith("main.mjs")),
+      dep: sumOf("moduleRequestLookups", (record) => record.name === "<module>" && record.sourceFile.endsWith("dep.mjs")),
+      functions: sumOf("moduleRequestLookups", (record) => record.name !== "<module>"),
+      all: sumOf("moduleRequestLookups", () => true),
+    };
+    if (!(requestsIn.main > 0) || requestsIn.dep !== 0 || requestsIn.functions !== 0 ||
+      !(profile.counters.moduleRequestLookups > requestsIn.all))
+      throw new Error(`module-request lookups must be in the <module> record of the module that makes the request and the loader's in the totals only: records ${JSON.stringify(requestsIn)}, totals ${profile.counters.moduleRequestLookups}`);
+    const recordLookupsInRecords = sumOf("moduleRecordLookups", () => true);
+    if (recordLookupsInRecords !== 0 || !(profile.counters.moduleRecordLookups > 0))
+      throw new Error(`module-record lookups must be in the totals only: the records hold ${recordLookupsInRecords}, the totals ${profile.counters.moduleRecordLookups}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
+/** A program's modules cost lookups in proportion to their count, and to
+ * the names they import and export (#3016). A loaded module, the module a
+ * request names and the modules a walk of the graph has met were each found
+ * by walking every one before it, so a program of n modules compared n * n
+ * of them, and a namespace read through n `export *` asked each of them for
+ * each of its n names. `moduleRecordProbes` counts the module records
+ * compared, `moduleRequestProbes` the requests and `moduleNameProbes` the
+ * names. Each program is loaded at two sizes, the second twice the first:
+ * linear work doubles each count and a walk quadruples it. Each also prints
+ * what it read, so the tables answer what the walks answered. */
+export function verifyModuleRecordLookupBound(): void {
+  const tmp = mkdtemp("goccia-module-records-");
+  try {
+    type Shape = { what: string; files: (n: number) => Record<string, string>; expected: (n: number) => string };
+    const range = (n: number): number[] => Array.from({ length: n }, (_, i) => i);
+    const leaves = (n: number): Record<string, string> =>
+      Object.fromEntries(range(n).map((i) => [`m/m${i}.mjs`, `export const a${i} = ${i};\n`]));
+    const shapes: Shape[] = [
+      {
+        what: "a tree of n modules, each importing two others",
+        files: (n) => Object.fromEntries(range(n).map((i) => {
+          const kids = [2 * i + 1, 2 * i + 2].filter((k) => k < n);
+          return [i === 0 ? "main.mjs" : `t${i}.mjs`,
+            kids.map((k) => `import "./t${k}.mjs";\n`).join("") + `export const v = ${i};\n` +
+            (i === 0 ? 'console.log("tree ran");\n' : "")];
+        })),
+        expected: () => "tree ran",
+      },
+      {
+        what: "n imports of one name each, in one module",
+        files: (n) => ({
+          ...leaves(n),
+          "main.mjs": range(n).map((i) => `import { a${i} } from "./m/m${i}.mjs";\n`).join("") + `console.log(a${n - 1});\n`,
+        }),
+        expected: (n) => `${n - 1}`,
+      },
+      {
+        what: "one name imported through n export *",
+        files: (n) => ({
+          ...leaves(n),
+          "stars.mjs": range(n).map((i) => `export * from "./m/m${i}.mjs";\n`).join(""),
+          "main.mjs": `import { a${n - 1} } from "./stars.mjs";\nconsole.log(a${n - 1});\n`,
+        }),
+        expected: (n) => `${n - 1}`,
+      },
+      {
+        // a barrel: each of n names linked through the n export * of one module, and re-exported by name through it
+        what: "n names imported and re-exported through n export *",
+        files: (n) => ({
+          ...leaves(n),
+          "stars.mjs": range(n).map((i) => `export * from "./m/m${i}.mjs";\n`).join(""),
+          "again.mjs": `export { ${range(n).map((i) => `a${i} as b${i}`).join(", ")} } from "./stars.mjs";\n`,
+          "main.mjs": `import { ${range(n).map((i) => `a${i}`).join(", ")} } from "./stars.mjs";\n` +
+            `import { b${n - 1} } from "./again.mjs";\nconsole.log(a0 + a${n - 1}, b${n - 1});\n`,
+        }),
+        expected: (n) => `${n - 1} ${n - 1}`,
+      },
+      {
+        // n barrels over one library: a link asks each barrel for one name, which costs a step or two, so it makes no
+        // barrel's table of the library's n names
+        what: "one name imported from each of n modules that export * one module of n names",
+        files: (n) => ({
+          "lib.mjs": range(n).map((i) => `export const a${i} = ${i};\n`).join(""),
+          ...Object.fromEntries(range(n).map((i) => [`m/b${i}.mjs`, `export * from "../lib.mjs";\n`])),
+          "main.mjs": range(n).map((i) => `import { a${i} as x${i} } from "./m/b${i}.mjs";\n`).join("") +
+            `console.log(x0 + x${n - 1});\n`,
+        }),
+        expected: (n) => `${n - 1}`,
+      },
+      {
+        // a barrel of n barrels that each re-export one library: each name costs a step for each barrel, while the
+        // barrel's table would copy the library's n names once for each, so a link of a few names makes no table
+        what: "twenty names imported through n export * that each export * one module of n names",
+        files: (n) => ({
+          "lib.mjs": range(n).map((i) => `export const a${i} = ${i};\n`).join(""),
+          ...Object.fromEntries(range(n).map((i) => [`m/p${i}.mjs`, `export * from "../lib.mjs";\n`])),
+          "index.mjs": range(n).map((i) => `export * from "./m/p${i}.mjs";\n`).join(""),
+          "main.mjs": `import { ${range(20).map((i) => `a${i}`).join(", ")} } from "./index.mjs";\nconsole.log(a0 + a19);\n`,
+        }),
+        expected: () => "19",
+      },
+      {
+        what: "a namespace read through n export *",
+        files: (n) => ({
+          ...leaves(n),
+          "stars.mjs": range(n).map((i) => `export * from "./m/m${i}.mjs";\n`).join(""),
+          "main.mjs": `import * as ns from "./stars.mjs";\nconsole.log(ns.a${n - 1}, Object.keys(ns).length);\n`,
+        }),
+        expected: (n) => `${n - 1} ${n}`,
+      },
+      {
+        what: "a namespace read through a chain of n export *",
+        files: (n) => ({
+          ...Object.fromEntries(range(n).map((i) => [`c${i}.mjs`,
+            `export const c${i} = ${i};\n` + (i + 1 < n ? `export * from "./c${i + 1}.mjs";\n` : "")])),
+          "main.mjs": `import * as ns from "./c0.mjs";\nconsole.log(ns.c${n - 1}, Object.keys(ns).length);\n`,
+        }),
+        expected: (n) => `${n - 1} ${n}`,
+      },
+      {
+        what: "n modules that import one module with top-level await",
+        files: (n) => ({
+          "tla.mjs": "await 0;\nexport const t = 1;\n",
+          ...Object.fromEntries(range(n).map((i) => [`p${i}.mjs`, `import { t } from "./tla.mjs";\nexport const p${i} = t + ${i};\n`])),
+          "main.mjs": range(n).map((i) => `import { p${i} } from "./p${i}.mjs";\n`).join("") + `console.log(p${n - 1});\n`,
+        }),
+        expected: (n) => `${n}`,
+      },
+      {
+        what: "n deferred namespace imports",
+        files: (n) => ({
+          ...leaves(n),
+          "main.mjs": range(n).map((i) => `import defer * as d${i} from "./m/m${i}.mjs";\n`).join("") + `console.log(d${n - 1}.a${n - 1});\n`,
+        }),
+        expected: (n) => `${n - 1}`,
+      },
+    ];
+    const counted = ["moduleRecord", "moduleRequest", "moduleName"];
+    for (const [index, shape] of shapes.entries()) {
+      const [short, long] = [1000, 2000].map((n) => {
+        const dir = join(tmp, `shape-${index}-${n}`);
+        mkdirSync(join(dir, "m"), { recursive: true });
+        for (const [name, text] of Object.entries(shape.files(n))) writeFileSync(join(dir, name), text);
+        const output = join(dir, "profile.json");
+        const proc = spawnSync([resolve(RUNNER), join(dir, "main.mjs"), "--profile=compile", `--profile-output=${output}`],
+          { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+        const first = proc.stdout.toString().split(/\r?\n/)[0];
+        if (proc.exitCode !== 0 || first !== shape.expected(n))
+          throw new Error(`${shape.what} (n = ${n}) must print ${shape.expected(n)}, got exit ${proc.exitCode} and ${JSON.stringify(first)}: ${proc.stderr.toString()}`);
+        return JSON.parse(readFileSync(output, "utf-8")).compile.counters as Record<string, number>;
+      });
+      for (const name of counted) {
+        const [lookups, probes] = [`${name}Lookups`, `${name}Probes`];
+        if (!(short[probes] >= 0) || long[probes] > Math.max(short[probes] * 2.5, 16))
+          throw new Error(`${shape.what} must compare ${name} entries in proportion to its size: ${short[probes]} probes at 1000, ${long[probes]} at 2000`);
+        if (!(short[lookups] >= 0) || long[lookups] > Math.max(short[lookups] * 2.5, 16))
+          throw new Error(`${shape.what} must search ${name} entries in proportion to its size: ${short[lookups]} lookups at 1000, ${long[lookups]} at 2000`);
+      }
+      if (!(short.moduleRecordLookups >= 1000))
+        throw new Error(`${shape.what} must count a record lookup for each of its modules: ${short.moduleRecordLookups} at 1000`);
+    }
   } finally {
     clean(tmp);
   }
@@ -555,7 +838,12 @@ export function verifyModuleNameLookupBound(): void {
  * each of them closes, and the look-ahead at an inner `(` steps over a group
  * recorded there instead of reading it again. Each shape is compiled at two
  * depths, the second twice the first: linear work doubles the count, and
- * reading every nested group again at each level quadruples it. */
+ * reading every nested group again at each level quadruples it. The type
+ * syntax in a return-typed arrow's body inside a conditional is read by the
+ * same look-ahead (#3475), and its shapes are checked for both counters;
+ * only the arrow probe counter bounds those that hold no type argument list.
+ * A nest with a `/` or a template in it costs the square of its depth, since a
+ * look-ahead drops the tokens it read when one depends on the lexical goal. */
 export function verifyArrowProbeBound(): void {
   const tmp = mkdtemp("goccia-arrow-probes-");
   try {
@@ -573,6 +861,8 @@ export function verifyArrowProbeBound(): void {
       ["ts", "(a: number = ", "1", "): number => 1"],
       ["ts", "<T>(a: T = ", "1", ") => 1"],
       ["ts", "c ? (a): T => (", "1", ") : 1"],
+      ["ts", "(a = new Map<string, number>(", "undefined", ")) => a"],
+      ["ts", "(a = c ? (b): T => ", "1", " : 1) => a"],
     ];
     for (const [extension, open, inner, close] of shapes) {
       const [short, long] = [150, 300].map((depth) =>
@@ -581,6 +871,121 @@ export function verifyArrowProbeBound(): void {
           `"${open}${inner}${close}" nested ${depth} deep (.${extension})`).arrowProbeTokens);
       if (!(short > 0) || long > short * 2.5)
         throw new Error(`"${open}${inner}${close}" (.${extension}) must cost arrow probe tokens in proportion to its size: ${short} at 150 levels, ${long} at 300`);
+    }
+
+    // The same with a division after type syntax in brackets, a pattern or a
+    // template (#3643). The first is what a division of a name costs, and the
+    // rest cost no more than the square either: twice the depth, four times
+    // the tokens.
+    const divided: [string, string, string][] = [
+      ["(p = (", "x / 2", ")) => p"],
+      ["(p = (", "new Box<number> / 2", ")) => p"],
+      ["(p = [", "x as Array<number> / 2", "]) => p"],
+      ["(p = `${", "new Box<number> / 2", "}`) => p"],
+      ["({ k = ", "new Box<number> / 2", " }) => k"],
+      ["([k = (", "x as Array<number> / 2", ")]) => k"],
+      ["(p = c ? (", "new Box<number> / 2", ") : 1) => p"],
+      ["(p = (function (q = ", "new Box<number> / 2", ") { return q; })) => p"],
+    ];
+    for (const [open, inner, close] of divided) {
+      const [short, long] = [75, 150].map((depth) =>
+        compileCounters(tmp, `divided-${depth}`, "ts",
+          `const c = 1, x = 3;\nclass Box {}\nconst nest = () => ${open.repeat(depth)}${inner}${close.repeat(depth)};\n`,
+          `"${open}${inner}${close}" nested ${depth} deep (.ts)`, ["--compat-function"]).arrowProbeTokens);
+      if (!(short > 0) || long > short * 4.5)
+        throw new Error(`"${open}${inner}${close}" must cost arrow probe tokens within the square of its depth: ${short} at 75 levels, ${long} at 150`);
+    }
+
+    // The probe reads the type syntax in a return-typed arrow's body as the
+    // parse does (#3475, ADR 0351): its type argument lists count as
+    // type-argument probe tokens, an asserted type and a generic arrow's type
+    // parameters are not counted, as a type annotation is not, and the rest
+    // counts as arrow probe tokens. Each counter stays in proportion to the
+    // size of a chain of such conditionals and of a nest of them, in
+    // arguments and in parameter defaults. A line of comparisons in one body
+    // and a nest in each other's consequents, alone and mixed with what else
+    // a body holds, stay in proportion too: each scan's end is kept, and the
+    // parse reads a body's `<` from the record it leaves (#3553).
+    const prelude = "const c = 0, a = 1, b = 2, x = 3;\nconst f = (v) => v;\nclass Box { constructor(v) {} }\n";
+    const tick = "`";
+    // The file extension, the source at size n, the smaller size, and the
+    // runner's flags.
+    const bodies: [string, string, (n: number) => string, number, string[]?][] = [
+      ["a chain of bodies calling with two type arguments", "ts", (n) => `${"c ? (p): T => f<string, number>(1) : ".repeat(n)}1`, 150],
+      ["a chain of bodies asserting a type with two arguments", "ts", (n) => `${"c ? (p): T => x as Map<string, number> : ".repeat(n)}1`, 150],
+      ["a chain of bodies constructing with two type arguments", "ts", (n) => `${"c ? (p): T => new Box<string, number>(1) : ".repeat(n)}1`, 150],
+      ["a chain of bodies that are generic arrows", "ts", (n) => `${"c ? (p): T => <U,>(y: U): U => y : ".repeat(n)}1`, 150],
+      ["a nest of bodies calling with two type arguments", "ts", (n) => `${"c ? (p): T => f<string, number>(".repeat(n)}1${") : 1".repeat(n)}`, 150],
+      ["a nest of parameter defaults whose bodies assert a type with two arguments", "ts", (n) => `${"(a = c ? (b): T => x as Map<string, number> : ".repeat(n)}1${") => a".repeat(n)}`, 150],
+      // #3553's two shapes.
+      ["a line of comparisons in one body", "ts", (n) => `c ? (p): T => ${"a < ".repeat(n)}b : 1`, 500],
+      ["a nest in each other's consequents", "ts", (n) => `${"c ? (p): T => ".repeat(n)}x${" : 1".repeat(n)}`, 75],
+      // Mixtures: each level of the nest holds something else as well.
+      ["a nest whose levels test comparisons", "ts", (n) => `${"c ? (p): T => a < b < ".repeat(n)}x${" : 1".repeat(n)}`, 75],
+      ["a nest whose levels compare inside nested conditionals", "ts", (n) => `${"c ? (p): T => (a < b ? a < x : b) ? ".repeat(n)}x${" : 1 : 1".repeat(n)}`, 75],
+      ["a nest through class expressions with type parameters", "ts", (n) => `${"c ? (p): T => class<A, B> extends Box { m() { return ".repeat(n)}x${"; } } : 1".repeat(n)}`, 75],
+      ["a nest through templates", "ts", (n) => `${`c ? (p): T => ${tick}\${`.repeat(n)}x${`}${tick} : 1`.repeat(n)}`, 75],
+      ["a nest through regular expressions", "ts", (n) => `${"c ? (p): T => /a:b/.test(".repeat(n)}x${") : 1".repeat(n)}`, 75],
+      ["a nest through generic calls", "ts", (n) => `${"c ? (p): T => f<number>(a < b, ".repeat(n)}x${") : 1".repeat(n)}`, 75],
+      ["a nest through JSX elements", "tsx", (n) => `${"c ? (p): T => <i>{".repeat(n)}x${"}</i> : 1".repeat(n)}`, 75],
+      ["a nest through superclasses in parentheses", "ts", (n) => `${"c ? (p): T => class extends (".repeat(n)}x${") {} : 1".repeat(n)}`, 75],
+      ["a nest through generic classes whose superclasses divide an asserted value", "ts", (n) => `${"c ? (p): T => class<A, B> extends (x as Array<number> / ".repeat(n)}2${") {} : 1".repeat(n)}`, 75],
+      ["a nest through superclasses that are class expressions", "ts", (n) => `${"c ? (p): T => class extends class { m() { return ".repeat(n)}x${"; } } {} : 1".repeat(n)}`, 75],
+      ["a nest through function expressions' parameter defaults", "ts", (n) => `${"c ? (p): T => function (a = ".repeat(n)}x${") {} : 1".repeat(n)}`, 75, ["--compat-function"]],
+      ["a nest through superclasses that are function expressions", "ts", (n) => `${"c ? (p): T => class extends function (a = ".repeat(n)}x${") {} {} : 1".repeat(n)}`, 75, ["--compat-function"]],
+      ["a line of comparisons in a nest of consequents", "ts", (n) => `${"c ? (p): T => ".repeat(n)}${"a < ".repeat(n)}b${" : 1".repeat(n)}`, 75],
+      // A function head with no body, an overload signature in a block, fails
+      // in the probe, which reads its tokens once, whatever nests in them.
+      ["a nest of overload signatures in parameter defaults", "ts", (n) => `c ? (p): T => ${"() => { function g(q = ".repeat(n)}x${"): void; return 1; }".repeat(n)} : 1`, 75, ["--compat-function"]],
+      ["a nest of generic overload signatures with type arguments in their return types", "ts", (n) => `c ? (p): T => ${"() => { function* g<Q>(q = ".repeat(n)}x${"): Map<string, number>; return 1; }".repeat(n)} : 1`, 75, ["--compat-function"]],
+      ["a nest of overload signatures ended by a line break", "ts", (n) => `c ? (p): T => ${"() => {\nfunction g(q = ".repeat(n)}x${"): void\nreturn 1; }".repeat(n)} : 1`, 75, ["--compat-function", "--compat-asi"]],
+      ["a nest of overload signatures in superclass calls", "ts", (n) => `c ? (p): T => ${"class extends (() => { function g(q = ".repeat(n)}x${"): void; return Box; })() {}".repeat(n)} : 1`, 75, ["--compat-function"]],
+      ["a nest of overload signatures in templates", "ts", (n) => `c ? (p): T => ${`${tick}\${(() => { function g(q = `.repeat(n)}x${`): void; return 1; })()}${tick}`.repeat(n)} : 1`, 75, ["--compat-function"]],
+      ["a nest of overload signatures in function expressions' parameter defaults", "ts", (n) => `c ? (p): T => ${"function (a = () => { function g(q = ".repeat(n)}x${"): void; return 1; }) {}".repeat(n)} : 1`, 75, ["--compat-function"]],
+    ];
+    for (const [what, extension, text, size, flags] of bodies) {
+      const [short, long] = [size, size * 2].map((n) =>
+        compileCounters(tmp, `body-${n}`, extension, `${prelude}const nest = ${text(n)};\n`, `${what} at ${n} (.${extension})`, flags));
+      for (const counter of ["arrowProbeTokens", "typeArgumentProbeTokens"]) {
+        if (long[counter] > Math.max(short[counter], 1) * 2.5)
+          throw new Error(`${what} (.${extension}) must cost ${counter} in proportion to its size: ${short[counter]} at ${size}, ${long[counter]} at ${size * 2}`);
+      }
+      if (!(short.arrowProbeTokens > 0))
+        throw new Error(`${what} (.${extension}) must pass the arrow probe: ${short.arrowProbeTokens} arrow probe tokens at ${size}`);
+    }
+
+    // What the parse refuses costs its tokens once too: a function or class
+    // head that cannot be read up to a body, type parameters it cannot read
+    // or that no '(' follows, nested in each other and mixed. Each body is
+    // compiled by the Function constructor, which hands the SyntaxError to
+    // the program, so the run ends and writes its compile profile.
+    const refused: [string, (n: number) => string][] = [
+      ["function heads with no body in parameter defaults", (n) => `${"function (a = ".repeat(n)}x${") 1".repeat(n)}`],
+      ["function heads in parameter defaults whose return types open an object type", (n) => `${"function (a = ".repeat(n)}x${"): T | {".repeat(n)}`],
+      ["function heads with no body in generic functions' type parameters", (n) => `${"function <P = (q = ".repeat(n)}x${") => 1>(z) 1".repeat(n)}`],
+      ["function heads with no body in return types", (n) => `${"function (): T<".repeat(n)}x${"> 1".repeat(n)}`],
+      ["function heads in return types that close the wrong bracket", (n) => `${"function (): T<(".repeat(n)}x${"] 1".repeat(n)}`],
+      ["generic function heads whose type parameters do not close", (n) => `${"function <P = (q = ".repeat(n)}x${") 1".repeat(n)}`],
+      ["class heads with no body in type parameters", (n) => `${"class C<P = ".repeat(n)}x${"> 1".repeat(n)}`],
+      ["class heads with no body whose superclasses take two type arguments and a call", (n) => `${"class extends B<C, D>(".repeat(n)}x${") 1".repeat(n)}`],
+      ["type parameters that no '(' follows", (n) => `${"<P = ".repeat(n)}x${"> 1".repeat(n)}`],
+      ["type parameters whose brackets do not pair", (n) => `${"<P = (q = ".repeat(n)}x${"]".repeat(n)}`],
+      // Mixtures.
+      ["class heads in generic functions' type parameters", (n) => `${"function <P = class C<Q = ".repeat(n)}x${"> 1>(z) 1".repeat(n)}`],
+      ["generic function heads in classes' type parameters", (n) => `${"class C<P = function <Q = ".repeat(n)}x${">(z) 1> 1".repeat(n)}`],
+      ["function heads with no body in superclasses in parentheses", (n) => `${"class extends (function (a = ".repeat(n)}x${") 1) 1".repeat(n)}`],
+      ["function heads with no body in templates", (n) => `${`${tick}\${function (a = `.repeat(n)}x${`) 1}${tick}`.repeat(n)}`],
+    ];
+    for (const [what, text] of refused) {
+      const [short, long] = [100, 200].map((n) => {
+        const body = `const c = 0, x = 3;\nconst v = c ? (p): T => ${text(n)} : 1;\n`;
+        const program = `let name = "none";\ntry { new Function(${JSON.stringify(body)}); } catch (e) { name = e.name; }\n` +
+          `if (name !== "SyntaxError") throw new Error("expected a SyntaxError, got " + name);\n`;
+        return compileCounters(tmp, `refused-${n}`, "js", program, `${what} at ${n}`,
+          ["--compat-function", "--unsafe-function-constructor"]).arrowProbeTokens;
+      });
+      if (!(short > 0) || long > short * 2.5)
+        throw new Error(`${what} must cost arrow probe tokens in proportion to their size: ${short} at 100, ${long} at 200`);
     }
   } finally {
     clean(tmp);
@@ -1021,6 +1426,10 @@ if (import.meta.main) {
   console.log("Arrow probe checks passed (nested arrow parameter groups cost probe tokens in proportion to their size).");
   verifyModuleNameLookupBound();
   console.log("Module name lookup checks passed (a module's names cost lookups in proportion to their count).");
+  verifyCollidingModuleNamesStayLinear();
+  console.log("Colliding module name checks passed (names built to collide under a fixed hash load in linear time).");
+  verifyModuleRecordLookupBound();
+  console.log("Module record lookup checks passed (a program's modules cost lookups in proportion to their count).");
   verifyModuleEntryParsedOnce();
   console.log("Module entry parse-once checks passed (default restricted flags).");
   verifyDirectoryProfiles();

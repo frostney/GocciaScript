@@ -104,13 +104,12 @@ implementation
 uses
   StrUtils,
 
-  StringBuffer,
-
   Goccia.DiagnosticPaths,
   Goccia.Error,
   Goccia.JSON.Utils,
   Goccia.MemoryLimit,
   Goccia.Platform,
+  Goccia.StringBuffer,
   Goccia.Version;
 
 function SerializeNullableInteger(const AValue: Integer): string;

@@ -3,7 +3,7 @@ program GocciaBundler;
   base class and GocciaBundler.dpr's planning), each file compiled by a
   TGocciaEngine on a thread of its own (Goccia.Embed CompileArtifact) into a
   bytecode file (Goccia.Artifact), which GocciaRunner runs as an entry or
-  imports with --prefer-bytecode. `./build.pas bundler` builds it as
+  imports with --prefer-bytecode. `lwpt build bundler` builds it as
   build/GocciaBundler. }
 
 {$I Goccia.inc}
@@ -13,13 +13,13 @@ uses
   Classes,
   SysUtils,
 
-  ConsoleStreams,
-  HostOutputFiles,
-  TextSemantics,
-  ThreadLaunch,
-  TimingUtils,
+  Goccia.ConsoleStreams,
+  Goccia.HostOutputFiles,
+  Goccia.TextSemantics,
+  Goccia.ThreadLaunch,
+  Goccia.TimingUtils,
 
-  CLI.ConfigFile,
+  Goccia.CLI.ConfigFile,
   CLI.Options,
   Goccia.Application,
   Goccia.Capabilities,
@@ -27,6 +27,7 @@ uses
   Goccia.CLI.FileSettings,
   Goccia.CLI.FileEngine,
   Goccia.CLI.Options,
+  Goccia.CLI.OptionTraits,
   Goccia.CLI.Permissions,
   Goccia.CLI.SourceMaps,
   Goccia.CLI.Stdin,
@@ -34,12 +35,13 @@ uses
   Goccia.FileExtensions,
   Goccia.JSX.Transformer,
   Goccia.ScriptLoader.Input,
+  Goccia.SourcePipeline,
   Goccia.Terminal.Colors,
   Goccia.TextFiles,
   Goccia.Embed,
   Goccia.EngineFault,
 
-  FileUtils,
+  Goccia.FileUtils,
   Goccia.ThreadCleanupRegistry;
 
 type
@@ -66,7 +68,8 @@ type
     FPlan: array of TBundlerOutput;
 
     { AHidePaths: --hide-paths as the input's config resolves it }
-    procedure WriteSourceMapIfEnabled(const ASource: TStringList; const AOutput: TBundlerOutput; const AHidePaths: Boolean);
+    procedure WriteSourceMapIfEnabled(const ASource: TStringList; const AOutput: TBundlerOutput; const AHidePaths,
+      AAutomaticSemicolonInsertion: Boolean);
     procedure EmitBytecode(const ASource: TStringList; const AOutput: TBundlerOutput; AQuiet: Boolean);
     function OutputPathIsDirectory: Boolean;
     function DerivedSourceMapPath(const AOutputPath: string): string;
@@ -102,7 +105,7 @@ type
 
 procedure TBundleThread.Execute;
 begin
-  { its standard streams' writes take the process's lock, so no other thread's overlap them (ConsoleStreams) }
+  { its standard streams' writes take the process's lock, so no other thread's overlap them (Goccia.ConsoleStreams) }
   SerializeStandardStreams;
   { a file that would start while another thread reports a fault does not (ADR 0201) }
   StopIfEngineFaultReported;
@@ -167,7 +170,7 @@ end;
 { When a config sets output to a file and source-map derives its default path
   beside it (an empty value from config or a bare --source-map), confine and
   pin the derived .map path against the config that declared output. Directory
-  outputs already cover every derived descendant through HostOutputFiles;
+  outputs already cover every derived descendant through Goccia.HostOutputFiles;
   ValidateOutputPlan also checks planned derived maps in case a directory
   output vanished between config loading and planning. }
 procedure TBundlerApp.ConfineConfigOutputPaths(
@@ -208,7 +211,7 @@ end;
 { --source-map: the JSX transform's map of the file (GocciaBundler's map is its source pipeline's, the same
   transform), at the planned path; nothing for a file the transform leaves alone }
 procedure TBundlerApp.WriteSourceMapIfEnabled(const ASource: TStringList; const AOutput: TBundlerOutput;
-  const AHidePaths: Boolean);
+  const AHidePaths, AAutomaticSemicolonInsertion: Boolean);
 var
   SourceName, Text: string;
   Transformed: TGocciaJSXTransformResult;
@@ -221,7 +224,9 @@ begin
   if (SourceName = STDIN_FILE_NAME) and FOutputPath.Present then
     SourceName := AOutput.OutputPath;
   Text := StringListToSourceText(ASource);
-  Transformed := TGocciaJSXTransformer.Transform(Text, AOutput.InputFile);
+  { read as the compile reads it: semicolons decide what a container's text holds }
+  Transformed := TGocciaJSXTransformer.Transform(Text, AOutput.InputFile, DEFAULT_JSX_FACTORY_NAME,
+    DEFAULT_JSX_FRAGMENT_NAME, False, False, AAutomaticSemicolonInsertion);
   try
     if Assigned(Transformed.SourceMap) then
       Transformed.SourceMap.SetSourceContent(0, Text);
@@ -247,6 +252,7 @@ var
   Stream: TStream;
   SnapshotErr: UnicodeString;
   Hide: Boolean;
+  Settings: TGocciaFileSettings;
 begin
   StartTime := GetNanoseconds;
   { CLI flag > per-file config > root config > default }
@@ -265,11 +271,12 @@ begin
   NoUnsafe := [];
   Engine := TGocciaEngine.Create;
   try
-    { build.pas snapshots the compiled preludes from a run of an empty file with GOCCIA_SNAPSHOT_OUT set: the host's
+    { the build snapshots the compiled preludes from a run of an empty file with GOCCIA_SNAPSHOT_OUT set: the host's
       are compiled too, so the snapshot holds what the other apps' have }
     if GetEnvironmentVariable('GOCCIA_SNAPSHOT_OUT') <> '' then
       Engine.PrepareHost(SnapshotErr);
-    ApplySettings(Engine, ResolveFileSettings(EngineOptions, FileConfig, AOutput.InputFile, NoUnsafe));
+    Settings := ResolveFileSettings(EngineOptions, FileConfig, AOutput.InputFile, NoUnsafe);
+    ApplySettings(Engine, Settings);
     R := Default(TGocciaRunResult);
     if not Engine.CompileArtifact(AOutput.InputFile, UnicodeString(StringListToSourceText(ASource)), Bytes, R) then
     begin
@@ -300,7 +307,7 @@ begin
   finally
     Stream.Free;
   end;
-  WriteSourceMapIfEnabled(ASource, AOutput, Hide);
+  WriteSourceMapIfEnabled(ASource, AOutput, Hide, cfASI in Settings.Compatibility);
   EndTime := GetNanoseconds;
   if not AQuiet then
     WriteLn(SysUtils.Format('  Compiled to %s (%s)',

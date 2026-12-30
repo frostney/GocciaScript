@@ -5,10 +5,12 @@ unit Goccia.CLI.Options;
 interface
 
 uses
-  CLI.ConfigFile,
   CLI.Options,
 
   Goccia.Capabilities,
+  Goccia.CLI.Arguments,
+  Goccia.CLI.ConfigFile,
+  Goccia.CLI.OptionTraits,
   Goccia.CLI.Permissions,
   Goccia.SourcePipeline;
 
@@ -282,10 +284,8 @@ uses
   Classes,
   SysUtils,
 
-  CLI.Parser,
-  FileUtils,
-
-  Goccia.DiagnosticPaths;
+  Goccia.DiagnosticPaths,
+  Goccia.FileUtils;
 
 const
   ENGINE_FIXED_OPTION_COUNT = 19;
@@ -368,6 +368,11 @@ begin
     FAllow[Capability].ConfigHint := PERMISSIONS_CONFIG_HINT;
     FDeny[Capability].CommandLineOnly := True;
     FDeny[Capability].ConfigHint := PERMISSIONS_CONFIG_HINT;
+    { a read or ffi scope is a host path, and so is an import scope's
+      node_modules=<dir> (its other forms are ASCII) }
+    FAllow[Capability].NamesHostPath :=
+      Capability in [gcRead, gcFFI, gcImport];
+    FDeny[Capability].NamesHostPath := Capability in [gcRead, gcFFI, gcImport];
   end;
 end;
 
@@ -656,22 +661,22 @@ begin
         [AProgramName, Name]);
 end;
 
-function CreateRemovedExecutionModeOption: TRemovedOption;
+function CreateRemovedExecutionModeOption: TGocciaRemovedOption;
 begin
-  Result := TRemovedOption.Create('mode', 'mode',
+  Result := TGocciaRemovedOption.Create('mode', 'mode',
     EXECUTION_MODE_REMOVED_FLAG_HINT, EXECUTION_MODE_REMOVED_CONFIG_HINT,
     EXECUTION_MODE_REMOVED_IN_VERSION);
 end;
 
 procedure RejectRemovedExecutionModeArgument(const AArgument: string);
 var
-  Removed: TRemovedOption;
+  Removed: TGocciaRemovedOption;
 begin
   if (AArgument <> '--mode') and (Copy(AArgument, 1, 7) <> '--mode=') then
     Exit;
   Removed := CreateRemovedExecutionModeOption;
   try
-    raise TCLIUsageError.Create(Removed.RemovedFlagMessage);
+    raise TCLIUsageError.Create(Removed.RemovedMessage);
   finally
     Removed.Free;
   end;
@@ -754,31 +759,31 @@ end;
 
 procedure AddRemovedOptions(const AList: TOptionList);
 begin
-  AList.Add(TRemovedOption.Create('allowed-host', 'allowed-hosts',
+  AList.Add(TGocciaRemovedOption.Create('allowed-host', 'allowed-hosts',
     'use --allow-net=<host>[,<host>...] instead',
     'use "permissions": { "allow-net": [...] } instead'));
-  AList.Add(TRemovedOption.Create('fetch-deny-private-ranges',
+  AList.Add(TGocciaRemovedOption.Create('fetch-deny-private-ranges',
     'fetch-deny-private-ranges',
     'private ranges are denied by default; allow them with ' +
     '--allow-net=private, or refuse them outright with --deny-net=private',
     'private ranges are denied by default; allow them with ' +
     '"permissions": { "allow-net": ["private"] }, or refuse them outright ' +
     'with "permissions": { "deny-net": ["private"] }'));
-  AList.Add(TRemovedOption.Create('fetch-max-response-bytes',
+  AList.Add(TGocciaRemovedOption.Create('fetch-max-response-bytes',
     'fetch-max-response-bytes',
     'use --max-fetch-bytes instead (units: 1MiB)',
     'use "max-fetch-bytes" instead (units: "1MiB")'));
-  AList.Add(TRemovedOption.Create('unsafe-ffi', 'unsafe-ffi',
+  AList.Add(TGocciaRemovedOption.Create('unsafe-ffi', 'unsafe-ffi',
     'use --allow-ffi[=<library>,...] instead',
     'use "permissions": { "allow-ffi": true } instead'));
-  AList.Add(TRemovedOption.Create('allow-node-modules', 'allow-node-modules',
+  AList.Add(TGocciaRemovedOption.Create('allow-node-modules', 'allow-node-modules',
     'use --allow-import=node_modules[=<dir>] instead',
     'use "permissions": { "allow-import": ["node_modules"] } instead'));
-  AList.Add(TRemovedOption.Create('no-host-filesystem', 'no-host-filesystem',
+  AList.Add(TGocciaRemovedOption.Create('no-host-filesystem', 'no-host-filesystem',
     'host reads are denied by default; use --deny-read to also refuse ' +
     'imports from the project',
     'use "permissions": { "deny-read": true } instead'));
-  AList.Add(TRemovedOption.Create('stack-size', 'stack-size',
+  AList.Add(TGocciaRemovedOption.Create('stack-size', 'stack-size',
     'use --max-stack instead', 'use "max-stack" instead'));
   AList.Add(CreateRemovedExecutionModeOption);
 end;
@@ -796,8 +801,10 @@ begin
       SOURCE_COMPATIBILITY_FLAGS[Flag].HelpText, 'Engine');
   FImportMap := TStringOption.Create('import-map',
     'Path to import map JSON file', 'Engine');
+  FImportMap.NamesHostPath := True;
   FAliases := TRepeatableOption.Create('alias',
     'Import alias (e.g. @/=./src/)', 'Engine');
+  FAliases.NamesHostPath := True;
   FCachedOnly := TFlagOption.Create('cached-only',
     'Refuse the network for provider packages: every pinned file must ' +
     'already be in .goccia', 'Engine');
@@ -830,7 +837,7 @@ begin
   FUnsafeFunctionConstructor.RequiresTrust := True;
   FUnsafeShadowRealm.RequiresTrust := True;
   FDeterministic := TFlagOption.Create('deterministic',
-    'Use fixed script-visible time, UTC, and seeded randomness', 'Engine');
+    'Use fixed script-visible time, UTC, the en-US locale and seeded randomness', 'Engine');
   FHidePaths := TFlagOption.Create('hide-paths',
     'Show host files in stack traces, error messages and progress lines ' +
     'relative to the root config''s directory (or the working directory), ' +
@@ -847,9 +854,13 @@ begin
     'Maximum object inspection depth for console output (default: 5)', 'Engine');
   FModule := TRepeatableOption.Create('module',
     'Virtual module definition (name=source or name={descriptor})', 'Engine');
+  { the name is matched against an import, and a relative one names a file
+    beside the working directory; the source is text }
+  FModule.ModuleNameBeforeEquals := True;
   FModules := TRepeatableOption.Create('modules',
     'Path to a virtual modules manifest (repeatable)', 'Engine');
   FModules.AcceptsObject := True;
+  FModules.NamesHostPath := True;
   FRemoved := TOptionList.Create;
   AddRemovedOptions(FRemoved);
 end;
@@ -1122,6 +1133,9 @@ constructor TGocciaSandboxOptions.Create;
   begin
     Result := TSandboxRepeatableOption.Create(AName, AHelp, SANDBOX_GROUP);
     Result.FPlaceholder := APlaceholder;
+    { `<host>[=<sandbox>]`: a sandbox path is read as a host name is, so
+      copy-in, the script and write-back spell it alike (ADR 0268) }
+    Result.NamesHostPath := True;
     Result.CommandLineOnly := True;
     Result.ConfigHint := SANDBOX_CONFIG_HINT;
   end;
@@ -1131,6 +1145,7 @@ constructor TGocciaSandboxOptions.Create;
   begin
     Result := TSandboxStringOption.Create(AName, AHelp, SANDBOX_GROUP);
     Result.FPlaceholder := APlaceholder;
+    Result.NamesHostPath := True;
     Result.CommandLineOnly := True;
     Result.ConfigHint := SANDBOX_CONFIG_HINT;
   end;
@@ -1177,28 +1192,28 @@ begin
   FMaxFsNodes.ConfigIgnored := True;
 
   FRemoved := TOptionList.Create;
-  FRemoved.Add(TRemovedOption.Create('seed', 'seed',
+  FRemoved.Add(TGocciaRemovedOption.Create('seed', 'seed',
     'use --copy <host>[=<sandbox>] (default sandbox path is /<basename>)',
     'use "sandbox": { "copy": ["<host>[=<sandbox>]"] } instead'));
-  FRemoved.Add(TRemovedOption.Create('seed-config', 'seed-config',
+  FRemoved.Add(TGocciaRemovedOption.Create('seed-config', 'seed-config',
     'declare inputs in the "sandbox" section of goccia.json or pass --copy',
     'declare inputs in the "sandbox" section instead'));
-  FRemoved.Add(TRemovedOption.Create('write-back', 'write-back',
+  FRemoved.Add(TGocciaRemovedOption.Create('write-back', 'write-back',
     'copy the inputs that may be written with --copy-rw',
     'use "sandbox": { "copy-rw": ["<host>[=<sandbox>]"] } instead'));
-  FRemoved.Add(TRemovedOption.Create('diff-format', 'diff-format',
+  FRemoved.Add(TGocciaRemovedOption.Create('diff-format', 'diff-format',
     'use --diff=json|unified',
     'use "sandbox": { "diff": "json" } or "unified" instead'));
-  FRemoved.Add(TRemovedOption.Create('diff-output', 'diff-output',
+  FRemoved.Add(TGocciaRemovedOption.Create('diff-output', 'diff-output',
     'use --diff-file=<path>',
     'use "sandbox": { "diff-file": "<path>" } instead'));
-  FRemoved.Add(TRemovedOption.Create('diff-metadata', 'diff-metadata',
+  FRemoved.Add(TGocciaRemovedOption.Create('diff-metadata', 'diff-metadata',
     'JSON diffs always include timestamp metadata; remove the flag',
     'JSON diffs always include timestamp metadata; remove the key'));
-  FRemoved.Add(TRemovedOption.Create('fs-quota-bytes', 'fs-quota-bytes',
+  FRemoved.Add(TGocciaRemovedOption.Create('fs-quota-bytes', 'fs-quota-bytes',
     'use --max-fs-bytes instead (units: 16MiB)',
     'use "max-fs-bytes" instead (units: "16MiB")'));
-  FRemoved.Add(TRemovedOption.Create('fs-node-limit', 'fs-node-limit',
+  FRemoved.Add(TGocciaRemovedOption.Create('fs-node-limit', 'fs-node-limit',
     'use --max-fs-nodes instead', 'use "max-fs-nodes" instead'));
 end;
 

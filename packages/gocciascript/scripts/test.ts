@@ -5,7 +5,8 @@
  *   bun scripts/test.ts --package <package> [node|bun|eve|browser]...
  *
  * `<package>` is the directory scripts/build.ts wrote, or a tarball of it.
- * `node` and `bun` run the package's tests on that runtime, `eve` an agent in
+ * `node` and `bun` run the package's tests on that runtime, `node` the
+ * compiler over a program that uses its types too, `eve` an agent in
  * development and as a deployment, and `browser` the pages of a Vite and a
  * Next.js project in the browsers `BROWSERS` names (all three without it),
  * which `npx playwright install` gets. All four without a name.
@@ -95,13 +96,16 @@ async function pageSamples() {
   };
   return {
     files: Object.fromEntries(
-      page.FIRST_RUN.files.map(({ name, text }: Record<string, string>) => [
-        name,
-        text,
-      ]),
+      [page.PRICE, ...page.FIRST_RUN_WITHOUT_FUNCTIONS.files].map(
+        ({ name, text }: Record<string, string>) => [name, text],
+      ),
     ),
-    justBash: named(page.FRAMEWORKS as Framework[], "just-bash").steps[1].code,
+    justBash: named(page.FRAMEWORKS as Framework[], "just-bash").steps.at(-1)
+      ?.code,
     node: sample(named(page.HOSTS as Sample[], "node")),
+    steps: page.EXTEND_STEPS.map(({ sample: one }: { sample: Sample }) =>
+      sample(one),
+    ),
     session: page.SESSION.map(sample),
   };
 }
@@ -117,6 +121,11 @@ const groups: Record<string, () => Promise<void> | void> = {
       file.endsWith(".test.mjs"),
     );
     run(project, "node", ["--test", ...files]);
+    run(project, "node", [
+      path.resolve(import.meta.dirname, "../node_modules/typescript/bin/tsc"),
+      ...["--noEmit", "--strict", "--target", "es2023"],
+      ...["--module", "nodenext", "--skipLibCheck", "types.mts"],
+    ]);
   },
 
   bun() {
@@ -125,7 +134,7 @@ const groups: Record<string, () => Promise<void> | void> = {
     run(project, "bun", [
       // Bun gives a test 5 s, and one here makes 300 runs
       ...["test", "--timeout", "60000"],
-      ...["./core.test.mjs", "./just-bash.test.mjs"],
+      ...["./core.test.mjs", "./functions.test.mjs", "./just-bash.test.mjs"],
     ]);
   },
 

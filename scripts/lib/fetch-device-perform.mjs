@@ -27,15 +27,20 @@ import {
   networkErrorAnswer,
   parseFetchDeviceRequest,
 } from './fetch-device-codec.mjs';
-import { netVerdict, parseIPAddress } from './fetch-device-net.mjs';
+import { netVerdict, parseIPAddress, stripTrailingDot } from './fetch-device-net.mjs';
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const CREDENTIAL_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization']);
-const BODY_HEADERS = new Set(['content-encoding', 'content-language', 'content-location', 'content-type']);
+// what the built-in client drops with the body (IsContentHeader in lwpt's HTTPClient, RFC 9110 section 15.4)
+const BODY_HEADERS = new Set([
+  'content-digest', 'content-disposition', 'content-encoding', 'content-language', 'content-location', 'content-md5',
+  'content-range', 'content-type', 'digest', 'last-modified', 'repr-digest',
+]);
 const FRAMING_HEADERS = new Set(['host', 'content-length', 'transfer-encoding']);
 const LOCALHOST_ADDRESSES = ['127.0.0.1', '::1'];
-// the built-in client's (HTTPClient.pas): a script's Host, Content-Length and Transfer-Encoding never
-// reach the server, as the client owns framing, and a request without a User-Agent gets this one
+// the built-in client's (lwpt's HTTPClient): a script's Host, Content-Length and Transfer-Encoding never
+// reach the server, as the client owns framing, and a request without a User-Agent gets
+// GocciaScript's (GOCCIA_USER_AGENT in source/units/Goccia.HTTP.pas)
 const CLIENT_USER_AGENT = 'GocciaScript/1.0';
 
 /** The script's headers as the built-in client sends them: without its framing headers, with a User-Agent. */
@@ -45,12 +50,12 @@ function clientHeaders(headers) {
   return sent;
 }
 
-// the content codings as the built-in client has them (ContentCoding.pas)
+// the content codings as the built-in client has them (HTTPClient.ContentCodings)
 export const ACCEPTED_CONTENT_CODINGS_HTTPS = 'gzip, deflate, br';
 export const ACCEPTED_CONTENT_CODINGS_HTTP = 'gzip, deflate';
 export const MAXIMUM_CONTENT_CODINGS = 5;
 
-/** The built-in client's Accept-Encoding for a hop whose request names none (HTTPClient.pas, AcceptedContentCodings). */
+/** The built-in client's Accept-Encoding for a hop whose request names none (HTTPClient.ContentCodings, Accepted). */
 function withAcceptEncoding(headers, scheme) {
   const names = new Set(headers.map(([name]) => name.toLowerCase()));
   if (names.has('accept-encoding')) return headers;
@@ -108,7 +113,7 @@ const CONTENT_DECODERS = new Map([
 ]);
 export const CONTENT_CODINGS = [...CONTENT_DECODERS.keys()];
 
-/** The body with its content codings undone, as the built-in client does it (ContentCoding.pas), but with zlib's
+/** The body with its content codings undone, as the built-in client does it (HTTPClient.ContentCodings), but with zlib's
  * words for what is wrong with a body that does not decode. */
 function decodeContentCodings(contentEncoding, body, limit) {
   const codings = contentEncoding
@@ -167,9 +172,10 @@ async function allowedAddresses(net, url, method, signal) {
     throw new DeviceError(CLIENT_MESSAGES.destinationRefused, scope);
   }
   let candidates;
+  const name = stripTrailingDot(host);
   if (parseIPAddress(host)) candidates = [host];
-  else if (host === 'localhost' || host.endsWith('.localhost')) candidates = LOCALHOST_ADDRESSES;
-  else if (host === 'invalid' || host.endsWith('.invalid')) throw new DeviceError(CLIENT_MESSAGES.invalidName(host));
+  else if (name === 'localhost' || name.endsWith('.localhost')) candidates = LOCALHOST_ADDRESSES;
+  else if (name === 'invalid' || name.endsWith('.invalid')) throw new DeviceError(CLIENT_MESSAGES.invalidName(host));
   else {
     try {
       const entries = await beforeAbort(dns.lookup(host, { all: true, verbatim: true }), signal);
@@ -195,7 +201,7 @@ function requestOnce(url, address, method, headers, body, signal, transports = {
   const transport = url.protocol === 'https:' ? transports.https : transports.http;
   const family = address.includes(':') ? 6 : 4;
   const headerObj = Object.fromEntries(headers);
-  // the built-in client's rule (HTTPClient.pas): DELETE states only the length of a body it has
+  // the built-in client's rule (HTTPClient): DELETE states only the length of a body it has
   if (body.length > 0 || (method !== 'DELETE' && !isReadOnlyMethod(method))) {
     headerObj['content-length'] = String(body.length);
   }
@@ -273,7 +279,7 @@ export async function perform(request, deps = {}) {
         break;
       } catch (error) {
         if (signal?.aborted) throw new DeviceError(CLIENT_MESSAGES.timedOut);
-        failure = CLIENT_MESSAGES.connectFailed(address, portOf(url), error.code ?? error.message);
+        failure = CLIENT_MESSAGES.connectFailed(url.hostname.replace(/^\[|\]$/g, ''), portOf(url), error.code ?? error.message);
         // Never retry a request that may change something on another resolved address once
         // the TCP connection succeeded (request bytes may already be transmitted).
         if (!isReadOnlyMethod(method) && error && error.afterConnect) break;
@@ -281,9 +287,12 @@ export async function perform(request, deps = {}) {
     }
     if (!response) throw new DeviceError(failure);
     const location = response.headers.location;
+    if (REDIRECT_STATUSES.has(response.statusCode) && request.redirect === 'error') {
+      response.destroy();
+      throw new DeviceError(CLIENT_MESSAGES.redirectRefused);
+    }
     if (REDIRECT_STATUSES.has(response.statusCode) && location !== undefined && request.redirect !== 'manual') {
       response.destroy();
-      if (request.redirect === 'error') throw new DeviceError(CLIENT_MESSAGES.redirectRefused);
       if (++redirects > MAX_REDIRECTS) throw new DeviceError(CLIENT_MESSAGES.redirectLimit(MAX_REDIRECTS));
       if (
         ((response.statusCode === 301 || response.statusCode === 302) && method === 'POST') ||
@@ -295,6 +304,7 @@ export async function perform(request, deps = {}) {
       }
       // a header's bytes arrive one character each; the built-in client reads Location as UTF-8
       url = new URL(Buffer.from(location, 'latin1').toString('utf8'), url);
+      if (url.username || url.password) throw new DeviceError(CLIENT_MESSAGES.userinfo);
       continue;
     }
     let responseBody;

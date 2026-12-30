@@ -5,6 +5,15 @@ contract the runner guarantees, and the boundary between
 conformance failures, wrapper-infrastructure failures, and runner-level
 errors.
 
+## Executive Summary
+
+- **A native runner of its own** — `GocciaTest262Runner` runs every test in an engine without `expect`, `describe`, mocks or the rest of the test API, and only its engines get the test262 host hooks (`Goccia.Test262`); `GocciaTestRunner` and `GocciaScriptLoaderBare` are not used for it
+- **The stock harness** — harness files come from the pinned checkout's `harness/` directory; only the host object `$262.js` (`source/engine/prelude/test262host.js`) is bundled, and the engine's outcome decides the result, with the stock async markers as the only verdict a script reports
+- **One run per mode** — an unflagged test runs twice, non-strict and strict, and each result records its `mode` ([Strict mode](#strict-mode))
+- **The same on every machine** — every test gets the same engine options and UTC as its time zone, and the runner applies the suite corrections itself ([What a run pins](#what-a-run-pins))
+- **Failures of the wrapper are counted apart** — they are kept separate from conformance failures, and CI allows none ([Failure classification](#failure-classification))
+- **Shards, then one report** — CI merges the shards into one `test262-results.json`, on every main run and on each pull request that changes [a file test262 reads](build-system.md#which-jobs-a-pull-request-runs); main also publishes it for the website's dashboard, and keeps full-corpus [profile reports](#profile-report-contract) for performance work
+
 ## What test262 is, and why we run it
 
 [test262](https://github.com/tc39/test262) is the TC39-maintained
@@ -21,58 +30,19 @@ For the original LoaderBare-plus-stock-harness decision, see
 replacement is recorded in
 [ADR 0120](adr/0120-native-test262-runner.md).
 
-## Executive summary
-
-- Test262 runs via the dedicated native `GocciaTest262Runner`, never via
-  `GocciaTestRunner` or `GocciaScriptLoaderBare`. Tests execute inside a
-  neutral engine without `expect`, `describe`, `test`, lifecycle hooks,
-  mocks, or `runTests`.
-- Stock tc39/test262 harness files are loaded from the pinned test262
-  checkout's `harness/` directory. The runner bundles one file, `$262.js`,
-  the host-provided hook object: the engine's version is
-  `source/engine/prelude/test262host.js`, compiled into the binary.
-- `Goccia.Test262` installs the host hooks only in engines owned by the
-  Test262 runner.
-- Every test runs on the same engine options; test feature metadata does
-  not change them. Every run takes UTC as its local time zone, and the runner
-  applies the suite corrections itself, so a run of the pinned checkout grades
-  as CI's does whatever the machine's zone ([What a run pins](#what-a-run-pins)).
-- Each test file runs once per mode test262 requires: an unflagged Script
-  test runs twice, non-strict and strict, and each result records its
-  `mode`. Each harness file runs as a non-strict global Script of its own
-  before the test, and a strict run adds `"use strict";` to the test's own
-  source only. The runner catches engine outcomes directly; the stock async markers
-  are the only JavaScript-to-host verdict protocol.
-- Wrapper-infrastructure failures are classified separately from
-  conformance failures and gated to zero in CI.
-- CI assigns every normalized test ID to a deterministic shard, runs the
-  configured shard matrix concurrently, then validates and merges it into the
-  same canonical report and profile artifacts used by unsharded consumers.
-- CI uploads `test262-results.json` on every main run and on every PR run that
-  runs test262 (one that changes a file it reads, the engine's sources among
-  them: [which jobs a pull request runs](build-system.md#which-jobs-a-pull-request-runs)). Main runs also
-  publish the report to Vercel Blob when `BLOB_READ_WRITE_TOKEN` is configured,
-  and the website compatibility dashboard reads those durable reports at
-  request time with CDN caching.
-- Main CI also publishes full-corpus test262 profile reports for performance
-  review. These profiles are retained separately from compatibility JSON and are
-  reviewed from the aggregate first, with detailed profiles reserved for
-  investigation.
-
 ## Website dashboard
 
 The public compatibility dashboard is
-[`/compatibility`](https://www.gocciascript.dev/compatibility). It opens with the
-count of the latest main-branch report and that of each top-level test262
-directory, then says what the count does not cover. Below that, two charts show
-the last report of each UTC day: the share that passes and how long the whole
-suite took. The address names the area and the days they show
-(`?area=built-ins&range=30d`). `range` is `14d` or `30d`, counted back from the
-last report's day; an address without it shows every day. All figures are also in
-tables, which add the share of runs that pass in each mode and the five path
-groups with the lowest share of passing tests (the first two path segments, with
-at least 25 tests). "Its results as JSON" is the exact report behind the latest
-figures.
+[`/compatibility`](https://www.gocciascript.dev/compatibility). It opens with
+the count of the latest main-branch report and that of each top-level test262
+directory. Below that, two charts show the last report of each UTC day: the
+share that passes and how long the whole suite took. The address names the area
+and the days they show (`?area=built-ins&range=30d`). `range` is `14d` or `30d`,
+counted back from the last report's day; an address without it shows every day.
+All figures are also in tables, which add the share of runs that pass in each
+mode and the five path groups with the lowest share of passing tests (the first
+two path segments, with at least 25 tests). "Its results as JSON" is the exact
+report behind the latest figures.
 
 The website counts tests, not runs, and shows runs only as the strict and
 non-strict detail. A test passes when every run it had is a `PASS`, so a
@@ -209,14 +179,14 @@ CI's on the same commit and the same pinned checkout
   `Time zone:     UTC`.
 - **The corrections are applied.** Before discovery the coordinator applies
   each correction in `scripts/test262-patches`, compiled byte for byte into the
-  runner by `build.pas`, to `--suite-dir` with `git apply`, and prints a
+  runner by its build, to `--suite-dir` with `git apply`, and prints a
   `Correction:` line saying whether it applied it, found it already applied,
   or found the suite has none of the directories it changes files in (a
   partial suite, such as a synthetic one in a test). A correction that neither
   applies nor is already there stops the run with exit 1, naming it, and so
   does one the checkout's `HEAD` already has, whatever its working tree or
   index hold. A correction whose embedding is not valid base64 stops the run
-  too, naming it: rebuild the runner with `build.pas`. Runners started at
+  too, naming it: rebuild the runner. Runners started at
   once on one suite take turns. A suite that has such a directory needs `git`
   on the `PATH`, which the runner runs with `core.autocrlf=false` whatever the
   machine's git configuration, so a corrected file has exactly the bytes the
@@ -600,7 +570,7 @@ full conformance run:
 1. Run locally, from the repository root:
 
    ```bash
-   ./build.pas test262runner
+   lwpt build test262runner
    ./build/GocciaTest262Runner --suite-dir=<checkout> \
      --output=local-results.json
    ```
@@ -625,17 +595,32 @@ Manual bump: `bun scripts/test262-bump-pin.ts <40-hex-sha>`.
 
 ### Corrections the pin lacks
 
-When an upstream test contradicts the current specification and a
-tc39/test262 pull request corrects it, `scripts/test262-patches/` holds that
-pull request's diff, named after it, with paths relative to the suite's root
-(`gh pr diff <number> --repo tc39/test262`), each file with a `--- a/` or
-`+++ b/` header and an unquoted path; `.gitattributes` keeps its bytes as
-committed. The runner applies it to every
-suite it runs ([What a run pins](#what-a-run-pins)), in CI and locally alike.
-A run stops once the pin includes the pull request, because the checkout's
-commit then has the correction or a changed test it no longer applies to:
-delete the patch in the bump PR. The current patch is tc39/test262#5112, which brings
-`annexB/language/function-code/block-decl-func-skip-arguments.js` in line with
-ES2026 §10.2.11 FunctionDeclarationInstantiation: its Annex B step checks
-`parameterNames`, not `argumentsObjectNeeded`, so a block function named
-`arguments` is still hoisted.
+`scripts/test262-patches/` holds a correction for each upstream test that
+contradicts the current specification, or encodes an older Unicode version than
+the engine's, until the pin has it. A correction comes from upstream, never from
+this repository
+([ADR 0415](adr/0415-a-test262-correction-may-be-part-of-a-pull-request-or-a-generators-output.md)):
+
+- a tc39/test262 pull request's diff (`gh pr diff <number> --repo tc39/test262`),
+  named after it;
+- the part of such a diff the pin needs, named after the pull request and the
+  part, when the whole diff does not apply or changes more than the correction;
+- the output of a generator test262 imports, for the version the engine
+  implements, named after the generator and its commit.
+
+Paths are relative to the suite's root, each file with a `--- a/` or `+++ b/`
+header and an unquoted path; `.gitattributes` keeps a patch's bytes as
+committed. Every build writes the patches to
+`source/generated/Goccia.Test262Corrections.inc`; commit it with a changed
+patch, as CI checks it. The runner applies them to every suite it runs
+([What a run pins](#what-a-run-pins)), in CI and locally alike. A run stops once
+the pin includes a correction, because the checkout's commit then has it or a
+changed test it no longer applies to: delete the patch in the bump PR. A pass
+rate of 100% is therefore the pinned suite with these corrections; the runner
+prints a `Correction:` line for each one before the tests start.
+
+| Patch | From | Corrects |
+|---|---|---|
+| `tc39-test262-5112-…` | tc39/test262#5112 | `annexB/language/function-code/block-decl-func-skip-arguments.js`: ES2026 §10.2.11 FunctionDeclarationInstantiation checks `parameterNames`, not `argumentsObjectNeeded`, in its Annex B step, so a block function named `arguments` is still hoisted |
+| `tc39-test262-5141-string-upper-lower-mapping` | part of tc39/test262#5141 | `staging/sm/String/string-upper-lower-mapping.js`: the case mappings of Unicode 18.0.0. The part leaves out the `noStrict` flag that the pull request adds, so the test keeps running in both modes |
+| `unicode-property-escapes-tests-c3271d56-unicode-18` | [unicode-property-escapes-tests](https://github.com/mathiasbynens/unicode-property-escapes-tests) at `c3271d56`, run for Unicode 18.0.0 | 93 files of `built-ins/RegExp/property-escapes/generated/`, and 6 new ones for the scripts 18.0.0 adds |

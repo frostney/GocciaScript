@@ -13,9 +13,8 @@ uses
   Generics.Collections,
   SysUtils,
 
-  OrderedStringMap,
-
   Goccia.DataTree,
+  Goccia.OrderedStringMap,
   Goccia.Temporal.Utils;
 
 type
@@ -79,8 +78,13 @@ type
     FRoot: TGocciaTOMLNode;
     FText: string;
     FTree: TGocciaDataTree;
+    FWorkPollLeft: Integer;
 
-    procedure Advance(const ACount: Integer = 1);
+    procedure Advance(const ACount: Integer = 1); {$IFDEF FPC}inline;{$ENDIF}
+    procedure StepWork(const ACount: Integer = 1); {$IFDEF FPC}inline;{$ENDIF}
+    procedure RestartSpan; {$IFDEF FPC}inline;{$ENDIF}
+    procedure PollWork;
+    function TextRunEnd(const AStop: Char): Integer;
     procedure AppendCodePoint(var ATarget: string;
       const ACodePoint: Cardinal);
     procedure AssignValue(const ATargetTable: TGocciaTOMLNode;
@@ -120,8 +124,6 @@ type
     procedure SkipBlankLinesAndComments;
     procedure PrepareInput;
     procedure SkipWhitespace(const AAllowNewlines: Boolean);
-    function TryParseBinaryInteger(const AToken: string;
-      out AValue: Double): Boolean;
     function TryParseBoolean(const AToken: string;
       out ANode: TGocciaTOMLNode): Boolean;
     function TryParseDate(const AText: string;
@@ -133,17 +135,15 @@ type
       out AValue: Double): Boolean;
     function TryParseFloatValue(const AToken: string;
       out AValue: Double): Boolean;
-    function TryParseHexInteger(const AToken: string;
-      out AValue: Double): Boolean;
     function TryParseLocalTime(const AText: string;
       out ATime: TTemporalTimeRecord; out AParsedLength: Integer;
       out ACanonicalText: string): Boolean;
     function TryParseNumber(const AToken: string;
       out ANode: TGocciaTOMLNode): Boolean;
-    function TryParseOctalInteger(const AToken: string;
-      out AValue: Double): Boolean;
     function TryParseOffset(const AText: string;
       const AStartIndex: Integer; out AParsedLength: Integer): Boolean;
+    function TryParseRadixInteger(const AToken, APrefix, AAllowedDigits: string;
+      const ABits: Integer; out AValue: Double): Boolean;
     function TryParseTimeOnly(const AText: string;
       out ACanonicalText: string): Boolean;
     function ValidateDigitsWithSeparators(const AText, AAllowedDigits: string;
@@ -160,7 +160,12 @@ implementation
 uses
   Math,
 
-  NumericText;
+  Goccia.NumericText;
+
+const
+  { the most quotes in a row a multi-line string may end with: its closing
+    three and two of its own }
+  MULTILINE_STRING_MAX_QUOTE_RUN = 5;
 
 function IsSpaceOrTab(const AChar: Char): Boolean;
 begin
@@ -175,6 +180,13 @@ end;
 function IsControlCharacter(const AChar: Char): Boolean;
 begin
   Result := (Ord(AChar) < 32) or (Ord(AChar) = 127);
+end;
+
+{ a code unit a comment holds as it is: no line break and no control
+  character but tab }
+function IsCommentText(const AChar: Char): Boolean;
+begin
+  Result := ((Ord(AChar) >= 32) and (Ord(AChar) <> 127)) or (AChar = #9);
 end;
 
 function IsDigit(const AChar: Char): Boolean;
@@ -243,17 +255,21 @@ end;
 function StripUnderscores(const AText: string): string;
 var
   C: Char;
-  I: Integer;
+  I, PollLeft: Integer;
 begin
   Result := '';
   SetLength(Result, Length(AText));
   I := 0;
+  PollLeft := DATA_WORK_POLL_CHARS;
   for C in AText do
+  begin
+    StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
     if C <> '_' then
     begin
       Inc(I);
       Result[I] := C;
     end;
+  end;
   SetLength(Result, I);
 end;
 
@@ -302,31 +318,52 @@ begin
     Result := SignPart + Mantissa;
 end;
 
-function CanonicalizeIntegerToken(const AToken: string): string;
+{ the value of ADigits, the checked digits of a hexadecimal (ABits = 4), octal
+  (3) or binary (1) integer without its separators. False for a value past the
+  signed 64-bit range, which TOML makes an error; leading zeros never count }
+function TryRadixDigitsToInt64(const ADigits: string; const ABits: Integer;
+  out AValue: Int64): Boolean;
 var
   C: Char;
-  Digits: string;
-  Value64: UInt64;
+  Digit, PollLeft: Integer;
 begin
-  if (Copy(AToken, 1, 2) = '0x') or (Copy(AToken, 1, 2) = '0o') or
-     (Copy(AToken, 1, 2) = '0b') then
+  AValue := 0;
+  PollLeft := DATA_WORK_POLL_CHARS;
+  for C in ADigits do
   begin
-    Digits := StripUnderscores(Copy(AToken, 3, MaxInt));
-    if Copy(AToken, 1, 2) = '0x' then
-    begin
-      if not TryTextToUInt64('$' + Digits, Value64) then
-        raise EConvertError.CreateFmt('Invalid integer value: %s', [AToken]);
-    end
+    StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
+    if AValue > High(Int64) shr ABits then
+      Exit(False);
+    case C of
+      '0'..'9':
+        Digit := Ord(C) - Ord('0');
+      'a'..'f':
+        Digit := Ord(C) - Ord('a') + 10;
     else
-    begin
-      Value64 := 0;
-      for C in Digits do
-        if Copy(AToken, 1, 2) = '0o' then
-          Value64 := (Value64 * 8) + Ord(C) - Ord('0')
-        else
-          Value64 := (Value64 * 2) + Ord(C) - Ord('0');
+      Digit := Ord(C) - Ord('A') + 10;
     end;
-    Exit(UIntToStr(Value64));
+    AValue := (AValue shl ABits) or Digit;
+  end;
+  Result := True;
+end;
+
+function CanonicalizeIntegerToken(const AToken: string): string;
+var
+  Bits: Integer;
+  Value: Int64;
+begin
+  Bits := 0;
+  if Copy(AToken, 1, 2) = '0x' then
+    Bits := 4
+  else if Copy(AToken, 1, 2) = '0o' then
+    Bits := 3
+  else if Copy(AToken, 1, 2) = '0b' then
+    Bits := 1;
+  if Bits > 0 then
+  begin
+    if not TryRadixDigitsToInt64(StripUnderscores(Copy(AToken, 3, MaxInt)), Bits, Value) then
+      raise EConvertError.CreateFmt('Invalid integer value: %s', [AToken]);
+    Exit(IntToStr(Value));
   end;
 
   Result := StripUnderscores(AToken);
@@ -462,6 +499,7 @@ procedure TGocciaTOMLParser.Reset(const AText: string);
 begin
   FText := AText;
   FIndex := 1;
+  FWorkPollLeft := DATA_WORK_POLL_CHARS;
   FRoot.Free;
   FTree := TGocciaDataTree.Create;
   try
@@ -479,18 +517,29 @@ end;
 procedure TGocciaTOMLParser.PrepareInput;
 var
   CodeUnit: Word;
-  I: Integer;
+  I, Stop, TextLength: Integer;
 begin
-  if (Length(FText) > 0) and (FText[1] = #$FEFF) then
+  TextLength := Length(FText);
+  if (TextLength > 0) and (FText[1] = #$FEFF) then
     FIndex := 2;
 
-  for I := 1 to Length(FText) do
+  I := 1;
+  while I <= TextLength do
   begin
-    CodeUnit := Ord(FText[I]);
-    if ((CodeUnit < 32) and (CodeUnit <> 9) and (CodeUnit <> 10) and
-       (CodeUnit <> 13)) or (CodeUnit = 127) then
-      RaiseParseError('Input contains a forbidden control character (U+' +
-        IntToHex(CodeUnit, 4) + ').');
+    Stop := I + DATA_WORK_POLL_CHARS - 1;
+    if Stop > TextLength then
+      Stop := TextLength;
+    while I <= Stop do
+    begin
+      CodeUnit := Ord(FText[I]);
+      if ((CodeUnit < 32) and (CodeUnit <> 9) and (CodeUnit <> 10) and
+         (CodeUnit <> 13)) or (CodeUnit = 127) then
+        RaiseParseError('Input contains a forbidden control character (U+' +
+          IntToHex(CodeUnit, 4) + ').');
+      Inc(I);
+    end;
+    if I <= TextLength then
+      CheckDataLimits;
   end;
 end;
 
@@ -568,9 +617,55 @@ begin
     Result := FText[Position];
 end;
 
+procedure TGocciaTOMLParser.PollWork;
+begin
+  FWorkPollLeft := DATA_WORK_POLL_CHARS;
+  CheckDataWork;
+end;
+
+{ where the run of comment text (IsCommentText) that starts at FIndex ends,
+  short of AStop and a backslash when AStop is '"' (#0 for a comment), and at
+  the next poll at most, so that Advance over it polls when it is due and the
+  scan carries no count of its own }
+function TGocciaTOMLParser.TextRunEnd(const AStop: Char): Integer;
+var
+  C: Char;
+  Stop: Integer;
+begin
+  Stop := FIndex + FWorkPollLeft;
+  if Stop > Length(FText) + 1 then
+    Stop := Length(FText) + 1;
+  Result := FIndex;
+  while Result < Stop do
+  begin
+    C := FText[Result];
+    if not IsCommentText(C) or (C = AStop) or ((AStop = '"') and (C = '\')) then
+      Break;
+    Inc(Result);
+  end;
+end;
+
+procedure TGocciaTOMLParser.StepWork(const ACount: Integer);
+begin
+  Dec(FWorkPollLeft, ACount);
+  if FWorkPollLeft <= 0 then
+    PollWork;
+end;
+
+{ a span (a string, a bare key or value, a run of white space, blank and
+  comment lines) counts its own code units: the count starts again where one
+  begins and where it ends, so only a span of DATA_WORK_POLL_CHARS code units
+  or more is charged, one unit per DATA_WORK_POLL_CHARS, and the punctuation
+  between spans is not }
+procedure TGocciaTOMLParser.RestartSpan;
+begin
+  FWorkPollLeft := DATA_WORK_POLL_CHARS;
+end;
+
 procedure TGocciaTOMLParser.Advance(const ACount: Integer);
 begin
   Inc(FIndex, ACount);
+  StepWork(ACount);
 end;
 
 function TGocciaTOMLParser.MatchText(const AText: string): Boolean;
@@ -580,6 +675,7 @@ end;
 
 procedure TGocciaTOMLParser.SkipWhitespace(const AAllowNewlines: Boolean);
 begin
+  RestartSpan;
   while not IsAtEnd do
   begin
     if IsSpaceOrTab(CurrentChar) then
@@ -593,6 +689,7 @@ begin
     else
       Break;
   end;
+  RestartSpan;
 end;
 
 function TGocciaTOMLParser.ConsumeNewline: Boolean;
@@ -621,16 +718,18 @@ begin
   if not Result then
     Exit;
 
+  Advance;
   while not IsAtEnd and not IsNewlineChar(CurrentChar) do
   begin
-    if IsControlCharacter(CurrentChar) and (CurrentChar <> #9) then
+    if not IsCommentText(CurrentChar) then
       RaiseParseError('Comments cannot contain control characters.');
-    Advance;
+    Advance(TextRunEnd(#0) - FIndex);
   end;
 end;
 
 procedure TGocciaTOMLParser.SkipBlankLinesAndComments;
 begin
+  RestartSpan;
   while not IsAtEnd do
   begin
     while IsSpaceOrTab(CurrentChar) do
@@ -644,16 +743,19 @@ begin
       Continue;
     Break;
   end;
+  RestartSpan;
 end;
 
 function TGocciaTOMLParser.ParseBareKey: string;
 begin
+  RestartSpan;
   Result := '';
   while IsBareKeyCharacter(CurrentChar) do
   begin
     Result := Result + CurrentChar;
     Advance;
   end;
+  RestartSpan;
   if Result = '' then
     RaiseParseError('Expected a TOML key.');
 end;
@@ -697,8 +799,9 @@ function TGocciaTOMLParser.ParseBasicString(const AMultiline,
   AIsKey: Boolean): string;
 var
   Buffer: string;
-  QuoteRun, StartIndex: Integer;
+  NewlineStart, QuoteRun, RunEnd, StartIndex: Integer;
 begin
+  RestartSpan;
   Buffer := '';
   if AMultiline then
     Advance(3)
@@ -716,19 +819,21 @@ begin
       if MatchText('"""') then
       begin
         QuoteRun := 0;
-        while PeekChar(QuoteRun) = '"' do
+        while (QuoteRun <= MULTILINE_STRING_MAX_QUOTE_RUN) and (PeekChar(QuoteRun) = '"') do
           Inc(QuoteRun);
-        if QuoteRun > 5 then
+        if QuoteRun > MULTILINE_STRING_MAX_QUOTE_RUN then
           RaiseParseError('Multiline basic strings cannot contain three consecutive quotes.');
         if QuoteRun > 3 then
           Buffer := Buffer + Copy(FText, FIndex, QuoteRun - 3);
         Advance(QuoteRun);
+        RestartSpan;
         Exit(Buffer);
       end;
     end
     else if CurrentChar = '"' then
     begin
       Advance;
+      RestartSpan;
       Exit(Buffer);
     end;
 
@@ -739,7 +844,10 @@ begin
       begin
         StartIndex := FIndex;
         while IsSpaceOrTab(PeekChar(StartIndex - FIndex)) do
+        begin
           Inc(StartIndex);
+          StepWork;
+        end;
         if (StartIndex <= Length(FText)) and IsNewlineChar(FText[StartIndex]) then
         begin
           FIndex := StartIndex;
@@ -814,15 +922,23 @@ begin
     begin
       if not AMultiline then
         RaiseParseError('Single-line basic strings cannot contain newlines.');
+      NewlineStart := FIndex;
       Buffer := Buffer + NormalizeMultilineNewline(FText, FIndex);
+      // a CRLF is two code units
+      StepWork(FIndex - NewlineStart);
       Continue;
     end;
 
     if IsControlCharacter(CurrentChar) and (CurrentChar <> #9) then
       RaiseParseError('Basic strings cannot contain control characters.');
 
-    Buffer := Buffer + CurrentChar;
-    Advance;
+    // this code unit and the plain text after it, copied at once
+    if CurrentChar = '"' then
+      RunEnd := FIndex + 1
+    else
+      RunEnd := TextRunEnd('"');
+    Buffer := Buffer + Copy(FText, FIndex, RunEnd - FIndex);
+    Advance(RunEnd - FIndex);
   end;
 
   if AIsKey then
@@ -835,8 +951,9 @@ function TGocciaTOMLParser.ParseLiteralString(const AMultiline,
   AIsKey: Boolean): string;
 var
   Buffer: string;
-  QuoteRun: Integer;
+  NewlineStart, QuoteRun, RunEnd: Integer;
 begin
+  RestartSpan;
   Buffer := '';
   if AMultiline then
     Advance(3)
@@ -854,19 +971,21 @@ begin
       if MatchText('''''''') then
       begin
         QuoteRun := 0;
-        while PeekChar(QuoteRun) = '''' do
+        while (QuoteRun <= MULTILINE_STRING_MAX_QUOTE_RUN) and (PeekChar(QuoteRun) = '''') do
           Inc(QuoteRun);
-        if QuoteRun > 5 then
+        if QuoteRun > MULTILINE_STRING_MAX_QUOTE_RUN then
           RaiseParseError('Multiline literal strings cannot contain three consecutive quotes.');
         if QuoteRun > 3 then
           Buffer := Buffer + Copy(FText, FIndex, QuoteRun - 3);
         Advance(QuoteRun);
+        RestartSpan;
         Exit(Buffer);
       end;
     end
     else if CurrentChar = '''' then
     begin
       Advance;
+      RestartSpan;
       Exit(Buffer);
     end;
 
@@ -874,15 +993,23 @@ begin
     begin
       if not AMultiline then
         RaiseParseError('Single-line literal strings cannot contain newlines.');
+      NewlineStart := FIndex;
       Buffer := Buffer + NormalizeMultilineNewline(FText, FIndex);
+      // a CRLF is two code units
+      StepWork(FIndex - NewlineStart);
       Continue;
     end;
 
     if IsControlCharacter(CurrentChar) and (CurrentChar <> #9) then
       RaiseParseError('Literal strings cannot contain control characters.');
 
-    Buffer := Buffer + CurrentChar;
-    Advance;
+    // this code unit and the plain text after it, copied at once
+    if CurrentChar = '''' then
+      RunEnd := FIndex + 1
+    else
+      RunEnd := TextRunEnd('''');
+    Buffer := Buffer + Copy(FText, FIndex, RunEnd - FIndex);
+    Advance(RunEnd - FIndex);
   end;
 
   if AIsKey then
@@ -907,11 +1034,17 @@ end;
 function TGocciaTOMLParser.ParseKeyPath: TArray<string>;
 var
   Key: string;
+  PartStart, PathChars: Integer;
 begin
   SetLength(Result, 0);
   SkipWhitespace(False);
+  { each part's span restarts its own count, so the path counts the code
+    units its parts read and looks at the limits, uncharged, every
+    DATA_WORK_POLL_CHARS of them as well as every DATA_WORK_POLL_NODES parts }
+  PathChars := 0;
   while True do
   begin
+    PartStart := FIndex;
     if CurrentChar = '"' then
       Key := ParseQuotedKey
     else if CurrentChar = '''' then
@@ -921,12 +1054,17 @@ begin
 
     SetLength(Result, Length(Result) + 1);
     Result[Length(Result) - 1] := Key;
-
     SkipWhitespace(False);
     if CurrentChar <> '.' then
       Break;
     Advance;
     SkipWhitespace(False);
+    Inc(PathChars, FIndex - PartStart);
+    if (PathChars >= DATA_WORK_POLL_CHARS) or ((Length(Result) mod DATA_WORK_POLL_NODES) = 0) then
+    begin
+      PathChars := 0;
+      CheckDataLimits;
+    end;
   end;
 end;
 
@@ -1019,7 +1157,11 @@ begin
 
     Context := ATargetTable;
     for I := 0 to Length(APath) - 2 do
+    begin
+      if ((I + 1) mod DATA_WORK_POLL_NODES) = 0 then
+        CheckDataLimits;
       Context := EnsureDottedKeyTable(Context, APath[I], AAllowSealed);
+    end;
 
     if not AAllowSealed then
       RequireNotSealed(Context, APath[Length(APath) - 1]);
@@ -1055,6 +1197,8 @@ begin
   Context := FRoot;
   for I := 0 to Length(APath) - 1 do
   begin
+    if ((I + 1) mod DATA_WORK_POLL_NODES) = 0 then
+      CheckDataLimits;
     if Context.Sealed then
       RaiseParseError(Format(
         'Inline table "%s" is fully defined and cannot be extended.',
@@ -1119,6 +1263,8 @@ begin
   Context := FRoot;
   for I := 0 to Length(APath) - 2 do
   begin
+    if ((I + 1) mod DATA_WORK_POLL_NODES) = 0 then
+      CheckDataLimits;
     Existing := GetChild(Context, APath[I]);
     if not Assigned(Existing) then
     begin
@@ -1201,11 +1347,13 @@ begin
     FCurrentTable := ParseRegularTable(Path);
   end;
 
+  RestartSpan;
   while IsSpaceOrTab(CurrentChar) do
     Advance;
   if ConsumeComment then
   begin
   end;
+  RestartSpan;
   if not IsAtEnd and not ConsumeNewline then
     RaiseParseError('Table headers must be followed by a newline or EOF.');
 end;
@@ -1225,11 +1373,13 @@ begin
   ValueNode := ParseValue('');
   AssignValue(FCurrentTable, KeyPath, ValueNode, False);
 
+  RestartSpan;
   while IsSpaceOrTab(CurrentChar) do
     Advance;
   if ConsumeComment then
   begin
   end;
+  RestartSpan;
   if not IsAtEnd and not ConsumeNewline then
     RaiseParseError('Key/value pairs must be followed by a newline or EOF.');
 end;
@@ -1389,6 +1539,7 @@ var
   StartIndex: Integer;
   Token: string;
 begin
+  RestartSpan;
   StartIndex := FIndex;
   while not IsAtEnd do
   begin
@@ -1398,6 +1549,7 @@ begin
       Break;
     Advance;
   end;
+  RestartSpan;
 
   Token := Trim(Copy(FText, StartIndex, FIndex - StartIndex));
   if Token = '' then
@@ -1428,7 +1580,7 @@ end;
 function TGocciaTOMLParser.ValidateDigitsWithSeparators(const AText,
   AAllowedDigits: string; const AAllowEmpty: Boolean): Boolean;
 var
-  I: Integer;
+  I, PollLeft: Integer;
   C: Char;
 begin
   Result := AAllowEmpty and (AText = '');
@@ -1440,8 +1592,10 @@ begin
   if AText[Length(AText)] = '_' then
     Exit(False);
 
+  PollLeft := DATA_WORK_POLL_CHARS;
   for I := 1 to Length(AText) do
   begin
+    StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
     C := AText[I];
     if C = '_' then
     begin
@@ -1488,69 +1642,20 @@ begin
   Result := True;
 end;
 
-function TGocciaTOMLParser.TryParseHexInteger(const AToken: string;
-  out AValue: Double): Boolean;
+function TGocciaTOMLParser.TryParseRadixInteger(const AToken, APrefix,
+  AAllowedDigits: string; const ABits: Integer; out AValue: Double): Boolean;
 var
   Digits: string;
-  Value64: UInt64;
+  Value: Int64;
 begin
-  Result := False;
-  if Copy(AToken, 1, 2) <> '0x' then
+  if Copy(AToken, 1, 2) <> APrefix then
     Exit(False);
   Digits := Copy(AToken, 3, MaxInt);
-  if not ValidateDigitsWithSeparators(Digits, '0123456789abcdefABCDEF', False) then
+  if not ValidateDigitsWithSeparators(Digits, AAllowedDigits, False) then
     Exit(False);
-  Digits := StripUnderscores(Digits);
-  if not TryTextToUInt64('$' + Digits, Value64) then
-    Exit(False);
-  if Value64 > UInt64(High(Int64)) then
-    Exit(False);
-  AValue := Int64(Value64);
-  Result := True;
-end;
-
-function TGocciaTOMLParser.TryParseOctalInteger(const AToken: string;
-  out AValue: Double): Boolean;
-var
-  C: Char;
-  Digits: string;
-  Value64: UInt64;
-begin
-  Result := False;
-  if Copy(AToken, 1, 2) <> '0o' then
-    Exit(False);
-  Digits := StripUnderscores(Copy(AToken, 3, MaxInt));
-  if not ValidateDigitsWithSeparators(Copy(AToken, 3, MaxInt), '01234567', False) then
-    Exit(False);
-  Value64 := 0;
-  for C in Digits do
-    Value64 := (Value64 * 8) + Ord(C) - Ord('0');
-  if Value64 > UInt64(High(Int64)) then
-    Exit(False);
-  AValue := Int64(Value64);
-  Result := True;
-end;
-
-function TGocciaTOMLParser.TryParseBinaryInteger(const AToken: string;
-  out AValue: Double): Boolean;
-var
-  C: Char;
-  Digits: string;
-  Value64: UInt64;
-begin
-  Result := False;
-  if Copy(AToken, 1, 2) <> '0b' then
-    Exit(False);
-  if not ValidateDigitsWithSeparators(Copy(AToken, 3, MaxInt), '01', False) then
-    Exit(False);
-  Digits := StripUnderscores(Copy(AToken, 3, MaxInt));
-  Value64 := 0;
-  for C in Digits do
-    Value64 := (Value64 * 2) + Ord(C) - Ord('0');
-  if Value64 > UInt64(High(Int64)) then
-    Exit(False);
-  AValue := Int64(Value64);
-  Result := True;
+  Result := TryRadixDigitsToInt64(StripUnderscores(Digits), ABits, Value);
+  if Result then
+    AValue := Value;
 end;
 
 function TGocciaTOMLParser.TryParseFloatValue(const AToken: string;
@@ -1656,9 +1761,9 @@ var
   Number: Double;
 begin
   Result := TryParseFloatValue(AToken, Number) or
-    TryParseHexInteger(AToken, Number) or
-    TryParseOctalInteger(AToken, Number) or
-    TryParseBinaryInteger(AToken, Number) or
+    TryParseRadixInteger(AToken, '0x', '0123456789abcdefABCDEF', 4, Number) or
+    TryParseRadixInteger(AToken, '0o', '01234567', 3, Number) or
+    TryParseRadixInteger(AToken, '0b', '01', 1, Number) or
     TryParseDecimalInteger(AToken, Number);
   if Result then
   begin
@@ -1742,6 +1847,8 @@ begin
         if FractionDigits < 9 then
           FractionValue := FractionValue * 10 + (Ord(AText[Position]) - Ord('0'));
         Inc(FractionDigits);
+        if (FractionDigits mod DATA_WORK_POLL_CHARS) = 0 then
+          CheckDataWork;
         Inc(Position);
       end;
       if FractionDigits = 0 then

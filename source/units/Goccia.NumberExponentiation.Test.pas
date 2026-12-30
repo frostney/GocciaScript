@@ -5,9 +5,9 @@ program Goccia.NumberExponentiation.Test;
 uses
   Math,
 
-  NumberBits,
   TestingPascalLibrary,
 
+  Goccia.NumberBits,
   Goccia.NumberExponentiation,
   Goccia.TestSetup;
 

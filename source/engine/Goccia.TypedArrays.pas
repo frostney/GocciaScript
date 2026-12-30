@@ -32,12 +32,15 @@ function RealmArrayBufferProto: TValue;
   (Goccia.Typed NewArrayBufferOverBytes): an embedder's native object shares its bytes with a script through it.
   False with a RangeError pending past Goccia.Typed's MAX_BUFFER_BYTES, as an ordinary buffer's allocation is. }
 function ExternalArrayBuffer(const Bytes: TBytes; out V: TValue): Boolean;
+{ a Uint8Array of the running realm (its %Uint8Array.prototype%) with a copy of Bytes. False with a RangeError pending
+  past MAX_BUFFER_BYTES or when the copy does not fit the memory limit }
+function NewUint8Array(const Bytes: TBytes; out V: TValue): Boolean;
 
 implementation
 
 uses
-  Math, BigInteger, Goccia.VM, Goccia.BigIntV, Goccia.Typed, Goccia.ObjModel,
-  Goccia.ThreadState;
+  Math, Goccia.BigInteger, Goccia.VM, Goccia.BigIntV, Goccia.Typed, Goccia.ObjModel,
+  Goccia.NumberBits, Goccia.ThreadState;
 
 const
   MAX_SAFE = 9007199254740991.0;
@@ -73,7 +76,7 @@ begin
   if V = VUndefined then begin R := 0; Exit(True); end;
   if IsInt(V) and (IntOf(V) >= 0) then begin R := IntOf(V); Exit(True); end;
   if not ToNumberV(V, D) then Exit(False);
-  if IsNaN(D) then D := 0 else D := Int(D);
+  if IsNaN(D) then D := 0 else D := WholePart(D);
   if (D < 0) or (D > MAX_SAFE) then Exit(ThrowError('RangeError', 'Invalid index'));
   R := Trunc(D);
   Result := True;
@@ -85,7 +88,7 @@ begin
   if IsInt(V) then begin D := IntOf(V); Exit(True); end;
   if not ToNumberV(V, D) then Exit(False);
   if IsNaN(D) then D := 0
-  else if not IsInfinite(D) then D := Int(D);
+  else if not IsInfinite(D) then D := WholePart(D);
   if D = 0 then D := 0;
   Result := True;
 end;

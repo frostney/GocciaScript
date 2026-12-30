@@ -3,11 +3,13 @@ import type { OutputLine } from "@/lib/home";
 // A script that a page shows with its output, and can run again.
 
 /** What one run left behind: what it printed, the code it exited with and, for
- *  a host that gets them, the text files it wrote. */
+ *  a host that gets them, the script's last value as a text and the text files
+ *  it wrote. */
 export type RunOutput = {
   stdout: string;
   stderr: string;
   exitCode: number;
+  value?: string;
   written?: Readonly<Record<string, string>>;
 };
 
@@ -25,6 +27,8 @@ export type RunSample<Option extends RunOption = RunOption> = {
   id: string;
   files: readonly SandboxFile[];
   options: readonly [Option, ...Option[]];
+  /** The part of the page's own program that the script calls. */
+  program?: SandboxFile;
   /** What the options are, when there are several. */
   choice?: string;
 };
@@ -55,12 +59,25 @@ export const failed = (stderr: string): RunOutput => ({
   exitCode: 1,
 });
 
+/** The most characters of a value that a panel shows. */
+const VALUE_LENGTH = 1000;
+
+/** A script's last value as a panel shows it. */
+export function valueText(value: unknown): string {
+  const text =
+    JSON.stringify(value, (_key, one) =>
+      typeof one === "bigint" ? `${one}n` : one,
+    ) ?? String(value);
+  return text.length > VALUE_LENGTH ? `${text.slice(0, VALUE_LENGTH)}…` : text;
+}
+
 /** The lines a run printed, coloured by what they say: standard error of a
- *  failed run, the lines of a diff, and the files it wrote. */
+ *  failed run, the lines of a diff, the script's value and the files it wrote. */
 export function outputLines({
   stdout,
   stderr,
   exitCode,
+  value,
   written = {},
 }: RunOutput): OutputLine[] {
   const lines = (text: string) =>
@@ -77,6 +94,9 @@ export function outputLines({
         tone: exitCode === 0 ? "dimmed" : "failed",
       }),
     ),
+    ...(value === undefined
+      ? []
+      : [{ text: `value: ${value}`, tone: "passed" } as const]),
     ...Object.entries(written).map(
       ([path, text]): OutputLine => ({
         text: `${path}: ${text}`,

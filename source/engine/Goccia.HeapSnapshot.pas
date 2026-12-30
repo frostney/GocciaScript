@@ -57,9 +57,9 @@ procedure SnapshotDone;
 implementation
 
 uses
-  Generics.Collections, Math, BigInteger, Goccia.VM, Goccia.ObjModel, Goccia.BigIntV, Goccia.Builtins, Goccia.Builtins3, Goccia.Eval,
+  Generics.Collections, Math, Goccia.BigInteger, Goccia.VM, Goccia.ObjModel, Goccia.BigIntV, Goccia.Builtins, Goccia.Builtins3, Goccia.Eval,
   Goccia.Modules, Goccia.ThreadCleanupRegistry, Goccia.DiagnosticPaths, Goccia.LazySetup,
-  Goccia.ThreadState;
+  Goccia.NumberBits, Goccia.ThreadState;
 
 const
   SNAP_MAGIC = $32484732;   { '2GH2' }
@@ -821,7 +821,8 @@ begin
   if Kind = rkModule then
   begin
     { the entry module's source as the run had it (stdin has no file to read) }
-    if EntryKnown and (Path = UnicodeString(ExpandFileName(EntryFile))) then SetProvidedSource(Path, EntrySource);
+    if EntryKnown and (Path = UnicodeString(ExpandFileName(EntryFile))) then
+      SetProvidedSource(Path, EntrySource, UnicodeString(EntryFile));
     if not LoadModuleTemplate(Path, T, Have) then
     begin
       Pending := VUndefined;
@@ -906,7 +907,7 @@ var R: TSnapReader; Base, NB, NR, NT, NC, I, J, K, N, Ix, RootNo, Cnt: Integer; 
               if Ok then
               begin
                 if IsInt(O^.Aux2) then D := IntOf(O^.Aux2) else D := DoubleOf(O^.Aux2);
-                Ok := (D = Int(D)) and (D >= O^.Elements^.Len) and (D <= 4294967295.0);
+                Ok := (D = WholePart(D)) and (D >= O^.Elements^.Len) and (D <= 4294967295.0);
               end;
             end;
           end;

@@ -71,7 +71,7 @@ Deriving a nested context's capability set from its parent's by appending a laye
 _Avoid_: Widening, override, child permissions.
 
 **Module-graph exemption**:
-The one kind of host read that needs no `read` grant: a static import with a literal specifier (including `json`, `text`, and `bytes` imports and a literal `import()`) of a file inside the project, the directory of the nearest goccia config above the entry. A deny removes it.
+The one kind of host read that needs no `read` grant: a static import with a literal specifier (including `json`, `text`, and `bytes` imports and a literal `import()`) of a file inside the project. The command-line programs take the directory of the nearest goccia config above the entry as the project, else the entry's own; a Pascal host names it, and has none until it does. A deny removes it.
 _Avoid_: Trusted imports, implicit read.
 
 **Grant**:
@@ -96,7 +96,15 @@ _Avoid_: Package manifest, lock (unqualified).
 
 **Host environment**:
 The engine-owned module that supplies JavaScript-observable time, time zone, and randomness. Hosts may inject its clock and RNG adapters; infrastructure timing is not part of the host environment.
-_Avoid_: Runtime surface, global clock, `TimingUtils` when referring to script-visible values.
+_Avoid_: Runtime surface, global clock, `Goccia.TimingUtils` when referring to script-visible values.
+
+**Virtual timers**:
+`setTimeout` and `setInterval` over the engine's virtual clock, which jumps to the next due timer instead of waiting. `GocciaRunner --virtual-timers` gives them to a script and moves the clocks it reads by what they waited. See [Virtual timers](docs/virtual-timers.md).
+_Avoid_: Fake timers (the test runner's mock, whose clock a suite moves), real timers.
+
+**Value handle**:
+A host's counted hold on one value of one engine (`TGocciaHandle`, `Goccia.Handles`). The value lives until its last hold is released, and every build checks the handle's engine, thread and lifetime at each use. See [Embedding](docs/embedding.md#values).
+_Avoid_: Reference (unqualified), root, raw value (a `TValue`, which nothing keeps alive).
 
 **Capability audit event**:
 A versioned structured host event emitted when source reaches a capability boundary. It records the capability kind, allow-or-deny decision, subject, reason, and active source location. The decision describes capability policy, not the eventual success of the requested operation.
@@ -111,7 +119,7 @@ The umbrella for engine-enforced execution ceilings: instruction limit, executio
 _Avoid_: Sandbox permission, capability, quota, script error.
 
 **Memory budget**:
-The per-thread ceiling on allocated bytes, configured through `--max-memory`. The collector instance is thread-local, so engines that share a thread share one `MaxBytes` and one `BytesAllocated` — the ceiling is not isolated per engine. It is enforced two ways, with different failure semantics: allocation sites whose owner can reserve and release the native storage through a reliable hook charge against it and release on destruction, and a refused charge surfaces as an ordinary catchable `RangeError` (the bytecode VM's call stacks are charged this way too, so a refused stack growth is `RangeError: Maximum call stack size exceeded`); growth points that have a container owner but no such release hook — array element buffers and object property storage — are gated instead — checked before allocating, never charged — and a refused gate raises the uncatchable resource-limit ceiling. Gating bounds any single allocation but not the aggregate of many small ones, so a memory budget bounds peak allocation requests rather than guaranteeing steady-state residency. The budget also decides when the collector runs: the pressure checkpoints collect as either `BytesAllocated` or the heap manager's in-use total nears it ([ADR 0129](docs/adr/0129-heap-triggered-collection.md)), which keeps collectable garbage near the budget, while refusal still compares `BytesAllocated` only.
+An engine's ceiling on allocated bytes, configured through `--max-memory`. Each engine has a heap, a count of its bytes and a ceiling of its own, also where several share a thread; only the blocks of `SharedArrayBuffer`s and a sandbox search's working memory are counted once for the process, against every ceiling. It is enforced two ways, with different failure semantics: allocation sites whose owner can reserve and release the native storage through a reliable hook charge against it and release on destruction, and a refused charge surfaces as an ordinary catchable `RangeError` (the bytecode VM's call stacks are charged this way too, so a refused stack growth is `RangeError: Maximum call stack size exceeded`); growth points that have a container owner but no such release hook — array element buffers and object property storage — are gated instead — checked before allocating, never charged — and a refused gate raises the uncatchable resource-limit ceiling. Gating bounds any single allocation but not the aggregate of many small ones, so a memory budget bounds peak allocation requests rather than guaranteeing steady-state residency. The budget also decides when the collector runs: the pressure checkpoints collect as either `BytesAllocated` or the heap manager's in-use total nears it ([ADR 0129](docs/adr/0129-heap-triggered-collection.md)), which keeps collectable garbage near the budget, while refusal still compares `BytesAllocated` only.
 _Avoid_: GC heap size, resident set limit, virtual filesystem quota.
 
 **Capability budget**:
@@ -131,7 +139,7 @@ A sandbox diff dimension that reports timestamp changes independently from conte
 _Avoid_: Content diff.
 
 **Read-only path**:
-A sandbox virtual-filesystem path, with everything under it, that an embedder has marked so that every change there fails with `EROFS`; reads are unaffected. See [Embedding](docs/embedding.md#sandbox-filesystem).
+A sandbox virtual-filesystem path, with everything under it, that an embedder has marked so that every change there fails with `EROFS`; reads are unaffected. See [Running Programs over Files in Memory](docs/sandbox-host.md#the-files).
 _Avoid_: Read-only mount, `--copy` input.
 
 **Sandbox filesystem error**:
@@ -197,6 +205,10 @@ _Avoid_: HTTP client, network mock, proxy.
 **Fetch device**:
 The file `/.goccia/fetch` a WebAssembly build's host offers, through which the applications' fetch transport hands each request to that host. See [WebAssembly](docs/webassembly.md#fetch-through-the-host).
 
+**Host device**:
+The file `/.goccia/host` a WebAssembly build's host offers, through which a sandbox run gets functions of that host's program and gives back its completion value. See [WebAssembly](docs/webassembly.md#functions-of-the-host).
+_Avoid_: Callback bridge, native binding.
+
 **Shim**:
 A GocciaScript-provided legacy ECMAScript surface layered over a newer native capability so conformance can include old names without making them the recommended path for new code.
 _Avoid_: Polyfill, compatibility flag.
@@ -204,7 +216,7 @@ _Avoid_: Polyfill, compatibility flag.
 ### Execution
 
 **Deterministic execution**:
-An engine profile in which JavaScript-observable time is frozen at the Unix epoch (and so are sandbox file timestamps in `GocciaRunner`'s sandbox mode, or when an embedder passes the profile's clock to its sandbox), the time zone is UTC, and randomness comes from a fixed portable seed. Infrastructure clocks remain live, and child realms receive distinct reproducible random streams. `GocciaRunner`'s `--profile-deterministic` runs the program under this profile and also zeroes the profile's timing fields; `GocciaBenchmarkRunner`'s flag of the same name does neither.
+An engine profile in which JavaScript-observable time is frozen at the Unix epoch (and so are sandbox file timestamps in `GocciaRunner`'s sandbox mode, or when an embedder passes the profile's clock to its sandbox), the time zone is UTC, the default locale is `en-US`, and randomness comes from a fixed portable seed. Infrastructure clocks remain live, and child realms receive distinct reproducible random streams. `GocciaRunner`'s `--profile-deterministic` runs the program under this profile and also zeroes the profile's timing fields; `GocciaBenchmarkRunner`'s flag of the same name does neither.
 _Avoid_: Deterministic profiling, frozen timeout clock, seeded sandbox filesystem.
 
 **Heap snapshot**:

@@ -1,10 +1,18 @@
+<!-- doc-length-limit: 890 -->
 # Engine
 
-This is GocciaScript's engine. It keeps Goccia's lexer, parser and RegExp compiler (`source/units`) and
-provides everything after the AST: compiler, register bytecode, VM, object model, GC and built-ins
-(`source/engine`). It began as a spike to find out whether an FPC engine built for speed could match or beat
-QuickJS while passing test262; it replaced the old engine, whose units are gone, and every application in
-`source/app` runs on it.
+This is GocciaScript's engine. It keeps Goccia's lexer, parser and RegExp compiler (`source/units`) and provides
+everything after the AST: compiler, register bytecode, VM, object model, GC and built-ins (`source/engine`). It began as
+a spike to find out whether an FPC engine built for speed could match or beat QuickJS while passing test262; it replaced
+the old engine, whose units are gone, and every application in `source/app` runs on it.
+
+## Executive Summary
+
+- **What is here** — how to build, run, test and change the engine in `source/engine`; [design.md](design.md) describes how it works inside
+- **The compiler matters** — it needs FPC 3.3.1 from fpc-toolchain, at the build `toolchain.lock` pins; older builds hang on or miscompile parts of the engine ([Build](#build))
+- **The gate** — a change adds no test262 failure and keeps the Web Tooling digests; one near allocation or rooting also passes a GC stress run ([Gate](#gate))
+- **Limits and hosts** — the page has the reference for execution limits, script entries, workers, sandbox mode, bytecode files and each command-line program
+- **Before you write engine code** — read the [working rules](#working-rules) on rooting, hot functions and inlining
 
 ## Status
 
@@ -23,38 +31,53 @@ the Web Tooling Benchmark.
 |---|---|
 | `source/engine/` | the engine: `Goccia.Core` (values, cells, shapes, GC), `Goccia.Compiler`, `Goccia.Instructions`, `Goccia.VM`, `Goccia.ObjModel` and the built-in units; `goccia.dpr` is the command-line host |
 | `source/engine/prelude/` | built-ins written in JavaScript (RegExp's spec layer, Set methods, iterator helpers, disposal, base64); compiled at start-up, snapshotted into the binary by the build |
-| `scripts/engine/` | build, gate, gcstress and wall-clock scripts; `run262.py` is the contract-4 test262 runner (its host object, `$262.js`, is `source/engine/prelude/test262host.js`) |
+| `scripts/engine/` | build, gate, gcstress and wall-clock scripts; `ci/` holds the tests the Engine workflow runs; `run262.py` is the contract-4 test262 runner (its host object, `$262.js`, is `source/engine/prelude/test262host.js`) |
 | `docs/engine/` | this file and [design.md](design.md) |
 
 ## Build
 
-The engine builds with FPC 3.3.1 from fpc-toolchain (native TLS threadvars), build 3.3.1+5 (release `3.3.1-b5`) or
-later; CI uses the build [`toolchain.lock`](../../toolchain.lock) pins, and so does `build.pas` on Linux and macOS
-once it is installed ([Build System — Prerequisites](../build-system.md#prerequisites)). Builds before 3.3.1+4 hang in the DFA pass on some units and drop the `@tpoff`
-relocation of a threadvar field at -O1; 3.3.1+4 drops the `%fs` prefix of a threadvar the peephole optimizer folds
-into an instruction at -O1 (patch 0123 in 3.3.1+5); 3.3.1+5 can fail an incremental compile after a used unit was
-recompiled, which `build.pas` retries from a clean unit directory (patches 0124 to 0128 in 3.3.1+6); 3.3.1+6 at
--O4 hoists a load of an array or record field out of a loop into a copy it then indexes (patch 0129 in 3.3.1+7);
-up to 3.3.1+16, code at -O2 and above on aarch64-darwin can reuse the register that holds a threadvar's or global's
-address while a loop can still read through it (patches 0163 and 0164 in 3.3.1+17, [Working rules](#working-rules)):
+The engine builds with FPC 3.3.1 from fpc-toolchain (native TLS threadvars), build 3.3.1+5 or later; CI uses the build
+[`toolchain.lock`](../../toolchain.lock) pins, and lwpt compiles with the `fpc` on the `PATH` ([Build System —
+Prerequisites](../build-system.md#prerequisites)). Older builds hang in the DFA pass on some units (before 3.3.1+4) or
+drop part of a threadvar's address at -O1 (patches 0121 and 0123, by 3.3.1+5); 3.3.1+5 can fail an incremental compile
+(0124 to 0128 in 3.3.1+6); 3.3.1+6 at -O4 hoists an array or record field load out of a loop into a copy it then
+indexes (0129 in 3.3.1+7); up to 3.3.1+16, -O2 on aarch64-darwin can reuse the register of a threadvar's or global's
+address that a loop still reads through (0163 and 0164 in 3.3.1+17, [Working rules](#working-rules)); up to 3.3.1+20,
+-O3 on x86 can test a field through an address it no longer loads (0233 in 3.3.1+21); up to 3.3.1+21, a loop in a
+routine with labels can overwrite a register it still reads (0251 in 3.3.1+22); up to 3.3.1+22, a routine on Windows x64
+can change the upper half of one of `xmm6` to `xmm15`, which its C caller needs (0296 in 3.3.1+23):
 
 ```sh
-./build.pas --prod engine             # build/engine/goccia
+lwpt build --mode release engine             # build/engine/goccia
 sh scripts/engine/build.sh            # the same, logged to build/engine/build.log
 build/engine/goccia file.js           # run a script (always a Script; modules run through --test and the test262 host)
 build/engine/goccia --help            # list the options (-h too)
 build/engine/goccia --test262 --help  # list the test262 host's options
 ```
 
-Unknown options, values on boolean flags, missing option values, empty file arguments, and multiple file arguments exit
-with status `2` and print the error and usage line to stderr before running anything; `--` marks the end of options so
-files whose names start with `-` can still be run. On Windows the binary never receives an empty argument: the compiler
-runtime that splits the command line makes an argument only once it has a character for it, and reads `""` as one quote
-character. `scripts/engine/cli-options-test.sh` checks every refusal and that each option is still accepted.
+A command line that cannot be run (status `2` below) is refused before anything runs, with the error, the usage line or
+both on stderr; `--` ends the options, so a file whose name starts with `-` can run. On Windows the binary never
+receives an empty argument: the runtime that splits the command line makes an argument only once it has a character for
+it, and reads `""` as one quote character. `scripts/engine/cli-options-test.sh` checks every refusal and every option.
 
-The `goccia` target turns each JS prelude into a Pascal include under `build/engine/gen`, then builds in two stages:
+Exit statuses follow the [CLI conventions](../contributing/cli-conventions.md#exit-codes); `4` and `9` are its own:
+
+| Status | When |
+|---|---|
+| `0` | The file ran to its end; `--help`; `--test` printed the file's report or its suite error, a failed test, a syntax error and a spent limit included; `--test262` printed the case's outcome record, whatever the outcome |
+| `1` | The file did not run or failed: a syntax error (`parse error: ...` on stdout), an early error the compiler finds (`compile error: ...`), an uncaught exception (`Uncaught ...`), a spent limit (`Fatal error: ...`), a file that is not there, or an invalid option value (`Invalid value for --<option>: ...` on stderr); under `--test` too, a source too long to compile and a memory limit the engine's set-up does not fit under |
+| `2` | The command line could not be run: no file, an unknown option, a value on a boolean flag, a missing option value, an empty or a second file argument, a file name or working directory that is not UTF-8 |
+| `4` | `--test`: the test host's own set-up failed (`__GOCCIATEST__ setup error: ...`), before the file ran |
+| `9` | `GOCCIA_WATCHDOG=N`: the development watchdog ended a run that went on for more than N seconds |
+| `70` | An engine fault: the engine found its own state broken (`Engine fault: ...` on stderr), or under `GOCCIA_ARTIFACT_ROUNDTRIP=1` a bytecode file it wrote did not read back (`artifact round trip: ...`) |
+| other | An exception that nothing handled, such as the runtime's `217` |
+
+Without `--max-memory`, or with `0`, the heap ceiling is the default, as for `GocciaRunner`, and the option wins over a
+test file's `max-memory`; `--max-instructions=0` and `--timeout=0` set no limit, `--max-stack=0` the VM's own bound.
+
+The `engine` entry brings the Pascal include of each JS prelude in `source/generated` up to date, then builds in two stages:
 the first binary compiles the preludes and writes their bytecode, the second embeds it. It always compiles
-optimized (`-O4`); `--prod` strips the binary and a dev build keeps line information, in its own unit cache.
+optimized (`-O4`); `--mode release` strips the binary and a development build keeps line information.
 On Linux x86-64 it fails when `scripts/engine/tlsscan.py` finds a native-TLS miscompile (a threadvar address with
 an absolute relocation), the bugs 3.3.1+4 and 3.3.1+5 fix; it stays as a guard against a toolchain that regresses, and is
 skipped when python3 or binutils is missing. It also fails on a call whose target is a threadvar: FPC 3.3.1's GNU
@@ -62,18 +85,20 @@ assembler output (`-Aas`, the AFL fuzz build) writes a call of a procedural thre
 (`call U_$...` for `call *%fs:...@tpoff`), which jumps into the thread's data, and ld refuses it from another unit as
 a TLS mismatch. The engine calls each of its hook threadvars through a local copy (`CallLazyCompileHook` and the
 others), which FPC calls through a register. A new hook called directly fails the check in every native Linux x86-64
-build, though only the AFL build miscompiles it. The full build (`./build.pas` without targets) includes `goccia` and
+build, though only the AFL build miscompiles it. The full build (`lwpt build` without entries) includes `engine` and
 every application, each built the same way.
 
 The engine builds for every target GocciaScript ships: Linux and macOS on x86-64 and aarch64, Windows on x86-64 and
 i386. Only Linux x86-64 has the JIT (`GOCCIA_JIT` in `Goccia.Checks.inc`): it emits code for the System V calling convention
-and reads threadvars `%fs`-relative. Each JIT publication is written to a private writable mapping and sealed
-read-execute before use. Shared stubs live for the process and an engine frees its own compiled code when it ends.
-See [ADR 0194](../adr/0194-jit-code-mappings-are-sealed-read-execute.md).
+and names its thread's variables by their distance ([ADR 0399](../adr/0399-every-thread-compiles-its-own-code.md)). Each JIT publication is written to a private writable mapping and sealed
+read-execute before use. An engine frees its own compiled code when it ends, and a thread's last engine the stubs they share.
+The code of eval code, which runs once, is released when the eval returns, and the next code that fits reuses its mapping (`ReleaseScriptCode`).
+See [ADR 0194](../adr/0194-jit-code-mappings-are-sealed-read-execute.md) and [ADR 0430](../adr/0430-eval-code-is-released-when-the-eval-returns.md).
 The other targets run the interpreter. With `FPC_TARGET_CPU` and
-`FPC_TARGET_OS` naming another platform, `build.pas` builds a program for the host first (`build/engine/host`) to
-make its prelude snapshot, which holds the same bytes on every platform, then builds the target once with it;
-`GOCCIA_FPC_FLAGS` adds the target's library options. aarch64 needs 3.3.1+7: earlier builds form a `tbz` or `tbnz`
+`FPC_TARGET_OS` naming another platform, the snapshot comes from a program built for the host
+(`scripts/hooks/prelude-snapshot.pas`), since it holds the same bytes on every platform, and the target is built with
+it; the target's library paths come from FPC's own configuration
+([Build System — Cross-compiling](../build-system.md#cross-compiling)). aarch64 needs 3.3.1+7: earlier builds form a `tbz` or `tbnz`
 past its 32 KiB reach (patches 0131 to 0134). Without `fork` (Windows),
 GocciaTest262Runner starts itself again for each case (`--isolation=process`), killed at the deadline as a forked
 case is ([ADR 0215](../adr/0215-every-test262-run-has-a-worker-process-of-its-own.md)).
@@ -108,6 +133,17 @@ interrupt at its back edges and checks the thread's frame bound at its calls ([A
 The optimizing tier keeps no count or frame bound: a counted or frame-bounded run never enters it, and on an engine
 that installed one of its regions such a run is interpreted.
 
+With `--test` the four limits come from the command line (a `goccia.json` gives only `max-memory`, and no timeout is set
+by default) and bound the file as GocciaTestRunner's do: the host gives them to its engine, whose `Run` arms them and
+whose `RunTests` keeps them to the end of the suites' report. The timeout and the memory limit also cover the file's
+mock hoisting, parse and compile, which the instruction budget does not count; all four cover the code that runs: the
+top level, `describe` bodies, hooks and tests, a `vi.mock` factory, an async test and the jobs and timers it waits for,
+and the report. The engine's and the testing library's set-up run before the other three, under the memory limit (exit 1
+if it does not fit). A spent timeout, instruction budget or memory limit ends the file wherever it is spent, no `catch`
+or `finally` runs, and the host prints `__GOCCIATEST__ {"suiteError":"file timed out after Nms"}` (or `Execution
+exceeded instruction limit of N`, or the memory limit's message) and exits 0, in GocciaTestRunner's words. `--max-stack`
+counts from each test function's own frame (`CallRebased`), so a test may catch its `RangeError`.
+
 The frame bound stays 0 while the interrupt is set, also where the engine's own thread raises it. It does so in
 four places, each after a look at the interrupt: where a run sets its bound (`SetMaxFrames`), before and after the
 call of a test function whose frames count from its own frame (`CallRebased`), and where a memory refusal is
@@ -126,6 +162,13 @@ the end of its wait. While the engine's thread waits (`WaitForRunEvent` in `Gocc
 timer (`RunWait`), and the timer thread sets it as it fires. Both happen under the timer's lock, so a fire is never
 missed.
 
+A run's deadline, and the end of an `Atomics` or `fetch` wait, is a tick of `GetTickMilliseconds`
+(`Goccia.TimingUtils`), which setting the machine's time does not move. Read that clock wherever a time is compared with
+such a tick, not Free Pascal's `GetTickCount64`, which is the wall clock on macOS. On Linux the sleep in
+`RTLEventWaitFor` still follows the machine's time, so setting it back during one makes that sleep longer. The limit's
+timer sleeps there too, and the limit then comes late
+([#3777](https://github.com/frostney/GocciaScript/issues/3777)).
+
 A host's work counts when its code waits through `WaitForNativeEvent` (`Goccia.NativeLimits`). Once the deadline has
 fired, each such wait returns within a millisecond, so code that waits on in a loop does not spin. A wait the host's
 code makes on its own, such as a plain `RTLEventWaitFor`, is not ended at the deadline.
@@ -136,16 +179,21 @@ Now a loop or a wait there stops within a few milliseconds of the deadline, thou
 silicon the system can still run the thread late. On Windows the thread wakes at the system's timer tick, up to about
 27 ms late. A timer naps a day at most, however far off its deadline is.
 
-On macOS each timer holds one file descriptor, its kqueue, while its run lasts. It is closed when the run ends, and a
-child process does not inherit it. When the process has no descriptor left, the timer uses the plain timed wait, and
+When a run ends, its timer thread stays and waits for the next run in the process, of any engine, instead of ending
+([ADR 0327](../adr/0327-a-deadlines-timer-waits-for-the-next-run.md) has what that saves). At most 32 threads wait like
+that, and they end with the process.
+
+On macOS a timer ends with its run, because each holds one file descriptor, its kqueue. It is closed when the run ends,
+and a child process does not inherit it. When the process has no descriptor left, the timer uses the plain timed wait, and
 the run goes on as late as that wakes. [ADR
 0314](../adr/0314-the-deadlines-timer-wakes-on-time-and-its-fire-ends-the-runs-waits.md) has the measurements, and
 [ADR 0281](../adr/0281-the-engine-thread-fires-a-passed-deadline-where-it-reads-the-clock.md) the kernel's rule.
 
 `scripts/engine/limit-timer-on-time-test.pas` checks this. A native wait of 20 s under a deadline of 200 ms must end
-within 2 s, and a run of 300 ms under a deadline of 2e13 ms must leave the timer thread asleep. On macOS the run's
-kqueue must close on exec and be closed when the run ends, and a loop, calls, native work and the waits must each end
-as a timeout, with the timer firing within 20 ms of the deadline in three of five attempts. `LimitTimerPlainWait` and
+within 2 s, and a run of 300 ms under a deadline of 2e13 ms must leave the timer thread asleep and, on Linux and macOS,
+have that deadline on the monotonic clock. On macOS the run's kqueue must close on exec and be closed when the run
+ends, and a loop, calls, native work and the waits must each end as a timeout, with the timer firing within 20 ms of
+the deadline in three of five attempts. `LimitTimerPlainWait` and
 `LimitTimerFiredLateMs` (`Goccia.VM`, settings for tests that only a host's own code uses) make the timer use the
 plain timed wait and say how late it fired, so the test can show what the critical timer changes. On a desktop Mac the
 plain wait is late enough for that only at background priority (`taskpolicy -b`).
@@ -163,7 +211,7 @@ on an idle machine with sources that each repeat one construct, a run ended with
 passed on the engine's own thread (`CompileStopDue` in `Goccia.VM`), so a compile does not wait for the timer
 thread ([ADR 0281](../adr/0281-the-engine-thread-fires-a-passed-deadline-where-it-reads-the-clock.md)). Running
 code stops when that thread fires, except at a compile it starts (the `Function` constructor, a dynamic
-`import()`), which stops by the clock too.
+`import()`), which stops by the clock too. What the host has the engine parse or evaluate before the entry (a manifest, globals, the host environment module) runs under the same limits, each step with a window of its own ([Virtual Modules § Limits](../virtual-modules.md#limits)).
 `scripts/engine/compile-deadline-clock-test.pas` checks this with every timer thread held back ten minutes
 (`LimitTimerHoldBackMs` in `Goccia.VM`, a setting for tests that only a host's own code sets: no command line
 option or environment variable reaches it). The compile stops once the deadline has passed or the host's
@@ -174,14 +222,14 @@ deadline that passes after the compile is taken at the run's first call. The ins
 compile.
 
 The memory limit is always in force: `--max-memory`, else half of the memory available to the process (a Linux
-cgroup's limit, else physical memory) up to 8 GB (700 MB on a 32-bit build). Under a limit the nursery is no larger than the room the old space leaves below it, so the collection that
-tests the limit runs before the heap can pass it. A full collection that leaves more live than the limit refuses at
+cgroup's limit, else physical memory) up to 8 GB (700 MB on a 32-bit build). Under a limit the nursery is no larger than the room old space and the charged bytes leave below it, fitted again as either grows, so the collection that
+tests the limit runs before the heap can pass it by more than 64 KiB ([Memory Ceiling](../garbage-collector.md#memory-ceiling)). A full collection that leaves more live than the limit refuses at
 the next back edge or call with a catchable `RangeError: Allocation failed: GC heap size exceeds the configured
 memory limit` ([ADR 0185](../adr/0185-g2-refuses-memory-at-the-next-safe-point.md)). At a call with at least 1,024
 frames on the stack it is `RangeError: Maximum call stack size exceeded` with the stack-memory suggestion. A script
 can catch it, drop what it holds and go on. Eight refusals in a row that free nothing end the run as a spent limit
 does, with `Fatal error: Live heap of N bytes exceeds the memory limit of M bytes` (exit 1; GocciaRunner's JSON report
-names it `MemoryLimitError`). An explicit reservation that does not fit, such as an `ArrayBuffer`'s bytes, an array's
+names it `MemoryLimitError`). A limit below what the engine's own set-up needs (with `--test`, the test API's too) ends before the script with `Fatal error: The engine's set-up does not fit under the memory limit of M bytes` (exit 1). An explicit reservation that does not fit, such as an `ArrayBuffer`'s bytes, an array's
 elements or a built string, is a `RangeError` at once. Those refusals are counted with the others; when they are what
 reaches eight, the fatal line names the request instead: `Fatal error: An allocation of N bytes does not fit under the
 memory limit of M bytes` ([ADR 0210](../adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)). Compiled loops poll for both at every back edge (one compare of the thread's `Interrupt`): the
@@ -197,34 +245,66 @@ the deadline instead of running on. Listing own keys (`Object.keys`, `Reflect.ow
 does each built-in that then walks them (`Object.values`, `entries`, `assign`, `getOwnPropertyDescriptors`,
 `defineProperties`, `freeze`, `isFrozen`, spread, rest, `for-in`): a
 String object's millions of characters are millions of keys, whose index atoms count against the memory limit for as
-long as the engine lives. `JSON.parse`, and with it a JSON module import, charges one step per value it reads and one
-per 4,096 code units of a single string's value, however the string is written, as `JSON.stringify` charges one per
-element or member it writes; it polls every 1,024 values, behind a countdown, and charges the rest when the text is
-read, so a parse under way when the deadline passes, the budget is spent or the host aborts ends at its next poll with
-the limit's error and frees what it built. The YAML and TOML parsers behind `goccia:yaml`, `goccia:toml` and their
-file imports poll once per YAML event, and once per TOML table header, key-value line, array, inline table and entry
-of either (`CheckDataWork`, through `CheckNativeWork`). Between two polls a parser reads without a look at the limits:
-the white space between two JSON tokens, the digits of one JSON number, one YAML scalar, one TOML string and a run of
-TOML comment lines are each read to their end first, however long. Strings that `join`, `JSON.stringify`, `padStart`,
-`padEnd` and `repeat` build stop at V8's length bound, 536,870,888 code units, with `RangeError: Invalid string
-length`. The timer thread is joined by waiting for it to finish before `TThread.WaitFor`, which on the main thread
-polls in 100 ms steps: without that every bounded run took at least 100 ms.
+long as the engine lives.
+
+`JSON.parse`, and with it a JSON module import, charges one step per value it reads, as `JSON.stringify` charges one per
+element or member it writes. It polls every 1,024 values, behind a countdown, and charges the rest when the text is
+read. A long span polls on its own: a string's value (however the string is written), a run of white space and a
+number's digits each charge one step per 4,096 code units. Before it reads, it copies the whole text in pieces of 65,536
+code units, with a look at the limits between them that charges nothing. A parse under way when the deadline passes, the
+budget is spent or the host aborts ends at its next poll with the limit's error and frees what it built.
+
+The YAML and TOML parsers behind `goccia:yaml`, `goccia:toml` and their file imports charge one step per YAML event,
+and one per TOML table header, key-value line, array, inline table and entry of either (`CheckDataWork`, through
+`CheckNativeWork`). A span of 4,096 code units or more charges one more step for each 4,096 it reads: a YAML scalar or
+other token, with the blank lines and comments before it; a TOML string, bare key, bare value, or run of white space,
+blank and comment lines, each counted on its own; and each pass over the digits of a long number. Nothing else is
+charged, so a document without such a span counts the steps it counted before.
+
+Other passes look at the limits without a charge (`CheckDataLimits`, through `CheckNativeLimits`): the scan for control
+characters that each parser makes before it starts, every 4,096 code units; the YAML scanner, every 1,024 tokens, so
+that tokens that make no event, such as document markers, stop too; the walks over a mapping's keys and the keys a YAML
+merge copies, every 1,024, and the walks that build a YAML key's canonical text, at each container and every 1,024
+items or 4,096 code units of a string; the parts of a dotted TOML key, every 1,024 parts and every 4,096 code units of
+them; and the conversion of the parsed tree into the JSON text the engine builds its values from (`DataTreeToJSON`),
+every 1,024 nodes and every 4,096 code units of a string. Each parse first copies its text in pieces of 65,536 code
+units with such a look between them, as `JSON.parse` does.
+So an import of a 20 MB file that holds one YAML scalar stops
+within about 15 ms of a deadline that passes while it reads, on an arm64 Mac; it used to read the whole scalar first,
+more than a second past the deadline. A plain scalar is then compared with `null`, `true` and `false` only when it is
+as long as the word.
+
+What still runs without a look at the limits is outside the parsers' loops. A garbage collection does not stop for a
+deadline: one on a heap of millions of parsed values takes tens of milliseconds (about 55 ms for the 2,000,000 objects
+of a JSON array of 48 million characters on an arm64 Mac). Freeing what a stopped parse built takes 7 to 11 ms for
+20,000 TOML tables, and giving back the copy of a text of 100 million code units about 6 ms on Linux x86-64. An import
+reads and decodes its file before its parse starts.
+
+Strings that `join`, `JSON.stringify`, `padStart`, `padEnd`, `repeat` and a concatenation (`+`, `+=`, `concat`,
+template literals) build stop at V8's length bound, 536,870,888 code units, with `RangeError: Invalid string length`,
+before anything is made. A longer source does not compile (`Source is too long`): the passes over it count in 32 bits.
+
+The timer is a plain thread of the system unit's (`BeginThread`), and a timer that ends is joined
+(`WaitForThreadTerminate`): the join sleeps until the thread has ended. `TThread.WaitFor` looks for the end only every
+100 ms on the main thread, and a loop that yields until the end gives the processor away on a busy Mac ([ADR
+0324](../adr/0324-the-deadlines-timer-thread-is-joined.md)).
 
 A regular expression search looks at the deadline and the host's abort while it runs ([ADR
 0317](../adr/0317-regexp-searches-look-at-the-run-limits.md)). The matcher looks every 65,536 of its steps, on one
-countdown for the whole search: across all the start positions it tries and the lookarounds it runs, a lookaround inside
-a lookaround too. Each search starts a countdown of its own. A back reference counts toward it three steps per code unit
-it compares, and each write of all the capture slots (two per group) a step per four slots: an attempt's clearing, a
-choice point's save and restore, a lookaround's copy in and out. So a pattern of thousands of groups looks as often as
-one of a few. The skip to the next start position that can match does not look: it reads the input once at most, about
+countdown: across all the start positions a search tries, the lookarounds it runs, a lookaround inside a lookaround too,
+and the pattern's next searches ([ADR 0325](../adr/0325-the-searches-of-one-pattern-share-a-countdown.md)).
+So the short searches of a loop over matches look as often as one long search. A back reference counts toward it three
+steps per code unit it compares, and each write of all the capture slots (two per group) a step per four slots: an
+attempt's clearing, a choice point's save and restore, a lookaround's copy in and out. So a pattern of thousands of
+groups looks as often as one of a few. The skip to the next start position that can match does not look: it reads the input once at most, about
 40 ms per 50 million code units on a desktop Mac. So `/(?:a|x)*b/.test(("a".repeat(20000) + "c").repeat(40))`, which ran
 18 s under `--timeout=100`, ends within a few milliseconds of it. The step limit is apart and unchanged: it counts per
 start position, and `Maximum regular expression step count exceeded` comes for the same patterns and inputs as before.
 
 The native loops over a search's matches look at all the limits every 1,024 matches, behind a countdown. These are
 `match` with a global pattern, `replace` and `replaceAll` with a pattern or a string, and `split` with a pattern. A
-`split` pushes all of a pattern's groups for each part, so it looks sooner by one position per 64 groups. Between two
-looks such a loop goes through at most 1,024 searches, each below one look of the matcher: about 0.2 s on a desktop Mac.
+`split` pushes all of a pattern's groups for each part, so it looks sooner by one position per 8 groups. The searches
+between two looks of the loop share the matcher's countdown, so together they take at most 65,536 steps without a look.
 Each match, or each part a `split` makes, costs one step of an instruction limit, as each part of a `split` with a
 string does; a `replace` of one match costs its one step. The matcher's own steps cost nothing: a search is one call, as
 an `indexOf` is. So a single long search under `--max-instructions` alone runs to its end, and a deadline or the host's
@@ -232,6 +312,19 @@ abort stops it. The loop that builds a replacement looks sooner the longer its t
 script code called for each match, and `matchAll` hands out one match each time script code asks for the next: both stop
 as script code does. A `Symbol` method called directly and a subclass's `exec` run through the prelude's JavaScript,
 which does too.
+
+`repeat`, `padStart` and `padEnd` write a long text in pieces of at most 65,536 code units, and look at the limits
+after each full one, for one step of an instruction limit (`RepeatCodeUnits`). A text of 500 million code units is 1 GB of fresh memory, and on a
+busy or virtual machine the system can take long to hand it out ([ADR
+0324](../adr/0324-the-deadlines-timer-thread-is-joined.md)).
+
+A built-in that reads a whole string looks at the deadline and a host's abort every 4,096 to 65,536 code units
+(`PollDeadlineLimits` in `Goccia.VM`): `normalize`, the case mappings, `encodeURIComponent` and its siblings,
+`parseInt`, `parseFloat`, `Number`, `JSON.stringify` and the comparison of two long strings, also in a search through
+an array. So does the hash of a long string that becomes a key of an object, a `Map` or a `Set`, or a `Symbol`'s.
+`TextEncoder` looks every 262,144, `BigInt` every `LOOK_WORK` steps, a RegExp compile every `REGEXP_STEP_WORK`. None
+charges instruction units. `escape` and `unescape` are prelude JavaScript and stop as script code does. `normalize`
+hands the normalizer pieces across whose ends nothing reorders or composes, so the result is the whole text's.
 
 Code below the engine, in `source/units`, cannot call `PollInterrupt`: a sandbox's glob, grep and fuzzy search walk
 files and run the regex matcher of `Goccia.RegExp.VM`. It polls `CheckNativeWork` (`Goccia.NativeLimits`) instead,
@@ -249,10 +342,10 @@ the host has aborted the run. It reads the run's deadline from the deadline it w
 
 BigInt multiplication, division, exponentiation, radix conversion and parsing take time that grows faster than
 their operands, so `TBigInteger` asks the engine through `BigIntegerAbortCheck` as it goes: a spent limit stops the
-operation, and its caller polls and aborts before the unfinished value is used. A BigInt has at most 2^30 bits
-(V8's bound); a product, power or left shift past it is `RangeError: Maximum BigInt size exceeded`, decided from the
-operands' sizes before any work. A shift count of any size is exact: past the bound, a right shift leaves 0 or -1
-and a left shift of a nonzero value is that RangeError. A power of two raised to a power is a shift.
+operation, and its caller polls and aborts before the unfinished value is used. A BigInt has at most 2^30 bits (V8's
+bound), but a literal is not checked. `BigInt` refuses a longer string as no number (`SyntaxError`); a product, power
+or left shift past it is `RangeError: Maximum BigInt size exceeded`, decided from the operands' sizes. A shift count of
+any size is exact: a right shift past the bound leaves 0 or -1. A power of two raised to a power is a shift.
 
 Whatever the frame bound, a call that native code makes (a getter, a `toString`, a sort comparator, a generator's
 `next()`) nests the interpreter on the native stack, so it is refused with a `RangeError` once that stack runs low.
@@ -263,7 +356,8 @@ The `goccia` host runs the whole language (an unrestricted profile), but reads H
 ([Annex B](../language.md#annex-b-web-browser-legacy-features)) only under `--compat-annex-b`, which sets the profile's
 `AnnexB` switch (`ProfileHTMLComments` in `Goccia.Core`). The pre-parse lexes as the parse does, and `BuildLazySource`
 keeps its setting for the lazy compiles, which run under a default profile. The test262 host (`InitTest262Engine`)
-turns `AnnexB` on for every case, and `goccia --test` reads `compat-annex-b` from the test file's configuration.
+turns `AnnexB` on for every case, and `goccia --test` reads `compat-annex-b` from the test file's configuration, or
+takes `--compat-annex-b` as GocciaTestRunner does.
 `scripts/engine/html-like-comments-test.sh` checks the host with and without the flag
 ([ADR 0222](../adr/0222-html-like-comments-are-read-in-script-code-only-under-compat-annex-b.md)).
 An embedder's unrestricted profile reads HTML-like comments only under `AnnexB` too, on every entry path
@@ -277,8 +371,8 @@ An explicit `--source-type=script` entry keeps GocciaScript's acceptance of impo
 (`RefuseModuleDeclarations` in `Goccia.Eval`, [ADR 0212](../adr/0212-a-cjs-entry-is-always-a-script.md)). The engine takes the entry's import declarations and re-exports out of the
 Script and runs them, each at its own line and column, as a module of their own keyed by the entry's path plus
 `#script-imports`, so its requests resolve as the entry's would, from the entry file's real directory when a symlink
-names it. That module's graph links as one, so a missing
-export fails before any module evaluates. It then evaluates, through the event loop when a top-level await
+names it. That module's graph links as one, so a missing export fails before any module evaluates, and a missing
+module or export is located at the name the entry was run under ([Errors](../errors.md), a `.gbc` entry as its frames are). It then evaluates, through the event loop when a top-level await
 waits on more. Each imported name then becomes a const global lexical binding that shares the cell of the binding
 it imports: it reads live, throws in that binding's temporal dead zone, and refuses assignment. An export
 declaration declares its binding as it would without `export`. The entry's own file, imported by a module, loads
@@ -314,7 +408,7 @@ prints its console output and its failure, but no banner and no `--print` value,
 GocciaRunner also leaves the failure out.
 
 `--audit-log` opens each engine's events with `capabilities.effective`. Then come the decisions of the Function
-constructor, a ShadowRealm, `eval` and a `node_modules` grant, each at the script's call site. An event that cannot
+constructor, a ShadowRealm and a `node_modules` grant, each at the script's call site. An event that cannot
 be written ends the run past every handler with `Fatal error: capability audit delivery failed: ...`.
 
 ### FFI
@@ -343,7 +437,7 @@ destination it refuses is audited, as a `net.fetch` deny
 whose deadline passed, and while a request is in flight it waits for it before firing timers: the engine's timers do not
 keep real time, so an `AbortSignal.timeout` timer would otherwise abort the request as soon as the loop went idle.
 The wait wakes at a signal's deadline and at the run's timeout. A timer that is due while a request is in flight
-fires after the request settles.
+fires after the request settles, but a request that a [host's function](../embedding.md#a-function-that-answers) answers delays none.
 
 ### Coverage
 
@@ -359,13 +453,12 @@ own tracker, merged into the run's by location when the file ends.
 
 ### Read capability
 
-The read capability judges the run's module graph as GocciaScript's loader does ([ADR 0122](../adr/0122-unified-capability-model.md)): a deny wins; a literal import inside the project (the nearest goccia config's directory, or the entry's, outside its
-`.goccia` cache) or inside the package a literal bare import resolved in needs no grant; anything else, a computed
+The read capability judges the run's module graph as GocciaScript's loader does ([ADR 0122](../adr/0122-unified-capability-model.md)): a deny wins; a literal import inside the project the host named (`ProjectRoot`, outside its `.goccia` cache) or inside the `node_modules` package a literal bare import resolved in (that package's own files' literal imports too) needs no grant; anything else, a computed
 `import()` specifier included, needs a read grant. `Goccia.HostAPI` sets the resolver's probe guard, so every candidate
 path is judged before the host is asked whether it exists, then judges the file the request resolved to. A refusal
 throws `PermissionDenied` naming the specifier as written, with the host path and the grant in the host's
-suggestion, and both kinds of decision are audited. The host's own loads before the run (the command line's
-manifests, globals and host environment) are not judged. What a config names is read as the script's: judged
+suggestion, and both kinds of decision are audited. The host's own loads (the command line's
+manifests, globals and host environment), before a run, between two or as one starts, are not judged. What a config names is read as the script's: judged
 against the directory of the config that names it, its JavaScript manifests and globals modules evaluated in a realm
 of their own, and a globals module may export data only.
 
@@ -396,7 +489,7 @@ reported, so `--output` and `--print` do not change the code profiled.
 
 The compile profile's parse side is the shared parser's. `Goccia.Compiler` reports each function's compile at the
 position the parser recorded it at, and counts its own work under the old compiler's counter names, with
-`moduleNameLookups` and `moduleNameProbes` added ([ADR 0279](../adr/0279-module-names-are-found-through-tables.md)):
+`moduleNameLookups` and `moduleNameProbes` added ([ADR 0279](../adr/0279-module-names-are-found-through-tables.md)), and the module-record and module-request counters that [Profiling](../profiling.md) describes ([ADR 0338](../adr/0338-a-programs-modules-and-requests-are-found-through-tables.md)):
 
 | Counter | What the engine counts |
 |---------|------------------------|
@@ -405,7 +498,7 @@ position the parser recorded it at, and counts its own work under the old compil
 | `constantEvaluationVisits` | each binary operator's right operand checked for an immediate |
 | `expressionTypeVisits` | each expression's kind classification |
 | `numberProofVisits` | each number immediate checked for a small integer |
-| `localLookups`, `localLookupProbes` | scope lookups, and the bindings (or hash buckets) each examined |
+| `localLookups`, `localLookupProbes` | scope lookups, and the bindings each examined (one once hashed) |
 | `upvalueResolutions`, `upvalueListProbes` | each function an upvalue lookup climbs, and the names it scans (one bucket once hashed) |
 | `localListScans` | the bindings each closed scope walks |
 | `parameterNameProbes` | each parameter name's duplicate test and its record |
@@ -421,35 +514,35 @@ under the compile profile the engine parses them for that, ignoring the results.
 ### Sandbox mode
 
 GocciaRunner's sandbox mode ([ADR 0068](../adr/0068-goccia-sandbox-runner.md),
-[ADR 0122](../adr/0122-unified-capability-model.md)) runs through `Goccia.CLI.SandboxHost`, with the same
+[ADR 0122](../adr/0122-unified-capability-model.md)) runs through `TGocciaSandboxHost` (`Goccia.Sandbox.Host`), with the same
 options, config section, copied inputs, diff and write-back as the old engine's (the shared `Goccia.Sandbox.*` and
-`Sandbox*` units). A program runs on a thread of its own with a fresh
-engine whose thread is given the sandbox context (`Goccia.Sandbox`): its modules and data files are read from the
+`Sandbox*` units). A program runs in a fresh
+engine that is given the sandbox context (`Goccia.Sandbox`): its modules and data files are read from the
 virtual filesystem (`Goccia.Modules` `SetFileReadHook`), and `prelude/sandbox.js` installs the `fs`, `goccia` and
 `goccia:search` modules over `Goccia.Sandbox`'s natives.
 
-A nested run (`runScript`, or the shell's `goccia`) runs on a new thread while its caller's thread waits in the
-native: an engine's state is its thread's. The child inherits its caller's capabilities, at most the time its
-caller has left, and under `--deterministic` a random stream forked from its caller's. Its completion value comes
-back encoded as text (primitives, arrays and own data properties, cycles cut) and is decoded in the caller's realm.
-A child's error reaches its caller with the location only: no code frame and none of the host's suggestions.
+A nested run (`runScript`, or the shell's `goccia`) runs in an engine of its own on the same thread, inside the native's
+call. It has its caller's capabilities, a part of the time, instructions and memory its caller has left
+([ADR 0400](../adr/0400-the-time-and-instructions-of-nested-sandbox-runs-are-their-caller-s.md)), and under `--deterministic`
+a random stream forked from its caller's. Its value comes back as text (`Goccia.ValueCopy`) for the caller's realm to
+decode, and its error with the location only: no code frame, no host suggestions.
 
-The child has its own heap, so a collection in it frees nothing of its caller's. When its event loop runs out of
-work while a `FinalizationRegistry` cell still waits on its target, the engine collects once, so a caller's cleanup that
-came due during a nested run still runs.
+The child has its own heap: its collections free nothing of its caller's, which is collected only before the child would
+be refused memory. When its event loop runs out of work while a `FinalizationRegistry` cell still waits on its target,
+the engine collects once, so a caller's cleanup that came due during a nested run still runs.
 
 ### Module reload
 
-A module record read from a file remembers when the file was last modified (`Goccia.Modules`, the host's file
-system, or a sandbox's virtual one through `SetFileTimeHook`). A request that finds the record settled and the file
-newer loads it again ([ADR 0139](../adr/0139-a-reload-links-into-the-cached-module-record.md)): a changed module
-gives a later `import()` its new version, and an import that failed is retried. The old record is superseded rather
-than refilled, so what imported it keeps its bindings. Under `--deterministic` a sandbox stamps every file with the
-epoch, so nothing reloads.
+A module record read from a regular file remembers when the file was last modified (`Goccia.Modules`): the host's file system
+says so to the microsecond (`TryHostFileModifiedTime`), or a sandbox's virtual one through `SetFileTimeHook`. A request
+that finds the record settled and the file newer loads it again
+([ADR 0139](../adr/0139-a-reload-links-into-the-cached-module-record.md)): a changed module gives a later `import()` its
+new version, and an import that failed is retried. The old record is superseded rather than refilled, so what imported
+it keeps its bindings. Under `--deterministic` a sandbox stamps every file with the epoch, so nothing reloads.
 
 ### GocciaTestRunner
 
-`./build.pas testrunner` builds `build/GocciaTestRunner` from `source/app/GocciaTestRunner.dpr`: the old
+`lwpt build testrunner` builds `build/GocciaTestRunner` from `source/app/GocciaTestRunner.dpr`: the old
 runner's options, file discovery (a directory's `node_modules` is skipped), stdin and `--multifile`, the results
 summary, the JSON envelope, exit codes, `--exit-on-first-failure` and coverage. Each file runs on a thread of its
 own with an engine in test mode (`TestMode`, `prelude/testing.js`), its suites reported by `RunTestSuites`; at most
@@ -480,12 +573,12 @@ and `scripts/engine/test-deadline-end-test.pas` checks it. A timeout's message n
 (`Execution timed out after Nms`), so when a test's deadline ends, the file's limit is named again, not what is left of
 it: a run the file's deadline ends reports the file's limit (`TimeoutMs`, the runner's `--timeout`) whatever deadlines
 its tests and describe callbacks ran under, and `scripts/engine/timeout-message-test.pas` checks it.
-Host work is attributed as the old library does: a rejection or a throwing job a describe body, hook
-or test left fails that unit (`Goccia.Promise` rejection marks, recorded job errors), a failed hook gives up the timers
-and jobs it left, and work left after the last test still runs: an exception it throws or a rejection it leaves fails
-the file. `--describe-timeout` bounds each describe callback through the same native, called where `describe` is,
-since a describe callback registers its tests before `describe` returns. The console report's per-test
-lines (`❌`, `⏸️`, `📝`) and each failure's wording follow the old library; a test function's frames count from its own
+Host work is attributed as the old library does: a rejection or a throwing job a describe body, hook or test left fails
+that unit (`Goccia.Promise` rejection marks, recorded job errors), and so does a timer it started that throws. A failed
+hook gives up the timers and jobs it left, and work left after the last suite still runs: an exception it throws or a
+rejection it leaves fails the file. `--describe-timeout` bounds each describe callback through the same native, called
+as the suites are collected once the file's code has run ([ADR 0392](../adr/0392-describe-callbacks-run-after-the-file-and-an-async-one-is-awaited.md)). The console report's
+per-test lines (`❌`, `⏸️`, `📝`) and each failure's wording follow the old library; a test function's frames count from its own
 frame for `--max-stack` (`Goccia.VM` `CallRebased`), and a test's `import()` resolves through its file's resolver.
 Globals and virtual modules apply as in GocciaRunner (`Goccia.CLI.FileEngine`). Not yet supported: `.gbc` test files.
 
@@ -520,18 +613,18 @@ embedder's session and restore API and the pause checkpoint.
 
 ### GocciaREPL
 
-`./build.pas repl` builds `build/GocciaREPL` from `source/app/GocciaREPL.dpr`: one engine for the session
-on a thread of its own, each input run on it as a Script (`TGocciaEngine.Run` again), so declarations and imports stay
-for the next input. Values print by the old REPL's rules (`host.js` `replFormat`, the `grfREPL` result form); each
+`lwpt build repl` builds `build/GocciaREPL` from `source/app/GocciaREPL.dpr`: one engine for the session
+on a thread of its own (on macOS the main thread), each input run on it as a Script (`TGocciaEngine.Run` again), so
+declarations and imports stay for the next input. Values print by the old REPL's rules (`host.js` `replFormat`, the `grfREPL` result form); each
 run's Script imports are a module of their own, and a rejection an input leaves goes with it.
 
 ### GocciaBenchmarkRunner
 
-`./build.pas benchmarkrunner` builds `build/GocciaBenchmarkRunner` from `source/app/GocciaBenchmarkRunner.dpr`:
+`lwpt build benchmarkrunner` builds `build/GocciaBenchmarkRunner` from `source/app/GocciaBenchmarkRunner.dpr`:
 the old runner's options, file discovery (a `helpers/` folder is skipped), stdin and `--multifile`, `--jobs`, the
 console, text, CSV and JSON reports (`Goccia.Benchmark.Reporter`, shared with the old runner), exit codes and the
 profiles (`--profile`, `--profile-deterministic`). Each file runs on a thread of its own with an engine in benchmark
-mode (`BenchMode`): the file's limits stay armed while `TGocciaEngine.RunBenchmarks` measures what it registered.
+mode (`BenchMode`): the file's limits stay armed while `TGocciaEngine.RunBenchmarks` measures what it registered, and one it spends is the file's error by its own text, in the report, on stderr and as its JSON error's `type`.
 `goccia:microbench` (`bench`, `group`, `run`, `summary`, `boxplot`) is `prelude/microbench.js`, which measures with
 a warm-up, calibration, rounds, an interquartile outlier filter and percentiles, the `GOCCIA_BENCH_*` settings, a
 body's promise or thenable awaited, a generator function's code before its first `yield` as setup and after it as
@@ -547,7 +640,8 @@ The artifact carries the compile profile, source path and module link informatio
 reader bounds every length and count (64 MiB, 256 nested functions). The verifier (`Goccia.ArtifactVerify.inc`)
 checks every operand of every instruction, the jump targets, a terminator at the end, the exception handler
 depth at each instruction, the prologue and direct eval descriptions. It refuses instructions the compiler never
-emits, and makes every suspension keep all its registers. What the code cannot show, a register holding the
+emits and an inline cache two instructions share, but for the compiler's two pairs, and makes every suspension keep
+all its registers. It refuses a module record whose parts disagree ([Validation](../bytecode-loading.md#validation)). What the code cannot show, a register holding the
 array, object, closure, private name or module cell table an instruction trusts it to hold, is checked at run
 time in code read from a file (`TFuncTemplate.Loaded`), an import's read also that its entry is a cell or holds
 none yet. A module's cell table is an object of its own kind (`okModCells`), so a file whose code copies it into a
@@ -561,13 +655,12 @@ receiver guard deoptimizes, so field initializers keep the fast tiers and the in
 (`opDefEnumMember`) is checked wherever it runs: inline in FastLoop and in `JH_DefField`, which is the baseline JIT's
 code for it; the optimizing tier does not take the instruction. In a template read from a file it is always the
 uncached define (FastLoop hands it to `Execute`), which neither takes nor fills the inline cache, so a function with
-the cached shape in the register, or a class field's define pointed at the same cache, changes no member's
-attributes. The compiler's own code keeps its fast paths.
+the cached shape in the register changes no member's attributes. The compiler's own code keeps its fast paths.
 `GOCCIA_ARTIFACT_SCRAMBLE=<seed>` (tests only) rewrites register operands after reading, so code that passes the
 verifier puts the wrong kinds in registers. `scripts/engine/artifact-tamper-tests.py` points a field definition's
 and an enum member definition's receiver at a value that turns from an object into a number once the code is hot in each tier, and expects the
 TypeError. It also points an enum member's receiver at ordinary objects with a function's shape and then at a
-function, and points an enum member's and a class field's define at one cache, and expects each define's own result.
+function, points instructions at others' inline caches and module record entries at requests the record lacks, both of which the verifier must refuse, and runs the compiler's pairs.
 
 Code for a file names no global lexical binding by its index in the compiling engine's table: another engine
 numbers them differently, so such a binding is found by name at run time. `Goccia.Modules` loads a `.gbc` file as
@@ -585,7 +678,7 @@ keeps only the registers live across a `yield` or `await`, and a file's suspensi
 
 ### GocciaBundler
 
-`./build.pas bundler` builds `build/GocciaBundler` from `source/app/GocciaBundler.dpr`: the old Bundler's
+`lwpt build bundler` builds `build/GocciaBundler` from `source/app/GocciaBundler.dpr`: the old Bundler's
 options, configs, output plan and collision checks, stdin, `--multifile`, `--jobs` and `--source-map` (the JSX
 transform's map). Each file compiles on a thread of its own with a fresh engine (`TGocciaEngine.CompileArtifact`),
 under its file settings. GocciaRunner runs a `.gbc` entry (`TGocciaEngine.RunArtifact`) and, with
@@ -595,7 +688,7 @@ sections of `scripts/test-cli-apps.ts` pass against the runner and bundler.
 
 ### GocciaTest262Runner
 
-`./build.pas test262runner` builds `build/GocciaTest262Runner` from `source/app/GocciaTest262Runner.dpr`:
+`lwpt build test262runner` builds `build/GocciaTest262Runner` from `source/app/GocciaTest262Runner.dpr`:
 the old runner's options, discovery, sharding, run modes, JSON report and per-test profiles (`--profile-dir`), on
 the engine's test262 host (`Goccia.Test262`, which `goccia --test262` also runs). `$262.js`, the host object, is compiled in
 (`source/engine/prelude/test262host.js`), so the runner works from any directory. Each run is a worker process with a fresh engine (forked on POSIX, the
@@ -609,7 +702,7 @@ which the engine does not have (the `--eval-host` sections of `scripts/test-cli-
 
 ### GocciaScriptLoaderBare
 
-`./build.pas loaderbare` builds `build/GocciaScriptLoaderBare` from `source/app/GocciaScriptLoaderBare.dpr`:
+`lwpt build loaderbare` builds `build/GocciaScriptLoaderBare` from `source/app/GocciaScriptLoaderBare.dpr`:
 the old loader's command line (compatibility flags, `--source-type`, `--source-name`, `--print`, the limits and
 `--profile`) over an engine with `TGocciaEngine.Bare` set. Its global object is the old loader's: the core built-ins,
 `DOMException`, `atob`, `btoa`, `PermissionDenied`, `print` and `Goccia` (without `semver`), and no `console`,
@@ -621,7 +714,7 @@ of `scripts/test-cli-apps.ts`, `test-cli.ts`, `test-cli-permissions.ts` and `tes
 
 ### GocciaFuzzHarness
 
-`./build.pas fuzzharness` builds `build/GocciaFuzzHarness` from `source/app/GocciaFuzzHarness.dpr`, the old
+`lwpt build fuzzharness` builds `build/GocciaFuzzHarness` from `source/app/GocciaFuzzHarness.dpr`, the old
 harness's contract: exit 0 for every outcome the engine models (completed, script-throw, parse-error,
 timeout, instruction-limit, memory-limit, module-denied, input-rejected, snapshot-refused) and exit 1 with a
 backtrace for anything else. Each input runs twice, on a fresh engine with the fuzz profile (the compatibility
@@ -678,16 +771,17 @@ where `RLIMIT_AS` can be lowered and notes on stderr when a platform such as mac
 holds the expected lines.
 
 `.github/workflows/engine.yml` runs part of this in CI on pull requests, each job when the pull request changes a file it reads
-([which jobs a pull request runs](../build-system.md#which-jobs-a-pull-request-runs)), and in full on pushes to `main` and `feat/g2-**`,
-with the FPC build `toolchain.lock` pins, as the rest of CI. On Linux x86-64 three jobs build what they run: GocciaTestRunner over
-`tests/` with `--heap-snapshots` and again with the JIT (`--jobs=1 --timeout=0`, so each file's hot code can reach the
-compiled tiers) and the bytecode-file round trip over `tests/`, GocciaTest262Runner over the pinned test262 twice on two runners side by side (the JIT at its default threshold, and at `GOCCIA_JIT_HOT=1`, where every run compiles what it calls), and the limits test, the HTML-like comments test, the command-line options test, the `run262.py` gate test, the
+([which jobs a pull request runs](../build-system.md#which-jobs-a-pull-request-runs)), and in full on pushes to `main` and `feat/g2-**` that change [more than pages or documentation](../build-system.md#which-merges-start-ci-and-engine),
+with the FPC build `toolchain.lock` pins, as the rest of CI. Its tests, except test262, stand in `scripts/engine/ci` ([Adding an engine test](../contributing/workflow.md#adding-an-engine-test)). On Linux x86-64 three jobs build what they run: GocciaTestRunner over
+`tests/` with `--heap-snapshots` and again with the JIT, as a program and as a
+shared library loaded with `dlopen`, and the bytecode-file round trip over `tests/`, GocciaTest262Runner over the pinned test262 twice on two runners side by side (the JIT at its default threshold, and at `GOCCIA_JIT_HOT=1`, where every run compiles what it calls), and the limits test, the HTML-like comments test, the early-errors test, the command-line options test, the `run262.py` gate test, the
 tampered bytecode-file test and a 1,000-case grammar fuzz campaign. `platform-build` builds GocciaTestRunner for
 macOS and Linux on aarch64, x86-64 macOS and the two Windows targets, and `platform-test` runs `tests/` on each target's own runner;
 on `x86_64-darwin` both switch Spotlight indexing off right after their checkout ([Build system](../build-system.md#ciyml--push-to-main--tags)).
 On both macOS targets `platform-build` also runs `scripts/engine/limit-timer-on-time-test.pas` and
 `scripts/engine/test-deadline-end-test.pas` against the units it built ([Execution limits](#execution-limits)).
-For i386-win32 it also builds the engine and runs the `scripts/engine/regress/` scripts its step lists with a 16 KB
+For Linux on aarch64 and the two Windows targets it builds `scripts/engine/limit-timer-kept-test.pas`, which `platform-test` runs.
+For i386-win32 it also builds the engine and runs the `scripts/engine/regress/` scripts that `platform-test.sh` lists with a 16 KB
 nursery and `--gc-verify`, and `realm-setup-moves.js` again with a 4 KB nursery, which collects at calls in a realm's setup
 that a 16 KB one passes over ([#2662](https://github.com/frostney/GocciaScript/issues/2662)), since i386 orders a call's
 arguments differently and the scheduled GC-stress workflow runs on Linux x86-64 only. Any
@@ -717,9 +811,9 @@ its Pascal unit tests:
   - `Goccia.ClassMask` replaces chains of `is` tests with one cached bit mask per class.
 - `Goccia.Lexer`: `#` must be followed directly by an identifier name (`# x` is a SyntaxError).
 
-Goccia's RegExp compiler rejects a repetition count too large to copy; the engine treats that as a limit of the
-implementation rather than an early error, so such a literal throws when it is evaluated instead of when the
-script is parsed.
+Goccia's RegExp compiler rejects a repetition count too large to copy as `ERegExpQuantifierLimit`, an implementation
+limit told apart by that class, not an early error: such a literal throws when it is evaluated, not when the script is
+parsed. `scripts/engine/lazy-early-errors-test.sh` checks early errors in functions that are never called.
 
 ## Working rules
 
@@ -742,8 +836,7 @@ script is parsed.
   small integer, on a line that only sets a threadvar. The CLI section "throws after super() in a lone process do not
   fault" of `scripts/test-cli-apps.ts` runs the programs that faulted; it guards this one place, and only where the
   `cli` job runs on macOS arm64, which is the CI workflow on `main` and not the pull request workflow.
-- The engine's Pascal is outside `./format.pas` (which covers `source/app`, `source/units`, `source/shared`,
-  `build.pas` and `format.pas`), and the pre-commit format hook skips `source/engine` and the engine's test programs in
+- The engine's Pascal is outside `lwpt format` (`exclude` in `lwpt.toml`'s `[format]`), and the pre-commit format hook skips `source/engine` and the engine's test programs in
   `scripts/engine`: the formatter's parameter renaming does not follow the engine's nested routines and `with` blocks.
 - Write a built-in in a prelude when its spec steps are what matter and its speed does not; keep a native fast
   path, guarded on the objects involved being unmodified, where it does.

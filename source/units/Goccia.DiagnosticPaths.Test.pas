@@ -6,8 +6,10 @@ uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
   SysUtils,
 
-  FileUtils,
+  Goccia.AllocationCounter,
+  Goccia.FileUtils,
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
 
   Goccia.DiagnosticPaths;
 
@@ -24,6 +26,8 @@ type
     procedure TestSectionName;
     procedure TestStackText;
     procedure TestLinkedRootAndParentheses;
+    procedure TestStdinSourceName;
+    procedure TestStdinSourceNameMakesNoString;
   public
     procedure SetupTests; override;
   end;
@@ -55,6 +59,58 @@ begin
     TestStackText);
   Test('A root spelled through a link, and a directory with " (" in its name',
     TestLinkedRootAndParentheses);
+  Test('<stdin> and <stdin>[partN] are the names of source read from ' +
+    'standard input', TestStdinSourceName);
+  Test('Telling a stdin source name makes no string',
+    TestStdinSourceNameMakesNoString);
+end;
+
+{ IsStdinSourceName as it was written with copies of the name's parts, which
+  the names below are compared against }
+function StdinSourceNameByCopies(const AName: UnicodeString): Boolean;
+const
+  PART_PREFIX = STDIN_SOURCE_NAME + SECTION_PART_OPEN;
+var
+  I: Integer;
+begin
+  if AName = STDIN_SOURCE_NAME then
+    Exit(True);
+  Result := False;
+  if (Length(AName) < Length(PART_PREFIX) + 1 + Length(SECTION_PART_CLOSE)) or
+     (Copy(AName, 1, Length(PART_PREFIX)) <> PART_PREFIX) or
+     (Copy(AName, Length(AName) - Length(SECTION_PART_CLOSE) + 1,
+       Length(SECTION_PART_CLOSE)) <> SECTION_PART_CLOSE) then
+    Exit;
+  for I := Length(PART_PREFIX) + 1 to Length(AName) - Length(SECTION_PART_CLOSE) do
+    if (AName[I] < '0') or (AName[I] > '9') then
+      Exit;
+  Result := True;
+end;
+
+const
+  { the starts, middles and ends the generated names are made of }
+  NAME_HEADS: array[0..10] of UnicodeString = ('', '<', '<s', '<stdin',
+    '<stdin>', '<STDIN>', '<stdin2>', '<stdin>[', '<stdin>[par',
+    '<stdin>[part', '<goccia:modules>');
+  NAME_MIDDLES: array[0..7] of UnicodeString = ('', '0', '1', '12', '007', 'x',
+    '1x', #$0663);
+  NAME_TAILS: array[0..6] of UnicodeString = ('', ']', ']x', ']]', '[part]',
+    '>', 'part]');
+
+{ every name made of one start, one middle and one end above }
+function GeneratedNames: TArray<UnicodeString>;
+var
+  Head, Middle, Tail: Integer;
+begin
+  Result := nil;
+  for Head := Low(NAME_HEADS) to High(NAME_HEADS) do
+    for Middle := Low(NAME_MIDDLES) to High(NAME_MIDDLES) do
+      for Tail := Low(NAME_TAILS) to High(NAME_TAILS) do
+      begin
+        SetLength(Result, Length(Result) + 1);
+        Result[High(Result)] := NAME_HEADS[Head] + NAME_MIDDLES[Middle] +
+          NAME_TAILS[Tail];
+      end;
 end;
 
 procedure TDiagnosticPathsTests.TestOffShowsEveryName;
@@ -228,6 +284,70 @@ begin
     RemoveDir(Real);
     RemoveDir(Base);
   end;
+end;
+
+procedure TDiagnosticPathsTests.TestStdinSourceName;
+var
+  Name: UnicodeString;
+begin
+  Expect<Boolean>(IsStdinSourceName('<stdin>')).ToBe(True);
+  Expect<Boolean>(IsStdinSourceName('<stdin>[part1]')).ToBe(True);
+  Expect<Boolean>(IsStdinSourceName('<stdin>[part12]')).ToBe(True);
+  Expect<Boolean>(IsStdinSourceName('<stdin>[part]')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdin>[partx]')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdin>[part12]x')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdin2>')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<s')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<goccia:modules>')).ToBe(False);
+  { one character away from a valid name, at each place the name is compared,
+    and a character either side of the digits }
+  Expect<Boolean>(IsStdinSourceName('xstdin>')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<xtdin>')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<sxdin>')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stxin>')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdxn>')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdix>')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdinx')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('xstdin>[part1]')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdin)[part1]')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdin>(part1]')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdin>[qart1]')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdin>[pxrt1]')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdin>[paxt1]')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdin>[parx1]')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdin>[part1)')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdin>[part/]')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdin>[part:]')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdin>[part9]')).ToBe(True);
+  { each generated name is told as the copies told it }
+  for Name in GeneratedNames do
+    if IsStdinSourceName(Name) <> StdinSourceNameByCopies(Name) then
+      Fail('IsStdinSourceName("' + UTF8Encode(Name) + '") is ' +
+        BoolToStr(IsStdinSourceName(Name), True));
+end;
+
+{ A stack trace asks it for each frame of a prelude, whose source is named
+  <...> as well: copies of the name's parts made strings, and gave every call
+  an exception frame }
+procedure TDiagnosticPathsTests.TestStdinSourceNameMakesNoString;
+var
+  Names: TArray<UnicodeString>;
+  I, Told: Integer;
+  Allocations: Int64;
+begin
+  Names := GeneratedNames;
+  Told := 0;
+  StartCountingAllocations;
+  for I := 0 to High(Names) do
+    if IsStdinSourceName(Names[I]) then
+      Inc(Told);
+  Allocations := StopCountingAllocations;
+  Expect<Int64>(Allocations).ToBe(0);
+  { <stdin> twice (from <stdin> and from <stdin with >), <stdin>[part0],
+    <stdin>[part1], <stdin>[part12] and <stdin>[part007] }
+  Expect<Integer>(Told).ToBe(6);
 end;
 
 begin

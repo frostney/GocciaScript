@@ -370,6 +370,40 @@ describe("ast.parse with expressions", () => {
     ]);
   });
 
+  test("a value's type arguments without a call cover the value and the list", () => {
+    const source = "f(make<string>, a.b<T, U>, (g<T>)(1), make<T>(1));\n";
+    const result = parseExpressions(source, { fileName: "instantiate.ts" });
+    const args = find(result.root, "CallExpression").children.slice(1);
+    const shape = (node) =>
+      `${node.kind}(${text(result, node)})${node.children.length > 0 ? ` > ${shape(node.children[0])}` : ""}`;
+
+    expect(args.map(shape)).toEqual([
+      "TSInstantiationExpression(make<string>) > Identifier(make)",
+      "TSInstantiationExpression(a.b<T, U>) > MemberExpression(a.b) > Identifier(a)",
+      "CallExpression((g<T>)(1)) > ParenthesizedExpression((g<T>)) > TSInstantiationExpression(g<T>) > Identifier(g)",
+      "CallExpression(make<T>(1)) > Identifier(make)",
+    ]);
+  });
+
+  test("an operand on the same line after the list keeps the comparisons", () => {
+    const result = parseExpressions("f(make < string > x);\n", { fileName: "compare.ts" });
+
+    expect(findAll(result.root, "TSInstantiationExpression")).toEqual([]);
+    expect(kinds(find(result.root, "CallExpression")).slice(1)).toEqual(["BinaryExpression"]);
+  });
+
+  test("a superclass's type arguments belong to the heritage wherever the brace goes", () => {
+    const heritage = (source) => {
+      const result = parseExpressions(source, { fileName: "heritage.ts" });
+      return find(result.root, "ClassDeclaration").children.map((node) => `${node.kind}(${text(result, node)})`);
+    };
+    const expected = ["Identifier(B)", "TSTypeParameterInstantiation(<T>)"];
+
+    expect(heritage("class A extends B<T> {}\n")).toEqual(expected);
+    expect(heritage("class A extends B<T>\n{}\n")).toEqual(expected);
+    expect(heritage("class A extends (B<T>)\n{}\n")).toEqual(["ParenthesizedExpression((B<T>))"]);
+  });
+
   test("an assertion is not reported without expressions", () => {
     const result = parse("f(x as T);\n", { fileName: "plain.ts" });
 

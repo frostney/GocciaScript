@@ -20,9 +20,10 @@ type
 
 { the read capability over this thread's module graph (ADR 0122), as GocciaScript's loader judges it: a request's
   every host candidate, and the file it resolves to, is readable when no deny covers it and it is a literal import
-  inside ProjectRoot (outside its .goccia cache), inside the package a literal bare import resolved in, or covered
-  by a read grant; a refusal throws PermissionDenied naming the specifier. Off: no judgment (a sandbox's own files,
-  the old behaviour). Modules the host loads before the entry are its own. }
+  inside ProjectRoot or inside the node_modules package a literal bare import resolved in (for the package's own files
+  too, whose literal imports stay in it), outside every .goccia cache there, or covered by a read grant; a refusal
+  throws PermissionDenied naming the specifier. Off: no judgment. A sandbox's own files are never judged, nor are the
+  loads a host makes for itself (Goccia.Modules TLoadRules). }
 procedure SetReadPolicy(On: Boolean; const Caps: TGocciaCapabilities; const ProjectRoot: string;
   Audit: TGocciaReadAudit);
 { while On, what the host loads for a config (its module manifests, globals and host-environment modules) is read
@@ -42,6 +43,15 @@ function TakeHostError: TValue;
   Annex B globals escape and unescape (B.2.1.1, B.2.1.2) in this realm and every realm made after it }
 function InstallHostGlobals(ShadowRealm, TestMode: Boolean; const ConfigJson: UnicodeString;
   var Err: UnicodeString; ExposeTimers: Boolean = True; Bare: Boolean = False; AnnexB: Boolean = False): Boolean;
+{ after InstallHostGlobals, a further realm of the engine with the host's web globals of its own (console, URL, the
+  encoders, structuredClone, performance, EventTarget and its events, Blob, Headers, Response): R its index
+  (Goccia.VM SwitchRealm), the running realm unchanged. It has neither timers nor fetch, whose queues are the first
+  realm's, nor the Goccia object, and its imports load as the running realm's do. Rejected promises are the engine's:
+  the first realm's unhandledrejection has them all. False with the exception pending when it could not be made: the
+  host has no web globals to give it (a Bare one), there are too many realms, it does not fit under the memory limit,
+  or a limit or the host has ended the run already. Making it charges no other limit of the run, as no deferred set-up
+  does (Goccia.VM RunSetup). A realm lives as long as its engine does }
+function CreateHostRealm(var R: Integer): Boolean;
 { the heap limit when none is given: half the memory available to the process, at most 8 GB (700 MB on a 32-bit
   build) }
 function DefaultHeapCeiling: Int64;
@@ -58,6 +68,12 @@ type
   TConsoleSink = procedure(const Method, Line: UnicodeString) of object;
 { this thread's console sink (nil: lines go to stdout) }
 procedure SetConsoleSink(Sink: TConsoleSink);
+type
+  { told of a promise rejected with Reason that nothing had handled once the ready promise callbacks and the rejection
+    events had run. False, with an exception pending, ends the run }
+  TRejectionSink = function(Reason: TValue): Boolean of object;
+{ this thread's sink of unhandled rejections (nil: none); each rejection it is given is the host's from then on }
+procedure SetRejectionSink(Sink: TRejectionSink);
 { the resolver of this thread's imports: a host's, configured with its import map, aliases and node_modules grant
   (Goccia.Modules.Resolver, not owned); nil for the plain one, which resolves relative and absolute paths only }
 procedure SetHostResolver(R: TModuleResolver);
@@ -83,7 +99,8 @@ procedure SetProviderGraphCheck(Check: TProviderGraphCheck);
 { frees this thread's module resolution state (the plain resolver, the specifiers each module was first imported
   by): an engine's teardown, so the next engine on the thread starts without them }
 procedure HostModulesDone;
-{ the path the last failed resolution tried (EModuleNotFound's ResolvedCandidatePath; '' for none), taken }
+{ what the last failed resolution tried, taken: a path (EModuleNotFound's ResolvedCandidatePath), or the address for a
+  relative import in a virtual module; '' for none }
 function TakeResolveCandidate: UnicodeString;
 { globals injection, after InstallHostGlobals: Text, a data file's (Ext its extension: .json; .json5 and .jsonc;
   .toml; .yaml and .yml), is parsed by that format's parser into an object whose own enumerable properties become
@@ -97,33 +114,72 @@ function InjectInlineGlobal(const Name, ValueText: UnicodeString; var Err: Unico
   module map in JSON, JSON5, TOML or YAML); one definition, "address=source", or address= followed by a JSON descriptor. Relative
   addresses and paths resolve from the declaring file's directory (Base for a definition). False with Err. }
 function DefineConfigVirtualModules(const ConfigPath: UnicodeString; var Err: UnicodeString): Boolean;
+{ the same for a config the host has read already (a pipe, which cannot be read again): Bytes are its contents, and
+  ConfigPath names its format and the directory its relative paths resolve from }
+function DefineConfigVirtualModulesFromBytes(const ConfigPath: UnicodeString; const Bytes: RawByteString;
+  var Err: UnicodeString): Boolean;
 function DefineManifestVirtualModules(const ManifestPath: UnicodeString; var Err: UnicodeString): Boolean;
 function DefineInlineVirtualModule(const Definition, Base: UnicodeString; var Err: UnicodeString): Boolean;
+{ the config's manifest, or the config it extends, that a spent limit stopped since the last call, and '' for none:
+  the file a set-up step names as the one that spent it (TGocciaEngine.SetupAbortFile) }
+function TakeAbortedSetUpFile: UnicodeString;
+{ whether a host data file's parse (a globals file, a manifest, a config, a --global value) failed since the last call
+  while the memory limit refused it: a refusal no script could catch (TGocciaEngine.EndSetUp) }
+function TakeDataRefused: Boolean;
 type
   { A fresh list of alternating export names and values in the requesting realm. False with a pending error. }
   TNativeModuleFactory = function(var ExportList: TValue): Boolean of object;
 function DefineNativeModule(const Specifier: UnicodeString; Factory: TNativeModuleFactory;
   var Err: UnicodeString): Boolean;
 type
-  { what a module provider answers with: the module's JavaScript source text, or a bytecode file (CompileArtifact's
-    bytes, loaded and checked against the engine's settings as an imported .gbc file is) }
-  TModuleProviderAnswerKind = (mpaSource, mpaBytecode);
+  { what a host supplies a module with: the module's JavaScript source text; a bytecode file (CompileArtifact's bytes,
+    loaded and checked against the engine's settings as an imported .gbc file is); that the module comes later, which
+    imports wait for until SupplyModule or ResumeImports; that it cannot be had, for the reason ErrorMessage gives; or
+    that there is no such module, which the import then says as it says it for any other name }
+  TModuleProviderAnswerKind = (mpaSource, mpaBytecode, mpaLater, mpaFailed, mpaUnknown);
   TModuleProviderAnswer = record
     Kind: TModuleProviderAnswerKind;
     Source: UnicodeString;
     Bytecode: TBytes;
+    { mpaFailed: the error the imports get, an Error unless ErrorName is TypeError, RangeError, SyntaxError,
+      ReferenceError, URIError or EvalError }
+    ErrorName, ErrorMessage: UnicodeString;
   end;
   { Specifier's module, asked for when it is first imported. False with a pending error. }
   TModuleProvider = function(const Specifier: UnicodeString; var Answer: TModuleProviderAnswer): Boolean of object;
+  { the same for every name nothing else supplies, with the path or address of the module that imports it, '' for none }
+  TModuleFallback = function(const Specifier, Importer: UnicodeString; var Answer: TModuleProviderAnswer): Boolean
+    of object;
 function DefineModuleProvider(const Specifier: UnicodeString; Provider: TModuleProvider;
   var Err: UnicodeString): Boolean;
+{ the callback that supplies the modules whose names no mock, native module, provider, virtual module or resolver knows,
+  nil for none. For a relative specifier in a module that is no file it comes before the resolver }
+procedure SetModuleFallback(Fallback: TModuleFallback);
+{ the answer for a module that a provider or the fallback said comes later: the imports that wait for it go on when the
+  host's work runs next. False when none asked for it since, or it was answered already: the answer is dropped }
+function SupplyModule(const Specifier: UnicodeString; const Answer: TModuleProviderAnswer): Boolean;
+{ asks again for every module that comes later: each waiting import tries again, in a job of its own }
+procedure ResumeImports;
 { a JavaScript or TypeScript module's exports: each named export a global (a globals module), or its default
   export the module map (a module manifest); the module is evaluated in this engine }
 function InjectModuleGlobals(const Path: UnicodeString; var Err: UnicodeString): Boolean;
 function DefineModuleManifestVirtualModules(const Path: UnicodeString; var Err: UnicodeString): Boolean;
+{ a run starts, a script's or its tests': it has its whole budget of virtual timers }
+procedure StartRunTimers;
+threadvar
+  { the script's clocks (Date, performance.now) go on by what its virtual timers wait (ADR 0426) }
+  ClocksFollowTimers: Boolean;
+{ a nested run ended whose timers waited Ms: the time of this engine's timers went on too }
+procedure TimersPassed(Ms: Double);
 { the jobs the script queued, then the timers in due order on the virtual clock, each followed by the jobs it
   queued, until none is left (False: an uncaught exception, in Pending) }
 function RunEventLoop: Boolean;
+{ RunEventLoop, with Intervals the loop of the test runner's own pass: intervals run while a test waits, and a test
+  (or a suite's callback) that waits on what nothing left can settle, or while the timers spend the limit, is told so
+  (work.stalled) }
+function RunEventLoopIn(Intervals: Boolean): Boolean;
+{ whether a unit of a run of the tests waits to be told that nothing can settle what it waits on (work.stalled) }
+function UnitWaits: Boolean;
 type
   TEmbedderWork = class
   public
@@ -137,6 +193,58 @@ type
   end;
 procedure SetEmbedderWork(Work: TEmbedderWork);
 procedure DiscardEmbedderWork;
+type
+  { a host's wake-up (TGocciaEngine.WakeHandle): Wake ends the engine's wait for pending work, the one under way or,
+    when none is, the next. It may be called from any thread, and after the engine is freed }
+  IGocciaWakeHandle = interface
+    ['{5F0B6C0E-6E0B-4C0A-9E52-3C1B3B0B7A15}']
+    procedure Wake;
+  end;
+  TWakeSignal = class(TInterfacedObject, IGocciaWakeHandle)
+  private
+    FEvent: PRTLEvent;
+    FRequested: LongInt;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    procedure Wake;
+    { whether it was asked for since the last Take, on the engine's thread }
+    function Take: Boolean;
+    property Event: PRTLEvent read FEvent;
+  end;
+  { the work an engine has left, for a host that runs it in steps (ADR 0359) }
+  TPendingWork = record
+    { whether something is left that a turn will run once its time or its answer comes }
+    Any: Boolean;
+    { whether the clock of a deterministic engine's timers waits for some of it, which ends in real time: as in a run, a
+      fetch from outside the engine, the embedder's host work or an Atomics.waitAsync wait with a timeout, and a promise
+      that the host settles (Goccia.Handles NewPromise), for which a run does not wait. A wait without a timeout may be
+      a timer's to notify, and an import's module is the host's to supply }
+    HoldsClock: Boolean;
+    { the milliseconds until a turn has something to run by the clock: 0 now, -1 when nothing is timed. TimerMs is the
+      timers', on their own clock, OutsideMs the rest's }
+    TimerMs, OutsideMs: Double;
+  end;
+{ what is left; False when the look at the timers failed, as an entry that is being stopped does, which counts them as
+  due }
+function ReadPendingWork(out Work: TPendingWork): Boolean;
+{ the timers follow the monotonic clock from here on (a host runs pending work in steps), or wait for a run, which moves
+  their clock from one to the next }
+function SetTimersPaced(On: Boolean): Boolean;
+{ an entry that a limit or a stop request ended may have stopped inside a timer's callback: what that left half done in
+  the timers is put right }
+procedure RecoverTimers;
+{ the promise callbacks that are ready, with the rejection events they bring and what those queue, until none is }
+function RunReadyJobs: Boolean;
+{ waits until a turn has something to run, Signal is set, TimeoutMs passed (negative: no bound) or the run's abort handle
+  asks to stop; it does not wait when nothing is left. The run's time limit stands still meanwhile. ClockStands: the
+  timers' clock is not paced (a deterministic engine), so no time passes unless Work.HoldsClock, and the clock moves by
+  the wait instead. Signal is taken only by a wait, so a wake that came while there was none ends the next. False with an error pending: a limit, a stop request or the embedder's Pump }
+function WaitForPendingWork(TimeoutMs: Int64; Signal: TWakeSignal; ClockStands: Boolean): Boolean;
+{ one turn: the finished fetches, async waits, embedder work, promise callbacks, fetch tasks, FinalizationRegistry
+  cleanups and timers that are ready when it starts, with the promise callbacks each brings. It waits for nothing, and
+  what it starts waits for the next turn. False with an uncaught error pending; the work it had not come to stays }
+function RunTurn: Boolean;
 { drops the work a run that failed or aborted left pending, while its limits are still in force: its jobs, the
   rejections it left, its timers and intervals, fetch completions, the embedder's host work, Atomics.waitAsync waits
   and the FinalizationRegistry cleanup and registrations since WeakMark, so none of it runs in the engine's next run. The module evaluations it
@@ -211,19 +319,20 @@ threadvar
   { Goccia.Embed's description of a benchmark's thrown value (set by RunBenchmarks) }
   BenchDescribeThrown: procedure(V: TValue; var E: TGocciaBenchEntry);
 
-{ the run's module resolver (an import map, aliases, node_modules, provider packages), else the plain one }
+{ the engine's module resolver (an import map, aliases, node_modules, provider packages), else the plain one, which
+  the host's set-up loads use (Goccia.Modules TLoadRules) }
 function CurrentResolver: TModuleResolver;
 
 implementation
 
 uses
-  FileUtils, Math, MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.ObjModel, Goccia.Instructions, Goccia.VM, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
+  Goccia.FileUtils, Math, Goccia.MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.ObjModel, Goccia.Instructions, Goccia.VM, Goccia.Thrown, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Shared, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
   Goccia.DiagnosticPaths, Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
-  Goccia.AST.Report, Goccia.FileExtensions, TextSemantics, TextEncoding, Goccia.HostSemver, Goccia.DataTree,
-  Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
-  Goccia.Fetch, Goccia.Sandbox, SandboxVirtualFileSystem, TimingUtils, Goccia.ThreadCleanupRegistry, ConsoleStreams,
-  Goccia.EngineFault, Generated.EncodingData, Goccia.RegExpV,
-  Goccia.ThreadState;
+  Goccia.AST.Report, Goccia.FileExtensions, Goccia.TextSemantics, Goccia.StringHash, Goccia.TextEncoding, Goccia.HostSemver, Goccia.DataTree,
+  Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Messages, Goccia.Error.Suggestions,
+  Goccia.Fetch, Goccia.Sandbox, Goccia.SandboxVirtualFileSystem, Goccia.TimingUtils, Goccia.ThreadCleanupRegistry, Goccia.ConsoleStreams,
+  Goccia.EngineFault, Generated.EncodingData, Goccia.RegExpV, Goccia.BigIntV,
+  Goccia.NumberBits, Goccia.ThreadState, Goccia.Compiler, Goccia.Handles;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -245,6 +354,7 @@ end;
 {$I Goccia.Testing.inc}
 {$I Goccia.Microbench.inc}
 {$I Goccia.HostPrelude.inc}
+{$I Goccia.VitestPrelude.inc}
 {$I Goccia.UrlPrelude.inc}
 {$I Goccia.WebPrelude.inc}
 {$I Goccia.ModulesPrelude.inc}
@@ -261,20 +371,54 @@ end;
 {$I Goccia.SandboxPrelude.inc}
 
 type
-  { Goccia.Modules's resolution as the hoister's resolver }
+  { Goccia.Modules's resolution as the hoister's resolver: a specifier resolves as it does in an import of the test
+    file, by the run's aliases, import map, packages and permissions, from Base, the file's real path (ADR 0199) }
   TMockResolver = class
-    function Resolve(const ASpecifier, AReferrer: string; out AAddress: string): Boolean;
+    Base: UnicodeString;
+    function Resolve(const ASpecifier: string; out AAddress, ARealPath: string): Boolean;
   end;
 
-function TMockResolver.Resolve(const ASpecifier, AReferrer: string; out AAddress: string): Boolean;
+  { a vi.mock module: the address its call names, which its record is kept under, the real path of the file there
+    ('' without one) and its source }
+  TMockModule = record
+    Address, RealPath, Source: UnicodeString;
+  end;
+
+threadvar
+  { the next resolution is of a mock's own specifier, and takes this: the file it names may be CommonJS, which no
+    import would load }
+  ResolvingMock: Boolean;
+
+function TMockResolver.Resolve(const ASpecifier: string; out AAddress, ARealPath: string): Boolean;
+var Address: UnicodeString;
 begin
-  AAddress := string(ResolveModuleSpecifier(UnicodeString(ASpecifier), UnicodeString(AReferrer)));
-  Result := AAddress <> '';
+  ResolvingMock := True;
+  try
+    Address := ResolveModuleSpecifier(UnicodeString(ASpecifier), Base);
+  finally
+    ResolvingMock := False;
+  end;
+  { #0 first: a specifier that does not resolve, or that the run may not import. An import of it fails with that error
+    itself, and one the host made (SetResolveError) is not this resolution's to throw }
+  Result := (Address <> '') and (Address[1] <> #0);
+  if not Result then
+  begin
+    SetResolveError(VUndefined);
+    Exit;
+  end;
+  AAddress := string(Address);
+  ARealPath := string(HostRealFilePath(Address));
 end;
 
 threadvar
-  { the vi.mock modules: address, then source }
-  MockModules: TStringList;
+  { the vi.mock modules by MockKey of their address and of the real path of their file, and by that path as it is
+    (FindMock) }
+  MockModules, MockFiles: TDictionary<UnicodeString, TMockModule>;
+  { the name the test file the mocks were hoisted from was compiled under, which each mock module is compiled under
+    too: its factory stands at the line and column it was written at there (Goccia.Vitest.MockHoist) }
+  MockSourceName: UnicodeString;
+  { the test file's real path, which a factory's import() and import.meta resolve from, as the rest of the file's do }
+  MockImportBase: UnicodeString;
   { the test file HoistTestMocks keeps for the next run's RunHoistedMocks, and its source }
   HoistFile: string;
   HoistSource: UnicodeString;
@@ -283,13 +427,19 @@ threadvar
     script ran); InstallTestingAPI calls it }
   TestingInstallV: TValue;
 
-  FireNextV, DiscardTimersV, TimerQueue, TimerHostTasks, TimerRearmed, SettleTimersV: TValue;
+  FireNextV, DiscardTimersV, TimerQueue, TimerOneShots, TimerIntervals, TimerHostTasks, TimerRearmed,
+    SettleTimersV: TValue;
   { the events prelude's shared.rejectionTask, which runs one rejection task (Goccia.Promise TakeRejectionTask):
     fires unhandledrejection for a list of promises, or rejectionhandled for one (ADR 0282) }
   RejectionTaskV: TValue;
   EventLoopRootedGen: Integer;
   TestApiV: TValue;
   TestApiRootedGen: Integer;
+  { the testing prelude's stall callback (work.stalled), called once when the event loop has nothing left to run
+    while a test waits, or when the timers spend the limit while it waits; set for this thread's engine of
+    StallRootedGen only }
+  StallV: TValue;
+  StallRootedGen: Integer;
   ReportJson, ReportErr: UnicodeString;
   ReportDone: Boolean;
 
@@ -390,7 +540,7 @@ begin
 end;
 
 { Goccia.gc.suggestedMaxBytes, and the ceiling without --max-memory or goccia.json max-memory: half of the memory
-  available to the process (a Linux cgroup's limit, else physical memory; MemoryDetection), at most 8 GB (700 MB on a
+  available to the process (a Linux cgroup's limit, else physical memory; Goccia.MemoryDetection), at most 8 GB (700 MB on a
   32-bit build) (docs/built-ins.md) }
 var
   { DefaultHeapCeiling's value once the process has read it (0 not yet): the memory available is read once per process,
@@ -446,6 +596,15 @@ begin
   PopRoots(1);
 end;
 
+{ PushAt of a heap string of S, as long as the script made it: reserved first (StrFromUnicodeChecked), False with
+  the limit's RangeError when it does not fit }
+function PushStrAt(Slot: Integer; const S: UnicodeString): Boolean;
+var V: TValue;
+begin
+  Result := StrFromUnicodeChecked(S, V);
+  if Result then PushAt(Slot, V);
+end;
+
 const
   { the slots of the URL record array url.js holds (RecordValue pushes them in this order) }
   URL_SLOT_SCHEME = 0;
@@ -462,25 +621,36 @@ const
   URL_SLOT_HAS_NULL_FRAGMENT = 11;
   URL_RECORD_LENGTH = 12;
 
-{ the URL record as url.js reads it, its fields in URL_SLOT_ order }
-function RecordValue(const R: TGocciaURLRecord): TValue;
+{ the URL record as url.js reads it, its fields in URL_SLOT_ order; False with the limit's RangeError when a field,
+  as long as the script's input made it, does not fit }
+function RecordValue(const R: TGocciaURLRecord; var Res: TValue): Boolean;
 var Slot: Integer;
 begin
   PushRoot(MkPtr(NewArray(0, URL_RECORD_LENGTH)));
   Slot := TempTop - 1;
-  PushAt(Slot, StrFromUnicode(R.Scheme));
-  PushAt(Slot, StrFromUnicode(R.Username));
-  PushAt(Slot, StrFromUnicode(R.Password));
-  PushAt(Slot, StrFromUnicode(R.Host));
-  PushAt(Slot, MkBool(R.HasNullHost));
-  PushAt(Slot, MkInt(R.Port));
-  PushAt(Slot, StrFromUnicode(SerializePath(R)));
-  PushAt(Slot, MkBool(R.HasOpaquePath));
-  PushAt(Slot, StrFromUnicode(R.Query));
-  PushAt(Slot, MkBool(R.HasNullQuery));
-  PushAt(Slot, StrFromUnicode(R.Fragment));
-  PushAt(Slot, MkBool(R.HasNullFragment));
-  Result := RootAt(Slot);
+  Result := PushStrAt(Slot, R.Scheme) and PushStrAt(Slot, R.Username) and PushStrAt(Slot, R.Password) and
+    PushStrAt(Slot, R.Host);
+  if Result then
+  begin
+    PushAt(Slot, MkBool(R.HasNullHost));
+    PushAt(Slot, MkInt(R.Port));
+    Result := PushStrAt(Slot, SerializePath(R));
+  end;
+  if Result then
+  begin
+    PushAt(Slot, MkBool(R.HasOpaquePath));
+    Result := PushStrAt(Slot, R.Query);
+  end;
+  if Result then
+  begin
+    PushAt(Slot, MkBool(R.HasNullQuery));
+    Result := PushStrAt(Slot, R.Fragment);
+  end;
+  if Result then
+  begin
+    PushAt(Slot, MkBool(R.HasNullFragment));
+    Res := RootAt(Slot);
+  end;
   PopRoots(1);
 end;
 
@@ -501,7 +671,24 @@ begin
   except
     on ENativeWorkStopped do Exit(False);
   end;
-  if R.IsValid then Res := RecordValue(R) else Res := VNull;
+  if R.IsValid then Result := RecordValue(R, Res) else Res := VNull;
+end;
+
+{ urlRequestParses(input): whether input parses as a URL and has no username or password, as new Request(input)
+  requires of fetch()'s URL (ADR 0374). It builds no record on the script's heap: a request that is sent would
+  otherwise allocate its URL's components twice, and a refusal of that transient copy would leave the memory limit's
+  count of refusals nothing steady to count (ADR 0210) }
+function Host_URLRequestParses(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var R: TGocciaURLRecord;
+begin
+  Result := True;
+  { a host's IDNA polls the run's limits (CheckNativeWork); a refusal leaves the engine's error pending }
+  try
+    R := ParseURL(ArgStr(Args, Argc, 1));
+  except
+    on ENativeWorkStopped do Exit(False);
+  end;
+  Res := MkBool(R.IsValid and (R.Username = '') and (R.Password = ''));
 end;
 
 { the URL record url.js holds (RecordValue's array) as a TGocciaURLRecord; its path is the serialized one }
@@ -591,7 +778,7 @@ begin
   except
     on ENativeWorkStopped do Exit(False);
   end;
-  Res := RecordValue(R);
+  Result := RecordValue(R, Res);
 end;
 
 { urlOrigin(scheme, host, hasNullHost, port) }
@@ -603,16 +790,14 @@ begin
   R.Host := ArgStr(Args, Argc, 2);
   R.HasNullHost := (Argc >= 3) and (Args[3] = VTrue);
   if Argc >= 4 then R.Port := Round(PrimitiveToNumber(Args[4])) else R.Port := URL_NULL_PORT;
-  Res := StrFromUnicode(SerializeOrigin(R));
-  Result := True;
+  Result := StrFromUnicodeChecked(SerializeOrigin(R), Res);
 end;
 
 { urlEncodeUserinfo(input): input percent-encoded with the userinfo percent-encode set, as the username and password
   setters set it }
 function Host_URLEncodeUserinfo(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := StrFromUnicode(PercentEncodeForUserinfo(ArgStr(Args, Argc, 1)));
-  Result := True;
+  Result := StrFromUnicodeChecked(PercentEncodeForUserinfo(ArgStr(Args, Argc, 1)), Res);
 end;
 
 { formParse(input): names and values interleaved }
@@ -622,20 +807,19 @@ begin
   ParseFormEncoded(ArgStr(Args, Argc, 1), Names, Values);
   PushRoot(MkPtr(NewArray(0, 2 * Length(Names))));
   Slot := TempTop - 1;
+  Result := True;
   for I := 0 to High(Names) do
   begin
-    PushAt(Slot, StrFromUnicode(Names[I]));
-    PushAt(Slot, StrFromUnicode(Values[I]));
+    Result := PushStrAt(Slot, Names[I]) and PushStrAt(Slot, Values[I]);
+    if not Result then Break;
   end;
-  Res := RootAt(Slot);
+  if Result then Res := RootAt(Slot);
   PopRoots(1);
-  Result := True;
 end;
 
 function Host_FormSerialize(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := StrFromUnicode(SerializeFormEncoded(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2)));
-  Result := True;
+  Result := StrFromUnicodeChecked(SerializeFormEncoded(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2)), Res);
 end;
 
 { plainCloneable(v): an ordinary object structuredClone copies property by property (a plain object or an array),
@@ -673,8 +857,8 @@ begin
         okProxy: Tag := 'Proxy';
       end;
   end;
-  Res := StrFromUnicode(Tag);
-  Result := True;
+  { a tag the script set (Symbol.toStringTag) is as long as it made it: reserved }
+  Result := StrFromUnicodeChecked(Tag, Res);
 end;
 
 { viewInfo(view): [length-tracking, out of bounds] of a typed array or a DataView (25.3.1.3 IsViewOutOfBounds:
@@ -711,13 +895,39 @@ begin
   Result := True;
 end;
 
+const
+  { the code units UTF-8 encoding reads between two looks at the run's deadline/abort limits }
+  UTF8_ENCODE_CHUNK = 262144;
+
 { utf8Length(s): s's bytes in UTF-8 }
 function Host_Utf8Length(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var S: PStr;
+var S: PStr; P: PWideChar; N, Pos, Chunk: Integer; Total: Int64;
 begin
   if (Argc < 1) or not IsString(Args[1]) then Exit(ThrowTypeError('utf8Length: the argument is not a string'));
   S := StrOf(Args[1]);
-  Res := MkNumber(UTF8CharsLength(StrChars(S), S^.Len));
+  N := S^.Len;
+  if N <= UTF8_ENCODE_CHUNK then
+  begin
+    Res := MkNumber(UTF8CharsLength(StrChars(S), N));
+    Exit(True);
+  end;
+  P := StrChars(S);
+  Pos := 0;
+  Total := 0;
+  while Pos < N do
+  begin
+    Chunk := N - Pos;
+    if Chunk > UTF8_ENCODE_CHUNK then
+    begin
+      Chunk := UTF8_ENCODE_CHUNK;
+      { do not split a surrogate pair across a chunk boundary }
+      if (Ord(P[Pos + Chunk - 1]) >= $D800) and (Ord(P[Pos + Chunk - 1]) <= $DBFF) then Dec(Chunk);
+    end;
+    Inc(Total, UTF8CharsLength(P + Pos, Chunk));
+    Inc(Pos, Chunk);
+    if (Pos < N) and not PollDeadlineLimits then Exit(False);
+  end;
+  Res := MkNumber(Total);
   Result := True;
 end;
 
@@ -730,7 +940,8 @@ end;
 { utf8Write(s, bytes, at): s in UTF-8 into the Uint8Array bytes from index at, whole characters while they fit
   (WHATWG Encoding's encodeInto); [the code units read, the bytes written] }
 function Host_Utf8Write(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var S: PStr; O: PObj; I, W, Room, At: Int64; Read: SizeInt;
+var S: PStr; O: PObj; P: PWideChar; Dest: PByte; I, W, Room, At: Int64;
+  N, Pos, Chunk: Integer; Read, WChunk: SizeInt;
 begin
   if (Argc < 3) or not IsString(Args[1]) or not IsByteArray(Args[2]) or not IsNumber(Args[3]) then
     Exit(ThrowTypeError('utf8Write: the arguments are not a string, a byte array and an index'));
@@ -742,10 +953,36 @@ begin
   if TAOutOfBounds(O) or (At < 0) or (At > TALength(O)) then Room := 0 else Room := TALength(O) - At;
   I := 0;
   W := 0;
-  if Room > 0 then
+  N := S^.Len;
+  if (Room > 0) and (N > 0) then
   begin
-    W := WriteUTF8Chars(StrChars(S), S^.Len, TAData(O) + At, SizeInt(Room), Read);
-    I := Read;
+    P := StrChars(S);
+    Dest := TAData(O) + At;
+    if N <= UTF8_ENCODE_CHUNK then
+    begin
+      W := WriteUTF8Chars(P, N, Dest, SizeInt(Room), Read);
+      I := Read;
+    end
+    else
+    begin
+      Pos := 0;
+      while (Pos < N) and (W < Room) do
+      begin
+        Chunk := N - Pos;
+        if Chunk > UTF8_ENCODE_CHUNK then
+        begin
+          Chunk := UTF8_ENCODE_CHUNK;
+          { do not split a surrogate pair across a chunk boundary }
+          if (Ord(P[Pos + Chunk - 1]) >= $D800) and (Ord(P[Pos + Chunk - 1]) <= $DBFF) then Dec(Chunk);
+        end;
+        WChunk := WriteUTF8Chars(P + Pos, Chunk, Dest + W, SizeInt(Room - W), Read);
+        Inc(W, WChunk);
+        Inc(Pos, Integer(Read));
+        if Integer(Read) < Chunk then Break;
+        if (Pos < N) and (W < Room) and not PollDeadlineLimits then Exit(False);
+      end;
+      I := Pos;
+    end;
   end;
   PushRoot(MkPtr(NewArray(0, 2)));
   PushAt(TempTop - 1, MkNumber(I));
@@ -1150,7 +1387,7 @@ begin
   Result := False;
   if not IsNumber(V) then Exit;
   E := NumOf(V);
-  if (E < First) or (E > Last) or (Frac(E) <> 0) then Exit;
+  if (E < First) or (E > Last) or not IsWhole(E) then Exit;
   Enc := Trunc(E);
   Result := True;
 end;
@@ -1316,7 +1553,7 @@ begin
   Result := False;
   if not IsNumber(V) then Exit;
   D := NumOf(V);
-  if (D < 0) or (D > 2147483647) or (Frac(D) <> 0) then Exit;
+  if (D < 0) or (D > 2147483647) or not IsWhole(D) then Exit;
   P := Cardinal(Trunc(D));
   S.First := P and $FF;
   S.Second := (P shr 8) and $FF;
@@ -1891,7 +2128,7 @@ begin
   Result := True;
 end;
 
-{ writeLine(text, method): text and a line break on the method's stream (ConsoleStreams), or to the host's sink }
+{ writeLine(text, method): text and a line break on the method's stream (Goccia.ConsoleStreams), or to the host's sink }
 threadvar
   ConsoleSink: TConsoleSink;
 
@@ -1900,12 +2137,32 @@ begin
   ConsoleSink := Sink;
 end;
 
+threadvar
+  RejectionSink: TRejectionSink;
+
+procedure SetRejectionSink(Sink: TRejectionSink);
+begin
+  RejectionSink := Sink;
+end;
+
 { writeLine(line, method) }
 function Host_WriteLine(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Sink: TConsoleSink;
 begin
   Sink := ConsoleSink;
-  if Assigned(Sink) then Sink(ArgStr(Args, Argc, 2), ArgStr(Args, Argc, 1))
+  if Assigned(Sink) then
+    try
+      Sink(ArgStr(Args, Argc, 2), ArgStr(Args, Argc, 1));
+    except
+      { the host has no room to keep the line (TGocciaEngine.ChargeHostMemory) }
+      on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
+      on E: Exception do
+      begin
+        if IsEngineFault(E) then raise;
+        CarryHostException;
+        Exit(False);
+      end;
+    end
   else   { the output's encoder writes an unpaired surrogate as U+FFFD }
     WriteConsoleLine(ConsoleMethodWritesToStderr(string(ArgStr(Args, Argc, 2))), ArgStr(Args, Argc, 1));
   Res := VUndefined;
@@ -1920,10 +2177,17 @@ begin
   if Result then Res := MkDouble(Ms);
 end;
 
+{ monotonicNow(): the same clock with its fractions, which paced timers follow (prelude/timers.js) }
+function Host_MonotonicNow(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkNumber(GetNanoseconds / 1000000);
+  Result := True;
+end;
+
 { hrNow(): the system's monotonic time in milliseconds, whatever the script's clocks read: the deadlines of real I/O }
 function Host_HrNow(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := MkNumber(GetTickCount64);
+  Res := MkNumber(GetTickMilliseconds);
   Result := True;
 end;
 
@@ -1931,13 +2195,207 @@ type
   TNativeModuleFactories = TDictionary<UnicodeString, TNativeModuleFactory>;
   TModuleProviders = TDictionary<UnicodeString, TModuleProvider>;
 
+  { a module a waiting import asked for: the host owes it, is to be asked for it again (ResumeImports), or gave its Answer,
+    which is kept until every import that waits has tried again (lmServed) }
+  TLateModuleState = (lmAsked, lmAskAgain, lmArrived, lmServed);
+  TLateModule = record
+    State: TLateModuleState;
+    Answer: TModuleProviderAnswer;
+  end;
+
+  { a name that is the fallback's to supply }
+  TFallbackName = record
+    { the last module that asked for it }
+    Importer: UnicodeString;
+    { a module came for it, so it is that module's key from then on }
+    Supplied: Boolean;
+    { what it counts as in the engine's memory }
+    Charged: Int64;
+  end;
+
+const
+  { TFallbackName and its entries in FallbackNames and ImportSpecifiers, without the text }
+  FALLBACK_NAME_BYTES = 192;
+
 threadvar
   NativeModuleFactories: TNativeModuleFactories;
   { the modules embedders supply on first import (DefineModuleProvider): only the callback until then }
   ModuleProviders: TModuleProviders;
+  ModuleFallback: TModuleFallback;
+  { the names that are the fallback's to supply }
+  FallbackNames: TDictionary<UnicodeString, TFallbackName>;
+  { one of them that got no module, dropped when the next name is taken: its load's error still shows it }
+  IdleFallbackName: UnicodeString;
+  { the modules that come later, while an import waits: each is asked for once }
+  LateModules: TDictionary<UnicodeString, TLateModule>;
+  { one of them arrived and the waiting imports have not tried again; one was served }
+  LateArrived, LateServed: Boolean;
+  { each module key the resolver answered, and the first specifier that resolved to it. Looked up once for each
+    resolution, so by hash (#3016). Keys are compared exactly, as Goccia.Modules' records are: two keys that differ in
+    case are two modules }
+  ImportSpecifiers: TDictionary<UnicodeString, UnicodeString>;
   { realm and key of each native factory still running: a load that reaches the same module again before the
     factory returned is refused, because its record is published only after the factory succeeds }
   ActiveNativeFactories: TList<UnicodeString>;
+
+function IsFallbackName(const Key: UnicodeString): Boolean;
+var Names: TDictionary<UnicodeString, TFallbackName>;
+begin
+  Names := FallbackNames;
+  Result := (Names <> nil) and Names.ContainsKey(Key);
+end;
+
+{ the goccia: namespace is the runtime's, including modules a test or bench host installs later }
+function IsRuntimeName(const Name: UnicodeString): Boolean;
+begin
+  Result := LowerCase(Copy(Name, 1, 7)) = 'goccia:';
+end;
+
+{ whether a name that nothing else knows is the fallback's to supply: never a file's path or URL, nor a name of the
+  runtime's goccia: namespace, and not for a load that sets the engine up. A name the fallback supplied stays that
+  module's once there is no fallback any more }
+function FallbackMaySupply(const Name: UnicodeString): Boolean;
+var Fallback: TModuleFallback;
+begin
+  Fallback := ModuleFallback;
+  Result := (Assigned(Fallback) or IsFallbackName(Name)) and ReachesHostSettings(CurrentLoadRules) and (Name <> '') and
+    not CharInSet(Name[1], ['/', '\', '<']) and not ((Length(Name) > 1) and (Name[2] = ':')) and
+    (Name <> '.') and (Name <> '..') and not IsRelativeSpecifier(Name) and not IsFileURL(Name) and
+    not IsRuntimeName(Name) and IsWellFormedUTF16(Name);
+end;
+
+{ Name is forgotten, unless the fallback supplied its module }
+procedure DropFallbackName(const Name: UnicodeString);
+var Entry: TFallbackName;
+begin
+  if (FallbackNames = nil) or not FallbackNames.TryGetValue(Name, Entry) or Entry.Supplied then Exit;
+  FallbackNames.Remove(Name);
+  if ImportSpecifiers <> nil then ImportSpecifiers.Remove(Name);
+  HeapNativeCharge(-Entry.Charged, False);
+end;
+
+{ Name, imported as Spec, is the key of a module of the fallback's. A script can make up any number of names, so one
+  that gets no module is dropped again (IdleFallbackName), and what is kept counts as the engine's memory }
+procedure TakeFallbackName(const Name, Spec, Importer: UnicodeString);
+var Entry: TFallbackName; Charged: Int64;
+begin
+  if FallbackNames = nil then
+    FallbackNames := TDictionary<UnicodeString, TFallbackName>.Create(TSeededUnicodeStringComparer.Create);
+  if IdleFallbackName <> Name then DropFallbackName(IdleFallbackName);
+  IdleFallbackName := '';
+  if not FallbackNames.TryGetValue(Name, Entry) then Entry := Default(TFallbackName);
+  { code without a file has a name in angle brackets }
+  if (Importer <> '') and (Importer[1] = '<') then Entry.Importer := '' else Entry.Importer := Importer;
+  Charged := FALLBACK_NAME_BYTES + Int64(Length(Name) + Length(Spec) + Length(Entry.Importer)) * SizeOf(WideChar);
+  HeapNativeCharge(Charged - Entry.Charged, False);
+  Entry.Charged := Charged;
+  FallbackNames.AddOrSetValue(Name, Entry);
+end;
+
+{ a load of the fallback's module Name ended without one }
+procedure ReleaseFallbackName(const Name: UnicodeString);
+var Late: TLateModule;
+begin
+  if not IsFallbackName(Name) or FallbackNames[Name].Supplied then Exit;
+  { other imports wait for it }
+  if (LateModules <> nil) and LateModules.TryGetValue(Name, Late) and (Late.State <> lmServed) then Exit;
+  if IdleFallbackName <> Name then DropFallbackName(IdleFallbackName);
+  IdleFallbackName := Name;
+end;
+
+function SupplyModule(const Specifier: UnicodeString; const Answer: TModuleProviderAnswer): Boolean;
+var Late: TLateModule;
+begin
+  if (LateModules = nil) or not LateModules.TryGetValue(Specifier, Late) or (Late.State >= lmArrived) then Exit(False);
+  if Answer.Kind <> mpaLater then
+  begin
+    Late.State := lmArrived;
+    Late.Answer := Answer;
+    { the caller's array stays the caller's }
+    Late.Answer.Bytecode := Copy(Answer.Bytecode);
+    LateModules.AddOrSetValue(Specifier, Late);
+    LateArrived := True;
+  end;
+  Result := True;
+end;
+
+{ the waiting imports try again, with the answers that came }
+procedure ServeLateModules(AskAgain: Boolean);
+var Pair: TPair<UnicodeString, TLateModule>; Late: TLateModule;
+begin
+  if LateModules <> nil then
+    for Pair in LateModules.ToArray do
+    begin
+      Late := Pair.Value;
+      case Late.State of
+        lmAsked: if AskAgain then Late.State := lmAskAgain;
+        lmArrived: Late.State := lmServed;
+      end;
+      LateModules.AddOrSetValue(Pair.Key, Late);
+    end;
+  LateArrived := False;
+  LateServed := True;
+  ResumeWaitingImports;
+end;
+
+{ an attempt of the waiting imports was undone: the next turn makes it, with the answers it had }
+procedure ServeLateModulesAgain;
+var Pair: TPair<UnicodeString, TLateModule>; Late: TLateModule;
+begin
+  if (LateModules = nil) or not ImportsWaiting then Exit;
+  for Pair in LateModules.ToArray do
+  begin
+    if Pair.Value.State in [lmServed, lmAskAgain] then LateArrived := True;
+    if Pair.Value.State <> lmServed then Continue;
+    Late := Pair.Value;
+    Late.State := lmArrived;
+    LateModules.AddOrSetValue(Pair.Key, Late);
+  end;
+end;
+
+procedure ResumeImports;
+begin
+  ServeLateModules(True);
+end;
+
+{ the waiting imports try again when a module arrived: True when they do. Without one that waits the answers are for
+  the attempts that ResumeImports has queued }
+function ServeArrivedModules: Boolean;
+begin
+  Result := LateArrived and ImportsWaiting;
+  if LateArrived then ServeLateModules(False);
+end;
+
+{ no import waits for Name any more, and what the host answered is forgotten }
+procedure ForgetLateModule(const Name: UnicodeString);
+begin
+  LateModules.Remove(Name);
+  DropFallbackName(Name);
+end;
+
+{ once no job is left, the answers the waiting imports have had, and all when none waits: a later import asks again }
+procedure ForgetServedModules;
+var Pair: TPair<UnicodeString, TLateModule>; Waits: Boolean;
+begin
+  if (LateModules = nil) or (LateModules.Count = 0) or (PendingJobCount > 0) then Exit;
+  Waits := ImportsWaiting;
+  if Waits and not LateServed then Exit;
+  for Pair in LateModules.ToArray do
+    if not Waits or (Pair.Value.State = lmServed) then ForgetLateModule(Pair.Key);
+  if not Waits then LateArrived := False;
+  LateServed := False;
+end;
+
+{ the imports that wait dropped, and what the host still owes them }
+procedure DropWaitingImports;
+var Name: UnicodeString;
+begin
+  if LateModules <> nil then
+    for Name in LateModules.Keys.ToArray do ForgetLateModule(Name);
+  LateArrived := False;
+  LateServed := False;
+  DiscardWaitingImports;
+end;
 
 { a native factory's or a module provider's key: a host module with no source phase (a provider's answer is not
   asked for a source or typed lookup) }
@@ -1949,25 +2407,183 @@ begin
   Result := ((Factories <> nil) and Factories.ContainsKey(Key)) or ((Providers <> nil) and Providers.ContainsKey(Key));
 end;
 
-function NativeModuleWithoutSource(const Key: UnicodeString): Boolean;
+{ an address as MockModules keys it: its whole text, U+0001 included, with ASCII letters in either case alike, so a
+  consumer that spells a file in another case gets its mock, where FindMock finds both names to be one file, and two
+  names that differ in any other code unit stay apart }
+function MockKey(const Address: UnicodeString): UnicodeString;
 begin
-  Result := NativeModuleRegistered(Key) and ((MockModules = nil) or (MockModules.IndexOfName(string(Key)) < 0));
+  Result := LowerCase(Address);
+end;
+
+{ the vi.mock module of the file at Key, however Key names it: through a symbolic link or a Windows short name too
+  (docs/testing-api.md). Two files whose names differ only in case stay apart, as Goccia.Modules's FindModule keeps
+  their records }
+function FindMock(const Key: UnicodeString; out Mock: TMockModule): Boolean;
+var RealPath: UnicodeString;
+
+  function Named(const Name: UnicodeString): Boolean;
+  begin
+    Result := MockModules.TryGetValue(MockKey(Name), Mock) and ((RealPath = '') or (Mock.RealPath = '') or
+      SameHostFileIdentity(string(RealPath), string(Mock.RealPath)));
+  end;
+
+begin
+  if MockModules = nil then Exit(False);
+  RealPath := HostRealFilePath(Key);
+  Result := ((RealPath <> '') and MockFiles.TryGetValue(RealPath, Mock)) or Named(Key) or
+    ((RealPath <> '') and Named(RealPath));
+end;
+
+{ TModuleResolver.ReplacementTest for an import: a mock takes the place of the file at Path }
+function MockReplaces(const Path: string): Boolean;
+var Mock: TMockModule;
+begin
+  Result := FindMock(UnicodeString(Path), Mock);
+end;
+
+{ and for a mock's own specifier: the mock is about to take the place of whatever file it names }
+function MockWillReplace(const Path: string): Boolean;
+begin
+  Result := True;
+end;
+
+{ Resolver's answer, with a CommonJS file that a mock replaces, or that Spec is a mock's own specifier for, resolved
+  instead of refused. Resolver may be the host's, or resolving another import whose callback asks for this one, so its
+  test is put back }
+function ResolveBesideMocks(Resolver: TModuleResolver; const Spec, Importer: string; ForMock: Boolean): string;
+var Saved: TModuleResolverReplacementTest;
+begin
+  Saved := Resolver.ReplacementTest;
+  if ForMock then Resolver.ReplacementTest := @MockWillReplace else Resolver.ReplacementTest := @MockReplaces;
+  try
+    Result := Resolver.Resolve(Spec, Importer);
+  finally
+    Resolver.ReplacementTest := Saved;
+  end;
+end;
+
+{ the module Key as its Provider, or without one the fallback, answers for it }
+function AnsweredModule(const Key: UnicodeString; const Provider: TModuleProvider; var Exp: TValue): Integer;
+var Marker: UnicodeString; I: Integer; Fallback: TModuleFallback; Answer: TModuleProviderAnswer;
+  Bytes: RawByteString; Late: TLateModule; Name: TFallbackName; Owed, Ok: Boolean;
+begin
+  Exp := VUndefined;
+  { a load that reaches the same module in the same realm while its provider runs is refused, as a native factory's
+    is: the record is published only after the answer }
+  Marker := IntToStr(CurRealm) + #0 + Key;
+  if ActiveNativeFactories = nil then ActiveNativeFactories := TList<UnicodeString>.Create;
+  if ActiveNativeFactories.IndexOf(Marker) >= 0 then
+  begin
+    ThrowTypeError('The provided module ' + Key + ' is still being supplied');
+    Exit(-1);
+  end;
+  if LateModules = nil then
+    LateModules := TDictionary<UnicodeString, TLateModule>.Create(TSeededUnicodeStringComparer.Create);
+  Late := Default(TLateModule);
+  { another import waits for the answer that the host owes }
+  Owed := LateModules.TryGetValue(Key, Late) and (Late.State = lmAsked);
+  if Late.State >= lmArrived then Answer := Late.Answer
+  else if Owed and LoadMayWait then Exit(HOST_MODULE_LATER)
+  else
+  begin
+    { asked for before the callback runs, which may have the module supplied before it answers that it comes later }
+    Late.State := lmAsked;
+    LateModules.AddOrSetValue(Key, Late);
+    Ok := False;
+    Answer := Default(TModuleProviderAnswer);
+    ActiveNativeFactories.Add(Marker);
+    try
+      if Assigned(Provider) then Ok := Provider(Key, Answer)
+      else
+      begin
+        Fallback := ModuleFallback;
+        if not FallbackNames.TryGetValue(Key, Name) then Name := Default(TFallbackName);
+        if Assigned(Fallback) then Ok := Fallback(Key, Name.Importer, Answer)
+        else
+        begin
+          Ok := True;
+          Answer.Kind := mpaUnknown;
+        end;
+      end;
+    finally
+      I := ActiveNativeFactories.IndexOf(Marker);
+      if I >= 0 then ActiveNativeFactories.Delete(I);
+      { what the callback did may have dropped every wait }
+      Late := Default(TLateModule);
+      LateModules.TryGetValue(Key, Late);
+      if not Owed and not (Ok and (Answer.Kind = mpaLater) and LoadMayWait) then LateModules.Remove(Key);
+    end;
+    if not Ok then
+    begin
+      if Pending = VUndefined then
+        ThrowTypeError('The module provider for ' + Key + ' failed without an error');
+      Exit(-1);
+    end;
+    if Answer.Kind = mpaLater then
+      if Late.State >= lmArrived then Answer := Late.Answer
+      else
+      begin
+        if LoadMayWait then LateModules.AddOrSetValue(Key, Late);
+        Exit(HOST_MODULE_LATER);
+      end
+    { this load could not wait and has the module: so do the imports that wait for it }
+    else if Owed and (Answer.Kind in [mpaSource, mpaBytecode]) then SupplyModule(Key, Answer);
+  end;
+  case Answer.Kind of
+    mpaFailed:
+      begin
+        if Answer.ErrorMessage = '' then Answer.ErrorMessage := 'The module ' + Key + ' could not be loaded';
+        ThrowError(Answer.ErrorName, Answer.ErrorMessage);
+        Exit(-1);
+      end;
+    mpaUnknown: Exit(0);
+    mpaBytecode:
+      begin
+        { the verifier's bound, before the bytes are copied for it }
+        if Length(Answer.Bytecode) > GOCCIA_GBC_MAX_FILE_BYTES then
+          SetHostModuleArtifactRefusal(UnicodeString(Format('bytecode file exceeds the %d byte limit',
+            [GOCCIA_GBC_MAX_FILE_BYTES])))
+        else
+        begin
+          SetLength(Bytes, Length(Answer.Bytecode));
+          if Length(Bytes) > 0 then Move(Answer.Bytecode[0], Bytes[1], Length(Bytes));
+          Answer.Bytecode := nil;
+          SetHostModuleArtifact(Bytes);
+        end;
+        Exit(HOST_MODULE_BYTECODE);
+      end;
+  end;
+  Exp := StrFromUnicode(Answer.Source);
+  Result := 2;
+end;
+
+{ AnsweredModule for a module of the fallback's, whose name is kept only with a module }
+function FallbackModule(const Key: UnicodeString; var Exp: TValue): Integer;
+var Name: TFallbackName;
+begin
+  Result := AnsweredModule(Key, nil, Exp);
+  case Result of
+    2, HOST_MODULE_BYTECODE:
+      if FallbackNames.TryGetValue(Key, Name) then
+      begin
+        Name.Supplied := True;
+        FallbackNames.AddOrSetValue(Key, Name);
+      end;
+    else ReleaseFallbackName(Key);
+  end;
 end;
 
 { Goccia.Modules's host hook: native factories and shared.loadHostModule(Key, FilePath) }
 function HostModule(const Key, FilePath: UnicodeString; SourceOnly: Boolean; var Exp: TValue): Integer;
 var A: array[0..1] of TValue; I: Integer; Factory: TNativeModuleFactory; Factories: TNativeModuleFactories;
-  Marker: UnicodeString; Provider: TModuleProvider; Providers: TModuleProviders; Answer: TModuleProviderAnswer;
-  Bytes: RawByteString;
+  Marker: UnicodeString; Mock: TMockModule; Provider: TModuleProvider; Providers: TModuleProviders;
 begin
-  if (FilePath = '') and Assigned(MockModules) then
+  if (FilePath = '') and FindMock(Key, Mock) then
   begin
-    I := MockModules.IndexOfName(string(Key));
-    if I >= 0 then
-    begin
-      Exp := StrFromUnicode(UnicodeString(MockModules.ValueFromIndex[I]));
-      Exit(2);
-    end;
+    Exp := StrFromUnicode(Mock.Source);
+    HostSourceDiagPath := MockSourceName;
+    HostSourceImportBase := MockImportBase;
+    Exit(2);
   end;
   Factories := NativeModuleFactories;
   if (FilePath = '') and (Factories <> nil) and Factories.TryGetValue(Key, Factory) then
@@ -2001,57 +2617,25 @@ begin
   begin
     { a typed or source lookup does not ask the provider (NativeModuleWithoutSource) }
     if SourceOnly then Exit(0);
-    { a load that reaches the same module in the same realm while its provider runs is refused, as a native
-      factory's is: the record is published only after the answer }
-    Marker := IntToStr(CurRealm) + #0 + Key;
-    if ActiveNativeFactories = nil then ActiveNativeFactories := TList<UnicodeString>.Create;
-    if ActiveNativeFactories.IndexOf(Marker) >= 0 then
-    begin
-      ThrowTypeError('The provided module ' + Key + ' is still being supplied');
-      Exit(-1);
-    end;
-    ActiveNativeFactories.Add(Marker);
-    try
-      Answer := Default(TModuleProviderAnswer);
-      if not Provider(Key, Answer) then
-      begin
-        if Pending = VUndefined then
-          ThrowTypeError('The module provider for ' + Key + ' failed without an error');
-        Exit(-1);
-      end;
-    finally
-      I := ActiveNativeFactories.IndexOf(Marker);
-      if I >= 0 then ActiveNativeFactories.Delete(I);
-    end;
-    if Answer.Kind = mpaBytecode then
-    begin
-      { the verifier's bound, before the bytes are copied for it }
-      if Length(Answer.Bytecode) > GOCCIA_GBC_MAX_FILE_BYTES then
-      begin
-        SetHostModuleArtifactRefusal(UnicodeString(Format('bytecode file exceeds the %d byte limit',
-          [GOCCIA_GBC_MAX_FILE_BYTES])));
-        Exp := VUndefined;
-        Exit(HOST_MODULE_BYTECODE);
-      end;
-      SetLength(Bytes, Length(Answer.Bytecode));
-      if Length(Bytes) > 0 then Move(Answer.Bytecode[0], Bytes[1], Length(Bytes));
-      Answer.Bytecode := nil;
-      SetHostModuleArtifact(Bytes);
-      Exp := VUndefined;
-      Exit(HOST_MODULE_BYTECODE);
-    end;
-    Exp := StrFromUnicode(Answer.Source);
-    Exit(2);
+    Exit(AnsweredModule(Key, Provider, Exp));
   end;
-  if not IsObject(LoadHostModuleV) then Exit(0);
-  PushRoot(StrFromUnicode(Key));
-  A[1] := StrFromUnicode(FilePath);
-  A[0] := RootAt(TempTop - 1);
-  PopRoots(1);
-  if not CallValue(LoadHostModuleV, SharedV, @A[0], 2, Exp) then Exit(-1);
-  if Exp = VUndefined then Result := 0
-  else if IsString(Exp) then Result := 2
-  else Result := 1;
+  Exp := VUndefined;
+  if IsObject(LoadHostModuleV) then
+  begin
+    PushRoot(StrFromUnicode(Key));
+    A[1] := StrFromUnicode(FilePath);
+    A[0] := RootAt(TempTop - 1);
+    PopRoots(1);
+    if not CallValue(LoadHostModuleV, SharedV, @A[0], 2, Exp) then Exit(-1);
+  end;
+  if IsString(Exp) then Result := 2
+  else if Exp <> VUndefined then Result := 1
+  else if (FilePath = '') and IsFallbackName(Key) and not SourceOnly then Result := FallbackModule(Key, Exp)
+  else
+  begin
+    Result := 0;
+    ReleaseFallbackName(Key);
+  end;
 end;
 
 { Goccia.Modules's resolution hook: the host's own modules by their keys, a mock by its address, anything else by the
@@ -2061,7 +2645,6 @@ threadvar
   { a host's resolver, in place of HostResolver }
   ProvidedResolver: TModuleResolver;
   ResolveCandidate: UnicodeString;
-  ImportSpecifiers: TStringList;   { module key = the first specifier that resolved to it }
 
 procedure SetHostResolver(R: TModuleResolver);
 begin
@@ -2096,18 +2679,34 @@ begin
   EmbedderWork := Work;
 end;
 
-procedure HostModulesDone;
+procedure FreeHostModules;
 begin
-  SetEmbedderWork(nil);
   RealmHostInit := nil;
   FreeAndNil(NativeModuleFactories);
   FreeAndNil(ModuleProviders);
+  ModuleFallback := nil;
+  FreeAndNil(FallbackNames);
+  IdleFallbackName := '';
+  FreeAndNil(LateModules);
+  LateArrived := False;
+  LateServed := False;
   FreeAndNil(ActiveNativeFactories);
   FreeAndNil(ShadowWarned);
   FreeAndNil(HostResolver);
   FreeAndNil(ImportSpecifiers);
   ProvidedResolver := nil;
   ResolveCandidate := '';
+end;
+
+procedure HostModulesDone;
+begin
+  { the embedder's HasPending and Discard may raise }
+  try
+    DiscardEmbedderWork;
+  finally
+    EmbedderWork := nil;
+    FreeHostModules;
+  end;
 end;
 
 function TakeResolveCandidate: UnicodeString;
@@ -2162,18 +2761,12 @@ begin
   PopRoots(1);
 end;
 
-{ the parse function of a data format: JSON.parse, or the parse of goccia:json5, goccia:toml or goccia:yaml }
+{ the parse function of a data format other than JSON: the parse of goccia:json5, goccia:toml or goccia:yaml }
 function DataParser(const Ext: UnicodeString; var F: TValue): Boolean;
 var Key: UnicodeString; Mods, Factory, M: TValue;
 begin
   Result := False;
   Key := LowerCase(Ext);
-  if Key = '.json' then
-  begin
-    if not GetV(GlobalObj, AtomOf('JSON'), M) or not IsObject(M) then Exit;
-    Result := GetV(M, AtomOf('parse'), F) and IsCallable(F);
-    Exit;
-  end;
   if (Key = '.json5') or (Key = '.jsonc') then Key := 'goccia:json5'
   else if Key = '.toml' then Key := 'goccia:toml'
   else if (Key = '.yaml') or (Key = '.yml') then Key := 'goccia:yaml'
@@ -2184,19 +2777,37 @@ begin
   Result := GetV(M, AtomOf('parse'), F) and IsCallable(F);
 end;
 
-{ Text parsed as a data file with extension Ext }
-function DataValue(const Text, Ext: UnicodeString; var V: TValue): Boolean;
-var F, A: TValue;
+threadvar
+  { a data parse failed while the memory limit refused it (TakeDataRefused) }
+  DataRefused: Boolean;
+
+function TakeDataRefused: Boolean;
 begin
-  if not DataParser(Ext, F) then
+  Result := DataRefused;
+  DataRefused := False;
+end;
+
+{ Text parsed as a data file with extension Ext. JSON is parsed by the realm's own JSON.parse (Goccia.JSON, as a JSON
+  module is), never by what the global object's JSON holds now: a script of an earlier run may have replaced JSON or
+  its parse, or made either an accessor, and the host's data is still the text it passed (ADRs 0343 and 0352) }
+function DataValue(const Text, Ext: UnicodeString; var V: TValue): Boolean;
+var F, A: TValue; Refusals: Int64;
+begin
+  Refusals := MemoryRefusalCount;
+  if LowerCase(Ext) = '.json' then Result := JSONTextHook(Text, V)
+  else if not DataParser(Ext, F) then
   begin
     Pending := VUndefined;
     Exit(ThrowTypeError('Cannot read globals from a ' + Ext + ' file'));
+  end
+  else
+  begin
+    PushRoot(F);
+    A := StrFromUnicode(Text);
+    Result := CallValue(RootAt(TempTop - 1), VUndefined, @A, 1, V);
+    PopRoots(1);
   end;
-  PushRoot(F);
-  A := StrFromUnicode(Text);
-  Result := CallValue(RootAt(TempTop - 1), VUndefined, @A, 1, V);
-  PopRoots(1);
+  if not Result and (MemoryRefusalCount <> Refusals) then DataRefused := True;
 end;
 
 { Spec (or a host file's path) as an error's message shows it: an absolute path (the host's own loads, or one the source wrote) as diagnostics
@@ -2210,7 +2821,12 @@ function InjectDataGlobals(const Text, Ext, Path: UnicodeString; var Err: Unicod
 var Obj, Keys, V: TValue; I, N: Integer; Name: UnicodeString;
 begin
   Result := False;
-  if not DataValue(Text, Ext, Obj) then begin Err := TakePendingText; Exit; end;
+  if not DataValue(Text, Ext, Obj) then
+  begin
+    DataParseFailed('the globals file "' + ShownSpecifier(Path) + '"');
+    Err := TakePendingText;
+    Exit;
+  end;
   if not IsObject(Obj) or (ObjOf(Obj)^.OKind = okArray) then
   begin
     Err := 'Globals file ' + ShownSpecifier(Path) + ' must contain an object';
@@ -2228,6 +2844,12 @@ begin
       N := ArrayLen(ObjOf(Keys));
       for I := 0 to N - 1 do
       begin
+        { each name is charged to the step's limits as an instruction, which also looks at its deadline }
+        if not PollInterrupt then
+        begin
+          Err := TakePendingText;
+          Exit;
+        end;
         Name := StrToUnicode(StrOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]));
         if not GetV(RootAt(TempTop - 2), AtomOf(Name), V) or not InjectGlobalBinding(Name, V) then
         begin
@@ -2244,14 +2866,22 @@ begin
   end;
 end;
 
+{ a file's bytes as text: UTF-8, without a leading byte order mark }
+function DecodeFileUnicode(const Bytes: RawByteString): UnicodeString;
+var B: RawByteString;
+begin
+  B := Bytes;
+  SetCodePage(B, CP_UTF8, False);
+  Result := UTF8DecodeKeepingNoncharacters(B);
+  if (Result <> '') and (Result[1] = #$FEFF) then Delete(Result, 1, 1);
+end;
+
 function ReadFileUnicode(const Path: UnicodeString; var Text: UnicodeString): Boolean;
 var B: RawByteString;
 begin
   Result := ReadFileBytes(Path, B);
   if not Result then Exit;
-  SetCodePage(B, CP_UTF8, False);
-  Text := UTF8DecodeKeepingNoncharacters(B);
-  if (Text <> '') and (Text[1] = #$FEFF) then Delete(Text, 1, 1);
+  Text := DecodeFileUnicode(B);
 end;
 
 { shared.defineVirtualModules(map, base) }
@@ -2271,7 +2901,7 @@ begin
     { Resolve the declaring directory before folding '..' in a relative address. }
     if not SandboxActive and IsAbsoluteFilePath(Base) then
     begin
-      Directory := CanonicalCapabilityPath(UTF8Encode(Base));
+      Directory := CanonicalCapabilityPath(Base);
       { an address base, not a grant: a directory whose real path is unknown keeps its spelling }
       if Directory = '' then Directory := Base;
     end;
@@ -2286,20 +2916,22 @@ begin
 end;
 
 function DefineManifestVirtualModules(const ManifestPath: UnicodeString; var Err: UnicodeString): Boolean;
-var Text: UnicodeString; V: TValue;
+var Text, Path: UnicodeString; V: TValue;
 begin
   Result := False;
+  Path := UnicodeString(ExpandHostFileName(ManifestPath));
   if not ReadFileUnicode(ManifestPath, Text) then
   begin
-    Err := 'Cannot read the module manifest ' + ShownSpecifier(ManifestPath);
+    Err := 'Cannot read the module manifest ' + ShownSpecifier(Path);
     Exit;
   end;
-  if not DataValue(Text, UnicodeString(ExtractFileExt(UTF8Encode(ManifestPath))), V) then
+  if not DataValue(Text, UnicodeString(ExtractFileExt(ManifestPath)), V) then
   begin
+    DataParseFailed('the module manifest "' + ShownSpecifier(Path) + '"');
     Err := TakePendingText;
     Exit;
   end;
-  Result := DefineVirtualModuleMap(V, UnicodeString(ExtractFileDir(ExpandFileName(UTF8Encode(ManifestPath)))), Err);
+  Result := DefineVirtualModuleMap(V, UnicodeString(ExtractFileDir(Path)), Err);
 end;
 
 function DefineInlineVirtualModule(const Definition, Base: UnicodeString; var Err: UnicodeString): Boolean;
@@ -2342,8 +2974,12 @@ threadvar
   GuestLoadsOn: Boolean;   { (GuestLoads, which is declared further down) }
   { the realm the host's globals are in (InstallHostGlobals) }
   HostRealm: Integer;
-  { the host keeps escape and unescape (InstallHostGlobals' AnnexB) }
-  HostAnnexB: Boolean;
+  { the host keeps escape and unescape, and ShadowRealm (InstallHostGlobals) }
+  HostAnnexB, HostShadowRealm: Boolean;
+  { it has given its realm all its web globals (not a Bare one) }
+  HostIsWhole: Boolean;
+  { the room a further realm needs, by the last one that did not fit (CreateHostRealm), 0 before one was refused }
+  HostRealmBytes: Int64;
 
 { a module the host evaluates for itself, or for a config (GuestLoadsOn) in a realm of its own: what it leaves on its
   global object does not reach the script's }
@@ -2351,7 +2987,7 @@ function EvaluateHostModule(const Path: UnicodeString; var NS: TValue): Boolean;
 var R, Caller: Integer;
 begin
   if not GuestLoadsOn then Exit(EvaluateModuleNamespace(Path, NS));
-  if not CreateRealm(R) then Exit(False);
+  if not CreateRealmOrForget(R) then Exit(False);
   Caller := CurRealm;
   SwitchRealm(R);
   try
@@ -2426,7 +3062,7 @@ function InjectModuleGlobals(const Path: UnicodeString; var Err: UnicodeString):
 var NS, Keys, V: TValue; I, N: Integer; Name, What, Where: UnicodeString;
 begin
   Result := False;
-  if not EvaluateHostModule(UnicodeString(ExpandFileName(UTF8Encode(Path))), NS) then
+  if not EvaluateHostModule(UnicodeString(ExpandHostFileName(Path)), NS) then
   begin
     Err := TakePendingText;
     Exit;
@@ -2443,6 +3079,12 @@ begin
       N := ArrayLen(ObjOf(Keys));
       for I := 0 to N - 1 do
       begin
+        { each export is charged to the step's limits as an instruction, which also looks at its deadline }
+        if not PollInterrupt then
+        begin
+          Err := TakePendingText;
+          Exit;
+        end;
         Name := StrToUnicode(StrOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]));
         if Name = 'default' then Continue;
         { code does not cross from a config's globals module: it exports data only }
@@ -2477,21 +3119,29 @@ function DefineModuleManifestVirtualModules(const Path: UnicodeString; var Err: 
 var NS, Map: TValue; Abs: UnicodeString;
 begin
   Result := False;
-  Abs := UnicodeString(ExpandFileName(UTF8Encode(Path)));
+  Abs := UnicodeString(ExpandHostFileName(Path));
   if not EvaluateHostModule(Abs, NS) or not GetV(NS, AtomOf('default'), Map) then
   begin
     Err := TakePendingText;
     Exit;
   end;
-  Result := DefineVirtualModuleMap(Map, UnicodeString(ExtractFileDir(UTF8Encode(Abs))), Err);
+  Result := DefineVirtualModuleMap(Map, UnicodeString(ExtractFileDir(Abs)), Err);
 end;
 
 { a config's manifest: a JavaScript or TypeScript module's default export, or a data file's map }
 threadvar
   { a config's manifest as the config wrote it, and the path it names: a refusal names it as written }
   ManifestWritten, ManifestPath: UnicodeString;
+  { the manifest or extended config a spent limit stopped (TakeAbortedSetUpFile) }
+  AbortedManifestPath: UnicodeString;
   { the directory of the config whose loads are being judged: what it names inside its own tree needs no grant }
   GuestScopeDir: string;
+
+function TakeAbortedSetUpFile: UnicodeString;
+begin
+  Result := AbortedManifestPath;
+  AbortedManifestPath := '';
+end;
 
 procedure SetGuestScope(const Dir: string);
 begin
@@ -2501,10 +3151,10 @@ end;
 function DefineManifestPath(const P, Written: UnicodeString; var Err: UnicodeString): Boolean;
 var Ext: string;
 begin
-  Ext := LowerCase(ExtractFileExt(UTF8Encode(P)));
+  Ext := LowerCase(ExtractFileExt(P));
   { spelled as the loader is asked for it (DefineModuleManifestVirtualModules expands it): a config joins a relative
     manifest with '/', which Windows spells '\' once expanded }
-  ManifestPath := UnicodeString(ExpandFileName(UTF8Encode(P)));
+  ManifestPath := UnicodeString(ExpandHostFileName(P));
   ManifestWritten := Written;
   try
     if (Ext = '.js') or (Ext = '.mjs') or (Ext = '.ts') or (Ext = '.mts') or (Ext = '.jsx') or (Ext = '.tsx') then
@@ -2516,25 +3166,40 @@ begin
     end
     else Result := DefineManifestVirtualModules(P, Err);
   finally
+    { the manifest a spent limit stopped, or whose parse the memory limit refused (the step ends then as the spent
+      limit does), is the file a report names }
+    if ((LimitAbortKind <> 0) or DataRefused) and (AbortedManifestPath = '') then AbortedManifestPath := ManifestPath;
     ManifestPath := '';
     ManifestWritten := '';
   end;
 end;
 
 function DefineConfigVirtualModulesAt(const ConfigPath: UnicodeString; Depth: Integer;
-  var Err: UnicodeString): Boolean; forward;
+  var Err: UnicodeString; Held: Boolean = False; const HeldBytes: RawByteString = ''): Boolean; forward;
+
+{ the own data property Name of an object a data file held (a config), undefined when it has none: never a value an
+  object the file did not hold gives it, such as one a script of an earlier run put on Object.prototype (ADR 0352) }
+function OwnDataValue(O: TValue; const Name: UnicodeString; var V: TValue): Boolean;
+var D: TPropDesc; Found: Boolean;
+begin
+  V := VUndefined;
+  Found := False;
+  D := Default(TPropDesc);
+  Result := GetOwnPropertyV(O, AtomOf(Name), D, Found);
+  if Result and Found and D.HasValue then V := D.Value;
+end;
 
 { the configs a config extends ("extends": a path or an array of paths, against its directory), first }
 function DefineExtendedConfigs(Cfg: TValue; const Dir: UnicodeString; Depth: Integer; var Err: UnicodeString): Boolean;
 var X, E: TValue; I, N: Integer; P: UnicodeString;
 begin
   Result := True;
-  if not GetV(Cfg, AtomOf('extends'), X) then begin Pending := VUndefined; Exit; end;
+  if not OwnDataValue(Cfg, 'extends', X) then begin Pending := VUndefined; Exit; end;
   if IsString(X) then
   begin
     P := StrToUnicode(StrOf(X));
     if (P <> '') and not IsAbsoluteFilePath(P) then P := Dir + '/' + P;
-    Exit(DefineConfigVirtualModulesAt(UnicodeString(ExpandFileName(UTF8Encode(P))), Depth + 1, Err));
+    Exit(DefineConfigVirtualModulesAt(UnicodeString(ExpandHostFileName(P)), Depth + 1, Err));
   end;
   if not IsObject(X) or (ObjOf(X)^.OKind <> okArray) then Exit;
   PushRoot(X);
@@ -2546,7 +3211,7 @@ begin
       if not IsString(E) then Continue;
       P := StrToUnicode(StrOf(E));
       if (P <> '') and not IsAbsoluteFilePath(P) then P := Dir + '/' + P;
-      if not DefineConfigVirtualModulesAt(UnicodeString(ExpandFileName(UTF8Encode(P))), Depth + 1, Err) then Exit(False);
+      if not DefineConfigVirtualModulesAt(UnicodeString(ExpandHostFileName(P)), Depth + 1, Err) then Exit(False);
     end;
   finally
     PopRoots(1);
@@ -2558,30 +3223,41 @@ begin
   Result := DefineConfigVirtualModulesAt(ConfigPath, 0, Err);
 end;
 
-function DefineConfigVirtualModulesAt(const ConfigPath: UnicodeString; Depth: Integer;
+function DefineConfigVirtualModulesFromBytes(const ConfigPath: UnicodeString; const Bytes: RawByteString;
   var Err: UnicodeString): Boolean;
+begin
+  Result := DefineConfigVirtualModulesAt(ConfigPath, 0, Err, True, Bytes);
+end;
+
+function DefineConfigVirtualModulesAt(const ConfigPath: UnicodeString; Depth: Integer;
+  var Err: UnicodeString; Held: Boolean; const HeldBytes: RawByteString): Boolean;
 var Text, Dir, P, W: UnicodeString; Cfg, M, E, S: TValue; I, N: Integer; SavedScope: string;
 begin
   Result := False;
   if Depth > 32 then begin Err := 'Circular or too-deeply-nested extends in virtual module config: ' +
     ShownSpecifier(ConfigPath); Exit; end;
-  if not ReadFileUnicode(ConfigPath, Text) then begin Err := 'Cannot read ' + ShownSpecifier(ConfigPath); Exit; end;
-  if not DataValue(Text, UnicodeString(ExtractFileExt(UTF8Encode(ConfigPath))), Cfg) then
+  if Held then
+    Text := DecodeFileUnicode(HeldBytes)
+  else if not ReadFileUnicode(ConfigPath, Text) then begin Err := 'Cannot read ' + ShownSpecifier(ConfigPath); Exit; end;
+  if not DataValue(Text, UnicodeString(ExtractFileExt(ConfigPath)), Cfg) then
   begin
     Err := TakePendingText;
+    { a config this one extends, whose parse a limit stopped, is the file a report names, as a manifest is }
+    if ((LimitAbortKind <> 0) or DataRefused) and (AbortedManifestPath = '') then
+      AbortedManifestPath := UnicodeString(ExpandHostFileName(ConfigPath));
     Exit;
   end;
   if not IsObject(Cfg) then Exit(True);
-  Dir := UnicodeString(ExtractFileDir(ExpandFileName(UTF8Encode(ConfigPath))));
+  Dir := UnicodeString(ExtractFileDir(ExpandHostFileName(ConfigPath)));
   PushRoot(Cfg);
   SavedScope := GuestScopeDir;
   try
     { what it extends first: its own definitions override them }
     if not DefineExtendedConfigs(RootAt(TempTop - 1), Dir, Depth, Err) then Exit;
     { judged against the config that names them }
-    GuestScopeDir := CanonicalCapabilityPath(UTF8Encode(Dir));
-    { "modules": a module map, a manifest path, or an array of manifest paths }
-    if GetV(RootAt(TempTop - 1), AtomOf('modules'), M) and (M <> VUndefined) then
+    GuestScopeDir := CanonicalCapabilityPath(Dir);
+    { "modules": a module map, a manifest path, or an array of manifest paths; each key read as the config's own }
+    if OwnDataValue(RootAt(TempTop - 1), 'modules', M) and (M <> VUndefined) then
     begin
       if IsString(M) then
       begin
@@ -2609,7 +3285,7 @@ begin
     end
     else Pending := VUndefined;
     { "module": one definition string, or an array of them }
-    if GetV(RootAt(TempTop - 1), AtomOf('module'), M) and (M <> VUndefined) then
+    if OwnDataValue(RootAt(TempTop - 1), 'module', M) and (M <> VUndefined) then
     begin
       if IsString(M) then
       begin
@@ -2646,6 +3322,12 @@ var V: TValue;
 begin
   if not DataValue(ValueText, '.json', V) then
   begin
+    { a value the memory limit refused to parse is not text: the call fails with the refusal, wherever it is made }
+    if DataRefused then
+    begin
+      Err := TakePendingText;
+      Exit(False);
+    end;
     Pending := VUndefined;
     V := StrFromUnicode(ValueText);
   end;
@@ -2657,11 +3339,11 @@ end;
   threw, its error pending (a memory refusal is one: it is not an answer that the key is unregistered) }
 function LookupHostModuleKey(const Key: UnicodeString; out Registered: UnicodeString;
   IncludeBareRegistry: Boolean = False): Integer;
-var A: array[0..0] of TValue; R, Lookup: TValue;
+var A: array[0..0] of TValue; R, Lookup: TValue; Mock: TMockModule;
 begin
-  if Assigned(MockModules) and (MockModules.IndexOfName(string(Key)) >= 0) then
+  if FindMock(Key, Mock) then
   begin
-    Registered := Key;
+    Registered := Mock.Address;
     Exit(1);
   end;
   if NativeModuleRegistered(Key) then
@@ -2676,7 +3358,9 @@ begin
   if not IsObject(Lookup) then Exit;
   PushRoot(Lookup);
   try
-    A[0] := StrFromUnicode(Key);
+    { the specifier is the script's, as long as it made it: reserved first, so that the copy the lookup takes does
+      not pass the limit beside the string the script holds }
+    if not StrFromUnicodeChecked(Key, A[0]) then Exit(-1);
     if not CallValue(RootAt(TempTop - 1), SharedV, @A[0], 1, R) then Result := -1
     else if IsString(R) then
     begin
@@ -2701,7 +3385,32 @@ end;
 function IsHostModuleKey(const Key: UnicodeString): Boolean;
 var Registered: UnicodeString;
 begin
-  Result := FindHostModuleKey(Key, Registered);
+  Result := IsFallbackName(Key) or FindHostModuleKey(Key, Registered);
+end;
+
+{ a module of the host's with no source phase: a native or provided one, and the fallback's unless its name is a virtual
+  module's by now }
+function NativeModuleWithoutSource(const Key: UnicodeString): Boolean;
+var Registered: UnicodeString; Mock: TMockModule;
+begin
+  Result := not FindMock(Key, Mock) and
+    (NativeModuleRegistered(Key) or (IsFallbackName(Key) and not FindHostModuleKey(Key, Registered)));
+  if Result then ReleaseFallbackName(Key);
+end;
+
+{ a mock's exports are the module whatever type an import of it has: its source is the factory's code, not the JSON, text
+  or bytes the type names }
+function IsMockKey(const Key: UnicodeString): Boolean;
+var Mock: TMockModule;
+begin
+  Result := FindMock(Key, Mock);
+end;
+
+{ this thread's host modules are asked for their keys and their code }
+procedure InstallHostModuleHook;
+begin
+  SetHostModuleHook(@HostModule, @IsHostModuleKey, @NativeModuleWithoutSource, IsObject(LoadHostModuleV),
+    @IsMockKey);
 end;
 
 { whether an embedder may register Specifier (a native module or a provided one, What in the messages): a virtual
@@ -2710,14 +3419,12 @@ function CanRegisterHostModule(const Specifier, What: UnicodeString; var Err: Un
 var Registered: UnicodeString;
 begin
   Result := False;
-  if IsAbsoluteFilePath(Specifier) or not IsVirtualModuleURI(Specifier) or
-    (Pos(#0, Specifier) > 0) or (Pos(#1, Specifier) > 0) then
+  if IsAbsoluteFilePath(Specifier) or not IsVirtualModuleURI(Specifier) or (Pos(#0, Specifier) > 0) then
   begin
     Err := What + ' specifier must be a virtual address';
     Exit;
   end;
-  { the goccia: namespace is the runtime's, including modules a test or bench host installs later }
-  if Copy(Specifier, 1, 7) = 'goccia:' then
+  if IsRuntimeName(Specifier) then
   begin
     Err := What + ' specifier must not use the runtime''s goccia: namespace';
     Exit;
@@ -2725,6 +3432,12 @@ begin
   if FindHostModuleKey(Specifier, Registered, True) then
   begin
     Err := 'Module is already registered: ' + Registered;
+    Exit;
+  end;
+  { one the fallback supplied: the imports of this realm would go on getting it }
+  if ModuleRecordExists(Specifier) then
+  begin
+    Err := 'Module is already loaded: ' + Specifier;
     Exit;
   end;
   Result := True;
@@ -2742,7 +3455,7 @@ begin
   if not CanRegisterHostModule(Specifier, 'Native module', Err) then Exit;
   if NativeModuleFactories = nil then NativeModuleFactories := TNativeModuleFactories.Create;
   NativeModuleFactories.Add(Specifier, Factory);
-  SetHostModuleHook(@HostModule, @IsHostModuleKey, @NativeModuleWithoutSource, IsObject(LoadHostModuleV));
+  InstallHostModuleHook;
   Err := '';
   Result := True;
 end;
@@ -2759,14 +3472,20 @@ begin
   if not CanRegisterHostModule(Specifier, 'Provided module', Err) then Exit;
   if ModuleProviders = nil then ModuleProviders := TModuleProviders.Create;
   ModuleProviders.Add(Specifier, Provider);
-  SetHostModuleHook(@HostModule, @IsHostModuleKey, @NativeModuleWithoutSource, IsObject(LoadHostModuleV));
+  InstallHostModuleHook;
   Err := '';
   Result := True;
 end;
 
-function CurrentResolver: TModuleResolver;
+procedure SetModuleFallback(Fallback: TModuleFallback);
 begin
-  Result := ProvidedResolver;
+  ModuleFallback := Fallback;
+  if Assigned(Fallback) then InstallHostModuleHook;
+end;
+
+function ResolverUnder(Rules: TLoadRules): TModuleResolver;
+begin
+  if ReachesHostSettings(Rules) then Result := ProvidedResolver else Result := nil;
   if Result = nil then
   begin
     if HostResolver = nil then
@@ -2778,17 +3497,38 @@ begin
   end;
 end;
 
-{ a module's key that is a virtual module's address (a URI such as host:pkg/main or https://...), not a path }
-function IsVirtualKey(const Key: UnicodeString): Boolean;
+function CurrentResolver: TModuleResolver;
 begin
-  Result := IsVirtualModuleURI(Key) or ((Key <> '') and not IsAbsoluteFilePath(Key) and (Key[1] <> '<') and IsHostModuleKey(Key));
+  Result := ResolverUnder(CurrentLoadRules);
+end;
+
+{ a module's key that is a virtual module's address (a URI such as host:pkg/main or https://..., or a registered name),
+  not a path. A name in angle brackets is that of code without a file, such as <eval>, for the whole engine (XImport), and
+  no address. 1 for yes, 0 for no, -1 when the lookup threw (LookupHostModuleKey), its error pending }
+function LookupVirtualKey(const Key: UnicodeString): Integer;
+var Registered: UnicodeString;
+begin
+  if IsVirtualModuleURI(Key) then Exit(1);
+  if (Key = '') or IsAbsoluteFilePath(Key) or (Key[1] = '<') then Exit(0);
+  if IsFallbackName(Key) then Exit(1);
+  Result := LookupHostModuleKey(Key, Registered);
+end;
+
+{ LookupVirtualKey as a yes or no: an error the lookup threw is dropped }
+function IsVirtualKey(const Key: UnicodeString): Boolean;
+var Found: Integer;
+begin
+  Found := LookupVirtualKey(Key);
+  if Found < 0 then Pending := VUndefined;
+  Result := Found > 0;
 end;
 
 { ---- the read policy ---- }
 
 type
-  { rdUnresolved: the path's real path is unknown (CanonicalCapabilityPath gave ''), which no grant covers }
-  TReadDenial = (rdDenied, rdOutsideProject, rdComputedImport, rdUnresolved);
+  { rdNoProject: a literal import, and the host named no project (ProjectRoot) it could be inside; rdUnresolved: the
+    path's real path is unknown (CanonicalCapabilityPath gave ''), which no grant covers }
+  TReadDenial = (rdDenied, rdNoProject, rdOutsideProject, rdComputedImport, rdUnresolved);
 
   { a host candidate the policy refused while the resolver probed it }
   EReadRefused = class(Exception)
@@ -2800,17 +3540,37 @@ type
   TReadPolicy = class
   public
     Caps: TGocciaCapabilities;
+    { the project's canonical path ('' without a project, or when its real path is unknown) }
     Root: string;
+    ProjectNamed: Boolean;
     Audit: TGocciaReadAudit;
-    { the request being resolved }
+    { the request being resolved, the rules its module's imports follow, and the package that is part of the graph for it:
+      the one a literal specifier is resolved in, or the importing file's own (its canonical root, '' for none) }
     Spec: string;
     Literal: Boolean;
+    Rules: TLoadRules;
     PackageDir: string;
     { the importing file and the resolver of the request (the provider package check's) }
     Importer: string;
     Resolver: TModuleResolver;
+    { the canonical roots of the packages outside the project whose files this engine's literal imports loaded (nil for
+      none): as long as the engine, whose loaded modules can import more of their package at any time }
+    Packages: TStringList;
+    destructor Destroy; override;
+    { a new request: ASpec, which AImporter imports ('' for none), its specifier written in the source or computed }
+    procedure BeginRequest(const ASpec, AImporter: string; ALiteral: Boolean; ARules: TLoadRules;
+      AResolver: TModuleResolver);
+    { the node_modules package Dir ('' for none), where a literal bare specifier finds FileName through the import
+      capability, is part of the graph. A provider package is not: ProviderGraph alone answers for its files (ADR 0348) }
+    procedure EnterPackage(const Dir, FileName: string);
+    { the request loads a file: its package, when it has one outside the project, is remembered in Packages }
+    procedure KeepPackage;
+    { the nearest directory of Packages above Canonical, '' for none }
+    function PackageOf(const Canonical: string): string;
+    function IsPackageGraph(const Canonical: string): Boolean;
     function IsProjectGraph(const Canonical: string): Boolean;
-    function Verdict(const Canonical: string; Literal_: Boolean; out Denial: TReadDenial): Boolean;
+    { Guest: a config's own load asks, which may read the config's tree (SetGuestScope) }
+    function Verdict(const Canonical: string; Literal_, Guest: Boolean; out Denial: TReadDenial): Boolean;
     procedure Probe(const ACandidatePath: string);
   end;
 
@@ -2819,12 +3579,27 @@ threadvar
   GuestLoads: Boolean;
   ProviderGraph: TProviderGraphCheck;
 
-{ called through a local copy, as the other procedural threadvars (see CallBenchProgress) }
-function CallProviderGraph(const Path, ImportingFile, PackageRoot: string): Boolean;
+{ the host's check of a provider package's file, which its set-up loads do not reach; called through a local copy, as
+  the other procedural threadvars (see CallBenchProgress) }
+function InProviderPackage(const Path, ImportingFile, PackageRoot: string; Rules: TLoadRules): Boolean;
 var H: TProviderGraphCheck;
 begin
   H := ProviderGraph;
-  Result := H(Path, ImportingFile, PackageRoot);
+  Result := Assigned(H) and ReachesHostSettings(Rules) and H(Path, ImportingFile, PackageRoot);
+end;
+
+{ whether a load by Rules is one a config names (SetGuestLoads), not one of a script whose job runs meanwhile }
+function IsConfigLoad(Rules: TLoadRules): Boolean;
+begin
+  Result := GuestLoads and (Rules <> lrEngine);
+end;
+
+{ whether the read policy judges a load by Rules: a script's, whenever it runs (a function a host module left behind
+  imports as the guest it runs for), and a config's. The host's own loads are not judged, and neither is a sandbox's,
+  whose files are its own }
+function LoadIsJudged(Rules: TLoadRules): Boolean;
+begin
+  Result := (ReadPolicy <> nil) and not SandboxActive and ((Rules = lrEngine) or IsConfigLoad(Rules));
 end;
 
 procedure SetProviderGraphCheck(Check: TProviderGraphCheck);
@@ -2840,7 +3615,8 @@ end;
 
 const
   READ_DENIAL_REASONS: array[TReadDenial] of string = ('read is denied for this path',
-    'the path is outside the project and no read grant covers it', 'a computed import specifier needs a read grant',
+    'the host named no project directory and no read grant covers the path',
+    'the path is outside the project and no read grant covers it', 'a computed import() or an importValue() needs a read grant',
     'the path''s real path ' + HOST_REAL_PATH_UNKNOWN_CLAUSE + ', so no read scope can judge it');
 
 { what a read event names: the canonical path, or, when that is unknown, the path as requested made absolute (its
@@ -2854,12 +3630,12 @@ function GuestReadAllowed(const Path: UnicodeString; var Err: UnicodeString): Bo
 var Canonical: string; Denial: TReadDenial;
 begin
   Result := True;
-  if not GuestLoads or (ReadPolicy = nil) then Exit;
-  Canonical := CanonicalCapabilityPath(UTF8Encode(Path));
+  if not GuestLoads or (ReadPolicy = nil) or SandboxActive then Exit;
+  Canonical := CanonicalCapabilityPath(Path);
   ReadPolicy.PackageDir := '';
-  if ReadPolicy.Verdict(Canonical, True, Denial) then Exit;
+  if ReadPolicy.Verdict(Canonical, True, True, Denial) then Exit;
   if Assigned(ReadPolicy.Audit) then
-    ReadPolicy.Audit(False, ReadSubject(Canonical, UTF8Encode(Path)), READ_DENIAL_REASONS[Denial]);
+    ReadPolicy.Audit(False, ReadSubject(Canonical, Path), READ_DENIAL_REASONS[Denial]);
   Pending := VUndefined;
   Err := 'PermissionDenied: read: ' + ShownSpecifier(Path);
   Result := False;
@@ -2868,22 +3644,83 @@ end;
 procedure SetReadPolicy(On: Boolean; const Caps: TGocciaCapabilities; const ProjectRoot: string;
   Audit: TGocciaReadAudit);
 begin
-  FreeAndNil(ReadPolicy);
-  if not On then Exit;
-  ReadPolicy := TReadPolicy.Create;
+  if not On then
+  begin
+    FreeAndNil(ReadPolicy);
+    Exit;
+  end;
+  { changed in place: a host can set it from a callback of a resolution that the policy is judging }
+  if ReadPolicy = nil then ReadPolicy := TReadPolicy.Create;
   ReadPolicy.Caps := Caps;
   { spelled as the paths it is compared with are (CanonicalCapabilityPath): a root from the working directory can be
     a Windows short name (C:\Users\RUNNER~1\...) that the canonical path of a file inside it spells out in full }
   if ProjectRoot <> '' then ReadPolicy.Root := CanonicalCapabilityPath(ProjectRoot) else ReadPolicy.Root := '';
+  ReadPolicy.ProjectNamed := ProjectRoot <> '';
   ReadPolicy.Audit := Audit;
 end;
 
-{ inside the project and outside every .goccia directory in it }
-function TReadPolicy.IsProjectGraph(const Canonical: string): Boolean;
+destructor TReadPolicy.Destroy;
+begin
+  Packages.Free;
+  inherited;
+end;
+
+procedure TReadPolicy.BeginRequest(const ASpec, AImporter: string; ALiteral: Boolean; ARules: TLoadRules;
+  AResolver: TModuleResolver);
+var Canonical: string;
+begin
+  Spec := ASpec;
+  Importer := AImporter;
+  Literal := ALiteral;
+  Rules := ARules;
+  Resolver := AResolver;
+  PackageDir := '';
+  if not Literal or (Importer = '') or (Packages = nil) then Exit;
+  { a literal import made by a file of a granted package may name the package's other files. A project file may not,
+    even when the project lies in such a package (a workspace that links its root) }
+  Canonical := CanonicalCapabilityPath(Importer);
+  if not IsProjectGraph(Canonical) then PackageDir := PackageOf(Canonical);
+end;
+
+procedure TReadPolicy.EnterPackage(const Dir, FileName: string);
+begin
+  if not Literal or (Dir = '') or Resolver.IsProviderPackagePath(FileName) then Exit;
+  PackageDir := CanonicalCapabilityPath(Dir);
+  { a link in node_modules does not open the project's .goccia cache either }
+  if (Root <> '') and IsPathWithinScope(PackageDir, Root) and not IsProjectGraph(PackageDir) then PackageDir := '';
+end;
+
+procedure TReadPolicy.KeepPackage;
+begin
+  if (PackageDir = '') or IsProjectGraph(PackageDir) then Exit;
+  if Packages = nil then
+  begin
+    Packages := TStringList.Create;
+    Packages.CaseSensitive := True;
+    Packages.UseLocale := False;
+    Packages.Sorted := True;
+    Packages.Duplicates := dupIgnore;
+  end;
+  Packages.Add(PackageDir);
+end;
+
+function TReadPolicy.PackageOf(const Canonical: string): string;
+var Parent: string; I: Integer;
+begin
+  Result := Canonical;
+  repeat
+    Parent := ExtractFileDir(Result);
+    if (Parent = '') or (Parent = Result) then Exit('');
+    Result := Parent;
+  until Packages.Find(Result, I);
+end;
+
+{ inside Dir ('' for no directory) and outside every .goccia directory in it, whose files are provider packages }
+function InTree(const Canonical, Dir: string): Boolean;
 var Rel: string; I, Start: Integer;
 begin
-  if (Root = '') or not IsPathWithinScope(Canonical, Root) then Exit(False);
-  Rel := Copy(Canonical, Length(Root) + 1, MaxInt);
+  if (Dir = '') or not IsPathWithinScope(Canonical, Dir) then Exit(False);
+  Rel := Copy(Canonical, Length(Dir) + 1, MaxInt);
   Start := 1;
   for I := 1 to Length(Rel) + 1 do
     if (I > Length(Rel)) or (Rel[I] = PathDelim) then
@@ -2894,7 +3731,19 @@ begin
   Result := True;
 end;
 
-function TReadPolicy.Verdict(const Canonical: string; Literal_: Boolean; out Denial: TReadDenial): Boolean;
+{ inside the request's package }
+function TReadPolicy.IsPackageGraph(const Canonical: string): Boolean;
+begin
+  Result := InTree(Canonical, PackageDir);
+end;
+
+{ inside the project }
+function TReadPolicy.IsProjectGraph(const Canonical: string): Boolean;
+begin
+  Result := InTree(Canonical, Root);
+end;
+
+function TReadPolicy.Verdict(const Canonical: string; Literal_, Guest: Boolean; out Denial: TReadDenial): Boolean;
 begin
   { no scope, project or package can be compared with a path whose real path is unknown }
   Denial := rdUnresolved;
@@ -2902,10 +3751,12 @@ begin
   Denial := rdDenied;
   if Caps.DeniesCanonicalPath(gcRead, Canonical) then Exit(False);
   if Literal_ and IsProjectGraph(Canonical) then Exit(True);
-  if Literal_ and GuestLoads and (GuestScopeDir <> '') and IsPathWithinScope(Canonical, GuestScopeDir) then Exit(True);
-  if Literal_ and (PackageDir <> '') and IsPathWithinScope(Canonical, PackageDir) then Exit(True);
+  if Literal_ and Guest and (GuestScopeDir <> '') and IsPathWithinScope(Canonical, GuestScopeDir) then Exit(True);
+  if Literal_ and IsPackageGraph(Canonical) then Exit(True);
   if Caps.AllowsCanonicalPath(gcRead, Canonical) then Exit(True);
-  if Literal_ then Denial := rdOutsideProject else Denial := rdComputedImport;
+  if not Literal_ then Denial := rdComputedImport
+  else if not ProjectNamed then Denial := rdNoProject
+  else Denial := rdOutsideProject;
   Result := False;
 end;
 
@@ -2916,10 +3767,10 @@ var Canonical: string; Denial: TReadDenial; E: EReadRefused;
 begin
   Canonical := CanonicalCapabilityPath(ACandidatePath);
   { a provider package's own file: confined and verified, the import grant covers it }
-  if Assigned(ProviderGraph) and Assigned(Resolver) and
-     CallProviderGraph(ACandidatePath, Importer, Resolver.ProbePackageDirectory) and
+  if InProviderPackage(ACandidatePath, Importer, Resolver.ProbePackageDirectory, Rules) and
      not Caps.DeniesCanonicalPath(gcRead, Canonical) then Exit;
-  if Verdict(Canonical, Literal, Denial) then Exit;
+  EnterPackage(Resolver.ProbePackageDirectory, ACandidatePath);
+  if Verdict(Canonical, Literal, IsConfigLoad(Rules), Denial) then Exit;
   E := EReadRefused.Create(Spec);
   E.Canonical := ReadSubject(Canonical, ACandidatePath);
   E.Denial := Denial;
@@ -2945,7 +3796,12 @@ begin
   Saved := CurRealm;
   if Saved <> HostRealm then SwitchRealm(HostRealm);
   try
-    NewPermissionDenied(UnicodeString(Capability), UnicodeString(Scope), UnicodeString(Suggestion), E);
+    { a refusal of its construction (the memory limit's RangeError) is the rejection instead }
+    if not NewPermissionDenied(UnicodeString(Capability), UnicodeString(Scope), UnicodeString(Suggestion), E) then
+    begin
+      E := Pending;
+      Pending := VUndefined;
+    end;
   finally
     if Saved <> HostRealm then SwitchRealm(Saved);
   end;
@@ -2963,24 +3819,31 @@ begin
     Pending := VUndefined;
     Exit(-2);
   end;
-  { the paths as diagnostics show them (--hide-paths, Goccia.DiagnosticPaths) }
+  { the paths as diagnostics show them (--hide-paths, Goccia.DiagnosticPaths). An engine without a project is a Pascal
+    host's: every command-line program names one }
   case Denial of
     rdDenied: Suggestion := Format(SSuggestReadDenied, [ShownHostPath(Canonical)]);
+    rdNoProject: Suggestion := Format(SSuggestReadNoProject, [ShownHostPath(Canonical),
+      ShownHostPath(ExtractFileDir(Canonical))]);
     rdOutsideProject: Suggestion := Format(SSuggestReadNotGranted, [ShownHostPath(Canonical),
       ShownHostPath(ExtractFileDir(Canonical))]);
     rdUnresolved: Suggestion := Format(SSuggestReadUnresolved, [ShownHostPath(Canonical)]);
   else
-    Suggestion := Format(SSuggestReadComputed, [ShownHostPath(Canonical), ShownHostPath(ExtractFileDir(Canonical))]);
+    if ReadPolicy.ProjectNamed then Suggestion := SSuggestReadComputed else Suggestion := SSuggestReadComputedNoProject;
+    Suggestion := Format(Suggestion, [ShownHostPath(Canonical), ShownHostPath(ExtractFileDir(Canonical))]);
   end;
   Result := DenyResolution('read', ShownSpecifier(Spec), Suggestion);
 end;
 
+{ a virtual module at the address of a file that exists, which its configuration may not have meant; a vi.mock is there
+  to replace the file }
 procedure WarnVirtualShadow(const Key, Path: UnicodeString);
+var Mock: TMockModule;
 begin
-  if not IsAbsoluteFilePath(Path) or not HostFileExists(UTF8Encode(Path)) then Exit;
+  if not IsAbsoluteFilePath(Path) or not HostFileExists(Path) or FindMock(Key, Mock) then Exit;
   if ShadowWarned = nil then ShadowWarned := TStringList.Create;
-  if ShadowWarned.IndexOf(UTF8Encode(Key)) >= 0 then Exit;
-  ShadowWarned.Add(UTF8Encode(Key));
+  if ShadowWarned.IndexOf(Key) >= 0 then Exit;
+  ShadowWarned.Add(Key);
   WriteLn(ErrOutput, 'Warning: virtual module "', UTF8Encode(Key), '" shadows module "',
     UTF8Encode(StackSourceForDisplay(Path)), '".');
 end;
@@ -3023,11 +3886,47 @@ begin
   Result := -2;
 end;
 
+{ the first specifier a module is imported by names it in its load errors (specifierOf) }
+procedure NoteImportSpecifier(const Resolved, Spec: UnicodeString);
+begin
+  if ImportSpecifiers = nil then
+    ImportSpecifiers := TDictionary<UnicodeString, UnicodeString>.Create(TSeededUnicodeStringComparer.Create);
+  CountModuleRecordLookup(1);
+  ImportSpecifiers.TryAdd(Resolved, Spec);
+end;
+
+{ Name, which Importer imports as Spec, is a module of the fallback's: HostResolveSpec's result with a virtual key }
+function ResolvedByFallback(const Name, Spec, Importer: UnicodeString; out Resolved: UnicodeString): Integer;
+begin
+  TakeFallbackName(Name, Spec, Importer);
+  Resolved := Name;
+  NoteImportSpecifier(Name, Spec);
+  Result := 1;
+end;
+
+{ the file Spec, which Importer imports, resolves to. A judged request (LoadIsJudged) asks the read policy, whose request
+  it is until the next one, about each candidate before the host is asked whether it exists. ForMock as
+  ResolveBesideMocks has it }
+function ResolveUnderPolicy(Resolver: TModuleResolver; const Spec, Importer: string; Judged, Literal: Boolean;
+  Rules: TLoadRules; ForMock: Boolean = False): string;
+var SavedGuard: TModuleResolverProbeGuard;
+begin
+  if not Judged then Exit(ResolveBesideMocks(Resolver, Spec, Importer, ForMock));
+  ReadPolicy.BeginRequest(Spec, Importer, Literal, Rules, Resolver);
+  SavedGuard := Resolver.ProbeGuard;
+  Resolver.ProbeGuard := ReadPolicy.Probe;
+  try
+    Result := ResolveBesideMocks(Resolver, Spec, Importer, ForMock);
+  finally
+    Resolver.ProbeGuard := SavedGuard;
+  end;
+end;
+
 function HostResolveSpec(const Spec, Referrer: UnicodeString; out Resolved, RealPath: UnicodeString;
   out VirtualKey: Boolean): Integer;
 var Ref: string; Resolver: TModuleResolver; Candidate: UnicodeString; Guard: Boolean; Policy: TReadPolicy;
-  SavedGuard: TModuleResolverProbeGuard; Canonical: string; Denial: TReadDenial;
-  Literal, ProviderAllowed: Boolean;
+  Canonical: string; Denial: TReadDenial;
+  Literal, ForMock, ProviderAllowed: Boolean;
   SavedPrefer: Boolean;
   SavedDeadline: QWord;
 begin
@@ -3036,13 +3935,14 @@ begin
   { the import() being resolved: its specifier computed or not (the first resolution takes it) }
   Literal := not ImportComputed;
   ImportComputed := False;
+  ForMock := ResolvingMock;
+  ResolvingMock := False;
   { a specifier with an embedded NUL names no module, a registered one included: the registry's key for a path judges
     its directories by the text before the NUL, so it would match another module's (ADR 0296) }
   if Pos(#0, Spec) > 0 then
   begin
-    Resolved := UTF8DecodeKeepingNoncharacters(Format(MODULE_NOT_FOUND_MESSAGE_FORMAT, [UTF8Encode(Spec)]));
-    if IsAbsoluteFilePath(Spec) then
-      Resolved := StringReplace(Resolved, Spec, ShownSpecifier(Spec), [rfReplaceAll]);
+    { the message in UTF-16, so the specifier is named with every code unit it has, an unpaired surrogate included }
+    Resolved := 'Module not found: "' + ShownSpecifier(Spec) + '"';
     Exit(-1);
   end;
   { the import throws what the registry lookup threw, a memory refusal among them, rather than reading as no
@@ -3060,20 +3960,38 @@ begin
   begin
     Candidate := ResolveRelativeVirtualAddress(Spec, Referrer);
     case LookupHostModuleKey(Candidate, Resolved) of
-      1: Exit(1);
+      1:
+      begin
+        NoteImportSpecifier(Resolved, Spec);
+        Exit(1);
+      end;
       -1: Exit(ResolveLookupFailed);
     end;
+    { the module beside one the host supplied is the host's as well, never a file of the working directory }
+    if FallbackMaySupply(Candidate) then Exit(ResolvedByFallback(Candidate, Spec, Referrer, Resolved));
+    { no module has the address, and an address is in no directory: the specifier names no file (ADR 0094), nor an alias
+      or import map's entry for one, whose key is a path. The report shows the address that was looked for }
+    ResolveCandidate := Candidate;
+    Resolved := 'Module not found: "' + ShownSpecifier(Spec) + '"';
+    Exit(-1);
+  end;
+  { a specifier with an unpaired surrogate names no host file: a missing module, named as written (ADR 0360). Only a
+    registered key with the same code units, looked up above, names a module }
+  if not IsWellFormedUTF16(Spec) then
+  begin
+    Resolved := 'Module not found: "' + ShownSpecifier(Spec) + '"';
+    Exit(-1);
   end;
   { a registered relative address can name a module even when no file is there }
-  if IsRelativeSpecifier(Spec) and (Referrer <> '') and (Referrer[1] <> '<') and not IsVirtualKey(Referrer) and
-     not SandboxActive then
+  if IsRelativeSpecifier(Spec) and (Referrer <> '') and (Referrer[1] <> '<') and not SandboxActive then
   begin
-    Candidate := UnicodeString(ExpandFileName(IncludeTrailingPathDelimiter(ExtractFileDir(
-      ExpandFileName(UTF8Encode(Referrer)))) + UTF8Encode(Spec)));
+    Candidate := UnicodeString(ExpandHostFileName(IncludeTrailingPathDelimiter(ExtractFileDir(
+      ExpandHostFileName(Referrer))) + Spec));
     case LookupHostModuleKey(Candidate, Resolved) of
       1:
       begin
         WarnVirtualShadow(Resolved, Candidate);
+        NoteImportSpecifier(Resolved, Spec);
         Exit(1);
       end;
       -1: Exit(ResolveLookupFailed);
@@ -3082,42 +4000,30 @@ begin
   Resolver := CurrentResolver;
   if (Referrer = '') or (Referrer[1] = '<') or IsVirtualKey(Referrer) then Ref := ''
   { a sandbox's paths are its own, rooted at / (ExpandFileName would put a Windows drive in front) }
-  else if SandboxActive then Ref := UTF8Encode(Referrer)
-  else Ref := ExpandFileName(UTF8Encode(Referrer));
-  { the read policy judges every request while it is on: the run's (a function a host module left behind imports as
-    the guest it runs for) and a config's loads; the host's own loads before the run are not judged }
+  else if SandboxActive then Ref := Referrer
+  else Ref := ExpandHostFileName(Referrer);
   Policy := ReadPolicy;
   { a virtual module's imports are judged too: a config's or a --module definition runs under the script's
     capability set (docs/virtual-modules.md), so it reaches no host file the script could not }
-  Guard := Policy <> nil;
-  if Guard then
-  begin
-    Policy.Spec := UTF8Encode(Spec);
-    Policy.Literal := Literal;
-    Policy.PackageDir := '';
-    Policy.Importer := Ref;
-    Policy.Resolver := Resolver;
-    SavedGuard := Resolver.ProbeGuard;
-    Resolver.ProbeGuard := Policy.Probe;
-  end;
+  Guard := LoadIsJudged(CurrentLoadRules);
   try
     SavedPrefer := Resolver.PreferBytecodeCompanions;
     if ResolvingSourcePhase then Resolver.PreferBytecodeCompanions := False;
     SavedDeadline := Resolver.RunDeadline;
     Resolver.RunDeadline := ProviderRunDeadline;
     try
-      Resolved := Resolver.Resolve(UTF8Encode(Spec), Ref);
+      Resolved := ResolveUnderPolicy(Resolver, Spec, Ref, Guard, Literal, CurrentLoadRules, ForMock);
     finally
       Resolver.RunDeadline := SavedDeadline;
-      if Guard then Resolver.ProbeGuard := SavedGuard;
       Resolver.PreferBytecodeCompanions := SavedPrefer;
     end;
     { checked before the result is used: a download can finish after the deadline that the timer has already fired,
       or after the run's abort }
     if ResolveCutShort then Exit(ResolveTimedOut);
     { a .gbc companion (--prefer-bytecode) is held to its source's package policy: a CommonJS file's companion is
-      refused as the file would be }
-    if SameText(ExtractFileExt(UTF8Encode(Resolved)), '.gbc') and (Resolver.LastCompanionSourcePath <> '') then
+      refused as the file would be, unless a mock replaces it }
+    if SameText(ExtractFileExt(Resolved), '.gbc') and (Resolver.LastCompanionSourcePath <> '') and
+       not (ForMock or MockReplaces(Resolved)) then
       Resolver.ValidateCompanionSourcePath(Resolver.LastCompanionSourcePath);
     if FindHostModuleKey(Resolved, Candidate) then
     begin
@@ -3125,27 +4031,29 @@ begin
       Resolved := Candidate;
       VirtualKey := True;
     end
-    else VirtualKey := IsVirtualModuleURI(Resolved);
+    else
+    begin
+      VirtualKey := IsVirtualModuleURI(Resolved);
+      if VirtualKey and FallbackMaySupply(Resolved) then TakeFallbackName(Resolved, Spec, Referrer);
+    end;
     { Pass the path judged by the final read check through to the loader, including on cache hits. }
     if not VirtualKey then RealPath := HostRealFilePath(Resolved);
     if Guard and not VirtualKey then
     begin
       Canonical := RealPath;
-      if Canonical = '' then Canonical := CanonicalCapabilityPath(UTF8Encode(Resolved));
-      { a literal bare import's package (the directory it resolved in) is part of the graph }
-      Policy.PackageDir := '';
-      if Literal and (Resolver.ProbePackageDirectory <> '') then
-        Policy.PackageDir := CanonicalCapabilityPath(Resolver.ProbePackageDirectory);
-      ProviderAllowed := Assigned(ProviderGraph) and
-        CallProviderGraph(UTF8Encode(Resolved), Ref, Resolver.LastPackageDirectory) and
+      if Canonical = '' then Canonical := CanonicalCapabilityPath(Resolved);
+      Policy.EnterPackage(Resolver.LastPackageDirectory, Resolved);
+      ProviderAllowed := InProviderPackage(Resolved, Ref, Resolver.LastPackageDirectory, CurrentLoadRules) and
         not Policy.Caps.DeniesCanonicalPath(gcRead, Canonical);
-      if not ProviderAllowed and not Policy.Verdict(Canonical, Literal, Denial) then
+      if not ProviderAllowed and not Policy.Verdict(Canonical, Literal, IsConfigLoad(CurrentLoadRules), Denial) then
       begin
         if (ManifestPath <> '') and (Spec = ManifestPath) then
-          Exit(DenyRead(UTF8Encode(ManifestWritten), ReadSubject(Canonical, UTF8Encode(Resolved)), Denial));
-        Exit(DenyRead(UTF8Encode(Spec), ReadSubject(Canonical, UTF8Encode(Resolved)), Denial));
+          Exit(DenyRead(ManifestWritten, ReadSubject(Canonical, Resolved), Denial));
+        Exit(DenyRead(Spec, ReadSubject(Canonical, Resolved), Denial));
       end;
-      if Assigned(Policy.Audit) and not ProviderAllowed and not (Literal and Policy.IsProjectGraph(Canonical)) and
+      Policy.KeepPackage;
+      if Assigned(Policy.Audit) and not ProviderAllowed and
+         not (Literal and (Policy.IsProjectGraph(Canonical) or Policy.IsPackageGraph(Canonical))) and
          not Policy.Audit(True, Canonical, 'a read grant covers the path') then
       begin
         SetResolveError(Pending);
@@ -3155,22 +4063,19 @@ begin
     end;
     { a .cjs file is CommonJS, which no import loads as module code, wherever it resolved from (ADR 0223): judged by
       the file it is, through a symlink too. A typed import (bytes, text, data) runs nothing; an entry, which has no
-      referrer, is a Script (ADR 0212) }
-    if not VirtualKey and (Referrer <> '') and not ResolvingTypedImport then
+      referrer, is a Script (ADR 0212); a mock is resolved to replace the file (one in place has a virtual key) }
+    if not VirtualKey and (Referrer <> '') and not ResolvingTypedImport and not ForMock then
     begin
-      if RealPath <> '' then Canonical := UTF8Encode(RealPath) else Canonical := UTF8Encode(Resolved);
+      if RealPath <> '' then Canonical := RealPath else Canonical := Resolved;
       if IsCommonJSFileName(Canonical) then
-        raise EModuleIsCommonJS.CreateCommonJSFile(UTF8Encode(Spec), UTF8Encode(Resolved));
+        raise EModuleIsCommonJS.CreateCommonJSFile(Spec, Resolved);
     end;
-    { the first specifier a module is imported by names it in its load errors (specifierOf) }
-    if ImportSpecifiers = nil then ImportSpecifiers := TStringList.Create;
-    if ImportSpecifiers.IndexOfName(UTF8Encode(Resolved)) < 0 then
-      ImportSpecifiers.Add(UTF8Encode(Resolved) + '=' + UTF8Encode(Spec));
+    NoteImportSpecifier(Resolved, Spec);
     Result := 1;
   except
     on E: EReadRefused do
       if (ManifestPath <> '') and (Spec = ManifestPath) then
-        Result := DenyRead(UTF8Encode(ManifestWritten), E.Canonical, E.Denial)
+        Result := DenyRead(ManifestWritten, E.Canonical, E.Denial)
       else Result := DenyRead(E.Message, E.Canonical, E.Denial);
     on E: EGocciaPermissionDenied do
       Result := DenyResolution(E.Capability, E.Scope, E.Suggestion);
@@ -3180,6 +4085,8 @@ begin
       { a provider download the run's deadline or its abort cut short fails as the timeout or the abort, not as an
         error import() can catch }
       if ResolveCutShort then Exit(ResolveTimedOut);
+      if (E is EModuleNameUnknown) and FallbackMaySupply(Spec) then
+        Exit(ResolvedByFallback(Spec, Spec, Referrer, Resolved));
       Resolved := UTF8DecodeKeepingNoncharacters(E.Message);
       if IsAbsoluteFilePath(Spec) then
         Resolved := StringReplace(Resolved, Spec, ShownSpecifier(Spec), [rfReplaceAll]);
@@ -3213,8 +4120,9 @@ begin
   O := NewObject(RootShapeFor(Args[1]), 6, okError);
   Res := MkPtr(O);
   PushRoot(Res);
-  AttachStackWithHeader(Res, Nm, Msg);
-  SetErrorHeader(RootAt(TempTop - 1), Nm, Msg);
+  { the stack, as long as the message: reserved }
+  if not AttachStackWithHeader(Res, Nm, Msg, True) then begin PopRoots(1); Exit(False); end;
+  if not SetErrorHeader(RootAt(TempTop - 1), Nm, Msg) then begin PopRoots(1); Exit(False); end;
   Res := RootAt(TempTop - 1);
   PopRoots(1);
   Result := True;
@@ -3222,7 +4130,7 @@ end;
 
 { errorHeader(e): [name, message], the ones an error made by newError was made with, or undefined for any other value;
   the prelude's report of an uncaught error falls back to it where name and message are not string data properties,
-  as the host's own printers do (Goccia.Embed ThrownText), and no getter or trap runs }
+  as the host's own printers do (Goccia.Thrown ThrownText), and no getter or trap runs }
 function Host_ErrorHeader(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Nm, Msg: UnicodeString;
 begin
@@ -3230,13 +4138,9 @@ begin
   Result := True;
   if (Argc < 1) or not ErrorHeader(Args[1], Nm, Msg) then Exit;
   PushRoot(MkPtr(NewArray(0, 2)));
-  PushRoot(StrFromUnicode(Nm));
-  ArrayPush(ObjOf(RootAt(TempTop - 2)), RootAt(TempTop - 1));
-  PopRoots(1);
-  PushRoot(StrFromUnicode(Msg));
-  ArrayPush(ObjOf(RootAt(TempTop - 2)), RootAt(TempTop - 1));
-  PopRoots(1);
-  Res := RootAt(TempTop - 1);
+  { the message, as long as the script's: reserved }
+  Result := PushStrAt(TempTop - 1, Nm) and PushStrAt(TempTop - 1, Msg);
+  if Result then Res := RootAt(TempTop - 1);
   PopRoots(1);
 end;
 
@@ -3330,7 +4234,7 @@ begin
   if not ReadModuleBytes(Path, FilePath, B) then Exit(Pending = VUndefined);
   if (Length(B) >= 3) and (B[1] = #$EF) and (B[2] = #$BB) and (B[3] = #$BF) then Delete(B, 1, 3);
   SetCodePage(B, CP_UTF8, False);
-  Res := StrFromUnicode(UTF8DecodeKeepingNoncharacters(B));
+  Result := StrFromUnicodeChecked(UTF8DecodeKeepingNoncharacters(B), Res);
 end;
 
 { fileSize(path): a file's size in bytes, -1 when it cannot be read }
@@ -3342,33 +4246,35 @@ begin
 end;
 
 { expandPath(dir, rel): on Windows, rel under the directory dir expanded as GocciaScript's resolver spells the paths
-  it resolves (ExpandFileName: '\' separators, '.' and '..' folded); '' elsewhere, where the prelude joins with '/' }
+  it resolves (ExpandFileName: '\' separators, '.' and '..' folded); '' elsewhere, and for a rel with an unpaired
+  surrogate, which UTF-8 would drop (ADR 0360), where the prelude joins with '/' }
 function Host_ExpandPath(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-{$IFDEF MSWINDOWS}
-  Res := StrFromUnicode(UnicodeString(ExpandFileName(IncludeTrailingPathDelimiter(
-    UTF8Encode(ArgStr(Args, Argc, 1))) + UTF8Encode(ArgStr(Args, Argc, 2)))));
-{$ELSE}
   Res := StrFromUnicode('');
+{$IFDEF MSWINDOWS}
+  if IsWellFormedUTF16(ArgStr(Args, Argc, 2)) then
+    Res := StrFromUnicode(UnicodeString(ExpandHostFileName(IncludeTrailingPathDelimiter(
+      ArgStr(Args, Argc, 1)) + ArgStr(Args, Argc, 2))));
 {$ENDIF}
   Result := True;
 end;
 
-{ A virtual file can have no disk counterpart. Resolve its parent directory and keep its configured name. }
+{ A virtual file can have no disk counterpart. Resolve its parent directory and keep its configured name. An address
+  with an unpaired surrogate is its own key: UTF-8 would drop the surrogate, and the key would be another file's
+  (ADR 0360). }
 function Host_VirtualFileKey(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Key: UnicodeString; Directory, Path: string;
 begin
   Key := ArgStr(Args, Argc, 1);
-  if not SandboxActive and IsAbsoluteFilePath(Key) then
+  if not SandboxActive and IsAbsoluteFilePath(Key) and IsWellFormedUTF16(Key) then
   begin
-    Path := ExpandFileName(UTF8Encode(Key));
+    Path := ExpandHostFileName(Key);
     Directory := CanonicalCapabilityPath(ExtractFileDir(Path));
     { a key, not a grant: a directory whose real path is unknown keeps its spelling }
     if Directory = '' then Directory := ExtractFileDir(Path);
     Key := IncludeTrailingPathDelimiter(Directory) + ExtractFileName(Path);
   end;
-  Res := StrFromUnicode(Key);
-  Result := True;
+  Result := StrFromUnicodeChecked(Key, Res);
 end;
 
 function Host_FileSize(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
@@ -3382,7 +4288,8 @@ begin
     if ReadFileBytes(ArgStr(Args, Argc, 1), B) then Res := MkNumber(Length(B));
     Exit;
   end;
-  Path := UTF8Encode(ArgStr(Args, Argc, 1));
+  Path := ArgStr(Args, Argc, 1);
+  if HostPathIsMalformed(Path) then Exit;
   if FindFirst(Path, faAnyFile, SR) = 0 then
   begin
     Res := MkNumber(SR.Size);
@@ -3398,6 +4305,22 @@ begin
   if Argc >= 2 then M := PrimitiveToNumber(Args[2]) else M := NaN;
   SetClockOverride(E, M);
   Res := VUndefined;
+  Result := True;
+end;
+
+{ passTime(ms): the virtual timers' clock goes on by ms without real time passing, and the script's clocks with it when
+  they follow the timers }
+function Host_PassTime(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if ClocksFollowTimers and (Argc >= 1) then PassScriptTime(PrimitiveToNumber(Args[1]));
+  Res := VUndefined;
+  Result := True;
+end;
+
+{ clocksFollowTimers(): whether they do }
+function Host_ClocksFollowTimers(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkBool(ClocksFollowTimers);
   Result := True;
 end;
 
@@ -3467,15 +4390,16 @@ begin
     Opts := ActivePipelineOptions(False);
   try
     Json := ASTReportJSON(ArgStr(Args, Argc, 1), Opts, Flag(2), Flag(3), Flag(4), Flag(5),
-      ArgStr(Args, Argc, 6));
+      ArgStr(Args, Argc, 6), MAX_STRING_LENGTH);
   except
     on E: EGocciaASTSyntaxError do Exit(ThrowError('SyntaxError', UTF8DecodeKeepingNoncharacters(E.Message)));
+    { a report longer than a string can be, stopped before its buffer outgrows it }
+    on EGocciaASTReportTooLong do Exit(ThrowError('RangeError', 'Invalid string length'));
     { the run's limits stopped the parse (Goccia.NativeLimits CheckCompileLimits): the stop recorded the abort, and
       its error, thrown here, is the run's uncatchable one }
     on ECompileStopped do Exit(ThrowError(AbortErrorName, AbortErrorMessage));
   end;
-  Res := StrFromUnicode(Json);
-  Result := True;
+  Result := StrFromUnicodeChecked(Json, Res);
 end;
 
 { dataParse(kind, text): a parse as Goccia.DataTree's JSON (DataTreeToJSON), which datatree.js rebuilds: kind 0 YAML
@@ -3484,7 +4408,8 @@ end;
 function Host_DataParse(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Tree: TGocciaDataTree; YAML: TGocciaYAMLParser; TOML: TGocciaTOMLParser; Text, Json: UnicodeString;
 begin
-  Text := ArgStr(Args, Argc, 2);
+  Text := '';
+  if (Argc >= 2) and IsString(Args[2]) and not StrToUnicodeChecked(StrOf(Args[2]), Text) then Exit(False);
   Tree := nil;
   try
     try
@@ -3525,22 +4450,21 @@ begin
       Exit(ThrowError('SyntaxError', UTF8DecodeKeepingNoncharacters(E.Message)));
     end;
   end;
-  Res := StrFromUnicode(Json);
-  Result := True;
+  Result := StrFromUnicodeChecked(Json, Res);
 end;
 
 { RFC 8089: a host path as a file: URL (absolute, percent-encoded), as GocciaScript's import.meta.url has it }
 function FileURLOf(const Path: string): string;
 var Abs: string;
 begin
-  Abs := ExpandFileName(Path);
+  Abs := ExpandHostFileName(Path);
   {$IFDEF MSWINDOWS}
   Abs := StringReplace(Abs, '\', '/', [rfReplaceAll]);
   if (Length(Abs) >= 2) and (Abs[1] = '/') and (Abs[2] = '/') then Exit(FILE_URL_SCHEME + PercentEncodePath(Abs));
-  Result := FILE_URL_SCHEME + '///' + PercentEncodePath(Abs);
-  {$ELSE}
-  Result := FILE_URL_SCHEME + '//' + PercentEncodePath(Abs);
   {$ENDIF}
+  { a path that starts with a drive: file:///C:/x }
+  if (Abs <> '') and (Abs[1] <> '/') then Abs := '/' + Abs;
+  Result := FILE_URL_SCHEME + '//' + PercentEncodePath(Abs);
 end;
 
 const
@@ -3552,9 +4476,11 @@ const
   either slash a separator, '.' dropped and '..' stopping at the root; a trailing slash stays. A host path would get a
   Windows drive from ExpandFileName. Each name stays the UTF-16 text it was given, as the file system keeps it: a
   TStringList would take it through the system code page, which turns a lone surrogate into U+FFFD, so a module's
-  address would name a file the sandbox does not hold. }
+  address would name a file the sandbox does not hold. A '..' after a name with an embedded NUL or an unpaired surrogate
+  is kept, as ExpandHostFileName keeps it for a host path: such a name names no file, and folding it away would answer
+  with the path of one that may exist (ADR 0372). }
 function SandboxPathOf(const Path, Base: string): string;
-var Combined, Segment: string; Parts: array of string; Count, I, Start: Integer;
+var Combined, Segment: string; Parts: array of string; Count, I, Start: Integer; AfterMalformed: Boolean;
 begin
   Combined := NormalizeSandboxPathSeparators(Path);
   if (Combined = '') or (Combined[1] <> '/') then
@@ -3562,12 +4488,13 @@ begin
   Parts := nil;
   Count := 0;
   Start := 1;
+  AfterMalformed := False;
   for I := 1 to Length(Combined) + 1 do
     if (I > Length(Combined)) or (Combined[I] = '/') then
     begin
       Segment := Copy(Combined, Start, I - Start);
       Start := I + 1;
-      if Segment = '..' then
+      if (Segment = '..') and not AfterMalformed then
       begin
         if Count > 0 then Dec(Count);
       end
@@ -3576,6 +4503,7 @@ begin
         if Count = Length(Parts) then SetLength(Parts, Count * 2 + SANDBOX_PATH_PARTS_CAPACITY_STEP);
         Parts[Count] := Segment;
         Inc(Count);
+        if HostPathIsMalformed(Segment) then AfterMalformed := True;
       end;
     end;
   Result := '';
@@ -3593,9 +4521,19 @@ end;
 
 { the directory of a module's path, for a relative specifier: a sandbox's own path, or a host path }
 function ModuleDirOf(const Path: string): string;
+var Cut: Integer;
 begin
-  if SandboxActive then Result := SandboxPathOf(Path + '/..', '/')
-  else Result := IncludeTrailingPathDelimiter(ExtractFilePath(ExpandFileName(Path)));
+  { cut from the path, not folded away by a '..': only the module's own name goes, whatever it holds, and the names
+    above it stay as import.meta.url has them }
+  if SandboxActive then
+  begin
+    Result := SandboxPathOf(Path, '/');
+    Cut := Length(Result);
+    if (Cut > 1) and (Result[Cut] = '/') then Dec(Cut);
+    while Result[Cut] <> '/' do Dec(Cut);
+    SetLength(Result, Cut);
+  end
+  else Result := IncludeTrailingPathDelimiter(ExtractFilePath(ExpandHostFileName(Path)));
 end;
 
 threadvar
@@ -3615,10 +4553,11 @@ begin
   Result := True;
 end;
 
-{ ownNamedKeys(obj): own enumerable non-symbol string keys stored in an object's shape (console.js uses it for
-  typed arrays so large buffers do not materialize every index as an atom) }
+{ ownNamedKeys(obj): own enumerable non-symbol string keys stored in an object's shape that are not array indices
+  (console.js uses it for arrays and typed arrays, so large buffers do not materialize every index as an atom; an index
+  a frozen, sealed or redefined array keeps in its shape is printed as an element) }
 function Host_OwnNamedKeys(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var O, A: PObj; S: PShape; Key: PStr; I: Integer;
+var O, A: PObj; S: PShape; Key: PStr; I: Integer; Idx: Int64;
 begin
   Result := True;
   if (Argc < 1) or not IsObject(Args[1]) then
@@ -3636,6 +4575,7 @@ begin
     Key := S^.Keys[I];
     if Key^.Hdr.Extra <> 0 then Continue;
     if (S^.PFlags[I] and pfEnumerable) = 0 then Continue;
+    if IndexFromString(Key, Idx) then Continue;
     if not PollInterrupt then begin PopRoots(2); Exit(False); end;
     ArrayPush(ObjOf(RootAt(TempTop - 1)), MkPtr(Key));
     S := ObjOf(RootAt(TempTop - 2))^.Shape;
@@ -3644,89 +4584,409 @@ begin
   PopRoots(2);
 end;
 
-{ fileURL(path): the file: URL of a module's path }
-function Host_FileURL(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+const
+  { ownKeyKinds' answers, which console.js names alike }
+  OWN_NAMED_KEYS = 1; OWN_SYMBOL_KEYS = 2; OWN_KEYS_OF_PROXY = 4; OWN_ACCESSORS = 8; OWN_INDEX_KEYS = 16;
+  OWN_QUOTED_KEYS = 32; OWN_KEYED = 64;
+  OWN_STRING_KEYS = OWN_NAMED_KEYS or OWN_SYMBOL_KEYS or OWN_INDEX_KEYS or OWN_QUOTED_KEYS;
+  { the internal slot ownKeyKinds reports in its bits from 7 up (SLOT_SHIFT), which console.js names alike: a Date, a
+    RegExp, a Number, String, Boolean, BigInt or Symbol wrapper, a module namespace, an arguments object, a Map or a
+    Set, a typed array, an ArrayBuffer, a SharedArrayBuffer or a DataView, a Promise, the iterator a Map's or a Set's
+    keys, values or entries give, and SLOT_PRIVATE for an object of any other kind with a private element or a
+    built-in's slot (kfBuiltinSlot), such as a WeakMap or a WeakSet the builtins prelude defines }
+  SLOT_SHIFT = 7;
+  SLOT_DATE = 1; SLOT_REGEXP = 2; SLOT_NUMBER = 3; SLOT_STRING = 4; SLOT_BOOLEAN = 5; SLOT_BIGINT = 6;
+  SLOT_SYMBOL = 7; SLOT_MODULE_NAMESPACE = 8; SLOT_ARGUMENTS = 9; SLOT_MAP_OR_SET = 10; SLOT_BINARY = 11;
+  SLOT_PROMISE = 12; SLOT_MAP_ITERATOR = 13; SLOT_SET_ITERATOR = 14; SLOT_PRIVATE = 15;
+  okDate = 18;   { Goccia.Date's }
+  okPromise = 20;   { Goccia.Promise's }
+
+{ ownKeyKinds(obj): which own keys an object has beyond its elements, read from its shape without listing them:
+  OWN_NAMED_KEYS when an enumerable string key that is not an array index is there (what ownNamedKeys lists),
+  OWN_SYMBOL_KEYS when it may have a symbol key (one in its shape, or any for a module namespace, whose keys are not
+  in its shape), OWN_INDEX_KEYS when its shape holds an enumerable array index (an index a String object holds past
+  its characters, or one a frozen array keeps there), OWN_QUOTED_KEYS unless it is a plain object without elements
+  whose enumerable string keys are all identifiers of ASCII letters, digits and underscores other than __proto__ (the
+  keys util.inspect prints without quotes), OWN_ACCESSORS when one of its own properties may be an accessor, and for
+  a proxy OWN_KEYS_OF_PROXY
+  with OWN_SYMBOL_KEYS, since only its traps know its keys. Its bits from SLOT_SHIFT up name the internal slot the
+  object has, which a script cannot add or fake (its prototype does not count): 0 for none of those named above.
+  console.js asks it first, so printing an object or a list without such keys allocates nothing for them, and an
+  object without an accessor is read without a descriptor for each property. With a second argument true it stops
+  before the keys: the proxy and slot bits, OWN_ACCESSORS and the kind's OWN_QUOTED_KEYS only (not SLOT_PRIVATE,
+  which takes a look at each key of the shape). With a second argument 2 it gives those, SLOT_PRIVATE included, and
+  OWN_KEYED when the object has an own enumerable key util.inspect lists, an array's or a typed array's indices and a
+  String object's characters aside (an arguments object's elements count), looking for keys no further than the
+  first: console.js asks it for an object past the depth, which prints whole when it has none }
+function Host_OwnKeyKinds(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var O: PObj; S: PShape; Key: PStr; I, Kinds: Integer; Idx: Int64; E: PValueArray; Indexed: Boolean;
+
+  { whether Key is an identifier util.inspect prints without quotes }
+  function Unquoted(Key: PStr): Boolean;
+  const PROTO_KEY: UnicodeString = '__proto__';
+  var P: PWideChar; J: Integer; C: WideChar;
+  begin
+    if Key^.Len = 0 then Exit(False);
+    P := StrChars(Key);
+    for J := 0 to Key^.Len - 1 do
+    begin
+      C := P[J];
+      if not (((C >= 'a') and (C <= 'z')) or ((C >= 'A') and (C <= 'Z')) or (C = '_') or
+        ((J > 0) and (C >= '0') and (C <= '9'))) then Exit(False);
+    end;
+    if Key^.Len <> Length(PROTO_KEY) then Exit(True);
+    for J := 0 to Key^.Len - 1 do
+      if P[J] <> PROTO_KEY[J + 1] then Exit(True);
+    Result := False;
+  end;
+
 begin
-  { a virtual module's address is its URL already }
-  if IsVirtualModuleURI(ArgStr(Args, Argc, 1)) then Res := StrFromUnicode(ArgStr(Args, Argc, 1))
-  else Res := StrFromUnicode(ModuleFileURL(ArgStr(Args, Argc, 1)));
   Result := True;
+  Kinds := 0;
+  if (Argc >= 1) and IsObject(Args[1]) then
+  begin
+    O := ObjOf(Args[1]);
+    case O^.OKind of
+      okProxy: Kinds := OWN_KEYS_OF_PROXY or OWN_SYMBOL_KEYS;
+      okModuleNS: Kinds := OWN_SYMBOL_KEYS or (SLOT_MODULE_NAMESPACE shl SLOT_SHIFT);
+      okDate: Kinds := SLOT_DATE shl SLOT_SHIFT;
+      okRegExp: Kinds := SLOT_REGEXP shl SLOT_SHIFT;
+      okNumber: Kinds := SLOT_NUMBER shl SLOT_SHIFT;
+      okStringObj: Kinds := SLOT_STRING shl SLOT_SHIFT;
+      okBoolean: Kinds := SLOT_BOOLEAN shl SLOT_SHIFT;
+      okSymbolObj: Kinds := SLOT_SYMBOL shl SLOT_SHIFT;
+      okArguments, okArgumentsOrd: Kinds := SLOT_ARGUMENTS shl SLOT_SHIFT;
+      okMap, okSet: Kinds := SLOT_MAP_OR_SET shl SLOT_SHIFT;
+      okTypedArray, okArrayBuffer, okDataView: Kinds := SLOT_BINARY shl SLOT_SHIFT;
+      okPromise: Kinds := SLOT_PROMISE shl SLOT_SHIFT;
+      okIterator:
+        case KindFlags(O) of
+          5, 6, 7: Kinds := SLOT_MAP_ITERATOR shl SLOT_SHIFT;
+          ikSetValues, ikSetEntries: Kinds := SLOT_SET_ITERATOR shl SLOT_SHIFT;
+        end;
+      okPlain: if IsBigInt(O^.Aux1) then Kinds := SLOT_BIGINT shl SLOT_SHIFT;   { ToObjectV's BigInt wrapper }
+    end;
+    if (O^.OKind <> okPlain) or ((O^.Elements <> nil) and (O^.Elements^.Len > 0)) then
+      Kinds := Kinds or OWN_QUOTED_KEYS;
+    S := O^.Shape;
+    if S^.HasAccessors and (O^.OKind <> okProxy) then Kinds := Kinds or OWN_ACCESSORS;
+    { ownKeyKinds(obj, true): what the object is, without its keys, at a cost that does not grow with them }
+    if (Argc >= 2) and (Args[2] = VTrue) then
+    begin
+      Res := MkNumber(Kinds);
+      Exit;
+    end;
+    { (looking for a private element or a built-in's slot takes a look at each key) }
+    if ((Kinds shr SLOT_SHIFT) = 0) and HasBuiltinSlot(O) then Kinds := Kinds or (SLOT_PRIVATE shl SLOT_SHIFT);
+    if (Argc >= 2) and IsNumber(Args[2]) and (NumOf(Args[2]) = 2) then
+    begin
+      if O^.OKind <> okProxy then
+      begin
+        { (an array's, a typed array's and a String object's elements print as elements, not keys) }
+        Indexed := O^.OKind in [okArray, okTypedArray, okStringObj];
+        E := O^.Elements;
+        if (E <> nil) and not Indexed and (O^.OKind <> okModuleNS) then
+          for I := 0 to E^.Len - 1 do
+          begin
+            if ((I and $FFFF) = $FFFF) and not PollInterrupt then Exit(False);
+            if E^.Data[I] <> VHole then
+            begin
+              Kinds := Kinds or OWN_KEYED;
+              Break;
+            end;
+          end;
+        if (Kinds and OWN_KEYED) = 0 then
+          for I := 0 to S^.Count - 1 do
+          begin
+            if ((I and $FFF) = $FFF) and not PollInterrupt then Exit(False);
+            Key := S^.Keys[I];
+            if ((S^.PFlags[I] and pfEnumerable) = 0) or ((Key^.Hdr.Extra and not kfSymbol) <> 0) then Continue;
+            { (a String object's shape holds only the indices past its characters, which are keys) }
+            if (O^.OKind in [okArray, okTypedArray]) and ((Key^.Hdr.Extra and kfSymbol) = 0) and
+              IndexFromString(Key, Idx) then Continue;
+            Kinds := Kinds or OWN_KEYED;
+            Break;
+          end;
+      end;
+      Res := MkNumber(Kinds);
+      Exit;
+    end;
+    for I := 0 to S^.Count - 1 do
+    begin
+      if ((I and $FFF) = $FFF) and not PollInterrupt then Exit(False);
+      Key := S^.Keys[I];
+      if (Key^.Hdr.Extra and kfSymbol) <> 0 then Kinds := Kinds or OWN_SYMBOL_KEYS
+      else if (Key^.Hdr.Extra = 0) and ((S^.PFlags[I] and pfEnumerable) <> 0) then
+      begin
+        { (an identifier is never an index) }
+        if Unquoted(Key) then Kinds := Kinds or OWN_NAMED_KEYS
+        else if IndexFromString(Key, Idx) then Kinds := Kinds or OWN_INDEX_KEYS or OWN_QUOTED_KEYS
+        else Kinds := Kinds or OWN_NAMED_KEYS or OWN_QUOTED_KEYS;
+      end;
+      if (Kinds and OWN_STRING_KEYS) = OWN_STRING_KEYS then Break;
+    end;
+  end;
+  Res := MkNumber(Kinds);
 end;
 
-{ metaResolve(modulePath, argc, specifier): import.meta.resolve(specifier) of the module at modulePath, as
-  GocciaScript resolves it: an absolute specifier as it is, any other against the module's directory, as a file:
-  URL (the file need not exist) }
+{ inspectTarget(v): what console.js prints for v without running a trap: v itself when it is not a proxy, the
+  innermost target of a proxy (through any proxies it wraps), and null when one of them is revoked }
+function Host_InspectTarget(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var V: TValue;
+begin
+  Result := True;
+  if Argc < 1 then V := VUndefined else V := Args[1];
+  while IsObject(V) and (ObjOf(V)^.OKind = okProxy) do
+  begin
+    if not PollInterrupt then Exit(False);
+    if not IsObject(ObjOf(V)^.Aux2) then
+    begin
+      Res := VNull;
+      Exit;
+    end;
+    V := ObjOf(V)^.Aux1;
+  end;
+  Res := V;
+end;
+
+{ proxyDetails(v): a proxy's own target and handler as a new array, as console.js prints a proxy for %o (util.inspect's
+  showProxy), read without running a trap: the target is not looked through when it is a proxy itself; null for a
+  revoked proxy and undefined for any other value }
+function Host_ProxyDetails(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var O, A: PObj;
+begin
+  Result := True;
+  Res := VUndefined;
+  if (Argc < 1) or not IsObject(Args[1]) or (ObjOf(Args[1])^.OKind <> okProxy) then Exit;
+  if not IsObject(ObjOf(Args[1])^.Aux2) then
+  begin
+    Res := VNull;
+    Exit;
+  end;
+  PushRoot(Args[1]);
+  A := NewArray(2, 2);
+  O := ObjOf(RootAt(TempTop - 1));
+  A^.Elements^.Data[0] := O^.Aux1;
+  A^.Elements^.Data[1] := O^.Aux2;
+  PopRoots(1);
+  Res := MkPtr(A);
+end;
+
+{ iteratorEntries(it, limit): what a Map's or a Set's keys, values or entries iterator has left to give, read without
+  stepping it, as util.inspect previews it: a new array [pairs, count, item ...], pairs true for an entries iterator,
+  whose items then come two by two (key and value; a Set's value twice), count the entries left and the items those of
+  the first limit of them; undefined for any other value }
+function Host_IteratorEntries(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var O, A: PObj; E: PValueArray; I, J, Count, Shown, Limit, Per, At: Integer; K: Byte; Src: TValue; Pairs: Boolean;
+
+  { E and I: the list the iterator steps through next and its data index there, as Goccia.VM's MapIterAdvance finds
+    them, without moving the iterator }
+  procedure Locate;
+  begin
+    Src := O^.Aux1;
+    I := Integer(PtrUInt(O^.Native));
+    E := PValueArray(PtrOf(O^.Aux2));
+    if O^.Pad <> ObjOf(Src)^.Pad then
+    begin
+      I := 0;
+      E := PValueArray(PtrOf(ObjOf(Src)^.Aux1));
+    end
+    else if (E^.Hdr.Extra and MEL_FORWARD) <> 0 then
+      MapListFollow(E, I);
+  end;
+
+begin
+  Result := True;
+  Res := VUndefined;
+  if (Argc < 1) or not IsObject(Args[1]) or (ObjOf(Args[1])^.OKind <> okIterator) then Exit;
+  O := ObjOf(Args[1]);
+  K := KindFlags(O);
+  if not (K in [5, 6, 7, ikSetValues, ikSetEntries]) then Exit;
+  Pairs := K in [7, ikSetEntries];
+  if Pairs then Per := 2 else Per := 1;
+  Limit := MaxInt;
+  if (Argc >= 2) and IsNumber(Args[2]) and (NumOf(Args[2]) >= 0) and (NumOf(Args[2]) < MaxInt) then
+    Limit := Trunc(NumOf(Args[2]));
+  Count := 0;
+  if O^.Aux1 <> VUndefined then
+  begin
+    Locate;
+    J := I;
+    while J < Integer(E^.Len) do
+    begin
+      if ((J and $1FFFE) = $1FFFE) and not PollInterrupt then Exit(False);
+      if E^.Data[J] <> VHole then Inc(Count);
+      Inc(J, 2);
+    end;
+  end;
+  if Count < Limit then Shown := Count else Shown := Limit;
+  PushRoot(Args[1]);
+  A := NewArray(2 + Shown * Per, 2 + Shown * Per);
+  A^.Elements^.Data[0] := MkBool(Pairs);
+  A^.Elements^.Data[1] := MkInt(Count);
+  if Shown > 0 then
+  begin
+    { (the allocation may have moved the iterator and its lists) }
+    O := ObjOf(RootAt(TempTop - 1));
+    Locate;
+    At := 2;
+    J := I;
+    while (At < 2 + Shown * Per) and (J < Integer(E^.Len)) do
+    begin
+      if E^.Data[J] <> VHole then
+      begin
+        case K of
+          5, ikSetValues: A^.Elements^.Data[At] := E^.Data[J];
+          6: A^.Elements^.Data[At] := E^.Data[J + 1];
+          7:
+            begin
+              A^.Elements^.Data[At] := E^.Data[J];
+              A^.Elements^.Data[At + 1] := E^.Data[J + 1];
+            end;
+          ikSetEntries:
+            begin
+              A^.Elements^.Data[At] := E^.Data[J];
+              A^.Elements^.Data[At + 1] := E^.Data[J];
+            end;
+        end;
+        Inc(At, Per);
+      end;
+      Inc(J, 2);
+    end;
+  end;
+  PopRoots(1);
+  Res := MkPtr(A);
+end;
+
+{ denseLength(array): how many of an array's first elements are held in its dense storage, from index 0 up to the
+  first hole, so console.js reads each of them as a value (none is an accessor) and lists the array's keys only when
+  it has a hole; 0 for any other object }
+function Host_DenseLength(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var O: PObj; E: PValueArray; I: Integer;
+begin
+  Result := True;
+  I := 0;
+  if (Argc >= 1) and IsObject(Args[1]) and (ObjOf(Args[1])^.OKind = okArray) then
+  begin
+    O := ObjOf(Args[1]);
+    E := O^.Elements;
+    if E <> nil then
+      while (I < E^.Len) and (E^.Data[I] <> VHole) do
+      begin
+        if ((I and $FFFF) = $FFFF) and not PollInterrupt then Exit(False);
+        Inc(I);
+      end;
+  end;
+  Res := MkNumber(I);
+end;
+
+{ fileURL(key): a module's import.meta.url: the file: URL of its path, or a virtual module's address as it is, a bare name
+  too }
+function Host_FileURL(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Key: UnicodeString;
+begin
+  Key := ArgStr(Args, Argc, 1);
+  case LookupVirtualKey(Key) of
+    1: Result := StrFromUnicodeChecked(Key, Res);
+    0: Result := StrFromUnicodeChecked(ModuleFileURL(Key), Res);
+  else
+    Result := False;
+  end;
+end;
+
+{ metaResolve(modulePath, argc, specifier, module): import.meta.resolve(specifier) of the module (its record's id) at
+  modulePath, a host module's address or a file: URL. A specifier that an alias or import map maps, or a bare one, gives
+  the address of the module a literal import of it there loads, symbolic links not followed; when that finds no file, or
+  the read policy refuses it before a look at the file, the path it is mapped to, and for an unmapped one the path of
+  that name beside the module. Any other relative or absolute specifier is its path as written, whether or not a file is
+  there }
 function Host_MetaResolve(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Spec, Path, RefPath: string; S: TValue; Ref, Registered: UnicodeString;
+var Spec, Path, RefPath: string; S: TValue; Ref, Registered: UnicodeString; Resolver: TModuleResolver;
+  Rules: TLoadRules; Mapped, External, Absolute, Relative: Boolean;
 begin
   if (Argc < 2) or (PrimitiveToNumber(Args[2]) < 1) then
     Exit(ThrowTypeError('import.meta.resolve requires a specifier argument'));
   if (Argc < 3) or not ToStringV(Args[3], S) then Exit(False);
-  Spec := UTF8Encode(StrToUnicode(StrOf(S)));
+  Spec := StrToUnicode(StrOf(S));
   Ref := ArgStr(Args, Argc, 1);
+  { as an import of this module resolves }
+  if (Argc >= 4) and IsInt(Args[4]) then Rules := LoadRulesOf(IntOf(Args[4])) else Rules := lrEngine;
+  Resolver := ResolverUnder(Rules);
+  Relative := IsRelativeSpecifier(Spec);
+  Absolute := (Spec <> '') and ((Spec[1] = '/') or (Spec[1] = '\') or ((Length(Spec) >= 2) and (Spec[2] = ':')));
   Result := True;
-  { a host module (a virtual one too) by its key; a relative specifier in a virtual module against its address }
-  if FindHostModuleKey(UnicodeString(Spec), Registered) then
-  begin
-    Res := StrFromUnicode(Registered);
-    Exit;
+  { a host module (a virtual one too) by its key; a relative specifier in a virtual module against its address. A
+    refusal of the lookup's copy of the specifier is the script's error, as an import's is (HostResolveSpec) }
+  case LookupHostModuleKey(UnicodeString(Spec), Registered) of
+    1:
+    begin
+      { one named by a file path has that path's file: URL, as its import.meta.url }
+      if IsAbsoluteFilePath(Registered) then Registered := ModuleFileURL(Registered);
+      Exit(StrFromUnicodeChecked(Registered, Res));
+    end;
+    -1: Exit(False);
   end;
-  if IsVirtualKey(Ref) and IsRelativeSpecifier(Spec) then
-  begin
-    Res := StrFromUnicode(ResolveRelativeVirtualAddress(UnicodeString(Spec), Ref));
-    Exit;
-  end;
+  if IsVirtualKey(Ref) and Relative then
+    Exit(StrFromUnicodeChecked(ResolveRelativeVirtualAddress(UnicodeString(Spec), Ref), Res));
   if IsVirtualKey(Ref) or (Ref = '') or (Ref[1] = '<') then RefPath := ''
   { a sandbox's paths are its own, as HostResolveSpec has them }
-  else if SandboxActive then RefPath := UTF8Encode(Ref)
-  else RefPath := ExpandFileName(UTF8Encode(Ref));
-  { an import-map entry, a bare or a path key, that maps it to a provider package answers with the provider address:
-    resolving it would grant, download and audit a package the script only asked the name of
-    (docs/provider-imports.md). A registered relative address goes first, as HostResolveSpec has it: importing the
-    specifier loads that module, so its address is the answer below }
+  else if SandboxActive then RefPath := Ref
+  else RefPath := ExpandHostFileName(Ref);
+  Mapped := False;
+  External := False;
   try
-    if not (IsRelativeSpecifier(Spec) and (Ref <> '') and (Ref[1] <> '<') and not IsVirtualKey(Ref) and
-       not SandboxActive and FindHostModuleKey(UnicodeString(ExpandFileName(IncludeTrailingPathDelimiter(
-       ExtractFileDir(ExpandFileName(UTF8Encode(Ref)))) + Spec)), Registered)) and
-       CurrentResolver.TryExternalAliasTarget(Spec, RefPath, Path) then
-    begin
-      Res := StrFromUnicode(Path);
-      Exit;
-    end;
+    { an alias or import-map entry that maps the specifier. A registered relative address goes first, as
+      HostResolveSpec has it: importing the specifier loads that module, so its address is the answer below }
+    if not (Relative and (RefPath <> '') and not SandboxActive and
+       FindHostModuleKey(UnicodeString(ExpandHostFileName(IncludeTrailingPathDelimiter(ExtractFileDir(RefPath)) + Spec)),
+       Registered)) then
+      Mapped := Resolver.TryAliasTarget(Spec, RefPath, Path, External);
+    { one that names a provider package answers with the provider address: resolving it would grant, download and audit
+      a package the script only asked the name of (docs/provider-imports.md) }
+    if External then Exit(StrFromUnicodeChecked(UnicodeString(Path), Res));
   except
     on E: Exception do
       if IsEngineFault(E) then raise;
   end;
-  { a bare specifier through the run's resolver (its aliases and import map); the file need not exist }
-  if not IsRelativeSpecifier(Spec) and (Spec <> '') and (Spec[1] <> '/') and (Spec[1] <> '\') and
-     not ((Length(Spec) >= 2) and (Spec[2] = ':')) then
+  { the file an import of a mapped or a bare specifier finds there, by the read policy's judgment of a literal import }
+  if Mapped or not (Relative or Absolute or (Spec = '')) then
   begin
     try
-      Path := CurrentResolver.Resolve(Spec, RefPath);
-      if IsVirtualModuleURI(UnicodeString(Path)) then Res := StrFromUnicode(UnicodeString(Path))
-      else Res := StrFromUnicode(ModuleFileURL(Path));
-      Exit;
+      Registered := UnicodeString(ResolveUnderPolicy(Resolver, Spec, RefPath, LoadIsJudged(Rules), True, Rules));
+      { a bytecode file's module has the address of the source it was compiled from }
+      if SameText(ExtractFileExt(Registered), '.gbc') and not IsVirtualModuleURI(Registered) then
+        Registered := BytecodeFileModulePath(Registered);
+      if IsVirtualModuleURI(Registered) then Exit(StrFromUnicodeChecked(Registered, Res));
+      Exit(StrFromUnicodeChecked(ModuleFileURL(Registered), Res));
     except
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        { a name an import would ask the host for: its module's address, whether or not the host has it }
+        if (E is EModuleNameUnknown) and FallbackMaySupply(UnicodeString(Spec)) then
+          Exit(StrFromUnicodeChecked(UnicodeString(Spec), Res));
       end;
     end;
   end;
-  if SandboxActive and not IsVirtualKey(Ref) then
-    Path := SandboxPathOf(Spec, ModuleDirOf(UTF8Encode(Ref)))
-  else if (Spec <> '') and ((Spec[1] = '/') or (Spec[1] = '\') or ((Length(Spec) >= 2) and (Spec[2] = ':'))) then
-    Path := ExpandFileName(Spec)
-  else if IsVirtualKey(Ref) then
-    Path := ExpandFileName(Spec)
+  if Mapped then
+  begin
+    if not SandboxActive then Path := ExpandHostFileName(Path);
+  end
+  else if SandboxActive then
+  begin
+    { a virtual module's address is in no directory of the sandbox: its root }
+    if IsVirtualKey(Ref) then Path := SandboxPathOf(Spec, '/') else Path := SandboxPathOf(Spec, ModuleDirOf(Ref));
+  end
+  else if Absolute or IsVirtualKey(Ref) then
+    Path := ExpandHostFileName(Spec)
   else
-    Path := ExpandFileName(ModuleDirOf(UTF8Encode(Ref)) + Spec);
-  Res := StrFromUnicode(ModuleFileURL(Path));
+    Path := ExpandHostFileName(ModuleDirOf(Ref) + Spec);
+  Result := StrFromUnicodeChecked(ModuleFileURL(Path), Res);
 end;
 
-{ Goccia.Modules's import.meta hook: shared.initImportMeta(meta, path) (modules.js) }
-function HostInitImportMeta(Meta: TValue; const Path: UnicodeString): Boolean;
-var A: array[0..1] of TValue; F, R: TValue;
+{ Goccia.Modules's import.meta hook: shared.initImportMeta(meta, path, module) (modules.js) }
+function HostInitImportMeta(Meta: TValue; const Path: UnicodeString; ModuleId: Integer): Boolean;
+var A: array[0..2] of TValue; F, R: TValue;
 begin
   Result := True;
   if not IsObject(SharedV) then Exit;
@@ -3736,26 +4996,25 @@ begin
   if not GetV(SharedV, AtomOf('initImportMeta'), F) or not IsCallable(F) then begin PopRoots(2); Exit; end;
   A[0] := RootAt(TempTop - 2);
   A[1] := RootAt(TempTop - 1);
-  Result := CallValue(F, SharedV, @A[0], 2, R);
+  A[2] := MkInt(ModuleId);
+  Result := CallValue(F, SharedV, @A[0], 3, R);
   PopRoots(2);
 end;
 
 { the specifier the module at Key was first imported by (Key itself when none was recorded), as a load error's message
   shows it (ShownSpecifier) }
 function HostModuleSpecifier(const Key: UnicodeString): UnicodeString;
-var I: Integer;
+var First: UnicodeString;
 begin
-  I := -1;
-  if ImportSpecifiers <> nil then I := ImportSpecifiers.IndexOfName(UTF8Encode(Key));
-  if I >= 0 then Result := ShownSpecifier(UTF8DecodeKeepingNoncharacters(ImportSpecifiers.ValueFromIndex[I]))
+  CountModuleRecordLookup(1);
+  if (ImportSpecifiers <> nil) and ImportSpecifiers.TryGetValue(Key, First) then Result := ShownSpecifier(First)
   else Result := ShownSpecifier(Key);
 end;
 
 { specifierOf(key): HostModuleSpecifier }
 function Host_SpecifierOf(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := StrFromUnicode(HostModuleSpecifier(ArgStr(Args, Argc, 1)));
-  Result := True;
+  Result := StrFromUnicodeChecked(HostModuleSpecifier(ArgStr(Args, Argc, 1)), Res);
 end;
 
 { Goccia.Modules's JSON module exports hook: shared.jsonExports(value) (modules.js) }
@@ -3770,29 +5029,6 @@ begin
   A[0] := RootAt(TempTop - 1);
   Result := CallValue(F, SharedV, @A[0], 1, Exp);
   PopRoots(1);
-end;
-
-{ vitestSource(moduleOnly): the vitest compatibility shim's module source (Goccia.VitestShim.inc), with MODULE_ONLY
-  set for the module-only opt-in. The hosts that run a test file (GocciaTestRunner, goccia --test) hoist vi.mock and
-  vi.unmock out of it before it is parsed; the module-only opt-in has no such pass, and its shim refuses them }
-function VitestShimSource(ModuleOnly: Boolean): UnicodeString;
-const
-  LB = #10;
-  Flags: array[Boolean] of UnicodeString = ('const MODULE_ONLY = false;' + LB, 'const MODULE_ONLY = true;' + LB);
-
-  function ShimSource: UnicodeString;
-  begin
-    {$I Goccia.VitestShim.inc}
-  end;
-
-begin
-  Result := Flags[ModuleOnly] + ShimSource;
-end;
-
-function Host_VitestSource(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-begin
-  Res := StrFromUnicode(VitestShimSource((Argc >= 1) and (Args[1] = VTrue)));
-  Result := True;
 end;
 
 threadvar
@@ -3856,6 +5092,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'gcMaxBytes', Host_GCMaxBytes, 0);
   DefineNative(RootAt(TempTop - 1), 'gcSuggestedMaxBytes', Host_GCSuggestedMaxBytes, 0);
   DefineNative(RootAt(TempTop - 1), 'urlParse', Host_URLParse, 2);
+  DefineNative(RootAt(TempTop - 1), 'urlRequestParses', Host_URLRequestParses, 1);
   DefineNative(RootAt(TempTop - 1), 'urlOrigin', Host_URLOrigin, 4);
   DefineNative(RootAt(TempTop - 1), 'urlSet', Host_URLSet, 3);
   DefineNative(RootAt(TempTop - 1), 'urlEncodeUserinfo', Host_URLEncodeUserinfo, 1);
@@ -3873,23 +5110,30 @@ begin
   DefineNative(RootAt(TempTop - 1), 'singleByteDecode', Host_SingleByteDecode, 3);
   DefineNative(RootAt(TempTop - 1), 'multiByteDecode', Host_MultiByteDecode, 5);
   DefineNative(RootAt(TempTop - 1), 'hrNow', Host_HrNow, 0);
+  DefineNative(RootAt(TempTop - 1), 'monotonicNow', Host_MonotonicNow, 0);
   DefineNative(RootAt(TempTop - 1), 'performanceNow', Host_PerformanceNow, 0);
   DefineNative(RootAt(TempTop - 1), 'writeLine', Host_WriteLine, 1);
   DefineNative(RootAt(TempTop - 1), 'semver', Host_Semver, 6);
   DefineNative(RootAt(TempTop - 1), 'setClock', Host_SetClock, 2);
+  DefineNative(RootAt(TempTop - 1), 'passTime', Host_PassTime, 1);
+  DefineNative(RootAt(TempTop - 1), 'clocksFollowTimers', Host_ClocksFollowTimers, 0);
   DefineNative(RootAt(TempTop - 1), 'realNow', Host_RealNow, 0);
   DefineNative(RootAt(TempTop - 1), 'timeOrigin', Host_TimeOrigin, 0);
   DefineNative(RootAt(TempTop - 1), 'asyncGet', Host_AsyncGet, 0);
   DefineNative(RootAt(TempTop - 1), 'asyncSet', Host_AsyncSet, 1);
-  DefineNative(RootAt(TempTop - 1), 'vitestSource', Host_VitestSource, 1);
   DefineNative(RootAt(TempTop - 1), 'testingModule', Host_TestingModule, 0);
   DefineNative(RootAt(TempTop - 1), 'astParse', Host_ASTParse, 7);
   DefineNative(RootAt(TempTop - 1), 'dataParse', Host_DataParse, 2);
   DefineNative(RootAt(TempTop - 1), 'fileURL', Host_FileURL, 1);
   DefineNative(RootAt(TempTop - 1), 'inspectDepth', Host_InspectDepth, 0);
   DefineNative(RootAt(TempTop - 1), 'ownNamedKeys', Host_OwnNamedKeys, 1);
+  DefineNative(RootAt(TempTop - 1), 'ownKeyKinds', Host_OwnKeyKinds, 2);
+  DefineNative(RootAt(TempTop - 1), 'inspectTarget', Host_InspectTarget, 1);
+  DefineNative(RootAt(TempTop - 1), 'denseLength', Host_DenseLength, 1);
+  DefineNative(RootAt(TempTop - 1), 'iteratorEntries', Host_IteratorEntries, 2);
+  DefineNative(RootAt(TempTop - 1), 'proxyDetails', Host_ProxyDetails, 1);
   DefineNative(RootAt(TempTop - 1), 'specifierOf', Host_SpecifierOf, 1);
-  DefineNative(RootAt(TempTop - 1), 'metaResolve', Host_MetaResolve, 3);
+  DefineNative(RootAt(TempTop - 1), 'metaResolve', Host_MetaResolve, 4);
   DefineNative(RootAt(TempTop - 1), 'readText', Host_ReadText, 2);
   DefineNative(RootAt(TempTop - 1), 'fileSize', Host_FileSize, 1);
   DefineNative(RootAt(TempTop - 1), 'isAbsolutePath', Host_IsAbsolutePath, 1);
@@ -3930,10 +5174,10 @@ end;
 
 { the realm's PermissionDenied for its permission checks (Goccia.VM NewPermissionDenied): the constructor host.js left
   in shared, read before any script runs, so a script that replaces the global binding does not change it }
-procedure HostPermissionDenied;
+procedure HostPermissionDenied(Shared: TValue);
 var C: TValue;
 begin
-  if GetV(SharedV, AtomOf('PermissionDenied'), C) and IsCallable(C) then PermissionDeniedCtor := C
+  if GetV(Shared, AtomOf('PermissionDenied'), C) and IsCallable(C) then PermissionDeniedCtor := C
   else PermissionDeniedCtor := VUndefined;
 end;
 
@@ -3951,37 +5195,11 @@ begin
   end;
 end;
 
-function InstallHostGlobals(ShadowRealm, TestMode: Boolean; const ConfigJson: UnicodeString;
-  var Err: UnicodeString; ExposeTimers: Boolean; Bare: Boolean; AnnexB: Boolean): Boolean;
-var Goccia, R: TValue; Base, Mark: Integer; T: PFuncTemplate;
+{ the running realm's natives and shared internals for the host preludes, on the root stack from Base on: G, n, shared,
+  and host.js's infoJson, testMode, shadowRealm and configJson }
+procedure PushPreludeArgs(ShadowRealm, TestMode, AnnexB: Boolean; const ConfigJson: UnicodeString);
+var Base: Integer;
 begin
-  { the host preludes' deferred builds (ADR 0266) run at the end of this install in eager mode }
-  Mark := LazyMark;
-  if HeapCeiling <= 0 then HeapCeiling := DefaultHeapCeiling;
-  RealmHostInit := @CLIRealmInit;
-  HostRealm := CurRealm;
-  HostAnnexB := AnnexB;
-  if FirstInEngine(EventLoopRootedGen) then
-  begin
-    AddRoot(@FireNextV); AddRoot(@SharedV); AddRoot(@LoadHostModuleV); AddRoot(@FindHostModuleV);
-    AddRoot(@TestingInstallV);
-    AddRoot(@DiscardTimersV);
-    AddRoot(@TimerQueue); AddRoot(@TimerHostTasks);
-    AddRoot(@TimerRearmed); AddRoot(@SettleTimersV);
-    AddRoot(@RejectionTaskV);
-  end;
-  FireNextV := VUndefined;
-  RejectionTaskV := VUndefined;
-  SetRejectionEvents(False);
-  DiscardTimersV := VUndefined;
-  TimerQueue := VUndefined;
-  TimerHostTasks := VUndefined;
-  TimerRearmed := VUndefined;
-  SettleTimersV := VUndefined;
-  SharedV := VUndefined;
-  LoadHostModuleV := VUndefined;
-  FindHostModuleV := VUndefined;
-  TestingInstallV := VUndefined;
   Base := TempTop;
   PushRoot(GlobalObj);
   PushRoot(HostNatives);
@@ -3996,6 +5214,59 @@ begin
   PushRoot(MkBool(TestMode));
   PushRoot(MkBool(ShadowRealm));
   PushRoot(StrFromUnicode(ConfigJson));
+end;
+
+{ the preludes of the web globals, which every realm of the host's has, with the arguments from Base on }
+function CallWebPreludes(Base: Integer; var Err: UnicodeString): Boolean;
+var R: TValue;
+begin
+  Result := CallPrelude('<goccia:modules>', ModulesSrc, pkBuiltins, Base, 3, R, Err) and
+    CallPrelude('<goccia:console>', ConsoleSrc, pkBuiltins, Base, 3, R, Err) and
+    CallPrelude('<goccia:url>', UrlSrc, pkBuiltins, Base, 3, R, Err) and
+    CallPrelude('<goccia:web>', WebSrc, pkBuiltins, Base, 3, R, Err) and
+    CallPrelude('<goccia:events>', EventsSrc, pkBuiltins, Base, 3, R, Err) and
+    CallPrelude('<goccia:fetch>', FetchSrc, pkBuiltins, Base, 3, R, Err);
+end;
+
+function InstallHostGlobals(ShadowRealm, TestMode: Boolean; const ConfigJson: UnicodeString;
+  var Err: UnicodeString; ExposeTimers: Boolean; Bare: Boolean; AnnexB: Boolean): Boolean;
+var Goccia, R: TValue; Base, Mark: Integer; T: PFuncTemplate;
+begin
+  { the host preludes' deferred builds (ADR 0266) run at the end of this install in eager mode }
+  Mark := LazyMark;
+  if HeapCeiling <= 0 then HeapCeiling := DefaultHeapCeiling;
+  RealmHostInit := @CLIRealmInit;
+  HostRealm := CurRealm;
+  HostAnnexB := AnnexB;
+  HostShadowRealm := ShadowRealm;
+  HostIsWhole := False;
+  HostRealmBytes := 0;
+  if FirstInEngine(EventLoopRootedGen) then
+  begin
+    AddRoot(@FireNextV); AddRoot(@SharedV); AddRoot(@LoadHostModuleV); AddRoot(@FindHostModuleV);
+    AddRoot(@TestingInstallV);
+    AddRoot(@DiscardTimersV);
+    AddRoot(@TimerQueue); AddRoot(@TimerOneShots); AddRoot(@TimerIntervals);
+    AddRoot(@TimerHostTasks);
+    AddRoot(@TimerRearmed); AddRoot(@SettleTimersV);
+    AddRoot(@RejectionTaskV);
+  end;
+  FireNextV := VUndefined;
+  RejectionTaskV := VUndefined;
+  SetRejectionEvents(False);
+  DiscardTimersV := VUndefined;
+  TimerQueue := VUndefined;
+  TimerOneShots := VUndefined;
+  TimerIntervals := VUndefined;
+  TimerHostTasks := VUndefined;
+  TimerRearmed := VUndefined;
+  SettleTimersV := VUndefined;
+  SharedV := VUndefined;
+  LoadHostModuleV := VUndefined;
+  FindHostModuleV := VUndefined;
+  TestingInstallV := VUndefined;
+  Base := TempTop;
+  PushPreludeArgs(ShadowRealm, TestMode, AnnexB, ConfigJson);
   { (G, n, shared), then host.js's (G, n, shared, infoJson, testMode, shadowRealm, configJson), in the order the
     CLIs' runtime extensions install (Goccia.runtimeGlobals lists their names in it) }
   if Bare then
@@ -4016,7 +5287,7 @@ begin
     if Result then
     begin
       SharedV := RootAt(Base + 2);
-      HostPermissionDenied;
+      HostPermissionDenied(SharedV);
       ImportMetaInitHook := @HostInitImportMeta;
       SetHostResolveHook(@HostResolveSpec);
     end;
@@ -4031,12 +5302,7 @@ begin
   end;
   { the timer globals and goccia:timers, or only the queue (ExposeTimers False): known to the host prelude too }
   if not ExposeTimers then DefineOwn(RootAt(Base + 2), AtomOf('exposeTimers'), VFalse, pfDefault);
-  Result := CallPrelude('<goccia:modules>', ModulesSrc, pkBuiltins, Base, 3, R, Err) and
-    CallPrelude('<goccia:console>', ConsoleSrc, pkBuiltins, Base, 3, R, Err) and
-    CallPrelude('<goccia:url>', UrlSrc, pkBuiltins, Base, 3, R, Err) and
-    CallPrelude('<goccia:web>', WebSrc, pkBuiltins, Base, 3, R, Err) and
-    CallPrelude('<goccia:events>', EventsSrc, pkBuiltins, Base, 3, R, Err) and
-    CallPrelude('<goccia:fetch>', FetchSrc, pkBuiltins, Base, 3, R, Err) and
+  Result := CallWebPreludes(Base, Err) and
     CallPrelude('<goccia:json5>', Json5Src, pkLibrary, Base, 3, R, Err) and
     CallPrelude('<goccia:csv>', DelimitedSrc, pkLibrary, Base, 3, R, Err) and
     CallPrelude('<goccia:jsonl>', JsonlSrc, pkLibrary, Base, 3, R, Err) and
@@ -4048,6 +5314,9 @@ begin
     PushRoot(Goccia);
     Result := CallPrelude('<goccia:timers>', TimersSrc, pkBuiltins, Base, 3, R, Err) and
       CallPrelude('<node:async_hooks>', AsyncHooksSrc, pkLibrary, Base, 3, R, Err) and
+      { it returns at once in a host without the shim; called in every one, so that every build's prelude snapshot
+        holds it }
+      CallPrelude('<goccia:vitest>', VitestSrc, pkLibrary, Base, 3, R, Err) and
       { sandbox mode's fs, goccia and goccia:search over the thread's virtual file system }
       (not SandboxActive or CallPrelude('<goccia:sandbox>', SandboxSrc, pkLibrary, Base, 3, R, Err));
     { goccia:test's captures, taken now: its first import may come after a script changed the intrinsics }
@@ -4068,13 +5337,15 @@ begin
       Result := GetV(RootAt(TempTop - 1), AtomOf('fireNext'), FireNextV) and
         GetV(RootAt(TempTop - 1), AtomOf('discard'), DiscardTimersV) and
         GetV(RootAt(TempTop - 1), AtomOf('queue'), TimerQueue) and
+        GetV(RootAt(TempTop - 1), AtomOf('oneShots'), TimerOneShots) and
+        GetV(RootAt(TempTop - 1), AtomOf('intervals'), TimerIntervals) and
         GetV(RootAt(TempTop - 1), AtomOf('hostTasks'), TimerHostTasks) and
         GetV(RootAt(TempTop - 1), AtomOf('rearmed'), TimerRearmed) and
         GetV(RootAt(TempTop - 1), AtomOf('settle'), SettleTimersV);
       PopRoots(1);
     end;
     SharedV := RootAt(Base + 2);
-    if Result then HostPermissionDenied;
+    if Result then HostPermissionDenied(SharedV);
     { the global object's unhandledrejection and rejectionhandled events, from the events prelude }
     if Result then
     begin
@@ -4085,11 +5356,12 @@ begin
       GetV(SharedV, AtomOf('findHostModule'), FindHostModuleV);
     if Result then
     begin
-      SetHostModuleHook(@HostModule, @IsHostModuleKey, @NativeModuleWithoutSource, IsObject(LoadHostModuleV));
+      InstallHostModuleHook;
       ImportMetaInitHook := @HostInitImportMeta;
       JSONExportsHook := @HostJSONExports;
       ModuleSpecifierHook := @HostModuleSpecifier;
       SetHostResolveHook(@HostResolveSpec);
+      HostIsWhole := True;
     end;
   end;
   PopRoots(TempTop - Base);
@@ -4100,13 +5372,101 @@ begin
   if not Result and (Err = '') then Err := 'Goccia binding failed';
 end;
 
+{ realm R, made last and after Mark (LazyMark), is not the running one and goes, with all that would keep it }
+procedure DropRealm(R, Mark: Integer);
+begin
+  AbandonRealm(CurRealm, R);
+  ForgetDroppedRealms(Mark);
+end;
+
+{ CreateHostRealm's part that runs as a set-up: the realm and the preludes its globals come from; Res its index }
+function Host_NewRealm(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Goccia, V: TValue; Base, First, Mark, Caller, R: Integer; Err: UnicodeString;
+begin
+  First := LazyMark;
+  if not CreateRealmOrForget(R) then Exit(False);
+  Mark := LazyMark;
+  Err := '';
+  Caller := CurRealm;
+  Base := TempTop;
+  Result := False;
+  SwitchRealm(R);
+  try
+    PushPreludeArgs(HostShadowRealm, False, HostAnnexB, '{}');
+    { fetch.js and events.js leave out what needs the engine's one queue of requests, and of rejected promises }
+    DefineOwn(RootAt(Base + 2), AtomOf('furtherRealm'), VTrue, pfDefault);
+    { AbortSignal.timeout waits in the first realm's timers, which only the preludes see }
+    if not GetV(SharedV, AtomOf('timers'), V) then V := VUndefined;
+    DefineOwn(RootAt(Base + 2), AtomOf('timers'), V, pfDefault);
+    Result := CallWebPreludes(Base, Err) and
+      CallPrelude('<goccia:host>', HostSrc, pkBuiltins, Base, 7, Goccia, Err) and
+      FinishHostInstall(Mark, Err);
+    if Result then
+    begin
+      HostPermissionDenied(RootAt(Base + 2));
+      { old before a script runs, as a new realm's intrinsics are }
+      CollectMinor;
+    end;
+  finally
+    PopRoots(TempTop - Base);
+    SwitchRealm(Caller);
+    { (an exception goes on to RunSetup's caller, without the realm) }
+    if not Result then DropRealm(R, First);
+  end;
+  if not Result then
+  begin
+    Exit(ThrowError('Error', 'the realm''s host globals could not be installed: ' + Err));
+  end;
+  Res := MkInt(R);
+end;
+
+const
+  { more than a set-up leaves behind when its realm is dropped (its literals): a script that frees as much as the drop
+    gave back has not made room for the next realm }
+  HOST_REALM_LEFT = 64 * 1024;
+
+function CreateHostRealm(var R: Integer): Boolean;
+var Res: TValue; Ran: Boolean; Mark: Integer; Held: Int64;
+begin
+  if not HostIsWhole or not IsObject(SharedV) then Exit(ThrowTypeError('the host has no globals to give another realm'));
+  { once one did not fit, the next is not tried without room for it: a set-up runs outside the limits, and leaves its
+    code behind when its realm is dropped }
+  if (HostRealmBytes > 0) and not HeapReserve(HostRealmBytes) then Exit(ThrowMemoryLimit);
+  Res := VUndefined;
+  Mark := LazyMark;
+  if not RunSetup(NewNativeFunction(Host_NewRealm, '', 0), Res, Ran, nil, 0) then Exit(False);
+  { the set-up held the memory limit back: a realm that does not fit is dropped again, before anything refers to it }
+  if not HeapReserve(0) then
+  begin
+    { (what this engine holds alone: other threads change HeapExternalBytes) }
+    Held := HeapUsedBytes + HeapNativeBytes;
+    DropRealm(IntOf(Res), Mark);
+    { the realm's heap goes now: what the caller makes next may fit }
+    CollectMinor;
+    CollectMajor;
+    HostRealmBytes := Max(HostRealmBytes, Held - HeapUsedBytes - HeapNativeBytes + HOST_REALM_LEFT);
+    Exit(ThrowMemoryLimit);
+  end;
+  R := IntOf(Res);
+  Result := True;
+end;
+
 threadvar
   SnapshotState: TGocciaSnapshotState;
+
+{ what the matches keep until the file's tests have ended counts against the memory limit, for as long as the engine
+  lives }
+procedure HoldSnapshot(const ABytes: Int64);
+begin
+  if not HeapKeepForHost(ABytes) then raise EHeapExternalMemoryLimit.CreateRefused(SErrorMemoryLimitExceeded);
+end;
 
 procedure SetTestSnapshots(const Host: IGocciaSnapshotHost; Mode: TGocciaSnapshotUpdateMode);
 begin
   FreeAndNil(SnapshotState);
-  if Host <> nil then SnapshotState := TGocciaSnapshotState.Create(Host, Mode);
+  if Host = nil then Exit;
+  SnapshotState := TGocciaSnapshotState.Create(Host, Mode);
+  SnapshotState.OnHold := @HoldSnapshot;
 end;
 
 procedure TestSnapshotsDone;
@@ -4140,15 +5500,16 @@ begin
   Result := True;
 end;
 
-{ snapshot.matchExternal(testName, hint, received, propertyMatched) }
+{ snapshot.matchExternal(testName, hint, received) }
 function Snap_MatchExternal(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Msg: string; Passed: Boolean;
 begin
   if SnapshotState = nil then Exit(ThrowError('Error', 'toMatchSnapshot is only available when a snapshot host is installed'));
   try
     Passed := SnapshotState.MatchExternal(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2),
-      ArgStr(Args, Argc, 3), (Argc >= 4) and ToBool(Args[4]), Msg);
+      ArgStr(Args, Argc, 3), Msg);
   except
+    on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
     on E: Exception do
     begin
       if IsEngineFault(E) then raise;
@@ -4158,8 +5519,8 @@ begin
   Result := SnapshotOutcome(Passed, Msg, Res);
 end;
 
-{ snapshot.matchInline(testName, hint, received, inline, hasInline, propertyMatched, argumentIndex): the call site is
-  the user's frame that called the matcher }
+{ snapshot.matchInline(testName, hint, received, inline, hasInline, argumentIndex): the call site is the user's frame
+  that called the matcher }
 function Snap_MatchInline(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Msg: string; Passed: Boolean; Src: UnicodeString; Line, Col, ArgIndex: Integer;
 begin
@@ -4170,12 +5531,13 @@ begin
   Col := 0;
   CallSiteNow(Src, Line, Col);
   ArgIndex := 0;
-  if (Argc >= 7) and IsNumber(Args[7]) then ArgIndex := Trunc(NumOf(Args[7]));
+  if (Argc >= 6) and IsNumber(Args[6]) then ArgIndex := Trunc(NumOf(Args[6]));
   try
     Passed := SnapshotState.MatchInline(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2),
       ArgStr(Args, Argc, 3), ArgStr(Args, Argc, 4), (Argc >= 5) and ToBool(Args[5]),
-      (Argc >= 6) and ToBool(Args[6]), U8(Src), Line, Col, ArgIndex, Msg);
+      U8(Src), Line, Col, ArgIndex, Msg);
   except
+    on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
     on E: Exception do
     begin
       if IsEngineFault(E) then raise;
@@ -4183,6 +5545,20 @@ begin
     end;
   end;
   Result := SnapshotOutcome(Passed, Msg, Res);
+end;
+
+{ snapshot.check(testName, hint, keepExternal): a matcher that ends before it compares counts its snapshot's key and
+  marks it checked (TGocciaSnapshotState.CheckKey) }
+function Snap_Check(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if SnapshotState <> nil then
+    try
+      SnapshotState.CheckKey(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2), (Argc >= 3) and ToBool(Args[3]));
+    except
+      on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
+    end;
+  Res := VUndefined;
+  Result := True;
 end;
 
 { snapshot.preserve(testName): a skipped or todo test keeps its snapshots }
@@ -4225,27 +5601,24 @@ begin
   Result := True;
 end;
 
-function RunEventLoopIn(Intervals: Boolean): Boolean; forward;
-
 { deadline.callWithin(fn, ms): a test's body under its own deadline (--test-timeout), the work it leaves pending run
   here too, so a wait (a fetch) counts against it; ['ok', the promise or value fn returned], ['threw', the error], or
   ['timeout'] once the deadline ended it. A file deadline sooner than ms stays the one in force, and ends the run.
   That work runs above whatever frames are live when the native is entered, so the testing library enters it for a
   test as a job, with none live (underDeadline in prelude/testing.js); a describe callback (--describe-timeout) is
-  called where describe is. With a third argument, a function, the result is handed to it before the native returns
+  called as runTests collects the suites, once the file's code has run (collectSuite, ADR 0392). With a third argument, a function, the result is handed to it before the native returns
   and what it returns is the native's result: the code that awaits a job goes on only after the jobs queued when the
   job returns, those an ended body left among them, and the library acts on a timeout before them. }
 function Test_CallWithin(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Ms, Outer, OuterLimit, Elapsed: Int64; NoOuter, Binding, Ok: Boolean; Start: QWord; R, E: TValue;
-  Status: UnicodeString; Mark: Integer; TaskMark: Int64; HostMark: QWord; Work: TEmbedderWork;
+  Status: UnicodeString; Mark: Integer; ImportsMade, TaskMark: Int64; HostMark: QWord; Work: TEmbedderWork;
 
   { the body's own deadline ends, however the body did. With no file deadline its timer is stopped first and a
     timeout's abort cleared after: the timer's thread can fire until the stop, and a fire after the clear would end
     what runs next. With a file deadline the timer goes back to what is left of it and the abort is cleared in one
     step with that move, so neither a fire of the test's deadline outlives the clear nor a fire of the file's is
     lost to it (ADR 0285). A timeout of the deadline that is back in force reports that deadline's length again
-    (OuterLimit: the file's limit, or the limit of a test this body's describe callback was called in), not what
-    is left of it }
+    (OuterLimit: the limit in force when the body started, the file's), not what is left of it }
   procedure EndOwnDeadline;
   begin
     if not Binding then Exit;
@@ -4269,15 +5642,16 @@ begin
   if Binding then OuterLimit := LimitsSetDeadline(Ms);
   Mark := FetchMark;
   TaskMark := FetchTaskMark;
+  ImportsMade := ImportMark;
   Work := EmbedderWork;
   HostMark := 0;
   if Work <> nil then HostMark := Work.Mark;
-  Start := GetTickCount64;
+  Start := GetTickMilliseconds;
   R := VUndefined;
   Ok := CallValue(Args[1], VUndefined, nil, 0, R);
   PushRoot(R);
   if Ok then Ok := RunEventLoopIn(False);
-  Elapsed := Int64(GetTickCount64 - Start);
+  Elapsed := Int64(GetTickMilliseconds - Start);
   E := VUndefined;
   if not Ok and Binding and (AbortKind = 1) then
   begin
@@ -4290,8 +5664,11 @@ begin
       PopRoots(1);
       Exit(False);
     end;
-    { nor are the fetch tasks it queued run in the next test (ADR 0284); the ones queued before it stay }
+    { nor do the fetch tasks it queued (ADR 0284) and the imports it left waiting run in the next test; the ones before
+      it stay, and those imports try again: their modules may have come as the deadline passed (PumpEmbedderWork) }
     DiscardFetchTasksFrom(TaskMark);
+    DiscardWaitingImportsFrom(ImportsMade);
+    ResumeImports;
     if (Work <> nil) and (Work = EmbedderWork) then Work.DiscardFrom(HostMark);
     Status := 'timeout';
   end
@@ -4367,14 +5744,34 @@ end;
 
 { HTML 8.1.7.3 "perform a microtask checkpoint", which ends by notifying about rejected promises, and then the tasks
   that queues, or the rejectionhandled ones queued meanwhile, each with a checkpoint after it (ADR 0282). The event
-  loop's checkpoint after each task, and RunHostLoop's (Goccia.Atomics HostCheckpoint) }
+  loop's checkpoint after each task, and RunHostLoop's (Goccia.Atomics HostCheckpoint). False, with its error, once the
+  entry module threw after it had waited at a top-level await: the run fails with that and ends there, as when a module
+  throws at once, before a listener hears of it or anything else runs. A step takes its entry's promise over
+  (TakeEntryEvaluation), and reports the failure itself }
 function Checkpoint: Boolean;
-var Ran: Boolean;
+var Ran: Boolean; Reason: TValue;
+
+  { the first rejection that is still without a handler, to the host's sink }
+  function TellOfRejection: Boolean;
+  var Sink: TRejectionSink; V: TValue;
+  begin
+    Sink := RejectionSink;
+    Ran := Assigned(Sink) and TakeFirstRejection(V);
+    Result := not Ran or Sink(V);
+  end;
+
 begin
   repeat
     if not RunMicrotasks then Exit(False);
+    if EntryEvaluationFailed(Reason) then
+    begin
+      Pending := Reason;
+      Exit(False);
+    end;
     if not RunRejectionTask(Ran) then Exit(False);
+    if not Ran and not TellOfRejection then Exit(False);
   until not Ran;
+  ForgetServedModules;
   Result := True;
 end;
 
@@ -4439,6 +5836,37 @@ begin
   Result := True;
 end;
 
+{ work.stalled(f): f is called once, with no arguments, when the event loop has nothing left to run, and nothing can
+  settle what the test it waits for waits on, or with the limit's error when the timers spend the limit while it
+  waits (TimerBudgetStalls); undefined takes it back }
+function Work_Stalled(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if FirstInEngine(StallRootedGen) then AddRoot(@StallV);
+  if (Argc >= 1) and IsCallable(Args[1]) then StallV := Args[1] else StallV := VUndefined;
+  Res := VUndefined;
+  Result := True;
+end;
+
+{ the event loop has nothing left: the stall callback, when one waits, taken and called (True), so the loop goes on
+  with the jobs it queued; Failed when it threw or met a limit }
+function StallCalled(out Failed: Boolean): Boolean;
+var F, R: TValue;
+begin
+  Failed := False;
+  if not SameEngine(StallRootedGen) or not IsCallable(StallV) then Exit(False);
+  F := StallV;
+  StallV := VUndefined;
+  PushRoot(F);
+  Failed := not CallValue(F, VUndefined, nil, 0, R);
+  PopRoots(1);
+  Result := True;
+end;
+
+function UnitWaits: Boolean;
+begin
+  Result := SameEngine(StallRootedGen) and IsCallable(StallV);
+end;
+
 { work.collected(): the suites are collected; from now on a job that throws is only recorded }
 function Work_Collected(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
@@ -4447,10 +5875,11 @@ begin
   Result := True;
 end;
 
-{ work.discard(): the queued jobs and fetch tasks dropped (what a failed unit left must not run in the next one) }
+{ work.discard(): the queued jobs, waiting imports and fetch tasks dropped (what a failed unit left must not run in the next one) }
 function Work_Discard(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   DiscardJobs;
+  DropWaitingImports;
   DiscardFetchTasks;
   Res := VUndefined;
   Result := True;
@@ -4479,7 +5908,7 @@ begin
     1: begin Res := V; Result := True; end;
     2: begin Pending := V; Result := False; end;
   else
-    Result := ThrowError('Error', 'runTests did not finish: a test waits on work that never comes');
+    Result := ThrowError('Error', 'runTests did not finish: a hook or callback waits on work that never comes');
   end;
 end;
 
@@ -4511,8 +5940,9 @@ begin
   { shared.snapshot: the snapshot natives the matchers call }
   PushRoot(MkPtr(NewPlainObject(ObjectProto, 8)));
   DefineNative(RootAt(TempTop - 1), 'available', Snap_Available, 0);
-  DefineNative(RootAt(TempTop - 1), 'matchExternal', Snap_MatchExternal, 4);
-  DefineNative(RootAt(TempTop - 1), 'matchInline', Snap_MatchInline, 7);
+  DefineNative(RootAt(TempTop - 1), 'matchExternal', Snap_MatchExternal, 3);
+  DefineNative(RootAt(TempTop - 1), 'matchInline', Snap_MatchInline, 6);
+  DefineNative(RootAt(TempTop - 1), 'check', Snap_Check, 3);
   DefineNative(RootAt(TempTop - 1), 'preserve', Snap_Preserve, 1);
   DefineNative(RootAt(TempTop - 1), 'finish', Snap_Finish, 1);
   { --heap-snapshots: expect() hands what it is given to the round trip (Goccia.HeapSnapshot) }
@@ -4542,6 +5972,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'jobErrors', Work_JobErrors, 0);
   DefineNative(RootAt(TempTop - 1), 'discard', Work_Discard, 0);
   DefineNative(RootAt(TempTop - 1), 'collected', Work_Collected, 0);
+  DefineNative(RootAt(TempTop - 1), 'stalled', Work_Stalled, 1);
   DefineOwn(SharedV, AtomOf('work'), RootAt(TempTop - 1), pfDefault);
   PopRoots(1);
   DefineOwn(SharedV, AtomOf('moduleOnly'), MkBool(TestModuleOnly), pfDefault);
@@ -4624,92 +6055,205 @@ begin
 end;
 
 function RunHoistedMocks(const FileName: string): Boolean;
-var Lines: TStringList; R: TMockResolver; Mocks: TGocciaMockModules; I: Integer; Source: UnicodeString;
-  SavedResolver: TModuleResolver;
+var Lines: TStringList; R: TMockResolver; Mocks: TGocciaMockModules; I: Integer; Path: string; Source: UnicodeString;
+  Mock: TMockModule; Base: UnicodeString; SavedSpecifiers: TDictionary<UnicodeString, UnicodeString>;
 begin
   Result := True;
   if (HoistFile = '') or (HoistFile <> FileName) then Exit;
   Source := HoistSource;
   HoistFile := '';
   HoistSource := '';
-  { the file's specifiers resolve as they did when the hoisting ran before the run, with no host resolver }
-  SavedResolver := ProvidedResolver;
-  ProvidedResolver := nil;
   try
+    if not MentionsModuleMocks(Source) then Exit;
+    Lines := CreateFileTextLines(NormalizeNewlinesToLF(Source, @CheckCompileLimitsNow), @CheckCompileLimitsNow);
+    Path := ExpandHostFileName(FileName);
+    Base := HostRealFilePath(UnicodeString(Path));
+    if Base = '' then Base := UnicodeString(Path);
+    { a load error names a module by the first import of it, which a mock's specifier is not }
+    SavedSpecifiers := ImportSpecifiers;
+    ImportSpecifiers := nil;
+    R := TMockResolver.Create;
     try
-      if not MentionsModuleMocks(Source) then Exit;
-      Lines := CreateFileTextLines(NormalizeNewlinesToLF(Source, @CheckCompileLimitsNow), @CheckCompileLimitsNow);
-      R := TMockResolver.Create;
-      try
-        Mocks := CollectModuleMocks(Lines, ExpandFileName(FileName), [ppJSX], R.Resolve);
-      finally
-        R.Free;
-        Lines.Free;
-      end;
-    except
-      on ECompileStopped do Exit(False);
+      R.Base := Base;
+      Mocks := CollectModuleMocks(Lines, Path, [ppJSX], R.Resolve);
+    finally
+      ImportSpecifiers.Free;
+      ImportSpecifiers := SavedSpecifiers;
+      R.Free;
+      Lines.Free;
     end;
-  finally
-    ProvidedResolver := SavedResolver;
+  except
+    on ECompileStopped do Exit(False);
   end;
   if Length(Mocks) = 0 then Exit;
+  MockSourceName := UnicodeString(FileName);
+  MockImportBase := Base;
   if not Assigned(MockModules) then
   begin
-    MockModules := TStringList.Create;
-    MockModules.NameValueSeparator := #1;
+    MockModules := TDictionary<UnicodeString, TMockModule>.Create(TSeededUnicodeStringComparer.Create);
+    MockFiles := TDictionary<UnicodeString, TMockModule>.Create(TSeededUnicodeStringComparer.Create);
   end;
-  for I := 0 to High(Mocks) do MockModules.Add(Mocks[I].Address + #1 + Mocks[I].Source);
+  { an address the list holds twice keeps its first entry, as the list's lookup did }
+  for I := 0 to High(Mocks) do
+  begin
+    Mock.Address := UnicodeString(Mocks[I].Address);
+    Mock.RealPath := UnicodeString(Mocks[I].RealPath);
+    Mock.Source := UnicodeString(Mocks[I].Source);
+    if not MockModules.ContainsKey(MockKey(Mock.Address)) then MockModules.Add(MockKey(Mock.Address), Mock);
+    if Mock.RealPath <> '' then MockFiles.AddOrSetValue(Mock.RealPath, Mock);
+  end;
+  for I := 0 to High(Mocks) do
+    if (Mocks[I].RealPath <> '') and MockFiles.TryGetValue(UnicodeString(Mocks[I].RealPath), Mock) and
+       not MockModules.ContainsKey(MockKey(Mock.RealPath)) then MockModules.Add(MockKey(Mock.RealPath), Mock);
 end;
 
 function PumpEmbedderWork(TimeoutMs: Cardinal): Boolean;
-var Work: TEmbedderWork; Queued: Integer;
+var Work: TEmbedderWork; Queued, Base: Integer; Waiting: TValue; Stops: Boolean;
 begin
   Work := EmbedderWork;
   { the deadline is read here too, not only from the timer thread's flag, which it sets once it is scheduled }
   if (Interrupt <> 0) or LimitDeadlinePassed then Exit(AbortInterrupted);
   Queued := PendingJobCount;
-  Result := Work.Pump(TimeoutMs);
+  Waiting := WaitingImportList;
+  Base := TempTop;
+  PushRoot(Waiting);
+  { the pump is the embedder's, and may raise }
+  try
+    Result := Work.Pump(TimeoutMs);
+  finally
+    Waiting := RootAt(Base);
+    PopRoots(TempTop - Base);
+  end;
   { a pump that failed, or during which the deadline passed, delivered nothing the run goes on with: the reactions
     its results queued do not run, as a job taken after an abort does not (a timed-out test's continuation stays
     stopped, and the next run on the engine does not see them) }
-  if not Result then DiscardJobsAfter(Queued);
-  if (Interrupt <> 0) or LimitDeadlinePassed then
+  Stops := (Interrupt <> 0) or LimitDeadlinePassed;
+  if not Result or Stops then
   begin
     DiscardJobsAfter(Queued);
-    Result := AbortInterrupted;
+    { an import the pump resumed lost its job: it waits as before, for the timeout to take only the test's own }
+    PutBackWaitingImports(Waiting);
+    ServeLateModulesAgain;
   end;
+  if Stops then Result := AbortInterrupted;
 end;
 
-function EmbedderWorkWait: Cardinal;
-const MaxWaitMs = 10;
-var Remaining: Int64; Due, Now_: QWord;
+const
+  { how long the embedder's Pump may wait before the engine looks at its other work }
+  MAX_PUMP_WAIT_MS = 10;
+
+function EmbedderWorkSlice: Cardinal;
+var Remaining: Int64;
 begin
-  Result := MaxWaitMs;
+  Result := MAX_PUMP_WAIT_MS;
   Remaining := LimitRemainingMs;
   if (Remaining > 0) and (Remaining < Result) then Result := Remaining;
+end;
+
+{ the same, and no longer than until the next async wait's timeout }
+function EmbedderWorkWait: Cardinal;
+var Due, Now_: QWord;
+begin
+  Result := EmbedderWorkSlice;
   if not AsyncWaitsPending then Exit;
   Due := NextAsyncDeadline;
-  Now_ := GetTickCount64;
+  Now_ := GetTickMilliseconds;
   if Due <= Now_ then Exit(0);
   if Due - Now_ < Result then Result := Due - Now_;
 end;
 
-{ Goccia.Modules' ModuleHostTaskHook: a globals module's top-level await can wait on a fetch task (a data: URL's
-  response), which needs no event loop turn }
-function RunModuleFetchTask(out Ran: Boolean): Boolean;
+{ Goccia.Modules' ModuleHostTaskHook: a module the host evaluates before its entry waits on fetch() alone, for a fetch
+  task (a data: URL's response) or, while a request it started since Since is in flight, for the next answer, as
+  RunEventLoopIn waits for it. No timer, async wait or cleanup runs meanwhile. The embedder's work does, because an
+  answer may depend on it }
+function RunModuleFetchWork(Since: Integer; out Ran: Boolean): Boolean;
+var Due: QWord;
 begin
-  Ran := FetchTaskPending;
-  if Ran then Result := RunFetchTask else Result := True;
+  Ran := True;
+  if FetchTaskPending then Exit(RunFetchTask);
+  if FetchPendingSince(Since) then
+  begin
+    if FetchReady(Due, Since) then Exit(FetchPump(True, GetTickMilliseconds));
+    if EmbedderWorkPending then Exit(PumpEmbedderWork(EmbedderWorkSlice));
+    { a fetch handler's request without a signal deadline is no reason to wait: only the engine's own work answers it }
+    if FetchWaitsOutside(Since) or (Due <> High(QWord)) then Exit(FetchPump(True));
+  end;
+  Ran := False;
+  Result := True;
 end;
 
-{ the async waits' loop returns to the event loop for embedder work or a fetch task (a reaction it ran queued one) }
-function HostWorkOrFetchTaskPending: Boolean;
+{ async waits and fetches both wait, and the event loop waits for them together. A fetch handler's requests count while a
+  wait with a timeout keeps the loop there }
+function AsyncWaitsAndFetchesPending: Boolean;
 begin
-  Result := EmbedderWorkPending or FetchTaskPending;
+  Result := AsyncWaitsPending and (FetchWaitsOutside or (FetchWaitsInside and (NextAsyncDeadline <> High(QWord))));
+end;
+
+{ the async waits' loop returns to the event loop for embedder work, a fetch task, a module that arrived or a request (a
+  reaction it ran started one), the fetch handler's also when no wait is left }
+function OtherWorkPending: Boolean;
+var Due: QWord;
+begin
+  Result := EmbedderWorkPending or FetchTaskPending or LateArrived or AsyncWaitsAndFetchesPending or
+    (FetchWaitsInside and FetchReady(Due));
+end;
+
+threadvar
+  { the next timer is the first of a run, which has its whole budget of virtual timers (prelude/timers.js spend) }
+  TimerBudgetStarts: Boolean;
+
+procedure StartRunTimers;
+begin
+  TimerBudgetStarts := True;
+  ReportDone := False;
+end;
+
+{ the error a run that spent its budget of Limit timers fails with (ADR 0347) }
+function TimerLimitText(Limit: TValue): UnicodeString;
+begin
+  Result := 'Timer limit reached: ' + IntToStr(Trunc(NumOf(Limit))) + ' timers started or repeated since the run''s ' +
+    'first timer fired have run, and another is due. No real time passes between timers, so timers that keep starting ' +
+    'timers would never let the run end';
+end;
+
+{ the run has spent its budget of Limit timers and another is due (ADR 0347). True ends the drain and leaves that timer
+  queued: once a test file has loaded, whose tests go on with it on a budget of their own, and after the test report,
+  when no test waits for it and RunTestSuites drops it. A test that waits is told by TimerBudgetStalls instead (ADR
+  0393). Everywhere else, a test file whose top-level await still waits included, the run fails with an error that
+  names the limit, or the test that ran under its own deadline does, and the timers go with it }
+function TimerBudgetSpent(Limit: TValue): Boolean;
+var R, KeepError: TValue;
+begin
+  if ReportDone or (JobErrorsDropWork and not EntryEvaluationPending) then Exit(True);
+  { the exception a timer threw before stays for the unit the limit ends to report (timers.js discard) }
+  KeepError := MkBool(True);
+  if IsCallable(DiscardTimersV) and not CallValue(DiscardTimersV, VUndefined, @KeepError, 1, R) then Exit(False);
+  TimerBudgetStarts := True;
+  Result := ThrowError('Error', TimerLimitText(Limit));
+end;
+
+{ the run has spent its budget while a test (or a suite's callback) waits on what the timers do, an interval that keeps
+  the event loop busy say: that wait is ended with the limit's error, which fails it alone, and the run goes on with
+  the timer still queued, which the test runner drops with the unit's other timers (#3694, ADR 0393). True when a wait
+  was told so; Failed when the callback threw or met a limit }
+function TimerBudgetStalls(Limit: TValue; out Failed: Boolean): Boolean;
+var F, R, E: TValue;
+begin
+  Failed := False;
+  if ReportDone or not SameEngine(StallRootedGen) or not IsCallable(StallV) then Exit(False);
+  F := StallV;
+  StallV := VUndefined;
+  PushRoot(F);
+  PushRoot(MakeError(ErrorProto, TimerLimitText(Limit)));
+  E := RootAt(TempTop - 1);
+  Failed := not CallValue(RootAt(TempTop - 2), VUndefined, @E, 1, R);
+  PopRoots(2);
+  Result := True;
 end;
 
 function RunEventLoopIn(Intervals: Boolean): Boolean;
-var R: TValue; A: array[0..3] of TValue; Due, Cap: QWord; HostPending, TimersIdle: Boolean; IdleCounter: Int64;
+var R: TValue; A: array[0..4] of TValue; Due, Cap: QWord; HostPending, TimersIdle, StallFailed: Boolean;
+  IdleCounter: Int64;
 begin
   { set once the timers had nothing runnable while host work waits, with the instruction counter then: under an
     instruction limit, idle turns do not run the timers' bytecode again until some guest code (a job, a getter a pump
@@ -4728,47 +6272,64 @@ begin
     { a fetch task (WHATWG Fetch, queue a fetch task): the response of a request answered without the network, a
       data: URL's, one task at a time, before the loop waits on any host work, so it waits on no network request,
       async wait or embedder work; like a fetch that finished, it comes before the timers. Each wait below returns
-      here once a fetch task is queued. A test file's job that threw took the fetch tasks queued before it with it,
-      as it takes the timers }
-    if JobErrorDropsFetchTasks then
+      here once a fetch task is queued. A test file's job that threw took the fetch tasks queued before it and the
+      imports that wait for a module with it, as it takes the timers }
+    if JobErrorDropsHostTasks then
     begin
-      JobErrorDropsFetchTasks := False;
+      JobErrorDropsHostTasks := False;
       DiscardFetchTasks;
+      DropWaitingImports;
     end;
+    { the modules the host supplied since the imports last tried }
+    if ServeArrivedModules then Continue;
     if FetchTaskPending then
     begin
       if not RunFetchTask then Exit(False);
+      Continue;
+    end;
+    { a fetch handler answers with the engine's own timers and promise callbacks, so nothing waits for its requests here
+      (Goccia.FetchHandler): what is ready of them goes on, and the loop with it. The waits that fell due settle first,
+      as the answers may start requests for as long as a wait lasts }
+    if FetchWaitsInside and FetchReady(Due) then
+    begin
+      if AsyncWaitsPending then
+      begin
+        PumpAsyncWaits;
+        if not Checkpoint then Exit(False);
+      end;
+      if not FetchPump(True, GetTickMilliseconds) then Exit(False);
       Continue;
     end;
     HostPending := EmbedderWorkPending;
     if HostPending then
     begin
       if not PumpEmbedderWork(0) or not Checkpoint then Exit(False);
-      if FetchTaskPending or not EmbedderWorkPending then Continue;
+      if FetchTaskPending or LateArrived or not EmbedderWorkPending then Continue;
       { while an embedder can make progress, take only ready built-in work before returning to it }
       PumpAsyncWaits;
       if not Checkpoint then Exit(False);
-      if FetchPending and (not FetchPump(True, GetTickCount64) or not Checkpoint) then Exit(False);
+      if FetchWaitsOutside and (not FetchPump(True, GetTickMilliseconds) or not Checkpoint) then Exit(False);
       if FetchTaskPending or not EmbedderWorkPending then Continue;
     end
     { async waits and fetches both pending: the waits that fell due settle, then the fetches are waited for until
-      the next wait's timeout, so neither holds the other up }
-    else if FetchPending and AsyncWaitsPending then
+      the next wait's timeout, so neither holds the other up. A fetch handler's requests too, whose signals have a time,
+      while a wait with a timeout keeps the loop here }
+    else if AsyncWaitsAndFetchesPending then
     begin
       PumpAsyncWaits;
       if not Checkpoint then Exit(False);
-      if FetchTaskPending or EmbedderWorkPending then Continue;
-      if not FetchPending then Continue;
-      Due := NextAsyncDeadline;
-      Cap := GetTickCount64 + 50;
+      if FetchTaskPending or EmbedderWorkPending or LateArrived or not AsyncWaitsAndFetchesPending then Continue;
+      { a wait those reactions started and notified is ready by now: what is there of the fetches is taken, unslept }
+      Cap := GetTickMilliseconds;
+      if not AsyncWaitsReady(Due) then Inc(Cap, 50);
       if Due > Cap then Due := Cap;
       if not FetchPump(True, Due) then Exit(False);
       Continue;
     end
     else
     begin
-      if not RunHostLoop(@HostWorkOrFetchTaskPending) then Exit(False);
-      if EmbedderWorkPending or FetchTaskPending then Continue;
+      if not RunHostLoop(False, @OtherWorkPending) then Exit(False);
+      if OtherWorkPending then Continue;
     end;
     { a FinalizationRegistry's cleanup: one job (one dead cell) at a time, the microtasks it queues before the
       next (9.13 HostEnqueueFinalizationRegistryCleanupJob) }
@@ -4780,7 +6341,7 @@ begin
     end;
     { the fetches that finished settle first; while any is in flight the loop waits for it before the timers, which
       do not keep real time }
-    if FetchPending then
+    if FetchWaitsOutside then
     begin
       if EmbedderWorkPending then
       begin
@@ -4810,8 +6371,17 @@ begin
       { a test runner keeps a callback's exception for the unit that scheduled it, as it does a queued callback's;
         otherwise, after the report too (Test_Done), it ends the loop as an uncaught error and fails the run }
       A[2] := MkBool(JobErrorsToHost);
-      if not CallValue(FireNextV, VUndefined, @A[0], 4, R) then Exit(False);
+      A[4] := MkBool(TimerBudgetStarts);
+      TimerBudgetStarts := False;
+      if not CallValue(FireNextV, VUndefined, @A[0], 5, R) then Exit(False);
       if R = VTrue then Continue;
+      { a loop that runs intervals tells the test that waits, as it tells one that nothing can settle }
+      if IsNumber(R) and Intervals and TimerBudgetStalls(R, StallFailed) then
+      begin
+        if StallFailed then Exit(False);
+        Continue;
+      end;
+      if IsNumber(R) and not TimerBudgetSpent(R) then Exit(False);
       { only intervals or fake timers wait: nothing changes for them until guest code runs }
       TimersIdle := HostPending and InstrCounted;
       IdleCounter := InstrLeft;
@@ -4821,20 +6391,289 @@ begin
       if not PumpEmbedderWork(EmbedderWorkWait) then Exit(False);
       Continue;
     end;
-    if not IsObject(FireNextV) then Exit(True);
+    { a request of the fetch handler's may still end by its signal's time }
+    if FetchWaitsInside then
+    begin
+      FetchReady(Due);
+      if Due <> High(QWord) then
+      begin
+        if not FetchPump(True) then Exit(False);
+        Continue;
+      end;
+    end;
     { nothing left to run: while a FinalizationRegistry cell still waits on its target, the host collects once
       (it may at any time, 9.13), so a target that died while nothing allocated still has its cleanup run (a
       sandbox caller's, whose nested run, an engine of its own, collects nothing of the caller's) }
-    if not WeakCellsWaiting then Exit(True);
-    CollectMinor;
-    CollectMajor;
-    if not WeakCleanupPending then Exit(True);
+    if IsObject(FireNextV) and WeakCellsWaiting then
+    begin
+      CollectMinor;
+      CollectMajor;
+      if WeakCleanupPending then Continue;
+    end;
+    { a test that waits on what nothing left can settle is told so (work.stalled), and the run goes on; only in a
+      loop that runs intervals (the suites' own, Test_Settle's), as one that does not (Test_CallWithin's, under
+      --test-timeout) ends with an interval still waiting }
+    if Intervals and StallCalled(StallFailed) then
+    begin
+      if StallFailed then Exit(False);
+      Continue;
+    end;
+    Exit(True);
   end;
 end;
 
 function RunEventLoop: Boolean;
 begin
   Result := RunEventLoopIn(False);
+end;
+
+{ ---------------- pending work in steps (ADR 0359) ---------------- }
+
+constructor TWakeSignal.Create;
+begin
+  inherited Create;
+  FEvent := RTLEventCreate;
+  { on Windows a system without room for another handle gives none, and a wait on none would not wait }
+  if FEvent = nil then raise EOSError.Create('The engine could not make the event that wakes it');
+end;
+
+destructor TWakeSignal.Destroy;
+begin
+  if FEvent <> nil then RTLEventDestroy(FEvent);
+  inherited Destroy;
+end;
+
+procedure TWakeSignal.Wake;
+begin
+  InterlockedExchange(FRequested, 1);
+  RTLEventSetEvent(FEvent);
+end;
+
+function TWakeSignal.Take: Boolean;
+begin
+  Result := InterlockedExchange(FRequested, 0) <> 0;
+end;
+
+{ shared.timers[Name](Arg), in Res; True with Res undefined in a host without timers }
+function CallTimers(const Name: UnicodeString; Arg: TValue; out Res: TValue): Boolean;
+var T, F: TValue; Timers, Key: PStr;
+begin
+  Res := VUndefined;
+  if not IsObject(FireNextV) then Exit(True);
+  { both atoms first: making one may collect, and then nothing allocates before the call }
+  Timers := AtomOf('timers');
+  Key := AtomOf(Name);
+  Result := GetV(SharedV, Timers, T) and GetV(T, Key, F) and CallValue(F, VUndefined, @Arg, 1, Res);
+end;
+
+{ shared.timers[Name](Arg), a call that runs nothing of the script's: outside the entry's limits, so that it is not
+  charged and a low frame limit does not refuse it }
+function AskTimers(const Name: UnicodeString; Arg: TValue; out Res: TValue): Boolean;
+var T, F: TValue; Timers, Key: PStr; Ran: Boolean;
+begin
+  Res := VUndefined;
+  Timers := AtomOf('timers');
+  Key := AtomOf(Name);
+  Result := GetV(SharedV, Timers, T) and GetV(T, Key, F) and RunSetup(F, Res, Ran, @Arg, 1);
+end;
+
+function TimersWaiting: Boolean;
+begin
+  Result := (IsObject(TimerQueue) and (MapCount(TimerQueue) > 0)) or
+    (IsObject(TimerHostTasks) and (ArrayLen(ObjOf(TimerHostTasks)) > 0));
+end;
+
+function SetTimersPaced(On: Boolean): Boolean;
+var R: TValue;
+begin
+  Result := CallTimers('setPaced', MkBool(On), R);
+end;
+
+procedure TimersPassed(Ms: Double);
+var R: TValue;
+begin
+  if IsObject(FireNextV) and not AskTimers('passed', MkNumber(Ms), R) then Pending := VUndefined;
+end;
+
+procedure RecoverTimers;
+var R: TValue;
+begin
+  if IsObject(FireNextV) and not AskTimers('stopped', VUndefined, R) then Pending := VUndefined;
+end;
+
+function RunReadyJobs: Boolean;
+begin
+  Result := Checkpoint;
+end;
+
+function ReadPendingWork(out Work: TPendingWork): Boolean;
+var R: TValue; Fetches, Waits, Now_: QWord; FetchesReady, WaitsReady, Outside: Boolean;
+begin
+  Result := True;
+  FetchesReady := FetchReady(Fetches);
+  WaitsReady := AsyncWaitsReady(Waits);
+  { a wait without a timeout is work once it is notified (WaitsReady): nothing says that it will be }
+  Work.HoldsClock := FetchWaitsOutside or EmbedderWorkPending or (Waits <> High(QWord)) or HostPromisesOpen;
+  Outside := FetchPending or Work.HoldsClock or ImportsWaiting;
+  Work.OutsideMs := -1;
+  if FetchesReady or WaitsReady or (PendingJobCount > 0) or JobErrorHeld or RejectionsPending or FetchTaskPending or
+    WeakCleanupPending or (LateArrived and ImportsWaiting) then
+    Work.OutsideMs := 0
+  else
+  begin
+    if Waits < Fetches then Fetches := Waits;
+    if Fetches <> High(QWord) then
+    begin
+      Now_ := GetTickMilliseconds;
+      if Fetches > Now_ then Work.OutsideMs := Fetches - Now_ else Work.OutsideMs := 0;
+    end;
+  end;
+  Work.TimerMs := -1;
+  if TimersWaiting then
+  begin
+    Result := AskTimers('untilDue', VUndefined, R);
+    { timers are there whatever kept the look from them }
+    if not Result then Work.TimerMs := 0
+    else if IsNumber(R) then Work.TimerMs := NumOf(R);
+  end;
+  Work.Any := Outside or (Work.OutsideMs >= 0) or (Work.TimerMs >= 0);
+end;
+
+{ the embedder's work waits for its own wake, for at most Ms, on time of its own: the run's limit gets that time back.
+  Its code that runs past Ms is on the run's time, and so is the whole wait when it called the script (the getter of a
+  result it delivers), which nothing tells apart from the waiting. An end that the run has beside its limit
+  (LimitEndsBy) holds for the wait too, here and below }
+function PumpWait(Ms: Cardinal): Boolean;
+var Left, Now_: Int64;
+begin
+  Left := LimitsSuspend(True);
+  if Left > 0 then LimitsResume(Left + Ms);
+  MarkCalls;
+  try
+    Result := PumpEmbedderWork(Ms);
+  finally
+    if Left > 0 then
+    begin
+      Now_ := LimitsSuspend(True);
+      if CallsSinceMark then Left := Max(1, Now_ - Ms)
+      else if Now_ < Left then Left := Now_;
+      LimitsResume(Left);
+    end;
+  end;
+end;
+
+procedure EventWait(E: PRTLEvent; Ms: Cardinal);
+var Left: Int64;
+begin
+  Left := LimitsSuspend(True);
+  try
+    WaitForRunEvent(E, Ms);
+  finally
+    LimitsResume(Left);
+  end;
+end;
+
+function WaitForPendingWork(TimeoutMs: Int64; Signal: TWakeSignal; ClockStands: Boolean): Boolean;
+const
+  LONGEST_WAIT_MS = 3600000;
+  LONGEST_TIMEOUT_MS = 1000000000000;   { some 30 years: in nanoseconds it is within an Int64 }
+var Work: TPendingWork; Until_, Left: Int64; Slice: Cardinal; Ms: Double; R: TValue; Woken: Boolean;
+begin
+  Until_ := 0;
+  Woken := False;
+  if TimeoutMs > LONGEST_TIMEOUT_MS then TimeoutMs := LONGEST_TIMEOUT_MS;
+  if TimeoutMs > 0 then Until_ := GetNanoseconds + TimeoutMs * 1000000;
+  try
+    while True do
+    begin
+      { before the looks below: what comes after them sets it again }
+      RTLEventResetEvent(Signal.Event);
+      { each time: a pump below may have started the first fetch or wait there is }
+      FetchAlsoWakes(Signal.Event);
+      SharedAsyncAlsoWakes(Signal.Event);
+      if (Interrupt <> 0) or LimitDeadlinePassed then Exit(AbortInterrupted);
+      if Woken then Exit(True);
+      if not ReadPendingWork(Work) then Exit(False);
+      if not Work.Any or (Work.OutsideMs = 0) or (Work.TimerMs = 0) or (TimeoutMs = 0) then Exit(True);
+      if ClockStands and not Work.HoldsClock and (Work.TimerMs > 0) then
+      begin
+        { nothing but a timer comes by itself, at a time that comes when it is asked for }
+        if (TimeoutMs < 0) or (Work.TimerMs < TimeoutMs) then Ms := Work.TimerMs else Ms := TimeoutMs;
+        Exit(AskTimers('pass', MkNumber(Ms), R));
+      end;
+      { from here on it waits, which a wake that came before ends }
+      if Signal.Take then Exit(True);
+      Ms := LONGEST_WAIT_MS;
+      if TimeoutMs > 0 then
+      begin
+        Left := Until_ - GetNanoseconds;
+        if Left <= 0 then Exit(True);
+        if Left / 1000000 < Ms then Ms := Left / 1000000;
+      end;
+      if (Work.OutsideMs > 0) and (Work.OutsideMs < Ms) then Ms := Work.OutsideMs;
+      if not ClockStands and (Work.TimerMs > 0) and (Work.TimerMs < Ms) then Ms := Work.TimerMs;
+      Slice := Trunc(DCeil(Ms));
+      try
+        if EmbedderWorkPending then
+        begin
+          { its Pump waits for the embedder's own wake, and the engine's other work is looked at between its waits }
+          if Slice > MAX_PUMP_WAIT_MS then Slice := MAX_PUMP_WAIT_MS;
+          if not PumpWait(Slice) then Exit(False);
+        end
+        else EventWait(Signal.Event, Slice);
+      finally
+        { a wake that came meanwhile ends this wait, however the wait ends, and no other }
+        Woken := Signal.Take;
+      end;
+    end;
+  finally
+    FetchAlsoWakes(nil);
+    SharedAsyncAlsoWakes(nil);
+  end;
+end;
+
+function RunTurn: Boolean;
+const
+  { a cleanup may leave the next cell dead: a turn takes a finite number of them }
+  MAX_CLEANUPS = 100;
+var R: TValue; Tasks: Int64; Due: QWord; I: Integer; Fires: Boolean;
+begin
+  Result := False;
+  { what it runs is settled before the first promise callback, whose code may start more: which fetch tasks and timers,
+    and the answers that came from outside, whose promise callbacks run with those that are ready }
+  Tasks := FetchTaskMark;
+  Fires := TimersWaiting;
+  if Fires then
+  begin
+    if not AskTimers('startTurn', VUndefined, R) then Exit;
+    Fires := R = VTrue;
+  end;
+  ClearKeptObjects;
+  if AsyncWaitsPending then PumpAsyncWaits;
+  { ready without one pending: a cancelled request that has ended, to be let go of }
+  if (FetchPending or FetchReady(Due)) and not FetchSettleReady then Exit;
+  if EmbedderWorkPending and not PumpEmbedderWork(0) then Exit;
+  ServeArrivedModules;
+  if not Checkpoint then Exit;
+  while FetchTaskPendingBefore(Tasks) do
+    if not RunFetchTask or not Checkpoint then Exit;
+  for I := 1 to MAX_CLEANUPS do
+  begin
+    if not WeakCleanupPending then Break;
+    ClearKeptObjects;
+    if not RunWeakCleanup or not Checkpoint then Exit;
+  end;
+  while Fires do
+  begin
+    ClearKeptObjects;
+    if not CallTimers('fireDue', VUndefined, R) then Exit;
+    if R <> VTrue then Break;
+    if not Checkpoint then Exit;
+    { an interval counts as started again once the microtasks of its callback have run }
+    if IsObject(TimerRearmed) and (ArrayLen(ObjOf(TimerRearmed)) > 0) and
+      not CallValue(SettleTimersV, VUndefined, nil, 0, R) then Exit;
+  end;
+  Result := True;
 end;
 
 procedure DiscardFailedRunWork(WeakMark, ModuleMark: Int64; Thrown: TValue; const FailText: UnicodeString;
@@ -4856,16 +6695,20 @@ begin
     DiscardEmbedderWork;
   finally
     DiscardJobs;
+    DropWaitingImports;
     DiscardRejections;
     TakeJobErrors;
     JobErrorDropsTimers := False;
-    JobErrorDropsFetchTasks := False;
+    JobErrorDropsHostTasks := False;
     if SameEngine(EventLoopRootedGen) then
     begin
       if IsObject(TimerQueue) then DiscardMapEntries(TimerQueue);
+      if IsObject(TimerOneShots) then ArraySetLength(ObjOf(TimerOneShots), 0);
+      if IsObject(TimerIntervals) then ArraySetLength(ObjOf(TimerIntervals), 0);
       if IsObject(TimerHostTasks) then ArraySetLength(ObjOf(TimerHostTasks), 0);
       if IsObject(TimerRearmed) then ArraySetLength(ObjOf(TimerRearmed), 0);
     end;
+    if AbortKind <> 0 then RestoreAsyncContext;
     DiscardFetches;
     DiscardAsyncWaits;
     DiscardWeakCleanup(WeakMark);
@@ -4873,24 +6716,34 @@ begin
 end;
 
 function RunTestSuites(var Json, Err, Late: UnicodeString): Boolean;
-var A: array[0..0] of TValue; Report, R, Errors: TValue; SavedToHost: Boolean;
+var A: array[0..0] of TValue; Report, R, Errors, ReportPromise, Reason: TValue; SavedToHost: Boolean; Mark: Integer;
 begin
-  ReportJson := ''; ReportErr := ''; ReportDone := False;
+  ReportJson := ''; ReportErr := '';
+  StartRunTimers;
   Late := '';
   SavedToHost := JobErrorsToHost;
   if not GetV(TestApiV, AtomOf('report'), Report) then Exit(False);
-  { report is read again from its root after the done function's allocation (a collection moves it) }
-  PushRoot(Report);
-  PushRoot(NewNativeFunction(Test_Done, 'done', 2));
-  A[0] := RootAt(TempTop - 1);
-  Report := RootAt(TempTop - 2);
-  { restored however the loop ends, an embedder's exception included (Test_Done turns it off) }
+  { the roots pushed here and JobErrorsToHost are restored however the run ends, an embedder's exception included
+    (Test_Done turns JobErrorsToHost off) }
+  Mark := TempTop;
   try
-    Result := CallValue(Report, TestApiV, @A[0], 1, R) and RunEventLoopIn(True);
+    { report is read again from its root after the done function's allocation (a collection moves it) }
+    PushRoot(Report);
+    PushRoot(NewNativeFunction(Test_Done, 'done', 2));
+    A[0] := RootAt(TempTop - 1);
+    Report := RootAt(TempTop - 2);
+    { the report's promise, rooted across the loop }
+    ReportPromise := VUndefined;
+    PushRoot(ReportPromise);
+    Result := CallValue(Report, TestApiV, @A[0], 1, ReportPromise);
+    { read again from its root after the loop (a collection moves it) }
+    TempRoots[TempTop - 1] := ReportPromise;
+    Result := Result and RunEventLoopIn(True);
+    ReportPromise := RootAt(TempTop - 1);
   finally
     JobErrorsToHost := SavedToHost;
+    PopRoots(TempTop - Mark);
   end;
-  PopRoots(2);
   if not Result then
   begin
     { an uncaught error the work the tests left threw after the report: the report stands, and the error fails the
@@ -4915,8 +6768,19 @@ begin
       Late := TakePendingString;
       if Late = '' then Late := 'uncaught exception';
     end;
+    { a timer the tests left that the event loop did not reach (an interval, a chain that spent the budget) ends with
+      them. An abort meanwhile is the caller's to report }
+    if IsCallable(DiscardTimersV) and not CallValue(DiscardTimersV, VUndefined, nil, 0, R) then Pending := VUndefined;
   end;
-  if not ReportDone then Exit(False);
+  if not ReportDone then
+  begin
+    { the report's own work threw before it called done, as an allocation the memory limit refused while it made the
+      report's text does: its promise holds what it threw, the suites' error. Its text is made without running script,
+      from the strings the error already holds, so the spent limit cannot refuse it (#3557) }
+    if IsPromiseValue(ReportPromise) and (PromiseStatus(ReportPromise, Reason) = 2) then
+      Err := ThrownText(Reason);
+    Exit(False);
+  end;
   Json := ReportJson;
   Err := ReportErr;
   Result := ReportErr = '';
@@ -5088,7 +6952,8 @@ begin
   Entries := nil;
   Total := 0;
   DurationNanoseconds := 0;
-  ReportJson := ''; ReportErr := ''; ReportDone := False;
+  ReportJson := ''; ReportErr := '';
+  StartRunTimers;
   BenchEntryCount := 0;
   BenchTotal := 0;
   BenchDuration := 0;
@@ -5124,13 +6989,16 @@ begin
   ReadPolicy := nil;
   MockModules.Free;
   MockModules := nil;
+  MockFiles.Free;
+  MockFiles := nil;
   HoistFile := '';
+  MockSourceName := '';
+  MockImportBase := '';
   HoistSource := '';
   ReportJson := '';
   ReportErr := '';
   ResolveCandidate := '';
-  ImportSpecifiers.Free;
-  ImportSpecifiers := nil;
+  FreeAndNil(ImportSpecifiers);
   ShadowWarned.Free;
   ShadowWarned := nil;
   ManifestWritten := '';
@@ -5144,13 +7012,16 @@ initialization
   RegisterThreadvarCleanup(@GocciaHostAPIThreadvarCleanup);
   { a module load failure records the path its missing module resolved to }
   TakeLoadFailureResolved := @TakeResolveCandidate;
-  ModuleHostTaskHook := @RunModuleFetchTask;
+  ModuleHostTaskHook := @RunModuleFetchWork;
+  ModuleHostWorkMark := @FetchMark;
   { SysUtils fills TrueBoolStrs and FalseBoolStrs on the first BoolToStr(B, True), without a lock: fill them here, on
     the main thread before any engine thread starts, so every later call only reads them }
   BoolToStr(True, True);
   { the YAML and TOML parsers' CheckDataWork polls the run's limits (dataParse): a long parse stops at a spent
     deadline, instruction budget or host abort, one unit per poll }
   DataTreeGuards.CheckWork := @CheckNativeWork;
+  { their passes over the whole text or tree poll the same limits without a charge }
+  DataTreeGuards.CheckLimits := @CheckNativeLimits;
   { RunHostLoop's checkpoint runs the promise rejection events' tasks too (ADR 0282) }
   HostCheckpoint := @Checkpoint;
 finalization

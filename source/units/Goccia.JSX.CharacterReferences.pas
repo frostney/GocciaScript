@@ -21,9 +21,8 @@ function TryDecodeJSXCharacterReference(const AText: string;
 implementation
 
 uses
-  TextSemantics,
-
-  Goccia.NativeLimits;
+  Goccia.NativeLimits,
+  Goccia.TextSemantics;
 
 type
   THTMLNamedCharacterReference = record

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /*
  * Writes source/shared/WindowsManifest.res, the application manifest every
- * program that links FileUtils embeds on Windows (every shipped GocciaScript
+ * program that links Goccia.FileUtils embeds on Windows (every shipped GocciaScript
  * program does). The manifest
  * declares the program long-path aware, so where the system enables long
  * paths (the LongPathsEnabled policy) its file calls take paths of 260

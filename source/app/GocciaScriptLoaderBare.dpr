@@ -20,12 +20,16 @@ uses
   SysUtils,
 
   CLI.Options,
-  CLI.Parser,
   CLI.Units,
-  TextSemantics,
+  Goccia.FileUtils,
+  Goccia.ProcessEncoding,
+  Goccia.TextSemantics,
 
+  Goccia.Capabilities,
+  Goccia.CLI.Arguments,
   Goccia.CLI.FileEngine,
   Goccia.CLI.Options,
+  Goccia.CLI.OptionTraits,
   Goccia.CLI.Stdin,
   Goccia.FileExtensions,
   Goccia.Modules.Resolver,
@@ -95,10 +99,9 @@ type
 procedure TBareWarnings.Warn(const AMessage, ASuggestion: UnicodeString;
   ALine, AColumn: Integer);
 begin
-  WriteLn(ErrOutput, Format('Warning: %s', [UTF8Encode(AMessage)]));
+  WriteLn(ErrOutput, 'Warning: ', AMessage);
   if ASuggestion <> '' then
-    WriteLn(ErrOutput, Format('  Suggestion: %s',
-      [UTF8Encode(ASuggestion)]));
+    WriteLn(ErrOutput, '  Suggestion: ', ASuggestion);
   WriteLn(ErrOutput, Format('  --> %s:%d:%d', [FileName, ALine, AColumn]));
 end;
 
@@ -126,7 +129,7 @@ begin
   WriteLn(AOut, '  --source-name=PATH            Name stdin source as PATH for diagnostics and module resolution');
   WriteLn(AOut, '  --unsafe-function-constructor Enable dynamic Function constructor');
   WriteLn(AOut, '  --unsafe-shadowrealm          Enable the ShadowRealm constructor');
-  WriteLn(AOut, '  --deterministic               Use fixed script-visible time, UTC, and seeded randomness');
+  WriteLn(AOut, '  --deterministic               Use fixed script-visible time, UTC, the en-US locale and seeded randomness');
   WriteLn(AOut, '  --print                       Print the script''s last value (incl. undefined)');
   WriteLn(AOut, '  --timeout=DURATION            Per-file cooperative timeout, its compile included: 500ms, 5s, 2m, or plain milliseconds');
   WriteLn(AOut, '  --max-memory=BYTES            GC heap limit: 64MiB, 1GiB, or plain bytes (RangeError on exceed)');
@@ -244,9 +247,30 @@ begin
       [Name, Copy(AArgument, EqualPos + 1, MaxInt)]);
 end;
 
+{ The command-line argument AIndex (from 0), AArgument as text, a path, less
+  the APrefix it starts with: on Linux and macOS the text of its bytes read as
+  UTF-8 (ADR 0340), elsewhere AArgument, the text a file call takes. When the
+  bytes are not UTF-8, the first such argument's refusal is kept in ARefusal,
+  raised once every argument is read so --help still answers. }
+function HostPathArgument(const AIndex: Integer;
+  const AArgument, APrefix: string; var ARefusal: string): string;
+begin
+  {$IFDEF UNIX}
+  if not ParamHostPath(AIndex + 1, Result) then
+  begin
+    if ARefusal = '' then
+      ARefusal := HostPathNotUTF8Message('', ParamBytes(AIndex + 1));
+    Result := AArgument;
+  end;
+  {$ELSE}
+  Result := AArgument;
+  {$ENDIF}
+  Result := Copy(Result, Length(APrefix) + 1, MaxInt);
+end;
+
 procedure ParseOptions(out AOptions: TBareOptions);
 var
-  Arg: string;
+  Arg, PathRefusal: string;
   Arguments: TCommandLineArguments;
   I: Integer;
 begin
@@ -255,6 +279,7 @@ begin
   AOptions.FileName := STDIN_PATH_MARKER;
   AOptions.ProfileMode := Goccia.CLI.Options.pmAll;
 
+  PathRefusal := '';
   Arguments := GetCommandLineArguments;
   for I := 0 to High(Arguments) do
   begin
@@ -295,8 +320,10 @@ begin
       ParseSourceType(Copy(Arg, Length('--source-type=') + 1, MaxInt),
         AOptions)
     else if StartsStr('--source-name=', Arg) then
-      AOptions.SourceName := Copy(Arg, Length('--source-name=') + 1,
-        MaxInt)
+      { the file stdin stands for, whose directory a relative import resolves
+        against: a path }
+      AOptions.SourceName := HostPathArgument(I, Arg, '--source-name=',
+        PathRefusal)
     else if StartsStr('--timeout=', Arg) then
       ParseTimeout(Copy(Arg, Length('--timeout=') + 1, MaxInt), AOptions)
     else if StartsStr('--max-memory=', Arg) then
@@ -318,19 +345,21 @@ begin
       ParseProfileMode(Copy(Arg, Length('--profile=') + 1, MaxInt),
         AOptions)
     else if StartsStr('--profile-output=', Arg) then
-      AOptions.ProfileOutputPath :=
-        Copy(Arg, Length('--profile-output=') + 1, MaxInt)
+      AOptions.ProfileOutputPath := HostPathArgument(I, Arg,
+        '--profile-output=', PathRefusal)
     else if StartsStr('--', Arg) or
        ((Length(Arg) = 2) and (Arg[1] = '-') and (Arg[2] <> '-')) then
       raise Exception.Create('Unknown option: ' + Arg)
     else if not AOptions.FileNameExplicit then
     begin
-      AOptions.FileName := Arg;
+      AOptions.FileName := HostPathArgument(I, Arg, '', PathRefusal);
       AOptions.FileNameExplicit := True;
     end
     else
       raise Exception.Create('Unexpected argument: ' + Arg);
   end;
+  if PathRefusal <> '' then
+    raise TCLIUsageError.Create(PathRefusal);
 
   if not AOptions.SourceTypeExplicit and
      IsModuleSourceFileName(AOptions.FileName) then
@@ -375,6 +404,9 @@ procedure ConfigureEngine(const AEngine: TGocciaEngine;
   const AOptions: TBareOptions);
 begin
   AEngine.Bare := True;
+  { it loads no module file, so an import is refused for that (ERR_MODULE_LOADING_UNSUPPORTED), not for where the file
+    is }
+  AEngine.Capabilities := TGocciaCapabilities.None.Allow(gcRead);
   AEngine.ExposeTimers := False;
   AEngine.Profile := BareProfile(AOptions);
   case AOptions.SourceType of
@@ -479,7 +511,7 @@ begin
       if RunResult.Ok then
       begin
         if RunResult.HasResult then
-          WriteLn(UTF8Encode(RunResult.ResultText));
+          WriteLn(RunResult.ResultText);
       end
       else
       begin
@@ -505,9 +537,10 @@ end;
 var
   Options: TBareOptions;
   SetupError: UnicodeString;
+  WorkingDirectoryRefusal: string;
   SnapshotEngine: TGocciaEngine;
 begin
-  { the build's prelude snapshot stage (build.pas sets GOCCIA_SNAPSHOT_OUT): the
+  { the build's prelude snapshot stage (scripts/hooks/prelude-snapshot.pas sets GOCCIA_SNAPSHOT_OUT): the
     bare host's preludes compiled once and written for the embedding build }
   if GetEnvironmentVariable('GOCCIA_SNAPSHOT_OUT') <> '' then
   begin
@@ -517,7 +550,7 @@ begin
       SnapshotEngine.Bare := True;
       if not SnapshotEngine.PrepareHost(SetupError) then
       begin
-        WriteLn(ErrOutput, 'Error: ', UTF8Encode(SetupError));
+        WriteLn(ErrOutput, 'Error: ', SetupError);
         Halt(1);
       end;
     except
@@ -536,6 +569,12 @@ begin
     InjectFaultAt('startup');
     {$ENDIF}
     ParseOptions(Options);
+    { as the CLI programs (Goccia.CLI.Application), after --help: a working
+      directory whose name is not UTF-8 has no text, so no path relative to it
+      names the right file (ADR 0340) }
+    WorkingDirectoryRefusal := HostWorkingDirectoryRefusal;
+    if WorkingDirectoryRefusal <> '' then
+      raise TCLIUsageError.Create(WorkingDirectoryRefusal);
     { clig.dev no-argument rule — see Goccia.CLI.Stdin.  Bare has its own
       argument parser, so the shared TGocciaCLIApplication gate does not
       cover it and the same decision is applied here. }

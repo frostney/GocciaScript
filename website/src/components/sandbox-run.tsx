@@ -4,15 +4,15 @@ import { VStack } from "@astryxdesign/core/VStack";
 import { type ReactNode, useState } from "react";
 import { ChoiceRows } from "@/components/choice-rows";
 import { CodePanel } from "@/components/code-panel";
-import { TextLink } from "@/components/page-section";
+import { Prose } from "@/components/page-section";
 import { type PanelHost, RunPanel } from "@/components/run-panel";
-import { formatDownload } from "@/lib/format-memory";
+import { formatBytes } from "@/lib/format-memory";
 import type { RunSample } from "@/lib/run-sample";
 import {
   type CommandOption,
   commandLine,
   LIMITS,
-  LIMITS_LINK,
+  LIMITS_MORE,
   LIMITS_TITLE,
   PROGRAMS,
   sandboxRequest,
@@ -37,7 +37,7 @@ const commandHost = (
         onStarted,
       );
     },
-    download: engine.bytes ? formatDownload(engine.bytes) : undefined,
+    download: engine.bytes ? formatBytes(engine.bytes) : undefined,
   }),
 });
 
@@ -72,7 +72,7 @@ export function LimitControls({
           value={id}
           onChange={setId}
         />
-        <TextLink href={LIMITS_LINK.href}>{LIMITS_LINK.label}</TextLink>
+        <Prose>{LIMITS_MORE}</Prose>
       </VStack>
       <CommandPanel key={id} sample={limit} engine={engine} />
     </>

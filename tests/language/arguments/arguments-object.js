@@ -254,4 +254,27 @@ describe("arguments object", () => {
     expect(() => getCallee()).toThrow(TypeError);
     expect(() => setCallee()).toThrow(TypeError);
   });
+
+  test("Reflect.set of a mapped index changes the parameter", () => {
+    function run(a) {
+      return [Reflect.set(arguments, "0", 11), a];
+    }
+    expect(run(1)).toEqual([true, 11]);
+  });
+
+  test("Reflect.set of an inherited mapped index defines it on the receiver", () => {
+    function run(a) {
+      const child = Object.create(Object.create(arguments));
+      return [Reflect.set(child, "0", 22), child[0], a];
+    }
+    expect(run(1)).toEqual([true, 22, 1]);
+  });
+
+  test("Reflect.set of an inherited mapped index changes the parameter when the arguments object is the receiver", () => {
+    function run(a) {
+      const child = Object.create(Object.create(arguments));
+      return [Reflect.set(child, "0", 33, arguments), a, arguments[0]];
+    }
+    expect(run(1)).toEqual([true, 33, 33]);
+  });
 });

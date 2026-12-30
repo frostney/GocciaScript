@@ -30,8 +30,9 @@ procedure InstallHostHooks;
 procedure InitTest262Engine(CannotBlock: Boolean);
 { the engine InitTest262Engine made, ended: a thread that runs another case after it makes a new one }
 procedure DoneTest262Engine;
-{ --deterministic for the engine InitTest262Engine made: time frozen at the epoch in UTC, and Math.random from the
-  portable seeded stream (Goccia.HostEnvironment), a realm $262.createRealm makes forking its creator's stream }
+{ --deterministic for the engine InitTest262Engine made: time frozen at the epoch in UTC, the default locale en-US, and
+  Math.random from the portable seeded stream (Goccia.HostEnvironment), a realm $262.createRealm makes forking its
+  creator's stream }
 procedure SetTest262Deterministic;
 { one run on the engine InitTest262Engine made: the harness files in order, then TestFile }
 function RunTest262Case(const Harness: array of string; const TestFile: string; Strict, IsModule: Boolean): TGocciaT262Outcome;
@@ -43,9 +44,9 @@ function ReadTest262Source(const Path: string; var Src: UnicodeString): Boolean;
 implementation
 
 uses
-  Classes, SysUtils, Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.VM, Goccia.Eval, Goccia.Promise, Goccia.Atomics, Goccia.Agent,
+  Classes, SysUtils, Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.LazySetup, Goccia.VM, Goccia.Eval, Goccia.Promise, Goccia.Atomics, Goccia.Agent,
   Goccia.Engine, Goccia.TypedArrays, Goccia.Modules, Goccia.Builtins, Goccia.ThreadCleanupRegistry, Goccia.HostEnvironment,
-  TextEncoding, Goccia.EngineFault,
+  Goccia.TextEncoding, Goccia.EngineFault,
   Goccia.ThreadState;
 
 {$I Goccia.Test262Host.inc}
@@ -179,6 +180,7 @@ begin
   end;
   if not MakeScriptClosure(T, Clo) then Exit(False);
   Result := CallValue(Clo, GlobalObj, nil, 0, Res);
+  ReleaseScriptCode(T);
 end;
 
 function Host_GC(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
@@ -240,7 +242,7 @@ var R, Old: Integer; T: PFuncTemplate; Err: UnicodeString; Clo: TValue;
 begin
   if HostHarnessSrc = '' then Exit(ThrowTypeError('createRealm needs the $262.js harness'));
   Old := CurRealm;
-  if not CreateRealm(R) then Exit(False);
+  if not CreateRealmOrForget(R) then Exit(False);
   if T262Randoms <> nil then T262Randoms.Created(Old, R);
   SwitchRealm(R);
   InstallHostHooks;
@@ -254,18 +256,43 @@ end;
 { print(...): the arguments as strings, joined by spaces, a line in PrintText (doneprintHandle.js reports $DONE's
   outcome through it) }
 function Host_Print(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var I: Integer; S: TValue; Line: UnicodeString;
+var I: Integer; S: TValue; Line: UnicodeString; Kept: Int64;
+
+  { before the text is there; the space or the line break after it included }
+  function Keep(Len: Int64): Boolean;
+  begin
+    Result := HeapKeepForHost(SizeOf(WideChar) * (Len + 1));
+    if Result then Inc(Kept, SizeOf(WideChar) * (Len + 1)) else ThrowMemoryLimit;
+  end;
+
 begin
   Line := '';
-  for I := 1 to Argc do
-  begin
-    if not ToStringV(Args[I], S) then Exit(False);
-    if I > 1 then Line := Line + ' ';
-    Line := Line + StrToUnicode(StrOf(S));
+  Kept := 0;
+  Result := False;
+  try
+    if (Argc = 0) and not Keep(0) then Exit;
+    for I := 1 to Argc do
+    begin
+      if not ToStringV(Args[I], S) then Exit;
+      PushRoot(S);   { Keep can collect }
+      if Keep(StrOf(S)^.Len) then
+      begin
+        if I > 1 then Line := Line + ' ';
+        Line := Line + StrToUnicode(StrOf(RootAt(TempTop - 1)));
+        PopRoots(1);
+      end
+      else
+      begin
+        PopRoots(1);
+        Exit;
+      end;
+    end;
+    PrintBuf := PrintBuf + Line + #10;
+    Result := True;
+  finally
+    if not Result then HeapDropForHost(Kept);
   end;
-  PrintBuf := PrintBuf + Line + #10;
   Res := VUndefined;
-  Result := True;
 end;
 
 procedure InitTest262Engine(CannotBlock: Boolean);
@@ -299,6 +326,9 @@ procedure DoneTest262Engine;
 begin
   LimitsDisarm;
   EngineDone;
+  { the profile's, which the thread's next engine does not have }
+  TimeZoneOverride := '';
+  LocaleOverride := '';
   if T262Randoms <> nil then
   begin
     HostRandom := nil;
@@ -333,16 +363,8 @@ begin
   if not ErrorStackProvenance(E, Site) then Site := '';
   if IsObject(E) then
   begin
-    if DataProp(E, AtomConstructor, C) and IsObject(C) then
-    begin
-      { The engine keeps a function's own name outside its shape (read through GetV, no getter involved) }
-      if IsCallable(C) and (ShapeLookup(ObjOf(C)^.Shape, AtomName) < 0) then
-      begin
-        if GetV(C, AtomName, N) and IsString(N) then Name := StrToUnicode(StrOf(N));
-        Pending := VUndefined;
-      end
-      else if DataProp(C, AtomName, N) and IsString(N) then Name := StrToUnicode(StrOf(N));
-    end;
+    if DataProp(E, AtomConstructor, C) and IsObject(C) and DataProp(C, AtomName, N) and IsString(N) then
+      Name := StrToUnicode(StrOf(N));
     if DataProp(E, AtomMessage, M) and IsString(M) then Msg := StrToUnicode(StrOf(M));
   end
   else
@@ -351,6 +373,12 @@ begin
     if ToStringV(E, S) and IsString(S) then Msg := StrToUnicode(StrOf(S));
   end;
   Done(Kind, Name, Msg, '', Site);
+end;
+
+function EntryFailed: Boolean;
+var Reason: TValue;
+begin
+  Result := EntryEvaluationFailed(Reason);
 end;
 
 procedure RunCase(const Harness: array of string; const TestFile: string; Strict, IsModule: Boolean);
@@ -383,7 +411,9 @@ begin
       if Phase = 0 then Thrown(Pending, 'parse');
       Thrown(Pending, 'throw');
     end;
-    if not (RunMicrotasks and RunHostLoop) then Thrown(Pending, 'throw');
+    { a module that threw after it had waited at a top-level await ends the case, whatever still waits }
+    if not (RunMicrotasks and (EntryFailed or RunHostLoop(True, @EntryFailed))) then Thrown(Pending, 'throw');
+    if EntryEvaluationFailed(H) then Thrown(H, 'throw');
     Done('ok', '', '', '');
   end;
   if not ReadTest262Source(TestFile, Src) then Done('harness', '', 'cannot read test', UnicodeString(TestFile));
@@ -393,7 +423,7 @@ begin
     if CompileFailKind = 1 then Done('parse', ParseErrorName, Err, '');
     Done('compile', '', Err, '');
   end;
-  if not (RunScript(T) and RunMicrotasks and RunHostLoop) then Thrown(Pending, 'throw');
+  if not (RunScript(T) and RunMicrotasks and RunHostLoop(True)) then Thrown(Pending, 'throw');
   Done('ok', '', '', '');
 end;
 

@@ -15,8 +15,10 @@ project's static module graph, a script reaches no filesystem, network or
 process unless the host grants it
 ([permissions](docs/permissions.md), [capability audit events](docs/capability-audit.md)),
 and a run can be made deterministic, with a fixed clock and seeded randomness.
-Today the host is a FreePascal application; see
-[Embedding the Engine](docs/embedding.md).
+The host is a FreePascal application
+([Embedding the Engine](docs/embedding.md)), or a program in C or a language that
+calls C, through
+[the shared library](docs/installation.md#the-shared-library).
 
 [![test262 tests passing on main, live from the compatibility dashboard](https://img.shields.io/endpoint?url=https%3A%2F%2Fwww.gocciascript.dev%2Fapi%2Ftest262%2Fbadge)](https://www.gocciascript.dev/compatibility)
 [![CI](https://github.com/frostney/GocciaScript/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/frostney/GocciaScript/actions/workflows/ci.yml)
@@ -49,7 +51,7 @@ Today the host is a FreePascal application; see
   V8 or other runtime to install beside the binary (HTTPS on Linux uses the
   system's OpenSSL). Prebuilt for
   macOS and Linux (x64 and arm64) and Windows (x64 and x86), and embeddable
-  in FreePascal applications.
+  in FreePascal applications and, as a shared library, in other languages.
 - **Modern JavaScript and TypeScript.** ES modules, classes with private
   fields, async/await, Temporal, Intl, TC39 type annotations run directly, and
   a Vitest-compatible test runner. GocciaScript also tracks TC39 proposals,
@@ -78,13 +80,13 @@ environment.
 ## Embed it
 
 Native hosts can embed GocciaScript to run portable JavaScript with
-application-specific globals, [native modules](docs/embedding.md#native-modules), modules it
+application-specific globals, functions and [values it holds](docs/embedding.md#values), [native modules](docs/embedding.md#native-modules), modules it
 [supplies as source or bytecode on first import](docs/embedding.md#provided-modules),
 [compiled code it keeps across runs](docs/embedding.md#module-compile-cache),
-[bytes it shares with a script without a copy](docs/embedding.md#sharing-native-bytes-with-a-script),
-[built-ins it holds before a script runs without setting them up](docs/embedding.md#holding-a-built-in-before-a-script-runs), capabilities,
+[bytes it shares with a script without a copy](docs/raw-values.md#sharing-native-bytes-with-a-script),
+[built-ins it holds before a script runs without setting them up](docs/raw-values.md#holding-a-built-in-before-a-script-runs), capabilities,
 and limits. A host can inspect what a script function closed over, its source and its captured bindings
-([Reading a closure](docs/embedding.md#reading-a-closure)), as input to its own way of running the function elsewhere.
+([Reading a closure](docs/raw-values.md#reading-a-closure)), as input to its own way of running the function elsewhere.
 A host can
 grant or withhold `fetch`'s network access through the `net` capability
 ([Fetch Transport](docs/embedding.md#fetch-transport)), mark sandbox paths
@@ -170,7 +172,7 @@ GocciaRunner agent-workspace/main.js \
 ```
 
 (From a source build, the binary is `./build/GocciaRunner` after
-`./build.pas runner`.)
+`lwpt build runner`.)
 
 The entry file lands at `/main.js` and the copied input at `/task.txt`.
 Nothing the script writes reaches the host unless the host asks for it: an
@@ -265,7 +267,7 @@ The documented method set never reaches the ambient host filesystem. See
 for supported options, return types, error shapes, and method-level deviations.
 An embedder can mark parts of the virtual filesystem read-only; a script's
 writes there fail with `EROFS` (see
-[Embedding — Sandbox filesystem](docs/embedding.md#sandbox-filesystem)).
+[Running Programs over Files in Memory](docs/sandbox-host.md#the-files)).
 
 ## Runtime and toolchain features
 
@@ -371,52 +373,51 @@ for a WASI host, with ICU's data file beside them; see
 Building needs the [FreePascal](https://www.freepascal.org/) compiler (`fpc`)
 3.3.1 from [fpc-toolchain](https://github.com/frostney/fpc-toolchain), build
 `3.3.1-b5` or later: the engine ([docs/engine](docs/engine/README.md)) relies on its
-native thread-local variables and code generator fixes. `build.pas` stops
-with a message on a compiler older than 3.3.1; it cannot tell the builds of
-3.3.1 apart, so an earlier one fails later, while compiling. The FPC 3.2.2 that package managers
-install builds only the code outside `source/engine`.
+native thread-local variables and code generator fixes. The FPC 3.2.2 that
+package managers install builds only the code outside `source/engine`.
+[lwpt](https://github.com/frostney/lwpt) 1.0 or later builds, tests and formats
+the project, and stops with a message on a compiler that is not 3.3.1.
 
 A 32-bit x86 build, such as `i386-win32`, does its `Double` arithmetic in
 SSE2, so it runs only on a Pentium 4, Athlon 64 or later CPU
 ([ADR 0191](docs/adr/0191-fpc-i386-builds-compute-doubles-in-sse2.md)).
 
 CI builds with the build [`toolchain.lock`](toolchain.lock) pins. Install it
-from the checkout's root, and on Linux and macOS `build.pas` compiles with it
+from the checkout's root, then lwpt, which compiles with the `fpc` on the `PATH`
 ([Build System — Prerequisites](docs/build-system.md#prerequisites)). On Linux
 it needs `xz` to unpack, and the build needs GCC and the C library's files to
 link: on Debian and Ubuntu, `apt-get install gcc libc6-dev xz-utils`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock --default
-export PATH="$HOME/.local/share/fpc-toolchains/bin:$PATH"
+curl -fsSL https://raw.githubusercontent.com/frostney/lwpt/main/scripts/install.sh | INSTALL_DIR="$HOME/.local/bin" sh
+export PATH="$HOME/.local/bin:$HOME/.local/share/fpc-toolchains/bin:$PATH"
 ```
 
-`build.pas` starts through `instantfpc`, which these lines put on the `PATH`;
-put the second one in your shell's profile too. With another FPC on the `PATH`,
-leave both `--default` and the second line out.
+Put the last line in your shell's profile too.
 
-On Windows, PowerShell installs it, puts it on the `PATH` of the session and
-builds. The library that the FFI tests load needs `sh` and `gcc`, which MSYS2
-has; without them, `build.pas` says so and leaves it out:
+On Windows, PowerShell installs both, puts them on the `PATH` of the session and
+builds:
 
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.ps1))) -Lock toolchain.lock
 $env:PATH = "$(Resolve-Path $env:LOCALAPPDATA\fpc-toolchains\toolchains\3.3.1\bin\*-win64);$env:PATH"
-$env:INSTANTFPCOPTIONS = "-Fu./source/shared"
-instantfpc build.pas runner testrunner repl
+irm https://raw.githubusercontent.com/frostney/lwpt/main/scripts/install.ps1 | iex
+$env:PATH = "$env:USERPROFILE\bin;$env:PATH"
+lwpt build --mode release runner testrunner repl
 ```
 
 On macOS and Linux:
 
 ```bash
 # Dev build of everything
-./build.pas
+lwpt build
 
 # Production build
-./build.pas --prod
+lwpt build --mode release
 
 # Build the runner only
-./build.pas runner
+lwpt build runner
 ```
 
 See [Build System](docs/build-system.md#build-commands) for build modes,
@@ -427,7 +428,7 @@ targets, clean builds, and troubleshooting. The commands below use
 ### Run a Script
 
 ```bash
-./build.pas runner && ./build/GocciaRunner example.js
+lwpt build runner && ./build/GocciaRunner example.js
 printf "const x = 2 + 2; x;" | ./build/GocciaRunner --print
 ```
 
@@ -456,7 +457,7 @@ checks that the artifact's compile profile matches the engine.
 
 ### Reproduce An Execution
 
-Use one fixed JavaScript-visible clock, UTC time zone, and portable random stream:
+Use one fixed JavaScript-visible clock, UTC time zone, `en-US` default locale, and portable random stream:
 
 ```bash
 ./build/GocciaRunner example.js --deterministic
@@ -468,10 +469,20 @@ For repeatable profile counts across a file or directory, use `--profile-determi
 
 For custom providers, pass a JavaScript module to `--host-environment` or implement the Pascal host interfaces. See [Host Environment](docs/host-environment.md) for both examples and the provider contract.
 
+### Wait Without Waiting
+
+`--virtual-timers` gives a script `setTimeout` and `setInterval` on a virtual clock. A wait of three days takes no real time, and `Date` reads three days later:
+
+```bash
+./build/GocciaRunner example.js --virtual-timers
+```
+
+The config key is `"virtual-timers": true`. Do not use it for a script that waits for a server or another program: its waits are over at once. See [Virtual Timers](docs/virtual-timers.md).
+
 ### Start the REPL
 
 ```bash
-./build.pas repl && ./build/GocciaREPL
+lwpt build repl && ./build/GocciaREPL
 ```
 
 ### Run Tests
@@ -483,7 +494,8 @@ the run with `-P` (or trust the suite once per checkout with
 `./build/GocciaTestRunner --trust tests/` and drop `-P`):
 
 ```bash
-./build.pas testrunner
+lwpt build testrunner
+bash fixtures/ffi/build.sh  # once in a new checkout: the library the FFI tests load
 ./build/GocciaTestRunner -P tests
 ```
 
@@ -502,7 +514,7 @@ See [Testing](docs/testing.md) for test organization and [Build System](docs/bui
 ### Run Benchmarks
 
 ```bash
-./build.pas benchmarkrunner && ./build/GocciaBenchmarkRunner benchmarks
+lwpt build benchmarkrunner && ./build/GocciaBenchmarkRunner benchmarks
 ./build/GocciaBenchmarkRunner benchmarks/fibonacci.js
 ```
 
@@ -575,7 +587,7 @@ complete implementation, default-profile, and compatibility-path detail, see
 
 ## FreePascal and native embedding
 
-An embedder can [pump asynchronous host work](docs/embedding.md#asynchronous-host-work) alongside JavaScript promises and built-in work.
+An embedder can [pump asynchronous host work](docs/raw-values.md#asynchronous-host-work) alongside JavaScript promises and built-in work.
 
 FreePascal builds GocciaScript's native binaries, so the engine needs no other
 runtime underneath, and it is the toolchain for releases and the documented
@@ -595,7 +607,7 @@ flowchart LR
     AST --> Compiler["Bytecode Compiler"] --> VM["VM"] --> Result["Result"]
 ```
 
-Every value is one NaN-boxed 64-bit `TValue`: numbers never allocate, and strings, objects and the other heap things are cells in a generational heap with a moving nursery and a mark-and-sweep old space (`Goccia.Core`). Objects keep their properties in shapes shared through a transition tree, which inline caches key on. The VM interprets the bytecode (`Execute`, with `FastLoop` for the hot instructions); on Linux x86-64 a baseline JIT and an optimizing tier compile hot functions. Hosts drive the engine through `TGocciaEngine` (`Goccia.Embed`), one engine per thread. Releases up to 0.14 also offered a tree-walk interpreter as a second execution mode; GocciaScript 0.15.0 removed it ([ADR 0138](docs/adr/0138-bytecode-is-the-only-way-gocciascript-executes.md)).
+Every value is one NaN-boxed 64-bit `TValue`: numbers never allocate, and strings, objects and the other heap things are cells in a generational heap with a moving nursery and a mark-and-sweep old space (`Goccia.Core`). Objects keep their properties in shapes shared through a transition tree, which inline caches key on. The VM interprets the bytecode (`Execute`, with `FastLoop` for the hot instructions); on Linux x86-64 a baseline JIT and an optimizing tier compile hot functions. Hosts drive the engine through `TGocciaEngine` (`Goccia.Embed`); an engine stays on the thread that made it. Releases up to 0.14 also offered a tree-walk interpreter as a second execution mode; GocciaScript 0.15.0 removed it ([ADR 0138](docs/adr/0138-bytecode-is-the-only-way-gocciascript-executes.md)).
 
 See [Architecture](docs/architecture.md) for the pipeline and layers, [Bytecode VM](docs/bytecode-vm.md) for bytecode execution, [Core patterns](docs/core-patterns.md) for implementation patterns, and [GocciaScript Context](CONTEXT.md) for canonical terminology.
 
@@ -604,7 +616,7 @@ See [Architecture](docs/architecture.md) for the pipeline and layers, [Bytecode 
 - **Explicitness**: Modules, classes, methods, and properties use explicit, descriptive names even at the cost of verbosity. Shortcuts are avoided.
 - **OOP over everything**: Rely on type safety of specialized classes rather than generic data structures.
 - **Define vs Assign**: `Define` creates a new variable binding; `Assign` changes an existing one. These are distinct operations throughout the codebase (see [Core patterns](docs/core-patterns.md#define-vs-assign)).
-- **One engine per thread**: The engine's state (heap, shapes, built-ins, job queue) lives in threadvars, so a thread runs at most one engine and values never cross threads; code outside the engine keeps its state in parameters and objects.
+- **An engine belongs to its thread**: The engine's state (heap, shapes, built-ins, job queue) lives in threadvars, so values never cross threads. A thread can have several engines, and a call on one makes it current; code outside the engine keeps its state in parameters and objects.
 - **Root values across allocations**: The collector moves young cells, so native code keeps the values it needs on the temporary root stack (`PushRoot`, `RootAt`, `PopRoots`) instead of in Pascal locals.
 
 See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.md) for the design rationale.
@@ -637,10 +649,16 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [Garbage Collector](docs/garbage-collector.md) | Generational GC: moving nursery, mark-and-sweep old space, contributor rules, stress tooling |
 | [Adding Built-in Types](docs/adding-built-in-types.md) | Step-by-step guide for adding new built-in types |
 | [Embedding the Engine](docs/embedding.md) | Embedding GocciaScript in FreePascal applications |
+| [Raw Engine Values](docs/raw-values.md) | Pascal code on the engine's own values: rooting, natives, shared bytes, closures |
 | [Heap Snapshots](docs/heap-snapshots.md) | Writing and restoring heaps, the pause checkpoint, codecs, and `--heap-snapshots` test diagnostics |
 | [Module Resolution](docs/module-resolution.md) | Resolution order, opt-in `node_modules` lookup, and the deviations from Node |
 | [Provider Imports](docs/provider-imports.md) | `github:` import-map entries, `goccia.lock.json`, the `.goccia` cache, and verify on load |
 | [Virtual Module Configuration](docs/virtual-modules.md) | CLI, config-file, and embedding reference for host-supplied modules |
+| [Several Engines on One Thread](docs/several-engines.md) | Pascal hosts with more than one engine on a thread: calls between them, limits and what is refused |
+| [Running Programs over Files in Memory](docs/sandbox-host.md) | Pascal hosts that run untrusted or generated programs: the files, quotas, nested runs, limits and outcomes |
+| [Running an Engine in Steps](docs/running-in-steps.md) | Pascal hosts with a loop of their own: calls, pending work and timers in real time |
+| [Modules the Host Supplies Later](docs/late-modules.md) | Pascal hosts whose modules take time to arrive, or have names not known in advance |
+| [Virtual Timers](docs/virtual-timers.md) | `--virtual-timers`: `setTimeout` for a script, what `Date` reads after a wait, and when not to use it |
 | [Host Environment](docs/host-environment.md) | Injecting JavaScript-visible clock, time-zone, and random providers |
 | [Permissions](docs/permissions.md) | The capability model: `read`, `net`, `ffi`, `import`, deny-wins, the module-graph exemption, `PermissionDenied` |
 | [Installing GocciaScript](docs/installation.md) | What the install commands do, which systems the tools run on, installing from an archive, and removing them |
@@ -650,7 +668,7 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [Test Framework API](docs/testing-api.md) | Assertions, mocks, lifecycle hooks, async patterns |
 | [Custom Matchers](docs/testing-custom-matchers.md) | `expect.extend`, its asymmetric form, and the `equals` a matcher is given |
 | [Benchmarks](docs/benchmarks.md) | Benchmark runner, output formats, writing benchmarks |
-| [Code Placement](docs/code-placement.md) | Code layouts and hardware counters: telling a benchmark delta's work from where the linker put the code |
+| [Code Placement](docs/code-placement.md) | Code layouts and hardware counters: telling a benchmark delta's work from where its code and stack sit |
 | [Build System](docs/build-system.md) | Build commands, compiler configuration, CI/CD |
 | [WebAssembly](docs/webassembly.md) | Building the applications as `wasm32-wasip1` modules, and what a WASI host lacks |
 | [Profiling](docs/profiling.md) | Bytecode VM profiling: opcodes, functions, the compile profile, output formats |
@@ -660,7 +678,7 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 
 ## Contributing
 
-**[CONTRIBUTING.md](CONTRIBUTING.md)** is the **contributing guide for all contributors** (humans and AI): workflow, mandatory rules, testing, FreePascal code style, `./format.pas`, editor setup, build/run quick reference, and the documentation index.
+**[CONTRIBUTING.md](CONTRIBUTING.md)** is the **contributing guide for all contributors** (humans and AI): workflow, mandatory rules, testing, FreePascal code style, `lwpt format`, editor setup, build/run quick reference, and the documentation index.
 
 **[AGENTS.md](AGENTS.md)** (and **[CLAUDE.md](CLAUDE.md)**, which imports it with `@AGENTS.md`) is **only for AI assistants**—how to use the repo and defer to CONTRIBUTING. It is not a second contributing guide and should stay short.
 

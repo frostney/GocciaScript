@@ -612,6 +612,76 @@ legacyString: yes
     expect(value.legacyString).toBe("yes");
   });
 
+  // 2^63 - 1, 2^63, 2^64, 2^64 + 5, and around the middle of two doubles: 2^64 + 2048 rounds down to the even one,
+  // 2^64 + 2049 up, and the middle 2^64 + 6144 up to the even one
+  test.each([
+    ["9223372036854775807", 2 ** 63],
+    ["0x7fffffffffffffff", 2 ** 63],
+    ["0o777777777777777777777", 2 ** 63],
+    ["0b" + "1".repeat(63), 2 ** 63],
+    ["9223372036854775808", 2 ** 63],
+    ["0x8000000000000000", 2 ** 63],
+    ["0o1000000000000000000000", 2 ** 63],
+    ["0b1" + "0".repeat(63), 2 ** 63],
+    ["18446744073709551616", 2 ** 64],
+    ["0x10000000000000000", 2 ** 64],
+    ["0o2000000000000000000000", 2 ** 64],
+    ["0b1" + "0".repeat(64), 2 ** 64],
+    ["18446744073709551621", 2 ** 64],
+    ["0x1_0000_0000_0000_0005", 2 ** 64],
+    ["0o2000000000000000000005", 2 ** 64],
+    ["0b1" + "0".repeat(61) + "101", 2 ** 64],
+    ["18446744073709553664", 2 ** 64],
+    ["0x10000000000000800", 2 ** 64],
+    ["18446744073709557760", 2 ** 64 + 8192],
+    ["0x10000000000001800", 2 ** 64 + 8192],
+    ["18446744073709553665", 2 ** 64 + 4096],
+    ["0x10000000000000801", 2 ** 64 + 4096],
+    ["0o2000000000000000004001", 2 ** 64 + 4096],
+    ["0b1" + "0".repeat(52) + "100000000001", 2 ** 64 + 4096],
+  ])("reads an integer of any size as the nearest number: %s", (text, value) => {
+    expect(YAML.parse(`a: ${text}`).a).toBe(value);
+    expect(YAML.parse(`a: +${text}`).a).toBe(value);
+    expect(YAML.parse(`a: -${text}`).a).toBe(-value);
+    expect(YAML.parse(`a: !!int ${text}`).a).toBe(value);
+    expect(YAML.parse(`a: "${text}"`).a).toBe(text);
+  });
+
+  test("reads an integer too large for a number as Infinity", () => {
+    expect(YAML.parse("a: " + "9".repeat(400)).a).toBe(Infinity);
+    expect(YAML.parse("a: -0x" + "f".repeat(400)).a).toBe(-Infinity);
+  });
+
+  test("leading zeros never change an integer", () => {
+    for (const zeros of ["0".repeat(300), "0_".repeat(300)]) {
+      expect(YAML.parse(`a: ${zeros}7`).a).toBe(7);
+      expect(YAML.parse(`a: 0x${zeros}f`).a).toBe(15);
+      expect(YAML.parse(`a: 0o${zeros}7`).a).toBe(7);
+      expect(YAML.parse(`a: 0b${zeros}1`).a).toBe(1);
+    }
+  });
+
+  test("minus zero is the integer 0, however long it is", () => {
+    for (const zero of ["0", "0x0", "0o0", "0b0"]) {
+      expect(YAML.parse(`a: -${zero}`).a).toBe(0);
+      expect(YAML.parse(`a: -${zero}${"0".repeat(300)}`).a).toBe(0);
+      expect(YAML.parse(`a: !!int -${zero}${"_0".repeat(300)}`).a).toBe(0);
+    }
+  });
+
+  test("reads the special floats with separators in them", () => {
+    // separators are dropped before .inf and .nan are looked for, as for every other float
+    const value = YAML.parse("a: ._inf\nb: -._inf\nc: .n_an\nd: +.I_NF\ne: _.inf\nf: _-.inf\ng: _.nan\nh: _x\n");
+    expect(value.a).toBe(Infinity);
+    expect(value.b).toBe(-Infinity);
+    expect(Number.isNaN(value.c)).toBe(true);
+    expect(value.d).toBe(Infinity);
+    expect(value.e).toBe(Infinity);
+    expect(value.f).toBe(-Infinity);
+    expect(Number.isNaN(value.g)).toBe(true);
+    expect(value.h).toBe("_x");
+  });
+
   test("leaves invalid implicit numeric scalars as strings", () => {
     const value = YAML.parse(`
 doubleUnderscore: 1__2
@@ -1098,5 +1168,119 @@ database:
     }
     expect(caught instanceof SyntaxError).toBe(true);
     expect(caught.message).toContain('"\uFFFF\uFFFE"');
+  });
+
+  test("parses long scalars and comments spanning multiple limit polls", () => {
+    const body = "x".repeat(10000);
+    const comment = "#" + "c".repeat(10000);
+    const parsed = YAML.parse(
+      `${comment}\nplain: ${body}\ndouble: "${body}"\nsingle: '${body}'\nblock: |\n  ${body}\n`,
+    );
+    expect(parsed.plain).toBe(body);
+    expect(parsed.double).toBe(body);
+    expect(parsed.single).toBe(body);
+    expect(parsed.block).toBe(body + "\n");
+  });
+
+  test("rejects a control character past multiple limit polls", () => {
+    expect(() => YAML.parse(" ".repeat(10000) + "\x01")).toThrow(SyntaxError);
+  });
+
+  describe("the text of collection keys", () => {
+    // the error names the start of the key that went past the bound
+    const expectTooLong = (source, line, column) => {
+      let caught;
+      try {
+        YAML.parse(source);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught instanceof SyntaxError).toBe(true);
+      expect(caught.message).toBe(
+        `Line ${line}, column ${column}: The text of the collection keys is too long.`,
+      );
+    };
+    // each level holds the one below twice
+    const aliases = (levels) =>
+      "a0: &a0 [x, x]\n" +
+      Array.from({ length: levels }, (_, i) => `a${i + 1}: &a${i + 1} [*a${i}, *a${i}]\n`).join("");
+    const manyKeys = (tag) =>
+      aliases(10) + "keys:\n" + Array.from({ length: 2000 }, (_, i) => `- ? ${tag}[*a10, ${i}]\n`).join("");
+
+    test("doubles with each key inside a key", () => {
+      expect(Object.keys(YAML.parse("? ? ? 1"))).toEqual(['{"{\\"1\\": null}": null}']);
+      expect(Object.keys(YAML.parse("? ".repeat(16) + "1"))[0].length).toBe(65655);
+    });
+
+    test.each([
+      [19, 3],
+      [60, 85],
+      [250, 463],
+    ])("is refused past the bound with %i keys inside each other", (depth, column) => {
+      expectTooLong("? ".repeat(depth) + "1", 1, column);
+    });
+
+    test.each(["*a40", "{b: *a40}", "!t {b: *a40}"])("is refused past the bound in the key %s", (key) => {
+      expectTooLong(aliases(40) + `? ${key}\n: 1\n`, 42, 3);
+    });
+
+    test("counts twice, once for the check for equal keys", () => {
+      expect(Object.keys(YAML.parse(aliases(15) + "? *a15\n: 1\n"))[16].length).toBe(458748);
+      expectTooLong(aliases(16) + "? *a16\n: 1\n", 18, 3);
+    });
+
+    test("counts the tags, which only the check for equal keys reads", () => {
+      const tagged = aliases(12).replace("[x, x]", `[!${"t".repeat(1000)} x, x]`);
+
+      expectTooLong(tagged + "? *a12\n: 1\n", 14, 3);
+    });
+
+    test.each([
+      ["sequences", "[*a, ", "]"],
+      ["mappings", "{a: *a, b: ", "}"],
+    ])("counts once in a key made of many %s", (_, open, close) => {
+      const source = (depth) =>
+        aliases(14) + `a: &a [*a13, *a13, *a13, *a13, *a13]\n? ${open.repeat(depth)}1${close.repeat(depth)}\n: 1\n`;
+      // the fastest of a few refusals, each round timing both depths
+      const fastest = [Infinity, Infinity];
+      for (const _round of Array.from({ length: 5 })) {
+        for (const [i, text] of [source(1), source(200)].entries()) {
+          const start = performance.now();
+          expectTooLong(text, 17, 3);
+          fastest[i] = Math.min(fastest[i], performance.now() - start);
+        }
+      }
+      // both build text up to the bound; text counted only where it is
+      // complete made the deep key build it again at each of its levels
+      expect(fastest[1] / fastest[0]).toBeLessThan(15);
+    });
+
+    test.each([
+      ["", 68],
+      ["!t ", 71],
+    ])("is bounded for all keys of a stream together, with the tag %j", (tag, line) => {
+      expectTooLong(manyKeys(tag), line, 5);
+    });
+
+    test("is bounded in a long stream too", () => {
+      const comment = "# " + "x".repeat(2000000) + "\n";
+
+      expectTooLong(comment + aliases(20) + "? *a20\n: 1\n", 23, 3);
+    });
+
+    test("does not count scalar keys, whose tags can be long too", () => {
+      const lines = Array.from({ length: 1000 }, (_, i) => `!e!t k${i}: 1\n`);
+      const source = `%TAG !e! tag:example.com,2000:${"p".repeat(2000)}\n---\n${lines.join("")}`;
+
+      expect(Object.keys(YAML.parse(source)).length).toBe(1000);
+    });
+
+    test("of a long key written out stays below the bound", () => {
+      const items = Array.from({ length: 100000 }, (_, i) => (i % 2 === 0 ? "~" : "'\"\\'"));
+      const long = YAML.parse("? [" + items.join(",") + "]\n: 1\n");
+      expect(Object.keys(long)[0]).toBe(
+        "[" + items.map((item) => (item === "~" ? "null" : '"\\"\\\\"')).join(", ") + "]",
+      );
+    });
   });
 });

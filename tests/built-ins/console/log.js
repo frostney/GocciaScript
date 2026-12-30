@@ -1,3 +1,5 @@
+import { watchedValues } from "./helpers/watched-values.js";
+
 test("console.log exists and returns undefined", () => {
   expect(typeof console.log).toBe("function");
   expect(console.log("test")).toBeUndefined();
@@ -61,4 +63,31 @@ test("console.log handles typed arrays, buffers, and DataView", () => {
   expect(console.log(new SharedArrayBuffer(4))).toBeUndefined();
   expect(console.log(new DataView(buf, 1, 2))).toBeUndefined();
   expect(console.log(detachedView)).toBeUndefined();
+});
+
+test("console.log runs no getter, setter or Proxy trap of what it prints (#2834)", () => {
+  const { values, ran } = watchedValues();
+  console.log(...values);
+  expect(ran).toEqual([]);
+});
+
+test("console.log prints a web interface's prototype, whose getters refuse it, without raising", () => {
+  // each getter throws for a receiver that is not an instance (#2834)
+  const prototypes = [URL.prototype, URLSearchParams.prototype, DOMException.prototype, Blob.prototype, File.prototype,
+    Response.prototype, TextEncoder.prototype, TextDecoder.prototype];
+  for (const p of prototypes) {
+    expect(console.log(p)).toBeUndefined();
+    expect(console.log({ inner: p }, [p])).toBeUndefined();
+  }
+});
+
+test("console.log prints a Date, a RegExp, a boxed primitive, holes and cycles without raising", () => {
+  // the printed text is pinned by scripts/test-cli.ts, which reads the process output
+  const o = { a: 1 };
+  o.self = o;
+  const a = [1];
+  a[10] = 2;
+  a.push(a);
+  expect(console.log(new Date(0), new Date(NaN), /x/g, Object(1), Object("ab"), Object(true), Object(1n),
+    Object(Symbol("s")), [1, , 3], a, { "a b": 1 }, o)).toBeUndefined();
 });

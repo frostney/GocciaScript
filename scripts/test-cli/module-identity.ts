@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { BUNDLER, RUNNER, TESTRUNNER } from "./binaries";
 import { clean, mkdtemp } from "./tmpdir";
@@ -90,6 +90,45 @@ export function verifyModuleIdentity() {
     assert.ok(unicodeCaseOutput.includes("non-ASCII case aliases match: true\n"), unicodeCaseOutput);
     assert.equal(unicodeCaseOutput.match(/^non-ASCII case evaluated$/gm)?.length, 1, unicodeCaseOutput);
 
+    // A hard link is a second name of one file, and no real path joins the two. The loader takes two names for one
+    // record only when they differ in ASCII case alone and the host says they are one file (#3016): a case-only
+    // hard link on a case-sensitive volume shares the record, while a hard link of another name, or one whose
+    // names differ in non-ASCII case, loads a record of its own. A volume that refuses hard links skips the check.
+    write("real/hard.mjs", ['console.log("hard link evaluated");', "export const identity = {};"]);
+    write("real/\u00d6l.mjs", ['console.log("non-ASCII hard link evaluated");', "export const identity = {};"]);
+    let hardLinked = false;
+    try {
+      linkSync(join(real, "hard.mjs"), join(real, "other-name.mjs"));
+      hardLinked = true;
+    } catch {
+      // hard links unavailable here
+    }
+    if (hardLinked) {
+      // Each spelling is linked only where the volume does not already take it for the other.
+      const caseSensitive = !existsSync(join(real, "HARD.mjs"));
+      const accentFolded = existsSync(join(real, "\u00f6l.mjs"));
+      if (caseSensitive) linkSync(join(real, "hard.mjs"), join(real, "HARD.mjs"));
+      if (!accentFolded) linkSync(join(real, "\u00d6l.mjs"), join(real, "\u00f6l.mjs"));
+      write("hard-links.mjs", [
+        'import * as lower from "./real/hard.mjs";',
+        'import * as upper from "./real/HARD.mjs";',
+        'import * as other from "./real/other-name.mjs";',
+        'import * as accented from "./real/\u00d6l.mjs";',
+        'import * as accentedLower from "./real/\u00f6l.mjs";',
+        'console.log("hard link case aliases match:", upper === lower);',
+        'console.log("hard link of another name matches:", other === lower);',
+        'console.log("non-ASCII case hard links match:", accented === accentedLower);',
+      ]);
+      const hardOutput = run(RUNNER, "hard-links.mjs");
+      assert.ok(hardOutput.includes("hard link case aliases match: true\n"), hardOutput);
+      assert.ok(hardOutput.includes("hard link of another name matches: false\n"), hardOutput);
+      assert.equal(hardOutput.match(/^hard link evaluated$/gm)?.length, 2, hardOutput);
+      // Where the volume folds the accented letter the two spellings are one name of one file; where it does not they
+      // are two hard links, which the loader's ASCII-only case judgement keeps apart.
+      assert.ok(hardOutput.includes(`non-ASCII case hard links match: ${accentFolded}\n`), hardOutput);
+      assert.equal(hardOutput.match(/^non-ASCII hard link evaluated$/gm)?.length, accentFolded ? 1 : 2, hardOutput);
+    }
+
     // import.meta names the real file, whichever spelling loaded the module first, and resolves from its directory.
     write("real/meta.mjs", [
       "export const url = import.meta.url;",
@@ -111,6 +150,149 @@ export function verifyModuleIdentity() {
     assert.equal(sameRecord, "true", linkFirst);
     assert.match(metaUrl, /^file:\/\/.*\/real\/meta\.mjs$/, linkFirst);
     assert.equal(metaResolved, metaUrl.replace(/meta\.mjs$/, "sibling.mjs"), linkFirst);
+
+    // A vi.mock specifier resolves from the test file's real path, as its imports do, so the mock applies whichever
+    // name the file is run under (#3766). An error of the factory still shows the name the run was given.
+    write("real/mocked.mjs", ["export const v = 1;"]);
+    write("real/importer.mjs", ['export { v as w } from "./mocked.mjs";']);
+    const mockTest = (path: string, mocked: string, importer: string, expected: number, ...calls: string[]) =>
+      write(path, [
+        'import { vi } from "vitest";',
+        `import { v } from "${mocked}";`,
+        `import { w } from "${importer}";`,
+        ...calls,
+        `test("mock", () => { expect([v, w]).toEqual([${expected}, ${expected}]); });`,
+      ]);
+    mockTest("real/mock.test.js", "./mocked.mjs", "./importer.mjs", 2, 'vi.mock("./mocked.mjs", () => ({ v: 2 }));');
+    for (const name of ["real", "linked"]) run(TESTRUNNER, "-P", "--no-progress", `${name}/mock.test.js`);
+    // the mocked module is matched by its file, whichever name the call and the importers use, and the last call wins
+    mockTest("mock-by-link.test.js", "./real/mocked.mjs", "./real/importer.mjs", 2,
+      'vi.mock("./linked/mocked.mjs", () => ({ v: 2 }));');
+    mockTest("mock-of-link.test.js", "./linked/mocked.mjs", "./real/importer.mjs", 2,
+      'vi.mock("./linked/mocked.mjs", () => ({ v: 3 }));', 'vi.mock("./real/mocked.mjs", () => ({ v: 2 }));');
+    mockTest("unmock-by-link.test.js", "./linked/mocked.mjs", "./real/importer.mjs", 1,
+      'vi.mock("./real/mocked.mjs", () => ({ v: 2 }));', 'vi.unmock("./linked/mocked.mjs");');
+    for (const name of ["mock-by-link", "mock-of-link", "unmock-by-link"])
+      run(TESTRUNNER, "-P", "--no-progress", `${name}.test.js`);
+    // every name reaches one record, whose factory runs once
+    write("mock-once.test.js", [
+      'import { vi } from "vitest";',
+      'import * as direct from "./real/mocked.mjs";',
+      'import * as linked from "./linked/mocked.mjs";',
+      'vi.mock("./linked/mocked.mjs", () => ({ v: (globalThis.factoryRuns = (globalThis.factoryRuns ?? 0) + 1) }));',
+      'test("mock", async () => {',
+      "  expect(direct === linked && direct === (await import(\"./linked/mocked.mjs\"))).toBe(true);",
+      "  expect([direct.v, globalThis.factoryRuns]).toEqual([1, 1]);",
+      "});",
+    ]);
+    run(TESTRUNNER, "-P", "--no-progress", "mock-once.test.js");
+    // A specifier in vi.mock and vi.unmock resolves as it does in an import: by a package, an import map, an alias of a
+    // name or of a prefix (#3789). A mock is there to replace a file, so none warns that it shadows one (#3714).
+    write("mocked-map.json", ['{"imports":{"mapped":"./linked/mocked.mjs"}}']);
+    mkdirSync(join(project, "node_modules", "mock-package"));
+    write("node_modules/mock-package/package.json", ['{"type":"module","exports":"./index.js"}']);
+    write("node_modules/mock-package/index.js", ["export const v = 1;"]);
+    write("package-importer.mjs", ['export { v as w } from "mock-package";']);
+    const named: [string, string, string, string, string[]][] = [
+      ["package", "mock-package", "./node_modules/mock-package/index.js", "./package-importer.mjs",
+        ["--allow-import=node_modules"]],
+      ["map", "mapped", "./real/mocked.mjs", "./real/importer.mjs", ["--import-map=mocked-map.json"]],
+      ["alias", "named", "./real/mocked.mjs", "./real/importer.mjs", ["--alias", "named=./real/mocked.mjs"]],
+      ["prefix", "@/mocked.mjs", "./real/mocked.mjs", "./real/importer.mjs", ["--alias", "@/=./linked/"]],
+    ];
+    for (const [name, specifier, file, importer, options] of named) {
+      const mocks = (path: string, mock: string, value: number) => `vi.mock("${path}", () => ({ v: ${value} }));${mock}`;
+      mockTest(`mock-${name}.test.js`, specifier, importer, 2, mocks(specifier, "", 2));
+      mockTest(`mock-${name}-file.test.js`, specifier, importer, 2, mocks(file, mocks(specifier, "", 2), 3));
+      mockTest(`unmock-${name}.test.js`, specifier, importer, 1, mocks(file, `vi.unmock("${specifier}");`, 2));
+      mockTest(`unmock-${name}-file.test.js`, specifier, importer, 1, mocks(specifier, `vi.unmock("${file}");`, 2));
+      const output = run(TESTRUNNER, "-P", "--no-progress", ...options, `mock-${name}.test.js`,
+        `mock-${name}-file.test.js`, `unmock-${name}.test.js`, `unmock-${name}-file.test.js`);
+      assert.ok(!output.includes("shadows module"), output);
+    }
+    // a mock that names nothing fails only an import of it, and is still told apart as a nested call; a load error names
+    // a module as its import does, never as only a mock does nor, for a virtual module at a file's address, by its path
+    write("mock-unresolved.test.js", [
+      'import { vi } from "vitest";',
+      'import { v } from "./real/mocked.mjs";',
+      ...["no-such-package", "./no-such-file.mjs"].map((path) => `vi.mock("${path}", () => ({ v: 2 }));`),
+      'vi.unmock("named");',
+      'test("mock", async () => {',
+      '  vi.mock("./no-such-nested.mjs", () => ({ v: 2 }));',
+      "  expect(v).toBe(1);",
+      '  await expect(import("./no-such-file.mjs")).rejects.toThrow(\'Module not found: "./no-such-file.mjs"\');',
+      '  await expect(import("./real/data.json", { with: { type: "json" } })).rejects.toThrow(\'"./real/data.json"\');',
+      '  await expect(import("no-such-package")).rejects.toThrow(\'bare module specifier "no-such-package"\');',
+      '  await expect(import("./real/invalid.json", { with: { type: "json" } })).rejects.toThrow(\'"./real/invalid.json"\');',
+      "});",
+    ]);
+    write("real/invalid.json", ["{"]);
+    const unresolved = run(TESTRUNNER, "-P", "--no-progress", "--alias", "named=./real/invalid.json",
+      "--module", "./real/data.json=not JSON", "mock-unresolved.test.js");
+    assert.ok(unresolved.includes('A vi.mock("./no-such-nested.mjs") call'), unresolved);
+    // a factory's import() and import.meta resolve from the test file's real path, for a module at any address (#3790)
+    // whether a file of the same name is beside the mocked module or not
+    for (const path of ["real/beside.mjs", "real/inner/beside.mjs"])
+      write(path, ["export const beside = import.meta.url;"]);
+    for (const path of ["real/only.mjs", "real/inner/factory.mjs"]) write(path, ["export {};"]);
+    const factories: [string, string][] = [["virtual", "virtual:factory"], ["file", "./inner/factory.mjs"]];
+    for (const [name, specifier] of factories) {
+      write(`real/mock-factory-${name}.test.js`, [
+        'import { vi } from "vitest";',
+        `import { load, only, resolved, url } from "${specifier}";`,
+        `vi.mock("${specifier}", () => ({ load: () => import("./beside.mjs"), only: () => import("./only.mjs"),`,
+        '  resolved: import.meta.resolve("./beside.mjs"), url: import.meta.url }));',
+        'test("mock", async () => {',
+        "  expect([(await load()).beside, url]).toEqual([resolved, import.meta.url]);",
+        '  expect(resolved).toBe(import.meta.resolve("./beside.mjs"));',
+        '  expect(await only()).toBe(await import("./only.mjs"));',
+        "});",
+      ]);
+      for (const directory of ["real", "linked"])
+        run(TESTRUNNER, "-P", "--no-progress", "--module", "virtual:factory=export {};",
+          `${directory}/mock-factory-${name}.test.js`);
+    }
+    // two files whose names differ only in case are two modules, where the volume keeps such names apart
+    write("real/twin.mjs", ["export const v = 1;"]);
+    if (!existsSync(join(real, "TWIN.mjs"))) {
+      write("real/TWIN.mjs", ["export const v = 1;"]);
+      for (const mocked of ["./real/twin.mjs", "./linked/twin.mjs"]) {
+        write("mock-twin.test.js", [
+          'import { vi } from "vitest";',
+          'import { v as lower } from "./real/twin.mjs";',
+          'import { v as upper } from "./real/TWIN.mjs";',
+          'import { v as upperLinked } from "./linked/TWIN.mjs";',
+          `vi.mock("${mocked}", () => ({ v: 2 }));`,
+          'test("mock", () => { expect([lower, upper, upperLinked]).toEqual([2, 1, 1]); });',
+        ]);
+        run(TESTRUNNER, "-P", "--no-progress", "mock-twin.test.js");
+      }
+    }
+    // a hard link whose name differs only in case shares the record, and so the mock
+    if (hardLinked) {
+      mockTest("mock-hard.test.js", "./real/hard.mjs", "./hard-importer.mjs", 2,
+        'vi.mock("./real/hard.mjs", () => ({ v: 3 }));', 'vi.mock("./linked/HARD.mjs", () => ({ v: 2 }));');
+      write("hard-importer.mjs", ['export { v as w } from "./real/HARD.mjs";']);
+      write("unmock-hard.test.js", [
+        'import { vi } from "vitest";',
+        'import * as hard from "./real/hard.mjs";',
+        'vi.mock("./real/hard.mjs", () => ({ v: 2 }));',
+        'vi.unmock("./real/HARD.mjs");',
+        'test("mock", () => { expect(Object.keys(hard)).toEqual(["identity"]); });',
+      ]);
+      for (const name of ["mock-hard", "unmock-hard"]) run(TESTRUNNER, "-P", "--no-progress", `${name}.test.js`);
+    }
+    write("real/mock-throws.test.js", [
+      'import { vi } from "vitest";',
+      'import { v } from "./mocked.mjs";',
+      'vi.mock("./mocked.mjs", () => ({ v: (() => { throw new Error("factory"); })() }));',
+      'test("mock", () => { expect(v).toBe(2); });',
+    ]);
+    const mockThrows = spawnSync([resolve(TESTRUNNER), "-P", "--no-progress", "linked/mock-throws.test.js"],
+      { cwd: project, stdout: "pipe", stderr: "pipe" });
+    const mockThrowsOutput = `${mockThrows.stdout}${mockThrows.stderr}`.replaceAll("\r\n", "\n");
+    assert.equal(mockThrows.exitCode, 1, mockThrowsOutput);
+    assert.match(mockThrowsOutput, /^ {2}--> linked[\\/]mock-throws\.test\.js:3:\d+$/m, mockThrowsOutput);
 
     if (process.platform !== "win32") {
       write("real/relative.mjs", [
@@ -141,9 +323,17 @@ export function verifyModuleIdentity() {
       symlinkSync(join(project, "fb", "lib.mjs"), join(project, "fa", "lib.mjs"));
       write("lib-main.mjs", ['import "./fa/lib.mjs";']);
       write("virtual-lib-main.mjs", ['import "./fa/vlib.mjs";']);
-      const libOutput = run(RUNNER, "lib-main.mjs", "--unsafe-shadowrealm");
+      const libOutput = run(RUNNER, "lib-main.mjs", "--unsafe-shadowrealm", "--allow-read=.");
       assert.ok(libOutput.includes("lib imports: real directory | real directory | real directory\n"), libOutput);
       assert.match(libOutput, /^lib meta: file:\/\/\S*\/fb\/lib\.mjs file:\/\/\S*\/fb\/sib\.mjs$/m, libOutput);
+
+      // So does a symlinked test file's vi.mock: it mocks the module beside the real file.
+      mockTest("fb/mock.test.js", "./sib-mock.mjs", "./sib-importer.mjs", 2,
+        'vi.mock("./sib-mock.mjs", () => ({ v: 2 }));');
+      for (const dir of ["fa", "fb"]) write(`${dir}/sib-mock.mjs`, ["export const v = 1;"]);
+      write("fb/sib-importer.mjs", ['export { v as w } from "./sib-mock.mjs";']);
+      symlinkSync(join(project, "fb", "mock.test.js"), join(project, "fa", "mock.test.js"));
+      run(TESTRUNNER, "-P", "--no-progress", "--allow-read=.", "fa/mock.test.js");
 
       // Stack traces and diagnostics name a module reached through a symlink by its real file, as import.meta does
       // and as Node does, whichever spelling loaded it first; the entry keeps the name it was run under.
@@ -376,6 +566,47 @@ export function verifyModuleIdentity() {
       "--module", `${snapshotPath}=export const read = () => 'overlay';`,
     );
     assert.match(snapshotOutput, /Heap snapshots: observations=1 objects=1 passed=1 refused=0 failed=0/);
+  } finally {
+    clean(tmp);
+  }
+}
+
+// A rewritten module is loaded again (ADR 0139), and every later import of the file, a new importer's included, gets
+// the newest record and not one it replaced, now that records are found through tables (#3016).
+export function verifyReloadedModuleRecord() {
+  console.log("A rewritten module's newest record is the one later imports find...");
+  const tmp = mkdtemp("goccia-module-reload-");
+  try {
+    writeFileSync(join(tmp, "reload.js"), [
+      'import fs from "fs";',
+      "// a rewrite is seen when the file is newer than the loaded one: wait for the clock to move on",
+      "const later = () => {",
+      "  const until = Date.now() + 20;",
+      "  for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: Date.now() > until }) }) });",
+      "};",
+      'fs.writeFileSync("/m.js", "export const v = 1;");',
+      'const first = await import("/m.js");',
+      "later();",
+      'fs.writeFileSync("/m.js", "export const v = 2;");',
+      'const second = await import("/m.js");',
+      'const third = await import("/m.js");',
+      'fs.writeFileSync("/user.js", \'import { v } from "./m.js";\\nexport const seen = v;\');',
+      'const user = await import("/user.js");',
+      "later();",
+      'fs.writeFileSync("/m.js", "export const v = 3;");',
+      'const fourth = await import("/m.js");',
+      'const fifth = await import("/m.js");',
+      'console.log("values:", [first.v, second.v, third.v, user.seen, fourth.v, fifth.v].join(" "));',
+      'console.log("records:", first !== second, second === third, fourth !== second, fourth === fifth);',
+    ].join("\n") + "\n");
+    const proc = spawnSync(
+      [resolve(RUNNER), "--copy", `${tmp}=/`, "--entry=/reload.js", "--source-type=module"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const output = `${proc.stdout}${proc.stderr}`.replaceAll("\r\n", "\n");
+    assert.equal(proc.exitCode, 0, output);
+    assert.ok(output.includes("values: 1 2 2 2 3 3\n"), output);
+    assert.ok(output.includes("records: true true true true\n"), output);
   } finally {
     clean(tmp);
   }

@@ -46,6 +46,9 @@ type
 
   TGocciaSyntaxError = class(TGocciaError);
   TGocciaLexerError = class(TGocciaSyntaxError);
+  // A feature that is off, refused where warning recovery would skip it: no
+  // error of the grammar of the code around it.
+  TGocciaUnsupportedFeatureError = class(TGocciaSyntaxError);
   TGocciaRuntimeError = class(TGocciaError);
   TGocciaTypeError = class(TGocciaRuntimeError);
   TGocciaReferenceError = class(TGocciaRuntimeError);
@@ -53,7 +56,8 @@ type
 function ErrorDisplayName(const AError: TGocciaError): string;
 
 { Formats a detailed error message with source context and caret pointer.
-  Can be used for any error source — TGocciaError, TGocciaThrowValue, etc. }
+  Can be used for any error source — TGocciaError, TGocciaThrowValue, etc.
+  Without an AFileName the message is the error's name and text (and suggestion). }
 function FormatErrorWithSourceContext(
   const ADisplayName, AMessage, AFileName: string;
   const ALine, AColumn: Integer;
@@ -65,10 +69,9 @@ function FormatErrorWithSourceContext(
 implementation
 
 uses
-  StringBuffer,
-  TextSemantics,
-
-  Goccia.Terminal.Colors;
+  Goccia.StringBuffer,
+  Goccia.Terminal.Colors,
+  Goccia.TextSemantics;
 
 const
   CONTEXT_LINES_BEFORE = 2;
@@ -177,6 +180,10 @@ begin
     Buffer.Append(Colorize('Suggestion: ' + ASuggestion, ANSI_YELLOW, AUseColor));
     Buffer.Append(sLineBreak);
   end;
+
+  // An error without a place of its own is its header alone.
+  if AFileName = '' then
+    Exit(Buffer.ToString);
 
   // Location: --> file:line:column
   Buffer.Append('  ');

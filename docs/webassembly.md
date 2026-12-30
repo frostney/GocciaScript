@@ -9,7 +9,7 @@ To use the modules or the npm package, start with the
 
 - **Two modules** — `GocciaRunner` and `GocciaTestRunner` build as `wasm32-wasip1` modules that import only WASI preview 1 and use native WebAssembly exceptions (`exnref` / `try_table`); `HostPlatform.inc` names what a WASI host lacks
 - **Bounded recursion** — the host's call stack is all native code has; each deep recursion has a limit measured on its own, and recursions combined can still overflow it
-- **Files the host offers** — a program from stdin needs no preopened directory; `fetch` reaches the network through a device file, and Intl reads the locale data of the ICU4C linked in from a data file; where a host offers neither, `fetch` fails without connecting and Intl has no locale data
+- **Files the host offers** — a program from stdin needs no preopened directory; `fetch` reaches the network through a device file, a sandbox run gets functions of the host's program through another, and Intl reads the locale data of the ICU4C linked in from a data file; where a host offers neither, `fetch` fails without connecting and Intl has no locale data
 - **Tested in CI** — the `wasm` job's three runners run every test file on the module against `tests/wasm-known-failures.txt`
 - **Runs in the playground** — a visitor can run a vendored version's modules in their browser instead of on the server
 - **An npm package** — `packages/gocciascript` wraps the runner's module for Node, Bun and browsers, and shares its WASI host with the playground
@@ -19,39 +19,35 @@ To use the modules or the npm package, start with the
 `GocciaRunner` and `GocciaTestRunner` build for WebAssembly as `wasm32-wasip1` modules, which import only WASI
 preview 1 (`wasi_snapshot_preview1`), and CI runs them under Node's `node:wasi`
 ([ADR 0235](adr/0235-applications-build-for-webassembly-with-freepascal.md)). Install the target's units with the
-toolchain (`install.sh --lock toolchain.lock --targets wasm32-wasip1`), then:
-
-```bash
-FPC_TARGET_CPU=wasm32 FPC_TARGET_OS=wasip1 ./build.pas runner testrunner
-```
-
-The modules replace `build/GocciaRunner` and `build/GocciaTestRunner`, so build without the variables again before
-running them natively. The host preopens the directories a run reads or writes, and needs none for a program from stdin
-([Files the host preopens](#files-the-host-preopens)). CI and the releases build them with ICU linked in ([ICU](#icu)):
+toolchain (`install.sh --lock toolchain.lock --targets wasm32-wasip1`), build the [ICU](#icu) they link once, then
+the modules:
 
 ```bash
 bash scripts/build-wasm-icu.sh build/wasm-icu
-GOCCIA_WASM_ICU=build/wasm-icu FPC_TARGET_CPU=wasm32 FPC_TARGET_OS=wasip1 ./build.pas runner testrunner
+lwpt build runner-wasm testrunner-wasm
 ```
 
-`build.pas` links them with `wasm-ld` ([ADR 0244](adr/0244-webassembly-modules-link-with-wasm-ld.md)) and compiles
+The modules go to `build/wasm32-wasip1/`, beside the native programs. The host preopens the directories a run reads or writes, and needs none for a program from stdin
+([Files the host preopens](#files-the-host-preopens)).
+
+The build links them with `wasm-ld` ([ADR 0244](adr/0244-webassembly-modules-link-with-wasm-ld.md)) and compiles
 them with native WebAssembly exceptions (`-CTwasmexceptions`, standardized `exnref` / `try_table`,
-[ADR 0255](adr/0255-webassembly-modules-use-native-webassembly-exceptions.md)): for `FPC_TARGET_OS=wasip1` it passes
+[ADR 0255](adr/0255-webassembly-modules-use-native-webassembly-exceptions.md)): their entries in `lwpt.toml` pass
 `-Xe` and `-CTwasmexceptions`. `fpc-toolchain` ships `wasm-ld` in its `cross/bin`, matching `exnref`
 RTL/package units selected by `fpc.cfg` while keeping wasi-sdk 34's `noeh` C++ libraries so `-fno-exceptions` ICU4C
 links unchanged, and selective `goto` lowering that keeps `br_table` jump tables in labeled procedures such as the VM
 dispatch loops ([ADR 0257](adr/0257-webassembly-builds-use-fpc-toolchain-3-3-1-14-br-table-dispatch.md)). `wasm-ld`
-leaves out the functions, data and imports nothing references, and `--prod`'s `-Xs` strips
-the name section; a development build keeps it, so a trap names its functions, but carries no DWARF, since `wasm-ld`
-cannot read the symbols FreePascal writes for it. `wasm-ld` puts the 8 MB stack at the bottom of linear memory, below
+leaves out the functions, data and imports nothing references. The module carries no DWARF, since `wasm-ld` cannot read
+the symbols FreePascal writes for it, and no name section, since `--compress-relocations` needs a stripped module, so a
+trap names its functions by number only. `wasm-ld` puts the 8 MB stack at the bottom of linear memory, below
 the static data, so a stack that overflows traps instead of overwriting that data.
 
-Production builds (`--prod`) also pass `--compress-relocations` and `-O2` to `wasm-ld`, and run Binaryen's
+The entries pass `--compress-relocations` and `-O2` to `wasm-ld`. Release builds (`--mode release`) also run Binaryen's
 `wasm-opt -O3 --one-caller-inline-max-function-size=100 --strip-target-features` when `wasm-opt` is available
 ([ADR 0256](adr/0256-optimize-production-webassembly-modules-with-binaryen-wasm-opt.md)). Install the pinned Binaryen
 release locally with `bash scripts/install-binaryen.sh build/binaryen` and put `build/binaryen/bin` on `PATH` (or set
 `GOCCIA_WASM_OPT=/path/to/wasm-opt`; `GOCCIA_WASM_OPT=0` skips `wasm-opt` and `GOCCIA_WASM_OPT=1` requires it, as CI
-does). `wasm-ld` keeps the `target_features` custom section when `wasm-opt` will run so Binaryen auto-detects the
+does). `wasm-ld` keeps the `target_features` custom section so that Binaryen auto-detects the
 exact WebAssembly feature set emitted by FPC and ICU4C, then `--strip-target-features` removes it from the final
 module.
 
@@ -73,14 +69,15 @@ The module runs without threads, sockets or FFI:
 
 - Files run one at a time on the main thread.
 - `--timeout` is checked from the instruction counter, which then counts every instruction, after each collection, and
-  from the native loops that poll for an interrupt, such as the regular expression matcher and BigInt arithmetic. A
-  run with a timeout or `--max-instructions` takes a copy of the interpreter's fast loop that counts
+  from the native loops that poll for an interrupt, such as the regular expression matcher and BigInt arithmetic, or
+  look at the limits without charging instructions, such as the writing of a decoded text. A run with a timeout or
+  `--max-instructions` takes a copy of the interpreter's fast loop that counts
   ([ADR 0309](adr/0309-counted-runs-take-a-fast-loop-on-hosts-without-threads.md)): 1.07 times as long across AWFY
   as a run without a limit, and 1.29 times on a loop that does nothing.
 - `fetch` goes through the host's fetch device when it offers one ([Fetch through the host](#fetch-through-the-host)),
   and fails without connecting otherwise; provider imports always do. `Atomics.wait` and `Atomics.waitAsync` can only time out,
-  asleep until their timeout or the run's deadline, as no other agent runs; `$262.agent.start` and a nested sandbox
-  run (`runScript`, the shell's `goccia`) are refused.
+  asleep until their timeout or the run's deadline, as no other agent runs; `$262.agent.start` is refused.
+  A nested sandbox run (`runScript`, the shell's `goccia`) works as elsewhere, on the module's one thread.
 - Intl has locale data only when the module links ICU and its host offers ICU's data ([ICU](#icu)); FFI refuses, and
   an OS error carries no code.
 - The host's call stack is all the native recursion has. A recursion through built-ins ends in a `RangeError`
@@ -109,20 +106,24 @@ wasmedge --dir "/app:$PWD" GocciaRunner.wasm /app/app.js     # the same, under W
 FreePascal's runtime takes the first preopened directory as the current one, which relative paths start from. When the
 host preopens none, there is no current directory, and relative paths start from `/`.
 
-A directory preopened under a relative name gets an absolute one as the program starts (`WASIPreopens`): `.` is
+A directory preopened under a relative name gets an absolute one as the program starts (`Goccia.WASIPreopens`): `.` is
 `/host/cwd` in error messages and `import.meta.url`, `../lib` is `/host/lib`, and `../..` is `/`. `app` is `/app`, and
 beside `.` also `/host/cwd/app`; WasmEdge drops the leading `/` of a name, so the command above hands the module a
 directory named `app`. The runtime itself keeps the relative name, under which no expanded path is absolute; the module
 loader then read an imported data file as JavaScript
-([#3282](https://github.com/frostney/GocciaScript/issues/3282)). `WASIPreopens` writes the runtime's own tables, as it
+([#3282](https://github.com/frostney/GocciaScript/issues/3282)). `Goccia.WASIPreopens` writes the runtime's own tables, as it
 offers no call for this, so a new toolchain can break it; the `wasm` job checks it.
+
+On Windows a host can name a directory with its drive, as Wasmtime's `--dir C:\p` does. Such a name is absolute: the
+files are `C:/p/app.js` in paths and `file:///C:/p/app.js` in `import.meta.url`. The runtime's file name functions know
+no drives, so `SysUtils.ExtractFileDir` answers `C:` for `C:/app.js`; `Goccia.FileUtils` has its own for WASI, which answers `C:/`.
 
 With no current directory, `SysUtils.GetCurrentDir` leaves an I/O error pending in the runtime, which silently drops
 the output written after it until a checked write raises it as `EInOutError: Invalid drive specified`
 ([#3280](https://github.com/frostney/GocciaScript/issues/3280)). Code the applications run therefore asks
-`HostCurrentDirectory` (`FileUtils`) for the current directory, never `GetCurrentDir`. The runtime also finds nothing at
+`HostCurrentDirectory` (`Goccia.FileUtils`) for the current directory, never `GetCurrentDir`. The runtime also finds nothing at
 a preopened directory's own name, only below it. Code that may be handed that directory therefore calls
-`HostDirectoryExists` and `ForceHostDirectories` (`FileUtils`), not `DirectoryExists` and `ForceDirectories`
+`HostDirectoryExists` and `ForceHostDirectories` (`Goccia.FileUtils`), not `DirectoryExists` and `ForceDirectories`
 ([#3289](https://github.com/frostney/GocciaScript/issues/3289)).
 
 ## Fetch through the host
@@ -203,21 +204,47 @@ page's own allowed hosts only. A browser cannot do all that the server's client 
 `scripts/lib/fetch-device-codec.mjs`, the browser's runner included
 ([Running in the browser](../website/README.md#running-in-the-browser)).
 
+## Functions of the host
+
+A host gives a script functions of its own, and reads its completion value, through a second file in `/.goccia`, `host`
+([ADR 0422](adr/0422-a-program-gives-a-script-functions-through-a-device-file.md)). `GocciaRunner` opens it in
+[sandbox mode](build-system.md#gocciarunner-sandbox-mode), for the run that its command line names, and not for what
+that run starts itself.
+
+The file stays open for the run and takes one request after another. What is written is the request, the first read
+after it performs it, and the answer ends where a read gives nothing. Both are UTF-16 text, low byte first:
+
+| Request | Meaning | Answer |
+| --- | --- | --- |
+| `h` | What does the script get? | `v` when the host wants the completion value, then `<string><string>` for each function: its module, empty for a global, and its name. A function's number is its place in the list |
+| `c<n>:<ms>:<most>:<value>` | Call function `n` with an array of arguments. `ms` is the time the run has left (0: no limit), `most` the largest copy the answer may be | `r<value>` it returned, `x<value>` it threw, `p<id>:` it returned a promise, `l` it did not answer in time |
+| `w<ms>:` | Wait at most `ms` for a promise to settle | `r<id>:<value>` or `x<id>:<value>` for one that did |
+| `v<value>` | The completion value | none |
+| `!<string>` | A function the script cannot have, and why. The run ends | none |
+
+`source/engine/Goccia.ValueCopy.pas` lists the forms of `<value>` and `<string>`, and what each value counts beside its
+characters: a copy is no larger than the script's memory limit, which a few characters for each of a million objects
+would get around. `source/app/Goccia.CLI.HostDevice.pas`
+is the engine's side, and `host-device.ts`, `host-functions.ts` and `value-copy.ts` in `packages/gocciascript/src` are the
+package's.
+
+A host performs a call while the module waits in a read. The package's worker blocks on Node. In a browser it suspends
+the module with [JavaScript Promise Integration](https://github.com/WebAssembly/js-promise-integration), for runs with
+functions only.
+
 ## ICU
 
-The modules link ICU4C 79.1 when `build.pas` gets `GOCCIA_WASM_ICU`, the directory `scripts/build-wasm-icu.sh` builds
-ICU into, and read ICU's data from a file their host offers
-([ADR 0245](adr/0245-webassembly-modules-link-icu.md)). CI builds every module that way, and the releases and the
-nightly ship them so.
+The modules link ICU4C 79.1 from `build/wasm-icu`, where `scripts/build-wasm-icu.sh build/wasm-icu` puts it, and read ICU's data from a file their host offers
+([ADR 0245](adr/0245-webassembly-modules-link-icu.md)). The releases and the nightly ship them so.
 
 - **Building ICU** — `scripts/build-wasm-icu.sh <directory>` downloads ICU's sources, its data's sources and wasi-sdk 34,
   each pinned by SHA-256, and builds ICU with wasi-sdk's clang: fpc-toolchain ships `wasm-ld` and wasi-sdk's sysroot
   but no C compiler. It needs a C++ compiler, `make` and `python3` on the host, and does nothing when the directory
   already holds a build of the same script, filter and table. CI caches the directory by their hash.
-- **Linking** — `GOCCIA_WASM_ICU` makes `build.pas` define `GOCCIA_STATIC_ICU` and add the directory's `lib/` to the
-  library path, in a unit directory of its own (`-icu`). `ICU.pas` then links ICU's libraries, the C++ runtime and
+- **Linking** — the entries define `GOCCIA_STATIC_ICU` and add `build/wasm-icu/lib` to the library path. `Goccia.ICU.pas`
+  then links ICU's libraries, the C++ runtime and
   `wasilibc`, which puts C's `malloc` on FreePascal's heap and runs ICU's constructors.
-- **Resolving functions** — a module loads no shared library, so `ICU.pas` looks each function up by name in
+- **Resolving functions** — a module loads no shared library, so `Goccia.ICU.pas` looks each function up by name in
   `scripts/wasm-icu/icu-symbols.c`, a table compiled with ICU's headers, which give every entry its versioned name and
   real signature. `node scripts/generate-wasm-icu-symbols.js` writes it from the names the sources resolve, and
   `--check`, which the `wasm` job runs, fails when it is out of date.
@@ -235,23 +262,22 @@ nightly ship them so.
 
 ## What the host lacks
 
-`source/shared/HostPlatform.inc`, which `Shared.inc` and the engine's `Goccia.Checks.inc` both include, names what a
+`source/shared/HostPlatform.inc`, which `Goccia.inc` and the engine's `Goccia.Checks.inc` both include, names what a
 WASI preview 1 host lacks. Code that works around what a host lacks branches on these symbols; a call of a WASI API
 branches on `WASI`.
 
 | Symbol | The host has no | So |
 | --- | --- | --- |
-| `GOCCIA_NO_SOCKETS` | socket API | a network request goes to the host's fetch device, or fails before it connects without one; URL and host checks still run |
+| `GOCCIA_NO_SOCKETS` | socket API | a network request goes to the host's fetch device, or fails before it connects without one; URL and host checks still run. lwpt's HTTP client has a define of its own for this, `HTTPCLIENT_NO_SOCKETS`, which the WebAssembly entries in `lwpt.toml` pass |
 | `GOCCIA_NO_DYNAMIC_LIBRARIES` | shared libraries | FFI libraries are not found; ICU is there only when linked in (`GOCCIA_STATIC_ICU`, [ICU](#icu)) |
-| `GOCCIA_NO_THREADS` | threads (only `wasm32-wasip1threads` has them) | `ThreadLaunch` runs a thread's work on the caller's thread; the deadline is polled from the instruction counter |
-| `GOCCIA_NO_LIBM` | C math library | `FdLibm`, a port of fdlibm 5.3, computes `Math`'s functions, and `Goccia.NumberRemainder` `%` |
+| `GOCCIA_NO_THREADS` | threads (only `wasm32-wasip1threads` has them) | `Goccia.ThreadLaunch` runs a thread's work on the caller's thread; the deadline is polled from the instruction counter |
 | `GOCCIA_HIDDEN_CALL_STACK` | call stack in linear memory | the native stack guard counts nested calls (`NATIVE_DEPTH_MAX` in `Goccia.Core`) instead of reading addresses |
 
-The clocks read WASI's `clock_time_get` to the nanosecond (`TimingUtils`).
+The clocks read WASI's `clock_time_get` to the nanosecond (`Goccia.TimingUtils`).
 
 ## Performance and footprint
 
-On `darwin/arm64` under `Node.js v24.18.0` WASI, the shipped ICU-linked `--prod` `GocciaRunner` module built with
+On `darwin/arm64` under `Node.js v24.18.0` WASI, the shipped ICU-linked release `GocciaRunner` module built with
 `fpc-toolchain` `3.3.1+14`, `-CTwasmexceptions`, and Binaryen `wasm-opt` measures:
 
 - **Size:** 12.02 MB raw, 3.24 MB gzip-9, 2.29 MB brotli-11 (`GocciaTestRunner`: 11.98 MB raw, 2.27 MB brotli-11).
@@ -267,10 +293,10 @@ Full per-workload figures and methodology live in
 
 ## Publishing
 
-The `wasm` job of `ci.yml` uploads the two `--prod` modules, ICU's data file and ICU's license as the
+The `wasm` job of `ci.yml` uploads the two release modules, ICU's data file and ICU's license as the
 `gocciascript-wasm32-wasip1` artifact, and the tagged release and the nightly publish them as
 `gocciascript-<label>-wasm32-wasip1.tar.gz`, with `GocciaRunner.wasm`, `GocciaTestRunner.wasm`, `icu/icudt79l.dat`
-and `ICU-LICENSE.txt` beside the `tests/`, `fixtures/`, `benchmarks/` and `examples/` every archive carries
+and `ICU-LICENSE.txt` beside the licences (`LICENSE`, `THIRD-PARTY-LICENSES.txt`) and the `tests/`, `fixtures/`, `benchmarks/` and `examples/` every archive carries
 (`.github/scripts/package-release-archive.sh`).
 
 ## The playground
@@ -285,6 +311,7 @@ whose module does not start; a visitor who ticked Run in browser sees that error
 
 ## The npm package
 
+<!-- search: npm install, use from JavaScript, Node.js, Bun or a browser -->
 `packages/gocciascript` is the source of the npm package `gocciascript`
 ([ADR 0319](adr/0319-one-npm-package-runs-the-engine-as-webassembly.md)). Its
 [README](../packages/gocciascript/README.md), which npm shows, describes the interface, and the website's
@@ -297,9 +324,10 @@ whose module does not start; a visitor who ticked Run in browser sees that error
   [sandbox mode](build-system.md#gocciarunner-sandbox-mode)'s command line and its JSON diff into the result, and
   `src/runner.ts` keeps the workers, which later runs use again. The compiled module is shared; an instance, its memory
   and its files never are.
-- **On Node** the worker asks the thread that started it for ICU's data and for each request of a script, and blocks
-  until the answer is there. `scripts/lib/fetch-device-perform.mjs` makes the requests, as it does for
-  `scripts/run-wasi.js --fetch-device`. **In a browser** the worker does both itself.
+- **On Node** the worker asks the thread that started it for ICU's data, each request of a script and each call of a
+  [function](#functions-of-the-host), and blocks until the answer is there. `scripts/lib/fetch-device-perform.mjs` makes the requests, as it does for
+  `scripts/run-wasi.js --fetch-device`. **In a browser** the worker loads the data and makes the
+  requests itself, and the page calls its functions.
 - **The website** runs that page's scripts with the package's own code: `src/browser-runner.ts` takes the addresses of
   the module and of the locale data, which `browser.ts` has inside the package and the website serves itself.
 - **`browser.ts`, `node.ts`, `just-bash.ts`, `eve.ts` and `cli.ts`** are the entry points. The last one runs the module
@@ -353,25 +381,27 @@ file name, this repository and the environment `npm`.
 default, none with `--no-dir`) at the same path inside it, or under the name in `--dir <path>::<name>`:
 
 ```bash
-node scripts/run-wasi.js build/GocciaTestRunner -P tests/built-ins/Math
+node scripts/run-wasi.js build/wasm32-wasip1/GocciaTestRunner -P tests/built-ins/Math
 ```
 
-`scripts/run-wasm-test-suite.js build/GocciaTestRunner --icu-data build/wasm-icu` runs every test file in a module
+`scripts/run-wasm-test-suite.js build/wasm32-wasip1/GocciaTestRunner --icu-data build/wasm-icu` runs every test file in a module
 instance of its own and compares the outcome with `tests/wasm-known-failures.txt`, which names each file that fails on
 WebAssembly, with ICU linked in and its data offered, and why.
 It fails on a file the list does not name, and on a listed file that passes, whose entry then goes; a listed file
 that traps or faults counts as listed only when its reason names the host stack. `scripts/check-wasm-modules.js`
-checks that both modules import only WASI, that `--timeout` ends a script that never stops and one stuck in BigInt
-arithmetic, that `--max-instructions` counts the same in the fast loop as outside it, that a directory run in one
+checks that both modules import only WASI, that `--timeout` ends a script that never stops, one stuck in BigInt
+arithmetic and one in a pass of a `TextDecoder` that charges no instructions (under `run-wasi.js --clock-step`, a clock
+that moves only when it is read), that `--max-instructions` counts the same in the fast loop as outside it, that a directory run in one
 instance fails a file that times out alone, and that programs from stdin run, and fail, as elsewhere when the host
 preopens no directory (`run-wasi.js --no-dir`) or only `/.goccia`. It also checks that a script's imports, data files
-included, load from a directory preopened under a relative name, and that `--copy`, `--copy-rw`, `--config`, a config's
-`log` file and a snapshot work with the preopened directory itself. With `--icu-data` it checks that `GocciaRunner`
+included, load from a directory preopened under a relative name or one with a drive, and that `--copy`, `--copy-rw`, `--config`, a config's
+`log` file and a snapshot work with the preopened directory itself, that a sandbox run starts nested runs, and that a
+later `import()` loads a module again after every save, also within one second. With `--icu-data` it checks that `GocciaRunner`
 formats with ICU's data when its host offers the file and without locale data when it does not.
 It also runs `scripts/check-wasm-fetch.js`, which runs `fetch` through the device against a local server (a response,
 a compressed one, a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private
-address and a name only `private` allows), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds
-ICU, or restores it from its cache, builds the modules with `--prod` and runs both scripts under Node 24 (`>=24.15.0`); on a pull
+address, a name only `private` allows, and `.invalid` and `localhost` names), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds
+ICU, or restores it from its cache, builds the modules with `--mode release` and runs both scripts under Node 24 (`>=24.15.0`); on a pull
 request it also
 runs the playground's browser runner on them ([Running in the browser](../website/README.md#running-in-the-browser)).
 

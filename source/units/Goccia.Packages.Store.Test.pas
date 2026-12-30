@@ -10,11 +10,13 @@ uses
   Classes,
   SysUtils,
 
-  FileUtils,
-  HTTPTypes,
-  SHA256,
+  Goccia.FileUtils,
+  HTTPClient.Types,
+  Goccia.SHA256,
   TestingPascalLibrary,
-  TextEncoding,
+  TestingPascalLibrary.FileSystem,
+  Goccia.TextEncoding,
+  Goccia.TimingUtils,
 
   Goccia.Packages.Address,
   Goccia.Packages.Store,
@@ -66,8 +68,7 @@ type
   TCapturingHTTPTransport = class(TGocciaHTTPProviderTransport)
   private
     FLast: TCapturingRequest;
-    function GetAllowedHosts: string;
-    function GetPolicy: THTTPRequestPolicy;
+    function GetOptions: THTTPRequestOptions;
     function GetSent: Boolean;
     function GetTimeout: Integer;
   protected
@@ -76,8 +77,7 @@ type
       TGocciaProviderRequest; override;
   public
     destructor Destroy; override;
-    property AllowedHosts: string read GetAllowedHosts;
-    property Policy: THTTPRequestPolicy read GetPolicy;
+    property Options: THTTPRequestOptions read GetOptions;
     property Sent: Boolean read GetSent;
     property Timeout: Integer read GetTimeout;
   end;
@@ -118,6 +118,7 @@ type
     procedure TestRefusesWhatWindowsRefusesWithoutLongPaths;
     procedure TestTransportPinsHostAndRefusesPrivateRanges;
     procedure TestTransportRefusesOtherURLs;
+    procedure TestNoPinnedHostAllowsNone;
     procedure TestTransportWaitsNoLongerThanTheRunDeadline;
     {$IFDEF UNIX}
     procedure TestRefusesSymlinkedCacheDirectory;
@@ -205,14 +206,9 @@ begin
   inherited Destroy;
 end;
 
-function TCapturingHTTPTransport.GetAllowedHosts: string;
+function TCapturingHTTPTransport.GetOptions: THTTPRequestOptions;
 begin
-  Result := FLast.AllowedHosts.CommaText;
-end;
-
-function TCapturingHTTPTransport.GetPolicy: THTTPRequestPolicy;
-begin
-  Result := FLast.Policy;
+  Result := FLast.Options;
 end;
 
 { read after Get returned, when the worker has finished }
@@ -306,6 +302,8 @@ begin
     TestTransportPinsHostAndRefusesPrivateRanges);
   Test('The HTTP transport refuses URLs on another host or scheme',
     TestTransportRefusesOtherURLs);
+  Test('A request without a pinned host reaches no host',
+    TestNoPinnedHostAllowsNone);
   Test('The HTTP transport waits no longer than the run deadline',
     TestTransportWaitsNoLongerThanTheRunDeadline);
   {$IFDEF UNIX}
@@ -937,20 +935,24 @@ begin
     Transport.Get('https://raw.githubusercontent.com/o/r/' + COMMIT + '/x.ts',
       GITHUB_RAW_HOST, PROVIDER_MAX_ARTIFACT_BYTES);
     Expect<Boolean>(Transport.Sent).ToBe(True);
-    Expect<string>(Transport.AllowedHosts).ToBe(GITHUB_RAW_HOST);
+    Expect<Integer>(Length(Transport.Options.Destination.AllowedHosts))
+      .ToBe(1);
+    Expect<string>(Transport.Options.Destination.AllowedHosts[0])
+      .ToBe(GITHUB_RAW_HOST);
     Expect<Integer>(Transport.Timeout)
       .ToBe(PROVIDER_REQUEST_TIMEOUT_MILLISECONDS);
-    Expect<Boolean>(Transport.Policy.DenyPrivateRanges).ToBe(True);
-    Expect<Integer>(Transport.Policy.MaxResponseBytes)
+    Expect<Boolean>(Transport.Options.Destination.PrivateAddressPolicy =
+      papDeny).ToBe(True);
+    Expect<Int64>(Transport.Options.MaxResponseBodyBytes)
       .ToBe(PROVIDER_MAX_ARTIFACT_BYTES);
     { Every hop is judged: another host, or the pinned host on another
       port (a downgrade to http), is refused. }
-    Expect<Boolean>(Assigned(Transport.Policy.HostCheck)).ToBe(True);
-    Expect<Boolean>(Transport.Policy.HostCheck(GITHUB_RAW_HOST, 443, '',
+    Expect<Boolean>(Assigned(Transport.Options.HostCheck)).ToBe(True);
+    Expect<Boolean>(Transport.Options.HostCheck(GITHUB_RAW_HOST, 443, '',
       Reason)).ToBe(True);
-    Expect<Boolean>(Transport.Policy.HostCheck('evil.example', 443, '',
+    Expect<Boolean>(Transport.Options.HostCheck('evil.example', 443, '',
       Reason)).ToBe(False);
-    Expect<Boolean>(Transport.Policy.HostCheck(GITHUB_RAW_HOST, 80, '',
+    Expect<Boolean>(Transport.Options.HostCheck(GITHUB_RAW_HOST, 80, '',
       Reason)).ToBe(False);
   finally
     Transport.Free;
@@ -969,16 +971,16 @@ begin
     .ToBe(PROVIDER_REQUEST_TIMEOUT_MILLISECONDS);
   Expect<Boolean>(Sent).ToBe(True);
   { A deadline sooner than the bound is the request's timeout. }
-  Timeout := RequestTimeout(GetTickCount64 + 250, Sent);
+  Timeout := RequestTimeout(GetTickMilliseconds + 250, Sent);
   Expect<Boolean>(Sent).ToBe(True);
   Expect<Boolean>((Timeout > 0) and (Timeout <= 250)).ToBe(True);
   { A later one leaves the bound in force. }
-  Expect<Integer>(RequestTimeout(GetTickCount64 +
+  Expect<Integer>(RequestTimeout(GetTickMilliseconds +
     PROVIDER_REQUEST_TIMEOUT_MILLISECONDS * 2, Sent))
     .ToBe(PROVIDER_REQUEST_TIMEOUT_MILLISECONDS);
   { Once it has passed, no request starts: a package's later files are not
     fetched for a run that has ended. }
-  RequestTimeout(GetTickCount64, Sent);
+  RequestTimeout(GetTickMilliseconds, Sent);
   Expect<Boolean>(Sent).ToBe(False);
   RequestTimeout(1, Sent);
   Expect<Boolean>(Sent).ToBe(False);
@@ -1024,6 +1026,22 @@ begin
   Expect<Boolean>(Refused('https://raw.githubusercontent.com:8443/x.ts'))
     .ToBe(True);
   Expect<Boolean>(Refused('not a url')).ToBe(True);
+end;
+
+{ The client reads an empty list of hosts as every host. }
+procedure TPackageStoreTests.TestNoPinnedHostAllowsNone;
+var
+  Request: TGocciaProviderRequest;
+begin
+  Request := TGocciaProviderRequest.Create('https://127.0.0.1/', '', 1000, 1);
+  try
+    Request.Perform;
+    Expect<Boolean>(Request.Failed).ToBe(True);
+    Expect<string>(Request.ErrorMessage)
+      .ToBe('fetch host not allowed: 127.0.0.1');
+  finally
+    Request.Release;
+  end;
 end;
 
 {$IFDEF UNIX}

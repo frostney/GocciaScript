@@ -49,6 +49,7 @@ var
   ErrorText: UnicodeString;
 begin
   Engine := TGocciaEngine.Create;
+  Engine.ProjectRoot := ADir;
   try
     Check(Engine.PrepareHost(ErrorText), 'host setup failed: ' + ErrorText);
     Engine.SourceKind := gskScript;

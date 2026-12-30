@@ -37,11 +37,12 @@ implementation
 uses
   Goccia.RegExp.&Program, Goccia.RegExp.Compiler, Goccia.RegExp.Engine, Goccia.Regex, Goccia.Instructions,
   Goccia.Snapshot, Goccia.ThreadCleanupRegistry, Goccia.Error.Messages, Goccia.EngineFault, Goccia.NativeLimits,
-  Goccia.ThreadState;
+  Goccia.ThreadState, Goccia.StringHash;
 
 {$I Goccia.RegExpPrelude.inc}
 
 type
+  PExceptClass = ^ExceptClass;
   PCompiled = ^TCompiled;
   TCompiled = record
     { first: the last major collection that found a RegExp using it (Goccia.Core's ScanCell sets it, okRegExp) }
@@ -96,9 +97,9 @@ begin
   end;
 end;
 
-{ the compiled pattern (cached), or False with the SyntaxError's message in Msg }
+{ the compiled pattern (cached), or False with the SyntaxError's message in Msg and the exception's class in Refusal^ }
 function TryCompile(const Pattern, Flags: UnicodeString; var C: PCompiled; var Msg: UnicodeString;
-  Step: TRegExpCompileStep = nil): Boolean;
+  Step: TRegExpCompileStep = nil; Refusal: PExceptClass = nil): Boolean;
 var Key: UnicodeString; Entry: PCompiled; Prog: TRegExpProgram; TextBytes: Int64;
 begin
   TextBytes := (Int64(Length(Flags)) + Length(Pattern)) * SizeOf(WideChar);
@@ -121,9 +122,12 @@ begin
       on E: EHeapExternalMemoryLimit do raise;
       { the step's stop is not the pattern's error }
       on E: ECompileStopped do raise;
+      on E: ENativeWorkStopped do raise;
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        { a limit is told apart by its kind (Goccia.RegExp.Compiler), not its message }
+        if Refusal <> nil then Refusal^ := ExceptClass(E.ClassType);
         Msg := 'Invalid regular expression: /' + Pattern + '/' + Flags + ': ' + UnicodeString(E.Message);
         Exit(False);
       end;
@@ -154,13 +158,16 @@ begin
   end;
 end;
 
+{ a pattern compiled while a script runs: the run's limits looked at as it goes, charging no instruction units, as for
+  any built-in that reads a whole string }
 function GetCompiled(const Pattern, Flags: UnicodeString; var C: PCompiled): Boolean;
 var Msg: UnicodeString;
 begin
   try
-    Result := TryCompile(Pattern, Flags, C, Msg);
+    Result := TryCompile(Pattern, Flags, C, Msg, @CheckNativeLimits);
   except
     on EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
+    on ENativeWorkStopped do Exit(False);
   end;
   if not Result then ThrowError('SyntaxError', Msg);
 end;
@@ -181,29 +188,36 @@ begin
   Result := MkPtr(O);
 end;
 
-{ 13.2.7.2 a literal's early errors: the pattern compiled now (and cached), or the error message }
-function ValidateLiteral(const Pattern, Flags: UnicodeString): UnicodeString;
-var C: PCompiled; Canon, Shown: UnicodeString;
+{ 13.2.7.2 a literal's early errors: the pattern compiled now (and cached), or the error message. LimitIsError: see
+  Goccia.VM's RegExpValidateHook }
+function ValidateLiteral(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
+var C: PCompiled; Canon, Shown: UnicodeString; Refusal: ExceptClass;
 begin
   Result := '';
+  Refusal := nil;
   { the literal is created with its flags in the order dgimsuvy (opRegExp keeps them as a bitmask), so it is compiled
     and cached under that string; flags that are not each one of dgimsuvy once keep their own order, for the error }
   Canon := DecodeRegExpFlags(EncodeRegExpFlags(Flags));
   if Length(Canon) <> Length(Flags) then Canon := Flags;
   { a literal is compiled as its script is: the run's limits looked at as it goes (Goccia.NativeLimits) }
-  if not TryCompile(Pattern, Canon, C, Result, @CheckCompileLimitsNow) then
-  begin
-    { the message names the flags as the source wrote them (an error deferred to evaluation, below, names them in
-      the order dgimsuvy: opRegExp keeps only which flags are set) }
-    Shown := 'Invalid regular expression: /' + Pattern + '/';
-    if (Canon <> Flags) and (Copy(Result, 1, Length(Shown) + Length(Canon)) = Shown + Canon) then
-      Result := Shown + Flags + Copy(Result, Length(Shown) + Length(Canon) + 1, MaxInt);
-    { an implementation limit (a repetition count Goccia's RegExp compiler cannot copy) is not a syntax error of
-      the literal: it throws when the literal is evaluated }
-    if Pos('quantifier bound too large', Result) > 0 then Result := '';
-    Exit;
+  try
+    if TryCompile(Pattern, Canon, C, Result, @CheckCompileLimitsNow, @Refusal) then Exit('');
+  except
+    on EHeapExternalMemoryLimit do
+    begin
+      if LimitIsError then raise;
+      Exit('');
+    end;
   end;
-  Result := '';
+  { the message names the flags as the source wrote them (an error deferred to evaluation, below, names them in
+    the order dgimsuvy: opRegExp keeps only which flags are set) }
+  Shown := 'Invalid regular expression: /' + Pattern + '/';
+  if (Canon <> Flags) and (Copy(Result, 1, Length(Shown) + Length(Canon)) = Shown + Canon) then
+    Result := Shown + Flags + Copy(Result, Length(Shown) + Length(Canon) + 1, MaxInt);
+  { a repetition count Goccia's RegExp compiler cannot copy is not a syntax error of the literal: it throws when the
+    literal is evaluated }
+  if Refusal.InheritsFrom(ERegExpQuantifierLimit) or
+     (not LimitIsError and Refusal.InheritsFrom(ERegExpLimit)) then Result := '';
 end;
 
 { a RegExp object with C: C is pinned while the object is made, as no RegExp uses it until then }
@@ -862,8 +876,7 @@ begin
     if Args[0] = RegExpProto then begin Res := StrFromUnicode('(?:)'); Exit(True); end;
     Exit(ThrowTypeError('RegExp.prototype.source getter called on an incompatible receiver'));
   end;
-  Res := StrFromUnicode(EscapePattern(CompiledOf(Args[0])^.Pattern));
-  Result := True;
+  Result := StrFromUnicodeChecked(EscapePattern(CompiledOf(Args[0])^.Pattern), Res);
 end;
 
 { 22.2.6.4.1 RegExpHasFlag }
@@ -906,8 +919,8 @@ begin
   CA[0] := P; CA[1] := F; CA[2] := NT;
   Result := CallJS(JSF_Construct, VUndefined, @CA[0], 3, Res);
   { constructed: the prelude took new.target's prototype at RegExpAlloc's step (GetPrototypeFromConstructor reads it
-    once), after the pattern's own reads, and a construct inside it cleared the flag. A plain call leaves the flag
-    alone: it belongs to whatever native construct is running around it }
+    once), after the pattern's own reads. A plain call leaves the flag alone: it belongs to whatever native construct
+    is running around it }
   if NT <> VUndefined then ConstructProtoTaken := True;
 end;
 
@@ -1057,8 +1070,7 @@ end;
 
 function N_Source(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := StrFromUnicode(CompiledOf(Args[1])^.Pattern);
-  Result := True;
+  Result := StrFromUnicodeChecked(CompiledOf(Args[1])^.Pattern, Res);
 end;
 
 function N_Flags(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
@@ -1417,7 +1429,15 @@ begin
       for G := 0 to N do
       begin
         K := Caps[I * (N + 1) * 2 + G * 2];
-        if K >= 0 then SV := StrFromUnicode(Copy(Subject, K + 1, Caps[I * (N + 1) * 2 + G * 2 + 1] - K))
+        { a capture, as long as the subject: reserved (the captures before it are rooted) }
+        if K >= 0 then
+        begin
+          if not StrFromUnicodeChecked(Copy(Subject, K + 1, Caps[I * (N + 1) * 2 + G * 2 + 1] - K), SV) then
+          begin
+            PopRoots(Rooted);
+            Exit(False);
+          end;
+        end
         else SV := VUndefined;
         PushRoot(SV);
         Inc(Rooted);
@@ -1455,8 +1475,7 @@ begin
     Pos_ := En;
   end;
   Out_ := Out_ + Copy(Subject, Pos_ + 1, MaxInt);
-  Res := StrFromUnicode(Out_);
-  Result := True;
+  Result := StrFromUnicodeChecked(Out_, Res);
 end;
 
 { the replace value is a string or a function: converting it runs no code }
@@ -1523,9 +1542,9 @@ begin
   P := 0; Q := 0;
   PollLeft := MATCH_LOOP_POLL_STEPS;
   Owed := 0;
-  { each part pushes all of the pattern's captures: a pattern of many groups looks sooner, by a position per 64
+  { each part pushes all of the pattern's captures: a pattern of many groups looks sooner, by a position per 8
     groups }
-  Weight := 1 + C^.M.CaptureCount shr 6;
+  Weight := 1 + C^.M.CaptureCount shr 3;
   while Q < SLen do
   begin
     { a look at the run's limits every MATCH_LOOP_POLL_STEPS positions tried, each part split off one instruction
@@ -1603,7 +1622,8 @@ begin
     { the engine's first realm: what the thread's previous engine compiled and cached goes (its shapes and legacy
       state were that engine's) }
     FreeCompiledPatterns;
-    Compiled := TDictionary<UnicodeString, PCompiled>.Create;
+    { keyed by a program's patterns, so seeded (#3661) }
+    Compiled := TDictionary<UnicodeString, PCompiled>.Create(TSeededUnicodeStringComparer.Create);
     AddGCFinalizeHook(@RegExpFinalizeHook);
     RegExpShape := nil;
     MatchShape := nil;
@@ -1611,7 +1631,7 @@ begin
     FreeAllLegacy;
   end;
   RealmVals([@RegExpProto, @StrReplaceOrig, @StrSplitOrig, @StrReplaceAllOrig, @IntactOrig, @SpeciesOrig,
-    @RegExpCtorV, @JSFns, @RSIterProto]);
+    @RegExpCtorV, @JSFns, @RSIterProto, @Scratch]);
   RealmPtrs([@RegExpShape, @MatchShape, @IntactShape, @Legacy]);
   RealmInts([@IntactVersion]);
   AddRoot(@RegExpProto); AddRoot(@StrReplaceOrig); AddRoot(@StrSplitOrig); AddRoot(@StrReplaceAllOrig); AddRoot(@Scratch);

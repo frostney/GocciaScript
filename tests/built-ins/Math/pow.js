@@ -3,6 +3,8 @@ description: Math.pow
 features: [Math.pow]
 ---*/
 
+import { checksum } from "./helpers/checksum.js";
+
 describe("Math.pow", () => {
   test("raises finite bases to finite exponents", () => {
     expect(Math.pow(2, 3)).toBe(8);
@@ -146,4 +148,11 @@ describe("Math.pow precision", () => {
     expect(Math.pow(-3, 2 ** 31 + 1)).toBe(-Infinity);
     expect(Math.pow(-1, 1e300)).toBe(1);
   });
+});
+
+// The engine computes this itself, never with the platform's C library: every platform gives these bits. Another engine
+// may round differently.
+test.runIf(typeof Goccia !== "undefined")("Math.pow gives the same bits on every platform", () => {
+  expect(Math.pow(6.927, 4.288)).toBe(4020.2935448154512);
+  expect(checksum((x, y) => Math.pow(x, y))).toBe(3389337983);
 });

@@ -466,4 +466,39 @@ describe("FFI.callback", () => {
     expect(() => capture((value) => value, input)).toThrow(TypeError);
     expect(getCapturedSum()).toBe(0);
   });
+
+  // A Windows x64 callee keeps xmm6 to xmm15 whole; the C side reports each half
+  // that the callback changed. What a callback runs decides which of them the
+  // engine uses, so each kind of work is called on its own.
+  test("leaves the caller's vector registers as they were", () => {
+    const F64Callback = FFI.callback({ args: ["f64"], returns: "f64" });
+    const changedHalves = lib.bind("ffi_v2_xmm_halves_changed_by_callback", {
+      args: [F64Callback, "f64"],
+      returns: "i32",
+    });
+    const work = {
+      "sine of a large number": (x) => Math.sin(1e22 * x),
+      "cosine of a large number": (x) => Math.cos(1e300 * x),
+      "date as text": () => new Date(1.7e12).toString().length,
+      "date from text": () => Date.parse("2024-02-29T12:30:00+02:00"),
+      "regular expression": () => "aXbX".replace(/\p{Lu}/gv, "y").length,
+      "number as text": (x) => (x / 3).toString(3).length,
+      "fixed decimals": (x) => (x * 1.005).toFixed(10).length,
+      "number format": (x) => new Intl.NumberFormat("de").format(x * 12345.678).length,
+      "sorted numbers": () => new Float64Array([3.5, 1.25, -2, 7]).toSorted()[0],
+      "caught error": () => {
+        try {
+          throw new TypeError("expected");
+        } catch (error) {
+          return error.message.length;
+        }
+      },
+    };
+
+    const changed = Object.entries(work)
+      .map(([name, body]) => [name, changedHalves(body, 1.5)])
+      .filter(([, halves]) => halves !== 0);
+
+    expect(changed).toEqual([]);
+  });
 });

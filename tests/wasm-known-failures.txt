@@ -9,6 +9,7 @@ tests/built-ins/FFI/ffi-v2-callback.js                                          
 tests/built-ins/FFI/ffi-v2-composition.js                                                     # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/ffi-v2-moving-values.js                                                   # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/ffi-v2-self-assign-ties.js                                                # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
+tests/built-ins/FFI/ffi-v2-stack-aggregates.js                                                # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/ffi-v2-struct.js                                                          # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/ffi-v2-types.js                                                           # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/ffi-v2-union.js                                                           # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
@@ -19,6 +20,7 @@ tests/built-ins/FFI/prototype/arity.js                                          
 tests/built-ins/FFI/prototype/bind.js                                                         # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/prototype/close.js                                                        # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/prototype/mixed.js                                                        # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
+tests/built-ins/FFI/prototype/stdcall.js                                                      # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/prototype/symbol.js                                                       # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/prototype/variadic.js                                                     # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/structured-clone.js                                                       # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
@@ -30,7 +32,7 @@ tests/built-ins/Proxy/bound-function-chains.js                                  
 tests/built-ins/Proxy/call-and-construct-presence.js                                          # nested calls through built-ins end at 300, callbacks at 250 (NATIVE_DEPTH_MAX)
 tests/built-ins/Proxy/nested-targets.js                                                       # proxies forward at most 800 deep, and nested calls end at 300 (callbacks at 250)
 tests/built-ins/Proxy/prototype-cycle.js                                                      # a recursion with no limit of its own overflows the host stack and ends the instance
-tests/built-ins/RegExp/compile-cost.js                                                        # a recursion with no limit of its own overflows the host stack and ends the instance
+tests/built-ins/RegExp/compile-cost.js                                                        # source nests at most 256 levels and trees 1,536 tall (Goccia.NestingLimit)
 tests/built-ins/RegExp/nesting-limit.js                                                       # source nests at most 256 levels and trees 1,536 tall (Goccia.NestingLimit)
 tests/language/expressions/assignment-array-index-prototype-chain.js                          # a recursion with no limit of its own overflows the host stack and ends the instance
 tests/language/expressions/in/symbol-key-prototype-chain.js                                   # a recursion with no limit of its own overflows the host stack and ends the instance
@@ -39,4 +41,3 @@ tests/language/nesting-limit/arrow-parameters.js                                
 tests/language/nesting-limit/chains.js                                                        # source nests at most 256 levels and trees 1,536 tall (Goccia.NestingLimit)
 tests/language/nesting-limit/expressions.js                                                   # source nests at most 256 levels and trees 1,536 tall (Goccia.NestingLimit)
 tests/language/nesting-limit/statements.js                                                    # source nests at most 256 levels and trees 1,536 tall (Goccia.NestingLimit)
-tests/language/objects/deep-prototype-chain.js                                                # a recursion with no limit of its own overflows the host stack and ends the instance

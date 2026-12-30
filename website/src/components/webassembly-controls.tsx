@@ -2,27 +2,38 @@
 
 import { Divider } from "@astryxdesign/core/Divider";
 import { VStack } from "@astryxdesign/core/VStack";
-import { Fragment, type ReactNode, useState } from "react";
+import {
+  Fragment,
+  type ReactNode,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { ChoiceRows } from "@/components/choice-rows";
 import { CodePanel, PanelCode, PanelFrame } from "@/components/code-panel";
-import { CodeText, Prose, TextLink } from "@/components/page-section";
+import { Prose } from "@/components/page-section";
 import { type PanelHost, RunPanel } from "@/components/run-panel";
+import type { ReleaseInfo } from "@/lib/github";
 import type { PackageEngine } from "@/lib/package-engine";
 import {
-  AGENT_LINK,
   AGENT_TITLE,
   FIRST_RUN,
+  FIRST_RUN_WITHOUT_FUNCTIONS,
   FRAMEWORKS,
   HOSTS,
   HOSTS_TITLE,
+  hostText,
   NEEDS,
-  NEEDS_LINK,
+  NEEDS_MORE,
   NEEDS_TITLE,
   type PackageOption,
   packageCall,
   SESSION,
   SESSION_TITLE,
 } from "@/lib/webassembly";
+import {
+  browserSuspendsWasm,
+  SUSPENDING_BROWSERS,
+} from "../../../packages/gocciascript/src/wasm-capabilities";
 
 /** What a script on the page runs on, and what a visitor downloads for it. */
 export type PageEngine = PackageEngine & { download?: string };
@@ -42,8 +53,19 @@ const packageHost = (engine: PageEngine | null): PanelHost<PackageOption> => ({
   }),
 });
 
+const neverChanges = () => () => {};
+/** Whether a script can call functions of the page. The page's HTML, made
+ *  without a browser, says yes. */
+const useFunctions = () =>
+  useSyncExternalStore(neverChanges, browserSuspendsWasm, () => true);
+
+/** A script that calls a function of the page, or one without functions in a
+ *  browser that cannot do that. */
 export function FirstRun({ engine }: { engine: PageEngine | null }) {
-  return <RunPanel sample={FIRST_RUN} host={packageHost(engine)} />;
+  const sample = useFunctions() ? FIRST_RUN : FIRST_RUN_WITHOUT_FUNCTIONS;
+  return (
+    <RunPanel key={sample.id} sample={sample} host={packageHost(engine)} />
+  );
 }
 
 /** What to write for each agent framework, file by file. */
@@ -55,11 +77,8 @@ export function FrameworkTabs({ children }: { children: ReactNode }) {
       <VStack gap={6}>
         {children}
         {framework.text.map((text) => (
-          <Prose key={text}>
-            <CodeText>{text}</CodeText>
-          </Prose>
+          <Prose key={text}>{text}</Prose>
         ))}
-        <TextLink href={AGENT_LINK.href}>{AGENT_LINK.label}</TextLink>
       </VStack>
       <PanelFrame
         tabs={FRAMEWORKS}
@@ -108,10 +127,10 @@ export function SessionTurns({ children }: { children: ReactNode }) {
 
 /** The same script in each host. */
 export function HostTabs({
-  download,
+  release,
   children,
 }: {
-  download: { href: string; label: string };
+  release: ReleaseInfo | null;
   children: ReactNode;
 }) {
   const [id, setId] = useState(HOSTS[0].id);
@@ -120,13 +139,9 @@ export function HostTabs({
     <>
       <VStack gap={6}>
         {children}
-        <Prose>{host.versions}</Prose>
-        <Prose>
-          <CodeText>{host.text}</CodeText>
-        </Prose>
-        {host.usesModule && (
-          <TextLink href={download.href}>{download.label}</TextLink>
-        )}
+        {hostText(host, release).map((text) => (
+          <Prose key={text}>{text}</Prose>
+        ))}
       </VStack>
       <CodePanel
         sample={host}
@@ -146,6 +161,9 @@ export function NeedControls({
   children: ReactNode;
 }) {
   const [id, setId] = useState(NEEDS[0].id);
+  const need = NEEDS.find((one) => one.id === id) ?? NEEDS[0];
+  const canCall = useFunctions();
+  const cannotRun = need.program && !canCall;
   return (
     <>
       <VStack gap={6}>
@@ -156,12 +174,17 @@ export function NeedControls({
           value={id}
           onChange={setId}
         />
-        <TextLink href={NEEDS_LINK.href}>{NEEDS_LINK.label}</TextLink>
+        <Prose>{NEEDS_MORE}</Prose>
+        {cannotRun && (
+          <Prose>
+            {`This browser can't run the script for this option. Functions need ${SUSPENDING_BROWSERS}.`}
+          </Prose>
+        )}
       </VStack>
       <RunPanel
         key={id}
-        sample={NEEDS.find((one) => one.id === id) ?? NEEDS[0]}
-        host={packageHost(engine)}
+        sample={need}
+        host={packageHost(cannotRun ? null : engine)}
       />
     </>
   );

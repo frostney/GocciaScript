@@ -8,10 +8,10 @@ uses
   SysUtils,
 
   TestingPascalLibrary,
-  TextSemantics,
 
   Goccia.ScriptLoader.Input,
-  Goccia.TestSetup;
+  Goccia.TestSetup,
+  Goccia.TextSemantics;
 
 type
   TScriptLoaderInputTests = class(TTestSuite)
@@ -25,6 +25,7 @@ type
     procedure TestSplitMultifileSourceTrailingSeparatorDropped;
     procedure TestSplitMultifileSourceConsecutiveSeparatorsDropped;
     procedure TestSplitMultifileSourceKeepsExactText;
+    procedure TestSplitMultifileSourceAtLineSeparators;
     procedure TestBuildMultifileSectionNameFile;
     procedure TestBuildMultifileSectionNameStdin;
     procedure TestBuildMultifileSectionNamePreservesExtractFileExt;
@@ -71,6 +72,8 @@ begin
     TestSplitMultifileSourceConsecutiveSeparatorsDropped);
   Test('SplitMultifileSource keeps each section''s exact text',
     TestSplitMultifileSourceKeepsExactText);
+  Test('SplitMultifileSource splits at U+2028 and U+2029 and drops a section of only them',
+    TestSplitMultifileSourceAtLineSeparators);
   Test('BuildMultifileSectionName inserts before extension for files',
     TestBuildMultifileSectionNameFile);
   Test('BuildMultifileSectionName appends suffix for extension-less names',
@@ -257,6 +260,32 @@ begin
   finally
     Source.Free;
     DefaultSystemCodePage := SavedCodePage;
+  end;
+end;
+
+{ A separator is a line as a position counts lines, so U+2028 and U+2029 end
+  it as LF does, and a section that holds only such breaks is empty, as the
+  snapshot host counts sections (#2949). }
+procedure TScriptLoaderInputTests.TestSplitMultifileSourceAtLineSeparators;
+var
+  Source: TStringList;
+  Sections: TObjectList<TStringList>;
+begin
+  Source := CreateFileTextLines('A'#$2028'---'#$2029'B'#10'---'#10#$2028#10 +
+    '---'#10'C');
+  try
+    Expect<Boolean>(ContainsMultifileSeparator(Source)).ToBe(True);
+    Sections := SplitMultifileSource(Source);
+    try
+      Expect<Integer>(Sections.Count).ToBe(3);
+      Expect<string>(StringListToEngineSourceText(Sections[0])).ToBe('A');
+      Expect<string>(StringListToEngineSourceText(Sections[1])).ToBe('B');
+      Expect<string>(StringListToEngineSourceText(Sections[2])).ToBe('C');
+    finally
+      Sections.Free;
+    end;
+  finally
+    Source.Free;
   end;
 end;
 

@@ -7,7 +7,7 @@
 // Node.js 22 through 24.14).
 //
 //   node scripts/run-wasi.js [--dir <path>[::<name>]]... | --no-dir [--icu-data <directory>]
-//     [--fetch-device [--fetch-device-log <file>]] <module> [arguments...]
+//     [--fetch-device [--fetch-device-log <file>]] [--clock-step <ms>] <module> [arguments...]
 //
 // Each --dir preopens a host directory at the same path inside the module, so
 // paths in the arguments mean what they mean outside it, or under the name
@@ -24,6 +24,10 @@
 // receives to a file, one JSON line each. Without it, fetch() fails without
 // connecting, as in a host that offers nothing.
 //
+// --clock-step is for tests of a run's time limit: the module's clocks stand
+// still, except that each reading is that many milliseconds after the one
+// before, so where a deadline falls does not depend on the machine's speed.
+//
 // --icu-data preopens a directory holding ICU's data file (icudt<major>l.dat,
 // from scripts/build-wasm-icu.sh) at /.goccia/icu, where a module that links
 // ICU reads it on its first use of Intl (docs/webassembly.md#icu). Without it,
@@ -37,8 +41,8 @@ const { WASI } = require('node:wasi');
 const { createFetchDevice } = require('./lib/wasi-fetch-device');
 
 const USAGE = 'usage: node scripts/run-wasi.js [--dir <path>[::<name>]]... | --no-dir [--icu-data <directory>] ' +
-  '[--fetch-device [--fetch-device-log <file>]] <module> [arguments...]';
-// where a module that links ICU looks for its data (ICU_WASI_DATA_DIRECTORY in source/shared/ICU.pas)
+  '[--fetch-device [--fetch-device-log <file>]] [--clock-step <ms>] <module> [arguments...]';
+// where a module that links ICU looks for its data (ICU_WASI_DATA_DIRECTORY in source/shared/Goccia.ICU.pas)
 const ICU_DATA_DIRECTORY = '/.goccia/icu';
 // Minimal valid WebAssembly module containing a tag and try_table (catch 0 0),
 // used to explain a CompileError when the Node.js runtime lacks exnref support.
@@ -58,6 +62,7 @@ function parseArguments(argv) {
   let fetchDevice = false;
   let fetchDeviceLog = null;
   let icuData = null;
+  let clockStep = null;
   let i = 0;
   while (i < argv.length && argv[i].startsWith('--')) {
     if (argv[i] === '--no-dir') {
@@ -68,6 +73,12 @@ function parseArguments(argv) {
     if (argv[i] === '--fetch-device') {
       fetchDevice = true;
       i += 1;
+      continue;
+    }
+    if (argv[i] === '--clock-step') {
+      clockStep = Number(argv[i + 1]);
+      if (!Number.isInteger(clockStep) || clockStep < 1) throw new Error('--clock-step needs a whole number of milliseconds');
+      i += 2;
       continue;
     }
     if (argv[i] !== '--dir' && argv[i] !== '--fetch-device-log' && argv[i] !== '--icu-data') break;
@@ -88,11 +99,21 @@ function parseArguments(argv) {
   }
   if (noDir && dirs.size > 0) throw new Error('--no-dir and --dir exclude each other');
   if (dirs.size === 0 && !noDir) dirs.set(process.cwd(), process.cwd());
-  return { dirs, icuData, fetchDevice, fetchDeviceLog, module: argv[i], args: argv.slice(i + 1) };
+  return { dirs, icuData, fetchDevice, fetchDeviceLog, clockStep, module: argv[i], args: argv.slice(i + 1) };
+}
+
+// A clock_time_get that answers one time for every clock, stepMs later at each call (--clock-step)
+function steppingClock(imports, stepMs, memoryOf) {
+  let now = BigInt(Date.now()) * 1000000n;
+  imports.wasi_snapshot_preview1.clock_time_get = (_clock, _precision, resultPointer) => {
+    now += BigInt(stepMs) * 1000000n;
+    new DataView(memoryOf().buffer).setBigUint64(resultPointer, now, true);
+    return 0;
+  };
 }
 
 async function main() {
-  const { dirs, icuData, fetchDevice, fetchDeviceLog, module, args } = parseArguments(process.argv.slice(2));
+  const { dirs, icuData, fetchDevice, fetchDeviceLog, clockStep, module, args } = parseArguments(process.argv.slice(2));
   // the module's path means what it means where the script was started
   const modulePath = path.resolve(module);
   // the host's directories are preopened after the run's: the first is the module's current directory.
@@ -127,7 +148,9 @@ async function main() {
       throw error;
     }
     const imports = device ? device.wrap(wasi.getImportObject()) : wasi.getImportObject();
-    const instance = await WebAssembly.instantiate(compiled, imports);
+    let instance = null;
+    if (clockStep) steppingClock(imports, clockStep, () => instance.exports.memory);
+    instance = await WebAssembly.instantiate(compiled, imports);
     if (device) device.setMemory(instance.exports.memory);
     process.exitCode = wasi.start(instance);
   } finally {

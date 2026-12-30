@@ -11,7 +11,7 @@ implementation
 uses
   Math,
 
-  NumberBits;
+  Goccia.NumberBits;
 
 { Copyright (c) 2018-2026, Arm Limited.
 
@@ -668,7 +668,7 @@ end;
 function IsOddIntegralNumber(const AValue: Double): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 begin
   Result := not IsNan(AValue) and not IsInfinite(AValue) and
-    (Frac(AValue) = 0.0) and (Frac(AValue / 2.0) <> 0.0);
+    IsWhole(AValue) and not IsWhole(AValue / 2.0);
 end;
 
 function CanonicalNaN: Double; {$IFDEF FPC}inline;{$ENDIF}
@@ -743,7 +743,7 @@ begin
   end;
 
   // ES2026 §6.1.6.1.3 step 12: negative base requires an integral exponent.
-  if (ABase < 0.0) and (Frac(AExponent) <> 0.0) then
+  if (ABase < 0.0) and not IsWhole(AExponent) then
     Exit(CanonicalNaN);
 
   // ES2026 §6.1.6.1.3 step 13: implementation-approximated exponentiation.

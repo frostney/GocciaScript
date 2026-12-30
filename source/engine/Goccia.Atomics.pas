@@ -23,10 +23,11 @@ const
 procedure InitAtomics;
 { the host's event loop for Atomics.waitAsync: after a script and its jobs, resolves this engine's
   async waits as other threads notify them or their timeouts pass, running the jobs that follow, until none
-  is pending. False if a job threw. }
+  is pending. AwaitsNotify: another thread may notify them (test262's agents); without it, the waits that have no
+  timeout and were not notified do not hold the run (ADR 0142). False if a job threw. }
 type
   THostLoopYield = function: Boolean;
-function RunHostLoop(ShouldYield: THostLoopYield = nil): Boolean;
+function RunHostLoop(AwaitsNotify: Boolean; ShouldYield: THostLoopYield = nil): Boolean;
 var
   { the microtask checkpoint after each turn of RunHostLoop: RunMicrotasks, or the host's own, which also runs the
     tasks the checkpoint queues for the global object's promise rejection events (Goccia.HostAPI Checkpoint,
@@ -38,6 +39,8 @@ procedure PumpAsyncWaits;
 { whether an async wait is pending, and the tick the earliest of their timeouts falls due (High(QWord): none) }
 function AsyncWaitsPending: Boolean;
 function NextAsyncDeadline: QWord;
+{ whether PumpAsyncWaits would settle one now; Due is NextAsyncDeadline }
+function AsyncWaitsReady(out Due: QWord): Boolean;
 { unregisters the aborted run's waits and drops their promises }
 procedure DiscardAsyncWaits;
 { a SharedArrayBuffer object of this engine for B; takes a reference to B }
@@ -53,7 +56,7 @@ implementation
 
 uses
   Goccia.Builtins2, Goccia.Promise, Goccia.ThreadCleanupRegistry,
-  Goccia.ThreadState;
+  Goccia.NumberBits, Goccia.ThreadState, Goccia.TimingUtils;
 
 threadvar
   SharedBufferProto: TValue;
@@ -105,7 +108,7 @@ var D: Double;
 begin
   if V = VUndefined then begin R := 0; Exit(True); end;
   if not ToNumberV(V, D) then Exit(False);
-  if IsNaN(D) then D := 0 else D := Int(D);
+  if IsNaN(D) then D := 0 else D := WholePart(D);
   if (D < 0) or (D > 9007199254740991.0) then Exit(ThrowError('RangeError', 'Invalid index'));
   R := Trunc(D);
   Result := True;
@@ -115,7 +118,7 @@ end;
 function ToIntegerOrInf(V: TValue; var D: Double): Boolean;
 begin
   if not ToNumberV(V, D) then Exit(False);
-  if IsNaN(D) then D := 0 else if not IsInfinite(D) then D := Int(D);
+  if IsNaN(D) then D := 0 else if not IsInfinite(D) then D := WholePart(D);
   if D = 0 then D := 0;   { -0 -> +0 }
   Result := True;
 end;
@@ -563,6 +566,12 @@ begin
   if T = 0 then begin Res := ResultObject(False, StrFromUnicode('timed-out')); Exit(True); end;
   Pr := NewPendingPromise;
   PushRoot(Pr);
+  { every earlier wait ended: their tokens are free }
+  if AsyncPending = 0 then
+  begin
+    ArraySetLength(ObjOf(AsyncPromises), 0);
+    AsyncCount := 0;
+  end;
   Token := AsyncCount;
   if SharedWaitAsyncAdd(SharedBlockOf(ObjOf(Args[1])^.Aux1), ByteIdx, @CellStillHolds, @Cell, Token) = wrNotEqual then
   begin
@@ -597,19 +606,36 @@ begin
   ResolvePendingPromise(Pr, V);
 end;
 
-function RunHostLoop(ShouldYield: THostLoopYield): Boolean;
+{ lets go of the waits without a timeout whose memory nothing can reach any more: their promises stay pending, and what
+  waits for them is garbage unless something else keeps it }
+procedure DropUnreachableWaits;
+var Tokens: TBoundArray; I, Token: Integer;
+begin
+  Tokens := SharedAsyncUnreachable;
+  for I := 0 to High(Tokens) do
+  begin
+    Token := Tokens[I];
+    if (AsyncDeadlines[Token] < High(QWord)) or not SharedAsyncCancel(Token) then Continue;
+    AsyncLive[Token] := False;
+    Dec(AsyncPending);
+    ObjOf(AsyncPromises)^.Elements^.Data[Token] := VUndefined;
+  end;
+end;
+
+function RunHostLoop(AwaitsNotify: Boolean; ShouldYield: THostLoopYield): Boolean;
 var Done: TBoundArray; I: Integer; Now_, Next: QWord; Wait: Cardinal; Remaining: Int64;
 begin
   Result := True;
   while AsyncPending > 0 do
   begin
+    DropUnreachableWaits;
+    if AsyncPending = 0 then Exit;
+    Next := NextAsyncDeadline;
+    if not AwaitsNotify and (Next = High(QWord)) and not SharedAsyncNotified then Exit;
     { a host's cancellation before the poll's charge: a budget spent by the entry is not the limit that ended it }
     if (Interrupt <> 0) and RunAbortRequested then Exit(AbortInterrupted);
     if (Interrupt <> 0) and not PollInterrupt then Exit(False);
-    Now_ := GetTickCount64;
-    Next := High(QWord);
-    for I := 0 to AsyncCount - 1 do
-      if AsyncLive[I] and (AsyncDeadlines[I] < Next) then Next := AsyncDeadlines[I];
+    Now_ := GetTickMilliseconds;
     if Next <= Now_ then Wait := 0
     else if Next - Now_ > 1000 then Wait := 1000
     else Wait := Next - Now_;
@@ -620,7 +646,7 @@ begin
     if (Interrupt <> 0) and RunAbortRequested then Exit(AbortInterrupted);
     if (Interrupt <> 0) and not PollInterrupt then Exit(False);
     for I := 0 to High(Done) do SettleAsync(Done[I], 'ok');
-    Now_ := GetTickCount64;
+    Now_ := GetTickMilliseconds;
     for I := 0 to AsyncCount - 1 do
       if AsyncLive[I] and (AsyncDeadlines[I] <= Now_) and SharedAsyncCancel(I) then SettleAsync(I, 'timed-out');
     if Assigned(HostCheckpoint) then
@@ -654,13 +680,22 @@ begin
     if AsyncLive[I] and (AsyncDeadlines[I] < Result) then Result := AsyncDeadlines[I];
 end;
 
+function AsyncWaitsReady(out Due: QWord): Boolean;
+begin
+  Due := High(QWord);
+  if AsyncPending <= 0 then Exit(False);
+  Due := NextAsyncDeadline;
+  Result := SharedAsyncNotified or (Due <= GetTickMilliseconds);
+end;
+
 procedure PumpAsyncWaits;
 var Done: TBoundArray; I: Integer; Now_: QWord;
 begin
   if AsyncPending <= 0 then Exit;
+  DropUnreachableWaits;
   Done := SharedAsyncPoll(0, @WaitForRunEvent);
   for I := 0 to High(Done) do SettleAsync(Done[I], 'ok');
-  Now_ := GetTickCount64;
+  Now_ := GetTickMilliseconds;
   for I := 0 to AsyncCount - 1 do
     if AsyncLive[I] and (AsyncDeadlines[I] <= Now_) and SharedAsyncCancel(I) then SettleAsync(I, 'timed-out');
 end;
@@ -670,7 +705,7 @@ function Atomics_Pause(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var V: TValue;
 begin
   V := Arg(Args, Argc, 1);
-  if (V <> VUndefined) and (not IsNumber(V) or IsNaN(NumOf(V)) or IsInfinite(NumOf(V)) or (Frac(NumOf(V)) <> 0)) then
+  if (V <> VUndefined) and (not IsNumber(V) or IsNaN(NumOf(V)) or IsInfinite(NumOf(V)) or not IsWhole(NumOf(V))) then
     Exit(ThrowTypeError('Atomics.pause argument must be an integral Number'));
   ReadWriteBarrier;
   Res := VUndefined;
@@ -693,7 +728,7 @@ procedure InitAtomics;
 var Sym, C, Tag: TValue; TagKey: PStr;
 begin
   AddRoot(@SharedBufferProto); AddRoot(@AtomicsObj); AddRoot(@Scratch); AddRoot(@AsyncPromises); AddRoot(@SABCtor);
-  RealmVals([@SharedBufferProto, @AtomicsObj, @SABCtor]);
+  RealmVals([@SharedBufferProto, @AtomicsObj, @SABCtor, @Scratch]);
   if not RealmInit then
   begin
     { the agent's Atomics.waitAsync waiters }

@@ -4,7 +4,7 @@
 
 ## Executive Summary
 
-- **Sandbox mode only** — `fs.globSync`, `fs.glob` and `fs.promises.glob` extend the sandbox `"fs"` module; `grep` and `fuzzyFind` are named exports of the `goccia:search` module, which only sandbox mode installs.
+- **Sandbox mode, or an embedded engine with files in memory** — `fs.globSync`, `fs.glob` and `fs.promises.glob` extend the sandbox `"fs"` module; `grep` and `fuzzyFind` are named exports of the `goccia:search` module, which is there only with them.
 - **One walk, natively** — The search walks the virtual filesystem once in native code and reads each file once; it never changes a timestamp.
 - **Node-shaped names** — `fs.globSync` follows Node's `fs.globSync` for the subset below: results relative to `cwd`, sorted, with directories included.
 - **The engine's own RegExp** — `grep` matches with the same bounded RegExp engine scripts use, so a pattern behaves as it does in `String.prototype.match`.
@@ -86,7 +86,7 @@ A line with a match gives one result, at its first match: `path` (absolute), `li
 
 `truncated` is `true` when the search stopped at `maxResults` with another match left, or at `maxBytes` with another file left to read; it never returns fewer results silently. A binary or non-UTF-8 file counts towards `maxBytes`.
 
-The RegExp step limit, the run's timeout and its instruction limit bound the work (literal text is found in time linear in each line); a pattern that exceeds the step limit throws as it would in `RegExp.prototype.exec`. The decoded text of a file is charged to the run's memory limit while it is searched.
+The RegExp step limit, the run's timeout and its instruction limit bound the work (literal text is found in time linear in each line); a pattern that exceeds the step limit throws as it would in `RegExp.prototype.exec`. The compiled pattern and the decoded text of a file are charged to the run's memory limit while they are held; a pattern that does not fit is a `RangeError`.
 
 ## Fuzzy names: `fuzzyFind`
 

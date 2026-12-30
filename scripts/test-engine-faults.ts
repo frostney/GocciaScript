@@ -10,9 +10,7 @@
  * The faults come from the fault build, which no shipped target makes
  * (Goccia.FaultInjection):
  *
- *   GOCCIA_VARIANT=FaultInjection GOCCIA_FPC_FLAGS=-dGOCCIA_FAULT_INJECTION \
- *     ./build.pas runner testrunner benchmarkrunner bundler repl loaderbare test262runner fuzzharness \
- *       tomlcompliancerunner yamlcompliancerunner
+ *   lwpt build --mode release $(python3 scripts/lwpt-flags.py --names faults)
  *
  * writes build/GocciaRunnerFaultInjection and the others. The shipped binaries
  * in build/ are read too, to show that they carry no trace of the hook.
@@ -23,25 +21,14 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
-import { BARE, BENCHRUNNER, BUNDLER, REPL, RUNNER, TEST262RUNNER, TESTRUNNER } from "./test-cli/binaries";
+import { APPLICATIONS, FAULT_PROGRAMS } from "./test-cli/binaries";
 import { clean, makeTmpFactory } from "./test-cli/tmpdir";
 import { describeUnreportedRunsSince, runMark, runsReported, spawnSync } from "./test-cli/spawn";
 
-const EXT = process.platform === "win32" ? ".exe" : "";
-const faultBuild = (app: string) => resolve(`./build/${app}FaultInjection${EXT}`);
-const F = {
-  runner: faultBuild("GocciaRunner"),
-  testRunner: faultBuild("GocciaTestRunner"),
-  benchRunner: faultBuild("GocciaBenchmarkRunner"),
-  bundler: faultBuild("GocciaBundler"),
-  repl: faultBuild("GocciaREPL"),
-  bare: faultBuild("GocciaScriptLoaderBare"),
-  test262Runner: faultBuild("GocciaTest262Runner"),
-  fuzzHarness: faultBuild("GocciaFuzzHarness"),
-  tomlRunner: faultBuild("GocciaTOMLComplianceRunner"),
-  yamlRunner: faultBuild("GocciaYAMLComplianceRunner"),
-};
-const SHIPPED = [RUNNER, TESTRUNNER, BENCHRUNNER, BUNDLER, REPL, BARE, TEST262RUNNER];
+const F = Object.fromEntries(
+  Object.entries(FAULT_PROGRAMS).map(([name, program]) => [name, resolve(program.path)]),
+) as Record<keyof typeof FAULT_PROGRAMS, string>;
+const SHIPPED = APPLICATIONS.map((program) => program.path);
 
 const PREFIX = "Engine fault: ";
 const SECOND_LINE = PREFIX +
@@ -272,7 +259,7 @@ await section("GocciaRunner: no JSON report, in sandbox mode too, and across par
   }
 });
 
-// Each standard stream has a lock of its own (ConsoleStreams), so a worker blocked writing a full stdout holds up
+// Each standard stream has a lock of its own (Goccia.ConsoleStreams), so a worker blocked writing a full stdout holds up
 // nobody's stderr (#2352).
 await section("GocciaRunner: a parallel worker blocked on a full stdout does not keep a fault's report off stderr", () => {
   if (process.platform === "win32") return;

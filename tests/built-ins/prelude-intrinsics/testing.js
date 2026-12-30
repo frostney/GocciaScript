@@ -390,15 +390,17 @@ test("toThrow with a matcher prints it, whatever its class's prototype names", (
 
 test("a constructor a script puts on the matchers' prototype changes no toBeInstanceOf message", () => {
   const m = expect.arrayContaining([1]);
+  // a class of the test's own: the tripwire turns an intrinsic's name into a getter, which a message does not call
+  class Other {}
   let message = "";
   withProperties(Object.getPrototypeOf(m), { constructor: { name: "Forged" } }, () => {
     try {
-      expect(m).toBeInstanceOf(Date);
+      expect(m).toBeInstanceOf(Other);
     } catch (e) {
       message = e.message;
     }
   });
-  expect(message).toBe("Expected ArrayContaining [1] to be an instance of Date");
+  expect(message).toBe("Expected ArrayContaining [1] to be an instance of Other");
 });
 
 test("a message a script puts on the matchers' prototype matches no toThrow text", async () => {

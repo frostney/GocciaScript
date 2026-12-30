@@ -1,6 +1,6 @@
 # Built-in Objects
 
-<!-- doc-length-limit: 1100 -->
+<!-- doc-length-limit: 1140 -->
 
 *For contributors adding or modifying built-in objects, and for script authors looking up available APIs.*
 
@@ -10,7 +10,7 @@
 - **Runtime opt-ins** — Testing, benchmarking, timers, sandbox modules and FFI are installed only by the hosts that ask for them
 - **Goccia runtime modules** — Non-standard data-format APIs and SemVer are named-export-only modules (`goccia:csv`, `goccia:json5`, `goccia:jsonl`, `goccia:toml`, `goccia:tsv`, `goccia:yaml`, `goccia:semver`); use namespace imports for `CSV.parse(...)`-style call sites
 - **Node-addressed modules** — `node:async_hooks` provides `AsyncLocalStorage` and `AsyncResource` at Node's own address, with engine-level async-context propagation; see [Async Context](built-ins-async-context.md)
-- **Sandbox modules** — `GocciaRunner`'s sandbox mode installs import-only `"fs"`, `"goccia"` and `"goccia:search"` modules for sandbox filesystem, shell/nested-execution access and file search; they are not globals
+- **Sandbox modules** — `GocciaRunner`'s sandbox mode, and an embedded engine with files in memory, install import-only `"fs"`, `"goccia"` and `"goccia:search"` modules for sandbox filesystem, shell/nested-execution access and file search; they are not globals
 - **ECMAScript shims** — Legacy standard names such as global `parseInt`, `parseFloat`, `isNaN`, `isFinite`, `Date`, `__proto__`, and legacy getter/setter helpers are listed in Goccia.shims
 - **Adding new built-ins** — See [Adding Built-in Types](adding-built-in-types.md) for the step-by-step recipe
 - **Always-present globals** — `globalThis` and `Goccia` namespace are registered after all built-ins
@@ -23,9 +23,9 @@ Core language built-ins (Math, Object, Array, Number, JSON, Symbol, Set, Map, We
 
 Runtime globals (Console, Performance, TextEncoder/TextDecoder, Blob, File, URL, fetch, Headers, Response, AbortController/AbortSignal, EventTarget/Event/CustomEvent) are installed by the CLI host: `TGocciaEngine.InstallHost` calls `InstallHostGlobals` in `Goccia.HostAPI`, which runs the host preludes in `source/engine/prelude` (`console.js`, `url.js`, `web.js`, `events.js`, `fetch.js`, ...) on the realm. The same host installs the named-export-only Goccia modules for non-standard data-format APIs and SemVer: `goccia:csv`, `goccia:json5`, `goccia:jsonl`, `goccia:toml`, `goccia:tsv`, `goccia:yaml`, and `goccia:semver`. `GocciaRunner`, `GocciaREPL`, `GocciaTestRunner` and `GocciaBenchmarkRunner` all install it. `GocciaTestRunner` additionally calls `InstallTestingAPI`, which defines the global `describe`/`test`/`expect` and the `goccia:test` module, so it is the only binary with either; `GocciaBenchmarkRunner` calls `InstallBenchmarkAPI`, which registers `goccia:microbench`. See [Test Framework API](testing-api.md#availability-per-binary) for the per-binary table. `GocciaScriptLoaderBare` runs the bare host (`TGocciaEngine.Bare`): `print(...args)` and `Goccia`, without the console, web APIs, timers or `goccia:` modules. The dedicated `GocciaTest262Runner` installs its own conformance host instead (`Goccia.Test262`).
 
-The timers (`source/engine/prelude/timers.js`) register the `setTimeout`, `clearTimeout`, `setInterval` and `clearInterval` globals plus the `goccia:timers` control module over a deterministic virtual timer queue — no timer ever waits on wall time. `TGocciaEngine.ExposeTimers` decides whether a script sees them; it is on by default. `GocciaRunner` (and its sandbox mode's nested runs), `GocciaBenchmarkRunner` and `GocciaScriptLoaderBare` turn it off, so of the CLI tools `GocciaTestRunner` and `GocciaREPL` have the timer globals: the timers carry no ambient authority, but a scheduling surface is one a sandboxed script does not otherwise get. Without them the queue still serves the host's own users, such as `AbortSignal.timeout`. See [Fake timers](testing-api.md#fake-timers) and [ADR 0113](adr/0113-deterministic-virtual-timer-queue.md).
+The timers (`source/engine/prelude/timers.js`) register the `setTimeout`, `clearTimeout`, `setInterval` and `clearInterval` globals plus the `goccia:timers` control module over a deterministic virtual timer queue: no timer waits on wall time, except in a host that [runs the engine in steps](running-in-steps.md), whose timers fire in real time. `TGocciaEngine.ExposeTimers` decides whether a script sees them; it is on by default. `GocciaBenchmarkRunner` and `GocciaScriptLoaderBare` turn it off, and so does `GocciaRunner` (and its sandbox mode's nested runs) without `--virtual-timers`, which also moves the script's clocks by what the timers wait ([Virtual timers](virtual-timers.md)). So of the CLI tools `GocciaTestRunner` and `GocciaREPL` always have the timer globals: the timers carry no ambient authority, but a scheduling surface is one a script does not otherwise get. Without them the queue still serves the host's own users, such as `AbortSignal.timeout`. See [Fake timers](testing-api.md#fake-timers) and [ADR 0113](adr/0113-deterministic-virtual-timer-queue.md). A timer's arguments convert as Web IDL's: a handler that is not a function converts as a string and is then a `TypeError`, as GocciaScript compiles no code from a string, after the timeout converts. The timeout converts once through `ToNumber`, so a BigInt or a Symbol is a `TypeError`. A negative or `NaN` timeout is 0, a fraction is truncated, and a timeout past 2^31 − 1 is 1 ms, as in Node and Bun, and for a finite timeout in Vitest's fake timers, where HTML's `long` would wrap it modulo 2^32 and then make a negative timeout 0 ([ADR 0384](adr/0384-a-timeout-past-the-long-range-is-1-ms.md)). `clearTimeout` and `clearInterval` convert their id as a `long`, so `"5"` clears timer 5 and a Symbol is a `TypeError`.
 
-In sandbox mode, the host also runs `source/engine/prelude/sandbox.js` over the natives in `Goccia.Sandbox`. It registers sandbox capabilities as import-only runtime modules named `"fs"`, `"goccia"` and `"goccia:search"`; it does not create global `fs`, `$`, or `runScript` bindings.
+In sandbox mode, and in an engine with a [sandbox host's files](sandbox-host.md#an-engine-of-the-hosts-own), the host also runs `source/engine/prelude/sandbox.js` over the natives in `Goccia.Sandbox`. It registers sandbox capabilities as import-only runtime modules named `"fs"`, `"goccia"` and `"goccia:search"`; it does not create global `fs`, `$`, or `runScript` bindings.
 
 FFI is not part of the default runtime. It needs the engine's `ffi` capability: `TGocciaEngine.InstallHost` installs the `FFI` global (`InstallFFI` in `Goccia.FFI`) when the engine's `Capabilities` grant it, which CLI tools do for `--allow-ffi[=<library>,...]` or `"allow-ffi"` in a config file's `permissions` block once the config is trusted, or accepted for one run with `-P` ([Config trust](permissions.md#config-trust)). See [Permissions](permissions.md).
 
@@ -33,12 +33,18 @@ FFI is not part of the default runtime. It needs the engine's `ffi` capability: 
 
 The CLI host removes the global `eval` in every case (`prelude/host.js`, and `CLIRealmInit` in `Goccia.HostAPI` for later realms); only the conformance runner's own host leaves it in place. It removes the Annex B globals `escape` and `unescape` the same way unless `--compat-annex-b` is passed or `"compat-annex-b": true` is set in config ([Annex B](language.md#annex-b-web-browser-legacy-features)).
 
+### Web API string arguments
+
+A web API's string argument converts as Web IDL converts a `DOMString` or `USVString`: through ECMAScript's `ToString`, so `null` is `"null"`, a number or BigInt its digits and an object what its `toString` or `Symbol.toPrimitive` gives, while a Symbol, and an object that gives one (`Object(Symbol())`), is a `TypeError`, and the call adds, deletes, encodes or prints nothing. A `USVString` then has each lone surrogate replaced by U+FFFD. This holds for `URL`, its setters, `URL.parse` and `URL.canParse`, `URLSearchParams`, `atob`, `btoa`, `TextEncoder`, `TextDecoder`'s label, `Blob`, `File`, `Headers`, `Response`, `fetch`, `Event`, `EventTarget`'s listener methods, `DOMException` and the console's labels. The host preludes share one conversion (`shared.toDOMString` and `toUSVString`, from `modules.js`), captured before any script runs, so a script that replaces `String`, `String.prototype.toWellFormed` or `Symbol.prototype.toString` does not change it. A `ByteString` (a header's name and value, `Response`'s `statusText` and `fetch`'s method) converts through `fetch.js`'s own `byteString`, which then refuses a code unit above U+00FF.
+
+A call's arguments convert in order, once each, so the first that fails to convert gives the error. An operation that requires arguments checks how many it was given after its receiver and before it converts any, and one that returns a promise (`fetch`) rejects the promise with any of these errors instead of throwing. A dictionary argument converts as Web IDL's dictionary: `undefined` and `null` are an empty one, any other value that is not an object is a `TypeError`, and each member is read once and converted before the next is read, in lexicographic order, with an inherited dictionary's members first. `Response`'s and `Response.json`'s init (`ResponseInit`) and `fetch`'s options (`RequestInit`) convert through one shared conversion (`shared.dictionary`, from `modules.js`); `TextDecoder`'s options, `EventTarget`'s listener options and the event constructors' init dictionaries read their members in the same order.
+
 ### Where the built-ins live
 
 | Built-ins | Implementation |
 |-----------|----------------|
-| Object, Function, Array constructor, String, Number, Boolean, Symbol, Map, Set, error constructors, Math, JSON object, `globalThis`, `parseInt` and the other global functions | `Goccia.Builtins` |
-| Number formatting, Math extras, `Math.pow` (`Goccia.NumberExponentiation`), URI functions, `eval` | `Goccia.Builtins4` |
+| Object, Function, Array constructor, String, Number, Boolean, Symbol, Map, Set, error constructors, Math, `Math.pow` (over `Goccia.NumberExponentiation`), JSON object, `globalThis`, `parseInt` and the other global functions | `Goccia.Builtins` |
+| Number formatting, Math extras, URI functions, `eval` | `Goccia.Builtins4` |
 | BigInt, generators, `__proto__` | `Goccia.Builtins2` |
 | `Symbol.for`, WeakMap, WeakSet, property descriptors, Proxy, Reflect | `Goccia.Builtins3`, with the object model in `Goccia.ObjModel` and weak entries in `Goccia.Weak` |
 | `Array.prototype` and the Array statics | `Goccia.ArrayProto` |
@@ -54,7 +60,7 @@ The CLI host removes the global `eval` in every case (`prelude/host.js`, and `CL
 | DisposableStack, AsyncDisposableStack, SuppressedError | `source/engine/prelude/disposal.js` |
 | Temporal | `source/engine/prelude/temporal.js`, `Goccia.Temporal` |
 | Intl | `source/engine/prelude/intl.js`, `Goccia.Intl` |
-| Runtime globals and `goccia:` modules | the host preludes in `source/engine/prelude` (`console.js`, `web.js`, `url.js`, `events.js`, `fetch.js`, `json5.js`, `jsonl.js`, `delimited.js`, `datatree.js`, `semver.js`, `timers.js`, `asynchooks.js`, `sandbox.js`, `host.js`), installed by `Goccia.HostAPI` |
+| Runtime globals and `goccia:` modules | the host preludes in `source/engine/prelude` (`console.js`, `web.js`, `url.js`, `events.js`, `fetch.js`, `json5.js`, `jsonl.js`, `delimited.js`, `datatree.js`, `semver.js`, `timers.js`, `asynchooks.js`, `vitest.js`, `sandbox.js`, `host.js`), installed by `Goccia.HostAPI` |
 | Test and benchmark APIs | `source/engine/prelude/testing.js`, `source/engine/prelude/microbench.js` |
 | FFI | `Goccia.FFI` |
 
@@ -70,30 +76,49 @@ Implements the [WHATWG Console Standard](https://developer.mozilla.org/en-US/doc
 
 | Method | Description |
 |--------|-------------|
-| `console.log(...args)` | Output to stdout with space-separated values |
+| `console.log(...args)` | Output to stdout with space-separated values, after [format specifiers](#format-specifiers) in a first argument that is a string |
 | `console.warn(...args)` | Output with "Warning:" prefix ([stderr](#console-streams)) |
 | `console.error(...args)` | Output with "Error:" prefix ([stderr](#console-streams)) |
 | `console.info(...args)` | Output with "Info:" prefix |
 | `console.debug(...args)` | Output with "Debug:" prefix |
 | `console.dir(obj)` | Display object properties |
-| `console.assert(condition, ...args)` | Print if assertion fails ([stderr](#console-streams)) |
+| `console.assert(condition, ...args)` | Print if assertion fails: `Assertion failed:` and a space joined to a first argument that is a string, which is then formatted (`console.assert(false, "%s!", "a")` prints `Assertion failed: a!`), or `Assertion failed` before any other argument ([stderr](#console-streams)) |
 | `console.count(label?)` | Increment and print named counter |
 | `console.countReset(label?)` | Reset named counter |
 | `console.time(label?)` | Start a named timer on `performance.now()`'s clock, which stands still in a [deterministic run](host-environment.md#deterministic-profile) |
 | `console.timeEnd(label?)` | Stop timer and print elapsed time, to a thousandth of a millisecond |
-| `console.timeLog(label?)` | Print elapsed time without stopping timer |
+| `console.timeLog(label?, ...args)` | Print elapsed time and then `args`, as `console.log` prints them but without format specifiers, without stopping timer |
 | `console.clear()` | No-op (placeholder for terminal clearing) |
-| `console.group(label?)` | Increase indentation level |
-| `console.groupCollapsed(label?)` | Same as `console.group` |
+| `console.group(...label)` | Print `label` as `console.log` does, then increase indentation level |
+| `console.groupCollapsed(...label)` | Same as `console.group` |
 | `console.groupEnd()` | Decrease indentation level |
 | `console.trace(...args)` | Print with "Trace:" prefix ([stderr](#console-streams)) |
-| `console.table(data)` | Display data (formatted output) |
+| `console.table(data)` | Print data as `console.log` does |
 
-**Value formatting:** Arguments are rendered the way Node's `util.inspect` renders them. Strings print as they are at the top level and quoted inside containers. Typed arrays print as `Uint8Array(2) [ 1, 2 ]` (and `Uint8Array(0) []` when empty, truncating after 100 items with `... N more items`), `ArrayBuffer` and `SharedArrayBuffer` print their hex bytes and `[byteLength]` (`(detached)` when detached, truncating after 100 bytes), and `DataView` prints `[byteLength]`, `[byteOffset]` and `[buffer]`. A function prints as `[Function: name]`, or `[Function (anonymous)]` when its name is empty, with `AsyncFunction`, `GeneratorFunction` or `AsyncGeneratorFunction` in place of `Function` for those kinds. A class prints as `[class K]` or `[class K extends B]`. An `Error` prints its `stack`, or `[name: message]` when the stack lists no frames; `[cause]` and an `AggregateError`'s `[errors]` follow it. A function, class or error then lists its own enumerable properties in braces: `[Function: f] { a: 1 }`. A container or error holding a multi-line entry, such as another error's stack, puts each entry on its own line, indented by two spaces. Inside `console.group`, every line of a multi-line value is indented. Depth beyond `inspect-depth` levels (5 by default, at most 64) reads `[Object]`, `[Array]`, `[Set]`, `[Map]`, `[<TypedArray>]`, `[ArrayBuffer]`, `[SharedArrayBuffer]` or `[DataView]`. Test-assertion messages keep the plain object rendering for functions and classes, and print an error as its name and message without its stack ([Errors in failure messages](testing-api.md#errors-in-failure-messages)).
+**Value formatting:** Arguments are rendered the way Node's `util.inspect` renders them, and rendering runs none of their code: an accessor prints as `[Getter]`, `[Setter]` or `[Getter/Setter]` without being called, a proxy as its target without a trap, and a revoked one as `<Revoked Proxy>` ([ADR 0331](adr/0331-printing-a-value-runs-none-of-its-code.md)). An object prints after its class's name, as Node 24 names it, and naming it runs none of its code either ([ADR 0342](adr/0342-console-format-specifiers-and-class-names-run-none-of-the-values-code.md)): `A { x: 1 }`, `[Object: null prototype] {}`, a `Symbol.toStringTag` the name does not already hold in brackets after it (`T [Tag] {}`, `Object [Math] {}`, `MyArr(1) [Uint8Array] [ 0 ]`), and `Object <[Object: null prototype] {}> {}` for an object whose prototype has no class. The name is that of the first `constructor` data property up the object's chain holding a function whose `prototype` the object inherits from, read without calling an accessor, a script's own `Symbol.hasInstance` or a Proxy trap; a `Symbol.toStringTag` getter is not called, so the tag it would give is left out where Node prints it. A promise prints its state (`Promise { 1 }`, `Promise { <pending> }`, `Promise { <rejected> 3 }`), a `WeakMap` or `WeakSet` `{ <items unknown> }`, and a Map or Set iterator what is left in it, without stepping it (`[Map Iterator] { 2 }`, `[Map Entries] { [ 1, 'a' ] }`). A `URL` prints its parts, a `URLSearchParams` its pairs and a `Headers` its headers, as Node's own inspectors print them; a `Headers` prints each name lowercased, as it stores them, where Node keeps the case the name was first given in. Strings print as they are at the top level and quoted and escaped inside containers, as Node quotes them (`'a\nb'`, `"it's"`), and so does a key that is not an identifier of ASCII letters, digits and underscores (`{ 'a b': 1 }`, `['__proto__']` for an own `__proto__`). A `Date` prints as its ISO text or `Invalid Date`, a `RegExp` as its pattern, a boxed primitive as `[Number: 1]`, `[String: 'ab']` and the like, each by its internal slot, followed by its own enumerable properties in braces. An array prints a run of holes as `<2 empty items>`. An object met again inside itself prints `[Circular *1]`, and the outer object `<ref *1>`; that check comes before the depth's. Typed arrays print as `Uint8Array(2) [ 1, 2 ]` (and `Uint8Array(0) []` when empty, truncating after 100 items with `... N more items`), `ArrayBuffer` and `SharedArrayBuffer` print their hex bytes and `[byteLength]` (`(detached)` when detached, truncating after 100 bytes), and `DataView` prints `[byteLength]`, `[byteOffset]` and `[buffer]`. A function prints as `[Function: name]`, or `[Function (anonymous)]` when its name is empty, with `AsyncFunction`, `GeneratorFunction` or `AsyncGeneratorFunction` in place of `Function` for those kinds. A class prints as `[class K]` or `[class K extends B]`. An `Error` prints its `stack`, or `[name: message]` when the stack lists no frames; `[cause]` and an `AggregateError`'s `[errors]` follow it. A function, class or error then lists its own enumerable properties in braces: `[Function: f] { a: 1 }`, and an array lists them after its elements, as Node does: `[ 1, x: 2 ]`. Own enumerable symbol keys follow the string keys wherever own properties are printed, as `Symbol(description): value` with a control character, a single quote, a backslash or half of a surrogate pair in the description escaped: `{ a: 2, Symbol(s): 1 }`. A container or error holding a multi-line entry, such as another error's stack, puts each entry on its own line, indented by two spaces. Inside `console.group`, every line of a multi-line value is indented. Depth beyond `inspect-depth` levels (5 by default, at most 64) reads `[Object]`, `[Array]`, `[Set]`, `[Map]`, `[<TypedArray>]`, `[ArrayBuffer]`, `[SharedArrayBuffer]` or `[DataView]`, `[Date]` or `[Number]` for one with own properties, and an object's class and tag in brackets for any other with keys (`[A]`, `[Object: null prototype]`), as Node prints them. Test-assertion messages print a function or class as `[Function name]` ([Functions in failure messages](testing-api.md#functions-in-failure-messages)), and an error as its name and message without its stack ([Errors in failure messages](testing-api.md#errors-in-failure-messages)); they print accessors and proxies as above and keep their other forms.
 
 **Output capture:** An embedder captures console lines through `TGocciaEngine.OnConsole` (see [Embedding — Console Output Capture](embedding.md#console-output-capture)).
 
 Separately, the CLI hosts take `--log=<file>`, which writes every console call to the specified file in `[method] line` format while preserving normal stdout output.
+
+#### Format specifiers
+
+`log`, `info`, `debug`, `warn`, `error`, `trace`, `assert`, `group` and `groupCollapsed` apply the [Console Standard's format specifiers](https://console.spec.whatwg.org/#formatter) as Node 24's `util.format` does: a first argument that is a string and has more arguments after it has each specifier replaced by the next argument, and the arguments left over follow, each after a space. `dir`, `table` and `timeLog` print their arguments without specifiers.
+
+| Specifier | Prints | Example | Output |
+|-----------|--------|---------|--------|
+| `%s` | a string as it is, a number with `-0` kept, a BigInt with its `n`, a function by its source text, an object as the console prints it one level deep | `console.log("%s:%s", "a", { b: { c: 1 } })` | `a:{ b: [Object] }` |
+| `%d` | `Number` of the argument, a BigInt with its `n`, a symbol as `NaN` | `console.log("%d", "42")` | `42` |
+| `%i` | `parseInt` of the argument, a BigInt with its `n` | `console.log("%i", "42.5px")` | `42` |
+| `%f` | `parseFloat` of the argument | `console.log("%f", "1.5e3x")` | `1500` |
+| `%o` | the argument as `util.inspect` prints it with `showHidden`, `showProxy` and depth 4: non-enumerable keys in brackets, a proxy as `Proxy [ target, handler ]` | `console.log("%o", [1])` | `[ 1, [length]: 1 ]` |
+| `%O` | the argument as the console prints it | `console.log("%O", { a: 1 })` | `{ a: 1 }` |
+| `%c` | nothing: it takes its argument, a CSS text a terminal does not apply | `console.log("%cred", "color: red")` | `red` |
+| `%%` | one `%` | `console.log("100%% %s", "done")` | `100% done` |
+
+The Console Standard defines `%s`, `%d`, `%i`, `%f`, `%o`, `%O` and `%c`; `%%` is Node's, and `%d` converts with `Number` as Node does, where the standard uses `parseInt`. A specifier without an argument left, a `%` at the end and a `%` before any other letter print as written: `console.log("%s %x %")` prints `%s %x %`. A first argument that is not a string prints as any other argument does, and its specifiers are not applied: `console.log(5, "%s", 1)` prints `5 %s 1`. Node's `%j` (JSON) is not supported, because `JSON.stringify` calls a value's `toJSON` and getters: `%j` prints as written.
+
+No specifier runs the value's code ([ADR 0342](adr/0342-console-format-specifiers-and-class-names-run-none-of-the-values-code.md)). Where Node calls an object's own `toString` for `%s`, `%s` prints the object as the console prints it one level deep; where Node calls its own `valueOf`, `toString` or `Symbol.toPrimitive` for `%d`, `%i` or `%f`, the specifier prints `NaN`. A built-in conversion that answers from the value's internal slot is applied as Node applies it: `%d` of `new Number(3)` is `3`, `%s` of a typed array joins its elements (`1,2`) and `%s` of a `URL` prints its `href`. A conversion that would throw prints `NaN` or the console form instead of raising.
 
 #### Console streams
 
@@ -105,7 +130,9 @@ Implements the [ECMAScript Math object](https://developer.mozilla.org/en-US/docs
 
 **Full standard compliance** — all standard constants and methods are available.
 
-**`Math.pow` and `**`** — both compute ES2026 §6.1.6.1.3 `Number::exponentiate` through one function, `Goccia.Core`'s `NumberExponentiate`. The cases ECMAScript fixes come first: a NaN exponent, and a base of magnitude 1 with an infinite exponent, give `NaN`. For a positive finite base, `x ** 0.5` is `Math.sqrt(x)`, correctly rounded on every target. `x ** -1` is the correctly rounded `1 / x` on every target (`Goccia.NumberExponentiation`), which a `pow` within one ULP misses for about one base in a thousand; for a base of magnitude 2^1022 or more, whose reciprocal is subnormal or the smallest normal, it is rounded in integer arithmetic. Every other exponent goes to the C library's `pow` (glibc, or the Universal CRT on Windows), except on macOS, whose libm rounds a subnormal result differently: there it is `Goccia.NumberExponentiation`, a port of the `pow` of Arm's optimized-routines (the algorithm of glibc and musl), within 0.54 ULP of the exact value. FPC's i386 builds compute doubles in SSE2, so a product or quotient rounds once there too ([ADR 0191](adr/0191-fpc-i386-builds-compute-doubles-in-sse2.md)).
+**The same result on every platform** — the transcendental functions, `cbrt` and `hypot` of two arguments come from `Goccia.FdLibm`, the engine's own port of fdlibm, and never from the platform's C library, so a script computes the same numbers on Linux, macOS, Windows and WebAssembly ([ADR 0323](adr/0323-every-target-computes-math-with-the-engine-s-own-ports.md)). fdlibm is also what V8's `Math` derives from. The results of most functions are V8's too, bit for bit; `cbrt`, `log10`, `hypot`, `**` and rarely `tanh` can differ in the last bit, and `cosh` and `sinh` between 709.78 and their overflow at 710.48.
+
+**`Math.pow` and `**`** — both compute ES2026 §6.1.6.1.3 `Number::exponentiate` through one function, `NumberExponentiation` (`Goccia.NumberExponentiation`). The cases ECMAScript fixes come first: a NaN exponent, and a base of magnitude 1 with an infinite exponent, give `NaN`. For a positive finite base, `x ** 0.5` is `Math.sqrt(x)`, correctly rounded. `x ** -1` is the correctly rounded `1 / x`, which a `pow` within one ULP misses for about one base in a thousand; for a base of magnitude 2^1022 or more, whose reciprocal is subnormal or the smallest normal, it is rounded in integer arithmetic. Every other exponent goes through a port of the `pow` of Arm's optimized-routines (the algorithm of glibc and musl), within 0.54 ULP of the exact value. FPC's i386 builds compute doubles in SSE2, so a product or quotient rounds once there too ([ADR 0191](adr/0191-fpc-i386-builds-compute-doubles-in-sse2.md)).
 
 **Extras:**
 
@@ -218,6 +245,8 @@ String prototype methods are implemented on string values:
 
 `replace`, `replaceAll`, `split`, `match`, `matchAll`, and `search` also honor custom objects implementing the corresponding `Symbol.replace`, `Symbol.split`, `Symbol.match`, `Symbol.matchAll`, or `Symbol.search` hooks.
 
+`indexOf`, `lastIndexOf`, `includes`, and `split`, `replace`, and `replaceAll` with a string to search for find their matches in time proportional to the lengths of the text and the search string, also when both repeat the same characters.
+
 `[Symbol.iterator]()` returns an iterator that yields individual characters.
 
 ### RegExp
@@ -270,7 +299,7 @@ RegExp is available as both `RegExp()` and `new RegExp()`. Regex literals (`/pat
 - **Named capture groups** (`(?<name>...)`) are supported. Group names must use valid identifier-name code points. Match results include a `groups` property (an object with `null` prototype) mapping group names to matched strings. Non-participating named groups are `undefined`. When no named groups exist, `groups` is `undefined`.
 - **Duplicate named capture groups:** the same group name may appear in different alternatives of a disjunction (`|`). For example, `/(?<year>\d{4})-\d{2}|\d{2}-(?<year>\d{4})/`. The `groups` property on the match result returns the value from whichever alternative participated; non-participating duplicates are `undefined`. Using the same name in the same alternative (where both groups could participate) is a `SyntaxError`.
 - **Named backreferences** (`\k<name>`) reference a previously captured named group within the same pattern. With duplicate named capture groups, `\k<name>` resolves to the group with that name in the same alternative branch.
-- **Compile cost:** the bookkeeping of a pattern's alternatives and named groups is linear in the number of alternatives and named groups, including patterns with tens of thousands of either. A run of single-character alternatives such as `a|b|c` compiles to one character class, like `[abc]`, in `m log m` time in its number of character ranges `m` (for example, `[a-z0-9]` has two ranges and `\p{L}` has hundreds). A name is looked up in a hash map, and duplicate named groups are checked for sharing an alternative (ES2026 §22.2.1.1 `MightBothParticipate`) by walking the tree of groups and alternatives once per name, not by comparing every pair (so that part also scales with how deeply the groups nest, which the 1,024-level nesting limit bounds). The compiled program can still grow faster than the source: a counted quantifier repeats its body, and `\k<name>` to a name that many groups share tries each of them. Some later optimization passes for repeated groups and literal alternations remain quadratic ([#3333](https://github.com/frostney/GocciaScript/issues/3333)).
+- **Compile cost:** compiling a pattern takes time linear in its length, also with tens of thousands of alternatives, named groups, loops or empty groups, except as this paragraph says. The passes that then improve the program, such as dropping a loop's check for empty iterations or sorting the literals of an alternation by length, are linear in the program's length. A run of single-character alternatives such as `a|b|c` compiles to one character class, like `[abc]`, in `m log m` time in its number of character ranges `m` (for example, `[a-z0-9]` has two ranges and `\p{L}` has hundreds), and so does a class whose characters are written out of order. `--` and `&&` between sets of `\q{…}` strings take `n log n` comparisons in the number of strings `n`, and comparing two strings of the same length can read both to the end. A class nested in another with `--`, `&&` or `[^…]` around it is gone over once more for each such level, and its strings once more for each class around it, sorted again where there is an operator. The same nesting limit bounds both. A name is looked up in a hash map. Duplicate named groups are checked for sharing an alternative (ES2026 §22.2.1.1 `MightBothParticipate`) by walking the tree of groups and alternatives once per name, not by comparing every pair, so that check also grows with how deeply the groups nest. The compiler copies the body of a quantified group, and of a lookbehind, once for each quantifier or lookbehind around it, so that cost grows with the depth of nesting too. The 1,024-level nesting limit bounds both. The compiled program can still grow faster than the source: a counted quantifier repeats its body, and `\k<name>` to a name that many groups share tries each of them.
 - Replacement strings in `replace()` and `replaceAll()` support `$$`, `$&`, the pre-match token `$` followed by a backtick, `$'`, numeric captures such as `$1`, and **named group references** `$<name>` for regex matches with named groups. An unmatched `$<name>` produces an empty string when named groups exist; `$<` without a closing `>` is literal.
 - When the replacer is a function and named groups are present, the `groups` object is passed as the last argument after `input`.
 - RegExp prototype symbol methods accept RegExp protocol objects with a callable `exec` method, while `exec()` and `test()` still require real RegExp instances.
@@ -339,7 +368,7 @@ Current default shims:
 
 **`goccia:semver` module**
 
-The SemVer 2.0.0 API is provided by the CLI host as the named-export-only module `goccia:semver` (`source/engine/prelude/semver.js` over `Goccia.Semver`). It is not part of the bare host, not a property of `Goccia`, and not installed as a global. Use either named imports or a namespace import:
+The SemVer 2.0.0 API is provided by the CLI host as the named-export-only module `goccia:semver` (`source/engine/prelude/semver.js` over lwpt's `semver` package, which `Goccia.HostSemver` binds). It is not part of the bare host, not a property of `Goccia`, and not installed as a global. Use either named imports or a namespace import:
 
 ```javascript
 import { valid, SemVer } from "goccia:semver";
@@ -359,6 +388,8 @@ There is no default export. The module exposes an API modeled after the main `no
 | `functions` | `object` | Aliases for the documented function-level exports (`valid`, `clean`, `compare`, `inc`, etc.) |
 | `ranges` | `object` | Aliases for the documented range helpers (`gtr`, `ltr`, `maxSatisfying`, `valid`, etc.) |
 
+Results are those of `node-semver` 7.8.6, with these differences: a range with a number too large for `node-semver` is refused where `node-semver` may read only some of its digits, numeric prerelease identifiers compare exactly at any size, and the message for some malformed ranges is worded differently.
+
 Top-level methods follow `node-semver` naming and nullability conventions. The currently exposed main-export surface is:
 
 `valid`, `clean`, `parse`, `inc`, `prerelease`, `major`, `minor`, `patch`, `intersects`, `gt`, `gte`, `lt`, `lte`, `eq`, `neq`, `cmp`, `compare`, `rcompare`, `compareBuild`, `compareLoose`, `diff`, `sort`, `rsort`, `validRange`, `satisfies`, `maxSatisfying`, `minSatisfying`, `minVersion`, `gtr`, `ltr`, `outside`, `simplifyRange`, `subset`, `toComparators`, `coerce`.
@@ -367,8 +398,8 @@ The constructor-backed objects mirror the `node-semver` public fields and core i
 
 | Constructor | Instance fields | Instance methods |
 |-------------|-----------------|------------------|
-| `new semver.SemVer(version, options?)` | `raw`, `version`, `major`, `minor`, `patch`, `prerelease`, `build`, `options`, `loose`, `includePrerelease` | `format()`, `toString()`, `compare(other)`, `compareMain(other)`, `comparePre(other)`, `compareBuild(other)`, `inc(releaseType, identifier?)` |
-| `new semver.Comparator(comparator, options?)` | `operator`, `semver`, `value`, `options`, `loose` | `toString()`, `test(version)`, `intersects(other, options?)` |
+| `new semver.SemVer(version, options?)` | `raw`, `version`, `major`, `minor`, `patch`, `prerelease`, `build`, `options`, `loose`, `includePrerelease` | `format()`, `toString()`, `compare(other)`, `compareMain(other)`, `comparePre(other)`, `compareBuild(other)`, `inc(releaseType, identifier?, identifierBase?)` |
+| `new semver.Comparator(comparator, options?)`, `semver.Comparator.ANY` | `operator`, `semver`, `value`, `options`, `loose` | `toString()`, `test(version)`, `intersects(other, options?)` |
 | `new semver.Range(range, options?)` | `raw`, `range`, `set`, `options`, `loose`, `includePrerelease` | `format()`, `toString()`, `test(version)`, `intersects(other, options?)` |
 
 **Global functions:**
@@ -376,7 +407,7 @@ The constructor-backed objects mirror the `node-semver` public fields and core i
 | Function | Description |
 |----------|-------------|
 | `queueMicrotask(callback)` | Enqueue a callback to run as a microtask. Throws `TypeError` if the argument is not callable. |
-| `structuredClone(value, options?)` | Deep-clone a value using the structured clone algorithm; `options.transfer` lists `ArrayBuffer`s to transfer. Handles objects, arrays, `Map`, `Set`, errors, `DOMException`, `ArrayBuffer`, `SharedArrayBuffer`, typed arrays, `DataView`, `Date`, `RegExp`, primitive wrapper objects, and circular references. An error carries its name, message and stack, and its `cause` when it has an own data property `cause` (cloned, and defined non-enumerable on the clone, as browsers do) — the property walk does not run for errors, so its other own properties are dropped (including `AggregateError.errors`). The name is the value of the error's `name` property, compared without converting it: one of the seven standard names as a string gives that error type, and any other value, such as an object whose `toString` returns one of them, gives a plain `Error`. The message is the error's own `message` data property converted to a string, so a Symbol there throws a `TypeError`; an error with no own `message`, or with an accessor there, clones without one, and the getter is not called. Both follow the HTML algorithm. Throws `DOMException` with name `"DataCloneError"` (code 25) for non-cloneable values (functions, symbols, `Proxy`, and any other object with internal state, such as `WeakMap`, `Promise`, iterators, generators and `URL`). A `Blob` or `File` clones as a new one with a copy of its bytes and its `type`, and a File its `name` and `lastModified`. |
+| `structuredClone(value, options?)` | Deep-clone a value using the structured clone algorithm; `options.transfer` lists `ArrayBuffer`s to transfer. Handles objects, arrays, `Map`, `Set`, errors, `DOMException`, `ArrayBuffer`, `SharedArrayBuffer`, typed arrays, `DataView`, `Date`, `RegExp`, primitive wrapper objects, and circular references. An error carries its name, message and stack, and its `cause` when it has an own data property `cause` (cloned, and defined non-enumerable on the clone, as browsers do) — the property walk does not run for errors, so its other own properties are dropped (including `AggregateError.errors`). The name is the value of the error's `name` property, compared without converting it: one of the seven standard names as a string gives that error type, and any other value, such as an object whose `toString` returns one of them, gives a plain `Error`. The message is the error's own `message` data property converted to a string, so a Symbol there throws a `TypeError`; an error with no own `message`, or with an accessor there, clones without one, and the getter is not called. Both follow the HTML algorithm. The stack is the error's own `stack` data property when that holds a string, where the engine writes it, and the empty string otherwise, what `Error.prototype`'s `stack` getter gives an error with no own stack; a getter a script put there is not called, and neither is one on a `DOMException`. Throws `DOMException` with name `"DataCloneError"` (code 25) for non-cloneable values (functions, symbols, `Proxy`, and any other object with internal state, such as `WeakMap`, `Promise`, iterators, generators and `URL`). A `Blob` or `File` clones as a new one with a copy of its bytes and its `type`, and a File its `name` and `lastModified`. |
 | `btoa(data)` | Encode a binary string (each character code ≤ U+00FF) to base64. Throws `DOMException` with name `"InvalidCharacterError"` (code 5) if any character code exceeds U+00FF. |
 | `atob(data)` | Decode a base64 string to a binary string. Uses WHATWG forgiving-base64-decode: strips ASCII whitespace, tolerates missing `=` padding. Throws `DOMException` with name `"InvalidCharacterError"` (code 5) for invalid base64 input. |
 | `encodeURI(uriString)` | Encode a complete URI, preserving reserved characters (`;/?:@&=+$,#`) and unreserved characters. Multi-byte characters are UTF-8 encoded. Throws `URIError` for lone surrogates. |
@@ -394,7 +425,7 @@ The constructor-backed objects mirror the `node-semver` public fields and core i
 - a `DOMException` keeps the name and message it was constructed with, whatever own `name` or `message` property a script defined on it;
 - a `Blob` keeps a copy of its bytes and its `type`, and a `File` its `name` and `lastModified` too. It is built through the realm's own interface, so it clones after a script deletes the global `Blob` or `File`, and an instance of a subclass clones as the `Blob` or `File` it extends.
 
-A detached `ArrayBuffer`, or a view over one or out of its bounds, throws `DataCloneError`. So do a `Proxy`, a `Symbol` wrapper object, and every other object that is not an object literal or class instance: a `Promise`, an iterator or generator object the engine makes (an array or string iterator, an iterator helper, a generator object), the segments object `Intl.Segmenter.prototype.segment` returns, a `WeakMap`, `WeakSet`, `WeakRef` or `FinalizationRegistry`, a `DisposableStack`, an `Intl` or `Temporal` object, an `arguments` object, a `ShadowRealm`, a module source, an FFI object (library handle, pointer, type descriptor, aggregate view, callback handle or varargs marker), and a platform object other than a `Blob` or `File`, such as `URL`, `Headers` or `Event` (the HTML algorithm serializes only platform objects marked serializable). Each of these is recognized by the internal slots the engine gave it when it was made, not by its prototype: an instance of a script class that extends one (`class U extends URL {}`) throws, and so does an object whose prototype a script has changed, while an ordinary object that only inherits from such a prototype, such as `Object.create(URL.prototype)`, is copied like any other object, its own enumerable data into a new object whose prototype is `Object.prototype`. `Iterator` makes an ordinary object, so an instance of a script class that extends it is copied too, and so is an instance of a class a module exports, such as `AsyncLocalStorage` from `node:async_hooks`, whose private fields are left behind as a script class's are. An object that throws here and cannot be called is refused before any of its properties is read, so no getter and no `Proxy` trap runs for it. Functions and symbols throw too; the message for a function names it, so its `name` is read, through a getter or the `get` trap of a `Proxy` that can be called where it has one. The `DOMException` has `name: "DataCloneError"` and `code: 25`. `structuredClone(value, { transfer })` transfers each `ArrayBuffer` in `transfer`, as the HTML Standard's `StructuredSerializeWithTransfer` does: wherever the buffer occurs in the value, the clone holds a new buffer with its bytes, its length and, for a resizable one, its maximum length, and the original is detached once the value has cloned. `transfer` converts as a `sequence<object>`; a `SharedArrayBuffer`, a buffer listed twice and any other object (GocciaScript has no transferable platform object, such as a `MessagePort`) throw `DataCloneError` before anything is detached, and a buffer that is detached when its turn to transfer comes throws `DataCloneError`, the ones listed before it already transferred. The bytes are copied once rather than moved.
+A detached `ArrayBuffer`, or a view over one or out of its bounds, throws `DataCloneError`. So do a `Proxy`, a `Symbol` wrapper object, and every other object that is not an object literal or class instance: a `Promise`, an iterator or generator object the engine makes (an array or string iterator, an iterator helper, a generator object), the segments object `Intl.Segmenter.prototype.segment` returns, a `WeakMap`, `WeakSet`, `WeakRef` or `FinalizationRegistry`, a `DisposableStack`, an `Intl` or `Temporal` object, an `arguments` object, a `ShadowRealm`, a module source, an FFI object (library handle, pointer, type descriptor, aggregate view, callback handle or varargs marker), and a platform object other than a `Blob` or `File`, such as `URL`, `Headers` or `Event` (the HTML algorithm serializes only platform objects marked serializable). Each of these is recognized by the internal slots the engine gave it when it was made, not by its prototype: an instance of a script class that extends one (`class U extends URL {}`) throws, and so does an object whose prototype a script has changed, while an ordinary object that only inherits from such a prototype, such as `Object.create(URL.prototype)`, is copied like any other object, its own enumerable data into a new object whose prototype is `Object.prototype`. `Iterator` makes an ordinary object, so an instance of a script class that extends it is copied too, and so is an instance of a class a module exports, such as `AsyncLocalStorage` from `node:async_hooks`, whose private fields are left behind as a script class's are. An object that throws here and cannot be called is refused before any of its properties is read, so no getter and no `Proxy` trap runs for it. Functions and symbols throw too, and a function, a `Proxy` of one included, is refused without running any of its code: the message names a function only by an own `name` that is a data property holding a string (a `Proxy`'s from its innermost target), and says `function could not be cloned.` otherwise, so no `name` getter, `get` trap or `toString` runs. The `DOMException` has `name: "DataCloneError"` and `code: 25`. `structuredClone(value, { transfer })` transfers each `ArrayBuffer` in `transfer`, as the HTML Standard's `StructuredSerializeWithTransfer` does: wherever the buffer occurs in the value, the clone holds a new buffer with its bytes, its length and, for a resizable one, its maximum length, and the original is detached once the value has cloned. `transfer` converts as a `sequence<object>`; a `SharedArrayBuffer`, a buffer listed twice and any other object (GocciaScript has no transferable platform object, such as a `MessagePort`) throw `DataCloneError` before anything is detached, and a buffer that is detached when its turn to transfer comes throws `DataCloneError`, the ones listed before it already transferred. The bytes are copied once rather than moved.
 
 Properties are enumerated the way `StructuredSerialize` does, with [`EnumerableOwnProperties`](https://tc39.es/ecma262/#sec-enumerableownproperties) (ECMA-262 §7.3.23): own, enumerable, string-keyed, each value taken with `Get`. Non-enumerable own properties are therefore skipped. The list of keys is complete before the first value is read, so a getter that runs during the copy does not change which keys are copied: a later key it makes non-enumerable is still copied, one it makes enumerable or adds is not, and only a key it deletes is skipped. A `Map`'s and a `Set`'s entries are listed the same way before the first of them is copied. Accessor properties (getters/setters) are read via the getter and the resulting value is cloned — the accessor itself is never preserved, so a getter that throws propagates out of `structuredClone` and one that returns an unserializable value raises `DataCloneError`. This applies to array indices exactly as it does to ordinary keys, and non-index own properties of an array are cloned too. Because deserialization installs each property with `CreateDataProperty`, descriptor flags do not survive the round trip: every property on the clone is a writable, enumerable, configurable data property, and a frozen source yields an unfrozen clone. Array holes are preserved, and the length is snapshotted before any getter runs.
 
@@ -716,7 +747,7 @@ Core High Resolution Time API:
 | `performance.toJSON()` | Returns `{ timeOrigin }` |
 | `performance[Symbol.toStringTag]` | `"Performance"` |
 
-`performance.now()` uses `TimingUtils.GetNanoseconds`, so wall-clock changes do not affect it. `performance.timeOrigin` is captured once from `TimingUtils.GetEpochNanoseconds` when the engine starts (`TimeOriginInit` in `Goccia.Core`), and again when the host installs a clock of its own, as under `--deterministic`.
+`performance.now()` uses `Goccia.TimingUtils.GetNanoseconds`, so wall-clock changes do not affect it. `performance.timeOrigin` is captured once from `Goccia.TimingUtils.GetEpochNanoseconds` when the engine starts (`TimeOriginInit` in `Goccia.Core`), and again when the host installs a clock of its own, as under `--deterministic`.
 
 `Performance` is not constructible: `Performance()` throws `TypeError` (`"Illegal constructor"`) and `new Performance()` throws `TypeError` (`"Performance is not a constructor"`); the web platform uses `"Illegal constructor"` for both ([#1277](https://github.com/frostney/GocciaScript/issues/1277)).
 
@@ -730,7 +761,7 @@ See [Binary Data Built-ins](built-ins-binary-data.md) for the complete ArrayBuff
 
 ### Sandbox Modules
 
-Only available in `GocciaRunner`'s [sandbox mode](permissions.md#sandbox-mode); host mode has neither module. Sandbox mode installs capabilities as import-only modules; it does not create global `fs`, `$`, or `runScript` bindings.
+Only available where scripts run over files in memory: in `GocciaRunner`'s [sandbox mode](permissions.md#sandbox-mode), under an embedder's [sandbox host](sandbox-host.md), and in [the shared library](build-system.md#shared-library) after `goccia_config_set_memory_files`. Host mode has neither module. Sandbox mode installs capabilities as import-only modules; it does not create global `fs`, `$`, or `runScript` bindings.
 
 ```javascript
 import fs from "fs";
@@ -742,7 +773,7 @@ callback, and promise forms, `Stats`, and Node-shaped errors while keeping every
 path inside the sandbox namespace; it never reads from or writes to the host
 filesystem. This covers the listed `fs` surface, not the entire Node.js host or every Node `fs` method.
 A relative path starts at the sandbox's working directory: `/`, or the one `GocciaRunner --cwd` names, until a `cd` in `$` moves it for `fs`, `$` and the searches alike. A nested `runScript` sandbox starts at its own `/`.
-A file's name is the string the script gave, whatever the host's locale: names that differ in any character, an unpaired surrogate included, are two files, and `readdirSync` lists them in code point order (an unpaired surrogate after every character up to U+FFFF). What write-back does with a name the host's locale cannot spell is in [Permissions — Write-back](permissions.md#write-back).
+A file's name is the string the script gave, whatever the host's locale: names that differ in any character, an unpaired surrogate included, are two files, and `readdirSync` lists them in code point order (an unpaired surrogate after every character up to U+FFFF). A new name is at most 255 UTF-16 code units long, and its path at most 8,192. Write-back writes a name as its UTF-8 bytes in every locale and skips one with an unpaired surrogate, which no host name can hold ([Permissions — Write-back](permissions.md#write-back)).
 
 | Method / Property | Description |
 |-------------------|-------------|
@@ -806,7 +837,7 @@ promise methods reject with the same shape. See
 [Sandbox filesystem errors](errors.md#sandbox-filesystem-errors) for the full
 mapping and message format.
 
-Sandbox mode also registers `goccia:search`, whose `grep` and `fuzzyFind` search file contents and rank paths by a fuzzy query. [Sandbox Search Built-ins](built-ins-sandbox-search.md) specifies them with `fs.globSync`.
+`goccia:search` comes with these modules. Its `grep` and `fuzzyFind` search file contents and rank paths by a fuzzy query. [Sandbox Search Built-ins](built-ins-sandbox-search.md) specifies them with `fs.globSync`.
 
 The `"goccia"` module exposes sandbox orchestration helpers.
 
@@ -836,15 +867,21 @@ Anything else after a command stops `sed` with exit code 2 and no output: `sed 3
 |---------------|---------|
 | `"none"` | The run completed. `ok` is `true` and `error` is `null` |
 | `"script-error"` | The child failed: it threw, left a promise rejected with no handler, failed to parse or link, or named a path the sandbox filesystem does not have — its own entry path, or a `copy` source |
-| `"resource-limit"` | A host-set ceiling refused the run: `--max-memory`, `--max-instructions`, the sandbox filesystem quota, or the `runScript` nesting depth |
-| `"timeout"` | The `--timeout` deadline elapsed |
-| `"host-error"` | The runner itself could not carry the run out. Nothing the child does produces this |
+| `"resource-limit"` | A host-set ceiling refused the run: its part of `--max-memory` or `--max-instructions`, the sandbox filesystem quota, or the `runScript` nesting depth |
+| `"timeout"` | The child's part of the `--timeout` elapsed |
+| `"host-error"` | The host could not carry the run out, or stopped it. Nothing the child does produces this |
 | `"child-process-crash"` | Reserved for out-of-process execution; never produced in-process |
+
+`--timeout`, `--max-instructions` and `--max-memory` hold for a script and all of its children together, at every depth. A child gets [what its caller has left](sandbox-host.md#nested-runs); of the time and the instructions, the caller keeps a small part so that it can still report the child. A child's `Goccia.gc.maxBytes` is the memory that it can use, and its caller has that memory again when the child has returned.
+
+A child runs on the native stack that is left. When it has no room for another, as at the end of a deep recursion, `runScript` throws a `RangeError` instead of returning a result.
+
+`result` is a copy of the child's completion value: primitives, arrays, own enumerable properties, `Date`, bytes (as a `Uint8Array`) and an error's name and message. A fulfilled promise gives its value. What has no copy, such as a function, a `Map`, a cycle or what is nested more than 1,000 deep, is `undefined`. A child whose value cannot be read, as a getter threw or its copy is larger than the child's memory limit, fails.
 
 ```javascript
 const child = runScript("/child.js");
 if (child.failureKind === "resource-limit") {
-  // Raise the ceiling or split the work; retrying unchanged will not help.
+  // Give the whole run a higher limit or the child less to do; retrying unchanged will not help.
 }
 ```
 
@@ -911,16 +948,17 @@ describe("group name", () => {
 });
 ```
 
-**Functions:** `describe`, `describe.skip`, `describe.skipIf`, `describe.runIf`, `describe.only`, `describe.each`, `test`, `it` (alias for `test`), `test.skip`, `test.skipIf`, `test.runIf`, `test.only`, `it.only`, `test.each`, `test.todo`, `beforeAll`, `beforeEach`, `afterEach`, `afterAll`, `onTestFinished`
+**Functions:** `describe`, `describe.skip`, `describe.skipIf`, `describe.runIf`, `describe.only`, `describe.todo`, `describe.each`, `describe.for`, `test`, `it` (alias for `test`), `test.skip`, `test.skipIf`, `test.runIf`, `test.only`, `it.only`, `test.each`, `test.for`, `test.todo`, `beforeAll`, `beforeEach`, `afterEach`, `afterAll`, `onTestFinished`
 
 **Vitest-style structure helpers:**
 
 - `beforeAll(fn)` / `afterAll(fn)` run once per suite around that suite's tests
 - `beforeEach(fn)` / `afterEach(fn)` are suite-scoped and inherited by nested suites
-- `test.each(table)(name, fn)` expands one test per table row and passes row values as callback arguments
-- `describe.each(table)(name, fn)` expands one suite per table row and passes row values as callback arguments
+- `test.each(table)(name, fn)` expands one test per table row and spreads the row into the callback's arguments when every row is an array, and otherwise passes each row whole
+- `describe.each(table)(name, fn)` expands one suite per table row and passes its row as `test.each` does; both take `.skip`, `.only` and `.todo` (`test.skip.each(…)`)
+- `test.for(table)(name, fn)` and `describe.for(table)(name, fn)` read the table through its `forEach` alone and pass each row whole as the one argument (a `null` or `undefined` row fills no title placeholder); a `test.for` test gets the test's context second ([Test Framework API](testing-api.md#focus-placeholders-and-parameterized-tests))
 - `test.only(...)`, `it.only(...)`, and `describe.only(...)` focus execution to the selected tests/suites
-- `test.todo(name)` registers a placeholder test that is reported as skipped but never executed
+- `test.todo(name)` and `test.todo(name, fn)` register a placeholder test that is reported as todo, counted with the skipped tests, and never executed; `describe.todo(name, fn)` calls `fn` while the file is collected and reports each test in it as todo, except one with a mode of its own (`test.skip`, `test.only`)
 
 **Matchers:**
 
@@ -942,12 +980,13 @@ describe("group name", () => {
 | `.toMatch(stringOrRegExp)` | String substring or regular expression match |
 | `.toMatchObject(obj)` | Partial recursive object/subset match |
 | `.toBeInstanceOf(class)` | instanceof check |
+| `.toBeTypeOf(type)` | `typeof` check |
 | `.toHaveLength(n)` | Length check |
 | `.toHaveProperty(name)` | Property exists on an object. Non-object values always fail; negated (`not.toHaveProperty`) on non-objects passes. |
 | `.toThrow(ErrorType?)` | Throws an error (optionally checks error constructor) |
 | `.toBeCloseTo(n, digits?)` | Approximate equality |
 
-All matchers support `.not` negation: `expect(value).not.toBe(wrong)`.
+All matchers support `.not` negation: `expect(value).not.toBe(wrong)`. `expect.soft(value)` has the same matchers, and one that fails lets the test go on ([Soft assertions](testing-api.md#soft-assertions)).
 
 `.toMatch()` accepts either a string substring or a `RegExp` object. Regex matches ignore the regex's current `lastIndex`, matching Jest/Vitest-style assertion ergonomics.
 
@@ -998,9 +1037,9 @@ Implements the [ECMAScript Reflect](https://developer.mozilla.org/en-US/docs/Web
 
 Implements the [Encoding Standard TextEncoder](https://developer.mozilla.org/en-US/docs/Web/API/TextEncoder). See [MDN TextEncoder reference](https://developer.mozilla.org/en-US/docs/Web/API/TextEncoder) for the full API.
 
-**GocciaScript differences:** None -- full standard compliance (UTF-8 only, with `encode` and `encodeInto`).
+**GocciaScript differences:** none; full standard compliance (UTF-8 only, with `encode` and `encodeInto`).
 
-`encodeInto`'s destination converts as Web IDL's `[AllowShared] Uint8Array`: a `Uint8Array` over a fixed-length `ArrayBuffer` or `SharedArrayBuffer`. A view of a resizable `ArrayBuffer` or a growable `SharedArrayBuffer` is a `TypeError`, because the signature has no `[AllowResizable]`.
+`encodeInto` requires both arguments: fewer is a `TypeError` before either converts. Then it converts its source, so `undefined` is `"undefined"`, before it checks its destination. The check reads `arguments.length`, which costs the call nothing: the compiler reads the call's argument count and builds no `arguments` object ([Bytecode VM](bytecode-vm.md#compatibility-scope-helpers), [#3629](https://github.com/frostney/GocciaScript/issues/3629)). The destination converts as Web IDL's `[AllowShared] Uint8Array`: a `Uint8Array` over a fixed-length `ArrayBuffer` or `SharedArrayBuffer`. A view of a resizable `ArrayBuffer` or a growable `SharedArrayBuffer` is a `TypeError`, because the signature has no `[AllowResizable]`.
 
 ### TextDecoder
 
@@ -1028,7 +1067,9 @@ The legacy multi-byte encodings decode natively too (`multiByteDecode`), each wi
 
 Implements the [WHATWG URL Standard](https://developer.mozilla.org/en-US/docs/Web/API/URL). See [MDN URL reference](https://developer.mozilla.org/en-US/docs/Web/API/URL) for the full API. A path, query, fragment, userinfo, opaque path and non-special host are percent-encoded as UTF-8 (a surrogate pair is one code point, a lone surrogate is U+FFFD); `URLSearchParams` encodes and decodes names and values as UTF-8 too.
 
-A special-scheme host is parsed as the standard's host parser does: percent-decoded, refused when it holds a forbidden domain code point (a C0 control, space, `#`, `%`, `/`, `:`, `<`, `>`, `?`, `@`, `[`, `\`, `]`, `^`, `|` or DEL), and read as an IPv4 address when its last label is a number, so `http://0x7f.1/` is `http://127.0.0.1/`. An IPv6 address, in any scheme, is serialized in its compressed form (`http://[0:0::1]/` is `http://[::1]/`). A domain with a non-ASCII code point goes through UTS #46 ToASCII with the options the standard names, so `http://café/` is `http://xn--caf-dma/` and a domain IDNA refuses is a `TypeError`; the IDNA tables are Unicode 17.0.0's.
+A special-scheme host is parsed as the standard's host parser does: percent-decoded, refused when it holds a forbidden domain code point (a C0 control, space, `#`, `%`, `/`, `:`, `<`, `>`, `?`, `@`, `[`, `\`, `]`, `^`, `|` or DEL), and read as an IPv4 address when its last label is a number, so `http://0x7f.1/` is `http://127.0.0.1/`. An IPv6 address, in any scheme, is serialized in its compressed form (`http://[0:0::1]/` is `http://[::1]/`). A domain with a non-ASCII code point goes through UTS #46 ToASCII with the options the standard names, so `http://café/` is `http://xn--caf-dma/` and a domain IDNA refuses is a `TypeError`; the IDNA tables are Unicode 18.0.0's.
+
+`URL.parse` and `URL.canParse` convert both arguments before they parse, so an argument whose `toString` throws throws from them too; only text that does not parse gives `null` or `false`.
 
 The `protocol`, `host`, `hostname`, `port`, `pathname`, `search` and `hash` setters run the standard's parser on the value with the URL given and the setter's state override, as its API section says: tabs and newlines are removed, leading and trailing spaces are kept, and the parse stops where that state ends. So `url.port = "8080stuff"` sets port 8080, `url.pathname = "/a?b"` gives the path `/a%3Fb`, and `url.hostname = "h:1"` leaves the URL as it was. What the parse changed before it failed stays, as in the standard: `url.host = "h:99999"` sets the host and keeps the port.
 
@@ -1039,6 +1080,8 @@ web-platform-tests' URL parsing, origin, setter and IDNA data run as generated s
 Implements the [WHATWG URLSearchParams](https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams). See [MDN URLSearchParams reference](https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams) for the full API.
 
 **GocciaScript differences:** None -- full standard compliance.
+
+The constructor's `init` converts as Web IDL's `(sequence<sequence<USVString>> or record<USVString, USVString> or USVString)`. An object with a `Symbol.iterator` method, read once, is a sequence: every pair is converted before any pair's length is checked, so a `toString` that throws in a later pair wins over an earlier pair of three items, and a `URLSearchParams` is read through its iterator like any other sequence. Any other object is a record of its own enumerable keys, in property order, where a Symbol key is a `TypeError`. Anything else converts as a string, without one leading `?`.
 
 ### Fetch runtime APIs
 

@@ -6,6 +6,7 @@ import { HStack } from "@astryxdesign/core/HStack";
 import { Text } from "@astryxdesign/core/Text";
 import dynamic from "next/dynamic";
 import { useEffect, useRef, useState } from "react";
+import { ChoiceSwitch } from "@/components/choice-rows";
 import { PanelCode, PanelFrame, PanelOutput } from "@/components/code-panel";
 import { codeLoaded } from "@/lib/code-loaded";
 import type { OutputLine } from "@/lib/home";
@@ -61,7 +62,7 @@ export function RunPanel<Option extends RunOption>({
   sample: RunSample<Option>;
   host: PanelHost<Option>;
 }) {
-  const { files, options, choice } = sample;
+  const { files, program, options, choice } = sample;
   const [name, setName] = useState(files[0].name);
   const [label, setLabel] = useState(options[0].label);
   const [edits, setEdits] = useState<Record<string, string>>({});
@@ -69,7 +70,9 @@ export function RunPanel<Option extends RunOption>({
   const [run, setRun] = useState<Run>(NONE);
   const latestRun = useRef<AbortController>(null);
 
-  const file = files.find((one) => one.name === name) ?? files[0];
+  /** The page's own part is there to read: its functions run as they are. */
+  const shown = program ? [...files, program] : files;
+  const file = shown.find((one) => one.name === name) ?? files[0];
   const option = options.find((one) => one.label === label) ?? options[0];
   const textOf = (one: { name: string; text: string }) =>
     edits[one.name] ?? one.text;
@@ -153,25 +156,19 @@ export function RunPanel<Option extends RunOption>({
     }
   };
 
-  const choices = options.length > 1 && (
+  const choices = choice && options.length > 1 && (
     <>
       <HStack padding={3} gap={3} wrap="wrap" vAlign="center">
         <Text color="dimmed">{choice}</Text>
-        <HStack role="group" aria-label={choice} gap={1} wrap="wrap">
-          {options.map((one) => (
-            <Button
-              key={one.label}
-              size="sm"
-              label={one.label}
-              variant={one === option ? "choice-on" : "choice"}
-              aria-pressed={one === option}
-              onClick={() => {
-                setLabel(one.label);
-                forgetRun();
-              }}
-            />
-          ))}
-        </HStack>
+        <ChoiceSwitch
+          label={choice}
+          options={options.map((one) => ({ id: one.label, label: one.label }))}
+          value={option.label}
+          onChange={(next) => {
+            setLabel(next);
+            forgetRun();
+          }}
+        />
       </HStack>
       <Divider />
     </>
@@ -206,7 +203,7 @@ export function RunPanel<Option extends RunOption>({
 
   return (
     <PanelFrame
-      tabs={files.map(({ name }) => ({ id: name, label: name }))}
+      tabs={shown.map(({ name }) => ({ id: name, label: name }))}
       tabsLabel="File"
       value={file.name}
       onChange={setName}
@@ -226,7 +223,7 @@ export function RunPanel<Option extends RunOption>({
         </>
       }
     >
-      {isEditing ? (
+      {isEditing && file !== program ? (
         <TextArea
           label={`Edit ${file.name}`}
           isLabelHidden

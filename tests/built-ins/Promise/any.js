@@ -141,3 +141,18 @@ describe.runIf(typeof Goccia !== "undefined")("Promise.any under explicit GC", (
     });
   });
 });
+
+test("Promise.any rejects with the realm's own AggregateError when the global is replaced", async () => {
+  const original = globalThis.AggregateError;
+  globalThis.AggregateError = class Replacement extends Error {};
+  let reason;
+  try {
+    await Promise.any([Promise.reject("only")]);
+  } catch (error) {
+    reason = error;
+  } finally {
+    globalThis.AggregateError = original;
+  }
+  expect(Object.getPrototypeOf(reason)).toBe(original.prototype);
+  expect(reason.errors).toEqual(["only"]);
+});

@@ -9,9 +9,10 @@ uses
   DateUtils,
   SysUtils,
 
-  CLI.ConfigFile,
-  FileUtils,
+  Goccia.CLI.ConfigFile,
+  Goccia.FileUtils,
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
 
   Goccia.Capabilities,
   Goccia.CLI.Application,

@@ -95,7 +95,7 @@ describe("the guide in the docs", () => {
 
 test("the Pascal program calls what the sandbox host has", () => {
   const host = readFileSync(
-    path.join(WEBSITE, "../source/app/Goccia.CLI.SandboxHost.pas"),
+    path.join(WEBSITE, "../source/engine/Goccia.Sandbox.Host.pas"),
     "utf8",
   );
   const { code } = PROGRAMS.find(({ id }) => id === "native") ?? PROGRAMS[0];

@@ -22,13 +22,14 @@ const
   { a handler PC is packed with its kind into an int32 at a suspension (PC or Kind shl 28) }
   MAX_CODE_LEN = 1 shl 27;
 
-procedure VerifyCode(T: PFuncTemplate);
+procedure VerifyCode(T: PFuncTemplate; IsBodyOfCall: Boolean);
 var
-  PC, A, B, C, CS, N, Target, I: Integer;
+  PC, A, B, C, CS, N, Target, I, Steps: Integer;
   Ins_: QWord;
   Op: TOp;
   Depth: array of Integer;
   Work: array of Integer;
+  Users: array of Integer;   { each inline cache's instruction (IC below) }
   WorkTop, Prologue: Integer;
   DeclSeen: Boolean;
 
@@ -62,10 +63,33 @@ var
     if not IsString(T^.Consts[K]) then Bad(Format('constant %d is not a string', [K]));
   end;
 
+  { an inline cache of this instruction's own. What one instruction fills, another trusts: a global read caches a
+    read-only global's slot, which a global or property store with that cache would write, and a class field's
+    define caches an add transition that skips the setters a property store must call. So no two instructions share
+    one, except the two pairs the compiler makes for one reference, each a cache at most one of the pair fills, so
+    that the verifier allows either order: opHasGlobalRef and opSetGlobalRef (ResolveName and StoreRefStatic: a
+    store to a global name resolved before its value runs; the store fills the cache with a writable data property,
+    which is all the test trusts it for), and opGetSuperB and opSetSuperB (a super property's compound assignment or
+    update: neither fills the cache, which only names the key). Users[K]: -1 none yet, the instruction of its only
+    user, or -2 - the first instruction of a pair }
   procedure IC(K: Integer);
+  var U: Integer; Other: TOp;
   begin
     if (K < 0) or (K > High(T^.ICs)) then Bad(Format('inline cache %d outside 0..%d', [K, High(T^.ICs)]));
     if T^.ICs[K].Key = nil then Bad(Format('inline cache %d has no key', [K]));
+    U := Users[K];
+    if U = -1 then
+    begin
+      Users[K] := PC;
+      Exit;
+    end;
+    if U <= -2 then Bad(Format('inline cache %d is instruction %d''s and its pair''s too', [K, -2 - U]));
+    Other := InsOp(T^.Code[U]);
+    if ((Other = opHasGlobalRef) and (Op = opSetGlobalRef)) or ((Other = opSetGlobalRef) and (Op = opHasGlobalRef)) or
+       ((Other = opGetSuperB) and (Op = opSetSuperB)) or ((Other = opSetSuperB) and (Op = opGetSuperB)) then
+      Users[K] := -2 - U
+    else
+      Bad(Format('inline cache %d is instruction %d''s too', [K, U]));
   end;
 
   procedure Upv(K: Integer);
@@ -139,6 +163,14 @@ var
     end;
   end;
 
+  { one instruction more: the run's limits stop a pass over the body of a function that is called }
+  procedure Step; inline;
+  begin
+    if not IsBodyOfCall then Exit;
+    Dec(Steps);
+    if Steps <= 0 then CheckCompileLimits(Steps);
+  end;
+
   procedure Visit(At, D: Integer);
   begin
     if Depth[At] = -1 then
@@ -152,24 +184,21 @@ var
   end;
 
 begin
+  { (0: a function of a few instructions looks at the limits once) }
+  Steps := 0;
   if T^.CodeLen > MAX_CODE_LEN then Reject(T, -1, 'code too long');
   if T^.EntryPC <> 0 then Reject(T, -1, 'entry not at the first instruction');
-  { the baseline JIT's callee fill needs two registers past the parameters (the compiler leaves six) }
-  if T^.NumParams + 2 > T^.MaxRegs then Reject(T, -1, Format('%d parameters in %d registers', [T^.NumParams, T^.MaxRegs]));
-  if T^.Name = nil then Reject(T, -1, 'no name');
   for I := 0 to High(T^.CallSites) do
     if T^.CallSites[I].Text = nil then Reject(T, -1, 'call site without text');
-  if T^.IsDerived and not T^.IsClassCtor then Reject(T, -1, 'derived but not a class constructor');
-  if T^.IsClassCtor and (T^.IsArrow or T^.IsGenerator or T^.IsAsync) then
-    Reject(T, -1, 'class constructor that is an arrow, a generator or async');
-  if T^.IsAsync and not T^.IsGenerator and ((T^.AsyncReg < 0) or (T^.AsyncReg >= T^.MaxRegs)) then
-    Reject(T, -1, 'async function without its promise register');
   T^.Loaded := True;
   T^.Trusting := False;
+  SetLength(Users, Length(T^.ICs));
+  for I := 0 to High(Users) do Users[I] := -1;
   N := 0;
   DeclSeen := False;
   for PC := 0 to T^.CodeLen - 1 do
   begin
+    Step;
     Ins_ := T^.Code[PC];
     Op := InsOp(Ins_);
     A := InsA(Ins_);
@@ -181,7 +210,7 @@ begin
       { the coverage counters' indices are checked where they count (TGocciaFileCoverage) }
       opNop, opRetUndef, opCovStmt, opCovBranch, opCovFn: ;
       { a register written from the frame or the module }
-      opLoadHome, opLoadNewTarget, opImportMeta, opLoadCallee: Reg(A);
+      opLoadHome, opLoadNewTarget, opImportMeta, opLoadCallee, opArgCount: Reg(A);
       opMov, opNeg, opBitNot, opNot, opTypeof, opToNum, opToNumeric, opToStr, opWithObj, opSuperBase:
         begin Reg(A); if Op <> opWithObj then Reg(B); end;
       opLoadK: begin Reg(A); Konst(C); end;
@@ -194,7 +223,9 @@ begin
           OneOf(A, 0, T^.MaxRegs, 'first register to close');
           OneOf(B, 0, T^.MaxRegs, 'end of the registers to clear');
         end;
-      opGetGlobal, opSetGlobal, opTypeofGlobal, opHasGlobalRef: begin Reg(A); IC(C); end;
+      opGetGlobal, opTypeofGlobal, opHasGlobalRef: begin Reg(A); IC(C); end;
+      opSetGlobalRef: begin Reg(A); Reg(B); IC(C); end;
+      opSetGlobal: begin Reg(A); OneOf(B, 0, 1, 'global store flag'); IC(C); end;
       opGetProp, opGetLength: begin Reg(A); Reg(B); IC(C); end;
       opSetProp: begin Reg(A); Reg(B); IC(C); end;
       opGetMethod: begin Reg(A); Reg(A + 1); Reg(B); IC(C); end;
@@ -266,7 +297,10 @@ begin
       opTry: begin Reg(A); OneOf(B, 0, 1, 'handler kind'); Jump(CS); end;
       opEndTry: ;
       opThrowConst:
-        if B <> 1 then KonstStr(C);
+        begin
+          if not (B in [0, 1, 3, 4]) then Bad(Format('unknown throw kind %d', [B]));
+          if B <> 1 then KonstStr(C);
+        end;
       opTemplateObj: begin Reg(A); OneOf(B, 0, 1, 'template object mode'); end;
       opYield, opAwait: begin Reg(A); Reg(B); end;
       opRegExp:
@@ -388,7 +422,7 @@ begin
     end;
     if Op in KIND_TRUSTING_OPS then T^.Trusting := True;
     { a suspension keeps every register (its live count, a compiler proof, becomes 0: all of them), unless the bytes
-      are this engine's own (LoadArtifact's KeepSuspensionLiveness) }
+      are this engine's own (LoadArtifact's aloKeepSuspensionLiveness) }
     if (Op in [opYield, opAwait, opYieldStar, opYieldStarAsync, opGenStart]) and not KeepLiveness then
       T^.Code[PC] := Ins(Op, A, B, 0);
   end;
@@ -410,6 +444,7 @@ begin
   Visit(0, 0);
   while WorkTop > 0 do
   begin
+    Step;
     Dec(WorkTop);
     PC := Work[WorkTop];
     Ins_ := T^.Code[PC];

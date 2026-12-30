@@ -70,6 +70,7 @@ oracle instead of inheriting a default.
 | `p-callintrinsics.test.js` | language | skip | gate |
 | `q-reflectconstruct.test.js` | language | skip | gate |
 | `r-faketimers.test.js` | timers | gate | skip |
+| `s-each.test.js` | lifecycle | gate | advisory |
 
 `o-asynccontext.test.js` covers `node:async_hooks` propagation only, and stops
 there on purpose. Bun 1.3.14 does not honour the `defaultValue` or `name`
@@ -203,8 +204,10 @@ reverse — shows up as `vitest file verdict differs`.
 
 `f-lifecycle.test.js` covers hook and describe accounting: the skip cascade under
 a failed `beforeAll` (including into nested suites and from an `async` hook that
-rejects), a failed `afterAll` leaving already-passed tests alone, and
-`beforeEach`/`afterEach` failures failing the test they wrap.
+rejects), a failed `afterAll` leaving already-passed tests alone,
+`beforeEach`/`afterEach` failures failing the test they wrap, the order in which
+several `afterEach`, `afterAll` and `onTestFinished` hooks run and what runs
+after one that throws, and a hook registered while the tests run being ignored.
 
 Counts cannot tell a skipped test from one whose body ran and passed, so each
 case records what actually executed into a module-level marker array, and a
@@ -277,7 +280,7 @@ pins vitest to an exact version, `bun.lock` pins its dependencies, and
 ## Running the lane
 
 ```bash
-./build.pas testrunner
+lwpt build testrunner
 cd scripts/differential && bun install && cd ../..
 bun run scripts/test-cli-differential.ts
 ```
@@ -300,4 +303,5 @@ DIFFRUN_TIMEOUT=25 bun run scripts/test-cli-differential.ts scripts/differential
 
 The `cli` job in both workflows installs the pinned oracle and runs the lane with
 its defaults on every pull request that changes a file the job reads
-([which jobs a pull request runs](build-system.md#which-jobs-a-pull-request-runs)) and on pushes to `main`.
+([which jobs a pull request runs](build-system.md#which-jobs-a-pull-request-runs)) and on pushes to `main` that start `ci.yml`
+([which merges do](build-system.md#which-merges-start-ci-and-engine)).

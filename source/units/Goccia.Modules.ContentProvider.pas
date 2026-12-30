@@ -109,30 +109,12 @@ uses
   Windows,
 {$ENDIF}
 
-  FileUtils,
-  TextEncoding,
-  TextSemantics,
+  Goccia.FileUtils,
+  Goccia.TextEncoding,
+  Goccia.TextSemantics,
 
   Goccia.NativeLimits,
   Goccia.TextFiles;
-
-function TryGetFileLastModified(const APath: string;
-  out ALastModified: TDateTime): Boolean;
-var
-  FileAgeValue: LongInt;
-begin
-  if HostPathHasNul(APath) then
-  begin
-    ALastModified := 0;
-    Exit(False);
-  end;
-  FileAgeValue := FileAge(APath);
-  Result := FileAgeValue <> -1;
-  if Result then
-    ALastModified := FileDateToDateTime(FileAgeValue)
-  else
-    ALastModified := 0;
-end;
 
 { TGocciaModuleContent }
 
@@ -255,6 +237,7 @@ var
   Bytes: TBytes;
   CanonicalIdentity: string;
   ErrorOffset: Integer;
+  ExceededLimit: Boolean;
 {$IFDEF UNIX}
   Information: Stat;
 {$ENDIF}
@@ -266,8 +249,8 @@ var
   Stream: TFileStream;
 begin
   CanonicalIdentity := '';
-  if HostPathHasNul(APath) then
-    raise HostPathNulOpenError(APath);
+  if HostPathIsMalformed(APath) then
+    raise HostPathMalformedOpenError(APath);
   Stream := TFileStream.Create(APath, fmOpenRead or fmShareDenyWrite);
   try
 {$IFDEF UNIX}
@@ -283,9 +266,7 @@ begin
         IntToStr(Int64(Information.nFileIndexHigh)) + ':' +
         IntToStr(Int64(Information.nFileIndexLow));
 {$ENDIF}
-    SetLength(Bytes, Stream.Size);
-    if Length(Bytes) > 0 then
-      Stream.ReadBuffer(Bytes[0], Length(Bytes));
+    ReadStreamHandleBytes(Stream.Handle, APath, -1, Bytes, ExceededLimit);
   finally
     Stream.Free;
   end;
@@ -296,8 +277,7 @@ begin
       TGocciaRuntimeError, and the resolved host path must not be disclosed
       (ADR 0108). }
     raise EConvertError.CreateFmt('Invalid UTF-8 at byte %d', [ErrorOffset]);
-  if not TryGetFileLastModified(APath, LastModified) then
-    LastModified := 0;
+  TryHostFileModifiedTime(APath, LastModified);
   Result := TGocciaModuleContent.Create(SourceText, LastModified,
     CanonicalIdentity, True);
 end;
@@ -311,22 +291,18 @@ end;
 function TGocciaFileSystemModuleContentProvider.LoadContentBytesBounded(
   const APath: string; const AMaxBytes: Int64): TBytes;
 var
+  ExceededLimit: Boolean;
   Stream: TFileStream;
-  ByteCount: Int64;
 begin
   if AMaxBytes < 0 then
     raise EArgumentException.Create('Invalid module byte limit');
-  if HostPathHasNul(APath) then
-    raise HostPathNulOpenError(APath);
+  if HostPathIsMalformed(APath) then
+    raise HostPathMalformedOpenError(APath);
   Stream := TFileStream.Create(APath, fmOpenRead or fmShareDenyWrite);
   try
-    ByteCount := Stream.Size;
-    if (ByteCount < 0) or (ByteCount > AMaxBytes) then
+    if not ReadStreamHandleBytes(Stream.Handle, APath, AMaxBytes, Result,
+       ExceededLimit) then
       raise EStreamError.Create('Module byte limit exceeded');
-    CheckedNativeByteSize(ByteCount, 1);
-    SetLength(Result, SizeInt(ByteCount));
-    if Length(Result) > 0 then
-      Stream.ReadBuffer(Result[0], Length(Result));
   finally
     Stream.Free;
   end;
@@ -348,7 +324,7 @@ end;
 function TGocciaFileSystemModuleContentProvider.TryGetLastModified(
   const APath: string; out ALastModified: TDateTime): Boolean;
 begin
-  Result := TryGetFileLastModified(APath, ALastModified);
+  Result := TryHostFileModifiedTime(APath, ALastModified);
 end;
 
 end.

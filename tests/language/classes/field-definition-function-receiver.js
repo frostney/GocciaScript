@@ -269,7 +269,11 @@ test("a generator method's prototype descriptor reads the same before and after 
   const proto = target.prototype;
   const second = Object.getOwnPropertyDescriptor(target, "prototype");
   expect(first.value).toBe(proto);
-  expect(second).toEqual(first);
+  // the prototype is a generator object, which toEqual would iterate, so each field is compared on its own
+  expect(second.value).toBe(first.value);
+  expect(second.writable).toBe(first.writable);
+  expect(second.enumerable).toBe(first.enumerable);
+  expect(second.configurable).toBe(first.configurable);
   expect(first.writable).toBe(true);
   expect(first.enumerable).toBe(false);
   expect(first.configurable).toBe(false);

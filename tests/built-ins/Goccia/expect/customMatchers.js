@@ -42,3 +42,12 @@ describe("custom asymmetric matchers", () => {
     ).toThrow("expects the actual value to be a benchmark result");
   });
 });
+
+describe("expect.toBeOneOf compares symbol keys as toEqual does", () => {
+  const s = Symbol("s");
+
+  test("a candidate's symbol key counts", () => {
+    expect({ [s]: 1 }).toEqual(expect.toBeOneOf([{ [s]: 2 }, { [s]: 1 }]));
+    expect({ [s]: 1 }).toEqual(expect.not.toBeOneOf([{ [s]: 2 }, {}]));
+  });
+});

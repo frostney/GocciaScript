@@ -5,7 +5,7 @@ program GocciaBenchmarkRunner;
   (Goccia.Embed BenchMode, goccia:microbench from prelude/microbench.js) on a
   thread of its own, its benchmarks measured by Goccia.HostAPI
   RunBenchmarkSuites and reported by Goccia.Benchmark.Reporter.
-  `./build.pas benchmarkrunner` builds it as build/GocciaBenchmarkRunner.
+  `lwpt build benchmarkrunner` builds it as build/GocciaBenchmarkRunner.
 
   Not yet supported: bytecode files. }
 
@@ -16,13 +16,13 @@ uses
   Classes,
   SysUtils,
 
-  CLI.ConfigFile,
+  Goccia.CLI.ConfigFile,
   CLI.Options,
-  ConsoleStreams,
-  FileUtils,
-  TextSemantics,
-  ThreadLaunch,
-  TimingUtils,
+  Goccia.ConsoleStreams,
+  Goccia.FileUtils,
+  Goccia.TextSemantics,
+  Goccia.ThreadLaunch,
+  Goccia.TimingUtils,
 
   Goccia.Application,
   Goccia.Benchmark.Reporter,
@@ -33,6 +33,7 @@ uses
   Goccia.CLI.FileEngine,
   Goccia.CLI.JSON.Reporter,
   Goccia.CLI.Options,
+  Goccia.CLI.OptionTraits,
   Goccia.CLI.Permissions,
   Goccia.CLI.Stdin,
   Goccia.CLI.Trust,
@@ -88,6 +89,7 @@ type
     FProfiler: TGocciaProfiler;
     FCompileProfiler: TGocciaCompileProfiler;
     function ProfilingEnabled: Boolean;
+    function OutputFileReport: Integer;
     procedure RunBenchmarkFile(AIndex: Integer; ASource: TStringList);
     procedure RunFiles(const AFiles: TStringList; const AStdinSource: TStringList);
     procedure RunAndReport(const AFiles: TStringList; const AStdinSource: TStringList;
@@ -97,6 +99,7 @@ type
     function DefaultJobCount: Integer; override;
     procedure Configure; override;
     procedure Validate; override;
+    procedure AddPerFileInputs(const AInputs: TStrings); override;
     procedure AfterExecute; override;
     function UsageLine: string; override;
     function StdinUsage: TGocciaStdinUsage; override;
@@ -136,9 +139,9 @@ end;
 procedure BenchmarkProgress(const ASuite, AName: UnicodeString; AIndex, ATotal: Integer);
 begin
   if ASuite <> '' then
-    WriteProgressLine(Format('  [%d/%d] %s > %s', [AIndex, ATotal, UTF8Encode(ASuite), UTF8Encode(AName)]))
+    WriteProgressLine(Format('  [%d/%d] %s > %s', [AIndex, ATotal, ASuite, AName]))
   else
-    WriteProgressLine(Format('  [%d/%d] %s', [AIndex, ATotal, UTF8Encode(AName)]));
+    WriteProgressLine(Format('  [%d/%d] %s', [AIndex, ATotal, AName]));
 end;
 
 { a file that did not load or run: one entry, "(fatal)", with why (GocciaBenchmarkRunner AssignErrorFileResult) }
@@ -159,25 +162,18 @@ begin
 end;
 
 procedure TGocciaBenchThread.Execute;
-var
-  OwnsJit: Boolean;
 begin
-  { its standard streams' writes take the process's lock, so no other thread's overlap them (ConsoleStreams) }
+  { its standard streams' writes take the process's lock, so no other thread's overlap them (Goccia.ConsoleStreams) }
   SerializeStandardStreams;
   { a file that would start while another thread reports a fault does not (ADR 0201) }
   StopIfEngineFaultReported;
   try
-    OwnsJit := InterlockedCompareExchange(JitOwned, 1, 0) = 0;
     try
-      if OwnsJit then
-        JitTakeThread;
       try
         FApp.RunBenchmarkFile(FIndex, FSource);
       finally
         if FOwnsSource then
           FSource.Free;
-        if OwnsJit then
-          InterLockedExchange(JitOwned, 0);
       end;
     except
       on E: Exception do
@@ -197,9 +193,8 @@ end;
 
 { ---- options ---- }
 
-{ one file at a time unless --jobs asks for more: files measured side by side share the processors, and only one
-  file's thread at a time holds the JIT (JitOwned), so which files ran with it, and their numbers, would change from
-  run to run }
+{ one file at a time unless --jobs asks for more: files measured side by side share the processors, so
+  their numbers would change from run to run }
 function TGocciaBenchmarkRunnerApp.DefaultJobCount: Integer;
 begin
   Result := 1;
@@ -225,7 +220,31 @@ begin
   FOutputFile.WritesHostFile := True;
 end;
 
+{ The index in the formats of the report that --output names the file of: the last one. When a config names the file, it
+  is the last that this config or one it extends names, if there is one, so a config that adds a format to those of its
+  base leaves the base's report file as it was. }
+function TGocciaBenchmarkRunnerApp.OutputFileReport: Integer;
+var
+  Formats, Outputs: TConfigEntryArray;
+  I: Integer;
+begin
+  Result := FFormats.Values.Count - 1;
+  Formats := ConfigNamedEntries(FFormats);
+  Outputs := ConfigNamedEntries(FOutputFile);
+  if Length(Outputs) = 0 then
+    Exit;
+  for I := High(Formats) downto 0 do
+    if ConfigIsOrExtends(RootConfigEntries, Outputs[0].SourcePath, Formats[I].SourcePath) then
+      Exit(I);
+end;
+
 { --profile-format implies --profile=functions, --profile-deterministic --profile=all }
+{ the inputs each file's engine reads: the engine options' }
+procedure TGocciaBenchmarkRunnerApp.AddPerFileInputs(const AInputs: TStrings);
+begin
+  AddEngineOptionInputs(AInputs);
+end;
+
 procedure TGocciaBenchmarkRunnerApp.Validate;
 begin
   inherited Validate;
@@ -267,7 +286,7 @@ var
   Resolver: TGocciaModuleResolver;
   Engine: TGocciaEngine;
   Capture: TGocciaConsoleCapture;
-  RunResult, HostError, Failure: TGocciaRunResult;
+  RunResult, Failure: TGocciaRunResult;
   Err: UnicodeString;
   Entries: TGocciaBenchEntries;
   Total, I: Integer;
@@ -289,6 +308,12 @@ var
         Engine.TimeoutMs, Engine.MaxInstructions));
     AssignErrorFileResult(Res, ShownName, FailureText(FileName, AResult, ASource, Engine, '', nil, True, True,
       False, Engine.TimeoutMs, Engine.MaxInstructions));
+    { a spent limit is the file's error in a JSON report by its own type and message, as GocciaRunner's }
+    if AResult.Aborted <> gaNone then
+    begin
+      Res.HasErrorInfo := True;
+      Res.ErrorInfo := ErrorInfoOf(FileName, AResult, Engine);
+    end;
   end;
 
 begin
@@ -374,12 +399,11 @@ begin
       if not Engine.PrepareHost(Err) then
         raise Exception.Create('benchmark host setup failed: ' + UTF8Encode(Err));
       { the file's virtual modules, before its code runs (a failure fails the file) }
-      if not DefineVirtualModules(Engine, RootConfigPath, FileConfigPath, EngineOptions, SetupError) then
+      if not DefineVirtualModules(Engine, RootConfigPath, FileConfigPath, EngineOptions, SetupError,
+        RootConfigHeld, RootConfigText) then
       begin
-        { an error the host threw keeps its name (a refused read's PermissionDenied) }
-        if Engine.DescribeHostError(HostError) and HostError.ErrorIsError and (HostError.ErrorName <> '') then
-          SetupError := ToWellFormedUTF16(HostError.ErrorName) + ': ' + ToWellFormedUTF16(HostError.ErrorText);
-        raise Exception.Create(SetupError);
+        { a spent limit stopped a manifest: the file fails with the limit's own text, naming the file that spent it }
+        RaiseSetupFailure(Engine, FileName, SetupError);
       end;
       if not InstallBenchmarkAPI(Err) then
         raise Exception.Create('benchmark host setup failed: ' + UTF8Encode(Err));
@@ -406,8 +430,8 @@ begin
           for I := 0 to High(Entries) do
           begin
             Res.Entries[I] := Default(TBenchmarkEntry);
-            Res.Entries[I].Suite := UTF8Encode(Entries[I].Suite);
-            Res.Entries[I].Name := UTF8Encode(Entries[I].Name);
+            Res.Entries[I].Suite := ToWellFormedUTF16(Entries[I].Suite);
+            Res.Entries[I].Name := ToWellFormedUTF16(Entries[I].Name);
             Res.Entries[I].SummaryScope := Entries[I].SummaryScope;
             Res.Entries[I].BoxplotScope := Entries[I].BoxplotScope;
             if Entries[I].Failed then
@@ -455,6 +479,8 @@ begin
           if Err = '' then
             Err := 'the benchmarks did not finish';
           Failure.ErrorMessage := Err;
+          { a memory limit or a host abort is reported by its own message (FailureText reads it from ErrorText) }
+          Failure.ErrorText := Err;
           Fail(Failure);
         end;
         Res.ExecuteTimeNanoseconds := BenchStart - ExecStart - Res.CompileTimeNanoseconds +
@@ -481,10 +507,27 @@ begin
       { an engine fault is no verdict on the file: it stops the run (ADR 0201) }
       if IsEngineFault(E) then
         AbortOnEngineFault(FileName, E);
-      { a file the host could not set up is one failed file (GocciaBenchmarkRunner's "Error loading") }
-      if not FParallel then
-        WriteLn(ErrOutput, 'Error: ', E.Message);
-      AssignErrorFileResult(Res, ShownName, E.Message);
+      { a file the host could not set up is one failed file (GocciaBenchmarkRunner's "Error loading"), reported as a
+        file that threw when the error says where it stands }
+      if E is ELocatedSetupFailure then
+      begin
+        if not FParallel then
+          WriteLn(ErrOutput, ELocatedSetupFailure(E).Report);
+        AssignErrorFileResult(Res, ShownName, ELocatedSetupFailure(E).Report);
+        { a spent limit is the file's error in a JSON report by its own type and message, naming the file that
+          spent it }
+        if ELocatedSetupFailure(E).Aborted then
+        begin
+          Res.HasErrorInfo := True;
+          Res.ErrorInfo := ELocatedSetupFailure(E).ErrorInfo;
+        end;
+      end
+      else
+      begin
+        if not FParallel then
+          WriteLn(ErrOutput, 'Error: ', E.Message);
+        AssignErrorFileResult(Res, ShownName, E.Message);
+      end;
     end;
   end;
   Resolver.Free;
@@ -651,7 +694,7 @@ begin
       Reports[I].OutputFile := '';
     end;
     if FOutputFile.Present then
-      Reports[ReportCount - 1].OutputFile := FOutputFile.Value;
+      Reports[OutputFileReport].OutputFile := FOutputFile.Value;
   end;
 
   { structured (JSON/CSV) and human-readable (console/text) formats both on stdout would corrupt the structured one }

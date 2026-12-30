@@ -185,6 +185,42 @@ describe("ast.parse with expressions: type syntax", () => {
     ]);
   });
 
+  test("type arguments before a template inside new attach to the tagged template, and trailing ones to new", () => {
+    const result = parseTypes(
+      "const instance = new A<number>`t`<string>(1);\n",
+    );
+    const construct = find(result.root, "NewExpression");
+    const tagged = find(construct, "TaggedTemplateExpression");
+
+    expect(shapeOf(result, construct)).toEqual([
+      "TaggedTemplateExpression(A<number>`t`)",
+      "TSTypeParameterInstantiation(<string>)",
+      "NumericLiteral(1)",
+    ]);
+    expect(shapeOf(result, tagged)).toEqual([
+      "Identifier(A)",
+      "TSTypeParameterInstantiation(<number>)",
+    ]);
+  });
+
+  test("a mapped type with a template literal type in a call's type arguments is a type", () => {
+    const result = parseTypes("const labels = load<{ [K in Kind as `crate-${K}`]-?: Crate }>(shelf);\n");
+    const call = find(result.root, "CallExpression");
+
+    expect(shapeOf(result, call)).toEqual([
+      "Identifier(load)",
+      "TSTypeParameterInstantiation(<{ [K in Kind as `crate-${K}`]-?: Crate }>)",
+      "Identifier(shelf)",
+    ]);
+    expect(treeOf(result, find(call, "TSMappedType"))).toEqual([
+      "TSMappedType({ [K in Kind as `crate-${K}`]-?: Crate })",
+      "TSTypeReference(Kind)",
+      "TSTemplateLiteralType(`crate-${K}`)",
+      "TSTypeReference(K)",
+      "TSTypeReference(Crate)",
+    ]);
+  });
+
   test("the type arguments of a call inside another call's arguments stay with their own call", () => {
     const result = parseTypes("pack<Box>(wrap<Paper>(item));\n");
     const calls = findAll(result.root, "CallExpression");
@@ -550,16 +586,24 @@ describe("ast.parse with expressions: type syntax", () => {
     ]);
   });
 
-  test("a `<<` with no generic function type's head after it opens no list", () => {
-    // A type alias is erased unchecked, so these run. The `<<` is no type
-    // syntax there, and the type reads as far as the name before it. A
-    // guard: this passes without the rule for a head too.
-    const result = parseTypes("type Opened = Array<<T>>;\ntype Shifted = A << B;\n");
-    const [opened, shifted] = result.root.children;
+  test("a `<<` with no generic function type's head after it is a SyntaxError in a type alias", () => {
+    // A type alias's type is read by the type grammar (ADR 0356), and
+    // TypeScript refuses both aliases.
+    const errorOf = (source) => {
+      try {
+        parseTypes(source);
+      } catch (error) {
+        return error;
+      }
+      return null;
+    };
+    const opened = errorOf("type Opened = Array<<T>>;\n");
+    const shifted = errorOf("type Shifted = A << B;\n");
 
-    expect(treeOf(result, opened.children[0])).toEqual(["TSTypeReference(Array)"]);
-    expect(treeOf(result, shifted.children[0])).toEqual(["TSTypeReference(A)"]);
-    expect(findAll(result.root, "TSFunctionType")).toEqual([]);
+    expect(opened instanceof SyntaxError).toBe(true);
+    expect(opened.message).toContain('Unexpected ">>" after the type "T"');
+    expect(shifted instanceof SyntaxError).toBe(true);
+    expect(shifted.message).toContain('Unexpected ";" after the type "B"');
   });
 
   test("array and indexed access chains apply left to right", () => {
@@ -1066,5 +1110,34 @@ describe("ast.parse with expressions: type syntax", () => {
 
     expect(all(plain.root).filter((node) => node.kind.startsWith("TS"))).toEqual([]);
     expect(plain.root.children.map((node) => node.children.length)).toEqual([0, 0]);
+  });
+
+  test("type arguments, assertions, and nested arrow return types in an arrow parameter default match a method default and a call argument", () => {
+    const forms = [
+      "new Map<string, number>()",
+      "f<string, number>(1)",
+      "b as Map<string, number>",
+      "b satisfies Record<string, number>",
+      "(b): Map<string, number> => d",
+      "a ? (b, c): Map<string, number> => d : e",
+      "new Map<string, Set<Array<number>>>()",
+    ];
+
+    for (const form of forms) {
+      const arrow = parseTypes(`const r = (q = ${form}) => q;\n`);
+      const method = parseTypes(`class C { m(q = ${form}) { return q; } }\n`);
+      const call = parseTypes(`call(${form});\n`);
+
+      const arrowParam = find(arrow.root, "Parameter");
+      const methodParam = find(method.root, "Parameter");
+      const callExpr = find(call.root, "CallExpression");
+
+      const arrowDefault = treeOf(arrow, arrowParam.children[arrowParam.children.length - 1]);
+      const methodDefault = treeOf(method, methodParam.children[methodParam.children.length - 1]);
+      const callArg = treeOf(call, callExpr.children[callExpr.children.length - 1]);
+
+      expect(arrowDefault).toEqual(methodDefault);
+      expect(arrowDefault).toEqual(callArg);
+    }
   });
 });

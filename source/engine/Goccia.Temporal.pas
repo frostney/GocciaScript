@@ -14,17 +14,19 @@ uses
   Goccia.Core;
 
 procedure InitTemporal;
-{ what the Temporal prelude returns, for the Intl prelude (undefined before InitTemporal): its deferred build's group
-  (Goccia.LazySetup), whose result is the internals Intl formats Temporal values with, and whenBuilt }
+{ what the Temporal prelude returns, for the Intl prelude and Goccia.Date (undefined before InitTemporal): its
+  deferred build's group (Goccia.LazySetup), whose result is the internals Intl formats Temporal values with,
+  whenBuilt, and instantOfDate, Date.prototype.toTemporalInstant's instant of a time value, which runs the build first
+  when nothing has }
 function TemporalInternals: TValue;
 
 implementation
 
 uses
-  {$IFDEF UNIX}BaseUnix, {$ENDIF}SysUtils, Classes, BigInteger, Goccia.Instructions, Goccia.VM, Goccia.BigIntV,
+  {$IFDEF UNIX}BaseUnix, {$ENDIF}SysUtils, Classes, Goccia.BigInteger, Goccia.Instructions, Goccia.VM, Goccia.BigIntV,
   Goccia.Snapshot, Goccia.Temporal.Utils, Goccia.Temporal.Calendar, Goccia.Temporal.TimeZone,
   Goccia.Temporal.TimeZoneData, Goccia.EngineFault, Goccia.LazySetup,
-  Goccia.ThreadState, ProcessEncoding;
+  Goccia.ThreadState, Goccia.ProcessEncoding;
 
 {$I Goccia.Temporal.inc}
 
@@ -32,10 +34,10 @@ const
   SYSTEM_ZONE_DIR = '/usr/share/zoneinfo/';
 
 { GOCCIA_TZDIR ('' when unset), read before the system's zone directory for each file, as GocciaScript reads it: a
-  path in the locale's code page (LocaleEnvironmentVariable) }
+  path whose bytes are read as UTF-8, as every file name is (EnvironmentHostPath, ADR 0340) }
 function EnvZoneDir: string;
 begin
-  Result := LocaleEnvironmentVariable('GOCCIA_TZDIR');
+  Result := EnvironmentHostPath('GOCCIA_TZDIR');
   if Result <> '' then Result := IncludeTrailingPathDelimiter(Result);
 end;
 

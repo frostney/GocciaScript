@@ -3,6 +3,8 @@ description: Math.hypot
 features: [Math.hypot]
 ---*/
 
+import { checksum } from "./helpers/checksum.js";
+
 describe("Math.hypot", () => {
   test("returns the square root of the sum of squared arguments", () => {
     expect(Math.hypot(3, 4)).toBe(5);
@@ -33,4 +35,12 @@ describe("Math.hypot", () => {
     expect(Math.hypot(first, second)).toBe(5);
     expect(calls).toEqual(["first", "second"]);
   });
+});
+
+// The engine computes this itself, never with the platform's C library: every platform gives these bits. Another engine
+// may round differently.
+test.runIf(typeof Goccia !== "undefined")("Math.hypot gives the same bits on every platform", () => {
+  expect(Math.hypot(8.151, -6.072)).toBe(10.164053571287393);
+  expect(Math.hypot(3.772, 8.498)).toBe(9.297525907465921);
+  expect(checksum((x, y) => Math.hypot(x, y))).toBe(3193265347);
 });

@@ -38,6 +38,7 @@ var Dest: TGocciaEngine;
 begin
   Dest := TGocciaEngine.Create;
   try
+    Dest.ProjectRoot := ExtractFileDir(AEntryPath);
     Dest.SourceKind := gskModule;
     Dest.HeapSnapshots := True;
     Result := Dest.HeapSnapshotVerify(AHeap, AEntryPath, ASource, ADetail);
@@ -84,6 +85,7 @@ begin
 
     Engine := TGocciaEngine.Create;
     try
+      Engine.ProjectRoot := Dir;
       Engine.SourceKind := gskModule;
       Engine.HeapSnapshots := True;
       RunResult := Engine.Run(EntryPath, Source);

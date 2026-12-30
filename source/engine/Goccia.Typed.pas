@@ -18,7 +18,7 @@ unit Goccia.Typed;
 interface
 
 uses
-  SysUtils, Math, BigInteger, Goccia.Core, Goccia.Shared, Goccia.BigIntV;
+  SysUtils, Math, Goccia.BigInteger, Goccia.Core, Goccia.Shared, Goccia.BigIntV;
 
 const
   ckBytes = 10;
@@ -99,6 +99,15 @@ procedure TASetInt(O: PObj; Idx: Integer; I: Int32); inline;
 { BigInt64 / BigUint64: the value's low 64 bits }
 procedure TASetBig(O: PObj; Idx: Integer; Q: QWord);
 function NewTypedArray(Kind: Integer; Buf: TValue; ByteOffset, Len: Integer; Proto: TValue): PObj;
+
+type
+  TBytesRead = (brRead,
+    { not a buffer or a view of one }
+    brNoBytes,
+    { a view of a detached buffer, or of one that no longer covers it }
+    brOutOfBounds);
+{ the bytes V shows: an ArrayBuffer's whole, a typed array's or a DataView's. P is right until the next allocation }
+function ReadBytesOf(V: TValue; out P: PByte; out Len: Int64): TBytesRead;
 
 { IEEE 754 binary16 (Float16Array, DataView, Math.f16round): round to nearest, ties to even }
 function DoubleToHalf(D: Double): Word;
@@ -496,6 +505,44 @@ begin
   Result^.Aux2 := MkInt(Len);
   Result^.Pad := ByteOffset;
   Result^.OFlags := Kind shl 4;
+end;
+
+function ReadBytesOf(V: TValue; out P: PByte; out Len: Int64): TBytesRead;
+var O, B: PObj;
+begin
+  P := nil;
+  Len := 0;
+  Result := brNoBytes;
+  if not IsObject(V) then Exit;
+  O := ObjOf(V);
+  case O^.OKind of
+    okArrayBuffer:
+      begin
+        Len := BufferLen(O);
+        if Len > 0 then P := BufferData(O);
+      end;
+    okTypedArray:
+      begin
+        if TAOutOfBounds(O) then Exit(brOutOfBounds);
+        Len := Int64(TALength(O)) * TAElemSize[TAKind(O)];
+        if Len > 0 then P := TAData(O);
+      end;
+    okDataView:
+      begin
+        B := ObjOf(O^.Aux1);
+        if BufferDetached(B) then Exit(brOutOfBounds);
+        if O^.Aux2 = MkInt(-1) then Len := BufferLen(B) - O^.Pad else Len := IntOf(O^.Aux2);
+        if (Len < 0) or (O^.Pad + Len > BufferLen(B)) then
+        begin
+          Len := 0;
+          Exit(brOutOfBounds);
+        end;
+        if Len > 0 then P := BufferData(B) + O^.Pad;
+      end;
+  else
+    Exit;
+  end;
+  Result := brRead;
 end;
 
 initialization

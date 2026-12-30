@@ -129,6 +129,32 @@ describe("type arguments after new", () => {
     expect(new Box<-1>().value).toBe(42);
   });
 
+  test("a function type whose parameter is destructured by a computed key", () => {
+    expect(new Box<({ [a + b]: [c] }: T) => void>().value).toBe(42);
+    expect(new Box<new ({ [`k-${a}`]: c }: T) => void>(1).value).toBe(42);
+  });
+
+  test("a list in a computed key of an annotation whose last '>' stands before the '='", () => {
+    // prettier-ignore
+    const boxes: Map<{ [new Box<(A)[]>()]: number }, string>=new Map();
+
+    expect(boxes.size).toBe(0);
+  });
+
+  test("after a member of what a template's tag returns", () => {
+    const tag = () => ({ Box });
+
+    expect(new tag`t`.Box<number>("a").value).toBe(42);
+    expect(new tag`t`.Box < number > ("a")).toBeInstanceOf(Box);
+  });
+
+  test("right after a template", () => {
+    const tag = () => Box;
+
+    expect(new tag`t`<number>("a").value).toBe(42);
+    expect(new tag`t` < number > ("a")).toBeInstanceOf(Box);
+  });
+
   test("a negative bigint after ','", () => {
     expect(new Box<string, -1n>().value).toBe(42);
   });
@@ -188,6 +214,30 @@ describe("type arguments after new", () => {
     }>().value).toBe(42);
   });
 
+  test("lists of types in brackets", () => {
+    const v = 3;
+
+    expect(new Box<(typeof v)[]>().value).toBe(42);
+    expect(new Box<new () => Box>().value).toBe(42);
+    expect(new Box<[first: string, second?: number]>().value).toBe(42);
+  });
+
+  test("an object type with methods, accessors and signatures", () => {
+    expect(new Box<{ read(key: string): number; get size(): number; (x: number): string; [key: string]: unknown }>().value).toBe(42);
+  });
+
+  test("a function type with a destructured parameter", () => {
+    expect(new Box<({ a, b: [c] }: Pair, ...rest: string[]) => void>().value).toBe(42);
+  });
+
+  test("a predicate on a parameter named asserts", () => {
+    expect(new Box<{ check(asserts: unknown): asserts is string }>().value).toBe(42);
+  });
+
+  test("a constrained infer", () => {
+    expect(new Box<string[] extends (infer U extends string)[] ? U : never>().value).toBe(42);
+  });
+
   test("the void type", () => {
     expect(new Box<void>().value).toBe(42);
   });
@@ -242,6 +292,22 @@ describe("type arguments after new", () => {
 
   test("void before a mapped type's as clause", () => {
     expect(new Box<{ [K in void as string]: K }>().value).toBe(42);
+  });
+
+  test("a type predicate whose type is in parentheses", () => {
+    expect(new Box<(x: unknown) => x is (string)>().value).toBe(42);
+  });
+
+  test("a type predicate on a parameter named from", () => {
+    expect(new Box<(from: unknown) => from is (string)>().value).toBe(42);
+  });
+
+  test("an assertion predicate whose type is in parentheses", () => {
+    expect(new Box<(x: unknown) => asserts x is (string)>().value).toBe(42);
+  });
+
+  test("a type predicate of a method signature", () => {
+    expect(new Box<{ isReady(x: unknown): x is (string) }>().value).toBe(42);
   });
 
   test("a typeof query naming a delete property", () => {
@@ -351,6 +417,19 @@ test("long nested constructor comparisons with trailing unary minus evaluate the
   expect(result).toEqual([true, false, false, false, false]);
 });
 
+test("a call of a function named is in a for-of head after new keeps the comparison reading", () => {
+  class One {
+    valueOf() {
+      return 1;
+    }
+  }
+  const is = (value) => [value];
+  const v = 3;
+
+  // prettier-ignore
+  expect(new One < (() => { for (const x of is (v)) {} }) > (v)).toBe(false);
+});
+
 test("a number on the next line after a new expression's comparisons continues them in JavaScript", () => {
   class One {
     valueOf() {
@@ -385,4 +464,20 @@ test("a division in parentheses after a new expression's < is an operand in Java
   const four = 4;
 
   expect(new One < (four / 2) > (0)).toBe(true);
+});
+
+test("type arguments before '(' work while a template after '>' stays a comparison in JavaScript", () => {
+  class Box {
+    constructor(value) {
+      this.value = value;
+    }
+    valueOf() {
+      return 1;
+    }
+  }
+  const b = 2;
+  const c = 7;
+
+  expect(new Box < b > (c).value).toBe(7);
+  expect(new Box < b > `0`).toBe(true);
 });

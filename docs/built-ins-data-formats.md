@@ -59,8 +59,8 @@ The JSON parser is a recursive descent implementation. Special handling:
 - Finite floating-point numbers are serialized with round-trip-safe decimal text when needed
 - `toJSON()` is called before serializing object values
 - Circular references throw `TypeError`
-- `JSON.parse` and a JSON module import check the run's limits while they read, as `YAML.parse`, `TOML.parse` and their file imports do: a parse under way when `--timeout` passes, `--max-instructions` is spent or the host aborts ends at its next poll, with no `catch` or `finally` running ([Engine § Execution limits](engine/README.md#execution-limits) has what each parser charges and what it reads between two polls)
-- On a native build whose thread has more than 1 MiB of stack, structures nested more than 10,000 levels deep throw `RangeError`, and a shallower one throws it too when the native stack runs low first (during parsing, the reviver walk and serialization). On WebAssembly the bound is 1,000 levels. On a thread with 1 MiB of stack or less the engine has no stack guard, and a deeply nested structure can end the process
+- `JSON.parse` and a JSON module import check the run's limits while they read, as `YAML.parse`, `TOML.parse` and their file imports do: a parse under way when `--timeout` passes, `--max-instructions` is spent or the host aborts ends at its next poll, with no `catch` or `finally` running ([Engine § Execution limits](engine/README.md#execution-limits) has what each parser charges and when it polls)
+- On a native build, structures nested more than 10,000 levels deep throw `RangeError`, and a shallower one throws it too when the native stack runs low first (during parsing, the reviver walk and serialization). On WebAssembly the bound is 1,000 levels
 
 ## JSON5 (`goccia:json5`)
 
@@ -91,11 +91,13 @@ After `import * as YAML from "goccia:yaml"`, `YAML.parse` hands the text to the 
 
 `TGocciaYAMLParser` composes the events of a YAML 1.2.2 scanner and event parser ported from saphyr-parser ([ADR 0200](adr/0200-yaml-is-parsed-by-a-port-of-saphyrs-scanner-and-event-parser.md)), so it reads the whole language: block and flow collections, explicit and implicit keys, block scalars with chomping and indentation indicators, line folding, every escape of double-quoted scalars, anchors and aliases, including self-referential alias graphs, comments, tabs where YAML allows them, multi-document streams and the `%YAML` and `%TAG` directives. Text that is not YAML 1.2.2 throws a `SyntaxError` naming the line and column. A directive applies to the document its `---` starts, so directives need that marker, and directives after document content need a `...` first. A `%YAML` directive must name version 1.x. Every line of a flow collection, its closing `]` or `}` included, is indented past the block node that holds it, so `key: [a,\n]` throws where Bun, PyYAML and the `yaml` package accept it. A mapping's keys are unique (YAML 1.2.2 3.2.1.3), so a mapping that repeats a key throws a `SyntaxError` naming it: equal scalars written differently such as `0x10` and `16`, equal collections, an alias of an earlier key, and different keys that would become one property name, such as `1` and `"1"`. Bun keeps the last value instead. A `<<` merge key may repeat, and a key of the mapping's own wins over a merged one.
 
-Plain scalars resolve by the YAML 1.2 core schema, with the extensions Bun's YAML also reads: digit separators (`1_000`), `0b` binary integers, and `<<` merge keys. The standard tags `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq` and `!!map` convert or check their node, and the non-specific tag `!` makes a scalar a string.
+Plain scalars resolve by the YAML 1.2 core schema, with the extensions Bun's YAML also reads: digit separators (`1_000`), `0b` binary integers, and `<<` merge keys. An integer of any size is a number, the double nearest to its value: `9223372036854775808` reads as `9223372036854776000`, and an integer too large for a double as `Infinity`. The standard tags `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq` and `!!map` convert or check their node, and the non-specific tag `!` makes a scalar a string.
 
 Tagged values preserve runtime metadata through `.tagName` and `.value`. Custom tags wrap the parsed underlying value, `!!timestamp` validates ISO date/date-time scalars, and `!!binary` validates its base64 text and keeps that text as the wrapped value.
 
 Because GocciaScript mappings are backed by string-keyed objects, a mapping's keys become strings: a scalar key its JavaScript string (`1` becomes `"1"`, an empty key `""`), and a collection key, such as an explicit `? [a, b]`, a stable JSON-like string.
+
+The text of these keys is bounded, because aliases, or keys inside keys, can double it with each level. All collection keys of a stream together may take 1,048,576 characters plus 16 for each character of the stream, and 16,777,216 at most. A key inside another key counts for itself too, and the duplicate-key check counts the text a second time, with its tags. Past the bound the parse throws a `SyntaxError` that names the key's line and column: the key indicator `?` 18 times in a row (`? ? ? 1` and so on) still parses, and 19 times does not.
 
 Compatibility: the native `GocciaYAMLComplianceRunner` checks the parser against every case of the official `yaml-test-suite` at the pinned commit: the event stream of each valid case against its `test.event`, the parsed documents against its JSON values, and the rejection of each invalid case ([Testing](testing.md)). Pull-request, main-branch and release CI run it, and any failing case fails the run. Historical decision context lives in [Architecture Decision Records](adr/).
 
@@ -154,7 +156,7 @@ After `import * as TOML from "goccia:toml"`, `TOML.parse` hands the text to the 
 
 TOML date/time values currently map to validated string scalars rather than Temporal values. This keeps the runtime and module-import behavior stable for v1 while leaving room for future Temporal-aware interop.
 
-TOML integers become JavaScript numbers, which are IEEE-754 doubles, so `TOML.parse` loses precision for an integer outside ±2^53: `9223372036854775807` becomes the double 2^63, which prints as `9223372036854776000`.
+TOML integers become JavaScript numbers, which are IEEE-754 doubles, so `TOML.parse` loses precision for an integer outside ±2^53: `9223372036854775807` becomes the double 2^63, which prints as `9223372036854776000`. An integer outside the signed 64-bit range is a `SyntaxError`, in every base, as TOML asks for.
 
 Compatibility: the parser passes every case of the official `toml-test`
 TOML 1.1.0 suite at the pinned commit. The native `GocciaTOMLComplianceRunner`

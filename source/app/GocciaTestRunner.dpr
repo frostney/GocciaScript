@@ -3,7 +3,7 @@ program GocciaTestRunner;
 { GocciaTestRunner: the command line, configs, trust and capability policy (the base
   class), each test file run by a TGocciaEngine in test mode (Goccia.Embed TestMode,
   the testing API of prelude/testing.js) on a thread of its own, its suites
-  reported by Goccia.HostAPI RunTestSuites. `./build.pas testrunner` builds it
+  reported by Goccia.HostAPI RunTestSuites. `lwpt build testrunner` builds it
   as build/GocciaTestRunner.
 
   Not yet supported: snapshots, heap snapshots, coverage, --globals and --global,
@@ -17,15 +17,15 @@ uses
   StrUtils,
   SysUtils,
 
-  CLI.ConfigFile,
+  Goccia.CLI.ConfigFile,
   CLI.Options,
-  ConsoleStreams,
-  FileUtils,
-  HostOutputFiles,
-  StringBuffer,
-  TextSemantics,
-  ThreadLaunch,
-  TimingUtils,
+  Goccia.ConsoleStreams,
+  Goccia.FileUtils,
+  Goccia.HostOutputFiles,
+  Goccia.StringBuffer,
+  Goccia.TextSemantics,
+  Goccia.ThreadLaunch,
+  Goccia.TimingUtils,
 
   Goccia.Application,
   Goccia.CapabilityAudit,
@@ -35,6 +35,7 @@ uses
   Goccia.CLI.FileEngine,
   Goccia.CLI.JSON.Reporter,
   Goccia.CLI.Options,
+  Goccia.CLI.OptionTraits,
   Goccia.CLI.Permissions,
   Goccia.CLI.Stdin,
   Goccia.CLI.Trust,
@@ -89,6 +90,8 @@ type
     ErrorInfoMessage: string;
     { its diagnostic was printed already (the code frame of a file that threw) }
     Reported: Boolean;
+    { a set-up failure's diagnostic in a parallel run, printed with the file's progress line once the files are done }
+    Diagnostic: string;
     CompileNanoseconds, ExecuteNanoseconds, TotalNanoseconds: Int64;
     { its engine's and the memory manager's counters over the file }
     Memory: TCLIJSONMemoryStats;
@@ -162,7 +165,8 @@ type
     procedure ExecuteWithPaths(const APaths: TStringList); override;
     function ShouldApplyRootConfig(const APaths: TStringList; const AConfigPath: string;
       const AExplicitConfig: Boolean): Boolean; override;
-    procedure Validate; override;
+    procedure AddPerFileInputs(const AInputs: TStrings); override;
+    function FileRunMakesMoreEngines: Boolean; override;
   end;
 
   { one test file on a thread of its own: an engine's state is its thread's, so each file gets a fresh engine }
@@ -179,25 +183,18 @@ type
   end;
 
 procedure TGocciaTestThread.Execute;
-var
-  OwnsJit: Boolean;
 begin
-  { its standard streams' writes take the process's lock, so no other thread's overlap them (ConsoleStreams) }
+  { its standard streams' writes take the process's lock, so no other thread's overlap them (Goccia.ConsoleStreams) }
   SerializeStandardStreams;
   { a file that would start while another thread reports a fault does not (ADR 0201) }
   StopIfEngineFaultReported;
   try
-    OwnsJit := InterlockedCompareExchange(JitOwned, 1, 0) = 0;
     try
-      if OwnsJit then
-        JitTakeThread;
       try
         FApp.RunTestFile(FIndex, FSource);
       finally
         if FOwnsSource then
           FSource.Free;
-        if OwnsJit then
-          InterLockedExchange(JitOwned, 0);
       end;
     except
       on E: Exception do
@@ -249,6 +246,7 @@ begin
   FUpdateSnapshotsAlias := AddFlag('update', 'Alias for --update-snapshots');
   FGlobalFiles := AddRepeatable('globals',
     'Inject globals from a JSON/JSON5/TOML/YAML file or a module with named exports');
+  FGlobalFiles.NamesHostPath := True;
   FInlineGlobals := AddRepeatable('global', 'Inject a single global; value is parsed as JSON or kept as a string');
   FHeapSnapshots := AddFlag('heap-snapshots',
     'Round-trip objects observed by expect() at file idle; runs files serially');
@@ -270,12 +268,18 @@ begin
     Result := False;
 end;
 
-{ a coverage format or output asks for coverage }
-procedure TGocciaTestRunnerApp.Validate;
+{ the inputs each file's engine reads: the engine options', then --globals }
+procedure TGocciaTestRunnerApp.AddPerFileInputs(const AInputs: TStrings);
 begin
-  inherited Validate;
-  if CoverageOptions.Format.Present or CoverageOptions.OutputPath.Present then
-    CoverageOptions.Enabled.Apply('');
+  AddEngineOptionInputs(AInputs);
+  AddOptionInputs(AInputs, FGlobalFiles);
+end;
+
+{ --heap-snapshots: each object a file's engine wrote is restored in an engine of its own, set up as the file's
+  (VerifyHeapRoot) }
+function TGocciaTestRunnerApp.FileRunMakesMoreEngines: Boolean;
+begin
+  Result := FHeapSnapshots.Present;
 end;
 
 function TGocciaTestRunnerApp.IsJsonOutput: Boolean;
@@ -587,7 +591,6 @@ procedure TGocciaTestRunnerApp.SetUpTestEngine(AEngine: TGocciaEngine; const C: 
 var
   Err: UnicodeString;
   SetupError: string;
-  HostError: TGocciaRunResult;
   Settings: TGocciaFileSettings;
 begin
   AEngine.Capabilities := C.Capabilities;
@@ -608,8 +611,7 @@ begin
   { a rejection the file's top level leaves fails the file before its tests run }
   AEngine.FailOnUnhandledRejection := True;
   { the console of a parallel run, or under --silent or a JSON report, is not printed }
-  C.Capture.Capturing := IsJsonOutput;
-  C.Capture.Silent := FSilent.Present or FParallel;
+  C.Capture.Silent := FSilent.Present or FParallel or IsJsonOutput;
   if LogFileOpen then
     C.Capture.LogLine := HandleConsoleLog;
   AEngine.OnConsole := C.Capture.Emit;
@@ -641,13 +643,13 @@ begin
   if not AEngine.PrepareHost(Err) then
     raise Exception.Create('test host setup failed: ' + UTF8Encode(Err));
   { the file's virtual modules and globals, before its code runs (a failure fails the file) }
-  if not DefineVirtualModules(AEngine, RootConfigPath, C.FileConfigPath, EngineOptions, SetupError) or
+  if not DefineVirtualModules(AEngine, RootConfigPath, C.FileConfigPath, EngineOptions, SetupError, RootConfigHeld,
+       RootConfigText) or
      not InjectGlobals(AEngine, ConfigNamedEntries(FGlobalFiles), FGlobalFiles, FInlineGlobals, SetupError) then
   begin
-    { an error the host threw keeps its name (a refused read's PermissionDenied) }
-    if AEngine.DescribeHostError(HostError) and HostError.ErrorIsError and (HostError.ErrorName <> '') then
-      SetupError := ToWellFormedUTF16(HostError.ErrorName) + ': ' + ToWellFormedUTF16(HostError.ErrorText);
-    raise Exception.Create(SetupError);
+    { a spent limit stopped a set-up step: the file fails with the limit's own text and error object, naming the
+      file that spent it, and a text run prints it as a set-up failure's fatal line, as GocciaRunner does }
+    RaiseSetupFailure(AEngine, C.FileName, SetupError);
   end;
   { the testing API after the globals, which load before it (a globals module sees no test global) }
   if not InstallTestingAPI(Err) then
@@ -830,8 +832,9 @@ begin
         Err := RunResult.ErrorMessage;
         Res.ErrorInfo := ErrorInfoOf(FileName, RunResult, Engine);
         Res.HasErrorInfo := True;
-        { a file its --timeout stopped is reported by the limit's text }
-        if RunResult.Aborted = gaTimeout then
+        { a file a limit stopped, in its top level or a describe body, is reported by the limit's own text, as a
+          limit spent in its suites is (AbortErrorInfoOf), not as an error the script threw }
+        if RunResult.Aborted <> gaNone then
           Err := Res.ErrorInfo.Message;
         { a file that threw is reported as GocciaRunner reports it: the error, its suggestion and a code frame }
         if not IsJsonOutput and (RunResult.Aborted = gaNone) then
@@ -852,8 +855,7 @@ begin
         begin
           Res.ErrorInfo := AbortErrorInfoOf(FileName, Aborted, Err, Engine);
           Res.HasErrorInfo := True;
-          if Aborted = gaTimeout then
-            Err := Res.ErrorInfo.Message;
+          Err := Res.ErrorInfo.Message;
         end;
       end
       else
@@ -879,8 +881,17 @@ begin
       end
       else if not ReadSuiteReport(UTF8Encode(Json), Res) then
       begin
+        { what was read before the report broke off is dropped: the file's one failure is the report's }
+        Res.TotalTests := 0;
+        Res.Passed := 0;
+        Res.Failed := 0;
+        Res.Skipped := 0;
+        Res.TotalRunTests := 0;
+        Res.Assertions := 0;
         Res.ErrorMessage := 'the test report could not be read';
         Res.SuiteErrors := 1;
+        SetLength(Res.FailedTests, 1);
+        Res.FailedTests[0] := ShownName + ': ' + Res.ErrorMessage;
       end
       else
       begin
@@ -933,8 +944,23 @@ begin
       { an engine fault is no verdict on the file: it stops the run (ADR 0201) }
       if IsEngineFault(E) then
         AbortOnEngineFault(FileName, E);
-      { a file the host could not set up is one failed file (GocciaTestRunner RunScriptFromFile) }
+      { a file the host could not set up is one failed file (GocciaTestRunner RunScriptFromFile), reported as a file
+        that threw when the error says where it stands }
       Res.ErrorMessage := E.Message;
+      if E is ELocatedSetupFailure then
+      begin
+        Res.ErrorInfo := ELocatedSetupFailure(E).ErrorInfo;
+        Res.ErrorInfoMessage := E.Message;
+        Res.HasErrorInfo := True;
+        if not IsJsonOutput then
+        begin
+          if FParallel then
+            Res.Diagnostic := ELocatedSetupFailure(E).Report
+          else
+            WriteLn(ErrOutput, ELocatedSetupFailure(E).Report);
+          Res.Reported := True;
+        end;
+      end;
       Res.Failed := 1;
       Res.TotalRunTests := 1;
       Res.TotalNanoseconds := GetNanoseconds - Start;
@@ -958,7 +984,7 @@ var
   Workers: array of TGocciaTestThread;
   ErrorClass: ExceptClass;
   ErrorMessage: string;
-  Stop: Boolean;
+  Stop, Completed: Boolean;
 
   function Failing(AIndex: Integer): Boolean;
   begin
@@ -969,6 +995,17 @@ var
   begin
     if not FNoProgress.Present and not IsJsonOutput then
       WriteLn(Format('[%d/%d] %s', [AIndex + 1, AFiles.Count, ShownPathFor(AFiles[AIndex])]));
+  end;
+
+  { a parallel run that stops early (a file it cannot read, a worker's usage error) still prints the set-up failures
+    its files found, in file order, before the error that stops it }
+  procedure PrintStoredDiagnostics;
+  var
+    J: Integer;
+  begin
+    for J := 0 to Started - 1 do
+      if FResults[J].Diagnostic <> '' then
+        WriteLn(ErrOutput, FResults[J].Diagnostic);
   end;
 
 begin
@@ -985,6 +1022,7 @@ begin
   Oldest := 0;
   Started := 0;
   Stop := False;
+  Completed := False;
   try
     for Next := 0 to AFiles.Count - 1 do
     begin
@@ -1016,6 +1054,7 @@ begin
       Inc(Started);
       Inc(Running);
     end;
+    Completed := True;
   finally
     for I := 0 to Started - 1 do
     begin
@@ -1029,15 +1068,22 @@ begin
       end;
       Workers[I].Free;
     end;
+    if not Completed then
+      PrintStoredDiagnostics;
   end;
   if ErrorClass <> nil then
+  begin
+    PrintStoredDiagnostics;
     raise ErrorClass.Create(ErrorMessage);
+  end;
   { a parallel run prints the files' progress and errors in file order once they are done }
   for I := 0 to Started - 1 do
   begin
     if FParallel then
       Progress(I);
-    if (FResults[I].ErrorMessage <> '') and not FResults[I].Reported then
+    if FResults[I].Diagnostic <> '' then
+      WriteLn(ErrOutput, FResults[I].Diagnostic)
+    else if (FResults[I].ErrorMessage <> '') and not FResults[I].Reported then
       WriteLn(ErrOutput, FResults[I].ErrorMessage);
   end;
   { the files after the one that stopped the run never ran: no results row }
@@ -1253,8 +1299,11 @@ begin
           Source.Free;
         end;
       end
+      else if HostPathNamesRegularFile(AFiles[0]) then
+        PrintCoverageDetail(FCoverageMain, AFiles[0])
       else
-        PrintCoverageDetail(FCoverageMain, AFiles[0]);
+        WriteLn('No line listing for ', EngineOptions.ShownPath(AFiles[0]),
+          ': it is not a regular file, and it was read once.');
     end;
   end;
   if CoverageOptions.Format.Matches(cfLcov) and (CoverageOptions.OutputPath.ValueOr('') <> '') then
@@ -1332,6 +1381,9 @@ begin
         WriteLn(Format('Test Results Engine Timing: Lex: (in Compile) | Parse: (in Compile) | Compile: %s | ' +
           'Execute: %s | Total: %s', [FormatDuration(ATiming.CompileTimeNanoseconds),
           FormatDuration(ATiming.ExecuteTimeNanoseconds), FormatDuration(ATiming.TotalTimeNanoseconds)]));
+    end;
+    { also when no test ran, such as when a describe threw }
+    if (RunTests > 0) or (Failed > 0) or (SuiteErrors > 0) then
       if FinalizationUnattributed then
         if JoinFailedTests(FResults) = '' then
           WriteLn('Test Results Failed Tests: ', FFinalizationError)
@@ -1339,7 +1391,6 @@ begin
           WriteLn('Test Results Failed Tests: ', JoinFailedTests(FResults), ',', FFinalizationError)
       else
         WriteLn('Test Results Failed Tests: ', JoinFailedTests(FResults));
-    end;
   end;
   if IsJsonOutput then
     WriteResultsJSON('', IsCompactJsonOutput, ATiming, AMemory)

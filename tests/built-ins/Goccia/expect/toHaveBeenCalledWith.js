@@ -219,3 +219,43 @@ describe("toHaveBeenCalledWith and matchers whose samples hold themselves", () =
     expect(fn).not.toHaveReturnedWith(arrayHolding(expect.not));
   });
 });
+
+describe("toHaveBeenCalledWith and toHaveReturnedWith compare symbol keys as toEqual does", () => {
+  const s = Symbol("s");
+
+  test("an argument's symbol key counts", () => {
+    const fn = mock();
+    fn({ [s]: 1 });
+    expect(fn).toHaveBeenCalledWith({ [s]: 1 });
+    expect(fn).not.toHaveBeenCalledWith({ [s]: 2 });
+    expect(fn).not.toHaveBeenLastCalledWith({});
+  });
+
+  test("a returned value's symbol key counts", () => {
+    const fn = mock(() => ({ [s]: 1 }));
+    fn();
+    expect(fn).toHaveReturnedWith({ [s]: 1 });
+    expect(fn).not.toHaveReturnedWith({ [s]: 2 });
+    expect(fn).not.toHaveLastReturnedWith({});
+  });
+});
+
+// Vitest's return-value matchers compare through equals with no testers, its call matchers with iterableEquality
+describe("the return-value matchers compare without iterableEquality", () => {
+  const text = (extra) => Object.assign(new String("a"), extra);
+
+  test("a returned String object compares by its value, not its own keys", () => {
+    const fn = mock(() => text({ x: 1 }));
+    fn();
+    expect(fn).toHaveReturnedWith(text({ x: 2 }));
+    expect(fn).toHaveLastReturnedWith(text({ x: 2 }));
+    expect(fn).toHaveNthReturnedWith(1, text({ x: 2 }));
+  });
+
+  test("toHaveBeenCalledWith still compares what an iterable yields", () => {
+    const iterable = (xs) => Object.create({ *[Symbol.iterator]() { yield* xs; } });
+    const fn = mock();
+    fn(iterable([1]));
+    expect(fn).not.toHaveBeenCalledWith(iterable([2]));
+  });
+});

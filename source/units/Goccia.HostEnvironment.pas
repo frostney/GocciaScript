@@ -5,7 +5,7 @@ unit Goccia.HostEnvironment;
 interface
 
 uses
-  CriticalSections;
+  Goccia.CriticalSections;
 
 type
   IGocciaHostClock = interface
@@ -63,7 +63,7 @@ function FreshRandomSeed(const ASalt, ACount: UInt64): UInt64;
 type
   { Engine-owned host-controlled sources of JavaScript-observable time and
     randomness. Infrastructure timing (timeouts, profiling, and benchmarks)
-    deliberately remains in TimingUtils. }
+    deliberately remains in Goccia.TimingUtils. }
   TGocciaHostEnvironment = class
   private
     FClock: IGocciaHostClock;
@@ -85,6 +85,7 @@ type
     const DeterministicEpochNanoseconds: Int64 = 0;
     const DeterministicMonotonicNanoseconds: Int64 = 0;
     const DeterministicTimeZone = 'UTC';
+    const DeterministicLocale = 'en-US';
     const DeterministicSeed: UInt64 = 0;
 
     constructor Create; overload;
@@ -141,10 +142,9 @@ implementation
 uses
   SysUtils,
 
-  NumberBits,
-  TimingUtils,
-
-  Goccia.Temporal.TimeZone;
+  Goccia.NumberBits,
+  Goccia.Temporal.TimeZone,
+  Goccia.TimingUtils;
 
 const
   SPLITMIX64_INCREMENT = UInt64($9E3779B97F4A7C15);

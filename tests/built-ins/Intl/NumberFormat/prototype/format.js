@@ -66,6 +66,16 @@ describe.runIf(isIntl)("Intl.NumberFormat.prototype.format", () => {
     expect(new Intl.NumberFormat("en-US", { numberingSystem: "arabext" }).format(12345)).toBe("\u06f1\u06f2\u066c\u06f3\u06f4\u06f5");
   });
 
+  test("format takes the numbering system for a tag of any shape", () => {
+    if (!hasFullICU) return;
+    const arab = "\u0661\u0662\u066c\u0663\u0664\u0665";
+    expect(new Intl.NumberFormat("ar-u-nu-arab").format(12345)).toBe(arab);
+    for (const tag of ["en-t-ja", "en-x-twain", "en-u-ca-buddhist", "en-u-ca-buddhist-nu-latn-t-ja", "en-Latn-US-u-nu-thai"]) {
+      expect(new Intl.NumberFormat(tag, { numberingSystem: "arab" }).format(12345)).toBe(arab);
+      expect(new Intl.NumberFormat(tag, { numberingSystem: "latn" }).format(12345)).toBe("12,345");
+    }
+  });
+
   test("currency format produces a string containing the currency symbol", () => {
     const nf = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
     const result = nf.format(9.99);

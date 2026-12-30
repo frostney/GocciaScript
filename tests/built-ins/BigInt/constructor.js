@@ -88,3 +88,39 @@ test("BigInt is not a constructor (21.2.1.1 step 1)", () => {
   expect(() => Reflect.construct(BigInt, [1], Object)).toThrow(TypeError);
   expect(BigInt(1)).toBe(1n);
 });
+
+test("BigInt parses strings with long whitespace and long leading zeros", () => {
+  const ws = " ".repeat(20000);
+  expect(BigInt(ws + "0".repeat(20000) + "1" + ws)).toBe(1n);
+  expect(BigInt(ws + "0x" + "0".repeat(20000) + "ff" + ws)).toBe(255n);
+  expect(BigInt(ws + "-" + "0".repeat(20000))).toBe(0n);
+});
+
+test("a string of a few digits has its value and sign, and none with another character", () => {
+  for (const digits of ["7", "42", "999999999999", "9999999999999", "99999999999999999999"]) {
+    const value = Array.from(digits).reduce((sum, digit) => sum * 10n + BigInt(Number(digit)), 0n);
+    expect(BigInt(digits)).toBe(value);
+    expect(BigInt("+" + digits)).toBe(value);
+    expect(BigInt(" -00" + digits + " ")).toBe(-value);
+    expect(() => BigInt(digits + "a")).toThrow(SyntaxError);
+    expect(() => BigInt("a" + digits)).toThrow(SyntaxError);
+  }
+  expect(BigInt("0xffffffffffff")).toBe(281474976710655n);
+  expect(BigInt("0XfFfFfFfFfFfFf")).toBe(4503599627370495n);
+  expect(BigInt("0b10")).toBe(2n);
+  expect(Object.is(Number(BigInt("-0")), 0)).toBe(true);
+  expect(() => BigInt("0b2")).toThrow(SyntaxError);
+  expect(() => BigInt("0o8")).toThrow(SyntaxError);
+  expect(() => BigInt("0x-1")).toThrow(SyntaxError);
+  expect(1n < "0x").toBe(false);
+});
+
+test("a long string with one character that is no digit is refused", () => {
+  const digits = "1".repeat(5000);
+  for (const text of [digits + "x", "x" + digits, digits + "." + digits, digits + "e5", digits + " 1", "-0x1", "+", "-",
+    "0x" + digits + "g", "0b" + digits + "2", "0o" + digits + "8", digits + "n"])
+    expect(() => BigInt(text)).toThrow(SyntaxError);
+  expect(1n < digits + "x").toBe(false);
+  expect(BigInt(digits) <= digits).toBe(true);
+  expect(BigInt(digits) < digits).toBe(false);
+});

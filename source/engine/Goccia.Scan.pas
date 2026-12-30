@@ -94,7 +94,7 @@ type
     BufLen: Integer;
     CookedValid: Boolean;        { templates: the cooked value exists (no invalid escape) }
     RegexBodyStart, RegexBodyLen, RegexFlagsStart, RegexFlagsLen: Integer;
-    constructor Create(ASrc: PWideChar; ALen: Integer);
+    constructor Create(ASrc: PWideChar; ALen: Int64);
     procedure Next(Goal: TScanGoal);
     function Save: TScanState;
     procedure Restore(const S: TScanState);
@@ -116,7 +116,8 @@ function TokName(K: TTok): string;
 implementation
 
 uses
-  Goccia.Identifier, Goccia.NativeLimits, TextSemantics, NumericText;
+  Goccia.Identifier, Goccia.NativeLimits, Goccia.TextEncoding, Goccia.TextSemantics, Goccia.NumericText,
+  Goccia.StringHash;
 
 const
   LS = #$2028;
@@ -233,9 +234,11 @@ begin
   Pos := APos;
 end;
 
-constructor TScanner.Create(ASrc: PWideChar; ALen: Integer);
+constructor TScanner.Create(ASrc: PWideChar; ALen: Int64);
 begin
   inherited Create;
+  { its positions are 32-bit numbers; the parse that follows a failed pre-parse refuses the source by name }
+  if ALen > MAX_TEXT_LENGTH then raise EScanError.CreatePos('Source is too long', 0);
   FSrc := ASrc;
   FLen := ALen;
   FPos := 0;
@@ -587,8 +590,9 @@ procedure TScanner.ScanIdentOrKeyword;
 var Start, L, Steps: Integer; C: WideChar; H: UInt32;
 begin
   Start := FPos;
-  { Goccia.Core's HashChars, as the characters go by }
-  H := 2166136261;
+  { Goccia.Core's HashChars before its finish, as the characters go by: below U+0100 StringHashUnit is the character
+    itself; AtomOfCharsHashed finishes it }
+  H := StringHashStart;
   Steps := COMPILE_LIMIT_STEPS;
   while FPos < FLen do
   begin
@@ -597,7 +601,7 @@ begin
     C := FSrc[FPos];
     if (CCls(C) and ccPart) <> 0 then
     begin
-      H := (H xor Ord(C)) * 16777619;
+      H := (H xor Ord(C)) * STRING_HASH_PRIME;
       Inc(FPos);
     end
     else if (C = '\') or (Ord(C) >= $80) then

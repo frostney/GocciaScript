@@ -38,6 +38,8 @@
   const ToObject = Object, isView = ArrayBuffer.isView, SetCtor = Set, ArrayCtor = Array, ProxyCtor = Proxy;
   const SymToStringTag = Symbol.toStringTag;
   const lazy = n.lazy, force = lazy.force;
+  // modules.js's Web IDL conversions (a Symbol is a TypeError)
+  const toDOMString = shared.toDOMString;
   const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);
   const StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt), StringPrototypeSlice = uncurryThis(String.prototype.slice);
   // RegExp.prototype.exec that leaves RegExp.$1, lastMatch and the others as the script's last match set them (#2649)
@@ -156,11 +158,6 @@
       const entry = LEGACY_CODES[i];
       if (entry[2] !== null) CODES[entry[2]] = entry[1];
     }
-    // Web IDL §3.2.10 DOMString: ToString, which throws a TypeError for a Symbol
-    const toDOMString = (v) => {
-      if (typeof v === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
-      return String(v);
-    };
     // returns the object it is given, so super(o) in a class that extends it makes o the instance: DOMException's
     // private fields land on the error object newError made, the one with [[ErrorData]]
     class Stamp { constructor(o) { return o; } }
@@ -219,12 +216,22 @@
     return {
       __proto__: null, name: domExceptionName, message: domExceptionMessage,
       make: (message, name) => new DOMException(message, name),
+      nameGetter: getOwnPropertyDescriptor(DOMExceptionProto, 'name').get,
+      messageGetter: getOwnPropertyDescriptor(DOMExceptionProto, 'message').get,
     };
   });
   // a DOMException (already-converted strings): through the group, whether it has been built or not, so a call counts
   // the same instructions either way; the brand check reads the stamp, which only a built group's constructor makes
   const makeDOMException = (message, name) => force(domGroup).make(message, name);
   const isDOMException = (v) => v !== null && typeof v === 'object' && hasDOMBrand(v);
+  // what DOMException.prototype's name or message getter (get) answers for v, read from v's internal slot without
+  // calling the getter, so console.js can print a DOMException by its name and message and run no script code;
+  // undefined when v is not a DOMException or get is another function
+  const domExceptionPart = (v, get) => {
+    if (!isDOMException(v)) return undefined;
+    const dom = force(domGroup);
+    return get === dom.nameGetter ? dom.name(v) : get === dom.messageGetter ? dom.message(v) : undefined;
+  };
 
   // ---------------- atob / btoa ----------------
   const fromBase64 = Uint8Array.fromBase64;
@@ -232,7 +239,7 @@
   const fromCharCode = String.fromCharCode;
   const atob = { atob(data) {
     if (arguments.length < 1) throw new TypeError("Failed to execute 'atob': 1 argument required, but only 0 present.");
-    let s = String(data);
+    let s = typeof data === 'string' ? data : toDOMString(data);
     if (RegExpPrototypeExec(/[\t\n\f\r ]/, s) !== null) s = strip(s, true);
     // (an empty string has no last character to read: s[-1] would be looked up on Object.prototype)
     if (s.length > 0 && s.length % 4 === 0) s = s[s.length - 1] !== '=' ? s : StringPrototypeSlice(s, 0, s[s.length - 2] === '=' ? -2 : -1);
@@ -252,7 +259,7 @@
   } }.atob;
   const btoa = { btoa(data) {
     if (arguments.length < 1) throw new TypeError("Failed to execute 'btoa': 1 argument required, but only 0 present.");
-    const s = String(data);
+    const s = typeof data === 'string' ? data : toDOMString(data);
     const bytes = new Uint8Array(s.length);
     for (let i = 0; i < s.length; i++) {
       const c = StringPrototypeCharCodeAt(s, i);
@@ -310,11 +317,37 @@
   function cloneError(what) {
     return makeDOMException(`${what} could not be cloned.`, 'DataCloneError');
   }
+  // o's own property k when it is a data property holding a string, else undefined: read from its descriptor, so no
+  // getter runs (o is never a proxy here)
+  const ownString = (o, k) => {
+    const d = getOwnPropertyDescriptor(o, k);
+    return d !== undefined && ObjectPrototypeHasOwnProperty(d, 'value') && typeof d.value === 'string' ? d.value : undefined;
+  };
+  // HTML StructuredSerializeInternal refuses a callable value without reading anything of it, so its message names a
+  // function only by an own name that is a data property holding a string, read as console.js reads it: a proxy's
+  // from its innermost target (n.inspectTarget), none for a revoked one. No getter, trap or conversion runs
+  const inspectTarget = n.inspectTarget;
+  function functionName(f) {
+    const t = inspectTarget(f);
+    const name = t === null ? undefined : ownString(t, 'name');
+    return name === undefined ? '' : name;
+  }
   function describe(v) {
-    if (typeof v === 'function') return v.name ? `function ${v.name}` : 'function';
+    if (typeof v === 'function') {
+      const name = functionName(v);
+      return name !== '' ? `function ${name}` : 'function';
+    }
     if (typeof v === 'symbol') return String(v);
     return 'value';
   }
+  // the stack a clone of an error carries (HTML: "an implementation-defined string that represents value.[[Stack]]"):
+  // the error's own stack data property when that holds a string, which is where the engine writes it, and the empty
+  // string otherwise, what Error.prototype's stack getter gives an error with no own stack; a getter a script put
+  // there is not called
+  const errorStack = (v) => {
+    const stack = ownString(v, 'stack');
+    return stack === undefined ? '' : stack;
+  };
 
   // the nesting a clone follows before it gives up, as a RangeError
   const MAX_DEPTH = 256;
@@ -447,7 +480,7 @@
         // HTML §2.7.4 / §2.7.7 and Web IDL §4.4: serialize and deserialize the stored name and message, not own properties
         const dom = force(domGroup);
         out = dom.make(dom.message(v), dom.name(v));
-        defineProperty(out, 'stack', { __proto__: null, value: v.stack, writable: true, enumerable: false, configurable: true });
+        defineProperty(out, 'stack', { __proto__: null, value: errorStack(v), writable: true, enumerable: false, configurable: true });
         MapPrototypeSet(memory, v, out);
         return out;
       }
@@ -472,14 +505,14 @@
         // is: one of the seven names as a string selects that constructor, and every other value, a non-string
         // included, selects Error (no conversion runs on it). The message comes from the error's own property
         // descriptor, after the name: ToString of a data property's value (a template literal: a Symbol is a
-        // TypeError), and none for an accessor, whose getter is not called, or where there is no own property
+        // TypeError), and none for an accessor, whose getter is not called, or where there is no own property. The
+        // stack is errorStack's
         const name = v.name;
         const Ctor = typeof name === 'string' && ObjectPrototypeHasOwnProperty(ERROR_TYPES, name) ? ERROR_TYPES[name] : Error;
         const messageDesc = getOwnPropertyDescriptor(v, 'message');
         const hasMessage = messageDesc !== undefined && ObjectPrototypeHasOwnProperty(messageDesc, 'value');
         out = hasMessage ? new Ctor(`${messageDesc.value}`) : new Ctor();
-        const stack = v.stack;
-        if (typeof stack === 'string') defineProperty(out, 'stack', { __proto__: null, value: stack, writable: true, enumerable: false, configurable: true });
+        defineProperty(out, 'stack', { __proto__: null, value: errorStack(v), writable: true, enumerable: false, configurable: true });
         MapPrototypeSet(memory, v, out);
         // the cause, as browsers attach it (HTML leaves "interesting accompanying data" to the user agent): an own data
         // property's value, cloned (after the error is in memory, so a cause that refers back to it is the clone),
@@ -559,18 +592,24 @@
         if (e === null || typeof e !== 'object' || !(#brand in e)) throw new TypeError(`TextEncoder.prototype.${what}: Illegal invocation`);
       }
       get encoding() { TextEncoder.#check(this, 'encoding'); return 'utf-8'; }
-      // the host encodes (a lone surrogate becomes U+FFFD): the bytes are counted, reserved at once, then written
+      // a USVString: the host encodes a lone surrogate as U+FFFD, as converting first would. The bytes are counted,
+      // reserved at once, then written
       encode(input = '') {
         TextEncoder.#check(this, 'encode');
-        const s = String(input);
+        const s = typeof input === 'string' ? input : toDOMString(input);
         const out = new Uint8Array(n.utf8Length(s));
         n.utf8Write(s, out, 0);
         return out;
       }
       encodeInto(source, destination) {
         TextEncoder.#check(this, 'encodeInto');
+        // Web IDL: both arguments are required, so fewer is a TypeError before either converts (arguments.length alone
+        // makes no arguments object: the compiler reads the call's count). Then the arguments convert in order: the
+        // source (a USVString, as encode's input) before the destination is checked
+        if (arguments.length < 2)
+          throw new TypeError(`Failed to execute 'encodeInto' on 'TextEncoder': 2 arguments required, but only ${arguments.length} present.`);
+        const s = typeof source === 'string' ? source : toDOMString(source);
         if (!isView(destination) || taTagOf(destination) !== 'Uint8Array') throw new TypeError("Failed to execute 'encodeInto' on 'TextEncoder': parameter 2 is not of type 'Uint8Array'.");
-        const s = String(source);   // converted first, as Web IDL converts the arguments in order
         if (resizableBuffer(taBufferOf(destination))) throw new TypeError("Failed to execute 'encodeInto' on 'TextEncoder': The provided Uint8Array value must not be resizable.");
         const r = n.utf8Write(s, destination, 0);
         return { read: r[0], written: r[1] };
@@ -596,8 +635,7 @@
       constructor(label = 'utf-8', options = undefined) {
         // Web IDL converts both arguments before the constructor's steps run: the label as a DOMString (a Symbol is a
         // TypeError), then the options as a TextDecoderOptions dictionary, its members read in order (fatal, ignoreBOM)
-        if (typeof label === 'symbol') throw new TypeError("Failed to construct 'TextDecoder': Cannot convert a Symbol value to a string.");
-        const l = String(label);
+        const l = toDOMString(label, "construct 'TextDecoder'");
         if (options !== undefined && options !== null && typeof options !== 'object' && typeof options !== 'function')
           throw new TypeError("Failed to construct 'TextDecoder': The provided value is not of type 'TextDecoderOptions'.");
         const o = options === undefined || options === null ? { __proto__: null } : options;
@@ -637,6 +675,10 @@
             : new Uint8Array(buffer, viewOffset(input), viewLength(input));
         }
         else throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.");
+        // TextDecodeOptions, a dictionary: undefined and null are none, any other value but an object a TypeError, after
+        // the input's conversion above
+        if (options !== undefined && options !== null && typeof options !== 'object' && typeof options !== 'function')
+          throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The provided value is not of type 'TextDecodeOptions'.");
         const stream = options !== undefined && options !== null && !!options.stream;
         // a legacy multi-byte decoder strips no byte order mark (TextDecoder strips one only for UTF-8 and UTF-16); its
         // state (its leading bytes, and ISO-2022-JP's mode) is kept between the calls of a stream, and a new decoder
@@ -705,5 +747,6 @@
   shared.webGlobal = webGlobal;
   shared.makeDOMException = makeDOMException;
   shared.isDOMException = isDOMException;
+  shared.domExceptionPart = domExceptionPart;
   shared.encodingGroup = encodingGroup;
 })

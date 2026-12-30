@@ -367,3 +367,134 @@ describe("Reflect.set", () => {
     expect(arr.length).toBe(2);
   });
 });
+
+describe("Reflect.set up a long prototype chain", () => {
+  const gcStress = typeof Goccia !== "undefined" && Goccia.build.gcStress;
+  const chainOn = (base, depth) => {
+    let object = base;
+    for (const _ of Array.from({ length: depth })) object = Object.create(object);
+    return object;
+  };
+
+  test("a 2,000-long chain gets the property on the receiver", () => {
+    const object = chainOn({}, gcStress ? 500 : 2000);
+    expect(Reflect.set(object, "x", 1)).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(object, "x")).toEqual({
+      value: 1, writable: true, enumerable: true, configurable: true,
+    });
+  });
+
+  // 600,000 objects take more memory than a 32-bit process has to spare, and too long under GC stress.
+  const is64Bit = typeof Goccia !== "undefined" &&
+    ["x86_64", "aarch64", "powerpc64"].includes(Goccia.build.arch);
+  test.runIf(is64Bit && !gcStress)("a 600,000-long chain gets the property on the receiver", () => {
+    const object = chainOn({}, 600000);
+    expect(Reflect.set(object, "x", 1)).toBe(true);
+    expect(Object.hasOwn(object, "x")).toBe(true);
+  });
+
+  test("an inherited setter gets the receiver and the value", () => {
+    const calls = [];
+    const leaf = chainOn({ set x(value) { calls.push([this, value]); } }, 50);
+    const receiver = {};
+    expect(Reflect.set(leaf, "x", 99, receiver)).toBe(true);
+    expect(calls.length).toBe(1);
+    expect(calls[0][0]).toBe(receiver);
+    expect(calls[0][1]).toBe(99);
+  });
+
+  test("an inherited setter gets a primitive receiver", () => {
+    const seen = [];
+    const leaf = chainOn({ set x(value) { seen.push(this); } }, 20);
+    expect(Reflect.set(leaf, "x", 1, 42)).toBe(true);
+    expect(seen).toEqual([42]);
+  });
+
+  test("an inherited read-only property refuses the set", () => {
+    const leaf = chainOn(Object.freeze({ x: 10 }), 50);
+    expect(Reflect.set(leaf, "x", 20)).toBe(false);
+    expect(Object.hasOwn(leaf, "x")).toBe(false);
+  });
+
+  test("an inherited read-only index of a plain object refuses the set", () => {
+    const leaf = chainOn(Object.freeze({ 0: 10 }), 20);
+    expect(Reflect.set(leaf, "0", 20)).toBe(false);
+    expect(Object.hasOwn(leaf, "0")).toBe(false);
+  });
+
+  test("an inherited getter without a setter refuses the set", () => {
+    const leaf = chainOn({ get x() { return 7; } }, 50);
+    expect(Reflect.set(leaf, "x", 20)).toBe(false);
+    expect(Object.hasOwn(leaf, "x")).toBe(false);
+  });
+
+  test.each([42, null, undefined])("a missing property is not set on the receiver %s", (receiver) => {
+    expect(Reflect.set(chainOn({}, 20), "x", 1, receiver)).toBe(false);
+  });
+
+  test("an accessor of the receiver's own refuses the set", () => {
+    const receiver = { get x() { return 1; }, set x(value) {} };
+    expect(Reflect.set(chainOn({}, 20), "x", 2, receiver)).toBe(false);
+  });
+
+  test("a valid index of an inherited typed array is defined on the receiver", () => {
+    const typed = new Int32Array([10, 20]);
+    const leaf = chainOn(typed, 20);
+    expect(Reflect.set(leaf, "0", 77)).toBe(true);
+    expect(Object.hasOwn(leaf, "0")).toBe(true);
+    expect(typed[0]).toBe(10);
+  });
+
+  test.each(["5", "-0", "1.5", "-1", "NaN"])("the invalid index %s of an inherited typed array sets nothing", (key) => {
+    const leaf = chainOn(new Int32Array([10, 20]), 20);
+    expect(Reflect.set(leaf, key, 88)).toBe(true);
+    expect(Object.hasOwn(leaf, key)).toBe(false);
+  });
+
+  test("an inherited typed array that is the receiver stores the element", () => {
+    const typed = new Int32Array([10, 20]);
+    expect(Reflect.set(chainOn(typed, 10), "1", 55, typed)).toBe(true);
+    expect(typed[1]).toBe(55);
+  });
+
+  test.each(["0", "length"])("the property %s of an inherited String object refuses the set", (key) => {
+    const leaf = chainOn(new String("ab"), 20);
+    expect(Reflect.set(leaf, key, 9)).toBe(false);
+    expect(Object.hasOwn(leaf, key)).toBe(false);
+  });
+
+  test("the length of an inherited array is defined on the receiver", () => {
+    const array = [1, 2];
+    const leaf = chainOn(array, 20);
+    expect(Reflect.set(leaf, "length", 99)).toBe(true);
+    expect(Object.hasOwn(leaf, "length")).toBe(true);
+    expect(array.length).toBe(2);
+  });
+
+  test("the length of an inherited frozen array refuses the set", () => {
+    const leaf = chainOn(Object.freeze([1, 2]), 20);
+    expect(Reflect.set(leaf, "length", 0)).toBe(false);
+  });
+
+  test.each(["valid", "missing"])("an inherited module namespace refuses a set of %s", async (key) => {
+    const leaf = chainOn(await import("goccia:semver"), 20);
+    expect(Reflect.set(leaf, key, 1)).toBe(false);
+    expect(Object.hasOwn(leaf, key)).toBe(false);
+  });
+
+  test("the value and the receiver survive collections in the traps on the way", () => {
+    const churn = () => Array.from({ length: 10 }, (_, i) => ({ a: i * 1.5, b: [i], c: `k${i}` })).length;
+    const inherited = new Proxy({}, {
+      set(target, key, value, receiver) { churn(); return Reflect.set(target, key, value, receiver); },
+    });
+    const target = {};
+    const receiver = new Proxy(target, {
+      getOwnPropertyDescriptor(object, key) { churn(); return Reflect.getOwnPropertyDescriptor(object, key); },
+      defineProperty(object, key, descriptor) { churn(); return Reflect.defineProperty(object, key, descriptor); },
+    });
+    const value = { nested: [1, 2, 3] };
+    expect(Reflect.set(chainOn(inherited, 30), "data", value, receiver)).toBe(true);
+    expect(target.data).toBe(value);
+    expect(value).toEqual({ nested: [1, 2, 3] });
+  });
+});
