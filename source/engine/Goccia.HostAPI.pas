@@ -3174,7 +3174,13 @@ begin
   end;
 end;
 
-function DefineConfigVirtualModulesAt(const ConfigPath: UnicodeString; Depth: Integer;
+type
+  { a config's two keys that define virtual modules }
+  TConfigModuleKey = (cmkModules, cmkModule);
+  TConfigModuleKeys = set of TConfigModuleKey;
+
+{ Cleared: the keys that a config extending this one clears, neither read nor judged here }
+function DefineConfigVirtualModulesAt(const ConfigPath: UnicodeString; Depth: Integer; Cleared: TConfigModuleKeys;
   var Err: UnicodeString; Held: Boolean = False; const HeldBytes: RawByteString = ''): Boolean; forward;
 
 { the own data property Name of an object a data file held (a config), undefined when it has none: never a value an
@@ -3189,8 +3195,18 @@ begin
   if Result and Found and D.HasValue then V := D.Value;
 end;
 
+{ whether a config's own value of the key Name is an empty array, which clears what the configs it extends define
+  with that key }
+function ClearsConfigKey(Cfg: TValue; const Name: UnicodeString): Boolean;
+var V: TValue;
+begin
+  if not OwnDataValue(Cfg, Name, V) then begin Pending := VUndefined; Exit(False); end;
+  Result := IsObject(V) and (ObjOf(V)^.OKind = okArray) and (ArrayLen(ObjOf(V)) = 0);
+end;
+
 { the configs a config extends ("extends": a path or an array of paths, against its directory), first }
-function DefineExtendedConfigs(Cfg: TValue; const Dir: UnicodeString; Depth: Integer; var Err: UnicodeString): Boolean;
+function DefineExtendedConfigs(Cfg: TValue; const Dir: UnicodeString; Depth: Integer; Cleared: TConfigModuleKeys;
+  var Err: UnicodeString): Boolean;
 var X, E: TValue; I, N: Integer; P: UnicodeString;
 begin
   Result := True;
@@ -3199,7 +3215,7 @@ begin
   begin
     P := StrToUnicode(StrOf(X));
     if (P <> '') and not IsAbsoluteFilePath(P) then P := Dir + '/' + P;
-    Exit(DefineConfigVirtualModulesAt(UnicodeString(ExpandHostFileName(P)), Depth + 1, Err));
+    Exit(DefineConfigVirtualModulesAt(UnicodeString(ExpandHostFileName(P)), Depth + 1, Cleared, Err));
   end;
   if not IsObject(X) or (ObjOf(X)^.OKind <> okArray) then Exit;
   PushRoot(X);
@@ -3211,7 +3227,7 @@ begin
       if not IsString(E) then Continue;
       P := StrToUnicode(StrOf(E));
       if (P <> '') and not IsAbsoluteFilePath(P) then P := Dir + '/' + P;
-      if not DefineConfigVirtualModulesAt(UnicodeString(ExpandHostFileName(P)), Depth + 1, Err) then Exit(False);
+      if not DefineConfigVirtualModulesAt(UnicodeString(ExpandHostFileName(P)), Depth + 1, Cleared, Err) then Exit(False);
     end;
   finally
     PopRoots(1);
@@ -3220,18 +3236,19 @@ end;
 
 function DefineConfigVirtualModules(const ConfigPath: UnicodeString; var Err: UnicodeString): Boolean;
 begin
-  Result := DefineConfigVirtualModulesAt(ConfigPath, 0, Err);
+  Result := DefineConfigVirtualModulesAt(ConfigPath, 0, [], Err);
 end;
 
 function DefineConfigVirtualModulesFromBytes(const ConfigPath: UnicodeString; const Bytes: RawByteString;
   var Err: UnicodeString): Boolean;
 begin
-  Result := DefineConfigVirtualModulesAt(ConfigPath, 0, Err, True, Bytes);
+  Result := DefineConfigVirtualModulesAt(ConfigPath, 0, [], Err, True, Bytes);
 end;
 
-function DefineConfigVirtualModulesAt(const ConfigPath: UnicodeString; Depth: Integer;
+function DefineConfigVirtualModulesAt(const ConfigPath: UnicodeString; Depth: Integer; Cleared: TConfigModuleKeys;
   var Err: UnicodeString; Held: Boolean; const HeldBytes: RawByteString): Boolean;
 var Text, Dir, P, W: UnicodeString; Cfg, M, E, S: TValue; I, N: Integer; SavedScope: string;
+  ClearedBelow: TConfigModuleKeys;
 begin
   Result := False;
   if Depth > 32 then begin Err := 'Circular or too-deeply-nested extends in virtual module config: ' +
@@ -3252,12 +3269,15 @@ begin
   PushRoot(Cfg);
   SavedScope := GuestScopeDir;
   try
-    { what it extends first: its own definitions override them }
-    if not DefineExtendedConfigs(RootAt(TempTop - 1), Dir, Depth, Err) then Exit;
+    { what it extends first: its own definitions override them, and an empty array of its own clears them }
+    ClearedBelow := Cleared;
+    if ClearsConfigKey(RootAt(TempTop - 1), 'modules') then Include(ClearedBelow, cmkModules);
+    if ClearsConfigKey(RootAt(TempTop - 1), 'module') then Include(ClearedBelow, cmkModule);
+    if not DefineExtendedConfigs(RootAt(TempTop - 1), Dir, Depth, ClearedBelow, Err) then Exit;
     { judged against the config that names them }
     GuestScopeDir := CanonicalCapabilityPath(Dir);
     { "modules": a module map, a manifest path, or an array of manifest paths; each key read as the config's own }
-    if OwnDataValue(RootAt(TempTop - 1), 'modules', M) and (M <> VUndefined) then
+    if not (cmkModules in Cleared) and OwnDataValue(RootAt(TempTop - 1), 'modules', M) and (M <> VUndefined) then
     begin
       if IsString(M) then
       begin
@@ -3285,7 +3305,7 @@ begin
     end
     else Pending := VUndefined;
     { "module": one definition string, or an array of them }
-    if OwnDataValue(RootAt(TempTop - 1), 'module', M) and (M <> VUndefined) then
+    if not (cmkModule in Cleared) and OwnDataValue(RootAt(TempTop - 1), 'module', M) and (M <> VUndefined) then
     begin
       if IsString(M) then
       begin

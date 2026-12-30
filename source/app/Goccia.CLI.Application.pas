@@ -274,8 +274,9 @@ type
     procedure AddEngineOptionInputs(const AInputs: TStrings);
     { The modules manifests the root config and each config it extends name
       (their "modules" paths), against the directory of the config that
-      names each: the engines read every one of them, beside the command
-      line's --modules (Goccia.HostAPI's DefineConfigVirtualModules). }
+      names each: the engines read every one of them that no empty list
+      clears, beside the command line's --modules (Goccia.HostAPI's
+      DefineConfigVirtualModules). }
     procedure AddRootConfigManifestInputs(const AInputs: TStrings);
     { each value of AOption as an "option=path" line: a command-line value
       as written, a root config's against the directory of the config that
@@ -1719,12 +1720,27 @@ begin
   Result := False;
 end;
 
+procedure AddConfigEntryInputs(const AInputs: TStrings;
+  const AOption: TOptionBase; const AEntries: TConfigEntryArray);
+var
+  I: Integer;
+  Path: string;
+begin
+  for I := 0 to High(AEntries) do
+  begin
+    if IsAbsoluteFilePath(AEntries[I].Value) then
+      Path := ExpandHostFileName(AEntries[I].Value)
+    else
+      Path := ExpandHostFileName(IncludeTrailingPathDelimiter(
+        ExtractFileDir(AEntries[I].SourcePath)) + AEntries[I].Value);
+    AInputs.Add(AOption.LongName + '=' + Path);
+  end;
+end;
+
 procedure TGocciaCLIApplication.AddOptionInputs(const AInputs: TStrings;
   const AOption: TOptionBase);
 var
-  Entries: TConfigEntryArray;
   I: Integer;
-  Path: string;
 begin
   if not AOption.Present then
     Exit;
@@ -1738,16 +1754,7 @@ begin
       AInputs.Add(AOption.LongName + '=' + TStringOption(AOption).Value);
     Exit;
   end;
-  Entries := ConfigNamedEntries(AOption);
-  for I := 0 to High(Entries) do
-  begin
-    if IsAbsoluteFilePath(Entries[I].Value) then
-      Path := ExpandHostFileName(Entries[I].Value)
-    else
-      Path := ExpandHostFileName(IncludeTrailingPathDelimiter(
-        ExtractFileDir(Entries[I].SourcePath)) + Entries[I].Value);
-    AInputs.Add(AOption.LongName + '=' + Path);
-  end;
+  AddConfigEntryInputs(AInputs, AOption, ConfigNamedEntries(AOption));
 end;
 
 procedure TGocciaCLIApplication.AddEngineOptionInputs(const AInputs: TStrings);
@@ -1763,22 +1770,10 @@ end;
 
 procedure TGocciaCLIApplication.AddRootConfigManifestInputs(
   const AInputs: TStrings);
-var
-  I: Integer;
-  Path: string;
 begin
-  for I := 0 to High(FRootConfigEntries) do
-    if (FRootConfigEntries[I].Key = FEngineOptions.ModuleManifests.LongName) and
-       (FRootConfigEntries[I].Kind = cvkString) and
-       (FRootConfigEntries[I].Value <> '') then
-    begin
-      if IsAbsoluteFilePath(FRootConfigEntries[I].Value) then
-        Path := ExpandHostFileName(FRootConfigEntries[I].Value)
-      else
-        Path := ExpandHostFileName(IncludeTrailingPathDelimiter(ExtractFileDir(
-          FRootConfigEntries[I].SourcePath)) + FRootConfigEntries[I].Value);
-      AInputs.Add(FEngineOptions.ModuleManifests.LongName + '=' + Path);
-    end;
+  AddConfigEntryInputs(AInputs, FEngineOptions.ModuleManifests,
+    EffectiveConfigEntries(FRootConfigEntries,
+      FEngineOptions.ModuleManifests));
 end;
 
 procedure TGocciaCLIApplication.RefuseRereadPipeInputs(const APaths: TStrings);

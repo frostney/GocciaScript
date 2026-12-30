@@ -5,7 +5,8 @@ program HostDataParseTest;
   that counts its reads, deleted JSON, or gave Object.prototype a type, extends, modules or module changes nothing
   InjectDataGlobals, InjectInlineGlobal, a JSON module manifest, an inline virtual module's JSON descriptor or a JSON
   config gives the next run, and runs none of the script's code; a descriptor whose type is no string is refused
-  without converting it. Prints "Host data parse: passed". }
+  without converting it. A config's empty modules or module array clears what the configs it extends define with that
+  key, also in one that extends several. Prints "Host data parse: passed". }
 
 {$mode delphiunicode}{$H+}
 
@@ -144,6 +145,55 @@ begin
   end;
 end;
 
+{ the modules (from-one, from-two, inline-one, inline-two) a config defines, joined by spaces }
+function ModulesOfConfig(const Text: UnicodeString): UnicodeString;
+var
+  E: TGocciaEngine;
+  R: TGocciaRunResult;
+  Err: UnicodeString;
+begin
+  WriteTextFile(Dir + '/extending.json', Text);
+  E := NewEngine;
+  try
+    E.ResultForm := grfString;
+    Check(E.DefineConfigVirtualModules(UnicodeString(Dir) + '/extending.json', Err), Text + ': ' + Err);
+    R := E.Run(UnicodeString(Dir) + '/found.js',
+      'globalThis.found = []; for (const name of ["from-one", "from-two", "inline-one", "inline-two"]) { ' +
+      '  try { await import(name); found.push(name); } catch {} }');
+    Check(R.Ok, Text + ': ' + R.ErrorMessage);
+    E.SourceKind := gskScript;
+    R := E.Run(UnicodeString(Dir) + '/names.js', 'found.join(" ");');
+    Check(R.Ok, Text + ': ' + R.ErrorMessage);
+    Result := R.ResultText;
+  finally
+    E.Free;
+  end;
+end;
+
+{ one config that extends two: an empty array clears both of them, and one in the first clears nothing of the second }
+procedure EmptyArrayClearsExtendedConfigs;
+
+  procedure CheckModules(const Text, Expected: UnicodeString);
+  var
+    Found: UnicodeString;
+  begin
+    Found := ModulesOfConfig(Text);
+    Check(Found = Expected, Text + ': found "' + Found + '", expected "' + Expected + '"');
+  end;
+
+begin
+  WriteTextFile(Dir + '/one.json', '{"modules": {"from-one": {"content": "export default 1;"}}, ' +
+    '"module": "inline-one=export default 1;"}');
+  WriteTextFile(Dir + '/two.json', '{"modules": {"from-two": {"content": "export default 1;"}}, ' +
+    '"module": ["inline-two=export default 1;"]}');
+  WriteTextFile(Dir + '/clearing-one.json', '{"extends": "./one.json", "modules": [], "module": []}');
+  CheckModules('{"extends": ["./one.json", "./two.json"]}', 'from-one from-two inline-one inline-two');
+  CheckModules('{"extends": ["./one.json", "./two.json"], "modules": []}', 'inline-one inline-two');
+  CheckModules('{"extends": ["./one.json", "./two.json"], "module": []}', 'from-one from-two');
+  CheckModules('{"extends": ["./clearing-one.json", "./two.json"]}', 'from-two inline-two');
+  CheckModules('{"extends": ["./two.json", "./clearing-one.json"], "modules": {}}', 'from-two inline-two');
+end;
+
 begin
   Dir := CreateUniqueTempDir('goccia-host-data-parse-');
   try
@@ -169,6 +219,7 @@ begin
         'Object.prototype.modules = { "from-script": { content: "export default 1;" } }; ' +
         'Object.prototype.module = "from-script-module=export default 2;";');
       TypeIsNotConverted;
+      EmptyArrayClearsExtendedConfigs;
       WriteLn('Host data parse: passed');
     except
       on Ex: Exception do
