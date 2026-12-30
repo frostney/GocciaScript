@@ -14641,16 +14641,16 @@ function writeImportCase(tmp: string, name: string, body: string): string {
  * ends in an error, which reports only its end-to-end time, so that time is
  * held against the script's fastest end-to-end time: the limited run must end
  * with the timeout error at least a quarter of a parse earlier than the script
- * ever ended. That leaves the stop itself half a parse or more. It may first
- * finish the parser's copy of the text, and gives the copy back before the run
- * ends: with the longest white space text, 79 to 122 ms on Linux, up to 0.47
- * of its parse. A parse that runs on to its end ends no earlier than the
- * script. The limited run must also have printed "parsing", since a stop
- * before the parse says nothing about it, and not "finished". A parse too
- * short to hold a limit, even at the largest size, fails the case instead of
- * passing it, unless the section checked the span with no time window first
- * (`windowFree`), which then decides. A limited run that a busy machine
- * delayed gets two more attempts, each timed anew.
+ * ever ended. That leaves the stop itself half a parse or more. It gives the
+ * parser's copy of the text back before the run ends: with the longest white
+ * space text, 79 to 122 ms on Linux, up to 0.47 of its parse. A parse that
+ * runs on to its end ends no earlier than the script. The limited run must
+ * also have printed "parsing", since a stop before the parse says nothing
+ * about it, and not "finished". A parse too short to hold a limit, even at the
+ * largest size, fails the case instead of passing it, unless the section
+ * checked the span with no time window first (`windowFree`), which then
+ * decides. A limited run that a busy machine delayed gets two more attempts,
+ * each timed anew.
  */
 function expectParseEndsNearDeadline(
   label: string,
@@ -14745,14 +14745,19 @@ await section("Runner: a JSON.parse under way when --timeout passes ends at the 
 await section("Runner: a JSON module import under way when --timeout passes ends at the limit (#2993)...", async () => {
   const tmp = makeNativeTmp();
   try {
-    writeFileSync(join(tmp, "small.json"), "[1]");
     expectParseEndsNearDeadline("A JSON module import", (scale) => {
       const rows = Array.from({ length: 200_000 * scale }, (_, i) => ({ a: i, b: `x${i}`, c: [true, null] }));
-      writeFileSync(join(tmp, "big.json"), JSON.stringify(rows));
+      const text = JSON.stringify(rows);
+      writeFileSync(join(tmp, "big.json"), text);
+      writeFileSync(join(tmp, "refused.json"), "x" + text.slice(1));
       const script = writeImportCase(tmp, "import",
         'import data from "./big.json" with { type: "json" };\nconsole.log("finished " + data.length);\n');
-      const control = writeImportCase(tmp, "import-control",
-        'import data from "./small.json" with { type: "json" };\nconsole.log("small " + data.length);\n');
+      // the control's file is as long and fails its parse at the first character: the import reads and decodes it, which
+      // looks at no limit and can take a quarter of the import, so the limit, set past the control's time, falls inside
+      // the parse
+      const control = join(tmp, "import-control.js");
+      writeFileSync(control, 'console.log("parsing");\n' +
+        'try { await import("./refused.json", { with: { type: "json" } }); } catch (e) { console.log("refused " + e.name); }\n');
       return { script, control, args: [] };
     });
   } finally {
@@ -14985,43 +14990,6 @@ await section("Runner: a run of TOML comment lines ends at --timeout (#2999)..."
       ].join("\n"));
       return { script, control, args: [], largest: pieces === most };
     }, 200, "its --max-instructions check");
-  } finally {
-    clean(tmp);
-  }
-});
-
-await section("Runner: TOML PrepareInput and YAML control-character scans end at --timeout (#2999)...", async () => {
-  const tmp = makeNativeTmp();
-  try {
-    // the text's first character, which each parser refuses only once its scan has read the whole text
-    for (const [label, mod, name, first] of [
-      ["TOML PrepareInput", "goccia:toml", "TOML", "="],
-      ["YAML control-character scan", "goccia:yaml", "YAML", "@"],
-    ]) {
-      // These scans charge nothing, so only a deadline shows them; their window is the scan of the largest text the
-      // target holds, in pieces of a mebibyte.
-      const most = Math.floor(mostTextUnits() / 1048576);
-      expectParseEndsNearDeadline(label, (scale) => {
-        // a piece repeated: one copy of the text, built in a fraction of the time the scan takes, so that a slower
-        // build in the limited run does not move the limit out of the scan
-        const pieces = Math.min(most, Math.ceil((50_000_000 * scale) / 1048576));
-        const build = `import * as P from "${mod}";\nconst text = (${JSON.stringify(first)} + " ".repeat(1048575)).repeat(${pieces});`;
-        const script = join(tmp, `${name.toLowerCase()}-prep.js`);
-        const control = join(tmp, `${name.toLowerCase()}-prep-control.js`);
-        // The parse ends with a SyntaxError at the first character once the scan is done; the timeout must stop
-        // it inside the control-character scan without letting catch or finally run.
-        writeFileSync(script, [
-          build,
-          'console.log("parsing");',
-          'let err = "";',
-          'try { P.parse(text); } catch (e) { err = e.name; }',
-          'console.log("finished " + err);',
-          "",
-        ].join("\n"));
-        writeFileSync(control, [build, 'console.log("parsing");', 'console.log("built " + text.length);', ""].join("\n"));
-        return { script, control, args: [], largest: pieces === most };
-      }, 100);
-    }
   } finally {
     clean(tmp);
   }

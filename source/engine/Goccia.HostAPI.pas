@@ -4408,7 +4408,8 @@ end;
 function Host_DataParse(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Tree: TGocciaDataTree; YAML: TGocciaYAMLParser; TOML: TGocciaTOMLParser; Text, Json: UnicodeString;
 begin
-  Text := ArgStr(Args, Argc, 2);
+  Text := '';
+  if (Argc >= 2) and IsString(Args[2]) and not StrToUnicodeChecked(StrOf(Args[2]), Text) then Exit(False);
   Tree := nil;
   try
     try

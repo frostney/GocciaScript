@@ -667,6 +667,9 @@ function PollDeadlineLimits: Boolean; noinline;
 { copies N UTF-16 code units from a non-heap buffer into a new heap string, checking MAX_STRING_LENGTH,
   ReserveHeap and the run's deadline/abort limits on long strings without charging instruction units }
 function StrFromWideCharsChecked(P: PWideChar; N: Integer; var Res: TValue): Boolean;
+{ StrToUnicode, which looks at the same limits between the pieces of a long string's copy. False with the abort
+  pending, and Text is empty }
+function StrToUnicodeChecked(S: PStr; var Text: UnicodeString): Boolean;
 { makes S's hash ahead of StrHash, looking at the run's deadline and a host's abort inside a long string. False with
   the abort pending }
 function StrHashChecked(S: PStr): Boolean; inline;
@@ -2337,9 +2340,11 @@ begin
   if Result then Key := NewKeyAtomOf(Atom, Flags);
 end;
 
-function StrFromWideCharsChecked(P: PWideChar; N: Integer; var Res: TValue): Boolean;
 const
+  { the code units of a long string copied between two looks at the limits }
   COPY_CHUNK_UNITS = 65536;
+
+function StrFromWideCharsChecked(P: PWideChar; N: Integer; var Res: TValue): Boolean;
 var R: PStr; Done, Run: Integer;
 begin
   if N <= 0 then begin Res := MkPtr(AtomOf('')); Exit(True); end;
@@ -2363,6 +2368,32 @@ begin
     if (Done < N) and not PollDeadlineLimits then Exit(False);
   end;
   Res := MkPtr(R);
+  Result := True;
+end;
+
+function StrToUnicodeChecked(S: PStr; var Text: UnicodeString): Boolean;
+var Done, N, Run: Integer;
+begin
+  N := S^.Len;
+  if N <= COPY_CHUNK_UNITS then
+  begin
+    Text := StrToUnicode(S);
+    Exit(True);
+  end;
+  SetLength(Text, N);
+  Done := 0;
+  while Done < N do
+  begin
+    Run := N - Done;
+    if Run > COPY_CHUNK_UNITS then Run := COPY_CHUNK_UNITS;
+    Move(StrChars(S)[Done], Text[Done + 1], Run * SizeOf(WideChar));
+    Inc(Done, Run);
+    if (Done < N) and not PollDeadlineLimits then
+    begin
+      Text := '';
+      Exit(False);
+    end;
+  end;
   Result := True;
 end;
 

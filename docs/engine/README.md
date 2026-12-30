@@ -267,7 +267,8 @@ that tokens that make no event, such as document markers, stop too; the walks ov
 merge copies, every 1,024, and the walks that build a YAML key's canonical text, at each container and every 1,024
 items or 4,096 code units of a string; the parts of a dotted TOML key, every 1,024 parts and every 4,096 code units of
 them; and the conversion of the parsed tree into the JSON text the engine builds its values from (`DataTreeToJSON`),
-every 1,024 nodes and every 4,096 code units of a string.
+every 1,024 nodes and every 4,096 code units of a string. Each parse first copies its text in pieces of 65,536 code
+units with such a look between them, as `JSON.parse` does.
 So an import of a 20 MB file that holds one YAML scalar stops
 within about 15 ms of a deadline that passes while it reads, on an arm64 Mac; it used to read the whole scalar first,
 more than a second past the deadline. A plain scalar is then compared with `null`, `true` and `false` only when it is
@@ -276,9 +277,8 @@ as long as the word.
 What still runs without a look at the limits is outside the parsers' loops. A garbage collection does not stop for a
 deadline: one on a heap of millions of parsed values takes tens of milliseconds (about 55 ms for the 2,000,000 objects
 of a JSON array of 48 million characters on an arm64 Mac). Freeing what a stopped parse built takes 7 to 11 ms for
-20,000 TOML tables. A YAML or TOML parse copies its whole text out of the engine's string before it reads, about 25 ms
-for 160 million code units, and copies the JSON text it builds once more at the end. An import reads and decodes its
-file before that.
+20,000 TOML tables, and giving back the copy of a text of 100 million code units about 6 ms on Linux x86-64. An import
+reads and decodes its file before its parse starts.
 
 Strings that `join`, `JSON.stringify`, `padStart`, `padEnd`, `repeat` and a concatenation (`+`, `+=`, `concat`,
 template literals) build stop at V8's length bound, 536,870,888 code units, with `RangeError: Invalid string length`,
