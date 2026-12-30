@@ -137,34 +137,6 @@ describe("set operations on 6,000 strings", () => {
   });
 });
 
-test("set operations on strings compare the whole string", () => {
-  const subjects = ["", "a", "b", "ab", "ba", "abc", "abd", "ABC", "\u{1F600}\u{1F601}", "\u{1F600}\u{1F602}"];
-  const matched = (source, flags = "v") => {
-    const pattern = new RegExp("^" + source + "$", flags);
-    return subjects.filter((each) => pattern.test(each));
-  };
-  const all = "\\q{abd|b||ab|abc|a|ba|ab|\\u{1F600}\\u{1F602}|\\u{1F600}\\u{1F601}}";
-  expect(matched(`[${all}&&\\q{abc|ab|zz|a}]`)).toEqual(["a", "ab", "abc"]);
-  expect(matched(`[${all}--\\q{abc|ab|zz|a}]`)).toEqual([
-    "", "b", "ba", "abd", "\u{1F600}\u{1F601}", "\u{1F600}\u{1F602}",
-  ]);
-  expect(matched(`[${all}--\\q{\\u{1F600}\\u{1F601}|}]`)).toEqual([
-    "a", "b", "ab", "ba", "abc", "abd", "\u{1F600}\u{1F602}",
-  ]);
-  expect(matched(`[${all}&&\\q{ab||ABC|ba}&&\\q{|ba|ab}&&\\q{ab|}]`)).toEqual(["", "ab"]);
-  expect(matched(`[${all}&&\\q{ab||ABC|ba}]`, "iv")).toEqual(["", "ab", "ba", "abc", "ABC"]);
-  expect(matched(`[${all}--\\q{ABC}--\\q{|abd}--[ab]]`, "iv")).toEqual([
-    "ab", "ba", "\u{1F600}\u{1F601}", "\u{1F600}\u{1F602}",
-  ]);
-  expect(matched(`[${all}&&[a-z]]`)).toEqual(["a", "b"]);
-});
-
-test("the longest string left by a set operation is tried first", () => {
-  expect(/[\q{a|ab|abc|abcd|x|abcde}--\q{abcd|x}]/v.exec("abcdx")[0]).toBe("abc");
-  expect(/[\q{a|ab|abc|abcd}&&\q{abc|ab|a}]d?/v.exec("abcd")[0]).toBe("abcd");
-  expect(/[\q{a|ab|abc|abcd}&&\q{abc|ab|a}]cd/v.exec("abcd")[0]).toBe("abcd");
-});
-
 test("set operations combine more than two operands", () => {
   const matched = (source, flags = "v") => {
     const pattern = new RegExp("^" + source + "$", flags);

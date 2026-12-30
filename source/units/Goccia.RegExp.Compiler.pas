@@ -181,8 +181,8 @@ type
     FCodeLen: Integer;
     FCheckWorkspace: TRegExpWorkspaceCheck;
     FStep: TRegExpCompileStep;
-    { the characters, instructions and ranges left before the next call of
-      FStep }
+    { the characters, instructions, ranges and strings left before the next
+      call of FStep }
     FStepCountdown: Integer;
     FTableBytes: Int64;
     FCharClasses: TRegExpCharClassArray;
@@ -279,6 +279,7 @@ type
     procedure ParseStringDisjunction(var AContents: TRegExpClassContents;
       out AMayContainStrings: Boolean);
     procedure InitClassContents(var AContents: TRegExpClassContents);
+    procedure FreeClassStrings(var AContents: TRegExpClassContents);
     procedure ClearClassContents(var AContents: TRegExpClassContents);
     procedure EnsureClassStringCapacity(var AContents: TRegExpClassContents);
     procedure AddClassString(var AContents: TRegExpClassContents;
@@ -357,6 +358,7 @@ type
 const
   LAST_CODE_POINT = $10FFFF;
   MIN_RANGE_CAPACITY = 16;
+  MIN_STRING_CAPACITY = 16;
 
 function IsRegExpHexString(const AValue: string): Boolean;
 var
@@ -1401,12 +1403,19 @@ begin
   AContents := Default(TRegExpClassContents);
 end;
 
+procedure TRegExpCompiler.FreeClassStrings(var AContents: TRegExpClassContents);
+begin
+  Dec(FTableBytes, Int64(Length(AContents.Strings)) * SizeOf(TRegExpStringSequence) +
+    AContents.CodePointBytes);
+  AContents.Strings := nil;
+  AContents.StringCount := 0;
+  AContents.CodePointBytes := 0;
+end;
+
 procedure TRegExpCompiler.ClearClassContents(var AContents: TRegExpClassContents);
 begin
   FreeRanges(AContents.Ranges);
-  Dec(FTableBytes, Int64(Length(AContents.Strings)) * SizeOf(TRegExpStringSequence) +
-    AContents.CodePointBytes);
-  AContents := Default(TRegExpClassContents);
+  FreeClassStrings(AContents);
 end;
 
 procedure TRegExpCompiler.EnsureClassStringCapacity(var AContents: TRegExpClassContents);
@@ -1414,7 +1423,7 @@ var
   Capacity: Integer;
 begin
   if AContents.StringCount < Length(AContents.Strings) then Exit;
-  Capacity := Max(16, AContents.StringCount * 2);
+  Capacity := Max(MIN_STRING_CAPACITY, AContents.StringCount * 2);
   CheckTableResize(Length(AContents.Strings), Capacity, SizeOf(TRegExpStringSequence));
   SetLength(AContents.Strings, Capacity);
 end;
@@ -1478,8 +1487,8 @@ begin
 end;
 
 // Orders the strings shortest first, so that reading them backwards tries the
-// longest first. Strings of the same length keep their order, or with
-// AByCodePoints are in CompareClassStrings's.
+// longest first. Strings of the same length keep their order, or are sorted by
+// their code points with AByCodePoints.
 procedure TRegExpCompiler.SortClassStrings(
   var AContents: TRegExpClassContents; const AByCodePoints: Boolean);
 var
@@ -1544,9 +1553,10 @@ begin
 end;
 
 // Keeps the strings of ADest that ARight has too, or without AKeepMatched
-// those it does not have, each once. It sorts both and goes over them
-// together. The order this leaves makes no difference to a match: strings of
-// one length are never two ways to match at one place.
+// those it does not have. It sorts both and goes over them together, which
+// also finds and drops a string that ADest has twice. The order this leaves
+// makes no difference to a match: two strings of one length never match at
+// the same place.
 procedure TRegExpCompiler.FilterClassStrings(var ADest,
   ARight: TRegExpClassContents; const AKeepMatched: Boolean);
 var
@@ -2237,8 +2247,10 @@ begin
     // and those outside each further operand of an intersection or in one of a
     // subtraction. Taken together at the end, so a long chain of operators
     // does not go over the first operand once for each. The strings that a
-    // subtraction takes away are collected with them. An intersection leaves
-    // no more strings than its last operand has, so it takes each at once.
+    // subtraction takes away are collected with them, but only up to the
+    // number of strings that are left, so they take no more memory than the
+    // operands do. An intersection leaves no more strings than its last operand
+    // has, so it takes each at once.
     InitClassContents(Outside);
     try
       while (Peek = SetOperator) and (PeekAt(1) = SetOperator) do
@@ -2261,7 +2273,14 @@ begin
             MoveRanges(Outside.Ranges, Operand.Ranges);
           end
           else
+          begin
             MergeClassContents(Outside, Operand);
+            if Outside.StringCount > AContents.StringCount then
+            begin
+              FilterClassStrings(AContents, Outside, False);
+              FreeClassStrings(Outside);
+            end;
+          end;
         finally
           ClearClassContents(Operand);
         end;

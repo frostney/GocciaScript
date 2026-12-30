@@ -23,6 +23,7 @@ type
     procedure TestRepeatedMembersTakeNoMemory;
     procedure TestRangesAreSortedAndMerged;
     procedure TestStringSetOperationsCountTheirSteps;
+    procedure TestLongStringSubtractionTakesNoMoreMemory;
     procedure TestWorkspaceLimitCountsBackwardTerms;
     procedure TestQuantifierLimitIsItsOwnKind;
   public
@@ -113,6 +114,8 @@ begin
     TestRangesAreSortedAndMerged);
   Test('a set operation on strings counts its steps, and few',
     TestStringSetOperationsCountTheirSteps);
+  Test('a long chain of string subtractions holds one operand at a time',
+    TestLongStringSubtractionTakesNoMoreMemory);
   Test('the workspace limit includes copied lookbehind terms',
     TestWorkspaceLimitCountsBackwardTerms);
   Test('a repetition count past the limit is its own kind, whatever the pattern says',
@@ -219,6 +222,23 @@ procedure TRegExpCompilerTests.TestStringSetOperationsCountTheirSteps;
 begin
   ExpectSteps('--');
   ExpectSteps('&&');
+end;
+
+procedure TRegExpCompilerTests.TestLongStringSubtractionTakesNoMoreMemory;
+
+  function ChainOf(const ACount: Integer): string;
+  var
+    I: Integer;
+  begin
+    Result := '[\q{ab|cd}';
+    for I := 1 to ACount do
+      Result := Result + '--\p{RGI_Emoji}';
+    Result := Result + ']';
+  end;
+
+begin
+  Expect<Boolean>(WorkspaceOf(ChainOf(200), 'v') <=
+    2 * WorkspaceOf(ChainOf(2), 'v')).ToBe(True);
 end;
 
 procedure TRegExpCompilerTests.TestRangesAreSortedAndMerged;

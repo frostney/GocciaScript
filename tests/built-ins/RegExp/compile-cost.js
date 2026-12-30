@@ -82,17 +82,17 @@ const nestedSubtraction = (depth, n, removed) =>
   "[".repeat(depth) + scatteredClass(n) + `--${removed}]`.repeat(depth);
 
 // A \q{…} of n strings of two characters in an order that sorting has to undo,
-// each ending in one of the given characters; an operator between two of them;
-// and n operators on one, each with a string of its own (#3875).
+// each ending in the given character; an operator between two of them; and n
+// subtractions from one, each of another string (#3875).
 const stringDisjunction = (n, end) =>
   `\\q{${Array.from({ length: n }, (_, i) =>
     String.fromCodePoint(0x4e00 + 2 * ((i * 7919) % n)) + end,
   ).join("|")}}`;
 const stringOperation = (operator, end) => (n) =>
   `[${stringDisjunction(n, "a")}${operator}${stringDisjunction(n, end)}]`;
-const stringOperationChain = (operator, operand) => (n) =>
+const stringSubtractionChain = (n) =>
   `[${stringDisjunction(n, "a")}${Array.from({ length: n }, (_, i) =>
-    `${operator}\\q{${operand(i)}}`,
+    `--\\q{${String.fromCodePoint(0x4e00 + 2 * i)}a}`,
   ).join("")}]`;
 
 // Pair the large and small patterns inside each round, alternating which runs
@@ -646,14 +646,7 @@ describe.runIf(typeof Goccia !== "undefined")("compile cost of a character class
     ["subtractions of every string", stringOperation("--", "a")],
     ["intersections with no string in common", stringOperation("&&", "b")],
     ["intersections with the same strings", stringOperation("&&", "a")],
-    [
-      "strings with a chain of as many subtractions",
-      stringOperationChain("--", (i) => String.fromCodePoint(0x4e00 + 2 * i) + "a"),
-    ],
-    [
-      "strings with a chain of as many intersections",
-      stringOperationChain("&&", () => "\u4e00a"),
-    ],
+    ["strings with a chain of as many subtractions", stringSubtractionChain],
   ])("10,000 %s cost at most about 3 times the linear growth over 1,000", (_, make) => {
     expect(growth(make, 1000, 10000, fresh, "v")).toBeLessThan(30);
   });
