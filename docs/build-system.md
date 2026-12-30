@@ -386,6 +386,10 @@ Config keys mirror CLI option names (e.g. `--source-type` -> `"source-type"`, `-
 }
 ```
 
+- **A single value** is the nearest config's, `false`, `0` and `""` included, in every mode and through any number of `extends` levels. `"coverage": false` also holds against a `coverage-format` or `coverage-output` that the same config or one it extends sets, either of which turns coverage on by itself.
+- **A list** such as `alias`, `global` or `globals` has the values of every config. Those of the base come first, so the child's win where both define the same name. `GocciaBenchmarkRunner`'s `format` is a list too, and a config's `output` is the file of the last format that this config or one it extends names. Lists inside `permissions` and `sandbox` work the other way: the child's replaces the base's ([Permissions](permissions.md#config-files)).
+- **An empty array** for `alias`, `global`, `globals` or `format` clears the values of the configs it extends.
+
 This is useful for test subdirectories that need specific flags. For example, `tests/language/asi/goccia.json` can enable ASI for all tests in that folder:
 
 ```json
