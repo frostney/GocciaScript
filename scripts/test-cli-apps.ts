@@ -28684,7 +28684,7 @@ await section("Runner and Bundler: RegExp literals past 65,536 constants, high-r
     }
 
     // 3. #3120: captures past 65,536. The script's hot captures exactly `total` bindings: those keep reads, then its
-    // own four, which so have the last indices. Interpreted, compiled by the baseline JIT and by the optimizing tier
+    // own six, which so have the last indices (GOCCIA_DUMP shows them). Interpreted, compiled by the baseline JIT and by the optimizing tier
     // (both only on Linux x86-64; GOCCIA_JITMAP shows the compiles), from source and from a .gbc file. The module's hot
     // captures its imports' caches as well; from a file its import reads are checked at run time, which keeps the
     // optimizing tier out
@@ -28724,13 +28724,13 @@ await section("Runner and Bundler: RegExp literals past 65,536 constants, high-r
       writeFileSync(join(tmp, "captures-lib.mjs"),
         "export const step = 1;\nexport let seen = 0;\nexport const note = () => { seen = seen + 1; };\n");
       const flags = ["--compat-while-loops"];
-      const tiers = [["interpreter", { GOCCIA_JIT: "0" }]] as [string, Record<string, string>][];
+      const tiers = [["interpreter", { GOCCIA_JIT: "0", GOCCIA_DUMP: "hot" }]] as [string, Record<string, string>][];
       if (jitHere) {
         tiers.push(["base", { GOCCIA_JIT: "1", GOCCIA_JIT_HOT: "1", GOCCIA_OPT: "0", GOCCIA_JITMAP: "1" }]);
         tiers.push(["opt", { GOCCIA_JIT: "1", GOCCIA_JITMAP: "1" }]);
       }
       for (const total of [65536, 65537, 66000]) {
-        const kept = total - 4;
+        const kept = total - 6;
         for (const isModule of [false, true]) {
           const name = `captures-${total}.${isModule ? "mjs" : "js"}`;
           const src = makeCaptureSrc(kept, isModule);
@@ -28741,6 +28741,10 @@ await section("Runner and Bundler: RegExp literals past 65,536 constants, high-r
           for (const [label, res] of results) {
             if (res.exitCode !== 0 || res.output !== want) {
               throw new Error(`${name}, ${label}: expected ${want}, got exit ${res.exitCode}: ${res.output}\n${res.stderr.slice(0, 2000)}`);
+            }
+            if (label === "interpreter" && !isModule) {
+              const indices = [...res.stderr.matchAll(/ op[GS]etUpv +A=\d+ K=(\d+)$/gm)].map((m) => Number(m[1]));
+              if (Math.max(...indices) !== total - 1) throw new Error(`${name}: hot captures ${Math.max(...indices) + 1} bindings, expected ${total}`);
             }
             if (label !== "interpreter" && !compiled(label, res.stderr)) {
               throw new Error(`${name}: no ${label} compile of hot\n${res.stderr.slice(0, 2000)}`);
