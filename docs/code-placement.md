@@ -94,6 +94,17 @@ request, or one of the pull request's is as fast as `main`, placement can explai
 the row. Few places are slow, so finding no slow one of `main` does not rule
 placement out.
 
+A row can stay slower in all five layouts although the change adds no work.
+With [#3739](https://github.com/frostney/GocciaScript/pull/3739),
+`spread attributes` was 1 to 7% slower on one version of `main` and 2 to 6%
+faster on another, on the same four runners and with the same work within 0.5%.
+To see whether the change is the cause, count the instructions both builds
+execute, for example with `valgrind --tool=cachegrind`, then measure the same
+change on two versions of `main`: a slowdown the change causes shows on both.
+The likely explanation, which was not measured, is that the seeds pad both
+builds at the same procedures, so an offset between the two can stay the same in
+every layout.
+
 ## Stack places
 
 A benchmark file runs on a thread of its own. glibc puts the thread's variables

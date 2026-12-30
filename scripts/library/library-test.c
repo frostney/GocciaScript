@@ -32,6 +32,16 @@
 #include <malloc.h>
 #include <sys/mman.h>
 #endif
+#if defined(__linux__) && defined(__x86_64__)
+#define HAS_JIT 1 /* where the engine compiles (docs/build-system.md, Shared Library) */
+#include <asm/prctl.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#endif
 
 #include "../../source/library/goccia.h"
 
@@ -202,15 +212,11 @@ static struct source_name new_name(void) {
   return name;
 }
 
-/* runs the source and everything it leaves to do */
-static struct outcome run(goccia_engine engine, const char *source, size_t length) {
-  struct outcome o = {GOCCIA_OK, NULL, 0};
-  goccia_error *error = NULL;
-  goccia_value value;
+/* takes what goccia_run gave, and runs everything that the source left to do */
+static struct outcome finish(goccia_engine engine, goccia_status status, goccia_value value, goccia_error *error) {
+  struct outcome o = {status, NULL, 0};
   goccia_pending left = GOCCIA_PENDING_NONE;
   char *text;
-  struct source_name name = new_name();
-  o.status = lib.goccia_run(engine, name.text, GOCCIA_NUL_TERMINATED, source, length, GOCCIA_SOURCE_AUTOMATIC, &value, &error);
   while (!o.status) {
     o.status = lib.goccia_pending_state(engine, &left, NULL, &error);
     if (o.status || left != GOCCIA_PENDING_WORK) break;
@@ -224,6 +230,16 @@ static struct outcome run(goccia_engine engine, const char *source, size_t lengt
   memcpy(o.text, text, o.length + 1);
   lib.goccia_free(text);
   return o;
+}
+
+/* runs the source and everything it leaves to do */
+static struct outcome run(goccia_engine engine, const char *source, size_t length) {
+  goccia_error *error = NULL;
+  goccia_value value;
+  struct source_name name = new_name();
+  goccia_status status = lib.goccia_run(engine, name.text, GOCCIA_NUL_TERMINATED, source, length,
+                                        GOCCIA_SOURCE_AUTOMATIC, &value, &error);
+  return finish(engine, status, value, error);
 }
 
 /* an outcome, whose text can hold a NUL, against the expected one; `where` says more about a failure */
@@ -2185,7 +2201,7 @@ static void *let_go(void *part) {
 }
 
 /* a thread that only lets go, wakes and stops takes no memory for the library: not the place of its thread variables,
-   82 KiB on Linux x64, which most systems make when a thread uses the first one, and no heap of its own */
+   84 KiB on Linux x64, which most systems make when a thread uses the first one, and no heap of its own */
 static void *let_go_once(void *unused) {
   long long before = taken(), after;
   (void)unused;
@@ -2307,6 +2323,340 @@ static void floating_point_settings(void) {
   start(&thread, arithmetic_on_a_thread, &thread);
   THREADS(pthread_join(thread, NULL));
 }
+
+/* what both tiers compile, with a result that S decides: a class with a getter, a generator, a closure called in a hot
+   loop and a typed array */
+#define HOT_SCRIPT                                                                                        \
+  "{ const S = %d; class Point { constructor(x) { this.x = x; } get far() { return this.x + S; } }\n"     \
+  "const { count } = { *count(n) { for (let i = 0; i < n; i++) yield i * S; } };\n"                           \
+  "const add = (a, b) => a + b; const floats = new Float64Array(32);\n"                                   \
+  "const loop = (n) => { let s = 0; for (let i = 0; i < n; i++) s = add(s, i %% 7); return s; };\n"       \
+  "let far = 0, steps = 0, sums = 0;\n"                                                                   \
+  "for (let i = 0; i < 300; i++) far += new Point(i).far;\n"                                              \
+  "for (let k = 0; k < 40; k++) for (const v of count(10)) steps += v;\n"                                 \
+  "for (let k = 0; k < %d; k++) sums += loop(700);\n"                                                     \
+  "for (let k = 0; k < 40; k++) for (let i = 0; i < 32; i++) floats[i] += i * 0.5 + S;\n"                 \
+  "[S, far, steps, sums, floats[31]].join() }"
+
+static void run_hot(goccia_engine engine, int s, int rounds) {
+  char source[1024], text[128];
+  snprintf(source, sizeof source, HOT_SCRIPT, s, rounds);
+  snprintf(text, sizeof text, "%d,%d,%d,%d,%d", s, 300 * 299 / 2 + 300 * s, 45 * 40 * s, rounds * 2100, 620 + 40 * s);
+  expect(engine, GOCCIA_OK, source, text);
+}
+
+/* engines come and go on every thread while the others run compiled code: none of them takes away another's */
+static void *work_compiled(void *number) {
+  int i, id = (int)(intptr_t)number + 1;
+  for (i = 0; i < 8; i++) {
+    goccia_engine engine = create(), second;
+    if (i == 0) meet(); /* the first compilations are at the same time */
+    run_hot(engine, id * 100 + i, 20 * id);
+    second = create();
+    run_hot(second, id * 1000 + i, 20);
+    destroy(engine);
+    run_hot(second, id * 1000 - i, 40);
+    destroy(second);
+  }
+  return NULL;
+}
+
+#ifdef HAS_JIT
+/* a mapping of compiled code, as /proc/self/maps shows it, or NULL: whatever else is executable belongs to a file */
+static const char *compiled_code(void) {
+  static __thread char line[512];
+  char rights[8], path[256];
+  const char *found = NULL;
+  FILE *file = fopen("/proc/self/maps", "r");
+  if (!file) fail("cannot read /proc/self/maps");
+  while (!found && fgets(line, sizeof line, file)) {
+    path[0] = 0;
+    if (sscanf(line, "%*s %7s %*s %*s %*s %255s", rights, path) >= 1 && rights[2] == 'x' && path[0] == 0) found = line;
+  }
+  fclose(file);
+  return found;
+}
+#endif
+
+/* once every thread has freed its engines, none of their code is left */
+static void no_code_left(const char *after) {
+#ifdef HAS_JIT
+  const char *left = compiled_code();
+  if (left) fail("%s left code: %s", after, left);
+#else
+  (void)after;
+#endif
+}
+
+static void compiled_code_on_several_threads(void) {
+  run_threads(TOGETHER, work_compiled);
+  no_code_left("engines on several threads");
+}
+
+#ifdef HAS_JIT
+static int jit_wanted(void) {
+  const char *off = getenv("GOCCIA_JIT");
+  return !off || strcmp(off, "0") != 0;
+}
+
+static int uses_jit(goccia_engine engine) {
+  int32_t on;
+  WORKS(goccia_uses_jit, engine, &on);
+  return on;
+}
+
+static void *jit_on_a_thread(void *unused) {
+  goccia_engine engine = create();
+  int on = uses_jit(engine);
+  (void)unused;
+  if (on != jit_wanted()) fail("goccia_uses_jit gave %d, not %d", on, jit_wanted());
+  destroy(engine);
+  return NULL;
+}
+
+static void jit_is_on(void) {
+  jit_on_a_thread(NULL);
+  run_threads(TOGETHER, jit_on_a_thread);
+}
+
+/* reserves the free address space within 4 GB of everything the process has mapped, or gives it back. Compiled code
+   has to lie within 2 GB of the thread's variables, wherever those are */
+enum { MOST_BLOCKS = 4096 };
+static struct { void *start; size_t size; } blocks[MOST_BLOCKS];
+static int block_count;
+
+static void block(uintptr_t start, uintptr_t end) {
+  void *place;
+  if (start >= end) return;
+  if (block_count == MOST_BLOCKS) fail("more than %d gaps", MOST_BLOCKS);
+  place = mmap((void *)start, end - start, PROT_NONE,
+               MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+  if (place != (void *)start) fail("cannot reserve %#lx to %#lx", (unsigned long)start, (unsigned long)end);
+  blocks[block_count].start = place;
+  blocks[block_count++].size = end - start;
+}
+
+static void block_places(void) {
+  static uintptr_t used[2 * MOST_BLOCKS + 2];
+  const uintptr_t REACH = (uintptr_t)4 << 30, LOWEST = 1 << 16, HIGHEST = ((uintptr_t)1 << 47) - 4096;
+  char line[512];
+  int count = 0, i;
+  FILE *file = fopen("/proc/self/maps", "r");
+  if (!file) fail("cannot read /proc/self/maps");
+  used[count++] = LOWEST;
+  while (fgets(line, sizeof line, file)) {
+    unsigned long start, end;
+    if (sscanf(line, "%lx-%lx", &start, &end) != 2 || start >= HIGHEST) continue;
+    if (count + 3 > 2 * MOST_BLOCKS) fail("too many mappings");
+    used[count++] = start;
+    used[count++] = end;
+  }
+  fclose(file);
+  used[count++] = HIGHEST;
+  for (i = 0; i < count; i += 2) {
+    uintptr_t start = used[i], end = used[i + 1];
+    if (end <= start) continue;
+    if (end - start > 2 * REACH) {
+      block(start, start + REACH);
+      start = end - REACH;
+    }
+    block(start, end);
+  }
+}
+
+static void unblock_places(void) {
+  while (block_count > 0) {
+    block_count--;
+    if (munmap(blocks[block_count].start, blocks[block_count].size) != 0) fail("munmap");
+  }
+}
+
+static void expect_jit(goccia_engine engine, int wanted, const char *when) {
+  int on = uses_jit(engine);
+  if (on != wanted) fail("%s, goccia_uses_jit gave %d, not %d", when, on, wanted);
+}
+
+/* without a place for compiled code, the engine interprets and says so; the thread's next engine finds one again */
+static void *run_without_a_place(void *unused) {
+  struct rlimit old, none;
+  goccia_engine asked = create(), silent = create(), limited = create(), next;
+  (void)unused;
+  block_places();
+  expect_jit(asked, 0, "with no free place in reach");
+  run_hot(asked, 3, 40);
+  expect_jit(asked, 0, "after a run with no free place in reach");
+  run_hot(silent, 4, 40);
+  unblock_places();
+  if (getrlimit(RLIMIT_AS, &old) != 0) fail("getrlimit");
+  none = old;
+  none.rlim_cur = 4096;
+  if (setrlimit(RLIMIT_AS, &none) != 0) fail("setrlimit");
+  expect_jit(limited, 0, "at the limit of the address space");
+  if (setrlimit(RLIMIT_AS, &old) != 0) fail("setrlimit");
+  run_hot(limited, 5, 40);
+  expect_jit(limited, 0, "after a run that began at the limit of the address space");
+  run_hot(asked, 6, 40);
+  next = create();
+  expect_jit(next, jit_wanted(), "with places in reach again");
+  run_hot(next, 7, 40);
+  destroy(asked);
+  destroy(silent);
+  destroy(limited);
+  destroy(next);
+  return NULL;
+}
+
+/* a thread that has one engine at a time, as a pool's do: what one engine missed, the next one has */
+static void *run_one_after_another(void *unused) {
+  int round;
+  (void)unused;
+  for (round = 0; round < 6; round++) {
+    int wanted = round % 2 == 0 && jit_wanted();
+    goccia_engine engine = create();
+    if (round % 2) block_places();
+    if (round < 4) expect_jit(engine, wanted, "in an engine that has the thread to itself");
+    run_hot(engine, 8 + round, 40);
+    if ((compiled_code() != NULL) != wanted) fail("round %d: compiled code where %d was expected", round, wanted);
+    destroy(engine);
+    if (round % 2) unblock_places();
+  }
+  return NULL;
+}
+
+/* a system that lets no page become executable after it was written: a process of its own, since that is for good */
+static void no_right_to_execute(void) {
+  int status;
+  pid_t child = fork();
+  if (child < 0) fail("fork");
+  if (child == 0) {
+    goccia_engine engine;
+    if (prctl(65 /* PR_SET_MDWE */, 1 /* PR_MDWE_REFUSE_EXEC_GAIN */, 0, 0, 0) != 0) {
+      printf("  this kernel cannot refuse executable pages: not tested\n");
+      _exit(0);
+    }
+    engine = create();
+    expect_jit(engine, 0, "where no page may become executable");
+    run_hot(engine, 9, 40);
+    expect_jit(engine, 0, "after a run where no page may become executable");
+    destroy(engine);
+    engine = create();
+    run_hot(engine, 10, 40); /* nobody asked before this run */
+    expect_jit(engine, 0, "after the first run where no page may become executable");
+    destroy(engine);
+    _exit(0);
+  }
+  if (waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+    fail("the process without executable pages ended with status %#x", status);
+}
+
+static void no_place_for_compiled_code(void) {
+  run_threads(1, run_without_a_place);
+  run_threads(1, run_one_after_another);
+  no_code_left("engines without a place for some of their code");
+  no_right_to_execute();
+}
+
+/* calls a function of the library that has eight arguments with the registers that it has to give back full of known
+   values, and writes what they hold afterwards to `after` */
+int call_with_registers(void *function, const uint64_t arguments[8], uint64_t after[6]);
+__asm__(
+    ".text\n.globl call_with_registers\n.type call_with_registers, @function\ncall_with_registers:\n"
+    "pushq %rbx\npushq %rbp\npushq %r12\npushq %r13\npushq %r14\npushq %r15\npushq %rdx\n"
+    "movq %rdi, %rax\nmovq %rsi, %r10\npushq 56(%r10)\npushq 48(%r10)\n"
+    "movq (%r10), %rdi\nmovq 8(%r10), %rsi\nmovq 16(%r10), %rdx\nmovq 24(%r10), %rcx\n"
+    "movq 32(%r10), %r8\nmovq 40(%r10), %r9\n"
+    "movabsq $0x1111111111111111, %rbx\nmovabsq $0x2222222222222222, %rbp\nmovabsq $0x3333333333333333, %r12\n"
+    "movabsq $0x4444444444444444, %r13\nmovabsq $0x5555555555555555, %r14\nmovabsq $0x6666666666666666, %r15\n"
+    "call *%rax\n"
+    "addq $16, %rsp\npopq %r8\n"
+    "movq %rbx, (%r8)\nmovq %rbp, 8(%r8)\nmovq %r12, 16(%r8)\nmovq %r13, 24(%r8)\nmovq %r14, 32(%r8)\n"
+    "movq %r15, 40(%r8)\n"
+    "popq %r15\npopq %r14\npopq %r13\npopq %r12\npopq %rbp\npopq %rbx\nret\n"
+    ".size call_with_registers, .-call_with_registers\n");
+
+static uint64_t gs(void) {
+  uint64_t base = 0;
+  if (syscall(SYS_arch_prctl, ARCH_GET_GS, &base) != 0) fail("arch_prctl(ARCH_GET_GS)");
+  return base;
+}
+
+/* what the thread's own gs holds, which its signal handler checks */
+static __thread uint64_t host_gs;
+static __thread volatile sig_atomic_t signals, wrong_signals;
+
+static void on_signal(int number) {
+  (void)number;
+  signals++;
+  if (gs() != host_gs) wrong_signals++;
+}
+
+/* a host that uses gs itself, on a thread that a timer interrupts again and again while compiled code runs */
+static void *use_registers(void *number) {
+  static const uint64_t HELD[6] = {0x1111111111111111u, 0x2222222222222222u, 0x3333333333333333u,
+                                   0x4444444444444444u, 0x5555555555555555u, 0x6666666666666666u};
+  uint64_t own[4], before = gs(), after[6];
+  struct sigevent event;
+  struct itimerspec times = {{0, 200000}, {0, 200000}}, never = {{0, 0}, {0, 0}};
+  timer_t timer;
+  char source[1024], text[128];
+  int i, k, s = 7 + (int)(intptr_t)number;
+  goccia_engine engine;
+  if (syscall(SYS_arch_prctl, ARCH_SET_GS, own) != 0) fail("arch_prctl(ARCH_SET_GS)");
+  host_gs = (uint64_t)own;
+  signals = wrong_signals = 0;
+  memset(&event, 0, sizeof event);
+  event.sigev_notify = SIGEV_THREAD_ID;
+  event.sigev_signo = SIGUSR1;
+#ifndef sigev_notify_thread_id
+#define sigev_notify_thread_id _sigev_un._tid
+#endif
+  event.sigev_notify_thread_id = (pid_t)syscall(SYS_gettid);
+  if (timer_create(CLOCK_MONOTONIC, &event, &timer) != 0 || timer_settime(timer, 0, &times, NULL) != 0)
+    fail("no timer");
+  engine = create();
+  if (gs() != host_gs) fail("creating an engine changed the host's gs");
+  snprintf(source, sizeof source, HOT_SCRIPT, s, 600);
+  snprintf(text, sizeof text, "%d,%d,%d,%d,%d", s, 300 * 299 / 2 + 300 * s, 45 * 40 * s, 600 * 2100, 620 + 40 * s);
+  signals = 0; /* those that came while the engine was made; what they saw still counts */
+  for (i = 0; i <= 20; i++) {
+    /* the last run ends with an error */
+    const char *script = i < 20 ? source : "null.missing";
+    const char *wanted = i < 20 ? text : "TypeError: Cannot read properties of null (reading 'missing')";
+    goccia_error *error = NULL;
+    goccia_value value;
+    struct source_name name = new_name();
+    const uint64_t arguments[8] = {engine, (uint64_t)name.text, GOCCIA_NUL_TERMINATED, (uint64_t)script, strlen(script),
+                                   GOCCIA_SOURCE_AUTOMATIC, (uint64_t)&value, (uint64_t)&error};
+    goccia_status status = call_with_registers((void *)lib.goccia_run, arguments, after);
+    for (k = 0; k < 6; k++)
+      if (after[k] != HELD[k]) fail("a run gave register %d back as %llx", k, (unsigned long long)after[k]);
+    if (gs() != host_gs) fail("a run changed the host's gs");
+    check_outcome("", script, i < 20 ? GOCCIA_OK : GOCCIA_THROWN, wanted, strlen(wanted),
+                  finish(engine, status, value, error));
+  }
+  if ((compiled_code() != NULL) != jit_wanted()) fail("the runs %s", jit_wanted() ? "compiled nothing" : "compiled");
+  destroy(engine);
+  if (gs() != host_gs) fail("freeing the engine changed the host's gs");
+  timer_settime(timer, 0, &never, NULL);
+  timer_delete(timer);
+  if (signals < 20) fail("only %d signals came while scripts ran", (int)signals);
+  if (wrong_signals) fail("%d of %d signal handlers saw another gs than the host's", (int)wrong_signals, (int)signals);
+  if (number == NULL) printf("  %d signals while the scripts ran\n", (int)signals);
+  if (syscall(SYS_arch_prctl, ARCH_SET_GS, before) != 0) fail("arch_prctl(ARCH_SET_GS)");
+  return NULL;
+}
+
+static void registers_and_signals(void) {
+  struct sigaction action, old;
+  memset(&action, 0, sizeof action);
+  action.sa_handler = on_signal;
+  action.sa_flags = SA_RESTART;
+  if (sigaction(SIGUSR1, &action, &old) != 0) fail("sigaction");
+  use_registers(NULL);
+  run_threads(TOGETHER, use_registers);
+  if (sigaction(SIGUSR1, &old, NULL) != 0) fail("sigaction");
+}
+#endif
 
 /* ---- the registers a call has to keep on 64-bit Windows ---- */
 
@@ -2455,8 +2805,11 @@ static void nothing_stays_behind(void) {
   expect_steady("engines one after another on a thread", engine_on_this_thread, NULL, 4, 16, 4096);
   expect_steady("engines on threads that end, 4 at a time", engines_on_new_threads, NULL, 2, 6, 8192);
   /* such a thread keeps the part of its stack that it used and the place of the library's thread variables, 56 and
-     82 KiB on Linux x64, which the limit allows for */
+     84 KiB on Linux x64, which the limit allows for */
   expect_steady("engines on threads that live on", engine_on_a_pool_thread, end_pool, 4, POOL - 4, 8192);
+  engine_on_a_pool_thread();
+  no_code_left("freeing every engine, with a thread that lives on,");
+  end_pool();
 }
 
 #ifndef LINKED
@@ -2478,6 +2831,7 @@ static void unload_and_load_again(void) {
   expect_settings("loading the library", host);
   engine_on_a_pool_thread();
   unload();
+  no_code_left("unloading the library");
   load(library_path);
   engines_on_new_threads();
   use_engine_once(NULL);
@@ -2549,6 +2903,12 @@ static const struct {
     {"the registers a call has to keep", vector_registers},
 #endif
     {"shutting down", shut_down_and_use_again},
+    {"compiled code on several threads", compiled_code_on_several_threads},
+#ifdef HAS_JIT
+    {"the JIT is on", jit_is_on},
+    {"no place for compiled code", no_place_for_compiled_code},
+    {"the host's registers and signals", registers_and_signals},
+#endif
     {"nothing stays behind", nothing_stays_behind},
 #ifndef LINKED
 #ifdef __linux__

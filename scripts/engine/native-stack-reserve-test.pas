@@ -220,8 +220,6 @@ begin
       RunThread(Asked, Tries - 1);
       Exit;
     end;
-    { compiled code runs only on the thread that holds the JIT }
-    JitTakeThread;
     if Found <= RESERVE_LEAVES then
     begin
       Check('built-ins, no reserve', Run(0, THROUGH_BUILT_INS, 64 * KIB, False));

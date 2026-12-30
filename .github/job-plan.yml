@@ -254,11 +254,23 @@ workflows:
 
   engine.yml:
     suite:
-      reads: ["@engine", "@suite"]
+      reads:
+        - "@engine"
+        - "@suite"
+        # the programs that test the JIT, built as libraries
+        - scripts/library/**
+        - scripts/engine/unit-fpc.sh
+        - scripts/engine/jit-limits/**
+        - scripts/engine/jit-limits-test.pas
+        - scripts/engine/jit-permissions-test.pas
+        - scripts/engine/jit-thread-test.pas
+        - scripts/engine/sandbox-host-jit-test.pas
+        - scripts/engine/several-engines-test.pas
       checks:
         - scripts/engine/ci/step.sh
         - scripts/engine/ci/suite.sh
         - scripts/engine/testfile-sweep-test.py
+        - scripts/engine/jit-limits-test.py
         - scripts/engine/testfile_sweep.py
         - scripts/engine/gc-stress-ci.py
         - scripts/engine/gcstress-tests.py

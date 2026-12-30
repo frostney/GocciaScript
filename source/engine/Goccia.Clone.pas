@@ -739,6 +739,8 @@ procedure TCaptureThread.Execute;
 var Built: Boolean; Reason: UnicodeString;
 begin
   Built := False;
+  { an image holds no machine code: what its set-up runs stays in the interpreter }
+  JitInterpretThread(True);
   try
     try
       if Slot < 0 then
