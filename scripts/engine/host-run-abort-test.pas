@@ -723,16 +723,17 @@ end;
 type
   { a shared budget without a cap. A look at the run's limits that charges nothing asks it with a charge of 0, so it
     sees each such look from the time the run prints "ready" to the next line it prints, and requests the run's abort at
-    the first one }
+    look number AAbortAt }
   TAbortAtLook = class(TInterfacedObject, IGocciaInstructionBudget)
   private
     FHandle: IGocciaAbortHandle;
+    FAbortAt: Integer;
     FWatching: Boolean;
   public
     Looks: Integer;
     { the lines after "ready" }
     Output: UnicodeString;
-    constructor Create(const AHandle: IGocciaAbortHandle);
+    constructor Create(const AHandle: IGocciaAbortHandle; AAbortAt: Integer);
     procedure Console(const AMethod, ALine: UnicodeString);
     function Limit: Int64;
     function Count: QWord;
@@ -742,10 +743,11 @@ type
     procedure Refund(AUnits: QWord);
   end;
 
-constructor TAbortAtLook.Create(const AHandle: IGocciaAbortHandle);
+constructor TAbortAtLook.Create(const AHandle: IGocciaAbortHandle; AAbortAt: Integer);
 begin
   inherited Create;
   FHandle := AHandle;
+  FAbortAt := AAbortAt;
 end;
 
 procedure TAbortAtLook.Console(const AMethod, ALine: UnicodeString);
@@ -774,7 +776,7 @@ begin
   if FWatching and (AUnits = 0) then
   begin
     Inc(Looks);
-    FHandle.Request;
+    if Looks = FAbortAt then FHandle.Request;
   end;
   Result := True;
 end;
@@ -792,8 +794,9 @@ end;
   of the text, with a look at the limits after each 65,536 code units, and the YAML and TOML parsers' scan for control
   characters, with one after each 4,096. Each text fails its parse at a control character. Where that is the first code
   unit of 200,001, only the copy can look before the error; where it is the last of 40,001, the copy is one piece and
-  only the scan can. A text of 9 code units ends with the error and no look; the long ones end with the abort that their
-  first look requests. No clock is read }
+  only the scan can. A text of 9 code units ends with the error and no look. A long one ends with the abort at the look
+  that requests it: once the pass's first, and once its last, so that the pass looks all the way through. No clock is
+  read }
 procedure CheckAbortBeforeReading(AEngine: TGocciaEngine);
 const
   JSON_TEXT = 'Promise.resolve(JSON.parse)';
@@ -804,30 +807,36 @@ const
   LAST_FAILS = '" ".repeat(COUNT) + "\u0001"';
   COPIED = '200000';
   SCANNED = '40000';
+  { the looks of a whole pass: 200,000 div 65,536 and 40,000 div 4,096 }
+  COPY_LOOKS = 3;
+  SCAN_LOOKS = 9;
   Passes: array[0..6] of record
     Parse, Text, Count: UnicodeString;
+    Looks: Integer;
   end = (
-    (Parse: JSON_TEXT; Text: FIRST_FAILS; Count: COPIED),
-    (Parse: YAML_TEXT; Text: FIRST_FAILS; Count: COPIED),
-    (Parse: YAML_DOCUMENTS; Text: FIRST_FAILS; Count: COPIED),
-    (Parse: TOML_TEXT; Text: FIRST_FAILS; Count: COPIED),
-    (Parse: YAML_TEXT; Text: LAST_FAILS; Count: SCANNED),
-    (Parse: YAML_DOCUMENTS; Text: LAST_FAILS; Count: SCANNED),
-    (Parse: TOML_TEXT; Text: LAST_FAILS; Count: SCANNED)
+    (Parse: JSON_TEXT; Text: FIRST_FAILS; Count: COPIED; Looks: COPY_LOOKS),
+    (Parse: YAML_TEXT; Text: FIRST_FAILS; Count: COPIED; Looks: COPY_LOOKS),
+    (Parse: YAML_DOCUMENTS; Text: FIRST_FAILS; Count: COPIED; Looks: COPY_LOOKS),
+    (Parse: TOML_TEXT; Text: FIRST_FAILS; Count: COPIED; Looks: COPY_LOOKS),
+    (Parse: YAML_TEXT; Text: LAST_FAILS; Count: SCANNED; Looks: SCAN_LOOKS),
+    (Parse: YAML_DOCUMENTS; Text: LAST_FAILS; Count: SCANNED; Looks: SCAN_LOOKS),
+    (Parse: TOML_TEXT; Text: LAST_FAILS; Count: SCANNED; Looks: SCAN_LOOKS)
   );
 var
-  I: Integer;
-  Long: Boolean;
+  I, Round, AbortAt: Integer;
   Count, Got: UnicodeString;
   Watch: TAbortAtLook;
   Budget: IGocciaInstructionBudget;
   RunResult: TGocciaRunResult;
 begin
   for I := Low(Passes) to High(Passes) do
-    for Long := False to True do
+    for Round := 0 to 2 do
     begin
-      if Long then Count := Passes[I].Count else Count := '8';
-      Watch := TAbortAtLook.Create(AEngine.CaptureAbortHandle);
+      { the short text, whose run is to make no look; then the long one twice }
+      AbortAt := Round;
+      if Round = 2 then AbortAt := Passes[I].Looks;
+      if Round = 0 then Count := '8' else Count := Passes[I].Count;
+      Watch := TAbortAtLook.Create(AEngine.CaptureAbortHandle, AbortAt);
       Budget := Watch;
       AEngine.InstructionBudget := Budget;
       AEngine.OnConsole := Watch.Console;
@@ -842,9 +851,9 @@ begin
       end;
       Got := Passes[I].Parse + ' of ' + Passes[I].Text + ', COUNT ' + Count + ': ' + IntToStr(Watch.Looks) + ' looks, "' +
         Watch.Output + '" ' + RunResult.ErrorMessage;
-      if Long then
-        Check((RunResult.Aborted = gaHostAbort) and (Watch.Looks = 1) and (Watch.Output = ''),
-          'the first look at the limits should end the parse: ' + Got)
+      if AbortAt > 0 then
+        Check((RunResult.Aborted = gaHostAbort) and (Watch.Looks = AbortAt) and (Watch.Output = ''),
+          'look ' + IntToStr(AbortAt) + ' at the limits should end the parse: ' + Got)
       else
         Check(RunResult.Ok and (Watch.Looks = 0) and (Watch.Output = 'SyntaxErrorfinally'),
           'a short text should fail its parse without a look at the limits: ' + Got);
