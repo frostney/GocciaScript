@@ -53,5 +53,6 @@ is never written. The engine keeps one spare, the larger when a second is releas
   core, as it already was for a new mapping at an address a core had fetched from before. Where `membarrier` has no `SYNC_CORE`,
   only the writing core serializes, the hazard ADR 0186 already accepts for that case.
 - `jit-permissions-test` checks that evals, small and of several pages, run compiled and leave less than 64 pages of
-  code more mapped, that `Function` constructor calls do too, and that an eval's code takes the mapping the eval before
-  it released.
+  code more mapped, that `Function` constructor calls do too, and that 1,000 evals take fewer than 500 page faults,
+  which they would not if each took a fresh mapping (1,265 when `JitPublish` ignores the spare). Equal code addresses
+  would not show the reuse: the system hands a page it just took back to the next mapping.

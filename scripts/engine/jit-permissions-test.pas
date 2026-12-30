@@ -170,10 +170,36 @@ begin
   Result := True;
 end;
 
-{ the address of the calling code's compiled entry, 0 when it has none }
-function CallerCodeNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+{ the process's minor page faults so far (/proc/self/stat's tenth field, the eighth after the command's name) }
+function MinorFaultsNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var
+  Stat: TextFile;
+  Line: UnicodeString;
+  I, Field, Start: Integer;
 begin
-  Res := MkNumber(PtrUInt(Frames[FrameTop - 1].Tpl^.Jit));
+  AssignFile(Stat, '/proc/self/stat');
+  Reset(Stat);
+  try
+    ReadLn(Stat, Line);
+  finally
+    CloseFile(Stat);
+  end;
+  I := Length(Line);
+  while (I > 0) and (Line[I] <> ')') do Dec(I);
+  Field := 2;
+  Start := 0;
+  while (I < Length(Line)) and (Field < 10) do
+  begin
+    Inc(I);
+    if Line[I] = ' ' then
+    begin
+      Inc(Field);
+      Start := I + 1;
+    end;
+  end;
+  I := Start;
+  while (I <= Length(Line)) and (Line[I] <> ' ') do Inc(I);
+  Res := MkNumber(StrToInt64(Copy(Line, Start, I - Start)));
   Result := True;
 end;
 
@@ -184,13 +210,14 @@ end;
 procedure CheckEvalCodeReleased;
 const
   Evals = 2000;
+  FaultEvals = 1000;
   Slack = 64 * 4096;   { stubs built on first use }
 var
   Engine: TGocciaEngine;
   Profile: TLangProfile;
   RunResult: TGocciaRunResult;
   Value: TValue;
-  Before, After, Compiled, First, Second: Double;
+  Before, After, Compiled, Faults: Double;
 begin
   JitSetCompileThreshold(1);
   Engine := TGocciaEngine.Create;
@@ -206,7 +233,7 @@ begin
     Check(IsObject(RealmEvalFn) and SetV(GlobalObj, AtomOf('eval'), RealmEvalFn), 'no %eval% to install');
     DefineNative(GlobalObj, 'codeBytes', CodeBytesNative, 0);
     DefineNative(GlobalObj, 'callerCompiled', CallerCompiledNative, 0);
-    DefineNative(GlobalObj, 'callerCode', CallerCodeNative, 0);
+    DefineNative(GlobalObj, 'minorFaults', MinorFaultsNative, 0);
     { indirect eval (a Script) and direct eval in a function (an arrow in a stand-in for its caller) }
     RunResult := Engine.Run('jit-eval-release.js',
       'const direct = (i) => eval("callerCompiled() + 0 * " + i);' +
@@ -218,8 +245,11 @@ begin
       '  new Function("return " + i);' +
       '}' +
       'globalThis.after = codeBytes();' +
-      { the second eval's code takes the mapping the first released: without the spare it would be mapped past it }
-      'globalThis.first = (0, eval)("callerCode()"); globalThis.second = (0, eval)("callerCode()"); "done";');
+      { each eval's code takes the mapping the one before released: a fresh mapping would fault its page in. The
+        evals' own templates, which stay, take less than a page each }
+      'globalThis.faults = minorFaults();' +
+      'for (let i = 0; i < ' + IntToStr(FaultEvals) + '; i++) (0, eval)("callerCompiled()");' +
+      'faults = minorFaults() - faults; "done";');
     Check(RunResult.Ok and (RunResult.ResultText = 'done'),
       'eval fixture did not finish: ' + RunResult.ResultText + RunResult.ErrorMessage);
     Check(GetV(GlobalObj, AtomOf('compiled'), Value), 'missing compiled'); Compiled := NumOf(Value);
@@ -228,10 +258,9 @@ begin
     Check(Compiled = Evals, FloatToStr(Compiled) + ' of ' + IntToStr(Evals) + ' evals ran compiled');
     Check(After - Before < Slack, IntToStr(Evals) + ' evals kept ' + FloatToStr(After - Before) +
       ' more bytes of code mapped');
-    Check(GetV(GlobalObj, AtomOf('first'), Value), 'missing first'); First := NumOf(Value);
-    Check(GetV(GlobalObj, AtomOf('second'), Value), 'missing second'); Second := NumOf(Value);
-    Check((First <> 0) and (First = Second), 'an eval''s code did not take the mapping the eval before it released: ' +
-      FloatToStr(First) + ' then ' + FloatToStr(Second));
+    Check(GetV(GlobalObj, AtomOf('faults'), Value), 'missing faults'); Faults := NumOf(Value);
+    Check(Faults < FaultEvals div 2, IntToStr(FaultEvals) + ' evals took ' + FloatToStr(Faults) +
+      ' page faults: their code did not reuse the released mapping');
   finally
     Engine.Free;
   end;
