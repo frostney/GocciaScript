@@ -1,0 +1,25 @@
+{
+  "title": "Static site generator",
+  "text": "Markdown posts and a TOML file become a blog. The layouts are JSX, without React and without a build step.",
+  "files": [
+    "build.tsx",
+    "markdown.tsx",
+    "html.ts",
+    "site.toml",
+    "content/oven-spring.md",
+    "content/dough-by-numbers.md"
+  ],
+  "runs": [
+    {
+      "command": "GocciaRunner build.tsx --copy-rw .=/",
+      "output": ["out/oven-spring.html", "out/dough-by-numbers.html", "out/index.html"]
+    },
+    {
+      "command": "cat out/index.html",
+      "output": [
+        "<!doctype html>",
+        "<html lang=\"en-GB\"><head><meta charset=\"utf-8\"><title>Field Notes</title><style>body { font: 18px/1.6 Georgia; max-width: 36rem; margin: auto }</style></head><body><header><a href=\"index.html\">Field Notes</a></header><main><ul><li><a href=\"oven-spring.html\">Why bread rises twice</a>, 24 December 2026</li><li><a href=\"dough-by-numbers.html\">Dough by numbers</a>, 1 December 2026</li></ul></main></body></html>"
+      ]
+    }
+  ]
+}

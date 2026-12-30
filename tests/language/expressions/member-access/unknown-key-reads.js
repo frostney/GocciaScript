@@ -105,8 +105,10 @@ describe("a read of a key no object holds", () => {
     expect(seen).toEqual([k1, "has " + k2]);
   });
 
-  test("super[k] answers missing, finds a key the prototype gets later, and reaches a proxy prototype's trap", () => {
-    const o = { read(key) { return super[key]; } };
+  test.each([
+    ["super[k]", { read(key) { return super[key]; } }],
+    ["super[k] in an arrow function", { read(key) { return (() => super[key])(); } }],
+  ])("%s answers missing, finds a key the prototype gets later, and reaches a proxy prototype's trap", (_, o) => {
     const proto = {};
     Object.setPrototypeOf(o, proto);
     const k = fresh("super");

@@ -7,7 +7,7 @@ import { guidance, run, runFile } from "gocciascript";
 import { startSite } from "../site.mjs";
 
 const ENDLESS = "for (const _ of Array(4e9).keys()) {}";
-/** A script has no timers, and waits this way. */
+/** How a script waits in real time. */
 const SLEEP =
   "await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ";
 const text = (files) =>
@@ -33,6 +33,7 @@ test("a script prints, and its exit code is 0", async () => {
       stderr: "",
       truncated: false,
       aborted: false,
+      value: undefined,
       files: {},
       deleted: [],
     },
@@ -278,6 +279,18 @@ test("a script has no network unless its host lists the address", async () => {
   assert.match(other.stderr, /PermissionDenied: net/);
 });
 
+test("a fetch is answered while the script waits in short steps", async () => {
+  const inSteps = await run(
+    `let status = "none";
+     ${SLEEP}1).value;
+     fetch("${site.url}/a").then((r) => { status = r.status; });
+     for (const _ of Array(200).keys()) { if (status !== "none") break; ${SLEEP}10).value; }
+     console.log(status);`,
+    { allowNet: [site.host] },
+  );
+  assert.equal(inSteps.stdout, "200\n", inSteps.stderr);
+});
+
 test("a script cannot grant itself anything", async () => {
   const { stderr, exitCode } = await run(`await fetch("${site.url}/");`, {
     files: {
@@ -298,10 +311,19 @@ test("compat switches old forms on", async () => {
   assert.equal(stdout, "3\n", stderr);
 });
 
+test("virtualTimers gives a script timers that take no real time", async () => {
+  const wait = `const start = Date.now();
+    await new Promise((resolve) => setTimeout(resolve, 3 * 86_400_000));
+    console.log(Math.floor((Date.now() - start) / 86_400_000), "days");`;
+  assert.equal((await run(wait, { virtualTimers: true })).stdout, "3 days\n");
+  assert.match((await run(wait)).stderr, /setTimeout is not defined/);
+});
+
 test("a wrong option is a TypeError that names it", async () => {
   await assert.rejects(run("1", { compat: ["vars"] }), /compat: "vars"/);
   await assert.rejects(run("1", { allowNet: ["https://x"] }), /allowNet/);
   await assert.rejects(run("1", { timeoutMs: 0 }), /timeoutMs/);
+  await assert.rejects(run("1", { virtualTimers: "false" }), /virtualTimers/);
   await assert.rejects(
     run("1", { files: { a: "1", "a/b": "2" } }),
     /files: "\/a" is both a file and a directory/,

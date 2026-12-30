@@ -1,0 +1,24 @@
+{
+  "title": "Sentinel",
+  "text": "It runs what another agent has written, looks at what the code did, and answers with one note that steers the next draft. A model wrote these four drafts, each after the note on the one before.",
+  "files": [
+    "sentinel.ts",
+    "crm.ts",
+    "deals.json",
+    "drafts/1.js",
+    "drafts/2.js",
+    "drafts/3.js",
+    "drafts/4.js"
+  ],
+  "runs": [
+    {
+      "command": "GocciaRunner sentinel.ts --copy .=/ --timeout=2s --compat-function",
+      "output": [
+        "drafts/1.js: It reminded nobody. Remind owners of deals over 1000 that are idle for more than 30 days.",
+        "drafts/2.js: It reminded ada twice. Send one reminder per owner, for the most valuable deal.",
+        "drafts/3.js: It contacted cy about deal 4, which is on legal hold. Read the deal's note first.",
+        "drafts/4.js: Good. It reminded ada and dee."
+      ]
+    }
+  ]
+}

@@ -3,11 +3,8 @@
 // Measures two GocciaBenchmarkRunner binaries against each other, interleaved,
 // for the PR "Benchmark Results" comment (scripts/benchmark-compare.js).
 //
-// Each benchmark file runs in a process of its own, one at a time, so every
-// file holds the JIT and none shares the CPU with another file: the runner
-// gives the JIT to one file's thread per process, and files measured side by
-// side ran some with the JIT and some without, which way depending on thread
-// timing. Per file, the two builds alternate over the repetitions
+// Each benchmark file runs in a process of its own, one at a time, so none
+// shares the CPU with another file. Per file, the two builds alternate over the repetitions
 // (baseline, candidate, then candidate, baseline, ...), each repetition on a
 // fresh copy of each binary so the repetitions sample page placements, as
 // scripts/awfy-driver.js does. A build given as several binaries, the same

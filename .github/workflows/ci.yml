@@ -6,6 +6,17 @@ on:
       - main
     tags:
       - '*'
+    # A push to main that changes only the website or documentation starts no run
+    # (docs/build-system.md, "Which merges start CI and Engine"). engine.yml has the same list, which
+    # job-plan.ts checks. The last match decides, and pushes of tags are not filtered.
+    paths:
+      - '**'
+      - '!website/**'
+      - '!docs/**'
+      - '!**/*.md'
+      # the tests read and the archives carry
+      - 'tests/**'
+      - 'fixtures/**'
   workflow_dispatch:
 
 permissions:
@@ -106,45 +117,6 @@ jobs:
           fi
           exit 0
 
-  # The same documentation checks pr.yml runs, so a direct push or an admin
-  # merge to main is checked too. Keep the two lists of steps identical.
-  docs:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
-        with:
-          persist-credentials: false
-
-      - name: Lint Markdown
-        uses: DavidAnson/markdownlint-cli2-action@ded1f9488f68a970bc66ea5619e13e9b52e601cd # v23
-
-      - name: Check doc symbol references
-        run: npx tsx scripts/check-doc-symbols.ts
-
-      - name: Self-test doc-check file discovery
-        run: npx tsx scripts/doc-checks/markdown-files.self-test.ts
-
-      - name: Check doc duplication
-        run: npx tsx scripts/check-doc-duplication.ts
-
-      - name: Check doc file length
-        run: npx tsx scripts/check-doc-length.ts
-
-      - name: Check doc links
-        run: npx tsx scripts/check-doc-links.ts
-
-      - name: Self-test the conformance-claim heuristic
-        run: npx tsx scripts/check-conformance-claims.ts --self-test
-
-      - name: Check hand-typed conformance claims
-        run: npx tsx scripts/check-conformance-claims.ts
-
-      - name: Self-test ADR numbering
-        run: npx tsx scripts/adr.ts --self-test
-
-      - name: Check ADR numbers
-        run: npx tsx scripts/adr.ts check
-
   test-structure:
     runs-on: ubuntu-latest
     steps:
@@ -200,6 +172,9 @@ jobs:
 
       - name: Check the shared artifact upload and download actions
         run: node --test .github/scripts/test-artifact-actions.js
+
+      - name: Check which build the nightly publishes
+        run: node --test .github/scripts/test-nightly-check.js
 
   build:
     needs: supersede
@@ -1601,7 +1576,7 @@ jobs:
         if: runner.os != 'Windows'
         run: chmod +x build/*
 
-      # test-cli-ffi-callback-slots.ts and test-cli-permissions.ts load the FFI
+      # test-cli-ffi-*.ts and test-cli-permissions.ts load the FFI
       # fixture library, the same one the test job builds.
       - name: Build FFI fixture library
         if: runner.os != 'Windows'

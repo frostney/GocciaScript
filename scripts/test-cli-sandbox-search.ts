@@ -354,6 +354,28 @@ function checkCap(name: string, body: string, small: Record<string, FileSpec>, l
   }
 }
 
+// -- a pattern compiles under the memory limit and gives its memory back -------
+
+{
+  // Unrolled, the refused pattern is two million instructions of four bytes,
+  // and each search that fits a hundred thousand: sixty that kept their
+  // 400 KB would not fit together.
+  const body = [
+    "let refused = \"no error\";",
+    "try { grep(\"(?:a{1000}){2000}\", { regex: true }); } catch (error) { refused = error.name + \": \" + /memory limit/.test(error.message); }",
+    "let done = 0;",
+    "for (const _ of Array.from({ length: 60 })) { grep(\"(?:a{1000}){100}\", { regex: true }); done++; }",
+    "console.log(JSON.stringify({ refused, done }));",
+  ].join("\n");
+  try {
+    const out = JSON.parse(runInTree({ "/readme.md": "x\n" }, body, ["--max-memory=16MiB", "--timeout=20000"]).trim());
+    deepStrictEqual(out, { refused: "RangeError: true", done: 60 });
+    console.log("pattern memory: ok");
+  } catch (error) {
+    fail(`pattern memory: ${(error as Error).message}`);
+  }
+}
+
 // -- result arrays ignore an index setter on Array.prototype -----------------
 
 // The search and readdir results are new arrays, so their elements are made

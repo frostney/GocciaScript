@@ -1,6 +1,7 @@
-# Runs the Engine workflow's tests one after another; the scripts beside this one source it. They hold the tests, not
-# .github/workflows/engine.yml, because the nightly can publish only a commit whose workflow files are main's: a test
-# added there would rule out every commit before it (docs/contributing/workflow.md, "Adding an engine test").
+# Runs the Engine workflow's tests one after another; the scripts beside this one source it. They hold the tests, except
+# test262, not .github/workflows/engine.yml. You can also run them by hand on your own machine, with
+# `bash scripts/engine/ci/engine.sh` on Linux x86-64, and a pull request that changes a test runs only the jobs that
+# read the test's script (docs/contributing/workflow.md, "Adding an engine test").
 #
 # A test is one block. Its body runs in a bash of its own that stops at the first command that fails (-e, pipefail), so
 # it shares no variable with the others. Keep the quotes around 'STEP', or this shell expands the body first:
@@ -17,9 +18,21 @@
 # The log has one group per test and the seconds it took. A failure is an error that names the test, and the tests
 # after it are left out, except those with --always. --timeout 30m ends a test that runs longer.
 
+# A run by hand gets what GitHub's runner sets, or a test would fail, leave out what it runs on one system only, or
+# write a missing snapshot (CI) instead of failing.
+if [[ -z "${RUNNER_OS:-}" ]]; then
+  case $(uname -s) in Linux) RUNNER_OS=Linux ;; Darwin) RUNNER_OS=macOS ;; *) RUNNER_OS=Windows ;; esac
+fi
+own_temp=
+if [[ -z "${RUNNER_TEMP:-}" ]]; then
+  own_temp=$(mktemp -d "${TMPDIR:-/tmp}/goccia-engine-tests.XXXXXX")
+  RUNNER_TEMP=$own_temp
+fi
+export RUNNER_OS RUNNER_TEMP GITHUB_RUN_ID="${GITHUB_RUN_ID:-$(date +%s)}" CI="${CI:-true}"
+
 failed=
 finished=
-trap 'status=$?; if [[ $status == 0 && ( -n "$failed" || -z "$finished" ) ]]; then status=1; fi; exit "$status"' EXIT
+trap 'status=$?; [[ -z "$own_temp" ]] || rm -rf "$own_temp"; if [[ $status == 0 && ( -n "$failed" || -z "$finished" ) ]]; then status=1; fi; exit "$status"' EXIT
 
 step() {
   local always='' limit='' name body status=0 start=$SECONDS

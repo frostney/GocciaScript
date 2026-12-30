@@ -408,7 +408,9 @@ uses
   Goccia.DynamicLibraries,
   Goccia.ICU,
   Goccia.NumericText,
-  Goccia.TextEncoding;
+  Goccia.TextEncoding,
+  Goccia.ThreadCleanupRegistry,
+  Goccia.ThreadState;
 
 const
   ICU_SUCCESS = 0;
@@ -916,6 +918,26 @@ var
   // names. Decided once, under IntlInitLock; see ICUISO8601NamesMissing.
   IntlISO8601NamesProbed: Boolean;
   IntlISO8601NamesMissing: Boolean;
+
+const
+  DATE_TIME_FORMATTER_CACHE_SIZE = 8;
+
+type
+  TCachedDateTimeFormatter = record
+    Key: string;
+    Formatter: TIntlDateTimeFormatter;
+  end;
+
+threadvar
+  { the formatters TryAcquireDateTimeFormatter keeps, each for its locale and
+    options, and the slot the next one takes; each thread closes its own when
+    it ends (CloseCachedDateTimeFormatters) }
+  { thread-owned: ICU formatters, which hold no engine memory and format alike
+    for every engine, so the engines of a thread share the eight }
+  DateTimeFormatterCache: array[0..DATE_TIME_FORMATTER_CACHE_SIZE - 1] of
+    TCachedDateTimeFormatter;
+  { thread-owned: DateTimeFormatterCache's next slot }
+  DateTimeFormatterCacheNext: Integer;
 
 function ICUSucceeded(const AStatus: TICUErrorCode): Boolean;
 begin
@@ -3741,6 +3763,77 @@ begin
   end;
 end;
 
+{ A formatter opened for one locale and set of options, kept for the next
+  format with the same ones. Opening one makes ICU build a pattern generator
+  and the locale's date symbols, about 0.5 ms; formatting with it, a few
+  microseconds. A format only reads its formatter (its calendar is cloned
+  where it is set), so a kept one formats as a fresh one would. }
+function DateTimeFormatterKey(const ALocale: string;
+  const AOptions: TIntlDateTimeFormatOptions): string;
+const
+  S = #1;
+begin
+  Result := ALocale + S + IntToStr(Ord(AOptions.DateStyle)) + S +
+    IntToStr(Ord(AOptions.TimeStyle)) + S + AOptions.Calendar + S +
+    AOptions.NumberingSystem + S + AOptions.TimeZone + S +
+    IntToStr(AOptions.Hour12) + S + AOptions.HourCycle + S +
+    AOptions.Weekday + S + AOptions.Era + S + AOptions.Year + S +
+    AOptions.Month + S + AOptions.Day + S + AOptions.DayPeriod + S +
+    AOptions.Hour + S + AOptions.Minute + S + AOptions.Second + S +
+    IntToStr(AOptions.FractionalSecondDigits) + S + AOptions.TimeZoneName;
+end;
+
+{ A formatter for ALocale and AOptions: a kept one, or one opened and kept in
+  place of the oldest. AShouldClose says the caller closes it: no locale or no
+  time zone leaves ICU's process default, which can change, so such a
+  formatter is not kept. }
+function TryAcquireDateTimeFormatter(const ALocale: string;
+  const AOptions: TIntlDateTimeFormatOptions;
+  out AFormatter: TIntlDateTimeFormatter; out AShouldClose: Boolean): Boolean;
+var
+  Key: string;
+  Index: Integer;
+begin
+  AFormatter := nil;
+  AShouldClose := True;
+  if (ALocale = '') or (AOptions.TimeZone = '') then
+    Exit(TryICUOpenDateTimeFormatter(ALocale, AOptions, AFormatter));
+
+  Key := DateTimeFormatterKey(ALocale, AOptions);
+  for Index := Low(DateTimeFormatterCache) to High(DateTimeFormatterCache) do
+    if Assigned(DateTimeFormatterCache[Index].Formatter) and
+       (DateTimeFormatterCache[Index].Key = Key) then
+    begin
+      AFormatter := DateTimeFormatterCache[Index].Formatter;
+      AShouldClose := False;
+      Exit(True);
+    end;
+
+  Result := TryICUOpenDateTimeFormatter(ALocale, AOptions, AFormatter);
+  if not Result then
+    Exit;
+  Index := DateTimeFormatterCacheNext;
+  DateTimeFormatterCacheNext := (Index + 1) mod DATE_TIME_FORMATTER_CACHE_SIZE;
+  ICUCloseDateTimeFormatter(DateTimeFormatterCache[Index].Formatter);
+  DateTimeFormatterCache[Index].Key := Key;
+  DateTimeFormatterCache[Index].Formatter := AFormatter;
+  AShouldClose := False;
+end;
+
+{ Closes the thread's kept formatters: at the end of its runtime
+  (RegisterThreadvarCleanup) and at the unit's finalization. }
+procedure CloseCachedDateTimeFormatters;
+var
+  Index: Integer;
+begin
+  for Index := Low(DateTimeFormatterCache) to High(DateTimeFormatterCache) do
+  begin
+    ICUCloseDateTimeFormatter(DateTimeFormatterCache[Index].Formatter);
+    DateTimeFormatterCache[Index].Key := '';
+  end;
+  DateTimeFormatterCacheNext := 0;
+end;
+
 { Era names where ICU's calendars and current CLDR differ. ICU's Islamic
   calendars have one era, AH, and show a date before the Hijra as year 0 or
   below in it; CLDR names a second era for those dates (BH, "Before Hijrah"),
@@ -4347,8 +4440,10 @@ function TryICUFormatDateTime(const ALocale: string; AMillis: Double;
   const AOptions: TIntlDateTimeFormatOptions; out AFormatted: string): Boolean;
 var
   Formatter: TIntlDateTimeFormatter;
+  ShouldClose: Boolean;
 begin
-  if not TryICUOpenDateTimeFormatter(ALocale, AOptions, Formatter) then
+  if not TryAcquireDateTimeFormatter(ALocale, AOptions, Formatter,
+    ShouldClose) then
   begin
     AFormatted := '';
     Exit(False);
@@ -4357,7 +4452,8 @@ begin
     Result := TryICUFormatDateTimeWithFormatter(Formatter, AMillis, AOptions,
       AFormatted);
   finally
-    ICUCloseDateTimeFormatter(Formatter);
+    if ShouldClose then
+      ICUCloseDateTimeFormatter(Formatter);
   end;
 end;
 
@@ -4365,8 +4461,10 @@ function TryICUFormatDateTimeToParts(const ALocale: string; AMillis: Double;
   const AOptions: TIntlDateTimeFormatOptions; out AParts: TIntlFormatPartArray): Boolean;
 var
   Formatter: TIntlDateTimeFormatter;
+  ShouldClose: Boolean;
 begin
-  if not TryICUOpenDateTimeFormatter(ALocale, AOptions, Formatter) then
+  if not TryAcquireDateTimeFormatter(ALocale, AOptions, Formatter,
+    ShouldClose) then
   begin
     SetLength(AParts, 0);
     Exit(False);
@@ -4375,7 +4473,8 @@ begin
     Result := TryICUFormatDateTimeToPartsWithFormatter(Formatter, AMillis,
       AOptions, AParts);
   finally
-    ICUCloseDateTimeFormatter(Formatter);
+    if ShouldClose then
+      ICUCloseDateTimeFormatter(Formatter);
   end;
 end;
 
@@ -5328,12 +5427,15 @@ begin
 end;
 
 initialization
+  {$I Goccia.IntlICU.ThreadState.inc}
   CriticalSectionInit(IntlInitLock);
   IntlLoadAttempted := False;
   IntlLoadSucceeded := False;
   FillChar(IntlFunctions, SizeOf(IntlFunctions), 0);
+  RegisterThreadvarCleanup(@CloseCachedDateTimeFormatters);
 
 finalization
+  CloseCachedDateTimeFormatters;
   CriticalSectionDone(IntlInitLock);
 
 {$ENDIF}
