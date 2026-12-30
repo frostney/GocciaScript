@@ -3886,10 +3886,17 @@ begin
   end;
   { what it runs may load a newer version of the file meanwhile: this one's namespace is asked for at the end }
   Inc(M.Holds);
+  Result := False;
   try
     Result := EvaluatedNamespace(M, Path, NS);
   finally
+    if Result then PushRoot(NS);
     LetGo(M);
+    if Result then
+    begin
+      NS := RootAt(TempTop - 1);
+      PopRoots(1);
+    end;
   end;
 end;
 
