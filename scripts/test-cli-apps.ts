@@ -12277,15 +12277,17 @@ test("log", async () => { await later("log")(); expect(seen).toEqual(["afterAll"
         ],
       });
 
-    // the deadline drops the timer the cleanup awaits
-    check("a cleanup that awaits what --test-timeout dropped", run("dropped.test.js", `
+    // the deadline drops the timers of the test's function, and leaves the one
+    // that the cleanup awaits (ADR 0433)
+    check("a cleanup that awaits a hook's timer after --test-timeout", run("deadline.test.js", `
 const endless = { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) };
+const seen = [];
 let ready;
 describe("s", () => {
-  beforeEach(() => { ready = new Promise((r) => setTimeout(r, 5000)); return async () => { await ready; }; });
-  test("never ends", () => { for (const _ of endless); });
+  beforeEach(() => { ready = new Promise((r) => setTimeout(r, 5000)); return async () => { await ready; seen.push("released"); }; });
+  test("never ends", () => { setTimeout(() => { seen.push("no"); }, 1); for (const _ of endless); });
 });
-test("next", () => {});
+test("next", () => { expect(seen).toEqual(["released"]); });
 `, ["--test-timeout=300"]), {
       error: "",
       passed: 1,
@@ -12294,6 +12296,64 @@ test("next", () => {});
       suiteErrors: 0,
       failures: ['Test "never ends" in suite "s": TIMEOUT after 300ms'],
     });
+
+    // a test or a hook whose timers spend the limit leaves the timers of the
+    // hooks before it to its teardown, with a deadline of its own or without
+    // one, and an exception of a timer beside a hook's error is told apart
+    // (ADR 0433)
+    for (const args of [[], ["--test-timeout=20000"]]) {
+      const spent = run("spent.test.js", `
+const seen = [];
+const ticking = () => {
+  let waiting = [];
+  setInterval(() => { for (const resolve of waiting.splice(0)) resolve(); }, 5);
+  return () => new Promise((resolve) => waiting.push(resolve));
+};
+const chain = () => { const next = () => { setTimeout(next, 1); }; next(); return new Promise(() => {}); };
+describe("test", () => {
+  let tick;
+  beforeEach(() => { tick = ticking(); });
+  afterEach(async () => { await tick(); seen.push("test"); });
+  test("a", () => chain());
+  test("b", () => { chain(); });
+});
+describe("beforeEach", () => {
+  let tick;
+  beforeEach(() => { tick = ticking(); });
+  beforeEach(chain);
+  afterEach(async () => { await tick(); seen.push("beforeEach"); });
+  test("c", () => { seen.push("no"); });
+});
+describe("beforeAll", () => {
+  let tick;
+  beforeAll(() => { tick = ticking(); });
+  beforeAll(chain);
+  afterAll(async () => { await tick(); seen.push("beforeAll"); });
+  test("d", () => { seen.push("no"); });
+});
+describe("afterAll", () => {
+  afterAll(() => { throw new Error("teardown"); });
+  afterAll(() => { setTimeout(() => { throw new Error("its timer"); }, 1); });
+  test("e", () => {});
+});
+test("log", () => { expect(seen).toEqual(["test", "test", "beforeEach", "beforeAll"]); });
+`, args);
+      check(`timers that spend the limit before a teardown, ${args[0] ?? "no deadline"}`,
+        { ...spent, failures: spent.failures.map((line: string) => line.replace(/(Timer limit reached): .*/s, "$1")) }, {
+          error: "",
+          passed: 3,
+          failed: 2,
+          skipped: 1,
+          suiteErrors: 3,
+          failures: [
+            'Test "a" in suite "test": Error: Timer limit reached',
+            'Test "c" in suite "beforeEach": Error: Timer limit reached',
+            'Hook "beforeAll" in suite "beforeAll" failed: Callback threw an exception: Error: Timer limit reached',
+            'Hook "afterAll" in suite "afterAll" failed: Callback threw an exception: Error: teardown',
+            "Uncaught exception outside a test: Error: its timer",
+          ],
+        });
+    }
 
     // what a failed hook left runs no longer than its teardown, whether that
     // waits, passes or throws, and an exception of it is told apart
