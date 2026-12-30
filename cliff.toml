@@ -383,6 +383,7 @@ Code that worked in 0.22.0 can behave differently. Bytecode files keep their for
 - On macOS, a script that `GocciaRunner` runs can open a window again (#3910).
 - With `--max-memory`, a loop in a function that replaces a large string or array in a local variable no longer needs memory for the old one too, unless it is a parameter or a closure uses it (#3759, #3909).
 - An answer to `fetch` arrives while the script waits with `Atomics.waitAsync` (#3964).
+- `import()` loads a module again after every save, also after two within one second (#3946).
 - Packages that `--allow-import=node_modules` finds above the project, as in a monorepo, load (#3832). `--add`, `--install` and `--update` also pin what a package imports with `import.defer()`, `import.source()`, a template or an empty type (#3775, #3821).
 
 #### Upgrade notes
@@ -415,8 +416,8 @@ Code that worked in 0.23.0 can behave differently. Every bytecode file (`.gbc`) 
 - **`describe`** functions run after the rest of the file, no longer where they stand. Code after a `describe` cannot use what its function sets up (#3751).
 - **Cleanup:** `afterAll` hooks and `onTestFinished` callbacks run last to first. A hook that is registered inside a running test or hook is ignored (#3850).
 - **`test` or `describe`** called inside a running test throws, as in Vitest. Make the outer `test` a `describe` (#3751).
-- **`vi.spyOn`** on a method that is already a mock of `vi` returns that mock, not a second one, so earlier calls still count. Call `vi.restoreAllMocks()` in an `afterEach` (#3928).
-- **`vi.mock`** calls that had no effect before now apply, such as those for packages. One for a package without a factory now fails the file, so give it a factory that returns every export the test imports. A relative path in a mock's factory starts from the test file, no longer from the mocked module (#3845).
+- **`vi.spyOn`** on a method that is already a mock of `vi` returns that mock, not a second one, so earlier calls still count. Call `vi.restoreAllMocks()` in an `afterEach`, and `vi.clearAllMocks()` too if the method is a `vi.fn()` (#3928).
+- **`vi.mock`** calls that had no effect before now apply, such as those for packages. One for a package now fails the file unless its factory is a synchronous arrow function that returns an object literal directly, such as `() => ({ get: vi.fn() })`, with every export that the test and the code it tests import. A relative path in a mock's factory starts from the test file, no longer from the mocked module (#3845).
 
 **Sandbox and command line**
 
