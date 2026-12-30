@@ -1065,11 +1065,9 @@ begin
       begin
         Result.DiffRequested := True;
         if AOptions.DiffFormat = SANDBOX_DIFF_FORMAT_UNIFIED then
-          Result.Diff := ChildContext.DiffUnified(False)
+          Result.Diff := ChildContext.DiffUnified(False, #10)
         else
-          Result.Diff := ChildContext.DiffJson(True);
-        { exact: the files' own line feeds are escaped in the JSON form and end a line in the other }
-        Result.Diff := StringReplace(Result.Diff, sLineBreak, #10, [rfReplaceAll]);
+          Result.Diff := ChildContext.DiffJson(True, False, #10);
       end;
     except
       { these end the calling run too }

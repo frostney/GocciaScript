@@ -205,7 +205,8 @@ type
       const ABaselineStat, ACurrentStat: TSandboxFsStat);
     procedure AppendUnifiedMetadataChange(var AResult: string;
       const APath: string; const ABaselineStat,
-      ACurrentStat: TSandboxFsStat);
+      ACurrentStat: TSandboxFsStat;
+  const ALineBreak: string);
   public
     { AClock stamps every file and directory the context's filesystem holds,
       from its root on, and the baseline CaptureBaseline forks keeps it; nil
@@ -229,10 +230,13 @@ type
     { Writes a file with the directories it needs. }
     procedure StoreFile(const APath: string; const AData: TBytes);
     { AIncludeContents: each change that leaves a file carries its bytes, so
-      a host can apply the diff without reading the sandbox. }
+      a host can apply the diff without reading the sandbox. ALineBreak ends
+      each line that the diff adds; the files' own text and names stay. }
     function DiffJson(const AIncludeMetadata: Boolean = False;
-      const AIncludeContents: Boolean = False): string;
-    function DiffUnified(const AIncludeMetadata: Boolean = False): string;
+      const AIncludeContents: Boolean = False;
+      const ALineBreak: string = sLineBreak): string;
+    function DiffUnified(const AIncludeMetadata: Boolean = False;
+      const ALineBreak: string = sLineBreak): string;
 
     property Fs: TSandboxVirtualFileSystem read FFs;
     property Baseline: TSandboxVirtualFileSystem read FBaseline;
@@ -719,7 +723,8 @@ end;
 
 procedure TGocciaSandboxContext.AppendUnifiedMetadataChange(
   var AResult: string; const APath: string; const ABaselineStat,
-  ACurrentStat: TSandboxFsStat);
+  ACurrentStat: TSandboxFsStat;
+  const ALineBreak: string);
 var
   Changes: string;
 
@@ -729,9 +734,9 @@ var
     if AOldValue = ANewValue then
       Exit;
     Changes := Changes + '-' + AName + ': ' +
-      TimestampMillisecondsText(AOldValue) + sLineBreak;
+      TimestampMillisecondsText(AOldValue) + ALineBreak;
     Changes := Changes + '+' + AName + ': ' +
-      TimestampMillisecondsText(ANewValue) + sLineBreak;
+      TimestampMillisecondsText(ANewValue) + ALineBreak;
   end;
 
 begin
@@ -746,18 +751,18 @@ begin
     ACurrentStat.BirthTime);
   if Changes <> '' then
     AResult := AResult + '@@ sandbox metadata changed ' + APath + ' @@' +
-      sLineBreak + Changes;
+      ALineBreak + Changes;
 end;
 
-{ The lines of ALines, each ended by sLineBreak, as TStrings.Text gives
-  them. }
-function JoinLines(const ALines: TUnicodeStringList): string;
+{ The lines of ALines, each ended by ALineBreak. }
+function JoinLines(const ALines: TUnicodeStringList;
+  const ALineBreak: string): string;
 var
   I: Integer;
 begin
   Result := '';
   for I := 0 to ALines.Count - 1 do
-    Result := Result + ALines[I] + sLineBreak;
+    Result := Result + ALines[I] + ALineBreak;
 end;
 
 function TGocciaSandboxContext.Files: TStringArray;
@@ -843,7 +848,8 @@ begin
 end;
 
 function TGocciaSandboxContext.DiffJson(
-  const AIncludeMetadata, AIncludeContents: Boolean): string;
+  const AIncludeMetadata, AIncludeContents: Boolean;
+  const ALineBreak: string): string;
 var
   Builder: TUnicodeStringList;
   CurrentPaths: TStringArray;
@@ -891,7 +897,7 @@ begin
       Builder.Add('  ]');
     end;
     Builder.Add('}');
-    Result := JoinLines(Builder);
+    Result := JoinLines(Builder, ALineBreak);
   finally
     Builder.Free;
   end;
@@ -904,10 +910,10 @@ begin
   Result := (AText = '') or (AText[Length(AText)] = #10);
 end;
 
-{ Each line of AText after AMark, ended by sLineBreak. AShowMissingEnd says so
+{ Each line of AText after AMark, ended by ALineBreak. AShowMissingEnd says so
   where the last line has no line break. }
 function MarkedLines(const AMark, AText: string;
-  const AShowMissingEnd: Boolean): string;
+  const AShowMissingEnd: Boolean; const ALineBreak: string): string;
 var
   Lines: TUnicodeStringList;
   LineStart, LineEnd: Integer;
@@ -925,14 +931,14 @@ begin
     end;
     if AShowMissingEnd and not EndsLine(AText) then
       Lines.Add('\ No newline at end of file');
-    Result := JoinLines(Lines);
+    Result := JoinLines(Lines, ALineBreak);
   finally
     Lines.Free;
   end;
 end;
 
 function TGocciaSandboxContext.DiffUnified(
-  const AIncludeMetadata: Boolean): string;
+  const AIncludeMetadata: Boolean; const ALineBreak: string): string;
 var
   CurrentPaths: TStringArray;
   BaselinePaths: TStringArray;
@@ -961,9 +967,9 @@ begin
        FBaseline.SnapshotSameBytes(Path, FFs, Path) then
       Continue;
     Shown := ToWellFormedUTF16(Path);
-    Result := Result + '--- ' + Shown + sLineBreak;
-    Result := Result + '+++ ' + Shown + sLineBreak;
-    Result := Result + '@@ sandbox file changed @@' + sLineBreak;
+    Result := Result + '--- ' + Shown + ALineBreak;
+    Result := Result + '+++ ' + Shown + ALineBreak;
+    Result := Result + '@@ sandbox file changed @@' + ALineBreak;
     NewText := FFs.SnapshotReadAllText(Path);
     if Assigned(FBaseline) and FBaseline.IsFile(Path) then
     begin
@@ -971,11 +977,11 @@ begin
       { Two texts that differ in their last line break only would look the
         same without the marker diff writes. }
       EndsDiffer := EndsLine(OldText) <> EndsLine(NewText);
-      Result := Result + MarkedLines('-', OldText, EndsDiffer) +
-        MarkedLines('+', NewText, EndsDiffer);
+      Result := Result + MarkedLines('-', OldText, EndsDiffer, ALineBreak) +
+        MarkedLines('+', NewText, EndsDiffer, ALineBreak);
     end
     else
-      Result := Result + MarkedLines('+', NewText, False);
+      Result := Result + MarkedLines('+', NewText, False, ALineBreak);
   end;
 
   for I := 0 to High(BaselinePaths) do
@@ -984,11 +990,12 @@ begin
     if (Path = '/') or (not FBaseline.IsFile(Path)) or FFs.Exists(Path) then
       Continue;
     Shown := ToWellFormedUTF16(Path);
-    Result := Result + '--- ' + Shown + sLineBreak;
-    Result := Result + '+++ ' + Shown + sLineBreak;
-    Result := Result + '@@ sandbox file deleted @@' + sLineBreak;
+    Result := Result + '--- ' + Shown + ALineBreak;
+    Result := Result + '+++ ' + Shown + ALineBreak;
+    Result := Result + '@@ sandbox file deleted @@' + ALineBreak;
     Result := Result +
-      MarkedLines('-', FBaseline.SnapshotReadAllText(Path), False);
+      MarkedLines('-', FBaseline.SnapshotReadAllText(Path), False,
+        ALineBreak);
   end;
 
   if AIncludeMetadata and Assigned(FBaseline) then
@@ -1000,7 +1007,7 @@ begin
       CurrentStat := FFs.Stat(Path);
       BaselineStat := FBaseline.Stat(Path);
       AppendUnifiedMetadataChange(Result, ToWellFormedUTF16(Path), BaselineStat,
-        CurrentStat);
+        CurrentStat, ALineBreak);
     end;
 end;
 

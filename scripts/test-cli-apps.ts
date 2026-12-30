@@ -6801,7 +6801,7 @@ await section("A nested run's texts end their lines with a line feed on every sy
     writeFileSync(join(tmp, "prints.js"), 'console.log("a\\nb");\nconsole.log("c");\n');
     writeFileSync(join(tmp, "throws.js"), 'throw new Error("one\\r\\ntwo");\n');
     writeFileSync(join(tmp, "imports.js"), 'import "./none.js";\n');
-    writeFileSync(join(tmp, "writes.js"), 'import fs from "fs";\nfs.writeFileSync("/new.txt", "x\\r\\ny\\n");\n');
+    writeFileSync(join(tmp, "writes.js"), 'import fs from "fs";\nfs.writeFileSync("/a\\r\\nb.txt", "x\\r\\ny\\n");\n');
     writeFileSync(join(tmp, "main.js"), [
       'import { $, runScript } from "goccia";',
       "const run = (path, options) => runScript(path, { sandbox: true, copy: [path], ...options });",
@@ -6813,7 +6813,7 @@ await section("A nested run's texts end their lines with a line feed on every sy
       'show("no file ", runScript("/none.js").stderr);',
       'show("no copy ", run("/none.js").stderr);',
       'show("diff ", run("/writes.js", { diff: "unified" }).diff);',
-      'show("json ", JSON.stringify(run("/writes.js", { diff: "json" }).diff).includes("\\\\r"));',
+      'show("json ", run("/writes.js", { diff: "json" }).diff.includes("\\r"));',
       'show("shell ", String((await $`goccia /none.js`.nothrow()).stderr));',
       "",
     ].join("\n"));
@@ -6828,7 +6828,7 @@ await section("A nested run's texts end their lines with a line feed on every sy
       String.raw`import "RuntimeError: Module not found: \"./none.js\" (resolved to \"/none.js\")\n  --> /imports.js:1:1\n"`,
       String.raw`no file "sandbox entry file not found: /none.js\n"`,
       String.raw`no copy "/none.js: no such file or directory\n"`,
-      String.raw`diff "--- /new.txt\n+++ /new.txt\n@@ sandbox file changed @@\n+x\r\n+y\n"`,
+      String.raw`diff "--- /a\r\nb.txt\n+++ /a\r\nb.txt\n@@ sandbox file changed @@\n+x\r\n+y\n"`,
       String.raw`json false`,
       String.raw`shell "sandbox entry file not found: /none.js\ngoccia: sandbox entry file not found: /none.js\n"`,
     ].join("\n");
