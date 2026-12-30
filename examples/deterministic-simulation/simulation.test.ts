@@ -37,10 +37,12 @@ const payOver = async (connection: string, seed: number) => {
     const receipt = await provider(headers["idempotency-key"], Number(body));
     await travel(`answer ${request}`);
     say(`shop      has ${receipt}, for request ${request}`);
-    return receipt;
+    return new Response(receipt);
   });
 
-  const payment = pay("order 1", 40).catch(() => {});
+  const payment = pay("order 1", 40).catch((error) => {
+    if (error.message !== "The payment failed") throw error; // With enough lost packets, it may.
+  });
   await vi.advanceTimersByTimeAsync(60_000);
   await payment;
   vi.unstubAllGlobals();

@@ -11,7 +11,6 @@ const childrenOf = (node) =>
 
 const setParents = (node) => {
   for (const child of childrenOf(node)) {
-    if (child.parent) continue; // In `{ a }`, the key and the value are one node.
     child.parent = node;
     setParents(child);
   }
@@ -37,13 +36,16 @@ const toJavaScript = (file: string, text: string) => {
 
 export const readModule = (file: string, text: string) => {
   const source = toJavaScript(file, text);
-  const tree = parse(source, { ecmaVersion: "latest", sourceType: "module", ranges: true });
+  const tree = parse(source, { ecmaVersion: "latest", sourceType: "module", ranges: true, sourceFile: file });
   const [globalScope, scope] = analyze(tree, { ecmaVersion: 2022, sourceType: "module" }).scopes;
   setParents(tree);
 
   const namesIn = ({ variables, childScopes }) => [...variables.map(({ name }) => name), ...childScopes.flatMap(namesIn)];
-  const places = scope.variables.flatMap(({ name, identifiers, references }) => {
-    const nodes = new Set([...identifiers, ...references.map(({ identifier }) => identifier)]);
+  const places = scope.variables.flatMap(({ name, identifiers, references, defs }) => {
+    // Inside a class, its name is another variable, which has uses of its own.
+    const inClass = scope.childScopes.find(({ type, block }) => type === "class" && block === defs[0].node);
+    const uses = [...references, ...(inClass?.set.get(name).references ?? [])];
+    const nodes = new Set([...identifiers, ...uses.map(({ identifier }) => identifier)]);
     return [...nodes].map((node) => ({ name, node }));
   });
 
@@ -54,7 +56,6 @@ export const readModule = (file: string, text: string) => {
     inside: new Set(scope.childScopes.flatMap(namesIn)), // Names that only a part of the file knows.
     globals: new Set(globalScope.through.map(({ identifier }) => identifier.name)), // Names from outside, such as `Math`.
     from: [], // Every path that the file imports.
-    effects: [], // import "path"
     imports: new Map(), // local name -> { from, name }
     exports: new Map(), // public name -> { local } or { from, name }
     everythingOf: [], // export * from "path"
@@ -78,7 +79,6 @@ export const readModule = (file: string, text: string) => {
     if (path) module.from.push(path);
 
     if (type === "ImportDeclaration") {
-      if (specifiers.length === 0) module.effects.push(path);
       for (const { type: kind, local, imported } of specifiers) {
         const name = { ImportDefaultSpecifier: "default", ImportNamespaceSpecifier: "*" }[kind] ?? nameOf(imported);
         module.imports.set(local.name, { from: path, name });
@@ -99,7 +99,8 @@ export const readModule = (file: string, text: string) => {
     } else if (type.endsWith("Declaration")) {
       addDeclaration(node);
     } else if (type !== "EmptyStatement") {
-      add(node, false);
+      // Without its own semicolon, the line before would go on here.
+      add(node, false, /[[(`/+-]/.test(source[node.start]) ? ";" : "");
     }
   }
   return module;

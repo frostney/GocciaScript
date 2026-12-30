@@ -1,8 +1,9 @@
-// ESLint's rules and Prettier's printer on one syntax tree: each file is read once for both.
+// ESLint's rules and Prettier's printer on one syntax tree.
+// Not here: "overrides" in .prettierrc, a .prettierrc in YAML, and the types that comments give in .js files.
 import fs from "fs";
 import { npm } from "./esm-sh.ts";
 import rules from "./eslint.config.js";
-import { parser, treeOf } from "./parser.ts";
+import { last, parser, shared } from "./parser.ts";
 
 const { Linter } = await npm("eslint@9/universal?bundle");
 const prettier = await npm("prettier@3/standalone");
@@ -17,12 +18,13 @@ for (const file of fs.globSync("/src/**/*.{js,jsx,ts,tsx}")) {
 
   // ESLint fixes what its rules can fix, and says what is left.
   const { output, messages } = linter.verifyAndFix(text, config, { filename: file });
+  if (last.file !== file) continue; // Your eslint.config.js ignores it.
   for (const { line, column, message, ruleId } of messages) {
     console.log([[file.slice(1), line, column].filter(Boolean).join(":"), message, ruleId].join("  "));
   }
   if (messages.some(({ fatal }) => fatal)) continue; // Not code that can be read.
 
   // Prettier would read the file again. It gets the tree that ESLint has.
-  const tidy = await prettier.format(output, { ...style, parser: "shared", plugins: [printer, treeOf(output)] });
+  const tidy = await prettier.format(output, { ...style, filepath: file, parser: "shared", plugins: [printer, shared] });
   if (tidy !== text) fs.writeFileSync(file, tidy);
 }

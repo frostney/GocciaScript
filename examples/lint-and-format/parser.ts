@@ -70,20 +70,34 @@ const tokensOf = (text: string, scopes, jsx: boolean) => {
     }));
 };
 
-let last = { text: "", tree: null };
+// What ESLint read last. After its fixes, that is the text that Prettier gets.
+export let last = { file: "", text: "", tree: null };
+
+const parseFor = (text: string, filepath: string) => {
+  try {
+    return parse(text, { filepath });
+  } catch (error) {
+    const { line, column } = error.loc.start; // ESLint wants the place by itself, and counts columns from 0.
+    const message = error.message.replace(/ \(\d+:\d+\)$/, "");
+    throw Object.assign(error, { message, lineNumber: line, column: column - 1 });
+  }
+};
 
 export const parser = {
   parseForESLint(text: string, { filePath }) {
-    const tree = parse(text, { filepath: filePath });
+    last = { file: filePath, text, tree: null };
+    const tree = parseFor(text, filePath);
     const scopeManager = analyze(tree, { sourceType: "module" });
-    tree.tokens = tokensOf(text, scopeManager.scopes, filePath.endsWith("x"));
-    last = { text, tree };
+    tree.tokens = tokensOf(text, scopeManager.scopes, !filePath.endsWith(".ts"));
+    last.tree = tree;
     return { ast: tree, scopeManager, visitorKeys };
   },
 };
 
-// A Prettier plugin whose parser has the tree already.
-export const treeOf = (text: string) => {
-  if (last.text !== text) throw new Error("ESLint read another text last");
-  return { parsers: { shared: { ...prettierParser, parse: () => last.tree } } };
+// A Prettier plugin whose parser takes the tree of ESLint. Prettier changes some texts before it reads them, such as
+// one with the line ends of Windows. The places in the tree are then wrong, and the new text is read again.
+export const shared = {
+  parsers: {
+    shared: { ...prettierParser, parse: (text, options) => (text === last.text ? last.tree : parse(text, options)) },
+  },
 };

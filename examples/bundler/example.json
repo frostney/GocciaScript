@@ -1,6 +1,6 @@
 {
   "title": "Bundler",
-  "text": "TypeScript and JSX in, one JavaScript file out: the types are gone, the files are joined, two things with one name get two names, and what nothing uses is left out. The reading is done by sucrase, acorn and eslint-scope, straight from npm. The rest is here.",
+  "text": "TypeScript and JSX in, one JavaScript file out: the types are gone, two things with one name get two names, and what is certainly not used is left out. It reads the code with sucrase, acorn and eslint-scope, straight from npm.",
   "files": [
     "bundle.ts",
     "module.ts",
@@ -16,14 +16,14 @@
     {
       "command": "GocciaRunner bundle.ts --copy-rw .=/ --allow-net=esm.sh",
       "output": [
-        "4 files, 1257 bytes -> out/app.js, 849 bytes"
+        "4 files, 1257 bytes -> out/app.js, 864 bytes"
       ]
     },
     {
       "command": "cat out/app.js",
       "output": [
         "var Currency;",
-        "(function (Currency) { const Euro = \"EUR\"; Currency[\"Euro\"] = Euro; const Pound = \"GBP\"; Currency[\"Pound\"] = Pound; })(Currency || (Currency = {}));",
+        ";(function (Currency) { const Euro = \"EUR\"; Currency[\"Euro\"] = Euro; const Pound = \"GBP\"; Currency[\"Pound\"] = Pound; })(Currency || (Currency = {}));",
         "const row = new Intl.NumberFormat(\"en-IE\", { style: \"currency\", currency: Currency.Euro });",
         "const format = (amount) => row.format(amount);",
         "const total = (lines) =>",
@@ -32,13 +32,13 @@
         "function invoice(lines) {",
         "  return lines.map(row$1).join(\"\\n\");",
         "}",
-        "const settings = { \"shop\": \"Demitasse\" };",
+        "const settingsDefault = { \"shop\": \"Demitasse\" };",
         "const total$1 = \"To pay\";",
         "const lines$1 = [",
         "  { product: \"Espresso\", price: 3, count: 2 },",
         "  { product: \"Cornetto\", price: 2.5, count: 1 },",
         "];",
-        "console.log(`${settings.shop}\\n${invoice(lines$1)}`);",
+        "console.log(`${settingsDefault.shop}\\n${invoice(lines$1)}`);",
         "console.log(`${total$1}: ${format(total(lines$1))}`);"
       ]
     },

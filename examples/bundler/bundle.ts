@@ -1,17 +1,20 @@
 // A bundler: src/app.ts and everything it imports become one file, without the parts that nothing uses.
+// Not here: `import()` of your own files, and TypeScript's `namespace` and decorators.
 import fs from "fs";
 import { readModule } from "./module.ts";
 
 const [ENTRY] = fs.globSync("/src/app.{ts,tsx,js,jsx}");
+if (!ENTRY) throw new Error("There is no src/app.ts, .tsx, .js or .jsx");
 const ENDINGS = ["", ".ts", ".tsx", ".js", ".jsx", ".json", "/index.ts", "/index.tsx", "/index.js"];
 
 // 1. Read the files. Each one comes after what it imports, which is the order they would run in.
 const modules = new Map();
 const inOrder = [];
+const packages = new Map(); // The names that are used from each package, which stay imports.
 
 const resolve = (path: string, from: string) => {
-  if (!/^\.{0,2}\//.test(path)) return null; // The import of a package stays an import.
-  const { pathname } = new URL(path, `file://${from}`);
+  if (!/^(\.\.?)?(\/|$)/.test(path)) return null; // A package.
+  const pathname = decodeURI(new URL(path, `file://${from}`).pathname).replace(/\/$/, "");
   const file = [...ENDINGS.map((ending) => `${pathname}${ending}`), pathname.replace(/\.js$/, ".ts")]
     .find((one) => fs.existsSync(one) && fs.statSync(one).isFile());
   if (!file) throw new Error(`${from} imports ${path}, and there is no such file`);
@@ -25,6 +28,8 @@ const load = (file: string) => {
   for (const path of module.from) {
     const next = resolve(path, file);
     if (next) load(next);
+    else if (module.everythingOf.includes(path)) throw new Error(`${file} has export * from "${path}", which is a package`);
+    else if (!packages.has(path)) packages.set(path, new Map());
   }
   inOrder.push(module);
 };
@@ -53,13 +58,17 @@ const publicNames = (module, seen = new Set()) => {
   if (seen.has(module)) return [];
   seen.add(module);
   const inherited = inheritedFrom(module).flatMap((other) => publicNames(other, seen));
-  return [...new Set([...module.exports.keys(), ...inherited.filter((name) => name !== "default")])].sort();
+  const names = new Set([...module.exports.keys(), ...inherited.filter((name) => name !== "default")]);
+  return [...names].filter((name) => findExported(module, name)).sort(); // A name that nothing declares was a type.
 };
 
 // What a name in the text stands for. In `all.sum`, with `import * as all`, that is `sum` itself.
 const meaningOf = (module, { name, node }) => {
   const found = findLocal(module, name);
-  if (!found) throw new Error(`${module.file} imports ${name}, and nothing exports it`);
+  if (!found) {
+    const imported = module.imports.get(name);
+    throw new Error(`${module.file} imports ${imported.name} from "${imported.from}", which does not export it`);
+  }
   const { parent } = node;
   const isMember = found.module && found.name === "*" && parent.type === "MemberExpression" && !parent.computed;
   const member = isMember && findExported(found.module, parent.property.name);
@@ -69,10 +78,9 @@ const meaningOf = (module, { name, node }) => {
 // 3. Keep what the entry exports, what does something when it runs, and what those use.
 const kept = new Set();
 const namespaces = new Set();
-const packages = new Map();
 
 const keep = ({ module, path, name }) => {
-  if (path) return packages.set(`${path} ${name}`, { path, name });
+  if (path) return packages.get(path).set(name, "");
   if (name !== "*") {
     return module.statements.filter(({ declared }) => declared.includes(name)).forEach((one) => keepStatement(module, one));
   }
@@ -104,19 +112,21 @@ const nameFor = (wanted: string, module = null) => {
   taken.add(name);
   return name;
 };
-const wordOf = (path: string) => path.split("/").pop().replace(/\..*/, "").replace(/^\d|\W/g, "_");
+// For a file or a package as a whole: `settingsDefault` for what settings.json gives.
+const wordFor = (path: string, name: string) =>
+  `${path.split("/").pop().replace(/\..*/, "").replace(/^\d|\W/g, "_")}${name === "*" ? "Exports" : "Default"}`;
 
 for (const module of inOrder) {
   for (const name of keptOf(module).flatMap(({ declared }) => declared)) {
-    module.finalNames.set(name, nameFor(name === "default" ? wordOf(module.file) : name, module));
+    module.finalNames.set(name, nameFor(name === "default" ? wordFor(module.file, name) : name, module));
   }
 }
-for (const module of namespaces) module.finalNames.set("*", nameFor(`${wordOf(module.file)}Exports`));
-for (const found of packages.values()) {
-  found.finalName = nameFor(["default", "*"].includes(found.name) ? wordOf(found.path) : found.name);
+for (const module of namespaces) module.finalNames.set("*", nameFor(wordFor(module.file, "*")));
+for (const [path, names] of packages) {
+  for (const name of names.keys()) names.set(name, nameFor(["default", "*"].includes(name) ? wordFor(path, name) : name));
 }
 const finalNameOf = ({ module, path, name }) =>
-  path ? packages.get(`${path} ${name}`).finalName : module.finalNames.get(name);
+  path ? packages.get(path).get(name) : module.finalNames.get(name);
 
 // 5. Write it.
 const isShorthand = (node) => (node.parent.left === node ? node.parent.parent : node.parent).shorthand; // { a } or { a = 1 }
@@ -136,11 +146,13 @@ const quoted = (name: string) => (/^[\w$]+$/.test(name) ? name : JSON.stringify(
 const pair = (name: string, other: string) => (name === other ? name : `${quoted(name)} as ${quoted(other)}`);
 
 const output = [];
-for (const { path, name, finalName } of packages.values()) {
-  output.push(`import ${name === "*" ? `* as ${finalName}` : `{ ${pair(name, finalName)} }`} from "${path}";`);
+for (const [path, names] of packages) {
+  if (names.size === 0) output.push(`import "${path}";`); // What it does when it runs may matter.
+  for (const [name, finalName] of names) {
+    output.push(`import ${name === "*" ? `* as ${finalName}` : `{ ${pair(name, finalName)} }`} from "${path}";`);
+  }
 }
 for (const module of inOrder) {
-  output.push(...module.effects.filter((path) => !resolve(path, module.file)).map((path) => `import "${path}";`));
   output.push(...keptOf(module).map((statement) => write(module, statement)));
   if (!namespaces.has(module)) continue;
   const members = publicNames(module).map((name) =>

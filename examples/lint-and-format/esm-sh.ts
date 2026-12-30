@@ -23,6 +23,7 @@ const download = async (url: URL) => {
   return file;
 };
 
+// Await one call before the next: they use the same folder.
 export const npm = async (name: string) => {
   const module = await import(await download(new URL(name, CDN)));
   fs.rmSync("/npm", { recursive: true }); // It is loaded, and nothing of it is left in your folder.

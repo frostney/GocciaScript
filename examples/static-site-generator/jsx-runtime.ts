@@ -22,7 +22,10 @@ export const Fragment = ({ children }) => new Html(toHtml(children));
 export const jsx = (tag, { children, ...attributes }) => {
   if (typeof tag === "function") return tag({ ...attributes, children });
 
-  const written = Object.entries(attributes).map(([name, value]) => ` ${name}="${toHtml(value)}"`).join("");
+  const written = Object.entries(attributes)
+    .filter(([, value]) => ![false, null, undefined].includes(value))
+    .map(([name, value]) => ` ${name}="${toHtml(value)}"`)
+    .join("");
   const rest = NO_CONTENT.includes(tag) ? "" : `${toHtml(children)}</${tag}>`;
   return new Html(`<${tag}${written}>${rest}`);
 };
