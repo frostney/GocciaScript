@@ -54,6 +54,7 @@ import {
 } from "./test-cli/binaries";
 import { containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
 import { ASCII_LOCALE, LATIN1_LOCALE, UTF8_LOCALE } from "./test-cli/host-paths";
+import { checkModuleReload } from "./lib/check-module-reload";
 import { verifySandboxFileEncoding } from "./test-cli-output-encoding";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 import { parseSectionArgs, SectionRunner } from "./test-cli/sections";
@@ -7391,7 +7392,7 @@ await section("Loader: jobs a --globals JS module leaves pending run with the sc
 await section("Loader: a timer callback that throws fails the run...", async () => {
   const tmp = makeTmp();
   try {
-    // GocciaRunner exposes no timer globals, but the queue still runs its own
+    // Without --virtual-timers GocciaRunner exposes no timer globals, but the queue still runs its own
     // users: AbortSignal.timeout's abort dispatches to a listener from a timer.
     // An exception that reaches the event loop is an uncaught error (Node:
     // printed, exit 1, and nothing else runs), as a queued callback's is.
@@ -7417,6 +7418,176 @@ await section("Loader: a timer callback that throws fails the run...", async () 
     const { json } = runLoaderJson('AbortSignal.timeout(0).onabort = () => { throw new RangeError("in json"); };\n');
     if (json.ok !== false || json.error?.type !== "RangeError" || json.error?.message !== "in json")
       throw new Error(`A throwing timer callback should be the JSON envelope's error, got: ${JSON.stringify({ ok: json.ok, error: json.error })}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: --virtual-timers gives a script timers, and its clocks go on by what they waited...", async () => {
+  const tmp = makeTmp();
+  try {
+    const wait = join(tmp, "wait.mjs");
+    writeFileSync(wait, [
+      "const day = 86400000;",
+      "const read = () => [Date.now(), Temporal.Now.instant().epochMilliseconds, performance.now()];",
+      "const before = read();",
+      "const order = [];",
+      'setTimeout(() => order.push("third"), 20);',
+      'setTimeout(() => order.push("first"), 10);',
+      'setTimeout(() => order.push("second"), 10);',
+      'clearTimeout(setTimeout(() => order.push("cleared"), 5));',
+      'const id = setInterval(() => { order.push("tick"); }, day);',
+      "await new Promise((resolve) => setTimeout(resolve, 3 * day - 1));",
+      "clearInterval(id);",
+      'console.log(order.join());',
+      "console.log(read().map((ms, i) => ms - before[i] >= 3 * day - 1 && ms - before[i] < 3 * day + 3600000).join());",
+      "",
+    ].join("\n"));
+    const printed = "first,second,third,tick,tick\ntrue,true,true";
+    const outputOf = (args: string[], expected: string, label: string): void => {
+      const proc = spawnSync([RUNNER, ...args], { stdout: "pipe", stderr: "pipe" });
+      const lines = normalizeLineEndings(proc.stdout.toString()).split("Running script")[0].trim();
+      if (proc.exitCode !== 0 || lines !== expected)
+        throw new Error(`${label}: expected ${expected}, got exit ${proc.exitCode}: ${lines}\n${proc.stderr}`);
+    };
+    outputOf([wait, "--virtual-timers"], printed, "--virtual-timers");
+    outputOf([wait, "--sandbox", "--virtual-timers"], printed, "--virtual-timers in sandbox mode");
+
+    // the run's time limit counts real time, so a wait past it is no timeout
+    outputOf([wait, "--virtual-timers", "--timeout=30s"], printed, "--virtual-timers under a time limit");
+
+    // without the option, and under --deterministic alone, nothing changes
+    const probe = join(tmp, "probe.mjs");
+    writeFileSync(probe, 'console.log([typeof setTimeout, typeof setInterval, typeof clearTimeout, typeof clearInterval].join());\n');
+    const none = "undefined,undefined,undefined,undefined";
+    const all = "function,function,function,function";
+    outputOf([probe], none, "no option");
+    outputOf([probe, "--deterministic"], none, "--deterministic alone");
+
+    // with it the clocks start at 0 and read exactly what was waited
+    const exact = join(tmp, "exact.mjs");
+    writeFileSync(exact, [
+      "let ticks = 0;",
+      "await new Promise((resolve) => { const id = setInterval(() => { if (++ticks === 3) { clearInterval(id); resolve(); } }, 1000); });",
+      "console.log(ticks, Date.now(), performance.now());",
+      "",
+    ].join("\n"));
+    outputOf([exact, "--virtual-timers", "--deterministic"], "3 3000 3000", "--virtual-timers --deterministic");
+
+    // and random delays give the same order in every run
+    const network = join(tmp, "network.mjs");
+    writeFileSync(network, [
+      "const answers = [];",
+      "await Promise.all([...Array(20).keys()].map(async (name) => {",
+      "  await new Promise((resolve) => setTimeout(resolve, Math.random() * 1000));",
+      "  answers.push(name);",
+      "}));",
+      'console.log(answers.join(" "));',
+      "",
+    ].join("\n"));
+    const order = (): string => {
+      const proc = spawnSync([RUNNER, network, "--virtual-timers", "--deterministic"], { stdout: "pipe", stderr: "pipe" });
+      if (proc.exitCode !== 0) throw new Error(`Random delays: exit ${proc.exitCode}: ${proc.stderr}`);
+      return normalizeLineEndings(proc.stdout.toString()).split("\n")[0];
+    };
+    const first = order();
+    const inStartOrder = [...Array(20).keys()].join(" ");
+    if (first === inStartOrder || [...first.split(" ")].sort((a, b) => Number(a) - Number(b)).join(" ") !== inStartOrder)
+      throw new Error(`Random delays should mix the 20 answers, got ${first}`);
+    if (order() !== first) throw new Error(`Random delays under --deterministic should repeat ${first}`);
+
+    // the config key governs its file, and the root config governs a sandbox run
+    const project = join(tmp, "project");
+    mkdirSync(project);
+    const config = join(project, "goccia.json");
+    writeFileSync(config, '{ "virtual-timers": true }');
+    const configured = join(project, "probe.mjs");
+    writeFileSync(configured, readFileSync(probe));
+    outputOf([configured], all, "the config key");
+    outputOf([probe, "--sandbox", `--config=${config}`], all, "the config key in sandbox mode");
+
+    // an interval nothing clears ends the run at the timer limit
+    const endless = join(tmp, "endless.js");
+    writeFileSync(endless, "setInterval(() => {}, 1000);\n");
+    const proc = spawnSync([RUNNER, endless, "--virtual-timers"], { stdout: "pipe", stderr: "pipe" });
+    const output = proc.stdout.toString() + proc.stderr.toString();
+    if (proc.exitCode !== 1 || !output.includes("Timer limit reached: 10000 timers"))
+      throw new Error(`An interval nothing clears should end at the timer limit, got exit ${proc.exitCode}: ${output}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: --virtual-timers answers a fetch before a timer fires, and AbortSignal.timeout keeps real time...", async () => {
+  // the answer takes longer than the timer's delay and less than the signal's
+  let answeredAt = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      if (request.url.endsWith("/never")) await new Promise(() => {});
+      await Bun.sleep(100);
+      answeredAt = performance.now();
+      return new Response("ok");
+    },
+  });
+  try {
+    const { exitCode, json, stderr } = await runLoaderJsonAsync(
+      [
+        `const url = "http://127.0.0.1:${server.port}/";`,
+        "const seen = [];",
+        'const timer = new Promise((resolve) => setTimeout(() => { seen.push("timer"); resolve(); }, 1));',
+        'await Promise.all([timer, fetch(url).then((response) => { seen.push("answer"); })]);',
+        'const ended = await fetch(url + "never", { signal: AbortSignal.timeout(200) }).catch((error) => error.name);',
+        'console.log(seen.join(), ended);',
+        "",
+      ].join("\n"),
+      ["--virtual-timers", "--source-type=module", "--allow-net=127.0.0.1"],
+      { timeout: 30_000 },
+    );
+    if (exitCode !== 0 || json.stdout.trim() !== "answer,timer TimeoutError")
+      throw new Error(`fetch under --virtual-timers: exit ${exitCode}, ${json.stdout}${stderr}${JSON.stringify(json.error)}`);
+    // the script makes the signal after the first answer, and its own clocks cannot tell real time from waited time
+    const realMs = performance.now() - answeredAt;
+    if (realMs < 190) throw new Error(`AbortSignal.timeout(200) took ${realMs} ms of real time`);
+  } finally {
+    server.stop(true);
+  }
+});
+
+await section("Runner sandbox mode: under --virtual-timers a nested run shares its caller's time...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const tree = writeSandboxTree(tmp, [
+      {
+        path: "/main.mjs",
+        text: [
+          'import fs from "fs";',
+          'import { runScript } from "goccia";',
+          "await new Promise((resolve) => setTimeout(resolve, 1000));",
+          'const child = runScript("/child.mjs").result;',
+          'const age = Date.now() - fs.statSync("/out.txt").mtimeMs;',
+          "console.log(child, Date.now(), age);",
+        ].join("\n"),
+      },
+      {
+        path: "/child.mjs",
+        text: [
+          'import fs from "fs";',
+          "const start = Date.now();",
+          "await new Promise((resolve) => setTimeout(resolve, 5000));",
+          'fs.writeFileSync("/out.txt", "x");',
+          "await new Promise((resolve) => setTimeout(resolve, 200));",
+          "[start, Date.now()].join();",
+        ].join("\n"),
+      },
+    ]);
+    const proc = spawnSync(
+      [RUNNER, "--copy", `${tree}=/`, "--entry=/main.mjs", "--virtual-timers", "--deterministic"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    if (proc.exitCode !== 0 || proc.stdout.toString().trim() !== "1000,6200 6200 200")
+      throw new Error(`A nested run's time: exit ${proc.exitCode}: ${proc.stdout}${proc.stderr}`);
   } finally {
     clean(tmp);
   }
@@ -15288,30 +15459,33 @@ await section("Runner: a script that catches every refused fetch still ends at -
   // Each call is let through by net, its URL checked, then charged as it waits; past the limit every call is refused
   // and the script catches the rejection and goes on. The refusals must count as a row and end the run while the loop
   // is still calling: when fetch() built a URL object to check the URL, that copy was refused first, what each
-  // refusal's collection left varied with how far the parse got, and the loop ran on until --timeout
+  // refusal's collection left varied with how far the parse got, and the loop ran on until --timeout. With a
+  // collection after each refusal the row is the same (ADR 0423)
   const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const tmp = makeNativeTmp();
   try {
     const url = `http://127.0.0.1:${silent.port}/`;
-    const { out, exitCode } = await runFetchScript(
-      tmp,
-      "caught.js",
-      [
-        `const url = ${JSON.stringify(url)} + "\u20ac".repeat(20000);`,
-        "let refused = 0;",
-        "for (const _ of Array.from({ length: 400 })) {",
-        "  fetch(url).catch(() => { refused++; });",
-        "  await null;",
-        "}",
-        'console.log("loop-done", refused);',
-      ],
-      ["--max-memory=32MiB", "--timeout=20s"],
-    );
-    if (exitCode === 0 || !(REFUSED_RESERVATION.test(out) || LIVE_HEAP_OVER_LIMIT.test(out)))
-      throw new Error(`the caught refusals should end the run at --max-memory (exit ${exitCode}):\n${out}`);
-    // a line of its own: an error's source excerpt can show the line that prints the word
-    if (/^loop-done \d+$/m.test(out))
-      throw new Error(`the eighth refusal should end the run before all 400 calls are made:\n${out}`);
+    for (const recover of ["", " Goccia.gc();"]) {
+      const { out, exitCode } = await runFetchScript(
+        tmp,
+        "caught.js",
+        [
+          `const url = ${JSON.stringify(url)} + "\u20ac".repeat(20000);`,
+          "let refused = 0;",
+          "for (const _ of Array.from({ length: 400 })) {",
+          `  fetch(url).catch(() => { refused++;${recover} });`,
+          "  await null;",
+          "}",
+          'console.log("loop-done", refused);',
+        ],
+        ["--max-memory=32MiB", "--timeout=20s"],
+      );
+      if (exitCode === 0 || !(REFUSED_RESERVATION.test(out) || LIVE_HEAP_OVER_LIMIT.test(out)))
+        throw new Error(`the caught refusals should end the run at --max-memory (exit ${exitCode}):\n${out}`);
+      // a line of its own: an error's source excerpt can show the line that prints the word
+      if (/^loop-done \d+$/m.test(out))
+        throw new Error(`the eighth refusal should end the run before all 400 calls are made:\n${out}`);
+    }
   } finally {
     silent.stop(true);
     clean(tmp);
@@ -15384,10 +15558,10 @@ await section("Runner: Headers does not copy a large header value character by c
 });
 
 await section("Runner: refused fetches with a large plain header value end at the memory limit...", async () => {
-  // A run ends at the eighth refusal in a row, of either kind, and a row starts again when a refusal, or a later
-  // collection that ends within the limit, leaves less live than the last refusal did (ADR 0210). Before #2847
+  // A run ends at the eighth refusal in a row, of either kind, and a row starts again when the script has let go of
+  // something it held (ADR 0423). Before #2847
   // normalizeValue's per-character copy took the heap over the limit: the calls were refused at the next safe point,
-  // and the collection after each, which freed that copy, left less and started the row again. Traced on that code,
+  // and the collection after each, which freed that copy, started the row again by the rule of that time. Traced then,
   // this loop got 190 refusals and never two in a row, made all 300 calls and then waited on the accepted requests
   // until --timeout. A plain value is no longer copied: what is refused is the request's own reservation, the call
   // leaves nothing behind for a collection to free, and the eighth refusal ends the run. Which kind the eighth is
@@ -17533,6 +17707,15 @@ await section("Runner sandbox mode: --deterministic stamps every file at the epo
     const inputMtime = Number(inputLine?.slice("input:".length).split(",")[1]);
     if (!(inputMtime > 1_000_000_000_000))
       throw new Error(`Sandbox timestamps without --deterministic should be the wall clock, got: ${live.stdout}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a later import() loads a module again after every save, also within one second (#3936)...", async () => {
+  const tmp = makeTmp();
+  try {
+    await checkModuleReload([RUNNER, "--source-type=module"], tmp, recordSpawned);
   } finally {
     clean(tmp);
   }
@@ -29056,6 +29239,21 @@ await section("Pipe script paths: process substitution, named pipes, /dev/stdin,
       const out = normalizeLineEndings(res.stdout);
       if (res.timedOut || res.exitCode !== 0 || !containsLine(out, "7"))
         throw new Error(`Imported named pipe failed (exit ${res.exitCode}, timedOut=${res.timedOut}): stdout=${out} stderr=${res.stderr}`);
+
+      // Writing to a pipe sets its modification time, which must not pass for another version of the module.
+      const twiceMain = join(impDir, "twice-main.js");
+      const twicePipe = join(impDir, "twice-pipe.js");
+      writeFileSync(twiceMain, [
+        'import * as first from "./twice-pipe.js";',
+        'console.log("same", first === (await import("./twice-pipe.js")));',
+        "",
+      ].join("\n"));
+      mkfifo(twicePipe);
+      const twiceRes = await runWithFifoPayload(twicePipe, 'console.log("evaluated");\n', [resolve(RUNNER), twiceMain], impDir);
+      const twiceOut = normalizeLineEndings(twiceRes.stdout);
+      if (twiceRes.timedOut || twiceRes.exitCode !== 0 || !containsLine(twiceOut, "same true") ||
+          twiceOut.split("\n").filter((line) => line === "evaluated").length !== 1)
+        throw new Error(`A named pipe imported twice is one module (exit ${twiceRes.exitCode}, timedOut=${twiceRes.timedOut}): stdout=${twiceOut} stderr=${twiceRes.stderr}`);
 
       const throwMain = join(impDir, "throw-main.js");
       const throwPipe = join(impDir, "throw-pipe.js");

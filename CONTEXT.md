@@ -98,6 +98,10 @@ _Avoid_: Package manifest, lock (unqualified).
 The engine-owned module that supplies JavaScript-observable time, time zone, and randomness. Hosts may inject its clock and RNG adapters; infrastructure timing is not part of the host environment.
 _Avoid_: Runtime surface, global clock, `Goccia.TimingUtils` when referring to script-visible values.
 
+**Virtual timers**:
+`setTimeout` and `setInterval` over the engine's virtual clock, which jumps to the next due timer instead of waiting. `GocciaRunner --virtual-timers` gives them to a script and moves the clocks it reads by what they waited. See [Virtual timers](docs/virtual-timers.md).
+_Avoid_: Fake timers (the test runner's mock, whose clock a suite moves), real timers.
+
 **Value handle**:
 A host's counted hold on one value of one engine (`TGocciaHandle`, `Goccia.Handles`). The value lives until its last hold is released, and every build checks the handle's engine, thread and lifetime at each use. See [Embedding](docs/embedding.md#values).
 _Avoid_: Reference (unqualified), root, raw value (a `TValue`, which nothing keeps alive).

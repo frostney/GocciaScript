@@ -86,6 +86,9 @@ type
     FAllowance: IGocciaInstructionBudget;
     FSetAside: Int64;
     FHeapShare, FCallersShare: THeapShare;
+    { of a nested run: how far its script's clocks were ahead when it started, as its caller's are, and what its timers
+      waited, in nanoseconds }
+    FClockStart, FTimePassed: Int64;
     procedure TakeCallersLimits;
     procedure GiveBackLimits;
     procedure EndShares;
@@ -125,6 +128,16 @@ type
     destructor Destroy; override;
     procedure CaptureConsole(const AMethod, ALine: UnicodeString);
     property Host: TGocciaSandboxHost read FHost;
+  end;
+
+  { The clock of a sandbox's files for a host whose runs have TGocciaEngine.VirtualTimers: AClock's epoch time (nil: the
+    system's) with what the timers of the run under way waited, so that a file is as old as the script's Date says. }
+  TGocciaSandboxTimersClock = class(TSandboxFsClock)
+  private
+    FClock: IGocciaHostClock;
+  public
+    constructor Create(const AClock: IGocciaHostClock);
+    function Now: TDateTime; override;
   end;
 
   { Configures the engine ARun.Engine, which is the thread's current one, before the program runs. An exception is the
@@ -250,7 +263,11 @@ uses
   Goccia.CapabilityAudit,
   Goccia.Handles,
   Goccia.EngineFault,
+  Goccia.Error.Messages,
   Goccia.Error.Suggestions,
+  {$IFDEF GOCCIA_FAULT_INJECTION}
+  Goccia.FaultInjection,
+  {$ENDIF}
   Goccia.HostAPI,
   Goccia.Sandbox,
   Goccia.Sandbox.Modules,
@@ -514,6 +531,10 @@ begin
     Engine.ConfigJson := Caller.ConfigJson;
     Engine.ExposeTimers := Caller.ExposeTimers;
   end;
+  { one time for both: the nested run starts at its caller's, and its caller goes on at the end of the nested run's }
+  Engine.VirtualTimers := Caller.VirtualTimers;
+  FClockStart := Caller.ClockAhead;
+  Engine.StartClockAhead(FClockStart);
   Engine.JSModuleSources := Caller.JSModuleSources;
   Engine.FetchMaxResponseBytes := Caller.FetchMaxResponseBytes;
   Engine.InspectDepth := Caller.InspectDepth;
@@ -685,6 +706,9 @@ begin
       if Assigned(FHost.OnEngineTemplate) then
         Template := FHost.OnEngineTemplate(Self);
       FFromTemplate := Template <> nil;
+      {$IFDEF GOCCIA_FAULT_INJECTION}
+      if Parent <> nil then InjectFaultAt('nested-engine');
+      {$ENDIF}
       if FFromTemplate then
         Engine := Template.NewEngine
       else
@@ -696,10 +720,14 @@ begin
     finally
       { however the run ended. Its caller's engine, when it has one, is current again }
       try
+        if (Parent <> nil) and (Engine <> nil) then
+          FTimePassed := Engine.ClockAhead - FClockStart;
         FreeAndNil(Engine);
       finally
         { before OnRunEnded, which may use the caller's engine }
         GiveBackLimits;
+        if FTimePassed > 0 then
+          Parent.Engine.PassTime(FTimePassed);
         FreeAndNil(FResolver);
         if FConfigured and Assigned(FHost.OnRunEnded) then
         begin
@@ -723,7 +751,7 @@ begin
         { a nested run's engine the process has no memory for (on a 32-bit build the nesting limit's engines,
           each with its register stack and frames, fill the address space first): the host's ceiling, which a
           guest reaches by nesting, as the nesting depth is }
-        EndAs(sfkResourceLimit, E.Message)
+        EndAs(sfkResourceLimit, SErrorNoMemoryForNestedWork)
       else if (Parent <> nil) and FRunning then
       begin
         { a callback of the host's raised it, which ends the scripts of both engines (docs/several-engines.md) }
@@ -748,6 +776,21 @@ end;
 procedure TGocciaSandboxRun.MarkAttached;
 begin
   SetSandboxRun(Self);
+end;
+
+{ TGocciaSandboxTimersClock }
+
+constructor TGocciaSandboxTimersClock.Create(const AClock: IGocciaHostClock);
+begin
+  inherited Create;
+  FClock := AClock;
+  if FClock = nil then
+    FClock := TGocciaSystemHostClock.Create;
+end;
+
+function TGocciaSandboxTimersClock.Now: TDateTime;
+begin
+  Result := SandboxUnixNanosecondsToDateTime(AheadOf(FClock.EpochNanoseconds));
 end;
 
 { TGocciaSandboxHost }
@@ -911,6 +954,9 @@ begin
     Run.FHost := Self;
     Run.Context := AContext;
     Run.EntryPath := AEntryPath;
+    {$IFDEF GOCCIA_FAULT_INJECTION}
+    if AParent <> nil then InjectFaultAt('nested-files');
+    {$ENDIF}
     Run.FText := AContext.Fs.SnapshotReadAllText(AEntryPath);
     Run.Source := CreateFileTextLines(Run.FText);
     Run.Parent := AParent;
@@ -951,6 +997,16 @@ begin
   end;
 end;
 
+{ the result of a nested run that did not come to run }
+function EndedBefore(const AKind: TGocciaSandboxFailureKind; const AMessage: string): TGocciaSandboxRunResult;
+begin
+  Result := Default(TGocciaSandboxRunResult);
+  Result.ExitCode := 1;
+  Result.FailureKind := AKind;
+  Result.ErrorMessage := AMessage;
+  Result.ErrorOutput := AMessage + sLineBreak;
+end;
+
 function TGocciaSandboxHost.ExecuteNested(const AContext: TGocciaSandboxContext;
   const AEntryPath: string; const AOptions: TGocciaSandboxRunOptions):
   TGocciaSandboxRunResult;
@@ -966,10 +1022,16 @@ begin
       'sandbox runScript nesting limit exceeded');
   if not NativeStackHolds(NESTED_RUN_STACK) then
     raise EGocciaSandboxStackLow.Create('Maximum call stack size exceeded');
-  if AOptions.Isolated then
-    Result := ExecuteIsolated(AContext, AEntryPath, AOptions, Parent)
-  else
-    Result := ExecuteInContext(AContext, AEntryPath, Parent);
+  try
+    if AOptions.Isolated then
+      Result := ExecuteIsolated(AContext, AEntryPath, AOptions, Parent)
+    else
+      Result := ExecuteInContext(AContext, AEntryPath, Parent);
+  except
+    { for its files or its result, as Execute has it for its engine }
+    on EOutOfMemory do
+      Result := EndedBefore(sfkResourceLimit, SErrorNoMemoryForNestedWork);
+  end;
 end;
 
 { what is left of a quota for an isolated run, 0 when there is none }
@@ -989,16 +1051,6 @@ var
   ChildContext: TGocciaSandboxContext;
   RemainingBytes: Int64;
   RemainingNodes: Integer;
-
-  function Failed(const AKind: TGocciaSandboxFailureKind; const AMessage: string): TGocciaSandboxRunResult;
-  begin
-    Result := Default(TGocciaSandboxRunResult);
-    Result.ExitCode := 1;
-    Result.FailureKind := AKind;
-    Result.ErrorMessage := AMessage;
-    Result.ErrorOutput := AMessage + sLineBreak;
-  end;
-
 begin
   RemainingBytes := RemainingQuota(AContext.Fs.QuotaBytes, AContext.Fs.UsedBytes, 'byte');
   RemainingNodes := Integer(RemainingQuota(AContext.Fs.NodeQuota, AContext.Fs.NodeCount, 'node'));
@@ -1009,6 +1061,9 @@ begin
   try
     try
       ChildContext.RunScriptCallback := ExecuteNested;
+      {$IFDEF GOCCIA_FAULT_INJECTION}
+      InjectFaultAt('nested-files');
+      {$ENDIF}
       CopyNestedInputs(AContext, ChildContext, AOptions);
       ChildContext.CaptureBaseline;
       Result := ExecuteInContext(ChildContext,
@@ -1027,15 +1082,17 @@ begin
         raise;
       on E: EGocciaSandboxHostException do
         raise;
+      on EOutOfMemory do
+        raise;   { ExecuteNested has the result }
       on E: ESandboxFsQuotaExceeded do
-        Result := Failed(sfkResourceLimit, E.Message);
+        Result := EndedBefore(sfkResourceLimit, E.Message);
       on E: ESandboxFsError do
-        Result := Failed(sfkScriptError, E.Message);
+        Result := EndedBefore(sfkScriptError, E.Message);
       on E: Exception do
       begin
         if IsEngineFault(E) then
           AbortOnEngineFault(AEntryPath, E);
-        Result := Failed(sfkHostError, E.Message);
+        Result := EndedBefore(sfkHostError, E.Message);
       end;
     end;
   finally

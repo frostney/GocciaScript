@@ -81,6 +81,7 @@ lost, and `stderr` says so. A wrong option rejects the promise, with a `TypeErro
 | `functions`, `modules` | Your own functions, as globals and as modules ([Run a script and extend it](#run-a-script-and-extend-it)) | none |
 | `value` | `false` leaves the script's last value unread | `true` |
 | `compat` | Older JavaScript forms to switch on ([Syntax](#syntax)) | none |
+| `virtualTimers` | Gives the script [timers that take no real time](#timers) | `false` |
 
 A result has `value`, a copy of the script's last value, and `deleted`, the paths the script removed. To give a run's
 files to the next run, remove those, then write `files`.
@@ -114,8 +115,8 @@ Runs share nothing. Several can go at once, each in a worker of its own that lat
 
 GocciaScript is a modern subset of JavaScript and TypeScript. Scripts use `const` and `let`, `===`, arrow functions,
 classes, modules and `for...of`, and a semicolon ends each statement. `var`, `function`, `==`, `while` and `for (;;)`
-are left out. There are no timers. Of TypeScript, `constructor(public x: number)`, `<T>value` and `const enum` are
-syntax errors.
+are left out. There are no timers unless you [switch them on](#timers). Of TypeScript, `constructor(public x: number)`,
+`<T>value` and `const enum` are syntax errors.
 
 If a language model writes your scripts, tell it that syntax: `guidance` is the text for its system prompt or for the
 description of your tool.
@@ -124,9 +125,35 @@ description of your tool.
 import { guidance } from "gocciascript";
 ```
 
+It says that there is no `setTimeout`. With `virtualTimers: true`, take that out:
+
+```js
+const withTimers = guidance.replace("require, process or setTimeout", "require or process");
+```
+
 To run existing code, switch the older forms on with `compat`, for example `compat: ["var", "function"]`. The names
 are `annex-b`, `arguments-object`, `asi`, `for-in-loop`, `function`, `label`, `loose-equality`, `non-strict-mode`,
 `traditional-for-loop`, `var` and `while-loops`.
+
+## Timers
+
+With `virtualTimers: true` a script has `setTimeout`, `setInterval`, `clearTimeout` and `clearInterval`. They run on a
+virtual clock: a wait takes no real time, and `Date` moves on as if it had. An answer that `fetch` or one of your
+functions still owes the script comes before any timer.
+
+```js
+const { stdout } = await run(
+  `const start = Date.now();
+   await new Promise((resolve) => setTimeout(resolve, 3 * 24 * 60 * 60 * 1000));
+   console.log(Math.floor((Date.now() - start) / 86_400_000), "days");`,
+  { virtualTimers: true },
+);
+
+stdout; // "3 days\n", in milliseconds
+```
+
+Leave them off for a script that waits for something outside it, such as a server it asks again every second: its waits
+would be over at once. [Virtual timers](https://www.gocciascript.dev/docs/virtual-timers) has the details.
 
 ## Where it runs
 
@@ -256,4 +283,5 @@ it sees only the files under the current directory.
 
 ## License
 
-MIT. The package contains [ICU](https://icu.unicode.org), under the license in `ICU-LICENSE.txt`.
+MIT. The package contains [ICU](https://icu.unicode.org), under the license in `ICU-LICENSE.txt`, and
+other work under those in `THIRD-PARTY-LICENSES.txt`.

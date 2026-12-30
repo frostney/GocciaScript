@@ -54,6 +54,10 @@ The deterministic profile, which `--deterministic`, `"deterministic": true` and 
 
 The sandbox virtual filesystem is such state. In `GocciaRunner`'s sandbox mode, `--deterministic` also stamps the filesystem with the profile's clock: every access, modification, change and birth time is the epoch, for the copied inputs, the files the run writes, and the files of isolated nested runs. `fs.statSync(path).mtimeMs` reads `0` as `Date.now()` does, and two runs print the same times and write the same diff. A JSON diff still lists every content change, but its `metadataChanges` is empty, because no timestamp moves. Nothing is ever newer than the module the loader cached, so a module rewritten during the run is not reloaded by a later import, and a failed import is not retried after its file is rewritten. An embedder keeps its own sandbox in step by passing a clock to the context ([Running Programs over Files in Memory](sandbox-host.md#a-run)). [ADR 0151](adr/0151-deterministic-sandbox-runs-stamp-files-with-the-deterministic-clock.md) records the decision.
 
+## Clocks Under Virtual Timers
+
+With `GocciaRunner --virtual-timers`, or `TGocciaEngine.VirtualTimers`, what a script's timers wait is added to the clock it reads, whichever that is: the system's, a provider module's or the deterministic profile's. The sandbox filesystem's times follow: with `--deterministic` as well, a file written after a wait of a second reads `mtimeMs` 1000. See [Virtual timers](virtual-timers.md#what-the-clocks-read).
+
 ## Mocked Clocks
 
 The test runner's fake timers (`prelude/timers.js`) layer a mocked clock over the configured providers rather than replacing them: a mocked epoch time, a mocked monotonic time, or both. This is the layer the [virtual timer queue](adr/0113-deterministic-virtual-timer-queue.md) installs, so `Date`, `Temporal.Now`, and `performance` all report the same simulated instant. An event's `timeStamp` and `console.time` read the clock as `performance.now()` does.

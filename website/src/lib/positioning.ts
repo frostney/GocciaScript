@@ -51,7 +51,7 @@ export const FACTS: readonly Fact[] = [
   },
   {
     topic: "Compilers",
-    text: "Free Pascal builds every binary, and is what a program needs to embed the engine. Delphi support is planned for a later release.",
+    text: "Free Pascal builds every binary, and a program that compiles the engine in needs it. A program in another language uses the shared library. Delphi support is planned for a later release.",
     docs: "/docs/embedding",
   },
 ];
