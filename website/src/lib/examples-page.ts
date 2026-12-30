@@ -5,16 +5,14 @@ import { examplesOf, type ShownExample } from "./example-folders";
 
 export const EXAMPLES_TITLE = "Examples";
 export const EXAMPLES_INTRO =
-  "Programs to copy and change. Each is a folder that runs with GocciaScript 0.23.0 or later. The runner's own lines, such as the time a script took, are left out here.";
+  "These are programs you can copy and change. Each one is a folder, and you need [GocciaScript 0.23.0 or later](/installation) to run it. The runner also prints how long a script took, which isn't shown here.";
 export const EXAMPLES_DESCRIPTION =
-  "Programs for GocciaScript with their source, commands and output: a linter that also formats, a bundler, a web server, a deterministic simulation.";
-export const INSTALL_LINK = {
-  href: "/installation",
-  label: "Install GocciaScript",
-};
-export const SOURCE_LABEL = "The folder on GitHub";
+  "Programs for GocciaScript with their source, commands and output, such as a linter that also formats, a bundler, a web server and a deterministic simulation.";
+/** What an example is, and where its folder is. */
+export const exampleText = ({ text, sourceUrl }: ShownExample) =>
+  `${text} You can find [the folder on GitHub](${sourceUrl}).`;
 export const SECOND_TERMINAL =
-  "In a second terminal, in the same folder, while it runs:";
+  "While it runs, use a second terminal in the same folder:";
 
 /** The order of the page. */
 const ORDER = [

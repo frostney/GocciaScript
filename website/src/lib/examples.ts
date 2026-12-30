@@ -15,8 +15,8 @@ export type Example = {
 export const EXAMPLES: Example[] = [
   {
     id: "blank",
-    label: "Blank — start from scratch",
-    desc: "An empty editor. Tab completes the suggested word.",
+    label: "Blank editor",
+    desc: "This is an empty editor. Tab completes the suggested word.",
     code: `// Write your GocciaScript here.
 
 `,
@@ -24,8 +24,8 @@ export const EXAMPLES: Example[] = [
   {
     id: "types",
     ext: "ts",
-    label: "TC39 Type Annotations — types-as-comments semantics",
-    desc: "The TC39 Type Annotations proposal lets supported annotations run directly with no runtime effect by default; GocciaScript's optional --strict-types extension adds runtime contracts.",
+    label: "TypeScript without a build step",
+    desc: "You can run TypeScript as it is. The types do nothing by default, as in the TC39 proposal, and `--strict-types` checks them while the script runs.",
     code: `// Proposal-compatible default: annotations have no runtime effect.
 // Runs directly — no transpilation step.
 
@@ -58,9 +58,9 @@ console.log("Total:", format(subtotal(cart), "EUR"));`,
   {
     id: "enums",
     ext: "ts",
-    label: "Enums — TC39 Stage-1 proposal",
-    desc: "Enum declarations compile to frozen, null-prototype objects with Symbol.iterator entries and Symbol.toStringTag.",
-    code: `// Enum declarations — TC39 Stage-1 proposal
+    label: "Enums (TC39 proposal)",
+    desc: "An enum is a frozen object without a prototype. You can loop over its entries with `Symbol.iterator`.",
+    code: `// Enum declarations, a TC39 Stage-1 proposal
 enum OrderStatus {
   Pending = 0,
   Brewing = 1,
@@ -91,8 +91,8 @@ console.log("Null prototype:", Object.getPrototypeOf(OrderStatus) === null);`,
   },
   {
     id: "generator-style",
-    label: "Generators — method shorthand + yield",
-    desc: "Generator methods, yield, yield*, and iterator helpers.",
+    label: "Generator methods and yield",
+    desc: "Generator methods, `yield`, `yield*` and iterator helpers.",
     code: `// Generator method shorthand is default GocciaScript syntax.
 const sequences = {
   *numbers(start, count, step = 1) {
@@ -126,8 +126,8 @@ console.log("Range sum:", sum);`,
   },
   {
     id: "pattern-matching",
-    label: "Pattern matching — match / is",
-    desc: "TC39 proposal syntax for match clauses and is-pattern filters.",
+    label: "Pattern matching with match and is",
+    desc: "Pattern matching from the TC39 proposal, with `match` and `is`.",
     code: `// TC39 pattern matching proposal syntax.
 const describe = (event) => match (event) {
   { type: "order", items: [const drink, const qty] }:
@@ -156,9 +156,9 @@ for (const order is { total: const total } if (total > 10) of orders) {
   },
   {
     id: "resources",
-    label: "Resource management — using / await using",
-    desc: "Explicit resource management (ES2027): 'using' and 'await using' bindings auto-dispose at block exit, in reverse declaration order. DisposableStack collects an unknown number of resources.",
-    code: `// Explicit resource management — automatic cleanup at block exit.
+    label: "Resources with using and await using",
+    desc: "`using` and `await using` (ES2027) clean up at the end of a block, in reverse order. `DisposableStack` is for when you don't know how many resources there will be.",
+    code: `// Explicit resource management: automatic cleanup at block exit.
 class Grinder {
   constructor(label) {
     this.label = label;
@@ -211,8 +211,8 @@ class SteamWand {
   },
   {
     id: "test-runner",
-    label: "Test runner — describe / test / expect",
-    desc: "GocciaTestRunner globals for suites, assertions, and runner output.",
+    label: "Tests with describe, test and expect",
+    desc: "A test suite with assertions, run by `GocciaTestRunner`.",
     runner: "test",
     code: `// Runs with GocciaTestRunner, so describe/test/expect are available.
 const menu = [
@@ -254,9 +254,9 @@ describe("coffee order helpers", () => {
   },
   {
     id: "coffee",
-    label: "CoffeeShop — private fields + class",
-    desc: "Classes with hash-prefixed private fields, getters, and array methods — from the README.",
-    code: `// CoffeeShop — class with private fields
+    label: "Coffee shop: a class",
+    desc: "A class with `#private` fields, getters and array methods.",
+    code: `// A class with private fields
 class CoffeeShop {
   #name = "Goccia Coffee";
   #beans = ["Arabica", "Robusta", "Ethiopian"];
@@ -286,9 +286,9 @@ console.log("Menu:", shop.getMenu());`,
   {
     id: "coffee-typed",
     ext: "ts",
-    label: "CoffeeShop · typed — types, enums, private fields",
-    desc: "The home-page example. Types-as-comments, enums, interfaces, private fields, getters, and generic Record types — all in one program.",
-    code: `// Types-as-comments, enums, private fields — all stock GocciaScript.
+    label: "Coffee shop: types and enums",
+    desc: "Types, enums, interfaces, private fields, getters and generic `Record` types in one program.",
+    code: `// Types-as-comments, enums, private fields: all of it is stock GocciaScript.
 type Currency = "USD" | "EUR" | "GBP";
 
 enum DrinkSize {
@@ -332,8 +332,8 @@ console.log(\`Your total: \${total}\`);`,
   },
   {
     id: "fetch",
-    label: "Async / await — fetch + Promise",
-    desc: "Top-level await, async arrow functions, and a sandboxed fetch (hosts granted with --allow-net).",
+    label: "Async code and fetch",
+    desc: "Top-level `await`, `async` arrow functions, and `fetch` to the hosts that `--allow-net` names.",
     code: `const fetchJoke = async () => {
   const res = await fetch("https://icanhazdadjoke.com/", {
     headers: { Accept: "application/json" },
@@ -357,8 +357,8 @@ console.log("Brew queue:", results);`,
   },
   {
     id: "temporal",
-    label: "Temporal — date math without Date",
-    desc: "Temporal API for unambiguous date/time arithmetic and calendar handling.",
+    label: "Dates with Temporal",
+    desc: "Dates, times and calendars with the `Temporal` API.",
     code: `// Today's instant in Rome
 const now = Temporal.Now.zonedDateTimeISO("Europe/Rome");
 console.log("Now in Rome:", now.toString());
@@ -379,8 +379,8 @@ console.log("Time to ship:", span.toString());`,
   },
   {
     id: "data",
-    label: "Structured data — TOML / YAML / CSV parsers",
-    desc: "Parse structured data at runtime via goccia:toml, goccia:yaml, and goccia:csv modules (CLI projects can also import .json, .toml, .yaml, and .csv files directly).",
+    label: "TOML, YAML and CSV",
+    desc: "Read TOML, YAML and CSV with `goccia:toml`, `goccia:yaml` and `goccia:csv`. On the command line you can also import such files directly.",
     code: `// Runtime parsers are import-only goccia: modules, not globals.
 import * as TOML from "goccia:toml";
 import * as YAML from "goccia:yaml";
@@ -416,8 +416,8 @@ console.log("CSV rows:", rows);`,
   },
   {
     id: "binary",
-    label: "TypedArrays — binary data",
-    desc: "ArrayBuffer + TypedArrays for low-level binary work; all views share the same backing memory.",
+    label: "Typed arrays",
+    desc: "`ArrayBuffer` and typed arrays for binary data. All views share the same memory.",
     code: `// 16 bytes of backing storage
 const buf = new ArrayBuffer(16);
 
@@ -439,8 +439,8 @@ console.log("decoded:", new TextDecoder().decode(bytes));`,
   },
   {
     id: "decorators",
-    label: "Decorators — class members",
-    desc: "Stage-2.7 decorators using object-method shorthand wrappers.",
+    label: "Decorators",
+    desc: "Decorators (stage 2.7) that wrap object methods.",
     code: `const log = (value, context) => {
   return ({
     [context.name](...args) {
@@ -478,8 +478,8 @@ console.log("fib(6) =", m.fib(6));`,
   },
   {
     id: "fibfizz",
-    label: "FizzBuzz + fibonacci",
-    desc: "Classic algorithms — Array methods, default generator method shorthand, and for...of (no traditional for loops).",
+    label: "FizzBuzz and Fibonacci",
+    desc: "Classic algorithms with array methods, generator methods and `for...of`, without traditional `for` loops.",
     code: `// FizzBuzz via map
 const fizzbuzz = (n) =>
   Array.from({ length: n }, (_, i) => {

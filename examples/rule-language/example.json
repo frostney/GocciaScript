@@ -1,6 +1,6 @@
 {
   "title": "Rule language",
-  "text": "Price rules in JavaScript's syntax, with a meaning of your own: an amount has a currency, euros plus dollars is an error, and functions and loops do not exist.",
+  "text": "These price rules look like JavaScript but work differently. Every amount has a currency, adding euros to dollars is an error, and there are no functions or loops.",
   "files": ["language.ts", "money.ts", "prices.ts", "rules/basket.rule", "rules/currencies.rule", "rules/loop.rule"],
   "runs": [
     {

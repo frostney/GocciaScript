@@ -1,11 +1,20 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Prose } from "@/components/page-section";
+import { CHECKS } from "@/lib/check-runs";
+import * as compatibility from "@/lib/compatibility-text";
+import { DOCS_PARTS } from "@/lib/docs-groups";
+import { EXAMPLES } from "@/lib/examples";
+import * as examplesPage from "@/lib/examples-page";
 import * as home from "@/lib/home";
 import { homeFigures } from "@/lib/home-figures";
 import { inlineParts, linksIn, plainText } from "@/lib/inline-text";
+import * as installation from "@/lib/installation";
+import * as performance from "@/lib/performance-text";
 import * as positioning from "@/lib/positioning";
+import * as results from "@/lib/results-text";
 import * as sandbox from "@/lib/sandbox";
+import { TEST262_COUNT_NOTE } from "@/lib/test262-counts";
 
 const TEXT =
   "Turn on `--allow-net`, as [the `fetch` guide](/docs/fetch) says, or [run](/install) `a b`.";
@@ -42,10 +51,13 @@ const NOT_PROSE = new Set([
   "flags",
   "clip",
 ]);
-const SENTENCES = new Set(["text", "more", "step"]);
+const SENTENCES = new Set(["text", "more", "step", "what", "desc"]);
 function sentences(value: unknown, key = ""): string[] {
   if (typeof value === "string")
-    return SENTENCES.has(key) || /_(?:TEXT|INTRO|SUMMARY)$|^INSTALLS$/.test(key)
+    return SENTENCES.has(key) ||
+      /_(?:TEXT|INTRO|SUMMARY|MORE|READING|NOTE|MEASURED|ALWAYS|TERMINAL)$|^(?:INSTALLS|HOW_TO_READ|ABOUT_TEST262)$/.test(
+        key,
+      )
       ? [value]
       : [];
   if (Array.isArray(value)) return value.flatMap((one) => sentences(one, key));
@@ -60,12 +72,37 @@ const CODE =
   /(?:^|\s)--[a-z]|(?<!Node)\.(?:[jt]sx?|m[jt]s)\b|\w\(\)|[!=]==?|\b(?:var|eval|node_modules|Goccia[A-Z]\w*Runner|GocciaRunner)\b|\b[A-Za-z]+\.(?:prototype|random|now)\b/;
 
 test("code in a text is marked as code, and no text has a long dash", () => {
-  const texts = [home, positioning, sandbox, homeFigures(null, null)].flatMap(
-    (value) => sentences(value),
-  );
+  const texts = [
+    home,
+    positioning,
+    homeFigures(null, null),
+    installation,
+    installation.installWays(null),
+    sandbox,
+    examplesPage,
+    EXAMPLES,
+    DOCS_PARTS,
+    CHECKS,
+    results,
+    performance,
+    compatibility,
+    { TEST262_COUNT_NOTE },
+  ].flatMap((value) => sentences(value));
   expect(texts).toContain(home.CONTROLS_TEXT);
   expect(texts).toContain(home.USES[0].text);
   expect(texts).toContain(positioning.GOCCIASCRIPT_SUMMARY);
+  for (const text of [
+    installation.PIN.text,
+    sandbox.ADD[0].text,
+    examplesPage.EXAMPLE_PROGRAMS[0].text,
+    EXAMPLES[0].desc,
+    DOCS_PARTS[0].groups[0].entries[0].text,
+    CHECKS[0].what,
+    results.ABOUT_TEST262,
+    performance.HOW_MEASURED[0],
+    TEST262_COUNT_NOTE,
+  ])
+    expect(texts).toContain(text);
   for (const text of texts) {
     const words = inlineParts(text)
       .filter(({ kind }) => kind !== "code")
@@ -74,4 +111,5 @@ test("code in a text is marked as code, and no text has a long dash", () => {
     expect(words).not.toMatch(CODE);
     expect(words).not.toContain("—");
   }
+  for (const { label } of EXAMPLES) expect(label).not.toContain("—");
 });

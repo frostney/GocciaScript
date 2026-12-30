@@ -9,10 +9,10 @@ import type { SandboxRunRequest } from "@/lib/wasm-worker-protocol";
 
 export const SANDBOX_TITLE = "Run code you don’t trust";
 export const SANDBOX_INTRO =
-  "A model or a customer wrote the script. `GocciaRunner` runs it on copies of the files you name, stops it at the limits you set, and shows you what it changed.";
+  "A model or a customer wrote the script. `GocciaRunner` runs it on copies of the files you name, stops it at the limits you set and shows you what it changed.";
 
 export const SANDBOX_DESCRIPTION =
-  "Run code that a model or a customer wrote: on copies of the files you name, with limits on files, network, time and memory.";
+  "Run code that a model or a customer wrote, on copies of the files you name and with limits on files, network, time and memory.";
 
 /** What one run printed, and the code it exited with. */
 export type RunOutput = { stdout: string; stderr: string; exitCode: number };
@@ -107,20 +107,18 @@ console.log(\`\${batch.length} checked, \${odd.length} unusual\`);
 
 export const LIMITS_TITLE = "You decide what it can reach";
 export const LIMITS_TEXT =
-  "Choose a limit, change it, or edit the script and run it here.";
+  "Choose a limit and change it, or edit the script and run it right here.";
 export const LIMITS_ALWAYS =
   "No option lets a script in the sandbox start a program or load a native library.";
-export const LIMITS_LINK = {
-  href: "/docs/permissions#sandbox-mode",
-  label: "Every rule and option",
-} as const;
+export const LIMITS_MORE =
+  "The docs have [every rule and option](/docs/permissions#sandbox-mode).";
 
 export const LIMITS: readonly Limit[] = [
   {
     id: "files",
     label: "Files",
     flags: ["--copy"],
-    text: "It sees copies of the files you name, and no other file of yours but the script.",
+    text: "The script sees copies of the files you name, and none of your other files.",
     choice: "Files to copy in",
     files: [
       {
@@ -151,7 +149,7 @@ console.log(fs.existsSync("/etc/passwd"));
     id: "changes",
     label: "Changes",
     flags: ["--diff"],
-    text: "Its files, your copies included, stay in memory: 16 MiB, unless you raise it with `--max-fs-bytes`. You see what it changed as a diff. A file you copy with `--copy-rw` is written back after a run that succeeds.",
+    text: "The script's files, including your copies, stay in memory. They can take up 16 MiB unless you raise that with `--max-fs-bytes`. You see what it changed as a diff. If you copy a file with `--copy-rw`, it's written back after a run that succeeds.",
     files: [
       {
         name: "edit.ts",
@@ -181,7 +179,7 @@ fs.writeFileSync("/note.txt", note.toUpperCase());
     id: "network",
     label: "Network",
     flags: ["--allow-net"],
-    text: "It reaches the hosts you name. Without the option it reaches none, and `--allow-net` alone opens every public host.",
+    text: "A script can't reach any host by default. You can name the hosts it may reach, or open every public host with `--allow-net` on its own.",
     choice: "Hosts it may reach",
     files: [
       {
@@ -214,7 +212,7 @@ console.log(await reach("example.com"));
     id: "time",
     label: "Time",
     flags: ["--timeout"],
-    text: "It runs until it ends, unless you set a limit. Then a script that is still running is stopped.",
+    text: "A script runs until it ends, unless you set a time limit. If it's still running by then, it's stopped.",
     choice: "Time limit",
     files: [
       {
@@ -240,7 +238,7 @@ console.log(await reach("example.com"));
     id: "memory",
     label: "Memory",
     flags: ["--max-memory"],
-    text: "Caps the memory for the script's data. Without a limit, that is half of the memory available, and 8 GB at most (700 MB for a 32-bit build, as in this page).",
+    text: "This limits the memory for the script's data. By default that's half of the available memory and 8 GB at most, or 700 MB for a 32-bit build like the one on this page.",
     choice: "Memory limit",
     files: [
       {
@@ -313,11 +311,7 @@ export function outputLines({
 
 export const HOSTS_TITLE = "Call it from your program";
 export const HOSTS_TEXT =
-  "Start one `GocciaRunner` for each script. It exits with `0` when all went well, and with `1` when the script failed, reached a limit or could not have its changes written back. `2` means that nothing ran, and `70` that the engine itself failed. The reason is on standard error. `GocciaRunner` is a reference host, an example of what your own program can do when it embeds the engine.";
-export const HOSTS_LINK = {
-  href: "/docs/sandbox",
-  label: "Guide to the sandbox",
-} as const;
+  "Start one `GocciaRunner` for each script and check its exit code. `0` means everything went well. `1` means the script failed, hit a limit or couldn't have its changes written back. `2` means nothing ran, and `70` means the engine itself failed. You'll find the reason on standard error. `GocciaRunner` is an example of what your own program can do when it embeds the engine, and the [sandbox guide](/docs/sandbox) has the details.";
 
 const HOST_OUTPUT: readonly OutputLine[] = outputLines(TASK.options[0].output);
 
@@ -383,49 +377,36 @@ const { bash, goccia } = LLM_CALL_TOKENS;
 
 export const ONE_CALL = {
   title: "One call instead of five",
-  text: "To find the outliers in a batch, an agent with Bash and `jq` lists, reads, sums, averages and filters, and waits for each result. One script does all of it, and the model reads only the result.",
+  text: "To find the outliers in a batch with Bash and `jq`, an agent lists, reads, sums, averages and filters, and waits for each result. With GocciaScript it writes one script and gets one result. We wrote both versions by hand and counted the tokens with the tokenizer of `gpt-5`. The docs show [both runs and how they're counted](/docs/sandbox#one-script-instead-of-five-commands).",
   figures: [
     {
       value: String(goccia.in.length),
-      text: `tool call, against ${bash.in.length} with Bash and \`jq\``,
+      text: `tool call, compared with ${bash.in.length} with Bash and \`jq\``,
     },
     {
       value: count(goccia.in),
-      text: `tokens for the model to read, against ${count(bash.in)}`,
+      text: `tokens for the model to read, compared with ${count(bash.in)}`,
     },
     {
       value: count(goccia.out),
-      text: `tokens for the model to write, against ${count(bash.out)}`,
+      text: `tokens for the model to write, compared with ${count(bash.out)}`,
     },
   ],
-  link: {
-    href: "/docs/sandbox#one-script-instead-of-five-commands",
-    label: "Both runs, and how they are counted",
-  },
 } as const;
 
-export const ADD_TITLE = "What to add yourself";
+export const ADD_TITLE = "What you still need to add";
 
 export const ADD = [
   {
-    title: "A wall around the process",
-    text: "Nobody outside the project has audited the sandbox yet. Run code from strangers in a container, in a virtual machine or as a user with few rights.",
-    link: {
-      label: "What the sandbox promises",
-      href: "https://github.com/frostney/GocciaScript/blob/main/VISION.md#reference-host-a-sandbox-for-ai-agents",
-    },
+    title: "Isolation for the process",
+    text: "Nobody outside the project has audited the sandbox yet. If strangers wrote the code, run it in a container, in a virtual machine or as a user with few rights. We've written down [what the sandbox promises](https://github.com/frostney/GocciaScript/blob/main/VISION.md#reference-host-a-sandbox-for-ai-agents).",
   },
   {
     title: "A limit on the whole process",
-    text: "`--max-memory` counts the script's data, not all that the process uses. For a hard limit, set one in the operating system or the container too.",
-    link: {
-      label: "Limits and units",
-      href: "/docs/permissions#limits-and-units",
-    },
+    text: "`--max-memory` counts the script's data and what it prints, not everything the process uses. If you need a hard limit, set one in the operating system or the container too. The docs list [every limit and its unit](/docs/permissions#limits-and-units).",
   },
   {
     title: "A fixed version",
-    text: "GocciaScript is pre-1.0. Command-line options can change between releases, so install a version you tested and read the changelog before you upgrade.",
-    link: { label: "Install a version", href: "/installation" },
+    text: "GocciaScript is pre-1.0, and command-line options can change between releases. The Installation page shows [how to stay on one version](/installation). Read the changelog before you upgrade.",
   },
 ] as const;

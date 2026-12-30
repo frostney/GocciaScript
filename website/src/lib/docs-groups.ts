@@ -31,7 +31,7 @@ const USE: DocsGroup[] = [
   {
     id: "start",
     title: "Start here",
-    text: "Write a program, and learn what the engine is.",
+    text: "Write your first program and get to know the engine.",
     entries: [
       {
         path: "docs/tutorial.md",
@@ -55,7 +55,7 @@ const USE: DocsGroup[] = [
   {
     id: "embed",
     title: "Embed the engine",
-    text: "Run scripts inside your application, and choose what they get.",
+    text: "Run scripts inside your application and choose what they get.",
     entries: [
       {
         path: "docs/embedding.md",
@@ -63,23 +63,23 @@ const USE: DocsGroup[] = [
       },
       {
         path: "docs/raw-values.md",
-        text: "Work on the engine's own values in Pascal: rooting, fast functions, shared bytes, closures.",
+        text: "Work directly on the engine's own values in Pascal, for speed or for what handles don't cover.",
       },
       {
         path: "docs/several-engines.md",
-        text: "More than one engine on a thread: calls between them, their limits, and what is refused.",
+        text: "Use more than one engine on the same thread, such as one for each plug-in.",
       },
       {
         path: "docs/sandbox-host.md",
-        text: "Run untrusted programs over files in memory: fill them, limit the run, see what it changed.",
+        text: "Run untrusted programs on files in memory, from your own program.",
       },
       {
         path: "docs/running-in-steps.md",
-        text: "Keep an engine in a host with a loop of its own: calls, timers in real time, waits you can end.",
+        text: "Keep an engine running inside a game loop, a server or a desktop app.",
       },
       {
         path: "docs/late-modules.md",
-        text: "Supply modules when they arrive, such as from a network, and answer for names you did not list.",
+        text: "Supply modules that take time to load, such as from a network, or whose names you don't know in advance.",
       },
       {
         path: "docs/webassembly.md",
@@ -106,13 +106,13 @@ const USE: DocsGroup[] = [
   {
     id: "run",
     title: "Run scripts and sandboxes",
-    text: "From the command line, with the limits you set.",
+    text: "Run them from the command line, with the limits you set.",
     entries: [
       {
         path: "docs/build-system.md",
         section: "compile-and-run",
         title: "Run a file",
-        text: "With GocciaRunner, from a path or standard input.",
+        text: "With `GocciaRunner`, from a path or standard input.",
       },
       {
         path: "docs/build-system.md",
@@ -153,15 +153,15 @@ const USE: DocsGroup[] = [
   {
     id: "test",
     title: "Test your scripts",
-    text: "With the test runner that comes with the engine.",
+    text: "The engine comes with a test runner.",
     entries: [
       {
         path: "docs/testing-api.md",
-        text: "test, expect, mocks and fake timers, as in Vitest.",
+        text: "`test`, `expect`, mocks and fake timers, as in Vitest.",
       },
       {
         path: "docs/testing-custom-matchers.md",
-        text: "Add your own checks to expect.",
+        text: "Add your own checks to `expect`.",
       },
       {
         path: "docs/testing.md",
@@ -186,7 +186,7 @@ const USE: DocsGroup[] = [
   {
     id: "language",
     title: "Look up the language",
-    text: "What runs, what is off by default, and how to turn it on.",
+    text: "See what runs, what is off by default and how to turn it on.",
     entries: [
       {
         path: "docs/language.md",
@@ -205,15 +205,15 @@ const USE: DocsGroup[] = [
   {
     id: "built-ins",
     title: "Look up a built-in",
-    text: "The objects, functions and modules a script can use.",
+    text: "These are the objects, functions and modules a script can use.",
     entries: [
       {
         path: "docs/built-ins.md",
-        text: "The list of all of them, from Array to URL.",
+        text: "The list of all of them, from `Array` to `URL`.",
       },
       {
         path: "docs/built-ins-fetch.md",
-        text: "fetch, Response, AbortController and events.",
+        text: "`fetch`, `Response`, `AbortController` and events.",
       },
       {
         path: "docs/built-ins-data-formats.md",
@@ -229,20 +229,20 @@ const USE: DocsGroup[] = [
       },
       {
         path: "docs/built-ins-binary-data.md",
-        text: "ArrayBuffer, DataView and typed arrays.",
+        text: "`ArrayBuffer`, `DataView` and typed arrays.",
       },
-      { path: "docs/built-ins-file.md", text: "Blob and File." },
+      { path: "docs/built-ins-file.md", text: "`Blob` and `File`." },
       {
         path: "docs/built-ins-sandbox-search.md",
         text: "Find files in a sandbox by name or content.",
       },
       {
         path: "docs/built-ins-async-context.md",
-        text: "AsyncLocalStorage, for data that follows async code.",
+        text: "`AsyncLocalStorage`, for data that follows async code.",
       },
       {
         path: "docs/built-ins-ffi.md",
-        text: "Call functions in a native library.",
+        text: "Use a native library from a script.",
       },
       {
         path: "docs/built-ins-ast.md",
@@ -260,7 +260,7 @@ const WORK: DocsGroup[] = [
     entries: [
       {
         path: "docs/contributing/workflow.md",
-        text: "From setup to what follows a merge.",
+        text: "How to set up, make a change and get it merged.",
       },
       {
         path: "docs/build-system.md",
@@ -272,11 +272,11 @@ const WORK: DocsGroup[] = [
       },
       {
         path: "docs/core-patterns.md",
-        text: "Conventions that come back throughout the engine.",
+        text: "Conventions the whole engine follows.",
       },
       {
         path: "docs/adding-built-in-types.md",
-        text: "The steps to add one, native or in JavaScript.",
+        text: "How to add a built-in type, in Pascal or in JavaScript.",
       },
       {
         path: "docs/contributing/cli-conventions.md",
@@ -284,7 +284,7 @@ const WORK: DocsGroup[] = [
       },
       {
         path: "docs/contributing/library-interface.md",
-        text: "Change the C interface, its header and its numbers.",
+        text: "How the C interface is defined, changed and versioned.",
       },
       {
         path: "docs/contributing/tooling.md",
@@ -309,7 +309,7 @@ const WORK: DocsGroup[] = [
   {
     id: "test-and-measure",
     title: "Test and measure the engine",
-    text: "The test suites, and how speed is measured.",
+    text: "See the test suites and how speed is measured.",
     entries: [
       {
         path: "docs/testing.md",
@@ -325,7 +325,7 @@ const WORK: DocsGroup[] = [
       },
       {
         path: "docs/es-toolkit-validation.md",
-        text: "Checks with a library from npm.",
+        text: "Checks that the es-toolkit library from npm works.",
       },
       {
         path: "docs/benchmarks.md",
@@ -337,18 +337,18 @@ const WORK: DocsGroup[] = [
       },
       {
         path: "docs/code-placement.md",
-        text: "Tell a real speed change from where the code and its stack sit.",
+        text: "Tell a real speed change from one caused by where the code sits in memory.",
       },
     ],
   },
   {
     id: "internals",
     title: "How the engine works",
-    text: "Its parts, from source text to machine code.",
+    text: "See its parts, from source text to machine code.",
     entries: [
       {
         path: "docs/architecture.md",
-        text: "The path of a script through the parts. Read this first.",
+        text: "How a script goes through the engine. Read this first.",
       },
       {
         path: "docs/engine/README.md",
@@ -372,7 +372,7 @@ const WORK: DocsGroup[] = [
       },
       {
         path: "docs/heap-snapshots.md",
-        text: "Write a value out, and restore it in a new engine.",
+        text: "Save a value and restore it in a new engine.",
       },
       {
         path: "docs/contributing/win32-safeseh.md",
@@ -383,7 +383,7 @@ const WORK: DocsGroup[] = [
   {
     id: "decisions",
     title: "Decisions and investigations",
-    text: "Why the engine is built this way. Each is a record of its day.",
+    text: "These records say why the engine is built this way. They describe the engine as it was when each was written.",
     entries: [
       {
         path: "docs/adr/README.md",

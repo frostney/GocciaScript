@@ -22,6 +22,7 @@ import {
   SparkleIcon,
   TerminalIcon,
 } from "@/components/icons";
+import { InlineText } from "@/components/inline-text";
 import { useRunShortcut } from "@/components/visitor-system";
 import {
   BrowserEngine,
@@ -46,6 +47,7 @@ import {
 import { GITHUB_REPO_URL } from "@/lib/github";
 import { codeProblem } from "@/lib/goccia-code-limit";
 import type { GocciaToolPayload } from "@/lib/goccia-tool-schema";
+import { plainText } from "@/lib/inline-text";
 import {
   browserCanRunModules,
   type EngineChoice,
@@ -588,7 +590,7 @@ export function Playground({
             ...headLines,
             {
               kind: "err",
-              text: `Rate limit exceeded — try again in ${retry}s.`,
+              text: `You've hit the rate limit. Try again in ${retry} seconds.`,
             },
           ]);
           return;
@@ -639,7 +641,7 @@ export function Playground({
         lines.push({ kind: "err", text: data.rawStdout.trimEnd() });
       }
       const runMs = scriptDurationMs(data.timing);
-      const tail = `— exit ${data.exitCode ?? "?"}${
+      const tail = `exit ${data.exitCode ?? "?"}${
         runMs !== undefined ? ` · ${runMs.toFixed(2)}ms` : ""
       }${formatMemorySegments(data.memory)}${cached ? " · (cached)" : ""}`;
       lines.push({ kind: "meta", text: tail });
@@ -1302,7 +1304,7 @@ export function Playground({
                 onMouseLeave={() => setHoveredExampleId(null)}
               >
                 <span>{e.label}</span>
-                <small>{e.desc}</small>
+                <small>{plainText(e.desc)}</small>
               </Button>
             ))}
           </div>
@@ -1345,7 +1347,9 @@ export function Playground({
               <TerminalIcon size={14} /> {editorFilename}
               <span className="ml-auto text-[0.7rem]">{lineCount} lines</span>
             </div>
-            <p className="pg-example-desc">{example.desc}</p>
+            <p className="pg-example-desc">
+              <InlineText>{example.desc}</InlineText>
+            </p>
             <div className="pg-editor">
               <pre className="pg-gutter" ref={gutterRef} aria-hidden="true">
                 {gutter}
@@ -1363,7 +1367,7 @@ export function Playground({
                 <textarea
                   ref={taRef}
                   id={editorId}
-                  aria-label={`GocciaScript editor — ${example.label}`}
+                  aria-label={`GocciaScript editor: ${example.label}`}
                   {...editorExit.field}
                   spellCheck={false}
                   value={code}

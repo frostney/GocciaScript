@@ -123,7 +123,7 @@ test("the Markdown version of /docs and llms.txt list the pages", async () => {
     [llms, "https://example.test"],
   ]) {
     expect(text).toContain(
-      "\n\n### Start here\n\nWrite a program, and learn what the engine is.\n\n- [",
+      "\n\n### Start here\n\nWrite your first program and get to know the engine.\n\n- [",
     );
     expect(text).toContain(
       `\n- [What GocciaScript is](${origin}/docs/overview): The engine, `,

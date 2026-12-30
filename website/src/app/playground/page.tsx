@@ -14,18 +14,18 @@ import { getVendorManifest } from "@/lib/vendor-manifest-server";
 export const metadata: Metadata = {
   title: "Playground",
   description:
-    "Run GocciaScript in the browser — pick an example or write your own. Real engine, real output, sandboxed.",
+    "Run GocciaScript in your browser. Pick an example or write your own script.",
   alternates: { canonical: "/playground" },
   openGraph: {
     title: "Playground · GocciaScript",
     description:
-      "Run GocciaScript in the browser — real engine, real output, sandboxed.",
+      "Run GocciaScript in your browser. Pick an example or write your own script.",
     url: "/playground",
   },
   twitter: {
     title: "Playground · GocciaScript",
     description:
-      "Run GocciaScript in the browser — real engine, real output, sandboxed.",
+      "Run GocciaScript in your browser. Pick an example or write your own script.",
   },
 };
 

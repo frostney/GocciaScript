@@ -2,13 +2,14 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Results } from "@/components/results";
 import { CHECKS, type CheckResult } from "@/lib/check-runs";
+import { plainText } from "@/lib/inline-text";
 import { performanceView } from "@/lib/performance-view";
 import {
   ABOUT_TEST262,
   checkState,
   checksSummary,
-  conformanceDay,
-  linkText,
+  checkText,
+  conformanceRun,
   performanceRange,
   RESULT_UNREADABLE,
   RESULTS_READING,
@@ -80,6 +81,10 @@ const nothing = {
   checks: checks(null, null, null, null),
 };
 
+/** What a reader sees of a page. */
+const wordsOf = (html: string) =>
+  html.replace(/<[^>]+>/g, "").replaceAll("&#x27;", "'");
+
 describe("results page", () => {
   const page = (props: Partial<Parameters<typeof Results>[0]> = {}) =>
     renderToStaticMarkup(
@@ -93,11 +98,11 @@ describe("results page", () => {
 
   test("shows each result with its figure and where to read on", () => {
     const html = page();
-    expect(html).toContain("3 of 4 tests of test262 pass</h2>");
-    expect(html).toContain("The latest run was on 23 December.");
+    expect(html).toContain("3 of 4 tests in test262 pass</h2>");
+    expect(wordsOf(html)).toContain("The latest run was on 23 December.");
     expect(html).toContain("Faster than QuickJS on every CPU we measure</h2>");
-    expect(html).toContain("0.17× to 0.20× with the JIT");
-    expect(html).toContain("All 4 checks passed when they last ran.");
+    expect(html).toContain("With the JIT, GocciaScript takes 0.17× to 0.20×");
+    expect(html).toContain("All four checks passed when they last ran.");
     expect(html.match(/Passed on 23 December/g)).toHaveLength(4);
     for (const href of [
       "/compatibility",
@@ -112,9 +117,9 @@ describe("results page", () => {
 
   test("says which result it does not have", () => {
     const html = page(nothing);
-    expect(html).toContain("test262, JavaScript&#x27;s own test suite</h2>");
-    expect(html.match(/cannot be read right now/g)).toHaveLength(2);
-    expect(html).toContain("There is no result to show right now");
+    expect(html).toContain("test262, the official JavaScript test suite</h2>");
+    expect(html.match(/can&#x27;t be read right now/g)).toHaveLength(2);
+    expect(html).toContain("There&#x27;s no result to show right now");
     expect(html).toContain('href="https://example.test/ci.yml"');
     expect(html).not.toMatch(/Faster than|passed when|undefined|null/);
   });
@@ -129,7 +134,7 @@ describe("results page", () => {
         props: all,
         only: [
           checksSummary(allPassed),
-          conformanceDay("2026-12-23T22:48:11.000Z"),
+          "was on 23 December.",
           range ? performanceRange(range) : "",
         ],
       },
@@ -138,7 +143,7 @@ describe("results page", () => {
           ...all,
           checks: checks("passed", "failed", "passed", "unfinished"),
         },
-        only: ["Two of these 4 checks did not pass when they last ran."],
+        only: ["Two of these four checks didn't pass when they last ran."],
       },
       { props: nothing, only: [RESULT_UNREADABLE] },
     ]) {
@@ -157,16 +162,15 @@ describe("results page", () => {
         ABOUT_TEST262,
         ...props.checks.flatMap((check) => [
           check.when,
-          check.what,
+          checkText(check),
           checkState(check),
-          linkText(check),
         ]),
         ...only,
       ];
       for (const text of said) {
         expect(text).not.toBe("");
-        expect(html).toContain(text);
-        expect(markdown).toContain(text);
+        expect(wordsOf(html)).toContain(plainText(text));
+        expect(plainText(markdown)).toContain(plainText(text));
       }
       expect(markdown).not.toContain("\n\n\n");
     }
@@ -176,10 +180,12 @@ describe("results page", () => {
     const html = page({
       checks: checks("passed", "failed", "passed", "unfinished"),
     });
-    expect(html).toContain("Two of these 4 checks did not pass when they");
+    expect(html).toContain(
+      "Two of these four checks didn&#x27;t pass when they",
+    );
     expect(html).toContain("Failed on 23 December");
     expect(html).toContain('aria-label="Failed"');
-    expect(html).toContain("Did not finish on 23 December");
+    expect(html).toContain("Didn&#x27;t finish on 23 December");
     expect(html).toContain('href="https://example.test/runs/1"');
   });
 });
@@ -187,16 +193,16 @@ describe("results page", () => {
 describe("results page texts", () => {
   test("counts the checks that did not pass, and says nothing it does not know", () => {
     expect(checksSummary(checks("passed", "failed", "passed", "passed"))).toBe(
-      "One of these 4 checks did not pass when it last ran.",
+      "One of these four checks didn't pass when it last ran.",
     );
     expect(checksSummary(checks(null, "passed", "passed", "passed"))).toBe("");
     expect(checksSummary(checks(null, "failed", "passed", "passed"))).toBe("");
   });
 
   test("names the year of a result from another one", () => {
-    expect(conformanceDay("2025-12-23T22:48:11Z")).toBe(
-      "The latest run was on 23 December 2025.",
-    );
+    expect(
+      conformanceRun({ createdAt: "2025-12-23T22:48:11Z", runUrl: "/run" }),
+    ).toStartWith("The [latest run](/run) was on 23 December 2025.");
   });
 
   test("gives one figure when there is one CPU", () => {
@@ -207,7 +213,7 @@ describe("results page texts", () => {
       ),
     ).suites;
     expect(awfy && performanceRange(awfy)).toContain(
-      "0.10× with the JIT, 0.60× with the interpreter alone. Lower is faster. Measured on one CPU",
+      "takes 0.10× the time QuickJS takes on Are We Fast Yet. With the interpreter alone, it takes 0.60×. That's on one CPU.",
     );
   });
 });

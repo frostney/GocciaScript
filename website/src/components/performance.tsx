@@ -1,17 +1,12 @@
 import { Grid } from "@astryxdesign/core/Grid";
 import { Heading } from "@astryxdesign/core/Heading";
-import { HStack } from "@astryxdesign/core/HStack";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import type { ReactNode } from "react";
 import { ChoiceButtons, ChoicePicker } from "@/components/choices";
 import { FiguresAsTables } from "@/components/figures";
-import {
-  PageHead,
-  PageSection,
-  Prose,
-  TextLink,
-} from "@/components/page-section";
+import { InlineText } from "@/components/inline-text";
+import { PageHead, PageSection, Prose } from "@/components/page-section";
 import {
   type BarGroup,
   BarPlot,
@@ -26,6 +21,7 @@ import {
   HOW_TO_READ,
   performanceClaim,
   performanceFigures,
+  performanceMore,
   whatIsShown,
   workloadsReading,
 } from "@/lib/performance-text";
@@ -101,8 +97,10 @@ export function Performance({
             </VStack>
           ) : (
             <Text as="p" color="secondary">
-              {view.message ??
-                `There is no complete result for ${PERFORMANCE_SUITE_LABELS[suite]} on a recorded CPU yet.`}
+              <InlineText>
+                {view.message ??
+                  `There's no complete result for ${PERFORMANCE_SUITE_LABELS[suite]} on a recorded CPU yet.`}
+              </InlineText>
             </Text>
           )}
         </VStack>
@@ -191,17 +189,7 @@ export function Performance({
               {HOW_MEASURED.map((text) => (
                 <Prose key={text}>{text}</Prose>
               ))}
-              <HStack gap={5} wrap="wrap">
-                <TextLink href="/docs/benchmarks">Method and commands</TextLink>
-                {data && (
-                  <TextLink href={data.latest.runUrl}>
-                    Raw results of the latest run
-                  </TextLink>
-                )}
-                <TextLink href="/api/performance/dashboard">
-                  Every run as JSON
-                </TextLink>
-              </HStack>
+              <Prose>{performanceMore(data?.latest.runUrl ?? null)}</Prose>
             </VStack>
           </Grid>
           {data && (

@@ -1,6 +1,6 @@
 {
   "title": "WebSocket chat",
-  "text": "Open the page in two tabs and talk to yourself. The WebSocket protocol is one file on top of the web server's two. It needs `--allow-ffi`, runs on macOS and Linux, and has no HTTPS.",
+  "text": "Open the page in two tabs and talk to yourself. The WebSocket protocol is one more file on top of the web server's two. It needs `--allow-ffi`, runs on macOS and Linux, and doesn't do HTTPS.",
   "files": ["chat.ts", "websocket.ts", "http.ts", "tcp.ts", "page.html", "visitors.mjs", "goccia.json"],
   "systems": ["darwin", "linux"],
   "runs": [

@@ -18,9 +18,8 @@ import {
   EXAMPLES_DESCRIPTION,
   EXAMPLES_INTRO,
   EXAMPLES_TITLE,
-  INSTALL_LINK,
+  exampleText,
   SECOND_TERMINAL,
-  SOURCE_LABEL,
 } from "@/lib/examples-page";
 import { GITHUB_REPO_URL, type ReleaseInfo } from "@/lib/github";
 import {
@@ -81,13 +80,14 @@ import {
 } from "@/lib/release-text";
 import {
   ABOUT_TEST262,
+  CHECKS_MORE,
   CHECKS_TITLE,
   checkState,
   checksSummary,
+  checkText,
   conformanceClaim,
-  conformanceDay,
-  linkText,
-  performanceRange,
+  conformanceRun,
+  performanceRun,
   RESULT_UNREADABLE,
   RESULTS_READING,
   RESULTS_TITLE,
@@ -96,12 +96,11 @@ import {
   ADD,
   ADD_TITLE,
   commandLine,
-  HOSTS_LINK,
   HOSTS_TEXT,
   HOSTS_TITLE,
   LIMITS,
   LIMITS_ALWAYS,
-  LIMITS_LINK,
+  LIMITS_MORE,
   LIMITS_TITLE,
   ONE_CALL,
   outputLines,
@@ -390,7 +389,7 @@ export function renderInstallationMarkdown(
     "",
     ...releaseLines(release),
     ...installWays(release).flatMap((way) => [
-      `**${way.label}.** ${way.text} ${link(way.link)}`,
+      `**${way.label}.** ${way.text}`,
       "",
       ...sampleLines(way),
       "",
@@ -400,15 +399,13 @@ export function renderInstallationMarkdown(
     list(FIRST_RUN.programs.map(({ name, text }) => `\`${name}\` ${text}`)),
     "",
     ...samples([FIRST_RUN.sample]),
-    link(FIRST_RUN.link),
+    FIRST_RUN.more,
     "",
     `## ${PIN.title}`,
     "",
     PIN.text,
     "",
     ...samples(PIN.samples(release)),
-    link(PIN.link),
-    "",
     `## ${DOWNLOADS.title}`,
     "",
     DOWNLOADS.text,
@@ -422,21 +419,16 @@ export function renderInstallationMarkdown(
       ),
     ),
     "",
-    list(DOWNLOADS.links.map(link)),
-    "",
     `## ${WASM.title}`,
     "",
     WASM.text,
     "",
     ...samples(WASM.samples(release)),
-    link(WASM.link),
-    "",
     `## ${SOURCE.title}`,
     "",
     SOURCE.text,
     "",
     ...samples(SOURCE.samples),
-    link(SOURCE.link),
   ].join("\n");
 }
 
@@ -508,7 +500,7 @@ export function renderPerformanceMarkdown(view: PerformanceView): string {
       const suite = view.suites[key as keyof PerformanceView["suites"]];
       const cpu = suite && selectedCpu(suite, undefined);
       if (!suite || !cpu) {
-        return [`## ${label}`, "", "There is no complete result yet.", ""];
+        return [`## ${label}`, "", "There's no complete result yet.", ""];
       }
       // Every run on every CPU is in the JSON.
       const [cpus, workloads] = performanceFigures(
@@ -586,21 +578,11 @@ export function renderResultsMarkdown(
     "",
     ABOUT_TEST262,
     "",
-    run ? conformanceDay(run.createdAt) : RESULT_UNREADABLE,
-    "",
-    list([
-      "[Results by area](/compatibility)",
-      ...(run ? [`[Latest test262 run](${run.runUrl})`] : []),
-    ]),
+    conformanceRun(run),
     "",
     `## ${performanceClaim(performance)}`,
     "",
-    (awfy && performanceRange(awfy)) || RESULT_UNREADABLE,
-    "",
-    list([
-      "[Every CPU, workload and engine](/performance)",
-      ...(awfy ? [`[Latest benchmark run](${awfy.latest.runUrl})`] : []),
-    ]),
+    performanceRun(awfy),
     "",
     `## ${CHECKS_TITLE}`,
     "",
@@ -608,11 +590,11 @@ export function renderResultsMarkdown(
     list(
       checks.map(
         (check) =>
-          `**${check.when}.** ${checkState(check)}. ${check.what} [${linkText(check)}](${check.latest?.url ?? check.runsUrl})`,
+          `**${check.when}.** ${checkState(check)}. ${checkText(check)}`,
       ),
     ),
     "",
-    "[How GocciaScript is tested](/docs/testing)",
+    CHECKS_MORE,
   ].join("\n");
 }
 
@@ -686,7 +668,7 @@ function sandboxMarkdown(): string {
       "",
       ...sample(limit),
     ]),
-    link(LIMITS_LINK),
+    LIMITS_MORE,
     "",
     `## ${HOSTS_TITLE}`,
     "",
@@ -698,21 +680,15 @@ function sandboxMarkdown(): string {
       ...sampleLines(program),
       "",
     ]),
-    link(HOSTS_LINK),
-    "",
     `## ${ONE_CALL.title}`,
     "",
     ONE_CALL.text,
     "",
     list(ONE_CALL.figures.map(({ value, text }) => `**${value}** ${text}`)),
     "",
-    link(ONE_CALL.link),
-    "",
     `## ${ADD_TITLE}`,
     "",
-    list(
-      ADD.map((item) => `**${item.title}.** ${item.text} ${link(item.link)}`),
-    ),
+    list(ADD.map((item) => `**${item.title}.** ${item.text}`)),
   ].join("\n");
 }
 
@@ -736,12 +712,10 @@ function examplesMarkdown(): string {
     "",
     EXAMPLES_INTRO,
     "",
-    link(INSTALL_LINK),
-    "",
     ...EXAMPLE_PROGRAMS.flatMap((example) => [
       `## ${example.title}`,
       "",
-      example.text,
+      exampleText(example),
       "",
       fence(example.get, "sh"),
       "",
@@ -752,8 +726,6 @@ function examplesMarkdown(): string {
         fence(text, name.split(".").at(-1)),
         "",
       ]),
-      link({ href: example.sourceUrl, label: SOURCE_LABEL }),
-      "",
     ]),
   ].join("\n");
 }

@@ -162,7 +162,7 @@ function NoResults({ hasFailed }: { hasFailed: boolean }) {
   const palette = useCommandPaletteContext();
   // The answer is on its way. The space keeps the line's height.
   if (palette?.isBusy) return "\u00a0";
-  if (hasFailed) return "The search did not answer. Try it again.";
+  if (hasFailed) return "The search didn't answer. Please try again.";
   return (
     <>
       Nothing found for “{palette?.search.trim()}”. Try one word of it, or
