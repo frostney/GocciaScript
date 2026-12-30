@@ -38,38 +38,49 @@ const numbers = [
   [1, NaN, NaN, NaN, NaN],
 ];
 
-test("+, - and * on every pair of number forms", () => {
-  for (const [left, right, sum, difference, product] of numbers) {
-    expect(add(left, right)).toBe(sum);
-    expect(subtract(left, right)).toBe(difference);
-    expect(multiply(left, right)).toBe(product);
-  }
+test.each(numbers)("%s and %s: +, - and *", (left, right, sum, difference, product) => {
+  expect([add(left, right), subtract(left, right), multiply(left, right)]).toEqual([sum, difference, product]);
 });
 
-test("a small constant added to or taken from every number form", () => {
-  expect(addThree(4)).toBe(7);
-  expect(addThree(2147483645)).toBe(2147483648);
-  expect(addThree(0.5)).toBe(3.5);
-  expect(addThree(NaN)).toBe(NaN);
-  expect(subtractThree(4)).toBe(1);
-  expect(subtractThree(-2147483646)).toBe(-2147483649);
-  expect(subtractThree(0.5)).toBe(-2.5);
-  expect(subtractThree(-Infinity)).toBe(-Infinity);
+test.each([
+  [4, 7],
+  [2147483645, 2147483648],
+  [0.5, 3.5],
+  [NaN, NaN],
+  ["a", "a3"],
+  [null, 3],
+])("%s + 3", (operand, expected) => {
+  expect(addThree(operand)).toBe(expected);
 });
 
-test("operands that are not Numbers are converted or refused", () => {
-  expect(add("a", 1)).toBe("a1");
-  expect(add(1, "a")).toBe("1a");
-  expect(add(null, 1)).toBe(1);
-  expect(add(undefined, 1)).toBe(NaN);
-  expect(add(true, 0.5)).toBe(1.5);
-  expect(add(2n, 3n)).toBe(5n);
-  expect(addThree("a")).toBe("a3");
-  expect(subtract("7", 2)).toBe(5);
-  expect(subtractThree("7")).toBe(4);
-  expect(multiply("3", "4")).toBe(12);
-  expect(multiply({ valueOf: () => 6 }, 7)).toBe(42);
-  expect(() => add(1n, 1)).toThrow(TypeError);
-  expect(() => multiply(1, 1n)).toThrow(TypeError);
-  expect(() => subtract(Symbol("s"), 1)).toThrow(TypeError);
+test.each([
+  [4, 1],
+  [-2147483646, -2147483649],
+  [0.5, -2.5],
+  [-Infinity, -Infinity],
+  ["7", 4],
+])("%s - 3", (operand, expected) => {
+  expect(subtractThree(operand)).toBe(expected);
+});
+
+test.each([
+  ["a string and a Number", add, "a", 1, "a1"],
+  ["a Number and a string", add, 1, "a", "1a"],
+  ["null and a Number", add, null, 1, 1],
+  ["undefined and a Number", add, undefined, 1, NaN],
+  ["a boolean and a double", add, true, 0.5, 1.5],
+  ["two BigInts", add, 2n, 3n, 5n],
+  ["a numeric string less a Number", subtract, "7", 2, 5],
+  ["two numeric strings multiplied", multiply, "3", "4", 12],
+  ["an object with valueOf multiplied", multiply, { valueOf: () => 6 }, 7, 42],
+])("%s", (name, operate, left, right, expected) => {
+  expect(operate(left, right)).toBe(expected);
+});
+
+test.each([
+  ["a BigInt added to a Number", add, 1n, 1],
+  ["a Number multiplied by a BigInt", multiply, 1, 1n],
+  ["a Number taken from a Symbol", subtract, Symbol("s"), 1],
+])("%s throws a TypeError", (name, operate, left, right) => {
+  expect(() => operate(left, right)).toThrow(TypeError);
 });

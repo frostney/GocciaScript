@@ -52,20 +52,17 @@ const pairs = [
   [1, 2n, less],
 ];
 
-test("a comparison as a value", () => {
-  for (const [left, right, expected] of pairs) {
-    expect(values.map((compare) => compare(left, right))).toEqual(expected);
-  }
+const compareAll = (comparisons, left, right) => comparisons.map((compare) => compare(left, right));
+
+test.each(pairs)("%s and %s compared as a value", (left, right, expected) => {
+  expect(compareAll(values, left, right)).toEqual(expected);
 });
 
-test("a comparison as a condition", () => {
-  for (const [left, right, expected] of pairs) {
-    expect(conditions.map((compare) => compare(left, right))).toEqual(expected);
-  }
+test.each(pairs)("%s and %s compared as a condition", (left, right, expected) => {
+  expect(compareAll(conditions, left, right)).toEqual(expected);
 });
 
-test("a Symbol operand throws", () => {
-  for (const compare of [...values, ...conditions]) {
-    expect(() => compare(Symbol("s"), 1)).toThrow(TypeError);
-  }
+test.each(["<", "<=", ">", ">="].map((operator, index) => [operator, index]))("a Symbol before %s throws", (operator, index) => {
+  expect(() => values[index](Symbol("s"), 1)).toThrow(TypeError);
+  expect(() => conditions[index](Symbol("s"), 1)).toThrow(TypeError);
 });

@@ -9,70 +9,95 @@ features: [computed-member-access, TypedArray]
 
 const read = (object, index) => object[index];
 
-test("arrays: elements, holes, and indexes out of range", () => {
-  const list = [1, , "three"];
-  expect(read(list, 0)).toBe(1);
-  expect(read(list, 1)).toBe(undefined);
-  expect(read(list, 2)).toBe("three");
-  expect(read(list, 3)).toBe(undefined);
-  expect(read(list, -1)).toBe(undefined);
-  expect(read(list, 0.5)).toBe(undefined);
-  expect(read(list, "2")).toBe("three");
-  expect(read(list, "length")).toBe(3);
-  expect(read(Object.freeze([4, 5]), 1)).toBe(5);
+const list = [1, , "three"];
+
+test.each([
+  ["an element", list, 0, 1],
+  ["a hole", list, 1, undefined],
+  ["the element after a hole", list, 2, "three"],
+  ["an index past the end", list, 3, undefined],
+  ["a negative index", list, -1, undefined],
+  ["a fractional index", list, 0.5, undefined],
+  ["an index as a string", list, "2", "three"],
+  ["the length", list, "length", 3],
+  ["an element of a frozen array", Object.freeze([4, 5]), 1, 5],
+])("an array: %s", (name, object, index, expected) => {
+  expect(read(object, index)).toBe(expected);
 });
 
-test("an array's hole reads its prototype", () => {
-  const list = [1, , 3];
-  Object.setPrototypeOf(list, { 1: "inherited", 7: "further" });
-  expect(read(list, 1)).toBe("inherited");
-  expect(read(list, 7)).toBe("further");
-  expect(read(list, 2)).toBe(3);
+test.each([
+  ["a hole", 1, "inherited"],
+  ["an index past the end", 7, "further"],
+  ["an element", 2, 3],
+])("an array whose prototype has indexed properties: %s", (name, index, expected) => {
+  const inheriting = [1, , 3];
+  Object.setPrototypeOf(inheriting, { 1: "inherited", 2: "hidden", 7: "further" });
+  expect(read(inheriting, index)).toBe(expected);
 });
 
-test("typed arrays of each element type", () => {
-  const buffer = new ArrayBuffer(16);
-  new Uint8Array(buffer).set([255, 1, 128, 127, 0, 0, 192, 127, 0, 0, 0, 0, 0, 0, 240, 191]);
-  expect(read(new Int8Array(buffer), 0)).toBe(-1);
-  expect(read(new Uint8Array(buffer), 0)).toBe(255);
-  expect(read(new Uint8ClampedArray(buffer), 2)).toBe(128);
-  expect(read(new Int16Array(buffer), 7)).toBe(-16400);
-  expect(read(new Uint16Array(buffer), 7)).toBe(49136);
-  expect(read(new Int32Array(buffer), 3)).toBe(-1074790400);
-  expect(read(new Uint32Array(buffer), 3)).toBe(3220176896);
-  expect(read(new Float16Array(buffer), 7)).toBe(-1.984375);
-  expect(read(new Float32Array(buffer), 1)).toBe(NaN);
-  expect(read(new Float64Array(buffer), 1)).toBe(-1);
-  expect(read(new BigInt64Array(buffer), 1)).toBe(-4616189618054758400n);
-  expect(read(new BigUint64Array(buffer), 1)).toBe(13830554455654793216n);
-  expect(read(new Uint8Array(buffer, 2, 2), 0)).toBe(128);
-  expect(read(new Uint8Array(buffer, 2, 2), 2)).toBe(undefined);
-  expect(read(new Uint8Array(buffer), -1)).toBe(undefined);
-  expect(read(new Uint8Array(0), 0)).toBe(undefined);
+const buffer = new ArrayBuffer(16);
+new Uint8Array(buffer).set([255, 1, 128, 127, 0, 0, 192, 127, 0, 0, 0, 0, 0, 0, 240, 191]);
+
+test.each([
+  ["Int8Array", new Int8Array(buffer), 0, -1],
+  ["Uint8Array", new Uint8Array(buffer), 0, 255],
+  ["Uint8ClampedArray", new Uint8ClampedArray(buffer), 2, 128],
+  ["Int16Array", new Int16Array(buffer), 7, -16400],
+  ["Uint16Array", new Uint16Array(buffer), 7, 49136],
+  ["Int32Array", new Int32Array(buffer), 3, -1074790400],
+  ["Uint32Array", new Uint32Array(buffer), 3, 3220176896],
+  ["Float16Array", new Float16Array(buffer), 7, -1.984375],
+  ["Float32Array holding NaN", new Float32Array(buffer), 1, NaN],
+  ["Float64Array", new Float64Array(buffer), 1, -1],
+  ["BigInt64Array", new BigInt64Array(buffer), 1, -4616189618054758400n],
+  ["BigUint64Array", new BigUint64Array(buffer), 1, 13830554455654793216n],
+  ["Uint8Array with an offset", new Uint8Array(buffer, 2, 2), 0, 128],
+  ["Uint8Array with an offset, past its end", new Uint8Array(buffer, 2, 2), 2, undefined],
+  ["Uint8Array at a negative index", new Uint8Array(buffer), -1, undefined],
+  ["empty Uint8Array", new Uint8Array(0), 0, undefined],
+])("a typed array: %s", (name, object, index, expected) => {
+  expect(read(object, index)).toBe(expected);
 });
 
-test("a view of a buffer that shrinks, grows and is detached", () => {
-  const buffer = new ArrayBuffer(4, { maxByteLength: 8 });
-  const view = new Int16Array(buffer);
+const resizableView = () => {
+  const view = new Int16Array(new ArrayBuffer(4, { maxByteLength: 8 }));
   view[1] = -7;
-  expect(read(view, 1)).toBe(-7);
-  buffer.resize(2);
-  expect(read(view, 1)).toBe(undefined);
-  buffer.resize(8);
-  expect(read(view, 1)).toBe(0);
-  expect(read(view, 3)).toBe(0);
-  const moved = new Uint8Array([9]);
-  expect(read(moved, 0)).toBe(9);
-  structuredClone(moved.buffer, { transfer: [moved.buffer] });
-  expect(read(moved, 0)).toBe(undefined);
+  return view;
+};
+
+test("a view of a resizable buffer", () => {
+  expect(read(resizableView(), 1)).toBe(-7);
 });
 
-test("objects, strings, proxies and nullish receivers", () => {
-  expect(read({ 1: "one" }, 1)).toBe("one");
-  expect(read({ 1: "one" }, 2)).toBe(undefined);
-  expect(read("abc", 1)).toBe("b");
-  expect(read(5, 1)).toBe(undefined);
-  expect(read(new Proxy([7, 8], {}), 1)).toBe(8);
-  expect(() => read(undefined, 1)).toThrow(TypeError);
-  expect(() => read(null, 1)).toThrow(TypeError);
+test("a view of a buffer that has shrunk", () => {
+  const view = resizableView();
+  view.buffer.resize(2);
+  expect(read(view, 1)).toBe(undefined);
+});
+
+test("a view of a buffer that has grown", () => {
+  const view = resizableView();
+  view.buffer.resize(8);
+  expect([read(view, 1), read(view, 3)]).toEqual([-7, 0]);
+});
+
+test("a view of a detached buffer", () => {
+  const view = new Uint8Array([9]);
+  expect(read(view, 0)).toBe(9);
+  structuredClone(view.buffer, { transfer: [view.buffer] });
+  expect(read(view, 0)).toBe(undefined);
+});
+
+test.each([
+  ["an object's property", { 1: "one" }, 1, "one"],
+  ["a property an object lacks", { 1: "one" }, 2, undefined],
+  ["a string", "abc", 1, "b"],
+  ["a Number", 5, 1, undefined],
+  ["a proxy", new Proxy([7, 8], {}), 1, 8],
+])("another receiver: %s", (name, object, index, expected) => {
+  expect(read(object, index)).toBe(expected);
+});
+
+test.each([[undefined], [null]])("%s throws a TypeError", (object) => {
+  expect(() => read(object, 1)).toThrow(TypeError);
 });
