@@ -147,6 +147,8 @@ type
   TErrorRecord = record
     Status: TGocciaLibraryStatus;
     Line, Column: Int32;
+    { of a refusal by goccia_charge_host_memory that counts once a script gets it (TGocciaValues.ChargeHostMemory) }
+    Refusal: THeapRefusal;
     { held by the error }
     Value: TGocciaHandle;
     Texts: array[TGocciaErrorTexts] of TErrorText;
@@ -166,7 +168,8 @@ type
     destructor Destroy; override;
   end;
 
-  { a host's callback returned AStatus, which ends the script and is returned from the call that ran it }
+  { a status with an error that is made already: what a host's callback returned, which ends the script and is returned
+    from the call that ran it, or a refused charge }
   ECallbackFailure = class(EGocciaHostStop)
   public
     Status: TGocciaLibraryStatus;
@@ -460,6 +463,7 @@ begin
   Result^.Status := AStatus;
   Result^.Line := ALine;
   Result^.Column := AColumn;
+  Result^.Refusal := Default(THeapRefusal);
   Result^.Value := AValue;
   Text := PAnsiChar(Result) + SizeOf(TErrorRecord);
   for I := Low(TGocciaErrorTexts) to High(TGocciaErrorTexts) do
@@ -1107,8 +1111,31 @@ type
   TCallbackCall = function(const ACallback: THostCallback; const AError: PPErrorRecord): TGocciaLibraryStatus
     is nested;
 
-{ Runs ACall, which calls the engine's callback of that kind, as the host's code; its failure ends the script. ACall
-  raises nothing: its texts are made before. }
+{ GOCCIA_THROWN from a callback: raises the error of the script's that it stands for }
+procedure ThrowForCallback(const AEngine: TGocciaEngineObject; const AError: PErrorRecord);
+var
+  Scope: TGocciaHandleScope;
+begin
+  Scope := AEngine.Values.OpenScope;
+  try
+    if AError = nil then
+      AEngine.Values.ThrowError('Error', 'A function of the host''s failed without saying why');
+    if not AError^.Value.IsSet or (AError^.Value.EngineNumber <> AEngine.Number) then
+      { another engine's value means nothing here }
+      AEngine.Values.ThrowError('Error', TakeText(AError^.Texts[etMessage].Text, AError^.Texts[etMessage].Length,
+        'error'));
+    { the script gets the refusal of a charge, so now it counts, and the last of a row ends the run }
+    if (AError^.Refusal.Bytes > 0) and CountHostRefusal(AError^.Refusal) then
+      raise AEngine.Table.ScriptError;
+    AEngine.Values.Throw(AError^.Value);
+  finally
+    AEngine.Values.CloseScope(Scope);
+  end;
+end;
+
+{ Runs ACall, which calls the engine's callback of that kind, as the host's code. Its failure ends the script, but
+  GOCCIA_THROWN from the console's, which has a call of the script's to throw from. ACall raises nothing: its texts are
+  made before. }
 procedure CallCallback(const AEngine: TGocciaEngineObject; const AKind: THostCallbackKind; const ACall: TCallbackCall);
 var
   Callback: THostCallback;
@@ -1126,9 +1153,14 @@ begin
   EnterGocciaFloatingPointScope(Own);
   AEngine.Table.EndHostCode(Code);
   DropHold(AEngine, Callback);
-  if Status <> GOCCIA_OK then
+  if (Status <> GOCCIA_OK) and ((Status <> GOCCIA_THROWN) or (AKind <> hcConsole)) then
     raise ECallbackFailure.Create(Status, Error);
-  FreeError(Error);
+  try
+    if Status <> GOCCIA_OK then
+      ThrowForCallback(AEngine, Error);
+  finally
+    FreeError(Error);
+  end;
 end;
 
 { as every text that the library gives: an unpaired surrogate becomes U+FFFD }
@@ -1975,7 +2007,6 @@ var
   Arguments: PGocciaLibraryValue;
   Error: PErrorRecord;
   Status: TGocciaLibraryStatus;
-  Value: TGocciaHandle;
 begin
   Target := PHostFunction(AData)^;
   Arguments := nil;
@@ -1993,16 +2024,7 @@ begin
   if Status <> GOCCIA_THROWN then
     raise ECallbackFailure.Create(Status, Error);
   try
-    { the call's own scope holds it from here on }
-    if (Error <> nil) and Error^.Value.IsSet and (Error^.Value.EngineNumber = Target.Engine.Number) then
-      Value := Error^.Value
-    else if Error <> nil then
-      { another engine's value means nothing here }
-      Value := AValues.NewError('Error', TakeText(Error^.Texts[etMessage].Text, Error^.Texts[etMessage].Length,
-        'error'))
-    else
-      Value := AValues.NewError('Error', 'A function of the host''s failed without saying why');
-    AValues.Throw(Value);
+    ThrowForCallback(Target.Engine, Error);
   finally
     FreeError(Error);
   end;
@@ -2056,6 +2078,29 @@ end;
 procedure DoFail(const AMessage: UnicodeString);
 begin
   raise ELibraryFailure.Create(GOCCIA_CALLBACK_FAILED, AMessage);
+end;
+
+procedure DoChargeHostMemory(const AEngine: TGocciaEngineObject; const ABytes: Int64);
+var
+  Refusal: THeapRefusal;
+  Error: PErrorRecord;
+  Status: TGocciaLibraryStatus;
+begin
+  if ABytes < 0 then
+    Invalid('bytes', 'is negative');
+  try
+    AEngine.Table.ChargeHostMemory(ABytes, Refusal);
+  except
+    on E: EGocciaValueError do
+    begin
+      { for a callback that passes the error on (ThrowForCallback) }
+      Error := nil;
+      Failed(E, @Error, Status);
+      if Error <> nil then
+        Error^.Refusal := Refusal;
+      raise ECallbackFailure.Create(Status, Error);
+    end;
+  end;
 end;
 
 { ---- pointers of the host's ---- }

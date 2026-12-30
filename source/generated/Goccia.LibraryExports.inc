@@ -138,6 +138,7 @@ procedure DoThrow(const AEngine: TGocciaEngineObject; const AValue: TGocciaLibra
 procedure DoThrowError(const AEngine: TGocciaEngineObject; const AName: UnicodeString;
   const AMessage: UnicodeString); forward;
 procedure DoFail(const AMessage: UnicodeString); forward;
+procedure DoChargeHostMemory(const AEngine: TGocciaEngineObject; const ABytes: Int64); forward;
 procedure DoAttach(const AEngine: TGocciaEngineObject; const AObject: TGocciaLibraryValue;
   const ATag: Pointer; const APointer: Pointer; const ACleanUp: TGocciaLibraryCleanUp); forward;
 procedure DoAttached(const AEngine: TGocciaEngineObject; const AObject: TGocciaLibraryValue;
@@ -1547,6 +1548,21 @@ begin
   Result := Guarded(Run, AError);
 end;
 
+function GocciaChargeHostMemory(AEngine: TGocciaLibraryEngine; ABytes: Int64;
+  AError: PGocciaLibraryError): TGocciaLibraryStatus; cdecl;
+
+  procedure Run;
+  var
+    Engine: TGocciaEngineObject;
+  begin
+    Engine := EngineOf(AEngine);
+    DoChargeHostMemory(Engine, ABytes);
+  end;
+
+begin
+  Result := Guarded(Run, AError);
+end;
+
 function GocciaAttach(AEngine: TGocciaLibraryEngine; AObject: TGocciaLibraryValue; ATag: Pointer;
   APointer: Pointer; ACleanUp: TGocciaLibraryCleanUp;
   AError: PGocciaLibraryError): TGocciaLibraryStatus; cdecl;
@@ -1963,6 +1979,7 @@ exports
   GocciaThrow name '_goccia_throw',
   GocciaThrowError name '_goccia_throw_error',
   GocciaFail name '_goccia_fail',
+  GocciaChargeHostMemory name '_goccia_charge_host_memory',
   GocciaAttach name '_goccia_attach',
   GocciaAttached name '_goccia_attached',
   GocciaPromiseNew name '_goccia_promise_new',
@@ -2069,6 +2086,7 @@ exports
   GocciaThrow name 'goccia_throw',
   GocciaThrowError name 'goccia_throw_error',
   GocciaFail name 'goccia_fail',
+  GocciaChargeHostMemory name 'goccia_charge_host_memory',
   GocciaAttach name 'goccia_attach',
   GocciaAttached name 'goccia_attached',
   GocciaPromiseNew name 'goccia_promise_new',

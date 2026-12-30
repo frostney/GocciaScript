@@ -34,7 +34,7 @@ The inner call gives the thread back as it ends, however it ends. A call from ou
 ## Values and Errors
 
 - **Values stay apart.** A handle belongs to its engine, and another engine's `Values` refuses it (`gvsOtherEngine`). Pass text, numbers, bytes or JSON between them.
-- **A script's error** in the inner engine is a failed `TGocciaRunResult`, or an exception of the host's from `Values`. When a host function lets that exception pass, the outer engine's script gets an ordinary `Error` with its message.
+- **A script's error** in the inner engine is a failed `TGocciaRunResult`, or an exception of the host's from `Values`. When a host function or `OnConsole` lets that exception pass, the outer engine's script gets an ordinary `Error` with its message.
 - **An exception of the host's own** ends the scripts of both engines.
 
 ## Limits and Stops
