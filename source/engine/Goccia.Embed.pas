@@ -611,6 +611,11 @@ type
     function ModuleSourcePath(const Path: UnicodeString): UnicodeString;
     { the engine's heap now; call it on the engine's thread }
     function Memory: TGocciaMemoryStats;
+    { Counts ABytes more that the host holds because of the script, such as a line it keeps from OnConsole, against the
+      engine's memory limit, for as long as the engine lives. Past the limit it raises EHeapExternalMemoryLimit. Let that
+      leave OnConsole or a host function: the script gets the RangeError of an allocation that is refused. Call it on
+      the engine's thread, before the memory is taken. }
+    procedure ChargeHostMemory(ABytes: Int64);
     { a deterministic run's stream for a child engine (a sandbox's nested run), forked from realm 0's as a realm's
       is; nil when the run is not deterministic. Call it on the engine's thread. }
     function ForkRandom: IGocciaHostRandom;
@@ -725,7 +730,7 @@ type
       host-environment.md); its time zone is read once, then. Not with Deterministic }
     property HostEnvironment: UnicodeString read FHostEnvironment write FHostEnvironment;
     { the capability decisions of the run (GocciaScript's capability audit, docs/capability-audit.md): the Function
-      constructor's, a ShadowRealm's, an eval's, and what the host reports through Audit, each at the script's call
+      constructor's, a ShadowRealm's, and what the host reports through Audit, each at the script's call
       site. A sink that raises ends the run past every handler (gaHostAbort); an EGocciaHostStop comes out of Run.
       Set before Run }
     property AuditSink: TGocciaCapabilityAuditSink read FAuditSink write FAuditSink;
@@ -856,7 +861,7 @@ implementation
 uses
   Math, Goccia.Typed, Goccia.FileUtils, Goccia.TimingUtils, Goccia.BigInteger, Goccia.Temporal.TimeZone, Goccia.Engine, Goccia.Eval,
   Goccia.Promise, Goccia.Builtins, Goccia.BigIntV, Goccia.ObjModel, Goccia.FFI, Goccia.Fetch, Goccia.FetchDevice.Protocol, Goccia.FetchHandler, Goccia.Compiler, Goccia.Sandbox, Goccia.Profile, Goccia.Profiler.Compile, Goccia.Weak,
-  Goccia.HeapSnapshot, Goccia.Thrown, Goccia.Bytecode.Profile, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.FileExtensions, Goccia.RegExpV{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF},
+  Goccia.HeapSnapshot, Goccia.Thrown, Goccia.Bytecode.Profile, Goccia.EngineFault, Goccia.Error.Messages, Goccia.DiagnosticPaths, Goccia.FileExtensions, Goccia.RegExpV{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF},
   Goccia.NativeLimits, Goccia.NumberBits, Goccia.ThreadState;
 
 var
@@ -939,8 +944,9 @@ begin
   R.ErrorSuggestion := D.Suggestion;
 end;
 
-{ the report forms of the value at the top of the root stack; False with an exception pending when a conversion threw }
-function ResultText(Form: TGocciaResultForm; var Text: UnicodeString): Boolean;
+{ the report forms of the value at the top of the root stack; False with an exception pending when a conversion threw.
+  Memory: the engine's limit, which a copy for another engine has in characters }
+function ResultText(Form: TGocciaResultForm; Memory: Int64; var Text: UnicodeString): Boolean;
 var V, S: TValue;
 begin
   V := RootAt(TempTop - 1);
@@ -952,7 +958,7 @@ begin
     Exit;
   end;
   { a sandbox child's value, for the calling engine to decode }
-  if Form = grfSandbox then Exit(EncodeSandboxValue(V, Text));
+  if Form = grfSandbox then Exit(EncodeSandboxValue(V, Memory, Text));
   { the REPL's display of an input's value }
   if Form in [grfREPL, grfREPLColor] then Exit(ReplFormat(V, Form = grfREPLColor, Text));
   { JSON }
@@ -1722,6 +1728,21 @@ begin
   finally
     FState.EndUse(Use);
   end;
+end;
+
+procedure TGocciaEngine.ChargeHostMemory(ABytes: Int64);
+var Use: TEngineUse; Held: Boolean;
+begin
+  if ABytes <= 0 then Exit;
+  BeginUse(Use);
+  try
+    { between entries the ceiling may be an earlier MaxMemory's, or none yet }
+    if FState.Entries = 0 then ApplyMemoryLimit;
+    Held := HeapKeepForHost(ABytes);
+  finally
+    FState.EndUse(Use);
+  end;
+  if not Held then raise EHeapExternalMemoryLimit.Create(SErrorMemoryLimitExceeded);
 end;
 
 function TGocciaEngine.Memory: TGocciaMemoryStats;
@@ -3731,7 +3752,7 @@ begin
     if Result.Ok and not Waits and (FResultForm = grfValue) then Result.HasResult := True
     else if Result.Ok and not Waits and (FResultForm <> grfNone) then
     begin
-      Result.Ok := ResultText(FResultForm, Result.ResultText);
+      Result.Ok := ResultText(FResultForm, MemoryInForce, Result.ResultText);
       Result.HasResult := Result.Ok;
       if Steps then Result.Ok := RunReadyCallbacks(Result.Ok);
     end;
@@ -3799,7 +3820,7 @@ begin
     else if Result.Ok and (FResultForm <> grfNone) then
     begin
       PushRoot(RootAt(E.Base));
-      Result.Ok := ResultText(FResultForm, Result.ResultText);
+      Result.Ok := ResultText(FResultForm, MemoryInForce, Result.ResultText);
       Result.HasResult := Result.Ok;
       PopRoots(1);
       { the conversion runs script, whose promise callbacks are this call's }

@@ -47,12 +47,57 @@ other than 0, the error in `stderr`, and the files it wrote until then. A wrong 
 | `maxOutput` | The bytes kept of `stdout`, and of `stderr`. `truncated` says that there was more | 1 MiB |
 | `maxFiles`, `maxFileBytes` | How many files and directories there may be, and the files' bytes together | 20,000 and 64 MiB |
 | `allowNet` | Where `fetch` may go: `api.example.com`, `*.example.com`, `10.0.0.0/8`, `GET+HEAD api.example.com:8443` | nowhere |
+| `functions`, `modules` | Your own functions, as globals and as modules ([Give it functions](#give-it-functions)) | none |
+| `value` | `false` leaves the script's last value unread | `true` |
 | `compat` | Older JavaScript forms to switch on ([Syntax](#syntax)) | none |
 
-A result also has `deleted`, the paths the script removed. To give a run's files to the next run, remove those, then
+A result has `value`, a copy of the script's last value, and `deleted`, the paths the script removed. To give a run's files to the next run, remove those, then
 write `files`.
 
 Runs share nothing. Several can go at once, each in a worker of its own that later runs use again.
+
+## Give it functions
+
+```js
+const { value } = await run("6 * 7");
+value; // 42
+
+await run('say("good morning")', {
+  functions: { say: (text) => console.log(`The script says: ${text}`) },
+});
+// prints: The script says: good morning
+```
+
+`functions` are globals. `modules` are for `import`; their names need a scheme such as `app:`:
+
+```js
+await run('import { list } from "app:orders"; for (const order of await list("open")) console.log(order.id);', {
+  modules: { "app:orders": { list: async (state) => await database.orders(state) } },
+});
+```
+
+- **Values are copied**, in both directions: strings, numbers, BigInt, booleans, `null`, `undefined`, arrays, objects,
+  `Date`, errors and bytes. Any typed array or `ArrayBuffer` arrives as a `Uint8Array` of its bytes, and an instance of a
+  class as a plain object, unless your program's class has a `Symbol.toStringTag`. Anything else, such as a function, a
+  `Map` or an object that contains itself, is a `TypeError` in the script, and `undefined` in the last value.
+- **Copies are limited**, so that a script cannot fill your program's memory. A copy has at most `maxMemory` characters,
+  where each value or property name counts 8 beside its text, an array, object or `Date` 72, and an error or bytes 328. The
+  arguments of all calls that wait for a promise share that limit, at 1,024 more for each call, and so do the results the
+  script has not taken yet. A call past it throws a `RangeError` in the script. A last value past it, or one whose
+  getter throws, fails the run, unless you leave it out with `value: false`.
+- **An error** your function throws has the same name and message in the script, and nothing else of it. One the script
+  does not catch makes the run fail.
+- **A promise** your function returns is a promise in the script. The run waits for it.
+- **`timeoutMs` counts the time your functions take.** A promise that never settles ends with the run. A function that
+  blocks your own thread blocks your program, and no limit of the script's can stop it.
+- **A function may start another run**, and wait for it. In a browser, start it before the function first waits: after
+  that the run waits for a free worker, and there are as many as the machine has cores. When the inner run gets the
+  same function, only your function can say how deep that goes.
+- **A name the language or the engine already has**, such as `console`, rejects the run with a `TypeError`.
+- **A script can call only what you give it**, with any arguments it likes, so check them. A script it starts with
+  `runScript` does not get your functions.
+
+just-bash and eve take `functions` and `modules` too.
 
 ## just-bash
 
@@ -166,6 +211,7 @@ seconds, after which the script runs without it. A run also rejects when its wor
 
 In a browser:
 
+- A run with `functions` or `modules` needs Chrome or Edge 137, Firefox 153 or Safari 27, and rejects in an older one.
 - A script's `fetch` is the page's: CORS applies, and only the address before and after a redirect is checked. A
   request to the page's own origin carries the user's cookies, so list that origin in `allowNet` only for scripts that
   may act as the user.

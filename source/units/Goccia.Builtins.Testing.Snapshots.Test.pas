@@ -4,6 +4,7 @@ program Goccia.Builtins.Testing.Snapshots.Test;
 
 uses
   Classes,
+  SysUtils,
 
   TestingPascalLibrary,
 
@@ -12,6 +13,9 @@ uses
 type
   TSnapshotStateTests = class(TTestSuite)
   private
+    { how often the state asked for room, and which time it is refused, 0 for never }
+    class var FHeldCalls, FRefuseAt: Integer;
+    class procedure CountHold(const ABytes: Int64); static;
     procedure TestLocalRunCreatesMissingSnapshot;
     procedure TestNoUpdateFailsMissingSnapshot;
     procedure TestNoUpdateFailsStaleSnapshot;
@@ -19,6 +23,8 @@ type
     procedure TestSnapshotFileRoundTripsEscapedContent;
     procedure TestCheckedKeyCountsAndKeepsItsSnapshot;
     procedure TestCheckedKeyWritesNoSnapshotFile;
+    procedure TestKeptTextIsHeldBeforeItIsStored;
+    procedure TestRefusedHoldKeepsUncheckedSnapshots;
     procedure TestInlineSnapshotQueuesSourceEdit;
     procedure TestExistingInlineSnapshotWorksWithoutPersistentSource;
     procedure TestMissingInlineSnapshotRejectsStdin;
@@ -54,6 +60,10 @@ begin
     TestCheckedKeyCountsAndKeepsItsSnapshot);
   Test('A checked key writes no snapshot file',
     TestCheckedKeyWritesNoSnapshotFile);
+  Test('What the state keeps is held before it is stored, and once',
+    TestKeptTextIsHeldBeforeItIsStored);
+  Test('A refused hold keeps the snapshots that were not checked',
+    TestRefusedHoldKeepsUncheckedSnapshots);
   Test('Inline snapshot queues a source edit',
     TestInlineSnapshotQueuesSourceEdit);
   Test('Existing inline snapshot works without persistent source',
@@ -465,6 +475,139 @@ begin
     Errors.Free;
     State.Free;
     HostRef := nil;
+  end;
+end;
+
+class procedure TSnapshotStateTests.CountHold(const ABytes: Int64);
+begin
+  Inc(FHeldCalls);
+  if FHeldCalls = FRefuseAt then
+    raise EOutOfMemory.Create('refused');
+end;
+
+{ a counter for each key, one record for a snapshot with its key, one for all edits of an inline snapshot; a refusal
+  stores nothing }
+procedure TSnapshotStateTests.TestKeptTextIsHeldBeforeItIsStored;
+var
+  Errors: TStringList;
+  Failure: string;
+  Host: TGocciaMemorySnapshotHost;
+  HostRef: IGocciaSnapshotHost;
+  Raised: string;
+  State: TGocciaSnapshotState;
+begin
+  Host := TGocciaMemorySnapshotHost.Create;
+  HostRef := Host;
+  State := TGocciaSnapshotState.Create(HostRef, sumAll);
+  Errors := TStringList.Create;
+  try
+    FHeldCalls := 0;
+    FRefuseAt := 0;
+    State.OnHold := @CountHold;
+    State.MatchExternal('kept', '', 'value', Failure);
+    Expect<Integer>(FHeldCalls).ToBe(2);
+    State.MatchInline('inline', '', 'value', '', False, 'example.js', 7, 12, 0, Failure);
+    Expect<Integer>(FHeldCalls).ToBe(4);
+    { the same place again: the key's counter is there, and so is the edit }
+    State.MatchInline('inline', '', 'value', '', False, 'example.js', 7, 12, 0, Failure);
+    Expect<Integer>(FHeldCalls).ToBe(4);
+    Expect<Integer>(Host.InlineEditCount).ToBe(1);
+    { another text there is no second edit }
+    Raised := '';
+    try
+      State.MatchInline('inline', '', 'other', '', False, 'example.js', 7, 12, 0, Failure);
+    except
+      on E: Exception do
+        Raised := E.Message;
+    end;
+    Expect<string>(Raised).ToBe('Conflicting inline snapshots at example.js:7:12');
+    Expect<Integer>(Host.InlineEditCount).ToBe(1);
+    State.CheckKey('checked', 'hint', False);
+    Expect<Integer>(FHeldCalls).ToBe(5);
+    { the snapshot itself is refused, and then an inline one }
+    FRefuseAt := FHeldCalls + 2;
+    Raised := '';
+    try
+      State.MatchExternal('refused', '', 'value', Failure);
+    except
+      on E: EOutOfMemory do
+        Raised := E.Message;
+    end;
+    Expect<string>(Raised).ToBe('refused');
+    Expect<Integer>(FHeldCalls).ToBe(FRefuseAt);
+    FRefuseAt := FHeldCalls + 2;
+    Raised := '';
+    try
+      State.MatchInline('refused too', '', 'value', '', False, 'example.js', 9, 12, 0, Failure);
+    except
+      on E: EOutOfMemory do
+        Raised := E.Message;
+    end;
+    Expect<string>(Raised).ToBe('refused');
+    Expect<Integer>(Host.InlineEditCount).ToBe(1);
+    State.Finish(Errors);
+    Expect<Integer>(Errors.Count).ToBe(0);
+    Expect<Boolean>(Pos('exports[`kept 1`]', Host.SnapshotContent) > 0).ToBe(True);
+    Expect<Integer>(Pos('refused', Host.SnapshotContent)).ToBe(0);
+  finally
+    Errors.Free;
+    State.Free;
+    HostRef := nil;
+  end;
+end;
+
+{ the test that asks for `seeded 1` has no room for the name's counter: --update-snapshots does not take that for a
+  snapshot that no test has, and the test's second snapshot does not take the first one's place. Another name goes on }
+procedure TSnapshotStateTests.TestRefusedHoldKeepsUncheckedSnapshots;
+const
+  NEW_VALUE: array[TGocciaSnapshotUpdateMode] of string = ('value', 'value', 'changed');
+var
+  Errors: TStringList;
+  Failure: string;
+  Host: TGocciaMemorySnapshotHost;
+  HostRef: IGocciaSnapshotHost;
+  Mode: TGocciaSnapshotUpdateMode;
+  Refused: Boolean;
+  State: TGocciaSnapshotState;
+begin
+  for Mode in [sumNone, sumAll] do
+  begin
+    Host := TGocciaMemorySnapshotHost.Create;
+    HostRef := Host;
+    Host.WriteSnapshotFile('// Snapshot v1' + #10#10 +
+      'exports[`other 1`] = `value`;' + #10#10 +
+      'exports[`seeded 1`] = `value`;' + #10#10 +
+      'exports[`seeded 2`] = `second`;' + #10);
+    State := TGocciaSnapshotState.Create(HostRef, Mode);
+    Errors := TStringList.Create;
+    try
+      FHeldCalls := 0;
+      FRefuseAt := 1;
+      State.OnHold := @CountHold;
+      Refused := False;
+      try
+        State.MatchExternal('seeded', '', 'value', Failure);
+      except
+        on EOutOfMemory do
+          Refused := True;
+      end;
+      Expect<Boolean>(Refused).ToBe(True);
+      Expect<Boolean>(State.MatchExternal('seeded', '', 'second', Failure)).ToBe(False);
+      Expect<string>(Failure).ToBe('Snapshot `seeded` has no number: there was no memory to count an earlier one');
+      Expect<Boolean>(State.MatchInline('seeded', '', 'second', '', False, 'example.js', 3, 5, 0, Failure)).ToBe(False);
+      Expect<Boolean>(State.MatchExternal('other', '', NEW_VALUE[Mode], Failure)).ToBe(True);
+      State.Finish(Errors);
+      Expect<Integer>(Errors.Count).ToBe(0);
+      Expect<Boolean>(Host.SnapshotExists).ToBe(True);
+      Expect<Integer>(Host.InlineEditCount).ToBe(0);
+      Expect<Boolean>(Pos('exports[`other 1`] = `' + NEW_VALUE[Mode] + '`;', Host.SnapshotContent) > 0).ToBe(True);
+      Expect<Boolean>(Pos('exports[`seeded 1`] = `value`;', Host.SnapshotContent) > 0).ToBe(True);
+      Expect<Boolean>(Pos('exports[`seeded 2`] = `second`;', Host.SnapshotContent) > 0).ToBe(True);
+    finally
+      Errors.Free;
+      State.Free;
+      HostRef := nil;
+    end;
   end;
 end;
 

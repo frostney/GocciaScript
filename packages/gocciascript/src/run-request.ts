@@ -7,7 +7,9 @@
  */
 
 import { parseNetScope } from "../../../scripts/lib/fetch-device-net.mjs";
+import { hostFunctionsOf } from "./host-functions";
 import { COMPAT_NAMES, type RunOptions, type RunResult } from "./types";
+import { createValueReader, fromBytes } from "./value-copy";
 import type { WasiOutput } from "./wasi-shim";
 
 const MIB = 1024 * 1024;
@@ -26,6 +28,10 @@ export type RunRequest = {
   hostFileLimit: number;
   /** Where the script's requests may go: nowhere when empty. */
   allowNet: string[];
+  /** The host device's answer to its first question. */
+  hostNames: string;
+  /** Whether the script gets functions of the program's. */
+  hasFunctions: boolean;
 };
 
 /** What the worker answers. */
@@ -35,6 +41,10 @@ export type RunOutput = Pick<WasiOutput, "stdout" | "stderr"> & {
   diff: Uint8Array | null;
   /** What the host adds to standard error, such as why the module trapped. */
   note: string | null;
+  /** The script's value, in a copy's form. */
+  value: Uint8Array | null;
+  /** Why the script cannot have one of the functions: it did not run. */
+  refusal: string | null;
 };
 
 const encoder = new TextEncoder();
@@ -138,6 +148,7 @@ export function toRequest(entry: string, options: RunOptions): RunRequest {
   }
   const allowNet = checkedAllowNet(options.allowNet);
   const maxFileBytes = positive("maxFileBytes", options.maxFileBytes, 64 * MIB);
+  const { functions, names } = hostFunctionsOf(options);
   return {
     hostDirectory: HOST_DIRECTORY,
     files,
@@ -162,12 +173,15 @@ export function toRequest(entry: string, options: RunOptions): RunRequest {
     // the diff holds the files in base64, beside their names
     hostFileLimit: maxFileBytes * 2 + 16 * MIB,
     allowNet,
+    hostNames: `${options.value === false ? "" : "v"}${names}`,
+    hasFunctions: functions.length > 0,
   };
 }
 
 /** What the worker answers, from what the module left behind. */
 export function toOutput(
   result: WasiOutput & { exitCode: number | null; trap: Error | null },
+  { value, refusal }: Pick<RunOutput, "value" | "refusal">,
 ): RunOutput {
   return {
     stdout: result.stdout,
@@ -176,6 +190,8 @@ export function toOutput(
     exitCode: result.exitCode,
     diff: result.files[DIFF] ?? null,
     note: result.trap && `${result.trap.name}: ${result.trap.message}`,
+    value,
+    refusal,
   };
 }
 
@@ -190,6 +206,15 @@ function decodeBase64(text: string): Uint8Array {
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;
+}
+
+function toValue(bytes: Uint8Array | null): unknown {
+  try {
+    return bytes ? createValueReader(fromBytes(bytes)).value() : undefined;
+  } catch {
+    // only a module that is no longer the engine sends anything else
+    return undefined;
+  }
 }
 
 /** The public result of a run. */
@@ -219,6 +244,7 @@ export function toResult(output: RunOutput, aborted: boolean): RunResult {
     stderr: decoder.decode(output.stderr) + (note ? `${note}\n` : ""),
     truncated: output.truncated,
     aborted,
+    value: aborted ? undefined : toValue(output.value),
     files,
     deleted,
   };
