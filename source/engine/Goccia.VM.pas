@@ -4584,14 +4584,31 @@ begin
   ADOk := Result;
 end;
 
+{ V, an iterator record's next or its iterator, leaves the results of its steps unseen: next is an intrinsic one, which
+  makes a plain object (or throws), and the iterator is no generator whose yield* hands on another iterator's results.
+  When both hold, no code can tell whether a result's value is read }
+function ResultUnseen(V: TValue): Boolean;
+var O: PObj;
+begin
+  if not IsObject(V) then Exit(False);
+  O := ObjOf(V);
+  if O^.OKind = okGenerator then
+    Exit(IsObject(O^.Aux1) and not PFuncTemplate(ObjOf(O^.Aux1)^.Native)^.HasYieldStar);
+  if not IsCallable(V) then Exit(True);
+  Result := (V = ArrayIterNextFn) or (V = GenNextFn) or (V = StringIterNextFn) or (V = MapIterNextFn) or
+    (V = SetIterNextFn);
+end;
+
 { array destructuring of N elements may read V's first N elements by index (opJNotArrIdx): V is an array whose
   prototype is %Array.prototype%, with no own @@iterator, so GetIterator makes an intrinsic array iterator
   (ArrayIterationIntact); its first N elements are present data elements, so each of the N steps reads one
   without running code and none ends the iteration; and no "return" on %ArrayIteratorPrototype%'s chain, so
-  closing the unfinished iterator after the N steps calls nothing }
+  closing the unfinished iterator after the N steps calls nothing. N = 0, before a pattern with a hole, asks about
+  its iterator record instead (ResultUnseen) }
 function ArrDestrOk(V: TValue; N: Integer): Boolean;
 var O: PObj; E: PValueArray; I: Integer;
 begin
+  if N = 0 then Exit(ResultUnseen(V));
   Result := False;
   if not IsObject(V) then Exit;
   O := ObjOf(V);

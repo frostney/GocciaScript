@@ -280,6 +280,21 @@ grep '^virt staysVirtual ' "$RUNNER_TEMP/optlog.txt"
 if grep '^virt staysVirtual ' "$RUNNER_TEMP/optlog.txt" | grep -v ' allocs 1 virtual 1 '; then exit 1; fi
 STEP
 
+# A hole in an array pattern has a slow step for an iterator of the script's own (#3902). The loop around the pattern
+# stays in the baseline when the optimizing tier's estimate counts that step for every source, and drops its region each
+# time when the tier takes every register as read there. Each of the script's four functions must get a region and keep
+# it.
+step "A hole in an array pattern leaves the loop around it to the optimizing tier" <<'STEP'
+out=$(GOCCIA_OPTLOG=1 build/engine/goccia scripts/engine/regress/opt-pattern-hole-loop.js 2> "$RUNNER_TEMP/optlog.txt") || true
+printf '%s\n' "$out"
+functions=$(awk '/^opt .* ok TRUE/ { print $2 }' "$RUNNER_TEMP/optlog.txt" | sort -u | wc -l)
+regions=$(grep -c '^opt .* ok TRUE' "$RUNNER_TEMP/optlog.txt") || true
+printf '%s functions optimized, %s regions\n' "$functions" "$regions"
+test "$(printf '%s\n' "$out" | tail -1)" = ok
+test "$functions" -eq 4
+test "$regions" -le 8
+STEP
+
 # Compiled code called a compiled function inline without the interpreter's realm switch, so another realm's
 # function saw the caller's global object, literal prototypes and error constructors (#2505). $262.js gives
 # the script $262.createRealm (so it is not in scripts/engine/regress, whose scripts the GC-stress runners run
