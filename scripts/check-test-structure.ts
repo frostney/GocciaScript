@@ -104,6 +104,13 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     },
   ],
   [
+    "tests/built-ins/Intl/DateTimeFormat/prototype/format-many-formatters.js",
+    {
+      reason:
+        "one contract that format and formatToParts, which share the ICU formatters a thread keeps open, each still format with their own locale and options when the two interleave across more formatters than are kept",
+    },
+  ],
+  [
     "tests/built-ins/URL/wpt-setters.js",
     {
       reason:

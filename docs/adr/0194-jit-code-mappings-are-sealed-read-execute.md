@@ -4,6 +4,9 @@
 **Area:** `engine`, `jit`
 **Related:** [ADR 0186](0186-g2-serializes-every-core-before-new-jit-code-runs.md)
 
+**Superseded in part by [ADR 0399](0399-every-thread-compiles-its-own-code.md):** the shared stubs belong to a thread and go
+with its last engine that compiled.
+
 ## Context
 
 On Linux x86-64, the baseline and optimizing tiers used a bump allocator backed by

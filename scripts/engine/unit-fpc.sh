@@ -5,6 +5,7 @@
 # compiled in here too. The directory starts empty again when the compiler or the flags change: every build of FPC
 # 3.3.1 writes the same unit version, so FPC would take the units of another one. FPC_TARGET_CPU and FPC_TARGET_OS
 # select a target as they do for lwpt.
+# With -Cg among the arguments, for a library, the units go into a directory of their own beside it.
 # Usage: unit-fpc.sh <name in [build]> <fpc argument...>
 set -euo pipefail
 
@@ -16,6 +17,7 @@ if [[ -n "${FPC_TARGET_CPU:-}" ]]; then
   units+=-$FPC_TARGET_CPU-${FPC_TARGET_OS:?}
   target=("-P$FPC_TARGET_CPU" "-T$FPC_TARGET_OS")
 fi
+if [[ " $* " == *" -Cg "* ]]; then units+=-pic; fi
 flags=()
 while IFS= read -r flag; do flags+=("${flag%$'\r'}"); done < <(python3 scripts/lwpt-flags.py "$name")
 [[ ${#flags[@]} -gt 0 ]]

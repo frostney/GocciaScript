@@ -6,13 +6,12 @@ import { Link } from "@astryxdesign/core/Link";
 import { Section } from "@astryxdesign/core/Section";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
-import type { ReactNode } from "react";
 import { CodePanel } from "@/components/code-panel";
 import {
   HostTabs,
   MovedSections,
   QuickInstall,
-  ReachControls,
+  SettingControls,
 } from "@/components/home-controls";
 import { LatestRelease } from "@/components/latest-release";
 import {
@@ -22,36 +21,46 @@ import {
   SectionHeading,
   TextLink,
 } from "@/components/page-section";
+import { UseCard } from "@/components/use-card";
 import type { ReleaseInfo } from "@/lib/github";
 import {
+  CONTROLS_TEXT,
   CONTROLS_TITLE,
+  type CodeSample,
   EMBED,
   EVIDENCE_TITLE,
   EXAMPLE,
   INSTALLS,
-  LANGUAGE,
+  OTHER_WAYS_TEXT,
+  OTHER_WAYS_TITLE,
   TRY,
+  USES,
+  USES_TEXT,
+  USES_TITLE,
 } from "@/lib/home";
 import type { Figure } from "@/lib/home-figures";
 import { HOME_INTRO, HOME_TITLE_PARTS } from "@/lib/positioning";
 import { ALL_WAYS } from "@/lib/release-text";
 
-/** One step of the example: what happens in it, and what there is to see. */
+const [first, second, third] = EXAMPLE.steps;
+
+/** One step of the example: what happens in it, its code, and what that
+ *  printed. */
 function Step({
   number,
-  text,
-  children,
+  step,
+  sample,
 }: {
   number: number;
-  text: string;
-  children: ReactNode;
+  step: string;
+  sample: CodeSample;
 }) {
   return (
     <VStack gap={3}>
       <Heading level={3}>
-        {number}. {text}
+        {number}. {step}
       </Heading>
-      {children}
+      <CodePanel sample={sample} />
     </VStack>
   );
 }
@@ -117,38 +126,44 @@ export function Home({
             title={<SectionHeading>{EXAMPLE.title}</SectionHeading>}
             text={EXAMPLE.text}
           />
-          <Grid columns={{ minWidth: 340, max: 2 }} columnGap={10} rowGap={6}>
-            <VStack gap={6}>
-              <Step number={1} text={EXAMPLE.file.step}>
-                <CodePanel sample={EXAMPLE.file.sample} />
-              </Step>
-              <Step number={2} text={EXAMPLE.script.step}>
-                <CodePanel sample={EXAMPLE.script.sample} />
-              </Step>
+          <Grid columns={{ minWidth: 340, max: 2 }} columnGap={10} rowGap={8}>
+            <VStack gap={8}>
+              <Step number={1} {...first} />
+              <Step number={2} {...second} />
             </VStack>
-            <VStack gap={6}>
-              <Step number={3} text={EXAMPLE.run.step}>
-                <HostTabs />
-              </Step>
-              <Prose>{EXAMPLE.run.result}</Prose>
-              <Prose>
-                {EXAMPLE.usedBy}{" "}
-                <TextLink href={EXAMPLE.user.href}>
-                  {EXAMPLE.user.label}
-                </TextLink>
-                .
-              </Prose>
+            <VStack gap={8}>
+              <Step number={3} {...third} />
               <TextLink href={EXAMPLE.link.href}>{EXAMPLE.link.label}</TextLink>
+              <VStack gap={3}>
+                <Heading level={3}>{OTHER_WAYS_TITLE}</Heading>
+                <Prose>{OTHER_WAYS_TEXT}</Prose>
+                <HostTabs />
+              </VStack>
             </VStack>
           </Grid>
         </VStack>
       </PageSection>
 
-      <Section variant="page-split">
-        <ReachControls>
+      <Section variant="page-split" id="design-principles">
+        <SettingControls>
           <SectionHeading>{CONTROLS_TITLE}</SectionHeading>
-        </ReachControls>
+          <Prose>{CONTROLS_TEXT}</Prose>
+        </SettingControls>
       </Section>
+
+      <PageSection>
+        <VStack gap={8}>
+          <PageHead
+            title={<SectionHeading>{USES_TITLE}</SectionHeading>}
+            text={USES_TEXT}
+          />
+          <Grid columns={{ minWidth: 300, max: 2 }} columnGap={8} rowGap={10}>
+            {USES.map((use) => (
+              <UseCard key={use.id} {...use} />
+            ))}
+          </Grid>
+        </VStack>
+      </PageSection>
 
       <PageSection>
         <VStack gap={8} id="evidence">
@@ -164,24 +179,6 @@ export function Home({
           </Grid>
         </VStack>
       </PageSection>
-
-      <Section variant="page-split" id="design-principles">
-        <SectionHeading>{LANGUAGE.title}</SectionHeading>
-        <VStack gap={6}>
-          <Prose>
-            {LANGUAGE.text.split("`").map((part, index) =>
-              index % 2 === 0 ? (
-                part
-              ) : (
-                <Text key={part} type="code">
-                  {part}
-                </Text>
-              ),
-            )}
-          </Prose>
-          <TextLink href={LANGUAGE.link.href}>{LANGUAGE.link.label}</TextLink>
-        </VStack>
-      </Section>
     </>
   );
 }

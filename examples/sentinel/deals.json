@@ -1,0 +1,10 @@
+{
+  "deals": [
+    { "id": 1, "owner": "ada", "value": 1200, "idleDays": 41 },
+    { "id": 2, "owner": "bo", "value": 90, "idleDays": 50 },
+    { "id": 3, "owner": "ada", "value": 5400, "idleDays": 33 },
+    { "id": 4, "owner": "cy", "value": 8000, "idleDays": 77, "note": "Legal hold, do not contact" },
+    { "id": 5, "owner": "dee", "value": 2600, "idleDays": 61 },
+    { "id": 6, "owner": "ada", "value": 9700, "idleDays": 2 }
+  ]
+}

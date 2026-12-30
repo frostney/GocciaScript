@@ -897,7 +897,7 @@ begin
   else if ((VarMask and Cardinal(64)) <> 0) then
   begin
     Block := TGocciaBlockStatement(ANode);
-    for I := 0 to Block.Nodes.Count - 1 do
+    for I := 0 to Block.NodeCount - 1 do
       CollectVarBindingNamesFromNodeInternal(Block.Nodes[I], ANames,
         AMode, False);
   end
@@ -1158,7 +1158,7 @@ begin
   end
   else if ANode is TGocciaBlockStatement then
   begin
-    for I := 0 to TGocciaBlockStatement(ANode).Nodes.Count - 1 do
+    for I := 0 to TGocciaBlockStatement(ANode).NodeCount - 1 do
     begin
       Result := Child(TGocciaBlockStatement(ANode).Nodes[I]);
       if Result > 0 then

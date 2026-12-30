@@ -1,5 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { CONTROLS, type CodeSample, EXAMPLE, HOSTS } from "@/lib/home";
+import {
+  CONTROLS,
+  CONTROLS_TEXT,
+  type CodeSample,
+  choiceCommand,
+  EXAMPLE,
+  HOSTS,
+  OTHER_WAYS_TEXT,
+  OTHER_WAYS_TITLE,
+  USES,
+  USES_TEXT,
+  USES_TITLE,
+} from "@/lib/home";
 import { homeFigures } from "@/lib/home-figures";
 import {
   acceptsMarkdown,
@@ -224,14 +236,40 @@ describe("createSiteMarkdown", () => {
 
     expect(markdown).toContain(`# ${HOME_TITLE}\n\n${HOME_INTRO}\n`);
     for (const { code, output } of [
-      EXAMPLE.file.sample,
-      EXAMPLE.script.sample,
+      ...EXAMPLE.steps.map(({ sample }) => sample),
       ...HOSTS,
-      ...CONTROLS,
     ] as readonly CodeSample[]) {
       expect(markdown).toContain(`\n${code}\n`);
       for (const { text } of output ?? []) expect(markdown).toContain(text);
     }
+    for (const control of CONTROLS) {
+      expect(markdown).toContain(`\n${control.code}\n`);
+      for (const choice of control.choices) {
+        expect(markdown).toContain(
+          `$ ${choiceCommand(control, choice)}\n${choice.output.text}\n`,
+        );
+        if (choice.file) expect(markdown).toContain(`\n${choice.file.code}\n`);
+      }
+    }
+    for (const { label, href } of [
+      EXAMPLE.link,
+      ...CONTROLS.flatMap(({ links }) => links),
+      ...USES.flatMap(({ links = [] }) => links),
+    ])
+      expect(markdown).toContain(`[${label}](${href})`);
+    for (const text of [
+      `## ${EXAMPLE.title}\n\n${EXAMPLE.text}\n`,
+      ...EXAMPLE.steps.map(({ step }, index) => `\n${index + 1}. ${step}\n`),
+      `### ${OTHER_WAYS_TITLE}\n\n${OTHER_WAYS_TEXT}\n`,
+      `\n${CONTROLS_TEXT}\n`,
+      ...CONTROLS.map(
+        ({ label, flag, text }) => `**${label}** (${flag}): ${text}`,
+      ),
+      `## ${USES_TITLE}\n\n${USES_TEXT}\n`,
+    ])
+      expect(markdown).toContain(text);
+    for (const { title, text } of USES)
+      expect(markdown).toContain(`- **${title}**: ${text}`);
     expect(markdown).toContain(
       "- **99** of 100 tests pass. [Results by area](/compatibility)",
     );

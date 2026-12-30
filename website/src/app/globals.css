@@ -1156,6 +1156,13 @@ p:where(:not([class*="astryx-"])) {
   border-radius: 6px;
 }
 
+/* A word of a command (`src/lib/command-language.ts`) goes to the next line
+   whole, and breaks only where it is longer than the line. */
+.astryx-token-word {
+  display: inline-block;
+  max-width: 100%;
+}
+
 /* Inside the edge, where the card around the panel does not clip it. */
 .console-panel:focus-visible {
   outline-offset: -2px;
@@ -1166,7 +1173,8 @@ p:where(:not([class*="astryx-"])) {
   width: 10px;
   height: 10px;
 }
-::-webkit-scrollbar-track {
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {

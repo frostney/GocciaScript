@@ -39,6 +39,12 @@ export const RunIcon = (p: IconProps) => (
   </Icon>
 );
 
+export const PauseIcon = (p: IconProps) => (
+  <Icon {...p} fill="currentColor" sw={0}>
+    <path d="M6 5 h 4 v 14 h -4 z M14 5 h 4 v 14 h -4 z" />
+  </Icon>
+);
+
 export const CopyIcon = (p: IconProps) => (
   <Icon {...p}>
     <rect x="8" y="8" width="12" height="12" rx="2" />

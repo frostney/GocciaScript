@@ -129,7 +129,7 @@ begin
   WriteLn(AOut, '  --source-name=PATH            Name stdin source as PATH for diagnostics and module resolution');
   WriteLn(AOut, '  --unsafe-function-constructor Enable dynamic Function constructor');
   WriteLn(AOut, '  --unsafe-shadowrealm          Enable the ShadowRealm constructor');
-  WriteLn(AOut, '  --deterministic               Use fixed script-visible time, UTC, and seeded randomness');
+  WriteLn(AOut, '  --deterministic               Use fixed script-visible time, UTC, the en-US locale and seeded randomness');
   WriteLn(AOut, '  --print                       Print the script''s last value (incl. undefined)');
   WriteLn(AOut, '  --timeout=DURATION            Per-file cooperative timeout, its compile included: 500ms, 5s, 2m, or plain milliseconds');
   WriteLn(AOut, '  --max-memory=BYTES            GC heap limit: 64MiB, 1GiB, or plain bytes (RangeError on exceed)');

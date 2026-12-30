@@ -1,0 +1,15 @@
+{
+  "title": "Rule language",
+  "text": "Price rules in JavaScript's syntax, with a meaning of your own: an amount has a currency, euros plus dollars is an error, and functions and loops do not exist.",
+  "files": ["language.ts", "money.ts", "prices.ts", "rules/basket.rule", "rules/currencies.rule", "rules/loop.rule"],
+  "runs": [
+    {
+      "command": "GocciaRunner prices.ts --copy .=/ --experimental-ast",
+      "output": [
+        "rules/basket.rule: 44.40 EUR",
+        "rules/currencies.rule: line 2, column 1: EUR + USD has no meaning",
+        "rules/loop.rule: line 1, column 15: ArrowFunctionExpression is not part of this language"
+      ]
+    }
+  ]
+}
