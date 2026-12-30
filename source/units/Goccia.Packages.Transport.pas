@@ -356,6 +356,9 @@ begin
     URL := NormalizeHTTPRequestURL(AURL);
     Parsed := ParseHTTPRequestURL(URL);
   except
+    { a limit of the run ended the host's IDNA: the engine's error is pending }
+    on ENativeWorkStopped do
+      raise;
     on E: Exception do
     begin
       if IsEngineFault(E) then
