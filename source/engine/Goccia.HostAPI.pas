@@ -6267,8 +6267,9 @@ begin
       PumpAsyncWaits;
       if not Checkpoint then Exit(False);
       if FetchTaskPending or EmbedderWorkPending or LateArrived or not AsyncWaitsAndFetchesPending then Continue;
-      Due := NextAsyncDeadline;
-      Cap := GetTickMilliseconds + 50;
+      { a wait those reactions started and notified is ready by now: what is there of the fetches is taken, unslept }
+      Cap := GetTickMilliseconds;
+      if not AsyncWaitsReady(Due) then Inc(Cap, 50);
       if Due > Cap then Due := Cap;
       if not FetchPump(True, Due) then Exit(False);
       Continue;

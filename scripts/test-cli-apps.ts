@@ -26323,6 +26323,21 @@ await section("Runner: the idle wait for an Atomics.waitAsync timeout neither de
     "}",
     "console.log('answer ' + status);",
   ].join("\n");
+  // Waiters that are notified at once do not sleep while a slow fetch is in
+  // flight.
+  const notified = [
+    "const view = new Int32Array(new SharedArrayBuffer(4));",
+    "await Atomics.waitAsync(view, 0, 0, 1).value;",
+    `const response = fetch('${url}slow');`,
+    "const notifyStart = Date.now();",
+    "for (const _ of Array(40).keys()) {",
+    "  const waited = Atomics.waitAsync(view, 0, 0, 20000).value;",
+    "  Atomics.notify(view, 0);",
+    "  await waited;",
+    "}",
+    "console.log('notified ' + (Date.now() - notifyStart < 1000 ? 'prompt' : 'late'));",
+    "console.log('answer ' + (await response).status);",
+  ].join("\n");
   // A nested run has no waiter of its own and ends without waiting out its
   // caller's.
   const nested = [
@@ -26342,6 +26357,7 @@ await section("Runner: the idle wait for an Atomics.waitAsync timeout neither de
       ["fetch during a waiter", { "/main.js": fetchFirst }, ["fetch prompt", "waiter timed-out on time"]],
       ["waiter during a slow fetch", { "/main.js": waiterFirst }, ["winner waiter prompt"]],
       ["fetch between waiters", { "/main.js": fetchInSteps }, ["answer 200"]],
+      ["notified waiters during a slow fetch", { "/main.js": notified }, ["notified prompt", "answer 200"]],
       ["nested run during a waiter", { "/main.js": nested, "/child.js": "console.log('child ran');\n" }, ["child prompt", "child ok true", "waiter timed-out"]],
     ] as const) {
       const run = await runNestedFetchSandbox({ ...files }, []);
