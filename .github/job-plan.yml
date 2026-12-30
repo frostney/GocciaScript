@@ -148,6 +148,8 @@ workflows:
         - logo-dark.svg
         - scripts/cross-engine-report.js
         - scripts/lib/**
+        # the programs of the Examples page
+        - examples/**
         # the WebAssembly host the site shares with the npm package
         - packages/gocciascript/src/**
         - packages/gocciascript/tsconfig.json
@@ -178,6 +180,7 @@ workflows:
         - website/tsconfig.json
         - website/source.config.ts
         - website/scripts/ensure-generated-manifest.ts
+        - website/scripts/build-examples.ts
         - website/src/lib/**
         - website/src/workers/**
         - website/src/__tests__/wasm-*.ts
@@ -254,11 +257,23 @@ workflows:
 
   engine.yml:
     suite:
-      reads: ["@engine", "@suite"]
+      reads:
+        - "@engine"
+        - "@suite"
+        # the programs that test the JIT, built as libraries
+        - scripts/library/**
+        - scripts/engine/unit-fpc.sh
+        - scripts/engine/jit-limits/**
+        - scripts/engine/jit-limits-test.pas
+        - scripts/engine/jit-permissions-test.pas
+        - scripts/engine/jit-thread-test.pas
+        - scripts/engine/sandbox-host-jit-test.pas
+        - scripts/engine/several-engines-test.pas
       checks:
         - scripts/engine/ci/step.sh
         - scripts/engine/ci/suite.sh
         - scripts/engine/testfile-sweep-test.py
+        - scripts/engine/jit-limits-test.py
         - scripts/engine/testfile_sweep.py
         - scripts/engine/gc-stress-ci.py
         - scripts/engine/gcstress-tests.py

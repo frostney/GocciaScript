@@ -24,12 +24,16 @@ function TryGetUnicodeSimpleCaseFold(ACodePoint: Cardinal;
   out AFoldedCodePoint: Cardinal): Boolean;
 function RegExpCanonicalizeCodePoint(ACodePoint: Cardinal;
   AUnicodeAware, AIgnoreCase: Boolean): Cardinal;
-procedure ExpandUnicodeSimpleCaseFolding(
-  var ARanges: TUnicodePropertyRangeArray);
-procedure ReduceUnicodeSimpleCaseFoldClosed(
-  var ARanges: TUnicodePropertyRangeArray);
-procedure ExpandRegExpNonUnicodeCaseFolding(
-  var ARanges: TUnicodePropertyRangeArray);
+{ What closing the first ACount ranges, sorted and merged, under case folding
+  adds to them: with the u or v flag every code point with the simple case
+  folding of a member, without them every one with its uppercase mapping. The
+  result is not sorted. }
+function UnicodeSimpleCaseFoldingAdditions(
+  const ARanges: array of TUnicodePropertyRange;
+  const ACount: Integer): TUnicodePropertyRangeArray;
+function RegExpNonUnicodeCaseFoldingAdditions(
+  const ARanges: array of TUnicodePropertyRange;
+  const ACount: Integer): TUnicodePropertyRangeArray;
 
 implementation
 
@@ -51,12 +55,9 @@ type
 
   TCodePointPairArray = array of TCodePointPair;
 
-  // Indexes into a TCodePointPairArray of N pairs, two per pair: [2 * I] is
-  // the first pair with pair I's target, [2 * I + 1] the next pair after I
-  // with that target, or -1. Following them visits the pairs with one target
-  // in table order, as a scan of the whole table would. Then [2 * N + K] is
-  // the K-th pair in (target, index) order.
-  TPairGroupArray = array of Integer;
+  // The indexes of a TCodePointPairArray's pairs in the order of (target,
+  // index), so the pairs with one target stand together.
+  TPairOrderArray = array of Integer;
 
 const
   UCD_RANGE_SIZE = 8;
@@ -185,9 +186,9 @@ var
   UCDResourceCache: TLazyPublishedCache<TBytes>;
   CaseFoldPairsCache: TLazyPublishedCache<TCodePointPairArray>;
   NonUnicodeUppercasePairsCache: TLazyPublishedCache<TCodePointPairArray>;
-  // Per pair table, the pairs that share a target (see BuildPairGroups).
-  CaseFoldGroupsCache: TLazyPublishedCache<TPairGroupArray>;
-  NonUnicodeUppercaseGroupsCache: TLazyPublishedCache<TPairGroupArray>;
+  // Per pair table, the pairs that share a target (see BuildPairOrder).
+  CaseFoldOrderCache: TLazyPublishedCache<TPairOrderArray>;
+  NonUnicodeUppercaseOrderCache: TLazyPublishedCache<TPairOrderArray>;
 
 {$IFDEF LAKON}
 function LoadUCDResource(const AKey: string; out ABuffer: TBytes): Boolean;
@@ -307,10 +308,9 @@ begin
     @LoadEmbeddedPairs);
 end;
 
-function BuildPairGroups(const APairs: TCodePointPairArray): TPairGroupArray;
+function BuildPairOrder(const APairs: TCodePointPairArray): TPairOrderArray;
 var
-  Order: array of Integer;
-  I, J, K, Gap, Tmp, First: Integer;
+  I, J, Gap, Tmp: Integer;
 
   function Less(const A, B: Integer): Boolean;
   begin
@@ -319,64 +319,43 @@ var
   end;
 
 begin
-  SetLength(Result, 3 * Length(APairs));
-  SetLength(Order, Length(APairs));
-  for I := 0 to High(Order) do
-    Order[I] := I;
+  SetLength(Result, Length(APairs));
+  for I := 0 to High(Result) do
+    Result[I] := I;
   // Shell sort by (target, index): once per table.
-  Gap := Length(Order) div 2;
+  Gap := Length(Result) div 2;
   while Gap > 0 do
   begin
-    for I := Gap to High(Order) do
+    for I := Gap to High(Result) do
     begin
-      Tmp := Order[I];
+      Tmp := Result[I];
       J := I;
-      while (J >= Gap) and Less(Tmp, Order[J - Gap]) do
+      while (J >= Gap) and Less(Tmp, Result[J - Gap]) do
       begin
-        Order[J] := Order[J - Gap];
+        Result[J] := Result[J - Gap];
         Dec(J, Gap);
       end;
-      Order[J] := Tmp;
+      Result[J] := Tmp;
     end;
     Gap := Gap div 2;
   end;
-  I := 0;
-  while I <= High(Order) do
-  begin
-    First := Order[I];
-    J := I;
-    while (J + 1 <= High(Order)) and
-          (APairs[Order[J + 1]].Target = APairs[First].Target) do
-      Inc(J);
-    for K := I to J do
-    begin
-      Result[2 * Order[K]] := First;
-      if K < J then
-        Result[2 * Order[K] + 1] := Order[K + 1]
-      else
-        Result[2 * Order[K] + 1] := -1;
-    end;
-    I := J + 1;
-  end;
-  for I := 0 to High(Order) do
-    Result[2 * Length(APairs) + I] := Order[I];
 end;
 
-function LoadPairGroups(const AKey: string;
-  out AGroups: TPairGroupArray): Boolean;
+function LoadPairOrder(const AKey: string;
+  out AOrder: TPairOrderArray): Boolean;
 begin
-  SetLength(AGroups, 0);
+  SetLength(AOrder, 0);
   if AKey = CASE_FOLDING_ENTRY_KEY then
   begin
     Result := EnsureCaseFoldPairsReady;
     if Result then
-      AGroups := BuildPairGroups(CaseFoldPairsCache.Data);
+      AOrder := BuildPairOrder(CaseFoldPairsCache.Data);
   end
   else
   begin
     Result := EnsureNonUnicodeUppercasePairsReady;
     if Result then
-      AGroups := BuildPairGroups(NonUnicodeUppercasePairsCache.Data);
+      AOrder := BuildPairOrder(NonUnicodeUppercasePairsCache.Data);
   end;
 end;
 
@@ -460,77 +439,6 @@ begin
   TryGetRegExpNonUnicodeUppercase(ACodePoint, Result);
 end;
 
-function RangeContainsCodePoint(const ARanges: TUnicodePropertyRangeArray;
-  ACodePoint: Cardinal): Boolean;
-var
-  I: Integer;
-begin
-  for I := 0 to High(ARanges) do
-    if (ACodePoint >= ARanges[I].Lo) and (ACodePoint <= ARanges[I].Hi) then
-      Exit(True);
-  Result := False;
-end;
-
-procedure AddFoldRange(var ARanges: TUnicodePropertyRangeArray;
-  ACodePoint: Cardinal);
-var
-  NewIndex: Integer;
-begin
-  if RangeContainsCodePoint(ARanges, ACodePoint) then
-    Exit;
-  NewIndex := Length(ARanges);
-  SetLength(ARanges, NewIndex + 1);
-  ARanges[NewIndex].Lo := ACodePoint;
-  ARanges[NewIndex].Hi := ACodePoint;
-end;
-
-procedure RemoveFoldRange(var ARanges: TUnicodePropertyRangeArray;
-  ACodePoint: Cardinal);
-var
-  I, LastIndex: Integer;
-begin
-  I := 0;
-  while I <= High(ARanges) do
-  begin
-    if (ACodePoint < ARanges[I].Lo) or (ACodePoint > ARanges[I].Hi) then
-    begin
-      Inc(I);
-      Continue;
-    end;
-
-    if (ARanges[I].Lo = ACodePoint) and (ARanges[I].Hi = ACodePoint) then
-    begin
-      LastIndex := High(ARanges);
-      while I < LastIndex do
-      begin
-        ARanges[I] := ARanges[I + 1];
-        Inc(I);
-      end;
-      SetLength(ARanges, LastIndex);
-      Exit;
-    end;
-
-    if ARanges[I].Lo = ACodePoint then
-    begin
-      Inc(ARanges[I].Lo);
-      Exit;
-    end;
-
-    if ARanges[I].Hi = ACodePoint then
-    begin
-      Dec(ARanges[I].Hi);
-      Exit;
-    end;
-
-    LastIndex := Length(ARanges);
-    SetLength(ARanges, LastIndex + 1);
-    ARanges[LastIndex].Lo := ACodePoint + 1;
-    ARanges[LastIndex].Hi := ARanges[I].Hi;
-    ARanges[I].Hi := ACodePoint - 1;
-    Exit;
-  end;
-end;
-
 function TryGetRegExpNonUnicodeUppercase(ACodePoint: Cardinal;
   out AUpperCodePoint: Cardinal): Boolean;
 begin
@@ -544,213 +452,195 @@ begin
   end;
 end;
 
-type
-  TPairIndexArray = array of Integer;
-
 const
   // Classes of at most this many code points find their pairs by lookup
   // instead of testing every pair (a case-insensitive literal character is
   // a class of one).
   SMALL_CLASS_CODE_POINTS = 256;
+  MIN_ADDITION_CAPACITY = 8;
 
-// The pairs whose source or target is in ARanges (at most
-// SMALL_CLASS_CODE_POINTS code points), in table order.
-function SmallClassPairs(const ARanges: TUnicodePropertyRangeArray;
-  const APairs: TCodePointPairArray; const AGroups: TPairGroupArray): TPairIndexArray;
+type
+  TCaseFoldAdditions = record
+    Ranges: TUnicodePropertyRangeArray;
+    Count: Integer;
+  end;
+
+function ContainsCodePoint(const ARanges: array of TUnicodePropertyRange;
+  const ACount: Integer; const ACodePoint: Cardinal): Boolean;
 var
-  Count, I, Lo, Hi, Mid, K, N, Tmp, J: Integer;
-  C: Cardinal;
-
-  procedure Add(const AIndex: Integer);
-  begin
-    if Count = Length(Result) then
-      SetLength(Result, Count * 2 + 8);
-    Result[Count] := AIndex;
-    Inc(Count);
-  end;
-
+  LowIndex, HighIndex, MiddleIndex: Integer;
 begin
-  Count := 0;
-  N := Length(APairs);
-  Result := nil;
-  for I := 0 to High(ARanges) do
+  LowIndex := 0;
+  HighIndex := ACount - 1;
+  while LowIndex <= HighIndex do
   begin
-    C := ARanges[I].Lo;
-    while C <= ARanges[I].Hi do
-    begin
-      // by source (the table's order)
-      Lo := 0;
-      Hi := N - 1;
-      while Lo < Hi do
-      begin
-        Mid := (Lo + Hi) div 2;
-        if APairs[Mid].Source < C then Lo := Mid + 1 else Hi := Mid;
-      end;
-      K := Lo;
-      while (K < N) and (APairs[K].Source = C) do
-      begin
-        Add(K);
-        Inc(K);
-      end;
-      // by target ([2 * N + K]: the pairs in target order)
-      Lo := 0;
-      Hi := N - 1;
-      while Lo < Hi do
-      begin
-        Mid := (Lo + Hi) div 2;
-        if APairs[AGroups[2 * N + Mid]].Target < C then Lo := Mid + 1 else Hi := Mid;
-      end;
-      K := Lo;
-      while (K < N) and (APairs[AGroups[2 * N + K]].Target = C) do
-      begin
-        Add(AGroups[2 * N + K]);
-        Inc(K);
-      end;
-      if C = High(Cardinal) then Break;
-      Inc(C);
-    end;
+    MiddleIndex := LowIndex + (HighIndex - LowIndex) div 2;
+    if ARanges[MiddleIndex].Hi < ACodePoint then
+      LowIndex := MiddleIndex + 1
+    else if ARanges[MiddleIndex].Lo > ACodePoint then
+      HighIndex := MiddleIndex - 1
+    else
+      Exit(True);
   end;
-  // table order, once each
-  for I := 1 to Count - 1 do
-  begin
-    Tmp := Result[I];
-    J := I - 1;
-    while (J >= 0) and (Result[J] > Tmp) do
-    begin
-      Result[J + 1] := Result[J];
-      Dec(J);
-    end;
-    Result[J + 1] := Tmp;
-  end;
-  K := 0;
-  for I := 0 to Count - 1 do
-    if (K = 0) or (Result[K - 1] <> Result[I]) then
-    begin
-      Result[K] := Result[I];
-      Inc(K);
-    end;
-  SetLength(Result, K);
+  Result := False;
 end;
 
-function ClassCodePointCount(const ARanges: TUnicodePropertyRangeArray): Int64;
+procedure AddMissingCodePoint(var AAdditions: TCaseFoldAdditions;
+  const ARanges: array of TUnicodePropertyRange; const ACount: Integer;
+  const ACodePoint: Cardinal);
+begin
+  if ContainsCodePoint(ARanges, ACount, ACodePoint) then
+    Exit;
+  if AAdditions.Count = Length(AAdditions.Ranges) then
+    SetLength(AAdditions.Ranges, AAdditions.Count * 2 +
+      MIN_ADDITION_CAPACITY);
+  AAdditions.Ranges[AAdditions.Count].Lo := ACodePoint;
+  AAdditions.Ranges[AAdditions.Count].Hi := ACodePoint;
+  Inc(AAdditions.Count);
+end;
+
+// The first place in AOrder whose pair has ATarget or a later target.
+function FirstPairWithTarget(const APairs: TCodePointPairArray;
+  const AOrder: TPairOrderArray; const ATarget: Cardinal): Integer;
+var
+  LowIndex, HighIndex, MiddleIndex: Integer;
+begin
+  LowIndex := 0;
+  HighIndex := Length(AOrder);
+  while LowIndex < HighIndex do
+  begin
+    MiddleIndex := LowIndex + (HighIndex - LowIndex) div 2;
+    if APairs[AOrder[MiddleIndex]].Target < ATarget then
+      LowIndex := MiddleIndex + 1
+    else
+      HighIndex := MiddleIndex;
+  end;
+  Result := LowIndex;
+end;
+
+// Adds the target of the pair at AFirst, the first with it, and every source
+// with that target.
+procedure AddPairsOfTarget(var AAdditions: TCaseFoldAdditions;
+  const ARanges: array of TUnicodePropertyRange; const ACount: Integer;
+  const APairs: TCodePointPairArray; const AOrder: TPairOrderArray;
+  const AFirst: Integer);
+var
+  I: Integer;
+  Target: Cardinal;
+begin
+  Target := APairs[AOrder[AFirst]].Target;
+  AddMissingCodePoint(AAdditions, ARanges, ACount, Target);
+  I := AFirst;
+  while (I < Length(AOrder)) and (APairs[AOrder[I]].Target = Target) do
+  begin
+    AddMissingCodePoint(AAdditions, ARanges, ACount, APairs[AOrder[I]].Source);
+    Inc(I);
+  end;
+end;
+
+procedure AddPairsOfCodePoint(var AAdditions: TCaseFoldAdditions;
+  const ARanges: array of TUnicodePropertyRange; const ACount: Integer;
+  const APairs: TCodePointPairArray; const AOrder: TPairOrderArray;
+  const ATarget: Cardinal);
+var
+  First: Integer;
+begin
+  First := FirstPairWithTarget(APairs, AOrder, ATarget);
+  if (First < Length(AOrder)) and (APairs[AOrder[First]].Target = ATarget) then
+    AddPairsOfTarget(AAdditions, ARanges, ACount, APairs, AOrder, First);
+end;
+
+function CodePointCount(const ARanges: array of TUnicodePropertyRange;
+  const ACount: Integer): Int64;
 var
   I: Integer;
 begin
   Result := 0;
-  for I := 0 to High(ARanges) do
-    if ARanges[I].Hi >= ARanges[I].Lo then
-      Inc(Result, Int64(ARanges[I].Hi) - ARanges[I].Lo + 1);
+  for I := 0 to ACount - 1 do
+    Inc(Result, Int64(ARanges[I].Hi) - ARanges[I].Lo + 1);
 end;
 
-procedure ExpandCaseEquivalence(var ARanges: TUnicodePropertyRangeArray;
-  const APairs: TCodePointPairArray; const AGroups: TPairGroupArray);
+function CaseEquivalenceAdditions(
+  const ARanges: array of TUnicodePropertyRange; const ACount: Integer;
+  const APairs: TCodePointPairArray;
+  const AOrder: TPairOrderArray): TUnicodePropertyRangeArray;
 var
-  OriginalRanges: TUnicodePropertyRangeArray;
-  Hits: TPairIndexArray;
-  I, J, H: Integer;
-  Small: Boolean;
+  Additions: TCaseFoldAdditions;
+  CodePoint, Target: Cardinal;
+  First, I, Last: Integer;
+  HasMember, IsMember, LacksMember: Boolean;
 begin
-  SetLength(OriginalRanges, Length(ARanges));
-  for I := 0 to High(ARanges) do
-    OriginalRanges[I] := ARanges[I];
-  Small := (Length(APairs) > 0) and
-    (ClassCodePointCount(OriginalRanges) <= SMALL_CLASS_CODE_POINTS);
-  if Small then
-    Hits := SmallClassPairs(OriginalRanges, APairs, AGroups);
-  if Small then H := Length(Hits) else H := Length(APairs);
-  for J := 0 to H - 1 do
+  Additions := Default(TCaseFoldAdditions);
+  if CodePointCount(ARanges, ACount) <= SMALL_CLASS_CODE_POINTS then
   begin
-    if Small then
-      I := Hits[J]
-    else
-    begin
-      I := J;
-      if not RangeContainsCodePoint(OriginalRanges, APairs[I].Source) and
-         not RangeContainsCodePoint(OriginalRanges, APairs[I].Target) then
-        Continue;
-    end;
-
-    AddFoldRange(ARanges, APairs[I].Target);
-    // every pair with this target, in table order
-    I := AGroups[2 * I];
-    while I >= 0 do
-    begin
-      AddFoldRange(ARanges, APairs[I].Source);
-      I := AGroups[2 * I + 1];
-    end;
-  end;
-end;
-
-procedure ExpandUnicodeSimpleCaseFolding(
-  var ARanges: TUnicodePropertyRangeArray);
-begin
-  if EnsureCaseFoldPairsReady and
-     CaseFoldGroupsCache.Ensure(CASE_FOLDING_ENTRY_KEY, @LoadPairGroups) then
-    ExpandCaseEquivalence(ARanges, CaseFoldPairsCache.Data,
-      CaseFoldGroupsCache.Data);
-end;
-
-procedure ReduceUnicodeSimpleCaseFoldClosed(
-  var ARanges: TUnicodePropertyRangeArray);
-var
-  OriginalRanges: TUnicodePropertyRangeArray;
-  I, J: Integer;
-  Target: Cardinal;
-  HasInside, HasOutside: Boolean;
-begin
-  if not EnsureCaseFoldPairsReady then
-    Exit;
-
-  SetLength(OriginalRanges, Length(ARanges));
-  for I := 0 to High(ARanges) do
-    OriginalRanges[I] := ARanges[I];
-
-  for I := 0 to High(CaseFoldPairsCache.Data) do
-  begin
-    Target := CaseFoldPairsCache.Data[I].Target;
-    HasInside := RangeContainsCodePoint(OriginalRanges, Target);
-    HasOutside := not HasInside;
-
-    for J := 0 to High(CaseFoldPairsCache.Data) do
-      if CaseFoldPairsCache.Data[J].Target = Target then
+    for I := 0 to ACount - 1 do
+      for CodePoint := ARanges[I].Lo to ARanges[I].Hi do
       begin
-        if RangeContainsCodePoint(OriginalRanges,
-           CaseFoldPairsCache.Data[J].Source) then
-          HasInside := True
-        else
-          HasOutside := True;
+        if TryFindPairTarget(APairs, CodePoint, Target) then
+          AddPairsOfCodePoint(Additions, ARanges, ACount, APairs, AOrder, Target);
+        AddPairsOfCodePoint(Additions, ARanges, ACount, APairs, AOrder, CodePoint);
       end;
-
-    if not (HasInside and HasOutside) then
-      Continue;
-
-    RemoveFoldRange(ARanges, Target);
-    for J := 0 to High(CaseFoldPairsCache.Data) do
-      if CaseFoldPairsCache.Data[J].Target = Target then
-        RemoveFoldRange(ARanges, CaseFoldPairsCache.Data[J].Source);
+  end
+  else
+  begin
+    First := 0;
+    while First < Length(AOrder) do
+    begin
+      Target := APairs[AOrder[First]].Target;
+      HasMember := ContainsCodePoint(ARanges, ACount, Target);
+      LacksMember := not HasMember;
+      Last := First;
+      while (Last < Length(AOrder)) and
+            (APairs[AOrder[Last]].Target = Target) do
+      begin
+        IsMember := ContainsCodePoint(ARanges, ACount,
+          APairs[AOrder[Last]].Source);
+        HasMember := HasMember or IsMember;
+        LacksMember := LacksMember or not IsMember;
+        Inc(Last);
+      end;
+      if HasMember and LacksMember then
+        AddPairsOfTarget(Additions, ARanges, ACount, APairs, AOrder, First);
+      First := Last;
+    end;
   end;
+  SetLength(Additions.Ranges, Additions.Count);
+  Result := Additions.Ranges;
 end;
 
-procedure ExpandRegExpNonUnicodeCaseFolding(
-  var ARanges: TUnicodePropertyRangeArray);
+function UnicodeSimpleCaseFoldingAdditions(
+  const ARanges: array of TUnicodePropertyRange;
+  const ACount: Integer): TUnicodePropertyRangeArray;
 begin
+  Result := nil;
+  if EnsureCaseFoldPairsReady and
+     CaseFoldOrderCache.Ensure(CASE_FOLDING_ENTRY_KEY, @LoadPairOrder) then
+    Result := CaseEquivalenceAdditions(ARanges, ACount,
+      CaseFoldPairsCache.Data, CaseFoldOrderCache.Data);
+end;
+
+function RegExpNonUnicodeCaseFoldingAdditions(
+  const ARanges: array of TUnicodePropertyRange;
+  const ACount: Integer): TUnicodePropertyRangeArray;
+begin
+  Result := nil;
   if EnsureNonUnicodeUppercasePairsReady and
-     NonUnicodeUppercaseGroupsCache.Ensure(NON_UNICODE_UPPERCASE_ENTRY_KEY,
-       @LoadPairGroups) then
-    ExpandCaseEquivalence(ARanges, NonUnicodeUppercasePairsCache.Data,
-      NonUnicodeUppercaseGroupsCache.Data);
+     NonUnicodeUppercaseOrderCache.Ensure(NON_UNICODE_UPPERCASE_ENTRY_KEY,
+       @LoadPairOrder) then
+    Result := CaseEquivalenceAdditions(ARanges, ACount,
+      NonUnicodeUppercasePairsCache.Data, NonUnicodeUppercaseOrderCache.Data);
 end;
 
 initialization
   UCDResourceCache.Init;
   CaseFoldPairsCache.Init;
   NonUnicodeUppercasePairsCache.Init;
-  CaseFoldGroupsCache.Init;
-  NonUnicodeUppercaseGroupsCache.Init;
+  CaseFoldOrderCache.Init;
+  NonUnicodeUppercaseOrderCache.Init;
 
 finalization
-  NonUnicodeUppercaseGroupsCache.Done;
-  CaseFoldGroupsCache.Done;
+  NonUnicodeUppercaseOrderCache.Done;
+  CaseFoldOrderCache.Done;
   NonUnicodeUppercasePairsCache.Done;
   CaseFoldPairsCache.Done;
   UCDResourceCache.Done;
@@ -789,50 +679,45 @@ begin
     Inc(Result, Ord('a') - Ord('A'));
 end;
 
-procedure ExpandUnicodeSimpleCaseFolding(
-  var ARanges: TUnicodePropertyRangeArray);
+function UnicodeSimpleCaseFoldingAdditions(
+  const ARanges: array of TUnicodePropertyRange;
+  const ACount: Integer): TUnicodePropertyRangeArray;
 begin
+  Result := nil;
 end;
 
-procedure ReduceUnicodeSimpleCaseFoldClosed(
-  var ARanges: TUnicodePropertyRangeArray);
-begin
-end;
-
-procedure ExpandRegExpNonUnicodeCaseFolding(
-  var ARanges: TUnicodePropertyRangeArray);
+function RegExpNonUnicodeCaseFoldingAdditions(
+  const ARanges: array of TUnicodePropertyRange;
+  const ACount: Integer): TUnicodePropertyRangeArray;
+const
+  CASE_SHIFT = Ord('a') - Ord('A');
 var
-  OriginalLength, I, NewIndex: Integer;
+  I: Integer;
 
-  procedure AddRange(ALo, AHi: Cardinal);
-  begin
-    NewIndex := Length(ARanges);
-    SetLength(ARanges, NewIndex + 1);
-    ARanges[NewIndex].Lo := ALo;
-    ARanges[NewIndex].Hi := AHi;
-  end;
-
-  procedure AddShiftedOverlap(const ARange: TUnicodePropertyRange;
-    ALo, AHi: Cardinal; AShift: Integer);
+  procedure AddShiftedOverlap(const ALo, AHi: Cardinal; const AShift: Integer);
   var
     Lo, Hi: Cardinal;
   begin
-    Lo := ARange.Lo;
+    Lo := ARanges[I].Lo;
     if Lo < ALo then
       Lo := ALo;
-    Hi := ARange.Hi;
+    Hi := ARanges[I].Hi;
     if Hi > AHi then
       Hi := AHi;
-    if Lo <= Hi then
-      AddRange(Cardinal(Integer(Lo) + AShift), Cardinal(Integer(Hi) + AShift));
+    if Lo > Hi then
+      Exit;
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)].Lo := Cardinal(Integer(Lo) + AShift);
+    Result[High(Result)].Hi := Cardinal(Integer(Hi) + AShift);
   end;
 
 begin
-  OriginalLength := Length(ARanges);
-  for I := 0 to OriginalLength - 1 do
+  // Merged ranges overlap the ASCII letters in at most 52 places.
+  Result := nil;
+  for I := 0 to ACount - 1 do
   begin
-    AddShiftedOverlap(ARanges[I], Ord('A'), Ord('Z'), Ord('a') - Ord('A'));
-    AddShiftedOverlap(ARanges[I], Ord('a'), Ord('z'), Ord('A') - Ord('a'));
+    AddShiftedOverlap(Ord('A'), Ord('Z'), CASE_SHIFT);
+    AddShiftedOverlap(Ord('a'), Ord('z'), -CASE_SHIFT);
   end;
 end;
 

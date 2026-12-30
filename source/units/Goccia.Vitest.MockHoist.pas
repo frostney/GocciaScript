@@ -789,7 +789,7 @@ begin
   else if ANode is TGocciaBlockStatement then
   begin
     BlockStatement := TGocciaBlockStatement(ANode);
-    for I := 0 to BlockStatement.Nodes.Count - 1 do
+    for I := 0 to BlockStatement.NodeCount - 1 do
       VisitNode(BlockStatement.Nodes[I], False);
   end
   else if ANode is TGocciaIfStatement then

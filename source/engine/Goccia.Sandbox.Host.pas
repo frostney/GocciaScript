@@ -156,6 +156,7 @@ type
     FOnEngineTemplate: TGocciaSandboxEngineTemplateSource;
     FOnFormatFailure: TGocciaSandboxFailureFormatter;
     FPrintRootResult: Boolean;
+    FCopyRootResult: Boolean;
     FDeterministic: Boolean;
     FCompileRuns: Boolean;
     { the runs under way, an attached engine left out }
@@ -220,10 +221,9 @@ type
       write FRootCapabilities;
     { the deterministic profile for every run }
     property Deterministic: Boolean read FDeterministic write FDeterministic;
-    { the thread claims the JIT for a root run (JitClaimThread), so its code and that of its nested runs runs compiled;
-      a run that finds the claim held runs interpreted. Default False: runs are interpreted, on a thread that holds the
-      JIT too. What an attached engine starts runs as the engine's own code does. Compiled code keeps every limit the
-      interpreter keeps. }
+    { a root run's hot code and that of its nested runs runs compiled, on as many threads at a time as the host has.
+      Default False: a run too short to earn its compiling back is faster in the interpreter. What an attached engine
+      starts runs as the engine's own code does. Compiled code keeps every limit the interpreter keeps. }
     property CompileRuns: Boolean read FCompileRuns write FCompileRuns;
     property OnConfigureEngine: TGocciaSandboxEngineConfigurator
       read FOnConfigureEngine write FOnConfigureEngine;
@@ -238,6 +238,10 @@ type
     { the root run's completion value as String gives it (ResultText) }
     property PrintRootResult: Boolean read FPrintRootResult
       write FPrintRootResult;
+    { the root run's completion value as a nested run's comes back (ResultEncoded), for a host that takes it out of the
+      engine. PrintRootResult goes first. OnConfigureEngine may still set either }
+    property CopyRootResult: Boolean read FCopyRootResult
+      write FCopyRootResult;
   end;
 
 implementation
@@ -341,19 +345,25 @@ begin
 end;
 
 procedure TGocciaSandboxRun.CaptureConsole(const AMethod, ALine: UnicodeString);
+const
+  RECORD_BYTES = 64;
 begin
+  { first, because it can set Silent, or raise: then the line is not kept }
   if Assigned(LogLine) then
     LogLine(AMethod, ALine);
-  if not Silent then
-    try
-      Output.Add(ALine);
-    except
-      on EOutOfMemory do
-      begin
-        FOutOfMemory := True;
-        raise;
-      end;
+  if Silent then
+    Exit;
+  { UTF-8 twice: in the list, and in the text that is made of it at the end }
+  Engine.ChargeHostMemory(2 * Int64(UTF8CharsLength(PWideChar(ALine), Length(ALine))) + RECORD_BYTES);
+  try
+    Output.Add(ALine);
+  except
+    on EOutOfMemory do
+    begin
+      FOutOfMemory := True;
+      raise;
     end;
+  end;
 end;
 
 { a path that left the sandbox root was clamped back into it: audited as a
@@ -528,8 +538,6 @@ begin
   Engine.ExposeTimers := False;
   Engine.MaxInstructions := FHost.MaxInstructions;
   Engine.InspectDepth := FHost.InspectDepth;
-  if FHost.PrintRootResult then
-    Engine.ResultForm := grfString;
 end;
 
 procedure TGocciaSandboxRun.Configure;
@@ -553,6 +561,12 @@ begin
     FConfigured := True;
     FHost.OnConfigureEngine(Self);
   end;
+  if Parent <> nil then
+    Exit;
+  if FHost.PrintRootResult then
+    Engine.ResultForm := grfString
+  else if FHost.CopyRootResult then
+    Engine.ResultForm := grfSandbox;
 end;
 
 procedure TGocciaSandboxRun.Classify(const AResult: TGocciaRunResult);
@@ -562,7 +576,7 @@ begin
     FResult.Ok := True;
     FResult.ExitCode := 0;
     FResult.FailureKind := sfkNone;
-    if Parent <> nil then
+    if Engine.ResultForm = grfSandbox then
     begin
       FResult.ResultEncoded := AResult.ResultText;
       FResult.HasResultEncoded := AResult.HasResult;
@@ -884,7 +898,6 @@ function TGocciaSandboxHost.ExecuteInContext(
   const AParent: TGocciaSandboxRun): TGocciaSandboxRunResult;
 var
   Run: TGocciaSandboxRun;
-  OwnsJit: Boolean;
 begin
   Run := TGocciaSandboxRun.Create;
   try
@@ -919,7 +932,6 @@ begin
       { a deterministic child draws a stream forked from its caller's }
       Run.FRandomRoot := AParent.Engine.ForkRandom;
     end;
-    OwnsJit := (AParent = nil) and FCompileRuns and JitClaimThread;
     Inc(FRunsUnderWay);
     try
       if AParent <> nil then
@@ -928,8 +940,6 @@ begin
         Run.Execute;
     finally
       Dec(FRunsUnderWay);
-      if OwnsJit then
-        JitReleaseThread;
     end;
     if Run.FHostFailed then
       raise EGocciaSandboxHostException.Create(Run.FResult.ErrorMessage);
