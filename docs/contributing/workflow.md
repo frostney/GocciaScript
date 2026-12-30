@@ -157,10 +157,12 @@ the branch's current head SHA rather than the newest run. The Engine workflow
 ### Adding an engine test
 
 The Engine workflow's tests, except test262, stand in `scripts/engine/ci`, not in
-`.github/workflows/engine.yml`: they run outside GitHub too, and a pull request
-that changes one runs only the jobs that read its script, where a change to
-`engine.yml` runs every job of both workflows. Change `engine.yml` only for the
-jobs themselves, such as their runners, toolchain or artifacts.
+`.github/workflows/engine.yml`. You can also run them by hand on your own
+machine, with `bash scripts/engine/ci/engine.sh` on Linux x86-64. A pull request
+that changes a test runs only the jobs that read the test's script, where a
+change to `engine.yml` runs every job of `pr.yml` and `engine.yml`. Change
+`engine.yml` only for the jobs themselves, such as their runners, toolchain or
+artifacts.
 
 | Script | Job | Runs on |
 |---|---|---|
@@ -189,12 +191,11 @@ Run a script whose last line is `ok` when it passes with
 fails when the command exits with anything but 0, such as after a crash at the
 end of the run.
 
-The scripts run by hand too, such as `bash scripts/engine/ci/engine.sh`:
-`step.sh` then sets what they read of GitHub's runner. Give a platform script
-the target of the machine it runs on: for another one, `platform-build.sh` also
-needs `FPC_TARGET_CPU` and `FPC_TARGET_OS`
-([Cross-compiling](../build-system.md#cross-compiling)), and without them it
-tests the machine's own programs.
+When you run a script by hand, `step.sh` sets the variables it would get from
+GitHub's runner. Give a platform script the target of the machine it runs on:
+for another one, `platform-build.sh` also needs `FPC_TARGET_CPU` and
+`FPC_TARGET_OS` ([Cross-compiling](../build-system.md#cross-compiling)), and
+without them it tests the machine's own programs.
 
 To run a test on the other targets too, add its program to the list in
 `platform-build.sh`, which builds `build/<name>-test` (`.exe` on Windows), and

@@ -22071,15 +22071,18 @@ await section("Runner: --hide-paths shows diagnostic files relative to the confi
     if (hidden.exitCode === 0) throw new Error(`The run should fail on boom(): ${hidden.out}`);
     expectIn(hidden.out, "    at stack (src/lib.mjs:1:28)", "an imported module's frame");
     expectIn(hidden.out, "    at <module> (main.mjs:3:13)", "the entry's frame");
-    // An error that ends the run outside the engine, here from writing the source map
+    // An error that writing the source map meets first is the run's own report, on a thread of its own too (#3913)
     writeFileSync(join(proj, "tags.jsx"), "const element = <a></b>;\n");
-    for (const output of [[], ["--output=compact-json"]]) {
-      const failed = run([join(proj, "tags.jsx"), "--hide-paths", "--source-map", ...output], proj);
-      if (failed.exitCode === 0) throw new Error(`The source map should fail: ${failed.out}`);
-      // On a thread of its own, where other systems run the script, the error loses its file (#3913).
-      if (process.platform === "darwin") expectIn(failed.out, "tags.jsx", `the file of a source map's error ${output}`);
-      expectNoDirectory(failed.out, proj, `a source map's error ${output}`);
+    const tags = join(proj, "tags.jsx");
+    for (const files of [[tags], [tags, tags]]) {
+      const failed = run([...files, "--hide-paths", "--source-map"], proj);
+      if (failed.exitCode !== 1) throw new Error(`The wrong tag should fail the run: ${failed.out}`);
+      expectIn(failed.out, "  --> tags.jsx:1:24\n   1 | const element = <a></b>;", `a wrong tag with --source-map, ${files.length} file(s)`);
+      expectNoDirectory(failed.out, proj, `a wrong tag with --source-map, ${files.length} file(s)`);
     }
+    const failedJson = run([tags, "--hide-paths", "--source-map", "--output=compact-json"], proj);
+    expectIn(failedJson.out, '"line":1,"column":24,"fileName":"tags.jsx"', "a wrong tag with --source-map in JSON");
+    expectNoDirectory(failedJson.out, proj, "a wrong tag with --source-map in JSON");
     expectIn(hidden.out, "    at where (<external>/other.mjs:1:28)", "a module outside the root");
     expectIn(hidden.out, "  --> src/lib.mjs:4:9", "the uncaught error's location");
     expectIn(hidden.out, "   4 |   throw new Error(\"boom\");", "the code frame still reads the real file");
@@ -22442,6 +22445,9 @@ await section("Runner: --hide-paths resolves per file: the command line, then th
     expectIn(nestedOn, "  --> sub/throws.mjs:1:7", "a nested config's true, relative to the root config's directory");
     expectIn(nestedOn, `${sep}sub${sep}goccia.json declares a "sandbox" section`,
       "the nested config's warning follows the root config");
+    writeFileSync(join(proj, "sub", "tags.jsx"), "const element = <a></b>;\n");
+    const nestedMap = spawn(RUNNER, ["--config=goccia.json", join(proj, "sub", "tags.jsx"), "--source-map"]);
+    expectIn(nestedMap, "  --> sub/tags.jsx:1:24", "a nested config's true for an error writing the source map meets");
     const topOff = spawn(RUNNER, ["--config=goccia.json", join(proj, "throws.mjs")]);
     expectIn(topOff, `${sep}throws.mjs:1:7`, "the root config's false for its own file");
     expectPath(topOff, "the root config's false for its own file");
