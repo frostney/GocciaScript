@@ -84,11 +84,12 @@ function checkTimeout(runner, name, source) {
 }
 
 // TextDecoder.prototype.decode first charges its bytes to the instruction counter, which reads the clock once in 8,192
-// units: it counts the text, or copies the bytes of a SharedArrayBuffer. Then a pass only looks at the limits, once in
-// 4,096 bytes: it writes the text, or looks through the copy for a byte without a code point. The module's clock stands
-// still here but for 1 ms at each reading, so nothing depends on the machine's speed. The run reads it about 120 times
-// before the decode, 256 times in the first pass over 2^21 bytes and 512 times in the second. The limit falls in the
-// middle of the second when its looks read the clock. When they do not, the run prints its last line and ends well
+// units: it counts the text, looks for a byte without a code point (a single-byte encoding), or copies the bytes of a
+// SharedArrayBuffer. Then a pass only looks at the limits, once in 4,096 bytes: it writes the text, or looks for such a
+// byte in the copy. The module's clock stands still here but for 1 ms at each reading, so nothing depends on the
+// machine's speed. The run reads it about 120 times before the decode, 256 times in the first pass over 2^21 bytes and
+// 512 times in the second. The limit falls in the middle of the second when its looks read the clock. When they do not,
+// the run prints its last line and ends well
 function checkUnchargedLooks(runner) {
   const decodes = [
     ['utf-8', 'new Uint8Array(2 ** 21)'],
