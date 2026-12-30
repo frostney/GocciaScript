@@ -4,6 +4,8 @@ import { Prose } from "@/components/page-section";
 import { CHECKS } from "@/lib/check-runs";
 import * as compatibility from "@/lib/compatibility-text";
 import { DOCS_PARTS } from "@/lib/docs-groups";
+import { docsSource } from "@/lib/docs-source";
+import { titleFromMarkdown } from "@/lib/docs-title";
 import { EXAMPLES } from "@/lib/examples";
 import * as examplesPage from "@/lib/examples-page";
 import * as home from "@/lib/home";
@@ -126,4 +128,23 @@ test("a page's Markdown has its code marked, titles included", async () => {
     expectPageMarked((await createSiteMarkdown(path)) ?? "");
   expectPageMarked(renderInstallationMarkdown(null));
   expectPageMarked(renderHomeMarkdown(null, homeFigures(null, null)));
+});
+
+// The site takes a page's title from its first heading, which `docsParts()`
+// does not have in a test.
+test("the titles in the docs index have no unmarked code", async () => {
+  const sources = new Map(
+    docsSource.getPages().map(({ path, data }) => [path, data]),
+  );
+  for (const { groups } of DOCS_PARTS)
+    for (const { entries } of groups)
+      for (const { path, title } of entries) {
+        const source = await sources.get(path)?.getText("raw");
+        const shown = title ?? titleFromMarkdown(source ?? "", path);
+        expect(shown).toMatch(/^\w/);
+        expectCodeMarked(shown);
+      }
+  expect(() =>
+    expectCodeMarked(titleFromMarkdown("# The `goccia.json` file", "a.md")),
+  ).toThrow();
 });

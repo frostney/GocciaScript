@@ -118,7 +118,7 @@ const USE: DocsGroup[] = [
         path: "docs/build-system.md",
         section: "configuration-file-gocciajson",
         title: "Configuration file",
-        text: "Put any option into `goccia.json` as a setting.",
+        text: "Keep your script's settings in `goccia.json`, next to the script.",
       },
       {
         path: "docs/sandbox.md",
