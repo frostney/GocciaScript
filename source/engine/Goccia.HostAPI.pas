@@ -2138,7 +2138,7 @@ begin
       Sink(ArgStr(Args, Argc, 2), ArgStr(Args, Argc, 1));
     except
       { the host has no room to keep the line (TGocciaEngine.ChargeHostMemory) }
-      on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
+      on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
@@ -5439,7 +5439,7 @@ threadvar
   lives }
 procedure HoldSnapshot(const ABytes: Int64);
 begin
-  if not HeapKeepForHost(ABytes) then raise EHeapExternalMemoryLimit.Create(SErrorMemoryLimitExceeded);
+  if not HeapKeepForHost(ABytes) then raise EHeapExternalMemoryLimit.CreateRefused(SErrorMemoryLimitExceeded);
 end;
 
 procedure SetTestSnapshots(const Host: IGocciaSnapshotHost; Mode: TGocciaSnapshotUpdateMode);
@@ -5490,7 +5490,7 @@ begin
     Passed := SnapshotState.MatchExternal(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2),
       ArgStr(Args, Argc, 3), Msg);
   except
-    on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
+    on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
     on E: Exception do
     begin
       if IsEngineFault(E) then raise;
@@ -5518,7 +5518,7 @@ begin
       ArgStr(Args, Argc, 3), ArgStr(Args, Argc, 4), (Argc >= 5) and ToBool(Args[5]),
       U8(Src), Line, Col, ArgIndex, Msg);
   except
-    on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
+    on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
     on E: Exception do
     begin
       if IsEngineFault(E) then raise;
@@ -5536,7 +5536,7 @@ begin
     try
       SnapshotState.CheckKey(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2), (Argc >= 3) and ToBool(Args[3]));
     except
-      on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
+      on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
     end;
   Res := VUndefined;
   Result := True;

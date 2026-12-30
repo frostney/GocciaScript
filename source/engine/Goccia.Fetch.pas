@@ -42,6 +42,9 @@ procedure SetFetchPolicy(const Caps: TGocciaCapabilities; MaxResponseBytes: Inte
 procedure DefineFetchNatives(N: TValue);
 { whether a request of this engine is in flight }
 function FetchPending: Boolean;
+{ waits for the threads of requests that were in flight when their engine was freed: each stops at its next step on the
+  network, which a name lookup is not. Any thread may call it }
+procedure JoinLeftFetches;
 { whether one of them waits for something outside the engine, as all do but those a fetch handler answers }
 function FetchWaitsOutside: Boolean;
 { whether a request is in flight that a fetch handler answers, or a signal of one that a run dropped is to be aborted }
@@ -132,6 +135,7 @@ const
   RESPONSE_BODY_LIMIT = 'HTTP response body exceeds %d byte limit';
   REQUEST_TIMED_OUT = 'HTTP request timed out';
   REQUEST_CANCELLED = 'HTTP request cancelled';
+  REQUEST_WITHOUT_ANSWER = 'fetch failed: the request ended without an answer';
   { an exchange's answer: none yet, taken, or refused for good (cancelled) }
   EXCHANGE_OPEN = 0;
   EXCHANGE_ANSWERED = 1;
@@ -422,8 +426,60 @@ begin
   end;
 end;
 
+var
+  { the workers whose engine was freed before they finished: how many still run, and the last that finished. Under
+    LeftLock }
+  LeftLock: TRTLCriticalSection;
+  LeftRunning: Integer = 0;
+  LastLeft: TFetchWorker = nil;
+
+{ the last step of AWorker, whose engine is gone. It joins and frees the one that did this before it, so one ended thread
+  at most waits for that, and joining the last (JoinLeftFetches) is joining them all }
+procedure LeaveFetch(AWorker: TFetchWorker);
+var Before: TFetchWorker;
+begin
+  { it can wait long for the one that frees it: what it carried goes now }
+  AWorker.URL := '';
+  AWorker.Headers := nil;
+  AWorker.Body := nil;
+  AWorker.Hops := nil;
+  AWorker.Response := Default(THTTPResponse);
+  EnterCriticalSection(LeftLock);
+  Before := LastLeft;
+  LastLeft := AWorker;
+  Dec(LeftRunning);
+  LeaveCriticalSection(LeftLock);
+  {$IFDEF GOCCIA_FAULT_INJECTION}
+  InjectFaultAt('fetch-ending');
+  {$ENDIF}
+  if Before = nil then Exit;
+  JoinThread(Before);
+  Before.Free;
+end;
+
+procedure JoinLeftFetches;
+const POLL_MS = 1;
+var Last: TFetchWorker; Running: Boolean;
+begin
+  repeat
+    Last := nil;
+    EnterCriticalSection(LeftLock);
+    Running := LeftRunning > 0;
+    if not Running then
+    begin
+      Last := LastLeft;
+      LastLeft := nil;
+    end;
+    LeaveCriticalSection(LeftLock);
+    if Running then Sleep(POLL_MS);
+  until not Running;
+  if Last = nil then Exit;
+  JoinThread(Last);
+  Last.Free;
+end;
+
 procedure TFetchWorker.Execute;
-var O: TFetchOwner; Started: TGocciaFloatingPointState;
+var O: TFetchOwner; Left: Boolean; Started: TGocciaFloatingPointState;
 begin
   { for the thread's whole life: it may have started with the host's exceptions enabled, and the system's TLS library
     and resolver, which the request goes through, expect the usual settings }
@@ -431,24 +487,42 @@ begin
   { a fault anywhere in the thread's body, its teardown included, stops the process: escaping Execute it would
     end the thread silently in FatalException (ADR 0201) }
   try
-    {$IFDEF GOCCIA_FAULT_INJECTION}
-    InjectFaultAt('fetch-worker');
-    {$ENDIF}
-    PerformRequest(URL, Method, Headers, Body, Redirect, TimeoutMs, MaxBytes, CheckDestination, Owner.Connections,
-      Cancellation, nil, Ok, Response, ErrorMessage, DeniedScope);
+    try
+      {$IFDEF GOCCIA_FAULT_INJECTION}
+      InjectFaultAt('fetch-worker');
+      {$ENDIF}
+      PerformRequest(URL, Method, Headers, Body, Redirect, TimeoutMs, MaxBytes, CheckDestination, Owner.Connections,
+        Cancellation, nil, Ok, Response, ErrorMessage, DeniedScope);
+    except
+      { PerformRequest answers every error, but can run out of memory while it writes the message. The thread goes on, or
+        the fetch would never settle and JoinLeftFetches would wait for ever }
+      on E: Exception do
+      begin
+        if IsEngineFault(E) then AbortOnEngineFault('<fetch>', E);
+        Ok := False;
+        ErrorMessage := REQUEST_WITHOUT_ANSWER;
+      end;
+    end;
     O := Owner;
     EnterCriticalSection(O.Lock);
     try
-      { the engine gone: no one frees the worker but itself. A cancelled request's worker still goes to Done, where
-        the engine frees it and its slot (its entry names it until then) }
+      { the engine gone: the next worker so left frees this one (LeaveFetch). A cancelled request's worker still goes to
+        Done, where the engine frees it and its slot (its entry names it until then) }
       if Cancelled then Response := Default(THTTPResponse);
-      if O.Detached then FreeOnTerminate := True
-      else O.List(Self);
+      Left := O.Detached;
+      if not Left then O.List(Self);
     finally
       LeaveCriticalSection(O.Lock);
     end;
     RTLEventSetEvent(O.Wake);
     O.Release;
+    if Left then
+    begin
+      {$IFDEF GOCCIA_FAULT_INJECTION}
+      InjectFaultAt('fetch-left');
+      {$ENDIF}
+      LeaveFetch(Self);
+    end;
   except
     on E: Exception do
     begin
@@ -1536,7 +1610,7 @@ begin
       PushRoot(MakeError(RangeErrorProto,
         'Allocation failed: GC heap size exceeds the configured memory limit'));
       { the suggestion every early refusal carries (ThrowMemoryLimit's) }
-      SetErrorHostSuggestion(RootAt(TempTop - 1), SSuggestMemoryLimitExceeded);
+      RefusalError(RootAt(TempTop - 1), SSuggestMemoryLimitExceeded);
       Exit(Settle([MkInt(P.Id), MkInt(1), RootAt(TempTop - 1)]));
     end;
     PushRoot(MkPtr(NewArray(0, Length(AResponse.Headers))));
@@ -1845,7 +1919,16 @@ begin
     try
       Owner.Detached := True;
       for I := 0 to High(Pendings) do
-        if Pendings[I].Worker <> nil then Pendings[I].Worker.Cancel
+        if Pendings[I].Worker <> nil then
+        begin
+          Pendings[I].Worker.Cancel;
+          if Owner.Done.IndexOf(Pendings[I].Worker) < 0 then
+          begin
+            EnterCriticalSection(LeftLock);
+            Inc(LeftRunning);
+            LeaveCriticalSection(LeftLock);
+          end;
+        end
         else if Pendings[I].Exchange <> nil then Pendings[I].Exchange.Cancel;
       for I := 0 to Owner.Done.Count - 1 do
         if TObject(Owner.Done[I]) is TFetchExchange then Listed.Add(Owner.Done[I])
@@ -1892,4 +1975,8 @@ end;
 initialization
   {$I Goccia.Fetch.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaFetchThreadvarCleanup);
+  InitCriticalSection(LeftLock);
+finalization
+  { a program that ends with one running leaves it its lock }
+  if LeftRunning = 0 then DoneCriticalSection(LeftLock);
 end.

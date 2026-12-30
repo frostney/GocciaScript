@@ -102,6 +102,9 @@ type
   TGocciaRunResult = record
     Ok: Boolean;
     Aborted: TGocciaAbort;
+    { gaHostAbort at a limit of the sandbox's: the nesting of runScript, a quota that leaves an isolated run nothing, what
+      the shell takes on, or an embedder's own (Goccia.Sandbox's SandboxCeiling) }
+    SandboxLimit: Boolean;
     { the entry was compiled: False for a syntax error, whose message is in ErrorMessage }
     Compiled: Boolean;
     IsModule: Boolean;
@@ -1749,18 +1752,20 @@ begin
 end;
 
 procedure TGocciaEngine.ChargeHostMemory(ABytes: Int64);
-var Use: TEngineUse; Held: Boolean;
+var Use: TEngineUse; Refused: EHeapExternalMemoryLimit;
 begin
   if ABytes <= 0 then Exit;
+  Refused := nil;
   BeginUse(Use);
   try
     { between entries the ceiling may be an earlier MaxMemory's, or none yet }
     if FState.Entries = 0 then ApplyMemoryLimit;
-    Held := HeapKeepForHost(ABytes);
+    { made here, where the refusal is this engine's: another one may be current again after EndUse }
+    if not HeapKeepForHost(ABytes) then Refused := EHeapExternalMemoryLimit.CreateRefused(SErrorMemoryLimitExceeded);
   finally
     FState.EndUse(Use);
   end;
-  if not Held then raise EHeapExternalMemoryLimit.Create(SErrorMemoryLimitExceeded);
+  if Refused <> nil then raise Refused;
 end;
 
 function TGocciaEngine.Memory: TGocciaMemoryStats;
@@ -3014,6 +3019,7 @@ procedure ReportHostCancellation(var R: TGocciaRunResult);
 begin
   R.Ok := False;
   R.Aborted := gaHostAbort;
+  R.SandboxLimit := False;
   R.ErrorIsError := True;
   R.ErrorName := 'Error';
   R.ErrorText := SHostRunCancelled;
@@ -3077,10 +3083,10 @@ end;
 function AbortError(const R: TGocciaRunResult): EGocciaValueError;
 begin
   case R.Aborted of
-    gaTimeout: Result := LimitError(gvsTimeout, R.ErrorName, R.ErrorText);
-    gaInstructionLimit: Result := LimitError(gvsInstructionLimit, R.ErrorName, R.ErrorText);
-    gaMemoryLimit: Result := LimitError(gvsMemoryLimit, R.ErrorName, R.ErrorText);
-    gaHostAbort: Result := LimitError(gvsStopped, R.ErrorName, R.ErrorText);
+    gaTimeout: Result := LimitError(gvsTimeout, R.ErrorName, R.ErrorText, False);
+    gaInstructionLimit: Result := LimitError(gvsInstructionLimit, R.ErrorName, R.ErrorText, False);
+    gaMemoryLimit: Result := LimitError(gvsMemoryLimit, R.ErrorName, R.ErrorText, False);
+    gaHostAbort: Result := LimitError(gvsStopped, R.ErrorName, R.ErrorText, R.SandboxLimit);
   else
     Result := ValueError(gvsRefused, R.ErrorMessage);
   end;
@@ -3134,7 +3140,7 @@ begin
   begin
     ApplyMemoryLimit;
     if not FSuiteLimits then LimitsArm(0, 0);
-    if not SetUpFitsShare then Exit(LimitError(gvsMemoryLimit, AbortErrorName, AbortErrorMessage));
+    if not SetUpFitsShare then Exit(LimitError(gvsMemoryLimit, AbortErrorName, AbortErrorMessage, False));
     Exit;
   end;
   { a captured abort handle binds after the set-up and is looked at before anything runs, as an entry's is (RunEntered);
@@ -3551,6 +3557,7 @@ begin
       begin
         EnvAbortName := AbortErrorName;
         EnvAbortMessage := AbortErrorMessage;
+        R.SandboxLimit := AbortedAtCeiling;
       end;
       { each step runs whatever the one before it did (the discard calls the embedder's own Discard, which may
         raise) }
@@ -4252,6 +4259,7 @@ begin
   if FAllowance <> nil then ReportSharedCount(R)
   else R.HasInstructionCount := ReadInstructionCount(R.InstructionCount);
   R.Aborted := AbortOf(AbortKind);
+  R.SandboxLimit := AbortedAtCeiling;
   if AbortKind = 0 then Exit;
   R.ErrorName := AbortErrorName;
   R.ErrorText := AbortErrorMessage;

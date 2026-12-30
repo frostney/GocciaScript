@@ -105,8 +105,6 @@ var
   Items: TList;
   About: TStringList;
   Version, Level: string;
-  { the functions the library does not have yet, or nil when it has them all }
-  Unbuilt: TStringList;
 
 constructor TItem.Create(const AKind: TItemKind; const AName: string);
 begin
@@ -292,12 +290,6 @@ begin
     Level := Rest
   else if ALine = 'about' then
     ANotes := About
-  else if Head = 'unbuilt' then
-  begin
-    if Unbuilt = nil then
-      Unbuilt := TStringList.Create;
-    Unbuilt.AddStrings(SplitString(Rest, ' '));
-  end
   else
   begin
     for Kind := Low(TItemKind) to High(TItemKind) do
@@ -351,7 +343,11 @@ begin
       begin
         if Notes = nil then
           Fail(I + 1, 'a comment on nothing');
-        Notes.Add(Trim(Copy(Line, 2, MaxInt)));
+        { further lines of a list's point keep their indent }
+        Delete(Line, 1, 1);
+        if (Line <> '') and (Line[1] = ' ') then
+          Delete(Line, 1, 1);
+        Notes.Add(Line);
       end
       else if not ReadHead(Line, I + 1, Item, Notes) then
       begin
@@ -397,10 +393,6 @@ begin
         for K := 0 to High(ItemAt(I).Members) do
           Take(ItemAt(I).Prefix + ItemAt(I).Members[K].Name);
       end;
-    if Unbuilt <> nil then
-      for I := 0 to Unbuilt.Count - 1 do
-        if FindItem(Unbuilt[I], [ikFunction]) = nil then
-          raise EDefinition.Create(DEFINITION + ' Error: unbuilt names ' + Unbuilt[I] + ', which is no function');
   finally
     Names.Free;
   end;
@@ -524,11 +516,6 @@ begin
   end;
 end;
 
-function IsBuilt(const AItem: TItem): Boolean;
-begin
-  Result := (Unbuilt = nil) or (Unbuilt.IndexOf(AItem.Name) < 0);
-end;
-
 function HeaderText: string;
 var
   Output: TStringList;
@@ -543,12 +530,6 @@ begin
     Output.Add('');
     AddComment(Output, About);
     Output.Add('');
-    if Unbuilt <> nil then
-    begin
-      Output.Add('/* This library is not finished. It has the functions that GOCCIA_FUNCTIONS lists at the end of this file, and a');
-      Output.Add('   program that calls another one does not link. Its file has no number in its name yet. */');
-      Output.Add('');
-    end;
     Output.Add('#ifndef GOCCIA_H');
     Output.Add('#define GOCCIA_H');
     Output.Add('');
@@ -603,10 +584,10 @@ begin
     Output.Add('#define GOCCIA_FUNCTIONS(X) \');
     Left := 0;
     for I := 0 to Items.Count - 1 do
-      if (ItemAt(I).Kind = ikFunction) and IsBuilt(ItemAt(I)) then
+      if ItemAt(I).Kind = ikFunction then
         Inc(Left);
     for I := 0 to Items.Count - 1 do
-      if (ItemAt(I).Kind = ikFunction) and IsBuilt(ItemAt(I)) then
+      if ItemAt(I).Kind = ikFunction then
       begin
         Dec(Left);
         Output.Add('  X(' + ItemAt(I).Name + ')' + IfThen(Left > 0, ' \', ''));
@@ -886,7 +867,7 @@ begin
   Names := TStringList.Create;
   try
     for I := 0 to Items.Count - 1 do
-      if (ItemAt(I).Kind = ikFunction) and IsBuilt(ItemAt(I)) then
+      if ItemAt(I).Kind = ikFunction then
         Names.Add(ItemAt(I).Name);
     for I := 0 to Names.Count - 1 do
       AOutput.Add('  ' + PascalWord(Names[I]) + ' name ''' + APrefix + Names[I] + '''' +
@@ -911,7 +892,7 @@ begin
     for I := 0 to Items.Count - 1 do
     begin
       Item := ItemAt(I);
-      if (Item.Kind <> ikFunction) or not IsBuilt(Item) then
+      if Item.Kind <> ikFunction then
         Continue;
       if TakesError(Item) then
       begin
@@ -928,7 +909,7 @@ begin
     end;
     Output.Add('');
     for I := 0 to Items.Count - 1 do
-      if (ItemAt(I).Kind = ikFunction) and IsBuilt(ItemAt(I)) and TakesError(ItemAt(I)) then
+      if (ItemAt(I).Kind = ikFunction) and TakesError(ItemAt(I)) then
         AddGuarded(Output, ItemAt(I));
     Output.Add('{ C puts an underscore before a name on macOS, and the compiler exports a name given here as it is }');
     Output.Add('exports');
@@ -1014,6 +995,5 @@ begin
       ItemAt(I).Free;
     Items.Free;
     About.Free;
-    Unbuilt.Free;
   end;
 end.

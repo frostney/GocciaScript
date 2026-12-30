@@ -109,6 +109,17 @@ describe("a release", () => {
       for (const { text } of output ?? []) expect(text).not.toContain("x.y.z");
   });
 
+  test("has archives of the shared library, which no download of the programs is", () => {
+    const libraries = BUILDS.map((build) => ({
+      name: `libgoccia-0.99.0-${build}`,
+      url: `https://example.com/libgoccia-0.99.0-${build}`,
+      bytes: 5_000_000,
+    }));
+    expect(
+      downloads({ ...RELEASE, assets: [...libraries, ...RELEASE.assets] }),
+    ).toEqual(downloads(RELEASE));
+  });
+
   test("is left out of a list it has no builds for", () => {
     expect(downloads(null)).toEqual([]);
     const [mac] = downloads({ ...RELEASE, assets: RELEASE.assets.slice(2, 3) });

@@ -7,7 +7,7 @@ export const EXAMPLES_TITLE = "Examples";
 export const EXAMPLES_INTRO =
   "Programs to copy and change. Each is a folder that runs with GocciaScript 0.23.0 or later. The runner's own lines, such as the time a script took, are left out here.";
 export const EXAMPLES_DESCRIPTION =
-  "Programs for GocciaScript, each with its source, its command and its output: a site generator, a web server, a WebSocket chat, durable steps and more.";
+  "Programs for GocciaScript with their source, commands and output: a linter that also formats, a bundler, a web server, a deterministic simulation.";
 export const INSTALL_LINK = {
   href: "/installation",
   label: "Install GocciaScript",
@@ -19,14 +19,16 @@ export const SECOND_TERMINAL =
 /** The order of the page. */
 const ORDER = [
   "static-site-generator",
+  "lint-and-format",
+  "bundler",
   "web-server",
   "websocket-chat",
+  "deterministic-simulation",
+  "durable-refund",
+  "sentinel",
+  "rule-language",
   "node-module-resolver",
   "npm-imports",
-  "durable-refund",
-  "rule-language",
-  "network-simulation",
-  "sentinel",
 ];
 
 const folders = examplesOf();

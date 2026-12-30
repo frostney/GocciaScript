@@ -52,6 +52,32 @@ int identity_i32(int a) {
   return a;
 }
 
+// -- Functions that remove their own arguments -------------------------------
+
+// On 32-bit x86 Windows, the functions of the Windows API are stdcall: the
+// called function removes its arguments from the stack, not the caller. The
+// label keeps the exported name free of the "@12" that stdcall adds to it.
+// Every other target has one convention, and there these are plain functions.
+#if defined(_WIN32) && defined(__i386__)
+#  define FFI_STDCALL __attribute__((stdcall))
+#  define FFI_PLAIN_NAME(name) __asm__("_" #name)
+#else
+#  define FFI_STDCALL
+#  define FFI_PLAIN_NAME(name)
+#endif
+
+int32_t FFI_STDCALL ffi_stdcall_digits(int32_t a, int32_t b, int32_t c)
+  FFI_PLAIN_NAME(ffi_stdcall_digits);
+int32_t FFI_STDCALL ffi_stdcall_digits(int32_t a, int32_t b, int32_t c) {
+  return a * 100 + b * 10 + c;
+}
+
+double FFI_STDCALL ffi_stdcall_scale(double value, int32_t factor)
+  FFI_PLAIN_NAME(ffi_stdcall_scale);
+double FFI_STDCALL ffi_stdcall_scale(double value, int32_t factor) {
+  return value * factor;
+}
+
 // -- Booleans ---------------------------------------------------------------
 
 int32_t ffi_v2_select_by_flag(bool flag, int32_t value) {

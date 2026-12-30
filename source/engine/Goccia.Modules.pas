@@ -2330,7 +2330,7 @@ begin
   if not Compiled then
   begin
     M.Errored := True;
-    ThrowError(ErrName, Err);
+    ThrowCompileError(ErrName, Err);
     if ParseErrorLine > 0 then
       RecordLoadFailure(True, DiagnosticSource(M), ParseErrorLine, ParseErrorColumn, ErrName, ParseErrorSuggestion);
     SetRoot(M, rError, Pending);

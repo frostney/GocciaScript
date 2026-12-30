@@ -72,5 +72,6 @@ rather than when: the `net` layer already ran the URL parser outside that heap f
   The last row's bytes are the error's message, which repeats at most 500 characters of the URL. Repeating all of it would
   have allocated 81,000.
 - The parse stays outside the script's heap, so what counts toward the memory limit's end
-  ([ADR 0210](0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)) is as it was: a script that catches every
-  refused `fetch` still ends at `--max-memory`.
+  ([ADR 0210](0210-a-refused-reservation-counts-toward-the-memory-limits-end.md),
+  [ADR 0423](0423-the-memory-limit-counts-a-refusal-by-what-the-script-still-holds.md)) is as it was: a script that catches
+  every `fetch` the limit refuses still ends.
