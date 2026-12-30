@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { downloadOf } from "@/components/examples";
 import { Connections, serve } from "@/lib/example-connections";
 import type { ShownExample } from "@/lib/example-folders";
 import {
@@ -109,6 +110,38 @@ describe("the commands of an example", () => {
     expect(seen).toEqual([0]);
   });
 
+  test("end with one that the page had to stop", async () => {
+    const seen: number[] = [];
+    await runCommands(
+      { runs: [{ ...runs[2] }, runs[3]] },
+      {},
+      // The exit code is the recorded one, but there are no files.
+      async () => result({ exitCode: 1 }),
+      (index) => seen.push(index),
+    );
+    expect(seen).toEqual([0]);
+  });
+
+  test("show a line that only looks like one for the page", async () => {
+    const printed: Printed[] = [];
+    await runCommands(
+      { runs: [runs[0]] },
+      {},
+      async () => result({ stdout: '@page 7 of 9\n@page {"html":"a"}\nEnd\n' }),
+      (_index, now) => printed.push(now),
+    );
+    expect(printed[0].lines.map(({ text }) => text)).toEqual([
+      "@page 7 of 9",
+      "End",
+    ]);
+    expect(printed[0].messages).toEqual([{ html: "a" }]);
+  });
+
+  test("are the page's own programs and no others", () => {
+    for (const command of ["node a.js", ""])
+      expect(() => requestOf(command, {})).toThrow("a page runs only");
+  });
+
   test("name the hosts they may reach", () => {
     const { args, allowNet } = requestOf(
       "GocciaRunner a.ts --allow-net=esm.sh,npm.im --module \"m=export default 'x'\"",
@@ -136,6 +169,36 @@ describe("a replayed program", () => {
     replay.send({ n: 3 });
     await first;
     expect(runs).toEqual([1, 3]);
+  });
+
+  test("answers a request only from a run that had it", async () => {
+    const ends: (() => void)[] = [];
+    let connections: Connections;
+    const replay = new Replay(
+      async (events) => {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        ends.push(resolve);
+        await promise;
+        const text = btoa("HTTP/1.1 200 OK\r\n\r\nHi");
+        return {
+          lines: [],
+          exitCode: 0,
+          messages: (events as { connection: number }[]).map(
+            ({ connection }) => ({ connection, bytes: text }),
+          ),
+        };
+      },
+      (printed, seen) => connections.receive(printed, seen),
+      () => {},
+    );
+    connections = new Connections(replay, "localhost:1");
+    const first = connections.request("GET", "/1");
+    const second = connections.request("GET", "/2");
+    ends[0]();
+    expect((await first).body).toBe("Hi");
+    while (ends.length < 2) await Bun.sleep(1);
+    ends[1]();
+    expect((await second).body).toBe("Hi");
   });
 
   test("tells a request that the server ended without an answer", async () => {
@@ -167,11 +230,17 @@ describe.skipIf(!WASM_MODULES_AVAILABLE)("in a page", () => {
       icuData: ICU_DATA
         ? {
             name: path.basename(ICU_DATA),
-            load: () => new Uint8Array(readFileSync(ICU_DATA as string)),
+            load: () => {
+              hasLoadedIcu = true;
+              return new Uint8Array(readFileSync(ICU_DATA as string));
+            },
           }
         : undefined,
     })) as PageRunResult;
   };
+
+  /** Whether a run has asked for ICU's data. */
+  let hasLoadedIcu = false;
 
   /** The page's own check, by version, is in `examples-page.test.tsx`; the
    *  module here is of the current source. One that imports from the network
@@ -184,6 +253,7 @@ describe.skipIf(!WASM_MODULES_AVAILABLE)("in a page", () => {
   test.each(plain.map((one) => [one.id, one] as const))(
     "%s prints what is recorded",
     async (_id, one) => {
+      hasLoadedIcu = false;
       const printed: Printed[] = [];
       await runCommands(one, filesOf(one), execute, (_index, now) => {
         printed.push(now);
@@ -193,18 +263,22 @@ describe.skipIf(!WASM_MODULES_AVAILABLE)("in a page", () => {
         compare(printed[index], output);
         expect(printed[index].exitCode).toBe(exitCode);
       }
+      if (!ICU_DATA) return;
+      // The page names the size of what it downloads.
+      const engine = { version: "", module: { url: "" }, icuBytes: 1 };
+      expect(downloadOf(one, engine)).toBe(hasLoadedIcu ? 1 : 0);
     },
     60_000,
   );
 
-  /** An example's server, as the page runs it. */
-  function start(id: string) {
+  /** An example's server, as the page runs it, perhaps with an edited file. */
+  function start(id: string, edits: Files = {}) {
     const one = example(id);
     const failures: unknown[] = [];
     const printed: Printed[] = [];
     const served = serve(
       one,
-      filesOf(one),
+      { ...filesOf(one), ...edits },
       execute,
       (now) => printed.push(now),
       (error) => failures.push(error),
@@ -264,7 +338,48 @@ describe.skipIf(!WASM_MODULES_AVAILABLE)("in a page", () => {
       `Bo: ${long}`,
       "Bo left",
     ]);
-    expect(seen[1]).toEqual(["Bo is here", "Ada: Hello", `Bo: ${long}`]);
+    expect(seen[1]).toEqual([
+      "Bo is here",
+      "Ada: Hello",
+      `Bo: ${long}`,
+      "closed",
+    ]);
+    expect(failures).toEqual([]);
+  }, 60_000);
+
+  test("a chat that answers late gets the messages in the order the visitors saw", async () => {
+    const chat = filesOf(example("websocket-chat"))["chat.ts"];
+    const late = chat.replace(
+      /(for await \(const text of visitor\)) (.*);/,
+      "$1 pause().then(() => $2);",
+    );
+    expect(late).not.toBe(chat);
+    const pause =
+      "const pause = () => Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50).value;";
+    const { connections, failures } = start("websocket-chat", {
+      "chat.ts": `${late}\n${pause}\n`,
+    });
+    const seen: string[] = [];
+    const opened = Promise.withResolvers<void>();
+    const socket = connections.socket("/?name=Ada", {
+      onOpen: opened.resolve,
+      onMessage: (text) => seen.push(text),
+      onClose: () => seen.push("closed"),
+    });
+    await opened.promise;
+    for (const text of ["One", "Two", "Three"]) {
+      const count = seen.length;
+      socket.send(text);
+      while (seen.length === count) await Bun.sleep(5);
+    }
+    socket.close();
+    expect(seen).toEqual([
+      "Ada is here",
+      "Ada: One",
+      "Ada: Two",
+      "Ada: Three",
+      "closed",
+    ]);
     expect(failures).toEqual([]);
   }, 60_000);
 });

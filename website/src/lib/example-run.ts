@@ -38,7 +38,7 @@ const ALLOW_NET = "--allow-net=";
 export function requestOf(command: string, files: Files): SandboxRunRequest {
   const [program, ...args] = words(command);
   if (program !== "GocciaRunner" && program !== "GocciaTestRunner")
-    throw new Error(`a page cannot run ${program}`);
+    throw new Error("a page runs only GocciaRunner, GocciaTestRunner and cat");
   return {
     kind: "sandbox",
     program,
@@ -62,8 +62,18 @@ function cat(names: string[], files: Files): PageRunResult {
   };
 }
 
+/** What a line tells the page; undefined for one that is for the visitor. */
+function saidIn(line: string): unknown {
+  if (!line.startsWith(MESSAGE)) return undefined;
+  try {
+    return JSON.parse(line.slice(MESSAGE.length));
+  } catch {
+    return undefined;
+  }
+}
+
 function printedOf({ stdout, stderr, exitCode }: PageRunResult): Printed {
-  const lines = linesOf(stdout);
+  const lines = linesOf(stdout).map((text) => ({ text, said: saidIn(text) }));
   // What `--copy-rw` wrote back is a line on standard error.
   const errors = linesOf(stderr).filter(
     (line) => line !== "" && !line.startsWith("write-back: "),
@@ -71,14 +81,14 @@ function printedOf({ stdout, stderr, exitCode }: PageRunResult): Printed {
   return {
     lines: [
       ...lines
-        .filter((line) => !line.startsWith(MESSAGE))
-        .map((text) => ({ text })),
+        .filter(({ said }) => said === undefined)
+        .map(({ text }) => ({ text })),
       ...errors.map((text) => ({ text, tone: "failed" as const })),
     ],
     exitCode,
     messages: lines
-      .filter((line) => line.startsWith(MESSAGE))
-      .map((line) => JSON.parse(line.slice(MESSAGE.length))),
+      .map(({ said }) => said)
+      .filter((said) => said !== undefined),
   };
 }
 
@@ -153,6 +163,8 @@ export async function runCommands(
     const printed = printedOf(result);
     onPrinted(index, printed);
     current = result.files ?? current;
+    // A run that the page had to stop leaves no files.
+    if (!result.files) break;
     if (printed.exitCode !== 0 && printed.exitCode !== exitCode) break;
   }
   return current;

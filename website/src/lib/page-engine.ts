@@ -20,5 +20,6 @@ export function pageEngine(): SandboxEngine | null {
     bytes: sizes?.loader,
     testModule: { url: testRunner, icuDataUrl },
     testBytes: sizes?.testRunner,
+    icuBytes: sizes?.icuData,
   };
 }

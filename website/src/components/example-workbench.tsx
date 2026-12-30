@@ -52,7 +52,8 @@ const LANGUAGE_OF: Record<string, CodeLanguage> = {
 
 /** What the engine does for the visitor now. */
 type Work =
-  | { state: "none" | "loading" | "running" }
+  | { state: "none" | "queued" | "loading" | "running" }
+  | { state: "language" }
   | { state: "downloading"; host: string; count: number }
   | { state: "ended"; ms: number }
   | { state: "failed"; reason: string };
@@ -103,6 +104,8 @@ export function ExampleWorkbench({
   const isOnWindows = useVisitorOs() === "windows";
   const [shown, setShown] = useState(files[0].name);
   const [edits, setEdits] = useState<Files>({});
+  /** The commands the visitor has changed, by their number. */
+  const [commands, setCommands] = useState<Record<number, string>>({});
   const [isEditing, setIsEditing] = useState(false);
   const [work, setWork] = useState<Work>({ state: "none" });
   const [outcome, setOutcome] = useState<Outcome | null>(null);
@@ -110,7 +113,11 @@ export function ExampleWorkbench({
 
   const textOf = ({ name, text }: { name: string; text: string }) =>
     edits[name] ?? text;
-  const isEdited = files.some((file) => textOf(file) !== file.text);
+  const commandOf = ({ command }: Run, index: number) =>
+    commands[index] ?? command;
+  const isEdited =
+    files.some((file) => textOf(file) !== file.text) ||
+    runs.some((run, index) => commandOf(run, index) !== run.command);
   const isBusy = !["none", "ended", "failed"].includes(work.state);
   const file = files.find(({ name }) => name === shown) ?? files[0];
 
@@ -124,6 +131,14 @@ export function ExampleWorkbench({
 
   const start = async () => {
     if (!engine) return;
+    const edited = {
+      ...example,
+      files: files.map((one) => ({ name: one.name, text: textOf(one) })),
+      runs: runs.map((run, index) => ({
+        ...run,
+        command: commandOf(run, index),
+      })),
+    };
     latest.current?.abort();
     const controller = new AbortController();
     const { signal } = controller;
@@ -156,22 +171,28 @@ export function ExampleWorkbench({
       const { executeOn, filesInPage, runCommands, serve } = await codeLoaded(
         engineCode(),
       );
-      const own = files.map((one) => ({ name: one.name, text: textOf(one) }));
-      const all = await filesInPage({ ...example, files: own }, signal);
+      const all = await filesInPage(edited, signal);
       const execute = executeOn(engine, signal, {
         onStarted: () => {
           startedAt ||= performance.now();
           show({ state: "running" });
         },
-        onDownload: (url) => {
+        onTurn: (isMine) => show({ state: isMine ? "loading" : "queued" }),
+        onWait: (file) => {
+          if (!file) return show({ state: "running" });
+          if (!file.url) return show({ state: "language" });
           count++;
-          show({ state: "downloading", host: new URL(url).host, count });
+          show({
+            state: "downloading",
+            host: new URL(file.url).host,
+            count,
+          });
         },
       });
       if (page.instead) {
         let isUp = false;
         const served = serve(
-          example,
+          edited,
           all,
           (request) => {
             startedAt = 0;
@@ -188,7 +209,7 @@ export function ExampleWorkbench({
         if (isUp) change((now) => ({ ...now, served }));
         return;
       }
-      const left = await runCommands(example, all, execute, keep);
+      const left = await runCommands(edited, all, execute, keep);
       if (!left) return;
       change((now) => ({ ...now, files: left }));
       hasEnded();
@@ -208,8 +229,12 @@ export function ExampleWorkbench({
 
   const status = (): string => {
     switch (work.state) {
+      case "queued":
+        return "Waiting for another example to end…";
       case "loading":
         return "Loading the engine…";
+      case "language":
+        return "Loading the data for languages and dates…";
       case "running":
         return "Running…";
       case "downloading":
@@ -247,6 +272,7 @@ export function ExampleWorkbench({
                   onClick={() => {
                     if (isEditing) {
                       setEdits({});
+                      setCommands({});
                       forget();
                     }
                     setIsEditing(!isEditing);
@@ -254,7 +280,10 @@ export function ExampleWorkbench({
                 />
               </>
             )}
-            <Text color="dimmed">{engine ? status() : why}</Text>
+            {/* A server's runs are too many to read out. */}
+            <Text color="dimmed" aria-live={outcome?.served ? "off" : "polite"}>
+              {engine ? status() : why}
+            </Text>
           </HStack>
           {engine && page.note && (
             <VStack paddingInline={3} paddingBlockEnd={3}>
@@ -270,11 +299,37 @@ export function ExampleWorkbench({
           {runs.map((run, index) => (
             <VStack key={run.command}>
               <Divider />
-              <PanelCode
-                code={isOnWindows ? commandOnWindows(run.command) : run.command}
-                language="command"
-                hasCopyButton
-              />
+              {isEditing ? (
+                <VStack padding={3}>
+                  <TextArea
+                    label={`Command ${index + 1}`}
+                    isLabelHidden
+                    value={commandOf(run, index)}
+                    onChange={(command) => {
+                      setCommands({ ...commands, [index]: command });
+                      forget();
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key !== "Enter") return;
+                      event.preventDefault();
+                      start();
+                    }}
+                    rows={3}
+                    hasSpellCheck={false}
+                    hasAutoCorrect={false}
+                    autoCapitalize="off"
+                    width="100%"
+                  />
+                </VStack>
+              ) : (
+                <PanelCode
+                  code={
+                    isOnWindows ? commandOnWindows(run.command) : run.command
+                  }
+                  language="command"
+                  hasCopyButton
+                />
+              )}
               <PanelOutput
                 isLive={outcome !== null}
                 lines={linesOf(run, index)}
@@ -295,7 +350,15 @@ export function ExampleWorkbench({
         </>
       }
     >
-      {isEditing ? (
+      {isEditing && page.instead?.[file.name] && (
+        <VStack padding={3}>
+          <Text color="dimmed">
+            This page runs {page.instead[file.name]} in its place, so it cannot
+            be changed here.
+          </Text>
+        </VStack>
+      )}
+      {isEditing && !page.instead?.[file.name] ? (
         <TextArea
           key={file.name}
           label={`Edit ${file.name}`}

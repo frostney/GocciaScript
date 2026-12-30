@@ -49,7 +49,7 @@ A run has:
 
 ### In the page
 
-The website runs the commands in the visitor's browser, one after another, each on the files the one before has left. There is a [WebAssembly build](../docs/webassembly.md) of `GocciaRunner` and `GocciaTestRunner` there, and `cat`. A browser cannot run `setup`: the packages of an example's `package.json` come from the website, which needs each as a dependency named `@examples/<package>`. `page` has, all optional:
+The website runs the commands in the visitor's browser, one after another, each on the files the one before has left. There is a [WebAssembly build](../docs/webassembly.md) of `GocciaRunner` and `GocciaTestRunner` there, and `cat`. The visitor can change the files and the commands. A browser cannot run `setup`: the packages of an example's `package.json` come from the website, which needs each as a dependency named `@examples/<package>`. `page` has, all optional:
 
 | Key | What it says |
 |-----|--------------|
@@ -62,7 +62,7 @@ The website runs the commands in the visitor's browser, one after another, each 
 
 A program that waits for others, such as a server, runs in the page by **replay**. A file in `instead` imports `events.json`, which is `[]` at first. With each event the page adds to it, and runs the first command again from its start, with `--deterministic`. The program answers with lines that the visitor does not see, `@page` and then JSON:
 
-- A server: each event is `{ "connection": 1, "bytes": "…" }`, what a client has sent, in Base64, or `null` when it hangs up. The program prints the same for what it sends. `web-server/tcp.page.ts` does this.
+- A server: each event is `{ "connection": 1, "bytes": "…" }`, what a client has sent, in Base64, or `null` when it hangs up. The program prints the same for what it sends. An event also has `after`, how many such lines the program had printed when the client sent it: the program gets it only after as many. `web-server/tcp.page.ts` does this.
 - A program with a window: `{ "html": "…" }` is what the window shows, and the last one counts. An element with `data-event='{ "press": 7 }'` adds that object to the events when it is clicked; a field with it adds its `value` too when that has changed.
 
 Run one example with the programs in `build/`:

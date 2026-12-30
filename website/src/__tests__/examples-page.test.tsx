@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { buildSitemap } from "@/app/sitemap";
 import { Examples } from "@/components/examples";
 import { buildLlmsTxt } from "@/lib/agent-discovery";
-import { outputText } from "@/lib/example-folders";
+import { commandOnWindows, outputText } from "@/lib/example-folders";
 import { EXAMPLE_PROGRAMS, whyOnlyShown } from "@/lib/examples-page";
 import { createSiteMarkdown } from "@/lib/site-markdown";
 
@@ -65,6 +65,24 @@ test("an example that needs a later version says so, and has no Run button", () 
     expect(whyOnlyShown(one, "0.24.0")).toBeUndefined();
     expect(whyOnlyShown(one, "v1.0.0")).toBeUndefined();
     expect(whyOnlyShown(one, "0.23.9")).toBeString();
+  }
+});
+
+test("a page without an engine says why it has no Run button", () => {
+  const html = renderToStaticMarkup(<Examples engine={null} />);
+  expect(html.split("has no engine to run it with")).toHaveLength(
+    EXAMPLE_PROGRAMS.length + 1,
+  );
+});
+
+test("the commands for Windows are programs, not PowerShell's own", () => {
+  expect(commandOnWindows("curl -i http://localhost:8787/")).toStartWith(
+    "curl.exe -i",
+  );
+  for (const { setup, getOnWindows } of EXAMPLE_PROGRAMS) {
+    if (setup?.startsWith("npm "))
+      expect(getOnWindows).toEndWith(`\nnpm.cmd ${setup.slice(4)}`);
+    expect(getOnWindows).not.toMatch(/^(curl|npm) /m);
   }
 });
 

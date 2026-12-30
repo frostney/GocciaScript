@@ -50,7 +50,7 @@ export interface PageRun {
   /** Files that take the place of others there, such as `tcp.page.ts` for
    *  `tcp.ts`. They lie in the folder, and a visitor does not download them. */
   instead?: Record<string, string>;
-  /** A file the last run writes, to show as a page. */
+  /** A file the commands write, to show as a page. */
   shows?: string;
   /** Requests to send to a server, for its address bar. */
   requests?: { method: string; path: string; body?: string }[];

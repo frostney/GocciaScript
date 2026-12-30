@@ -2,7 +2,8 @@
  * Requests and WebSockets for a server that the Examples page replays: they
  * become the bytes a browser would send, and the server's bytes become an
  * answer or a message. Each event is `{ connection, bytes }`, with the bytes in
- * Base64, or null when that side has closed the connection.
+ * Base64, or null when that side has closed the connection. One of ours also
+ * has `after`: how much the server had said when it was sent.
  */
 
 import { outputText, type ShownExample } from "@/lib/example-folders";
@@ -126,6 +127,8 @@ export class Connections {
   private readonly readers = new Map<number, { since: number; read: Reader }>();
   private last = 0;
   private sent = 0;
+  /** How many events of the server the visitor has seen. */
+  private heard = 0;
 
   constructor(
     private readonly replay: Pick<Replay, "send">,
@@ -137,7 +140,9 @@ export class Connections {
    *  connections it is for. */
   receive({ messages }: Printed, seen: number): void {
     const sent = new Map<number, { parts: Uint8Array[]; isClosed: boolean }>();
-    for (const { connection, bytes } of messages.filter(isSocketEvent)) {
+    const said = messages.filter(isSocketEvent);
+    this.heard = said.length;
+    for (const { connection, bytes } of said) {
       const one = sent.get(connection) ?? { parts: [], isClosed: false };
       if (bytes === null) one.isClosed = true;
       else one.parts.push(fromBase64(bytes));
@@ -161,9 +166,10 @@ export class Connections {
   }
 
   private send(connection: number, bytes: Uint8Array | null): void {
-    const event: SocketEvent = {
+    const event: SocketEvent & { after: number } = {
       connection,
       bytes: bytes && toBase64(bytes),
+      after: this.heard,
     };
     this.sent++;
     this.replay.send(event);
@@ -236,8 +242,9 @@ export class Connections {
     return {
       send: (text) => this.send(connection, textFrame(text)),
       close: () => {
-        this.readers.delete(connection);
+        if (!this.readers.has(connection)) return;
         this.send(connection, null);
+        end();
       },
     };
   }

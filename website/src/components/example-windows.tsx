@@ -16,9 +16,10 @@ import type {
   Served,
 } from "@/lib/example-connections";
 import {
-  decodedPath,
+  answerDocument,
   type FrameMessage,
   linkedFile,
+  linkedPath,
   siteDocument,
   visitorDocument,
   WINDOW_DOCUMENT,
@@ -49,7 +50,9 @@ function Frame({
   const own = useRef<HTMLIFrameElement>(null);
   useEffect(() => {
     const listen = ({ source, data }: MessageEvent) => {
-      if (source && source === own.current?.contentWindow) onMessage(data);
+      const isOurs = source && source === own.current?.contentWindow;
+      // The program's own page can send anything.
+      if (isOurs && typeof data === "object" && data !== null) onMessage(data);
     };
     window.addEventListener("message", listen);
     return () => window.removeEventListener("message", listen);
@@ -132,9 +135,11 @@ function AddressBar({
   const [body, setBody] = useState(requests[0].body ?? "");
   const [asked, setAsked] = useState("");
   const [exchange, setExchange] = useState<Exchange | null>(null);
+  const [away, setAway] = useState("");
 
   const send = async (one: { method: string; path: string; body?: string }) => {
     const path = one.path.startsWith("/") ? one.path : `/${one.path}`;
+    setAway("");
     setMethod(one.method);
     setPath(path);
     if (one.body !== undefined) setBody(one.body);
@@ -144,7 +149,8 @@ function AddressBar({
       const sent = one.method === "GET" ? "" : (one.body ?? "");
       const answer = await connections.request(
         one.method,
-        encodeURI(decodedPath(path)),
+        // What it sends for characters that a path cannot have.
+        linkedPath(path, "/") ?? path,
         sent,
       );
       setExchange({ state: "answered", answer });
@@ -249,15 +255,36 @@ function AddressBar({
             exchange.answer.type.includes("text/html") && (
               <Frame
                 title={`The answer to ${asked}`}
-                html={exchange.answer.body}
-                onMessage={() => {}}
+                html={answerDocument(exchange.answer.body)}
+                onMessage={(message) => {
+                  if (!("href" in message)) return;
+                  const { href, body } = message;
+                  const next = linkedPath(href, path);
+                  if (!next) return setAway(href);
+                  send({
+                    method: body === undefined ? "GET" : "POST",
+                    path: next,
+                    body,
+                  });
+                }}
               />
             )}
+          {away && (
+            <PanelOutput
+              isLive
+              lines={[
+                { text: `${away} is not on this server.`, tone: "dimmed" },
+              ]}
+            />
+          )}
         </>
       )}
     </>
   );
 }
+
+/** Where a visitor starts. */
+const START = { path: "/" };
 
 /** The server's page, as one visitor has it open. */
 function VisitorWindow({
@@ -269,29 +296,42 @@ function VisitorWindow({
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const sockets = useRef(new Map<number, OpenSocket>());
-  const [isHere, setIsHere] = useState(true);
+  /** What the visitor has asked for last; null when the window is closed. */
+  const [asked, setAsked] = useState<{ path: string; body?: string } | null>(
+    START,
+  );
+  const isHere = asked !== null;
   const [html, setHtml] = useState("");
   const [failure, setFailure] = useState("");
 
-  const leave = () => {
-    for (const socket of sockets.current.values()) socket.close();
-    sockets.current.clear();
-  };
   useEffect(() => {
-    if (!isHere) return;
+    if (!asked) return;
     let isCurrent = true;
-    connections.request("GET", "/").then(
+    const { path, body } = asked;
+    connections.request(body === undefined ? "GET" : "POST", path, body).then(
       ({ body }) => isCurrent && setHtml(visitorDocument(body, visitor)),
       (error) => isCurrent && setFailure(reasonOf(error)),
     );
     return () => {
       isCurrent = false;
     };
-  }, [connections, visitor, isHere]);
+  }, [connections, visitor, asked]);
+
+  const go = (next: typeof asked) => {
+    for (const socket of sockets.current.values()) socket.close();
+    sockets.current.clear();
+    setHtml("");
+    setFailure("");
+    setAsked(next);
+  };
 
   const answer = (socket: number, message: object) =>
     frame.current?.contentWindow?.postMessage({ socket, ...message }, "*");
   const onMessage = (message: FrameMessage) => {
+    if ("href" in message && asked) {
+      const path = linkedPath(message.href, asked.path);
+      if (path) go({ path, body: message.body });
+    }
     if (!("socket" in message)) return;
     const { socket } = message;
     if ("path" in message)
@@ -317,10 +357,7 @@ function VisitorWindow({
           label={isHere ? "Close" : "Open again"}
           aria-label={`${isHere ? "Close" : "Open again"}: ${visitor}`}
           onClick={() => {
-            if (isHere) leave();
-            setHtml("");
-            setFailure("");
-            setIsHere(!isHere);
+            go(isHere ? null : START);
           }}
         />
       </HStack>

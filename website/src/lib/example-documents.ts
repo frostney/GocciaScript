@@ -6,25 +6,42 @@
 
 import type { Files } from "@/lib/example-run";
 
-/** What a frame says: a link was followed, an event of a program's window, or
- *  something about one of its WebSockets. */
+/** What a frame says: a link was followed or a form sent, with its `body` when
+ *  that is a POST; an event of a program's window; or something about one of its
+ *  WebSockets. */
 export type FrameMessage =
-  | { href: string }
+  | { href: string; body?: string }
   | { event: object }
   | { socket: number; path: string }
   | { socket: number; text: string }
   | { socket: number; isClosed: true };
 
-const withScript = (html: string, script: string) =>
-  `<script>${script}</script>${html}`;
-
+/** A frame has the address of the page around it, so a link or a form would
+ *  bring this site into it. The page around it follows them instead. */
 const LINKS = `
 addEventListener("click", (event) => {
-  const href = event.target.closest?.("a[href]")?.getAttribute("href");
-  if (!href || href.startsWith("#")) return;
+  const href = event.target.closest?.("a[href]")?.getAttribute("href") ?? null;
+  if (href === null || event.defaultPrevented) return;
   event.preventDefault();
-  parent.postMessage({ href }, "*");
+  if (href === "#") scrollTo(0, 0);
+  else if (href.startsWith("#")) document.getElementById(href.slice(1))?.scrollIntoView();
+  else parent.postMessage({ href }, "*");
+});
+addEventListener("submit", (event) => {
+  if (event.defaultPrevented) return;
+  event.preventDefault();
+  const form = event.target;
+  const fields = String(new URLSearchParams(new FormData(form, event.submitter)));
+  const href = form.getAttribute("action") ?? "";
+  const isPost = form.getAttribute("method")?.toLowerCase() === "post";
+  parent.postMessage(isPost ? { href, body: fields } : { href: href.split("?")[0] + "?" + fields }, "*");
 });`;
+
+const withScript = (html: string, script = "") =>
+  `<script>${LINKS}${script}</script>${html}`;
+
+/** A page of a server. */
+export const answerDocument = (html: string) => withScript(html);
 
 /** A path as people read it; as it is when it is not encoded well. */
 export function decodedPath(path: string): string {
@@ -33,6 +50,14 @@ export function decodedPath(path: string): string {
   } catch {
     return path;
   }
+}
+
+/** The path that a link of the page at `path` leads to on its server; null when
+ *  it leads to another one. */
+export function linkedPath(href: string, path: string): string | null {
+  const site = "http://example.invalid";
+  const url = URL.parse(href, site + path);
+  return url?.origin === site ? url.pathname + url.search : null;
 }
 
 /** The file a link of `page` leads to; null when it is none of `files`. */
@@ -81,7 +106,7 @@ export function siteDocument(page: string, files: Files): string {
         `data:image/svg+xml,${encodeURIComponent(text)}`,
       );
   }
-  return withScript(html.documentElement.outerHTML, LINKS);
+  return withScript(html.documentElement.outerHTML);
 }
 
 /** A page from a server, for a visitor with a name, whose WebSockets the page
@@ -124,9 +149,10 @@ addEventListener("message", ({ data, source }) => {
 export const WINDOW_DOCUMENT = withScript(
   "<body></body>",
   `
-let sent;
+let sent, restored, isDrawing = false;
+const valueOf = (field) => field.type === "checkbox" ? field.checked : field.value;
 const send = (element, value) => {
-  sent = value;
+  sent = value === undefined ? undefined : { element, value };
   const event = JSON.parse(element.dataset.event);
   parent.postMessage({ event: value === undefined ? event : { ...event, value } }, "*");
 };
@@ -135,17 +161,34 @@ addEventListener("click", ({ target }) => {
   const element = target.closest?.("[data-event]");
   if (element && !element.matches(FIELD)) send(element);
 });
-addEventListener("submit", (event) => event.preventDefault());
 addEventListener("change", ({ target }) => {
-  if (target.matches("[data-event]")) send(target, target.type === "checkbox" ? target.checked : target.value);
+  if (isDrawing || !target.matches("[data-event]")) return;
+  restored = undefined;
+  send(target, valueOf(target));
+});
+// A text put back after a drawing is no change to the browser.
+addEventListener("focusout", ({ target }) => {
+  if (isDrawing || target !== restored) return;
+  restored = undefined;
+  send(target, valueOf(target));
 });
 addEventListener("message", ({ data, source }) => {
   if (source !== parent) return;
-  const { id, value } = document.activeElement ?? {};
+  const old = document.activeElement;
+  const isTyping = old?.matches(FIELD) && old.type !== "checkbox" &&
+    (old === restored || old.value !== old.defaultValue) &&
+    !(sent?.element === old && sent.value === old.value);
+  const hasFocus = document.hasFocus();
+  isDrawing = true;
   document.body.innerHTML = data.html;
-  const field = id && document.getElementById(id);
-  if (!field || !document.hasFocus()) return;
-  if (value !== undefined && value !== sent && field.type !== "checkbox") field.value = value;
-  field.focus();
+  isDrawing = false;
+  restored = undefined;
+  const field = old?.id && document.getElementById(old.id);
+  if (!field) return;
+  if (isTyping) {
+    field.value = old.value;
+    if (field.matches("[data-event]")) restored = field;
+  }
+  if (hasFocus) field.focus();
 });`,
 );

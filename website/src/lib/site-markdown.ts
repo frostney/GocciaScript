@@ -19,7 +19,7 @@ import {
   EXAMPLES_INTRO,
   EXAMPLES_TITLE,
   INSTALL_LINK,
-  ON_WINDOWS,
+  onWindows,
   SECOND_TERMINAL,
   SOURCE_LABEL,
 } from "@/lib/examples-page";
@@ -748,7 +748,7 @@ function examplesMarkdown(): string {
       "",
       fence(example.get, "sh"),
       "",
-      ON_WINDOWS,
+      onWindows(example),
       "",
       fence(example.getOnWindows, "powershell"),
       "",

@@ -6,6 +6,7 @@ import {
 } from "@/lib/browser-engine";
 import { WALL_CLOCK_LIMIT_MS } from "@/lib/engine-args";
 import { browserCanRunModules } from "@/lib/playground-engine";
+import { MAX_OUTPUT_BYTES } from "@/lib/runner-protocol";
 import type { RunOutput } from "@/lib/sandbox";
 import type {
   BrowserModule,
@@ -22,6 +23,8 @@ export type SandboxEngine = {
   /** GocciaTestRunner's module, for a page that runs tests. */
   testModule?: BrowserModule;
   testBytes?: number;
+  /** ICU's data file, which a run downloads when it first uses `Intl`. */
+  icuBytes?: number;
 };
 
 /** What a run printed, and the files of its directory when it ended. A run that
@@ -31,8 +34,9 @@ export type PageRunResult = RunOutput & { files?: Record<string, string> };
 export type PageRunHooks = {
   /** The module is loaded. */
   onStarted?: () => void;
-  /** The script waits for the answer of this address. */
-  onDownload?: (url: string) => void;
+  /** The run waits for the answer of `url`, or for ICU's data without one;
+   *  null when it goes on. */
+  onWait?: (file: { url?: string } | null) => void;
 };
 
 /** Runs a request in this page, until `signal` aborts or the next run starts:
@@ -91,9 +95,14 @@ export function pageRunner(wallClockMs: number): PageRunner {
         signal: string | null;
       };
       const { stdout, exitCode, files } = body;
+      // One that the page ended in time has no files; the other has printed
+      // more than a page takes.
+      const reason = files
+        ? `because it printed more than ${MAX_OUTPUT_BYTES / 1024} KB`
+        : `after ${wallClockMs / 1000} s`;
       const stderr =
         body.signal === "SIGKILL"
-          ? `${body.stderr}This page stopped the run after ${wallClockMs / 1000} s.\n`
+          ? `${body.stderr}This page stopped the run ${reason}.\n`
           : body.stderr;
       return { stdout, stderr, exitCode: exitCode ?? 1, files };
     } catch (error) {

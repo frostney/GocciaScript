@@ -20,8 +20,12 @@ export const SECOND_TERMINAL =
   "In a second terminal, in the same folder, while it runs:";
 
 /** For the page's Markdown. The page itself knows the visitor's system. */
-export const ON_WINDOWS =
-  "On Windows, where the `curl` of the commands below is `curl.exe` too:";
+export const onWindows = ({ runs }: ShownExample): string =>
+  runs.some(({ meanwhile = [] }) =>
+    meanwhile.some(({ command }) => command.startsWith("curl ")),
+  )
+    ? "On Windows, where the `curl` of the commands below is `curl.exe` too:"
+    : "On Windows:";
 
 /** The order of the page. */
 const ORDER = [
@@ -52,10 +56,13 @@ export const EXAMPLE_PROGRAMS: readonly ShownExample[] = ORDER.map((id) => {
 
 /** Why the page of `version`, the release it runs, only shows an example:
  *  undefined when it runs it. */
-export const whyOnlyShown = (
+export function whyOnlyShown(
   { page }: ShownExample,
-  version: string,
-): string | undefined =>
-  page?.from && !isAtLeast(version, page.from)
-    ? `It runs in this page from GocciaScript ${page.from}, which is not out yet. This is what it prints on your machine.`
+  version: string | undefined,
+): string | undefined {
+  const shown = "This is what it prints on your machine.";
+  if (!version) return `This page has no engine to run it with. ${shown}`;
+  return page?.from && !isAtLeast(version, page.from)
+    ? `It runs in this page from GocciaScript ${page.from}, which is not out yet. ${shown}`
     : undefined;
+}

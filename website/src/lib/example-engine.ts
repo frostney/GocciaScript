@@ -16,16 +16,32 @@ export { runCommands } from "@/lib/example-run";
  *  what they do. A download does not count. */
 const run = pageRunner(30_000);
 
-let last: Promise<unknown> = Promise.resolve();
+/** Settles when the runs asked for so far have ended; null when they have. */
+let last: Promise<unknown> | null = null;
 
 /** Runs requests on the page's engine until `signal` aborts. The examples take
  *  turns, so that a chat goes on after another one has run. */
 export const executeOn =
-  (engine: SandboxEngine, signal: AbortSignal, hooks: PageRunHooks): Execute =>
-  (request) => {
-    const result = last.then(() => run(engine, request, signal, hooks));
-    last = result.catch(() => {});
-    return result;
+  (
+    engine: SandboxEngine,
+    signal: AbortSignal,
+    { onTurn, ...hooks }: PageRunHooks & { onTurn?: (isMine: boolean) => void },
+  ): Execute =>
+  async (request) => {
+    const before = last;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    last = promise;
+    try {
+      if (before) {
+        onTurn?.(false);
+        await before;
+        onTurn?.(true);
+      }
+      return await run(engine, request, signal, hooks);
+    } finally {
+      if (last === promise) last = null;
+      resolve();
+    }
   };
 
 /** What the example's folder holds in the page: the visitor's files and those

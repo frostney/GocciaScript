@@ -39,14 +39,16 @@ export function examplesOf(group = ""): Map<string, ShownExample> {
       .map(({ hasPageFiles, ...example }) => {
         const id = example.folder.slice(start.length);
         const archive = `${CANONICAL_SITE_URL}examples/${example.folder}.tgz`;
-        const enter = [`cd ${id}`, ...(example.setup ? [example.setup] : [])];
-        const get = [`curl -L ${archive} | tar xz`, ...enter].join("\n");
+        const setup = example.setup ? [example.setup] : [];
+        const enter = `cd ${id}`;
+        const get = [`curl -L ${archive} | tar xz`, enter, ...setup].join("\n");
         // PowerShell changes the bytes that go through a pipe, and its `curl`
         // is another program in Windows.
         const getOnWindows = [
           `curl.exe -LO ${archive}`,
           `tar -xf ${id}.tgz`,
-          ...enter,
+          enter,
+          ...setup.map(commandOnWindows),
         ].join("\n");
         const sourceUrl = `${GITHUB_REPO_URL}/tree/main/examples/${example.folder}`;
         const shown = { ...example, id, get, getOnWindows, sourceUrl };
@@ -57,9 +59,10 @@ export function examplesOf(group = ""): Map<string, ShownExample> {
   );
 }
 
-/** A command as Windows has it: `curl` alone is a command of PowerShell. */
+/** A command as PowerShell needs it: `curl` alone is a command of its own, and
+ *  `npm` alone is a script, which Windows does not allow unless told to. */
 export const commandOnWindows = (command: string): string =>
-  command.replace(/^curl /, "curl.exe ");
+  command.replace(/^curl /, "curl.exe ").replace(/^npm /, "npm.cmd ");
 
 export const outputText = (line: OutputLine): string =>
   typeof line === "string" ? line : line.varies;

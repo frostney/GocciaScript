@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { linkedFile, visitorDocument } from "@/lib/example-documents";
+import {
+  linkedFile,
+  linkedPath,
+  visitorDocument,
+} from "@/lib/example-documents";
 
 const FILES = {
   "out/index.html": "",
@@ -28,6 +32,19 @@ test("a link leads to no other site and to no file that is not there", () => {
     "%",
   ])
     expect(linkedFile(href, "out/index.html", FILES)).toBeNull();
+});
+
+test("a link of a server's page leads to a path of that server", () => {
+  expect(linkedPath("/orders/1", "/")).toBe("/orders/1");
+  expect(linkedPath("2?full=1", "/orders/1")).toBe("/orders/2?full=1");
+  expect(linkedPath("", "/orders/1")).toBe("/orders/1");
+  expect(linkedPath("https://example.com/", "/")).toBeNull();
+  expect(linkedPath("//example.com/", "/")).toBeNull();
+});
+
+test("a path goes to the server as it was typed, with what it cannot have encoded", () => {
+  expect(linkedPath("/q?q=a%26b%2Fc", "/")).toBe("/q?q=a%26b%2Fc");
+  expect(linkedPath("/café menu", "/")).toBe("/caf%C3%A9%20menu");
 });
 
 test("a visitor's name cannot end the script that carries it", () => {

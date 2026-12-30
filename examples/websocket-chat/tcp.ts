@@ -6,7 +6,7 @@ const isMac = os === "darwin";
 const library = FFI.open(isWindows ? "ws2_32.dll" : isMac ? "/usr/lib/libSystem.B.dylib" : "libc.so.6");
 const bind = (name: string, args: string[], returns = "i32") => library.bind(name, { args, returns });
 
-// Windows has names of its own for some of it, and a socket as wide as a pointer.
+// Windows has names of its own for some of it, and a socket as wide as a pointer, which may be a BigInt.
 const is32Bit = arch === "x86";
 const handle = !isWindows ? "i32" : is32Bit ? "u32" : "u64";
 const size = isWindows ? "i32" : is32Bit ? "u32" : "u64";
@@ -97,7 +97,7 @@ class Socket {
 
 // Listens on 127.0.0.1 only: put a server with HTTPS in front to serve others.
 export const listen = (port: number) => {
-  const server = c.socket(AF_INET, SOCK_STREAM, 0);
+  const server = Number(c.socket(AF_INET, SOCK_STREAM, 0));
   // Free the port at once when the program ends, as Windows does by itself.
   const [SOL_SOCKET, SO_REUSEADDR] = isMac ? [0xffff, 4] : [1, 2];
   if (!isWindows) c.setsockopt(server, SOL_SOCKET, SO_REUSEADDR, new Int32Array([1]), 4);
@@ -113,7 +113,7 @@ export const listen = (port: number) => {
     async *[Symbol.asyncIterator]() {
       while (true) {
         await readable(server);
-        yield new Socket(c.accept(server, null, null));
+        yield new Socket(Number(c.accept(server, null, null)));
       }
     },
   };

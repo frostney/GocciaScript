@@ -121,8 +121,9 @@ function concat(chunks: Uint8Array[]): string {
 
 type RunHooks = {
   onStarted?: () => void;
-  /** The run waits for a file its script asked for. */
-  onDownload?: (url: string) => void;
+  /** The run waits for a file: one its script asked for at `url`, or ICU's
+   *  data. It gets null when the run goes on. */
+  onWait?: (file: { url?: string } | null) => void;
 };
 
 export class BrowserEngine {
@@ -241,7 +242,7 @@ export class BrowserEngine {
             return;
           case "waiting":
             if (!started) return;
-            if (message.waiting && message.url) hooks.onDownload?.(message.url);
+            hooks.onWait?.(message.waiting ? { url: message.url } : null);
             if (message.waiting && runTimer !== null) {
               clearTimeout(runTimer);
               runTimer = null;
