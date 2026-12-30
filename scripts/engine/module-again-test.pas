@@ -229,6 +229,14 @@ begin
   end;
   RunMain('wake(); "done";');
   Gives('done', 'the run after those that waited');
+  { 1 MB for each version of a file that the runs import }
+  for I := 1 to 100 do
+  begin
+    WriteFile('edited-import.mjs', string(HOLDS));
+    FileSetDate(Dir + 'edited-import.mjs', DateTimeToFileDate(EncodeDate(2030, 1, 1) + I / 24));
+    RunMain('import { kept } from "./edited-import.mjs"; kept.length;');
+    Gives('1048576', 'run ' + UnicodeString(IntToStr(I)) + ' with an import of 1 MB');
+  end;
   Engine.MaxMemory := 0;
 end;
 
