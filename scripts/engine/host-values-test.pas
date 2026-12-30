@@ -287,6 +287,46 @@ begin
     '.then(async (r) => { got.push(r.headers.get("n") + await r.text()) });');
   Check(R.Ok, 'the fetches: ' + string(R.ErrorMessage));
   Expect(AHost.Ask('got.sort(); got.length + got[0] + got[39]'), '4010104949', 'the answers');
+  { a request that starts between two waits is answered while the script goes on waiting in short steps }
+  H := AHost.Value('(async () => ({ body: "answered" }))');
+  AHost.Engine.SetFetchFunction(H);
+  AHost.V.Release(H);
+  R := AHost.Run('const cell = new Int32Array(new SharedArrayBuffer(4)); globalThis.got = "no answer";' +
+    'const wait = (ms) => Atomics.waitAsync(cell, 0, 0, ms).value; await wait(1); let steps = 0;' +
+    'fetch("https://api.example.com/").then((r) => r.text()).then((text) => { got = text; });' +
+    'for (const _ of Array(1000).keys()) { if (got !== "no answer") break; steps++; await wait(10); }' +
+    'got += steps < 1000 ? " in time" : " late";');
+  Check(R.Ok, 'a fetch between waits: ' + string(R.ErrorMessage));
+  Expect(AHost.Ask('got'), 'answered in time', 'a fetch between waits');
+  { and one that starts after the last wait, whether the script waits for it or not }
+  R := AHost.Run('globalThis.got = "no answer"; await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1).value;' +
+    'got = await (await fetch("https://api.example.com/")).text();');
+  Check(R.Ok, 'a fetch after a wait: ' + string(R.ErrorMessage));
+  Expect(AHost.Ask('got'), 'answered', 'a fetch after a wait');
+  R := AHost.Run('globalThis.got = "no answer"; await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1).value;' +
+    'fetch("https://api.example.com/").then((r) => r.text()).then((text) => { got = text; });');
+  Check(R.Ok, 'a fetch after a wait that nothing awaits: ' + string(R.ErrorMessage));
+  Expect(AHost.Ask('got'), 'answered', 'a fetch after a wait that nothing awaits');
+  { requests that follow each other do not hold up the wait that ends them, whether they start before or after one }
+  AHost.Engine.TimeoutMs := 60000;
+  R := AHost.Run('const cell = new Int32Array(new SharedArrayBuffer(4)); globalThis.got = "";' +
+    'const wait = (ms) => Atomics.waitAsync(cell, 0, 0, ms).value; const ask = async (state) => {' +
+    'for (const _ of Array(1e9).keys()) { if (state.over) break; await fetch("https://api.example.com/"); } };' +
+    'for (const first of [false, true]) { if (first) await wait(1); const state = { over: false };' +
+    'const asked = ask(state); await wait(50); state.over = true; await asked; got += "ended "; }');
+  AHost.Engine.TimeoutMs := 0;
+  Check(R.Ok, 'requests until a wait ends: ' + string(R.ErrorMessage));
+  Expect(AHost.Ask('got'), 'ended ended ', 'requests until a wait ends');
+  { a function that waits and then sets a timer has the timer run once the wait is over: the fastest of twenty answers, as
+    one alone may be late on a busy machine }
+  H := AHost.Value('(async () => { await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1).value;' +
+    'await new Promise((r) => setTimeout(r, 1)); return { body: "answered" }; })');
+  AHost.Engine.SetFetchFunction(H);
+  AHost.V.Release(H);
+  R := AHost.Run('globalThis.got = 1000; for (const _ of Array(20).keys()) { const start = performance.now();' +
+    'await fetch("https://api.example.com/"); got = Math.min(got, performance.now() - start); }');
+  Check(R.Ok, 'a function that waits: ' + string(R.ErrorMessage));
+  Expect(AHost.Ask('got < 30 ? "at once" : got'), 'at once', 'the time a function that waits takes');
 end;
 
 { a handler that never answers: what its signal is told, and when }
