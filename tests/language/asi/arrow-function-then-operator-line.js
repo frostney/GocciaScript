@@ -17,7 +17,37 @@ describe("a line after an arrow function's block body", () => {
     const seen = [];
     const f = () => {}
     /[/)]/.test("/") && seen.push("matched")
-    expect([typeof f, ...seen]).toEqual(["function", "matched"]);
+    const g = () => {}
+    /=x/.test("=x") && seen.push("matched =")
+    expect([typeof f, typeof g, ...seen]).toEqual(["function", "function", "matched", "matched ="]);
+  });
+
+  test("that starts with / does so after a single parameter without parentheses too", () => {
+    const seen = [];
+    let f, g;
+    f = x => {}
+    /[/)]/.test("/") && seen.push("assigned")
+    g = x => y => { return x + y; }
+    /=x/.test("=x") && seen.push("nested")
+    const h = () => {
+      return x => {}
+      /x/.test("x") && seen.push("not reached")
+    };
+    expect([typeof f, g(1)(2), typeof h(), ...seen]).toEqual(["function", 3, "function", "assigned", "nested"]);
+  });
+
+  test("is a statement of its own inside an arrow function's parameter default", () => {
+    const f = (a = () => {
+      const c = () => {}
+      /[)}]/.test("x")
+      const d = () => {}
+      +1
+      let e;
+      e = x => {}
+      /[)}]/.test("x")
+      return 7
+    }) => a;
+    expect(f()()).toBe(7);
   });
 
   test("ends a conditional's or an assignment's arrow function too", () => {

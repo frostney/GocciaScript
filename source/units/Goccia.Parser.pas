@@ -5512,12 +5512,13 @@ begin
       SSuggestExpressionExpected);
 end;
 
-{ Asked at an operator that would take ALeft as its left operand and that can
-  also start a statement or a class member: `*`, `+`, `-`, `in` and
-  `instanceof`. ES2026 §12.10.1: no operator takes an arrow function as its
-  operand (RejectAssignmentOnlyOperand), so after a line break ASI ends the
-  statement or the field before the operator. On the same line, and without
-  ASI, the operator is refused. }
+{ Asked at a comparison, additive or multiplicative operator that would take
+  ALeft as its left operand. ES2026 §12.10.1: no operator takes an arrow
+  function as its operand (RejectAssignmentOnlyOperand), so after a line break
+  ASI ends the statement or the field before the operator. `*`, `+`, `-`, `in`,
+  `instanceof` and the `<` of a type parameter list can then start a statement
+  or a class member; the others are refused where the next one would start. On
+  the same line, and without ASI, the operator is refused. }
 function TGocciaParser.LineBreakEndsArrowFunction(
   const ALeft: TGocciaExpression): Boolean;
 begin
@@ -5528,11 +5529,13 @@ end;
 
 { A `/` or `/=` on the line after an arrow function divides nothing either: it
   starts the regular expression that the next statement starts with, so it is
-  scanned as one before an operator loop asks for it. }
+  scanned as one before an operator loop or the end of the expression asks for
+  it. One already scanned as one, for an arrow function inside, stays. }
 procedure TGocciaParser.ReadSlashAfterArrowFunction;
 begin
   if not FAutomaticSemicolonInsertion or not Assigned(FLexer) or
-     not (PeekWithLexicalGoal(glgInputElementDiv).TokenType in SLASH_TOKENS) or
+     not (PeekWithLexicalGoal(glgInputElementDiv).TokenType in
+       [gttSlash, gttSlashAssign]) or
      not HasLineTerminatorBeforePeek then
     Exit;
   FLexer.SkipTo(Peek.Span.StartOffset, FCurrent);
@@ -9553,6 +9556,7 @@ begin
       ArrowFn.SourceRange := ExtractSourceRangeLazy(Line, Column);
       ArrowFn.DirectEvalUsage := ArrowDirectEvalUsage;
       Result := ArrowFn;
+      ReadSlashAfterArrowFunction;
       Exit;
     end;
   end;
