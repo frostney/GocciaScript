@@ -374,7 +374,7 @@ type
     Modified: TDateTime;
     Superseded: Boolean;
     { what holds it by its id until it has settled and may still ask for its namespace: an import() that found it, or a
-      host's (HoldRecord) }
+      host's (EvaluateModuleNamespace) }
     Holds: Integer;
     { superseded by a newer file and needed no longer: what it held is let go (ReleaseReplaced) }
     Released: Boolean;
