@@ -17,7 +17,7 @@ All notable changes to GocciaScript are documented in this file.
 
 #### More for hosts that embed the engine
 
-- A host function can return a promise and settle it later, and a host can tie a pointer to a script object. A function of the host's can answer `fetch` or load modules ([guide](https://www.gocciascript.dev/docs/embedding)) (#3811).
+- In an engine that runs in steps, a host function can return a promise and settle it later. A host can tie a pointer to a script object. A function of the host's can answer `fetch` or load modules ([guide](https://www.gocciascript.dev/docs/embedding)) (#3811).
 - On Linux x64, engines on several threads all run compiled code at the same time. Only one thread did before (#3738).
 - A host that links compiled scripts into its program can have each function read on its first call, which saves memory for a large library (#3761).
 
@@ -25,7 +25,7 @@ All notable changes to GocciaScript are documented in this file.
 
 - Most `Date` operations are up to ten times as fast on Linux x64 and Intel Macs (#3739).
 - `format` and `formatToParts` of an `Intl.DateTimeFormat` that is used again are at least ten times as fast (#3903).
-- Large BigInts are read and printed much faster: one of 80,000 digits becomes text in about 40 ms instead of 1.5 s (#3813).
+- Large BigInts are read and printed much faster: one of 80,000 digits becomes text in about 40 ms instead of 1.6 s (#3813).
 
 #### Unicode 18
 
@@ -42,7 +42,7 @@ All notable changes to GocciaScript are documented in this file.
 - `y = y++` keeps the old value of a local variable (#3900), `++` and `--` accept an object that converts to a BigInt (#3893), and `super.x` in an arrow function calls a getter with the right `this` (#3897).
 - On Linux, a script that opens two libraries by path gets both, where the second was the first one again (#3978). On ARM Macs, C functions get small structs and variadic arguments right when they are passed on the stack (#3755).
 - On macOS, a script that `GocciaRunner` runs can open a window again (#3910).
-- With `--max-memory`, a loop in a function that replaces a large string or array in a local variable no longer needs memory for the old one too, unless a closure uses the variable (#3759, #3909).
+- With `--max-memory`, a loop in a function that replaces a large string or array in a local variable no longer needs memory for the old one too, unless it is a parameter or a closure uses it (#3759, #3909).
 - An answer to `fetch` arrives while the script waits with `Atomics.waitAsync` (#3964).
 - Packages that `--allow-import=node_modules` finds above the project, as in a monorepo, load (#3832). `--add`, `--install` and `--update` also pin what a package imports with `import.defer()`, `import.source()`, a template or an empty type (#3775, #3821).
 
@@ -75,21 +75,21 @@ Code that worked in 0.23.0 can behave differently. Every bytecode file (`.gbc`) 
 
 - **`describe`** functions run after the rest of the file, no longer where they stand. Code after a `describe` cannot use what its function sets up (#3751).
 - **Cleanup:** `afterAll` hooks and `onTestFinished` callbacks run last to first. A hook that is registered inside a running test or hook is ignored (#3850).
-- **`test`** called inside a running test throws, as in Vitest. Put the inner tests in a `describe` (#3751).
-- **`vi.spyOn`** on a method that is already a mock of `vi` returns that mock, not a second one (#3928).
-- **`vi.mock`** calls that had no effect before now apply, such as those for packages. A relative path in a mock's factory starts from the test file, no longer from the mocked module (#3845).
+- **`test` or `describe`** called inside a running test throws, as in Vitest. Make the outer `test` a `describe` (#3751).
+- **`vi.spyOn`** on a method that is already a mock of `vi` returns that mock, not a second one, so earlier calls still count. Call `vi.restoreAllMocks()` in an `afterEach` (#3928).
+- **`vi.mock`** calls that had no effect before now apply, such as those for packages. One for a package without a factory now fails the file, so give it a factory that returns every export the test imports. A relative path in a mock's factory starts from the test file, no longer from the mocked module (#3845).
 
 **Sandbox and command line**
 
 - Scripts that a sandboxed script starts share its limits, so raise `--timeout`, `--max-instructions` or `--max-memory` if they need more together (#3835).
 - What a sandboxed script prints counts against `--max-memory`, and so does printed text that `--output=json` or `compact-json` collects. At the limit `console.log` throws a `RangeError`. With `--silent`, the JSON report leaves printed text out (#3898).
 - A new file name in the sandbox has at most 255 UTF-16 code units and a path 8,192; a longer one fails with `ENAMETOOLONG`. A write that a quota refuses leaves the file as it was, where it used to empty it. The shell's `>` still empties its file first (#3831).
-- `result` of `runScript` is a true copy: a date, a BigInt, bytes or an error keeps its type, and a `Map`, a `Set` or a function is `undefined`. Most of these were plain objects before (#3922).
+- `result` of `runScript` is a copy that keeps a date and a BigInt. Bytes come as a `Uint8Array`, an error with its name and message only, and a promise as the value it gives. A `Map`, a `Set` or a function is `undefined`. Most of these were plain objects before (#3922).
 
 **Pascal hosts and builds from source**
 
 - **Building:** a project that depends on GocciaScript needs lwpt's packages in version 1.1.0 (#3817). Releases are built with Free Pascal 3.3.1+23 (#3822). `-dCLI_UNICODE_STRINGS` is only needed with units that use lwpt's `cli` package (#3817).
-- **Sandbox:** `TGocciaSandboxHost` is in `Goccia.Sandbox.Host`, no longer in `Goccia.CLI.SandboxHost`, and `CompileRootRuns` is `CompileRuns`. Runs and callbacks are on the thread that calls `Run` and use its stack. An exception from a callback while a nested run executes ends the whole run; one from `OnConfigureEngine` or `OnEngineTemplate` still ends only that nested run. `TGocciaSandboxDiffFormat` is in `Goccia.Sandbox.Context` (#3740).
+- **Sandbox:** `TGocciaSandboxHost` is in `Goccia.Sandbox.Host`, no longer in `Goccia.CLI.SandboxHost`, and `CompileRootRuns` is `CompileRuns`. Runs and callbacks are on the thread that calls `Run` and use its stack. Each run had 64 MB of its own (16 MB in a 32-bit program), so give that thread a large stack if scripts nest or recurse deeply. An exception from a callback while a nested run executes ends the whole run; one from `OnConfigureEngine` or `OnEngineTemplate` still ends only that nested run. `TGocciaSandboxDiffFormat` is in `Goccia.Sandbox.Context` (#3740).
 - **Nested runs:** the host's time, instruction and memory limits hold for a run and all it starts together, and `OnConfigureEngine` can lower them for a nested run, not raise them (#3835). A nested run starts with its caller's language profile, configuration, timers, permissions and audit sink ([guide](https://www.gocciascript.dev/docs/sandbox-host#nested-runs)) (#3740).
 - **Threads:** delete calls of `JitTakeThread`, `JitClaimThread` and `JitReleaseThread`. Each thread compiles its own code, and `JitInterpretThread(True)` keeps one in the interpreter (#3738).
 - **Bytecode:** the last parameter of `LoadArtifact` is a set of options. `[aloKeepSuspensionLiveness]` stands for the former `True` (#3761).
@@ -112,6 +112,7 @@ Code that worked in 0.23.0 can behave differently. Every bytecode file (`.gbc`) 
 
 ### 🌐 Website
 
+- fix(website): a card on Home keeps its picture on hover until the clip plays (#3993)
 - feat(website): each setting on Home has a switch that changes what its script does (#3945)
 - feat(website): Home shows how to embed the engine, and what to build with it (#3918)
 - feat(website): Home installs first, from the latest release (#3860)
