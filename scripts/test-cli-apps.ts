@@ -14200,6 +14200,7 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
   const ROUNDS = 3;
   const seen = new Map<object, { closed?: number }>();
   let awaitsHandshake = false;
+  let signalled = false;
   /** When the last of the round's connections closed, in ms after `since`. */
   const closedAfter = async (since: number): Promise<number> => {
     // The program has ended, so what is still open here has only its close event outstanding.
@@ -14210,6 +14211,7 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
   const decide = async (label: string, attempt: () => Promise<{ closed: number; answered: number }>) => {
     for (let round = 1; ; round++) {
       seen.clear();
+      signalled = false;
       const { closed, answered } = await attempt();
       const times = `answered after ${answered} ms, the last connection closed ${closed} ms after the aborts (round ${round})`;
       if (closed > HELD_LIMIT_MS) throw new Error(`${label}: the aborted requests should end at once: ${times}`);
@@ -14227,8 +14229,11 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
     const signalDir = join(tmp, "signal");
     mkdirSync(signalDir);
     const ready = join(signalDir, "ready.json");
-    // Renamed into place, so the script never reads a half-written file.
+    // Renamed into place, so the script never reads a half-written file, and
+    // once per round: Windows refuses to replace a file the script has open.
     const signal = () => {
+      if (signalled) return;
+      signalled = true;
       writeFileSync(`${ready}.part`, "{}");
       renameSync(`${ready}.part`, ready);
     };
