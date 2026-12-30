@@ -39,31 +39,9 @@ await run('import { list } from "app:orders"; for (const order of await list("op
 });
 ```
 
-In a browser, both need a [newer version](#where-it-runs) than a run without them. The [just-bash](#just-bash) command
-and the [eve](#eve) sandbox take them too.
-
-### What crosses
-
-- **Values are copied**, in both directions: strings, numbers, BigInt, booleans, `null`, `undefined`, arrays, objects,
-  `Date`, errors and bytes. Any typed array or `ArrayBuffer` arrives as a `Uint8Array` of its bytes, and an instance of a
-  class as a plain object, unless your program's class has a `Symbol.toStringTag`. Anything else, such as a function, a
-  `Map` or an object that contains itself, is a `TypeError` in the script, and `undefined` in the last value.
-- **Copies are limited**, so that a script cannot fill your program's memory. A copy has at most `maxMemory` characters,
-  where each value or property name counts 8 beside its text, an array, object or `Date` 72, and an error or bytes 328. The
-  arguments of all calls that wait for a promise share that limit, at 1,024 more for each call, and so do the results the
-  script has not taken yet. A call past it throws a `RangeError` in the script. A last value past it, or one whose
-  getter throws, fails the run, unless you leave it out with `value: false`.
-- **An error** your function throws has the same name and message in the script, and nothing else of it. One the script
-  does not catch makes the run fail.
-- **A promise** your function returns is a promise in the script. The run waits for it.
-- **`timeoutMs` counts the time your functions take.** A promise that never settles ends with the run. A function that
-  blocks your own thread blocks your program, and no limit of the script's can stop it.
-- **A function may start another run**, and wait for it. In a browser, start it before the function first waits: after
-  that the run waits for a free worker, and there are as many as the machine has cores. When the inner run gets the
-  same function, only your function can say how deep that goes.
-- **A name the language or the engine already has**, such as `console`, rejects the run with a `TypeError`.
-- **A script can call only what you give it**, with any arguments it likes, so check them. A script it starts with
-  `runScript` does not get your functions.
+[What crosses](#what-crosses-between-a-script-and-your-functions) says which values they take and give. In Firefox and
+Safari, both need a [newer version](#where-it-runs) than a run without them. The [just-bash](#just-bash) command and the
+[eve](#eve) sandbox take them too.
 
 ## Files, output and limits
 
@@ -84,8 +62,9 @@ result.files["/total.txt"]; // a Uint8Array with "5"
 
 `runFile("src/main.ts", { files })` runs one of the files, which can import the others.
 
-The result of a script that throws, has a syntax error or runs out of time has the files it wrote until then. A wrong
-option rejects the promise, with a `TypeError`.
+The result of a script that throws, has a syntax error or runs out of time has the files it wrote until then. When the
+engine needs more than 2 seconds past the time limit to hand them over, as many megabytes on a slow machine can, they are
+lost, and `stderr` says so. A wrong option rejects the promise, with a `TypeError`.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
@@ -107,6 +86,29 @@ A result has `value`, a copy of the script's last value, and `deleted`, the path
 files to the next run, remove those, then write `files`.
 
 Runs share nothing. Several can go at once, each in a worker of its own that later runs use again.
+
+## What crosses between a script and your functions
+
+- **Values are copied**, in both directions: strings, numbers, BigInt, booleans, `null`, `undefined`, arrays, objects,
+  `Date`, errors and bytes. Any typed array or `ArrayBuffer` arrives as a `Uint8Array` of its bytes, and an instance of a
+  class as a plain object, unless your program's class has a `Symbol.toStringTag`. Anything else, such as a function, a
+  `Map` or an object that contains itself, is a `TypeError` in the script, and `undefined` in the last value.
+- **Copies are limited**, so that a script cannot fill your program's memory. A copy has at most `maxMemory` characters,
+  where each value or property name counts 8 beside its text, an array, object or `Date` 72, and an error or bytes 328. The
+  arguments of all calls that wait for a promise share that limit, at 1,024 more for each call, and so do the results the
+  script has not taken yet. A call past it throws a `RangeError` in the script. A last value past it, or one whose
+  getter throws, fails the run, unless you leave it out with `value: false`.
+- **An error** your function throws has the same name and message in the script, and nothing else of it. One the script
+  does not catch makes the run fail.
+- **A promise** your function returns is a promise in the script. The run waits for it.
+- **`timeoutMs` counts the time your functions take.** A promise that never settles ends with the run. A function that
+  blocks your own thread blocks your program, and no limit of the script's can stop it.
+- **A function may start another run**, and wait for it. In a browser, start it before the function first waits: after
+  that the run waits for a free worker, and there are as many as the machine has cores. When the inner run gets the
+  same function, only your function can say how deep that goes.
+- **A name the language or the engine already has**, such as `console`, rejects the run with a `TypeError`.
+- **A script can call only what you give it**, with any arguments it likes, so check them. A script it starts with
+  `runScript` does not get your functions.
 
 ## Syntax
 
@@ -146,8 +148,8 @@ In a browser:
   may act as the user.
 - On a page that is not
   [cross-origin isolated](https://developer.mozilla.org/docs/Web/API/Window/crossOriginIsolated), a run stopped by
-  `signal` loses its files. A run that reaches its time limit keeps them everywhere. On any page, a run stopped while
-  its `fetch` waits for a slow server can lose them.
+  `signal` loses its files. One that reaches its time limit keeps them there too. On any page, a run stopped while its
+  `fetch` waits for a slow server can lose them.
 - A content security policy needs `script-src 'wasm-unsafe-eval'` and `worker-src blob:`, and in `connect-src` your own
   origin and what `allowNet` lists.
 
@@ -158,12 +160,13 @@ On Next.js, a server that imports `just-bash` needs `serverExternalPackages: ["j
 ## Code you did not write
 
 A script has no access to your program, its files, its environment or the network beyond what a run's options give it,
-and it is stopped at `timeoutMs`. Its heap cannot grow past `maxMemory`: a script that needs more gets a `RangeError`,
-which it can catch. The process as a whole can use more memory than that.
+and it is stopped at `timeoutMs`. `maxMemory` limits its heap: a script that goes past it gets a `RangeError`, which
+it can catch, and one that keeps going past it is ended. The process as a whole can use more memory than that.
 
 So the package is also a way to run code you do not trust, such as a user's formula or a script a model wrote. Then:
 
-- list only the functions and `allowNet` addresses the script needs, and check the arguments your functions get;
+- list only the functions and `allowNet` addresses the script needs, and check the arguments your functions get. In a
+  browser, leave out your page's own origin, where a request has the user's cookies;
 - set `timeoutMs`, `maxMemory` and `maxOutput` to what the job needs;
 - remember that a function of yours runs with your program's rights;
 - put a boundary of your own, with a memory limit, around the process for code that may attack it. Nobody outside the
