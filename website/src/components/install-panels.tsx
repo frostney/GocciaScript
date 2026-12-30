@@ -11,7 +11,7 @@ import {
   useState,
 } from "react";
 import { CodePanel } from "@/components/code-panel";
-import { Prose, TextLink } from "@/components/page-section";
+import { Prose } from "@/components/page-section";
 import { useVisitorOs } from "@/components/visitor-system";
 import {
   type InstallWay,
@@ -98,7 +98,6 @@ export function InstallWays({
       <VStack gap={6}>
         {heading}
         <Prose>{way.text}</Prose>
-        <TextLink href={way.link.href}>{way.link.label}</TextLink>
         {children}
       </VStack>
       <VStack id={LINKED_WAY} width="100%">

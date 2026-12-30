@@ -31,31 +31,31 @@ const USE: DocsGroup[] = [
   {
     id: "start",
     title: "Start here",
-    text: "Write a program, and learn what the engine is.",
+    text: "Write your first program and get to know the engine.",
     entries: [
       {
         path: "docs/tutorial.md",
-        text: "From hello world to several files and async code, for people who know JavaScript.",
+        text: "Go from hello world to several files and async code. It helps to know JavaScript already.",
       },
       {
         path: "README.md",
         title: "What GocciaScript is",
-        text: "The engine, its defaults, how to install it and a tour of the language.",
+        text: "Get to know the engine and its defaults, install it and take a tour of the language.",
       },
       {
         path: "docs/installation.md",
-        text: "What the install commands do, how to install from an archive, and which systems it runs on.",
+        text: "See what the install commands do, how to install from an archive and which systems it runs on.",
       },
       {
         path: "docs/questions.md",
-        text: "Short answers on compatibility, TypeScript, Node.js, the sandbox and production use.",
+        text: "Get short answers on compatibility, TypeScript, Node.js, the sandbox and production use.",
       },
     ],
   },
   {
     id: "embed",
     title: "Embed the engine",
-    text: "Run scripts inside your application, and choose what they get.",
+    text: "Run scripts inside your application and choose what they get.",
     entries: [
       {
         path: "docs/embedding.md",
@@ -63,27 +63,27 @@ const USE: DocsGroup[] = [
       },
       {
         path: "docs/raw-values.md",
-        text: "Work on the engine's own values in Pascal: rooting, fast functions, shared bytes, closures.",
+        text: "Work directly on the engine's own values in Pascal, for speed or for what handles don't cover.",
       },
       {
         path: "docs/several-engines.md",
-        text: "More than one engine on a thread: calls between them, their limits, and what is refused.",
+        text: "Use more than one engine on the same thread, such as one for each plug-in.",
       },
       {
         path: "docs/sandbox-host.md",
-        text: "Run untrusted programs over files in memory: fill them, limit the run, see what it changed.",
+        text: "Run untrusted programs on files in memory, from your own program.",
       },
       {
         path: "docs/running-in-steps.md",
-        text: "Keep an engine in a host with a loop of its own: calls, timers in real time, waits you can end.",
+        text: "Keep an engine running inside a game loop, a server or a desktop app.",
       },
       {
         path: "docs/late-modules.md",
-        text: "Supply modules when they arrive, such as from a network, and answer for names you did not list.",
+        text: "Supply modules that take time to load, such as from a network, or whose names you don't know in advance.",
       },
       {
         path: "docs/webassembly.md",
-        text: "The engine as a WebAssembly module: how it gets files, network and locale data.",
+        text: "Run the engine as a WebAssembly module, and give it files, network and locale data.",
       },
       {
         path: "docs/virtual-modules.md",
@@ -106,35 +106,35 @@ const USE: DocsGroup[] = [
   {
     id: "run",
     title: "Run scripts and sandboxes",
-    text: "From the command line, with the limits you set.",
+    text: "Run them from the command line, with the limits you set.",
     entries: [
       {
         path: "docs/build-system.md",
         section: "compile-and-run",
         title: "Run a file",
-        text: "With GocciaRunner, from a path or standard input.",
+        text: "Run a script from a path or from standard input with `GocciaRunner`.",
       },
       {
         path: "docs/build-system.md",
         section: "configuration-file-gocciajson",
-        title: "goccia.json",
-        text: "Every option as a setting in a file.",
+        title: "Configuration file",
+        text: "Keep your script's settings in `goccia.json`, next to the script.",
       },
       {
         path: "docs/sandbox.md",
-        text: "The sandbox: run a script on copies of its files, limit it, and see what it changed.",
+        text: "Run a script on copies of its files, limit it and see what it changed.",
       },
       {
         path: "docs/virtual-timers.md",
-        text: "Give a script setTimeout: a wait of three days takes no real time.",
+        text: "Give a script `setTimeout`. A wait of three days takes no real time.",
       },
       {
         path: "docs/permissions.md",
-        text: "Which files, hosts, libraries and imports a script may reach.",
+        text: "Choose which files, hosts, libraries and imports a script may reach.",
       },
       {
         path: "docs/module-resolution.md",
-        text: "Which file an import finds, and how to use npm packages.",
+        text: "Find out which file an import loads and how to use npm packages.",
       },
       {
         path: "docs/provider-imports.md",
@@ -142,26 +142,26 @@ const USE: DocsGroup[] = [
       },
       {
         path: "docs/errors.md",
-        text: "Every error type, stack traces, timeouts and memory limits.",
+        text: "Look up error types, stack traces, timeouts and memory limits.",
       },
       {
         path: "docs/json-output.md",
-        text: "The result of a run as JSON, for another program to read.",
+        text: "Get the result of a run as JSON, so another program can read it.",
       },
     ],
   },
   {
     id: "test",
     title: "Test your scripts",
-    text: "With the test runner that comes with the engine.",
+    text: "The engine comes with a test runner.",
     entries: [
       {
         path: "docs/testing-api.md",
-        text: "test, expect, mocks and fake timers, as in Vitest.",
+        text: "Use `test`, `expect`, mocks and fake timers as in Vitest.",
       },
       {
         path: "docs/testing-custom-matchers.md",
-        text: "Add your own checks to expect.",
+        text: "Add your own checks to `expect`.",
       },
       {
         path: "docs/testing.md",
@@ -186,34 +186,34 @@ const USE: DocsGroup[] = [
   {
     id: "language",
     title: "Look up the language",
-    text: "What runs, what is off by default, and how to turn it on.",
+    text: "See what runs, what is off by default and how to turn it on.",
     entries: [
       {
         path: "docs/language.md",
-        text: "Every supported form, with examples and compatibility options.",
+        text: "Look up every supported form, with examples and compatibility options.",
       },
       {
         path: "docs/language-tables.md",
-        text: "The same at a glance: features, Web APIs and TC39 proposals.",
+        text: "See the features, Web APIs and TC39 proposals at a glance.",
       },
       {
         path: "docs/type-annotations.md",
-        text: "TypeScript syntax, and checking types while a script runs.",
+        text: "Use TypeScript syntax, and check types while a script runs.",
       },
     ],
   },
   {
     id: "built-ins",
     title: "Look up a built-in",
-    text: "The objects, functions and modules a script can use.",
+    text: "These are the objects, functions and modules a script can use.",
     entries: [
       {
         path: "docs/built-ins.md",
-        text: "The list of all of them, from Array to URL.",
+        text: "Find all of them in one list, from `Array` to `URL`.",
       },
       {
         path: "docs/built-ins-fetch.md",
-        text: "fetch, Response, AbortController and events.",
+        text: "Make requests with `fetch`, stop them with `AbortController` and handle events.",
       },
       {
         path: "docs/built-ins-data-formats.md",
@@ -221,7 +221,7 @@ const USE: DocsGroup[] = [
       },
       {
         path: "docs/built-ins-temporal.md",
-        text: "Dates, times, durations and time zones.",
+        text: "Work with dates, times, durations and time zones.",
       },
       {
         path: "docs/built-ins-intl.md",
@@ -229,20 +229,23 @@ const USE: DocsGroup[] = [
       },
       {
         path: "docs/built-ins-binary-data.md",
-        text: "ArrayBuffer, DataView and typed arrays.",
+        text: "Work with bytes in an `ArrayBuffer`, a `DataView` or a typed array.",
       },
-      { path: "docs/built-ins-file.md", text: "Blob and File." },
+      {
+        path: "docs/built-ins-file.md",
+        text: "Keep the content of a file in a `Blob` or a `File`.",
+      },
       {
         path: "docs/built-ins-sandbox-search.md",
         text: "Find files in a sandbox by name or content.",
       },
       {
         path: "docs/built-ins-async-context.md",
-        text: "AsyncLocalStorage, for data that follows async code.",
+        text: "Keep data that follows your async code in `AsyncLocalStorage`.",
       },
       {
         path: "docs/built-ins-ffi.md",
-        text: "Call functions in a native library.",
+        text: "Use a native library from a script.",
       },
       {
         path: "docs/built-ins-ast.md",
@@ -260,35 +263,35 @@ const WORK: DocsGroup[] = [
     entries: [
       {
         path: "docs/contributing/workflow.md",
-        text: "From setup to what follows a merge.",
+        text: "Set up the project, make a change and get it merged.",
       },
       {
         path: "docs/build-system.md",
-        text: "Build commands, options of every program, and CI.",
+        text: "Look up the build commands, the options of every program and what CI does.",
       },
       {
         path: "docs/contributing/code-style.md",
-        text: "How the Pascal code is written.",
+        text: "See how the Pascal code is written.",
       },
       {
         path: "docs/core-patterns.md",
-        text: "Conventions that come back throughout the engine.",
+        text: "Learn the conventions that the whole engine follows.",
       },
       {
         path: "docs/adding-built-in-types.md",
-        text: "The steps to add one, native or in JavaScript.",
+        text: "Add a built-in type in Pascal or in JavaScript.",
       },
       {
         path: "docs/contributing/cli-conventions.md",
-        text: "Arguments, streams and exit codes of the programs.",
+        text: "See how the programs treat arguments, streams and exit codes.",
       },
       {
         path: "docs/contributing/library-interface.md",
-        text: "Change the C interface, its header and its numbers.",
+        text: "See how the C interface is defined, changed and versioned.",
       },
       {
         path: "docs/contributing/tooling.md",
-        text: "Formatting, compiler traps, fuzzing and memory checks.",
+        text: "Format the code, avoid compiler traps, fuzz the engine and check its memory.",
       },
       {
         path: "docs/contributing/memory-caps.md",
@@ -298,34 +301,34 @@ const WORK: DocsGroup[] = [
         path: "docs/webassembly.md",
         section: "publishing-the-npm-package",
         title: "Publish the npm package",
-        text: "How a release of the engine becomes one on npm.",
+        text: "See how a release of the engine becomes one on npm.",
       },
       {
         path: "docs/contributing/temp-directories.md",
-        text: "Where the benchmark drivers put files, and how to clean up.",
+        text: "See where the benchmark drivers put files and how to clean up.",
       },
     ],
   },
   {
     id: "test-and-measure",
     title: "Test and measure the engine",
-    text: "The test suites, and how speed is measured.",
+    text: "See the test suites and how speed is measured.",
     entries: [
       {
         path: "docs/testing.md",
-        text: "How the tests are organised, written and run.",
+        text: "See how the tests are organised, written and run.",
       },
       {
         path: "docs/test262.md",
-        text: "How the official JavaScript suite is run and counted.",
+        text: "See how the official JavaScript suite is run and counted.",
       },
       {
         path: "docs/differential-testing.md",
-        text: "The same tests in GocciaScript, Vitest and Bun.",
+        text: "Run the same tests in GocciaScript, Vitest and Bun.",
       },
       {
         path: "docs/es-toolkit-validation.md",
-        text: "Checks with a library from npm.",
+        text: "Check that the es-toolkit library from npm works.",
       },
       {
         path: "docs/benchmarks.md",
@@ -337,98 +340,98 @@ const WORK: DocsGroup[] = [
       },
       {
         path: "docs/code-placement.md",
-        text: "Tell a real speed change from where the code and its stack sit.",
+        text: "Tell a real speed change from one caused by where the code sits in memory.",
       },
     ],
   },
   {
     id: "internals",
     title: "How the engine works",
-    text: "Its parts, from source text to machine code.",
+    text: "See its parts, from source text to machine code.",
     entries: [
       {
         path: "docs/architecture.md",
-        text: "The path of a script through the parts. Read this first.",
+        text: "Follow a script through the engine. Read this first.",
       },
       {
         path: "docs/engine/README.md",
-        text: "What the engine covers, its limits and its working rules.",
+        text: "See what the engine covers, where its limits are and which rules it is built by.",
       },
       {
         path: "docs/engine/design.md",
-        text: "Values, heap, bytecode and interpreter in short.",
+        text: "Get a short overview of the values, the heap, the bytecode and the interpreter.",
       },
       {
         path: "docs/bytecode-vm.md",
-        text: "The compiler, the instructions, the interpreter and the JIT.",
+        text: "Read about the compiler, the instructions, the interpreter and the JIT.",
       },
       {
         path: "docs/value-system.md",
-        text: "How values, objects and property access are stored.",
+        text: "See how values, objects and property access are stored.",
       },
       {
         path: "docs/garbage-collector.md",
-        text: "How memory is freed, and what Pascal code must do for it.",
+        text: "See how memory is freed and what Pascal code must do for it.",
       },
       {
         path: "docs/heap-snapshots.md",
-        text: "Write a value out, and restore it in a new engine.",
+        text: "Save a value and restore it in a new engine.",
       },
       {
         path: "docs/contributing/win32-safeseh.md",
-        text: "Exception handling in the 32-bit Windows build.",
+        text: "See how exceptions are handled in the 32-bit Windows build.",
       },
     ],
   },
   {
     id: "decisions",
     title: "Decisions and investigations",
-    text: "Why the engine is built this way. Each is a record of its day.",
+    text: "These records say why the engine is built this way. They describe the engine as it was when each was written.",
     entries: [
       {
         path: "docs/adr/README.md",
         holds: /^docs\/adr\/\d{4,}-/,
-        text: "Every design decision (ADR), with its reasons.",
+        text: "Read every design decision (ADR) with its reasons.",
       },
       {
         path: "docs/spikes/heap-snapshot-prototype.md",
-        text: "Saving a paused run and restoring it in another process.",
+        text: "We tried to save a paused run and restore it in another process.",
       },
       {
         path: "docs/spikes/call-argument-overhead.md",
-        text: "What passing arguments to a call costs.",
+        text: "We measured what passing arguments to a call costs.",
       },
       {
         path: "docs/spikes/lexer-performance-simplification.md",
-        text: "A smaller and faster lexer.",
+        text: "We looked for a smaller and faster lexer.",
       },
       {
         path: "docs/spikes/parser-binary-expression-performance.md",
-        text: "Less work per operator in the parser.",
+        text: "We looked for less work per operator in the parser.",
       },
       {
         path: "docs/spikes/parser-hot-dispatch-performance.md",
-        text: "Less work per token in the parser.",
+        text: "We looked for less work per token in the parser.",
       },
       {
         path: "docs/spikes/parser-paren-group-relexing.md",
-        text: "Reading a group in parentheses only once.",
+        text: "We looked for a way to read a group in parentheses only once.",
       },
       {
         path: "docs/spikes/fpc-dispatch-performance.md",
-        text: "What a virtual or interface call costs in FreePascal.",
+        text: "We measured what a virtual or interface call costs in Free Pascal.",
       },
       {
         path: "docs/spikes/fpc-generics-performance.md",
-        text: "What generics cost in FreePascal.",
+        text: "We measured what generics cost in Free Pascal.",
       },
       {
         path: "docs/spikes/fpc-hashmap-performance.md",
-        text: "Hash maps for a language runtime, compared.",
+        text: "We compared hash maps for a language runtime.",
       },
       {
         path: "docs/spikes/fpc-string-performance.md",
-        text: "How FreePascal's strings perform.",
+        text: "We measured how fast Free Pascal's strings are.",
       },
     ],
   },

@@ -39,6 +39,7 @@ import {
   workload,
 } from "./performance-fixture";
 import { onTheDayOfTheFixtures } from "./today-fixture";
+import { expectPageMarked } from "./unmarked-code";
 
 onTheDayOfTheFixtures();
 
@@ -289,10 +290,11 @@ describe("createSiteMarkdown", () => {
 
   test("renders a concise live compatibility alternate from dashboard data", () => {
     const markdown = renderCompatibilityMarkdown(compatibilityData);
+    expectPageMarked(markdown);
 
-    expect(markdown).toContain("# 99 of 100 tests of test262 pass");
+    expect(markdown).toContain("# 99 of 100 tests in test262 pass");
     expect(markdown).toContain(
-      "1 test did not pass, and the JSON result names every run that failed.",
+      "1 test didn't pass, and the JSON result names every run that failed.",
     );
     expect(markdown).toContain(
       "| Area | Passing | Share | Non-strict runs | Strict runs |",
@@ -309,10 +311,10 @@ describe("createSiteMarkdown", () => {
       "- Share of tests passing: 99.0%\n- Runs passing: 99 of 100\n",
     );
     expect(markdown).toContain(
-      "a test passes when every run it had passed. Nothing is skipped",
+      "a test only passes when all of its runs pass. Nothing is skipped",
     );
     // A report without modes must not show a guessed split.
-    expect(markdown).toContain("does not say which mode each test ran in");
+    expect(markdown).toContain("doesn't say which mode each test ran in");
     expect(markdown).toContain("- Commit: `0466e9bc`");
     expect(markdown).toContain(
       "- CI run: [#829](https://github.com/frostney/GocciaScript/actions/runs/100), 16 July, 05:48 UTC",
@@ -346,9 +348,10 @@ describe("createSiteMarkdown", () => {
       },
     };
     const markdown = renderCompatibilityMarkdown(withModes);
+    expectPageMarked(markdown);
 
     expect(markdown).toContain(
-      "Counted as runs, 60 of 60 non-strict and 39 of 40 strict runs pass.",
+      "If you count runs instead, 60 of 60 non-strict and 39 of 40 strict runs pass.",
     );
     expect(markdown).toContain(
       "| Language | 25 of 25 tests | 100.0% | 100.0% | 100.0% |",
@@ -356,7 +359,7 @@ describe("createSiteMarkdown", () => {
     expect(markdown).toContain(
       "| Staging | 24 of 25 tests | 96.0% | 100.0% | 96.0% |",
     );
-    expect(markdown).toContain("# 3,999 of 4,000 tests of test262 pass");
+    expect(markdown).toContain("# 3,999 of 4,000 tests in test262 pass");
     expect(markdown).toContain("- Share of tests passing: >99.9%\n");
   });
 
@@ -372,9 +375,10 @@ describe("createSiteMarkdown", () => {
         ),
       ),
     );
+    expectPageMarked(markdown);
 
     expect(markdown).toContain(
-      "# GocciaScript's speed next to QuickJS\n\nEach figure is the time taken for the same work, with QuickJS as 1.00×.",
+      "# How fast GocciaScript is compared with QuickJS\n\nEach figure is the time an engine takes for the same work, with QuickJS as 1.00×.",
     );
     expect(markdown).toContain(
       "### Are We Fast Yet on each CPU since 20 December",
@@ -387,7 +391,7 @@ describe("createSiteMarkdown", () => {
       "[CI run #912](https://example.test/runs/2026-12-23T14:00:00Z), commit `12345678`.",
     );
     expect(markdown).toContain(
-      "## JetStream 3\n\nThere is no complete result yet.",
+      "## JetStream 3\n\nThere's no complete result yet.",
     );
     expect(markdown).not.toMatch(/\btarget\b/i);
   });
@@ -407,8 +411,11 @@ describe("createSiteMarkdown", () => {
         ),
       ),
     );
+    expectPageMarked(markdown);
     // The medians are from the last complete run, the workloads from this one.
-    expect(markdown).toContain("median of the runs from 17 to 20 December.");
+    expect(markdown).toContain(
+      "medians of the runs from 17 to 20 December on Linux x64.",
+    );
     expect(markdown).toContain("1 of 1 has no complete result.");
     // JetStream's run has no workloads, so no table of them either.
     expect(markdown.match(/### Workloads/g)).toHaveLength(1);
@@ -421,6 +428,7 @@ describe("createSiteMarkdown", () => {
       renderPerformanceMarkdown({ status: "error", message, suites }),
     ).toContain(message);
     const markdown = renderPerformanceMarkdown({ status: "error", suites });
+    expectPageMarked(markdown);
     expect(markdown).toContain("temporarily unavailable");
     expect(markdown).not.toContain("undefined");
     expect(markdown).toContain("(/performance)");
@@ -435,6 +443,7 @@ describe("createSiteMarkdown", () => {
       message,
       latest: null,
     } as Parameters<typeof renderCompatibilityMarkdown>[0]);
+    expectPageMarked(markdown);
 
     expect(markdown).toContain(message);
     expect(markdown).toContain("actions/workflows/ci.yml");
@@ -446,8 +455,9 @@ describe("createSiteMarkdown", () => {
       status: "error",
       latest: null,
     } as Parameters<typeof renderCompatibilityMarkdown>[0]);
+    expectPageMarked(markdown);
 
-    expect(markdown).toContain("cannot be read right now");
+    expect(markdown).toContain("can't be read right now");
     expect(markdown).not.toContain("undefined");
   });
 });

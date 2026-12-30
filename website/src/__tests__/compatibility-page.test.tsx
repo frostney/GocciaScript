@@ -173,16 +173,16 @@ describe("compatibility page", () => {
 
   test("leads with the count and each area", () => {
     const html = page();
-    expect(html).toContain("100 of 100 tests of test262 pass</h1>");
-    expect(html).toContain("Latest run: 23 December.");
-    expect(html).not.toContain("did not pass");
+    expect(html).toContain("100 of 100 tests in test262 pass</h1>");
+    expect(html).toContain("The latest run was on 23 December.");
+    expect(html).not.toContain("didn&#x27;t pass");
     // Language is first, whatever the report's order.
     expect(html.indexOf(">Language</h3>")).toBeLessThan(
       html.indexOf(">Annex B</h3>"),
     );
     expect(html).toContain("40 of 40 tests<");
     expect(html).toContain(
-      "Counted as runs, 100 of 100 non-strict and 100 of 100 strict runs pass.",
+      "If you count runs instead, 100 of 100 non-strict and 100 of 100 strict runs pass.",
     );
   });
 
@@ -192,8 +192,8 @@ describe("compatibility page", () => {
         point("2026-12-23T10:00:00Z", summary({ language: [3999, 4000] })),
       ]),
     });
-    expect(html).toContain("3,999 of 4,000 tests of test262 pass</h1>");
-    expect(html).toContain("1 test did not pass");
+    expect(html).toContain("3,999 of 4,000 tests in test262 pass</h1>");
+    expect(html).toContain("1 test didn&#x27;t pass");
     expect(html).toContain("3,999 of 4,000 tests, &gt;99.9%");
   });
 
@@ -245,9 +245,9 @@ describe("compatibility page", () => {
         ),
       ]),
     });
-    expect(html).toContain("39 of 40 tests of test262 pass</h1>");
-    expect(html).toContain("does not say which mode each test ran in");
-    expect(html).toContain("Latest run: 2 January 2027.");
+    expect(html).toContain("39 of 40 tests in test262 pass</h1>");
+    expect(html).toContain("doesn&#x27;t say which mode each test ran in");
+    expect(html).toContain("The latest run was on 2 January 2027.");
     expect(html).toContain("since 30 December 2026.");
     expect(html).not.toContain("undefined");
   });
@@ -269,7 +269,7 @@ describe("compatibility page", () => {
     const html = page({
       data: createTest262DashboardFallback("error", "Failed to read: 503"),
     });
-    expect(html).toContain("test262, JavaScript&#x27;s own test suite</h1>");
+    expect(html).toContain("test262, the official JavaScript test suite</h1>");
     expect(html).toContain("Failed to read: 503");
     expect(html).not.toContain("Over time");
     expect(html).not.toContain("undefined");

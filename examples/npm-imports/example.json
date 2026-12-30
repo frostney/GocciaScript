@@ -1,6 +1,6 @@
 {
   "title": "npm: imports",
-  "text": "Import zod and date-fns by name, with nothing to install. The script fetches each package from esm.sh into memory, and esm.sh is the only host it can reach.",
+  "text": "You can import `zod` and `date-fns` by name without installing anything. The script fetches each package from `esm.sh` into memory, and that's the only host it can reach.",
   "files": ["npm.ts", "src/booking.ts", "src/schema.ts", "goccia.json"],
   "network": "https://esm.sh/zod@4",
   "runs": [

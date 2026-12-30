@@ -1,6 +1,6 @@
 {
   "title": "Static site generator",
-  "text": "MDX posts and a TOML file become a blog. A post has components in it, such as a recipe that works out its own percentages. MDX's own compiler comes from npm while the site is built.",
+  "text": "It turns MDX posts and a TOML file into a blog. A post can have components in it, such as a recipe that works out its own percentages. MDX's own compiler comes from npm while the site is built.",
   "files": [
     "build.tsx",
     "components.tsx",
