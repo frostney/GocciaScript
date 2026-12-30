@@ -66,7 +66,7 @@ Most types have the same name in C. These become something else:
 | `utf16` | `const uint16_t *` and a length in code units | `UnicodeString` |
 | `bytes` | `const uint8_t *` and a length | `TBytes` |
 | `values` | `const goccia_value *` and a count | an open array of handles |
-| `out text`, `out bytes` | a pointer to a buffer and to its length; the caller frees it with `goccia_free` | the same, as `out` |
+| `out text`, `out bytes` | a pointer to a buffer and to its length; the caller frees it with `goccia_free`. The pointer to the length of an `out text` may be NULL, because the text ends with a NUL | the same, as `out` |
 | `value` | `goccia_value`, by value | a handle |
 | `value-pointer` | `const goccia_value *` | only in callbacks |
 

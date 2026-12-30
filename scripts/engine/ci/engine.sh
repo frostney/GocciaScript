@@ -29,6 +29,12 @@ scripts/library/library-test.sh build/engine/goccia
 scripts/library/package-test.sh x86_64-linux
 STEP
 
+# with the package that the step above unpacked
+step "Use the shared library from Rust, Nim and C#" <<'STEP'
+scripts/library/install-nim.sh build/nim
+PATH=$PWD/build/nim/bin:$PATH scripts/library/languages-test.sh build/library/package-test/libgoccia-test-linux-x64
+STEP
+
 step "What a program that uses the shared library is told of an engine fault" <<'STEP'
 lwpt build --mode release goccia-fault-injection
 scripts/library/library-test.sh --faults

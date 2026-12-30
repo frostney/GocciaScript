@@ -1,0 +1,113 @@
+// Shows that the program in examples/libgoccia/csharp leaves no memory behind, over many engines on one thread and on many
+// threads that end, that an exception in a function of the program's reaches the script as an error, and that .NET's
+// garbage collector takes nothing that the library still calls. languages-test.sh runs it and gives it what the program
+// prints.
+
+using System;
+using System.IO;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Threading;
+
+namespace Till;
+
+public static class Memory
+{
+    public static int Main(string[] arguments)
+    {
+        var expected = File.ReadAllText(arguments[0]);
+        ExceptionInACallback();
+        ExpectSteady("C#: engines one after another", 100, 200, () => RunOnce(expected));
+        ExpectSteady("C#: long texts and errors", 20, 40, ReadMuch);
+        ExpectSteady("C#: engines on threads that end, 4 at a time", 10, 60, () =>
+        {
+            Exception? failure = null;
+            var threads = Enumerable.Range(0, 4).Select(_ => new Thread(() =>
+            {
+                try { RunOnce(expected); }
+                catch (Exception thrown) { failure = thrown; }
+            })).ToArray();
+            foreach (var thread in threads) thread.Start();
+            foreach (var thread in threads) thread.Join();
+            if (failure != null) throw failure;
+        });
+        return Goccia.goccia_shutdown() == Goccia.Ok ? 0 : 1;
+    }
+
+    private static void RunOnce(string expected)
+    {
+        var printed = new StringBuilder();
+        Checkout.Run(line => printed.Append(line).Append('\n'));
+        if (printed.ToString() != expected) throw new InvalidOperationException($"it printed\n{printed}");
+    }
+
+    // Reads a text and an error of 1 MB each: one that is not freed shows
+    private static void ReadMuch()
+    {
+        using var script = new Script();
+        using var text = script.Run("text.js", "'x'.repeat(1 << 20)");
+        if (script.Text(text).Length != 1 << 20) throw new InvalidOperationException("the text is not whole");
+        try
+        {
+            script.Run("error.js", "throw new Error('x'.repeat(1 << 20))").Dispose();
+        }
+        catch (ScriptException thrown) when (thrown.Message.Length == 1 << 20)
+        {
+            return;
+        }
+        throw new InvalidOperationException("the error is not whole");
+    }
+
+    private static void Collect()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+    }
+
+    private static void ExceptionInACallback()
+    {
+        var kept = Define(out var script);
+        Collect();
+        if (!kept.IsAlive) throw new InvalidOperationException("a closure was collected that the library can call");
+        using (var text = script.Run("fail.js", "try { fail(1) } catch (error) { String(error) }"))
+            if (script.Text(text) != "TypeError: no way out") throw new InvalidOperationException(script.Text(text));
+        script.Dispose();
+        Collect();
+        if (kept.IsAlive) throw new InvalidOperationException("a closure outlived its engine");
+    }
+
+    // a method of its own, so that no variable keeps the closure
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference Define(out Script script)
+    {
+        script = new Script();
+        var captured = new object();
+        script.Define("fail", (_, _) => throw new InvalidOperationException(captured is null ? "" : "no way out"));
+        return new WeakReference(captured);
+    }
+
+    // The memory that the process has, in KiB
+    private static long Resident() =>
+        long.Parse(File.ReadAllText("/proc/self/statm").Split(' ')[1]) * Environment.SystemPageSize / 1024;
+
+    // What stays behind makes the process grow every time, and what an allocator keeps for later does not. So only a third
+    // growth in a row fails, as in library-test.c
+    private static void ExpectSteady(string what, int first, int rounds, Action round)
+    {
+        const long Allowed = 4096;
+        for (var attempt = 1; ; attempt++)
+        {
+            for (var i = 0; i < first; i++) round();
+            Collect();
+            var before = Resident();
+            for (var i = 0; i < rounds; i++) round();
+            Collect();
+            var after = Resident();
+            Console.WriteLine($"  {what}: {before} KiB, and {after} KiB after {rounds} more");
+            if (after - before <= Allowed) return;
+            if (attempt == 3) throw new InvalidOperationException($"{what} left {after - before} KiB behind");
+        }
+    }
+}

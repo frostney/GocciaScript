@@ -72,12 +72,14 @@ groups:
     - scripts/engine/resultscan.py
     - scripts/test262-patches/**
     - fixtures/ffi/**
-  # What the shared library is built from besides the sources, and its C test (docs/build-system.md, Shared Library).
+  # What the shared library is built from besides the sources, and its tests from C and other languages
+  # (docs/build-system.md, Shared Library).
   library:
     - lwpt.toml
     - lwpt.cfg
     - lwpt.lock
     - scripts/library/**
+    - examples/libgoccia/**
     # its package
     - LICENSE
     - packaging/THIRD-PARTY-LICENSES.txt
