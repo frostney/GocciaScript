@@ -134,6 +134,9 @@ type
 threadvar
   JitCodeMappings: array of TJitCodeMapping;
   JitCodeMappingCount: Integer;
+  { the sealed mapping of code nothing runs any more (ReleaseScriptCode), Size its pages' bytes: the next template's
+    code that fits takes it, instead of a new mapping (nil Address: none) }
+  JitSpareCode: TJitCodeMapping;
   JitCompiled: Boolean;            { the engine compiled something: it counts in JitEngines }
   JitPlaceTried: Boolean;          { JitHasPlace looked for a place }
   JitNoPlace: Boolean;             { there is no place for code, or it may not be executable: the engine compiles
@@ -6125,16 +6128,33 @@ begin
   Result := (JitCodeMappingCount > 0) or not JitNoPlace;
 end;
 
-{ Each publication owns a mapping. The emitter writes into fresh non-executable pages, seals them read-execute,
-  then exposes the entry. A compiled template belongs to this engine, a shared stub to the thread (JitCompilerDone).
-  Keep the existing core serialization before exposing a newly published entry, including between CPU cores. }
+{ Each publication owns a mapping: fresh pages, or the spare that code nothing runs any more left (ReleaseScriptCode).
+  The emitter writes into non-executable pages, seals them read-execute, then exposes the entry. A compiled template
+  belongs to this engine, a shared stub to the thread (JitCompilerDone). Keep the existing core serialization before
+  exposing a newly published entry, including between CPU cores. }
 function JitPublish(AShared: Boolean): PByte;
-var Code: Pointer; MappingIndex, MappingCapacity, K: Integer; Mapping: TJitCodeMapping; P: PLongInt;
+var Code: Pointer; Size: PtrUInt; MappingIndex, MappingCapacity, K: Integer; Mapping: TJitCodeMapping; P: PLongInt;
 begin
   Result := nil;
   if (JitLen <= 0) or (JitLen > JIT_MAX_CODE_BYTES) then Exit;
   if AShared and (JitStubMappingCount > High(JitStubMappings)) then Exit;
-  Code := JitMapNear(JitLen);
+  Code := nil;
+  Size := JitLen;
+  { not a shared stub's: the stubs are the thread's and outlive this engine, which unmaps its spare when it ends }
+  if not AShared and (JitSpareCode.Address <> nil) and (PtrUInt(JitLen) <= JitSpareCode.Size) then
+  begin
+    { write-only again: a page is never writable and executable at once }
+    Code := JitSpareCode.Address;
+    Size := JitSpareCode.Size;
+    JitSpareCode.Address := nil;
+    if Fpmprotect(Code, Size, PROT_WRITE) <> 0 then
+    begin
+      Fpmunmap(Code, Size);
+      Code := nil;
+      Size := JitLen;
+    end;
+  end;
+  if Code = nil then Code := JitMapNear(Size);
   if Code = nil then Exit;
   { each threadvar's distance from the end of the instruction that names it }
   for K := 0 to JitVarRefCount - 1 do
@@ -6145,13 +6165,13 @@ begin
   JitVarRefCount := 0;
   try
     Move(JitBuf[0], Code^, JitLen);
-    if not JitSeal(Code, JitLen) then
+    if not JitSeal(Code, Size) then
     begin
       JitNoPlace := True;
       Exit;
     end;
     Mapping.Address := Code;
-    Mapping.Size := JitLen;
+    Mapping.Size := Size;
     if AShared then
     begin
       JitStubMappings[JitStubMappingCount] := Mapping;
@@ -6174,7 +6194,7 @@ begin
     if JitSyncCore then Do_SysCall(syscall_nr_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE, 0, 0);
     Result := Code;
   finally
-    if Result = nil then Fpmunmap(Code, JitLen);
+    if Result = nil then Fpmunmap(Code, Size);
   end;
 end;
 
