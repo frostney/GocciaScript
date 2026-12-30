@@ -41,11 +41,8 @@ procedure SetFetchPolicy(const Caps: TGocciaCapabilities; MaxResponseBytes: Inte
 procedure DefineFetchNatives(N: TValue);
 { whether a request of this engine is in flight }
 function FetchPending: Boolean;
-{ whether one that started since Mark (FetchMark) is }
-function FetchPendingSince(Mark: Integer): Boolean;
-{ whether one that started since Since (FetchMark; 0: any) waits for something outside the engine, as all do but those a
-  fetch handler answers }
-function FetchWaitsOutside(Since: Integer = 0): Boolean;
+{ whether one of them waits for something outside the engine, as all do but those a fetch handler answers }
+function FetchWaitsOutside(Since: Integer = 0 { FetchMark: only those that started since }): Boolean;
 { whether a request is in flight that a fetch handler answers, or a signal of one that a run dropped is to be aborted }
 function FetchWaitsInside: Boolean;
 { whether a fetch task waits (WHATWG Fetch, queue a fetch task): the response of a request answered without the
@@ -63,6 +60,8 @@ procedure DiscardFetchTasksFrom(Mark: Int64);
 function FetchTaskPendingBefore(Mark: Int64): Boolean;
 { the id the next request gets: FetchCancelFrom(FetchMark) later cancels every request started since }
 function FetchMark: Integer;
+{ whether a request that started since Mark is in flight }
+function FetchPendingSince(Mark: Integer): Boolean;
 { the requests started since Mark stop being waited for, as their signals' aborts stop them (fetchCancel): a test
   that timed out leaves no request for the next one to wait on. False when the sink could not record their abandoned
   events (the run then ends) }
