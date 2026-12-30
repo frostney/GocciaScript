@@ -28,7 +28,7 @@ units = ["source"]
 
 # lwpt.toml has to be among the files: it names the engine's unit directories and its own dependencies.
 [dependencies]
-gocciascript = { source = "frostney/GocciaScript", version = "^0.23.0", include = ["lwpt.toml", "source/**", "scripts/hooks/prelude-snapshot.pas"], exclude = ["**/*.Test.pas"] }
+gocciascript = { source = "frostney/GocciaScript", version = "^0.24.0", include = ["lwpt.toml", "source/**", "scripts/hooks/prelude-snapshot.pas"], exclude = ["**/*.Test.pas"] }
 
 [compiler]
 default = "fpc"
