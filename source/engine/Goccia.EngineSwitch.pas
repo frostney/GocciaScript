@@ -127,8 +127,9 @@ var
   Stays: TArray<TThreadStateVar>;
   List: TArray<TThreadStateVar>;
   Found: TArray<TRange>;
+  Order: TArray<Integer>;
   V: TThreadStateVar;
-  I, J, N: Integer;
+  I, J, N, Gap: Integer;
   Base: PByte;
   Interrupt, FrameLimit: PLongInt;
   function PlaceOf(P: Pointer): PtrInt;
@@ -145,13 +146,13 @@ var
     Result := Copy(AVar.Name, 1, LastCharIndex('.', AVar.Name));
   end;
   function GoesOn(const ABefore, AVar: TThreadStateVar): Boolean;
-  var From: PtrInt; W: TThreadStateVar;
+  var From: PtrInt; K: Integer;
   begin
     From := ABefore.Offset + ABefore.Size;
     if AVar.Offset = From then Exit(True);
     if (AVar.Offset - From >= SAVED_ALIGN) or (UnitOf(ABefore) <> UnitOf(AVar)) then Exit(False);
-    for W in Stays do
-      if (W.Offset < AVar.Offset) and (W.Offset + W.Size > From) then Exit(False);
+    for K := 0 to High(Stays) do
+      if (Stays[K].Offset < AVar.Offset) and (Stays[K].Offset + Stays[K].Size > From) then Exit(False);
     Result := True;
   end;
 begin
@@ -164,24 +165,32 @@ begin
     N := Length(List);
     SetLength(List, N + ThreadStateCount);
     for I := 0 to ThreadStateCount - 1 do List[N + I] := ThreadStateAt(I);
-    { by insertion: some hundred, once }
-    for I := 1 to High(List) do
+    { Order: the places in List by offset (Shell's sort). List itself stays as it is: a move of a record counts a
+      reference to its name, and there are over eight hundred }
+    SetLength(Order, Length(List));
+    for I := 0 to High(Order) do Order[I] := I;
+    Gap := Length(Order) div 2;
+    while Gap > 0 do
     begin
-      V := List[I];
-      J := I - 1;
-      while (J >= 0) and (List[J].Offset > V.Offset) do
+      for I := Gap to High(Order) do
       begin
-        List[J + 1] := List[J];
-        Dec(J);
+        N := Order[I];
+        J := I;
+        while (J >= Gap) and (List[Order[J - Gap]].Offset > List[N].Offset) do
+        begin
+          Order[J] := Order[J - Gap];
+          Dec(J, Gap);
+        end;
+        Order[J] := N;
       end;
-      List[J + 1] := V;
+      Gap := Gap div 2;
     end;
     SetLength(Found, Length(List));
     N := 0;
-    for I := 0 to High(List) do
+    for I := 0 to High(Order) do
     begin
-      V := List[I];
-      if (I > 0) and GoesOn(List[I - 1], V) then
+      V := List[Order[I]];
+      if (I > 0) and GoesOn(List[Order[I - 1]], V) then
         Found[N - 1].Size := V.Offset + V.Size - Found[N - 1].Offset
       else
       begin
