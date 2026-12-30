@@ -114,7 +114,7 @@ begin
     TestRangesAreSortedAndMerged);
   Test('a set operation on strings counts its steps, and few',
     TestStringSetOperationsCountTheirSteps);
-  Test('a long chain of string subtractions holds one operand at a time',
+  Test('a long chain of string subtractions takes no more memory than a short one',
     TestLongStringSubtractionTakesNoMoreMemory);
   Test('the workspace limit includes copied lookbehind terms',
     TestWorkspaceLimitCountsBackwardTerms);

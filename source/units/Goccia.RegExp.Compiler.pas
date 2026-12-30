@@ -2247,10 +2247,11 @@ begin
     // and those outside each further operand of an intersection or in one of a
     // subtraction. Taken together at the end, so a long chain of operators
     // does not go over the first operand once for each. The strings that a
-    // subtraction takes away are collected with them, but only up to the
-    // number of strings that are left, so they take no more memory than the
-    // operands do. An intersection leaves no more strings than its last operand
-    // has, so it takes each at once.
+    // subtraction takes away are collected with them until they are more, and
+    // longer in all, than the strings that are left. Going over those then
+    // costs no more than reading the collected ones did, and a long chain does
+    // not hold all it takes away. An intersection leaves no more than its last
+    // operand has, so it takes each at once.
     InitClassContents(Outside);
     try
       while (Peek = SetOperator) and (PeekAt(1) = SetOperator) do
@@ -2275,7 +2276,8 @@ begin
           else
           begin
             MergeClassContents(Outside, Operand);
-            if Outside.StringCount > AContents.StringCount then
+            if (Outside.StringCount > AContents.StringCount) and
+               (Outside.CodePointBytes >= AContents.CodePointBytes) then
             begin
               FilterClassStrings(AContents, Outside, False);
               FreeClassStrings(Outside);
