@@ -680,6 +680,15 @@ function RemoveHostTreeBeneath(const ARoot, ARelativePath: string;
   POSIX modes, or the file cannot be examined. }
 function TryHostFileMode(const APath: string; out AMode: Cardinal): Boolean;
 
+{ When the regular file APath was last modified, in UTC and as precisely as
+  the file system keeps it, to the microsecond a TDateTime holds.
+  SysUtils.FileAge answers whole seconds, on Windows every other one; the
+  Lakon lane has only that, in local time. False where APath names no regular
+  file: a pipe's time changes as it is written, not when its content is
+  another. }
+function TryHostFileModifiedTime(const APath: string;
+  out AModified: TDateTime): Boolean;
+
 { The system's temporary directory (SysUtils.GetTempDir(False)) as text:
   TMPDIR's bytes read as UTF-8 whatever the locale, as every file name is
   (ADR 0340), a byte that is not UTF-8 as U+FFFD. }
@@ -724,7 +733,7 @@ implementation
 
 uses
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}InitC,{$ENDIF}
-  {$IFDEF WASI}Goccia.WASIPreopens,{$ENDIF}
+  {$IFDEF WASI}wasiapi, wasiutil, Goccia.WASIPreopens,{$ENDIF}
   Goccia.OSErrors,
   Goccia.ProcessEncoding,
   Goccia.TextEncoding;
@@ -4043,6 +4052,83 @@ begin
   Result := False;
 end;
 {$IFEND}
+
+const
+  NANOSECONDS_PER_SECOND = 1000000000;
+
+{ One rounding per step, so a later time never gives an earlier TDateTime. }
+function UnixTimeToUTCDateTime(const ASeconds,
+  ANanoseconds: Int64): TDateTime;
+var
+  Seconds: Double;
+begin
+  Seconds := ASeconds;
+  Seconds := Seconds + ANanoseconds / NANOSECONDS_PER_SECOND;
+  Result := UnixDateDelta + Seconds / SecsPerDay;
+end;
+
+function TryHostFileModifiedTime(const APath: string;
+  out AModified: TDateTime): Boolean;
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+var
+  Info: Stat;
+  PathBytes: TBytes;
+  ErrorOffset: Integer;
+begin
+  AModified := 0;
+  Result := TryEncodeUTF8NullTerminated(APath, PathBytes, ErrorOffset) and
+    (fpStat(PAnsiChar(@PathBytes[0]), Info) = 0) and
+    fpS_ISREG(Info.st_mode);
+  if Result then
+    AModified := UnixTimeToUTCDateTime(Int64(Info.st_mtime),
+      Info.{$IFDEF LINUX}st_mtime_nsec{$ELSE}st_mtimensec{$ENDIF});
+end;
+{$ELSEIF DEFINED(MSWINDOWS)}
+const
+  { a FILETIME counts 100 ns from 1601-01-01 }
+  TICKS_PER_SECOND = 10000000;
+  NANOSECONDS_PER_TICK = 100;
+  UNIX_EPOCH_TICKS = Int64(116444736000000000);
+var
+  Info: TWin32FileAttributeData;
+  Ticks: Int64;
+begin
+  AModified := 0;
+  Result := not HostPathIsMalformed(APath) and
+    GetFileAttributesExW(PWideChar(UnicodeString(APath)),
+    GetFileExInfoStandard, @Info) and
+    ((Info.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY) = 0);
+  if not Result then
+    Exit;
+  Ticks := (Int64(Info.ftLastWriteTime.dwHighDateTime) shl 32 or
+    Info.ftLastWriteTime.dwLowDateTime) - UNIX_EPOCH_TICKS;
+  AModified := UnixTimeToUTCDateTime(Ticks div TICKS_PER_SECOND,
+    Ticks mod TICKS_PER_SECOND * NANOSECONDS_PER_TICK);
+end;
+{$ELSEIF DEFINED(WASI)}
+var
+  Info: __wasi_filestat_t;
+  Directory: LongInt;
+  RelativePath: RawByteString;
+begin
+  AModified := 0;
+  Result := not HostPathIsMalformed(APath) and
+    (ConvertToFdRelativePath(ToSingleByteFileSystemEncodedFileName(APath),
+    Directory, RelativePath) = 0) and
+    (__wasi_path_filestat_get(Directory, __WASI_LOOKUPFLAGS_SYMLINK_FOLLOW,
+    PAnsiChar(RelativePath), Length(RelativePath), @Info) =
+    __WASI_ERRNO_SUCCESS) and
+    (Info.filetype = __WASI_FILETYPE_REGULAR_FILE);
+  if Result then
+    AModified := UnixTimeToUTCDateTime(Info.mtim div NANOSECONDS_PER_SECOND,
+      Info.mtim mod NANOSECONDS_PER_SECOND);
+end;
+{$ELSE}
+begin
+  AModified := 0;
+  Result := not HostPathIsMalformed(APath) and FileAge(APath, AModified);
+end;
+{$ENDIF}
 
 function RemoveHostTreeBeneath(const ARoot, ARelativePath: string;
   out AError: string): Boolean;
