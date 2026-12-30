@@ -64,6 +64,10 @@ conditional whose consequent the arrow function is in. So `c ? (x): { [await / 2
   copies none. The undo of a split cannot do this by itself: it does not know the scan's cursor, and a read that starts at
   the cursor, as nearly all do, wants its tokens dropped. A list that such a read tried at a `<` is not read again by the
   scan of each group around it (`SharesArgumentStarts`).
+- **What a scan read stays where no other reading lexes it apart.** Only a `/` and the parts of a template lex in more
+  than one way. A look that finds no return type leaves its tokens when it read neither. A list that failed is known to
+  every later scan when neither came after its `<`, and a list in erased code that was read whole stays, with a `/` in it
+  too, for the next scan of the same tokens. [Why the scans end](#why-the-scans-end) says what bounds the rest.
 - **A default in a function type is stepped over in a type argument list that is erased.** The type grammar reads the
   list with the rest of the type. A list in code that runs still takes no default (ADR 0345).
 - **The name after `asserts` takes no type arguments,** in code that runs and in types: `1 as (x: any) => asserts x < 2`
@@ -71,6 +75,54 @@ conditional whose consequent the arrow function is in. So `c ? (x): { [await / 2
 
 Settling every such `:` when the scan meets it was the alternative. Most of them hold nothing that depends on the answer,
 and each would cost a read of the type and the body.
+
+## Why the scans end
+
+A nest is read once from each place where a scan can start over or go back, and where a read inside it does the same, the
+number of reads doubles with each level unless something is kept. These are the places. Every key starts with a source
+offset, so *n* tokens give at most a fixed number of times *n* entries.
+
+| Where the scan goes back | What is kept | Key | Read again |
+|---|---|---|---|
+| The `:` guessed about, for a look over the type, the body and the `:` after it | The answer, with the numbers of open conditionals it holds for (`TGocciaSplitRead`) | The `:`, whether it is erased, how `await` and `yield` read there, and how the branches read that the answer rests on | Once for each of the 8 readings. Other branches: 131,072 tokens and 8 for each code unit before the `:`, in all |
+| The brackets in such a `:`, asked again at each `/` and each list in them | That none of them is in a type (`HoldsNoType`, `HoldsNoErased`), and how the word at that place reads (`BracketPlace`) | The bracket, while it is open; `BracketPlace` for the depth of functions right in it | Once for each bracket |
+| A `<` that a list was tried at | What the list can belong to | The `<`, where no `/` or template came after it; else the `<` until a token after it is dropped | Once for erased and once for other code, then 131,072 tokens and 8 for each code unit before the `<`, in all. Past that a `<` that opened no list opens none |
+| A list in erased code that was read whole | Its end and its follower (`TGocciaReadArgumentList`) | The `<`, while the tokens up to its end are the same | When a read around it dropped its tokens |
+| The table of the conditionals in an expression in a type | Nothing: the scan goes over the same tokens next | | The brackets and the lists in it are stepped over |
+| `(`, `[` and `{`: arrow parameters, bodies of functions and classes, literals | Where the bracket closes, or that nothing closes it | The bracket, while its closer is there; one that nothing closes, by what it was read as | When a read around it dropped its closer |
+| The scan after a `=>` or a `:` | Where it ends, and how many `:` follow | The `=>` or `:`, whether it is erased, how `await` and `yield` read there | Never |
+| A template | The error that ended it (`FFailedTemplates`), the last one that a guess decided (`FGuessTemplate`), and the nesting limit (`FLimitTemplate`) | The template, the kind of function, the guesses around it, whether it is erased; for the last one that a guess decided also the scan that no other is around; for the limit the depth and, where another read lexed them, the tokens | When a read around it dropped it |
+
+So a token is read again only after a read dropped it, and two kinds of reads are in the last column. Those with a number
+there drop tokens at most once each time, and that number, not the depth, bounds them. The others are repeated only by
+such a read around them, and they step over the brackets and lists in them, so all of them together go over the nest once
+or twice for it. Each read of the first kind then costs at most the length of the source, and there are at most a fixed
+number of them for each token: time grows with the square of a nest's length at worst, not with a power of its depth.
+
+It does so where a `/` or a template in the middle keeps the tokens from staying. Seconds for 50, 100 and 200 levels, with
+the tree before the guesses beside it:
+
+| Each level, and the middle | This tree | Before |
+|---|---|---|
+| `` c ? (a) : ([`${ … }`]) ``, `a / 2` | 0.02, 0.07, 0.24 | 0.01, 0.06, 0.21 |
+| `c ? (a) : (new C<(p = …)>)`, `f<T> / 2` | 0.04, 0.14, 0.54 | 0.05, 0.16, 0.65 |
+| `f<(p = c ? (a) : …)>(1)`, `f<T> / 2` | 0.07, 0.25, 0.82 | 0.04, 0.15, 0.55 |
+| `c ? async (a) : x => f<{ [ … ]: 1 }> / 2` | 0.05, 0.19, 0.68 | 0.01, 0.03, 0.08 |
+| `c ? (a): { [ … ]: 1 } => 1 : 1` around `new C<(p = …)>`, `f<a / 2` | 0.05, 0.20, 0.75 | 0.00, 0.01, 0.01 |
+
+Without such a `/` they grow with the depth: `f<(p = c ? (a) : … 1 …) => T>(1)` and the same with `new`, `[f<a / 2, …]`,
+`[f<b>(1), …]` and `a < b ? (c) : ([…])`.
+
+The depth of a scan grows with the nest's as well. A look counts its levels on from the place that asks for it. If
+each look asked for the next one only at the `/`, at the bottom of a nest of templates, the depth would be the square
+of the nest's: 823 for 40 levels of `` `${c ? async (a) : x => … await / 2 …}` ``. Looks would then end at the nesting
+limit, and a look that ends there finds no return type, which refused valid programs from 45 to 80 levels on. So a
+look that is 8 levels into a nest settles every guess around a template before it goes into it
+(`SettleBeforeTemplate`): each look then starts one template further in than the one that asks for it. That asks
+nothing new where a `/` follows, and one look under the same keys where none does.
+
+Near the parser's nesting limit of 1,024 levels a list that is too deep to read counts as no list, also for a scan that
+starts further in, where it would not be too deep. Such a program is refused, as it is past the limit.
 
 ## Consequences
 
@@ -97,7 +149,9 @@ and each would cost a read of the type and the body.
   division before. TypeScript's parser divides there.
 - In a JavaScript file `f<T> /[)]/` is an error in a type, where the `/` after a list divides, and a comparison in code
   that runs.
-- Some refused programs take longer to be refused.
+- Some refused programs take longer to be refused. Past the nesting limit the scans from many levels each read up to it.
+  The time then levels off with the length, but higher than on the tree before: of 4,800 random nests of 400 levels the
+  slowest, 1,200 brackets deep, took 32 s where it was 6 s, and all of them together 1.4 times as long.
 - After a list in an erased expression both `/` of `[(a<b> /+/g)]` are divisions, so it is refused in further brackets
   too, as it is by TypeScript.
 - The answer is not asked for past the parser's nesting limit, which refuses the program itself.

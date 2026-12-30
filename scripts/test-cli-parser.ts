@@ -19310,6 +19310,49 @@ const work = (text) => Function(text);`,
     expectGrowsLinearly("templates around a division after await in the body of an arrow function after a call of 'async'", tmp,
       parseWork({ ...inDefault, open: "`${", inner: "await / 2", close: "}`", before: `${inDefault.before}a ? async(b) : c => ` },
         { fileName: "t.ts", module: false }), 50, { bound: 1.8, timeout: 180_000 });
+    // What the scans keep behind a ':' that they guess about serves every scan
+    // that goes back over it (#3956): what the brackets around a place say, the
+    // lists that read, those that fail, and the error that ends a template.
+    // Without it these grew too fast in one of the two file types or in both: most
+    // with the square of the depth, the defaults that hold `=> T`, the lists in
+    // arrow functions and the templates in defaults with its cube, and the two
+    // comparisons with a default and the defaults in a type doubled at each level.
+    // In the last one each guess was settled from the innermost template, so that
+    // the scans were as deep as the square of the nest and met the nesting limit
+    // again and again.
+    // Where the bound is 16, a '/' keeps each level's tokens from staying, on the
+    // tree before the guesses too: those grow with the square (measured 6 to 8).
+    // Past the nesting limit a nest is refused, and the scans before that have
+    // read all of it.
+    const behindGuesses = (fileName: string, shape: NestedText) => ({
+      ...growth(shape, false),
+      source: `import { parse } from "goccia:ast";
+const shape = ${JSON.stringify(shape)};
+const options = ${JSON.stringify({ typescript: fileName.endsWith(".ts"), fileName, expressions: true })};
+const prepare = (size) => shape.before + shape.open.repeat(size) + shape.inner + shape.close.repeat(size) + shape.after;
+const work = (text) => {
+  try { parse(text, options); } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+};`,
+    });
+    const inAsync = { before: "const h = async () => { r = ", after: "; };\n" };
+    const alone = { before: "r = ", after: ";\n" };
+    for (const fileName of ["t.js", "t.ts"])
+      for (const [label, size, bound, shape] of [
+        ["mapped keys in a conditional's other branch, past the nesting limit", 1500, 1.8, { ...alone, open: "c ? (a) : ([{ [k in b]: ", inner: "1", close: " }])" }],
+        ["comparisons before a conditional's other branch", 40, 1.8, { ...alone, open: "a < b ? (c) : ([", inner: "1", close: "])" }],
+        ["comparisons before a division in a conditional's other branch", 40, 1.8, { ...inAsync, open: "c ? async (a) : x => [f<a / 2, ", inner: "1", close: "]" }],
+        ["type arguments in a conditional's other branch", 25, 1.8, { ...alone, open: "([c ? (a) : [f<b>(1), ", inner: "1", close: "]])" }],
+        ["defaults in a call's type arguments in a conditional's other branch", 25, 1.8, { ...alone, open: "f<(p = c ? (a) : ", inner: "1", close: ") => T>(1)" }],
+        ["defaults in the type arguments of 'new' in a conditional's other branch", 25, 1.8, { ...alone, open: "new C<(p = c ? (a) : ", inner: "1", close: ") => T>()" }],
+        ["templates in a conditional's other branch, past the nesting limit", 140, 1.8, { ...alone, open: "c ? async (a) : x => `${", inner: "1", close: "}`" }],
+        ["comparisons with a default around a division", 25, 16, { ...alone, open: "f<(p = c ? (a) : ", inner: "f<T> / 2", close: ")>(1)" }],
+        ["comparisons of 'new' with a default around a division", 25, 16, { ...alone, open: "c ? (a) : (new C<(p = ", inner: "f<T> / 2", close: ")>)" }],
+        ["defaults with an async arrow function in a type", 25, 1.8, { before: "type X = { [", after: "]: 1 };\n", open: "f<(p = c ? async (a) : x => ", inner: "a / 2", close: ") => T>(1)" }],
+        ["lists in the bodies of async arrow functions", 25, 16, { ...alone, open: "c ? async (a) : x => f<{ [", inner: "1", close: "]: 1 }> / 2" }],
+        ["templates in defaults in a conditional's other branch, before a division", 25, 16, { before: "const h = async () => ", after: ";\n", open: "c ? (a) : (f<(p = `${", inner: "await / 2", close: "}`) => T>())" }],
+        ["async arrow functions in templates, past the nesting limit", 80, 16, { ...alone, open: "`${c ? async (a) : x => ", inner: "await / 2", close: "}`" }],
+      ] as [string, number, number, NestedText][])
+        expectGrowsLinearly(`nested ${label} (${fileName})`, tmp, behindGuesses(fileName, shape), size, { bound, timeout: 180_000 });
   } finally {
     clean(tmp);
   }
