@@ -266,12 +266,26 @@ begin
   end;
 end;
 
+var
+  { the templates of the Scripts that called scriptTemplate(), in order }
+  ScriptTemplates: array of PFuncTemplate;
+
+{ records the template of the code that calls it, and returns 1 when that code runs compiled, else 0 }
+function ScriptTemplateNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  SetLength(ScriptTemplates, Length(ScriptTemplates) + 1);
+  ScriptTemplates[High(ScriptTemplates)] := Frames[FrameTop - 1].Tpl;
+  Res := MkInt(Ord(Frames[FrameTop - 1].Tpl^.JitState = 1));
+  Result := True;
+end;
+
 { A Script a host runs (TGocciaEngine.Run: a REPL's input, say) runs its top level once too: its compiled code is
-  released when the run ends, and the next Script's code takes the mapping, instead of each run keeping one until the
-  engine ends (#3968) }
+  released when its run ends, and the next Script's code takes the mapping, instead of each run keeping one until the
+  engine ends (#3968). A Script whose imports wait runs from RunPending, and its code goes then }
 procedure CheckHostScriptCodeReleased;
 const
   Runs = 2000;
+  WaitingRuns = 50;
   Slack = 64 * 4096;   { stubs built on first use }
 var
   Engine: TGocciaEngine;
@@ -279,6 +293,7 @@ var
   Value: TValue;
   I: Integer;
   Before, After: QWord;
+  Error: UnicodeString;
 begin
   JitSetCompileThreshold(1);
   Engine := TGocciaEngine.Create;
@@ -296,9 +311,33 @@ begin
     end;
     After := CodeBytes;
     Check(GetV(GlobalObj, AtomOf('compiled'), Value), 'missing compiled');
-    Check(NumOf(Value) = Runs + 1, FloatToStr(NumOf(Value) - 1) + ' of ' + IntToStr(Runs) + ' host scripts ran compiled');
+    Check(NumOf(Value) = Runs + 1, FloatToStr(NumOf(Value) - 1) + ' of ' + IntToStr(Runs) +
+      ' host scripts ran compiled');
     Check(After < Before + Slack, IntToStr(Runs) + ' host scripts kept ' + IntToStr(Int64(After) - Int64(Before)) +
       ' more bytes of code mapped');
+    { a Script whose imports wait runs later, from RunPending (RunWaiting), and its code goes after that run. Each
+      imports a module of its own, which waits on a timer, so each Script waits; the modules keep their own code }
+    Engine.SourceKind := gskScript;
+    DefineNative(GlobalObj, 'scriptTemplate', ScriptTemplateNative, 0);
+    ScriptTemplates := nil;
+    for I := 1 to WaitingRuns do
+    begin
+      Check(Engine.DefineInlineVirtualModule('slow' + IntToStr(I) + '=await new Promise((r) => setTimeout(r, 1));' +
+        ' export const name' + IntToStr(I) + ' = 1;', '', Error), string(Error));
+      RunResult := Engine.Start('jit-host-waiting.js', 'import { name' + IntToStr(I) + ' } from "slow' + IntToStr(I) +
+        '"; compiled += scriptTemplate() * name' + IntToStr(I) + ';');
+      Check(RunResult.Ok and RunResult.Waiting, 'waiting script ' + IntToStr(I) + ' did not wait: ' +
+        RunResult.ErrorMessage);
+      while RunResult.Ok and RunResult.HasPending do RunResult := Engine.RunPending(-1);
+      Check(RunResult.Ok, 'waiting script ' + IntToStr(I) + ' failed: ' + RunResult.ErrorMessage);
+    end;
+    Check(Length(ScriptTemplates) = WaitingRuns, IntToStr(Length(ScriptTemplates)) + ' of ' + IntToStr(WaitingRuns) +
+      ' waiting scripts ran');
+    Check(GetV(GlobalObj, AtomOf('compiled'), Value), 'missing compiled');
+    Check(NumOf(Value) = Runs + 1 + WaitingRuns, FloatToStr(NumOf(Value) - Runs - 1) + ' of ' +
+      IntToStr(WaitingRuns) + ' waiting scripts ran compiled');
+    for I := 0 to High(ScriptTemplates) do
+      Check(ScriptTemplates[I]^.JitState = 2, 'waiting script ' + IntToStr(I + 1) + ' kept its compiled code');
   finally
     Engine.Free;
   end;

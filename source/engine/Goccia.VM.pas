@@ -15070,11 +15070,11 @@ begin
 end;
 {$ENDIF}
 
-{ Eval code runs once, so nothing enters its code after the run returns: without this, each eval kept a mapping until
-  the engine ended. The mapping stays sealed as the engine's spare, which the next eval's code takes (JitPublish)
-  without a new mapping; the larger of two spares is kept. Code with an optimized region installed (a direct eval in
-  a function is an arrow, which the optimizing tier may take) keeps its mappings until the engine ends: they are more
-  than the baseline's }
+{ Eval code and a Script a host runs run once, so nothing enters their code after the run returns: without this, each
+  eval or Script kept a mapping until the engine ended. The mapping stays sealed as the engine's spare, which the next
+  code takes (JitPublish) without a new mapping; the larger of two spares is kept. Code with an optimized region
+  installed (a direct eval in a function is an arrow, which the optimizing tier may take) keeps its mappings until the
+  engine ends: they are more than the baseline's }
 procedure ReleaseScriptCode(T: PFuncTemplate);
 {$IFDEF GOCCIA_JIT}
 var I, Last: Integer; Code, Start: PtrUInt; Mapping: TJitCodeMapping;
