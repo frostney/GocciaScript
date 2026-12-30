@@ -17,8 +17,9 @@ public static class Goccia
     public const int Ok = 0;
     public const int Thrown = 16;
     public const int SourceAutomatic = 0;
-    public const int PendingNone = 0;
-    public const int PromisePending = 0;
+    public const int PendingWork = 1;
+    public const int PromiseFulfilled = 1;
+    public const int PromiseRejected = 2;
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     public delegate void CleanUp(nint data);

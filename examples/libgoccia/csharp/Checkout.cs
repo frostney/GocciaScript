@@ -1,7 +1,7 @@
 // A small till in C# whose rules are a script: it gives the script a function, calls the script's functions, reads what
 // they return and throw, and waits for a timer and a promise.
 //
-// With the package of libgoccia unpacked in $GOCCIA_DIR, an absolute path: dotnet run
+// On Linux, with the package of libgoccia unpacked in $GOCCIA_DIR, an absolute path: dotnet run
 //
 // Who owns what:
 // - Script owns the engine, and Dispose frees it. Use it on the thread that made it only, so not across an await.
@@ -123,27 +123,26 @@ public sealed class Script : IDisposable
         return text;
     }
 
-    /// <summary>Runs what is left to do until the promise is settled, and gives its value.</summary>
+    /// <summary>Runs what is left to do until the promise is settled, and gives its value. It throws what it was
+    /// rejected with.</summary>
     public Held Settled(Held promise)
     {
         while (true)
         {
             Check(goccia_promise_result(engine, promise.Value, out var state, out var value, out var error), error);
             GC.KeepAlive(promise);
-            if (state != PromisePending) return new Held(value);
-            RunPending();
+            var result = new Held(value);
+            if (state == PromiseFulfilled) return result;
+            using (result)
+                if (state == PromiseRejected) throw new ScriptException(Thrown, "", Text(result), "", 0);
+            if (!RunNext()) throw new ScriptException(Thrown, "", "nothing is left that could settle the promise", "", 0);
         }
     }
 
     /// <summary>Runs everything that is left to do.</summary>
     public void Finish()
     {
-        while (true)
-        {
-            Check(goccia_pending_state(engine, out var state, out _, out var error), error);
-            if (state == PendingNone) return;
-            RunPending();
-        }
+        while (RunNext()) { }
     }
 
     /// <summary>A value as text.</summary>
@@ -155,8 +154,15 @@ public sealed class Script : IDisposable
         return copy;
     }
 
-    /// <summary>Waits for the next timer or promise, and runs its callbacks.</summary>
-    private void RunPending() => Check(goccia_run_pending(engine, -1, out var error), error);
+    /// <summary>Waits for the next timer or promise, and runs its callbacks. It gives false when there is none to wait
+    /// for.</summary>
+    private bool RunNext()
+    {
+        Check(goccia_pending_state(engine, out var state, out _, out var error), error);
+        if (state != PendingWork) return false;
+        Check(goccia_run_pending(engine, -1, out error), error);
+        return true;
+    }
 
     private Held Global()
     {

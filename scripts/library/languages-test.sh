@@ -36,6 +36,9 @@ rust() {
 }
 
 nim() {
+  # Nim switches the C compiler's warnings off, after any option on its command line, and a wrong pointer is only a
+  # warning before GCC 14
+  echo 'gcc.options.always = "-fmax-errors=3 -Werror=incompatible-pointer-types -Wno-discarded-qualifiers"' > nim.cfg
   command nim c --hints:off --nimcache:nim-cache/checkout --out:nim-checkout examples/libgoccia/nim/checkout.nim
   printed ./nim-checkout
   command nim c --hints:off --nimcache:nim-cache/memory --out:nim-memory scripts/library/languages/memory.nim

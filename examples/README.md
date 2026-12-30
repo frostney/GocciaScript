@@ -56,13 +56,13 @@ bun run scripts/test-examples.ts static-site-generator
 
 ## `libgoccia`
 
-The same small program four times: it runs a script through [the shared library](../docs/installation.md#the-shared-library), gives it a function, calls the script's functions, handles an error, and waits for a timer and a promise. The first lines of each say how to build it and who owns what.
+The same small program four times: it runs a script through [the shared library](../docs/installation.md#the-shared-library), gives it a function, calls the script's functions, handles an error, and waits for a timer and a promise. The first lines of each say how to build it and who owns what. The C program is for every system, and the others are written for Linux.
 
 | Folder | Its declarations of the library |
 |--------|---------------------------------|
 | `c` | The library's own header |
 | `rust` | `src/goccia.rs`, written by hand |
-| `nim` | `goccia.nim`, which the C compiler checks against the header |
+| `nim` | `goccia.nim`, written by hand, with the constants from the header |
 | `csharp` | `Goccia.cs`, written by hand |
 
 These have no `example.json`. A visitor cannot run them with GocciaScript's programs alone: they need the library's package and their own language's compiler. `scripts/library/package-test.sh` runs the C program on each system that the library is released for, and `scripts/library/languages-test.sh` the others on Linux x64 ([Shared Library](../docs/build-system.md#shared-library)).

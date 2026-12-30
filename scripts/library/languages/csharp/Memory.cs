@@ -68,6 +68,20 @@ public static class Memory
             if (script.Text(same) != "1,2" || script.Text(later) != "1,2") throw new InvalidOperationException();
         try { script.Run("error.js", "throw {}").Dispose(); }
         catch (ScriptException) { }
+        foreach (var (source, message) in new[]
+        {
+            ("Promise.reject(new Error('no'))", "Error: no"),
+            ("new Promise(() => {})", "nothing is left that could settle the promise"),
+        })
+        {
+            using var promise = script.Run("promise.js", source);
+            var said = "nothing";
+            try { script.Settled(promise).Dispose(); }
+            catch (ScriptException failure) { said = failure.Message; }
+            if (said != message) throw new InvalidOperationException($"{source} gave {said}");
+        }
+        script.Run("stuck.js", "await new Promise(() => {}); export {}").Dispose();
+        script.Finish();
         if (Held() != before) throw new InvalidOperationException("values are still held");
         // what is not disposed of is let go of by .NET's collector
         LeaveOne(script);

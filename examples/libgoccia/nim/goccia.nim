@@ -1,4 +1,5 @@
-## What the program uses of goccia.h. Nim compiles to C, so the C compiler checks these against the header.
+## What the program uses of goccia.h. Nim compiles to C and includes the header, so the constants are the header's, and
+## a wrong number of parameters does not compile. GCC before 14 lets a wrong pointer pass: Nim turns its warnings off.
 
 import std/os
 
@@ -27,8 +28,9 @@ let
   GOCCIA_OK* {.importc, header: "goccia.h", nodecl.}: Status
   GOCCIA_THROWN* {.importc, header: "goccia.h", nodecl.}: Status
   GOCCIA_SOURCE_AUTOMATIC* {.importc, header: "goccia.h", nodecl.}: int32
-  GOCCIA_PENDING_NONE* {.importc, header: "goccia.h", nodecl.}: int32
-  GOCCIA_PROMISE_PENDING* {.importc, header: "goccia.h", nodecl.}: int32
+  GOCCIA_PENDING_WORK* {.importc, header: "goccia.h", nodecl.}: int32
+  GOCCIA_PROMISE_FULFILLED* {.importc, header: "goccia.h", nodecl.}: int32
+  GOCCIA_PROMISE_REJECTED* {.importc, header: "goccia.h", nodecl.}: int32
 
 {.push importc, header: "goccia.h", cdecl, raises: [], gcsafe.}
 proc goccia_interface_version*(): uint32

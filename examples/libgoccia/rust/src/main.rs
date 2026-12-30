@@ -1,7 +1,7 @@
 //! A small till in Rust whose rules are a script: it gives the script a function, calls the script's functions, reads
 //! what they return and throw, and waits for a timer and a promise.
 //!
-//! With the package of libgoccia unpacked in $GOCCIA_DIR, an absolute path: cargo run
+//! On Linux, with the package of libgoccia unpacked in $GOCCIA_DIR, an absolute path: cargo run
 //!
 //! Who owns what:
 //! - `Script` owns the engine and frees it when it is dropped, on the thread that made it: it cannot be sent to another.
@@ -216,35 +216,39 @@ impl Script {
         to_text(self.engine, value.0)
     }
 
-    /// Waits for the next timer or promise, and runs its callbacks.
-    fn run_pending(&self) -> Result<(), Failure> {
-        check(|error| unsafe { goccia_run_pending(self.engine, -1, error) })
+    /// Waits for the next timer or promise, and runs its callbacks. It gives false when there is none to wait for.
+    fn run_next(&self) -> Result<bool, Failure> {
+        let mut state = PENDING_WORK;
+        check(|error| unsafe { goccia_pending_state(self.engine, &mut state, ptr::null_mut(), error) })?;
+        if state != PENDING_WORK {
+            return Ok(false);
+        }
+        check(|error| unsafe { goccia_run_pending(self.engine, -1, error) })?;
+        Ok(true)
     }
 
-    /// Runs what is left to do until the promise is settled, and gives its value.
+    /// Runs what is left to do until the promise is settled, and gives its value, or what it was rejected with as a
+    /// failure.
     pub fn settled(&self, promise: &Held) -> Result<Held, Failure> {
         loop {
             let mut state = PROMISE_PENDING;
             let value = self.held(|result, error| unsafe {
                 goccia_promise_result(self.engine, promise.0, &mut state, result, error)
             })?;
-            if state != PROMISE_PENDING {
-                return Ok(value);
-            }
-            self.run_pending()?;
+            let message = match state {
+                PROMISE_FULFILLED => return Ok(value),
+                PROMISE_REJECTED => self.text(&value)?,
+                _ if self.run_next()? => continue,
+                _ => "nothing is left that could settle the promise".to_owned(),
+            };
+            return Err(Failure { status: THROWN, name: String::new(), message, file: String::new(), line: 0 });
         }
     }
 
     /// Runs everything that is left to do.
     pub fn finish(&self) -> Result<(), Failure> {
-        loop {
-            let mut state = PENDING_NONE;
-            check(|error| unsafe { goccia_pending_state(self.engine, &mut state, ptr::null_mut(), error) })?;
-            if state == PENDING_NONE {
-                return Ok(());
-            }
-            self.run_pending()?;
-        }
+        while self.run_next()? {}
+        Ok(())
     }
 }
 

@@ -49,6 +49,15 @@ fn values_let_go_of() {
     assert_eq!(script.text(&script.call("same", &list).unwrap()).unwrap(), "1,2");
     assert_eq!(script.text(&script.settled(&script.call("later", &list).unwrap()).unwrap()).unwrap(), "1,2");
     assert!(script.run("error.js", "throw {}").is_err());
+    for (promise, message) in [
+        ("Promise.reject(new Error('no'))", "Error: no"),
+        ("new Promise(() => {})", "nothing is left that could settle the promise"),
+    ] {
+        let failure = script.settled(&script.run("promise.js", promise).unwrap()).err().unwrap();
+        assert_eq!(failure.message, message);
+    }
+    script.run("stuck.js", "await new Promise(() => {}); export {}").unwrap();
+    script.finish().unwrap();
     drop(list);
     assert_eq!(held(), before, "values are still held");
 }

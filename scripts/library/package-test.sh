@@ -49,7 +49,11 @@ checkout() {
 }
 
 checkout "$directory/include" "$work/checkout" > "$work/checkout.txt"
-diff scripts/library/languages/expected.txt "$work/checkout.txt"
+if [[ "$(< "$work/checkout.txt")" != "$(< scripts/library/languages/expected.txt)" ]]; then
+  printf 'package-test.sh: the program has to print scripts/library/languages/expected.txt, and printed\n%s\n' \
+    "$(< "$work/checkout.txt")" >&2
+  exit 1
+fi
 
 mkdir "$work/other-version"
 sed 's/^#define GOCCIA_INTERFACE_VERSION .*/#define GOCCIA_INTERFACE_VERSION 1000/' "$directory/include/goccia.h" \

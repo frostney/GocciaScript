@@ -47,11 +47,20 @@ def split(text):
     return [part for part in parts + [part.strip()] if part]
 
 
+class Once(dict):
+    """C# can declare a function twice, with other parameters, and then uses the one that fits a call."""
+
+    def add(self, name, what):
+        if name in self:
+            raise Problem(f"{name} is declared twice")
+        self[name] = what
+
+
 class Declarations:
     """What a file declares: name -> what it is, where a type is a tuple of pointers, "const" and a base."""
 
     def __init__(self):
-        self.functions, self.callbacks, self.structs, self.constants, self.names = {}, {}, {}, {}, {}
+        self.functions, self.callbacks, self.structs, self.constants, self.names = (Once() for _ in range(5))
 
 
 def take(text, pattern, found):
@@ -71,7 +80,7 @@ def read_header(path):
     declared = Declarations()
     text = re.sub(r"/\*.*?\*/", " ", open(path, encoding="utf-8").read(), flags=re.S).replace("\\\n", " ")
     for name, value in re.findall(r"^#define (GOCCIA_\w+) (\d+)\s*$", text, re.M):
-        declared.constants[name] = int(value)
+        declared.constants.add(name, int(value))
     text = re.sub(r"^\s*#.*$", "", text, flags=re.M)
 
     def type_of(words):
@@ -92,14 +101,14 @@ def read_header(path):
         for line in filter(None, (part.strip() for part in body.split(";"))):
             kind, _, names = line.partition(" ")
             fields += [NUMBERS["h"][kind]] * len(names.split(","))
-        declared.structs[name] = fields
+        declared.structs.add(name, fields)
 
     text = take(text, r"typedef struct \w+ \{(.*?)\} (\w+);", struct)
-    text = take(text, r"typedef (\w+_t) (\w+);", lambda kind, name: declared.names.update({name: NUMBERS["h"][kind]}))
+    text = take(text, r"typedef (\w+_t) (\w+);", lambda kind, name: declared.names.add(name, NUMBERS["h"][kind]))
     take(text, r"typedef ([\w \n]+?)\(GOCCIA_CALL \*(\w+)\)\((.*?)\);",
-         lambda result, name, given: declared.callbacks.update({name: (type_of(result), parameters(given))}))
+         lambda result, name, given: declared.callbacks.add(name, (type_of(result), parameters(given))))
     take(text, r"GOCCIA_API ([^;]*?)GOCCIA_CALL (\w+)\((.*?)\);",
-         lambda result, name, given: declared.functions.update({name: (type_of(result), parameters(given))}))
+         lambda result, name, given: declared.functions.add(name, (type_of(result), parameters(given))))
     if min(map(len, (declared.functions, declared.callbacks, declared.structs, declared.constants))) == 0:
         raise Problem(f"{path}: this is not the header of libgoccia")
     return declared
@@ -128,27 +137,27 @@ def read_rust(text, path):
 
     def struct(name, body):
         fields = [part.split(":")[1].strip() for part in split(body)]
-        declared.names[name] = "goccia_" + snake(name)
+        declared.names.add(name, "goccia_" + snake(name))
         if fields != ["[u8; 0]"]:
-            declared.structs["goccia_" + snake(name)] = [type_of(field) for field in fields]
+            declared.structs.add("goccia_" + snake(name), [type_of(field) for field in fields])
 
     def callback(name, given, result):
-        declared.callbacks["goccia_" + snake(name)] = (type_of(result or "()"), parameters(given))
-        declared.names[name] = "goccia_" + snake(name)
+        declared.callbacks.add("goccia_" + snake(name), (type_of(result or "()"), parameters(given)))
+        declared.names.add(name, "goccia_" + snake(name))
 
     def functions(body):
         nothing_left(take(body, r"pub fn (\w+)\((.*?)\)(?: -> ([^;]+))?;",
                           lambda name, given, result:
-                          declared.functions.update({name: (type_of(result or "()"), parameters(given))})), path)
+                          declared.functions.add(name, (type_of(result or "()"), parameters(given)))), path)
 
     text = take(text, r"^use [^;]+;", lambda: None)
     text = take(text, r"^#\[derive\([\w, ]+\)\]$", lambda: None)
-    text = take(text, r"^pub type (\w+) = (\w+);", lambda name, kind: declared.names.update({name: type_of(kind)}))
+    text = take(text, r"^pub type (\w+) = (\w+);", lambda name, kind: declared.names.add(name, type_of(kind)))
     text = take(text, r"#\[repr\(C\)\]\s*pub struct (\w+) \{(.*?)\}", struct)
     def constant(name, kind, value):
         if type_of(kind) not in ("i32", "u32"):
             raise Problem(f"{path}: GOCCIA_{name} is no 32-bit number")
-        declared.constants["GOCCIA_" + name] = int(value)
+        declared.constants.add("GOCCIA_" + name, int(value))
 
     text = take(text, r"^pub const (\w+): (\w+) = (\d+);", constant)
     text = take(text, r"^pub type (\w+) =\s+extern \"C\" fn\((.*?)\)(?: -> (\w+))?;", callback)
@@ -190,23 +199,23 @@ def read_csharp(text, path):
 
     def struct(name, body):
         kind, names = re.fullmatch(r"\s*private (\w+) ([\w, ]+);\s*", body).groups()
-        declared.structs["goccia_" + snake(name)] = [type_of(kind)] * len(names.split(","))
-        declared.names[name] = "goccia_" + snake(name)
+        declared.structs.add("goccia_" + snake(name), [type_of(kind)] * len(names.split(",")))
+        declared.names.add(name, "goccia_" + snake(name))
 
     def callback(result, name, given):
-        declared.callbacks["goccia_" + snake(name)] = (type_of(result), callback_parameters(given))
-        declared.names[name] = "goccia_" + snake(name)
+        declared.callbacks.add("goccia_" + snake(name), (type_of(result), callback_parameters(given)))
+        declared.names.add(name, "goccia_" + snake(name))
 
     text = take(text, r"^(?:using|namespace) [\w.]+;", lambda: None)
     text = take(text, r"\[StructLayout\(LayoutKind\.Sequential\)\]\s*public struct (\w+)\s*\{(.*?)\}", struct)
     text = take(text, r"public const u?int (\w+) = (\d+);",
-                lambda name, value: declared.constants.update({"GOCCIA_" + snake(name).upper(): int(value)}))
+                lambda name, value: declared.constants.add("GOCCIA_" + snake(name).upper(), int(value)))
     text = take(text, r"private const string Library = \"goccia\";", lambda: None)
     text = take(text, r"\[UnmanagedFunctionPointer\(CallingConvention\.Cdecl\)\]\s*public delegate (\w+) (\w+)\((.*?)\);",
                 callback)
     text = take(text, r"\[DllImport\(Library, CallingConvention = CallingConvention\.Cdecl\)\]\s*"
                 r"public static extern (\w+) (\w+)\((.*?)\);",
-                lambda result, name, given: declared.functions.update({name: (type_of(result), parameters(given))}))
+                lambda result, name, given: declared.functions.add(name, (type_of(result), parameters(given))))
     text = take(text, r"public static class Goccia\s*\{\s*\}", lambda: None)
     nothing_left(text, path)
     return declared
@@ -296,6 +305,11 @@ BREAKS = {
          "error);\n\n    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]\n    public static extern int "
          "goccia_pending_state", "goccia_run"),
         ("an argument that is written to", "in Value reason", "out Value reason", "goccia_rejection"),
+        ("a function declared twice", "    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]\n    public "
+         "static extern void goccia_free(nint memory);\n", "    [DllImport(Library, CallingConvention = "
+         "CallingConvention.Cdecl)]\n    public static extern void goccia_free(int memory);\n    [DllImport(Library, "
+         "CallingConvention = CallingConvention.Cdecl)]\n    public static extern void goccia_free(nint memory);\n",
+         "goccia_free is declared twice"),
         ("a line it cannot read", "public const int Ok = 0;", "public const int Ok = 0;\npublic static byte x;",
          "cannot read this"),
     ],

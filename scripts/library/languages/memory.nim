@@ -28,6 +28,15 @@ proc useValues(script: Script) =
   doAssert script.text(script.call("same", list)) == "1,2"
   doAssert script.text(script.settled(script.call("later", list))) == "1,2"
   doAssertRaises(ScriptError): discard script.run("error.js", "throw {}")
+  for (promise, message) in {"Promise.reject(new Error('no'))": "Error: no",
+                             "new Promise(() => {})": "nothing is left that could settle the promise"}:
+    try:
+      discard script.settled(script.run("promise.js", promise))
+      doAssert false, promise
+    except ScriptError as failure:
+      doAssert failure.msg == message, failure.msg
+  discard script.run("stuck.js", "await new Promise(() => {}); export {}")
+  script.finish()
 
 proc held(script: Script): float = script.number(script.run("held.js", "held()"))
 

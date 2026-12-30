@@ -9,8 +9,10 @@ pub const OK: Status = 0;
 pub const THROWN: Status = 16;
 
 pub const SOURCE_AUTOMATIC: i32 = 0;
-pub const PENDING_NONE: i32 = 0;
+pub const PENDING_WORK: i32 = 1;
 pub const PROMISE_PENDING: i32 = 0;
+pub const PROMISE_FULFILLED: i32 = 1;
+pub const PROMISE_REJECTED: i32 = 2;
 
 pub type Engine = u64;
 

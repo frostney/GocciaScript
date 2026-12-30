@@ -1,7 +1,7 @@
 ## A small till in Nim whose rules are a script: it gives the script a function, calls the script's functions, reads
 ## what they return and throw, and waits for a timer and a promise.
 ##
-## With the package of libgoccia unpacked in $GOCCIA_DIR, an absolute path: nim c -r checkout.nim
+## On Linux, with the package of libgoccia unpacked in $GOCCIA_DIR, an absolute path: nim c -r checkout.nim
 ##
 ## Who owns what:
 ## - `Script` owns the engine and frees it when it goes out of scope. Use it on the thread that made it only.
@@ -138,25 +138,29 @@ proc number*(script: Script, value: Held): float =
 
 proc text*(script: Script, value: Held): string = script.engine.text(value.value)
 
-proc runPending(script: Script) =
-  ## Waits for the next timer or promise, and runs its callbacks.
-  check goccia_run_pending(script.engine, -1, addr error)
+proc runNext(script: Script): bool =
+  ## Waits for the next timer or promise, and runs its callbacks. It gives false when there is none to wait for.
+  var state: int32
+  check goccia_pending_state(script.engine, addr state, nil, addr error)
+  if state == GOCCIA_PENDING_WORK:
+    check goccia_run_pending(script.engine, -1, addr error)
+    result = true
 
 proc settled*(script: Script, promise: Held): Held =
-  ## Runs what is left to do until the promise is settled, and gives its value.
+  ## Runs what is left to do until the promise is settled, and gives its value. It raises what it was rejected with.
   while true:
     var state: int32
     check goccia_promise_result(script.engine, promise.value, addr state, addr result.value, addr error)
-    if state != GOCCIA_PROMISE_PENDING: return
-    script.runPending()
+    if state == GOCCIA_PROMISE_FULFILLED:
+      return
+    elif state == GOCCIA_PROMISE_REJECTED:
+      raise (ref ScriptError)(status: GOCCIA_THROWN, msg: script.text(result))
+    elif not script.runNext():
+      raise (ref ScriptError)(status: GOCCIA_THROWN, msg: "nothing is left that could settle the promise")
 
 proc finish*(script: Script) =
   ## Runs everything that is left to do.
-  while true:
-    var state: int32
-    check goccia_pending_state(script.engine, addr state, nil, addr error)
-    if state == GOCCIA_PENDING_NONE: return
-    script.runPending()
+  while script.runNext(): discard
 
 proc checkout*(print: proc (line: string) {.gcsafe.}) =
   ## What the till does, on an engine of its own.

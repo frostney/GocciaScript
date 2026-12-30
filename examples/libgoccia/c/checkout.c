@@ -86,14 +86,23 @@ static goccia_status GOCCIA_CALL rejected(goccia_engine engine, void *data, cons
   return GOCCIA_OK;
 }
 
+/* waits for the next timer or promise, and runs its callbacks. It gives 0 when there is none to wait for */
+static int run_next(goccia_engine engine) {
+  goccia_error *error;
+  goccia_pending left;
+  check(goccia_pending_state(engine, &left, NULL, &error), &error);
+  if (left != GOCCIA_PENDING_WORK) return 0;
+  check(goccia_run_pending(engine, -1, &error), &error);
+  return 1;
+}
+
 int main(void) {
   goccia_engine engine;
   goccia_error *error;
   goccia_scope scope;
   goccia_status status;
   goccia_value none = {0, 0}, value, global, total, checkout, basket, unknown, promise;
-  goccia_promise_state state = GOCCIA_PROMISE_PENDING;
-  goccia_pending left = GOCCIA_PENDING_WORK;
+  goccia_promise_state state;
   double number;
   char *text;
 
@@ -138,19 +147,17 @@ int main(void) {
 
   /* an async function returns a promise: run what is left to do until it is settled */
   check(goccia_call(engine, checkout, none, &basket, 1, &promise, &error), &error);
-  while (state == GOCCIA_PROMISE_PENDING) {
-    check(goccia_run_pending(engine, -1, &error), &error);
+  do {
     check(goccia_promise_result(engine, promise, &state, &value, &error), &error);
-  }
+  } while (state == GOCCIA_PROMISE_PENDING && run_next(engine));
+  if (state != GOCCIA_PROMISE_FULFILLED) return 1;
   check(goccia_to_text(engine, value, &text, NULL, &error), &error);
   printf("%s\n", text);
   goccia_free(text);
 
   /* nobody waits for this one, so its error goes to `rejected` */
   check(goccia_call(engine, checkout, none, &unknown, 1, NULL, &error), &error);
-  while (left != GOCCIA_PENDING_NONE) {
-    check(goccia_run_pending(engine, -1, &error), &error);
-    check(goccia_pending_state(engine, &left, NULL, &error), &error);
+  while (run_next(engine)) {
   }
 
   check(goccia_scope_close(engine, scope, none, &error), &error);
