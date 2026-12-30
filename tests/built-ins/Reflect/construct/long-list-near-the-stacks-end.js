@@ -30,13 +30,16 @@ const down = (depth, limit, last) => {
       v53 + v54 + v55 + v56 + v57 + v58 + v59;
 };
 
+let entered = 0;
 class Base {
   constructor(...values) {
+    entered++;
     this.count = values.length;
   }
 }
 class Derived extends Base {
   constructor(...values) {
+    entered++;
     super(...values);
   }
 }
@@ -64,10 +67,11 @@ describe("a constructor given a long list where the stack has no room for it lef
     ["new of a bound derived class", () => new Bound(...list)],
     ["new of a proxied derived class", () => new Proxied(...list)],
     ["super", () => new CallsSuper()],
-  ])("%s throws a RangeError", (_, construct) => {
+  ])("%s throws a RangeError and does not enter the constructor", (_, construct) => {
     expect(construct().count).toBe(1000000);
     let error;
     down(0, deepest - 100, () => {
+      entered = 0;
       try {
         construct();
       } catch (caught) {
@@ -77,5 +81,6 @@ describe("a constructor given a long list where the stack has no room for it lef
     });
     expect(error).toBeInstanceOf(RangeError);
     expect(error.message).toBe("Maximum call stack size exceeded");
+    expect(entered).toBe(0);
   });
 });
