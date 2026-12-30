@@ -1057,7 +1057,7 @@ begin
         ;
     end;
     Expect<string>(Transport.URL)
-      .ToBe('a private repository');
+      .ToBe('https://' + GITHUB_RAW_HOST + '/o/r/x.ts');
     Message := '';
     try
       Transport.Get('https://a'#10'b%00/'#9, GITHUB_RAW_HOST,
