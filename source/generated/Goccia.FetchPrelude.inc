@@ -936,7 +936,8 @@ const
     '    function dataURLOf(url) {'#10 +
     '      if (!hasDataScheme(url)) return null;'#10 +
     '      let parsed;'#10 +
-    '      try { parsed = new URLCtor(url); } catch { return null; }'#10 +
+    '      // only a URL that does not parse is none: the memory limit''s RangeError goes on to the caller'#10 +
+    '      try { parsed = new URLCtor(url); } catch (e) { if (isTypeError(e)) return null; throw e; }'#10 +
     '      if (urlProtocol(parsed) !== ''data:'') return null;'#10 +
     '      const href = urlHref(parsed);'#10 +
     '      let end = 0;'#10 +
@@ -1121,9 +1122,9 @@ const
     '        // Request), then init a RequestInit. The steps below are new Request(input, init)''s on what they give'#10 +
     '        url = toUSVString(input);'#10 +
     '        const o = requestInit(init, "execute ''fetch''");'#10 +
-    '        converted = true;'#10 +
     '        // a data: URL is answered here, without the network, so the net capability does not judge it'#10 +
     '        dataURL = dataURLOf(url);'#10 +
+    '        converted = true;'#10 +
     '        // new Request(input, init)''s checks on the members that change nothing else here, in its order: a non-null'#10 +
     '        // window, a referrer that does not parse (there is no base URL), the mode "navigate", and "only-if-cached"'#10 +
     '        // outside the mode "same-origin" (a string input''s mode is "cors" by default)'#10 +
