@@ -22,6 +22,8 @@
 // - a sandbox run (--sandbox) starts nested runs, on the module's one thread;
 // - a built-in that walks a nested value, started again from inside it, ends in
 //   a RangeError the script catches, not in a trap of the host's stack;
+// - import() loads a module again after every save, also within one second
+//   (lib/check-module-reload.js);
 // - with --icu-data, the directory of ICU's data from scripts/build-wasm-icu.sh:
 //   GocciaRunner formats with a locale's data when the host offers the file,
 //   formats as a module without ICU does when it offers none, and finds the
@@ -37,6 +39,7 @@ const os = require('os');
 const path = require('path');
 
 const { checkFetch } = require('./check-wasm-fetch');
+const { checkModuleReload } = require('./lib/check-module-reload');
 
 const RUN_WASI = path.join(__dirname, 'run-wasi.js');
 const WASI_MODULE = 'wasi_snapshot_preview1';
@@ -444,6 +447,16 @@ function checkSandbox(runner) {
   console.log(`${runner}: a sandbox run and its nested runs work on the module's one thread`);
 }
 
+async function checkReload(runner) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'goccia-wasm-check-'));
+  try {
+    await checkModuleReload([process.execPath, '--no-warnings', RUN_WASI, '--dir', dir, path.resolve(runner)], dir);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log(`${runner}: import() loads a module again after every save within one second`);
+}
+
 async function main() {
   const { icuData, runner, testRunner } = parseArguments(process.argv.slice(2));
   await checkImports(runner);
@@ -457,6 +470,7 @@ async function main() {
   checkPreopenedDirectory(runner, testRunner);
   checkSandbox(runner);
   checkRecursion(runner);
+  await checkReload(runner);
   if (icuData) checkIntl(runner, icuData);
   await checkFetch(runner, icuData ? ['--icu-data', icuData] : []);
 }

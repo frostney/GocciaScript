@@ -30,8 +30,9 @@ procedure InstallHostHooks;
 procedure InitTest262Engine(CannotBlock: Boolean);
 { the engine InitTest262Engine made, ended: a thread that runs another case after it makes a new one }
 procedure DoneTest262Engine;
-{ --deterministic for the engine InitTest262Engine made: time frozen at the epoch in UTC, and Math.random from the
-  portable seeded stream (Goccia.HostEnvironment), a realm $262.createRealm makes forking its creator's stream }
+{ --deterministic for the engine InitTest262Engine made: time frozen at the epoch in UTC, the default locale en-US, and
+  Math.random from the portable seeded stream (Goccia.HostEnvironment), a realm $262.createRealm makes forking its
+  creator's stream }
 procedure SetTest262Deterministic;
 { one run on the engine InitTest262Engine made: the harness files in order, then TestFile }
 function RunTest262Case(const Harness: array of string; const TestFile: string; Strict, IsModule: Boolean): TGocciaT262Outcome;
@@ -324,6 +325,9 @@ procedure DoneTest262Engine;
 begin
   LimitsDisarm;
   EngineDone;
+  { the profile's, which the thread's next engine does not have }
+  TimeZoneOverride := '';
+  LocaleOverride := '';
   if T262Randoms <> nil then
   begin
     HostRandom := nil;

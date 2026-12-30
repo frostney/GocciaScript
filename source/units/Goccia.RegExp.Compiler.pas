@@ -55,8 +55,9 @@ const
   REGEXP_MAX_OPERAND = $FFFFFF;
   REGEXP_MAX_PROGRAM_LENGTH = REGEXP_MAX_OPERAND;
   // A compile's step (TRegExpCompileStep) is called once this many more
-  // characters read, instructions written and ranges of character classes gone
-  // over have been counted. A pass over a class counts its ranges first.
+  // characters read, instructions written and ranges and strings of character
+  // classes gone over have been counted. A pass over a class counts its ranges
+  // first.
   REGEXP_STEP_WORK = 4096;
   SErrorRegExpTooLarge = 'Invalid regular expression: regular expression too large';
   // A group, lookaround or nested class past Goccia.NestingLimit's
@@ -180,8 +181,8 @@ type
     FCodeLen: Integer;
     FCheckWorkspace: TRegExpWorkspaceCheck;
     FStep: TRegExpCompileStep;
-    { the characters, instructions and ranges left before the next call of
-      FStep }
+    { the characters, instructions, ranges and strings left before the next
+      call of FStep }
     FStepCountdown: Integer;
     FTableBytes: Int64;
     FCharClasses: TRegExpCharClassArray;
@@ -278,14 +279,18 @@ type
     procedure ParseStringDisjunction(var AContents: TRegExpClassContents;
       out AMayContainStrings: Boolean);
     procedure InitClassContents(var AContents: TRegExpClassContents);
+    procedure FreeClassStrings(var AContents: TRegExpClassContents);
     procedure ClearClassContents(var AContents: TRegExpClassContents);
     procedure EnsureClassStringCapacity(var AContents: TRegExpClassContents);
     procedure AddClassString(var AContents: TRegExpClassContents;
       const ACodePoints: array of Cardinal; const ACount: Integer = -1);
     procedure MergeClassContents(var ADest, ASrc: TRegExpClassContents);
-    procedure SortClassStringsByLength(var AContents: TRegExpClassContents);
-    procedure FilterClassStrings(var ADest: TRegExpClassContents;
-      const ARight: TRegExpClassContents; AKeepMatched: Boolean);
+    function CompareClassStrings(const ALeft,
+      ARight: TRegExpStringSequence): Integer;
+    procedure SortClassStrings(var AContents: TRegExpClassContents;
+      const AByCodePoints: Boolean);
+    procedure FilterClassStrings(var ADest, ARight: TRegExpClassContents;
+      const AKeepMatched: Boolean);
     function ParseClassAtom(out ACodePoint: Cardinal): Boolean;
     function ParseClassEscape(out ACodePoint: Cardinal): Boolean;
     procedure CompileEscapeAtom;
@@ -353,6 +358,7 @@ type
 const
   LAST_CODE_POINT = $10FFFF;
   MIN_RANGE_CAPACITY = 16;
+  MIN_STRING_CAPACITY = 16;
 
 function IsRegExpHexString(const AValue: string): Boolean;
 var
@@ -1397,12 +1403,19 @@ begin
   AContents := Default(TRegExpClassContents);
 end;
 
+procedure TRegExpCompiler.FreeClassStrings(var AContents: TRegExpClassContents);
+begin
+  Dec(FTableBytes, Int64(Length(AContents.Strings)) * SizeOf(TRegExpStringSequence) +
+    AContents.CodePointBytes);
+  AContents.Strings := nil;
+  AContents.StringCount := 0;
+  AContents.CodePointBytes := 0;
+end;
+
 procedure TRegExpCompiler.ClearClassContents(var AContents: TRegExpClassContents);
 begin
   FreeRanges(AContents.Ranges);
-  Dec(FTableBytes, Int64(Length(AContents.Strings)) * SizeOf(TRegExpStringSequence) +
-    AContents.CodePointBytes);
-  AContents := Default(TRegExpClassContents);
+  FreeClassStrings(AContents);
 end;
 
 procedure TRegExpCompiler.EnsureClassStringCapacity(var AContents: TRegExpClassContents);
@@ -1410,7 +1423,7 @@ var
   Capacity: Integer;
 begin
   if AContents.StringCount < Length(AContents.Strings) then Exit;
-  Capacity := AContents.StringCount + 16;
+  Capacity := Max(MIN_STRING_CAPACITY, AContents.StringCount * 2);
   CheckTableResize(Length(AContents.Strings), Capacity, SizeOf(TRegExpStringSequence));
   SetLength(AContents.Strings, Capacity);
 end;
@@ -1444,6 +1457,7 @@ var
   Bytes: Int64;
 begin
   MoveRanges(ADest.Ranges, ASrc.Ranges);
+  CountSteps(ASrc.StringCount);
   for I := 0 to ASrc.StringCount - 1 do
   begin
     EnsureClassStringCapacity(ADest);
@@ -1455,69 +1469,47 @@ begin
   end;
 end;
 
-procedure TRegExpCompiler.FilterClassStrings(var ADest: TRegExpClassContents;
-  const ARight: TRegExpClassContents; AKeepMatched: Boolean);
+// Shorter strings first, those of one length by their code points.
+function TRegExpCompiler.CompareClassStrings(const ALeft,
+  ARight: TRegExpStringSequence): Integer;
 var
-  I, J: Integer;
-  Found: Boolean;
-  ResultStrings: array of TRegExpStringSequence;
-  ResultStringCount: Integer;
-  KeptBytes: Int64;
+  I: Integer;
 begin
-  ResultStringCount := 0;
-  KeptBytes := 0;
-  CheckWorkspace(Int64(ADest.StringCount) * 2 * SizeOf(TRegExpStringSequence));
-  SetLength(ResultStrings, ADest.StringCount);
-  for I := 0 to ADest.StringCount - 1 do
-  begin
-    Found := False;
-    for J := 0 to ARight.StringCount - 1 do
-    begin
-      if Length(ADest.Strings[I].CodePoints) = Length(ARight.Strings[J].CodePoints) then
-      begin
-        Found := True;
-        if Length(ADest.Strings[I].CodePoints) > 0 then
-          Found := CompareMem(@ADest.Strings[I].CodePoints[0],
-            @ARight.Strings[J].CodePoints[0],
-            Length(ADest.Strings[I].CodePoints) * SizeOf(Cardinal));
-      end;
-      if Found then
-        Break;
-    end;
-    if Found = AKeepMatched then
-    begin
-      ResultStrings[ResultStringCount] := ADest.Strings[I];
-      Inc(ResultStringCount);
-      Inc(KeptBytes, Int64(Length(ADest.Strings[I].CodePoints)) * SizeOf(Cardinal));
-    end;
-  end;
-  ADest.StringCount := ResultStringCount;
-  Dec(FTableBytes, Int64(Length(ADest.Strings) - ResultStringCount) * SizeOf(TRegExpStringSequence) +
-    ADest.CodePointBytes - KeptBytes);
-  ADest.CodePointBytes := KeptBytes;
-  SetLength(ADest.Strings, ResultStringCount);
-  for I := 0 to ResultStringCount - 1 do
-    ADest.Strings[I] := ResultStrings[I];
+  Result := Length(ALeft.CodePoints) - Length(ARight.CodePoints);
+  if Result <> 0 then
+    Exit;
+  CountSteps(Length(ALeft.CodePoints));
+  for I := 0 to High(ALeft.CodePoints) do
+    if ALeft.CodePoints[I] < ARight.CodePoints[I] then
+      Exit(-1)
+    else if ALeft.CodePoints[I] > ARight.CodePoints[I] then
+      Exit(1);
 end;
 
-// Orders the strings shortest first, keeping the order of strings of the same
-// length, so that reading them backwards tries the longest first.
-procedure TRegExpCompiler.SortClassStringsByLength(
-  var AContents: TRegExpClassContents);
+// Orders the strings shortest first, so that reading them backwards tries the
+// longest first. Strings of the same length keep their order, or are sorted by
+// their code points with AByCodePoints.
+procedure TRegExpCompiler.SortClassStrings(
+  var AContents: TRegExpClassContents; const AByCodePoints: Boolean);
 var
   Source, Target, Swap: array of TRegExpStringSequence;
   Width, Lo, Mid, Hi, L, R, K: Integer;
-  Sorted: Boolean;
+
+  function InOrder(const ALeft, ARight: TRegExpStringSequence): Boolean;
+  begin
+    CountStep;
+    if AByCodePoints then
+      Result := CompareClassStrings(ALeft, ARight) <= 0
+    else
+      Result := Length(ALeft.CodePoints) <= Length(ARight.CodePoints);
+  end;
+
 begin
-  Sorted := True;
-  for K := 1 to AContents.StringCount - 1 do
-    if Length(AContents.Strings[K - 1].CodePoints) >
-       Length(AContents.Strings[K].CodePoints) then
-    begin
-      Sorted := False;
-      Break;
-    end;
-  if Sorted then
+  K := 1;
+  while (K < AContents.StringCount) and
+    InOrder(AContents.Strings[K - 1], AContents.Strings[K]) do
+    Inc(K);
+  if K >= AContents.StringCount then
     Exit;
   CheckTableResize(0, 2 * AContents.StringCount, SizeOf(TRegExpStringSequence));
   try
@@ -1536,8 +1528,7 @@ begin
         L := Lo;
         R := Mid;
         for K := Lo to Hi - 1 do
-          if (L < Mid) and ((R >= Hi) or
-             (Length(Source[L].CodePoints) <= Length(Source[R].CodePoints))) then
+          if (L < Mid) and ((R >= Hi) or InOrder(Source[L], Source[R])) then
           begin
             Target[K] := Source[L];
             Inc(L);
@@ -1559,6 +1550,52 @@ begin
   finally
     Dec(FTableBytes, 2 * Int64(AContents.StringCount) * SizeOf(TRegExpStringSequence));
   end;
+end;
+
+// Keeps the strings of ADest that ARight has too, or without AKeepMatched
+// those it does not have. It sorts both and goes over them together, which
+// also finds and drops a string that ADest has twice. The order this leaves
+// makes no difference to a match: two strings of one length never match at
+// the same place.
+procedure TRegExpCompiler.FilterClassStrings(var ADest,
+  ARight: TRegExpClassContents; const AKeepMatched: Boolean);
+var
+  I, Kept, Right, Order: Integer;
+  Keep: Boolean;
+begin
+  if (ADest.StringCount = 0) or
+     ((ARight.StringCount = 0) and not AKeepMatched) then
+    Exit;
+  SortClassStrings(ADest, True);
+  SortClassStrings(ARight, True);
+  Kept := 0;
+  Right := 0;
+  for I := 0 to ADest.StringCount - 1 do
+  begin
+    CountStep;
+    Order := 1;
+    while (Right < ARight.StringCount) and (Order > 0) do
+    begin
+      Order := CompareClassStrings(ADest.Strings[I], ARight.Strings[Right]);
+      if Order > 0 then
+        Inc(Right);
+    end;
+    Keep := ((Order = 0) = AKeepMatched) and ((Kept = 0) or
+      (CompareClassStrings(ADest.Strings[Kept - 1], ADest.Strings[I]) <> 0));
+    if Keep then
+    begin
+      ADest.Strings[Kept] := ADest.Strings[I];
+      Inc(Kept);
+    end
+    else
+    begin
+      Dec(ADest.CodePointBytes, Int64(Length(ADest.Strings[I].CodePoints)) * SizeOf(Cardinal));
+      Dec(FTableBytes, Int64(Length(ADest.Strings[I].CodePoints)) * SizeOf(Cardinal));
+    end;
+  end;
+  for I := Kept to ADest.StringCount - 1 do
+    ADest.Strings[I].CodePoints := nil;
+  ADest.StringCount := Kept;
 end;
 
 function TRegExpCompiler.IsStringProperty(const APropertyName: string): Boolean;
@@ -2181,7 +2218,7 @@ procedure TRegExpCompiler.ParseClassSetExpression(
   var AContents: TRegExpClassContents; out AMayContainStrings: Boolean);
 var
   Operand: TRegExpClassContents;
-  Outside: TRegExpRangeList;
+  Outside: TRegExpClassContents;
   OperandMayContainStrings, FirstIsRange: Boolean;
   SetOperator: Char;
 begin
@@ -2209,8 +2246,13 @@ begin
     // The code points outside the result: those outside the first operand,
     // and those outside each further operand of an intersection or in one of a
     // subtraction. Taken together at the end, so a long chain of operators
-    // does not go over the first operand once for each.
-    Outside := Default(TRegExpRangeList);
+    // does not go over the first operand once for each. The strings that a
+    // subtraction takes away are collected with them until they are more, and
+    // longer in all, than the strings that are left. Going over those then
+    // costs no more than reading the collected ones did, and a long chain does
+    // not hold all it takes away. An intersection leaves no more than its last
+    // operand has, so it takes each at once.
+    InitClassContents(Outside);
     try
       while (Peek = SetOperator) and (PeekAt(1) = SetOperator) do
       begin
@@ -2228,18 +2270,30 @@ begin
             // operand may; a subtraction, when its first operand may.
             AMayContainStrings := AMayContainStrings and
               OperandMayContainStrings;
+            FilterClassStrings(AContents, Operand, True);
+            MoveRanges(Outside.Ranges, Operand.Ranges);
+          end
+          else
+          begin
+            MergeClassContents(Outside, Operand);
+            if (Outside.StringCount > AContents.StringCount) and
+               (Outside.CodePointBytes >= AContents.CodePointBytes) then
+            begin
+              FilterClassStrings(AContents, Outside, False);
+              FreeClassStrings(Outside);
+            end;
           end;
-          MoveRanges(Outside, Operand.Ranges);
-          FilterClassStrings(AContents, Operand, SetOperator = '&');
         finally
           ClearClassContents(Operand);
         end;
       end;
       ComplementRanges(AContents.Ranges);
-      MoveRanges(AContents.Ranges, Outside);
+      MoveRanges(AContents.Ranges, Outside.Ranges);
       ComplementRanges(AContents.Ranges);
+      if SetOperator = '-' then
+        FilterClassStrings(AContents, Outside, False);
     finally
-      FreeRanges(Outside);
+      ClearClassContents(Outside);
     end;
     if not AtEnd and (Peek <> ']') then
       raise EConvertError.Create(SErrorClassSetOperation);
@@ -2269,7 +2323,7 @@ var
 begin
   // ES2026 §22.2.2.7 step 6: the strings in descending order of length.
   // EmitClassMembers and AddStringSet read them from the last one back.
-  SortClassStringsByLength(AContents);
+  SortClassStrings(AContents, False);
   // An empty ClassString is a member of the set (§22.2.2.9). The set's other
   // strings all have two or more code points: single ones are kept as ranges.
   EmptyCount := 0;

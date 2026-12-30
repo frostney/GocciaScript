@@ -328,11 +328,12 @@ scripts/engine/unit-fpc.sh runner \
 timeout 30 bash scripts/engine/jit-setup-test.sh
 STEP
 
-step "A thread that does not hold the JIT never enters it" <<'STEP'
+step "Several threads compile and run compiled code at the same time" <<'STEP'
 export GOCCIA_JIT=1
 scripts/engine/unit-fpc.sh engine \
   -obuild/jit-thread-test scripts/engine/jit-thread-test.pas
-timeout 20 build/jit-thread-test
+timeout 120 build/jit-thread-test
+GOCCIA_JIT_HOT=1 timeout 120 build/jit-thread-test
 STEP
 
 # the same program with heaptrc linked in (-gh). Its report must say 0 unfreed blocks: what the JIT allocates
@@ -343,7 +344,7 @@ export GOCCIA_JIT=1
 scripts/engine/unit-fpc.sh engine -gh \
   -obuild/jit-thread-heaptrc-test scripts/engine/jit-thread-test.pas
 rm -f build/jit-thread-heaptrc.log
-GOCCIA_OPTLOG=1 HEAPTRC="log=build/jit-thread-heaptrc.log" timeout 60 build/jit-thread-heaptrc-test \
+GOCCIA_OPTLOG=1 HEAPTRC="log=build/jit-thread-heaptrc.log" timeout 120 build/jit-thread-heaptrc-test 4 \
   2> build/jit-thread-opt.log || { cat build/jit-thread-opt.log; exit 1; }
 cat build/jit-thread-opt.log build/jit-thread-heaptrc.log
 grep -qE '^opt run .* inlined [1-9]' build/jit-thread-opt.log ||
@@ -479,13 +480,19 @@ scripts/engine/unit-fpc.sh engine \
 timeout 120 build/consecutive-engines-gcstress-test
 STEP
 
+step "A deterministic engine's default locale is en-US, and every other engine's the machine's, in one process" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/default-locale-test scripts/engine/default-locale-test.pas
+LC_ALL=de_DE.UTF-8 timeout 60 build/default-locale-test de-DE
+STEP
+
 step "The engine's own clock is what a mocked one is laid over, and a mock ends with its engine" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/host-clock-test scripts/engine/host-clock-test.pas
 timeout 60 build/host-clock-test
 STEP
 
-# scripts/engine/engine-image-test.pas: the main thread holds the JIT, so its clones must compile the hot
+# scripts/engine/engine-image-test.pas: the main thread's clones must compile the hot
 # function as its built engines do; a build that leaves a global pointing at its memory must be refused
 # (it serves a module through the sandbox's resolver, so it links against the runner's units)
 step "Engines cloned from an engine image run as built engines do, on fresh and reused threads, with the JIT and under GCStress" <<'STEP'
@@ -600,6 +607,8 @@ step "An embedder's bytecode is read function by function, on the first call" <<
 scripts/engine/unit-fpc.sh engine \
   -obuild/lazy-bytecode-bodies-test scripts/engine/lazy-bytecode-bodies-test.pas
 timeout 60 build/lazy-bytecode-bodies-test
+GOCCIA_JIT_HOT=1 timeout 60 build/lazy-bytecode-bodies-test
+GOCCIA_JIT=0 timeout 60 build/lazy-bytecode-bodies-test
 STEP
 
 step "Embedders can opt in to Vitest with module-only tests" <<'STEP'

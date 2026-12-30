@@ -161,25 +161,18 @@ begin
 end;
 
 procedure TGocciaBenchThread.Execute;
-var
-  OwnsJit: Boolean;
 begin
   { its standard streams' writes take the process's lock, so no other thread's overlap them (Goccia.ConsoleStreams) }
   SerializeStandardStreams;
   { a file that would start while another thread reports a fault does not (ADR 0201) }
   StopIfEngineFaultReported;
   try
-    OwnsJit := InterlockedCompareExchange(JitOwned, 1, 0) = 0;
     try
-      if OwnsJit then
-        JitTakeThread;
       try
         FApp.RunBenchmarkFile(FIndex, FSource);
       finally
         if FOwnsSource then
           FSource.Free;
-        if OwnsJit then
-          InterLockedExchange(JitOwned, 0);
       end;
     except
       on E: Exception do
@@ -199,9 +192,8 @@ end;
 
 { ---- options ---- }
 
-{ one file at a time unless --jobs asks for more: files measured side by side share the processors, and only one
-  file's thread at a time holds the JIT (JitOwned), so which files ran with it, and their numbers, would change from
-  run to run }
+{ one file at a time unless --jobs asks for more: files measured side by side share the processors, so
+  their numbers would change from run to run }
 function TGocciaBenchmarkRunnerApp.DefaultJobCount: Integer;
 begin
   Result := 1;

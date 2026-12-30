@@ -4,7 +4,8 @@
  *
  * Runs the CLI behaviour checks the workflows' `cli` jobs run, several at a
  * time. Each check is its own process with its own temporary directories and
- * ephemeral ports, so they do not share state. A check's output is printed
+ * ephemeral ports, so they do not share state. Only test-examples.ts has fixed
+ * ports, those of the example servers. A check's output is printed
  * whole once it finishes, and the run fails when any check fails.
  *
  * Usage: bun run scripts/run-cli-checks.ts [--jobs=N] [name ...]
@@ -39,7 +40,7 @@ const SHIPPED = APPLICATIONS;
 const FAULT_BUILDS = Object.values(FAULT_PROGRAMS);
 
 // Longest first, from the macOS runners' times, so the longest check is never
-// the one left running alone at the end. A new scripts/test-cli-*.ts check is
+// the one left running alone at the end. A new check is
 // added here, not as a workflow step, with the built programs it runs (a
 // GOCCIA_BIN override runs another test runner in the differential check).
 const CHECKS: Check[] = [
@@ -53,9 +54,11 @@ const CHECKS: Check[] = [
   bunScript("test-cli-config.ts", [runner, testRunner, benchRunner, bundler, repl]),
   bunScript("test-cli-sandbox-search.ts", [runner]),
   bunScript("test-cli-lexer.ts", [runner]),
+  bunScript("test-examples.ts", [runner, testRunner]),
   bunScript("test-cli-differential.ts", process.env.GOCCIA_BIN ? [] : [testRunner]),
   bunScript("test-cli-embedded-resources.ts", [runner]),
   bunScript("test-cli-ffi-callback-slots.ts", [testRunner]),
+  bunScript("test-cli-ffi-libraries.ts", [runner]),
   bunScript("test-cli-intl-taint.ts", [bare]),
   bunScript("test-cli-apps-selection.ts", []),
   bunScript("test-cli-assertions.ts", []),

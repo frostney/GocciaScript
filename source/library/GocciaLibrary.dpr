@@ -424,7 +424,7 @@ begin
 end;
 
 { Gives back all that the engine's units and Free Pascal's runtime keep for the calling thread, which has no engine.
-  Detaching does not finalize thread variables, so the units let go of theirs first. The variables' own place, 82 KiB on
+  Detaching does not finalize thread variables, so the units let go of theirs first. The variables' own place, 84 KiB on
   Linux x64, is the run-time library's and stays until the thread ends. It is the end of the thread's outermost call. }
 procedure ReleaseThread;
 var

@@ -1,0 +1,35 @@
+{
+  "title": "Network simulation",
+  "text": "A test of 5,000 worlds, each with its own slow packets and slow bank. In world 1431 a customer pays twice, and the same seed shows how, line by line. Once the service remembers a charge before the bank has answered, nobody does.",
+  "files": ["payments.ts", "payments-fixed.ts", "simulation.test.ts", "world.ts", "checkout.ts"],
+  "runs": [
+    {
+      "command": "GocciaTestRunner simulation.test.ts --alias payments=./payments.ts --no-progress --no-results",
+      "output": ["    ❌ nobody pays twice: Returned Promise rejected: Error: world 1431 charges order 1 twice"],
+      "exitCode": 1
+    },
+    {
+      "command": "GocciaTestRunner simulation.test.ts --alias payments=./payments.ts --global world=1431 --no-progress --no-results",
+      "output": [
+        "0.487 s  order 3 asks to pay",
+        "0.563 s  order 2 asks to pay",
+        "0.775 s  bank    charges order 3",
+        "0.790 s  order 3 gets receipt 1",
+        "0.831 s  bank    charges order 2",
+        "0.844 s  order 2 gets receipt 2",
+        "1.443 s  order 1 asks to pay",
+        "4.627 s  order 1 asks to pay",
+        "4.766 s  bank    charges order 1",
+        "4.783 s  order 1 gets receipt 3",
+        "4.982 s  bank    charges order 1",
+        "5.000 s  order 1 gets receipt 4",
+        "    ❌ nobody pays twice in world 1431: Expected order 1 to be undefined"
+      ],
+      "exitCode": 1
+    },
+    {
+      "command": "GocciaTestRunner simulation.test.ts --alias payments=./payments-fixed.ts --no-progress --no-results",
+      "output": ["5000 worlds, and nobody pays twice"]
+    }
+  ]
+}

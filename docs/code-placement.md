@@ -25,9 +25,9 @@ when each build ran as one binary ([ADR 0243](adr/0243-pr-benchmark-runs-measure
 
 [`scripts/layout/ld.bfd`](../scripts/layout/ld.bfd) links a program again
 with its code at other addresses, without compiling anything. FPC puts each
-procedure in a section of its own; for each seed, the wrapper makes one
-procedure section, the one whose name hashes lowest with the seed, ask for a
-4096-byte alignment, and keeps `.text` where it starts in the program as
+procedure in a section of its own; for each seed, the wrapper makes the section
+of one linked procedure, the one whose name hashes lowest with the seed, ask for
+a 4096-byte alignment, and keeps `.text` where it starts in the program as
 linked, so the linker pads 0 to 4095 bytes in front of that procedure. Code
 from there on moves and code before it stays, as when a change inserts code
 at one place. Each object's instruction bytes are the same, relocated operands
@@ -61,10 +61,49 @@ takes from its cache. It needs Linux (ELF64 objects) and node.
 `scripts/benchmark-ab.js` takes a build as several binaries, `--baseline` and
 `--candidate` once per layout, and runs repetition *r* of both builds on layout
 *r*; the PR comparison runs five layouts this way. A layout of `GocciaRunner`
-(an entry like `benchmarkrunner-layouts` with the runner's source) is a
-placement control for the AWFY driver, which takes one binary a side: `main`
-against its own layout shows how far placement alone moves each AWFY benchmark
-on that machine.
+(`runner-layouts`, built the same way) is a placement control for the AWFY
+driver, which takes one binary a side: `main` against its own layout shows how
+far placement alone moves each AWFY benchmark on that machine.
+
+### The interpreter's place
+
+The AWFY report runs one binary a side, so its interpreter columns move with
+placement alone. On hosted runners with an AMD EPYC 9V74, the interpreter of one
+build of a pull request ([#3835](https://github.com/frostney/GocciaScript/pull/3835))
+was 29% slower than `main`'s on Bounce, 14% on CD, 11% on List and 6% on
+Mandelbrot. It stayed slower at all 64 places of the stack that were tried. A
+later commit's was level with `main`'s.
+
+`main` and that later commit, each as linked and at 28 other places, then ran on
+three such runners. The same three of the 58 programs were 27% to 29% slower on
+Bounce on all three runners, and one of them was `main`'s own code. In those three
+and in the slow build, and in none of the others, the VM's `Execute` started at an
+address with the remainder 704 modulo 2,048. That is what these builds showed,
+not a rule: a fourth program was 18% to 19% slower on Bounce with the remainder
+1,968, and another one with that remainder was not.
+
+Other processors differ. On two EPYC 7763 runners, one place made Bounce 16% to
+18% slower and another made CD 14% faster. On an EPYC 9V45 and on three Intel
+Xeon models, the slow build was within about 4% of `main`'s.
+
+To judge such a row, build `runner-layouts` from both commits with a few seeds,
+each in a checkout of its own, since both write to `build/layouts`. Run all of
+them with the AWFY driver's `--engines goccia-interpreter` on the processor that
+the report names under its table. When a layout of `main` is as slow as the pull
+request, or one of the pull request's is as fast as `main`, placement can explain
+the row. Few places are slow, so finding no slow one of `main` does not rule
+placement out.
+
+A row can stay slower in all five layouts although the change adds no work.
+With [#3739](https://github.com/frostney/GocciaScript/pull/3739),
+`spread attributes` was 1 to 7% slower on one version of `main` and 2 to 6%
+faster on another, on the same four runners and with the same work within 0.5%.
+To see whether the change is the cause, count the instructions both builds
+execute, for example with `valgrind --tool=cachegrind`, then measure the same
+change on two versions of `main`: a slowdown the change causes shows on both.
+The likely explanation, which was not measured, is that the seeds pad both
+builds at the same procedures, so an offset between the two can stay the same in
+every layout.
 
 ## Stack places
 

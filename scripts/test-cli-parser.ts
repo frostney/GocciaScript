@@ -723,6 +723,42 @@ console.log("Class static block declaration early errors...");
   }
 }
 
+// -- Empty blocks beside declarations (#3938) ----------------------------------
+
+console.log("Empty blocks keep the early errors and the unclosed-block error around them...");
+{
+  // An empty block is parsed without a statement list and skipped by the
+  // declaration check; the names around it are still checked as ES2026
+  // §14.2.1 says, and a block without its `}` is still refused.
+  const args = ["--compat-var"];
+  const redeclared = [
+    ["{} let twice; {} let twice;\n", "a let repeated with empty blocks between"],
+    ["{ let inner; {} let inner; }\n", "a let repeated inside a block beside an empty one"],
+    ["let shadowed; { {} { var shadowed; } }\n", "a var in nested blocks beside an empty one, named as a let"],
+  ] as const;
+  for (const [source, desc] of redeclared)
+    assertSyntaxError(source, desc, args, { messageIncludes: "has already been declared" });
+
+  const unclosed = [
+    ["{\n", "an empty block without its }"],
+    ["{ {}\n", "a block holding an empty one, without its }"],
+    ["{} {\n", "an empty block, then one without its }"],
+    ["{ 1;\n", "a block with a statement, without its }"],
+  ] as const;
+  for (const [source, desc] of unclosed)
+    assertSyntaxError(source, desc, args, { messageIncludes: 'Expected "}" after block' });
+
+  const accepted = [
+    ["{} let d = 1; { {} let d = 2; }\n", "one name in separate blocks beside empty ones"],
+    ["{}{}{} label: {} { {} var v; } {}\n", "empty blocks, a labelled one and a var among them"],
+  ] as const;
+  for (const [source, desc] of accepted) {
+    const res = runLoaderJson(source, [...args, "--compat-label"]);
+    if (res.exitCode !== 0)
+      throw new Error(`${desc}: should parse, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+  }
+}
+
 // -- Decorators before and after export (#2368) --------------------------------
 
 console.log("Decorators before and after export early errors...");

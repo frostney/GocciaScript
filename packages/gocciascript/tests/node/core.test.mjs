@@ -279,6 +279,18 @@ test("a script has no network unless its host lists the address", async () => {
   assert.match(other.stderr, /PermissionDenied: net/);
 });
 
+test("a fetch is answered while the script waits in short steps", async () => {
+  const inSteps = await run(
+    `let status = "none";
+     ${SLEEP}1).value;
+     fetch("${site.url}/a").then((r) => { status = r.status; });
+     for (const _ of Array(200).keys()) { if (status !== "none") break; ${SLEEP}10).value; }
+     console.log(status);`,
+    { allowNet: [site.host] },
+  );
+  assert.equal(inSteps.stdout, "200\n", inSteps.stderr);
+});
+
 test("a script cannot grant itself anything", async () => {
   const { stderr, exitCode } = await run(`await fetch("${site.url}/");`, {
     files: {
