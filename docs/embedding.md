@@ -1,4 +1,4 @@
-<!-- doc-length-limit: 1010 -->
+<!-- doc-length-limit: 1050 -->
 # Embedding the Engine
 
 <!-- search: run scripts from your own application, host program -->
@@ -239,7 +239,7 @@ Code that works on the engine's own values uses [raw values](raw-values.md) and 
 |-------|---------|
 | Life cycle | `Create`, `Destroy`, `PrepareHost`, `Run`, `RunArtifact`, `CompileArtifact`, `CaptureAbortHandle`, `DropAbortHandle`, `UsesJit`; [in steps](running-in-steps.md) `Start`, `StartArtifact`, `Call`, `RunPending`, `ReadPending`, `WakeHandle` |
 | Language | `Profile` (`TLangProfile`, from `RecommendedProfile`), `SourceKind`, `JSModuleSources` |
-| Host surface | `Bare`, `ExposeTimers`, `ConfigJson`, `TestMode`, `BenchMode`, `HeapSnapshots`, `Deterministic`, [`DeterministicSeed`](host-environment.md#seeds), `RandomRoot`, `HostEnvironment`, `Sandbox`, [`SetHostWork`](raw-values.md#asynchronous-host-work) |
+| Host surface | `Bare`, `ExposeTimers`, `VirtualTimers`, `ConfigJson`, `TestMode`, `BenchMode`, `HeapSnapshots`, `Deterministic`, [`DeterministicSeed`](host-environment.md#seeds), `RandomRoot`, `HostEnvironment`, `Sandbox`, [`SetHostWork`](raw-values.md#asynchronous-host-work) |
 | Values | [`Values`](#values); [`MakeCurrent`](several-engines.md#code-that-uses-the-engines-units) for [raw values](raw-values.md) |
 | Results and output | `ResultForm`, `OnConsole`, `OnWarning`, `OnModuleWarning`, `OnUnhandledRejection`, `FailOnUnhandledRejection`, `Memory` |
 | Modules | `Resolver`, `ModuleContentCheck`, [`ModuleCacheLookup`, `ModuleCacheStore`](#module-compile-cache), `ProviderGraph`, [`DefineNativeModule`](#native-modules), [`DefineModule`](#a-module-from-an-object), [`DefineModuleProvider`](#provided-modules), [`SetModuleLoader`](late-modules.md#a-function-that-loads-modules), [`ModuleFallback`, `SupplyModule`, `ResumeImports`, `ImportsWaiting`, `PreloadModule`](late-modules.md), `DefineInlineVirtualModule`, `DefineManifestVirtualModules`, `DefineConfigVirtualModules`, `DefineConfigVirtualModulesFromBytes`, `DefineModuleManifestVirtualModules`, `ModuleLoaded` |
@@ -375,7 +375,7 @@ Engine := Template.NewEngine;   // a clone, or built when not Template.Available
 ```
 
 - **Settings.** `TGocciaHostSettings` fixes the profile, `ConfigJson`, `ExposeTimers`, `TestMode`, `Bare`, `Deterministic` and `Sandbox`; change one on an engine from the template and its `PrepareHost` builds it instead. Limits, callbacks, capabilities and the resolver are set after `NewEngine`, as on a built engine, and each clone gets a fresh `Math.random` seed (or, with `Deterministic`, the stream of its own `DeterministicSeed`, set after `NewEngine`).
-- **Sandbox hosts.** `TGocciaSandboxHost.OnEngineTemplate` gives the root run and each nested `runScript` run an engine from a template made with `ExposeTimers := False` and `Sandbox := True`.
+- **Sandbox hosts.** `TGocciaSandboxHost.OnEngineTemplate` gives the root run and each nested `runScript` run an engine from a template made with `Sandbox := True` and `ExposeTimers := False`, or `True` for runs with [`VirtualTimers`](virtual-timers.md).
 - **Memory.** A template holds its image. On Linux the process also keeps the memory of up to eight ended engines, about 2 MB each with the host installed, so the next engines of the same template start in it without new pages ([ADR 0328](adr/0328-a-clones-arena-is-kept-for-the-next-clone.md)). Freeing the template gives its share back.
 - **Threads and platforms.** Engines from a template can be made on any thread, several on one thread too, while the template lives. Templates work on 64-bit Linux and macOS; elsewhere `Available` is `False` and `NewEngine` builds. `GOCCIA_CLONE=1` makes every `TGocciaEngine.Create` a clone of a bare engine's image, to test a host on clones.
 
@@ -430,6 +430,7 @@ Settings choose the rest:
 |---------|--------|
 | `Bare` | Only the core language with `print`, `Goccia`, `DOMException`, `atob`, `btoa` and `PermissionDenied`: no console, timers, web APIs or default host modules. Hosts can register [native modules](#native-modules) and [supply others](late-modules.md). With no module content provider, an import of a file [the script may read](#capabilities-and-audit) fails with `ERR_MODULE_LOADING_UNSUPPORTED` (`GocciaScriptLoaderBare`) |
 | `ExposeTimers := False` | No timer globals and no `goccia:timers`; the timer queue still serves the host's own users, such as `AbortSignal.timeout` |
+| `VirtualTimers` | [The time of a script is that of its timers](virtual-timers.md), as under GocciaRunner's `--virtual-timers`: `Date`, `Temporal.Now` and `performance.now()` go on by what the timers wait in `Run`, and in the steps of a deterministic engine, and an interval keeps the run going until it is cleared or meets [the timer limit](errors.md#the-timer-limit). Off by default: the clocks do not follow the timers, and a run ends once only intervals are left. Keep `ExposeTimers` on, and set it before a run |
 | `ConfigJson` | The host config as a JSON object of strings (`goccia.json`'s keys), read by the preludes |
 | `TestMode` | The test framework's host: an uncaught error does not end the process; `InstallTestingAPI` (`Goccia.HostAPI`) then installs `describe`, `test`, `expect` and `goccia:test`, and `RunTests` runs the suites |
 | `ConfigJson` with `"vitest-compat": "true"` | Enables imports from `vitest` outside `TestMode`, with no testing globals. `goccia:test.runTests()` stays synchronous and tests are available by import. Requires the standard host with timers enabled; module mocks (`vi.mock`, `vi.unmock` and their helpers) throw, as nothing hoists them ([the `vitest` shim](testing-api.md#the-vitest-compatibility-shim)) |

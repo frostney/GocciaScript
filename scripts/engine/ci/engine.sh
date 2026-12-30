@@ -505,6 +505,12 @@ grep -q '^main thread (GCStress False): .* compiled$' <<< "$out"
 grep -q '^main thread (GCStress True): .* compiled$' <<< "$out"
 STEP
 
+step "Under VirtualTimers the clocks go on with the timers, an interval keeps the run going, and nested runs share the time" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/virtual-timers-test scripts/engine/virtual-timers-test.pas
+timeout 60 build/virtual-timers-test
+STEP
+
 # scripts/engine/engine-image-manager-test.pas: the wrappers forward to the manager taken at start-up, which
 # threads read with no barrier, so a later manager is never wrapped
 step "An engine image is refused over a memory manager installed after start-up, and engines are built" <<'STEP'

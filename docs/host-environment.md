@@ -58,7 +58,7 @@ The sandbox virtual filesystem is such state. In `GocciaRunner`'s sandbox mode, 
 ### Seeds
 
 <!-- search: simulation testing, fuzz, reproduce a failing run, Math.random seed -->
-A seed picks the profile's random numbers. The same seed gives the same numbers on every machine and in the WebAssembly build; another seed gives others. Time stays at 0 with every seed.
+A seed picks the profile's random numbers. The same seed gives the same numbers on every machine and in the WebAssembly build; another seed gives others. The clocks do not depend on the seed: they stay at 0 or, with [`--virtual-timers`](virtual-timers.md), go on by what the timers wait, which differs between seeds only where a script draws its waits from `Math.random()`.
 
 | Where | A seed | Without one |
 | --- | --- | --- |
@@ -80,6 +80,10 @@ done
 ShadowRealms and nested sandbox runs draw from streams of their own that follow the seed, so one seed repeats the whole run. What the program reads from outside, such as files and the network, has to stay the same too.
 
 The seed is the starting state of [SplitMix64](https://prng.di.unimi.it/splitmix64.c), and `Math.random()` returns the top 53 bits of each output divided by 2^53, so another tool can compute the same numbers. [ADR 0427](adr/0427-a-deterministic-run-takes-a-seed.md) records the decision.
+
+## Clocks Under Virtual Timers
+
+With `GocciaRunner --virtual-timers`, or `TGocciaEngine.VirtualTimers`, what a script's timers wait is added to the clock it reads, whichever that is: the system's, a provider module's or the deterministic profile's. The sandbox filesystem's times follow: with `--deterministic` as well, a file written after a wait of a second reads `mtimeMs` 1000. See [Virtual timers](virtual-timers.md#what-the-clocks-read).
 
 ## Mocked Clocks
 

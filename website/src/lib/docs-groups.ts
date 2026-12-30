@@ -125,6 +125,10 @@ const USE: DocsGroup[] = [
         text: "The sandbox: run a script on copies of its files, limit it, and see what it changed.",
       },
       {
+        path: "docs/virtual-timers.md",
+        text: "Give a script setTimeout: a wait of three days takes no real time.",
+      },
+      {
         path: "docs/permissions.md",
         text: "Which files, hosts, libraries and imports a script may reach.",
       },
