@@ -1060,6 +1060,28 @@ static void many_arguments(void) {
   destroy(engine);
 }
 
+/* where an engine has to make more of its call frames usable (on Windows it takes 4096 at a time), that call works as the
+   others do: here a constructor's, whose object gets its fields. One engine has only one such call at each end, so each
+   depth has an engine of its own */
+static void constructing_where_a_stack_grows(void) {
+  int depth;
+  for (depth = 4080; depth <= 4100; depth++) {
+    goccia_engine engine = create();
+    goccia_value value;
+    char source[300];
+    sprintf(source,
+            "class Fields { #own = 1; open = 2; get sum() { return this.#own + this.open } }"
+            "const at = (n) => n ? '' + at(n - 1) : String(new Fields().sum);"
+            "for (const _ of Array(20)) at(1);"
+            "at(%d)",
+            depth);
+    value = evaluate(engine, source);
+    expect_text(engine, value, SIZED("3"));
+    lib.goccia_unref(value);
+    destroy(engine);
+  }
+}
+
 #ifdef _WIN32
 /* The system refuses more of one of the engine's stacks in a call of `function`: the program is told so, nothing of the
    script catches it, and the engine is whole. The call may take 64 KiB, less than any step of a stack. */
@@ -1118,7 +1140,8 @@ static void no_memory_for_a_stack(void) {
   free(arguments);
   destroy(engine);
 
-  /* a script's function that native code calls: the refusal passes the native frame as no exception */
+  /* a script's function that native code calls: the refusal passes the native frame as no exception, and the generator
+     that it cut short has ended */
   WORKS(goccia_config_new, &config);
   WORKS(goccia_config_allow_all, config, GOCCIA_CAPABILITY_FFI);
   engine = create_with(config);
@@ -1126,7 +1149,8 @@ static void no_memory_for_a_stack(void) {
           "globalThis.go = (n) => n ? 0 + go(n - 1) : 0;"
           "const compare = FFI.callback({ args: ['pointer', 'pointer'], returns: 'i32' });"
           "const sort = FFI.open('msvcrt.dll').bind('qsort', { args: ['pointer', '%s', '%s', compare], returns: 'void' });"
-          "const two = (n) => sort(new Int32Array(2), 2, 4, () => go(n)); two(1);"
+          "let depth; const held = (function* () { for (;;) yield go(depth) })();"
+          "const two = (n) => { depth = n; sort(new Int32Array(2), 2, 4, () => { held.next(); return 0 }) }; two(1);"
           "(n) => { try { two(n); return 'sorted' } catch { return 'caught' } }",
           sizeof(void *) == 8 ? "u64" : "u32", sizeof(void *) == 8 ? "u64" : "u32");
   function = evaluate(engine, source);
@@ -3862,6 +3886,7 @@ static const struct {
     {"callbacks", callbacks},
     {"values made and read", values_made_and_read},
     {"a call with many arguments", many_arguments},
+    {"constructing where a stack grows", constructing_where_a_stack_grows},
 #ifdef _WIN32
     {"no memory for a stack", no_memory_for_a_stack},
 #endif

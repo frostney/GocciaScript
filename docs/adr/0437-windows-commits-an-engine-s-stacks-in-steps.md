@@ -27,9 +27,10 @@ writes.
 - 65,536 registers past the checked ones are always committed (`STACK_SPARE`), as native code and a frame's fill write a
   few without a check of their own. So a new engine has one step of 131,072 registers, and its `StackLimit` is 65,536.
   The last step ends at `STACK_CAP`, with the spare registers inside it.
-- `FastLoop` and its helpers compare and never commit. Where there is no room yet they leave the instruction to
-  `Execute`, as at the true bound, and its check commits. A call that commits inside the loop made the compiler assign
-  the registers of the whole loop anew, and calls and generators got slower in some builds.
+- `FastLoop` itself compares and never commits (`StackShort`, `FramesShort`). Where there is no room yet it leaves the
+  instruction to `Execute`, as at the true bound, or a helper outside the loop goes on to `PushBytecodeFrame`: their
+  checks commit. A call that commits inside the loop made the compiler assign the registers of the whole loop anew, and
+  calls and generators got slower in some builds.
 - `PushRoot` had no check. On Windows it has one now, against a number that lies in front of the stack itself: reading
   another thread variable is a function call there. The temp roots double from 32,768 places, that number's included.
   `PushRoot` keeps one more place free for `PushSpareRoot`, which `FastLoop` uses without a check.

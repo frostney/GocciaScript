@@ -2100,8 +2100,8 @@ end;
 {$ENDIF}
 
 { whether a frame more needs FramesFull to look: the frame bound is reached or, with GOCCIA_COMMIT_STEPS, the next
-  frames cannot be used yet. For FastLoop and what it calls, which leave such a call to Execute: a call to GrowFrames
-  there would take the loop's variables out of the registers }
+  frames cannot be used yet. For FastLoop, which leaves such a call to Execute: a call to GrowFrames in the loop would
+  take its variables out of the registers. A helper that it calls can go on to PushBytecodeFrame, which looks }
 function FramesShort: Boolean; inline;
 var L, T: Integer;
 begin
@@ -11869,17 +11869,11 @@ begin
     from its register) }
   R[A + 1] := MkPtr(NewObject(PShape(T^.CtorRootShape), Max(4, T^.ExpectedProps), okPlain));
   VA := R[A];
-  if not T^.FastCall then
+  if not T^.FastCall or StackShort(Base + T^.MaxRegs) or FramesShort then
   begin
-    { a rest parameter, an arguments object, not compiled yet: PushBytecodeFrame's work }
+    { a rest parameter, an arguments object, not compiled yet, no room before PushBytecodeFrame has looked: its work }
     if not PushBytecodeFrame(ObjOf(VA), R[A + 1], @R[A + 2], Argc, Base - 1, 1, VA) then Exit(-1);
     if Assigned(T^.FieldInit) and not XPushFieldInit then Exit(-1);
-    Exit(2);
-  end;
-  if StackShort(Base + T^.MaxRegs) or FramesShort then
-  begin
-    { PushBytecodeFrame finds room or throws the RangeError }
-    if not PushBytecodeFrame(ObjOf(VA), R[A + 1], @R[A + 2], Argc, Base - 1, 1, VA) then Exit(-1);
     Exit(2);
   end;
   if Argc < T^.NumParams then J := Argc + 1 else J := T^.NumParams + 1;
