@@ -85,7 +85,8 @@ begin
       opArgCount: R[A] := MkInt(Fr^.Argc and FRAME_ARGC);
       opGetUpv:
         begin
-          U := PUpval(PtrOf(PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[PWord(PByte(IP) - 5)^]));
+          { the index: InsUpv's 32 bits of the instruction before IP }
+          U := PUpval(PtrOf(PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[PCardinal(PByte(IP) - 5)^]));
           if U^.StackIndex >= 0 then R[A] := VS[U^.StackIndex] else R[A] := U^.Value;
         end;
       { an import binding: its exporter's cell in this module's cell table R[B], entry C (Execute's opModGet);
@@ -133,7 +134,7 @@ begin
         end;
       opSetUpv:
         begin
-          U := PUpval(PtrOf(PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[PWord(PByte(IP) - 5)^]));
+          U := PUpval(PtrOf(PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[PCardinal(PByte(IP) - 5)^]));
           if U^.StackIndex >= 0 then VS[U^.StackIndex] := R[A]
           else
           begin

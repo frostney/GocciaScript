@@ -1802,6 +1802,20 @@ begin
   end;
 end;
 
+{ the frame's own closure's upvalue K was set to node N in block B (OUpvNode) }
+procedure ONoteUpvSet(K, N, B: Integer);
+var J, Old: Integer;
+begin
+  Old := Length(OUpvNode);
+  if K >= Old then
+  begin
+    J := Max(K + 8, Old * 2);
+    SetLength(OUpvNode, J); SetLength(OUpvEp, J); SetLength(OUpvBlk, J);
+    for J := Old to High(OUpvEp) do OUpvEp[J] := -1;
+  end;
+  OUpvNode[K] := N; OUpvEp[K] := OUpvEpoch; OUpvBlk[K] := B;
+end;
+
 function OConstI(B: Integer; X: Int64): Integer;
 begin Result := OEmitNode(B, onConst, vkInt, -1, -1, Int32(X)); end;
 
@@ -2239,15 +2253,7 @@ begin
     OEmbedInstr(B, PC, I);
     { the frame's own closure's upvalue set: what it stored, for the reads after it (opGetUpv) }
     if not OFail and (Op = opSetUpv) and (OVFrame[PC] < 0) and (OMap[A] >= 0) then
-    begin
-      X := OB_(I);
-      if X >= Length(OUpvNode) then
-      begin
-        SetLength(OUpvNode, X + 8); SetLength(OUpvEp, X + 8); SetLength(OUpvBlk, X + 8);
-        for Y := X to X + 7 do OUpvEp[Y] := -1;
-      end;
-      OUpvNode[X] := OMap[A]; OUpvEp[X] := OUpvEpoch; OUpvBlk[X] := B;
-    end;
+      ONoteUpvSet(InsUpv(I), OMap[A], B);
     Exit;
   end;
   if OVRole[PC] = 1 then
@@ -2404,19 +2410,10 @@ begin
       begin
         { (the frame's own closure's only: an inlined callee's is embedded) }
         if OMap[A] >= 0 then Y := OMap[A] else Y := -1 - A;
-        N := OEmitNode(B, onUpvSet, vkNone, -1, Y, OB_(I));
+        N := OEmitNode(B, onUpvSet, vkNone, -1, Y, InsUpv(I));
         if OFail then Exit;
         { what it stored, for the reads after it (opGetUpv), as for an embedded set }
-        if OMap[A] >= 0 then
-        begin
-          X := OB_(I);
-          if X >= Length(OUpvNode) then
-          begin
-            SetLength(OUpvNode, X + 8); SetLength(OUpvEp, X + 8); SetLength(OUpvBlk, X + 8);
-            for Y := X to X + 7 do OUpvEp[Y] := -1;
-          end;
-          OUpvNode[X] := OMap[A]; OUpvEp[X] := OUpvEpoch; OUpvBlk[X] := B;
-        end;
+        if OMap[A] >= 0 then ONoteUpvSet(InsUpv(I), OMap[A], B);
         Exit;
       end;
     opGetUpv:
@@ -2424,12 +2421,13 @@ begin
         { an inlined callee's: its own closure's (in its call's register, the guard checked) }
         if OVFrame[PC] >= 0 then X := OSites[OVFrame[PC]].A else X := -1;
         { the value the frame's own closure's last set of it in this block stored, nothing since able to change it }
-        if (X < 0) and (OB_(I) < Length(OUpvNode)) and (OUpvEp[OB_(I)] = OUpvEpoch) and (OUpvBlk[OB_(I)] = B) then
+        Y := InsUpv(I);
+        if (X < 0) and (Y < Length(OUpvNode)) and (OUpvEp[Y] = OUpvEpoch) and (OUpvBlk[Y] = B) then
         begin
-          OMap[A] := OUpvNode[OB_(I)];
+          OMap[A] := OUpvNode[Y];
           Exit;
         end;
-        N := OEmitNode(B, onUpvGet, vkNone, X, A, OB_(I));
+        N := OEmitNode(B, onUpvGet, vkNone, X, A, Y);
         { (an inlined call's callee: its read's once bit is found by its instruction) }
         if not OFail and (OOnceCallee[PC] >= 0) then ON[N].PC := PC;
         OMap[A] := -1;
@@ -8276,7 +8274,7 @@ begin
       begin
         { the closure's upvalue (when the closure is known): open, its register's value }
         if (Clo = nil) or not IsPtr(Clo^.Aux2) then Exit;
-        V := PValueArray(PtrOf(Clo^.Aux2))^.Data[OB_(I)];
+        V := PValueArray(PtrOf(Clo^.Aux2))^.Data[InsUpv(I)];
         if not IsPtr(V) then Exit;
         if PUpval(PtrOf(V))^.StackIndex >= 0 then Result := VStack[PUpval(PtrOf(V))^.StackIndex]
         else Result := PUpval(PtrOf(V))^.Value;
@@ -8874,7 +8872,7 @@ begin
         end
         else V := Fr^.Closure;
         if not IsObject(V) or not IsPtr(ObjOf(V)^.Aux2) then Exit;
-        V := PValueArray(PtrOf(ObjOf(V)^.Aux2))^.Data[OB_(I)];
+        V := PValueArray(PtrOf(ObjOf(V)^.Aux2))^.Data[InsUpv(I)];
         if not IsPtr(V) then Exit;
         if PUpval(PtrOf(V))^.StackIndex >= 0 then Result := VStack[PUpval(PtrOf(V))^.StackIndex]
         else Result := PUpval(PtrOf(V))^.Value;
