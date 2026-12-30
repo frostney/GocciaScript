@@ -730,7 +730,7 @@ type
       host-environment.md); its time zone is read once, then. Not with Deterministic }
     property HostEnvironment: UnicodeString read FHostEnvironment write FHostEnvironment;
     { the capability decisions of the run (GocciaScript's capability audit, docs/capability-audit.md): the Function
-      constructor's, a ShadowRealm's, an eval's, and what the host reports through Audit, each at the script's call
+      constructor's, a ShadowRealm's, and what the host reports through Audit, each at the script's call
       site. A sink that raises ends the run past every handler (gaHostAbort); an EGocciaHostStop comes out of Run.
       Set before Run }
     property AuditSink: TGocciaCapabilityAuditSink read FAuditSink write FAuditSink;

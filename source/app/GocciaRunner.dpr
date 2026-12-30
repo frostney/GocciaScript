@@ -1013,8 +1013,14 @@ begin
   { the text as the source pipeline joins it, and the original as the map's source content, as GocciaScript's }
   Text := StringListToSourceText(ASource);
   { read as the run reads it: semicolons decide what a container's text holds }
-  Transformed := TGocciaJSXTransformer.Transform(Text, AFileName, DEFAULT_JSX_FACTORY_NAME,
-    DEFAULT_JSX_FRAGMENT_NAME, False, False, AAutomaticSemicolonInsertion);
+  try
+    Transformed := TGocciaJSXTransformer.Transform(Text, AFileName, DEFAULT_JSX_FACTORY_NAME,
+      DEFAULT_JSX_FRAGMENT_NAME, False, False, AAutomaticSemicolonInsertion);
+  except
+    { the run transforms the file the same way next, and reports this error as it does every syntax error }
+    on TGocciaSyntaxError do
+      Exit;
+  end;
   try
     if Assigned(Transformed.SourceMap) then
       Transformed.SourceMap.SetSourceContent(0, Text);
