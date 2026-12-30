@@ -59,20 +59,22 @@ int identity_i32(int a) {
 // label keeps the exported name free of the "@12" that stdcall adds to it.
 // Every other target has one convention, and there these are plain functions.
 #if defined(_WIN32) && defined(__i386__)
-#  define FFI_STDCALL(name) __asm__("_" #name) __attribute__((stdcall))
+#  define FFI_STDCALL __attribute__((stdcall))
+#  define FFI_PLAIN_NAME(name) __asm__("_" #name)
 #else
-#  define FFI_STDCALL(name)
+#  define FFI_STDCALL
+#  define FFI_PLAIN_NAME(name)
 #endif
 
-int32_t ffi_stdcall_digits(int32_t a, int32_t b, int32_t c)
-  FFI_STDCALL(ffi_stdcall_digits);
-int32_t ffi_stdcall_digits(int32_t a, int32_t b, int32_t c) {
+int32_t FFI_STDCALL ffi_stdcall_digits(int32_t a, int32_t b, int32_t c)
+  FFI_PLAIN_NAME(ffi_stdcall_digits);
+int32_t FFI_STDCALL ffi_stdcall_digits(int32_t a, int32_t b, int32_t c) {
   return a * 100 + b * 10 + c;
 }
 
-double ffi_stdcall_scale(double value, int32_t factor)
-  FFI_STDCALL(ffi_stdcall_scale);
-double ffi_stdcall_scale(double value, int32_t factor) {
+double FFI_STDCALL ffi_stdcall_scale(double value, int32_t factor)
+  FFI_PLAIN_NAME(ffi_stdcall_scale);
+double FFI_STDCALL ffi_stdcall_scale(double value, int32_t factor) {
   return value * factor;
 }
 
