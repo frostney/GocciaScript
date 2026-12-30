@@ -420,7 +420,7 @@ end;
 
 { sbWrite(path, data, append): data a string or an ArrayBuffer (sbBytes) }
 function SB_Write(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Path, Op: UnicodeString; Data, Existing, Combined: TBytes; Append_: Boolean;
+var Path, Op: UnicodeString; Data: TBytes; Append_: Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
   Path := StrArg(Args, Argc, 1);
@@ -430,16 +430,7 @@ begin
   Res := VUndefined;
   try
     if Append_ then
-    begin
-      { opening for append refuses a read-only path before the content is copied, and creates a missing file; an
-        append does not read, so the access time stays }
-      Box.Fs.Open(AtCwd(Path), omAppend).Free;
-      Existing := Box.Fs.SnapshotReadAllBytes(AtCwd(Path));
-      SetLength(Combined, Length(Existing) + Length(Data));
-      if Length(Existing) > 0 then Move(Existing[0], Combined[0], Length(Existing));
-      if Length(Data) > 0 then Move(Data[0], Combined[Length(Existing)], Length(Data));
-      Box.Fs.WriteAllBytes(AtCwd(Path), Combined);
-    end
+      Box.Fs.AppendAllBytes(AtCwd(Path), Data)
     else
       Box.Fs.WriteAllBytes(AtCwd(Path), Data);
   except
@@ -835,7 +826,7 @@ end;
 
 { sbShell(commandLine, hasCwd, cwd, hasEnv, envPairs): [exitCode, stdout, stderr] }
 function SB_Shell(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var R: TExecResult; Opt: TSandboxShellExecOptions; Base: Integer; OutBytes: Int64;
+var R: TExecResult; Opt: TSandboxShellExecOptions; Base, Rested: Integer; OutBytes: Int64;
   Ok: Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
@@ -851,10 +842,17 @@ begin
     if Opt.HasEnv and (Argc >= 5) then Opt.Environment := StrsArg(Args, Argc, 5);
   end;
   try
-    if Opt.HasCwd or Opt.HasEnv then
-      R := Box.Shell.Exec(StrArg(Args, Argc, 1), Opt)
-    else
-      R := Box.Shell.Exec(StrArg(Args, Argc, 1));
+    { as in SB_RunScript }
+    Rested := HeapRestsAt;
+    HeapRestsAt := TempTop + 1;
+    try
+      if Opt.HasCwd or Opt.HasEnv then
+        R := Box.Shell.Exec(StrArg(Args, Argc, 1), Opt)
+      else
+        R := Box.Shell.Exec(StrArg(Args, Argc, 1));
+    finally
+      HeapRestsAt := Rested;
+    end;
   except
     on E: ENativeWorkStopped do Exit(False);
     on E: ENativeMemoryLimit do Exit(ThrowMemoryLimit(E.Message));
@@ -892,7 +890,7 @@ end;
   result, error, diff, failureKind] }
 function SB_RunScript(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Opt: TGocciaSandboxRunOptions; R: TGocciaSandboxRunResult; Copies: TStringArray; C: TGocciaSandboxCopySpec;
-  I, Base: Integer; Kind, A, B: UnicodeString; Bytes: TBytes;
+  I, Base, Rested: Integer; Kind, A, B: UnicodeString; Bytes: TBytes;
   Ok: Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
@@ -941,7 +939,15 @@ begin
       Opt.Copies[High(Opt.Copies)] := C;
       Opt.Isolated := True;
     end;
-    R := Box.RunScriptCallback(Box, Box.Fs.Normalize(StrArg(Args, Argc, 1), Box.Shell.WorkingDirectory), Opt);
+    { a built-in that a script called holds no value but its arguments, which are rooted. A host that starts a nested
+      run itself, from a callback that another built-in made, gets none of this }
+    Rested := HeapRestsAt;
+    HeapRestsAt := TempTop + 1;
+    try
+      R := Box.RunScriptCallback(Box, Box.Fs.Normalize(StrArg(Args, Argc, 1), Box.Shell.WorkingDirectory), Opt);
+    finally
+      HeapRestsAt := Rested;
+    end;
   except
     on E: Exception do
     begin

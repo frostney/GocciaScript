@@ -913,7 +913,7 @@ begin
     Host.Ready.Values['app:beside-virtual.js'] := 'export const from = "beside the virtual module";';
     Host.Ready.Values['app:dir/main.js'] := 'export { from } from "../up.js";';
     Host.Ready.Values['app:up.js'] := 'export const from = "supplied";';
-    Host.Ready.Values['bare'] := 'export const from = "bare";';
+    Host.Ready.Values['bare'] := 'export const from = "bare"; export const url = import.meta.url;';
     Host.Ready.Values['pkg/main'] := 'export { from } from "./part.js";';
     Host.Ready.Values['pkg/part.js'] := 'export const from = "part";';
     Host.Ready.Values['https://example.test/lib.js'] := 'export { from } from "/other.js";';
@@ -968,6 +968,7 @@ begin
     Names('try { await import("app:typed", { with: { type: "json" } }); } catch (e) { console.log(e.name); }' +
       'console.log(import.meta.resolve("bare"), import.meta.resolve("app:x/y.js"), import.meta.resolve("mapped") ===' +
       'import.meta.resolve("./aliased.mjs"));', '', 'TypeError bare app:x/y.js true');
+    Names('console.log((await import("bare")).url);', '', 'bare');
 
     { a virtual module keeps its source phase, also under a name that was refused before }
     Host.Refuses := True;

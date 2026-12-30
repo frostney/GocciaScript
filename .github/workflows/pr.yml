@@ -80,7 +80,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
+        uses: frostney/fpc-toolchain@f24fc57953daa209cbef725169c09218bbde337b # tag 3.3.1-b23 (fpc-toolchain#217), ahead of v1
 
       - name: Set up lwpt
         uses: ./.github/actions/setup-lwpt
@@ -156,7 +156,7 @@ jobs:
           git checkout "$GITHUB_SHA" -- .github/actions/setup-lwpt
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
+        uses: frostney/fpc-toolchain@f24fc57953daa209cbef725169c09218bbde337b # tag 3.3.1-b23 (fpc-toolchain#217), ahead of v1
 
       # A base from before the move to lwpt (ADR 0355) builds with its build.pas; its lwpt.toml has only the library.
       # Remove both conditions once no pull request has such a base.
@@ -221,7 +221,7 @@ jobs:
           git checkout "$GITHUB_SHA" -- .github/actions/upload-artifact
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
+        uses: frostney/fpc-toolchain@f24fc57953daa209cbef725169c09218bbde337b # tag 3.3.1-b23 (fpc-toolchain#217), ahead of v1
 
       # As in build-main: a base from before the move to lwpt builds with its build.pas.
       - name: Set up lwpt
@@ -272,7 +272,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
+        uses: frostney/fpc-toolchain@f24fc57953daa209cbef725169c09218bbde337b # tag 3.3.1-b23 (fpc-toolchain#217), ahead of v1
 
       - name: Set up lwpt
         uses: ./.github/actions/setup-lwpt
@@ -317,7 +317,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
+        uses: frostney/fpc-toolchain@f24fc57953daa209cbef725169c09218bbde337b # tag 3.3.1-b23 (fpc-toolchain#217), ahead of v1
         with:
           targets: i386-win32
 
@@ -350,7 +350,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
+        uses: frostney/fpc-toolchain@f24fc57953daa209cbef725169c09218bbde337b # tag 3.3.1-b23 (fpc-toolchain#217), ahead of v1
         with:
           targets: i386-win32
 
@@ -372,7 +372,8 @@ jobs:
       - name: Run Pascal unit tests
         run: lwpt test --mode release
 
-  # ci.yml runs the same steps on pushes to main. Keep the two lists identical.
+  # docs.yml runs the same steps on pushes to main. Keep the two lists identical,
+  # except that only this one gives the length check a base.
   docs:
     needs: plan
     if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'docs') }}
@@ -380,6 +381,8 @@ jobs:
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
+          # The pull request's merge commit and its first parent, the base it merges into
+          fetch-depth: 2
           persist-credentials: false
 
       - name: Lint Markdown
@@ -391,11 +394,19 @@ jobs:
       - name: Self-test doc-check file discovery
         run: npx tsx scripts/doc-checks/markdown-files.self-test.ts
 
+      - name: Self-test the doc duplication check's arguments
+        run: npx tsx scripts/doc-checks/doc-duplication.self-test.ts
+
       - name: Check doc duplication
         run: npx tsx scripts/check-doc-duplication.ts
 
+      - name: Self-test the doc length check's headroom rule
+        run: npx tsx scripts/doc-checks/doc-length.self-test.ts
+
       - name: Check doc file length
-        run: npx tsx scripts/check-doc-length.ts
+        # A file this pull request grows keeps 40 lines under its limit for the
+        # others open at the same time (scripts/check-doc-length.ts).
+        run: npx tsx scripts/check-doc-length.ts --base HEAD^1
 
       - name: Check doc links
         run: npx tsx scripts/check-doc-links.ts
@@ -528,7 +539,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC with the wasm32-wasip1 units
-        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
+        uses: frostney/fpc-toolchain@f24fc57953daa209cbef725169c09218bbde337b # tag 3.3.1-b23 (fpc-toolchain#217), ahead of v1
         with:
           targets: wasm32-wasip1
 
@@ -820,7 +831,7 @@ jobs:
           path: test-results.json
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
+        uses: frostney/fpc-toolchain@f24fc57953daa209cbef725169c09218bbde337b # tag 3.3.1-b23 (fpc-toolchain#217), ahead of v1
 
       - name: Set up lwpt
         uses: ./.github/actions/setup-lwpt

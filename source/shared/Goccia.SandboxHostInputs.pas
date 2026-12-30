@@ -687,8 +687,7 @@ end;
 
 procedure TSandboxHostInputs.CopyFile(const AHostPath, ASandboxPath: string);
 begin
-  FFs.MakeDirectory(SandboxParentPath(ASandboxPath), True);
-  FFs.WriteAllBytes(ASandboxPath, ReadHostBytes(AHostPath));
+  FFs.StoreAllBytes(ASandboxPath, ReadHostBytes(AHostPath));
 end;
 
 function TSandboxHostInputs.ListDirectory(const AHold: THostDirectoryHold;

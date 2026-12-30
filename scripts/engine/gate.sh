@@ -67,14 +67,21 @@ if [ -n "$B" ]; then
     gate_rc=1
   fi
 fi
+# digest COMMAND...: the bundle's line for the comparison below. A run that does not exit 0 matches no digest.
+digest() {
+  out=$("$@" 2>&1) && rc=0 || rc=$?
+  d=$(printf '%s\n' "$out" | grep -a 'DIGEST' | head -1)
+  [ "$rc" = 0 ] || d="exit $rc $d"
+  echo "$n | $d"
+}
 if [ -n "${GOCCIA_WT_DIR:-}" ]; then
   for f in "$GOCCIA_WT_DIR"/web-tooling-*.js; do
     [ -e "$f" ] || continue
     n=$(basename "$f" .js)
     if command -v timeout >/dev/null 2>&1; then
-      ( d=$(timeout 900 "$BIN" "$f" 2>&1 | grep -a 'DIGEST' | head -1); echo "$n | $d" ) &
+      digest timeout 900 "$BIN" "$f" &
     else
-      ( d=$(perl -e 'alarm 900; exec { $ARGV[0] } @ARGV' "$BIN" "$f" 2>&1 | grep -a 'DIGEST' | head -1); echo "$n | $d" ) &
+      digest perl -e 'alarm 900; exec { $ARGV[0] } @ARGV' "$BIN" "$f" &
     fi
   done > "$OUT/$N-digests.raw" 2>/dev/null
   wait

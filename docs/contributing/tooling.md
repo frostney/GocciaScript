@@ -91,7 +91,7 @@ All four layers enforce the same rules, providing defence in depth. The typical 
 
 ## Markdown Lint
 
-The pre-commit `lint-markdown` check runs `markdownlint-cli2` on the staged Markdown files only, each passed as a literal path, and skips a staged symlink, so it never reports a file you did not stage. The other pre-commit doc checks still read Markdown nobody staged: `check-doc-links`, `check-doc-length` and `check-doc-duplication` read every file git would add, untracked ones included, and `check-doc-symbols` reads every Markdown file in the directories it covers. CI's docs job lints the whole tree from the `globs` in `.markdownlint-cli2.jsonc` and skips what `.gitignore` excludes; `npx markdownlint-cli2` with no files runs that check locally.
+The pre-commit `lint-markdown` check runs `markdownlint-cli2` on the staged Markdown files only, each passed as a literal path, and skips a staged symlink, so it never reports a file you did not stage. The other pre-commit doc checks still read Markdown nobody staged: `check-doc-links`, `check-doc-length` and `check-doc-duplication` read every file git would add, untracked ones included, and `check-doc-symbols` reads every Markdown file in the directories it covers. CI's docs job lints the whole tree from the `globs` in `.markdownlint-cli2.jsonc` and skips what `.gitignore` excludes; `npx markdownlint-cli2` with no files runs that check locally. To see whether one page repeats another, give `check-doc-duplication` its path, `npx tsx scripts/check-doc-duplication.ts docs/testing.md`: it still compares the page with every other file and reports only the duplicates with a copy in it. `check-doc-length` holds a page a pull request grows against its base, or the working tree grows at a commit against `HEAD` (or the branch a merge takes in), 40 lines under its limit, and `main` to the limit alone: each pull request is checked on its own merge with `main`, so the 40 lines are what open pull requests that grow the same page share, and `main` normally fails only when together they grow it by more. A `<!-- doc-length-limit: N -->` override for a page you grow is at least its new length plus 40; give a page that often grows more, so the next change does not have to raise it again.
 
 ## Platform-Specific Pitfalls
 
@@ -486,7 +486,7 @@ TEST262_PATH=../test262 bun run scripts/build-fuzz-corpus.ts
 
 AFL++ needs a coverage-instrumented harness, and FPC has no AFL compiler, so
 the instrumentation comes from the assembler. On x86-64 Linux with `curl`
-and access to GitHub, a C compiler and make:
+7.71 or later and access to GitHub, a C compiler and make:
 
 ```bash
 scripts/afl/build-afl.sh
@@ -702,7 +702,7 @@ GOCCIA_NURSERY_KB=16 GOCCIA_GC_VERIFY=1 build/GocciaTestRunner -P tests/built-in
   `--gc-verify`, each digest compared with `scripts/engine/digests.txt`;
 - each regression script in `scripts/engine/regress` with 16, 64 and 128 KB
   nurseries, `--gc-verify` and `GOCCIA_HOST=1`; a first line `// goccia-flags: ...`
-  adds options such as `--gc-stress`, and each script prints `ok` last;
+  adds options such as `--gc-stress`, and each script prints `ok` last and exits 0;
 - every test file under `tests/` through `scripts/engine/gcstress-tests.py`, which
   runs it with `build/GocciaTestRunner` (or `GOCCIA_TESTRUNNER_BIN`) as is and with
   a 16 KB nursery and `GOCCIA_GC_VERIFY=1`, and reports a stressed run that differs
@@ -715,7 +715,7 @@ rebuilding it meanwhile does not fail the rest of the run. A
 which is why the tests that build large heaps read `Goccia.build.gcStress` (below). Run it
 for any change near allocation or rooting, as part of the
 [engine gate](../engine/README.md#gate); CI does not run the whole sweep. On every pull request that changes the engine, the Engine workflow runs
-the regress scripts it lists on i386-win32 with a 16 KB nursery and `--gc-verify`, and `realm-setup-moves.js` again with a 4 KB
+the regress scripts `scripts/engine/ci/platform-test.sh` lists on i386-win32 with a 16 KB nursery and `--gc-verify`, and `realm-setup-moves.js` again with a 4 KB
 nursery, which collects inside realm setup calls a 16 KB one passes over ([#2662](https://github.com/frostney/GocciaScript/issues/2662)).
 The scheduled GC-stress workflow below runs on Linux x86-64 only, and i386 reads a call's arguments in another order, so a root
 read as an argument before an allocating one goes stale only there ([#2311](https://github.com/frostney/GocciaScript/issues/2311)).

@@ -1,10 +1,5 @@
 import { type CheckResult, loadCheckResults } from "@/lib/check-runs";
-import {
-  compatibilityReading,
-  modesReading,
-  NOT_COVERED,
-  NOT_COVERED_TITLE,
-} from "@/lib/compatibility-text";
+import { compatibilityReading, modesReading } from "@/lib/compatibility-text";
 import { compatibilityFigures } from "@/lib/compatibility-view";
 import { resolveRepositoryLinks } from "@/lib/docs-links";
 import { docsList } from "@/lib/docs-list";
@@ -17,28 +12,27 @@ import {
   docsSource,
 } from "@/lib/docs-source";
 import { EXAMPLES, type Example } from "@/lib/examples";
+import { GITHUB_REPO_URL, type ReleaseInfo } from "@/lib/github";
 import {
-  fetchLatestRelease,
-  GITHUB_REPO_URL,
-  type ReleaseInfo,
-} from "@/lib/github";
-import {
-  ALL_DOWNLOADS,
   CONTROLS,
-  CONTROLS_LINK,
+  CONTROLS_TEXT,
   CONTROLS_TITLE,
   type CodeSample,
+  choiceCommand,
   EMBED,
   EVIDENCE_TITLE,
+  EXAMPLE,
   HOSTS,
-  INSTALL_TITLE,
-  installMethods,
-  LANGUAGE,
-  SANDBOX,
+  INSTALLS,
+  OTHER_WAYS_TEXT,
+  OTHER_WAYS_TITLE,
   TRY,
-  versionText,
+  USES,
+  USES_TEXT,
+  USES_TITLE,
 } from "@/lib/home";
 import { type Figure, homeFigures } from "@/lib/home-figures";
+import { INSTALL_WAYS } from "@/lib/install-commands";
 import {
   DOWNLOADS,
   downloads,
@@ -51,6 +45,7 @@ import {
   SOURCE,
   WASM,
 } from "@/lib/installation";
+import { latestRelease } from "@/lib/latest-release";
 import { PERFORMANCE_SUITE_LABELS } from "@/lib/performance-engines";
 import {
   HOW_MEASURED,
@@ -67,6 +62,13 @@ import {
 } from "@/lib/performance-view";
 import { HOME_INTRO, HOME_TITLE } from "@/lib/positioning";
 import { linkServedLogo } from "@/lib/readme-logo";
+import {
+  ALL_WAYS,
+  newsText,
+  releaseNotesLink,
+  releaseText,
+  statusText,
+} from "@/lib/release-text";
 import {
   ABOUT_TEST262,
   CHECKS_TITLE,
@@ -234,7 +236,7 @@ async function docsMarkdown(id: string): Promise<string | null> {
 
 async function homeMarkdown(): Promise<string> {
   const [release, test262, performance] = await Promise.all([
-    fetchLatestRelease(),
+    latestRelease(),
     loadTest262DashboardData(),
     loadPerformanceView(),
   ]);
@@ -256,6 +258,16 @@ function sampleLines({ code, language, output }: CodeSample): string[] {
 const link = ({ href, label }: { href: string; label: string }) =>
   `[${label}](${href})`;
 
+/** The latest release, as `LatestRelease` shows it. */
+const releaseLines = (release: ReleaseInfo | null): string[] => [
+  ...(release ? [`${releaseText(release)}.`, ""] : []),
+  ...[newsText(release), statusText(release)].flatMap((text) =>
+    text ? [text, ""] : [],
+  ),
+  link(releaseNotesLink(release)),
+  "",
+];
+
 export function renderHomeMarkdown(
   release: ReleaseInfo | null,
   figures: readonly Figure[],
@@ -269,31 +281,72 @@ export function renderHomeMarkdown(
     "",
     list([link(EMBED), link(TRY), "[Questions and answers](/docs/questions)"]),
     "",
+    "## Install",
+    "",
+    ...Object.values(INSTALL_WAYS).flatMap((way) => [
+      `${way.label}:`,
+      "",
+      ...sampleLines(way),
+      "",
+    ]),
+    INSTALLS,
+    "",
+    ...releaseLines(release),
+    link(ALL_WAYS),
+    "",
+    `## ${EXAMPLE.title}`,
+    "",
+    EXAMPLE.text,
+    "",
+    ...EXAMPLE.steps.flatMap(({ step, sample }, index) => [
+      `${index + 1}. ${step}`,
+      "",
+      ...sampleLines(sample),
+      "",
+    ]),
+    link(EXAMPLE.link),
+    "",
+    `### ${OTHER_WAYS_TITLE}`,
+    "",
+    OTHER_WAYS_TEXT,
+    "",
     ...HOSTS.flatMap((host) => [
       `${host.label}:`,
       "",
       ...sampleLines(host),
       "",
     ]),
-    `## ${SANDBOX.title}`,
-    "",
-    SANDBOX.text,
-    "",
-    ...sampleLines(SANDBOX.sample),
-    "",
-    `${SANDBOX.usedBy} ${link(SANDBOX.user)}.`,
-    "",
-    link(SANDBOX.link),
-    "",
     `## ${CONTROLS_TITLE}`,
     "",
+    CONTROLS_TEXT,
+    "",
     ...CONTROLS.flatMap((control) => [
-      `**${control.label}** (${control.flag}): ${control.text}`,
+      `**${control.label}** (${control.flag}): ${control.text} ${control.links.map(link).join(" ")}`,
       "",
-      ...sampleLines(control),
+      fence(`// ${control.script}\n${control.code}`, "ts"),
       "",
+      ...control.choices.flatMap((choice) => [
+        `${choice.label}:`,
+        "",
+        ...(choice.file
+          ? [fence(`// ${choice.file.name}\n${choice.file.code}`, "ts"), ""]
+          : []),
+        fence(
+          `$ ${choiceCommand(control, choice)}\n${choice.output.text}`,
+          "text",
+        ),
+        "",
+      ]),
     ]),
-    link(CONTROLS_LINK),
+    `## ${USES_TITLE}`,
+    "",
+    USES_TEXT,
+    "",
+    list(
+      USES.map(({ title, text, links = [] }) =>
+        [`**${title}**: ${text}`, ...links.map(link)].join(" "),
+      ),
+    ),
     "",
     `## ${EVIDENCE_TITLE}`,
     "",
@@ -302,24 +355,6 @@ export function renderHomeMarkdown(
         (figure) => `**${figure.value}** ${figure.text}. ${link(figure.link)}`,
       ),
     ),
-    "",
-    `## ${LANGUAGE.title}`,
-    "",
-    LANGUAGE.text,
-    "",
-    link(LANGUAGE.link),
-    "",
-    `## ${INSTALL_TITLE}`,
-    "",
-    versionText(release),
-    "",
-    ...installMethods(release).flatMap((method) => [
-      `**${method.label}.** ${method.text}`,
-      "",
-      ...sampleLines(method),
-      "",
-    ]),
-    link(ALL_DOWNLOADS),
   ].join("\n");
 }
 
@@ -338,8 +373,9 @@ export function renderInstallationMarkdown(
     "",
     `# ${INSTALLATION_TITLE}`,
     "",
-    `${INSTALLATION_INTRO} ${versionText(release)}`,
+    INSTALLATION_INTRO,
     "",
+    ...releaseLines(release),
     ...installWays(release).flatMap((way) => [
       `**${way.label}.** ${way.text} ${link(way.link)}`,
       "",
@@ -401,7 +437,7 @@ export function renderCompatibilityMarkdown(
   return [
     frontmatter(
       "Compatibility - GocciaScript",
-      "The latest test262 result of GocciaScript, area by area, and what it does not cover, from the same data as the Compatibility page.",
+      "The latest test262 result of GocciaScript, area by area, from the same data as the Compatibility page.",
     ),
     "",
     `# ${conformanceClaim(latest?.summary ?? null)}`,
@@ -424,15 +460,6 @@ export function renderCompatibilityMarkdown(
         ]
       : // The page shows the loader's diagnosis; carry the same one.
         [data.message ?? RESULT_UNREADABLE]),
-    "",
-    `## ${NOT_COVERED_TITLE}`,
-    "",
-    list(
-      NOT_COVERED.map(
-        ({ title, text, link }) =>
-          `**${title}.** ${text} [${link.label}](${link.href})`,
-      ),
-    ),
     "",
     "## How it is counted",
     "",
@@ -691,7 +718,7 @@ export async function createSiteMarkdown(
     case "docs":
       return docsMarkdown(route.id);
     case "installation":
-      return renderInstallationMarkdown(await fetchLatestRelease());
+      return renderInstallationMarkdown(await latestRelease());
     case "compatibility": {
       const data = await loadTest262DashboardData();
       return renderCompatibilityMarkdown(data);

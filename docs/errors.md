@@ -5,7 +5,7 @@
 ## Executive Summary
 
 - **Error types** -- `Error`, `TypeError`, `ReferenceError`, `RangeError`, `SyntaxError`, `URIError`, `AggregateError`, `SuppressedError`, plus the uncatchable resource ceilings `TimeoutError` (`--timeout`), `InstructionLimitError` (`--max-instructions`) and `MemoryLimitError` (`--max-memory`)
-- **`--max-memory` refuses at the next safe point** -- a full collection that leaves more live than the limit makes the next back edge or call throw a **catchable** `RangeError`, so a script can drop what it holds and go on; eight refusals in a row that free nothing end the run with the **uncatchable** `MemoryLimitError`. An explicit reservation that does not fit, such as an `ArrayBuffer`'s bytes, an array's elements or a built string, is a `RangeError` at once and counts toward the eight, unless it alone is larger than the whole limit ([ADR 0185](adr/0185-g2-refuses-memory-at-the-next-safe-point.md), [ADR 0202](adr/0202-the-memory-limit-counts-keys-and-shapes-and-refuses-sized-allocations-first.md), [ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md))
+- **`--max-memory` refuses at the next safe point** -- a full collection that leaves more live than the limit makes the next back edge or call throw a **catchable** `RangeError`, so a script can drop what it holds and go on; eight refusals in a row that free nothing end the run with the **uncatchable** `MemoryLimitError`. An explicit reservation that does not fit, such as an `ArrayBuffer`'s bytes, an array's elements or a built string, is a `RangeError` at once and counts toward the eight, unless it alone is larger than the whole limit. So does text that is kept until the run ends: what a script prints in sandbox mode, with `--output=json` or `compact-json`, and a test file's snapshots. Text that is printed as it comes counts for nothing ([ADR 0185](adr/0185-g2-refuses-memory-at-the-next-safe-point.md), [ADR 0202](adr/0202-the-memory-limit-counts-keys-and-shapes-and-refuses-sized-allocations-first.md), [ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md))
 - **Engine-integrity faults** -- Not an error type at all: an access violation, a failed internal assertion or another engine fault is never turned into a JavaScript error; it unwinds past every `catch` to the host, because a script cannot meaningfully continue on top of one, and the application stops with an `Engine fault:` diagnostic and exit code `70`. See [ADR 0109](adr/0109-engine-integrity-faults-are-uncatchable.md) and [ADR 0201](adr/0201-every-application-stops-on-an-engine-fault.md)
 - **Parser and early syntax errors** -- Displayed with source context, a caret at the error's position (a repeated name is reported where it repeats; a few errors report the start of the declaration they are in, such as a duplicate `export default`, which reports its `export` keyword), and optional suggestion text (e.g., "Use 'let' or 'const' instead")
 - **Runtime errors** -- Carry `name`, `message`, `stack`, and optional `cause`; catchable with `try`/`catch`/`finally`. A promise left rejected with no handler is reported as an uncaught error and fails the run
@@ -248,13 +248,14 @@ than claiming that the sandbox performed an operating-system call.
 | Virtual filesystem failure | `code` | Message description |
 |----------------------------|--------|---------------------|
 | Invalid path | `EINVAL` | `invalid argument` |
+| New name or path over its [longest length](built-ins.md#sandbox-modules) | `ENAMETOOLONG` | `name too long` |
 | Path not found | `ENOENT` | `no such file or directory` |
 | Path already exists | `EEXIST` | `file already exists` |
 | Path component is not a directory | `ENOTDIR` | `not a directory` |
 | File operation targets a directory | `EISDIR` | `illegal operation on a directory` |
 | Directory is not empty | `ENOTEMPTY` | `directory not empty` |
 | File or directory is busy | `EBUSY` | `resource busy or locked` |
-| Sandbox byte quota exceeded | `ENOSPC` | `no space left on device` |
+| Sandbox quota of bytes, or of files and directories, exceeded. The write changes nothing, but a redirection of the shell's (`>`, `>>`) has opened its file before | `ENOSPC` | `no space left on device` |
 | Write to a path the embedder marked read-only ([ADR 0144](adr/0144-read-only-paths-are-enforced-by-the-virtual-filesystem.md)) | `EROFS` | `read-only file system` |
 | Unexpected unclassified filesystem failure (internal fallback) | `EIO` | `i/o error` |
 

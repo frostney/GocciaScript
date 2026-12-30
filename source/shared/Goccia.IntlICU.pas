@@ -408,7 +408,9 @@ uses
   Goccia.DynamicLibraries,
   Goccia.ICU,
   Goccia.NumericText,
-  Goccia.TextEncoding;
+  Goccia.TextEncoding,
+  Goccia.ThreadCleanupRegistry,
+  Goccia.ThreadState;
 
 const
   ICU_SUCCESS = 0;
@@ -903,6 +905,8 @@ type
     EndIndex: Integer;
   end;
   TICUFieldSpanArray = array of TICUFieldSpan;
+  TIndexArray = array of Integer;
+  TSortKeyArray = array of Int64;
   TICUFieldTypeMapper = function(AField: Integer): string;
 
 var
@@ -914,6 +918,26 @@ var
   // names. Decided once, under IntlInitLock; see ICUISO8601NamesMissing.
   IntlISO8601NamesProbed: Boolean;
   IntlISO8601NamesMissing: Boolean;
+
+const
+  DATE_TIME_FORMATTER_CACHE_SIZE = 8;
+
+type
+  TCachedDateTimeFormatter = record
+    Key: string;
+    Formatter: TIntlDateTimeFormatter;
+  end;
+
+threadvar
+  { the formatters TryAcquireDateTimeFormatter keeps, each for its locale and
+    options, and the slot the next one takes; each thread closes its own when
+    it ends (CloseCachedDateTimeFormatters) }
+  { thread-owned: ICU formatters, which hold no engine memory and format alike
+    for every engine, so the engines of a thread share the eight }
+  DateTimeFormatterCache: array[0..DATE_TIME_FORMATTER_CACHE_SIZE - 1] of
+    TCachedDateTimeFormatter;
+  { thread-owned: DateTimeFormatterCache's next slot }
+  DateTimeFormatterCacheNext: Integer;
 
 function ICUSucceeded(const AStatus: TICUErrorCode): Boolean;
 begin
@@ -1327,15 +1351,13 @@ begin
   Result := string(U);
 end;
 
+{ AParts has room for one more after ACount }
 procedure AppendFormatPart(var AParts: TIntlFormatPartArray;
-  const APartType, AValue, ASource: string);
+  var ACount: Integer; const APartType, AValue, ASource: string);
 var
   Index: Integer;
 begin
-  if AValue = '' then
-    Exit;
-
-  Index := Length(AParts) - 1;
+  Index := ACount - 1;
   if (Index >= 0) and (AParts[Index].PartType = APartType) and
      (AParts[Index].Source = ASource) then
   begin
@@ -1343,56 +1365,26 @@ begin
     Exit;
   end;
 
-  SetLength(AParts, Length(AParts) + 1);
-  Index := Length(AParts) - 1;
-  AParts[Index].PartType := APartType;
-  AParts[Index].Value := AValue;
-  AParts[Index].Source := ASource;
-  AParts[Index].UnitIdentifier := '';
-end;
-
-procedure AppendFieldSpan(var ASpans: TICUFieldSpanArray;
-  ACategory, AField, AStartIndex, AEndIndex: Integer);
-var
-  Index: Integer;
-begin
-  if AEndIndex <= AStartIndex then
-    Exit;
-  SetLength(ASpans, Length(ASpans) + 1);
-  Index := Length(ASpans) - 1;
-  ASpans[Index].Category := ACategory;
-  ASpans[Index].Field := AField;
-  ASpans[Index].StartIndex := AStartIndex;
-  ASpans[Index].EndIndex := AEndIndex;
-end;
-
-procedure AddBoundary(var ABoundaries: array of Integer; var ACount: Integer;
-  AValue: Integer);
-var
-  I: Integer;
-begin
-  for I := 0 to ACount - 1 do
-    if ABoundaries[I] = AValue then
-      Exit;
-  ABoundaries[ACount] := AValue;
+  AParts[ACount].PartType := APartType;
+  AParts[ACount].Value := AValue;
+  AParts[ACount].Source := ASource;
+  AParts[ACount].UnitIdentifier := '';
   Inc(ACount);
 end;
 
-procedure SortBoundaries(var ABoundaries: array of Integer; ACount: Integer);
-var
-  I, J, Value: Integer;
+{ ASpans grows ahead of ACount: whoever collects the spans cuts it to ACount }
+procedure AppendFieldSpan(var ASpans: TICUFieldSpanArray; var ACount: Integer;
+  const ACategory, AField, AStartIndex, AEndIndex: Integer);
 begin
-  for I := 1 to ACount - 1 do
-  begin
-    Value := ABoundaries[I];
-    J := I - 1;
-    while (J >= 0) and (ABoundaries[J] > Value) do
-    begin
-      ABoundaries[J + 1] := ABoundaries[J];
-      Dec(J);
-    end;
-    ABoundaries[J + 1] := Value;
-  end;
+  if AEndIndex <= AStartIndex then
+    Exit;
+  if ACount = Length(ASpans) then
+    SetLength(ASpans, ACount * 2 + 8);
+  ASpans[ACount].Category := ACategory;
+  ASpans[ACount].Field := AField;
+  ASpans[ACount].StartIndex := AStartIndex;
+  ASpans[ACount].EndIndex := AEndIndex;
+  Inc(ACount);
 end;
 
 function NumberFieldToPartType(AField: Integer): string;
@@ -1459,120 +1451,208 @@ begin
   end;
 end;
 
-function BestPartTypeForSegment(const ASpans: TICUFieldSpanArray;
-  AFieldCategory, AStartIndex, AEndIndex: Integer;
-  AMapper: TICUFieldTypeMapper): string;
+{ Heap sort, whose time the order of the keys cannot raise }
+procedure SortKeys(var AKeys: TSortKeyArray);
 var
-  I, SpanLength, BestLength, BestField: Integer;
+  Key: Int64;
+  Count, Root, Parent, Child: Integer;
 begin
-  BestField := -1;
-  BestLength := MaxInt;
-  for I := 0 to Length(ASpans) - 1 do
-    if (ASpans[I].Category = AFieldCategory) and
-       (AStartIndex >= ASpans[I].StartIndex) and
-       (AEndIndex <= ASpans[I].EndIndex) then
-    begin
-      SpanLength := ASpans[I].EndIndex - ASpans[I].StartIndex;
-      if SpanLength < BestLength then
-      begin
-        BestLength := SpanLength;
-        BestField := ASpans[I].Field;
-      end;
-    end;
-
-  if BestField >= 0 then
-    Result := AMapper(BestField)
-  else
-    Result := 'literal';
-end;
-
-function HasContainingField(const ASpans: TICUFieldSpanArray;
-  AFieldCategory, AField, AStartIndex, AEndIndex: Integer): Boolean;
-var
-  I: Integer;
-begin
-  Result := False;
-  for I := 0 to Length(ASpans) - 1 do
-    if (ASpans[I].Category = AFieldCategory) and
-       ((AField < 0) or (ASpans[I].Field = AField)) and
-       (AStartIndex >= ASpans[I].StartIndex) and
-       (AEndIndex <= ASpans[I].EndIndex) then
-    begin
-      Result := True;
-      Exit;
-    end;
-end;
-
-function RangeSourceForSegment(const ASpans: TICUFieldSpanArray;
-  ARangeSpanCategory, AStartIndex, AEndIndex: Integer): string;
-var
-  I: Integer;
-begin
-  Result := 'shared';
-  if ARangeSpanCategory = 0 then
+  Count := Length(AKeys);
+  Root := Count div 2;
+  while Count > 1 do
   begin
-    Result := '';
-    Exit;
+    if Root > 0 then
+    begin
+      Dec(Root);
+      Key := AKeys[Root];
+    end
+    else
+    begin
+      Dec(Count);
+      Key := AKeys[Count];
+      AKeys[Count] := AKeys[0];
+    end;
+    Parent := Root;
+    Child := 2 * Parent + 1;
+    while Child < Count do
+    begin
+      if (Child + 1 < Count) and (AKeys[Child + 1] > AKeys[Child]) then
+        Inc(Child);
+      if AKeys[Child] <= Key then
+        Break;
+      AKeys[Parent] := AKeys[Child];
+      Parent := Child;
+      Child := 2 * Parent + 1;
+    end;
+    AKeys[Parent] := Key;
+  end;
+end;
+
+{ Where the spans cut a text of ALength characters: the start of each segment,
+  then ALength }
+function SegmentStarts(const ASpans: TICUFieldSpanArray;
+  const ALength: Integer): TIndexArray;
+var
+  Cuts: TSortKeyArray;
+  I, CutCount, Count: Integer;
+begin
+  SetLength(Cuts, 2 * Length(ASpans) + 2);
+  Cuts[0] := 0;
+  Cuts[1] := ALength;
+  CutCount := 2;
+  for I := 0 to High(ASpans) do
+    if (ASpans[I].StartIndex >= 0) and (ASpans[I].EndIndex <= ALength) then
+    begin
+      Cuts[CutCount] := ASpans[I].StartIndex;
+      Cuts[CutCount + 1] := ASpans[I].EndIndex;
+      Inc(CutCount, 2);
+    end;
+  SetLength(Cuts, CutCount);
+  SortKeys(Cuts);
+
+  SetLength(Result, CutCount);
+  Count := 0;
+  for I := 0 to High(Cuts) do
+    if (Count = 0) or (Cuts[I] <> Result[Count - 1]) then
+    begin
+      Result[Count] := Cuts[I];
+      Inc(Count);
+    end;
+  SetLength(Result, Count);
+end;
+
+{ The first segment that starts at APosition or later }
+function SegmentAt(const AStarts: TIndexArray;
+  const APosition: Integer): Integer;
+var
+  After, Middle: Integer;
+begin
+  Result := 0;
+  After := Length(AStarts);
+  while Result < After do
+  begin
+    Middle := (Result + After) div 2;
+    if AStarts[Middle] < APosition then
+      Result := Middle + 1
+    else
+      After := Middle;
+  end;
+end;
+
+{ The spans' indexes, the shortest span first and equal ones in their order }
+function SpansByLength(const ASpans: TICUFieldSpanArray): TIndexArray;
+var
+  Keys: TSortKeyArray;
+  I: Integer;
+begin
+  SetLength(Keys, Length(ASpans));
+  for I := 0 to High(ASpans) do
+    Keys[I] := (Int64(ASpans[I].EndIndex - ASpans[I].StartIndex) shl 32) or I;
+  SortKeys(Keys);
+  SetLength(Result, Length(ASpans));
+  for I := 0 to High(Keys) do
+    Result[I] := Integer(Keys[I] and $FFFFFFFF);
+end;
+
+{ For each segment the index of the span of ACategory, and of AField unless it
+  is negative, that contains it, or -1. Of several the first in AOrder, or in
+  ASpans when AOrder is nil: each span takes the segments no earlier one took,
+  and Next leads past those, so no segment is looked at for every span }
+function ContainingSpans(const ASpans: TICUFieldSpanArray;
+  const AOrder: TIndexArray; const ACategory, AField: Integer;
+  const AStarts: TIndexArray): TIndexArray;
+var
+  Next: TIndexArray;
+  SegmentCount, I, SpanIndex, Segment: Integer;
+
+  function NextFree(ASegment: Integer): Integer;
+  begin
+    while Next[ASegment] <> ASegment do
+    begin
+      Next[ASegment] := Next[Next[ASegment]];
+      ASegment := Next[ASegment];
+    end;
+    Result := ASegment;
   end;
 
-  for I := 0 to Length(ASpans) - 1 do
-    if (ASpans[I].Category = ARangeSpanCategory) and
-       (AStartIndex >= ASpans[I].StartIndex) and
-       (AEndIndex <= ASpans[I].EndIndex) then
+begin
+  SegmentCount := Length(AStarts) - 1;
+  SetLength(Result, SegmentCount);
+  SetLength(Next, SegmentCount + 1);
+  for I := 0 to SegmentCount - 1 do
+    Result[I] := -1;
+  for I := 0 to SegmentCount do
+    Next[I] := I;
+
+  for I := 0 to High(ASpans) do
+  begin
+    if AOrder = nil then
+      SpanIndex := I
+    else
+      SpanIndex := AOrder[I];
+    if (ASpans[SpanIndex].Category <> ACategory) or
+       ((AField >= 0) and (ASpans[SpanIndex].Field <> AField)) or
+       (ASpans[SpanIndex].StartIndex > AStarts[SegmentCount]) then
+      Continue;
+    Segment := NextFree(SegmentAt(AStarts, ASpans[SpanIndex].StartIndex));
+    while (Segment < SegmentCount) and
+      (AStarts[Segment + 1] <= ASpans[SpanIndex].EndIndex) do
     begin
-      if ASpans[I].Field = 0 then
-        Result := 'startRange'
-      else if ASpans[I].Field = 1 then
-        Result := 'endRange';
-      Exit;
+      Result[Segment] := SpanIndex;
+      Next[Segment] := Segment + 1;
+      Segment := NextFree(Segment + 1);
     end;
+  end;
+end;
+
+function SegmentPartType(const ASpans: TICUFieldSpanArray;
+  const ASpanIndex: Integer; const AValue: string;
+  const AMapper: TICUFieldTypeMapper): string;
+begin
+  if (ASpanIndex < 0) or (ASpans[ASpanIndex].Field < 0) then
+    Exit('literal');
+  Result := AMapper(ASpans[ASpanIndex].Field);
+  if Result <> 'sign' then
+    Exit;
+  if Pos('+', AValue) > 0 then
+    Result := 'plusSign'
+  else
+    Result := 'minusSign';
 end;
 
 function BuildPartsFromFieldSpans(const AFormatted: string;
   const ASpans: TICUFieldSpanArray; AFieldCategory, ARangeSpanCategory: Integer;
   AMapper: TICUFieldTypeMapper; out AParts: TIntlFormatPartArray): Boolean;
 var
-  Boundaries: array of Integer;
-  BoundaryCount, I, SegStart, SegEnd, FormattedLength: Integer;
-  PartType, Value, Source: string;
+  Starts, FieldSpans, RangeSpans: TIndexArray;
+  I, Count: Integer;
+  Value, Source: string;
 begin
-  Result := False;
-  SetLength(AParts, 0);
-  FormattedLength := Length(AFormatted);
-  SetLength(Boundaries, (Length(ASpans) * 2) + 2);
-  BoundaryCount := 0;
-  AddBoundary(Boundaries, BoundaryCount, 0);
-  AddBoundary(Boundaries, BoundaryCount, FormattedLength);
+  Starts := SegmentStarts(ASpans, Length(AFormatted));
+  FieldSpans := ContainingSpans(ASpans, SpansByLength(ASpans), AFieldCategory,
+    -1, Starts);
+  if ARangeSpanCategory <> 0 then
+    RangeSpans := ContainingSpans(ASpans, nil, ARangeSpanCategory, -1, Starts);
 
-  for I := 0 to Length(ASpans) - 1 do
-    if (ASpans[I].StartIndex >= 0) and
-       (ASpans[I].EndIndex <= FormattedLength) then
-    begin
-      AddBoundary(Boundaries, BoundaryCount, ASpans[I].StartIndex);
-      AddBoundary(Boundaries, BoundaryCount, ASpans[I].EndIndex);
-    end;
-
-  SortBoundaries(Boundaries, BoundaryCount);
-  for I := 0 to BoundaryCount - 2 do
+  SetLength(AParts, Length(FieldSpans));
+  Count := 0;
+  Source := '';
+  for I := 0 to High(FieldSpans) do
   begin
-    SegStart := Boundaries[I];
-    SegEnd := Boundaries[I + 1];
-    if SegEnd <= SegStart then
-      Continue;
-
-    Value := string(Copy(AFormatted, SegStart + 1, SegEnd - SegStart));
-    Source := RangeSourceForSegment(ASpans, ARangeSpanCategory, SegStart, SegEnd);
-    PartType := BestPartTypeForSegment(ASpans, AFieldCategory, SegStart, SegEnd, AMapper);
-    if PartType = 'sign' then
+    Value := Copy(AFormatted, Starts[I] + 1, Starts[I + 1] - Starts[I]);
+    if ARangeSpanCategory <> 0 then
     begin
-      if (Pos('+', Value) > 0) then
-        PartType := 'plusSign'
-      else
-        PartType := 'minusSign';
+      Source := 'shared';
+      if RangeSpans[I] >= 0 then
+        case ASpans[RangeSpans[I]].Field of
+          0: Source := 'startRange';
+          1: Source := 'endRange';
+        end;
     end;
-    AppendFormatPart(AParts, PartType, Value, Source);
+    AppendFormatPart(AParts, Count,
+      SegmentPartType(ASpans, FieldSpans[I], Value, AMapper), Value, Source);
   end;
-
+  SetLength(AParts, Count);
   Result := True;
 end;
 
@@ -1580,65 +1660,55 @@ function BuildRelativeTimePartsFromFieldSpans(const AFormatted: string;
   const ASpans: TICUFieldSpanArray; const AUnitIdentifier: string;
   out AParts: TIntlFormatPartArray): Boolean;
 var
-  Boundaries: array of Integer;
-  BoundaryCount, I, SegStart, SegEnd, FormattedLength: Integer;
+  Spans: TICUFieldSpanArray;
+  Starts, NumberSpans, NumericSpans: TIndexArray;
+  I, SpanCount, Count: Integer;
   PartType, Value: string;
-  IsNumeric: Boolean;
 begin
-  Result := False;
-  SetLength(AParts, 0);
-  FormattedLength := Length(AFormatted);
-  SetLength(Boundaries, (Length(ASpans) * 2) + 2);
-  BoundaryCount := 0;
-  AddBoundary(Boundaries, BoundaryCount, 0);
-  AddBoundary(Boundaries, BoundaryCount, FormattedLength);
-
-  for I := 0 to Length(ASpans) - 1 do
-    if (ASpans[I].StartIndex >= 0) and
-       (ASpans[I].EndIndex <= FormattedLength) and
-       ((ASpans[I].Category = UFIELD_CATEGORY_NUMBER) or
-        ((ASpans[I].Category = UFIELD_CATEGORY_RELATIVE_DATETIME) and
-         (ASpans[I].Field = UDAT_REL_NUMERIC_FIELD))) then
+  { the number and its fields alone cut the text }
+  SetLength(Spans, Length(ASpans));
+  SpanCount := 0;
+  for I := 0 to High(ASpans) do
+    if (ASpans[I].Category = UFIELD_CATEGORY_NUMBER) or
+       ((ASpans[I].Category = UFIELD_CATEGORY_RELATIVE_DATETIME) and
+        (ASpans[I].Field = UDAT_REL_NUMERIC_FIELD)) then
     begin
-      AddBoundary(Boundaries, BoundaryCount, ASpans[I].StartIndex);
-      AddBoundary(Boundaries, BoundaryCount, ASpans[I].EndIndex);
+      Spans[SpanCount] := ASpans[I];
+      Inc(SpanCount);
     end;
+  SetLength(Spans, SpanCount);
 
-  SortBoundaries(Boundaries, BoundaryCount);
-  for I := 0 to BoundaryCount - 2 do
+  Starts := SegmentStarts(Spans, Length(AFormatted));
+  NumberSpans := ContainingSpans(Spans, SpansByLength(Spans),
+    UFIELD_CATEGORY_NUMBER, -1, Starts);
+  NumericSpans := ContainingSpans(Spans, nil, UFIELD_CATEGORY_RELATIVE_DATETIME,
+    UDAT_REL_NUMERIC_FIELD, Starts);
+
+  SetLength(AParts, Length(NumberSpans));
+  Count := 0;
+  for I := 0 to High(NumberSpans) do
   begin
-    SegStart := Boundaries[I];
-    SegEnd := Boundaries[I + 1];
-    if SegEnd <= SegStart then
-      Continue;
-
-    Value := string(Copy(AFormatted, SegStart + 1, SegEnd - SegStart));
-    IsNumeric := HasContainingField(ASpans, UFIELD_CATEGORY_RELATIVE_DATETIME,
-      UDAT_REL_NUMERIC_FIELD, SegStart, SegEnd);
-    PartType := BestPartTypeForSegment(ASpans, UFIELD_CATEGORY_NUMBER,
-      SegStart, SegEnd, NumberFieldToPartType);
-    if (PartType = 'literal') and IsNumeric then
+    Value := Copy(AFormatted, Starts[I] + 1, Starts[I + 1] - Starts[I]);
+    PartType := SegmentPartType(Spans, NumberSpans[I], Value,
+      NumberFieldToPartType);
+    if (PartType = 'literal') and (NumericSpans[I] >= 0) then
       PartType := 'integer';
-    if PartType = 'sign' then
-    begin
-      if Pos('+', Value) > 0 then
-        PartType := 'plusSign'
-      else
-        PartType := 'minusSign';
-    end;
-    AppendFormatPart(AParts, PartType, Value, '');
-    if IsNumeric and (PartType <> 'literal') then
-      AParts[High(AParts)].UnitIdentifier := AUnitIdentifier;
+    AppendFormatPart(AParts, Count, PartType, Value, '');
+    if (NumericSpans[I] >= 0) and (PartType <> 'literal') then
+      AParts[Count - 1].UnitIdentifier := AUnitIdentifier;
   end;
-
+  SetLength(AParts, Count);
   Result := True;
 end;
 
 procedure CollectIteratorFieldSpans(AIterator: Pointer; ACategory: Integer;
-  var ASpans: TICUFieldSpanArray);
+  out ASpans: TICUFieldSpanArray);
 var
   Field, StartIndex, EndIndex: LongInt;
+  Count: Integer;
 begin
+  ASpans := nil;
+  Count := 0;
   while True do
   begin
     StartIndex := 0;
@@ -1646,8 +1716,9 @@ begin
     Field := IntlFunctions.UfieldpositerNext(AIterator, @StartIndex, @EndIndex);
     if Field < 0 then
       Break;
-    AppendFieldSpan(ASpans, ACategory, Field, StartIndex, EndIndex);
+    AppendFieldSpan(ASpans, Count, ACategory, Field, StartIndex, EndIndex);
   end;
+  SetLength(ASpans, Count);
 end;
 
 function FormattedValueToFieldSpans(AFormattedValue: Pointer;
@@ -1655,12 +1726,14 @@ function FormattedValueToFieldSpans(AFormattedValue: Pointer;
 var
   Status: TICUErrorCode;
   Len, Category, Field, StartIndex, EndIndex: LongInt;
+  Count: Integer;
   UText: PUChar;
   Position: Pointer;
 begin
   Result := False;
   AFormatted := '';
-  SetLength(ASpans, 0);
+  ASpans := nil;
+  Count := 0;
 
   if not Assigned(IntlFunctions.UfmtvalGetString) or
      not Assigned(IntlFunctions.UfmtvalNextPosition) or
@@ -1703,12 +1776,13 @@ begin
       EndIndex := 0;
       IntlFunctions.UcfposGetIndexes(Position, @StartIndex, @EndIndex, Status);
       if not ICUSucceeded(Status) then Exit;
-      AppendFieldSpan(ASpans, Category, Field, StartIndex, EndIndex);
+      AppendFieldSpan(ASpans, Count, Category, Field, StartIndex, EndIndex);
     end;
   finally
     IntlFunctions.UcfposClose(Position);
   end;
 
+  SetLength(ASpans, Count);
   Result := True;
 end;
 
@@ -1716,68 +1790,12 @@ function FormattedValueToParts(AFormattedValue: Pointer; AFieldCategory,
   ARangeSpanCategory: Integer; AMapper: TICUFieldTypeMapper;
   out AFormatted: string; out AParts: TIntlFormatPartArray): Boolean;
 var
-  Status: TICUErrorCode;
-  Len, Category, Field, StartIndex, EndIndex: LongInt;
-  UText: PUChar;
-  UFormatted: string;
-  Position: Pointer;
   Spans: TICUFieldSpanArray;
 begin
-  Result := False;
-  AFormatted := '';
   SetLength(AParts, 0);
-
-  if not Assigned(IntlFunctions.UfmtvalGetString) or
-     not Assigned(IntlFunctions.UfmtvalNextPosition) or
-     not Assigned(IntlFunctions.UcfposOpen) or
-     not Assigned(IntlFunctions.UcfposClose) or
-     not Assigned(IntlFunctions.UcfposGetCategory) or
-     not Assigned(IntlFunctions.UcfposGetField) or
-     not Assigned(IntlFunctions.UcfposGetIndexes) then
-    Exit;
-
-  Status := ICU_SUCCESS;
-  Len := 0;
-  UText := IntlFunctions.UfmtvalGetString(AFormattedValue, @Len, Status);
-  if not ICUSucceeded(Status) or not Assigned(UText) then
-    Exit;
-
-  AFormatted := UnicodePointerToString(UText, Len);
-  UFormatted := string(AFormatted);
-  SetLength(Spans, 0);
-
-  Status := ICU_SUCCESS;
-  Position := IntlFunctions.UcfposOpen(Status);
-  if not ICUSucceeded(Status) or not Assigned(Position) then
-    Exit;
-  try
-    while True do
-    begin
-      Status := ICU_SUCCESS;
-      if not IntlFunctions.UfmtvalNextPosition(AFormattedValue, Position, Status) then
-        Break;
-      if not ICUSucceeded(Status) then
-        Exit;
-
-      Status := ICU_SUCCESS;
-      Category := IntlFunctions.UcfposGetCategory(Position, Status);
-      if not ICUSucceeded(Status) then Exit;
-      Status := ICU_SUCCESS;
-      Field := IntlFunctions.UcfposGetField(Position, Status);
-      if not ICUSucceeded(Status) then Exit;
-      Status := ICU_SUCCESS;
-      StartIndex := 0;
-      EndIndex := 0;
-      IntlFunctions.UcfposGetIndexes(Position, @StartIndex, @EndIndex, Status);
-      if not ICUSucceeded(Status) then Exit;
-      AppendFieldSpan(Spans, Category, Field, StartIndex, EndIndex);
-    end;
-  finally
-    IntlFunctions.UcfposClose(Position);
-  end;
-
-  Result := BuildPartsFromFieldSpans(UFormatted, Spans, AFieldCategory,
-    ARangeSpanCategory, AMapper, AParts);
+  Result := FormattedValueToFieldSpans(AFormattedValue, AFormatted, Spans) and
+    BuildPartsFromFieldSpans(AFormatted, Spans, AFieldCategory,
+      ARangeSpanCategory, AMapper, AParts);
 end;
 
 function TryICUCanonicalizeLocale(const ATag: string; out ACanonical: string): Boolean;
@@ -2974,7 +2992,6 @@ begin
         Exit;
 
       UFormatted := string(UnicodeToString(Buffer, ResultLen));
-      SetLength(Spans, 0);
       CollectIteratorFieldSpans(Iterator, UFIELD_CATEGORY_NUMBER, Spans);
       Result := BuildPartsFromFieldSpans(UFormatted, Spans,
         UFIELD_CATEGORY_NUMBER, 0, NumberFieldToPartType, AParts);
@@ -3746,6 +3763,77 @@ begin
   end;
 end;
 
+{ A formatter opened for one locale and set of options, kept for the next
+  format with the same ones. Opening one makes ICU build a pattern generator
+  and the locale's date symbols, about 0.5 ms; formatting with it, a few
+  microseconds. A format only reads its formatter (its calendar is cloned
+  where it is set), so a kept one formats as a fresh one would. }
+function DateTimeFormatterKey(const ALocale: string;
+  const AOptions: TIntlDateTimeFormatOptions): string;
+const
+  S = #1;
+begin
+  Result := ALocale + S + IntToStr(Ord(AOptions.DateStyle)) + S +
+    IntToStr(Ord(AOptions.TimeStyle)) + S + AOptions.Calendar + S +
+    AOptions.NumberingSystem + S + AOptions.TimeZone + S +
+    IntToStr(AOptions.Hour12) + S + AOptions.HourCycle + S +
+    AOptions.Weekday + S + AOptions.Era + S + AOptions.Year + S +
+    AOptions.Month + S + AOptions.Day + S + AOptions.DayPeriod + S +
+    AOptions.Hour + S + AOptions.Minute + S + AOptions.Second + S +
+    IntToStr(AOptions.FractionalSecondDigits) + S + AOptions.TimeZoneName;
+end;
+
+{ A formatter for ALocale and AOptions: a kept one, or one opened and kept in
+  place of the oldest. AShouldClose says the caller closes it: no locale or no
+  time zone leaves ICU's process default, which can change, so such a
+  formatter is not kept. }
+function TryAcquireDateTimeFormatter(const ALocale: string;
+  const AOptions: TIntlDateTimeFormatOptions;
+  out AFormatter: TIntlDateTimeFormatter; out AShouldClose: Boolean): Boolean;
+var
+  Key: string;
+  Index: Integer;
+begin
+  AFormatter := nil;
+  AShouldClose := True;
+  if (ALocale = '') or (AOptions.TimeZone = '') then
+    Exit(TryICUOpenDateTimeFormatter(ALocale, AOptions, AFormatter));
+
+  Key := DateTimeFormatterKey(ALocale, AOptions);
+  for Index := Low(DateTimeFormatterCache) to High(DateTimeFormatterCache) do
+    if Assigned(DateTimeFormatterCache[Index].Formatter) and
+       (DateTimeFormatterCache[Index].Key = Key) then
+    begin
+      AFormatter := DateTimeFormatterCache[Index].Formatter;
+      AShouldClose := False;
+      Exit(True);
+    end;
+
+  Result := TryICUOpenDateTimeFormatter(ALocale, AOptions, AFormatter);
+  if not Result then
+    Exit;
+  Index := DateTimeFormatterCacheNext;
+  DateTimeFormatterCacheNext := (Index + 1) mod DATE_TIME_FORMATTER_CACHE_SIZE;
+  ICUCloseDateTimeFormatter(DateTimeFormatterCache[Index].Formatter);
+  DateTimeFormatterCache[Index].Key := Key;
+  DateTimeFormatterCache[Index].Formatter := AFormatter;
+  AShouldClose := False;
+end;
+
+{ Closes the thread's kept formatters: at the end of its runtime
+  (RegisterThreadvarCleanup) and at the unit's finalization. }
+procedure CloseCachedDateTimeFormatters;
+var
+  Index: Integer;
+begin
+  for Index := Low(DateTimeFormatterCache) to High(DateTimeFormatterCache) do
+  begin
+    ICUCloseDateTimeFormatter(DateTimeFormatterCache[Index].Formatter);
+    DateTimeFormatterCache[Index].Key := '';
+  end;
+  DateTimeFormatterCacheNext := 0;
+end;
+
 { Era names where ICU's calendars and current CLDR differ. ICU's Islamic
   calendars have one era, AH, and show a date before the Hijra as year 0 or
   below in it; CLDR names a second era for those dates (BH, "Before Hijrah"),
@@ -4328,7 +4416,6 @@ begin
       Exit;
 
     UFormatted := string(UnicodeToString(Buffer, ResultLen));
-    SetLength(Spans, 0);
     CollectIteratorFieldSpans(Iterator, UFIELD_CATEGORY_DATE, Spans);
     Result := BuildPartsFromFieldSpans(UFormatted, Spans,
       UFIELD_CATEGORY_DATE, 0, DateFieldToPartType, AParts);
@@ -4353,8 +4440,10 @@ function TryICUFormatDateTime(const ALocale: string; AMillis: Double;
   const AOptions: TIntlDateTimeFormatOptions; out AFormatted: string): Boolean;
 var
   Formatter: TIntlDateTimeFormatter;
+  ShouldClose: Boolean;
 begin
-  if not TryICUOpenDateTimeFormatter(ALocale, AOptions, Formatter) then
+  if not TryAcquireDateTimeFormatter(ALocale, AOptions, Formatter,
+    ShouldClose) then
   begin
     AFormatted := '';
     Exit(False);
@@ -4363,7 +4452,8 @@ begin
     Result := TryICUFormatDateTimeWithFormatter(Formatter, AMillis, AOptions,
       AFormatted);
   finally
-    ICUCloseDateTimeFormatter(Formatter);
+    if ShouldClose then
+      ICUCloseDateTimeFormatter(Formatter);
   end;
 end;
 
@@ -4371,8 +4461,10 @@ function TryICUFormatDateTimeToParts(const ALocale: string; AMillis: Double;
   const AOptions: TIntlDateTimeFormatOptions; out AParts: TIntlFormatPartArray): Boolean;
 var
   Formatter: TIntlDateTimeFormatter;
+  ShouldClose: Boolean;
 begin
-  if not TryICUOpenDateTimeFormatter(ALocale, AOptions, Formatter) then
+  if not TryAcquireDateTimeFormatter(ALocale, AOptions, Formatter,
+    ShouldClose) then
   begin
     SetLength(AParts, 0);
     Exit(False);
@@ -4381,7 +4473,8 @@ begin
     Result := TryICUFormatDateTimeToPartsWithFormatter(Formatter, AMillis,
       AOptions, AParts);
   finally
-    ICUCloseDateTimeFormatter(Formatter);
+    if ShouldClose then
+      ICUCloseDateTimeFormatter(Formatter);
   end;
 end;
 
@@ -5334,12 +5427,15 @@ begin
 end;
 
 initialization
+  {$I Goccia.IntlICU.ThreadState.inc}
   CriticalSectionInit(IntlInitLock);
   IntlLoadAttempted := False;
   IntlLoadSucceeded := False;
   FillChar(IntlFunctions, SizeOf(IntlFunctions), 0);
+  RegisterThreadvarCleanup(@CloseCachedDateTimeFormatters);
 
 finalization
+  CloseCachedDateTimeFormatters;
   CriticalSectionDone(IntlInitLock);
 
 {$ENDIF}

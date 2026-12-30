@@ -1,5 +1,13 @@
 # Engine design
 
+## Executive Summary
+
+- **Values** — one 64-bit word each, NaN-boxed; numbers never allocate
+- **Memory** — a copying nursery and a mark-and-sweep old space with precise roots; young cells move, so code reads a cell pointer again after any allocation
+- **Objects** — shapes with inline caches for own properties, prototype hits and added properties
+- **Execution** — register bytecode on one value stack; the hot instructions run in a small loop that makes no calls and allocates nothing
+- **Built-ins** — mostly native Pascal; where the spec's steps matter more than speed they are JavaScript, compiled into a snapshot in the binary, with native fast paths for unmodified objects
+
 ## Values
 
 `TValue` is a NaN-boxed `QWord`. Doubles are stored as themselves below `$FFF9 0000 0000 0000` (NaN is

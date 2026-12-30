@@ -284,6 +284,7 @@ end;
 procedure TEngineState.Save;
 var I: Integer; Base: PByte;
 begin
+  HeapLeaves(Self);
   Base := ThreadStateBase;
   for I := 0 to High(Ranges) do Move((Base + Ranges[I].Offset)^, (FSaved + Ranges[I].At)^, Ranges[I].Size);
   StopsLeaveThread(PLongInt(FSaved + InterruptAt), PLongInt(FSaved + FrameLimitAt));
@@ -298,6 +299,24 @@ begin
   MarkThreadHadEngine;
   CurrentState := Self;
   StopsTakeThread(PLongInt(FSaved + InterruptAt));
+  HeapReturns;
+end;
+
+{ Goccia.Core's HeapCollectWaiting: the current engine is in the middle of an allocation, and goes on as if nothing had
+  happened. No code of a host's or a script's runs in a collection }
+procedure CollectWaiting(AEngine: TObject);
+var Current, Waiting: TEngineState;
+begin
+  Current := CurrentState;
+  Waiting := TEngineState(AEngine);
+  Current.Save;
+  try
+    Waiting.Load;
+    HeapCollect;
+    Waiting.Save;
+  finally
+    Current.Load;
+  end;
 end;
 
 function TEngineState.InUse: Boolean;
@@ -422,6 +441,7 @@ end;
 
 initialization
   InitCriticalSection(RangesLock);
+  HeapCollectWaiting := @CollectWaiting;
   {$I Goccia.EngineSwitch.ThreadState.inc}
 
 finalization

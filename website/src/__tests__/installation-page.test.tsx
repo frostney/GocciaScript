@@ -34,6 +34,7 @@ const RELEASE: ReleaseInfo = {
     url: `https://example.com/gocciascript-0.99.0-${build}`,
     bytes: 40_045_274,
   })),
+  highlights: ["Several engines on one thread"],
 };
 
 describe.each([
@@ -105,7 +106,7 @@ describe("a release", () => {
     for (const { code } of PIN.samples(RELEASE))
       expect(code).toContain("0.99.0");
     for (const { output } of installWays(RELEASE))
-      for (const { text } of output ?? []) expect(text).not.toContain("0.21.0");
+      for (const { text } of output ?? []) expect(text).not.toContain("x.y.z");
   });
 
   test("is left out of a list it has no builds for", () => {

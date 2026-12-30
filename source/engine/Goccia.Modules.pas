@@ -161,6 +161,9 @@ threadvar
     key: a vitest mock module's is the test file its factory was written in (Goccia.HostAPI HostModule), so a location
     in it is the test file's. The loader takes it as the hook returns }
   HostSourceDiagPath: UnicodeString;
+  { the path that source's import(), import.meta and relative specifiers resolve from, when it is not the module's
+    address: a vitest mock module's is the test file's real path. Taken as HostSourceDiagPath is }
+  HostSourceImportBase: UnicodeString;
 { this thread's host resolution hook (nil: none) }
 procedure SetHostResolveHook(Hook: THostResolveHook);
 { Spec as an import in Referrer resolves it: a host module's key, or an absolute path }
@@ -280,6 +283,9 @@ procedure SetArtifactCheck(Check: TArtifactCheck);
 { the module record a bytecode file at GbcPath loads as: its directory and name with the extension of the source
   it was compiled from (a .js file for none), so an import of the source and one of the file share it }
 function ArtifactModulePath(const GbcPath, SourcePath: UnicodeString): UnicodeString;
+{ the same for the file as it is, which is read for the source it names; GbcPath itself when it is no bytecode file, or
+  when a run was given source under that name, which is what an import of it gets }
+function BytecodeFileModulePath(const GbcPath: UnicodeString): UnicodeString;
 { whether the request being resolved now is only a source phase import's (import source x): its module's source
   text is what it needs, so a resolver takes no bytecode companion for it }
 function ResolvingSourcePhase: Boolean;
@@ -323,7 +329,8 @@ type
       part of what identifies them, which ScriptOrigin is }
     ScriptName: UnicodeString;
     VirtualKey: Boolean;
-    { the base its requests resolve from when it is not FilePath (a Script entry's imports: the entry's), '' none }
+    { the base its requests resolve from when it is not FilePath (a Script entry's imports: the entry's; a mock
+      module: the test file's), '' none }
     ImportBase: UnicodeString;
     function FilePath: UnicodeString;
     function ReferrerPath: UnicodeString;
@@ -1493,8 +1500,10 @@ begin
   begin
     if not Assigned(HostModules) then Exit(ModuleReadFailed(Address.Path));
     K := CallHostModules(Address.Path, '', True, V);
-    { (the name a mock module's source is located under: a typed module locates nothing) }
+    { (the name a mock module's source is located under and the base it resolves from: a typed module has no use for
+      either) }
     HostSourceDiagPath := '';
+    HostSourceImportBase := '';
     if K = -1 then Exit(False);
     if K = HOST_MODULE_LATER then Exit(SourceComesLater(Address.Path));
     if K <> 2 then Exit(ModuleReadFailed(Address.Path));
@@ -1706,6 +1715,14 @@ begin
   Ext := UnicodeString(ExtractFileExt(string(SourcePath)));
   if (Ext = '') or SameText(string(Ext), '.gbc') then Ext := '.js';
   Result := UnicodeString(ChangeFileExt(string(GbcPath), string(Ext)));
+end;
+
+function BytecodeFileModulePath(const GbcPath: UnicodeString): UnicodeString;
+var B: RawByteString; Src, Err: UnicodeString; Exceeded: Boolean;
+begin
+  if not ModuleRecordExists(GbcPath) and ReadFileBytesBounded(GbcPath, GOCCIA_GBC_MAX_FILE_BYTES, B, Exceeded) and
+     ArtifactSourcePath(PByte(B), Length(B), Src, Err) then Result := ArtifactModulePath(GbcPath, Src)
+  else Result := GbcPath;
 end;
 
 { Follow a source file alias too. A standalone artifact still has a logical source address. }
@@ -2153,12 +2170,13 @@ end;
 
 function LoadModule(const Address: TModuleAddress; var M: TModRec;
   const CompanionSource: UnicodeString): Boolean;
-var Path, Src, Err, ErrName, Prov, Refusal, SrcDiagPath: UnicodeString; I: Integer; V: TValue;
+var Path, Src, Err, ErrName, Prov, Refusal, SrcDiagPath, SrcImportBase: UnicodeString; I: Integer; V: TValue;
   Compiled, FromFile, Cacheable: Boolean; Modified: TDateTime; Bytes: RawByteString; Lookup: TModuleCacheLookup;
   Store: TModuleCacheStore; Coverage, CoverageWas, Completion, GivenSource: Boolean;
 begin
   Path := Address.Path;
   SrcDiagPath := '';
+  SrcImportBase := '';
   if (Length(Path) >= 2) and (Path[1] = #0) and (Path[2] = #1) then
   begin
     { a resolution the host refused with an error of its own }
@@ -2224,11 +2242,14 @@ begin
     Src := '';
     I := 0;
     HostSourceDiagPath := '';
+    HostSourceImportBase := '';
     if Assigned(HostModules) and not GivenSource then
       if Address.VirtualKey then I := CallHostModules(Path, '', False, V)
       else I := CallHostModules(Path, Address.FilePath, False, V);
     SrcDiagPath := HostSourceDiagPath;
     HostSourceDiagPath := '';
+    SrcImportBase := HostSourceImportBase;
+    HostSourceImportBase := '';
     case I of
       1: Exit(MakeHostModule(Address, V, M));
       2: Src := StrToUnicode(StrOf(V));
@@ -2263,6 +2284,7 @@ begin
   M.Hash := SourceHashOf(Src, M.TextHash);
   M.DiagPath := DiagnosticPathOf(Address);
   if SrcDiagPath <> '' then M.DiagPath := SrcDiagPath;
+  if SrcImportBase <> '' then M.Address.ImportBase := SrcImportBase;
   AddRecord(M);
   SetRoot(M, rError, VUndefined);
   ModuleReturnLast := IsCompletionEntry(M);
@@ -4507,7 +4529,12 @@ begin
     SetRoot(M, rMeta, Res);
     if Assigned(ImportMetaInitHook) then
     begin
-      if not ImportMetaInitHook(Res, M.Address.ReferrerPath, ModuleId) then Exit(False);
+      if not ImportMetaInitHook(Res, M.Address.ReferrerPath, ModuleId) then
+      begin
+        { not kept half filled: the next read makes it again }
+        SetRoot(M, rMeta, VUndefined);
+        Exit(False);
+      end;
       Res := GetRoot(M, rMeta);
     end;
   end;
@@ -4962,6 +4989,7 @@ begin
   ProvidedArtifactPath := '';
   ProvidedArtifactRealPath := '';
   HostSourceDiagPath := '';
+  HostSourceImportBase := '';
 end;
 
 initialization

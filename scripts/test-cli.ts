@@ -37,7 +37,7 @@ import {
   BENCHRUNNER,
 } from "./test-cli/binaries";
 import { canCapMemory, containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
-import { expectGrowsLinearly } from "./test-cli/growth";
+import { expectGrowsLinearly, GROWTH_FACTOR, GROWTH_ROUNDS, readTimedRounds } from "./test-cli/growth";
 import { assertPeakRssBelow, formatMib, type PeakRssRun, runWithPeakRss } from "./test-cli/rss";
 import { mkdtemp, clean } from "./test-cli/tmpdir";
 import { verifyModuleIdentity, verifyReloadedModuleRecord } from "./test-cli/module-identity";
@@ -2205,6 +2205,194 @@ console.log("Map and Set lookups of BigInt keys (a constant expected number of c
   }
 }
 
+console.log("BigInt texts, nested joins and formatToParts (time that follows the size)...");
+{
+  // Each once took time with the square of its size: a BigInt's text with a
+  // division of the whole number for each digit (#3649), and its reading with
+  // a multiplication for each (#3649), the join of a nested array with a
+  // comparison against every array around it (#3599), and a list's parts with
+  // a look at every part for each (#3650). A power-of-two radix is now
+  // linear, and so are the join and the parts. The other radixes split the
+  // number in two and multiply by Karatsuba's method, which nears n^1.58 on
+  // long numbers; one of 16 limbs, about 154 digits, or fewer is not split.
+  // On x86-64 Linux most runs give 3.6 to 4.2 for toString(10) and 4.1 to 4.6
+  // for BigInt(text); dividing or multiplying the whole number for each digit
+  // gave 7.6 and 7.0 or more. The nested join gives 1.1 to 2.6, and gave 5.4
+  // or more.
+  const tmp = mkdtemp("goccia-native-growth-");
+  try {
+    const timeout = 120_000;
+    const text = (radix: number) => ({
+      source: [
+        "const prepare = (size) => 3n ** BigInt(size);",
+        `const work = (value) => { if (value.toString(${radix}).length < 9) throw new Error("too short"); };`,
+      ].join("\n"),
+      unit: "powers of three", run: "text", runs: "texts",
+    });
+    expectGrowsLinearly("BigInt toString(2)", tmp, text(2), 10_000, { bound: 2.8, timeout });
+    expectGrowsLinearly("BigInt toString(32)", tmp, text(32), 10_000, { bound: 2.8, timeout });
+    expectGrowsLinearly("BigInt toString(10)", tmp, text(10), 20_000, { bound: 6.2, timeout });
+    expectGrowsLinearly("BigInt(text)", tmp, {
+      source: 'const prepare = (size) => "7".repeat(size);\nconst work = (text) => BigInt(text);',
+      unit: "digits", run: "conversion", runs: "conversions",
+    }, 10_000, { bound: 6.5, timeout });
+    expectGrowsLinearly("the join of a nested array", tmp, {
+      source: [
+        "const prepare = (size) => Array.from({ length: size }).reduce((inner) => [inner], [1]);",
+        'const work = (nested) => { if (nested.join() !== "1") throw new Error("joined wrong"); };',
+      ].join("\n"),
+      unit: "levels", run: "join", runs: "joins",
+    }, 2_000, { bound: 4, timeout });
+    expectGrowsLinearly("Intl.ListFormat formatToParts", tmp, {
+      source: [
+        'const format = new Intl.ListFormat("en");',
+        'const prepare = (size) => Array.from({ length: size }, (_, i) => "x" + i);',
+        'const work = (items) => { if (format.formatToParts(items).length !== items.length * 2 - 1) throw new Error("parts missing"); };',
+      ].join("\n"),
+      unit: "items", run: "call", runs: "calls",
+    }, 500, { bound: 2.8, timeout });
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Classes of many private names (time that follows the count)...");
+{
+  // A class's private names were each checked against every name declared
+  // before them: by the parser's early-error check, the compiler's own, the
+  // compiler's list of the class's private keys and its match of each field
+  // with its element, so a class of n private names took time in n squared
+  // (test262's start-unicode-*-class tests declare some 8,000 in one class and
+  // took up to 8 s). Each module holds one class, imported once, so that each
+  // run compiles it. On x86-64 Linux the fixed engine gave 1.0 to 1.7 for
+  // fields, methods and getter and setter pairs, and the walks gave 6.9 or more.
+  const tmp = mkdtemp("goccia-private-names-");
+  try {
+    const mods = join(tmp, "mods");
+    mkdirSync(mods);
+    const small = 500;
+    const shapes: Record<string, (i: number) => string> = {
+      fields: (i) => `#p${i};`,
+      methods: (i) => `#m${i}() {}`,
+      "getter and setter pairs": (i) => `get #a${i}() { return 1; } set #a${i}(v) {}`,
+    };
+    for (const [shape, element] of Object.entries(shapes)) {
+      const files: Record<number, string[]> = {};
+      // the warm-up and GROWTH_FACTOR imports a round of the smaller size, one a round of the larger
+      for (const [size, copies] of [[small, 1 + GROWTH_ROUNDS * GROWTH_FACTOR], [small * GROWTH_FACTOR, GROWTH_ROUNDS]]) {
+        const text = `export class C {\n  ${Array.from({ length: size }, (_, i) => element(i)).join("\n  ")}\n}\n`;
+        files[size] = Array.from({ length: copies }, (_, copy) => {
+          const file = `${shape.replaceAll(" ", "-")}-${size}-${copy}.js`;
+          writeFileSync(join(mods, file), text);
+          return `./mods/${file}`;
+        });
+      }
+      expectGrowsLinearly(`a class of private ${shape}`, tmp, {
+        source: `const files = ${JSON.stringify(files)};
+const prepare = (size) => ({ files: files[size], next: 0 });
+const work = async (input) => {
+  const ns = await import(input.files[input.next]);
+  input.next = input.next + 1;
+  if (typeof new ns.C() !== "object") throw new Error("the class should construct");
+};`,
+        unit: "names",
+        run: "import",
+        runs: "imports",
+        args: [`--allow-read=${tmp}`],
+        async: true,
+      }, small, { bound: 3.4, timeout: 300_000 });
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+{
+  // The pre-parser, which only an unrestricted profile runs (test262's host
+  // has one, GocciaRunner's restricted default does not), checked each private
+  // name against the class's earlier ones too. That scan only compares atoms,
+  // so it outweighs compiling the class only from tens of thousands of names:
+  // on x86-64 Linux the fixed engine gave 1.3 here, and the scan 4.8.
+  const tmp = mkdtemp("goccia-private-names-preparse-");
+  try {
+    const mods = join(tmp, "mods");
+    mkdirSync(mods);
+    const small = 8000;
+    const files: Record<number, string[]> = {};
+    for (const [size, copies] of [[small, 1 + GROWTH_ROUNDS * GROWTH_FACTOR], [small * GROWTH_FACTOR, GROWTH_ROUNDS]]) {
+      const text = `export class C {\n  ${Array.from({ length: size }, (_, i) => `#p${i};`).join("\n  ")}\n}\n`;
+      files[size] = Array.from({ length: copies }, (_, copy) => {
+        const file = `fields-${size}-${copy}.js`;
+        writeFileSync(join(mods, file), text);
+        return `./mods/${file}`;
+      });
+    }
+    expectGrowsLinearly("a class of private fields on the test262 host", tmp, {
+      source: `const files = ${JSON.stringify(files)};
+const prepare = (size) => ({ files: files[size], next: 0 });
+const work = async (input) => {
+  const ns = await import(input.files[input.next]);
+  input.next = input.next + 1;
+  if (typeof new ns.C() !== "object") throw new Error("the class should construct");
+};`,
+      unit: "names",
+      run: "import",
+      runs: "imports",
+      async: true,
+    }, small, { bound: 2.5, timeout: 300_000, test262Host: true });
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Intl.DateTimeFormat keeps its formatter open between calls...");
+{
+  // A format opened an ICU formatter and closed it again on every call:
+  // 0.3 to 0.8 ms, where a format with an open one takes tens of microseconds,
+  // so test262's compare-to-temporal.js, about 15,000 formatToParts calls,
+  // took 7 s. The engine now keeps the last eight formatters it opened.
+  // Formatting with one set of options is timed against formatting with nine
+  // in turn, which the eight kept never hold, in one process and in rounds
+  // that alternate which goes first (as scripts/test-cli/growth.ts times
+  // sizes): reopening on every call gave a ratio near 1, and keeping the
+  // formatter 0.1 or less on x86-64 Linux.
+  const tmp = mkdtemp("goccia-date-formatters-");
+  try {
+    const path = join(tmp, "formatters.js");
+    writeFileSync(path, `const fields = { year: "numeric", month: "numeric", day: "numeric", hour: "numeric" };
+const one = new Intl.DateTimeFormat("en-US", { ...fields, timeZone: "UTC" });
+const nine = Array.from({ length: 9 }, (_, i) => new Intl.DateTimeFormat("en-US", { ...fields, timeZone: "Etc/GMT-" + (i + 1) }));
+const calls = Array.from({ length: 90 }, (_, i) => i);
+const read = (formatters) => {
+  const start = performance.now();
+  for (const i of calls) formatters[i % formatters.length].formatToParts(i * 86400000);
+  return performance.now() - start;
+};
+read([one]);
+read(nine);
+const rounds = [];
+for (const round of Array.from({ length: 9 }, (_, i) => i)) {
+  if (round % 2 === 0) { const kept = read([one]); rounds.push([kept, read(nine)]); }
+  else { const reopened = read(nine); rounds.push([read([one]), reopened]); }
+}
+console.log(JSON.stringify(rounds));
+`);
+    const rounds = readTimedRounds("formats", [path], { timeout: 120_000 });
+    const kept = Math.min(...rounds.map((round) => round[0]));
+    const reopened = Math.min(...rounds.map((round) => round[1]));
+    const ratio = kept / reopened;
+    const times = `fastest of ${rounds.length} rounds: 90 formats with one formatter ${kept.toFixed(2)} ms, ` +
+      `with nine in turn ${reopened.toFixed(2)} ms`;
+    const each = `each round's two in ms: ${JSON.stringify(rounds.map((round) => round.map((time) => Number(time.toFixed(2)))))}`;
+    if (!(kept > 0 && reopened > 0)) throw new Error(`the clock did not measure the formats; ${times}; ${each}`);
+    if (!(ratio <= 0.4))
+      throw new Error(`formats with one formatter should not open it again for each call: they took ${ratio.toFixed(2)} ` +
+        `times as long as formats with nine in turn, over the bound of 0.4; ${times}; ${each}`);
+    console.log(`  formats with one formatter took ${ratio.toFixed(2)} times as long as with nine in turn (bound 0.4); ${times}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
 console.log("--max-instructions (native work counted once, and by what it covers)...");
 {
   // Work that already counts itself is not charged a second time by the poll.
@@ -2290,6 +2478,22 @@ console.log("--timeout (native regex scan)...");
 {
   const { exitCode, json } = runLoaderJson(regexTimeoutScan, ["--timeout=50"], { timeout: 10_000 });
   if (exitCode !== 1) throw new Error(`Regex-scan timeout exit code should be 1, got ${exitCode}`);
+  if (json.error?.type !== "TimeoutError") throw new Error(`Expected TimeoutError, got ${json.error?.type}`);
+}
+
+console.log("--timeout (regex compile)...");
+{
+  // Each nested class goes over all 3,900 members once more, so the whole
+  // pattern takes about half a minute to compile. Only a compile that looks at
+  // the deadline as it goes ends with the TimeoutError in the 10 seconds the
+  // loader has here.
+  const compile = `
+const members = Array.from({ length: 3900 }, (_, i) => String.fromCodePoint(0x4e00 + 2 * i)).join("");
+const nested = "[".repeat(1000) + "[" + members + "]" + "--a]".repeat(1000);
+new RegExp(nested.repeat(1000), "v");
+`;
+  const { exitCode, json } = runLoaderJson(compile, ["--timeout=500"], { timeout: 10_000 });
+  if (exitCode !== 1) throw new Error(`Regex-compile timeout exit code should be 1, got ${exitCode}`);
   if (json.error?.type !== "TimeoutError") throw new Error(`Expected TimeoutError, got ${json.error?.type}`);
 }
 
@@ -2725,6 +2929,8 @@ console.log('buffer allocated', re.source.length);
     // padding exists. Each control keeps the input and the padding and leaves out
     // the RegExp operation (for the literal, a string literal of its source).
     const unrolled = "(?:a{1000}){2000}";
+    // 60,000 members, no two next to each other, are as many ranges
+    const longClass = `[${Array.from({ length: 60_000 }, (_, i) => String.fromCodePoint(0x10000 + 2 * i)).join("")}]`;
     const operations: Record<string, { input: string; operation: string; control: string }> = {
       compile: {
         input: `const source = ${JSON.stringify(unrolled)};`,
@@ -2735,6 +2941,11 @@ console.log('buffer allocated', re.source.length);
         input: "",
         operation: `console.log(/${unrolled}/.source.length);`,
         control: `console.log(${JSON.stringify(unrolled)}.length);`,
+      },
+      "compile of a long class": {
+        input: `const source = ${JSON.stringify(longClass)};`,
+        operation: 'console.log(new RegExp(source, "u").source.length);',
+        control: "console.log(source.length);",
       },
       match: {
         input: `const re = /^(a)*$/; const input = "a".repeat(${1024 * 1024});`,

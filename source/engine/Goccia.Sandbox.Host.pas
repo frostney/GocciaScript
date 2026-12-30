@@ -20,11 +20,14 @@ interface
 
 uses
   Classes,
+  Math,
   SysUtils,
 
   Goccia.Capabilities,
+  Goccia.Core,
   Goccia.Embed,
   Goccia.HostEnvironment,
+  Goccia.InstructionBudget,
   Goccia.Packages.Address,
   Goccia.Sandbox.Context,
   Goccia.SandboxHostInputs,
@@ -36,6 +39,12 @@ const
   { Each nesting level holds an engine and maybe a file system, so the depth a script may ask for is a resource
     ceiling. }
   MAX_RUN_SCRIPT_DEPTH = 32;
+  { What a caller keeps for itself of the time and the instructions it has left, so that it can report a nested run
+    that spent the rest (ADR 0400): one part in so many, and at most so much. }
+  CALLERS_PART_OF_TIME = 5;
+  CALLERS_MOST_TIME_MS = 250;
+  CALLERS_PART_OF_INSTRUCTIONS = 10;
+  CALLERS_MOST_INSTRUCTIONS = 100000;
 
 type
   TGocciaSandboxHost = class;
@@ -70,6 +79,16 @@ type
     FResult: TGocciaSandboxRunResult;
     FAuditFailed: Boolean;
     FHostFailed: Boolean;
+    { of a nested run: when the time its caller gave it is over (a tick of GetTickMilliseconds, 0 none), the
+      instructions that its caller gave it (nil no limit), how many of them the caller set aside, and its share of the
+      memory limit. FCallersShare is the caller's own, when it got that for this run }
+    FEndsBy: QWord;
+    FAllowance: IGocciaInstructionBudget;
+    FSetAside: Int64;
+    FHeapShare, FCallersShare: THeapShare;
+    procedure TakeCallersLimits;
+    procedure GiveBackLimits;
+    procedure EndShares;
     procedure AuditRootClamp(const APath, ABase, ACanonicalPath: string);
     procedure TakeCallersSettings;
     procedure TakeHostsSettings;
@@ -80,6 +99,7 @@ type
     procedure EndOnAbort(const AKind: TGocciaAbort; const AErrorText: string);
     procedure EndAs(const AKind: TGocciaSandboxFailureKind; const AMessage: string);
     procedure Execute;
+    procedure ExecuteNested;
     procedure MarkAttached;
   public
     Context: TGocciaSandboxContext;
@@ -92,7 +112,8 @@ type
     { what the engine starts with; a nested run's are its caller's }
     Capabilities: TGocciaCapabilities;
     Output: TStringList;
-    { the run's timeout in milliseconds (0 none): the host's, or what is left of the caller's when that is less }
+    { the run's timeout in milliseconds (0 none): the host's, or what the caller gives of its own time when that is
+      less }
     TimeoutMilliseconds: Int64;
     Deterministic: Boolean;
     { Silent: Output gets no console line; LogLine gets each one, whatever Silent says }
@@ -223,14 +244,15 @@ implementation
 
 uses
   Goccia.CapabilityAudit,
-  Goccia.Core,
+  Goccia.Handles,
   Goccia.EngineFault,
   Goccia.Error.Suggestions,
   Goccia.HostAPI,
   Goccia.Sandbox,
   Goccia.Sandbox.Modules,
   Goccia.TextEncoding,
-  Goccia.TextSemantics;
+  Goccia.TextSemantics,
+  Goccia.TimingUtils;
 
 const
   SANDBOX_ROOT = '/';
@@ -253,8 +275,7 @@ begin
      ADestinationFs.IsDirectory(TargetPath) then
     TargetPath := ADestinationFs.Normalize(SandboxJoinPath(TargetPath,
       SourceStat.Name));
-  ADestinationFs.MakeDirectory(SandboxParentPath(TargetPath), True);
-  ADestinationFs.WriteAllBytes(TargetPath, ASourceFs.ReadAllBytes(
+  ADestinationFs.StoreAllBytes(TargetPath, ASourceFs.ReadAllBytes(
     ASourcePath));
 end;
 
@@ -315,23 +336,30 @@ begin
   Output.Free;
   Source.Free;
   FResolver.Free;
+  EndShares;
   inherited Destroy;
 end;
 
 procedure TGocciaSandboxRun.CaptureConsole(const AMethod, ALine: UnicodeString);
+const
+  RECORD_BYTES = 64;
 begin
+  { first, because it can set Silent, or raise: then the line is not kept }
   if Assigned(LogLine) then
     LogLine(AMethod, ALine);
-  if not Silent then
-    try
-      Output.Add(ALine);
-    except
-      on EOutOfMemory do
-      begin
-        FOutOfMemory := True;
-        raise;
-      end;
+  if Silent then
+    Exit;
+  { UTF-8 twice: in the list, and in the text that is made of it at the end }
+  Engine.ChargeHostMemory(2 * Int64(UTF8CharsLength(PWideChar(ALine), Length(ALine))) + RECORD_BYTES);
+  try
+    Output.Add(ALine);
+  except
+    on EOutOfMemory do
+    begin
+      FOutOfMemory := True;
+      raise;
     end;
+  end;
 end;
 
 { a path that left the sandbox root was clamped back into it: audited as a
@@ -395,6 +423,79 @@ begin
   end;
 end;
 
+{ what is left of a limit, without the part that the caller keeps; at least 1, as 0 is no limit }
+function GivenOf(ALeft, APart, AMost: Int64): Int64;
+begin
+  Result := Max(1, ALeft - Min(Max(1, ALeft div APart), AMost));
+end;
+
+{ the limits of a nested run, read from its caller's engine, which is the thread's current one. The caller's clock
+  goes on while the nested run executes, and the caller pays for its instructions, so that the limits of the run that
+  the host started hold for all of them together. Their memory limits hold for what they hold at the same time, so the
+  caller has the nested run's again when its engine is gone. A caller with a budget pays as the nested run spends, also
+  when that budget only counts, and whatever budget the nested run's engine is given; one with a limit of its own sets
+  the instructions aside, as a callback of the nested run may call back into the caller }
+procedure TGocciaSandboxRun.TakeCallersLimits;
+var
+  Left: Int64;
+  Budget: IGocciaInstructionBudget;
+begin
+  Left := LimitRemainingMs;
+  if Left > 0 then
+  begin
+    Left := GivenOf(Left, CALLERS_PART_OF_TIME, CALLERS_MOST_TIME_MS);
+    FEndsBy := GetTickMilliseconds + QWord(Left);
+    if (TimeoutMilliseconds = 0) or (Left < TimeoutMilliseconds) then
+      TimeoutMilliseconds := Left;
+  end;
+  if HeapShare = nil then
+  begin
+    FCallersShare := THeapShare.Create(nil);
+    SetHeapShare(FCallersShare);
+  end;
+  FHeapShare := THeapShare.Create(HeapShare);
+  Left := LimitInstructionsLeft;
+  Budget := LimitBudget;
+  if (Left < 0) and (Budget = nil) then
+    Exit;
+  { a budget's limit of 0 is none }
+  if Left < 0 then
+    Left := 0
+  else
+    Left := GivenOf(Left, CALLERS_PART_OF_INSTRUCTIONS, CALLERS_MOST_INSTRUCTIONS);
+  if Budget <> nil then
+  begin
+    FAllowance := NewInstructionBudgetWithin(Left, [Budget]);
+    Exit;
+  end;
+  FAllowance := NewInstructionBudget(Left);
+  FSetAside := Left;
+  LimitSetAside(Left);
+end;
+
+{ the nested run's engine is gone, and its caller's is current }
+procedure TGocciaSandboxRun.EndShares;
+begin
+  if FHeapShare <> nil then
+  begin
+    FreeAndNil(FHeapShare);
+    HeapReturns;
+  end;
+  if FCallersShare = nil then
+    Exit;
+  SetHeapShare(nil);
+  FreeAndNil(FCallersShare);
+end;
+
+{ after the nested run's engine is gone, which held some of them in reserve: the caller has all of them again }
+procedure TGocciaSandboxRun.GiveBackLimits;
+begin
+  EndShares;
+  if FSetAside > 0 then
+    LimitGiveBack(InstructionBudgetLeft(FAllowance));
+  FSetAside := 0;
+end;
+
 { a nested run's engine as its caller's is: OnConfigureEngine then changes what the host wants otherwise. A template's
   engine keeps what the template fixes. A transport for fetch() is not passed on: the host gives it to each run it is
   for }
@@ -413,7 +514,10 @@ begin
   Engine.FetchMaxResponseBytes := Caller.FetchMaxResponseBytes;
   Engine.InspectDepth := Caller.InspectDepth;
   Engine.AuditSink := Caller.AuditSink;
-  Engine.MaxInstructions := Caller.MaxInstructions;
+  if (FAllowance <> nil) and (FAllowance.Limit > 0) then
+    Engine.MaxInstructions := FAllowance.Limit
+  else
+    Engine.MaxInstructions := Caller.MaxInstructions;
   Engine.InstructionBudget := Caller.InstructionBudget;
   Engine.MaxMemory := Caller.MaxMemory;
   Engine.MaxFrames := Caller.MaxFrames;
@@ -421,6 +525,8 @@ begin
   Engine.ResultForm := grfSandbox;
   { a stop request for the caller's entry is one for the program that runs in it }
   Engine.FollowStop(FOuterStop);
+  { whatever OnConfigureEngine does with the limits above }
+  Engine.LimitWithin(FEndsBy, FAllowance, FHeapShare);
 end;
 
 procedure TGocciaSandboxRun.TakeHostsSettings;
@@ -526,6 +632,22 @@ begin
       if (E.Location <> '') and (FResult.ErrorMessage <> '') then
         FResult.ErrorMessage := FResult.ErrorMessage + sLineBreak + E.Location;
     end;
+    on E: EGocciaValueError do
+    begin
+      { the host's use of the engine's values while it configured the run met a limit }
+      if FRunning then
+        raise;
+      case E.Status of
+        gvsTimeout:
+          EndOnAbort(gaTimeout, E.ErrorText);
+        gvsInstructionLimit:
+          EndOnAbort(gaInstructionLimit, E.ErrorText);
+        gvsMemoryLimit:
+          EndOnAbort(gaMemoryLimit, E.ErrorText);
+      else
+        raise;
+      end;
+    end;
   end;
 end;
 
@@ -568,6 +690,8 @@ begin
       try
         FreeAndNil(Engine);
       finally
+        { before OnRunEnded, which may use the caller's engine }
+        GiveBackLimits;
         FreeAndNil(FResolver);
         if FConfigured and Assigned(FHost.OnRunEnded) then
         begin
@@ -603,6 +727,14 @@ begin
   FResult.Output := Output.Text;
   if FResult.ErrorMessage <> '' then
     FResult.ErrorOutput := FResult.ErrorMessage + sLineBreak;
+end;
+
+{ inside the caller's engine, which counts as in use: one that is idle, when the host starts a nested run, would
+  otherwise be put aside for the new engine and not be the thread's again when that is gone }
+procedure TGocciaSandboxRun.ExecuteNested;
+begin
+  TakeCallersLimits;
+  Execute;
 end;
 
 procedure TGocciaSandboxRun.MarkAttached;
@@ -758,7 +890,6 @@ function TGocciaSandboxHost.ExecuteInContext(
   const AParent: TGocciaSandboxRun): TGocciaSandboxRunResult;
 var
   Run: TGocciaSandboxRun;
-  Remaining, Paused: Int64;
   OwnsJit: Boolean;
 begin
   Run := TGocciaSandboxRun.Create;
@@ -778,7 +909,6 @@ begin
     Run.Parent := AParent;
     if FAttached = nil then
       Run.TimeoutMilliseconds := FTimeoutMilliseconds;
-    Paused := 0;
     if AParent = nil then
     begin
       Run.Capabilities := FRootCapabilities;
@@ -787,30 +917,25 @@ begin
     else
     begin
       { on another path of the host's than its caller's native, each is the caller's: a nested run has its caller's
-        capabilities, and at most the time its caller has left }
+        capabilities, and a part of the time and the instructions its caller has left }
       Run.Depth := FRunsUnderWay + Ord(FAttached <> nil);
       Run.Capabilities := AParent.Engine.Capabilities;
       Run.Deterministic := AParent.Engine.Deterministic;
-      Remaining := LimitRemainingMs;
-      if (Remaining > 0) and ((Run.TimeoutMilliseconds = 0) or
-         (Remaining < Run.TimeoutMilliseconds)) then
-        Run.TimeoutMilliseconds := Remaining;
       Run.FOuterStop := RunAbortSignal;
       { a deterministic child draws a stream forked from its caller's }
       Run.FRandomRoot := AParent.Engine.ForkRandom;
-      { the caller's deadline waits while the child, which has what is left of it, runs }
-      Paused := LimitsSuspend;
     end;
     OwnsJit := (AParent = nil) and FCompileRuns and JitClaimThread;
     Inc(FRunsUnderWay);
     try
-      Run.Execute;
+      if AParent <> nil then
+        AParent.Engine.Within(Run.ExecuteNested)
+      else
+        Run.Execute;
     finally
       Dec(FRunsUnderWay);
       if OwnsJit then
         JitReleaseThread;
-      if AParent <> nil then
-        LimitsResume(Paused);
     end;
     if Run.FHostFailed then
       raise EGocciaSandboxHostException.Create(Run.FResult.ErrorMessage);

@@ -7,12 +7,12 @@ units = ["source/engine", "source/units", "source/shared", "source/generated", "
 
 # lwpt's packages, committed in .lwpt/ (docs/build-system.md).
 [dependencies]
-semver = { source = "frostney/lwpt", version = "1.0.0", include = ["packages/semver/**"], exclude = ["**/*.Test.pas"] }
-cli = { source = "frostney/lwpt", version = "1.0.0", include = ["packages/cli/**"], exclude = ["**/*.Test.pas"] }
-httpclient = { source = "frostney/lwpt", version = "1.0.0", include = ["packages/httpclient/lwpt.toml", "packages/httpclient/source/*.*"], exclude = ["**/*.Test.pas", "**/Tests.*"] }
+semver = { source = "frostney/lwpt", version = "1.1.0", include = ["packages/semver/**"], exclude = ["**/*.Test.pas"] }
+cli = { source = "frostney/lwpt", version = "1.1.0", include = ["packages/cli/**"], exclude = ["**/*.Test.pas"] }
+httpclient = { source = "frostney/lwpt", version = "1.1.0", include = ["packages/httpclient/lwpt.toml", "packages/httpclient/source/*.*"], exclude = ["**/*.Test.pas", "**/Tests.*"] }
 
 [dev-dependencies]
-testing = { source = "frostney/lwpt", version = "1.0.0", include = ["packages/testing/**"], exclude = ["**/*.Test.pas"] }
+testing = { source = "frostney/lwpt", version = "1.1.0", include = ["packages/testing/**"], exclude = ["**/*.Test.pas"] }
 
 # The compiler is the fpc on PATH. toolchain.lock names the exact build; CI installs that one.
 [compiler]
@@ -88,7 +88,7 @@ output = "build/GocciaRunner"
 depends = ["runner-recorder"]
 flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/runner"]
 prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/runner", "build/snapshots/runner", "--sandbox", "--require=<goccia:sandbox>", "--require=<goccia:vitest>"] } }
-postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine", "--main-stack"], link-files = true } }
 
 [build.testrunner-recorder]
 source = "source/app/GocciaTestRunner.dpr"
@@ -178,7 +178,7 @@ output = "build/GocciaREPL"
 depends = ["repl-recorder"]
 flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/repl"]
 prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/repl", "build/snapshots/repl"] } }
-postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine", "--main-stack"], link-files = true } }
 
 [build.fuzzharness-recorder]
 source = "source/app/GocciaFuzzHarness.dpr"
@@ -241,7 +241,18 @@ default = false
 depends = ["runner-recorder"]
 flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/runner", "-dGOCCIA_FAULT_INJECTION"]
 prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/runner", "build/snapshots/runner", "--sandbox", "--require=<goccia:sandbox>", "--require=<goccia:vitest>"] } }
-postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine", "--main-stack"], link-files = true } }
+
+# The shared library with Goccia.FaultInjection's hook, for library-test.sh --faults. Its name does not end in -faults, so
+# the jobs that build the programs of that name leave it out. The file is called as the shipped library is, because that
+# name is in the source too.
+[build.goccia-fault-injection]
+source = "source/library/GocciaLibrary.dpr"
+output = "build/library/faults/goccia"
+kind = "library"
+default = false
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-dGOCCIA_FAULT_INJECTION"]
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--library"], link-files = true } }
 
 [build.testrunner-faults]
 source = "source/app/GocciaTestRunner.dpr"
@@ -295,7 +306,7 @@ default = false
 depends = ["repl-recorder"]
 flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/repl", "-dGOCCIA_FAULT_INJECTION"]
 prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/repl", "build/snapshots/repl"] } }
-postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine", "--main-stack"], link-files = true } }
 
 [build.fuzzharness-faults]
 source = "source/app/GocciaFuzzHarness.dpr"

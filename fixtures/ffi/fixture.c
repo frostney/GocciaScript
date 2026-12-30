@@ -928,6 +928,65 @@ void ffi_v2_capture_large_callback_result_on_foreign_thread(
     call.result.first + call.result.second + call.result.third;
 }
 
+// -- FFI v2 callbacks and the registers they must keep ---------------------
+
+typedef double (*ffi_v2_f64_callback)(double value);
+
+// Calls back with a value of its own in both halves of xmm6 to xmm15, which a
+// Windows x64 callee has to keep. Returns a bit for each half that changed, the
+// lower half of xmm6 first. No other ABI has the callee keep whole vector
+// registers, so it only calls back elsewhere.
+int32_t ffi_v2_xmm_halves_changed_by_callback(ffi_v2_f64_callback callback,
+                                              double value) {
+#if defined(_WIN64) && defined(__x86_64__)
+  static const int count = 160;
+  unsigned char before[160], after[160];
+  // The callee may change rax and rcx, so both are read and written.
+  ffi_v2_f64_callback target = callback;
+  const double *argument = &value;
+  int32_t changed = 0;
+  for (int i = 0; i < count; i++) before[i] = (unsigned char)(i * 7 + 1);
+  __asm__ volatile(
+      "movups (%[in]), %%xmm6\n\t"
+      "movups 16(%[in]), %%xmm7\n\t"
+      "movups 32(%[in]), %%xmm8\n\t"
+      "movups 48(%[in]), %%xmm9\n\t"
+      "movups 64(%[in]), %%xmm10\n\t"
+      "movups 80(%[in]), %%xmm11\n\t"
+      "movups 96(%[in]), %%xmm12\n\t"
+      "movups 112(%[in]), %%xmm13\n\t"
+      "movups 128(%[in]), %%xmm14\n\t"
+      "movups 144(%[in]), %%xmm15\n\t"
+      "movsd (%[argument]), %%xmm0\n\t"
+      "movq %%rsp, %%rbx\n\t"
+      "andq $-16, %%rsp\n\t"
+      "subq $32, %%rsp\n\t"
+      "call *%[target]\n\t"
+      "movq %%rbx, %%rsp\n\t"
+      "movups %%xmm6, (%[out])\n\t"
+      "movups %%xmm7, 16(%[out])\n\t"
+      "movups %%xmm8, 32(%[out])\n\t"
+      "movups %%xmm9, 48(%[out])\n\t"
+      "movups %%xmm10, 64(%[out])\n\t"
+      "movups %%xmm11, 80(%[out])\n\t"
+      "movups %%xmm12, 96(%[out])\n\t"
+      "movups %%xmm13, 112(%[out])\n\t"
+      "movups %%xmm14, 128(%[out])\n\t"
+      "movups %%xmm15, 144(%[out])\n\t"
+      : [target] "+a"(target), [argument] "+c"(argument)
+      : [in] "S"(before), [out] "D"(after)
+      : "rbx", "rdx", "r8", "r9", "r10", "r11", "cc", "memory", "xmm0", "xmm1",
+        "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10",
+        "xmm11", "xmm12", "xmm13", "xmm14", "xmm15");
+  for (int i = 0; i < count; i++)
+    if (before[i] != after[i]) changed |= 1 << (i / 8);
+  return changed;
+#else
+  callback(value);
+  return 0;
+#endif
+}
+
 // -- Small aggregates on the stack ----------------------------------------
 //
 // On ARM64 the first eight integers fill the registers, so `before`, the

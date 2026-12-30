@@ -1,20 +1,26 @@
 "use client";
 
-import { CodeBlock } from "@astryxdesign/core/CodeBlock";
+import { Divider } from "@astryxdesign/core/Divider";
+import { HStack } from "@astryxdesign/core/HStack";
 import { VStack } from "@astryxdesign/core/VStack";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useState } from "react";
-import { ChoiceRows } from "@/components/choice-rows";
-import { CodePanel } from "@/components/code-panel";
-import { Prose, TextLink } from "@/components/page-section";
+import { ChoiceRows, ChoiceSwitch } from "@/components/choice-rows";
+import {
+  CodePanel,
+  PanelCode,
+  PanelFrame,
+  PanelOutput,
+} from "@/components/code-panel";
+import { TextLink } from "@/components/page-section";
 import { useVisitorOs } from "@/components/visitor-system";
 import {
   CONTROLS,
-  CONTROLS_LINK,
   CONTROLS_TITLE,
+  type CodeSample,
+  type Control,
+  choiceCommand,
   HOSTS,
-  INSTALL_TITLE,
-  type InstallMethod,
   MOVED_SECTIONS,
 } from "@/lib/home";
 import { INSTALL_WAYS } from "@/lib/install-commands";
@@ -25,7 +31,7 @@ const byId = <Item extends { id: string }>(
   id: string,
 ) => items.find((item) => item.id === id) ?? items[0];
 
-/** The same script, run by three hosts. */
+/** The engine on the command line and as WebAssembly. */
 export function HostTabs() {
   const [id, setId] = useState(HOSTS[0].id);
   return (
@@ -36,22 +42,63 @@ export function HostTabs() {
   );
 }
 
-/** The one line that installs GocciaScript on the visitor's machine. */
-export function InstallCommand() {
-  const { code } = INSTALL_WAYS[systemOf(useVisitorOs())];
+const WAYS = Object.values(INSTALL_WAYS);
+
+/** The command that installs GocciaScript, first the one for the visitor's
+ *  machine. */
+export function QuickInstall() {
+  const [chosen, setChosen] = useState<string | null>(null);
+  const system = systemOf(useVisitorOs());
   return (
-    <CodeBlock
-      code={code}
-      language="bash"
-      hasLanguageLabel={false}
-      width="fit-content"
+    <CodePanel
+      sample={byId<CodeSample>(WAYS, chosen ?? system)}
+      tabs={{ label: "Way to install", samples: WAYS, onChange: setChosen }}
+      hasCopyButton
     />
   );
 }
 
-/** What a host can set, one at a time, with a script that runs into it. */
-export function ReachControls({ children }: { children: ReactNode }) {
+/** A control's script, the ways to run it, and what the chosen way prints. */
+function SettingPanel({ control }: { control: Control }) {
+  const [id, setId] = useState(control.choices[0].id);
+  const choice = byId(control.choices, id);
+  return (
+    <PanelFrame label={`${control.label}: ${choice.label}`}>
+      <PanelCode code={control.code} language="ts" />
+      <Divider />
+      <HStack padding={3}>
+        <ChoiceSwitch
+          label={control.label}
+          options={control.choices}
+          value={id}
+          onChange={setId}
+        />
+      </HStack>
+      {choice.file && (
+        <>
+          <Divider />
+          <PanelCode
+            code={`// ${choice.file.name}\n${choice.file.code}`}
+            language="ts"
+          />
+        </>
+      )}
+      <Divider />
+      <PanelOutput
+        lines={[
+          { text: `$ ${choiceCommand(control, choice)}`, tone: "dimmed" },
+          choice.output,
+        ]}
+        isLive
+      />
+    </PanelFrame>
+  );
+}
+
+/** What a host can set, one at a time, with a script that shows it. */
+export function SettingControls({ children }: { children: ReactNode }) {
   const [id, setId] = useState(CONTROLS[0].id);
+  const control = byId(CONTROLS, id);
   return (
     <>
       <VStack gap={6}>
@@ -62,39 +109,17 @@ export function ReachControls({ children }: { children: ReactNode }) {
           value={id}
           onChange={setId}
         />
-        <TextLink href={CONTROLS_LINK.href}>{CONTROLS_LINK.label}</TextLink>
       </VStack>
-      <CodePanel sample={byId(CONTROLS, id)} />
-    </>
-  );
-}
-
-/** Each way to install, with what it is for. */
-export function InstallMethods({
-  methods,
-  heading,
-  children,
-}: {
-  methods: readonly InstallMethod[];
-  heading: ReactNode;
-  children: ReactNode;
-}) {
-  const [chosen, setChosen] = useState<string | null>(null);
-  const system = systemOf(useVisitorOs());
-  const method = byId(methods, chosen ?? system);
-  return (
-    <>
-      <VStack gap={6}>
-        {heading}
-        <Prose>{method.text}</Prose>
-        {children}
+      <VStack gap={5}>
+        <SettingPanel key={id} control={control} />
+        <HStack gap={5} wrap="wrap">
+          {control.links.map(({ href, label }) => (
+            <TextLink key={href} href={href}>
+              {label}
+            </TextLink>
+          ))}
+        </HStack>
       </VStack>
-      <CodePanel
-        sample={method}
-        tabs={{ label: INSTALL_TITLE, samples: methods, onChange: setChosen }}
-        isFirst
-        hasCopyButton
-      />
     </>
   );
 }

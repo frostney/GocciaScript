@@ -6,11 +6,11 @@ export const HOME_TITLE_PARTS = {
 } as const;
 export const HOME_TITLE = `${HOME_TITLE_PARTS.before} JavaScript ${HOME_TITLE_PARTS.after}`;
 export const HOME_INTRO =
-  "Choose its language features, what a script can reach, and its time and memory limits.";
+  "Add your own functions and modules, choose the language features, and set what a script can reach.";
 
 /** What GocciaScript is, for a reader that sees only this. */
 export const GOCCIASCRIPT_SUMMARY =
-  "GocciaScript is a configurable JavaScript engine to embed. The host chooses its language features, what a script can reach, and its time and memory limits. It runs from the command line, as WebAssembly, and inside native applications. The sandbox mode of GocciaRunner, made for code that AI agents write, is an example of a host, and GocciaScript is the engine behind Shotcup's hosted sandboxes (shotcup.dev).";
+  "GocciaScript is a configurable JavaScript engine to embed. The host adds functions and modules of its own, chooses the language features, and sets what a script can reach and its time and memory limits. It runs from the command line, as WebAssembly, and inside native applications. The sandbox mode of GocciaRunner, made for code that AI agents write, is an example of a host, and GocciaScript is the engine behind Shotcup's hosted sandboxes (shotcup.dev).";
 
 export const GOCCIASCRIPT_META_DESCRIPTION = `${HOME_TITLE}. ${HOME_INTRO}`;
 
@@ -36,7 +36,7 @@ export const FACTS: readonly Fact[] = [
   },
   {
     topic: "Tests",
-    text: 'GocciaTestRunner has the test API of Vitest and Jest. Importing vi from "vitest" gives a built-in version of it, whose missing members throw an error with their name. It is not yet a complete replacement for Vitest.',
+    text: 'GocciaTestRunner runs tests written with test and expect, as in Vitest and Jest. Importing vi from "vitest" gives a built-in version of it, whose missing members throw an error with their name. It is not yet a complete replacement for Vitest.',
     docs: "/docs/testing-api",
   },
   {

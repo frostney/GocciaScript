@@ -82,8 +82,13 @@ also applies to the entry module. Relative imports resolve from the file's
 canonical directory, and so do the imports and `import()` calls of a Script
 entry reached through a symlink, and a ShadowRealm's `importValue`.
 `import.meta.url` names the canonical path and `import.meta.resolve` resolves
-against it, as in Node, whichever spelling loaded the module first; it computes
-its result lexically, without following symlinks in the result. Coverage
+against it, as in Node, whichever spelling loaded the module first. A relative
+or absolute specifier that no alias or import map maps answers with its path as
+written, whether or not a file is there. A mapped or a bare specifier answers
+with the file an import of it finds, or for a bytecode file its source. When there
+is none, or the [`read` capability](permissions.md#the-module-graph-exemption)
+refuses it, a mapped one answers with the mapped path and a bare one with the
+path of that name beside the module. Symlinks in the result are not followed. Coverage
 records use the canonical path too, and so do an imported module's stack frames
 and diagnostics, whichever spelling loaded it first: its error location, code
 frame, parse and link errors. The entry keeps the name it was run under
@@ -326,6 +331,10 @@ imported: it runs as a Script
 ([Entry source type](language.md#modules)). The rule is
 [ADR 0223](adr/0223-an-imported-cjs-file-is-refused-as-commonjs.md), which
 amends ADR 0212.
+
+A CommonJS file that a test file replaces with
+[`vi.mock`](testing-api.md#vimock--what-is-supported) is not loaded, so an
+import of it gets the mock instead of this refusal, in a package too.
 
 A resolved file inside a package is classified before it is loaded:
 

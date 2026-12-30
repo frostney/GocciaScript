@@ -22,14 +22,24 @@
 // place moves everything after it. Each object's instruction bytes are the
 // same, linked the same order, and the padding is never executed, so each copy
 // does the same work as the program at other addresses; the relocated
-// operands, such as a call's displacement, take the new addresses. The same
-// seed picks the same procedure in every build that has it, unless a build
-// adds one that hashes lower, and relinking the same objects with the same
-// seeds gives the same binaries. A procedure that already sits on a 4096-byte
-// boundary moves nothing, and one an earlier seed took gives that seed's
-// layout again, so a seed then takes the next procedure in its order. One that
-// the linker left out of the program (--gc-sections), as the program's link map
-// says, is not among them.
+// operands, such as a call's displacement, take the new addresses. A
+// seed tries the procedures in the same order in every build, and relinking
+// the same objects with the same seeds in the same order gives the same
+// binaries. A procedure that already sits on a 4096-byte
+// boundary moves nothing, one the linker dropped because nothing uses it is
+// not in the program, and one an earlier seed took gives that seed's layout
+// again, so a seed passes over them.
+//
+// It also passes over one that moves the code by the wrong distance: the first
+// seed's layout moves it by 16 bytes past a multiple of 64, the second's
+// by 32, the third's by 48, the fourth's by 0, and so on. FPC aligns a
+// procedure to 16 bytes, so four layouts put a procedure behind them at each
+// of its four places in a 64-byte cache line, wherever the program has it. A
+// loop's speed depends on that place, and a change that moves a loop to
+// another one is not to look like more work (#3937). So two builds can take
+// different procedures for one seed: their layouts are compared all together,
+// not one by one. The distance follows from the procedure's address in the
+// program, which the wrapper reads from the map of one more link.
 //
 // A program that has the engine takes its procedures from those linked up to
 // the first one of the interpreter and the JIT (Goccia.VM), so every layout
@@ -40,10 +50,8 @@
 // Only that section's header changes: a copy of its object is written to a
 // temporary directory with its sh_addralign rewritten, and a copy of FPC's
 // link script names it in place of the original. The link also gets
-// --section-start=.text at the address .text had. With seeds, the program's
-// link writes a link map, a temporary one unless the build asks for a map, and
-// a layout's link keeps off the build's. Everything else on the command line
-// passes to the real linker as it came.
+// --section-start=.text at the address .text had. Everything else on the
+// command line passes to the real linker as it came.
 //
 // The real linker is GOCCIA_LAYOUT_LD when set, else ld.bfd and then ld from
 // PATH outside this directory. Linux on x86-64 and AArch64 (ELF64, little
@@ -60,8 +68,12 @@ const SECTION_PREFIX = '.text.n_';
 // The interpreter's and the JIT's procedures.
 const ENGINE_PREFIX = `${SECTION_PREFIX}goccia.vm_$$_`;
 const SHIFT_ALIGNMENT = 4096n;
+// A processor's cache line, and what FPC aligns a procedure to: a procedure
+// has one of four places in a line.
+const LINE_BYTES = 64;
+const PROCEDURE_ALIGNMENT = 16;
 
-// FNV-1a over the seed and the section name: the same choice in every build.
+// FNV-1a over the seed and the section name: the same order in every build.
 function hash(text) {
   let h = 0x811c9dc5;
   for (let i = 0; i < text.length; i += 1) {
@@ -132,16 +144,6 @@ function rankSections(objects, seed) {
     for (const section of sections) ranked.push({ key: hash(`${seed}:${section.name}`), object, ...section });
   });
   return ranked.sort((a, b) => a.key - b.key || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-}
-
-// The names of the sections a link map (ld's -Map, in English) lists as left
-// out of the program. A long name stands on a line of its own, its address on
-// the next.
-function droppedSections(map) {
-  if (!/^Memory Configuration$/m.test(map)) throw new Error('the link map is not one that GNU ld writes');
-  const [, rest = ''] = map.split(/^Discarded input sections$/m);
-  const list = rest.split(/^Memory Configuration$/m)[0];
-  return new Set([...list.matchAll(/^ (\S+)(?=\s)/gm)].map((match) => match[1]));
 }
 
 // The objects' sections a seed may take its procedure from: those up to the
@@ -216,8 +218,8 @@ function realLinker() {
   throw new Error('no ld.bfd or ld on PATH');
 }
 
-function link(linker, args, env = process.env) {
-  const result = spawnSync(linker, args, { stdio: 'inherit', env });
+function link(linker, args) {
+  const result = spawnSync(linker, args, { stdio: 'inherit' });
   if (result.error) throw result.error;
   return result.status ?? 1;
 }
@@ -231,17 +233,33 @@ function layoutSeeds(text) {
   return [...new Set(seeds)];
 }
 
-// Tries per seed before giving up: a procedure that already sits on a 4096
-// boundary, or one an earlier seed took, gives no new layout.
-const MAX_TRIES = 16;
+// The address of each procedure section in a linked program, from the
+// linker's map: by its object's file and its name, as mapKey gives them. A
+// section the linker dropped is not among them.
+const mapKey = (file, name) => `${file}\n${name}`;
+function mapAddresses(map) {
+  const addresses = new Map();
+  // " .text.n_<name>  0x<address>  0x<size> <object>", with a line break after a long name.
+  const placed = map.slice(map.indexOf('\nLinker script and memory map\n') + 1);
+  for (const [, name, address, file] of placed.matchAll(/^ (\.text\.n_\S+)\s+0x([0-9a-f]+)\s+0x[0-9a-f]+ (.+)$/gm)) {
+    addresses.set(mapKey(file, name), BigInt(`0x${address}`));
+  }
+  return addresses;
+}
+
+// The bytes the linker pads in front of a procedure at this address once it
+// asks for the shift alignment: how far it and the code after it move.
+const shiftAt = (address) => Number((SHIFT_ALIGNMENT - (address % SHIFT_ALIGNMENT)) % SHIFT_ALIGNMENT);
+
+// Which of the four places in a cache line code moves on by, for a shift in bytes.
+const linePlace = (shift) => Math.floor((shift % LINE_BYTES) / PROCEDURE_ALIGNMENT);
 
 // Links the program once per seed beside the one just linked, each with its
-// code at addresses that differ from the program's and the other seeds'.
-// dropped: the procedure sections the program was linked without.
-function linkLayouts(linker, args, seeds, dropped) {
+// code at addresses that differ from the program's and the other seeds', and
+// four in a row with it at each place in a cache line.
+function linkLayouts(linker, args, seeds) {
   const outputAt = optionValue(args, '-o');
   const scriptAt = optionValue(args, '-T');
-  const mapAt = optionValue(args, '-Map');
   if (outputAt < 0 || scriptAt < 0) throw new Error('the link has no -o or no -T script; FPC always passes both');
   const script = fs.readFileSync(args[scriptAt], 'utf8');
   const lines = script.split('\n');
@@ -262,7 +280,7 @@ function linkLayouts(linker, args, seeds, dropped) {
       return [];
     }
   });
-  const movable = sectionsToMove(sections).map((object) => object.filter(({ name }) => !dropped.has(name)));
+  const movable = sectionsToMove(sections);
   // The address .text has in the program as linked, so a layout's code
   // before its procedure stays where it was: the linker would otherwise align
   // .text itself to the picked section's 4096 bytes.
@@ -270,36 +288,43 @@ function linkLayouts(linker, args, seeds, dropped) {
   const taken = new Set();
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'goccia-layout-'));
   try {
-    for (const seed of seeds) {
+    // The program once more, for its map.
+    const mapFile = path.join(work, 'program.map');
+    const mapArgs = [...args, `-Map=${mapFile}`];
+    mapArgs[outputAt] = path.join(work, 'program');
+    const mapStatus = link(linker, mapArgs);
+    if (mapStatus !== 0) return mapStatus;
+    const addresses = mapAddresses(fs.readFileSync(mapFile, 'utf8'));
+    const shiftOf = ({ object, name }) => {
+      const address = addresses.get(mapKey(objects[object].file, name));
+      return address === undefined ? 0 : shiftAt(address);
+    };
+    for (const [index, seed] of seeds.entries()) {
+      const place = (index + 1) % (LINE_BYTES / PROCEDURE_ALIGNMENT);
       const output = `${args[outputAt]}-layout${seed}`;
-      const candidates = rankSections(movable, seed).filter((section) => !taken.has(section.name));
-      let laidOut = null;
-      for (const picked of candidates.slice(0, MAX_TRIES)) {
-        const dir = fs.mkdtempSync(path.join(work, `${seed}-`));
-        const { file } = objects[picked.object];
-        const copy = path.join(dir, path.basename(file));
-        fs.writeFileSync(copy, shiftSection(contents[picked.object], picked.alignAt));
-        const copiedLines = [...lines];
-        copiedLines[objects[picked.object].line] = scriptPath(copy);
-        const copiedScript = path.join(dir, 'link.res');
-        fs.writeFileSync(copiedScript, copiedLines.join('\n'));
-        const layoutArgs = [`--section-start=.text=0x${original.addr.toString(16)}`, ...args];
-        layoutArgs[outputAt + 1] = output;
-        layoutArgs[scriptAt + 1] = copiedScript;
-        // the program's map, when the build asks for one, stays the program's
-        if (mapAt >= 0) layoutArgs[mapAt + 1] = path.join(dir, 'layout.map');
-        const status = link(linker, layoutArgs);
-        if (status !== 0) return status;
-        const text = textSection(fs.readFileSync(output));
-        if (text.addr !== original.addr) throw new Error(`${output}: .text starts at 0x${text.addr.toString(16)}, not 0x${original.addr.toString(16)}`);
-        // Already on a 4096 boundary: no padding, the program's own layout.
-        if (text.contents.equals(original.contents)) continue;
-        laidOut = picked;
-        break;
-      }
-      if (!laidOut) throw new Error(`layout ${seed}: none of the first ${MAX_TRIES} procedures it tried moved any code`);
-      taken.add(laidOut.name);
-      console.error(`layout ${seed}: ${output} (code from ${laidOut.name} in ${path.basename(objects[laidOut.object].file)} on moved)`);
+      const picked = rankSections(movable, seed).find((section) => !taken.has(section.name) && shiftOf(section) > 0 && linePlace(shiftOf(section)) === place);
+      if (!picked) throw new Error(`layout ${seed}: no procedure moves code by ${place * PROCEDURE_ALIGNMENT} bytes within a cache line`);
+      taken.add(picked.name);
+      const shift = shiftOf(picked);
+      const dir = fs.mkdtempSync(path.join(work, `${seed}-`));
+      const { file, line } = objects[picked.object];
+      const copy = path.join(dir, path.basename(file));
+      fs.writeFileSync(copy, shiftSection(contents[picked.object], picked.alignAt));
+      const copiedLines = [...lines];
+      copiedLines[line] = scriptPath(copy);
+      const copiedScript = path.join(dir, 'link.res');
+      fs.writeFileSync(copiedScript, copiedLines.join('\n'));
+      const layoutArgs = [`--section-start=.text=0x${original.addr.toString(16)}`, ...args];
+      layoutArgs[outputAt + 1] = output;
+      layoutArgs[scriptAt + 1] = copiedScript;
+      const status = link(linker, layoutArgs);
+      if (status !== 0) return status;
+      const text = textSection(fs.readFileSync(output));
+      if (text.addr !== original.addr) throw new Error(`${output}: .text starts at 0x${text.addr.toString(16)}, not 0x${original.addr.toString(16)}`);
+      // The padding is all that .text grows by, unless code behind it asks for more than 16 bytes itself.
+      const grown = text.contents.length - original.contents.length;
+      if (grown !== shift) throw new Error(`${output}: .text grew by ${grown} bytes, not by the ${shift} in front of ${picked.name}`);
+      console.error(`layout ${seed}: ${output} (code from ${picked.name} in ${path.basename(file)} on moved by ${shift} bytes)`);
     }
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
@@ -310,21 +335,11 @@ function linkLayouts(linker, args, seeds, dropped) {
 function main() {
   const args = process.argv.slice(2);
   const linker = realLinker();
+  const status = link(linker, args);
+  if (status !== 0) return status;
   const seeds = layoutSeeds(process.env.GOCCIA_LAYOUT_SEEDS);
-  if (seeds.length === 0) return link(linker, args);
-  let dropped;
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'goccia-layout-map-'));
-  try {
-    // FPC passes -Map itself when the build asks for a map (-Xm).
-    const mapAt = optionValue(args, '-Map');
-    const map = mapAt < 0 ? path.join(work, 'program.map') : args[mapAt];
-    const status = link(linker, mapAt < 0 ? [...args, '-Map', map] : args, { ...process.env, LC_ALL: 'C' });
-    if (status !== 0) return status;
-    dropped = droppedSections(fs.readFileSync(map, 'latin1'));
-  } finally {
-    fs.rmSync(work, { recursive: true, force: true });
-  }
-  return linkLayouts(linker, args, seeds, dropped);
+  if (seeds.length === 0) return 0;
+  return linkLayouts(linker, args, seeds);
 }
 
 if (require.main === module) {
@@ -336,4 +351,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { procedureSections, textAddress, textSection, rankSections, droppedSections, sectionsToMove, shiftSection, scriptObjects, scriptPath, layoutSeeds, hash, ENGINE_PREFIX, SHIFT_ALIGNMENT };
+module.exports = { procedureSections, textAddress, textSection, rankSections, sectionsToMove, shiftSection, scriptObjects, scriptPath, layoutSeeds, hash, mapAddresses, mapKey, shiftAt, linePlace, ENGINE_PREFIX, SHIFT_ALIGNMENT };
