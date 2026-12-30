@@ -1439,13 +1439,13 @@ p:where(:not([class*="astryx-"])) {
 }
 
 /* A card's clip, over its picture. */
-.use-clip {
+[data-clip] {
   position: absolute;
   inset: 0;
   opacity: 0;
   transition: opacity 0.2s;
 }
-.use-clip-started {
+[data-clip="playing"] {
   opacity: 1;
 }
 

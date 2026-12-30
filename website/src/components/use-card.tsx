@@ -46,7 +46,7 @@ function Clip({
   return (
     <video
       ref={start}
-      className={hasStarted ? "use-clip use-clip-started" : "use-clip"}
+      data-clip={hasStarted ? "playing" : "loading"}
       src={src}
       aria-label={label}
       muted

@@ -71,7 +71,7 @@ async function withCard(
       starts: () => send("video", "playing", {}),
       layers: () =>
         [...box.querySelectorAll("img, video")].map((layer) =>
-          [layer.localName, layer.getAttribute("class")].join(" ").trim(),
+          [layer.localName, layer.getAttribute("data-clip")].join(" ").trim(),
         ),
       shows: () => ({
         video: box.querySelector("video")?.getAttribute("src") ?? null,
@@ -110,9 +110,9 @@ test("the clip plays while the mouse is over the card", () =>
 test("the picture stays under the clip, which is seen once it plays", () =>
   withCard(async ({ mouse, starts, layers }) => {
     await mouse("over");
-    expect(layers()).toEqual(["img", "video use-clip"]);
+    expect(layers()).toEqual(["img", "video loading"]);
     await starts();
-    expect(layers()).toEqual(["img", "video use-clip use-clip-started"]);
+    expect(layers()).toEqual(["img", "video playing"]);
     await mouse("out");
     expect(layers()).toEqual(["img"]);
   }));
