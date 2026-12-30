@@ -11,7 +11,17 @@ import {
   docsPageTitle,
   docsSource,
 } from "@/lib/docs-source";
+import { outputText, type Run } from "@/lib/example-folders";
 import { EXAMPLES, type Example } from "@/lib/examples";
+import {
+  EXAMPLE_PROGRAMS,
+  EXAMPLES_DESCRIPTION,
+  EXAMPLES_INTRO,
+  EXAMPLES_TITLE,
+  INSTALL_LINK,
+  SECOND_TERMINAL,
+  SOURCE_LABEL,
+} from "@/lib/examples-page";
 import { GITHUB_REPO_URL, type ReleaseInfo } from "@/lib/github";
 import {
   CONTROLS,
@@ -126,7 +136,8 @@ export type MarkdownRoute =
   | { kind: "performance" }
   | { kind: "results" }
   | { kind: "playground" }
-  | { kind: "sandbox" };
+  | { kind: "sandbox" }
+  | { kind: "examples" };
 
 const EMPTY_EXAMPLE: Example = {
   id: "",
@@ -149,7 +160,10 @@ function frontmatter(title: string, description: string): string {
 }
 
 function fence(code: string, language = ""): string {
-  return [`\`\`\`${language}`, code.trimEnd(), "```"].join("\n");
+  // Longer than any fence in the code, such as a Markdown file's.
+  const inside = code.match(/`{3,}/g) ?? [];
+  const mark = "`".repeat(Math.max(2, ...inside.map((run) => run.length)) + 1);
+  return [`${mark}${language}`, code.trimEnd(), mark].join("\n");
 }
 
 function list(items: string[]): string {
@@ -194,6 +208,7 @@ export function resolveMarkdownRoute(
   if (section === "results") return { kind: "results" };
   if (section === "playground") return { kind: "playground" };
   if (section === "sandbox") return { kind: "sandbox" };
+  if (section === "examples") return { kind: "examples" };
   return null;
 }
 
@@ -703,6 +718,48 @@ function sandboxMarkdown(): string {
   ].join("\n");
 }
 
+/** A command of an example, and what it printed. */
+function runLines({ command, output, meanwhile }: Run): string[] {
+  return [
+    fence(command, "sh"),
+    "",
+    ...(output.length > 0
+      ? [fence(output.map(outputText).join("\n"), "text"), ""]
+      : []),
+    ...(meanwhile ? [SECOND_TERMINAL, "", ...meanwhile.flatMap(runLines)] : []),
+  ];
+}
+
+function examplesMarkdown(): string {
+  return [
+    frontmatter("Examples - GocciaScript", EXAMPLES_DESCRIPTION),
+    "",
+    `# ${EXAMPLES_TITLE}`,
+    "",
+    EXAMPLES_INTRO,
+    "",
+    link(INSTALL_LINK),
+    "",
+    ...EXAMPLE_PROGRAMS.flatMap((example) => [
+      `## ${example.title}`,
+      "",
+      example.text,
+      "",
+      fence(example.get, "sh"),
+      "",
+      ...example.runs.flatMap(runLines),
+      ...example.files.flatMap(({ name, text }) => [
+        `\`${name}\`:`,
+        "",
+        fence(text, name.split(".").at(-1)),
+        "",
+      ]),
+      link({ href: example.sourceUrl, label: SOURCE_LABEL }),
+      "",
+    ]),
+  ].join("\n");
+}
+
 export async function createSiteMarkdown(
   segments: readonly string[] | undefined,
   searchParams = new URLSearchParams(),
@@ -738,5 +795,7 @@ export async function createSiteMarkdown(
       return playgroundMarkdown(searchParams);
     case "sandbox":
       return sandboxMarkdown();
+    case "examples":
+      return examplesMarkdown();
   }
 }

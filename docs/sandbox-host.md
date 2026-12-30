@@ -104,7 +104,7 @@ Its imports, `"fs"` and `"goccia"` then use the host's files, and what its scrip
 
 ## Compiled Code
 
-`Host.CompileRuns := True` lets a run, and its nested runs, use the baseline JIT. The thread claims it for the run (`JitClaimThread`) and gives it back after. While another thread holds the claim, the run is interpreted. Compiled code keeps every limit. The default is `False`. It is for the runs of `Host.Run`: what an [attached engine](#an-engine-of-the-hosts-own) starts runs as that engine's own code does.
+`Host.CompileRuns := True` lets a run, and its nested runs, use the baseline JIT. Runs on different threads compile at the same time. A thread that its host keeps in the interpreter (`JitInterpretThread`) stays there. Compiled code keeps every limit. The default is `False`. It is for the runs of `Host.Run`: what an [attached engine](#an-engine-of-the-hosts-own) starts runs as that engine's own code does.
 
 `OnEngineTemplate` gives each run an engine that is copied from a [template](embedding.md#engine-templates), which starts sooner than one that is built. Make the template with `ExposeTimers := False` and `Sandbox := True`.
 

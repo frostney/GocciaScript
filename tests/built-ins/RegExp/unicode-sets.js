@@ -435,6 +435,41 @@ test("\\q{} string subtraction removes matched strings", () => {
   expect(re.test("def")).toBe(false);
 });
 
+describe("a set operation on \\q{} strings of several lengths", () => {
+  const strings = "\\q{abd|b||ab|abc|a|ba|ab|\\u{1F600}\\u{1F602}|\\u{1F600}\\u{1F601}}";
+  const smile = "\u{1F600}\u{1F601}";
+  const laugh = "\u{1F600}\u{1F602}";
+  const subjects = ["", "a", "b", "ab", "ba", "abc", "abd", "ABC", smile, laugh];
+
+  test.each([
+    ["an intersection keeps the strings of both", "&&\\q{abc|ab|zz|a}", "v", ["a", "ab", "abc"]],
+    ["an intersection with characters keeps the characters", "&&[a-z]", "v", ["a", "b"]],
+    ["a chain of intersections keeps the strings of all", "&&\\q{ab||ABC|ba}&&\\q{|ba|ab}&&\\q{ab|}", "v", ["", "ab"]],
+    ["an intersection folds case with iv", "&&\\q{ab||ABC|ba}", "iv", ["", "ab", "ba", "abc", "ABC"]],
+    ["a subtraction drops the strings of the second", "--\\q{abc|ab|zz|a}", "v", ["", "b", "ba", "abd", smile, laugh]],
+    ["a subtraction drops the empty string", "--\\q{\\u{1F600}\\u{1F601}|}", "v", ["a", "b", "ab", "ba", "abc", "abd", laugh]],
+    ["a chain of subtractions folds case with iv", "--\\q{ABC}--\\q{|abd}--[ab]", "iv", ["ab", "ba", smile, laugh]],
+    [
+      "a chain goes on after a subtraction of more strings than the first has",
+      "--\\q{abc|c1|c2|c3|c4|c5|c6|c7|c8|c9|c10}--\\q{ab}--\\q{ba|abd}",
+      "v",
+      ["", "a", "b", smile, laugh],
+    ],
+  ])("%s", (_, operation, flags, expected) => {
+    const pattern = new RegExp("^[" + strings + operation + "]$", flags);
+    expect(subjects.filter((each) => pattern.test(each))).toEqual(expected);
+  });
+});
+
+test("the longest string that a set operation leaves is tried first", () => {
+  expect(/[\q{a|ab|abc|abcd|x|abcde}--\q{abcd|x}]/v.exec("abcdx")[0]).toBe("abc");
+  expect(/[\q{a|ab|abc|abcd}&&\q{abc|ab|a}]/v.exec("abcd")[0]).toBe("abc");
+});
+
+test("a shorter string that a set operation leaves is tried when the rest fails", () => {
+  expect(/[\q{a|ab|abc|abcd}&&\q{abc|ab|a}]cd/v.exec("abcd")[0]).toBe("abcd");
+});
+
 // --- Bytecode mode ---
 
 test("v flag works in bytecode mode", () => {

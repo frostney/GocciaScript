@@ -226,10 +226,9 @@ type
     property Deterministic: Boolean read FDeterministic write FDeterministic;
     { TGocciaEngine.DeterministicSeed of the root run; the streams of the runs it starts follow from it }
     property DeterministicSeed: Int64 read FDeterministicSeed write FDeterministicSeed;
-    { the thread claims the JIT for a root run (JitClaimThread), so its code and that of its nested runs runs compiled;
-      a run that finds the claim held runs interpreted. Default False: runs are interpreted, on a thread that holds the
-      JIT too. What an attached engine starts runs as the engine's own code does. Compiled code keeps every limit the
-      interpreter keeps. }
+    { a root run's hot code and that of its nested runs runs compiled, on as many threads at a time as the host has.
+      Default False: a run too short to earn its compiling back is faster in the interpreter. What an attached engine
+      starts runs as the engine's own code does. Compiled code keeps every limit the interpreter keeps. }
     property CompileRuns: Boolean read FCompileRuns write FCompileRuns;
     property OnConfigureEngine: TGocciaSandboxEngineConfigurator
       read FOnConfigureEngine write FOnConfigureEngine;
@@ -905,7 +904,6 @@ function TGocciaSandboxHost.ExecuteInContext(
   const AParent: TGocciaSandboxRun): TGocciaSandboxRunResult;
 var
   Run: TGocciaSandboxRun;
-  OwnsJit: Boolean;
 begin
   Run := TGocciaSandboxRun.Create;
   try
@@ -941,7 +939,6 @@ begin
       { a deterministic child draws a stream forked from its caller's }
       Run.FRandomRoot := AParent.Engine.ForkRandom;
     end;
-    OwnsJit := (AParent = nil) and FCompileRuns and JitClaimThread;
     Inc(FRunsUnderWay);
     try
       if AParent <> nil then
@@ -950,8 +947,6 @@ begin
         Run.Execute;
     finally
       Dec(FRunsUnderWay);
-      if OwnsJit then
-        JitReleaseThread;
     end;
     if Run.FHostFailed then
       raise EGocciaSandboxHostException.Create(Run.FResult.ErrorMessage);

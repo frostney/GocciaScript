@@ -242,7 +242,6 @@ type
 
 procedure TGocciaFileThread.Execute;
 var
-  OwnsJit: Boolean;
   Start: Int64;
 begin
   { its standard streams' writes take the process's lock, so no other thread's overlap them (Goccia.ConsoleStreams) }
@@ -273,17 +272,12 @@ begin
         end;
       end;
     end;
-    OwnsJit := InterlockedCompareExchange(JitOwned, 1, 0) = 0;
     try
-      if OwnsJit then
-        JitTakeThread;
       try
         FApp.RunSource(FFileName, FSource, FReportIndex);
       finally
         if FOwnsSource then
           FSource.Free;
-        if OwnsJit then
-          InterLockedExchange(JitOwned, 0);
       end;
     except
       on E: Exception do
@@ -1416,7 +1410,6 @@ begin
   PathRoot := StackPathRoot;
   try
     try
-      JitTakeThread;
       RunSource(AFileName, ASource, -1);
     except
       on E: Exception do

@@ -6,7 +6,7 @@
  * --compat-asi, --source-type, .mjs source-type inference, .cjs Script entries, imported .cjs refusals, --compat-var, --compat-loose-equality, --compat-non-strict-mode,
  * --compat-for-in-loop, --compat-while-loops, --compat-annex-b, --warning-unsupported-features,
  * --timeout, --max-instructions, --max-memory, --max-stack, --log,
- * example scripts.
+ * example scripts (test-examples.ts runs the ones in folders of their own).
  */
 
 import {
@@ -7581,8 +7581,8 @@ console.log("Global injection (TestRunner)...");
 // -- Example scripts (Loader) ---------------------------------------------------
 
 console.log("Example scripts...");
-const stableExamples = [...new Bun.Glob("**/*.js").scanSync({ cwd: "examples" })]
-  .filter((path) => !path.split("/").some((segment) => segment.startsWith("_")))
+// The examples in folders of their own run in test-examples.ts.
+const stableExamples = [...new Bun.Glob("*.js").scanSync({ cwd: "examples" })]
   .sort()
   .map((path) => join("examples", path));
 await $`${RUNNER} ${stableExamples}`.quiet();

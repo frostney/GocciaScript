@@ -3393,10 +3393,19 @@ begin
   if Result then ReleaseFallbackName(Key);
 end;
 
+{ a mock's exports are the module whatever type an import of it has: its source is the factory's code, not the JSON, text
+  or bytes the type names }
+function IsMockKey(const Key: UnicodeString): Boolean;
+var Mock: TMockModule;
+begin
+  Result := FindMock(Key, Mock);
+end;
+
 { this thread's host modules are asked for their keys and their code }
 procedure InstallHostModuleHook;
 begin
-  SetHostModuleHook(@HostModule, @IsHostModuleKey, @NativeModuleWithoutSource, IsObject(LoadHostModuleV));
+  SetHostModuleHook(@HostModule, @IsHostModuleKey, @NativeModuleWithoutSource, IsObject(LoadHostModuleV),
+    @IsMockKey);
 end;
 
 { whether an embedder may register Specifier (a native module or a provided one, What in the messages): a virtual
@@ -6130,11 +6139,20 @@ begin
   if Ran then Result := RunFetchTask else Result := True;
 end;
 
-{ the async waits' loop returns to the event loop for embedder work, a fetch task (a reaction it ran queued one) or a
-  module that arrived }
-function HostWorkOrFetchTaskPending: Boolean;
+{ async waits and fetches both wait, and the event loop waits for them together. A fetch handler's requests count while a
+  wait with a timeout keeps the loop there }
+function AsyncWaitsAndFetchesPending: Boolean;
 begin
-  Result := EmbedderWorkPending or FetchTaskPending or LateArrived;
+  Result := AsyncWaitsPending and (FetchWaitsOutside or (FetchWaitsInside and (NextAsyncDeadline <> High(QWord))));
+end;
+
+{ the async waits' loop returns to the event loop for embedder work, a fetch task, a module that arrived or a request (a
+  reaction it ran started one), the fetch handler's also when no wait is left }
+function OtherWorkPending: Boolean;
+var Due: QWord;
+begin
+  Result := EmbedderWorkPending or FetchTaskPending or LateArrived or AsyncWaitsAndFetchesPending or
+    (FetchWaitsInside and FetchReady(Due));
 end;
 
 threadvar
@@ -6227,9 +6245,15 @@ begin
       Continue;
     end;
     { a fetch handler answers with the engine's own timers and promise callbacks, so nothing waits for its requests here
-      (Goccia.FetchHandler): what is ready of them goes on, and the loop with it }
+      (Goccia.FetchHandler): what is ready of them goes on, and the loop with it. The waits that fell due settle first,
+      as the answers may start requests for as long as a wait lasts }
     if FetchWaitsInside and FetchReady(Due) then
     begin
+      if AsyncWaitsPending then
+      begin
+        PumpAsyncWaits;
+        if not Checkpoint then Exit(False);
+      end;
       if not FetchPump(True, GetTickMilliseconds) then Exit(False);
       Continue;
     end;
@@ -6247,22 +6271,22 @@ begin
     { async waits and fetches both pending: the waits that fell due settle, then the fetches are waited for until
       the next wait's timeout, so neither holds the other up. A fetch handler's requests too, whose signals have a time,
       while a wait with a timeout keeps the loop here }
-    else if AsyncWaitsPending and (FetchWaitsOutside or (FetchWaitsInside and (NextAsyncDeadline <> High(QWord)))) then
+    else if AsyncWaitsAndFetchesPending then
     begin
       PumpAsyncWaits;
       if not Checkpoint then Exit(False);
-      if FetchTaskPending or EmbedderWorkPending then Continue;
-      if not FetchPending then Continue;
-      Due := NextAsyncDeadline;
-      Cap := GetTickMilliseconds + 50;
+      if FetchTaskPending or EmbedderWorkPending or LateArrived or not AsyncWaitsAndFetchesPending then Continue;
+      { a wait those reactions started and notified is ready by now: what is there of the fetches is taken, unslept }
+      Cap := GetTickMilliseconds;
+      if not AsyncWaitsReady(Due) then Inc(Cap, 50);
       if Due > Cap then Due := Cap;
       if not FetchPump(True, Due) then Exit(False);
       Continue;
     end
     else
     begin
-      if not RunHostLoop(False, @HostWorkOrFetchTaskPending) then Exit(False);
-      if HostWorkOrFetchTaskPending then Continue;
+      if not RunHostLoop(False, @OtherWorkPending) then Exit(False);
+      if OtherWorkPending then Continue;
     end;
     { a FinalizationRegistry's cleanup: one job (one dead cell) at a time, the microtasks it queues before the
       next (9.13 HostEnqueueFinalizationRegistryCleanupJob) }

@@ -54,6 +54,7 @@ import {
 } from "./test-cli/binaries";
 import { containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
 import { ASCII_LOCALE, LATIN1_LOCALE, UTF8_LOCALE } from "./test-cli/host-paths";
+import { checkModuleReload } from "./lib/check-module-reload";
 import { verifySandboxFileEncoding } from "./test-cli-output-encoding";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 import { parseSectionArgs, SectionRunner } from "./test-cli/sections";
@@ -13362,7 +13363,7 @@ await section("BenchmarkRunner: file, stdin, JSON output, profiles and the micro
       );
       if (proc.exitCode !== 0) throw new Error(`Default-jobs benchmark exit ${proc.exitCode}: ${proc.stderr.toString()}`);
       const json = JSON.parse(readFileSync(multiBenchOut, "utf-8"));
-      // ADR 0240: files measured side by side share the processors and the JIT
+      // ADR 0240: files measured side by side share the processors
       if (json.workers.used !== 1 || json.jobCount !== 1)
         throw new Error(`Benchmark default should run one file at a time, got workers ${JSON.stringify(json.workers)}, jobCount ${json.jobCount}`);
       if (json.totalBenchmarks !== 2) throw new Error(`Default-jobs benchmark totalBenchmarks should be 2, got ${json.totalBenchmarks}`);
@@ -17542,6 +17543,15 @@ await section("Runner sandbox mode: --deterministic stamps every file at the epo
     const inputMtime = Number(inputLine?.slice("input:".length).split(",")[1]);
     if (!(inputMtime > 1_000_000_000_000))
       throw new Error(`Sandbox timestamps without --deterministic should be the wall clock, got: ${live.stdout}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a later import() loads a module again after every save, also within one second (#3936)...", async () => {
+  const tmp = makeTmp();
+  try {
+    await checkModuleReload([RUNNER, "--source-type=module"], tmp, recordSpawned);
   } finally {
     clean(tmp);
   }
@@ -26431,6 +26441,35 @@ await section("Runner: the idle wait for an Atomics.waitAsync timeout neither de
     "]);",
     "console.log('winner ' + winner + ' ' + (Date.now() - raceStart < 1000 ? 'prompt' : 'late'));",
   ].join("\n");
+  // A script that waits in short steps until its fetch is answered. The fetch
+  // starts after a first wait, so a reaction of the waits' own loop starts it.
+  const fetchInSteps = [
+    "const view = new Int32Array(new SharedArrayBuffer(4));",
+    "const wait = (ms) => Atomics.waitAsync(view, 0, 0, ms).value;",
+    "await wait(1);",
+    "let status = 'none';",
+    `fetch('${url}').then((response) => { status = response.status; });`,
+    "for (const _ of Array(1000).keys()) {",
+    "  if (status !== 'none') break;",
+    "  await wait(10);",
+    "}",
+    "console.log('answer ' + status);",
+  ].join("\n");
+  // Waiters that are notified at once do not sleep while a slow fetch is in
+  // flight.
+  const notified = [
+    "const view = new Int32Array(new SharedArrayBuffer(4));",
+    "await Atomics.waitAsync(view, 0, 0, 1).value;",
+    `const response = fetch('${url}slow');`,
+    "const notifyStart = Date.now();",
+    "for (const _ of Array(40).keys()) {",
+    "  const waited = Atomics.waitAsync(view, 0, 0, 20000).value;",
+    "  Atomics.notify(view, 0);",
+    "  await waited;",
+    "}",
+    "console.log('notified ' + (Date.now() - notifyStart < 1000 ? 'prompt' : 'late'));",
+    "console.log('answer ' + (await response).status);",
+  ].join("\n");
   // A nested run has no waiter of its own and ends without waiting out its
   // caller's.
   const nested = [
@@ -26443,11 +26482,14 @@ await section("Runner: the idle wait for an Atomics.waitAsync timeout neither de
     "console.log('child ok ' + child.ok);",
     "console.log('waiter ' + (await waited));",
   ].join("\n");
+  const tmp = makeTmp();
   const failures: string[] = [];
   try {
     for (const [name, files, expected] of [
       ["fetch during a waiter", { "/main.js": fetchFirst }, ["fetch prompt", "waiter timed-out on time"]],
       ["waiter during a slow fetch", { "/main.js": waiterFirst }, ["winner waiter prompt"]],
+      ["fetch between waiters", { "/main.js": fetchInSteps }, ["answer 200"]],
+      ["notified waiters during a slow fetch", { "/main.js": notified }, ["notified prompt", "answer 200"]],
       ["nested run during a waiter", { "/main.js": nested, "/child.js": "console.log('child ran');\n" }, ["child prompt", "child ok true", "waiter timed-out"]],
     ] as const) {
       const run = await runNestedFetchSandbox({ ...files }, []);
@@ -26458,8 +26500,19 @@ await section("Runner: the idle wait for an Atomics.waitAsync timeout neither de
       else if (JSON.stringify(lines) !== JSON.stringify(expected))
         failures.push(`${label}: should print ${JSON.stringify(expected)}, got ${JSON.stringify(lines)}`);
     }
+    // The test runner waits in loops of its own.
+    const suite = join(tmp, "steps.test.js");
+    writeFileSync(suite, `test("steps", async () => {\n${fetchInSteps}\nexpect(status).toBe(200);\n});\n`);
+    const command = [resolve(TESTRUNNER), suite, "-P", "--allow-net=127.0.0.1", "--no-progress"];
+    const tests = Bun.spawn(command, { stdout: "pipe", stderr: "pipe", timeout: 20_000 });
+    const [stdout, stderr] = await Promise.all([new Response(tests.stdout).text(), new Response(tests.stderr).text()]);
+    await tests.exited;
+    recordSpawned(command, tests, stdout, stderr);
+    if (tests.exitCode !== 0)
+      failures.push(`test runner, fetch between waiters: should exit 0, got ${tests.exitCode}:\n${stdout}${stderr}`);
   } finally {
     server.stop(true);
+    clean(tmp);
   }
   if (failures.length > 0)
     throw new Error(`${failures.length} case(s) failed:\n${failures.join("\n")}`);
@@ -28820,6 +28873,21 @@ await section("Pipe script paths: process substitution, named pipes, /dev/stdin,
       const out = normalizeLineEndings(res.stdout);
       if (res.timedOut || res.exitCode !== 0 || !containsLine(out, "7"))
         throw new Error(`Imported named pipe failed (exit ${res.exitCode}, timedOut=${res.timedOut}): stdout=${out} stderr=${res.stderr}`);
+
+      // Writing to a pipe sets its modification time, which must not pass for another version of the module.
+      const twiceMain = join(impDir, "twice-main.js");
+      const twicePipe = join(impDir, "twice-pipe.js");
+      writeFileSync(twiceMain, [
+        'import * as first from "./twice-pipe.js";',
+        'console.log("same", first === (await import("./twice-pipe.js")));',
+        "",
+      ].join("\n"));
+      mkfifo(twicePipe);
+      const twiceRes = await runWithFifoPayload(twicePipe, 'console.log("evaluated");\n', [resolve(RUNNER), twiceMain], impDir);
+      const twiceOut = normalizeLineEndings(twiceRes.stdout);
+      if (twiceRes.timedOut || twiceRes.exitCode !== 0 || !containsLine(twiceOut, "same true") ||
+          twiceOut.split("\n").filter((line) => line === "evaluated").length !== 1)
+        throw new Error(`A named pipe imported twice is one module (exit ${twiceRes.exitCode}, timedOut=${twiceRes.timedOut}): stdout=${twiceOut} stderr=${twiceRes.stderr}`);
 
       const throwMain = join(impDir, "throw-main.js");
       const throwPipe = join(impDir, "throw-pipe.js");
