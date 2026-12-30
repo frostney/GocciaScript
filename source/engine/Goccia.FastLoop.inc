@@ -18,7 +18,6 @@ var
   A: NativeInt;   { pointer-sized: R[A] needs no sign extension }
   CI, NP: Integer;
   VA, VB, V: TValue;
-  Sum: Int64;
   O, O2: PObj;
   Ent: PICEntry;
   TA: PTypeofAtoms;

@@ -40,6 +40,7 @@ test("typed arrays of each element type", () => {
   expect(read(new Uint16Array(buffer), 7)).toBe(49136);
   expect(read(new Int32Array(buffer), 3)).toBe(-1074790400);
   expect(read(new Uint32Array(buffer), 3)).toBe(3220176896);
+  expect(read(new Float16Array(buffer), 7)).toBe(-1.984375);
   expect(read(new Float32Array(buffer), 1)).toBe(NaN);
   expect(read(new Float64Array(buffer), 1)).toBe(-1);
   expect(read(new BigInt64Array(buffer), 1)).toBe(-4616189618054758400n);
