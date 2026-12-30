@@ -449,7 +449,7 @@ var
     cached lookups of that and of the iterator prototype's next (shape, version, slot), the iterator's root shape }
   JitVarMapProto, JitVarMapIterProto, JitVarMapIterFn, JitVarMSIShape0, JitVarMSIShape1, JitVarMSIVer0, JitVarMSIVer1,
     JitVarMSISlot0, JitVarMSISlot1, JitVarMapIterShape: PtrInt;
-  JitVarInstrLeft, JitVarFrameLimitBase: PtrInt;
+  JitVarInstrLeft, JitVarFrameLimitBase, JitVarMultiRealm: PtrInt;
 
 { what the JitVar offsets count from: the running thread's block of threadvars, by one of them. The offsets are the
   same on every thread }
@@ -1465,7 +1465,7 @@ end;
   XJitCall: XJitGenCreate's case, 0 done (the generator in R[A]), 1 not taken (nothing changed: XJitCall's) }
 function XJitGenCall(Fr: PFrame; A, Argc, ThisFlag: Integer): Integer;
 begin
-  if MultiRealmAny or JitTooDeep then Exit(1);
+  if MultiRealm or JitTooDeep then Exit(1);
   if XJitGenCreate(Fr, A, Argc, ThisFlag, PFuncTemplate(ObjOf(VStack[Fr^.Base + A])^.Native)) then Result := 0
   else Result := 1;
 end;
@@ -1589,7 +1589,11 @@ end;
   function: the frame as FastLoop's opCall pushes it, then the callee's code called here, returning into the
   caller's code. 0 done (the result in R[A]), 1 not taken (nothing changed: the interpreter makes the call),
   -1 a throw pending (the frames above the caller gone). A callee whose code stops early is finished by a nested
-  Execute; one that throws out of a nested call is handed to it with the throw. Fr^.PC is past the call. }
+  Execute; one that throws out of a nested call is handed to it with the throw. Fr^.PC is past the call.
+  Never 1 once the registers have shifted down a place (f.call, uncurryThis(f)), here or in XJitUncurry: the
+  interpreter would run the instruction again on the shifted registers (#4001). So a native callee, which nests no
+  compiled code, is called however deep the thread is, and what the shift's own checks found is not asked again (the
+  limit timer's thread may have dropped the frame bound since) }
 { the interpreter's checkpoint after a native call (Execute's and FastLoop's opCall): a cancellation the native
   requested or that arrived while it ran ends the run before the next call. 0 goes on, -1 the abort's throw }
 function XJitAfterNative: Integer;
@@ -1604,9 +1608,10 @@ end;
 
 function XJitCall(Fr: PFrame; A, Argc, ThisFlag: Integer): Integer;
 label LRun;
-var VA, VB, V, This: TValue; O, O2: PObj; T: PFuncTemplate; Base, J, Res: Integer; NF: PFrame; R: PValue;
+var VA, VB, V, This: TValue; O, O2: PObj; T: PFuncTemplate; Base, J, Res: Integer; NF: PFrame; R: PValue; Shifted: Boolean;
 begin
-  if MultiRealmAny or JitTooDeep then Exit(1);
+  if MultiRealm then Exit(1);
+  Shifted := False;
   R := @VStack[Fr^.Base];
   VA := R[A];
   if not IsObject(VA) then Exit(1);
@@ -1644,7 +1649,7 @@ begin
       if (O2^.OKind <> okFunction) or ((O2^.OFlags and 1) <> 0) then Exit(1);
       T := PFuncTemplate(O2^.Native);
       if T^.IsAsync or T^.IsGenerator or (T^.JitState <> 1) or (PPtrUInt(T^.JitTable)[0] = 0) then Exit(1);
-      if (Fr^.Base + A + 1 + T^.MaxRegs >= STACK_MAX) or FramesFull then Exit(1);
+      if (Fr^.Base + A + 1 + T^.MaxRegs >= STACK_MAX) or FramesFull or JitTooDeep then Exit(1);
       if T^.FastCall and not T^.IsStrict and not T^.IsArrow then
       begin
         if Argc = 0 then This := VUndefined else This := R[A + 2];
@@ -1659,6 +1664,7 @@ begin
       Dec(Argc);
     end;
     ThisFlag := 0;
+    Shifted := True;
     VA := VB;
     O := O2;
   end;
@@ -1669,6 +1675,7 @@ begin
     if not XFastNative(O, R, A, (QWord(Argc) shl 24) or (QWord(ThisFlag) shl 40), Fr) then Exit(-1);
     Exit(XJitAfterNative);
   end;
+  if not Shifted and JitTooDeep then Exit(1);
   if (O^.OKind <> okFunction) or ((O^.OFlags and 1) <> 0) then Exit(1);
   T := PFuncTemplate(O^.Native);
   if T^.IsAsync or T^.IsGenerator then
@@ -1720,7 +1727,7 @@ begin
   end;
   if PPtrUInt(T^.JitTable)[0] = 0 then Exit(1);
   Base := Fr^.Base + A + 1;
-  if (Base + T^.MaxRegs >= STACK_MAX) or FramesFull then Exit(1);
+  if not Shifted and ((Base + T^.MaxRegs >= STACK_MAX) or FramesFull) then Exit(1);
   if ThisFlag <> 0 then R[A + 1] := VUndefined;
   if T^.FastCall then
   begin
@@ -1795,7 +1802,7 @@ end;
 function JitRunPushed(var Res: TValue; var Ok: Boolean): Boolean;
 var NF: PFrame; T: PFuncTemplate; R: Integer; RetIdx: Integer;
 begin
-  if (JitEnabled <> 1) or JitBlocked or MultiRealmAny then Exit(False);
+  if (JitEnabled <> 1) or JitBlocked or MultiRealm then Exit(False);
   if JitDepthMax = 0 then JitThreadInit;
   if JitTooDeep then Exit(False);
   NF := @Frames[FrameTop - 1];
@@ -1834,7 +1841,7 @@ var T: PFuncTemplate; Base, I, SavedTop, R: Integer; Entry: PtrUInt; NF: PFrame;
 begin
   Result := False;
   T := PFuncTemplate(O^.Native);
-  if (JitEnabled <> 1) or JitBlocked or MultiRealmAny or (T^.JitState <> 1) or not T^.FastCall or T^.IsGenerator or T^.IsAsync or
+  if (JitEnabled <> 1) or JitBlocked or MultiRealm or (T^.JitState <> 1) or not T^.FastCall or T^.IsGenerator or T^.IsAsync or
      (T^.Lazy <> nil) or (T^.RestReg >= 0) or (T^.ArgsReg >= 0) then Exit;
   { a non-strict function's undefined or null this is the global object; another primitive is boxed (the general
     path's) }
@@ -1885,13 +1892,14 @@ end;
   Execute, its result in R[A]. 0, or -1 a throw pending }
 { the baseline JIT's call stub's shift for uncurryThis(f) with a native f (R the call's R[A], ArgcFlags its Argc with
   the undefined-this flag at bit 16): f moved to R[0], the first argument to R[1] as its this, the rest down a place;
-  the new Argc returned (no flag), or -1, nothing changed, for any other callee or when XJitCall would hand the call
-  back to the interpreter }
+  the new Argc returned (no flag), or -1, nothing changed, for any other callee or with more than one realm. What
+  follows the shift, the stub's own call of f or XJitCall's, makes the call at any depth }
 function XJitUncurry(R: PValue; ArgcFlags: PtrInt): PtrInt;
 var O: PObj; Argc, J: Integer;
 begin
-  { XJitCall gives these back to the interpreter, which runs the instruction again: on the registers as they were }
-  if MultiRealmAny or JitTooDeep then Exit(-1);
+  { with realms XJitCall gives the call back to the interpreter, which runs the instruction again: on the registers as
+    they were }
+  if MultiRealm then Exit(-1);
   O := ObjOf(R[0]);
   if (O^.OKind <> okBound) or not XUncurriedNative(O) then Exit(-1);
   Argc := ArgcFlags and $FFFF;
@@ -1992,7 +2000,7 @@ end;
 function XJitNew(Fr: PFrame; A, Argc: Integer): Integer;
 var VA, V: TValue; O: PObj; T: PFuncTemplate; Base, J, Res: Integer; NF: PFrame; R: PValue;
 begin
-  if MultiRealmAny or JitTooDeep then Exit(1);
+  if MultiRealm or JitTooDeep then Exit(1);
   R := @VStack[Fr^.Base];
   VA := R[A];
   if not IsObject(VA) then Exit(1);
@@ -2171,7 +2179,7 @@ begin
     Exit(1);
   end;
   M := Fr^.Tpl^.MaxRegs;
-  if IsObject(G) and (ObjOf(G)^.OKind = okFunction) and ((ObjOf(G)^.OFlags and 1) = 0) and not MultiRealmAny and
+  if IsObject(G) and (ObjOf(G)^.OKind = okFunction) and ((ObjOf(G)^.OFlags and 1) = 0) and not MultiRealm and
      (Fr^.Base + M + 2 < STACK_MAX) then
   begin
     T := PFuncTemplate(ObjOf(G)^.Native);
@@ -2182,7 +2190,7 @@ begin
       Exit(2);
     end;
   end
-  else if IsObject(G) and (ObjOf(G)^.OKind = okNative) and (ObjOf(G)^.Native <> FuncCallNative) and not MultiRealmAny and
+  else if IsObject(G) and (ObjOf(G)^.OKind = okNative) and (ObjOf(G)^.Native <> FuncCallNative) and not MultiRealm and
      (Fr^.Base + M + 2 < STACK_MAX) then
   begin
     { a native getter (a DataView's byteLength): the call stub's call of a native, as compiled code calls a native
@@ -3048,7 +3056,7 @@ begin
     NextM := GenNextFn;
   end
   else if IsObject(V) and (ObjOf(V)^.OKind in [okMap, okSet]) and CallMapSetIterHook(V, It, NextM) then
-  else if IsObject(V) and (ObjOf(V)^.OKind = okPlain) and not MultiRealmAny then
+  else if IsObject(V) and (ObjOf(V)^.OKind = okPlain) and not MultiRealm then
   begin
     if not JitGetIterPlain(V, It, NextM, Handled) then Exit(False);
     if not Handled and not GetIteratorRec(V, It, NextM) then Exit(False);
@@ -3068,7 +3076,7 @@ begin
   R := @VStack[Fr^.Base];
   V := R[I shr 40];
   VB := R[(I shr 24) and $FFFF];
-  if IsObject(V) and not MultiRealmAny then
+  if IsObject(V) and not MultiRealm then
   begin
     O := ObjOf(V);
     Tpl := PFuncTemplate(O^.Native);
@@ -3119,7 +3127,7 @@ begin
         { FastLoop's case: a bytecode function whose shape InstanceOf verified and whose prototype slot is cached,
           walked without proxies }
         V := R[C];
-        if IsObject(V) and not MultiRealmAny then
+        if IsObject(V) and not MultiRealm then
         begin
           O := ObjOf(V);
           if (O^.OKind = okFunction) and (Pointer(O^.Shape) = PFuncTemplate(O^.Native)^.NoHIShape) and
@@ -3699,7 +3707,7 @@ begin
     end;
   end;
   if (O^.OKind = okGenerator) and (O^.OFlags <= 1) and (VStack[Fr^.Base + B + 1] = GenNextFn) and
-     not MultiRealmAny then
+     not MultiRealm then
   begin
     Result := JitGenStep(Fr, A, B, VB);
     if Result <> 2 then Exit;
@@ -4131,8 +4139,7 @@ begin
   MovzxBRM(jDX, jAX, PtrInt(@PObj(nil)^.OFlags));
   AluRI(7, jDX, 1, False);
   JccExit(ccA, PC);
-  MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
-  CmpBMI(jDX, 0, 0);
+  CmpVar8I(JitVarMultiRealm, 0);
   JccExit(ccNE, PC);
   JRex(False, 0, 0, jR12); JB($C7); JMem(0, jR12, PtrInt(@PFrame(nil)^.PC)); JD(Cardinal(PC + 1));
   MovRR(jDI, jR12);
@@ -5021,8 +5028,7 @@ begin
         MovRM(jCX, jCX, PtrInt(@PObj(nil)^.Shape));
         MovRVar(jDX, JitVarHIFPShape);
         AluRR($39, jCX, jDX, True); JccExit(ccNE, PC);
-        MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
-        CmpBMI(jDX, 0, 0); JccExit(ccNE, PC);
+        CmpVar8I(JitVarMultiRealm, 0); JccExit(ccNE, PC);
         Mov32RM(jDX, jSI, PtrInt(@PFuncTemplate(nil)^.CtorProtoSlot));
         MovzxWRM(jCX, jAX, PtrInt(@PObj(nil)^.InlineCap));
         AluRR($39, jDX, jCX, False); JccExit(ccAE, PC);
@@ -5077,8 +5083,7 @@ begin
         ShiftRI(5, jDX, 48, True);
         JccExit(ccNE, PC);
         CmpBMI(jAX, 4, ckObject); JccExit(ccNE, PC);
-        MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
-        CmpBMI(jDX, 0, 0); JccExit(ccNE, PC);
+        CmpVar8I(JitVarMultiRealm, 0); JccExit(ccNE, PC);
         CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), okGenerator);
         LMap := JccFwd(ccNE);
         { the generator's shape, then its prototype's }
@@ -5281,8 +5286,7 @@ begin
           its elements (capacity Max(B, 4), length B, the rest undefined) bumped from the nursery together (full,
           or more than one realm: JH_Misc's, cold) }
         CC := Max(B, 4);
-        MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
-        CmpBMI(jDX, 0, 0);
+        CmpVar8I(JitVarMultiRealm, 0);
         L1 := JccFwd(ccNE);
         MovRVar(jAX, JitVarNurseryTop);
         LeaRM(jCX, jAX, 64 + 16 + CC * 8);
@@ -5466,8 +5470,7 @@ begin
         Mov32RM(jDX, jSI, PtrInt(@PPropIC(nil)^.Depth));
         AluRI(7, jDX, -2, False);
         JccExit(ccG, PC);
-        MovRI(jCX, QWord(PtrUInt(@MultiRealmAny)));
-        CmpBMI(jCX, 0, 0);
+        CmpVar8I(JitVarMultiRealm, 0);
         JccExit(ccNE, PC);
         JRex(False, 0, 0, jDX); JB($F7); JModRR(3, jDX);           { neg edx: the index + 2 }
         MovRVar(jCX, JitVarGLexCells);
@@ -5545,15 +5548,14 @@ begin
         MovMR(jBX, A * 8, jAX);
       end;
     opNewObj:
-      if GCStress or MultiRealmAny or (Max(4, Integer(CU)) > 16) or (RootShapeFor(ObjectProto) = nil) then
+      if GCStress or MultiRealm or (Max(4, Integer(CU)) > 16) or (RootShapeFor(ObjectProto) = nil) then
         EmitHelper(@JH_Alloc, PC, I)
       else
       begin
         { a plain object of Max(4, N) inline slots and the object prototype's root shape, bumped from the
           nursery (full, or more than one realm: JH_Alloc's, cold) }
         C := Max(4, Integer(CU));
-        MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
-        CmpBMI(jDX, 0, 0);
+        CmpVar8I(JitVarMultiRealm, 0);
         L1 := JccFwd(ccNE);
         MovRVar(jAX, JitVarNurseryTop);
         LeaRM(jCX, jAX, 64 + C * 8);
@@ -5823,8 +5825,7 @@ begin
             MovzxBRM(jDX, jAX, PtrInt(@PObj(nil)^.OFlags));
             AluRI(7, jDX, 1, False);
             JccExit(ccA, PC);
-            MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
-            CmpBMI(jDX, 0, 0);
+            CmpVar8I(JitVarMultiRealm, 0);
             JccExit(ccNE, PC);
             if Ctr <> nil then
             begin
@@ -5849,8 +5850,7 @@ begin
             AluRR($39, jCX, jDX, True);
             JccExit(ccNE, PC);
           end;
-          MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
-          CmpBMI(jDX, 0, 0);
+          CmpVar8I(JitVarMultiRealm, 0);
           JccExit(ccNE, PC);
         end;
         { a generator of the template the optimizing tier saw here: its step inline (JitInlineGenStep), the stub's
@@ -5873,8 +5873,7 @@ begin
           MovzxBRM(jDX, jAX, PtrInt(@PObj(nil)^.OFlags));
           AluRI(7, jDX, 1, False);
           JccExit(ccA, PC);
-          MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
-          CmpBMI(jDX, 0, 0);
+          CmpVar8I(JitVarMultiRealm, 0);
           JccExit(ccNE, PC);
           PatchHere(LJ);
         end;
@@ -6404,8 +6403,7 @@ var Slow: array[0..47] of Integer; NSlow, K, L1, L2, L3, LRet0, LRet1, LRet2, LR
     LNext := IfNotNative(Fn);
     JB($41); JB($81); JB($FE); JD(1);                              { cmp r14d, 1: one argument, this given }
     AddG(JccFwd(ccNE));
-    MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
-    CmpBMI(jDX, 0, 0); AddG(JccFwd(ccNE));
+    CmpVar8I(JitVarMultiRealm, 0); AddG(JccFwd(ccNE));
     { this: an array (rcx) }
     MovRM(jCX, jR13, 8);
     GenIfNotCell(jCX, ckObject);
@@ -6479,8 +6477,7 @@ var Slow: array[0..47] of Integer; NSlow, K, L1, L2, L3, LRet0, LRet1, LRet2, LR
     LNext := IfNotNative(Fn);
     JB($41); JB($F7); JB($C6); JD($10000);                           { test r14d, $10000: this given }
     AddG(JccFwd(ccNE));
-    MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
-    CmpBMI(jDX, 0, 0); AddG(JccFwd(ccNE));
+    CmpVar8I(JitVarMultiRealm, 0); AddG(JccFwd(ccNE));
     { this: an array (rcx) }
     MovRM(jCX, jR13, 8);
     GenIfNotCell(jCX, ckObject);
@@ -6557,8 +6554,7 @@ begin
   { one realm: code called here runs in the caller's realm (its global object, its literals' prototypes, its
     errors' constructors), so with realms the call is XJitCall's, which leaves it to the interpreter's, which
     switches to the callee's realm (JitEnter's refusal comes here too) }
-  MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
-  CmpBMI(jDX, 0, 0); AddS(JccFwd(ccNE));
+  CmpVar8I(JitVarMultiRealm, 0); AddS(JccFwd(ccNE));
   { this: a strict or arrow callee takes it as it is (undefined for the flag); a sloppy one an object, the
     global object for none, undefined or null (as XJitCall), a primitive XJitCall's (it is boxed) }
   TestBMI(jSI, PtrInt(@PFuncTemplate(nil)^.JitCallKind), 2); L1 := JccFwd(ccNE);
@@ -6658,13 +6654,13 @@ begin
     both cells fitting the nursery; anything else XJitGenCall's }
   NGS := 0;
   CmpBMI(jSI, PtrInt(@PFuncTemplate(nil)^.GenFast), 0); GS[NGS] := JccFwd(ccE); Inc(NGS);
-  for K := 0 to 3 do
+  CmpVar8I(JitVarMultiRealm, 0); GS[NGS] := JccFwd(ccNE); Inc(NGS);
+  for K := 0 to 2 do
   begin
     case K of
-      0: MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
-      1: MovRI(jDX, QWord(PtrUInt(@ProfilingAny)));
-      2: MovRI(jDX, QWord(PtrUInt(@GCStress)));
-      3: MovRI(jDX, QWord(PtrUInt(@CountObjects)));
+      0: MovRI(jDX, QWord(PtrUInt(@ProfilingAny)));
+      1: MovRI(jDX, QWord(PtrUInt(@GCStress)));
+      2: MovRI(jDX, QWord(PtrUInt(@CountObjects)));
     end;
     CmpBMI(jDX, 0, 0); GS[NGS] := JccFwd(ccNE); Inc(NGS);
   end;
@@ -6837,8 +6833,7 @@ begin
     LGen := IfNotNative(JitCharCodeAtFn);
     JB($41); JB($81); JB($FE); JD(1);                              { cmp r14d, 1: one argument, this given }
     AddS(JccFwd(ccNE));
-    MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
-    CmpBMI(jDX, 0, 0); AddS(JccFwd(ccNE));
+    CmpVar8I(JitVarMultiRealm, 0); AddS(JccFwd(ccNE));
     { this: a string }
     MovRM(jCX, jR13, 8);
     TagOf(jDX, jCX);
@@ -6919,8 +6914,7 @@ begin
   MovRI(jDX, QWord(PtrUInt(@FuncCallNative)));
   MovRM(jDX, jDX, 0);
   CmpRM(jDX, jAX, PtrInt(@PObj(nil)^.Native)); AddS(JccFwd(ccE));
-  MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
-  CmpBMI(jDX, 0, 0); AddS(JccFwd(ccNE));
+  CmpVar8I(JitVarMultiRealm, 0); AddS(JccFwd(ccNE));
   MovRI(jDX, QWord(PtrUInt(@RootCheck)));
   CmpBMI(jDX, 0, 0); AddS(JccFwd(ccNE));
   MovRVar(jCX, JitVarCurNewTarget);
@@ -7120,8 +7114,7 @@ var LFound, LFound2, LLoop, K, KeyedAt, LNot1, LNot2: Integer;
     CmpBMI(jR8, 4, ckObject); AddF(JccFwd(ccNE));
     CmpBMI(jR8, PtrInt(@PObj(nil)^.OKind), okFunction); LNat := JccFwd(ccNE);
     TestBMI(jR8, PtrInt(@PObj(nil)^.OFlags), 1); AddF(JccFwd(ccNE));
-    MovRI(jAX, QWord(PtrUInt(@MultiRealmAny)));
-    CmpBMI(jAX, 0, 0); AddF(JccFwd(ccNE));
+    CmpVar8I(JitVarMultiRealm, 0); AddF(JccFwd(ccNE));
     MovRM(jR8, jR8, PtrInt(@PObj(nil)^.Native));                   { its template }
     JitCmpInstrCounted;
     LC1 := JccFwd(ccNE);
@@ -7153,8 +7146,7 @@ var LFound, LFound2, LLoop, K, KeyedAt, LNot1, LNot2: Integer;
     MovRI(jAX, QWord(PtrUInt(@ThrowerNative)));
     MovRM(jAX, jAX, 0);
     CmpRM(jAX, jR8, PtrInt(@PObj(nil)^.Native)); AddF(JccFwd(ccE));
-    MovRI(jAX, QWord(PtrUInt(@MultiRealmAny)));
-    CmpBMI(jAX, 0, 0); AddF(JccFwd(ccNE));
+    CmpVar8I(JitVarMultiRealm, 0); AddF(JccFwd(ccNE));
     MovRI(jAX, 2);
     JB($C3);
   end;
@@ -7409,8 +7401,7 @@ begin
   JB($4C); JB($8D); JB($2C); JB($CB);                              { lea r13, [rbx + rcx * 8]: &R[A] }
   MovRR(jR15, jCX);                                                { r15: A }
   MovRR(jR14, jDX);                                                { r14: Argc }
-  MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
-  CmpBMI(jDX, 0, 0); AddS(JccFwd(ccNE));
+  CmpVar8I(JitVarMultiRealm, 0); AddS(JccFwd(ccNE));
   MovRI(jDX, QWord(PtrUInt(@GCStress)));
   CmpBMI(jDX, 0, 0); AddS(JccFwd(ccNE));
   MovRM(jAX, jR13, 0);
@@ -8418,8 +8409,7 @@ begin
   MovRM(jR10, jR10, 0);
   AluRR($85, jR10, jR10, True); AddS(JccFwd(ccE));
   { one realm, as the call stub checks (with realms its -3 is the stub's, which leaves the call to XJitCall) }
-  MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
-  CmpBMI(jDX, 0, 0); AddS(JccFwd(ccNE));
+  CmpVar8I(JitVarMultiRealm, 0); AddS(JccFwd(ccNE));
   { this: as given (undefined for the flag) for a strict callee, an arrow, or a sloppy one that never reads it; for
     other sloppy ones an object, the global object for none, undefined or null, a primitive the stub's (boxed) }
   if T^.IsStrict or T^.IsArrow or not OReadsThis(T) then
@@ -9795,6 +9785,7 @@ begin
   JitVarProfileOn := PtrInt(PtrUInt(@ProfileOn) - JitVarBase);
   JitVarInstrLeft := PtrInt(PtrUInt(@InstrLeft) - JitVarBase);
   JitVarFrameLimitBase := PtrInt(PtrUInt(@FrameLimitBase) - JitVarBase);
+  JitVarMultiRealm := PtrInt(PtrUInt(@MultiRealm) - JitVarBase);
   if JitEnabled < 0 then
     if GetEnvironmentVariable('GOCCIA_JIT') = '0' then JitEnabled := 0 else JitEnabled := 1;   { on unless GOCCIA_JIT=0 }
   if JitEnabled = 1 then JitReadHot;

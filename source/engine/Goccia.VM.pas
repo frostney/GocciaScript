@@ -1017,10 +1017,6 @@ threadvar
   { the host's part of a new realm (a ShadowRealm's), run in it after the intrinsics (nil: none): a CLI host leaves
     out the conformance host's extras there as in its own realm }
   RealmHostInit: procedure;
-var
-  { some thread has a second realm: FastLoop leaves calls and returns to Execute (a global: cheaper there than
-    MultiRealm) }
-  MultiRealmAny: Boolean = False;
 procedure RealmVals(const P: array of PValue);
 procedure RealmValRange(P: PValue; N: Integer);
 procedure RealmPtrs(const P: array of Pointer);
@@ -3518,7 +3514,6 @@ begin
   FunctionShape := RootShapeFor(VNull);   { as VMInit: replaced once Function.prototype exists }
   CurRealm := NewR;
   MultiRealm := True;
-  MultiRealmAny := True;
   RealmInit := True;
   { the realm's preludes run to a fixed depth: they may use part of the margin the error path keeps, so a realm can
     be made from deep in a recursion (the code it then runs meets the guard as usual) }
@@ -4617,7 +4612,7 @@ function GenIterationIntact(G: PObj): Boolean;
 var P, GP, IP: PObj; S: Integer;
 begin
   Result := False;
-  if MultiRealmAny or (G^.Shape^.Count <> 0) or G^.Shape^.IsDict or not IsObject(G^.Shape^.Proto) then Exit;
+  if MultiRealm or (G^.Shape^.Count <> 0) or G^.Shape^.IsDict or not IsObject(G^.Shape^.Proto) then Exit;
   P := ObjOf(G^.Shape^.Proto);
   if (P^.Shape^.Count <> 0) or P^.Shape^.IsDict or (P^.Shape^.Proto <> GeneratorProto) then Exit;
   GP := ObjOf(GeneratorProto);
@@ -8350,7 +8345,7 @@ begin
         ConstructNT := VUndefined;
         NativeData := O^.Pad and MAX_NATIVE_DATA;
         NativeSelf := MkPtr(O);
-        if MultiRealmAny and (FnRealm(O) <> CurRealm) then
+        if MultiRealm and (FnRealm(O) <> CurRealm) then
         begin
           { a built-in function runs in its own realm (10.3.1 [[Call]] step 6) }
           I := CurRealm;
@@ -8639,7 +8634,7 @@ function PushBytecodeFrameFull(FObj: PObj; This: TValue; Args: PValue; Argc: Int
   NewTarget: TValue): Boolean; noinline;
 var T: PFuncTemplate; Base, I, NP, Extra: Integer; Fr: PFrame; R: PValue; A: PObj; FV, Tmp, ArgsObj: TValue; FI: Integer;
 begin
-  if MultiRealmAny and (FnRealm(FObj) <> CurRealm) then
+  if MultiRealm and (FnRealm(FObj) <> CurRealm) then
     Exit(PushBytecodeFrameInRealm(FObj, This, Args, Argc, RetIdx, Kind, NewTarget));
   T := PFuncTemplate(FObj^.Native);
   if (T^.Lazy <> nil) and not CallLazyCompileHook(T) then Exit(False);
@@ -8843,9 +8838,9 @@ begin
   T := PFuncTemplate(FObj^.Native);
   if (T^.Lazy <> nil) and not CallLazyCompileHook(T) then Exit(False);
   { a non-strict function's undefined or null this is the global object (OrdinaryCallBindThis) }
-  if not T^.IsStrict and not T^.IsArrow and ((This = VUndefined) or (This = VNull)) and not MultiRealmAny then
+  if not T^.IsStrict and not T^.IsArrow and ((This = VUndefined) or (This = VNull)) and not MultiRealm then
     This := GlobalObj;
-  if MultiRealmAny or (T^.RestReg >= 0) or (T^.ArgsReg >= 0) or
+  if MultiRealm or (T^.RestReg >= 0) or (T^.ArgsReg >= 0) or
      (not T^.IsStrict and not T^.IsArrow and not IsObject(This)) then
     Exit(PushBytecodeFrameFull(FObj, This, Args, Argc, RetIdx, Kind, NewTarget));
   Base := (Args - VStack) - 1;
@@ -8895,7 +8890,7 @@ begin
   if (O^.OKind <> okFunction) or ((O^.OFlags and 1) <> 0) then Exit;
   T := PFuncTemplate(O^.Native);
   if T^.IsAsync or T^.IsGenerator then Exit;
-  if MultiRealmAny and (FnRealm(O) <> CurRealm) then Exit;
+  if MultiRealm and (FnRealm(O) <> CurRealm) then Exit;
   Result := True;
 end;
 
@@ -11340,7 +11335,7 @@ end;
 function XFastSuper(A, Argc, C: Integer; Spread: Boolean): Integer; noinline;
 var Fr: PFrame; VA, V: TValue; T: PFuncTemplate; O: PObj; J: Integer;
 begin
-  if MultiRealmAny then Exit(0);
+  if MultiRealm then Exit(0);
   Fr := FrameAt(FrameTop - 1);
   if C = 1 then VA := VStack[Fr^.Base + A + 1] else VA := ObjOf(Fr^.Closure)^.Shape^.Proto;
   if not IsObject(VA) or (ObjOf(VA)^.OKind <> okFunction) or not IsConstructorV(VA) then Exit(0);
@@ -11631,7 +11626,7 @@ function XFastNew(R: PValue; A: NativeInt; Argc: Integer): Integer; noinline;
 var VA, V: TValue; O: PObj; T: PFuncTemplate; Base, J: Integer; Fr: PFrame;
 begin
   VA := R[A];
-  if not IsObject(VA) or MultiRealmAny then Exit(0);
+  if not IsObject(VA) or MultiRealm then Exit(0);
   O := ObjOf(VA);
   if (O^.OKind = okNative) and ((O^.OFlags and 32) <> 0) then
   begin
@@ -12247,7 +12242,7 @@ begin
 LReload:
   Fr := FrameAt(FrameTop - 1);
   { the running function's realm (a call or a return crossed into another) }
-  if MultiRealmAny then SyncFrameRealm(Fr);
+  if MultiRealm then SyncFrameRealm(Fr);
   Tpl := Fr^.Tpl;
   StackTop := Fr^.Base + Tpl^.MaxRegs;
   Code := @Tpl^.Code[0];
@@ -13369,7 +13364,7 @@ LReload:
             NP2 := TempTop;
             NativeData := O^.Pad and MAX_NATIVE_DATA;
             NativeSelf := MkPtr(O);
-            if MultiRealmAny and (FnRealm(O) <> CurRealm) then
+            if MultiRealm and (FnRealm(O) <> CurRealm) then
             begin
               { a built-in function runs in its own realm (10.3.1 [[Call]] step 6) }
               J := CurRealm;
@@ -13436,7 +13431,7 @@ LReload:
           if (I shr 40) = 1 then VA := R[A + 1] else VA := ObjOf(Fr^.Closure)^.Shape^.Proto;
           if not IsConstructorV(VA) then begin ThrowTypeError('Super constructor is not a constructor'); goto LThrow; end;
           StackTop := Max(StackTop, Fr^.Base + A + 2 + Argc);
-          if (ObjOf(VA)^.OKind = okFunction) and (not MultiRealmAny or (FnRealm(ObjOf(VA)) = CurRealm)) then
+          if (ObjOf(VA)^.OKind = okFunction) and (not MultiRealm or (FnRealm(ObjOf(VA)) = CurRealm)) then
           begin
             { a bytecode parent's frame, in this Execute (XSuperPush; its return binds this). A parent of another
               realm goes through Construct, which switches to it; one of this realm stays here once any thread has a
@@ -13909,7 +13904,7 @@ LReload:
           end;
           Fr^.PC := PC;
           { a suspended generator with the intrinsic next: resumed in this Execute (Kind 4) }
-          if (O^.OKind = okGenerator) and (O^.OFlags <= 1) and (R[B + 1] = GenNextFn) and not MultiRealmAny then
+          if (O^.OKind = okGenerator) and (O^.OFlags <= 1) and (R[B + 1] = GenNextFn) and not MultiRealm then
           begin
             if not XGenInline(VB, Fr^.Base + A) then goto LThrow;
             goto LReload;
@@ -14638,7 +14633,7 @@ begin
   Code := @Tpl^.Code[0];
   PC := Fr^.PC;
   if FastOp[Code[PC] and $FF] and
-     not ({$IFNDEF GOCCIA_NO_THREADS}InstrCounted or {$ENDIF}CoverageOn or ProfileOn or MultiRealmAny) then
+     not ({$IFNDEF GOCCIA_NO_THREADS}InstrCounted or {$ENDIF}CoverageOn or ProfileOn or MultiRealm) then
   begin
     StackTop := Fr^.Base + Tpl^.MaxRegs;
     R := @VStack[Fr^.Base];
