@@ -22,10 +22,10 @@ import {
   commandOnWindows,
   FIRST_ON_MACHINE,
   outputText,
+  runsInPage,
   SECOND_TERMINAL,
 } from "@/lib/example-text";
 import { ranInPage } from "@/lib/format-duration";
-import { formatBytes } from "@/lib/format-memory";
 import type { OutputLine } from "@/lib/home";
 import type { SandboxEngine } from "@/lib/sandbox-engine";
 
@@ -240,7 +240,7 @@ export function ExampleWorkbench({
       case "failed":
         return `Not run: ${work.reason}.`;
       default:
-        return `Runs in this page${bytes ? `, after a download of ${formatBytes(bytes)}` : ""}`;
+        return runsInPage(runs, bytes);
     }
   };
 

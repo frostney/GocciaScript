@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { buildSitemap } from "@/app/sitemap";
 import { Examples } from "@/components/examples";
 import { buildLlmsTxt } from "@/lib/agent-discovery";
-import { commandOnWindows, outputText } from "@/lib/example-text";
+import { commandOnWindows, outputText, runsInPage } from "@/lib/example-text";
 import { EXAMPLE_PROGRAMS, whyOnlyShown } from "@/lib/examples-page";
 import { createSiteMarkdown } from "@/lib/site-markdown";
 
@@ -89,6 +89,21 @@ test("the commands for Windows are programs, not PowerShell's own", () => {
 test("an example that names no version runs in every one", () => {
   const [example] = EXAMPLE_PROGRAMS.filter(({ page }) => !page?.from);
   expect(whyOnlyShown(example, "nightly")).toBeUndefined();
+});
+
+test("the panel names where a run's downloads come from", () => {
+  const run = (command: string) => ({ command, output: [] });
+  expect(runsInPage([run("GocciaRunner a.ts")], 2_097_152)).toBe(
+    "Runs in this page, after a download of 2.00 MB",
+  );
+  const both = [
+    run("GocciaRunner a.ts --allow-net=esm.sh --no-ansi"),
+    run("GocciaRunner b.ts --allow-net=esm.sh,npm.im"),
+  ];
+  expect(runsInPage(both, 1024)).toBe(
+    "Runs in this page, after a download of 1.0 KB, and of packages from esm.sh and npm.im",
+  );
+  expect(runsInPage(both)).toBe("Runs in this page");
 });
 
 describe("the page", () => {
