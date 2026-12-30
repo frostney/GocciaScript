@@ -2471,6 +2471,21 @@ console.log("Install mode: --install, --frozen, --remove, and its usage rules...
     const frozen = run(RUNNER, ["--install", "--frozen"], { cwd: project });
     expectExit(frozen, 0, "--install --frozen with a current lock");
 
+    // An empty import-map names none: the config's own imports are installed and edited.
+    const ownImports = readFileSync(join(project, "goccia.json"), "utf8");
+    writeFileSync(join(project, "base.json"), '{"import-map": "base-map.json"}\n');
+    writeFileSync(join(project, "goccia.json"), ownImports.replace("{", '{\n  "extends": "./base.json",\n  "import-map": "",'));
+    for (const args of [["--install"], ["--install", "--import-map="]]) {
+      expectExit(run(RUNNER, args, { cwd: project }), 0, `${args.join(" ")} with an empty import-map`);
+      if (readFileSync(join(project, "goccia.lock.json"), "utf8") !== deterministic)
+        throw new Error(`${args.join(" ")} with an empty import-map changed the lockfile`);
+    }
+    expectExit(run(RUNNER, ["--remove", "raylib"], { cwd: project }), 0, "--remove with an empty import-map");
+    const edited = JSON.parse(readFileSync(join(project, "goccia.json"), "utf8"));
+    if (Object.keys(edited.imports).join() !== "@/")
+      throw new Error(`--remove with an empty import-map should edit the config's imports, got: ${JSON.stringify(edited)}`);
+    seed(project);
+
     // --frozen refuses a lockfile the import map has moved past.
     writeFileSync(join(project, "goccia.json"), `{"imports": {"other": "github:frostney/other@v2/x.ts"}}`);
     const stale = run(RUNNER, ["--install", "--frozen"], { cwd: project });

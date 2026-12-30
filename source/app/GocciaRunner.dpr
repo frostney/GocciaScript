@@ -546,11 +546,11 @@ begin
     EmitApplicationAudit(gckImportProviderInstall, gcdDeny, ASubject, AReason);
 end;
 
-{ The import map is --import-map when given, which install mode never edits, else the goccia.json found walking up
-  from the working directory (created by --add when there is none). A root config in another format keeps the
-  import map from being edited too. The capability set is the command line's plus the trusted requests of the
-  config governing the import map, as for a run. The root config governs a map that a config names: the config nearest
-  to that map can be another one, or none when a base config outside the project declares it. }
+{ The import map is the one that the import-map option names, which install mode never edits, else the goccia.json
+  found walking up from the working directory (created by --add when there is none). A root config in another format
+  keeps the import map from being edited too. The capability set is the command line's plus the trusted requests of
+  the config governing the import map, as for a run. The root config governs a map that a config names: the config
+  nearest to that map can be another one, or none when a base config outside the project declares it. }
 procedure TGocciaRunnerApp.RunInstallMode;
 var
   Capabilities: TGocciaCapabilities;
@@ -562,7 +562,8 @@ var
   Keys: TStringList;
   I: Integer;
 begin
-  if EngineOptions.ImportMap.Present then
+  { an empty value names no map, as for a run (ConfigureModuleResolver) }
+  if EngineOptions.ImportMap.ValueOr('') <> '' then
   begin
     ImportMapPath := ExpandHostFileName(EngineOptions.ImportMap.Value);
     Editable := False;
@@ -618,7 +619,7 @@ begin
   Request.CheckRefs := FCheckRefs.Present;
   Request.AcceptMovedTags := FAcceptMovedTags.Present;
 
-  if EngineOptions.ImportMap.Present and not EngineOptions.ImportMap.FromCommandLine then
+  if not Editable and not EngineOptions.ImportMap.FromCommandLine then
   begin
     VerifyRootConfig;
     Capabilities := ResolveEngineCapabilities('');

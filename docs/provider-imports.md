@@ -300,7 +300,8 @@ is not there fails with status 2 and `Import map not found: <path>`, as a run
 does, with the [ADR 0372](adr/0372-a-path-with-an-unpaired-surrogate-names-no-file.md)
 reason when its path holds an embedded NUL or an unpaired surrogate, before the
 lockfile or the cache is touched; only a `goccia.json` found walking up may be
-missing. Runs read imports only from `goccia.json` or `--import-map`, so a
+missing. An empty value names none, as when a config drops the import map of the
+config it extends. Runs read imports only from `goccia.json` or `--import-map`, so a
 `goccia.toml` or `goccia.json5` root config is a usage error in install mode.
 The root config's permissions govern the install of a map that a config's
 `import-map` names; for any other map, those of the config that governs the map
