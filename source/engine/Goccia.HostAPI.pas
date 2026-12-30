@@ -166,6 +166,11 @@ function InjectModuleGlobals(const Path: UnicodeString; var Err: UnicodeString):
 function DefineModuleManifestVirtualModules(const Path: UnicodeString; var Err: UnicodeString): Boolean;
 { a run starts, a script's or its tests': it has its whole budget of virtual timers }
 procedure StartRunTimers;
+threadvar
+  { the script's clocks (Date, performance.now) go on by what its virtual timers wait (ADR 0426) }
+  ClocksFollowTimers: Boolean;
+{ a nested run ended whose timers waited Ms: the time of this engine's timers went on too }
+procedure TimersPassed(Ms: Double);
 { the jobs the script queued, then the timers in due order on the virtual clock, each followed by the jobs it
   queued, until none is left (False: an uncaught exception, in Pending) }
 function RunEventLoop: Boolean;
@@ -2150,7 +2155,7 @@ begin
       Sink(ArgStr(Args, Argc, 2), ArgStr(Args, Argc, 1));
     except
       { the host has no room to keep the line (TGocciaEngine.ChargeHostMemory) }
-      on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
+      on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
@@ -4303,6 +4308,22 @@ begin
   Result := True;
 end;
 
+{ passTime(ms): the virtual timers' clock goes on by ms without real time passing, and the script's clocks with it when
+  they follow the timers }
+function Host_PassTime(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if ClocksFollowTimers and (Argc >= 1) then PassScriptTime(PrimitiveToNumber(Args[1]));
+  Res := VUndefined;
+  Result := True;
+end;
+
+{ clocksFollowTimers(): whether they do }
+function Host_ClocksFollowTimers(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkBool(ClocksFollowTimers);
+  Result := True;
+end;
+
 { timeOrigin(): performance.timeOrigin (Goccia.Core TimeOriginInit) }
 function Host_TimeOrigin(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Ms: Double;
@@ -5093,6 +5114,8 @@ begin
   DefineNative(RootAt(TempTop - 1), 'writeLine', Host_WriteLine, 1);
   DefineNative(RootAt(TempTop - 1), 'semver', Host_Semver, 6);
   DefineNative(RootAt(TempTop - 1), 'setClock', Host_SetClock, 2);
+  DefineNative(RootAt(TempTop - 1), 'passTime', Host_PassTime, 1);
+  DefineNative(RootAt(TempTop - 1), 'clocksFollowTimers', Host_ClocksFollowTimers, 0);
   DefineNative(RootAt(TempTop - 1), 'realNow', Host_RealNow, 0);
   DefineNative(RootAt(TempTop - 1), 'timeOrigin', Host_TimeOrigin, 0);
   DefineNative(RootAt(TempTop - 1), 'asyncGet', Host_AsyncGet, 0);
@@ -5434,7 +5457,7 @@ threadvar
   lives }
 procedure HoldSnapshot(const ABytes: Int64);
 begin
-  if not HeapKeepForHost(ABytes) then raise EHeapExternalMemoryLimit.Create(SErrorMemoryLimitExceeded);
+  if not HeapKeepForHost(ABytes) then raise EHeapExternalMemoryLimit.CreateRefused(SErrorMemoryLimitExceeded);
 end;
 
 procedure SetTestSnapshots(const Host: IGocciaSnapshotHost; Mode: TGocciaSnapshotUpdateMode);
@@ -5485,7 +5508,7 @@ begin
     Passed := SnapshotState.MatchExternal(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2),
       ArgStr(Args, Argc, 3), Msg);
   except
-    on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
+    on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
     on E: Exception do
     begin
       if IsEngineFault(E) then raise;
@@ -5513,7 +5536,7 @@ begin
       ArgStr(Args, Argc, 3), ArgStr(Args, Argc, 4), (Argc >= 5) and ToBool(Args[5]),
       U8(Src), Line, Col, ArgIndex, Msg);
   except
-    on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
+    on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
     on E: Exception do
     begin
       if IsEngineFault(E) then raise;
@@ -5531,7 +5554,7 @@ begin
     try
       SnapshotState.CheckKey(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2), (Argc >= 3) and ToBool(Args[3]));
     except
-      on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
+      on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
     end;
   Res := VUndefined;
   Result := True;
@@ -6118,12 +6141,19 @@ const
   { how long the embedder's Pump may wait before the engine looks at its other work }
   MAX_PUMP_WAIT_MS = 10;
 
-function EmbedderWorkWait: Cardinal;
-var Remaining: Int64; Due, Now_: QWord;
+function EmbedderWorkSlice: Cardinal;
+var Remaining: Int64;
 begin
   Result := MAX_PUMP_WAIT_MS;
   Remaining := LimitRemainingMs;
   if (Remaining > 0) and (Remaining < Result) then Result := Remaining;
+end;
+
+{ the same, and no longer than until the next async wait's timeout }
+function EmbedderWorkWait: Cardinal;
+var Due, Now_: QWord;
+begin
+  Result := EmbedderWorkSlice;
   if not AsyncWaitsPending then Exit;
   Due := NextAsyncDeadline;
   Now_ := GetTickMilliseconds;
@@ -6131,12 +6161,24 @@ begin
   if Due - Now_ < Result then Result := Due - Now_;
 end;
 
-{ Goccia.Modules' ModuleHostTaskHook: a globals module's top-level await can wait on a fetch task (a data: URL's
-  response), which needs no event loop turn }
-function RunModuleFetchTask(out Ran: Boolean): Boolean;
+{ Goccia.Modules' ModuleHostTaskHook: a module the host evaluates before its entry waits on fetch() alone, for a fetch
+  task (a data: URL's response) or, while a request it started since Since is in flight, for the next answer, as
+  RunEventLoopIn waits for it. No timer, async wait or cleanup runs meanwhile. The embedder's work does, because an
+  answer may depend on it }
+function RunModuleFetchWork(Since: Integer; out Ran: Boolean): Boolean;
+var Due: QWord;
 begin
-  Ran := FetchTaskPending;
-  if Ran then Result := RunFetchTask else Result := True;
+  Ran := True;
+  if FetchTaskPending then Exit(RunFetchTask);
+  if FetchPendingSince(Since) then
+  begin
+    if FetchReady(Due, Since) then Exit(FetchPump(True, GetTickMilliseconds));
+    if EmbedderWorkPending then Exit(PumpEmbedderWork(EmbedderWorkSlice));
+    { a fetch handler's request without a signal deadline is no reason to wait: only the engine's own work answers it }
+    if FetchWaitsOutside(Since) or (Due <> High(QWord)) then Exit(FetchPump(True));
+  end;
+  Ran := False;
+  Result := True;
 end;
 
 { async waits and fetches both wait, and the event loop waits for them together. A fetch handler's requests count while a
@@ -6444,6 +6486,12 @@ function SetTimersPaced(On: Boolean): Boolean;
 var R: TValue;
 begin
   Result := CallTimers('setPaced', MkBool(On), R);
+end;
+
+procedure TimersPassed(Ms: Double);
+var R: TValue;
+begin
+  if IsObject(FireNextV) and not AskTimers('passed', MkNumber(Ms), R) then Pending := VUndefined;
 end;
 
 procedure RecoverTimers;
@@ -6963,7 +7011,8 @@ initialization
   RegisterThreadvarCleanup(@GocciaHostAPIThreadvarCleanup);
   { a module load failure records the path its missing module resolved to }
   TakeLoadFailureResolved := @TakeResolveCandidate;
-  ModuleHostTaskHook := @RunModuleFetchTask;
+  ModuleHostTaskHook := @RunModuleFetchWork;
+  ModuleHostWorkMark := @FetchMark;
   { SysUtils fills TrueBoolStrs and FalseBoolStrs on the first BoolToStr(B, True), without a lock: fill them here, on
     the main thread before any engine thread starts, so every later call only reads them }
   BoolToStr(True, True);

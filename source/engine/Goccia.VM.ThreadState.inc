@@ -163,10 +163,23 @@ ThreadStateAdd(LimitHeapBytes, SizeOf(LimitHeapBytes), 'Goccia.VM.LimitHeapBytes
 ThreadStateAdd(MemRefusals, SizeOf(MemRefusals), 'Goccia.VM.MemRefusals');
 ThreadStateAdd(LimitRefusedBytes, SizeOf(LimitRefusedBytes), 'Goccia.VM.LimitRefusedBytes');
 ThreadStateAdd(HostAbortText, SizeOf(HostAbortText), 'Goccia.VM.HostAbortText');
+ThreadStateAdd(HostAbortCeiling, SizeOf(HostAbortCeiling), 'Goccia.VM.HostAbortCeiling');
 ThreadStateAdd(MemRefusePending, SizeOf(MemRefusePending), 'Goccia.VM.MemRefusePending');
 ThreadStateAdd(MemDelivering, SizeOf(MemDelivering), 'Goccia.VM.MemDelivering');
-ThreadStateAdd(MemStrikeBytes, SizeOf(MemStrikeBytes), 'Goccia.VM.MemStrikeBytes');
+ThreadStateAdd(MemUnsettled, SizeOf(MemUnsettled), 'Goccia.VM.MemUnsettled');
+ThreadStateAdd(MemLetGo, SizeOf(MemLetGo), 'Goccia.VM.MemLetGo');
+ThreadStateAdd(MemCrossed, SizeOf(MemCrossed), 'Goccia.VM.MemCrossed');
+ThreadStateAdd(MemHeldLast, SizeOf(MemHeldLast), 'Goccia.VM.MemHeldLast');
+ThreadStateAdd(MemLack, SizeOf(MemLack), 'Goccia.VM.MemLack');
+ThreadStateAdd(MemMarkHeld, SizeOf(MemMarkHeld), 'Goccia.VM.MemMarkHeld');
+ThreadStateAdd(MemMarkLack, SizeOf(MemMarkLack), 'Goccia.VM.MemMarkLack');
+ThreadStateAdd(MemHeldAt, SizeOf(MemHeldAt), 'Goccia.VM.MemHeldAt');
+ThreadStateAdd(MemLeast, SizeOf(MemLeast), 'Goccia.VM.MemLeast');
 ThreadStateAdd(MemStrikes, SizeOf(MemStrikes), 'Goccia.VM.MemStrikes');
+ThreadStateAdd(MemStrikesBefore, SizeOf(MemStrikesBefore), 'Goccia.VM.MemStrikesBefore');
+ThreadStateAdd(MemSettles, SizeOf(MemSettles), 'Goccia.VM.MemSettles');
+ThreadStateAdd(MemSettledStop, SizeOf(MemSettledStop), 'Goccia.VM.MemSettledStop');
+ThreadStateAdd(MemRefusedBytes, SizeOf(MemRefusedBytes), 'Goccia.VM.MemRefusedBytes');
 ThreadStateAdd(ActiveRunAbort, SizeOf(ActiveRunAbort), 'Goccia.VM.ActiveRunAbort');
 ThreadStateAddOwned(NestingFloor, SizeOf(NestingFloor), 'Goccia.VM.NestingFloor');
 ThreadStateAddOwned(JitSetupDepth, SizeOf(JitSetupDepth), 'Goccia.VM.JitSetupDepth');
@@ -284,6 +297,7 @@ ThreadStateAdd(GenNextNative, SizeOf(GenNextNative), 'Goccia.VM.GenNextNative');
 {$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitTDOnceOk, SizeOf(JitTDOnceOk), 'Goccia.VM.JitTDOnceOk');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitCodeMappings, SizeOf(JitCodeMappings), 'Goccia.VM.JitCodeMappings');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitCodeMappingCount, SizeOf(JitCodeMappingCount), 'Goccia.VM.JitCodeMappingCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAdd(JitSpareCode, SizeOf(JitSpareCode), 'Goccia.VM.JitSpareCode');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitCompiled, SizeOf(JitCompiled), 'Goccia.VM.JitCompiled');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitPlaceTried, SizeOf(JitPlaceTried), 'Goccia.VM.JitPlaceTried');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitNoPlace, SizeOf(JitNoPlace), 'Goccia.VM.JitNoPlace');{$ENDIF}

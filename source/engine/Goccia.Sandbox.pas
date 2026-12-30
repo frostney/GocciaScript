@@ -59,6 +59,7 @@ uses
   Goccia.NativeLimits, Goccia.RegExp.VM, Goccia.Sandbox.FileSystemErrors, Goccia.Sandbox.Search, Goccia.VM, Goccia.Typed,
   Goccia.ObjModel, Goccia.TypedArrays,
   Goccia.Modules, Goccia.EngineFault, Goccia.EngineSwitch, Goccia.CapabilityAudit, Goccia.TextEncoding,
+  Goccia.Error.Messages, {$IFDEF GOCCIA_FAULT_INJECTION}Goccia.FaultInjection,{$ENDIF}
   Goccia.ThreadState, Goccia.ValueCopy;
 
 const
@@ -230,6 +231,9 @@ begin
   E := ObjOf(A)^.Elements;
   if E = nil then Exit;
   N := E^.Len;
+  {$IFDEF GOCCIA_FAULT_INJECTION}
+  InjectFaultAt('sandbox-strings');
+  {$ENDIF}
   SetLength(Result, N);
   for K := 0 to N - 1 do
     if IsString(E^.Data[K]) then Result[K] := StrToUnicode(StrOf(E^.Data[K])) else Result[K] := '';
@@ -313,7 +317,7 @@ begin
   { the first cause that ended the run stays its cause: an abort already recorded (an audit that could not be
     delivered, a stop) keeps its own classification and message }
   if LimitAbortKind = 0 then CeilingHit := True;
-  Result := HostAbort(Msg);
+  Result := HostAbort(Msg, True);
 end;
 
 
@@ -816,6 +820,9 @@ begin
   { as recursion in one engine: nothing of the nested run was made }
   if E is EGocciaSandboxStackLow then Exit(ThrowError('RangeError', E.Message));
   if (E is EGocciaSandboxNestingLimitExceeded) or (E is ESandboxFsQuotaExceeded) then Exit(SandboxCeiling(E.Message));
+  { a guest reaches it with what it hands to the shell and to runScript. A run that there is no memory for has a result
+    (TGocciaSandboxHost.ExecuteNested) }
+  if E is EOutOfMemory then Exit(SandboxCeiling(SErrorNoMemoryForNestedWork));
   if E is ESandboxFsError then Exit(ThrowError('Error', E.Message));
   { the host's own failure (a capability audit it could not deliver) ends the run too, and stays an audit failure for
     the host that runs this one }
@@ -830,21 +837,24 @@ var R: TExecResult; Opt: TSandboxShellExecOptions; Base, Rested: Integer; OutByt
 begin
   if Box = nil then Exit(NoSandbox);
   Opt := DefaultSandboxShellExecOptions;
-  if Argc >= 2 then
-  begin
-    Opt.HasCwd := BoolArg(Args, Argc, 2);
-    if Opt.HasCwd then Opt.Cwd := StrArg(Args, Argc, 3);
-  end;
-  if Argc >= 4 then
-  begin
-    Opt.HasEnv := BoolArg(Args, Argc, 4);
-    if Opt.HasEnv and (Argc >= 5) then Opt.Environment := StrsArg(Args, Argc, 5);
-  end;
   try
+    if Argc >= 2 then
+    begin
+      Opt.HasCwd := BoolArg(Args, Argc, 2);
+      if Opt.HasCwd then Opt.Cwd := StrArg(Args, Argc, 3);
+    end;
+    if Argc >= 4 then
+    begin
+      Opt.HasEnv := BoolArg(Args, Argc, 4);
+      if Opt.HasEnv and (Argc >= 5) then Opt.Environment := StrsArg(Args, Argc, 5);
+    end;
     { as in SB_RunScript }
     Rested := HeapRestsAt;
     HeapRestsAt := TempTop + 1;
     try
+      {$IFDEF GOCCIA_FAULT_INJECTION}
+      InjectFaultAt('shell');
+      {$ENDIF}
       if Opt.HasCwd or Opt.HasEnv then
         R := Box.Shell.Exec(StrArg(Args, Argc, 1), Opt)
       else
@@ -862,6 +872,7 @@ begin
       Exit(NestedFailure(E));
     end;
   end;
+  if LimitAbortKind <> 0 then Exit(AbortInterrupted);
   OutBytes := (Int64(Length(R.Output)) + Int64(Length(R.ErrorOutput))) * SizeOf(WideChar);
   if (OutBytes > 0) and not HeapReserve(StringBytes(Length(R.Output)) + StringBytes(Length(R.ErrorOutput)) +
      ValueArrayBytes(3) + ObjectCellBytes, OutBytes) then Exit(ThrowMemoryLimit);
@@ -896,14 +907,14 @@ begin
   if not Assigned(Box.RunScriptCallback) then Exit(ThrowTypeError('runScript is not configured'));
   Opt := DefaultSandboxRunOptions;
   Opt.Isolated := BoolArg(Args, Argc, 2);
-  if BoolArg(Args, Argc, 3) then
-  begin
-    Opt.IncludeDiff := True;
-    Opt.Isolated := True;
-    if StrArg(Args, Argc, 4) <> '' then Opt.DiffFormat := StrArg(Args, Argc, 4);
-  end;
-  Copies := StrsArg(Args, Argc, 5);
   try
+    if BoolArg(Args, Argc, 3) then
+    begin
+      Opt.IncludeDiff := True;
+      Opt.Isolated := True;
+      if StrArg(Args, Argc, 4) <> '' then Opt.DiffFormat := StrArg(Args, Argc, 4);
+    end;
+    Copies := StrsArg(Args, Argc, 5);
     I := 0;
     while I + 2 <= High(Copies) do
     begin
@@ -954,6 +965,8 @@ begin
       Exit(NestedFailure(E));
     end;
   end;
+  { a callback of the host's in the nested run had this engine reach a limit, so its script ends here }
+  if LimitAbortKind <> 0 then Exit(AbortInterrupted);
   Base := TempTop;
   Ok := True;
   PushArray(8);

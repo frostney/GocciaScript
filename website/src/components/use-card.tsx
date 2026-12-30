@@ -3,14 +3,13 @@
 import { AspectRatio } from "@astryxdesign/core/AspectRatio";
 import { Card } from "@astryxdesign/core/Card";
 import { Heading } from "@astryxdesign/core/Heading";
-import { HStack } from "@astryxdesign/core/HStack";
 import { IconButton } from "@astryxdesign/core/IconButton";
-import { Link } from "@astryxdesign/core/Link";
 import { Overlay } from "@astryxdesign/core/Overlay";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import { type PointerEvent, useCallback, useState } from "react";
 import { PauseIcon, RunIcon } from "@/components/icons";
+import { InlineText } from "@/components/inline-text";
 import type { UseCase } from "@/lib/home";
 
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
@@ -62,7 +61,7 @@ function Clip({
  *  the card, unless the visitor asked for less motion. The button plays it
  *  until it is pressed again, mouse or not. The video is loaded when it first
  *  plays. */
-export function UseCard({ id, title, text, clip, links = [] }: UseCase) {
+export function UseCard({ id, title, text, clip }: UseCase) {
   const [isHovered, setHovered] = useState(false);
   const [isPressed, setPressed] = useState(false);
   const isPlaying = isPressed || isHovered;
@@ -109,19 +108,10 @@ export function UseCard({ id, title, text, clip, links = [] }: UseCase) {
         </Overlay>
       </Card>
       <VStack gap={2}>
-        <Heading level={3}>{title}</Heading>
+        <Heading level={4}>{title}</Heading>
         <Text color="secondary" display="block" textWrap="pretty">
-          {text}
+          <InlineText>{text}</InlineText>
         </Text>
-        {links.length > 0 && (
-          <HStack gap={5} wrap="wrap">
-            {links.map(({ href, label }) => (
-              <Link key={href} href={href} color="primary" hasUnderline>
-                {label}
-              </Link>
-            ))}
-          </HStack>
-        )}
       </VStack>
     </VStack>
   );

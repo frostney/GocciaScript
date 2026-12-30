@@ -45,7 +45,10 @@ string, throws its `RangeError` at once, with the same suggestion, and counts
 toward those eight refusals, so a script that keeps the heap full and keeps
 asking ends too, with `An allocation of N bytes does not fit under the memory
 limit of M bytes`. A single request larger than the whole limit never counts:
-a script can keep asking for one and go on.
+a script can keep asking for one and go on. The count starts again when the
+script lets go of something it held; [the row of
+refusals](garbage-collector.md#the-row-of-refusals) says what is enough, and
+which scripts run on until a time or instruction limit ends them.
 
 The same limits bound what a file's engine parses or evaluates before its
 entry, such as a manifest or a globals module, and a limit spent there is
@@ -184,7 +187,7 @@ Before that, such a promise fires a cancelable `unhandledrejection` event at the
 
 ### Timer callbacks
 
-A timer callback that throws is an uncaught error, as a throwing `queueMicrotask` callback is, and as Node treats an exception that reaches its event loop. It is never delivered to a frame that was awaiting, so no `try` in the script catches it. The run fails with it, located where it was thrown, and the work still pending goes with the run, so no later timer fires. `GocciaRunner`, which has no timer globals but runs `AbortSignal.timeout`'s abort on the timer queue, prints it in the format above and exits 1; with `--output=json` it is the envelope's `error`. The REPL reports it as it reports a line that throws and keeps the session. An embedder's `Run` returns it as the run's error. Under the [test runner](testing-api.md#without-fake-timers) it fails the test or hook that scheduled the timer instead, or the file when the timer was scheduled while the file loaded, outlived its `beforeAll` hook or runs after the report. [ADR 0214](adr/0214-a-timer-callbacks-exception-outside-a-test-runner-fails-the-run.md) records the decision.
+A timer callback that throws is an uncaught error, as a throwing `queueMicrotask` callback is, and as Node treats an exception that reaches its event loop. It is never delivered to a frame that was awaiting, so no `try` in the script catches it. The run fails with it, located where it was thrown, and the work still pending goes with the run, so no later timer fires. `GocciaRunner`, which has timer globals only with [`--virtual-timers`](virtual-timers.md) but always runs `AbortSignal.timeout`'s abort on the timer queue, prints it in the format above and exits 1; with `--output=json` it is the envelope's `error`. The REPL reports it as it reports a line that throws and keeps the session. An embedder's `Run` returns it as the run's error. Under the [test runner](testing-api.md#without-fake-timers) it fails the test or hook that scheduled the timer instead, or the file when the timer was scheduled while the file loaded, outlived its `beforeAll` hook or runs after the report. [ADR 0214](adr/0214-a-timer-callbacks-exception-outside-a-test-runner-fails-the-run.md) records the decision.
 
 Before it becomes the run's uncaught error, such an exception, like an event listener's and `reportError`'s, is reported to the global object's `error` event, and an `error` listener that calls `preventDefault()` handles it: the run goes on ([The global object's error event](built-ins-fetch.md#the-global-objects-error-event), [ADR 0260](adr/0260-global-object-is-an-eventtarget-and-reports-exceptions.md)). `GocciaScriptLoaderBare` has no global events, so there it is uncaught at once.
 
@@ -196,7 +199,7 @@ No time passes between the virtual timers of a run (a host that [runs the engine
 Error: Timer limit reached: 10000 timers started or repeated since the run's first timer fired have run, and another is due. No real time passes between timers, so timers that keep starting timers would never let the run end
 ```
 
-The timers that already waited when the first one fired cost nothing, however many there are. Each run on an engine has the whole budget, so a REPL's next line and an embedder's next `Run` do. A file's benchmarks count as one run. Clear an interval, or end a chain, once its work is done. [Without fake timers](testing-api.md#without-fake-timers) says what the limit means for a test, and [ADR 0347](adr/0347-a-run-fires-at-most-10-000-of-the-virtual-timers-started-since-its-first.md) records the decision.
+The timers that already waited when the first one fired cost nothing, however many there are. Each run on an engine has the whole budget, so a REPL's next line and an embedder's next `Run` do. A file's benchmarks count as one run. Clear an interval, or end a chain, once its work is done: with [`--virtual-timers`](virtual-timers.md) an interval keeps the run going, so one that is never cleared ends it here. [Without fake timers](testing-api.md#without-fake-timers) says what the limit means for a test, and [ADR 0347](adr/0347-a-run-fires-at-most-10-000-of-the-virtual-timers-started-since-its-first.md) records the decision.
 
 ## Error Properties
 

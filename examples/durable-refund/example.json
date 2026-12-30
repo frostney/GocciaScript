@@ -1,6 +1,6 @@
 {
   "title": "Durable refund",
-  "text": "A refund that takes three days, written as one async function. The process ends while it sleeps, and each new one takes the finished steps from a journal. When the last mail fails, the next run sends that mail and does not pay again. With --deterministic, Math.random gives the same reference each time.",
+  "text": "A refund that takes three days, written as one `async` function. The process ends while it sleeps, and each new one takes the finished steps from a journal. When the last mail fails, the next run sends that mail and does not pay again. With `--deterministic`, `Math.random` gives the same reference each time.",
   "files": ["refund.ts", "durable.ts", "shop.ts"],
   "runs": [
     {

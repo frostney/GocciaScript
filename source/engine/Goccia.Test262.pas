@@ -180,6 +180,7 @@ begin
   end;
   if not MakeScriptClosure(T, Clo) then Exit(False);
   Result := CallValue(Clo, GlobalObj, nil, 0, Res);
+  ReleaseScriptCode(T);
 end;
 
 function Host_GC(Args: PValue; Argc: Integer; var Res: TValue): Boolean;

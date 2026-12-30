@@ -166,6 +166,10 @@ embed(path.join(icuDirectory, icuFile), "icu-data.js");
 copyFileSync(path.join(root, "README.md"), inOut("README.md"));
 copyFileSync(path.join(repository, "LICENSE"), inOut("LICENSE"));
 copyFileSync(
+  path.join(repository, "packaging/THIRD-PARTY-LICENSES.txt"),
+  inOut("THIRD-PARTY-LICENSES.txt"),
+);
+copyFileSync(
   path.join(wasmDirectory, "ICU-LICENSE.txt"),
   inOut("ICU-LICENSE.txt"),
 );
