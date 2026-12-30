@@ -1194,8 +1194,7 @@ def run_upval_index_case(tmp):
     table = struct.pack('<I', count) + descriptor * count
     grown = with_part(data, at, entry, table, lengths)
     read = reads[0] + len(table) - len(entry)
-    # (the optimizing tier takes no function of a file)
-    tiers = [{'GOCCIA_JIT': '0'}, {'GOCCIA_JIT_HOT': '1'}]
+    tiers = [{'GOCCIA_JIT': '0'}, {'GOCCIA_JIT_HOT': '1', 'GOCCIA_OPT': '0'}, {'GOCCIA_JIT_HOT': '1'}]
     for index, want_ok in ((0, True), (65535, True), (65536, True), (66000, True), (66001, False), (65536 * 2, False),
                            (1 << 23, False), (1 << 31, False), (1 << 32, False), ((1 << 40) - 1, False)):
         tampered = bytearray(grown)

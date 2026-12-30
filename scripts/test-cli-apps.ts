@@ -28683,29 +28683,29 @@ await section("Runner and Bundler: RegExp literals past 65,536 constants, high-r
       }
     }
 
-    // 3. #3120: captures past 65,536. Every binding `keep` captures comes before those `hot` itself reads and writes,
-    // so hot's own captures have the indices from `total` on, on both sides of 65,536. Interpreted, compiled by the
-    // baseline JIT and by the optimizing tier (both only on Linux x86-64; GOCCIA_JITMAP shows the compiles), and
-    // from a .gbc file, whose functions the optimizing tier leaves alone. The module also reads an import, whose
-    // cache is a capture too
+    // 3. #3120: captures past 65,536. The script's hot captures exactly `total` bindings: those keep reads, then its
+    // own four, which so have the last indices. Interpreted, compiled by the baseline JIT and by the optimizing tier
+    // (both only on Linux x86-64; GOCCIA_JITMAP shows the compiles), from source and from a .gbc file. The module's hot
+    // captures its imports' caches as well; from a file its import reads are checked at run time, which keeps the
+    // optimizing tier out
     {
       const n1 = 33000;
-      const makeCaptureSrc = (total: number, isModule: boolean) => {
+      const makeCaptureSrc = (kept: number, isModule: boolean) => {
         const declare = (name: string, count: number, from: number) =>
           Array.from({ length: count }, (_, i) => `const ${name}${i} = ${from + i};`).join("\n");
-        const names = Array.from({ length: total }, (_, i) => (i < n1 ? `a${i}` : `b${i - n1}`)).join(",");
+        const names = Array.from({ length: kept }, (_, i) => (i < n1 ? `a${i}` : `b${i - n1}`)).join(",");
         return [
           isModule ? 'import { step, seen, note } from "./captures-lib.mjs";' : "const step = 1; const note = () => {}; const seen = 0;",
           "const outer = () => {",
-          "let sum = 0; let high = 7; let text = \"s\"; let box = { n: 1 }; const add = (x) => x + high;",
+          "let sum = 0; let high = 7; let text = \"s\"; const add = (x) => x + high;",
           declare("a", n1, 0),
           "const mid = () => {",
-          declare("b", total - n1, n1),
+          declare("b", kept - n1, n1),
           "const hot = (n) => {",
           `  const keep = () => [${names}];`,
           "  if (n < 0) { return keep(); }",
           "  let i = 0;",
-          "  while (i < n) { high = high + step; sum = sum + (high & 3) + add(i) % 5; box = { n: box.n + 1 }; i++; }",
+          "  while (i < n) { high = high + step; sum = sum + (high & 3) + add(i) % 5; i++; }",
           '  text = text.length > 5 ? "t" : text + "u";',
           "  note();",
           "  return high;",
@@ -28713,7 +28713,7 @@ await section("Runner and Bundler: RegExp literals past 65,536 constants, high-r
           "let last = 0; let k = 0;",
           "while (k < 40) { last = hot(5000); k++; }",
           "const all = hot(-1);",
-          "return [last, sum, high, text, box.n, seen, all.length, all.reduce((x, y) => x + y, 0)].join();",
+          "return [last, sum, high, text, seen, all.length, all.reduce((x, y) => x + y, 0)].join();",
           "};",
           "return mid();",
           "};",
@@ -28729,30 +28729,35 @@ await section("Runner and Bundler: RegExp literals past 65,536 constants, high-r
         tiers.push(["base", { GOCCIA_JIT: "1", GOCCIA_JIT_HOT: "1", GOCCIA_OPT: "0", GOCCIA_JITMAP: "1" }]);
         tiers.push(["opt", { GOCCIA_JIT: "1", GOCCIA_JITMAP: "1" }]);
       }
-      for (const total of [65535, 65536, 66000]) {
+      for (const total of [65536, 65537, 66000]) {
+        const kept = total - 4;
         for (const isModule of [false, true]) {
           const name = `captures-${total}.${isModule ? "mjs" : "js"}`;
-          const src = makeCaptureSrc(total, isModule);
-          const want = `200007,700000,200007,tuuuu,200001,${isModule ? 40 : 0},${total},${(total * (total - 1)) / 2}`;
+          const src = makeCaptureSrc(kept, isModule);
+          const want = `200007,700000,200007,tuuuu,${isModule ? 40 : 0},${kept},${(kept * (kept - 1)) / 2}`;
+          const compiled = (label: string, stderr: string) => new RegExp(`^jitmap \\S+ \\d+ ${label} hot len `, "m").test(stderr);
           const results = await Promise.all(tiers.map(async ([label, env]) =>
             [label, await runScript(`${label}-${name}`, src, env, flags)] as const));
           for (const [label, res] of results) {
             if (res.exitCode !== 0 || res.output !== want) {
               throw new Error(`${name}, ${label}: expected ${want}, got exit ${res.exitCode}: ${res.output}\n${res.stderr.slice(0, 2000)}`);
             }
-            if (label !== "interpreter" && !new RegExp(`^jitmap \\S+ \\d+ ${label} hot len `, "m").test(res.stderr)) {
+            if (label !== "interpreter" && !compiled(label, res.stderr)) {
               throw new Error(`${name}: no ${label} compile of hot\n${res.stderr.slice(0, 2000)}`);
             }
           }
           const gbcPath = join(tmp, `${name}.gbc`);
           const bundle = spawnSync([BUNDLER, ...flags, join(tmp, `interpreter-${name}`), `--output=${gbcPath}`], { stdout: "pipe", stderr: "pipe" });
           if (bundle.exitCode !== 0) throw new Error(`GocciaBundler failed on ${name}: ${bundle.stderr.toString()}`);
-          for (const [label, env] of tiers.slice(0, 2)) {
+          for (const [label, env] of tiers) {
             const run = spawnSync([RUNNER, ...flags, gbcPath], { stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } });
             const lines = normalizeLineEndings(run.stdout.toString()).split("\n")
               .filter((l) => !l.startsWith("Running script") && !l.trimStart().startsWith("Lex:") && l !== "");
             if (run.exitCode !== 0 || lines.join("\n") !== want) {
               throw new Error(`${name}.gbc, ${label}: expected ${want}, got exit ${run.exitCode}: ${lines.join("\n")}\n${run.stderr.toString().slice(0, 2000)}`);
+            }
+            if ((label === "base" || (label === "opt" && !isModule)) && !compiled(label, normalizeLineEndings(run.stderr.toString()))) {
+              throw new Error(`${name}.gbc: no ${label} compile of hot\n${run.stderr.toString().slice(0, 2000)}`);
             }
           }
         }
