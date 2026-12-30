@@ -21,6 +21,7 @@ import {
 } from "@/lib/markdown-negotiation";
 import { performanceView } from "@/lib/performance-view";
 import { HOME_INTRO, HOME_TITLE } from "@/lib/positioning";
+import { outputLines } from "@/lib/run-sample";
 import { commandLine, LIMITS, ONE_CALL, PROGRAMS, TASK } from "@/lib/sandbox";
 import {
   createSiteMarkdown,
@@ -33,6 +34,7 @@ import {
 } from "@/lib/site-markdown";
 import type { Test262DashboardData } from "@/lib/test262-dashboard";
 import {
+  CROSSING_TEXT,
   FIRST_RUN,
   FRAMEWORKS,
   NEEDS,
@@ -233,7 +235,14 @@ describe("createSiteMarkdown", () => {
       for (const { text } of sample.files)
         expect(markdown).toContain(text.trimEnd());
       for (const option of sample.options)
-        expect(markdown).toContain(`${packageCall(sample, option)}\n`);
+        expect(markdown).toContain(
+          [
+            "```text",
+            packageCall(sample, option),
+            ...outputLines(option.output).map(({ text }) => text),
+            "```",
+          ].join("\n"),
+        );
     }
     for (const { code } of FRAMEWORKS.flatMap(({ steps }) => steps))
       expect(markdown).toContain(code);
@@ -242,7 +251,10 @@ describe("createSiteMarkdown", () => {
       for (const { text } of output ?? []) expect(markdown).toContain(text);
     }
     expect(markdown).toContain("Version 0.22.0 is on npm.");
-    expect(markdown).not.toMatch(/undefined|null|NaN/);
+    // the one sentence that names these values
+    expect(markdown.replace(CROSSING_TEXT[0], "")).not.toMatch(
+      /undefined|null|NaN/,
+    );
   });
 
   test("home Markdown has what the page shows", () => {

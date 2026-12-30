@@ -121,8 +121,15 @@ test("a sample shows the functions of the page that it runs with", async () => {
 
 test("a value is shown as a text, and a long one is cut", () => {
   expect(valueText(108)).toBe("108");
-  expect(valueText({ id: "o-17", n: BigInt(2) })).toBe(
-    '{"id":"o-17","n":"2n"}',
+  expect(valueText({ id: "o-17", n: BigInt(2) })).toBe('{"id":"o-17","n":2n}');
+  const kinds = [Number.NaN, -Infinity, -0, null, undefined, true, "NaN"];
+  expect(valueText(kinds)).toBe('[NaN,-Infinity,-0,null,undefined,true,"NaN"]');
+  expect(valueText({ error: new TypeError("no") })).toBe(
+    '{"error":TypeError: no}',
+  );
+  const day = new Date("2026-12-24T00:00:00Z");
+  expect(valueText([day, new Date(Number.NaN), new Uint8Array([1, 2])])).toBe(
+    "[2026-12-24T00:00:00.000Z,Invalid Date,Uint8Array [1,2]]",
   );
   expect(valueText("x".repeat(5000)).length).toBeLessThan(1100);
 });

@@ -62,12 +62,27 @@ export const failed = (stderr: string): RunOutput => ({
 /** The most characters of a value that a panel shows. */
 const VALUE_LENGTH = 1000;
 
+/** Any value a script can return. JSON has no form for `NaN`, `undefined`, a
+ *  BigInt, an error or bytes. */
+function show(value: unknown): string {
+  if (typeof value === "string") return JSON.stringify(value);
+  if (typeof value === "bigint") return `${value}n`;
+  if (Object.is(value, -0)) return "-0";
+  if (typeof value !== "object" || value === null) return String(value);
+  if (value instanceof Error) return String(value);
+  if (value instanceof Date)
+    return Number.isNaN(value.getTime()) ? String(value) : value.toISOString();
+  if (value instanceof Uint8Array) return `Uint8Array [${value}]`;
+  if (Array.isArray(value)) return `[${value.map(show)}]`;
+  const properties = Object.entries(value).map(
+    ([key, one]) => `${JSON.stringify(key)}:${show(one)}`,
+  );
+  return `{${properties}}`;
+}
+
 /** A script's last value as a panel shows it. */
 export function valueText(value: unknown): string {
-  const text =
-    JSON.stringify(value, (_key, one) =>
-      typeof one === "bigint" ? `${one}n` : one,
-    ) ?? String(value);
+  const text = show(value);
   return text.length > VALUE_LENGTH ? `${text.slice(0, VALUE_LENGTH)}…` : text;
 }
 

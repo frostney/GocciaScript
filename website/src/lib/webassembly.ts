@@ -181,7 +181,7 @@ console.log(result.value);`,
 
 export const CROSSING_TITLE = "Which values you can pass";
 export const CROSSING_TEXT = [
-  "Values are copied in both directions: strings, numbers, arrays, objects, dates, errors and bytes. Anything else, such as a function or a `Map`, throws a `TypeError` in the script. If your function returns a promise, the script gets a promise.",
+  "Values are copied in both directions: strings, numbers, BigInts, booleans, `null`, `undefined`, arrays, objects, dates, errors and bytes. Anything else, such as a function or a `Map`, throws a `TypeError` in the script. If your function returns a promise, the script gets a promise.",
   `The name of a module needs a scheme, such as \`app:\`. A script can call your functions with any arguments it likes, so check them. The package's README has [the rules for values, promises and errors](${README_URL}#what-crosses-between-a-script-and-your-functions).`,
 ];
 

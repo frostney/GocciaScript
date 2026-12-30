@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { WebAssemblyPage } from "@/components/webassembly";
 import { formatDownload } from "@/lib/format-memory";
-import { fetchLatestRelease } from "@/lib/github";
+import { latestRelease } from "@/lib/latest-release";
 import { fetchNpmVersion } from "@/lib/npm";
 import { packageModules } from "@/lib/vendor-manifest";
 import { getVendorManifest } from "@/lib/vendor-manifest-server";
@@ -22,7 +22,7 @@ export const metadata: Metadata = {
 
 export default async function Page() {
   const [release, npmVersion] = await Promise.all([
-    fetchLatestRelease(),
+    latestRelease(),
     fetchNpmVersion(),
   ]);
   const vendored = packageModules(getVendorManifest());
