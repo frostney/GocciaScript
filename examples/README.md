@@ -49,7 +49,7 @@ A run has:
 
 ### In the page
 
-The website runs the commands in the visitor's browser, one after another, each on the files the one before has left. There is a [WebAssembly build](../docs/webassembly.md) of `GocciaRunner` and `GocciaTestRunner` there, and `cat`. The visitor can change the files and the commands. A browser cannot run `setup`: the packages of an example's `package.json` come from the website, which needs each as a dependency named `@examples/<package>`. `page` has, all optional:
+The website runs the commands in the visitor's browser, one after another, each on the files the one before has left. There is a [WebAssembly build](../docs/webassembly.md) of `GocciaRunner` and `GocciaTestRunner` there, and `cat`. The visitor can change the files and the commands. Only text is kept from one command to the next, not images or other binary files. A browser cannot run `setup`: the packages of an example's `package.json` come from the website, which needs each as a dependency named `@examples/<package>`. `page` has, all optional:
 
 | Key | What it says |
 |-----|--------------|
@@ -57,7 +57,7 @@ The website runs the commands in the visitor's browser, one after another, each 
 | `note` | What is different in a browser, for the visitor |
 | `instead` | Files that take the place of others there, such as `{ "tcp.ts": "tcp.page.ts" }`. They lie in the folder, and are not in `files` |
 | `shows` | A file the commands write, to show as a page. Its links to other files that were written work |
-| `requests` | Requests for a server, as buttons: `[{ "method": "GET", "path": "/hello" }]`. The visitor can send others |
+| `requests` | Requests for a server, as buttons: `[{ "method": "POST", "path": "/hello", "body": "Ada" }]`, where `body` can be left out. The visitor can send others |
 | `visitors` | Names, such as `["Ada", "Bo"]`: each has a window with the server's page at `/`, and its WebSockets |
 
 A program that waits for others, such as a server, runs in the page by **replay**. A file in `instead` imports `events.json`, which is `[]` at first. With each event the page adds to it, and runs the first command again from its start, with `--deterministic`. The program answers with lines that the visitor does not see, `@page` and then JSON:

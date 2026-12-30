@@ -33,12 +33,19 @@ const EVENTS_FILE = "events.json";
 /** Starts a line that is for the page and not for the visitor. */
 const MESSAGE = "@page ";
 const ALLOW_NET = "--allow-net=";
+/** What a replayed program may print: it says again all it has said since it
+ *  started, in Base64. */
+const REPLAY_OUTPUT_LIMIT = 1024 * 1024;
 
 /** The request for a command as a visitor types it in the example's folder. */
 export function requestOf(command: string, files: Files): SandboxRunRequest {
   const [program, ...args] = words(command);
   if (program !== "GocciaRunner" && program !== "GocciaTestRunner")
     throw new Error("a page runs only GocciaRunner, GocciaTestRunner and cat");
+  if (args.includes("--allow-net"))
+    throw new Error(
+      "in a page, --allow-net names the hosts: --allow-net=esm.sh",
+    );
   return {
     kind: "sandbox",
     program,
@@ -53,9 +60,10 @@ export function requestOf(command: string, files: Files): SandboxRunRequest {
 
 /** What `cat` prints of the files. */
 function cat(names: string[], files: Files): PageRunResult {
-  const missing = names.filter((name) => files[name] === undefined);
+  const textOf = (name: string) => files[name.replace(/^\.\//, "")];
+  const missing = names.filter((name) => textOf(name) === undefined);
   return {
-    stdout: names.map((name) => files[name] ?? "").join(""),
+    stdout: names.map((name) => textOf(name) ?? "").join(""),
     stderr: missing.map((name) => `cat: ${name}: No such file\n`).join(""),
     exitCode: missing.length > 0 ? 1 : 0,
     files,
@@ -72,8 +80,13 @@ function saidIn(line: string): unknown {
   }
 }
 
-function printedOf({ stdout, stderr, exitCode }: PageRunResult): Printed {
+function printedOf(result: PageRunResult): Printed {
+  const { stdout, stderr, exitCode, isStopped } = result;
   const lines = linesOf(stdout).map((text) => ({ text, said: saidIn(text) }));
+  // One that the page ended can stop in the middle of what it tells the page.
+  const last = lines.at(-1);
+  if (isStopped && last?.text.startsWith(MESSAGE) && last.said === undefined)
+    lines.pop();
   // What `--copy-rw` wrote back is a line on standard error.
   const errors = linesOf(stderr).filter(
     (line) => line !== "" && !line.startsWith("write-back: "),
@@ -139,12 +152,14 @@ export async function replayOnce(
     [EVENTS_FILE]: JSON.stringify(events),
   });
   request.args.push("--deterministic");
+  request.outputLimit = REPLAY_OUTPUT_LIMIT;
   const result = await execute(request);
   return result && printedOf(result);
 }
 
 /** Runs the commands in order, and returns the files they leave. It stops
- *  after one that fails where the recorded one did not; null when the visitor
+ *  after one that the page had to end, or that fails where the recorded one did
+ *  not; null when the visitor
  *  went on to something else. */
 export async function runCommands(
   { runs }: Pick<ShownExample, "runs">,
@@ -163,8 +178,7 @@ export async function runCommands(
     const printed = printedOf(result);
     onPrinted(index, printed);
     current = result.files ?? current;
-    // A run that the page had to stop leaves no files.
-    if (!result.files) break;
+    if (result.isStopped) break;
     if (printed.exitCode !== 0 && printed.exitCode !== exitCode) break;
   }
   return current;

@@ -3,7 +3,8 @@
 // root, runs each one and compares what it prints with what is shown.
 
 import folders from "@/generated/example-folders.json";
-import type { ExampleFolder, OutputLine } from "../../../scripts/lib/examples";
+import type { ExampleFolder } from "../../../scripts/lib/examples";
+import { commandOnWindows } from "./example-text";
 import { GITHUB_REPO_URL } from "./github";
 import { CANONICAL_SITE_URL } from "./site-url";
 
@@ -58,11 +59,3 @@ export function examplesOf(group = ""): Map<string, ShownExample> {
       }),
   );
 }
-
-/** A command as PowerShell needs it: `curl` alone is a command of its own, and
- *  `npm` alone is a script, which Windows does not allow unless told to. */
-export const commandOnWindows = (command: string): string =>
-  command.replace(/^curl /, "curl.exe ").replace(/^npm /, "npm.cmd ");
-
-export const outputText = (line: OutputLine): string =>
-  typeof line === "string" ? line : line.varies;

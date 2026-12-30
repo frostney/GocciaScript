@@ -131,14 +131,15 @@ export async function runWasmRequest(
     : undefined;
   const isSandbox = request.kind === "sandbox";
   const hasFreeDownloads = isSandbox && request.hasFreeDownloads;
+  const outputLimit = (isSandbox && request.outputLimit) || MAX_OUTPUT_BYTES;
 
   const result = await runWasi(module, {
     args: [program, ...args],
     env: { NO_COLOR: "1" },
     stdin,
     preopen: { path: directory, files },
-    stdoutLimit: MAX_OUTPUT_BYTES,
-    stderrLimit: MAX_OUTPUT_BYTES,
+    stdoutLimit: outputLimit,
+    stderrLimit: outputLimit,
     fileSizeLimit: MAX_GUEST_FILE_BYTES,
     fetchDevice:
       device && hasFreeDownloads && hooks.onHostWait

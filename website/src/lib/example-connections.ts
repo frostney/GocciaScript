@@ -6,7 +6,7 @@
  * has `after`: how much the server had said when it was sent.
  */
 
-import { outputText, type ShownExample } from "@/lib/example-folders";
+import type { ShownExample } from "@/lib/example-folders";
 import {
   type Execute,
   type Files,
@@ -64,7 +64,7 @@ function readHead(
   const end = text.indexOf(HEAD_END);
   if (end < 0) return null;
   return {
-    head: text.slice(0, end).replaceAll("\r\n", "\n"),
+    head: decoder.decode(bytes.subarray(0, end)).replaceAll("\r\n", "\n"),
     rest: bytes.slice(end + HEAD_END.length),
   };
 }
@@ -129,19 +129,25 @@ export class Connections {
   private sent = 0;
   /** How many events of the server the visitor has seen. */
   private heard = 0;
+  /** What no run has had yet. */
+  private waiting: (SocketEvent & { after: number })[] = [];
+  /** The server's address, as it prints it, for the Host header. */
+  private host = "localhost";
 
-  constructor(
-    private readonly replay: Pick<Replay, "send">,
-    /** The server's address, for the Host header. */
-    private readonly host: string,
-  ) {}
+  constructor(private readonly replay: Pick<Replay, "send">) {}
 
   /** Hands what a run on the first `seen` events told the page to the
    *  connections it is for. */
-  receive({ messages }: Printed, seen: number): void {
+  receive({ lines, messages }: Printed, seen: number): void {
+    this.host =
+      lines.map(({ text }) => URL.parse(text)?.host).find(Boolean) ?? this.host;
     const sent = new Map<number, { parts: Uint8Array[]; isClosed: boolean }>();
     const said = messages.filter(isSocketEvent);
     this.heard = said.length;
+    // The visitor sees the end of this run before the next one starts, so what
+    // was sent meanwhile comes after all of it.
+    this.waiting = this.waiting.slice(this.waiting.length - this.sent + seen);
+    for (const event of this.waiting) event.after = this.heard;
     for (const { connection, bytes } of said) {
       const one = sent.get(connection) ?? { parts: [], isClosed: false };
       if (bytes === null) one.isClosed = true;
@@ -166,11 +172,12 @@ export class Connections {
   }
 
   private send(connection: number, bytes: Uint8Array | null): void {
-    const event: SocketEvent & { after: number } = {
+    const event = {
       connection,
       bytes: bytes && toBase64(bytes),
       after: this.heard,
     };
+    this.waiting.push(event);
     this.sent++;
     this.replay.send(event);
   }
@@ -182,10 +189,15 @@ export class Connections {
 
   /** Sends a request on a connection of its own. */
   request(method: string, path: string, body = ""): Promise<HttpAnswer> {
-    const length = encoder.encode(body).length;
     const head = this.head(method, path, [
       "Connection: close",
-      ...(length > 0 ? [`Content-Length: ${length}`] : []),
+      // What a form and `curl -d` send.
+      ...(method === "POST"
+        ? [
+            "Content-Type: application/x-www-form-urlencoded",
+            `Content-Length: ${encoder.encode(body).length}`,
+          ]
+        : []),
     ]);
     const { promise, resolve, reject } = Promise.withResolvers<HttpAnswer>();
     // The run that has the request waits for all that the server does, so an
@@ -195,6 +207,9 @@ export class Connections {
       this.readers.delete(connection);
       const answer = readHead(received);
       if (!answer) return reject(new Error("the server did not answer"));
+      const size = Number(headerOf(answer.head, "content-length") ?? 0);
+      if (answer.rest.length < size)
+        return reject(new Error("the server sent only a part of its answer"));
       resolve({
         head: answer.head,
         type: headerOf(answer.head, "content-type") ?? "",
@@ -269,14 +284,6 @@ export function serve(
     },
     onFailed,
   );
-  const connections = new Connections(replay, hostOf(example));
+  const connections = new Connections(replay);
   return { replay, connections };
-}
-
-/** The host and port a server prints when it starts. */
-function hostOf({ runs }: Pick<ShownExample, "runs">): string {
-  const address = runs[0].output
-    .map(outputText)
-    .find((text) => URL.canParse(text));
-  return address ? new URL(address).host : "localhost";
 }

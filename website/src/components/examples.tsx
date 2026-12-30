@@ -15,6 +15,7 @@ import {
 } from "@/components/page-section";
 import type { ShownExample } from "@/lib/example-folders";
 import {
+  downloadOf,
   EXAMPLE_PROGRAMS,
   EXAMPLES_INTRO,
   EXAMPLES_TITLE,
@@ -23,23 +24,6 @@ import {
   whyOnlyShown,
 } from "@/lib/examples-page";
 import type { SandboxEngine } from "@/lib/sandbox-engine";
-
-/** What of the language has its data in a file of its own. */
-const USES_ICU = /\bIntl\.|\.toLocale|\.normalize\(/;
-
-/** What a browser downloads from this site for the first run of an example. */
-export function downloadOf(
-  { files, runs }: Pick<ShownExample, "files" | "runs">,
-  { bytes = 0, testBytes = 0, icuBytes = 0 }: SandboxEngine,
-): number {
-  const has = (program: string) =>
-    runs.some(({ command }) => command.startsWith(`${program} `));
-  return (
-    (has("GocciaRunner") ? bytes : 0) +
-    (has("GocciaTestRunner") ? testBytes : 0) +
-    (files.some(({ text }) => USES_ICU.test(text)) ? icuBytes : 0)
-  );
-}
 
 function ExampleProgram({
   example,

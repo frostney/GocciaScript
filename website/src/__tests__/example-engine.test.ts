@@ -10,6 +10,7 @@ import { FakeWorker } from "./fake-worker";
 const ENGINE: SandboxEngine = {
   version: "0.23.0",
   module: { url: "/GocciaRunner.wasm" },
+  testModule: { url: "/GocciaTestRunner.wasm" },
 };
 const REQUEST: SandboxRunRequest = {
   kind: "sandbox",
@@ -42,14 +43,15 @@ afterEach(() => {
 const settle = async () => {
   for (let turn = 0; turn < 20; turn++) await Promise.resolve();
 };
-const start = (controller = new AbortController()) => {
+const start = (request = REQUEST) => {
+  const controller = new AbortController();
   const said: unknown[] = [];
   const execute = executeOn(ENGINE, controller.signal, {
     onTurn: (isMine) => said.push(isMine ? "my turn" : "queued"),
     onStarted: () => said.push("started"),
     onWait: (file) => said.push(file),
   });
-  return { said, controller, output: execute(REQUEST) };
+  return { said, controller, output: execute(request) };
 };
 const end = ({ worker, id }: (typeof runs)[number], stdout: string) =>
   worker.reply({
@@ -104,14 +106,17 @@ test("a run ends after 30 seconds, without the time of its downloads", async () 
   expect(worker.terminated).toBeFalse();
   jest.advanceTimersByTime(1_000);
   expect(worker.terminated).toBeTrue();
-  const result = await output;
-  expect(result?.stderr).toBe("This page stopped the run after 30 s.\n");
-  expect(result?.files).toBeUndefined();
+  expect(await output).toEqual({
+    stdout: "",
+    stderr: "This page stopped the run after 30 s.\n",
+    exitCode: 1,
+    isStopped: true,
+  });
   expect(said).toEqual(["started", { url }, null, { url: undefined }, null]);
 });
 
 test("a run that prints too much says so", async () => {
-  const { output } = start();
+  const { output } = start({ ...REQUEST, outputLimit: 1024 * 1024 });
   await settle();
   const [{ worker, id }] = runs;
   worker.reply({
@@ -125,7 +130,34 @@ test("a run that prints too much says so", async () => {
       files: {},
     },
   });
-  expect((await output)?.stderr).toBe(
-    "This page stopped the run because it printed more than 256 KB.\n",
-  );
+  expect(await output).toEqual({
+    stdout: "a",
+    stderr: "This page stopped the run because it printed more than 1024 KB.\n",
+    exitCode: 1,
+    files: {},
+    isStopped: true,
+  });
+});
+
+test("tests run on GocciaTestRunner's module, also after a new deployment", async () => {
+  const realFetch = globalThis.fetch;
+  const modules = { loader: "/new/runner.wasm", testRunner: "/new/tests.wasm" };
+  globalThis.fetch = (async () =>
+    Response.json({
+      browserEngines: { [ENGINE.version]: { modules } },
+    })) as unknown as typeof fetch;
+  try {
+    const { output } = start({ ...REQUEST, program: "GocciaTestRunner" });
+    await settle();
+    const [{ worker, id }] = runs;
+    worker.reply({ type: "failed", id, message: "HTTP 404", status: 404 });
+    for (let turn = 0; runs.length < 2 && turn < 50; turn++) await settle();
+    end(runs[1], "passed\n");
+    expect((await output)?.stdout).toBe("passed\n");
+    // The worker is the one of the tests before.
+    const urls = worker.posted.slice(-2).map(({ moduleUrl }) => moduleUrl);
+    expect(urls).toEqual(["/GocciaTestRunner.wasm", "/new/tests.wasm"]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

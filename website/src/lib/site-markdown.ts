@@ -11,16 +11,16 @@ import {
   docsPageTitle,
   docsSource,
 } from "@/lib/docs-source";
-import { outputText, type Run } from "@/lib/example-folders";
+import type { Run } from "@/lib/example-folders";
+import { outputText, SECOND_TERMINAL } from "@/lib/example-text";
 import { EXAMPLES, type Example } from "@/lib/examples";
 import {
   EXAMPLE_PROGRAMS,
   EXAMPLES_DESCRIPTION,
-  EXAMPLES_INTRO,
+  EXAMPLES_INTRO_TO_READ,
   EXAMPLES_TITLE,
   INSTALL_LINK,
   onWindows,
-  SECOND_TERMINAL,
   SOURCE_LABEL,
 } from "@/lib/examples-page";
 import { GITHUB_REPO_URL, type ReleaseInfo } from "@/lib/github";
@@ -737,7 +737,7 @@ function examplesMarkdown(): string {
     "",
     `# ${EXAMPLES_TITLE}`,
     "",
-    EXAMPLES_INTRO,
+    EXAMPLES_INTRO_TO_READ,
     "",
     link(INSTALL_LINK),
     "",

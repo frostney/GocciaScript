@@ -119,7 +119,9 @@ function concat(chunks: Uint8Array[]): string {
   return new TextDecoder().decode(out);
 }
 
-type RunHooks = {
+/** What a caller hears of a run while it goes on. */
+export type RunHooks = {
+  /** The module is loaded. */
   onStarted?: () => void;
   /** The run waits for a file: one its script asked for at `url`, or ICU's
    *  data. It gets null when the run goes on. */

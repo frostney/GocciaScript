@@ -1,13 +1,10 @@
 /** The engine side of the Examples page, which a browser loads for a visitor
  *  who presses Run. */
 
+import type { RunHooks } from "@/lib/browser-engine";
 import type { ShownExample } from "@/lib/example-folders";
 import type { Execute, Files } from "@/lib/example-run";
-import {
-  type PageRunHooks,
-  pageRunner,
-  type SandboxEngine,
-} from "@/lib/sandbox-engine";
+import { pageRunner, type SandboxEngine } from "@/lib/sandbox-engine";
 
 export { serve } from "@/lib/example-connections";
 export { runCommands } from "@/lib/example-run";
@@ -25,7 +22,7 @@ export const executeOn =
   (
     engine: SandboxEngine,
     signal: AbortSignal,
-    { onTurn, ...hooks }: PageRunHooks & { onTurn?: (isMine: boolean) => void },
+    { onTurn, ...hooks }: RunHooks & { onTurn?: (isMine: boolean) => void },
   ): Execute =>
   async (request) => {
     const before = last;

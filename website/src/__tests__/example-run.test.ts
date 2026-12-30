@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { downloadOf } from "@/components/examples";
 import { Connections, serve } from "@/lib/example-connections";
 import type { ShownExample } from "@/lib/example-folders";
 import {
@@ -9,13 +8,16 @@ import {
   type Files,
   type Printed,
   Replay,
+  replayOnce,
   requestOf,
   runCommands,
 } from "@/lib/example-run";
-import { EXAMPLE_PROGRAMS } from "@/lib/examples-page";
+import { downloadOf, EXAMPLE_PROGRAMS } from "@/lib/examples-page";
 import type { PageRunResult } from "@/lib/sandbox-engine";
 import { runWasmRequest } from "@/lib/wasm-runner";
+import type { SandboxRunRequest } from "@/lib/wasm-worker-protocol";
 import type { OutputLine } from "../../../scripts/lib/examples";
+import { stubXhr } from "./fetch-device-xhr";
 import {
   WASM_ICU_DATA_PATH as ICU_DATA,
   WASM_MODULES_AVAILABLE,
@@ -115,8 +117,8 @@ describe("the commands of an example", () => {
     await runCommands(
       { runs: [{ ...runs[2] }, runs[3]] },
       {},
-      // The exit code is the recorded one, but there are no files.
-      async () => result({ exitCode: 1 }),
+      // The exit code is the recorded one.
+      async ({ files }) => result({ exitCode: 1, files, isStopped: true }),
       (index) => seen.push(index),
     );
     expect(seen).toEqual([0]);
@@ -137,6 +139,33 @@ describe("the commands of an example", () => {
     expect(printed[0].messages).toEqual([{ html: "a" }]);
   });
 
+  test("show no half of what a program that was stopped told the page", async () => {
+    const stdout = '@page {"html":"a"}\n@page {"html":"b';
+    const printed: Printed[] = [];
+    for (const isStopped of [true, undefined])
+      await runCommands(
+        { runs: [runs[0]] },
+        {},
+        async () => result({ stdout, isStopped }),
+        (_index, now) => printed.push(now),
+      );
+    expect(printed.map(({ lines }) => lines)).toEqual([
+      [],
+      [{ text: '@page {"html":"b' }],
+    ]);
+  });
+
+  test("find a file by its path from the folder", async () => {
+    const printed: Printed[] = [];
+    await runCommands(
+      { runs: [{ command: "cat ./a.ts", output: [] }] },
+      { "a.ts": "1;\n" },
+      async () => null,
+      (_index, now) => printed.push(now),
+    );
+    expect(printed[0].lines[0]).toEqual({ text: "1;" });
+  });
+
   test("are the page's own programs and no others", () => {
     for (const command of ["node a.js", ""])
       expect(() => requestOf(command, {})).toThrow("a page runs only");
@@ -149,6 +178,9 @@ describe("the commands of an example", () => {
     );
     expect(allowNet).toEqual(["esm.sh", "npm.im"]);
     expect(args.at(-1)).toBe("m=export default 'x'");
+    expect(() => requestOf("GocciaRunner a.ts --allow-net", {})).toThrow(
+      "--allow-net names the hosts",
+    );
   });
 });
 
@@ -191,7 +223,7 @@ describe("a replayed program", () => {
       (printed, seen) => connections.receive(printed, seen),
       () => {},
     );
-    connections = new Connections(replay, "localhost:1");
+    connections = new Connections(replay);
     const first = connections.request("GET", "/1");
     const second = connections.request("GET", "/2");
     ends[0]();
@@ -201,17 +233,86 @@ describe("a replayed program", () => {
     expect((await second).body).toBe("Hi");
   });
 
-  test("tells a request that the server ended without an answer", async () => {
-    let connections: Connections;
+  /** Connections to a server that answers `answer` to the first one. */
+  function connectedTo(answer: string | null, lines: OutputLine[] = []) {
+    const seen: { bytes: string }[][] = [];
+    const messages =
+      answer === null
+        ? []
+        : [{ connection: 1, bytes: Buffer.from(answer).toString("base64") }];
     const replay = new Replay(
-      async () => ({ lines: [], exitCode: 1, messages: [] }),
-      (printed, seen) => connections.receive(printed, seen),
+      async (events) => {
+        seen.push(events as { bytes: string }[]);
+        return {
+          lines: lines.map((text) => ({ text: String(text) })),
+          exitCode: 0,
+          messages: events.length > 0 ? messages : [],
+        };
+      },
+      (printed, count) => connections.receive(printed, count),
       () => {},
     );
-    connections = new Connections(replay, "localhost:1");
-    expect(connections.request("GET", "/")).rejects.toThrow(
-      "the server did not answer",
+    const connections = new Connections(replay);
+    const lastSent = () => atob(seen.at(-1)?.at(-1)?.bytes ?? "");
+    return { replay, connections, lastSent };
+  }
+
+  test("tells a request that got no answer, or a part of one", async () => {
+    await expect(
+      connectedTo(null).connections.request("GET", "/"),
+    ).rejects.toThrow("the server did not answer");
+    const part = "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nHi";
+    await expect(
+      connectedTo(part).connections.request("GET", "/"),
+    ).rejects.toThrow("only a part");
+  });
+
+  test("gets a form as a browser sends it, at the address it prints", async () => {
+    const { replay, connections, lastSent } = connectedTo(
+      "HTTP/1.1 302 Found\r\nLocation: /café\r\n\r\n",
+      ["Note: ready", "http://localhost:9000"],
     );
+    await replay.send();
+    const { head } = await connections.request("POST", "/", "a=1&b=é");
+    expect(head).toBe("HTTP/1.1 302 Found\nLocation: /café");
+    expect(lastSent().split("\r\n")).toEqual([
+      "POST / HTTP/1.1",
+      "Host: localhost:9000",
+      "Connection: close",
+      "Content-Type: application/x-www-form-urlencoded",
+      "Content-Length: 8",
+      "",
+      `a=1&b=${String.fromCharCode(0xc3, 0xa9)}`,
+    ]);
+  });
+
+  test("closes a WebSocket with a frame alone", async () => {
+    const { connections } = connectedTo(
+      "HTTP/1.1 101 Switching Protocols\r\n\r\n\x08\x00",
+    );
+    const said: string[] = [];
+    connections.socket("/", {
+      onOpen: () => said.push("open"),
+      onMessage: (text) => said.push(text),
+      onClose: () => said.push("closed"),
+    });
+    await Bun.sleep(1);
+    expect(said).toEqual(["open", "closed"]);
+  });
+
+  test("runs so that it says the same again", async () => {
+    const requests: SandboxRunRequest[] = [];
+    await replayOnce(
+      { runs: [{ command: "GocciaRunner a.ts", output: [] }] },
+      {},
+      [{ n: 1 }],
+      async (request) => {
+        requests.push(request);
+        return result({});
+      },
+    );
+    expect(requests[0].args).toEqual(["a.ts", "--deterministic"]);
+    expect(requests[0].files["events.json"]).toBe('[{"n":1}]');
   });
 });
 
@@ -347,39 +448,94 @@ describe.skipIf(!WASM_MODULES_AVAILABLE)("in a page", () => {
     expect(failures).toEqual([]);
   }, 60_000);
 
-  test("a chat that answers late gets the messages in the order the visitors saw", async () => {
+  /** The chat, answering a text after as many milliseconds as it starts with. */
+  function slowChat() {
     const chat = filesOf(example("websocket-chat"))["chat.ts"];
     const late = chat.replace(
       /(for await \(const text of visitor\)) (.*);/,
-      "$1 pause().then(() => $2);",
+      "$1 pause(parseInt(text)).then(() => $2);",
     );
     expect(late).not.toBe(chat);
     const pause =
-      "const pause = () => Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50).value;";
-    const { connections, failures } = start("websocket-chat", {
-      "chat.ts": `${late}\n${pause}\n`,
-    });
+      "const pause = (ms) => Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms).value;";
+    return start("websocket-chat", { "chat.ts": `${late}\n${pause}\n` });
+  }
+  async function join(connections: Connections, name: string) {
     const seen: string[] = [];
     const opened = Promise.withResolvers<void>();
-    const socket = connections.socket("/?name=Ada", {
+    const socket = connections.socket(`/?name=${name}`, {
       onOpen: opened.resolve,
       onMessage: (text) => seen.push(text),
       onClose: () => seen.push("closed"),
     });
     await opened.promise;
-    for (const text of ["One", "Two", "Three"]) {
-      const count = seen.length;
+    const until = async (count: number) => {
+      while (seen.length < count) await Bun.sleep(5);
+    };
+    return { socket, seen, until };
+  }
+
+  test("a slow answer stays before what was sent after it", async () => {
+    const { connections, failures } = slowChat();
+    const { socket, seen, until } = await join(connections, "Ada");
+    for (const [index, text] of ["80 One", "1 Two", "1 Three"].entries()) {
       socket.send(text);
-      while (seen.length === count) await Bun.sleep(5);
+      await until(index + 2);
     }
     socket.close();
     expect(seen).toEqual([
       "Ada is here",
-      "Ada: One",
-      "Ada: Two",
-      "Ada: Three",
+      "Ada: 80 One",
+      "Ada: 1 Two",
+      "Ada: 1 Three",
       "closed",
     ]);
     expect(failures).toEqual([]);
+  }, 60_000);
+
+  test("messages that two visitors send at once all arrive", async () => {
+    const { connections, failures } = slowChat();
+    const ada = await join(connections, "Ada");
+    const bo = await join(connections, "Bo");
+    // The run on the first has started when the others come.
+    ada.socket.send("80 slow");
+    bo.socket.send("1 a much faster one");
+    bo.socket.send("1 fast");
+    await ada.until(5);
+    ada.socket.send("1 last");
+    await ada.until(6);
+    expect(ada.seen).toEqual([
+      "Ada is here",
+      "Bo is here",
+      "Ada: 80 slow",
+      "Bo: 1 a much faster one",
+      "Bo: 1 fast",
+      "Ada: 1 last",
+    ]);
+    expect(bo.seen).toEqual(ada.seen.slice(1));
+    expect(failures).toEqual([]);
+  }, 60_000);
+
+  test("a run says which address it waits for", async () => {
+    const url = "https://esm.sh/yaml";
+    const { XMLHttpRequest } = stubXhr({
+      [url]: { status: 200, body: "7" },
+    });
+    const said: [boolean, string | undefined][] = [];
+    const { stdout } = await runWasmRequest(
+      moduleAt(WASM_RUNNER_PATH as string),
+      requestOf("GocciaRunner a.ts --allow-net=esm.sh", {
+        "a.ts": `const answer = await fetch("${url}"); console.log(await answer.text());`,
+      }),
+      {
+        XMLHttpRequest,
+        onHostWait: (...args) => said.push([args[0], args[1]]),
+      },
+    );
+    expect(String(stdout)).toStartWith("7\n");
+    expect(said).toEqual([
+      [true, url],
+      [false, undefined],
+    ]);
   }, 60_000);
 });

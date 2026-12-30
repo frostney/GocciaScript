@@ -16,6 +16,7 @@ import {
 } from "@/components/code-panel";
 import { TextLink } from "@/components/page-section";
 import { codeLoaded } from "@/lib/code-loaded";
+import { ranInPage } from "@/lib/format-duration";
 import { formatBytes } from "@/lib/format-memory";
 import type { OutputLine } from "@/lib/home";
 import {
@@ -135,11 +136,7 @@ export function RunPanel({
       case "running":
         return "Running…";
       case "ended":
-        return `Ran in this page in ${
-          run.ms < 1000
-            ? `${Math.max(1, Math.round(run.ms))} ms`
-            : `${(run.ms / 1000).toFixed(1)} s`
-        }`;
+        return ranInPage(run.ms);
       case "failed":
         return "";
       default:

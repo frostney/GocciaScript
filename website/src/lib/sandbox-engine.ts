@@ -2,6 +2,7 @@ import {
   BrowserEngine,
   createWasmRunnerWorker,
   fetchDeployedBrowserEngine,
+  type RunHooks,
   runWithRedeployRetry,
 } from "@/lib/browser-engine";
 import { WALL_CLOCK_LIMIT_MS } from "@/lib/engine-args";
@@ -27,16 +28,11 @@ export type SandboxEngine = {
   icuBytes?: number;
 };
 
-/** What a run printed, and the files of its directory when it ended. A run that
- *  the page had to stop has none. */
-export type PageRunResult = RunOutput & { files?: Record<string, string> };
-
-export type PageRunHooks = {
-  /** The module is loaded. */
-  onStarted?: () => void;
-  /** The run waits for the answer of `url`, or for ICU's data without one;
-   *  null when it goes on. */
-  onWait?: (file: { url?: string } | null) => void;
+/** What a run printed, and the files of its directory when it ended. */
+export type PageRunResult = RunOutput & {
+  files?: Record<string, string>;
+  /** The page ended it: it took too long or printed too much. */
+  isStopped?: boolean;
 };
 
 /** Runs a request in this page, until `signal` aborts or the next run starts:
@@ -45,7 +41,7 @@ export type PageRunner = (
   engine: SandboxEngine,
   request: SandboxRunRequest,
   signal: AbortSignal,
-  hooks?: PageRunHooks,
+  hooks?: RunHooks,
 ) => Promise<PageRunResult | null>;
 
 /** A runner whose runs the page stops after `wallClockMs`. */
@@ -94,17 +90,21 @@ export function pageRunner(wallClockMs: number): PageRunner {
         exitCode: number | null;
         signal: string | null;
       };
-      const { stdout, exitCode, files } = body;
-      // One that the page ended in time has no files; the other has printed
-      // more than a page takes.
+      const { stdout, stderr, files } = body;
+      const exitCode = body.exitCode ?? 1;
+      if (body.signal !== "SIGKILL") return { stdout, stderr, exitCode, files };
+      const limit = request.outputLimit ?? MAX_OUTPUT_BYTES;
+      // Only one that took too long has no files.
       const reason = files
-        ? `because it printed more than ${MAX_OUTPUT_BYTES / 1024} KB`
+        ? `because it printed more than ${limit / 1024} KB`
         : `after ${wallClockMs / 1000} s`;
-      const stderr =
-        body.signal === "SIGKILL"
-          ? `${body.stderr}This page stopped the run ${reason}.\n`
-          : body.stderr;
-      return { stdout, stderr, exitCode: exitCode ?? 1, files };
+      return {
+        stdout,
+        stderr: `${stderr}This page stopped the run ${reason}.\n`,
+        exitCode,
+        files,
+        isStopped: true,
+      };
     } catch (error) {
       if (!isLatest()) return null;
       throw error;

@@ -67,9 +67,12 @@ async function runMeanwhile({ command, output, meanwhile = [] }: Run, cwd: strin
     const deadline = Date.now() + 30_000;
     while (!agrees(linesOf(readFileSync(stdout, "utf8")), output)) {
       if (hasEnded() || Date.now() > deadline) {
-        const errors = readFileSync(stderr, "utf8");
-        if (errors !== "") throw new Error(errors.trimEnd());
-        compare("standard output", readFileSync(stdout, "utf8"), output);
+        const errors = readFileSync(stderr, "utf8").trimEnd();
+        try {
+          compare("standard output", readFileSync(stdout, "utf8"), output);
+        } catch (error) {
+          throw errors === "" ? error : new Error(`${(error as Error).message}\n--- standard error\n${errors}`);
+        }
       }
       await Bun.sleep(50);
     }

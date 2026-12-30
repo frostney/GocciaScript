@@ -3,10 +3,14 @@
 
 import { examplesOf, type ShownExample } from "./example-folders";
 import { isAtLeast } from "./github";
+import type { SandboxEngine } from "./sandbox-engine";
 
 export const EXAMPLES_TITLE = "Examples";
-export const EXAMPLES_INTRO =
-  "Programs to run and change in this page, or to take with you: each is a folder that runs with GocciaScript 0.23.0 or later. The runner's own lines, such as the time a script took, are left out here.";
+const ABOUT_FOLDERS =
+  "each is a folder that runs with GocciaScript 0.23.0 or later. The runner's own lines, such as the time a script took, are left out here.";
+export const EXAMPLES_INTRO = `Programs to run and change in this page, or to take with you: ${ABOUT_FOLDERS}`;
+/** For the page's Markdown, where nothing runs. */
+export const EXAMPLES_INTRO_TO_READ = `Programs to take with you: ${ABOUT_FOLDERS}`;
 export const EXAMPLES_DESCRIPTION =
   "Programs for GocciaScript, each with its source, its command and its output: a site generator, a web server, a WebSocket chat, durable steps and more.";
 export const INSTALL_LINK = {
@@ -14,10 +18,6 @@ export const INSTALL_LINK = {
   label: "Install GocciaScript",
 };
 export const SOURCE_LABEL = "The folder on GitHub";
-export const FIRST_ON_MACHINE =
-  "To run it on your machine, get the folder, then give the commands under its files:";
-export const SECOND_TERMINAL =
-  "In a second terminal, in the same folder, while it runs:";
 
 /** For the page's Markdown. The page itself knows the visitor's system. */
 export const onWindows = ({ runs }: ShownExample): string =>
@@ -65,4 +65,21 @@ export function whyOnlyShown(
   return page?.from && !isAtLeast(version, page.from)
     ? `It runs in this page from GocciaScript ${page.from}, which is not out yet. ${shown}`
     : undefined;
+}
+
+/** What of the language has its data in a file of its own. */
+const USES_ICU = /\bIntl\.|\.toLocale|\.normalize\(/;
+
+/** What a browser downloads from this site for the first run of an example. */
+export function downloadOf(
+  { files, runs }: Pick<ShownExample, "files" | "runs">,
+  { bytes = 0, testBytes = 0, icuBytes = 0 }: SandboxEngine,
+): number {
+  const has = (program: string) =>
+    runs.some(({ command }) => command.startsWith(`${program} `));
+  return (
+    (has("GocciaRunner") ? bytes : 0) +
+    (has("GocciaTestRunner") ? testBytes : 0) +
+    (files.some(({ text }) => USES_ICU.test(text)) ? icuBytes : 0)
+  );
 }

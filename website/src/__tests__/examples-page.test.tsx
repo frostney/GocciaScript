@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { buildSitemap } from "@/app/sitemap";
 import { Examples } from "@/components/examples";
 import { buildLlmsTxt } from "@/lib/agent-discovery";
-import { commandOnWindows, outputText } from "@/lib/example-folders";
+import { commandOnWindows, outputText } from "@/lib/example-text";
 import { EXAMPLE_PROGRAMS, whyOnlyShown } from "@/lib/examples-page";
 import { createSiteMarkdown } from "@/lib/site-markdown";
 

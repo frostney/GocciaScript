@@ -16,14 +16,15 @@ import {
 import { useVisitorOs } from "@/components/visitor-system";
 import { codeLoaded } from "@/lib/code-loaded";
 import type { Served } from "@/lib/example-connections";
+import type { Run, ShownExample } from "@/lib/example-folders";
+import type { Files, Printed } from "@/lib/example-run";
 import {
   commandOnWindows,
+  FIRST_ON_MACHINE,
   outputText,
-  type Run,
-  type ShownExample,
-} from "@/lib/example-folders";
-import type { Files, Printed } from "@/lib/example-run";
-import { FIRST_ON_MACHINE, SECOND_TERMINAL } from "@/lib/examples-page";
+  SECOND_TERMINAL,
+} from "@/lib/example-text";
+import { ranInPage } from "@/lib/format-duration";
 import { formatBytes } from "@/lib/format-memory";
 import type { OutputLine } from "@/lib/home";
 import type { SandboxEngine } from "@/lib/sandbox-engine";
@@ -78,11 +79,6 @@ const drawingOf = ({ messages }: Printed): string | null => {
   );
   return drawing?.html ?? null;
 };
-
-const duration = (ms: number) =>
-  ms < 1000
-    ? `${Math.max(1, Math.round(ms))} ms`
-    : `${(ms / 1000).toFixed(1)} s`;
 
 /** The files of an example to read, change and run in the page, with what its
  *  commands print. It starts with what they printed for us, so the engine is
@@ -240,9 +236,9 @@ export function ExampleWorkbench({
       case "downloading":
         return `Downloading from ${work.host}, file ${work.count}…`;
       case "ended":
-        return `Ran in this page in ${duration(work.ms)}`;
+        return ranInPage(work.ms);
       case "failed":
-        return "";
+        return `Not run: ${work.reason}.`;
       default:
         return `Runs in this page${bytes ? `, after a download of ${formatBytes(bytes)}` : ""}`;
     }
@@ -281,7 +277,10 @@ export function ExampleWorkbench({
               </>
             )}
             {/* A server's runs are too many to read out. */}
-            <Text color="dimmed" aria-live={outcome?.served ? "off" : "polite"}>
+            <Text
+              color={work.state === "failed" ? "failed" : "dimmed"}
+              aria-live={outcome?.served ? "off" : "polite"}
+            >
               {engine ? status() : why}
             </Text>
           </HStack>
@@ -289,12 +288,6 @@ export function ExampleWorkbench({
             <VStack paddingInline={3} paddingBlockEnd={3}>
               <Text color="dimmed">{page.note}</Text>
             </VStack>
-          )}
-          {work.state === "failed" && (
-            <PanelOutput
-              isLive
-              lines={[{ text: `Not run: ${work.reason}.`, tone: "failed" }]}
-            />
           )}
           {runs.map((run, index) => (
             <VStack key={run.command}>
@@ -310,7 +303,12 @@ export function ExampleWorkbench({
                       forget();
                     }}
                     onKeyDown={(event) => {
-                      if (event.key !== "Enter") return;
+                      // Enter also ends what an input method composes.
+                      if (
+                        event.key !== "Enter" ||
+                        event.nativeEvent.isComposing
+                      )
+                        return;
                       event.preventDefault();
                       start();
                     }}

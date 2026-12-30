@@ -37,6 +37,8 @@ export type SandboxRunRequest = {
   allowNet: string[];
   /** The run's time stands still while it waits for one of them. */
   hasFreeDownloads?: boolean;
+  /** The most it may print on either stream, in bytes. */
+  outputLimit?: number;
 };
 
 export type GuestProgram = "GocciaRunner" | "GocciaTestRunner";

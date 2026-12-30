@@ -133,7 +133,8 @@ function AddressBar({
   const [method, setMethod] = useState(requests[0].method);
   const [path, setPath] = useState(requests[0].path);
   const [body, setBody] = useState(requests[0].body ?? "");
-  const [asked, setAsked] = useState("");
+  /** The request whose answer is shown; the fields may have changed since. */
+  const [asked, setAsked] = useState({ method, path });
   const [exchange, setExchange] = useState<Exchange | null>(null);
   const [away, setAway] = useState("");
 
@@ -143,7 +144,7 @@ function AddressBar({
     setMethod(one.method);
     setPath(path);
     if (one.body !== undefined) setBody(one.body);
-    setAsked(`${one.method} ${path}`);
+    setAsked({ method: one.method, path });
     setExchange({ state: "waiting" });
     try {
       const sent = one.method === "GET" ? "" : (one.body ?? "");
@@ -160,6 +161,7 @@ function AddressBar({
   };
   const sendFields = () => send({ method, path, body });
   const isWaiting = exchange?.state === "waiting";
+  const request = `${asked.method} ${asked.path}`;
 
   return (
     <>
@@ -229,7 +231,7 @@ function AddressBar({
           <PanelOutput
             isLive
             lines={[
-              { text: asked, tone: "dimmed" },
+              { text: request, tone: "dimmed" },
               ...(exchange.state === "answered"
                 ? [
                     ...exchange.answer.head
@@ -254,12 +256,12 @@ function AddressBar({
           {exchange.state === "answered" &&
             exchange.answer.type.includes("text/html") && (
               <Frame
-                title={`The answer to ${asked}`}
+                title={`The answer to ${request}`}
                 html={answerDocument(exchange.answer.body)}
                 onMessage={(message) => {
                   if (!("href" in message)) return;
                   const { href, body } = message;
-                  const next = linkedPath(href, path);
+                  const next = linkedPath(href, asked.path);
                   if (!next) return setAway(href);
                   send({
                     method: body === undefined ? "GET" : "POST",
