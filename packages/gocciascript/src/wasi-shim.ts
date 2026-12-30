@@ -19,11 +19,13 @@
  *     directory, `/.goccia`, holding the file `fetch`. Each opening of it is
  *     one exchange: what the module writes is the request, and its first read
  *     hands that to the caller's handler and reads back the answer.
+ *   - optionally the host device (`host-device.ts`): the file `host` beside
+ *     it, through which the module reaches functions of the caller's.
  *   - clocks, randomness, `poll_oneoff` clock sleeps and `proc_exit`.
  *
  * There is no host filesystem or other process behind it: every path
- * resolves inside a preopened directory or fails, and the network is reached
- * only through the fetch device's handler.
+ * resolves inside a preopened directory or fails, and the network and the
+ * caller's functions are reached only through the devices' handlers.
  *
  * It uses only what both a Web Worker and Node provide (WebAssembly,
  * TextEncoder, `performance`, `crypto.getRandomValues`), so the browser
@@ -36,6 +38,11 @@ import {
   FETCH_DEVICE_NAME,
   type FetchDeviceHandler,
 } from "./fetch-device";
+import {
+  createHostExchange,
+  HOST_DEVICE_NAME,
+  type HostDeviceHandler,
+} from "./host-device";
 
 const ERRNO = {
   SUCCESS: 0,
@@ -92,8 +99,14 @@ type DirNode = {
   /** Nothing in it may be created, renamed or removed (the device's). */
   readOnly?: boolean;
 };
-/** The fetch device's file: each opening is one exchange with `handler`. */
-type DeviceNode = { kind: "device"; ino: number; handler: FetchDeviceHandler };
+/** What an opened device file does with what is written to it and read. */
+type DeviceExchange = {
+  write(bytes: Uint8Array): boolean;
+  read(length: number): Uint8Array;
+  /** Performs a request that takes until later, before it is read from. */
+  perform?(): Promise<void> | undefined;
+};
+type DeviceNode = { kind: "device"; ino: number; open: () => DeviceExchange };
 /** A file whose bytes `load` gives the first time the module opens or
  *  stats it; it then becomes a plain file, or is gone when `load` has none. */
 type LazyNode = { kind: "lazy"; ino: number; load: () => Uint8Array | null };
@@ -110,7 +123,7 @@ type Descriptor =
   | {
       kind: "device";
       node: DeviceNode;
-      exchange: ReturnType<typeof createFetchDeviceExchange>;
+      exchange: DeviceExchange;
     };
 
 export type WasiHostOptions = {
@@ -138,6 +151,8 @@ export type WasiHostOptions = {
   fileSizeLimit: number;
   /** Offer the fetch device, answering each request with this handler. */
   fetchDevice?: FetchDeviceHandler;
+  /** Offer the host device, performing its requests with this handler. */
+  hostDevice?: HostDeviceHandler;
   /** Offer ICU's data file `name` (`icudt79l.dat`) at `/.goccia/icu`, whose
    *  bytes `load` gives on the module's first use of ICU, or `null` when it
    *  cannot: the module then runs without ICU. The time `load` takes, a
@@ -154,8 +169,17 @@ export type WasiHostOptions = {
 };
 
 export type WasiRunOptions = WasiHostOptions & {
+  /** Suspend the module while a promise of `hostDevice`'s is pending
+   *  (JavaScript Promise Integration). */
+  suspends?: boolean;
   /** Called after instantiation, just before `_start` runs. */
   onStart?: () => void;
+};
+
+/** JavaScript Promise Integration, which TypeScript has no types for. */
+type PromiseIntegration = {
+  Suspending: new (call: (...args: number[]) => unknown) => unknown;
+  promising(call: () => void): () => Promise<void>;
 };
 
 /** What the module left behind when it stopped. */
@@ -327,18 +351,24 @@ export function createWasiHost(options: WasiHostOptions) {
       preopen: ICU_DATA_DIRECTORY,
     });
   }
-  if (options.fetchDevice) {
+  const { fetchDevice, hostDevice } = options;
+  if (fetchDevice || hostDevice) {
     const deviceDirectory: DirNode = {
       kind: "dir",
       ino: nextIno++,
       readOnly: true,
-      entries: new Map([
-        [
-          FETCH_DEVICE_NAME,
-          { kind: "device", ino: nextIno++, handler: options.fetchDevice },
-        ],
-      ]),
+      entries: new Map(),
     };
+    const offer = (name: string, open: () => DeviceExchange) =>
+      deviceDirectory.entries.set(name, {
+        kind: "device",
+        ino: nextIno++,
+        open,
+      });
+    if (fetchDevice)
+      offer(FETCH_DEVICE_NAME, () => createFetchDeviceExchange(fetchDevice));
+    if (hostDevice)
+      offer(HOST_DEVICE_NAME, () => createHostExchange(hostDevice));
     fds.push({
       kind: "dir",
       path: [deviceDirectory],
@@ -674,12 +704,18 @@ export function createWasiHost(options: WasiHostOptions) {
         }
       } else if (d.kind === "device") {
         // The first read ends the request and performs it.
-        for (const iov of iovecs(iovs, count)) {
-          const chunk = d.exchange.read(iov.length);
-          iov.set(chunk);
-          total += chunk.length;
-          if (chunk.length < iov.length) break;
-        }
+        const { exchange } = d;
+        const read = () => {
+          for (const iov of iovecs(iovs, count)) {
+            const chunk = exchange.read(iov.length);
+            iov.set(chunk);
+            total += chunk.length;
+            if (chunk.length < iov.length) break;
+          }
+          view().setUint32(nread, total, true);
+          return ERRNO.SUCCESS;
+        };
+        return exchange.perform?.()?.then(read) ?? read();
       } else if (d.kind === "dir") {
         return ERRNO.ISDIR;
       } else {
@@ -864,7 +900,7 @@ export function createWasiHost(options: WasiHostOptions) {
         descriptor = {
           kind: "device",
           node,
-          exchange: createFetchDeviceExchange(node.handler),
+          exchange: node.open(),
         };
       } else if (node.kind === "dir") {
         descriptor = {
@@ -1052,8 +1088,15 @@ export async function runWasi(
   options: WasiRunOptions,
 ): Promise<WasiRunResult> {
   const host = createWasiHost(options);
+  const { Suspending, promising } =
+    WebAssembly as unknown as PromiseIntegration;
   const instance = await WebAssembly.instantiate(module, {
-    wasi_snapshot_preview1: host.imports,
+    wasi_snapshot_preview1: {
+      ...host.imports,
+      ...(options.suspends && {
+        fd_read: new Suspending(host.imports.fd_read),
+      }),
+    } as WebAssembly.ModuleImports,
   });
   host.setMemory(instance.exports.memory as WebAssembly.Memory);
 
@@ -1062,7 +1105,9 @@ export async function runWasi(
   let trap: Error | null = null;
   options.onStart?.();
   try {
-    (instance.exports._start as () => void)();
+    const start = instance.exports._start as () => void;
+    if (options.suspends) await promising(start)();
+    else start();
     exitCode = 0;
   } catch (error) {
     const WasmException = (

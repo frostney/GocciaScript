@@ -26,6 +26,96 @@ describe("mock semantics (vitest-documented behavior)", () => {
     s.mockRestore();
     expect(o.f()).toBe("orig");
   });
+  test("a spied method spied on again keeps its spy, and restoreAllMocks its original", () => {
+    const f = () => "orig";
+    const o = { f };
+    const s = vi.spyOn(o, "f").mockReturnValue("one");
+    expect(vi.spyOn(o, "f").mockReturnValue("two")).toBe(s);
+    expect(o.f()).toBe("two");
+    vi.restoreAllMocks();
+    expect(o.f).toBe(f);
+    expect(s).toHaveBeenCalledTimes(1);
+  });
+  test("restoreAllMocks restores a spy once", () => {
+    const o = { f: () => "orig" };
+    vi.spyOn(o, "f").mockReturnValue("fake");
+    vi.restoreAllMocks();
+    o.f = () => "replaced since";
+    vi.restoreAllMocks();
+    expect(o.f()).toBe("replaced since");
+  });
+  test("clearAllMocks still reaches a restored spy", () => {
+    const o = { f: () => "orig" };
+    const s = vi.spyOn(o, "f").mockReturnValue("fake");
+    o.f();
+    vi.restoreAllMocks();
+    expect(s).toHaveBeenCalledTimes(1);
+    vi.clearAllMocks();
+    expect(s).toHaveBeenCalledTimes(0);
+    expect(s()).toBe("fake");
+  });
+  test("resetAllMocks still reaches a restored spy", () => {
+    const o = { f: () => "orig" };
+    const s = vi.spyOn(o, "f").mockReturnValue("fake");
+    vi.restoreAllMocks();
+    expect(s()).toBe("fake");
+    vi.resetAllMocks();
+    expect(s).toHaveBeenCalledTimes(0);
+    expect(s()).toBe("orig");
+  });
+  test("restoreAllMocks restores spies in the order they were made", () => {
+    const o = { f: () => "orig" };
+    vi.spyOn(o, "f").mockRestore();
+    const replaced = () => "replaced";
+    o.f = replaced;
+    vi.spyOn(o, "f");
+    vi.restoreAllMocks();
+    expect(o.f).toBe(replaced);
+  });
+  test("an accessor spied on again keeps its spy", () => {
+    const o = { get size() { return 1; } };
+    const size = vi.spyOn(o, "size", "get");
+    expect(vi.spyOn(o, "size", "get")).toBe(size);
+    vi.restoreAllMocks();
+  });
+  test("an inherited method that is a spy keeps it", () => {
+    const parent = { f: () => "orig" };
+    const o = Object.create(parent);
+    const s = vi.spyOn(parent, "f");
+    expect(vi.spyOn(o, "f")).toBe(s);
+    expect(Object.keys(o)).toEqual([]);
+    vi.restoreAllMocks();
+  });
+  test("an accessor inherited from further up that is a spy keeps it", () => {
+    const top = { get size() { return 1; } };
+    const o = Object.create(Object.create(top));
+    const size = vi.spyOn(top, "size", "get").mockReturnValue(2);
+    expect(vi.spyOn(o, "size", "get")).toBe(size);
+    expect(o.size).toBe(2);
+    vi.restoreAllMocks();
+    expect(o.size).toBe(1);
+  });
+  test("a getter spy lies over a data property, its own or inherited", () => {
+    const base = { size: 1 };
+    for (const o of [base, Object.create(base), Object.create(Object.create(base))]) {
+      vi.spyOn(o, "size", "get").mockReturnValue(2);
+      expect(o.size).toBe(2);
+      vi.restoreAllMocks();
+      expect(o.size).toBe(1);
+    }
+  });
+  test("a setter spy lies over a data property from further up", () => {
+    const o = Object.create(Object.create({ size: 1 }));
+    const s = vi.spyOn(o, "size", "set");
+    o.size = 3;
+    expect(s).toHaveBeenCalledWith(3);
+    vi.restoreAllMocks();
+    expect(o.size).toBe(1);
+  });
+  test("a vi.fn that is spied on stays the mock it is", () => {
+    const bare = vi.fn();
+    expect(vi.spyOn({ bare }, "bare")).toBe(bare);
+  });
   test("asymmetric matcher inside toHaveBeenCalledWith", () => {
     const m = vi.fn();
     m({ id: "abc", n: 7 });

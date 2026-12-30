@@ -120,6 +120,7 @@ type
     Pos: Integer;
     Kind: Byte;    { 0 field / method, 1 getter, 2 setter, 3 getter and setter }
     IsStatic: Boolean;
+    Prev: Integer; { FPrivIndex's entry for Atom before this one: an enclosing class's, or -1 }
   end;
 
   TPrivClass = record
@@ -203,6 +204,9 @@ type
     FCoverMsg: string;
     { the free-name dedup set: atom -> stamp }
     FSeen: TAtomMap;
+    { each private name's latest entry in PrivNames, or -1: an inner class's shadows its enclosing class's until
+      PopPrivClass restores it, so a class looks a name up once instead of scanning its names }
+    FPrivIndex: TAtomMap;
     FStamp: Integer;
     FModuleExports: TAtomMap;
     FExportLocals: array of TPrivRef;
@@ -560,6 +564,7 @@ begin
   FGoal := AGoal;
   FMap.Init(10);
   FSeen.Init(8);
+  FPrivIndex.Init(6);
   FModuleExports.Init(6);
   SetLength(Decls, 256);
   SetLength(Scopes, 64);
@@ -2668,22 +2673,25 @@ end;
 procedure TPreParser.DeclarePrivate(A: PStr; Pos: Integer; Kind: Byte; IsSt: Boolean);
 var I: Integer;
 begin
-  for I := PrivClasses[PrivClassTop - 1].NameStart to PrivNameTop - 1 do
-    if PrivNames[I].Atom = A then
+  I := FPrivIndex.Get(A);
+  { declared in this class already (an entry below its NameStart is an enclosing class's) }
+  if I >= PrivClasses[PrivClassTop - 1].NameStart then
+  begin
+    if (Kind in [1, 2]) and (PrivNames[I].Kind in [1, 2]) and (PrivNames[I].Kind <> Kind) and
+       (PrivNames[I].IsStatic = IsSt) then
     begin
-      if (Kind in [1, 2]) and (PrivNames[I].Kind in [1, 2]) and (PrivNames[I].Kind <> Kind) and
-         (PrivNames[I].IsStatic = IsSt) then
-      begin
-        PrivNames[I].Kind := 3;
-        Exit;
-      end;
-      ErrName('Identifier ''#', A, ''' has already been declared', Pos);
+      PrivNames[I].Kind := 3;
+      Exit;
     end;
+    ErrName('Identifier ''#', A, ''' has already been declared', Pos);
+  end;
   if PrivNameTop >= Length(PrivNames) then SetLength(PrivNames, PrivNameTop * 2);
   PrivNames[PrivNameTop].Atom := A;
   PrivNames[PrivNameTop].Pos := Pos;
   PrivNames[PrivNameTop].Kind := Kind;
   PrivNames[PrivNameTop].IsStatic := IsSt;
+  PrivNames[PrivNameTop].Prev := I;
+  FPrivIndex.Put(A, PrivNameTop);
   Inc(PrivNameTop);
 end;
 
@@ -2724,6 +2732,8 @@ begin
       Inc(W);
     end;
   PrivRefTop := W;
+  { the class's names go: an enclosing class's of the same name are found again }
+  for I := PrivNameTop - 1 downto PrivClasses[CI].NameStart do FPrivIndex.Put(PrivNames[I].Atom, PrivNames[I].Prev);
   PrivNameTop := PrivClasses[CI].NameStart;
   Dec(PrivClassTop);
 end;

@@ -201,6 +201,10 @@ _Avoid_: HTTP client, network mock, proxy.
 **Fetch device**:
 The file `/.goccia/fetch` a WebAssembly build's host offers, through which the applications' fetch transport hands each request to that host. See [WebAssembly](docs/webassembly.md#fetch-through-the-host).
 
+**Host device**:
+The file `/.goccia/host` a WebAssembly build's host offers, through which a sandbox run gets functions of that host's program and gives back its completion value. See [WebAssembly](docs/webassembly.md#functions-of-the-host).
+_Avoid_: Callback bridge, native binding.
+
 **Shim**:
 A GocciaScript-provided legacy ECMAScript surface layered over a newer native capability so conformance can include old names without making them the recommended path for new code.
 _Avoid_: Polyfill, compatibility flag.
@@ -208,7 +212,7 @@ _Avoid_: Polyfill, compatibility flag.
 ### Execution
 
 **Deterministic execution**:
-An engine profile in which JavaScript-observable time is frozen at the Unix epoch (and so are sandbox file timestamps in `GocciaRunner`'s sandbox mode, or when an embedder passes the profile's clock to its sandbox), the time zone is UTC, and randomness comes from a portable stream that a seed picks (0 unless one is given). Infrastructure clocks remain live, and child realms receive distinct reproducible random streams. `GocciaRunner`'s `--profile-deterministic` runs the program under this profile and also zeroes the profile's timing fields; `GocciaBenchmarkRunner`'s flag of the same name does neither.
+An engine profile in which JavaScript-observable time is frozen at the Unix epoch (and so are sandbox file timestamps in `GocciaRunner`'s sandbox mode, or when an embedder passes the profile's clock to its sandbox), the time zone is UTC, the default locale is `en-US`, and randomness comes from a portable stream that a seed picks (0 unless one is given). Infrastructure clocks remain live, and child realms receive distinct reproducible random streams. `GocciaRunner`'s `--profile-deterministic` runs the program under this profile and also zeroes the profile's timing fields; `GocciaBenchmarkRunner`'s flag of the same name does neither.
 _Avoid_: Deterministic profiling, frozen timeout clock, seeded sandbox filesystem.
 
 **Heap snapshot**:

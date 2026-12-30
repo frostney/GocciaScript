@@ -2,6 +2,7 @@
 
 import { expect, test } from "bun:test";
 import { checkedAllowNet, toRequest, toResult } from "../src/run-request";
+import { toBytes } from "../src/value-copy";
 
 const nothing = new Uint8Array(0);
 
@@ -19,6 +20,8 @@ test("a diff that cannot be read loses the files, not the run", () => {
         exitCode: 0,
         diff: new TextEncoder().encode(diff),
         note: null,
+        value: null,
+        refusal: null,
       },
       false,
     );
@@ -70,4 +73,21 @@ test("a name outside ASCII is allowed as a URL has it", () => {
     "xn--vil-9la@example.com",
     "a.xn--tda?b.com",
   ]);
+});
+
+test("a value of a run that was stopped, or that cannot be read, is undefined", () => {
+  const output = {
+    stdout: nothing,
+    stderr: nothing,
+    truncated: false,
+    exitCode: 0,
+    diff: null,
+    note: null,
+    value: toBytes("s1:x"),
+    refusal: null,
+  };
+  expect(toResult(output, false).value).toBe("x");
+  expect(toResult(output, true).value).toBeUndefined();
+  for (const value of [null, nothing, toBytes("s9:x")])
+    expect(toResult({ ...output, value }, false).value).toBeUndefined();
 });

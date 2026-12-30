@@ -765,8 +765,8 @@ end;
 function CreateDeterministicOption: TGocciaSeedFlagOption;
 begin
   Result := TGocciaSeedFlagOption.Create('deterministic',
-    'Use fixed script-visible time, UTC, and seeded randomness: the same ' +
-    '<seed> (default: 0) gives the same run', 'Engine');
+    'Use fixed script-visible time, UTC, the en-US locale and seeded randomness: ' +
+    'the same <seed> (default: 0) gives the same run', 'Engine');
   Result.Maximum := TGocciaHostEnvironment.MaximumDeterministicSeed;
 end;
 

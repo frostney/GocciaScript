@@ -455,7 +455,7 @@ checks that the artifact's compile profile matches the engine.
 
 ### Reproduce An Execution
 
-Use one fixed JavaScript-visible clock, UTC time zone, and portable random stream:
+Use one fixed JavaScript-visible clock, UTC time zone, `en-US` default locale, and portable random stream:
 
 ```bash
 ./build/GocciaRunner example.js --deterministic

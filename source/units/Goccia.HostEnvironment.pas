@@ -85,6 +85,7 @@ type
     const DeterministicEpochNanoseconds: Int64 = 0;
     const DeterministicMonotonicNanoseconds: Int64 = 0;
     const DeterministicTimeZone = 'UTC';
+    const DeterministicLocale = 'en-US';
     { the profile's largest seed: a script, a JSON or TOML config and every
       host's language hold each whole number up to it exactly
       (Number.MAX_SAFE_INTEGER) }

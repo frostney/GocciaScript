@@ -130,7 +130,7 @@ begin
   WriteLn(AOut, '  --source-name=PATH            Name stdin source as PATH for diagnostics and module resolution');
   WriteLn(AOut, '  --unsafe-function-constructor Enable dynamic Function constructor');
   WriteLn(AOut, '  --unsafe-shadowrealm          Enable the ShadowRealm constructor');
-  WriteLn(AOut, '  --deterministic[=<seed>]      Use fixed script-visible time, UTC, and seeded randomness:');
+  WriteLn(AOut, '  --deterministic[=<seed>]      Use fixed script-visible time, UTC, the en-US locale and seeded randomness:');
   WriteLn(AOut, '                                the same <seed> (default: 0) gives the same run');
   WriteLn(AOut, '  --print                       Print the script''s last value (incl. undefined)');
   WriteLn(AOut, '  --timeout=DURATION            Per-file cooperative timeout, its compile included: 500ms, 5s, 2m, or plain milliseconds');
