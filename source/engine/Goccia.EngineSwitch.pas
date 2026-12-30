@@ -89,6 +89,7 @@ function EngineSwitchRanges: TArray<TThreadStateVar>;
 implementation
 
 uses
+  Math,
   SysUtils,
 
   Goccia.Core,
@@ -118,6 +119,46 @@ var
 const
   SAVED_ALIGN = 16;
 
+{ the places in AList in the order of their offsets, by merging. AList stays as it is: a move of one of its records
+  counts a reference to the name, and there are over eight hundred }
+function PlacesByOffset(const AList: TArray<TThreadStateVar>): TArray<Integer>;
+var
+  Merged, Swap: TArray<Integer>;
+  Width, Start, Middle, Finish, L, R, I: Integer;
+begin
+  SetLength(Result, Length(AList));
+  SetLength(Merged, Length(AList));
+  for I := 0 to High(Result) do Result[I] := I;
+  Width := 1;
+  while Width < Length(Result) do
+  begin
+    Start := 0;
+    while Start < Length(Result) do
+    begin
+      Middle := Min(Start + Width, Length(Result));
+      Finish := Min(Middle + Width, Length(Result));
+      L := Start;
+      R := Middle;
+      for I := Start to Finish - 1 do
+        if (L < Middle) and ((R = Finish) or (AList[Result[L]].Offset <= AList[Result[R]].Offset)) then
+        begin
+          Merged[I] := Result[L];
+          Inc(L);
+        end
+        else
+        begin
+          Merged[I] := Result[R];
+          Inc(R);
+        end;
+      Start := Finish;
+    end;
+    Swap := Result;
+    Result := Merged;
+    Merged := Swap;
+    Width := Width * 2;
+  end;
+end;
+
 { the engine's threadvars in the order of their addresses, as few ranges as they need, since most of a change's time is
   in how many there are. One goes on over a gap between two threadvars of the same unit: every threadvar of a unit is
   registered, so a gap that none of the thread's own is in is padding. Between two units one of the host's or of
@@ -129,7 +170,7 @@ var
   Found: TArray<TRange>;
   Order: TArray<Integer>;
   V: TThreadStateVar;
-  I, J, N, Gap: Integer;
+  I, N: Integer;
   Base: PByte;
   Interrupt, FrameLimit: PLongInt;
   function PlaceOf(P: Pointer): PtrInt;
@@ -165,26 +206,7 @@ begin
     N := Length(List);
     SetLength(List, N + ThreadStateCount);
     for I := 0 to ThreadStateCount - 1 do List[N + I] := ThreadStateAt(I);
-    { Order: the places in List by offset (Shell's sort). List itself stays as it is: a move of a record counts a
-      reference to its name, and there are over eight hundred }
-    SetLength(Order, Length(List));
-    for I := 0 to High(Order) do Order[I] := I;
-    Gap := Length(Order) div 2;
-    while Gap > 0 do
-    begin
-      for I := Gap to High(Order) do
-      begin
-        N := Order[I];
-        J := I;
-        while (J >= Gap) and (List[Order[J - Gap]].Offset > List[N].Offset) do
-        begin
-          Order[J] := Order[J - Gap];
-          Dec(J, Gap);
-        end;
-        Order[J] := N;
-      end;
-      Gap := Gap div 2;
-    end;
+    Order := PlacesByOffset(List);
     SetLength(Found, Length(List));
     N := 0;
     for I := 0 to High(Order) do
