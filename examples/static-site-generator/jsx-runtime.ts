@@ -1,0 +1,30 @@
+// JSX without React: an element is a piece of HTML. MDX calls jsx(), and .tsx files call createElement().
+export class Html {
+  text: string;
+  constructor(text: string) {
+    this.text = text;
+  }
+}
+
+const ENTITIES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
+const NO_CONTENT = ["meta", "link", "img", "br", "hr"];
+
+// Text is escaped, and HTML made here stays as it is.
+const toHtml = (value) => match (value) {
+  Html: value.text;
+  Array: value.map(toHtml).join("");
+  null or undefined or false: "";
+  default: String(value).replace(/[&<>"]/g, (character) => ENTITIES[character]);
+};
+
+export const Fragment = ({ children }) => new Html(toHtml(children));
+
+export const jsx = (tag, { children, ...attributes }) => {
+  if (typeof tag === "function") return tag({ ...attributes, children });
+
+  const written = Object.entries(attributes).map(([name, value]) => ` ${name}="${toHtml(value)}"`).join("");
+  const rest = NO_CONTENT.includes(tag) ? "" : `${toHtml(children)}</${tag}>`;
+  return new Html(`<${tag}${written}>${rest}`);
+};
+export const jsxs = jsx;
+export const createElement = (tag, props, ...children) => jsx(tag, { ...props, children });

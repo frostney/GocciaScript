@@ -1,0 +1,55 @@
+{
+  "title": "Bundler",
+  "text": "TypeScript and JSX in, one JavaScript file out: the types are gone, the files are joined, two things with one name get two names, and what nothing uses is left out. The reading is done by sucrase, acorn and eslint-scope, straight from npm. The rest is here.",
+  "files": [
+    "bundle.ts",
+    "module.ts",
+    "esm-sh.ts",
+    "goccia.json",
+    "src/app.ts",
+    "src/invoice.ts",
+    "src/money.ts",
+    "src/settings.json"
+  ],
+  "network": "https://esm.sh/sucrase@3?bundle",
+  "runs": [
+    {
+      "command": "GocciaRunner bundle.ts --copy-rw .=/ --allow-net=esm.sh",
+      "output": [
+        "4 files, 1257 bytes -> out/app.js, 849 bytes"
+      ]
+    },
+    {
+      "command": "cat out/app.js",
+      "output": [
+        "var Currency;",
+        "(function (Currency) { const Euro = \"EUR\"; Currency[\"Euro\"] = Euro; const Pound = \"GBP\"; Currency[\"Pound\"] = Pound; })(Currency || (Currency = {}));",
+        "const row = new Intl.NumberFormat(\"en-IE\", { style: \"currency\", currency: Currency.Euro });",
+        "const format = (amount) => row.format(amount);",
+        "const total = (lines) =>",
+        "  lines.reduce((sum, { price, count }) => sum + price * count, 0);",
+        "const row$1 = ({ product, price, count }) => `${count} x ${product}: ${format(price * count)}`;",
+        "function invoice(lines) {",
+        "  return lines.map(row$1).join(\"\\n\");",
+        "}",
+        "const settings = { \"shop\": \"Demitasse\" };",
+        "const total$1 = \"To pay\";",
+        "const lines$1 = [",
+        "  { product: \"Espresso\", price: 3, count: 2 },",
+        "  { product: \"Cornetto\", price: 2.5, count: 1 },",
+        "];",
+        "console.log(`${settings.shop}\\n${invoice(lines$1)}`);",
+        "console.log(`${total$1}: ${format(total(lines$1))}`);"
+      ]
+    },
+    {
+      "command": "GocciaRunner out/app.js",
+      "output": [
+        "Demitasse",
+        "2 x Espresso: €6.00",
+        "1 x Cornetto: €2.50",
+        "To pay: €8.50"
+      ]
+    }
+  ]
+}

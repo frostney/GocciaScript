@@ -1,0 +1,89 @@
+// One parser for both tools: the TypeScript parser that comes with Prettier, and the two things that
+// ESLint wants besides a tree, which are the tokens and which name means what.
+import { npm } from "./esm-sh.ts";
+
+const { parsers } = await npm("prettier@3/plugins/typescript");
+const { default: readTokens } = await npm("js-tokens@9");
+const { analyze } = await npm("@typescript-eslint/scope-manager@8?bundle");
+const { visitorKeys } = await npm("@typescript-eslint/visitor-keys@8?bundle");
+const { parse, ...prettierParser } = parsers.typescript;
+
+// ESLint's names for tokens; the others have the same name.
+const TOKEN_TYPES = {
+  StringLiteral: "String",
+  NumericLiteral: "Numeric",
+  RegularExpressionLiteral: "RegularExpression",
+  NoSubstitutionTemplate: "Template",
+  TemplateHead: "Template",
+  TemplateMiddle: "Template",
+  TemplateTail: "Template",
+  JSXString: "JSXText",
+  JSXPunctuator: "Punctuator",
+};
+const KEYWORDS = new Set(
+  `break case catch class const continue debugger default delete do else enum export extends finally for
+  function if import in instanceof new return super switch this throw try typeof var void while with`.split(/\s+/),
+);
+const typeOf = (type: string, value: string) => {
+  if (type !== "IdentifierName") return TOKEN_TYPES[type] ?? type;
+  if (value === "null") return "Null";
+  if (value === "true" || value === "false") return "Boolean";
+  return KEYWORDS.has(value) ? "Keyword" : "Identifier";
+};
+
+const read = (text: string, jsx: boolean, offset = 0) => {
+  let end = offset;
+  return Array.from(readTokens(text, { jsx }), ({ type, value }) => {
+    const start = end;
+    end += value.length;
+    return { type, value, range: [start, end] };
+  });
+};
+
+const tokensOf = (text: string, scopes, jsx: boolean) => {
+  // The <T> of `<T,>(value: T) => value` is no JSX. It is read by itself, with blanks in its place.
+  const tokens = [];
+  let rest = text;
+  for (const { block } of jsx ? scopes : []) {
+    if (!block.typeParameters) continue;
+    const [start, end] = block.typeParameters.range;
+    tokens.push(...read(text.slice(start, end), false, start));
+    rest = rest.slice(0, start) + " ".repeat(end - start) + rest.slice(end);
+  }
+  tokens.push(...read(rest, jsx));
+
+  const starts = [0, ...text.matchAll(/\n/g).map(({ index }) => index + 1)];
+  let line = 0;
+  const placeOf = (position: number) => {
+    while (starts[line + 1] <= position) line += 1;
+    return { line: line + 1, column: position - starts[line] };
+  };
+  const inOrder = [...new Map(tokens.map((token) => [token.range[0], token])).values()]
+    .sort((one, other) => one.range[0] - other.range[0]);
+  return inOrder
+    .filter(({ type }) => !/^WhiteSpace|^Line|Comment$/.test(type))
+    .map(({ type, value, range: [start, end] }) => ({
+      type: typeOf(type, value),
+      value,
+      range: [start, end],
+      loc: { start: placeOf(start), end: placeOf(end) },
+    }));
+};
+
+let last = { text: "", tree: null };
+
+export const parser = {
+  parseForESLint(text: string, { filePath }) {
+    const tree = parse(text, { filepath: filePath });
+    const scopeManager = analyze(tree, { sourceType: "module" });
+    tree.tokens = tokensOf(text, scopeManager.scopes, filePath.endsWith("x"));
+    last = { text, tree };
+    return { ast: tree, scopeManager, visitorKeys };
+  },
+};
+
+// A Prettier plugin whose parser has the tree already.
+export const treeOf = (text: string) => {
+  if (last.text !== text) throw new Error("ESLint read another text last");
+  return { parsers: { shared: { ...prettierParser, parse: () => last.tree } } };
+};
