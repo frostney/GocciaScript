@@ -497,6 +497,217 @@ console.log("Config extends from subdirectory...");
   }
 }
 
+// -- Config extends: a child's value holds against its base's --------------------
+
+console.log("Config extends: a child's false holds against its base's true...");
+{
+  // Each option is one that only the root config decides, so nothing looks the child's entry up again later.
+  const cases: {
+    label: string;
+    bin: string;
+    args: string[];
+    options: string[];
+    source: string;
+    stdin?: string;
+    /** Whether the output is that of a run with the options off. */
+    isOff: (combined: string) => boolean;
+    /** Whether the run with the options on ends in an error. */
+    failsWhenOn?: boolean;
+  }[] = [
+    {
+      label: "GocciaRunner --sandbox",
+      bin: RUNNER,
+      args: ["--sandbox", "a.js"],
+      options: ["deterministic", "silent", "print", "strict-types"],
+      source:
+        'let count = 1; try { count = "one"; } catch { console.log("strict"); }\n' +
+        'console.log("deterministic:", Date.now() === 0); "result";\n',
+      isOff: (out) =>
+        containsLine(out, "deterministic: false") && !out.includes("strict") && !out.includes("result"),
+    },
+    {
+      label: "GocciaRunner",
+      bin: RUNNER,
+      args: ["a.js"],
+      options: ["silent", "print", "coverage"],
+      source: 'console.log("shown"); "result";\n',
+      isOff: (out) => containsLine(out, "shown") && !out.includes("result") && !out.includes("Coverage Summary"),
+    },
+    {
+      label: "GocciaRunner --multifile",
+      bin: RUNNER,
+      args: ["a.js"],
+      options: ["multifile"],
+      // The "---" line is text, unless --multifile splits the file there, which leaves the literal unclosed.
+      source: "const text = `\n---\n`; console.log(text.trim());\n",
+      isOff: (out) => containsLine(out, "---"),
+      failsWhenOn: true,
+    },
+    {
+      label: "GocciaTestRunner",
+      bin: TESTRUNNER,
+      args: ["a.js"],
+      options: ["silent", "no-results", "no-progress"],
+      source: 'test("t", () => { console.log("shown"); expect(1).toBe(1); });\n',
+      isOff: (out) => containsLine(out, "shown") && out.includes("Passed") && out.includes("[1/1]"),
+    },
+    {
+      label: "GocciaREPL",
+      bin: REPL,
+      args: [],
+      options: ["timing"],
+      source: "",
+      stdin: "1000 + 1\n",
+      isOff: (out) => out.includes("1001") && !out.includes("Execute:"),
+    },
+  ];
+  for (const { label, bin, args, options, source, stdin, isOff, failsWhenOn } of cases) {
+    const tmp = makeTmp();
+    try {
+      const all = (value: boolean) => Object.fromEntries(options.map((option) => [option, value]));
+      const run = (expectFail = false) => runCwd(bin, args, tmp, { stdin, expectFail }).combined;
+      writeFileSync(join(tmp, "a.js"), source);
+
+      writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ extends: "./base.json", ...all(false) }));
+      writeFileSync(join(tmp, "base.json"), JSON.stringify(all(true)));
+      const off = run();
+      if (!isOff(off)) throw new Error(`${label}: the child's false should hold for ${options}, got: ${off}`);
+
+      // The middle config's false holds as well, below a config that says nothing.
+      writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ extends: "./middle.json" }));
+      writeFileSync(join(tmp, "middle.json"), JSON.stringify({ extends: "./base.json", ...all(false) }));
+      const middle = run();
+      if (!isOff(middle)) throw new Error(`${label}: a middle false should hold for ${options}, got: ${middle}`);
+
+      // Guard: the base's true is inherited where no nearer config names the option.
+      writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ extends: "./base.json" }));
+      const on = run(failsWhenOn);
+      if (isOff(on)) throw new Error(`${label}: the base's true should be inherited for ${options}, got: ${on}`);
+    } finally {
+      clean(tmp);
+    }
+  }
+}
+
+console.log("Config extends: a flag on the command line wins over a config's false in sandbox mode...");
+{
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "base.json"), '{"deterministic": true}\n');
+    writeFileSync(join(tmp, "goccia.json"), '{"extends": "./base.json", "deterministic": false}\n');
+    writeFileSync(join(tmp, "a.js"), 'console.log("deterministic:", Date.now() === 0);\n');
+    const out = runCwd(RUNNER, ["--sandbox", "--deterministic", "a.js"], tmp);
+    if (!containsLine(out.stdout, "deterministic: true"))
+      throw new Error(`--deterministic should win over the config's false, got: ${out.combined}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Config extends: a child's list entries win over its base's, and an empty list clears them...");
+{
+  const tmp = makeTmp();
+  try {
+    for (const dir of ["shared/lib", "lib"]) mkdirSync(join(tmp, dir), { recursive: true });
+    writeFileSync(join(tmp, "shared", "lib", "m.js"), 'export const from = "base";\n');
+    writeFileSync(join(tmp, "lib", "m.js"), 'export const from = "child";\n');
+    // Both configs name ./g.json, each its own.
+    writeFileSync(join(tmp, "shared", "g.json"), '{"fileValue": "base", "onlyBase": true}\n');
+    writeFileSync(join(tmp, "g.json"), '{"fileValue": "child"}\n');
+    writeFileSync(
+      join(tmp, "shared", "base.json"),
+      '{"global": ["value=base", "kept=base"], "globals": ["./g.json"]}\n',
+    );
+    writeFileSync(join(tmp, "near.json"), '{"extends": "./shared/base.json", "alias": ["@/=./shared/lib/"]}\n');
+    writeFileSync(
+      join(tmp, "goccia.json"),
+      '{"extends": "./near.json", "global": ["value=child"], "globals": ["./g.json"], "alias": ["@/=./lib/"]}\n',
+    );
+    writeFileSync(
+      join(tmp, "a.mjs"),
+      'import { from } from "@/m.js";\nconsole.log([value, kept, fileValue, onlyBase, from].join());\n',
+    );
+    const merged = runCwd(RUNNER, ["a.mjs"], tmp);
+    if (!containsLine(merged.stdout, "child,base,child,true,child"))
+      throw new Error(`The child's list entries should win over its base's, got: ${merged.combined}`);
+    writeFileSync(join(tmp, "s.mjs"), 'import { from } from "@/m.js";\nconsole.log("from", from);\n');
+    const sandboxed = runCwd(RUNNER, ["--copy=lib=/lib", "--copy=shared=/shared", "s.mjs"], tmp);
+    if (!containsLine(sandboxed.stdout, "from child"))
+      throw new Error(`The child's alias should win over its base's in sandbox mode, got: ${sandboxed.combined}`);
+
+    writeFileSync(join(tmp, "middle.json"), '{"extends": "./shared/base.json", "global": [], "globals": []}\n');
+    writeFileSync(join(tmp, "goccia.json"), '{"extends": "./middle.json", "global": ["value=child"]}\n');
+    writeFileSync(join(tmp, "a.mjs"), "console.log([value, typeof kept, typeof fileValue].join());\n");
+    const cleared = runCwd(RUNNER, ["a.mjs"], tmp);
+    if (!containsLine(cleared.stdout, "child,undefined,undefined"))
+      throw new Error(`An empty list should clear the lists it extends, got: ${cleared.combined}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Config extends: BenchmarkRunner's output keeps the format of the config that names it...");
+{
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "a.js"), 'import { bench } from "goccia:microbench";\nbench("b", () => 1 + 1);\n');
+    const formatOfReport = (child: object): string => {
+      writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ extends: "./base.json", ...child }));
+      const { combined } = runCwd(BENCHRUNNER, ["--no-progress", "a.js"], tmp);
+      if (!existsSync(join(tmp, "report"))) throw new Error(`No report file was written, got: ${combined}`);
+      const report = readFileSync(join(tmp, "report"), "utf8");
+      rmSync(join(tmp, "report"));
+      if (report.startsWith("{")) return "json";
+      return report.split("\n", 1)[0].includes(",") ? "csv" : "other";
+    };
+    const expectFormat = (label: string, child: object, expected: string) => {
+      const actual = formatOfReport(child);
+      if (actual !== expected) throw new Error(`${label}: the report should be ${expected}, got ${actual}`);
+    };
+
+    writeFileSync(join(tmp, "base.json"), '{"format": ["json"], "output": "report"}\n');
+    expectFormat("The base names format and file, the child adds a format", { format: ["csv"] }, "json");
+    writeFileSync(join(tmp, "base.json"), '{"format": ["csv", "json"], "output": "report"}\n');
+    expectFormat("The base names two formats and the file, the child adds one", { format: ["csv"] }, "json");
+    writeFileSync(join(tmp, "base.json"), '{"extends": "./far.json", "output": "report"}\n');
+    writeFileSync(join(tmp, "far.json"), '{"format": ["json"]}\n');
+    expectFormat("The base names the file for its own base's format, the child adds one", { format: ["csv"] }, "json");
+    writeFileSync(join(tmp, "base.json"), '{"format": ["json"]}\n');
+    expectFormat("The child names format and file", { format: ["csv"], output: "report" }, "csv");
+    expectFormat("The child names the file for its base's format", { output: "report" }, "json");
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Config extends: a child's coverage: false holds against its base's coverage-format and coverage-output...");
+for (const [label, bin, source] of [
+  ["GocciaRunner", RUNNER, "const a = 1;\n"],
+  ["GocciaTestRunner", TESTRUNNER, 'test("t", () => { expect(1).toBe(1); });\n'],
+] as const) {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "a.js"), source);
+    const expectCoverage = (what: string, base: object, child: object, args: string[], expected: boolean) => {
+      writeFileSync(join(tmp, "base.json"), JSON.stringify(base));
+      writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ extends: "./base.json", ...child }));
+      const { exitCode, combined } = runCwd(bin, [...args, "a.js"], tmp);
+      const written = existsSync(join(tmp, "c.info"));
+      rmSync(join(tmp, "c.info"), { force: true });
+      if (exitCode !== 0 || written !== expected || combined.includes("Coverage Summary") !== expected)
+        throw new Error(`${label}, ${what}: coverage should be ${expected ? "on" : "off"}, got: ${combined}`);
+    };
+    const lcov = { "coverage-format": "lcov", "coverage-output": "c.info" };
+    expectCoverage("the base asks for a file", { coverage: true, ...lcov }, { coverage: false }, [], false);
+    expectCoverage("one config says both", {}, { coverage: false, ...lcov }, [], false);
+    expectCoverage("the child asks for a file", { coverage: false }, lcov, [], true);
+    expectCoverage("the command line asks", lcov, { coverage: false }, ["--coverage"], true);
+    expectCoverage("the command line names the format", lcov, { coverage: false }, ["--coverage-format=lcov"], true);
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- Config extends loads the file it names, whatever the locale's encoding -----
 
 if (process.platform !== "win32") {

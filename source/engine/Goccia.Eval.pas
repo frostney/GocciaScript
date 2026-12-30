@@ -17,6 +17,9 @@ function ParseAndCompileModule(const Source, FileName: UnicodeString; Id: Intege
   var Info: TModuleInfo; var Err, ErrName: UnicodeString; ScriptCompanion: Boolean = False): Boolean;
 function ParseAndCompile(const Source, FileName: UnicodeString; AsExpression: Boolean; var T: PFuncTemplate;
   var Err: UnicodeString; Goal: Integer = 0): Boolean;
+{ throws the error of a compile that failed with Err: ErrName's, or the memory limit's when Err is its refusal of a
+  regular expression, which then counts as any other native's does; False }
+function ThrowCompileError(const ErrName, Err: UnicodeString): Boolean;
 procedure InitEval;
 { every function compiled with its code now (On), as for a bytecode file, or lazily again as GOCCIA_LAZY says }
 procedure SetEagerCompile(On: Boolean); noinline;
@@ -84,6 +87,11 @@ uses
   Classes, Goccia.TimingUtils, Goccia.TextSemantics, Goccia.OrderedStringMap, Goccia.Modules.Phases, Goccia.Lexer, Goccia.Parser, Goccia.AST.Node, Goccia.AST.Expressions, Goccia.AST.Statements, Goccia.Error, Goccia.SourceSpan, Goccia.SourceMap, Goccia.OriginMap, Goccia.Scan,
   Goccia.PreParse, Goccia.Lazy, Goccia.Snapshot, Goccia.Artifact, Goccia.Profiler.Compile, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF},
   Goccia.ThreadState, Goccia.Error.Messages, Goccia.NativeStackBounds;
+
+function ThrowCompileError(const ErrName, Err: UnicodeString): Boolean;
+begin
+  if Err = SErrorMemoryLimitExceeded then Result := ThrowMemoryLimit else Result := ThrowError(ErrName, Err);
+end;
 
 function ParseFailureName(E: Exception): UnicodeString;
 begin
@@ -1034,7 +1042,7 @@ begin
   TS1 := GetNanoseconds;
   Inc(LazyCompileCount);
   Inc(LazyCompileNs, TS1 - TS0);
-  if Msg <> '' then Exit(ThrowError(ErrorName, Msg));
+  if Msg <> '' then Exit(ThrowCompileError(ErrorName, Msg));
   Result := True;
 end;
 
@@ -1304,7 +1312,7 @@ begin
       ParamsOk := CompileDynamic(Heads[Kind] + Params + #10') {'#10'})', T, Err, @CheckDynamicParams, True);
       if Prof <> nil then Prof.EndUnitTo(Depth2);
     end;
-    if not ParamsOk then Exit(ThrowError('SyntaxError', Err));
+    if not ParamsOk then Exit(ThrowCompileError('SyntaxError', Err));
     if Prof <> nil then
     begin
       Prof.BeginUnit('<Function:body>', Ident);
@@ -1316,13 +1324,14 @@ begin
       known to be FormalParameters, the source is that one function exactly when the body is a FunctionBody; the
       test is on the parse, so no text of either runs when it is not }
     Src := Heads[Kind] + Params + #10') {'#10 + Body + #10'})';
-    if not CompileDynamic(Src, T, Err, @CheckDynamicSource) then Exit(ThrowError('SyntaxError', Err));
+    if not CompileDynamic(Src, T, Err, @CheckDynamicSource) then Exit(ThrowCompileError('SyntaxError', Err));
   finally
     if Prof <> nil then Prof.EndUnitTo(Depth);
   end;
   { the compiled source is that function expression alone: running it makes the function and runs nothing else }
   if not MakeScriptClosure(T, Clo) then Exit(False);
   Result := CallValue(Clo, VUndefined, nil, 0, Res);
+  ReleaseScriptCode(T);
 end;
 
 function AsyncIter_Self(Args: PValue; Argc: Integer; var Res: TValue): Boolean;

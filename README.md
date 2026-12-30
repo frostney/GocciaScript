@@ -15,8 +15,10 @@ project's static module graph, a script reaches no filesystem, network or
 process unless the host grants it
 ([permissions](docs/permissions.md), [capability audit events](docs/capability-audit.md)),
 and a run can be made deterministic, with a fixed clock and seeded randomness.
-Today the host is a FreePascal application; see
-[Embedding the Engine](docs/embedding.md).
+The host is a FreePascal application
+([Embedding the Engine](docs/embedding.md)), or a program in C or a language that
+calls C, through
+[the shared library](docs/installation.md#the-shared-library).
 
 [![test262 tests passing on main, live from the compatibility dashboard](https://img.shields.io/endpoint?url=https%3A%2F%2Fwww.gocciascript.dev%2Fapi%2Ftest262%2Fbadge)](https://www.gocciascript.dev/compatibility)
 [![CI](https://github.com/frostney/GocciaScript/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/frostney/GocciaScript/actions/workflows/ci.yml)
@@ -49,7 +51,7 @@ Today the host is a FreePascal application; see
   V8 or other runtime to install beside the binary (HTTPS on Linux uses the
   system's OpenSSL). Prebuilt for
   macOS and Linux (x64 and arm64) and Windows (x64 and x86), and embeddable
-  in FreePascal applications.
+  in FreePascal applications and, as a shared library, in other languages.
 - **Modern JavaScript and TypeScript.** ES modules, classes with private
   fields, async/await, Temporal, Intl, TC39 type annotations run directly, and
   a Vitest-compatible test runner. GocciaScript also tracks TC39 proposals,

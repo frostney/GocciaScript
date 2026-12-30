@@ -76,7 +76,7 @@ describe.skipIf(!WASM_MODULES_AVAILABLE)(
       ).split(" ");
       expect([program, script]).toEqual(["GocciaRunner", control.script]);
       for (const option of options) {
-        expect(control.flag.split(", ")).toContain(option.split("=")[0]);
+        expect(control.flags).toContain(option.split("=")[0]);
       }
       const { XMLHttpRequest } = stubXhr({
         "https://icanhazdadjoke.com/": { status: 200 },

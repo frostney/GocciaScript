@@ -5,8 +5,8 @@ import { HStack } from "@astryxdesign/core/HStack";
 import { Section } from "@astryxdesign/core/Section";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
+import { InlineText } from "@/components/inline-text";
 import {
-  OptionText,
   PageSection,
   Prose,
   SectionHeading,
@@ -58,9 +58,7 @@ export function Sandbox({ engine }: { engine: SandboxEngine | null }) {
           <SectionHeading id="virtual-filesystem">
             {LIMITS_TITLE}
           </SectionHeading>
-          <Prose>
-            {LIMITS_TEXT} {LIMITS_ALWAYS}
-          </Prose>
+          <Prose>{`${LIMITS_TEXT} ${LIMITS_ALWAYS}`}</Prose>
         </LimitControls>
       </Section>
 
@@ -88,7 +86,7 @@ export function Sandbox({ engine }: { engine: SandboxEngine | null }) {
                 {value}
               </Text>
               <Text color="secondary" display="block">
-                {text}
+                <InlineText>{text}</InlineText>
               </Text>
             </VStack>
           ))}
@@ -102,9 +100,7 @@ export function Sandbox({ engine }: { engine: SandboxEngine | null }) {
             {ADD.map(({ title, text, link }) => (
               <VStack key={title} gap={2} hAlign="start">
                 <Heading level={3}>{title}</Heading>
-                <Prose>
-                  <OptionText>{text}</OptionText>
-                </Prose>
+                <Prose>{text}</Prose>
                 <TextLink href={link.href}>{link.label}</TextLink>
               </VStack>
             ))}

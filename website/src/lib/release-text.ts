@@ -24,15 +24,12 @@ export const newsText = (release: ReleaseInfo | null) =>
 
 export const statusText = (release: ReleaseInfo | null) =>
   isPreStable(release)
-    ? "It is pre-1.0: options and the host API can change between releases, so pin a version."
+    ? "GocciaScript is pre-1.0, so options and the host API can still change between releases. It's best to pin a version."
     : null;
 
-export const releaseNotesLink = (release: ReleaseInfo | null) => ({
-  href: release?.htmlUrl ?? `${GITHUB_RELEASES_URL}/latest`,
-  label: "Release notes",
-});
+export const notesText = (release: ReleaseInfo | null) =>
+  `The [release notes](${release?.htmlUrl ?? `${GITHUB_RELEASES_URL}/latest`}) have the details.`;
 
-export const ALL_WAYS = {
-  href: "/installation",
-  label: "All ways to install",
-} as const;
+/** What Home says after it. */
+export const OTHER_INSTALLS =
+  "There are [other ways to install it](/installation) too.";

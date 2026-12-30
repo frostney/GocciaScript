@@ -38,7 +38,8 @@ export function PanelOutput({
     <VStack padding={4} aria-live={isLive ? "polite" : undefined}>
       {lines.map(({ text, tone }, index) => (
         <Text key={index} type="code" display="block" color={tone ?? "primary"}>
-          {text}
+          {/* An empty line has a height only with something in it. */}
+          {text || "\n"}
         </Text>
       ))}
     </VStack>
