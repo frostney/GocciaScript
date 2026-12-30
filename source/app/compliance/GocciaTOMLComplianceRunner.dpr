@@ -411,14 +411,16 @@ begin
   end;
 end;
 
-procedure RunWorker;
+{ answers the worker's exit code }
+function RunWorker: Integer;
 var
   CasePath, SourceText: string;
   Parser: TGocciaTOMLParser;
   Root: TGocciaTOMLNode;
 begin
+  Result := 0;
   if not ReadOptionValue('case', CasePath) then
-    Halt(2);
+    Exit(2);
   Parser := TGocciaTOMLParser.Create;
   try
     try
@@ -433,19 +435,20 @@ begin
       on E: EConvertError do
       begin
         WriteLn(E.Message);
-        Halt(1);
+        Exit(1);
       end;
       on E: EGocciaTOMLParseError do
       begin
         WriteLn(E.Message);
-        Halt(1);
+        Exit(1);
       end;
       { fault-guard: a case's worker process, whose status 2 the coordinator records as an infrastructure result
         naming the exception's class }
       on E: Exception do
       begin
-        WriteLn(E.ClassName, ': ', E.Message);
-        Halt(2);
+        if not IsStandardStreamFailure(E) then
+          WriteLn(E.ClassName, ': ', E.Message);
+        Exit(2);
       end;
     end;
   finally
@@ -535,11 +538,11 @@ begin
 end;
 
 begin
-  if HasCommandLineFlag('worker') then
-    RunWorker
-  else
-  begin
-    try
+  try
+    if HasCommandLineFlag('worker') then
+      ExitCode := RunWorker
+    else
+    begin
       {$IFDEF GOCCIA_FAULT_INJECTION}
       InjectFaultAt('startup');
       {$ENDIF}
@@ -547,15 +550,14 @@ begin
         PrintUsage
       else
         ExitCode := RunCoordinator;
-    except
-      on E: Exception do
-      begin
-        { each case runs in a worker process of its own; a fault in the coordinator itself ends the run (ADR 0201) }
-        if IsEngineFault(E) then
-          AbortOnEngineFault('GocciaTOMLComplianceRunner', E);
-        WriteErrorLine(E);
-        ExitCode := 2;
-      end;
+    end;
+  except
+    on E: Exception do
+    begin
+      { each case runs in a worker process of its own; a fault in the coordinator itself ends the run (ADR 0201) }
+      if IsEngineFault(E) then
+        AbortOnEngineFault('GocciaTOMLComplianceRunner', E);
+      ExitCode := ReportEndingError(E, 2);
     end;
   end;
   { a standard stream that could not be written fails the run (Goccia.ConsoleStreams) }

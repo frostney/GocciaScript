@@ -648,15 +648,16 @@ begin
   Result := Buffer.ToString;
 end;
 
-{ prints the events on one line, then the documents as plain JSON }
-procedure RunWorker;
+{ prints the events on one line, then the documents as plain JSON; answers the worker's exit code }
+function RunWorker: Integer;
 var
   Directory, Events, SourceText: string;
   Parser: TGocciaYAMLParser;
   Documents: TGocciaDataTree;
 begin
+  Result := WORKER_EXIT_PARSED;
   if not ReadOptionValue('case', Directory) then
-    Halt(WORKER_EXIT_USAGE);
+    Exit(WORKER_EXIT_USAGE);
   try
     SourceText := ReadUTF8FileText(CaseFile(Directory, CASE_INPUT_FILE));
     Events := EventsJSON(SourceText);
@@ -664,14 +665,15 @@ begin
     on E: EGocciaYAMLParseError do
     begin
       WriteLn(E.Message);
-      Halt(WORKER_EXIT_REJECTED);
+      Exit(WORKER_EXIT_REJECTED);
     end;
     { fault-guard: a case's worker process, whose status WORKER_EXIT_UNEXPECTED_EXCEPTION the coordinator records as
       an infrastructure result naming the exception's class }
     on E: Exception do
     begin
-      WriteLn(E.ClassName, ': ', E.Message);
-      Halt(WORKER_EXIT_UNEXPECTED_EXCEPTION);
+      if not IsStandardStreamFailure(E) then
+        WriteLn(E.ClassName, ': ', E.Message);
+      Exit(WORKER_EXIT_UNEXPECTED_EXCEPTION);
     end;
   end;
 
@@ -689,31 +691,32 @@ begin
       on E: EYAMLNoJSONForm do
       begin
         WriteLn(E.Message);
-        Halt(WORKER_EXIT_NO_JSON_FORM);
+        Exit(WORKER_EXIT_NO_JSON_FORM);
       end;
       on E: EGocciaYAMLDuplicateKeyError do
       begin
         WriteLn(Events);
         WriteLn(E.Message);
-        Halt(WORKER_EXIT_DUPLICATE_KEY);
+        Exit(WORKER_EXIT_DUPLICATE_KEY);
       end;
       { the errors YAML.parse reports for text it cannot read }
       on E: EGocciaYAMLParseError do
       begin
         WriteLn(E.Message);
-        Halt(WORKER_EXIT_VALUES_REJECTED);
+        Exit(WORKER_EXIT_VALUES_REJECTED);
       end;
       on E: EGocciaDataDepthError do
       begin
         WriteLn(E.Message);
-        Halt(WORKER_EXIT_VALUES_REJECTED);
+        Exit(WORKER_EXIT_VALUES_REJECTED);
       end;
       { fault-guard: a case's worker process, whose status WORKER_EXIT_UNEXPECTED_EXCEPTION the coordinator
         records as an infrastructure result naming the exception's class }
       on E: Exception do
       begin
-        WriteLn(E.ClassName, ': ', E.Message);
-        Halt(WORKER_EXIT_UNEXPECTED_EXCEPTION);
+        if not IsStandardStreamFailure(E) then
+          WriteLn(E.ClassName, ': ', E.Message);
+        Exit(WORKER_EXIT_UNEXPECTED_EXCEPTION);
       end;
     end;
   finally
@@ -812,11 +815,11 @@ begin
 end;
 
 begin
-  if HasCommandLineFlag('worker') then
-    RunWorker
-  else
-  begin
-    try
+  try
+    if HasCommandLineFlag('worker') then
+      ExitCode := RunWorker
+    else
+    begin
       {$IFDEF GOCCIA_FAULT_INJECTION}
       InjectFaultAt('startup');
       {$ENDIF}
@@ -824,15 +827,14 @@ begin
         PrintUsage(Output)
       else
         ExitCode := RunCoordinator;
-    except
-      on E: Exception do
-      begin
-        { each case runs in a worker process of its own; a fault in the coordinator itself ends the run (ADR 0201) }
-        if IsEngineFault(E) then
-          AbortOnEngineFault('GocciaYAMLComplianceRunner', E);
-        WriteErrorLine(E);
-        ExitCode := 2;
-      end;
+    end;
+  except
+    on E: Exception do
+    begin
+      { each case runs in a worker process of its own; a fault in the coordinator itself ends the run (ADR 0201) }
+      if IsEngineFault(E) then
+        AbortOnEngineFault('GocciaYAMLComplianceRunner', E);
+      ExitCode := ReportEndingError(E, 2);
     end;
   end;
   { a standard stream that could not be written fails the run (Goccia.ConsoleStreams) }

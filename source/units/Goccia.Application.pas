@@ -13,8 +13,9 @@ type
   TGocciaApplication = class
   private
     FName: string;
-    { HandleError, and its line on standard error when it could not write }
-    procedure ReportError(const AException: Exception);
+    { HandleError, and its line on standard error when it could not write;
+      answers the exit code (ReportEndingError) }
+    function ReportError(const AException: Exception): Integer;
   protected
     procedure Execute; virtual; abstract;
     procedure HandleError(const AException: Exception); virtual;
@@ -62,8 +63,13 @@ begin
     WriteLn('Error: ', AException.Message);
 end;
 
-procedure TGocciaApplication.ReportError(const AException: Exception);
+function TGocciaApplication.ReportError(const AException: Exception): Integer;
 begin
+  Result := 1;
+  { a failed write of a standard stream ended the work: Run tells its own
+    cause (StandardStreamsExitCode) }
+  if IsStandardStreamFailure(AException) then
+    Exit(0);
   try
     HandleError(AException);
     Flush(Output);
@@ -71,7 +77,7 @@ begin
     { the stream it went to takes no more output: Run ends with that failure
       too (StandardStreamsExitCode) }
     on EInOutError do
-      WriteConsoleLine(True, UnicodeString('Error: ' + AException.Message));
+      Result := ReportEndingError(AException, Result);
   end;
 end;
 
@@ -95,8 +101,7 @@ begin
     { An unusable invocation: the command did no work (CLI conventions). }
     on E: TCLIUsageError do
     begin
-      WriteErrorLine(E);
-      Result := EXIT_CODE_USAGE;
+      Result := ReportEndingError(E, EXIT_CODE_USAGE);
     end;
     on E: Exception do
     begin
@@ -104,11 +109,7 @@ begin
         main thread, outside any file (ADR 0201) }
       if IsEngineFault(E) then
         AbortOnEngineFault(FName, E);
-      { a failed write of a standard stream ended the work: reported below, by
-        its own cause }
-      if not IsStandardStreamFailure(E) then
-        ReportError(E);
-      Result := 1;
+      Result := ReportError(E);
     end;
   end;
   { the script's or the tests' own failure is in the program's ExitCode }

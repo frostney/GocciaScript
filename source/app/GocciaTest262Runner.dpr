@@ -2387,22 +2387,15 @@ begin
           a failure of the run itself, such as a report it could not write,
           and exits 1. }
         on E: TCLIUsageError do
-        begin
-          WriteErrorLine(E);
-          ExitCode := EXIT_CODE_USAGE;
-        end;
+          ExitCode := ReportEndingError(E, EXIT_CODE_USAGE);
         on E: TParseError do
-        begin
-          WriteErrorLine(E);
-          ExitCode := 1;
-        end;
+          ExitCode := ReportEndingError(E, 1);
         on E: Exception do
         begin
           { a fault outside every case's run (a case's own is graded as its crash outcome): ADR 0201 }
           if IsEngineFault(E) then
             AbortOnEngineFault('GocciaTest262Runner', E);
-          WriteErrorLine(E);
-          ExitCode := 1;
+          ExitCode := ReportEndingError(E, 1);
         end;
       end;
     finally

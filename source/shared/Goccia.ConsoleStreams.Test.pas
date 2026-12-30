@@ -124,19 +124,20 @@ end;
 
 type
   { Points the standard streams of its thread at FOutput and FError, writes FConsoleLines console lines and FLines of
-    its own to each with I/O checks on, and answers what a program that ends with 0 ends with }
-  TStreamWriterThread = class(TThread)
+    its own to each with I/O checks on, and with FIsLast then answers what a program that ends with 0 ends with }
+  TGocciaStreamWriterThread = class(TThread)
   private
     FOutput, FError: THandle;
     FConsoleLines, FLines: Integer;
-    FReachedTheEnd: Boolean;
+    FIsLast: Boolean;
+    FErrorMessage: string;
     FStreamFailure: Boolean;
     FExitCode: Integer;
   protected
     procedure Execute; override;
   end;
 
-procedure TStreamWriterThread.Execute;
+procedure TGocciaStreamWriterThread.Execute;
 var
   I: Integer;
 begin
@@ -156,33 +157,29 @@ begin
       WriteLn(ErrOutput, StringOfChar('x', LONG_LINE_PADDING));
       Flush(ErrOutput);
     end;
-    FReachedTheEnd := True;
   except
     on E: Exception do
+    begin
+      FErrorMessage := E.Message;
       FStreamFailure := IsStandardStreamFailure(E);
+    end;
   end;
-  FExitCode := StandardStreamsExitCode(0);
+  if FIsLast then
+    FExitCode := StandardStreamsExitCode(0);
 end;
 
-procedure RunStreamWriter(const AOutput, AError: THandle; const AConsoleLines, ALines: Integer;
-  out AReachedTheEnd, AStreamFailure: Boolean; out AExitCode: Integer);
-var
-  Thread: TStreamWriterThread;
+{ the thread, ended }
+function RunStreamWriter(const AOutput, AError: THandle; const AConsoleLines, ALines: Integer;
+  const AIsLast: Boolean): TGocciaStreamWriterThread;
 begin
-  Thread := TStreamWriterThread.Create(True);
-  try
-    Thread.FOutput := AOutput;
-    Thread.FError := AError;
-    Thread.FConsoleLines := AConsoleLines;
-    Thread.FLines := ALines;
-    Thread.Start;
-    Thread.WaitFor;
-    AReachedTheEnd := Thread.FReachedTheEnd;
-    AStreamFailure := Thread.FStreamFailure;
-    AExitCode := Thread.FExitCode;
-  finally
-    Thread.Free;
-  end;
+  Result := TGocciaStreamWriterThread.Create(True);
+  Result.FOutput := AOutput;
+  Result.FError := AError;
+  Result.FConsoleLines := AConsoleLines;
+  Result.FLines := ALines;
+  Result.FIsLast := AIsLast;
+  Result.Start;
+  Result.WaitFor;
 end;
 
 { the writing end of a pipe whose reading end is closed }
@@ -208,8 +205,7 @@ end;
 procedure TConsoleStreamsTests.TestAReaderThatHasGoneIsNoError;
 var
   Pipe: THandle;
-  ReachedTheEnd, StreamFailure: Boolean;
-  Code: Integer;
+  Writer: TGocciaStreamWriterThread;
   {$IFDEF UNIX}
   Before: SignalHandler;
   {$ENDIF}
@@ -219,27 +215,39 @@ begin
   Before := FpSignal(SIGPIPE, SignalHandler(SIG_IGN));
   {$ENDIF}
   try
-    RunStreamWriter(Pipe, Pipe, 1, 2, ReachedTheEnd, StreamFailure, Code);
+    Writer := RunStreamWriter(Pipe, Pipe, 1, 2, True);
   finally
     {$IFDEF UNIX}
     FpSignal(SIGPIPE, Before);
     {$ENDIF}
     FileClose(Pipe);
   end;
-  Expect<Boolean>(ReachedTheEnd).ToBe(True);
-  Expect<Integer>(Code).ToBe(0);
+  try
+    Expect<string>(Writer.FErrorMessage).ToBe('');
+    Expect<Integer>(Writer.FExitCode).ToBe(0);
+  finally
+    Writer.Free;
+  end;
 end;
 
 { A handle open for reading stands for the disk that is full: the system refuses every write to it. A console line
-  that is lost is no failure of the program, and the program's own write is. The last test here: the failure stays for
-  the rest of the process. }
+  that is lost is no failure of the program. A write of the program's own is, on whichever thread: the thread that ends
+  the program tells it, once. }
 procedure TConsoleStreamsTests.TestAFailedWriteIsReportedAtTheEnd;
 var
   EmptyPath, ErrorsPath: string;
   ReadOnly, Written: THandle;
-  ReachedTheEnd, StreamFailure: Boolean;
-  Code: Integer;
+  Writer: TGocciaStreamWriterThread;
+  Raised, Other: Exception;
   Report: TStringList;
+
+  function ExitCodeOf(const AOutput: THandle; const AConsoleLines: Integer): Integer;
+  begin
+    Writer := RunStreamWriter(AOutput, Written, AConsoleLines, 0, True);
+    Result := Writer.FExitCode;
+    Writer.Free;
+  end;
+
 begin
   Report := TStringList.Create;
   EmptyPath := UniqueTempFileName('goccia-console-streams-');
@@ -249,21 +257,31 @@ begin
   Written := FileCreate(ErrorsPath);
   try
     try
-      RunStreamWriter(ReadOnly, ReadOnly, 1, 0, ReachedTheEnd, StreamFailure, Code);
-      Expect<Boolean>(ReachedTheEnd).ToBe(True);
-      Expect<Integer>(Code).ToBe(0);
-      RunStreamWriter(ReadOnly, Written, 0, 1, ReachedTheEnd, StreamFailure, Code);
-      Expect<Boolean>(ReachedTheEnd).ToBe(False);
-      Expect<Boolean>(StreamFailure).ToBe(True);
-      Expect<Integer>(Code).ToBe(1);
+      Expect<Integer>(ExitCodeOf(ReadOnly, 1)).ToBe(0);
+      Writer := RunStreamWriter(ReadOnly, Written, 0, 1, False);
+      { as a program raises a thread's error again on its main thread }
+      Raised := EInOutError.Create(Writer.FErrorMessage);
+      Other := EInOutError.Create('File not open');
+      try
+        Expect<Boolean>(Writer.FStreamFailure).ToBe(True);
+        Expect<Boolean>(IsStandardStreamFailure(Raised)).ToBe(True);
+        Expect<Boolean>(IsStandardStreamFailure(Other)).ToBe(False);
+      finally
+        Other.Free;
+        Raised.Free;
+        Writer.Free;
+      end;
+      Expect<Integer>(ExitCodeOf(Written, 0)).ToBe(1);
+      Expect<Integer>(ExitCodeOf(Written, 0)).ToBe(0);
     finally
       FileClose(Written);
       FileClose(ReadOnly);
     end;
     Report.LoadFromFile(ErrorsPath);
-    Expect<Integer>(Report.Count).ToBe(1);
-    Expect<Boolean>(Pos('Error: cannot write to standard output: ', Report[0]) = 1).ToBe(True);
-    Expect<Boolean>(Pos('Disk Full', Report[0]) = 0).ToBe(True);
+    { the console line for standard error, and the report }
+    Expect<Integer>(Report.Count).ToBe(2);
+    Expect<Boolean>(Pos('Error: cannot write to standard output: ', Report[1]) = 1).ToBe(True);
+    Expect<Boolean>(Pos('Disk Full', Report[1]) = 0).ToBe(True);
   finally
     Report.Free;
     DeleteFile(ErrorsPath);

@@ -68,6 +68,7 @@ uses
   Classes,
   SysUtils,
 
+  Goccia.ConsoleStreams,
   Goccia.FileUtils,
   Goccia.ProcessEncoding,
   Goccia.TextEncoding,
@@ -1280,9 +1281,17 @@ begin
   GConsole := TFuzzConsole.Create;
   GResolver := TFuzzDeniedResolver.Create;
   try
-    RunHarness;
+    try
+      RunHarness;
+    except
+      on E: EInOutError do
+        if not IsStandardStreamFailure(E) then
+          raise;
+    end;
   finally
     GResolver.Free;
     GConsole.Free;
   end;
+  { a standard stream that could not be written fails the run (Goccia.ConsoleStreams) }
+  ExitCode := StandardStreamsExitCode(ExitCode);
 end.

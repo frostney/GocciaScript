@@ -593,10 +593,7 @@ begin
       ExitCode := RunBare(Options);
   except
     on E: TCLIUsageError do
-    begin
-      WriteErrorLine(E);
-      ExitCode := EXIT_CODE_USAGE;
-    end;
+      ExitCode := ReportEndingError(E, EXIT_CODE_USAGE);
     on E: Exception do
     begin
       { the bare loader runs its file on the main thread: a fault in it, or outside it, lands here (ADR 0201) }
@@ -605,8 +602,7 @@ begin
           AbortOnEngineFault(Options.FileName, E)
         else
           AbortOnEngineFault(BARE_PROGRAM_NAME, E);
-      WriteErrorLine(E);
-      ExitCode := 1;
+      ExitCode := ReportEndingError(E, 1);
     end;
   end;
   { a standard stream that could not be written fails the run (Goccia.ConsoleStreams) }

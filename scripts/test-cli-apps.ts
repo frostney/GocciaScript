@@ -30142,13 +30142,14 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
 
 // SIGPIPE is ignored, as GitHub's runners leave it to a command: the write to the closed pipe then fails instead of
 // ending the program (#4018). On Windows a write to a closed pipe always fails.
-await section("Runner, TestRunner, BenchmarkRunner, Bundler and Bare: a reader that has gone is no error, and a full disk is one...", async () => {
+await section("Runner, TestRunner, BenchmarkRunner, Bundler, Bare and REPL: a reader that has gone is no error, and a full disk is one...", async () => {
   const tmp = makeTmp();
   try {
     // it is still running when its reader has gone, and prints more than a text file's 256-byte buffer holds
     const wait = "const start = Date.now();\nwhile (Date.now() - start < 700) {}\n";
     writeFileSync(join(tmp, "wait.js"), wait);
     writeFileSync(join(tmp, "two.js"), 'import "./wait.js";\nconsole.log("one");\nconsole.log("two");\n"x".repeat(2000);\n');
+    writeFileSync(join(tmp, "short.js"), "1 + 1;\n");
     // Bare has no console
     writeFileSync(join(tmp, "value.js"), 'Array.from({ length: 300_000 }, (_, i) => i).length;\n"x".repeat(2000);\n');
     writeFileSync(join(tmp, "throws.js"), 'import "./wait.js";\nthrow new Error("x".repeat(2000));\n');
@@ -30157,7 +30158,7 @@ await section("Runner, TestRunner, BenchmarkRunner, Bundler and Bare: a reader t
     writeFileSync(join(tmp, "one.bench.js"), 'import "./wait.js";\nimport { bench, group } from "goccia:microbench";\ngroup("g", () => { bench("b", () => 1 + 1); });\n');
     mkdirSync(join(tmp, "many"));
     for (const name of ["a", "b", "c"]) writeFileSync(join(tmp, "many", `${name}.js`), `${wait}console.log("line");\n`);
-    const [runner, bare, testRunner, benchRunner, bundler] = [RUNNER, BARE, TESTRUNNER, BENCHRUNNER, BUNDLER].map(path => resolve(path));
+    const [runner, bare, testRunner, benchRunner, bundler, repl] = [RUNNER, BARE, TESTRUNNER, BENCHRUNNER, BUNDLER, REPL].map(path => resolve(path));
     const bundled = `--output=${join(tmp, "two.gbc")}`;
     const flags = ["--compat-while-loops"];
     const cases: readonly (readonly [label: string, command: readonly string[], exitCode: number])[] = [
@@ -30165,23 +30166,28 @@ await section("Runner, TestRunner, BenchmarkRunner, Bundler and Bare: a reader t
       ["Runner, a script that throws", [runner, "throws.js", ...flags], 1],
       ["Runner --output=json", [runner, "two.js", "--output=json", ...flags], 0],
       ["Runner with two workers", [runner, "many", "--jobs=2", ...flags], 0],
-      ["Runner, a usage error", [runner, "--no-such-option"], 1],
+      ["Runner, an unknown option", [runner, "--no-such-option"], 1],
+      ["Runner, a usage error", [runner, "--print=false"], 2],
       ["TestRunner", [testRunner, "pass.test.js", ...flags], 0],
       ["TestRunner, a test that fails", [testRunner, "fail.test.js", ...flags], 1],
       ["TestRunner --output=json", [testRunner, "pass.test.js", "--output=json", ...flags], 0],
       ["BenchmarkRunner", [benchRunner, "one.bench.js", ...flags], 0],
       ["Bundler", [bundler, "two.js", bundled, ...flags], 0],
       ["Bare", [bare, "value.js", "--print"], 0],
+      ["Bare, a usage error", [bare, "--print=false"], 2],
+      ["REPL", [repl], 0],
     ];
     const env = { ...process.env, GOCCIA_BENCH_CALIBRATION_MS: "10", GOCCIA_BENCH_ROUNDS: "3" };
     const crashed = /unhandled exception|EInOutError|Disk Full/i;
+    // a result longer than a text file's buffer, and one after it
+    const replInput = '"x".repeat(2000)\n1 + 1\n';
 
     /** Runs `command` with the reader of `stream` gone and answers its exit code and what the other stream held, nothing for both. */
     const withoutReader = async (command: readonly string[], stream: "stdout" | "stderr" | "both") => {
       const other = join(tmp, "other");
       writeFileSync(other, "");
       if (process.platform === "win32") {
-        const child = Bun.spawn([...command], { cwd: tmp, env, stdout: stream === "stderr" ? Bun.file(other) : "pipe", stderr: stream === "stdout" ? Bun.file(other) : "pipe" });
+        const child = Bun.spawn([...command], { cwd: tmp, env, stdin: new TextEncoder().encode(replInput), stdout: stream === "stderr" ? Bun.file(other) : "pipe", stderr: stream === "stdout" ? Bun.file(other) : "pipe" });
         for (const output of [child.stdout, child.stderr])
           if (output instanceof ReadableStream) await output.cancel();
         await child.exited;
@@ -30193,38 +30199,43 @@ await section("Runner, TestRunner, BenchmarkRunner, Bundler and Bare: a reader t
       // the reader (`:`) reads nothing and ends at once; the program starts later
       const redirect = { stdout: '2>"$OTHER"', stderr: '2>&1 >"$OTHER"', both: "2>&1" }[stream];
       spawnSync(["sh", "-c", `trap '' PIPE; { sleep 0.1; "$@" ${redirect}; echo "$?" >"$STATUS"; } | :`, "sh", ...command],
-        { cwd: tmp, env: { ...env, OTHER: other, STATUS: status } });
+        { cwd: tmp, env: { ...env, OTHER: other, STATUS: status }, stdin: new TextEncoder().encode(replInput) });
       return { exitCode: Number(readFileSync(status, "utf8")), text: readFileSync(other, "utf8") };
     };
 
     for (const [label, command, exitCode] of cases)
       for (const stream of ["stdout", "stderr", "both"] as const) {
         const gone = await withoutReader(command, stream);
-        if (gone.exitCode !== exitCode || crashed.test(gone.text))
+        if (gone.exitCode !== exitCode || crashed.test(gone.text) || gone.text.includes("cannot write to"))
           throw new Error(`${label} with the reader of ${stream} gone: expected exit ${exitCode} and no word of it, got exit ${gone.exitCode}:\n${gone.text}`);
       }
 
-    // SIGPIPE at its default still ends the program, as it ends others
+    // SIGPIPE at its default still ends the program, as it ends others; a shell that got it ignored can't reset it
     if (process.platform !== "win32") {
       const status = join(tmp, "status");
-      spawnSync(["bash", "-c", 'trap - PIPE; "$@" | :; echo "${PIPESTATUS[0]}" >"$STATUS"', "bash", runner, "two.js", "--print", ...flags],
-        { cwd: tmp, env: { ...env, STATUS: status } });
-      const code = Number(readFileSync(status, "utf8"));
-      if (code !== 141 && code !== 0)
-        throw new Error(`Runner with SIGPIPE at its default and no reader should end with 141 (0 where it is inherited as ignored), got ${code}`);
+      const expected = spawnSync(["bash", "-c", "trap - PIPE; bash -c 'kill -PIPE $$'; echo $?"], { cwd: tmp, env }).stdout.toString().trim();
+      for (const [command, redirect] of [[[runner, "two.js", "--print", ...flags], ""], [[bare, "--print=false"], "2>&1"]] as const) {
+        spawnSync(["bash", "-c", `trap - PIPE; { sleep 0.1; exec "$@" ${redirect}; } | :; echo "\${PIPESTATUS[0]}" >"$STATUS"`, "bash", ...command],
+          { cwd: tmp, env: { ...env, STATUS: status } });
+        const code = readFileSync(status, "utf8").trim();
+        if (code !== (expected === "141" ? "141" : command[0] === bare ? "2" : "0"))
+          throw new Error(`${command.join(" ")} with SIGPIPE at its default and no reader: a program that raises it ends with ${expected}, this one with ${code}`);
+      }
     }
 
     // every write to /dev/full fails with ENOSPC; a few bytes, such as a version's, are written only as the program ends
     if (process.platform === "linux") {
       const runFull = (command: readonly string[], stream: "stdout" | "stderr" | "both") => {
         const redirect = { stdout: ">/dev/full", stderr: "2>/dev/full", both: ">/dev/full 2>&1" }[stream];
-        const { exitCode, stdout, stderr } = spawnSync(["sh", "-c", `"$@" ${redirect}`, "sh", ...command], { cwd: tmp, env });
+        const { exitCode, stdout, stderr } = spawnSync(["sh", "-c", `"$@" ${redirect}`, "sh", ...command], { cwd: tmp, env, stdin: new TextEncoder().encode(replInput) });
         return { exitCode, text: stdout.toString() + stderr.toString() };
       };
       const message = "Error: cannot write to standard output: No space left on device";
       const helps = ([["Runner", runner], ["Bare", bare], ["Test262Runner", resolve(TEST262RUNNER)]] as const).map(([label, program]) => [`${label} --help`, [program, "--help"]] as const);
-      for (const [label, command] of [...cases, ...helps, ["Runner --version", [runner, "--version"]] as const]) {
-        if (label === "Runner, a usage error") continue;
+      const short = ["Bare, a short result", [bare, "short.js", "--print"]] as const;
+      const harness = ["FuzzHarness", [resolve(FUZZHARNESS), "--grammar", "--print-program", "-"]] as const;
+      for (const [label, command] of [...cases, ...helps, short, harness]) {
+        if (label.includes("usage error")) continue;
         const full = runFull(command, "stdout");
         if (full.exitCode !== 1 || !full.text.includes(message) || crashed.test(full.text))
           throw new Error(`${label} with standard output on a full device: expected exit 1 and ${JSON.stringify(message)}, got exit ${full.exitCode}:\n${full.text}`);
@@ -30236,9 +30247,11 @@ await section("Runner, TestRunner, BenchmarkRunner, Bundler and Bare: a reader t
       const thrown = runFull([runner, "no-such-file.js"], "stdout");
       if (thrown.exitCode !== 1 || !thrown.text.includes("no-such-file.js"))
         throw new Error(`Runner on a full device should still name the file it cannot find, got exit ${thrown.exitCode}:\n${thrown.text}`);
-      const usage = runFull([runner, "--no-such-option"], "stderr");
-      if (usage.exitCode !== 1 || crashed.test(usage.text))
-        throw new Error(`Runner with standard error on a full device should exit 1, got exit ${usage.exitCode}:\n${usage.text}`);
+      for (const program of [runner, bare]) {
+        const usage = runFull([program, "--print=false"], "stderr");
+        if (usage.exitCode !== 2 || crashed.test(usage.text))
+          throw new Error(`${program} --print=false with standard error on a full device should exit 2, got exit ${usage.exitCode}:\n${usage.text}`);
+      }
     }
   } finally {
     clean(tmp);

@@ -27,6 +27,7 @@ uses
   Goccia.CLI.Permissions,
   Goccia.CLI.Stdin,
   Goccia.CLI.Trust,
+  Goccia.ConsoleStreams,
   Goccia.DiagnosticPaths,
   Goccia.FileExtensions,
   Goccia.Modules.Configuration,
@@ -72,6 +73,8 @@ type
 
 procedure TGocciaREPLThread.Execute;
 begin
+  { its standard streams' writes take the process's lock, so no other thread's overlap them (Goccia.ConsoleStreams) }
+  SerializeStandardStreams;
   try
     try
       FApp.RunSession;
