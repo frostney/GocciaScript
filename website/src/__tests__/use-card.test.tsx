@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { playsOnHover, UseCard } from "@/components/use-card";
 import { USES } from "@/lib/home";
+import { linksIn } from "@/lib/inline-text";
 
 const page = parseHTML("<!doctype html><html><body></body></html>");
 const GLOBALS = {
@@ -94,7 +95,7 @@ test("a card at rest has its picture and a button, and loads no video", () => {
     expect(markup).toContain(`src="/home/${use.id}.webp"`);
     expect(markup).toContain(`aria-label="Play the clip: `);
     expect(markup).not.toMatch(/<video|\.mp4/);
-    for (const { href } of use.links ?? [])
+    for (const href of linksIn(use.text))
       expect(markup).toContain(`href="${href}"`);
   }
 });

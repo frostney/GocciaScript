@@ -50,6 +50,11 @@ type
     property Path: string read FPath;
   end;
 
+{ The loader's reason for not loading ALoadPath, in brackets for the end of a
+  message; '' when it gives none. It can name host files, so it is left out
+  when diagnostics hide paths. }
+function ShownLoadError(const ALoadPath: string): string;
+
 implementation
 
 uses
@@ -69,6 +74,14 @@ begin
     Result := APath;
 end;
 
+function ShownLoadError(const ALoadPath: string): string;
+begin
+  Result := LoadLibraryError;
+  if StackPathRoot <> '' then Result := '';
+  Result := StringReplace(Result, ALoadPath + ': ', '', [rfReplaceAll]);
+  if Result <> '' then Result := ' (' + Result + ')';
+end;
+
 constructor TGocciaFFILibraryGuard.Create(const APath: string);
 begin
   Create(APath, APath);
@@ -81,7 +94,8 @@ begin
   FOwnerAttached := True;
   FHandle := LoadLibrary(ALoadPath);
   if FHandle = NilHandle then
-    raise Exception.Create('Failed to load library: ' + ShownLibraryPath(APath));
+    raise Exception.Create('Failed to load library: ' +
+      ShownLibraryPath(APath) + ShownLoadError(ALoadPath));
 end;
 
 destructor TGocciaFFILibraryGuard.Destroy;

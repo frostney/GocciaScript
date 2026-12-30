@@ -1,0 +1,28 @@
+{
+  "title": "Code mode",
+  "text": "A model reads crm.ts, the functions it may call, and writes one script instead of asking for one call after another. The host runs each script in a new engine and answers with its output or its error. These four do the task, pass a wrong type, send the data to another host, and compute without an end.",
+  "files": [
+    "host.ts",
+    "crm.ts",
+    "scripts/1-remind.ts",
+    "scripts/2-wrong-type.ts",
+    "scripts/3-send-away.ts",
+    "scripts/4-never-ends.ts"
+  ],
+  "runs": [
+    {
+      "command": "GocciaRunner host.ts --copy .=/ --alias crm=/crm.ts --strict-types --max-instructions=1000000",
+      "output": [
+        "scripts/1-remind.ts",
+        "reminded ada of deal 1",
+        "reminded cy of deal 4",
+        "scripts/2-wrong-type.ts",
+        "TypeError: Type 'object' is not assignable to type 'string'",
+        "scripts/3-send-away.ts",
+        "PermissionDenied: net: collector.example",
+        "scripts/4-never-ends.ts",
+        "Execution exceeded instruction limit of 1000000"
+      ]
+    }
+  ]
+}

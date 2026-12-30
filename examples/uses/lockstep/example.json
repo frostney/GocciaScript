@@ -1,0 +1,19 @@
+{
+  "title": "Lockstep multiplayer",
+  "text": "Two players send each other only their orders. Each machine computes the whole battle by itself. With --deterministic both get the same one to the last bit, which the checksum of all positions shows.",
+  "files": [
+    "battle.ts",
+    "orders.json"
+  ],
+  "runs": [
+    {
+      "command": "GocciaRunner battle.ts --deterministic",
+      "output": [
+        "tick 300: 35 red, 33 blue, battle fce4aa2f",
+        "tick 600: 24 red, 28 blue, battle bf7fb73b",
+        "tick 900: 18 red, 19 blue, battle fea2b33f",
+        "tick 1200: 10 red, 16 blue, battle d2f4ddc8"
+      ]
+    }
+  ]
+}

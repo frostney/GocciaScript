@@ -1331,6 +1331,7 @@ begin
   { the compiled source is that function expression alone: running it makes the function and runs nothing else }
   if not MakeScriptClosure(T, Clo) then Exit(False);
   Result := CallValue(Clo, VUndefined, nil, 0, Res);
+  ReleaseScriptCode(T);
 end;
 
 function AsyncIter_Self(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
