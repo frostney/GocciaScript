@@ -57,7 +57,7 @@ Supported scalar types are `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`,
 
 `FFI.struct`, `FFI.union`, and `FFI.array` return compositional type descriptors. Descriptors expose `kind`, `size`, and `alignment`; array descriptors also expose `length`. Calling `descriptor.create(initializer)` returns an aggregate value backed by an `ArrayBuffer`. Structure and union fields use property access, arrays use numeric indices, and nested aggregate reads return views sharing the root buffer. Aggregate values expose `buffer`, `byteOffset`, and `size` (plus `length` for arrays) when those names do not collide with declared fields. Exact native field names take precedence. `FFI.metadata(value)` always returns the backing `buffer`, `byteOffset`, and `size`, plus `length` for arrays. Detaching that buffer invalidates the root value and all nested views.
 
-Layouts follow the current platform's native C ABI, including natural alignment, padding, register classification, indirect arguments, and hidden returns. Packed layouts, bitfields, custom alignment, non-native calling conventions, and bare C array-parameter decay are not modeled. On 32-bit Windows, `bind` calls a `stdcall` function, as those of the Windows API are, like any other, but a callback is always `cdecl`: do not give one to a function that expects a `stdcall` callback, such as `EnumWindows`. Use `FFI.array` for inline array storage, such as an array field or the ABI shape of a wrapper aggregate.
+Layouts follow the current platform's native C ABI, including natural alignment, padding, register classification, indirect arguments, and hidden returns. Packed layouts, bitfields, custom alignment, non-native calling conventions, and bare C array-parameter decay are not modeled. On 32-bit Windows, `bind` also calls `stdcall` functions, as those of the Windows API are. Use `FFI.array` for inline array storage, such as an array field or the ABI shape of a wrapper aggregate.
 
 ```javascript
 const Bytes4 = FFI.array("u8", 4);
@@ -144,6 +144,8 @@ persistent.close();
 ```
 
 Callbacks may enter JavaScript only on the runtime thread that created them. A foreign-thread invocation returns the callback ABI's zero value and raises `TypeError` after the enclosing native call returns. If JavaScript throws, native code receives the zero value; later callbacks in that native call are suppressed, and the original exception is rethrown after native code returns. No Pascal or JavaScript exception unwinds through a native callback frame. Callback `utf8string` returns are rejected because their storage lifetime cannot be guaranteed.
+
+A callback is always `cdecl`. On 32-bit Windows, do not give one to a function that expects a `stdcall` callback, such as `EnumWindows`.
 
 ## Limits
 
