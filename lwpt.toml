@@ -2,7 +2,7 @@
 
 [package]
 name = "gocciascript"
-version = "0.23.0"
+version = "0.24.0"
 units = ["source/engine", "source/units", "source/shared", "source/generated", "source/app"]
 
 # lwpt's packages, committed in .lwpt/ (docs/build-system.md).
