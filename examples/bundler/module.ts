@@ -29,8 +29,8 @@ const isPure = (node) => {
 };
 
 const toJavaScript = (file: string, text: string) => {
-  if (file.endsWith(".json")) return `export default ${text};`;
-  const transforms = file.endsWith("x") ? ["typescript", "jsx"] : ["typescript"];
+  if (file.endsWith(".json")) return `export default ${text.trim()};`; // Its values have no exports of their own.
+  const transforms = [/\.tsx?$/.test(file) && "typescript", file.endsWith("x") && "jsx"].filter(Boolean);
   return transform(text, { filePath: file, transforms, jsxRuntime: "automatic", production: true, disableESTransforms: true }).code;
 };
 
@@ -95,7 +95,10 @@ export const readModule = (file: string, text: string) => {
       const isNamed = declaration.id && declaration.type.endsWith("Declaration");
       module.exports.set("default", { local: isNamed ? declaration.id.name : "default" });
       if (isNamed) addDeclaration(declaration);
-      else add(declaration, isPure(declaration), null, ";").push("default");
+      else {
+        const value = { start: node.start + "export default".length, end: node.end };
+        add(value, isPure(declaration), null, source[node.end - 1] === ";" ? "" : ";").push("default");
+      }
     } else if (type.endsWith("Declaration")) {
       addDeclaration(node);
     } else if (type !== "EmptyStatement") {

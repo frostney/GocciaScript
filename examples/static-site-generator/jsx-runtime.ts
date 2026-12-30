@@ -1,4 +1,5 @@
-// JSX without React: an element is a piece of HTML. MDX calls jsx(), and .tsx files call createElement().
+// JSX without React: an element is a piece of HTML, and its attributes are HTML's, such as class and style="color: red".
+// MDX calls jsx(), and .tsx files call createElement().
 export class Html {
   text: string;
   constructor(text: string) {
@@ -13,7 +14,7 @@ const NO_CONTENT = ["meta", "link", "img", "br", "hr"];
 const toHtml = (value) => match (value) {
   Html: value.text;
   Array: value.map(toHtml).join("");
-  null or undefined or false: "";
+  null or undefined or true or false: "";
   default: String(value).replace(/[&<>"]/g, (character) => ENTITIES[character]);
 };
 

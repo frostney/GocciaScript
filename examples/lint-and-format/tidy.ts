@@ -1,5 +1,6 @@
 // ESLint's rules and Prettier's printer on one syntax tree.
-// Not here: "overrides" in .prettierrc, a .prettierrc in YAML, and the types that comments give in .js files.
+// Not here: the "overrides" and "plugins" of .prettierrc, a .prettierrc in YAML, code inside templates such as css`…`,
+// and the types that comments give in .js files. For ESLint, a config gets a package with npm(), as this file does.
 import fs from "fs";
 import { npm } from "./esm-sh.ts";
 import rules from "./eslint.config.js";
@@ -9,8 +10,8 @@ const { Linter } = await npm("eslint@9/universal?bundle");
 const prettier = await npm("prettier@3/standalone");
 const printer = await npm("prettier@3/plugins/estree");
 
-const style = JSON.parse(fs.readFileSync("/.prettierrc", "utf8"));
-const config = [{ files: ["**/*.{js,jsx,ts,tsx}"], languageOptions: { parser } }, ...rules];
+const style = fs.existsSync("/.prettierrc") ? JSON.parse(fs.readFileSync("/.prettierrc", "utf8")) : {};
+const config = [{ files: ["**/*.{js,jsx,ts,tsx}"], languageOptions: { parser } }, ...[rules].flat()];
 const linter = new Linter();
 
 for (const file of fs.globSync("/src/**/*.{js,jsx,ts,tsx}")) {

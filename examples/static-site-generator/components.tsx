@@ -23,7 +23,7 @@ export const Page = ({ title, children }) => (
 export const Recipe = ({ grams: { flour, ...others } }) => (
   <table>
     {Object.entries({ flour, ...others }).map(([name, weight]) => (
-      <tr><td>{name}</td><td>{Math.round(weight)} g</td><td>{Math.round((1000 * weight) / flour) / 10}%</td></tr>
+      <tr><td>{name}</td><td>{Math.round(10 * weight) / 10} g</td><td>{Math.round((1000 * weight) / flour) / 10}%</td></tr>
     ))}
   </table>
 );

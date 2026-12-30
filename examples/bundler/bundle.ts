@@ -1,11 +1,12 @@
-// A bundler: src/app.ts and everything it imports become one file, without the parts that nothing uses.
-// Not here: `import()` of your own files, and TypeScript's `namespace` and decorators.
+// A bundler: src/app.ts and everything it imports become one file, without what is certainly not used.
+// Not here: `import()` of your own files, `export *` from a package, CommonJS, CSS, and TypeScript's `namespace` and
+// decorators.
 import fs from "fs";
 import { readModule } from "./module.ts";
 
 const [ENTRY] = fs.globSync("/src/app.{ts,tsx,js,jsx}");
 if (!ENTRY) throw new Error("There is no src/app.ts, .tsx, .js or .jsx");
-const ENDINGS = ["", ".ts", ".tsx", ".js", ".jsx", ".json", "/index.ts", "/index.tsx", "/index.js"];
+const ENDINGS = ["", ".ts", ".tsx", ".js", ".jsx", ".json", "/index.ts", "/index.tsx", "/index.js", "/index.jsx"];
 
 // 1. Read the files. Each one comes after what it imports, which is the order they would run in.
 const modules = new Map();
@@ -15,7 +16,8 @@ const packages = new Map(); // The names that are used from each package, which 
 const resolve = (path: string, from: string) => {
   if (!/^(\.\.?)?(\/|$)/.test(path)) return null; // A package.
   const pathname = decodeURI(new URL(path, `file://${from}`).pathname).replace(/\/$/, "");
-  const file = [...ENDINGS.map((ending) => `${pathname}${ending}`), pathname.replace(/\.js$/, ".ts")]
+  const inTypeScript = [".ts", ".tsx"].map((ending) => pathname.replace(/\.jsx?$/, ending)); // "./a.js" for a.ts
+  const file = [...ENDINGS.map((ending) => `${pathname}${ending}`), ...inTypeScript]
     .find((one) => fs.existsSync(one) && fs.statSync(one).isFile());
   if (!file) throw new Error(`${from} imports ${path}, and there is no such file`);
   return file;
@@ -72,6 +74,9 @@ const meaningOf = (module, { name, node }) => {
   const { parent } = node;
   const isMember = found.module && found.name === "*" && parent.type === "MemberExpression" && !parent.computed;
   const member = isMember && findExported(found.module, parent.property.name);
+  if (isMember && !member) {
+    throw new Error(`${module.file} uses ${name}.${parent.property.name}, which ${found.module.file} does not export`);
+  }
   return member ? { ...member, node: parent } : { ...found, node };
 };
 
@@ -102,10 +107,18 @@ publicNames(entry).forEach((name) => keep(findExported(entry, name)));
 const keptOf = (module) => module.statements.filter((statement) => kept.has(statement));
 
 // 4. Name everything. A name stays as it is, unless it means something else in another file.
-const taken = new Set();
+const taken = new Set(
+  `await break case catch class const continue debugger default delete do else enum export extends false finally for
+  function if implements import in instanceof interface let new null package private protected public return static
+  super switch this throw true try typeof var void while with yield`.split(/\s+/),
+);
+// In its own file, a parameter may have the same name, unless the file also gets to the name in another way.
+const canStay = (module, name: string) => !keptOf(module)
+  .flatMap((statement) => usesOf(module, statement))
+  .some((use) => use.module === module && use.name === name && use.node.name !== name);
 const nameFor = (wanted: string, module = null) => {
-  const isFree = (name: string) => !taken.has(name) && inOrder.every(({ globals, inside, ...other }) =>
-    !globals.has(name) && (!inside.has(name) || (other.file === module?.file && name === wanted)));
+  const isFree = (name: string) => !taken.has(name) && inOrder.every((other) =>
+    !other.globals.has(name) && (!other.inside.has(name) || (other === module && name === wanted && canStay(module, name))));
   let name = wanted;
   let number = 1;
   while (!isFree(name)) name = `${wanted}$${number++}`;
@@ -131,7 +144,7 @@ const finalNameOf = ({ module, path, name }) =>
 // 5. Write it.
 const isShorthand = (node) => (node.parent.left === node ? node.parent.parent : node.parent).shorthand; // { a } or { a = 1 }
 const write = (module, statement) => {
-  let text = statement.before ?? `const ${module.finalNames.get("default")} = `;
+  let text = statement.before ?? `const ${module.finalNames.get("default")} =`;
   let at = statement.start;
   for (const use of usesOf(module, statement).sort((one, other) => one.node.start - other.node.start)) {
     const { node } = use;

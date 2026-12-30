@@ -12,6 +12,9 @@ export const pay = async (order: string, amount: number) => {
       method: "POST",
       headers: { "idempotency-key": order, "x-request": request },
       body: String(amount),
+    }).catch((error) => {
+      console.log(`shop      request ${request} failed: ${error.message}`);
+      return new Promise(() => {}); // No answer, so the next request goes out after the same 3 seconds.
     }));
     try {
       const response = await Promise.race([...answers, noAnswer()]);

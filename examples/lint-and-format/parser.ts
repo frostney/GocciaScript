@@ -19,55 +19,72 @@ const TOKEN_TYPES = {
   TemplateTail: "Template",
   JSXString: "JSXText",
   JSXPunctuator: "Punctuator",
+  Invalid: "Punctuator", // The @ of a decorator.
 };
 const KEYWORDS = new Set(
-  `break case catch class const continue debugger default delete do else enum export extends finally for
-  function if import in instanceof new return super switch this throw try typeof var void while with`.split(/\s+/),
+  `break case catch class const continue debugger default delete do else enum export extends finally for function
+  if implements import in instanceof interface let new package private protected public return static super switch
+  this throw try typeof var void while with yield`.split(/\s+/),
 );
-const typeOf = (type: string, value: string) => {
-  if (type !== "IdentifierName") return TOKEN_TYPES[type] ?? type;
-  if (value === "null") return "Null";
-  if (value === "true" || value === "false") return "Boolean";
-  return KEYWORDS.has(value) ? "Keyword" : "Identifier";
+
+const visit = (node, call, parent = null) => {
+  call(node, parent);
+  for (const child of (visitorKeys[node.type] ?? []).flatMap((key) => node[key])) if (child) visit(child, call, node);
 };
 
-const read = (text: string, jsx: boolean, offset = 0) => {
-  let end = offset;
-  return Array.from(readTokens(text, { jsx }), ({ type, value }) => {
-    const start = end;
-    end += value.length;
-    return { type, value, range: [start, end] };
+// js-tokens reads JavaScript or JSX, and has to guess which. The tree knows: each part of the text is read by itself,
+// as what it is, and has a "]" and blanks where another part is in it.
+const tokensOf = (text: string, tree) => {
+  const parts = [{ range: [0, text.length], jsx: false }];
+  const names = new Set(); // Where a name starts, since a name may be a keyword too, as in promise.catch().
+  const typesEnd = new Set(); // Where <…> ends, since the >> of Map<string, Set<string>> is two tokens.
+  visit(tree, ({ type, range, typeArguments, expression, argument }, parent) => {
+    if (type === "Identifier" && parent.type !== "MetaProperty") names.add(range[0]);
+    if (type.startsWith("TSTypeParameter")) typesEnd.add(range[1]);
+    const isInJsx = /^JSX(?!ExpressionContainer|Spread)/.test(parent?.type);
+    if ((type === "JSXElement" || type === "JSXFragment") && !isInJsx) parts.push({ range, jsx: true });
+    if (type === "JSXOpeningElement" && typeArguments) parts.push({ range: typeArguments.range, jsx: false });
+    if (type === "JSXExpressionContainer" && expression.type !== "JSXEmptyExpression") {
+      parts.push({ range: expression.range, jsx: false });
+    }
+    if (type === "JSXSpreadAttribute") parts.push({ range: argument.range, jsx: false });
+    if (type === "TSNonNullExpression") parts.push({ range: [range[1] - 1, range[1]], jsx: false }); // a! / b is no RegExp.
   });
-};
 
-const tokensOf = (text: string, scopes, jsx: boolean) => {
-  // The <T> of `<T,>(value: T) => value` is no JSX. It is read by itself, with blanks in its place.
   const tokens = [];
+  const typeOf = (type: string, value: string, start: number) => {
+    if (type !== "IdentifierName") return TOKEN_TYPES[type] ?? type;
+    if (names.has(start)) return "Identifier";
+    if (value === "null") return "Null";
+    if (value === "true" || value === "false") return "Boolean";
+    return KEYWORDS.has(value) ? "Keyword" : "Identifier";
+  };
+  // A part comes after the one that it is in, so from the last to the first, each is read before it is blanked.
   let rest = text;
-  for (const { block } of jsx ? scopes : []) {
-    if (!block.typeParameters) continue;
-    const [start, end] = block.typeParameters.range;
-    tokens.push(...read(text.slice(start, end), false, start));
-    rest = rest.slice(0, start) + " ".repeat(end - start) + rest.slice(end);
+  for (const { range: [from, to], jsx } of parts.reverse()) {
+    let end = from;
+    for (const { type, value } of readTokens(rest.slice(from, to), { jsx })) {
+      let start = end;
+      end += value.length;
+      if (rest[start] !== text[start] || /^WhiteSpace|^Line|Comment$/.test(type)) continue;
+      while (start < end - 1 && typesEnd.has(start + 1)) {
+        tokens.push({ type: "Punctuator", value: ">", range: [start, start + 1] });
+        start += 1;
+      }
+      const name = type === "PrivateIdentifier" ? value.slice(1) : text.slice(start, end);
+      tokens.push({ type: typeOf(type, value, start), value: name, range: [start, end] });
+    }
+    rest = `${rest.slice(0, from)}]${" ".repeat(to - from - 1)}${rest.slice(to)}`;
   }
-  tokens.push(...read(rest, jsx));
 
-  const starts = [0, ...text.matchAll(/\n/g).map(({ index }) => index + 1)];
+  const lines = [0, ...text.matchAll(/\r\n|[\n\r\u2028\u2029]/g).map((found) => found.index + found[0].length)];
   let line = 0;
   const placeOf = (position: number) => {
-    while (starts[line + 1] <= position) line += 1;
-    return { line: line + 1, column: position - starts[line] };
+    while (lines[line + 1] <= position) line += 1;
+    return { line: line + 1, column: position - lines[line] };
   };
-  const inOrder = [...new Map(tokens.map((token) => [token.range[0], token])).values()]
-    .sort((one, other) => one.range[0] - other.range[0]);
-  return inOrder
-    .filter(({ type }) => !/^WhiteSpace|^Line|Comment$/.test(type))
-    .map(({ type, value, range: [start, end] }) => ({
-      type: typeOf(type, value),
-      value,
-      range: [start, end],
-      loc: { start: placeOf(start), end: placeOf(end) },
-    }));
+  tokens.sort((one, other) => one.range[0] - other.range[0]);
+  return tokens.map((token) => ({ ...token, loc: { start: placeOf(token.range[0]), end: placeOf(token.range[1]) } }));
 };
 
 // What ESLint read last. After its fixes, that is the text that Prettier gets.
@@ -87,8 +104,12 @@ export const parser = {
   parseForESLint(text: string, { filePath }) {
     last = { file: filePath, text, tree: null };
     const tree = parseFor(text, filePath);
+    // For ESLint, a part of a template has its ` or } and its ${ too.
+    visit(tree, (node) => {
+      if (node.type === "TemplateElement") node.range = [node.range[0] - 1, node.range[1] + (node.tail ? 1 : 2)];
+    });
+    tree.tokens = tokensOf(text, tree);
     const scopeManager = analyze(tree, { sourceType: "module" });
-    tree.tokens = tokensOf(text, scopeManager.scopes, !filePath.endsWith(".ts"));
     last.tree = tree;
     return { ast: tree, scopeManager, visitorKeys };
   },

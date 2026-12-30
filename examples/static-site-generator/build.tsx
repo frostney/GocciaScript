@@ -1,4 +1,4 @@
-// Every .mdx file in content/ becomes a page in out/. MDX's own compiler turns a post into a module.
+// Every .mdx file directly in content/ becomes a page in out/. MDX's own compiler turns a post into a module.
 import fs from "fs";
 import { Day, Page } from "./components.tsx";
 import { createElement } from "./jsx-runtime.ts";
@@ -9,11 +9,14 @@ const { compile } = await npm("@mdx-js/mdx@3?bundle&target=deno");
 
 const readPost = async (path: string) => {
   const module = `${path}.js`;
-  const { value } = await compile(fs.readFileSync(path, "utf8"), { jsxImportSource: "..", elementAttributeNameCase: "html" });
+  const options = { jsxImportSource: "..", elementAttributeNameCase: "html" };
+  const { value } = await compile(fs.readFileSync(path, "utf8"), options).catch((error) => {
+    throw new Error(`${path}:${error}`);
+  });
   fs.writeFileSync(module, String(value));
   const { default: Content, title, date } = await import(module);
   fs.rmSync(module);
-  if (!title || !date) throw new Error(`${path} has to export a title and a date`);
+  if (!title || Number.isNaN(Date.parse(date))) throw new Error(`${path} has to export a title and a date`);
   return { Content, title, date, file: path.split("/").pop().replace(".mdx", ".html") };
 };
 
