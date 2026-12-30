@@ -114,7 +114,7 @@ function unnamedFiles({ folder, files }: ExampleFolder): string[] {
 }
 
 /** Files that several examples have a copy of, since a visitor takes one folder. The copies stay the same. */
-const SHARED = ["http.ts", "tcp.ts"];
+const SHARED = ["esm-sh.ts", "http.ts", "tcp.ts"];
 
 function differingCopies(examples: ExampleFolder[]): string[] {
   return SHARED.filter((file) => {

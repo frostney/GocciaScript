@@ -187,9 +187,10 @@ begin
   if not Compiled then
   begin
     SwitchRealm(CallerRealm);
-    Exit(ThrowError('SyntaxError', Err));
+    Exit(ThrowCompileError('SyntaxError', Err));
   end;
   Ok := MakeScriptClosure(T, Clo) and CallValue(Clo, GlobalObj, nil, 0, V);
+  ReleaseScriptCode(T);
   SwitchRealm(CallerRealm);
   if not Ok then Exit(ThrowCrossing('ShadowRealm.prototype.evaluate: the evaluation threw'));
   Result := WrapValue(CallerRealm, V, Res);

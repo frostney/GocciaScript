@@ -1512,6 +1512,7 @@ begin
   Result := True;
   while JobCount > 0 do
   begin
+    if MemoryRefusalBetweenJobs then Exit(False);
     Q := VA(Jobs);
     if JobHead = JOB_SEG_JOBS then
     begin

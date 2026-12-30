@@ -2155,7 +2155,7 @@ begin
       Sink(ArgStr(Args, Argc, 2), ArgStr(Args, Argc, 1));
     except
       { the host has no room to keep the line (TGocciaEngine.ChargeHostMemory) }
-      on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
+      on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
@@ -4408,7 +4408,8 @@ end;
 function Host_DataParse(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Tree: TGocciaDataTree; YAML: TGocciaYAMLParser; TOML: TGocciaTOMLParser; Text, Json: UnicodeString;
 begin
-  Text := ArgStr(Args, Argc, 2);
+  Text := '';
+  if (Argc >= 2) and IsString(Args[2]) and not StrToUnicodeChecked(StrOf(Args[2]), Text) then Exit(False);
   Tree := nil;
   try
     try
@@ -5457,7 +5458,7 @@ threadvar
   lives }
 procedure HoldSnapshot(const ABytes: Int64);
 begin
-  if not HeapKeepForHost(ABytes) then raise EHeapExternalMemoryLimit.Create(SErrorMemoryLimitExceeded);
+  if not HeapKeepForHost(ABytes) then raise EHeapExternalMemoryLimit.CreateRefused(SErrorMemoryLimitExceeded);
 end;
 
 procedure SetTestSnapshots(const Host: IGocciaSnapshotHost; Mode: TGocciaSnapshotUpdateMode);
@@ -5508,7 +5509,7 @@ begin
     Passed := SnapshotState.MatchExternal(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2),
       ArgStr(Args, Argc, 3), Msg);
   except
-    on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
+    on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
     on E: Exception do
     begin
       if IsEngineFault(E) then raise;
@@ -5536,7 +5537,7 @@ begin
       ArgStr(Args, Argc, 3), ArgStr(Args, Argc, 4), (Argc >= 5) and ToBool(Args[5]),
       U8(Src), Line, Col, ArgIndex, Msg);
   except
-    on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
+    on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
     on E: Exception do
     begin
       if IsEngineFault(E) then raise;
@@ -5554,7 +5555,7 @@ begin
     try
       SnapshotState.CheckKey(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2), (Argc >= 3) and ToBool(Args[3]));
     except
-      on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
+      on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
     end;
   Res := VUndefined;
   Result := True;
@@ -6186,12 +6187,19 @@ const
   { how long the embedder's Pump may wait before the engine looks at its other work }
   MAX_PUMP_WAIT_MS = 10;
 
-function EmbedderWorkWait: Cardinal;
-var Remaining: Int64; Due, Now_: QWord;
+function EmbedderWorkSlice: Cardinal;
+var Remaining: Int64;
 begin
   Result := MAX_PUMP_WAIT_MS;
   Remaining := LimitRemainingMs;
   if (Remaining > 0) and (Remaining < Result) then Result := Remaining;
+end;
+
+{ the same, and no longer than until the next async wait's timeout }
+function EmbedderWorkWait: Cardinal;
+var Due, Now_: QWord;
+begin
+  Result := EmbedderWorkSlice;
   if not AsyncWaitsPending then Exit;
   Due := NextAsyncDeadline;
   Now_ := GetTickMilliseconds;
@@ -6199,12 +6207,24 @@ begin
   if Due - Now_ < Result then Result := Due - Now_;
 end;
 
-{ Goccia.Modules' ModuleHostTaskHook: a globals module's top-level await can wait on a fetch task (a data: URL's
-  response), which needs no event loop turn }
-function RunModuleFetchTask(out Ran: Boolean): Boolean;
+{ Goccia.Modules' ModuleHostTaskHook: a module the host evaluates before its entry waits on fetch() alone, for a fetch
+  task (a data: URL's response) or, while a request it started since Since is in flight, for the next answer, as
+  RunEventLoopIn waits for it. No timer, async wait or cleanup runs meanwhile. The embedder's work does, because an
+  answer may depend on it }
+function RunModuleFetchWork(Since: Integer; out Ran: Boolean): Boolean;
+var Due: QWord;
 begin
-  Ran := FetchTaskPending;
-  if Ran then Result := RunFetchTask else Result := True;
+  Ran := True;
+  if FetchTaskPending then Exit(RunFetchTask);
+  if FetchPendingSince(Since) then
+  begin
+    if FetchReady(Due, Since) then Exit(FetchPump(True, GetTickMilliseconds));
+    if EmbedderWorkPending then Exit(PumpEmbedderWork(EmbedderWorkSlice));
+    { a fetch handler's request without a signal deadline is no reason to wait: only the engine's own work answers it }
+    if FetchWaitsOutside(Since) or (Due <> High(QWord)) then Exit(FetchPump(True));
+  end;
+  Ran := False;
+  Result := True;
 end;
 
 { async waits and fetches both wait, and the event loop waits for them together. A fetch handler's requests count while a
@@ -7037,7 +7057,8 @@ initialization
   RegisterThreadvarCleanup(@GocciaHostAPIThreadvarCleanup);
   { a module load failure records the path its missing module resolved to }
   TakeLoadFailureResolved := @TakeResolveCandidate;
-  ModuleHostTaskHook := @RunModuleFetchTask;
+  ModuleHostTaskHook := @RunModuleFetchWork;
+  ModuleHostWorkMark := @FetchMark;
   { SysUtils fills TrueBoolStrs and FalseBoolStrs on the first BoolToStr(B, True), without a lock: fill them here, on
     the main thread before any engine thread starts, so every later call only reads them }
   BoolToStr(True, True);
