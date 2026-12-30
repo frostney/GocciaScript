@@ -14352,12 +14352,45 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
   // Then the same through the test runner's per-test timeout.
   //
   // The aborts wait until the server has seen the sixteen connections that fit
-  // the slots (one, where the requests wait for the first one's handshake),
-  // however long the runner takes to open them: the server writes
-  // signal/ready.json at the last of them, and the script polls for it with a
-  // computed import, which needs a read grant for that directory only.
-  let connections = 0;
-  let awaited = 16;
+  // the slots, however long the runner takes to open them, or, where the
+  // requests wait for the first one's handshake, that handshake's first bytes
+  // (aborts at its connection come before the wait they should end). The server
+  // then writes signal/ready.json, and the script polls for it with a computed
+  // import, which needs a read grant for that directory only.
+  //
+  // Two limits decide, for both programs (#3987). A request holds its slot while
+  // its connection is open, so in every round the server must see the last one
+  // close within HELD_LIMIT_MS of the aborts. The answer also has to come within
+  // ANSWER_LIMIT_MS, but it needs the machine to run another worker, the server
+  // and the engine first, so a round with only a late answer is repeated. On
+  // 4-processor Windows runners with 12 busy processes the answer took up to
+  // 3.3 s and the connections closed after at most 0.6 s; slots held for less
+  // than the 1.5 s do not make the answer late on their own.
+  const ANSWER_LIMIT_MS = 2000;
+  const HELD_LIMIT_MS = 1500;
+  const ROUNDS = 3;
+  const seen = new Map<object, { closed?: number }>();
+  let awaitsHandshake = false;
+  let signalled = false;
+  /** When the last of the round's connections closed, in ms after `since`. */
+  const closedAfter = async (since: number): Promise<number> => {
+    // The program has ended, so what is still open here has only its close event outstanding.
+    for (let i = 0; i < 100 && [...seen.values()].some((c) => c.closed === undefined); i++) await Bun.sleep(10);
+    return Math.max(...[...seen.values()].map((c) => (c.closed ?? Infinity) - since));
+  };
+  /** Runs rounds of `attempt`, which gives both times of one in ms from the aborts, until the limits have decided. */
+  const decide = async (label: string, attempt: () => Promise<{ closed: number; answered: number }>) => {
+    for (let round = 1; ; round++) {
+      seen.clear();
+      signalled = false;
+      const { closed, answered } = await attempt();
+      const times = `answered after ${answered} ms, the last connection closed ${closed} ms after the aborts (round ${round})`;
+      if (closed > HELD_LIMIT_MS) throw new Error(`${label}: the aborted requests should end at once: ${times}`);
+      if (answered < ANSWER_LIMIT_MS) return;
+      if (round === ROUNDS) throw new Error(`${label}: the request after the aborted ones should be answered at once: ${times}`);
+      console.log(`  ${label}: ${times}: only the answer was late, so once more`);
+    }
+  };
   const tmp = makeNativeTmp();
   // Set up inside the try, so a listener that fails to start still leaves no
   // temporary directory and no other listener behind.
@@ -14367,18 +14400,30 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
     const signalDir = join(tmp, "signal");
     mkdirSync(signalDir);
     const ready = join(signalDir, "ready.json");
+    // Renamed into place, so the script never reads a half-written file, and
+    // once per round: Windows refuses to replace a file the script has open.
+    const signal = () => {
+      if (signalled) return;
+      signalled = true;
+      writeFileSync(`${ready}.part`, "{}");
+      renameSync(`${ready}.part`, ready);
+    };
     for (let i = 0; i < 20; i++)
       silents.push(Bun.listen({
         hostname: "127.0.0.1",
         port: 0,
         socket: {
-          open() {
-            if (++connections !== awaited) return;
-            // Renamed into place, so the script never reads a half-written file.
-            writeFileSync(`${ready}.part`, "{}");
-            renameSync(`${ready}.part`, ready);
+          open(socket) {
+            seen.set(socket, {});
+            if (!awaitsHandshake && seen.size === 16) signal();
           },
-          data() {},
+          data() {
+            if (awaitsHandshake) signal();
+          },
+          close(socket) {
+            const connection = seen.get(socket);
+            if (connection) connection.closed = Date.now();
+          },
         },
       }));
     answering = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("ok") });
@@ -14390,9 +14435,7 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
     ];
     for (const { scheme, origins, extra } of cases) {
       const shared = scheme === "https" && origins === 1;
-      connections = 0;
-      awaited = shared ? 1 : 16;
-      rmSync(ready, { force: true });
+      awaitsHandshake = shared;
       const hung = silents.slice(0, origins).map(({ port }) => `${scheme}://127.0.0.1:${port}/`);
       writeFileSync(
         join(tmp, "slots.js"),
@@ -14411,57 +14454,93 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
           "  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);",
           "}",
           'if (!connected) console.log("not connected");',
+          "console.log(Date.now());",
           "for (const c of controllers) c.abort();",
           "console.log((await Promise.all(aborted)).every((r) => r === 'AbortError'));",
           "const started = Date.now();",
           `const response = await fetch(${JSON.stringify(`http://127.0.0.1:${answering.port}/`)});`,
-          "console.log(response.status, Date.now() - started < 2000);",
+          "console.log(response.status, Date.now() - started);",
           "",
         ].join("\n"),
       );
       const command = [RUNNER, `--allow-net=127.0.0.1`, `--allow-read=${signalDir}`, ...extra, join(tmp, "slots.js")];
-      const run = Bun.spawn(command, {
-        stdout: "pipe",
-        stderr: "pipe",
-        timeout: 30_000,
-      });
-      const out = await new Response(run.stdout).text();
-      const err = await new Response(run.stderr).text();
-      await run.exited;
-      recordSpawned(command, run, out, err);
-      const lines = normalizeLineEndings(out).split("\n").slice(0, 2);
       const label = [`${scheme} to ${origins} origin(s)`, ...extra].join(" ");
-      if (lines[0] === "not connected")
-        throw new Error(`${label}: ${awaited} connection(s) should have been open within 15 s before the aborts: ${connections} connections ${err}`);
-      if (JSON.stringify(lines) !== JSON.stringify(["true", "200 true"]))
-        throw new Error(`${label}: the request after the aborted ones should be answered at once: got ${JSON.stringify(lines)} ${err}`);
-      // Requests that waited for the first one's handshake may connect once it
-      // is aborted, so only the other cases have a fixed number.
-      if (!shared && connections !== 16)
-        throw new Error(`${label}: sixteen requests should have run and the waiting four never connected: ${connections} connections`);
+      await decide(label, async () => {
+        rmSync(ready, { force: true });
+        const run = Bun.spawn(command, {
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: 30_000,
+        });
+        const out = await new Response(run.stdout).text();
+        const err = await new Response(run.stderr).text();
+        await run.exited;
+        recordSpawned(command, run, out, err);
+        const lines = normalizeLineEndings(out).split("\n").slice(0, 3);
+        if (lines[0] === "not connected")
+          throw new Error(`${label}: ${shared ? "a handshake should have begun" : "16 connections should have been open"} within 15 s before the aborts: ${seen.size} connections ${err}`);
+        const waited = Date.now() - Number(lines[0]);
+        const closed = await closedAfter(Number(lines[0]));
+        const answer = lines[2]?.match(/^200 (\d+)$/);
+        if (lines[1] !== "true" || !answer)
+          throw new Error(`${label}: the aborted requests should reject and the one after them be answered: got ${JSON.stringify(lines)} in ${waited} ms after the aborts, the last connection closed ${closed} ms after them ${err}`);
+        // Requests that waited for the first one's handshake may connect once it
+        // is aborted, so only the other cases have a fixed number.
+        if (!shared && seen.size !== 16)
+          throw new Error(`${label}: sixteen requests should have run and the waiting four never connected: ${seen.size} connections`);
+        return { closed, answered: Number(answer[1]) };
+      });
     }
 
-    // A timed-out test drops its requests as an abort does: sixteen tests that
-    // each time out on the silent server leave the last test the slots. The
-    // per-test timeout also gives each socket a timeout, 100 ms plus 2 s of
-    // slack, which the sixteen tests end well before.
+    // A timed-out test drops its requests as an abort does, so the request after
+    // a test with sixteen gets a slot at once. It is the afterAll hook's, which
+    // the per-test timeout does not limit. The timeout must end requests that
+    // hold their slots, as the aborts above do, so it doubles until all sixteen
+    // connect within it, and only that run counts: with 6 busy processes on 4
+    // processors 0.5 s can be too short. It also gives each socket a timeout, 2 s longer, after which a slot
+    // is free without the abort: later than HELD_LIMIT_MS allows.
+    awaitsHandshake = false;
     const suite = join(tmp, "slots.test.js");
-    const lines = ['describe("slots", () => {'];
-    for (const i of Array.from({ length: 16 }, (_, k) => k))
-      lines.push(`  test("hangs ${i}", async () => { await fetch("http://127.0.0.1:${silents[0].port}/${i}"); });`);
-    lines.push(`  test("still fetches", async () => { expect((await fetch("http://127.0.0.1:${answering.port}/")).status).toBe(200); });`);
-    lines.push("});", "");
-    writeFileSync(suite, lines.join("\n"));
     const reportPath = join(tmp, "slots.json");
-    const suiteCommand = [resolve(TESTRUNNER), suite, "-P", "--allow-net=127.0.0.1", "--test-timeout=100", "--no-progress", `--output=${reportPath}`];
-    const tests = Bun.spawn(suiteCommand, { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
-    const [suiteStdout, suiteStderr] = await Promise.all([new Response(tests.stdout).text(), new Response(tests.stderr).text()]);
-    await tests.exited;
-    recordSpawned(suiteCommand, tests, suiteStdout, suiteStderr);
-    const report = JSON.parse(readFileSync(reportPath, "utf-8"));
-    const failures: string[] = report.files?.[0]?.failedTests ?? [];
-    if (report.failed !== 16 || report.passed !== 1)
-      throw new Error(`16 tests timed out on a silent server should leave the last test a slot, got ${report.passed}/${report.failed}: ${failures.join(", ")}`);
+    let testTimeoutMs = 500;
+    await decide("a timed-out test", async () => {
+      for (; ; testTimeoutMs *= 2) {
+        writeFileSync(
+          suite,
+          [
+            'test("hangs", async () => {',
+            `  console.log("times out at", Date.now() + ${testTimeoutMs});`,
+            `  await Promise.all(Array.from({ length: 16 }, (_, i) => fetch("http://127.0.0.1:${silents[0].port}/" + i)));`,
+            "});",
+            "afterAll(async () => {",
+            "  const started = Date.now();",
+            `  const response = await fetch("http://127.0.0.1:${answering!.port}/");`,
+            '  console.log("then", response.status, Date.now() - started);',
+            "});",
+            "",
+          ].join("\n"),
+        );
+        const command = [resolve(TESTRUNNER), suite, "-P", "--allow-net=127.0.0.1", `--test-timeout=${testTimeoutMs}`, "--no-progress", `--output=${reportPath}`];
+        rmSync(reportPath, { force: true });
+        const tests = Bun.spawn(command, { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+        const [suiteStdout, suiteStderr] = await Promise.all([new Response(tests.stdout).text(), new Response(tests.stderr).text()]);
+        await tests.exited;
+        recordSpawned(command, tests, suiteStdout, suiteStderr);
+        const timedOut = Number(suiteStdout.match(/times out at (\d+)/)?.[1]);
+        const waited = Date.now() - timedOut;
+        const closed = await closedAfter(timedOut);
+        const answer = suiteStdout.match(/then 200 (\d+)/);
+        if (!answer)
+          throw new Error(`a test timed out on a silent server should leave the request after it a slot: no answer in ${waited} ms after the timeout, the last connection closed ${closed} ms after it\n${suiteStdout}${suiteStderr}`);
+        const report = JSON.parse(readFileSync(reportPath, "utf-8"));
+        if (report.failed !== 1 || report.passed !== 0)
+          throw new Error(`the test on a silent server should time out, got ${report.passed}/${report.failed}:\n${suiteStdout}`);
+        if (seen.size === 16) return { closed, answered: Number(answer[1]) };
+        if (testTimeoutMs >= 15_000)
+          throw new Error(`a timed-out test: 16 connections should have been open within ${testTimeoutMs} ms: ${seen.size} connections`);
+        seen.clear();
+      }
+    });
   } finally {
     for (const silent of silents) silent.stop(true);
     answering?.stop(true);
@@ -28232,7 +28311,9 @@ await section("Runner and TestRunner: a cancelled fetch frees its worker slot on
     for (const i of Array.from({ length: 17 }, (_, k) => k))
       lines.push(`  test("waits ${i}", async () => { await fetch("${url}/slow${i}"); });`);
     // by now the earlier tests' workers have finished (300 ms each, 100 ms per test): their slots are free again
-    lines.push(`  test("still fetches", async () => { expect((await fetch("${url}/fast")).status).toBe(200); });`);
+    // The request after them is the afterAll hook's, which the per-test timeout does not limit: a busy machine can take
+    // longer than 100 ms to answer it (#3987).
+    lines.push(`  afterAll(async () => { console.log("still fetches", (await fetch("${url}/fast")).status); });`);
     lines.push("});", "");
     writeFileSync(suite, lines.join("\n"));
     const reportPath = join(tmp, "slots.json");
@@ -28242,9 +28323,8 @@ await section("Runner and TestRunner: a cancelled fetch frees its worker slot on
     await tests.exited;
     recordSpawned(suiteCommand, tests, suiteStdout, suiteStderr);
     const report = JSON.parse(readFileSync(reportPath, "utf-8"));
-    const failures: string[] = report.files?.[0]?.failedTests ?? [];
-    if (report.failed !== 17 || report.passed !== 1)
-      throw new Error(`17 timed-out fetches should leave the last test a slot, got ${report.passed}/${report.failed}: ${failures.join(", ")}`);
+    if (report.failed !== 17 || report.passed !== 0 || !suiteStdout.includes("still fetches 200"))
+      throw new Error(`17 timed-out fetches should leave the request after them a slot, got ${report.passed}/${report.failed}:\n${suiteStdout}`);
   } finally {
     server.stop(true);
     clean(tmp);
