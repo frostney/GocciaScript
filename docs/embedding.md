@@ -310,7 +310,7 @@ A Module can run again under the same file name, with the same source or an edit
 | `grfString` | `ResultText`: `ToString(value)`, as `--print` shows it; a Symbol, which has no string form, fails the run with a `TypeError` |
 | `grfJSON` | `ResultText`: `JSON.stringify(value)` by the built-in `JSON.stringify` taken when the host was installed; `undefined` reads `null`, and a function or Symbol, which JSON leaves out, its quoted `String(value)` form |
 | `grfREPL`, `grfREPLColor` | `ResultText`: the REPL's display of the value, without or with ANSI colors |
-| `grfSandbox` | `ResultText`: an encoding another engine decodes (`Goccia.Sandbox` `EncodeSandboxValue`), for a nested sandbox run |
+| `grfSandbox` | `ResultText`: a copy that another engine or a host reads (`Goccia.ValueCopy`), for a nested sandbox run |
 
 The value is taken after the event loop, and converted under the run's limits; a conversion that throws fails the run. Values stay on the engine's thread: text and copied bytes are what another thread can have.
 

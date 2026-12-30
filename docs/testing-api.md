@@ -648,7 +648,7 @@ The shim re-exports `goccia:test` and adds the `vi` namespace. `vi` exists only 
 | Member | Behavior |
 |---|---|
 | `vi.fn` | The engine's `mock` |
-| `vi.spyOn` | The engine's `spyOn` |
+| `vi.spyOn` | The engine's `spyOn`, except that a mock of `vi`'s that is already there [stays](#the-rest-of-the-vi-namespace) |
 | `vi.mock` | Supported where the host hoists it (`GocciaTestRunner`, `goccia --test`), **factory form only** (see below); throws in the module-only opt-in |
 | `vi.unmock` | Supported where the host hoists it; hoisted with `vi.mock`, last directive in source order wins; throws in the module-only opt-in |
 | the unsupported members listed [below](#the-rest-of-the-vi-namespace) | Throws, naming the member and why it cannot be honored |
@@ -687,7 +687,7 @@ Three Vitest behaviors follow from that structure rather than from emulation:
 - **Isolation is per file.** The runner builds a fresh engine, module loader, and virtual-module registry per test file, so a mock cannot reach another file.
 - **A nested `vi.mock` still hoists, wherever it is written.** The hoister walks the whole file, so a call inside an `if`, a block, a function body, a `test()` callback, a call *callee*, a conditional, an array element, an object property, a class method, or a class static block is hoisted and applied — and a warning is written to stderr naming the file and specifier. This matches Vitest, which walks the whole AST, hoists nested calls, warns, and documents that it will become an error in a future version. Move such a call to the top level.
 
-Matching is by **file**: a consumer that names it differently, through a symbolic link or a Windows short name too, still gets the mock, and a mock applies to code under test and to the test file's own import as one shared instance. That includes an import inside a package, which Vitest leaves real because it does not transform a package in `node_modules`.
+Matching is by **file**: a consumer that names it differently, through a symbolic link or a Windows short name too, still gets the mock, and a mock applies to code under test and to the test file's own import as one shared instance. That includes an import inside a package, which Vitest leaves real because it does not transform a package in `node_modules`. A CommonJS package or a `.cjs` file can be mocked, though an import of the real one [is refused](module-resolution.md#commonjs-is-refused-not-parsed).
 
 #### `vi.mock` — what is not supported
 
@@ -715,7 +715,6 @@ Further divergences from Vitest worth knowing:
 
 - A missing export is reported **eagerly, at link time**, as `Module "./m.js" has no export named "x"`; Vitest reports it lazily, at property access. GocciaScript raises it as a `SyntaxError` before any module of the test file's graph evaluates.
 - In the hosts that hoist, an **aliased or namespaced callee silently does nothing**: `import { vi as v } from "vitest"; v.mock(...)` is not hoisted and never applies. This is Vitest parity — Vitest's hoist is a syntactic transform that matches only the literal `vi.mock` / `vitest.mock` spellings — but it is silent in both, so prefer the literal spelling. In the module-only opt-in every spelling throws at the call, as nothing is hoisted there.
-- A **mocked CommonJS package is refused** when it is imported, as the package itself is ([module resolution](module-resolution.md)); Vitest applies the mock.
 - A **non-string specifier is skipped**, since the address cannot be resolved before evaluation.
 - A test-file `var` (under `--compat-var`) referenced from a factory is a `ReferenceError` under module source type, where Vitest yields `undefined`. Under script source type a static import sees `undefined`, as in Vitest, and a dynamic `import()` resolves the variable, as for `const` in the table above.
 
@@ -723,11 +722,11 @@ Further divergences from Vitest worth knowing:
 
 | Member | Status |
 |---|---|
-| `vi.fn`, `vi.spyOn` | Supported — the engine's `mock` and `spyOn`, registered so the bulk members below can drain them |
+| `vi.fn`, `vi.spyOn` | Supported — the engine's `mock` and `spyOn`, registered so the bulk members below can drain them; `vi.spyOn` on a method or accessor that is such a mock already returns that mock |
 | `vi.mocked`, `vi.isMockFunction`, `vi.defineHelper` | Supported, as in Vitest; a `defineHelper` helper's failure keeps its own stack, where Vitest's points at the caller |
 | `vi.stubGlobal`, `vi.unstubAllGlobals` | Supported |
 | `vi.stubEnv`, `vi.unstubAllEnvs` | Supported, over an injected `process.env` |
-| `vi.clearAllMocks`, `vi.resetAllMocks`, `vi.restoreAllMocks` | Supported |
+| `vi.clearAllMocks`, `vi.resetAllMocks`, `vi.restoreAllMocks` | Supported — `restoreAllMocks` restores each spy once and keeps its recorded calls, and the other two still reach it afterwards |
 | The fake-timer family | Supported — see [Fake timers](#fake-timers) |
 | `vi.waitFor`, `vi.waitUntil` | Throws — async polling, which needs a suspension point |
 | `vi.hoisted` | Throws |
