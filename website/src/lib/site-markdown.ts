@@ -18,6 +18,7 @@ import {
   CONTROLS_TEXT,
   CONTROLS_TITLE,
   type CodeSample,
+  choiceCommand,
   EMBED,
   EVIDENCE_TITLE,
   EXAMPLE,
@@ -320,10 +321,22 @@ export function renderHomeMarkdown(
     CONTROLS_TEXT,
     "",
     ...CONTROLS.flatMap((control) => [
-      `**${control.label}** (${control.flag}): ${control.text} ${link(control.link)}`,
+      `**${control.label}** (${control.flag}): ${control.text} ${control.links.map(link).join(" ")}`,
       "",
-      ...sampleLines(control),
+      fence(`// ${control.script}\n${control.code}`, "ts"),
       "",
+      ...control.choices.flatMap((choice) => [
+        `${choice.label}:`,
+        "",
+        ...(choice.file
+          ? [fence(`// ${choice.file.name}\n${choice.file.code}`, "ts"), ""]
+          : []),
+        fence(
+          `$ ${choiceCommand(control, choice)}\n${choice.output.text}`,
+          "text",
+        ),
+        "",
+      ]),
     ]),
     `## ${USES_TITLE}`,
     "",

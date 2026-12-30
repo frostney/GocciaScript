@@ -12,6 +12,9 @@
  * and this script). Any event other than `pull_request`, and a pull request
  * whose changed files cannot be listed, runs every job.
  *
+ * `check` also holds ci.yml and engine.yml to one list of `on.push.paths`,
+ * which leaves out the merges that change only the website or documentation.
+ *
  * `plan` runs the self-test and `check` first. On a pull request a failure
  * fails the plan job, so every job that needs it is skipped and the run
  * fails. On any other event it warns and every job runs.
@@ -51,7 +54,7 @@ type WorkflowJob = {
   steps?: WorkflowStep[];
   "continue-on-error"?: unknown;
 };
-type Workflow = { jobs: Record<string, WorkflowJob> };
+type Workflow = { on?: unknown; jobs: Record<string, WorkflowJob> };
 type Result = { run: Map<string, string>; skip: string[]; runAll: string | null };
 
 // ── Paths ──────────────────────────────────────────────────────────────
@@ -346,6 +349,33 @@ const checkPlan = (plan: Plan, workflows: Map<string, Workflow>, tracked: string
   return errors;
 };
 
+// The workflows that a push to main starts only when it changes more than the
+// website or documentation. GitHub filters each by its own on.push.paths.
+const FILTERED_ON_PUSH = ["ci.yml", "engine.yml"];
+
+const checkPushPaths = (workflows: Map<string, Workflow>): string[] => {
+  const errors: string[] = [];
+  const lists = FILTERED_ON_PUSH.flatMap((name) => {
+    const workflow = workflows.get(name);
+    if (!workflow) {
+      errors.push(`${name}: the workflow cannot be read: ${unreadable.get(name) ?? "it does not exist"}`);
+      return [];
+    }
+    const push = isMap(workflow.on) ? workflow.on.push : undefined;
+    const paths = isMap(push) ? push.paths : undefined;
+    if (!isStringList(paths)) {
+      errors.push(`${name}: on.push.paths is not a list of paths`);
+      return [];
+    }
+    return [{ name, paths: JSON.stringify(paths) }];
+  });
+  const [first, ...rest] = lists;
+  for (const { name, paths } of rest) {
+    if (paths !== first.paths) errors.push(`${name}: on.push.paths is not the same list as ${first.name}'s`);
+  }
+  return errors;
+};
+
 // ── Reading the repository ─────────────────────────────────────────────
 
 const readPlan = (): Plan => Bun.YAML.parse(readFileSync(join(ROOT, PLAN_FILE), "utf8")) as Plan;
@@ -366,9 +396,9 @@ const readCheckedPlan = (): { plan: Plan } | { errors: string[] } => {
 // A workflow that cannot be read or parsed is left out, with the reason, and
 // checkPlan reports it.
 const unreadable = new Map<string, string>();
-const readWorkflows = (plan: Plan): Map<string, Workflow> => {
+const readWorkflows = (names: string[]): Map<string, Workflow> => {
   const workflows = new Map<string, Workflow>();
-  for (const name of Object.keys(plan.workflows)) {
+  for (const name of names) {
     try {
       workflows.set(name, Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows", name), "utf8")) as Workflow);
     } catch (error) {
@@ -388,6 +418,11 @@ const trackedFiles = (): string[] => {
   if (!result.ok) throw new Error(`git ls-files failed: ${result.err}`);
   return result.out.split("\0").filter((path) => path !== "");
 };
+
+const checkRepository = (plan: Plan): string[] => [
+  ...checkPlan(plan, readWorkflows(Object.keys(plan.workflows)), trackedFiles()),
+  ...checkPushPaths(readWorkflows(FILTERED_ON_PUSH)),
+];
 
 // The files the pull request changed: from the merge base of its base and
 // head to its head, as the pull request's own diff shows them. A rename is a
@@ -440,7 +475,7 @@ const commandPlan = (): number => {
   const read = readCheckedPlan();
   if ("errors" in read) return broken(read.errors);
   const { plan } = read;
-  const workflows = readWorkflows(plan);
+  const workflows = readWorkflows(Object.keys(plan.workflows));
   const workflow = name ? workflows.get(name) : undefined;
   if (!name || !workflow) {
     const reason = name ? unreadable.get(name) : undefined;
@@ -448,7 +483,7 @@ const commandPlan = (): number => {
       reason ? `${name}: the workflow cannot be read: ${reason}` : `no workflow ${name ?? "(missing --workflow)"} in ${PLAN_FILE}`,
     ]);
   }
-  const errors = checkPlan(plan, workflows, trackedFiles());
+  const errors = checkRepository(plan);
   if (selfTest() !== 0) errors.push("the planner's self-test failed");
   if (errors.length > 0 && event === "pull_request") return broken(errors);
   for (const error of errors) console.log(`::warning::job-plan: ${error}`);
@@ -475,7 +510,7 @@ const commandPlan = (): number => {
 
 const commandCheck = (): number => {
   const read = readCheckedPlan();
-  const errors = "errors" in read ? read.errors : checkPlan(read.plan, readWorkflows(read.plan), trackedFiles());
+  const errors = "errors" in read ? read.errors : checkRepository(read.plan);
   for (const error of errors) console.error(`job-plan: ${error}`);
   if (errors.length === 0) console.log("job-plan: the plan covers every job of its workflows");
   return errors.length === 0 ? 0 : 1;
@@ -489,7 +524,7 @@ const commandReplay = async (): Promise<number> => {
     return 1;
   }
   const { plan } = read;
-  const workflow = readWorkflows(plan).get(name);
+  const workflow = readWorkflows(Object.keys(plan.workflows)).get(name);
   if (!workflow) {
     console.error(`job-plan: no workflow ${name}`);
     return 1;
@@ -675,6 +710,15 @@ const selfTest = (): number => {
   const cyclic = plan();
   (cyclic.groups as Record<string, string[]>).engine = ["source/**", "@engine"];
   expect("a group that includes itself", check(cyclic, workflow()).some((e) => e.includes("group @engine includes itself")), check(cyclic, workflow()));
+
+  const pushed = (ci: unknown, engine: unknown): string[] =>
+    checkPushPaths(new Map([["ci.yml", { on: ci, jobs: {} }], ["engine.yml", { on: engine, jobs: {} }]]));
+  const onPush = (...paths: string[]): unknown => ({ push: { branches: ["main"], paths } });
+  const samePaths = pushed(onPush("**", "!docs/**"), onPush("**", "!docs/**"));
+  expect("two workflows with the same push paths", samePaths.length === 0, samePaths);
+  failsWith("push paths that differ", pushed(onPush("**", "!docs/**"), onPush("**")), "engine.yml: on.push.paths is not the same list as ci.yml's");
+  failsWith("push paths in another order", pushed(onPush("**", "!docs/**"), onPush("!docs/**", "**")), "not the same list");
+  failsWith("a workflow without push paths", pushed(onPush("**"), { push: { branches: ["main"] } }), "engine.yml: on.push.paths is not a list");
 
   // Planning.
   const runs = (changed: string[]): string[] => [...planJobs(plan(), "w.yml", workflow(), changed).run.keys()].sort();
