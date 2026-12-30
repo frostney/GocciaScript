@@ -2,6 +2,8 @@
 
 Programs to copy and change. A folder with an `example.json` is one example. The ones directly in this folder are on [gocciascript.dev/examples](https://www.gocciascript.dev/examples). `scripts/test-examples.ts` runs each of them and compares what it prints with its `example.json`, and the website shows the same files.
 
+`uses/` has the examples behind cards on the website's home page that the Examples page does not show. They are tested in the same way, by a name such as `uses/lockstep`.
+
 The files directly in this folder are single scripts that `GocciaRunner` runs without options. `libgoccia/` has [one program in C, Rust, Nim and C#](#libgoccia) that runs scripts itself. `_experimental/` has scripts for unfinished features, and scripts that need options; its `.js` files give their command at the top.
 
 ## `example.json`

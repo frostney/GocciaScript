@@ -1,0 +1,29 @@
+{
+  "title": "An engine for each request",
+  "text": "Three requests to a Hono app, first with a new engine for each, then with one engine for all. One route overwrites Array.prototype.map, and only the shared engine keeps the damage.",
+  "files": [
+    "server.ts",
+    "handle.ts",
+    "app.ts",
+    "request.ts",
+    "package.json",
+    "goccia.json"
+  ],
+  "network": "https://registry.npmjs.org/hono",
+  "setup": "npm install",
+  "runs": [
+    {
+      "command": "GocciaRunner server.ts --copy .=/ --alias hono=/node_modules/hono/dist/index.js",
+      "output": [
+        "a new engine for each request",
+        "  GET /cart: 200 \"€19.00 + €4.50\"",
+        "  GET /old-polyfill: 200 \"installed\"",
+        "  GET /cart: 200 \"€19.00 + €4.50\"",
+        "one engine for all requests",
+        "  GET /cart: 200 \"€19.00 + €4.50\"",
+        "  GET /old-polyfill: 200 \"installed\"",
+        "  GET /cart: 200 \"\""
+      ]
+    }
+  ]
+}
