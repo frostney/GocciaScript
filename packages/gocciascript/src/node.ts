@@ -2,6 +2,7 @@
  * `gocciascript` on Node.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { MessageChannel, Worker } from "node:worker_threads";
@@ -10,7 +11,7 @@ import { onlyTo } from "../../../scripts/lib/fetch-device-net.mjs";
 import { answer as performRequest } from "../../../scripts/lib/fetch-device-perform.mjs";
 import { enableWasmExceptions } from "./node-exceptions";
 import { once } from "./once";
-import { createRunner, type WorkerHandle } from "./runner";
+import { createRunner, type Place, type WorkerHandle } from "./runner";
 import type { RunOptions, RunResult, RunSourceOptions } from "./types";
 import { CELL, type RunMessage, type WorkerMessage } from "./worker-messages";
 
@@ -65,9 +66,10 @@ function startWorker(): WorkerHandle {
   });
   const handle: WorkerHandle = {
     post: (message: RunMessage) => worker.postMessage(message),
-    answer(bytes, cells) {
-      answers.postMessage(bytes);
-      Atomics.store(cells, CELL.ANSWERED, 1);
+    answer(answer, cells) {
+      if (!cells) return;
+      answers.postMessage(answer);
+      Atomics.add(cells, CELL.ANSWERED, 1);
       Atomics.notify(cells, CELL.ANSWERED);
     },
     hold: (held) => (held ? worker.ref() : worker.unref()),
@@ -81,12 +83,20 @@ function startWorker(): WorkerHandle {
   return handle;
 }
 
+/** The place of the run a function was called for. */
+const places = new AsyncLocalStorage<Place>();
+
 const runner = createRunner({
   maxWorkers: Math.max(2, availableParallelism()),
   startWorker,
   loadModule: once(compileModule),
   icu: null,
   createCells: () => new Int32Array(new SharedArrayBuffer(8)),
+  // a worker's messages arrive in the context of the run that started it
+  inContext: (place, call) =>
+    places.run(place, () => AsyncLocalStorage.bind(call)),
+  placeAround: () => places.getStore(),
+  checkFunctions: () => {},
   async answer(question, { allowNet }, signal) {
     if (question.about === "icu") return await icuData();
     // The request says what the engine allows; what the host allows holds
@@ -111,6 +121,7 @@ export const runFile: (
 export { guidance } from "./guidance";
 export type {
   CompatName,
+  HostFunction,
   Limits,
   RunOptions,
   RunResult,

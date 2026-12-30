@@ -90,8 +90,8 @@ every application, each built the same way.
 
 The engine builds for every target GocciaScript ships: Linux and macOS on x86-64 and aarch64, Windows on x86-64 and
 i386. Only Linux x86-64 has the JIT (`GOCCIA_JIT` in `Goccia.Checks.inc`): it emits code for the System V calling convention
-and reads threadvars `%fs`-relative. Each JIT publication is written to a private writable mapping and sealed
-read-execute before use. Shared stubs live for the process and an engine frees its own compiled code when it ends.
+and names its thread's variables by their distance ([ADR 0399](../adr/0399-every-thread-compiles-its-own-code.md)). Each JIT publication is written to a private writable mapping and sealed
+read-execute before use. An engine frees its own compiled code when it ends, and a thread's last engine the stubs they share.
 See [ADR 0194](../adr/0194-jit-code-mappings-are-sealed-read-execute.md).
 The other targets run the interpreter. With `FPC_TARGET_CPU` and
 `FPC_TARGET_OS` naming another platform, the snapshot comes from a program built for the host
@@ -320,10 +320,10 @@ busy or virtual machine the system can take long to hand it out ([ADR
 A built-in that reads a whole string looks at the deadline and a host's abort every 4,096 to 65,536 code units
 (`PollDeadlineLimits` in `Goccia.VM`): `normalize`, the case mappings, `encodeURIComponent` and its siblings,
 `parseInt`, `parseFloat`, `Number`, `JSON.stringify` and the comparison of two long strings, also in a search through
-an array. So does the hash of a long string that becomes a key: a property's, a `Map`'s, a `Set`'s or a `Symbol`'s.
-`TextEncoder` looks every 262,144, and `BigInt` every `LOOK_WORK` steps. None charges instruction units. `escape` and
-`unescape` are prelude JavaScript and stop as script code does. `normalize` hands the normalizer pieces that end
-before a character that neither reorders nor composes with what precedes it, so the result is the whole text's.
+an array. So does the hash of a long string that becomes a key of an object, a `Map` or a `Set`, or a `Symbol`'s.
+`TextEncoder` looks every 262,144, `BigInt` every `LOOK_WORK` steps, a RegExp compile every `REGEXP_STEP_WORK`. None
+charges instruction units. `escape` and `unescape` are prelude JavaScript and stop as script code does. `normalize`
+hands the normalizer pieces across whose ends nothing reorders or composes, so the result is the whole text's.
 
 Code below the engine, in `source/units`, cannot call `PollInterrupt`: a sandbox's glob, grep and fuzzy search walk
 files and run the regex matcher of `Goccia.RegExp.VM`. It polls `CheckNativeWork` (`Goccia.NativeLimits`) instead,
@@ -523,8 +523,8 @@ virtual filesystem (`Goccia.Modules` `SetFileReadHook`), and `prelude/sandbox.js
 A nested run (`runScript`, or the shell's `goccia`) runs in an engine of its own on the same thread, inside the native's
 call. It has its caller's capabilities, a part of the time, instructions and memory its caller has left
 ([ADR 0400](../adr/0400-the-time-and-instructions-of-nested-sandbox-runs-are-their-caller-s.md)), and under `--deterministic`
-a random stream forked from its caller's. Its value comes back encoded as text (primitives, arrays, own data properties,
-cycles cut) for the caller's realm to decode, and its error with the location only: no code frame, no host suggestions.
+a random stream forked from its caller's. Its value comes back as text (`Goccia.ValueCopy`) for the caller's realm to
+decode, and its error with the location only: no code frame, no host suggestions.
 
 The child has its own heap: its collections free nothing of its caller's, which is collected only before the child would
 be refused memory. When its event loop runs out of work while a `FinalizationRegistry` cell still waits on its target,
@@ -772,8 +772,8 @@ holds the expected lines.
 `.github/workflows/engine.yml` runs part of this in CI on pull requests, each job when the pull request changes a file it reads
 ([which jobs a pull request runs](../build-system.md#which-jobs-a-pull-request-runs)), and in full on pushes to `main` and `feat/g2-**` that change [more than pages or documentation](../build-system.md#which-merges-start-ci-and-engine),
 with the FPC build `toolchain.lock` pins, as the rest of CI. Its tests, except test262, stand in `scripts/engine/ci` ([Adding an engine test](../contributing/workflow.md#adding-an-engine-test)). On Linux x86-64 three jobs build what they run: GocciaTestRunner over
-`tests/` with `--heap-snapshots` and again with the JIT (`--jobs=1 --timeout=0`, so each file's hot code can reach the
-compiled tiers) and the bytecode-file round trip over `tests/`, GocciaTest262Runner over the pinned test262 twice on two runners side by side (the JIT at its default threshold, and at `GOCCIA_JIT_HOT=1`, where every run compiles what it calls), and the limits test, the HTML-like comments test, the early-errors test, the command-line options test, the `run262.py` gate test, the
+`tests/` with `--heap-snapshots` and again with the JIT, as a program and as a
+shared library loaded with `dlopen`, and the bytecode-file round trip over `tests/`, GocciaTest262Runner over the pinned test262 twice on two runners side by side (the JIT at its default threshold, and at `GOCCIA_JIT_HOT=1`, where every run compiles what it calls), and the limits test, the HTML-like comments test, the early-errors test, the command-line options test, the `run262.py` gate test, the
 tampered bytecode-file test and a 1,000-case grammar fuzz campaign. `platform-build` builds GocciaTestRunner for
 macOS and Linux on aarch64, x86-64 macOS and the two Windows targets, and `platform-test` runs `tests/` on each target's own runner;
 on `x86_64-darwin` both switch Spotlight indexing off right after their checkout ([Build system](../build-system.md#ciyml--push-to-main--tags)).

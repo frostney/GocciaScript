@@ -177,6 +177,10 @@ is registered for that in a generated `<Unit>.ThreadState.inc`, which the unit i
   classes), gets a `{ thread-owned: why }` comment directly above it, and is never copied. It must not name an
   engine's memory. A large table that does not differ between engines belongs here, since every byte that moves takes
   time at each change of engine.
+- What a call fills for itself and no later call reads, or puts back to its resting value before it ends, such as the
+  JIT's code buffer and its lists for the template it compiles, is a section of its own,
+  `threadvar { thread-scratch: why }`: never copied either, and free to hold what another engine left. So is a hint
+  that serves whichever engine left it, such as where the JIT asks for its next page.
 - Nothing may keep an engine's threadvar's address where another engine can be used in between: after the change the
   address is the other one's. What another thread stores into, such as a stop, is pointed at the saved copy while the
   engine is away (`MoveStops` in `Goccia.VM`).
@@ -188,7 +192,8 @@ is registered for that in a generated `<Unit>.ThreadState.inc`, which the unit i
   of kilobytes is not a threadvar but a pointer to memory made on first use and freed when the engine ends, as the
   Chinese and Dangi calendars' caches are (`LunisolarCachesMade` in `Goccia.Temporal.Calendar`). On x86_64 Linux
   `scripts/engine/engine-image-test.pas` fails in CI when the registered threadvars an engine image restores pass 128 KB
-  together, and names the largest registered one. It does not count thread-owned threadvars or those set at attach.
+  together, and names the largest registered one. It does not count thread-owned or thread-scratch
+  threadvars, or those set at attach.
 - A process-wide `var` that set-up changes to point at an engine's memory refuses the image on Linux. Cache such
   values per engine, as [Realm Ownership](#realm-ownership--slot-registration) already requires.
 - A record kept in engine memory starts from zeroed memory, padding included: the capture compares every byte, and
@@ -290,7 +295,7 @@ The engine's rules ([Engine § Working rules](engine/README.md#working-rules)):
 
 ### Thread Variables on Hot Paths
 
-Every piece of engine state is a threadvar ([Architecture § Evaluation Context](architecture.md#evaluation-context)), so threadvar access is on every hot path. The engine builds with FPC 3.3.1 from fpc-toolchain with native TLS threadvars, under which a threadvar costs about what a global does: `Goccia.Engine` records that single-thread runs execute 0 to 0.7% more instructions than with globals. The baseline JIT reads threadvars `%fs`-relative, as FPC's own code does.
+Every piece of engine state is a threadvar ([Architecture § Evaluation Context](architecture.md#evaluation-context)), so threadvar access is on every hot path. The engine builds with FPC 3.3.1 from fpc-toolchain with native TLS threadvars, under which a threadvar costs about what a global does: `Goccia.Engine` records that single-thread runs execute 0 to 0.7% more instructions than with globals. Compiled code names a threadvar by its distance from the instruction ([ADR 0399](adr/0399-every-thread-compiles-its-own-code.md)).
 
 Native TLS has had code-generation bugs, and these rules keep the engine clear of them:
 

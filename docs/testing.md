@@ -413,9 +413,9 @@ large to compile in time or stuck in a loop ends at its deadline as a failed
 file (`file timed out after Nms`) instead of holding up the run, and the next
 file runs as before on the same worker, in an engine of its own. Compiled code keeps the
 deadline too, but the optimizing tier stays out of a run with an instruction
-budget or a frame bound, and only the worker thread that holds the JIT runs
-compiled code: to test the baseline JIT and the optimizing tier (Linux x86-64),
-run with `--jobs=1 --timeout=0`, as the Engine workflow does. An engine fault (an access
+budget or a frame bound. To test the baseline JIT and the optimizing tier
+(Linux x86-64), lower the threshold with `GOCCIA_JIT_HOT=1`: every worker
+compiles its own files. An engine fault (an access
 violation, a failed internal assertion, an invalid pointer) is no verdict on the
 file: the run stops there with exit code `70` and the `Engine fault:`
 diagnostic, prints no summary or report, and starts no further file ([CLI
