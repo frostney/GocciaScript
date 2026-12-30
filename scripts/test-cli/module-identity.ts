@@ -211,13 +211,12 @@ export function verifyModuleIdentity() {
       assert.ok(!output.includes("shadows module"), output);
     }
     // a mock that names nothing fails only an import of it, and is still told apart as a nested call; a load error names
-    // a module as its import does, never as only a mock does nor by its path
+    // a module as its import does, never as only a mock does nor, for a virtual module at a file's address, by its path
     write("mock-unresolved.test.js", [
       'import { vi } from "vitest";',
       'import { v } from "./real/mocked.mjs";',
       ...["no-such-package", "./no-such-file.mjs"].map((path) => `vi.mock("${path}", () => ({ v: 2 }));`),
       'vi.unmock("named");',
-      'vi.mock("./real/data.json", () => ({ default: 2 }));',
       'test("mock", async () => {',
       '  vi.mock("./no-such-nested.mjs", () => ({ v: 2 }));',
       "  expect(v).toBe(1);",
@@ -229,7 +228,7 @@ export function verifyModuleIdentity() {
     ]);
     write("real/invalid.json", ["{"]);
     const unresolved = run(TESTRUNNER, "-P", "--no-progress", "--alias", "named=./real/invalid.json",
-      "mock-unresolved.test.js");
+      "--module", "./real/data.json=not JSON", "mock-unresolved.test.js");
     assert.ok(unresolved.includes('A vi.mock("./no-such-nested.mjs") call'), unresolved);
     // a factory's import() and import.meta resolve from the test file's real path, for a module at any address (#3790)
     // whether a file of the same name is beside the mocked module or not
