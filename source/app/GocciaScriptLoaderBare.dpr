@@ -583,11 +583,12 @@ begin
       Options.FileNameExplicit and IsStdinPath(Options.FileName),
       IsInputTerminal) = sdShowUsage then
     begin
+      { first, so help that cannot be written changes nothing about it }
+      ExitCode := EXIT_CODE_USAGE;
       PrintUsage(ErrOutput);
       WriteLn(ErrOutput);
       Write(ErrOutput, NoInputAtTerminalMessage(BARE_PROGRAM_NAME,
         BARE_STDIN_USAGE));
-      ExitCode := EXIT_CODE_USAGE;
     end
     else
       ExitCode := RunBare(Options);

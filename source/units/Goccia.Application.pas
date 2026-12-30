@@ -72,7 +72,7 @@ begin
   { a failed write of a standard stream ended the work: Run tells its own
     cause (StandardStreamsExitCode) }
   if IsStandardStreamFailure(AException) then
-    Exit(0);
+    Exit(ExitCode);
   try
     HandleError(AException);
     Flush(Output);
@@ -128,8 +128,11 @@ end;
 
 class function TGocciaApplication.RunApplication(
   const AClass: TGocciaApplicationClass; const AName: string): Integer;
+type
+  TEndingStep = (esProcessEnding, esFree, esProcessEnded);
 var
   App: TGocciaApplication;
+  Step: TEndingStep;
 begin
   Result := 1;
   { Run stops on a fault inside Execute; this handler stops on one in the
@@ -142,20 +145,31 @@ begin
       {$IFDEF GOCCIA_FAULT_INJECTION}
       InjectFaultAt('shutdown');
       {$ENDIF}
-      if Result <> 0 then
-        AClass.ProcessEnding(Result)
-      else
-        AClass.ProcessEnding(ExitCode);
-      App.Free;
-      AClass.ProcessEnded;
+      { a step whose own output cannot be written does not keep the next from
+        running }
+      for Step := Low(TEndingStep) to High(TEndingStep) do
+        try
+          case Step of
+            esProcessEnding:
+              if Result <> 0 then
+                AClass.ProcessEnding(Result)
+              else
+                AClass.ProcessEnding(ExitCode);
+            esFree: App.Free;
+            esProcessEnded: AClass.ProcessEnded;
+          end;
+        except
+          on E: EInOutError do
+            if not IsStandardStreamFailure(E) then
+              raise;
+        end;
     end;
   except
     on E: Exception do
     begin
       if IsEngineFault(E) then
         AbortOnEngineFault(AName, E);
-      if not IsStandardStreamFailure(E) then
-        raise;
+      raise;
     end;
   end;
   { what the ending itself wrote }

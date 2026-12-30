@@ -335,18 +335,21 @@ begin
   end;
 end;
 
-{ Never raises: the watchdog calls it on its own thread, and then has to end the process }
+function ReportLine(const AExecutor: string; const AOutcome: TFuzzOutcome;
+  const ADetail: string): string;
+begin
+  Result := Format('[%s] %s', [AExecutor, OutcomeName(AOutcome)]);
+  if ADetail <> '' then
+    Result := Result + ': ' + ADetail;
+end;
+
 procedure Report(const AExecutor: string; const AOutcome: TFuzzOutcome;
   const ADetail: string);
-var
-  Line: string;
 begin
   if not GVerbose then
     Exit;
-  Line := Format('[%s] %s', [AExecutor, OutcomeName(AOutcome)]);
-  if ADetail <> '' then
-    Line := Line + ': ' + ADetail;
-  WriteConsoleLine(True, UnicodeString(Line));
+  WriteLn(ErrOutput, ReportLine(AExecutor, AOutcome, ADetail));
+  Flush(ErrOutput);
 end;
 
 constructor TFuzzWatchdog.Create(AMilliseconds: Integer;
@@ -375,8 +378,11 @@ begin
   { the run finished first when Disarm got here before the deadline }
   if InterlockedCompareExchange(FDisarmed, 2, 0) <> 0 then
     Exit;
-  Report(FExecutor, foTimeout, Format('the run passed %d ms',
-    [FMilliseconds]));
+  { a line that cannot be written must not keep this thread from ending the
+    process: the main thread waits for that (Disarm) }
+  if GVerbose then
+    WriteConsoleLine(True, UnicodeString(ReportLine(FExecutor, foTimeout,
+      Format('the run passed %d ms', [FMilliseconds]))));
   { The engine is still running on the main thread: leave without unwinding
     it or running finalization. }
   {$IFDEF UNIX}
@@ -1194,8 +1200,8 @@ begin
 
   if (FileName = '') and IsInputTerminal then
   begin
-    PrintUsage;
     ExitCode := EXIT_USAGE;
+    PrintUsage;
     Exit;
   end;
 

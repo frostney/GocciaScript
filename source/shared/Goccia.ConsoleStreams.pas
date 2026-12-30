@@ -63,8 +63,8 @@ procedure SerializeStandardStreams;
 function IsStandardStreamFailure(const AException: Exception): Boolean;
 
 { For a program's last exception handler: tells what ended the program, as `Error: <its message>` on standard error, and
-  answers AExitCode. For IsStandardStreamFailure it tells nothing and answers 0, which StandardStreamsExitCode turns
-  into the failure's report and its exit code. Never raises: a second failed write would end the program with the RTL's
+  answers AExitCode. For IsStandardStreamFailure it tells nothing and answers the program's ExitCode as it is; a 0
+  becomes the failure's exit code in StandardStreamsExitCode, which reports it. Never raises: a second failed write would end the program with the RTL's
   own report. }
 function ReportEndingError(const AException: Exception; const AExitCode: Integer): Integer;
 
@@ -426,7 +426,7 @@ end;
 function ReportEndingError(const AException: Exception; const AExitCode: Integer): Integer;
 begin
   if IsStandardStreamFailure(AException) then
-    Exit(0);
+    Exit(ExitCode);
   WriteDiagnostic(UnicodeString('Error: ' + AException.Message));
   Result := AExitCode;
 end;

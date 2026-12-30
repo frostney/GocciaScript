@@ -2139,10 +2139,11 @@ begin
           (Paths.Count = 1) and IsStdinPath(Paths[0]),
           IsInputTerminal) = sdShowUsage) then
     begin
+      { first, so help that cannot be written changes nothing about it }
+      ExitCode := EXIT_CODE_USAGE;
       Write(ErrOutput, BuildHelpText);
       WriteLn(ErrOutput);
       Write(ErrOutput, NoInputAtTerminalMessage(Name, StdinUsage));
-      ExitCode := EXIT_CODE_USAGE;
       Exit;
     end;
 

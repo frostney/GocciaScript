@@ -479,8 +479,10 @@ var
 begin
   if not ReadOptionValue('suite-dir', SuiteDirectory) then
   begin
+    { first, so help that cannot be written changes nothing about it }
+    ExitCode := 2;
     PrintUsage;
-    Exit(2);
+    Exit(ExitCode);
   end;
   SuiteDirectory := ExpandFileName(SuiteDirectory);
   if not ReadOptionValue('pin-file', PinPath) then

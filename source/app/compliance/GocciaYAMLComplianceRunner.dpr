@@ -748,8 +748,10 @@ var
 begin
   if not ReadOptionValue('suite-dir', SuiteDirectory) then
   begin
+    { first, so help that cannot be written changes nothing about it }
+    ExitCode := 2;
     PrintUsage(StdErr);
-    Exit(2);
+    Exit(ExitCode);
   end;
   // the known-failures list is gone: every case must pass
   if ReadOptionValue('known-failures', OutputPath) or

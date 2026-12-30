@@ -30247,6 +30247,9 @@ await section("Runner, TestRunner, BenchmarkRunner, Bundler, Bare and REPL: a re
       const thrown = runFull([runner, "no-such-file.js"], "stdout");
       if (thrown.exitCode !== 1 || !thrown.text.includes("no-such-file.js"))
         throw new Error(`Runner on a full device should still name the file it cannot find, got exit ${thrown.exitCode}:\n${thrown.text}`);
+      const verbose = runFull([resolve(FUZZHARNESS), "--verbose", "no-such-file.js"], "stderr");
+      if (verbose.exitCode !== 1)
+        throw new Error(`FuzzHarness whose report a full device refuses should exit 1, got exit ${verbose.exitCode}`);
       for (const program of [runner, bare]) {
         const usage = runFull([program, "--print=false"], "stderr");
         if (usage.exitCode !== 2 || crashed.test(usage.text))

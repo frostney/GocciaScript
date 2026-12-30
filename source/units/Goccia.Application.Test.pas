@@ -24,6 +24,8 @@ type
     procedure Execute; override;
     class procedure ProcessEnding(const AExitCode: LongInt); override;
     class procedure ProcessEnded; override;
+  public
+    destructor Destroy; override;
   end;
 
   TApplicationTests = class(TTestSuite)
@@ -39,6 +41,8 @@ type
 
 var
   GBefore, GAfter: string;
+  { the steps of the ending that ran }
+  GSteps: string;
 
 procedure TGocciaEndingApplication.Execute;
 begin
@@ -46,12 +50,20 @@ end;
 
 class procedure TGocciaEndingApplication.ProcessEnding(const AExitCode: LongInt);
 begin
+  GSteps := GSteps + 'ending ';
   if GBefore <> '' then
     WriteLn(GBefore);
 end;
 
+destructor TGocciaEndingApplication.Destroy;
+begin
+  GSteps := GSteps + 'free ';
+  inherited Destroy;
+end;
+
 class procedure TGocciaEndingApplication.ProcessEnded;
 begin
+  GSteps := GSteps + 'ended';
   if GAfter <> '' then
     WriteLn(GAfter);
 end;
@@ -64,6 +76,7 @@ var
 begin
   GBefore := ABefore;
   GAfter := AAfter;
+  GSteps := '';
   Path := UniqueTempFileName('goccia-application-');
   FileClose(FileCreate(Path));
   ReadOnly := FileOpen(Path, fmOpenRead or fmShareDenyNone);
@@ -77,6 +90,7 @@ begin
     FileClose(ReadOnly);
     DeleteFile(Path);
   end;
+  Expect<string>(GSteps).ToBe('ending free ended');
 end;
 
 procedure TApplicationTests.TestNoWriteAtTheEnd;
