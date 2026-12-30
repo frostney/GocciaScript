@@ -91,6 +91,8 @@ offset, so *n* tokens give at most a fixed number of times *n* entries.
 | The table of the conditionals in an expression in a type | Nothing: the scan goes over the same tokens next | | The brackets and the lists in it are stepped over |
 | `(`, `[` and `{`: arrow parameters, bodies of functions and classes, literals | Where the bracket closes, or that nothing closes it | The bracket, while its closer is there; one that nothing closes, by what it was read as | When a read around it dropped its closer |
 | The scan after a `=>` or a `:` | Where it ends, and how many `:` follow | The `=>` or `:`, whether it is erased, how `await` and `yield` read there | Never |
+| A template that a look read whole | Where it ends (`TGocciaReadTemplate`) | The template, whether it is erased, and how `await` and `yield` read there, no deeper than it was read and while its tokens are the same | When a read around it dropped its tokens |
+| A computed key in a type that a look read | Whether it holds one whole expression (`FLookKeyVerdicts`) | The `[`, while the tokens up to the end of the last such type are the same | When a read dropped one of these tokens |
 | A template | The error that ended it (`FFailedTemplates`), the last one that a guess decided (`FGuessTemplate`), and the nesting limit (`FLimitTemplate`) | The template, the kind of function, the guesses around it, whether it is erased; for the last one that a guess decided also the scan that no other is around; for the limit the depth and, where another read lexed them, the tokens | When a read around it dropped it |
 
 So a token is read again only after a read dropped it, and two kinds of reads are in the last column. Those with a number
@@ -109,9 +111,18 @@ the tree before the guesses beside it:
 | `f<(p = c ? (a) : …)>(1)`, `f<T> / 2` | 0.07, 0.25, 0.82 | 0.04, 0.15, 0.55 |
 | `c ? async (a) : x => f<{ [ … ]: 1 }> / 2` | 0.05, 0.19, 0.68 | 0.01, 0.03, 0.08 |
 | `c ? (a): { [ … ]: 1 } => 1 : 1` around `new C<(p = …)>`, `f<a / 2` | 0.05, 0.20, 0.75 | 0.00, 0.01, 0.01 |
+| `c ? async (a) : x => [ …, await / 2]`, `1` | 0.01, 0.02, 0.09 | 0.00, 0.00, 0.00 |
 
 Without such a `/` they grow with the depth: `f<(p = c ? (a) : … 1 …) => T>(1)` and the same with `new`, `[f<a / 2, …]`,
-`[f<b>(1), …]` and `a < b ? (c) : ([…])`.
+`[f<b>(1), …]` and `a < b ? (c) : ([…])`. So does `` c ? (x): { a: 1 } => `${ … }` : 0 ``, whose template the look at each
+level had read.
+
+A look asks in the same way before a bracket in an arrow function's body (`SettleBeforeGroup`). In
+`c ? (a): T => c ? (a): { [ … ]: 1 } => 1 : 1 : 1` it is the `=>` after the innermost `}` that asks first. The look for the
+outermost arrow function then read every bracket down to there before it asked for the next one, and so did each after
+it: 5.7 times the tokens at 160 levels as at 20, for each level. Asked before the bracket, the innermost look is done
+first and each around it steps over what that read. The pairs of brackets that it found in the type are kept too
+(`TGocciaTokenList.NotePairedGroup`), as each look pairs up the brackets of its type before it reads it.
 
 The depth of a scan grows with the nest's as well. A look counts its levels on from the place that asks for it. If
 each look asked for the next one only at the `/`, at the bottom of a nest of templates, the depth would be the square
@@ -133,6 +144,9 @@ starts further in, where it would not be too deep. Such a program is refused, as
   `c ? (x): T => c ? (x): T => …` in an async function that is once for each level, also without a `/`: 13 % more
   instructions at 64 levels, 26 % at 128, and 16 ms where it was 7 ms at the 500 that the nesting limit allows. Elsewhere
   such a nest costs 3 % more.
+- The nest of keys above takes 1.7 to 1.8 times the instructions it took before, at 50 levels as at 400.
+- In `c ? (): T => async () => …` each look copies the list of the arrow functions around it that read otherwise, which is
+  the square of the depth: 3 and 10 ms at 160 and 320 levels, where it was 1 and 2 ms. No token is read again for it.
 - A chain of `a ? (b) : x => a ? (b) : x => …` before such a `/` takes time that grows with the square of its length, as
   it does on the tree before without the `/`: 5, 18 and 67 ms for 100, 200 and 400 links.
 - So does a nest in which the `:` of each level says how the ones around it read: `a ? b ? async (x) : y => …` with a
@@ -154,4 +168,14 @@ starts further in, where it would not be too deep. Such a program is refused, as
   slowest, 1,200 brackets deep, took 32 s where it was 6 s, and all of them together 1.4 times as long.
 - After a list in an erased expression both `/` of `[(a<b> /+/g)]` are divisions, so it is refused in further brackets
   too, as it is by TypeScript.
+- A `}` that ends no substitution of a template ends every read, unless a `/` before it reads otherwise elsewhere
+  (`TokensLexAlike`). Then it fails only the scan that met it: in `` c ? (a) : ({ [`${(await /}/)}`]: 1 }) `` in an async
+  function a scan first reads a type, in which the `/` divides. Such a `}` in a program that is refused is then met again
+  at each level: a nest of `` (a = c ? (a) : { [`${[ … ]}`]: 1 }) => 1 `` around `await /}/` where `await` is a name takes 24,
+  98 and 380 ms for 60, 120 and 240 levels, where it took 1 ms.
+- So is the end of a template that a bracket in it leaves open: `` c ? (a): T => `${( … )}` : 0 `` around a `}` takes 6, 22
+  and 70 ms for the same depths, where it took 1 to 2 ms. Both are refused, and take 1 s at most below the nesting limit.
+- The slowest valid nest found, `a ? b ? async (x) : y => …` with a `: await / 2` for each level, takes 0.4 s at the
+  deepest level the nesting limit allows, where it took 2 ms. The slowest refused one,
+  `c ? (a) : (f<(p = c ? async (a) : x => c ? (a) : (f<(p = … await / 2 …`, takes 1.1 s, where it took 0.3 s.
 - The answer is not asked for past the parser's nesting limit, which refuses the program itself.

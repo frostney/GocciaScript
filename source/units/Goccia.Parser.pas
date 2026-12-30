@@ -131,6 +131,16 @@ type
     Follower: TGocciaTokenType;
     CanBe: TGocciaTypeArgumentUses;
   end;
+  // A template with substitutions that a look read whole
+  // (TGocciaParser.SplitReturnTypeEnd): the index of its head and of the token
+  // after it, the key it was read by (ReadingKey), how deep, and the token
+  // list's truncation stamp then.
+  TGocciaReadTemplate = record
+    Index, EndIndex, Depth, Stamp: Integer;
+    Key: Int64;
+  end;
+  // The same by the source offset of the head.
+  TGocciaReadTemplates = THashMap<Integer, TGocciaReadTemplate>;
   // What the '<' at a source offset opened when it was last read, whatever the
   // tokens after it were lexed as, by ReadingKey with no reader.
   TGocciaLastArgumentUses = THashMap<Int64, TGocciaTypeArgumentUses>;
@@ -1012,6 +1022,9 @@ type
     // The lists in erased code that were read, for the scans that pass them
     // again (TryReadTypeArgumentList).
     FReadArgumentLists: TGocciaReadArgumentLists;
+    // The templates that a look read whole, for the scans that come to them
+    // again (StepsOverReadTemplate).
+    FReadTemplates: TGocciaReadTemplates;
     FLastArgumentUses: TGocciaLastArgumentUses;
     // The first operand of the expression the next Unary reads, already
     // read: the target of a for head that no `of` or `in` followed, which
@@ -1332,6 +1345,11 @@ type
     // expression (KeyExpressionHolds), and how many keys are being scanned
     // around the current token (SkipPatternKeyExpression).
     FKeyVerdicts: TGocciaKeyVerdicts;
+    // The same for the computed keys in the types that looks read
+    // (LookReadsType), whose '/' can read otherwise than in code: they hold for
+    // the tokens before FLookKeysEnd as they were at FLookKeysStamp.
+    FLookKeyVerdicts: TGocciaKeyVerdicts;
+    FLookKeysEnd, FLookKeysStamp: Integer;
     FKeysScanned: Integer;
 
     // Open one level of nesting, or raise the SyntaxError for nesting past
@@ -1517,6 +1535,7 @@ type
       const AFrom, AUntil, ALexUntil: Integer): Boolean;
     function SharesArgumentStarts(const AIndex: Integer): Boolean;
     function PutBackTakenTokens(const AUntil: Integer): Boolean;
+    function LookReadsType(const AStart, AEnd: Integer): Boolean;
     function SplitReturnTypeEnd(const ASplit: TScanSplit): Integer;
     function SplitConsequents(const ASplit: TScanSplit): Integer;
     function FindSplitRead(const AOffset, AReader, AConsequents: Integer;
@@ -1529,6 +1548,7 @@ type
     function ScanSplitOpensList(const AEntry: TScanBracketEntry): Boolean;
     function ScanSplitHoldsType(const AState: TScanLexicalState): Boolean;
     procedure SettleBeforeTemplate(var AState: TScanLexicalState);
+    procedure SettleBeforeGroup(var AState: TScanLexicalState);
     procedure SettleScanWord(var AState: TScanLexicalState;
       const AIsAwait: Boolean; var AIsOperator: Boolean);
     function ScanSlashFollowsWord: Boolean;
@@ -2800,6 +2820,7 @@ begin
   FFunctionTypeGroups.Free;
   FLexedArgumentStarts.Free;
   FReadArgumentLists.Free;
+  FReadTemplates.Free;
   FLastArgumentUses.Free;
   FProbeEnds.Free;
   FSplitReads.Free;
@@ -2813,6 +2834,7 @@ begin
   FUnpairedGroups.Free;
   FFailedTemplates.Free;
   FKeyVerdicts.Free;
+  FLookKeyVerdicts.Free;
   FActiveIterationLabels.Free;
   FActiveLabels.Free;
   FPrivateClassContexts.Free;
@@ -11154,6 +11176,28 @@ var
     Result := ScanGoal(ScanState);
   end;
 
+  // Steps over the part of the template after a '}'. Where the tokens go on
+  // otherwise, that '}' ended no substitution, which is an error for every read.
+  // Not so where a scan guessed wrong what the code around is and read a '/'
+  // before the '}' as a division, `c ? (a) : ({ [`${(await /}/)}`]: 1 })`: its
+  // read fails there as at a token that does not scan, and the one that reads
+  // the code as it is goes on.
+  function SkipContinuation: TGocciaTokenType;
+  begin
+    try
+      Result := ConsumeTemplateContinuation.TokenType;
+    except
+      on TGocciaLexerError do
+        raise;
+      on E: TGocciaSyntaxError do
+        if TokensLexAlike(HeadIndex) then
+          raise
+        else
+          raise TGocciaLexerError.Create(E.Message, E.Line, E.Column, FFileName,
+            FSourceLines, E.Suggestion);
+    end;
+  end;
+
   // How this one is read.
   function ReadHere: TGocciaLookTemplate;
   begin
@@ -11292,7 +11336,7 @@ begin
         Advance; // gttRightBrace closing the substitution
         // Re-lex the following span with the template-tail goal so it becomes a
         // TemplateMiddle/TemplateTail token instead of a stray template start.
-      until ConsumeTemplateContinuation.TokenType = gttTemplateTail;
+      until SkipContinuation = gttTemplateTail;
       if AInHeadSearch then
         RememberSearchedTemplate(HeadIndex, Context);
     except
@@ -18840,7 +18884,10 @@ const
   starts. A default or a computed key is stepped over by a scan of its own
   tokens (SkipTypeExpression), and a '<<' looks back only over the type name
   before it, so either may be in a stretch. It holds while the token list
-  keeps every token it read (TGocciaTokenList.KeptSince). *)
+  keeps every token it read (TGocciaTokenList.KeptSince).
+
+  The type's text is not built, as nobody asks for it: in a nest of types each
+  would hold the text of all those inside it. *)
 function TGocciaParser.CollectArrowReturnType(out AQuestions,
   AColons: Integer): Integer;
 var
@@ -18876,7 +18923,8 @@ begin
   // A read inside a read keeps nothing.
   if FTypeReadActive then
   begin
-    CollectTypeAnnotation(ARROW_RETURN_TYPE_TERMINATORS);
+    CollectTypeAnnotationTokens(ARROW_RETURN_TYPE_TERMINATORS, '', '',
+      False, False, '', False, False);
     CountTokens(Start, FCurrent, AQuestions, AColons);
     Exit(FCurrent);
   end;
@@ -18891,7 +18939,8 @@ begin
   FTypeReadActive := True;
   FArrowReturnTypeRead := True;
   try
-    CollectTypeAnnotation(ARROW_RETURN_TYPE_TERMINATORS);
+    CollectTypeAnnotationTokens(ARROW_RETURN_TYPE_TERMINATORS, '', '',
+      False, False, '', False, False);
     CountTypeReadTokens(FCurrent);
     // Every stretch the read is still in ends where the read ends.
     while FTypeReadPendingCount > 0 do
@@ -18911,14 +18960,31 @@ end;
 // for the innermost stretch it is in.
 procedure TGocciaParser.CountTypeReadTokens(const AUpTo: Integer);
 var
-  I, Top: Integer;
+  I, Top, CloseIndex: Integer;
 begin
   Top := FTypeReadPendingCount - 1;
-  for I := FTypeReadCounted to AUpTo - 1 do
+  I := FTypeReadCounted;
+  while I < AUpTo do
+  begin
     case FTokens.At(I).TokenType of
+      gttLeftParen, gttLeftBracket, gttLeftBrace:
+        begin
+          // Nothing in a group whose brackets all pair is at a depth that is
+          // counted; only its slashes are.
+          CloseIndex := FTokens.PairedGroupClose(I);
+          if (CloseIndex > I) and (CloseIndex < AUpTo) and
+             (FTypeReadDepth >= 0) and
+             ((Top < 0) or
+              (FTypeReadDepth >= FTypeReadPending[Top].StartDepth)) then
+          begin
+            Inc(FTypeReadTaints, FTokens.SlashRun(I, CloseIndex).Count);
+            I := CloseIndex;
+          end
+          else
+            Inc(FTypeReadDepth);
+        end;
       // A substitution's '}' is a right brace.
-      gttLeftParen, gttLeftBracket, gttLeftBrace, gttTemplateHead,
-      gttTemplateMiddle:
+      gttTemplateHead, gttTemplateMiddle:
         Inc(FTypeReadDepth);
       gttRightParen, gttRightBracket, gttRightBrace:
         begin
@@ -18944,6 +19010,8 @@ begin
       gttSlash, gttSlashAssign, gttRegex:
         Inc(FTypeReadTaints);
     end;
+    Inc(I);
+  end;
   if AUpTo > FTypeReadCounted then
     FTypeReadCounted := AUpTo;
 end;
@@ -19934,6 +20002,52 @@ var
 
   function SkipClassHead: Boolean; forward;
 
+  // Whether a look read the template at the cursor whole, alike, and its tokens
+  // are still there: the cursor is then after it. Where a guess decides how the
+  // template reads, that is settled first; a look read it, so mostly its answer
+  // is known.
+  function StepsOverReadTemplate: Boolean;
+  var
+    Known: TGocciaReadTemplate;
+    Offset, Reader: Integer;
+    IsErased: Boolean;
+    Place: TScanPlace;
+    // A copy: the look scans, and so may move FSplits.
+    Split: TScanSplit;
+
+    function IsThere: Boolean;
+    begin
+      Result := (Known.Index = FCurrent) and (FNestingDepth <= Known.Depth) and
+        (FTokens.KeptSince(Known.Stamp) >= Known.EndIndex);
+    end;
+
+  begin
+    Result := False;
+    Offset := FTokens[FCurrent].StartOffset;
+    if not Assigned(FReadTemplates) or
+       not FReadTemplates.TryGetValue(Offset, Known) or not IsThere then
+      Exit;
+    IsErased := ScanState.IsErased or ScanSplitHoldsType(ScanState);
+    Place := ScanPlaceAt(ScanState);
+    if Place.Reader > 0 then
+    begin
+      Split := FSplits[Place.LastSplit - 1];
+      if (AskSplit(ScanState, Split, FScanBracketTop) <= Offset) and
+         not HasSurplusColon(Place) then
+        Reader := PlaceReader(Place)
+      else
+        Reader := 0;
+    end
+    else
+      Reader := ScanReaderAt(ScanState);
+    // A look may have given the token at the cursor back.
+    PeekWithLexicalGoal(glgInputElementDiv);
+    Result := (Reader > 0) and IsThere and
+      (Known.Key = ReadingKey(Offset, Reader, IsErased));
+    if Result then
+      FCurrent := Known.EndIndex;
+  end;
+
   // A template with substitutions at the cursor, each substitution scanned
   // as any expression is, so that its type syntax is read as the parse reads
   // it and the ends of the scans in it are kept for the probes there. False
@@ -19946,9 +20060,18 @@ var
     LexesTokens: Boolean;
     RowState: TScanLexicalState;
     StartLexer: TGocciaLexerCheckpoint;
+    Known: TGocciaReadTemplate;
+    Words, Keys, Recordable: Integer;
+    Refused: Boolean;
   begin
     StartIndex := FCurrent;
     StartOffset := FTokens[FCurrent].StartOffset;
+    if StepsOverReadTemplate then
+      Exit(True);
+    Words := FSettledWords;
+    Keys := FKeysScanned;
+    Recordable := FScanRecordableFrom;
+    Refused := FProbeRefused;
     LexesTokens := LexesTemplateAtCursor;
     if Assigned(FLexer) then
       StartLexer := FLexer.CreateCheckpoint;
@@ -19984,6 +20107,25 @@ var
           Advance; // the '}' that closes the substitution
         until ConsumeTemplateContinuation.TokenType = gttTemplateTail;
         Result := True;
+        // Kept for the scans that read it alike, where no guess around it
+        // decides how it reads and none of its words was settled, and it
+        // changed nothing that the scan around it goes on with.
+        if FLookTemplate.InLook and (ScanState.SplitBracket = 0) and
+           (ScanState.OuterPlace.Place.Reader = 0) and
+           (ScanPlaceAt(ScanState).Reader = 0) and
+           (Words = FSettledWords) and (Keys = FKeysScanned) and
+           (Recordable = FScanRecordableFrom) and (Refused = FProbeRefused) then
+        begin
+          if not Assigned(FReadTemplates) then
+            FReadTemplates := TGocciaReadTemplates.Create;
+          Known.Index := StartIndex;
+          Known.EndIndex := FCurrent;
+          Known.Depth := LevelDepth - 1;
+          Known.Stamp := FTokens.TruncationStamp;
+          Known.Key := ReadingKey(StartOffset, ScanReaderAt(ScanState),
+            ScanState.IsErased);
+          FReadTemplates.AddOrSetValue(StartOffset, Known);
+        end;
       except
         // The scans of all the groups around this template end here.
         on E: EGocciaGroupLexerError do
@@ -20595,6 +20737,7 @@ begin
       case CurrentType of
         gttLeftParen, gttLeftBracket, gttLeftBrace:
           begin
+            SettleBeforeGroup(ScanState);
             Inc(Depth);
             if Depth = Length(Levels) then
               SetLength(Levels, Depth * 2);
@@ -32562,6 +32705,28 @@ begin
     Taken.First + Taken.Count);
 end;
 
+// Whether the tokens from AStart up to AEnd are a type, for a look. A type in
+// a computed key of another has a look of its own, so the keys read stay known.
+function TGocciaParser.LookReadsType(const AStart, AEnd: Integer): Boolean;
+begin
+  if not Assigned(FLookKeyVerdicts) then
+    FLookKeyVerdicts := TGocciaKeyVerdicts.Create
+  else if FTokens.KeptSince(FLookKeysStamp) < FLookKeysEnd then
+  begin
+    FLookKeyVerdicts.Clear;
+    FLookKeysEnd := 0;
+  end;
+  FLookKeysStamp := FTokens.TruncationStamp;
+  FLookKeysEnd := Max(FLookKeysEnd, AEnd);
+  FTypeGrammarScratch.Verdicts := FLookKeyVerdicts;
+  try
+    Result := TypeGrammarAccepts(FTokens, tgcAnnotation, AStart, AEnd,
+      FTypeGrammarScratch);
+  finally
+    FTypeGrammarScratch.Verdicts := nil;
+  end;
+end;
+
 (* Where the return type ends that starts at the ':' of ASplit, a conditional's
   after a ')': the source offset of its '=>', or -1 where the ':' is the
   conditional's own, `c ? (x) : y => z`.
@@ -32640,8 +32805,7 @@ var
     end;
     FStepsOverReturnType := False;
     Result := CheckWithLexicalGoal(gttArrow, glgInputElementDiv) and
-      TypeGrammarAccepts(FTokens, tgcAnnotation, ASplit.Colon, FCurrent,
-        FTypeGrammarScratch);
+      LookReadsType(ASplit.Colon, FCurrent);
   end;
 
 begin
@@ -33176,6 +33340,30 @@ begin
   ScanSplitHoldsType(AState);
   // A look may have given the token at the cursor back.
   PeekWithLexicalGoal(glgInputElementDiv);
+end;
+
+// The same before a bracket at the cursor of a look, for the arrow function's
+// body it is in. Asked at the first word in the bracket that depends on it, or
+// at a '=>' there, that look goes over the bracket's content again, up to the
+// next bracket in it, and so on: each level of a nest is read from each around
+// it. Asked here, it leaves the brackets it read closed, and this look steps
+// over them.
+procedure TGocciaParser.SettleBeforeGroup(var AState: TScanLexicalState);
+var
+  Place: TScanPlace;
+  // A copy: the look scans, and so may move FSplits.
+  Split: TScanSplit;
+begin
+  if not FLookTemplate.InLook or (FTokens.GroupClose(FCurrent) >= 0) then
+    Exit;
+  Place := ScanPlaceAt(AState);
+  if Place.Reader <= 0 then
+    Exit;
+  Split := FSplits[Place.LastSplit - 1];
+  AskSplit(AState, Split, FScanBracketTop);
+  PlaceReader(Place);
+  // A look may have given the token at the cursor back.
+  PeekWithLexicalGoal(ScanGoal(AState));
 end;
 
 // Settles whether the word at the cursor, an `await` or a `yield`, is an

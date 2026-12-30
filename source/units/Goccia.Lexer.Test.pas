@@ -233,6 +233,20 @@ begin
     Expect<Integer>(Tokens.GroupClose(0)).ToBe(7);
     Expect<Integer>(Tokens.GroupClose(5)).ToBe(6);
 
+    // Only a recorded group is noted as one whose brackets all pair, with the
+    // closer it was recorded with, and recording it again keeps the note.
+    Expect<Integer>(Tokens.PairedGroupClose(0)).ToBe(-1);
+    Tokens.NotePairedGroup(0, 6);
+    Tokens.NotePairedGroup(2, 4);
+    Expect<Integer>(Tokens.PairedGroupClose(0)).ToBe(-1);
+    Expect<Integer>(Tokens.PairedGroupClose(2)).ToBe(4);
+    Expect<Integer>(Tokens.GroupClose(2)).ToBe(4);
+    Tokens.NotePairedGroup(0, 7);
+    Tokens.RecordGroup(0, 7);
+    Expect<Integer>(Tokens.PairedGroupClose(0)).ToBe(7);
+    Expect<Integer>(Tokens.GroupClose(0)).ToBe(7);
+    Expect<Integer>(Tokens.PairedGroupClose(5)).ToBe(-1);
+
     // Reset keeps the storage and no record: the same tokens in the same
     // slots answer nothing until a scan pairs them again.
     Tokens.Reset;

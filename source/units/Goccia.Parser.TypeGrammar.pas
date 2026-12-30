@@ -473,8 +473,9 @@ type
     FAmbientBindings: Boolean;
     FDepth: Integer;
     // Its GroupEnds holds the index just past the group each opening
-    // bracket opens, from FStart, or 0 before it is known; computed the
-    // first time a group is stepped over, so each step is one look up.
+    // bracket opens, from FStart, 0 when nothing closes it and -1 when it is
+    // in a group that was stepped over (PairedEnd); computed the first time a
+    // group is stepped over, so each step is one look up.
     FScratch: PGocciaTypeGrammarScratch;
     FGroupEndsKnown: Boolean;
     // The first closer in the run that closes nothing or a bracket of another
@@ -537,7 +538,8 @@ type
     procedure FailEscapedKeyword;
     procedure Enter; inline;
     procedure Leave; inline;
-    procedure ComputeGroupEnds;
+    procedure ComputeGroupEnds(const AStepsOverGroups: Boolean = True);
+    function PairedEnd(const AIndex: Integer): Integer;
     procedure SkipGroup;
     procedure SkipBody;
     function HasUnpairedBracket(out AError: TGocciaTypeGrammarError): Boolean;
@@ -1590,51 +1592,93 @@ end;
 // middle or tail token. An unpaired closer pairs with nothing, and one of
 // another kind than its opener is a fault where the group is stepped over
 // (SkipBody).
-procedure TTypeGrammarReader.ComputeGroupEnds;
+//
+// A group that a scan recorded and in which every bracket paired here is noted
+// in the token list. Another read of its tokens steps over it
+// (AStepsOverGroups) and leaves the ends inside it at -1, for PairedEnd: a type
+// in a nest of types is read once for each type around it, and must not go over
+// all of its tokens each time.
+procedure TTypeGrammarReader.ComputeGroupEnds(const AStepsOverGroups: Boolean);
 var
-  Top, I: Integer;
-  Opener: TGocciaTokenType;
+  Top, I, CloseIndex, LastMismatch, OpenIndex: Integer;
 begin
   if Length(FScratch^.GroupEnds) < FEnd - FStart then
   begin
     SetLength(FScratch^.GroupEnds, FEnd - FStart);
     SetLength(FScratch^.Stack, FEnd - FStart);
   end;
+  if FEnd > FStart then
+    FillChar(FScratch^.GroupEnds[0], (FEnd - FStart) * SizeOf(Integer), $FF);
   Top := 0;
   FMismatchedCloser := -1;
-  for I := FStart to FEnd - 1 do
+  LastMismatch := -1;
+  I := FStart;
+  while I < FEnd do
   begin
     FScratch^.GroupEnds[I - FStart] := 0;
     case FTokens.At(I).TokenType of
       gttLeftParen, gttLeftBracket, gttLeftBrace, gttTemplateHead,
       gttTemplateMiddle:
         begin
-          FScratch^.Stack[Top] := I;
-          Inc(Top);
+          CloseIndex := -1;
+          if AStepsOverGroups then
+            CloseIndex := FTokens.PairedGroupClose(I);
+          if (CloseIndex > I) and (CloseIndex < FEnd) then
+          begin
+            FScratch^.GroupEnds[I - FStart] := CloseIndex + 1;
+            I := CloseIndex;
+            FScratch^.GroupEnds[I - FStart] := 0;
+          end
+          else
+          begin
+            FScratch^.Stack[Top] := I;
+            Inc(Top);
+          end;
         end;
       gttRightParen, gttRightBracket, gttRightBrace:
         if Top = 0 then
         begin
+          LastMismatch := I;
           if FMismatchedCloser < 0 then
             FMismatchedCloser := I;
         end
         else
         begin
           Dec(Top);
-          FScratch^.GroupEnds[FScratch^.Stack[Top] - FStart] := I + 1;
-          Opener := FTokens.At(FScratch^.Stack[Top]).TokenType;
-          if (FMismatchedCloser < 0) and
-             (FTokens.At(I).TokenType <> CloserOf(Opener)) then
-            FMismatchedCloser := I;
+          OpenIndex := FScratch^.Stack[Top];
+          FScratch^.GroupEnds[OpenIndex - FStart] := I + 1;
+          if FTokens.At(I).TokenType <>
+             CloserOf(FTokens.At(OpenIndex).TokenType) then
+          begin
+            LastMismatch := I;
+            if FMismatchedCloser < 0 then
+              FMismatchedCloser := I;
+          end
+          else if LastMismatch < OpenIndex then
+            FTokens.NotePairedGroup(OpenIndex, I);
         end;
     else
       ;
     end;
+    Inc(I);
   end;
   FUnclosedOpener := -1;
   if Top > 0 then
     FUnclosedOpener := FScratch^.Stack[Top - 1];
   FGroupEndsKnown := True;
+end;
+
+// The index just past the group that the token at AIndex opens, or 0.
+function TTypeGrammarReader.PairedEnd(const AIndex: Integer): Integer;
+begin
+  Result := FScratch^.GroupEnds[AIndex - FStart];
+  if Result >= 0 then
+    Exit;
+  Result := FTokens.PairedGroupClose(AIndex) + 1;
+  if (Result > 0) and (Result <= FEnd) then
+    Exit;
+  ComputeGroupEnds(False);
+  Result := FScratch^.GroupEnds[AIndex - FStart];
 end;
 
 // Whether a run that nests too deep to be read holds a bracket that does not
@@ -1684,7 +1728,7 @@ var
 begin
   if not FGroupEndsKnown then
     ComputeGroupEnds;
-  GroupEnd := FScratch^.GroupEnds[FPosition - FStart];
+  GroupEnd := PairedEnd(FPosition);
   if GroupEnd = 0 then
     FPosition := FEnd
   else
@@ -3252,8 +3296,8 @@ begin
       Last := Start + 1;
       while (Last < FEnd) and not (FTokens.At(Last).TokenType in
             [gttRightParen, gttRightBracket, gttRightBrace]) do
-        if FScratch^.GroupEnds[Last - FStart] > 0 then
-          Last := FScratch^.GroupEnds[Last - FStart]
+        if PairedEnd(Last) > 0 then
+          Last := PairedEnd(Last)
         else
           Inc(Last);
       RefuseStatementEnd(Start + 1, Last, AWhat, AWhere);
@@ -4111,7 +4155,7 @@ end;
 // The index just past the group the token at AIndex opens.
 function TTypeGrammarReader.GroupEndAt(const AIndex: Integer): Integer;
 begin
-  Result := FScratch^.GroupEnds[AIndex - FStart];
+  Result := PairedEnd(AIndex);
   if Result = 0 then
     Result := FEnd;
 end;

@@ -5093,6 +5093,8 @@ console.log("A type alias with no '=' or no type...");
     { desc: "type parameters closed three times by a >>>=", source: "type T<U>>>= U;\n", message: noListAssign, line: 1, column: 10 },
     { desc: "a ) that closes nothing in the type parameters", source: "type T<U)> = U;\n", message: 'Unexpected ")" in type syntax', line: 1, column: 9 },
     { desc: "a ] that closes nothing in the type parameters", source: "type T<U]> = U;\n", message: 'Unexpected "]" in type syntax', line: 1, column: 9 },
+    // A scan has stepped over the function's body, and so over its brackets.
+    { desc: "a ) that closes nothing in a template in a key", source: "type T = { [() => { return `${)}` }]: 1 };\n", message: 'Unexpected ")" in type syntax', line: 1, column: 31 },
   ];
   // Without ASI a line break ends nothing, so the alias's name may be on the
   // line after `type`, and a variable named `type` alone on its line names an
@@ -19345,6 +19347,20 @@ const work = (text) => {
         ["defaults in a call's type arguments in a conditional's other branch", 25, 1.8, { ...alone, open: "f<(p = c ? (a) : ", inner: "1", close: ") => T>(1)" }],
         ["defaults in the type arguments of 'new' in a conditional's other branch", 25, 1.8, { ...alone, open: "new C<(p = c ? (a) : ", inner: "1", close: ") => T>()" }],
         ["templates in a conditional's other branch, past the nesting limit", 140, 1.8, { ...alone, open: "c ? async (a) : x => `${", inner: "1", close: "}`" }],
+        // The look at each ':' reads the template in the body, and the scan
+        // that asked and the looks around it step over it (3.7 to 4.9 where
+        // each read it again).
+        ["templates in the bodies of arrow functions with an object type as return type", 25, 1.8, { ...alone, open: "c ? (x): { a: 1 } => `${", inner: "1", close: "}` : 0" }],
+        ["templates in the bodies of arrow functions without parameters", 25, 1.8, { ...alone, open: "c ? (): T => `${", inner: "1", close: "}` : 0" }],
+        ["templates in the bodies of async arrow functions", 25, 1.8, { ...alone, open: "c ? async (x): { a: 1 } => `${", inner: "1", close: "}` : 0" }],
+        ["templates in templates in the bodies of arrow functions", 25, 1.8, { ...alone, open: "c ? (x): { a: 1 } => `${`d${2}${", inner: "1", close: "}`}` : 0" }],
+        ["tagged templates in the bodies of arrow functions", 25, 1.8, { ...alone, open: "c ? (x): { a: 1 } => t`${", inner: "1", close: "}` : 0" }],
+        ["templates in the bodies of arrow functions, past the nesting limit", 60, 1.8, { ...alone, open: "c ? (x): { a: 1 } => `${", inner: "1", close: "}` : 0" }],
+        // Each look settles the arrow function around a bracket before it goes
+        // into it, and reads no key again (1.0 by instructions; 5.7 and 3.8
+        // where the looks went to the innermost bracket first).
+        ["keys in the return types of arrow functions in the bodies of others", 20, 2.5, { ...alone, open: "c ? (a): T => c ? (a): { [", inner: "1", close: "]: 1 } => 1 : 1 : 1" }],
+        ["keys in return types in parentheses after '=>'", 20, 2.5, { ...alone, open: "c ? (a) : x => (c ? (a): { [", inner: "1", close: "]: 1 } => 1 : 1)" }],
         ["comparisons with a default around a division", 25, 16, { ...alone, open: "f<(p = c ? (a) : ", inner: "f<T> / 2", close: ")>(1)" }],
         ["comparisons of 'new' with a default around a division", 25, 16, { ...alone, open: "c ? (a) : (new C<(p = ", inner: "f<T> / 2", close: ")>)" }],
         ["defaults with an async arrow function in a type", 25, 1.8, { before: "type X = { [", after: "]: 1 };\n", open: "f<(p = c ? async (a) : x => ", inner: "a / 2", close: ") => T>(1)" }],
@@ -19404,7 +19420,7 @@ console.log("A '/' after await where a conditional's ':' could start a return ty
   // reads `await` as it did (#3956). Each value depends on where the arrow
   // functions end.
   const header = 'const await = 8;\nconst a = 4, b = 2, c = 1, d = 0, x = "x", z = 3, f = (v) => v;\nconst async = (v) => "called " + v;\n';
-  const rows: ReadonlyArray<readonly [label: string, expression: string, print: string, expected: string]> = [
+  const rows: ReadonlyArray<readonly [label: string, expression: string, print: string, expected: string, names?: readonly string[]]> = [
     ["a regular expression in an async function's other branch", "async function () { return c ? c ? (): {} => c ? (): T => 1 : 2 : (await /[)]/) : c; }", "r().then((v) => console.log(v()()))", "1"],
     // TypeScript takes `async(x)` for a call here, as `/ 2) : z /` would be a
     // regular expression in an async arrow function's body.
@@ -19427,11 +19443,29 @@ console.log("A '/' after await where a conditional's ':' could start a return ty
     ["a conditional after an async arrow function's body", "(p = d ? (): {} => async (q) => 1 : c ? await / 2 : 2) => p", "console.log(r())", "4"],
     // TypeScript reads comparisons here too.
     ["a key in a call's type arguments", "c ? (): {} => async () => f<{ [(await /]/)]: 1 }>(b) : f", "r()().then((v) => console.log(v))", "false"],
+    // Read as a type, the '/' divides, and the '}' after it ends no
+    // substitution: the read fails, and the program does not. In a TypeScript
+    // file `a < b > /` divides in code that runs too.
+    ["a '}' in a regular expression in brackets in a template in a key", "async () => d ? (a) : ({ [`${(await /}/)}`]: 1 })", "r().then((v) => console.log(Object.keys(v)[0]))", "/}/"],
+    ["a '}' in a regular expression after yield in a template in a key", "function* () { return d ? (a) : ({ [`${[yield /}/]}`]: 1 }); }", "console.log(String(r().next().value))", "/}/"],
+    ["a '}' in a regular expression in a template in a second other branch", "async () => d ? (a) : ({ [d ? (a) : `${(await /}/)}`]: 1 })", "r().then((v) => console.log(Object.keys(v)[0]))", "/}/"],
+    ["a '}' in a regular expression after comparisons in a template in a default", "(d ? (a) : (p = `${(a < b > /}/)}`) => p)()", "console.log(r)", "false", ["case.js"]],
+    ["a '}' in a regular expression after comparisons in a template in a key", "d ? (a) : { [`${(a < b > /}/)}`]: 1 }", "console.log(Object.keys(r)[0])", "false", ["case.js"]],
+    // A look reads each template in one state and another scan comes to it in
+    // another: in code and in a type, and where `await` is a word that takes an
+    // operand and where it is a name. TypeScript refuses the last two, whose
+    // `async (x)` is a call: its arrow function's body would hold an
+    // unterminated regular expression.
+    ["a template read as code and in a type", "c ? (): T => [d ? (a) : ({ [c ? (x): { a: 1 } => `${await / 2}` : 0]: 1 })] : 1", "console.log(Object.keys(r()[0])[0])", "(x): { a: 1 } => `${await / 2}`"],
+    ["a template with await and a regular expression read in a type", "c ? async (): T => c ? (x): { [c ? async (x): { a: 1 } => `${[await /2/g]}` : 0]: 1 } => 1 : 2 : 3", "r().then((v) => console.log(v()))", "1"],
+    ["a template with await and a regular expression read as code and in a type", "c ? (): T => d ? (a) : ({ [c ? async (x): { a: 1 } => `${[await /2/g]}` : 0]: 1 }) : 3", "console.log(Object.keys(r())[0])", "async (x): { a: 1 } => `${[await /2/g]}`"],
+    ["a template read in an async arrow function and after a call", "(p = c ? (): T => d ? async (x) : y => [`${await}`, await / 2] : 0) => p", "console.log(r()()(0).join())", "8,4"],
+    ["a template read in an async arrow function and after a call in a key", "d ? (a) : ({ [c ? (): T => d ? async (x) : y => [`${await}`, await / 2] : 0]: 1 })", "console.log(Object.keys(r)[0])", "(): T => d ? async (x) : y => [`${await}`, await / 2]"],
   ];
   const tmp = mkdtemp("goccia-guessed-returns-");
   try {
-    for (const [label, expression, print, expected] of rows)
-      for (const name of ["case.js", "case.ts"])
+    for (const [label, expression, print, expected, names = ["case.js", "case.ts"]] of rows)
+      for (const name of names)
         for (const before of ["", "const q = () => new C < T > /2/g;\n"]) {
           const file = join(tmp, name);
           writeFileSync(file, `${header}${before}const r = ${expression};\n${print};\n`);

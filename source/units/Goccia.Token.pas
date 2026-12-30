@@ -74,7 +74,8 @@ type
     // (TGocciaParser.ReadsGenericFunctionTypeHead). Nothing steps over a group
     // from a '<<' (SkipToRecordedGroupClose steps only from '(', '[' and '{').
     // On a 64-bit target the field fills the record's padding, so a token stays
-    // 24 bytes; on a 32-bit one it adds 4.
+    // 24 bytes; on a 32-bit one it adds 4. In the closing bracket it is negative
+    // once every bracket inside the group is known to pair too (NotePairedGroup).
     FGroupPartner: Integer;
     function GetSpan: TGocciaSourceSpan;
     function GetTemplateValue: TGocciaTemplateTokenValue;
@@ -180,9 +181,11 @@ type
     // Clear, keeping the token storage for the next tokens
     procedure Reset;
     // Records that the bracket at AOpenIndex opens a group that the bracket
-    // at ACloseIndex closes, with every bracket between them paired inside
-    // it. A scan that passes the group again can step from one to the other
-    // (GroupClose). The parser also records a '<<' in a type with the '>'
+    // at ACloseIndex closes, as the scan that read the group paired them. A
+    // scan that passes the group again can step from one to the other
+    // (GroupClose). A closer in a template's substitution that closes nothing
+    // (`${)}`) does not keep the groups around it from being recorded: the
+    // program is refused when the template is parsed. The parser also records a '<<' in a type with the '>'
     // that closes its function type's type parameters, which pairs no
     // brackets: the record there says that the '<<' opens two lists.
     procedure RecordGroup(const AOpenIndex, ACloseIndex: Integer); inline;
@@ -193,6 +196,12 @@ type
     // token still points back at the opening one: deleting the closer, or
     // any token before it, deletes the closer too.
     function GroupClose(const AOpenIndex: Integer): Integer; inline;
+    // Notes that every bracket inside the recorded group from AOpenIndex to
+    // ACloseIndex pairs, a template's substitutions included. Without a record
+    // of that group it notes nothing.
+    procedure NotePairedGroup(const AOpenIndex, ACloseIndex: Integer); inline;
+    // GroupClose, but -1 also for a group that NotePairedGroup did not name.
+    function PairedGroupClose(const AOpenIndex: Integer): Integer; inline;
     // The fewest tokens any truncation after the one numbered AStamp kept
     // (Delete, Truncate, Reset, Clear), or High(Integer) when none came
     // after it. A reader that saw the first N tokens when TruncationStamp
@@ -550,15 +559,6 @@ begin
   FTemplateValues := nil;
 end;
 
-procedure TGocciaTokenList.RecordGroup(const AOpenIndex, ACloseIndex: Integer);
-begin
-  if (AOpenIndex < 0) or (ACloseIndex <= AOpenIndex) or
-     (ACloseIndex >= FCount) then
-    Exit;
-  At(AOpenIndex)^.FGroupPartner := ACloseIndex + 1;
-  At(ACloseIndex)^.FGroupPartner := AOpenIndex + 1;
-end;
-
 function TGocciaTokenList.GroupClose(const AOpenIndex: Integer): Integer;
 var
   CloseIndex: Integer;
@@ -570,8 +570,33 @@ begin
   // A slot written since the record was made starts zeroed and points back
   // at nothing; a later record for the same closer rewrites both ends.
   if (CloseIndex > AOpenIndex) and (CloseIndex < FCount) and
-     (At(CloseIndex)^.FGroupPartner = AOpenIndex + 1) then
+     (Abs(At(CloseIndex)^.FGroupPartner) = AOpenIndex + 1) then
     Result := CloseIndex;
+end;
+
+procedure TGocciaTokenList.RecordGroup(const AOpenIndex, ACloseIndex: Integer);
+begin
+  if (AOpenIndex < 0) or (ACloseIndex <= AOpenIndex) or
+     (ACloseIndex >= FCount) then
+    Exit;
+  if GroupClose(AOpenIndex) = ACloseIndex then
+    Exit;
+  At(AOpenIndex)^.FGroupPartner := ACloseIndex + 1;
+  At(ACloseIndex)^.FGroupPartner := AOpenIndex + 1;
+end;
+
+procedure TGocciaTokenList.NotePairedGroup(const AOpenIndex,
+  ACloseIndex: Integer);
+begin
+  if GroupClose(AOpenIndex) = ACloseIndex then
+    At(ACloseIndex)^.FGroupPartner := -(AOpenIndex + 1);
+end;
+
+function TGocciaTokenList.PairedGroupClose(const AOpenIndex: Integer): Integer;
+begin
+  Result := GroupClose(AOpenIndex);
+  if (Result >= 0) and (At(Result)^.FGroupPartner > 0) then
+    Result := -1;
 end;
 
 function TGocciaTokenList.GetItem(const AIndex: Integer): TGocciaToken;
