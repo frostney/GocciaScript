@@ -869,10 +869,11 @@ const
   { what a realm's set-up borrows of that depth (the depth counterpart of Goccia.VM's REALM_STACK_LOAN) }
   NATIVE_DEPTH_LOAN = 50 * NATIVE_DEPTH_ENTRY;
 threadvar
-  { the nesting of the guarded entries and of natives that recurse, and the depth lent beyond NATIVE_DEPTH_MAX (NativeDepthLend). Goccia.VM reads and
-    writes NativeDepth directly, without the noinline accessor docs/core-patterns.md asks for: that rule keeps x86
-    native TLS from an absolute relocation, and only WebAssembly (and Lakon) define GOCCIA_HIDDEN_CALL_STACK, where
-    threadvars are not x86 TLS (on wasm32-wasip1 they are plain globals) }
+  { the nesting of the guarded entries and of natives that recurse, and the depth lent beyond NATIVE_DEPTH_MAX
+    (NativeDepthLend). Other units read and write NativeDepth directly, without the noinline accessor
+    docs/core-patterns.md asks for: that rule keeps x86 native TLS from an absolute relocation, and only WebAssembly
+    (and Lakon) define GOCCIA_HIDDEN_CALL_STACK, where threadvars are not x86 TLS (on wasm32-wasip1 they are plain
+    globals) }
   NativeDepth, NativeDepthLent: Integer;
 { NATIVE_DEPTH_LOAN more depth lent (a realm's set-up, as NativeGuardLend lends it stack); the depth lent before, for
   NativeDepthRestore, which puts it back as it was however often it is called }

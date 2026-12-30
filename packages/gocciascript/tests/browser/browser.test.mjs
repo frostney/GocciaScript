@@ -180,6 +180,13 @@ async function functionsInPage(siteUrl) {
     "const f = (n) => f(n + 1) + 1; let name; try { f(0); } catch (e) { name = e.name; } name",
     { functions },
   );
+  // each copy is made while the one around it is
+  const copies = await goccia(
+    `const wrap = (v) => { for (const _ of Array(100).keys()) v = [v]; return v; };
+     const again = () => same(wrap({ get a() { return again(); } }));
+     let name; try { again(); } catch (e) { name = e.name; } name`,
+    { functions },
+  );
   const taken = await goccia("1", { functions: { console() {} } }).catch(
     failed,
   );
@@ -226,6 +233,7 @@ async function functionsInPage(siteUrl) {
     endless: { stderr: endless.stderr, kept: kept(endless) },
     aborted: { aborted: aborted.aborted, ms: abortMs, kept: kept(aborted) },
     recursion: recursion.value ?? recursion.stderr,
+    copies: copies.value ?? copies.stderr,
     taken,
     both: both.map(({ value }) => value),
   };
@@ -284,6 +292,7 @@ for (const browserName of browsers) {
         assert.ok(called.aborted.ms < 4000);
         assert.equal(called.aborted.kept, seen.isolated ? "1" : "");
         assert.equal(called.recursion, "RangeError");
+        assert.equal(called.copies, "RangeError");
         assert.match(called.taken, /^TypeError: .* has a global "console"/);
         assert.deepEqual(called.both, [1, 2]);
         assert.deepEqual(new Set(called.nestedRuns), new Set([42]));

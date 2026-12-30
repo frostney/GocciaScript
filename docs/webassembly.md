@@ -79,10 +79,10 @@ The module runs without threads, sockets or FFI:
 - The host's call stack is all the native recursion has. A recursion through built-ins ends in a `RangeError`
   after 300 nested calls, and one that re-enters the interpreter from a built-in (a callback) after 250; proxies
   forward at most 800 deep, JSON nests at most 1,000 deep, `flat` 2,400, and source code 256 levels (with syntax
-  trees at most 1,536 tall). The levels of JSON and `flat` count toward the 300 calls, 4 and 8 of them as one, so a
-  getter that starts the same built-in again ends in the `RangeError` too. These were measured against V8's default
-  WebAssembly stack of 984 KB; other native recursion has no limit of its own and can still overflow the host's stack,
-  which ends the module.
+  trees at most 1,536 tall). The levels of JSON, of `flat` and of a value copied for a host's function count
+  toward the 300 calls (4 levels of JSON or a copy as one call, 8 of `flat`), so a getter that starts the same built-in
+  again ends in the `RangeError` too. These were measured against V8's default WebAssembly stack of 984 KB; other native
+  recursion has no limit of its own and can still overflow the host's stack, which ends the module.
 - Linear memory has no lazy virtual mappings, so the default nursery is 1 MiB (`EngineNurseryBytes`), the temp root
   stack (`TempRoots`), gray stack, remembered list, and chunked call-frame stack (`FrameChunks`) start small and grow
   on demand up to their full limits, and the value stack (`VStack`) uses `GetMem` instead of `AllocMem` so WebAssembly's

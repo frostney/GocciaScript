@@ -126,6 +126,11 @@ const
   OBJECT_COST = 64;
   { an error, whose reader gives it a stack, and a Uint8Array with its buffer }
   LARGE_OBJECT_COST = 256;
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  { what a level counts in Goccia.Core's NativeDepth while a copy is made: a getter can have another value copied,
+    whose levels come on top }
+  LEVEL_DEPTH = 4;
+  {$ENDIF}
 
 { ---- writing ---- }
 
@@ -315,6 +320,7 @@ var
 begin
   Base := TempTop;
   PushRoot(AValue);
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Inc(NativeDepth, LEVEL_DEPTH);{$ENDIF}
   try
     if not Spend(ArrayLength(ObjOf(AValue))) then
       Exit(False);
@@ -326,6 +332,7 @@ begin
         Exit(False);
     Result := True;
   finally
+    {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, LEVEL_DEPTH);{$ENDIF}
     PopRoots(TempTop - Base);
   end;
 end;
@@ -337,6 +344,7 @@ var
 begin
   Base := TempTop;
   PushRoot(AValue);
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Inc(NativeDepth, LEVEL_DEPTH);{$ENDIF}
   try
     if not EnumerableOwn(AValue, ENUMERATE_KEYS, Keys) then
       Exit(False);
@@ -353,6 +361,7 @@ begin
         Exit(False);
     Result := True;
   finally
+    {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, LEVEL_DEPTH);{$ENDIF}
     PopRoots(TempTop - Base);
   end;
 end;
