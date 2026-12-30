@@ -1,6 +1,6 @@
 {
   "title": "Deterministic simulation",
-  "text": "One seed decides every delay and every lost packet, so a failure can be replayed as often as you like. A shop charges a card through a payment provider, over fibre, 4G and the Wi-Fi on a train. On the train, 89 of 1,000 customers pay twice. Seed 5 shows how: the first request is slow, the shop gives up after three seconds and asks again, and the second request arrives before the provider has stored its answer to the first. Once the provider stores the key first, nobody pays twice.",
+  "text": "One seed decides every delay and every lost packet, so you can replay a failure as often as you need to. A shop charges a card through a payment provider, over fibre, 4G and the Wi-Fi on a train. On the train, 89 of 1,000 customers pay twice, and seed 5 shows how. The first request is slow, so the shop gives up after three seconds and asks again with the same idempotency key. The second request arrives before the provider has stored its answer to the first, so the bank charges both. In the fixed version the provider stores the key before the bank has answered. The second request then gets the first one's answer, and nobody pays twice.",
   "files": ["simulation.test.ts", "shop.ts", "provider.ts", "provider-fixed.ts", "network.ts"],
   "runs": [
     {

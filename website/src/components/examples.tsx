@@ -17,9 +17,8 @@ import {
   EXAMPLE_PROGRAMS,
   EXAMPLES_INTRO,
   EXAMPLES_TITLE,
-  INSTALL_LINK,
+  exampleText,
   SECOND_TERMINAL,
-  SOURCE_LABEL,
 } from "@/lib/examples-page";
 
 /** A command to copy, and what it printed. */
@@ -45,12 +44,12 @@ function RunLines({ run }: { run: Run }) {
 }
 
 function ExampleProgram({ example }: { example: ShownExample }) {
-  const { id, title, text, files, get, runs, sourceUrl } = example;
+  const { id, title, files, get, runs } = example;
   return (
     <Section variant="page-split">
       <VStack gap={6}>
         <SectionHeading id={id}>{title}</SectionHeading>
-        <Prose>{text}</Prose>
+        <Prose>{exampleText(example)}</Prose>
         <PanelFrame label={`${title}: how to run it`}>
           <PanelCode code={get} language="command" hasCopyButton />
           {runs.map((run) => (
@@ -59,7 +58,6 @@ function ExampleProgram({ example }: { example: ShownExample }) {
             </Fragment>
           ))}
         </PanelFrame>
-        <TextLink href={sourceUrl}>{SOURCE_LABEL}</TextLink>
       </VStack>
       <ExampleFiles title={title} files={files} />
     </Section>
@@ -78,7 +76,6 @@ export function Examples() {
             <VStack maxWidth="38rem">
               <Prose>{EXAMPLES_INTRO}</Prose>
             </VStack>
-            <TextLink href={INSTALL_LINK.href}>{INSTALL_LINK.label}</TextLink>
           </VStack>
           <Grid columns={{ minWidth: 220, max: 3 }} gap={3}>
             {EXAMPLE_PROGRAMS.map(({ id, title }) => (

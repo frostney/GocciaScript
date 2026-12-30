@@ -5,26 +5,21 @@ import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import type { ReactNode } from "react";
-import {
-  PageHead,
-  PageSection,
-  Prose,
-  TextLink,
-} from "@/components/page-section";
+import { PageHead, PageSection, Prose } from "@/components/page-section";
 import type { CheckResult } from "@/lib/check-runs";
 import { performanceClaim } from "@/lib/performance-text";
 import type { PerformanceView } from "@/lib/performance-view";
 import {
   ABOUT_TEST262,
+  CHECKS_MORE,
   CHECKS_TITLE,
   checkState,
   checksSummary,
+  checkText,
   conformanceClaim,
-  conformanceDay,
-  linkText,
+  conformanceRun,
   OUTCOME_TEXT,
-  performanceRange,
-  RESULT_UNREADABLE,
+  performanceRun,
   RESULTS_READING,
   RESULTS_TITLE,
 } from "@/lib/results-text";
@@ -67,23 +62,11 @@ export function Results({
 
       <Result title={conformanceClaim(summary)}>
         <Prose>{ABOUT_TEST262}</Prose>
-        <Prose>{run ? conformanceDay(run.createdAt) : RESULT_UNREADABLE}</Prose>
-        <HStack gap={5} wrap="wrap">
-          <TextLink href="/compatibility">Results by area</TextLink>
-          {run && <TextLink href={run.runUrl}>Latest test262 run</TextLink>}
-        </HStack>
+        <Prose>{conformanceRun(run)}</Prose>
       </Result>
 
       <Result title={performanceClaim(performance)}>
-        <Prose>{(awfy && performanceRange(awfy)) || RESULT_UNREADABLE}</Prose>
-        <HStack gap={5} wrap="wrap">
-          <TextLink href="/performance">
-            Every CPU, workload and engine
-          </TextLink>
-          {awfy && (
-            <TextLink href={awfy.latest.runUrl}>Latest benchmark run</TextLink>
-          )}
-        </HStack>
+        <Prose>{performanceRun(awfy)}</Prose>
       </Result>
 
       <PageSection>
@@ -101,7 +84,7 @@ export function Results({
               <CheckOutcome key={check.workflow} check={check} />
             ))}
           </Grid>
-          <TextLink href="/docs/testing">How GocciaScript is tested</TextLink>
+          <Prose>{CHECKS_MORE}</Prose>
         </VStack>
       </PageSection>
     </VStack>
@@ -123,7 +106,7 @@ function Result({ title, children }: { title: string; children: ReactNode }) {
 }
 
 function CheckOutcome({ check }: { check: CheckResult }) {
-  const { when, what, latest, runsUrl } = check;
+  const { when, latest } = check;
   return (
     <VStack gap={2} hAlign="start">
       <Heading level={3}>{when}</Heading>
@@ -138,8 +121,7 @@ function CheckOutcome({ check }: { check: CheckResult }) {
           {checkState(check)}
         </Text>
       </HStack>
-      <Prose>{what}</Prose>
-      <TextLink href={latest?.url ?? runsUrl}>{linkText(check)}</TextLink>
+      <Prose>{checkText(check)}</Prose>
     </VStack>
   );
 }

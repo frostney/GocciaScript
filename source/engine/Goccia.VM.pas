@@ -725,8 +725,8 @@ function MakeEvalClosure(T: PFuncTemplate; Desc: TValue; var Clo: TValue): Boole
 function RunScript(T: PFuncTemplate): Boolean;
 function RunScriptRes(T: PFuncTemplate; var Res: TValue): Boolean;   { Res: the completion value }
 function MakeScriptClosure(T: PFuncTemplate; var Clo: TValue): Boolean;
-{ releases the compiled code of T, eval code or a script compiled at run time whose one run has returned, which
-  nothing runs again; T runs in the interpreter if it is ever entered again }
+{ releases the compiled code of T, eval code or a Script a host runs (compiled or loaded from a bytecode file) whose one
+  run is over or never comes, which nothing runs again; T runs in the interpreter if it is ever entered again }
 procedure ReleaseScriptCode(T: PFuncTemplate);
 
 { helpers for natives (all may allocate and run JS) }
@@ -15138,11 +15138,11 @@ begin
 end;
 {$ENDIF}
 
-{ Eval code runs once, so nothing enters its code after the run returns: without this, each eval kept a mapping until
-  the engine ended. The mapping stays sealed as the engine's spare, which the next eval's code takes (JitPublish)
-  without a new mapping; the larger of two spares is kept. Code with an optimized region installed (a direct eval in
-  a function is an arrow, which the optimizing tier may take) keeps its mappings until the engine ends: they are more
-  than the baseline's }
+{ Eval code and a Script a host runs run once, so nothing enters their code after the run returns: without this, each
+  eval or Script kept a mapping until the engine ended. The mapping stays sealed as the engine's spare, which the next
+  code takes (JitPublish) without a new mapping; the larger of two spares is kept. Code with an optimized region
+  installed (a direct eval in a function is an arrow, which the optimizing tier may take) keeps its mappings until the
+  engine ends: they are more than the baseline's }
 procedure ReleaseScriptCode(T: PFuncTemplate);
 {$IFDEF GOCCIA_JIT}
 var I, Last: Integer; Code, Start: PtrUInt; Mapping: TJitCodeMapping;

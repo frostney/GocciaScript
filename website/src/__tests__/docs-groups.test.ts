@@ -113,7 +113,9 @@ describe("the page before and after", () => {
 
 test("a page says in its description what a reader finds there", () => {
   expect(docsPageTitle(page("overview"))).toBe("What GocciaScript is");
-  expect(docsPageDescription(page("built-ins-file"))).toBe("Blob and File.");
+  expect(docsPageDescription(page("built-ins-file"))).toBe(
+    "Keep the content of a file in a Blob or a File.",
+  );
 });
 
 test("the Markdown version of /docs and llms.txt list the pages", async () => {
@@ -123,10 +125,10 @@ test("the Markdown version of /docs and llms.txt list the pages", async () => {
     [llms, "https://example.test"],
   ]) {
     expect(text).toContain(
-      "\n\n### Start here\n\nWrite a program, and learn what the engine is.\n\n- [",
+      "\n\n### Start here\n\nWrite your first program and get to know the engine.\n\n- [",
     );
     expect(text).toContain(
-      `\n- [What GocciaScript is](${origin}/docs/overview): The engine, `,
+      `\n- [What GocciaScript is](${origin}/docs/overview): Get to know the engine `,
     );
   }
 });
