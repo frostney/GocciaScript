@@ -100,7 +100,8 @@ export function SiteWindow({ first, files }: { first: string; files: Files }) {
         )}
         <Text type="code">{page}</Text>
         <Text color="dimmed" aria-live="polite">
-          {away && `${away} is not a file of this site.`}
+          {away &&
+            `${away} is not a page of this site, so you can't open it here.`}
         </Text>
       </HStack>
       <Divider />
@@ -250,7 +251,7 @@ function AddressBar({
               ...(exchange.state === "failed"
                 ? [
                     {
-                      text: `No answer: ${exchange.reason}.`,
+                      text: `Your request failed: ${exchange.reason}.`,
                       tone: "failed" as const,
                     },
                   ]
@@ -279,7 +280,10 @@ function AddressBar({
             <PanelOutput
               isLive
               lines={[
-                { text: `${away} is not on this server.`, tone: "dimmed" },
+                {
+                  text: `${away} is on another server, so you can't open it here.`,
+                  tone: "dimmed",
+                },
               ]}
             />
           )}
@@ -370,7 +374,9 @@ function VisitorWindow({
       {failure ? (
         <PanelOutput
           isLive
-          lines={[{ text: `No page: ${failure}.`, tone: "failed" }]}
+          lines={[
+            { text: `The page did not open: ${failure}.`, tone: "failed" },
+          ]}
         />
       ) : (
         <Frame

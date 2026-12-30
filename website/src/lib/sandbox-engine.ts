@@ -64,7 +64,7 @@ export function pageRunner(wallClockMs: number): PageRunner {
       );
     const isTest = request.program === "GocciaTestRunner";
     const program = isTest ? testModule : module;
-    if (!program) throw new Error("this page has no GocciaTestRunner");
+    if (!program) throw new Error("this page has no `GocciaTestRunner`");
     if (signal.aborted) return null;
     engine ??= new BrowserEngine(createWasmRunnerWorker, { wallClockMs });
     const shared = engine;

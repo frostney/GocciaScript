@@ -41,10 +41,12 @@ const REPLAY_OUTPUT_LIMIT = 1024 * 1024;
 export function requestOf(command: string, files: Files): SandboxRunRequest {
   const [program, ...args] = words(command);
   if (program !== "GocciaRunner" && program !== "GocciaTestRunner")
-    throw new Error("a page runs only GocciaRunner, GocciaTestRunner and cat");
+    throw new Error(
+      "this page can run only `GocciaRunner`, `GocciaTestRunner` and `cat`",
+    );
   if (args.includes("--allow-net"))
     throw new Error(
-      "in a page, --allow-net names the hosts: --allow-net=esm.sh",
+      "here, `--allow-net` needs the names of the hosts, such as `--allow-net=esm.sh`",
     );
   return {
     kind: "sandbox",

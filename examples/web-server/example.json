@@ -5,7 +5,7 @@
   "network": "https://registry.npmjs.org/hono",
   "setup": "npm install",
   "page": {
-    "note": "A browser has no sockets. Here, tcp.page.ts takes the place of tcp.ts: with each request, the page runs the server again on every request so far.",
+    "note": "A browser has no sockets, so `tcp.page.ts` runs here in place of `tcp.ts`. Each time you send a request, the page starts the server again and gives it all your requests so far.",
     "instead": { "tcp.ts": "tcp.page.ts" },
     "requests": [
       { "method": "POST", "path": "/links", "body": "https://www.gocciascript.dev/docs" },

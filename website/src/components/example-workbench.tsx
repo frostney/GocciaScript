@@ -13,6 +13,7 @@ import {
   PanelFrame,
   PanelOutput,
 } from "@/components/code-panel";
+import { InlineText } from "@/components/inline-text";
 import { useVisitorOs } from "@/components/visitor-system";
 import { codeLoaded } from "@/lib/code-loaded";
 import type { Served } from "@/lib/example-connections";
@@ -218,15 +219,18 @@ export function ExampleWorkbench({
     const printed = outcome?.printed[index];
     if (printed) return printed.lines;
     if (outcome)
-      return isBusy ? [] : [{ text: "It did not run.", tone: "dimmed" }];
-    if (isEdited) return [{ text: "Press Run to see its output." }];
+      return isBusy
+        ? []
+        : [{ text: "This command did not run.", tone: "dimmed" }];
+    if (isEdited)
+      return [{ text: "Press Run to see what this command prints." }];
     return run.output.map((line) => ({ text: outputText(line) }));
   };
 
   const status = (): string => {
     switch (work.state) {
       case "queued":
-        return "Waiting for another example to end…";
+        return "Waiting for another example to finish…";
       case "loading":
         return "Loading the engine…";
       case "language":
@@ -234,11 +238,11 @@ export function ExampleWorkbench({
       case "running":
         return "Running…";
       case "downloading":
-        return `Downloading from ${work.host}, file ${work.count}…`;
+        return `Downloading file ${work.count} from ${work.host}…`;
       case "ended":
         return ranInPage(work.ms);
       case "failed":
-        return `Not run: ${work.reason}.`;
+        return `It did not run: ${work.reason}.`;
       default:
         return runsInPage(runs, bytes);
     }
@@ -281,12 +285,14 @@ export function ExampleWorkbench({
               color={work.state === "failed" ? "failed" : "dimmed"}
               aria-live={outcome?.served ? "off" : "polite"}
             >
-              {engine ? status() : why}
+              <InlineText>{engine ? status() : (why ?? "")}</InlineText>
             </Text>
           </HStack>
           {engine && page.note && (
             <VStack paddingInline={3} paddingBlockEnd={3}>
-              <Text color="dimmed">{page.note}</Text>
+              <Text color="dimmed">
+                <InlineText>{page.note}</InlineText>
+              </Text>
             </VStack>
           )}
           {runs.map((run, index) => (
@@ -351,8 +357,9 @@ export function ExampleWorkbench({
       {isEditing && page.instead?.[file.name] && (
         <VStack padding={3}>
           <Text color="dimmed">
-            This page runs {page.instead[file.name]} in its place, so it cannot
-            be changed here.
+            <InlineText>
+              {`In your browser, \`${page.instead[file.name]}\` runs in place of this file, so you can't change it here.`}
+            </InlineText>
           </Text>
         </VStack>
       )}

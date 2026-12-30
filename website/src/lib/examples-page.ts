@@ -24,8 +24,8 @@ export const onWindows = ({ runs }: ShownExample): string =>
   runs.some(({ meanwhile = [] }) =>
     meanwhile.some(({ command }) => command.startsWith("curl ")),
   )
-    ? "On Windows, where the `curl` of the commands below is `curl.exe` too:"
-    : "On Windows:";
+    ? "On Windows, use these commands instead, and write `curl.exe` where the commands below have `curl`:"
+    : "On Windows, use these commands instead:";
 
 /** The order of the page. */
 const ORDER = [
@@ -60,10 +60,11 @@ export function whyOnlyShown(
   { page }: ShownExample,
   version: string | undefined,
 ): string | undefined {
-  const shown = "This is what it prints on your machine.";
-  if (!version) return `This page has no engine to run it with. ${shown}`;
+  const shown = "Below is what it prints on your machine.";
+  if (!version)
+    return `You can't run this example here, because the page has no engine that runs in a browser. ${shown}`;
   return page?.from && !isAtLeast(version, page.from)
-    ? `It runs in this page from GocciaScript ${page.from}, which is not out yet. ${shown}`
+    ? `You can run this example here once the page has GocciaScript ${page.from}. ${shown}`
     : undefined;
 }
 

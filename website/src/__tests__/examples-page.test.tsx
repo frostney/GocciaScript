@@ -55,7 +55,7 @@ test("an example that needs a later version says so, and has no Run button", () 
   };
   const html = renderToStaticMarkup(<Examples engine={engine} />);
   const waiting = EXAMPLE_PROGRAMS.filter((one) => one.page?.from === "0.24.0");
-  expect(html.split("runs in this page from GocciaScript 0.24.0")).toHaveLength(
+  expect(html.split("once the page has GocciaScript 0.24.0")).toHaveLength(
     waiting.length + 1,
   );
   expect(html.split(">Run<")).toHaveLength(
@@ -70,7 +70,7 @@ test("an example that needs a later version says so, and has no Run button", () 
 
 test("a page without an engine says why it has no Run button", () => {
   const html = renderToStaticMarkup(<Examples engine={null} />);
-  expect(html.split("has no engine to run it with")).toHaveLength(
+  expect(html.split("the page has no engine that runs in a browser")).toHaveLength(
     EXAMPLE_PROGRAMS.length + 1,
   );
 });
@@ -94,16 +94,27 @@ test("an example that names no version runs in every one", () => {
 test("the panel names where a run's downloads come from", () => {
   const run = (command: string) => ({ command, output: [] });
   expect(runsInPage([run("GocciaRunner a.ts")], 2_097_152)).toBe(
-    "Runs in this page, after a download of 2.00 MB",
+    "Press Run to run it in your browser. The first run downloads 2.00 MB.",
   );
   const both = [
     run("GocciaRunner a.ts --allow-net=esm.sh --no-ansi"),
     run("GocciaRunner b.ts --allow-net=esm.sh,npm.im"),
   ];
   expect(runsInPage(both, 1024)).toBe(
-    "Runs in this page, after a download of 1.0 KB, and of packages from esm.sh and npm.im",
+    "Press Run to run it in your browser. The first run downloads 1.0 KB, and packages from esm.sh and npm.im.",
   );
-  expect(runsInPage(both)).toBe("Runs in this page");
+  expect(runsInPage(both)).toBe("Press Run to run it in your browser.");
+});
+
+test("what is different in a browser shows its code as code", () => {
+  const engine = { version: "nightly", module: { url: "/GocciaRunner.wasm" } };
+  const html = renderToStaticMarkup(<Examples engine={engine} />);
+  const servers = EXAMPLE_PROGRAMS.filter(({ page }) => page?.note);
+  expect(servers.length).toBeGreaterThan(0);
+  expect(html.match(/<code[^>]*>tcp\.page\.ts<\/code>/g)).toHaveLength(
+    servers.length,
+  );
+  expect(html.includes("`tcp.page.ts`")).toBe(false);
 });
 
 describe("the page", () => {

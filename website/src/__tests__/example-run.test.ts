@@ -169,7 +169,7 @@ describe("the commands of an example", () => {
 
   test("are the page's own programs and no others", () => {
     for (const command of ["node a.js", ""])
-      expect(() => requestOf(command, {})).toThrow("a page runs only");
+      expect(() => requestOf(command, {})).toThrow("this page can run only");
   });
 
   test("name the hosts they may reach", () => {
@@ -180,7 +180,7 @@ describe("the commands of an example", () => {
     expect(allowNet).toEqual(["esm.sh", "npm.im"]);
     expect(args.at(-1)).toBe("m=export default 'x'");
     expect(() => requestOf("GocciaRunner a.ts --allow-net", {})).toThrow(
-      "--allow-net names the hosts",
+      "`--allow-net` needs the names of the hosts",
     );
   });
 });

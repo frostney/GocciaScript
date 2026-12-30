@@ -54,7 +54,7 @@ The website runs the commands in the visitor's browser, one after another, each 
 | Key | What it says |
 |-----|--------------|
 | `from` | The first version whose browser build runs it. Until the website has that version, it shows the recorded output and no Run button |
-| `note` | What is different in a browser, for the visitor |
+| `note` | What is different in a browser, for the visitor. Markdown, with only `` `code` `` and links |
 | `instead` | Files that take the place of others there, such as `{ "tcp.ts": "tcp.page.ts" }`. They lie in the folder, and are not in `files` |
 | `shows` | A file the commands write, to show as a page. Its links to other files that were written work |
 | `requests` | Requests for a server, as buttons: `[{ "method": "POST", "path": "/hello", "body": "Ada" }]`, where `body` can be left out. The visitor can send others |
