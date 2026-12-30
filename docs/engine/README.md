@@ -538,8 +538,8 @@ the file was last modified (`Goccia.Modules`): the host's file system says so to
 settled and the file newer loads it again
 ([ADR 0139](../adr/0139-a-reload-links-into-the-cached-module-record.md)): a changed module gives a later `import()` its
 new version, and an import that failed is retried. The old record is superseded rather than refilled, so what imported
-it keeps its bindings, and its exports stay in memory until the engine is destroyed
-([#3951](https://github.com/frostney/GocciaScript/issues/3951)). Under `--deterministic` a sandbox stamps every file
+it keeps its bindings; once no module that imported it is left and no `import()` of it is under way, its values go with
+the last reference a script holds (`ReleaseReplaced`). Under `--deterministic` a sandbox stamps every file
 with the epoch, so nothing reloads. A data file that did not load leaves no record: each import reads it again,
 whatever its time.
 

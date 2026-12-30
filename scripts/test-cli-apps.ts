@@ -17500,6 +17500,76 @@ await section("Runner: a later import() loads a changed data module again (#3947
   }
 });
 
+await section("Runner: a module version a newer file replaced is freed once nothing needs it (#3951)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const tree = writeSandboxTree(tmp, [
+      {
+        path: "/main.js",
+        text: [
+          'import fs from "fs";',
+          "const pause = new Int32Array(new SharedArrayBuffer(4));",
+          "const save = (version) => {",
+          "  Atomics.wait(pause, 0, 0, 2);",
+          '  fs.writeFileSync("/big.js", `export const version = ${version};\\nexport const now = () => version;\\n` +',
+          '    "export const rows = Array.from({ length: 5000 }, (_, i) => ({ i }));\\n");',
+          "};",
+          "save(1);",
+          "// what keeps version 1: a namespace, a function, an importer, a deferred namespace, and a module that passes its",
+          "// exports on and whose own namespace is made only later",
+          'const namespace = await import("/big.js");',
+          "const { now } = namespace;",
+          'const importer = await import("/importer.js");',
+          'const deferred = await import.defer("/big.js");',
+          'await import("/holder.js");',
+          "// two imports under way with a save between them: each gets the version it found",
+          "save(2);",
+          'const second = import("/big.js").then((module) => module.version);',
+          "const third = Promise.resolve().then(() => {",
+          "  save(3);",
+          '  return import("/big.js").then((module) => module.version);',
+          "});",
+          'console.log("under way:", (await Promise.all([second, third])).join());',
+          "const used = async (from, to) => {",
+          "  for (const version of Array.from({ length: to - from }, (_, i) => from + i)) {",
+          "    save(version);",
+          '    if ((await import("/big.js")).version !== version) throw new Error("version " + version + " did not load");',
+          "  }",
+          "  Goccia.gc();",
+          "  return Goccia.gc.bytesAllocated;",
+          "};",
+          "const before = await used(4, 10);",
+          "const after = await used(10, 50);",
+          "// a version is about 0.4 MiB, so 40 kept ones are 16 MiB",
+          'console.log("level:", after - before < 2 * 1024 * 1024 || after - before);',
+          'const passed = await import("/passes-on.js");',
+          'console.log("kept:", [namespace.version, now(), importer.read(), deferred.version, passed.version].join());',
+          'console.log("rows:", [namespace.rows, passed.rows].map((rows) => rows.length).join());',
+          "// a version that throws, and what a deferred namespace made of it still throws",
+          'fs.writeFileSync("/bad.js", "throw new Error(\'first\');");',
+          'const bad = await import.defer("/bad.js");',
+          "const message = () => { try { return String(bad.x); } catch (error) { return error.message; } };",
+          "const thrown = message();",
+          "Atomics.wait(pause, 0, 0, 2);",
+          'fs.writeFileSync("/bad.js", "export const x = 2;");',
+          'console.log("thrown:", thrown, (await import("/bad.js")).x, message());',
+        ].join("\n"),
+      },
+      { path: "/importer.js", text: 'import { version } from "/big.js";\nexport const read = () => version;\n' },
+      { path: "/passes-on.js", text: 'export * from "/big.js";\n' },
+      { path: "/holder.js", text: 'import "/passes-on.js";\n' },
+    ]);
+    const res = spawnSync([RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
+      { stdout: "pipe", stderr: "pipe" });
+    const out = normalizeLineEndings(res.stdout.toString());
+    for (const line of ["under way: 2,3", "level: true", "kept: 1,1,1,1,1", "rows: 5000,5000", "thrown: first 2 first"])
+      if (res.exitCode !== 0 || !containsLine(out, line))
+        throw new Error(`A replaced module version: expected "${line}" (exit ${res.exitCode}):\n${out}${res.stderr.toString()}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner sandbox mode: fs errors are Node-shaped...", async () => {
   const tmp = makeNativeTmp();
   try {
