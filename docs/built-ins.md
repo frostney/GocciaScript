@@ -1,6 +1,6 @@
 # Built-in Objects
 
-<!-- doc-length-limit: 1100 -->
+<!-- doc-length-limit: 1140 -->
 
 *For contributors adding or modifying built-in objects, and for script authors looking up available APIs.*
 
@@ -875,6 +875,8 @@ Anything else after a command stops `sed` with exit code 2 and no output: `sed 3
 `--timeout`, `--max-instructions` and `--max-memory` hold for a script and all of its children together, at every depth. A child gets [what its caller has left](sandbox-host.md#nested-runs); of the time and the instructions, the caller keeps a small part so that it can still report the child. A child's `Goccia.gc.maxBytes` is the memory that it can use, and its caller has that memory again when the child has returned.
 
 A child runs on the native stack that is left. When it has no room for another, as at the end of a deep recursion, `runScript` throws a `RangeError` instead of returning a result.
+
+`result` is a copy of the child's completion value: primitives, arrays, own enumerable properties, `Date`, bytes (as a `Uint8Array`) and an error's name and message. A fulfilled promise gives its value. What has no copy, such as a function, a `Map`, a cycle or what is nested more than 1,000 deep, is `undefined`. A child whose value cannot be read, as a getter threw or its copy is larger than the child's memory limit, fails.
 
 ```javascript
 const child = runScript("/child.js");

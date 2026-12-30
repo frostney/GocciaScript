@@ -5,7 +5,8 @@ program SandboxHostNestingTest;
   thread and each limit reach the nested run that executes, and the time and the instructions of nested runs are their
   caller's, however many and however deep they are; nesting and recursion end in an error the script can catch
   on small stacks too; every engine is freed however its run ends; an exception of a host callback ends the caller's run
-  with it; an engine of the host's own works over the same files (Attach); and the host reads back what a run changed.
+  with it; an engine of the host's own works over the same files (Attach); the host reads back what a run changed; and
+  it gets the root run's last value when it asks for it.
 
   It links no unit of the command line, which the engine workflow checks. Compile it with scripts/engine/unit-fpc.sh:
   it needs -dPRODUCTION, because code with stack checking would refuse the stack that the engine uses.
@@ -1564,6 +1565,37 @@ end;
 
 { ---- the files ---- }
 
+{ the root run's last value, as text or as a copy that another engine or host reads }
+procedure CheckLastValue;
+const
+  VALUE = 'const shared = new Uint8Array(0); ({ a: [-0, 7n, "x"], at: new Date(5), no: () => 1, bytes: [shared, shared] });';
+var
+  Box: TBox;
+  R: TGocciaSandboxRunResult;
+begin
+  Box := TBox.Create;
+  try
+    R := Box.Run(VALUE);
+    Check(R.Ok and not R.HasResultEncoded and not R.HasResultText, 'a value nobody asked for');
+    Box.Host.CopyRootResult := True;
+    R := Box.Run(VALUE);
+    Check(R.Ok and R.HasResultEncoded and (R.ResultEncoded = 'o4:s1:aa3:d8000000000000000i1:7s1:xs2:atD4014000000000000' +
+      's2:nous5:bytesa2:b0:b0:'), 'a copy of the last value: ' + R.ResultEncoded + R.ErrorMessage);
+    { each empty Uint8Array counts as what its reader needs for it, not as three characters }
+    Box.At := 0;
+    Box.MaxMemory := 32 * 1024 * 1024;
+    R := Box.Run('const b = new Uint8Array(0); const many = Array.from({ length: 1000 }, () => b); ' +
+      'Array.from({ length: 1000 }, () => many);');
+    Check(not R.Ok and (Pos('A copy of the value is larger than', R.ErrorMessage) > 0) and not R.HasResultEncoded,
+      'a copy that needs more than the script''s memory: ' + R.ErrorMessage);
+    Box.Host.PrintRootResult := True;
+    R := Box.Run('[1, 2]');
+    Check(R.Ok and R.HasResultText and (R.ResultText = '1,2') and not R.HasResultEncoded, 'the text of the last value');
+  finally
+    Box.Free;
+  end;
+end;
+
 procedure CheckFiles;
 const
   KINDS: array[TGocciaSandboxChangeKind] of string = ('create', 'mkdir', 'modify', 'replace', 'delete');
@@ -1998,6 +2030,7 @@ begin
   Named('audit', CheckAudit);
   Named('attached', CheckAttached);
   Named('files', CheckFiles);
+  Named('last value', CheckLastValue);
   if ExitCode <> 0 then Halt(ExitCode);
   WriteLn('Sandbox host nesting: passed');
 end.
