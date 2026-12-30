@@ -34,7 +34,7 @@ const url = new URL(path, 'http://github/');
 const query = url.searchParams;
 const fail = (message) => { console.error('gh: ' + message); process.exit(1); };
 let answer, match;
-if (github.broken && url.pathname.startsWith(github.broken)) fail('Server Error (HTTP 502)');
+if (github.broken && path.includes(github.broken)) fail('Server Error (HTTP 502)');
 if (url.pathname === '/releases/tags/nightly') {
   if (github.release === undefined) fail('Not Found (HTTP 404)');
   answer = { body: github.release };
@@ -174,16 +174,22 @@ describe('the build a nightly publishes', { concurrency: 4 }, () => {
   });
 
   test('a release that cannot be read stops the step', async () => {
-    const result = await check({ commits: main(400), broken: '/releases/', runs: [passed(3, 5)] });
+    const result = await check({ commits: main(400), broken: 'releases/', runs: [passed(3, 5)] });
     assert.notEqual(result.status, 0);
     assert.match(result.log, /Could not read the nightly release/);
   });
 
-  test('commits or runs that cannot be read stop the step', async () => {
-    for (const broken of ['/commits', '/actions/workflows/']) {
-      const result = await check({ commits: main(400), release: notes(sha(43)), broken, runs: [passed(3, 5)] });
-      assert.notEqual(result.status, 0, result.log);
-      assert.equal(result.skip, undefined, result.log);
+  describe('any other request that fails stops the step', { concurrency: 4 }, () => {
+    const requests = [
+      'commits?', '&page=2', `contents/.github?ref=${sha(0)}`, `contents/.github?ref=${sha(3)}`, 'git/matching-refs/',
+      'actions/workflows/', 'actions/runs/', 'compare/',
+    ];
+    for (const broken of requests) {
+      test(broken, async () => {
+        const result = await check({ commits: main(400), release: notes(sha(150)), broken, runs: [passed(3, 5)] });
+        assert.notEqual(result.status, 0, result.log);
+        assert.equal(result.skip, undefined, result.log);
+      });
     }
   });
 
@@ -192,15 +198,17 @@ describe('the build a nightly publishes', { concurrency: 4 }, () => {
     publishes(await check(state, 'workflow_dispatch'), 43, 5);
   });
 
-  test('a commit with other workflow files is published only when a branch keeps them', async () => {
+  test('a commit with other workflow files is passed over unless a branch keeps them', async () => {
     const trees = { [sha(35)]: 'tree-old' };
     const state = { commits: main(400), release: notes(sha(60)), runs: [passed(35, 5)], trees };
     skips(await check(state), /nothing to publish, and the nightly release was not changed/);
     publishes(await check({ ...state, kept: ['tree-old'] }), 35, 5);
+    publishes(await check({ ...state, runs: [passed(35, 5), passed(40, 4)] }), 40, 4);
   });
 
   test('expired builds are not published, whatever else the run still has', async () => {
     const state = { commits: main(400), release: notes(sha(60)), runs: [passed(35, 5)], expired: [5] };
     skips(await check(state), /have expired/);
+    skips(await check(state, 'workflow_dispatch'), /have expired/);
   });
 });
