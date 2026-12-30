@@ -667,6 +667,9 @@ function PollDeadlineLimits: Boolean; noinline;
 { copies N UTF-16 code units from a non-heap buffer into a new heap string, checking MAX_STRING_LENGTH,
   ReserveHeap and the run's deadline/abort limits on long strings without charging instruction units }
 function StrFromWideCharsChecked(P: PWideChar; N: Integer; var Res: TValue): Boolean;
+{ StrToUnicode, which looks at the same limits between the pieces of a long string's copy. False with the abort
+  pending, and Text is empty }
+function StrToUnicodeChecked(S: PStr; var Text: UnicodeString): Boolean;
 { makes S's hash ahead of StrHash, looking at the run's deadline and a host's abort inside a long string. False with
   the abort pending }
 function StrHashChecked(S: PStr): Boolean; inline;
@@ -2285,18 +2288,22 @@ end;
 function PollInstructionUnits(Units: QWord): Boolean;
 begin
   if InstrCounted and not ChargeInstructions(Units) then Exit(AbortInstructions);
-  { a zero charge also sees a shared cap another engine spent, which the local units do not show }
-  if (Units = 0) and SharedCapSpent then
+  { no charge never brings the counter to its slow path, where a run without a timer thread looks at the clock, and
+    does not show a shared cap another engine spent: both are asked here }
+  if Units = 0 then
   begin
-    InstrLeft := -1;
-    Exit(AbortInstructions);
+    PollLimitTimer;
+    if SharedCapSpent then
+    begin
+      InstrLeft := -1;
+      Exit(AbortInstructions);
+    end;
   end;
   Result := (Interrupt = 0) or AbortInterrupted;
 end;
 
 function PollDeadlineLimits: Boolean;
 begin
-  PollLimitTimer;
   Result := PollInstructionUnits(0);
 end;
 
@@ -2335,9 +2342,11 @@ begin
   if Result then Key := NewKeyAtomOf(Atom, Flags);
 end;
 
-function StrFromWideCharsChecked(P: PWideChar; N: Integer; var Res: TValue): Boolean;
 const
+  { the code units of a long string copied between two looks at the limits }
   COPY_CHUNK_UNITS = 65536;
+
+function StrFromWideCharsChecked(P: PWideChar; N: Integer; var Res: TValue): Boolean;
 var R: PStr; Done, Run: Integer;
 begin
   if N <= 0 then begin Res := MkPtr(AtomOf('')); Exit(True); end;
@@ -2364,15 +2373,41 @@ begin
   Result := True;
 end;
 
+function StrToUnicodeChecked(S: PStr; var Text: UnicodeString): Boolean;
+var Done, N, Run: Integer;
+begin
+  N := S^.Len;
+  if N <= COPY_CHUNK_UNITS then
+  begin
+    Text := StrToUnicode(S);
+    Exit(True);
+  end;
+  SetLength(Text, N);
+  Done := 0;
+  while Done < N do
+  begin
+    Run := N - Done;
+    if Run > COPY_CHUNK_UNITS then Run := COPY_CHUNK_UNITS;
+    Move(StrChars(S)[Done], Text[Done + 1], Run * SizeOf(WideChar));
+    Inc(Done, Run);
+    if (Done < N) and not PollDeadlineLimits then
+    begin
+      Text := '';
+      Exit(False);
+    end;
+  end;
+  Result := True;
+end;
+
 function PollMatchLoop(var Left, Owed: Integer): Boolean;
 var Units: Integer;
 begin
   Left := MATCH_LOOP_POLL_STEPS;
   Units := Owed;
   Owed := 0;
-  { without threads only the run itself sees the deadline pass, and a charge of no units (a loop that builds the
-    result) does not reach the instruction counter's slow path, where it looks }
-  PollLimitTimer;
+  { without threads only the run itself sees the deadline pass, and a charge as small as this one seldom brings the
+    instruction counter to its slow path, where it looks. No charge (a loop that builds the result) looks by itself }
+  if Units > 0 then PollLimitTimer;
   Result := PollInstructionUnits(QWord(Units));
 end;
 
@@ -2391,8 +2426,6 @@ end;
   search, the regex matcher it runs) charged to the run's limits, as PollInstructionUnits charges the engine's own }
 function ChargeNativeWork(const AUnits: QWord): Boolean;
 begin
-  { a charge counts towards the look at the clock of a run without a timer thread, no charge does not }
-  if AUnits = 0 then PollLimitTimer;
   Result := PollInstructionUnits(AUnits);
 end;
 
@@ -4581,14 +4614,31 @@ begin
   ADOk := Result;
 end;
 
+{ V, an iterator record's next or its iterator, leaves the results of its steps unseen: next is an intrinsic one, which
+  makes a plain object (or throws), and the iterator is no generator whose yield* hands on another iterator's results.
+  When both hold, no code can tell whether a result's value is read }
+function ResultUnseen(V: TValue): Boolean;
+var O: PObj;
+begin
+  if not IsObject(V) then Exit(False);
+  O := ObjOf(V);
+  if O^.OKind = okGenerator then
+    Exit(IsObject(O^.Aux1) and not PFuncTemplate(ObjOf(O^.Aux1)^.Native)^.HasYieldStar);
+  if not IsCallable(V) then Exit(True);
+  Result := (V = ArrayIterNextFn) or (V = GenNextFn) or (V = StringIterNextFn) or (V = MapIterNextFn) or
+    (V = SetIterNextFn);
+end;
+
 { array destructuring of N elements may read V's first N elements by index (opJNotArrIdx): V is an array whose
   prototype is %Array.prototype%, with no own @@iterator, so GetIterator makes an intrinsic array iterator
   (ArrayIterationIntact); its first N elements are present data elements, so each of the N steps reads one
   without running code and none ends the iteration; and no "return" on %ArrayIteratorPrototype%'s chain, so
-  closing the unfinished iterator after the N steps calls nothing }
+  closing the unfinished iterator after the N steps calls nothing. N = 0, before a pattern with a hole, asks about
+  its iterator record instead (ResultUnseen) }
 function ArrDestrOk(V: TValue; N: Integer): Boolean;
 var O: PObj; E: PValueArray; I: Integer;
 begin
+  if N = 0 then Exit(ResultUnseen(V));
   Result := False;
   if not IsObject(V) then Exit;
   O := ObjOf(V);
@@ -4695,6 +4745,17 @@ begin
   Result := True;
 end;
 
+{ a step's read of the result object Res (7.4.10 IteratorStepValue): its done, then its value unless it is done }
+function IterResultRead(Res: TValue; var Value: TValue; var Done: Boolean): Boolean;
+begin
+  PushRoot(Res);
+  Result := GetV(Res, AtomDone, Value);
+  Done := Result and ToBool(Value);
+  Value := VUndefined;
+  if Result and not Done then Result := GetV(RootAt(TempTop - 1), AtomValue, Value);
+  PopRoots(1);
+end;
+
 function IteratorStepRec(It, NextM: TValue; var Value: TValue; var Done: Boolean): Boolean;
 var R: TValue; K: Byte;
 begin
@@ -4723,14 +4784,7 @@ begin
     if not CallValue(NextM, It, nil, 0, R) then Exit(False);
   end;
   if not IsObject(R) then Exit(ThrowIterResultNotObject(R));
-  PushRoot(R);
-  if not GetV(R, AtomDone, Value) then begin PopRoots(1); Exit(False); end;
-  Done := ToBool(Value);
-  Value := VUndefined;
-  if not Done then
-    if not GetV(RootAt(TempTop - 1), AtomValue, Value) then begin PopRoots(1); Exit(False); end;
-  PopRoots(1);
-  Result := True;
+  Result := IterResultRead(R, Value, Done);
 end;
 
 function ThrowGLexTDZ(I: Integer): Boolean;
@@ -10225,8 +10279,10 @@ end;
 { ---- generators resumed by for-of inside Execute (frame Kind 4) ----
   A for-of step over a suspended generator whose next is the intrinsic one pushes the generator's frame above
   the consumer's instead of a nested Execute: a yield saves it and hands the value to the consumer's register
-  (RetIdx); its completion marks it done and takes the consumer's opIterNext done jump; an exception through
-  it marks it done and leaves the consumer's iterator done (an abrupt next() is not closed). }
+  (RetIdx), a yield* its inner iterator's result, which can end the consumer's loop or throw into it while the
+  generator stays suspended (XGenConsumerTake); its completion marks it done and takes the consumer's opIterNext
+  done jump; an exception through it marks it done and leaves the consumer's iterator done (an abrupt next() is not
+  closed). }
 
 { the generator's frame, restored as GeneratorResume restores it for next(undefined) }
 { FastLoop's opGetProp hit on its first IC entry: a data property, own or on a prototype the entry vouches for.
@@ -10362,6 +10418,17 @@ begin
   Ins := CF^.Tpl^.Code[CF^.PC - 1];
   VStack[CF^.Base + Integer((Ins shr 24) and $FFFF)] := VUndefined;
   if Jump then Inc(CF^.PC, SarInt64(Int64(Ins), 40));
+end;
+
+{ a Kind 4 frame's generator, suspended in a yield*, gives the consumer its inner iterator's result object InnerRes
+  as it is: the consumer's step reads it, its value into VStack[RetIdx]. True done ends the consumer's loop; a read
+  that throws (False) leaves its iterator done, so it is not closed }
+function XGenConsumerTake(InnerRes: TValue; RetIdx: Integer): Boolean; noinline;
+var V: TValue; Done: Boolean;
+begin
+  Result := IterResultRead(InnerRes, V, Done);
+  if Done or not Result then XGenConsumerDone(Done)
+  else VStack[RetIdx] := V;
 end;
 
 { a Kind 4 frame returned (the generator completed): it is done, the consumer's loop ends }
@@ -13908,7 +13975,11 @@ LReload:
           { a suspended generator with the intrinsic next: resumed in this Execute (Kind 4) }
           if (O^.OKind = okGenerator) and (O^.OFlags <= 1) and (R[B + 1] = GenNextFn) and not MultiRealm then
           begin
-            if not XGenInline(VB, Fr^.Base + A) then goto LThrow;
+            if not XGenInline(VB, Fr^.Base + A) then
+            begin
+              R[B] := VUndefined;   { no room for its frame: a next() that throws, as below }
+              goto LThrow;
+            end;
             goto LReload;
           end;
           if not IteratorStepRec(VB, R[B + 1], V, Done) then
@@ -14026,13 +14097,12 @@ LReload:
           { yield the inner result as is; resume here with the next received value and mode }
           if Fr^.Kind = 4 then
           begin
-            { a for-of's generator (Kind 4): suspended at the step, the consumer gets the inner result's value }
+            { a for-of's generator (Kind 4): suspended at the step, the consumer gets the inner result }
             V := R[B + 2];
             J := Fr^.RetIdx;
             SuspendKeep(Fr, Tpl, R, -(B + 2) - 2, PC - 1, Integer(Code[PC - 1] shr 40), V);
             GenYielded := False;
-            if not GetV(V, AtomValue, V) then goto LThrow;
-            VStack[J] := V;
+            if not XGenConsumerTake(V, J) then goto LThrow;
             goto LReload;
           end;
           if (Fr^.Kind <> 3) or (FrameTop - 1 <> StopFrame) then
