@@ -12,7 +12,8 @@
       "!**/.next",
       "!**/node_modules",
       "!**/next-env.d.ts",
-      "!src/themes/goccia/goccia.*"
+      "!src/themes/goccia/goccia.*",
+      "!clips/battle.js"
     ]
   },
   "formatter": {

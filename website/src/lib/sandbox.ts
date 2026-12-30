@@ -9,7 +9,7 @@ import type { SandboxRunRequest } from "@/lib/wasm-worker-protocol";
 
 export const SANDBOX_TITLE = "Run code you don’t trust";
 export const SANDBOX_INTRO =
-  "A model or a customer wrote the script. GocciaRunner runs it on copies of the files you name, stops it at the limits you set, and shows you what it changed.";
+  "A model or a customer wrote the script. `GocciaRunner` runs it on copies of the files you name, stops it at the limits you set, and shows you what it changed.";
 
 export const SANDBOX_DESCRIPTION =
   "Run code that a model or a customer wrote: on copies of the files you name, with limits on files, network, time and memory.";
@@ -42,7 +42,7 @@ export type RunSample = {
 
 export type Limit = RunSample & {
   label: string;
-  flag: string;
+  flags: readonly string[];
   text: string;
 };
 
@@ -119,7 +119,7 @@ export const LIMITS: readonly Limit[] = [
   {
     id: "files",
     label: "Files",
-    flag: "--copy",
+    flags: ["--copy"],
     text: "It sees copies of the files you name, and no other file of yours but the script.",
     choice: "Files to copy in",
     files: [
@@ -150,8 +150,8 @@ console.log(fs.existsSync("/etc/passwd"));
   {
     id: "changes",
     label: "Changes",
-    flag: "--diff",
-    text: "Its files, your copies included, stay in memory: 16 MiB, unless you raise it with --max-fs-bytes. You see what it changed as a diff. A file you copy with --copy-rw is written back after a run that succeeds.",
+    flags: ["--diff"],
+    text: "Its files, your copies included, stay in memory: 16 MiB, unless you raise it with `--max-fs-bytes`. You see what it changed as a diff. A file you copy with `--copy-rw` is written back after a run that succeeds.",
     files: [
       {
         name: "edit.ts",
@@ -180,8 +180,8 @@ fs.writeFileSync("/note.txt", note.toUpperCase());
   {
     id: "network",
     label: "Network",
-    flag: "--allow-net",
-    text: "It reaches the hosts you name. Without the option it reaches none, and --allow-net alone opens every public host.",
+    flags: ["--allow-net"],
+    text: "It reaches the hosts you name. Without the option it reaches none, and `--allow-net` alone opens every public host.",
     choice: "Hosts it may reach",
     files: [
       {
@@ -213,7 +213,7 @@ console.log(await reach("example.com"));
   {
     id: "time",
     label: "Time",
-    flag: "--timeout",
+    flags: ["--timeout"],
     text: "It runs until it ends, unless you set a limit. Then a script that is still running is stopped.",
     choice: "Time limit",
     files: [
@@ -239,7 +239,7 @@ console.log(await reach("example.com"));
   {
     id: "memory",
     label: "Memory",
-    flag: "--max-memory",
+    flags: ["--max-memory"],
     text: "Caps the memory for the script's data. Without a limit, that is half of the memory available, and 8 GB at most (700 MB for a 32-bit build, as in this page).",
     choice: "Memory limit",
     files: [
@@ -313,7 +313,7 @@ export function outputLines({
 
 export const HOSTS_TITLE = "Call it from your program";
 export const HOSTS_TEXT =
-  "Start one GocciaRunner for each script. It exits with 0 when all went well, and with 1 when the script failed, reached a limit or could not have its changes written back. 2 means that nothing ran, and 70 that the engine itself failed. The reason is on standard error. GocciaRunner is a reference host, an example of what your own program can do when it embeds the engine.";
+  "Start one `GocciaRunner` for each script. It exits with `0` when all went well, and with `1` when the script failed, reached a limit or could not have its changes written back. `2` means that nothing ran, and `70` that the engine itself failed. The reason is on standard error. `GocciaRunner` is a reference host, an example of what your own program can do when it embeds the engine.";
 export const HOSTS_LINK = {
   href: "/docs/sandbox",
   label: "Guide to the sandbox",
@@ -383,11 +383,11 @@ const { bash, goccia } = LLM_CALL_TOKENS;
 
 export const ONE_CALL = {
   title: "One call instead of five",
-  text: "To find the outliers in a batch, an agent with Bash and jq lists, reads, sums, averages and filters, and waits for each result. One script does all of it, and the model reads only the result.",
+  text: "To find the outliers in a batch, an agent with Bash and `jq` lists, reads, sums, averages and filters, and waits for each result. One script does all of it, and the model reads only the result.",
   figures: [
     {
       value: String(goccia.in.length),
-      text: `tool call, against ${bash.in.length} with Bash and jq`,
+      text: `tool call, against ${bash.in.length} with Bash and \`jq\``,
     },
     {
       value: count(goccia.in),
@@ -417,7 +417,7 @@ export const ADD = [
   },
   {
     title: "A limit on the whole process",
-    text: "--max-memory counts the script's data, not all that the process uses. For a hard limit, set one in the operating system or the container too.",
+    text: "`--max-memory` counts the script's data, not all that the process uses. For a hard limit, set one in the operating system or the container too.",
     link: {
       label: "Limits and units",
       href: "/docs/permissions#limits-and-units",

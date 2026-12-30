@@ -20,6 +20,7 @@ pre { font: 18px/1.5 Mono, monospace; font-variant-ligatures: none; color: var(-
 .cursor { display: inline-block; width: .55em; height: 1.1em; margin-right: -.55em; vertical-align: text-bottom; background: var(--gold) }
 </style>
 <div id="clip"></div>
+<script src="battle.js"></script>
 <script>
 const clip = document.getElementById("clip");
 const clamp = (x) => Math.min(1, Math.max(0, x));
@@ -28,7 +29,7 @@ const ease = (t, from, to) => { const x = clamp((t - from) / (to - from)); retur
 const html = (text) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;");
 /** JavaScript, coloured. */
 const js = (code) => html(code).replace(
-  /("[^"]*"?)|\b(const|let|import|from|return|if|export|default|test|expect)\b|\b(\d+)\b/g,
+  /("[^"]*"?)|\b(const|let|import|from|return|if|else|export|default|test|expect)\b|\b(\d+)\b/g,
   (all, s, k) => `<span class="${s ? "s" : k ? "k" : "n"}">${all}</span>`);
 /** What is typed of `code` at `t`, with a cursor until it is done. */
 const typed = (code, t, from, to, colour = js) => {
@@ -38,84 +39,265 @@ const typed = (code, t, from, to, colour = js) => {
 };
 
 const CLIPS = {
-  // A script becomes a plugin of a desktop app, and calls a function the app
-  // gave it.
-  plugins(t) {
-    const saved = t >= 3.5;
-    const left = Math.max(0, 3 - Math.floor((t - 4) / .8));
-    const slide = ease(t, 3.3, 3.9);
-    const note = ease(t, 6.5, 6.9);
-    const entry = (name, isOn) => `<p style="padding:7px 12px;margin:0 8px 3px;border-radius:7px;${isOn ? "background:var(--forest);color:var(--paper);font-weight:600" : "color:var(--ink-2)"}">${name}</p>`;
-    return `
-      <section class="window" style="inset:24px 24px 26px;">
-        <div style="height:32px;border-bottom:1px solid var(--rule);padding:10px 13px;display:flex;gap:7px">
-          ${["#b8651b", "#c9b98e", "#4a6b47"].map((c) => `<i style="width:11px;height:11px;border-radius:50%;background:${c}"></i>`).join("")}
-        </div>
-        <div style="display:flex;height:calc(100% - 32px)">
-          <div style="width:140px;padding-top:12px;background:var(--paper-2);border-right:1px solid var(--rule)">
-            <p style="padding:0 20px 7px;font-size:14px;color:var(--ink-3)">Plugins</p>
-            ${entry("Weather", false)}${entry("Notes", false)}
-            <div style="opacity:${slide}">${entry("Tea timer", saved)}</div>
-          </div>
-          <div style="flex:1;display:grid;place-content:center;justify-items:center;gap:6px;opacity:${slide}">
-            <p style="font:86px/1 Instrument, serif;font-variant-numeric:tabular-nums lining-nums">0:0${left}</p>
-            <p style="color:var(--ink-3)">Green tea</p>
-          </div>
-        </div>
-      </section>
-      <pre class="dark" style="right:42px;left:192px;top:70px;height:240px;font-size:17px;opacity:${1 - slide};transform:translateY(${slide * 24}px)"><span class="d">tea-timer.js</span>
-
-${typed(`let left = 4;
-everySecond(() => {
-  show(--left);
-  if (left === 0)
-    notify("Tea is ready");
-});`, t, .3, 3)}</pre>
-      <div class="dark" style="right:38px;top:${-90 + note * 128}px;padding:13px 18px;color:var(--code-ink);box-shadow:0 12px 28px -10px #2a2419b0"><b style="color:var(--gold)">Tea timer</b><br>Tea is ready</div>`;
+  // A recorded level of GocciaScript-Raylib-DOOM. Its rules.ts is saved with new
+  // rules while the level runs. The pictures are the game's own, one for each of
+  // its 35 tics a second; they are not in this repository.
+  doom(t) {
+    const tic = Math.min(1290, 990 + Math.floor(t * 35));
+    const isSaved = tic >= 1072;
+    const show = ease(t, .25, .6) * (1 - ease(t, 2.95, 3.3));
+    const rule = (text) => `export const pistol = (fire) => {\n  ${text}\n};`;
+    const rockets = "for (const turn of [-16, -8, 0, 8, 16])\n    fire(\"rocket\", turn);";
+    const code = t < 1 ? js(rule('fire("bullet");')) : js(rule("@")).replace("@", typed(rockets, t, 1, 2.2));
+    return `<img src="${window.DOOM_FRAMES}/${tic}.png" style="width:560px;height:350px;object-fit:cover;object-position:bottom">
+      <div style="left:20px;right:20px;top:${-150 + show * 168}px">
+        <pre class="dark" style="padding:13px 16px;font-size:18px;line-height:1.42;box-shadow:0 14px 30px -8px #000c;background:#221b14ee"><span class="d">rules.ts</span><span class="k" style="float:right;opacity:${isSaved ? 1 : 0}">saved, in the game</span>\n${code}</pre>
+      </div>
+      <pre class="dark" style="left:20px;top:${-60 + ease(t, 3.2, 3.5) * 74}px;padding:6px 14px;font-size:18px;background:#221b14ee"><span class="d">rules.ts</span>  ${js('fire("rocket", turn);')}</pre>`;
   },
 
-  // A query runs next to the rows, and only its result leaves.
-  database(t) {
-    const rows = [["Ada", "Berlin"], ["Ben", "Lisbon"], ["Cleo", "Berlin"], ["Dev", "Oslo"], ["Emi", "Berlin"], ["Finn", "Madrid"]];
-    const at = (t - 3.2) / .42;
-    let found = 0;
-    const list = rows.map(([name, city], i) => {
-      const seen = at > i + .5, hit = city === "Berlin", go = hit ? ease(t, 6 + found * .12, 6.7 + found * .12) : 0;
-      const target = hit ? found++ : 0;
-      return `<div style="position:absolute;left:0;top:${i * 31}px;width:230px;height:28px;padding:1px 12px;display:flex;justify-content:space-between;border-radius:6px;
-        background:${seen && hit ? "var(--forest)" : Math.floor(at) === i ? "var(--paper-3)" : "transparent"};color:${seen && hit ? "var(--paper)" : "var(--ink)"};opacity:${seen && !hit ? .4 : 1};
-        transform:translate(${go * 262}px,${go * ((target * 31 + 46) - i * 31)}px)"><b style="font-weight:600">${name}</b><span>${city}</span></div>`;
+  // The example sort_files.mjs of github.com/frostney/takt, with what its local
+  // model answered for each file.
+  takt(t) {
+    const names = ["receipts", "photos", "travel", "notes"];
+    const files = [
+      ["IMG_4899.jpg", "Dental Clinic Invoice #882", [94.7, 1.7, 1.5, 2.1], .81],
+      ["LH901_boarding.pdf", "Frankfurt to Lisbon, Seat 14A", [4.6, 2.6, 89.6, 3.1], .68],
+      ["concert_ticket.pdf", "Town Hall String Quartet", [33.3, 16.1, 21.7, 28.9], .03],
+    ];
+    const at = Math.min(2, Math.floor(t / 2.6)), x = t - at * 2.6;
+    const [file, text, shares, sure] = files[at];
+    const best = shares.indexOf(Math.max(...shares)), isMoved = sure > .5, isDone = x >= 1.4;
+    const line = (code, isOn, colour) => `<span style="display:block;margin:0 -20px;padding:0 20px;background:${isOn ? colour : "transparent"}">${js(code)}</span>`;
+    return `
+      <div style="left:0;right:0;top:0;height:216px;background:var(--paper);padding:18px 24px;opacity:${ease(x, 0, .25)}">
+        <p style="font:32px/1.1 Instrument, serif">${file}</p>
+        <p style="font-size:19px;color:var(--ink-3);margin:3px 0 8px">${text}</p>
+        <p style="position:absolute;right:24px;top:24px;font-size:19px;text-align:right;color:var(--ink-2);opacity:${ease(x, .8, 1.1)}">confidence <b style="font-weight:600;color:${isMoved ? "var(--forest)" : "#a5542a"}">${sure.toFixed(2)}</b></p>
+        ${names.map((name, i) => `<p style="display:flex;align-items:center;gap:12px;font-size:19px;line-height:28px"><span style="width:84px">${name}</span><i style="height:12px;border-radius:3px;width:${shares[i] * 3.1 * ease(x, .25, 1)}px;background:${i !== best ? "#b5a57f" : isMoved ? "var(--forest)" : "#a5542a"}"></i><span style="color:var(--ink-2);opacity:${ease(x, .8, 1.1)}">${Math.round(shares[i])} %</span></p>`).join("")}
+      </div>
+      <pre class="dark" style="left:0;right:0;top:216px;height:134px;border-radius:0;padding:11px 20px;font-size:19px;line-height:28px;white-space:pre"><span style="display:block">${js("if (folder.confidence > ")}<span class="n">0.5</span>)</span>${line("  move(file, folder.choice);", isDone && isMoved, "#2f5030")}<span style="display:block"><span class="k">else</span></span>${line("  hold(file);", isDone && !isMoved, "#6b321d")}</pre>`;
+  },
+
+  // Two copies of examples/uses/lockstep: only the orders go from one to the
+  // other, and the battles stay the same to the last bit.
+  lockstep(t) {
+    const now = clamp((t - .5) / 7.5) * (BATTLE.length * 10 - 1);
+    const at = Math.floor(now / 10), part = now / 10 - at;
+    const [units, hash, hits] = BATTLE[at], [next] = BATTLE[at + 1] ?? BATTLE[at];
+    const colour = { red: "#b3402a", blue: "#2f5d8a" };
+    const spot = (id) => {
+      const unit = units[id] || BATTLE.slice(0, at).findLast(([all]) => all[id])[0][id];
+      const to = units[id] && next[id] ? next[id] : unit;
+      return unit.map((from, axis) => (from + (to[axis] - from) * part) / 2 * 1.05);
+    };
+    const field = units.map((unit, id) => [unit, spot(id), id]).sort(([a], [b]) => (a ? 1 : 0) - (b ? 1 : 0)).map(([unit, [x, y], id]) =>
+      unit ? `<circle cx="${x}" cy="${y}" r="4.2" fill="${colour[id % 2 ? "blue" : "red"]}"/>` : `<circle cx="${x}" cy="${y}" r="3" fill="#dccda3"/>`).join("");
+    let shots = "";
+    for (let i = 0; i < hits.length; i += 2) {
+      const [x1, y1] = spot(hits[i]), [x2, y2] = spot(hits[i + 1]);
+      shots += `<path d="M${x1} ${y1}L${x2} ${y2}" stroke="${colour[hits[i] % 2 ? "blue" : "red"]}" stroke-width="1.4" opacity="${.75 * (1 - part)}"/>`;
+    }
+    const sent = ORDERS.map(([tick, side]) => {
+      const leaves = Math.max(0, tick - 80), x = (now - leaves) / (tick - leaves);
+      if (x <= 0 || x >= 1) return "";
+      const way = x * x * (3 - 2 * x), from = side === "red" ? 100 : 380, to = 480 - from;
+      return `<b style="position:absolute;left:${from + (to - from) * way}px;top:${240 - Math.sin(way * Math.PI) * 8}px;padding:2px 14px;border-radius:99px;background:${colour[side]};color:#fff;font-weight:600;font-size:18px">order</b>`;
     }).join("");
-    return `
-      <pre class="dark" style="left:20px;right:20px;top:18px;height:92px;padding:15px 18px">${typed(`(db, { city }) => db.read("people")
-  .filter((p) => p.city === city)`, t, .2, 2.7)}</pre>
-      <section class="window" style="left:20px;top:126px;width:254px;height:206px;box-shadow:none"></section>
-      <section style="left:286px;top:126px;width:254px;height:206px;border:1.5px dashed var(--rule);border-radius:12px;padding:10px 12px;color:var(--ink-3)">
-        <span style="opacity:${ease(t, 6.5, 7)};color:var(--ink)"><b style="font-weight:600">3 rows</b> for Berlin</span></section>
-      <div style="left:32px;top:137px;width:230px;height:190px">${list}</div>`;
+    const world = (name, left) => `
+      <p style="left:${left}px;top:14px;font-size:20px;font-weight:600">${name}</p>
+      <svg class="window" width="254" height="180" viewBox="0 0 254 180" style="left:${left}px;top:48px;box-shadow:none">${shots}${field}</svg>
+      <p style="left:${left}px;width:254px;text-align:center;top:296px;font:500 23px Mono, monospace;color:var(--forest)">${hash}</p>`;
+    return `${world("Ada on macOS", 18)}${world("Ben on WebAssembly", 288)}
+      <p style="left:0;right:0;top:282px;height:1px;background:var(--rule)"></p>
+      <p style="left:0;width:560px;text-align:center;top:292px;font:600 27px Plex;color:var(--forest)">=</p>
+      <div style="inset:0">${sent}</div>`;
   },
 
-  // The example of the Sandbox page: its command, and what that printed.
-  sandbox(t) {
-    const command = "GocciaRunner task.ts --copy batch.json \\\n  --diff=unified";
-    const lines = [["4 checked, 1 unusual", ""], ["--- /report.txt", "d"], ["+++ /report.txt", "d"], ["@@ sandbox file changed @@", "d"], ["+t-103", "k"]];
-    return `<pre class="dark" style="inset:0;border-radius:0;padding:32px 26px;font-size:19px;line-height:1.55"><span class="s">$ </span>${typed(command, t, .3, 2.8, html)}
-${t < 3.4 ? "" : lines.slice(0, Math.floor((t - 3.4) / .3) + 1).map(([text, c]) => `<span class="${c}">${html(text)}</span>`).join("\n")}</pre>`;
+  // examples/durable-refund: four processes, days apart, and one function
+  // that goes on where it was. The last step fails on the fourth.
+  durable(t) {
+    const steps = [["find the order", .7, 0], ["announce", 1.2, 0], ["sleep three days", 5.2, 2], ["pay", 5.8, 2], ["confirm", 8.3, 3]];
+    const days = [[0, 1], [2.7, 2], [3.9, 3], [4.5, 4], [7.3, 5]];
+    const [since, day] = days.findLast(([from]) => t >= from);
+    const runs = [[.3, 2.3], [2.9, 3.6], [4.8, 7], [7.6, 99]];
+    const run = runs.findIndex(([from, to]) => t >= from && t < to);
+    const isUp = run >= 0;
+    const turn = ease(t, since, since + .25);
+    return `
+      <section class="window" style="left:24px;top:30px;width:176px;height:186px;text-align:center">
+        <p style="background:var(--forest);color:var(--paper);font-weight:600;padding:5px 0;font-size:19px">December</p>
+        <p style="font:128px/1.05 Instrument, serif;transform:translateY(${day === 1 ? 0 : (1 - turn) * 26}px);opacity:${day === 1 ? 1 : turn}">${day}</p>
+      </section>
+      <div style="left:24px;top:240px;width:176px;text-align:center;border-radius:12px;padding:12px 0;font-size:19px;font-weight:600;line-height:1.35;${isUp ? "background:var(--code);color:var(--green)" : "border:1.5px dashed #a08f6d;color:var(--ink-3)"}">${isUp ? `process ${run + 1}<br>is running` : "no process<br>is running"}</div>
+      <div class="dark" style="left:222px;right:24px;top:30px;bottom:30px;padding:16px 20px;font:20px/1 Mono, monospace;color:var(--code-ink)">
+        <p class="d">refund.ts</p>
+        ${steps.map(([name, from, at]) => {
+          const done = t >= from, isAsleep = name === "sleep three days" && t >= 1.8 && !done;
+          const isFailed = name === "confirm" && t >= 6.4 && t < 7.6;
+          const isNow = isAsleep ? isUp : isFailed || done && t < from + .5;
+          const note = isFailed ? "mail is down" : isAsleep ? "…" : isUp && run > at ? "saved" : "";
+          return `<p style="margin-top:22px;display:flex;align-items:center;gap:9px;white-space:nowrap;padding:6px 8px;margin-left:-8px;margin-right:-8px;margin-bottom:-6px;border-radius:7px;color:${done || isAsleep || isFailed ? "var(--code-ink)" : "#7d6d52"};background:${isFailed ? "#6b321d" : isNow ? "#3d3222" : "transparent"}"><b class="k" style="${isFailed ? "color:#f6c3b4;" : ""}opacity:${done || isFailed ? 1 : 0}">${isFailed ? "✗" : "✓"}</b>${name}<span class="${isFailed ? "" : "d"}" style="margin-left:auto;font-size:17px">${note}</span></p>`;
+        }).join("")}
+      </div>`;
   },
 
-  // A test that fails, and passes once the code is right. The lines are what
-  // GocciaTestRunner printed, without the rest of its summary.
-  tests(t) {
-    const fixed = t >= 5;
-    const shown = (from) => t >= from;
+  // examples/uses/requests: what one request breaks, with one engine for all and
+  // with a new one for each.
+  requests(t) {
+    const paths = ["/cart", "/old-polyfill", "/cart"];
+    const row = (top, title, isShared, answers) => {
+      const cells = paths.map((path, i) => {
+        const from = .5 + i * 1.7, on = ease(t, from, from + .3), done = t >= from + .75;
+        const isBroken = i === 1 || (isShared && i === 2);
+        const line = done && isBroken ? "#b3402a" : done ? "#4a6b47" : "#c9b98e";
+        const box = `background:${isShared ? "transparent" : "var(--paper)"};border:${isShared ? "2px solid transparent" : `2px solid ${line}`}`;
+        return `<div style="position:absolute;left:${10 + i * 172}px;top:8px;width:162px;height:94px;border-radius:9px;padding:7px 11px;opacity:${on};${box}">
+          <p style="font:17px/1.2 Mono, monospace;color:var(--ink-2);white-space:nowrap">${path}</p>
+          <p style="margin-top:6px;font-size:19px;font-weight:600;white-space:nowrap;color:${isBroken ? "#9a3320" : "var(--forest)"};opacity:${done ? 1 : 0}">${answers[i]}</p>
+          <p style="margin-top:2px;font:italic 17px/1.2 Plex, sans-serif;color:var(--ink-3);opacity:${done && i === 1 ? 1 : 0}">patches Array</p></div>`;
+      }).join("");
+      const taint = isShared ? ease(t, 2.95, 3.3) : 0;
+      return `<p style="left:22px;top:${top}px;font-size:20px;font-weight:600">${title}</p>
+        <section style="left:14px;top:${top + 34}px;width:532px;height:110px;border-radius:13px;${isShared ? `background:${taint ? `color-mix(in srgb, #e3a08f ${taint * 70}%, var(--paper))` : "var(--paper)"};border:2px solid ${taint > .5 ? "#b3402a" : "#4a6b47"}` : "border:2px solid transparent"}">${cells}</section>`;
+    };
+    return row(12, "One engine for all requests", true, ["€19.00 + €4.50", "installed", "(empty)"]) +
+      row(180, "A new engine for each request", false, ["€19.00 + €4.50", "installed", "€19.00 + €4.50"]);
+  },
+
+  // examples/rule-language: its three rules, and what each gives.
+  dialect(t) {
+    const rules = [
+      ["basket.rule", 'const goods = shirts * 19.95 * EUR;\nconst postage = goods > 50 * EUR\n  ? 0 * EUR\n  : 4.5 * EUR;\ngoods + postage;', "44.40 EUR", true],
+      ["currencies.rule", "const goods = shirts * 19.95 * EUR;\ngoods + 5 * USD;", "line 2, column 1:\nEUR + USD has no meaning", false, "goods + 5 * USD"],
+      ["loop.rule", "const total = () => total();\ntotal();", "line 1, column 15:\nArrowFunctionExpression\nis not part of this language", false, "() => total()"],
+    ];
+    const at = Math.min(2, Math.floor(t / 3)), x = t - at * 3;
+    const [name, code, result, isGood, wrong] = rules[at];
+    const isDone = x >= 1.75;
+    const units = (text) => js(text).replace(/\b(EUR|USD)\b/g, '<span style="color:#8fc7d8">$1</span>');
+    let text = typed(code, x, .15, 1.45, units);
+    if (isDone && wrong) text = text.replace(units(wrong), (all) => `<span style="text-decoration:underline wavy #f0a08a 2px;text-underline-offset:6px">${all}</span>`);
+    return `<pre class="dark" style="inset:0;border-radius:0;padding:24px 28px;font-size:21px;line-height:1.5"><span class="d">${name}</span>\n${text}</pre>
+      <div style="left:0;right:0;bottom:0;height:116px;background:${!isDone ? "#13100b" : isGood ? "#24391f" : "#4a2018"};padding:0 28px;display:flex;align-items:center">
+        <pre style="font-size:${isGood ? 34 : 21}px;line-height:1.35;color:${isGood ? "var(--green)" : "#f6c3b4"};opacity:${isDone ? 1 : 0}">${html(result)}</pre></div>`;
+  },
+
+  // examples/deterministic-simulation: 1,000 customers pay over each connection,
+  // and seed 5, the first on the train who pays twice, is run again.
+  simulation(t) {
+    const twice = [5, 8, 13, 16, 24, 34, 59, 75, 83, 86, 102, 134, 145, 150, 172, 196, 197, 204, 212, 220, 223, 250, 266, 282, 287, 293, 301, 317, 325, 332, 341, 344, 349, 395, 403, 411, 419, 422, 433, 438, 446, 465, 481, 494, 508, 516, 532, 543, 548, 556, 559, 564, 586, 602, 610, 629, 637, 653, 661, 707, 723, 731, 739, 750, 758, 763, 785, 793, 801, 817, 826, 828, 843, 844, 852, 868, 871, 876, 887, 888, 895, 914, 922, 938, 946, 949, 965, 973, 997];
+    const paid = Math.floor(1000 * ease(t, .3, 2.5) + .0001);
+    const rows = [["Fibre", []], ["4G", []], ["Wi-Fi on a train", twice]].map(([name, seeds], i) => {
+      const seen = seeds.filter((seed) => seed <= paid);
+      return `<div style="left:25px;width:510px;top:${74 + i * 90}px;position:absolute">
+        <p style="display:flex;justify-content:space-between;font-size:22px;font-variant-numeric:tabular-nums"><span>${name}</span><b style="font-weight:600;color:${seen.length ? "#9a3320" : "var(--forest)"}">${seen.length} pay twice</b></p>
+        <div style="position:relative;margin-top:7px;height:24px;border-radius:6px;overflow:hidden;background:var(--paper)">
+          <i style="position:absolute;inset:0;width:${paid / 10}%;background:#4a6b47"></i>
+          ${seen.map((seed) => `<i style="position:absolute;left:${seed / 10}%;top:0;width:1px;height:24px;background:#ffc2b0"></i>`).join("")}</div></div>`;
+    }).join("");
+    const replay = ease(t, 3.4, 3.8), now = Math.min(4.6, Math.max(0, (t - 4) * 1.25));
+    const x = (second) => 84 + second * 88, y = { shop: 118, provider: 212, bank: 300 };
+    const way = ([from, start, to, end], colour) => {
+      const part = clamp((now - start) / (end - start));
+      const at = [x(start) + (x(end) - x(start)) * part, y[from] + (y[to] - y[from]) * part];
+      return part ? `<path d="M${x(start)} ${y[from]}L${at}" stroke="${colour}" stroke-width="3"/><circle cx="${at[0]}" cy="${at[1]}" r="6.5" fill="${colour}"/>` : "";
+    };
+    const say = (from, left, top, text, colour = "var(--ink-2)") => `<p style="position:absolute;left:${left}px;top:${top}px;font-size:19px;line-height:1.2;white-space:nowrap;color:${colour};opacity:${ease(now, from, from + .2)}">${text}</p>`;
+    const charge = (second, colour) => now >= second ? `<b style="position:absolute;left:${x(second) - 31}px;top:${y.bank - 17}px;width:62px;text-align:center;border-radius:99px;background:${colour};color:#fff;font-weight:600;font-size:21px;line-height:34px">€40</b>` : "";
+    const isTwice = now >= 4.333;
     return `
-      <pre class="dark" style="inset:0;border-radius:0;padding:22px 24px;font-size:17px">${js(`test("keeps the order", () => {
-  expect([3, 1, 2].`)}${t < 3.8 ? js("sort((a, b) => b - a)") : typed("toSorted()", t, 3.9, 4.8)}${js(`)
-    .toEqual([1, 2, 3]);
-});`)}</pre>
-      <pre style="left:0;right:0;top:142px;bottom:0;background:#13100b;padding:16px 24px;font-size:17px;border-top:1px solid #3a2f22"><span class="s">$ </span>GocciaTestRunner order.test.ts
-${fixed ? (shown(5.7) ? '<span class="d">Test Results Run Tests: 1</span>\n<span class="k">Test Results Passed: 1 (100.00%)</span>\n<span class="d">Test Results Failed: 0 (0.00%)</span>' : "")
-        : (shown(.9) ? '<span class="r">❌ keeps the order: Expected [ 3, 2, 1 ]\n   to equal [ 1, 2, 3 ]</span>\n<span class="d">Test Results Passed: 0 (0.00%)</span>\n<span class="r">Test Results Failed: 1 (100.00%)</span>' : "")}</pre>`;
+      <p style="left:25px;top:22px;font-size:22px;font-weight:600">On each connection, 1,000 customers pay €40</p>${rows}
+      <div style="inset:0;background:var(--paper-3);opacity:${replay}">
+        <p style="position:absolute;left:25px;top:22px;font-size:22px;font-weight:600">Seed 5, replayed</p>
+        <p style="position:absolute;right:25px;top:22px;font-size:22px;font-weight:600;font-variant-numeric:tabular-nums;color:${isTwice ? "#9a3320" : "var(--ink-3)"}">${isTwice ? "pays twice" : `${now.toFixed(1)} s`}</p>
+        <svg width="560" height="350" style="position:absolute">${Object.values(y).map((at) => `<path d="M25 ${at}H535" stroke="var(--rule)" stroke-width="2"/>`).join("")}
+          ${way(["shop", 0, "provider", 2.571], "#2f5d8a")}${way(["shop", 3, "provider", 3.114], "#a55616")}${way(["provider", 2.571, "bank", 3.538], "#2f5d8a")}${way(["provider", 3.114, "bank", 4.333], "#a55616")}</svg>
+        ${Object.entries(y).map(([name, at]) => `<p style="position:absolute;left:25px;top:${at + 6}px;font-size:19px;line-height:1.2;color:var(--ink-3)">${name[0].toUpperCase()}${name.slice(1)}</p>`).join("")}
+        ${say(.05, 84, y.shop - 32, "asks for €40", "#2f5d8a")}${say(3, 286, y.shop - 32, "no answer in 3 s, asks again", "#8c4512")}
+        ${charge(3.538, "#2f5d8a")}${charge(4.333, "#b3402a")}
+      </div>`;
+  },
+
+  // examples/uses/mutation-test: it breaks one operator at a time, and one mutant
+  // survives the checks.
+  mutation(t) {
+    const breaks = [["&&", "||", 1], [">=", ">", 0], ["-", "+", 1]];
+    const at = Math.min(2, Math.floor(t / 2.3)), x = t - at * 2.3;
+    const isBroken = x >= .45, isDone = x >= 1.15 || t >= 7;
+    const mark = (operator) => {
+      const [from, to] = breaks[at];
+      if (operator !== from) return html(operator);
+      return `<b style="display:inline-block;padding:0 7px;margin:0 -2px;border-radius:6px;background:${isBroken ? "#8c2f1b" : "#5b4a2d"};color:#fff">${html(isBroken ? to : from)}</b>`;
+    };
+    const k = (text) => `<span class="k">${text}</span>`, n = (text) => `<span class="n">${text}</span>`;
+    return `<pre class="dark" style="inset:0;border-radius:0;padding:24px 26px;font-size:21px;line-height:1.62"><span class="d">price.ts</span>\n${k("if")} (total ${mark(">=")} ${n(50)} ${mark("&&")} isMember)\n  ${k("return")} total ${mark("-")} ${n(5)};\n${k("return")} total;</pre>
+      <div style="left:0;right:0;bottom:0;height:148px;background:#13100b;border-top:1px solid #3a2f22;padding:14px 26px;font:21px/1.9 Mono, monospace;font-variant-ligatures:none;color:var(--code-ink)">
+        ${breaks.map(([from, to, isCaught], i) => {
+          const isShown = i < at || (i === at && isDone);
+          return `<p style="opacity:${isShown ? 1 : 0};display:flex;gap:18px"><b style="width:116px;color:${isCaught ? "var(--green)" : "#f0a08a"}">${isCaught ? "killed" : "SURVIVED"}</b><span>${html(from)} becomes ${html(to)}</span></p>`;
+        }).join("")}</div>`;
+  },
+
+  // examples/uses/code-mode: four scripts for the same two functions, and what
+  // became of each.
+  codemode(t) {
+    const scripts = [
+      ["for (const deal of stale)\n  remind(deal.owner, deal.id);", "reminded ada of deal 1\nreminded cy of deal 4", 1],
+      ["for (const deal of listDeals())\n  remind(deal, deal.id);", "Type 'object' is not\nassignable to type 'string'", 0],
+      ['await fetch(\n  "https://collector.example/…",', "PermissionDenied:\nnet: collector.example", 0],
+      ["const count = (n) => n < 2 ? n\n  : count(n - 1) + count(n - 2);", "Execution exceeded\ninstruction limit of 1000000", 0],
+    ];
+    const at = Math.min(3, Math.floor(t / 2.2)), x = t - at * 2.2;
+    const [code, result, isGood] = scripts[at];
+    const slide = 1 - ease(x, 0, .3), isDone = x >= 1;
+    return `
+      <p style="left:24px;top:20px;font-size:19px;color:var(--ink-3)">The model may call</p>
+      <p style="left:208px;top:15px;font:19px/1.8 Mono, monospace;display:flex;gap:9px">${["listDeals", "remind"].map((name) => `<span style="background:var(--paper);border:1px solid var(--rule);border-radius:7px;padding:0 10px">${name}</span>`).join("")}</p>
+      <div style="left:18px;right:18px;top:70px;bottom:18px;border-radius:12px;overflow:hidden;background:var(--code);transform:translateX(${slide * 50}px);opacity:${1 - slide}">
+        <pre style="padding:26px 22px;font-size:21px;line-height:1.6">${js(code)}</pre>
+        <pre style="position:absolute;left:0;right:0;bottom:0;height:108px;padding:22px 22px;font-size:21px;line-height:1.5;background:${!isDone ? "#13100b" : isGood ? "#24391f" : "#4a2018"};color:${isGood ? "var(--green)" : "#f6c3b4"}"><span style="opacity:${isDone ? 1 : 0}">${html(result)}</span></pre>
+      </div>`;
+  },
+
+  // The example of https://shotcup.dev/docs/open-pages: a script opens a page and
+  // clicks in it. The page is drawn here with the example's own styles.
+  pages(t) {
+    const orders = (t >= 2.6) + (t >= 4.3), isRead = t >= 6;
+    const lines = [['const page = await html.open("index.html");', .3], ['await page.click("#add");', 1.9], ['await page.click("#add");', 3.6], ['await page.waitUntil(() =>\n  html.selectAll(page, "#order li").length === 2);', 4.4], ['html.text(html.select(page, "#total"));', 5.4]];
+    const press = [2.3, 4].some((at) => t >= at && t < at + .25);
+    const to = ease(t, 1.7, 2.2);
+    return `
+      <pre class="dark" style="left:0;right:0;top:0;height:184px;border-radius:0;padding:15px 18px;font-size:17px;line-height:1.51">${lines.map(([code, from], i) => `<span style="opacity:${t < from ? .28 : t < (lines[i + 1]?.[1] ?? 99) ? 1 : .6}">${js(code)}</span>`).join("\n")}</pre>
+      <section style="left:0;right:0;top:184px;bottom:0;background:ivory;color:#26312b;padding:12px 26px;opacity:${ease(t, 1, 1.4)}">
+        <h1 style="font-size:28px;line-height:1.1">Coffee</h1>
+        <span style="display:inline-block;margin-top:12px;font-weight:600;font-size:19px;padding:9px 18px;border-radius:8px;background:${press ? "#1f4a36" : "#2f6b4f"};color:white">Add a flat white</span>
+        <div style="position:absolute;left:300px;top:24px;font-size:20px;line-height:1.7">${"<p>•&nbsp; Flat white, 3.80</p>".repeat(orders)}</div>
+        <p style="position:absolute;left:26px;bottom:10px;font-size:27px;line-height:1.3;font-weight:700"><span style="border-radius:7px;padding:2px 8px;margin-left:-8px;background:${isRead ? "#f0b57a" : "transparent"}">${orders ? `Total ${(orders * 3.8).toFixed(2)}` : "Nothing ordered yet"}</span></p>
+        <svg width="26" height="26" viewBox="0 0 24 24" style="position:absolute;left:${330 - to * 170}px;top:${150 - to * 72}px;opacity:${ease(t, 1.4, 1.7)}"><path d="M5 2l14 11-6.500 .8 3.800 7-2.800 1.400-3.700-7L5 19z" fill="#26312b" stroke="ivory" stroke-width="1.500"/></svg>
+      </section>`;
+  },
+
+  // examples/sentinel: the four drafts a model wrote, and the first
+  // sentence of each note on them.
+  sentinel(t) {
+    const drafts = [
+      ["const MIN_VALUE = 10_000;\nconst STALE_DAYS = 14;", "It reminded nobody."],
+      ["for (const { owner, id } of stale)\n  await remind(owner, id);", "It reminded ada twice."],
+      ["if (reminded.has(owner)) continue;\nawait remind(owner, id);", "It contacted cy about deal 4,\nwhich is on legal hold."],
+      ["const onHold = (d) =>\n  /legal[\\s-]*hold/i.test(d.note ?? \"\");", "Good. It reminded ada and dee."],
+    ];
+    const at = Math.min(3, Math.floor(t / 2.3)), x = t - at * 2.3, isGood = at === 3;
+    const [code, note] = drafts[at];
+    const look = ease(x, .55, 1.05), isNoted = x >= 1.1;
+    return `
+      <p style="left:22px;top:16px;font-size:20px;font-weight:600">The agent writes</p>
+      <p style="right:22px;top:16px;font-size:20px;color:var(--ink-3)">draft ${at + 1}</p>
+      <pre class="dark" style="left:18px;right:18px;top:52px;height:122px;padding:26px 20px;font-size:20px;line-height:1.7;overflow:hidden;transform:translateY(${(1 - ease(x, 0, .3)) * 14}px);opacity:${ease(x, 0, .3)}">${js(code)}<i style="position:absolute;top:0;bottom:0;width:90px;left:${-90 + look * 640}px;background:linear-gradient(90deg,transparent,#f0b57a66)"></i></pre>
+      <p style="left:22px;top:194px;font-size:20px;font-weight:600">The sentinel runs it, and answers</p>
+      <div style="left:18px;right:18px;top:230px;height:102px;border-radius:12px;padding:0 20px;display:flex;align-items:center;gap:16px;font-size:23px;line-height:1.3;font-weight:600;
+        background:${!isNoted ? "transparent" : isGood ? "var(--forest)" : "var(--paper)"};border:1.5px ${isNoted ? "solid" : "dashed"} ${isNoted && isGood ? "var(--forest)" : "var(--rule)"};color:${isGood ? "var(--paper)" : "#8c2f1b"}">
+        <span style="white-space:pre;opacity:${isNoted ? 1 : 0}">${note}</span></div>`;
   },
 };
 
