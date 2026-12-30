@@ -19447,6 +19447,7 @@ console.log("A '/' after await where a conditional's ':' could start a return ty
     // substitution: the read fails, and the program does not. In a TypeScript
     // file `a < b > /` divides in code that runs too.
     ["a '}' in a regular expression in brackets in a template in a key", "async () => d ? (a) : ({ [`${(await /}/)}`]: 1 })", "r().then((v) => console.log(Object.keys(v)[0]))", "/}/"],
+    ["a backtick in a regular expression in a template in a key", "async () => d ? (a) : ({ [`${(await /[`]/)}`]: 1 })", "r().then((v) => console.log(Object.keys(v)[0]))", "/[`]/"],
     ["a '}' in a regular expression after yield in a template in a key", "function* () { return d ? (a) : ({ [`${[yield /}/]}`]: 1 }); }", "console.log(String(r().next().value))", "/}/"],
     ["a '}' in a regular expression in a template in a second other branch", "async () => d ? (a) : ({ [d ? (a) : `${(await /}/)}`]: 1 })", "r().then((v) => console.log(Object.keys(v)[0]))", "/}/"],
     ["a '}' in a regular expression after comparisons in a template in a default", "(d ? (a) : (p = `${(a < b > /}/)}`) => p)()", "console.log(r)", "false", ["case.js"]],
