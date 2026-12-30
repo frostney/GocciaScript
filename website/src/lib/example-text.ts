@@ -7,7 +7,7 @@ import { formatBytes } from "./format-memory";
 export const FIRST_ON_MACHINE =
   "To run it on your own machine, download the folder. Then run the commands that are shown under its files.";
 export const SECOND_TERMINAL =
-  "While it runs, open a second terminal in the same folder and try this:";
+  "While it runs, use a second terminal in the same folder:";
 
 /** A command as PowerShell needs it: `curl` alone is a command of its own, and
  *  `npm` alone is a script, which Windows does not allow unless told to. */

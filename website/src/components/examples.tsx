@@ -18,8 +18,7 @@ import {
   EXAMPLE_PROGRAMS,
   EXAMPLES_INTRO,
   EXAMPLES_TITLE,
-  INSTALL_LINK,
-  SOURCE_LABEL,
+  exampleText,
   whyOnlyShown,
 } from "@/lib/examples-page";
 import type { SandboxEngine } from "@/lib/sandbox-engine";
@@ -31,15 +30,14 @@ function ExampleProgram({
   example: ShownExample;
   engine: SandboxEngine | null;
 }) {
-  const { id, title, text, sourceUrl } = example;
+  const { id, title } = example;
   const why = whyOnlyShown(example, engine?.version);
   return (
     <Section variant="page-split">
       <VStack gap={6}>
         <SectionHeading id={id}>{title}</SectionHeading>
-        <Prose>{text}</Prose>
+        <Prose>{exampleText(example)}</Prose>
         <MachineCommands example={example} />
-        <TextLink href={sourceUrl}>{SOURCE_LABEL}</TextLink>
       </VStack>
       <ExampleWorkbench
         example={example}
@@ -63,7 +61,6 @@ export function Examples({ engine }: { engine: SandboxEngine | null }) {
             <VStack maxWidth="38rem">
               <Prose>{EXAMPLES_INTRO}</Prose>
             </VStack>
-            <TextLink href={INSTALL_LINK.href}>{INSTALL_LINK.label}</TextLink>
           </VStack>
           <Grid columns={{ minWidth: 220, max: 3 }} gap={3}>
             {EXAMPLE_PROGRAMS.map(({ id, title }) => (

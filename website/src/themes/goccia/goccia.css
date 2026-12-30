@@ -361,6 +361,7 @@
   }
 
   .astryx-link {
+    display: inline;
     text-decoration-color: var(--amber);
   }
 

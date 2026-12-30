@@ -1,11 +1,28 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Prose } from "@/components/page-section";
+import { CHECKS } from "@/lib/check-runs";
+import * as compatibility from "@/lib/compatibility-text";
+import { DOCS_PARTS } from "@/lib/docs-groups";
+import { docsSource } from "@/lib/docs-source";
+import { titleFromMarkdown } from "@/lib/docs-title";
+import { EXAMPLES } from "@/lib/examples";
+import * as examplesPage from "@/lib/examples-page";
 import * as home from "@/lib/home";
 import { homeFigures } from "@/lib/home-figures";
 import { inlineParts, linksIn, plainText } from "@/lib/inline-text";
+import * as installation from "@/lib/installation";
+import * as performance from "@/lib/performance-text";
 import * as positioning from "@/lib/positioning";
+import * as results from "@/lib/results-text";
 import * as sandbox from "@/lib/sandbox";
+import {
+  createSiteMarkdown,
+  renderHomeMarkdown,
+  renderInstallationMarkdown,
+} from "@/lib/site-markdown";
+import { TEST262_COUNT_NOTE } from "@/lib/test262-counts";
+import { expectCodeMarked, expectPageMarked } from "./unmarked-code";
 
 const TEXT =
   "Turn on `--allow-net`, as [the `fetch` guide](/docs/fetch) says, or [run](/install) `a b`.";
@@ -42,10 +59,13 @@ const NOT_PROSE = new Set([
   "flags",
   "clip",
 ]);
-const SENTENCES = new Set(["text", "more", "step"]);
+const SENTENCES = new Set(["text", "more", "step", "what", "desc"]);
 function sentences(value: unknown, key = ""): string[] {
   if (typeof value === "string")
-    return SENTENCES.has(key) || /_(?:TEXT|INTRO|SUMMARY)$|^INSTALLS$/.test(key)
+    return SENTENCES.has(key) ||
+      /_(?:TEXT|INTRO|SUMMARY|MORE|READING|NOTE|MEASURED|ALWAYS|TERMINAL)$|^(?:INSTALLS|HOW_TO_READ|ABOUT_TEST262)$/.test(
+        key,
+      )
       ? [value]
       : [];
   if (Array.isArray(value)) return value.flatMap((one) => sentences(one, key));
@@ -55,23 +75,76 @@ function sentences(value: unknown, key = ""): string[] {
   );
 }
 
-/** Options, file endings, calls, operators and the names of programs. */
-const CODE =
-  /(?:^|\s)--[a-z]|(?<!Node)\.(?:[jt]sx?|m[jt]s)\b|\w\(\)|[!=]==?|\b(?:var|eval|node_modules|Goccia[A-Z]\w*Runner|GocciaRunner)\b|\b[A-Za-z]+\.(?:prototype|random|now)\b/;
-
 test("code in a text is marked as code, and no text has a long dash", () => {
-  const texts = [home, positioning, sandbox, homeFigures(null, null)].flatMap(
-    (value) => sentences(value),
-  );
+  const texts = [
+    home,
+    positioning,
+    homeFigures(null, null),
+    installation,
+    installation.installWays(null),
+    sandbox,
+    examplesPage,
+    EXAMPLES,
+    DOCS_PARTS,
+    CHECKS,
+    results,
+    performance,
+    compatibility,
+    { TEST262_COUNT_NOTE },
+  ].flatMap((value) => sentences(value));
   expect(texts).toContain(home.CONTROLS_TEXT);
   expect(texts).toContain(home.USES[0].text);
   expect(texts).toContain(positioning.GOCCIASCRIPT_SUMMARY);
-  for (const text of texts) {
-    const words = inlineParts(text)
-      .filter(({ kind }) => kind !== "code")
-      .map((part) => part.text.replace(/`[^`]*`/g, ""))
-      .join("");
-    expect(words).not.toMatch(CODE);
-    expect(words).not.toContain("—");
-  }
+  for (const text of [
+    installation.PIN.text,
+    sandbox.ADD[0].text,
+    examplesPage.EXAMPLE_PROGRAMS[0].text,
+    EXAMPLES[0].desc,
+    DOCS_PARTS[0].groups[0].entries[0].text,
+    CHECKS[0].what,
+    results.ABOUT_TEST262,
+    performance.HOW_MEASURED[0],
+    TEST262_COUNT_NOTE,
+  ])
+    expect(texts).toContain(text);
+  for (const text of texts) expectCodeMarked(text);
+  for (const { label } of EXAMPLES) expectCodeMarked(label);
+});
+
+test.each([
+  "Pass --timeout to stop it.",
+  "Put it into goccia.json.",
+  "Give a script setTimeout.",
+  "GocciaREPL runs each line.",
+  "GocciaBundler makes one file.",
+  "It runs a .tsx file.",
+  "It is quick — and small.",
+])("the check finds %p", (text) => {
+  expect(() => expectCodeMarked(text)).toThrow();
+});
+
+test("a page's Markdown has its code marked, titles included", async () => {
+  for (const path of [["docs"], ["sandbox"], ["examples"], ["playground"]])
+    expectPageMarked((await createSiteMarkdown(path)) ?? "");
+  expectPageMarked(renderInstallationMarkdown(null));
+  expectPageMarked(renderHomeMarkdown(null, homeFigures(null, null)));
+});
+
+// The site takes a page's title from its first heading, which `docsParts()`
+// does not have in a test.
+test("the titles in the docs index have no unmarked code", async () => {
+  const sources = new Map(
+    docsSource.getPages().map(({ path, data }) => [path, data]),
+  );
+  for (const { groups } of DOCS_PARTS)
+    for (const { entries } of groups)
+      for (const { path, title } of entries) {
+        const source = await sources.get(path)?.getText("raw");
+        const shown = title ?? titleFromMarkdown(source ?? "", path);
+        expect(shown).toMatch(/^\w/);
+        expectCodeMarked(shown);
+      }
+  expect(() =>
+    expectCodeMarked(titleFromMarkdown("# The `goccia.json` file", "a.md")),
+  ).toThrow();
 });

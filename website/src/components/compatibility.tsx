@@ -5,14 +5,13 @@ import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import { ChoiceButtons, ChoicePicker } from "@/components/choices";
 import { FiguresAsTables } from "@/components/figures";
-import {
-  PageHead,
-  PageSection,
-  Prose,
-  TextLink,
-} from "@/components/page-section";
+import { PageHead, PageSection, Prose } from "@/components/page-section";
 import { TrendChart } from "@/components/trend-chart";
-import { compatibilityReading, modesReading } from "@/lib/compatibility-text";
+import {
+  compatibilityMore,
+  compatibilityReading,
+  modesReading,
+} from "@/lib/compatibility-text";
 import {
   type Area,
   areaName,
@@ -192,25 +191,9 @@ export function Compatibility({
             <VStack gap={5}>
               <Prose>{TEST262_COUNT_NOTE}</Prose>
               {latest && <Prose>{modesReading(latest)}</Prose>}
-              <HStack gap={5} wrap="wrap">
-                <TextLink href="/docs/test262">How test262 is run</TextLink>
-                {latest && (
-                  <>
-                    <TextLink href={latest.runUrl}>Latest run</TextLink>
-                    <TextLink href={latest.jsonUrl}>
-                      Its results as JSON
-                    </TextLink>
-                  </>
-                )}
-                {!latest && (
-                  <TextLink href={data.source.workflowUrl}>
-                    Every run on GitHub
-                  </TextLink>
-                )}
-                <TextLink href="/compatibility.md">
-                  This page as Markdown
-                </TextLink>
-              </HStack>
+              <Prose>
+                {compatibilityMore(latest ?? null, data.source.workflowUrl)}
+              </Prose>
             </VStack>
           </Grid>
           {latest && (

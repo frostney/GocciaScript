@@ -1,5 +1,9 @@
 import { type CheckResult, loadCheckResults } from "@/lib/check-runs";
-import { compatibilityReading, modesReading } from "@/lib/compatibility-text";
+import {
+  compatibilityMore,
+  compatibilityReading,
+  modesReading,
+} from "@/lib/compatibility-text";
 import { compatibilityFigures } from "@/lib/compatibility-view";
 import { resolveRepositoryLinks } from "@/lib/docs-links";
 import { docsList } from "@/lib/docs-list";
@@ -19,11 +23,10 @@ import {
   EXAMPLES_DESCRIPTION,
   EXAMPLES_INTRO_TO_READ,
   EXAMPLES_TITLE,
-  INSTALL_LINK,
+  exampleText,
   onWindows,
-  SOURCE_LABEL,
 } from "@/lib/examples-page";
-import { GITHUB_REPO_URL, type ReleaseInfo } from "@/lib/github";
+import type { ReleaseInfo } from "@/lib/github";
 import {
   CONTROLS,
   CONTROLS_TEXT,
@@ -63,6 +66,7 @@ import {
   HOW_TO_READ,
   performanceClaim,
   performanceFigures,
+  performanceMore,
   whatIsShown,
   workloadsReading,
 } from "@/lib/performance-text";
@@ -71,6 +75,7 @@ import {
   type PerformanceView,
   selectedCpu,
 } from "@/lib/performance-view";
+import { PLAYGROUND_DESCRIPTION, PLAYGROUND_TEXT } from "@/lib/playground-text";
 import { HOME_INTRO, HOME_TITLE } from "@/lib/positioning";
 import { linkServedLogo } from "@/lib/readme-logo";
 import {
@@ -82,13 +87,14 @@ import {
 } from "@/lib/release-text";
 import {
   ABOUT_TEST262,
+  CHECKS_MORE,
   CHECKS_TITLE,
   checkState,
   checksSummary,
+  checkText,
   conformanceClaim,
-  conformanceDay,
-  linkText,
-  performanceRange,
+  conformanceRun,
+  performanceRun,
   RESULT_UNREADABLE,
   RESULTS_READING,
   RESULTS_TITLE,
@@ -97,12 +103,11 @@ import {
   ADD,
   ADD_TITLE,
   commandLine,
-  HOSTS_LINK,
   HOSTS_TEXT,
   HOSTS_TITLE,
   LIMITS,
   LIMITS_ALWAYS,
-  LIMITS_LINK,
+  LIMITS_MORE,
   LIMITS_TITLE,
   ONE_CALL,
   outputLines,
@@ -377,7 +382,8 @@ export function renderInstallationMarkdown(
 ): string {
   const samples = (all: readonly CodeSample[]) =>
     all.flatMap((sample) => [
-      `${sample.label}:`,
+      // The name of a file, or of a system.
+      `${/\.\w+$/.test(sample.label) ? `\`${sample.label}\`` : sample.label}:`,
       "",
       ...sampleLines(sample),
       "",
@@ -391,7 +397,7 @@ export function renderInstallationMarkdown(
     "",
     ...releaseLines(release),
     ...installWays(release).flatMap((way) => [
-      `**${way.label}.** ${way.text} ${link(way.link)}`,
+      `**${way.label}.** ${way.text}`,
       "",
       ...sampleLines(way),
       "",
@@ -401,15 +407,13 @@ export function renderInstallationMarkdown(
     list(FIRST_RUN.programs.map(({ name, text }) => `\`${name}\` ${text}`)),
     "",
     ...samples([FIRST_RUN.sample]),
-    link(FIRST_RUN.link),
+    FIRST_RUN.more,
     "",
     `## ${PIN.title}`,
     "",
     PIN.text,
     "",
     ...samples(PIN.samples(release)),
-    link(PIN.link),
-    "",
     `## ${DOWNLOADS.title}`,
     "",
     DOWNLOADS.text,
@@ -423,21 +427,16 @@ export function renderInstallationMarkdown(
       ),
     ),
     "",
-    list(DOWNLOADS.links.map(link)),
-    "",
     `## ${WASM.title}`,
     "",
     WASM.text,
     "",
     ...samples(WASM.samples(release)),
-    link(WASM.link),
-    "",
     `## ${SOURCE.title}`,
     "",
     SOURCE.text,
     "",
     ...samples(SOURCE.samples),
-    link(SOURCE.link),
   ].join("\n");
 }
 
@@ -480,14 +479,11 @@ export function renderCompatibilityMarkdown(
     TEST262_COUNT_NOTE,
     "",
     ...(latest ? [modesReading(latest), ""] : []),
-    "## Links",
-    "",
-    list([
-      "[Compatibility page, with charts](/compatibility)",
-      "[How test262 is run](/docs/test262)",
-      ...(latest ? [`[The latest result as JSON](${latest.jsonUrl})`] : []),
-      `[CI workflow](${GITHUB_REPO_URL}/actions/workflows/ci.yml)`,
-    ]),
+    compatibilityMore(
+      latest || null,
+      data.source.workflowUrl,
+      "[the page with charts](/compatibility)",
+    ),
   ].join("\n");
 }
 
@@ -509,7 +505,7 @@ export function renderPerformanceMarkdown(view: PerformanceView): string {
       const suite = view.suites[key as keyof PerformanceView["suites"]];
       const cpu = suite && selectedCpu(suite, undefined);
       if (!suite || !cpu) {
-        return [`## ${label}`, "", "There is no complete result yet.", ""];
+        return [`## ${label}`, "", "There's no complete result yet.", ""];
       }
       // Every run on every CPU is in the JSON.
       const [cpus, workloads] = performanceFigures(
@@ -553,14 +549,7 @@ export function renderPerformanceMarkdown(view: PerformanceView): string {
     "## How it is measured",
     "",
     ...HOW_MEASURED.flatMap((text) => [text, ""]),
-    "## Links",
-    "",
-    list([
-      "[Performance page, with charts](/performance)",
-      "[Method and commands](/docs/benchmarks)",
-      "[Every run as JSON](/api/performance/dashboard)",
-      `[CI workflow](${GITHUB_REPO_URL}/actions/workflows/ci.yml)`,
-    ]),
+    `${performanceMore(view.suites.awfy?.latest.runUrl ?? null)} [The page itself](/performance) has charts.`,
   ].join("\n");
 }
 
@@ -587,21 +576,11 @@ export function renderResultsMarkdown(
     "",
     ABOUT_TEST262,
     "",
-    run ? conformanceDay(run.createdAt) : RESULT_UNREADABLE,
-    "",
-    list([
-      "[Results by area](/compatibility)",
-      ...(run ? [`[Latest test262 run](${run.runUrl})`] : []),
-    ]),
+    conformanceRun(run),
     "",
     `## ${performanceClaim(performance)}`,
     "",
-    (awfy && performanceRange(awfy)) || RESULT_UNREADABLE,
-    "",
-    list([
-      "[Every CPU, workload and engine](/performance)",
-      ...(awfy ? [`[Latest benchmark run](${awfy.latest.runUrl})`] : []),
-    ]),
+    performanceRun(awfy),
     "",
     `## ${CHECKS_TITLE}`,
     "",
@@ -609,11 +588,11 @@ export function renderResultsMarkdown(
     list(
       checks.map(
         (check) =>
-          `**${check.when}.** ${checkState(check)}. ${check.what} [${linkText(check)}](${check.latest?.url ?? check.runsUrl})`,
+          `**${check.when}.** ${checkState(check)}. ${checkText(check)}`,
       ),
     ),
     "",
-    "[How GocciaScript is tested](/docs/testing)",
+    CHECKS_MORE,
   ].join("\n");
 }
 
@@ -622,19 +601,17 @@ function playgroundMarkdown(searchParams: URLSearchParams): string {
   const example = pickExample(requested, "coffee-typed");
 
   return [
-    frontmatter(
-      "Playground - GocciaScript",
-      "Run GocciaScript from the browser with example programs and selectable engine versions.",
-    ),
+    frontmatter("Playground - GocciaScript", PLAYGROUND_DESCRIPTION),
     "",
     "# Playground",
     "",
-    "Run GocciaScript from the browser. Choose an example and an engine version, toggle ASI, and execute the script. Versions up to 0.14 also offer their tree-walk interpreter through `--mode`; bytecode is the default for every version and the only backend from 0.15. A version whose release published WebAssembly modules runs in the visitor's browser by default on browsers supporting WebAssembly exception handling (`exnref`: Chrome/Edge 137+, Firefox 131+, Safari 18.4+); every other version runs on the server. Unticking the Run in browser checkbox sends that visitor's runs to the server, and the page remembers the choice; a browser that cannot run the modules also runs on the server, and so does a default browser run whose module does not start, while a visitor who ticked the checkbox sees that error instead. The browser engine reaches the same allowed hosts through the browser, with the limits the browser sets ([WebAssembly — Fetch through the host](/docs/webassembly#fetch-through-the-host)), and formats Intl with the locales its ICU data holds.",
-    "",
+    ...PLAYGROUND_TEXT.flatMap((text) => [text, ""]),
     "## Examples",
     "",
     list(
-      EXAMPLES.map((item) => `\`${item.id}\` - ${item.label}: ${item.desc}`),
+      EXAMPLES.map(
+        (item) => `**${item.label}** (\`${item.id}\`): ${item.desc}`,
+      ),
     ),
     "",
     "## Selected example",
@@ -687,7 +664,7 @@ function sandboxMarkdown(): string {
       "",
       ...sample(limit),
     ]),
-    link(LIMITS_LINK),
+    LIMITS_MORE,
     "",
     `## ${HOSTS_TITLE}`,
     "",
@@ -699,21 +676,15 @@ function sandboxMarkdown(): string {
       ...sampleLines(program),
       "",
     ]),
-    link(HOSTS_LINK),
-    "",
     `## ${ONE_CALL.title}`,
     "",
     ONE_CALL.text,
     "",
     list(ONE_CALL.figures.map(({ value, text }) => `**${value}** ${text}`)),
     "",
-    link(ONE_CALL.link),
-    "",
     `## ${ADD_TITLE}`,
     "",
-    list(
-      ADD.map((item) => `**${item.title}.** ${item.text} ${link(item.link)}`),
-    ),
+    list(ADD.map((item) => `**${item.title}.** ${item.text}`)),
   ].join("\n");
 }
 
@@ -737,12 +708,10 @@ function examplesMarkdown(): string {
     "",
     EXAMPLES_INTRO_TO_READ,
     "",
-    link(INSTALL_LINK),
-    "",
     ...EXAMPLE_PROGRAMS.flatMap((example) => [
       `## ${example.title}`,
       "",
-      example.text,
+      exampleText(example),
       "",
       fence(example.get, "sh"),
       "",
@@ -757,8 +726,6 @@ function examplesMarkdown(): string {
         fence(text, name.split(".").at(-1)),
         "",
       ]),
-      link({ href: example.sourceUrl, label: SOURCE_LABEL }),
-      "",
     ]),
   ].join("\n");
 }

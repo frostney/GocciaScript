@@ -134,6 +134,9 @@ type
 threadvar
   JitCodeMappings: array of TJitCodeMapping;
   JitCodeMappingCount: Integer;
+  { the sealed mapping of code nothing runs any more (ReleaseScriptCode), Size its pages' bytes: the next template's
+    code that fits takes it, instead of a new mapping (nil Address: none) }
+  JitSpareCode: TJitCodeMapping;
   JitCompiled: Boolean;            { the engine compiled something: it counts in JitEngines }
   JitPlaceTried: Boolean;          { JitHasPlace looked for a place }
   JitNoPlace: Boolean;             { there is no place for code, or it may not be executable: the engine compiles
@@ -1244,7 +1247,8 @@ threadvar
     JitDepthMax is JIT_MAX_DEPTH). The call and new stubs' activations count only against the floor }
   JitDepthMax: Integer;
   JitStackFloor: PtrUInt;
-  { a JitGenStep that ended its generator (1): the generator's return value, read at once by a compiled yield* }
+  { a JitGenStep that ended its generator (1): the generator's return value, read at once by a compiled yield*; a
+    body suspended with an inner result object (-8): that object, read at once by the consumer's JitGenStepRaw }
   GenStepRet: TValue;
 
 procedure JitThreadInit; noinline;
@@ -3439,11 +3443,46 @@ begin
   Result := True;
 end;
 
+{ a stepped generator suspended in a yield* gives the consumer its inner iterator's result object Res as it is: a
+  for-of's step reads it (IterResultRead) for JitGenStep's 0, 1 or -1. A yield* (the consumer's instruction before
+  its PC, which both consumers set) reads its done only: true, its value is the yield*'s own (GenStepRet, 1); false,
+  3 with Res in R[A], for the consumer's own consumer }
+function JitGenStepRaw(Fr: PFrame; A, B: Integer; Res: TValue): Integer; noinline;
+var V: TValue; Ok, Done: Boolean;
+begin
+  if (Fr^.Tpl <> nil) and (Fr^.PC > 0) and (TOp(Fr^.Tpl^.Code[Fr^.PC - 1] and $FF) = opYieldStar) then
+  begin
+    PushRoot(Res);
+    Ok := GetV(Res, AtomDone, V);
+    Done := Ok and ToBool(V);
+    if Done then Ok := GetV(RootAt(TempTop - 1), AtomValue, V);
+    Res := RootAt(TempTop - 1);
+    PopRoots(1);
+    if Ok and not Done then
+    begin
+      VStack[Fr^.Base + A] := Res;
+      Exit(3);
+    end;
+  end
+  else
+  begin
+    Ok := IterResultRead(Res, V, Done);
+    if Ok and not Done then
+    begin
+      VStack[Fr^.Base + A] := V;
+      Exit(0);
+    end;
+  end;
+  VStack[Fr^.Base + B] := VUndefined;
+  GenStepRet := V;
+  if Ok then Result := 1 else Result := -1;
+end;
+
 { JitGenStepAfter's other cases: a suspension at an opYield the compiled body exited to, or the rest of the step
   in the interpreter }
 function JitGenStepRest(Fr: PFrame; A, B: Integer; GF: PFrame; T: PFuncTemplate; Res, SavedTop: Integer): Integer;
   noinline;
-var G: PObj; J: Integer; Ins: QWord; V, Gv, Gen: TValue; Ok, Done: Boolean;
+var G: PObj; J: Integer; Ins: QWord; V, Gv, Gen: TValue; Ok: Boolean;
 begin
   if Res >= 0 then
   begin
@@ -3474,6 +3513,12 @@ begin
       Exit(0);
     end;
     GF^.PC := Res;
+  end
+  else if Res = -8 then
+  begin
+    { suspended by the code's own opYieldStar, its inner result in GenStepRet (JitYieldStarSuspendRaw) }
+    StackTop := SavedTop;
+    Exit(JitGenStepRaw(Fr, A, B, GenStepRet));
   end
   else InjectThrow := True;
   { the rest of the step as GeneratorResume's: a Kind 3 frame in a nested Execute }
@@ -3513,38 +3558,8 @@ begin
   GenYielded := False;
   if GenYieldRaw then
   begin
-    { yield*'s inner result as it is (IteratorStepRec's): its done, then its value }
     GenYieldRaw := False;
-    if not IsObject(V) then
-    begin
-      VStack[Fr^.Base + B] := VUndefined;
-      Exit(Ord(ThrowTypeError('iterator result is not an object')) - 1);
-    end;
-    PushRoot(V);
-    if not GetV(V, AtomDone, Gv) then begin PopRoots(1); VStack[Fr^.Base + B] := VUndefined; Exit(-1); end;
-    Done := ToBool(Gv);
-    if Done then
-    begin
-      { done: a yield* (the consumer's instruction before its PC, which both consumers set) takes the result's
-        value (IteratorValue) as its own; a for-of reads nothing more }
-      GenStepRet := VUndefined;
-      if (Fr^.Tpl <> nil) and (Fr^.PC > 0) and (TOp(Fr^.Tpl^.Code[Fr^.PC - 1] and $FF) = opYieldStar) then
-      begin
-        if not GetV(RootAt(TempTop - 1), AtomValue, Gv) then
-        begin
-          PopRoots(1);
-          VStack[Fr^.Base + B] := VUndefined;
-          Exit(-1);
-        end;
-        GenStepRet := Gv;
-      end;
-      PopRoots(1);
-      VStack[Fr^.Base + B] := VUndefined;
-      Exit(1);
-    end;
-    if not GetV(RootAt(TempTop - 1), AtomValue, Gv) then begin PopRoots(1); VStack[Fr^.Base + B] := VUndefined; Exit(-1); end;
-    PopRoots(1);
-    V := Gv;
+    Exit(JitGenStepRaw(Fr, A, B, V));
   end;
   VStack[Fr^.Base + A] := V;
   Result := 0;
@@ -3596,9 +3611,21 @@ begin
   VStack[J] := V;
 end;
 
+{ JitYieldStarSuspend for an inner result object in R[B + 2] (JitGenStepRaw's 3): kept in GenStepRet for the
+  consumer's own JitGenStepRaw, which runs next }
+procedure JitYieldStarSuspendRaw(Fr: PFrame; PC, B: Integer); noinline;
+var T: PFuncTemplate; V: TValue;
+begin
+  T := Fr^.Tpl;
+  V := VStack[Fr^.Base + B + 2];
+  SuspendKeep(Fr, T, @VStack[Fr^.Base], -(B + 2) - 2, PC, Integer(T^.Code[PC] shr 40), V);
+  GenYielded := False;
+  GenStepRet := V;
+end;
+
 { a compiled consumer's step of generator Gen (opIterNext's, JH_IterNext's), its value into R[A] of frame Fr: 0
-  stepped, 1 done (R[B] the done record), -1 a throw, 2 not stepped (the caller's slow path). JitGenStepStub is its
-  common case in machine code }
+  stepped, 1 done (R[B] the done record), -1 a throw, 2 not stepped (the caller's slow path), 3 a yield*'s step
+  whose inner result goes on as it is (JitGenStepRaw). JitGenStepStub is its common case in machine code }
 function JitGenStep(Fr: PFrame; A, B: Integer; Gen: TValue): Integer;
 var G: PObj; T: PFuncTemplate; GF: PFrame; Res, SavedTop, J, Base, NLive, MR: Integer; State: PValueArray;
   R: PValue;
@@ -4089,10 +4116,10 @@ end;
   a suspended generator whose next is the intrinsic one, in one realm. The inner generator stepped as a compiled
   for-of steps it (JitGenStepStub), its value into R[B + 2]: done, R[A] its return value (GenStepRet) and on; a
   value, the frame suspended at this instruction as the interpreter's opYieldStar suspends a for-of's generator
-  (JitYieldStarSuspend), and -5 to JitGenStep. Not stepped (2): the instruction's exit, nothing changed; a throw:
-  the throw exit }
+  (JitYieldStarSuspend), and -5 to JitGenStep; an inner result object to go on as it is (3), the same with -8
+  (JitYieldStarSuspendRaw). Not stepped (2): the instruction's exit, nothing changed; a throw: the throw exit }
 procedure JitYieldStar(T: PFuncTemplate; PC: Integer; I: QWord);
-var A, B, L1, K: Integer;
+var A, B, L1, LRaw, K: Integer;
 begin
   A := (I shr 8) and $FFFF;
   B := (I shr 24) and $FFFF;
@@ -4139,6 +4166,7 @@ begin
   if JitGenStepStub <> nil then CallAbs(JitGenStepStub) else CallAbs(@JitGenStep);
   AluRI(7, jAX, 2, False);
   JccExit(ccE, PC);
+  LRaw := JccFwd(ccG);
   AluRR($85, jAX, jAX, False);
   JccThrow(ccS);
   L1 := JccFwd(ccNE);
@@ -4151,6 +4179,13 @@ begin
   MovRI(jDX, Cardinal(B));
   CallAbs(@JitYieldStarSuspend);
   MovRI(jAX, $FFFFFFFB);                                      { -5: suspended }
+  JmpEpilogue;
+  PatchHere(LRaw);
+  MovRR(jDI, jR12);
+  MovRI(jSI, Cardinal(PC));
+  MovRI(jDX, Cardinal(B));
+  CallAbs(@JitYieldStarSuspendRaw);
+  MovRI(jAX, $FFFFFFF8);                                      { -8: suspended, the inner result in GenStepRet }
   JmpEpilogue;
   PatchHere(L1);
   MovRVar(jAX, JitVarGenStepRet);
@@ -6125,16 +6160,33 @@ begin
   Result := (JitCodeMappingCount > 0) or not JitNoPlace;
 end;
 
-{ Each publication owns a mapping. The emitter writes into fresh non-executable pages, seals them read-execute,
-  then exposes the entry. A compiled template belongs to this engine, a shared stub to the thread (JitCompilerDone).
-  Keep the existing core serialization before exposing a newly published entry, including between CPU cores. }
+{ Each publication owns a mapping: fresh pages, or the spare that code nothing runs any more left (ReleaseScriptCode).
+  The emitter writes into non-executable pages, seals them read-execute, then exposes the entry. A compiled template
+  belongs to this engine, a shared stub to the thread (JitCompilerDone). Keep the existing core serialization before
+  exposing a newly published entry, including between CPU cores. }
 function JitPublish(AShared: Boolean): PByte;
-var Code: Pointer; MappingIndex, MappingCapacity, K: Integer; Mapping: TJitCodeMapping; P: PLongInt;
+var Code: Pointer; Size: PtrUInt; MappingIndex, MappingCapacity, K: Integer; Mapping: TJitCodeMapping; P: PLongInt;
 begin
   Result := nil;
   if (JitLen <= 0) or (JitLen > JIT_MAX_CODE_BYTES) then Exit;
   if AShared and (JitStubMappingCount > High(JitStubMappings)) then Exit;
-  Code := JitMapNear(JitLen);
+  Code := nil;
+  Size := JitLen;
+  { not a shared stub's: the stubs are the thread's and outlive this engine, which unmaps its spare when it ends }
+  if not AShared and (JitSpareCode.Address <> nil) and (PtrUInt(JitLen) <= JitSpareCode.Size) then
+  begin
+    { write-only again: a page is never writable and executable at once }
+    Code := JitSpareCode.Address;
+    Size := JitSpareCode.Size;
+    JitSpareCode.Address := nil;
+    if Fpmprotect(Code, Size, PROT_WRITE) <> 0 then
+    begin
+      Fpmunmap(Code, Size);
+      Code := nil;
+      Size := JitLen;
+    end;
+  end;
+  if Code = nil then Code := JitMapNear(Size);
   if Code = nil then Exit;
   { each threadvar's distance from the end of the instruction that names it }
   for K := 0 to JitVarRefCount - 1 do
@@ -6145,13 +6197,13 @@ begin
   JitVarRefCount := 0;
   try
     Move(JitBuf[0], Code^, JitLen);
-    if not JitSeal(Code, JitLen) then
+    if not JitSeal(Code, Size) then
     begin
       JitNoPlace := True;
       Exit;
     end;
     Mapping.Address := Code;
-    Mapping.Size := JitLen;
+    Mapping.Size := Size;
     if AShared then
     begin
       JitStubMappings[JitStubMappingCount] := Mapping;
@@ -6174,7 +6226,7 @@ begin
     if JitSyncCore then Do_SysCall(syscall_nr_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE, 0, 0);
     Result := Code;
   finally
-    if Result = nil then Fpmunmap(Code, JitLen);
+    if Result = nil then Fpmunmap(Code, Size);
   end;
 end;
 

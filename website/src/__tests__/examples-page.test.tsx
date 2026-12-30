@@ -5,9 +5,19 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { buildSitemap } from "@/app/sitemap";
 import { Examples } from "@/components/examples";
 import { buildLlmsTxt } from "@/lib/agent-discovery";
-import { commandOnWindows, outputText, runsInPage } from "@/lib/example-text";
-import { EXAMPLE_PROGRAMS, whyOnlyShown } from "@/lib/examples-page";
+import {
+  commandOnWindows,
+  FIRST_ON_MACHINE,
+  outputText,
+  runsInPage,
+} from "@/lib/example-text";
+import {
+  EXAMPLE_PROGRAMS,
+  EXAMPLES_INTRO,
+  whyOnlyShown,
+} from "@/lib/examples-page";
 import { createSiteMarkdown, fence } from "@/lib/site-markdown";
+import { expectCodeMarked } from "./unmarked-code";
 
 const FOLDERS = path.join(import.meta.dir, "../../../examples");
 const ids = EXAMPLE_PROGRAMS.map(({ id }) => id);
@@ -115,6 +125,17 @@ test("what is different in a browser shows its code as code", () => {
     servers.length,
   );
   expect(html.includes("`tcp.page.ts`")).toBe(false);
+});
+
+test("the panels' texts have their code marked", () => {
+  const texts = EXAMPLE_PROGRAMS.flatMap((one) => [
+    one.page?.note ?? "",
+    whyOnlyShown(one, undefined) ?? "",
+    whyOnlyShown(one, "0.1.0") ?? "",
+    runsInPage(one.runs, 1024),
+  ]);
+  for (const text of [EXAMPLES_INTRO, FIRST_ON_MACHINE, ...texts])
+    expectCodeMarked(text);
 });
 
 describe("the page", () => {

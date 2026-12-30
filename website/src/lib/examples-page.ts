@@ -7,17 +7,15 @@ import type { SandboxEngine } from "./sandbox-engine";
 
 export const EXAMPLES_TITLE = "Examples";
 const ABOUT_FOLDERS =
-  "each is a folder that runs with GocciaScript 0.23.0 or later. The runner's own lines, such as the time a script took, are left out here.";
-export const EXAMPLES_INTRO = `Programs to run and change in this page, or to take with you: ${ABOUT_FOLDERS}`;
+  "Each one is a folder, and you need [GocciaScript 0.23.0 or later](/installation) to run it on your machine. The runner also prints how long a script took, which isn't shown here.";
+export const EXAMPLES_INTRO = `You can run and change these programs in this page, or copy them. ${ABOUT_FOLDERS}`;
 /** For the page's Markdown, where nothing runs. */
-export const EXAMPLES_INTRO_TO_READ = `Programs to take with you: ${ABOUT_FOLDERS}`;
+export const EXAMPLES_INTRO_TO_READ = `These are programs you can copy and change. ${ABOUT_FOLDERS}`;
 export const EXAMPLES_DESCRIPTION =
-  "Programs for GocciaScript with their source, commands and output: a linter that also formats, a bundler, a web server, a deterministic simulation.";
-export const INSTALL_LINK = {
-  href: "/installation",
-  label: "Install GocciaScript",
-};
-export const SOURCE_LABEL = "The folder on GitHub";
+  "You can run these programs for GocciaScript in your browser or copy them, such as a linter that also formats, a bundler, a web server and a deterministic simulation.";
+/** What an example is, and where its folder is. */
+export const exampleText = ({ text, sourceUrl }: ShownExample) =>
+  `${text} You can find [the folder on GitHub](${sourceUrl}).`;
 
 /** For the page's Markdown. The page itself knows the visitor's system. */
 export const onWindows = ({ runs }: ShownExample): string =>

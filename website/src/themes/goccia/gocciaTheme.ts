@@ -237,8 +237,12 @@ export const gocciaTheme = defineTheme({
         textUnderlineOffset: "4px",
       },
     },
-    // A link in the colour of the text around it is known by its line.
-    link: { base: { textDecorationColor: "var(--amber)" } },
+    // A link in the colour of the text around it is known by its line. It
+    // wraps with its sentence, where the component's own box would move to the
+    // next line whole.
+    link: {
+      base: { display: "inline", textDecorationColor: "var(--amber)" },
+    },
     // Page and section headings are in the serif, the smaller ones in the text
     // face.
     heading: {

@@ -17,15 +17,15 @@ import { dayAndMonth, dayAndTime, daysFromTo } from "@/lib/utc-date";
 export function performanceClaim(view: PerformanceView): string {
   return fasterOnEveryCpu(view)
     ? "Faster than QuickJS on every CPU we measure"
-    : "GocciaScript's speed next to QuickJS";
+    : "How fast GocciaScript is compared with QuickJS";
 }
 
 export const HOW_TO_READ =
-  "Each figure is the time taken for the same work, with QuickJS as 1.00×. Lower is faster.";
+  "Each figure is the time an engine takes for the same work, with QuickJS as 1.00×. Lower is faster.";
 
 /** The days it names say how old the figures are. */
 export const whatIsShown = ({ since, until, latest }: PerformanceSuiteView) =>
-  `Linux x64, median of the runs from ${daysFromTo(since, until)}.${latest.complete ? "" : " The newest run is not complete."}`;
+  `The figures are medians of the runs from ${daysFromTo(since, until)} on Linux x64.${latest.complete ? "" : " The newest run isn't complete."}`;
 
 const list = new Intl.ListFormat("en", { type: "conjunction" });
 
@@ -37,8 +37,8 @@ export function workloadsReading({
   workloads,
 }: PerformanceSuiteView): string {
   const run = latest.cpu
-    ? `The latest run, on ${aOrAn(latest.cpu)}.`
-    : "The latest run.";
+    ? `The latest run was on ${aOrAn(latest.cpu)}.`
+    : "This is the latest run.";
   const measured = workloads.filter(
     ({ jit, interpreter }) => jit !== null && interpreter !== null,
   );
@@ -54,9 +54,9 @@ export function workloadsReading({
     missing > 0 &&
       `${missing} of ${workloads.length} ${missing === 1 ? "has" : "have"} no complete result.`,
     jitSlow.length > 0 &&
-      `GocciaScript is not faster than QuickJS on ${names(jitSlow)}.`,
+      `GocciaScript isn't faster than QuickJS on ${names(jitSlow)}.`,
     interpreterSlow.length > 0 &&
-      `The interpreter alone is not faster than QuickJS on ${names(interpreterSlow)}.`,
+      `The interpreter alone isn't faster than QuickJS on ${names(interpreterSlow)}.`,
     missing === 0 &&
       measured.length > 0 &&
       jitSlow.length + interpreterSlow.length === 0 &&
@@ -67,9 +67,13 @@ export function workloadsReading({
 }
 
 export const HOW_MEASURED = [
-  "Both suites run on the main branch, on hosted CI machines. JetStream 3 is six fixed workloads from the full suite. Every engine runs the same programs on the same machine, in alternating order. Are We Fast Yet is timed after warm-up.",
-  "Results from different CPUs are never mixed into one figure or one trend. A figure of Node.js or JavaScriptCore covers only the runs with its newest version.",
+  "Both suites run on the `main` branch, on hosted CI machines. Every engine runs the same programs on the same machine in alternating order. From JetStream 3 we run six fixed workloads, and Are We Fast Yet is timed after warm-up.",
+  "We never mix results from different CPUs into one figure or one trend. A figure for Node.js or JavaScriptCore only covers the runs with its newest version.",
 ];
+
+/** Where the results themselves are. */
+export const performanceMore = (runUrl: string | null) =>
+  `The docs have [the method and the commands](/docs/benchmarks). You can also open ${runUrl ? `the [raw results of the latest run](${runUrl}) or ` : ""}[every run as JSON](/api/performance/dashboard).`;
 
 const cell = (ratio: number | null) => (ratio === null ? "–" : times(ratio));
 

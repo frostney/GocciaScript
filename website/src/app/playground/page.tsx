@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { Playground } from "@/components/playground";
+import { PLAYGROUND_DESCRIPTION } from "@/lib/playground-text";
 import {
   binaryNames,
   listBrowserEngines,
@@ -13,19 +14,16 @@ import { getVendorManifest } from "@/lib/vendor-manifest-server";
 
 export const metadata: Metadata = {
   title: "Playground",
-  description:
-    "Run GocciaScript in the browser — pick an example or write your own. Real engine, real output, sandboxed.",
+  description: PLAYGROUND_DESCRIPTION,
   alternates: { canonical: "/playground" },
   openGraph: {
     title: "Playground · GocciaScript",
-    description:
-      "Run GocciaScript in the browser — real engine, real output, sandboxed.",
+    description: PLAYGROUND_DESCRIPTION,
     url: "/playground",
   },
   twitter: {
     title: "Playground · GocciaScript",
-    description:
-      "Run GocciaScript in the browser — real engine, real output, sandboxed.",
+    description: PLAYGROUND_DESCRIPTION,
   },
 };
 

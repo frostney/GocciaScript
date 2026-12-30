@@ -1,6 +1,6 @@
 {
   "title": "Bundler",
-  "text": "TypeScript and JSX in, one JavaScript file out: the types are gone, two things with one name get two names, and what is certainly not used is left out. It reads the code with sucrase, acorn and eslint-scope, straight from npm.",
+  "text": "It bundles TypeScript and JSX into one JavaScript file. It strips the types, renames things that would clash and leaves out code that is certainly unused. `sucrase`, `acorn` and `eslint-scope` read the code, and they come from npm through `esm.sh`.",
   "files": [
     "bundle.ts",
     "module.ts",

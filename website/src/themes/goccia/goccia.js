@@ -272,6 +272,7 @@ export const gocciaTheme = {
     },
     "link": {
       "base": {
+        "display": "inline",
         "textDecorationColor": "var(--amber)"
       }
     },

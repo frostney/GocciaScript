@@ -312,7 +312,7 @@ When `--multifile` is set, each input — whether a file or stdin — is scanned
 
 ### Configuration File (`goccia.json`)
 
-All CLI options can also be set via a project configuration file. The CLI discovers the file by walking up from the **entry file's directory** and checking for (in priority order):
+Most command-line options can also be set in a project configuration file. Permissions and a sandbox's files have sections of their own there, `permissions` and `sandbox`. An option that only works on the command line, such as `--trust` or `--frozen`, is refused in the file with an error that says so. The CLI discovers the file by walking up from the **entry file's directory** and checking for (in priority order):
 
 1. `goccia.toml`
 2. `goccia.json5`
