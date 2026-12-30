@@ -20,13 +20,21 @@ writes.
 **On Windows the engine reserves the addresses of the three stacks and commits the next step where it checks a bound.**
 `GOCCIA_COMMIT_STEPS` turns it on.
 
-- `StackLimit` and `FrameLimit` say how far a stack can be used. A check that finds them reached takes its slow path as
-  before; that path now commits the next step (131,072 registers or 4,096 frames), and only at the true bound says that
-  the stack is full. Where there is room, the check is the same comparison as elsewhere.
+- `StackLimit` and `FrameLimit` say how far a stack can be used. The bound for a script stays what it was: `StackBound`
+  (`STACK_MAX`) and `FrameLimitBase`. A check that finds a limit reached takes its slow path as before; that path now
+  commits the next step (131,072 registers or 4,096 frames), and only at the bound says that the stack is full. Where
+  there is room, the check is the same comparison as elsewhere.
 - 65,536 registers past the checked ones are always committed (`STACK_SPARE`), as native code and a frame's fill write a
-  few without a check of their own.
+  few without a check of their own. So a new engine has one step of 131,072 registers, and its `StackLimit` is 65,536.
+  The last step ends at `STACK_CAP`, with the spare registers inside it.
+- `FastLoop` and its helpers compare and never commit. Where there is no room yet they leave the instruction to
+  `Execute`, as at the true bound, and its check commits. A call that commits inside the loop made the compiler assign
+  the registers of the whole loop anew, and calls and generators got slower in some builds.
 - `PushRoot` had no check. On Windows it has one now, against a number that lies in front of the stack itself: reading
-  another thread variable is a function call there. The temp roots double from 32,768.
+  another thread variable is a function call there. The temp roots double from 32,768 places, that number's included.
+  `PushRoot` keeps one more place free for `PushSpareRoot`, which `FastLoop` uses without a check.
+- A deferred built-in's build and a new realm cannot stop halfway: `ReserveSetupStacks` makes room for them before they
+  start. They take at most about 400 registers, 5 frames and 20 temp roots, so it rarely commits anything.
 - Nothing moves and nothing is given back before the engine ends, so a pointer into a stack stays valid.
 - When Windows refuses a step, the engine raises `EOutOfMemory`, as for any other memory it does not get.
 

@@ -1018,7 +1018,9 @@ begin
     on E: Exception do
     begin
       if IsEngineFault(E) then AbortOnEngineFault('<FFI callback>', E);
-      ThrowTypeError(E.Message);
+      { the system refused memory: the run's end, raised again past the native frame, and nothing a script catches }
+      if E is EOutOfMemory then CarryHostException
+      else ThrowTypeError(E.Message);
       CallbackFailed;
     end;
   end;

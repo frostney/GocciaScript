@@ -49,6 +49,10 @@ const
   { the registers that can be used past the ones a check has found room for: native code and a frame's fill write a few
     of them without a check of their own }
   STACK_SPARE = SETUP_SLOTS;
+  { the registers, frames and temp roots that ReserveSetupStacks makes usable: the engine's own builds and realms take
+    at most about 400, 5 and 20, and a script that is not deep has this much room in the first steps }
+  SETUP_ROOM_SLOTS = 8192;
+  SETUP_ROOM = 1024;
   {$ENDIF}
   INTRINSIC_CLASS = $80000000;   { TObj.Pad of a function: a built-in class (MarkIntrinsicClass) }
 
@@ -1060,6 +1064,10 @@ function RealmCount: Integer;
   a script's deepest call runs it as the engine's start did; no compiled code runs in it. False with
   the exception pending when F did not run (Ran False) or threw. }
 function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean; Args: PValue = nil; ArgCount: Integer = 0): Boolean;
+{ to call before anything changes for such code, or for a new realm: under GOCCIA_COMMIT_STEPS the room on the engine's
+  stacks that it may take can be used from here on, and EOutOfMemory comes here when the system refuses it, not in the
+  middle of a build, which cannot run again }
+procedure ReserveSetupStacks;
 type
   { what runs on this thread's engine as a host's entry begins (ActivationNow), for UnwindActivation }
   TActivation = record
@@ -1597,7 +1605,10 @@ end;
 { what FrameLimit is while no stop holds it at 0 }
 function FrameBound: Integer; inline;
 begin
-  Result := {$IFDEF GOCCIA_COMMIT_STEPS}Min(FrameLimitBase, FrameCap){$ELSE}FrameLimitBase{$ENDIF};
+  Result := FrameLimitBase;
+  {$IFDEF GOCCIA_COMMIT_STEPS}
+  if FrameCap < Result then Result := FrameCap;
+  {$ENDIF}
 end;
 
 { the frame bound at its base again, unless a stop holds it at 0; a stop another thread publishes between the look
@@ -2060,23 +2071,44 @@ begin
 end;
 
 {$IFDEF GOCCIA_COMMIT_STEPS}
-{ whether the frame bound is reached or a stop holds FrameLimit at 0; else the next frames can be used (EOutOfMemory
-  when the system refuses them). A stop that another thread stores meanwhile stays }
+{ makes the frames up to Top, and two more, usable (EOutOfMemory when the system refuses them) }
+procedure CommitFrames(Top: Integer);
+var Cap, Old: Integer; First: PFrame;
+begin
+  Old := FrameCap;
+  Cap := Min((Top + 2) div FRAME_STEP * FRAME_STEP + FRAME_STEP, FRAME_CAP);
+  if Cap <= Old then Exit;
+  First := Frames;
+  OSCommit(@First[Old], PtrUInt(Cap - Old) * SizeOf(TFrame));
+  FrameCap := Cap;
+end;
+
+{ whether the frame bound is reached or a stop holds FrameLimit at 0; else the next frames can be used. A stop that
+  another thread stores meanwhile stays }
 function GrowFrames: Boolean; noinline;
-var Limit, Cap: Integer;
+var Limit, Base, Top: Integer;
 begin
   Limit := FrameLimit;
-  if (Limit = 0) or (FrameTop >= FrameLimitBase - 2) then Exit(True);
+  Base := FrameLimitBase;
+  Top := FrameTop;
+  if (Limit = 0) or (Top >= Base - 2) then Exit(True);
   Result := False;
-  Cap := Min((FrameTop + 2) div FRAME_STEP * FRAME_STEP + FRAME_STEP, FRAME_CAP);
-  if Cap > FrameCap then
-  begin
-    OSCommit(@Frames[FrameCap], PtrUInt(Cap - FrameCap) * SizeOf(TFrame));
-    FrameCap := Cap;
-  end;
-  InterLockedCompareExchange(FrameLimit, FrameBound, Limit);
+  CommitFrames(Top);
+  Base := FrameBound;
+  InterLockedCompareExchange(FrameLimit, Base, Limit);
 end;
 {$ENDIF}
+
+{ whether a frame more needs FramesFull to look: the frame bound is reached or, with GOCCIA_COMMIT_STEPS, the next
+  frames cannot be used yet. For FastLoop and what it calls, which leave such a call to Execute: a call to GrowFrames
+  there would take the loop's variables out of the registers }
+function FramesShort: Boolean; inline;
+var L, T: Integer;
+begin
+  L := FrameLimit;
+  T := FrameTop;
+  Result := T >= L - 2;
+end;
 
 function FramesFull: Boolean; inline;
 var L, T: Integer;
@@ -2089,32 +2121,54 @@ end;
 
 { the register bound every call checks }
 procedure SetStackBound(Bound: Integer);
-begin
-  {$IFDEF GOCCIA_COMMIT_STEPS}
-  StackBound := Bound;
-  StackLimit := Min(Bound, StackUsable - STACK_SPARE);
-  {$ELSE}
-  StackLimit := Bound;
-  {$ENDIF}
-end;
-
 {$IFDEF GOCCIA_COMMIT_STEPS}
-{ whether Top is past the register bound; else the registers up to it, and STACK_SPARE more, can be used (EOutOfMemory
-  when the system refuses them) }
-function GrowStack(Top: Integer): Boolean; noinline;
 var Usable: Integer;
 begin
-  if Top >= StackBound then Exit(True);
-  Result := False;
-  Usable := Min((Top + STACK_SPARE) div STACK_STEP * STACK_STEP + STACK_STEP, STACK_CAP);
-  if Usable <= StackUsable then Exit;
-  OSCommit(@VStack[StackUsable], PtrUInt(Usable - StackUsable) * SizeOf(TValue));
-  StackUsable := Usable;
-  SetStackBound(StackBound);
+  StackBound := Bound;
+  Usable := StackUsable;
+  StackLimit := Min(Bound, Usable - STACK_SPARE);
+end;
+{$ELSE}
+begin
+  StackLimit := Bound;
 end;
 {$ENDIF}
 
-{ Top past the register bound (StackLimit), read in a statement of its own (docs/core-patterns.md) }
+{$IFDEF GOCCIA_COMMIT_STEPS}
+{ makes the registers up to Top, and STACK_SPARE more, usable (EOutOfMemory when the system refuses them) }
+procedure CommitStack(Top: Integer);
+var Usable, Old: Integer; First: PValue;
+begin
+  Old := StackUsable;
+  Usable := Min((Top + STACK_SPARE) div STACK_STEP * STACK_STEP + STACK_STEP, STACK_CAP);
+  if Usable <= Old then Exit;
+  First := VStack;
+  OSCommit(@First[Old], PtrUInt(Usable - Old) * SizeOf(TValue));
+  StackUsable := Usable;
+  Old := StackBound;
+  SetStackBound(Old);
+end;
+
+{ whether Top is past the register bound; else the registers up to it can be used }
+function GrowStack(Top: Integer): Boolean; noinline;
+var Bound: Integer;
+begin
+  Bound := StackBound;
+  Result := Top >= Bound;
+  if not Result then CommitStack(Top);
+end;
+{$ENDIF}
+
+{ for the registers up to Top, what FramesShort is for a frame; the limit is read in a statement of its own
+  (docs/core-patterns.md) }
+function StackShort(Top: Integer): Boolean; inline;
+var L: Integer;
+begin
+  L := StackLimit;
+  Result := Top >= L;
+end;
+
+{ Top past the register bound (StackLimit) }
 function StackOver(Top: Integer): Boolean; inline;
 var L: Integer;
 begin
@@ -3590,6 +3644,7 @@ function CreateRealm(var R: Integer): Boolean;
 var Old, NewR, I, TlsSize: Integer; Before, After: array of Byte; Base: PByte; Loan: TNativeStackLoan;
 begin
   if not Assigned(RealmInitProc) then Exit(ThrowTypeError('this host cannot create realms'));
+  ReserveSetupStacks;
   if Length(Realms) = 0 then SetLength(Realms, 1);
   if Length(Realms) > REALM_MAX then Exit(ThrowError('RangeError', 'too many realms'));
   { GOCCIA_REALMCHECK=<size of the TLS segment>: report the thread-local bytes the new realm's Init procedures changed
@@ -3669,6 +3724,23 @@ threadvar
   { the RunSetup calls running on the thread: a build that forces another runs it inside its own }
   SetupDepth: Integer;
 
+procedure ReserveSetupStacks;
+{$IFDEF GOCCIA_COMMIT_STEPS}
+var Top: Integer;
+begin
+  { inside another build, whose room this one shares }
+  if SetupDepth > 0 then Exit;
+  Top := FrameTop;
+  CommitFrames(Top + SETUP_ROOM);
+  Top := StackTop;
+  CommitStack(Top + SETUP_ROOM_SLOTS);
+  ReserveTempRoots(SETUP_ROOM);
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
+
 function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean; Args: PValue; ArgCount: Integer): Boolean;
 var SavedCounted, SavedCov, SavedProf, SavedJit: Boolean; SavedCeiling, Paused, SavedObjects: Int64;
   SavedBase, SavedLimit, SavedStack: Integer;
@@ -3676,6 +3748,7 @@ var SavedCounted, SavedCov, SavedProf, SavedJit: Boolean; SavedCeiling, Paused, 
   MemHeld, Stop, Ended: Boolean;
 begin
   Ran := False;
+  ReserveSetupStacks;
   if SetupDepth > 0 then
   begin
     { inside another build, which holds the limits, the host's abort request and the hooks until it ends: releasing
@@ -3770,6 +3843,10 @@ begin
     HeapCeiling := SavedCeiling;
     NurseryFitCeiling;
     FrameLimitBase := SavedBase;
+    {$IFDEF GOCCIA_COMMIT_STEPS}
+    { 0 while a stop held it; the build may have made more frames usable }
+    if SavedLimit <> 0 then SavedLimit := FrameBound;
+    {$ENDIF}
     FrameLimit := SavedLimit;
     SetStackBound(SavedStack);
     JitBlocked := SavedJit;
@@ -11485,7 +11562,7 @@ begin
       send the call back to Execute }
     O := ObjOf(VStack[Fr^.Base + A + 2]);
     Argc := ArrayLen(O);
-    if StackOver(Fr^.Base + A + 2 + Argc + 4) then Exit(0);
+    if StackShort(Fr^.Base + A + 2 + Argc + 4) then Exit(0);
     for J := 0 to Argc - 1 do
     begin
       V := O^.Elements^.Data[J];
@@ -11799,9 +11876,9 @@ begin
     if Assigned(T^.FieldInit) and not XPushFieldInit then Exit(-1);
     Exit(2);
   end;
-  if StackOver(Base + T^.MaxRegs) or FramesFull then
+  if StackShort(Base + T^.MaxRegs) or FramesShort then
   begin
-    { PushBytecodeFrame's RangeError }
+    { PushBytecodeFrame finds room or throws the RangeError }
     if not PushBytecodeFrame(ObjOf(VA), R[A + 1], @R[A + 2], Argc, Base - 1, 1, VA) then Exit(-1);
     Exit(2);
   end;
@@ -11898,7 +11975,7 @@ begin
   if (O^.OKind <> okFunction) or ((O^.OFlags and 1) <> 0) then Exit;
   T := PFuncTemplate(O^.Native);
   if not T^.FastCall then Exit;
-  if StackOver(FrameAt(FrameTop - 1)^.Base + A + 1 + T^.MaxRegs) or FramesFull then Exit;
+  if StackShort(FrameAt(FrameTop - 1)^.Base + A + 1 + T^.MaxRegs) or FramesShort then Exit;
   if Argc = 0 then This := VUndefined else This := R[A + 2];
   if not T^.IsStrict and not T^.IsArrow and not IsObject(This) and (This <> VUndefined) and (This <> VNull) then Exit;
   Result := 1;

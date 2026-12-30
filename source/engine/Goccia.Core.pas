@@ -582,7 +582,7 @@ threadvar
     room long after the native stack guard (NativeStackLow) has stopped it. Windows commits no page by itself, and
     WebAssembly's linear memory has no lazy virtual mappings: there only the first values can be used,
     and PushRoot has more made usable, up to TEMP_ROOTS_MAX: on WebAssembly in a larger block, their number in
-    TempCap, and on Windows in place, their number in the word before the first (TempCapOf), which PushRoot reads
+    TempCap, and on Windows in place, how many it may fill in the word before the first (TempCapOf), which it reads
     without a third thread variable. }
   TempRoots: PValue;
   TempTop: Integer;
@@ -594,8 +594,13 @@ procedure GrowTempRoots;
 {$ENDIF}
 {$IFDEF GOCCIA_COMMIT_STEPS}
 function TempCapOf(Roots: PValue): PInteger; inline;
+{ makes N more temp roots usable, or as many as TEMP_ROOTS_MAX leaves }
+procedure ReserveTempRoots(N: Integer);
 {$ENDIF}
 procedure PushRoot(V: TValue); inline;
+{ PushRoot into the one place that it always leaves free (GOCCIA_COMMIT_STEPS), without a check that could call: for
+  FastLoop, and popped before anything else uses it }
+procedure PushSpareRoot(V: TValue); inline;
 function RootAt(I: Integer): TValue; inline;
 procedure PopRoots(N: Integer); inline;
 
@@ -1597,7 +1602,7 @@ begin
   if TempRoots = nil then raise EOutOfMemory.Create('cannot reserve the temp root stack');
   {$IFDEF GOCCIA_COMMIT_STEPS}
   Inc(TempRoots);
-  TempCapOf(TempRoots)^ := TEMP_ROOTS_INIT - 1;
+  TempCapOf(TempRoots)^ := TEMP_ROOTS_INIT - 2;
   {$ENDIF}
 end;
 {$ENDIF}
@@ -2799,14 +2804,23 @@ begin
 end;
 
 procedure GrowTempRoots; noinline;
-var Usable, More: Integer;
+var Usable, More: Integer; Roots: PValue;
 begin
-  { with the word before the first }
-  Usable := TempCapOf(TempRoots)^ + 1;
+  Roots := TempRoots;
+  { with the word before the first and PushSpareRoot's place }
+  Usable := TempCapOf(Roots)^ + 2;
   More := Min(Usable, TEMP_ROOTS_MAX - Usable);
   if More = 0 then raise EOutOfMemory.Create('temp root stack overflow');
-  OSCommit(@TempRoots[Usable - 1], PtrUInt(More) * SizeOf(TValue));
-  TempCapOf(TempRoots)^ := Usable + More - 1;
+  OSCommit(@Roots[Usable - 1], PtrUInt(More) * SizeOf(TValue));
+  TempCapOf(Roots)^ := Usable + More - 2;
+end;
+
+procedure ReserveTempRoots(N: Integer);
+var Top: Integer; Roots: PValue;
+begin
+  Roots := TempRoots;
+  Top := Min(TempTop + N, TEMP_ROOTS_MAX - 2);
+  while TempCapOf(Roots)^ < Top do GrowTempRoots;
 end;
 {$ENDIF}
 
@@ -2829,6 +2843,14 @@ begin
   Inc(TempTop);
 end;
 {$ENDIF}
+procedure PushSpareRoot(V: TValue); inline;
+begin
+  {$IFDEF CPUWASM}
+  if TempTop >= TempCap then GrowTempRoots;
+  {$ENDIF}
+  TempRoots[TempTop] := V;
+  Inc(TempTop);
+end;
 function RootAt(I: Integer): TValue; inline; begin Result := TempRoots[I]; end;
 procedure PopRoots(N: Integer); inline;
 begin
