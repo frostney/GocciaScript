@@ -7593,6 +7593,116 @@ await section("Runner sandbox mode: under --virtual-timers a nested run shares i
   }
 });
 
+await section("Runner: under --virtual-timers a failed hook's timers move no clock, and captured contexts keep their timers...", async () => {
+  const tmp = makeTmp();
+  try {
+    const run = (name: string, lines: string[]): { exitCode: number | null; output: string; stderr: string } => {
+      const file = join(tmp, name);
+      writeFileSync(file, `${lines.join("\n")}\n`);
+      const proc = spawnSync([RUNNER, file, "--virtual-timers", "--deterministic"], { stdout: "pipe", stderr: "pipe" });
+      const output = normalizeLineEndings(proc.stdout.toString()).split("Running script")[0].trim();
+      return { exitCode: proc.exitCode, output, stderr: proc.stderr.toString() };
+    };
+    const expectOutput = (label: string, name: string, lines: string[], expected: string): void => {
+      const { exitCode, output, stderr } = run(name, lines);
+      if (exitCode !== 0 || output !== expected)
+        throw new Error(`${label}: expected ${expected}, got exit ${exitCode}: ${output}\n${stderr}`);
+    };
+    const start = [
+      'import { afterAll, beforeAll, describe, runTests, test } from "goccia:test";',
+      "const log = [];",
+      'const at = (what) => log.push(what + "@" + Date.now());',
+      "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));",
+    ];
+    // The program waits a second after its tests, so its clock shows what they waited.
+    const end = [
+      "const { passed, suiteErrors } = runTests({ showTestResults: false });",
+      "await sleep(1000);",
+      'console.log(log.join(" "), passed, suiteErrors, Date.now());',
+    ];
+
+    // With no teardown the failed hook's timers go at once: none fires, none moves the clock, and the timers of the
+    // hook before it and of the next suite fire in the order they are due.
+    expectOutput("a failed hook without a teardown", "drop.mjs", [
+      ...start,
+      'describe("fails", () => {',
+      '  beforeAll(() => { setTimeout(() => at("kept"), 30); });',
+      "  beforeAll(async () => {",
+      '    setTimeout(() => at("dropped"), 40);',
+      '    setTimeout(() => at("dropped"), 5000);',
+      '    setInterval(() => at("dropped"), 15);',
+      "    await sleep(10);",
+      '    throw new Error("broken");',
+      "  });",
+      '  test("does not run", () => {});',
+      "});",
+      'describe("next", () => {',
+      '  test("waits", async () => {',
+      '    setTimeout(() => at("second"), 20);',
+      '    setTimeout(() => at("third"), 20);',
+      '    setTimeout(() => at("first"), 5);',
+      "    await sleep(100);",
+      '    at("next");',
+      "  });",
+      "});",
+      ...end,
+    ], "first@15 kept@30 second@30 third@30 next@110 1 1 1110");
+
+    // A teardown that waits for an earlier hook's timer finds the time that timer took.
+    expectOutput("a teardown that waits after a failed hook", "teardown.mjs", [
+      ...start,
+      'describe("fails", () => {',
+      "  let ready;",
+      '  beforeAll(() => { ready = new Promise((resolve) => setTimeout(() => { at("ready"); resolve(); }, 5000)); });',
+      '  beforeAll(() => { setInterval(() => at("tick"), 2000); throw new Error("broken"); });',
+      '  afterAll(async () => { await ready; at("teardown"); });',
+      '  test("does not run", () => {});',
+      "});",
+      'test("next", async () => { await sleep(4000); at("next"); });',
+      ...end,
+    ], "tick@2000 tick@4000 ready@5000 teardown@5000 next@9000 1 1 10000");
+
+    // A program without tests: a timer started in a captured context keeps that context and its place in the order,
+    // and goccia:timers mocks the clock on top of the one the timers moved.
+    expectOutput("captured contexts in a program without tests", "contexts.mjs", [
+      'import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";',
+      'import { advanceTimersByTime, useFakeTimers, useRealTimers } from "goccia:timers";',
+      "const storage = new AsyncLocalStorage();",
+      "const log = [];",
+      'const at = (what) => log.push(what + ":" + storage.getStore() + "@" + Date.now());',
+      'const snapshot = storage.run("one", () => AsyncLocalStorage.snapshot());',
+      'const resource = storage.run("two", () => new AsyncResource("Resource"));',
+      'const bound = storage.run("three", () => AsyncLocalStorage.bind(() => setTimeout(() => at("bound"), 10)));',
+      'storage.run("caller", () => {',
+      '  snapshot(() => setTimeout(() => at("snapshot"), 10));',
+      '  resource.runInAsyncScope(() => setTimeout(() => at("resource"), 5));',
+      "  bound();",
+      '  setTimeout(() => at("own"), 10);',
+      "});",
+      "await new Promise((resolve) => setTimeout(resolve, 1000));",
+      "useFakeTimers();",
+      'snapshot(() => setTimeout(() => at("fake"), 10));',
+      "advanceTimersByTime(20);",
+      "useRealTimers();",
+      'at("end");',
+      'console.log(log.join(" "));',
+    ], "resource:two@5 snapshot:one@10 bound:three@10 own:caller@10 fake:one@1010 end:undefined@1000");
+
+    // Once its tests have run, a timer callback that throws still ends the program.
+    const { exitCode, output } = run("throws.mjs", [
+      'import { runTests, test } from "goccia:test";',
+      'test("passes", () => {});',
+      "console.log(runTests({ showTestResults: false }).passed);",
+      'setTimeout(() => { throw new Error("from a timer"); }, 1000);',
+      'setTimeout(() => console.log("not reached"), 2000);',
+    ]);
+    if (exitCode !== 1 || !output.startsWith("1\nError: from a timer\n") || containsLine(output, "not reached"))
+      throw new Error(`A timer that throws after the tests should end the program, got exit ${exitCode}: ${output}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Loader: an unhandled promise rejection fails the run...", async () => {
   const tmp = makeTmp();
   try {
