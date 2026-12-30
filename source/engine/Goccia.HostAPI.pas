@@ -166,6 +166,11 @@ function InjectModuleGlobals(const Path: UnicodeString; var Err: UnicodeString):
 function DefineModuleManifestVirtualModules(const Path: UnicodeString; var Err: UnicodeString): Boolean;
 { a run starts, a script's or its tests': it has its whole budget of virtual timers }
 procedure StartRunTimers;
+threadvar
+  { the script's clocks (Date, performance.now) go on by what its virtual timers wait (ADR 0426) }
+  ClocksFollowTimers: Boolean;
+{ a nested run ended whose timers waited Ms: the time of this engine's timers went on too }
+procedure TimersPassed(Ms: Double);
 { the jobs the script queued, then the timers in due order on the virtual clock, each followed by the jobs it
   queued, until none is left (False: an uncaught exception, in Pending) }
 function RunEventLoop: Boolean;
@@ -4303,6 +4308,22 @@ begin
   Result := True;
 end;
 
+{ passTime(ms): the virtual timers' clock goes on by ms without real time passing, and the script's clocks with it when
+  they follow the timers }
+function Host_PassTime(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if ClocksFollowTimers and (Argc >= 1) then PassScriptTime(PrimitiveToNumber(Args[1]));
+  Res := VUndefined;
+  Result := True;
+end;
+
+{ clocksFollowTimers(): whether they do }
+function Host_ClocksFollowTimers(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkBool(ClocksFollowTimers);
+  Result := True;
+end;
+
 { timeOrigin(): performance.timeOrigin (Goccia.Core TimeOriginInit) }
 function Host_TimeOrigin(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Ms: Double;
@@ -5093,6 +5114,8 @@ begin
   DefineNative(RootAt(TempTop - 1), 'writeLine', Host_WriteLine, 1);
   DefineNative(RootAt(TempTop - 1), 'semver', Host_Semver, 6);
   DefineNative(RootAt(TempTop - 1), 'setClock', Host_SetClock, 2);
+  DefineNative(RootAt(TempTop - 1), 'passTime', Host_PassTime, 1);
+  DefineNative(RootAt(TempTop - 1), 'clocksFollowTimers', Host_ClocksFollowTimers, 0);
   DefineNative(RootAt(TempTop - 1), 'realNow', Host_RealNow, 0);
   DefineNative(RootAt(TempTop - 1), 'timeOrigin', Host_TimeOrigin, 0);
   DefineNative(RootAt(TempTop - 1), 'asyncGet', Host_AsyncGet, 0);
@@ -6444,6 +6467,12 @@ function SetTimersPaced(On: Boolean): Boolean;
 var R: TValue;
 begin
   Result := CallTimers('setPaced', MkBool(On), R);
+end;
+
+procedure TimersPassed(Ms: Double);
+var R: TValue;
+begin
+  if IsObject(FireNextV) and not AskTimers('passed', MkNumber(Ms), R) then Pending := VUndefined;
 end;
 
 procedure RecoverTimers;
