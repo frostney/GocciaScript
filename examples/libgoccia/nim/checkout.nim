@@ -10,6 +10,7 @@
 ## - What a callback is given belongs to the library, and is good until the callback returns.
 ## - The library owns a reference to each closure from `define` on, and gives it back when no script can call it.
 
+import std/unicode
 import goccia
 
 const Rules = """
@@ -72,20 +73,23 @@ proc text*(engine: Engine, value: Value): string =
 proc callFunction(engine: Engine, data: pointer, self, arguments: ptr ConstValue, count: csize_t, output: ptr Value,
                   error: ptr ptr Error): Status {.cdecl, raises: [].} =
   ## Calls the closure behind `data`. No exception may cross into the library, so one becomes an error in the script.
+  ## A Nim string can hold any bytes, and the library takes only UTF-8.
   const name = "TypeError"
   try:
     let number = cast[Closure[HostFunction]](data).call(engine,
       cast[ptr UncheckedArray[Value]](arguments).toOpenArray(0, count.int - 1))
     goccia_new_number(engine, number, output, error)
   except Exception as thrown:
-    goccia_throw_error(engine, name, name.len.csize_t, thrown.msg.cstring, thrown.msg.len.csize_t, error)
+    let message = if validateUtf8(thrown.msg) < 0: thrown.msg else: "the program's error is not UTF-8"
+    goccia_throw_error(engine, name, name.len.csize_t, message.cstring, message.len.csize_t, error)
 
 proc callListener(engine: Engine, data: pointer, reason: ptr ConstValue, error: ptr ptr Error): Status {.cdecl,
                   raises: [].} =
   try:
     cast[Closure[Listener]](data).call(engine, cast[ptr Value](reason)[])
-  except Exception:
-    discard
+  except Exception as thrown:
+    try: stderr.writeLine(thrown.msg)
+    except IOError: discard
   GOCCIA_OK
 
 proc release[T](data: pointer) {.cdecl, raises: [].} =
@@ -154,7 +158,8 @@ proc settled*(script: Script, promise: Held): Held =
     if state == GOCCIA_PROMISE_FULFILLED:
       return
     elif state == GOCCIA_PROMISE_REJECTED:
-      raise (ref ScriptError)(status: GOCCIA_THROWN, msg: script.text(result))
+      let message = script.text(result) # not in the next line: Nim loses an exception whose fields fail
+      raise (ref ScriptError)(status: GOCCIA_THROWN, msg: message)
     elif not script.runNext():
       raise (ref ScriptError)(status: GOCCIA_THROWN, msg: "nothing is left that could settle the promise")
 

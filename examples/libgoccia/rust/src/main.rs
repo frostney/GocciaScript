@@ -263,7 +263,7 @@ pub fn checkout(print: Rc<dyn Fn(String)>) -> Result<(), Failure> {
     let script = Script::new()?;
     let tell = print.clone();
     script.on_unhandled_rejection(move |engine, reason| {
-        tell(format!("nobody handled {}", to_text(engine, reason).unwrap_or_default()));
+        tell(format!("nobody handled {}", to_text(engine, reason).unwrap_or_else(|failure| failure.message)));
     })?;
     script.define("price", |engine, arguments| {
         let name = arguments.first().ok_or("price needs a name")?;

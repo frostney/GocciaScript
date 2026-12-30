@@ -104,6 +104,7 @@ def read_header(path):
         declared.structs.add(name, fields)
 
     text = take(text, r"typedef struct \w+ \{(.*?)\} (\w+);", struct)
+    text = take(text, r"typedef struct (\w+) \w+;", lambda name: declared.structs.add(name, []))
     text = take(text, r"typedef (\w+_t) (\w+);", lambda kind, name: declared.names.add(name, NUMBERS["h"][kind]))
     take(text, r"typedef ([\w \n]+?)\(GOCCIA_CALL \*(\w+)\)\((.*?)\);",
          lambda result, name, given: declared.callbacks.add(name, (type_of(result), parameters(given))))
@@ -138,8 +139,8 @@ def read_rust(text, path):
     def struct(name, body):
         fields = [part.split(":")[1].strip() for part in split(body)]
         declared.names.add(name, "goccia_" + snake(name))
-        if fields != ["[u8; 0]"]:
-            declared.structs.add("goccia_" + snake(name), [type_of(field) for field in fields])
+        declared.structs.add("goccia_" + snake(name),
+                             [] if fields == ["[u8; 0]"] else [type_of(field) for field in fields])
 
     def callback(name, given, result):
         declared.callbacks.add("goccia_" + snake(name), (type_of(result or "()"), parameters(given)))
@@ -254,7 +255,7 @@ def compare(header, path, text):
         for name, said in getattr(declared, what).items():
             is_ = getattr(header, what).get(name)
             if said != is_:
-                problems.append(f"{name}: {said}, and {is_ or 'nothing'} in the header")
+                problems.append(f"{name}: {said}, and {is_} in the header")
     if "GOCCIA_INTERFACE_VERSION" not in declared.constants or not declared.functions:
         problems.append("no interface version or no function was found")
     return declared, [f"{path}: {problem}" for problem in problems]
@@ -274,6 +275,7 @@ BREAKS = {
          "goccia_interface_version"),
         ("another constant", "THROWN: Status = 16", "THROWN: Status = 17", "GOCCIA_THROWN"),
         ("a smaller struct", "private_b: u64", "private_b: u32", "goccia_value"),
+        ("a struct without its fields", "private_a: u64,\n    private_b: u64", "_private: [u8; 0]", "goccia_value"),
         ("a callback with less", "    arguments_count: usize,\n    result: *mut Value,\n    error: *mut *mut Error,\n)",
          "    result: *mut Value,\n    error: *mut *mut Error,\n)", "goccia_function"),
         ("a constant of another width", "THROWN: Status = 16", "THROWN: u8 = 16", "GOCCIA_THROWN"),

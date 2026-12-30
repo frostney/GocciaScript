@@ -38,6 +38,12 @@ proc useValues(script: Script) =
   discard script.run("stuck.js", "await new Promise(() => {}); export {}")
   script.finish()
 
+proc reasonsWithoutText(script: Script) =
+  let before = getOccupiedMem()
+  for _ in 1 .. 20:
+    doAssertRaises(ScriptError): discard script.settled(script.run("symbol.js", "Promise.reject(Symbol())"))
+  doAssert getOccupiedMem() == before, "an exception was not freed"
+
 proc held(script: Script): float = script.number(script.run("held.js", "held()"))
 
 proc valuesLetGoOf() =
@@ -50,6 +56,8 @@ proc valuesLetGoOf() =
     float(count)
   let before = script.held
   script.useValues()
+  script.reasonsWithoutText()
+  script.reasonsWithoutText()
   doAssert script.held == before, "values are still held"
 
 proc readMuch() =
@@ -98,6 +106,10 @@ proc exceptionInACallback() =
     script.defineFailing(addr alive)
     let text = script.run("fail.js", "try { fail(1) } catch (error) { String(error) }")
     doAssert script.text(text).startsWith("TypeError: index out of bounds"), script.text(text)
+    script.define "latin1", proc (engine: Engine, arguments: openArray[Value]): float =
+      raise newException(ValueError, "caf\xe9")
+    let other = script.run("latin1.js", "try { latin1() } catch (error) { String(error) }")
+    doAssert script.text(other) == "TypeError: the program's error is not UTF-8"
   doAssert alive == 0, "a closure outlived its engine"
 
 proc onAThread() {.thread.} = runOnce()
