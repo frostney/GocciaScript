@@ -39,11 +39,12 @@ and suite.
   that a timer's callback or a promise reaction starts belongs with what started that.
 - **A drain waits only for timeouts of what is over by then:** after the test's function for the function's, at the
   end of the test for those of the whole test, and at the end of a nested suite for its hooks'. The timers of others
-  run with them in due order, and so does a timeout that is due already. The clock goes no further than the last
-  timeout that was queued when the drain began, so a watchdog of a hook does not fire.
-- **A timeout that a callback starts during the drain runs unless a timeout of something else comes first.** A chain
-  of them that has to stop there goes on when a later wait or drain moves the clock. So one that never ends passes no
-  watchdog.
+  run with them in due order, and so does a timeout that is due already. The clock is not moved to a timeout of
+  something else for its own sake, so a watchdog of a hook does not fire.
+- **What is over by then can start more timeouts from the callbacks that the drain runs.** One due no later than the
+  last timeout that was queued when the drain began runs in due order too. One due later runs unless a timeout of
+  something else comes first. A chain of them that has to stop there goes on when a later wait or drain moves the
+  clock. So one that never ends passes no watchdog.
 - **The last two drains drop the intervals of what they are for,** and what is left of its timeouts once the drain has
   spent the timer limit. The drain after the function leaves its intervals to the teardown. No drain drops what others
   started.
