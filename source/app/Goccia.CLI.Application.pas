@@ -1760,7 +1760,8 @@ begin
   if FEngineOptions.ImportMap.Present then
     AInputs.Add(FEngineOptions.ImportMap.LongName + '=' +
       FEngineOptions.ImportMap.Value);
-  AddOptionInputs(AInputs, FEngineOptions.ModuleManifests);
+  if FEngineOptions.ModuleManifests.FromCommandLine then
+    AddOptionInputs(AInputs, FEngineOptions.ModuleManifests);
   AddRootConfigManifestInputs(AInputs);
 end;
 
@@ -1773,7 +1774,7 @@ var
 begin
   { The nearest config's entries come first. As in the engine, only an empty
     array clears the configs one extends, not another value without a path, and
-    of two equal keys in one config the last is its value. }
+    of two equal keys in one config the last decides. }
   Cleared := False;
   for I := 0 to High(FRootConfigEntries) do
   begin

@@ -2954,10 +2954,15 @@ console.log("Config extends: an empty modules or module list clears the virtual 
         if (!refused.combined.includes("pipe.json\" is not a regular file"))
           throw new Error(`With ${modules || "no modules"}, a base's pipe should be refused for two files, got: ${refused.combined}`);
       }
+      const expectCleared = (label: string) => {
+        const ran = runCwd(RUNNER, ["a.mjs", "b.mjs"], tmp);
+        if (ran.stdout.split(/\r?\n/).filter((line) => line === "found=inline").length !== 2)
+          throw new Error(`A pipe cleared by ${label} should be neither refused nor read, got: ${ran.combined}`);
+      };
+      writeFileSync(join(tmp, "goccia.json"), '{"extends": "./middle.json", "modules": ["./own.json"], "modules": []}\n');
+      expectCleared("the last of two equal keys");
       writeChain({}, { modules: [] }, { modules: ["./pipe.json"] });
-      const ran = runCwd(RUNNER, ["a.mjs", "b.mjs"], tmp);
-      if (ran.stdout.split(/\r?\n/).filter((line) => line === "found=inline").length !== 2)
-        throw new Error(`A cleared pipe should be neither refused nor read, got: ${ran.combined}`);
+      expectCleared("the middle config");
     }
   } finally {
     clean(parent);
