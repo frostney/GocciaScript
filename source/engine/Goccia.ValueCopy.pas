@@ -126,11 +126,6 @@ const
   OBJECT_COST = 64;
   { an error, whose reader gives it a stack, and a Uint8Array with its buffer }
   LARGE_OBJECT_COST = 256;
-  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
-  { what a level counts in Goccia.Core's NativeDepth while a copy is made: a getter can have another value copied,
-    whose levels come on top }
-  LEVEL_DEPTH = 4;
-  {$ENDIF}
 
 { ---- writing ---- }
 
@@ -320,7 +315,7 @@ var
 begin
   Base := TempTop;
   PushRoot(AValue);
-  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Inc(NativeDepth, LEVEL_DEPTH);{$ENDIF}
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Inc(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
   try
     if not Spend(ArrayLength(ObjOf(AValue))) then
       Exit(False);
@@ -332,7 +327,7 @@ begin
         Exit(False);
     Result := True;
   finally
-    {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, LEVEL_DEPTH);{$ENDIF}
+    {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
     PopRoots(TempTop - Base);
   end;
 end;
@@ -344,7 +339,7 @@ var
 begin
   Base := TempTop;
   PushRoot(AValue);
-  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Inc(NativeDepth, LEVEL_DEPTH);{$ENDIF}
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Inc(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
   try
     if not EnumerableOwn(AValue, ENUMERATE_KEYS, Keys) then
       Exit(False);
@@ -361,7 +356,7 @@ begin
         Exit(False);
     Result := True;
   finally
-    {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, LEVEL_DEPTH);{$ENDIF}
+    {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
     PopRoots(TempTop - Base);
   end;
 end;
@@ -417,8 +412,11 @@ begin
     for Index := APath to TempTop - 1 do
       if RootAt(Index) = AValue then
         Refused := 'a cycle';
-    if (Refused = '') and ((ADepth > MAX_COPY_DEPTH) or NativeStackLow) then
+    if (Refused = '') and (ADepth > MAX_COPY_DEPTH) then
       Refused := 'a value nested too deeply';
+    { the value has a copy, and this is no place to make it: never undefined in its stead }
+    if (Refused = '') and NativeStackLow then
+      Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
     if (Refused = '') and (ObjOf(AValue)^.OKind = okArray) then
       Exit(PutArray(AValue, ADepth, APath));
   end;

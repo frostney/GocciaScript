@@ -1048,15 +1048,15 @@ function ActivationNow: TActivation;
 
 { ---- a thread that changes engine (Goccia.EngineSwitch) ---- }
 type
-  { the nested calls counted where the native stack's bounds do not say how deep the thread is: entries into the
-    interpreter (GOCCIA_HIDDEN_CALL_STACK) and activations of compiled code }
+  { what is counted where the native stack's bounds do not say how deep the thread is: Goccia.Core's NativeDepth, in
+    its own unit (GOCCIA_HIDDEN_CALL_STACK), and activations of compiled code }
   TNesting = record
     Entries, Compiled: Integer;
   end;
 function CountNesting: TNesting;
 procedure SetNesting(const N: TNesting);
-{ how many entries an engine set up on this thread starts from (0 unless that is inside another engine's call); the
-  number until now }
+{ the NativeDepth an engine set up on this thread starts from (0 unless that is inside another engine's call); the one
+  until now }
 function SetNestingFloor(AEntries: Integer): Integer;
 { the two threadvars through which another thread stops this one's engine }
 procedure StopWords(out AInterrupt, AFrameLimit: PLongInt);

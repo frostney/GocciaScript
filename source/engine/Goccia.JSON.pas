@@ -32,9 +32,6 @@ const
   { a host whose call stack the program cannot see (HostPlatform.inc) has only the host's: with V8's default
     984 KB for WebAssembly, JSON.stringify of arrays nested 2,500 deep overflowed it, 2,000 did not }
   MAX_DEPTH = 1000;
-  { what a level counts in Goccia.Core's NativeDepth: getters, toJSON and revivers can call JSON's functions again,
-    each with levels of its own }
-  LEVEL_DEPTH = 4;
   {$ELSE}
   MAX_DEPTH = 10000;
   {$ENDIF}
@@ -576,7 +573,7 @@ begin
       begin
         if (J.Depth >= MAX_DEPTH) or NativeStackLow then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
         Inc(J.Depth);
-        {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Inc(NativeDepth, LEVEL_DEPTH);{$ENDIF}
+        {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Inc(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
         Inc(J.P);
         PushRoot(MkPtr(NewPlainObject(ObjectProto, 4)));
         NE := 0;
@@ -612,7 +609,7 @@ begin
         Res := RootAt(TempTop - 1);
         PopRoots(1);
         Dec(J.Depth);
-        {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, LEVEL_DEPTH);{$ENDIF}
+        {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
         if J.Recs then
         begin
           Rec := NewRec(J, Start, Res);
@@ -626,7 +623,7 @@ begin
       begin
         if (J.Depth >= MAX_DEPTH) or NativeStackLow then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
         Inc(J.Depth);
-        {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Inc(NativeDepth, LEVEL_DEPTH);{$ENDIF}
+        {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Inc(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
         Inc(J.P);
         PushRoot(MkPtr(NewArray(0, 4)));
         NE := 0;
@@ -654,7 +651,7 @@ begin
         Res := RootAt(TempTop - 1);
         PopRoots(1);
         Dec(J.Depth);
-        {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, LEVEL_DEPTH);{$ENDIF}
+        {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
         if J.Recs then
         begin
           Rec := NewRec(J, Start, Res);
@@ -711,7 +708,7 @@ begin
   if IsObject(Val) then
   begin
     if (Depth >= MAX_DEPTH) or NativeStackLow then begin PopRoots(4); Exit(ThrowError('RangeError', 'Maximum call stack size exceeded')); end;
-    {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Inc(NativeDepth, LEVEL_DEPTH);{$ENDIF}
+    {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Inc(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
     if not IsArrayV(Val, IsArr) then begin PopRoots(4); Exit(False); end;
     if IsArr then
     begin
@@ -755,7 +752,7 @@ begin
       end;
       PopRoots(1);
     end;
-    {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, LEVEL_DEPTH);{$ENDIF}
+    {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
   end;
   CA[0] := MkPtr(Name);
   CA[1] := RootAt(TempTop - 2);
@@ -1074,7 +1071,7 @@ begin
   if InStack(O, V) then Exit(ThrowTypeError('Converting circular structure to JSON'));
   if (O.Depth >= MAX_DEPTH) or NativeStackLow then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
   Inc(O.Depth);
-  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Inc(NativeDepth, LEVEL_DEPTH);{$ENDIF}
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Inc(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
   PushRoot(V);
   ArrayPush(ObjOf(TempRoots[O.Stack]), V);
   Stepback := O.Indent;
@@ -1112,7 +1109,7 @@ begin
   with ObjOf(TempRoots[O.Stack])^ do Dec(Elements^.Len);
   PopRoots(2);
   Dec(O.Depth);
-  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, LEVEL_DEPTH);{$ENDIF}
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
   Result := True;
 end;
 
@@ -1136,7 +1133,7 @@ begin
   if InStack(O, V) then Exit(ThrowTypeError('Converting circular structure to JSON'));
   if (O.Depth >= MAX_DEPTH) or NativeStackLow then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
   Inc(O.Depth);
-  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Inc(NativeDepth, LEVEL_DEPTH);{$ENDIF}
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Inc(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
   PushRoot(V);
   ArrayPush(ObjOf(TempRoots[O.Stack]), V);
   Stepback := O.Indent;
@@ -1175,7 +1172,7 @@ begin
   with ObjOf(TempRoots[O.Stack])^ do Dec(Elements^.Len);
   PopRoots(1);
   Dec(O.Depth);
-  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, LEVEL_DEPTH);{$ENDIF}
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
   Result := True;
 end;
 

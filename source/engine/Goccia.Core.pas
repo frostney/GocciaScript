@@ -862,6 +862,9 @@ const
     Construct and GeneratorResume) counts in NativeDepth. A native that recurses by itself counts less for each of
     its levels, as its frames are smaller, and puts NativeDepth back when it ends }
   NATIVE_DEPTH_ENTRY = 16;
+  { what a level of a value counts where JSON walks it or Goccia.ValueCopy copies it: a getter, a toJSON or a reviver
+    can start another walk, whose levels come on top }
+  NATIVE_DEPTH_LEVEL = 4;
   { how deep that nesting may be before NativeStackLow is True. With the 984 KB stack V8 gives WebAssembly by
     default, the deepest entries (a construct or a proxy trap recursing through the interpreter) overflowed it past
     450; this limit with the loan, the re-entry headroom and the backstop stays at 400 }

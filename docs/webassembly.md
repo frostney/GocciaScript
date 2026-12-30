@@ -5,7 +5,7 @@
 ## Executive Summary
 
 - **Two modules** — `GocciaRunner` and `GocciaTestRunner` build as `wasm32-wasip1` modules that import only WASI preview 1 and use native WebAssembly exceptions (`exnref` / `try_table`); `HostPlatform.inc` names what a WASI host lacks
-- **Bounded recursion** — the host's call stack is all native code has; each deep recursion has a limit measured on its own, and recursions combined can still overflow it
+- **Bounded recursion** — the host's call stack is all native code has; each deep recursion has a measured limit, which JSON, `flat` and value copies share with the calls around them; other recursions combined can still overflow it
 - **Files the host offers** — a program from stdin needs no preopened directory; `fetch` reaches the network through a device file, a sandbox run gets functions of the host's program through another, and Intl reads the locale data of the ICU4C linked in from a data file; where a host offers neither, `fetch` fails without connecting and Intl has no locale data
 - **Tested in CI** — the `wasm` job's three runners run every test file on the module against `tests/wasm-known-failures.txt`
 - **Runs in the playground** — a visitor can run a vendored version's modules in their browser instead of on the server
@@ -79,10 +79,12 @@ The module runs without threads, sockets or FFI:
 - The host's call stack is all the native recursion has. A recursion through built-ins ends in a `RangeError`
   after 300 nested calls, and one that re-enters the interpreter from a built-in (a callback) after 250; proxies
   forward at most 800 deep, JSON nests at most 1,000 deep, `flat` 2,400, and source code 256 levels (with syntax
-  trees at most 1,536 tall). The levels of JSON, of `flat` and of a value copied for a host's function count
-  toward the 300 calls (4 levels of JSON or a copy as one call, 8 of `flat`), so a getter that starts the same built-in
-  again ends in the `RangeError` too. These were measured against V8's default WebAssembly stack of 984 KB; other native
-  recursion has no limit of its own and can still overflow the host's stack, which ends the module.
+  trees at most 1,536 tall). The levels of JSON, of `flat` and of a value copied to a host's function or out of a nested
+  sandbox run count toward the 300 calls (4 levels of JSON or a copy as one call, 8 of `flat`). So a getter that starts
+  such a built-in again ends in the `RangeError` too, and each call around one lowers how deep it goes: from about 50
+  callbacks on for JSON and copies, and from the first for `flat`. These were measured against V8's default WebAssembly
+  stack of 984 KB; other native recursion, a getter behind many proxies among it, has no limit of its own and can still
+  overflow the host's stack, which ends the module.
 - Linear memory has no lazy virtual mappings, so the default nursery is 1 MiB (`EngineNurseryBytes`), the temp root
   stack (`TempRoots`), gray stack, remembered list, and chunked call-frame stack (`FrameChunks`) start small and grow
   on demand up to their full limits, and the value stack (`VStack`) uses `GetMem` instead of `AllocMem` so WebAssembly's
@@ -385,7 +387,7 @@ WebAssembly, with ICU linked in and its data offered, and why.
 It fails on a file the list does not name, and on a listed file that passes, whose entry then goes; a listed file
 that traps or faults counts as listed only when its reason names the host stack. `scripts/check-wasm-modules.js`
 checks that both modules import only WASI, that `--timeout` ends a script that never stops and one stuck in BigInt
-arithmetic, that `--max-instructions` counts the same in the fast loop as outside it, that a directory run in one
+arithmetic, that `--max-instructions` counts the same in the fast loop as outside it, that a walk of a nested value started again from inside it ends in a `RangeError`, that a directory run in one
 instance fails a file that times out alone, and that programs from stdin run, and fail, as elsewhere when the host
 preopens no directory (`run-wasi.js --no-dir`) or only `/.goccia`. It also checks that a script's imports, data files
 included, load from a directory preopened under a relative name or one with a drive, and that `--copy`, `--copy-rw`, `--config`, a config's

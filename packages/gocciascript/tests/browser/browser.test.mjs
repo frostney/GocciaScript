@@ -182,9 +182,10 @@ async function functionsInPage(siteUrl) {
   );
   // each copy is made while the one around it is
   const copies = await goccia(
-    `const wrap = (v) => { for (const _ of Array(100).keys()) v = [v]; return v; };
-     const again = () => same(wrap({ get a() { return again(); } }));
-     let name; try { again(); } catch (e) { name = e.name; } name`,
+    `const wrap = (v, n) => { for (const _ of Array(n).keys()) v = [v]; return v; };
+     const again = (n) => same(wrap({ get a() { return again(n); } }, n));
+     const names = [100, 300].map((n) => { try { again(n); } catch (e) { return e.name; } });
+     names.join()`,
     { functions },
   );
   const taken = await goccia("1", { functions: { console() {} } }).catch(
@@ -292,7 +293,7 @@ for (const browserName of browsers) {
         assert.ok(called.aborted.ms < 4000);
         assert.equal(called.aborted.kept, seen.isolated ? "1" : "");
         assert.equal(called.recursion, "RangeError");
-        assert.equal(called.copies, "RangeError");
+        assert.equal(called.copies, "RangeError,RangeError");
         assert.match(called.taken, /^TypeError: .* has a global "console"/);
         assert.deepEqual(called.both, [1, 2]);
         assert.deepEqual(new Set(called.nestedRuns), new Set([42]));

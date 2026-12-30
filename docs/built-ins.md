@@ -876,7 +876,7 @@ Anything else after a command stops `sed` with exit code 2 and no output: `sed 3
 
 A child runs on the native stack that is left. When it has no room for another, as at the end of a deep recursion, `runScript` throws a `RangeError` instead of returning a result.
 
-`result` is a copy of the child's completion value: primitives, arrays, own enumerable properties, `Date`, bytes (as a `Uint8Array`) and an error's name and message. A fulfilled promise gives its value. What has no copy, such as a function, a `Map`, a cycle or what is nested more than 1,000 deep, is `undefined`. A child whose value cannot be read, as a getter threw or its copy is larger than the child's memory limit, fails.
+`result` is a copy of the child's completion value: primitives, arrays, own enumerable properties, `Date`, bytes (as a `Uint8Array`) and an error's name and message. A fulfilled promise gives its value. What has no copy, such as a function, a `Map`, a cycle or what is nested more than 1,000 deep, is `undefined`. A child whose value cannot be read fails: a getter threw, or its copy is larger than the child's memory limit or too deep for the native stack that is left.
 
 ```javascript
 const child = runScript("/child.js");
