@@ -111,5 +111,6 @@ The last one.
   200,000, and 21.7 ms and 75.8 ms with those through six nested callbacks. A thrown error that is no refusal tests one
   flag.
 - The marks take at most 4 KiB for each 256 KiB of heap from the first refusal to the end of the run, and nothing before.
-- A host's refusal counts whatever its callback did before it let the error out. One that the callback handles counts
-  nothing, then or later.
+- A host's refused charge counts whatever its callback did before it let the error out. One that the callback handles
+  counts nothing, then or later. A value that the engine refuses to make for the callback is a refusal like any other,
+  and counts even when the callback drops the error.

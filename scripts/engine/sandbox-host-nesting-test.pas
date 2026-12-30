@@ -1118,7 +1118,8 @@ end;
 
 type
   { what a host's callback does between a charge that is refused and its end }
-  TAfterwards = (awNothing, awString, awBytes, awGlobal, awCharge, awOwnError, awDrop, awDropAndRefuse);
+  TAfterwards = (awNothing, awString, awBytes, awGlobal, awCharge, awOwnError, awDrop, awDropAndRefuse,
+    awDropAndMake);
 
   TCharger = class
   public
@@ -1131,6 +1132,7 @@ type
 procedure TCharger.Line(const AMethod, ALine: UnicodeString);
 var
   V: IGocciaValues;
+  Large: TBytes;
 begin
   try
     Engine.ChargeHostMemory(Bytes);
@@ -1152,6 +1154,16 @@ begin
         end;
         awDrop: Exit;
         awDropAndRefuse: raise EHeapExternalMemoryLimit.Create('no room');
+        awDropAndMake:
+        begin
+          { a value that does not fit either, whose error the callback drops too }
+          try
+            SetLength(Large, Bytes);
+            V.Release(V.NewBytes(Large));
+          except
+          end;
+          Exit;
+        end;
       end;
       raise;
     end;
@@ -1165,7 +1177,8 @@ begin
 end;
 
 { a refused charge that reaches the script is one of the eight that end its run (ADR 0423), whatever the callback did
-  before it let the error out; one that the callback handles itself is none, neither then nor at a later error }
+  before it let the error out; one that the callback handles itself is none, neither then nor at a later error. A value
+  that the engine refuses to make for the callback is one, whoever drops its error }
 procedure CheckRefusedCharges;
 const
   { with charges of 50,000 bytes, and room for what a callback makes itself: 40,000 to 90,000 bytes are left }
@@ -1192,7 +1205,7 @@ begin
         for Rounds := 0 to 3 do
         begin
           { that seven leave the run going does not depend on what the callback does }
-          if (Rounds < 2) and (After <> awNothing) and (After < awDrop) then Continue;
+          if (Rounds < 2) and not (After in [awNothing, awDrop, awDropAndRefuse]) then Continue;
           if Odd(Rounds) then Collect := 'Goccia.gc();' else Collect := '';
           Charger.Engine := TGocciaEngine.Create;
           try
@@ -1208,12 +1221,14 @@ begin
             Check(R.Ok, 'a host that keeps until it is refused: ' + string(R.ErrorMessage));
             Charger.Afterwards := After;
             Charger.Bytes := 100000;
-            { seven leave the run going, and an eighth ends it; what is dropped, or refused by the host alone, never }
-            if After in [awDrop, awDropAndRefuse] then What := '40' else if Rounds < 2 then What := '7' else What := '8';
+            { seven leave the run going, and an eighth ends it; a charge that is dropped, or refused by the host alone,
+              never does }
+            if After in [awDrop, awDropAndRefuse, awDropAndMake] then What := '40'
+            else if Rounds < 2 then What := '7' else What := '8';
             R := Charger.Engine.Run('/asks.js', UnicodeString(Format('{ let n = 0; for (const i of Array(%s).keys()) { ' +
               'try { %s; } catch (e) { if (e instanceof RangeError) n++; %s } } n; }', [What, CALLS[Call], Collect])));
-            if What = '8' then
-              Check(R.Aborted = gaMemoryLimit, Format('%s, %s eight times, after %d: %s %s', [CALLS[Call], Collect, Ord(After),
+            if (What = '8') or (After = awDropAndMake) then
+              Check(R.Aborted = gaMemoryLimit, Format('%s, %s %s times, after %d: %s %s', [CALLS[Call], Collect, What, Ord(After),
                 string(R.ResultText), string(R.ErrorMessage)]))
             else
               Check(R.Ok and ((R.ResultText = UnicodeString(What)) or ((After = awDrop) and (R.ResultText = '0'))),
