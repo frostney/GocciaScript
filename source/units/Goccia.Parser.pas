@@ -2765,7 +2765,7 @@ threadvar   { per thread: each one fills its own, so none reads a half-written e
   { thread-owned: what holds of a Pascal class, whichever engine asks }
   DeclMaskCache: TClassMaskCache;
 const
-  DeclMaskClasses: array[0..9] of TClass = (
+  DeclMaskClasses: array[0..10] of TClass = (
     TGocciaFunctionDeclaration,
     TGocciaExportFunctionDeclaration,
     TGocciaNamespaceDeclaration,
@@ -2775,7 +2775,8 @@ const
     TGocciaExportDefaultDeclaration,
     TGocciaEnumDeclaration,
     TGocciaExportEnumDeclaration,
-    TGocciaImportDeclaration);
+    TGocciaImportDeclaration,
+    TGocciaBlockStatement);
   DECL_FUNCTION = Cardinal(1) shl 0;
   DECL_EXPORT_FUNCTION = Cardinal(1) shl 1;
   DECL_NAMESPACE = Cardinal(1) shl 2;
@@ -2786,6 +2787,7 @@ const
   DECL_ENUM = Cardinal(1) shl 7;
   DECL_EXPORT_ENUM = Cardinal(1) shl 8;
   DECL_IMPORT = Cardinal(1) shl 9;
+  DECL_BLOCK = Cardinal(1) shl 10;
 
 procedure ValidateStatementListDeclarations(
   const ANodes: array of TGocciaASTNode;
@@ -2846,6 +2848,10 @@ begin
       // the node's class, looked up in a cache by class (Goccia.ClassMask),
       // in place of a chain of `is` tests
       DeclMask := ClassMaskOf(DeclMaskCache, DeclMaskClasses, Node);
+      // an empty block declares nothing, and holds nothing that does
+      if ((DeclMask and DECL_BLOCK) <> 0) and
+         (TGocciaBlockStatement(Node).NodeCount = 0) then
+        Continue;
       Namespace := nil;
       if (DeclMask and DECL_NAMESPACE) <> 0 then
         Namespace := TGocciaNamespaceDeclaration(Node)
@@ -2880,7 +2886,10 @@ begin
         Declaration := TGocciaExportFunctionDeclaration(Node).Declaration;
       IsLexicalFunction := not AFunctionsAreVar and Assigned(Declaration);
       AllowRepeatedFunction := False;
-      StatementNames.Clear;
+      // Clear costs a call even on an empty list, and most statements leave
+      // it empty
+      if StatementNames.Count > 0 then
+        StatementNames.Clear;
       if IsLexicalFunction then
       begin
         StatementNames.Add(Declaration.Name);
@@ -2935,7 +2944,8 @@ begin
       end;
       if IsLexicalFunction then
         Continue;
-      StatementNames.Clear;
+      if StatementNames.Count > 0 then
+        StatementNames.Clear;
       // Standard VarDeclaredNames excludes Annex B's conditional synthetic
       // vars: a lexical shadow suppresses those vars instead of conflicting.
       CollectVarBindingNamesFromNode(Node, StatementNames);
@@ -3057,7 +3067,7 @@ begin
     end;
     if IsCatch and Assigned(Body) then
     begin
-      SetLength(DeclarationNodes, TGocciaBlockStatement(Body).Nodes.Count);
+      SetLength(DeclarationNodes, TGocciaBlockStatement(Body).NodeCount);
       for I := 0 to High(DeclarationNodes) do
         DeclarationNodes[I] := TGocciaBlockStatement(Body).Nodes[I];
       ValidateStatementListDeclarations(DeclarationNodes, False, True,
@@ -9675,9 +9685,18 @@ begin
   FSubStatementNext := False;
   FTopLevelStatement := FTopLevelStatementNext;
   FTopLevelStatementNext := False;
-  Result := UnguardedStatement;
-  if not FEarlyErrorsChecked then
-    ValidateScopedStatementBindings(Result, FFileName, GetSourceLinesLazily);
+  // A block first, here rather than in UnguardedStatement, whose managed
+  // locals cost an exception frame on every call: no other statement starts
+  // with "{", and a block binds nothing ValidateScopedStatementBindings
+  // checks.
+  if Match(gttLeftBrace) then
+    Result := BlockStatement
+  else
+  begin
+    Result := UnguardedStatement;
+    if not FEarlyErrorsChecked then
+      ValidateScopedStatementBindings(Result, FFileName, GetSourceLinesLazily);
+  end;
   LeaveNesting;
 end;
 
@@ -9803,9 +9822,6 @@ var
 begin
   AtTopLevel := FTopLevelStatement;
   DroppedGoalSensitiveAfterAwait := False;
-  { a block first: no other statement starts with "{", and the checks below cost a token lookup each }
-  if Match(gttLeftBrace) then
-    Exit(BlockStatement);
   if StartsTypeAliasStatement then
   begin
     Line := Peek.StartLine;
@@ -9978,8 +9994,6 @@ begin
     Result := ThrowStatement
   else if Match(gttTry) then
     Result := TryStatement
-  else if Match(gttLeftBrace) then
-    Result := BlockStatement
   // TC39 Explicit Resource Management: using x = expr;
   // Disambiguate: 'using' followed by identifier is a declaration,
   // 'using(' or 'using.x' is an expression (function call / member access).
@@ -10533,14 +10547,24 @@ var
 begin
   // the `{`: where the block's span starts
   StartOffset := Previous.StartOffset;
+  // An empty block gets no list (TGocciaBlockStatement.NodeCount), and
+  // nothing to free if its `}` is missing.
+  if Check(gttRightBrace) or IsAtEnd then
+  begin
+    Consume(gttRightBrace, 'Expected "}" after block',
+      SSuggestCloseBlock);
+    Exit(TGocciaBlockStatement.Create(nil,
+      SourceSpanFromOffset(StartOffset)));
+  end;
   Nodes := TObjectList<TGocciaASTNode>.Create(True);
   try
-    while not Check(gttRightBrace) and not IsAtEnd do
+    repeat
       Nodes.Add(StatementWithoutDirectLabels);
+    until Check(gttRightBrace) or IsAtEnd;
 
     Consume(gttRightBrace, 'Expected "}" after block',
       SSuggestCloseBlock);
-    if not FEarlyErrorsChecked and (Nodes.Count > 0) then
+    if not FEarlyErrorsChecked then
       ValidateStatementListDeclarations(Nodes.ToArray, AFunctionsAreVar,
         EffectiveNonStrictModeEnabled, nil, FFileName, GetSourceLinesLazily);
   except

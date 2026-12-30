@@ -1,0 +1,6 @@
+{
+  "compat-function": true,
+  "compat-label": true,
+  "compat-non-strict-mode": true,
+  "compat-var": true
+}
