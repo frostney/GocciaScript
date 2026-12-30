@@ -20,6 +20,7 @@ const
   GOCCIA_STOPPED = 20;
   GOCCIA_NOT_COMPILED = 21;
   GOCCIA_CALLBACK_FAILED = 22;
+  GOCCIA_SANDBOX_LIMIT = 23;
   GOCCIA_CAPABILITY_READ = 1;
   GOCCIA_CAPABILITY_NET = 2;
   GOCCIA_CAPABILITY_FFI = 3;
@@ -86,7 +87,7 @@ type
 
 const
   { goccia_status_text }
-  STATUS_TEXTS: array[0..16] of record
+  STATUS_TEXTS: array[0..17] of record
     Status: TGocciaLibraryStatus;
     Text: PAnsiChar;
   end = (
@@ -106,4 +107,5 @@ const
     (Status: 19; Text: 'the config''s memory limit'),
     (Status: 20; Text: 'goccia_stop'),
     (Status: 21; Text: 'the source has a syntax error, and none of it ran'),
-    (Status: 22; Text: 'a callback of yours ended the script (goccia_function)'));
+    (Status: 22; Text: 'a callback of yours ended the script (goccia_function)'),
+    (Status: 23; Text: 'a limit of runScript or the shell, or no memory for them (goccia_config_set_memory_files)'));

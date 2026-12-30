@@ -26,6 +26,7 @@
 #else
 #include <arpa/inet.h>
 #include <dlfcn.h>
+#include <signal.h>
 #include <sys/socket.h>
 #endif
 #if defined(__APPLE__)
@@ -446,8 +447,41 @@ static struct settings unusual_settings(struct settings s) {
   return s;
 }
 
+/* What the program does with each signal, as it was when `now_known` was last set. Pascal's own start sets handlers while
+   the library is loaded, and has to put back the program's. On Windows, where a fault is no signal, library-test.sh
+   --faults shows that the program's own handlers get it. Once a defect of the engine's ends the process, the library
+   has the two signals that could keep it from ending */
+static int ending;
+
+static void expect_signals(const char *after, int now_known) {
+#ifndef _WIN32
+  static struct sigaction host[32];
+  int i, k;
+  for (i = 1; i < 32; i++) {
+    struct sigaction now;
+    if (i == SIGKILL || i == SIGSTOP) continue; /* nothing can change them, and macOS does not tell */
+    if (ending && (i == SIGPIPE || i == SIGALRM)) continue;
+    if (sigaction(i, NULL, &now)) fail("sigaction of signal %d", i);
+#ifdef __linux__
+    now.sa_flags &= ~0x04000000; /* SA_RESTORER, which says nothing of a signal that has no handler */
+#endif
+    if (now_known) {
+      host[i] = now;
+      continue;
+    }
+    for (k = 1; k < 32; k++)
+      if (sigismember(&now.sa_mask, k) != sigismember(&host[i].sa_mask, k)) break;
+    if (now.sa_handler != host[i].sa_handler || now.sa_flags != host[i].sa_flags || k < 32)
+      fail("%s changed what the program does with signal %d", after, i);
+  }
+#else
+  (void)after, (void)now_known;
+#endif
+}
+
 static void expect_settings(const char *after, struct settings wanted) {
   struct settings got = read_settings();
+  expect_signals(after, 0);
   if (got.vector != wanted.vector || got.x87 != wanted.x87)
     fail("%s changed the host's floating-point settings from %llx/%x to %llx/%x", after, wanted.vector, wanted.x87,
          got.vector, got.x87);
@@ -1718,13 +1752,490 @@ static void modules(void) {
   destroy(engine);
 }
 
-/* ---- cases: time and other threads ---- */
+/* ---- cases: files in memory ---- */
+
+/* the config is for the caller to finish: create_with() */
+static goccia_config *config_with_files(int64_t max_bytes, int32_t max_entries) {
+  goccia_config *config;
+  WORKS(goccia_config_new, &config);
+  WORKS(goccia_config_set_memory_files, config, max_bytes, max_entries);
+  return config;
+}
+
+static void write_file(goccia_engine engine, const char *path, const char *text) {
+  WORKS(goccia_file_write, engine, path, GOCCIA_NUL_TERMINATED, (const uint8_t *)text, strlen(text));
+}
+
+static void expect_file(goccia_engine engine, const char *path, const char *wanted, size_t wanted_length) {
+  uint8_t *content;
+  size_t length;
+  WORKS(goccia_file_read, engine, path, GOCCIA_NUL_TERMINATED, &content, &length);
+  if (length != wanted_length || memcmp(content, wanted, length))
+    fail("%s has %lu bytes and not %s", path, (unsigned long)length, wanted);
+  lib.goccia_free(content);
+}
+
+static void expect_files(goccia_engine engine, const char *wanted) {
+  goccia_value list;
+  WORKS(goccia_file_list, engine, &list);
+  expect_json(engine, list, wanted);
+  lib.goccia_unref(list);
+}
+
+/* a function of the program's that uses the files while a script of the engine's runs */
+static goccia_status shout(goccia_engine engine, void *data, const goccia_value *self, const goccia_value *arguments,
+                           size_t count, goccia_value *result, goccia_error **error) {
+  char *path;
+  uint8_t *content;
+  size_t length, content_length, i;
+  goccia_status status = lib.goccia_to_text(engine, arguments[0], &path, &length, error);
+  (void)data, (void)self, (void)count;
+  if (status) return status;
+  status = lib.goccia_file_read(engine, path, length, &content, &content_length, error);
+  if (!status) {
+    for (i = 0; i < content_length; i++)
+      if (content[i] >= 'a' && content[i] <= 'z') content[i] -= 'a' - 'A';
+    status = lib.goccia_file_write(engine, path, length, content, content_length, error);
+    lib.goccia_free(content);
+  }
+  lib.goccia_free(path);
+  return status ? status : lib.goccia_file_list(engine, result, error);
+}
+
+/* a clean_up must not do this. While the engine ends the call harms nothing: a value's clean_up still has the files, and
+   a callback's comes once the engine is gone */
+struct last_write {
+  goccia_engine engine;
+  goccia_status status;
+};
+
+static void write_at_the_end(void *data) {
+  struct last_write *last = data;
+  last->status = lib.goccia_file_write(last->engine, SIZED("/end"), (const uint8_t *)"x", 1, NULL);
+}
+
+static void files_in_memory(void) {
+  static goccia_engine engine;
+  struct log audit = {0};
+  struct last_write of_console, of_value;
+  goccia_config *config;
+  goccia_value value, exports;
+  uint8_t *content = NULL;
+  size_t length;
+  char name[5 + 256];
+  engine = create();
+  FAILS(GOCCIA_REFUSED, goccia_file_write, engine, SIZED("/a"), (const uint8_t *)"x", 1);
+  FAILS(GOCCIA_REFUSED, goccia_file_read, engine, SIZED("/a"), &content, &length);
+  FAILS(GOCCIA_REFUSED, goccia_file_remove, engine, SIZED("/a"));
+  FAILS(GOCCIA_REFUSED, goccia_file_list, engine, &value);
+  destroy(engine);
+  WORKS(goccia_config_new, &config);
+  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_config_set_memory_files, config, -1, 0);
+  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_config_set_memory_files, config, 0, -1);
+  lib.goccia_config_free(config);
+
+  engine = create_with(config_with_files(100, 5));
+  WORKS(goccia_on_audit, engine, log_audit, &audit, NULL);
+  expect_files(engine, "[]");
+  write_file(engine, "/data/a.txt", "one");
+  write_file(engine, "b.txt", "");
+  WORKS(goccia_file_write, engine, SIZED("/data/sub/../c"), (const uint8_t *)"\0\xff", 2);
+  expect_files(engine, "[\"/b.txt\",\"/data/a.txt\",\"/data/c\"]");
+  expect_file(engine, "data/a.txt", "one", 3);
+  expect_file(engine, "/b.txt", "", 0);
+  expect_file(engine, "/../data/./c", "\0\xff", 2);
+  FAILS(GOCCIA_REFUSED, goccia_file_read, engine, SIZED("/nowhere"), &content, &length);
+  FAILS(GOCCIA_REFUSED, goccia_file_read, engine, SIZED("/data"), &content, &length);
+  if (content || length) fail("a failed goccia_file_read gave %lu bytes", (unsigned long)length);
+  FAILS(GOCCIA_REFUSED, goccia_file_write, engine, SIZED("/data"), (const uint8_t *)"x", 1);
+  FAILS(GOCCIA_REFUSED, goccia_file_write, engine, SIZED("/b.txt/c"), (const uint8_t *)"x", 1);
+  FAILS(GOCCIA_REFUSED, goccia_file_write, engine, SIZED("/a\0b"), (const uint8_t *)"x", 1);
+  FAILS(GOCCIA_REFUSED, goccia_file_remove, engine, SIZED("/nowhere"));
+  FAILS(GOCCIA_REFUSED, goccia_file_remove, engine, SIZED("/"));
+  /* the limits: b.txt, data and its two files are 4 entries. What is refused leaves the old file, and no directory */
+  FAILS(GOCCIA_REFUSED, goccia_file_write, engine, SIZED("/data/a.txt"), (const uint8_t *)ARITHMETIC, 101);
+  expect_file(engine, "/data/a.txt", "one", 3);
+  FAILS(GOCCIA_REFUSED, goccia_file_write, engine, SIZED("/new/file"), (const uint8_t *)"x", 1);
+  expect(engine, GOCCIA_OK, "import fs from 'fs'; String(fs.existsSync('/new'))", "false");
+  write_file(engine, "/fifth", "");
+  FAILS(GOCCIA_REFUSED, goccia_file_write, engine, SIZED("/sixth"), (const uint8_t *)"x", 1);
+  expect(engine, GOCCIA_OK,
+         "import fs from 'fs'; globalThis.codes = ''; for (const [name, text] of [['/sixth', ''], ['/fifth', 'x'.repeat(101)]])"
+         " try { fs.writeFileSync(name, text) } catch (e) { codes += e.code + ';' } 1", "1");
+  expect(engine, GOCCIA_OK, "codes", "ENOSPC;ENOSPC;");
+  WORKS(goccia_file_remove, engine, SIZED("/data"));
+  expect_files(engine, "[\"/b.txt\",\"/fifth\"]");
+  /* a name has 255 UTF-16 code units at most, and a refused one leaves no directory */
+  memcpy(name, "/new/", 5);
+  memset(name + 5, 'n', 256);
+  FAILS(GOCCIA_REFUSED, goccia_file_write, engine, name, 5 + 256, (const uint8_t *)"x", 1);
+  expect(engine, GOCCIA_OK, "import fs from 'fs'; String(fs.existsSync('/new'))", "false");
+  WORKS(goccia_file_write, engine, name, 5 + 255, (const uint8_t *)"x", 1);
+  WORKS(goccia_file_remove, engine, SIZED("/new"));
+  WORKS(goccia_file_write, engine, SIZED("/b.txt"), (const uint8_t *)ARITHMETIC, 100);
+  WORKS(goccia_file_remove, engine, SIZED("/b.txt"));
+  /* a path that leaves the root is a decision about the script, and none when it is the program's */
+  expect_log(&audit, "");
+  expect(engine, GOCCIA_OK, "import fs from 'fs'; fs.existsSync('../fifth') ? 1 : 0", "1");
+  if (!strstr(audit.text, "../fifth")) fail("the audit of a path outside the root is: %s", audit.text);
+  destroy(engine);
+
+  /* what the script and the program each write, the other one reads, and imports come from the files */
+  audit.text[0] = 0;
+  engine = create_with(config_with_files(0, 0));
+  WORKS(goccia_on_audit, engine, log_audit, &audit, NULL);
+  define(engine, "shout", shout, NULL);
+  write_file(engine, "/lib/words.js", "import { end } from './end.js'; export const hello = 'hello' + end;");
+  write_file(engine, "/lib/end.js", "export const end = '!';");
+  write_file(engine, "/data.json", "{\"n\": 41}");
+  exports = evaluate(engine, "({ one: 1 })");
+  WORKS(goccia_define_module, engine, SIZED("app:tools"), exports);
+  lib.goccia_unref(exports);
+  set_function(engine, "((name) => name === 'app:/later.js' ? 'export const later = 3' : undefined)",
+               lib.goccia_set_module_loader);
+  expect(engine, GOCCIA_OK,
+         "import { hello } from './lib/words.js'; import data from '/data.json' with { type: 'json' }; import { one } from 'app:tools';"
+         "import { later } from 'app:/later.js'; import { writeFileSync } from 'fs';"
+         "writeFileSync('said', [hello, data.n, one, later].join(' ')); globalThis.listed = shout('/said').join(); 1",
+         "1");
+  expect_file(engine, "/said", "HELLO! 41 1 3", 13);
+  expect(engine, GOCCIA_OK, "listed", "/data.json,/lib/end.js,/lib/words.js,/said");
+  /* the program's paths are no decisions about the script while that runs either */
+  expect(engine, GOCCIA_OK, "shout('/../said').length", "4");
+  if (strstr(audit.text, "said")) fail("the audit of the program's own path is: %s", audit.text);
+  expect(engine, GOCCIA_OK, "import { $ } from 'goccia'; $`cat /said | wc -c`.text().then((t) => { globalThis.count = t.trim() }); 1", "1");
+  expect(engine, GOCCIA_OK, "count", "13");
+  WORKS(goccia_run, engine, SIZED("/lib/main.js"), SIZED("import { end } from './end.js'; globalThis.near = end;"),
+        GOCCIA_SOURCE_AUTOMATIC, NULL);
+  expect(engine, GOCCIA_OK, "near", "!");
+  /* a module runs again under its name. A later import gets the new one, and an earlier importer keeps the old one */
+  write_file(engine, "/again.mjs", "");
+  write_file(engine, "/counted.mjs", "globalThis.counted = (globalThis.counted ?? 0) + 1");
+  WORKS(goccia_run, engine, SIZED("/again.mjs"), SIZED("import './counted.mjs'; export const text = 'one'"),
+        GOCCIA_SOURCE_AUTOMATIC, NULL);
+  WORKS(goccia_run, engine, SIZED("/first.mjs"), SIZED("import { text } from './again.mjs'; globalThis.first = () => text"),
+        GOCCIA_SOURCE_AUTOMATIC, NULL);
+  WORKS(goccia_run, engine, SIZED("/again.mjs"), SIZED("import './counted.mjs'; export const text = 'two'"),
+        GOCCIA_SOURCE_AUTOMATIC, NULL);
+  expect(engine, GOCCIA_OK, "import { text } from '/again.mjs'; [text, first(), counted].join()", "two,one,1");
+  WORKS(goccia_file_remove, engine, SIZED("/again.mjs"));
+  WORKS(goccia_file_remove, engine, SIZED("/counted.mjs"));
+  expect_held(engine, 0);
+  of_console.engine = of_value.engine = engine;
+  of_console.status = of_value.status = GOCCIA_TIMEOUT;
+  WORKS(goccia_on_console, engine, log_console, &of_console, write_at_the_end);
+  value = evaluate(engine, "globalThis.tied = {}; tied");
+  WORKS(goccia_attach, engine, value, &engine, &of_value, write_at_the_end);
+  lib.goccia_unref(value);
+  destroy(engine);
+  if (of_value.status != GOCCIA_OK || of_console.status != GOCCIA_ENGINE_ENDED)
+    fail("goccia_file_write in the clean_up of a value and of a callback: %d and %d", of_value.status, of_console.status);
+
+  /* what the files hold is beside the memory limit */
+  config = config_with_files(0, 0);
+  WORKS(goccia_config_set_memory_limit, config, 16 << 20);
+  engine = create_with(config);
+  content = calloc(1, 32 << 20);
+  if (!content) fail("no memory");
+  WORKS(goccia_file_write, engine, SIZED("/large"), content, 32 << 20);
+  free(content);
+  expect(engine, GOCCIA_OK, "import fs from 'fs'; globalThis.size = fs.statSync('/large').size; 1", "1");
+  expect(engine, GOCCIA_OK, "size", "33554432");
+  /* a path has 8192 UTF-16 code units at most, and a refused one leaves no directory */
+  content = malloc(8196);
+  if (!content) fail("no memory");
+  for (length = 0; length < 8196; length++) content[length] = length % 4 ? 'd' : '/';
+  FAILS(GOCCIA_REFUSED, goccia_file_write, engine, (const char *)content, 8193 + 1, (const uint8_t *)"x", 1);
+  expect(engine, GOCCIA_OK, "import fs from 'fs'; String(fs.existsSync('/ddd'))", "false");
+  WORKS(goccia_file_write, engine, (const char *)content, 8192, (const uint8_t *)"x", 1);
+  free(content);
+  destroy(engine);
+
+  config = config_with_files(0, 0);
+  WORKS(goccia_config_set_deterministic, config, 1);
+  engine = create_with(config);
+  write_file(engine, "/a", "x");
+  expect(engine, GOCCIA_OK, "import fs from 'fs'; fs.writeFileSync('/b', ''); globalThis.times = ['/a', '/b', '/'].map((p) => fs.statSync(p).mtimeMs).join(); 1", "1");
+  expect(engine, GOCCIA_OK, "times", "0,0,0");
+  destroy(engine);
+}
+
+static goccia_status hear_once(goccia_engine engine, void *data, const char *event, size_t length, goccia_error **error) {
+  (void)event, (void)length;
+  ++*(int *)data;
+  return lib.goccia_on_audit(engine, NULL, NULL, NULL, error);
+}
+
+/* what a script starts with runScript: an engine of its own inside the script's */
+static void expect_nested(goccia_engine engine, const char *child, const char *field, const char *wanted) {
+  char source[256];
+  write_file(engine, "/child.js", child);
+  sprintf(source, "import { runScript } from 'goccia'; globalThis.got = String(runScript('/child.js').%s).trim(); 1", field);
+  expect(engine, GOCCIA_OK, source, "1");
+  expect(engine, GOCCIA_OK, "got", wanted);
+}
+
+/* asks the engine whose script waits for a nested run for one more */
+static goccia_status run_from_audit(goccia_engine engine, void *data, const char *event, size_t length,
+                                    goccia_error **error) {
+  goccia_value none = {0};
+  (void)event, (void)length, (void)error;
+  *(goccia_status *)data = lib.goccia_call(engine, shared.value, none, NULL, 0, NULL, NULL);
+  return GOCCIA_OK;
+}
+
+/* the limits of runScript and the shell: which of them the program's call returns, and which a script or its caller
+   is told */
+static void limits_of_nested_runs(void) {
+  static const char DEEPER[] =
+      "import { runScript } from 'goccia'; import fs from 'fs'; fs.appendFileSync('/depth', '.');"
+      "if (fs.readFileSync('/depth', 'utf8').length === 32) await fetch('https://elsewhere.example/').catch(() => {});"
+      "let r; try { r = runScript('/child.js') } catch (e) { r = { failureKind: e.name, stderr: '' } }"
+      "if (!r.ok) fs.writeFileSync('/end', r.failureKind + ' ' + r.stderr.trim());";
+  goccia_engine engine;
+  goccia_status status = GOCCIA_OK;
+  uint8_t *depth, *end;
+  size_t length, end_length;
+  /* no room for files of its own ends a nested run alone, and the shell's limits do too */
+  engine = create_with(config_with_files(0, 2));
+  write_file(engine, "/other.js", "1");
+  expect_nested(engine, "import { runScript } from 'goccia'; try { runScript('/other.js', { sandbox: true }) } catch {}",
+                "failureKind", "resource-limit");
+  expect_nested(engine, "import { $ } from 'goccia'; try { await $(`echo ${'x'.repeat(1 << 18)}`) } catch {}", "failureKind",
+                "resource-limit");
+  expect(engine, GOCCIA_SANDBOX_LIMIT, "import { $ } from 'goccia'; try { await $(`echo ${'x'.repeat(1 << 18)}`) } catch {}",
+         "shell command line limit exceeded");
+  destroy(engine);
+  /* the run inside 32 others that asks for one more ends alone. Outside Linux x64 the thread's stack or the address
+     space can end first, which its caller is told too */
+  engine = create_with(config_with_files(0, 0));
+  expect_nested(engine, DEEPER, "ok", "true");
+  WORKS(goccia_file_read, engine, SIZED("/depth"), &depth, &length);
+  WORKS(goccia_file_read, engine, SIZED("/end"), &end, &end_length);
+  if (length == 32) expect_file(engine, "/end", "resource-limit sandbox runScript nesting limit exceeded", 55);
+  else if (length < 8 || length > 32) fail("runScript went %lu deep: %.*s", (unsigned long)length, (int)end_length, (char *)end);
+#if defined(__linux__) && defined(__x86_64__)
+  if (length != 32) fail("runScript went %lu deep, not 32: %.*s", (unsigned long)length, (int)end_length, (char *)end);
+#endif
+  printf("  runScript went %lu deep\n", (unsigned long)length);
+  lib.goccia_free(depth);
+  lib.goccia_free(end);
+  if (length < 32) {
+    destroy(engine);
+    return;
+  }
+  /* a callback in the 32nd that has the outermost script's engine ask is where the program sees it. The call is one
+     engine's inside another's */
+  WORKS(goccia_file_remove, engine, SIZED("/depth"));
+  shared.value = evaluate(engine, "import { runScript } from 'goccia'; (() => { try { runScript('/child.js') } catch {} })");
+  WORKS(goccia_on_audit, engine, run_from_audit, &status, NULL);
+  expect(engine, GOCCIA_SANDBOX_LIMIT, "import { runScript } from 'goccia'; try { runScript('/child.js') } catch {} globalThis.after = 1",
+         "sandbox runScript nesting limit exceeded");
+  if (status != GOCCIA_SANDBOX_LIMIT) fail("the callback's call gave %d", status);
+  expect(engine, GOCCIA_OK, "typeof after", "undefined");
+  lib.goccia_unref(shared.value);
+  destroy(engine);
+}
+
+static void runs_inside_a_script(void) {
+  struct log console = {0}, audit = {0};
+  goccia_config *config;
+  goccia_engine engine;
+  goccia_value value, none = {0};
+  goccia_status status;
+  goccia_error *error;
+  pthread_t thread;
+  uint64_t ticket;
+  int heard = 0;
+  config = config_with_files(0, 0);
+  WORKS(goccia_config_allow, config, GOCCIA_CAPABILITY_NET, SIZED("api.example.com"));
+  WORKS(goccia_config_set_instruction_limit, config, 3000000);
+  engine = create_with(config);
+  define(engine, "add", add, NULL);
+  WORKS(goccia_on_console, engine, log_console, &console, NULL);
+  WORKS(goccia_on_audit, engine, log_audit, &audit, NULL);
+  /* its lines are its caller's, and it has what the config says and none of what the engine was given */
+  expect_nested(engine, "console.log('from the child')", "stdout", "from the child");
+  expect_log(&console, "");
+  expect_nested(engine, "var old = typeof add; old + 1", "result", "undefined1");
+  expect_nested(engine, "import { runScript } from 'goccia'; import fs from 'fs'; fs.writeFileSync('/inner.js', '6 * 7'); globalThis.r = runScript('/inner.js').result; console.log(r)",
+                "stdout", "42");
+  /* a limit ends it alone */
+  expect_nested(engine, "try { for (;;) {} } catch {}", "failureKind", "resource-limit");
+  /* its requests: the function of the program's belongs to its caller. The net capability is its caller's too */
+  audit.text[0] = 0;
+  expect_nested(engine, "fetch('https://elsewhere.example/').catch((e) => console.log(e.name))", "stdout", "PermissionDenied");
+  if (!strstr(audit.text, "elsewhere.example")) fail("the audit of a nested run's fetch is: %s", audit.text);
+  set_function(engine, "globalThis.asked = 0; (() => { asked++; return {} })", lib.goccia_set_fetch);
+  expect_nested(engine, "fetch('https://api.example.com/').catch((e) => console.log(e.name + (e.message.includes('the program answers fetch') ? '!' : e.message)))",
+                "stdout", "TypeError!");
+  expect(engine, GOCCIA_OK, "fetch('https://api.example.com/').then((r) => { asked += r.status }); 1", "1");
+  expect(engine, GOCCIA_OK, "asked", "201");
+  /* the same with files of its own, and from the shell */
+  write_file(engine, "/child.js", "fetch('https://api.example.com/').catch((e) => console.log(e.name))");
+  expect(engine, GOCCIA_OK,
+         "import { runScript } from 'goccia'; const r = runScript('/child.js', { sandbox: true, copy: ['/child.js'] });"
+         "globalThis.got = r.ok + r.stdout.trim(); 1",
+         "1");
+  expect(engine, GOCCIA_OK, "got", "trueTypeError");
+  expect(engine, GOCCIA_OK, "import { $ } from 'goccia'; $`goccia /child.js`.text().then((t) => { globalThis.got = t.trim() }); 1", "1");
+  expect(engine, GOCCIA_OK, "got", "TypeError");
+  expect(engine, GOCCIA_OK, "asked", "201");
+  /* a callback that fails in it ends its caller too, with the callback's status */
+  audit.answer = 1003;
+  write_file(engine, "/child.js", "try { await fetch('https://elsewhere.example/') } catch {}");
+  expect(engine, 1003, "import { runScript } from 'goccia'; try { runScript('/child.js') } catch {} globalThis.after = 1; 1", "");
+  audit.answer = 0;
+  expect(engine, GOCCIA_OK, "typeof after", "undefined");
+  /* one that takes itself away in it is told no more */
+  WORKS(goccia_on_audit, engine, hear_once, &heard, NULL);
+  expect_nested(engine, "const names = []; for (const n of [1, 2]) try { await fetch('https://elsewhere.example/') }"
+                        " catch (e) { names.push(e.name) } console.log(names.join())",
+                "stdout", "PermissionDenied,PermissionDenied");
+  if (heard != 1) fail("an audit callback that took itself away was told %d times", heard);
+  destroy(engine);
+  /* no room for files of its own ends its caller, whichever call that is in */
+  engine = create_with(config_with_files(0, 2));
+  write_file(engine, "/child.js", "1");
+  write_file(engine, "/other.js", "1");
+  value = evaluate(engine, "import { runScript } from 'goccia'; globalThis.isolate = () => { try { runScript('/child.js', { sandbox: true }) } catch {} globalThis.after = 1; }; isolate");
+  expect(engine, GOCCIA_SANDBOX_LIMIT, "isolate()", "sandbox node quota exhausted");
+  FAILS(GOCCIA_SANDBOX_LIMIT, goccia_call, engine, value, none, NULL, 0, NULL);
+  expect(engine, GOCCIA_OK, "typeof after", "undefined");
+  /* and a stop after it is a stop */
+  WORKS(goccia_make_stoppable, engine, &ticket);
+  if (lib.goccia_stop(engine, ticket) != GOCCIA_OK) fail("goccia_stop failed");
+  FAILS_ONCE(GOCCIA_STOPPED, goccia_call, engine, value, none, NULL, 0, NULL);
+  lib.goccia_unref(value);
+  destroy(engine);
+  /* a stop ends both */
+  engine = create_with(config_with_files(0, 0));
+  write_file(engine, "/child.js", "try { for (;;) {} } catch {}");
+  shared.engine = engine;
+  WORKS(goccia_make_stoppable, engine, &shared.ticket);
+  start(&thread, stop_soon, NULL);
+  status = lib.goccia_run(engine, SIZED("/main.js"),
+                          SIZED("import { runScript } from 'goccia'; try { runScript('/child.js') } catch {} for (;;) {}"),
+                          GOCCIA_SOURCE_AUTOMATIC, NULL, &error);
+  THREADS(pthread_join(thread, NULL));
+  if (status != GOCCIA_STOPPED) fail("a stop inside a nested run gave %d", status);
+  lib.goccia_error_free(error);
+  expect_nested(engine, "1 + 1", "result", "2");
+  destroy(engine);
+  /* it has the time that its caller has left */
+  config = config_with_files(0, 0);
+  WORKS(goccia_config_set_time_limit, config, 1000);
+  engine = create_with(config);
+  expect_nested(engine, "for (;;) {}", "failureKind", "timeout");
+  destroy(engine);
+}
 
 static long long now_ms(void) {
   struct timespec t;
   if (clock_gettime(CLOCK_MONOTONIC, &t)) fail("clock_gettime");
   return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
+
+/* the status of a script that starts /child.js without end, and how often that began */
+static unsigned long without_end(goccia_config *config, const char *child, goccia_status wanted) {
+  static const char LOOP[] = "import { runScript } from 'goccia'; for (;;) try { runScript('/child.js') } catch {}";
+  goccia_engine engine = create_with(config);
+  goccia_status status;
+  goccia_error *error;
+  uint8_t *began;
+  size_t times;
+  write_file(engine, "/child.js", child);
+  status = lib.goccia_run(engine, SIZED("/main.js"), SIZED(LOOP), GOCCIA_SOURCE_AUTOMATIC, NULL, &error);
+  if (status != wanted) fail("nested runs without end gave %d, not %d", status, wanted);
+  lib.goccia_error_free(error);
+  WORKS(goccia_file_read, engine, SIZED("/began"), &began, &times);
+  lib.goccia_free(began);
+  /* the engine goes on, with new limits for the next call */
+  expect(engine, GOCCIA_OK, "1 + 1", "2");
+  destroy(engine);
+  return (unsigned long)times;
+}
+
+/* a callback that a nested run brings about makes a value of the script's own engine */
+struct room {
+  size_t bytes;
+  goccia_status status;
+};
+
+static goccia_status make_values(goccia_engine engine, void *data, const char *event, size_t length, goccia_error **error) {
+  struct room *room = data;
+  goccia_value value = {0};
+  char *text = malloc(room->bytes);
+  (void)event, (void)length, (void)error;
+  if (!text) fail("no memory");
+  memset(text, 'x', room->bytes);
+  room->status = lib.goccia_new_string(engine, text, room->bytes, &value, NULL);
+  free(text);
+  lib.goccia_unref(value);
+  return GOCCIA_OK;
+}
+
+/* the config's limits hold for a script and all that it starts together */
+static void limits_of_the_whole(void) {
+  static const char BEGAN[] = "import fs from 'fs'; fs.appendFileSync('/began', '.');";
+  static const char HOLDS[] =
+      "import { runScript } from 'goccia'; import fs from 'fs'; fs.appendFileSync('/began', '.');"
+      "const held = new Array(100000).fill(1); let r; try { r = runScript('/child.js') } catch (e) { r = { failureKind: e.name } }"
+      "if (!r.ok) fs.writeFileSync('/end', r.failureKind); held.length";
+  goccia_config *config;
+  goccia_engine engine;
+  struct room room = {4 << 20, GOCCIA_STOPPED};
+  char child[512];
+  long long before;
+  unsigned long times;
+  uint8_t *content;
+  size_t length;
+  int i;
+  for (i = 0; i < 2; i++) {
+    /* many short runs, and runs that never end */
+    sprintf(child, "%s for (let n = 0; %s; n++);", BEGAN, i ? "true" : "n < 10000");
+    config = config_with_files(0, 0);
+    WORKS(goccia_config_set_time_limit, config, 1000);
+    before = now_ms();
+    times = without_end(config, child, GOCCIA_TIMEOUT);
+    before = now_ms() - before;
+    if (before < 900 || before > 3000) fail("a call with a limit of 1000 ms took %lld ms", before);
+    if (times < 2) fail("%lu nested runs began in 1000 ms", times);
+    config = config_with_files(0, 0);
+    WORKS(goccia_config_set_instruction_limit, config, 2000000);
+    times = without_end(config, child, GOCCIA_INSTRUCTION_LIMIT);
+    /* each short one takes 10000 at least */
+    if (times < 2 || times > 200) fail("%lu nested runs began within 2000000 instructions", times);
+    printf("  %lu runs within 2000000 instructions\n", times);
+  }
+  /* runs inside each other that each hold about 1 MB and wait for the next: the last one finds nothing left. What they
+     held is free again after them */
+  config = config_with_files(0, 0);
+  WORKS(goccia_config_set_memory_limit, config, 16 << 20);
+  engine = create_with(config);
+  for (i = 0; i < 2; i++) {
+    expect_nested(engine, HOLDS, "ok", "true");
+    WORKS(goccia_file_read, engine, SIZED("/began"), &content, &length);
+    lib.goccia_free(content);
+    if (length < 3 || length > 15) fail("%lu runs that each hold 1 MB fit into 16 MB", (unsigned long)length);
+    printf("  %lu runs inside each other within 16 MB\n", (unsigned long)length);
+    expect_file(engine, "/end", "resource-limit", 14);
+    WORKS(goccia_file_remove, engine, SIZED("/began"));
+    WORKS(goccia_file_remove, engine, SIZED("/end"));
+  }
+  /* a callback in a nested run can use, in the script's own engine, what is free then */
+  WORKS(goccia_on_audit, engine, make_values, &room, NULL);
+  expect_nested(engine, "const held = new Array(400000).fill(1); await fetch('https://elsewhere.example/').catch(() => {}); held.length",
+                "ok", "true");
+  if (room.status != GOCCIA_OK) fail("a text of 4 MB beside a nested run gave %d", room.status);
+  room.bytes = 14 << 20;
+  expect_nested(engine, "const held = new Array(400000).fill(1); await fetch('https://elsewhere.example/').catch(() => {}); held.length",
+                "ok", "true");
+  if (room.status != GOCCIA_THROWN) fail("a text of 14 MB beside a nested run within 16 MB gave %d", room.status);
+  destroy(engine);
+}
+
+/* ---- cases: time and other threads ---- */
 
 static void pending_work(void) {
   goccia_engine engine = create();
@@ -2985,8 +3496,18 @@ static void end_pool(void) {
   pool.over = pool.idle = 0;
 }
 
+static void engine_with_files(void) {
+  goccia_engine engine = create_with(config_with_files(0, 0));
+  static uint8_t content[512 << 10];
+  memset(content, 1, sizeof content);
+  WORKS(goccia_file_write, engine, SIZED("/large"), content, sizeof content);
+  expect_nested(engine, "1 + 1", "result", "2");
+  destroy(engine);
+}
+
 static void nothing_stays_behind(void) {
   expect_steady("engines one after another on a thread", engine_on_this_thread, NULL, 4, 16, 4096);
+  expect_steady("engines with files, and a run inside each one's", engine_with_files, NULL, 4, 16, 4096);
   expect_steady("engines on threads that end, 4 at a time", engines_on_new_threads, NULL, 2, 6, 8192);
   /* such a thread keeps the part of its stack that it used and the place of the library's thread variables, 56 and
      84 KiB on Linux x64, which the limit allows for */
@@ -3029,6 +3550,44 @@ static void load_and_leave_work(void) {
   unload();
   close_server(left);
 }
+
+#ifndef _WIN32
+static volatile sig_atomic_t signals_seen;
+
+static void count_signal(int number, siginfo_t *info, void *context) {
+  (void)number, (void)info, (void)context;
+  signals_seen++;
+}
+
+/* a program that has handlers of its own before it loads the library */
+static void handlers_of_the_program(void) {
+  static const int SIGNALS[] = {SIGFPE, SIGSEGV, SIGBUS, SIGILL, SIGPIPE, SIGALRM, SIGUSR1};
+  enum { COUNT = sizeof SIGNALS / sizeof SIGNALS[0] };
+  struct sigaction before[COUNT], own;
+  int i;
+  unload();
+  memset(&own, 0, sizeof own);
+  own.sa_sigaction = count_signal;
+  own.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART;
+  sigemptyset(&own.sa_mask);
+  sigaddset(&own.sa_mask, SIGUSR2);
+  for (i = 0; i < COUNT; i++) if (sigaction(SIGNALS[i], &own, &before[i])) fail("sigaction");
+  expect_signals("setting them", 1);
+  load(library_path);
+  expect_signals("loading the library", 0);
+  use_engine_once(NULL);
+  expect_signals("using the library", 0);
+  for (i = 0; i < COUNT; i++) raise(SIGNALS[i]);
+  if (signals_seen != COUNT) fail("the program's handlers got %d of %d signals", (int)signals_seen, (int)COUNT);
+  unload();
+  expect_signals("unloading the library", 0);
+  for (i = 0; i < COUNT; i++) raise(SIGNALS[i]);
+  if (signals_seen != 2 * COUNT) fail("after unloading, the handlers got %d of %d signals", (int)signals_seen - COUNT, (int)COUNT);
+  for (i = 0; i < COUNT; i++) if (sigaction(SIGNALS[i], &before[i], NULL)) fail("sigaction");
+  expect_signals("taking them back", 1);
+  load(library_path);
+}
+#endif
 
 static void unload_with_work_left(void) {
   unload();
@@ -3168,6 +3727,10 @@ static const struct {
     {"connections of the program's own", connections_of_the_program},
     {"what a script may reach", what_a_script_may_reach},
     {"modules", modules},
+    {"files in memory", files_in_memory},
+    {"what a script runs inside itself", runs_inside_a_script},
+    {"limits of what a script runs inside itself", limits_of_nested_runs},
+    {"limits of a script and all that it starts", limits_of_the_whole},
     {"pending work", pending_work},
     {"waking and stopping", wake_and_stop},
     {"several engines on a thread", several_engines_on_a_thread},
@@ -3200,6 +3763,7 @@ static const struct {
     {"unload without goccia_shutdown", unload_without_shutting_down},
 #ifndef _WIN32
     {"loaded by a relative path", loaded_by_a_relative_path},
+    {"a program's own signal handlers", handlers_of_the_program},
 #endif
 #ifdef _WIN32
     {"ICU beside the library", icu_beside_the_library},
@@ -3216,12 +3780,18 @@ static void write_console(void) {
   engine = create_with(config);
   expect(engine, GOCCIA_OK, "console.log('a line'); console.error('an error'); console.info('and another'); 1", "1");
   destroy(engine);
+  /* the prelude that files in memory need */
+  engine = create_with(config_with_files(0, 0));
+  expect(engine, GOCCIA_OK, "import { $, runScript } from 'goccia'; import { grep } from 'goccia:search'; globalThis.made = [$, runScript, grep].length; 1", "1");
+  expect(engine, GOCCIA_OK, "made", "3");
+  destroy(engine);
 }
 
 /* what the callbacks for a fault have to find */
 static struct settings fault_settings;
 
 static void tell_fault(void *data, const char *message, size_t length) {
+  ending = 1;
   expect_settings("telling of a fault", fault_settings);
   if (length != strlen(message)) fail("the fault's message has %lu bytes", (unsigned long)length);
   if (strstr(message, "check")) nap(4000);
@@ -3354,7 +3924,9 @@ static void run_out_of_memory(void) {
   static const char MESSAGE[] = "EOutOfMemory: injected";
   struct log console = {0}, audit = {0}, late = {0};
   goccia_config *config;
-  goccia_engine engine = create(), other = create();
+  goccia_engine engine = create(), other = create(), nested;
+  goccia_value list = {0};
+  int i;
   WORKS(goccia_on_console, engine, log_console, &console, clean_log);
   WORKS(goccia_on_audit, engine, log_audit, &audit, clean_log);
   expect(engine, GOCCIA_OUT_OF_MEMORY,
@@ -3371,6 +3943,51 @@ static void run_out_of_memory(void) {
   expect(engine, GOCCIA_OK, "fetch('https://example.com/').catch(() => {}); console.log('last'); typeof caught", "undefined");
   if (!strstr(audit.text, "example.com")) fail("the audit of a fetch is: %s", audit.text);
   expect_log(&console, "log:last;");
+  /* a nested run that there is no memory for ends alone, wherever the memory ran out. A shell command ends its script,
+     with a message that tells it from the shell's other limits */
+  nested = create_with(config_with_files(0, 0));
+  write_file(nested, "/child.js", "1");
+  expect(nested, GOCCIA_OK,
+         "import { runScript } from 'goccia'; globalThis.ends = [['nested-engine', false], ['nested-files', false],"
+         " ['nested-engine', true], ['nested-files', true]].map(([site, sandbox]) => {"
+         " __gocciaInjectFault('out-of-memory@' + site);"
+         " const r = runScript('/child.js', sandbox ? { sandbox, copy: ['/child.js'] } : {});"
+         " return r.ok + ' ' + r.failureKind + ' ' + r.stderr.trim() }); globalThis.again = runScript('/child.js').ok; 1", "1");
+  expect(nested, GOCCIA_OK, "String(new Set(ends).size) + again + ends[0]",
+         "1truefalse resource-limit the machine has no memory for a run of runScript or a shell command");
+  expect(nested, GOCCIA_SANDBOX_LIMIT,
+         "import { $ } from 'goccia'; __gocciaInjectFault('out-of-memory@shell'); try { await $`echo 1` }"
+         " catch { globalThis.caught = 1 }", "the machine has no memory for a run of runScript or a shell command");
+  expect(nested, GOCCIA_OK, "typeof caught", "undefined");
+  /* also while what the script gave is copied. The work that waited is dropped with the script */
+  expect(nested, GOCCIA_SANDBOX_LIMIT,
+         "import { $ } from 'goccia'; setTimeout(() => { globalThis.late = 1 }, 0); __gocciaInjectFault('out-of-memory@sandbox-strings');"
+         " try { await $`echo 1`.env({ A: '1' }) } catch { globalThis.caught = 1 }",
+         "the machine has no memory for a run of runScript or a shell command");
+  expect(nested, GOCCIA_SANDBOX_LIMIT,
+         "import { runScript } from 'goccia'; setTimeout(() => { globalThis.late = 1 }, 0); __gocciaInjectFault('out-of-memory@sandbox-strings');"
+         " try { runScript('/child.js', { sandbox: true, copy: ['/child.js'] }) } catch { globalThis.caught = 1 }",
+         "the machine has no memory for a run of runScript or a shell command");
+  expect(nested, GOCCIA_OK, "typeof caught + typeof late", "undefinedundefined");
+  destroy(nested);
+  /* a list that cannot be finished lets go of what it has */
+  nested = create_with(config_with_files(0, 0));
+  for (i = 0; i < 100; i++) {
+    char path[16];
+    sprintf(path, "/%d", i);
+    write_file(nested, path, "");
+  }
+  expect(nested, GOCCIA_OK, "1", "1"); /* the table's first row, which the next result needs too */
+  expect(nested, GOCCIA_OK, "__gocciaInjectFault('out-of-memory@young-handles'); 1", "1");
+  FAILS_ONCE(GOCCIA_OUT_OF_MEMORY, goccia_file_list, nested, &list);
+  expect_held(nested, 0);
+  expect(nested, GOCCIA_OK, "__gocciaInjectFault('out-of-memory@scoped-handles'); 1", "1");
+  FAILS_ONCE(GOCCIA_OUT_OF_MEMORY, goccia_file_list, nested, &list);
+  expect_held(nested, 0);
+  WORKS(goccia_file_list, nested, &list);
+  expect_held(nested, 1);
+  lib.goccia_unref(list);
+  destroy(nested);
   /* a callback that could not be set is not there, and its data stays the program's */
   expect(other, GOCCIA_OK, "__gocciaInjectFault('out-of-memory@new-callback'); 1", "1");
   FAILS_ONCE(GOCCIA_OUT_OF_MEMORY, goccia_on_audit, other, log_audit, &late, clean_log);
@@ -3421,10 +4038,29 @@ static void report_jit(void) {
   destroy(engine);
 }
 
+#ifdef LINKED
+/* the system loaded the library before main, and this program has set no handler */
+static void no_handlers(void) {
+#ifndef _WIN32
+  int i;
+  for (i = 1; i < 32; i++) {
+    struct sigaction now;
+    if (i == SIGKILL || i == SIGSTOP) continue;
+    if (sigaction(i, NULL, &now)) fail("sigaction of signal %d", i);
+    if (now.sa_handler != SIG_DFL && now.sa_handler != SIG_IGN) fail("signal %d has a handler at the start", i);
+  }
+#endif
+}
+#endif
+
 int main(int argc, char **argv) {
   struct settings host = read_settings();
   pthread_t watcher;
   size_t i;
+#ifdef LINKED
+  no_handlers();
+#endif
+  expect_signals("the start", 1);
   setvbuf(stdout, NULL, _IONBF, 0);
   if (argc > 1 && strcmp(argv[1], "--print-script") == 0) {
     puts(ARITHMETIC_SETUP "console.log(" ARITHMETIC_VALUES "); }");

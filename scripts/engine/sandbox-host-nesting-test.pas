@@ -1782,6 +1782,39 @@ begin
   end;
 end;
 
+{$IFNDEF MSWINDOWS}
+{ a limit of the sandbox's is told as one, also when the code of the host environment's module meets it. On Windows the
+  engine puts a drive before the module's path, and no file in memory has one }
+procedure CheckEnvironmentLimit;
+const
+  ENVIRONMENT = 'import { runScript } from "goccia"; ' +
+    'try { runScript("/full", { sandbox: true }); } catch {} export const random = () => 0;';
+var
+  Host: TGocciaSandboxHost;
+  Engine: TGocciaEngine;
+  R: TGocciaRunResult;
+begin
+  { no byte is left for the nested run's copy }
+  Host := TGocciaSandboxHost.Create(Length(ENVIRONMENT) + Length('full'), 0);
+  Engine := TGocciaEngine.Create;
+  try
+    Host.Context.StoreFile('/limit.mjs', TEncoding.UTF8.GetBytes(ENVIRONMENT));
+    Host.Context.StoreFile('/full', TEncoding.UTF8.GetBytes('full'));
+    Host.Attach(Engine);
+    Engine.HostEnvironment := '/limit.mjs';
+    R := Engine.Run('/entry.js', '1;');
+    Check((R.Aborted = gaHostAbort) and R.SandboxLimit and (Pos('quota', string(R.ErrorText)) > 0),
+      Format('a limit in the host environment''s module: %d %s', [Ord(R.Aborted), string(R.ErrorText)]));
+    Engine.HostEnvironment := '';
+    R := Engine.Run('/entry.js', '1;');
+    Check(R.Ok and not R.SandboxLimit, 'a run after it: ' + string(R.ErrorText));
+  finally
+    Engine.Free;
+    Host.Free;
+  end;
+end;
+{$ENDIF}
+
 procedure CheckTemplate;
 var
   Settings: TGocciaHostSettings;
@@ -2159,6 +2192,9 @@ begin
   Named('host exceptions', CheckHostExceptions);
   Named('audit', CheckAudit);
   Named('attached', CheckAttached);
+  {$IFNDEF MSWINDOWS}
+  Named('a limit in the environment', CheckEnvironmentLimit);
+  {$ENDIF}
   Named('files', CheckFiles);
   Named('last value', CheckLastValue);
   if ExitCode <> 0 then Halt(ExitCode);

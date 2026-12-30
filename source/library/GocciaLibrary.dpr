@@ -38,8 +38,14 @@ uses
   Goccia.EngineSwitch,
   {$IFDEF GOCCIA_FAULT_INJECTION}Goccia.FaultInjection,{$ENDIF}
   Goccia.Fetch,
+  Goccia.FetchTransport,
   Goccia.FloatingPoint,
   Goccia.Handles,
+  Goccia.HostEnvironment,
+  Goccia.Sandbox,
+  Goccia.Sandbox.Context,
+  Goccia.Sandbox.Host,
+  Goccia.SandboxVirtualFileSystem,
   Goccia.SourcePipeline,
   Goccia.TextEncoding,
   Goccia.ThreadCleanupRegistry,
@@ -67,6 +73,10 @@ type
     { the console writes to the standard streams }
     Console: Boolean;
     Deterministic: Boolean;
+    { the script has files in memory, at most so many bytes and files and directories (0: no limit) }
+    MemoryFiles: Boolean;
+    MaxFileBytes: Int64;
+    MaxFileEntries: Int32;
     constructor Create;
   end;
 
@@ -95,6 +105,11 @@ type
     Stop: IGocciaAbortHandle;
     Ticket: UInt64;
     ConsoleOn: Boolean;
+    { the files in memory, or nil, and the clock that stamps them when the engine is deterministic }
+    Files: TGocciaSandboxHost;
+    FilesClock: TSandboxFsClock;
+    { a function of the host's answers fetch }
+    AnswersFetch: Boolean;
     { hcFault under the group's lock }
     Callbacks: array[THostCallbackKind] of THostCallback;
     { the group's next engine }
@@ -103,6 +118,15 @@ type
     procedure WriteLine(const AMethod, ALine: UnicodeString);
     procedure Audit(const AEvent: TGocciaCapabilityAuditEvent);
     procedure Rejected(const AReason: TGocciaHandle);
+    { the engine of what a script started with runScript }
+    procedure ConfigureNestedRun(const ARun: TGocciaSandboxRun);
+  end;
+
+  { fetch in a nested run of an engine whose requests the host answers. Its function belongs to that engine, which waits
+    for the nested run, and a request that went over the network instead would pass the host by }
+  TRefusedFetch = class(TInterfacedObject, IGocciaFetchTransport)
+  public
+    procedure Fetch(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder);
   end;
 
   { what NewFunction's data is }
@@ -361,8 +385,10 @@ end;
 
 destructor TGocciaEngineObject.Destroy;
 begin
-  { in this order: the clean-ups that the engine's end runs can still let go of values }
+  { in this order: the clean-ups that the engine's end runs can still let go of values and use the files }
   Engine.Free;
+  Files.Free;
+  FilesClock.Free;
   inherited Destroy;
 end;
 
@@ -420,7 +446,7 @@ begin
   for I := Low(TGocciaErrorTexts) to High(TGocciaErrorTexts) do
     Texts[I] := ATexts[Ord(I)];
   { no error object: the engine says "Error" }
-  if (AStatus >= GOCCIA_TIMEOUT) and (AStatus <= GOCCIA_STOPPED) then
+  if ((AStatus >= GOCCIA_TIMEOUT) and (AStatus <= GOCCIA_STOPPED)) or (AStatus = GOCCIA_SANDBOX_LIMIT) then
     Texts[etName] := '';
   Size := SizeOf(TErrorRecord);
   for I := Low(TGocciaErrorTexts) to High(TGocciaErrorTexts) do
@@ -446,6 +472,21 @@ begin
   end;
 end;
 
+{ the engine makes a stop of whatever else ends a script past its handlers: a limit of the sandbox's, or an error of its
+  own that it met beside the script. For the program a stop is its goccia_stop only }
+function StatusOfAbort(const AStatus: TGocciaLibraryStatus; const ASandboxLimit: Boolean;
+  const AMessage: UnicodeString): TGocciaLibraryStatus;
+begin
+  if AStatus <> GOCCIA_STOPPED then
+    Result := AStatus
+  else if ASandboxLimit then
+    Result := GOCCIA_SANDBOX_LIMIT
+  else if AMessage = SHostRunCancelled then
+    Result := GOCCIA_STOPPED
+  else
+    Result := GOCCIA_REFUSED;
+end;
+
 { the status of an exception, set before anything can fail for want of memory, and its error when the caller wants one }
 procedure Failed(const AException: Exception; const AError: PGocciaLibraryError; var AStatus: TGocciaLibraryStatus);
 var
@@ -468,7 +509,7 @@ begin
   if AException is EGocciaValueError then
   begin
     Script := EGocciaValueError(AException);
-    AStatus := Ord(Script.Status);
+    AStatus := StatusOfAbort(Ord(Script.Status), Script.SandboxLimit, Script.ErrorText);
     if AError <> nil then
       AError^ := NewError(AStatus, [Script.ErrorName, Script.ErrorText, Script.Stack, Script.FileName], Script.Line,
         Script.Column, Script.TakeThrown);
@@ -989,6 +1030,21 @@ begin
   TGocciaConfigObject(AConfig).Deterministic := AEnabled;
 end;
 
+procedure DoConfigSetMemoryFiles(const AConfig: TGocciaLibraryConfig; const AMaxBytes: Int64;
+  const AMaxEntries: Int32);
+var
+  Config: TGocciaConfigObject;
+begin
+  if AMaxBytes < 0 then
+    Invalid('max_bytes', 'is negative');
+  if AMaxEntries < 0 then
+    Invalid('max_entries', 'is negative');
+  Config := TGocciaConfigObject(AConfig);
+  Config.MemoryFiles := True;
+  Config.MaxFileBytes := AMaxBytes;
+  Config.MaxFileEntries := AMaxEntries;
+end;
+
 { ---- the callbacks of an engine ---- }
 
 procedure CleanUpHostCallback(AData: Pointer);
@@ -1117,6 +1173,9 @@ var
   end;
 
 begin
+  { a nested run that began before the callback was taken away goes on telling the engine }
+  if Callbacks[hcAudit] = nil then
+    Exit;
   try
     {$IFDEF GOCCIA_FAULT_INJECTION}
     InjectFaultAt('audit-text');
@@ -1211,6 +1270,18 @@ end;
 procedure DoSetFetch(const AEngine: TGocciaEngineObject; const AHandler: TGocciaLibraryValue);
 begin
   AEngine.Engine.SetFetchFunction(AHandler);
+  AEngine.AnswersFetch := AHandler.IsSet and (AEngine.Values.TypeOf(AHandler) = gvtFunction);
+end;
+
+procedure TRefusedFetch.Fetch(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder);
+begin
+  AResponder.Fail('the program answers fetch for the script that runs this one only');
+end;
+
+procedure TGocciaEngineObject.ConfigureNestedRun(const ARun: TGocciaSandboxRun);
+begin
+  if AnswersFetch then
+    ARun.Engine.FetchTransport := TRefusedFetch.Create;
 end;
 
 procedure DoNetAllows(const AEngine: TGocciaEngineObject; const AUrl, AMethod, AAddress: UnicodeString;
@@ -1234,6 +1305,113 @@ begin
   AEngine.Engine.SetModuleLoader(ALoader);
 end;
 
+{ ---- files in memory ---- }
+
+{ before the engine's host is prepared }
+procedure GiveFiles(const AEngine: TGocciaEngineObject; const AConfig: TGocciaConfigObject);
+begin
+  if AConfig.Deterministic then
+    AEngine.FilesClock := TGocciaSandboxFsHostClock.Create(TGocciaHostEnvironment.DeterministicClock);
+  AEngine.Files := TGocciaSandboxHost.Create(AConfig.MaxFileBytes, AConfig.MaxFileEntries, AEngine.FilesClock);
+  AEngine.Files.OnConfigureEngine := AEngine.ConfigureNestedRun;
+  AEngine.Files.Attach(AEngine.Engine);
+end;
+
+type
+  TFilesCall = procedure(const AFiles: TGocciaSandboxContext) is nested;
+
+{ ACall is the host's use of the files: a path of its own that leaves the root is no decision about a script, so it is
+  not audited }
+procedure UseFiles(const AEngine: TGocciaEngineObject; const ACall: TFilesCall);
+var
+  Files: TGocciaSandboxContext;
+  Clamp: TSandboxRootClampCallback;
+begin
+  if AEngine.Files = nil then
+    raise ELibraryFailure.Create(GOCCIA_REFUSED,
+      'the engine has no files in memory (goccia_config_set_memory_files)');
+  Files := AEngine.Files.Context;
+  Clamp := Files.Fs.RootClampCallback;
+  Files.Fs.RootClampCallback := nil;
+  try
+    try
+      ACall(Files);
+    except
+      on E: ESandboxFsError do
+        raise ELibraryFailure.Create(GOCCIA_REFUSED, UnicodeString(E.Message));
+    end;
+  finally
+    Files.Fs.RootClampCallback := Clamp;
+  end;
+end;
+
+procedure DoFileWrite(const AEngine: TGocciaEngineObject; const APath: UnicodeString; const AContent: TBytes);
+
+  procedure Write(const AFiles: TGocciaSandboxContext);
+  begin
+    AFiles.StoreFile(APath, AContent);
+  end;
+
+begin
+  UseFiles(AEngine, Write);
+end;
+
+procedure DoFileRead(const AEngine: TGocciaEngineObject; const APath: UnicodeString; out AContent: TBytes);
+var
+  Content: TBytes;
+
+  procedure Read(const AFiles: TGocciaSandboxContext);
+  begin
+    Content := AFiles.Fs.ReadAllBytes(APath);
+  end;
+
+begin
+  UseFiles(AEngine, Read);
+  AContent := Content;
+end;
+
+procedure DoFileRemove(const AEngine: TGocciaEngineObject; const APath: UnicodeString);
+
+  procedure Remove(const AFiles: TGocciaSandboxContext);
+  begin
+    AFiles.Fs.DeletePath(APath, True);
+  end;
+
+begin
+  UseFiles(AEngine, Remove);
+end;
+
+procedure DoFileList(const AEngine: TGocciaEngineObject; out AResult: TGocciaLibraryValue);
+var
+  Paths: TStringArray;
+  Items: array of TGocciaHandle;
+  Scope: TGocciaHandleScope;
+  List: TGocciaHandle;
+  I: Integer;
+
+  procedure Take(const AFiles: TGocciaSandboxContext);
+  begin
+    Paths := AFiles.Files;
+  end;
+
+begin
+  UseFiles(AEngine, Take);
+  Scope := AEngine.Values.OpenScope;
+  List := Default(TGocciaHandle);
+  try
+    SetLength(Items, Length(Paths));
+    for I := 0 to High(Paths) do
+      Items[I] := AEngine.Values.NewString(Paths[I]);
+    List := AEngine.Values.NewArray(Items);
+  finally
+    if List.IsSet then
+      AEngine.Values.CloseScope(Scope, List)
+    else
+      AEngine.Values.CloseScope(Scope);
+  end;
+  AResult := List;
+end;
+
 { ---- engines ---- }
 
 procedure DoEngineNew(const AConfig: TGocciaLibraryConfig; out AEngine: TGocciaLibraryEngine);
@@ -1253,6 +1431,8 @@ begin
       Engine.Engine.Capabilities := TGocciaConfigObject(AConfig).Capabilities;
       Engine.Engine.Deterministic := TGocciaConfigObject(AConfig).Deterministic;
       Engine.ConsoleOn := TGocciaConfigObject(AConfig).Console;
+      if TGocciaConfigObject(AConfig).MemoryFiles then
+        GiveFiles(Engine, TGocciaConfigObject(AConfig));
     end;
     Engine.Engine.ResultForm := grfValue;
     Engine.Engine.OnConsole := Engine.WriteLine;
@@ -1345,7 +1525,7 @@ begin
   Failure := ELibraryFailure.Create(GOCCIA_REFUSED, AResult.ErrorMessage);
   Failure.Thrown := AResult.Thrown;
   if AResult.Aborted <> gaNone then
-    Failure.Status := ABORT_STATUS[AResult.Aborted]
+    Failure.Status := StatusOfAbort(ABORT_STATUS[AResult.Aborted], AResult.SandboxLimit, AResult.ErrorText)
   else if AResult.Thrown.IsSet then
     Failure.Status := GOCCIA_THROWN
   else if AResult.ErrorName <> '' then

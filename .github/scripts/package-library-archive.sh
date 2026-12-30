@@ -29,8 +29,7 @@
 
 set -euo pipefail
 
-# x86_64-win64 has none yet (#865)
-targets=(aarch64-darwin x86_64-darwin x86_64-linux aarch64-linux i386-win32)
+targets=(aarch64-darwin x86_64-darwin x86_64-linux aarch64-linux x86_64-win64 i386-win32)
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 archive_name() {
