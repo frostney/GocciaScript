@@ -9,6 +9,7 @@
    <library> --case <n>` runs the one at place n of it, from 0 on, and ends with status 2 when there is none. */
 
 #define _GNU_SOURCE
+#define _WIN32_WINNT 0x0A00 /* a MinGW for an older Windows hides HeapOptimizeResources */
 #include <errno.h>
 #include <pthread.h>
 #include <stdarg.h>
