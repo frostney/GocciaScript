@@ -6,9 +6,11 @@
 
 import { loadModule as load } from "./load-module";
 import { once } from "./once";
-import { createRunner, type WorkerHandle } from "./runner";
+import { createRunner, type Place, type WorkerHandle } from "./runner";
 import {
   browserSupportsWasmExceptions,
+  browserSuspendsWasm,
+  SUSPENDING_BROWSERS,
   WASM_EXNREF_MIN_BROWSERS,
 } from "./wasm-capabilities";
 import type { IcuFile, WorkerMessage } from "./worker-messages";
@@ -31,7 +33,7 @@ export function createBrowserRunner(page: {
     const worker = page.createWorker();
     const handle: WorkerHandle = {
       post: (message) => worker.postMessage(message),
-      answer: () => {},
+      answer: (answer) => worker.postMessage(answer),
       hold: () => {},
       terminate: () => worker.terminate(),
       onMessage: () => {},
@@ -46,6 +48,10 @@ export function createBrowserRunner(page: {
     return handle;
   };
 
+  /** A page has no asynchronous context, so this is known until a function
+   *  first waits. */
+  let around: Place | undefined;
+
   return createRunner({
     maxWorkers: Math.max(2, globalThis.navigator?.hardwareConcurrency ?? 2),
     startWorker,
@@ -57,7 +63,25 @@ export function createBrowserRunner(page: {
       globalThis.crossOriginIsolated
         ? new Int32Array(new SharedArrayBuffer(8))
         : null,
-    // the worker answers its own questions
+    // the worker loads ICU's data and performs the script's requests itself
     answer: async () => null,
+    inContext:
+      (place, call) =>
+      (...args) => {
+        const before = around;
+        around = place;
+        try {
+          call(...args);
+        } finally {
+          around = before;
+        }
+      },
+    placeAround: () => around,
+    checkFunctions() {
+      if (!browserSuspendsWasm())
+        throw new Error(
+          `gocciascript needs ${SUSPENDING_BROWSERS} for the options functions and modules`,
+        );
+    },
   });
 }

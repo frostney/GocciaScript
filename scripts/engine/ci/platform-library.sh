@@ -15,8 +15,10 @@ export ENGINE_TARGET=$1
 step "Use the shared library from C" <<'STEP'
 if [[ $ENGINE_TARGET == i386-win32 ]]; then
   CC=gcc scripts/library/library-test.sh build/engine/goccia.exe
+  CC=gcc scripts/library/library-test.sh --faults
 else
   bash scripts/library/library-test.sh
+  bash scripts/library/library-test.sh --faults
 fi
 STEP
 

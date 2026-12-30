@@ -127,6 +127,47 @@ test("the limits and the network are the host's", async () => {
   assert.throws(() => goccia({ allowNet: ["https://x"] }), /allowNet/);
 });
 
+test("a script calls the program's functions", async () => {
+  const said = [];
+  const bash = shell({
+    timeoutMs: 1000,
+    functions: {
+      say: (text) => void said.push(text),
+      // a shell keeps commands from timers, and these are the program's
+      later: async (n) => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        const { stdout } = await bash.exec("cat /work/n");
+        return Number(stdout) + n;
+      },
+    },
+    modules: { "app:files": { list: () => ["a"] } },
+  });
+  assert.deepEqual(
+    await ran(
+      bash,
+      `echo 40 > n; goccia -e 'import { list } from "app:files"; say("good morning"); console.log(await later(2), list())'`,
+    ),
+    ok("42 [ 'a' ]\n"),
+  );
+  assert.deepEqual(said, ["good morning"]);
+  assert.throws(() => goccia({ functions: { "a b"() {} } }), /"a b" is not/);
+  const taken = await ran(
+    shell({ functions: { console() {} } }),
+    "goccia -e '1'",
+  );
+  assert.equal(taken.exitCode, 1);
+  assert.match(taken.stderr, /has a global "console"/);
+});
+
+test("a command's script is not read for its last value", async () => {
+  const getter =
+    "({ get a() { console.log('read'); throw new Error('no'); } })";
+  assert.deepEqual(
+    await ran(shell(), `goccia -e "console.log('done'); ${getter}"`),
+    ok("done\n"),
+  );
+});
+
 test("two commands run at once", async () => {
   const bash = shell();
   const both = await Promise.all(

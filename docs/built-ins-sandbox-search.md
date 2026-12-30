@@ -86,7 +86,7 @@ A line with a match gives one result, at its first match: `path` (absolute), `li
 
 `truncated` is `true` when the search stopped at `maxResults` with another match left, or at `maxBytes` with another file left to read; it never returns fewer results silently. A binary or non-UTF-8 file counts towards `maxBytes`.
 
-The RegExp step limit, the run's timeout and its instruction limit bound the work (literal text is found in time linear in each line); a pattern that exceeds the step limit throws as it would in `RegExp.prototype.exec`. The decoded text of a file is charged to the run's memory limit while it is searched.
+The RegExp step limit, the run's timeout and its instruction limit bound the work (literal text is found in time linear in each line); a pattern that exceeds the step limit throws as it would in `RegExp.prototype.exec`. The compiled pattern and the decoded text of a file are charged to the run's memory limit while they are held; a pattern that does not fit is a `RangeError`.
 
 ## Fuzzy names: `fuzzyFind`
 

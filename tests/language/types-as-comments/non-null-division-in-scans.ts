@@ -660,3 +660,73 @@ describe("logical not followed by a regular expression in TypeScript scans (guar
     expect(f()).toBe(2);
   });
 });
+
+describe("division after a non-null assertion on an operand that ends with a brace, inside an arrow function's parameter default", () => {
+  test("after the body of a class expression", () => {
+    const f = (a: any = class { static valueOf() { return 8; } }! / 2) => a;
+
+    expect(f()).toBe(4);
+  });
+
+  test("after an object literal following >, >>, >>> and void", () => {
+    const f = (a: any = 1 > { valueOf() { return 8; } }! / 2) => a;
+    const g = (a: any = 1 >> { valueOf() { return 8; } }! / 2) => a;
+    const h = (a: any = 1 >>> { valueOf() { return 8; } }! / 2) => a;
+    const k = (a: any = void { valueOf() { return 8; } }! / 2) => a;
+
+    expect(f()).toBe(false);
+    expect(g()).toBe(0);
+    expect(h()).toBe(0);
+    expect(k()).toBe(NaN);
+  });
+
+  test("after an object literal following the await operator", async () => {
+    const f = (a = (async () => await { valueOf() { return 8; } }! / 2)()) => a;
+
+    expect(await f()).toBe(4);
+  });
+
+  test("after an object literal following the yield operator", () => {
+    const f = (a = { *g() { yield { valueOf() { return 8; } }! / 2; } }) => a;
+
+    expect(f().g().next().value).toBe(4);
+  });
+
+  test("after an object literal following the of of a for-of head", () => {
+    const f = (a = () => {
+      for (const x of { valueOf() { return 8; } }! / 2 > 0 ? [7] : [1]) return x;
+      return 0;
+    }) => a;
+
+    expect(f()()).toBe(7);
+  });
+});
+
+describe("a regular expression after a logical not that follows a declaration's body, inside an arrow function's parameter default", () => {
+  test("after an interface's body", () => {
+    const f = (a = () => {
+      interface I { a: number }
+      return !/[)]/.test(")");
+    }) => a;
+    const g = (a = () => {
+      let n = 0;
+      interface J { a: number } !/[}]/.test("}") || n++;
+      return n;
+    }) => a;
+
+    expect(f()()).toBe(false);
+    expect(g()()).toBe(1);
+  });
+
+  test("after a type alias and after a method whose return type ends with >", () => {
+    const f = (a = () => {
+      let n = 0;
+      type T = { a: number }; !/[)]/.test(")") || n++;
+      class K { m(): Array<number> { return []; } } !/[}]/.test("}") || n++;
+      class L { m(): void {} } /[}]/.test("}") && n++;
+      return n;
+    }) => a;
+
+    expect(f()()).toBe(3);
+  });
+});

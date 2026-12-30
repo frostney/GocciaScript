@@ -98,6 +98,10 @@ _Avoid_: Package manifest, lock (unqualified).
 The engine-owned module that supplies JavaScript-observable time, time zone, and randomness. Hosts may inject its clock and RNG adapters; infrastructure timing is not part of the host environment.
 _Avoid_: Runtime surface, global clock, `Goccia.TimingUtils` when referring to script-visible values.
 
+**Virtual timers**:
+`setTimeout` and `setInterval` over the engine's virtual clock, which jumps to the next due timer instead of waiting. `GocciaRunner --virtual-timers` gives them to a script and moves the clocks it reads by what they waited. See [Virtual timers](docs/virtual-timers.md).
+_Avoid_: Fake timers (the test runner's mock, whose clock a suite moves), real timers.
+
 **Value handle**:
 A host's counted hold on one value of one engine (`TGocciaHandle`, `Goccia.Handles`). The value lives until its last hold is released, and every build checks the handle's engine, thread and lifetime at each use. See [Embedding](docs/embedding.md#values).
 _Avoid_: Reference (unqualified), root, raw value (a `TValue`, which nothing keeps alive).
@@ -201,6 +205,10 @@ _Avoid_: HTTP client, network mock, proxy.
 **Fetch device**:
 The file `/.goccia/fetch` a WebAssembly build's host offers, through which the applications' fetch transport hands each request to that host. See [WebAssembly](docs/webassembly.md#fetch-through-the-host).
 
+**Host device**:
+The file `/.goccia/host` a WebAssembly build's host offers, through which a sandbox run gets functions of that host's program and gives back its completion value. See [WebAssembly](docs/webassembly.md#functions-of-the-host).
+_Avoid_: Callback bridge, native binding.
+
 **Shim**:
 A GocciaScript-provided legacy ECMAScript surface layered over a newer native capability so conformance can include old names without making them the recommended path for new code.
 _Avoid_: Polyfill, compatibility flag.
@@ -208,7 +216,7 @@ _Avoid_: Polyfill, compatibility flag.
 ### Execution
 
 **Deterministic execution**:
-An engine profile in which JavaScript-observable time is frozen at the Unix epoch (and so are sandbox file timestamps in `GocciaRunner`'s sandbox mode, or when an embedder passes the profile's clock to its sandbox), the time zone is UTC, and randomness comes from a fixed portable seed. Infrastructure clocks remain live, and child realms receive distinct reproducible random streams. `GocciaRunner`'s `--profile-deterministic` runs the program under this profile and also zeroes the profile's timing fields; `GocciaBenchmarkRunner`'s flag of the same name does neither.
+An engine profile in which JavaScript-observable time is frozen at the Unix epoch (and so are sandbox file timestamps in `GocciaRunner`'s sandbox mode, or when an embedder passes the profile's clock to its sandbox), the time zone is UTC, the default locale is `en-US`, and randomness comes from a fixed portable seed. Infrastructure clocks remain live, and child realms receive distinct reproducible random streams. `GocciaRunner`'s `--profile-deterministic` runs the program under this profile and also zeroes the profile's timing fields; `GocciaBenchmarkRunner`'s flag of the same name does neither.
 _Avoid_: Deterministic profiling, frozen timeout clock, seeded sandbox filesystem.
 
 **Heap snapshot**:

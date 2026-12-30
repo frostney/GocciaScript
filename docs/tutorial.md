@@ -324,7 +324,7 @@ You now have a working understanding of GocciaScript. Here's where to go from he
 
 - **[Language](language.md)** — Implemented ECMAScript, recommended defaults, compatibility paths, and rationale
 - **[Built-in Objects](built-ins.md)** — Complete API reference for all built-in objects (Array, String, Map, Set, Promise, Temporal, etc.)
-- **[`examples/`](../examples/)** — More example programs: classes, promises, and unsupported feature demos
+- **[`examples/`](../examples/)** — Programs to copy and change, such as a web server and a static site generator, and small scripts
 - **[Architecture](architecture.md)** — Pipelines and main layers
 - **[Bytecode VM](bytecode-vm.md)** — How the compiler and VM run your code
 - **[Core patterns](core-patterns.md)** — Recurring implementation patterns

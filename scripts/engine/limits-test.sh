@@ -217,9 +217,9 @@ early_stop() {
   # not one of the timed runs: under GOCCIA_PHASES the lexer reads the clock at each token
   got=$(GOCCIA_PHASES=1 timeout 120 "$ENGINE" "$file" 2> "$D/phases"); rc=$?
   load=$(sed -n 's/^phases ms: load \([0-9][0-9]*\) .*/\1/p' "$D/phases")
-  case "$got ${load:-none}" in
-    ran*[0-9]) ;;
-    *) echo "FAIL $name-unlimited: exit $rc, output: $got $(tail -5 "$D/phases") (want ran ... and a load time)"; fails=$((fails + 1)); return ;;
+  case "$rc $got ${load:-none}" in
+    "0 ran"*[0-9]) ;;
+    *) echo "FAIL $name-unlimited: exit $rc, output: $got $(tail -5 "$D/phases") (want exit 0, ran ... and a load time)"; fails=$((fails + 1)); return ;;
   esac
   for attempt in 1 2 3; do
     whole=$(( $(median3 "$(run_ms "$file")" "$(run_ms "$file")" "$(run_ms "$file")") - START_MS - load ))
@@ -259,11 +259,12 @@ long_line 'const n = 0' 7 16000000 ';' > "$D/legacy-octal.js"; early_stop legacy
 # a regular expression literal, compiled once to check it, and an array literal of holes
 long_line 'const r = /' a 8000000 '/;' > "$D/regexp.js"; early_stop regexp "$D/regexp.js"
 long_line 'const a = [' , 4000000 '];' > "$D/holes.js"; early_stop holes "$D/holes.js"
-# one class of many methods, of many private methods, and of many static blocks
+# one class of many methods, classes of many private methods (a private method takes two of a function's 65,535
+# locals: four classes of 32,000), and one class of many static blocks
 awk 'BEGIN { printf "class C {"; for (i = 0; i < 262144; i++) printf " a%d() {}", i; print " }\nconsole.log(\"ran\");" }' \
   > "$D/class-members.js"
 early_stop class-members "$D/class-members.js" 7 10
-awk 'BEGIN { printf "class C {"; for (i = 0; i < 4096; i++) printf " #a%d() {}", i; print " }\nnew C();\nconsole.log(\"ran\");" }' \
+awk 'BEGIN { for (c = 0; c < 4; c++) { printf "class C%d {", c; for (i = 0; i < 32000; i++) printf " #a%d() {}", i; printf " }\nnew C%d();\n", c }; print "console.log(\"ran\");" }' \
   > "$D/private-methods.js"
 early_stop private-methods "$D/private-methods.js" 7 10
 awk 'BEGIN { printf "class C {"; for (i = 0; i < 524288; i++) printf " static {}"; print " }\nconsole.log(\"ran\");" }' \

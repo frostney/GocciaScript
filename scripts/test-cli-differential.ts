@@ -61,7 +61,7 @@ import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { describeRunsSince, runMark, runsReported, spawnSync } from "./test-cli/spawn";
 
 const DIFFERENTIAL_DIR = join(import.meta.dir, "differential");
-const GOCCIA_BIN = process.env.GOCCIA_BIN ?? TESTRUNNER;
+const GOCCIA_BIN = process.env.GOCCIA_BIN || TESTRUNNER;
 const TIMEOUT_MS = Number.parseInt(process.env.DIFFRUN_TIMEOUT ?? "60", 10) * 1000;
 const GFLAGS = ["--source-type=module", "--compat-function", "--no-progress"];
 const NODE_BIN = process.env.DIFFRUN_NODE ?? "node";

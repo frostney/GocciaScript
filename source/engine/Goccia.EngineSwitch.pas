@@ -1,15 +1,15 @@
 { The engines of one thread, and which of them is current (ADR 0387).
 
-  An engine's state is its thread's threadvars (Goccia.ThreadState), and compiled code reads them at fixed offsets
-  from the thread's base, so one engine at a time can have them: the current one. The others' are saved in a block of
-  memory each. A use of an engine makes it current and, when it took the thread from an engine that is in use further
-  up the stack, gives the thread back as it ends. An engine displaced between two uses is left saved, so a host that
-  stays with one engine for a while pays for one change. The only engine of a thread is always current: it has no
-  block, and nothing is ever copied for it.
+  An engine's state is its thread's threadvars (Goccia.ThreadState), and compiled code reads them where the thread has
+  them, so one engine at a time can have them: the current one. The others' are saved in a block of memory each. A use
+  of an engine makes it current and, when it took the thread from an engine that is in use further up the stack, gives
+  the thread back as it ends. An engine displaced between two uses is left saved, so a host that stays with one engine
+  for a while pays for one change. The only engine of a thread is always current: it has no block, and nothing is ever
+  copied for it.
 
-  What does not move: the thread-owned threadvars, and the engine's own memory, whose addresses stay what they are.
-  What another thread writes into an engine's threadvars (its deadline, its abort handle) is told where they went
-  (Goccia.VM StopsLeaveThread). Every use of an engine is on the thread that made it. }
+  What does not move: the thread-owned and thread-scratch threadvars, and the engine's own memory, whose addresses
+  stay what they are. What another thread writes into an engine's threadvars (its deadline, its abort handle) is told
+  where they went (Goccia.VM StopsLeaveThread). Every use of an engine is on the thread that made it. }
 
 unit Goccia.EngineSwitch;
 
@@ -124,7 +124,7 @@ const
   Free Pascal's can lie, which nobody registers }
 procedure MakeRanges;
 var
-  Owned: TArray<TThreadStateVar>;
+  Stays: TArray<TThreadStateVar>;
   List: TArray<TThreadStateVar>;
   Found: TArray<TRange>;
   V: TThreadStateVar;
@@ -150,7 +150,7 @@ var
     From := ABefore.Offset + ABefore.Size;
     if AVar.Offset = From then Exit(True);
     if (AVar.Offset - From >= SAVED_ALIGN) or (UnitOf(ABefore) <> UnitOf(AVar)) then Exit(False);
-    for W in Owned do
+    for W in Stays do
       if (W.Offset < AVar.Offset) and (W.Offset + W.Size > From) then Exit(False);
     Result := True;
   end;
@@ -158,7 +158,7 @@ begin
   EnterCriticalSection(RangesLock);
   try
     if Ranges <> nil then Exit;
-    Owned := ThreadOwnedVars;
+    Stays := Concat(ThreadOwnedVars, ThreadScratchVars);
     Base := ThreadStateBase;
     List := ThreadContextVars;
     N := Length(List);
@@ -284,6 +284,7 @@ end;
 procedure TEngineState.Save;
 var I: Integer; Base: PByte;
 begin
+  HeapLeaves(Self);
   Base := ThreadStateBase;
   for I := 0 to High(Ranges) do Move((Base + Ranges[I].Offset)^, (FSaved + Ranges[I].At)^, Ranges[I].Size);
   StopsLeaveThread(PLongInt(FSaved + InterruptAt), PLongInt(FSaved + FrameLimitAt));
@@ -298,6 +299,24 @@ begin
   MarkThreadHadEngine;
   CurrentState := Self;
   StopsTakeThread(PLongInt(FSaved + InterruptAt));
+  HeapReturns;
+end;
+
+{ Goccia.Core's HeapCollectWaiting: the current engine is in the middle of an allocation, and goes on as if nothing had
+  happened. No code of a host's or a script's runs in a collection }
+procedure CollectWaiting(AEngine: TObject);
+var Current, Waiting: TEngineState;
+begin
+  Current := CurrentState;
+  Waiting := TEngineState(AEngine);
+  Current.Save;
+  try
+    Waiting.Load;
+    HeapCollect;
+    Waiting.Save;
+  finally
+    Current.Load;
+  end;
 end;
 
 function TEngineState.InUse: Boolean;
@@ -422,6 +441,7 @@ end;
 
 initialization
   InitCriticalSection(RangesLock);
+  HeapCollectWaiting := @CollectWaiting;
   {$I Goccia.EngineSwitch.ThreadState.inc}
 
 finalization

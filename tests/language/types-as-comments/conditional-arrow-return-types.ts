@@ -394,6 +394,56 @@ describe("return-typed arrow bodies the scan reads to their end", () => {
   });
 });
 
+describe("a type operator at the end of a line in a nested return-typed arrow", () => {
+  // The scan that finds where the outer arrow's body ends reads on across the
+  // line break after the operator, as the parse does in the inner return type.
+  type T = { a: number };
+  const o = { a: 1 };
+  const c = 1, a = 2;
+
+  test("keyof", () => {
+    const v = c ? (p): unknown => c ? (q): keyof
+      T => a : 1 : 2;
+
+    expect(((v as () => () => number)())()).toBe(2);
+  });
+
+  test("keyof typeof", () => {
+    const v = c ? (p): unknown => c ? (q): keyof typeof
+      o => a : 1 : 2;
+
+    expect(((v as () => () => number)())()).toBe(2);
+  });
+
+  test("unique", () => {
+    const v = c ? (p): unknown => c ? (q): unique
+      symbol => a : 1 : 2;
+
+    expect(((v as () => () => number)())()).toBe(2);
+  });
+
+  test("readonly", () => {
+    const v = c ? (p): unknown => c ? (q): readonly
+      number[] => [a] : 1 : 2;
+
+    expect(((v as () => () => number[])())()).toEqual([2]);
+  });
+
+  test("infer", () => {
+    const v = c ? (p): unknown => c ? (q): T extends Array<infer
+      U> ? U : never => a : 1 : 2;
+
+    expect(((v as () => () => number)())()).toBe(2);
+  });
+
+  test("is", () => {
+    const v = c ? (p): unknown => c ? (q): q is
+      string => a : 1 : 2;
+
+    expect(((v as () => () => number)())()).toBe(2);
+  });
+});
+
 // In a consequent the probe at `(a)` reads what follows its ':' as a return
 // type, and a later probe goes on where an earlier read ended (ADR 0390). The
 // chain, the long return types and the block are long enough for a later read
@@ -466,5 +516,36 @@ describe("return types read once across a chain or a block (#2884, #3074)", () =
     expect(r).toBe(48);
     { r = c ? (a) : d > e; }
     expect(r).toBe(false);
+  });
+});
+
+// The probe reads a type after the first `:`. Here that "type" is the
+// alternate's own conditional, whose arrow function has a parameter default
+// (#3786).
+describe("a conditional in another's alternate whose arrow function has a parameter default", () => {
+  const c: any = 1;
+
+  test("with a return type", () => {
+    const f: any = !c ? (c) : c ? (x = 2): number => x : 1;
+    const g: any = !c ? (c) : c ? ({ x = 2 }): number => x : 1;
+    const h: any = !c ? (c) : c as any ? (x = 2): number => x : 1;
+    const k: any = !c ? (c) : ((v: any) => v)(c) ? (x = 2): number => x : 1;
+
+    expect(f()).toBe(2);
+    expect(g({})).toBe(2);
+    expect(h()).toBe(2);
+    expect(k()).toBe(2);
+  });
+
+  test("of an async arrow function", async () => {
+    const f: any = !c ? (c) : c ? async (x = 2): Promise<number> => x : 1;
+
+    expect(await f()).toBe(2);
+  });
+
+  test("in a function type the arrow function returns (guard)", () => {
+    const f: any = c ? (x: any): (y = 2) => any => x : 1;
+
+    expect(f(Math.abs)).toBe(Math.abs);
   });
 });

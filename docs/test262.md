@@ -5,6 +5,15 @@ contract the runner guarantees, and the boundary between
 conformance failures, wrapper-infrastructure failures, and runner-level
 errors.
 
+## Executive Summary
+
+- **A native runner of its own** — `GocciaTest262Runner` runs every test in an engine without `expect`, `describe`, mocks or the rest of the test API, and only its engines get the test262 host hooks (`Goccia.Test262`); `GocciaTestRunner` and `GocciaScriptLoaderBare` are not used for it
+- **The stock harness** — harness files come from the pinned checkout's `harness/` directory; only the host object `$262.js` (`source/engine/prelude/test262host.js`) is bundled, and the engine's outcome decides the result, with the stock async markers as the only verdict a script reports
+- **One run per mode** — an unflagged test runs twice, non-strict and strict, and each result records its `mode` ([Strict mode](#strict-mode))
+- **The same on every machine** — every test gets the same engine options and UTC as its time zone, and the runner applies the suite corrections itself ([What a run pins](#what-a-run-pins))
+- **Failures of the wrapper are counted apart** — they are kept separate from conformance failures, and CI allows none ([Failure classification](#failure-classification))
+- **Shards, then one report** — CI merges the shards into one `test262-results.json`, on every main run and on each pull request that changes [a file test262 reads](build-system.md#which-jobs-a-pull-request-runs); main also publishes it for the website's dashboard, and keeps full-corpus [profile reports](#profile-report-contract) for performance work
+
 ## What test262 is, and why we run it
 
 [test262](https://github.com/tc39/test262) is the TC39-maintained
@@ -20,44 +29,6 @@ For the original LoaderBare-plus-stock-harness decision, see
 [ADR 0042](adr/0042-test262-loaderbare-harness.md). The native-runner
 replacement is recorded in
 [ADR 0120](adr/0120-native-test262-runner.md).
-
-## Executive summary
-
-- Test262 runs via the dedicated native `GocciaTest262Runner`, never via
-  `GocciaTestRunner` or `GocciaScriptLoaderBare`. Tests execute inside a
-  neutral engine without `expect`, `describe`, `test`, lifecycle hooks,
-  mocks, or `runTests`.
-- Stock tc39/test262 harness files are loaded from the pinned test262
-  checkout's `harness/` directory. The runner bundles one file, `$262.js`,
-  the host-provided hook object: the engine's version is
-  `source/engine/prelude/test262host.js`, compiled into the binary.
-- `Goccia.Test262` installs the host hooks only in engines owned by the
-  Test262 runner.
-- Every test runs on the same engine options; test feature metadata does
-  not change them. Every run takes UTC as its local time zone, and the runner
-  applies the suite corrections itself, so a run of the pinned checkout grades
-  as CI's does whatever the machine's zone ([What a run pins](#what-a-run-pins)).
-- Each test file runs once per mode test262 requires: an unflagged Script
-  test runs twice, non-strict and strict, and each result records its
-  `mode`. Each harness file runs as a non-strict global Script of its own
-  before the test, and a strict run adds `"use strict";` to the test's own
-  source only. The runner catches engine outcomes directly; the stock async markers
-  are the only JavaScript-to-host verdict protocol.
-- Wrapper-infrastructure failures are classified separately from
-  conformance failures and gated to zero in CI.
-- CI assigns every normalized test ID to a deterministic shard, runs the
-  configured shard matrix concurrently, then validates and merges it into the
-  same canonical report and profile artifacts used by unsharded consumers.
-- CI uploads `test262-results.json` on every main run and on every PR run that
-  runs test262 (one that changes a file it reads, the engine's sources among
-  them: [which jobs a pull request runs](build-system.md#which-jobs-a-pull-request-runs)). Main runs also
-  publish the report to Vercel Blob when `BLOB_READ_WRITE_TOKEN` is configured,
-  and the website compatibility dashboard reads those durable reports at
-  request time with CDN caching.
-- Main CI also publishes full-corpus test262 profile reports for performance
-  review. These profiles are retained separately from compatibility JSON and are
-  reviewed from the aggregate first, with detailed profiles reserved for
-  investigation.
 
 ## Website dashboard
 

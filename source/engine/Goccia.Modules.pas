@@ -137,9 +137,11 @@ procedure DiscardWaitingImportsFrom(Mark: Int64);
 { the waiting imports as a list to put back once their jobs are dropped unrun: the caller roots it }
 function WaitingImportList: TValue;
 procedure PutBackWaitingImports(List: TValue);
-{ this thread's host module hook (nil: none) }
+{ this thread's host module hook (nil: none). StandInHook answers whether the module at a key takes the place of a file,
+  as a vi.mock does: an import of it loads it as one without a type does, whatever type the import names }
 procedure SetHostModuleHook(Hook: THostModuleHook; KeyHook: THostModuleKeyHook = nil;
-  NoSourceHook: THostModuleKeyHook = nil; SupportsFileFormats: Boolean = False);
+  NoSourceHook: THostModuleKeyHook = nil; SupportsFileFormats: Boolean = False;
+  StandInHook: THostModuleKeyHook = nil);
 { 16.2.1.10 HostGetImportMetaProperties / HostFinalizeImportMeta: the host fills a module's import.meta (made
   with a null prototype) once, given the module's address (a host file's canonical path, the base its relative
   imports resolve from) and its record's id (LoadRulesOf); nil leaves it empty }
@@ -283,6 +285,9 @@ procedure SetArtifactCheck(Check: TArtifactCheck);
 { the module record a bytecode file at GbcPath loads as: its directory and name with the extension of the source
   it was compiled from (a .js file for none), so an import of the source and one of the file share it }
 function ArtifactModulePath(const GbcPath, SourcePath: UnicodeString): UnicodeString;
+{ the same for the file as it is, which is read for the source it names; GbcPath itself when it is no bytecode file, or
+  when a run was given source under that name, which is what an import of it gets }
+function BytecodeFileModulePath(const GbcPath: UnicodeString): UnicodeString;
 { whether the request being resolved now is only a source phase import's (import source x): its module's source
   text is what it needs, so a resolver takes no bytecode companion for it }
 function ResolvingSourcePhase: Boolean;
@@ -505,7 +510,7 @@ end;
 
 threadvar
   HostModules: THostModuleHook;
-  HostModuleKey, HostModuleWithoutSource: THostModuleKeyHook;
+  HostModuleKey, HostModuleWithoutSource, HostModuleStandsIn: THostModuleKeyHook;
   HostFileFormats: Boolean;
   HostResolve: THostResolveHook;
   { pre-engine: the file source (SetFileReadHook: a sandbox, an embedder), which a host may set before its engine exists }
@@ -561,14 +566,10 @@ end;
 
 { when the file at Path was last modified, through this thread's file clock }
 function FileModified(const Path: UnicodeString; out Modified: TDateTime): Boolean;
-var Age: LongInt;
 begin
   Modified := 0;
   if Assigned(FileTime) then Exit(CallFileTime(Path, Modified));
-  if HostPathIsMalformed(Path) then Exit(False);
-  Age := FileAge(string(Path));
-  Result := Age <> -1;
-  if Result then Modified := FileDateToDateTime(Age);
+  Result := TryHostFileModifiedTime(Path, Modified);
 end;
 
 { FNV-1a over a module's source: which version of it a record was compiled from. AnyLineEnds is the same for a text that
@@ -881,11 +882,12 @@ begin
 end;
 
 procedure SetHostModuleHook(Hook: THostModuleHook; KeyHook, NoSourceHook: THostModuleKeyHook;
-  SupportsFileFormats: Boolean);
+  SupportsFileFormats: Boolean; StandInHook: THostModuleKeyHook);
 begin
   HostModules := Hook;
   HostModuleKey := KeyHook;
   HostModuleWithoutSource := NoSourceHook;
+  HostModuleStandsIn := StandInHook;
   HostFileFormats := SupportsFileFormats;
 end;
 
@@ -925,7 +927,8 @@ begin
 end;
 
 threadvar
-  { ResolvingTypedImport: ResolveRequest sets it while it resolves a request with an import type }
+  { ResolvingTypedImport: the request being resolved has an import type (ResolveRequest). The host may resolve another
+    one meanwhile, which has its own answer }
   TypedImportRequest: Boolean;
 
 { a resolution failure travels as its key: #0 and the message (LoadModule throws it) }
@@ -1134,9 +1137,15 @@ begin
   if (Src <> '') and (Src[1] = #$FEFF) then Delete(Src, 1, 1);
 end;
 
+{ whether AType is an import type the engine loads (LoadTypedModule) }
+function IsModuleType(const AType: UnicodeString): Boolean;
+begin
+  Result := (AType = 'json') or (AType = 'text') or (AType = 'bytes');
+end;
+
 { a request key (ModuleRequestKey) resolved against its referrer: its specifier as written, with its import type }
 function ResolveRequest(const Req, Referrer: UnicodeString): TModuleAddress;
-var Spec, AType: UnicodeString;
+var Spec, AType: UnicodeString; Outer: Boolean; StandsIn: THostModuleKeyHook;
 begin
   { a key ModuleRequestParts cannot read, which neither a compile nor a verified bytecode file gives, is taken as a
     specifier with no type }
@@ -1151,12 +1160,18 @@ begin
     Result.Path := Spec;
     Exit;
   end;
-  if AType = '' then Exit(ResolvePath(Spec, Referrer));
-  TypedImportRequest := True;
+  Outer := TypedImportRequest;
+  TypedImportRequest := AType <> '';
   try
     Result := ResolvePath(Spec, Referrer);
   finally
-    TypedImportRequest := False;
+    TypedImportRequest := Outer;
+  end;
+  { a type the engine does not load is refused whatever the module is }
+  if Result.VirtualKey and IsModuleType(AType) then
+  begin
+    StandsIn := HostModuleStandsIn;
+    if Assigned(StandsIn) and StandsIn(Result.Path) then Exit;
   end;
   Result.ModuleType := AType;
 end;
@@ -1490,7 +1505,7 @@ function LoadTypedModule(const Address: TModuleAddress; var M: TModRec): Boolean
 var K: Integer; AType, Src: UnicodeString; B: RawByteString; V, Tbl: TValue; Encoded: TBytes;
 begin
   AType := Address.ModuleType;
-  if (AType <> 'json') and (AType <> 'text') and (AType <> 'bytes') then
+  if not IsModuleType(AType) then
     Exit(ThrowTypeError('Unsupported module type ''' + AType + ''''));
   { a host's virtual module (an address, not a path) reinterprets the source it stores }
   if Address.VirtualKey then
@@ -1712,6 +1727,14 @@ begin
   Ext := UnicodeString(ExtractFileExt(string(SourcePath)));
   if (Ext = '') or SameText(string(Ext), '.gbc') then Ext := '.js';
   Result := UnicodeString(ChangeFileExt(string(GbcPath), string(Ext)));
+end;
+
+function BytecodeFileModulePath(const GbcPath: UnicodeString): UnicodeString;
+var B: RawByteString; Src, Err: UnicodeString; Exceeded: Boolean;
+begin
+  if not ModuleRecordExists(GbcPath) and ReadFileBytesBounded(GbcPath, GOCCIA_GBC_MAX_FILE_BYTES, B, Exceeded) and
+     ArtifactSourcePath(PByte(B), Length(B), Src, Err) then Result := ArtifactModulePath(GbcPath, Src)
+  else Result := GbcPath;
 end;
 
 { Follow a source file alias too. A standalone artifact still has a logical source address. }
@@ -2160,7 +2183,7 @@ end;
 function LoadModule(const Address: TModuleAddress; var M: TModRec;
   const CompanionSource: UnicodeString): Boolean;
 var Path, Src, Err, ErrName, Prov, Refusal, SrcDiagPath, SrcImportBase: UnicodeString; I: Integer; V: TValue;
-  Compiled, FromFile, Cacheable: Boolean; Modified: TDateTime; Bytes: RawByteString; Lookup: TModuleCacheLookup;
+  Compiled, FromFile, HasModified, Cacheable: Boolean; Modified: TDateTime; Bytes: RawByteString; Lookup: TModuleCacheLookup;
   Store: TModuleCacheStore; Coverage, CoverageWas, Completion, GivenSource: Boolean;
 begin
   Path := Address.Path;
@@ -2221,6 +2244,7 @@ begin
     Exit(True);
   end;
   Cacheable := False;
+  HasModified := False;
   if Address.ScriptOrigin <> '' then
   begin
     Src := CompanionSource;
@@ -2252,10 +2276,11 @@ begin
       -1: Exit(False);
     end;
     if (I = 0) and Address.VirtualKey then Exit(ModuleReadFailed(Path));
-    { a file's modification time, taken before it is read: a change while it loads makes the next request load it
-      again }
+    { a regular file's modification time, taken before it is read: a change while it loads makes the next request load
+      it again }
     Prov := ProvidedPath;
-    FromFile := (I <> 2) and not ((Prov <> '') and (Prov = Path)) and FileModified(Address.FilePath, Modified);
+    FromFile := (I <> 2) and not ((Prov <> '') and (Prov = Path));
+    HasModified := FromFile and FileModified(Address.FilePath, Modified);
     if (I <> 2) and not ReadSource(Address, Src) then Exit(ModuleReadFailed(Path));
     { the entry and module files go through the host's compiled module cache; a host's source answer does not, nor
       does code compiled with coverage counters, which no profile records }
@@ -2268,8 +2293,8 @@ begin
   M.Address := Address;
   M.Id := Mods.Count;
   M.HostOwned := HostLoading or (FromFile and SameFileAsHostModule(Address));
-  M.HasModified := FromFile;
-  if FromFile then M.Modified := Modified;
+  M.HasModified := HasModified;
+  if HasModified then M.Modified := Modified;
   M.Hash := SourceHashOf(Src, M.TextHash);
   M.DiagPath := DiagnosticPathOf(Address);
   if SrcDiagPath <> '' then M.DiagPath := SrcDiagPath;
@@ -4518,7 +4543,12 @@ begin
     SetRoot(M, rMeta, Res);
     if Assigned(ImportMetaInitHook) then
     begin
-      if not ImportMetaInitHook(Res, M.Address.ReferrerPath, ModuleId) then Exit(False);
+      if not ImportMetaInitHook(Res, M.Address.ReferrerPath, ModuleId) then
+      begin
+        { not kept half filled: the next read makes it again }
+        SetRoot(M, rMeta, VUndefined);
+        Exit(False);
+      end;
       Res := GetRoot(M, rMeta);
     end;
   end;

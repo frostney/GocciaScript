@@ -837,7 +837,7 @@ begin
   FUnsafeFunctionConstructor.RequiresTrust := True;
   FUnsafeShadowRealm.RequiresTrust := True;
   FDeterministic := TFlagOption.Create('deterministic',
-    'Use fixed script-visible time, UTC, and seeded randomness', 'Engine');
+    'Use fixed script-visible time, UTC, the en-US locale and seeded randomness', 'Engine');
   FHidePaths := TFlagOption.Create('hide-paths',
     'Show host files in stack traces, error messages and progress lines ' +
     'relative to the root config''s directory (or the working directory), ' +

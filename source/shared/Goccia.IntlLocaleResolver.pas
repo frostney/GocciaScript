@@ -8,11 +8,14 @@ uses
   Goccia.IntlTypes;
 
 function CanonicalizeUnicodeLocaleId(const ATag: string): string;
+{ the machine's locale }
 function DefaultLocale: string;
 { [[AvailableLocales]]: ICU's locales, canonicalized, the CLDR regional ones and the default, read once per process.
-  Without ICU no locale is available. IsAvailableLocale takes a canonical tag without a Unicode extension. }
+  Without ICU no locale is available. IsAvailableLocale takes a canonical tag without a Unicode extension; without
+  AWithMachineLocale, for an engine whose default is another, a locale only the machine's setting names is not
+  available. }
 function HasAvailableLocales: Boolean;
-function IsAvailableLocale(const ATag: string): Boolean;
+function IsAvailableLocale(const ATag: string; const AWithMachineLocale: Boolean): Boolean;
 
 implementation
 
@@ -26,7 +29,7 @@ uses
   Goccia.OrderedStringMap;
 
 type
-  { a set of canonical tags; the value is unused }
+  { canonical tags; the value is False for one that is there only as the machine's locale }
   TLocaleSet = TOrderedStringMap<Boolean>;
 
 var
@@ -102,7 +105,9 @@ begin
     for I := Low(CLDR_REGIONAL_AVAILABLE_LOCALES) to
       High(CLDR_REGIONAL_AVAILABLE_LOCALES) do
       ALocales.Add(CLDR_REGIONAL_AVAILABLE_LOCALES[I], True);
-    ALocales.Add(DefaultLocale, True);
+    Canonical := DefaultLocale;
+    if not ALocales.ContainsKey(Canonical) then
+      ALocales.Add(Canonical, False);
   end;
   // The set is authoritative even when empty: if ICU is unavailable the engine
   // resolves against an empty set and does not retry, so the load always
@@ -116,10 +121,13 @@ begin
   Result := AvailableLocalesCache.Data.Count > 0;
 end;
 
-function IsAvailableLocale(const ATag: string): Boolean;
+function IsAvailableLocale(const ATag: string; const AWithMachineLocale: Boolean): Boolean;
+var
+  FromICU: Boolean;
 begin
   AvailableLocalesCache.Ensure('', @LoadAvailableLocales);
-  Result := AvailableLocalesCache.Data.ContainsKey(ATag);
+  Result := AvailableLocalesCache.Data.TryGetValue(ATag, FromICU) and
+    (AWithMachineLocale or FromICU);
 end;
 
 function SplitBySeparator(const AValue: string; const ASeparator: Char): Goccia.IntlTypes.TStringArray;

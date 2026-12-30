@@ -24,6 +24,7 @@ type
     procedure TestAppendAfterClearGivesFreshContent;
     procedure TestGrowBeyondSmallCapacity;
     procedure TestLargeAppendForcesMultipleDoublings;
+    procedure TestGrowthForIsWhatAnAppendAdds;
     procedure TestMixedAppendCharAndAppend;
     procedure TestAppendCharSpecialCharacters;
     procedure TestRepeatedClearAndReuseCycles;
@@ -49,6 +50,7 @@ begin
   Test('Append after Clear gives fresh content with no ghost data', TestAppendAfterClearGivesFreshContent);
   Test('Growth from small capacity preserves content integrity', TestGrowBeyondSmallCapacity);
   Test('Large append forces multiple capacity doublings', TestLargeAppendForcesMultipleDoublings);
+  Test('GrowthFor is what an append adds to the capacity', TestGrowthForIsWhatAnAppendAdds);
   Test('Mixed AppendChar and Append produce correct result', TestMixedAppendCharAndAppend);
   Test('AppendChar handles special characters', TestAppendCharSpecialCharacters);
   Test('Repeated Clear and reuse cycles work correctly', TestRepeatedClearAndReuseCycles);
@@ -64,6 +66,22 @@ var
 begin
   Buf := TStringBuffer.Create;
   Expect<Integer>(Buf.Length).ToBe(0);
+end;
+
+procedure TStringBufferTests.TestGrowthForIsWhatAnAppendAdds;
+var
+  Buf: TStringBuffer;
+begin
+  Buf := TStringBuffer.Create(64);
+  Expect<Integer>(Buf.GrowthFor(64)).ToBe(0);
+  Expect<Integer>(Buf.GrowthFor(65)).ToBe(64 * SizeOf(WideChar));
+  Expect<Integer>(Buf.GrowthFor(300)).ToBe((512 - 64) * SizeOf(WideChar));
+  Buf.Append(StringOfChar(WideChar('x'), 300));
+  Expect<Integer>(Buf.GrowthFor(212)).ToBe(0);
+  Expect<Integer>(Buf.GrowthFor(213)).ToBe(512 * SizeOf(WideChar));
+  { up to the longest string, and past it more than any memory has }
+  Expect<Int64>(Buf.GrowthFor(High(Integer) - Buf.Length)).ToBe((Int64(High(Integer)) - 512) * SizeOf(WideChar));
+  Expect<Boolean>(Buf.GrowthFor(High(Integer)) > Int64(1) shl 50).ToBe(True);
 end;
 
 procedure TStringBufferTests.TestEmptyBufferToStringReturnsEmpty;
