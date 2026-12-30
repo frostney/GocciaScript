@@ -86,6 +86,9 @@ type
     FAllowance: IGocciaInstructionBudget;
     FSetAside: Int64;
     FHeapShare, FCallersShare: THeapShare;
+    { of a nested run: how far its script's clocks were ahead when it started, as its caller's are, and what its timers
+      waited, in nanoseconds }
+    FClockStart, FTimePassed: Int64;
     procedure TakeCallersLimits;
     procedure GiveBackLimits;
     procedure EndShares;
@@ -125,6 +128,16 @@ type
     destructor Destroy; override;
     procedure CaptureConsole(const AMethod, ALine: UnicodeString);
     property Host: TGocciaSandboxHost read FHost;
+  end;
+
+  { The clock of a sandbox's files for a host whose runs have TGocciaEngine.VirtualTimers: AClock's epoch time (nil: the
+    system's) with what the timers of the run under way waited, so that a file is as old as the script's Date says. }
+  TGocciaSandboxTimersClock = class(TSandboxFsClock)
+  private
+    FClock: IGocciaHostClock;
+  public
+    constructor Create(const AClock: IGocciaHostClock);
+    function Now: TDateTime; override;
   end;
 
   { Configures the engine ARun.Engine, which is the thread's current one, before the program runs. An exception is the
@@ -514,6 +527,10 @@ begin
     Engine.ConfigJson := Caller.ConfigJson;
     Engine.ExposeTimers := Caller.ExposeTimers;
   end;
+  { one time for both: the nested run starts at its caller's, and its caller goes on at the end of the nested run's }
+  Engine.VirtualTimers := Caller.VirtualTimers;
+  FClockStart := Caller.ClockAhead;
+  Engine.StartClockAhead(FClockStart);
   Engine.JSModuleSources := Caller.JSModuleSources;
   Engine.FetchMaxResponseBytes := Caller.FetchMaxResponseBytes;
   Engine.InspectDepth := Caller.InspectDepth;
@@ -696,10 +713,14 @@ begin
     finally
       { however the run ended. Its caller's engine, when it has one, is current again }
       try
+        if (Parent <> nil) and (Engine <> nil) then
+          FTimePassed := Engine.ClockAhead - FClockStart;
         FreeAndNil(Engine);
       finally
         { before OnRunEnded, which may use the caller's engine }
         GiveBackLimits;
+        if FTimePassed > 0 then
+          Parent.Engine.PassTime(FTimePassed);
         FreeAndNil(FResolver);
         if FConfigured and Assigned(FHost.OnRunEnded) then
         begin
@@ -748,6 +769,21 @@ end;
 procedure TGocciaSandboxRun.MarkAttached;
 begin
   SetSandboxRun(Self);
+end;
+
+{ TGocciaSandboxTimersClock }
+
+constructor TGocciaSandboxTimersClock.Create(const AClock: IGocciaHostClock);
+begin
+  inherited Create;
+  FClock := AClock;
+  if FClock = nil then
+    FClock := TGocciaSystemHostClock.Create;
+end;
+
+function TGocciaSandboxTimersClock.Now: TDateTime;
+begin
+  Result := SandboxUnixNanosecondsToDateTime(AheadOf(FClock.EpochNanoseconds));
 end;
 
 { TGocciaSandboxHost }
