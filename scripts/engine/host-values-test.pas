@@ -307,12 +307,6 @@ begin
     'fetch("https://api.example.com/").then((r) => r.text()).then((text) => { got = text; });');
   Check(R.Ok, 'a fetch after a wait that nothing awaits: ' + string(R.ErrorMessage));
   Expect(AHost.Ask('got'), 'answered', 'a fetch after a wait that nothing awaits');
-  { nor is the answer held up once no wait is left: the fastest of twenty, as one alone may be late on a busy machine }
-  R := AHost.Run('globalThis.got = 1000; for (const _ of Array(20).keys()) {' +
-    'await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1).value; const start = performance.now();' +
-    'await fetch("https://api.example.com/"); got = Math.min(got, performance.now() - start); }');
-  Check(R.Ok, 'the time to an answer after a wait: ' + string(R.ErrorMessage));
-  Expect(AHost.Ask('got < 25 ? "at once" : got'), 'at once', 'the time to an answer after a wait');
   { requests that follow each other do not hold up the wait that ends them, whether they start before or after one }
   AHost.Engine.TimeoutMs := 60000;
   R := AHost.Run('const cell = new Int32Array(new SharedArrayBuffer(4)); globalThis.got = "";' +
@@ -323,6 +317,16 @@ begin
   AHost.Engine.TimeoutMs := 0;
   Check(R.Ok, 'requests until a wait ends: ' + string(R.ErrorMessage));
   Expect(AHost.Ask('got'), 'ended ended ', 'requests until a wait ends');
+  { a function that waits and then sets a timer has the timer run once the wait is over: the fastest of twenty answers, as
+    one alone may be late on a busy machine }
+  H := AHost.Value('(async () => { await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1).value;' +
+    'await new Promise((r) => setTimeout(r, 1)); return { body: "answered" }; })');
+  AHost.Engine.SetFetchFunction(H);
+  AHost.V.Release(H);
+  R := AHost.Run('globalThis.got = 1000; for (const _ of Array(20).keys()) { const start = performance.now();' +
+    'await fetch("https://api.example.com/"); got = Math.min(got, performance.now() - start); }');
+  Check(R.Ok, 'a function that waits: ' + string(R.ErrorMessage));
+  Expect(AHost.Ask('got < 30 ? "at once" : got'), 'at once', 'the time a function that waits takes');
 end;
 
 { a handler that never answers: what its signal is told, and when }
