@@ -2,7 +2,7 @@
 
 [package]
 name = "gocciascript"
-version = "0.23.0"
+version = "0.24.0"
 units = ["source/engine", "source/units", "source/shared", "source/generated", "source/app"]
 
 # lwpt's packages, committed in .lwpt/ (docs/build-system.md).
@@ -370,6 +370,17 @@ compiler = "layout"
 depends = ["benchmarkrunner-recorder"]
 flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/benchmarkrunner"]
 prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/benchmarkrunner", "build/snapshots/benchmarkrunner", "--benchmark"] } }
+postbuild = { layouts = { command = "sh", args = ["-c", "mkdir -p build/layouts && cp \"$LWPT_BUILD_OUTPUT\"-layout* build/layouts/"] } }
+
+# GocciaRunner the same way: a placement control for the AWFY driver.
+[build.runner-layouts]
+source = "source/app/GocciaRunner.dpr"
+output = "build/layouts/GocciaRunner"
+default = false
+compiler = "layout"
+depends = ["runner-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/runner"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/runner", "build/snapshots/runner", "--sandbox", "--require=<goccia:sandbox>", "--require=<goccia:vitest>"] } }
 postbuild = { layouts = { command = "sh", args = ["-c", "mkdir -p build/layouts && cp \"$LWPT_BUILD_OUTPUT\"-layout* build/layouts/"] } }
 
 # The exception probes CI runs on 32-bit Windows beside a copy without its SafeSEH table (docs/contributing/win32-safeseh.md).

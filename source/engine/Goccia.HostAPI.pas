@@ -166,6 +166,11 @@ function InjectModuleGlobals(const Path: UnicodeString; var Err: UnicodeString):
 function DefineModuleManifestVirtualModules(const Path: UnicodeString; var Err: UnicodeString): Boolean;
 { a run starts, a script's or its tests': it has its whole budget of virtual timers }
 procedure StartRunTimers;
+threadvar
+  { the script's clocks (Date, performance.now) go on by what its virtual timers wait (ADR 0426) }
+  ClocksFollowTimers: Boolean;
+{ a nested run ended whose timers waited Ms: the time of this engine's timers went on too }
+procedure TimersPassed(Ms: Double);
 { the jobs the script queued, then the timers in due order on the virtual clock, each followed by the jobs it
   queued, until none is left (False: an uncaught exception, in Pending) }
 function RunEventLoop: Boolean;
@@ -324,7 +329,7 @@ uses
   Goccia.FileUtils, Math, Goccia.MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.ObjModel, Goccia.Instructions, Goccia.VM, Goccia.Thrown, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Shared, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
   Goccia.DiagnosticPaths, Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
   Goccia.AST.Report, Goccia.FileExtensions, Goccia.TextSemantics, Goccia.StringHash, Goccia.TextEncoding, Goccia.HostSemver, Goccia.DataTree,
-  Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
+  Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Messages, Goccia.Error.Suggestions,
   Goccia.Fetch, Goccia.Sandbox, Goccia.SandboxVirtualFileSystem, Goccia.TimingUtils, Goccia.ThreadCleanupRegistry, Goccia.ConsoleStreams,
   Goccia.EngineFault, Generated.EncodingData, Goccia.RegExpV, Goccia.BigIntV,
   Goccia.NumberBits, Goccia.ThreadState, Goccia.Compiler, Goccia.Handles;
@@ -379,10 +384,20 @@ type
     Address, RealPath, Source: UnicodeString;
   end;
 
+threadvar
+  { the next resolution is of a mock's own specifier, and takes this: the file it names may be CommonJS, which no
+    import would load }
+  ResolvingMock: Boolean;
+
 function TMockResolver.Resolve(const ASpecifier: string; out AAddress, ARealPath: string): Boolean;
 var Address: UnicodeString;
 begin
-  Address := ResolveModuleSpecifier(UnicodeString(ASpecifier), Base);
+  ResolvingMock := True;
+  try
+    Address := ResolveModuleSpecifier(UnicodeString(ASpecifier), Base);
+  finally
+    ResolvingMock := False;
+  end;
   { #0 first: a specifier that does not resolve, or that the run may not import. An import of it fails with that error
     itself, and one the host made (SetResolveError) is not this resolution's to throw }
   Result := (Address <> '') and (Address[1] <> #0);
@@ -2139,6 +2154,8 @@ begin
     try
       Sink(ArgStr(Args, Argc, 2), ArgStr(Args, Argc, 1));
     except
+      { the host has no room to keep the line (TGocciaEngine.ChargeHostMemory) }
+      on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
@@ -2415,6 +2432,34 @@ begin
   RealPath := HostRealFilePath(Key);
   Result := ((RealPath <> '') and MockFiles.TryGetValue(RealPath, Mock)) or Named(Key) or
     ((RealPath <> '') and Named(RealPath));
+end;
+
+{ TModuleResolver.ReplacementTest for an import: a mock takes the place of the file at Path }
+function MockReplaces(const Path: string): Boolean;
+var Mock: TMockModule;
+begin
+  Result := FindMock(UnicodeString(Path), Mock);
+end;
+
+{ and for a mock's own specifier: the mock is about to take the place of whatever file it names }
+function MockWillReplace(const Path: string): Boolean;
+begin
+  Result := True;
+end;
+
+{ Resolver's answer, with a CommonJS file that a mock replaces, or that Spec is a mock's own specifier for, resolved
+  instead of refused. Resolver may be the host's, or resolving another import whose callback asks for this one, so its
+  test is put back }
+function ResolveBesideMocks(Resolver: TModuleResolver; const Spec, Importer: string; ForMock: Boolean): string;
+var Saved: TModuleResolverReplacementTest;
+begin
+  Saved := Resolver.ReplacementTest;
+  if ForMock then Resolver.ReplacementTest := @MockWillReplace else Resolver.ReplacementTest := @MockReplaces;
+  try
+    Result := Resolver.Resolve(Spec, Importer);
+  finally
+    Resolver.ReplacementTest := Saved;
+  end;
 end;
 
 { the module Key as its Provider, or without one the fallback, answers for it }
@@ -3353,10 +3398,19 @@ begin
   if Result then ReleaseFallbackName(Key);
 end;
 
+{ a mock's exports are the module whatever type an import of it has: its source is the factory's code, not the JSON, text
+  or bytes the type names }
+function IsMockKey(const Key: UnicodeString): Boolean;
+var Mock: TMockModule;
+begin
+  Result := FindMock(Key, Mock);
+end;
+
 { this thread's host modules are asked for their keys and their code }
 procedure InstallHostModuleHook;
 begin
-  SetHostModuleHook(@HostModule, @IsHostModuleKey, @NativeModuleWithoutSource, IsObject(LoadHostModuleV));
+  SetHostModuleHook(@HostModule, @IsHostModuleKey, @NativeModuleWithoutSource, IsObject(LoadHostModuleV),
+    @IsMockKey);
 end;
 
 { whether an embedder may register Specifier (a native module or a provided one, What in the messages): a virtual
@@ -3450,10 +3504,23 @@ end;
 
 { a module's key that is a virtual module's address (a URI such as host:pkg/main or https://..., or a registered name),
   not a path. A name in angle brackets is that of code without a file, such as <eval>, for the whole engine (XImport), and
-  no address }
-function IsVirtualKey(const Key: UnicodeString): Boolean;
+  no address. 1 for yes, 0 for no, -1 when the lookup threw (LookupHostModuleKey), its error pending }
+function LookupVirtualKey(const Key: UnicodeString): Integer;
+var Registered: UnicodeString;
 begin
-  Result := IsVirtualModuleURI(Key) or ((Key <> '') and not IsAbsoluteFilePath(Key) and (Key[1] <> '<') and IsHostModuleKey(Key));
+  if IsVirtualModuleURI(Key) then Exit(1);
+  if (Key = '') or IsAbsoluteFilePath(Key) or (Key[1] = '<') then Exit(0);
+  if IsFallbackName(Key) then Exit(1);
+  Result := LookupHostModuleKey(Key, Registered);
+end;
+
+{ LookupVirtualKey as a yes or no: an error the lookup threw is dropped }
+function IsVirtualKey(const Key: UnicodeString): Boolean;
+var Found: Integer;
+begin
+  Found := LookupVirtualKey(Key);
+  if Found < 0 then Pending := VUndefined;
+  Result := Found > 0;
 end;
 
 { ---- the read policy ---- }
@@ -3838,17 +3905,18 @@ begin
 end;
 
 { the file Spec, which Importer imports, resolves to. A judged request (LoadIsJudged) asks the read policy, whose request
-  it is until the next one, about each candidate before the host is asked whether it exists }
+  it is until the next one, about each candidate before the host is asked whether it exists. ForMock as
+  ResolveBesideMocks has it }
 function ResolveUnderPolicy(Resolver: TModuleResolver; const Spec, Importer: string; Judged, Literal: Boolean;
-  Rules: TLoadRules): string;
+  Rules: TLoadRules; ForMock: Boolean = False): string;
 var SavedGuard: TModuleResolverProbeGuard;
 begin
-  if not Judged then Exit(Resolver.Resolve(Spec, Importer));
+  if not Judged then Exit(ResolveBesideMocks(Resolver, Spec, Importer, ForMock));
   ReadPolicy.BeginRequest(Spec, Importer, Literal, Rules, Resolver);
   SavedGuard := Resolver.ProbeGuard;
   Resolver.ProbeGuard := ReadPolicy.Probe;
   try
-    Result := Resolver.Resolve(Spec, Importer);
+    Result := ResolveBesideMocks(Resolver, Spec, Importer, ForMock);
   finally
     Resolver.ProbeGuard := SavedGuard;
   end;
@@ -3858,7 +3926,7 @@ function HostResolveSpec(const Spec, Referrer: UnicodeString; out Resolved, Real
   out VirtualKey: Boolean): Integer;
 var Ref: string; Resolver: TModuleResolver; Candidate: UnicodeString; Guard: Boolean; Policy: TReadPolicy;
   Canonical: string; Denial: TReadDenial;
-  Literal, ProviderAllowed: Boolean;
+  Literal, ForMock, ProviderAllowed: Boolean;
   SavedPrefer: Boolean;
   SavedDeadline: QWord;
 begin
@@ -3867,6 +3935,8 @@ begin
   { the import() being resolved: its specifier computed or not (the first resolution takes it) }
   Literal := not ImportComputed;
   ImportComputed := False;
+  ForMock := ResolvingMock;
+  ResolvingMock := False;
   { a specifier with an embedded NUL names no module, a registered one included: the registry's key for a path judges
     its directories by the text before the NUL, so it would match another module's (ADR 0296) }
   if Pos(#0, Spec) > 0 then
@@ -3942,7 +4012,7 @@ begin
     SavedDeadline := Resolver.RunDeadline;
     Resolver.RunDeadline := ProviderRunDeadline;
     try
-      Resolved := ResolveUnderPolicy(Resolver, Spec, Ref, Guard, Literal, CurrentLoadRules);
+      Resolved := ResolveUnderPolicy(Resolver, Spec, Ref, Guard, Literal, CurrentLoadRules, ForMock);
     finally
       Resolver.RunDeadline := SavedDeadline;
       Resolver.PreferBytecodeCompanions := SavedPrefer;
@@ -3951,8 +4021,9 @@ begin
       or after the run's abort }
     if ResolveCutShort then Exit(ResolveTimedOut);
     { a .gbc companion (--prefer-bytecode) is held to its source's package policy: a CommonJS file's companion is
-      refused as the file would be }
-    if SameText(ExtractFileExt(Resolved), '.gbc') and (Resolver.LastCompanionSourcePath <> '') then
+      refused as the file would be, unless a mock replaces it }
+    if SameText(ExtractFileExt(Resolved), '.gbc') and (Resolver.LastCompanionSourcePath <> '') and
+       not (ForMock or MockReplaces(Resolved)) then
       Resolver.ValidateCompanionSourcePath(Resolver.LastCompanionSourcePath);
     if FindHostModuleKey(Resolved, Candidate) then
     begin
@@ -3992,8 +4063,8 @@ begin
     end;
     { a .cjs file is CommonJS, which no import loads as module code, wherever it resolved from (ADR 0223): judged by
       the file it is, through a symlink too. A typed import (bytes, text, data) runs nothing; an entry, which has no
-      referrer, is a Script (ADR 0212) }
-    if not VirtualKey and (Referrer <> '') and not ResolvingTypedImport then
+      referrer, is a Script (ADR 0212); a mock is resolved to replace the file (one in place has a virtual key) }
+    if not VirtualKey and (Referrer <> '') and not ResolvingTypedImport and not ForMock then
     begin
       if RealPath <> '' then Canonical := RealPath else Canonical := Resolved;
       if IsCommonJSFileName(Canonical) then
@@ -4234,6 +4305,22 @@ begin
   if Argc >= 2 then M := PrimitiveToNumber(Args[2]) else M := NaN;
   SetClockOverride(E, M);
   Res := VUndefined;
+  Result := True;
+end;
+
+{ passTime(ms): the virtual timers' clock goes on by ms without real time passing, and the script's clocks with it when
+  they follow the timers }
+function Host_PassTime(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if ClocksFollowTimers and (Argc >= 1) then PassScriptTime(PrimitiveToNumber(Args[1]));
+  Res := VUndefined;
+  Result := True;
+end;
+
+{ clocksFollowTimers(): whether they do }
+function Host_ClocksFollowTimers(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkBool(ClocksFollowTimers);
   Result := True;
 end;
 
@@ -4792,12 +4879,18 @@ begin
   Res := MkNumber(I);
 end;
 
-{ fileURL(path): the file: URL of a module's path }
+{ fileURL(key): a module's import.meta.url: the file: URL of its path, or a virtual module's address as it is, a bare name
+  too }
 function Host_FileURL(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Key: UnicodeString;
 begin
-  { a virtual module's address is its URL already }
-  if IsVirtualModuleURI(ArgStr(Args, Argc, 1)) then Result := StrFromUnicodeChecked(ArgStr(Args, Argc, 1), Res)
-  else Result := StrFromUnicodeChecked(ModuleFileURL(ArgStr(Args, Argc, 1)), Res);
+  Key := ArgStr(Args, Argc, 1);
+  case LookupVirtualKey(Key) of
+    1: Result := StrFromUnicodeChecked(Key, Res);
+    0: Result := StrFromUnicodeChecked(ModuleFileURL(Key), Res);
+  else
+    Result := False;
+  end;
 end;
 
 { metaResolve(modulePath, argc, specifier, module): import.meta.resolve(specifier) of the module (its record's id) at
@@ -4824,7 +4917,12 @@ begin
   { a host module (a virtual one too) by its key; a relative specifier in a virtual module against its address. A
     refusal of the lookup's copy of the specifier is the script's error, as an import's is (HostResolveSpec) }
   case LookupHostModuleKey(UnicodeString(Spec), Registered) of
-    1: Exit(StrFromUnicodeChecked(Registered, Res));
+    1:
+    begin
+      { one named by a file path has that path's file: URL, as its import.meta.url }
+      if IsAbsoluteFilePath(Registered) then Registered := ModuleFileURL(Registered);
+      Exit(StrFromUnicodeChecked(Registered, Res));
+    end;
     -1: Exit(False);
   end;
   if IsVirtualKey(Ref) and Relative then
@@ -5016,6 +5114,8 @@ begin
   DefineNative(RootAt(TempTop - 1), 'writeLine', Host_WriteLine, 1);
   DefineNative(RootAt(TempTop - 1), 'semver', Host_Semver, 6);
   DefineNative(RootAt(TempTop - 1), 'setClock', Host_SetClock, 2);
+  DefineNative(RootAt(TempTop - 1), 'passTime', Host_PassTime, 1);
+  DefineNative(RootAt(TempTop - 1), 'clocksFollowTimers', Host_ClocksFollowTimers, 0);
   DefineNative(RootAt(TempTop - 1), 'realNow', Host_RealNow, 0);
   DefineNative(RootAt(TempTop - 1), 'timeOrigin', Host_TimeOrigin, 0);
   DefineNative(RootAt(TempTop - 1), 'asyncGet', Host_AsyncGet, 0);
@@ -5353,10 +5453,19 @@ end;
 threadvar
   SnapshotState: TGocciaSnapshotState;
 
+{ what the matches keep until the file's tests have ended counts against the memory limit, for as long as the engine
+  lives }
+procedure HoldSnapshot(const ABytes: Int64);
+begin
+  if not HeapKeepForHost(ABytes) then raise EHeapExternalMemoryLimit.Create(SErrorMemoryLimitExceeded);
+end;
+
 procedure SetTestSnapshots(const Host: IGocciaSnapshotHost; Mode: TGocciaSnapshotUpdateMode);
 begin
   FreeAndNil(SnapshotState);
-  if Host <> nil then SnapshotState := TGocciaSnapshotState.Create(Host, Mode);
+  if Host = nil then Exit;
+  SnapshotState := TGocciaSnapshotState.Create(Host, Mode);
+  SnapshotState.OnHold := @HoldSnapshot;
 end;
 
 procedure TestSnapshotsDone;
@@ -5399,6 +5508,7 @@ begin
     Passed := SnapshotState.MatchExternal(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2),
       ArgStr(Args, Argc, 3), Msg);
   except
+    on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
     on E: Exception do
     begin
       if IsEngineFault(E) then raise;
@@ -5426,6 +5536,7 @@ begin
       ArgStr(Args, Argc, 3), ArgStr(Args, Argc, 4), (Argc >= 5) and ToBool(Args[5]),
       U8(Src), Line, Col, ArgIndex, Msg);
   except
+    on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
     on E: Exception do
     begin
       if IsEngineFault(E) then raise;
@@ -5440,7 +5551,11 @@ end;
 function Snap_Check(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   if SnapshotState <> nil then
-    SnapshotState.CheckKey(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2), (Argc >= 3) and ToBool(Args[3]));
+    try
+      SnapshotState.CheckKey(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2), (Argc >= 3) and ToBool(Args[3]));
+    except
+      on E: EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
+    end;
   Res := VUndefined;
   Result := True;
 end;
@@ -6047,11 +6162,20 @@ begin
   if Ran then Result := RunFetchTask else Result := True;
 end;
 
-{ the async waits' loop returns to the event loop for embedder work, a fetch task (a reaction it ran queued one) or a
-  module that arrived }
-function HostWorkOrFetchTaskPending: Boolean;
+{ async waits and fetches both wait, and the event loop waits for them together. A fetch handler's requests count while a
+  wait with a timeout keeps the loop there }
+function AsyncWaitsAndFetchesPending: Boolean;
 begin
-  Result := EmbedderWorkPending or FetchTaskPending or LateArrived;
+  Result := AsyncWaitsPending and (FetchWaitsOutside or (FetchWaitsInside and (NextAsyncDeadline <> High(QWord))));
+end;
+
+{ the async waits' loop returns to the event loop for embedder work, a fetch task, a module that arrived or a request (a
+  reaction it ran started one), the fetch handler's also when no wait is left }
+function OtherWorkPending: Boolean;
+var Due: QWord;
+begin
+  Result := EmbedderWorkPending or FetchTaskPending or LateArrived or AsyncWaitsAndFetchesPending or
+    (FetchWaitsInside and FetchReady(Due));
 end;
 
 threadvar
@@ -6144,9 +6268,15 @@ begin
       Continue;
     end;
     { a fetch handler answers with the engine's own timers and promise callbacks, so nothing waits for its requests here
-      (Goccia.FetchHandler): what is ready of them goes on, and the loop with it }
+      (Goccia.FetchHandler): what is ready of them goes on, and the loop with it. The waits that fell due settle first,
+      as the answers may start requests for as long as a wait lasts }
     if FetchWaitsInside and FetchReady(Due) then
     begin
+      if AsyncWaitsPending then
+      begin
+        PumpAsyncWaits;
+        if not Checkpoint then Exit(False);
+      end;
       if not FetchPump(True, GetTickMilliseconds) then Exit(False);
       Continue;
     end;
@@ -6164,22 +6294,22 @@ begin
     { async waits and fetches both pending: the waits that fell due settle, then the fetches are waited for until
       the next wait's timeout, so neither holds the other up. A fetch handler's requests too, whose signals have a time,
       while a wait with a timeout keeps the loop here }
-    else if AsyncWaitsPending and (FetchWaitsOutside or (FetchWaitsInside and (NextAsyncDeadline <> High(QWord)))) then
+    else if AsyncWaitsAndFetchesPending then
     begin
       PumpAsyncWaits;
       if not Checkpoint then Exit(False);
-      if FetchTaskPending or EmbedderWorkPending then Continue;
-      if not FetchPending then Continue;
-      Due := NextAsyncDeadline;
-      Cap := GetTickMilliseconds + 50;
+      if FetchTaskPending or EmbedderWorkPending or LateArrived or not AsyncWaitsAndFetchesPending then Continue;
+      { a wait those reactions started and notified is ready by now: what is there of the fetches is taken, unslept }
+      Cap := GetTickMilliseconds;
+      if not AsyncWaitsReady(Due) then Inc(Cap, 50);
       if Due > Cap then Due := Cap;
       if not FetchPump(True, Due) then Exit(False);
       Continue;
     end
     else
     begin
-      if not RunHostLoop(False, @HostWorkOrFetchTaskPending) then Exit(False);
-      if HostWorkOrFetchTaskPending then Continue;
+      if not RunHostLoop(False, @OtherWorkPending) then Exit(False);
+      if OtherWorkPending then Continue;
     end;
     { a FinalizationRegistry's cleanup: one job (one dead cell) at a time, the microtasks it queues before the
       next (9.13 HostEnqueueFinalizationRegistryCleanupJob) }
@@ -6337,6 +6467,12 @@ function SetTimersPaced(On: Boolean): Boolean;
 var R: TValue;
 begin
   Result := CallTimers('setPaced', MkBool(On), R);
+end;
+
+procedure TimersPassed(Ms: Double);
+var R: TValue;
+begin
+  if IsObject(FireNextV) and not AskTimers('passed', MkNumber(Ms), R) then Pending := VUndefined;
 end;
 
 procedure RecoverTimers;

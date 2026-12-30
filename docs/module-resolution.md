@@ -98,8 +98,11 @@ A module read from standard input is named `<stdin>` in every report, and a
 errors, its code frame, `--output=json`'s `fileName`, its stack frames,
 coverage and profiles. Its `import.meta.url` and its relative
 imports resolve from the working directory, as `<cwd>/<stdin>`.
-The loader can reload an on-disk source
-module when it detects a newer version.
+A later `import()` loads an on-disk source
+module again when its file is newer than the version it has, by the full
+modification time the file system keeps: two saves within one second are two
+versions unless the file system gives both the same time
+([Module reload](engine/README.md#module-reload)).
 
 Read permissions are checked for each import before the module cache is
 consulted. The check follows symlinks to the file being imported.
@@ -331,6 +334,10 @@ imported: it runs as a Script
 ([Entry source type](language.md#modules)). The rule is
 [ADR 0223](adr/0223-an-imported-cjs-file-is-refused-as-commonjs.md), which
 amends ADR 0212.
+
+A CommonJS file that a test file replaces with
+[`vi.mock`](testing-api.md#vimock--what-is-supported) is not loaded, so an
+import of it gets the mock instead of this refusal, in a package too.
 
 A resolved file inside a package is classified before it is loaded:
 

@@ -86,6 +86,9 @@ type
     FAllowance: IGocciaInstructionBudget;
     FSetAside: Int64;
     FHeapShare, FCallersShare: THeapShare;
+    { of a nested run: how far its script's clocks were ahead when it started, as its caller's are, and what its timers
+      waited, in nanoseconds }
+    FClockStart, FTimePassed: Int64;
     procedure TakeCallersLimits;
     procedure GiveBackLimits;
     procedure EndShares;
@@ -127,6 +130,16 @@ type
     property Host: TGocciaSandboxHost read FHost;
   end;
 
+  { The clock of a sandbox's files for a host whose runs have TGocciaEngine.VirtualTimers: AClock's epoch time (nil: the
+    system's) with what the timers of the run under way waited, so that a file is as old as the script's Date says. }
+  TGocciaSandboxTimersClock = class(TSandboxFsClock)
+  private
+    FClock: IGocciaHostClock;
+  public
+    constructor Create(const AClock: IGocciaHostClock);
+    function Now: TDateTime; override;
+  end;
+
   { Configures the engine ARun.Engine, which is the thread's current one, before the program runs. An exception is the
     run's result, as a host error. }
   TGocciaSandboxEngineConfigurator = procedure(const ARun: TGocciaSandboxRun) of object;
@@ -156,6 +169,7 @@ type
     FOnEngineTemplate: TGocciaSandboxEngineTemplateSource;
     FOnFormatFailure: TGocciaSandboxFailureFormatter;
     FPrintRootResult: Boolean;
+    FCopyRootResult: Boolean;
     FDeterministic: Boolean;
     FCompileRuns: Boolean;
     { the runs under way, an attached engine left out }
@@ -220,10 +234,9 @@ type
       write FRootCapabilities;
     { the deterministic profile for every run }
     property Deterministic: Boolean read FDeterministic write FDeterministic;
-    { the thread claims the JIT for a root run (JitClaimThread), so its code and that of its nested runs runs compiled;
-      a run that finds the claim held runs interpreted. Default False: runs are interpreted, on a thread that holds the
-      JIT too. What an attached engine starts runs as the engine's own code does. Compiled code keeps every limit the
-      interpreter keeps. }
+    { a root run's hot code and that of its nested runs runs compiled, on as many threads at a time as the host has.
+      Default False: a run too short to earn its compiling back is faster in the interpreter. What an attached engine
+      starts runs as the engine's own code does. Compiled code keeps every limit the interpreter keeps. }
     property CompileRuns: Boolean read FCompileRuns write FCompileRuns;
     property OnConfigureEngine: TGocciaSandboxEngineConfigurator
       read FOnConfigureEngine write FOnConfigureEngine;
@@ -238,6 +251,10 @@ type
     { the root run's completion value as String gives it (ResultText) }
     property PrintRootResult: Boolean read FPrintRootResult
       write FPrintRootResult;
+    { the root run's completion value as a nested run's comes back (ResultEncoded), for a host that takes it out of the
+      engine. PrintRootResult goes first. OnConfigureEngine may still set either }
+    property CopyRootResult: Boolean read FCopyRootResult
+      write FCopyRootResult;
   end;
 
 implementation
@@ -341,19 +358,25 @@ begin
 end;
 
 procedure TGocciaSandboxRun.CaptureConsole(const AMethod, ALine: UnicodeString);
+const
+  RECORD_BYTES = 64;
 begin
+  { first, because it can set Silent, or raise: then the line is not kept }
   if Assigned(LogLine) then
     LogLine(AMethod, ALine);
-  if not Silent then
-    try
-      Output.Add(ALine);
-    except
-      on EOutOfMemory do
-      begin
-        FOutOfMemory := True;
-        raise;
-      end;
+  if Silent then
+    Exit;
+  { UTF-8 twice: in the list, and in the text that is made of it at the end }
+  Engine.ChargeHostMemory(2 * Int64(UTF8CharsLength(PWideChar(ALine), Length(ALine))) + RECORD_BYTES);
+  try
+    Output.Add(ALine);
+  except
+    on EOutOfMemory do
+    begin
+      FOutOfMemory := True;
+      raise;
     end;
+  end;
 end;
 
 { a path that left the sandbox root was clamped back into it: audited as a
@@ -504,6 +527,10 @@ begin
     Engine.ConfigJson := Caller.ConfigJson;
     Engine.ExposeTimers := Caller.ExposeTimers;
   end;
+  { one time for both: the nested run starts at its caller's, and its caller goes on at the end of the nested run's }
+  Engine.VirtualTimers := Caller.VirtualTimers;
+  FClockStart := Caller.ClockAhead;
+  Engine.StartClockAhead(FClockStart);
   Engine.JSModuleSources := Caller.JSModuleSources;
   Engine.FetchMaxResponseBytes := Caller.FetchMaxResponseBytes;
   Engine.InspectDepth := Caller.InspectDepth;
@@ -528,8 +555,6 @@ begin
   Engine.ExposeTimers := False;
   Engine.MaxInstructions := FHost.MaxInstructions;
   Engine.InspectDepth := FHost.InspectDepth;
-  if FHost.PrintRootResult then
-    Engine.ResultForm := grfString;
 end;
 
 procedure TGocciaSandboxRun.Configure;
@@ -553,6 +578,12 @@ begin
     FConfigured := True;
     FHost.OnConfigureEngine(Self);
   end;
+  if Parent <> nil then
+    Exit;
+  if FHost.PrintRootResult then
+    Engine.ResultForm := grfString
+  else if FHost.CopyRootResult then
+    Engine.ResultForm := grfSandbox;
 end;
 
 procedure TGocciaSandboxRun.Classify(const AResult: TGocciaRunResult);
@@ -562,7 +593,7 @@ begin
     FResult.Ok := True;
     FResult.ExitCode := 0;
     FResult.FailureKind := sfkNone;
-    if Parent <> nil then
+    if Engine.ResultForm = grfSandbox then
     begin
       FResult.ResultEncoded := AResult.ResultText;
       FResult.HasResultEncoded := AResult.HasResult;
@@ -682,10 +713,14 @@ begin
     finally
       { however the run ended. Its caller's engine, when it has one, is current again }
       try
+        if (Parent <> nil) and (Engine <> nil) then
+          FTimePassed := Engine.ClockAhead - FClockStart;
         FreeAndNil(Engine);
       finally
         { before OnRunEnded, which may use the caller's engine }
         GiveBackLimits;
+        if FTimePassed > 0 then
+          Parent.Engine.PassTime(FTimePassed);
         FreeAndNil(FResolver);
         if FConfigured and Assigned(FHost.OnRunEnded) then
         begin
@@ -734,6 +769,21 @@ end;
 procedure TGocciaSandboxRun.MarkAttached;
 begin
   SetSandboxRun(Self);
+end;
+
+{ TGocciaSandboxTimersClock }
+
+constructor TGocciaSandboxTimersClock.Create(const AClock: IGocciaHostClock);
+begin
+  inherited Create;
+  FClock := AClock;
+  if FClock = nil then
+    FClock := TGocciaSystemHostClock.Create;
+end;
+
+function TGocciaSandboxTimersClock.Now: TDateTime;
+begin
+  Result := SandboxUnixNanosecondsToDateTime(AheadOf(FClock.EpochNanoseconds));
 end;
 
 { TGocciaSandboxHost }
@@ -884,7 +934,6 @@ function TGocciaSandboxHost.ExecuteInContext(
   const AParent: TGocciaSandboxRun): TGocciaSandboxRunResult;
 var
   Run: TGocciaSandboxRun;
-  OwnsJit: Boolean;
 begin
   Run := TGocciaSandboxRun.Create;
   try
@@ -919,7 +968,6 @@ begin
       { a deterministic child draws a stream forked from its caller's }
       Run.FRandomRoot := AParent.Engine.ForkRandom;
     end;
-    OwnsJit := (AParent = nil) and FCompileRuns and JitClaimThread;
     Inc(FRunsUnderWay);
     try
       if AParent <> nil then
@@ -928,8 +976,6 @@ begin
         Run.Execute;
     finally
       Dec(FRunsUnderWay);
-      if OwnsJit then
-        JitReleaseThread;
     end;
     if Run.FHostFailed then
       raise EGocciaSandboxHostException.Create(Run.FResult.ErrorMessage);

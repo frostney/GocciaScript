@@ -2187,8 +2187,29 @@ begin
   Result := AuditDecision(akFFIOpen, Allow, Subject, Reason);
 end;
 
+{$IFDEF LINUX}
+{ Name: the name by which the loader opens the file of descriptor Fd; False when the file cannot be asked for its
+  identity. glibc keeps a library's name while it is loaded and answers a later load of that name with it, without
+  opening the file. /proc/self/fd/N alone would therefore give the next library to get descriptor N the first one's
+  code. So the name also carries the file's device and inode number, by which glibc itself tells files apart: one step
+  for each bit, "/." for a 1 and "/" for a 0, neither of which leads anywhere else }
+function LoaderNameOf(Fd: LongInt; out Name: UnicodeString): Boolean;
+var Info: TStat; Id: array[0..1] of QWord; I, Bit: Integer;
+begin
+  if FpFStat(Fd, Info) <> 0 then Exit(False);
+  Id[0] := QWord(Info.st_dev);
+  Id[1] := QWord(Info.st_ino);
+  Name := '/proc/self';
+  for I := 0 to 1 do
+    for Bit := 0 to 63 do
+      if (Id[I] shr Bit) and 1 <> 0 then Name := Name + '/.' else Name := Name + '/';
+  Name := Name + '/fd/' + IntToStr(Fd);
+  Result := True;
+end;
+{$ENDIF}
+
 { FFI.open judges the library's canonical path, then loads it. On Linux the file is opened first and the kernel's
-  path for that descriptor judged, and the loader maps the descriptor itself (/proc/self/fd/N), so what is loaded
+  path for that descriptor judged, and the loader maps the descriptor itself (LoaderNameOf), so what is loaded
   is what was judged; elsewhere the path is judged again after the load (GocciaScript's FFIOpen). }
 function FFI_Open(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 const
@@ -2283,7 +2304,11 @@ begin
   begin
     Fd := FpOpen(RawByteString(UTF8Encode(LoadPath)), O_RDONLY);
     if Fd < 0 then Exit(ThrowTypeError('Failed to load library: ' + ShownLib));
-    PinnedLoadPath := '/proc/self/fd/' + IntToStr(Fd);
+    if not LoaderNameOf(Fd, PinnedLoadPath) then
+    begin
+      FpClose(Fd);
+      Exit(ThrowTypeError('Failed to load library: ' + ShownLib));
+    end;
     PinnedBytes := fpReadLink(RawByteString(PinnedLoadPath));
     PinnedPath := HostPathFromUTF8Bytes(PinnedBytes);
     if (PinnedBytes <> '') and (PinnedPath = '') then

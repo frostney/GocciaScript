@@ -1,12 +1,16 @@
 {
-  "description": "Run JavaScript and TypeScript in a sandbox: the GocciaScript engine as WebAssembly, for Node, browsers, just-bash and eve",
+  "description": "GocciaScript, a JavaScript engine to embed: run scripts in your Node, Bun or browser program and extend them with your own functions",
   "keywords": [
     "javascript",
     "typescript",
-    "sandbox",
+    "engine",
+    "embedded",
+    "scripting",
+    "interpreter",
+    "extensions",
     "webassembly",
     "wasm",
-    "agents",
+    "sandbox",
     "just-bash",
     "eve"
   ],

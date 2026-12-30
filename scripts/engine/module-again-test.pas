@@ -12,7 +12,7 @@ program ModuleAgainTest;
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes, SysUtils,
-  Goccia.Capabilities, Goccia.Core, Goccia.Embed, Goccia.HostAPI, Goccia.VM,
+  Goccia.Capabilities, Goccia.Core, Goccia.Embed, Goccia.FileExtensions, Goccia.HostAPI, Goccia.ModuleResolver, Goccia.VM,
   TestingPascalLibrary,
   TestingPascalLibrary.FileSystem;
 
@@ -481,6 +481,45 @@ begin
   Gives('9', 'a program that an earlier run imported');
 end;
 
+{ import.meta.resolve of a mapped bytecode file names the module that an import of it gets: the one compiled from its
+  source, and once a run was given source under the file's name, that run's }
+procedure CheckMappedBytecode;
+const
+  URLS = 'const { url } = await import("mapped"); (url === import.meta.resolve("mapped")) + ":" + url.split("/").pop();';
+var
+  Bytes: RawByteString;
+  F: TFileStream;
+  Name: string;
+  Resolver: TModuleResolver;
+begin
+  Bytes := Compiled('packed.mjs', 'export const url = import.meta.url;');
+  for Name in TStringArray.Create('mapped.gbc', 'given.gbc') do
+  begin
+    F := TFileStream.Create(Dir + Name, fmCreate);
+    try
+      F.WriteBuffer(Bytes[1], Length(Bytes));
+    finally
+      F.Free;
+    end;
+  end;
+  R := Engine.Run(Dir + 'given.gbc', 'export const url = import.meta.url; "given";');
+  Gives('given', 'a source under the name of a file that is bytecode');
+  for Name in TStringArray.Create('mapped', 'given') do
+  begin
+    Resolver := TModuleResolver.Create(Dir);
+    try
+      Resolver.SetExtensions(ModuleImportExtensions);
+      Resolver.AddAlias('mapped', './' + Name + '.gbc');
+      Engine.Resolver := Resolver;
+      if Name = 'mapped' then Asks(URLS, 'true:mapped.mjs', 'a mapped bytecode file')
+      else Asks(URLS, 'true:given.gbc', 'a mapped bytecode file whose name a run was given source under');
+      Engine.Resolver := nil;
+    finally
+      Resolver.Free;
+    end;
+  end;
+end;
+
 var
   Profile: TLangProfile;
 
@@ -525,6 +564,7 @@ begin
       CheckOtherRealm;
       CheckArtifacts;
       CheckLoadedBefore;
+      CheckMappedBytecode;
       if ExitCode = 0 then WriteLn('Module again: passed');
     finally
       Engine.Free;

@@ -14,12 +14,17 @@ unit Goccia.Date;
 
 interface
 
+uses
+  Goccia.Core;
+
 procedure InitDate;
+{ a Date of the running realm at Time, in milliseconds since the epoch (TimeClip: a NaN for one that no Date has) }
+function NewDate(Time: Double): TValue;
 
 implementation
 
 uses
-  SysUtils, Math, Goccia.Temporal, Goccia.Temporal.TimeZone, Goccia.Core, Goccia.VM,
+  SysUtils, Math, Goccia.Temporal, Goccia.Temporal.TimeZone, Goccia.VM,
   Goccia.NumberBits, Goccia.ThreadState;
 
 {$IFDEF UNIX}{$linklib c}{$ENDIF}
@@ -954,6 +959,14 @@ begin
   O^.Aux1 := MkNumber(TV);
   Res := MkPtr(O);
   Result := True;
+end;
+
+function NewDate(Time: Double): TValue;
+var O: PObj;
+begin
+  O := NewObject(RootShapeFor(DateProtoV), 0, okDate);
+  O^.Aux1 := MkNumber(TimeClip(Time));
+  Result := MkPtr(O);
 end;
 
 function Date_Now(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;

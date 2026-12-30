@@ -173,6 +173,9 @@ jobs:
       - name: Check the shared artifact upload and download actions
         run: node --test .github/scripts/test-artifact-actions.js
 
+      - name: Check which build the nightly publishes
+        run: node --test .github/scripts/test-nightly-check.js
+
   build:
     needs: supersede
     # Only the Darwin targets need a macOS runner, the scarcest kind this
@@ -1573,7 +1576,7 @@ jobs:
         if: runner.os != 'Windows'
         run: chmod +x build/*
 
-      # test-cli-ffi-callback-slots.ts and test-cli-permissions.ts load the FFI
+      # test-cli-ffi-*.ts and test-cli-permissions.ts load the FFI
       # fixture library, the same one the test job builds.
       - name: Build FFI fixture library
         if: runner.os != 'Windows'

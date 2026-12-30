@@ -452,6 +452,10 @@ type
   end;
   PHeapExternalCharge = ^THeapExternalCharge;
   EHeapExternalMemoryLimit = class(Exception);
+{ counts ABytes more that the host keeps because of the script, until the engine ends; False: past the memory limit }
+function HeapKeepForHost(ABytes: Int64): Boolean;
+{ ABytes of it were not kept after all }
+procedure HeapDropForHost(ABytes: Int64);
 function HeapChargedExternalBytes: Int64;
 const
   { what the native allocator adds to each block it hands out (FPC's heap manager: its size word, rounded up) }
@@ -882,7 +886,7 @@ procedure NativeGuardRestore(Old: PtrUInt); noinline;
   margin is smaller in the same proportion }
 function NativeStackShare(Bytes: PtrUInt): PtrUInt; noinline;
 
-{ ---- a host's environment: time zone and randomness ---- }
+{ ---- a host's environment: time zone, locale and randomness ---- }
 type
   { Math.random's next value in realm Realm (a host's seeded stream or provider); False with the provider's
     exception pending }
@@ -893,10 +897,14 @@ type
 threadvar
   { the zone Date, Intl and Temporal.Now take in place of TZ and the system's ('' for none) }
   TimeZoneOverride: UnicodeString;
+  { the default locale Intl and the toLocale methods take in place of the system's ('' for none) }
+  LocaleOverride: UnicodeString;
   { a host's Math.random (nil: the engine's own) }
   HostRandom: THostRandomFn;
   { a host's clocks (nil: the system's) }
   HostClock: THostClockFn;
+  { how far the script's clocks are ahead of those, in nanoseconds: what its virtual timers waited (PassScriptTime) }
+  ClockAheadNs: Int64;
   { performance.timeOrigin (epoch milliseconds) and the monotonic time performance.now() counts from
     (TimeOriginInit) }
   TimeOriginMs: Double;
@@ -910,10 +918,15 @@ procedure SetClockOverride(EpochMs, MonoMs: Double); noinline;
 function EpochOverride(out Ms: Double): Boolean; noinline;
 { True with Ms the mocked monotonic time }
 function MonoOverride(out Ms: Double): Boolean; noinline;
-{ the epoch and monotonic times in nanoseconds a script reads under the mock: a host's clock, else the system's;
-  False with the host clock's exception pending }
+{ the epoch and monotonic times in nanoseconds a script reads under the mock: a host's clock, else the system's, and
+  ClockAheadNs on top; False with the host clock's exception pending }
 function HostEpochNs(out Ns: Int64): Boolean; noinline;
 function HostMonoNs(out Ns: Int64): Boolean; noinline;
+{ the script's clocks go on by Ms milliseconds that no real time took. They stop at the last instant their count of
+  nanoseconds holds }
+procedure PassScriptTime(Ms: Double);
+{ Ns with what the script's clocks are ahead, at most the last instant }
+function AheadOf(Ns: Int64): Int64;
 { HostEpochNs in whole milliseconds, the ones before the instant (floor, for an instant before the epoch) }
 function HostEpochMs(out Ms: Double): Boolean;
 { performance.now(): the milliseconds since the time origin, or the mock's monotonic time as it is; False with the
@@ -1184,22 +1197,37 @@ begin
   if Result then Ms := MonoOverrideP1 - 1 else Ms := 0;
 end;
 
+function AheadOf(Ns: Int64): Int64;
+var Ahead: Int64;
+begin
+  Ahead := ClockAheadNs;
+  if Ns > High(Int64) - Ahead then Result := High(Int64) else Result := Ns + Ahead;
+end;
+
+procedure PassScriptTime(Ms: Double);
+const LONGEST_MS = High(Int64) div 1000000;
+begin
+  if not (Ms > 0) then Exit;
+  if Ms >= LONGEST_MS then ClockAheadNs := High(Int64)
+  else ClockAheadNs := AheadOf(Trunc(Ms) * 1000000 + Round(Frac(Ms) * 1000000));
+end;
+
 function HostEpochNs(out Ns: Int64): Boolean;
 var F: THostClockFn;
 begin
   F := HostClock;
-  if Assigned(F) then Exit(F(0, Ns));
-  Ns := GetEpochNanoseconds;
   Result := True;
+  if Assigned(F) then Result := F(0, Ns) else Ns := GetEpochNanoseconds;
+  if Result then Ns := AheadOf(Ns);
 end;
 
 function HostMonoNs(out Ns: Int64): Boolean;
 var F: THostClockFn;
 begin
   F := HostClock;
-  if Assigned(F) then Exit(F(1, Ns));
-  Ns := GetNanoseconds;
   Result := True;
+  if Assigned(F) then Result := F(1, Ns) else Ns := GetNanoseconds;
+  if Result then Ns := AheadOf(Ns);
 end;
 
 function HostEpochMs(out Ms: Double): Boolean;
@@ -2239,6 +2267,7 @@ end;
 
 threadvar
   EngineExternalBytes: Int64;
+  KeptForHost: THeapExternalCharge;
 
 function HeapChargedExternalBytes: Int64; noinline;
 var EngineBytes, Struct: Int64;
@@ -2420,6 +2449,16 @@ end;
 procedure THeapExternalCharge.Clear;
 begin
   Release(FBytes);
+end;
+
+function HeapKeepForHost(ABytes: Int64): Boolean;
+begin
+  Result := KeptForHost.TryGrow(ABytes);
+end;
+
+procedure HeapDropForHost(ABytes: Int64);
+begin
+  KeptForHost.Release(ABytes);
 end;
 
 procedure HeapExternalAdd(Delta: Int64);
@@ -5085,6 +5124,7 @@ begin
   TempRoots := nil; TempTop := 0;
   GCOldBytes := 0; GCOldBytesAtMajor := 0; GCPromotedBytes := 0; GCMinorCount := 0; GCMajorCount := 0;
   GCAllocatedBytes := 0; GCPeakBytes := 0;
+  KeptForHost.Clear;
   { the atoms, symbols and shapes charged were freed above }
   StructBytes := 0; PermBytes := 0; ChargeCheckAt := 0; ChargePending := False; FreshDict := nil;
 end;
@@ -5096,6 +5136,7 @@ procedure GocciaCoreThreadvarCleanup;
 begin
   CurProfile := Default(TLangProfile);
   TimeZoneOverride := '';
+  LocaleOverride := '';
   Pages := nil;
   GrayStack := nil;
   EphKeys := nil;

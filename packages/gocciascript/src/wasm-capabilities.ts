@@ -35,3 +35,12 @@ export function browserSupportsWasmExceptions(
     return false;
   }
 }
+
+/** Minimum browser versions that can suspend a module until a promise is
+ *  settled (JavaScript Promise Integration). */
+export const SUSPENDING_BROWSERS =
+  "Chrome/Edge 137+, Firefox 153+, or Safari 27+";
+
+/** Whether this runtime can suspend a module. */
+export const browserSuspendsWasm = (): boolean =>
+  "Suspending" in WebAssembly && "promising" in WebAssembly;

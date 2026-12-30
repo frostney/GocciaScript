@@ -21,6 +21,43 @@ const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
 export const playsOnHover = (pointerType: string, wantsLessMotion: boolean) =>
   pointerType === "mouse" && !wantsLessMotion;
 
+/** A clip over its picture. It has nothing to show until its file is there, so
+ *  it fades in once it plays. */
+function Clip({
+  src,
+  label,
+  onFail,
+}: {
+  src: string;
+  label: string;
+  onFail: () => void;
+}) {
+  const [hasStarted, setStarted] = useState(false);
+  // Chrome leaves a muted video with `autoplay` standing when React adds it to
+  // the page. A clip that leaves the page before it starts has not failed.
+  const start = useCallback(
+    (video: HTMLVideoElement | null) => {
+      video?.play().catch(() => {
+        if (video.isConnected) onFail();
+      });
+    },
+    [onFail],
+  );
+  return (
+    <video
+      ref={start}
+      data-clip={hasStarted ? "playing" : "loading"}
+      src={src}
+      aria-label={label}
+      muted
+      loop
+      playsInline
+      onPlaying={() => setStarted(true)}
+      onError={onFail}
+    />
+  );
+}
+
 /** Something to build with the engine. Its clip plays while a mouse is over
  *  the card, unless the visitor asked for less motion. The button plays it
  *  until it is pressed again, mouse or not. The video is loaded when it first
@@ -33,16 +70,6 @@ export function UseCard({ id, title, text, clip, links = [] }: UseCase) {
     setPressed(false);
     setHovered(false);
   }, []);
-  // Chrome leaves a muted video with `autoplay` standing when React adds it to
-  // the page. A clip that leaves the page before it starts has not failed.
-  const start = useCallback(
-    (video: HTMLVideoElement | null) => {
-      video?.play().catch(() => {
-        if (video.isConnected) stop();
-      });
-    },
-    [stop],
-  );
   const enter = ({ pointerType }: PointerEvent) =>
     setHovered(
       playsOnHover(pointerType, window.matchMedia(REDUCED_MOTION).matches),
@@ -73,20 +100,10 @@ export function UseCard({ id, title, text, clip, links = [] }: UseCase) {
           }
         >
           <AspectRatio ratio={16 / 10} fit="cover">
-            {isPlaying ? (
-              <video
-                ref={start}
-                src={`/home/${id}.mp4`}
-                poster={`/home/${id}.webp`}
-                aria-label={clip}
-                muted
-                loop
-                playsInline
-                onError={stop}
-              />
-            ) : (
-              // biome-ignore lint/performance/noImgElement: a small file of its own size
-              <img src={`/home/${id}.webp`} alt={clip} loading="lazy" />
+            {/* biome-ignore lint/performance/noImgElement: a small file of its own size */}
+            <img src={`/home/${id}.webp`} alt={clip} loading="lazy" />
+            {isPlaying && (
+              <Clip src={`/home/${id}.mp4`} label={clip} onFail={stop} />
             )}
           </AspectRatio>
         </Overlay>
