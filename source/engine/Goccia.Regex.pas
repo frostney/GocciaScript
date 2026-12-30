@@ -675,61 +675,6 @@ var
       end;
     end;
   end;
-  procedure SiftDown(Root, Limit: Integer);
-  var Child, Swap: Integer; Tmp: TRegExpCharRange;
-  begin
-    while Root * 2 + 1 <= Limit do
-    begin
-      Child := Root * 2 + 1;
-      Swap := Root;
-      if Ranges[Swap].Lo < Ranges[Child].Lo then Swap := Child;
-      if (Child + 1 <= Limit) and (Ranges[Swap].Lo < Ranges[Child + 1].Lo) then Swap := Child + 1;
-      if Swap = Root then Exit;
-      Tmp := Ranges[Root];
-      Ranges[Root] := Ranges[Swap];
-      Ranges[Swap] := Tmp;
-      Root := Swap;
-    end;
-  end;
-  { sorted, merged ranges in place within Ranges[0..Count - 1]; returns the merged count }
-  function NormalizeInPlace(Count: Integer): Integer;
-  var A, B, OutLen: Integer; Tmp: TRegExpCharRange;
-  begin
-    if Count <= 1 then Exit(Count);
-    if Count <= 16 then
-    begin
-      for A := 1 to Count - 1 do
-      begin
-        Tmp := Ranges[A];
-        B := A - 1;
-        while (B >= 0) and (Ranges[B].Lo > Tmp.Lo) do begin Ranges[B + 1] := Ranges[B]; Dec(B); end;
-        Ranges[B + 1] := Tmp;
-      end;
-    end
-    else
-    begin
-      for A := (Count - 2) div 2 downto 0 do SiftDown(A, Count - 1);
-      for A := Count - 1 downto 1 do
-      begin
-        Tmp := Ranges[0];
-        Ranges[0] := Ranges[A];
-        Ranges[A] := Tmp;
-        SiftDown(0, A - 1);
-      end;
-    end;
-    OutLen := 1;
-    for A := 1 to Count - 1 do
-      if Ranges[A].Lo <= Ranges[OutLen - 1].Hi + 1 then
-      begin
-        if Ranges[A].Hi > Ranges[OutLen - 1].Hi then Ranges[OutLen - 1].Hi := Ranges[A].Hi;
-      end
-      else
-      begin
-        if OutLen <> A then Ranges[OutLen] := Ranges[A];
-        Inc(OutLen);
-      end;
-    Result := OutLen;
-  end;
   { append one alternative's ranges into Ranges, normalizing in bounded chunks whenever a run would
     otherwise overflow CurCap; after normalizing, grow when less than half the buffer is free so
     every sort of C ranges is amortized over at least C/2 appended ranges (or the rest of the run) }
@@ -742,7 +687,7 @@ var
     CurCap := Length(Ranges);
     if (Pos > MergedCount) and (Int64(Pos) + Add > CurCap) then
     begin
-      Pos := NormalizeInPlace(Pos);
+      NormalizeCharRanges(Ranges, Pos);
       MergedCount := Pos;
     end;
     if (Int64(Pos) + Add > CurCap) or
@@ -1071,7 +1016,7 @@ begin
         Inc(S, 3);
       end;
       CollectAlt(Tail, K, DestPos, Merged, Remaining);
-      DestPos := NormalizeInPlace(DestPos);
+      NormalizeCharRanges(Ranges, DestPos);
       if DestPos < Length(Ranges) then
       begin
         CheckRegExpWorkspace(WorkspaceBytes + SynthesizedRangeBytes +

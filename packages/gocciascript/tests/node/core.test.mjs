@@ -33,6 +33,7 @@ test("a script prints, and its exit code is 0", async () => {
       stderr: "",
       truncated: false,
       aborted: false,
+      value: undefined,
       files: {},
       deleted: [],
     },
@@ -276,6 +277,18 @@ test("a script has no network unless its host lists the address", async () => {
   assert.equal(allowed.stdout, "200 site answers /a\n", allowed.stderr);
   const other = await run(ask, { allowNet: ["example.com"] });
   assert.match(other.stderr, /PermissionDenied: net/);
+});
+
+test("a fetch is answered while the script waits in short steps", async () => {
+  const inSteps = await run(
+    `let status = "none";
+     ${SLEEP}1).value;
+     fetch("${site.url}/a").then((r) => { status = r.status; });
+     for (const _ of Array(200).keys()) { if (status !== "none") break; ${SLEEP}10).value; }
+     console.log(status);`,
+    { allowNet: [site.host] },
+  );
+  assert.equal(inSteps.stdout, "200\n", inSteps.stderr);
 });
 
 test("a script cannot grant itself anything", async () => {

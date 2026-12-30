@@ -34,6 +34,7 @@ const UCD_FILES = [
   "emoji/emoji-data.txt",
   "CaseFolding.txt",
   "UnicodeData.txt",
+  "SpecialCasing.txt",
 ];
 
 const EMOJI_SEQUENCE_FILES = [
@@ -212,10 +213,27 @@ function parseCaseFolding(text) {
   return pairs;
 }
 
-function parseRegExpNonUnicodeUppercase(text) {
+// The code points whose unconditional full uppercase is more than one character.
+function parseMultiCharacterUppercase(specialCasingText) {
+  const sources = new Set();
+
+  forEachUCDLine(specialCasingText, 5, (parts) => {
+    if (parts[4].length === 0 && parts[3].split(/\s+/).length > 1) {
+      sources.add(parseInt(parts[0], 16));
+    }
+  });
+
+  return sources;
+}
+
+// ES2026 §22.2.2.7.3 Canonicalize: without u or v, a character is uppercased
+// with the full mapping and stays as it is when that gives more than one
+// character, so its simple uppercase in UnicodeData.txt does not count.
+function parseRegExpNonUnicodeUppercase(unicodeDataText, specialCasingText) {
+  const multiCharacterUppercase = parseMultiCharacterUppercase(specialCasingText);
   const pairs = [];
 
-  forEachUCDLine(text, 13, (parts) => {
+  forEachUCDLine(unicodeDataText, 13, (parts) => {
     if (parts[12].length === 0) {
       return;
     }
@@ -223,6 +241,9 @@ function parseRegExpNonUnicodeUppercase(text) {
     const source = parseInt(parts[0], 16);
     const target = parseInt(parts[12], 16);
     if (source >= 0x80 && target < 0x80) {
+      return;
+    }
+    if (multiCharacterUppercase.has(source)) {
       return;
     }
 
@@ -739,6 +760,7 @@ async function main() {
     emojiText,
     caseFoldingText,
     unicodeDataText,
+    specialCasingText,
   ] = await Promise.all(
     UCD_FILES.map((file) => downloadUCDFile(unicodeVersion, file)),
   );
@@ -784,7 +806,10 @@ async function main() {
   }
   const emojiData = parseUCDRangeFile(emojiText);
   const caseFoldingPairs = parseCaseFolding(caseFoldingText);
-  const nonUnicodeUppercasePairs = parseRegExpNonUnicodeUppercase(unicodeDataText);
+  const nonUnicodeUppercasePairs = parseRegExpNonUnicodeUppercase(
+    unicodeDataText,
+    specialCasingText,
+  );
   const stringProperties = collectEmojiStringProperties(emojiSequenceTexts);
 
   const binaryProperties = new Map([

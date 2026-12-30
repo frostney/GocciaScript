@@ -156,6 +156,7 @@ type
     FOnEngineTemplate: TGocciaSandboxEngineTemplateSource;
     FOnFormatFailure: TGocciaSandboxFailureFormatter;
     FPrintRootResult: Boolean;
+    FCopyRootResult: Boolean;
     FDeterministic: Boolean;
     FCompileRuns: Boolean;
     { the runs under way, an attached engine left out }
@@ -237,6 +238,10 @@ type
     { the root run's completion value as String gives it (ResultText) }
     property PrintRootResult: Boolean read FPrintRootResult
       write FPrintRootResult;
+    { the root run's completion value as a nested run's comes back (ResultEncoded), for a host that takes it out of the
+      engine. PrintRootResult goes first. OnConfigureEngine may still set either }
+    property CopyRootResult: Boolean read FCopyRootResult
+      write FCopyRootResult;
   end;
 
 implementation
@@ -340,19 +345,25 @@ begin
 end;
 
 procedure TGocciaSandboxRun.CaptureConsole(const AMethod, ALine: UnicodeString);
+const
+  RECORD_BYTES = 64;
 begin
+  { first, because it can set Silent, or raise: then the line is not kept }
   if Assigned(LogLine) then
     LogLine(AMethod, ALine);
-  if not Silent then
-    try
-      Output.Add(ALine);
-    except
-      on EOutOfMemory do
-      begin
-        FOutOfMemory := True;
-        raise;
-      end;
+  if Silent then
+    Exit;
+  { UTF-8 twice: in the list, and in the text that is made of it at the end }
+  Engine.ChargeHostMemory(2 * Int64(UTF8CharsLength(PWideChar(ALine), Length(ALine))) + RECORD_BYTES);
+  try
+    Output.Add(ALine);
+  except
+    on EOutOfMemory do
+    begin
+      FOutOfMemory := True;
+      raise;
     end;
+  end;
 end;
 
 { a path that left the sandbox root was clamped back into it: audited as a
@@ -527,8 +538,6 @@ begin
   Engine.ExposeTimers := False;
   Engine.MaxInstructions := FHost.MaxInstructions;
   Engine.InspectDepth := FHost.InspectDepth;
-  if FHost.PrintRootResult then
-    Engine.ResultForm := grfString;
 end;
 
 procedure TGocciaSandboxRun.Configure;
@@ -552,6 +561,12 @@ begin
     FConfigured := True;
     FHost.OnConfigureEngine(Self);
   end;
+  if Parent <> nil then
+    Exit;
+  if FHost.PrintRootResult then
+    Engine.ResultForm := grfString
+  else if FHost.CopyRootResult then
+    Engine.ResultForm := grfSandbox;
 end;
 
 procedure TGocciaSandboxRun.Classify(const AResult: TGocciaRunResult);
@@ -561,7 +576,7 @@ begin
     FResult.Ok := True;
     FResult.ExitCode := 0;
     FResult.FailureKind := sfkNone;
-    if Parent <> nil then
+    if Engine.ResultForm = grfSandbox then
     begin
       FResult.ResultEncoded := AResult.ResultText;
       FResult.HasResultEncoded := AResult.HasResult;

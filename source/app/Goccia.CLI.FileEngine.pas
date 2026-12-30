@@ -43,9 +43,13 @@ type
     { the console's lines go to the capture (a JSON report), are dropped (--silent), or go to stdout; and to the
       --log file through LogLine when it is open }
     Capturing, Silent: Boolean;
+    { the capture has no use for StdoutText and StderrText, which stay empty }
+    OutputOnly: Boolean;
     { every printed line on stderr, whatever its method: a structured report owns stdout }
     ToStderr: Boolean;
     LogLine: procedure(const AMethod, ALine: string) of object;
+    { the engine whose lines these are: what Capturing keeps of them counts against its memory limit }
+    Engine: TGocciaEngine;
     procedure Emit(const AMethod, ALine: UnicodeString);
     constructor Create;
     procedure CaptureOutput(const AMethod, ALine: UnicodeString);
@@ -292,16 +296,30 @@ end;
 procedure TGocciaConsoleCapture.CaptureOutput(const AMethod, ALine: UnicodeString);
 var
   Method, Line: string;
+
+  procedure Keep(var AMethodLines: TStringBuffer; const AText: string);
+  var
+    Grows: Int64;
+  begin
+    { before either buffer grows }
+    Grows := FOutputLines.GrowthFor(Length(Line) + Length(sLineBreak));
+    if not OutputOnly then
+      Inc(Grows, AMethodLines.GrowthFor(Length(AText) + Length(sLineBreak)));
+    Engine.ChargeHostMemory(Grows);
+    FOutputLines.AppendLine(Line);
+    if not OutputOnly then
+      AMethodLines.AppendLine(AText);
+  end;
+
 begin
   { the text the console writes: each unpaired surrogate as U+FFFD, which the report's JSON would otherwise
     escape as \uD800 }
   Method := AMethod;
   Line := ToWellFormedUTF16(ALine);
-  FOutputLines.AppendLine(Line);
   if ConsoleMethodWritesToStderr(Method) then
-    FStderrLines.AppendLine(UnformatLine(Method, Line))
+    Keep(FStderrLines, UnformatLine(Method, Line))
   else
-    FStdoutLines.AppendLine(UnformatLine(Method, Line));
+    Keep(FStdoutLines, UnformatLine(Method, Line));
 end;
 
 { --silent }

@@ -30,8 +30,9 @@ procedure InstallHostHooks;
 procedure InitTest262Engine(CannotBlock: Boolean);
 { the engine InitTest262Engine made, ended: a thread that runs another case after it makes a new one }
 procedure DoneTest262Engine;
-{ --deterministic for the engine InitTest262Engine made: time frozen at the epoch in UTC, and Math.random from the
-  portable seeded stream (Goccia.HostEnvironment), a realm $262.createRealm makes forking its creator's stream }
+{ --deterministic for the engine InitTest262Engine made: time frozen at the epoch in UTC, the default locale en-US, and
+  Math.random from the portable seeded stream (Goccia.HostEnvironment), a realm $262.createRealm makes forking its
+  creator's stream }
 procedure SetTest262Deterministic;
 { one run on the engine InitTest262Engine made: the harness files in order, then TestFile }
 function RunTest262Case(const Harness: array of string; const TestFile: string; Strict, IsModule: Boolean): TGocciaT262Outcome;
@@ -255,18 +256,43 @@ end;
 { print(...): the arguments as strings, joined by spaces, a line in PrintText (doneprintHandle.js reports $DONE's
   outcome through it) }
 function Host_Print(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var I: Integer; S: TValue; Line: UnicodeString;
+var I: Integer; S: TValue; Line: UnicodeString; Kept: Int64;
+
+  { before the text is there; the space or the line break after it included }
+  function Keep(Len: Int64): Boolean;
+  begin
+    Result := HeapKeepForHost(SizeOf(WideChar) * (Len + 1));
+    if Result then Inc(Kept, SizeOf(WideChar) * (Len + 1)) else ThrowMemoryLimit;
+  end;
+
 begin
   Line := '';
-  for I := 1 to Argc do
-  begin
-    if not ToStringV(Args[I], S) then Exit(False);
-    if I > 1 then Line := Line + ' ';
-    Line := Line + StrToUnicode(StrOf(S));
+  Kept := 0;
+  Result := False;
+  try
+    if (Argc = 0) and not Keep(0) then Exit;
+    for I := 1 to Argc do
+    begin
+      if not ToStringV(Args[I], S) then Exit;
+      PushRoot(S);   { Keep can collect }
+      if Keep(StrOf(S)^.Len) then
+      begin
+        if I > 1 then Line := Line + ' ';
+        Line := Line + StrToUnicode(StrOf(RootAt(TempTop - 1)));
+        PopRoots(1);
+      end
+      else
+      begin
+        PopRoots(1);
+        Exit;
+      end;
+    end;
+    PrintBuf := PrintBuf + Line + #10;
+    Result := True;
+  finally
+    if not Result then HeapDropForHost(Kept);
   end;
-  PrintBuf := PrintBuf + Line + #10;
   Res := VUndefined;
-  Result := True;
 end;
 
 procedure InitTest262Engine(CannotBlock: Boolean);
@@ -300,6 +326,9 @@ procedure DoneTest262Engine;
 begin
   LimitsDisarm;
   EngineDone;
+  { the profile's, which the thread's next engine does not have }
+  TimeZoneOverride := '';
+  LocaleOverride := '';
   if T262Randoms <> nil then
   begin
     HostRandom := nil;
