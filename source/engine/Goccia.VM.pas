@@ -12073,6 +12073,191 @@ begin
   Result := True;
 end;
 
+{ FastLoop's cases with operands of their own. FPC gives a variable of FastLoop one place for the whole loop, for most
+  of them memory, so a case that reads its operands into FastLoop's VA and VB writes them to memory and reads them
+  back at once. A parameter or variable of a function inlined there lives in a register for that case only.
+  Fast<Op> is R[A] := VA op VB for int32 operands, then two doubles (the numeric kernels' common case), then mixed
+  numbers; False, with R[A] as it was, for any other operand, which is Execute's }
+function FastAdd(VA, VB: TValue; const R: PValue; const A: NativeInt): Boolean; inline;
+var Sum: Int64;
+begin
+  Result := True;
+  if ((VA shr 48) = TAG_INT_HI) and ((VB shr 48) = TAG_INT_HI) then
+  begin
+    Sum := Int64(Int32(UInt32(VA))) + Int64(Int32(UInt32(VB)));
+    if (Sum >= -2147483648) and (Sum <= 2147483647) then R[A] := TAG_INT or QWord(UInt32(Sum))
+    else R[A] := MkDouble(Sum);
+  end
+  else if (VA < DOUBLE_LIMIT) and (VB < DOUBLE_LIMIT) then R[A] := MkArith(PDouble(@VA)^ + PDouble(@VB)^)
+  else if IsNumber(VA) and IsNumber(VB) then R[A] := MkArith(NumOf(VA) + NumOf(VB))
+  else Result := False;
+end;
+
+function FastSub(VA, VB: TValue; const R: PValue; const A: NativeInt): Boolean; inline;
+var Sum: Int64;
+begin
+  Result := True;
+  if ((VA shr 48) = TAG_INT_HI) and ((VB shr 48) = TAG_INT_HI) then
+  begin
+    Sum := Int64(Int32(UInt32(VA))) - Int64(Int32(UInt32(VB)));
+    if (Sum >= -2147483648) and (Sum <= 2147483647) then R[A] := TAG_INT or QWord(UInt32(Sum))
+    else R[A] := MkDouble(Sum);
+  end
+  else if (VA < DOUBLE_LIMIT) and (VB < DOUBLE_LIMIT) then R[A] := MkArith(PDouble(@VA)^ - PDouble(@VB)^)
+  else if IsNumber(VA) and IsNumber(VB) then R[A] := MkArith(NumOf(VA) - NumOf(VB))
+  else Result := False;
+end;
+
+function FastMul(VA, VB: TValue; const R: PValue; const A: NativeInt): Boolean; inline;
+var Sum: Int64;
+begin
+  Result := True;
+  if ((VA shr 48) = TAG_INT_HI) and ((VB shr 48) = TAG_INT_HI) then
+  begin
+    Sum := Int64(Int32(UInt32(VA))) * Int64(Int32(UInt32(VB)));
+    { a zero product of a negative operand is -0, a double }
+    if (Sum >= -2147483648) and (Sum <= 2147483647) and
+       not ((Sum = 0) and ((Int32(UInt32(VA)) < 0) or (Int32(UInt32(VB)) < 0))) then
+      R[A] := TAG_INT or QWord(UInt32(Sum))
+    else R[A] := MkDouble(Double(Int32(UInt32(VA))) * Double(Int32(UInt32(VB))));
+  end
+  else if (VA < DOUBLE_LIMIT) and (VB < DOUBLE_LIMIT) then R[A] := MkArith(PDouble(@VA)^ * PDouble(@VB)^)
+  else if IsNumber(VA) and IsNumber(VB) then R[A] := MkArith(NumOf(VA) * NumOf(VB))
+  else Result := False;
+end;
+
+{ VA + N, N the instruction's int32 }
+function FastAddI(VA: TValue; N: Integer; const R: PValue; const A: NativeInt): Boolean; inline;
+var Sum: Int64;
+begin
+  Result := True;
+  if (VA shr 48) = TAG_INT_HI then
+  begin
+    Sum := Int64(Int32(UInt32(VA))) + N;
+    if (Sum >= -2147483648) and (Sum <= 2147483647) then R[A] := TAG_INT or QWord(UInt32(Sum))
+    else R[A] := MkDouble(Sum);
+  end
+  else if VA < DOUBLE_LIMIT then R[A] := MkArith(PDouble(@VA)^ + N)
+  else Result := False;
+end;
+
+{ VA Op VB of two numbers, 1 or 0; -1 for any other operand. Op is a constant, so each case keeps one comparison }
+function FastCompare(VA, VB: TValue; const Op: TOp): Integer; inline;
+begin
+  if ((VA shr 48) = TAG_INT_HI) and ((VB shr 48) = TAG_INT_HI) then
+    case Op of
+      opLt: Result := Ord(Int32(UInt32(VA)) < Int32(UInt32(VB)));
+      opLe: Result := Ord(Int32(UInt32(VA)) <= Int32(UInt32(VB)));
+      opGt: Result := Ord(Int32(UInt32(VA)) > Int32(UInt32(VB)));
+    else Result := Ord(Int32(UInt32(VA)) >= Int32(UInt32(VB)));
+    end
+  else if IsNumber(VA) and IsNumber(VB) then
+    case Op of
+      opLt: Result := Ord(NumOf(VA) < NumOf(VB));
+      opLe: Result := Ord(NumOf(VA) <= NumOf(VB));
+      opGt: Result := Ord(NumOf(VA) > NumOf(VB));
+    else Result := Ord(NumOf(VA) >= NumOf(VB));
+    end
+  else Result := -1;
+end;
+
+{ StrictEquals: 1 or 0; -1 for two BigInts and for strings long enough to need the limits' polls }
+function FastStrictEquals(VA, VB: TValue): Integer; inline;
+begin
+  if VA = VB then Result := Ord(not IsDouble(VA) or (PDouble(@VA)^ = PDouble(@VA)^))
+  else if ((VA shr 48) = TAG_PTR_HI) and ((VB shr 48) = TAG_PTR_HI) then
+  begin
+    if IsString(VA) and IsString(VB) then
+    begin
+      if (StrOf(VA)^.Len > STR_CMP_POLL_UNITS) and (StrOf(VA)^.Len = StrOf(VB)^.Len) then Result := -1
+      else Result := Ord(FastStrEquals(StrOf(VA), StrOf(VB)));
+    end
+    else if IsBigInt(VA) and IsBigInt(VB) then Result := -1
+    else Result := 0;   { objects and symbols: the same one only }
+  end
+  { a double against a Number: equal by value (1 and 1.0, 0 and -0); any other pair of different bits (ints, the
+    specials, a pointer and a non-pointer) differs }
+  else if (VA < DOUBLE_LIMIT) or (VB < DOUBLE_LIMIT) then
+    Result := Ord(IsNumber(VA) and IsNumber(VB) and (NumOf(VA) = NumOf(VB)))
+  else Result := 0;
+end;
+
+{ R[A] := VA[VB] for an int32 index of an element that is there, or of a typed array over an ordinary buffer (the
+  length is the view's) whose kind is read without a call; False for anything else }
+function FastGetElem(VA, VB: TValue; const R: PValue; const A: NativeInt): Boolean; inline;
+var O, Buf: PObj; E: PValueArray; V: TValue; I: Integer; P: PByte;
+begin
+  Result := False;
+  if IsInt(VB) and IsObject(VA) then
+  begin
+    O := ObjOf(VA);
+    I := IntOf(VB);
+    E := O^.Elements;
+    if E <> nil then
+    begin
+      if (I >= 0) and (I < Integer(E^.Len)) then
+      begin
+        V := E^.Data[I];
+        if V <> VHole then begin R[A] := V; Result := True; end;
+      end;
+    end
+    else if (O^.OKind = okTypedArray) and (I >= 0) and (I < Int32(UInt32(O^.Aux2))) then
+    begin
+      Buf := ObjOf(O^.Aux1);
+      if (Buf^.OFlags and bfNoCellRead) = 0 then
+      begin
+        P := @PBytes(PtrOf(Buf^.Aux1))^.Data[0] + O^.Pad;
+        Result := True;
+        case O^.OFlags shr 4 of
+          taInt8: R[A] := MkInt(PShortInt(P)[I]);
+          taUint8, taUint8C: R[A] := MkInt(P[I]);
+          taInt16: R[A] := MkInt(PSmallInt(P)[I]);
+          taUint16: R[A] := MkInt(PWord(P)[I]);
+          taInt32: R[A] := MkInt(PLongInt(P)[I]);
+          taUint32: R[A] := MkNumber(PLongWord(P)[I]);
+          taFloat32: R[A] := MkNumber(PSingle(P)[I]);
+          taFloat64: R[A] := MkNumber(PDouble(P)[I]);
+        else Result := False;
+        end;
+      end;
+    end;
+  end;
+end;
+
+{ an array iterator's step, It the register that holds it with its next method behind it: the element in R[A]; False
+  when it is another iterator, at its end or at a hole }
+function FastArrayNext(It: PValue; const R: PValue; const A: NativeInt): Boolean; inline;
+var O, List: PObj; E: PValueArray; V: TValue; I: Integer;
+begin
+  Result := False;
+  V := It[0];
+  if IsObject(V) and (It[1] = ArrayIterNextFn) then
+  begin
+    O := ObjOf(V);
+    if (O^.OKind = okIterator) and (O^.OFlags = 0) then
+    begin
+      V := O^.Aux1;
+      if IsObject(V) then
+      begin
+        List := ObjOf(V);
+        E := List^.Elements;
+        I := IntOf(O^.Aux2);
+        if (E <> nil) and ((List^.OFlags and 64) = 0) and (List^.OKind in [okArray, okArguments]) and
+           (I < Integer(E^.Len)) then
+        begin
+          V := E^.Data[I];
+          if V <> VHole then
+          begin
+            R[A] := V;
+            O^.Aux2 := MkInt(I + 1);
+            Result := True;
+          end;
+        end;
+      end;
+    end;
+  end;
+end;
+
 {$I Goccia.FastLoop.inc}
 
 {$IFDEF GOCCIA_NO_THREADS}

@@ -151,6 +151,7 @@ Measured comparisons with QuickJS are in [docs/engine/README.md](engine/README.m
 FPC spills whole live ranges, the variable with the most interferences first. In `Execute`, which spans the whole instruction set, the dispatch variables (PC, the register base, the code pointer) therefore live in memory, and PC's store-to-load chain bounds the dispatch rate. `FastLoop` exists for that reason: it calls little, allocates only where an instruction must, and keeps its loop variables in registers. It reads operands from the instruction in memory through an instruction pointer rather than from a decoded word. Keep it that way:
 
 - add a fast path to `FastLoop` only for an instruction that is hot across workloads, and put its slow path in a `noinline` helper (`XFastGetElem`, `XFastNative`)
+- give a hot case's operands their own registers: read them as the parameters of a small `inline` function (`FastAdd`, `FastCompare`), not into `FastLoop`'s own variables. FPC gives each of those one place for the whole loop, for most of them memory, so the case would write its operands out and read them back at once
 - keep managed types (strings, dynamic arrays) and `try` blocks out of `Execute`, `FastLoop` and their hot helpers: FPC gives such a function an exception frame and initialize/finalize calls on every call; check the disassembly for `fpc_pushexceptaddr`
 - read a threadvar in a statement of its own in hot code; the units carry notes where FPC 3.3.1 miscompiled a combined access
 
