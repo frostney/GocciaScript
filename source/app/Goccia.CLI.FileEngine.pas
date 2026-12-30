@@ -130,10 +130,11 @@ function RuntimeSuggestion(const AMessage: string): string;
   frame from the file it is in. AEngine says which files the run loaded; AWithheld names a file whose source no
   report shows; AFrameSource: the virtual filesystem a sandbox run's modules come from (nil: the host's files);
   AFrames: a code frame at all; ASuggestions: the host's suggestions; ATimeoutMs and AMaxInstructions: the limits
-  a spent one names }
+  a spent one names; ALineBreak: what ends each line }
 function FailureText(const AFileName: string; const AResult: TGocciaRunResult; const ASource: TStringList;
   AEngine: TGocciaEngine; const AWithheld: string; const AFrameSource: TSandboxVirtualFileSystem;
-  AFrames, ASuggestions, AColor: Boolean; ATimeoutMs, AMaxInstructions: Int64): string;
+  AFrames, ASuggestions, AColor: Boolean; ATimeoutMs, AMaxInstructions: Int64;
+  const ALineBreak: string = sLineBreak): string;
 { a run or suite abort as a JSON report's error object (type, message, null line and column, fileName under
   --hide-paths), shared by ErrorInfoOf and GocciaTestRunner's suite aborts }
 function AbortErrorInfoOf(const AFileName: string; const AAborted: TGocciaAbort;
@@ -890,7 +891,8 @@ end;
   suggestions (meant for the host, not for a sandbox child's caller). }
 function FailureText(const AFileName: string; const AResult: TGocciaRunResult; const ASource: TStringList;
   AEngine: TGocciaEngine; const AWithheld: string; const AFrameSource: TSandboxVirtualFileSystem;
-  AFrames, ASuggestions, AColor: Boolean; ATimeoutMs, AMaxInstructions: Int64): string;
+  AFrames, ASuggestions, AColor: Boolean; ATimeoutMs, AMaxInstructions: Int64;
+  const ALineBreak: string = sLineBreak): string;
 var
   Name, Suggestion, ErrorPath, FramePath, Resolved, Root: string;
   Source, Loaded: TStringList;
@@ -912,7 +914,7 @@ begin
   begin
     { a limit a set-up step spent is followed by the file that spent it (SetupAbortOf) }
     if AResult.ErrorFile <> '' then
-      Result := Result + sLineBreak + '  --> ' + HiddenDiagnosticPath(AResult.ErrorFile, Root);
+      Result := Result + ALineBreak + '  --> ' + HiddenDiagnosticPath(AResult.ErrorFile, Root);
     Exit;
   end;
   if not AResult.ErrorIsError then
@@ -929,7 +931,7 @@ begin
       Resolved := HiddenDiagnosticPath(Resolved, Root);
     Exit(FormatErrorWithSourceContext(Name, ToWellFormedUTF16(AResult.ErrorText),
       HiddenDiagnosticPath(AResult.ErrorFile, Root), AResult.ErrorLine, AResult.ErrorColumn, nil, AColor,
-      '') + '  Resolved to: ' + Resolved + sLineBreak);
+      '', 1, ALineBreak) + '  Resolved to: ' + Resolved + ALineBreak);
   end;
   Suggestion := '';
   if ASuggestions then
@@ -979,7 +981,7 @@ begin
     try
       Result := FormatErrorWithSourceContext(Name, ToWellFormedUTF16(AResult.ErrorText),
         HiddenDiagnosticPath(ErrorPath, Root), AResult.ErrorLine, AResult.ErrorColumn,
-        Source, AColor, Suggestion);
+        Source, AColor, Suggestion, 1, ALineBreak);
     finally
       Loaded.Free;
     end;

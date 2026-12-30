@@ -167,7 +167,7 @@ type
     function DefineCommandLineVirtualModules(const AEngine: TGocciaEngine; out AError: string): Boolean;
     function FailureText(const AFileName: string; const AResult: TGocciaRunResult; const ASource: TStringList;
       AEngine: TGocciaEngine; const AWithheld: string; const AFrameSource: TSandboxVirtualFileSystem;
-      AFrames, ASuggestions, AColor: Boolean): string;
+      AFrames, ASuggestions, AColor: Boolean; const ALineBreak: string = sLineBreak): string;
     procedure RunSource(const AFileName: string; const ASource: TStringList; AReportIndex: Integer = -1);
     procedure RunFilesParallel(const AFiles: TStringList);
     { a parallel file whose source does not load: its report, the class and message of the failure (as
@@ -940,16 +940,16 @@ end;
 
 function TGocciaRunnerApp.FailureText(const AFileName: string; const AResult: TGocciaRunResult; const ASource: TStringList;
   AEngine: TGocciaEngine; const AWithheld: string; const AFrameSource: TSandboxVirtualFileSystem;
-  AFrames, ASuggestions, AColor: Boolean): string;
+  AFrames, ASuggestions, AColor: Boolean; const ALineBreak: string = sLineBreak): string;
 begin
   { a host-mode file's limits are its engine's, resolved with its own config; a sandbox run's come from the command
     line and the root config, which a child's remaining time does not change in the report }
   if FSandboxActive or not Assigned(AEngine) then
     Result := Goccia.CLI.FileEngine.FailureText(AFileName, AResult, ASource, AEngine, AWithheld, AFrameSource, AFrames,
-      ASuggestions, AColor, EngineOptions.Timeout.ValueOr(0), EngineOptions.MaxInstructions.ValueOr(0))
+      ASuggestions, AColor, EngineOptions.Timeout.ValueOr(0), EngineOptions.MaxInstructions.ValueOr(0), ALineBreak)
   else
     Result := Goccia.CLI.FileEngine.FailureText(AFileName, AResult, ASource, AEngine, AWithheld, AFrameSource, AFrames,
-      ASuggestions, AColor, AEngine.TimeoutMs, AEngine.MaxInstructions);
+      ASuggestions, AColor, AEngine.TimeoutMs, AEngine.MaxInstructions, ALineBreak);
 end;
 
 procedure TGocciaRunnerApp.ReportFailure(const AFileName: string;
@@ -1919,7 +1919,7 @@ end;
 function TGocciaRunnerApp.FormatSandboxFailure(const ARun: TGocciaSandboxRun; const AResult: TGocciaRunResult): string;
 begin
   Result := FailureText(ARun.EntryPath, AResult, ARun.Source, ARun.Engine, '', ARun.Context.Fs,
-    ARun.Parent = nil, ARun.Parent = nil, False);
+    ARun.Parent = nil, ARun.Parent = nil, False, ARun.LineBreak);
 end;
 
 { The sandbox path to run. A host entry inside a copied input runs from there; any other host entry is copied,

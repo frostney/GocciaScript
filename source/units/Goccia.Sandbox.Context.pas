@@ -517,7 +517,7 @@ begin
     Options, Error) then
   begin
     AResult.ErrorOutput := AResult.ErrorOutput +
-      'goccia: ' + Error + sLineBreak;
+      'goccia: ' + Error + #10;
     AResult.ExitCode := 2;
     Exit;
   end;
@@ -525,7 +525,7 @@ begin
   if not Assigned(FRunScriptCallback) then
   begin
     AResult.ErrorOutput := AResult.ErrorOutput +
-      'goccia: nested script execution is not configured' + sLineBreak;
+      'goccia: nested script execution is not configured' + #10;
     AResult.ExitCode := 127;
     Exit;
   end;
@@ -539,7 +539,7 @@ begin
   begin
     if RunResult.ErrorMessage <> '' then
       AResult.ErrorOutput := AResult.ErrorOutput + 'goccia: ' +
-        RunResult.ErrorMessage + sLineBreak;
+        RunResult.ErrorMessage + #10;
     AResult.ExitCode := RunResult.ExitCode;
   end;
 end;
