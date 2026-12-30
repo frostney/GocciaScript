@@ -302,6 +302,9 @@ reason when its path holds an embedded NUL or an unpaired surrogate, before the
 lockfile or the cache is touched; only a `goccia.json` found walking up may be
 missing. Runs read imports only from `goccia.json` or `--import-map`, so a
 `goccia.toml` or `goccia.json5` root config is a usage error in install mode.
+The root config's permissions govern the install of a map that a config's
+`import-map` names; for any other map, those of the config that governs the map
+do.
 An `--add`, `--remove`, or `--update` touches only the packages it names;
 `--install` touches every package. A touched package is re-derived from all
 of its entries, and a package no entry names any more is dropped and pruned.

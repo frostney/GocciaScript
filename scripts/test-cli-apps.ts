@@ -29362,7 +29362,12 @@ await section("Pipe script paths: process substitution, named pipes, /dev/stdin,
       writeFileSync(join(project, "b.js"), "console.log(2);\n");
       writeFileSync(join(many, "heap.test.js"), 'test("kept", () => { expect({ a: 1 }).toEqual({ a: 1 }); });\n');
       writeFileSync(join(many, "nested.js"), 'import { runScript } from "goccia"; console.log(typeof runScript);\n');
+      const mapped = join(project, "mapped");
+      mkdirSync(mapped);
+      writeFileSync(join(mapped, "goccia.json"), '{"import-map": "../in-pipe.json"}\n');
       const refusals: [string, string, string, string[]][] = [
+        ["a root config's import map", "--import-map", many,
+          [resolve(RUNNER), "--config=project/mapped/goccia.json", "project/b.js", "nested.js"]],
         // the root config's manifest beside the command line's: each file's engine reads both
         ["a root config's manifest beside --modules", "--modules", project,
           [resolve(RUNNER), "--modules=../regular.json", "a.js", "b.js"]],

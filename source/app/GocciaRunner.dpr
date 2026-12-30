@@ -549,13 +549,13 @@ end;
 { The import map is --import-map when given, which install mode never edits, else the goccia.json found walking up
   from the working directory (created by --add when there is none). A root config in another format keeps the
   import map from being edited too. The capability set is the command line's plus the trusted requests of the
-  config governing the import map, as for a run: for a map that the root config names, the root config's directory
-  decides which that is, not the map's own, which can lie outside the project when a base config declares it. }
+  config governing the import map, as for a run. The root config governs a map that a config names: the config nearest
+  to that map can be another one, or none when a base config outside the project declares it. }
 procedure TGocciaRunnerApp.RunInstallMode;
 var
   Capabilities: TGocciaCapabilities;
   Editable: Boolean;
-  GovernedPath, ImportMapPath, Key, Spec, Error: string;
+  ImportMapPath, Key, Spec, Error: string;
   Installer: TGocciaPackageInstaller;
   Request: TGocciaInstallRequest;
   Transport: TGocciaHTTPProviderTransport;
@@ -618,11 +618,16 @@ begin
   Request.CheckRefs := FCheckRefs.Present;
   Request.AcceptMovedTags := FAcceptMovedTags.Present;
 
-  GovernedPath := ImportMapPath;
   if EngineOptions.ImportMap.Present and not EngineOptions.ImportMap.FromCommandLine then
-    GovernedPath := RootConfigPath;
-  ValidateFileConfig(GovernedPath);
-  Capabilities := ResolveEngineCapabilities(DiscoverFileConfigPath(GovernedPath), GovernedPath);
+  begin
+    VerifyRootConfig;
+    Capabilities := ResolveEngineCapabilities('');
+  end
+  else
+  begin
+    ValidateFileConfig(ImportMapPath);
+    Capabilities := ResolveEngineCapabilities(DiscoverFileConfigPath(ImportMapPath), ImportMapPath);
+  end;
 
   Transport := TGocciaHTTPProviderTransport.Create;
   try
@@ -725,15 +730,12 @@ end;
   engines (the root and each runScript child, ConfigureSandboxEngine) read only the import map and the command line's
   --modules }
 procedure TGocciaRunnerApp.AddPerFileInputs(const AInputs: TStrings);
-var
-  I: Integer;
 begin
   if FSandboxActive then
   begin
     AddOptionInputs(AInputs, EngineOptions.ImportMap);
     if EngineOptions.ModuleManifests.FromCommandLine then
-      for I := 0 to EngineOptions.ModuleManifests.Values.Count - 1 do
-        AInputs.Add(EngineOptions.ModuleManifests.LongName + '=' + EngineOptions.ModuleManifests.Values[I]);
+      AddOptionInputs(AInputs, EngineOptions.ModuleManifests);
     Exit;
   end;
   AddEngineOptionInputs(AInputs);

@@ -610,6 +610,18 @@ console.log("Config import-map: a relative path resolves from the directory of t
     const denied = runCwd(RUNNER, ["--install", "--allow-import=github"], project, { expectFail: true });
     if (!denied.combined.includes("refused by the import deny github:frostney"))
       throw new Error(`--install should keep the project's deny-import, got: ${denied.combined}`);
+
+    // The config that --config names decides, not a goccia.json beside it.
+    writeFileSync(join(project, "ci.json"), readFileSync(join(tmp, config)));
+    writeFileSync(join(tmp, config), "{}\n");
+    const named = runCwd(
+      RUNNER,
+      ["--config=project/ci.json", "--install", "--allow-import=github"],
+      tmp,
+      { expectFail: true },
+    );
+    if (!named.combined.includes("refused by the import deny github:frostney"))
+      throw new Error(`--install should keep the deny-import of --config's file, got: ${named.combined}`);
   } finally {
     clean(tmp);
   }
