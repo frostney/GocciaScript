@@ -235,7 +235,8 @@ such as a `systemd-run` scope or a container, when one is set, else physical mem
 What counts against the ceiling is old space (`GCOldBytes`) plus the external bytes charged to it. The shared
 counter covers SharedArrayBuffer blocks and a sandbox search's native working memory. Each engine also tracks
 its own `THeapExternalCharge` reservations, including retained RegExp programs and matcher storage and the text
-buffers of `Array.prototype.join`, `JSON.stringify` and `String.prototype.replace` while they build. And it charges
+buffers of `Array.prototype.join`, `JSON.stringify` and `String.prototype.replace` while they build, and what the
+host keeps because of the script until the engine ends (`HeapKeepForHost`), such as printed lines. And it charges
 its own structures for keys and layouts (`HeapNativeCharge`): atoms, key atoms and symbols, which live as long as the
 engine (`HeapPermanentBytes`), and each shape's record and the key, flag and hash arrays it owns (`ShapeRecharge`),
 given back when the shape is freed. The built-ins' share of these and of old space sets the smallest ceiling a
@@ -454,9 +455,10 @@ other applications do not take them. `GOCCIA_NURSERY_KB` and `GOCCIA_GC_VERIFY` 
 
 1. Every Web Tooling digest bundle (`GOCCIA_WT_DIR`) and JetStream bundle (`GOCCIA_JS_DIR`) with `--gc-verify` under a nursery
    of KB KiB (default 256), plus the AWFY bundles (`GOCCIA_AWFY_DIR`, optional) without `--gc-verify`, whose heap walks
-   would take hours. A Web Tooling bundle passes when its `DIGEST` line matches `scripts/engine/digests.txt`.
+   would take hours. A Web Tooling bundle passes when its `DIGEST` line matches `scripts/engine/digests.txt`. A bundle
+   that exits with anything but 0 is `BAD`.
 2. Each script in `scripts/engine/regress` with `--gc-verify` under 16, 64 and 128 KiB nurseries, with `GOCCIA_HOST=1`; a first
-   line `// goccia-flags: ...` adds flags (`--gc-stress` among them). Each prints `ok` last.
+   line `// goccia-flags: ...` adds flags (`--gc-stress` among them). Each prints `ok` last and exits 0.
 3. `scripts/engine/gcstress-tests.py`, which runs every test file under `tests/` through GocciaTestRunner twice, under
    its `goccia.json` as the suite's CI runs it: as is, and with a 16 KiB nursery and `GOCCIA_GC_VERIFY=1`. A file whose
    plain run passed and whose stressed run differs or crashes is `BAD`; the passed and skipped tests are compared

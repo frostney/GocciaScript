@@ -4,6 +4,9 @@
 **Area:** `jit`, `runtime`, `embedding`
 **Related:** [ADR 0174](0174-a-host-stops-a-run-from-another-thread-through-an-abort-handle.md), [ADR 0186](0186-g2-serializes-every-core-before-new-jit-code-runs.md), [ADR 0198](0198-an-abort-handle-belongs-to-the-next-run.md), [ADR 0207](0207-a-runs-limits-live-in-the-engine.md)
 
+**Superseded in part by [ADR 0399](0399-every-thread-compiles-its-own-code.md):** every thread compiles, so `JitTakeThread`,
+`JitClaimThread` and `JitReleaseThread` are gone.
+
 ## Context
 
 A run with a timeout, an instruction budget (its own or a shared one), a frame limit or an armed abort handle ran in

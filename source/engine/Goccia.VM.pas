@@ -190,8 +190,8 @@ threadvar
   InstrLeft: Int64;
   InstrMax: Int64;
   SharedInstructionBudget: IGocciaInstructionBudget;
-  { no compiled code runs on this thread (JitBlockedNow): it is installing intrinsics or the host, does not hold the
-    JIT, has its variables where compiled code does not find them, requested the interpreter, has coverage or profiling on, or would enter optimized code under a limit it
+  { no compiled code runs on this thread (JitBlockedNow): it is installing intrinsics or the host, has
+    requested the interpreter, has coverage or profiling on, or would enter optimized code under a limit it
     does not keep. The baseline's code keeps every limit: while
     InstrCounted it charges each instruction to InstrLeft as the interpreter does, it polls Interrupt at back edges
     and checks FrameLimit at calls }
@@ -347,25 +347,13 @@ procedure VMInit;
   engine (the register and frame stacks, whether the JIT runs here) made again; VMAttachedVars lists those threadvars }
 procedure VMAttachClone;
 function VMAttachedVars: TArray<Pointer>;
-{ the JIT compiles on one thread only (its emitter's buffers are shared): the thread that loaded Goccia.VM, until a
-  host that runs its engine on another thread hands compiling to that one. Only while no other thread compiles.
-  A run on any other thread runs in the interpreter: from that thread's first engine (VMInit) and from each time its
-  limits are armed or disarmed. }
-procedure JitTakeThread;
 { Intrinsic and host installation run in the interpreter without counting entries toward compilation.
   Pass the previous block returned by BeginJitSetup to EndJitSetup in a finally block. }
 function BeginJitSetup: Boolean;
 procedure EndJitSetup(WasBlocked: Boolean);
-{ the JIT for the calling thread while it holds the claim (one holder at a time in the process): True when this
-  thread took it, False when another thread holds it or the build has no JIT (then this thread's runs are
-  interpreted). Call it before the thread makes its engine; JitReleaseThread, after that engine is freed, hands
-  compiling back to the thread that held it before. A host that claims must not run script code on the previous
-  holder meanwhile. }
-function JitClaimThread: Boolean;
-procedure JitReleaseThread;
-{ True: this thread's code runs in the interpreter from its next engine or limits on, whichever thread holds the JIT
-  (a host that wants the interpreter for a run, as a differential against the JIT); False: as the JIT's holder
-  decides. Returns what was set before }
+{ True: this thread's code runs in the interpreter from its next engine or limits on (a host that wants the interpreter
+  for a run, as a differential against the JIT, or whose engines end too soon to earn their compiling back); False,
+  as every thread starts: the JIT compiles what runs hot there, whatever other threads do. Returns what was set before }
 function JitInterpretThread(AOn: Boolean): Boolean;
 { this build has the JIT, it is on, and nothing keeps the calling thread's code out of it now }
 function JitRunsHere: Boolean;
@@ -778,6 +766,8 @@ function ThrowTypeError(const Msg: UnicodeString): Boolean;
   counted at 128 code units. False with the limit's RangeError pending when they do not fit. Collects }
 function ReserveErrorText(MsgLen: Int64; Extra: Int64 = 0; NameLen: Int64 = 0): Boolean;
 function MakeError(Proto: TValue; const Msg: UnicodeString): TValue;
+{ the prototype of the engine error Kind names, or Error's: read from the realm's intrinsics, which are roots }
+function ErrorProtoOfKind(const Kind: UnicodeString): TValue;
 { gives the error E (just made) its stack property when the profile wants stack traces; otherwise (the
   conformance host) only its provenance, the site it was made at. Reserved, for an error the script makes (its
   constructor), whose stack is as long as the message it gave: the stack's text is reserved first, and when it does
@@ -1472,6 +1462,8 @@ threadvar
   NestingFloor: Integer;
   { thread-owned: attaching a clone must preserve an enclosing setup on the calling thread }
   JitSetupDepth: Integer;
+  { thread-owned: a host sets it for the thread (JitInterpretThread), before or between its engines }
+  JitInterpretOnly: Boolean;
 
 { Recheck eligibility whenever the thread, setup state or run restrictions change. }
 function JitBlockedNow: Boolean; forward;
@@ -2353,6 +2345,8 @@ end;
   search, the regex matcher it runs) charged to the run's limits, as PollInstructionUnits charges the engine's own }
 function ChargeNativeWork(const AUnits: QWord): Boolean;
 begin
+  { a charge counts towards the look at the clock of a run without a timer thread, no charge does not }
+  if AUnits = 0 then PollLimitTimer;
   Result := PollInstructionUnits(AUnits);
 end;
 
@@ -5296,7 +5290,6 @@ begin
     ThrowMemoryLimit;
 end;
 
-{ the prototype of the engine error Kind names, read from the realm's intrinsics, which are roots }
 function ErrorProtoOfKind(const Kind: UnicodeString): TValue;
 begin
   if Kind = 'TypeError' then Result := TypeErrorProto
@@ -11609,35 +11602,6 @@ begin
   FollowStackGuard;
 end;
 
-procedure JitTakeThread;
-begin
-  {$IFDEF GOCCIA_JIT}
-  JitMainThread := GetCurrentThreadId;
-  {$ENDIF}
-  { an engine this thread already made runs its next code compiled }
-  JitBlocked := JitBlockedNow;
-end;
-
-var
-  JitClaim: LongInt = 0;             { JitClaimThread's holder: 1 while a thread holds the claim }
-  {$IFDEF GOCCIA_JIT}JitClaimPrev: TThreadID;{$ENDIF}   { the thread that compiled before the claim }
-
-function JitClaimThread: Boolean;
-begin
-  {$IFDEF GOCCIA_JIT}
-  Result := InterlockedCompareExchange(JitClaim, 1, 0) = 0;
-  if not Result then Exit;
-  JitClaimPrev := JitMainThread;
-  JitTakeThread;
-  {$ELSE}
-  Result := False;
-  {$ENDIF}
-end;
-
-threadvar
-  { thread-owned: a host sets it for the thread (JitInterpretThread), before or between its engines }
-  JitInterpretOnly: Boolean;   { JitInterpretThread }
-
 function JitInterpretThread(AOn: Boolean): Boolean;
 begin
   Result := JitInterpretOnly;
@@ -11647,7 +11611,7 @@ end;
 
 function JitRunsHere: Boolean;
 begin
-  Result := {$IFDEF GOCCIA_JIT}(JitEnabled = 1) and not JitBlockedNow{$ELSE}False{$ENDIF};
+  Result := {$IFDEF GOCCIA_JIT}(JitEnabled = 1) and not JitBlockedNow and JitHasPlace{$ELSE}False{$ENDIF};
 end;
 
 procedure JitSetCompileThreshold(AEntries: Integer);
@@ -11659,16 +11623,6 @@ begin
   {$ENDIF}
 end;
 
-procedure JitReleaseThread;
-begin
-  {$IFDEF GOCCIA_JIT}
-  if (JitClaim <> 1) or (GetCurrentThreadId <> JitMainThread) then Exit;
-  JitMainThread := JitClaimPrev;
-  JitBlocked := JitBlockedNow;
-  InterLockedExchange(JitClaim, 0);
-  {$ENDIF}
-end;
-
 function JitBlockedNow: Boolean;
 begin
   if JitSetupDepth <> 0 then Exit(True);
@@ -11676,10 +11630,6 @@ begin
   if ProfileOn then Exit(True);
   if JitInterpretOnly then Exit(True);
   {$IFDEF GOCCIA_JIT}
-  if GetCurrentThreadId <> JitMainThread then Exit(True);
-  { A thread can get the id of one that has ended. In a library opened with dlopen its thread variables can lie
-    somewhere else, where compiled code, which names them by their distance from fs, does not find them }
-  if PtrInt(PtrUInt(@VStack) - JitFsBase) <> JitFsVStack then Exit(True);
   { the optimizing tier charges no instructions and checks no frame bound: an engine that installed one of its
     regions runs a counted or frame-bounded run in the interpreter }
   if OptInstalled then
@@ -14467,11 +14417,14 @@ begin
   end;
   JitCodeMappings := nil;
   JitCodeMappingCount := 0;
+  { the thread's next engine looks for itself: the memory or the place this one missed may be there again }
+  JitPlaceTried := False;
+  JitNoPlace := False;
 end;
 {$ENDIF}
 
-{ Release the engine's compiled code and its instanceof cache before HeapDone frees its shapes.
-  The compiling thread keeps the shared executable stubs for the next engine. }
+{ Release the engine's compiled code and its instanceof cache before HeapDone frees its shapes. The stubs its thread's
+  engines share go with the last of them that compiled. }
 procedure JitEngineDone;
 {$IFDEF GOCCIA_JIT}
 var I: Integer;
@@ -14486,6 +14439,7 @@ begin
   { the closure cells: the engine's code that held them is gone, and the closures they name die with its heap }
   OptReleaseCells;
   JitFreeInstOf;
+  JitCompilerDone;
 end;
 {$ELSE}
 begin
@@ -14626,7 +14580,7 @@ end;
 procedure StopsTakeThread(AInterrupt: PLongInt);
 begin
   MoveStops(AInterrupt, @Interrupt, @FrameLimit);
-  { the JIT can have gone to another thread meanwhile }
+  { the host can have put the thread in the interpreter meanwhile (JitInterpretThread) }
   if JitBlockedNow then JitBlocked := True;
 end;
 
@@ -14664,8 +14618,8 @@ begin
   FrameLimit := FRAME_MAX;
   { compiled code charges every instruction: with nothing counted, from a counter it never runs out of }
   if not InstrCounted then InstrLeft := INSTR_UNCOUNTED;
-  { a new thread's first engine runs its preludes before any limit is armed: blocked from here on a thread that does
-    not hold the JIT }
+  { a new thread's first engine runs its preludes before any limit is armed: blocked from here on a thread that is
+    kept in the interpreter }
   JitBlocked := JitBlockedNow;
   SetLength(Handlers, 256);
   HandlerTop := 0;
@@ -14852,11 +14806,14 @@ procedure GocciaVMThreadvarCleanup;
 begin
   { FPC does not finalize managed threadvars: the budget reference goes, with what it holds back to the job }
   ReleaseSharedBudget;
-  { the code a thread's engine published and the closure cells it reads, when the thread ends without freeing the engine }
+  { the code a thread's engine published and the closure cells it reads, when the thread ends without freeing the
+    engine. What the thread's engines share stays while another of them lives: these cleanups also run when one of
+    several ends (Goccia.EngineSwitch) }
   {$IFDEF GOCCIA_JIT}
   JitReleaseCodeMappings;
   OptReleaseCells;
   JitFreeInstOf;
+  JitCompilerDone;
   {$ENDIF}
   {$IFDEF CPUWASM}
   FreeFrameChunks;

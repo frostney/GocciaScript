@@ -1020,7 +1020,9 @@ type
     procedure NoteLegacyArgumentsRead(O: TGocciaExpression);
     procedure CollectAnnexB(Nodes: TList<TGocciaASTNode>; TopLex, Names: TStringList);
     procedure AnnexBWalk(N: TGocciaASTNode; Encl, Names: TStringList);
+    procedure AnnexBWalkInto(N: TGocciaASTNode; Encl, Names: TStringList);
     procedure AnnexBWalkList(L: TList<TGocciaASTNode>; Encl, Names: TStringList);
+    procedure AnnexBWalkListOf(L: TList<TGocciaASTNode>; Encl, Names: TStringList);
     procedure EmitAnnexBCopy(FD: TGocciaFunctionDeclaration);
     procedure EmitSuperSet(const Key: UnicodeString; KeyExpr, Value: TGocciaExpression; Dest: Integer;
       SuperNode: TGocciaASTNode);
@@ -2950,20 +2952,23 @@ begin
   LoadIdentStatic(N, Dest, nil);
 end;
 
+{ N's value into register Dest; a read that throws leaves a variable's own register (y = later) as it was }
 procedure TCompiler.LoadIdentStatic(const N: UnicodeString; Dest: Integer; Node: TGocciaASTNode);
-var Reg, U: Integer; F: TFuncState;
+var Reg, U, T: Integer; F: TFuncState;
 begin
   if ResolveLocal(FS, N, Reg) then
   begin
     if ParamInTDZ(N, Reg) then
     begin
       { a parameter read before its own initialization: a ReferenceError }
-      Emit(Ins(opLoadHole, Dest, 0, 0));
-      Emit(Ins(opCheckHole, Dest, 0, AtomConst(N)));
+      T := AllocReg;
+      Emit(Ins(opLoadHole, T, 0, 0));
+      Emit(Ins(opCheckHole, T, 0, AtomConst(N)));
+      FreeTo(T);
       Exit;
     end;
+    if InTDZ(N) then Emit(Ins(opCheckHole, Reg, 0, AtomConst(N)));
     if Reg <> Dest then Emit(Ins(opMov, Dest, Reg, 0));
-    if InTDZ(N) then Emit(Ins(opCheckHole, Dest, 0, AtomConst(N)));
     Exit;
   end;
   if (N <> 'arguments') or not ImplicitArgumentsFirst then
@@ -2971,8 +2976,15 @@ begin
     U := ResolveUpval(FS, N);
     if U >= 0 then
     begin
-      Emit(Ins(opGetUpv, Dest, U, 0));
-      if InTDZ(N) then Emit(Ins(opCheckHole, Dest, 0, AtomConst(N)));
+      T := Dest;
+      if InTDZ(N) and IsVarReg(Dest) then T := AllocReg;
+      Emit(Ins(opGetUpv, T, U, 0));
+      if InTDZ(N) then Emit(Ins(opCheckHole, T, 0, AtomConst(N)));
+      if T <> Dest then
+      begin
+        Emit(Ins(opMov, Dest, T, 0));
+        FreeTo(T);
+      end;
       Exit;
     end;
   end;
@@ -4211,6 +4223,7 @@ const
     TGocciaBlockStatement, TGocciaIfStatement, TGocciaForStatement, TGocciaWhileStatement,
     TGocciaDoWhileStatement, TGocciaForOfStatement, TGocciaForInStatement, TGocciaTryStatement,
     TGocciaSwitchStatement, TGocciaWithStatement);
+  VARNAME_BLOCK = 2;
 
 { runs for every statement; most hold no var binding, and CollectVarNamesOf's
   string temporaries cost an exception frame per call }
@@ -4220,12 +4233,16 @@ threadvar
   LexNameKinds, AnnexBKinds: TKindCache;
 const
   { the nodes LexNamesOf reads a name from }
-  LexNameClasses: array[0..4] of TClass = (TGocciaVariableDeclaration, TGocciaDestructuringDeclaration,
-    TGocciaClassDeclaration, TGocciaEnumDeclaration, TGocciaExportDefaultDeclaration);
+  LexNameClasses: array[0..5] of TClass = (TGocciaVariableDeclaration, TGocciaDestructuringDeclaration,
+    TGocciaClassDeclaration, TGocciaEnumDeclaration, TGocciaExportDefaultDeclaration, TGocciaNamespaceDeclaration);
+  LEXNAME_NAMESPACE = 5;
   { the nodes the Annex B walk looks at or into }
   AnnexBClasses: array[0..10] of TClass = (TGocciaFunctionDeclaration, TGocciaBlockStatement, TGocciaIfStatement,
     TGocciaForStatement, TGocciaForOfStatement, TGocciaForInStatement, TGocciaWhileStatement,
     TGocciaDoWhileStatement, TGocciaWithStatement, TGocciaTryStatement, TGocciaSwitchStatement);
+  { AnnexBClasses' positions read by name; the function declaration counts only in a list }
+  ANNEXB_FUNCTION = 0;
+  ANNEXB_BLOCK = 1;
 
 procedure LexNamesOf(L: TList<TGocciaASTNode>; Out_: TStringList);
 var I, K, Steps: Integer; N: TGocciaASTNode; VD: TGocciaVariableDeclaration;
@@ -4236,14 +4253,15 @@ begin
     Dec(Steps);
     if Steps <= 0 then CheckCompileLimits(Steps);
     N := L[I];
+    K := KindOf(LexNameKinds, LexNameClasses, N);
+    if K = Length(LexNameClasses) then Continue;
     { a namespace that runs binds its name lexically, as its own binding or the one it merges with: a block
       function of its name gets no var (B.3.2.1), which would replace the namespace's object }
-    if (N is TGocciaNamespaceDeclaration) and TGocciaNamespaceDeclaration(N).IsInstantiated then
+    if K = LEXNAME_NAMESPACE then
     begin
-      Out_.Add(TGocciaNamespaceDeclaration(N).Name);
+      if TGocciaNamespaceDeclaration(N).IsInstantiated then Out_.Add(TGocciaNamespaceDeclaration(N).Name);
       Continue;
     end;
-    if KindOf(LexNameKinds, LexNameClasses, N) = Length(LexNameClasses) then Continue;
     if (N is TGocciaVariableDeclaration) and not TGocciaVariableDeclaration(N).IsVar then
     begin
       VD := TGocciaVariableDeclaration(N);
@@ -4276,24 +4294,28 @@ begin
   for I := 0 to Nodes.Count - 1 do AnnexBWalk(Nodes[I], TopLex, Names);   { AnnexBWalk counts the steps }
 end;
 
-{ B.3.2.1 step 29 / B.3.2.2 / B.3.2.3: a FunctionDeclaration in a block qualifies when a var of its name there
-  would raise no early error: no enclosing block (nor the top level) declares the name lexically, its own block
-  only by function declarations }
 procedure TCompiler.AnnexBWalkList(L: TList<TGocciaASTNode>; Encl, Names: TStringList);
-var I: Integer; Lex, E2: TStringList; FD: TGocciaFunctionDeclaration; Found: Boolean;
+var I: Integer;
 begin
-  { a list with no function declaration and no statement holding one has nothing to walk }
-  Found := False;
+  { a list with no function declaration and no statement holding one has nothing to walk; the walk is out of line,
+    as its string temporaries cost an exception frame per call }
   for I := 0 to L.Count - 1 do
   begin
     CountStep;
     if (L[I] <> nil) and (KindOf(AnnexBKinds, AnnexBClasses, L[I]) < Length(AnnexBClasses)) then
     begin
-      Found := True;
-      Break;
+      AnnexBWalkListOf(L, Encl, Names);
+      Exit;
     end;
   end;
-  if not Found then Exit;
+end;
+
+{ B.3.2.1 step 29 / B.3.2.2 / B.3.2.3: a FunctionDeclaration in a block qualifies when a var of its name there
+  would raise no early error: no enclosing block (nor the top level) declares the name lexically, its own block
+  only by function declarations }
+procedure TCompiler.AnnexBWalkListOf(L: TList<TGocciaASTNode>; Encl, Names: TStringList);
+var I: Integer; Lex, E2: TStringList; FD: TGocciaFunctionDeclaration;
+begin
   Lex := NewNameList;
   E2 := NewNameList;
   try
@@ -4326,7 +4348,25 @@ begin
   end;
 end;
 
+{ Runs for every statement: a block, the common container, and a statement that holds none (a function declaration
+  only counts in a list) are answered here, without AnnexBWalkInto's exception frame. }
 procedure TCompiler.AnnexBWalk(N: TGocciaASTNode; Encl, Names: TStringList);
+var K: Integer;
+begin
+  if N = nil then Exit;
+  CountStep;
+  K := KindOf(AnnexBKinds, AnnexBClasses, N);
+  if K = ANNEXB_BLOCK then
+  begin
+    if TGocciaBlockStatement(N).NodeCount > 0 then
+      AnnexBWalkList(TList<TGocciaASTNode>(TGocciaBlockStatement(N).Nodes), Encl, Names);
+  end
+  else if (K > ANNEXB_BLOCK) and (K < Length(AnnexBClasses)) then
+    AnnexBWalkInto(N, Encl, Names);
+end;
+
+{ the statements of AnnexBClasses after the block }
+procedure TCompiler.AnnexBWalkInto(N: TGocciaASTNode; Encl, Names: TStringList);
 var L: TList<TGocciaASTNode>; E2: TStringList; I, K: Integer;
   procedure Clause(C: TGocciaASTNode);
   var One: TList<TGocciaASTNode>;
@@ -4345,11 +4385,7 @@ var L: TList<TGocciaASTNode>; E2: TStringList; I, K: Integer;
     else AnnexBWalk(C, Encl, Names);
   end;
 begin
-  if N = nil then Exit;
-  CountStep;
-  if N is TGocciaBlockStatement then
-    AnnexBWalkList(TList<TGocciaASTNode>(TGocciaBlockStatement(N).Nodes), Encl, Names)
-  else if N is TGocciaIfStatement then
+  if N is TGocciaIfStatement then
   begin
     Clause(TGocciaIfStatement(N).Consequent);
     if Assigned(TGocciaIfStatement(N).Alternate) then Clause(TGocciaIfStatement(N).Alternate);
@@ -4784,7 +4820,8 @@ begin
     for I := 0 to Nodes.Count - 1 do
     begin
       CountStep;
-      if Nodes[I] is TGocciaFunctionDeclaration then
+      { the cached form of an `is` test }
+      if KindOf(AnnexBKinds, AnnexBClasses, Nodes[I]) = ANNEXB_FUNCTION then
         All.AddObject(TGocciaFunctionDeclaration(Nodes[I]).Name, Nodes[I]);
     end;
     EvalSkipLocal := NewNameList;
@@ -4845,9 +4882,16 @@ begin
 end;
 
 procedure TCompiler.CollectVarNames(N: TGocciaASTNode; Names: TStringList; Types: TVarTypes; Shadows: PVarShadow);
+var K, I: Integer;
 begin
   CountStep;
-  if (N <> nil) and (KindOf(VarNameKinds, VarNameClasses, N) < Length(VarNameClasses)) then
+  if N = nil then Exit;
+  K := KindOf(VarNameKinds, VarNameClasses, N);
+  { a block, the common container, here: CollectVarNamesOf's string temporaries cost an exception frame per call }
+  if K = VARNAME_BLOCK then
+    for I := 0 to TGocciaBlockStatement(N).NodeCount - 1 do
+      CollectVarNames(TGocciaBlockStatement(N).Nodes[I], Names, Types, Shadows)
+  else if K < Length(VarNameClasses) then
     CollectVarNamesOf(N, Names, Types, Shadows);
 end;
 
@@ -4895,12 +4939,7 @@ var I, K: Integer; VD: TGocciaVariableDeclaration; CatchShadow: TVarShadow;
   end;
 begin
   if N = nil then Exit;
-  { a block, the common container, without the chain below (VarNameClasses lists it third, as the chain does) }
-  if KindOf(VarNameKinds, VarNameClasses, N) = 2 then
-  begin
-    for I := 0 to TGocciaBlockStatement(N).Nodes.Count - 1 do CollectVarNames(TGocciaBlockStatement(N).Nodes[I], Names, Types, Shadows);
-    Exit;
-  end;
+  { CollectVarNames walks a block itself }
   if N is TGocciaVariableDeclaration then
   begin
     VD := TGocciaVariableDeclaration(N);
@@ -5192,7 +5231,8 @@ begin
     begin
       CountStep;
       N := Nodes[I];
-      if N is TGocciaFunctionDeclaration then
+      { the cached form of an `is` test }
+      if KindOf(AnnexBKinds, AnnexBClasses, N) = ANNEXB_FUNCTION then
       begin
         if Funcs.IndexOf(TGocciaFunctionDeclaration(N).Name) < 0 then
         begin
@@ -6959,7 +6999,9 @@ begin
       ExprTo(TGocciaExpressionStatement(S).Expression, FS.CplP1 - 1);
       Exit;
     end;
-    if (K in [5..10, 13, 15]) or (S is TGocciaWithStatement) then Emit(Ins(opLoadUndef, FS.CplP1 - 1, 0, 0));
+    { a with statement is none of StmtClasses' own (K = High(StmtClasses)): only then the class test }
+    if (K in [5..10, 13, 15]) or ((K = High(StmtClasses)) and (S is TGocciaWithStatement)) then
+      Emit(Ins(opLoadUndef, FS.CplP1 - 1, 0, 0));
   end;
   case K of
     0: ExprDiscard(TGocciaExpressionStatement(S).Expression);
@@ -6974,7 +7016,7 @@ begin
          FreeTo(R);
        end;
     3: if (AnnexBFuncs <> nil) and AnnexBFuncs.ContainsKey(S) then EmitAnnexBCopy(TGocciaFunctionDeclaration(S));
-    4: if TGocciaBlockStatement(S).Nodes.Count > 0 then
+    4: if TGocciaBlockStatement(S).NodeCount > 0 then
        begin
          PushScope;
          HoistBlock(TList<TGocciaASTNode>(TGocciaBlockStatement(S).Nodes));
@@ -7778,8 +7820,12 @@ begin
       nothing reads ExcReg again, so it is cleared, and an exception the block drops, or never bound, is
       reclaimable while the block runs (a finally handler writes ExcReg again when it catches) }
     Emit(Ins(opLoadUndef, ExcReg, 0, 0));
-    HoistBlock(TList<TGocciaASTNode>(S.CatchBlock.Nodes));
-    StmtList(S.CatchBlock.Nodes);
+    { an empty catch block declares and runs nothing, as an empty block statement does (StmtCore) }
+    if S.CatchBlock.NodeCount > 0 then
+    begin
+      HoistBlock(TList<TGocciaASTNode>(S.CatchBlock.Nodes));
+      StmtList(S.CatchBlock.Nodes);
+    end;
     if Length(MissL) > 0 then
     begin
       J := EmitJ(opJmp, 0, 0);
@@ -8388,12 +8434,21 @@ begin
 end;
 
 procedure TCompiler.LoadThis(Dest: Integer);
+var R: Integer;
 begin
   { TypeScript's TS2331 }
   if InNamespaceBody then RaiseEarlyError(SErrorNamespaceThis, FS.CurLine, FS.CurCol);
-  if FS.IsArrow then LoadIdentInternal('%this', Dest)
-  else if Dest <> 0 then Emit(Ins(opMov, Dest, 0, 0));
-  if InDerivedCtor then Emit(Ins(opCheckThis, Dest, 0, 0));
+  { as LoadIdentStatic: a this that is not bound yet leaves a variable's register (y = this) as it was }
+  R := Dest;
+  if InDerivedCtor and IsVarReg(Dest) then R := AllocReg;
+  if FS.IsArrow then LoadIdentInternal('%this', R)
+  else if R <> 0 then Emit(Ins(opMov, R, 0, 0));
+  if InDerivedCtor then Emit(Ins(opCheckThis, R, 0, 0));
+  if R <> Dest then
+  begin
+    Emit(Ins(opMov, Dest, R, 0));
+    FreeTo(R);
+  end;
 end;
 
 { a value whose anonymous function or class definition is named by the computed key in register K }
@@ -9644,7 +9699,10 @@ begin
     LoadIdentInternal('%home', H);
   end;
   { 13.3.7.1 step 2: GetThisBinding (a ReferenceError before super()) comes before the key expression }
-  if InDerivedCtor then
+  { opGetSuper reads this from register 0. In an arrow that holds the value the arrow was called with, which nothing
+    reads: the enclosing function's this replaces it }
+  if FS.IsArrow then LoadThis(0)
+  else if InDerivedCtor then
   begin
     K := AllocReg;
     LoadThis(K);
@@ -10303,6 +10361,14 @@ var Save, O, K, V, R, J: Integer; A: TGocciaAssignmentExpression; PA: TGocciaPro
       end;
     end;
   end;
+  { Dest is a variable's own register (y = o.p = v, let y = (y = 1)): E's store can throw or run code that reads the
+    variable, which still has its old value or its hole then, so the value reaches Dest after the store }
+  procedure ToVariableLast;
+  begin
+    V := AllocReg;
+    CompileAssign(E, V);
+    Emit(Ins(opMov, Dest, V, 0));
+  end;
 begin
   Save := FS.FreeReg;
   Discard := TopDiscard;
@@ -10323,6 +10389,7 @@ begin
       else ExprTo(A.Value, R);
       if (Dest <> R) and not Discard then Emit(Ins(opMov, Dest, R, 0));
     end
+    else if IsVarReg(Dest) then ToVariableLast
     else if (WithsFor(A.Name, WithIdxScratch) > 0) or (not PureRead(A.Value) and IsGlobalRef(A.Name)) then
     begin
       { a namespace's export is tsc's N.x = ..., a property assignment that names no function }
@@ -10331,15 +10398,6 @@ begin
       ResolveName(A.Name, AssignTargetNode(A), Rf);
       CompileFieldValue(A.Value, Dest, AName);
       StoreIdentRef(A.Name, Rf, Dest);
-    end
-    else if ResolveLocal(FS, A.Name, R) and (R = Dest) then
-    begin
-      { the binding's own register as the destination (let y = (y = 1)): the value goes elsewhere first, so the
-        store's TDZ check still sees the hole }
-      V := AllocReg;
-      CompileFieldValue(A.Value, V, AName);
-      StoreIdent(A.Name, V, False, AssignTargetNode(A));
-      Emit(Ins(opMov, Dest, V, 0));
     end
     else
     begin
@@ -10359,6 +10417,9 @@ begin
     CA := TGocciaComputedPropertyAssignmentExpression(E);
     EmitSuperSet('', CA.PropertyExpression, CA.Value, Dest, CA.ObjectExpr);
   end
+  else if IsVarReg(Dest) and ((E is TGocciaPropertyAssignmentExpression) or
+          (E is TGocciaComputedPropertyAssignmentExpression) or (E is TGocciaPrivatePropertyAssignmentExpression)) then
+    ToVariableLast
   else if E is TGocciaPropertyAssignmentExpression then
   begin
     { the base is read before the value: a local's own register only when the value cannot run code that
@@ -10571,6 +10632,9 @@ begin
         Emit(Ins(opIncI, R, R, Delta));
         if (Dest <> R) and not Discard then Emit(Ins(opMov, Dest, R, 0));
       end
+      { x = x++: the old value is what x gets, and nothing reads x before it does (a store in between, as in
+        x = o.p = x++, takes the value in a register of its own), so the new value is not made }
+      else if Dest = R then Emit(Ins(opToNumeric, R, R, 0))
       else
       begin
         Emit(Ins(opToNumeric, Dest, R, 0));
@@ -12354,6 +12418,7 @@ begin
           if (Copy(Outer.Scopes[0].Bindings[I].Name, 1, 5) = '%with') and (C.EvalDepth[Outer.Scopes[0].Bindings[I].Reg] = D) then
             C.PushWithEntry(Outer.Scopes[0].Bindings[I].Name, Outer, I, 3, D);
       end;
+      Nodes.Capacity := Prog.Body.Count;
       for I := 0 to Prog.Body.Count - 1 do Nodes.Add(Prog.Body[I]);
       try
         Result := C.CompileFunction('<eval>', Params, nil, True, False, False, False, False, False, nil, Nodes);
@@ -12366,6 +12431,7 @@ begin
     end
     else
     begin
+      Nodes.Capacity := Prog.Body.Count;
       for I := 0 to Prog.Body.Count - 1 do Nodes.Add(Prog.Body[I]);
       Result := C.CompileFunction('<script>', Params, nil, False, False, False, False, False, False, nil, Nodes);
     end;

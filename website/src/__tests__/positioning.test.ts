@@ -158,7 +158,7 @@ describe("what the site says GocciaScript is", () => {
 test("every page of the site a link of the home page names is there", () => {
   for (const target of [
     EXAMPLE.link.href,
-    ...CONTROLS.map(({ link }) => link.href),
+    ...CONTROLS.flatMap(({ links }) => links.map((one) => one.href)),
     ...USES.flatMap(({ links = [] }) =>
       links.map(({ href }) => href).filter((href) => href.startsWith("/")),
     ),

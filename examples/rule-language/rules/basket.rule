@@ -1,0 +1,3 @@
+const goods = shirts * 19.95 * EUR;
+const postage = goods > 50 * EUR ? 0 * EUR : 4.5 * EUR;
+goods + postage;

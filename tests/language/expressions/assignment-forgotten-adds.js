@@ -73,6 +73,42 @@ test("a setter takes the value after the site wrote to an own property while the
   expect(taken).toEqual([5, 5, 5]);
 });
 
+const changedInTheLoop = (make, prototype) => {
+  const steps = Array.from({ length: 4000 }, (_, i) => i);
+  let added = 0;
+  const taken = [];
+  for (const i of steps) {
+    if (i === 3000) {
+      Object.defineProperty(prototype, "x", { set(value) { taken.push(value); }, configurable: true });
+    }
+    if (i === 3003) delete prototype.x;
+    if (Object.hasOwn(make(i), "x")) added += 1;
+  }
+  return [added, taken];
+};
+
+test("a setter takes the value when the prototype gets it while a warm loop stores", () => {
+  const prototype = {};
+  const make = (value) => {
+    const o = Object.create(prototype);
+    o.x = value;
+    return o;
+  };
+  for (const _ of Array.from({ length: 3 })) {
+    expect(changedInTheLoop(make, prototype)).toEqual([3997, [3000, 3001, 3002]]);
+  }
+});
+
+test("a setter takes the value when the prototype gets it while a warm loop constructs", () => {
+  class Point {
+    constructor(value) { this.x = value; }
+  }
+  const make = (value) => new Point(value);
+  for (const _ of Array.from({ length: 3 })) {
+    expect(changedInTheLoop(make, Point.prototype)).toEqual([3997, [3000, 3001, 3002]]);
+  }
+});
+
 test("a read-only property refuses the value at every one of several store sites", () => {
   const names = ["a", "b", "c", "d", "e", "f"];
   const stores = [
