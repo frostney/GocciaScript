@@ -3794,6 +3794,9 @@ begin
       { nothing allocates between the run's return and the push }
       PopRoots(1);
       PushRoot(Completion);
+      { the Script's top level has run, or never will, and nothing enters it again: its compiled code goes (ADR 0430).
+        A Script that waits on its imports keeps it until RunWaiting runs it }
+      if not Waits then ReleaseScriptCode(T);
       if Steps then Result.Ok := RunReadyCallbacks(Result.Ok)
       else Result.Ok := Result.Ok and RunToEnd(FailedKey, FailedFile);
     end;
@@ -4168,7 +4171,11 @@ begin
     RemoveWaiting(I);
     Result := True;
     if Waited.Template <> nil then
-      Result := FinishScriptImports(RootAt(TempTop - 1), Waited.Imports) and RunScriptRes(Waited.Template, V)
+    begin
+      Result := FinishScriptImports(RootAt(TempTop - 1), Waited.Imports) and RunScriptRes(Waited.Template, V);
+      { the Script's one run is over, as in Run: its compiled code goes (ADR 0430) }
+      ReleaseScriptCode(Waited.Template);
+    end
     else if PromiseStatus(RootAt(TempTop - 1), V) = 2 then
     begin
       Pending := V;

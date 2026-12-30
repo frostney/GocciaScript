@@ -266,11 +266,50 @@ begin
   end;
 end;
 
+{ A Script a host runs (TGocciaEngine.Run: a REPL's input, say) runs its top level once too: its compiled code is
+  released when the run ends, and the next Script's code takes the mapping, instead of each run keeping one until the
+  engine ends (#3968) }
+procedure CheckHostScriptCodeReleased;
+const
+  Runs = 2000;
+  Slack = 64 * 4096;   { stubs built on first use }
+var
+  Engine: TGocciaEngine;
+  RunResult: TGocciaRunResult;
+  Value: TValue;
+  I: Integer;
+  Before, After: QWord;
+begin
+  JitSetCompileThreshold(1);
+  Engine := TGocciaEngine.Create;
+  try
+    Engine.ResultForm := grfString;
+    Check(Engine.Run('jit-host-setup.js', 'globalThis.compiled = 0; 0').Ok, 'setup run failed');
+    DefineNative(GlobalObj, 'callerCompiled', CallerCompiledNative, 0);
+    Check(Engine.Run('jit-host-warm.js', 'compiled = callerCompiled(); 0').Ok, 'warm-up run failed');
+    Before := CodeBytes;
+    for I := 1 to Runs do
+    begin
+      RunResult := Engine.Run('jit-host-script.js', 'compiled += callerCompiled(); ' + IntToStr(I));
+      Check(RunResult.Ok and (RunResult.ResultText = IntToStr(I)),
+        'host script ' + IntToStr(I) + ' failed: ' + RunResult.ResultText + RunResult.ErrorMessage);
+    end;
+    After := CodeBytes;
+    Check(GetV(GlobalObj, AtomOf('compiled'), Value), 'missing compiled');
+    Check(NumOf(Value) = Runs + 1, FloatToStr(NumOf(Value) - 1) + ' of ' + IntToStr(Runs) + ' host scripts ran compiled');
+    Check(After < Before + Slack, IntToStr(Runs) + ' host scripts kept ' + IntToStr(Int64(After) - Int64(Before)) +
+      ' more bytes of code mapped');
+  finally
+    Engine.Free;
+  end;
+end;
+
 begin
   CheckEngine;
   CheckEngine;
   CheckThreadCleanup;
   CheckEngine;
   CheckEvalCodeReleased;
+  CheckHostScriptCodeReleased;
   WriteLn('JIT permissions: passed');
 end.
