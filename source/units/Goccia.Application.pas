@@ -16,6 +16,9 @@ type
     { HandleError, and its line on standard error when it could not write;
       answers the exit code (ReportEndingError) }
     function ReportError(const AException: Exception): Integer;
+    { AResult, or 1 when a standard stream could not be written and nothing
+      else has failed (StandardStreamsExitCode) }
+    class function ResultAfterStreams(const AResult: Integer): Integer;
   protected
     procedure Execute; virtual; abstract;
     procedure HandleError(const AException: Exception); virtual;
@@ -81,6 +84,14 @@ begin
   end;
 end;
 
+class function TGocciaApplication.ResultAfterStreams(const AResult: Integer): Integer;
+begin
+  Result := StandardStreamsExitCode(AResult);
+  { the script's or the tests' own failure is in the program's ExitCode }
+  if (AResult = 0) and (ExitCode <> 0) then
+    Result := 0;
+end;
+
 class procedure TGocciaApplication.ProcessEnding(const AExitCode: LongInt);
 begin
 end;
@@ -112,9 +123,7 @@ begin
       Result := ReportError(E);
     end;
   end;
-  { the script's or the tests' own failure is in the program's ExitCode }
-  if (StandardStreamsExitCode(Result) <> 0) and (ExitCode = 0) and (Result = 0) then
-    Result := 1;
+  Result := ResultAfterStreams(Result);
 end;
 
 class function TGocciaApplication.RunApplication(
@@ -145,9 +154,12 @@ begin
     begin
       if IsEngineFault(E) then
         AbortOnEngineFault(AName, E);
-      raise;
+      if not IsStandardStreamFailure(E) then
+        raise;
     end;
   end;
+  { what the ending itself wrote }
+  Result := ResultAfterStreams(Result);
 end;
 
 end.

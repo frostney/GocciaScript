@@ -70,9 +70,10 @@ function ReportEndingError(const AException: Exception; const AExitCode: Integer
 
 { The last step of a program that would end with AExitCode: writes out what the calling thread still holds for its
   standard streams, which the RTL would do as the process ends, without a word about a failure. When a write of one has
-  failed on any thread, other than because its reader had gone, says so on standard error and answers 1 in place of 0.
+  failed on any thread, other than because its reader had gone, says so on standard error and answers AFailure in place
+  of 0.
   A console line's own failure doesn't count, and a failure told once isn't told again. Never raises. }
-function StandardStreamsExitCode(const AExitCode: Integer): Integer;
+function StandardStreamsExitCode(const AExitCode: Integer; const AFailure: Integer = 1): Integer;
 
 { True when AFirst and ASecond are one open file, as standard output and standard error are after 2>&1: the same
   device and inode on Unix; on Windows the same handle, or the same kernel object (CompareObjectHandles, where the
@@ -430,7 +431,7 @@ begin
   Result := AExitCode;
 end;
 
-function StandardStreamsExitCode(const AExitCode: Integer): Integer;
+function StandardStreamsExitCode(const AExitCode: Integer; const AFailure: Integer): Integer;
 var
   Stream: TGocciaStandardStream;
   Failure: Integer;
@@ -462,7 +463,7 @@ begin
       Line := Line + ': ' + Trim(OSErrorMessage(Failure));
     WriteDiagnostic(UnicodeString(Line));
     if Result = 0 then
-      Result := 1;
+      Result := AFailure;
   end;
   { that report's own failure, where standard error takes nothing either }
   FailureOf(ssError, True);

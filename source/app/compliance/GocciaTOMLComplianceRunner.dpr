@@ -537,10 +537,18 @@ begin
     Result := 0;
 end;
 
+var
+  { the exit code when a standard stream could not be written }
+  FailedWrite: Integer = 1;
+
 begin
   try
     if HasCommandLineFlag('worker') then
-      ExitCode := RunWorker
+    begin
+      { a worker's 1 is a verdict on the document }
+      FailedWrite := 2;
+      ExitCode := RunWorker;
+    end
     else
     begin
       {$IFDEF GOCCIA_FAULT_INJECTION}
@@ -561,5 +569,5 @@ begin
     end;
   end;
   { a standard stream that could not be written fails the run (Goccia.ConsoleStreams) }
-  ExitCode := StandardStreamsExitCode(ExitCode);
+  ExitCode := StandardStreamsExitCode(ExitCode, FailedWrite);
 end.

@@ -455,7 +455,7 @@ function checkFailedWrites(runner) {
     if (gone.status !== '0' || gone.errors !== '')
       throw new Error(`${runner}: with the reader of its output gone, expected exit 0 and no error, got ${gone.status}:\n${gone.errors}`);
     const full = run('"$@" >/dev/full 2>"$ERRORS"; echo "$?" >"$STATUS"');
-    if (full.status !== '1' || !full.errors.includes('Error: cannot write to standard output: '))
+    if (full.status !== '1' || !full.errors.includes('Error: cannot write to standard output: No space left on device'))
       throw new Error(`${runner}: with its output on a full device, expected exit 1 and an error, got ${full.status}:\n${full.errors}`);
   });
   console.log(`${runner}: a reader that has gone is no error, and a full device is one`);

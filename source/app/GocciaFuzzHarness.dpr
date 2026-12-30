@@ -335,17 +335,18 @@ begin
   end;
 end;
 
+{ Never raises: the watchdog calls it on its own thread, and then has to end the process }
 procedure Report(const AExecutor: string; const AOutcome: TFuzzOutcome;
   const ADetail: string);
+var
+  Line: string;
 begin
   if not GVerbose then
     Exit;
-  if ADetail = '' then
-    WriteLn(ErrOutput, Format('[%s] %s', [AExecutor, OutcomeName(AOutcome)]))
-  else
-    WriteLn(ErrOutput, Format('[%s] %s: %s', [AExecutor,
-      OutcomeName(AOutcome), ADetail]));
-  Flush(ErrOutput);
+  Line := Format('[%s] %s', [AExecutor, OutcomeName(AOutcome)]);
+  if ADetail <> '' then
+    Line := Line + ': ' + ADetail;
+  WriteConsoleLine(True, UnicodeString(Line));
 end;
 
 constructor TFuzzWatchdog.Create(AMilliseconds: Integer;

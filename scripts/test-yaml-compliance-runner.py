@@ -124,6 +124,14 @@ with tempfile.TemporaryDirectory(prefix="goccia-yaml-runner-check-") as director
             process = subprocess.run([str(RUNNER), "--help"], stdout=full, stderr=subprocess.PIPE, text=True)
         expect(process.returncode == 1 and "Error: cannot write to standard output: " in process.stderr,
                f"help that a full device refuses is a failed write, not an unusable invocation, got {process.returncode}", process.stderr)
+        # a worker's 1 rejects the document, so a result that a full device refuses, short or long, is not one
+        for text in ("a: 1\n", "a: " + "x" * 2000 + "\n"):
+            case = root / "worker-case"
+            case.mkdir(exist_ok=True)
+            (case / "in.yaml").write_text(text)
+            with open("/dev/full", "w") as full:
+                process = subprocess.run([str(RUNNER), "--worker", f"--case={case}"], stdout=full, stderr=subprocess.PIPE, text=True)
+            expect(process.returncode == 3, f"a worker whose result is refused ends with 3, got {process.returncode}", process.stderr)
 
     code, outcomes, output = run(root, suite, extra=[f"--known-failures={root / 'pin'}"])
     expect(code == 2, f"the removed --known-failures option is an unusable invocation, got {code}", output)
