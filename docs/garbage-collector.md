@@ -251,7 +251,7 @@ Before one of them is refused memory, `HeapMakeRoom` collects those that wait fo
 ([ADR 0400](adr/0400-the-time-and-instructions-of-nested-sandbox-runs-are-their-caller-s.md)). An engine that waits counts for
 what its nursery's cells can take in old space (`HeapHeldBytes`, by `PromotedAtMost` below), since that collection, or
 the next one once it goes on, moves them there. One that waits where it cannot be collected, such as in a console or
-audit callback of the host's, therefore keeps up to 1.125 times its nursery's used part from the others.
+audit callback of the host's, therefore keeps up to another 1.125 times its nursery's used part from the others.
 
 Under a ceiling the nursery holds no more than what fits in the room the ceiling leaves free once its cells are in old
 space, except near the floor below. A cell takes its size class there, less than twice what it took in the nursery
