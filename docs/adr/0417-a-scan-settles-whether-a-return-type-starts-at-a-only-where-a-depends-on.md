@@ -77,6 +77,10 @@ and each would cost a read of the type and the body.
 - Each form #3823 lists is a type in an annotation, an asserted type, a type alias and an interface.
 - No form needs a parse of the whole expression. In nests of 64 and 128 such return types, each in the body of the one
   before, the instructions double with the depth. Code without such a `/` costs what it did, within 0.1 % on five test files.
+- The `:` that follow the bodies of a nest are counted once for each way the branches after them read. In
+  `c ? (x): T => c ? (x): T => …` in an async function that is once for each level, also without a `/`: 13 % more
+  instructions at 64 levels, 26 % at 128, and 16 ms where it was 7 ms at the 500 that the nesting limit allows. Elsewhere
+  such a nest costs 3 % more.
 - A chain of `a ? (b) : x => a ? (b) : x => …` before such a `/` takes time that grows with the square of its length, as
   it does on the tree before without the `/`: 5, 18 and 67 ms for 100, 200 and 400 links.
 - So does a nest in which the `:` of each level says how the ones around it read: `a ? b ? async (x) : y => …` with a
