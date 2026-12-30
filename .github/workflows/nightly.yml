@@ -127,10 +127,11 @@ jobs:
           # 100" reached back two months and missed the passing runs of the
           # day, so the nightly skipped newer builds or picked an expired
           # one.
-          # The walk goes back to the commit the last nightly published,
-          # however many merges came since: a CI run can take longer than
-          # 30 of them. It ends at 300 when that commit is not found, as
-          # after a rewritten main or with no nightly to read.
+          # The walk goes back to the commit the last nightly published:
+          # dozens of merges can land during one CI run. It ends at 300
+          # commits when that one is not among them: after a rewritten main,
+          # with no nightly to read, or after more merges than that, days
+          # in which every build expired.
           # PAGE_SHAS is assigned on its own line so a failed request stops
           # the step (set -e) instead of leaving the loop below with nothing
           # to check and reporting that nothing has passed.

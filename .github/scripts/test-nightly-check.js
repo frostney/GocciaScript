@@ -62,7 +62,7 @@ process.exit(jq.status);
 /** The nth newest commit on main, counted from 0. */
 const sha = (n) => (n + 1).toString(16).padStart(40, '0');
 const main = (count) => Array.from({ length: count }, (_, n) => sha(n));
-const notes = (commit) => `Automated nightly build from a commit in a private repository.`;
+const notes = (commit) => `Automated nightly build from https://github.com/frostney/GocciaScript/commit/${commit}.`;
 const passed = (n, id, more = {}) => ({
   id, head_sha: sha(n), conclusion: 'success', event: 'workflow_dispatch', head_branch: 'main',
   created_at: `2026-01-01T00:00:${String(id % 60).padStart(2, '0')}Z`, ...more,
@@ -78,7 +78,8 @@ async function check(state, event = 'schedule') {
       cwd: dir,
       env: {
         ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_STATE: join(dir, 'state.json'),
-        GITHUB_OUTPUT: join(dir, 'output'), GITHUB_REPOSITORY: 'a private repository', GITHUB_EVENT_NAME: event, GH_TOKEN: 'none',
+        GITHUB_OUTPUT: join(dir, 'output'), GITHUB_REPOSITORY: 'frostney/GocciaScript',
+        GITHUB_EVENT_NAME: event, GH_TOKEN: 'none',
       },
     });
     let log = '';
