@@ -170,7 +170,9 @@ main :is(h1, h2, h3, h4, h5, h6):focus {
 code,
 pre {
   font-family: var(--mono);
-  font-feature-settings: "liga" 0;
+  font-feature-settings:
+    "liga" 0,
+    "calt" 0;
 }
 
 h1:where(:not([class*="astryx-"])),

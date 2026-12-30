@@ -213,8 +213,9 @@ export function downloads(release: ReleaseInfo | null) {
     system,
     text,
     builds: builds.flatMap(([build, label]): Download[] => {
-      const asset = release?.assets.find(({ name }) =>
-        name.includes(`-${build}.`),
+      const asset = release?.assets.find(
+        ({ name }) =>
+          name.startsWith("gocciascript-") && name.includes(`-${build}.`),
       );
       return asset
         ? [{ label, url: asset.url, size: megabytes(asset.bytes) }]

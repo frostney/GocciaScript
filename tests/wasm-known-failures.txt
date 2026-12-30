@@ -20,6 +20,7 @@ tests/built-ins/FFI/prototype/arity.js                                          
 tests/built-ins/FFI/prototype/bind.js                                                         # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/prototype/close.js                                                        # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/prototype/mixed.js                                                        # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
+tests/built-ins/FFI/prototype/stdcall.js                                                      # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/prototype/symbol.js                                                       # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/prototype/variadic.js                                                     # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/structured-clone.js                                                       # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)

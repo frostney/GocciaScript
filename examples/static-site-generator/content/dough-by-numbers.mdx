@@ -1,0 +1,13 @@
+import { Recipe } from "../components.tsx";
+
+export const title = "Dough by numbers";
+export const date = "2026-12-01";
+export const flour = 500;
+
+Bakers count everything **as a share of the flour**, so a recipe grows with the oven.
+This is mine for {flour} g of flour:
+
+<Recipe grams={{ flour, water: flour * 0.7, salt: flour * 0.02, yeast: 3 }} />
+
+- More water, *larger* holes.
+- Less yeast, more time: see [why bread rises twice](oven-spring.html).

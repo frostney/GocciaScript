@@ -31,4 +31,19 @@ describe("a postfix update before a line break", () => {
 
     expect(x).toBe(1);
   });
+
+  test("a line after an arrow function whose body ends in the update does not call it, index it or tag with it", () => {
+    let x = 0;
+    let called, indexed, tag;
+    const seen = [];
+    called = () => x++
+    (seen.push("group"));
+    indexed = () => x--
+    ["a"].forEach((v) => seen.push(v));
+    tag = () => x++
+    `${seen.push("template")}`;
+
+    expect([typeof called, typeof indexed, typeof tag, x]).toEqual(["function", "function", "function", 0]);
+    expect(seen).toEqual(["group", "a", "template"]);
+  });
 });

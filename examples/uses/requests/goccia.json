@@ -1,0 +1,8 @@
+{
+  "compat-var": true,
+  "compat-function": true,
+  "compat-while-loops": true,
+  "compat-traditional-for-loop": true,
+  "compat-for-in-loop": true,
+  "compat-loose-equality": true
+}
