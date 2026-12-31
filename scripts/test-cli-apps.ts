@@ -54,7 +54,7 @@ import {
 } from "./test-cli/binaries";
 import { containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
 import { ASCII_LOCALE, LATIN1_LOCALE, UTF8_LOCALE } from "./test-cli/host-paths";
-import { checkModuleReload } from "./lib/check-module-reload";
+import { checkModuleReload, DATA_MODULES } from "./lib/check-module-reload";
 import { verifySandboxFileEncoding } from "./test-cli-output-encoding";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 import { parseSectionArgs, SectionRunner } from "./test-cli/sections";
@@ -17694,7 +17694,11 @@ await section("Runner sandbox mode: --deterministic stamps every file at the epo
           'fs.writeFileSync("/bad.js", "export const fixed = true;");',
           'let retried = "ok";',
           "try { retried = String((await import(\"/bad.js\")).fixed); } catch (error) { retried = error.message; }",
-          'console.log([first, second, failed, retried].join("|"));',
+          'fs.writeFileSync("/d.json", "{\\"v\\":1}");',
+          'const firstData = (await import("/d.json")).v;',
+          'fs.writeFileSync("/d.json", "{\\"v\\":2}");',
+          'const secondData = (await import("/d.json")).v;',
+          'console.log([first, second, failed, retried, firstData, secondData].join("|"));',
         ].join("\n"),
       },
     ]);
@@ -17745,7 +17749,7 @@ await section("Runner sandbox mode: --deterministic stamps every file at the epo
       { stdout: "pipe", stderr: "pipe" },
     );
     const reloadOut = normalizeLineEndings(reload.stdout.toString()).trim();
-    if (reload.exitCode !== 0 || reloadOut !== "1|1|bad|bad")
+    if (reload.exitCode !== 0 || reloadOut !== "1|1|bad|bad|1|1")
       throw new Error(`--deterministic sandbox should neither reload a rewritten module nor retry a failed import, got exit ${reload.exitCode}: ${reloadOut}${reload.stderr.toString()}`);
 
     // Without the flag the filesystem keeps the wall clock.
@@ -17763,6 +17767,16 @@ await section("Runner: a later import() loads a module again after every save, a
   const tmp = makeTmp();
   try {
     await checkModuleReload([RUNNER, "--source-type=module"], tmp, recordSpawned);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a later import() loads a changed data module again (#3947)...", async () => {
+  const tmp = makeTmp();
+  try {
+    await Promise.all(DATA_MODULES.map((module) =>
+      checkModuleReload([RUNNER, "--source-type=module"], tmp, recordSpawned, module)));
   } finally {
     clean(tmp);
   }

@@ -2183,8 +2183,30 @@ begin
   end;
 end;
 
+{ when the regular file a module is read from was last modified, taken before it is read: a change while it loads makes
+  the next request load it again. False for a module without one: a virtual module, or one whose source a run was given,
+  except as bytes, which come from the file then too (LoadTypedModule) }
+function ModuleFileModified(const Address: TModuleAddress; out Modified: TDateTime): Boolean;
+var Prov: UnicodeString;
+begin
+  Modified := 0;
+  Prov := ProvidedPath;
+  Result := not Address.VirtualKey and ((Prov = '') or (Prov <> Address.Path) or (Address.ModuleType = 'bytes')) and
+    FileModified(Address.FilePath, Modified);
+end;
+
 function LoadModule(const Address: TModuleAddress; var M: TModRec;
   const CompanionSource: UnicodeString): Boolean;
+
+  { a data module, once it loaded, as the version of its file that HasModified and Modified tell }
+  function DataLoaded(Loaded, HasModified: Boolean; Modified: TDateTime): Boolean;
+  begin
+    Result := Loaded;
+    if not Loaded then Exit;
+    M.HasModified := HasModified;
+    M.Modified := Modified;
+  end;
+
 var Path, Src, Err, ErrName, Prov, Refusal, SrcDiagPath, SrcImportBase: UnicodeString; I: Integer; V: TValue;
   Compiled, FromFile, HasModified, Cacheable: Boolean; Modified: TDateTime; Bytes: RawByteString; Lookup: TModuleCacheLookup;
   Store: TModuleCacheStore; Coverage, CoverageWas, Completion, GivenSource: Boolean;
@@ -2230,7 +2252,11 @@ begin
     if RequestsUnloaded(M) then Exit(LinkRequests(M));
     Exit(True);
   end;
-  if Address.ModuleType <> '' then Exit(LoadTypedModule(Address, M));
+  if Address.ModuleType <> '' then
+  begin
+    HasModified := ModuleFileModified(Address, Modified);
+    Exit(DataLoaded(LoadTypedModule(Address, M), HasModified, Modified));
+  end;
   if Path = HostSourceSpecifier then
   begin
     { a module record without exports or evaluation, only a source phase representation }
@@ -2259,6 +2285,7 @@ begin
     I := 0;
     HostSourceDiagPath := '';
     HostSourceImportBase := '';
+    HasModified := ModuleFileModified(Address, Modified);
     if Assigned(HostModules) and not GivenSource then
       if Address.VirtualKey then I := CallHostModules(Path, '', False, V)
       else I := CallHostModules(Path, Address.FilePath, False, V);
@@ -2267,7 +2294,7 @@ begin
     SrcImportBase := HostSourceImportBase;
     HostSourceImportBase := '';
     case I of
-      1: Exit(MakeHostModule(Address, V, M));
+      1: Exit(DataLoaded(MakeHostModule(Address, V, M), HasModified, Modified));
       2: Src := StrToUnicode(StrOf(V));
       { a bytecode file under the host's key: one record, checked against the run's profile like an imported .gbc }
       HOST_MODULE_BYTECODE:
@@ -2279,11 +2306,9 @@ begin
       -1: Exit(False);
     end;
     if (I = 0) and Address.VirtualKey then Exit(ModuleReadFailed(Path));
-    { a regular file's modification time, taken before it is read: a change while it loads makes the next request load
-      it again }
     Prov := ProvidedPath;
     FromFile := (I <> 2) and not ((Prov <> '') and (Prov = Path));
-    HasModified := FromFile and FileModified(Address.FilePath, Modified);
+    HasModified := HasModified and (I <> 2);
     if (I <> 2) and not ReadSource(Address, Src) then Exit(ModuleReadFailed(Path));
     { the entry and module files go through the host's compiled module cache; a host's source answer does not, nor
       does code compiled with coverage counters, which no profile records }
