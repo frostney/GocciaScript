@@ -45,7 +45,8 @@ indexes (0129 in 3.3.1+7); up to 3.3.1+16, -O2 on aarch64-darwin can reuse the r
 address that a loop still reads through (0163 and 0164 in 3.3.1+17, [Working rules](#working-rules)); up to 3.3.1+20,
 -O3 on x86 can test a field through an address it no longer loads (0233 in 3.3.1+21); up to 3.3.1+21, a loop in a
 routine with labels can overwrite a register it still reads (0251 in 3.3.1+22); up to 3.3.1+22, a routine on Windows x64
-can change the upper half of one of `xmm6` to `xmm15`, which its C caller needs (0296 in 3.3.1+23):
+can change the upper half of one of `xmm6` to `xmm15`, which its C caller needs (0296 in 3.3.1+23); up to 3.3.1+23,
+setting the machine's time on Linux changes how long a wait or a time limit takes (0347 in 3.3.1+24):
 
 ```sh
 lwpt build --mode release engine             # build/engine/goccia
@@ -164,10 +165,7 @@ missed.
 
 A run's deadline, and the end of an `Atomics` or `fetch` wait, is a tick of `GetTickMilliseconds`
 (`Goccia.TimingUtils`), which setting the machine's time does not move. Read that clock wherever a time is compared with
-such a tick, not Free Pascal's `GetTickCount64`, which is the wall clock on macOS. On Linux the sleep in
-`RTLEventWaitFor` still follows the machine's time, so setting it back during one makes that sleep longer. The limit's
-timer sleeps there too, and the limit then comes late
-([#3777](https://github.com/frostney/GocciaScript/issues/3777)).
+such a tick, not Free Pascal's `GetTickCount64`, which is the wall clock on macOS.
 
 A host's work counts when its code waits through `WaitForNativeEvent` (`Goccia.NativeLimits`). Once the deadline has
 fired, each such wait returns within a millisecond, so code that waits on in a loop does not spin. A wait the host's
