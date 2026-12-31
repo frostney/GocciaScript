@@ -1137,10 +1137,9 @@ begin
 end;
 
 procedure StackGuardReserve(Bytes: PtrUInt);
-var Low, Size: NativeUInt;
 begin
   NativeStackReserved := Bytes;
-  NativeStackBounds(Low, Size);
+  RefreshNativeStack;
   StackGuardFollow;
 end;
 

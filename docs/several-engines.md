@@ -46,7 +46,7 @@ Engines that call each other share the native stack that they run on, so without
 ## What Is Refused
 
 - **Freeing an engine that is inside a call**, and beginning an entry of it (`Run`, `Start`, `RunPending` and the others) from further inside. Calling one of its functions through its `Values` works.
-- **`MakeCurrent` inside another engine's call.** The outer engine's code would go on with the wrong engine.
+- **`MakeCurrent` inside another engine's call.** The outer engine's code would go on with the wrong engine. Inside a call of the same engine that runs on another stack it is refused too, and so is every use on a [stack without a known end](embedding.md#threading), but for `Free`.
 - **`SetSandbox` on a thread that has an engine.** `Engine.Sandbox` gives an engine its [files in memory](sandbox-host.md) before its host is prepared.
 
 ## Code That Uses the Engine's Units

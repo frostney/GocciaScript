@@ -1497,12 +1497,11 @@ type
   TOnOther = record
     Act: TAction;
     Engine: TGocciaEngine;
-    Low: PtrUInt;
     Failure: string;
   end;
 
 var
-  { one at a time }
+  { the innermost one }
   OnOther: TOnOther;
 
 { no exception may leave the stack that it was raised on }
@@ -1532,17 +1531,25 @@ begin
   SwitchToFiber(AHome);
 end;
 
+var
+  { the fiber that runs; nil while the thread is none }
+  Running: Pointer;
+
 procedure SwitchToOther(AGuarded: Boolean);
 var
-  Home, Fiber: Pointer;
+  Outer, Home, Fiber: Pointer;
 begin
-  Home := ConvertThreadToFiber(nil);
+  Outer := Running;
+  Home := Outer;
+  if Home = nil then Home := ConvertThreadToFiber(nil);
   Check(Home <> nil, 'ConvertThreadToFiber');
   Fiber := CreateFiber(OTHER_STACK, StartFiber, Home);
   Check(Fiber <> nil, 'CreateFiber');
+  Running := Fiber;
   SwitchToFiber(Fiber);
+  Running := Outer;
   DeleteFiber(Fiber);
-  ConvertFiberToThread;
+  if Outer = nil then ConvertFiberToThread;
 end;
 {$ELSE}
 const
@@ -1582,7 +1589,6 @@ begin
   Check(PtrInt(Memory) <> -1, 'mmap');
   Check(mprotect(Memory + GUARD_BYTES, OTHER_STACK, PROT_READ or PROT_WRITE) = 0, 'mprotect');
   if not AGuarded then fpMUnMap(Memory, GUARD_BYTES);
-  OnOther.Low := PtrUInt(Memory) + GUARD_BYTES;
   SetLength(Contexts, 2 * CONTEXT_BYTES + 64);
   Home := PByte((PtrUInt(@Contexts[0]) + 63) and not PtrUInt(63));
   There := Home + CONTEXT_BYTES;
@@ -1598,12 +1604,18 @@ end;
 {$ENDIF}
 
 procedure RunOnOther(AAct: TAction; AEngine: TGocciaEngine; AGuarded: Boolean = True);
+var
+  Outer: TOnOther;
+  Failure: string;
 begin
+  Outer := OnOther;
   OnOther := Default(TOnOther);
   OnOther.Act := AAct;
   OnOther.Engine := AEngine;
   SwitchToOther(AGuarded);
-  Check(OnOther.Failure = '', 'on another stack: ' + OnOther.Failure);
+  Failure := OnOther.Failure;
+  OnOther := Outer;
+  Check(Failure = '', 'on another stack: ' + Failure);
 end;
 
 { how deep a recursion through a built-in gets }
@@ -1648,20 +1660,31 @@ begin
   Check((Limit < Here) and (Here - Limit < OTHER_STACK), AWhat);
 end;
 
+procedure DeepThere(AEngine: TGocciaEngine);
+begin
+  Check(DepthOf(AEngine) > 5, 'a recursion on a stack further on');
+end;
+
 procedure CurrentThere(AEngine: TGocciaEngine);
+var
+  Before, After: TStackLimits;
 begin
   RaiseMaxFrameCount := 16;
   AEngine.MakeCurrent;
   ExpectLimitHere('MakeCurrent set no limit for the stack that it was called on');
-  {$IFNDEF MSWINDOWS}
   Check(RaiseMaxFrameCount = 0, 'MakeCurrent left Free Pascal''s walk over the frames on');
-  {$ENDIF}
   DoToRaw(AEngine);
   { raw values are in use }
   PushRoot(VUndefined);
   try
     AEngine.MakeCurrent;
     ExpectLimitHere('the second MakeCurrent changed the limit');
+    { a use on a third stack, such as in a callback, gives this one's limits back }
+    Before := StackLimitsNow;
+    RunOnOther(DeepThere, AEngine);
+    After := StackLimitsNow;
+    Check((After.Guard.Limit = Before.Guard.Limit) and (After.Guard.Shared.Limit = Before.Guard.Shared.Limit) and
+      (After.ReentryFloor = Before.ReentryFloor), 'a use on a third stack left its limits');
   finally
     PopRoots(1);
   end;
@@ -1712,8 +1735,13 @@ const
 begin
   Refused('a run on a stack without a guard', WHY, DoRun, AEngine);
   Refused('a turn on a stack without a guard', WHY, DoStep, AEngine);
+  { neither may leave Free Pascal's walk over the frames on: it reads past the end of this stack }
+  RaiseMaxFrameCount := 16;
   Refused('MakeCurrent on a stack without a guard', WHY, DoMakeCurrent, AEngine);
+  Check(RaiseMaxFrameCount = 0, 'MakeCurrent on a stack without a guard left the walk over the frames on');
+  RaiseMaxFrameCount := 16;
   Refused('a new engine on a stack without a guard', WHY, DoMake, nil);
+  Check(RaiseMaxFrameCount = 0, 'a new engine on a stack without a guard left the walk over the frames on');
   try
     AEngine.NativeStackReserve := RESERVE;
     raise Exception.Create('a reserve on a stack without a guard was not refused');
@@ -1730,6 +1758,8 @@ var
   Bare, Kept: NativeUInt;
   Plain, Reserved: Integer;
 begin
+  { of a thread that never had an engine }
+  ForgetNativeStack;
   Bare := Goccia.NativeStackBounds.NativeStackLimit;
   A := NewEngine;
   InA := TVisit.Create(A);

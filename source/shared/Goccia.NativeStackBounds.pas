@@ -16,10 +16,10 @@ type
   TNativeStackKind = (
     // Nothing, and the runtime library knows no bounds either.
     nskNothingKnown,
-    // It is the calling thread's own, whose bounds stay for as long as the thread lives. On Windows also a fiber's: the
-    // system answers for the fiber that runs.
+    // It is the calling thread's own, whose bounds stay for as long as the thread lives.
     nskThread,
-    // It is another one, such as a coroutine's that the program made, and ends at memory that nobody may touch.
+    // It is another one, such as a fiber's, or a coroutine's that the program made and that ends at memory that nobody
+    // may touch.
     nskOther,
     // It is another one, and nothing tells where it ends. Its bounds are then those of the smallest stack.
     nskWithoutEnd);
@@ -27,7 +27,7 @@ type
   TNativeStack = record
     Kind: TNativeStackKind;
     // The stack's addresses, from Low to before High. Of a stack that is not the thread's own, High is a little above
-    // the frame that asked: what lies further up can be other memory.
+    // the frame that asked, but on Windows: what lies further up can be other memory.
     Low, High: NativeUInt;
     // The lowest address that code can use. On Windows it is above Low by what the system keeps to report an overflow.
     Bottom: NativeUInt;
@@ -71,9 +71,8 @@ function NativeStackIsSmall: Boolean;
 function NativeStackWalkLimit: NativeUInt;
 // Whether more than a quarter of that native stack is used.
 function NativeStackQuarterUsed: Boolean;
-// The bounds that the limits above are for, found again when the caller runs
-// outside them. False when they cannot be found.
-function NativeStackBounds(out ABottom, ASize: NativeUInt): Boolean;
+// Finds the stack again when the limits above are for another one than the caller runs on, or for none.
+procedure RefreshNativeStack;
 // The limits above are AStack's from now on, for as long as the thread runs on it.
 procedure UseNativeStack(const AStack: TNativeStack);
 // The next question finds the stack again.
@@ -183,6 +182,19 @@ begin
   SetThreadStackGuarantee := TSetThreadStackGuarantee(GetProcAddress(Kernel, PAnsiChar('SetThreadStackGuarantee')));
 end;
 
+// The system answers for the fiber that runs. The runtime library recorded a
+// frame near the top of the thread's own stack when the thread began.
+function IsThreadsStack(const ALow, AHigh: NativeUInt): Boolean;
+var
+  Recorded: NativeUInt;
+begin
+  if StackBottom = nil then
+    Exit(True);
+  // (on 32-bit Windows the bottom can be below 0, and the sum is right again)
+  Recorded := NativeUInt(StackBottom) + StackLength;
+  Result := (Recorded > ALow) and (Recorded <= AHigh);
+end;
+
 function FindSystemStack(const APosition: NativeUInt): TNativeStack;
 var
   Low, High, Kept: NativeUInt;
@@ -194,6 +206,8 @@ begin
   if APosition - Low >= High - Low then
     Exit(StackWithoutEnd(APosition));
   Result := KnownStack(nskThread, Low, High);
+  if not IsThreadsStack(Low, High) then
+    Result.Kind := nskOther;
   // 0 asks for the guarantee and leaves it as it is.
   Guarantee := 0;
   if not Assigned(SetThreadStackGuarantee) or not SetThreadStackGuarantee(Guarantee) then
@@ -590,6 +604,39 @@ begin
   ALow := AHigh - Size;
 end;
 
+function getauxval(AType: PtrUInt): PtrUInt; cdecl; external 'c' name 'getauxval';
+
+// The main thread's stack where /proc/self/maps cannot be read. The kernel puts the program's file name at its top, with
+// one word above it. False when the kernel does not tell where the name is.
+function TryGetUnlistedMainStack(out ALow, AHigh: NativeUInt): Boolean;
+const
+  AT_PAGESZ = 6;
+  AT_EXECFN = 31;
+  // The kernel leaves at least 128 MiB between the top of the stack and the mappings below it, whatever the limit is.
+  MOST = 120 * 1024 * 1024;
+  // Without a limit, as much as the usual one.
+  USUAL = 8 * 1024 * 1024;
+var
+  Limits: TRLimit;
+  Name, Page, Size: NativeUInt;
+begin
+  ALow := 0;
+  AHigh := 0;
+  Name := getauxval(AT_EXECFN);
+  Page := getauxval(AT_PAGESZ);
+  if (Name = 0) or (Page = 0) then
+    Exit(False);
+  AHigh := (Name + NativeUInt(StrLen(PAnsiChar(Name))) + 1 + SizeOf(Pointer) + Page - 1) div Page * Page;
+  Size := USUAL;
+  if (FpGetRLimit(RLIMIT_STACK, @Limits) = 0) and (Limits.rlim_cur <> High(rlim_t)) then
+    if Limits.rlim_cur < MOST then
+      Size := NativeUInt(Limits.rlim_cur)
+    else
+      Size := MOST;
+  ALow := AHigh - Size;
+  Result := True;
+end;
+
 // Another thread's bounds come from the thread library, which knows the
 // stack it gave the thread, and not from /proc/self/maps alone: glibc 2.42
 // and later install a thread's guard page inside its stack's mapping
@@ -606,7 +653,8 @@ end;
 // The main thread's are read from /proc/self/maps, where the kernel marks its
 // stack [stack]. Valgrind gives its program a main stack of its own, which is
 // not marked and starts a few pages long, so the thread library is asked
-// whether it is the main thread's.
+// whether it is the main thread's. Without /proc the top of the stack is found
+// from what the kernel put there.
 //
 // Where the running frame is in neither, the program runs on a stack of its
 // own making, such as a coroutine's. It is the mapping that holds the frame,
@@ -637,7 +685,13 @@ begin
   if IsMain then
   begin
     if not IsMapped then
-      Exit(NothingKnown);
+    begin
+      if not TryGetUnlistedMainStack(Low, High) then
+        Exit(NothingKnown);
+      if (APosition > Low) and (APosition < High) then
+        Exit(KnownStack(nskThread, Low, High));
+      Exit(StackWithoutEnd(APosition));
+    end;
     if Mapped.IsMainStack or TryGetThreadLibraryStack(APosition, Low, High) then
     begin
       if TryGetMainStack(Mapped, Low, High) then
@@ -782,14 +836,11 @@ begin
     UseNativeStack(FindNativeStack);
 end;
 
-function NativeStackBounds(out ABottom, ASize: NativeUInt): Boolean;
+procedure RefreshNativeStack;
 begin
   if (GNativeStackSize <> 0) and (NativeStackPosition - GNativeStackBottom >= GNativeStackSize) then
     ForgetNativeStack;
   NeedNativeStack;
-  ABottom := GNativeStackBottom;
-  ASize := GNativeStackSize;
-  Result := ASize <> 0;
 end;
 
 procedure SetNativeStackLimit(const ALimit: NativeUInt; const AIsSmall: Boolean);

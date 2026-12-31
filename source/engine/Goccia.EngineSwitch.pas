@@ -59,10 +59,11 @@ type
     property WithoutEnd: Boolean read FWithoutEnd;
   end;
 
-  { a stack that an engine's use left for another one, and the engine's limits there. High 0: the engine was made on
-    the other one, and has no limits to come back to }
+  { a stack that an engine's use left for another one, and the engine's limits there. High 0: they are for one that the
+    next use does not take for granted (MakeCurrent). HasLimits False: the engine was made on the other one }
   TLeftStack = record
     Low, High: NativeUInt;
+    HasLimits: Boolean;
     Limits: TStackLimits;
   end;
 
@@ -85,7 +86,7 @@ type
     procedure Take(out AUse: TEngineUse);
     procedure Use(out AUse: TEngineUse); inline;
     procedure FollowStack(var AUse: TEngineUse);
-    procedure LeaveStack;
+    procedure LeaveStack(AHasLimits: Boolean);
     procedure ReturnToStack;
     procedure PutBack(const AUse: TEngineUse);
     procedure NeedEnd(const AUse: TEngineUse); inline;
@@ -342,6 +343,8 @@ end;
 constructor EStackWithoutEnd.Create;
 begin
   inherited Create(StackWithoutEndText);
+  { it is about to be raised there (TEngineState.Create says why) }
+  RaiseMaxFrameCount := 0;
 end;
 
 constructor TEngineState.Create(out AUse: TEngineUse);
@@ -376,7 +379,7 @@ begin
   UseNativeStack(Stack);
   if Stack.Kind = nskOther then
   begin
-    LeaveStack;
+    LeaveStack(False);
     AUse.FMoved := True;
     { Raising an exception, Free Pascal walks over the frames above, up to the top of the thread's own stack. From a
       stack below that one it would read past the end }
@@ -487,14 +490,15 @@ begin
   Result := RunsOffNativeStack(FStackLow, FStackHigh);
 end;
 
-procedure TEngineState.LeaveStack;
+procedure TEngineState.LeaveStack(AHasLimits: Boolean);
 var Left: ^TLeftStack;
 begin
   if FLeftCount = Length(FLeftStacks) then SetLength(FLeftStacks, 2 * FLeftCount + 1);
   Left := @FLeftStacks[FLeftCount];
   Left^.Low := FStackLow;
   Left^.High := FStackHigh;
-  if FStackHigh <> 0 then Left^.Limits := StackLimitsNow;
+  Left^.HasLimits := AHasLimits;
+  if AHasLimits then Left^.Limits := StackLimitsNow;
   Inc(FLeftCount);
 end;
 
@@ -507,7 +511,7 @@ begin
   FStackHigh := Left^.High;
   { (an engine made on the stack that it leaves finds its thread's at its next use, and until then whatever else checks
     the stack finds its own) }
-  if FStackHigh <> 0 then RestoreStackLimits(Left^.Limits) else ForgetNativeStack;
+  if Left^.HasLimits then RestoreStackLimits(Left^.Limits) else ForgetNativeStack;
 end;
 
 { The current engine's limits for the stack that the thread runs on. Those for the thread's own stay, so that it is
@@ -520,7 +524,7 @@ begin
     AUse.FWithoutEnd := Stack.Kind = nskWithoutEnd;
     if InUse or (Stack.Kind in [nskOther, nskWithoutEnd]) then
     begin
-      LeaveStack;
+      LeaveStack(True);
       AUse.FMoved := True;
       RaiseMaxFrameCount := 0;
     end;
@@ -608,8 +612,8 @@ begin
       finally
         ClearThread;
       end
-    else
-      { what else the thread runs, such as a parser, has its stack to itself again, or runs on another one }
+    else if AUse.FMoved or RunsOffItsStack then
+      { they are not for the thread's own stack, where what else it runs, such as a parser, goes on }
       ForgetNativeStack;
   finally
     if AUse.FBack <> nil then

@@ -47,9 +47,13 @@ stack, so on a stack below it read past the end.
 
 - A host uses an engine from coroutines without telling the library anything.
 - A call from another stack looks at the memory map first. On Linux 6.11 and later, which answers for one address
-  (`PROCMAP_QUERY`), that took 1.5 microseconds on an x64 machine. An older kernel writes the whole of
-  `/proc/self/maps` as text up to the stack: 5 microseconds in a small program there, and 60 in one with 1,000 more
-  mappings.
+  (`PROCMAP_QUERY`), that took 1.5 microseconds on two x64 machines. An older kernel writes the whole of
+  `/proc/self/maps` as text up to the stack. In a small program that took 5 microseconds on one of them and 24 on the
+  other, a virtual machine; with 1,000 more mappings, 60 and about 200.
+- A call that a host's callback makes on the stack of the call around it finds the limits already there, and does not
+  look.
+- Where `/proc` is missing on Linux, only a thread's own stack works. The main thread's is then found from the program's
+  file name, which the kernel puts at its top.
 - A stack from `malloc`, or one whose guard is installed with `MADV_GUARD_INSTALL`, which the memory map does not show,
   is refused.
 - A stack inside another one, such as a local array, counts as that one, and the engine cannot tell.

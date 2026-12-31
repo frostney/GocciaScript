@@ -1077,14 +1077,18 @@ static goccia_status meddle(goccia_engine engine, void *data, const goccia_value
   return GOCCIA_OK;
 }
 
-static void define(goccia_engine engine, const char *name, goccia_function function, struct counter *data) {
+static void define_with(goccia_engine engine, const char *name, goccia_function function, void *data, goccia_clean_up clean_up) {
   goccia_value set = evaluate(engine, "(name, value) => { globalThis[name] = value; }"), none = {0}, arguments[2];
   WORKS(goccia_new_string, engine, name, GOCCIA_NUL_TERMINATED, &arguments[0]);
-  WORKS(goccia_new_function, engine, name, GOCCIA_NUL_TERMINATED, 2, function, data, data ? clean : NULL, &arguments[1]);
+  WORKS(goccia_new_function, engine, name, GOCCIA_NUL_TERMINATED, 2, function, data, clean_up, &arguments[1]);
   WORKS(goccia_call, engine, set, none, arguments, 2, NULL);
   lib.goccia_unref(arguments[0]);
   lib.goccia_unref(arguments[1]);
   lib.goccia_unref(set);
+}
+
+static void define(goccia_engine engine, const char *name, goccia_function function, struct counter *data) {
+  define_with(engine, name, function, data, data ? clean : NULL);
 }
 
 static goccia_error *elsewhere;
@@ -3355,16 +3359,6 @@ static void smallest_stack(void) {
 /* a function of the program's that uses the library on a stack of its own, and one that another coroutine runs meanwhile */
 static const goccia_value NONE;
 
-static void define_plain(goccia_engine engine, const char *name, goccia_function function, void *data) {
-  goccia_value set = evaluate(engine, "(name, value) => { globalThis[name] = value; }"), arguments[2];
-  WORKS(goccia_new_string, engine, name, GOCCIA_NUL_TERMINATED, &arguments[0]);
-  WORKS(goccia_new_function, engine, name, GOCCIA_NUL_TERMINATED, 1, function, data, NULL, &arguments[1]);
-  WORKS(goccia_call, engine, set, NONE, arguments, 2, NULL);
-  lib.goccia_unref(arguments[0]);
-  lib.goccia_unref(arguments[1]);
-  lib.goccia_unref(set);
-}
-
 struct elsewhere {
   goccia_engine calling, other;
   goccia_value function, object;
@@ -3412,7 +3406,7 @@ static void callback_on_another_stack(void) {
   struct elsewhere e;
   e.calling = create();
   e.other = create();
-  define_plain(e.calling, "callElsewhere", call_elsewhere, &e);
+  define_with(e.calling, "callElsewhere", call_elsewhere, &e, NULL);
   run_with_callback(&e);
   run_on(8192 * KIB, BELOW_THE_THREAD, run_with_callback, &e);
   run_on(8192 * KIB, ABOVE_THE_THREAD, run_with_callback, &e);
@@ -3463,7 +3457,7 @@ static void coroutines_in_turn(void) {
   turn.engine = create();
   turn.own = create();
   turn.waits = 0;
-  define_plain(turn.engine, "waitInCallback", wait_in_callback, &turn);
+  define_with(turn.engine, "waitInCallback", wait_in_callback, &turn, NULL);
   for (place = BELOW_THE_THREAD; place <= ABOVE_THE_THREAD; place++) {
     turn.first = coroutine_with(1024 * KIB, place, GUARD_PAGE, first_in_turn, &turn);
     resume(turn.first);
@@ -3568,7 +3562,7 @@ static void stack_without_a_guard(void) {
     expect(engine, GOCCIA_OK, "typeof ran", "undefined");
     expect_depth(engine, before, "a refusal");
   }
-  define_plain(engine, "refusedInCallback", refused_in_callback, &e);
+  define_with(engine, "refusedInCallback", refused_in_callback, &e, NULL);
   expect(engine, GOCCIA_OK, "refusedInCallback(); typeof ran", "undefined");
   expect_depth(engine, before, "a refusal in a callback");
   lib.goccia_unref(e.function);
@@ -4870,8 +4864,8 @@ static void cause_fault(const char *kind, int guarded) {
   WORKS(goccia_on_fault, other, tell_fault, second, NULL);
   if (!strcmp(kind, "of-the-order")) {
     struct turn one = {.engine = engine}, another = {.engine = other};
-    define_plain(engine, "waitInCallback", wait_in_callback, &one);
-    define_plain(other, "waitInCallback", wait_in_callback, &another);
+    define_with(engine, "waitInCallback", wait_in_callback, &one, NULL);
+    define_with(other, "waitInCallback", wait_in_callback, &another, NULL);
     one.first = coroutine_with(1024 * KIB, ABOVE_THE_THREAD, GUARD_PAGE, wait_there, &one);
     another.first = coroutine_with(1024 * KIB, BELOW_THE_THREAD, GUARD_PAGE, wait_there, &another);
     resume(one.first);
