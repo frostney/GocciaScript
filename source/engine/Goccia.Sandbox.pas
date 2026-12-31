@@ -456,8 +456,9 @@ begin
   Path := StrArg(Args, Argc, 1);
   Recursive := BoolArg(Args, Argc, 2);
   try
-    if Recursive then First := Box.Fs.MakeDirectoryWithResult(AtCwd(Path, puMakeTree), True)
-    else First := Box.Fs.MakeDirectoryWithResult(AtCwd(Path, puMakeDirectory), False);
+    First := '';
+    if Recursive then First := Box.Fs.MakeDirectoryTree(Path, Box.Shell.WorkingDirectory)
+    else Box.Fs.MakeDirectory(AtCwd(Path, puMakeDirectory));
   except
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'mkdir', Path, '', False));
     on E: Exception do
@@ -466,7 +467,7 @@ begin
       Exit(ThrowOther(E));
     end;
   end;
-  if Recursive and (First <> '') then Exit(StrFromUnicodeChecked(First, Res));
+  if First <> '' then Exit(StrFromUnicodeChecked(First, Res));
   Res := VUndefined;
   Result := True;
 end;
@@ -560,18 +561,27 @@ begin
   Result := True;
 end;
 
+{ sbRm(path, recursive) }
 function SB_Rm(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Path, Target: UnicodeString;
+var Path, Target: UnicodeString; Entry: TSandboxFsStat;
 begin
   if Box = nil then Exit(NoSandbox);
   Path := StrArg(Args, Argc, 1);
   try
     if BoolArg(Args, Argc, 2) then
-      Box.Fs.DeletePath(AtCwd(Path, puDeleteTree), True)
+    begin
+      Target := AtCwd(Path, puDeleteTree);
+      { Node empties a directory that is named by a last '..', and keeps it }
+      if (SandboxPathLastName(Path) = '..') and (Target <> '/') then
+        for Entry in Box.Fs.List(Target) do Box.Fs.DeletePath(Entry.Path, True)
+      else
+        Box.Fs.DeletePath(Target, True);
+    end
     else
     begin
       Target := AtCwd(Path);
-      if Box.Fs.IsDirectory(Target) then
+      { DeletePath refuses a read-only one as that }
+      if Box.Fs.IsDirectory(Target) and not Box.Fs.IsReadOnly(Target) then
         raise ESandboxFsNotRecursive.CreateFmt('%s: is a directory', [Target]);
       Box.Fs.DeletePath(Target);
     end;
@@ -587,9 +597,18 @@ begin
   Result := True;
 end;
 
+{ Linux renames nothing to or from the root or a path that ends in '.' or '..' }
+procedure EnsureNamesEntry(const Path: UnicodeString);
+var Name: UnicodeString;
+begin
+  Name := SandboxPathLastName(Path);
+  if (Name = '') or (Name = '.') or (Name = '..') then
+    raise ESandboxFsBusy.CreateFmt('%s: resource busy', [Path]);
+end;
+
 { sbMove(source, destination, copy): a rename, or a file's copy }
 function SB_Move(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Path, Dest, Source: UnicodeString; Copy_: Boolean;
+var Path, Dest, Source, Target: UnicodeString; Copy_: Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
   Path := StrArg(Args, Argc, 1);
@@ -603,10 +622,14 @@ begin
       Box.Fs.Stat(Source);
       Box.Fs.CopyPath(Source, AtCwd(Dest, puWriteFile), False);
     end
-    else if Box.Fs.IsFile(Source) then
-      Box.Fs.RenamePath(Source, AtCwd(Dest, puNameFile))
     else
-      Box.Fs.RenamePath(Source, AtCwd(Dest, puMakeDirectory));
+    begin
+      if Box.Fs.IsFile(Source) then Target := AtCwd(Dest, puNameFile)
+      else Target := AtCwd(Dest, puMakeDirectory);
+      EnsureNamesEntry(Path);
+      EnsureNamesEntry(Dest);
+      Box.Fs.RenamePath(Source, Target);
+    end;
   except
     on E: ESandboxFsError do
       if Copy_ then Exit(ThrowFsError(E, 'copyFile', Path, Dest, True))

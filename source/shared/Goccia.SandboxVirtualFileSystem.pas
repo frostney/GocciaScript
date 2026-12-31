@@ -91,9 +91,7 @@ type
     { gives a file this name }
     puNameFile,
     { makes a directory, or gives one this name }
-    puMakeDirectory,
-    { makes a directory and those missing on the way to it }
-    puMakeTree);
+    puMakeDirectory);
 
   ESandboxFsError = class(Exception);
   ESandboxFsInvalidPath = class(ESandboxFsError);
@@ -217,6 +215,7 @@ type
     function IsReadOnlyCanonical(const ACanonicalPath: string): Boolean;
     function HoldsReadOnlyCanonical(const ACanonicalPath: string): Boolean;
     procedure EnsureWritable(const ACanonicalPath: string);
+    procedure EnsurePathGiven(const APath: string);
     procedure EnsureTreeWritable(const ACanonicalPath: string;
       const AIsDirectory: Boolean);
   public
@@ -255,19 +254,22 @@ type
 
     procedure MakeDirectory(const APath: string;
       const ARecursive: Boolean = False);
-    function MakeDirectoryWithResult(const APath: string;
-      const ARecursive: Boolean = False): string;
+    { Makes the directory APath and those missing on the way to it, as a
+      recursive mkdir of Node's does: one that a later '..' leaves again is
+      made too. The start of APath that names the first one made, '' when
+      all were there. }
+    function MakeDirectoryTree(const APath, ABase: string): string;
     procedure DeletePath(const APath: string;
       const ARecursive: Boolean = False);
     { Gives ASource the path ADestination, as rename does on Linux and macOS
       and so in Node: a file replaces a file and a directory an empty
       directory. Raises ESandboxFsIsADirectory for a file onto a directory,
       ESandboxFsNotADirectory for a directory onto a file and
-      ESandboxFsNotEmpty for one onto a directory that holds something. }
+      ESandboxFsNotEmpty for a directory onto one that holds something, and
+      for anything onto a directory that holds it. }
     procedure RenamePath(const ASource, ADestination: string);
-    { RenamePath, but as the shell's mv: into ADestination under its own name
-      when that is a directory. }
-    procedure MovePath(const ASource, ADestination: string);
+    { Gives a copy of ASource the path ADestination. Only a file can be there
+      already, for a file to replace. }
     procedure CopyPath(const ASource, ADestination: string;
       const ARecursive: Boolean = False);
     procedure Touch(const APath: string);
@@ -367,6 +369,9 @@ function NormalizeSandboxPathSeparators(const APath: string): string;
   resolves '.' and '..'. APath from the root when it is relative. }
 function EnsureSandboxAbsolute(const APath: string): string;
 function SandboxPathHasTrailingSeparator(const APath: string): Boolean;
+{ The last name in APath as it is written, '.' and '..' included. '' for the
+  root. }
+function SandboxPathLastName(const APath: string): string;
 function SandboxJoinPath(const ABase, AName: string): string;
 
 { The order of sandbox names and paths: by Unicode code point, which for
@@ -437,6 +442,22 @@ var
 begin
   Path := NormalizeSandboxPathSeparators(APath);
   Result := (Path <> '') and (Path[Length(Path)] = PathSeparator);
+end;
+
+function SandboxPathLastName(const APath: string): string;
+var
+  Path: string;
+  First: Integer;
+  Last: Integer;
+begin
+  Path := NormalizeSandboxPathSeparators(APath);
+  Last := Length(Path);
+  while (Last > 0) and (Path[Last] = PathSeparator) do
+    Dec(Last);
+  First := Last;
+  while (First > 0) and (Path[First] <> PathSeparator) do
+    Dec(First);
+  Result := Copy(Path, First + 1, Last - First);
 end;
 
 function SandboxJoinPath(const ABase, AName: string): string;
@@ -931,13 +952,12 @@ end;
 function TSandboxVirtualFileSystem.ResolvePath(const APath, ABase: string;
   const AUse: TSandboxFsPathUse): string;
 const
-  MAKING_USES = [puWriteFile, puNameFile, puMakeDirectory, puMakeTree];
+  MAKING_USES = [puWriteFile, puNameFile, puMakeDirectory];
 var
   Path: string;
   Segment: string;
+  { nil when the last name so far is not there }
   Node: TSandboxFsNode;
-  { how many of the last names of the path so far are not there }
-  Missing: Integer;
   Start: Integer;
   Index: Integer;
 
@@ -951,53 +971,24 @@ var
 
   procedure RequireDirectorySoFar;
   begin
-    if (Missing > 0) and (AUse <> puMakeTree) then
-    begin
-      RefuseReadOnly;
+    if Assigned(Node) and (Node.FKind = nkDirectory) then
+      Exit;
+    RefuseReadOnly;
+    if Node = nil then
       raise ESandboxFsNotFound.CreateFmt('%s: no such file or directory',
         [Result]);
-    end;
-    if (Missing = 0) and (Node.FKind <> nkDirectory) then
-    begin
-      RefuseReadOnly;
-      raise ESandboxFsNotADirectory.CreateFmt('%s: not a directory',
-        [Node.FullPath]);
-    end;
-  end;
-
-  procedure Enter(const AName: string);
-  var
-    Child: TSandboxFsNode;
-  begin
-    if AName = '.' then
-      Exit;
-    if AName = '..' then
-    begin
-      if Missing > 0 then
-        Dec(Missing)
-      else if Node <> FRoot then
-        Node := Node.FParent;
-      Exit;
-    end;
-    Child := nil;
-    if Missing = 0 then
-      Child := Node.FindChild(AName);
-    if Child = nil then
-      Inc(Missing)
-    else
-      Node := Child;
+    raise ESandboxFsNotADirectory.CreateFmt('%s: not a directory',
+      [Node.FullPath]);
   end;
 
 begin
   Result := Normalize(APath, ABase);
-  if APath = '' then
-    raise ESandboxFsNotFound.Create('empty path: no such file or directory');
+  EnsurePathGiven(APath);
   Path := NormalizeSandboxPathSeparators(APath);
   if Path[1] <> PathSeparator then
     Path := NormalizeSandboxPathSeparators(ABase) + PathSeparator + Path;
 
   Node := FRoot;
-  Missing := 0;
   Segment := '';
   Start := 1;
   for Index := 1 to Length(Path) + 1 do
@@ -1007,7 +998,13 @@ begin
       begin
         RequireDirectorySoFar;
         Segment := Copy(Path, Start, Index - Start);
-        Enter(Segment);
+        if Segment = '..' then
+        begin
+          if Node <> FRoot then
+            Node := Node.FParent;
+        end
+        else if Segment <> '.' then
+          Node := Node.FindChild(Segment);
       end;
       Start := Index + 1;
     end;
@@ -1016,19 +1013,31 @@ begin
     raise ESandboxFsInvalidPath.CreateFmt(
       '%s: cannot delete a directory by the name "."', [Result]);
   case AUse of
-    puFind, puDeleteTree, puMakeTree:
-      if (Missing = 0) and SandboxPathHasTrailingSeparator(Path) then
+    puFind, puDeleteTree:
+      if Assigned(Node) and SandboxPathHasTrailingSeparator(Path) then
         RequireDirectorySoFar;
     puWriteFile:
       if SandboxPathHasTrailingSeparator(Path) or
-        ((Missing = 0) and (Node.FKind = nkDirectory)) then
+        (Assigned(Node) and (Node.FKind = nkDirectory)) then
+      begin
+        RefuseReadOnly;
         raise ESandboxFsIsADirectory.CreateFmt('%s: is a directory',
           [Result]);
+      end;
     puNameFile:
       if SandboxPathHasTrailingSeparator(Path) then
+      begin
+        RefuseReadOnly;
         raise ESandboxFsNotADirectory.CreateFmt('%s: not a directory',
           [Result]);
+      end;
   end;
+end;
+
+procedure TSandboxVirtualFileSystem.EnsurePathGiven(const APath: string);
+begin
+  if APath = '' then
+    raise ESandboxFsNotFound.Create('empty path: no such file or directory');
 end;
 
 function TSandboxVirtualFileSystem.LookupNode(
@@ -1351,14 +1360,95 @@ begin
   EnsurePathLength(ACanonicalPath, 0);
 end;
 
-procedure TSandboxVirtualFileSystem.MakeDirectory(const APath: string;
-  const ARecursive: Boolean);
+function TSandboxVirtualFileSystem.MakeDirectoryTree(const APath,
+  ABase: string): string;
+var
+  Path: string;
+  Segment: string;
+  { the canonical path so far while its last names are not there, else '' }
+  Missing: string;
+  Node: TSandboxFsNode;
+  Child: TSandboxFsNode;
+  Makes: Boolean;
+  Start: Integer;
+  Index: Integer;
+
+  procedure MakeMissing;
+  begin
+    if Missing = '' then
+      Exit;
+    MakeDirectory(Missing, True);
+    Node := LookupNode(Missing);
+    Missing := '';
+  end;
+
 begin
-  MakeDirectoryWithResult(APath, ARecursive);
+  { Refuses a NUL and reports a '..' at the root. }
+  Normalize(APath, ABase);
+  EnsurePathGiven(APath);
+  Path := NormalizeSandboxPathSeparators(APath);
+  if Path[1] = PathSeparator then
+    Node := FRoot
+  else
+    Node := RequireDirectory(ABase);
+
+  Result := '';
+  Missing := '';
+  Makes := False;
+  Start := 1;
+  for Index := 1 to Length(Path) + 1 do
+    if (Index > Length(Path)) or (Path[Index] = PathSeparator) then
+    begin
+      Segment := Copy(Path, Start, Index - Start);
+      Start := Index + 1;
+      if Segment = '' then
+        Continue;
+      { up to the separator before the name that follows the first made }
+      if Makes and (Result = '') then
+        Result := Copy(APath, 1, Index - Length(Segment) - 2);
+      if (Missing = '') and (Node.FKind <> nkDirectory) then
+      begin
+        EnsureWritable(Node.FullPath);
+        raise ESandboxFsNotADirectory.CreateFmt('%s: not a directory',
+          [Node.FullPath]);
+      end;
+      if Segment = '.' then
+        Continue;
+      if Segment = '..' then
+      begin
+        MakeMissing;
+        if Node <> FRoot then
+          Node := Node.FParent;
+        Continue;
+      end;
+      if Missing <> '' then
+      begin
+        Missing := Missing + PathSeparator + Segment;
+        Continue;
+      end;
+      Child := Node.FindChild(Segment);
+      if Assigned(Child) then
+        Node := Child
+      else
+      begin
+        Missing := ChildPath(Node, Segment);
+        Makes := True;
+      end;
+    end;
+  MakeMissing;
+  if Makes and (Result = '') then
+    Result := APath;
+
+  if Node.FKind = nkDirectory then
+    Exit;
+  if SandboxPathHasTrailingSeparator(Path) then
+    raise ESandboxFsNotADirectory.CreateFmt('%s: not a directory',
+      [Node.FullPath]);
+  raise ESandboxFsExists.CreateFmt('%s: already exists', [Node.FullPath]);
 end;
 
-function TSandboxVirtualFileSystem.MakeDirectoryWithResult(
-  const APath: string; const ARecursive: Boolean): string;
+procedure TSandboxVirtualFileSystem.MakeDirectory(const APath: string;
+  const ARecursive: Boolean);
 var
   Canonical: string;
   Segments: TStringArray;
@@ -1367,7 +1457,6 @@ var
   Index: Integer;
   Time: TDateTime;
 begin
-  Result := '';
   Canonical := Normalize(APath);
   if Canonical = PathSeparator then
   begin
@@ -1403,8 +1492,6 @@ begin
       Next := TSandboxFsNode.Create(Segments[Index], nkDirectory, Time);
       Current.AttachChild(Next, Time);
       Inc(FNodeCount);
-      if Result = '' then
-        Result := Next.FullPath;
     end
     else if (Index = High(Segments)) and not ARecursive then
       raise ESandboxFsExists.CreateFmt('%s: already exists', [Canonical]);
@@ -1513,15 +1600,6 @@ begin
   Node.Free;
 end;
 
-procedure TSandboxVirtualFileSystem.MovePath(const ASource, ADestination: string);
-begin
-  if IsDirectory(ADestination) then
-    RenamePath(ASource, SandboxJoinPath(Normalize(ADestination),
-      RequireNode(ASource).FName))
-  else
-    RenamePath(ASource, ADestination);
-end;
-
 procedure TSandboxVirtualFileSystem.RenamePath(const ASource, ADestination: string);
 var
   SourceNode: TSandboxFsNode;
@@ -1559,6 +1637,9 @@ begin
 
   if Assigned(DestNode) then
   begin
+    if IsDescendantOf(SourceNode, DestNode) then
+      raise ESandboxFsNotEmpty.CreateFmt('%s: directory not empty',
+        [DestCanonical]);
     if (SourceNode.FKind = nkFile) and (DestNode.FKind = nkDirectory) then
       raise ESandboxFsIsADirectory.CreateFmt('%s: is a directory',
         [DestCanonical]);
@@ -1642,22 +1723,15 @@ begin
   DestCanonical := Normalize(ADestination);
   DestNode := LookupNode(DestCanonical);
 
-  if Assigned(DestNode) and (DestNode.FKind = nkDirectory) then
-  begin
-    DestParent := DestNode;
-    LeafName := SourceNode.FName;
-    DestNode := DestParent.FindChild(LeafName);
-    EnsureTreeWritable(ChildPath(DestParent, LeafName),
-      SourceNode.FKind = nkDirectory);
-  end
-  else
-  begin
-    { Before the parent is resolved, so a read-only destination is EROFS
-      even when its parent is missing, as a write there is. }
-    EnsureTreeWritable(DestCanonical, SourceNode.FKind = nkDirectory);
-    DestParent := ResolveParent(DestCanonical, LeafName);
-    ValidateLeafName(LeafName);
-  end;
+  { Before the parent is resolved, so a read-only destination is EROFS even
+    when its parent is missing, as a write there is. }
+  EnsureTreeWritable(DestCanonical, SourceNode.FKind = nkDirectory);
+  if (SourceNode.FKind = nkFile) and Assigned(DestNode) and
+    (DestNode.FKind = nkDirectory) then
+    raise ESandboxFsIsADirectory.CreateFmt('%s: is a directory',
+      [DestCanonical]);
+  DestParent := ResolveParent(DestCanonical, LeafName);
+  ValidateLeafName(LeafName);
 
   if IsDescendantOf(DestParent, SourceNode) then
     raise ESandboxFsInvalidPath.CreateFmt(

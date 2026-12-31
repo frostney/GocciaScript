@@ -258,7 +258,7 @@ than claiming that the sandbox performed an operating-system call.
 | File operation targets a directory, `rename` of a file and `copyFile` onto one included | `EISDIR` | `illegal operation on a directory` |
 | `rm` of a directory without `recursive` | `ERR_FS_EISDIR` | `path is a directory` |
 | Directory is not empty | `ENOTEMPTY` | `directory not empty` |
-| File or directory is busy | `EBUSY` | `resource busy or locked` |
+| File or directory is open, or `rename` is given the root or a path that ends in `.` or `..` | `EBUSY` | `resource busy or locked` |
 | Sandbox quota of bytes, or of files and directories, exceeded. The write changes nothing, but a redirection of the shell's (`>`, `>>`) has opened its file before | `ENOSPC` | `no space left on device` |
 | Write to a path the embedder marked read-only ([ADR 0144](adr/0144-read-only-paths-are-enforced-by-the-virtual-filesystem.md)) | `EROFS` | `read-only file system` |
 | Unexpected unclassified filesystem failure (internal fallback) | `EIO` | `i/o error` |

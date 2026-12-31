@@ -402,6 +402,22 @@ begin
   Expect<string>(Res.Output).ToBe('into'#10'into/from'#10 +
     'into/from/deep'#10'into/from/f'#10'into/from/x'#10'f'#10);
 
+  { What cannot be copied costs only itself. }
+  Res := FShell.Exec('mkdir -p s/m t/s/a && echo 1 > s/a && echo 2 > s/b && ' +
+    'echo 3 > s/m/x && echo 4 > t/s/m && echo 5 > s/z && cp -r s t; ' +
+    'cat t/s/b t/s/m t/s/z; ls t/s/a');
+  Expect<string>(Res.ErrorOutput).ToBe(
+    'cp: /work/t/s/a: is a directory'#10 +
+    'cp: /work/t/s/m: already exists'#10);
+  Expect<string>(Res.Output).ToBe('2'#10'4'#10'5'#10);
+  Expect<Integer>(FShell.Exec('cp -r s t').ExitCode).ToBe(1);
+  { The root holds every directory, so it goes into none. }
+  Res := FShell.Exec('cp -r / t; cp -r / t/new; ls t; rm -r s t');
+  Expect<string>(Res.ErrorOutput).ToBe(
+    'cp: /: cannot copy a directory into itself'#10 +
+    'cp: /: cannot copy a directory into itself'#10);
+  Expect<string>(Res.Output).ToBe('s/'#10);
+
   { Only -r deletes a directory, an empty one included. }
   Res := FShell.Exec('rm f; rm -f into');
   Expect<Integer>(Res.ExitCode).ToBe(1);

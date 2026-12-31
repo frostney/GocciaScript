@@ -18029,10 +18029,14 @@ await section("Runner sandbox mode: fs resolves, renames and deletes as Node on 
     ["mkdir", ["new/"], "ok", "a.txt=a dir{in.txt=in} e1{} e2{} f.txt=f new{}"],
     ["mkdir", ["f.txt/../new", { recursive: true }], "ENOTDIR"], ["mkdir", ["f.txt", { recursive: true }], "EEXIST"],
     ["mkdir", ["", { recursive: true }], "ENOENT"], ["mkdir", ["dir", { recursive: true }], "ok"],
+    ["mkdir", ["new/../e1/x", { recursive: true }], "made new", "a.txt=a dir{in.txt=in} e1{x{}} e2{} f.txt=f new{}"],
     ["mkdir", ["e1/x/y", { recursive: true }], "made e1/x", "a.txt=a dir{in.txt=in} e1{x{y{}}} e2{} f.txt=f"],
     ["rm", ["e1"], "ERR_FS_EISDIR"], ["rm", ["dir"], "ERR_FS_EISDIR"], ["rm", ["f.txt/"], "ENOTDIR"], ["rm", [""], "ENOENT"],
     ["rm", ["f.txt/..", { recursive: true }], "ENOTDIR"], ["rm", ["", { recursive: true }], "ENOENT"],
     ["rm", ["dir/", { recursive: true }], "ok", "a.txt=a e1{} e2{} f.txt=f"], ["rm", ["f.txt"], "ok", "a.txt=a dir{in.txt=in} e1{} e2{}"],
+    ["rm", ["e1/../dir/..", { recursive: true }], "ok", ""],
+    ["rename", ["dir/../dir", "e1/."], "EBUSY"], ["rename", ["dir/.", "new"], "EBUSY"], ["rename", ["e1/..", "new"], "EBUSY"],
+    ["rename", ["dir/.", "no/new"], "ENOENT"], ["rename", ["f.txt/.", "new"], "ENOTDIR"], ["rename", ["dir/in.txt", "dir"], "ENOTEMPTY"],
     ["rename", ["f.txt", "dir"], "EISDIR"], ["rename", ["f.txt", "e1"], "EISDIR"], ["rename", ["f.txt", "new/"], "ENOTDIR"],
     ["rename", ["dir", "f.txt"], "ENOTDIR"], ["rename", ["e1", "dir"], "ENOTEMPTY"], ["rename", ["dir", "dir"], "ok"],
     ["rename", ["dir", "dir/new"], "EINVAL"], ["rename", ["no", "f.txt/new"], "ENOTDIR"], ["rename", ["no", "dir"], "ENOENT"],
@@ -18070,6 +18074,9 @@ for (const [name, args, result, after] of rows)
     if (got !== result || left !== (after ?? ${JSON.stringify(before)})) console.log("wrong: " + form + " " + name + " " + JSON.stringify(args) + ": " + got + " | " + left);
   }
 fresh();
+const cwd = [fs.mkdirSync("t/e1/x/y", { recursive: true }), fs.mkdirSync("./t/e1/x/z/", { recursive: true }), fs.mkdirSync("./t/e1/x/z/a/b/", { recursive: true })];
+fs.rmSync("t/e1/x", { recursive: true });
+try { fs.renameSync("/", "/t/new"); } catch (error) { console.log(cwd.join(), error.code); }
 try { fs.rmSync("/t/e1"); } catch (error) { console.log(error.message, error.errno < 0, error.syscall); }
 await $\`cd /t && mv f.txt dir && cp a.txt dir && mv e1 e2 && cp -r e2 dir && cp -r e2 dir\`;
 console.log(tree("/t"));
@@ -18081,6 +18088,7 @@ console.log("done");
     const proc = spawnSync([RUNNER, "--sandbox", join(tmp, "main.js")], { stdout: "pipe", stderr: "pipe" });
     const actual = normalizeLineEndings(proc.stdout.toString()).split("\n").filter((line) => !/^Running script|^  Lex: /.test(line)).join("\n").trim();
     const expected = [
+      "t/e1/x,./t/e1/x/z/,./t/e1/x/z/a EBUSY",
       "ERR_FS_EISDIR: path is a directory, rm '/t/e1' true rm",
       "a.txt=a dir{a.txt=a e2{e1{}} f.txt=f in.txt=in} e2{e1{}}",
       "done",

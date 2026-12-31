@@ -208,9 +208,11 @@ type
     procedure CmdRm(const AArgs: TStringArray;
       var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
     { Copies ASource to ATarget. A directory that is there already gets what
-      ASource holds, as with cp -r. }
+      ASource holds, as with cp -r. What cannot be copied costs only itself: an
+      error line, and the rest goes on. }
     procedure CopyOnto(const ASource, ATarget: string;
-      const ARecursive: Boolean);
+      const ARecursive: Boolean; var AError: TSandboxShellBuffer;
+      var AExitCode: Integer);
     procedure CmdCp(const AArgs: TStringArray;
       var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
     procedure CmdMv(const AArgs: TStringArray;
@@ -3798,28 +3800,38 @@ begin
 end;
 
 procedure TSandboxShell.CopyOnto(const ASource, ATarget: string;
-  const ARecursive: Boolean);
+  const ARecursive: Boolean; var AError: TSandboxShellBuffer;
+  var AExitCode: Integer);
 var
   Entries: TSandboxFsStatArray;
   Index: Integer;
 begin
   PollWork;
-  if not FFs.IsDirectory(ATarget) or
-    (FFs.IsDirectory(ASource) and not ARecursive) then
-  begin
-    FFs.CopyPath(ASource, ATarget, ARecursive);
-    Exit;
+  try
+    if not FFs.IsDirectory(ATarget) or
+      (FFs.IsDirectory(ASource) and not ARecursive) then
+    begin
+      FFs.CopyPath(ASource, ATarget, ARecursive);
+      Exit;
+    end;
+    if FFs.Stat(ASource).Kind = nkFile then
+      raise ESandboxFsIsADirectory.CreateFmt('%s: is a directory',
+        [ATarget]);
+    if Pos(SandboxJoinPath(ASource, ''), ATarget + '/') = 1 then
+      raise ESandboxFsInvalidPath.CreateFmt(
+        '%s: cannot copy a directory into itself', [ASource]);
+    Entries := FFs.List(ASource);
+  except
+    on E: ESandboxFsError do
+    begin
+      WriteErrLine(AError, 'cp', E.Message);
+      AExitCode := SANDBOX_SHELL_EXIT_FAILURE;
+      Exit;
+    end;
   end;
-  if FFs.Stat(ASource).Kind = nkFile then
-    raise ESandboxFsIsADirectory.CreateFmt('%s: is a directory',
-      [ATarget]);
-  if Copy(ATarget + '/', 1, Length(ASource) + 1) = ASource + '/' then
-    raise ESandboxFsInvalidPath.CreateFmt(
-      '%s: cannot copy a directory into itself', [ASource]);
-  Entries := FFs.List(ASource);
   for Index := 0 to High(Entries) do
     CopyOnto(Entries[Index].Path, SandboxJoinPath(ATarget,
-      Entries[Index].Name), True);
+      Entries[Index].Name), True, AError, AExitCode);
 end;
 
 procedure TSandboxShell.CmdCp(const AArgs: TStringArray;
@@ -3860,15 +3872,7 @@ begin
     end
     else
       TargetPath := DestNorm;
-    try
-      CopyOnto(SrcNorm, TargetPath, Recursive);
-    except
-      on E: ESandboxFsError do
-      begin
-        WriteErrLine(AError, 'cp', E.Message);
-        AExitCode := SANDBOX_SHELL_EXIT_FAILURE;
-      end;
-    end;
+    CopyOnto(SrcNorm, TargetPath, Recursive, AError, AExitCode);
   end;
 end;
 

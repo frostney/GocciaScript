@@ -773,7 +773,7 @@ callback, and promise forms, `Stats`, and Node-shaped errors while keeping every
 path inside the sandbox namespace; it never reads from or writes to the host
 filesystem. This covers the listed `fs` surface, not the entire Node.js host or every Node `fs` method.
 A relative path starts at the sandbox's working directory: `/`, or the one `GocciaRunner --cwd` names, until a `cd` in `$` moves it for `fs`, `$` and the searches alike. A nested `runScript` sandbox starts at its own `/`.
-`fs` resolves a path as Node does on Linux, on every system: each name that something follows, `..` and a last `/` included, has to be a directory that exists. So `/file.txt/../a.txt` is `ENOTDIR` and `/missing/../a.txt` is `ENOENT` ([ADR 0443](adr/0443-sandbox-fs-follows-node-on-linux-for-paths.md)). The shell `$` reads `..` from the text alone.
+`fs` resolves a path as Node does on Linux, on every system: each name that something follows, `..` and a last `/` included, has to be a directory that exists, unless the call makes it. So `/file.txt/../a.txt` is `ENOTDIR` and `/missing/../a.txt` is `ENOENT` ([ADR 0443](adr/0443-sandbox-fs-follows-node-on-linux-for-paths.md)). The shell `$` reads `..` from the text alone. As on Windows, `\` separates names too.
 A file's name is the string the script gave, whatever the host's locale: names that differ in any character, an unpaired surrogate included, are two files, and `readdirSync` lists them in code point order (an unpaired surrogate after every character up to U+FFFF). A new name is at most 255 UTF-16 code units long, and its path at most 8,192. Write-back writes a name as its UTF-8 bytes in every locale and skips one with an unpaired surrogate, which no host name can hold ([Permissions — Write-back](permissions.md#write-back)).
 
 | Method / Property | Description |
@@ -781,7 +781,7 @@ A file's name is the string the script gave, whatever the host's locale: names t
 | `fs.readFileSync(path, options?)` | Read text when `options` is `"utf8"` / `"utf-8"` or `{ encoding: "utf8" }`; otherwise returns `Uint8Array` |
 | `fs.writeFileSync(path, data)` | Write UTF-8 string data, or the bytes a TypedArray or `DataView` views (`byteLength` bytes from `byteOffset`) |
 | `fs.appendFileSync(path, data)` | Append UTF-8 string data, or the bytes a TypedArray or `DataView` views |
-| `fs.mkdirSync(path, options?)` | Create a directory; `{ recursive: true }` creates parents and returns the absolute path of the first directory made, or `undefined` when all were there |
+| `fs.mkdirSync(path, options?)` | Create a directory; `{ recursive: true }` creates parents and returns the start of `path` that names the first directory made, or `undefined` when all were there |
 | `fs.readdirSync(path)` | Return child names |
 | `fs.statSync(path)` | Return a Stats snapshot with `path`, `name`, `type`, `size`, `atimeMs`, `mtimeMs`, `ctimeMs`, `birthtimeMs`, lazy Date accessors, and type predicates |
 | `fs.existsSync(path)` | Return whether a sandbox path exists |

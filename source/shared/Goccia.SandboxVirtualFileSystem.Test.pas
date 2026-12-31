@@ -59,7 +59,6 @@ type
     procedure ProbeTouch;
     procedure ProbeDelete;
     procedure ProbeDeleteRecursive;
-    procedure ProbeMove;
     procedure ProbeRename;
     procedure ProbeCopy;
     procedure ProbeCopyRecursive;
@@ -86,7 +85,9 @@ type
     procedure TestResolvePathWalksEachName;
     procedure TestResolvePathReportsAnEscapeOnce;
     procedure TestRenamePathReplacesWhatRenameDoes;
-    procedure TestMovePathGoesIntoADirectory;
+    procedure TestRefusedRenameKeepsItsTarget;
+    procedure TestCopyPathNamesItsTarget;
+    procedure TestMakeDirectoryTreeMakesEachName;
     procedure TestReadOnlyPathsRefuseFileWrites;
     procedure TestReadOnlyPathsRefuseCreatingAndTouching;
     procedure TestReadOnlyPathsRefuseDeleting;
@@ -177,8 +178,12 @@ begin
     TestResolvePathReportsAnEscapeOnce);
   Test('RenamePath replaces a file with a file and an empty directory with ' +
     'a directory', TestRenamePathReplacesWhatRenameDoes);
-  Test('MovePath goes into a directory under the name of its source',
-    TestMovePathGoesIntoADirectory);
+  Test('a rename that is refused keeps the directory it would replace',
+    TestRefusedRenameKeepsItsTarget);
+  Test('CopyPath copies to the path it is given, never into a directory',
+    TestCopyPathNamesItsTarget);
+  Test('MakeDirectoryTree makes each missing name and returns the first',
+    TestMakeDirectoryTreeMakesEachName);
   Test('Read-only paths refuse writes to existing and new files',
     TestReadOnlyPathsRefuseFileWrites);
   Test('Read-only paths refuse creating directories and touching',
@@ -342,7 +347,7 @@ begin
   Expect<string>(FFs.ReadAllText('/copy.txt')).ToBe('source');
 
   FClock.Value := TimeAt(40);
-  FFs.MovePath('/source.txt', '/renamed.txt');
+  FFs.RenamePath('/source.txt', '/renamed.txt');
   RenamedStat := FFs.Stat('/renamed.txt');
   ExpectTime(RenamedStat.AccessedAt, TimeAt(30));
   ExpectTime(RenamedStat.ModifiedAt, SourceBefore.ModifiedAt);
@@ -463,10 +468,10 @@ end;
 procedure TTestSandboxVirtualFileSystem.TestRecursiveMkdirReportsFirstCreatedPath;
 begin
   FFs.MakeDirectory('/existing');
-  Expect<string>(FFs.MakeDirectoryWithResult(
-    '/existing/first/second', True)).ToBe('/existing/first');
-  Expect<string>(FFs.MakeDirectoryWithResult(
-    '/existing/first/second', True)).ToBe('');
+  Expect<string>(FFs.MakeDirectoryTree('/existing/first/second', '/')).ToBe(
+    '/existing/first');
+  Expect<string>(FFs.MakeDirectoryTree('/existing/first/second', '/')).ToBe(
+    '');
 end;
 
 procedure TTestSandboxVirtualFileSystem.TestDefaultClockUsesUnixEpoch;
@@ -724,11 +729,6 @@ begin
   FFs.RenamePath(FProbePath, FProbeOther);
 end;
 
-procedure TTestSandboxVirtualFileSystem.ProbeMove;
-begin
-  FFs.MovePath(FProbePath, FProbeOther);
-end;
-
 procedure TTestSandboxVirtualFileSystem.ProbeCopy;
 begin
   FFs.CopyPath(FProbePath, FProbeOther);
@@ -768,9 +768,9 @@ begin
   ExpectPlace(ProbeTouch);
   ExpectPlace(ProbeDelete);
   ExpectPlace(ProbeDeleteRecursive);
-  ExpectPlace(ProbeMove);
+  ExpectPlace(ProbeRename);
   ExpectPlace(ProbeCopy);
-  Expect<string>(ProbeError(ProbeMove, '/file.txt', '/file.txt/below')).ToBe(
+  Expect<string>(ProbeError(ProbeRename, '/file.txt', '/file.txt/below')).ToBe(
     'ESandboxFsNotADirectory: /file.txt: not a directory');
   Expect<string>(ProbeError(ProbeCopy, '/file.txt', '/file.txt/below')).ToBe(
     'ESandboxFsNotADirectory: /file.txt: not a directory');
@@ -831,20 +831,15 @@ begin
   ExpectEveryUse('/file.txt/../new', NOT_A_DIRECTORY);
   ExpectEveryUse('in.txt/../../new', NOT_A_DIRECTORY);
 
-  { Only a tree to make goes on past what is missing. }
+  { Below a missing directory }
   ExpectResolved(puFind, '/new/../file.txt', NOT_FOUND);
   ExpectResolved(puWriteFile, '/new/deep', NOT_FOUND);
   ExpectResolved(puMakeDirectory, 'new/deep', NOT_FOUND);
-  ExpectResolved(puMakeTree, 'new/deep', '/dir/new/deep');
-  ExpectResolved(puMakeTree, 'new/../sub/deep', '/dir/sub/deep');
-  ExpectResolved(puMakeTree, 'new/../in.txt/deep', NOT_A_DIRECTORY);
 
   { A last '/' }
   ExpectResolved(puFind, '/dir/', '/dir');
   ExpectResolved(puFind, '/file.txt/', NOT_A_DIRECTORY);
   ExpectResolved(puDeleteTree, '/file.txt/', NOT_A_DIRECTORY);
-  ExpectResolved(puMakeTree, '/file.txt/', NOT_A_DIRECTORY);
-  ExpectResolved(puMakeTree, '/new/', '/new');
   ExpectResolved(puMakeDirectory, '/new/', '/new');
   ExpectResolved(puNameFile, '/new/', NOT_A_DIRECTORY);
   ExpectResolved(puWriteFile, '/new/', IS_A_DIRECTORY);
@@ -860,6 +855,9 @@ begin
   FFs.AddReadOnlyPath('/locked');
   ExpectResolved(puWriteFile, '/locked/new/a', 'ESandboxFsReadOnly');
   ExpectResolved(puMakeDirectory, '/locked/new/a', 'ESandboxFsReadOnly');
+  ExpectResolved(puWriteFile, '/locked/new/', 'ESandboxFsReadOnly');
+  ExpectResolved(puWriteFile, '/locked/', 'ESandboxFsReadOnly');
+  ExpectResolved(puNameFile, '/locked/', 'ESandboxFsReadOnly');
   ExpectResolved(puFind, '/locked/new/a', NOT_FOUND);
 end;
 
@@ -884,6 +882,8 @@ begin
     'ESandboxFsNotADirectory: /a.txt: not a directory');
   Expect<string>(ProbeError(ProbeRename, '/empty', '/full')).ToBe(
     'ESandboxFsNotEmpty: /full: directory not empty');
+  Expect<string>(ProbeError(ProbeRename, '/full/in.txt', '/full')).ToBe(
+    'ESandboxFsNotEmpty: /full: directory not empty');
   Expect<string>(ProbeError(ProbeRename, '/full', '/full/deeper')).ToBe(
     'ESandboxFsInvalidPath: /full: cannot move a directory into itself');
   Expect<string>(ProbeError(ProbeRename, '/full', '/full')).ToBe('');
@@ -901,22 +901,95 @@ begin
   Expect<Int64>(FFs.UsedBytes).ToBe(3);
 end;
 
-procedure TTestSandboxVirtualFileSystem.TestMovePathGoesIntoADirectory;
+procedure TTestSandboxVirtualFileSystem.TestRefusedRenameKeepsItsTarget;
+var
+  Deep: string;
+begin
+  Deep := '';
+  while Length(Deep) < 8000 do
+    Deep := Deep + '/' + StringOfChar('n', 200);
+  FFs.MakeDirectory(Deep + '/empty', True);
+  FFs.MakeDirectory('/tree/' + StringOfChar('t', 200), True);
+  Expect<string>(Copy(ProbeError(ProbeRename, '/tree', Deep + '/empty'), 1,
+    21)).ToBe('ESandboxFsNameTooLong');
+  Expect<Boolean>(FFs.IsDirectory(Deep + '/empty')).ToBe(True);
+  Expect<Boolean>(FFs.IsDirectory('/tree')).ToBe(True);
+end;
+
+procedure TTestSandboxVirtualFileSystem.TestCopyPathNamesItsTarget;
 begin
   FFs.WriteAllText('/a.txt', 'a');
   FFs.MakeDirectory('/from');
   FFs.MakeDirectory('/into');
-  FFs.MovePath('/a.txt', '/into');
-  FFs.MovePath('/from', '/into');
-  Expect<string>(FFs.ReadAllText('/into/a.txt')).ToBe('a');
-  Expect<Boolean>(FFs.IsDirectory('/into/from')).ToBe(True);
-  Expect<string>(ProbeError(ProbeMove, '/into', '/into')).ToBe(
-    'ESandboxFsInvalidPath: /into: cannot move a directory into itself');
-  Expect<string>(ProbeError(ProbeMove, '/', '/into')).ToBe(
-    'ESandboxFsInvalidPath: /: cannot move the root');
-  FFs.MovePath('/into/a.txt', '/');
-  Expect<string>(FFs.ReadAllText('/a.txt')).ToBe('a');
+  Expect<string>(ProbeError(ProbeCopy, '/a.txt', '/into')).ToBe(
+    'ESandboxFsIsADirectory: /into: is a directory');
+  Expect<string>(ProbeError(ProbeCopy, '/a.txt', '/')).ToBe(
+    'ESandboxFsIsADirectory: /: is a directory');
+  Expect<string>(ProbeError(ProbeCopyRecursive, '/from', '/into')).ToBe(
+    'ESandboxFsExists: /into: already exists');
+  Expect<string>(ProbeError(ProbeCopyRecursive, '/from', '/a.txt')).ToBe(
+    'ESandboxFsExists: /a.txt: already exists');
+  Expect<Integer>(Length(FFs.List('/into'))).ToBe(0);
   Expect<Integer>(FFs.NodeCount).ToBe(3);
+end;
+
+{ The results are those of Node 26 on Linux. }
+procedure TTestSandboxVirtualFileSystem.TestMakeDirectoryTreeMakesEachName;
+
+  procedure ExpectMade(const APath, AExpected, AThere: string);
+  var
+    Actual: string;
+  begin
+    try
+      Actual := FFs.MakeDirectoryTree(APath, '/work');
+    except
+      on E: ESandboxFsError do
+        Actual := E.ClassName;
+    end;
+    Expect<string>(APath + ' -> ' + Actual).ToBe(APath + ' -> ' + AExpected);
+    if AThere <> '' then
+      Expect<Boolean>(FFs.IsDirectory(AThere)).ToBe(True);
+  end;
+
+var
+  Nodes: Integer;
+begin
+  FFs.RootClampCallback := HandleRootClamp;
+  FFs.MakeDirectory('/work/dir', True);
+  FFs.WriteAllText('/work/f.txt', '');
+
+  ExpectMade('a/b', 'a', '/work/a/b');
+  ExpectMade('./c//d/', './c/', '/work/c/d');
+  ExpectMade('t/', 't/', '/work/t');
+  ExpectMade('u//', 'u//', '/work/u');
+  ExpectMade('dir/../e/f', 'dir/../e', '/work/e/f');
+  ExpectMade('g/../h/../i', 'g', '/work/i');
+  Expect<Boolean>(FFs.IsDirectory('/work/g') and
+    FFs.IsDirectory('/work/h')).ToBe(True);
+  ExpectMade('j/k/../../dir/l', 'j', '/work/dir/l');
+  Expect<Boolean>(FFs.IsDirectory('/work/j/k')).ToBe(True);
+  ExpectMade('m/..', 'm', '/work/m');
+  ExpectMade('n/.', 'n', '/work/n');
+  ExpectMade('/o/p', '/o', '/o/p');
+  ExpectMade('../../q', '../../q', '/q');
+  Expect<Integer>(FClampCount).ToBe(1);
+  ExpectMade('r/../f.txt', 'ESandboxFsExists', '/work/r');
+
+  Nodes := FFs.NodeCount;
+  ExpectMade('dir', '', '');
+  ExpectMade('/', '', '');
+  ExpectMade('f.txt', 'ESandboxFsExists', '');
+  ExpectMade('f.txt/', 'ESandboxFsNotADirectory', '');
+  ExpectMade('f.txt/s', 'ESandboxFsNotADirectory', '');
+  ExpectMade('f.txt/../s', 'ESandboxFsNotADirectory', '');
+  ExpectMade('', 'ESandboxFsNotFound', '');
+  FFs.AddReadOnlyPath('/locked');
+  ExpectMade('/locked/s/../../t', 'ESandboxFsReadOnly', '');
+  { A path without a '..' is made whole or not at all. }
+  ExpectMade('s/' + StringOfChar('s', 300), 'ESandboxFsNameTooLong', '');
+  FFs.DeletePath('/work', True);
+  ExpectMade('s', 'ESandboxFsNotFound', '');
+  Expect<Boolean>(FFs.NodeCount < Nodes).ToBe(True);
 end;
 
 procedure TTestSandboxVirtualFileSystem.TestReadOnlyPathsRefuseFileWrites;
@@ -1012,16 +1085,16 @@ procedure TTestSandboxVirtualFileSystem.TestReadOnlyPathsRefuseMovingAndCopying;
 begin
   PopulateReadOnlyTree;
   { Moving out of, within, or into a read-only path. }
-  ExpectReadOnly(ProbeMove, '/data/a.txt', '/work/a.txt');
-  ExpectReadOnly(ProbeMove, '/data/a.txt', '/data/c.txt');
-  ExpectReadOnly(ProbeMove, '/data', '/work/data');
-  ExpectReadOnly(ProbeMove, '/work/w.txt', '/data/w.txt', '/data/w.txt');
-  ExpectReadOnly(ProbeMove, '/work/w.txt', '/data/sub', '/data/sub/w.txt');
-  ExpectReadOnly(ProbeMove, '/work/w.txt', '/data/a.txt', '/data/a.txt');
+  ExpectReadOnly(ProbeRename, '/data/a.txt', '/work/a.txt');
+  ExpectReadOnly(ProbeRename, '/data/a.txt', '/data/c.txt');
+  ExpectReadOnly(ProbeRename, '/data', '/work/data');
+  ExpectReadOnly(ProbeRename, '/work/w.txt', '/data/w.txt', '/data/w.txt');
+  ExpectReadOnly(ProbeRename, '/work/w.txt', '/data/sub', '/data/sub');
+  ExpectReadOnly(ProbeRename, '/work/w.txt', '/data/a.txt', '/data/a.txt');
   { Moving a writable directory that holds a read-only one. }
-  ExpectReadOnly(ProbeMove, '/outer', '/moved');
+  ExpectReadOnly(ProbeRename, '/outer', '/moved');
   { A missing parent under a read-only path is EROFS, as for a write. }
-  ExpectReadOnly(ProbeMove, '/work/w.txt', '/data/missing/w.txt',
+  ExpectReadOnly(ProbeRename, '/work/w.txt', '/data/missing/w.txt',
     '/data/missing/w.txt');
   ExpectReadOnly(ProbeCopy, '/work/w.txt', '/data/missing/w.txt',
     '/data/missing/w.txt');
@@ -1030,7 +1103,7 @@ begin
     allowed. }
   ExpectReadOnly(ProbeCopy, '/work/w.txt', '/data/w.txt', '/data/w.txt');
   ExpectReadOnly(ProbeCopy, '/work/w.txt', '/data/a.txt', '/data/a.txt');
-  ExpectReadOnly(ProbeCopy, '/work/w.txt', '/data', '/data/w.txt');
+  ExpectReadOnly(ProbeCopy, '/work/w.txt', '/data', '/data');
   ExpectReadOnly(ProbeCopyRecursive, '/work', '/data/work', '/data/work');
   FFs.CopyPath('/data', '/copied', True);
   FFs.CopyPath('/outer', '/outer-copy', True);
@@ -1045,7 +1118,7 @@ begin
   FFs.WriteAllText('/copied/sub/b.txt', 'changed');
   FFs.WriteAllText('/outer-copy/inner/f.txt', 'changed');
 
-  FFs.MovePath('/work/w.txt', '/work/renamed.txt');
+  FFs.RenamePath('/work/w.txt', '/work/renamed.txt');
   Expect<Boolean>(FFs.Exists('/work/renamed.txt')).ToBe(True);
 end;
 
@@ -1103,7 +1176,7 @@ begin
   FFs.MakeDirectory('/up');
   FFs.MakeDirectory('/tree/mark', True);
   FFs.WriteAllText('/tree/mark/f.txt', 'f');
-  ExpectReadOnly(ProbeMove, '/tree', '/up/deep', '/up/deep');
+  ExpectReadOnly(ProbeRename, '/tree', '/up/deep', '/up/deep');
   ExpectReadOnly(ProbeCopyRecursive, '/tree', '/up/deep', '/up/deep');
   Expect<Boolean>(FFs.Exists('/up/deep')).ToBe(False);
   Expect<Boolean>(FFs.Exists('/tree/mark/f.txt')).ToBe(True);
@@ -1112,11 +1185,11 @@ begin
   FFs.WriteAllText('/x.txt', 'x');
   FFs.CopyPath('/x.txt', '/up/deep');
   FFs.DeletePath('/up/deep');
-  FFs.MovePath('/x.txt', '/up/deep');
+  FFs.RenamePath('/x.txt', '/up/deep');
   Expect<string>(FFs.ReadAllText('/up/deep')).ToBe('x');
   FFs.DeletePath('/up/deep');
   { Next to the mark is still writable. }
-  FFs.MovePath('/tree', '/up/other');
+  FFs.RenamePath('/tree', '/up/other');
   Expect<Boolean>(FFs.Exists('/up/other/mark/f.txt')).ToBe(True);
 
   { An empty path would normalize to the root. }
@@ -1422,7 +1495,7 @@ begin
   Expect<string>(ProbeError(ProbeWriteAllBytes, TooLong, '')).ToBe(TOO_LONG);
   Expect<string>(ProbeError(ProbeTouch, TooLong, '')).ToBe(TOO_LONG);
   Expect<string>(ProbeError(ProbeMakeDirectory, TooLong, '')).ToBe(TOO_LONG);
-  Expect<string>(ProbeError(ProbeMove, '/file.txt', TooLong)).ToBe(TOO_LONG);
+  Expect<string>(ProbeError(ProbeRename, '/file.txt', TooLong)).ToBe(TOO_LONG);
   Expect<string>(ProbeError(ProbeCopy, '/file.txt', TooLong)).ToBe(TOO_LONG);
   { No directory of a path is made when a name in it is too long. }
   Expect<string>(ProbeError(ProbeMakeDirectoryRecursive,
@@ -1464,15 +1537,15 @@ begin
     '')).ToBe(TOO_LONG);
   Expect<string>(ProbeError(ProbeMakeDirectoryRecursive,
     Deep + 'a/' + StringOfChar('a', 53), '')).ToBe(TOO_LONG);
-  Expect<string>(ProbeError(ProbeMove, '/file.txt',
+  Expect<string>(ProbeError(ProbeRename, '/file.txt',
     Deep + StringOfChar('a', 55))).ToBe(TOO_LONG);
   Expect<string>(ProbeError(ProbeCopy, '/file.txt',
     Deep + StringOfChar('a', 55))).ToBe(TOO_LONG);
   { A directory's longest path below it counts too. }
-  Expect<string>(ProbeError(ProbeMove, '/dir', Deep + 'aaaa')).ToBe(TOO_LONG);
+  Expect<string>(ProbeError(ProbeRename, '/dir', Deep + 'aaaa')).ToBe(TOO_LONG);
   Expect<Integer>(FFs.NodeCount).ToBe(Nodes);
 
-  FFs.MovePath('/dir', Deep + 'aaa');
+  FFs.RenamePath('/dir', Deep + 'aaa');
   Expect<Boolean>(FFs.IsFile(Deep + 'aaa/' + StringOfChar('f', 50))).ToBe(
     True);
 end;
@@ -1689,7 +1762,7 @@ begin
   FFs.WriteAllText('/d/m.txt', 'middle');
   { A lookup is a binary search of the directory's names, so a name that
     moved to the other end of the list must leave every name findable. }
-  FFs.MovePath('/d/a.txt', '/d/z.txt');
+  FFs.RenamePath('/d/a.txt', '/d/z.txt');
   Expect<Boolean>(FFs.Exists('/d/a.txt')).ToBe(False);
   Expect<string>(FFs.ReadAllText('/d/m.txt')).ToBe('middle');
   Expect<string>(FFs.ReadAllText('/d/z.txt')).ToBe('first');
