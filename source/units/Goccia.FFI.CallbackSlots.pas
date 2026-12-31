@@ -33,6 +33,7 @@ type
     RetGPR: array[0..1] of LongWord;  //  4
     RetFPR: UInt64;                    // 12
     ReturnFloatSize: LongWord;        // 20
+    ArgumentBytes: LongWord;          // 24
   end;
   {$IFDEF FPC}
     {$POP}
@@ -56,10 +57,12 @@ const
 
 procedure SetFFICallbackDispatchHook(
   const AHook: TGocciaFFICallbackDispatchHook);
+{ AArgumentBytes is what a stdcall callback on i386 takes off the stack as it returns, 0 for every other one }
 function AllocateFFICallbackSlot(const AContext: Pointer;
   const AHiddenResultLocation: TGocciaFFIHiddenResultLocation;
   const AHiddenResultSize: NativeUInt;
   const AReturnFloatSize: LongWord;
+  const AArgumentBytes: LongWord;
   out ACodePointer: Pointer): Integer;
 procedure ReleaseFFICallbackSlot(const ASlot: Integer);
 { whether ACode is a slot's code, as native code hands it back. AContext is what this thread's open callback there was
@@ -85,6 +88,9 @@ type
     HiddenResultLocation: TGocciaFFIHiddenResultLocation;
     HiddenResultSize: NativeUInt;
     ReturnFloatSize: LongWord;
+    // Kept when the slot is released: a late call to a closed callback still
+    // returns to a caller that expects its arguments gone.
+    ArgumentBytes: LongWord;
   end;
 
 var
@@ -141,6 +147,10 @@ begin
   Hook := nil;
   CriticalSectionEnter(GCallbackSlotLock);
   try
+    {$IF not (defined(GOCCIA_CPU_64))}
+    TGocciaFFICallbackMachineState(AState^).ArgumentBytes :=
+      GCallbackSlots[ASlot].ArgumentBytes;
+    {$ENDIF}
     if not GCallbackSlots[ASlot].Active then Exit;
     if GCallbackSlots[ASlot].OwnerThreadId <> GetGocciaThreadId then
     begin
@@ -491,7 +501,9 @@ procedure FFICallbackSlot63; assembler; {$IFDEF FPC}nostackframe;{$ENDIF} asm mo
 {$ENDIF}
 // Preserve the original callback stack separately from the aligned Pascal
 // dispatch stack: all i386 cdecl arguments, including a hidden result pointer,
-// remain addressable through State.StackData.
+// remain addressable through State.StackData. A stdcall callback has
+// State.ArgumentBytes of them to remove: the return address moves up over them,
+// and the stack pointer with it. For cdecl that is 0 and both stay.
 procedure FFICallbackCommon; assembler;
 {$IFDEF FPC}
   nostackframe;
@@ -504,7 +516,7 @@ asm
   mov edi, esp
   mov esi, ecx
   and esp, -16
-  sub esp, 24
+  sub esp, 40
   mov ebx, esp
 
   lea eax, [edi + 16]
@@ -514,6 +526,7 @@ asm
   mov dword ptr [ebx + 12], 0
   mov dword ptr [ebx + 16], 0
   mov dword ptr [ebx + 20], 0
+  mov dword ptr [ebx + 24], 0
 
   push ebx
   push esi
@@ -533,10 +546,14 @@ asm
 @@return_double:
   fld qword ptr [ebx + 12]
 @@return_ready:
+  mov ecx, [ebx + 24]
+  mov esi, [edi + 12]
+  mov [edi + ecx + 12], esi
   mov esp, edi
   pop edi
   pop esi
   pop ebx
+  add esp, ecx
   ret
 end;
 
@@ -738,6 +755,7 @@ function AllocateFFICallbackSlot(const AContext: Pointer;
   const AHiddenResultLocation: TGocciaFFIHiddenResultLocation;
   const AHiddenResultSize: NativeUInt;
   const AReturnFloatSize: LongWord;
+  const AArgumentBytes: LongWord;
   out ACodePointer: Pointer): Integer;
 begin
   ACodePointer := nil;
@@ -757,6 +775,9 @@ begin
   if AReturnFloatSize <> 0 then
     raise EArgumentException.Create(
       'FFI callback float return metadata is only valid on i386');
+  if AArgumentBytes <> 0 then
+    raise EArgumentException.Create(
+      'FFI callback argument removal is only valid on i386');
   {$ENDIF}
   CriticalSectionEnter(GCallbackSlotLock);
   try
@@ -771,6 +792,7 @@ begin
           AHiddenResultLocation;
         GCallbackSlots[Result].HiddenResultSize := AHiddenResultSize;
         GCallbackSlots[Result].ReturnFloatSize := AReturnFloatSize;
+        GCallbackSlots[Result].ArgumentBytes := AArgumentBytes;
         ACodePointer := CodePointerForSlot(Result);
         if not Assigned(ACodePointer) then
         begin
@@ -863,7 +885,8 @@ begin
   {$ELSE}
   if (NativeUInt(@State.RetGPR[0]) - Base <> 4) or
      (NativeUInt(@State.RetFPR) - Base <> 12) or
-     (NativeUInt(@State.ReturnFloatSize) - Base <> 20) then
+     (NativeUInt(@State.ReturnFloatSize) - Base <> 20) or
+     (NativeUInt(@State.ArgumentBytes) - Base <> 24) then
     raise EInvalidOpException.Create('FFI callback-state layout mismatch');
   {$ENDIF}
 end;

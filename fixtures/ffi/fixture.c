@@ -1270,3 +1270,179 @@ int32_t ffi_visit(ffi_visit_callback callback, ffi_node* node) {
 int32_t ffi_run_operations(const ffi_operations* table, int32_t value) {
   return table->multiply(table->add(value, 1), 2);
 }
+
+// -- Callbacks that remove their own arguments ------------------------------
+
+// The callbacks that the Windows API takes are stdcall too. Here C calls such
+// callbacks and looks at its stack pointer before and after each call: one that
+// leaves its arguments on the stack, or takes too many off it, moves it.
+#if defined(_WIN32) && defined(__i386__)
+#  define FFI_READ_STACK_POINTER(value) \
+  __asm__ __volatile__("movl %%esp, %0" : "=r"(value))
+#else
+#  define FFI_READ_STACK_POINTER(value) ((value) = 0)
+#endif
+
+typedef int32_t (FFI_STDCALL *ffi_stdcall_digits_callback)(
+  int32_t a,
+  int32_t b,
+  int32_t c
+);
+typedef double (FFI_STDCALL *ffi_stdcall_scale_callback)(
+  double value,
+  int32_t factor
+);
+typedef ffi_v2_large_vector (FFI_STDCALL *ffi_stdcall_vector_callback)(
+  ffi_v2_large_vector value,
+  int32_t factor
+);
+typedef void (FFI_STDCALL *ffi_stdcall_empty_callback)(void);
+
+static ffi_stdcall_digits_callback ffi_stdcall_kept_callback = NULL;
+
+// The sum of the results of `count` calls, or -1 once the stack has moved.
+int32_t ffi_stdcall_repeat_digits(
+  ffi_stdcall_digits_callback callback,
+  int32_t count
+) {
+  uintptr_t before;
+  uintptr_t after;
+  int32_t sum = 0;
+  int32_t index;
+
+  for (index = 0; index < count; index++) {
+    FFI_READ_STACK_POINTER(before);
+    sum += callback(index, 2, 3);
+    FFI_READ_STACK_POINTER(after);
+    if (before != after) return -1;
+  }
+  return sum;
+}
+
+double ffi_stdcall_repeat_scale(
+  ffi_stdcall_scale_callback callback,
+  int32_t count
+) {
+  uintptr_t before;
+  uintptr_t after;
+  double sum = 0.0;
+  int32_t index;
+
+  for (index = 0; index < count; index++) {
+    FFI_READ_STACK_POINTER(before);
+    sum += callback(0.5, index);
+    FFI_READ_STACK_POINTER(after);
+    if (before != after) return -1.0;
+  }
+  return sum;
+}
+
+// The result comes back through a pointer that is an argument of its own.
+double ffi_stdcall_repeat_vector(
+  ffi_stdcall_vector_callback callback,
+  int32_t count
+) {
+  uintptr_t before;
+  uintptr_t after;
+  ffi_v2_large_vector value = { 1.0, 1.0, 1.0 };
+  int32_t index;
+
+  for (index = 0; index < count; index++) {
+    FFI_READ_STACK_POINTER(before);
+    value = callback(value, 1);
+    FFI_READ_STACK_POINTER(after);
+    if (before != after) return -1.0;
+  }
+  return value.first * 10000.0 + value.second * 100.0 + value.third;
+}
+
+int32_t ffi_stdcall_repeat_empty(
+  ffi_stdcall_empty_callback callback,
+  int32_t count
+) {
+  uintptr_t before;
+  uintptr_t after;
+  int32_t index;
+
+  for (index = 0; index < count; index++) {
+    FFI_READ_STACK_POINTER(before);
+    callback();
+    FFI_READ_STACK_POINTER(after);
+    if (before != after) return -1;
+  }
+  return count;
+}
+
+void ffi_stdcall_keep_digits(ffi_stdcall_digits_callback callback) {
+  ffi_stdcall_kept_callback = callback;
+}
+
+int32_t ffi_stdcall_repeat_kept_digits(int32_t count) {
+  return ffi_stdcall_repeat_digits(ffi_stdcall_kept_callback, count);
+}
+
+typedef struct {
+  ffi_stdcall_digits_callback callback;
+  int32_t count;
+  int32_t result;
+} ffi_stdcall_foreign_call;
+
+static int32_t ffi_stdcall_foreign_result = 0;
+
+#if defined(_WIN32)
+static DWORD WINAPI ffi_stdcall_foreign_thread(void* context) {
+#else
+static void* ffi_stdcall_foreign_thread(void* context) {
+#endif
+  ffi_stdcall_foreign_call* call = (ffi_stdcall_foreign_call*)context;
+  call->result = ffi_stdcall_repeat_digits(call->callback, call->count);
+  return 0;
+}
+
+// The engine refuses a call from another thread, so this one's result can only
+// be asked for afterwards.
+void ffi_stdcall_repeat_digits_on_foreign_thread(
+  ffi_stdcall_digits_callback callback,
+  int32_t count
+) {
+  ffi_stdcall_foreign_call call = { callback, count, -2 };
+
+#if defined(_WIN32)
+  HANDLE thread = CreateThread(
+    NULL,
+    0,
+    ffi_stdcall_foreign_thread,
+    &call,
+    0,
+    NULL
+  );
+  if (thread != NULL) {
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+  }
+#else
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, ffi_stdcall_foreign_thread, &call) == 0)
+    pthread_join(thread, NULL);
+#endif
+
+  ffi_stdcall_foreign_result = call.result;
+}
+
+int32_t ffi_stdcall_get_foreign_result(void) {
+  return ffi_stdcall_foreign_result;
+}
+
+#if defined(_WIN32)
+// Windows itself is the caller here. 0 once the stack has moved.
+int32_t ffi_stdcall_enumerate_windows(WNDENUMPROC callback, int32_t value) {
+  uintptr_t before;
+  uintptr_t after;
+  BOOL completed;
+
+  FFI_READ_STACK_POINTER(before);
+  completed = EnumWindows(callback, value);
+  FFI_READ_STACK_POINTER(after);
+  return completed && before == after;
+}
+#endif
