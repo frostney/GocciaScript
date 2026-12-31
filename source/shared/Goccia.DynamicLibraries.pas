@@ -57,42 +57,24 @@ uses
   {$ENDIF}
 {$ENDIF}
 
-{$IF DEFINED(MSWINDOWS) AND NOT DEFINED(GOCCIA_NO_DYNAMIC_LIBRARIES)}
-function SetThreadErrorMode(ANewMode: UInt32; AOldMode: PUInt32): LongBool;
-  stdcall; external 'kernel32';
-
-{ Windows can report a library that does not fit in a box of its own, such as
-  "Entry Point Not Found", and the load then waits until somebody closes it.
-  The caller reports the error instead. }
-function LoadWithoutErrorBox(const APath: string;
-  const AFlags: UInt32): TLibHandle;
-var
-  OldMode, LoadError: UInt32;
-begin
-  SetThreadErrorMode(SEM_FAILCRITICALERRORS, @OldMode);
-  Result := TLibHandle(LoadLibraryExW(PWideChar(UnicodeString(APath)), 0,
-    AFlags));
-  LoadError := GetLastError;
-  SetThreadErrorMode(OldMode, nil);
-  SetLastError(LoadError);
-end;
-{$IFEND}
-
 function LoadLibrary(const APath: string): TLibHandle;
 begin
-  {$IF DEFINED(GOCCIA_NO_DYNAMIC_LIBRARIES)}
+  {$IFDEF GOCCIA_NO_DYNAMIC_LIBRARIES}
   Result := NilHandle;
-  {$ELSEIF DEFINED(MSWINDOWS)}
-  Result := LoadWithoutErrorBox(APath, 0);
   {$ELSE}
-  Result := DynLibs.LoadLibrary(APath);
-  {$IFEND}
+    {$IFDEF FPC}
+    Result := DynLibs.LoadLibrary(APath);
+    {$ELSE}
+    Result := TLibHandle(Winapi.Windows.LoadLibraryW(PWideChar(APath)));
+    {$ENDIF}
+  {$ENDIF}
 end;
 
 function LoadLibraryWithNeighbours(const APath: string): TLibHandle;
 begin
   {$IF DEFINED(MSWINDOWS) AND NOT DEFINED(GOCCIA_NO_DYNAMIC_LIBRARIES)}
-  Result := LoadWithoutErrorBox(APath, LOAD_WITH_ALTERED_SEARCH_PATH);
+  Result := TLibHandle(LoadLibraryExW(PWideChar(UnicodeString(APath)), 0,
+    LOAD_WITH_ALTERED_SEARCH_PATH));
   { That looks in the library's directory in place of the program's, where the
     plain load still finds what the library needs. }
   if (Result <> NilHandle) or (GetLastError <> ERROR_MOD_NOT_FOUND) then

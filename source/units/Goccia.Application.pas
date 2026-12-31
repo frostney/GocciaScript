@@ -32,6 +32,10 @@ type
 implementation
 
 uses
+  {$IFDEF MSWINDOWS}
+  Windows,
+  {$ENDIF}
+
   CLI.Options,
 
   Goccia.EngineFault,
@@ -100,6 +104,12 @@ var
   App: TGocciaApplication;
 begin
   Result := 1;
+  {$IFDEF MSWINDOWS}
+  { Windows reports a library that does not fit in a box, such as "Entry Point
+    Not Found", and the program waits until somebody closes it. Windows leaves
+    it to each program to turn that off for its whole process at its start. }
+  SetErrorMode(SetErrorMode(SEM_FAILCRITICALERRORS) or SEM_FAILCRITICALERRORS);
+  {$ENDIF}
   { Run stops on a fault inside Execute; this handler stops on one in the
     application's construction, its ending and its destruction (ADR 0201) }
   try

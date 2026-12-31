@@ -21,6 +21,7 @@
  *   bun run scripts/test-cli-ffi-libraries.ts
  */
 
+import { dlopen } from "bun:ffi";
 import { createHash } from "crypto";
 import {
   copyFileSync,
@@ -210,13 +211,15 @@ function checkWindowsNeighbours(): void {
   const inProgram = answer(middle).replace('"answer",', '"middle",');
   expectOutput("the program's directory", run("program", inProgram, { ...here, runner }), ["answer: 9"]);
 
-  // A copy that does not fit is an error with a reason. By default Windows would open a box and wait for somebody.
-  const boxes = `FFI.open("kernel32.dll").bind("SetErrorMode", { args: ["u32"], returns: "u32" })(0);\n`;
+  // A copy that does not fit is an error with a reason. By default Windows opens a box and waits for somebody. Bun
+  // turns that off for itself, and a program it starts takes the mode over.
+  const { SetErrorMode } = dlopen("kernel32.dll", { SetErrorMode: { args: ["u32"], returns: "u32" } }).symbols;
+  SetErrorMode(0);
   const failed = `TypeError: Failed to load library: ${outer} (`;
   build(directory, "base", "int unrelated(void) { return 0; }\n");
-  expectOutput("a copy without the function", run("no-function", boxes + missing, here), [failed]);
+  expectOutput("a copy without the function", run("no-function", missing, here), [failed]);
   writeFileSync(base, "no library");
-  expectOutput("a copy that is no library", run("no-library", boxes + missing, here), [failed]);
+  expectOutput("a copy that is no library", run("no-library", missing, here), [failed]);
 }
 
 /** A provider package's library loads with the neighbours its lockfile pins, and not with one it leaves out. */
