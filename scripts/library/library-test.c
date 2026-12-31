@@ -9,6 +9,7 @@
    <library> --case <n>` runs the one at place n of it, from 0 on, and ends with status 2 when there is none. */
 
 #define _GNU_SOURCE
+#define _WIN32_WINNT 0x0A00 /* a MinGW for an older Windows hides HeapOptimizeResources */
 #include <errno.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -333,7 +334,12 @@ static void run_threads(int count, void *(*body)(void *)) {
 /* the memory the process holds, in KiB: what grows when a thread or a load leaves something behind */
 static long memory(void) {
 #if defined(_WIN32)
+  HEAP_OPTIMIZE_RESOURCES_INFORMATION heaps = {HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, 0};
   PROCESS_MEMORY_COUNTERS counters;
+  /* the system's heaps keep freed memory for later, tens of MB after some hundred engines, and return what they can of it
+     when asked */
+  if (!HeapSetInformation(NULL, HeapOptimizeResources, &heaps, sizeof heaps))
+    fail("HeapSetInformation: error %lu", GetLastError());
   if (!GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof counters))
     fail("GetProcessMemoryInfo: error %lu", GetLastError());
   return (long)(counters.PagefileUsage / 1024);
@@ -379,25 +385,20 @@ static long long taken(void) {
 }
 
 /* runs `round` often enough that memory it keeps shows, and fails when the process grew by more than `allowed` KiB
-   after the first rounds, which fill what is made once. `end`, unless NULL, ends what the rounds started. What stays
-   behind makes the process grow every time, and the memory that the system's heap keeps for later, up to 15 MB on
-   Windows, does not: so only a third growth in a row fails */
+   after the first rounds, which fill what is made once. `end`, unless NULL, ends what the rounds started */
 static void expect_steady(const char *what, void (*round)(void), void (*end)(void), int first, int rounds,
                           long allowed) {
   long before, after;
-  int i, attempt;
-  for (attempt = 1;; attempt++) {
-    for (i = 0; i < first; i++) round();
-    before = memory();
-    if (before <= 0) fail("%s: the system gave %ld KiB as the process's memory", what, before);
-    for (i = 0; i < rounds; i++) round();
-    after = memory();
-    if (end) end();
-    printf("  %s: %ld KiB, and %ld KiB after %d more\n", what, before, after, rounds);
-    if (after - before <= allowed) return;
-    if (attempt == 3)
-      fail("%s left %ld KiB behind in %d rounds, more than %ld", what, after - before, rounds, allowed);
-  }
+  int i;
+  for (i = 0; i < first; i++) round();
+  before = memory();
+  if (before <= 0) fail("%s: the system gave %ld KiB as the process's memory", what, before);
+  for (i = 0; i < rounds; i++) round();
+  after = memory();
+  if (end) end();
+  printf("  %s: %ld KiB, and %ld KiB after %d more\n", what, before, after, rounds);
+  if (after - before > allowed)
+    fail("%s left %ld KiB behind in %d rounds, more than %ld", what, after - before, rounds, allowed);
 }
 
 /* ---- the host's floating-point settings ---- */
