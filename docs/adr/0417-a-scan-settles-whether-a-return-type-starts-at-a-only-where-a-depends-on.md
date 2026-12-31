@@ -160,6 +160,9 @@ starts further in, where it would not be too deep. Such a program is refused, as
   TypeScript reads it, which refuses that one. Where one of the two readings is an error behind the `/`, that can refuse a
   program TypeScript takes; two generated ones that parsed before are in
   [#3794](https://github.com/frostney/GocciaScript/issues/3794), which has the cause.
+  It can refuse valid JavaScript that TypeScript refuses too: in `[c ? async () : y => await / 1, /:/]` the arrow
+  function's reading ends at the `:` in the last regular expression. That was so before; one generated program of this
+  kind that parsed is in [#4041](https://github.com/frostney/GocciaScript/issues/4041).
 - In an async function in a type, `await /` in the parameters of an arrow function that is not async starts a regular
   expression, as ES2026 §15.3 has it, also after a label (`lab: (p = await / 2) => T = 1 / 2`), where it was taken for a
   division before. TypeScript's parser divides there.
