@@ -7,6 +7,12 @@ describe("a callback on another stack", () => {
     args: [I32Callback, "i32", "i32", "bool"],
     returns: "i32",
   });
+  // C answers -1 when a call has moved its stack, as on 32-bit Windows one with the wrong convention does.
+  const StdcallCallback = FFI.callback({ args: ["i32", "i32", "i32"], returns: "i32", stdcall: true });
+  const repeatOnAnotherStack = lib.bind("ffi_stdcall_repeat_digits_on_another_stack", {
+    args: [StdcallCallback, "i32", "i32", "bool"],
+    returns: "i32",
+  });
   const KIB = 1024;
 
   // How deep a recursion through a built-in gets.
@@ -51,6 +57,24 @@ describe("a callback on another stack", () => {
     ).toThrow(SyntaxError);
   });
 
+  test("does the same for a callback with stdcall", () => {
+    const before = depth();
+    let deepest = 0;
+    const sum = repeatOnAnotherStack((a, b, c) => {
+      deepest = depth();
+      return a * 100 + b * 10 + c;
+    }, 3, 1024 * KIB, true);
+    expect(sum).toBe(369);
+    expect(deepest).toBeGreaterThan(5);
+    expect(deepest).toBeLessThan(before);
+    expect(depth()).toBeGreaterThan(before * 0.9);
+    expect(() =>
+      repeatOnAnotherStack(() => {
+        throw new SyntaxError("from the callback");
+      }, 3, 1024 * KIB, true),
+    ).toThrow(SyntaxError);
+  });
+
   // Windows knows where a fiber's stack ends.
   test.skipIf(FFI.suffix === ".dll")("refuses to run on a stack without a guard page", () => {
     let calls = 0;
@@ -59,6 +83,12 @@ describe("a callback on another stack", () => {
         calls += 1;
         return 1;
       }, 0, 1024 * KIB, false),
+    ).toThrow("nothing tells where it ends");
+    expect(() =>
+      repeatOnAnotherStack(() => {
+        calls += 1;
+        return 1;
+      }, 3, 1024 * KIB, false),
     ).toThrow("nothing tells where it ends");
     expect(calls).toBe(0);
     expect(depth()).toBeGreaterThan(5);
