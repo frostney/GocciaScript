@@ -9349,9 +9349,9 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
       line: 1,
       column: 18,
     },
-    // A key's type argument list with a '<<' in it, and an operator after the
-    // list that holds its '>': the error names the token that cannot be read,
-    // not an index in the parser's tokens (#3828).
+    // A '<<' in a computed key's type arguments, and an operator in the key or
+    // after it whose '>' ends a list: the error names the token that cannot be
+    // read, not an index in the parser's tokens (#3828).
     {
       desc: "an object type that ends after a '<<' in a computed key's type arguments",
       source: "(a:{[C<{[1]:A<<}]<>=})=>1;\n",

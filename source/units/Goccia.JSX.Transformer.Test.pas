@@ -871,7 +871,7 @@ end;
 procedure TJSXTransformerTests.TestSourceCutOffAnywhere;
 const
   FILE_NAMES: array[0..1] of string = ('input.jsx', 'input.tsx');
-  SOURCES: array[0..12] of string = (
+  SOURCES: array[0..13] of string = (
     '1;?',
     'const a = b ? c?.d : e ?? f?.[0] ? .5 : g?.(h); i ??= 1.5e+3n;',
     'const e = <a.b c="d" e=''f'' {/* g */ ...h} i-j={k ? 1 : 2} l={<m/>}>'
@@ -885,7 +885,8 @@ const
     'lbl: for (const a of <b/>) { switch (c) { case d ? 1 : 2: default: break lbl; } }',
     'if (a) /b/.test(c); else <d/>; do ; while (a--) // end' + #10 + '/* last */ a++ / 2;',
     '<a:b c-d="' + #$C3#$A9 + '" />; <' + #$C3#$A9 + '>' + #$E2#$80#$A8 + '</' + #$C3#$A9 + '>',
-    'enum E { a = 1 << 2 } declare const u: unique symbol; export default async <T,>(a: T) => { await a; };'
+    'enum E { a = 1 << 2 } declare const u: unique symbol; export default async <T,>(a: T) => { await a; };',
+    '// c' + #10 + 'a += 1; <a {b} // d' + #10 + '/>;' + #13
   );
 var
   Source, Failure: string;
