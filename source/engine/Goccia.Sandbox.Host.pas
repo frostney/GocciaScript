@@ -312,24 +312,43 @@ procedure ImportVirtualDirectoryContents(const ASourceFs,
   ADestinationFs: TSandboxVirtualFileSystem; const ASourceDirectory,
   ADestinationDirectory: string);
 var
+  { The directories left to do, rather than a call for each: a deep tree would
+    run out of the native stack. }
+  Sources, Targets: TStringArray;
   Entries: TSandboxFsStatArray;
   TargetDirectory: string;
   TargetChild: string;
-  I: Integer;
+  Done, Count, I: Integer;
 begin
-  TargetDirectory := ADestinationFs.Normalize(EnsureSandboxAbsolute(
-    ADestinationDirectory));
-  ADestinationFs.MakeDirectory(TargetDirectory, True);
-  Entries := ASourceFs.List(ASourceDirectory);
-  for I := 0 to High(Entries) do
+  Sources := [ASourceDirectory];
+  Targets := [ADestinationDirectory];
+  Count := 1;
+  Done := 0;
+  while Done < Count do
   begin
-    TargetChild := SandboxJoinPath(TargetDirectory, Entries[I].Name);
-    if Entries[I].Kind = nkDirectory then
-      ImportVirtualDirectoryContents(ASourceFs, ADestinationFs,
-        Entries[I].Path, TargetChild)
-    else
-      ImportVirtualFile(ASourceFs, ADestinationFs, Entries[I].Path,
-        TargetChild, False);
+    TargetDirectory := ADestinationFs.Normalize(EnsureSandboxAbsolute(
+      Targets[Done]));
+    ADestinationFs.MakeDirectory(TargetDirectory, True);
+    Entries := ASourceFs.List(Sources[Done]);
+    Inc(Done);
+    for I := 0 to High(Entries) do
+    begin
+      TargetChild := SandboxJoinPath(TargetDirectory, Entries[I].Name);
+      if Entries[I].Kind <> nkDirectory then
+      begin
+        ImportVirtualFile(ASourceFs, ADestinationFs, Entries[I].Path,
+          TargetChild, False);
+        Continue;
+      end;
+      if Count = Length(Sources) then
+      begin
+        SetLength(Sources, 2 * Count);
+        SetLength(Targets, 2 * Count);
+      end;
+      Sources[Count] := Entries[I].Path;
+      Targets[Count] := TargetChild;
+      Inc(Count);
+    end;
   end;
 end;
 

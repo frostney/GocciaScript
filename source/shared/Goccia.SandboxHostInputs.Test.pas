@@ -3,7 +3,7 @@ program Goccia.SandboxHostInputs.Test;
 {$I Goccia.inc}
 
 uses
-  {$IFDEF UNIX}BaseUnix,{$ENDIF}
+  {$IFDEF UNIX}cthreads, BaseUnix,{$ENDIF}
   Classes,
   SysUtils,
 
@@ -12,6 +12,7 @@ uses
   Goccia.SandboxHostInputs,
   Goccia.SandboxVirtualFileSystem,
   Goccia.StringIndex,
+  Goccia.ThreadLaunch,
   TestingPascalLibrary,
   TestingPascalLibrary.FileSystem;
 
@@ -86,6 +87,16 @@ type
       const APin: TSandboxHostPin): TSandboxHostOrigin;
   end;
 
+  { copies a host directory in on a small stack }
+  TCopyInThread = class(TThread)
+  private
+    FInputs: TSandboxHostInputs;
+    FHostPath: string;
+    FFailure: string;
+  protected
+    procedure Execute; override;
+  end;
+
   TSandboxHostInputsTests = class(TTestSuite)
   private
     FRoot: string;
@@ -113,6 +124,7 @@ type
     procedure TestWriteBackSkipsSymlinkedTarget;
     procedure TestWriteBackSkipsTargetBelowUnresolvableLink;
     procedure TestWriteBackWritesBelowAPathTooLongToResolve;
+    procedure TestADeepHostTreeNeedsNoMoreOfTheStack;
     procedure TestWriteBackRefusesReplacedRoot;
     procedure TestWriteBackRefusesDirectorySwappedAfterPlan;
     procedure TestWriteBackRefusesFileInputDirectoryReplaced;
@@ -284,6 +296,8 @@ begin
     TestWriteBackSkipsTargetBelowUnresolvableLink);
   Test('Write-back writes below a path too long for the host to resolve',
     TestWriteBackWritesBelowAPathTooLongToResolve);
+  Test('A host tree hundreds of directories deep needs no more of the stack',
+    TestADeepHostTreeNeedsNoMoreOfTheStack);
   Test('Write-back writes nothing when an input was swapped for a link',
     TestWriteBackRefusesReplacedRoot);
   Test('Write-back does not follow a directory swapped after planning',
@@ -903,6 +917,77 @@ begin
   {$ELSE}
   { The scenario needs symbolic links, which Windows creates only with
     elevated rights. }
+  Expect<Boolean>(True).ToBe(True);
+  {$ENDIF}
+end;
+
+procedure TCopyInThread.Execute;
+begin
+  try
+    FInputs.CopyIn(FHostPath, '/deep', False);
+  except
+    on E: Exception do
+      FFailure := E.ClassName + ': ' + E.Message;
+  end;
+end;
+
+procedure TSandboxHostInputsTests.TestADeepHostTreeNeedsNoMoreOfTheStack;
+{$IFDEF UNIX}
+const
+  LEVEL_COUNT = 900;
+  { the smallest stack that the engine supports }
+  SMALL_STACK = 128 * 1024;
+  { A copy holds each directory on the way down open. }
+  OPEN_FILES = LEVEL_COUNT + 100;
+  RLIMIT_NOFILE = {$IFDEF LINUX}7{$ELSE}8{$ENDIF};
+var
+  Thread: TCopyInThread;
+  Files, More: TRLimit;
+  StartDirectory, Deep: string;
+  Entered: Integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  Expect<Integer>(FpGetRLimit(RLIMIT_NOFILE, @Files)).ToBe(0);
+  More := Files;
+  if More.rlim_cur < OPEN_FILES then
+    More.rlim_cur := OPEN_FILES;
+  Expect<Integer>(FpSetRLimit(RLIMIT_NOFILE, @More)).ToBe(0);
+  StartDirectory := GetCurrentDir;
+  Entered := 0;
+  Deep := '';
+  CreateDir(HostPath('deep'));
+  Thread := TCopyInThread.Create(True, SMALL_STACK);
+  try
+    SetCurrentDir(HostPath('deep'));
+    while (Entered < LEVEL_COUNT) and CreateDir('d') and SetCurrentDir('d') do
+    begin
+      Inc(Entered);
+      Deep := Deep + '/d';
+    end;
+    Expect<Integer>(Entered).ToBe(LEVEL_COUNT);
+    Thread.FInputs := FInputs;
+    Thread.FHostPath := HostPath('deep');
+    LaunchThread(Thread);
+    JoinThread(Thread);
+    Expect<string>(Thread.FFailure).ToBe('');
+    Expect<Boolean>(FFs.IsDirectory('/deep' + Deep)).ToBe(True);
+    Expect<Integer>(FFs.NodeCount).ToBe(LEVEL_COUNT + 1);
+  finally
+    { The teardown removes by path, which cannot name the deepest. }
+    while Entered > 0 do
+    begin
+      SetCurrentDir('..');
+      RemoveDir('d');
+      Dec(Entered);
+    end;
+    SetCurrentDir(StartDirectory);
+    FpSetRLimit(RLIMIT_NOFILE, @Files);
+    Thread.Free;
+  end;
+  {$ELSE}
+  { The scenario needs directories that no path can name, made one at a
+    time. }
   Expect<Boolean>(True).ToBe(True);
   {$ENDIF}
 end;

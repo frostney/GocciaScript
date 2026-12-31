@@ -194,8 +194,6 @@ type
     function ParseShellRunOptions(const AArgs: TStringArray;
       const AWorkingDirectory: string; out AEntryPath: string;
       out AOptions: TGocciaSandboxRunOptions; out AError: string): Boolean;
-    procedure CollectPaths(const AFs: TSandboxVirtualFileSystem;
-      const APath: string; var APaths: TStringArray; var ACount: Integer);
     function SortedPaths(const AFs: TSandboxVirtualFileSystem): TStringArray;
     procedure AppendJsonChange(const ABuilder: TUnicodeStringList;
       var AFirst: Boolean; const AKind, APath: string;
@@ -620,25 +618,6 @@ begin
   TSandboxSearchRegex(AHandle).Free;
 end;
 
-procedure TGocciaSandboxContext.CollectPaths(
-  const AFs: TSandboxVirtualFileSystem; const APath: string;
-  var APaths: TStringArray; var ACount: Integer);
-var
-  Entries: TSandboxFsStatArray;
-  I: Integer;
-begin
-  if ACount = Length(APaths) then
-    SetLength(APaths, ACount * 2 + PATH_CAPACITY_STEP);
-  APaths[ACount] := APath;
-  Inc(ACount);
-  if not AFs.IsDirectory(APath) then
-    Exit;
-
-  Entries := AFs.SnapshotList(APath);
-  for I := 0 to High(Entries) do
-    CollectPaths(AFs, Entries[I].Path, APaths, ACount);
-end;
-
 { The diff's path lists: every path of AFs, the root included, in code
   point order (CompareSandboxNames), case-sensitive, so paths that differ
   only by case are kept apart and the order of the changes is never a
@@ -647,13 +626,8 @@ end;
   lone surrogate are one path. }
 function TGocciaSandboxContext.SortedPaths(
   const AFs: TSandboxVirtualFileSystem): TStringArray;
-var
-  Count: Integer;
 begin
-  Result := nil;
-  Count := 0;
-  CollectPaths(AFs, '/', Result, Count);
-  SetLength(Result, Count);
+  Result := AFs.SnapshotPaths(False);
   SortSandboxNames(Result);
 end;
 

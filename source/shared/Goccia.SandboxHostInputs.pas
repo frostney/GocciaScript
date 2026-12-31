@@ -131,8 +131,6 @@ type
     FSpellings: THostSpellingCache;
     procedure CopyFile(const AHostPath, ASandboxPath: string);
     procedure CopyDirectory(const AHostPath, ASandboxDirectory: string);
-    procedure CopyHeldDirectoryContents(const AHold: THostDirectoryHold;
-      const ASandboxDirectory: string);
     function BestOrigin(const ASandboxPath: string): Integer;
     function OriginRootUnchanged(const AOrigin: TSandboxHostOrigin): Boolean;
   protected
@@ -245,8 +243,6 @@ uses
 
 const
   SANDBOX_SEPARATOR = '/';
-  { Added to twice the count when the write-back's path array grows. }
-  PATH_CAPACITY_STEP = 16;
 
 { True when APath is ARoot or lies under it. Both are absolute host paths
   without a trailing separator, except a root, which keeps its own. }
@@ -705,77 +701,101 @@ end;
   instead of followed out of the tree
   ([ADR 0071](../../docs/adr/0071-reject-symlinks-in-sandbox-seed-imports.md)).
   A directory that cannot be opened or listed whole ends the copy with the
-  system's reason, as an unreadable file does; an empty one is copied empty. }
-procedure TSandboxHostInputs.CopyDirectory(const AHostPath,
-  ASandboxDirectory: string);
-var
-  Hold: THostDirectoryHold;
-  ErrorMessage: string;
-begin
-  FFs.MakeDirectory(ASandboxDirectory, True);
-  case OpenHostDirectory(AHostPath, Hold, ErrorMessage) of
-    hdoLink:
-      RefuseLink(AHostPath);
-    hdoFailed:
-      RefuseUnreadable(AHostPath, ErrorMessage);
-  end;
-  try
-    CopyHeldDirectoryContents(Hold, ASandboxDirectory);
-  finally
-    CloseHostDirectory(Hold);
-  end;
-end;
+  system's reason, as an unreadable file does; an empty one is copied empty.
 
-{ Each name is read as its UTF-8 bytes in every locale
+  Each name is read as its UTF-8 bytes in every locale
   (ListHeldHostDirectory), the bytes write-back writes it as, so a file
   written back is the file that was copied. A name whose bytes are not
   UTF-8 has no such text: it is refused, as a link is, rather than copied
-  under a name write-back would spell differently. }
-procedure TSandboxHostInputs.CopyHeldDirectoryContents(
-  const AHold: THostDirectoryHold; const ASandboxDirectory: string);
+  under a name write-back would spell differently.
+
+  The directories on the way down are in an array rather than in a call each,
+  so that a deep tree needs no more of the native stack. }
+procedure TSandboxHostInputs.CopyDirectory(const AHostPath,
+  ASandboxDirectory: string);
+type
+  TLevel = record
+    Hold: THostDirectoryHold;
+    Entries: THostDirectoryEntries;
+    Next: Integer;
+    SandboxDirectory: string;
+  end;
 var
-  Entries: THostDirectoryEntries;
-  Child: THostDirectoryHold;
+  Levels: array of TLevel;
+  Entry: THostDirectoryEntry;
   HostChild, SandboxChild, ErrorMessage: string;
   Bytes: TBytes;
-  I: Integer;
-begin
-  if not ListDirectory(AHold, Entries, ErrorMessage) then
-    RefuseUnreadable(AHold.Path, ErrorMessage);
-  for I := 0 to High(Entries) do
+  { how many of Levels are open }
+  Depth: Integer;
+
+  { Goes into the directory that was opened into the hold of Levels[Depth]. }
+  procedure Enter(const AOpened: THostDirectoryOpen; const AHostDirectory,
+    ADirectory: string);
   begin
-    HostChild := IncludeTrailingPathDelimiter(AHold.Path) + Entries[I].Name;
-    if not Entries[I].HasText then
-      raise ESandboxHostInputError.Create('Copy path has a name that is ' +
-        'not UTF-8 (not supported): ' + HostChild);
-    SandboxChild := SandboxJoinPath(ASandboxDirectory, Entries[I].Name);
-    case Entries[I].Kind of
-      hekLink:
-        RefuseLink(HostChild);
-      hekOther:
-        RefuseSpecialFile(HostChild);
-      hekDirectory:
+    case AOpened of
+      hdoLink:
+        RefuseLink(AHostDirectory);
+      hdoFailed:
+        RefuseUnreadable(AHostDirectory, ErrorMessage);
+    end;
+    Inc(Depth);
+    Levels[Depth - 1].Next := 0;
+    Levels[Depth - 1].SandboxDirectory := ADirectory;
+    if not ListDirectory(Levels[Depth - 1].Hold, Levels[Depth - 1].Entries,
+      ErrorMessage) then
+      RefuseUnreadable(AHostDirectory, ErrorMessage);
+  end;
+
+begin
+  FFs.MakeDirectory(ASandboxDirectory, True);
+  Depth := 0;
+  SetLength(Levels, 16);
+  try
+    Enter(OpenHostDirectory(AHostPath, Levels[0].Hold, ErrorMessage),
+      AHostPath, ASandboxDirectory);
+    while Depth > 0 do
+    begin
+      if Levels[Depth - 1].Next = Length(Levels[Depth - 1].Entries) then
       begin
-        FFs.MakeDirectory(SandboxChild, True);
-        case OpenHostDirectoryBeneath(AHold, Entries[I].Name, Child,
-           ErrorMessage) of
-          hdoLink:
-            RefuseLink(HostChild);
-          hdoFailed:
-            RefuseUnreadable(HostChild, ErrorMessage);
-        end;
-        try
-          CopyHeldDirectoryContents(Child, SandboxChild);
-        finally
-          CloseHostDirectory(Child);
-        end;
+        Dec(Depth);
+        CloseHostDirectory(Levels[Depth].Hold);
+        Continue;
       end;
-    else
-      { A regular file, or one the listing could not judge or that is gone
-        since, which the read decides. }
-      FFs.WriteAllBytes(SandboxChild, ReadBytesOrRefuse(
-        ReadRegularHostFileBytesBeneath(AHold, Entries[I].Name, Bytes,
-        ErrorMessage), Bytes, HostChild, ErrorMessage));
+      Entry := Levels[Depth - 1].Entries[Levels[Depth - 1].Next];
+      Inc(Levels[Depth - 1].Next);
+      HostChild := IncludeTrailingPathDelimiter(Levels[Depth - 1].Hold.Path) +
+        Entry.Name;
+      if not Entry.HasText then
+        raise ESandboxHostInputError.Create('Copy path has a name that is ' +
+          'not UTF-8 (not supported): ' + HostChild);
+      SandboxChild := SandboxJoinPath(Levels[Depth - 1].SandboxDirectory,
+        Entry.Name);
+      case Entry.Kind of
+        hekLink:
+          RefuseLink(HostChild);
+        hekOther:
+          RefuseSpecialFile(HostChild);
+        hekDirectory:
+        begin
+          FFs.MakeDirectory(SandboxChild, True);
+          if Depth = Length(Levels) then
+            SetLength(Levels, 2 * Depth);
+          Enter(OpenHostDirectoryBeneath(Levels[Depth - 1].Hold, Entry.Name,
+            Levels[Depth].Hold, ErrorMessage), HostChild, SandboxChild);
+        end;
+      else
+        { A regular file, or one the listing could not judge or that is gone
+          since, which the read decides. }
+        FFs.WriteAllBytes(SandboxChild, ReadBytesOrRefuse(
+          ReadRegularHostFileBytesBeneath(Levels[Depth - 1].Hold, Entry.Name,
+          Bytes, ErrorMessage), Bytes, HostChild, ErrorMessage));
+      end;
+    end;
+  finally
+    while Depth > 0 do
+    begin
+      Dec(Depth);
+      CloseHostDirectory(Levels[Depth].Hold);
     end;
   end;
 end;
@@ -1009,31 +1029,10 @@ var
   Origin: TSandboxHostOrigin;
   HostPath, BelowInput: string;
   I, Count: Integer;
-
-  procedure Collect(const ADirectory: string);
-  var
-    Index: Integer;
-    Listing: TSandboxFsStatArray;
-  begin
-    Listing := FFs.SnapshotList(ADirectory);
-    for Index := 0 to High(Listing) do
-      if Listing[Index].Kind = nkFile then
-      begin
-        if PathCount = Length(Paths) then
-          SetLength(Paths, PathCount * 2 + PATH_CAPACITY_STEP);
-        Paths[PathCount] := Listing[Index].Path;
-        Inc(PathCount);
-      end
-      else
-        Collect(Listing[Index].Path);
-  end;
-
 begin
   Result := nil;
-  Paths := nil;
-  PathCount := 0;
-  Collect(SANDBOX_SEPARATOR);
-  SetLength(Paths, PathCount);
+  Paths := FFs.SnapshotPaths(True);
+  PathCount := Length(Paths);
   SortSandboxNames(Paths, True);
   SetLength(Result, PathCount);
   Count := 0;
