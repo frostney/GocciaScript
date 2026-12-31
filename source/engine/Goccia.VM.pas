@@ -1056,15 +1056,15 @@ function ActivationNow: TActivation;
 
 { ---- a thread that changes engine (Goccia.EngineSwitch) ---- }
 type
-  { the nested calls counted where the native stack's bounds do not say how deep the thread is: entries into the
-    interpreter (GOCCIA_HIDDEN_CALL_STACK) and activations of compiled code }
+  { what is counted where the native stack's bounds do not say how deep the thread is: Goccia.Core's NativeDepth, in
+    its own unit (GOCCIA_HIDDEN_CALL_STACK), and activations of compiled code }
   TNesting = record
     Entries, Compiled: Integer;
   end;
 function CountNesting: TNesting;
 procedure SetNesting(const N: TNesting);
-{ how many entries an engine set up on this thread starts from (0 unless that is inside another engine's call); the
-  number until now }
+{ the NativeDepth an engine set up on this thread starts from (0 unless that is inside another engine's call); the one
+  until now }
 function SetNestingFloor(AEntries: Integer): Integer;
 { the two threadvars through which another thread stops this one's engine }
 procedure StopWords(out AInterrupt, AFrameLimit: PLongInt);
@@ -8363,9 +8363,9 @@ function CallValueNested(F, This: TValue; Args: PValue; Argc: Integer; var Res: 
   guard (Goccia.Core NativeDepth) }
 function CallValue(F, This: TValue; Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Inc(NativeDepth);
+  Inc(NativeDepth, NATIVE_DEPTH_ENTRY);
   Result := CallValueNested(F, This, Args, Argc, Res);
-  Dec(NativeDepth);
+  Dec(NativeDepth, NATIVE_DEPTH_ENTRY);
 end;
 
 function CallValueNested(F, This: TValue; Args: PValue; Argc: Integer; var Res: TValue): Boolean;
@@ -8488,9 +8488,9 @@ function ConstructNested(F: TValue; Args: PValue; Argc: Integer; NewTarget: TVal
   guard (Goccia.Core NativeDepth) }
 function Construct(F: TValue; Args: PValue; Argc: Integer; NewTarget: TValue; var Res: TValue): Boolean;
 begin
-  Inc(NativeDepth);
+  Inc(NativeDepth, NATIVE_DEPTH_ENTRY);
   Result := ConstructNested(F, Args, Argc, NewTarget, Res);
-  Dec(NativeDepth);
+  Dec(NativeDepth, NATIVE_DEPTH_ENTRY);
 end;
 
 function ConstructNested(F: TValue; Args: PValue; Argc: Integer; NewTarget: TValue; var Res: TValue): Boolean;
@@ -8806,8 +8806,8 @@ const
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
   { the depth counterparts of REENTRY_HEADROOM and REENTRY_BACKSTOP_SLACK, on a host whose call stack the program
     cannot see (Goccia.Core NativeDepth) }
-  REENTRY_DEPTH_HEADROOM = 50;
-  REENTRY_DEPTH_BACKSTOP = 50;
+  REENTRY_DEPTH_HEADROOM = 50 * NATIVE_DEPTH_ENTRY;
+  REENTRY_DEPTH_BACKSTOP = 50 * NATIVE_DEPTH_ENTRY;
   {$ENDIF}
 
 { whether the native stack is below the re-entry floor: a native that calls back into code that calls the native
@@ -10081,9 +10081,9 @@ function GeneratorResumeNested(Gen: TValue; Arg: TValue; Mode: Integer; var Valu
   guard (Goccia.Core NativeDepth) }
 function GeneratorResume(Gen: TValue; Arg: TValue; Mode: Integer; var Value: TValue; var Done: Boolean): Boolean;
 begin
-  Inc(NativeDepth);
+  Inc(NativeDepth, NATIVE_DEPTH_ENTRY);
   Result := GeneratorResumeNested(Gen, Arg, Mode, Value, Done);
-  Dec(NativeDepth);
+  Dec(NativeDepth, NATIVE_DEPTH_ENTRY);
 end;
 
 function GeneratorResumeNested(Gen: TValue; Arg: TValue; Mode: Integer; var Value: TValue; var Done: Boolean): Boolean;

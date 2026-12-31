@@ -32,7 +32,7 @@
 { Hosts whose call stack the program cannot see: WebAssembly keeps calls on the
   host engine's own stack, outside linear memory, where the address of a local
   says nothing about how deep the calls go. The engine counts how deeply its
-  calls nest instead (Goccia.Core NativeDepth). }
+  calls and the values it walks nest instead (Goccia.Core NativeDepth). }
 {$IF DEFINED(CPUWASM) OR DEFINED(LAKON)}
   {$DEFINE GOCCIA_HIDDEN_CALL_STACK}
 {$IFEND}
