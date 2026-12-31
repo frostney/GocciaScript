@@ -375,10 +375,11 @@ end;
 
 { ---- the file system ---- }
 
-{ a relative path starts at the sandbox's working directory, as the shell's and a glob's do }
-function AtCwd(const Path: UnicodeString): UnicodeString;
+{ Path resolved as Node resolves it on Linux and macOS (ADR 0443); a relative one starts at the sandbox's working
+  directory, as the shell's and a glob's do }
+function AtCwd(const Path: UnicodeString; const Use: TSandboxFsPathUse = puFind): UnicodeString;
 begin
-  Result := Box.Fs.Normalize(Path, Box.Shell.WorkingDirectory);
+  Result := Box.Fs.ResolvePath(Path, Box.Shell.WorkingDirectory, Use);
 end;
 
 { sbRead(path, text): the file's text, or its bytes as an ArrayBuffer }
@@ -433,9 +434,9 @@ begin
   Res := VUndefined;
   try
     if Append_ then
-      Box.Fs.AppendAllBytes(AtCwd(Path), Data)
+      Box.Fs.AppendAllBytes(AtCwd(Path, puWriteFile), Data)
     else
-      Box.Fs.WriteAllBytes(AtCwd(Path), Data);
+      Box.Fs.WriteAllBytes(AtCwd(Path, puWriteFile), Data);
   except
     on E: ESandboxFsError do Exit(ThrowFsError(E, Op, Path, '', False));
     on E: Exception do
@@ -455,7 +456,8 @@ begin
   Path := StrArg(Args, Argc, 1);
   Recursive := BoolArg(Args, Argc, 2);
   try
-    First := Box.Fs.MakeDirectoryWithResult(AtCwd(Path), Recursive);
+    if Recursive then First := Box.Fs.MakeDirectoryWithResult(AtCwd(Path, puMakeTree), True)
+    else First := Box.Fs.MakeDirectoryWithResult(AtCwd(Path, puMakeDirectory), False);
   except
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'mkdir', Path, '', False));
     on E: Exception do
@@ -544,6 +546,9 @@ begin
   try
     B := Box.Fs.Exists(AtCwd(Path));
   except
+    { nothing is at a path that does not resolve }
+    on E: ESandboxFsNotFound do B := False;
+    on E: ESandboxFsNotADirectory do B := False;
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'exists', Path, '', False));
     on E: Exception do
     begin
@@ -556,12 +561,20 @@ begin
 end;
 
 function SB_Rm(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Path: UnicodeString;
+var Path, Target: UnicodeString;
 begin
   if Box = nil then Exit(NoSandbox);
   Path := StrArg(Args, Argc, 1);
   try
-    Box.Fs.DeletePath(AtCwd(Path), BoolArg(Args, Argc, 2));
+    if BoolArg(Args, Argc, 2) then
+      Box.Fs.DeletePath(AtCwd(Path, puDeleteTree), True)
+    else
+    begin
+      Target := AtCwd(Path);
+      if Box.Fs.IsDirectory(Target) then
+        raise ESandboxFsNotRecursive.CreateFmt('%s: is a directory', [Target]);
+      Box.Fs.DeletePath(Target);
+    end;
   except
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'rm', Path, '', False));
     on E: Exception do
@@ -576,14 +589,24 @@ end;
 
 { sbMove(source, destination, copy): a rename, or a file's copy }
 function SB_Move(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Path, Dest: UnicodeString; Copy_: Boolean;
+var Path, Dest, Source: UnicodeString; Copy_: Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
   Path := StrArg(Args, Argc, 1);
   Dest := StrArg(Args, Argc, 2);
   Copy_ := BoolArg(Args, Argc, 3);
   try
-    if Copy_ then Box.Fs.CopyPath(AtCwd(Path), AtCwd(Dest), False) else Box.Fs.MovePath(AtCwd(Path), AtCwd(Dest));
+    Source := AtCwd(Path);
+    if Copy_ then
+    begin
+      { a missing source is refused before the destination is looked at }
+      Box.Fs.Stat(Source);
+      Box.Fs.CopyPath(Source, AtCwd(Dest, puWriteFile), False);
+    end
+    else if Box.Fs.IsFile(Source) then
+      Box.Fs.RenamePath(Source, AtCwd(Dest, puNameFile))
+    else
+      Box.Fs.RenamePath(Source, AtCwd(Dest, puMakeDirectory));
   except
     on E: ESandboxFsError do
       if Copy_ then Exit(ThrowFsError(E, 'copyFile', Path, Dest, True))

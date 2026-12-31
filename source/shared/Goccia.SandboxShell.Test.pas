@@ -352,6 +352,65 @@ begin
   Expect<Integer>(Res.ExitCode).ToBe(0);
   Expect<string>(Res.ErrorOutput).ToBe('');
 
+  { A path below a file is not a missing one, but -f passes over it too. }
+  Res := FShell.Exec('rm -f a.txt/below');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.ErrorOutput).ToBe('');
+  Res := FShell.Exec('rm a.txt/below');
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<string>(Res.ErrorOutput).ToBe(
+    'rm: /work/a.txt: not a directory'#10);
+  Res := FShell.Exec('cat a.txt/below');
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<string>(Res.ErrorOutput).ToBe(
+    'cat: /work/a.txt: not a directory'#10);
+  Res := FShell.Exec('cd a.txt/below');
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<string>(Res.ErrorOutput).ToBe(
+    'cd: /work/a.txt/below: not a directory'#10);
+  Res := FShell.Exec('cd a.txt; cd missing/below');
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<string>(Res.ErrorOutput).ToBe(
+    'cd: /work/a.txt: not a directory'#10 +
+    'cd: /work/missing/below: no such file or directory'#10);
+  Res := FShell.Exec('mkdir -p a.txt');
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<string>(Res.ErrorOutput).ToBe(
+    'mkdir: /work/a.txt: already exists'#10);
+
+  { Into a directory under the source's own name, and no deeper when that
+    name is taken: a second cp -r writes into the first copy. }
+  Res := FShell.Exec('mkdir -p from/deep into && echo 1 > from/x && ' +
+    'echo f > f && cp -r from into && echo 2 > from/x && ' +
+    'cp -r from into && cat into/from/x && find into');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('2'#10'into'#10'into/from'#10 +
+    'into/from/deep'#10'into/from/x'#10);
+  Res := FShell.Exec('mkdir into/f; cp f into; mv f into; mv from into; ' +
+    'cp from into; cp -r into into/from; find into from f');
+  Expect<string>(Res.ErrorOutput).ToBe(
+    'cp: /work/into/f: is a directory'#10 +
+    'mv: /work/into/f: is a directory'#10 +
+    'mv: /work/into/from: directory not empty'#10 +
+    'cp: /work/from: is a directory (use recursive copy)'#10 +
+    'cp: /work/into: cannot copy a directory into itself'#10);
+  Expect<string>(Res.Output).ToBe('into'#10'into/f'#10'into/from'#10 +
+    'into/from/deep'#10'into/from/x'#10'from'#10'from/deep'#10 +
+    'from/x'#10'f'#10);
+  Res := FShell.Exec('mv f into/from && mv into/f . && find into f');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('into'#10'into/from'#10 +
+    'into/from/deep'#10'into/from/f'#10'into/from/x'#10'f'#10);
+
+  { Only -r deletes a directory, an empty one included. }
+  Res := FShell.Exec('rm f; rm -f into');
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<string>(Res.ErrorOutput).ToBe('rm: /work/f: is a directory'#10 +
+    'rm: /work/into: is a directory'#10);
+  Res := FShell.Exec('rm -r f into from && ls');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('a.txt'#10'sub/'#10);
+
   Res := FShell.Exec('cd sub && cd - && pwd');
   Expect<Integer>(Res.ExitCode).ToBe(0);
   Expect<string>(Res.Output).ToBe('/work'#10'/work'#10);

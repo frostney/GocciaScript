@@ -17961,6 +17961,30 @@ await section("Runner sandbox mode: fs errors are Node-shaped...", async () => {
           'catch (error) { printError("promise", error); }',
           'try { fs.renameSync("/missing.txt", "/destination.txt"); }',
           'catch (error) { printError("rename", error); }',
+          // Every call that takes a path, in all three forms: a path below a file is ENOTDIR, as in Node on
+          // Linux and macOS, and one below nothing ENOENT.
+          'fs.writeFileSync("/file.txt", "kept");',
+          'const calls = { readFile: [], readdir: [], stat: [], rm: [], mkdir: [], writeFile: ["text"], appendFile: ["text"], rename: ["/new.txt"], copyFile: ["/new.txt"] };',
+          'const run = (form, name, args) => form === "sync" ? fs[name + "Sync"](...args)',
+          '  : form === "promise" ? fs.promises[name](...args)',
+          '  : new Promise((resolve, reject) => fs[name](...args, (error) => error ? reject(error) : resolve()));',
+          'const codeOf = async (form, name, args) => {',
+          '  try { await run(form, name, args); return "ok"; } catch (error) { return `${error.code}${error.path === args[0] ? "" : " " + error.path}`; }',
+          '};',
+          'for (const path of ["/file.txt/below", "/file.txt/deep/below", "/missing/below"]) {',
+          '  const codes = new Set();',
+          '  for (const form of ["sync", "promise", "callback"])',
+          '    for (const name of Object.keys(calls)) codes.add(await codeOf(form, name, [path, ...calls[name]]));',
+          '  console.log(path + "|" + [...codes].join(",") + "|" + fs.existsSync(path));',
+          '}',
+          'const more = [];',
+          'for (const form of ["sync", "promise", "callback"])',
+          '  for (const [name, ...args] of [["rename", "/file.txt", "/file.txt/below"], ["copyFile", "/file.txt", "/file.txt/below"],',
+          '    ["mkdir", "/file.txt/below", { recursive: true }], ["rm", "/file.txt/below", { recursive: true }], ["mkdir", "/file.txt", { recursive: true }]])',
+          '    more.push(await codeOf(form, name, args));',
+          'console.log(more.join(",") + "|" + fs.readFileSync("/file.txt", "utf8") + "|" + fs.existsSync("/new.txt"));',
+          'try { fs.readFileSync("/file.txt/below"); }',
+          'catch (error) { printError("below a file", error); }',
         ].join("\n"),
       },
     ]);
@@ -17969,6 +17993,11 @@ await section("Runner sandbox mode: fs errors are Node-shaped...", async () => {
       "sync|true|true|Error|ENOENT|true|readFile|/missing.txt|undefined|ENOENT: no such file or directory, readFile '/missing.txt'",
       "promise|true|true|Error|ENOENT|true|readFile|/missing.txt|undefined|ENOENT: no such file or directory, readFile '/missing.txt'",
       "rename|true|true|Error|ENOENT|true|rename|/missing.txt|string|ENOENT: no such file or directory, rename '/missing.txt' -> '/destination.txt'",
+      "/file.txt/below|ENOTDIR|false",
+      "/file.txt/deep/below|ENOTDIR|false",
+      "/missing/below|ENOENT|false",
+      `${Array(3).fill("ENOTDIR,ENOTDIR,ENOTDIR,ENOTDIR,EEXIST").join(",")}|kept|false`,
+      "below a file|true|true|Error|ENOTDIR|true|readFile|/file.txt/below|undefined|ENOTDIR: not a directory, readFile '/file.txt/below'",
     ];
     const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
@@ -17980,6 +18009,84 @@ await section("Runner sandbox mode: fs errors are Node-shaped...", async () => {
     const actual = stdout.split("\n");
     if (JSON.stringify(actual) !== JSON.stringify(expected))
       throw new Error(`Sandbox mode fs errors should be Node-shaped, got: ${stdout}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner sandbox mode: fs resolves, renames and deletes as Node on Linux, and $ as a shell...", async () => {
+  // Each row was read off Node 26 on Linux: the call, what comes of it, and the files after it when they changed. Every
+  // row runs in the sync, promise and callback form. Left out is where Node and the sandbox differ on purpose (ADR 0443).
+  const before = "a.txt=a dir{in.txt=in} e1{} e2{} f.txt=f";
+  const rows: [string, unknown[], string, string?][] = [
+    ["readFile", ["f.txt/"], "ENOTDIR"], ["readFile", ["f.txt/../a.txt"], "ENOTDIR"], ["readFile", ["no/../a.txt"], "ENOENT"],
+    ["readFile", [""], "ENOENT"], ["readdir", ["f.txt/.."], "ENOTDIR"], ["readdir", [""], "ENOENT"],
+    ["stat", ["f.txt/."], "ENOTDIR"], ["stat", ["dir/../a.txt"], "ok"], ["exists", ["f.txt/../a.txt"], "false"],
+    ["exists", [""], "false"], ["exists", ["dir/"], "true"],
+    ["writeFile", ["f.txt/", "x"], "EISDIR"], ["writeFile", ["no/", "x"], "EISDIR"], ["writeFile", ["f.txt/../a.txt", "x"], "ENOTDIR"],
+    ["appendFile", ["no/../a.txt", "x"], "ENOENT"], ["appendFile", ["dir/../a.txt", "x"], "ok", "a.txt=ax dir{in.txt=in} e1{} e2{} f.txt=f"],
+    ["mkdir", ["f.txt/../new"], "ENOTDIR"], ["mkdir", ["no/../new"], "ENOENT"], ["mkdir", [""], "ENOENT"],
+    ["mkdir", ["new/"], "ok", "a.txt=a dir{in.txt=in} e1{} e2{} f.txt=f new{}"],
+    ["mkdir", ["f.txt/../new", { recursive: true }], "ENOTDIR"], ["mkdir", ["f.txt", { recursive: true }], "EEXIST"],
+    ["mkdir", ["", { recursive: true }], "ENOENT"], ["mkdir", ["dir", { recursive: true }], "ok"],
+    ["mkdir", ["e1/x/y", { recursive: true }], "made e1/x", "a.txt=a dir{in.txt=in} e1{x{y{}}} e2{} f.txt=f"],
+    ["rm", ["e1"], "ERR_FS_EISDIR"], ["rm", ["dir"], "ERR_FS_EISDIR"], ["rm", ["f.txt/"], "ENOTDIR"], ["rm", [""], "ENOENT"],
+    ["rm", ["f.txt/..", { recursive: true }], "ENOTDIR"], ["rm", ["", { recursive: true }], "ENOENT"],
+    ["rm", ["dir/", { recursive: true }], "ok", "a.txt=a e1{} e2{} f.txt=f"], ["rm", ["f.txt"], "ok", "a.txt=a dir{in.txt=in} e1{} e2{}"],
+    ["rename", ["f.txt", "dir"], "EISDIR"], ["rename", ["f.txt", "e1"], "EISDIR"], ["rename", ["f.txt", "new/"], "ENOTDIR"],
+    ["rename", ["dir", "f.txt"], "ENOTDIR"], ["rename", ["e1", "dir"], "ENOTEMPTY"], ["rename", ["dir", "dir"], "ok"],
+    ["rename", ["dir", "dir/new"], "EINVAL"], ["rename", ["no", "f.txt/new"], "ENOTDIR"], ["rename", ["no", "dir"], "ENOENT"],
+    ["rename", ["dir", "e1"], "ok", "a.txt=a e1{in.txt=in} e2{} f.txt=f"], ["rename", ["f.txt", "a.txt"], "ok", "a.txt=f dir{in.txt=in} e1{} e2{}"],
+    ["copyFile", ["f.txt", "dir"], "EISDIR"], ["copyFile", ["f.txt", "new/"], "EISDIR"], ["copyFile", ["no", "dir"], "ENOENT"],
+    ["copyFile", ["dir", "new/x"], "ENOENT"], ["copyFile", ["f.txt", "a.txt"], "ok", "a.txt=f dir{in.txt=in} e1{} e2{} f.txt=f"],
+  ];
+  const script = `
+import fs from "fs";
+import { $ } from "goccia";
+const rows = ${JSON.stringify(rows)};
+const tree = (path) => fs.readdirSync(path).map((name) => fs.statSync(path + "/" + name).isDirectory()
+  ? name + "{" + tree(path + "/" + name) + "}" : name + "=" + fs.readFileSync(path + "/" + name, "utf8")).join(" ");
+const fresh = () => {
+  if (fs.existsSync("/t")) fs.rmSync("/t", { recursive: true });
+  for (const name of ["dir", "e1", "e2"]) fs.mkdirSync("/t/" + name, { recursive: true });
+  for (const [name, text] of [["a.txt", "a"], ["f.txt", "f"], ["dir/in.txt", "in"]]) fs.writeFileSync("/t/" + name, text);
+};
+const forms = {
+  sync: (name, args) => fs[name + "Sync"](...args),
+  promise: (name, args) => fs.promises[name](...args),
+  callback: (name, args) => new Promise((resolve, reject) => name === "exists" ? fs.exists(...args, resolve)
+    : fs[name](...args, (error, value) => error ? reject(error) : resolve(value))),
+};
+for (const [name, args, result, after] of rows)
+  for (const form of name === "exists" ? ["sync", "callback"] : Object.keys(forms)) {
+    fresh();
+    const paths = args.map((arg, index) => typeof arg === "string" && arg !== "" && (index === 0 || name === "rename" || name === "copyFile") ? "/t/" + arg : arg);
+    let got;
+    try {
+      const value = await forms[form](name, paths);
+      got = name === "exists" ? String(value) : name === "mkdir" && value !== undefined ? "made " + value.slice(3) : "ok";
+    } catch (error) { got = error.code ?? String(error); }
+    const left = tree("/t");
+    if (got !== result || left !== (after ?? ${JSON.stringify(before)})) console.log("wrong: " + form + " " + name + " " + JSON.stringify(args) + ": " + got + " | " + left);
+  }
+fresh();
+try { fs.rmSync("/t/e1"); } catch (error) { console.log(error.message, error.errno < 0, error.syscall); }
+await $\`cd /t && mv f.txt dir && cp a.txt dir && mv e1 e2 && cp -r e2 dir && cp -r e2 dir\`;
+console.log(tree("/t"));
+console.log("done");
+`;
+  const tmp = makeNativeTmp();
+  try {
+    writeFileSync(join(tmp, "main.js"), script);
+    const proc = spawnSync([RUNNER, "--sandbox", join(tmp, "main.js")], { stdout: "pipe", stderr: "pipe" });
+    const actual = normalizeLineEndings(proc.stdout.toString()).split("\n").filter((line) => !/^Running script|^  Lex: /.test(line)).join("\n").trim();
+    const expected = [
+      "ERR_FS_EISDIR: path is a directory, rm '/t/e1' true rm",
+      "a.txt=a dir{a.txt=a e2{e1{}} f.txt=f in.txt=in} e2{e1{}}",
+      "done",
+    ].join("\n");
+    if (proc.exitCode !== 0 || actual !== expected)
+      throw new Error(`fs against Node's results: exit ${proc.exitCode}, ${actual}\n${proc.stderr.toString()}`);
   } finally {
     clean(tmp);
   }

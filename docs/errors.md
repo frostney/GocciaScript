@@ -254,8 +254,9 @@ than claiming that the sandbox performed an operating-system call.
 | New name or path over its [longest length](built-ins.md#sandbox-modules) | `ENAMETOOLONG` | `name too long` |
 | Path not found | `ENOENT` | `no such file or directory` |
 | Path already exists | `EEXIST` | `file already exists` |
-| Path component is not a directory | `ENOTDIR` | `not a directory` |
-| File operation targets a directory | `EISDIR` | `illegal operation on a directory` |
+| Path goes through a file, as `/file.txt/child` does, or a directory operation targets a file | `ENOTDIR` | `not a directory` |
+| File operation targets a directory, `rename` of a file and `copyFile` onto one included | `EISDIR` | `illegal operation on a directory` |
+| `rm` of a directory without `recursive` | `ERR_FS_EISDIR` | `path is a directory` |
 | Directory is not empty | `ENOTEMPTY` | `directory not empty` |
 | File or directory is busy | `EBUSY` | `resource busy or locked` |
 | Sandbox quota of bytes, or of files and directories, exceeded. The write changes nothing, but a redirection of the shell's (`>`, `>>`) has opened its file before | `ENOSPC` | `no space left on device` |
