@@ -21,6 +21,7 @@ type
     procedure TestRequiredValueOptionAcceptsDashPrefixedValues;
     procedure TestConfigAppliedOptionNotFromCommandLine;
     procedure TestFlagRejectsValue;
+    procedure TestSeedFlag;
     procedure TestShortOptionTakesNextArgument;
     procedure TestShortOptionTakesAttachedValue;
     procedure TestShortOptionWithoutValueMatchesLongForm;
@@ -43,6 +44,7 @@ begin
   Test('Required value option accepts dash-prefixed values', TestRequiredValueOptionAcceptsDashPrefixedValues);
   Test('Config-applied option has Present but not FromCommandLine', TestConfigAppliedOptionNotFromCommandLine);
   Test('A flag given a value is a usage error', TestFlagRejectsValue);
+  Test('A seed flag takes its seed after = only', TestSeedFlag);
   Test('A valued short option takes the next argument',
     TestShortOptionTakesNextArgument);
   Test('A valued short option takes an attached value',
@@ -99,6 +101,67 @@ begin
       AIsUsageError := E is TCLIUsageError;
     end;
   end;
+end;
+
+procedure TGocciaArgumentsTests.TestSeedFlag;
+
+  procedure ExpectSeed(const AArgument: string; const ASeed: Int64;
+    const AError: string = '');
+  var
+    Flag: TGocciaSeedFlagOption;
+    Options: TOptionArray;
+    Positionals: TStringList;
+    Message: string;
+    FromBytes: Boolean;
+  begin
+    for FromBytes := False to True do
+    begin
+      Flag := TGocciaSeedFlagOption.Create('deterministic', 'Seeded');
+      try
+        Flag.Maximum := 99;
+        SetLength(Options, 1);
+        Options[0] := Flag;
+        Message := '';
+        Positionals := nil;
+        try
+          if FromBytes then
+            Positionals := ParseArgumentBytes([ArgumentBytes(AArgument, []),
+              ArgumentBytes('7', [])], Options, True)
+          else
+            Positionals := ParseArguments([AArgument, '7'], Options);
+        except
+          on E: TParseError do
+            Message := E.Message;
+        end;
+        try
+          Expect<string>(Message).ToBe(AError);
+          if AError = '' then
+          begin
+            Expect<Int64>(Flag.Value).ToBe(ASeed);
+            Expect<Boolean>(Flag.Present).ToBe(True);
+            Expect<string>(Positionals.CommaText).ToBe('7');
+          end;
+        finally
+          Positionals.Free;
+        end;
+        Expect<string>(Flag.FormatForHelp).ToBe('--deterministic[=<seed>]');
+      finally
+        Flag.Free;
+      end;
+    end;
+  end;
+
+const
+  INVALID = 'Invalid value for --deterministic: ';
+  NO_COUNT = ' (use a non-negative whole number)';
+begin
+  ExpectSeed('--deterministic', 0);
+  ExpectSeed('--deterministic=0', 0);
+  ExpectSeed('--deterministic=99', 99);
+  ExpectSeed('--deterministic=', 0, INVALID + NO_COUNT);
+  ExpectSeed('--deterministic=true', 0, INVALID + 'true' + NO_COUNT);
+  ExpectSeed('--deterministic=-1', 0, INVALID + '-1' + NO_COUNT);
+  ExpectSeed('--deterministic=100', 0, INVALID + '100 (value is too large)');
 end;
 
 procedure TGocciaArgumentsTests.TestShortOptionTakesNextArgument;

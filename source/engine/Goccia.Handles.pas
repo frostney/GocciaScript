@@ -207,7 +207,7 @@ type
     function Call(const AFunction, AThis: TGocciaHandle; const AArgs: array of TGocciaHandle): TGocciaHandle;
     { new AConstructor(...AArgs) }
     function Construct(const AConstructor: TGocciaHandle; const AArgs: array of TGocciaHandle): TGocciaHandle;
-    { throws from a host's function: raises gvsThrown with AValue, or with a new error (NewError) }
+    { throws from a host's function or OnConsole: raises gvsThrown with AValue, or with a new error (NewError) }
     procedure Throw(const AValue: TGocciaHandle);
     procedure ThrowError(const AName, AMessage: UnicodeString);
     { ---- promises ---- }
@@ -361,7 +361,6 @@ type
     function PushKey(const AName: UnicodeString): Boolean;
     procedure NeedRoom(var AUse: TValuesUse; const AText: UnicodeString; ACopies: Integer);
     procedure RunHostFunction(ARow: Integer; AArgs: PValue; AArgc: Integer; var ARes: TValue);
-    function ThrowCaught(AError: EGocciaValueError): Boolean;
     procedure PushArgs(const AArgs: array of TGocciaHandle);
     function GetKeyed(const AObject: TGocciaHandle; AByName: Boolean; const AName: UnicodeString;
       const AKey: TGocciaHandle): TGocciaHandle;
@@ -416,6 +415,10 @@ type
     function TakeUnscoped(AValue: TValue): TGocciaHandle;
     { the exception for Pending, which it takes: what a script threw, or the limit that ended it }
     function ScriptError: EGocciaValueError;
+    { TGocciaEngine.ChargeHostMemory for the shared library: past the limit it raises the RangeError that a script gets.
+      The script need not get it, so the refusal does not count toward the run's end yet (ADR 0210): ARefusal is for
+      Goccia.VM's CountHostRefusal when it does }
+    procedure ChargeHostMemory(ABytes: Int64; out ARefusal: THeapRefusal);
 
     procedure Retain(const AHandle: TGocciaHandle);
     procedure Release(const AHandle: TGocciaHandle);
@@ -482,6 +485,8 @@ type
 function ValueError(AStatus: TGocciaValueStatus; const AMessage: UnicodeString): EGocciaValueError;
 { the one for a spent limit or a stop request, with its error's name and text }
 function LimitError(AStatus: TGocciaValueStatus; const AName, AText: UnicodeString; ASandboxLimit: Boolean): EGocciaValueError;
+{ what a use of a handle raised and the host's code let out, to the script of this thread's engine. False }
+function ThrowValueError(AError: EGocciaValueError): Boolean;
 { TGocciaValues.PromisesOpen of this thread's engine, False when it has no handles }
 function HostPromisesOpen: Boolean;
 
@@ -1133,6 +1138,23 @@ function TGocciaValues.NewNumber(const AValue: Double): TGocciaHandle;
 begin
   CheckUsable;
   Result := Take(MkNumber(AValue));
+end;
+
+procedure TGocciaValues.ChargeHostMemory(ABytes: Int64; out ARefusal: THeapRefusal);
+var U: TValuesUse;
+begin
+  ARefusal := Default(THeapRefusal);
+  if ABytes <= 0 then Exit;
+  BeginUse(U, False);
+  try
+    if not HeapKeepForHost(ABytes) then
+    begin
+      ARefusal := HeapTakeRefusal;
+      Need(U, ThrowMemoryLimit);
+    end;
+  finally
+    EndUse(U);
+  end;
 end;
 
 function TGocciaValues.NewString(const AText: UnicodeString): TGocciaHandle;
@@ -1840,11 +1862,13 @@ begin
   if Res.IsSet then ARes := ValueOf(Res) else ARes := VUndefined;
 end;
 
-{ what a use of a handle raised and the host's function let out, to the script. False }
-function TGocciaValues.ThrowCaught(AError: EGocciaValueError): Boolean;
+function ThrowValueError(AError: EGocciaValueError): Boolean;
+var Own: TGocciaValues;
 begin
   Result := False;
-  if (AError.Status = gvsThrown) and (AError.Thrown.FEngine = FNumber) then Pending := ValueOf(AError.Thrown)
+  Own := ValuesNow;
+  if (Own <> nil) and (AError.Status = gvsThrown) and (AError.Thrown.FEngine = Own.FNumber) then
+    Pending := Own.ValueOf(AError.Thrown)
   { one that was kept from an earlier entry, or comes from another engine, is an error like others }
   else if AbortKind = 0 then Goccia.VM.ThrowError('Error', UnicodeString(AError.Message))
   else AbortInterrupted;
@@ -1869,7 +1893,7 @@ begin
       except
         on E: EGocciaValueError do
           { a mistake with a handle is the host's own }
-          if E.Status < gvsThrown then raise else Result := ThrowCaught(E);
+          if E.Status < gvsThrown then raise else Result := ThrowValueError(E);
         on E: EHeapExternalMemoryLimit do Result := ThrowHostRefusal(E);
       end;
     except

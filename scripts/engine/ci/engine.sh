@@ -364,6 +364,17 @@ timeout 120 build/jit-thread-test
 GOCCIA_JIT_HOT=1 timeout 120 build/jit-thread-test
 STEP
 
+# A process makes its first ShadowRealm once, so that part runs in a process of its own each time: without the fix
+# about one run in four gave a wrong answer (#4001).
+step "A compiled call runs once, near the end of the native stack and while another thread makes its first ShadowRealm" <<'STEP'
+export GOCCIA_JIT=1
+scripts/engine/unit-fpc.sh engine \
+  -obuild/jit-shifted-call-test scripts/engine/jit-shifted-call-test.pas
+timeout 120 build/jit-shifted-call-test floor
+GOCCIA_JIT_HOT=1 timeout 120 build/jit-shifted-call-test floor
+for _ in $(seq 40); do timeout 60 build/jit-shifted-call-test realm > /dev/null; done
+STEP
+
 # the same program with heaptrc linked in (-gh). Its report must say 0 unfreed blocks: what the JIT allocates
 # goes with the engine, before the nightly whole-suite run under heaptrc (fuzz.yml) would name it. The log must
 # name an inlined call, whose guard's closure cell is one of those blocks (#3174)

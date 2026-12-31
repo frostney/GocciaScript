@@ -83,6 +83,17 @@ type
     property ConfigHint: string read GetConfigHint write SetConfigHint;
   end;
 
+  { A flag that can carry a seed: `--name`, the same as `--name=0`, or
+    `--name=<seed>`. It never takes the next argument. A config file gives it
+    true, false or the seed. }
+  TGocciaSeedFlagOption = class(TCountOption)
+  public
+    procedure ApplyExplicit(const AValue: string;
+      const AHasEquals: Boolean); override;
+    function ConsumesSeparateValue: Boolean; override;
+    function FormatForHelp: string; override;
+  end;
+
   { A removed option that a config file may still name. AConfigName is its
     config key; each replacement is the advice for its own spelling. }
   TGocciaRemovedOption = class(TRemovedOption)
@@ -99,6 +110,9 @@ implementation
 
 uses
   SysUtils;
+
+const
+  SEED_OF_A_BARE_FLAG = '0';
 
 { TGocciaOptionTraitsHelper }
 
@@ -148,6 +162,27 @@ begin
   if not Assigned(Extension) then
     Extension := TGocciaOptionExtension.Create;
   GocciaExtension.ConfigHint := AValue;
+end;
+
+{ TGocciaSeedFlagOption }
+
+procedure TGocciaSeedFlagOption.ApplyExplicit(const AValue: string;
+  const AHasEquals: Boolean);
+begin
+  if AHasEquals or (AValue <> '') then
+    Apply(AValue)
+  else
+    Apply(SEED_OF_A_BARE_FLAG);
+end;
+
+function TGocciaSeedFlagOption.ConsumesSeparateValue: Boolean;
+begin
+  Result := False;
+end;
+
+function TGocciaSeedFlagOption.FormatForHelp: string;
+begin
+  Result := '--' + LongName + '[=<seed>]';
 end;
 
 { TGocciaRemovedOption }

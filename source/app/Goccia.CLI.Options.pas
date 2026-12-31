@@ -86,7 +86,7 @@ type
     FMaxFetchBytes: TByteSizeOption;
     FUnsafeFunctionConstructor: TFlagOption;
     FUnsafeShadowRealm: TFlagOption;
-    FDeterministic: TFlagOption;
+    FDeterministic: TGocciaSeedFlagOption;
     FHidePaths: TFlagOption;
     FDiagnosticPathRoot: string;
     FWarningUnsupportedFeatures: TFlagOption;
@@ -119,7 +119,7 @@ type
     property MaxFetchBytes: TByteSizeOption read FMaxFetchBytes;
     property UnsafeFunctionConstructor: TFlagOption read FUnsafeFunctionConstructor;
     property UnsafeShadowRealm: TFlagOption read FUnsafeShadowRealm;
-    property Deterministic: TFlagOption read FDeterministic;
+    property Deterministic: TGocciaSeedFlagOption read FDeterministic;
     property HidePaths: TFlagOption read FHidePaths;
     { the directory files are shown relative to when --hide-paths is on: the
       root config's, or the working directory without one. A nested config
@@ -260,6 +260,13 @@ function ResolveCapabilities(const AOptions: TGocciaCapabilityOptions;
 function TryHandleCapabilityArgument(const AArgument, AProgramName: string;
   const AHonored: TGocciaHonoredCapabilities): Boolean;
 
+{ For binaries with their own argument parser: True when AArgument is
+  --deterministic or --deterministic=<seed>, and then ASeed is its seed, 0
+  without one; any other argument leaves ASeed as it is. A value that is no
+  seed raises the shared parser's TParseError. }
+function TryHandleDeterministicArgument(const AArgument: string;
+  var ASeed: Int64): Boolean;
+
 { For binaries with their own argument parser: raises TCLIUsageError when
   AArgument is a limit (--timeout, --max-*) outside AHonored, with the same
   message the shared application gives. }
@@ -285,7 +292,8 @@ uses
   SysUtils,
 
   Goccia.DiagnosticPaths,
-  Goccia.FileUtils;
+  Goccia.FileUtils,
+  Goccia.HostEnvironment;
 
 const
   ENGINE_FIXED_OPTION_COUNT = 19;
@@ -754,6 +762,33 @@ begin
   Result := False;
 end;
 
+function CreateDeterministicOption: TGocciaSeedFlagOption;
+begin
+  Result := TGocciaSeedFlagOption.Create('deterministic',
+    'Use fixed script-visible time, UTC, the en-US locale and seeded randomness: ' +
+    'the same <seed> (default: 0) gives the same run', 'Engine');
+  Result.Maximum := TGocciaHostEnvironment.MaximumDeterministicSeed;
+end;
+
+function TryHandleDeterministicArgument(const AArgument: string;
+  var ASeed: Int64): Boolean;
+const
+  DETERMINISTIC_FLAG = '--deterministic';
+var
+  Option: TGocciaSeedFlagOption;
+begin
+  Result := (AArgument = DETERMINISTIC_FLAG) or
+    (Pos(DETERMINISTIC_FLAG + '=', AArgument) = 1);
+  if not Result then
+    Exit;
+  Option := CreateDeterministicOption;
+  try
+    ParseArguments([AArgument], [Option]).Free;
+    ASeed := Option.Value;
+  finally
+    Option.Free;
+  end;
+end;
 
 { TGocciaEngineOptions }
 
@@ -836,8 +871,7 @@ begin
     root config to the options (ADR 0122). }
   FUnsafeFunctionConstructor.RequiresTrust := True;
   FUnsafeShadowRealm.RequiresTrust := True;
-  FDeterministic := TFlagOption.Create('deterministic',
-    'Use fixed script-visible time, UTC, the en-US locale and seeded randomness', 'Engine');
+  FDeterministic := CreateDeterministicOption;
   FHidePaths := TFlagOption.Create('hide-paths',
     'Show host files in stack traces, error messages and progress lines ' +
     'relative to the root config''s directory (or the working directory), ' +

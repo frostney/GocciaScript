@@ -184,11 +184,14 @@ workflows:
         - website/source.config.ts
         - website/scripts/ensure-generated-manifest.ts
         - website/scripts/build-examples.ts
+        - website/scripts/lib/page-files.ts
         - website/src/lib/**
         - website/src/workers/**
         - website/src/__tests__/wasm-*.ts
         - website/src/__tests__/examples.test.ts
         - website/src/__tests__/sandbox-samples.test.ts
+        - website/src/__tests__/example-run.test.ts
+        - examples/**
         - website/src/__tests__/fetch-device-xhr.ts
         - packages/gocciascript/src/**
         - packages/gocciascript/tsconfig.json

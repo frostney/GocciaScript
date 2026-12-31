@@ -10,6 +10,7 @@
     "drafts/3.js",
     "drafts/4.js"
   ],
+  "page": { "from": "0.24.0" },
   "runs": [
     {
       "command": "GocciaRunner sentinel.ts --copy .=/ --timeout=2s --compat-function",
