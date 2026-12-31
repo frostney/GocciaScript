@@ -33,7 +33,7 @@ uses
   SysUtils, Classes, Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.Bytecode.Profile;
 
 const
-  GOCCIA_GBC_VERSION = 212;
+  GOCCIA_GBC_VERSION = 213;
   GOCCIA_GBC_RUNTIME_TAG = 'goccia-engine';
   { the bounds every reader applies; SaveArtifact keeps a file to the first, so that it writes none a reader refuses }
   GOCCIA_GBC_MAX_FILE_BYTES = 64 * 1024 * 1024;

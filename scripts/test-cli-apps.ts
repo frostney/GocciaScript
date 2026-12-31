@@ -28888,10 +28888,10 @@ await section("Runner and Test262 Runner: a jump over 8,388,608 instructions or 
 // #3000: opRegExp carried the pattern's constant index in 16-bit B without a range check, so a regular expression
 // literal after 65,536 constants wrapped modulo 65,536 and built from an earlier constant. It now carries the
 // canonical flags bitmask in B and the pattern's 24-bit constant index in C. The same audit found two other
-// unchecked B-operand wraps: opGetUpv/opSetUpv (16-bit upvalue index, now refused past 65,536) and
+// unchecked B-operand wraps: opGetUpv/opSetUpv (16-bit upvalue index, wider since #3120) and
 // opDefGetter/opDefSetter/opDefGetterC/opDefSetterC/opAddPriv (bit 15 flag colliding with registers >= 32,768,
 // now moved to C).
-await section("Runner and Bundler: RegExp literals past 65,536 constants, high-register accessors and upvalue limits (#3000)...", async () => {
+await section("Runner and Bundler: RegExp literals past 65,536 constants, high-register accessors and captures past 65,536 (#3000, #3120)...", async () => {
   const tmp = makeTmp();
   try {
     const runScript = async (
@@ -28992,33 +28992,88 @@ await section("Runner and Bundler: RegExp literals past 65,536 constants, high-r
       }
     }
 
-    // 3. Upvalue boundary: 65,536 upvalues runs in the interpreter and, on Linux x86-64, with the JIT on (a
-    // function this long may stay interpreted past the JIT's code size cap, so no compile is asserted);
-    // 65,537 is refused with the limit
+    // 3. #3120: captures past 65,536. The script's hot captures exactly `total` bindings: those keep reads, then its
+    // own six, which so have the last indices (GOCCIA_DUMP shows them). Interpreted, compiled by the baseline JIT and by the optimizing tier
+    // (both only on Linux x86-64; GOCCIA_JITMAP shows the compiles), from source and from a .gbc file. The module's hot
+    // captures its imports' caches as well; from a file its import reads are checked at run time, which keeps the
+    // optimizing tier out
     {
-      const makeUpvalSrc = (total: number) => {
-        const n1 = 33000;
-        const n2 = total - n1;
-        const outerDecls = Array.from({ length: n1 }, (_, i) => `const a${i} = ${i};`).join("\n");
-        const midDecls = Array.from({ length: n2 }, (_, i) => `const b${i} = ${100000 + i};`).join("\n");
-        const innerRefs = Array.from({ length: n1 }, (_, i) => `a${i}`)
-          .concat(Array.from({ length: n2 }, (_, i) => `b${i}`))
-          .join(";\n");
-        return `const outer = () => {\n${outerDecls}\nconst mid = () => {\n${midDecls}\nconst inner = () => {\n${innerRefs};\nreturn b${n2 - 1};\n};\nreturn inner();\n};\nreturn mid();\n};\nconsole.log(outer());\n`;
+      const n1 = 33000;
+      const makeCaptureSrc = (kept: number, isModule: boolean) => {
+        const declare = (name: string, count: number, from: number) =>
+          Array.from({ length: count }, (_, i) => `const ${name}${i} = ${from + i};`).join("\n");
+        const names = Array.from({ length: kept }, (_, i) => (i < n1 ? `a${i}` : `b${i - n1}`)).join(",");
+        return [
+          isModule ? 'import { step, seen, note } from "./captures-lib.mjs";' : "const step = 1; const note = () => {}; const seen = 0;",
+          "const outer = () => {",
+          "let sum = 0; let high = 7; let text = \"s\"; const add = (x) => x + high;",
+          declare("a", n1, 0),
+          "const mid = () => {",
+          declare("b", kept - n1, n1),
+          "const hot = (n) => {",
+          `  const keep = () => [${names}];`,
+          "  if (n < 0) { return keep(); }",
+          "  let i = 0;",
+          "  while (i < n) { high = high + step; sum = sum + (high & 3) + add(i) % 5; i++; }",
+          '  text = text.length > 5 ? "t" : text + "u";',
+          "  note();",
+          "  return high;",
+          "};",
+          "let last = 0; let k = 0;",
+          "while (k < 40) { last = hot(5000); k++; }",
+          "const all = hot(-1);",
+          "return [last, sum, high, text, seen, all.length, all.reduce((x, y) => x + y, 0)].join();",
+          "};",
+          "return mid();",
+          "};",
+          "console.log(outer());",
+          "",
+        ].join("\n");
       };
-      const passSrc = makeUpvalSrc(65536);
-      const upvalTiers = [["interpreter", { GOCCIA_JIT: "0" }]] as [string, Record<string, string>][];
-      if (jitHere) upvalTiers.push(["jit", { GOCCIA_JIT: "1", GOCCIA_JIT_HOT: "1" }]);
-      for (const [label, env] of upvalTiers) {
-        const res = await runScript(`upval-65536-${label}.js`, passSrc, env);
-        if (res.exitCode !== 0 || res.output !== "132535") {
-          throw new Error(`upval-65536-${label}: expected 132535, got exit ${res.exitCode}: ${res.output}\n${res.stderr}`);
-        }
+      writeFileSync(join(tmp, "captures-lib.mjs"),
+        "export const step = 1;\nexport let seen = 0;\nexport const note = () => { seen = seen + 1; };\n");
+      const flags = ["--compat-while-loops"];
+      const tiers = [["interpreter", { GOCCIA_JIT: "0", GOCCIA_DUMP: "hot" }]] as [string, Record<string, string>][];
+      if (jitHere) {
+        tiers.push(["base", { GOCCIA_JIT: "1", GOCCIA_JIT_HOT: "1", GOCCIA_OPT: "0", GOCCIA_JITMAP: "1" }]);
+        tiers.push(["opt", { GOCCIA_JIT: "1", GOCCIA_JITMAP: "1" }]);
       }
-      const refuseRes = await runScript("upval-65537.js", makeUpvalSrc(65537));
-      const combined = `${refuseRes.output}\n${refuseRes.stderr}`;
-      if (refuseRes.exitCode === 0 || !combined.includes("Too many upvalues in one function: more than 65536")) {
-        throw new Error(`upval-65537.js: expected refusal naming 65536 upvalues, got exit ${refuseRes.exitCode}: ${combined}`);
+      for (const total of [65536, 65537, 66000]) {
+        const kept = total - 6;
+        for (const isModule of [false, true]) {
+          const name = `captures-${total}.${isModule ? "mjs" : "js"}`;
+          const src = makeCaptureSrc(kept, isModule);
+          const want = `200007,700000,200007,tuuuu,${isModule ? 40 : 0},${kept},${(kept * (kept - 1)) / 2}`;
+          const compiled = (label: string, stderr: string) => new RegExp(`^jitmap \\S+ \\d+ ${label} hot len `, "m").test(stderr);
+          const results = await Promise.all(tiers.map(async ([label, env]) =>
+            [label, await runScript(`${label}-${name}`, src, env, flags)] as const));
+          for (const [label, res] of results) {
+            if (res.exitCode !== 0 || res.output !== want) {
+              throw new Error(`${name}, ${label}: expected ${want}, got exit ${res.exitCode}: ${res.output}\n${res.stderr.slice(0, 2000)}`);
+            }
+            if (label === "interpreter" && !isModule) {
+              const indices = [...res.stderr.matchAll(/ op[GS]etUpv +A=\d+ K=(\d+)$/gm)].map((m) => Number(m[1]));
+              if (Math.max(...indices) !== total - 1) throw new Error(`${name}: hot captures ${Math.max(...indices) + 1} bindings, expected ${total}`);
+            }
+            if (label !== "interpreter" && !compiled(label, res.stderr)) {
+              throw new Error(`${name}: no ${label} compile of hot\n${res.stderr.slice(0, 2000)}`);
+            }
+          }
+          const gbcPath = join(tmp, `${name}.gbc`);
+          const bundle = spawnSync([BUNDLER, ...flags, join(tmp, `interpreter-${name}`), `--output=${gbcPath}`], { stdout: "pipe", stderr: "pipe" });
+          if (bundle.exitCode !== 0) throw new Error(`GocciaBundler failed on ${name}: ${bundle.stderr.toString()}`);
+          for (const [label, env] of tiers) {
+            const run = spawnSync([RUNNER, ...flags, gbcPath], { stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } });
+            const lines = normalizeLineEndings(run.stdout.toString()).split("\n")
+              .filter((l) => !l.startsWith("Running script") && !l.trimStart().startsWith("Lex:") && l !== "");
+            if (run.exitCode !== 0 || lines.join("\n") !== want) {
+              throw new Error(`${name}.gbc, ${label}: expected ${want}, got exit ${run.exitCode}: ${lines.join("\n")}\n${run.stderr.toString().slice(0, 2000)}`);
+            }
+            if ((label === "base" || (label === "opt" && !isModule)) && !compiled(label, normalizeLineEndings(run.stderr.toString()))) {
+              throw new Error(`${name}.gbc: no ${label} compile of hot\n${run.stderr.toString().slice(0, 2000)}`);
+            }
+          }
+        }
       }
     }
 
@@ -30251,7 +30306,8 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
         !sandboxMemoryOut.includes(`  --> ${join(sandboxDir, "grow.js")}`) || sandboxMemoryOut.includes("ENTRY RAN"))
       throw new Error(`Runner --sandbox --max-memory=16777216 with a manifest that grows: expected the memory limit at grow.js, got exit ${sandboxMemory.exitCode}:\n${sandboxMemoryOut}`);
     // a manifest that takes 3 s by the clock: the root's own 4 s window has room for it, the 2 s or less its parent
-    // leaves the child not; each margin is a second, so a stall on a busy machine changes neither result
+    // leaves the child not. The parent keeps a quarter of a second of them to print its line (ADR 0400); a stall that
+    // takes it ends the parent instead (#4039), so the case has three attempts
     const until = (ms: number) => `const t0 = performance.now();\nfor (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: performance.now() - t0 > ${ms} }) }) }) {}\n`;
     writeFileSync(join(sandboxDir, "wait.js"), `${until(3000)}export default {};\n`);
     writeFileSync(join(sandboxDir, "parent.js"), [
@@ -30263,11 +30319,13 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
       "console.log(JSON.stringify({ kind: child.failureKind, error: child.error }));",
       "",
     ].join("\n"));
-    const nested = run([RUNNER, "--sandbox", "--timeout=4000", "--modules=wait.js", "parent.js"], sandboxDir);
-    const nestedLine = nested.stdout.split("\n").find(line => line.startsWith("{")) ?? "";
-    const nestedResult = nestedLine ? JSON.parse(nestedLine) : {};
-    if (nested.exitCode !== 0 || nestedResult.kind !== "timeout" || String(nestedResult.error).includes(sandboxDir))
-      throw new Error(`Runner --sandbox: a nested run whose set-up spends its parent's time should end as a timeout, got exit ${nested.exitCode}:\n${nested.stdout}${nested.stderr}`);
+    expectInOneOfThreeAttempts("Runner --sandbox: a nested run whose set-up spends its parent's time should end as a timeout", () => {
+      const nested = run([RUNNER, "--sandbox", "--timeout=4000", "--modules=wait.js", "parent.js"], sandboxDir);
+      const nestedLine = nested.stdout.split("\n").find(line => line.startsWith("{")) ?? "";
+      const nestedResult = nestedLine ? JSON.parse(nestedLine) : {};
+      return nested.exitCode === 0 && nestedResult.kind === "timeout" && !String(nestedResult.error).includes(sandboxDir)
+        ? undefined : `got exit ${nested.exitCode}:\n${nested.stdout}${nested.stderr}`;
+    });
 
     // --max-stack: a recursion in a globals module, a manifest or the host environment module is refused there
     const stackDir = join(tmp, "stack");
@@ -30443,6 +30501,127 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
       const reason = /Fatal error: \S.*/.exec(audit.stderr)?.[0] ?? "";
       if (audit.exitCode !== 1 || reason === "" || !audit.stdout.includes(`ERROR: ${reason}`))
         throw new Error(`BenchmarkRunner with an audit log it cannot write: expected its reason, got exit ${audit.exitCode}:\n${audit.stdout}${audit.stderr}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+// SIGPIPE is ignored, as GitHub's runners leave it to a command: the write to the closed pipe then fails instead of
+// ending the program (#4018). On Windows a write to a closed pipe always fails.
+await section("Runner, TestRunner, BenchmarkRunner, Bundler, Bare and REPL: a reader that has gone is no error, and a full disk is one...", async () => {
+  const tmp = makeTmp();
+  try {
+    // it is still running when its reader has gone, and prints more than a text file's 256-byte buffer holds
+    const wait = "const start = Date.now();\nwhile (Date.now() - start < 700) {}\n";
+    writeFileSync(join(tmp, "wait.js"), wait);
+    writeFileSync(join(tmp, "two.js"), 'import "./wait.js";\nconsole.log("one");\nconsole.log("two");\n"x".repeat(2000);\n');
+    writeFileSync(join(tmp, "short.js"), "1 + 1;\n");
+    // Bare has no console
+    writeFileSync(join(tmp, "value.js"), 'Array.from({ length: 300_000 }, (_, i) => i).length;\n"x".repeat(2000);\n');
+    writeFileSync(join(tmp, "throws.js"), 'import "./wait.js";\nthrow new Error("x".repeat(2000));\n');
+    writeFileSync(join(tmp, "pass.test.js"), 'import "./wait.js";\ntest("a", () => { expect(1).toBe(1); });\n');
+    writeFileSync(join(tmp, "fail.test.js"), 'import "./wait.js";\ntest("a", () => { expect("x".repeat(2000)).toBe("y"); });\n');
+    writeFileSync(join(tmp, "one.bench.js"), 'import "./wait.js";\nimport { bench, group } from "goccia:microbench";\ngroup("g", () => { bench("b", () => 1 + 1); });\n');
+    mkdirSync(join(tmp, "many"));
+    for (const name of ["a", "b", "c"]) writeFileSync(join(tmp, "many", `${name}.js`), `${wait}console.log("line");\n`);
+    const [runner, bare, testRunner, benchRunner, bundler, repl] = [RUNNER, BARE, TESTRUNNER, BENCHRUNNER, BUNDLER, REPL].map(path => resolve(path));
+    const bundled = `--output=${join(tmp, "two.gbc")}`;
+    const flags = ["--compat-while-loops"];
+    const cases: readonly (readonly [label: string, command: readonly string[], exitCode: number])[] = [
+      ["Runner", [runner, "two.js", "--print", ...flags], 0],
+      ["Runner, a script that throws", [runner, "throws.js", ...flags], 1],
+      ["Runner --output=json", [runner, "two.js", "--output=json", ...flags], 0],
+      ["Runner with two workers", [runner, "many", "--jobs=2", ...flags], 0],
+      ["Runner, an unknown option", [runner, "--no-such-option"], 1],
+      ["Runner, a usage error", [runner, "--print=false"], 2],
+      ["TestRunner", [testRunner, "pass.test.js", ...flags], 0],
+      ["TestRunner, a test that fails", [testRunner, "fail.test.js", ...flags], 1],
+      ["TestRunner --output=json", [testRunner, "pass.test.js", "--output=json", ...flags], 0],
+      ["BenchmarkRunner", [benchRunner, "one.bench.js", ...flags], 0],
+      ["Bundler", [bundler, "two.js", bundled, ...flags], 0],
+      ["Bare", [bare, "value.js", "--print"], 0],
+      ["Bare, a usage error", [bare, "--print=false"], 2],
+      ["REPL", [repl], 0],
+    ];
+    const env = { ...process.env, GOCCIA_BENCH_CALIBRATION_MS: "10", GOCCIA_BENCH_ROUNDS: "3" };
+    const crashed = /unhandled exception|EInOutError|Disk Full/i;
+    // a result longer than a text file's buffer, and one after it
+    const replInput = '"x".repeat(2000)\n1 + 1\n';
+
+    /** Runs `command` with the reader of `stream` gone and answers its exit code and what the other stream held, nothing for both. */
+    const withoutReader = async (command: readonly string[], stream: "stdout" | "stderr" | "both") => {
+      const other = join(tmp, "other");
+      writeFileSync(other, "");
+      if (process.platform === "win32") {
+        const child = Bun.spawn([...command], { cwd: tmp, env, stdin: new TextEncoder().encode(replInput), stdout: stream === "stderr" ? Bun.file(other) : "pipe", stderr: stream === "stdout" ? Bun.file(other) : "pipe" });
+        for (const output of [child.stdout, child.stderr])
+          if (output instanceof ReadableStream) await output.cancel();
+        await child.exited;
+        const text = readFileSync(other, "utf8");
+        recordSpawned([...command], child, stream === "stderr" ? text : "", stream === "stdout" ? text : "");
+        return { exitCode: child.exitCode, text };
+      }
+      const status = join(tmp, "status");
+      // the reader (`:`) reads nothing and ends at once; the program starts later
+      const redirect = { stdout: '2>"$OTHER"', stderr: '2>&1 >"$OTHER"', both: "2>&1" }[stream];
+      spawnSync(["sh", "-c", `trap '' PIPE; { sleep 0.1; "$@" ${redirect}; echo "$?" >"$STATUS"; } | :`, "sh", ...command],
+        { cwd: tmp, env: { ...env, OTHER: other, STATUS: status }, stdin: new TextEncoder().encode(replInput) });
+      return { exitCode: Number(readFileSync(status, "utf8")), text: readFileSync(other, "utf8") };
+    };
+
+    for (const [label, command, exitCode] of cases)
+      for (const stream of ["stdout", "stderr", "both"] as const) {
+        const gone = await withoutReader(command, stream);
+        if (gone.exitCode !== exitCode || crashed.test(gone.text) || gone.text.includes("cannot write to"))
+          throw new Error(`${label} with the reader of ${stream} gone: expected exit ${exitCode} and no word of it, got exit ${gone.exitCode}:\n${gone.text}`);
+      }
+
+    // SIGPIPE at its default still ends the program, as it ends others; a shell that got it ignored can't reset it
+    if (process.platform !== "win32") {
+      const status = join(tmp, "status");
+      const expected = spawnSync(["bash", "-c", "trap - PIPE; bash -c 'kill -PIPE $$'; echo $?"], { cwd: tmp, env }).stdout.toString().trim();
+      for (const [command, redirect] of [[[runner, "two.js", "--print", ...flags], ""], [[bare, "--print=false"], "2>&1"]] as const) {
+        spawnSync(["bash", "-c", `trap - PIPE; { sleep 0.1; exec "$@" ${redirect}; } | :; echo "\${PIPESTATUS[0]}" >"$STATUS"`, "bash", ...command],
+          { cwd: tmp, env: { ...env, STATUS: status } });
+        const code = readFileSync(status, "utf8").trim();
+        if (code !== (expected === "141" ? "141" : command[0] === bare ? "2" : "0"))
+          throw new Error(`${command.join(" ")} with SIGPIPE at its default and no reader: a program that raises it ends with ${expected}, this one with ${code}`);
+      }
+    }
+
+    // every write to /dev/full fails with ENOSPC; a few bytes, such as a version's, are written only as the program ends
+    if (process.platform === "linux") {
+      const runFull = (command: readonly string[], stream: "stdout" | "stderr" | "both") => {
+        const redirect = { stdout: ">/dev/full", stderr: "2>/dev/full", both: ">/dev/full 2>&1" }[stream];
+        const { exitCode, stdout, stderr } = spawnSync(["sh", "-c", `"$@" ${redirect}`, "sh", ...command], { cwd: tmp, env, stdin: new TextEncoder().encode(replInput) });
+        return { exitCode, text: stdout.toString() + stderr.toString() };
+      };
+      const message = "Error: cannot write to standard output: No space left on device";
+      const helps = ([["Runner", runner], ["Bare", bare], ["Test262Runner", resolve(TEST262RUNNER)]] as const).map(([label, program]) => [`${label} --help`, [program, "--help"]] as const);
+      const short = ["Bare, a short result", [bare, "short.js", "--print"]] as const;
+      const harness = ["FuzzHarness", [resolve(FUZZHARNESS), "--grammar", "--print-program", "-"]] as const;
+      for (const [label, command] of [...cases, ...helps, short, harness]) {
+        if (label.includes("usage error")) continue;
+        const full = runFull(command, "stdout");
+        if (full.exitCode !== 1 || !full.text.includes(message) || crashed.test(full.text))
+          throw new Error(`${label} with standard output on a full device: expected exit 1 and ${JSON.stringify(message)}, got exit ${full.exitCode}:\n${full.text}`);
+        const both = runFull(command, "both");
+        if (both.exitCode !== 1)
+          throw new Error(`${label} with both streams on a full device should exit 1, got exit ${both.exitCode}`);
+      }
+      // an error that standard output did not take is told on standard error
+      const thrown = runFull([runner, "no-such-file.js"], "stdout");
+      if (thrown.exitCode !== 1 || !thrown.text.includes("no-such-file.js"))
+        throw new Error(`Runner on a full device should still name the file it cannot find, got exit ${thrown.exitCode}:\n${thrown.text}`);
+      const verbose = runFull([resolve(FUZZHARNESS), "--verbose", "no-such-file.js"], "stderr");
+      if (verbose.exitCode !== 1)
+        throw new Error(`FuzzHarness whose report a full device refuses should exit 1, got exit ${verbose.exitCode}`);
+      for (const program of [runner, bare]) {
+        const usage = runFull([program, "--print=false"], "stderr");
+        if (usage.exitCode !== 2 || crashed.test(usage.text))
+          throw new Error(`${program} --print=false with standard error on a full device should exit 2, got exit ${usage.exitCode}:\n${usage.text}`);
+      }
     }
   } finally {
     clean(tmp);

@@ -21,6 +21,7 @@ uses
 
   CLI.Options,
   CLI.Units,
+  Goccia.ConsoleStreams,
   Goccia.FileUtils,
   Goccia.ProcessEncoding,
   Goccia.TextSemantics,
@@ -292,7 +293,7 @@ begin
     if Arg = '--help' then
     begin
       PrintUsage(Output);
-      Halt(0);
+      Halt(StandardStreamsExitCode(0));
     end
     else if Arg = '--compat-label' then
       AOptions.LabelStatementsEnabled := True
@@ -586,20 +587,18 @@ begin
       Options.FileNameExplicit and IsStdinPath(Options.FileName),
       IsInputTerminal) = sdShowUsage then
     begin
+      { first, so help that cannot be written changes nothing about it }
+      ExitCode := EXIT_CODE_USAGE;
       PrintUsage(ErrOutput);
       WriteLn(ErrOutput);
       Write(ErrOutput, NoInputAtTerminalMessage(BARE_PROGRAM_NAME,
         BARE_STDIN_USAGE));
-      ExitCode := EXIT_CODE_USAGE;
     end
     else
       ExitCode := RunBare(Options);
   except
     on E: TCLIUsageError do
-    begin
-      WriteLn(ErrOutput, 'Error: ', E.Message);
-      ExitCode := EXIT_CODE_USAGE;
-    end;
+      ExitCode := ReportEndingError(E, EXIT_CODE_USAGE);
     on E: Exception do
     begin
       { the bare loader runs its file on the main thread: a fault in it, or outside it, lands here (ADR 0201) }
@@ -608,8 +607,9 @@ begin
           AbortOnEngineFault(Options.FileName, E)
         else
           AbortOnEngineFault(BARE_PROGRAM_NAME, E);
-      WriteLn(ErrOutput, 'Error: ', E.Message);
-      ExitCode := 1;
+      ExitCode := ReportEndingError(E, 1);
     end;
   end;
+  { a standard stream that could not be written fails the run (Goccia.ConsoleStreams) }
+  ExitCode := StandardStreamsExitCode(ExitCode);
 end.

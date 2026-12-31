@@ -29,6 +29,12 @@ scripts/library/library-test.sh build/engine/goccia
 scripts/library/package-test.sh x86_64-linux
 STEP
 
+# with the package that the step above unpacked
+step "Use the shared library from Rust, Nim and C#" <<'STEP'
+scripts/library/install-nim.sh build/nim
+PATH=$PWD/build/nim/bin:$PATH scripts/library/languages-test.sh build/library/package-test/libgoccia-test-linux-x64
+STEP
+
 step "What a program that uses the shared library is told of an engine fault" <<'STEP'
 lwpt build --mode release goccia-fault-injection
 scripts/library/library-test.sh --faults
@@ -263,16 +269,23 @@ STEP
 # Optimized code keeps a loop's locals in registers, and gives the frame the value each has where it leaves: at a
 # throw, for a handler, and at an exit, for the code that runs on. Handlers read older values (#3737), an exit wrote
 # back a register that a call had overwritten (#3853), and one at an inlined call left out a local that only a branch
-# the region had folded away reads (#3859). Each of a script's functions must get a region, or it would test the
-# baseline JIT: the number is how many do, inlined callees that get one of their own included.
+# the region had folded away reads (#3859). An object the region had not allocated was missing after the exit of a truth
+# test (#4068). Each of a script's functions must get a region, or it would test the baseline JIT: the number is how many
+# do, inlined callees that get one of their own included.
 step "A throw or an exit from optimized code leaves every local the value it has then" <<'STEP'
-for script in opt-inner-handler-locals:17 opt-exit-locals:12; do
+for script in opt-inner-handler-locals:17 opt-branch-exit-object:6 opt-exit-locals:12; do
   for mode in GOCCIA_JIT=0 GOCCIA_JIT=1 GOCCIA_JIT_HOT=1; do
     scripts/engine/ci/prints-ok.sh --log "$RUNNER_TEMP/optlog.txt" env "$mode" GOCCIA_OPTLOG=1 \
       build/engine/goccia "scripts/engine/regress/${script%:*}.js"
     n=$(awk '/^opt .* ok TRUE/ { print $2 }' "$RUNNER_TEMP/optlog.txt" | sort -u | wc -l)
     echo "$n functions optimized"
     test "$mode" = GOCCIA_JIT=0 || test "$n" -eq "${script#*:}"
+    # (it tests an exit with an object that is not allocated only while each of its functions has one)
+    if test "$mode" != GOCCIA_JIT=0 && test "${script%:*}" = opt-branch-exit-object; then
+      n=$(awk '/^virt .* virtual [1-9]/ { print $2 }' "$RUNNER_TEMP/optlog.txt" | sort -u | wc -l)
+      echo "$n functions with an object that is not allocated"
+      test "$n" -eq "${script#*:}"
+    fi
   done
 done
 # (opt-exit-locals' last log) an exit that wrote back more than is read kept this function's object from being removed

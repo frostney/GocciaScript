@@ -45,6 +45,7 @@ type
     FElementCount: Integer;
     FCallbackArguments: array of TGocciaFFITypeDescriptor;
     FCallbackReturn: TGocciaFFITypeDescriptor;
+    FCallbackStdcall: Boolean;
     FSize: Integer;
     FAlignment: Integer;
     FDepth: Integer;
@@ -61,7 +62,8 @@ type
       const AElementCount: Integer): TGocciaFFITypeDescriptor;
     class function CreateCallback(
       const AArguments: array of TGocciaFFITypeDescriptor;
-      const AReturnType: TGocciaFFITypeDescriptor): TGocciaFFITypeDescriptor;
+      const AReturnType: TGocciaFFITypeDescriptor;
+      const AStdcall: Boolean): TGocciaFFITypeDescriptor;
     class function CreateNullable(
       const AElementType: TGocciaFFITypeDescriptor): TGocciaFFITypeDescriptor;
     procedure AddReference;
@@ -84,6 +86,9 @@ type
     property ElementType: TGocciaFFITypeDescriptor read FElementType;
     property ElementCount: Integer read FElementCount;
     property CallbackReturn: TGocciaFFITypeDescriptor read FCallbackReturn;
+    // Whether the callback removes its own arguments from the stack. Only
+    // 32-bit Windows has such a convention.
+    property CallbackStdcall: Boolean read FCallbackStdcall;
     property Size: Integer read FSize;
     property Alignment: Integer read FAlignment;
     property Depth: Integer read FDepth;
@@ -317,7 +322,8 @@ end;
 
 class function TGocciaFFITypeDescriptor.CreateCallback(
   const AArguments: array of TGocciaFFITypeDescriptor;
-  const AReturnType: TGocciaFFITypeDescriptor): TGocciaFFITypeDescriptor;
+  const AReturnType: TGocciaFFITypeDescriptor;
+  const AStdcall: Boolean): TGocciaFFITypeDescriptor;
 var
   I: Integer;
 begin
@@ -328,6 +334,7 @@ begin
   Result := TGocciaFFITypeDescriptor.Create;
   try
     Result.FKind := ftkCallback;
+    Result.FCallbackStdcall := AStdcall;
     Result.FSize := SizeOf(Pointer);
     Result.FAlignment := SizeOf(Pointer);
     SetLength(Result.FCallbackArguments, Length(AArguments));

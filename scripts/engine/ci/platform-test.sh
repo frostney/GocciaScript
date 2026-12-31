@@ -16,6 +16,7 @@ step "Link with the shared library's import library, as Microsoft's compiler doe
 bits=64
 if [[ $ENGINE_TARGET == i386-win32 ]]; then bits=32; fi
 cmd //c 'scripts\library\link-test.cmd' $bits
+build/library/link-test.exe | tr -d '\r' | diff scripts/library/languages/expected.txt -
 STEP
 fi
 

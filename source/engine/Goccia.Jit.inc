@@ -3224,7 +3224,7 @@ begin
       end;
     opSetUpv:
       begin
-        U := PUpval(PtrOf(PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[B]));
+        U := PUpval(PtrOf(PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[InsUpv(I)]));
         if U^.StackIndex >= 0 then VStack[U^.StackIndex] := R[A]
         else
         begin
@@ -4253,8 +4253,8 @@ begin
       end;
     opGetUpv:
       begin
-        { Fr^.Closure's upvalue array (Aux2), its cell B, then the register it is open on or its value }
-        EmitUpvalRead(B);
+        { Fr^.Closure's upvalue array (Aux2), its cell, then the register it is open on or its value }
+        EmitUpvalRead(InsUpv(I));
         MovMR(jBX, A * 8, jAX);
       end;
     opModGetC:
@@ -4301,13 +4301,13 @@ begin
       end;
     opSetUpv:
       begin
-        { Fr^.Closure's cell B: R[A] into the register it is open on, or into its value (the write barrier) }
+        { Fr^.Closure's cell: R[A] into the register it is open on, or into its value (the write barrier) }
         MovRM(jAX, jR12, PtrInt(@PFrame(nil)^.Closure));
         MovRI(jDX, PTR_MASK);
         AluRR($21, jAX, jDX, True);
         MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Aux2));
         AluRR($21, jAX, jDX, True);
-        MovRM(jAX, jAX, PtrInt(@PValueArray(nil)^.Data) + B * 8);
+        MovRM(jAX, jAX, PtrInt(@PValueArray(nil)^.Data) + InsUpv(I) * 8);
         AluRR($21, jAX, jDX, True);
         MovRM(jCX, jBX, A * 8);
         MovRM(jDX, jAX, PtrInt(@PUpval(nil)^.StackIndex));
@@ -8377,7 +8377,10 @@ begin
   begin
     Q := T^.Code[I];
     WriteStr(S, TOp(Q and $FF));
-    WriteLn(ErrOutput, I:4, '  ', S, ' A=', (Q shr 8) and $FFFF, ' B=', (Q shr 24) and $FFFF, ' C=', SarInt64(Int64(Q), 40));
+    if InsOp(Q) in [opGetUpv, opSetUpv] then WriteLn(ErrOutput, I:4, '  ', S, ' A=', InsA(Q), ' K=', InsUpv(Q))
+    else
+      WriteLn(ErrOutput, I:4, '  ', S, ' A=', (Q shr 8) and $FFFF, ' B=', (Q shr 24) and $FFFF, ' C=',
+        SarInt64(Int64(Q), 40));
   end;
 end;
 
