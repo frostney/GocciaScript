@@ -30,6 +30,7 @@ parts of `Intl.Locale`'s information, such as its hour cycles and the numbering 
 
 The available locales are ICU's, regional ones included (`ar-EG`, `de-AT`), so a regional tag resolves to itself and
 takes its own defaults: `new Intl.NumberFormat("ar-EG").format(123)` gives `١٢٣`, while `ar` gives `123`.
+The default digits are CLDR 49's for every locale and with every ICU version: ICU 74 still has `arab` for `ar`.
 
 ### Platform ICU details
 

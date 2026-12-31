@@ -372,28 +372,44 @@ function extractHourCyclePreferences(cldrDir) {
   return result;
 }
 
-// The numbering systems in common use in each locale, as a space-separated
-// list: the default first, then the native, traditional and finance systems
-// CLDR names (UTS #35 Numbers, "Numbering Systems"). Intl.Locale's
+// The numbering systems in common use in a locale, as a space-separated list:
+// the default first, then the native, traditional and finance systems CLDR
+// names (UTS #35 Numbers, "Numbering Systems").
+function numberingSystemsInUse(mainDir, locale) {
+  const { numbers } = readJson(path.join(mainDir, locale, "numbers.json")).main[locale];
+  const others = numbers.otherNumberingSystems || {};
+  return uniqueSpaceSeparated([
+    numbers.defaultNumberingSystem,
+    ...OTHER_NUMBERING_SYSTEM_CATEGORIES.map((category) => others[category] || ""),
+  ]);
+}
+
+// What TryGetLocaleNumberingSystems (Goccia.Intl.CLDRData.pas) finds in
+// `entries` for a locale: the entry of the longest prefix, else that of `und`.
+function lookUpByPrefix(entries, locale) {
+  for (let end = locale.length; end > 0; end = locale.lastIndexOf("-", end - 1)) {
+    const prefix = locale.slice(0, end);
+    if (Object.hasOwn(entries, prefix)) {
+      return entries[prefix];
+    }
+  }
+  return entries.und;
+}
+
+// The numbering systems of every locale CLDR has, whatever its coverage: a
+// locale has an entry of its own only where the lookup would otherwise give it
+// another locale's systems, as `uz-Arab` would take those of `uz`. Intl.Locale's
 // getNumberingSystems keeps the ones Intl.NumberFormat supports; the default
 // is also the locale's default `nu`.
 function extractNumberingSystemPreferences(cldrDir) {
   const mainDir = path.join(cldrDir, "cldr-numbers-full", "main");
-  const result = {};
+  const result = { und: numberingSystemsInUse(mainDir, "und") };
 
-  for (const locale of modernLocales(cldrDir, mainDir)) {
-    const numbersPath = path.join(mainDir, locale, "numbers.json");
-    if (!fs.existsSync(numbersPath)) {
-      continue;
-    }
-    const data = readJson(numbersPath);
-    const numbers = data.main[locale].numbers;
-    if (numbers.defaultNumberingSystem) {
-      const others = numbers.otherNumberingSystems || {};
-      result[locale] = uniqueSpaceSeparated([
-        numbers.defaultNumberingSystem,
-        ...OTHER_NUMBERING_SYSTEM_CATEGORIES.map((category) => others[category] || ""),
-      ]);
+  // Sorted, a locale comes after every prefix of its tag.
+  for (const locale of fs.readdirSync(mainDir).sort()) {
+    const systems = numberingSystemsInUse(mainDir, locale);
+    if (lookUpByPrefix(result, locale) !== systems) {
+      result[locale] = systems;
     }
   }
 
