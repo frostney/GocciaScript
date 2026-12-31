@@ -19361,6 +19361,11 @@ const work = (text) => {
         // where the looks went to the innermost bracket first).
         ["keys in the return types of arrow functions in the bodies of others", 20, 2.5, { ...alone, open: "c ? (a): T => c ? (a): { [", inner: "1", close: "]: 1 } => 1 : 1 : 1" }],
         ["keys in return types in parentheses after '=>'", 20, 2.5, { ...alone, open: "c ? (a) : x => (c ? (a): { [", inner: "1", close: "]: 1 } => 1 : 1)" }],
+        // A look keeps the tokens of the type it read before the cursor, and
+        // those of a template without a '/' (6.5 and 7.0 where it gave them
+        // back).
+        ["keys in return types after a comparison, in a conditional's other branch", 20, 2.5, { before: "r = c ? (a) : ", after: ";\n", open: "[f<b>(1), c ? (a): T => c ? (a): { [", inner: "a / 2", close: "]: 1 } => 1 : 1 : 1]" }],
+        ["async arrow functions in the keys of comparisons around a template", 25, 2.5, { ...alone, open: "f<{ [c ? async (a) : x => ", inner: "`${1}`", close: "]: 1 }>(1)" }],
         ["comparisons with a default around a division", 25, 16, { ...alone, open: "f<(p = c ? (a) : ", inner: "f<T> / 2", close: ")>(1)" }],
         ["comparisons of 'new' with a default around a division", 25, 16, { ...alone, open: "c ? (a) : (new C<(p = ", inner: "f<T> / 2", close: ")>)" }],
         ["defaults with an async arrow function in a type", 25, 1.8, { before: "type X = { [", after: "]: 1 };\n", open: "f<(p = c ? async (a) : x => ", inner: "a / 2", close: ") => T>(1)" }],
@@ -19452,6 +19457,10 @@ console.log("A '/' after await where a conditional's ':' could start a return ty
     ["a '}' in a regular expression in a template in a second other branch", "async () => d ? (a) : ({ [d ? (a) : `${(await /}/)}`]: 1 })", "r().then((v) => console.log(Object.keys(v)[0]))", "/}/"],
     ["a '}' in a regular expression after comparisons in a template in a default", "(d ? (a) : (p = `${(a < b > /}/)}`) => p)()", "console.log(r)", "false", ["case.js"]],
     ["a '}' in a regular expression after comparisons in a template in a key", "d ? (a) : { [`${(a < b > /}/)}`]: 1 }", "console.log(Object.keys(r)[0])", "false", ["case.js"]],
+    // A look that finds no arrow function stops where the '/' would divide, and
+    // the scan after it reads that '/' anew.
+    ["a regular expression after await in the second branch after a return type", "c ? async (x): { a: 1 } => d ? (a) : c ? await /[)]/ : 1 : 0", "r().then((v) => console.log(String(v)))", "/[)]/"],
+    ["a regular expression after await in the other branch after a return type in a key", "({ [c ? async (a): T => a < b ? (c) : await /[)]/ : 1]: 1 })", "console.log(Object.keys(r)[0])", "async (a): T => a < b ? (c) : await /[)]/"],
     // A look reads each template in one state and another scan comes to it in
     // another: in code and in a type, and where `await` is a word that takes an
     // operand and where it is a name. TypeScript refuses the last two, whose

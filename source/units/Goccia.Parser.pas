@@ -32892,6 +32892,9 @@ begin
           OuterReader(ASplit.IsAsync, False), Reader, ASplit.Consequents,
           ASplit.IsErased, RunComplete);
         Accepted := Run >= ASplit.Consequents;
+        // The tokens of the type serve a scan that asks before it.
+        if Accepted then
+          BodyEnd := FCurrent;
         if not RunComplete then
           Run := -1;
       end
@@ -32989,11 +32992,13 @@ begin
         if not Accepted or (BodyEnd < Start) then
         begin
           // The next look, from inside what this one read, goes over it too.
-          // It lexes the same tokens where none depends on the goal; kept up to
-          // the first that does, they would hide from the scans that lex the
-          // rest again what those can keep.
-          if LexError or (GoalSensitiveTokenFrom(StartLexer.TokenCount,
-             []) < FTokens.Count) then
+          // It lexes the same tokens where they lex alike whoever reads them,
+          // which the first of them can decide; kept up to one that does not,
+          // they would hide from the scans that lex the rest again what those
+          // can keep.
+          if LexError or
+             (FLexer.SplitFrom(StartLexer.TokenCount) < FTokens.Count) or
+             not TokensLexAlike(StartLexer.TokenCount - 1) then
             FLexer.RestoreCheckpoint(StartLexer);
         end
         else if BodyEnd + 1 < FTokens.Count then

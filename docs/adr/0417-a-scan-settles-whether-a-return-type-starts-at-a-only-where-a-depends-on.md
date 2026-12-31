@@ -65,9 +65,11 @@ conditional whose consequent the arrow function is in. So `c ? (x): { [await / 2
   the cursor, as nearly all do, wants its tokens dropped. A list that such a read tried at a `<` is not read again by the
   scan of each group around it (`SharesArgumentStarts`).
 - **What a scan read stays where no other reading lexes it apart.** Only a `/` and the parts of a template lex in more
-  than one way. A look that finds no return type leaves its tokens when it read neither. A list that failed is known to
-  every later scan when neither came after its `<`, and a list in erased code that was read whole stays, with a `/` in it
-  too, for the next scan of the same tokens. [Why the scans end](#why-the-scans-end) says what bounds the rest.
+  than one way. A look that finds no return type leaves its tokens when each of them lexes alike whoever reads it: a
+  template without a `/` does, and so does the `/` after a number or a `]` (`TokensLexAlike`). A look that finds a return
+  type leaves the tokens of the type, and of the body where it read that. A list that failed is known to every later scan
+  when neither a `/` nor a template came after its `<`, and a list in erased code that was read whole stays, with a `/` in
+  it too, for the next scan of the same tokens. [Why the scans end](#why-the-scans-end) says what bounds the rest.
 - **A default in a function type is stepped over in a type argument list that is erased.** The type grammar reads the
   list with the rest of the type. A list in code that runs still takes no default (ADR 0345).
 - **The name after `asserts` takes no type arguments,** in code that runs and in types: `1 as (x: any) => asserts x < 2`
@@ -101,7 +103,7 @@ such a read around them, and they step over the brackets and lists in them, so a
 or twice for it. Each read of the first kind then costs at most the length of the source, and there are at most a fixed
 number of them for each token: time grows with the square of a nest's length at worst, not with a power of its depth.
 
-It does so where a `/` or a template in the middle keeps the tokens from staying. Seconds for 50, 100 and 200 levels, with
+It does so where a `/` in the middle keeps the tokens from staying. Seconds for 50, 100 and 200 levels, with
 the tree before the guesses beside it:
 
 | Each level, and the middle | This tree | Before |
@@ -165,7 +167,7 @@ starts further in, where it would not be too deep. Such a program is refused, as
   that runs.
 - Some refused programs take longer to be refused. Past the nesting limit the scans from many levels each read up to it.
   The time then levels off with the length, but higher than on the tree before: of 4,800 random nests of 400 levels the
-  slowest, 1,200 brackets deep, took 32 s where it was 6 s, and all of them together 1.4 times as long.
+  slowest, 1,600 brackets deep, took 58 s where it was 6 s, and all of them together 1.3 times as long.
 - After a list in an erased expression both `/` of `[(a<b> /+/g)]` are divisions, so it is refused in further brackets
   too, as it is by TypeScript.
 - A `}` that ends no substitution of a template ends every read, unless a `/` before it reads otherwise elsewhere
@@ -175,7 +177,7 @@ starts further in, where it would not be too deep. Such a program is refused, as
   98 and 380 ms for 60, 120 and 240 levels, where it took 1 ms.
 - So is the end of a template that a bracket in it leaves open: `` c ? (a): T => `${( … )}` : 0 `` around a `}` takes 6, 22
   and 70 ms for the same depths, where it took 1 to 2 ms. Both are refused, and take 1 s at most below the nesting limit.
-- The slowest valid nest found, `a ? b ? async (x) : y => …` with a `: await / 2` for each level, takes 0.4 s at the
-  deepest level the nesting limit allows, where it took 2 ms. The slowest refused one,
-  `c ? (a) : (f<(p = c ? async (a) : x => c ? (a) : (f<(p = … await / 2 …`, takes 1.1 s, where it took 0.3 s.
+- The slowest valid nest found, `` `${c ? async (a) : x => f<{ [[yield / 2, …]]: a / 2 }>(1)}` ``, takes 0.9 s at the
+  deepest level the nesting limit allows, 816 brackets, where it took 6 ms. The slowest refused one that stays below the
+  limit, `c ? (a) : (f<(p = c ? async (a) : x => c ? (a) : (f<(p = … await / 2 …`, takes 1.4 s, where it took 0.4 s.
 - The answer is not asked for past the parser's nesting limit, which refuses the program itself.
