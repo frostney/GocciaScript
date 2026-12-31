@@ -49,7 +49,8 @@ uses
   Generated.IntlData,
   Goccia.EmbeddedResourceReader,
   Goccia.EngineFault,
-  Goccia.LazyPublishedCache;
+  Goccia.LazyPublishedCache,
+  Goccia.StringIndex;
 
 const
   CLDR_DATA_MAGIC: TEmbeddedResourceMagic =
@@ -397,7 +398,7 @@ begin
   while not TryGetKeyValue(Resource, DataOffset, DataLength,
     Locale + '/other', ARules.Other) do
   begin
-    DashPos := LastDelimiter('-', Locale);
+    DashPos := LastCharIndex('-', Locale);
     if DashPos = 0 then
       Exit;
     SetLength(Locale, DashPos - 1);
