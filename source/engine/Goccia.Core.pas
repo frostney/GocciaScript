@@ -5565,7 +5565,7 @@ begin
   Ints := SmallIntAtoms;
   if Ints <> nil then Dispose(Ints);
   SmallIntAtoms := nil;
-  GrayStack := nil; GrayTop := 0; RememberedList := nil; RememberedTop := 0;
+  GrayStack := nil; GrayTop := 0; RememberedList := nil; RememberedTop := 0; ScanOldNext := False;
   {$IFDEF CPUWASM}
   if TempRoots <> nil then FreeMem(TempRoots);
   TempCap := 0;

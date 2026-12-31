@@ -8,8 +8,8 @@ program CollectionNoMemoryTest;
   and its values are right then, and after two further collections. So are the host's: handles, and pointers attached
   to objects, whose clean-up runs once and only for the objects that are gone. Then the same with a shortage that lasts:
   all that is asked for from the refused allocation to the end of the run is refused, and so is all that a collection
-  of the next run asks for. The last case has two engines under one memory limit: the inner one collects the outer one,
-  which waits.
+  of the next run asks for. Every other refusal of the first kind has such a next run too. The last case has two
+  engines under one memory limit: the inner one collects the outer one, which waits.
 
   GOCCIA_NURSERY_KB=64 makes the collections many and the test short; GOCCIA_GC_VERIFY=1 checks the heap after each.
   A number as the argument runs that case alone.
@@ -39,7 +39,7 @@ type
   end;
 
 const
-  CASES: array[0..6] of TCase = (
+  CASES: array[0..7] of TCase = (
     { a page of old space for each few of them }
     (Name: 'objects and strings'; First: 'globalThis.keep = [];';
      Source: 'arm(); for (let i = 0; i < 12000; i++) keep.push({ i, s: "x" + i });';
@@ -85,7 +85,13 @@ const
        'let sum = 0; for (let r = 0; r < 100; r++) for (const o of olds) { o.x = o.x + o.y * 0.5; sum += o.x; } ' +
        'for (let i = 0; i < 300; i++) Object.create({ i }).own = i + 0.5; collect(false);';
      Source: 'arm(); collect(true); collect(true);';
-     Check: 'olds.every((o, i) => { const right = o.v.n === i && o.x === i + 0.5 + 12.5; o.v = { n: i }; return right; })')
+     Check: 'olds.every((o, i) => { const right = o.v.n === i && o.x === i + 0.5 + 12.5; o.v = { n: i }; return right; })'),
+    { a frame below the top one, with a register that nothing reads again }
+    (Name: 'a caller with a dead register';
+     First: 'globalThis.inner = () => { arm(); collect(false); collect(false); return 1; }; ' +
+       'globalThis.outer = () => { const dead = { a: 1 }; if (dead.a !== 1) return 0; const r = inner(); return r + 0; };';
+     Source: 'outer();';
+     Check: 'true')
   );
 
   OBJECTS = 60;
@@ -257,7 +263,7 @@ var
   Got, Turn: UnicodeString;
   I, Round, Refusals, InMinor, InMajors, At: Integer;
   { the run with Source was refused memory }
-  Met: Boolean;
+  Met, WasLasting: Boolean;
 begin
   RefuseAt := 1;
   Refusals := 0;
@@ -288,14 +294,17 @@ begin
       Got := RunOf(Engine, ACase.Source + ' ended = true; 1;');
       if (Got <> '1') and not (Refused and (Got = '<out of memory>')) then Fail(Turn + Got);
       Met := Refused;
-      if Lasting then
+      if Lasting or Odd(RefuseAt) then
       begin
         { (compiled before it is armed) a collection that is refused all it asks for }
         At := RefuseAt;
+        WasLasting := Lasting;
         RefuseAt := 1;
+        Lasting := True;
         Got := RunOf(Engine, 'arm(); collect(false); 1;');
         if (Got <> '1') and (Got <> '<out of memory>') then Fail(Turn + 'the next run: ' + Got);
         RefuseAt := At;
+        Lasting := WasLasting;
       end;
 
       for Round := 0 to 2 do
@@ -416,6 +425,7 @@ end;
 
 var
   I: Integer;
+  Mode: Boolean;
 begin
   TestThread := GetCurrentThreadId;
   Verify := GetEnvironmentVariable('GOCCIA_GC_VERIFY') <> '';
@@ -426,9 +436,12 @@ begin
   NewManager.ReallocMem := @CountedReallocMem;
   SetMemoryManager(NewManager);
   RaiseProc := @Raised;
-  for Lasting := False to True do
+  for Mode := False to True do
+  begin
+    Lasting := Mode;
     for I := Low(CASES) to High(CASES) do
       if (ParamStr(1) = '') or (IntToStr(I) = ParamStr(1)) then CheckCase(CASES[I]);
+  end;
   Lasting := False;
   if (ParamStr(1) = '') or (ParamStr(1) = IntToStr(Length(CASES))) then CheckWaitingEngine;
   if Collections = 0 then Fail('no collection was refused memory');
