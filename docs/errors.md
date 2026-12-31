@@ -138,12 +138,12 @@ SyntaxError: 'var' declarations are not supported by default in GocciaScript
 
 Each form's switch and its alternative are in [Language — Compatibility Flags](language.md#compatibility-flags). A source that needs several switches is refused for one at a time: `for (var i = 0; i < 3; i++)` for its `var` first.
 
-Two switches allow no form of their own that the parser could meet, so their errors say what it found instead:
+Two switches also change how other source is read. The parser then meets no form to name, and the error says what it found instead:
 
 - **A missing `;`** names `--compat-asi` where the switch would put it in, which is only before a token on a later line. `const a = 1 2` has a missing `;` with or without the switch. The error is `Expected ";" after variable declaration (automatic semicolon insertion is off by default)`, or `Expected ";" before this line (…)` where the parser had not come to the end of the statement.
-- **What strict code refuses** names `--compat-non-strict-mode` in a script, such as `010` or `delete x`: `Strict mode is on by default; --compat-non-strict-mode turns it off`. A module and a class are always strict, so there the error stays as it is.
+- **What only strict code refuses** names `--compat-non-strict-mode` in a script, such as `010`, `delete x` or a second parameter of the same name: `Strict mode is on by default; --compat-non-strict-mode turns it off`. A module and a class are always strict, so there the error stays as it is. So does the error of a source with another mistake that no switch settles, and the error for `yield` or a `let` with an escape as a name, which the compiler finds after the source is read.
 
-GocciaScript finds both by reading a refused source once more with the switch on. It names the switch when that reading gets past the error.
+GocciaScript finds both by reading a refused source again with the switch on. It names the switch when that reading gets past the error.
 
 `arguments` is not refused when the source is read, since the program or its host may define a global of that name. Reading it where nothing defines it is the `ReferenceError` of any such name. In a function that is not an arrow function, its suggestion is rest parameters or `--compat-arguments-object`.
 
@@ -157,7 +157,7 @@ A tool that runs scripts can offer to turn the switch on without reading the mes
 - `ErrorFeature` in the [result of a Pascal host's run](embedding.md#error-handling), empty for any other error;
 - `goccia_error_feature` in the [shared library](build-system.md#shared-library), whose `goccia_config_set_language` takes the name, empty for any other error.
 
-Script does not see it. An error has a name here only when turning that switch on gets the source past it: `with` in a module or in a class has none. Nor has an error in source that `new Function` compiles, which shows no suggestion either.
+Script does not see it. An error has a name here only when turning that switch on gets the source past it: `with` in a module or in a class has none. Nor has a `SyntaxError` in source that `new Function` compiles, which shows no suggestion either.
 
 See [Language](language.md) for the recommended profile, compatibility paths,
 and their rationale.

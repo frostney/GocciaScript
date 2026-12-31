@@ -909,36 +909,6 @@ static void switches_named_by_errors(void) {
   }
 }
 
-/* the same for an error that a function throws when the program calls it, or a getter when the program reads it */
-static void switches_named_by_calls(void) {
-  static const char SWITCH[] = "compat-arguments-object";
-  goccia_config *config = NULL;
-  goccia_engine engine;
-  goccia_value object, call, value;
-  goccia_error *error = NULL;
-  goccia_status status;
-  WORKS(goccia_config_new, &config);
-  WORKS(goccia_engine_new, config, &engine);
-  lib.goccia_config_free(config);
-  object = evaluate(engine, "({ m() { return arguments.length; }, get g() { return arguments.length; },"
-                            " n() { return missing; } });");
-  WORKS(goccia_get, engine, object, SIZED("m"), &call);
-  status = lib.goccia_call(engine, call, object, NULL, 0, &value, &error);
-  if (status != GOCCIA_THROWN || strcmp(lib.goccia_error_feature(error, NULL), SWITCH))
-    fail("the call ended with %d and names %s", status, lib.goccia_error_feature(error, NULL));
-  lib.goccia_error_free(error);
-  lib.goccia_unref(call);
-  status = lib.goccia_get(engine, object, SIZED("g"), &value, &error);
-  if (status != GOCCIA_THROWN || strcmp(lib.goccia_error_feature(error, NULL), SWITCH))
-    fail("the getter ended with %d and names %s", status, lib.goccia_error_feature(error, NULL));
-  lib.goccia_error_free(error);
-  WORKS(goccia_get, engine, object, SIZED("n"), &call);
-  FAILS(GOCCIA_THROWN, goccia_call, engine, call, object, NULL, 0, &value);
-  lib.goccia_unref(call);
-  lib.goccia_unref(object);
-  destroy(engine);
-}
-
 /* ---- cases: callbacks ---- */
 
 struct counter {
@@ -1519,6 +1489,47 @@ static void set_function(goccia_engine engine, const char *source,
   goccia_status status = set(engine, function, &error);
   if (status) fail_call("setting a function", 0, status, error);
   lib.goccia_unref(function);
+}
+
+/* the same for an error that a function throws when the program calls it, or a getter when the program reads it */
+static void switches_named_by_calls(void) {
+  static const char SWITCH[] = "compat-arguments-object";
+  goccia_config *config = NULL;
+  goccia_engine engine;
+  goccia_value object, call, value;
+  goccia_error *error = NULL;
+  goccia_status status;
+  WORKS(goccia_config_new, &config);
+  WORKS(goccia_engine_new, config, &engine);
+  lib.goccia_config_free(config);
+  object = evaluate(engine, "({ m() { return arguments.length; }, get g() { return arguments.length; },"
+                            " n() { return missing; } });");
+  WORKS(goccia_get, engine, object, SIZED("m"), &call);
+  status = lib.goccia_call(engine, call, object, NULL, 0, &value, &error);
+  if (status != GOCCIA_THROWN || strcmp(lib.goccia_error_feature(error, NULL), SWITCH))
+    fail("the call ended with %d and names %s", status, lib.goccia_error_feature(error, NULL));
+  lib.goccia_error_free(error);
+  lib.goccia_unref(call);
+  status = lib.goccia_get(engine, object, SIZED("g"), &value, &error);
+  if (status != GOCCIA_THROWN || strcmp(lib.goccia_error_feature(error, NULL), SWITCH))
+    fail("the getter ended with %d and names %s", status, lib.goccia_error_feature(error, NULL));
+  lib.goccia_error_free(error);
+  /* the error of a module that did not parse is kept, and thrown again by a function */
+  set_function(engine, "((name) => name === 'app:/off.js' ? '\\nexport var x = 1;' : undefined)", lib.goccia_set_module_loader);
+  expect(engine, GOCCIA_OK, "import('app:/off.js').catch((e) => { globalThis.kept = e; }); 1", "1");
+  call = evaluate(engine, "() => { throw kept; };");
+  status = lib.goccia_call(engine, call, object, NULL, 0, &value, &error);
+  if (status != GOCCIA_THROWN || strcmp(lib.goccia_error_feature(error, NULL), "compat-var") || lib.goccia_error_line(error) != 2 ||
+      !strstr(lib.goccia_error_file(error, NULL), "off.js"))
+    fail("the call ended with %d, names %s and is at %s:%d", status, lib.goccia_error_feature(error, NULL),
+         lib.goccia_error_file(error, NULL), lib.goccia_error_line(error));
+  lib.goccia_error_free(error);
+  lib.goccia_unref(call);
+  WORKS(goccia_get, engine, object, SIZED("n"), &call);
+  FAILS(GOCCIA_THROWN, goccia_call, engine, call, object, NULL, 0, &value);
+  lib.goccia_unref(call);
+  lib.goccia_unref(object);
+  destroy(engine);
 }
 
 static int net_allows(goccia_engine engine, const char *url, const char *method, const char *address) {

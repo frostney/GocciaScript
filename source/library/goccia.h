@@ -153,8 +153,9 @@ GOCCIA_API const char *GOCCIA_CALL goccia_error_stack(const goccia_error *error,
 /* The name of the source it was made in, or "". */
 GOCCIA_API const char *GOCCIA_CALL goccia_error_file(const goccia_error *error, size_t *length);
 
-/* When the script uses a language feature that is off, the switch that turns it on, by the name that
-   goccia_config_set_language takes, such as "compat-var". Otherwise "". */
+/* When a language feature that is off is why the script failed, and turning it on gets the script past this error, the
+   switch that does, by the name that goccia_config_set_language takes, such as "compat-var". Otherwise "", also for what
+   "compat-annex-b" turns on. */
 GOCCIA_API const char *GOCCIA_CALL goccia_error_feature(const goccia_error *error, size_t *length);
 
 /* Its line there, from 1, or 0 when it is unknown. */

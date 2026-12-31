@@ -2042,6 +2042,7 @@ console.log("Unsupported/default-disabled syntax errors by default...");
   // An error for what is off by default names the switch that lets the source through: as the `feature` of the JSON
   // error, which is null for any other error, and with its flag in the suggestion a person reads (#1270, #1566).
   const asiOff = "(automatic semicolon insertion is off by default)";
+  const strictSwitch = "Strict mode is on by default; --compat-non-strict-mode turns it off";
   const lineNeedsSemicolon = `Expected ";" before this line ${asiOff}`;
   const useRest = "Use rest parameters (...args), or enable --compat-arguments-object";
   const noArguments = "arguments is not defined";
@@ -2095,13 +2096,25 @@ console.log("Unsupported/default-disabled syntax errors by default...");
     // In a statement's own clauses, after a comment, and in a template and a JSX container.
     ["const f = (a) => {\n  switch (a) {\n    case 1: return\n    case 2: return 2;\n  }\n};\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
     ["const a = 1 /* one\n */ const b = 2;\n", "compat-asi", `Expected ";" after variable declaration ${asiOff}`, "or enable --compat-asi"],
+    ["const a = 1\n/* für /* km/h */ const b = 2;\n", "compat-asi", `Expected ";" after variable declaration ${asiOff}`, "or enable --compat-asi"],
+    ["const a = 1\n\u00a0/* 日本 */const b = 2;\n", "compat-asi", `Expected ";" after variable declaration ${asiOff}`, "or enable --compat-asi"],
+    ["const a = 1 /* für */ const b = 2;\n", null, 'Expected ";" after variable declaration', "Add a ';' at the end of the statement"],
     ["`${(() => {\n  const a = 1\n  return a;\n})()}`;\n", "compat-asi", `Expected ";" after variable declaration ${asiOff}`, "or enable --compat-asi"],
     // What only strict code refuses, unless the code is strict in any case.
     ["010;\n", "compat-non-strict-mode", `Legacy octal integer literals are not allowed in strict mode`, "(1_000). Strict mode is on by default; --compat-non-strict-mode turns it off"],
     ["let a = 1;\ndelete a;\n", "compat-non-strict-mode", `Delete of an unqualified identifier in strict mode`, "--compat-non-strict-mode"],
     ["if (1) function f() {}\n", "compat-non-strict-mode", "Function declarations cannot be used as unbraced if-statement bodies in strict mode",
       "Suggestion: Strict mode is on by default; --compat-non-strict-mode turns it off", ["--compat-function"]],
-    ["let = 5;\n", null, "Expected variable name", ""],
+    ["let = 5;\n", "compat-non-strict-mode", "Expected variable name", strictSwitch],
+    ["function f(a, a) {}\n", "compat-non-strict-mode", "Duplicate parameter name not allowed", strictSwitch, ["--compat-function"]],
+    ["lbl: function f() {}\n", "compat-non-strict-mode", "Invalid labeled declaration", strictSwitch, ["--compat-function", "--compat-label"]],
+    ["for (var i = 0 in {}) {}\n", "compat-non-strict-mode", 'Expected "of" or "in"', strictSwitch, ["--compat-var"]],
+    // The rest of the source decides: it is a module, or refused in non-strict code as well.
+    ["let = ;\n", null, "Expected variable name", ""],
+    ["export const q = 010;\nvar z = 1;\n", null, "Legacy octal integer literals are not allowed in strict mode", "Valid formats"],
+    ["010;\nvar z = 1;\nexport const q = 1;\n", null, "Legacy octal integer literals are not allowed in strict mode", "Valid formats"],
+    ["const f = () => { 'use strict'; return 010; };\n", null, "Legacy octal integer literals are not allowed in strict mode", "Valid formats"],
+    ["interface\nD\n1;\n", null, 'Expected "{" before interface body', ""],
     ["010;\nexport const a = 1;\n", null, "Legacy octal integer literals are not allowed in strict mode", "Valid formats"],
     ["class A { m() { return 010; } }\n", null, "Legacy octal integer literals are not allowed in strict mode", "Valid formats"],
     // The line break ends no statement here, or the next line is refused with the switch on as well.
@@ -2150,6 +2163,11 @@ console.log("Unsupported/default-disabled syntax errors by default...");
       if (on?.feature === feature) throw new Error(`${about} names ${feature}, which does not settle it: ${JSON.stringify(on)}`);
     }
   }
+
+  // The line before the error is stepped over once, however many comments it has (the bound is a hang's, not a time's).
+  const { exitCode: commented, json: commentedJson } = runLoaderJson(`const a = 1\n${"/* */".repeat(200_000)}const b = 2;\n`, []);
+  if (commented !== 1 || commentedJson.error?.feature !== "compat-asi")
+    throw new Error(`a missing semicolon before many comments should name compat-asi, got exit=${commented} ${JSON.stringify(commentedJson.error)}`);
 
   // What a script sees of a missing `arguments` is what it was, and a program that defines the name runs.
   const sees = 'const show = (f) => { try { console.log(f()); } catch (e) { console.log(e.name, e.message, Object.getOwnPropertyNames(e).join()); } };\n';

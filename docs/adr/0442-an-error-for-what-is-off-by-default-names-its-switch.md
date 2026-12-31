@@ -28,12 +28,17 @@ message and the properties of any other name that is not defined.
 a module has none, and `arguments` has one only in a function that is not an arrow function, since the switch changes
 nothing elsewhere. A source that needs two switches is refused for one, and for the other once the first is on.
 
-**A refused source is read once more to find out.** `compat-asi` and `compat-non-strict-mode` change how other source is
+**A refused source is read again to find out.** `compat-asi` and `compat-non-strict-mode` change how other source is
 read, so where they are off the parser meets no form to name: it reports what it found in place of a `;`, or what strict
-code refuses. `TGocciaSourcePipeline.Parse` then reads the source again with the switch on, and names it when that
-reading gets further. ASI is tried only when the error's token follows a line break, and non-strict code only in
-a script and for an error that speaks of strict mode: `let = 5` runs there too, but its author forgot a name.
-A source that is accepted is read once, as before, and the reading never changes what is accepted.
+code refuses. `TGocciaSourcePipeline.Parse` then reads the source again with the switch on.
+
+- `compat-asi` is tried when the error's token follows a line break, and named when that reading gets further.
+- `compat-non-strict-mode` is tried in a script. It is named when it changes the error and the source has no error left
+  with every switch on. A source can turn out to be a module at its last line, where the switch would not help, so a
+  reading that stops earlier proves nothing.
+
+A source that is accepted is read once, as before, and none is accepted that was not. The compiler refuses `yield` and
+an escaped `let` as names in strict code after the parse, so their errors have no id.
 
 **The Annex B forms have no id.** An HTML-like comment is read as operators that miss their operand, and
 `escape` is a name that is not defined. The two issues ask for neither.

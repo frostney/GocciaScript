@@ -1010,78 +1010,101 @@ function FollowsLineBreak(const ASource: TStringList;
   const ALine, AColumn: Integer): Boolean;
 var
   Before: string;
-  Start: Integer;
+  At, CommentEnd: Integer;
+
+  procedure SkipWhitespaceAndComments;
+  begin
+    while At <= Length(Before) do
+      if IsECMAScriptWhitespaceCodePoint(Ord(Before[At])) then
+        Inc(At)
+      else if (Before[At] = '/') and (At < Length(Before)) and
+         (Before[At + 1] = '*') then
+      begin
+        CommentEnd := Pos('*/', Before, At + 2);
+        if CommentEnd = 0 then
+          Exit;
+        At := CommentEnd + 2;
+      end
+      else
+        Exit;
+  end;
+
 begin
   if (ALine <= 1) or (ALine > ASource.Count) then
     Exit(False);
-  Before := TrimECMAScriptWhitespace(Copy(ASource[ALine - 1], 1, AColumn - 1));
-  while Copy(Before, Length(Before) - 1, 2) = '*/' do
-  begin
-    Start := LastDelimiter('/', Copy(Before, 1, Length(Before) - 1));
-    while (Start > 0) and (Copy(Before, Start, 2) <> '/*') do
-      Start := LastDelimiter('/', Copy(Before, 1, Start - 1));
-    if Start = 0 then
-      Exit(True);
-    Before := TrimECMAScriptWhitespaceEnd(Copy(Before, 1, Start - 1));
-  end;
-  for Start := 1 to Length(Before) do
-    if not CharInSet(Before[Start], ['a'..'z']) then
-      Exit(False);
-  Result := True;
-end;
-
-{ Whether the source is read on past the error AError once ASwitch is on: it
-  parses, or its first error is further on or, at the same place, another form
-  that is off by default. The same error, for which that reading named a second
-  switch, is none of these, and neither is an error before AError: `namespace`
-  alone on its line is a name under ASI, and refused as one. }
-function ReadsOnWith(const ASwitch: TGocciaCompatibility;
-  const AError: TGocciaSyntaxError; const ASource: TStringList;
-  const AFileName: string; const AOptions: TGocciaSourcePipelineOptions;
-  const ADeclaredPrivateNames: TStrings): Boolean;
-var
-  Options: TGocciaSourcePipelineOptions;
-begin
-  Options := AOptions;
-  Include(Options.Compatibility, ASwitch);
-  try
-    TGocciaSourcePipeline.Parse(ASource, AFileName, Options,
-      ADeclaredPrivateNames).Free;
-    Result := True;
-  except
-    on E: TGocciaSyntaxError do
-      Result := (E.Line > AError.Line) or
-        (E.Line = AError.Line) and ((E.Column > AError.Column) or
-          (E.Column = AError.Column) and (E.Feature <> '') and
-          (Pos(AError.Message, E.Message) <> 1));
-  end;
+  Before := Copy(SourceLineText(ASource, ALine - 1), 1, AColumn - 1);
+  At := 1;
+  CommentEnd := Pos('*/', Before);
+  if (CommentEnd > 0) and (Pos('/*', Copy(Before, 1, CommentEnd)) = 0) then
+    At := CommentEnd + 2;
+  SkipWhitespaceAndComments;
+  while (At <= Length(Before)) and CharInSet(Before[At], ['a'..'z']) do
+    Inc(At);
+  SkipWhitespaceAndComments;
+  Result := At > Length(Before);
 end;
 
 { A form that is off by default names its switch where the parser meets it. Two
   switches change how other source is read instead, so that the error is about
   what the parser found in place of what they allow: a `;` that a line break
-  stands for, and what only non-strict code may do. The source is read once
-  more with such a switch on, and the error names the switch when that helps
-  (ADR 0442). For non-strict code the error has to say that it is about strict
-  code: `let = 5` without a name would set a global there, which nobody meant.
-  Only a source that is refused is read again. }
+  stands for, and what only non-strict code may do. The source is then read
+  again with such a switch on, and the error names the switch when that helps
+  (ADR 0442). Only a source that is refused is read again. }
 procedure NameSwitchThatHelps(const AError: TGocciaSyntaxError;
   const ASource: TStringList; const AFileName: string;
   const AOptions: TGocciaSourcePipelineOptions;
   const ADeclaredPrivateNames: TStrings);
+type
+  { How a reading ends: past the refused token, before it, or with the error it
+    had. Past it the source parses, or its first error is further on or, at the
+    same place, one that a second switch settles. }
+  TReadingEnd = (reParses, rePast, reBefore, reSame);
+const
+  EVERY_SWITCH_BUT_ANNEX_B = [cfASI..cfForIn];
 
-  function Helps(const ASwitch: TGocciaCompatibility): Boolean;
+  function ReadWith(const ASwitches: TGocciaCompatibilityFlags): TReadingEnd;
+  var
+    Options: TGocciaSourcePipelineOptions;
   begin
-    Result := not (ASwitch in AOptions.Compatibility) and
-      ReadsOnWith(ASwitch, AError, ASource, AFileName, AOptions,
-        ADeclaredPrivateNames);
+    Options := AOptions;
+    Options.Compatibility := Options.Compatibility + ASwitches;
+    try
+      try
+        ParseReadings(ASource, AFileName, Options, ADeclaredPrivateNames).Free;
+      except
+        on E: TGocciaSyntaxError do
+        begin
+          { what comes after a `;` can need another switch in its turn }
+          if ASwitches = [cfASI] then
+            NameSwitchThatHelps(E, ASource, AFileName, Options,
+              ADeclaredPrivateNames);
+          raise;
+        end;
+      end;
+      Result := reParses;
+    except
+      on E: TGocciaSyntaxError do
+        if (E.Line = AError.Line) and (E.Column = AError.Column) then
+        begin
+          if (E.Feature <> '') and (E.Message <> AError.Message) then
+            Result := rePast
+          else
+            Result := reSame;
+        end
+        else if (E.Line > AError.Line) or
+           (E.Line = AError.Line) and (E.Column > AError.Column) then
+          Result := rePast
+        else
+          Result := reBefore;
+    end;
   end;
 
 begin
   if (AError.Feature <> '') or not Assigned(ASource) then
     Exit;
-  if FollowsLineBreak(ASource, AError.Line, AError.Column) and
-     Helps(cfASI) then
+  if not (cfASI in AOptions.Compatibility) and
+     FollowsLineBreak(ASource, AError.Line, AError.Column) and
+     (ReadWith([cfASI]) in [reParses, rePast]) then
   begin
     if Pos('";"', AError.Message) = 0 then
       AError.Message := 'Expected ";" before this line';
@@ -1089,9 +1112,14 @@ begin
       OFF_BY_DEFAULT[obdAutomaticSemicolon].Message;
     AError.Suggestion := OffByDefaultSuggestion(obdAutomaticSemicolon);
     AError.Feature := OFF_BY_DEFAULT[obdAutomaticSemicolon].Switch;
-  end
-  else if (Pos('strict mode', LowerCase(AError.Message)) > 0) and
-     (AOptions.SourceType <> stModule) and Helps(cfNonStrictMode) then
+    Exit;
+  end;
+  { With every switch on the whole source has to parse: only then is it known to
+    be a script, since one `import` or `export` further on makes it strict. }
+  if not (cfNonStrictMode in AOptions.Compatibility) and
+     (AOptions.SourceType <> stModule) and
+     (ReadWith(EVERY_SWITCH_BUT_ANNEX_B) = reParses) and
+     (ReadWith([cfNonStrictMode]) <> reSame) then
   begin
     if AError.Suggestion <> '' then
       AError.Suggestion := AError.Suggestion + '. ';
