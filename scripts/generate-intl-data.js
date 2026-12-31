@@ -404,17 +404,18 @@ function lookUpByPrefix(entries, locale) {
 // is also the locale's default `nu`.
 function extractNumberingSystemPreferences(cldrDir, likelySubtags) {
   const mainDir = path.join(cldrDir, "cldr-numbers-full", "main");
+  const cldrLocales = new Set(fs.readdirSync(mainDir));
   const result = { und: numberingSystemsInUse(mainDir, "und") };
 
   // Sorted, a locale comes after every prefix of its tag.
-  for (const locale of fs.readdirSync(mainDir).sort()) {
+  for (const locale of [...cldrLocales].sort()) {
     const systems = numberingSystemsInUse(mainDir, locale);
     if (lookUpByPrefix(result, locale) !== systems) {
       result[locale] = systems;
     }
   }
   for (const [locale, maximized] of Object.entries(likelySubtags)) {
-    if (/^(?!und-)[a-z]+-([A-Z]{2}|[0-9]{3})$/.test(locale)) {
+    if (!cldrLocales.has(locale) && /^(?!und-)[a-z]+-([A-Z]{2}|[0-9]{3})$/.test(locale)) {
       const systems = lookUpByPrefix(result, maximized);
       if (lookUpByPrefix(result, locale) !== systems) {
         result[locale] = systems;
