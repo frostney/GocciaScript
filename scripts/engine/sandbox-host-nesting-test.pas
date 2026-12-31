@@ -1564,18 +1564,24 @@ begin
 end;
 
 { the shell's commands that go down a folder tree, an expression or a pattern, from as deep in a script as one runs: a
-  command that a simple one had room for is refused with a RangeError at worst, and runs further up }
+  command that a simple one had room for is refused with a RangeError at worst, and runs further up. How many are
+  refused depends on the processor and the system }
+var
+  ShellRefusals: Boolean;
+
 procedure CheckShellStack;
 const
   FOLDERS = 120;
   NESTING = 60;
   STARS = 150;
+  EVERY_ONE_RAN = 'true,true,true,true,true,true,true,true,true,true ';
 var
   Box: TBox;
+  R: TGocciaSandboxRunResult;
 begin
   Box := TBox.Create;
   try
-    Expect(Box, Format('import { $ } from "goccia"; import fs from "fs"; const path = "/t" + "/a".repeat(%d); ' +
+    R := Box.Run(Format('import { $ } from "goccia"; import fs from "fs"; const path = "/t" + "/a".repeat(%d); ' +
       'fs.mkdirSync(path, { recursive: true }); fs.writeFileSync(path + "/x.txt", "x".repeat(100)); fs.mkdirSync("/empty"); ' +
       'const nested = (open, inner, close) => (open + " ").repeat(%d) + inner + (" " + close).repeat(%1:d); ' +
       'const commands = ["echo x", "ls -R /t", "tree /t", "echo /t/**/x.txt", "find /t", "grep -r x /t", ' +
@@ -1589,8 +1595,10 @@ begin
       'const deeper = () => { try { [1].map(deeper); } catch (e) { caught(e); } ' +
       'if (!ran) try { start(); } catch (e) { caught(e); } }; deeper(); await 0; ' +
       'if (ran) fs.rmSync("/ran"); results.push(other || ran); } console.log(results.join(), refused);',
-      [FOLDERS, NESTING, STARS]),
-      'true,true,true,true,true,true,true,true,true,true true', 'shell commands at the end of the stack');
+      [FOLDERS, NESTING, STARS]));
+    Check(R.Ok and (Pos(EVERY_ONE_RAN, R.Output) = 1), 'shell commands at the end of the stack: ' + R.Output + R.ErrorMessage);
+    Box.Released('shell commands at the end of the stack');
+    ShellRefusals := ShellRefusals or (TrimRight(R.Output) = EVERY_ONE_RAN + 'true');
   finally
     Box.Free;
   end;
@@ -2234,6 +2242,7 @@ begin
   OnThread(CheckShellStack, 192 * 1024, '192 KB');
   OnThread(CheckLeastStack, 256 * 1024, '256 KB');
   OnThread(CheckShellStack, 256 * 1024, '256 KB');
+  Check(ShellRefusals, 'the shell refused no command on a small stack');
   OnThread(CheckStack, 512 * 1024, '512 KB');
   OnThread(CheckDeepFolders, 512 * 1024, '512 KB');
   OnThread(CheckStack, 1024 * 1024, '1 MB');
