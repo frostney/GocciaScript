@@ -2699,6 +2699,7 @@ begin
     finally
       MemDelivering := False;
     end;
+    HeapSpareCharges;   { (that collection set the charges' bound anew) }
     Held := GCOldBytes;
     Held := Held + HeapChargedExternalBytes;
     { what was let go of is read once for a refusal: further out it would be the built-ins' }
@@ -9917,16 +9918,16 @@ end;
 
 { appends the elements of the array Src, which nothing iterates but the intact intrinsics, to the array Arr: the room
   for all of them is reserved and made once (#3655), then each run of values is copied in pieces, an instruction unit
-  for each value. A hole, or an index a getter left past the elements (a sparse array), reads as the iterator's Get
-  would, through the prototype chain, and that getter can change Src, so its elements are looked at again after it }
+  for each value once its piece has shown how many there are, and one for a hole before it is read. A hole, or an index
+  a getter left past the elements (a sparse array), reads as the iterator's Get would, through the prototype chain, and
+  that getter can change Src, so its elements are looked at again after it }
 function SpreadArray(Arr, Src: TValue): Boolean;
 const
   PIECE_VALUES = 1024;   { copied between two looks at the run's limits }
-var E, D: PValueArray; A: PObj; V: TValue; I, Paid, Left: Int64; N, K: Integer;
+var E, D: PValueArray; A: PObj; V: TValue; I, Left: Int64; N, K: Integer;
 begin
   PushRoot(Arr); PushRoot(Src);
   I := 0;
-  Paid := 0;   { the values charged so far: a hole ends a piece early, and the next one starts among them }
   Result := False;
   while True do
   begin
@@ -9940,11 +9941,6 @@ begin
       if (Int64(A^.Elements^.Len) + Left > Int64(A^.Elements^.Cap)) and
          not EnsureElementsCapChecked(A, Integer(A^.Elements^.Len) + Integer(Left)) then begin PopRoots(2); Exit; end;
       N := Min(Left, PIECE_VALUES);
-    end;
-    if I + N > Paid then
-    begin
-      if not PollInstructionUnits(I + N - Paid) then begin PopRoots(2); Exit; end;
-      Paid := I + N;
     end;
     K := 0;
     if Left > 0 then
@@ -9963,6 +9959,8 @@ begin
       { (the values are not looked at one by one: an old array is scanned once at the next minor collection) }
       if (D^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld then Remember(@D^.Hdr);
     end;
+    { charged after the copy: a getter at the hole can shorten Src, and then nothing past the hole is read }
+    if not PollInstructionUnits(K + Ord(K < N)) then begin PopRoots(2); Exit; end;
     if K = N then Continue;
     if not GetElemV(RootAt(TempTop - 1), MkNumber(I), V) or not ArrayPushChecked(ObjOf(RootAt(TempTop - 2)), V) then
     begin

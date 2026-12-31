@@ -4402,40 +4402,58 @@ begin
   Result := ImportsMade;
 end;
 
-procedure DiscardWaitingImportsFrom(Mark: Int64);
-var I, J, Kept: Integer; Rec: PValueArray;
+{ the value at At written at Into, which moves on to the next place }
+procedure MoveValue(const At: TChainPos; var Into: TChainPos);
 begin
-  if not ImportsWaiting then Exit;
+  ChainPut(Into, ChainAt(At));
+  ChainNext(Into);
+end;
+
+{ (the list holds two values for each import: nothing below allocates, so the places in it stay good) }
+procedure DiscardWaitingImportsFrom(Mark: Int64);
+var Kept: Integer; From, Into: TChainPos; Rec: PValueArray; Keep, More: Boolean;
+begin
+  if not ChainFirst(WaitingImports, From) then Exit;
+  Into := From;
   Kept := 0;
-  for I := 0 to ChainCount(WaitingImports) div 2 - 1 do
-  begin
-    Rec := PValueArray(PtrOf(ObjOf(ChainGet(WaitingImports, I * 2))^.Aux1));
-    if NumOf(Rec^.Data[IMPORT_NUMBER]) >= Mark then Continue;
-    for J := 0 to 1 do ChainSet(WaitingImports, Kept * 2 + J, ChainGet(WaitingImports, I * 2 + J));
-    Inc(Kept);
-  end;
-  ChainTruncate(WaitingImports, Kept * 2);
+  repeat
+    Rec := PValueArray(PtrOf(ObjOf(ChainAt(From))^.Aux1));
+    Keep := NumOf(Rec^.Data[IMPORT_NUMBER]) < Mark;
+    if Keep then MoveValue(From, Into);
+    ChainNext(From);
+    if Keep then
+    begin
+      MoveValue(From, Into);
+      Inc(Kept, 2);
+    end;
+    More := ChainNext(From);
+  until not More;
+  ChainTruncate(WaitingImports, Kept);
 end;
 
 function EndEntryWait: Boolean;
-var I, J, N, Rec: Integer; M: TModRec; SavedLast: Boolean;
+var I, Rec: Integer; M: TModRec; SavedLast, More: Boolean; At, Into: TChainPos;
 begin
   Result := False;
-  if not ImportsWaiting or not EntryEvaluationPending then Exit;
+  if not EntryEvaluationPending or not ChainFirst(WaitingImports, At) then Exit;
   Rec := TempTop;
   PushRoot(VUndefined);
-  N := ChainCount(WaitingImports) div 2;
-  for I := 0 to N - 1 do
-  begin
-    TempRoots[Rec] := ObjOf(ChainGet(WaitingImports, I * 2))^.Aux1;
-    if not ImportHas(Rec, IMPORT_ENTRY) or (ImportField(Rec, IMPORT_PROMISE) <> EntryEvalPromise) then Continue;
-    Result := True;
-    for J := I * 2 to N * 2 - 3 do ChainSet(WaitingImports, J, ChainGet(WaitingImports, J + 2));
-    ChainTruncate(WaitingImports, N * 2 - 2);
-    Break;
-  end;
+  repeat
+    Into := At;
+    TempRoots[Rec] := ObjOf(ChainAt(At))^.Aux1;
+    Result := ImportHas(Rec, IMPORT_ENTRY) and (ImportField(Rec, IMPORT_PROMISE) = EntryEvalPromise);
+    ChainNext(At);
+    More := ChainNext(At);
+  until Result or not More;
   if Result then
   begin
+    { the entry's two values leave the list, and those after it move up }
+    while More do
+    begin
+      MoveValue(At, Into);
+      More := ChainNext(At);
+    end;
+    for I := 1 to 2 do ChainDropLast(WaitingImports);
     M := Mods[IntOf(ImportField(Rec, IMPORT_MODULE))];
     SavedLast := LastAttempt;
     LastAttempt := True;
@@ -4464,16 +4482,22 @@ begin
 end;
 
 procedure ResumeWaitingImports;
-var I: Integer; Waiting: TValue;
+var At: TChainPos; Job, Context: TValue; More: Boolean;
 begin
-  if not ImportsWaiting then Exit;
-  PushRoot(WaitingImports);
+  if not ChainFirst(WaitingImports, At) then Exit;
   DiscardWaitingImports;
-  for I := 0 to ChainCount(RootAt(TempTop - 1)) div 2 - 1 do
-  begin
-    Waiting := RootAt(TempTop - 1);
-    EnqueueCallbackIn(ChainGet(Waiting, I * 2), ChainGet(Waiting, I * 2 + 1));
-  end;
+  { the list is left as it was (WaitingImportList), so it is walked, not taken from. A collection moves the segment the
+    walk is at: it is read back from its root after each job }
+  PushRoot(MkPtr(At.Seg));
+  repeat
+    Job := ChainAt(At);
+    ChainNext(At);
+    Context := ChainAt(At);
+    More := ChainNext(At);
+    TempRoots[TempTop - 1] := MkPtr(At.Seg);
+    EnqueueCallbackIn(Job, Context);
+    At.Seg := PValueArray(PtrOf(RootAt(TempTop - 1)));
+  until not More;
   PopRoots(1);
 end;
 

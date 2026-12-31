@@ -25,7 +25,8 @@ const
   CHAIN_SEG_VALUES = 507;
 
 type
-  { a value's place in a chain; good until something allocates }
+  { a value's place in a chain; good until something allocates. A loop that allocates roots Seg and reads it back after
+    each allocation: I stays }
   TChainPos = record
     Seg: PValueArray;
     I: Integer;
@@ -53,10 +54,6 @@ function ChainFindLast(Chain, V: TValue; out At: TChainPos): Boolean;
 function ChainAt(const At: TChainPos): TValue; inline;
 { the value at At replaced }
 procedure ChainPut(const At: TChainPos; V: TValue);
-{ the value at index I (from 0, less than the count), or V put there: a walk of the segments before it, for a loop
-  that allocates as it goes and so keeps no place }
-function ChainGet(Chain: TValue; I: Integer): TValue;
-procedure ChainSet(Chain: TValue; I: Integer; V: TValue);
 { the last value dropped (Chain is not empty) }
 procedure ChainDropLast(Chain: TValue);
 { the values after the first Count dropped }
@@ -267,20 +264,6 @@ begin
     Result := SegOf(Result^.Data[csNext]);
   end;
   if Count > N then Count := N;
-end;
-
-function ChainGet(Chain: TValue; I: Integer): TValue;
-var S: PValueArray;
-begin
-  S := FindSegment(Chain, I);
-  Result := S^.Data[csFirst + S^.Hdr.Extra + I];
-end;
-
-procedure ChainSet(Chain: TValue; I: Integer; V: TValue);
-var S: PValueArray;
-begin
-  S := FindSegment(Chain, I);
-  ValueArrayStore(S, csFirst + S^.Hdr.Extra + I, V);
 end;
 
 { Chain ended after S's first Count values, which are more than none unless S is its oldest segment }
