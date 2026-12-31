@@ -48,6 +48,8 @@ step() {
   # there `failed` would be lost, and bash 3.2 goes on after a subshell that fails, so this ends the whole script
   if [[ $BASH_SUBSHELL != 0 ]]; then
     echo "step.sh: a step cannot stand in a pipe or a subshell: $name" >&2
+    # not left to the trap: with -e it does nothing when the signal comes before the rest of the pipe has started
+    [[ -z "$own_temp" ]] || rm -rf "$own_temp"
     kill "$$"
     exit 2
   fi
