@@ -24,7 +24,7 @@ immediates, and only a value tagged as a pointer refers to a cell ([Engine desig
 | Old space, small | Cells of up to 16,384 bytes, rounded up to one of 22 size classes, in 256 KiB pages per class | Marked and swept by a major collection; a freed cell goes on its class's free list |
 | Old space, large | Cells over 16,384 bytes, each its own block | Marked and swept; a dead one is freed at once |
 | Permanent | Atoms (interned property keys), key atoms (symbol keys, private names, engine slots), symbols and a few engine-owned cells (`cfPermanent`) | Never collected; freed with the heap. Charged against the [memory ceiling](#memory-ceiling) |
-| Outside the heap | Shapes, function templates and bytecode, the atom table, WeakMap and WeakSet tables, SharedArrayBuffer blocks, compiled RegExp patterns | Owned by their units; shapes and the patterns no RegExp uses are freed by a major collection ([below](#prototypes-and-shapes), [Memory Ceiling](#memory-ceiling)), and both are charged against the ceiling while they live |
+| Outside the heap | Shapes, function templates and bytecode, the atom table, WeakMap and WeakSet tables, SharedArrayBuffer blocks, compiled RegExp patterns, what the [FFI](built-ins-ffi.md#limits) keeps for a script | Owned by their units; shapes and the patterns no RegExp uses are freed by a major collection ([below](#prototypes-and-shapes), [Memory Ceiling](#memory-ceiling)). Shapes, patterns and the FFI's records are charged against the ceiling while they live |
 
 The default nursery is 8 MiB (`EngineNurseryBytes`, used by `EngineInit` and so by `TGocciaEngine`). A larger one
 promotes fewer cells that die soon after and runs fewer instructions, but costs time on code that allocates a lot: 32 MiB

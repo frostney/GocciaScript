@@ -14,6 +14,8 @@
  * @loader_path on macOS) loads with it, also when only the run path of the
  * library that led there names the directory (#3977).
  *
+ * What the FFI keeps for a script counts against its memory limit (#4038).
+ *
  * Needs the FFI fixture library (./fixtures/ffi/build.sh; the CI cli job
  * builds it) and the C compiler that built it. Run from the repository root:
  *
@@ -34,6 +36,7 @@ import {
 import { join, resolve } from "path";
 
 import { RUNNER } from "./test-cli/binaries";
+import { assertPeakRssBelow, runWithPeakRss } from "./test-cli/rss";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { spawnSync } from "./test-cli/spawn";
 
@@ -241,9 +244,36 @@ int base(void) { return 40; }
   );
 }
 
+/** What the FFI keeps for a script counts against its memory limit: a loop of it ends near the limit (#4038). */
+async function checkMemoryLimit(): Promise<void> {
+  const loops: Record<string, string> = {
+    bind: `lib.bind("ffi_allocate_bytes", { args: ["u32"], returns: "pointer" })`,
+    struct: `FFI.struct({ a: "i32", b: "i32" })`,
+    callback: `FFI.callback({ args: ["i32"], returns: "i32" })`,
+    pointer: `Unary.at(symbol.offset(1000 * i + k))`,
+  };
+  for (const [name, body] of Object.entries(loops)) {
+    const script = join(scratch, `limit-${name}.js`);
+    writeFileSync(
+      script,
+      `const lib = FFI.open(${JSON.stringify(resolve(FIXTURE_LIBRARY))});
+const symbol = lib.symbol("negate_i32");
+const Unary = FFI.callback({ args: ["i32"], returns: "i32" });
+const thousand = Array.from({ length: 1000 }, (_, i) => i);
+for (const i of thousand) for (const k of thousand) ${body};
+`,
+    );
+    const limited = await runWithPeakRss([resolve(RUNNER), script, "--allow-ffi", "--max-memory=32MiB"]);
+    if (limited.exitCode === 0 || !/memory limit/.test(limited.output))
+      throw new Error(`${name}: a million should not fit into 32 MiB (exit ${limited.exitCode})\n${limited.output}`);
+    assertPeakRssBelow(limited, `${name} under --max-memory=32MiB`, 120 * 1024 * 1024);
+  }
+}
+
 try {
   console.log("FFI libraries...");
   checkSideBySide();
+  await checkMemoryLimit();
   if (process.platform !== "win32") checkNeighbours();
 } finally {
   clean(scratch);

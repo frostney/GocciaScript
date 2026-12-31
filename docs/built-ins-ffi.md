@@ -224,6 +224,7 @@ A callback is always `cdecl`. On 32-bit Windows, do not give one to a function t
 - At most 64 persistent or call-scoped callbacks may be active in the process at once. Closing a persistent handle or returning from a call-scoped callback releases its slot.
 - Structures and unions support at most 256 fields, descriptor nesting is limited to 32 levels, and one aggregate may occupy at most 65,536 bytes.
 - An engine makes at most 16,777,216 bound functions and function pointers, and at most 16,777,216 fields across its structures, unions and arrays, where every element of an array counts as one. Nothing gives them back, so define a type once and keep it. Past either limit, `bind`, whatever makes a function pointer, `FFI.struct`, `FFI.union` and `FFI.array` throw a `RangeError`.
+- What the engine keeps for a script's FFI counts against [`--max-memory`](permissions.md#limits-and-units): each bound function, function pointer, type and list of variadic types until the engine ends, and a callback's signature until it is closed. One that does not fit throws the memory `RangeError`. Memory that C allocates is not counted: the engine does not see it.
 - FFI remains an unsafe runtime opt-in. Lifetime and thread guards prevent the documented engine-side hazards but cannot make arbitrary native code memory-safe.
 
 ## Related Documentation

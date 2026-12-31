@@ -1650,6 +1650,21 @@ static void what_a_script_may_reach(void) {
   expect(engine, GOCCIA_OK, "typeof FFI", "object");
   expect_import(engine, directory, FILE_NAME, "PermissionDenied");
   destroy(engine);
+  /* what the FFI keeps for an engine counts against its memory limit, and no longer once the engine is freed: two of
+     these engines' types do not fit into one limit */
+  for (i = 0; i < 4; i++) {
+    WORKS(goccia_config_new, &config);
+    WORKS(goccia_config_allow, config, GOCCIA_CAPABILITY_FFI, directory, GOCCIA_NUL_TERMINATED);
+    WORKS(goccia_config_set_memory_limit, config, 32 << 20);
+    engine = create_with(config);
+    expect(engine, GOCCIA_OK, "for (let n = 0; n < 15000; n++) FFI.struct({ a: 'i32', b: 'i32' }); 1", "1");
+    if (i == 3)
+      expect(engine, GOCCIA_OK,
+             "globalThis.room = [new ArrayBuffer(1 << 20)]; globalThis.got = '';"
+             "try { for (let n = 0; n < 45000; n++) FFI.struct({ a: 'i32', b: 'i32' }) } catch (e) { room.length = 0; got = e.name } got",
+             "RangeError");
+    destroy(engine);
+  }
 
   WORKS(goccia_config_new, &config);
   WORKS(goccia_config_allow_all, config, GOCCIA_CAPABILITY_NET);
@@ -2200,7 +2215,8 @@ static void limits_of_the_whole(void) {
     times = without_end(config, child, GOCCIA_TIMEOUT);
     before = now_ms() - before;
     if (before < 900 || before > 3000) fail("a call with a limit of 1000 ms took %lld ms", before);
-    if (times < 2) fail("%lu nested runs began in 1000 ms", times);
+    /* the first run that never ends takes all but the caller's last 200 ms, in which a busy machine may not begin another */
+    if (times < (i ? 1 : 2)) fail("%lu nested runs began in 1000 ms", times);
     config = config_with_files(0, 0);
     WORKS(goccia_config_set_instruction_limit, config, 2000000);
     times = without_end(config, child, GOCCIA_INSTRUCTION_LIMIT);

@@ -1,0 +1,8 @@
+{
+  "max-memory": "32MiB",
+  "permissions": {
+    "allow-ffi": [
+      "../../../../fixtures/ffi"
+    ]
+  }
+}
