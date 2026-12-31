@@ -440,6 +440,13 @@ begin
   AHost.V.Release(R.Thrown);
   AHost.Engine.RunPending(0);
   ExpectTold('thrown;', 'a promise that a run threw, let go of');
+  { the same as its result }
+  R := AHost.Run('const same = Promise.reject("same"); setTimeout(() => { throw same }, 0); same');
+  Check(not R.Ok, 'a run whose timer throws its result');
+  ExpectTold('', 'a promise that a run both threw and had as its result');
+  AHost.V.Release(R.Thrown);
+  AHost.Engine.RunPending(0);
+  ExpectTold('same;', 'that promise, let go of');
   { ResultIgnored is for one entry }
   AHost.Engine.ResultIgnored := True;
   for I := 0 to 1 do

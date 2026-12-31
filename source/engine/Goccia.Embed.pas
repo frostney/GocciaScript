@@ -2001,6 +2001,8 @@ end;
 procedure TGocciaEngine.TellOfResult;
 var Reason: TValue; Place: Int32;
 begin
+  { the host gets the same promise as what the run failed with }
+  if (RootAt(TempTop - 1) = Pending) and (FResultForm = grfValue) then Exit;
   Place := -1;
   if (FTable <> nil) and IsPromiseValue(RootAt(TempTop - 1)) and FTable.Holds(RootAt(TempTop - 1), Place) or
     not TakeRejection(RootAt(TempTop - 1), Reason) then Exit;

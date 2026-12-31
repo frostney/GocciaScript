@@ -1076,9 +1076,11 @@ begin
     raise;
   end;
   if E = nil then Exit;
-  { the use worked, but its entry ended with a limit: the caller never gets the handle }
+  { its entry ended with a limit: the caller never gets the handle of the result, or of what the script threw }
   DropGiven(AUse.Given);
   if AUse.Error = nil then raise E;
+  DropGiven(AUse.Error.FThrown);
+  AUse.Error.FThrown := Default(TGocciaHandle);
   AUse.Error.Become(E);
   E.Free;
 end;

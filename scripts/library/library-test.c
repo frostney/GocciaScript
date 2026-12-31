@@ -1497,17 +1497,24 @@ static void asked_promises(void) {
   /* what a script threw */
   thrown_promise(engine, &rejection, "throw Promise.reject('thrown')", 1);
   thrown_promise(engine, &rejection, "export {}; await 1; throw Promise.reject('thrown')", 1);
-  /* what goccia_run_pending returns, thrown by a promise callback, a timer's and a module that waited */
-  for (i = 0; i < 3; i++) {
+  /* what goccia_run_pending returns, thrown by a promise callback, a timer's, a module that waited and one that a script
+     waited for */
+  other = evaluate(engine, "() => new Promise((done) => setTimeout(() => done(\"throw Promise.reject('thrown')\"), 1))");
+  WORKS(goccia_set_module_loader, engine, other);
+  lib.goccia_unref(other);
+  for (i = 0; i < 4; i++) {
     static const char *const LATE[] = {
         "queueMicrotask(() => { throw Promise.reject('thrown') }); 1",
         "setTimeout(() => { throw Promise.reject('thrown') }, 1); 1",
         "export {}; await new Promise((done) => setTimeout(done, 1)); throw Promise.reject('thrown')",
+        "import 'app:/late.js'; 1",
     };
+    struct source_name name = new_name();
     goccia_error *error = NULL;
     goccia_status status = GOCCIA_OK;
     int calls;
-    run_only(engine, LATE[i]);
+    WORKS(goccia_run, engine, name.text, GOCCIA_NUL_TERMINATED, LATE[i], GOCCIA_NUL_TERMINATED,
+          i == 3 ? GOCCIA_SOURCE_SCRIPT : GOCCIA_SOURCE_AUTOMATIC, NULL);
     run_only(engine, "1");
     for (calls = 0; status == GOCCIA_OK && calls < 100; calls++) status = lib.goccia_run_pending(engine, 1000, &error);
     if (status != GOCCIA_THROWN) fail("%s gave %d", LATE[i], status);
@@ -1628,15 +1635,21 @@ static void promises_let_go_of(void) {
   lib.goccia_unref(promise);
   run_all_pending(engine);
   expect_log(&rejection, "rejection:Error: now;rejection:gone;");
-  /* the program never gets what a stopped call returned */
-  promise = evaluate(engine, "() => { Promise.resolve().then(() => { for (;;) {} }); return Promise.reject('dropped') }");
-  WORKS(goccia_make_stoppable, engine, &shared.ticket);
-  start(&thread, stop_soon, NULL);
-  FAILS_ONCE(GOCCIA_STOPPED, goccia_call, engine, promise, none, NULL, 0, &function);
-  THREADS(pthread_join(thread, NULL));
-  lib.goccia_unref(promise);
-  run_all_pending(engine);
-  expect_log(&rejection, "");
+  /* the program never gets what a stopped call returned or threw */
+  for (i = 0; i < 2; i++) {
+    promise = evaluate(engine, i ? "() => { Promise.resolve().then(() => { for (;;) {} }); throw Promise.reject('dropped') }"
+                                 : "() => { Promise.resolve().then(() => { for (;;) {} }); return Promise.reject('dropped') }");
+    /* nor what a callback threw before, which goccia_run_pending did not return yet */
+    run_only(engine, "queueMicrotask(() => { throw Promise.reject('dropped too') }); 1");
+    expect_log(&rejection, "");
+    WORKS(goccia_make_stoppable, engine, &shared.ticket);
+    start(&thread, stop_soon, NULL);
+    FAILS_ONCE(GOCCIA_STOPPED, goccia_call, engine, promise, none, NULL, 0, &function);
+    THREADS(pthread_join(thread, NULL));
+    lib.goccia_unref(promise);
+    run_all_pending(engine);
+    expect_log(&rejection, "");
+  }
   /* nor is it told of one that a limit ends, though a function of its own has had it as an argument */
   define(engine, "see", see, NULL);
   WORKS(goccia_make_stoppable, engine, &shared.ticket);
