@@ -438,6 +438,7 @@ const
   SErrorFFIVarArgsRequiresArrays = 'FFI.varargs requires type and value arrays';
   SErrorFFIVarArgsArrays = 'FFI.varargs types and values must be arrays';
   SErrorFFIVarArgsLength = 'FFI.varargs types and values must have the same length';
+  SErrorFFIVarArgsLimit = 'FFI.varargs supports a maximum of %d values';
   SErrorFFIMetadataRequiresAggregate = 'FFI.metadata requires an FFI aggregate value';
   SErrorFFITypeDescriptorExpected = 'FFI type must be a type name or FFI type descriptor';
   SErrorFFIVoidReturnOnly = 'void is only valid as an FFI return type';

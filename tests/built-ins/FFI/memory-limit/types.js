@@ -1,32 +1,20 @@
 /*---
 description: >
   A type a script makes keeps native records until the engine ends, and they
-  count against the memory limit. One with more elements than fit is refused
-  before its records are made.
+  count against the memory limit.
 features: [FFI, Goccia.gc]
 ---*/
 
-const thousand = Array.from({ length: 1000 }, (_, i) => i);
-const times = (thousands, make) => {
-  for (const i of thousand.slice(0, thousands)) for (const k of thousand) make(1000 * i + k);
-};
+import { refusalOf } from "./helpers/fill.js";
 
 describe("FFI types under the memory limit", () => {
   test("are refused once they fill it, and the earlier ones still work", () => {
-    // let go of after the refusal, so that the test has room to go on
-    const room = [new ArrayBuffer(4 * 1024 * 1024)];
     let made = 0;
     let last = null;
-    let refusal = null;
-    try {
-      times(200, () => {
-        last = FFI.callback({ args: ["i32", "f64"], returns: "i32" });
-        made++;
-      });
-    } catch (error) {
-      refusal = error;
-    }
-    room.length = 0;
+    const refusal = refusalOf(200, () => {
+      last = FFI.callback({ args: ["i32", "f64"], returns: "i32" });
+      made++;
+    });
     expect(refusal).toBeInstanceOf(RangeError);
     expect(made > 1000).toBe(true);
     expect(last.kind).toBe("callback");

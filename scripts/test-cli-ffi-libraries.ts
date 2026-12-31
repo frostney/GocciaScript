@@ -246,13 +246,16 @@ int base(void) { return 40; }
 
 /** What the FFI keeps for a script counts against its memory limit: a loop of it ends near the limit (#4038). */
 async function checkMemoryLimit(): Promise<void> {
+  // An uncounted record of a type or a function pointer took about as much again as its counted objects: the loop
+  // ended in the limit's error then too, 54 to 61 MB above a program that makes none, in place of 33 to 35.
+  const most = 45 * 1024 * 1024;
   const loops: Record<string, string> = {
     bind: `lib.bind("ffi_allocate_bytes", { args: ["u32"], returns: "pointer" })`,
     struct: `FFI.struct({ a: "i32", b: "i32" })`,
     callback: `FFI.callback({ args: ["i32"], returns: "i32" })`,
     pointer: `Unary.at(symbol.offset(1000 * i + k))`,
   };
-  for (const [name, body] of Object.entries(loops)) {
+  const run = (name: string, body: string) => {
     const script = join(scratch, `limit-${name}.js`);
     writeFileSync(
       script,
@@ -263,10 +266,15 @@ const thousand = Array.from({ length: 1000 }, (_, i) => i);
 for (const i of thousand) for (const k of thousand) ${body};
 `,
     );
-    const limited = await runWithPeakRss([resolve(RUNNER), script, "--allow-ffi", "--max-memory=32MiB"]);
+    return runWithPeakRss([resolve(RUNNER), script, "--allow-ffi", "--max-memory=32MiB"]);
+  };
+  const nothing = await run("nothing", "i + k");
+  if (nothing.exitCode !== 0) throw new Error(`the empty loop failed:\n${nothing.output}`);
+  for (const [name, body] of Object.entries(loops)) {
+    const limited = await run(name, body);
     if (limited.exitCode === 0 || !/memory limit/.test(limited.output))
       throw new Error(`${name}: a million should not fit into 32 MiB (exit ${limited.exitCode})\n${limited.output}`);
-    assertPeakRssBelow(limited, `${name} under --max-memory=32MiB`, 120 * 1024 * 1024);
+    assertPeakRssBelow(limited, `${name} under --max-memory=32MiB`, (nothing.peakRssBytes ?? 0) + most);
   }
 }
 

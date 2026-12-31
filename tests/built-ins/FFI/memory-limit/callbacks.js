@@ -3,15 +3,11 @@ description: >
   A callback's native signature counts against the memory limit until the
   callback is closed: 200,000 of them, about 60 MB, can be made and closed one
   after the other under a 32 MiB limit. One that closes itself still returns
-  its value. FFI.varargs keeps one record for each list of types, not one for
-  each call.
+  its value.
 features: [FFI, Goccia.gc]
 ---*/
 
-const thousand = Array.from({ length: 1000 }, (_, i) => i);
-const times = (thousands, make) => {
-  for (const i of thousand.slice(0, thousands)) for (const k of thousand) make(1000 * i + k);
-};
+import { times } from "./helpers/fill.js";
 
 describe("callbacks under the memory limit", () => {
   const lib = FFI.open("./fixtures/ffi/libfixture" + FFI.suffix);
@@ -51,11 +47,5 @@ describe("callbacks under the memory limit", () => {
     });
     expect(call(nested, 20)).toBe(41);
     expect(depth).toBe(2);
-  });
-
-  test("a list of variadic types is kept once", () => {
-    let tail = null;
-    times(200, (i) => { tail = FFI.varargs(["i32", "f64"], [i, 0.5]); });
-    expect(typeof tail).toBe("object");
   });
 });

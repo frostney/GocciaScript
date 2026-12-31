@@ -148,8 +148,9 @@ type
   end;
 
 threadvar
-  { callback handles by id (each slot released when closed or at FFIDone), their callables (CbFns, an array by
-    id), FFICallback's prototype and its internal slot }
+  { callback handles by id (each slot released when closed or at FFIDone), the open ones' callables (CbFns, an array by
+    slot: one by id would grow with each callback made, and every call that passes one collects, which scans the array),
+    FFICallback's prototype and its internal slot }
   Cbs: array of TCb;
   { ids of call-scoped callbacks a call closed (no script value names them): NewCallback takes one before it grows
     Cbs }
@@ -335,10 +336,6 @@ const
   The records below live outside the heap: bound functions, descriptors, callbacks, pointer ties. Each counts against
   the memory limit as atoms and shapes do (HeapNativeCharge) }
 
-const
-  { a dynamic array's or a string's header and its block }
-  ARRAY_BYTES = 2 * SizeOf(PtrInt) + NATIVE_BLOCK_OVERHEAD;
-
 { room for a record of Bytes, counted from here on; False with the limit's RangeError, before anything of it is made.
   Permanent: it lives as long as the engine. Collects }
 function CountRecord(Bytes: Int64; Permanent: Boolean): Boolean;
@@ -361,14 +358,14 @@ begin
   case D.Kind of
     ftkStruct, ftkUnion:
     begin
-      Inc(Result, ARRAY_BYTES + Int64(D.FieldCount) * SizeOf(TGocciaFFIFieldDescriptor));
+      Inc(Result, DynBytes(D.FieldCount, SizeOf(TGocciaFFIFieldDescriptor)));
       for I := 0 to D.FieldCount - 1 do
-        Inc(Result, NamedTypeBytes(D.FieldTypeAt(I)) + ARRAY_BYTES + Length(D.FieldAt(I).Name) * SizeOf(WideChar));
+        Inc(Result, NamedTypeBytes(D.FieldTypeAt(I)) + DynBytes(Length(D.FieldAt(I).Name), SizeOf(WideChar)));
     end;
     ftkArray, ftkNullable: Inc(Result, NamedTypeBytes(D.ElementType));
     ftkCallback:
     begin
-      Inc(Result, ARRAY_BYTES + Int64(D.CallbackArgumentCount) * SizeOf(Pointer) + NamedTypeBytes(D.CallbackReturn));
+      Inc(Result, DynBytes(D.CallbackArgumentCount, SizeOf(Pointer)) + NamedTypeBytes(D.CallbackReturn));
       for I := 0 to D.CallbackArgumentCount - 1 do Inc(Result, NamedTypeBytes(D.CallbackArgumentAt(I)));
     end;
   end;
@@ -378,11 +375,11 @@ end;
 function SignatureBytes(Sig: TGocciaFFICompiledSignature): Int64;
 var I: Integer;
 begin
-  Result := Sig.InstanceSize + NATIVE_BLOCK_OVERHEAD + 3 * ARRAY_BYTES +
-    Int64(Sig.ArgumentCount) * (SizeOf(TGocciaFFIArgumentPlan) + SizeOf(Integer)) +
-    Length(Sig.ReturnPlanPointer^.Placements) * SizeOf(TGocciaFFIPlacement);
+  Result := Sig.InstanceSize + NATIVE_BLOCK_OVERHEAD + DynBytes(Sig.ArgumentCount, SizeOf(TGocciaFFIArgumentPlan)) +
+    DynBytes(Sig.ArgumentCount, SizeOf(Integer)) +
+    DynBytes(Length(Sig.ReturnPlanPointer^.Placements), SizeOf(TGocciaFFIPlacement));
   for I := 0 to Sig.ArgumentCount - 1 do
-    Inc(Result, ARRAY_BYTES + Length(Sig.ArgumentPlanAt(I)^.Placements) * SizeOf(TGocciaFFIPlacement));
+    Inc(Result, DynBytes(Length(Sig.ArgumentPlanAt(I)^.Placements), SizeOf(TGocciaFFIPlacement)));
 end;
 
 function DescIdOf(D: TGocciaFFITypeDescriptor): Integer;
@@ -449,7 +446,7 @@ begin
   if Count = Was then Exit;
   SetLength(Ties[Root], Count);
   { (a write has no way to refuse here: past the limit, the next allocation or loop does) }
-  HeapNativeCharge(Int64(Count - Was) * SizeOf(TTie) + (Ord(Count > 0) - Ord(Was > 0)) * ARRAY_BYTES, False);
+  HeapNativeCharge(DynBytes(Count, SizeOf(TTie)) - DynBytes(Was, SizeOf(TTie)), False);
 end;
 
 { the ties of a root aggregate: those of [Off, Off + Size) dropped (a tie that reaches past it keeps the rest, where a
@@ -1337,7 +1334,7 @@ begin
       end;
       PushRoot(R);
     end;
-    GetElemV(CbFns, MkInt(Id), Fn);
+    GetElemV(CbFns, MkInt(Cbs[Id].Slot), Fn);
     PushRoot(Fn);
     { the arguments from their root slots, which a collection inside the call updates }
     if not CallValue(RootAt(TempTop - 1), VUndefined, @TempRoots[Base], N, R) then
@@ -1541,7 +1538,7 @@ begin
     Cbs[Id].Kept := False;
     Cbs[Id].Running := 0;
     Inc(OpenCbs);
-    DefineElemRaw(CbFns, Id, RootAt(TempTop - 1));
+    DefineElemRaw(CbFns, Slot, RootAt(TempTop - 1));
     Result := True;
   finally
     PopRoots(1);
@@ -1575,10 +1572,10 @@ begin
   if Cbs[Id].Slot >= 0 then
   begin
     ConsumeFFICallbackThreadViolation(Cbs[Id].Slot);
+    DefineElemRaw(CbFns, Cbs[Id].Slot, VUndefined);
     ReleaseSlot(Cbs[Id]);
   end;
   ReleaseSignature(Cbs[Id]);
-  DefineElemRaw(CbFns, Id, VUndefined);
 end;
 
 function NewCallbackObject(Id: Integer): TValue;
@@ -1651,6 +1648,7 @@ begin
   TL := ArrayLength(ObjOf(Args[1]));
   VL := ArrayLength(ObjOf(Args[2]));
   if TL <> VL then Exit(ThrowTypeError(SErrorFFIVarArgsLength));
+  if TL > MAX_FFI_ARGS then Exit(ThrowError('RangeError', Format(SErrorFFIVarArgsLimit, [MAX_FFI_ARGS])));
   SetLength(Types, TL);
   Result := False;
   try
@@ -1671,7 +1669,7 @@ begin
       Id := SameVATypes(Types);
       if Id < 0 then
       begin
-        Bytes := SizeOf(Pointer) + ARRAY_BYTES + TL * SizeOf(Pointer);
+        Bytes := SizeOf(Pointer) + DynBytes(TL, SizeOf(Pointer));
         for I := 0 to TL - 1 do Inc(Bytes, NamedTypeBytes(Types[I]));
         if not CountRecord(Bytes, True) then Exit;
         Id := Length(VATypes);
@@ -2236,7 +2234,7 @@ begin
     Sig.Free;
     Exit(ThrowError('RangeError', Format(SErrorFFIBindingLimit, [MAX_NATIVE_DATA + 1])));
   end;
-  Bytes := SizeOf(TBound) + ARRAY_BYTES + Length(Name) * SizeOf(WideChar) + SignatureBytes(Sig) +
+  Bytes := SizeOf(TBound) + DynBytes(Length(Name), SizeOf(WideChar)) + SignatureBytes(Sig) +
     NamedTypeBytes(Sig.ReturnPlanPointer^.TypeDescriptor);
   for I := 0 to Sig.ArgumentCount - 1 do Inc(Bytes, NamedTypeBytes(Sig.ArgumentTypeAt(I)));
   if not CountRecord(Bytes, True) then
@@ -2360,7 +2358,7 @@ type
   {$ENDIF}
 var LibPath, ShownLib, RawLoadPath, LoadPath, URLPath, PinnedLoadPath, PinnedPath, Reported, Detail: UnicodeString;
   PathRefusal: UnicodeString;
-  Allowed, IsBare: Boolean;
+  Allowed, IsBare: Boolean; Bytes: Int64;
   Guard: TGocciaFFILibraryGuard; Id: Integer; O: PObj; Resolver: TModuleResolver; IsProvider: Boolean;
   LibBytes: TBytes; ReadErr, WinPinned: string;
   {$IFDEF LINUX}Fd: LongInt; PinnedBytes: RawByteString; Needed: array of TNeededLibrary; NeededError: UnicodeString;{$ENDIF}
@@ -2561,7 +2559,11 @@ begin
     if not VerifyProvider(LoadPath, True) then Exit(False);
   end;
   {$IFEND}
+  { its record, with the path the script gave }
+  Bytes := SizeOf(TLib) + TGocciaFFILibraryGuard.InstanceSize + NATIVE_BLOCK_OVERHEAD +
+    DynBytes(Length(LibPath), SizeOf(Char));
   try
+    if not ReserveHeap(Bytes) then Exit(False);
     {$IFDEF LINUX}
     try
       if not IsBare and not LoadNeeded(Fd, ExtractFileDir(PinnedPath), nil) then Exit(False);
@@ -2610,7 +2612,7 @@ begin
   SetLength(Libs, Id + 1);
   Libs[Id].Guard := Guard;
   Libs[Id].Retained := 0;
-  HeapNativeCharge(SizeOf(TLib) + Guard.InstanceSize + NATIVE_BLOCK_OVERHEAD, True);
+  HeapNativeCharge(Bytes, True);
   O := NewPlainObject(LibProto, 1);
   PushRoot(MkPtr(O));
   DefineOwn(RootAt(TempTop - 1), KLib, MkInt(Id), pfHidden);
@@ -2943,7 +2945,7 @@ begin
 end;
 
 function InstallFFI(const Caps: TGocciaCapabilities; var Err: UnicodeString): Boolean;
-var T: PFuncTemplate; Fun: TValue;
+var T: PFuncTemplate; Fun: TValue; I: Integer;
 begin
   Goccia.FFI.Caps := Caps;
   if FirstInEngine(RootedGen) then
@@ -2980,7 +2982,8 @@ begin
   PtrFns := MkPtr(NewArray(0, 8));
   PtrFnProto := MkPtr(NewPlainObject(FunctionProto, 2));
   DefineGetterFn(PtrFnProto, 'address', Fn_Address);
-  CbFns := MkPtr(NewArray(0, 8));
+  CbFns := MkPtr(NewArray(0, MAX_FFI_CALLBACK_SLOTS));
+  for I := 0 to MAX_FFI_CALLBACK_SLOTS - 1 do DefineElemRaw(CbFns, I, VUndefined);
   CallPending := MkPtr(NewArray(0, 8));
   CbProto := MkPtr(NewPlainObject(ObjectProto, 4));
   DefineGetterFn(CbProto, 'address', Cb_Address);

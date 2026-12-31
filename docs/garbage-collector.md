@@ -239,9 +239,11 @@ buffers of `Array.prototype.join`, `JSON.stringify` and `String.prototype.replac
 host keeps because of the script until the engine ends (`HeapKeepForHost`), such as printed lines. And it charges
 its own structures for keys and layouts (`HeapNativeCharge`): atoms, key atoms and symbols, which live as long as the
 engine (`HeapPermanentBytes`), and each shape's record and the key, flag and hash arrays it owns (`ShapeRecharge`),
-given back when the shape is freed. The built-ins' share of these and of old space sets the smallest ceiling a
-short script runs under: on darwin-arm64 about 0.95 MiB for one that uses neither Temporal, Intl nor the web
-platform's deferred globals, which are set up on their first use
+given back when the shape is freed. The same counter takes what the [FFI](built-ins-ffi.md#limits) keeps for a
+script (`CountRecord` in `Goccia.FFI`): most of it until the engine ends, a callback's signature until it is closed
+and the note of which library a struct's pointers came from until the struct is freed. The built-ins' share of these
+and of old space sets the smallest ceiling a short script runs under: on darwin-arm64 about 0.95 MiB for one that
+uses neither Temporal, Intl nor the web platform's deferred globals, which are set up on their first use
 ([ADR 0266](adr/0266-temporal-and-intl-are-set-up-on-their-first-use.md),
 [ADR 0269](adr/0269-the-web-platform-is-set-up-on-its-first-use.md)), about 1.3 MiB once it uses Temporal, and about
 1.93 MiB with that deferred set-up off (`GOCCIA_LAZY_SETUP=0`).
