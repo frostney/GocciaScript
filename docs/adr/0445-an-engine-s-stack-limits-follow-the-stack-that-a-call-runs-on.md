@@ -40,8 +40,8 @@ stack, so on a stack below it read past the end.
 - **The calls of a thread end in the reverse order of their beginning**, on whichever stacks. The engine's own state is
   a stack, so a callback that returns before a later call has ended ends the process as an engine fault does.
 - **On Windows the bottom of a stack is where the system reports an overflow**, not where the reservation begins. Free
-  Pascal's runtime library has it keep 32 KiB for the code that handles the exception, and the guard page stands on
-  those. The engine's margins start there, and no pass over a syntax tree keeps less than an exception takes.
+  Pascal's runtime library has it keep 32 KiB (16 KiB on x86) for the code that handles the exception, and the guard page
+  stands on those. The engine's margins start there, and no pass over a syntax tree keeps less than an exception takes.
 
 ## Consequences
 
