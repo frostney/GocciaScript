@@ -56,25 +56,14 @@ const withWrapper = (
 };
 
 /** The languages the example is in, each with a program of its own that does the
- *  same steps (`examples/`). */
+ *  same steps (`examples/`), by name. The first is the one that a visitor sees
+ *  before choosing. */
 const LANGUAGES = [
-  {
-    id: "pascal",
-    label: "Free Pascal",
-    text: (program: string) =>
-      `These three steps come from one ${program}. The [embedding guide](/docs/embedding) shows how to build yours.`,
-  },
   {
     id: "c",
     label: "C",
     text: (program: string) =>
       `These three steps come from one ${program}, which uses the ${SHARED_LIBRARY}. \`STR\` and \`check\` are two short helpers in the same file.`,
-  },
-  {
-    id: "rust",
-    label: "Rust",
-    text: (program: string) =>
-      withWrapper(program, "rust/src", ["script.rs", "goccia.rs"]),
   },
   {
     id: "csharp",
@@ -87,6 +76,18 @@ const LANGUAGES = [
     label: "Nim",
     text: (program: string) =>
       withWrapper(program, "nim", ["scripting.nim", "goccia.nim"]),
+  },
+  {
+    id: "pascal",
+    label: "Pascal",
+    text: (program: string) =>
+      `These three steps come from one ${program}. The [embedding guide](/docs/embedding) shows how to build yours with Free Pascal.`,
+  },
+  {
+    id: "rust",
+    label: "Rust",
+    text: (program: string) =>
+      withWrapper(program, "rust/src", ["script.rs", "goccia.rs"]),
   },
 ] as const;
 
