@@ -1,0 +1,14 @@
+<Project>
+
+  <!-- the program of the example, with another entry point -->
+  <Import Project="../../../../examples/libgoccia/csharp/checkout.csproj" />
+
+  <PropertyGroup>
+    <StartupObject>Till.Memory</StartupObject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../../../../examples/libgoccia/csharp/*.cs" />
+  </ItemGroup>
+
+</Project>

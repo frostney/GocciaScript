@@ -831,7 +831,8 @@ begin
         (Parameter.TypeName = 'error-object') then
         AOutput.Add(Indent + 'NeedPointer(' + IfThen(StartsStr('callback ', Parameter.TypeName), '@', '') + Name +
           ', ''' + Parameter.Name + ''');');
-      if Parameter.IsOut and (Row.Extent <> '') then
+      { text ends with a NUL, so a program can do without its length }
+      if Parameter.IsOut and (Row.Extent <> '') and not StartsStr('text', Parameter.TypeName) then
         AOutput.Add(Indent + 'NeedPointer(' + Name + 'Length, ''' + Parameter.Name + Row.Extent + ''');');
     end;
     if Arguments.Count = 0 then

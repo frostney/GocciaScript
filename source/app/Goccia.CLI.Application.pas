@@ -275,8 +275,9 @@ type
     procedure AddEngineOptionInputs(const AInputs: TStrings);
     { The modules manifests the root config and each config it extends name
       (their "modules" paths), against the directory of the config that
-      names each: the engines read every one of them, beside the command
-      line's --modules (Goccia.HostAPI's DefineConfigVirtualModules). }
+      names each: the engines read every one of them that no empty list
+      clears, beside the command line's --modules (Goccia.HostAPI's
+      DefineConfigVirtualModules). }
     procedure AddRootConfigManifestInputs(const AInputs: TStrings);
     { AResolver's import map and aliases for a run of AEntryFileName. A
       relative alias target is a path in the directory of the config that
@@ -1725,12 +1726,21 @@ begin
   Result := False;
 end;
 
+{ The path AEntry's value names, against the directory of its config file. }
+function ConfigEntryPath(const AEntry: TConfigEntry): string;
+begin
+  if IsAbsoluteFilePath(AEntry.Value) then
+    Result := ExpandHostFileName(AEntry.Value)
+  else
+    Result := ExpandHostFileName(IncludeTrailingPathDelimiter(
+      ExtractFileDir(AEntry.SourcePath)) + AEntry.Value);
+end;
+
 procedure TGocciaCLIApplication.AddOptionInputs(const AInputs: TStrings;
   const AOption: TOptionBase);
 var
   Entries: TConfigEntryArray;
   I: Integer;
-  Path: string;
 begin
   if not AOption.Present then
     Exit;
@@ -1746,14 +1756,7 @@ begin
   end;
   Entries := ConfigNamedEntries(AOption);
   for I := 0 to High(Entries) do
-  begin
-    if IsAbsoluteFilePath(Entries[I].Value) then
-      Path := ExpandHostFileName(Entries[I].Value)
-    else
-      Path := ExpandHostFileName(IncludeTrailingPathDelimiter(
-        ExtractFileDir(Entries[I].SourcePath)) + Entries[I].Value);
-    AInputs.Add(AOption.LongName + '=' + Path);
-  end;
+    AInputs.Add(AOption.LongName + '=' + ConfigEntryPath(Entries[I]));
 end;
 
 procedure TGocciaCLIApplication.AddEngineOptionInputs(const AInputs: TStrings);
@@ -1763,28 +1766,35 @@ begin
   if FEngineOptions.ImportMap.Present then
     AInputs.Add(FEngineOptions.ImportMap.LongName + '=' +
       FEngineOptions.ImportMap.Value);
-  AddOptionInputs(AInputs, FEngineOptions.ModuleManifests);
+  if FEngineOptions.ModuleManifests.FromCommandLine then
+    AddOptionInputs(AInputs, FEngineOptions.ModuleManifests);
   AddRootConfigManifestInputs(AInputs);
 end;
 
 procedure TGocciaCLIApplication.AddRootConfigManifestInputs(
   const AInputs: TStrings);
 var
+  Cleared: Boolean;
+  Entry: TConfigEntry;
   I: Integer;
-  Path: string;
 begin
+  { The nearest config's entries come first. As in the engine, only an empty
+    array clears the configs one extends, not another value without a path, and
+    of two equal keys in one config the last decides. }
+  Cleared := False;
   for I := 0 to High(FRootConfigEntries) do
-    if (FRootConfigEntries[I].Key = FEngineOptions.ModuleManifests.LongName) and
-       (FRootConfigEntries[I].Kind = cvkString) and
-       (FRootConfigEntries[I].Value <> '') then
-    begin
-      if IsAbsoluteFilePath(FRootConfigEntries[I].Value) then
-        Path := ExpandHostFileName(FRootConfigEntries[I].Value)
-      else
-        Path := ExpandHostFileName(IncludeTrailingPathDelimiter(ExtractFileDir(
-          FRootConfigEntries[I].SourcePath)) + FRootConfigEntries[I].Value);
-      AInputs.Add(FEngineOptions.ModuleManifests.LongName + '=' + Path);
-    end;
+  begin
+    Entry := FRootConfigEntries[I];
+    if Cleared and
+       (Entry.SourcePath <> FRootConfigEntries[I - 1].SourcePath) then
+      Break;
+    if Entry.Key <> FEngineOptions.ModuleManifests.LongName then
+      Continue;
+    Cleared := Entry.Kind = cvkEmptyArray;
+    if (Entry.Kind = cvkString) and (Entry.Value <> '') then
+      AInputs.Add(FEngineOptions.ModuleManifests.LongName + '=' +
+        ConfigEntryPath(Entry));
+  end;
 end;
 
 procedure TGocciaCLIApplication.ConfigureResolver(

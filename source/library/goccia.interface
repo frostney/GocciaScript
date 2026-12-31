@@ -36,7 +36,7 @@ about
 |
 | Text is UTF-8 with its length in bytes, so it can contain U+0000. Text that you pass is copied, and may say
 | GOCCIA_NUL_TERMINATED for its length. Text and bytes that you are given are yours: free them with goccia_free. Text
-| is followed by a NUL that its length does not count.
+| is followed by a NUL that its length does not count, and the pointer to the length of UTF-8 text may be NULL.
 
 section Version
 

@@ -28,6 +28,7 @@
 #include <arpa/inet.h>
 #include <dlfcn.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #endif
 #if defined(__APPLE__)
@@ -37,13 +38,11 @@
 #include <fcntl.h>
 #include <malloc.h>
 #include <netdb.h>
-#include <sys/mman.h>
 #endif
 #if defined(__linux__) && defined(__x86_64__)
 #define HAS_JIT 1 /* where the engine compiles (docs/build-system.md, Shared Library) */
 #include <asm/prctl.h>
 #include <signal.h>
-#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -761,6 +760,7 @@ static void mistakes(void) {
   goccia_engine engine = create(), ended;
   goccia_value value = {1, 1}, old, result;
   size_t length;
+  uint16_t *units;
   double number = 7;
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_new_number, engine, 1, NULL);
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_new_string, engine, NULL, 3, &value);
@@ -771,6 +771,7 @@ static void mistakes(void) {
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_new_function, engine, SIZED("\xff"), 0, never_called, &kept_data, spoil, &value);
   old = evaluate(engine, "({})");
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_to_text, engine, old, NULL, &length);
+  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_to_utf16, engine, old, &units, NULL);
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_call, engine, old, old, NULL, 1, &result);
   /* the script's own mistake is no refusal */
   FAILS(GOCCIA_THROWN, goccia_call, engine, old, old, NULL, 0, &result);
@@ -978,10 +979,14 @@ static void expect_property(goccia_engine engine, goccia_value object, const cha
 static void expect_json(goccia_engine engine, goccia_value value, const char *wanted) {
   char *json;
   size_t length;
-  WORKS(goccia_to_json, engine, value, &json, &length);
-  if (!wanted ? json != NULL || length : !json || strcmp(json, wanted) || length != strlen(wanted))
-    fail("expected JSON %s and got %s", wanted ? wanted : "NULL", json ? json : "NULL");
-  lib.goccia_free(json);
+  int asked;
+  for (asked = 0; asked < 2; asked++) {
+    WORKS(goccia_to_json, engine, value, &json, asked ? &length : NULL);
+    if (!wanted ? json != NULL : !json || strcmp(json, wanted))
+      fail("expected JSON %s and got %s", wanted ? wanted : "NULL", json ? json : "NULL");
+    if (asked && length != (wanted ? strlen(wanted) : 0)) fail("%lu bytes of JSON %s", (unsigned long)length, wanted);
+    lib.goccia_free(json);
+  }
 }
 
 static goccia_value text_value(goccia_engine engine, const char *text) {
@@ -1028,6 +1033,9 @@ static void values_made_and_read(void) {
   WORKS(goccia_new_bigint_text, engine, SIZED("0x123456789abcdef0123456789"), &value);
   WORKS(goccia_to_bigint_text, engine, value, &digits, &length);
   if (strcmp(digits, "90144042682896311822508713865") || length != strlen(digits)) fail("a BigInt's digits are %s", digits);
+  lib.goccia_free(digits);
+  WORKS(goccia_to_bigint_text, engine, value, &digits, NULL);
+  if (strcmp(digits, "90144042682896311822508713865")) fail("without a length a BigInt's digits are %s", digits);
   lib.goccia_free(digits);
   WORKS(goccia_to_int64, engine, value, &number);
   if ((uint64_t)number != 0xabcdef0123456789ull)
@@ -3152,6 +3160,42 @@ static void wake_and_stop(void) {
   destroy(shared.engine);
 }
 
+/* The config's limits hold for a call, a construction and a timer's callback as they do for a run: `source` gives a
+   function that never ends. The engine goes on after each, with new limits */
+static void end_direct_calls(goccia_config *config, goccia_status wanted, const char *source) {
+  goccia_engine engine = create_with(config);
+  goccia_value self = {0}, result, function = evaluate(engine, source);
+  WORKS(goccia_global, engine, &result);
+  WORKS(goccia_set, engine, result, SIZED("endless"), function);
+  lib.goccia_unref(result);
+  FAILS(wanted, goccia_call, engine, function, self, NULL, 0, &result);
+  expect(engine, GOCCIA_OK, "1 + 1", "2");
+  FAILS(wanted, goccia_construct, engine, function, NULL, 0, &result);
+  expect(engine, GOCCIA_OK, "1 + 1", "2");
+  lib.goccia_unref(evaluate(engine, "setTimeout(endless, 1); setTimeout(() => {}, 100000)"));
+  FAILS_ONCE(wanted, goccia_run_pending, engine, -1);
+  expect_pending(engine, "a limit in a timer's callback", GOCCIA_PENDING_NONE);
+  expect(engine, GOCCIA_OK, "1 + 1", "2");
+  lib.goccia_unref(function);
+  destroy(engine);
+}
+
+static void limits_on_direct_calls(void) {
+  static const char SPINS[] = "(function () { try { for (;;) {} } catch {} })";
+  goccia_config *config;
+  WORKS(goccia_config_new, &config);
+  WORKS(goccia_config_set_time_limit, config, 200);
+  end_direct_calls(config, GOCCIA_TIMEOUT, SPINS);
+  WORKS(goccia_config_new, &config);
+  WORKS(goccia_config_set_instruction_limit, config, 1000000);
+  end_direct_calls(config, GOCCIA_INSTRUCTION_LIMIT, SPINS);
+  WORKS(goccia_config_new, &config);
+  WORKS(goccia_config_set_memory_limit, config, 16 << 20);
+  /* the script can catch a refused allocation, but not go on for ever */
+  end_direct_calls(config, GOCCIA_MEMORY_LIMIT,
+                   "(function () { const held = []; for (;;) try { held.push(new Array(1000).fill(1)) } catch {} })");
+}
+
 /* ---- cases: several engines on a thread ---- */
 
 /* four engines on this thread, used in turn and freed in an order that `round` picks: what one's script did is not in
@@ -4435,7 +4479,6 @@ static void icu_beside_the_library(void) {
 }
 #endif
 
-#ifdef __linux__
 static void *load_and_compute(void *unused) {
   goccia_engine engine;
   if (!handle) load(library_path);
@@ -4448,18 +4491,24 @@ static void *load_and_compute(void *unused) {
   return unused;
 }
 
+/* takes memory from where the library gets the place of a thread's variables: pages, or on Windows the process's heap */
+static void take_memory(size_t size) {
+#ifdef _WIN32
+  if (!HeapAlloc(GetProcessHeap(), 0, size)) fail("HeapAlloc");
+#else
+  if (mmap(NULL, size, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED) fail("mmap");
+#endif
+}
+
 /* a thread often gets the id of one that ended, but not the place of its variables */
 static void loaded_by_a_thread_that_ended(void) {
   int round, taken;
   unload();
   for (round = 0; round < 6; round++) {
     run_threads(1, load_and_compute);
-    for (taken = 0; taken < 4; taken++)
-      if (mmap(NULL, (size_t)(16 + round + 4 * taken) << 12, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED)
-        fail("mmap");
+    for (taken = 0; taken < 4; taken++) take_memory((size_t)(16 + round + 4 * taken) << 12);
   }
 }
-#endif
 #endif
 
 /* ---- the program ---- */
@@ -4497,6 +4546,7 @@ static const struct {
     {"memory that the program keeps for the script", memory_of_the_program},
     {"pending work", pending_work},
     {"waking and stopping", wake_and_stop},
+    {"limits on direct calls", limits_on_direct_calls},
     {"several engines on a thread", several_engines_on_a_thread},
     {"an engine used in another one's callback", engine_in_a_callback},
     {"a stop and a time limit end their own engine's call", limits_of_two_engines},
@@ -4519,9 +4569,7 @@ static const struct {
 #endif
     {"nothing stays behind", nothing_stays_behind},
 #ifndef LINKED
-#ifdef __linux__
     {"loaded by a thread that ended", loaded_by_a_thread_that_ended},
-#endif
     {"unload and load again", unload_and_load_again},
     {"unload with work left", unload_with_work_left},
     {"unload without goccia_shutdown", unload_without_shutting_down},
