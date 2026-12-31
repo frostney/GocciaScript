@@ -62,7 +62,7 @@ procedure DiscardWeakCleanup(Mark: Int64);
 implementation
 
 uses
-  Generics.Collections, Goccia.VM,
+  SysUtils, Generics.Collections, Goccia.VM,
   Goccia.ThreadState;
 
 const
@@ -110,6 +110,7 @@ type
     Watches: array of TWatch;
     WatchCount: Integer;
     EphChanged: Boolean;
+    EphAll: Integer;        { the collection that keeps every entry, for lack of memory to watch their keys }
   end;
 
 threadvar
@@ -128,6 +129,7 @@ end;
 
 { ---- ephemerons ---- }
 
+{ EphemeronPass keeps every entry when the system has no memory for this }
 procedure Watch(S: PWeakState; P: Pointer; T: PEphTable; Idx: Integer);
 var H: Integer;
 begin
@@ -175,14 +177,32 @@ begin
     for I := 0 to T^.Count - 1 do ProcessEntry(S, T, I, Epoch);
 end;
 
-function EphemeronHook: Boolean;
-var S: PWeakState; Epoch, I, N, H: Integer; P: Pointer;
+{ every entry this collection may drop is kept as if its key and its table were in use: what waits for a key is not
+  known, for lack of memory. The next collection that has it drops what nothing uses }
+procedure KeepEntries(S: PWeakState);
+var I, J, K, N: Integer; T: PEphTable; P: Pointer;
 begin
-  Result := False;
-  S := WeakStateNow;
-  if (S = nil) or (S^.TableCount = 0) then Exit;
-  Epoch := GCEpochNow;
-  S^.EphChanged := False;
+  for I := 0 to S^.TableCount - 1 do
+  begin
+    T := S^.Tables[I];
+    P := T^.Box;
+    GCVisitPtr(P);   { (SweepTables follows a moved table and key) }
+    if GCInMinor then N := T^.YoungCount else N := T^.Count;
+    for J := 0 to N - 1 do
+    begin
+      if GCInMinor then K := T^.Young[J] else K := J;
+      P := T^.Entries[K].Key;
+      if P = nil then Continue;
+      GCVisitPtr(P);
+      GCVisitValue(T^.Entries[K].Value);
+    end;
+  end;
+end;
+
+{ one step of the fixpoint: S^.EphChanged tells whether it visited a value. The system may refuse it memory }
+procedure EphemeronPass(S: PWeakState; Epoch: Integer);
+var I, H: Integer; P: Pointer;
+begin
   if S^.EphEpoch <> Epoch then
   begin
     { this collection's first call: every table }
@@ -212,7 +232,30 @@ begin
     end;
     GCEphKeysClear;
   end;
+end;
+
+function EphemeronHook: Boolean;
+var S: PWeakState; Epoch: Integer; Missing: Boolean;
+begin
+  Result := False;
+  S := WeakStateNow;
+  if (S = nil) or (S^.TableCount = 0) then Exit;
+  Epoch := GCEpochNow;
+  if S^.EphAll = Epoch then Exit;
+  S^.EphChanged := False;
+  { (what is on the list before the first step waits for nothing) }
+  Missing := (S^.EphEpoch = Epoch) and GCEphKeysMissing;
+  if not Missing then
+    try
+      EphemeronPass(S, Epoch);
+    except
+      on EOutOfMemory do Missing := True;
+    end;
   Result := S^.EphChanged;
+  if not Missing then Exit;
+  S^.EphAll := Epoch;
+  KeepEntries(S);
+  Result := True;
 end;
 
 procedure DeleteEntry(T: PEphTable; I: Integer);
@@ -224,15 +267,33 @@ begin
 end;
 
 procedure CompactTable(T: PEphTable);
-var I, N: Integer;
+var I, N: Integer; Index: TPtrIntMap;
 begin
   N := 0;
-  T^.Index.Clear;
+  Index := nil;
+  try
+    Index := TPtrIntMap.Create;
+    for I := 0 to T^.Count - 1 do
+      if T^.Entries[I].Key <> nil then
+      begin
+        Index.Add(T^.Entries[I].Key, N);
+        Inc(N);
+      end;
+  except
+    on EOutOfMemory do
+    begin
+      { the table keeps its gaps until a later collection }
+      Index.Free;
+      Exit;
+    end;
+  end;
+  T^.Index.Free;
+  T^.Index := Index;
+  N := 0;
   for I := 0 to T^.Count - 1 do
     if T^.Entries[I].Key <> nil then
     begin
       T^.Entries[N] := T^.Entries[I];
-      T^.Index.Add(T^.Entries[N].Key, N);
       Inc(N);
     end;
   for I := N to T^.Count - 1 do T^.Entries[I].Value := VUndefined;
@@ -280,7 +341,8 @@ begin
         end
         else DeleteEntry(T, Idx);
       end;
-      T^.YoungCount := 0;
+      { a key or value that stayed in the nursery is looked at again }
+      if not GCYoungKept then T^.YoungCount := 0;
     end
     else
     begin
@@ -360,6 +422,7 @@ begin
   Result^.NextCell := 0;
   Result^.TableCount := 0;
   Result^.EphEpoch := -1;
+  Result^.EphAll := -1;
   Result^.WatchHead := TPtrIntMap.Create;
   Result^.WatchCount := 0;
   WeakStateVar := Result;

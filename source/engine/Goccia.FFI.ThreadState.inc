@@ -16,6 +16,7 @@ ThreadStateAdd(FieldRefs, SizeOf(FieldRefs), 'Goccia.FFI.FieldRefs');
 ThreadStateAdd(Ties, SizeOf(Ties), 'Goccia.FFI.Ties');
 ThreadStateAdd(RootBufs, SizeOf(RootBufs), 'Goccia.FFI.RootBufs');
 ThreadStateAdd(FreeRoots, SizeOf(FreeRoots), 'Goccia.FFI.FreeRoots');
+ThreadStateAdd(FreeRootCount, SizeOf(FreeRootCount), 'Goccia.FFI.FreeRootCount');
 ThreadStateAdd(TypeProto, SizeOf(TypeProto), 'Goccia.FFI.TypeProto');
 ThreadStateAdd(AggProto, SizeOf(AggProto), 'Goccia.FFI.AggProto');
 ThreadStateAdd(ABProto, SizeOf(ABProto), 'Goccia.FFI.ABProto');
