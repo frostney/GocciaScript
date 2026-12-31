@@ -652,7 +652,7 @@ time in code read from a file (`TFuncTemplate.Loaded`), an import's read also th
 none yet. A module's cell table is an object of its own kind (`okModCells`), so a file whose code copies it into a
 register JavaScript reads hands over only an empty object with no prototype, no properties and no path to a cell:
 `Execute` checks it, FastLoop and the baseline JIT hand
-those instructions to `Execute`, and the optimizing tier leaves such templates alone. An async function's
+those instructions to `Execute`, and the optimizing tier leaves a template that holds one alone. An async function's
 promise register is checked each time the function resumes, and a function whose promise is gone is not resumed. A class field's definition
 (`opDefField`) is checked in every tier instead: FastLoop and the baseline
 JIT test that the receiver is an object inline (the JIT's slow path in `JH_DefField`), and the optimizing tier's

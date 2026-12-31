@@ -92,7 +92,7 @@ var
       Bad(Format('inline cache %d is instruction %d''s too', [K, U]));
   end;
 
-  procedure Upv(K: Integer);
+  procedure Upv(K: Int64);
   begin
     if (K < 0) or (K > High(T^.Upvals)) then Bad(Format('upvalue %d outside 0..%d', [K, High(T^.Upvals)]));
   end;
@@ -217,7 +217,8 @@ begin
       opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opLoadHole, opRet, opThrow, opCheckThis,
       opIterClose, opIterCheckObj:
         Reg(A);
-      opGetUpv, opSetUpv: begin Reg(A); Upv(B); end;
+      { all 40 bits of the index (InsUpv reads the low 32) }
+      opGetUpv, opSetUpv: begin Reg(A); Upv(Ins_ shr 24); end;
       opClose:
         begin
           OneOf(A, 0, T^.MaxRegs, 'first register to close');

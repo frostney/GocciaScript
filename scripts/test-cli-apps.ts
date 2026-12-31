@@ -28888,10 +28888,10 @@ await section("Runner and Test262 Runner: a jump over 8,388,608 instructions or 
 // #3000: opRegExp carried the pattern's constant index in 16-bit B without a range check, so a regular expression
 // literal after 65,536 constants wrapped modulo 65,536 and built from an earlier constant. It now carries the
 // canonical flags bitmask in B and the pattern's 24-bit constant index in C. The same audit found two other
-// unchecked B-operand wraps: opGetUpv/opSetUpv (16-bit upvalue index, now refused past 65,536) and
+// unchecked B-operand wraps: opGetUpv/opSetUpv (16-bit upvalue index, wider since #3120) and
 // opDefGetter/opDefSetter/opDefGetterC/opDefSetterC/opAddPriv (bit 15 flag colliding with registers >= 32,768,
 // now moved to C).
-await section("Runner and Bundler: RegExp literals past 65,536 constants, high-register accessors and upvalue limits (#3000)...", async () => {
+await section("Runner and Bundler: RegExp literals past 65,536 constants, high-register accessors and captures past 65,536 (#3000, #3120)...", async () => {
   const tmp = makeTmp();
   try {
     const runScript = async (
@@ -28992,33 +28992,88 @@ await section("Runner and Bundler: RegExp literals past 65,536 constants, high-r
       }
     }
 
-    // 3. Upvalue boundary: 65,536 upvalues runs in the interpreter and, on Linux x86-64, with the JIT on (a
-    // function this long may stay interpreted past the JIT's code size cap, so no compile is asserted);
-    // 65,537 is refused with the limit
+    // 3. #3120: captures past 65,536. The script's hot captures exactly `total` bindings: those keep reads, then its
+    // own six, which so have the last indices (GOCCIA_DUMP shows them). Interpreted, compiled by the baseline JIT and by the optimizing tier
+    // (both only on Linux x86-64; GOCCIA_JITMAP shows the compiles), from source and from a .gbc file. The module's hot
+    // captures its imports' caches as well; from a file its import reads are checked at run time, which keeps the
+    // optimizing tier out
     {
-      const makeUpvalSrc = (total: number) => {
-        const n1 = 33000;
-        const n2 = total - n1;
-        const outerDecls = Array.from({ length: n1 }, (_, i) => `const a${i} = ${i};`).join("\n");
-        const midDecls = Array.from({ length: n2 }, (_, i) => `const b${i} = ${100000 + i};`).join("\n");
-        const innerRefs = Array.from({ length: n1 }, (_, i) => `a${i}`)
-          .concat(Array.from({ length: n2 }, (_, i) => `b${i}`))
-          .join(";\n");
-        return `const outer = () => {\n${outerDecls}\nconst mid = () => {\n${midDecls}\nconst inner = () => {\n${innerRefs};\nreturn b${n2 - 1};\n};\nreturn inner();\n};\nreturn mid();\n};\nconsole.log(outer());\n`;
+      const n1 = 33000;
+      const makeCaptureSrc = (kept: number, isModule: boolean) => {
+        const declare = (name: string, count: number, from: number) =>
+          Array.from({ length: count }, (_, i) => `const ${name}${i} = ${from + i};`).join("\n");
+        const names = Array.from({ length: kept }, (_, i) => (i < n1 ? `a${i}` : `b${i - n1}`)).join(",");
+        return [
+          isModule ? 'import { step, seen, note } from "./captures-lib.mjs";' : "const step = 1; const note = () => {}; const seen = 0;",
+          "const outer = () => {",
+          "let sum = 0; let high = 7; let text = \"s\"; const add = (x) => x + high;",
+          declare("a", n1, 0),
+          "const mid = () => {",
+          declare("b", kept - n1, n1),
+          "const hot = (n) => {",
+          `  const keep = () => [${names}];`,
+          "  if (n < 0) { return keep(); }",
+          "  let i = 0;",
+          "  while (i < n) { high = high + step; sum = sum + (high & 3) + add(i) % 5; i++; }",
+          '  text = text.length > 5 ? "t" : text + "u";',
+          "  note();",
+          "  return high;",
+          "};",
+          "let last = 0; let k = 0;",
+          "while (k < 40) { last = hot(5000); k++; }",
+          "const all = hot(-1);",
+          "return [last, sum, high, text, seen, all.length, all.reduce((x, y) => x + y, 0)].join();",
+          "};",
+          "return mid();",
+          "};",
+          "console.log(outer());",
+          "",
+        ].join("\n");
       };
-      const passSrc = makeUpvalSrc(65536);
-      const upvalTiers = [["interpreter", { GOCCIA_JIT: "0" }]] as [string, Record<string, string>][];
-      if (jitHere) upvalTiers.push(["jit", { GOCCIA_JIT: "1", GOCCIA_JIT_HOT: "1" }]);
-      for (const [label, env] of upvalTiers) {
-        const res = await runScript(`upval-65536-${label}.js`, passSrc, env);
-        if (res.exitCode !== 0 || res.output !== "132535") {
-          throw new Error(`upval-65536-${label}: expected 132535, got exit ${res.exitCode}: ${res.output}\n${res.stderr}`);
-        }
+      writeFileSync(join(tmp, "captures-lib.mjs"),
+        "export const step = 1;\nexport let seen = 0;\nexport const note = () => { seen = seen + 1; };\n");
+      const flags = ["--compat-while-loops"];
+      const tiers = [["interpreter", { GOCCIA_JIT: "0", GOCCIA_DUMP: "hot" }]] as [string, Record<string, string>][];
+      if (jitHere) {
+        tiers.push(["base", { GOCCIA_JIT: "1", GOCCIA_JIT_HOT: "1", GOCCIA_OPT: "0", GOCCIA_JITMAP: "1" }]);
+        tiers.push(["opt", { GOCCIA_JIT: "1", GOCCIA_JITMAP: "1" }]);
       }
-      const refuseRes = await runScript("upval-65537.js", makeUpvalSrc(65537));
-      const combined = `${refuseRes.output}\n${refuseRes.stderr}`;
-      if (refuseRes.exitCode === 0 || !combined.includes("Too many upvalues in one function: more than 65536")) {
-        throw new Error(`upval-65537.js: expected refusal naming 65536 upvalues, got exit ${refuseRes.exitCode}: ${combined}`);
+      for (const total of [65536, 65537, 66000]) {
+        const kept = total - 6;
+        for (const isModule of [false, true]) {
+          const name = `captures-${total}.${isModule ? "mjs" : "js"}`;
+          const src = makeCaptureSrc(kept, isModule);
+          const want = `200007,700000,200007,tuuuu,${isModule ? 40 : 0},${kept},${(kept * (kept - 1)) / 2}`;
+          const compiled = (label: string, stderr: string) => new RegExp(`^jitmap \\S+ \\d+ ${label} hot len `, "m").test(stderr);
+          const results = await Promise.all(tiers.map(async ([label, env]) =>
+            [label, await runScript(`${label}-${name}`, src, env, flags)] as const));
+          for (const [label, res] of results) {
+            if (res.exitCode !== 0 || res.output !== want) {
+              throw new Error(`${name}, ${label}: expected ${want}, got exit ${res.exitCode}: ${res.output}\n${res.stderr.slice(0, 2000)}`);
+            }
+            if (label === "interpreter" && !isModule) {
+              const indices = [...res.stderr.matchAll(/ op[GS]etUpv +A=\d+ K=(\d+)$/gm)].map((m) => Number(m[1]));
+              if (Math.max(...indices) !== total - 1) throw new Error(`${name}: hot captures ${Math.max(...indices) + 1} bindings, expected ${total}`);
+            }
+            if (label !== "interpreter" && !compiled(label, res.stderr)) {
+              throw new Error(`${name}: no ${label} compile of hot\n${res.stderr.slice(0, 2000)}`);
+            }
+          }
+          const gbcPath = join(tmp, `${name}.gbc`);
+          const bundle = spawnSync([BUNDLER, ...flags, join(tmp, `interpreter-${name}`), `--output=${gbcPath}`], { stdout: "pipe", stderr: "pipe" });
+          if (bundle.exitCode !== 0) throw new Error(`GocciaBundler failed on ${name}: ${bundle.stderr.toString()}`);
+          for (const [label, env] of tiers) {
+            const run = spawnSync([RUNNER, ...flags, gbcPath], { stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } });
+            const lines = normalizeLineEndings(run.stdout.toString()).split("\n")
+              .filter((l) => !l.startsWith("Running script") && !l.trimStart().startsWith("Lex:") && l !== "");
+            if (run.exitCode !== 0 || lines.join("\n") !== want) {
+              throw new Error(`${name}.gbc, ${label}: expected ${want}, got exit ${run.exitCode}: ${lines.join("\n")}\n${run.stderr.toString().slice(0, 2000)}`);
+            }
+            if ((label === "base" || (label === "opt" && !isModule)) && !compiled(label, normalizeLineEndings(run.stderr.toString()))) {
+              throw new Error(`${name}.gbc: no ${label} compile of hot\n${run.stderr.toString().slice(0, 2000)}`);
+            }
+          }
+        }
       }
     }
 

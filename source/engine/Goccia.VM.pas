@@ -12383,13 +12383,13 @@ LReload:
       opGetUpv:
         begin
           Ups := PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2));
-          U := PUpval(PtrOf(Ups^.Data[(I shr 24) and $FFFF]));
+          U := PUpval(PtrOf(Ups^.Data[InsUpv(I)]));
           if U^.StackIndex >= 0 then R[A] := VStack[U^.StackIndex] else R[A] := U^.Value;
         end;
       opSetUpv:
         begin
           Ups := PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2));
-          U := PUpval(PtrOf(Ups^.Data[(I shr 24) and $FFFF]));
+          U := PUpval(PtrOf(Ups^.Data[InsUpv(I)]));
           if U^.StackIndex >= 0 then VStack[U^.StackIndex] := R[A]
           else
           begin
