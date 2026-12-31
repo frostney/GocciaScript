@@ -25,6 +25,8 @@ import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { spawnSync } from "./test-cli/spawn";
 
 const OPEN = `const library = FFI.open("./fixtures/ffi/libfixture" + FFI.suffix);`;
+/** ARM Linux: Free Pascal ends the process without running a library's own end function (#4067). */
+const RUNS_END_FUNCTIONS = !(process.platform === "linux" && process.arch === "arm64");
 const KEEP_VALUE = `if (!library.bind("ffi_keep_thread_value", { args: [], returns: "bool" })()) throw new Error("no thread value");`;
 
 const scratch = mkdtemp("goccia-ffi-library-unload-");
@@ -59,7 +61,7 @@ try {
     [
       "fixture: thread value cleaned up",
       "fixture: thread value cleaned up",
-      "fixture: unloaded",
+      ...(RUNS_END_FUNCTIONS ? ["fixture: unloaded"] : []),
     ],
   );
   expectLines(

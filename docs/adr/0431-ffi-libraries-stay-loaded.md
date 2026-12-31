@@ -37,7 +37,8 @@ Alternatives considered:
 
 ## Consequences
 
-- A library's own end-of-process code runs when the process ends, as in a C program linked to it.
+- A library's own end-of-process code runs when the process ends, as in a C program linked to it. On ARM Linux it does
+  not yet ([#4067](https://github.com/frostney/GocciaScript/issues/4067)).
 - An embedder that frees an engine keeps the libraries its scripts used in memory, once each: opening a library again
   gives the copy that is loaded. On Windows their files stay in use until the process ends.
 - A library rebuilt while the process runs is loaded anew only under another file or path.
