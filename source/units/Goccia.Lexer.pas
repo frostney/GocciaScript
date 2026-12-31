@@ -203,6 +203,13 @@ type
     // cannot be reused and must be re-lexed under the parser's real goal
     // (issue #808).
     function HasGoalSensitiveTokenSince(const ACount: Integer): Boolean;
+    // The first token at or after index AIndex that SplitGreater split off, or
+    // MaxInt.
+    function SplitFrom(const AIndex: Integer): Integer;
+    // Whether the token that the last scan started, one a lexer error ended
+    // included, starts with a character whose token depends on the lexical
+    // goal: '/' or '}'.
+    function ScansGoalSensitiveToken: Boolean;
     function ScanNextToken(const ALexicalGoal: TGocciaLexicalGoal): TGocciaToken;
     { Off by default. A speculative parse can re-lex the same span, so the
       recorded set is de-duplicated and ordered by start offset on the way
@@ -614,6 +621,32 @@ begin
           Exit(True);
     end;
   Result := False;
+end;
+
+function TGocciaLexer.SplitFrom(const AIndex: Integer): Integer;
+var
+  Low, High, Middle: Integer;
+begin
+  Low := 0;
+  High := FSplitCount;
+  while Low < High do
+  begin
+    Middle := (Low + High) div 2;
+    if FSplits[Middle].TokenIndex < AIndex then
+      Low := Middle + 1
+    else
+      High := Middle;
+  end;
+  if Low < FSplitCount then
+    Result := FSplits[Low].TokenIndex
+  else
+    Result := MaxInt;
+end;
+
+function TGocciaLexer.ScansGoalSensitiveToken: Boolean;
+begin
+  Result := (FStart >= 1) and (FStart <= Length(FSource)) and
+    CharInSet(FSource[FStart], ['/', '}']);
 end;
 
 function TGocciaLexer.GetSourceLines: TStringList;
@@ -1825,6 +1858,7 @@ var
   LeadingZero: Boolean;
   Lexeme: string;
   Steps: Integer;
+  TokenType: TGocciaTokenType;
 
   procedure ConsumeDigitsWithSeparators(const AValidDigits: TSysCharSet);
   var
@@ -1981,23 +2015,23 @@ begin
       raise TGocciaLexerError.Create('Invalid BigInt literal: a leading 0 is not allowed',
         FLine, FColumn, FFileName, GetSourceLines, SSuggestNumberFormatValid);
     Advance;
+    TokenType := gttBigInt;
     Lexeme := Copy(FSource, FStart, FCurrent - FStart - 1); // Exclude 'n'
-    if HasSeparator then
-      Lexeme := WithoutSeparators(Lexeme);
-    AddToken(gttBigInt, Lexeme);
   end
   else
   begin
+    TokenType := gttNumber;
     Lexeme := Copy(FSource, FStart, FCurrent - FStart);
-    if HasSeparator then
-      Lexeme := WithoutSeparators(Lexeme);
-    AddToken(gttNumber, Lexeme);
   end;
   // ES2026 §12.9.3: the source character immediately following a NumericLiteral must not be an IdentifierStart
-  // or DecimalDigit
+  // or DecimalDigit. Raised before the token is added, as every error of the lexer is: a scan that meets one
+  // goes back to the end of the last token, so that the next reading meets it again.
   if CharInSet(Peek, ['0'..'9', 'a'..'z', 'A'..'Z', '$', '_', '\']) then
     raise TGocciaLexerError.Create('Identifier starts immediately after a numeric literal',
       FLine, FColumn, FFileName, GetSourceLines, SSuggestNumberFormatValid);
+  if HasSeparator then
+    Lexeme := WithoutSeparators(Lexeme);
+  AddToken(TokenType, Lexeme);
 end;
 
 function TGocciaLexer.IsSourceIdentifierStartCodePoint(
