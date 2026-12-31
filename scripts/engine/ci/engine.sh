@@ -254,12 +254,14 @@ STEP
 # deopt), an exit of an embedded call makes no removed object over the call's operands (#3863), a property read
 # reuses only a value of the kind the code after it expects, and a number reused or forwarded where that code
 # checks an object is in the register it checks, and is checked where that code reads a number of another kind
-# (#3864, #3866, #3867); each script warms its code up, then gives it the values that fail those checks (or fills
-# the nursery), at the default threshold and with every function compiled at once, and with the JIT off for the
-# results the script expects.
+# (#3864, #3866, #3867), and a legacy caller or arguments read sees the frames of inlined functions and their
+# parameters, an object that would not have been allocated included (#4075); each script warms its code up, then
+# gives it the values that fail those checks (or fills the nursery), at the default threshold and with every
+# function compiled at once, and with the JIT off for the results the script expects.
 step "Optimized code's speculations and folds hold for the values that defeat them" <<'STEP'
 for f in opt-inline-recv opt-phi-unbox opt-new-array opt-string-fold opt-exit-baseline-ics opt-pow-embed \
-  opt-region-loop-nest opt-embed-virtual opt-get-reuse-kind opt-number-receiver opt-forwarded-kind; do
+  opt-region-loop-nest opt-embed-virtual opt-get-reuse-kind opt-number-receiver opt-forwarded-kind \
+  legacy-reflection-optimized; do
   for mode in GOCCIA_JIT=0 GOCCIA_JIT_HOT= GOCCIA_JIT_HOT=1; do
     scripts/engine/ci/prints-ok.sh env "$mode" build/engine/goccia scripts/engine/regress/$f.js
   done

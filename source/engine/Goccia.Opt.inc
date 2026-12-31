@@ -9887,10 +9887,11 @@ end;
   value, a read of it is that value, and each exit where a register holding one is live makes it there
   (OVMaterialize) with the fields it has. One pass over the blocks in reverse postorder reads the nodes as
   OBuildSSA left them (Saved); whatever lets an object escape (a store of it, a call that reads it, a comparison,
-  a join or a loop's back edge that does not hold it as the other ways in do) excludes the allocations it came
-  from, and the pass runs again, until one finds nothing; then a last pass rewrites the nodes. A register written
-  otherwise than by the nodes it tracks (a number in OMap) shows in a frame state that holds it, and drops out; an
-  embedded instruction's frame state leaves out what it flushes before it, so WalkBlock drops those first }
+  a parameter that a legacy arguments read can see (OParamsRead), a join or a loop's back edge that does not hold it
+  as the other ways in do) excludes the allocations it came from, and the pass runs again, until one finds nothing;
+  then a last pass rewrites the nodes. A register written otherwise than by the nodes it tracks (a number in OMap)
+  shows in a frame state that holds it, and drops out; an embedded instruction's frame state leaves out what it
+  flushes before it, so WalkBlock drops those first }
 function OVirtualize: Boolean;
 const
   PH_BASE = 1 shl 28;   { a check pass's stand-in for a phi it would make (PhKind its kind) }
