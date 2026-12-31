@@ -254,15 +254,24 @@ STEP
 # deopt), an exit of an embedded call makes no removed object over the call's operands (#3863), a property read
 # reuses only a value of the kind the code after it expects, and a number reused or forwarded where that code
 # checks an object is in the register it checks, and is checked where that code reads a number of another kind
-# (#3864, #3866, #3867); each script warms its code up, then gives it the values that fail those checks (or fills
-# the nursery), at the default threshold and with every function compiled at once, and with the JIT off for the
-# results the script expects.
+# (#3864, #3866, #3867), and a legacy caller or arguments read sees the frames of inlined functions and their
+# parameters, an object that would not have been allocated included (#4075); each script warms its code up, then
+# gives it the values that fail those checks (or fills the nursery), at the default threshold and with every
+# function compiled at once, and with the JIT off for the results the script expects.
 step "Optimized code's speculations and folds hold for the values that defeat them" <<'STEP'
 for f in opt-inline-recv opt-phi-unbox opt-new-array opt-string-fold opt-exit-baseline-ics opt-pow-embed \
-  opt-region-loop-nest opt-embed-virtual opt-get-reuse-kind opt-number-receiver opt-forwarded-kind; do
+  opt-region-loop-nest opt-embed-virtual opt-get-reuse-kind opt-number-receiver opt-forwarded-kind \
+  legacy-reflection-optimized; do
   for mode in GOCCIA_JIT=0 GOCCIA_JIT_HOT= GOCCIA_JIT_HOT=1; do
     scripts/engine/ci/prints-ok.sh env "$mode" build/engine/goccia scripts/engine/regress/$f.js
   done
+done
+# four functions of the last script keep a parameter's object allocated: a region that is not made would test the baseline
+scripts/engine/ci/prints-ok.sh --log "$RUNNER_TEMP/optlog.txt" env GOCCIA_OPTLOG=1 \
+  build/engine/goccia scripts/engine/regress/legacy-reflection-optimized.js
+for f in loop7 loop8 loop9 own; do
+  grep "^virt $f .*:param" "$RUNNER_TEMP/optlog.txt"
+  grep -q "^opt $f .* ok TRUE" "$RUNNER_TEMP/optlog.txt"
 done
 STEP
 
