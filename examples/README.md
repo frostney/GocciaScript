@@ -75,7 +75,7 @@ bun run scripts/test-examples.ts static-site-generator
 
 ## `libgoccia`
 
-Programs that run scripts through [the shared library](../docs/libgoccia.md). Its download has a copy of them. The first lines of each say how to build it, and [Your First Program with libgoccia](../docs/libgoccia-tutorial.md) has the commands for each system.
+Programs that run scripts through [the shared library](../docs/libgoccia.md). Its download has a copy of them. [Your First Program with libgoccia](../docs/libgoccia-tutorial.md) has the commands that build `hello.c` and `shop.c` on each system. The first lines of the other programs say how to build them.
 
 | Program | What it does | Its declarations of the library |
 |---------|--------------|---------------------------------|

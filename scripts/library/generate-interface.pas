@@ -783,8 +783,10 @@ begin
     Output.Add('');
     AddProse(Output, About, nil);
     Output.Add('');
-    Output.Add('The header has two more macros. `GOCCIA_NUL_TERMINATED` is `((size_t)-1)`, the length of text that ends at ' +
-      'its first NUL. `GOCCIA_FUNCTIONS(X)` is `X(name)` for every function, for a program that loads the library itself.');
+    Output.Add('The header has four more macros. `GOCCIA_CALL` is the calling convention of every function and callback: ' +
+      '`__cdecl` on Windows, which matters in a 32-bit program, and nothing elsewhere. `GOCCIA_API` declares a function ' +
+      'of the library. `GOCCIA_NUL_TERMINATED` is `((size_t)-1)`, the length of text that ends at its first NUL. ' +
+      '`GOCCIA_FUNCTIONS(X)` is `X(name)` for every function, for a program that loads the library itself.');
     for I := 0 to Items.Count - 1 do
     begin
       Item := ItemAt(I);

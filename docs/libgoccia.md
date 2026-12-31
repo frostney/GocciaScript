@@ -105,7 +105,7 @@ Every call that can fail returns a status. There are three kinds:
 
 For `GOCCIA_THROWN`, the error has the name, the message, the stack, and the file and line where it was made. `goccia_error_value` gives you the value itself, because a script can throw anything.
 
-The engine goes on after a failure. What is different is the work that was left, such as timers and promises. When the script throws, that work stays. When it reaches a limit or is stopped, the work is dropped.
+The engine goes on after a failure. What is different is the work that was left, such as timers and promises. When the script throws, that work stays. When it reaches a limit or is stopped, the work is dropped. A stop that came before the call began leaves it.
 
 Some errors have no call to come back from: a promise fails, and nothing in the script handles it. Set [`goccia_on_unhandled_rejection`](libgoccia-reference.md#goccia_on_unhandled_rejection) on every engine to hear of these. This callback makes them end the call that ran the script:
 
@@ -186,7 +186,7 @@ Timers fire in real time. In [a deterministic engine](libgoccia-reference.md#goc
 
 **To get the result of an async function,** call it and ask `goccia_promise_result` for the promise after each `goccia_run_pending`. [`checkout.c`](../examples/libgoccia/c/checkout.c) does that.
 
-**A module can stop half-way.** When `goccia_pending_state` gives `GOCCIA_PENDING_WAITING`, a module's top-level `await` waits for something that nothing in the engine can bring about any more, only a call of yours. If you have no such call to make, the module didn't run to its end. `goccia_run` has returned `GOCCIA_OK` for it, so check for this state when it matters to you.
+**A module can stop half-way.** When `goccia_pending_state` gives `GOCCIA_PENDING_WAITING`, a module's top-level `await` waits for something that nothing in the engine can bring about any more, only a call of yours. If you have no such call to make, the module didn't run to its end. `goccia_run` has returned `GOCCIA_OK` for it, so check for this state when it matters to you. It is the state of the whole engine: while one module waits, it stays, also after another module ran to its end.
 
 ## Programs that use async
 
@@ -238,8 +238,12 @@ private bool Turn(Script script)
             order.Answer.TrySetException(thrown);
             Failed(thrown);
         }
-    foreach (var order in begun.ToArray())
-        if (Answered(script, order)) begun.Remove(order);
+    foreach (var order in begun)
+        if (Answered(script, order))
+        {
+            begun.Remove(order);
+            return true; // an object's own toString can have settled the promise of another call
+        }
     try
     {
         return script.RunNext();
@@ -327,7 +331,7 @@ Free the engine after that, and the work that is left goes with it.
 
 The library can't see the memory that your program takes because of a script, for example when you keep its console output. [`goccia_charge_host_memory`](libgoccia-reference.md#goccia_charge_host_memory) counts it against the engine's limit. [Console output](#console-output) shows how.
 
-**To stop a call yourself,** for example when the user presses a button, take a ticket with `goccia_make_stoppable` before the call. Any thread can then use it with `goccia_stop`, and the call returns `GOCCIA_STOPPED`. A ticket is for one call only, so a stop that comes too late can't hit the next one. In a loop like the one above, take a new ticket before each call.
+**To stop a call yourself,** for example when the user presses a button, take a ticket with `goccia_make_stoppable` before the call. Any thread can then use it with `goccia_stop`, and the call returns `GOCCIA_STOPPED`. A ticket is for one call only, so a stop that comes too late can't hit the next one. In a loop like the one above, take a new ticket before each call. A stop between two calls does nothing then, so set a flag of your own before `goccia_stop`, and look at it after you take each ticket. Free the engine if the script must not go on: a stop that came before the call leaves its timers.
 
 ## What a script can reach
 

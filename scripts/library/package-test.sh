@@ -57,10 +57,16 @@ if [[ "$(< "$work/checkout.txt")" != "$(< scripts/library/languages/expected.txt
 fi
 
 # guide-test.py compares what these print, where the pages can be followed
-said=$(program hello "$directory/include" "$work/hello" "6 * 7")
-[[ "$said" == 42 ]]
-said=$(program shop "$directory/include" "$work/shop" "price('tea') + 2 * price('cup')")
-[[ "$said" == 14.25 ]]
+prints() {
+  local said
+  said=$(program "$1" "$directory/include" "$work/$1" "$2")
+  if [[ "$said" != "$3" ]]; then
+    printf 'package-test.sh: %s "%s" has to print %s, and printed\n%s\n' "$1" "$2" "$3" "$said" >&2
+    exit 1
+  fi
+}
+prints hello "6 * 7" 42
+prints shop "price('tea') + 2 * price('cup')" 14.25
 program plugin "$directory/include" "$work/plugin"
 
 mkdir "$work/other-version"

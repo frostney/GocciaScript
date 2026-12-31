@@ -100,8 +100,12 @@ public sealed class ScriptThread : IDisposable
                 order.Answer.TrySetException(thrown);
                 Failed(thrown);
             }
-        foreach (var order in begun.ToArray())
-            if (Answered(script, order)) begun.Remove(order);
+        foreach (var order in begun)
+            if (Answered(script, order))
+            {
+                begun.Remove(order);
+                return true; // an object's own toString can have settled the promise of another call
+            }
         try
         {
             return script.RunNext();

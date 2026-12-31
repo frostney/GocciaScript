@@ -26,7 +26,7 @@ A [`goccia_value`](#goccia_value) names a value of the script and keeps it alive
 
 Text is UTF-8 with its length in bytes, so it can contain U+0000. Text that you pass is copied, and may say `GOCCIA_NUL_TERMINATED` for its length. Text and bytes that you are given are yours: free them with [`goccia_free`](#goccia_free). Text is followed by a NUL that its length does not count, and the pointer to the length of UTF-8 text may be NULL.
 
-The header has two more macros. `GOCCIA_NUL_TERMINATED` is `((size_t)-1)`, the length of text that ends at its first NUL. `GOCCIA_FUNCTIONS(X)` is `X(name)` for every function, for a program that loads the library itself.
+The header has four more macros. `GOCCIA_CALL` is the calling convention of every function and callback: `__cdecl` on Windows, which matters in a 32-bit program, and nothing elsewhere. `GOCCIA_API` declares a function of the library. `GOCCIA_NUL_TERMINATED` is `((size_t)-1)`, the length of text that ends at its first NUL. `GOCCIA_FUNCTIONS(X)` is `X(name)` for every function, for a program that loads the library itself.
 
 ## Version
 
