@@ -283,6 +283,29 @@ begin
   DefineOwn(GlobalObj, AtomOf('$262agent'), AgentObj, pfHidden);
 end;
 
+{ the program ends. Of its agents, one that is done only has its thread's state to give back, and is waited for. One
+  that still runs script may never end, and what this unit uses, the engine included, is about to be finalized under
+  it: the process then ends here, with nothing finalized }
+procedure EndAgents;
+var I: Integer; A: TAgentThread; Runs, AnyRuns: Boolean;
+begin
+  AnyRuns := False;
+  for I := 0 to Agents.Count - 1 do
+  begin
+    A := TAgentThread(Agents[I]);
+    EnterCriticalSection(AgentLock);
+    Runs := not A.Done;
+    LeaveCriticalSection(AgentLock);
+    if Runs then AnyRuns := True else A.WaitFor;
+  end;
+  if not AnyRuns then Exit;
+  {$I-}
+  Flush(Output);
+  Flush(ErrOutput);
+  {$I+}
+  TerminateProcessNow(ExitCode);
+end;
+
 initialization
   {$I Goccia.Agent.ThreadState.inc}
   InitCriticalSection(AgentLock);
@@ -291,7 +314,7 @@ initialization
   StartTicks := GetTickMilliseconds;
 
 finalization
-  { agents still running when the main script ends are left to the process exit }
+  EndAgents;
   DoneCriticalSection(AgentLock);
 
 end.

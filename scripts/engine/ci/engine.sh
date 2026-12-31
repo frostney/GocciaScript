@@ -514,6 +514,12 @@ scripts/engine/unit-fpc.sh engine \
 LC_ALL=de_DE.UTF-8 timeout 60 build/default-locale-test de-DE
 STEP
 
+step "A program that ends while its test262 agents run ends with its own output and exit status" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/agents-at-exit-test scripts/engine/agents-at-exit-test.pas
+timeout 120 build/agents-at-exit-test
+STEP
+
 step "The engine's own clock is what a mocked one is laid over, and a mock ends with its engine" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/host-clock-test scripts/engine/host-clock-test.pas
