@@ -9,15 +9,21 @@
 #   GOCCIA_TESTRUNNER_BIN  the GocciaTestRunner that runs tests/ (default build/GocciaTestRunner)
 # Every step runs a copy of those binaries, made in a temporary directory at the start and removed at the end, so a
 # rebuild of build/engine/goccia during the run (the build replaces that file) does not fail what is left of it.
+# Writes build/engine/gcstress.txt and prints its count of OK lines and every other line. A part that did not run, such as
+# the bundles without their folder, is LEFT OUT with its reason; the other parts still run.
+# Exit status: 0 when all of it passed; 1 when something is BAD or FAIL; 2 when nothing is, but something is TIMEOUT or
+# LEFT OUT, or the run could not start, so the pass is incomplete.
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-cd "$ROOT"
+cd "$ROOT" || exit 2
 KB=${1:-256}; ref=scripts/engine/digests.txt
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/gcstress.XXXXXX") || exit 1
+REPORT=build/engine/gcstress.txt
+mkdir -p build/engine && : > "$REPORT" || exit 2
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/gcstress.XXXXXX") || exit 2
 trap 'rm -rf "$WORK"' EXIT
 ENGINE=$WORK/goccia
-cp "${GOCCIA_ENGINE_BIN:-build/engine/goccia}" "$ENGINE" || exit 1
+cp "${GOCCIA_ENGINE_BIN:-build/engine/goccia}" "$ENGINE" || exit 2
 TESTRUNNER=$WORK/GocciaTestRunner
-cp "${GOCCIA_TESTRUNNER_BIN:-build/GocciaTestRunner}" "$TESTRUNNER" || exit 1
+cp "${GOCCIA_TESTRUNNER_BIN:-build/GocciaTestRunner}" "$TESTRUNNER" || exit 2
 run() {
   f=$1; n=$(basename $f .js)
   # AWFY without --gc-verify: verifying after every collection walks the whole heap, and Havlak's takes hours
@@ -25,7 +31,7 @@ run() {
   out=$(GOCCIA_NURSERY_KB=$KB timeout 3600 "$ENGINE" $v $f 2>&1); rc=$?
   [ $rc = 0 ] || { echo "BAD $n: exit $rc, $(echo "$out" | grep -av '^\s*$' | tail -1 | cut -c1-120)"; return; }
   case $n in
-    web-tooling-*) d=$(echo "$out" | grep -a DIGEST | head -1); r=$(grep "^$n |" $ref | cut -d'|' -f2 | xargs); [ "$d" = "$r" ] && echo "OK $n" || echo "BAD $n: $(echo "$out" | grep -av '^\s*$' | tail -1 | cut -c1-120)";;
+    web-tooling-*) d=$(echo "$out" | grep -a DIGEST | head -1); r=$(grep "^$n |" $ref | cut -d'|' -f2 | xargs); [ -n "$d" ] && [ "$d" = "$r" ] && echo "OK $n" || echo "BAD $n: $(echo "$out" | grep -av '^\s*$' | tail -1 | cut -c1-120)";;
     *) if echo "$out" | grep -q '"verificationPassed":true' || { echo "$out" | grep -q '"verificationKind":"execution' && ! echo "$out" | grep -q Uncaught; }; then echo "OK $n"; else echo "BAD $n: $(echo "$out" | grep -av '^\s*$' | tail -1 | cut -c1-120)"; fi;;
   esac
 }
@@ -37,17 +43,48 @@ regress() {
     # 1800 s: overflow-add takes ~920 s under --gc-verify at 16 KB on a loaded machine
     r=$(GOCCIA_HOST=1 GOCCIA_NURSERY_KB=$kb timeout 1800 "$ENGINE" --gc-verify $flags $f 2>&1; echo "__rc=$?")
     rc=$(echo "$r" | sed -n 's/^__rc=//p'); r=$(echo "$r" | grep -av '^__rc=' | grep -av '^\s*$' | tail -1)
-    # a timeout is not a failure, but it hides the sizes after it: say so, so it is rerun rather than written off
+    # a timeout is no finding, but it hides the sizes after it: say so, so it is rerun rather than written off
     [ "$rc" = 124 ] && { echo "TIMEOUT regress-$n ($kb KB): rerun it at 16, 64 and 128 KB"; return; }
     [ "$r" = "ok" ] && [ "$rc" = 0 ] || { echo "BAD regress-$n ($kb KB): exit $rc, $(echo "$r" | cut -c1-120)"; return; }
   done
   echo "OK regress-$n"
 }
 export -f run regress; export ENGINE KB ref
-{ ls "$GOCCIA_WT_DIR"/web-tooling-*.js "$GOCCIA_JS_DIR"/jetstream-*.js
-  [ -n "${GOCCIA_AWFY_DIR:-}" ] && ls "$GOCCIA_AWFY_DIR"/awfy-*.js; } | xargs -P 16 -I{} bash -c 'run {}' | sort > build/engine/gcstress.txt
-ls scripts/engine/regress/*.js | xargs -P 8 -I{} bash -c 'regress {}' | sort >> build/engine/gcstress.txt
+# left_out PART REASON: said at once, before hours of other parts, and again with the report
+left_out() { echo "LEFT OUT $1: $2" | tee -a "$REPORT" >&2; }
+# bundles VARIABLE PREFIX PART: adds the bundles in the folder VARIABLE names to BUNDLES
+BUNDLES=()
+bundles() {
+  local dir=${!1} found
+  [ -n "$dir" ] || { left_out "$3" "$1 is not set"; return; }
+  found=("$dir/$2"-*.js)
+  [ -e "${found[0]}" ] || { left_out "$3" "$1 has no $2-*.js: $dir"; return; }
+  BUNDLES+=("${found[@]}")
+}
+# each JOBS FUNCTION PART FILE...: the line FUNCTION prints for each FILE. xargs stops at a worker that was killed, so
+# the lines are counted
+each() {
+  local jobs=$1 function=$2 part=$3 lines; shift 3
+  printf '%s\n' "$@" | xargs -P "$jobs" -I{} bash -c "$function {}" | sort > "$WORK/lines"
+  cat "$WORK/lines" >> "$REPORT"
+  lines=$(wc -l < "$WORK/lines")
+  [ "$lines" -eq $# ] || left_out "$part" "$(($# - lines)) of $# gave no result"
+}
+bundles GOCCIA_WT_DIR web-tooling "Web Tooling bundles"
+bundles GOCCIA_JS_DIR jetstream "JetStream bundles"
+[ -z "${GOCCIA_AWFY_DIR:-}" ] || bundles GOCCIA_AWFY_DIR awfy "AWFY bundles"
+[ ${#BUNDLES[@]} = 0 ] || each 16 run bundles "${BUNDLES[@]}"
+each 8 regress "regression scripts" scripts/engine/regress/*.js
 # GocciaScript's own tests through GocciaTestRunner at a 16 KB nursery (scripts/engine/gcstress-tests.py): one OK
-# line, or a FAIL line for each file whose plain run did not pass
-python3 scripts/engine/gcstress-tests.py "$TESTRUNNER" 12 tests >> build/engine/gcstress.txt
-grep -c "^OK" build/engine/gcstress.txt | sed "s/^/ok: /"; grep "^BAD\|^FAIL\|^TIMEOUT" build/engine/gcstress.txt; true
+# line, or a line for each file that did not pass
+python3 scripts/engine/gcstress-tests.py "$TESTRUNNER" 12 tests > "$WORK/tests"; rc=$?
+cat "$WORK/tests" >> "$REPORT"
+if [ $rc -gt 1 ] || ! grep -qaE '^(OK tests|BAD|FAIL) ' "$WORK/tests"; then
+  left_out "test files" "gcstress-tests.py ended without a result (exit status $rc)"
+fi
+# -a: a line can quote bytes that are no text
+echo "ok: $(grep -ac '^OK' "$REPORT")"
+grep -aE '^(BAD|FAIL|TIMEOUT|LEFT OUT) ' "$REPORT"
+if grep -qaE '^(BAD|FAIL) ' "$REPORT"; then exit 1; fi
+if grep -qaE '^(TIMEOUT|LEFT OUT) ' "$REPORT"; then exit 2; fi
+exit 0

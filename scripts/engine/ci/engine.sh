@@ -14,6 +14,11 @@ step "A script that prints ok and then fails or crashes fails its test" <<'STEP'
 bash scripts/engine/ci/prints-ok-test.sh
 STEP
 
+# CI does not run the whole GC stress pass; whoever runs it reads its exit status. The test needs no build
+step "The GC stress script fails when it finds something or leaves a part out" <<'STEP'
+python3 scripts/engine/gcstress-test.py
+STEP
+
 # Before any build, since a build brings them up to date itself
 step "Check the C interface's files" <<'STEP'
 ./scripts/library/generate-interface.pas --check

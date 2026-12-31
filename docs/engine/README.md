@@ -768,7 +768,8 @@ on stderr when `GOCCIA_WT_DIR` is unset and digests are skipped); `run262.py` ca
 where `RLIMIT_AS` can be lowered and notes on stderr when a platform such as macOS refuses it and runs without that cap.
 `gcstress.sh` runs every bundle with a 256 KB nursery and `--gc-verify`, the scripts in `scripts/engine/regress` (a first line
 `// goccia-flags: ...` adds flags), and `scripts/engine/gcstress-tests.py`, which runs every file under `tests/` plainly and under stress;
-[GC Stress and Verification](../garbage-collector.md#gc-stress-and-verification) says what its `BAD`, `FAIL` and `TIMEOUT` lines mean.
+it exits 0 only when every part ran and passed, 1 for a finding and 2 for an incomplete pass, such as one without the bundles.
+[GC Stress and Verification](../garbage-collector.md#gc-stress-and-verification) says what its lines and exit statuses mean.
 `scripts/engine/artifact-roundtrip-tests.py` and `scripts/engine/artifact-tamper-tests.py` (see
 [Bytecode files](#bytecode-files)) run with the gate. The digest bundles print `DIGEST n:hash` of each workload's result; `scripts/engine/digests.txt`
 holds the expected lines.
