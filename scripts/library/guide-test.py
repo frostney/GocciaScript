@@ -7,8 +7,9 @@ guide-test.py --code
 
 guide-test.py <the unpacked package of the library> [--without <tool>]...
     Follows the pages as a reader does: in an empty directory, with the package as "libgoccia" in it, one shell runs
-    the commands of a page from top to bottom. A command has to end well, and before a `text` block it has to print what
-    stands there. The commands that download the library are left out, and on Windows so are those for other systems.
+    the commands of a page from top to bottom. Each has to end well, or with status 1 when the page shows the error that
+    it prints ("RangeError: ..."). Before a `text` block it has to print what stands there, after what its build prints.
+    The commands that download the library are left out, and on Windows so are those for other systems.
     --without leaves out the commands of a compiler that this machine does not have. On Windows, a `gcc` block runs only
     when CC is gcc, and Microsoft's compiler does not run then.
 """
@@ -90,6 +91,18 @@ def left_out(language, command, without):
     return first not in ("cargo", "dotnet", "nim") and not first.startswith("./")
 
 
+def fails(expected):
+    """Whether the page shows a program that ends with an error of the script's, and with its place."""
+    return expected is not None and re.search(r"^\w*Error: .*\n    at ", expected, re.MULTILINE) is not None
+
+
+def prints(said, expected):
+    """Whether the last lines are the expected ones. In what order does not count: here a program's standard error comes
+    before its standard output, and in a terminal it does not."""
+    wanted = expected.rstrip().split("\n")
+    return sorted(said.split("\n")[-len(wanted):]) == sorted(wanted)
+
+
 def follow(page, package, without):
     steps = []  # line, command, what it prints
     for line, language, text in blocks(page):
@@ -109,22 +122,24 @@ def follow(page, package, without):
         for _, language, text in blocks(page):
             if language == "c" and "int main(" in text:
                 (directory / "hello.c").write_text(text + "\n", encoding="utf-8")
-        script = []
+        # the first command that fails ends the script with its status
+        script = ["@echo off" if WINDOWS else "set -e"]
         if WINDOWS:
-            script.append("@echo off")
             if os.environ.get("CC") != "gcc":
                 script.append(
                     'for /f "usebackq delims=" %%i in (`"%SystemDrive%\\Program Files (x86)\\Microsoft Visual Studio'
                     '\\Installer\\vswhere.exe" -latest -products * -property installationPath`) do '
                     'call "%%i\\VC\\Auxiliary\\Build\\vcvars64.bat"')
-        for number, (_, language, text, _, _) in enumerate(done):
+        for number, (_, language, text, expected, _) in enumerate(done):
             script.append(f"echo {MARK}{number}")
             if WINDOWS:
-                script += [command.replace("./", "", 1) if command.startswith("./") else command
-                           for command in text.split("\n")]
-                script.append(f"echo {MARK}%errorlevel%")
+                for command in text.split("\n"):
+                    script.append(command.replace("./", "", 1) if command.startswith("./") else command)
+                    if not fails(expected):
+                        script.append("if not %errorlevel%==0 exit /b %errorlevel%")
+                script += [f"echo {MARK}%errorlevel%", "ver > nul"]
             else:
-                script += [text, f'echo "{MARK}$?"']
+                script += ["status=0", text + (" || status=$?" if fails(expected) else ""), f'echo "{MARK}$status"']
         environment = {**os.environ, "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1"}
         environment.pop("GOCCIA_DIR", None)
         if page != PAGES[0]:
@@ -132,27 +147,29 @@ def follow(page, package, without):
             environment["GOCCIA_DIR"] = str(directory / "libgoccia")
         path = directory / ("follow.bat" if WINDOWS else "follow.sh")
         path.write_text("\n".join(script) + "\n", encoding="utf-8", newline="\r\n" if WINDOWS else "\n")
-        printed = subprocess.run(
+        followed = subprocess.run(
             ["cmd", "/d", "/c", str(path)] if WINDOWS else ["sh", str(path)], cwd=directory, timeout=900,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             env=environment,
-        ).stdout.decode("utf-8", "replace").replace("\r\n", "\n")
+        )
+        ended = followed.returncode
+        printed = followed.stdout.decode("utf-8", "replace").replace("\r\n", "\n")
 
     failures = 0
     parts = printed.split(MARK)
     for number, (line, _, text, expected, _) in enumerate(done):
         name = f"{page.relative_to(ROOT)}:{line}"
+        said = parts[2 * number + 1].partition("\n")[2].rstrip() if len(parts) > 2 * number + 1 else printed
         if len(parts) < 2 * number + 3:
-            print(f"{name}: the shell never got here. It printed\n{printed}")
+            print(f"{name}: a command of `{text}` failed with status {ended}, and no later one ran. It printed\n{said}")
             return failures + 1
-        said = parts[2 * number + 1].partition("\n")[2].rstrip()
         status = parts[2 * number + 2].split("\n")[0].strip()
-        if expected is None and status != "0":
+        if status != ("1" if fails(expected) else "0"):
             failures += 1
             print(f"{name}: `{text}` ended with status {status} and printed\n{said}")
-        elif expected is not None and not ("\n" + said).endswith("\n" + expected.rstrip()):
+        elif expected is not None and not prints(said, expected):
             failures += 1
-            print(f"{name}: `{text}` ended with status {status}. It has to print\n{expected}\nand printed\n{said}")
+            print(f"{name}: `{text}` has to print\n{expected}\nand printed\n{said}")
         else:
             print(f"{name}: {text.splitlines()[-1]}")
     for line, _, text, _, out in steps:

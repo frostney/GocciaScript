@@ -112,6 +112,8 @@ int main(int count, char **arguments) {
   goccia_free(text);
   goccia_unref(result);
 
+  /* tells `rejected` of a promise that this program let go of, which goccia_engine_free doesn't */
+  check(goccia_run_pending(engine, 0, &error), &error);
   check(goccia_engine_free(engine, &error), &error);
   return goccia_shutdown() == GOCCIA_OK ? 0 : 1;
 }
@@ -155,7 +157,8 @@ Here is what the program does:
 2. `goccia_on_unhandled_rejection` tells the library which function to call when a promise fails and the script doesn't handle it. Without it, you wouldn't hear of that error.
 3. `goccia_run` runs the JavaScript and gives you the value of its last expression.
 4. `goccia_to_text` turns that value into text. The text is yours, so you free it with `goccia_free`. The value is yours as well, and `goccia_unref` lets go of it.
-5. `goccia_engine_free` ends the engine, and `goccia_shutdown` ends the threads that the library started.
+5. `goccia_run_pending` does what is left. With 0 it doesn't wait. Here it is for a promise that failed and that your program has let go of: this call tells your function about it.
+6. `goccia_engine_free` ends the engine, and `goccia_shutdown` ends the threads that the library started.
 
 Nearly every call returns a status and takes a `goccia_error **`. `check` looks at both.
 
@@ -263,11 +266,11 @@ A promise that fails is different, because `goccia_run` itself went well. This i
 ```
 
 ```text
-a promise failed: Error: the shop is closed
 [object Promise]
+a promise failed: Error: the shop is closed
 ```
 
-The second line is the result of the script, which is the promise itself.
+The first line is the result of the script, which is the promise itself. While your program holds it, it can still ask what became of it, so the callback comes only after `goccia_unref`.
 
 ## The same in Rust, C# and Nim
 

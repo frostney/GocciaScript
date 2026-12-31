@@ -5,6 +5,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Till;
@@ -15,24 +16,18 @@ namespace Kitchen;
 /// <summary>A script on a thread of its own. Any thread can call its functions, also several at the same time.</summary>
 public sealed class ScriptThread : IDisposable
 {
-    // calls one of the script's functions, and gives the program what became of it
-    private const string Caller = """
-        globalThis.call = async ({ id, name, argument }) => {
-          try {
-            succeeded(id, await globalThis[name](argument));
-          } catch (error) {
-            failed(id, error);
-          }
-        };
-        """;
+    private sealed record Order(string Function, string Json)
+    {
+        public TaskCompletionSource<string> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Held? Promise { get; set; }
+    }
 
-    private readonly ConcurrentQueue<string> calls = new();
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<string>> answers = new();
+    private readonly ConcurrentQueue<Order> orders = new();
+    private readonly List<Order> begun = []; // for the engine's thread only
     private readonly AutoResetEvent arrived = new(false);
     private readonly TaskCompletionSource started = new();
     private readonly Thread thread;
     private ulong engine;
-    private int lastId;
     private volatile bool ending;
 
     public ScriptThread(string name, string source)
@@ -42,16 +37,15 @@ public sealed class ScriptThread : IDisposable
         started.Task.GetAwaiter().GetResult();
     }
 
-    /// <summary>Calls a function that the script put on globalThis, with one argument as JSON.</summary>
-    public Task<string> Call(string name, string json)
+    /// <summary>Calls an async function that the script put on globalThis, with one argument as JSON, and gives its
+    /// result as text.</summary>
+    public Task<string> Call(string function, string json)
     {
-        var id = Interlocked.Increment(ref lastId);
-        var answer = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        answers[$"{id}"] = answer;
-        calls.Enqueue($$"""{ "id": {{id}}, "name": "{{name}}", "argument": {{json}} }""");
+        var order = new Order(function, json);
+        orders.Enqueue(order);
         Wake();
-        if (ending) answer.TrySetCanceled();
-        return answer.Task;
+        if (ending) order.Answer.TrySetCanceled();
+        return order.Answer.Task;
     }
 
     /// <summary>Ends the thread and its engine. Calls that have no answer by then are cancelled.</summary>
@@ -75,11 +69,6 @@ public sealed class ScriptThread : IDisposable
         {
             using var script = new Script(timeLimit: 1000);
             script.OnUnhandledRejection((from, reason) => Console.Error.WriteLine(Script.ToText(from, reason)));
-            script.Define("succeeded", (from, arguments) =>
-                Answer(from, arguments).TrySetResult(Script.ToText(from, arguments[1])) ? 1 : 0);
-            script.Define("failed", (from, arguments) => Answer(from, arguments).TrySetException(
-                new ScriptException(Thrown, "", Script.ToText(from, arguments[1]), "", 0)) ? 1 : 0);
-            script.Run("caller.js", Caller).Dispose();
             script.Run(name, source).Dispose();
             engine = script.Engine;
             started.SetResult();
@@ -91,34 +80,69 @@ public sealed class ScriptThread : IDisposable
             if (!started.TrySetException(thrown)) Console.Error.WriteLine(thrown);
         }
         ending = true;
-        foreach (var answer in answers.Values) answer.TrySetCanceled();
+        foreach (var order in begun) order.Answer.TrySetCanceled();
+        while (orders.TryDequeue(out var order)) order.Answer.TrySetCanceled();
     }
 
-    // passes the calls on, then waits for the script's next timer or fetch. It gives false when there is none
+    // begins the calls that have arrived, answers those that are done, and waits for the script's next timer or fetch.
+    // It gives false when there is none
     private bool Turn(Script script)
     {
+        while (orders.TryDequeue(out var order))
+            try
+            {
+                using var argument = script.Json(order.Json);
+                order.Promise = script.Call(order.Function, argument);
+                begun.Add(order);
+            }
+            catch (ScriptException thrown)
+            {
+                order.Answer.TrySetException(thrown);
+                Failed(thrown);
+            }
+        foreach (var order in begun.ToArray())
+            if (Answered(script, order)) begun.Remove(order);
         try
         {
-            while (calls.TryDequeue(out var call))
-            {
-                using var argument = script.Json(call);
-                script.Call("call", argument).Dispose();
-            }
             return script.RunNext();
         }
         catch (ScriptException thrown)
         {
             Console.Error.WriteLine(thrown.Message);
-            // an error in a timer leaves the other work, but a limit drops it, and then nothing answers these calls
-            if (thrown.Status != Thrown)
-                foreach (var id in answers.Keys)
-                    if (answers.TryRemove(id, out var answer)) answer.TrySetException(thrown);
+            Failed(thrown);
             return true;
         }
     }
 
-    private TaskCompletionSource<string> Answer(ulong from, Value[] arguments) =>
-        answers.TryRemove(Script.ToText(from, arguments[0]), out var answer) ? answer : new();
+    // asks what became of the promise, which also handles its rejection. An object's own toString runs here and can fail
+    private bool Answered(Script script, Order order)
+    {
+        try
+        {
+            using var result = script.ResultOf(order.Promise!);
+            if (result is null) return false;
+            order.Answer.TrySetResult(script.Text(result));
+        }
+        catch (ScriptException thrown)
+        {
+            order.Answer.TrySetException(thrown);
+            Failed(thrown);
+        }
+        order.Promise!.Dispose();
+        return true;
+    }
+
+    // an error of the script's leaves the other work. A limit drops it, and then nothing settles these promises
+    private void Failed(ScriptException thrown)
+    {
+        if (thrown.Status <= Thrown) return;
+        foreach (var order in begun)
+        {
+            order.Answer.TrySetException(thrown);
+            order.Promise!.Dispose();
+        }
+        begun.Clear();
+    }
 }
 
 public static class Program
@@ -133,6 +157,7 @@ public static class Program
 
     public static async Task<int> Main()
     {
+        if (!Checkout.LibraryFits()) return 1;
         using (var kitchen = new ScriptThread("recipes.js", Recipes))
         {
             // one engine works on both at the same time

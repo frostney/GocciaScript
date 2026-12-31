@@ -57,8 +57,10 @@ if [[ "$(< "$work/checkout.txt")" != "$(< scripts/library/languages/expected.txt
 fi
 
 # guide-test.py compares what these print, where the pages can be followed
-[[ "$(program hello "$directory/include" "$work/hello" "6 * 7")" == 42 ]]
-[[ "$(program shop "$directory/include" "$work/shop" "price('tea') + 2 * price('cup')")" == 14.25 ]]
+said=$(program hello "$directory/include" "$work/hello" "6 * 7")
+[[ "$said" == 42 ]]
+said=$(program shop "$directory/include" "$work/shop" "price('tea') + 2 * price('cup')")
+[[ "$said" == 14.25 ]]
 program plugin "$directory/include" "$work/plugin"
 
 mkdir "$work/other-version"

@@ -98,6 +98,8 @@ workflows:
       checks:
         - scripts/generate-preludes.pas
         - scripts/library/generate-interface.pas
+        # it writes this page, and its --check compares it
+        - docs/libgoccia-reference.md
         - scripts/test-build-hooks.py
         - scripts/test-yaml-compliance-runner.py
         - tests/compliance/yaml-test-suite.pin
@@ -303,3 +305,5 @@ workflows:
       checks: [scripts/engine/limit-timer-on-time-test.pas, scripts/engine/test-deadline-end-test.pas]
     platform-test:
       reads: ["@suite", scripts/fetch-windows-icu.sh, scripts/engine/regress/**, scripts/engine/ci/platform-library.sh, scripts/engine/ci/platform-test.sh]
+      # guide-test.py follows the pages about the library here too, with the commands for macOS and Windows
+      checks: [docs/libgoccia.md, docs/libgoccia-tutorial.md]

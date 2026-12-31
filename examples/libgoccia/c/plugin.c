@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "goccia.h"
 
@@ -98,15 +99,19 @@ static goccia_engine new_engine(struct log *log) {
   return engine;
 }
 
-/* runs a script and everything it leaves to do, such as timers */
+/* runs a script and everything it leaves to do, such as timers, for about two seconds in all. The config's time limit is
+   for one call, so it never ends a script that sets one timer after the other */
 static goccia_status run(goccia_engine engine, const char *name, const char *source, goccia_error **error) {
+  const time_t end = time(NULL) + 2;
   goccia_pending left;
   goccia_status status = goccia_run(engine, name, GOCCIA_NUL_TERMINATED, source, GOCCIA_NUL_TERMINATED,
                                     GOCCIA_SOURCE_AUTOMATIC, NULL, error);
   while (status == GOCCIA_OK) {
+    int seconds = (int)(end - time(NULL));
     status = goccia_pending_state(engine, &left, NULL, error);
     if (status != GOCCIA_OK || left != GOCCIA_PENDING_WORK) return status;
-    status = goccia_run_pending(engine, -1, error);
+    if (seconds <= 0) return goccia_fail("the script took too long", GOCCIA_NUL_TERMINATED, error);
+    status = goccia_run_pending(engine, 1000 * seconds, error);
   }
   return status;
 }
@@ -140,6 +145,11 @@ int main(void) {
   /* the engine can go on after a limit. This script asks for another host */
   status = run(engine, "/curious.mjs", "await fetch('https://example.com/');", &error);
   printf("the curious one: %s: %s\n", goccia_error_name(error, NULL), goccia_error_message(error, NULL));
+  goccia_error_free(error);
+
+  /* no call takes long here, so `run` ends this one. Its timer goes with the engine */
+  status = run(engine, "/patient.js", "setInterval(() => {}, 100);", &error);
+  printf("the patient one: %s\n", goccia_error_message(error, NULL));
   goccia_error_free(error);
   check(goccia_engine_free(engine, &error), &error);
 

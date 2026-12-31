@@ -254,7 +254,11 @@ impl Script {
 
 impl Drop for Script {
     fn drop(&mut self) {
-        unsafe { goccia_engine_free(self.engine, ptr::null_mut()) };
+        unsafe {
+            // tells the listener of promises that the program let go of, which goccia_engine_free doesn't
+            goccia_run_pending(self.engine, 0, ptr::null_mut());
+            goccia_engine_free(self.engine, ptr::null_mut());
+        }
     }
 }
 

@@ -5,11 +5,11 @@
 
 ## Executive Summary
 
-- **An engine stays on one thread:** the thread that made it. From another thread you can wake it, stop a call and let go of values, and nothing else
+- **An engine stays on one thread:** the thread that made it. From another thread you can only wake it, stop a call and let go of values
 - **You decide what a script gets:** by default it has the language and its built-ins, and no files, no network and no console output
 - **You run what is left:** timers and `fetch` go on only while your program calls `goccia_run_pending`
 - **Every failure has a status:** after any of them you can go on using the engine, a limit included
-- **Limits hold for each call:** the time and the instructions start again with every call into the engine
+- **Limits hold for each call:** the time and the instructions start again with every call into the engine, so your program also decides how long a script may go on in all
 
 ## Systems
 
@@ -46,7 +46,7 @@ flowchart LR
 
 A config has the settings for engines that you make later. The engine copies it, so you can free it at once or use it for more engines. Settings can't change once the engine exists.
 
-An engine keeps its state between calls: what one script puts on `globalThis`, the next one finds. For scripts that shouldn't see each other, make an engine for each. A thread can have several.
+An engine keeps its state between calls: what one script puts on `globalThis`, the next one finds. The same goes for the `const`, `let` and `class` at the top of a script, so a script that has one can't run twice: the second time, the name "has already been declared". To run the same code for every event, put it in a function and use `goccia_call`, or run it as a module. For scripts that shouldn't see each other, make an engine for each. A thread can have several.
 
 ## Who owns what
 
@@ -97,7 +97,7 @@ The conversions follow the rules of the language. `goccia_to_number` turns `" 12
 <!-- search: exception, status code, error handling, stack trace, syntax error -->
 Every call that can fail returns a status. There are three kinds:
 
-- **The call was refused** (1 to 15). It is a mistake in how your program uses the library, such as the wrong thread or a value of another engine. [`goccia_error_message`](libgoccia-reference.md#goccia_error_message) says what it is.
+- **The call was refused** (1 to 15). It is a mistake in how your program uses the library, such as the wrong thread or a value of another engine. A script may already have run by then. [`goccia_error_message`](libgoccia-reference.md#goccia_error_message) says what it is.
 - **The script failed** (16 to 999). It threw, didn't compile, reached a limit or was stopped.
 - **Your callback gave the status** (1000 and up). The library never makes one of these, so you can use them for your own reasons.
 
@@ -118,6 +118,8 @@ static goccia_status GOCCIA_CALL rejected(goccia_engine engine, void *data, cons
 }
 ```
 
+The callback isn't told of a promise that your program holds, such as the result of `goccia_run` or `goccia_call`, because you can still ask about it with `goccia_promise_result`. Asking handles the failure. If you let go of the promise without asking, the callback hears of it in the engine's next call that runs promise callbacks. `goccia_engine_free` isn't one, so call `goccia_run_pending` with 0 before it. A program that keeps every result and never asks hears nothing.
+
 ### A fault in the engine
 
 If the engine finds its own memory damaged, it can't go on, and neither can the process. The library calls the function that you set with [`goccia_on_fault`](libgoccia-reference.md#goccia_on_fault), and then ends the process. Use it to write a last line to a log, and don't call the library in it. A bad memory access is another matter: the library installs no handler for it. It ends your program like a bad access in any other C library, or goes to the handler that your program has.
@@ -131,7 +133,7 @@ If the engine finds its own memory damaged, it can't go on, and neither can the 
 - **Throw to the script** with `goccia_throw_error`, or `goccia_throw` for any value. The script can catch it.
 - **End the script** with `goccia_fail` and a message. No `catch` in the script stops that, and the call that ran the script returns `GOCCIA_CALLBACK_FAILED` with your message.
 
-When a call of yours fails inside the function, return its status with its error. The script then gets what was thrown:
+When a call of yours fails inside the function, return its status with its error. If that is `GOCCIA_THROWN`, the script gets what was thrown, and can catch it. With any other status the script ends:
 
 ```c
 status = goccia_to_text(engine, arguments[0], &name, NULL, error);
@@ -147,11 +149,13 @@ To connect one of your own objects with an object of the script, use `goccia_att
 ## Threads
 
 <!-- search: multithreading, thread pool, thread-safe, finalizer, fork -->
-An engine belongs to the thread that made it. A call from another thread returns `GOCCIA_WRONG_THREAD` and does nothing. Three functions are allowed everywhere:
+An engine belongs to the thread that made it. A call for it from another thread returns `GOCCIA_WRONG_THREAD` and does nothing. Only these three are allowed on every thread:
 
 - `goccia_wake` ends a wait in `goccia_run_pending`.
 - `goccia_stop` ends a call that is running ([Limits](#limits)).
 - `goccia_unref` lets go of a value.
+
+The functions that take neither an engine nor a value, such as `goccia_free`, work on every thread too.
 
 Engines on different threads run at the same time and share nothing. Free an engine on its own thread, before that thread ends. In a thread pool you don't choose the thread, so don't keep an engine there. Give it a thread of its own.
 
@@ -160,20 +164,17 @@ After `fork`, the child process has none of the library's threads. Use the libra
 ## Timers and promises
 
 <!-- search: event loop, setTimeout, async function, await, pending work, fetch -->
-`goccia_run` and `goccia_call` run the script and the promise callbacks that are ready, and then return. A timer, a `fetch` or a promise of yours that isn't settled is still left. This runs a script and everything that it leaves:
+`goccia_run` and `goccia_call` run the script and the promise callbacks that are ready, and then return. A timer, a `fetch` or a promise of yours that isn't settled is still left. Call this until it gives 0, and nothing is left:
 
 ```c
-/* runs a script and everything it leaves to do, such as timers */
-static goccia_status run(goccia_engine engine, const char *name, const char *source, goccia_error **error) {
+/* waits for the next timer or promise, and runs its callbacks. It gives 0 when there is none to wait for */
+static int run_next(goccia_engine engine) {
+  goccia_error *error;
   goccia_pending left;
-  goccia_status status = goccia_run(engine, name, GOCCIA_NUL_TERMINATED, source, GOCCIA_NUL_TERMINATED,
-                                    GOCCIA_SOURCE_AUTOMATIC, NULL, error);
-  while (status == GOCCIA_OK) {
-    status = goccia_pending_state(engine, &left, NULL, error);
-    if (status != GOCCIA_OK || left != GOCCIA_PENDING_WORK) return status;
-    status = goccia_run_pending(engine, -1, error);
-  }
-  return status;
+  check(goccia_pending_state(engine, &left, NULL, &error), &error);
+  if (left != GOCCIA_PENDING_WORK) return 0;
+  check(goccia_run_pending(engine, -1, &error), &error);
+  return 1;
 }
 ```
 
@@ -181,9 +182,11 @@ static goccia_status run(goccia_engine engine, const char *name, const char *sou
 
 Timers fire in real time. In [a deterministic engine](libgoccia-reference.md#goccia_config_set_deterministic) they don't wait, and every run is the same.
 
-**To give the script an answer later,** make a promise with `goccia_promise_new`, return it from your function, and keep the settler with `goccia_ref`. When the answer is there, call `goccia_promise_resolve` on the engine's thread. If another thread has the answer, that thread calls `goccia_wake`, and the engine's thread does the rest.
+**To give the script an answer later,** make a promise with `goccia_promise_new`, return it from your function, and keep the settler with `goccia_ref`. When the answer is there, call `goccia_promise_resolve` on the engine's thread. If another thread has the answer, that thread calls `goccia_wake`, and the engine's thread does the rest. Such a promise counts as work that is left, and with -1 `goccia_run_pending` waits for it until something wakes it. So look for new answers after each `goccia_run_pending`.
 
 **To get the result of an async function,** call it and ask `goccia_promise_result` for the promise after each `goccia_run_pending`. [`checkout.c`](../examples/libgoccia/c/checkout.c) does that.
+
+**A module can stop half-way.** When `goccia_pending_state` gives `GOCCIA_PENDING_WAITING`, a module's top-level `await` waits for something that nothing in the engine can bring about any more, only a call of yours. If you have no such call to make, the module didn't run to its end. `goccia_run` has returned `GOCCIA_OK` for it, so check for this state when it matters to you.
 
 ## Programs that use async
 
@@ -211,7 +214,7 @@ using (var kitchen = new ScriptThread("recipes.js", Recipes))
 }
 ```
 
-The engine's thread takes the calls from a queue. When the queue is empty, it waits for the script's timers, or for the next call:
+The engine's thread takes the calls from a queue. For each one it calls the script's function and keeps the promise. Then it asks what became of the promises, and waits for the script's timers, or for the next call:
 
 ```csharp
 while (!ending)
@@ -219,25 +222,32 @@ while (!ending)
 ```
 
 ```csharp
-// passes the calls on, then waits for the script's next timer or fetch. It gives false when there is none
+// begins the calls that have arrived, answers those that are done, and waits for the script's next timer or fetch.
+// It gives false when there is none
 private bool Turn(Script script)
 {
+    while (orders.TryDequeue(out var order))
+        try
+        {
+            using var argument = script.Json(order.Json);
+            order.Promise = script.Call(order.Function, argument);
+            begun.Add(order);
+        }
+        catch (ScriptException thrown)
+        {
+            order.Answer.TrySetException(thrown);
+            Failed(thrown);
+        }
+    foreach (var order in begun.ToArray())
+        if (Answered(script, order)) begun.Remove(order);
     try
     {
-        while (calls.TryDequeue(out var call))
-        {
-            using var argument = script.Json(call);
-            script.Call("call", argument).Dispose();
-        }
         return script.RunNext();
     }
     catch (ScriptException thrown)
     {
         Console.Error.WriteLine(thrown.Message);
-        // an error in a timer leaves the other work, but a limit drops it, and then nothing answers these calls
-        if (thrown.Status != Thrown)
-            foreach (var id in answers.Keys)
-                if (answers.TryRemove(id, out var answer)) answer.TrySetException(thrown);
+        Failed(thrown);
         return true;
     }
 }
@@ -268,7 +278,7 @@ the tea is ready
 RangeError: nobody knows how to make soup
 ```
 
-A small function in the script calls the function that you want, and passes its result or its error to your program.
+Every call gets one answer: the result, the script's error, or the limit that ended it. A limit drops the work of all calls, so all of them get that answer. A call that is still open when the program disposes of `kitchen` is cancelled.
 
 In Rust with Tokio, it is the same design. Start the thread with `std::thread::spawn` and make the engine in it. Send the calls through a `std::sync::mpsc` channel, each with a `tokio::sync::oneshot` sender for its answer. After every send, call `goccia_wake` with the engine's number, and `await` the receiver.
 
@@ -288,13 +298,36 @@ check(goccia_engine_new(config, &engine, &error), &error);
 goccia_config_free(config);
 ```
 
-- **Time** and **instructions** count for each call into the engine, and start again with the next one. The time that you spend between calls doesn't count, and neither does the wait in `goccia_run_pending`.
-- **Memory** counts for the whole life of the engine. At the limit, the script gets a `RangeError` that it can catch, and go on after it lets go of something. If it keeps asking without letting go of anything, the call ends with `GOCCIA_MEMORY_LIMIT`. Without a limit of yours, it is half of the machine's memory, at most 8 GiB, or 700 MB in a 32-bit program.
+- **Time** and **instructions** count for each call into the engine, and start again with the next one. The time that you spend between calls doesn't count, and neither does the wait in `goccia_run_pending`. So a script that sets one timer after the other never reaches them.
+- **Memory** counts for the whole life of the engine. At the limit, the script gets a `RangeError`. If it doesn't catch that, the call returns `GOCCIA_THROWN`, as for any other error, and the timers stay. If it does, it can go on after it lets go of something. One that keeps asking without letting go of anything ends with `GOCCIA_MEMORY_LIMIT`. One that builds something too big again and again, and drops it each time, goes on, so set a time limit as well. Without a memory limit of yours, it is half of the memory that the machine has or the process may use, at most 8 GiB, or 700 MB in a 32-bit program.
 - **Files in memory** have a limit of their own, because the memory limit doesn't count them.
+
+**How long a script may go on in all** is up to your program. This runs one with everything it leaves, for about two seconds:
+
+```c
+/* runs a script and everything it leaves to do, such as timers, for about two seconds in all. The config's time limit is
+   for one call, so it never ends a script that sets one timer after the other */
+static goccia_status run(goccia_engine engine, const char *name, const char *source, goccia_error **error) {
+  const time_t end = time(NULL) + 2;
+  goccia_pending left;
+  goccia_status status = goccia_run(engine, name, GOCCIA_NUL_TERMINATED, source, GOCCIA_NUL_TERMINATED,
+                                    GOCCIA_SOURCE_AUTOMATIC, NULL, error);
+  while (status == GOCCIA_OK) {
+    int seconds = (int)(end - time(NULL));
+    status = goccia_pending_state(engine, &left, NULL, error);
+    if (status != GOCCIA_OK || left != GOCCIA_PENDING_WORK) return status;
+    if (seconds <= 0) return goccia_fail("the script took too long", GOCCIA_NUL_TERMINATED, error);
+    status = goccia_run_pending(engine, 1000 * seconds, error);
+  }
+  return status;
+}
+```
+
+Free the engine after that, and the work that is left goes with it.
 
 The library can't see the memory that your program takes because of a script, for example when you keep its console output. [`goccia_charge_host_memory`](libgoccia-reference.md#goccia_charge_host_memory) counts it against the engine's limit. [Console output](#console-output) shows how.
 
-**To stop a call yourself,** for example when the user presses a button, take a ticket with `goccia_make_stoppable` before the call. Any thread can then use it with `goccia_stop`, and the call returns `GOCCIA_STOPPED`. A ticket is for one call only, so a stop that comes too late can't hit the next one.
+**To stop a call yourself,** for example when the user presses a button, take a ticket with `goccia_make_stoppable` before the call. Any thread can then use it with `goccia_stop`, and the call returns `GOCCIA_STOPPED`. A ticket is for one call only, so a stop that comes too late can't hit the next one. In a loop like the one above, take a new ticket before each call.
 
 ## What a script can reach
 
@@ -308,7 +341,7 @@ The library can't see the memory that your program takes because of a script, fo
 | Native libraries | off | `GOCCIA_CAPABILITY_FFI` and a path |
 | Console output | off | `goccia_config_set_console`, or [a callback](#console-output) |
 
-`goccia_config_deny` takes something away again, whatever else allows it. Allowing the whole network leaves out private addresses, such as your own machine's, unless you name them. [Permissions](permissions.md#net-scopes-and-private-ranges) explains the scopes.
+`goccia_config_deny` takes something away again, whatever else allows it. Allowing the whole network leaves out private addresses, such as your own machine's. A name such as `localhost` isn't enough for these: add the address, a range of addresses, or `private` for all of them. [Permissions](permissions.md#net-scopes-and-private-ranges) explains the scopes.
 
 Native libraries are a different kind of permission: code in one can do anything that your program can. Don't allow them to a script that you don't trust.
 
@@ -416,7 +449,7 @@ static const char REPORT[] =
 
 It also gets the modules `goccia`, with a shell and `runScript`, and `goccia:search`. [Sandbox Modules](built-ins.md#sandbox-modules) describes them. Set both limits of [`goccia_config_set_memory_files`](libgoccia-reference.md#goccia_config_set_memory_files) for scripts that you didn't write, since the memory limit doesn't count these files.
 
-[`plugin.c`](../examples/libgoccia/c/plugin.c) puts this page's C parts together. It runs three scripts that it doesn't trust. In the directory of [the tutorial](libgoccia-tutorial.md#get-the-library), on Linux or macOS:
+[`plugin.c`](../examples/libgoccia/c/plugin.c) puts this page's C parts together. It runs four scripts that it doesn't trust. In the directory of [the tutorial](libgoccia-tutorial.md#get-the-library), on Linux or macOS:
 
 ```sh
 cc -Ilibgoccia/include libgoccia/examples/c/plugin.c -Llibgoccia/lib -lgoccia -Wl,-rpath,"$PWD/libgoccia/lib" -o plugin
@@ -429,6 +462,7 @@ it said: the report is ready
 the endless one: the config's time limit
 {"schemaVersion":1,"kind":"net.fetch","decision":"deny","subject":"example.com","reason":"the net capability does not allow this host","source":{"file":"/curious.mjs","line":1,"column":7}}
 the curious one: PermissionDenied: net: example.com
+the patient one: the script took too long
 ```
 
 ## Shutting down and unloading
