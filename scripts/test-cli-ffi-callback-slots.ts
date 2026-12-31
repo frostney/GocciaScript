@@ -29,8 +29,8 @@ import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { spawnSync } from "./test-cli/spawn";
 
 const SLOT_LIMIT = 64;
-const EXPECTED_TESTS = 3;
-const EXPECTED_ASSERTIONS = 10;
+const EXPECTED_TESTS = 4;
+const EXPECTED_ASSERTIONS = 12;
 
 const FIXTURE_DIR = "fixtures/ffi";
 const FIXTURE_LIBRARY = join(
@@ -111,8 +111,9 @@ const TEST_SOURCE = `describe("FFI callback slots", () => {
     }
   });
 
-  // On 32-bit Windows the caller expects its arguments gone from the stack even
-  // when nothing runs. It answers -1 when they are not.
+  // On 32-bit Windows the caller expects its arguments gone from the stack, and
+  // a float result in the FPU, even when nothing runs. The first caller answers
+  // -1 when its stack has moved.
   test("a closed stdcall callback returns zero and keeps the caller's stack in place", () => {
     const DigitsCallback = FFI.callback({
       args: ["i32", "i32", "i32"],
@@ -126,6 +127,25 @@ const TEST_SOURCE = `describe("FFI callback slots", () => {
     try {
       keep(callback);
       expect(repeatKept(2)).toBe(11);
+    } finally {
+      callback.close();
+    }
+    expect(repeatKept(1000)).toBe(0);
+  });
+
+  test("a closed callback returns zero for a floating-point result", () => {
+    const ScaleCallback = FFI.callback({
+      args: ["f64", "i32"],
+      returns: "f64",
+      stdcall: true,
+    });
+    const keep = lib.bind("ffi_stdcall_keep_scale", { args: [ScaleCallback], returns: "void" });
+    const repeatKept = lib.bind("ffi_stdcall_repeat_kept_scale", { args: ["i32"], returns: "f64" });
+    const callback = ScaleCallback.create((value, factor) => value * factor);
+
+    try {
+      keep(callback);
+      expect(repeatKept(3)).toBe(1.5);
     } finally {
       callback.close();
     }

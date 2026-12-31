@@ -1111,10 +1111,7 @@ begin
       {$IFDEF CPU64}
       Move((Src + Pl.ValueOffset)^, State.RetFPR[Pl.RegisterIndex], Pl.Size);
       {$ELSE}
-      begin
-        Move((Src + Pl.ValueOffset)^, State.RetFPR, Pl.Size);
-        State.ReturnFloatSize := Pl.Size;
-      end;
+      Move((Src + Pl.ValueOffset)^, State.RetFPR, Pl.Size);
       {$ENDIF}
   end;
 end;
@@ -1225,10 +1222,6 @@ begin
   if (Id < 0) or (Id > High(Cbs)) or (Cbs[Id].Sig = nil) then Exit;
   Sig := Cbs[Id].Sig;
   RP := Sig.ReturnPlanPointer;
-  {$IF not defined(CPU64)}
-  if (Length(RP^.Placements) > 0) and (RP^.Placements[0].Kind = fpkFPR) then
-    State.ReturnFloatSize := RP^.Placements[0].Size;
-  {$IFEND}
   Hidden := nil;
   if RP^.UsesHiddenPointer then
   begin

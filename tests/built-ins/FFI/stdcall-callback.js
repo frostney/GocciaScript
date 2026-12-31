@@ -16,6 +16,8 @@ describe("FFI.callback with stdcall", () => {
     returns: "i32",
   });
   const digits = (a, b, c) => a * 100 + b * 10 + c;
+  // What C got, also when the engine throws instead of returning it.
+  const lastResult = lib.bind("ffi_get_repeat_digits_result", { args: [], returns: "i32" });
 
   test("keeps the caller's stack in place over many calls", () => {
     expect(repeatDigits(digits, 1)).toBe(23);
@@ -91,7 +93,7 @@ describe("FFI.callback with stdcall", () => {
       }, 1000),
     ).toThrow(RangeError);
     expect(calls).toBe(1);
-    expect(repeatDigits(digits, 1)).toBe(23);
+    expect(lastResult()).toBe(0);
   });
 
   test("keeps the stack in place on another thread, whose calls are refused", () => {
@@ -99,25 +101,25 @@ describe("FFI.callback with stdcall", () => {
       "ffi_stdcall_repeat_digits_on_foreign_thread",
       { args: [DigitsCallback, "i32"], returns: "void" },
     );
-    const foreignResult = lib.bind("ffi_stdcall_get_foreign_result", {
-      args: [],
-      returns: "i32",
-    });
 
     expect(() => repeatOnForeignThread(digits, 1000)).toThrow(TypeError);
-    expect(foreignResult()).toBe(0);
+    expect(lastResult()).toBe(0);
   });
 
   test("a callback with `stdcall: false` or without it is cdecl", () => {
-    const sum = [{}, { stdcall: false }, { stdcall: undefined }].map((option) => {
-      const I32Callback = FFI.callback({ args: ["i32"], returns: "i32", ...option });
-      const callTwice = lib.bind("ffi_v2_call_i32_callback_twice", {
-        args: [I32Callback, "i32"],
+    const results = [{}, { stdcall: false }, { stdcall: undefined }].map((option) => {
+      const CdeclCallback = FFI.callback({
+        args: ["i32", "i32", "i32"],
+        returns: "i32",
+        ...option,
+      });
+      const repeatCdecl = lib.bind("ffi_cdecl_repeat_digits", {
+        args: [CdeclCallback, "i32"],
         returns: "i32",
       });
-      return callTwice((value) => value * 2, 10);
+      return repeatCdecl(digits, 1000);
     });
-    expect(sum).toEqual([42, 42, 42]);
+    expect(results).toEqual([49973000, 49973000, 49973000]);
   });
 
   test("throws a TypeError for a value that is not a boolean", () => {

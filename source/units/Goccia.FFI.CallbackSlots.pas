@@ -87,9 +87,10 @@ type
     ForeignThreadViolation: Boolean;
     HiddenResultLocation: TGocciaFFIHiddenResultLocation;
     HiddenResultSize: NativeUInt;
+    // Both kept when the slot is released: a late call to a closed callback
+    // still returns to a caller that takes a float result from the FPU and,
+    // for stdcall, expects its arguments gone.
     ReturnFloatSize: LongWord;
-    // Kept when the slot is released: a late call to a closed callback still
-    // returns to a caller that expects its arguments gone.
     ArgumentBytes: LongWord;
   end;
 
@@ -130,9 +131,6 @@ var
   ForeignThread: Boolean;
   HiddenResultLocation: TGocciaFFIHiddenResultLocation;
   HiddenResultSize: NativeUInt;
-  {$IF not (defined(GOCCIA_CPU_64))}
-  ReturnFloatSize: LongWord;
-  {$ENDIF}
   Hook: TGocciaFFICallbackDispatchHook;
   ResultPointer: Pointer;
 begin
@@ -141,13 +139,12 @@ begin
   ForeignThread := False;
   HiddenResultLocation := fhrNone;
   HiddenResultSize := 0;
-  {$IF not (defined(GOCCIA_CPU_64))}
-  ReturnFloatSize := 0;
-  {$ENDIF}
   Hook := nil;
   CriticalSectionEnter(GCallbackSlotLock);
   try
     {$IF not (defined(GOCCIA_CPU_64))}
+    TGocciaFFICallbackMachineState(AState^).ReturnFloatSize :=
+      GCallbackSlots[ASlot].ReturnFloatSize;
     TGocciaFFICallbackMachineState(AState^).ArgumentBytes :=
       GCallbackSlots[ASlot].ArgumentBytes;
     {$ENDIF}
@@ -159,9 +156,6 @@ begin
       HiddenResultLocation :=
         GCallbackSlots[ASlot].HiddenResultLocation;
       HiddenResultSize := GCallbackSlots[ASlot].HiddenResultSize;
-      {$IF not (defined(GOCCIA_CPU_64))}
-      ReturnFloatSize := GCallbackSlots[ASlot].ReturnFloatSize;
-      {$ENDIF}
     end;
     if not ForeignThread then
     begin
@@ -173,10 +167,6 @@ begin
   end;
   if ForeignThread then
   begin
-    {$IF not (defined(GOCCIA_CPU_64))}
-    TGocciaFFICallbackMachineState(AState^).ReturnFloatSize :=
-      ReturnFloatSize;
-    {$ENDIF}
     ResultPointer := nil;
     case HiddenResultLocation of
       {$IF defined(GOCCIA_CPU_64)}
@@ -817,7 +807,6 @@ begin
     GCallbackSlots[ASlot].Context := nil;
     GCallbackSlots[ASlot].HiddenResultLocation := fhrNone;
     GCallbackSlots[ASlot].HiddenResultSize := 0;
-    GCallbackSlots[ASlot].ReturnFloatSize := 0;
   finally
     CriticalSectionLeave(GCallbackSlotLock);
   end;
