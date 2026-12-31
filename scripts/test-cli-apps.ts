@@ -14422,28 +14422,30 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
   let awaitsHandshake = false;
   let signalled = false;
   const watch = new PauseWatch();
-  /** When the first and the last of the round's connections closed, in ms after `since`, and how long this process stood still until then. */
-  const closesAfter = async (since: number): Promise<{ first: number; closed: number; paused: number }> => {
+  type Closes = { first: number; closed: number; paused: number; pausedInAll: number };
+  /** When the first and the last of the round's connections closed, in ms after `since`, and how long this process stood still until then and until now. */
+  const closesAfter = async (since: number): Promise<Closes> => {
     // The program has ended, so what is still open here has only its close event outstanding.
     for (let i = 0; i < 100 && [...seen.values()].some((c) => c.closed === undefined); i++) await Bun.sleep(10);
     const times = [...seen.values()].map((c) => (c.closed ?? Infinity) - since);
     const closed = Math.max(...times);
-    return { first: Math.min(...times), closed, paused: watch.between(since, since + closed) };
+    return { first: Math.min(...times), closed, paused: watch.between(since, since + closed), pausedInAll: watch.between(since, Date.now()) };
   };
   /** Runs rounds of `attempt`, which gives the times of one in ms from the aborts, until the limits have decided. */
-  const decide = async (label: string, attempt: () => Promise<AbortRound & { first: number }>) => {
+  const decide = async (label: string, attempt: () => Promise<AbortRound & Closes>) => {
     for (let round = 1; ; round++) {
       seen.clear();
       signalled = false;
       const result = await attempt();
-      const { first, closed, answered, paused } = result;
+      const { first, closed, answered, paused, pausedInAll } = result;
       // Closes that come late together point to something all the requests share, a late one among them to that request.
-      const times = `answered after ${answered} ms, the connections closed ${first} to ${closed} ms after the aborts, and this check's process stood still for ${paused} ms until then (round ${round})`;
+      const times = `answered after ${answered} ms, the connections closed ${first} to ${closed} ms after the aborts, and this check's process stood still for ${paused} ms until then and ${pausedInAll} ms in all (round ${round})`;
       const verdict = judgeAbortRound(result, HELD_LIMIT_MS, ANSWER_LIMIT_MS);
       if (verdict === "passed") return;
-      if (verdict === "held") throw new Error(`${label}: the aborted requests should end at once: ${times}`);
+      const missed = closed > HELD_LIMIT_MS ? "the aborted requests should end at once" : "the request after the aborted ones should be answered at once";
+      if (verdict === "held") throw new Error(`${label}: ${missed}: ${times}`);
       const late = closed > HELD_LIMIT_MS ? "this process may have seen the closes late" : "only the answer was late";
-      if (round === ROUNDS) throw new Error(`${label}: the request after the aborted ones should be answered at once: ${times}: ${late}, in the last of ${ROUNDS} rounds`);
+      if (round === ROUNDS) throw new Error(`${label}: ${missed}: ${times}: ${late}, in the last of ${ROUNDS} rounds`);
       console.log(`  ${label}: ${times}: ${late}, so once more`);
     }
   };
