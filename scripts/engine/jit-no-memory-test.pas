@@ -4,9 +4,10 @@ program JitNoMemoryTest;
   (#4030). In each case the test's memory manager refuses the first allocation after the script's arm(), then in an
   engine of its own the second, and so on until nothing is refused. The compiler's own allocations are most of them: its
   code buffer and the tables of both tiers, several of which grow together. A run gives the right result, or ends as
-  out of memory where the refused memory was the script's. The functions compiled in the runs after it give theirs.
+  out of memory where the refused memory was the script's. The functions compiled in the runs after it give theirs, and
+  the engine frees all that it took.
 
-  GOCCIA_JIT_HOT=2 has functions compiled at once. Prints "compiles without memory: ok". }
+  GOCCIA_JIT_HOT=2 has functions compiled at once. A number as the argument runs that case alone. Prints "compiles without memory: ok". }
 
 {$mode delphiunicode}{$H+}
 
@@ -64,6 +65,8 @@ var
   { the thread whose allocations count: an engine's timer thread allocates too }
   TestThread: TThreadID;
   Remaining, RefuseAt, Failures: Integer;
+  { memory blocks that are not freed, on all threads }
+  Blocks: LongInt;
   OldManager, NewManager: TMemoryManager;
 
 procedure Fail(const AMessage: UnicodeString);
@@ -87,17 +90,33 @@ function CountedGetMem(ASize: PtrUInt): Pointer;
 begin
   MeetAllocation;
   Result := OldManager.GetMem(ASize);
+  InterlockedIncrement(Blocks);
 end;
 
 function CountedAllocMem(ASize: PtrUInt): Pointer;
 begin
   MeetAllocation;
   Result := OldManager.AllocMem(ASize);
+  InterlockedIncrement(Blocks);
+end;
+
+function CountedFreeMem(AMemory: Pointer): PtrUInt;
+begin
+  if AMemory <> nil then InterlockedDecrement(Blocks);
+  Result := OldManager.FreeMem(AMemory);
+end;
+
+function CountedFreeMemSize(AMemory: Pointer; ASize: PtrUInt): PtrUInt;
+begin
+  if AMemory <> nil then InterlockedDecrement(Blocks);
+  Result := OldManager.FreeMemSize(AMemory, ASize);
 end;
 
 function CountedReallocMem(var AMemory: Pointer; ASize: PtrUInt): Pointer;
 begin
   if ASize > 0 then MeetAllocation;
+  if (AMemory = nil) and (ASize > 0) then InterlockedIncrement(Blocks)
+  else if (AMemory <> nil) and (ASize = 0) then InterlockedDecrement(Blocks);
   Result := OldManager.ReallocMem(AMemory, ASize);
 end;
 
@@ -135,8 +154,12 @@ var
   Engine: TGocciaEngine;
   Got, Turn: UnicodeString;
   I, Refusals, WentOn: Integer;
+  { the blocks left after an engine that was refused nothing }
+  Kept: LongInt;
 begin
-  RefuseAt := 1;
+  { the first engine is refused nothing }
+  RefuseAt := MaxInt;
+  Kept := -1;
   Refusals := 0;
   WentOn := 0;
   repeat
@@ -165,6 +188,14 @@ begin
     finally
       Engine.Free;
     end;
+    { what an engine that was refused nothing leaves behind, the process keeps }
+    if Kept < 0 then Kept := Blocks
+    else if Blocks > Kept then Fail(Turn + IntToStr(Blocks - Kept) + ' memory blocks are not freed with the engine');
+    if RefuseAt = MaxInt then
+    begin
+      RefuseAt := 1;
+      Continue;
+    end;
     if not Refused then Break;
     Inc(Refusals);
     if RefuseAt < EACH_OF_THE_FIRST then Inc(RefuseAt) else Inc(RefuseAt, RefuseAt div STEP_DIVISOR);
@@ -182,6 +213,8 @@ begin
   NewManager.GetMem := @CountedGetMem;
   NewManager.AllocMem := @CountedAllocMem;
   NewManager.ReallocMem := @CountedReallocMem;
+  NewManager.FreeMem := @CountedFreeMem;
+  NewManager.FreeMemSize := @CountedFreeMemSize;
   SetMemoryManager(NewManager);
   for I := Low(CASES) to High(CASES) do
     if (ParamStr(1) = '') or (IntToStr(I) = ParamStr(1)) then CheckCase(CASES[I]);

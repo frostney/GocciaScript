@@ -361,7 +361,8 @@ export GOCCIA_JIT=1
 export GOCCIA_JIT_HOT=2
 scripts/engine/unit-fpc.sh runner \
   -obuild/jit-no-memory-test scripts/engine/jit-no-memory-test.pas
-timeout 600 build/jit-no-memory-test
+# a case each, side by side
+seq 0 3 | xargs -P "$(nproc)" -I '{}' timeout 600 build/jit-no-memory-test '{}'
 STEP
 
 step "Several threads compile and run compiled code at the same time" <<'STEP'
