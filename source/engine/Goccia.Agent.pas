@@ -285,7 +285,7 @@ end;
 
 { the program ends. Of its agents, one that is done only has its thread's state to give back, and is waited for. One
   that still runs script may never end, and what this unit uses, the engine included, is about to be finalized under
-  it: the process then ends here, with nothing finalized }
+  it: the process then ends here, with nothing finalized. (The RTL has written the program's output before) }
 procedure EndAgents;
 var I: Integer; A: TAgentThread; Runs, AnyRuns: Boolean;
 begin
@@ -298,12 +298,7 @@ begin
     LeaveCriticalSection(AgentLock);
     if Runs then AnyRuns := True else A.WaitFor;
   end;
-  if not AnyRuns then Exit;
-  {$I-}
-  Flush(Output);
-  Flush(ErrOutput);
-  {$I+}
-  TerminateProcessNow(ExitCode);
+  if AnyRuns then TerminateProcessNow(ExitCode);
 end;
 
 initialization
