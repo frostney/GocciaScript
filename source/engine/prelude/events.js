@@ -32,7 +32,8 @@
   const ObjectProto = Object.prototype, SymToStringTag = Symbol.toStringTag;
   const lazy = n.lazy, force = lazy.force;
   // a promise's [[PromiseIsHandled]] and state, and the record of a notification about it (ADR 0282)
-  const promiseHandled = n.promiseHandled, promiseState = n.promiseState, rejectionNotified = n.rejectionNotified;
+  const promiseHandled = n.promiseHandled, promiseState = n.promiseState;
+  const nextRejected = n.nextRejected, rejectionNotified = n.rejectionNotified;
   // Web IDL unsigned long: ToNumber, which throws for a BigInt or a Symbol, then truncated modulo 2^32
   const toUint32 = (v) => { const x = +v; return NumberIsFinite(x) ? MathTrunc(x) >>> 0 : 0; };
 
@@ -608,6 +609,7 @@
     return {
       __proto__: null, isAbortSignal: signals.isAbortSignal, onAbort: signals.onAbort, isAborted: signals.isAborted,
       expireTimeouts: signals.expireTimeouts, abortReason: signals.abortReason, signalRemaining: signals.signalRemaining,
+      newSignal: () => createSignal(), abortSignal: (s, reason) => signalAbort(s, reason),
       errorState,
       // the trusted error event "report an exception" fires at the global
       errorEvent: (r) => new ErrorEventSlots(new EventSlots(ObjectCreate(ErrorEvent.prototype), 'error', false, true, false), r),
@@ -808,8 +810,7 @@
   // failure, the report a browser would write to its console (ADR 0124)
   shared.rejectionTask = (task, handled) => {
     if (handled) { fireRejection('rejectionhandled', false, task); return; }
-    for (let i = 0; i < task.length; i++) {
-      const p = task[i];
+    for (let p = nextRejected(task); p; p = nextRejected(task)) {
       if (promiseHandled(p)) continue;
       const notCanceled = fireRejection('unhandledrejection', true, p);
       rejectionNotified(p, !notCanceled);
@@ -832,6 +833,9 @@
   shared.expireTimeouts = (list) => force(group).expireTimeouts(list);
   shared.abortReason = (s) => force(group).abortReason(s);
   shared.signalRemaining = (s) => force(group).signalRemaining(s);
+  // a signal of the engine's own, for a fetch handler (Goccia.FetchHandler), and its abort
+  shared.newSignal = () => force(group).newSignal();
+  shared.abortSignal = (s, reason) => force(group).abortSignal(s, reason);
   shared.EventTarget = EventTarget;
   shared.runtimeGlobals.push('EventTarget', 'Event', 'CustomEvent', 'ErrorEvent', 'PromiseRejectionEvent', 'AbortController', 'AbortSignal', 'reportError');
 })

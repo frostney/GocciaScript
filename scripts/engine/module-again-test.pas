@@ -12,7 +12,7 @@ program ModuleAgainTest;
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes, SysUtils,
-  Goccia.Capabilities, Goccia.Core, Goccia.Embed, Goccia.HostAPI, Goccia.VM,
+  Goccia.Capabilities, Goccia.Core, Goccia.Embed, Goccia.FileExtensions, Goccia.HostAPI, Goccia.ModuleResolver, Goccia.VM,
   TestingPascalLibrary,
   TestingPascalLibrary.FileSystem;
 
@@ -229,6 +229,21 @@ begin
   end;
   RunMain('wake(); "done";');
   Gives('done', 'the run after those that waited');
+  { 1 MB for each version of a file that the runs import }
+  for I := 1 to 100 do
+  begin
+    WriteFile('edited-import.mjs', string(HOLDS));
+    FileSetDate(Dir + 'edited-import.mjs', DateTimeToFileDate(EncodeDate(2030, 1, 1) + I / 24));
+    RunMain('import { kept } from "./edited-import.mjs"; kept.length;');
+    Gives('1048576', 'run ' + UnicodeString(IntToStr(I)) + ' with an import of 1 MB');
+    { a Script that imports it, and an entry that does not link with it }
+    Engine.SourceKind := gskScript;
+    R := Engine.Run(Dir + 'script.js', 'import "./edited-import.mjs"; "ran";');
+    Gives('ran', 'Script ' + UnicodeString(IntToStr(I)) + ' with an import of 1 MB');
+    Engine.SourceKind := gskModule;
+    RunMain('import { kept, missing } from "./edited-import.mjs"; kept.length;');
+    Fails('missing', 'run ' + UnicodeString(IntToStr(I)) + ' with a missing import');
+  end;
   Engine.MaxMemory := 0;
 end;
 
@@ -481,6 +496,45 @@ begin
   Gives('9', 'a program that an earlier run imported');
 end;
 
+{ import.meta.resolve of a mapped bytecode file names the module that an import of it gets: the one compiled from its
+  source, and once a run was given source under the file's name, that run's }
+procedure CheckMappedBytecode;
+const
+  URLS = 'const { url } = await import("mapped"); (url === import.meta.resolve("mapped")) + ":" + url.split("/").pop();';
+var
+  Bytes: RawByteString;
+  F: TFileStream;
+  Name: string;
+  Resolver: TModuleResolver;
+begin
+  Bytes := Compiled('packed.mjs', 'export const url = import.meta.url;');
+  for Name in TStringArray.Create('mapped.gbc', 'given.gbc') do
+  begin
+    F := TFileStream.Create(Dir + Name, fmCreate);
+    try
+      F.WriteBuffer(Bytes[1], Length(Bytes));
+    finally
+      F.Free;
+    end;
+  end;
+  R := Engine.Run(Dir + 'given.gbc', 'export const url = import.meta.url; "given";');
+  Gives('given', 'a source under the name of a file that is bytecode');
+  for Name in TStringArray.Create('mapped', 'given') do
+  begin
+    Resolver := TModuleResolver.Create(Dir);
+    try
+      Resolver.SetExtensions(ModuleImportExtensions);
+      Resolver.AddAlias('mapped', './' + Name + '.gbc');
+      Engine.Resolver := Resolver;
+      if Name = 'mapped' then Asks(URLS, 'true:mapped.mjs', 'a mapped bytecode file')
+      else Asks(URLS, 'true:given.gbc', 'a mapped bytecode file whose name a run was given source under');
+      Engine.Resolver := nil;
+    finally
+      Resolver.Free;
+    end;
+  end;
+end;
+
 var
   Profile: TLangProfile;
 
@@ -525,6 +579,7 @@ begin
       CheckOtherRealm;
       CheckArtifacts;
       CheckLoadedBefore;
+      CheckMappedBytecode;
       if ExitCode = 0 then WriteLn('Module again: passed');
     finally
       Engine.Free;

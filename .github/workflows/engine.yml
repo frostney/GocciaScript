@@ -10,15 +10,28 @@ name: Engine
 # the JS suite on the target's own runner, where it must pass in full. Only Linux x86-64 has the
 # JIT; the other targets run the interpreter.
 #
-# The tests stand in scripts/engine/ci, not here: the nightly can publish only a
-# commit whose workflow files are main's, so each change to this file rules out
-# the commits before it (docs/contributing/workflow.md, "Adding an engine test").
+# The tests, except test262, stand in scripts/engine/ci, not here. You can also
+# run them by hand on your own machine, with `bash scripts/engine/ci/engine.sh` on
+# Linux x86-64, and a pull request that changes this file runs every job of
+# pr.yml and of this workflow (docs/contributing/workflow.md, "Adding an engine
+# test").
 
 on:
   push:
     branches:
       - main
       - 'feat/g2-**'
+    # A push to main that changes only the website or documentation starts no run
+    # (docs/build-system.md, "Which merges start CI and Engine"). ci.yml has the same list, which
+    # job-plan.ts checks. The last match decides, and pushes of tags are not filtered.
+    paths:
+      - '**'
+      - '!website/**'
+      - '!docs/**'
+      - '!**/*.md'
+      # the tests read and the archives carry
+      - 'tests/**'
+      - 'fixtures/**'
   pull_request:
   workflow_dispatch:
 
@@ -86,7 +99,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@f24fc57953daa209cbef725169c09218bbde337b # tag 3.3.1-b23 (fpc-toolchain#217), ahead of v1
+        uses: frostney/fpc-toolchain@f1f8592ce50949abc145f7916719db774374015e # tag 3.3.1-b24 (fpc-toolchain#260), ahead of v1
 
       - name: Set up lwpt
         uses: ./.github/actions/setup-lwpt
@@ -133,7 +146,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@f24fc57953daa209cbef725169c09218bbde337b # tag 3.3.1-b23 (fpc-toolchain#217), ahead of v1
+        uses: frostney/fpc-toolchain@f1f8592ce50949abc145f7916719db774374015e # tag 3.3.1-b24 (fpc-toolchain#260), ahead of v1
 
       - name: Set up lwpt
         uses: ./.github/actions/setup-lwpt
@@ -194,7 +207,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@f24fc57953daa209cbef725169c09218bbde337b # tag 3.3.1-b23 (fpc-toolchain#217), ahead of v1
+        uses: frostney/fpc-toolchain@f1f8592ce50949abc145f7916719db774374015e # tag 3.3.1-b24 (fpc-toolchain#260), ahead of v1
 
       - name: Set up lwpt
         uses: ./.github/actions/setup-lwpt
@@ -249,7 +262,7 @@ jobs:
         run: bash .github/scripts/disable-spotlight.sh
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@f24fc57953daa209cbef725169c09218bbde337b # tag 3.3.1-b23 (fpc-toolchain#217), ahead of v1
+        uses: frostney/fpc-toolchain@f1f8592ce50949abc145f7916719db774374015e # tag 3.3.1-b24 (fpc-toolchain#260), ahead of v1
         with:
           targets: ${{ matrix.target }}
 
@@ -271,7 +284,8 @@ jobs:
             build/GocciaTestRunner*
             build/*-test*
             build/engine/goccia.exe
-            build/library/*goccia.*
+            build/library/*goccia*
+            build/library/faults/*goccia*
 
   platform-test:
     name: JavaScript suite (${{ matrix.target }})
@@ -314,9 +328,11 @@ jobs:
           path: build/
 
       - name: Fetch ICU for Windows
-        # ICU's own Windows build beside the runner, as ci.yml's artifacts carry
-        # it; a no-op for other targets.
-        run: bash scripts/fetch-windows-icu.sh ${{ matrix.target }} build
+        # ICU's own Windows build beside the runner and beside the shared
+        # library, as ci.yml's artifacts carry it; a no-op for other targets.
+        run: |
+          bash scripts/fetch-windows-icu.sh ${{ matrix.target }} build
+          bash scripts/fetch-windows-icu.sh ${{ matrix.target }} build/library
 
       - name: Make the runner executable
         if: runner.os != 'Windows'

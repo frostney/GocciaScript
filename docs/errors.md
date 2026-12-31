@@ -5,7 +5,7 @@
 ## Executive Summary
 
 - **Error types** -- `Error`, `TypeError`, `ReferenceError`, `RangeError`, `SyntaxError`, `URIError`, `AggregateError`, `SuppressedError`, plus the uncatchable resource ceilings `TimeoutError` (`--timeout`), `InstructionLimitError` (`--max-instructions`) and `MemoryLimitError` (`--max-memory`)
-- **`--max-memory` refuses at the next safe point** -- a full collection that leaves more live than the limit makes the next back edge or call throw a **catchable** `RangeError`, so a script can drop what it holds and go on; eight refusals in a row that free nothing end the run with the **uncatchable** `MemoryLimitError`. An explicit reservation that does not fit, such as an `ArrayBuffer`'s bytes, an array's elements or a built string, is a `RangeError` at once and counts toward the eight, unless it alone is larger than the whole limit ([ADR 0185](adr/0185-g2-refuses-memory-at-the-next-safe-point.md), [ADR 0202](adr/0202-the-memory-limit-counts-keys-and-shapes-and-refuses-sized-allocations-first.md), [ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md))
+- **`--max-memory` refuses at the next safe point** -- a full collection that leaves more live than the limit makes the next back edge or call throw a **catchable** `RangeError`, so a script can drop what it holds and go on; eight refusals in a row that free nothing end the run with the **uncatchable** `MemoryLimitError`. An explicit reservation that does not fit, such as an `ArrayBuffer`'s bytes, an array's elements or a built string, is a `RangeError` at once and counts toward the eight, unless it alone is larger than the whole limit. So does text that is kept until the run ends: what a script prints in sandbox mode, with `--output=json` or `compact-json`, and a test file's snapshots. Text that is printed as it comes counts for nothing ([ADR 0185](adr/0185-g2-refuses-memory-at-the-next-safe-point.md), [ADR 0202](adr/0202-the-memory-limit-counts-keys-and-shapes-and-refuses-sized-allocations-first.md), [ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md))
 - **Engine-integrity faults** -- Not an error type at all: an access violation, a failed internal assertion or another engine fault is never turned into a JavaScript error; it unwinds past every `catch` to the host, because a script cannot meaningfully continue on top of one, and the application stops with an `Engine fault:` diagnostic and exit code `70`. See [ADR 0109](adr/0109-engine-integrity-faults-are-uncatchable.md) and [ADR 0201](adr/0201-every-application-stops-on-an-engine-fault.md)
 - **Parser and early syntax errors** -- Displayed with source context, a caret at the error's position (a repeated name is reported where it repeats; a few errors report the start of the declaration they are in, such as a duplicate `export default`, which reports its `export` keyword), and optional suggestion text (e.g., "Use 'let' or 'const' instead")
 - **Runtime errors** -- Carry `name`, `message`, `stack`, and optional `cause`; catchable with `try`/`catch`/`finally`. A promise left rejected with no handler is reported as an uncaught error and fails the run
@@ -45,7 +45,10 @@ string, throws its `RangeError` at once, with the same suggestion, and counts
 toward those eight refusals, so a script that keeps the heap full and keeps
 asking ends too, with `An allocation of N bytes does not fit under the memory
 limit of M bytes`. A single request larger than the whole limit never counts:
-a script can keep asking for one and go on.
+a script can keep asking for one and go on. The count starts again when the
+script lets go of something it held; [the row of
+refusals](garbage-collector.md#the-row-of-refusals) says what is enough, and
+which scripts run on until a time or instruction limit ends them.
 
 The same limits bound what a file's engine parses or evaluates before its
 entry, such as a manifest or a globals module, and a limit spent there is
@@ -184,7 +187,7 @@ Before that, such a promise fires a cancelable `unhandledrejection` event at the
 
 ### Timer callbacks
 
-A timer callback that throws is an uncaught error, as a throwing `queueMicrotask` callback is, and as Node treats an exception that reaches its event loop. It is never delivered to a frame that was awaiting, so no `try` in the script catches it. The run fails with it, located where it was thrown, and the work still pending goes with the run, so no later timer fires. `GocciaRunner`, which has no timer globals but runs `AbortSignal.timeout`'s abort on the timer queue, prints it in the format above and exits 1; with `--output=json` it is the envelope's `error`. The REPL reports it as it reports a line that throws and keeps the session. An embedder's `Run` returns it as the run's error. Under the [test runner](testing-api.md#without-fake-timers) it fails the test or hook that scheduled the timer instead, or the file when the timer was scheduled while the file loaded, outlived its `beforeAll` hook or runs after the report. [ADR 0214](adr/0214-a-timer-callbacks-exception-outside-a-test-runner-fails-the-run.md) records the decision.
+A timer callback that throws is an uncaught error, as a throwing `queueMicrotask` callback is, and as Node treats an exception that reaches its event loop. It is never delivered to a frame that was awaiting, so no `try` in the script catches it. The run fails with it, located where it was thrown, and the work still pending goes with the run, so no later timer fires. `GocciaRunner`, which has timer globals only with [`--virtual-timers`](virtual-timers.md) but always runs `AbortSignal.timeout`'s abort on the timer queue, prints it in the format above and exits 1; with `--output=json` it is the envelope's `error`. The REPL reports it as it reports a line that throws and keeps the session. An embedder's `Run` returns it as the run's error. Under the [test runner](testing-api.md#without-fake-timers) it fails the test or hook that scheduled the timer instead, or the file when the timer was scheduled while the file loaded, outlived its `beforeAll` hook or runs after the report. [ADR 0214](adr/0214-a-timer-callbacks-exception-outside-a-test-runner-fails-the-run.md) records the decision.
 
 Before it becomes the run's uncaught error, such an exception, like an event listener's and `reportError`'s, is reported to the global object's `error` event, and an `error` listener that calls `preventDefault()` handles it: the run goes on ([The global object's error event](built-ins-fetch.md#the-global-objects-error-event), [ADR 0260](adr/0260-global-object-is-an-eventtarget-and-reports-exceptions.md)). `GocciaScriptLoaderBare` has no global events, so there it is uncaught at once.
 
@@ -196,7 +199,7 @@ No time passes between the virtual timers of a run (a host that [runs the engine
 Error: Timer limit reached: 10000 timers started or repeated since the run's first timer fired have run, and another is due. No real time passes between timers, so timers that keep starting timers would never let the run end
 ```
 
-The timers that already waited when the first one fired cost nothing, however many there are. Each run on an engine has the whole budget, so a REPL's next line and an embedder's next `Run` do. A file's benchmarks count as one run. Clear an interval, or end a chain, once its work is done. [Without fake timers](testing-api.md#without-fake-timers) says what the limit means for a test, and [ADR 0347](adr/0347-a-run-fires-at-most-10-000-of-the-virtual-timers-started-since-its-first.md) records the decision.
+The timers that already waited when the first one fired cost nothing, however many there are. Each run on an engine has the whole budget, so a REPL's next line and an embedder's next `Run` do. A file's benchmarks count as one run. Clear an interval, or end a chain, once its work is done: with [`--virtual-timers`](virtual-timers.md) an interval keeps the run going, so one that is never cleared ends it here. [Without fake timers](testing-api.md#without-fake-timers) says what the limit means for a test, and [ADR 0347](adr/0347-a-run-fires-at-most-10-000-of-the-virtual-timers-started-since-its-first.md) records the decision.
 
 ## Error Properties
 
@@ -248,13 +251,14 @@ than claiming that the sandbox performed an operating-system call.
 | Virtual filesystem failure | `code` | Message description |
 |----------------------------|--------|---------------------|
 | Invalid path | `EINVAL` | `invalid argument` |
+| New name or path over its [longest length](built-ins.md#sandbox-modules) | `ENAMETOOLONG` | `name too long` |
 | Path not found | `ENOENT` | `no such file or directory` |
 | Path already exists | `EEXIST` | `file already exists` |
 | Path component is not a directory | `ENOTDIR` | `not a directory` |
 | File operation targets a directory | `EISDIR` | `illegal operation on a directory` |
 | Directory is not empty | `ENOTEMPTY` | `directory not empty` |
 | File or directory is busy | `EBUSY` | `resource busy or locked` |
-| Sandbox byte quota exceeded | `ENOSPC` | `no space left on device` |
+| Sandbox quota of bytes, or of files and directories, exceeded. The write changes nothing, but a redirection of the shell's (`>`, `>>`) has opened its file before | `ENOSPC` | `no space left on device` |
 | Write to a path the embedder marked read-only ([ADR 0144](adr/0144-read-only-paths-are-enforced-by-the-virtual-filesystem.md)) | `EROFS` | `read-only file system` |
 | Unexpected unclassified filesystem failure (internal fallback) | `EIO` | `i/o error` |
 

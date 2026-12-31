@@ -38,9 +38,6 @@ The three that take an engine or a value on any thread, `goccia_unref`, `goccia_
 thread variable, a `try` included, and no memory of the engine's, so that a thread that only calls these leaves nothing
 behind.
 
-While [#865](https://github.com/frostney/GocciaScript/issues/865) is open, `built` lines name the functions the library
-has. The others are declared in the header, and a program that calls one does not link.
-
 ## The Format
 
 A line that begins with `#` is a comment. An item begins with its kind and name. Lines that begin with `|` document it,
@@ -69,7 +66,7 @@ Most types have the same name in C. These become something else:
 | `utf16` | `const uint16_t *` and a length in code units | `UnicodeString` |
 | `bytes` | `const uint8_t *` and a length | `TBytes` |
 | `values` | `const goccia_value *` and a count | an open array of handles |
-| `out text`, `out bytes` | a pointer to a buffer and to its length; the caller frees it with `goccia_free` | the same, as `out` |
+| `out text`, `out bytes` | a pointer to a buffer and to its length; the caller frees it with `goccia_free`. The pointer to the length of an `out text` may be NULL, because the text ends with a NUL | the same, as `out` |
 | `value` | `goccia_value`, by value | a handle |
 | `value-pointer` | `const goccia_value *` | only in callbacks |
 
@@ -87,7 +84,7 @@ a release contains the library, both parts stay as they are.
 | A new function, status, enum member or setting | `level` goes up |
 | Something removed, a parameter changed, a promise of the documentation broken | `interface` goes up and `level` starts at 0 |
 
-- **A break is allowed before GocciaScript 1.0**, and always gets a new number. The number is to be part of the library's file name, so that a program never loads a library it does not fit, and two of them can be installed side by side. [#865](https://github.com/frostney/GocciaScript/issues/865), which packages the library, names the file.
+- **A break is allowed before GocciaScript 1.0**, and always gets a new number. The number is part of the library's file name, so that a program never loads a library it does not fit, and two of them can be installed side by side. It is also `interface-version` in `lwpt.toml`, where the build fails until they agree, in the first line of `GocciaLibrary.dpr`, which only a build for Windows checks, in `scripts/library/link-test.cmd`, which links `goccia-1.lib`, and in the Rust and C# programs in `examples/libgoccia`, where `check-declarations.py` compares it. The texts that name the files carry it too, and nothing checks them: the comment on `INTERFACE_VERSION` in `goccia.interface`, [Installation](../installation.md) and [Build System](../build-system.md#shared-library).
 - **Values of enums and statuses are never reused.** The library may return a status that a program does not know, so the header tells programs to take it as a failure. A status of the library's is below 1000: the others are the programs'.
 - **A function's meaning stays.** A new setting gets a function of its own with a default that is the behavior before it: a struct of settings would need its size checked, and every language would have to copy it field by field.
 - **`goccia_interface_version` stays as it is in every version**, because it is what a program asks before it knows anything else.

@@ -113,7 +113,7 @@ production programs for `i386-win32` to check their
 Pascal tests, with `pr.yml`'s own compiler settings,
 and runs none of them. The Engine workflow runs the JavaScript suite on the
 other platforms. Full CI (`ci.yml`,
-six targets including Windows, macOS and AArch64) runs only on `main`, tags,
+six targets including Windows, macOS and AArch64) runs only on [most merges to `main`](../build-system.md#which-merges-start-ci-and-engine), tags,
 and manual dispatch. Run `gh workflow run ci.yml --ref <branch>` for every
 stacked branch and for any platform-sensitive change: file-system paths,
 processes, sockets or TLS, FFI, time zones, `Int64`/`Double` conversion, `Int64` loop counters or lengths
@@ -157,10 +157,10 @@ the branch's current head SHA rather than the newest run. The Engine workflow
 ### Adding an engine test
 
 The Engine workflow's tests, except test262, stand in `scripts/engine/ci`, not in
-`.github/workflows/engine.yml`. The nightly can publish only a commit whose
-workflow files are `main`'s, so a test added to the workflow would rule out
-every commit before it
-([#3824](https://github.com/frostney/GocciaScript/issues/3824)). Change
+`.github/workflows/engine.yml`. You can also run them by hand on your own
+machine, with `bash scripts/engine/ci/engine.sh` on Linux x86-64. A pull request
+that changes a test runs only the jobs that read the test's script, where a
+change to `engine.yml` runs every job of `pr.yml` and `engine.yml`. Change
 `engine.yml` only for the jobs themselves, such as their runners, toolchain or
 artifacts.
 
@@ -186,6 +186,17 @@ Its commands run in a bash of their own and stop at the first that fails. The
 error names the test, and the tests after it are left out, except those with
 `--always`. `scripts/engine/ci/step.sh` describes the options.
 
+Run a script whose last line is `ok` when it passes with
+`scripts/engine/ci/prints-ok.sh <command>…`, which prints the output and also
+fails when the command exits with anything but 0, such as after a crash at the
+end of the run.
+
+When you run a script by hand, `step.sh` sets the variables it would get from
+GitHub's runner. Give a platform script the target of the machine it runs on:
+for another one, `platform-build.sh` also needs `FPC_TARGET_CPU` and
+`FPC_TARGET_OS` ([Cross-compiling](../build-system.md#cross-compiling)), and
+without them it tests the machine's own programs.
+
 To run a test on the other targets too, add its program to the list in
 `platform-build.sh`, which builds `build/<name>-test` (`.exe` on Windows), and
 run it in `platform-test.sh`: the job hands over every `build/*-test*`,
@@ -209,9 +220,13 @@ step. Delivery is complete when each place that applies to the change has a
 build that contains the merged commit; a merge that changes nothing the
 website or the nightly carries is delivered once CI passes.
 
-- **CI on `main`**, for every merge. The push starts `ci.yml` and
-  `engine.yml`: `gh run list --branch main --commit <full sha>` lists their
-  runs, and both have to end in `success`. A newer push cancels the runs of an
+- **CI on `main`**, for every merge. The push starts `docs.yml`, and, unless
+  the merge changes only the website or documentation, `ci.yml` and
+  `engine.yml` ([which merges start them](../build-system.md#which-merges-start-ci-and-engine)).
+  `gh run list --branch main --commit <full sha>` lists the runs, and each has
+  to end in `success`. A merge that started only `docs.yml` needs no other
+  run, unless it repairs a failed one: then start that workflow by hand with
+  `gh workflow run <file> --ref main`. A newer push that starts them cancels the runs of an
   older `main` commit (`ci.yml` through its `supersede` job,
   [Build System](../build-system.md#ciyml--push-to-main--tags); `engine.yml`
   through its concurrency group, [Gate](../engine/README.md#gate)), so a
@@ -219,6 +234,11 @@ website or the nightly carries is delivered once CI passes.
   on `main` whose runs completed, which contains it. A run that failed is
   handled under `git-workflow`'s
   [default-branch health](https://github.com/frostney/known-good-route/blob/main/git-workflow/SKILL.md#default-branch-health).
+  A push that changes a workflow file also starts `Nightly`, whose `keep` job
+  only makes a branch and publishes nothing. Without the branch, the nightly
+  passes over the commits with those workflow files once `main` changes them
+  again. So rerun a `keep` that failed while `main` still has them; after that
+  GitHub refuses the branch, unless another branch has the files.
 - **The website**, for a change to one of the `site_paths` in
   `website/scripts/vercel-ignore.sh`, such as anything under `docs/` or
   `website/`. [gocciascript.dev](https://www.gocciascript.dev) publishes
@@ -240,7 +260,8 @@ website or the nightly carries is delivered once CI passes.
   A page other than an ADR has its
   [place in the menu](../../website/README.md#the-docs-menu) by hand.
 - **The nightly prerelease**, for a change to what its archives carry: the
-  programs built from `source/`, and `tests/`, `fixtures/`, `benchmarks/` and `examples/`.
+  programs and the shared library built from `source/`, `tests/`, `fixtures/`, `benchmarks/`, `examples/`, and
+  the licences (`LICENSE` and `packaging/THIRD-PARTY-LICENSES.txt`).
   `nightly.yml` republishes the `nightly` release from a `main` commit whose
   `ci.yml` run passed, for its push or started by hand on `main`;
   [Build System](../build-system.md#ciyml--push-to-main--tags) says which
@@ -283,8 +304,9 @@ knows by itself, such as `node_modules/`, `build/` and `website/.next/`:
 | `fixtures/ffi/libfixture.dylib`, `.so`, `.dll`, `fixtures/ffi/.link/` | `fixtures/ffi/build.sh` |
 | `.lwpt/sessions/`, `.lwpt/workers/`, `.lwpt/install.lock` | `lwpt` |
 | `website/.source/` | `fumadocs-mdx`, in the site's `postinstall` |
-| `website/src/generated/` | `ensure-generated-manifest.ts` in the site's `postinstall`, `fetch-binaries.ts` in its `prebuild` ([Playground engines](../../website/README.md#playground-engines)), and `build-docs-search.ts` in its `dev` and `build` ([The docs search](../../website/README.md#the-docs-search)) |
+| `website/src/generated/` | `ensure-generated-manifest.ts` in the site's `postinstall`, `fetch-binaries.ts` in its `prebuild` ([Playground engines](../../website/README.md#playground-engines)), `build-examples.ts` in its `postinstall`, `dev`, `build`, `test` and `typecheck` ([The examples](../../website/README.md#the-examples)), and `build-docs-search.ts` in its `dev` and `build` ([The docs search](../../website/README.md#the-docs-search)) |
 | `website/vendor/`, `website/public/engines/` | `fetch-binaries.ts` in the site's `prebuild` ([Playground engines](../../website/README.md#playground-engines)) |
+| `website/public/examples/` | `build-examples.ts`, as above |
 
 A change that adds an ignored path a build or a script writes adds it to that
 file. A path that can hold something a person asked for or put there stays

@@ -7,7 +7,8 @@ unit Goccia.Sandbox;
 
   While a sandbox is set, the thread's engine reads its modules and data files from the virtual file system
   (Goccia.Modules SetFileReadHook). A nested run's completion value crosses to the calling engine, whose values are
-  its own, as text (EncodeSandboxValue, DecodeSandboxValue): primitives, arrays and own data properties, cycles cut. }
+  its own, as text (EncodeSandboxValue, DecodeSandboxValue, whose forms are Goccia.ValueCopy's): what cannot be copied, a
+  function or a cycle say, is undefined there. }
 {$mode delphiunicode}{$H+}
 {$I Goccia.Checks.inc}
 {$MINFPCONSTPREC 64}
@@ -34,11 +35,11 @@ function CurrentSandboxRun: TObject;
 procedure SandboxHostReads(OnHost: Boolean);
 { the sb* natives on the host's natives object N }
 procedure DefineSandboxNatives(N: TValue);
-{ a run's completion value as text another engine decodes; False with an exception pending when reading it threw
-  (a getter) }
-function EncodeSandboxValue(V: TValue; var Text: UnicodeString): Boolean;
-{ the value Text encodes, made in this thread's engine }
-function DecodeSandboxValue(const Text: UnicodeString): TValue;
+{ a run's completion value as text another engine decodes, at most Most characters; False with an exception pending
+  when it is longer or reading it threw (a getter) }
+function EncodeSandboxValue(V: TValue; Most: Int64; var Text: UnicodeString): Boolean;
+{ the value Text encodes, made in this thread's engine; False with an exception pending when a limit refused it }
+function DecodeSandboxValue(const Text: UnicodeString; out V: TValue): Boolean;
 { whether the run ended at a ceiling the sandbox host set (runScript nesting depth, the child's inherited quota):
   the natives end the run with HostAbort; taken }
 function TakeSandboxCeiling: Boolean;
@@ -58,13 +59,12 @@ uses
   Goccia.NativeLimits, Goccia.RegExp.VM, Goccia.Sandbox.FileSystemErrors, Goccia.Sandbox.Search, Goccia.VM, Goccia.Typed,
   Goccia.ObjModel, Goccia.TypedArrays,
   Goccia.Modules, Goccia.EngineFault, Goccia.EngineSwitch, Goccia.CapabilityAudit, Goccia.TextEncoding,
-  Goccia.ThreadState;
+  Goccia.Error.Messages, {$IFDEF GOCCIA_FAULT_INJECTION}Goccia.FaultInjection,{$ENDIF}
+  Goccia.ThreadState, Goccia.ValueCopy;
 
 const
   { the largest integer a Number holds exactly }
   MAX_SAFE_INTEGER = 9007199254740991;
-  { cycles are cut; a value nested deeper than this is copied as undefined, as a cycle is }
-  MAX_ENCODE_DEPTH = 10000;
 
 threadvar
   { pre-engine: SetSandbox may install the run's context before its engine exists }
@@ -231,6 +231,9 @@ begin
   E := ObjOf(A)^.Elements;
   if E = nil then Exit;
   N := E^.Len;
+  {$IFDEF GOCCIA_FAULT_INJECTION}
+  InjectFaultAt('sandbox-strings');
+  {$ENDIF}
   SetLength(Result, N);
   for K := 0 to N - 1 do
     if IsString(E^.Data[K]) then Result[K] := StrToUnicode(StrOf(E^.Data[K])) else Result[K] := '';
@@ -314,7 +317,7 @@ begin
   { the first cause that ended the run stays its cause: an abort already recorded (an audit that could not be
     delivered, a stop) keeps its own classification and message }
   if LimitAbortKind = 0 then CeilingHit := True;
-  Result := HostAbort(Msg);
+  Result := HostAbort(Msg, True);
 end;
 
 
@@ -420,7 +423,7 @@ end;
 
 { sbWrite(path, data, append): data a string or an ArrayBuffer (sbBytes) }
 function SB_Write(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Path, Op: UnicodeString; Data, Existing, Combined: TBytes; Append_: Boolean;
+var Path, Op: UnicodeString; Data: TBytes; Append_: Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
   Path := StrArg(Args, Argc, 1);
@@ -430,16 +433,7 @@ begin
   Res := VUndefined;
   try
     if Append_ then
-    begin
-      { opening for append refuses a read-only path before the content is copied, and creates a missing file; an
-        append does not read, so the access time stays }
-      Box.Fs.Open(AtCwd(Path), omAppend).Free;
-      Existing := Box.Fs.SnapshotReadAllBytes(AtCwd(Path));
-      SetLength(Combined, Length(Existing) + Length(Data));
-      if Length(Existing) > 0 then Move(Existing[0], Combined[0], Length(Existing));
-      if Length(Data) > 0 then Move(Data[0], Combined[Length(Existing)], Length(Data));
-      Box.Fs.WriteAllBytes(AtCwd(Path), Combined);
-    end
+      Box.Fs.AppendAllBytes(AtCwd(Path), Data)
     else
       Box.Fs.WriteAllBytes(AtCwd(Path), Data);
   except
@@ -826,6 +820,9 @@ begin
   { as recursion in one engine: nothing of the nested run was made }
   if E is EGocciaSandboxStackLow then Exit(ThrowError('RangeError', E.Message));
   if (E is EGocciaSandboxNestingLimitExceeded) or (E is ESandboxFsQuotaExceeded) then Exit(SandboxCeiling(E.Message));
+  { a guest reaches it with what it hands to the shell and to runScript. A run that there is no memory for has a result
+    (TGocciaSandboxHost.ExecuteNested) }
+  if E is EOutOfMemory then Exit(SandboxCeiling(SErrorNoMemoryForNestedWork));
   if E is ESandboxFsError then Exit(ThrowError('Error', E.Message));
   { the host's own failure (a capability audit it could not deliver) ends the run too, and stays an audit failure for
     the host that runs this one }
@@ -835,26 +832,36 @@ end;
 
 { sbShell(commandLine, hasCwd, cwd, hasEnv, envPairs): [exitCode, stdout, stderr] }
 function SB_Shell(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var R: TExecResult; Opt: TSandboxShellExecOptions; Base: Integer; OutBytes: Int64;
+var R: TExecResult; Opt: TSandboxShellExecOptions; Base, Rested: Integer; OutBytes: Int64;
   Ok: Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
   Opt := DefaultSandboxShellExecOptions;
-  if Argc >= 2 then
-  begin
-    Opt.HasCwd := BoolArg(Args, Argc, 2);
-    if Opt.HasCwd then Opt.Cwd := StrArg(Args, Argc, 3);
-  end;
-  if Argc >= 4 then
-  begin
-    Opt.HasEnv := BoolArg(Args, Argc, 4);
-    if Opt.HasEnv and (Argc >= 5) then Opt.Environment := StrsArg(Args, Argc, 5);
-  end;
   try
-    if Opt.HasCwd or Opt.HasEnv then
-      R := Box.Shell.Exec(StrArg(Args, Argc, 1), Opt)
-    else
-      R := Box.Shell.Exec(StrArg(Args, Argc, 1));
+    if Argc >= 2 then
+    begin
+      Opt.HasCwd := BoolArg(Args, Argc, 2);
+      if Opt.HasCwd then Opt.Cwd := StrArg(Args, Argc, 3);
+    end;
+    if Argc >= 4 then
+    begin
+      Opt.HasEnv := BoolArg(Args, Argc, 4);
+      if Opt.HasEnv and (Argc >= 5) then Opt.Environment := StrsArg(Args, Argc, 5);
+    end;
+    { as in SB_RunScript }
+    Rested := HeapRestsAt;
+    HeapRestsAt := TempTop + 1;
+    try
+      {$IFDEF GOCCIA_FAULT_INJECTION}
+      InjectFaultAt('shell');
+      {$ENDIF}
+      if Opt.HasCwd or Opt.HasEnv then
+        R := Box.Shell.Exec(StrArg(Args, Argc, 1), Opt)
+      else
+        R := Box.Shell.Exec(StrArg(Args, Argc, 1));
+    finally
+      HeapRestsAt := Rested;
+    end;
   except
     on E: ENativeWorkStopped do Exit(False);
     on E: ENativeMemoryLimit do Exit(ThrowMemoryLimit(E.Message));
@@ -865,6 +872,7 @@ begin
       Exit(NestedFailure(E));
     end;
   end;
+  if LimitAbortKind <> 0 then Exit(AbortInterrupted);
   OutBytes := (Int64(Length(R.Output)) + Int64(Length(R.ErrorOutput))) * SizeOf(WideChar);
   if (OutBytes > 0) and not HeapReserve(StringBytes(Length(R.Output)) + StringBytes(Length(R.ErrorOutput)) +
      ValueArrayBytes(3) + ObjectCellBytes, OutBytes) then Exit(ThrowMemoryLimit);
@@ -892,21 +900,21 @@ end;
   result, error, diff, failureKind] }
 function SB_RunScript(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Opt: TGocciaSandboxRunOptions; R: TGocciaSandboxRunResult; Copies: TStringArray; C: TGocciaSandboxCopySpec;
-  I, Base: Integer; Kind, A, B: UnicodeString; Bytes: TBytes;
-  Ok: Boolean;
+  I, Base, Rested: Integer; Kind, A, B: UnicodeString; Bytes: TBytes;
+  Ok: Boolean; Value: TValue;
 begin
   if Box = nil then Exit(NoSandbox);
   if not Assigned(Box.RunScriptCallback) then Exit(ThrowTypeError('runScript is not configured'));
   Opt := DefaultSandboxRunOptions;
   Opt.Isolated := BoolArg(Args, Argc, 2);
-  if BoolArg(Args, Argc, 3) then
-  begin
-    Opt.IncludeDiff := True;
-    Opt.Isolated := True;
-    if StrArg(Args, Argc, 4) <> '' then Opt.DiffFormat := StrArg(Args, Argc, 4);
-  end;
-  Copies := StrsArg(Args, Argc, 5);
   try
+    if BoolArg(Args, Argc, 3) then
+    begin
+      Opt.IncludeDiff := True;
+      Opt.Isolated := True;
+      if StrArg(Args, Argc, 4) <> '' then Opt.DiffFormat := StrArg(Args, Argc, 4);
+    end;
+    Copies := StrsArg(Args, Argc, 5);
     I := 0;
     while I + 2 <= High(Copies) do
     begin
@@ -941,7 +949,15 @@ begin
       Opt.Copies[High(Opt.Copies)] := C;
       Opt.Isolated := True;
     end;
-    R := Box.RunScriptCallback(Box, Box.Fs.Normalize(StrArg(Args, Argc, 1), Box.Shell.WorkingDirectory), Opt);
+    { a built-in that a script called holds no value but its arguments, which are rooted. A host that starts a nested
+      run itself, from a callback that another built-in made, gets none of this }
+    Rested := HeapRestsAt;
+    HeapRestsAt := TempTop + 1;
+    try
+      R := Box.RunScriptCallback(Box, Box.Fs.Normalize(StrArg(Args, Argc, 1), Box.Shell.WorkingDirectory), Opt);
+    finally
+      HeapRestsAt := Rested;
+    end;
   except
     on E: Exception do
     begin
@@ -949,6 +965,8 @@ begin
       Exit(NestedFailure(E));
     end;
   end;
+  { a callback of the host's in the nested run had this engine reach a limit, so its script ends here }
+  if LimitAbortKind <> 0 then Exit(AbortInterrupted);
   Base := TempTop;
   Ok := True;
   PushArray(8);
@@ -958,7 +976,9 @@ begin
   AppendStr(Base, R.ErrorOutput, Ok);
   { the strings the result decodes to are no longer than its text, so room for the text is reserved first }
   if R.HasResultEncoded and Ok then Ok := ReserveStringHeap(Length(R.ResultEncoded));
-  if R.HasResultEncoded and Ok then Append(Base, DecodeSandboxValue(R.ResultEncoded)) else Append(Base, VNull);
+  Value := VNull;
+  if R.HasResultEncoded and Ok then Ok := DecodeSandboxValue(R.ResultEncoded, Value);
+  Append(Base, Value);
   if R.ErrorMessage <> '' then AppendStr(Base, R.ErrorMessage, Ok) else Append(Base, VNull);
   if R.DiffRequested then AppendStr(Base, R.Diff, Ok) else Append(Base, VNull);
   AppendStr(Base, SandboxFailureKindName(R.FailureKind), Ok);
@@ -989,159 +1009,21 @@ begin
   PopRoots(1);
 end;
 
-{ ---- a run's value across engines ----
-  u undefined, n null, t true, f false, d<16 hex digits> a number's bits, s<length>:<code units> a string,
-  a<count>: the elements, o<count>: each own string key (an s) and its value }
+{ ---- a run's value across engines (Goccia.ValueCopy) ---- }
 
-function EncodeInto(V: TValue; Depth: Integer; SeenBase: Integer; var Text: UnicodeString): Boolean;
-var D: Double; Q: QWord; Keys, E: TValue; I, N, K, Self_: Integer; L: Int64; O: PObj; Parts: UnicodeString;
+function EncodeSandboxValue(V: TValue; Most: Int64; var Text: UnicodeString): Boolean;
+var Writer: TValueWriter;
 begin
-  Result := True;
-  if V = VUndefined then begin Text := Text + 'u'; Exit; end;
-  if V = VNull then begin Text := Text + 'n'; Exit; end;
-  if V = VTrue then begin Text := Text + 't'; Exit; end;
-  if V = VFalse then begin Text := Text + 'f'; Exit; end;
-  if IsNumber(V) then
-  begin
-    D := NumOf(V);
-    Move(D, Q, 8);
-    Text := Text + 'd' + UnicodeString(IntToHex(Q, 16));
-    Exit;
-  end;
-  if IsString(V) then
-  begin
-    Parts := StrToUnicode(StrOf(V));
-    Text := Text + 's' + UnicodeString(IntToStr(Length(Parts))) + ':' + Parts;
-    Exit;
-  end;
-  if not IsObject(V) or (Depth > MAX_ENCODE_DEPTH) then begin Text := Text + 'u'; Exit; end;
-  { a cycle is cut: an object already on the path copies as undefined }
-  for I := SeenBase to TempTop - 1 do
-    if RootAt(I) = V then begin Text := Text + 'u'; Exit; end;
-  PushRoot(V);
-  Self_ := TempTop - 1;
-  try
-    O := ObjOf(V);
-    if O^.OKind = okArray then
-    begin
-      L := 0;
-      if not LengthOfArrayLike(RootAt(Self_), L) then Exit(False);
-      Text := Text + 'a' + UnicodeString(IntToStr(L)) + ':';
-      for K := 0 to Integer(L) - 1 do
-      begin
-        if not GetElemV(RootAt(Self_), MkInt(K), E) then Exit(False);
-        if not EncodeInto(E, Depth + 1, SeenBase, Text) then Exit(False);
-      end;
-      Exit;
-    end;
-    if not OwnPropertyKeysV(RootAt(Self_), Keys) then Exit(False);
-    PushRoot(Keys);
-    N := 0;
-    L := 0;
-    LengthOfArrayLike(RootAt(Self_ + 1), L);
-    for K := 0 to Integer(L) - 1 do
-      if IsString(ObjOf(RootAt(Self_ + 1))^.Elements^.Data[K]) then Inc(N);
-    Text := Text + 'o' + UnicodeString(IntToStr(N)) + ':';
-    for K := 0 to Integer(L) - 1 do
-    begin
-      E := ObjOf(RootAt(Self_ + 1))^.Elements^.Data[K];
-      if not IsString(E) then Continue;
-      Parts := StrToUnicode(StrOf(E));
-      Text := Text + 's' + UnicodeString(IntToStr(Length(Parts))) + ':' + Parts;
-      if not GetV(RootAt(Self_), AtomOf(Parts), E) then Exit(False);
-      if not EncodeInto(E, Depth + 1, SeenBase, Text) then Exit(False);
-    end;
-  finally
-    PopRoots(TempTop - Self_);
-  end;
+  Writer.Start(Most);
+  Result := Writer.Put(V);
+  if Result then Text := Writer.Text else Text := '';
 end;
 
-function EncodeSandboxValue(V: TValue; var Text: UnicodeString): Boolean;
-var Base: Integer;
+function DecodeSandboxValue(const Text: UnicodeString; out V: TValue): Boolean;
+var Reader: TValueReader;
 begin
-  Text := '';
-  Base := TempTop;
-  Result := EncodeInto(V, 0, Base, Text);
-  PopRoots(TempTop - Base);
-end;
-
-{ the value at Text[P] on, P past it }
-function DecodeAt(const Text: UnicodeString; var P: Integer): TValue;
-var C: WideChar; Q: QWord; D: Double; N, K, KL, Base, Colon: Integer; Key: UnicodeString; KeyAtom: PStr;
-
-  function Count: Integer;
-  begin
-    Colon := P;
-    while (Colon <= Length(Text)) and (Text[Colon] <> ':') do Inc(Colon);
-    Result := StrToIntDef(string(Copy(Text, P, Colon - P)), 0);
-    P := Colon + 1;
-  end;
-
-begin
-  Result := VUndefined;
-  if P > Length(Text) then Exit;
-  C := Text[P];
-  Inc(P);
-  case C of
-    'n': Result := VNull;
-    't': Result := VTrue;
-    'f': Result := VFalse;
-    'd':
-      begin
-        Q := StrToQWord('$' + string(Copy(Text, P, 16)));
-        Inc(P, 16);
-        Move(Q, D, 8);
-        Result := MkNumber(D);
-      end;
-    's':
-      begin
-        N := Count;
-        Result := StrFromUnicode(Copy(Text, P, N));
-        Inc(P, N);
-      end;
-    'a':
-      begin
-        N := Count;
-        Base := TempTop;
-        PushRoot(MkPtr(NewArray(0, N)));
-        for K := 0 to N - 1 do
-        begin
-          PushRoot(DecodeAt(Text, P));
-          { an own element, whatever Array.prototype holds }
-          DefineElemRaw(RootAt(Base), K, RootAt(TempTop - 1));
-          PopRoots(1);
-        end;
-        Result := RootAt(Base);
-        PopRoots(1);
-      end;
-    'o':
-      begin
-        N := Count;
-        Base := TempTop;
-        PushRoot(MkPtr(NewPlainObject(ObjectProto, N)));
-        for K := 0 to N - 1 do
-        begin
-          Inc(P);   { the key's 's' }
-          KL := Count;
-          Key := Copy(Text, P, KL);
-          Inc(P, KL);
-          PushRoot(DecodeAt(Text, P));
-          { the keys are distinct own keys of the copied object }
-          KeyAtom := AtomOf(Key);
-          DefineOwn(RootAt(Base), KeyAtom, RootAt(TempTop - 1), pfDefault);
-          PopRoots(1);
-        end;
-        Result := RootAt(Base);
-        PopRoots(1);
-      end;
-  end;
-end;
-
-function DecodeSandboxValue(const Text: UnicodeString): TValue;
-var P: Integer;
-begin
-  P := 1;
-  Result := DecodeAt(Text, P);
+  Reader.Start(Text);
+  Result := Reader.Get(V);
 end;
 
 initialization

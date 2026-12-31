@@ -3,8 +3,8 @@ description: Throwing operations after super() returns in a derived class constr
 features: [classes, class-fields-public, Symbol, Object.freeze]
 ---*/
 
-// The fault these tests are for (#2715) needs a process in which no second realm was created, so the whole
-// suite does not reach it; scripts/test-cli-apps.ts runs the same programs in processes of their own.
+// The fault these tests are for (#2715) needs an engine with one realm, as every file's is until it makes another;
+// scripts/test-cli-apps.ts runs the same programs in processes of their own.
 
 describe("throws after super() returns", () => {
   test("computed symbol field on a frozen object returned by super throws TypeError", () => {

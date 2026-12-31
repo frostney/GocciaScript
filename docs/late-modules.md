@@ -155,7 +155,7 @@ The time a host takes to answer counts against no limit while `RunPending` waits
 
 ### Where Nothing Can Wait
 
-A globals module, a [host environment](host-environment.md) module, a manifest and any other module the host loads to set the engine up run to their end at once, as does a load that starts inside a host callback, such as a provider that itself runs an import. There a module that comes later is an error: `The module 'app:/greeting.js' comes later, and nothing can wait for it here`. The callback may still answer with the module at once.
+A globals module, a [host environment](host-environment.md) module, a manifest and any other module the host loads to set the engine up run to their end before the entry, and a load that starts inside a host callback, such as a provider that itself runs an import, runs to its end in the callback. The first group can wait [for a request](virtual-modules.md#requests-at-the-top-level), but neither can wait for a module, so one that comes later is an error: `The module 'app:/greeting.js' comes later, and nothing can wait for it here`. The callback may still answer with the module at once.
 
 ## A Callback for Every Name
 
@@ -173,6 +173,10 @@ Aliases and import maps name files. A resolver class of the host's own can also 
 The callback adds names. A file that a script may not read stays out of reach, and every name another step knows still means the same module. A relative specifier in a virtual module with an address such as `app:/a.js`, or in a module the callback supplied, is the callback's to answer when no module is registered there. It never means a file. Names in the `goccia:` namespace are the engine's, and an unknown one is an error. The callback works in a [`Bare`](embedding.md#runtime-extensions) engine as well. Its modules have no source phase, so `import source` and typed imports of them fail. A globals module and a manifest do not reach it. `import.meta.resolve` returns such a name as it is, without asking.
 
 The callback is an import setting: it is [in force from when it is set](embedding.md#module-resolution) until it is changed or set to `nil`. Like a provider it runs on the engine's thread, must not let a Pascal exception escape, and may return `False` with a pending error instead of answering. A module it supplied is not asked for again in the same realm, and stays there when the callback is changed or cleared. Registering its name afterwards is refused.
+
+### A Function That Loads Modules
+
+`Engine.SetModuleLoader(Loader)` sets the callback to a function value, which a script or [the host](embedding.md#injecting-a-native-function) wrote. It is called with the specifier and the importing module's name, and returns source text, a bytecode file's bytes, `undefined` for a module that does not exist, or a promise of one of these. With a promise the module comes later. When it is rejected, the imports get a new error with the text of what it was rejected with. The error is a `TypeError`, `RangeError`, `SyntaxError`, `ReferenceError`, `URIError` or `EvalError` when that was one, and an `Error` otherwise. An unset handle takes the loader away.
 
 ## A Program That Is Not in Files
 

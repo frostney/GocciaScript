@@ -32,7 +32,7 @@ begin
 end;
 ```
 
-- `PushRoot`, `RootAt` and `PopRoots` (`Goccia.Core`) are inline and work on `TempRoots`, a stack of up to 4 Mi values whose pages are committed as they are touched. Pop exactly what you pushed on every exit path.
+- `PushRoot`, `RootAt` and `PopRoots` (`Goccia.Core`) are inline and work on `TempRoots`, a stack of up to 4 Mi values whose pages are committed as they are touched, on Windows by `PushRoot` ([ADR 0437](adr/0437-windows-commits-an-engine-s-stacks-in-steps.md)). Pop exactly what you pushed on every exit path.
 - A threadvar that holds a `TValue` for longer than one call (a prototype, a cached function) is registered once with `AddRoot` (`Goccia.VM`); `AddRootRange` registers several. Host units that register on first use guard it with `FirstInEngine`, so a thread's next engine registers again.
 - Atoms (interned property keys), shapes and function templates live outside the collected heap and do not move.
 - Storing a young value into an old cell goes through the write barrier (`WriteBarrier`, `ValueArrayStore`, `SetSlot`), which remembers the old cell for the next minor collection.
@@ -63,7 +63,7 @@ begin
 end;
 ```
 
-`ThrowError(Kind, Msg)` and `ThrowTypeError` (`Goccia.VM`) make the error in the running realm, set `Pending` and return `False`, so `Exit(ThrowTypeError(...))` is the idiom. There is no arity validator: a built-in checks what its algorithm checks, in the order the specification takes the steps. A native that loops as often as the script says (an array-like's `length` up to 2^53 - 1) polls the run's limits each step with `PollInterrupt`. A native loop over a regular expression's matches looks every 1,024 matches instead (`PollMatchLoop`), charging one instruction unit per match ([ADR 0317](adr/0317-regexp-searches-look-at-the-run-limits.md)), `repeat` and the pads look after every 65,536 code units they write, for one unit (`RepeatCodeUnits`), and long-string built-ins poll the deadline and host abort with `PollDeadlineLimits` without charging instruction units. Code below the engine in `source/units` polls `CheckNativeWork` (`Goccia.NativeLimits`), which reaches the same limits through the hook the engine installs ([Execution limits](engine/README.md#execution-limits)). Per-function data rides on the function object: `NewNativeFunctionData` stores a small integer the native reads from `NativeData` ([24 bits at most](raw-values.md#a-native-function); the Set methods that share Map's natives pass 1).
+`ThrowError(Kind, Msg)` and `ThrowTypeError` (`Goccia.VM`) make the error in the running realm, set `Pending` and return `False`, so `Exit(ThrowTypeError(...))` is the idiom. There is no arity validator: a built-in checks what its algorithm checks, in the order the specification takes the steps. A native that loops as often as the script says (an array-like's `length` up to 2^53 - 1) polls the run's limits each step with `PollInterrupt`. A native loop over a regular expression's matches looks every 1,024 matches instead (`PollMatchLoop`), charging one instruction unit per match ([ADR 0317](adr/0317-regexp-searches-look-at-the-run-limits.md)), a spread of an array looks every 1,024 values, `repeat` and the pads look after every 65,536 code units they write, for one unit (`RepeatCodeUnits`), and long-string built-ins poll the deadline and host abort with `PollDeadlineLimits` without charging instruction units. Code below the engine in `source/units` polls `CheckNativeWork` (`Goccia.NativeLimits`), which reaches the same limits through the hook the engine installs ([Execution limits](engine/README.md#execution-limits)). Per-function data rides on the function object: `NewNativeFunctionData` stores a small integer the native reads from `NativeData` ([24 bits at most](raw-values.md#a-native-function); the Set methods that share Map's natives pass 1).
 
 ### Builder pattern (built-in registration)
 
@@ -177,6 +177,10 @@ is registered for that in a generated `<Unit>.ThreadState.inc`, which the unit i
   classes), gets a `{ thread-owned: why }` comment directly above it, and is never copied. It must not name an
   engine's memory. A large table that does not differ between engines belongs here, since every byte that moves takes
   time at each change of engine.
+- What a call fills for itself and no later call reads, or puts back to its resting value before it ends, such as the
+  JIT's code buffer and its lists for the template it compiles, is a section of its own,
+  `threadvar { thread-scratch: why }`: never copied either, and free to hold what another engine left. So is a hint
+  that serves whichever engine left it, such as where the JIT asks for its next page.
 - Nothing may keep an engine's threadvar's address where another engine can be used in between: after the change the
   address is the other one's. What another thread stores into, such as a stop, is pointed at the saved copy while the
   engine is away (`MoveStops` in `Goccia.VM`).
@@ -188,7 +192,8 @@ is registered for that in a generated `<Unit>.ThreadState.inc`, which the unit i
   of kilobytes is not a threadvar but a pointer to memory made on first use and freed when the engine ends, as the
   Chinese and Dangi calendars' caches are (`LunisolarCachesMade` in `Goccia.Temporal.Calendar`). On x86_64 Linux
   `scripts/engine/engine-image-test.pas` fails in CI when the registered threadvars an engine image restores pass 128 KB
-  together, and names the largest registered one. It does not count thread-owned threadvars or those set at attach.
+  together, and names the largest registered one. It does not count thread-owned or thread-scratch
+  threadvars, or those set at attach.
 - A process-wide `var` that set-up changes to point at an engine's memory refuses the image on Linux. Cache such
   values per engine, as [Realm Ownership](#realm-ownership--slot-registration) already requires.
 - A record kept in engine memory starts from zeroed memory, padding included: the capture compares every byte, and
@@ -269,7 +274,7 @@ const
 
 ### Inlining Hot-Path Routines
 
-The engine's units compile with `{$INLINE ON}`, and the small routines every instruction or native uses are `inline`: the value helpers of `Goccia.Core`, `PushRoot` / `RootAt` / `PopRoots`, `WriteBarrier`, the per-unit `Arg`, and the VM's frame-bound check (`FramesFull`). Routines on cold paths are marked `noinline` so they stay out of their callers: the abort of a spent limit (`XAbort`), the refusal of a memory limit (`DeliverMemoryRefusal`), a bad operand in code read from a file (`XBadOperand`).
+The engine's units compile with `{$INLINE ON}`, and the small routines every instruction or native uses are `inline`: the value helpers of `Goccia.Core`, `PushRoot` / `RootAt` / `PopRoots`, `WriteBarrier`, the per-unit `Arg`, and the VM's bound checks (`FramesFull`, `StackOver`; in `FastLoop` `FramesShort` and `StackShort`, which never call, [ADR 0437](adr/0437-windows-commits-an-engine-s-stacks-in-steps.md)). Routines on cold paths are marked `noinline` so they stay out of their callers: the abort of a spent limit (`XAbort`), the refusal of a memory limit (`DeliverMemoryRefusal`), a bad operand in code read from a file (`XBadOperand`).
 
 **Why selective inlining?**
 
@@ -290,7 +295,7 @@ The engine's rules ([Engine § Working rules](engine/README.md#working-rules)):
 
 ### Thread Variables on Hot Paths
 
-Every piece of engine state is a threadvar ([Architecture § Evaluation Context](architecture.md#evaluation-context)), so threadvar access is on every hot path. The engine builds with FPC 3.3.1 from fpc-toolchain with native TLS threadvars, under which a threadvar costs about what a global does: `Goccia.Engine` records that single-thread runs execute 0 to 0.7% more instructions than with globals. The baseline JIT reads threadvars `%fs`-relative, as FPC's own code does.
+Every piece of engine state is a threadvar ([Architecture § Evaluation Context](architecture.md#evaluation-context)), so threadvar access is on every hot path. The engine builds with FPC 3.3.1 from fpc-toolchain with native TLS threadvars, under which a threadvar costs about what a global does: `Goccia.Engine` records that single-thread runs execute 0 to 0.7% more instructions than with globals. Compiled code names a threadvar by its distance from the instruction ([ADR 0399](adr/0399-every-thread-compiles-its-own-code.md)).
 
 Native TLS has had code-generation bugs, and these rules keep the engine clear of them:
 
@@ -301,7 +306,7 @@ Native TLS has had code-generation bugs, and these rules keep the engine clear o
 
 On Linux x86-64 every native engine build fails when `scripts/engine/tlsscan.py` finds a threadvar address with an absolute relocation or a call made directly through a threadvar ([Engine § Build](engine/README.md#build)).
 
-Other threads reach an engine only through what it hands them. The limit timer (`TLimitTimer` in `Goccia.VM`) holds pointers to its engine thread's `Interrupt` and `FrameLimit`: when the deadline passes it sets `Interrupt` and drops the frame bound to 0, so the frame check every call already makes, and the `Interrupt` poll at every back edge, end the run with no extra cost per call; on a host without threads the run looks at the deadline itself ([WebAssembly](webassembly.md#what-the-host-lacks)). State that every thread reads cheaply and few write is a process-wide `var`: `MultiRealmAny` tells `FastLoop` that some thread has a second realm, where the threadvar `MultiRealm` would cost a lookup.
+Other threads reach an engine only through what it hands them. The limit timer (`TLimitTimer` in `Goccia.VM`) holds pointers to its engine thread's `Interrupt` and `FrameLimit`: when the deadline passes it sets `Interrupt` and drops the frame bound to 0, so the frame check every call already makes, and the `Interrupt` poll at every back edge, end the run with no extra cost per call; on a host without threads the run looks at the deadline itself ([WebAssembly](webassembly.md#what-the-host-lacks)). Those two end the run, so a call that reads them twice may see them change. No other thread may change anything else that decides how a call runs: a change between two reads makes half of the call one way and half the other. A process-wide `var` serves only where either answer is right, as `ProfilingAny` does, which asks whether to look at the thread's own `ProfileOn` ([ADR 0435](adr/0435-engine-own-realm-flag.md)).
 
 ### Singleton Special Values
 

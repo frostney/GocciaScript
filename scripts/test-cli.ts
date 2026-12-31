@@ -6,7 +6,7 @@
  * --compat-asi, --source-type, .mjs source-type inference, .cjs Script entries, imported .cjs refusals, --compat-var, --compat-loose-equality, --compat-non-strict-mode,
  * --compat-for-in-loop, --compat-while-loops, --compat-annex-b, --warning-unsupported-features,
  * --timeout, --max-instructions, --max-memory, --max-stack, --log,
- * example scripts.
+ * example scripts (test-examples.ts runs the ones in folders of their own).
  */
 
 import {
@@ -37,7 +37,7 @@ import {
   BENCHRUNNER,
 } from "./test-cli/binaries";
 import { canCapMemory, containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
-import { expectGrowsLinearly } from "./test-cli/growth";
+import { expectGrowsLinearly, GROWTH_FACTOR, GROWTH_ROUNDS, readTimedRounds } from "./test-cli/growth";
 import { assertPeakRssBelow, formatMib, type PeakRssRun, runWithPeakRss } from "./test-cli/rss";
 import { mkdtemp, clean } from "./test-cli/tmpdir";
 import { verifyModuleIdentity, verifyReloadedModuleRecord } from "./test-cli/module-identity";
@@ -715,8 +715,8 @@ for (const bin of [RUNNER, BARE, REPL, TESTRUNNER, BUNDLER, BENCHRUNNER]) {
   if (!help.includes("--")) throw new Error(`${bin} --help missing options`);
   if (!help.includes("--warning-unsupported-features"))
     throw new Error(`${bin} --help missing --warning-unsupported-features`);
-  if (!help.includes("--deterministic"))
-    throw new Error(`${bin} --help missing --deterministic`);
+  if (!help.includes("--deterministic[=<seed>]"))
+    throw new Error(`${bin} --help missing --deterministic[=<seed>]`);
 }
 
 // -- --deterministic -----------------------------------------------------------
@@ -808,6 +808,76 @@ console.log("--deterministic child realms use stable distinct streams...");
     throw new Error(
       `Test262 realm deterministic expected ${bareRealmExpected}, got ${bareRealm.stdout.toString()}${bareRealm.stderr.toString()}`,
     );
+}
+
+console.log("--deterministic=<seed> (Loader + Bare + Test262)...");
+{
+  // SplitMix64 as docs/host-environment.md describes the profile's streams, apart from the engine's own code
+  const MASK = (1n << 64n) - 1n;
+  const INCREMENT = 0x9e3779b97f4a7c15n;
+  const mix = (value: bigint): bigint => {
+    value = ((value ^ (value >> 30n)) * 0xbf58476d1ce4e5b9n) & MASK;
+    value = ((value ^ (value >> 27n)) * 0x94d049bb133111ebn) & MASK;
+    return value ^ (value >> 31n);
+  };
+  const draw = (seed: bigint, count: bigint): number =>
+    Number(mix((seed + count * INCREMENT) & MASK) >> 11n) / 2 ** 53;
+  const child = (seed: bigint): bigint => mix(seed ^ INCREMENT);
+
+  const source = '[Math.random(), Math.random(), Date.now()].join("|");\n';
+  const fromStdin = (args: string[], stdin: string) => {
+    const proc = spawnSync(args, { stdin: new TextEncoder().encode(stdin), stdout: "pipe", stderr: "pipe" });
+    return { exitCode: proc.exitCode, stdout: proc.stdout.toString().trim(), stderr: proc.stderr.toString() };
+  };
+  // Bare and Test262 parse their own arguments: one after the seed must not reset it
+  const printed = new Set<string>();
+  for (const seed of [0n, 1n, 42n, BigInt(Number.MAX_SAFE_INTEGER)]) {
+    const flag = `--deterministic=${seed}`;
+    const expected = `${draw(seed, 1n)}|${draw(seed, 2n)}|0`;
+    printed.add(expected);
+    const loader = runLoaderJson(source, [flag]);
+    if (loader.json.files?.[0]?.result !== expected)
+      throw new Error(`Loader ${flag} expected ${expected}, got ${loader.json.files?.[0]?.result}${loader.stderr}`);
+    const bare = fromStdin([BARE, flag, "--print", "-"], source);
+    if (bare.stdout !== expected)
+      throw new Error(`Bare ${flag} expected ${expected}, got ${bare.stdout}${bare.stderr}`);
+    const shadow = runLoaderJson(
+      'const realm = new ShadowRealm(); [Math.random(), realm.evaluate("Math.random()")].join("|");\n',
+      [flag, "--unsafe-shadowrealm"],
+    );
+    const shadowExpected = `${draw(seed, 1n)}|${draw(child(seed), 1n)}`;
+    if (shadow.json.files?.[0]?.result !== shadowExpected)
+      throw new Error(`ShadowRealm ${flag} expected ${shadowExpected}, got ${shadow.json.files?.[0]?.result}${shadow.stderr}`);
+    const test262 = fromStdin([TEST262RUNNER, "--eval-host", flag, "--warning-unsupported-features"], "print(Math.random());\n");
+    if (test262.stdout !== String(draw(seed, 1n)))
+      throw new Error(`Test262 ${flag} expected ${draw(seed, 1n)}, got ${test262.stdout}${test262.stderr}`);
+  }
+  if (printed.size !== 4) throw new Error(`Each seed should print numbers of its own, got ${[...printed].join(", ")}`);
+
+  const repl = fromStdin([REPL, "--deterministic=42"], "Math.random();\n");
+  if (repl.exitCode !== 0 || !repl.stdout.includes(String(draw(42n, 1n))))
+    throw new Error(`REPL --deterministic=42 expected ${draw(42n, 1n)}, got: ${repl.stdout}${repl.stderr}`);
+  const bench = fromStdin(
+    [BENCHRUNNER, "-", "--deterministic=42", "--no-progress"],
+    `import { bench } from "goccia:microbench";\nconst drawn = Math.random();\nif (drawn !== ${draw(42n, 1n)}) throw new Error("drew " + drawn);\nbench("b", () => 1);\n`,
+  );
+  if (bench.exitCode !== 0)
+    throw new Error(`BenchmarkRunner --deterministic=42 should draw ${draw(42n, 1n)}: ${bench.stdout}${bench.stderr}`);
+
+  for (const [value, reason] of [
+    ["", "use a non-negative whole number"],
+    ["-1", "use a non-negative whole number"],
+    ["1.5", "use a non-negative whole number"],
+    ["true", "use a non-negative whole number"],
+    ["9007199254740992", "value is too large"],
+    ["99999999999999999999", "value is too large"],
+  ])
+    for (const args of [[RUNNER, "-"], [BARE, "-"], [TEST262RUNNER, "--eval-host"]]) {
+      const proc = fromStdin([...args, `--deterministic=${value}`], "1;\n");
+      const message = `Invalid value for --deterministic: ${value} (${reason})`;
+      if (proc.exitCode !== 1 || !`${proc.stdout}${proc.stderr}`.includes(message))
+        throw new Error(`${args[0]} should refuse seed "${value}" with "${message}", got exit ${proc.exitCode}: ${proc.stdout}${proc.stderr}`);
+    }
 }
 
 console.log("--deterministic keeps timeout clock live...");
@@ -2150,7 +2220,7 @@ console.log("Map and Set lookups of BigInt keys (a constant expected number of c
   // Intel runner, in 628 checks of the keys and 627 of the powers on the
   // current engine, 120 of each alone and the rest beside the CLI checks, the
   // larger pass took at most 1.30 and 1.51 times as long as the smaller ones,
-  // judged by the first nine rounds as the check judges, and at most 2.61 and
+  // by the fastest of each in the first nine rounds, and at most 2.61 and
   // 1.53 over any nine consecutive rounds of 25. The one-bucket hash took at
   // least 7.54 times as long on the keys (39 checks), and the hash that
   // ignored low zero limbs at least 5.44 times on the powers by the first
@@ -2200,6 +2270,196 @@ console.log("Map and Set lookups of BigInt keys (a constant expected number of c
       run: "pass",
       runs: "passes",
     }, 250, { bound: 2.8, timeout });
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("BigInt texts, nested joins and formatToParts (time that follows the size)...");
+{
+  // Each once took time with the square of its size: a BigInt's text with a
+  // division of the whole number for each digit (#3649), and its reading with
+  // a multiplication for each (#3649), the join of a nested array with a
+  // comparison against every array around it (#3599), and a list's parts with
+  // a look at every part for each (#3650). A power-of-two radix is now
+  // linear, and so are the join and the parts. The other radixes split the
+  // number in two and multiply by Karatsuba's method, which nears n^1.58 on
+  // long numbers; one of 16 limbs, about 154 digits, or fewer is not split.
+  // On x86-64 Linux most runs give 3.6 to 4.2 for toString(10) and 4.1 to 4.6
+  // for BigInt(text); dividing or multiplying the whole number for each digit
+  // gave 7.6 and 7.0 or more. The nested join gives 1.1 to 2.6, and gave 5.4
+  // or more.
+  const tmp = mkdtemp("goccia-native-growth-");
+  try {
+    const timeout = 120_000;
+    const text = (radix: number) => ({
+      source: [
+        "const prepare = (size) => 3n ** BigInt(size);",
+        `const work = (value) => { if (value.toString(${radix}).length < 9) throw new Error("too short"); };`,
+      ].join("\n"),
+      unit: "powers of three", run: "text", runs: "texts",
+    });
+    expectGrowsLinearly("BigInt toString(2)", tmp, text(2), 10_000, { bound: 2.8, timeout });
+    expectGrowsLinearly("BigInt toString(32)", tmp, text(32), 10_000, { bound: 2.8, timeout });
+    expectGrowsLinearly("BigInt toString(10)", tmp, text(10), 20_000, { bound: 6.2, timeout });
+    expectGrowsLinearly("BigInt(text)", tmp, {
+      source: 'const prepare = (size) => "7".repeat(size);\nconst work = (text) => BigInt(text);',
+      unit: "digits", run: "conversion", runs: "conversions",
+    }, 10_000, { bound: 6.5, timeout });
+    expectGrowsLinearly("the join of a nested array", tmp, {
+      source: [
+        "const prepare = (size) => Array.from({ length: size }).reduce((inner) => [inner], [1]);",
+        'const work = (nested) => { if (nested.join() !== "1") throw new Error("joined wrong"); };',
+      ].join("\n"),
+      unit: "levels", run: "join", runs: "joins",
+    }, 2_000, { bound: 4, timeout });
+    expectGrowsLinearly("Intl.ListFormat formatToParts", tmp, {
+      source: [
+        'const format = new Intl.ListFormat("en");',
+        'const prepare = (size) => Array.from({ length: size }, (_, i) => "x" + i);',
+        'const work = (items) => { if (format.formatToParts(items).length !== items.length * 2 - 1) throw new Error("parts missing"); };',
+      ].join("\n"),
+      unit: "items", run: "call", runs: "calls",
+    }, 500, { bound: 2.8, timeout });
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Classes of many private names (time that follows the count)...");
+{
+  // A class's private names were each checked against every name declared
+  // before them: by the parser's early-error check, the compiler's own, the
+  // compiler's list of the class's private keys and its match of each field
+  // with its element, so a class of n private names took time in n squared
+  // (test262's start-unicode-*-class tests declare some 8,000 in one class and
+  // took up to 8 s). Each module holds one class, imported once, so that each
+  // run compiles it. On x86-64 Linux the fixed engine gave 1.0 to 1.7 for
+  // fields, methods and getter and setter pairs, and the walks gave 6.5 or
+  // more, by both readings of scripts/test-cli/growth.ts.
+  const tmp = mkdtemp("goccia-private-names-");
+  try {
+    const mods = join(tmp, "mods");
+    mkdirSync(mods);
+    const small = 500;
+    const shapes: Record<string, (i: number) => string> = {
+      fields: (i) => `#p${i};`,
+      methods: (i) => `#m${i}() {}`,
+      "getter and setter pairs": (i) => `get #a${i}() { return 1; } set #a${i}(v) {}`,
+    };
+    for (const [shape, element] of Object.entries(shapes)) {
+      const files: Record<number, string[]> = {};
+      // the warm-up and GROWTH_FACTOR imports a round of the smaller size, one a round of the larger
+      for (const [size, copies] of [[small, 1 + GROWTH_ROUNDS * GROWTH_FACTOR], [small * GROWTH_FACTOR, GROWTH_ROUNDS]]) {
+        const text = `export class C {\n  ${Array.from({ length: size }, (_, i) => element(i)).join("\n  ")}\n}\n`;
+        files[size] = Array.from({ length: copies }, (_, copy) => {
+          const file = `${shape.replaceAll(" ", "-")}-${size}-${copy}.js`;
+          writeFileSync(join(mods, file), text);
+          return `./mods/${file}`;
+        });
+      }
+      expectGrowsLinearly(`a class of private ${shape}`, tmp, {
+        source: `const files = ${JSON.stringify(files)};
+const prepare = (size) => ({ files: files[size], next: 0 });
+const work = async (input) => {
+  const ns = await import(input.files[input.next]);
+  input.next = input.next + 1;
+  if (typeof new ns.C() !== "object") throw new Error("the class should construct");
+};`,
+        unit: "names",
+        run: "import",
+        runs: "imports",
+        args: [`--allow-read=${tmp}`],
+        async: true,
+      }, small, { bound: 3.4, timeout: 300_000 });
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+{
+  // The pre-parser, which only an unrestricted profile runs (test262's host
+  // has one, GocciaRunner's restricted default does not), checked each private
+  // name against the class's earlier ones too. That scan only compares atoms,
+  // so it outweighs compiling the class only from tens of thousands of names:
+  // on x86-64 Linux the fixed engine gave 1.0 to 1.5 here by both readings,
+  // and the scan 3.3 to 4.8.
+  const tmp = mkdtemp("goccia-private-names-preparse-");
+  try {
+    const mods = join(tmp, "mods");
+    mkdirSync(mods);
+    const small = 8000;
+    const files: Record<number, string[]> = {};
+    for (const [size, copies] of [[small, 1 + GROWTH_ROUNDS * GROWTH_FACTOR], [small * GROWTH_FACTOR, GROWTH_ROUNDS]]) {
+      const text = `export class C {\n  ${Array.from({ length: size }, (_, i) => `#p${i};`).join("\n  ")}\n}\n`;
+      files[size] = Array.from({ length: copies }, (_, copy) => {
+        const file = `fields-${size}-${copy}.js`;
+        writeFileSync(join(mods, file), text);
+        return `./mods/${file}`;
+      });
+    }
+    expectGrowsLinearly("a class of private fields on the test262 host", tmp, {
+      source: `const files = ${JSON.stringify(files)};
+const prepare = (size) => ({ files: files[size], next: 0 });
+const work = async (input) => {
+  const ns = await import(input.files[input.next]);
+  input.next = input.next + 1;
+  if (typeof new ns.C() !== "object") throw new Error("the class should construct");
+};`,
+      unit: "names",
+      run: "import",
+      runs: "imports",
+      async: true,
+    }, small, { bound: 2.5, timeout: 300_000, test262Host: true });
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Intl.DateTimeFormat keeps its formatter open between calls...");
+{
+  // A format opened an ICU formatter and closed it again on every call:
+  // 0.3 to 0.8 ms, where a format with an open one takes tens of microseconds,
+  // so test262's compare-to-temporal.js, about 15,000 formatToParts calls,
+  // took 7 s. The engine now keeps the last eight formatters it opened.
+  // Formatting with one set of options is timed against formatting with nine
+  // in turn, which the eight kept never hold, in one process and in rounds
+  // that alternate which goes first (as scripts/test-cli/growth.ts times
+  // sizes): reopening on every call gave a ratio near 1, and keeping the
+  // formatter 0.1 or less on x86-64 Linux.
+  const tmp = mkdtemp("goccia-date-formatters-");
+  try {
+    const path = join(tmp, "formatters.js");
+    writeFileSync(path, `const fields = { year: "numeric", month: "numeric", day: "numeric", hour: "numeric" };
+const one = new Intl.DateTimeFormat("en-US", { ...fields, timeZone: "UTC" });
+const nine = Array.from({ length: 9 }, (_, i) => new Intl.DateTimeFormat("en-US", { ...fields, timeZone: "Etc/GMT-" + (i + 1) }));
+const calls = Array.from({ length: 90 }, (_, i) => i);
+const read = (formatters) => {
+  const start = performance.now();
+  for (const i of calls) formatters[i % formatters.length].formatToParts(i * 86400000);
+  return performance.now() - start;
+};
+read([one]);
+read(nine);
+const rounds = [];
+for (const round of Array.from({ length: 9 }, (_, i) => i)) {
+  if (round % 2 === 0) { const kept = read([one]); rounds.push([kept, read(nine)]); }
+  else { const reopened = read(nine); rounds.push([read([one]), reopened]); }
+}
+console.log(JSON.stringify(rounds));
+`);
+    const rounds = readTimedRounds("formats", [path], { timeout: 120_000 });
+    const kept = Math.min(...rounds.map((round) => round[0]));
+    const reopened = Math.min(...rounds.map((round) => round[1]));
+    const ratio = kept / reopened;
+    const times = `fastest of ${rounds.length} rounds: 90 formats with one formatter ${kept.toFixed(2)} ms, ` +
+      `with nine in turn ${reopened.toFixed(2)} ms`;
+    const each = `each round's two in ms: ${JSON.stringify(rounds.map((round) => round.map((time) => Number(time.toFixed(2)))))}`;
+    if (!(kept > 0 && reopened > 0)) throw new Error(`the clock did not measure the formats; ${times}; ${each}`);
+    if (!(ratio <= 0.4))
+      throw new Error(`formats with one formatter should not open it again for each call: they took ${ratio.toFixed(2)} ` +
+        `times as long as formats with nine in turn, over the bound of 0.4; ${times}; ${each}`);
+    console.log(`  formats with one formatter took ${ratio.toFixed(2)} times as long as with nine in turn (bound 0.4); ${times}`);
   } finally {
     clean(tmp);
   }
@@ -2290,6 +2550,22 @@ console.log("--timeout (native regex scan)...");
 {
   const { exitCode, json } = runLoaderJson(regexTimeoutScan, ["--timeout=50"], { timeout: 10_000 });
   if (exitCode !== 1) throw new Error(`Regex-scan timeout exit code should be 1, got ${exitCode}`);
+  if (json.error?.type !== "TimeoutError") throw new Error(`Expected TimeoutError, got ${json.error?.type}`);
+}
+
+console.log("--timeout (regex compile)...");
+{
+  // Each nested class goes over all 3,900 members once more, so the whole
+  // pattern takes about half a minute to compile. Only a compile that looks at
+  // the deadline as it goes ends with the TimeoutError in the 10 seconds the
+  // loader has here.
+  const compile = `
+const members = Array.from({ length: 3900 }, (_, i) => String.fromCodePoint(0x4e00 + 2 * i)).join("");
+const nested = "[".repeat(1000) + "[" + members + "]" + "--a]".repeat(1000);
+new RegExp(nested.repeat(1000), "v");
+`;
+  const { exitCode, json } = runLoaderJson(compile, ["--timeout=500"], { timeout: 10_000 });
+  if (exitCode !== 1) throw new Error(`Regex-compile timeout exit code should be 1, got ${exitCode}`);
   if (json.error?.type !== "TimeoutError") throw new Error(`Expected TimeoutError, got ${json.error?.type}`);
 }
 
@@ -2618,8 +2894,8 @@ console.log("--max-memory (Blob bytes are charged and given back)...");
 // The largest buffer that fits under the limit, to 16 KiB, as `lo`. Each try clears its own reference to the
 // buffer it made and collects before it returns, so the buffer is freed inside the try rather than left in old
 // space for the loop's next allocation or the padding below, and any safe-point refusal lands inside the try.
-// A small sacrificial array drops one buffer on each refusal so Goccia.gc() strictly lowers old-space bytes and
-// resets ADR 0210's 8-refusal strike counter, leaving MemStrikes at 0 for the test code that follows.
+// A small sacrificial array drops one buffer on each refusal, so that the script holds less at each than at the one
+// before: every refusal then starts a new row (ADR 0423), and the test code that follows is not near the eighth.
 const ROOM_PROBE = `
 const _probeResets = Array.from({ length: 16 }, () => new ArrayBuffer(256));
 Goccia.gc();
@@ -2725,6 +3001,8 @@ console.log('buffer allocated', re.source.length);
     // padding exists. Each control keeps the input and the padding and leaves out
     // the RegExp operation (for the literal, a string literal of its source).
     const unrolled = "(?:a{1000}){2000}";
+    // 60,000 members, no two next to each other, are as many ranges
+    const longClass = `[${Array.from({ length: 60_000 }, (_, i) => String.fromCodePoint(0x10000 + 2 * i)).join("")}]`;
     const operations: Record<string, { input: string; operation: string; control: string }> = {
       compile: {
         input: `const source = ${JSON.stringify(unrolled)};`,
@@ -2735,6 +3013,11 @@ console.log('buffer allocated', re.source.length);
         input: "",
         operation: `console.log(/${unrolled}/.source.length);`,
         control: `console.log(${JSON.stringify(unrolled)}.length);`,
+      },
+      "compile of a long class": {
+        input: `const source = ${JSON.stringify(longClass)};`,
+        operation: 'console.log(new RegExp(source, "u").source.length);',
+        control: "console.log(source.length);",
       },
       match: {
         input: `const re = /^(a)*$/; const input = "a".repeat(${1024 * 1024});`,
@@ -3668,6 +3951,192 @@ console.log("--max-memory (builtin result builders survive mid-build collections
       throw new Error(`Eight refused reservations in a row should end the run, got exit ${exitCode}: ${JSON.stringify(json)}`);
     if (!ends && (exitCode !== 0 || json.error || !ranOn))
       throw new Error(`Seven refused reservations in a row should leave the run going, got exit ${exitCode}: ${JSON.stringify(json)}`);
+  }
+
+  // The same row, whichever built-in refuses and whether or not the script collects in its catch (#3915, ADR 0423):
+  // what a built-in holds of its own when it is refused, what it collects on its way there and the closure each round
+  // makes are not the script's to let go of. Seven leave the run going and the eighth ends it. The fill leaves 1 MiB.
+  {
+    const setup = `const nums = Array.from({ length: 200000 }, (_, i) => i); const big = "abcdefgh".repeat(16384); const parts = Array(24).fill(big); const text = JSON.stringify(Array(100000).fill({ a: 1 })); const source = "return /" + "ab".repeat(100000) + "/;"; ${fill} keep.length -= 16; Goccia.gc();`;
+    // (Two in turn: the one may leave a few bytes less than the other, which starts the row again once.)
+    const refused: Array<[string, string, number?]> = [
+      ["new Uint8Array", "new Uint8Array(3000000)"],
+      ["join", "parts.join('-')"],
+      ["JSON.stringify", "JSON.stringify(parts)"],
+      ["repeat", "big.repeat(24)"],
+      ["map", "nums.map((x) => ({ x }))"],
+      ["concat", "nums.concat(nums, nums)"],
+      ["Array.from", "Array.from(nums.values())"],
+      ["JSON.parse", "JSON.parse(text)"],
+      ["split", "text.split('')"],
+      ["structuredClone", "structuredClone(nums)"],
+      ["encodeURIComponent", "encodeURIComponent(text)"],
+      ["replaceAll", "text.replaceAll(',', '; and then ')"],
+      ["a callback's join", "[1].map(() => parts.join('-'))"],
+      ["console.log", "console.log(parts.slice(0, 12))"],
+      ["an iterator's toArray", "nums.values().toArray()"],
+      ["a function's first call, which compiles its regular expression", `(() => /${"ab".repeat(100000)}/)()`],
+      ["new Function of a regular expression", "new Function(source)"],
+      ["an iterator helper's toArray", "nums.values().map((x) => x + 1).toArray()"],
+      ["join and new Uint8Array in turn", "round % 2 ? parts.join('-') : new Uint8Array(3000000)", 9],
+    ];
+    for (const [name, call, last = 8] of refused) {
+      for (const recover of ["", "Goccia.gc();"]) {
+        console.log(`--max-memory (the row of refusals: ${name}${recover ? ", with " + recover : ""})...`);
+        for (const [count, ends] of [[7, false], [last, true]] as const) {
+          const src = `${setup} let caught = 0; for (const round of Array(${count}).keys()) { try { (() => ${call})(); } catch (e) { caught++; ${recover} } } console.log("ran on", caught, keep.length > 0);\n`;
+          const { exitCode, json } = runLoaderJson(src, ["--max-memory=16777216", "--unsafe-function-constructor"], { timeout: 120_000 });
+          const printed = JSON.stringify(json.output ?? json.stdout ?? json);
+          if (ends && (exitCode !== 1 || json.error?.type !== "MemoryLimitError" || printed.includes("ran on")))
+            throw new Error(`The eighth refusal of ${name} should end the run, got exit ${exitCode}: ${printed}`);
+          if (!ends && (exitCode !== 0 || !printed.includes("ran on 7 true")))
+            throw new Error(`Seven refusals of ${name} should leave the run going, got exit ${exitCode}: ${printed}`);
+        }
+      }
+    }
+
+    // Nor does the row start again with what a script makes around each refusal: the error it keeps until the next one,
+    // however deep the stack that its text names, a shared buffer of one byte, or the promises of a round. A list that
+    // grows drops its old elements each time, and has let go of nothing. (A refusal at a safe point, as `map` meets,
+    // is where a few bytes count.)
+    const map = "nums.map((x) => ({ x }))";
+    const each = (body: string, after = "") => `for (const round of Array(40).keys()) { try { ${body} } catch (e) { caught++; ${after} RECOVER } }`;
+    const deep = `class Deep { odd(n) { return n === 0 ? ${map} : this.even(n - 1); } even(n) { return n === 0 ? ${map} : this.odd(n - 1); } } const deep = new Deep();`;
+    const keeps: Array<[string, string]> = [
+      ["the last error", each(`${map};`, "last = e;")],
+      ["the last error, as another's cause", each(`${map};`, "last = new Error('load failed', { cause: e });")],
+      ["the last error, from 400 calls deep", `${deep} ${each("deep.odd(400);", "last = e;")}`],
+      ["a shared buffer of one byte in each round", each(`const shared = new SharedArrayBuffer(1); ${map}; last = shared;`)],
+      ["the last error of a join, as another's cause with a text of two lengths in turn", each("parts.join('-');", "last = new Error('x'.repeat(round % 2 ? 10 : 500), { cause: e });")],
+      ["the last error of a join, from two depths in turn", `${deep.replaceAll(map, "parts.join('-')")} ${each("deep.odd(round % 2 ? 3 : 90);", "last = e;")}`],
+      ["what a rejection's callback is told", "const work = nums.map.bind(nums, (x) => ({ x })); for (const round of Array(40).keys()) await Promise.resolve().then(work).then(() => {}, () => { caught++; RECOVER });"],
+      ["what a job in a new promise is refused", each(`await new Promise((done, fail) => queueMicrotask(() => { try { ${map}; done(); } catch (e) { fail(e); } }));`)],
+      ["the properties of objects that grow", "const objects = Array.from({ length: 3000 }, () => ({})); for (const a of Array(300).keys()) { try { for (const o of objects) { try { o['k' + a] = [a]; } catch (e) { caught++; RECOVER } } } catch (e) { caught++; } } last = objects;"],
+      ["a list that grows", "const list = []; for (const a of Array(40).keys()) { try { for (const b of Array(2000).keys()) { try { for (const c of Array(2000).keys()) list.push({ c }); } catch (e) { caught++; RECOVER } } } catch (e) { caught++; } } last = list;"],
+    ];
+    for (const [name, body] of keeps) {
+      for (const recover of ["", "Goccia.gc();"]) {
+        console.log(`--max-memory (the row of refusals goes on: ${name}${recover ? ", with " + recover : ""})...`);
+        const src = `${setup} let caught = 0; let last; ${body.replace("RECOVER", recover)} console.log("ran on", caught, keep.length > 0, typeof last);\n`;
+        const { exitCode, json } = runLoaderJson(src, ["--max-memory=16777216", "--source-type=module"], { timeout: 120_000 });
+        const printed = JSON.stringify(json.output ?? json.stdout ?? json);
+        if (exitCode !== 1 || json.error?.type !== "MemoryLimitError" || printed.includes("ran on"))
+          throw new Error(`A script that keeps everything but ${name} should end, got exit ${exitCode}: ${printed}`);
+      }
+    }
+
+    // A script that lets go starts the count again: what it built itself when it is refused, an entry of a cache that
+    // is full, or a little less each time than at the refusal before.
+    const small = "const small = Array.from({ length: 40 }, () => new ArrayBuffer(256));";
+    const ballast = "const keep = [1]; let ballast = null; const ask = () => { ballast = null; Goccia.gc(); ballast = new Array(900000).fill(1.5); return new ArrayBuffer(11534336); };";
+    const goesOn: Array<[string, string, string?]> = [
+      ["a list of buffers it built", "try { const list = []; for (const _ of Array(1000).keys()) list.push(new ArrayBuffer(65536)); } catch (e) { caught++; RECOVER }"],
+      ["a list of objects it built", "try { const list = []; for (const j of Array(1000).keys()) for (const k of Array(1000).keys()) list.push({ j, k }); } catch (e) { caught++; RECOVER }"],
+      ["a string it built", "try { let s = ''; for (const j of Array(1000).keys()) for (const k of Array(1000).keys()) s += 'abcdefgh' + k; } catch (e) { caught++; RECOVER }"],
+      ["an async function's list", "try { await (async () => { const list = []; for (const _ of Array(1000).keys()) list.push(new ArrayBuffer(65536)); })(); } catch (e) { caught++; RECOVER }"],
+      ["a cache's oldest entry", "for (const _ of Array(20).keys()) { try { keep.push(new Uint8Array(65536)); } catch (e) { caught++; keep.shift(); RECOVER } }"],
+      ["one small buffer each time", "try { parts.join('-'); } catch (e) { caught++; small.pop(); RECOVER }"],
+      ["a queue's last entry, with the last error kept", "try { parts.join('-'); } catch (e) { caught++; queue.pop(); shared[0] = e; RECOVER }"],
+      ["a queue's last entry, with the first error kept as another's cause", "try { parts.join('-'); } catch (e) { caught++; queue.pop(); shared[0] ??= new Error('no room', { cause: e }); RECOVER }"],
+      ["an entry of a generator's cache", "if (round === 0) made = { *run() { const cache = new Map(queue.map((_, i) => [i, { i }])); for (const _ of Array(1000).keys()) { try { parts.join('-'); } catch (e) { caught++; cache.delete(cache.keys().next().value); RECOVER } yield cache.size; } } }.run(); made.next();"],
+      ["the errors it collected", "try { for (const n of Array(1000).keys()) errors.push(new Error(('job ' + n).padEnd(9000, '.'))); } catch (e) { caught++; errors.length = 0; RECOVER }"],
+      // (The closure drops an array of 7 MB, and makes it again, before it asks for 11 MB.)
+      ["a variable that a closure of async code shares", "try { ask(); } catch (e) { caught++; RECOVER } await 0;", ballast],
+      ["a variable that a closure and suspended code share", "await (async () => { await 0; try { ask(); } catch (e) { caught++; RECOVER } })();", ballast],
+      ["a few entries in a rejection's callback, for larger ones", "for (const _ of Array(20).keys()) await Promise.resolve().then(text2).then((s) => { keep.push(s); }, () => { caught++; for (const _ of Array(9).keys()) keep.shift(); RECOVER });"],
+      ["a cache's oldest small shared buffer", "if (round === 0) keep.length -= 40; for (const _ of Array(10).keys()) { try { shared.push(new SharedArrayBuffer(200000)); } catch (e) { caught++; shared.shift(); RECOVER } }"],
+      ["a cache's oldest shared buffers", "if (round === 0) keep.length -= 40; try { for (const _ of Array(100).keys()) shared.push(new SharedArrayBuffer(1500000)); } catch (e) { caught++; shared.shift(); shared.shift(); RECOVER }"],
+      ["a cache's oldest entry in a rejection's callback", "for (const _ of Array(20).keys()) await Promise.resolve().then(entry).then((bytes) => { keep.push(bytes); }, () => { caught++; keep.shift(); RECOVER });"],
+    ];
+    for (const [name, round, own = `${setup} const text2 = big.repeat.bind(big, 2);`] of goesOn) {
+      for (const recover of ["", "Goccia.gc();"]) {
+        console.log(`--max-memory (letting go starts the row again: ${name}${recover ? ", with " + recover : ""})...`);
+        const src = `${small} const shared = []; const errors = []; const queue = Array.from({ length: 1000 }, (_, i) => ({ i })); let made; const entry = Uint8Array.of.bind(Uint8Array, ...Array(8000).fill(1)); ${own} let caught = 0; for (const round of Array(30).keys()) { ${round.replace("RECOVER", recover)} } console.log("ran on", caught >= 30, keep.length + small.length + shared.length > 0);\n`;
+        const { exitCode, json } = runLoaderJson(src, ["--max-memory=16777216", "--source-type=module"], { timeout: 120_000 });
+        const printed = JSON.stringify(json.output ?? json.stdout ?? json);
+        if (exitCode !== 0 || !printed.includes("ran on true true"))
+          throw new Error(`A script that lets go of ${name} at each refusal should run on, got exit ${exitCode}: ${printed}`);
+      }
+    }
+
+    // The row does not depend on how the refusal reaches the script: through a promise, inside another built-in, or
+    // out of a function that only a built-in called.
+    const ways: Array<[string, string]> = [
+      ["an async function's rejection", "const f = async () => parts.join('-'); for (const _ of Array(COUNT).keys()) { try { await f(); } catch (e) { caught++; RECOVER } }"],
+      ["a built-in as a promise reaction", "const f = parts.join.bind(parts, '-'); for (const _ of Array(COUNT).keys()) { try { await Promise.resolve().then(f); } catch (e) { caught++; RECOVER } }"],
+      ["a catch inside a callback", "Array(COUNT).fill(0).map(() => { try { parts.join('-'); } catch (e) { caught++; RECOVER } return 1; });"],
+      ["a callback at the end of a map", "for (const _ of Array(COUNT).keys()) { try { nums.map((x) => x === 199999 ? parts.join('-') : 0); } catch (e) { caught++; RECOVER } }"],
+    ];
+    for (const [name, loop] of ways) {
+      for (const recover of ["", "Goccia.gc();"]) {
+        console.log(`--max-memory (the row of refusals: ${name}${recover ? ", with " + recover : ""})...`);
+        for (const [count, ends] of [[7, false], [8, true]] as const) {
+          const src = `${setup} let caught = 0; ${loop.replace("COUNT", String(count)).replace("RECOVER", recover)} console.log("ran on", caught, keep.length > 0);\n`;
+          const { exitCode, json } = runLoaderJson(src, ["--max-memory=16777216", "--source-type=module"], { timeout: 120_000 });
+          const printed = JSON.stringify(json.output ?? json.stdout ?? json);
+          if (ends && (exitCode !== 1 || json.error?.type !== "MemoryLimitError" || printed.includes("ran on")))
+            throw new Error(`Refusals that reach the script through ${name} should end the run, got exit ${exitCode}: ${printed}`);
+          if (!ends && (exitCode !== 0 || !printed.includes("ran on 7 true")))
+            throw new Error(`Seven refusals through ${name} should leave the run going, got exit ${exitCode}: ${printed}`);
+        }
+      }
+    }
+
+    // A full cache of small entries that evicts one at each refusal and tries again is met each time, however small
+    // the entry: it runs on, whether what is refused is a built-in's reservation, a built-in at a safe point that holds
+    // megabytes of its own (where how far the heap is over the limit says nothing of how little would do), or the entry
+    // itself. The last is checked with the smallest entries only: between two collections a loop adds many, and with
+    // larger ones the cache itself is then past the limit by more than one entry. The same with the JIT off and with
+    // it compiling at the first call, as for a script that keeps. A refusal can come at a loop's own back edge, so the
+    // loop is in a try as well. An eighth of the entries go at first, until a request is met; from then on it is one at
+    // a refusal. The arrays that the first fill makes and drops have the heap collected often, so that it does not
+    // pass the limit by far.
+    const cache = (size: number, work: string, recover: string) => `const nums = Array.from({ length: 20000 }, (_, i) => i);
+      const cache = new Map(); let id = 0, refused = 0, met = 0, evict = 0, settling = true;
+      const work = () => { ${work} };
+      const step = () => {
+        for (const _ of Array(evict).keys()) cache.delete(cache.keys().next().value);
+        if (evict > 0) { evict = 0; ${recover} }
+        for (const _ of Array(1000).keys()) { if (refused > 0) work(); else nums.slice(); cache.set(id, new Uint8Array(${size})); id++; if (refused > 0) { met++; settling = false; } }
+      };
+      const refuse = () => { refused++; evict = 1; if (settling) { refused = 1; evict = cache.size >> 3; } };
+      for (const a of Array(100).keys()) {
+        try { for (const b of Array(1000).keys()) { if (refused > 40) break; try { step(); } catch (e) { refuse(); } } } catch (e) { refuse(); }
+        if (refused > 40) break;
+      }
+      console.log("ran on", refused > 40, met > 40, cache.size > 100 && nums.length > 0);\n`;
+    const kinds: Array<[string, string]> = [
+      ["a reservation", "const w = nums.concat(nums, nums); if (w.length < 1) throw 1;"],
+      ["a built-in at a safe point", "const w = nums.map((x) => ({ x })); if (w.length < 1) throw 1;"],
+      ["the entry itself", ""],
+    ];
+    const jits: Array<[string, Record<string, string>]> = [
+      ["as set", {}],
+      ["off", { GOCCIA_JIT: "0" }],
+      ["compiling at the first call", { GOCCIA_JIT_HOT: "1" }],
+    ];
+    for (const [mode, env] of jits) {
+      for (const recover of ["", "Goccia.gc();"]) {
+        for (const size of mode === "as set" ? [100, 1024, 3072] : [100]) {
+          for (const [kind, work] of kinds) {
+            if (work === "" && size > 100) continue;
+            console.log(`--max-memory (a cache of ${size}-byte entries, refused ${kind}, JIT ${mode}${recover ? ", with " + recover : ""})...`);
+            const { exitCode, json } = runLoaderJson(cache(size, work, recover), ["--max-memory=8388608"], { timeout: 120_000, env: { ...process.env, ...env } });
+            const printed = JSON.stringify(json.output ?? json.stdout ?? json);
+            if (exitCode !== 0 || !printed.includes("ran on true true true"))
+              throw new Error(`A cache that evicts one entry at each refusal should run on, got exit ${exitCode}: ${printed}`);
+          }
+        }
+        if (mode === "as set") continue;
+        for (const [name, call] of [["join", "parts.join('-')"], ["map", "nums.map((x) => ({ x }))"], ["new Uint8Array", "new Uint8Array(3000000)"], ["console.log", "console.log(parts.slice(0, 12))"], ["an iterator's toArray", "nums.values().toArray()"]]) {
+          console.log(`--max-memory (the row of refusals: ${name}, JIT ${mode}${recover ? ", with " + recover : ""})...`);
+          const src = `${setup} let caught = 0; for (const round of Array(8).keys()) { try { (() => ${call})(); } catch (e) { caught++; ${recover} } } console.log("ran on", caught, keep.length > 0);\n`;
+          const { exitCode, json } = runLoaderJson(src, ["--max-memory=16777216"], { timeout: 120_000, env: { ...process.env, ...env } });
+          if (exitCode !== 1 || json.error?.type !== "MemoryLimitError")
+            throw new Error(`The eighth refusal of ${name} should end the run with the JIT ${mode}, got exit ${exitCode}: ${JSON.stringify(json)}`);
+        }
+      }
+    }
   }
 
   // A request larger than the whole limit, which no collection can make room for, stays a catchable RangeError and
@@ -7300,8 +7769,8 @@ console.log("Global injection (TestRunner)...");
 // -- Example scripts (Loader) ---------------------------------------------------
 
 console.log("Example scripts...");
-const stableExamples = [...new Bun.Glob("**/*.js").scanSync({ cwd: "examples" })]
-  .filter((path) => !path.split("/").some((segment) => segment.startsWith("_")))
+// The examples in folders of their own run in test-examples.ts.
+const stableExamples = [...new Bun.Glob("*.js").scanSync({ cwd: "examples" })]
   .sort()
   .map((path) => join("examples", path));
 await $`${RUNNER} ${stableExamples}`.quiet();

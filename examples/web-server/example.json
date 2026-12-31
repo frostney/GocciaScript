@@ -1,0 +1,36 @@
+{
+  "title": "Web server",
+  "text": "This is a link shortener with Hono from npm. The HTTP server under it is two files that call the system's sockets. It needs `--allow-ffi` and doesn't do HTTPS.",
+  "files": ["server.ts", "http.ts", "tcp.ts", "package.json", "goccia.json"],
+  "network": "https://registry.npmjs.org/hono",
+  "setup": "npm install",
+  "page": {
+    "note": "A browser has no sockets, so `tcp.page.ts` runs here in place of `tcp.ts`. Each time you send a request, the page starts the server again and gives it all your requests so far.",
+    "instead": { "tcp.ts": "tcp.page.ts" },
+    "requests": [
+      { "method": "POST", "path": "/links", "body": "https://www.gocciascript.dev/docs" },
+      { "method": "GET", "path": "/001" },
+      { "method": "GET", "path": "/002" }
+    ]
+  },
+  "runs": [
+    {
+      "command": "GocciaRunner server.ts --allow-ffi --allow-import=node_modules",
+      "output": ["http://localhost:8787"],
+      "meanwhile": [
+        {
+          "command": "curl -s http://localhost:8787/links -d https://www.gocciascript.dev/docs",
+          "output": ["{\"short\":\"http://localhost:8787/001\"}"]
+        },
+        {
+          "command": "curl -sI http://localhost:8787/001",
+          "output": ["HTTP/1.1 302 ", "content-length: 0", "location: https://www.gocciascript.dev/docs"]
+        },
+        {
+          "command": "curl -s http://localhost:8787/002",
+          "output": ["No such link"]
+        }
+      ]
+    }
+  ]
+}

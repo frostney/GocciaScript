@@ -74,7 +74,8 @@ type
     // (TGocciaParser.ReadsGenericFunctionTypeHead). Nothing steps over a group
     // from a '<<' (SkipToRecordedGroupClose steps only from '(', '[' and '{').
     // On a 64-bit target the field fills the record's padding, so a token stays
-    // 24 bytes; on a 32-bit one it adds 4.
+    // 24 bytes; on a 32-bit one it adds 4. In the closing bracket it is negative
+    // once every bracket inside the group is known to pair too (NotePairedGroup).
     FGroupPartner: Integer;
     function GetSpan: TGocciaSourceSpan;
     function GetTemplateValue: TGocciaTemplateTokenValue;
@@ -128,6 +129,7 @@ type
     TOKEN_CHUNK = 1 shl TOKEN_CHUNK_BITS;
     // How many more slots FSlashTokens takes than twice its length.
     SLASH_TOKENS_GROWTH = 16;
+    SUBSTITUTION_ENDS_GROWTH = 16;
   private
     FCount: Integer;
     FChunks: array of PGocciaTokenRec;
@@ -149,8 +151,14 @@ type
     FSlashSerials: array of Integer;
     FSlashTokenCount: Integer;
     FNextSlashSerial: Integer;
+    // The indices, in order, of the tokens that can end a template's
+    // substitution (ClosesSubstitutionFrom): the tail of each template, and
+    // each '}' lexed while a template token stood before it.
+    FSubstitutionEnds: array of Integer;
+    FSubstitutionEndCount: Integer;
     procedure NoteTruncation(const AKept: Integer);
     procedure NoteSlashToken(const AType: TGocciaTokenType); inline;
+    procedure NoteSubstitutionEnd;
     function GetItem(const AIndex: Integer): TGocciaToken;
     function NewSlot: TGocciaToken; inline;
     function FindTemplate(const AToken: TGocciaToken): PGocciaTemplateTokenValue;
@@ -180,9 +188,11 @@ type
     // Clear, keeping the token storage for the next tokens
     procedure Reset;
     // Records that the bracket at AOpenIndex opens a group that the bracket
-    // at ACloseIndex closes, with every bracket between them paired inside
-    // it. A scan that passes the group again can step from one to the other
-    // (GroupClose). The parser also records a '<<' in a type with the '>'
+    // at ACloseIndex closes, as the scan that read the group paired them. A
+    // scan that passes the group again can step from one to the other
+    // (GroupClose). A closer in a template's substitution that closes nothing
+    // (`${)}`) does not keep the groups around it from being recorded: the
+    // program is refused when the template is parsed. The parser also records a '<<' in a type with the '>'
     // that closes its function type's type parameters, which pairs no
     // brackets: the record there says that the '<<' opens two lists.
     procedure RecordGroup(const AOpenIndex, ACloseIndex: Integer); inline;
@@ -193,6 +203,12 @@ type
     // token still points back at the opening one: deleting the closer, or
     // any token before it, deletes the closer too.
     function GroupClose(const AOpenIndex: Integer): Integer; inline;
+    // Notes that every bracket inside the recorded group from AOpenIndex to
+    // ACloseIndex pairs, a template's substitutions included. Without a record
+    // of that group it notes nothing.
+    procedure NotePairedGroup(const AOpenIndex, ACloseIndex: Integer); inline;
+    // GroupClose, but -1 also for a group that NotePairedGroup did not name.
+    function PairedGroupClose(const AOpenIndex: Integer): Integer; inline;
     // The fewest tokens any truncation after the one numbered AStamp kept
     // (Delete, Truncate, Reset, Clear), or High(Integer) when none came
     // after it. A reader that saw the first N tokens when TruncationStamp
@@ -201,16 +217,17 @@ type
     function KeptSince(const AStamp: Integer): Integer;
     property TruncationStamp: Integer read FTruncationStamp;
     // The `/`, `/=` and regular expression tokens after AAfter and before
-    // ABefore: the tokens a scan lexes under the goal it guesses from the
-    // token before. Every other token reads the same for each reader (the
-    // part of a template after a substitution is lexed only under the
-    // template-tail goal). Tokens are removed from the end only, so two runs
-    // with the same first and last serial hold the same tokens, and so do all
-    // the tokens before the last of them.
+    // ABefore: the tokens a scan lexes under the goal its own reading gives
+    // them (ScanGoal in Goccia.Parser). Every other token reads the same for
+    // each reader (the part of a template after a substitution is lexed only
+    // under the template-tail goal). Tokens are removed from the end only, so
+    // two runs with the same first and last serial hold the same tokens, and so
+    // do all the tokens before the last of them.
     function SlashRun(const AAfter, ABefore: Integer): TGocciaSlashRun;
-    // Whether a template token, one with no substitution included, stands at
-    // or after AIndex.
-    function HasTemplateFrom(const AIndex: Integer): Boolean;
+    // Whether a '}' or a template's tail stands after a token at or after
+    // AIndex that opens a template's substitution. A nest asks this at every
+    // level, so it goes over no token between the two.
+    function ClosesSubstitutionFrom(const AIndex: Integer): Boolean;
     // Unchecked: AIndex must be below Count.
     function At(const AIndex: Integer): TGocciaToken; inline;
     property Count: Integer read FCount;
@@ -357,11 +374,42 @@ begin
   Result.Last := FSlashSerials[EndAt - 1];
 end;
 
-function TGocciaTokenList.HasTemplateFrom(const AIndex: Integer): Boolean;
+procedure TGocciaTokenList.NoteSubstitutionEnd;
 begin
-  Result := (AIndex < FCount) and (Length(FTemplateTokens) > 0) and
-    (FTemplateTokens[High(FTemplateTokens)]^.FStartOffset >=
-     At(AIndex)^.FStartOffset);
+  if FSubstitutionEndCount = Length(FSubstitutionEnds) then
+    SetLength(FSubstitutionEnds,
+      FSubstitutionEndCount * 2 + SUBSTITUTION_ENDS_GROWTH);
+  FSubstitutionEnds[FSubstitutionEndCount] := FCount - 1;
+  Inc(FSubstitutionEndCount);
+end;
+
+function TGocciaTokenList.ClosesSubstitutionFrom(
+  const AIndex: Integer): Boolean;
+var
+  Low, Above, Middle, Start, LastEnd: Integer;
+begin
+  if (FSubstitutionEndCount = 0) or
+     (FSubstitutionEnds[FSubstitutionEndCount - 1] <= AIndex) then
+    Exit(False);
+  Start := At(AIndex)^.FStartOffset;
+  LastEnd := At(FSubstitutionEnds[FSubstitutionEndCount - 1])^.FStartOffset;
+  // The first template token at or after AIndex.
+  Low := 0;
+  Above := Length(FTemplateTokens);
+  while Low < Above do
+  begin
+    Middle := (Low + Above) div 2;
+    if FTemplateTokens[Middle]^.FStartOffset < Start then
+      Low := Middle + 1
+    else
+      Above := Middle;
+  end;
+  while (Low < Length(FTemplateTokens)) and
+        not (FTemplateTokens[Low]^.FType in
+          [gttTemplateHead, gttTemplateMiddle]) do
+    Inc(Low);
+  Result := (Low < Length(FTemplateTokens)) and
+    (FTemplateTokens[Low]^.FStartOffset < LastEnd);
 end;
 
 function TGocciaTokenList.Add(const AType: TGocciaTokenType;
@@ -371,6 +419,8 @@ begin
   Result := NewSlot;
   Result^.FType := AType;
   NoteSlashToken(AType);
+  if (AType = gttRightBrace) and (FTemplateTokens <> nil) then
+    NoteSubstitutionEnd;
   Result^.FLexeme := ALexeme;
   Result^.FStartOffset := AStartOffset;
   Result^.FEndOffset := AEndOffset;
@@ -387,6 +437,8 @@ begin
   Result := NewSlot;
   Result^.FType := AType;
   NoteSlashToken(AType);
+  if AType = gttTemplateTail then
+    NoteSubstitutionEnd;
   Result^.FStartOffset := AStartOffset;
   Result^.FEndOffset := AEndOffset;
   New(V);
@@ -466,6 +518,9 @@ begin
     if (FSlashTokenCount > 0) and
        (FSlashTokens[FSlashTokenCount - 1] = FCount - 1) then
       Dec(FSlashTokenCount);
+    if (FSubstitutionEndCount > 0) and
+       (FSubstitutionEnds[FSubstitutionEndCount - 1] = FCount - 1) then
+      Dec(FSubstitutionEndCount);
     ReleaseTemplate(T);
     T^.FLexeme := '';
     FillChar(T^, SizeOf(TGocciaTokenRec), 0);
@@ -522,6 +577,7 @@ begin
   FCount := 0;
   NoteTruncation(0);
   FSlashTokenCount := 0;
+  FSubstitutionEndCount := 0;
   for I := 0 to High(FTemplateValues) do
     Dispose(FTemplateValues[I]);
   FTemplateTokens := nil;
@@ -544,19 +600,11 @@ begin
   FCount := 0;
   NoteTruncation(0);
   FSlashTokenCount := 0;
+  FSubstitutionEndCount := 0;
   for I := 0 to High(FTemplateValues) do
     Dispose(FTemplateValues[I]);
   FTemplateTokens := nil;
   FTemplateValues := nil;
-end;
-
-procedure TGocciaTokenList.RecordGroup(const AOpenIndex, ACloseIndex: Integer);
-begin
-  if (AOpenIndex < 0) or (ACloseIndex <= AOpenIndex) or
-     (ACloseIndex >= FCount) then
-    Exit;
-  At(AOpenIndex)^.FGroupPartner := ACloseIndex + 1;
-  At(ACloseIndex)^.FGroupPartner := AOpenIndex + 1;
 end;
 
 function TGocciaTokenList.GroupClose(const AOpenIndex: Integer): Integer;
@@ -570,15 +618,47 @@ begin
   // A slot written since the record was made starts zeroed and points back
   // at nothing; a later record for the same closer rewrites both ends.
   if (CloseIndex > AOpenIndex) and (CloseIndex < FCount) and
-     (At(CloseIndex)^.FGroupPartner = AOpenIndex + 1) then
+     (Abs(At(CloseIndex)^.FGroupPartner) = AOpenIndex + 1) then
     Result := CloseIndex;
+end;
+
+// Out of line: the message's arguments would give GetItem, which the parser
+// calls for most tokens, a frame of their own on every call.
+procedure RaiseTokenIndexOutOfBounds(const AIndex, ACount: Integer); noinline;
+begin
+  raise EListError.CreateFmt('Token index %d out of bounds (%d tokens)', [AIndex, ACount]);
 end;
 
 function TGocciaTokenList.GetItem(const AIndex: Integer): TGocciaToken;
 begin
   if (AIndex < 0) or (AIndex >= FCount) then
-    raise EListError.CreateFmt('Token index %d out of bounds (%d tokens)', [AIndex, FCount]);
+    RaiseTokenIndexOutOfBounds(AIndex, FCount);
   Result := At(AIndex);
+end;
+
+procedure TGocciaTokenList.RecordGroup(const AOpenIndex, ACloseIndex: Integer);
+begin
+  if (AOpenIndex < 0) or (ACloseIndex <= AOpenIndex) or
+     (ACloseIndex >= FCount) then
+    Exit;
+  if GroupClose(AOpenIndex) = ACloseIndex then
+    Exit;
+  At(AOpenIndex)^.FGroupPartner := ACloseIndex + 1;
+  At(ACloseIndex)^.FGroupPartner := AOpenIndex + 1;
+end;
+
+procedure TGocciaTokenList.NotePairedGroup(const AOpenIndex,
+  ACloseIndex: Integer);
+begin
+  if GroupClose(AOpenIndex) = ACloseIndex then
+    At(ACloseIndex)^.FGroupPartner := -(AOpenIndex + 1);
+end;
+
+function TGocciaTokenList.PairedGroupClose(const AOpenIndex: Integer): Integer;
+begin
+  Result := GroupClose(AOpenIndex);
+  if (Result >= 0) and (At(Result)^.FGroupPartner > 0) then
+    Result := -1;
 end;
 
 function LineTerminatorBetween(const ABefore, AAfter: TGocciaToken): Boolean;

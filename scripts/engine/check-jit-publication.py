@@ -81,7 +81,7 @@ for trace in options.traces:
 
 if not publications:
     sys.exit("no anonymous writable JIT mapping was sealed read-execute")
-print(f"JIT publication: {len(publications)} private write-only mappings sealed read-execute")
+print(f"JIT publication: {len(publications)} publications, each sealed read-execute in a private write-only mapping")
 
 if options.jitmap is not None:
     blocks = [(int(address, 16), int(length))

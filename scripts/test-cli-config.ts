@@ -19,6 +19,7 @@ import {
   symlinkSync,
 } from "fs";
 import { join, resolve } from "path";
+import { pathToFileURL } from "url";
 import {
   RUNNER,
   REPL,
@@ -188,6 +189,70 @@ console.log("deterministic config applies before runtime globals attach...");
       throw new Error(
         `TestRunner deterministic config should pass, got: ${testRunner.combined}`,
       );
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("deterministic config takes a seed, a file's own over the root's and the command line's over both...");
+{
+  const tmp = makeTmp();
+  try {
+    const inner = join(tmp, "inner");
+    mkdirSync(inner);
+    writeFileSync(join(tmp, "goccia.toml"), "deterministic = 42\n");
+    writeFileSync(join(inner, "goccia.json"), '{"deterministic": 9007199254740991}\n');
+    for (const directory of [tmp, inner]) writeFileSync(join(directory, "test.js"), "Math.random();\n");
+    const outer = "0.7415648787718233";
+    const cases: [string[], string, string][] = [
+      [[], join(tmp, "test.js"), outer],
+      [[], join(inner, "test.js"), "0.1434526250083874"],
+      [["--deterministic"], join(inner, "test.js"), "0.8833108082136426"],
+      [["--deterministic=1"], join(inner, "test.js"), "0.5665615751722809"],
+      // the profiler's flag selects the profile without a seed of its own
+      [["--profile-deterministic", `--profile-output=${join(tmp, "profile.json")}`], join(tmp, "test.js"), outer],
+      [["--deterministic=1", "--profile-deterministic", `--profile-output=${join(tmp, "profile.json")}`], join(tmp, "test.js"), "0.5665615751722809"],
+    ];
+    for (const [args, file, expected] of cases) {
+      const run = runCwd(RUNNER, [...args, "--print", file], tmp);
+      if (run.exitCode !== 0 || !containsLine(run.combined, expected))
+        throw new Error(`${args.join(" ")} ${file} expected ${expected}, got exit ${run.exitCode}: ${run.combined}`);
+    }
+
+    // Of two configs of which one extends the other, the nearer one's value holds, in host and sandbox mode.
+    const chain = join(tmp, "chain");
+    mkdirSync(chain);
+    writeFileSync(join(chain, "test.js"), "console.log(Date.now() === 0 ? Math.random() : 'off');\n");
+    for (const [base, child, expected] of [
+      ["42", "", outer],
+      ["42", ', "deterministic": false', "off"],
+      ["42", ', "deterministic": true', "0.8833108082136426"],
+      ["42", ', "deterministic": 1', "0.5665615751722809"],
+      ["true", ', "deterministic": 42', outer],
+      ["false", ', "deterministic": 42', outer],
+    ]) {
+      writeFileSync(join(chain, "base.json"), `{"deterministic": ${base}}\n`);
+      writeFileSync(join(chain, "goccia.json"), `{"extends": "./base.json"${child}}\n`);
+      for (const mode of [["test.js"], ["--copy", `${chain}=/`, "--entry=/test.js"]]) {
+        const run = runCwd(RUNNER, mode, chain);
+        if (!containsLine(run.combined, expected))
+          throw new Error(`${child} over ${base}, ${mode.join(" ")}: expected ${expected}, got: ${run.combined}`);
+      }
+    }
+
+    for (const [value, message] of [
+      ['"42"', '"deterministic" must be true, false or a seed, got "42"'],
+      ["null", '"deterministic" must be true, false or a seed, got null'],
+      ["[42]", '"deterministic" must be true, false or a seed, got an array'],
+      ["-1", 'Invalid value for "deterministic" in '],
+      ["1.5", "1.5 (use a non-negative whole number)"],
+      ["9007199254740992", "9007199254740992 (value is too large)"],
+    ]) {
+      writeFileSync(join(inner, "goccia.json"), `{"deterministic": ${value}}\n`);
+      const run = runCwd(RUNNER, [join(inner, "test.js")], tmp, { expectFail: true });
+      if (run.exitCode !== 1 || !run.combined.includes(message))
+        throw new Error(`"deterministic": ${value} should fail with ${message}, got exit ${run.exitCode}: ${run.combined}`);
+    }
   } finally {
     clean(tmp);
   }
@@ -491,6 +556,327 @@ console.log("Config extends from subdirectory...");
 
     const out = await $`${RUNNER} --print ${join(tmp, "tests", "asi", "test.js")} 2>&1`.text();
     if (!containsLine(out, "99")) throw new Error(`Subdirectory extends should inherit ASI, got: ${out}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- Config extends: a child's value holds against its base's --------------------
+
+console.log("Config extends: a child's false holds against its base's true...");
+{
+  // Each option is one that only the root config decides, so nothing looks the child's entry up again later.
+  const cases: {
+    label: string;
+    bin: string;
+    args: string[];
+    options: string[];
+    source: string;
+    stdin?: string;
+    /** Whether the output is that of a run with the options off. */
+    isOff: (combined: string) => boolean;
+    /** Whether the run with the options on ends in an error. */
+    failsWhenOn?: boolean;
+  }[] = [
+    {
+      label: "GocciaRunner --sandbox",
+      bin: RUNNER,
+      args: ["--sandbox", "a.js"],
+      options: ["deterministic", "silent", "print", "strict-types"],
+      source:
+        'let count = 1; try { count = "one"; } catch { console.log("strict"); }\n' +
+        'console.log("deterministic:", Date.now() === 0); "result";\n',
+      isOff: (out) =>
+        containsLine(out, "deterministic: false") && !out.includes("strict") && !out.includes("result"),
+    },
+    {
+      label: "GocciaRunner",
+      bin: RUNNER,
+      args: ["a.js"],
+      options: ["silent", "print", "coverage"],
+      source: 'console.log("shown"); "result";\n',
+      isOff: (out) => containsLine(out, "shown") && !out.includes("result") && !out.includes("Coverage Summary"),
+    },
+    {
+      label: "GocciaRunner --multifile",
+      bin: RUNNER,
+      args: ["a.js"],
+      options: ["multifile"],
+      // The "---" line is text, unless --multifile splits the file there, which leaves the literal unclosed.
+      source: "const text = `\n---\n`; console.log(text.trim());\n",
+      isOff: (out) => containsLine(out, "---"),
+      failsWhenOn: true,
+    },
+    {
+      label: "GocciaTestRunner",
+      bin: TESTRUNNER,
+      args: ["a.js"],
+      options: ["silent", "no-results", "no-progress"],
+      source: 'test("t", () => { console.log("shown"); expect(1).toBe(1); });\n',
+      isOff: (out) => containsLine(out, "shown") && out.includes("Passed") && out.includes("[1/1]"),
+    },
+    {
+      label: "GocciaREPL",
+      bin: REPL,
+      args: [],
+      options: ["timing"],
+      source: "",
+      stdin: "1000 + 1\n",
+      isOff: (out) => out.includes("1001") && !out.includes("Execute:"),
+    },
+  ];
+  for (const { label, bin, args, options, source, stdin, isOff, failsWhenOn } of cases) {
+    const tmp = makeTmp();
+    try {
+      const all = (value: boolean) => Object.fromEntries(options.map((option) => [option, value]));
+      const run = (expectFail = false) => runCwd(bin, args, tmp, { stdin, expectFail }).combined;
+      writeFileSync(join(tmp, "a.js"), source);
+
+      writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ extends: "./base.json", ...all(false) }));
+      writeFileSync(join(tmp, "base.json"), JSON.stringify(all(true)));
+      const off = run();
+      if (!isOff(off)) throw new Error(`${label}: the child's false should hold for ${options}, got: ${off}`);
+
+      // The middle config's false holds as well, below a config that says nothing.
+      writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ extends: "./middle.json" }));
+      writeFileSync(join(tmp, "middle.json"), JSON.stringify({ extends: "./base.json", ...all(false) }));
+      const middle = run();
+      if (!isOff(middle)) throw new Error(`${label}: a middle false should hold for ${options}, got: ${middle}`);
+
+      // Guard: the base's true is inherited where no nearer config names the option.
+      writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ extends: "./base.json" }));
+      const on = run(failsWhenOn);
+      if (isOff(on)) throw new Error(`${label}: the base's true should be inherited for ${options}, got: ${on}`);
+    } finally {
+      clean(tmp);
+    }
+  }
+}
+
+console.log("Config extends: a flag on the command line wins over a config's false in sandbox mode...");
+{
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "base.json"), '{"deterministic": true}\n');
+    writeFileSync(join(tmp, "goccia.json"), '{"extends": "./base.json", "deterministic": false}\n');
+    writeFileSync(join(tmp, "a.js"), 'console.log("deterministic:", Date.now() === 0);\n');
+    const out = runCwd(RUNNER, ["--sandbox", "--deterministic", "a.js"], tmp);
+    if (!containsLine(out.stdout, "deterministic: true"))
+      throw new Error(`--deterministic should win over the config's false, got: ${out.combined}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Config extends: a child's list entries win over its base's, and an empty list clears them...");
+{
+  const tmp = makeTmp();
+  try {
+    for (const dir of ["shared/lib", "lib"]) mkdirSync(join(tmp, dir), { recursive: true });
+    writeFileSync(join(tmp, "shared", "lib", "m.js"), 'export const from = "base";\n');
+    writeFileSync(join(tmp, "lib", "m.js"), 'export const from = "child";\n');
+    // Both configs name ./g.json, each its own.
+    writeFileSync(join(tmp, "shared", "g.json"), '{"fileValue": "base", "onlyBase": true}\n');
+    writeFileSync(join(tmp, "g.json"), '{"fileValue": "child"}\n');
+    writeFileSync(
+      join(tmp, "shared", "base.json"),
+      '{"global": ["value=base", "kept=base"], "globals": ["./g.json"]}\n',
+    );
+    writeFileSync(join(tmp, "near.json"), '{"extends": "./shared/base.json", "alias": ["@/=./shared/lib/"]}\n');
+    writeFileSync(
+      join(tmp, "goccia.json"),
+      '{"extends": "./near.json", "global": ["value=child"], "globals": ["./g.json"], "alias": ["@/=./lib/"]}\n',
+    );
+    writeFileSync(
+      join(tmp, "a.mjs"),
+      'import { from } from "@/m.js";\nconsole.log([value, kept, fileValue, onlyBase, from].join());\n',
+    );
+    const merged = runCwd(RUNNER, ["a.mjs"], tmp);
+    if (!containsLine(merged.stdout, "child,base,child,true,child"))
+      throw new Error(`The child's list entries should win over its base's, got: ${merged.combined}`);
+    writeFileSync(join(tmp, "s.mjs"), 'import { from } from "@/m.js";\nconsole.log("from", from);\n');
+    const sandboxed = runCwd(RUNNER, ["--copy=lib=/lib", "--copy=shared=/shared", "s.mjs"], tmp);
+    if (!containsLine(sandboxed.stdout, "from child"))
+      throw new Error(`The child's alias should win over its base's in sandbox mode, got: ${sandboxed.combined}`);
+
+    writeFileSync(join(tmp, "middle.json"), '{"extends": "./shared/base.json", "global": [], "globals": []}\n');
+    writeFileSync(join(tmp, "goccia.json"), '{"extends": "./middle.json", "global": ["value=child"]}\n');
+    writeFileSync(join(tmp, "a.mjs"), "console.log([value, typeof kept, typeof fileValue].join());\n");
+    const cleared = runCwd(RUNNER, ["a.mjs"], tmp);
+    if (!containsLine(cleared.stdout, "child,undefined,undefined"))
+      throw new Error(`An empty list should clear the lists it extends, got: ${cleared.combined}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Config extends: a relative alias resolves from the directory of the config that declares it...");
+{
+  const tmp = realpathSync.native(makeTmp());
+  try {
+    for (const dir of [".", "shared", "conf", "work", "src"]) {
+      mkdirSync(join(tmp, dir, "lib"), { recursive: true });
+      writeFileSync(join(tmp, dir, "lib", "m.js"), `export const from = ${JSON.stringify(dir)};\n`);
+    }
+    const writeConfigs = (root: string[], middle: string[], base: string[]) => {
+      writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ extends: "./conf/middle.json", alias: root }));
+      writeFileSync(join(tmp, "conf", "middle.json"), JSON.stringify({ extends: "../shared/base.json", alias: middle }));
+      writeFileSync(join(tmp, "shared", "base.json"), JSON.stringify({ alias: base }));
+    };
+
+    // Each key is declared by one config, or by two that write the same target in different directories.
+    writeConfigs(
+      ["root/=./lib/", "root-over-base/=./lib/"],
+      ["middle/=./lib/", "middle-over-base/=./lib/"],
+      ["base/=./lib/", "root-over-base/=./lib/", "middle-over-base/=./lib/"],
+    );
+    const keys = ["root", "middle", "base", "root-over-base", "middle-over-base"];
+    const imports = keys.map((key, i) => `import { from as v${i} } from "${key}/m.js";\n`).join("");
+    const values = `[${keys.map((_, i) => `v${i}`).join(", ")}].join(" ")`;
+    const expected = "from: . conf shared . conf";
+    writeFileSync(join(tmp, "a.mjs"), `${imports}console.log("from:", ${values});\n`);
+    writeFileSync(
+      join(tmp, "a.test.js"),
+      `${imports}test("t", () => { console.log("from:", ${values}); expect(1).toBe(1); });\n`,
+    );
+    writeFileSync(
+      join(tmp, "a.bench.js"),
+      `import { bench } from "goccia:microbench";\n${imports}console.log("from:", ${values});\nbench("b", () => 1);\n`,
+    );
+    const replLine =
+      `Promise.all([${keys.map((key) => `import("${key}/m.js")`).join(", ")}])` +
+      '.then((all) => console.log("from:", all.map((m) => m.from).join(" ")));\n';
+    const programs: [bin: string, args: string[], stdin?: string][] = [
+      [RUNNER, ["a.mjs"]],
+      [TESTRUNNER, ["--no-progress", "a.test.js"]],
+      [BENCHRUNNER, ["--no-progress", "a.bench.js"]],
+      [REPL, [], replLine],
+    ];
+    for (const [bin, args, stdin] of programs) {
+      const { stdout, combined } = runCwd(bin, args, tmp, { stdin });
+      // The REPL prints its prompt before the line on Windows.
+      if (!stdout.split(/\r?\n/).some((line) => line.endsWith(expected)))
+        throw new Error(`${bin}: expected "${expected}", got: ${combined}`);
+    }
+
+    // The command line's alias replaces the configs' and names a path in the working directory.
+    writeFileSync(join(tmp, "b.mjs"), 'import { from } from "base/m.js";\nconsole.log("from:", from);\n');
+    const commandLine = runCwd(
+      RUNNER,
+      ["--config=../goccia.json", "--alias=base/=./lib/", "../b.mjs"],
+      join(tmp, "work"),
+    );
+    if (!containsLine(commandLine.stdout, "from: work"))
+      throw new Error(`--alias should resolve from the working directory, got: ${commandLine.combined}`);
+
+    // A sandbox's alias names a sandbox path, whichever config declares it.
+    const sandboxed = runCwd(RUNNER, ["--copy=lib=/lib", "--copy=shared=/shared", "b.mjs"], tmp);
+    if (!containsLine(sandboxed.stdout, "from: ."))
+      throw new Error(`A sandbox's alias should name a sandbox path, got: ${sandboxed.combined}`);
+
+    // Only a relative target gets the directory: an absolute path and a package's address stay as they are.
+    const targets: [target: string, mapped: string][] = [
+      ["./lib/m.js", pathToFileURL(join(tmp, "shared", "lib", "m.js")).href],
+      ["../lib/m.js", pathToFileURL(join(tmp, "lib", "m.js")).href],
+      ["lodash", pathToFileURL(join(tmp, "shared", "lodash")).href],
+      [join(tmp, "work", "lib", "m.js"), pathToFileURL(join(tmp, "work", "lib", "m.js")).href],
+      ["github:owner/repo@v1.0.0/index.js", "github:owner/repo@v1.0.0/index.js"],
+    ];
+    // Windows has no path of this name.
+    if (process.platform !== "win32")
+      targets.push(["https://example.com/m.js", pathToFileURL(join(tmp, "shared", "https:/example.com/m.js")).href]);
+    writeConfigs([], [], targets.map(([target], i) => `key${i}=${target}`));
+    writeFileSync(join(tmp, "goccia.json"), '{"extends": "./shared/base.json"}\n');
+    writeFileSync(
+      join(tmp, "c.mjs"),
+      targets.map((_, i) => `console.log(import.meta.resolve("key${i}"));\n`).join(""),
+    );
+    const resolved = runCwd(RUNNER, ["c.mjs"], tmp);
+    const lines = resolved.stdout.split(/\r?\n/);
+    for (const [i, [target, mapped]] of targets.entries())
+      if (lines[i] !== mapped)
+        throw new Error(`A base's alias to ${target} should map to ${mapped}, got: ${resolved.combined}`);
+
+    // An alias of another name does not move where a module without a file looks for a package.
+    for (const dir of [".", "src"]) {
+      const pkg = join(tmp, dir, "node_modules", "pkg");
+      mkdirSync(pkg, { recursive: true });
+      writeFileSync(join(pkg, "package.json"), '{"name": "pkg", "type": "module", "main": "index.js"}\n');
+      writeFileSync(join(pkg, "index.js"), `export const from = ${JSON.stringify(dir)};\n`);
+    }
+    writeFileSync(join(tmp, "src", "d.mjs"), 'import { from } from "mem:/v.js";\nconsole.log("from:", from);\n');
+    for (const alias of [[], ["other=./lib/m.js"]]) {
+      writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ alias }));
+      const { stdout, combined } = runCwd(
+        RUNNER,
+        ["--allow-import=node_modules", '--module=mem:/v.js=export { from } from "pkg";', "src/d.mjs"],
+        tmp,
+      );
+      if (!containsLine(stdout, "from: src"))
+        throw new Error(`With the aliases ${JSON.stringify(alias)}, expected the entry's package, got: ${combined}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Config extends: BenchmarkRunner's output keeps the format of the config that names it...");
+{
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "a.js"), 'import { bench } from "goccia:microbench";\nbench("b", () => 1 + 1);\n');
+    const formatOfReport = (child: object): string => {
+      writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ extends: "./base.json", ...child }));
+      const { combined } = runCwd(BENCHRUNNER, ["--no-progress", "a.js"], tmp);
+      if (!existsSync(join(tmp, "report"))) throw new Error(`No report file was written, got: ${combined}`);
+      const report = readFileSync(join(tmp, "report"), "utf8");
+      rmSync(join(tmp, "report"));
+      if (report.startsWith("{")) return "json";
+      return report.split("\n", 1)[0].includes(",") ? "csv" : "other";
+    };
+    const expectFormat = (label: string, child: object, expected: string) => {
+      const actual = formatOfReport(child);
+      if (actual !== expected) throw new Error(`${label}: the report should be ${expected}, got ${actual}`);
+    };
+
+    writeFileSync(join(tmp, "base.json"), '{"format": ["json"], "output": "report"}\n');
+    expectFormat("The base names format and file, the child adds a format", { format: ["csv"] }, "json");
+    writeFileSync(join(tmp, "base.json"), '{"format": ["csv", "json"], "output": "report"}\n');
+    expectFormat("The base names two formats and the file, the child adds one", { format: ["csv"] }, "json");
+    writeFileSync(join(tmp, "base.json"), '{"extends": "./far.json", "output": "report"}\n');
+    writeFileSync(join(tmp, "far.json"), '{"format": ["json"]}\n');
+    expectFormat("The base names the file for its own base's format, the child adds one", { format: ["csv"] }, "json");
+    writeFileSync(join(tmp, "base.json"), '{"format": ["json"]}\n');
+    expectFormat("The child names format and file", { format: ["csv"], output: "report" }, "csv");
+    expectFormat("The child names the file for its base's format", { output: "report" }, "json");
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Config extends: a child's coverage: false holds against its base's coverage-format and coverage-output...");
+for (const [label, bin, source] of [
+  ["GocciaRunner", RUNNER, "const a = 1;\n"],
+  ["GocciaTestRunner", TESTRUNNER, 'test("t", () => { expect(1).toBe(1); });\n'],
+] as const) {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "a.js"), source);
+    const expectCoverage = (what: string, base: object, child: object, args: string[], expected: boolean) => {
+      writeFileSync(join(tmp, "base.json"), JSON.stringify(base));
+      writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ extends: "./base.json", ...child }));
+      const { exitCode, combined } = runCwd(bin, [...args, "a.js"], tmp);
+      const written = existsSync(join(tmp, "c.info"));
+      rmSync(join(tmp, "c.info"), { force: true });
+      if (exitCode !== 0 || written !== expected || combined.includes("Coverage Summary") !== expected)
+        throw new Error(`${label}, ${what}: coverage should be ${expected ? "on" : "off"}, got: ${combined}`);
+    };
+    const lcov = { "coverage-format": "lcov", "coverage-output": "c.info" };
+    expectCoverage("the base asks for a file", { coverage: true, ...lcov }, { coverage: false }, [], false);
+    expectCoverage("one config says both", {}, { coverage: false, ...lcov }, [], false);
+    expectCoverage("the child asks for a file", { coverage: false }, lcov, [], true);
+    expectCoverage("the command line asks", lcov, { coverage: false }, ["--coverage"], true);
+    expectCoverage("the command line names the format", lcov, { coverage: false }, ["--coverage-format=lcov"], true);
   } finally {
     clean(tmp);
   }
@@ -2508,13 +2894,13 @@ console.log("A manifest's relative address is a module even with no file at that
     );
     writeFileSync(join(directory, "overlay.js"), 'export default -1;\n');
     const virtualAlias = JSON.stringify(join(alias, "nested", "virt.js"));
-    const virtualKey = JSON.stringify(join(realpathSync.native(directory), "nested", "virt.js"));
+    const virtualUrl = JSON.stringify(pathToFileURL(join(realpathSync.native(directory), "nested", "virt.js")).href);
     writeFileSync(entry, [
       'import * as relative from "./nested/virt.js";',
       `import * as absolute from ${virtualAlias};`,
       `import value from ${JSON.stringify(join(alias, "overlay.js"))};`,
       'import neighbor from "../neighbor.js";',
-      `const canonical = import.meta.resolve(${virtualAlias}) === ${virtualKey};`,
+      `const canonical = import.meta.resolve(${virtualAlias}) === ${virtualUrl};`,
       'console.log("virtual", relative === absolute, canonical, relative.default, value, neighbor);',
     ].join("\n"));
     for (const root of [directory, alias]) {
@@ -2642,6 +3028,118 @@ console.log("Virtual module config precedence and inherited manifest origins..."
       throw new Error(`CLI virtual module config should override per-file and root config: ${cli.combined}`);
   } finally {
     clean(tmp);
+  }
+}
+
+console.log("Config extends: an empty modules or module list clears the virtual modules of the configs it extends...");
+{
+  const parent = makeTmp();
+  const tmp = join(parent, "project");
+  try {
+    mkdirSync(join(tmp, "shared"), { recursive: true });
+    mkdirSync(join(parent, "outside"));
+    const manifest = JSON.stringify({ "host:manifest": { content: "export default 1;" } });
+    writeFileSync(join(tmp, "shared", "m.json"), manifest);
+    writeFileSync(join(parent, "outside", "m.json"), manifest);
+    writeFileSync(
+      join(tmp, "a.mjs"),
+      'const found = [];\nfor (const name of ["manifest", "inline", "own"]) {\n' +
+        "  try { await import(`host:${name}`); found.push(name); } catch {}\n}\n" +
+        'console.log(`found=${found.join(" ")}`);\n',
+    );
+    const own = { modules: { "host:own": { content: "export default 1;" } } };
+    const inline = { module: ["host:inline=export default 1;"] };
+    const writeChain = (root: object, middle: object, base: object) => {
+      writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ extends: "./middle.json", ...root }));
+      writeFileSync(join(tmp, "middle.json"), JSON.stringify({ extends: "./shared/base.json", ...middle }));
+      writeFileSync(join(tmp, "shared", "base.json"), JSON.stringify({ ...base, ...inline }));
+    };
+    const expectFound = (label: string, expected: string) => {
+      const { stdout, combined } = runCwd(RUNNER, ["a.mjs"], tmp);
+      if (!containsLine(stdout, `found=${expected}`))
+        throw new Error(`${label}: expected the modules "${expected}", got: ${combined}`);
+    };
+
+    const cases: [label: string, root: object, middle: object, expected: string][] = [
+      ["no config clears", {}, {}, "manifest inline"],
+      ["the root config clears modules", { modules: [] }, {}, "inline"],
+      ["a middle config clears modules", {}, { modules: [] }, "inline"],
+      ["both clear modules", { modules: [] }, { modules: [] }, "inline"],
+      ["the root config clears module", { module: [] }, {}, "manifest"],
+      ["a middle config clears module", {}, { module: [] }, "manifest"],
+      ["both clear module", { module: [] }, { module: [] }, "manifest"],
+      ["one clears each key", { modules: [] }, { module: [] }, ""],
+      ["a config nearer than the one that clears", own, { modules: [] }, "inline own"],
+      ["a config the clearing one extends", { modules: [] }, own, "inline"],
+      ["an empty map", { modules: {} }, { modules: {} }, "manifest inline"],
+    ];
+    const bases: [form: string, base: object][] = [
+      ["a list of paths", { modules: ["./m.json"] }],
+      ["a path", { modules: "./m.json" }],
+      ["a map", { modules: JSON.parse(manifest) }],
+    ];
+    for (const [form, base] of bases)
+      for (const [label, root, middle, expected] of cases) {
+        writeChain(root, middle, base);
+        expectFound(`${label}, the base's modules as ${form}`, expected);
+      }
+
+    writeChain({}, {}, { modules: "./m.json" });
+    rmSync(join(tmp, "goccia.json"));
+    writeFileSync(join(tmp, "goccia.toml"), 'extends = "./middle.json"\nmodules = []\nmodule = []\n');
+    expectFound("a TOML config clears both", "");
+    rmSync(join(tmp, "goccia.toml"));
+
+    // A cleared manifest is not read, so no capability is asked for it.
+    const outside = { modules: ["../../outside/m.json"] };
+    writeChain({}, {}, outside);
+    const denied = runCwd(RUNNER, ["a.mjs"], tmp, { expectFail: true });
+    if (!denied.combined.includes("PermissionDenied: read: ../../outside/m.json"))
+      throw new Error(`A manifest outside the project needs a read grant, got: ${denied.combined}`);
+    writeChain({ modules: [] }, {}, outside);
+    runCwd(RUNNER, ["--audit-log=audit.jsonl", "a.mjs"], tmp);
+    const audited = readFileSync(join(tmp, "audit.jsonl"), "utf8");
+    if (audited.includes("m.json")) throw new Error(`A cleared manifest was judged: ${audited}`);
+    writeChain({}, { modules: [] }, { modules: ["./missing.json"] });
+    expectFound("a cleared manifest that does not exist", "inline");
+
+    // A file's own config clears what it extends, and the root config's modules stay.
+    mkdirSync(join(tmp, "sub"));
+    writeFileSync(join(tmp, "goccia.json"), JSON.stringify(own));
+    writeFileSync(join(tmp, "shared", "base.json"), JSON.stringify({ modules: ["./m.json"], ...inline }));
+    writeFileSync(join(tmp, "sub", "goccia.json"), '{"extends": "../shared/base.json", "modules": []}\n');
+    writeFileSync(join(tmp, "sub", "a.mjs"), readFileSync(join(tmp, "a.mjs")));
+    const perFile = runCwd(RUNNER, ["--config=goccia.json", join("sub", "a.mjs")], tmp);
+    if (!containsLine(perFile.stdout, "found=inline own"))
+      throw new Error(`A per-file config should clear only what it extends, got: ${perFile.combined}`);
+
+    // Nothing opens these pipes, so a hang here is the failure (Windows has no named pipe files).
+    if (process.platform !== "win32") {
+      const pipe = join(tmp, "shared", "pipe.json");
+      const made = spawnSync(["mkfifo", pipe], { stdout: "pipe", stderr: "pipe" });
+      if (made.exitCode !== 0) throw new Error(`mkfifo ${pipe} failed: ${made.stderr.toString()}`);
+      writeFileSync(join(tmp, "b.mjs"), readFileSync(join(tmp, "a.mjs")));
+      writeChain({}, {}, { modules: ["./pipe.json"] });
+      // Only an empty array clears: with any other value the engine reads the base's manifest. The last of two equal
+      // keys is the config's value.
+      for (const modules of ["", '"modules": {}', '"modules": ""', '"modules": [""]', '"modules": [], "modules": {}']) {
+        writeFileSync(join(tmp, "goccia.json"), `{${[`"extends": "./middle.json"`, modules].filter(Boolean).join(", ")}}\n`);
+        const refused = runCwd(RUNNER, ["a.mjs", "b.mjs"], tmp, { expectFail: true });
+        if (!refused.combined.includes("pipe.json\" is not a regular file"))
+          throw new Error(`With ${modules || "no modules"}, a base's pipe should be refused for two files, got: ${refused.combined}`);
+      }
+      const expectCleared = (label: string) => {
+        const ran = runCwd(RUNNER, ["a.mjs", "b.mjs"], tmp);
+        if (ran.stdout.split(/\r?\n/).filter((line) => line === "found=inline").length !== 2)
+          throw new Error(`A pipe cleared by ${label} should be neither refused nor read, got: ${ran.combined}`);
+      };
+      writeFileSync(join(tmp, "goccia.json"), '{"extends": "./middle.json", "modules": ["./own.json"], "modules": []}\n');
+      expectCleared("the last of two equal keys");
+      writeChain({}, { modules: [] }, { modules: ["./pipe.json"] });
+      expectCleared("the middle config");
+    }
+  } finally {
+    clean(parent);
   }
 }
 

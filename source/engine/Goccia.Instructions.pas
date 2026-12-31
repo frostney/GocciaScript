@@ -53,7 +53,9 @@ const
 
   { table-index limits of the 64-bit instruction (16-bit B, 24-bit C, and a C that keeps flags beside the index): the
     compiler refuses a function past one (no index is written through a mask) and the bytecode verifier a file }
-  MAX_UPVALS = $10000;           { 65,536 upvalues: opGetUpv's and opSetUpv's 16-bit B (indices 0..65535) }
+  MAX_UPVALS = SUPER_UP_SPREAD;  { 8,388,608 upvalues: every index fits opSuperCallUp's C below its flag, and the wide
+                                   operand of opGetUpv and opSetUpv (InsUpv) }
+  MAX_B_INDEX = $FFFF;           { 65,535: the largest index in the 16-bit B (opModGetUC's cache upvalue) }
   MAX_C_INDEX = $FFFFFF;         { 16,777,215: the largest index in the 24-bit unsigned C (16,777,216 entries) }
   MAX_C_SIGNED_INDEX = $7FFFFF;  { 8,388,607: the largest in a C with a sign or a flag in bit 23 (8,388,608 entries) }
   MAX_WITH_SET_CONST = $3FFFFF;  { 4,194,303: the largest in opWithSet's 22-bit C (4,194,304 entries) }
@@ -61,7 +63,8 @@ const
 type
   TOp = (
     opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opLoadHole,
-    opGetUpv, opSetUpv, opClose,
+    opGetUpv, opSetUpv,      { R[A] from / to upvalue K: its index is B and C read as one operand (InsUpv) }
+    opClose,
     opGetGlobal, opSetGlobal, opTypeofGlobal, { opSetGlobal: B = 1 when it resolves no reference }
     opGetProp, opSetProp, opGetElem, opSetElem, opDelProp, opDelElem, opIn, opInstanceof,
     opGetSuper, opSetSuper, opLoadHome, opLoadNewTarget,
@@ -129,7 +132,8 @@ type
                                holds the hole, else opModGet's read of R[B][C and $FFF], which also fills the cache when
                                the cell is an immutable binding's (an export const, MODCELL_CONST) }
     ,opModGetUC              { module: opModGetC in a nested function: the cache is upvalue B, the table upvalue
-                               C shr 12 and the slot C and $FFF }
+                               C shr 12 and the slot C and $FFF (compiled only for indices these hold, else
+                               opGetUpv of the table and opModGet) }
     ,opModGetU               { module: opModGet of the table upvalue B (what opModGetUC becomes for a binding that is
                                not immutable) }
     ,opImport                { 13.3.10 import(R[B], R[C]): a promise (C = 0xFFFF: no options) }
@@ -164,7 +168,8 @@ type
                                not writable, enumerable, not configurable); caches the add transition as opDefField
                                does, for an enum that is no object's prototype yet }
     ,opJNotArrIdx            { jump C unless array destructuring of B elements may read R[A]'s first B elements by
-                               index instead of through an iterator (Goccia.VM ArrDestrOk) }
+                               index instead of through an iterator (Goccia.VM ArrDestrOk); B = 0: unless no code
+                               can observe the step results of the iterator, or of the next method, in R[A] }
     ,opArgCount              { R[A] := the number of arguments the call passed (the frame's Argc): arguments.length in
                                a strict function that has no arguments object, as the compiler emits it only where the
                                object would still hold that count (TCompiler.CompileMember) }
@@ -247,6 +252,8 @@ type
     NoCaptures: Boolean;
     { no opTry: a return from its frame has no exception handlers of the frame's to pop }
     NoHandlers: Boolean;
+    { a generator's code has a yield*, whose results are the inner iterator's own objects }
+    HasYieldStar: Boolean;
     { a generator's state array's room for the handlers a suspension saves (two words each) past its MaxRegs + 4:
       two for each opTry, at most 8, so a yield inside a try or a for-of does not grow it }
     GenHandlerRoom: Integer;
@@ -315,7 +322,8 @@ type
       compiles it (LazyCompileHook) }
     Lazy: Pointer;
     { the baseline JIT (Goccia.Jit.inc): Jit the machine code (nil: none), JitTable its entry address for each
-      instruction, JitState 0 not tried, 1 compiled, 2 not compiled (unsupported template) }
+      instruction, JitState 0 not tried, 1 compiled, 2 not compiled (unsupported template) or its code released
+      (ReleaseScriptCode) }
     Jit: Pointer;
     JitTable: Pointer;
     JitState: Byte;
@@ -362,6 +370,12 @@ function InsA(I: QWord): Integer; inline;
 function InsB(I: QWord): Integer; inline;
 function InsC(I: QWord): Integer; inline;      { signed 24-bit }
 function InsCU(I: QWord): Integer; inline;     { unsigned }
+
+{ opGetUpv's and opSetUpv's upvalue index K, in B and the bits of C above it as one operand: C is 0 for an index B
+  holds. A reader takes 32 bits from bit 24, which MAX_UPVALS keeps every index within; the bytecode verifier checks
+  all 40 }
+function InsWithUpv(Op: TOp; A, K: Integer): QWord; inline;
+function InsUpv(I: QWord): Integer; inline;
 
 { a regular expression literal's flags as opRegExp's B (REGEXP_FLAG_*), and back as a string in the order dgimsuvy
   (the flags getter's, ES2026 22.2.6.4); a character outside dgimsuvy adds nothing }
@@ -413,6 +427,11 @@ function InsA(I: QWord): Integer; inline; begin Result := (I shr 8) and $FFFF; e
 function InsB(I: QWord): Integer; inline; begin Result := (I shr 24) and $FFFF; end;
 function InsC(I: QWord): Integer; inline; begin Result := SarInt64(Int64(I), 40); end;
 function InsCU(I: QWord): Integer; inline; begin Result := I shr 40; end;
+function InsWithUpv(Op: TOp; A, K: Integer): QWord; inline;
+begin
+  Result := QWord(Ord(Op)) or (QWord(A and $FFFF) shl 8) or (QWord(Cardinal(K)) shl 24);
+end;
+function InsUpv(I: QWord): Integer; inline; begin Result := Integer(Cardinal(I shr 24)); end;
 
 function EncodeRegExpFlags(const Flags: UnicodeString): Integer;
 var I: Integer;
@@ -455,9 +474,11 @@ begin
   if Length(T^.ICs) > 0 then T^.ICBase := @T^.ICs[0] else T^.ICBase := nil;
   T^.FastCall := not T^.IsAsync and (T^.RestReg < 0) and (T^.ArgsReg < 0);
   T^.NoHandlers := True;
+  T^.HasYieldStar := False;
   T^.GenHandlerRoom := 0;
   for I := 0 to T^.CodeLen - 1 do
-    if (InsOp(T^.Code[I]) = opTry) and (T^.GenHandlerRoom < 8) then
+    if InsOp(T^.Code[I]) = opYieldStar then T^.HasYieldStar := True
+    else if (InsOp(T^.Code[I]) = opTry) and (T^.GenHandlerRoom < 8) then
     begin
       T^.NoHandlers := False;
       Inc(T^.GenHandlerRoom, 2);

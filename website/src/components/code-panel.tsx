@@ -7,6 +7,7 @@ import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import { type ReactNode, useId } from "react";
+import { command } from "@/lib/command-language";
 import type { CodeSample, OutputLine } from "@/lib/home";
 import { pascal } from "@/lib/pascal-language";
 
@@ -20,7 +21,9 @@ const LANGUAGES = {
   text: "text",
   python: "python",
   pascal,
+  command,
 } as const;
+export type CodeLanguage = keyof typeof LANGUAGES;
 
 /** What a run printed, in a code panel. The output of a run the visitor starts
  *  is `isLive`: a screen reader reads it out. */
@@ -35,7 +38,8 @@ export function PanelOutput({
     <VStack padding={4} aria-live={isLive ? "polite" : undefined}>
       {lines.map(({ text, tone }, index) => (
         <Text key={index} type="code" display="block" color={tone ?? "primary"}>
-          {text}
+          {/* An empty line has a height only with something in it. */}
+          {text || "\n"}
         </Text>
       ))}
     </VStack>
@@ -95,10 +99,13 @@ export function PanelCode({
   code,
   language,
   hasCopyButton = false,
+  maxHeight,
 }: {
   code: string;
-  language: keyof typeof LANGUAGES;
+  language: CodeLanguage;
   hasCopyButton?: boolean;
+  /** Where the panel starts to scroll. */
+  maxHeight?: string;
 }) {
   return (
     <CodeBlock
@@ -108,6 +115,9 @@ export function PanelCode({
       width="100%"
       hasLanguageLabel={false}
       hasCopyButton={hasCopyButton}
+      isWrapped={language === "command"}
+      highlightMode={language === "command" ? "spans" : "auto"}
+      maxHeight={maxHeight}
     />
   );
 }

@@ -8,6 +8,8 @@ program LazyBytecodeBodiesTest;
   does run. A damage to what a closure is made from is refused by the load. The run's limits stop the reading of a body,
   and a later call reads it. A collection frees what a function dropped before the call that waits, whose callee's body
   was read by that call. A loaded constructor of a class with fields is one the inliner takes, as a compiled one is.
+  A compiled loop calls functions of every kind for the first time, and gets from them what it gets from a program loaded
+  whole.
   Prints "Lazy bytecode bodies: passed". }
 
 {$mode delphiunicode}{$H+}
@@ -55,6 +57,27 @@ const
     'globalThis.inFieldFunction = () => new (class { value = (() => 90071992547409935n)(); })().value;' + #10 +
     'globalThis.log = () => order.join();' + #10;
   ANSWERS = '[42,2,6,[0,1,2],8,"base!",[9,10],1,"a|b|c1,2","thrown",["static","finally"],2,"unused","function"]';
+
+  { hot() loops until it is compiled, then calls the others for the first time, often enough that they are compiled too }
+  HOT_JS =
+    '{' + #10 +
+    'const late = (n) => { let s = 0; for (let i = 0; i < 40; i++) s += i % 7 + n; return s; };' + #10 +
+    'const nested = (n) => { const inner = (m) => { const leaf = () => n * 2 + m; return leaf(); }; return inner(n); };' + #10 +
+    'function* upTo(n) { for (let i = 0; i < n; i++) yield i; }' + #10 +
+    'class Late { #n; y = 5; constructor(n) { this.#n = n; } add(m) { return this.#n + m; } get half() { return this.#n / 2; } }' + #10 +
+    'const make = (n) => new Late(n);' + #10 +
+    'const made = make(8);' + #10 +
+    'globalThis.hot = () => {' + #10 +
+    '  let s = 0;' + #10 +
+    '  for (let i = 0; i < 6000; i++) {' + #10 +
+    '    if (i < 3000) { s += i & 3; continue; }' + #10 +
+    '    s += late(i & 7) + nested(i & 7) + made.add(i & 7) + made.half + make(i & 7).add(1) + made.y;' + #10 +
+    '    if ((i & 7) === 0) for (const v of upTo(4)) s += v;' + #10 +
+    '  }' + #10 +
+    '  return s;' + #10 +
+    '};' + #10 +
+    '}' + #10;
+  HOT_LATER: array[0..2] of UnicodeString = ('late', 'nested', 'upTo');
 
   { functions of the program that are never called: most of a library a program links }
   NEVER_CALLED = 100;
@@ -213,6 +236,40 @@ begin
   raise Exception.Create('no constructor');
 end;
 
+{ whether T has been compiled to machine code }
+function IsCompiled(T: PFuncTemplate): Boolean;
+begin
+  Result := (T^.JitState = 1) and (T^.Jit <> nil);
+end;
+
+{ hot() of HOT_JS gives the same with the bodies left for their first call as loaded whole, and it and what it calls
+  first are compiled where the engine compiles }
+procedure CheckHotLoop(AEngine: TGocciaEngine);
+var
+  Bytes: TBytes;
+  Compiled: TGocciaRunResult;
+  Whole, Answer: UnicodeString;
+  Top, Later: PFuncTemplate;
+  I: Integer;
+begin
+  if not AEngine.CompileArtifact('/program.js', HOT_JS, Bytes, Compiled) then
+    raise Exception.Create('compile: ' + Compiled.ErrorMessage);
+  LoadAndRun(Bytes, []);
+  Whole := Run(AEngine, 'String(hot())');
+  Top := LoadAndRun(Bytes, [aloLazyBodies]);
+  for I := 0 to High(HOT_LATER) do
+    Check(ChildNamed(Top, HOT_LATER[I])^.Lazy <> nil, HOT_LATER[I] + ' was read before its first call');
+  Answer := Run(AEngine, 'String(hot())');
+  Check(Answer = Whole, 'a hot loop that reads bodies gives ' + Answer + ', with all of them read ' + Whole);
+  for I := 0 to High(HOT_LATER) do
+  begin
+    Later := ChildNamed(Top, HOT_LATER[I]);
+    Check(Later^.Lazy = nil, HOT_LATER[I] + ' was called and still waits');
+    Check(IsCompiled(Later) = JitRunsHere, HOT_LATER[I] + ' compiled: ' + BoolToStr(IsCompiled(Later), True));
+  end;
+  Check(Run(AEngine, 'String(hot())') = Whole, 'a second run of the hot loop gives another result');
+end;
+
 const
   DAMAGE: array[0..3] of UnicodeString = ('its first instruction', 'its length of code', 'a register',
     'the length of its body');
@@ -222,13 +279,14 @@ const
   MARKED: array[0..4] of UnicodeString = ('inAsync', 'inGenerator', 'inGetter', 'inField', 'inFieldFunction');
   MARKS: array[0..4] of UnicodeString = ('90071992547409931', '90071992547409932', '90071992547409933',
     '90071992547409934', '90071992547409935');
-  { bodies that take far longer to read than SHORT_MS: a long BigInt, many that are not, and plain code }
+  { bodies that take several times SHORT_MS to read, on a fast machine too (#3942): a long BigInt, many that are not,
+    and plain code }
   LONG: array[0..2] of UnicodeString = ('a long BigInt', 'many BigInts', 'much code');
   SHORT_MS: array[0..2] of Integer = (30, 30, 5);
-  LONG_DIGITS = 150000;
+  LONG_DIGITS = 500000;
   MANY = 1500;
   MANY_DIGITS = 4000;
-  STATEMENTS = 150000;
+  STATEMENTS = 750000;
 
 { what an arrow function that takes long to read answers, a BigInt: LONG's }
 function LongBody(AKind: Integer): UnicodeString;
@@ -415,6 +473,7 @@ begin
       CheckConstructor(Later);
       CheckConstructor(ChildNamed(Later, 'make'));
     end;
+    CheckHotLoop(E);
 
     { a value a function dropped while it waits for a call is freed by a collection in the callee (ADR 0394), whose body
       that call read: under a limit that holds one of the buffers no allocation is refused }

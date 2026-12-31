@@ -142,13 +142,15 @@ export const gocciaTheme = {
         "colorScheme": "dark",
         "color": "var(--ink)",
         "backgroundColor": "var(--paper-2)",
-        "borderColor": "var(--rule-soft)"
+        "borderColor": "var(--rule-soft)",
+        "--color-background-muted": "var(--paper-3)"
       },
       "variant:code-first": {
         "colorScheme": "dark",
         "color": "var(--ink)",
         "backgroundColor": "var(--paper-2)",
-        "borderColor": "var(--rule-soft)"
+        "borderColor": "var(--rule-soft)",
+        "--color-background-muted": "var(--paper-3)"
       },
       "variant:row": {
         "backgroundColor": "transparent",
@@ -270,6 +272,7 @@ export const gocciaTheme = {
     },
     "link": {
       "base": {
+        "display": "inline",
         "textDecorationColor": "var(--amber)"
       }
     },
@@ -286,6 +289,13 @@ export const gocciaTheme = {
       "type:display-3": {
         "fontFamily": "var(--font-family-heading)",
         "letterSpacing": "-0.012em"
+      },
+      "type:group": {
+        "fontFamily": "var(--font-family-heading)",
+        "letterSpacing": "-0.012em",
+        "fontSize": "clamp(26px, 2.8vw, 32px)",
+        "lineHeight": "1.15",
+        "fontWeight": "400"
       }
     },
     "code-block": {

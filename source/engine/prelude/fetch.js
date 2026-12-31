@@ -933,7 +933,8 @@
     function dataURLOf(url) {
       if (!hasDataScheme(url)) return null;
       let parsed;
-      try { parsed = new URLCtor(url); } catch { return null; }
+      // only a URL that does not parse is none: the memory limit's RangeError goes on to the caller
+      try { parsed = new URLCtor(url); } catch (e) { if (isTypeError(e)) return null; throw e; }
       if (urlProtocol(parsed) !== 'data:') return null;
       const href = urlHref(parsed);
       let end = 0;
@@ -1002,7 +1003,55 @@
       if (pending === undefined) return;
       apply(forgetPending, pendingFetches, [id]);
       n.fetchCancel(id);
-      pending.reject(shared.abortReason(pending.signal));
+      const reason = shared.abortReason(pending.signal);
+      pending.reject(reason);
+      abortHandlerSignal(id, reason);
+    };
+    // ---- the fetch handler (Goccia.FetchHandler): a function of the host's that answers in place of the network ----
+    const handlerSignals = new MapCtor();   // id -> the AbortSignal its request object has, until it answers
+    const abortHandlerSignal = (id, reason) => {
+      const s = apply(getPending, handlerSignals, [id]);
+      if (s === undefined) return;
+      apply(forgetPending, handlerSignals, [id]);
+      shared.abortSignal(s, reason);
+    };
+    const HANDLER_ANSWER = "read the fetch handler's answer";
+    const handlerAnswer = dictionary('FetchHandlerAnswer', {
+      body: (v, what) => (v === null ? null : toBodyInit(v, what)),
+      headers: headersInit,
+      status: (v) => toUnsignedShort(v),
+      statusText: byteString,
+      url: (v) => toUSVString(v),
+    });
+    // calls the handler with the request r, [method, url, headers, body, redirect, timeoutMs, maxResponseBytes], and
+    // gives its answer, or the answer of the promise it returns, to the host. No await, which reads the answer's `then`
+    const askHandler = (id, handler, r) => {
+      const failed = (e) => {
+        apply(forgetPending, handlerSignals, [id]);
+        n.fetchFail(id, e);
+      };
+      const answered = (value) => {
+        try {
+          if (!isObject(value)) throw new TypeError('the fetch handler answered with no object');
+          const a = handlerAnswer(value, HANDLER_ANSWER);
+          const body = a.body === undefined || a.body === null ? null : extractBody(a.body, true).bytes;
+          const headers = a.headers === undefined ? [] : headersList(guardedHeaders('none', a.headers));
+          apply(forgetPending, handlerSignals, [id]);
+          n.fetchAnswer(id, a.status === undefined ? 200 : a.status, a.statusText === undefined ? '' : a.statusText,
+            headers, body, a.url === undefined ? '' : a.url);
+        } catch (e) {
+          failed(e);
+        }
+      };
+      try {
+        const signal = shared.newSignal();
+        apply(savePending, handlerSignals, [id, signal]);
+        const value = handler({ method: r[0], url: r[1], headers: r[2], body: r[3], redirect: r[4],
+          timeoutMs: r[5], maxResponseBytes: r[6], signal });
+        if (!n.fetchFollow(value, answered, failed)) answered(value);
+      } catch (e) {
+        failed(e);
+      }
     };
     const REDIRECT_MODES = { __proto__: null, follow: 0, error: 1, manual: 2 };
     // a Web IDL enumeration: a DOMString, then one of the values, else a TypeError
@@ -1016,27 +1065,12 @@
       };
     };
     // (an error's prototype read directly: instanceof would call a Symbol.hasInstance a script defined)
-    const TypeErrorProto = TypeError.prototype, RangeErrorProto = RangeError.prototype;
+    const TypeErrorProto = TypeError.prototype;
     const isTypeError = (e) => isObject(e) && ObjectGetPrototypeOf(e) === TypeErrorProto;
-    const isRangeError = (e) => isObject(e) && ObjectGetPrototypeOf(e) === RangeErrorProto;
     // whether u parses as a URL (the URL parser's TypeError; any other error, such as the stack's or memory's limit,
     // goes on to the caller)
     const parsesAsURL = (u) => {
       try { new URLCtor(u); return true; } catch (e) { if (isTypeError(e)) return false; throw e; }
-    };
-    // the URL parses and has no credentials, as new Request(input, init) requires; the host parses it without building
-    // a URL object, which a request that is sent would otherwise allocate besides the copy it keeps
-    const requestURLParses = (u) => n.urlRequestParses(u);
-    const invalidRequestURL = (u) => new TypeError(`Invalid fetch URL: '${u}' is not a valid URL without credentials`);
-    // the error of a request URL that does not parse or has credentials, or null for one that is right. The net layer
-    // is asked about it without a method, which writes no audit line for a host it allows: it refuses most such URLs
-    // itself, with its TypeError and a line that refuses "<invalid URL>" or the host, and an error of the engine's
-    // own, such as a RangeError for the stack's limit, goes on. A URL it reads (it reads more loosely than the URL
-    // Standard), or whose host it refuses first, gives fetch's own TypeError; a refused host still writes its line
-    const requestURLError = (u) => {
-      if (requestURLParses(u)) return null;
-      try { n.fetchCheck(u); } catch (e) { if (isTypeError(e) || isRangeError(e)) return e; }
-      return invalidRequestURL(u);
     };
     // Web IDL RequestInit, every member in lexicographic order. Those that change nothing else here (cache, credentials,
     // duplex, integrity, keepalive, mode, priority, referrer, referrerPolicy and window) are converted, so a value of
@@ -1085,9 +1119,9 @@
         // Request), then init a RequestInit. The steps below are new Request(input, init)'s on what they give
         url = toUSVString(input);
         const o = requestInit(init, "execute 'fetch'");
-        converted = true;
         // a data: URL is answered here, without the network, so the net capability does not judge it
         dataURL = dataURLOf(url);
+        converted = true;
         // new Request(input, init)'s checks on the members that change nothing else here, in its order: a non-null
         // window, a referrer that does not parse (there is no base URL), the mode "navigate", and "only-if-cached"
         // outside the mode "same-origin" (a string input's mode is "cors" by default)
@@ -1128,17 +1162,11 @@
         // the net capability judges the request only now, every argument converted and checked: a call that fails a
         // conversion or a check sends nothing and leaves no audit line. new Request(input, init) parses the URL before
         // its checks, and refuses one with credentials; that matters only when the URL is wrong, so the URL is parsed
-        // here, after the checks passed, or in the catch below when one failed, and a refused request builds no URL
-        // record (#2737). The host is judged first, without a method, which audits only a refusal: a URL the net layer
-        // cannot read is its TypeError, a host it refuses its PermissionDenied. A request it lets through is parsed
-        // with the URL Standard, which refuses some URLs the net layer reads, and only then judged with its method,
-        // which audits the allow, so a call that fails a check or the URL's parse is never audited as allowed
+        // here, after the checks passed, or in the catch below when one failed. fetchCheck parses it with the parser
+        // new URL() uses: a URL that is wrong is its TypeError, and only the host of one that is right is judged,
+        // whose refusal is a PermissionDenied
         checked = true;
-        if (dataURL === null) {
-          n.fetchCheck(url);
-          if (!requestURLParses(url)) throw invalidRequestURL(url);
-          n.fetchCheck(url, method);
-        }
+        if (dataURL === null) n.fetchCheck(url, method);
         if (bodyInit !== null) {
           const extracted = extractBody(bodyInit, true);
           bodyBytes = extracted.bytes;
@@ -1149,10 +1177,11 @@
         }
         if (headerObj !== null) headers = combinedList(headersList(headerObj));
       } catch (error) {
-        // a check failed: the URL, which the standard parses first, gives its error instead when it is wrong
+        // a check failed: the URL, which the standard parses first, gives its error instead when it is wrong. Asked
+        // without a method, fetchCheck says nothing of the host
         let reason = error;
         if (converted && !checked && dataURL === null) {
-          try { const urlError = requestURLError(url); if (urlError !== null) reason = urlError; } catch (e) { reason = e; }
+          try { n.fetchCheck(url); } catch (e) { reason = e; }
         }
         return apply(promiseReject, Promise, [reason]);
       }
@@ -1188,8 +1217,9 @@
       });
     } }.fetch;
     // kind 0: a response; 1: a rejection; 2: a signal deadline passed (every timeout signal past it aborts);
-    // 3: nothing (the run's interrupt ends the run at this call). fetchTasks: Goccia.Fetch's RunFetchTask takes each
-    // task from the front and calls it
+    // 3: nothing (the run's interrupt ends the run at this call); 4: request id is the fetch handler a's to answer, with
+    // b its parts; 5: the signal of request id, which the run dropped, aborts. fetchTasks: Goccia.Fetch's RunFetchTask takes
+    // each task from the front and calls it
     if (!isFurtherRealm) n.fetchRegister((id, kind, a, b, c, d, e, f) => {
       if (kind === 3) return;
       if (kind === 2) {
@@ -1198,6 +1228,8 @@
         shared.expireTimeouts(signals);
         return;
       }
+      if (kind === 4) { askHandler(id, a, b); return; }
+      if (kind === 5) { abortHandlerSignal(id, undefined); return; }
       const p = apply(getPending, pendingFetches, [id]);
       if (p === undefined) return;
       apply(forgetPending, pendingFetches, [id]);

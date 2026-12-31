@@ -36,13 +36,16 @@ type
     procedure TestHasAliasMatchesPrefixAlias;
     procedure TestApplyAliasesLeavesUnmatchedSpecifierUnchanged;
     procedure TestApplyAliasesUsesLongestPrefixAlias;
+    procedure TestApplyAliasesUsesTheDirectoryOfTheAlias;
     procedure TestApplyAliasesMatchesNormalizedRelativeSpecifier;
+    procedure TestApplyAliasesMapsWhatIsBelowAFolderPath;
     procedure TestResolveFailureForRelativeSpecifierHidesHostPath;
     procedure TestResolveFailureForAliasHidesHostPath;
     procedure TestResolveRefusesSpecifierWithEmbeddedNulBeforeProbe;
     procedure TestResolveRefusesPackageTargetWithEmbeddedNul;
     procedure TestFileSystemContentRefusesPathWithEmbeddedNul;
     procedure TestResolveRefusesSpecifierWithUnpairedSurrogateBeforeProbe;
+    procedure TestAliasTargetIsNamedWithoutProbing;
   public
     procedure SetupTests; override;
   end;
@@ -66,7 +69,10 @@ begin
   Test('HasAlias matches prefix alias', TestHasAliasMatchesPrefixAlias);
   Test('ApplyAliases leaves unmatched specifier unchanged', TestApplyAliasesLeavesUnmatchedSpecifierUnchanged);
   Test('ApplyAliases uses longest prefix alias', TestApplyAliasesUsesLongestPrefixAlias);
+  Test('ApplyAliases resolves a relative target from the directory of its alias',
+    TestApplyAliasesUsesTheDirectoryOfTheAlias);
   Test('ApplyAliases matches normalized relative specifier', TestApplyAliasesMatchesNormalizedRelativeSpecifier);
+  Test('ApplyAliases maps what is below a folder''s host path', TestApplyAliasesMapsWhatIsBelowAFolderPath);
   Test('Resolve failure for relative specifier hides the host path', TestResolveFailureForRelativeSpecifierHidesHostPath);
   Test('Resolve failure for alias hides the host path', TestResolveFailureForAliasHidesHostPath);
   Test('Resolve refuses a specifier or alias target with an embedded NUL before probing',
@@ -77,6 +83,7 @@ begin
     TestFileSystemContentRefusesPathWithEmbeddedNul);
   Test('Resolve refuses a specifier or alias target with an unpaired surrogate before probing',
     TestResolveRefusesSpecifierWithUnpairedSurrogateBeforeProbe);
+  Test('TryAliasTarget names the mapped path without probing it', TestAliasTargetIsNamedWithoutProbing);
 end;
 
 procedure TModuleResolverTests.RecordProbe(const ACandidatePath: string);
@@ -174,6 +181,34 @@ begin
   end;
 end;
 
+procedure TModuleResolverTests.TestApplyAliasesUsesTheDirectoryOfTheAlias;
+var
+  Absolute, Directory: string;
+  Resolver: TTestModuleResolver;
+begin
+  Resolver := CreateResolver;
+  try
+    Directory := Resolver.BaseDirectory + 'shared' + PathDelim;
+    Absolute := Resolver.BaseDirectory + 'vendor' + PathDelim + 'x.js';
+    Resolver.AddAlias('plain/', 'src/');
+    Resolver.AddAlias('own/', 'src/', Resolver.BaseDirectory + 'shared');
+    Resolver.AddAlias('absolute', Absolute, Directory);
+
+    Expect<string>(Resolver.ExposedApplyAliases('plain/x.js', '')).ToBe(
+      Resolver.BaseDirectory + 'src/x.js');
+    Expect<string>(Resolver.ExposedApplyAliases('own/x.js', '')).ToBe(
+      Directory + 'src/x.js');
+    Expect<string>(Resolver.ExposedApplyAliases('absolute', '')).ToBe(Absolute);
+
+    { a later alias of the key takes its place whole }
+    Resolver.AddAlias('own/', 'src/');
+    Expect<string>(Resolver.ExposedApplyAliases('own/x.js', '')).ToBe(
+      Resolver.BaseDirectory + 'src/x.js');
+  finally
+    Resolver.Free;
+  end;
+end;
+
 procedure TModuleResolverTests.TestApplyAliasesMatchesNormalizedRelativeSpecifier;
 var
   ImportingFilePath, ProjectDirectory: string;
@@ -191,6 +226,30 @@ begin
     Expect<string>(Resolver.ExposedApplyAliases('../shared/math.js',
       ImportingFilePath)).ToBe(ProjectDirectory + 'vendor' + PathDelim +
       'math.js');
+  finally
+    Resolver.Free;
+  end;
+end;
+
+{ LoadImportMap stores the key "./shared/" so, with the host's delimiter at the
+  end: on Windows a backslash (#3852). }
+procedure TModuleResolverTests.TestApplyAliasesMapsWhatIsBelowAFolderPath;
+var
+  ImportingFilePath, ProjectDirectory: string;
+  Resolver: TTestModuleResolver;
+begin
+  Resolver := CreateResolver;
+  try
+    ProjectDirectory := IncludeTrailingPathDelimiter(GetCurrentDir);
+    ImportingFilePath := ProjectDirectory + 'main.js';
+    Resolver.AddAlias(ProjectDirectory + 'shared' + PathDelim,
+      ProjectDirectory + 'vendor' + PathDelim);
+
+    Expect<string>(Resolver.ExposedApplyAliases('./shared/deep/math.js',
+      ImportingFilePath)).ToBe(ProjectDirectory + 'vendor' + PathDelim +
+      'deep' + PathDelim + 'math.js');
+    Expect<string>(Resolver.ExposedApplyAliases('./shared.js',
+      ImportingFilePath)).ToBe('./shared.js');
   finally
     Resolver.Free;
   end;
@@ -536,6 +595,33 @@ begin
   finally
     Provider.Free;
     RemoveTempTree(TempDir);
+  end;
+end;
+
+procedure TModuleResolverTests.TestAliasTargetIsNamedWithoutProbing;
+var
+  External: Boolean;
+  Resolver: TTestModuleResolver;
+  Target: string;
+begin
+  Resolver := CreateResolver;
+  try
+    Resolver.AddAlias(MISSING_ALIAS_PREFIX, MISSING_ALIAS_REPLACEMENT);
+    FProbeCalled := False;
+    Resolver.ProbeGuard := RecordProbe;
+
+    Expect<Boolean>(Resolver.TryAliasTarget(MISSING_ALIAS_SPECIFIER, '',
+      Target, External)).ToBe(True);
+    Expect<string>(Target).ToBe(Resolver.BaseDirectory +
+      MISSING_ALIAS_REPLACEMENT + 'definitely-missing-probe.js');
+    Expect<Boolean>(External).ToBe(False);
+
+    Expect<Boolean>(Resolver.TryAliasTarget(MISSING_RELATIVE_SPECIFIER, '',
+      Target, External)).ToBe(False);
+    Expect<string>(Target).ToBe('');
+    Expect<Boolean>(FProbeCalled).ToBe(False);
+  finally
+    Resolver.Free;
   end;
 end;
 

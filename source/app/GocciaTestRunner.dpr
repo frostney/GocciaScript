@@ -6,8 +6,7 @@ program GocciaTestRunner;
   reported by Goccia.HostAPI RunTestSuites. `lwpt build testrunner` builds it
   as build/GocciaTestRunner.
 
-  Not yet supported: snapshots, heap snapshots, coverage, --globals and --global,
-  --test-timeout and --describe-timeout, and bytecode files. }
+  Not yet supported: bytecode files. }
 
 {$I Goccia.inc}
 
@@ -43,7 +42,6 @@ uses
   Goccia.Coverage.Report,
   Goccia.FileExtensions,
   Goccia.JSON.Utils,
-  Goccia.Modules.Configuration,
   Goccia.Modules.NodeResolution,
   Goccia.Modules.Resolver,
   Goccia.ScriptLoader.Input,
@@ -165,7 +163,6 @@ type
     procedure ExecuteWithPaths(const APaths: TStringList); override;
     function ShouldApplyRootConfig(const APaths: TStringList; const AConfigPath: string;
       const AExplicitConfig: Boolean): Boolean; override;
-    procedure Validate; override;
     procedure AddPerFileInputs(const AInputs: TStrings); override;
     function FileRunMakesMoreEngines: Boolean; override;
   end;
@@ -184,25 +181,18 @@ type
   end;
 
 procedure TGocciaTestThread.Execute;
-var
-  OwnsJit: Boolean;
 begin
   { its standard streams' writes take the process's lock, so no other thread's overlap them (Goccia.ConsoleStreams) }
   SerializeStandardStreams;
   { a file that would start while another thread reports a fault does not (ADR 0201) }
   StopIfEngineFaultReported;
   try
-    OwnsJit := InterlockedCompareExchange(JitOwned, 1, 0) = 0;
     try
-      if OwnsJit then
-        JitTakeThread;
       try
         FApp.RunTestFile(FIndex, FSource);
       finally
         if FOwnsSource then
           FSource.Free;
-        if OwnsJit then
-          InterLockedExchange(JitOwned, 0);
       end;
     except
       on E: Exception do
@@ -276,7 +266,6 @@ begin
     Result := False;
 end;
 
-{ a coverage format or output asks for coverage }
 { the inputs each file's engine reads: the engine options', then --globals }
 procedure TGocciaTestRunnerApp.AddPerFileInputs(const AInputs: TStrings);
 begin
@@ -289,13 +278,6 @@ end;
 function TGocciaTestRunnerApp.FileRunMakesMoreEngines: Boolean;
 begin
   Result := FHeapSnapshots.Present;
-end;
-
-procedure TGocciaTestRunnerApp.Validate;
-begin
-  inherited Validate;
-  if CoverageOptions.Format.Present or CoverageOptions.OutputPath.Present then
-    CoverageOptions.Enabled.Apply('');
 end;
 
 function TGocciaTestRunnerApp.IsJsonOutput: Boolean;
@@ -627,8 +609,7 @@ begin
   { a rejection the file's top level leaves fails the file before its tests run }
   AEngine.FailOnUnhandledRejection := True;
   { the console of a parallel run, or under --silent or a JSON report, is not printed }
-  C.Capture.Capturing := IsJsonOutput;
-  C.Capture.Silent := FSilent.Present or FParallel;
+  C.Capture.Silent := FSilent.Present or FParallel or IsJsonOutput;
   if LogFileOpen then
     C.Capture.LogLine := HandleConsoleLog;
   AEngine.OnConsole := C.Capture.Emit;
@@ -639,7 +620,7 @@ begin
     AEngine.OnWarning := C.Capture.PrintWarning;
     AEngine.OnModuleWarning := C.Capture.PrintModuleWarning;
   end;
-  AEngine.Deterministic := ResolveFlagOption(EngineOptions.Deterministic, C.FileConfig);
+  ApplyDeterministic(AEngine, EngineOptions, C.FileConfig);
   if AuditLogOpen then
   begin
     AEngine.AuditSink := HandleCapabilityAudit;
@@ -693,7 +674,7 @@ end;
 
 procedure TGocciaTestRunnerApp.RunTestFile(AIndex: Integer; ASource: TStringList);
 var
-  FileName, FileConfigPath, AliasBaseDirectory: string;
+  FileName, FileConfigPath: string;
   FileConfig: TConfigEntryArray;
   Verdict: TGocciaConfigTrustVerdict;
   Capabilities: TGocciaCapabilities;
@@ -814,12 +795,7 @@ begin
     Resolver.ProviderGrant := Grant.GrantProvider;
     Resolver.ProviderAudit := Grant.AuditProvider;
     Resolver.ProviderCachedOnly := ResolveFlagOption(EngineOptions.CachedOnly, FileConfig);
-    if EngineOptions.Aliases.FromCommandLine or (RootConfigPath = '') then
-      AliasBaseDirectory := HostCurrentDirectory
-    else
-      AliasBaseDirectory := ExtractFilePath(RootConfigPath);
-    ConfigureModuleResolver(Resolver, FileName, EngineOptions.ImportMap.ValueOr(''),
-      EngineOptions.Aliases.Values, AliasBaseDirectory);
+    ConfigureResolver(Resolver, FileName);
     { --coverage: this thread's tracker, the file registered in the run's }
     if Assigned(FCoverageMain) then
     begin

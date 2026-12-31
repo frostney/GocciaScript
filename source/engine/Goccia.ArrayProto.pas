@@ -28,8 +28,9 @@ const
   MAX_SAFE = 9007199254740991.0;   { 2^53 - 1 }
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
   { a host whose call stack the program cannot see (HostPlatform.inc) has only the host's: with V8's default
-    984 KB for WebAssembly, flat(Infinity) of arrays nested 8,000 deep overflowed it, 5,000 did not }
-  FLATTEN_NESTING_MAX = 2500;
+    984 KB for WebAssembly, flat(Infinity) of arrays nested 8,000 deep overflowed it, 5,000 did not. What a level
+    counts in Goccia.Core's NativeDepth, which lets it nest 2,400 deep }
+  FLATTEN_LEVEL_DEPTH = 2;
   {$ENDIF}
 
 type
@@ -41,9 +42,7 @@ threadvar
   ObjProtoToStringFn: TValue;   { %Object.prototype.toString%, for Array.prototype.toString }
   ArrayCtorV, ArraySpeciesFn: TValue;   { %Array% and its @@species getter, for ArraySpeciesCreate's fast case }
   JoinStack: TValue;            { arrays being joined: a cycle joins as the empty string }
-  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
-  FlattenNesting: Integer;      { FlattenInto's recursion, bounded by FLATTEN_NESTING_MAX }
-  {$ENDIF}
+  JoinIndex: TValue;            { where they stand in it, once they are many (JoinIndexPush), or undefined }
 
 function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
 begin
@@ -1374,9 +1373,8 @@ type
   end;
 
 function FlattenInto(var F: TFlatten; SourceRoot: Integer; SourceLen: Int64): Boolean;
-var SI, ELen: Int64; Has, IsArr: Boolean; V: TValue;
+var SI, ELen: Int64; Has, IsArr, Ok: Boolean; V: TValue;
   LevelRoot: Integer;
-  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}SavedNesting: Integer; Ok: Boolean;{$ENDIF}
 begin
   SI := 0;
   while SI < SourceLen do
@@ -1399,27 +1397,13 @@ begin
           the noinline NativeStackLow call while catching deep or cyclic arrays well before the stack ends }
         if ((SourceRoot - F.FirstSource) and 15 = 15) and (NativeStackLow or (TempTop >= TEMP_ROOTS_MAX - 64)) then
           Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
-        {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
-        SavedNesting := FlattenNesting;
-        if SavedNesting >= FLATTEN_NESTING_MAX then
-          Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
         LevelRoot := TempTop;
         PushRoot(V);
-        FlattenNesting := SavedNesting + 1;
+        {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Inc(NativeDepth, FLATTEN_LEVEL_DEPTH);{$ENDIF}
         Ok := LengthOfArrayLike(V, ELen) and FlattenInto(F, LevelRoot, ELen);
-        FlattenNesting := SavedNesting;
+        {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, FLATTEN_LEVEL_DEPTH);{$ENDIF}
         PopRoots(1);
         if not Ok then Exit(False);
-        {$ELSE}
-        LevelRoot := TempTop;
-        PushRoot(V);
-        if not LengthOfArrayLike(V, ELen) or not FlattenInto(F, LevelRoot, ELen) then
-        begin
-          PopRoots(1);
-          Exit(False);
-        end;
-        PopRoots(1);
-        {$ENDIF}
       end
       else
       begin
@@ -1472,20 +1456,110 @@ end;
 
 { ---- join, toString, toLocaleString ---- }
 
+{ JoinStack's search. Up to JOIN_SCAN_DEPTH arrays are compared one by one; a deeper nest has JoinIndex, which stays
+  until the nest is back at JOIN_KEEP_DEPTH, so many arrays side by side at the limit do not build it each. It is an array
+  of ints: the minor collection count it was built at, its slot count - 1, then slots that hold a position in
+  JoinStack + 1, or 0, open addressing by the array's address. Only a minor collection moves an array: it leaves the
+  index stale, the search then compares again, and the next push builds the index anew. The arrays leave in the
+  opposite order they came in, so a slot is simply cleared: no later one was placed past it }
+const
+  JOIN_SCAN_DEPTH = 16;
+  JOIN_KEEP_DEPTH = 8;
+  JIX_EPOCH = 0; JIX_MASK = 1; JIX_SLOTS = 2;
+
+{ noinline: GCMinorCount is another unit's threadvar }
+function JoinIndexCurrent: Boolean; noinline;
+begin
+  Result := (JoinIndex <> VUndefined) and
+    (PValueArray(PtrOf(JoinIndex))^.Data[JIX_EPOCH] = MkInt(Int32(GCMinorCount)));
+end;
+
+{ the slot that holds O's position, or the free one where it goes }
+function JoinIndexSlot(Ix, E: PValueArray; O: TValue): Integer;
+var Mask: UInt32; S: Integer;
+begin
+  Mask := UInt32(IntOf(Ix^.Data[JIX_MASK]));
+  Result := Integer(UInt32((QWord(PtrUInt(PtrOf(O))) shr 3) * QWord($9E3779B97F4A7C15) shr 32) and Mask);
+  while True do
+  begin
+    S := IntOf(Ix^.Data[JIX_SLOTS + Result]);
+    if (S = 0) or (E^.Data[S - 1] = O) then Break;
+    Result := Integer(UInt32(Result + 1) and Mask);
+  end;
+  Inc(Result, JIX_SLOTS);
+end;
+
+function JoinIndexHolds(E: PValueArray; O: TValue): Boolean; noinline;
+var Ix: PValueArray;
+begin
+  Ix := PValueArray(PtrOf(JoinIndex));
+  Result := Ix^.Data[JoinIndexSlot(Ix, E, O)] <> MkInt(0);
+end;
+
 function OnJoinStack(O: TValue): Boolean;
 var I: Integer; E: PValueArray;
 begin
   E := ObjOf(JoinStack)^.Elements;
+  if (E^.Len > JOIN_SCAN_DEPTH) and JoinIndexCurrent then Exit(JoinIndexHolds(E, O));
   for I := 0 to E^.Len - 1 do
     if E^.Data[I] = O then Exit(True);
   Result := False;
+end;
+
+{ the array just pushed on a JoinStack deeper than JOIN_KEEP_DEPTH enters the index, which is built beyond
+  JOIN_SCAN_DEPTH when it is missing, stale or half full, and dropped before when it is stale. Collects }
+procedure JoinIndexPush; noinline;
+var E, Ix: PValueArray; I, First, Slots: Integer;
+begin
+  E := ObjOf(JoinStack)^.Elements;
+  First := E^.Len - 1;
+  if (First < JOIN_SCAN_DEPTH) and not JoinIndexCurrent then
+  begin
+    JoinIndex := VUndefined;
+    Exit;
+  end;
+  if not JoinIndexCurrent or (E^.Len * 2 > IntOf(PValueArray(PtrOf(JoinIndex))^.Data[JIX_MASK])) then
+  begin
+    First := 0;
+    Slots := JOIN_SCAN_DEPTH * 8;
+    if JoinIndex <> VUndefined then Slots := IntOf(PValueArray(PtrOf(JoinIndex))^.Data[JIX_MASK]) + 1;
+    if (JoinIndex = VUndefined) or (E^.Len * 2 >= Slots) then
+    begin
+      while Slots < E^.Len * 4 do Slots := Slots * 2;
+      Ix := NewValueArray(JIX_SLOTS + Slots);
+      Ix^.Len := JIX_SLOTS + Slots;
+      JoinIndex := MkPtr(Ix);
+      E := ObjOf(JoinStack)^.Elements;
+    end;
+    Ix := PValueArray(PtrOf(JoinIndex));
+    Ix^.Data[JIX_EPOCH] := MkInt(Int32(GCMinorCount));
+    Ix^.Data[JIX_MASK] := MkInt(Slots - 1);
+    for I := JIX_SLOTS to JIX_SLOTS + Slots - 1 do Ix^.Data[I] := MkInt(0);
+  end;
+  Ix := PValueArray(PtrOf(JoinIndex));
+  for I := First to E^.Len - 1 do Ix^.Data[JoinIndexSlot(Ix, E, E^.Data[I])] := MkInt(I + 1);
+end;
+
+{ the innermost array leaves the index before it leaves JoinStack; the index goes at JOIN_KEEP_DEPTH }
+procedure JoinIndexPop(E: PValueArray); noinline;
+var Ix: PValueArray;
+begin
+  if E^.Len = JOIN_KEEP_DEPTH + 1 then JoinIndex := VUndefined
+  else if JoinIndexCurrent then
+  begin
+    Ix := PValueArray(PtrOf(JoinIndex));
+    Ix^.Data[JoinIndexSlot(Ix, E, E^.Data[E^.Len - 1])] := MkInt(0);
+  end;
 end;
 
 procedure JoinStackPop;
 var E: PValueArray;
 begin
   E := ObjOf(JoinStack)^.Elements;
-  if E^.Len > 0 then ArraySetLength(ObjOf(JoinStack), E^.Len - 1);
+  if E^.Len = 0 then Exit;
+  if E^.Len > JOIN_KEEP_DEPTH then JoinIndexPop(E);
+  Dec(E^.Len);
+  E^.Data[E^.Len] := VUndefined;
 end;
 
 { 23.1.3.18 join and 23.1.3.32 toLocaleString (Locale: each element's toLocaleString(locales, options), ECMA-402
@@ -1535,6 +1609,7 @@ begin
   if OnJoinStack(Args[0]) then begin Res := StrFromUnicode(''); Exit(True); end;
   PushRoot(Sep);
   ArrayPush(ObjOf(JoinStack), Args[0]);
+  if ObjOf(JoinStack)^.Elements^.Len > JOIN_KEEP_DEPTH then JoinIndexPush;
   B := '';
   Used := 0;
   Charge := Default(THeapExternalCharge);
@@ -1650,7 +1725,7 @@ begin
     if Has then
     begin
       if not GetIdx(RootAt(TempTop - 1), K, V) then begin PopRoots(1); Exit(False); end;
-      ArrayPush(ObjOf(RootAt(Base)), V);
+      if not ArrayPushChecked(ObjOf(RootAt(Base)), V) then begin PopRoots(1); Exit(False); end;
     end;
     Inc(K);
   end;
@@ -2018,17 +2093,14 @@ var Ctor, U: TValue; Key: PStr; I: Integer;
     DefineOwn(RootAt(TempTop - 1), AtomOf(Name), VTrue, pfDefault);
   end;
 begin
-  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
-  { the engine's first realm only: a realm made later shares the engine's nesting }
-  if not RealmInit then FlattenNesting := 0;
-  {$ENDIF}
-  AddRoot(@ObjProtoToStringFn); AddRoot(@JoinStack); AddRoot(@SortFn);
-  RealmVals([@ObjProtoToStringFn, @JoinStack, @SortFn, @ArrayCtorV, @ArraySpeciesFn]);
+  AddRoot(@ObjProtoToStringFn); AddRoot(@JoinStack); AddRoot(@JoinIndex); AddRoot(@SortFn);
+  RealmVals([@ObjProtoToStringFn, @JoinStack, @JoinIndex, @SortFn, @ArrayCtorV, @ArraySpeciesFn]);
   RealmPtrs([@CleanShapeA, @CleanShapeO]);
   RealmInts([@CleanVerA, @CleanVerO]);
   CleanShapeA := nil; CleanShapeO := nil;
   SortFn := VUndefined;
   JoinStack := MkPtr(NewArray(0, 8));
+  JoinIndex := VUndefined;
   GetV(ObjectProto, AtomToString, ObjProtoToStringFn);
   GetV(ArrayProto, AtomConstructor, Ctor);
   PushRoot(Ctor);

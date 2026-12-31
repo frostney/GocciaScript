@@ -43,7 +43,7 @@ export function releaseHighlights(notes: string): string[] {
     .split(/^### Highlights[ \t]*$/m, 2);
   const [own] = highlights.split(/^#{1,3} /m, 1);
   return [...own.matchAll(/^#### (.+)$/gm)]
-    .map(([, heading]) => heading.replaceAll("`", "").trim())
+    .map(([, heading]) => heading.trim())
     .filter((heading) => !NOT_NEWS.test(heading));
 }
 
@@ -107,6 +107,13 @@ function parseSemverTag(t: string): Semver | null {
 
 function compareSemver(a: Semver, b: Semver): number {
   return a.major - b.major || a.minor - b.minor || a.patch - b.patch;
+}
+
+/** Whether a release is `first` or a later one; false for a tag that is no
+ *  release, such as `nightly`. */
+export function isAtLeast(tag: string, first: string): boolean {
+  const [one, other] = [parseSemverTag(tag), parseSemverTag(first)];
+  return one !== null && other !== null && compareSemver(one, other) >= 0;
 }
 
 /** Pick up to three release tags by precedence, newest-first.

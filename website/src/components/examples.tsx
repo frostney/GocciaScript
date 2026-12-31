@@ -1,0 +1,79 @@
+import { Grid } from "@astryxdesign/core/Grid";
+import { Heading } from "@astryxdesign/core/Heading";
+import { Section } from "@astryxdesign/core/Section";
+import { VStack } from "@astryxdesign/core/VStack";
+import {
+  ExampleWorkbench,
+  MachineCommands,
+} from "@/components/example-workbench";
+import {
+  PageSection,
+  Prose,
+  SectionHeading,
+  TextLink,
+} from "@/components/page-section";
+import type { ShownExample } from "@/lib/example-folders";
+import {
+  downloadOf,
+  EXAMPLE_PROGRAMS,
+  EXAMPLES_INTRO,
+  EXAMPLES_TITLE,
+  exampleText,
+  whyOnlyShown,
+} from "@/lib/examples-page";
+import type { SandboxEngine } from "@/lib/sandbox-engine";
+
+function ExampleProgram({
+  example,
+  engine,
+}: {
+  example: ShownExample;
+  engine: SandboxEngine | null;
+}) {
+  const { id, title } = example;
+  const why = whyOnlyShown(example, engine?.version);
+  return (
+    <Section variant="page-split">
+      <VStack gap={6}>
+        <SectionHeading id={id}>{title}</SectionHeading>
+        <Prose>{exampleText(example)}</Prose>
+        <MachineCommands example={example} />
+      </VStack>
+      <ExampleWorkbench
+        example={example}
+        engine={why ? null : engine}
+        bytes={engine ? downloadOf(example, engine) : undefined}
+        why={why}
+      />
+    </Section>
+  );
+}
+
+export function Examples({ engine }: { engine: SandboxEngine | null }) {
+  return (
+    <>
+      <PageSection isTop>
+        <VStack gap={8}>
+          <VStack gap={6}>
+            <Heading level={1} type="display-2" textWrap="balance">
+              {EXAMPLES_TITLE}
+            </Heading>
+            <VStack maxWidth="38rem">
+              <Prose>{EXAMPLES_INTRO}</Prose>
+            </VStack>
+          </VStack>
+          <Grid columns={{ minWidth: 220, max: 3 }} gap={3}>
+            {EXAMPLE_PROGRAMS.map(({ id, title }) => (
+              <TextLink key={id} href={`#${id}`}>
+                {title}
+              </TextLink>
+            ))}
+          </Grid>
+        </VStack>
+      </PageSection>
+      {EXAMPLE_PROGRAMS.map((example) => (
+        <ExampleProgram key={example.id} example={example} engine={engine} />
+      ))}
+    </>
+  );
+}

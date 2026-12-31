@@ -386,7 +386,7 @@ const
     '      }'#10 +
     '      if (work) {'#10 +
     '        const taken = work.take(mark);'#10 +
-    '        if (keep) for (let i = 0; i < taken.length; i++) append(describeRejections, taken[i]);'#10 +
+    '        if (keep) append(describeRejections, taken);'#10 +
     '      }'#10 +
     '    }'#10 +
     '    // promiseState''s answer for a promise still pending: [0, undefined]'#10 +
@@ -982,12 +982,13 @@ const
     '    put(test.only, ''for'', makeFor(''test.for'', (title, fn) => test.only(title, fn), ''test''));'#10 +
     '    put(test.todo, ''for'', makeFor(''test.for'', (title) => test.todo(title), ''todo''));'#10 +
     ''#10 +
-    '    // a hook is any callable, a callable Proxy included'#10 +
+    '    // a hook is any callable, a callable Proxy included; one registered once the tests run (in a test or another hook)'#10 +
+    '    // is never called, as in Vitest 4.1.10'#10 +
     '    function hook(kind) {'#10 +
     '      return (...args) => {'#10 +
     '        requireExactly(args, 1, kind);'#10 +
     '        if (typeof arg(args, 0) !== ''function'') throw new TypeError(`${kind} expects a function argument`);'#10 +
-    '        append(current[kind], arg(args, 0));'#10 +
+    '        if (registration === ''open'') append(current[kind], arg(args, 0));'#10 +
     '      };'#10 +
     '    }'#10 +
     '    const beforeAll = hook(''beforeAll''), afterAll = hook(''afterAll'');'#10 +
@@ -4618,14 +4619,22 @@ const
     '    }'#10 +
     '    function spyOn(...args) {'#10 +
     '      if (args.length < 2) requireExactly(args, 2, ''spyOn'');'#10 +
-    '      const obj = arg(args, 0), key = arg(args, 1), access = arg(args, 2);'#10 +
+    '      return spyUnless(undefined, arg(args, 0), arg(args, 1), arg(args, 2));'#10 +
+    '    }'#10 +
+    '    // spyOn, but the function it would wrap stays in place and is the answer when stays(function) says so'#10 +
+    '    function spyUnless(stays, obj, key, access) {'#10 +
     '      if (!isObject(obj)) throw new TypeError(''spyOn expects first argument to be an object'');'#10 +
     '      if (typeof key !== ''string'') throw new TypeError(''spyOn expects second argument to be a string (method name)'');'#10 +
     '      if (!(key in obj)) throw new TypeError(`spyOn: cannot spy on non-existent property "${key}"`);'#10 +
     '      const desc = getOwnPropertyDescriptor(obj, key);'#10 +
     '      if (access === ''get'' || access === ''set'') {'#10 +
-    '        const d = desc || getOwnPropertyDescriptor(ObjectGetPrototypeOf(obj), key);'#10 +
+    '        let d = desc;'#10 +
+    '        for (let o = ObjectGetPrototypeOf(obj); d === undefined && o !== null; o = ObjectGetPrototypeOf(o))'#10 +
+    '          d = getOwnPropertyDescriptor(o, key);'#10 +
+    '        // a data property: its value and writable cannot stand beside a getter or setter'#10 +
+    '        if (d !== undefined && ObjectPrototypeHasOwnProperty(d, ''value'')) d = { __proto__: null, enumerable: d.enumerable };'#10 +
     '        const orig = d !== undefined && ObjectPrototypeHasOwnProperty(d, access) ? d[access] : undefined;'#10 +
+    '        if (stays !== undefined && stays(orig)) return orig;'#10 +
     '        const m = orig === undefined ? mock() : spy(orig);'#10 +
     '        ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, d, { [access]: m, configurable: true }));'#10 +
     '        put(m, ''__restore'', () => { if (desc) ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, desc)); else delete obj[key]; });'#10 +
@@ -4633,6 +4642,7 @@ const
     '      }'#10 +
     '      const orig = obj[key];'#10 +
     '      if (typeof orig !== ''function'') throw new TypeError(`spyOn: property "${key}" is not a function`);'#10 +
+    '      if (stays !== undefined && stays(orig)) return orig;'#10 +
     '      const m = spy(orig);'#10 +
     '      obj[key] = m;'#10 +
     '      put(m, ''__restore'', () => { if (desc) ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, desc)); else delete obj[key]; });'#10 +
@@ -4693,9 +4703,10 @@ const
     '      }'#10 +
     '      if (suite.runMode === ''run'' && c.length > 0 && !running) suite.runMode = ''skip'';'#10 +
     '    }'#10 +
-    '    async function runHooks(list) {'#10 +
+    '    // a suite''s beforeAll hooks in the order they were registered, its afterAll hooks (lastFirst) in the reverse order'#10 +
+    '    async function runHooks(list, lastFirst) {'#10 +
     '      for (let i = 0; i < list.length; i++) {'#10 +
-    '        const fn = list[i];'#10 +
+    '        const fn = list[lastFirst ? list.length - 1 - i : i];'#10 +
     '        let r;'#10 +
     '        // a hook that throws: what it queued goes with it, before any of it runs'#10 +
     '        try { r = fn(); } catch (e) { discardPendingWork(); throw e; }'#10 +
@@ -4852,8 +4863,8 @@ const
     '      if (!work) return { error, rejection: NONE, jobError: NONE, timerError };'#10 +
     '      if (work.rejectionsPending()) await notifyRejections();'#10 +
     '      const left = work.unhandled(work.take(mark));'#10 +
-    '      const jobErrors = work.jobErrors();'#10 +
-    '      return { error, rejection: left[0] ? left[1] : NONE, jobError: jobErrors.length > 0 ? jobErrors[0] : NONE, timerError };'#10 +
+    '      const jobError = work.jobError(true);'#10 +
+    '      return { error, rejection: left[0] ? left[1] : NONE, jobError: jobError[0] ? jobError[1] : NONE, timerError };'#10 +
     '    }'#10 +
     '    function chainHooks(suite, kind) {'#10 +
     '      const out = [];'#10 +
@@ -4949,9 +4960,9 @@ const
     '      if (work) {'#10 +
     '        // what the describe bodies and the top level left rejected is notified about before any of it is decided'#10 +
     '        if (work.rejectionsPending()) await notifyRejections();'#10 +
-    '        const outside = work.jobErrors();'#10 +
-    '        for (let i = 0; i < outside.length; i++) outsideATest(outside[i]);'#10 +
-    '        const left = work.unhandled(describeRejections);'#10 +
+    '        for (let thrown = work.jobError(false); thrown[0]; thrown = work.jobError(false)) outsideATest(thrown[1]);'#10 +
+    '        let left = [false];'#10 +
+    '        for (let i = 0; i < describeRejections.length && !left[0]; i++) left = work.unhandled(describeRejections[i]);'#10 +
     '        if (left[0]) {'#10 +
     '          result.suiteErrors++;'#10 +
     '          append(result.failedTests, { name: ''Unhandled promise rejection outside a test: '' + describeThrown(left[1]),'#10 +
@@ -4965,7 +4976,7 @@ const
     '        const items = suite.children;'#10 +
     '        // a failed beforeAll skips the suite''s tests and its descendants'' tests'#10 +
     '        if (!skipAll) {'#10 +
-    '          const u = await runUnit(() => runHooks(suite.beforeAll), false);'#10 +
+    '          const u = await runUnit(() => runHooks(suite.beforeAll, false), false);'#10 +
     '          if (unitFailed(u)) { hookFailure(''beforeAll'', suite, u); skipAll = true; }'#10 +
     '        }'#10 +
     '        for (let ii = 0; ii < items.length; ii++) {'#10 +
@@ -5133,7 +5144,8 @@ const
     '          const afterHooks = chainHooks(suite, ''afterEach'');'#10 +
     '          const afterError = await runEachHooks(afterHooks);'#10 +
     '          if (afterError !== NONE) fail(''Callback threw an exception: '' + describeThrown(afterError));'#10 +
-    '          const fins = finishedHooks; finishedHooks = null;'#10 +
+    '          // the last registered first, as the afterEach hooks (chainHooks)'#10 +
+    '          const fins = ArrayPrototypeReverse(finishedHooks); finishedHooks = null;'#10 +
     '          for (let fi = 0; fi < fins.length; fi++) {'#10 +
     '            const fn = fins[fi];'#10 +
     '            try { await fn(); } catch (e) {'#10 +
@@ -5147,15 +5159,15 @@ const
     '          if (work) {'#10 +
     '            if (work.rejectionsPending()) await notifyRejections();'#10 +
     '            const left = work.unhandled(work.take(testMark));'#10 +
-    '            const jobErrors = work.jobErrors();'#10 +
+    '            const jobError = work.jobError(true);'#10 +
     '            const hadFailure = details.length > 0;'#10 +
     '            // a test that timed out already failed: its body''s promise, rejected by the expired deadline, is not'#10 +
     '            // a second failure'#10 +
     '            if (left[0] && !timedOut) {'#10 +
     '              const reason = describeRejection(left[1]);'#10 +
     '              fail(''Unhandled promise rejection: '' + reason, ''unhandled promise rejection: '' + reason);'#10 +
-    '            } else if (jobErrors.length > 0)'#10 +
-    '              fail(''Uncaught exception in a queued job: '' + describeThrown(jobErrors[0]));'#10 +
+    '            } else if (jobError[0])'#10 +
+    '              fail(''Uncaught exception in a queued job: '' + describeThrown(jobError[1]));'#10 +
     '            if (details.length > 0 && !hadFailure && !timedOut) discardPendingWork();'#10 +
     '          }'#10 +
     '          softFailure = null;'#10 +
@@ -5172,7 +5184,7 @@ const
     '        }'#10 +
     '        if (!skipAll) {'#10 +
     '          // what the file''s own afterAll leaves runs once the report is done'#10 +
-    '          const u = await runUnit(() => runHooks(suite.afterAll), suite !== root && suite.afterAll.length > 0);'#10 +
+    '          const u = await runUnit(() => runHooks(suite.afterAll, true), suite !== root && suite.afterAll.length > 0);'#10 +
     '          if (unitFailed(u)) hookFailure(''afterAll'', suite, u);'#10 +
     '        }'#10 +
     '        return runnable;'#10 +
@@ -5246,8 +5258,8 @@ const
     '    }'#10 +
     '    const exported = moduleOnly ? { ...api, runTests: runTestsNow } : api;'#10 +
     '    if (shared && shared.hostModules) shared.hostModules[''goccia:test''] = () => exported;'#10 +
-    '    // the vitest shim''s vi.isMockFunction: a mock or spy this library made'#10 +
-    '    if (shared) shared.isMockFunction = isMock;'#10 +
+    '    // the vitest shim''s: vi.isMockFunction, a mock or spy this library made, and what its vi.spyOn is made of'#10 +
+    '    if (shared) { put(shared, ''isMockFunction'', isMock); put(shared, ''spyUnless'', spyUnless); }'#10 +
     '    return {'#10 +
     '      api: exported,'#10 +
     '      report(done) {'#10 +

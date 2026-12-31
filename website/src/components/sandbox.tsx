@@ -5,8 +5,8 @@ import { HStack } from "@astryxdesign/core/HStack";
 import { Section } from "@astryxdesign/core/Section";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
+import { InlineText } from "@/components/inline-text";
 import {
-  OptionText,
   PageSection,
   Prose,
   SectionHeading,
@@ -16,7 +16,6 @@ import { LimitControls, ProgramTabs, RunPanel } from "@/components/sandbox-run";
 import {
   ADD,
   ADD_TITLE,
-  HOSTS_LINK,
   HOSTS_TEXT,
   HOSTS_TITLE,
   LIMITS_ALWAYS,
@@ -58,9 +57,7 @@ export function Sandbox({ engine }: { engine: SandboxEngine | null }) {
           <SectionHeading id="virtual-filesystem">
             {LIMITS_TITLE}
           </SectionHeading>
-          <Prose>
-            {LIMITS_TEXT} {LIMITS_ALWAYS}
-          </Prose>
+          <Prose>{`${LIMITS_TEXT} ${LIMITS_ALWAYS}`}</Prose>
         </LimitControls>
       </Section>
 
@@ -68,7 +65,6 @@ export function Sandbox({ engine }: { engine: SandboxEngine | null }) {
         <VStack gap={6}>
           <SectionHeading id="integration">{HOSTS_TITLE}</SectionHeading>
           <Prose>{HOSTS_TEXT}</Prose>
-          <TextLink href={HOSTS_LINK.href}>{HOSTS_LINK.label}</TextLink>
         </VStack>
         <ProgramTabs />
       </Section>
@@ -79,7 +75,6 @@ export function Sandbox({ engine }: { engine: SandboxEngine | null }) {
             {ONE_CALL.title}
           </SectionHeading>
           <Prose>{ONE_CALL.text}</Prose>
-          <TextLink href={ONE_CALL.link.href}>{ONE_CALL.link.label}</TextLink>
         </VStack>
         <Grid columns={{ minWidth: 150, max: 3 }} gap={8}>
           {ONE_CALL.figures.map(({ value, text }) => (
@@ -88,7 +83,7 @@ export function Sandbox({ engine }: { engine: SandboxEngine | null }) {
                 {value}
               </Text>
               <Text color="secondary" display="block">
-                {text}
+                <InlineText>{text}</InlineText>
               </Text>
             </VStack>
           ))}
@@ -99,13 +94,10 @@ export function Sandbox({ engine }: { engine: SandboxEngine | null }) {
         <VStack gap={8}>
           <SectionHeading id="what-to-add-yourself">{ADD_TITLE}</SectionHeading>
           <Grid columns={{ minWidth: 300, max: 3 }} columnGap={10} rowGap={8}>
-            {ADD.map(({ title, text, link }) => (
+            {ADD.map(({ title, text }) => (
               <VStack key={title} gap={2} hAlign="start">
                 <Heading level={3}>{title}</Heading>
-                <Prose>
-                  <OptionText>{text}</OptionText>
-                </Prose>
-                <TextLink href={link.href}>{link.label}</TextLink>
+                <Prose>{text}</Prose>
               </VStack>
             ))}
           </Grid>

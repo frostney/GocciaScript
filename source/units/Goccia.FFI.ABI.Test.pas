@@ -17,6 +17,7 @@ type
       const ARegisterIndex, AStackOffset: Integer);
     procedure TestMixedScalarClassification;
     procedure TestHighArityPlacement;
+    procedure TestI386StackSize;
     procedure TestWin64VariadicFloatMirroring;
     procedure ExpectSpilledSmallAggregates(const AABI: TGocciaFFIABI;
       const AHFAOffset, ALastOffset, AStackSize: Integer);
@@ -38,6 +39,8 @@ begin
     TestMixedScalarClassification);
   Test('high arity arguments spill through the ABI planner',
     TestHighArityPlacement);
+  Test('i386 stack arguments take up what a stdcall function removes',
+    TestI386StackSize);
   Test('Win64 variadic floats are mirrored into integer registers',
     TestWin64VariadicFloatMirroring);
   Test('Darwin ARM64 small aggregates start at eight-byte stack slots',
@@ -166,6 +169,58 @@ begin
     for I := 0 to High(Arguments) do
       Arguments[I].ReleaseReference;
   end;
+end;
+
+procedure TFFIABITests.TestI386StackSize;
+
+  // Takes over the references to the descriptors.
+  function StackSizeOf(const AArguments: array of TGocciaFFITypeDescriptor;
+    const AReturnType: TGocciaFFITypeDescriptor): Integer;
+  var
+    Plan: TGocciaFFICompiledSignature;
+    I: Integer;
+  begin
+    Plan := TGocciaFFICompiledSignature.Create(fabiI386Win, AArguments,
+      AReturnType);
+    try
+      Result := Plan.StackSize;
+    finally
+      Plan.Free;
+    end;
+    AReturnType.ReleaseReference;
+    for I := 0 to High(AArguments) do
+      AArguments[I].ReleaseReference;
+  end;
+
+  function Scalar(const AType: TGocciaFFIType): TGocciaFFITypeDescriptor;
+  begin
+    Result := TGocciaFFITypeDescriptor.CreateScalar(AType);
+  end;
+
+  function ArrayOf(const AType: TGocciaFFIType;
+    const ACount: Integer): TGocciaFFITypeDescriptor;
+  var
+    Element: TGocciaFFITypeDescriptor;
+  begin
+    Element := Scalar(AType);
+    Result := TGocciaFFITypeDescriptor.CreateArray(Element, ACount);
+    Element.ReleaseReference;
+  end;
+
+begin
+  Expect<Integer>(StackSizeOf([], Scalar(fftVoid))).ToBe(0);
+  Expect<Integer>(StackSizeOf([Scalar(fftI8), Scalar(fftU16)],
+    Scalar(fftI32))).ToBe(8);
+  Expect<Integer>(StackSizeOf([Scalar(fftF64), Scalar(fftF32)],
+    Scalar(fftF64))).ToBe(12);
+  Expect<Integer>(StackSizeOf([Scalar(fftI32), Scalar(fftI64)],
+    Scalar(fftVoid))).ToBe(12);
+  Expect<Integer>(StackSizeOf([ArrayOf(fftU8, 5), Scalar(fftI32)],
+    Scalar(fftVoid))).ToBe(12);
+  // An aggregate of 8 bytes comes back in registers, a larger one through a
+  // pointer that is an argument of its own.
+  Expect<Integer>(StackSizeOf([Scalar(fftI32)], ArrayOf(fftI32, 2))).ToBe(4);
+  Expect<Integer>(StackSizeOf([Scalar(fftI32)], ArrayOf(fftF64, 3))).ToBe(8);
 end;
 
 procedure TFFIABITests.TestWin64VariadicFloatMirroring;

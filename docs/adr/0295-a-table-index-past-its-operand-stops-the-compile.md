@@ -4,6 +4,9 @@
 **Area:** `engine`, `compiler`, `bytecode`
 **Related:** [#3000](https://github.com/frostney/GocciaScript/issues/3000), [#3120](https://github.com/frostney/GocciaScript/issues/3120), [ADR 0278](0278-a-jump-too-long-for-its-offset-goes-through-islands-of-jumps.md), [Bytecode VM: Instruction Format](../bytecode-vm.md#instruction-format), [Language: Function Size](../language.md#function-size)
 
+**Refined by [ADR 0436](0436-a-captured-binding-s-index-takes-the-instruction-s-upper-40-bits.md):** upvalues are
+widened: a function may capture 8,388,608 bindings.
+
 ## Context
 
 An instruction is 64 bits: an 8-bit opcode, two 16-bit operands (A and B) and a 24-bit one (C). `Ins` writes each

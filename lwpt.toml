@@ -2,7 +2,7 @@
 
 [package]
 name = "gocciascript"
-version = "0.23.0"
+version = "0.24.1"
 units = ["source/engine", "source/units", "source/shared", "source/generated", "source/app"]
 
 # lwpt's packages, committed in .lwpt/ (docs/build-system.md).
@@ -88,7 +88,7 @@ output = "build/GocciaRunner"
 depends = ["runner-recorder"]
 flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/runner"]
 prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/runner", "build/snapshots/runner", "--sandbox", "--require=<goccia:sandbox>", "--require=<goccia:vitest>"] } }
-postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine", "--main-stack"], link-files = true } }
 
 [build.testrunner-recorder]
 source = "source/app/GocciaTestRunner.dpr"
@@ -178,7 +178,7 @@ output = "build/GocciaREPL"
 depends = ["repl-recorder"]
 flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/repl"]
 prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/repl", "build/snapshots/repl"] } }
-postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine", "--main-stack"], link-files = true } }
 
 [build.fuzzharness-recorder]
 source = "source/app/GocciaFuzzHarness.dpr"
@@ -210,15 +210,23 @@ flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibui
 prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/engine", "build/snapshots/engine"] } }
 postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
 
-# The engine as a shared library, a test bed that no release contains (docs/build-system.md, Shared Library). The name in
-# the source's first line has to be the output's.
+# The engine as a shared library (docs/build-system.md, Shared Library). interface-version is the interface's own number,
+# which finish-library.pas compares with goccia.h. A library cannot run itself, so GocciaRunner's recorder writes its
+# prelude snapshot, the sandbox's prelude included. In the source's first line the name is the Windows file's, with an
+# underscore for the hyphen.
+# -Cg (position-independent code) makes a difference only on ARM64 Linux, where the library works without it too: the code
+# is then smaller, because it loads the address of a thread variable once per access, not twice. The other systems compile
+# a library this way anyway, or ignore the flag with a warning (Windows).
 [build.goccia]
 source = "source/library/GocciaLibrary.dpr"
 output = "build/library/goccia"
 kind = "library"
+interface-version = "1"
 default = false
-flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated"]
-postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--library"], link-files = true } }
+depends = ["runner-recorder"]
+flags = ["-Cg", "-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/library"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/runner", "build/snapshots/library", "--sandbox", "--require=<goccia:sandbox>"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--library"], link-files = true }, library = { command = "instantfpc", args = ["scripts/hooks/finish-library.pas"] } }
 
 [build.tomlcompliancerunner]
 source = "source/app/compliance/GocciaTOMLComplianceRunner.dpr"
@@ -241,7 +249,21 @@ default = false
 depends = ["runner-recorder"]
 flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/runner", "-dGOCCIA_FAULT_INJECTION"]
 prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/runner", "build/snapshots/runner", "--sandbox", "--require=<goccia:sandbox>", "--require=<goccia:vitest>"] } }
-postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine", "--main-stack"], link-files = true } }
+
+# The shared library with Goccia.FaultInjection's hook, for library-test.sh --faults. Its name does not end in -faults, so
+# the jobs that build the programs of that name leave it out. The file is called as the shipped library is, because that
+# name is in the source too.
+[build.goccia-fault-injection]
+source = "source/library/GocciaLibrary.dpr"
+output = "build/library/faults/goccia"
+kind = "library"
+interface-version = "1"
+default = false
+depends = ["runner-recorder"]
+flags = ["-Cg", "-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/library", "-dGOCCIA_FAULT_INJECTION"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/runner", "build/snapshots/library", "--sandbox", "--require=<goccia:sandbox>"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--library"], link-files = true }, library = { command = "instantfpc", args = ["scripts/hooks/finish-library.pas"] } }
 
 [build.testrunner-faults]
 source = "source/app/GocciaTestRunner.dpr"
@@ -295,7 +317,7 @@ default = false
 depends = ["repl-recorder"]
 flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/repl", "-dGOCCIA_FAULT_INJECTION"]
 prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/repl", "build/snapshots/repl"] } }
-postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine", "--main-stack"], link-files = true } }
 
 [build.fuzzharness-faults]
 source = "source/app/GocciaFuzzHarness.dpr"
@@ -359,6 +381,17 @@ compiler = "layout"
 depends = ["benchmarkrunner-recorder"]
 flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/benchmarkrunner"]
 prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/benchmarkrunner", "build/snapshots/benchmarkrunner", "--benchmark"] } }
+postbuild = { layouts = { command = "sh", args = ["-c", "mkdir -p build/layouts && cp \"$LWPT_BUILD_OUTPUT\"-layout* build/layouts/"] } }
+
+# GocciaRunner the same way: a placement control for the AWFY driver.
+[build.runner-layouts]
+source = "source/app/GocciaRunner.dpr"
+output = "build/layouts/GocciaRunner"
+default = false
+compiler = "layout"
+depends = ["runner-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/runner"]
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/runner", "build/snapshots/runner", "--sandbox", "--require=<goccia:sandbox>", "--require=<goccia:vitest>"] } }
 postbuild = { layouts = { command = "sh", args = ["-c", "mkdir -p build/layouts && cp \"$LWPT_BUILD_OUTPUT\"-layout* build/layouts/"] } }
 
 # The exception probes CI runs on 32-bit Windows beside a copy without its SafeSEH table (docs/contributing/win32-safeseh.md).

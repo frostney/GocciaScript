@@ -21,6 +21,8 @@ The collection's directory is `../docs`, and the repository's `README.md`, the p
 
 Fonts (Instrument Serif, IBM Plex Sans, and JetBrains Mono) are self-hosted: the font files live in `src/fonts` and are loaded through `next/font/local` in `src/lib/fonts.ts`, so builds make no requests to Google Fonts. The OG image generator (`src/app/opengraph-image.tsx`) reads the matching display and body fonts from `src/fonts/og`. See `src/fonts/README.md`.
 
+Each card of the home page's "What you can build with it" (`USE_GROUPS` in `src/lib/home.ts`) has a clip and its picture, `public/home/<id>.mp4` and `.webp`, 16:10, silent and made to loop. `src/components/use-card.tsx` plays it. The drawn clips come from `clips/clips.html`: after a change there, run `bun scripts/build-home-clips.ts`, with the names of the changed clips or for all of them, which needs Chrome and ffmpeg. The clip `doom` is drawn over pictures of the running game, which are not in the repository: without the folder that `DOOM_FRAMES` names, it is left as it is. `scripts/record-battle.ts` records the battle of the clip `lockstep` anew from `examples/uses/lockstep`.
+
 The logo's sources are SVG: `logo.svg` and `logo-dark.svg` in the repository root, which the README shows, and `src/app/icon.svg`, the tab icon drawn for small sizes. The header, `/docs/overview`, share image and `src/app/apple-icon.tsx` draw it with `src/components/logo-mark.tsx`. After changing a source, run `bun scripts/build-logo.ts` from the repository root to redraw `public/logo.png` and `src/app/favicon.ico`.
 
 The colours, fonts and radii are an Astryx theme, `src/themes/goccia/gocciaTheme.ts`: each colour is a light and a dark value, amber marks the main action, links in text and the focus ring, green is what passed, and navigation and choices are in the text colour. Text needs 4.5:1 against its ground: amber has it on `paper`, `amber-2` on the darker grounds, and `theme.test.ts` checks both. Grey text on a code panel is `code-dim`. The logo's drop has a colour of its own. After a change, run `bunx astryx theme build src/themes/goccia/gocciaTheme.ts`, which writes the `goccia.*` files beside it (`src/__tests__/theme.test.ts` fails when they are stale). `globals.css` uses the same colours by name. Code is on a dark panel in both themes: a panel sets `color-scheme: dark`, which picks the dark value of every colour inside it.
@@ -31,12 +33,18 @@ The colours, fonts and radii are an Astryx theme, `src/themes/goccia/gocciaTheme
 
 A build **fails** when a page loads over 5% more JavaScript or CSS at first than `page-weight.json` records for it, in KB as Brotli sends it (`scripts/check-page-weight.ts`, part of `build`). Vercel builds every pull request that changes the site, and `main`, so the deployment fails with it. `bunx next experimental-analyze` shows what a page is made of. Four things keep the pages light, and each is easy to undo by accident:
 
-- Astryx's `AppShell`, `SideNav` and `SegmentedControl` bring code for gestures and animated panels, 15 to 46 KB each. Use a `TopNav` for the header, a `TabList` for tabs and a `RadioList` for a choice between settings. Home's limits are a `SelectableCardGroup`, because each choice is a row with its flag and a sentence. `Selector`, for a choice with more options than fit side by side, is 40 KB: Performance chooses its CPU with one, and Compatibility its area.
+- Astryx's `AppShell`, `SideNav` and `SegmentedControl` bring code for gestures and animated panels, 15 to 46 KB each. Use a `TopNav` for the header, a `TabList` for tabs and a `RadioList` for a choice between settings. The rows of Home's "Make it yours" are a `SelectableCardGroup`, because each choice is a row with its flag and a sentence. `Selector`, for a choice with more options than fit side by side, is 40 KB: Performance chooses its CPU with one, and Compatibility its area.
 - What only some visitors need is loaded with `import()`: the phone menu, the docs search, PostHog, and the tools for an agent in the browser. So is Zod, which only those tools need in the browser.
 - `Section`, `VStack`, `Grid`, `Card` and `Badge` cost no JavaScript when a server component renders them.
 - Astryx has one stylesheet for all of its components. `scripts/lib/used-astryx-styles.mjs`, a PostCSS step of production builds, leaves out the rules for classes that no Astryx module the site can load names. It needs each component imported from its own path (`@astryxdesign/core/Card`), and stops the build otherwise. `scripts/check-component-styles.ts`, part of `build` too, fails when a class in the built code has lost its rule.
 
 An external image in the Markdown, such as the README's badges, is sized at build time so that the page can give its `<img>` a `width` and `height`: the build requests it from its host. An image in the repository is bundled by the build and needs no request. External images are sized by `remarkExternalImages` in `src/lib/docs-image-options.ts`, not by Fumadocs' image plugin (`external: false`), whose bundled reader never returns on some crafted answers (#2905). Unlike the requests of `scripts/fetch-binaries.ts` below, an image is requested once and not asked again. The step gives each such request 10 seconds, its body included, reads at most 512 KiB of the answer (4 KiB of an error page), and reads the size of an SVG, PNG, JPEG, GIF or WebP image with `src/lib/image-size.ts`, in time that grows in step with the bytes read. An image of another type (such as AVIF, BMP, ICO or TIFF), one whose size is not in its first 512 KiB (such as a JPEG with large metadata before its frame header), or one whose host refuses, fails, answers with an error, does not answer in time or sends bytes whose size cannot be read, is rendered without a size, and the build log names it in a one-line warning (`[Remark Image] Failed obtain image size for <url>`), so an image host cannot fail or stall the build (#2807). `src/__tests__/docs-images.test.ts` runs the build's image plugins against such answers and against crafted answers that held the build before.
+
+## The examples
+
+`/examples` shows the folders directly in [`examples/`](../examples/README.md) that have an `example.json`. `scripts/test-examples.ts` at the root runs each one and compares what it prints with that file. `scripts/build-examples.ts` here, part of `postinstall`, `dev`, `build`, `test` and `typecheck`, writes three things that are never committed: `src/generated/example-folders.json`, every example with the text of its files; `public/examples/<folder>.tgz`, such as `public/examples/web-server.tgz`, the folder to download; and `public/examples/<folder>.page.json`, the files an example needs in the browser and the page does not show. A page and its Markdown both read them through `examplesOf()` in `src/lib/example-folders.ts`; given the name of a folder of `examples/`, it returns the examples in that one instead. A new example needs a place in the order of `src/lib/examples-page.ts`; the build fails until it has one. While the dev server runs, run `bun scripts/build-examples.ts` after a change to an example.
+
+A visitor can change an example's files and run its commands in the page. `src/lib/example-run.ts` runs them one after another, on the engine the Sandbox page uses, and runs a server again on every event so far; `src/lib/example-connections.ts` makes those events of requests and WebSockets. What a program shows is in a frame with `sandbox` and without `allow-same-origin` (`src/lib/example-documents.ts`), so a visitor's own code reaches nothing of this site. A run is stopped after 30 seconds, and what it downloads does not count. The `page` key of an `example.json` says what differs in the browser; [`examples/README.md`](../examples/README.md#in-the-page) describes it, and the version from which an example runs there. The npm packages of an example are dependencies here, `@examples/<package>`, in the version its `package.json` has: the build fails when they differ.
 
 ## The docs menu
 
@@ -144,11 +152,12 @@ whose `linux-x64` binaries need more than the build image's glibc
 
 ### Running in the browser
 
-The [Sandbox page](https://www.gocciascript.dev/sandbox) runs its scripts in the
+The [Sandbox page](https://www.gocciascript.dev/sandbox) and the
+[Examples page](https://www.gocciascript.dev/examples) run their scripts in the
 browser only, with the module of the release the playground starts with
-(`src/lib/sandbox-engine.ts`). Without a module, it shows the recorded output
-and no **Run** button. Its runs use the same worker, WASI host, limits, ICU data and
-fetch device as the playground's, which the rest of this section describes. It has
+(`src/lib/sandbox-engine.ts`). Without a module, they show the recorded output
+and no **Run** button. Their runs use the same worker, WASI host, ICU data and
+fetch device as the playground's, which the rest of this section describes. They have
 no server to fall back to.
 
 For a version with `wasm`, the playground runs scripts in the browser by
@@ -242,7 +251,7 @@ the limits
 `src/__tests__/wasi-shim.test.ts` calls the host's imports directly against a
 `WebAssembly.Memory`, the fetch device included, `src/__tests__/fetch-device.test.ts`
 runs the device against a stand-in `XMLHttpRequest`, and
-`src/__tests__/guest-run.test.ts` runs hand-built modules, in every `bun test`. `src/__tests__/wasm-runner.test.ts`, `src/__tests__/examples.test.ts` and `src/__tests__/sandbox-samples.test.ts` run the
+`src/__tests__/guest-run.test.ts` runs hand-built modules, in every `bun test`. `src/__tests__/wasm-runner.test.ts`, `src/__tests__/examples.test.ts`, `src/__tests__/sandbox-samples.test.ts` and `src/__tests__/example-run.test.ts` run the
 real modules end to end when `GOCCIA_WASM_MODULES` names a directory holding
 `GocciaRunner.wasm` and `GocciaTestRunner.wasm`, which the `wasm` job of
 `pr.yml` does with the modules it builds; elsewhere those real-module tests are

@@ -22,17 +22,14 @@ import type { System } from "@/lib/os";
 
 export const INSTALLATION_TITLE = "Install GocciaScript";
 export const INSTALLATION_INTRO =
-  "One command installs the runner, the test runner and the interactive prompt. You do not need Node.js.";
+  "One command installs the runner, the test runner and the interactive prompt. You don't need Node.js.";
 export const INSTALLATION_DESCRIPTION =
   "Install GocciaScript with one command on macOS, Linux or Windows, download a release, or build it from source.";
-
-type Link = { href: string; label: string };
 
 /** A way to install, for one system. */
 export type InstallWay = CodeSample & {
   system: System;
   text: string;
-  link: Link;
 };
 
 /** Where a version goes, in a site that was built with no release's engine, such
@@ -47,8 +44,7 @@ export function installWays(release: ReleaseInfo | null): InstallWay[] {
     {
       ...INSTALL_WAYS.unix,
       system: "unix",
-      text: "The script gets the build for your computer and puts the programs in /usr/local/bin. It uses sudo only when it cannot write there. Run it again to upgrade.",
-      link: { href: "/install", label: "Read the script" },
+      text: "[The script](/install) picks the build for your computer and puts the programs in `/usr/local/bin`. It only uses `sudo` when it can't write there. Run it again to upgrade.",
       output: [
         { text: `Downloading gocciascript-${version}-macos-arm64.zip` },
         { text: `GocciaScript ${version} installed to /usr/local/bin` },
@@ -57,17 +53,12 @@ export function installWays(release: ReleaseInfo | null): InstallWay[] {
     {
       ...INSTALL_WAYS.homebrew,
       system: "unix",
-      text: "For macOS and Linux. It also installs the bundler and the benchmark runner, and brew upgrade gets the next release.",
-      link: {
-        href: "https://github.com/frostney/homebrew-tap",
-        label: "Read the formula",
-      },
+      text: "This works on macOS and Linux. [The formula](https://github.com/frostney/homebrew-tap) also installs the bundler and the benchmark runner, and `brew upgrade` gets you the next release.",
     },
     {
       ...INSTALL_WAYS.windows,
       system: "windows",
-      text: "Run it in PowerShell. The script puts the programs in the bin directory of your user and adds it to your PATH. Run it again to upgrade.",
-      link: { href: "/install.ps1", label: "Read the script" },
+      text: "Run this in PowerShell. [The script](/install.ps1) puts the programs in your user's `bin` directory and adds it to your `PATH`. Run it again to upgrade.",
       output: [
         { text: `Downloading gocciascript-${version}-windows-x64.zip` },
         {
@@ -105,11 +96,14 @@ const helloOutput = (times: string): OutputLine[] => [
 export const FIRST_RUN = {
   title: "Run your first file",
   programs: [
-    { name: "GocciaRunner", text: "runs a .js, .ts, .jsx or .tsx file." },
+    {
+      name: "GocciaRunner",
+      text: "runs a `.js`, `.ts`, `.jsx` or `.tsx` file.",
+    },
     { name: "GocciaTestRunner", text: "runs your tests." },
     { name: "GocciaREPL", text: "runs each line as you type it." },
   ],
-  link: { href: "/docs/tutorial", label: "Write your first program" },
+  more: "If you're new to it, the tutorial starts with [your first program](/docs/tutorial).",
   sample: {
     id: "hello",
     label: "hello.ts",
@@ -148,35 +142,22 @@ const perSystem = (
 
 export const PIN = {
   title: "Stay on one version",
-  text: "Options can change between releases. Name the version you tested, in CI above all. You can also choose the directory.",
-  link: {
-    href: `${GITHUB_REPO_URL}/blob/main/CHANGELOG.md`,
-    label: "What changed in each release",
-  },
+  text: `Options can change between releases, so name the version you tested, especially in CI. You can also choose the directory. The changelog says [what changed in each release](${GITHUB_REPO_URL}/blob/main/CHANGELOG.md).`,
   samples: (release: ReleaseInfo | null) =>
     perSystem(pinnedInstallCommands(tagOf(release))),
 } as const;
 
+const ARCHIVE_GUIDE = "/docs/installation#install-from-an-archive";
 export const DOWNLOADS = {
   title: "Download it yourself",
-  text: "The archive for your system has all of GocciaScript's command-line tools, its tests and its examples.",
-  links: [
-    {
-      href: "/docs/installation#install-from-an-archive",
-      label: "How to install from an archive",
-    },
-    {
-      href: GITHUB_RELEASES_URL,
-      label: "All releases and the nightly build",
-    },
-  ],
+  text: `The archive for your system has all of GocciaScript's command-line tools, its tests and its examples. The docs explain [how to install from an archive](${ARCHIVE_GUIDE}), and GitHub has [all releases and the nightly build](${GITHUB_RELEASES_URL}).`,
 } as const;
 
 /** The archives of a release, by the end of their names. */
 const ARCHIVES = [
   {
     system: "macOS",
-    text: "macOS refuses to start a program that a browser downloaded, until you allow it. The guide says how.",
+    text: `macOS won't start a program that a browser downloaded until you allow it. The docs explain [how to allow it](/docs/installation#when-a-browser-downloaded-it-on-macos).`,
     builds: [
       ["macos-arm64", "Apple silicon"],
       ["macos-x64", "Intel"],
@@ -184,7 +165,7 @@ const ARCHIVES = [
   },
   {
     system: "Linux",
-    text: "Needs glibc: 2.29 or later on x64, 2.17 on ARM64. It does not run on Alpine.",
+    text: "It needs glibc 2.29 or later on x64, and 2.17 or later on ARM64. It doesn't run on Alpine.",
     builds: [
       ["linux-x64", "x64"],
       ["linux-arm64", "ARM64"],
@@ -200,7 +181,7 @@ const ARCHIVES = [
   },
   {
     system: "WebAssembly",
-    text: "Only the runner and the test runner, for a WASI runtime.",
+    text: "The archive has the runner and the test runner as modules for a WASI runtime.",
     builds: [["wasm32-wasip1", "WASI module"]],
   },
 ] as const;
@@ -213,8 +194,9 @@ export function downloads(release: ReleaseInfo | null) {
     system,
     text,
     builds: builds.flatMap(([build, label]): Download[] => {
-      const asset = release?.assets.find(({ name }) =>
-        name.includes(`-${build}.`),
+      const asset = release?.assets.find(
+        ({ name }) =>
+          name.startsWith("gocciascript-") && name.includes(`-${build}.`),
       );
       return asset
         ? [{ label, url: asset.url, size: megabytes(asset.bytes) }]
@@ -226,8 +208,7 @@ const megabytes = (bytes: number) => `${Math.round(bytes / 1_000_000)} MB`;
 
 export const WASM = {
   title: "Run it as WebAssembly",
-  text: "The runner is also a WebAssembly module. It reaches only the directories you give it. This is with Wasmtime, 47 or later.",
-  link: { href: "/docs/webassembly", label: "Browsers and other runtimes" },
+  text: "The runner is also a WebAssembly module, and it can only reach the directories you give it. This is how you run it with Wasmtime 47 or later. It also works in [browsers and other runtimes](/docs/webassembly).",
   samples: (release: ReleaseInfo | null) => {
     const { commands, directory } = wasmDownload(tagOf(release));
     const run = `wasmtime run --dir . ${directory}/GocciaRunner.wasm hello.ts`;
@@ -243,8 +224,7 @@ export const WASM = {
 
 export const SOURCE = {
   title: "Build it from source",
-  text: "You need Git, and on Linux also GCC and xz. The commands install the FreePascal compiler that GocciaScript is built with, beside any other. The one from a package manager is too old. The programs are in the build directory.",
-  link: { href: "/docs/build-system", label: "All targets and build modes" },
+  text: "You need Git, and on Linux also GCC and `xz`. The commands install the Free Pascal compiler that GocciaScript is built with, next to any other version you have. The one from a package manager is too old. You'll find the programs in the `build` directory. The docs list [all targets and build modes](/docs/build-system).",
   samples: perSystem({
     unix: SOURCE_BUILD_COMMANDS,
     windows: SOURCE_BUILD_COMMANDS_WINDOWS,

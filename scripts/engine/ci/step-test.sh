@@ -6,12 +6,15 @@ set -euo pipefail
 cd "$(dirname "$0")"
 directory=$(mktemp -d)
 trap 'rm -rf "$directory"' EXIT
+mkdir "$directory/temp"
 
 # check <exit status> <the lines of the output that are no command echo or group mark> < <script after step.sh>
+# The script runs as it would by hand, without what GitHub's runner sets.
 check() {
   local want="$1:$2" output status=0 got
   { echo 'set -euo pipefail'; echo 'source ./step.sh'; cat; echo 'finished=1'; } > "$directory/script.sh"
-  output=$(bash "$directory/script.sh" 2>&1) || status=$?
+  output=$(env -u RUNNER_OS -u RUNNER_TEMP -u GITHUB_RUN_ID -u CI TMPDIR="$directory/temp" \
+    bash "$directory/script.sh" 2>&1) || status=$?
   got="$status:$({ grep -E '^(::error::|Left out: |Passed in |said )' <<< "$output" || true; } | sed -E 's/ (in|after) [0-9]+ s/ \1 N s/' | tr '\n' '|')"
   if [[ "$got" != "$want" ]]; then
     printf 'expected %s\ngot      %s\n' "$want" "$got" | sed 's/::/: :/g'
@@ -101,6 +104,13 @@ true
 STEP
 SCRIPT
 
+# in a long pipe the signal comes before the last command has started
+check 143 "" <<'SCRIPT'
+step "one" <<'STEP' | cat | cat | cat | cat | cat | cat | cat | cat | cat | cat | cat | cat | cat | cat | cat | cat
+true
+STEP
+SCRIPT
+
 # a test that lost its last line does not swallow the next one, and an option after the name is refused
 check 2 "" <<'SCRIPT'
 step "one" <<'STEP'
@@ -128,4 +138,24 @@ sleep 60
 STEP
 SCRIPT
 fi
+
+# a run by hand has what the tests read of GitHub's runner, and removes the folder it made
+check 0 "Passed in N s: by hand|" <<'SCRIPT'
+step "by hand" <<'STEP'
+case $(uname -s) in Linux) want=Linux ;; Darwin) want=macOS ;; *) want=Windows ;; esac
+# not [[ ]], whose failure does not end a script in bash 3.2
+[ "$RUNNER_OS" = "$want" ]
+[ "$GITHUB_RUN_ID" -gt 0 ]
+[ "$CI" = true ]
+echo text > "$RUNNER_TEMP/file"
+STEP
+SCRIPT
+if [[ -n "$(ls -A "$directory/temp")" ]]; then echo "step.sh left its temporary folder behind"; exit 1; fi
+
+# what GitHub's runner sets is kept, its folder too
+mkdir "$directory/given"
+kept=$(RUNNER_OS=its-system RUNNER_TEMP="$directory/given" GITHUB_RUN_ID=its-run CI=its-ci \
+  bash -c 'source ./step.sh; echo "$RUNNER_OS $RUNNER_TEMP $GITHUB_RUN_ID $CI"; finished=1')
+if [[ "$kept" != "its-system $directory/given its-run its-ci" ]]; then echo "step.sh changed what was set: $kept"; exit 1; fi
+if [[ ! -d "$directory/given" ]]; then echo "step.sh removed the runner's temporary folder"; exit 1; fi
 echo "step.sh: all checks passed"

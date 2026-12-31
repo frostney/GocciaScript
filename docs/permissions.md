@@ -1,6 +1,6 @@
 # Permissions
 
-<!-- doc-length-limit: 1050 -->
+<!-- doc-length-limit: 1120 -->
 <!-- The single reference for grants, config trust, and sandbox mode (ADR 0122). -->
 <!-- search: security, allow, deny, block or restrict file and network access -->
 
@@ -10,7 +10,7 @@
 
 - **One immutable set per engine** — `TGocciaCapabilities` grants `read`, `net`, `ffi`, and `import`; the engine receives it at construction and never changes it
 - **Deny by default, deny wins** — an engine created without a set gets `None`, and a deny always beats an allow regardless of the order they were added in
-- **The module graph is exempt** — static imports with literal specifiers of files inside the project need no `read` grant; every other host read does
+- **The module graph is exempt** — static imports with literal specifiers of files inside the project or a package `import` grants need no `read` grant; every other host read does
 - **Nested contexts only narrow** — ShadowRealm children, sandbox `runScript` children, and test262 realms inherit their parent's set and can never reach more
 - **Denials are catchable and auditable** — a denied operation fails with `PermissionDenied` (thrown, or the rejection of the promise a dynamic `import()` or `fetch` returns) naming the capability and the requested scope, never a host path, and emits an audit event
 - **One command-line grammar** — `--allow-<cap>[=scope,...]` and `--deny-<cap>[=scope,...]`, a `permissions` block in config files, and `--max-*` limits with units
@@ -86,6 +86,10 @@ audited as `the library changed between the ffi check and the load`. A bare libr
 has no directory part and is searched for by the platform loader, which no
 path scope can describe: it is allowed only when every layer allows `ffi`
 unscoped and no layer has an `ffi` deny scope.
+
+A grant for a library covers the libraries it needs, on every platform: the `ffi` scopes judge only what a script
+opens. On Linux `FFI.open` loads those that the library finds in its own directory (`$ORIGIN`) before it
+([ADR 0432](adr/0432-ffi-loads-a-library-s-neighbours-first.md)).
 
 A path the loader would receive as another name fails to load after the capability decision, and the `TypeError`
 says why (`Failed to load library: <path> (<reason>)`): one written with an embedded NUL or an unpaired surrogate,
@@ -191,16 +195,16 @@ Code needs to import its own files. Reads of the host filesystem made by a
 `bytes` imports, and `import()` whose specifier is a string literal — of a file
 inside the **project** need no `read` grant. Neither does the file a literal
 bare specifier resolved to through the `import` capability, nor a literal import
-made by a file of that package that stays inside the package's canonical root.
-A path that merely contains a `node_modules` segment is no grant: a relative or
+made by a file of that package (not of the project) that stays inside its canonical
+root. A path that merely contains a `node_modules` segment is no grant: a relative or
 absolute import of `./node_modules/x/file` is judged like any other path, by
-where it canonically lives. Nor is the provider package cache: a path inside
-any `.goccia` directory of the project is outside the exemption, and its
+where it canonically lives. Nor is the provider package cache: a path inside any
+`.goccia` directory of the project or the package is outside the exemption, and its
 files load without a read grant only as a resolved provider package. For the
 command-line programs the project is the directory of the nearest `goccia.json`,
 `goccia.json5` or `goccia.toml` above the entry file, or the entry file's own.
-A Pascal host names it in `TGocciaEngine.ProjectRoot`; until it does, no file is
-exempt ([ADR 0348](adr/0348-a-pascal-host-names-the-folder-a-script-s-imports-may-read.md)).
+A Pascal host names it in `TGocciaEngine.ProjectRoot`; until it does, only a
+package's files are exempt ([ADR 0348](adr/0348-a-pascal-host-names-the-folder-a-script-s-imports-may-read.md)).
 
 Everything else needs a `read` grant covering the canonical path:
 
@@ -247,9 +251,9 @@ but refuses the extensionless computed `import("/x/mod")`, whose first candidate
 `/x/mod` it does not cover. Grant the directory, or write the extension.
 
 The path a request finally resolves to is judged again before any cache serves
-it. `import.meta.resolve` runs the same judgment and, when a candidate is
-refused, answers with the unprobed URL instead — for an aliased specifier, the
-path the alias maps it to.
+it. `import.meta.resolve` runs the same judgment, always as for a literal import (so a
+computed name can show which project file it finds), and when a candidate is refused
+answers with the unprobed URL: for an aliased one, its mapped path. It emits no `read` event.
 
 ## PermissionDenied
 
@@ -350,7 +354,7 @@ RunResult := Engine.Run('/srv/app/main.js', Source);
 | `.ExplainNetHostDenial` | The host-side reason a net host is refused, for audit |
 | `.ToJSON` | The layers, as `capabilities.effective` reports them |
 | `TGocciaEngine.Capabilities` | The engine's set, `TGocciaCapabilities.None` until the host sets it; set it before the host is prepared (later, it reaches module reads only). Module reads are judged by its `read` scopes and the module-graph exemption, `fetch` by its `net` scopes (a [`data:` URL](built-ins-fetch.md#data-urls) is answered locally), and the `FFI` global is installed when it grants `ffi` |
-| `Engine.ProjectRoot` | The exemption's project directory; in force from when it is set. Empty until then: no file is exempt. `DiscoverProjectRoot(FileName)` gives the one the command-line programs use for an entry |
+| `Engine.ProjectRoot` | The exemption's project directory; in force from when it is set. Empty until then: only a granted package's files are exempt. `DiscoverProjectRoot(FileName)` gives the one the command-line programs use for an entry |
 | `Engine.FetchMaxResponseBytes` | Response-body ceiling for `fetch` (0 = default, 8 MiB) |
 | `Engine.AuditSink` | Receives each capability decision, during a run or between two ([Capability Audit](capability-audit.md)) |
 
@@ -1031,8 +1035,8 @@ Error: /repo/goccia.json: "allowed-hosts" was removed in GocciaScript 0.14.0; us
 ```
 
 Boolean flags no longer take a value: `--compat-asi=false` is an error (exit
-2) rather than a silent enable. In a config file a flag must be exactly `true`
-or `false`; any other value is an invalid value (exit 1).
+2) rather than a silent enable. In a config file a flag must be `true` or
+`false` (`deterministic` also takes a seed); any other value is invalid (exit 1).
 
 GocciaScript 0.15.0 removed `--mode` and the `"mode"` config key, again
 without an alias, because bytecode became the only execution mode. Drop the

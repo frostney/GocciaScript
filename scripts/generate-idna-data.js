@@ -10,7 +10,7 @@ const path = require("path");
 const { downloadText } = require("./lib/resource-container");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
-const DEFAULT_UNICODE_VERSION = "17.0.0";
+const DEFAULT_UNICODE_VERSION = "18.0.0";
 const DEFAULT_OUTPUT = path.join(
   REPO_ROOT,
   "source",

@@ -12,6 +12,7 @@ RUNNER="./build/GocciaRunner"
 PASS=0
 FAIL=0
 TMPFILE="/tmp/goccia-fetch-e2e-$$.js"
+MODULE_FILE="/tmp/goccia-fetch-e2e-module-$$.js"
 PORT_FILE="/tmp/goccia-fetch-port-$$.txt"
 IPV6_PORT_FILE="/tmp/goccia-fetch-ipv6-port-$$.txt"
 # CI sets this to a hosts-file fixture whose only address is ::1.
@@ -23,7 +24,7 @@ HTTP2_SERVER_PID=""
 cleanup() {
   [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null || true
   [ -n "$HTTP2_SERVER_PID" ] && kill "$HTTP2_SERVER_PID" 2>/dev/null || true
-  rm -f "$TMPFILE" "$PORT_FILE" "$IPV6_PORT_FILE"
+  rm -f "$TMPFILE" "$MODULE_FILE" "$PORT_FILE" "$IPV6_PORT_FILE"
   [ -n "$HTTP2_DIR" ] && rm -rf "$HTTP2_DIR" || true
 }
 trap cleanup EXIT
@@ -178,8 +179,7 @@ try {
   console.log(error.name)
 }
 " "PermissionDenied"
-  # the URL Standard refuses a zone identifier in an IPv6 literal, so fetch() rejects the URL once net allows its host
-  # (ADR 0374); the client's own refusal of it stays behind that
+  # the URL Standard refuses a zone identifier in an IPv6 literal, so fetch() rejects the URL whatever net allows
   check_with "a scoped IPv6 literal is an invalid URL" \
     "--allow-net" 0 "
 try {
@@ -187,15 +187,15 @@ try {
 } catch (error) {
   console.log(error.message)
 }
-" "Invalid fetch URL: 'http://[::1%25lo]:${IPV6_PORT}/text' is not a valid URL without credentials"
-  check_with "an address grant does not cover the address with a zone" \
+" "Invalid fetch URL: 'http://[::1%25lo]:${IPV6_PORT}/text' is not a valid URL"
+  check_with "so it is with a grant for the address alone" \
     "--allow-net=[::1]:${IPV6_PORT}" 0 "
 try {
   await fetch('http://[::1%25lo]:${IPV6_PORT}/text')
 } catch (error) {
   console.log(error.name)
 }
-" "PermissionDenied"
+" "TypeError"
   if [ -n "$IPV6_FIXTURE_HOST" ]; then
     check_with "the system resolver returns IPv6 for a hostname" \
       "--allow-net=${IPV6_FIXTURE_HOST}:${IPV6_PORT},[::1]:${IPV6_PORT}" 0 "
@@ -949,6 +949,23 @@ const report = async (path) => {
 }
 console.log(await report('/interim'), await report('/bare'), await report('/interim'))
 " "200|false|content-length|final 204|false|| 200|false|content-length|final"
+
+# --- A module the host loads before the script awaits a request as a script does (#3917) ---
+echo "const text = await (await fetch('${BASE}/text')).text();
+export default { 'app:remote': { content: 'export const text = ' + JSON.stringify(text) } };" > "$MODULE_FILE"
+check_args "a --modules manifest awaits a request" 0 \
+  "import { text } from 'app:remote'; console.log(text);" "hello world" "$ALLOW_HOST" "--modules=$MODULE_FILE"
+check_args "a host the script may not reach is refused to its manifest too" 1 \
+  "console.log('ran');" "PermissionDenied" --allow-net=example.test "--modules=$MODULE_FILE"
+echo "export const text = await (await fetch('${BASE}/text')).text();" > "$MODULE_FILE"
+check_args "a --globals module awaits a request" 0 \
+  "console.log(text);" "hello world" "$ALLOW_HOST" "--globals=$MODULE_FILE"
+echo "await fetch('${BASE}/sleep/5000/globals');" > "$MODULE_FILE"
+check_args "the time limit ends a --globals module's wait for a request" 1 \
+  "console.log('ran');" "file timed out after 300ms" "$ALLOW_HOST" --timeout=300 "--globals=$MODULE_FILE"
+echo "await fetch('${BASE}/text'); await new Promise(() => {});" > "$MODULE_FILE"
+check_args "a --globals module that awaits what nothing settles is an error" 1 \
+  "console.log('ran');" "did not finish evaluating" "$ALLOW_HOST" "--globals=$MODULE_FILE"
 
 # Two files are two engines, and each has its own connections. The second starts once the first one's is idle.
 echo "console.log('port', await (await fetch('${BASE}/connection')).text())" > "$TMPFILE"

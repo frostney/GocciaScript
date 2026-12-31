@@ -72,12 +72,17 @@ groups:
     - scripts/engine/resultscan.py
     - scripts/test262-patches/**
     - fixtures/ffi/**
-  # What the shared library is built from besides the sources, and its C test (docs/build-system.md, Shared Library).
+  # What the shared library is built from besides the sources, and its tests from C and other languages
+  # (docs/build-system.md, Shared Library).
   library:
     - lwpt.toml
     - lwpt.cfg
     - lwpt.lock
     - scripts/library/**
+    - examples/libgoccia/**
+    # its package
+    - LICENSE
+    - packaging/THIRD-PARTY-LICENSES.txt
   # What a run of the JavaScript suite reads: the tests and the fixtures they import, read and load.
   suite:
     - tests/**
@@ -148,6 +153,8 @@ workflows:
         - logo-dark.svg
         - scripts/cross-engine-report.js
         - scripts/lib/**
+        # the programs of the Examples page
+        - examples/**
         # the WebAssembly host the site shares with the npm package
         - packages/gocciascript/src/**
         - packages/gocciascript/tsconfig.json
@@ -178,11 +185,15 @@ workflows:
         - website/tsconfig.json
         - website/source.config.ts
         - website/scripts/ensure-generated-manifest.ts
+        - website/scripts/build-examples.ts
+        - website/scripts/lib/page-files.ts
         - website/src/lib/**
         - website/src/workers/**
         - website/src/__tests__/wasm-*.ts
         - website/src/__tests__/examples.test.ts
         - website/src/__tests__/sandbox-samples.test.ts
+        - website/src/__tests__/example-run.test.ts
+        - examples/**
         - website/src/__tests__/fetch-device-xhr.ts
         - packages/gocciascript/src/**
         - packages/gocciascript/tsconfig.json
@@ -196,6 +207,7 @@ workflows:
         - packages/gocciascript/tests/**
         - scripts/lib/**
         - LICENSE
+        - packaging/THIRD-PARTY-LICENSES.txt
     test:
       # the Pascal unit tests read the network capability vectors (Goccia.Capabilities.Test)
       reads: ["@suite", "@engine", scripts/lib/net-capability-vectors.tsv]
@@ -233,7 +245,7 @@ workflows:
       reads: [scripts/measure-boot-timing.ts]
     # The archives bundle the tests, the fixtures, the benchmarks and the examples.
     release-packaging:
-      reads: ["@suite", benchmarks/**, examples/**]
+      reads: ["@suite", benchmarks/**, examples/**, LICENSE, packaging/THIRD-PARTY-LICENSES.txt]
     test262:
       reads: [scripts/test262-suite-sha.txt]
     test262-merge:
@@ -254,11 +266,23 @@ workflows:
 
   engine.yml:
     suite:
-      reads: ["@engine", "@suite"]
+      reads:
+        - "@engine"
+        - "@suite"
+        # the programs that test the JIT, built as libraries
+        - scripts/library/**
+        - scripts/engine/unit-fpc.sh
+        - scripts/engine/jit-limits/**
+        - scripts/engine/jit-limits-test.pas
+        - scripts/engine/jit-permissions-test.pas
+        - scripts/engine/jit-thread-test.pas
+        - scripts/engine/sandbox-host-jit-test.pas
+        - scripts/engine/several-engines-test.pas
       checks:
         - scripts/engine/ci/step.sh
         - scripts/engine/ci/suite.sh
         - scripts/engine/testfile-sweep-test.py
+        - scripts/engine/jit-limits-test.py
         - scripts/engine/testfile_sweep.py
         - scripts/engine/gc-stress-ci.py
         - scripts/engine/gcstress-tests.py

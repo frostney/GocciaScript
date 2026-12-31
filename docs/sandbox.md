@@ -70,7 +70,7 @@ GocciaRunner task.ts --copy batch.json --diff=unified
 | Memory for its data | Half of the memory available, at most 8 GB (700 MB for a 32-bit build) | `--max-memory=64MiB` |
 | Programs, native libraries | Nothing | None; the sandbox cannot start or load any |
 
-Set a time limit for every script you did not write. [Limits and units](permissions.md#limits-and-units) has the other limits, and [Sandbox mode](permissions.md#sandbox-mode) all of the rules.
+Set a time limit for every script you did not write. `--timeout`, `--max-instructions` and `--max-memory` hold for the script and the scripts it starts, with `runScript` or the shell's `goccia`, together. [Limits and units](permissions.md#limits-and-units) has the other limits, and [Sandbox mode](permissions.md#sandbox-mode) all of the rules.
 
 ## Call it from your program
 
@@ -113,7 +113,7 @@ print(run.stdout)
 
 Any other language does the same: write the script to a file, start the program, then read its output and its exit code.
 
-`GocciaRunner` is a reference host: an example of what a program that embeds the engine can build on its permissions and its filesystem in memory. A program written in Free Pascal runs the sandbox inside its own process, without `GocciaRunner`: see [Running Programs over Files in Memory](sandbox-host.md).
+`GocciaRunner` is a reference host: an example of what a program that embeds the engine can build on its permissions and its filesystem in memory. A program written in Free Pascal runs the sandbox inside its own process, without `GocciaRunner`: see [Running Programs over Files in Memory](sandbox-host.md). A C program does it with `goccia_config_set_memory_files` of the [shared library](build-system.md#shared-library).
 
 ## Keep the options in a file
 
@@ -244,7 +244,7 @@ The counts are for the requests that lead to these tool calls, as JSON, with the
 ## What to add yourself
 
 - **A wall around the process.** Nobody outside the project has audited the sandbox yet. Run code from strangers in a container, in a virtual machine or as a user with few rights. [Vision](../VISION.md#reference-host-a-sandbox-for-ai-agents) says what the sandbox promises.
-- **A limit on the whole process.** `--max-memory` counts the script's data, not all that the process uses. For a hard limit, set one in the operating system or the container too.
+- **A limit on the whole process.** `--max-memory` counts the script's data and what it prints, not all that the process uses. For a hard limit, set one in the operating system or the container too.
 - **No code from strings.** The sandbox counts on `--unsafe-function-constructor` and `--unsafe-shadowrealm` being off, as they are without an option. Leave them off for code you do not trust.
 - **A fixed version.** GocciaScript is pre-1.0, and options can change between releases. Install a version you tested, and read the [changelog](../CHANGELOG.md) before you upgrade.
 

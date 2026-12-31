@@ -383,7 +383,7 @@
       }
       if (work) {
         const taken = work.take(mark);
-        if (keep) for (let i = 0; i < taken.length; i++) append(describeRejections, taken[i]);
+        if (keep) append(describeRejections, taken);
       }
     }
     // promiseState's answer for a promise still pending: [0, undefined]
@@ -979,12 +979,13 @@
     put(test.only, 'for', makeFor('test.for', (title, fn) => test.only(title, fn), 'test'));
     put(test.todo, 'for', makeFor('test.for', (title) => test.todo(title), 'todo'));
 
-    // a hook is any callable, a callable Proxy included
+    // a hook is any callable, a callable Proxy included; one registered once the tests run (in a test or another hook)
+    // is never called, as in Vitest 4.1.10
     function hook(kind) {
       return (...args) => {
         requireExactly(args, 1, kind);
         if (typeof arg(args, 0) !== 'function') throw new TypeError(`${kind} expects a function argument`);
-        append(current[kind], arg(args, 0));
+        if (registration === 'open') append(current[kind], arg(args, 0));
       };
     }
     const beforeAll = hook('beforeAll'), afterAll = hook('afterAll');
@@ -4615,14 +4616,22 @@
     }
     function spyOn(...args) {
       if (args.length < 2) requireExactly(args, 2, 'spyOn');
-      const obj = arg(args, 0), key = arg(args, 1), access = arg(args, 2);
+      return spyUnless(undefined, arg(args, 0), arg(args, 1), arg(args, 2));
+    }
+    // spyOn, but the function it would wrap stays in place and is the answer when stays(function) says so
+    function spyUnless(stays, obj, key, access) {
       if (!isObject(obj)) throw new TypeError('spyOn expects first argument to be an object');
       if (typeof key !== 'string') throw new TypeError('spyOn expects second argument to be a string (method name)');
       if (!(key in obj)) throw new TypeError(`spyOn: cannot spy on non-existent property "${key}"`);
       const desc = getOwnPropertyDescriptor(obj, key);
       if (access === 'get' || access === 'set') {
-        const d = desc || getOwnPropertyDescriptor(ObjectGetPrototypeOf(obj), key);
+        let d = desc;
+        for (let o = ObjectGetPrototypeOf(obj); d === undefined && o !== null; o = ObjectGetPrototypeOf(o))
+          d = getOwnPropertyDescriptor(o, key);
+        // a data property: its value and writable cannot stand beside a getter or setter
+        if (d !== undefined && ObjectPrototypeHasOwnProperty(d, 'value')) d = { __proto__: null, enumerable: d.enumerable };
         const orig = d !== undefined && ObjectPrototypeHasOwnProperty(d, access) ? d[access] : undefined;
+        if (stays !== undefined && stays(orig)) return orig;
         const m = orig === undefined ? mock() : spy(orig);
         ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, d, { [access]: m, configurable: true }));
         put(m, '__restore', () => { if (desc) ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, desc)); else delete obj[key]; });
@@ -4630,6 +4639,7 @@
       }
       const orig = obj[key];
       if (typeof orig !== 'function') throw new TypeError(`spyOn: property "${key}" is not a function`);
+      if (stays !== undefined && stays(orig)) return orig;
       const m = spy(orig);
       obj[key] = m;
       put(m, '__restore', () => { if (desc) ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, desc)); else delete obj[key]; });
@@ -4690,9 +4700,10 @@
       }
       if (suite.runMode === 'run' && c.length > 0 && !running) suite.runMode = 'skip';
     }
-    async function runHooks(list) {
+    // a suite's beforeAll hooks in the order they were registered, its afterAll hooks (lastFirst) in the reverse order
+    async function runHooks(list, lastFirst) {
       for (let i = 0; i < list.length; i++) {
-        const fn = list[i];
+        const fn = list[lastFirst ? list.length - 1 - i : i];
         let r;
         // a hook that throws: what it queued goes with it, before any of it runs
         try { r = fn(); } catch (e) { discardPendingWork(); throw e; }
@@ -4849,8 +4860,8 @@
       if (!work) return { error, rejection: NONE, jobError: NONE, timerError };
       if (work.rejectionsPending()) await notifyRejections();
       const left = work.unhandled(work.take(mark));
-      const jobErrors = work.jobErrors();
-      return { error, rejection: left[0] ? left[1] : NONE, jobError: jobErrors.length > 0 ? jobErrors[0] : NONE, timerError };
+      const jobError = work.jobError(true);
+      return { error, rejection: left[0] ? left[1] : NONE, jobError: jobError[0] ? jobError[1] : NONE, timerError };
     }
     function chainHooks(suite, kind) {
       const out = [];
@@ -4946,9 +4957,9 @@
       if (work) {
         // what the describe bodies and the top level left rejected is notified about before any of it is decided
         if (work.rejectionsPending()) await notifyRejections();
-        const outside = work.jobErrors();
-        for (let i = 0; i < outside.length; i++) outsideATest(outside[i]);
-        const left = work.unhandled(describeRejections);
+        for (let thrown = work.jobError(false); thrown[0]; thrown = work.jobError(false)) outsideATest(thrown[1]);
+        let left = [false];
+        for (let i = 0; i < describeRejections.length && !left[0]; i++) left = work.unhandled(describeRejections[i]);
         if (left[0]) {
           result.suiteErrors++;
           append(result.failedTests, { name: 'Unhandled promise rejection outside a test: ' + describeThrown(left[1]),
@@ -4962,7 +4973,7 @@
         const items = suite.children;
         // a failed beforeAll skips the suite's tests and its descendants' tests
         if (!skipAll) {
-          const u = await runUnit(() => runHooks(suite.beforeAll), false);
+          const u = await runUnit(() => runHooks(suite.beforeAll, false), false);
           if (unitFailed(u)) { hookFailure('beforeAll', suite, u); skipAll = true; }
         }
         for (let ii = 0; ii < items.length; ii++) {
@@ -5130,7 +5141,8 @@
           const afterHooks = chainHooks(suite, 'afterEach');
           const afterError = await runEachHooks(afterHooks);
           if (afterError !== NONE) fail('Callback threw an exception: ' + describeThrown(afterError));
-          const fins = finishedHooks; finishedHooks = null;
+          // the last registered first, as the afterEach hooks (chainHooks)
+          const fins = ArrayPrototypeReverse(finishedHooks); finishedHooks = null;
           for (let fi = 0; fi < fins.length; fi++) {
             const fn = fins[fi];
             try { await fn(); } catch (e) {
@@ -5144,15 +5156,15 @@
           if (work) {
             if (work.rejectionsPending()) await notifyRejections();
             const left = work.unhandled(work.take(testMark));
-            const jobErrors = work.jobErrors();
+            const jobError = work.jobError(true);
             const hadFailure = details.length > 0;
             // a test that timed out already failed: its body's promise, rejected by the expired deadline, is not
             // a second failure
             if (left[0] && !timedOut) {
               const reason = describeRejection(left[1]);
               fail('Unhandled promise rejection: ' + reason, 'unhandled promise rejection: ' + reason);
-            } else if (jobErrors.length > 0)
-              fail('Uncaught exception in a queued job: ' + describeThrown(jobErrors[0]));
+            } else if (jobError[0])
+              fail('Uncaught exception in a queued job: ' + describeThrown(jobError[1]));
             if (details.length > 0 && !hadFailure && !timedOut) discardPendingWork();
           }
           softFailure = null;
@@ -5169,7 +5181,7 @@
         }
         if (!skipAll) {
           // what the file's own afterAll leaves runs once the report is done
-          const u = await runUnit(() => runHooks(suite.afterAll), suite !== root && suite.afterAll.length > 0);
+          const u = await runUnit(() => runHooks(suite.afterAll, true), suite !== root && suite.afterAll.length > 0);
           if (unitFailed(u)) hookFailure('afterAll', suite, u);
         }
         return runnable;
@@ -5243,8 +5255,8 @@
     }
     const exported = moduleOnly ? { ...api, runTests: runTestsNow } : api;
     if (shared && shared.hostModules) shared.hostModules['goccia:test'] = () => exported;
-    // the vitest shim's vi.isMockFunction: a mock or spy this library made
-    if (shared) shared.isMockFunction = isMock;
+    // the vitest shim's: vi.isMockFunction, a mock or spy this library made, and what its vi.spyOn is made of
+    if (shared) { put(shared, 'isMockFunction', isMock); put(shared, 'spyUnless', spyUnless); }
     return {
       api: exported,
       report(done) {

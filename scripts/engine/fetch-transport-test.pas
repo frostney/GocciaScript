@@ -7,8 +7,10 @@ program FetchTransportTest;
   was taken; a raising transport; the requests fetch() or the client refuses before the transport; the 16-request
   cap and the order requests reach the transport; a pooled thread's next engine going to the network; a sandbox
   child with no transport unless its host gives it one; and FetchOverNetwork forwarding to the network with the
-  redirect mode and the hop checks, reporting its hops, with connections a host keeps and a cancel. Builds against the runner target (the sandbox host); takes the fetch test
-  server's base URL (scripts/fetch_test_server.py); prints "Fetch transport: passed". }
+  redirect mode and the hop checks, reporting its hops, with connections a host keeps and a cancel; and a module the
+  host loads before the entry (globals, a manifest, a host environment) awaiting a request. Builds against the runner
+  target (the sandbox host); takes the fetch test server's base URL (scripts/fetch_test_server.py); prints "Fetch
+  transport: passed". }
 
 {$mode delphiunicode}{$H+}
 
@@ -19,6 +21,7 @@ uses
   Goccia.Capabilities,
   Goccia.Sandbox.Host,
   Goccia.Core,
+  Goccia.HostAPI,
   Goccia.Sandbox,
   Goccia.Sandbox.Context,
   Goccia.Embed,
@@ -433,6 +436,12 @@ begin
   Refused(Response(200, 'OK', [], '', '/relative'), 'fetch transport answered an invalid URL', 'a relative final URL');
   Refused(Response(200, 'OK', [], '', 'http://exa mple.test/'), 'fetch transport answered an invalid URL',
     'a final URL whose host the URL parser refuses');
+  Refused(Response(200, 'OK', [], '', 'http://a%00.test/'), 'fetch transport answered an invalid URL',
+    'a final URL whose host decodes to a forbidden code point');
+  Refused(Response(200, 'OK', [], '', 'http://'#$0300'x.test/'), 'fetch transport answered an invalid URL',
+    'a final URL whose host ToASCII refuses');
+  Refused(Response(200, 'OK', [], '', 'http://u@example.test/'), 'fetch transport answered an invalid URL',
+    'a final URL with a username');
   Refused(Response(200, 'OK', [], 'hello', ''), 'HTTP response body exceeds 4 byte limit', 'a body over the ceiling', 4);
   { a body the response does not keep is not held to the ceiling }
   T.Answer := Response(204, 'No Content', [], 'hello', '');
@@ -537,11 +546,22 @@ end;
 
 { what fetch() or the built-in client refuses never reaches the transport }
 procedure CheckRefusedFirst;
-var T: TTestTransport; Ref: IGocciaFetchTransport; Out_: string;
+const
+  BAD_HOSTS: array[0..4] of string = ('http://example.com%00.evil.test/', 'http://a%2Fb.evil.test/',
+    'http://a%25.evil.test/', 'http://1.2.3.4.5/', 'http://\u0300x.evil.test/');
+var T: TTestTransport; Ref: IGocciaFetchTransport; Out_, URL: string;
 begin
   T := TTestTransport.Create(mRespond);
   Ref := T;
   Check(Pos('threw TypeError: Invalid fetch URL', RunWith(Ref, 'await fetch("http://");')) = 1, 'an invalid URL');
+  Expect(LastAudit, 'net.fetch deny', 'the audit trail of an invalid URL');
+  { new URL() refuses these hosts too: nothing is allowed or dispatched, with every host granted }
+  for URL in BAD_HOSTS do
+  begin
+    Out_ := RunWith(Ref, 'await fetch("' + URL + '");', 0, 0, True);
+    Check(Pos('threw TypeError: Invalid fetch URL', Out_) = 1, URL + ' is an invalid URL: ' + Out_);
+    Expect(LastAudit, 'net.fetch deny', URL + ' is audited as a refusal');
+  end;
   Out_ := RunWith(Ref, 'await fetch("http://other.test/x");');
   Check(Pos('threw PermissionDenied', Out_) = 1, 'a host the capability does not allow: ' + Out_);
   Expect(LastAudit, 'net.fetch deny', 'a refused host''s audit trail');
@@ -555,8 +575,7 @@ begin
   Check(Pos('threw TypeError', RunWith(Ref, 'await fetch("ftp://example.test/x");')) = 1,
     'an unsupported scheme is the client''s TypeError');
   Out_ := RunWith(Ref, 'await fetch("http://[2606:4700::1%25eth0]:8080/");', 0, 0, True);
-  { the URL Standard refuses a zone identifier in an IPv6 literal, so fetch() rejects the URL once net allows its
-    host (ADR 0374); the client's own refusal of it stays behind that }
+  { the URL Standard refuses a zone identifier in an IPv6 literal }
   Check(Pos('threw TypeError: Invalid fetch URL', Out_) = 1,
     'a scoped IPv6 literal is an invalid URL: ' + Out_);
   Out_ := RunWith(Ref, 'await fetch("http://example.test/x", { headers: { "x-a": "a\u0001b" } });');
@@ -742,6 +761,383 @@ begin
   end;
 end;
 
+type
+  { host work whose pump answers the requests a transport holds, once it has waited for it a few times; Idle: the
+    waits it was given no time for }
+  TAnsweringWork = class(TGocciaEmbedderWork)
+  public
+    Transport: TTestTransport;
+    Waits, Idle: Integer;
+    function HasPending: Boolean; override;
+    function Pump(ATimeoutMs: Cardinal): Boolean; override;
+    procedure Discard; override;
+    function Mark: QWord; override;
+    procedure DiscardFrom(AMark: QWord); override;
+  end;
+
+  { stops an entry 200 ms after its start }
+  TStopThread = class(TThread)
+  public
+    Handle: IGocciaAbortHandle;
+    procedure Execute; override;
+  end;
+
+function TAnsweringWork.HasPending: Boolean;
+begin
+  Result := Length(Transport.Held) > 0;
+end;
+
+function TAnsweringWork.Pump(ATimeoutMs: Cardinal): Boolean;
+var I: Integer;
+begin
+  Result := True;
+  Inc(Waits);
+  if ATimeoutMs = 0 then Inc(Idle);
+  if Waits < 5 then
+  begin
+    Sleep(ATimeoutMs);
+    Exit;
+  end;
+  for I := 0 to High(Transport.Held) do Transport.Held[I].Respond(Transport.Answer);
+  Transport.Held := nil;
+end;
+
+procedure TAnsweringWork.Discard;
+begin
+end;
+
+function TAnsweringWork.Mark: QWord;
+begin
+  Result := 0;
+end;
+
+procedure TAnsweringWork.DiscardFrom(AMark: QWord);
+begin
+end;
+
+procedure TStopThread.Execute;
+begin
+  Sleep(200);
+  Handle.Request;
+end;
+
+{ a host function that loads the manifest AData names during a run, and has its request answered after that: ARes is what
+  the load said }
+type
+  TNestedLoad = class
+    Engine: TGocciaEngine;
+    Transport: TTestTransport;
+    Path, Err: UnicodeString;
+    Loaded: Boolean;
+  end;
+
+procedure LoadsNested(const AValues: IGocciaValues; AData: Pointer; const AThis: TGocciaHandle;
+  const AArgs: array of TGocciaHandle; var ARes: TGocciaHandle);
+var N: TNestedLoad; I: Integer;
+begin
+  N := TNestedLoad(AData);
+  N.Loaded := N.Engine.DefineModuleManifestVirtualModules(N.Path, N.Err);
+  for I := 0 to High(N.Transport.Held) do N.Transport.Held[I].Respond(N.Transport.Answer);
+  N.Transport.Held := nil;
+end;
+
+{ a module the host loads before its entry awaits a request as a script does: a globals module, a manifest and a host
+  environment. The time limit and a stop request end the wait, a module that awaits what nothing settles still fails
+  once its request is answered, and the requests of the steps before it are not waited for (#3917) }
+procedure CheckModuleLoads;
+const
+  ENVIRONMENT = 'export const epochNanoseconds = () => 0n, monotonicNanoseconds = () => 0n, random = () => 0.5;' +
+    'const zone = await (await fetch("http://example.test/zone")).text();' +
+    'export const timeZoneIdentifier = () => zone;';
+  UNFINISHED = 'did not finish evaluating';
+var T: TTestTransport; Ref: IGocciaFetchTransport; Engine: TGocciaEngine; Sink: TSink; R: TGocciaRunResult;
+  Err, Json: UnicodeString; Path: string; HostWork: TAnsweringWork; Stopper: TStopThread; Nested: TNestedLoad;
+  Loaded: Boolean; Aborted: TGocciaAbort; Handler: TGocciaHandle;
+
+  procedure NewEngine(const ATransport: IGocciaFetchTransport);
+  begin
+    FreeAndNil(Engine);
+    Sink.Lines.Clear;
+    Err := '';
+    Engine := TGocciaEngine.Create;
+    Engine.Capabilities := TGocciaCapabilities.None.Allow(gcNet, 'example.test');
+    Engine.FetchTransport := ATransport;
+    Engine.OnConsole := Sink.Console;
+    { what a wait without an end becomes, instead of a test without one }
+    Engine.TimeoutMs := 20000;
+  end;
+
+  procedure WriteModule(const ASource: string);
+  var Text: TStringList;
+  begin
+    Text := TStringList.Create;
+    try
+      Text.Text := ASource;
+      Text.SaveToFile(Path);
+    finally
+      Text.Free;
+    end;
+  end;
+
+  { the globals module Path loads }
+  procedure Loads(const ALabel: string);
+  var Loaded: Boolean;
+  begin
+    Loaded := Engine.InjectModuleGlobals(UnicodeString(Path), Err);
+    Check(Loaded, ALabel + ': ' + string(Err));
+  end;
+
+  { the globals module Path is still evaluating when nothing is left to wait for }
+  procedure StaysUnfinished(const ALabel: string);
+  var Loaded: Boolean;
+  begin
+    Loaded := Engine.InjectModuleGlobals(UnicodeString(Path), Err);
+    Check(not Loaded and (Pos(UNFINISHED, string(Err)) > 0), ALabel + ' is an error: ' + string(Err));
+  end;
+
+  { a stop request that comes while the step waits ends it: AManifest a manifest, otherwise a globals module }
+  procedure IsStopped(AManifest: Boolean; const ALabel: string);
+  var Stopper: TStopThread; Loaded: Boolean;
+  begin
+    NewEngine(Ref);
+    Check(Engine.PrepareHost(Err), ALabel + ': ' + string(Err));
+    Stopper := TStopThread.Create(True);
+    try
+      Stopper.Handle := Engine.CaptureAbortHandle;
+      Stopper.Start;
+      if AManifest then Loaded := Engine.DefineModuleManifestVirtualModules(UnicodeString(Path), Err)
+      else Loaded := Engine.InjectModuleGlobals(UnicodeString(Path), Err);
+      Stopper.WaitFor;
+    finally
+      Stopper.Free;
+    end;
+    Check(not Loaded and (Engine.SetupAborted = gaHostAbort), 'a stop request ends ' + ALabel + ': ' + string(Err));
+    Check((Length(T.Held) = 1) and T.Held[0].IsCancelled, 'the request of ' + ALabel + ' is cancelled');
+    T.Held := nil;
+    { the handle was captured for the entry, which it stops too }
+    Check(Engine.Run('/entry.js', '1;').Aborted = gaHostAbort, 'the entry after ' + ALabel + ' is stopped');
+  end;
+
+  procedure Prints(const ASource, AExpected, ALabel: string);
+  begin
+    R := Engine.Run('/entry.js', UnicodeString(ASource));
+    Check(R.Ok, ALabel + ': the run failed: ' + R.ErrorMessage);
+    Check(Sink.Lines.Count = 1, ALabel + ': one line expected: ' + Sink.Lines.Text);
+    Expect(Sink.Lines[0], AExpected, ALabel);
+  end;
+
+  { the function that ASource, a file of its own by AName, evaluates to answers the engine's requests }
+  procedure AnswerBy(const AName, ASource: string);
+  var Handler: TGocciaHandle;
+  begin
+    Engine.ResultForm := grfValue;
+    R := Engine.Run(UnicodeString(AName), UnicodeString(ASource));
+    Check(R.Ok, AName + ': ' + R.ErrorMessage);
+    Handler := R.Value;
+    Engine.SetFetchFunction(Handler);
+    Engine.Values.Release(Handler);
+    Engine.ResultForm := grfString;
+  end;
+
+begin
+  Path := IncludeTrailingPathDelimiter(ExtractFileDir(ExpandFileName(ParamStr(0)))) + 'fetching-module.mjs';
+  Engine := nil;
+  HostWork := nil;
+  Sink := TSink.Create;
+  T := TTestTransport.Create(mLater);
+  Ref := T;
+  try
+    T.Answer := Response(200, 'OK', [], 'answered', '');
+    WriteModule('export const fetched = await (await fetch("http://example.test/globals")).text();');
+    NewEngine(Ref);
+    Loads('a globals module that awaits a request');
+    Prints('console.log(fetched);', 'answered', 'what the globals module fetched');
+
+    { more requests than run at once }
+    WriteModule('export const count = (await Promise.all(Array.from({ length: 40 }, async (_, i) =>' +
+      ' (await fetch("http://example.test/" + i)).text()))).length;');
+    NewEngine(Ref);
+    Loads('a globals module that awaits 40 requests');
+    Prints('console.log(count);', '40', 'the requests the globals module made');
+
+    WriteModule('const text = await (await fetch("http://example.test/manifest")).text();' +
+      'export default { "app:remote": { content: "export const text = " + JSON.stringify(text) } };');
+    NewEngine(Ref);
+    Check(Engine.DefineModuleManifestVirtualModules(UnicodeString(Path), Err), 'a manifest that awaits a request');
+    Prints('import { text } from "app:remote"; console.log(text);', 'answered', 'the module the manifest made');
+
+    T.Answer := Response(200, 'OK', [], 'Asia/Tokyo', '');
+    WriteModule(ENVIRONMENT);
+    NewEngine(Ref);
+    Engine.HostEnvironment := UnicodeString(Path);
+    Prints('console.log(Temporal.Now.timeZoneId());', 'Asia/Tokyo', 'a host environment that awaits a request');
+
+    { what never settles is an error once nothing is in flight }
+    WriteModule('console.log((await fetch("http://example.test/x")).status); await new Promise(() => {});');
+    NewEngine(Ref);
+    StaysUnfinished('a globals module that awaits what nothing settles');
+    Expect(Trim(Sink.Lines.Text), '200', 'its request was answered first');
+    T.WaitThreads;
+
+    { the answer comes from host work, which the wait pumps }
+    T.Mode := mHold;
+    T.Answer := Response(200, 'OK', [], 'pumped', '');
+    WriteModule('export const fetched = await (await fetch("http://example.test/globals")).text();');
+    NewEngine(Ref);
+    HostWork := TAnsweringWork.Create;
+    HostWork.Transport := T;
+    Engine.SetHostWork(HostWork);
+    Loads('a request that host work answers');
+    Prints('console.log(fetched);', 'pumped', 'what host work answered');
+    Engine.SetHostWork(nil);
+
+    { an async wait whose time is over is the entry's to settle, and takes no time from the pump's }
+    WriteModule('Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);' +
+      'export const fetched = await (await fetch("http://example.test/globals")).text();');
+    NewEngine(Ref);
+    HostWork.Waits := 0;
+    HostWork.Idle := 0;
+    Engine.SetHostWork(HostWork);
+    Loads('a request beside an async wait');
+    Check((HostWork.Waits = 5) and (HostWork.Idle = 0), Format('the pump had %d waits, %d of them without time',
+      [HostWork.Waits, HostWork.Idle]));
+    Engine.SetHostWork(nil);
+
+    { a signal's deadline }
+    WriteModule('export const fetched = await fetch("http://example.test/late", { signal: AbortSignal.timeout(100) })' +
+      '.catch((e) => e.name);');
+    NewEngine(Ref);
+    Loads('a request with a signal');
+    Prints('console.log(fetched);', 'TimeoutError', 'the signal''s deadline');
+    T.Held := nil;
+
+    { a request that a step left under way is the step's: a load does not wait for it, and leaves it alone }
+    WriteModule('await new Promise(() => {});');
+    NewEngine(Ref);
+    R := Engine.Start('/step.js', '(async () => console.log(await (await fetch("http://example.test/step")).text()))();');
+    Check(R.Ok and R.HasPending, 'a step that awaits a request: ' + R.ErrorMessage);
+    StaysUnfinished('a globals module beside a request that a step made');
+    Check((Length(T.Held) = 1) and not T.Held[0].IsCancelled, 'the step''s request goes on');
+    T.Held[0].Respond(T.Answer);
+    T.Held := nil;
+    while Sink.Lines.Count = 0 do
+    begin
+      R := Engine.RunPending(1000);
+      Check(R.Ok and (R.HasPending or (Sink.Lines.Count > 0)), 'the step after the load: ' + R.ErrorMessage);
+    end;
+    Expect(Sink.Lines[0], 'pumped', 'what the step''s request brought');
+
+    { a request nobody answers: the step's time limit }
+    WriteModule('await fetch("http://example.test/unanswered");');
+    NewEngine(Ref);
+    Engine.TimeoutMs := 200;
+    Check(not Engine.InjectModuleGlobals(UnicodeString(Path), Err) and (Engine.SetupAborted = gaTimeout),
+      'the time limit ends the wait for a request');
+    Check((Length(T.Held) = 1) and T.Held[0].IsCancelled, 'the request the time limit ended is cancelled');
+    T.Held := nil;
+
+    { and a stop request }
+    IsStopped(False, 'a globals module');
+    IsStopped(True, 'a manifest');
+    WriteModule(ENVIRONMENT);
+    NewEngine(Ref);
+    Engine.HostEnvironment := UnicodeString(Path);
+    Stopper := TStopThread.Create(True);
+    try
+      Stopper.Handle := Engine.CaptureAbortHandle;
+      Stopper.Start;
+      R := Engine.Run('/entry.js', '1;');
+      Stopper.WaitFor;
+    finally
+      Stopper.Free;
+    end;
+    Check(R.Aborted = gaHostAbort, 'a stop request ends a host environment: ' + R.ErrorMessage);
+    Check((Length(T.Held) = 1) and T.Held[0].IsCancelled, 'the request the stop ended is cancelled');
+    T.Held := nil;
+
+    { a function of the host's that answers fetch() }
+    WriteModule('export const fetched = await (await fetch("http://example.test/globals")).text();');
+    NewEngine(nil);
+    AnswerBy('/answers.js', '(async ({ url }) => { await null; return { body: "handled " + url.slice(-7) }; })');
+    Loads('a request that a function answers');
+    Prints('console.log(fetched);', 'handled globals', 'what the function answered');
+    WriteModule('await fetch("http://example.test/unanswered");');
+    NewEngine(nil);
+    AnswerBy('/never-answers.js', '(() => new Promise(() => {}))');
+    StaysUnfinished('a globals module whose request a function leaves unanswered');
+    WriteModule('export const fetched = await fetch("http://example.test/late", { signal: AbortSignal.timeout(100) })' +
+      '.catch((e) => e.name);');
+    NewEngine(nil);
+    AnswerBy('/never-answers-a-signal.js', '(() => new Promise(() => {}))');
+    Loads('a request with a signal that a function leaves unanswered');
+    Prints('console.log(fetched);', 'TimeoutError', 'the signal''s deadline, with a function');
+
+    { nor is a step's request, with a signal of its own, waited for in place of one that a function leaves unanswered }
+    WriteModule('await fetch("http://example.test/unanswered");');
+    NewEngine(Ref);
+    Engine.ResultForm := grfValue;
+    R := Engine.Run('/never-answers-beside-a-step.js', '(() => new Promise(() => {}))');
+    Check(R.Ok, 'a function that never answers: ' + R.ErrorMessage);
+    Handler := R.Value;
+    Engine.ResultForm := grfString;
+    R := Engine.Start('/step.js', '(async () => console.log(await (await fetch("http://example.test/step",' +
+      ' { signal: AbortSignal.timeout(60000) })).text()))();');
+    Check(R.Ok and R.HasPending, 'a step that awaits a request: ' + R.ErrorMessage);
+    Engine.SetFetchFunction(Handler);
+    Engine.Values.Release(Handler);
+    StaysUnfinished('a globals module whose request is unanswered, beside a step''s');
+    Check((Length(T.Held) = 1) and not T.Held[0].IsCancelled, 'the step''s request goes on beside it');
+    T.Held := nil;
+
+    { a load that a run asks for holds the run up for no request }
+    WriteModule('await fetch("http://example.test/nested"); export default {};');
+    NewEngine(Ref);
+    { (it reads the file as the script would) }
+    Engine.Capabilities := Engine.Capabilities.Allow(gcRead, ExtractFileDir(Path));
+    Nested := TNestedLoad.Create;
+    try
+      Nested.Engine := Engine;
+      Nested.Transport := T;
+      Nested.Path := UnicodeString(Path);
+      Engine.Values.DefineGlobal('load', Engine.Values.NewFunction('load', 0, LoadsNested, Nested));
+      R := Engine.Run('/nested.js', 'load();');
+      Check(R.Ok, 'a run that loads a manifest: ' + R.ErrorMessage);
+      Check(not Nested.Loaded and (Pos(UNFINISHED, string(Nested.Err)) > 0),
+        'a manifest loaded during a run does not wait: ' + string(Nested.Err));
+      FreeAndNil(Engine);
+    finally
+      Nested.Free;
+    end;
+
+    { a stop request between a test file and its suites ends the load and the suites }
+    WriteModule('await fetch("http://example.test/unanswered");');
+    NewEngine(Ref);
+    Engine.TestMode := True;
+    Check(Engine.PrepareHost(Err) and InstallTestingAPI(Err), 'a test host: ' + string(Err));
+    R := Engine.Run('/suite.mjs', 'test("runs", () => {});');
+    Check(R.Ok, 'a test file: ' + R.ErrorMessage);
+    Stopper := TStopThread.Create(True);
+    try
+      Stopper.Handle := Engine.CaptureAbortHandle;
+      Stopper.Start;
+      Loaded := Engine.InjectModuleGlobals(UnicodeString(Path), Err);
+      Stopper.WaitFor;
+    finally
+      Stopper.Free;
+    end;
+    Check(not Loaded and (Pos('cancelled by the host', string(Err)) > 0),
+      'a stop request ends a load before the suites: ' + string(Err));
+    T.Held := nil;
+    Check(not Engine.RunTests(Json, Err, Aborted) and (Aborted = gaHostAbort), 'and the suites: ' + string(Err));
+  finally
+    T.WaitThreads;
+    Engine.Free;
+    HostWork.Free;
+    Sink.Free;
+    DeleteFile(Path);
+  end;
+end;
+
 begin
   if ParamCount < 1 then
   begin
@@ -765,6 +1161,7 @@ begin
     CheckSandboxChild;
     CheckForward;
     CheckForwardShared;
+    CheckModuleLoads;
     WriteLn('Fetch transport: passed');
   except
     on E: Exception do

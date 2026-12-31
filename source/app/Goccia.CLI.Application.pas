@@ -23,6 +23,7 @@ uses
   Goccia.CLI.Stdin,
   Goccia.CLI.Trust,
   Goccia.CriticalSections,
+  Goccia.Modules.Resolver,
   Goccia.ScriptLoader.SourceRegistry;
 
 type
@@ -81,6 +82,7 @@ type
     procedure WarnUnreadSandboxSection(
       const AVerdict: TGocciaConfigTrustVerdict);
     function CommandLineGrantDescription: string;
+    function CoverageRequested: Boolean;
     procedure ShutdownSingletons;
     procedure OpenLogFile;
     procedure CloseLogFile;
@@ -273,9 +275,15 @@ type
     procedure AddEngineOptionInputs(const AInputs: TStrings);
     { The modules manifests the root config and each config it extends name
       (their "modules" paths), against the directory of the config that
-      names each: the engines read every one of them, beside the command
-      line's --modules (Goccia.HostAPI's DefineConfigVirtualModules). }
+      names each: the engines read every one of them that no empty list
+      clears, beside the command line's --modules (Goccia.HostAPI's
+      DefineConfigVirtualModules). }
     procedure AddRootConfigManifestInputs(const AInputs: TStrings);
+    { AResolver's import map and aliases for a run of AEntryFileName. A
+      relative alias target is a path in the directory of the config that
+      declares it, or in the working directory on the command line. }
+    procedure ConfigureResolver(const AResolver: TGocciaModuleResolver;
+      const AEntryFileName: string);
     { each value of AOption as an "option=path" line: a command-line value
       as written, a root config's against the directory of the config that
       names it, where the engines read --globals, --modules and
@@ -1308,42 +1316,14 @@ end;
 
 function TGocciaCLIApplication.ConfigNamedEntries(
   const AOption: TOptionBase): TConfigEntryArray;
-
-  { The root config entry that supplied AValue, so it carries the file that
-    declared it (a base config under `extends` keeps its own). }
-  procedure AddEntryFor(const AValue: string);
-  var
-    I: Integer;
-  begin
-    for I := 0 to High(FRootConfigEntries) do
-      if ((FRootConfigEntries[I].Key = AOption.LongName) or
-          ((AOption.ConfigName <> '') and
-           (FRootConfigEntries[I].Key = AOption.ConfigName))) and
-         (FRootConfigEntries[I].Value = AValue) then
-      begin
-        SetLength(Result, Length(Result) + 1);
-        Result[High(Result)] := FRootConfigEntries[I];
-        Exit;
-      end;
-  end;
-
-var
-  I: Integer;
 begin
   Result := nil;
-  if (not AOption.Present) or AOption.FromCommandLine then
+  if (not AOption.Present) or AOption.FromCommandLine or
+     ((AOption is TStringOption) and (TStringOption(AOption).Value = '')) then
     Exit;
-  { Walk the values the option holds, not the raw entries, so precedence
-    across `extends` (an empty array resetting a base's list) is the one
-    ApplyConfigEntries already settled. }
-  if AOption is TRepeatableOption then
-  begin
-    for I := 0 to TRepeatableOption(AOption).Values.Count - 1 do
-      AddEntryFor(TRepeatableOption(AOption).Values[I]);
-  end
-  else if (AOption is TStringOption) and
-          (TStringOption(AOption).Value <> '') then
-    AddEntryFor(TStringOption(AOption).Value);
+  { The entries whose values ApplyConfigEntries gave the option; each carries
+    the file that declared it (a base config under `extends` keeps its own). }
+  Result := EffectiveConfigEntries(FRootConfigEntries, AOption);
 end;
 
 procedure TGocciaCLIApplication.EmitApplicationAudit(
@@ -1617,14 +1597,31 @@ begin
   // Override point for subclasses
 end;
 
-procedure InitializeCoverageIfEnabled(const AOptions: TGocciaCoverageOptions);
-begin
-  if AOptions.Enabled.Present or AOptions.Format.Present or
-     AOptions.OutputPath.Present then
+function TGocciaCLIApplication.CoverageRequested: Boolean;
+var
+  TurnedOff: TConfigEntryArray;
+
+  { Whether AOption asks for coverage. A config's `"coverage": false` holds
+    against an option that this config or one it extends sets. }
+  function AskedForBy(const AOption: TOptionBase): Boolean;
+  var
+    Named: TConfigEntryArray;
   begin
-    TGocciaCoverageTracker.Initialize;
-    TGocciaCoverageTracker.Instance.Enabled := True;
+    if AOption.FromCommandLine or (TurnedOff = nil) then
+      Exit(AOption.Present);
+    Named := EffectiveConfigEntries(FRootConfigEntries, AOption);
+    Result := (Named <> nil) and not ConfigIsOrExtends(FRootConfigEntries,
+      TurnedOff[0].SourcePath, Named[0].SourcePath);
   end;
+
+begin
+  if FCoverageOptions.Enabled.Present then
+    Exit(True);
+  { not present, so a value that a config gives it is false }
+  TurnedOff := EffectiveConfigEntries(FRootConfigEntries,
+    FCoverageOptions.Enabled);
+  Result := AskedForBy(FCoverageOptions.Format) or
+    AskedForBy(FCoverageOptions.OutputPath);
 end;
 
 procedure ShutdownCoverageIfEnabled(const AOptions: TGocciaCoverageOptions);
@@ -1683,8 +1680,11 @@ end;
 
 procedure TGocciaCLIApplication.InitializeSingletons;
 begin
-  if Assigned(FCoverageOptions) then
-    InitializeCoverageIfEnabled(FCoverageOptions);
+  if Assigned(FCoverageOptions) and CoverageRequested then
+  begin
+    TGocciaCoverageTracker.Initialize;
+    TGocciaCoverageTracker.Instance.Enabled := True;
+  end;
   if Assigned(FProfilerOptions) then
     InitializeProfilerIfEnabled(FProfilerOptions);
 end;
@@ -1726,12 +1726,21 @@ begin
   Result := False;
 end;
 
+{ The path AEntry's value names, against the directory of its config file. }
+function ConfigEntryPath(const AEntry: TConfigEntry): string;
+begin
+  if IsAbsoluteFilePath(AEntry.Value) then
+    Result := ExpandHostFileName(AEntry.Value)
+  else
+    Result := ExpandHostFileName(IncludeTrailingPathDelimiter(
+      ExtractFileDir(AEntry.SourcePath)) + AEntry.Value);
+end;
+
 procedure TGocciaCLIApplication.AddOptionInputs(const AInputs: TStrings;
   const AOption: TOptionBase);
 var
   Entries: TConfigEntryArray;
   I: Integer;
-  Path: string;
 begin
   if not AOption.Present then
     Exit;
@@ -1747,14 +1756,7 @@ begin
   end;
   Entries := ConfigNamedEntries(AOption);
   for I := 0 to High(Entries) do
-  begin
-    if IsAbsoluteFilePath(Entries[I].Value) then
-      Path := ExpandHostFileName(Entries[I].Value)
-    else
-      Path := ExpandHostFileName(IncludeTrailingPathDelimiter(
-        ExtractFileDir(Entries[I].SourcePath)) + Entries[I].Value);
-    AInputs.Add(AOption.LongName + '=' + Path);
-  end;
+    AInputs.Add(AOption.LongName + '=' + ConfigEntryPath(Entries[I]));
 end;
 
 procedure TGocciaCLIApplication.AddEngineOptionInputs(const AInputs: TStrings);
@@ -1764,28 +1766,54 @@ begin
   if FEngineOptions.ImportMap.Present then
     AInputs.Add(FEngineOptions.ImportMap.LongName + '=' +
       FEngineOptions.ImportMap.Value);
-  AddOptionInputs(AInputs, FEngineOptions.ModuleManifests);
+  if FEngineOptions.ModuleManifests.FromCommandLine then
+    AddOptionInputs(AInputs, FEngineOptions.ModuleManifests);
   AddRootConfigManifestInputs(AInputs);
 end;
 
 procedure TGocciaCLIApplication.AddRootConfigManifestInputs(
   const AInputs: TStrings);
 var
+  Cleared: Boolean;
+  Entry: TConfigEntry;
   I: Integer;
-  Path: string;
 begin
+  { The nearest config's entries come first. As in the engine, only an empty
+    array clears the configs one extends, not another value without a path, and
+    of two equal keys in one config the last decides. }
+  Cleared := False;
   for I := 0 to High(FRootConfigEntries) do
-    if (FRootConfigEntries[I].Key = FEngineOptions.ModuleManifests.LongName) and
-       (FRootConfigEntries[I].Kind = cvkString) and
-       (FRootConfigEntries[I].Value <> '') then
-    begin
-      if IsAbsoluteFilePath(FRootConfigEntries[I].Value) then
-        Path := ExpandHostFileName(FRootConfigEntries[I].Value)
-      else
-        Path := ExpandHostFileName(IncludeTrailingPathDelimiter(ExtractFileDir(
-          FRootConfigEntries[I].SourcePath)) + FRootConfigEntries[I].Value);
-      AInputs.Add(FEngineOptions.ModuleManifests.LongName + '=' + Path);
-    end;
+  begin
+    Entry := FRootConfigEntries[I];
+    if Cleared and
+       (Entry.SourcePath <> FRootConfigEntries[I - 1].SourcePath) then
+      Break;
+    if Entry.Key <> FEngineOptions.ModuleManifests.LongName then
+      Continue;
+    Cleared := Entry.Kind = cvkEmptyArray;
+    if (Entry.Kind = cvkString) and (Entry.Value <> '') then
+      AInputs.Add(FEngineOptions.ModuleManifests.LongName + '=' +
+        ConfigEntryPath(Entry));
+  end;
+end;
+
+procedure TGocciaCLIApplication.ConfigureResolver(
+  const AResolver: TGocciaModuleResolver; const AEntryFileName: string);
+var
+  CommandLineAliases: TStrings;
+  Entries: TConfigEntryArray;
+  I: Integer;
+begin
+  CommandLineAliases := nil;
+  if FEngineOptions.Aliases.FromCommandLine then
+    CommandLineAliases := FEngineOptions.Aliases.Values;
+  ConfigureModuleResolver(AResolver, AEntryFileName,
+    FEngineOptions.ImportMap.ValueOr(''), CommandLineAliases,
+    HostCurrentDirectory);
+  Entries := ConfigNamedEntries(FEngineOptions.Aliases);
+  for I := 0 to High(Entries) do
+    AddInlineAlias(AResolver, Entries[I].Value,
+      ExtractFilePath(ExpandHostFileName(Entries[I].SourcePath)));
 end;
 
 procedure TGocciaCLIApplication.RefuseRereadPipeInputs(const APaths: TStrings);
@@ -2146,10 +2174,11 @@ begin
           (Paths.Count = 1) and IsStdinPath(Paths[0]),
           IsInputTerminal) = sdShowUsage) then
     begin
+      { first, so help that cannot be written changes nothing about it }
+      ExitCode := EXIT_CODE_USAGE;
       Write(ErrOutput, BuildHelpText);
       WriteLn(ErrOutput);
       Write(ErrOutput, NoInputAtTerminalMessage(Name, StdinUsage));
-      ExitCode := EXIT_CODE_USAGE;
       Exit;
     end;
 

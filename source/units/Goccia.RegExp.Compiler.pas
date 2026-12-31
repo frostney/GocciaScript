@@ -54,8 +54,10 @@ const
   // instructions; a lookaround target has one bit less (LOOK_TARGET_MASK).
   REGEXP_MAX_OPERAND = $FFFFFF;
   REGEXP_MAX_PROGRAM_LENGTH = REGEXP_MAX_OPERAND;
-  // The characters read and instructions written between two calls of a
-  // compile's step (TRegExpCompileStep).
+  // A compile's step (TRegExpCompileStep) is called once this many more
+  // characters read, instructions written and ranges and strings of character
+  // classes gone over have been counted. A pass over a class counts its ranges
+  // first.
   REGEXP_STEP_WORK = 4096;
   SErrorRegExpTooLarge = 'Invalid regular expression: regular expression too large';
   // A group, lookaround or nested class past Goccia.NestingLimit's
@@ -81,8 +83,8 @@ type
   ERegExpQuantifierLimit = class(ERegExpLimit);
 
   TRegExpWorkspaceCheck = procedure(const ABytes: Int64);
-  { A look at the caller's limits, made every REGEXP_STEP_WORK characters the
-    compile reads or instructions it writes; it stops the compile by raising. }
+  { A look at the caller's limits, made as REGEXP_STEP_WORK says; it stops the
+    compile by raising. }
   TRegExpCompileStep = procedure;
 
 { AStep, when given, is called as TRegExpCompileStep says; every caller that
@@ -142,9 +144,18 @@ type
     Count: Integer;
   end;
 
+  // The ranges of a set of characters while it is read: the first Count of
+  // Items, in any order and overlapping until NormalizeRanges has run. AddRange
+  // merges them when Items is full and grows it when they still fill half of
+  // it, so a set takes memory for the ranges it needs, not for the times the
+  // pattern names them.
+  TRegExpRangeList = record
+    Items: TRegExpCharRangeArray;
+    Count: Integer;
+  end;
+
   TRegExpClassContents = record
-    Ranges: array of TRegExpCharRange;
-    RangeCount: Integer;
+    Ranges: TRegExpRangeList;
     Strings: array of TRegExpStringSequence;
     StringCount: Integer;
     CodePointBytes: Int64;
@@ -170,7 +181,8 @@ type
     FCodeLen: Integer;
     FCheckWorkspace: TRegExpWorkspaceCheck;
     FStep: TRegExpCompileStep;
-    { the characters and instructions left before the next call of FStep }
+    { the characters, instructions, ranges and strings left before the next
+      call of FStep }
     FStepCountdown: Integer;
     FTableBytes: Int64;
     FCharClasses: TRegExpCharClassArray;
@@ -205,6 +217,9 @@ type
     FNameEntryCount: Integer;
     FAltStack: array of Integer;
     FAltStackDepth: Integer;
+    // The class being compiled that is not a TRegExpClassContents. Its Items
+    // are kept from one class to the next, except by a class with \W.
+    FClassRanges: TRegExpRangeList;
     FModifier: TModifierState;
     FUnicode: Boolean;
     { a repetition count beyond REGEXP_MAX_QUANTIFIER_BOUND was read: Compile
@@ -229,6 +244,7 @@ type
     function AtEnd: Boolean;
     function HasBracedQuantifierAtCurrentPosition: Boolean;
     procedure CountStep; {$IFDEF FPC}inline;{$ENDIF}
+    procedure CountSteps(const ACount: Integer);
     function Advance: Char;
     function Match(C: Char): Boolean;
     procedure Emit(AInstr: UInt32);
@@ -241,11 +257,8 @@ type
     function EncodeOp(AOp: TRegExpOpCode): UInt32;
     function EncodeOpBx(AOp: TRegExpOpCode; ABx: Integer): UInt32;
     procedure AddCapture;
-    function AddCharClass(const ARanges: array of TRegExpCharRange;
-      const ACount: Integer = -1): Integer;
+    function AddCharClass(var ARanges: TRegExpRangeList): Integer;
     function AddStringSet(var AContents: TRegExpClassContents): Integer;
-    procedure EmitRawCharClassRanges(const ARanges: array of TRegExpCharRange;
-      ANegated: Boolean);
     procedure CompilePattern;
     procedure CompileDisjunction;
     procedure CompileAlternative;
@@ -266,17 +279,20 @@ type
     procedure ParseStringDisjunction(var AContents: TRegExpClassContents;
       out AMayContainStrings: Boolean);
     procedure InitClassContents(var AContents: TRegExpClassContents);
+    procedure FreeClassStrings(var AContents: TRegExpClassContents);
     procedure ClearClassContents(var AContents: TRegExpClassContents);
     procedure EnsureClassStringCapacity(var AContents: TRegExpClassContents);
     procedure AddClassString(var AContents: TRegExpClassContents;
       const ACodePoints: array of Cardinal; const ACount: Integer = -1);
     procedure MergeClassContents(var ADest, ASrc: TRegExpClassContents);
-    procedure SortClassStringsByLength(var AContents: TRegExpClassContents);
-    procedure FilterClassStrings(var ADest: TRegExpClassContents;
-      const ARight: TRegExpClassContents; AKeepMatched: Boolean);
-    procedure ApplyClassSetOp(var ADest: TRegExpClassContents;
-      const ARight: TRegExpClassContents; AIsIntersect: Boolean);
-    procedure CompileEscape(var ARanges: array of TRegExpCharRange; var ARangeCount: Integer);
+    function CompareClassStrings(const ALeft,
+      ARight: TRegExpStringSequence): Integer;
+    procedure SortClassStrings(var AContents: TRegExpClassContents;
+      const AByCodePoints: Boolean);
+    procedure FilterClassStrings(var ADest, ARight: TRegExpClassContents;
+      const AKeepMatched: Boolean);
+    function ParseClassAtom(out ACodePoint: Cardinal): Boolean;
+    function ParseClassEscape(out ACodePoint: Cardinal): Boolean;
     procedure CompileEscapeAtom;
     procedure CompileGroup;
     procedure CompileModifierGroup;
@@ -287,18 +303,30 @@ type
     function ParseHexEscape(ADigits: Integer): Cardinal;
     function ParseQuantifierBound(out ADigits: string): Int64;
     procedure EmitCharMatch(ACodePoint: Cardinal);
-    procedure EmitCharClassRanges(const ARanges: array of TRegExpCharRange;
-      ARangeCount: Integer; ANegated: Boolean);
+    procedure EmitCharClass(var ARanges: TRegExpRangeList;
+      const ANegated: Boolean);
     procedure EmitClassContents(var AContents: TRegExpClassContents;
       ANegated: Boolean);
     procedure EmitClassMembers(var AContents: TRegExpClassContents;
       const ANegated: Boolean; const AMultiStringCount: Integer);
-    procedure AddBuiltinCharClass(AEscapeChar: Char; var ARanges: array of TRegExpCharRange; var ARangeCount: Integer);
-    procedure AddWordCharacterRanges(var ARanges: array of TRegExpCharRange; var ARangeCount: Integer);
-    procedure AddCaseFoldedWordComplementRanges(var ARanges: array of TRegExpCharRange; var ARangeCount: Integer);
-    procedure AddRange(var ARanges: array of TRegExpCharRange; var ARangeCount: Integer; ALo, AHi: Cardinal);
+    procedure ReserveRanges(var ARanges: TRegExpRangeList;
+      const AAdditional: Integer);
+    procedure FreeRanges(var ARanges: TRegExpRangeList);
+    procedure AddRange(var ARanges: TRegExpRangeList; const ALo, AHi: Cardinal);
+    procedure AddRanges(var ARanges: TRegExpRangeList;
+      const AAdded: array of TRegExpCharRange);
+    procedure AddComplement(var ARanges: TRegExpRangeList;
+      const AExcluded: array of TRegExpCharRange; const ACount: Integer);
+    procedure MoveRanges(var ADest, ASrc: TRegExpRangeList);
+    procedure NormalizeRanges(var ARanges: TRegExpRangeList);
+    procedure ComplementRanges(var ARanges: TRegExpRangeList);
+    procedure CloseUnderCaseFolding(var ARanges: TRegExpRangeList);
+    procedure AddBuiltinCharClass(const AEscapeChar: Char;
+      var ARanges: TRegExpRangeList);
+    procedure AddWordCharacterRanges(var ARanges: TRegExpRangeList);
     procedure EmitUnicodePropertyClass(const APropertyName: string; ANegated: Boolean);
-    procedure GetUnicodePropertyRanges(const APropertyName: string; var ARanges: array of TRegExpCharRange; var ARangeCount: Integer);
+    function UnicodePropertyRanges(
+      const APropertyName: string): TRegExpCharRangeArray;
     function IsStringProperty(const APropertyName: string): Boolean;
     procedure GetStringPropertySequences(const APropertyName: string;
       var AContents: TRegExpClassContents);
@@ -328,10 +356,9 @@ type
   end;
 
 const
-  MAX_CHAR_RANGES = 2048;
-
-procedure NormalizeRanges(var ARanges: array of TRegExpCharRange;
-  var ARangeCount: Integer); forward;
+  LAST_CODE_POINT = $10FFFF;
+  MIN_RANGE_CAPACITY = 16;
+  MIN_STRING_CAPACITY = 16;
 
 function IsRegExpHexString(const AValue: string): Boolean;
 var
@@ -398,7 +425,7 @@ begin
       end;
     end;
   end;
-  if CodePoint > $10FFFF then
+  if CodePoint > LAST_CODE_POINT then
     raise EConvertError.Create('Unicode escape out of range in group name');
 
   Result := CodePoint;
@@ -573,6 +600,15 @@ begin
   end;
 end;
 
+procedure TRegExpCompiler.CountSteps(const ACount: Integer);
+begin
+  if ACount >= FStepCountdown then
+    FStepCountdown := 1
+  else
+    Dec(FStepCountdown, ACount - 1);
+  CountStep;
+end;
+
 function TRegExpCompiler.Advance: Char;
 begin
   CountStep;
@@ -718,33 +754,23 @@ begin
 end;
 
 function TRegExpCompiler.AddCharClass(
-  const ARanges: array of TRegExpCharRange; const ACount: Integer): Integer;
+  var ARanges: TRegExpRangeList): Integer;
 var
-  I: Integer;
   Page: Integer;
   PageLo: Cardinal;
-  RangeCount: Integer;
   RangeIndex: Integer;
-  Normalized: TRegExpCharRangeArray;
   ClassBytes: Int64;
 begin
+  NormalizeRanges(ARanges);
   Result := Length(FCharClasses);
-  if ACount < 0 then RangeCount := Length(ARanges) else RangeCount := ACount;
-  CheckWorkspace(Int64(RangeCount) * SizeOf(TRegExpCharRange));
-  SetLength(Normalized, RangeCount);
-  for I := 0 to RangeCount - 1 do
-    Normalized[I] := ARanges[I];
-  NormalizeRanges(Normalized, RangeCount);
-  ClassBytes := SizeOf(TRegExpCharClass) + Int64(RangeCount) * SizeOf(TRegExpCharRange);
-  if RangeCount > 8 then Inc(ClassBytes, REGEXP_CHAR_CLASS_PAGE_COUNT * SizeOf(Integer));
-  CheckWorkspace(ClassBytes + Int64(Result) * SizeOf(TRegExpCharClass) +
-    Int64(Length(Normalized)) * SizeOf(TRegExpCharRange));
+  ClassBytes := SizeOf(TRegExpCharClass) +
+    Int64(ARanges.Count) * SizeOf(TRegExpCharRange);
+  if ARanges.Count > 8 then Inc(ClassBytes, REGEXP_CHAR_CLASS_PAGE_COUNT * SizeOf(Integer));
+  CheckWorkspace(ClassBytes + Int64(Result) * SizeOf(TRegExpCharClass));
   Inc(FTableBytes, ClassBytes);
   SetLength(FCharClasses, Result + 1);
-  SetLength(FCharClasses[Result].Ranges, RangeCount);
-  for I := 0 to RangeCount - 1 do
-    FCharClasses[Result].Ranges[I] := Normalized[I];
-  if RangeCount > 8 then
+  FCharClasses[Result].Ranges := Copy(ARanges.Items, 0, ARanges.Count);
+  if ARanges.Count > 8 then
   begin
     SetLength(FCharClasses[Result].PageFirstRange,
       REGEXP_CHAR_CLASS_PAGE_COUNT);
@@ -752,14 +778,12 @@ begin
     for Page := 0 to REGEXP_CHAR_CLASS_PAGE_COUNT - 1 do
     begin
       PageLo := Cardinal(Page) shl REGEXP_CHAR_CLASS_PAGE_BITS;
-      while (RangeIndex < RangeCount) and
-            (FCharClasses[Result].Ranges[RangeIndex].Hi < PageLo) do
+      while (RangeIndex < ARanges.Count) and
+            (ARanges.Items[RangeIndex].Hi < PageLo) do
         Inc(RangeIndex);
       FCharClasses[Result].PageFirstRange[Page] := RangeIndex;
     end;
-  end
-  else
-    SetLength(FCharClasses[Result].PageFirstRange, 0);
+  end;
 end;
 
 function TRegExpCompiler.AddStringSet(
@@ -774,7 +798,7 @@ begin
   Inc(FTableBytes, SetBytes);
   SetLength(FStringSets, Result + 1);
 
-  FStringSets[Result].CharClassIndex := AddCharClass(AContents.Ranges, AContents.RangeCount);
+  FStringSets[Result].CharClassIndex := AddCharClass(AContents.Ranges);
   // String sets exist only under v, where i stores the strings folded
   // (SimpleCaseFoldClassContents) and the ranges closed under folding.
   FStringSets[Result].IgnoreCase := FModifier.IgnoreCase;
@@ -795,90 +819,214 @@ begin
 end;
 
 procedure TRegExpCompiler.EmitCharMatch(ACodePoint: Cardinal);
-var
-  Ranges: array[0..1] of TRegExpCharRange;
 begin
   if FModifier.IgnoreCase then
   begin
-    Ranges[0].Lo := ACodePoint;
-    Ranges[0].Hi := ACodePoint;
-    EmitCharClassRanges(Ranges, 1, False);
+    FClassRanges.Count := 0;
+    AddRange(FClassRanges, ACodePoint, ACodePoint);
+    EmitCharClass(FClassRanges, False);
     Exit;
   end;
   Emit(EncodeOpBx(RX_CHAR, Integer(ACodePoint)));
 end;
 
-procedure TRegExpCompiler.AddRange(var ARanges: array of TRegExpCharRange;
-  var ARangeCount: Integer; ALo, AHi: Cardinal);
+// Makes room for AAdditional more ranges. It may merge the ranges, so their
+// places and their number can change. As at least half of Items is free
+// afterwards, the ranges added since pay for that.
+procedure TRegExpCompiler.ReserveRanges(var ARanges: TRegExpRangeList;
+  const AAdditional: Integer);
+var
+  Capacity: Integer;
 begin
-  if ARangeCount >= Length(ARanges) then
+  if ARanges.Count + AAdditional <= Length(ARanges.Items) then
     Exit;
-  ARanges[ARangeCount].Lo := ALo;
-  ARanges[ARangeCount].Hi := AHi;
-  Inc(ARangeCount);
+  NormalizeRanges(ARanges);
+  Capacity := Max(MIN_RANGE_CAPACITY, (ARanges.Count + AAdditional) * 2);
+  if Capacity <= Length(ARanges.Items) then
+    Exit;
+  CheckTableResize(Length(ARanges.Items), Capacity, SizeOf(TRegExpCharRange));
+  SetLength(ARanges.Items, Capacity);
+end;
+
+procedure TRegExpCompiler.FreeRanges(var ARanges: TRegExpRangeList);
+begin
+  Dec(FTableBytes, Int64(Length(ARanges.Items)) * SizeOf(TRegExpCharRange));
+  ARanges := Default(TRegExpRangeList);
+end;
+
+procedure TRegExpCompiler.AddRange(var ARanges: TRegExpRangeList;
+  const ALo, AHi: Cardinal);
+begin
+  if ARanges.Count = Length(ARanges.Items) then
+    ReserveRanges(ARanges, 1);
+  ARanges.Items[ARanges.Count].Lo := ALo;
+  ARanges.Items[ARanges.Count].Hi := AHi;
+  Inc(ARanges.Count);
+end;
+
+procedure TRegExpCompiler.AddRanges(var ARanges: TRegExpRangeList;
+  const AAdded: array of TRegExpCharRange);
+var
+  I: Integer;
+begin
+  CountSteps(Length(AAdded));
+  ReserveRanges(ARanges, Length(AAdded));
+  for I := 0 to High(AAdded) do
+    AddRange(ARanges, AAdded[I].Lo, AAdded[I].Hi);
+end;
+
+// Adds every code point outside the first ACount ranges of AExcluded, which
+// are sorted and merged.
+procedure TRegExpCompiler.AddComplement(var ARanges: TRegExpRangeList;
+  const AExcluded: array of TRegExpCharRange; const ACount: Integer);
+var
+  I: Integer;
+  Next: Cardinal;
+begin
+  CountSteps(ACount + 1);
+  ReserveRanges(ARanges, ACount + 1);
+  Next := 0;
+  for I := 0 to ACount - 1 do
+  begin
+    if AExcluded[I].Lo > Next then
+      AddRange(ARanges, Next, AExcluded[I].Lo - 1);
+    Next := AExcluded[I].Hi + 1;
+  end;
+  if Next <= LAST_CODE_POINT then
+    AddRange(ARanges, Next, LAST_CODE_POINT);
+end;
+
+// Adds ASrc's ranges to ADest and leaves ASrc with none. The shorter list is
+// the one that is copied, so a set nested many levels deep is not copied at
+// each level.
+procedure TRegExpCompiler.MoveRanges(var ADest, ASrc: TRegExpRangeList);
+var
+  I: Integer;
+  Swap: TRegExpRangeList;
+begin
+  if ASrc.Count > ADest.Count then
+  begin
+    Swap := ADest;
+    ADest := ASrc;
+    ASrc := Swap;
+  end;
+  ReserveRanges(ADest, ASrc.Count);
+  for I := 0 to ASrc.Count - 1 do
+    AddRange(ADest, ASrc.Items[I].Lo, ASrc.Items[I].Hi);
+  ASrc.Count := 0;
+end;
+
+procedure TRegExpCompiler.NormalizeRanges(var ARanges: TRegExpRangeList);
+begin
+  CountSteps(ARanges.Count);
+  CheckWorkspace(Int64(ARanges.Count div 2) * SizeOf(TRegExpCharRange));
+  NormalizeCharRanges(ARanges.Items, ARanges.Count);
+end;
+
+procedure TRegExpCompiler.ComplementRanges(var ARanges: TRegExpRangeList);
+var
+  I, Count: Integer;
+  Next: Cardinal;
+  Range: TRegExpCharRange;
+begin
+  NormalizeRanges(ARanges);
+  Next := 0;
+  Count := 0;
+  for I := 0 to ARanges.Count - 1 do
+  begin
+    Range := ARanges.Items[I];
+    if Range.Lo > Next then
+    begin
+      ARanges.Items[Count].Lo := Next;
+      ARanges.Items[Count].Hi := Range.Lo - 1;
+      Inc(Count);
+    end;
+    Next := Range.Hi + 1;
+  end;
+  ARanges.Count := Count;
+  if Next <= LAST_CODE_POINT then
+    AddRange(ARanges, Next, LAST_CODE_POINT);
+end;
+
+// Adds the code points that match a member with the i flag. With the u or v
+// flag that is simple case folding (ES2026 §22.2.2.7.3 Canonicalize step 1),
+// without them the uppercase mapping.
+procedure TRegExpCompiler.CloseUnderCaseFolding(var ARanges: TRegExpRangeList);
+begin
+  NormalizeRanges(ARanges);
+  if FUnicode then
+    AddRanges(ARanges,
+      UnicodeSimpleCaseFoldingAdditions(ARanges.Items, ARanges.Count))
+  else
+    AddRanges(ARanges,
+      RegExpNonUnicodeCaseFoldingAdditions(ARanges.Items, ARanges.Count));
 end;
 
 procedure TRegExpCompiler.AddWordCharacterRanges(
-  var ARanges: array of TRegExpCharRange; var ARangeCount: Integer);
+  var ARanges: TRegExpRangeList);
 begin
-  AddRange(ARanges, ARangeCount, Ord('0'), Ord('9'));
-  AddRange(ARanges, ARangeCount, Ord('A'), Ord('Z'));
-  AddRange(ARanges, ARangeCount, Ord('_'), Ord('_'));
-  AddRange(ARanges, ARangeCount, Ord('a'), Ord('z'));
+  AddRange(ARanges, Ord('0'), Ord('9'));
+  AddRange(ARanges, Ord('A'), Ord('Z'));
+  AddRange(ARanges, Ord('_'), Ord('_'));
+  AddRange(ARanges, Ord('a'), Ord('z'));
 end;
 
-procedure TRegExpCompiler.AddBuiltinCharClass(AEscapeChar: Char;
-  var ARanges: array of TRegExpCharRange; var ARangeCount: Integer);
+procedure TRegExpCompiler.AddBuiltinCharClass(const AEscapeChar: Char;
+  var ARanges: TRegExpRangeList);
+var
+  Word: TRegExpRangeList;
 begin
   case AEscapeChar of
     'd':
-      AddRange(ARanges, ARangeCount, Ord('0'), Ord('9'));
+      AddRange(ARanges, Ord('0'), Ord('9'));
     'D':
       begin
-        AddRange(ARanges, ARangeCount, 0, Ord('0') - 1);
-        AddRange(ARanges, ARangeCount, Ord('9') + 1, $10FFFF);
+        AddRange(ARanges, 0, Ord('0') - 1);
+        AddRange(ARanges, Ord('9') + 1, LAST_CODE_POINT);
       end;
     'w':
-      AddWordCharacterRanges(ARanges, ARangeCount);
+      AddWordCharacterRanges(ARanges);
     'W':
       begin
-        if FModifier.IgnoreCase and FUnicode then
-          AddCaseFoldedWordComplementRanges(ARanges, ARangeCount)
-        else
-        begin
-          AddRange(ARanges, ARangeCount, 0, Ord('0') - 1);
-          AddRange(ARanges, ARangeCount, Ord('9') + 1, Ord('A') - 1);
-          AddRange(ARanges, ARangeCount, Ord('Z') + 1, Ord('_') - 1);
-          AddRange(ARanges, ARangeCount, Ord('_') + 1, Ord('a') - 1);
-          AddRange(ARanges, ARangeCount, Ord('z') + 1, $10FFFF);
+        // ES2026 §22.2.2.9.3 WordCharacters(rer): with u or v and i, the word
+        // characters include those that fold to one.
+        Word := Default(TRegExpRangeList);
+        try
+          AddWordCharacterRanges(Word);
+          if FModifier.IgnoreCase and FUnicode then
+            CloseUnderCaseFolding(Word);
+          ComplementRanges(Word);
+          MoveRanges(ARanges, Word);
+        finally
+          FreeRanges(Word);
         end;
       end;
     's':
       begin
-        AddRange(ARanges, ARangeCount, $09, $0D);
-        AddRange(ARanges, ARangeCount, $20, $20);
-        AddRange(ARanges, ARangeCount, $A0, $A0);
-        AddRange(ARanges, ARangeCount, $1680, $1680);
-        AddRange(ARanges, ARangeCount, $2000, $200A);
-        AddRange(ARanges, ARangeCount, $2028, $2029);
-        AddRange(ARanges, ARangeCount, $202F, $202F);
-        AddRange(ARanges, ARangeCount, $205F, $205F);
-        AddRange(ARanges, ARangeCount, $3000, $3000);
-        AddRange(ARanges, ARangeCount, $FEFF, $FEFF);
+        AddRange(ARanges, $09, $0D);
+        AddRange(ARanges, $20, $20);
+        AddRange(ARanges, $A0, $A0);
+        AddRange(ARanges, $1680, $1680);
+        AddRange(ARanges, $2000, $200A);
+        AddRange(ARanges, $2028, $2029);
+        AddRange(ARanges, $202F, $202F);
+        AddRange(ARanges, $205F, $205F);
+        AddRange(ARanges, $3000, $3000);
+        AddRange(ARanges, $FEFF, $FEFF);
       end;
     'S':
       begin
-        AddRange(ARanges, ARangeCount, 0, $08);
-        AddRange(ARanges, ARangeCount, $0E, $1F);
-        AddRange(ARanges, ARangeCount, $21, $9F);
-        AddRange(ARanges, ARangeCount, $A1, $167F);
-        AddRange(ARanges, ARangeCount, $1681, $1FFF);
-        AddRange(ARanges, ARangeCount, $200B, $2027);
-        AddRange(ARanges, ARangeCount, $202A, $202E);
-        AddRange(ARanges, ARangeCount, $2030, $205E);
-        AddRange(ARanges, ARangeCount, $2060, $2FFF);
-        AddRange(ARanges, ARangeCount, $3001, $FEFE);
-        AddRange(ARanges, ARangeCount, $FF00, $10FFFF);
+        AddRange(ARanges, 0, $08);
+        AddRange(ARanges, $0E, $1F);
+        AddRange(ARanges, $21, $9F);
+        AddRange(ARanges, $A1, $167F);
+        AddRange(ARanges, $1681, $1FFF);
+        AddRange(ARanges, $200B, $2027);
+        AddRange(ARanges, $202A, $202E);
+        AddRange(ARanges, $2030, $205E);
+        AddRange(ARanges, $2060, $2FFF);
+        AddRange(ARanges, $3001, $FEFE);
+        AddRange(ARanges, $FF00, LAST_CODE_POINT);
       end;
   end;
 end;
@@ -982,22 +1130,12 @@ begin
     raise EConvertError.Create('Invalid Unicode property name: ' + PropPart);
 end;
 
-procedure TRegExpCompiler.GetUnicodePropertyRanges(const APropertyName: string;
-  var ARanges: array of TRegExpCharRange; var ARangeCount: Integer);
+// The code points with a property, in order and without overlap.
+function TRegExpCompiler.UnicodePropertyRanges(
+  const APropertyName: string): TRegExpCharRangeArray;
 var
-  EqPos, I: Integer;
+  EqPos: Integer;
   LookupPropPart, LookupValuePart, PropPart, ValuePart: string;
-  ICURanges: TUnicodePropertyRangeArray;
-
-  procedure CopyICURanges;
-  var
-    J: Integer;
-  begin
-    if ARangeCount + Length(ICURanges) > Length(ARanges) then
-      raise EConvertError.Create('Unicode property range count exceeds buffer capacity');
-    for J := 0 to High(ICURanges) do
-      AddRange(ARanges, ARangeCount, ICURanges[J].Lo, ICURanges[J].Hi);
-  end;
 
   procedure SubtractUnicodeRanges(var ABase: TUnicodePropertyRangeArray;
     const ARemove: TUnicodePropertyRangeArray);
@@ -1060,7 +1198,7 @@ var
        ((LookupValuePart = 'Zyyy') or (ValuePart = 'Common')) and
        (TryGetUnicodePropertyRanges('scx/Zzzz', UnknownRanges) or
         TryGetUnicodePropertyRanges('scx/Unknown', UnknownRanges)) then
-      SubtractUnicodeRanges(ICURanges, UnknownRanges);
+      SubtractUnicodeRanges(Result, UnknownRanges);
   end;
 
 begin
@@ -1098,132 +1236,55 @@ begin
   if EqPos > 0 then
   begin
     if TryGetUnicodePropertyRanges(LookupPropPart + '/' + LookupValuePart,
-       ICURanges) then
+       Result) then
     begin
       ExcludeUnknownFromCommonScriptExtensions;
-      CopyICURanges;
       Exit;
     end;
 
     if (LookupValuePart <> ValuePart) and
        TryGetUnicodePropertyRanges(LookupPropPart + '/' + ValuePart,
-       ICURanges) then
+       Result) then
     begin
       ExcludeUnknownFromCommonScriptExtensions;
-      CopyICURanges;
       Exit;
     end;
   end
   else
   begin
-    if TryGetUnicodePropertyRanges(APropertyName, ICURanges) then
-    begin
-      CopyICURanges;
+    if TryGetUnicodePropertyRanges(APropertyName, Result) or
+       TryGetUnicodePropertyRanges('gc/' + APropertyName, Result) then
       Exit;
-    end;
-
-    if TryGetUnicodePropertyRanges('gc/' + APropertyName, ICURanges) then
-    begin
-      CopyICURanges;
-      Exit;
-    end;
   end;
 
-  if TryICUGetUnicodePropertyRanges(PropPart, ValuePart, ICURanges) then
+  if TryICUGetUnicodePropertyRanges(PropPart, ValuePart, Result) then
   begin
     ExcludeUnknownFromCommonScriptExtensions;
-    CopyICURanges;
     Exit;
   end;
 
   raise EConvertError.Create('Invalid Unicode property name: ' + APropertyName);
 end;
 
-function CharRangesToUnicodeRanges(const ARanges: array of TRegExpCharRange;
-  ARangeCount: Integer): TUnicodePropertyRangeArray;
-var
-  I: Integer;
-begin
-  SetLength(Result, ARangeCount);
-  for I := 0 to ARangeCount - 1 do
-  begin
-    Result[I].Lo := ARanges[I].Lo;
-    Result[I].Hi := ARanges[I].Hi;
-  end;
-end;
-
-function UnicodeRangesToCharRanges(const ARanges: TUnicodePropertyRangeArray):
-  TRegExpCharRangeArray;
-var
-  I: Integer;
-begin
-  SetLength(Result, Length(ARanges));
-  for I := 0 to High(ARanges) do
-  begin
-    Result[I].Lo := ARanges[I].Lo;
-    Result[I].Hi := ARanges[I].Hi;
-  end;
-end;
-
 procedure TRegExpCompiler.EmitUnicodePropertyClass(const APropertyName: string;
   ANegated: Boolean);
 var
-  Ranges: array[0..MAX_CHAR_RANGES - 1] of TRegExpCharRange;
-  FoldRanges: TUnicodePropertyRangeArray;
-  RangeCount: Integer;
+  Ranges: TRegExpCharRangeArray;
 begin
-  RangeCount := 0;
-  GetUnicodePropertyRanges(APropertyName, Ranges, RangeCount);
+  Ranges := UnicodePropertyRanges(APropertyName);
+  FClassRanges.Count := 0;
   // With the u flag, \P{} is the complement of the unfolded property, and a
-  // code point matches when any member of it shares its canonical form: the
-  // complement of the property's largest scf-closed subset. With v,
-  // ES2026 §22.2.2.9.6 CharacterComplement(rer, S) takes the folded property
-  // within AllCharacters, which EmitCharClassRanges gives by negating the
-  // property's scf closure.
-  if ANegated and FModifier.IgnoreCase and FUnicode and not FUnicodeSets then
+  // code point matches when any member of it shares its canonical form. With
+  // v, ES2026 §22.2.2.9.6 CharacterComplement(rer, S) takes the folded
+  // property within AllCharacters, which negating the folded class gives.
+  if ANegated and not FUnicodeSets then
   begin
-    FoldRanges := CharRangesToUnicodeRanges(Ranges, RangeCount);
-    ReduceUnicodeSimpleCaseFoldClosed(FoldRanges);
-    EmitRawCharClassRanges(UnicodeRangesToCharRanges(FoldRanges), True);
-    Exit;
-  end;
-  EmitCharClassRanges(Ranges, RangeCount, ANegated);
-end;
-
-procedure NormalizeRanges(var ARanges: array of TRegExpCharRange;
-  var ARangeCount: Integer);
-var
-  I, J, WriteIdx: Integer;
-  Temp: TRegExpCharRange;
-begin
-  if ARangeCount <= 1 then
-    Exit;
-  for I := 1 to ARangeCount - 1 do
-  begin
-    Temp := ARanges[I];
-    J := I - 1;
-    while (J >= 0) and (ARanges[J].Lo > Temp.Lo) do
-    begin
-      ARanges[J + 1] := ARanges[J];
-      Dec(J);
-    end;
-    ARanges[J + 1] := Temp;
-  end;
-  WriteIdx := 0;
-  for I := 1 to ARangeCount - 1 do
-  begin
-    if ARanges[I].Lo <= ARanges[WriteIdx].Hi + 1 then
-    begin
-      if ARanges[I].Hi > ARanges[WriteIdx].Hi then
-        ARanges[WriteIdx].Hi := ARanges[I].Hi;
-    end
-    else
-    begin
-      Inc(WriteIdx);
-      ARanges[WriteIdx] := ARanges[I];
-    end;
-  end;
-  ARangeCount := WriteIdx + 1;
+    AddComplement(FClassRanges, Ranges, Length(Ranges));
+    ANegated := False;
+  end
+  else
+    AddRanges(FClassRanges, Ranges);
+  EmitCharClass(FClassRanges, ANegated);
 end;
 
 { every byte, the padding after the two flags included: a compiled program is kept in engine memory, which an engine
@@ -1337,155 +1398,24 @@ begin
   end;
 end;
 
-procedure IntersectRanges(
-  const ALeft: array of TRegExpCharRange; ALeftCount: Integer;
-  const ARight: array of TRegExpCharRange; ARightCount: Integer;
-  var AOut: array of TRegExpCharRange; var AOutCount: Integer);
-var
-  I, J: Integer;
-  Lo, Hi: Cardinal;
-begin
-  AOutCount := 0;
-  I := 0;
-  J := 0;
-  while (I < ALeftCount) and (J < ARightCount) do
-  begin
-    if ALeft[I].Lo > ARight[J].Lo then
-      Lo := ALeft[I].Lo
-    else
-      Lo := ARight[J].Lo;
-    if ALeft[I].Hi < ARight[J].Hi then
-      Hi := ALeft[I].Hi
-    else
-      Hi := ARight[J].Hi;
-    if Lo <= Hi then
-    begin
-      if AOutCount < Length(AOut) then
-      begin
-        AOut[AOutCount].Lo := Lo;
-        AOut[AOutCount].Hi := Hi;
-        Inc(AOutCount);
-      end;
-    end;
-    if ALeft[I].Hi < ARight[J].Hi then
-      Inc(I)
-    else
-      Inc(J);
-  end;
-end;
-
-procedure SubtractRanges(
-  const ALeft: array of TRegExpCharRange; ALeftCount: Integer;
-  const ARight: array of TRegExpCharRange; ARightCount: Integer;
-  var AOut: array of TRegExpCharRange; var AOutCount: Integer);
-var
-  I, J: Integer;
-  CurLo, CurHi: Cardinal;
-begin
-  AOutCount := 0;
-  J := 0;
-  for I := 0 to ALeftCount - 1 do
-  begin
-    CurLo := ALeft[I].Lo;
-    CurHi := ALeft[I].Hi;
-    while (J < ARightCount) and (ARight[J].Hi < CurLo) do
-      Inc(J);
-    while (J < ARightCount) and (ARight[J].Lo <= CurHi) do
-    begin
-      if ARight[J].Lo > CurLo then
-      begin
-        if AOutCount < Length(AOut) then
-        begin
-          AOut[AOutCount].Lo := CurLo;
-          AOut[AOutCount].Hi := ARight[J].Lo - 1;
-          Inc(AOutCount);
-        end;
-      end;
-      if ARight[J].Hi >= CurHi then
-      begin
-        CurLo := CurHi + 1;
-        Break;
-      end;
-      CurLo := ARight[J].Hi + 1;
-      Inc(J);
-    end;
-    if CurLo <= CurHi then
-    begin
-      if AOutCount < Length(AOut) then
-      begin
-        AOut[AOutCount].Lo := CurLo;
-        AOut[AOutCount].Hi := CurHi;
-        Inc(AOutCount);
-      end;
-    end;
-  end;
-end;
-
-procedure TRegExpCompiler.AddCaseFoldedWordComplementRanges(
-  var ARanges: array of TRegExpCharRange; var ARangeCount: Integer);
-var
-  AllRange: array[0..0] of TRegExpCharRange;
-  ComplementRanges: array[0..MAX_CHAR_RANGES - 1] of TRegExpCharRange;
-  FoldRanges: TUnicodePropertyRangeArray;
-  FoldedRanges: array[0..MAX_CHAR_RANGES - 1] of TRegExpCharRange;
-  WordRanges: array[0..MAX_CHAR_RANGES - 1] of TRegExpCharRange;
-  ComplementCount, FoldedCount, I, WordCount: Integer;
-begin
-  WordCount := 0;
-  AddWordCharacterRanges(WordRanges, WordCount);
-  SetLength(FoldRanges, WordCount);
-  for I := 0 to WordCount - 1 do
-  begin
-    FoldRanges[I].Lo := WordRanges[I].Lo;
-    FoldRanges[I].Hi := WordRanges[I].Hi;
-  end;
-  ExpandUnicodeSimpleCaseFolding(FoldRanges);
-  if Length(FoldRanges) > Length(FoldedRanges) then
-    raise EConvertError.Create('Folded word character range count exceeds buffer capacity');
-  FoldedCount := Length(FoldRanges);
-  for I := 0 to FoldedCount - 1 do
-  begin
-    FoldedRanges[I].Lo := FoldRanges[I].Lo;
-    FoldedRanges[I].Hi := FoldRanges[I].Hi;
-  end;
-  NormalizeRanges(FoldedRanges, FoldedCount);
-
-  AllRange[0].Lo := 0;
-  AllRange[0].Hi := $10FFFF;
-  SubtractRanges(AllRange, 1, FoldedRanges, FoldedCount,
-    ComplementRanges, ComplementCount);
-  for I := 0 to ComplementCount - 1 do
-    AddRange(ARanges, ARangeCount, ComplementRanges[I].Lo,
-      ComplementRanges[I].Hi);
-end;
-
 procedure TRegExpCompiler.InitClassContents(var AContents: TRegExpClassContents);
 begin
-  ClearClassContents(AContents);
-  CheckTableResize(0, MAX_CHAR_RANGES, SizeOf(TRegExpCharRange));
-  SetLength(AContents.Ranges, MAX_CHAR_RANGES);
-  AContents.RangeCount := 0;
+  AContents := Default(TRegExpClassContents);
+end;
+
+procedure TRegExpCompiler.FreeClassStrings(var AContents: TRegExpClassContents);
+begin
+  Dec(FTableBytes, Int64(Length(AContents.Strings)) * SizeOf(TRegExpStringSequence) +
+    AContents.CodePointBytes);
+  AContents.Strings := nil;
   AContents.StringCount := 0;
   AContents.CodePointBytes := 0;
 end;
 
 procedure TRegExpCompiler.ClearClassContents(var AContents: TRegExpClassContents);
 begin
-  if Length(AContents.Ranges) = 0 then Exit;
-  Dec(FTableBytes, Int64(Length(AContents.Ranges)) * SizeOf(TRegExpCharRange) +
-    Int64(Length(AContents.Strings)) * SizeOf(TRegExpStringSequence) + AContents.CodePointBytes);
-  AContents := Default(TRegExpClassContents);
-end;
-
-procedure AddClassRange(var AContents: TRegExpClassContents;
-  ALo, AHi: Cardinal);
-begin
-  if AContents.RangeCount < Length(AContents.Ranges) then
-  begin
-    AContents.Ranges[AContents.RangeCount].Lo := ALo;
-    AContents.Ranges[AContents.RangeCount].Hi := AHi;
-    Inc(AContents.RangeCount);
-  end;
+  FreeRanges(AContents.Ranges);
+  FreeClassStrings(AContents);
 end;
 
 procedure TRegExpCompiler.EnsureClassStringCapacity(var AContents: TRegExpClassContents);
@@ -1493,7 +1423,7 @@ var
   Capacity: Integer;
 begin
   if AContents.StringCount < Length(AContents.Strings) then Exit;
-  Capacity := AContents.StringCount + 16;
+  Capacity := Max(MIN_STRING_CAPACITY, AContents.StringCount * 2);
   CheckTableResize(Length(AContents.Strings), Capacity, SizeOf(TRegExpStringSequence));
   SetLength(AContents.Strings, Capacity);
 end;
@@ -1518,15 +1448,16 @@ begin
   Inc(FTableBytes, Bytes);
 end;
 
-// The caller discards the source after the merge. Only its sequence records
-// are copied. The code-point arrays move to the destination's accounting.
+// The caller discards the source after the merge. Only its ranges, or the
+// destination's when they are fewer, and its sequence records are copied. The
+// code-point arrays move to the destination's accounting.
 procedure TRegExpCompiler.MergeClassContents(var ADest, ASrc: TRegExpClassContents);
 var
   I: Integer;
   Bytes: Int64;
 begin
-  for I := 0 to ASrc.RangeCount - 1 do
-    AddClassRange(ADest, ASrc.Ranges[I].Lo, ASrc.Ranges[I].Hi);
+  MoveRanges(ADest.Ranges, ASrc.Ranges);
+  CountSteps(ASrc.StringCount);
   for I := 0 to ASrc.StringCount - 1 do
   begin
     EnsureClassStringCapacity(ADest);
@@ -1538,69 +1469,47 @@ begin
   end;
 end;
 
-procedure TRegExpCompiler.FilterClassStrings(var ADest: TRegExpClassContents;
-  const ARight: TRegExpClassContents; AKeepMatched: Boolean);
+// Shorter strings first, those of one length by their code points.
+function TRegExpCompiler.CompareClassStrings(const ALeft,
+  ARight: TRegExpStringSequence): Integer;
 var
-  I, J: Integer;
-  Found: Boolean;
-  ResultStrings: array of TRegExpStringSequence;
-  ResultStringCount: Integer;
-  KeptBytes: Int64;
+  I: Integer;
 begin
-  ResultStringCount := 0;
-  KeptBytes := 0;
-  CheckWorkspace(Int64(ADest.StringCount) * 2 * SizeOf(TRegExpStringSequence));
-  SetLength(ResultStrings, ADest.StringCount);
-  for I := 0 to ADest.StringCount - 1 do
-  begin
-    Found := False;
-    for J := 0 to ARight.StringCount - 1 do
-    begin
-      if Length(ADest.Strings[I].CodePoints) = Length(ARight.Strings[J].CodePoints) then
-      begin
-        Found := True;
-        if Length(ADest.Strings[I].CodePoints) > 0 then
-          Found := CompareMem(@ADest.Strings[I].CodePoints[0],
-            @ARight.Strings[J].CodePoints[0],
-            Length(ADest.Strings[I].CodePoints) * SizeOf(Cardinal));
-      end;
-      if Found then
-        Break;
-    end;
-    if Found = AKeepMatched then
-    begin
-      ResultStrings[ResultStringCount] := ADest.Strings[I];
-      Inc(ResultStringCount);
-      Inc(KeptBytes, Int64(Length(ADest.Strings[I].CodePoints)) * SizeOf(Cardinal));
-    end;
-  end;
-  ADest.StringCount := ResultStringCount;
-  Dec(FTableBytes, Int64(Length(ADest.Strings) - ResultStringCount) * SizeOf(TRegExpStringSequence) +
-    ADest.CodePointBytes - KeptBytes);
-  ADest.CodePointBytes := KeptBytes;
-  SetLength(ADest.Strings, ResultStringCount);
-  for I := 0 to ResultStringCount - 1 do
-    ADest.Strings[I] := ResultStrings[I];
+  Result := Length(ALeft.CodePoints) - Length(ARight.CodePoints);
+  if Result <> 0 then
+    Exit;
+  CountSteps(Length(ALeft.CodePoints));
+  for I := 0 to High(ALeft.CodePoints) do
+    if ALeft.CodePoints[I] < ARight.CodePoints[I] then
+      Exit(-1)
+    else if ALeft.CodePoints[I] > ARight.CodePoints[I] then
+      Exit(1);
 end;
 
-// Orders the strings shortest first, keeping the order of strings of the same
-// length, so that reading them backwards tries the longest first.
-procedure TRegExpCompiler.SortClassStringsByLength(
-  var AContents: TRegExpClassContents);
+// Orders the strings shortest first, so that reading them backwards tries the
+// longest first. Strings of the same length keep their order, or are sorted by
+// their code points with AByCodePoints.
+procedure TRegExpCompiler.SortClassStrings(
+  var AContents: TRegExpClassContents; const AByCodePoints: Boolean);
 var
   Source, Target, Swap: array of TRegExpStringSequence;
   Width, Lo, Mid, Hi, L, R, K: Integer;
-  Sorted: Boolean;
+
+  function InOrder(const ALeft, ARight: TRegExpStringSequence): Boolean;
+  begin
+    CountStep;
+    if AByCodePoints then
+      Result := CompareClassStrings(ALeft, ARight) <= 0
+    else
+      Result := Length(ALeft.CodePoints) <= Length(ARight.CodePoints);
+  end;
+
 begin
-  Sorted := True;
-  for K := 1 to AContents.StringCount - 1 do
-    if Length(AContents.Strings[K - 1].CodePoints) >
-       Length(AContents.Strings[K].CodePoints) then
-    begin
-      Sorted := False;
-      Break;
-    end;
-  if Sorted then
+  K := 1;
+  while (K < AContents.StringCount) and
+    InOrder(AContents.Strings[K - 1], AContents.Strings[K]) do
+    Inc(K);
+  if K >= AContents.StringCount then
     Exit;
   CheckTableResize(0, 2 * AContents.StringCount, SizeOf(TRegExpStringSequence));
   try
@@ -1619,8 +1528,7 @@ begin
         L := Lo;
         R := Mid;
         for K := Lo to Hi - 1 do
-          if (L < Mid) and ((R >= Hi) or
-             (Length(Source[L].CodePoints) <= Length(Source[R].CodePoints))) then
+          if (L < Mid) and ((R >= Hi) or InOrder(Source[L], Source[R])) then
           begin
             Target[K] := Source[L];
             Inc(L);
@@ -1644,47 +1552,50 @@ begin
   end;
 end;
 
-procedure TRegExpCompiler.ApplyClassSetOp(var ADest: TRegExpClassContents;
-  const ARight: TRegExpClassContents; AIsIntersect: Boolean);
+// Keeps the strings of ADest that ARight has too, or without AKeepMatched
+// those it does not have. It sorts both and goes over them together, which
+// also finds and drops a string that ADest has twice. The order this leaves
+// makes no difference to a match: two strings of one length never match at
+// the same place.
+procedure TRegExpCompiler.FilterClassStrings(var ADest,
+  ARight: TRegExpClassContents; const AKeepMatched: Boolean);
 var
-  ResultRanges: array[0..MAX_CHAR_RANGES - 1] of TRegExpCharRange;
-  ResultCount: Integer;
-  NormLeft, NormRight: array[0..MAX_CHAR_RANGES - 1] of TRegExpCharRange;
-  NormLeftCount, NormRightCount, I: Integer;
+  I, Kept, Right, Order: Integer;
+  Keep: Boolean;
 begin
-  NormLeftCount := ADest.RangeCount;
-  for I := 0 to NormLeftCount - 1 do
-    NormLeft[I] := ADest.Ranges[I];
-  NormalizeRanges(NormLeft, NormLeftCount);
-  NormRightCount := ARight.RangeCount;
-  for I := 0 to NormRightCount - 1 do
-    NormRight[I] := ARight.Ranges[I];
-  NormalizeRanges(NormRight, NormRightCount);
-  if AIsIntersect then
-    IntersectRanges(NormLeft, NormLeftCount, NormRight, NormRightCount,
-      ResultRanges, ResultCount)
-  else
-    SubtractRanges(NormLeft, NormLeftCount, NormRight, NormRightCount,
-      ResultRanges, ResultCount);
-  ADest.RangeCount := ResultCount;
-  for I := 0 to ResultCount - 1 do
-    ADest.Ranges[I] := ResultRanges[I];
-  FilterClassStrings(ADest, ARight, AIsIntersect);
-end;
-
-procedure ComplementContents(var AContents: TRegExpClassContents);
-var
-  AllRange: array[0..0] of TRegExpCharRange;
-  ResultRanges: array[0..MAX_CHAR_RANGES - 1] of TRegExpCharRange;
-  ResultCount, I: Integer;
-begin
-  AllRange[0].Lo := 0;
-  AllRange[0].Hi := $10FFFF;
-  SubtractRanges(AllRange, 1, AContents.Ranges, AContents.RangeCount,
-    ResultRanges, ResultCount);
-  AContents.RangeCount := ResultCount;
-  for I := 0 to ResultCount - 1 do
-    AContents.Ranges[I] := ResultRanges[I];
+  if (ADest.StringCount = 0) or
+     ((ARight.StringCount = 0) and not AKeepMatched) then
+    Exit;
+  SortClassStrings(ADest, True);
+  SortClassStrings(ARight, True);
+  Kept := 0;
+  Right := 0;
+  for I := 0 to ADest.StringCount - 1 do
+  begin
+    CountStep;
+    Order := 1;
+    while (Right < ARight.StringCount) and (Order > 0) do
+    begin
+      Order := CompareClassStrings(ADest.Strings[I], ARight.Strings[Right]);
+      if Order > 0 then
+        Inc(Right);
+    end;
+    Keep := ((Order = 0) = AKeepMatched) and ((Kept = 0) or
+      (CompareClassStrings(ADest.Strings[Kept - 1], ADest.Strings[I]) <> 0));
+    if Keep then
+    begin
+      ADest.Strings[Kept] := ADest.Strings[I];
+      Inc(Kept);
+    end
+    else
+    begin
+      Dec(ADest.CodePointBytes, Int64(Length(ADest.Strings[I].CodePoints)) * SizeOf(Cardinal));
+      Dec(FTableBytes, Int64(Length(ADest.Strings[I].CodePoints)) * SizeOf(Cardinal));
+    end;
+  end;
+  for I := Kept to ADest.StringCount - 1 do
+    ADest.Strings[I].CodePoints := nil;
+  ADest.StringCount := Kept;
 end;
 
 function TRegExpCompiler.IsStringProperty(const APropertyName: string): Boolean;
@@ -1716,7 +1627,7 @@ begin
       for I := 0 to High(Sequences) do
       begin
         if Length(Sequences[I].CodePoints) = 1 then
-          AddClassRange(AContents, Sequences[I].CodePoints[0],
+          AddRange(AContents.Ranges, Sequences[I].CodePoints[0],
             Sequences[I].CodePoints[0])
         else if Length(Sequences[I].CodePoints) > 1 then
           AddClassString(AContents, Sequences[I].CodePoints);
@@ -1740,156 +1651,156 @@ begin
 
   if APropertyName = 'Basic_Emoji' then
   begin
-    AddClassRange(AContents, $231A, $231B);
-    AddClassRange(AContents, $23E9, $23F3);
-    AddClassRange(AContents, $23F8, $23FA);
-    AddClassRange(AContents, $25AA, $25AB);
-    AddClassRange(AContents, $25B6, $25B6);
-    AddClassRange(AContents, $25C0, $25C0);
-    AddClassRange(AContents, $25FB, $25FE);
-    AddClassRange(AContents, $2600, $2604);
-    AddClassRange(AContents, $260E, $260E);
-    AddClassRange(AContents, $2611, $2611);
-    AddClassRange(AContents, $2614, $2615);
-    AddClassRange(AContents, $2618, $2618);
-    AddClassRange(AContents, $261D, $261D);
-    AddClassRange(AContents, $2620, $2620);
-    AddClassRange(AContents, $2622, $2623);
-    AddClassRange(AContents, $2626, $2626);
-    AddClassRange(AContents, $262A, $262A);
-    AddClassRange(AContents, $262E, $262F);
-    AddClassRange(AContents, $2638, $263A);
-    AddClassRange(AContents, $2640, $2640);
-    AddClassRange(AContents, $2642, $2642);
-    AddClassRange(AContents, $2648, $2653);
-    AddClassRange(AContents, $265F, $2660);
-    AddClassRange(AContents, $2663, $2663);
-    AddClassRange(AContents, $2665, $2666);
-    AddClassRange(AContents, $2668, $2668);
-    AddClassRange(AContents, $267B, $267B);
-    AddClassRange(AContents, $267E, $267F);
-    AddClassRange(AContents, $2692, $2697);
-    AddClassRange(AContents, $2699, $2699);
-    AddClassRange(AContents, $269B, $269C);
-    AddClassRange(AContents, $26A0, $26A1);
-    AddClassRange(AContents, $26A7, $26A7);
-    AddClassRange(AContents, $26AA, $26AB);
-    AddClassRange(AContents, $26B0, $26B1);
-    AddClassRange(AContents, $26BD, $26BE);
-    AddClassRange(AContents, $26C4, $26C5);
-    AddClassRange(AContents, $26C8, $26C8);
-    AddClassRange(AContents, $26CE, $26CF);
-    AddClassRange(AContents, $26D1, $26D1);
-    AddClassRange(AContents, $26D3, $26D4);
-    AddClassRange(AContents, $26E9, $26EA);
-    AddClassRange(AContents, $26F0, $26F5);
-    AddClassRange(AContents, $26F7, $26FA);
-    AddClassRange(AContents, $26FD, $26FD);
-    AddClassRange(AContents, $2702, $2702);
-    AddClassRange(AContents, $2705, $2705);
-    AddClassRange(AContents, $2708, $270D);
-    AddClassRange(AContents, $270F, $270F);
-    AddClassRange(AContents, $2712, $2712);
-    AddClassRange(AContents, $2714, $2714);
-    AddClassRange(AContents, $2716, $2716);
-    AddClassRange(AContents, $271D, $271D);
-    AddClassRange(AContents, $2721, $2721);
-    AddClassRange(AContents, $2728, $2728);
-    AddClassRange(AContents, $2733, $2734);
-    AddClassRange(AContents, $2744, $2744);
-    AddClassRange(AContents, $2747, $2747);
-    AddClassRange(AContents, $274C, $274C);
-    AddClassRange(AContents, $274E, $274E);
-    AddClassRange(AContents, $2753, $2755);
-    AddClassRange(AContents, $2757, $2757);
-    AddClassRange(AContents, $2763, $2764);
-    AddClassRange(AContents, $2795, $2797);
-    AddClassRange(AContents, $27A1, $27A1);
-    AddClassRange(AContents, $27B0, $27B0);
-    AddClassRange(AContents, $27BF, $27BF);
-    AddClassRange(AContents, $2934, $2935);
-    AddClassRange(AContents, $2B05, $2B07);
-    AddClassRange(AContents, $2B1B, $2B1C);
-    AddClassRange(AContents, $2B50, $2B50);
-    AddClassRange(AContents, $2B55, $2B55);
-    AddClassRange(AContents, $3030, $3030);
-    AddClassRange(AContents, $303D, $303D);
-    AddClassRange(AContents, $3297, $3297);
-    AddClassRange(AContents, $3299, $3299);
-    AddClassRange(AContents, $1F004, $1F004);
-    AddClassRange(AContents, $1F0CF, $1F0CF);
-    AddClassRange(AContents, $1F170, $1F171);
-    AddClassRange(AContents, $1F17E, $1F17F);
-    AddClassRange(AContents, $1F18E, $1F18E);
-    AddClassRange(AContents, $1F191, $1F19A);
-    AddClassRange(AContents, $1F1E6, $1F1FF);
-    AddClassRange(AContents, $1F201, $1F202);
-    AddClassRange(AContents, $1F21A, $1F21A);
-    AddClassRange(AContents, $1F22F, $1F22F);
-    AddClassRange(AContents, $1F232, $1F23A);
-    AddClassRange(AContents, $1F250, $1F251);
-    AddClassRange(AContents, $1F300, $1F321);
-    AddClassRange(AContents, $1F324, $1F393);
-    AddClassRange(AContents, $1F396, $1F397);
-    AddClassRange(AContents, $1F399, $1F39B);
-    AddClassRange(AContents, $1F39E, $1F3F0);
-    AddClassRange(AContents, $1F3F3, $1F3F5);
-    AddClassRange(AContents, $1F3F7, $1F4FD);
-    AddClassRange(AContents, $1F4FF, $1F53D);
-    AddClassRange(AContents, $1F549, $1F54E);
-    AddClassRange(AContents, $1F550, $1F567);
-    AddClassRange(AContents, $1F56F, $1F570);
-    AddClassRange(AContents, $1F573, $1F57A);
-    AddClassRange(AContents, $1F587, $1F587);
-    AddClassRange(AContents, $1F58A, $1F58D);
-    AddClassRange(AContents, $1F590, $1F590);
-    AddClassRange(AContents, $1F595, $1F596);
-    AddClassRange(AContents, $1F5A4, $1F5A5);
-    AddClassRange(AContents, $1F5A8, $1F5A8);
-    AddClassRange(AContents, $1F5B1, $1F5B2);
-    AddClassRange(AContents, $1F5BC, $1F5BC);
-    AddClassRange(AContents, $1F5C2, $1F5C4);
-    AddClassRange(AContents, $1F5D1, $1F5D3);
-    AddClassRange(AContents, $1F5DC, $1F5DE);
-    AddClassRange(AContents, $1F5E1, $1F5E1);
-    AddClassRange(AContents, $1F5E3, $1F5E3);
-    AddClassRange(AContents, $1F5E8, $1F5E8);
-    AddClassRange(AContents, $1F5EF, $1F5EF);
-    AddClassRange(AContents, $1F5F3, $1F5F3);
-    AddClassRange(AContents, $1F5FA, $1F64F);
-    AddClassRange(AContents, $1F680, $1F6C5);
-    AddClassRange(AContents, $1F6CB, $1F6D2);
-    AddClassRange(AContents, $1F6D5, $1F6D7);
-    AddClassRange(AContents, $1F6DC, $1F6E5);
-    AddClassRange(AContents, $1F6E9, $1F6E9);
-    AddClassRange(AContents, $1F6EB, $1F6EC);
-    AddClassRange(AContents, $1F6F0, $1F6F0);
-    AddClassRange(AContents, $1F6F3, $1F6FC);
-    AddClassRange(AContents, $1F7E0, $1F7EB);
-    AddClassRange(AContents, $1F7F0, $1F7F0);
-    AddClassRange(AContents, $1F90C, $1F93A);
-    AddClassRange(AContents, $1F93C, $1F945);
-    AddClassRange(AContents, $1F947, $1F9FF);
-    AddClassRange(AContents, $1FA00, $1FA53);
-    AddClassRange(AContents, $1FA60, $1FA6D);
-    AddClassRange(AContents, $1FA70, $1FA7C);
-    AddClassRange(AContents, $1FA80, $1FA89);
-    AddClassRange(AContents, $1FA8F, $1FAC6);
-    AddClassRange(AContents, $1FACE, $1FADC);
-    AddClassRange(AContents, $1FADF, $1FAE9);
-    AddClassRange(AContents, $1FAF0, $1FAF8);
-    AddClassRange(AContents, $A9, $A9);
-    AddClassRange(AContents, $AE, $AE);
-    AddClassRange(AContents, $203C, $203C);
-    AddClassRange(AContents, $2049, $2049);
-    AddClassRange(AContents, $2122, $2122);
-    AddClassRange(AContents, $2139, $2139);
-    AddClassRange(AContents, $2194, $2199);
-    AddClassRange(AContents, $21A9, $21AA);
-    AddClassRange(AContents, $24C2, $24C2);
-    AddClassRange(AContents, $FE0F, $FE0F);
-    AddClassRange(AContents, $1F202, $1F202);
-    AddClassRange(AContents, $1F237, $1F237);
+    AddRange(AContents.Ranges, $231A, $231B);
+    AddRange(AContents.Ranges, $23E9, $23F3);
+    AddRange(AContents.Ranges, $23F8, $23FA);
+    AddRange(AContents.Ranges, $25AA, $25AB);
+    AddRange(AContents.Ranges, $25B6, $25B6);
+    AddRange(AContents.Ranges, $25C0, $25C0);
+    AddRange(AContents.Ranges, $25FB, $25FE);
+    AddRange(AContents.Ranges, $2600, $2604);
+    AddRange(AContents.Ranges, $260E, $260E);
+    AddRange(AContents.Ranges, $2611, $2611);
+    AddRange(AContents.Ranges, $2614, $2615);
+    AddRange(AContents.Ranges, $2618, $2618);
+    AddRange(AContents.Ranges, $261D, $261D);
+    AddRange(AContents.Ranges, $2620, $2620);
+    AddRange(AContents.Ranges, $2622, $2623);
+    AddRange(AContents.Ranges, $2626, $2626);
+    AddRange(AContents.Ranges, $262A, $262A);
+    AddRange(AContents.Ranges, $262E, $262F);
+    AddRange(AContents.Ranges, $2638, $263A);
+    AddRange(AContents.Ranges, $2640, $2640);
+    AddRange(AContents.Ranges, $2642, $2642);
+    AddRange(AContents.Ranges, $2648, $2653);
+    AddRange(AContents.Ranges, $265F, $2660);
+    AddRange(AContents.Ranges, $2663, $2663);
+    AddRange(AContents.Ranges, $2665, $2666);
+    AddRange(AContents.Ranges, $2668, $2668);
+    AddRange(AContents.Ranges, $267B, $267B);
+    AddRange(AContents.Ranges, $267E, $267F);
+    AddRange(AContents.Ranges, $2692, $2697);
+    AddRange(AContents.Ranges, $2699, $2699);
+    AddRange(AContents.Ranges, $269B, $269C);
+    AddRange(AContents.Ranges, $26A0, $26A1);
+    AddRange(AContents.Ranges, $26A7, $26A7);
+    AddRange(AContents.Ranges, $26AA, $26AB);
+    AddRange(AContents.Ranges, $26B0, $26B1);
+    AddRange(AContents.Ranges, $26BD, $26BE);
+    AddRange(AContents.Ranges, $26C4, $26C5);
+    AddRange(AContents.Ranges, $26C8, $26C8);
+    AddRange(AContents.Ranges, $26CE, $26CF);
+    AddRange(AContents.Ranges, $26D1, $26D1);
+    AddRange(AContents.Ranges, $26D3, $26D4);
+    AddRange(AContents.Ranges, $26E9, $26EA);
+    AddRange(AContents.Ranges, $26F0, $26F5);
+    AddRange(AContents.Ranges, $26F7, $26FA);
+    AddRange(AContents.Ranges, $26FD, $26FD);
+    AddRange(AContents.Ranges, $2702, $2702);
+    AddRange(AContents.Ranges, $2705, $2705);
+    AddRange(AContents.Ranges, $2708, $270D);
+    AddRange(AContents.Ranges, $270F, $270F);
+    AddRange(AContents.Ranges, $2712, $2712);
+    AddRange(AContents.Ranges, $2714, $2714);
+    AddRange(AContents.Ranges, $2716, $2716);
+    AddRange(AContents.Ranges, $271D, $271D);
+    AddRange(AContents.Ranges, $2721, $2721);
+    AddRange(AContents.Ranges, $2728, $2728);
+    AddRange(AContents.Ranges, $2733, $2734);
+    AddRange(AContents.Ranges, $2744, $2744);
+    AddRange(AContents.Ranges, $2747, $2747);
+    AddRange(AContents.Ranges, $274C, $274C);
+    AddRange(AContents.Ranges, $274E, $274E);
+    AddRange(AContents.Ranges, $2753, $2755);
+    AddRange(AContents.Ranges, $2757, $2757);
+    AddRange(AContents.Ranges, $2763, $2764);
+    AddRange(AContents.Ranges, $2795, $2797);
+    AddRange(AContents.Ranges, $27A1, $27A1);
+    AddRange(AContents.Ranges, $27B0, $27B0);
+    AddRange(AContents.Ranges, $27BF, $27BF);
+    AddRange(AContents.Ranges, $2934, $2935);
+    AddRange(AContents.Ranges, $2B05, $2B07);
+    AddRange(AContents.Ranges, $2B1B, $2B1C);
+    AddRange(AContents.Ranges, $2B50, $2B50);
+    AddRange(AContents.Ranges, $2B55, $2B55);
+    AddRange(AContents.Ranges, $3030, $3030);
+    AddRange(AContents.Ranges, $303D, $303D);
+    AddRange(AContents.Ranges, $3297, $3297);
+    AddRange(AContents.Ranges, $3299, $3299);
+    AddRange(AContents.Ranges, $1F004, $1F004);
+    AddRange(AContents.Ranges, $1F0CF, $1F0CF);
+    AddRange(AContents.Ranges, $1F170, $1F171);
+    AddRange(AContents.Ranges, $1F17E, $1F17F);
+    AddRange(AContents.Ranges, $1F18E, $1F18E);
+    AddRange(AContents.Ranges, $1F191, $1F19A);
+    AddRange(AContents.Ranges, $1F1E6, $1F1FF);
+    AddRange(AContents.Ranges, $1F201, $1F202);
+    AddRange(AContents.Ranges, $1F21A, $1F21A);
+    AddRange(AContents.Ranges, $1F22F, $1F22F);
+    AddRange(AContents.Ranges, $1F232, $1F23A);
+    AddRange(AContents.Ranges, $1F250, $1F251);
+    AddRange(AContents.Ranges, $1F300, $1F321);
+    AddRange(AContents.Ranges, $1F324, $1F393);
+    AddRange(AContents.Ranges, $1F396, $1F397);
+    AddRange(AContents.Ranges, $1F399, $1F39B);
+    AddRange(AContents.Ranges, $1F39E, $1F3F0);
+    AddRange(AContents.Ranges, $1F3F3, $1F3F5);
+    AddRange(AContents.Ranges, $1F3F7, $1F4FD);
+    AddRange(AContents.Ranges, $1F4FF, $1F53D);
+    AddRange(AContents.Ranges, $1F549, $1F54E);
+    AddRange(AContents.Ranges, $1F550, $1F567);
+    AddRange(AContents.Ranges, $1F56F, $1F570);
+    AddRange(AContents.Ranges, $1F573, $1F57A);
+    AddRange(AContents.Ranges, $1F587, $1F587);
+    AddRange(AContents.Ranges, $1F58A, $1F58D);
+    AddRange(AContents.Ranges, $1F590, $1F590);
+    AddRange(AContents.Ranges, $1F595, $1F596);
+    AddRange(AContents.Ranges, $1F5A4, $1F5A5);
+    AddRange(AContents.Ranges, $1F5A8, $1F5A8);
+    AddRange(AContents.Ranges, $1F5B1, $1F5B2);
+    AddRange(AContents.Ranges, $1F5BC, $1F5BC);
+    AddRange(AContents.Ranges, $1F5C2, $1F5C4);
+    AddRange(AContents.Ranges, $1F5D1, $1F5D3);
+    AddRange(AContents.Ranges, $1F5DC, $1F5DE);
+    AddRange(AContents.Ranges, $1F5E1, $1F5E1);
+    AddRange(AContents.Ranges, $1F5E3, $1F5E3);
+    AddRange(AContents.Ranges, $1F5E8, $1F5E8);
+    AddRange(AContents.Ranges, $1F5EF, $1F5EF);
+    AddRange(AContents.Ranges, $1F5F3, $1F5F3);
+    AddRange(AContents.Ranges, $1F5FA, $1F64F);
+    AddRange(AContents.Ranges, $1F680, $1F6C5);
+    AddRange(AContents.Ranges, $1F6CB, $1F6D2);
+    AddRange(AContents.Ranges, $1F6D5, $1F6D7);
+    AddRange(AContents.Ranges, $1F6DC, $1F6E5);
+    AddRange(AContents.Ranges, $1F6E9, $1F6E9);
+    AddRange(AContents.Ranges, $1F6EB, $1F6EC);
+    AddRange(AContents.Ranges, $1F6F0, $1F6F0);
+    AddRange(AContents.Ranges, $1F6F3, $1F6FC);
+    AddRange(AContents.Ranges, $1F7E0, $1F7EB);
+    AddRange(AContents.Ranges, $1F7F0, $1F7F0);
+    AddRange(AContents.Ranges, $1F90C, $1F93A);
+    AddRange(AContents.Ranges, $1F93C, $1F945);
+    AddRange(AContents.Ranges, $1F947, $1F9FF);
+    AddRange(AContents.Ranges, $1FA00, $1FA53);
+    AddRange(AContents.Ranges, $1FA60, $1FA6D);
+    AddRange(AContents.Ranges, $1FA70, $1FA7C);
+    AddRange(AContents.Ranges, $1FA80, $1FA89);
+    AddRange(AContents.Ranges, $1FA8F, $1FAC6);
+    AddRange(AContents.Ranges, $1FACE, $1FADC);
+    AddRange(AContents.Ranges, $1FADF, $1FAE9);
+    AddRange(AContents.Ranges, $1FAF0, $1FAF8);
+    AddRange(AContents.Ranges, $A9, $A9);
+    AddRange(AContents.Ranges, $AE, $AE);
+    AddRange(AContents.Ranges, $203C, $203C);
+    AddRange(AContents.Ranges, $2049, $2049);
+    AddRange(AContents.Ranges, $2122, $2122);
+    AddRange(AContents.Ranges, $2139, $2139);
+    AddRange(AContents.Ranges, $2194, $2199);
+    AddRange(AContents.Ranges, $21A9, $21AA);
+    AddRange(AContents.Ranges, $24C2, $24C2);
+    AddRange(AContents.Ranges, $FE0F, $FE0F);
+    AddRange(AContents.Ranges, $1F202, $1F202);
+    AddRange(AContents.Ranges, $1F237, $1F237);
     AddClassString(AContents, [$23, $FE0F, $20E3]);
     AddClassString(AContents, [$2A, $FE0F, $20E3]);
     AddClassString(AContents, [$30, $FE0F, $20E3]);
@@ -1996,6 +1907,8 @@ const
   CLASS_SET_IDENTITY_ESCAPES = ['^', '$', '\', '.', '*', '+', '?', '(', ')',
     '[', ']', '{', '}', '|', '/', '&', '-', '!', '#', '%', ',', ':', ';',
     '<', '=', '>', '@', '`', '~'];
+  SErrorClassEscapeInRange =
+    'Invalid regular expression: character class escape in range';
   SErrorClassSetOperation =
     'Invalid regular expression: invalid set operation in character class';
   SErrorNegatedClassStrings =
@@ -2095,7 +2008,7 @@ begin
       // ClassStringDisjunctionContents: every ClassString is a member of the
       // set, the empty one included.
       if CodePointCount = 1 then
-        AddClassRange(AContents, CodePoints[0], CodePoints[0])
+        AddRange(AContents.Ranges, CodePoints[0], CodePoints[0])
       else
         AddClassString(AContents, CodePoints, CodePointCount);
     until not Match('|');
@@ -2131,29 +2044,13 @@ end;
 procedure TRegExpCompiler.SimpleCaseFoldClassContents(
   var AContents: TRegExpClassContents);
 var
-  FoldRanges: TUnicodePropertyRangeArray;
-  Closed: TRegExpCharRangeArray;
-  ClosedCount, I, J: Integer;
+  I, J: Integer;
   Folded: Cardinal;
   Copied: Boolean;
 begin
   if not FoldsClassSetOperands then
     Exit;
-  if AContents.RangeCount > 0 then
-  begin
-    FoldRanges := CharRangesToUnicodeRanges(AContents.Ranges,
-      AContents.RangeCount);
-    ExpandUnicodeSimpleCaseFolding(FoldRanges);
-    Closed := UnicodeRangesToCharRanges(FoldRanges);
-    ClosedCount := Length(Closed);
-    NormalizeRanges(Closed, ClosedCount);
-    if ClosedCount > Length(AContents.Ranges) then
-      raise EConvertError.Create(
-        'Case-folded class range count exceeds buffer capacity');
-    for I := 0 to ClosedCount - 1 do
-      AContents.Ranges[I] := Closed[I];
-    AContents.RangeCount := ClosedCount;
-  end;
+  CloseUnderCaseFolding(AContents.Ranges);
   for I := 0 to AContents.StringCount - 1 do
   begin
     // Write to a copy of the same length: a merged string's code points can
@@ -2187,23 +2084,12 @@ begin
     Exit(ParseClassSetOperandMembers(AContents, AMayContainStrings));
   // A nested class is made of operands folded already, and \P{} folds its
   // property before taking the complement: both are closed under folding.
-  // They still take the capacity check below.
   FoldOperand := (Peek <> '[') and not ((Peek = '\') and (PeekAt(1) = 'P'));
+  InitClassContents(Operand);
   try
-    InitClassContents(Operand);
     Result := ParseClassSetOperandMembers(Operand, AMayContainStrings);
     if FoldOperand then
       SimpleCaseFoldClassContents(Operand);
-    // MergeClassContents drops ranges past the buffer: merge overlapping
-    // ranges first, and raise when the operand still does not fit.
-    if AContents.RangeCount + Operand.RangeCount > Length(AContents.Ranges) then
-    begin
-      NormalizeRanges(AContents.Ranges, AContents.RangeCount);
-      if AContents.RangeCount + Operand.RangeCount >
-         Length(AContents.Ranges) then
-        raise EConvertError.Create(
-          'Character class range count exceeds buffer capacity');
-    end;
     MergeClassContents(AContents, Operand);
   finally
     ClearClassContents(Operand);
@@ -2237,8 +2123,7 @@ begin
         // ES2026 §22.2.1.1 Early Errors: NestedClass :: [^ ClassContents ]
         if NestedMayContainStrings then
           raise EConvertError.Create(SErrorNegatedClassStrings);
-        NormalizeRanges(Nested.Ranges, Nested.RangeCount);
-        ComplementContents(Nested);
+        ComplementRanges(Nested.Ranges);
       end
       else
       begin
@@ -2288,26 +2173,23 @@ begin
           end
           else if C = 'P' then
           begin
+            InitClassContents(Nested);
             try
-              InitClassContents(Nested);
-              GetUnicodePropertyRanges(PropertyName, Nested.Ranges,
-                Nested.RangeCount);
+              AddRanges(Nested.Ranges, UnicodePropertyRanges(PropertyName));
               // ES2026 §22.2.2.9 CompileToCharSet(rer): the property's
               // CharSet is folded before CharacterComplement takes it.
               SimpleCaseFoldClassContents(Nested);
-              NormalizeRanges(Nested.Ranges, Nested.RangeCount);
-              ComplementContents(Nested);
+              ComplementRanges(Nested.Ranges);
               MergeClassContents(AContents, Nested);
             finally
               ClearClassContents(Nested);
             end;
           end
           else
-            GetUnicodePropertyRanges(PropertyName, AContents.Ranges,
-              AContents.RangeCount);
+            AddRanges(AContents.Ranges, UnicodePropertyRanges(PropertyName));
         end;
     else
-      AddBuiltinCharClass(C, AContents.Ranges, AContents.RangeCount);
+      AddBuiltinCharClass(C, AContents.Ranges);
     end;
     Exit;
   end;
@@ -2321,10 +2203,10 @@ begin
     if Lo > Hi then
       raise EConvertError.Create(
         'Invalid regular expression: range out of order in character class');
-    AddClassRange(AContents, Lo, Hi);
+    AddRange(AContents.Ranges, Lo, Hi);
     Exit(True);
   end;
-  AddClassRange(AContents, Lo, Lo);
+  AddRange(AContents.Ranges, Lo, Lo);
 end;
 
 // ES2026 §22.2.1 ClassContents[+UnicodeMode, +UnicodeSetsMode]
@@ -2336,12 +2218,13 @@ procedure TRegExpCompiler.ParseClassSetExpression(
   var AContents: TRegExpClassContents; out AMayContainStrings: Boolean);
 var
   Operand: TRegExpClassContents;
+  Outside: TRegExpClassContents;
   OperandMayContainStrings, FirstIsRange: Boolean;
   SetOperator: Char;
 begin
+  InitClassContents(AContents);
   // A nested class (`[[a]]`) recurses through here.
   EnterNesting;
-  InitClassContents(AContents);
   AMayContainStrings := False;
   if AtEnd or (Peek = ']') then
   begin
@@ -2360,29 +2243,57 @@ begin
     if FirstIsRange then
       raise EConvertError.Create(SErrorClassSetOperation);
     SetOperator := Peek;
-    while (Peek = SetOperator) and (PeekAt(1) = SetOperator) do
-    begin
-      Inc(FPos, 2);
-      if (SetOperator = '&') and (Peek = '&') then
-        raise EConvertError.Create(SErrorClassSetOperation);
-      try
-        InitClassContents(Operand);
-        if ParseClassSetOperand(Operand, OperandMayContainStrings) then
+    // The code points outside the result: those outside the first operand,
+    // and those outside each further operand of an intersection or in one of a
+    // subtraction. Taken together at the end, so a long chain of operators
+    // does not go over the first operand once for each. The strings that a
+    // subtraction takes away are collected with them until they are more, and
+    // longer in all, than the strings that are left. Going over those then
+    // costs no more than reading the collected ones did, and a long chain does
+    // not hold all it takes away. An intersection leaves no more than its last
+    // operand has, so it takes each at once.
+    InitClassContents(Outside);
+    try
+      while (Peek = SetOperator) and (PeekAt(1) = SetOperator) do
+      begin
+        Inc(FPos, 2);
+        if (SetOperator = '&') and (Peek = '&') then
           raise EConvertError.Create(SErrorClassSetOperation);
-        if SetOperator = '&' then
-        begin
-          ApplyClassSetOp(AContents, Operand, True);
-          // §22.2.1.8: an intersection may contain strings only when every
-          // operand may.
-          AMayContainStrings := AMayContainStrings and OperandMayContainStrings;
-        end
-        else
-          // §22.2.1.8: a subtraction may contain strings when its first
-          // operand may.
-          ApplyClassSetOp(AContents, Operand, False);
-      finally
-        ClearClassContents(Operand);
+        InitClassContents(Operand);
+        try
+          if ParseClassSetOperand(Operand, OperandMayContainStrings) then
+            raise EConvertError.Create(SErrorClassSetOperation);
+          if SetOperator = '&' then
+          begin
+            ComplementRanges(Operand.Ranges);
+            // §22.2.1.8: an intersection may contain strings only when every
+            // operand may; a subtraction, when its first operand may.
+            AMayContainStrings := AMayContainStrings and
+              OperandMayContainStrings;
+            FilterClassStrings(AContents, Operand, True);
+            MoveRanges(Outside.Ranges, Operand.Ranges);
+          end
+          else
+          begin
+            MergeClassContents(Outside, Operand);
+            if (Outside.StringCount > AContents.StringCount) and
+               (Outside.CodePointBytes >= AContents.CodePointBytes) then
+            begin
+              FilterClassStrings(AContents, Outside, False);
+              FreeClassStrings(Outside);
+            end;
+          end;
+        finally
+          ClearClassContents(Operand);
+        end;
       end;
+      ComplementRanges(AContents.Ranges);
+      MoveRanges(AContents.Ranges, Outside.Ranges);
+      ComplementRanges(AContents.Ranges);
+      if SetOperator = '-' then
+        FilterClassStrings(AContents, Outside, False);
+    finally
+      ClearClassContents(Outside);
     end;
     if not AtEnd and (Peek <> ']') then
       raise EConvertError.Create(SErrorClassSetOperation);
@@ -2412,7 +2323,7 @@ var
 begin
   // ES2026 §22.2.2.7 step 6: the strings in descending order of length.
   // EmitClassMembers and AddStringSet read them from the last one back.
-  SortClassStringsByLength(AContents);
+  SortClassStrings(AContents, False);
   // An empty ClassString is a member of the set (§22.2.2.9). The set's other
   // strings all have two or more code points: single ones are kept as ranges.
   EmptyCount := 0;
@@ -2425,7 +2336,7 @@ begin
     Exit;
   end;
   // A set whose only members are empty strings matches empty everywhere.
-  if (AContents.StringCount = EmptyCount) and (AContents.RangeCount = 0) then
+  if (AContents.StringCount = EmptyCount) and (AContents.Ranges.Count = 0) then
     Exit;
   // ES2026 §22.2.2.7 step 9: the EmptyMatcher is the last alternative. Try
   // the other members first, and on backtracking go on with nothing consumed.
@@ -2456,7 +2367,7 @@ begin
 
   if (AMultiStringCount = 0) or ANegated then
   begin
-    EmitCharClassRanges(AContents.Ranges, AContents.RangeCount, ANegated);
+    EmitCharClass(AContents.Ranges, ANegated);
     Exit;
   end;
   CheckTableResize(0, AContents.StringCount + 1, 2 * SizeOf(Integer));
@@ -2488,8 +2399,8 @@ begin
         PatchHole(SplitHoles[SplitCount - 1], CurrentPC);
       end;
     end;
-    if AContents.RangeCount > 0 then
-      EmitCharClassRanges(AContents.Ranges, AContents.RangeCount, False)
+    if AContents.Ranges.Count > 0 then
+      EmitCharClass(AContents.Ranges, False)
     else
       Emit(EncodeOp(RX_FAIL));
     for I := 0 to JumpCount - 1 do
@@ -2519,37 +2430,14 @@ begin
   end;
 end;
 
-procedure TRegExpCompiler.EmitCharClassRanges(
-  const ARanges: array of TRegExpCharRange;
-  ARangeCount: Integer; ANegated: Boolean);
-var
-  I: Integer;
-  DynRanges: TRegExpCharRangeArray;
-  FoldRanges: TUnicodePropertyRangeArray;
-begin
-  SetLength(DynRanges, ARangeCount);
-  for I := 0 to ARangeCount - 1 do
-    DynRanges[I] := ARanges[I];
-  if FModifier.IgnoreCase then
-  begin
-    FoldRanges := CharRangesToUnicodeRanges(DynRanges, Length(DynRanges));
-
-    if FUnicode then
-      ExpandUnicodeSimpleCaseFolding(FoldRanges)
-    else
-      ExpandRegExpNonUnicodeCaseFolding(FoldRanges);
-
-    DynRanges := UnicodeRangesToCharRanges(FoldRanges);
-  end;
-  EmitRawCharClassRanges(DynRanges, ANegated);
-end;
-
-procedure TRegExpCompiler.EmitRawCharClassRanges(
-  const ARanges: array of TRegExpCharRange; ANegated: Boolean);
+procedure TRegExpCompiler.EmitCharClass(var ARanges: TRegExpRangeList;
+  const ANegated: Boolean);
 var
   ClassIdx: Integer;
   Op: TRegExpOpCode;
 begin
+  if FModifier.IgnoreCase then
+    CloseUnderCaseFolding(ARanges);
   ClassIdx := AddCharClass(ARanges);
   if ANegated then
     Op := RX_CHAR_CLASS_NEG
@@ -2674,7 +2562,7 @@ begin
         raise EConvertError.Create('Invalid Unicode escape');
       end;
       HasDigit := True;
-      if Result > (($10FFFF - Digit) div 16) then
+      if Result > ((LAST_CODE_POINT - Digit) div 16) then
         raise EConvertError.Create('Unicode escape out of range');
       Result := Result * 16 + Digit;
     end;
@@ -2682,7 +2570,7 @@ begin
       raise EConvertError.Create('Invalid Unicode escape');
     if not Match('}') then
       raise EConvertError.Create('Unterminated Unicode escape');
-    if Result > $10FFFF then
+    if Result > LAST_CODE_POINT then
       raise EConvertError.Create('Unicode escape out of range');
     Exit;
   end;
@@ -2837,8 +2725,6 @@ end;
 procedure TRegExpCompiler.CompileEscapeAtom;
 var
   C: Char;
-  Ranges: array[0..MAX_CHAR_RANGES - 1] of TRegExpCharRange;
-  RangeCount: Integer;
   PropertyName: string;
   Negated: Boolean;
   GroupName: string;
@@ -2856,9 +2742,9 @@ begin
   case C of
     'd', 'D', 'w', 'W', 's', 'S':
       begin
-        RangeCount := 0;
-        AddBuiltinCharClass(C, Ranges, RangeCount);
-        EmitCharClassRanges(Ranges, RangeCount, False);
+        FClassRanges.Count := 0;
+        AddBuiltinCharClass(C, FClassRanges);
+        EmitCharClass(FClassRanges, False);
       end;
     'b':
       begin
@@ -2893,8 +2779,8 @@ begin
             if Negated then
               raise EConvertError.Create(
                 'Negated \\P{} cannot be used with properties of strings');
+            InitClassContents(Contents);
             try
-              InitClassContents(Contents);
               GetStringPropertySequences(PropertyName, Contents);
               // ES2026 §22.2.2.9 CompileToCharSet(rer): a property of strings
               // is folded under v and i, as in a class.
@@ -3063,26 +2949,42 @@ begin
   end;
 end;
 
-procedure TRegExpCompiler.CompileEscape(
-  var ARanges: array of TRegExpCharRange; var ARangeCount: Integer);
+// ES2026 §22.2.1 ClassAtom without the v flag. Returns True with the character
+// it names, or False for a class escape, whose characters it has added to
+// FClassRanges.
+function TRegExpCompiler.ParseClassAtom(out ACodePoint: Cardinal): Boolean;
+begin
+  if Peek = '\' then
+  begin
+    Inc(FPos);
+    Exit(ParseClassEscape(ACodePoint));
+  end;
+  ACodePoint := ReadCodePoint;
+  Result := True;
+end;
+
+// The rest of a ClassAtom after its backslash, as ParseClassAtom returns it.
+function TRegExpCompiler.ParseClassEscape(out ACodePoint: Cardinal): Boolean;
 var
   C: Char;
   PropertyName: string;
-  CodePoint: Cardinal;
-  AllRange: array[0..0] of TRegExpCharRange;
-  PropertyRanges: array[0..MAX_CHAR_RANGES - 1] of TRegExpCharRange;
-  ComplementRanges: array[0..MAX_CHAR_RANGES - 1] of TRegExpCharRange;
-  PropertyRangeCount, ComplementRangeCount, I: Integer;
+  Ranges: TRegExpCharRangeArray;
+  I: Integer;
 begin
+  Result := True;
+  ACodePoint := 0;
   C := Advance;
   case C of
     'd', 'D', 'w', 'W', 's', 'S':
-      AddBuiltinCharClass(C, ARanges, ARangeCount);
-    'n': AddRange(ARanges, ARangeCount, $0A, $0A);
-    'r': AddRange(ARanges, ARangeCount, $0D, $0D);
-    't': AddRange(ARanges, ARangeCount, $09, $09);
-    'v': AddRange(ARanges, ARangeCount, $0B, $0B);
-    'f': AddRange(ARanges, ARangeCount, $0C, $0C);
+      begin
+        AddBuiltinCharClass(C, FClassRanges);
+        Result := False;
+      end;
+    'n': ACodePoint := $0A;
+    'r': ACodePoint := $0D;
+    't': ACodePoint := $09;
+    'v': ACodePoint := $0B;
+    'f': ACodePoint := $0C;
     '0':
       begin
         if FUnicode and not AtEnd and (Peek >= '0') and (Peek <= '9') then
@@ -3091,36 +2993,28 @@ begin
         if not AtEnd and (Peek >= '0') and (Peek <= '7') then
         begin
           Dec(FPos);
-          CodePoint := ParseLegacyOctal;
-          AddRange(ARanges, ARangeCount, CodePoint, CodePoint);
-        end
-        else
-          AddRange(ARanges, ARangeCount, 0, 0);
+          ACodePoint := ParseLegacyOctal;
+        end;
       end;
     'x':
       begin
         if FUnicode then
-          CodePoint := ParseHexEscape(2)
+          ACodePoint := ParseHexEscape(2)
         else
         begin
           I := FPos;
           try
-            CodePoint := ParseHexEscape(2);
+            ACodePoint := ParseHexEscape(2);
           except
             on E: EConvertError do
             begin
               FPos := I;
-              CodePoint := Ord('x');
+              ACodePoint := Ord('x');
             end;
           end;
         end;
-        AddRange(ARanges, ARangeCount, CodePoint, CodePoint);
       end;
-    'u':
-      begin
-        CodePoint := ParseUnicodeEscapeOrU;
-        AddRange(ARanges, ARangeCount, CodePoint, CodePoint);
-      end;
+    'u': ACodePoint := ParseUnicodeEscapeOrU;
     '1'..'7':
       if FUnicode then
         raise EConvertError.Create(
@@ -3129,8 +3023,7 @@ begin
       begin
         // B.1.2 ClassEscape: a legacy octal escape
         Dec(FPos);
-        CodePoint := ParseLegacyOctal;
-        AddRange(ARanges, ARangeCount, CodePoint, CodePoint);
+        ACodePoint := ParseLegacyOctal;
       end;
     'p', 'P':
       begin
@@ -3141,54 +3034,37 @@ begin
             PropertyName := PropertyName + Advance;
           if not Match('}') then
             raise EConvertError.Create('Unterminated Unicode property escape');
+          Ranges := UnicodePropertyRanges(PropertyName);
           if C = 'P' then
-          begin
-            PropertyRangeCount := 0;
-            GetUnicodePropertyRanges(PropertyName, PropertyRanges,
-              PropertyRangeCount);
-            AllRange[0].Lo := 0;
-            AllRange[0].Hi := $10FFFF;
-            SubtractRanges(AllRange, 1, PropertyRanges, PropertyRangeCount,
-              ComplementRanges, ComplementRangeCount);
-            for I := 0 to ComplementRangeCount - 1 do
-              AddRange(ARanges, ARangeCount, ComplementRanges[I].Lo,
-                ComplementRanges[I].Hi);
-          end
+            AddComplement(FClassRanges, Ranges, Length(Ranges))
           else
-            GetUnicodePropertyRanges(PropertyName, ARanges, ARangeCount);
+            AddRanges(FClassRanges, Ranges);
+          Result := False;
         end
         else if FUnicode then
           raise EConvertError.Create(
             'Invalid regular expression: invalid escape in unicode mode')
         else
-          AddRange(ARanges, ARangeCount, Ord(C), Ord(C));
+          ACodePoint := Ord(C);
       end;
     'b':
-      AddRange(ARanges, ARangeCount, $08, $08);
+      ACodePoint := $08;
     'c':
       begin
         if not AtEnd and (((Peek >= 'a') and (Peek <= 'z')) or
            ((Peek >= 'A') and (Peek <= 'Z'))) then
-        begin
-          // Read once: Pascal does not fix the order a call's arguments
-          // are evaluated.
-          CodePoint := Ord(Advance) mod 32;
-          AddRange(ARanges, ARangeCount, CodePoint, CodePoint);
-        end
+          ACodePoint := Ord(Advance) mod 32
         else if FUnicode then
           raise EConvertError.Create(
             'Invalid regular expression: invalid control escape in unicode mode')
         else if not AtEnd and (((Peek >= '0') and (Peek <= '9')) or (Peek = '_')) then
-        begin
           // B.1.2 ClassControlLetter: a decimal digit or _
-          CodePoint := Ord(Advance) mod 32;
-          AddRange(ARanges, ARangeCount, CodePoint, CodePoint);
-        end
+          ACodePoint := Ord(Advance) mod 32
         else
         begin
           // B.1.2 ClassAtomNoDash :: \ [lookahead = c]: the backslash, then c
           Dec(FPos);
-          AddRange(ARanges, ARangeCount, Ord('\'), Ord('\'));
+          ACodePoint := Ord('\');
         end;
       end;
   else
@@ -3197,132 +3073,59 @@ begin
       raise EConvertError.Create(
         'Invalid regular expression: invalid escape in unicode mode')
     else
-    begin
-      CodePoint := EscapedCodePoint(C);
-      AddRange(ARanges, ARangeCount, CodePoint, CodePoint);
-    end;
+      ACodePoint := EscapedCodePoint(C);
   end;
 end;
 
 procedure TRegExpCompiler.CompileCharacterClass;
 var
-  Ranges: array[0..MAX_CHAR_RANGES - 1] of TRegExpCharRange;
-  RangeCount: Integer;
-  Negated: Boolean;
-  C: Char;
+  Negated, LoIsCharacter, HiIsCharacter: Boolean;
   Lo, Hi: Cardinal;
-  SavePos: Integer;
-  IsClassEscape: Boolean;
+
+  // A - that is not the class's last character.
+  function AtRangeDash: Boolean;
+  begin
+    Result := not AtEnd and (Peek = '-') and (PeekAt(1) <> ']');
+  end;
+
 begin
   Negated := Match('^');
-  RangeCount := 0;
+  FClassRanges.Count := 0;
   while not AtEnd and (Peek <> ']') do
   begin
-    if Peek = '\' then
+    LoIsCharacter := ParseClassAtom(Lo);
+    if not AtRangeDash then
     begin
-      Inc(FPos);
-      IsClassEscape := CharInSet(Peek, ['d', 'D', 'w', 'W', 's', 'S']) or
-        (FUnicode and CharInSet(Peek, ['p', 'P']));
-      SavePos := RangeCount;
-      CompileEscape(Ranges, RangeCount);
-      if (not AtEnd) and (Peek = '-') and (PeekAt(1) <> ']') then
-      begin
-        if IsClassEscape and FUnicode then
-          raise EConvertError.Create(
-            'Invalid regular expression: character class escape in range');
-        // B.1.2 NonemptyClassRanges: without the u or v flag, a class escape
-        // before - makes no range; the - is the next class atom
-        if IsClassEscape then
-          Continue;
-        if RangeCount > SavePos then
-        begin
-          Lo := Ranges[RangeCount - 1].Lo;
-          Dec(RangeCount);
-          Inc(FPos);
-          if Peek = '\' then
-          begin
-            Inc(FPos);
-            if FUnicode and CharInSet(Peek,
-               ['d', 'D', 'w', 'W', 's', 'S', 'p', 'P']) then
-              raise EConvertError.Create(
-                'Invalid regular expression: character class escape in range');
-            if CharInSet(Peek, ['d', 'D', 'w', 'W', 's', 'S']) then
-            begin
-              // B.1.2: a class escape after - makes no range either
-              AddRange(Ranges, RangeCount, Lo, Lo);
-              AddRange(Ranges, RangeCount, Ord('-'), Ord('-'));
-              CompileEscape(Ranges, RangeCount);
-              Continue;
-            end;
-            SavePos := RangeCount;
-            CompileEscape(Ranges, RangeCount);
-            if RangeCount > SavePos then
-            begin
-              Hi := Ranges[RangeCount - 1].Lo;
-              Dec(RangeCount);
-              if Lo > Hi then
-                raise EConvertError.Create(
-                  'Invalid regular expression: range out of order in character class');
-              AddRange(Ranges, RangeCount, Lo, Hi);
-            end;
-          end
-          else
-          begin
-            Hi := ReadCodePoint;
-            if Lo > Hi then
-              raise EConvertError.Create(
-                'Invalid regular expression: range out of order in character class');
-            AddRange(Ranges, RangeCount, Lo, Hi);
-          end;
-        end;
-      end;
+      if LoIsCharacter then
+        AddRange(FClassRanges, Lo, Lo);
       Continue;
     end;
-    Lo := ReadCodePoint;
-    if (not AtEnd) and (Peek = '-') and (PeekAt(1) <> ']') then
+    if FUnicode and not LoIsCharacter then
+      raise EConvertError.Create(SErrorClassEscapeInRange);
+    Inc(FPos);
+    HiIsCharacter := ParseClassAtom(Hi);
+    if LoIsCharacter and HiIsCharacter then
     begin
-      Inc(FPos);
-      if Peek = '\' then
-      begin
-        SavePos := RangeCount;
-        Inc(FPos);
-        if FUnicode and CharInSet(Peek,
-           ['d', 'D', 'w', 'W', 's', 'S', 'p', 'P']) then
-          raise EConvertError.Create(
-            'Invalid regular expression: character class escape in range');
-        if CharInSet(Peek, ['d', 'D', 'w', 'W', 's', 'S']) then
-        begin
-          AddRange(Ranges, RangeCount, Lo, Lo);
-          AddRange(Ranges, RangeCount, Ord('-'), Ord('-'));
-          CompileEscape(Ranges, RangeCount);
-          Continue;
-        end;
-        CompileEscape(Ranges, RangeCount);
-        if RangeCount > SavePos then
-        begin
-          Hi := Ranges[RangeCount - 1].Lo;
-          Dec(RangeCount);
-          if Lo > Hi then
-            raise EConvertError.Create(
-              'Invalid regular expression: range out of order in character class');
-          AddRange(Ranges, RangeCount, Lo, Hi);
-        end;
-      end
-      else
-      begin
-        Hi := ReadCodePoint;
-        if Lo > Hi then
-          raise EConvertError.Create(
-            'Invalid regular expression: range out of order in character class');
-        AddRange(Ranges, RangeCount, Lo, Hi);
-      end;
-    end
-    else
-      AddRange(Ranges, RangeCount, Lo, Lo);
+      if Lo > Hi then
+        raise EConvertError.Create(
+          'Invalid regular expression: range out of order in character class');
+      AddRange(FClassRanges, Lo, Hi);
+      Continue;
+    end;
+    if FUnicode then
+      raise EConvertError.Create(SErrorClassEscapeInRange);
+    // ES2026 §B.1.2.8.1 CharacterRangeOrUnion(regexpRecord, charSet, otherSet):
+    // a class escape on either side of the - makes no range, so the class has
+    // both sides and the -.
+    if LoIsCharacter then
+      AddRange(FClassRanges, Lo, Lo);
+    if HiIsCharacter then
+      AddRange(FClassRanges, Hi, Hi);
+    AddRange(FClassRanges, Ord('-'), Ord('-'));
   end;
   if not Match(']') then
     raise EConvertError.Create('Unterminated character class');
-  EmitCharClassRanges(Ranges, RangeCount, Negated);
+  EmitCharClass(FClassRanges, Negated);
 end;
 
 procedure TRegExpCompiler.CompileModifierGroup;

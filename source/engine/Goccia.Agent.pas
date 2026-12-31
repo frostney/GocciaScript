@@ -24,7 +24,7 @@ procedure InitAgentHost;
 implementation
 
 uses
-  Goccia.Engine, Goccia.Shared, Goccia.Atomics, Goccia.Promise, Goccia.ThreadCleanupRegistry, Goccia.EngineFault,
+  Goccia.Engine, Goccia.FloatingPoint, Goccia.Shared, Goccia.Atomics, Goccia.Promise, Goccia.ThreadCleanupRegistry, Goccia.EngineFault,
   Goccia.TimingUtils, Goccia.ThreadState, Goccia.UnicodeStringList;
 
 type
@@ -34,7 +34,7 @@ type
   public
     Source: UnicodeString;
     Ceiling: Int64;   { the starting thread's HeapCeiling, the agent's engine's too }
-    Zone: UnicodeString;   { the starting thread's TimeZoneOverride, the agent's too }
+    Zone, Locale: UnicodeString;   { the starting thread's TimeZoneOverride and LocaleOverride, the agent's too }
     { the pending broadcast, guarded by AgentLock }
     MsgBlock: PSharedBlock;
     MsgId: Double;
@@ -173,6 +173,7 @@ begin
   Source := ASource;
   Ceiling := HeapCeiling;
   Zone := TimeZoneOverride;
+  Locale := LocaleOverride;
   MsgEvent := RTLEventCreate;
   FreeOnTerminate := False;
   inherited Create(True);
@@ -186,7 +187,10 @@ end;
 
 procedure TAgentThread.Execute;
 var Err: UnicodeString; G, Sab, CbArgs: array[0..1] of TValue; R: TValue; B: PSharedBlock; Id: Double;
+  Started: TGocciaFloatingPointState;
 begin
+  { for the thread's whole life: it may have started with the host's rounding and exceptions }
+  EnterGocciaFloatingPointScope(Started);
   { a fault anywhere in the thread's body, its teardown included, stops the process: escaping Execute it would
     end the thread silently in FatalException (ADR 0201) }
   try
@@ -196,6 +200,7 @@ begin
       try
         EngineInit;
         TimeZoneOverride := Zone;
+        LocaleOverride := Locale;
         try
           AddRoot(@BroadcastCallback); AddRoot(@AgentObj);
           BroadcastCallback := VUndefined;
@@ -278,6 +283,24 @@ begin
   DefineOwn(GlobalObj, AtomOf('$262agent'), AgentObj, pfHidden);
 end;
 
+{ the program ends. Of its agents, one that is done only has its thread's state to give back, and is waited for. One
+  that still runs script may never end, and what this unit uses, the engine included, is about to be finalized under
+  it: the process then ends here, with nothing finalized. (The RTL has written the program's output before) }
+procedure EndAgents;
+var I: Integer; A: TAgentThread; Runs, AnyRuns: Boolean;
+begin
+  AnyRuns := False;
+  for I := 0 to Agents.Count - 1 do
+  begin
+    A := TAgentThread(Agents[I]);
+    EnterCriticalSection(AgentLock);
+    Runs := not A.Done;
+    LeaveCriticalSection(AgentLock);
+    if Runs then AnyRuns := True else A.WaitFor;
+  end;
+  if AnyRuns then TerminateProcessNow(ExitCode);
+end;
+
 initialization
   {$I Goccia.Agent.ThreadState.inc}
   InitCriticalSection(AgentLock);
@@ -286,7 +309,7 @@ initialization
   StartTicks := GetTickMilliseconds;
 
 finalization
-  { agents still running when the main script ends are left to the process exit }
+  EndAgents;
   DoneCriticalSection(AgentLock);
 
 end.

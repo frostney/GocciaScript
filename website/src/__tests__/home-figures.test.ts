@@ -50,7 +50,7 @@ test("a report without a count of tests counts runs, and says so", () => {
 test("it says that Annex B is left out while the run leaves it out", () => {
   const text = (...categories: string[]) =>
     homeFigures(summary(...categories), null)[0].text;
-  expect(text("language")).toEndWith("Annex B excluded");
+  expect(text("language")).toContain(", without Annex B.");
   expect(text("language", "annexB")).not.toContain("Annex B");
 });
 
@@ -63,7 +63,7 @@ test("the performance figure spans the CPUs, slowest and fastest", () => {
     "0.76–0.91×",
   );
   const [, figure] = homeFigures(null, awfy(run(at, EPYC, 0.25, 0.76)));
-  expect(figure.text).toEndWith("interpreter only, Linux x64");
+  expect(figure.text).toContain("the interpreter on its own, on Linux x64.");
 });
 
 test("without results it makes no figure up", () => {
