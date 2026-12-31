@@ -864,17 +864,19 @@ begin
   end;
 end;
 
-(* Each source up to each of its characters, as a `.jsx` and a `.tsx` file, is
-  transformed or is a syntax error. A build with range checks stops at a read
-  past the end, as it did after a last `?` (#3827). *)
+(* Each source is transformed, as a `.jsx` and as a `.tsx` file, and cut off
+  after any of its characters it is transformed or is a syntax error. A build
+  with range checks stops at a read past the end, as it did after a last `?` and
+  after a child's `<` (#3827). *)
 procedure TJSXTransformerTests.TestSourceCutOffAnywhere;
 const
   FILE_NAMES: array[0..1] of string = ('input.jsx', 'input.tsx');
-  SOURCES: array[0..11] of string = (
+  SOURCES: array[0..12] of string = (
     '1;?',
     'const a = b ? c?.d : e ?? f?.[0] ? .5 : g?.(h); i ??= 1.5e+3n;',
-    'const e = <a.b c="d" e=''f'' {/* g */ ...h} i-j={k ? 1 : 2} l=<m/>>'
+    'const e = <a.b c="d" e=''f'' {/* g */ ...h} i-j={k ? 1 : 2} l={<m/>}>'
       + 'text {n} {...o} {/* p */} <></> &amp; </a.b>;',
+    '<><a-b></a-b>{c}<d/>e<f.g>{<></>}</f.g></>;',
     'const r = /[/\]]\/x/gi, t = `a\`${b ? `${c}` : <d/>}$`, s = "\"" + ''\'''';',
     'class A<T> { m?<U>(x?: U): T; n?: number; #p = 0x1F_n; static { } get q() { return <a/>; } }',
     'function f<T>(a?: T, b = <a/>, ...c: T[]): a is T { return <T,>(x: T) => x; }',
@@ -882,7 +884,7 @@ const
     'type M = { [K in keyof T]?: T[K] } | (new () => void); interface I { a?(): b }',
     'lbl: for (const a of <b/>) { switch (c) { case d ? 1 : 2: default: break lbl; } }',
     'if (a) /b/.test(c); else <d/>; do ; while (a--) // end' + #10 + '/* last */ a++ / 2;',
-    '<\u0061:b c:d-e="' + #$C3#$A9 + '" />; <' + #$C3#$A9 + '>' + #$E2#$80#$A8 + '</' + #$C3#$A9 + '>',
+    '<a:b c-d="' + #$C3#$A9 + '" />; <' + #$C3#$A9 + '>' + #$E2#$80#$A8 + '</' + #$C3#$A9 + '>',
     'enum E { a = 1 << 2 } declare const u: unique symbol; export default async <T,>(a: T) => { await a; };'
   );
 var
@@ -907,7 +909,8 @@ begin
             TransformResult.OriginMap.Free;
           except
             on E: TGocciaSyntaxError do
-              Continue;
+              if (Count = Length(SOURCES[I])) and (Failure = '') then
+                Failure := Source + ': ' + E.Message;
             on E: Exception do
               if Failure = '' then
                 Failure := Source + ': ' + E.ClassName;
