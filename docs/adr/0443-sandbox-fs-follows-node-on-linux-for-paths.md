@@ -48,10 +48,13 @@ text. `mv` and `cp` keep moving and copying into a directory, once: a second `cp
 Scripts that relied on the old results now get an error: a path through a missing directory such as `missing/../a.txt`,
 `rename` or `copyFile` onto a directory, and `rmSync` of an empty directory without `recursive`. In the shell, `rm` of
 an empty directory needs `-r`, and `mv` onto a directory of the same name that holds something is refused. GNU's `rm`
-and `mv` do the same. One result changes without an error: `rename` of a directory onto an empty one replaces it, where
-the directory moved inside before.
+and `mv` do the same.
 
-Three deletions still differ from Node on Linux, where Node loses files or its own forms disagree. `copyFile` of a
+Some results change without an error. `rename` of a directory onto an empty one replaces it, where it moved inside
+before. A recursive `rm` of a path that ends in `..` keeps the emptied directory. A recursive `mkdir` also makes a name
+that a later `..` leaves, and `mkdirSync` returns the first directory made, where it returned `undefined`.
+
+Some deletions still differ from Node on Linux, where Node loses files or its own forms disagree. `copyFile` of a
 directory onto a file leaves the file, which Node deletes before it fails. A recursive `rmSync` of a path that ends in
 `.` is `EINVAL` and deletes nothing, as with Node's `fs.promises.rm`; Node's `rmSync` empties the directory and then
 fails. A recursive `rm` of `directory/..` empties the parent in every form, as `rmSync` does; Node's asynchronous forms
