@@ -162,4 +162,12 @@ describe("a `/` after `a ? (b) :` in a scan ahead", () => {
     let z: { [f((a ? async (x) : b => (await / c) ? (a ? /]/ : 1) : 2))]: 1 } = 5;
     expect([v, w, x, y, z]).toEqual([1, 2, 3, 4, 5]);
   });
+
+  test("reads a key with an indexed access type in it that a look has read before", async () => {
+    // The look at the outer `:` steps over the inner key, whose brackets it has
+    // to pair up first: it took the pairs of the read before it.
+    const g = async () => a ? (b): T => a ? (b): { [a ? (b): { x: 1 }[{ [c]: 1 }] => 1 : 2]: 1 } => 3 : 4 : 5;
+    const h = async () => a ? (b): T => a ? (b): { [a ? (b): { x: 1 }[{ [a < b]: 1 }] => 1 : 2]: 1 } => 6 : 7 : 8;
+    expect([(await g())()(), (await h())()()]).toEqual([3, 6]);
+  });
 });
