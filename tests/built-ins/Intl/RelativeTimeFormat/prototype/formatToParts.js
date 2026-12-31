@@ -83,8 +83,21 @@ describe.runIf(isIntl && typeof Intl.RelativeTimeFormat !== "undefined")("Intl.R
       expect(words.format(value, "day").includes("2")).toBe(true);
     }
     expect(words.formatToParts(3, "day").some((part) => part.type === "integer")).toBe(true);
+    const newer = new Intl.RelativeTimeFormat("nb", { style: "narrow", numeric: "auto", numberingSystem: "gara" });
+    expect(newer.formatToParts(2, "day")).toEqual([{ type: "literal", value: words.format(2, "day") }]);
     const english = new Intl.RelativeTimeFormat("en", { numeric: "auto" }).formatToParts(2, "day");
     expect(english.map((part) => part.type)).toEqual(["literal", "integer", "literal"]);
+  });
+
+  // ICU 74 does not know the digits of "gara"
+  test.runIf(hasFullICU)("finds the number with every numbering system", () => {
+    for (const locale of ["ar", "de"]) {
+      const weeks = new Intl.RelativeTimeFormat(locale, { style: "short", numeric: "auto", numberingSystem: "gara" });
+      const parts = weeks.formatToParts(2, "week");
+      expect([locale, parts.map((part) => part.type)]).toEqual([locale, ["literal", "integer", "literal"]]);
+      expect(parts[1].unit).toBe("week");
+      expect(partsString(parts)).toBe(weeks.format(2, "week"));
+    }
   });
 
   test("returns literal relative names for numeric auto", () => {

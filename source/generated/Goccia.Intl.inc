@@ -1765,15 +1765,16 @@ const
     '      if (unit === "minute" || unit === "hour") return value === 0 ? "this " + unit : undefined;'#10 +
     '      return (value < 0 ? "last " : value === 0 ? "this " : "next ") + EN_UNITS[style === "long" ? "long" : "short"][unit][0];'#10 +
     '    }'#10 +
-    '    function rtfNumberFormat(s) {'#10 +
+    '    function rtfNumberFormat(s, numberingSystem) {'#10 +
     '      // 18.5.2 PartitionRelativeTimePattern step 6: the options object is OrdinaryObjectCreate(null), so a property of'#10 +
     '      // Object.prototype is never read as one of its options'#10 +
-    '      if (s.nf === undefined) {'#10 +
+    '      var slot = numberingSystem === s.numberingSystem ? "nf" : "latinFormat";'#10 +
+    '      if (s[slot] === undefined) {'#10 +
     '        var o = rec();'#10 +
-    '        o.numberingSystem = s.numberingSystem;'#10 +
-    '        s.nf = initNumberFormat(removeUnicodeExtension(s.locale), o);'#10 +
+    '        o.numberingSystem = numberingSystem;'#10 +
+    '        s[slot] = initNumberFormat(removeUnicodeExtension(s.locale), o);'#10 +
     '      }'#10 +
-    '      return s.nf;'#10 +
+    '      return s[slot];'#10 +
     '    }'#10 +
     '    // the text ICU writes for value in unit with the digits of numberingSystem, undefined where it does not know them'#10 +
     '    function icuRelativeText(s, value, unit, numberingSystem) {'#10 +
@@ -1785,16 +1786,13 @@ const
     '    function relativeText(s, value, unit, x) {'#10 +
     '      var text = icuRelativeText(s, value, unit, s.numberingSystem);'#10 +
     '      if (text !== undefined) return text;'#10 +
-    '      var nf = rtfNumberFormat(s);'#10 +
+    '      var nf = rtfNumberFormat(s, s.numberingSystem);'#10 +
     '      if (x === undefined) x = FormatNumeric(nf, MathAbs(value));'#10 +
     '      text = icuRelativeText(s, value, unit, "latn");'#10 +
     '      if (text !== undefined) {'#10 +
     '        // an older ICU lacks the digits: its text with its number in ASCII digits, and x in the number''s place'#10 +
-    '        var o = rec();'#10 +
-    '        o.numberingSystem = "latn";'#10 +
-    '        var latin = FormatNumeric(initNumberFormat(removeUnicodeExtension(s.locale), o), MathAbs(value));'#10 +
-    '        var at = StringPrototypeIndexOf(text, latin);'#10 +
-    '        if (at < 0 || isWordWithDigit(s, value, unit, text)) return text;'#10 +
+    '        var latin = FormatNumeric(rtfNumberFormat(s, "latn"), MathAbs(value)), at = StringPrototypeIndexOf(text, latin);'#10 +
+    '        if (at < 0 || isWord(s, value, unit)) return text;'#10 +
     '        return StringPrototypeSlice(text, 0, at) + x + StringPrototypeSlice(text, at + latin.length);'#10 +
     '      }'#10 +
     '      if (s.numeric === "auto" && (value === -1 || value === 0 || value === 1)) {'#10 +
@@ -1804,10 +1802,12 @@ const
     '      x += (s.style === "narrow" ? "" : " ") + EN_UNITS[s.style][unit][x === FormatNumeric(nf, 1) ? 0 : 1];'#10 +
     '      return value < 0 || (value === 0 && 1 / value < 0) ? x + " ago" : "in " + x;'#10 +
     '    }'#10 +
-    '    // whether text is a word that holds a digit, as "+2 d." for two days in Norwegian: other digits leave a word as it is'#10 +
-    '    function isWordWithDigit(s, value, unit, text) {'#10 +
+    '    // whether ICU has a word for value, which can hold a digit, as "+2 d." for two days in Norwegian: other digits leave'#10 +
+    '    // a word as it is'#10 +
+    '    function isWord(s, value, unit) {'#10 +
     '      if (s.numeric !== "auto" || value % 1 !== 0 || MathAbs(value) > 2) return false;'#10 +
-    '      return icuRelativeText(s, value, unit, s.numberingSystem === "arab" ? "latn" : "arab") === text;'#10 +
+    '      var text = icuRelativeText(s, value, unit, "latn");'#10 +
+    '      return text !== undefined && text === icuRelativeText(s, value, unit, "arab");'#10 +
     '    }'#10 +
     '    method(RelativeTimeFormatProto, "format", { format(value, unit) {'#10 +
     '      var s = slotsOf(this, "RelativeTimeFormat", "Intl.RelativeTimeFormat.prototype.format"), a = rtfArgs(value, unit);'#10 +
@@ -1816,7 +1816,7 @@ const
     '    // 18.5.2 PartitionRelativeTimePattern: the number''s own parts where the text has it; a word, such as "tomorrow", has none'#10 +
     '    method(RelativeTimeFormatProto, "formatToParts", { formatToParts(value, unit) {'#10 +
     '      var s = slotsOf(this, "RelativeTimeFormat", "Intl.RelativeTimeFormat.prototype.formatToParts"), a = rtfArgs(value, unit);'#10 +
-    '      var number = FormatNumericToParts(rtfNumberFormat(s), MathAbs(a[0])), x = "", out = [];'#10 +
+    '      var number = FormatNumericToParts(rtfNumberFormat(s, s.numberingSystem), MathAbs(a[0])), x = "", out = [];'#10 +
     '      for (var i = 0; i < number.length; i++) x += number[i].value;'#10 +
     '      var text = relativeText(s, a[0], a[1], x), at = StringPrototypeIndexOf(text, x);'#10 +
     '      function part(type, value, unit) {'#10 +
@@ -1827,7 +1827,7 @@ const
     '        if (unit !== undefined) cdp(p, "unit", unit);'#10 +
     '        cdp(out, out.length, p);'#10 +
     '      }'#10 +
-    '      if (at < 0 || isWordWithDigit(s, a[0], a[1], text)) { part("literal", text); return out; }'#10 +
+    '      if (at < 0 || isWord(s, a[0], a[1])) { part("literal", text); return out; }'#10 +
     '      part("literal", StringPrototypeSlice(text, 0, at));'#10 +
     '      for (i = 0; i < number.length; i++) part(number[i].type, number[i].value, a[1]);'#10 +
     '      part("literal", StringPrototypeSlice(text, at + x.length));'#10 +

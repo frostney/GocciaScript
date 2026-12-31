@@ -1523,12 +1523,12 @@ begin
     Result[I] := Integer(Keys[I] and $FFFFFFFF);
 end;
 
-{ For each segment the index of the span of ACategory, and of AField unless it
-  is negative, that contains it, or -1. Of several the first in AOrder, or in
-  ASpans when AOrder is nil: each span takes the segments no earlier one took,
-  and Next leads past those, so no segment is looked at for every span }
+{ For each segment the index of the span of ACategory that contains it, or -1.
+  Of several the first in AOrder, or in ASpans when AOrder is nil: each span
+  takes the segments no earlier one took, and Next leads past those, so no
+  segment is looked at for every span }
 function ContainingSpans(const ASpans: TICUFieldSpanArray;
-  const AOrder: TIndexArray; const ACategory, AField: Integer;
+  const AOrder: TIndexArray; const ACategory: Integer;
   const AStarts: TIndexArray): TIndexArray;
 var
   Next: TIndexArray;
@@ -1560,7 +1560,6 @@ begin
     else
       SpanIndex := AOrder[I];
     if (ASpans[SpanIndex].Category <> ACategory) or
-       ((AField >= 0) and (ASpans[SpanIndex].Field <> AField)) or
        (ASpans[SpanIndex].StartIndex > AStarts[SegmentCount]) then
       Continue;
     Segment := NextFree(SegmentAt(AStarts, ASpans[SpanIndex].StartIndex));
@@ -1599,9 +1598,9 @@ var
 begin
   Starts := SegmentStarts(ASpans, Length(AFormatted));
   FieldSpans := ContainingSpans(ASpans, SpansByLength(ASpans), AFieldCategory,
-    -1, Starts);
+    Starts);
   if ARangeSpanCategory <> 0 then
-    RangeSpans := ContainingSpans(ASpans, nil, ARangeSpanCategory, -1, Starts);
+    RangeSpans := ContainingSpans(ASpans, nil, ARangeSpanCategory, Starts);
 
   SetLength(AParts, Length(FieldSpans));
   Count := 0;

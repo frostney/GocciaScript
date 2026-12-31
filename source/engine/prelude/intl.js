@@ -1762,15 +1762,16 @@
       if (unit === "minute" || unit === "hour") return value === 0 ? "this " + unit : undefined;
       return (value < 0 ? "last " : value === 0 ? "this " : "next ") + EN_UNITS[style === "long" ? "long" : "short"][unit][0];
     }
-    function rtfNumberFormat(s) {
+    function rtfNumberFormat(s, numberingSystem) {
       // 18.5.2 PartitionRelativeTimePattern step 6: the options object is OrdinaryObjectCreate(null), so a property of
       // Object.prototype is never read as one of its options
-      if (s.nf === undefined) {
+      var slot = numberingSystem === s.numberingSystem ? "nf" : "latinFormat";
+      if (s[slot] === undefined) {
         var o = rec();
-        o.numberingSystem = s.numberingSystem;
-        s.nf = initNumberFormat(removeUnicodeExtension(s.locale), o);
+        o.numberingSystem = numberingSystem;
+        s[slot] = initNumberFormat(removeUnicodeExtension(s.locale), o);
       }
-      return s.nf;
+      return s[slot];
     }
     // the text ICU writes for value in unit with the digits of numberingSystem, undefined where it does not know them
     function icuRelativeText(s, value, unit, numberingSystem) {
@@ -1782,16 +1783,13 @@
     function relativeText(s, value, unit, x) {
       var text = icuRelativeText(s, value, unit, s.numberingSystem);
       if (text !== undefined) return text;
-      var nf = rtfNumberFormat(s);
+      var nf = rtfNumberFormat(s, s.numberingSystem);
       if (x === undefined) x = FormatNumeric(nf, MathAbs(value));
       text = icuRelativeText(s, value, unit, "latn");
       if (text !== undefined) {
         // an older ICU lacks the digits: its text with its number in ASCII digits, and x in the number's place
-        var o = rec();
-        o.numberingSystem = "latn";
-        var latin = FormatNumeric(initNumberFormat(removeUnicodeExtension(s.locale), o), MathAbs(value));
-        var at = StringPrototypeIndexOf(text, latin);
-        if (at < 0 || isWordWithDigit(s, value, unit, text)) return text;
+        var latin = FormatNumeric(rtfNumberFormat(s, "latn"), MathAbs(value)), at = StringPrototypeIndexOf(text, latin);
+        if (at < 0 || isWord(s, value, unit)) return text;
         return StringPrototypeSlice(text, 0, at) + x + StringPrototypeSlice(text, at + latin.length);
       }
       if (s.numeric === "auto" && (value === -1 || value === 0 || value === 1)) {
@@ -1801,10 +1799,12 @@
       x += (s.style === "narrow" ? "" : " ") + EN_UNITS[s.style][unit][x === FormatNumeric(nf, 1) ? 0 : 1];
       return value < 0 || (value === 0 && 1 / value < 0) ? x + " ago" : "in " + x;
     }
-    // whether text is a word that holds a digit, as "+2 d." for two days in Norwegian: other digits leave a word as it is
-    function isWordWithDigit(s, value, unit, text) {
+    // whether ICU has a word for value, which can hold a digit, as "+2 d." for two days in Norwegian: other digits leave
+    // a word as it is
+    function isWord(s, value, unit) {
       if (s.numeric !== "auto" || value % 1 !== 0 || MathAbs(value) > 2) return false;
-      return icuRelativeText(s, value, unit, s.numberingSystem === "arab" ? "latn" : "arab") === text;
+      var text = icuRelativeText(s, value, unit, "latn");
+      return text !== undefined && text === icuRelativeText(s, value, unit, "arab");
     }
     method(RelativeTimeFormatProto, "format", { format(value, unit) {
       var s = slotsOf(this, "RelativeTimeFormat", "Intl.RelativeTimeFormat.prototype.format"), a = rtfArgs(value, unit);
@@ -1813,7 +1813,7 @@
     // 18.5.2 PartitionRelativeTimePattern: the number's own parts where the text has it; a word, such as "tomorrow", has none
     method(RelativeTimeFormatProto, "formatToParts", { formatToParts(value, unit) {
       var s = slotsOf(this, "RelativeTimeFormat", "Intl.RelativeTimeFormat.prototype.formatToParts"), a = rtfArgs(value, unit);
-      var number = FormatNumericToParts(rtfNumberFormat(s), MathAbs(a[0])), x = "", out = [];
+      var number = FormatNumericToParts(rtfNumberFormat(s, s.numberingSystem), MathAbs(a[0])), x = "", out = [];
       for (var i = 0; i < number.length; i++) x += number[i].value;
       var text = relativeText(s, a[0], a[1], x), at = StringPrototypeIndexOf(text, x);
       function part(type, value, unit) {
@@ -1824,7 +1824,7 @@
         if (unit !== undefined) cdp(p, "unit", unit);
         cdp(out, out.length, p);
       }
-      if (at < 0 || isWordWithDigit(s, a[0], a[1], text)) { part("literal", text); return out; }
+      if (at < 0 || isWord(s, a[0], a[1])) { part("literal", text); return out; }
       part("literal", StringPrototypeSlice(text, 0, at));
       for (i = 0; i < number.length; i++) part(number[i].type, number[i].value, a[1]);
       part("literal", StringPrototypeSlice(text, at + x.length));
