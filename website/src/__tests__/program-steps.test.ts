@@ -38,6 +38,15 @@ test("a program without one of the steps, or with another, is refused", () => {
   expect(() => stepsOf(`${all}# step: whisper\nd\n`, "a.nim")).toThrow(
     'a.nim has a step "whisper"',
   );
+  expect(() => stepsOf(all.replace("\nb", ""), "a.nim")).toThrow(
+    'a.nim has nothing in a part of the step "say"',
+  );
+  expect(() => stepsOf(all.replace("step: say", "step say"), "a.nim")).toThrow(
+    "a.nim has a step comment to correct: # step say",
+  );
+  expect(() =>
+    stepsOf("# step: say\nb\n# step: run\na\n# step: shout\nc\n", "a.nim"),
+  ).toThrow("a.nim has its steps in another order: say,run,shout");
 });
 
 test("the page has each program's code, with what it prints", () => {
@@ -59,6 +68,11 @@ test("the page has each program's code, with what it prints", () => {
         expect(samples[index].code.split(open).length).toBe(
           samples[index].code.split(close).length,
         );
+      if (id !== "pascal") continue;
+      const words = samples[index].code.match(/\b(begin|end|var|program)\b/g);
+      expect(words ?? []).toEqual(
+        step.id === "say" ? ["var", "begin", "end"] : [],
+      );
     }
   }
 });

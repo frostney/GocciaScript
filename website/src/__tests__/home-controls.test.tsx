@@ -87,28 +87,30 @@ test("a pressed choice shows its command, its file and its output", async () => 
 
 /** Without white space, which the panel has as elements at the end of a line and
  *  as a space of no width in an empty one. */
-const squeezed = (text: string | null) =>
-  (text ?? "").replace(/[\s\u200b]/g, "");
+const squeezed = (text: string) => text.replace(/[\s\u200b]/g, "");
 
-test("a pressed language shows its text and all three steps in it", async () => {
+test("a pressed language shows its text and all three steps in it, and hides the others", async () => {
   await withRendered(
     <ProgramExample>{null}</ProgramExample>,
     async (box, press) => {
-      for (const { id, label, text } of [...EXAMPLE.languages].reverse()) {
-        const button = await press(label);
+      for (const pressed of [...EXAMPLE.languages].reverse()) {
+        const button = await press(pressed.label);
         expect(button?.getAttribute("aria-pressed")).toBe("true");
-        expect(box.textContent).toContain(plainText(text));
-        const shown = [...box.querySelectorAll("[role=group]")].filter((one) =>
-          one.querySelector("pre"),
-        );
-        expect(shown).toHaveLength(EXAMPLE.steps.length);
-        for (const [index, step] of EXAMPLE.steps.entries())
-          for (const sample of samplesOf(step)) {
-            const code = [...shown[index].children].find((one) =>
-              squeezed(one.textContent).startsWith(squeezed(sample.code)),
+        for (const [index, { id, text }] of EXAMPLE.languages.entries()) {
+          const isHidden = id !== pressed.id;
+          const about = [...box.querySelectorAll("div")].find(
+            (one) => one.textContent === plainText(text),
+          );
+          expect(about?.hasAttribute("hidden")).toBe(isHidden);
+          for (const step of EXAMPLE.steps) {
+            const { label, code } = samplesOf(step)[index];
+            const sample = box.querySelector(`[aria-label="${label}"]`);
+            expect(squeezed(sample?.textContent ?? "")).toStartWith(
+              squeezed(code),
             );
-            expect(code?.hasAttribute("hidden")).toBe(sample.id !== id);
+            expect(sample?.hasAttribute("hidden")).toBe(isHidden);
           }
+        }
       }
     },
   );

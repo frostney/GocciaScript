@@ -1,9 +1,10 @@
 // The words and the code of the home page, shared by the page and its Markdown
 // alternate. The texts have their code and their links in them
-// (inline-text.ts). Every example printed what is shown here when it ran on
-// 0.23.0; for an error, the page has its first line, and the runner may add a
-// suggestion and the place in the code. The steps of the programs come from
-// files that CI runs (`scripts/lib/program-steps.ts`).
+// (inline-text.ts). The steps of the programs and what they print come from
+// files that CI runs (`scripts/lib/program-steps.ts`). The other examples
+// printed what is shown here when they ran on 0.23.0; for an error, the page
+// has its first line, and the runner may add a suggestion and the place in the
+// code.
 
 import programSteps from "@/generated/program-steps.json";
 import type { ProgramSteps } from "../../scripts/lib/program-steps";
@@ -39,6 +40,20 @@ export const INSTALLS =
 const { output, programs } = programSteps as ProgramSteps;
 const SHARED_LIBRARY =
   "[shared library](/docs/installation#the-shared-library)";
+const inRepository = (file: string) => `${GITHUB_REPO_URL}/blob/main/${file}`;
+
+/** What a program is that uses the library through a wrapper of two files. */
+const withWrapper = (
+  program: string,
+  folder: string,
+  files: [string, string],
+) => {
+  const [wrapper, declarations] = files.map(
+    (file) =>
+      `[\`${file}\`](${inRepository(`examples/libgoccia/${folder}/${file}`)})`,
+  );
+  return `These three steps come from one ${program}. It uses ${wrapper} and ${declarations}, a small wrapper around the ${SHARED_LIBRARY} that you can copy.`;
+};
 
 /** The languages the example is in, each with a program of its own that does the
  *  same steps (`examples/`). */
@@ -59,19 +74,19 @@ const LANGUAGES = [
     id: "rust",
     label: "Rust",
     text: (program: string) =>
-      `These three steps come from one ${program}. It uses \`script.rs\`, a small wrapper around the ${SHARED_LIBRARY} that you can copy.`,
+      withWrapper(program, "rust/src", ["script.rs", "goccia.rs"]),
   },
   {
     id: "csharp",
     label: "C#",
     text: (program: string) =>
-      `These three steps come from one ${program}. It uses \`Script.cs\`, a small wrapper around the ${SHARED_LIBRARY} that you can copy.`,
+      withWrapper(program, "csharp", ["Script.cs", "Goccia.cs"]),
   },
   {
     id: "nim",
     label: "Nim",
     text: (program: string) =>
-      `These three steps come from one ${program}. It uses \`scripting.nim\`, a small wrapper around the ${SHARED_LIBRARY} that you can copy.`,
+      withWrapper(program, "nim", ["scripting.nim", "goccia.nim"]),
   },
 ] as const;
 
@@ -87,9 +102,7 @@ export const EXAMPLE = {
   languages: LANGUAGES.map(({ id, label, text }) => ({
     id,
     label,
-    text: text(
-      `[${label} program](${GITHUB_REPO_URL}/blob/main/${programs[id].file})`,
-    ),
+    text: text(`[${label} program](${inRepository(programs[id].file)})`),
   })),
 } as const;
 export type ExampleStep = (typeof EXAMPLE.steps)[number];

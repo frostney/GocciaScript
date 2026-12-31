@@ -65,12 +65,13 @@ proc text*(engine: Engine, value: Value): string =
 
 proc text*(arguments: Arguments, index: int): string =
   ## An argument as text. A script that left it out gets an error.
-  if index >= arguments.len: raise newException(ValueError, "argument " & $(index + 1) & " is missing")
+  if index notin 0 ..< arguments.len: raise newException(ValueError, "argument " & $(index + 1) & " is missing")
   arguments.engine.text(arguments.values[index])
 
 proc callFunction[T](engine: Engine, data: pointer, self, arguments: ptr ConstValue, count: csize_t, output: ptr Value,
                   error: ptr ptr Error): Status {.cdecl, raises: [].} =
-  ## Calls the closure behind `data`. No exception may cross into the library, so one becomes an error in the script.
+  ## Calls the closure behind `data`. No exception may cross into the library, so one becomes an error in the script:
+  ## a TypeError with its message, whatever was raised.
   ## A Nim string can hold any bytes, and the library takes only UTF-8.
   const name = "TypeError"
   try:

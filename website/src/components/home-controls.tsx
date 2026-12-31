@@ -14,7 +14,7 @@ import {
   PanelFrame,
   PanelOutput,
 } from "@/components/code-panel";
-import { PageHead, Prose, SectionHeading } from "@/components/page-section";
+import { Prose, SectionHeading } from "@/components/page-section";
 import { useVisitorOs } from "@/components/visitor-system";
 import {
   CONTROLS,
@@ -69,10 +69,15 @@ export function ProgramExample({ children }: { children: ReactNode }) {
   return (
     <VStack gap={8}>
       <VStack gap={5}>
-        <PageHead
-          title={<SectionHeading>{EXAMPLE.title}</SectionHeading>}
-          text={byId(EXAMPLE.languages, id).text}
-        />
+        <VStack gap={4}>
+          <SectionHeading>{EXAMPLE.title}</SectionHeading>
+          {/* The page's HTML has the others too, as it has their code. */}
+          {EXAMPLE.languages.map((one) => (
+            <VStack key={one.id} hidden={one.id !== id} maxWidth="38rem">
+              <Prose>{one.text}</Prose>
+            </VStack>
+          ))}
+        </VStack>
         <ChoiceSwitch
           label="Language of the program"
           options={EXAMPLE.languages}

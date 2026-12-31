@@ -188,6 +188,8 @@ workflows:
         - website/scripts/ensure-generated-manifest.ts
         - website/scripts/build-examples.ts
         - website/scripts/lib/page-files.ts
+        - website/scripts/lib/program-steps.ts
+        - scripts/library/languages/steps.txt
         - website/src/lib/**
         - website/src/workers/**
         - website/src/__tests__/wasm-*.ts

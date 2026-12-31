@@ -1,6 +1,7 @@
 /** The programs whose steps the home page shows. Each does the same three things
- *  and prints `steps.txt`; CI builds and runs them
- *  (`scripts/library/languages-test.sh`, `scripts/engine/embedding-examples-test.py`). */
+ *  and prints `steps.txt`. CI builds and runs them: `package-test.sh` and
+ *  `languages-test.sh` in `scripts/library`, and
+ *  `scripts/engine/embedding-examples-test.py` the Pascal one. */
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
@@ -29,6 +30,8 @@ export type ProgramSteps = {
 /** A comment on a line of its own that says which step the lines after it
  *  belong to; without a name, they belong to none. */
 const MARKER = /^\s*(?:\{|\/\*|\/\/|#)\s*step:\s*(\w*)\s*(?:\}|\*\/)?\s*$/;
+/** A comment that was meant to be one. */
+const NEARLY_A_MARKER = /^\s*(?:\{|\/\*|\/\/|#)\s*steps?\b/i;
 
 /** Without the indentation all lines share, or empty lines around them. */
 const flushLeft = (lines: readonly string[]) => {
@@ -43,28 +46,39 @@ const flushLeft = (lines: readonly string[]) => {
 };
 
 /** The code of each step. A step can have parts in several places, such as a
- *  function before the main program. */
+ *  function before the main program. The last part of each is in the main
+ *  program, so these are in the steps' order. */
 export function stepsOf(source: string, file: string): Record<StepId, string> {
   const parts = new Map<string, string[][]>();
+  let lasts: string[] = [];
   let part: string[] = [];
   for (const line of source.split("\n")) {
     const name = MARKER.exec(line)?.[1];
     if (name === undefined) {
+      if (NEARLY_A_MARKER.test(line))
+        throw new Error(`${file} has a step comment to correct: ${line}`);
       part.push(line);
       continue;
     }
     part = [];
-    if (name) parts.set(name, [...(parts.get(name) ?? []), part]);
+    if (!name) continue;
+    parts.set(name, [...(parts.get(name) ?? []), part]);
+    lasts = [...lasts.filter((one) => one !== name), name];
   }
   const code = (id: StepId) => {
     const found = parts.get(id);
     if (!found) throw new Error(`${file} has no step "${id}"`);
+    if (found.some((lines) => !lines.join("").trim()))
+      throw new Error(`${file} has nothing in a part of the step "${id}"`);
     return found.map(flushLeft).join("\n\n");
   };
   for (const name of parts.keys())
     if (!STEP_IDS.some((id) => id === name))
       throw new Error(`${file} has a step "${name}" that the page doesn't`);
-  return byStep(code);
+  const steps = byStep(code);
+  if (lasts.join() !== STEP_IDS.join())
+    throw new Error(`${file} has its steps in another order: ${lasts}`);
+  return steps;
 }
 
 const byStep = (value: (id: StepId, index: number) => string) =>

@@ -29,7 +29,7 @@ pub struct Failure {
 /// A message of your own, for a function to throw in the script.
 impl From<String> for Failure {
     fn from(message: String) -> Failure {
-        Failure { status: THROWN, name: "TypeError".to_owned(), message, file: String::new(), line: 0 }
+        Failure { status: THROWN, name: String::new(), message, file: String::new(), line: 0 }
     }
 }
 
@@ -112,7 +112,8 @@ impl From<()> for Answer {
 type HostFunction = Box<dyn Fn(&Arguments) -> Result<Answer, Failure>>;
 type Listener = Box<dyn Fn(Engine, Value)>;
 
-/// Calls the closure behind `data`. No panic may cross into the library, so one becomes an error in the script.
+/// Calls the closure behind `data`. No panic may cross into the library, so one becomes an error in the script. Whatever
+/// the closure fails with, the script gets a TypeError with its message.
 extern "C" fn call_closure(
     engine: Engine,
     data: *mut c_void,

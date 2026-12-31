@@ -35,7 +35,9 @@ esac
 
 # compiles the program $1 against the headers in $2 into $3, and runs it
 run_program() {
-  local compile=("${CC:-cc}" -std=c99 -pedantic -Wall -Wextra -Wno-unused-parameter -Werror "-I$2" "examples/libgoccia/c/$1.c")
+  local compile=("${CC:-cc}" -std=c99 -pedantic -Wall -Wextra -Werror "-I$2" "examples/libgoccia/c/$1.c")
+  # its callback leaves some parameters unused and is on the website's home page, so it has no lines to silence this
+  [ "$1" != steps ] || compile+=(-Wno-unused-parameter)
   case "$target" in
     *-win*)
       "${compile[@]}" -o "$3.exe" "$directory/lib/goccia.lib"

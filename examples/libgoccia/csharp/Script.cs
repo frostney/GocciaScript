@@ -219,7 +219,8 @@ public sealed class Script : IDisposable
 
     private static string Copy(nint text, nuint length) => Marshal.PtrToStringUTF8(text, (int)length);
 
-    // Calls the closure behind `data`. No exception may cross into the library, so one becomes an error in the script
+    // Calls the closure behind `data`. No exception may cross into the library, so one becomes an error in the script:
+    // a TypeError with its message, whatever was thrown
     private static int CallFunction(ulong engine, nint data, in Value self, Value[]? arguments, nuint count,
         out Value result, out nint error)
     {

@@ -115,7 +115,7 @@ A program in C, or in a language that calls C, uses the engine as a shared libra
 
 On macOS and Linux, compile with `-I<directory>/include -L<directory>/lib -lgoccia`. The program needs to find the library when it runs, for example through `-Wl,-rpath,<directory>/lib`.
 
-[`examples/libgoccia`](../examples/README.md#libgoccia) has a small program to start from, in C, Rust, Nim and C#.
+[`examples/libgoccia`](../examples/README.md#libgoccia) has two small programs to start from, each in C, Rust, Nim and C#.
 
 The number in the library's file name is [the interface's own](contributing/library-interface.md#numbers). It is not GocciaScript's version, and changes when a program has to be compiled again.
 

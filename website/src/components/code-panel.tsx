@@ -66,7 +66,8 @@ export function PanelFrame({
   tabsLabel?: string;
   value?: string;
   onChange?: (id: string) => void;
-  label: string;
+  /** What it shows, unless its children say so themselves. */
+  label?: string;
   /** Before the text beside it, in a section wide enough for both. */
   isFirst?: boolean;
   footer?: ReactNode;
@@ -90,7 +91,11 @@ export function PanelFrame({
           ))}
         </TabList>
       )}
-      <VStack id={id} role={hasTabs ? "tabpanel" : "group"} aria-label={label}>
+      <VStack
+        id={id}
+        role={hasTabs ? "tabpanel" : label && "group"}
+        aria-label={label}
+      >
         {children}
       </VStack>
       {footer}
@@ -153,13 +158,18 @@ export function CodePanel({
       tabsLabel={tabs?.label}
       value={sample.id}
       onChange={tabs?.onChange}
-      label={sample.label}
+      label={tabs && sample.label}
       isFirst={isFirst}
     >
       {/* Tailwind's rule for `hidden` hides the others: Astryx's own loses to
           the display of a VStack. */}
-      {others.map(({ id, code, language, output }) => (
-        <VStack key={id} hidden={id !== sample.id}>
+      {others.map(({ id, label, code, language, output }) => (
+        <VStack
+          key={id}
+          hidden={id !== sample.id}
+          role={tabs ? undefined : "group"}
+          aria-label={tabs ? undefined : label}
+        >
           <PanelCode
             code={code}
             language={language}
