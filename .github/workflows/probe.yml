@@ -6,7 +6,63 @@ permissions:
   contents: read
   actions: read
 jobs:
+  platform-build:
+    name: Engine build (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    # Each Darwin target builds on a runner of its own architecture, where it
+    # is the host; aarch64-linux cross-compiles on x86-64 Linux against the
+    # downloaded glibc.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-win64
+            runner: ubuntu-latest
+          - target: i386-win32
+            runner: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      # Intel macOS only: Spotlight indexes the runner's own files in a job's first
+      # minutes, beside its steps (#3200, docs/build-system.md).
+      - name: Switch Spotlight indexing off
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        run: bash .github/scripts/disable-spotlight.sh
+
+      - name: Install FPC
+        uses: frostney/fpc-toolchain@f1f8592ce50949abc145f7916719db774374015e # tag 3.3.1-b24 (fpc-toolchain#260), ahead of v1
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Set up lwpt
+        uses: ./.github/actions/setup-lwpt
+        with:
+          target: ${{ matrix.target }}
+
+      - name: Build and test
+        run: scripts/engine/ci/platform-build.sh ${{ matrix.target }}
+
+      - name: Upload the build
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: engine-${{ matrix.target }}
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            build/GocciaTestRunner*
+            build/*-test*
+            build/engine/goccia.exe
+            build/library/*goccia*
+            build/library/faults/*goccia*
+
   platform-test:
+    needs: platform-build
     name: JavaScript suite (${{ matrix.target }})
     timeout-minutes: 75
     strategy:
@@ -37,8 +93,6 @@ jobs:
         with:
           name: engine-${{ matrix.target }}
           path: build/
-          run-id: 53035929343
-          github-token: ${{ github.token }}
 
       - name: Fetch ICU for Windows
         # ICU's own Windows build beside the runner and beside the shared
@@ -92,3 +146,11 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
           path: engine-test-results.json
+
+      - name: Nested runs on their own
+        if: always()
+        run: timeout 600 build/sandbox-host-nesting-test.exe
+
+      - name: The faults on their own
+        if: always() && matrix.target != 'i386-win32'
+        run: bash scripts/library/library-test.sh --faults

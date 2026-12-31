@@ -1520,8 +1520,9 @@ type
 
 function ConvertThreadToFiber(AData: Pointer): Pointer; stdcall; external 'kernel32' name 'ConvertThreadToFiber';
 function ConvertFiberToThread: LongBool; stdcall; external 'kernel32' name 'ConvertFiberToThread';
-function CreateFiber(ASize: PtrUInt; AStart: TFiberStart; AData: Pointer): Pointer; stdcall;
-  external 'kernel32' name 'CreateFiber';
+{ CreateFiber's size is what the system commits at once, and the stack is as large as the program's }
+function CreateFiberEx(ACommit, AReserve: PtrUInt; AFlags: LongWord; AStart: TFiberStart; AData: Pointer): Pointer; stdcall;
+  external 'kernel32' name 'CreateFiberEx';
 procedure SwitchToFiber(AFiber: Pointer); stdcall; external 'kernel32' name 'SwitchToFiber';
 procedure DeleteFiber(AFiber: Pointer); stdcall; external 'kernel32' name 'DeleteFiber';
 
@@ -1543,8 +1544,8 @@ begin
   Home := Outer;
   if Home = nil then Home := ConvertThreadToFiber(nil);
   Check(Home <> nil, 'ConvertThreadToFiber');
-  Fiber := CreateFiber(OTHER_STACK, StartFiber, Home);
-  Check(Fiber <> nil, 'CreateFiber');
+  Fiber := CreateFiberEx(0, OTHER_STACK, 0, StartFiber, Home);
+  Check(Fiber <> nil, 'CreateFiberEx');
   Running := Fiber;
   SwitchToFiber(Fiber);
   Running := Outer;
