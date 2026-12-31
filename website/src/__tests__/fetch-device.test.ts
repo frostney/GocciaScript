@@ -583,7 +583,7 @@ describe("the XMLHttpRequest device", () => {
     expect(seen).toEqual({ 301: "PUT text/plain hi", 303: "GET" });
   });
 
-  test("Node WASI host refuses a redirect without a Location in error mode, and one to a URL with userinfo", async () => {
+  test("Node WASI host refuses a redirect without a Location in error mode, and one to a URL with userinfo or none that parses", async () => {
     const answering = (location: Record<string, string>) => {
       const redirecting = makeNodeRedirectTransport(302, location);
       return { transports: { http: redirecting, https: redirecting } };
@@ -600,6 +600,12 @@ describe("the XMLHttpRequest device", () => {
         answering({ location: "http://u:p@93.184.216.35/target" }),
       ),
     ).rejects.toThrow("userinfo is not allowed");
+    await expect(
+      performNodeFetch(
+        nodeRedirectBaseRequest(),
+        answering({ location: "http://93.184.216.35%00/target" }),
+      ),
+    ).rejects.toThrow("Invalid URL: malformed redirect location");
   });
 
   test("Node WASI host drops every header about the body when a redirect becomes GET", async () => {

@@ -183,4 +183,11 @@ describe.runIf(hasGoccia)("WeakRef GC behavior", () => {
       expect(value).toBe(undefined);
     });
   });
+
+  test("a job keeps every target it made or read", () => {
+    // more than two of the segments the kept objects are listed in hold
+    const refs = Array.from({ length: 1500 }, (_, i) => new WeakRef({ i }));
+    Goccia.gc();
+    expect(refs.map((r) => r.deref()?.i)).toEqual(Array.from({ length: 1500 }, (_, i) => i));
+  });
 });

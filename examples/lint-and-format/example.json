@@ -1,6 +1,6 @@
 {
   "title": "Linter and formatter",
-  "text": "ESLint's rules and Prettier's printer in one program, with an eslint.config.js and a .prettierrc. Both work on the same syntax tree, and your TypeScript gets the messages and the formatting that the two tools give.",
+  "text": "This puts ESLint's rules and Prettier's printer into one program, and they share a syntax tree where they can. It reads your `eslint.config.js` and `.prettierrc`, and reports and formats as the two tools do.",
   "files": [
     "tidy.ts",
     "parser.ts",

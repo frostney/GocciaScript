@@ -84,6 +84,41 @@ describe("unhandledrejection", () => {
     expect(l.events.map(([, e]) => e.reason)).toEqual(["a", "b", "c"]);
   });
 
+  test("fires for each of many promises in order, and for none that was handled before its turn", async () => {
+    // enough for the engine's list to take several segments
+    const seen = [];
+    const handledLate = [];
+    const promises = Array.from({ length: 1400 }, (_, i) => Promise.reject(i));
+    const handle = (i) => promises[i].catch(() => {});
+    const before = (i) => i % 3 === 0 || i < 10 || i > 1390;
+    promises.forEach((_, i) => { if (before(i)) handle(i); });
+    on("unhandledrejection", (event) => {
+      event.preventDefault();
+      seen.push(event.reason);
+      // one that has not had its turn, and one that has
+      if (event.reason % 7 === 1 && event.reason + 4 < 1400) handle(event.reason + 4);
+      if (event.reason % 50 === 2) handle(event.reason);
+    });
+    on("rejectionhandled", (event) => handledLate.push(event.reason));
+    await nextTask();
+    await nextTask();
+    // the same over a plain list
+    const handled = new Set(promises.map((_, i) => i).filter(before));
+    const expected = [];
+    promises.forEach((_, i) => {
+      if (handled.has(i)) return;
+      expected.push(i);
+      if (i % 7 === 1) handled.add(i + 4);
+    });
+    expect(seen).toEqual(expected);
+    // handled in its own listener's call, a promise is not outstanding yet (HTML 8.1.6.4)
+    expect(handledLate).toEqual([]);
+    const late = [expected[600], expected[3], expected[700]];
+    late.forEach(handle);
+    await nextTask();
+    expect(handledLate).toEqual(late);
+  });
+
   test("fires for a rejection an async function leaves", async () => {
     const l = listen();
     const fail = async () => {

@@ -36,6 +36,7 @@ type
     procedure TestHasAliasMatchesPrefixAlias;
     procedure TestApplyAliasesLeavesUnmatchedSpecifierUnchanged;
     procedure TestApplyAliasesUsesLongestPrefixAlias;
+    procedure TestApplyAliasesUsesTheDirectoryOfTheAlias;
     procedure TestApplyAliasesMatchesNormalizedRelativeSpecifier;
     procedure TestApplyAliasesMapsWhatIsBelowAFolderPath;
     procedure TestResolveFailureForRelativeSpecifierHidesHostPath;
@@ -68,6 +69,8 @@ begin
   Test('HasAlias matches prefix alias', TestHasAliasMatchesPrefixAlias);
   Test('ApplyAliases leaves unmatched specifier unchanged', TestApplyAliasesLeavesUnmatchedSpecifierUnchanged);
   Test('ApplyAliases uses longest prefix alias', TestApplyAliasesUsesLongestPrefixAlias);
+  Test('ApplyAliases resolves a relative target from the directory of its alias',
+    TestApplyAliasesUsesTheDirectoryOfTheAlias);
   Test('ApplyAliases matches normalized relative specifier', TestApplyAliasesMatchesNormalizedRelativeSpecifier);
   Test('ApplyAliases maps what is below a folder''s host path', TestApplyAliasesMapsWhatIsBelowAFolderPath);
   Test('Resolve failure for relative specifier hides the host path', TestResolveFailureForRelativeSpecifierHidesHostPath);
@@ -173,6 +176,34 @@ begin
 
     Expect<string>(Resolver.ExposedApplyAliases('@/components/Button', '')).ToBe(
       Resolver.BaseDirectory + 'src/ui/components/Button');
+  finally
+    Resolver.Free;
+  end;
+end;
+
+procedure TModuleResolverTests.TestApplyAliasesUsesTheDirectoryOfTheAlias;
+var
+  Absolute, Directory: string;
+  Resolver: TTestModuleResolver;
+begin
+  Resolver := CreateResolver;
+  try
+    Directory := Resolver.BaseDirectory + 'shared' + PathDelim;
+    Absolute := Resolver.BaseDirectory + 'vendor' + PathDelim + 'x.js';
+    Resolver.AddAlias('plain/', 'src/');
+    Resolver.AddAlias('own/', 'src/', Resolver.BaseDirectory + 'shared');
+    Resolver.AddAlias('absolute', Absolute, Directory);
+
+    Expect<string>(Resolver.ExposedApplyAliases('plain/x.js', '')).ToBe(
+      Resolver.BaseDirectory + 'src/x.js');
+    Expect<string>(Resolver.ExposedApplyAliases('own/x.js', '')).ToBe(
+      Directory + 'src/x.js');
+    Expect<string>(Resolver.ExposedApplyAliases('absolute', '')).ToBe(Absolute);
+
+    { a later alias of the key takes its place whole }
+    Resolver.AddAlias('own/', 'src/');
+    Expect<string>(Resolver.ExposedApplyAliases('own/x.js', '')).ToBe(
+      Resolver.BaseDirectory + 'src/x.js');
   finally
     Resolver.Free;
   end;
