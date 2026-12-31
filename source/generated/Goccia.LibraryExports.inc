@@ -32,6 +32,7 @@ procedure DoConfigSetConsole(const AConfig: TGocciaLibraryConfig; const AEnabled
 procedure DoConfigSetMemoryFiles(const AConfig: TGocciaLibraryConfig; const AMaxBytes: Int64;
   const AMaxEntries: Int32); forward;
 procedure DoConfigSetDeterministic(const AConfig: TGocciaLibraryConfig; const AEnabled: Boolean); forward;
+procedure DoConfigSetDeterministicSeed(const AConfig: TGocciaLibraryConfig; const ASeed: Int64); forward;
 procedure DoEngineNew(const AConfig: TGocciaLibraryConfig; out AEngine: TGocciaLibraryEngine); forward;
 procedure DoEngineFree(const AEngine: TGocciaEngineObject); forward;
 procedure DoUsesJit(const AEngine: TGocciaEngineObject; out AResult: Boolean); forward;
@@ -138,6 +139,7 @@ procedure DoThrow(const AEngine: TGocciaEngineObject; const AValue: TGocciaLibra
 procedure DoThrowError(const AEngine: TGocciaEngineObject; const AName: UnicodeString;
   const AMessage: UnicodeString); forward;
 procedure DoFail(const AMessage: UnicodeString); forward;
+procedure DoChargeHostMemory(const AEngine: TGocciaEngineObject; const ABytes: Int64); forward;
 procedure DoAttach(const AEngine: TGocciaEngineObject; const AObject: TGocciaLibraryValue;
   const ATag: Pointer; const APointer: Pointer; const ACleanUp: TGocciaLibraryCleanUp); forward;
 procedure DoAttached(const AEngine: TGocciaEngineObject; const AObject: TGocciaLibraryValue;
@@ -317,6 +319,19 @@ function GocciaConfigSetDeterministic(AConfig: TGocciaLibraryConfig; AEnabled: I
   begin
     NeedPointer(AConfig, 'config');
     DoConfigSetDeterministic(AConfig, TakeBoolean(AEnabled));
+  end;
+
+begin
+  Result := Guarded(Run, AError);
+end;
+
+function GocciaConfigSetDeterministicSeed(AConfig: TGocciaLibraryConfig; ASeed: Int64;
+  AError: PGocciaLibraryError): TGocciaLibraryStatus; cdecl;
+
+  procedure Run;
+  begin
+    NeedPointer(AConfig, 'config');
+    DoConfigSetDeterministicSeed(AConfig, ASeed);
   end;
 
 begin
@@ -1547,6 +1562,21 @@ begin
   Result := Guarded(Run, AError);
 end;
 
+function GocciaChargeHostMemory(AEngine: TGocciaLibraryEngine; ABytes: Int64;
+  AError: PGocciaLibraryError): TGocciaLibraryStatus; cdecl;
+
+  procedure Run;
+  var
+    Engine: TGocciaEngineObject;
+  begin
+    Engine := EngineOf(AEngine);
+    DoChargeHostMemory(Engine, ABytes);
+  end;
+
+begin
+  Result := Guarded(Run, AError);
+end;
+
 function GocciaAttach(AEngine: TGocciaLibraryEngine; AObject: TGocciaLibraryValue; ATag: Pointer;
   APointer: Pointer; ACleanUp: TGocciaLibraryCleanUp;
   AError: PGocciaLibraryError): TGocciaLibraryStatus; cdecl;
@@ -1902,6 +1932,7 @@ exports
   GocciaConfigSetConsole name '_goccia_config_set_console',
   GocciaConfigSetMemoryFiles name '_goccia_config_set_memory_files',
   GocciaConfigSetDeterministic name '_goccia_config_set_deterministic',
+  GocciaConfigSetDeterministicSeed name '_goccia_config_set_deterministic_seed',
   GocciaEngineNew name '_goccia_engine_new',
   GocciaEngineFree name '_goccia_engine_free',
   GocciaUsesJit name '_goccia_uses_jit',
@@ -1963,6 +1994,7 @@ exports
   GocciaThrow name '_goccia_throw',
   GocciaThrowError name '_goccia_throw_error',
   GocciaFail name '_goccia_fail',
+  GocciaChargeHostMemory name '_goccia_charge_host_memory',
   GocciaAttach name '_goccia_attach',
   GocciaAttached name '_goccia_attached',
   GocciaPromiseNew name '_goccia_promise_new',
@@ -2008,6 +2040,7 @@ exports
   GocciaConfigSetConsole name 'goccia_config_set_console',
   GocciaConfigSetMemoryFiles name 'goccia_config_set_memory_files',
   GocciaConfigSetDeterministic name 'goccia_config_set_deterministic',
+  GocciaConfigSetDeterministicSeed name 'goccia_config_set_deterministic_seed',
   GocciaEngineNew name 'goccia_engine_new',
   GocciaEngineFree name 'goccia_engine_free',
   GocciaUsesJit name 'goccia_uses_jit',
@@ -2069,6 +2102,7 @@ exports
   GocciaThrow name 'goccia_throw',
   GocciaThrowError name 'goccia_throw_error',
   GocciaFail name 'goccia_fail',
+  GocciaChargeHostMemory name 'goccia_charge_host_memory',
   GocciaAttach name 'goccia_attach',
   GocciaAttached name 'goccia_attached',
   GocciaPromiseNew name 'goccia_promise_new',

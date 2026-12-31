@@ -300,7 +300,7 @@ Non-standard data-format APIs and SemVer are import-only Goccia runtime modules,
 
 `node:async_hooks` is an import-only module too, at Node's own address. It exports `AsyncLocalStorage` and `AsyncResource`, named and on the default export; the `async_hooks` observer API (`createHook`, `executionAsyncId`, and the rest) is out of scope. The engine propagates the async context, so a store bound with `run` survives `await` and every promise-reaction continuation. See the [Async Context reference](docs/built-ins-async-context.md) and [ADR 0112](docs/adr/0112-native-async-local-storage.md).
 
-Native FFI needs an explicit `ffi` grant (`--allow-ffi[=<library>,...]` or `"allow-ffi"` in a config file's `permissions` block). It provides native-layout structures, unions, fixed-length arrays, callbacks, and guarded library lifetimes through GocciaScript's custom bidirectional ABI machinery. See the [FFI reference](docs/built-ins-ffi.md) and [ADR 0095](docs/adr/0095-custom-bidirectional-ffi-abi-engine.md).
+Native FFI needs an explicit `ffi` grant (`--allow-ffi[=<library>,...]` or `"allow-ffi"` in a config file's `permissions` block). It provides native-layout structures, unions, fixed-length arrays, access to native memory through them, callbacks, function pointers, and guarded library lifetimes through GocciaScript's custom bidirectional ABI machinery. See the [FFI reference](docs/built-ins-ffi.md) and [ADR 0095](docs/adr/0095-custom-bidirectional-ffi-abi-engine.md).
 
 See [Built-in Objects](docs/built-ins.md) for the complete API reference.
 
@@ -461,9 +461,12 @@ Use one fixed JavaScript-visible clock, UTC time zone, `en-US` default locale, a
 
 ```bash
 ./build/GocciaRunner example.js --deterministic
+./build/GocciaRunner example.js --deterministic=42   # other random numbers, the same on every run
 ```
 
-Timeouts and profiling still use the real monotonic clock. The equivalent config key is `"deterministic": true`; embedders can inject their own clock and RNG providers through the engine host environment.
+The number is a [seed](docs/host-environment.md#seeds): run a program under a thousand of them, and repeat a failing run from its seed alone.
+
+Timeouts and profiling still use the real monotonic clock. The equivalent config key is `"deterministic": true`, or the seed; embedders can inject their own clock and RNG providers through the engine host environment.
 
 For repeatable profile counts across a file or directory, use `--profile-deterministic --profile-output=counts.json`; timing fields are zero. See [Profiling](docs/profiling.md#directories-and-deterministic-captures). `--profile=compile` reports lex, parse and compile time and the compiler's work per source function, before execution ([Profiling — Compile Profile](docs/profiling.md#compile-profile---profilecompile)).
 
@@ -632,7 +635,7 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [Language Tables](docs/language-tables.md) | Quick-reference: ECMAScript feature matrix and TC39 proposal status |
 | [Type Annotations](docs/type-annotations.md) | TypeScript-compatible type syntax, `--strict-types`, and the `<` disambiguation rules |
 | [Built-in Objects](docs/built-ins.md) | Available built-ins and API reference |
-| [FFI Built-ins](docs/built-ins-ffi.md) | Native libraries, aggregate types, callbacks, lifetimes, and safety limits |
+| [FFI Built-ins](docs/built-ins-ffi.md) | Native libraries, aggregate types, native memory, callbacks, function pointers, lifetimes, and safety limits |
 | [AST Built-ins](docs/built-ins-ast.md) | The experimental `goccia:ast` module: statement and expression views, type syntax, ranges, tokens, and comments |
 | [Temporal Built-ins](docs/built-ins-temporal.md) | Temporal API: dates, times, durations, time zones |
 | [Binary Data Built-ins](docs/built-ins-binary-data.md) | ArrayBuffer, SharedArrayBuffer, TypedArray API |

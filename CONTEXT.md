@@ -175,7 +175,7 @@ An optional global object, function, constructor, or namespace installed by a ru
 _Avoid_: Core language built-in, runtime surface when referring to one global.
 
 **FFI callback type**:
-An FFI type descriptor that declares the argument and return types used when native code calls a user-defined function on the callback's owning runtime thread.
+An FFI type descriptor that declares a native function's argument and return types: of a user-defined function that native code calls, on the callback's owning runtime thread, and of a native function that an FFI function pointer calls.
 _Avoid_: Bare callback type when the signature is not known.
 
 **Call-scoped FFI callback**:
@@ -198,6 +198,14 @@ _Avoid_: Immediate unload, delayed close.
 A compositional FFI type descriptor for a structure, union, or fixed-length array. Aggregate types may nest and may appear in native by-value argument and return positions.
 _Avoid_: Buffer layout when the value participates in native ABI marshalling.
 
+**FFI view**:
+An FFI aggregate value over native memory rather than an `ArrayBuffer`, made by a type's `at`; every field access goes through its pointer.
+_Avoid_: Live struct, external buffer, copy.
+
+**FFI function pointer**:
+A callable made of a native code address and an FFI callback type, called with that type's signature.
+_Avoid_: Raw callback pointer, bound function (one `library.bind` made).
+
 **Fetch transport**:
 An embedder-supplied answerer for an engine's `fetch` requests, used in place of the network once `fetch` has made its own URL, capability and method decisions. See [Embedding](docs/embedding.md#fetch-transport).
 _Avoid_: HTTP client, network mock, proxy.
@@ -216,7 +224,7 @@ _Avoid_: Polyfill, compatibility flag.
 ### Execution
 
 **Deterministic execution**:
-An engine profile in which JavaScript-observable time is frozen at the Unix epoch (and so are sandbox file timestamps in `GocciaRunner`'s sandbox mode, or when an embedder passes the profile's clock to its sandbox), the time zone is UTC, the default locale is `en-US`, and randomness comes from a fixed portable seed. Infrastructure clocks remain live, and child realms receive distinct reproducible random streams. `GocciaRunner`'s `--profile-deterministic` runs the program under this profile and also zeroes the profile's timing fields; `GocciaBenchmarkRunner`'s flag of the same name does neither.
+An engine profile in which JavaScript-observable time is frozen at the Unix epoch (and so are sandbox file timestamps in `GocciaRunner`'s sandbox mode, or when an embedder passes the profile's clock to its sandbox), the time zone is UTC, the default locale is `en-US`, and randomness comes from a portable stream that a seed picks (0 unless one is given). With `--virtual-timers` the clocks start at the epoch and go on by what the timers wait. Infrastructure clocks remain live, and child realms receive distinct reproducible random streams. `GocciaRunner`'s `--profile-deterministic` runs the program under this profile and also zeroes the profile's timing fields; `GocciaBenchmarkRunner`'s flag of the same name does neither.
 _Avoid_: Deterministic profiling, frozen timeout clock, seeded sandbox filesystem.
 
 **Heap snapshot**:
@@ -256,7 +264,7 @@ A named command-line control such as `--source-type=module`, `--output=json`, or
 _Avoid_: CLI flag when the option takes a value.
 
 **CLI flag**:
-A boolean CLI option that toggles behavior by its presence, such as `--print`, `--compat-asi`, or `--unsafe-shadowrealm`. A flag takes no value: `--print=false` is a usage error.
+A boolean CLI option that toggles behavior by its presence, such as `--print`, `--compat-asi`, or `--unsafe-shadowrealm`. A flag takes no value: `--print=false` is a usage error. Only `--deterministic` can carry one, its seed.
 _Avoid_: CLI flag for value-taking controls.
 
 **Positional argument**:

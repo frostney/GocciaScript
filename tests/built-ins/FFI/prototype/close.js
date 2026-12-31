@@ -37,15 +37,15 @@ describe("FFILibrary.prototype.close", () => {
 
   test("invalidates a bound call when argument coercion closes the library", () => {
     const lib = FFI.open("./fixtures/ffi/libfixture" + FFI.suffix);
-    const add = lib.bind("add_i32", { args: ["i32", "i32"], returns: "i32" });
+    const length = lib.bind("string_length", { args: ["utf8string"], returns: "i32" });
 
     expect(() =>
-      add({
-        valueOf() {
+      length({
+        toString() {
           lib.close();
-          return 40;
+          return "text";
         },
-      }, 2),
+      }),
     ).toThrow(TypeError);
     expect(lib.closed).toBe(true);
   });

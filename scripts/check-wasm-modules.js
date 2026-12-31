@@ -21,6 +21,8 @@
 //   offers one, and fails without connecting when it does not
 //   (check-wasm-fetch.js);
 // - a sandbox run (--sandbox) starts nested runs, on the module's one thread;
+// - a built-in that walks a nested value, started again from inside it, ends in
+//   a RangeError the script catches, not in a trap of the host's stack;
 // - import() loads a module again after every save, also within one second
 //   (lib/check-module-reload.js);
 // - with --icu-data, the directory of ICU's data from scripts/build-wasm-icu.sh:
@@ -394,6 +396,38 @@ function parseArguments(argv) {
   return { icuData, runner: modules[0], testRunner: modules[1] };
 }
 
+// The levels a built-in walks count toward the native stack guard (NativeDepth in source/engine/Goccia.Core.pas):
+// each call alone stays within its own limit, and all of them together were past the host's stack
+const RECURSIONS = {
+  'JSON.stringify of arrays from a getter':
+    'const again = () => JSON.stringify(wrap({ get a() { calls++; return again(); } }, (v) => [v]));',
+  'JSON.stringify of objects from toJSON':
+    'const again = () => JSON.stringify(wrap({ toJSON() { calls++; return again(); } }, (v) => ({ v })));',
+  'JSON.parse from a reviver':
+    'const text = "[".repeat(100) + "]".repeat(100);\n' +
+    'const again = () => JSON.parse(text, (key, value) => { calls++; return again(); });',
+  'flat and JSON.stringify by turns':
+    'const again = () => {\n  const a = [];\n' +
+    '  const text = () => JSON.stringify(wrap({ get a() { calls++; return again(); } }, (v) => [v]));\n' +
+    '  Object.defineProperty(a, 0, { get: text });\n' +
+    '  return wrap(a, (v) => [v]).flat(Infinity);\n};',
+};
+
+function checkRecursion(runner) {
+  for (const [name, again] of Object.entries(RECURSIONS)) {
+    const source = 'let calls = 0;\n' +
+      'const wrap = (v, around) => { for (const _ of Array(100).keys()) v = around(v); return v; };\n' +
+      `${again}\ntry { again(); } catch (e) { console.log(e.name, calls > 5); }\n` +
+      // what the failed calls counted is given back
+      'const nest = "[".repeat(900) + "]".repeat(900);\nconsole.log(JSON.stringify(JSON.parse(nest)) === nest);\n';
+    const r = runModule(runner, null, [], [], source);
+    if (r.status !== 0 || !r.output.includes('RangeError true\ntrue')) {
+      throw new Error(`${runner}: ${name}, nested until it is refused: exit ${r.status}\n${r.output.slice(0, 2000)}`);
+    }
+  }
+  console.log(`${runner}: ${Object.keys(RECURSIONS).length} recursions through built-ins end in a RangeError`);
+}
+
 // A sandbox run and the runs its scripts start are all on the module's one thread (docs/sandbox-host.md)
 function checkSandbox(runner) {
   const nested = 'import { runScript } from "goccia";\n';
@@ -407,6 +441,12 @@ function checkSandbox(runner) {
     // each run starts the next until the host's stack or the nesting limit ends it
     'deep.js': `${nested}let how;\ntry { const r = runScript("/deep.js"); how = r.ok ? r.stdout.trim() : r.failureKind; }\n` +
       'catch (e) { how = e.name; }\nconsole.log(how);\n',
+    // a value too deep for the stack that is left fails its run: no part of it is missing without an error
+    'deep-value.js': 'let v = 1;\nfor (const _ of Array(900).keys()) v = [v];\nv;\n',
+    'copies.js': `${nested}const depth = (v) => { let n = 0; for (const _ of Array(1000).keys()) if (Array.isArray(v)) { v = v[0]; n++; } return [n, v].join(); };\n` +
+      'const at = (n) => n ? [n - 1].map(at)[0] : runScript("/deep-value.js");\n' +
+      'const near = at(10), far = at(200);\n' +
+      'console.log(depth(near.result), far.ok ? depth(far.result) : /RangeError/.exec(far.error)?.[0]);\n',
     // recurses until the stack is out, and tries a nested run on the way back until one works
     'dig.js': `${nested}const names = new Set();\nconst dig = () => {\n  let got = "low";\n` +
       '  try { got = [1].map(dig)[0]; } catch (e) { names.add(e.name); }\n' +
@@ -419,6 +459,7 @@ function checkSandbox(runner) {
     [['--entry=/shell.js'], [0], ['ran']],
     [['--compat-while-loops', `--timeout=${TIMEOUT_MS}`, '--entry=/late.js'], [0, 1], ['timeout', 'timed out']],
     [['--entry=/deep.js'], [0], ['RangeError', 'resource-limit']],
+    [['--entry=/copies.js'], [0], ['900,1 RangeError']],
     [['--entry=/dig.js'], [0], ['ran RangeError']],
   ];
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wasm-sandbox-'));
@@ -459,6 +500,7 @@ async function main() {
   checkDirectoryNames(runner, testRunner);
   checkPreopenedDirectory(runner, testRunner);
   checkSandbox(runner);
+  checkRecursion(runner);
   await checkReload(runner);
   if (icuData) checkIntl(runner, icuData);
   await checkFetch(runner, icuData ? ['--icu-data', icuData] : []);

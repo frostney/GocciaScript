@@ -84,7 +84,7 @@ Raise `TCLIUsageError` (in `CLI.Options`, from lwpt's `cli` package) for a usage
 - a path argument whose bytes are not UTF-8, and a working directory whose name is not UTF-8, checked after `--help` ([ADR 0340](../adr/0340-a-file-name-is-utf-8-in-every-locale.md)), and the same for `--module`'s name and the import-map key of `--add`, `--remove` and `--update` ([ADR 0366](../adr/0366-a-module-name-or-import-map-key-argument-is-utf-8-in-every-locale-and.md));
 - a config whose permission requests are not trusted (`EGocciaConfigTrustError`, whose message is the whole [untrusted report](../permissions.md#when-trust-is-checked)), `--trust` with no terminal and no `--yes`, and conflicting trust options such as `-P` with `--ignore-config-permissions`.
 
-An invalid *value* for an accepted option — a bad unit, an empty or malformed scope, a config flag that is not exactly `true` or `false` — is still a `TParseError` and exits `1`.
+An invalid *value* for an accepted option — a bad unit, an empty or malformed scope, a config flag that is not exactly `true` or `false` (`deterministic` also takes a seed) — is still a `TParseError` and exits `1`.
 
 Be aware that the boundary is not clean everywhere yet. Other errors raised out of `Execute` are caught centrally and become exit `1` regardless of whether they were a bad flag or a failed script, so some invocation errors — an unknown option, a rejected flag combination — still exit `1`. Do not treat that as the pattern to copy; route genuinely new usage errors to `2` through `TCLIUsageError`.
 

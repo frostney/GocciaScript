@@ -195,7 +195,7 @@ LGetProp:
                 this the receiver; anything else is Execute's }
               V := PAccessor(PtrOf(GetSlot(O2, Ent^.Slot)))^.Getter;
               if V = VUndefined then begin R[A] := VUndefined; Continue; end;
-              if not IsObject(V) or MultiRealmAny then goto LBail;
+              if not IsObject(V) or MultiRealm then goto LBail;
               O2 := ObjOf(V);
               if (O2^.OKind = okNative) and not StackOver(StackTop + 2) then
               begin
@@ -515,7 +515,7 @@ LSetPropSlow:
           VB := R[(PCardinal(PByte(IP) - 4)^ shr 8)];
           if (VB shr 48) <> TAG_PTR_HI then goto LBail;
           O := PObj(PtrUInt(VB and PTR_MASK));
-          if (O^.Hdr.Kind <> ckObject) or (O^.OKind <> okFunction) or MultiRealmAny then goto LBail;
+          if (O^.Hdr.Kind <> ckObject) or (O^.OKind <> okFunction) or MultiRealm then goto LBail;
           T := PFuncTemplate(O^.Native);
           if (Pointer(O^.Shape) <> T^.NoHIShape) or (Pointer(O^.Shape) <> T^.CtorFnShape) or
              (ObjOf(FunctionProto)^.Shape <> HIFPShape) then goto LBail;
@@ -724,7 +724,7 @@ LSetPropSlow:
           { PushBytecodeFrame's work for a function with no rest parameter or arguments object, not async and
             not a class constructor; the callee then runs here }
           VA := R[A];
-          if not IsObject(VA) or MultiRealmAny then goto LBail;
+          if not IsObject(VA) or MultiRealm then goto LBail;
           { a call in tail position once the frames are deep: Execute's, which reuses the frame }
           if ((PByte(IP)[-3] and 2) <> 0) and XTailDeep then goto LBail;
           O := ObjOf(VA);
@@ -893,7 +893,7 @@ LSetPropSlow:
           if (VB shr 48) <> TAG_PTR_HI then goto LBail;
           O := PObj(PtrUInt(VB and PTR_MASK));
           if O^.Hdr.Kind <> ckObject then goto LBail;
-          if (O^.OKind = okGenerator) and (O^.OFlags <= 1) and (R[CI + 1] = GenNextFn) and not MultiRealmAny then
+          if (O^.OKind = okGenerator) and (O^.OFlags <= 1) and (R[CI + 1] = GenNextFn) and not MultiRealm then
           begin
             T := PFuncTemplate(ObjOf(O^.Aux1)^.Native);
             if StackOver(StackTop + T^.MaxRegs + 4) or FramesFull then goto LBail;
@@ -923,7 +923,7 @@ LSetPropSlow:
       opYield:
         begin
           { a for-of's Kind 4 generator yields: suspended, its value in the consumer's register (as Execute) }
-          if (Fr^.Kind <> 4) or MultiRealmAny then goto LBail;
+          if (Fr^.Kind <> 4) or MultiRealm then goto LBail;
           PushRoot(R[PWord(PByte(IP) - 5)^]);
           J := Fr^.RetIdx;
           Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
@@ -954,7 +954,7 @@ LSetPropSlow:
       opRet, opRetUndef:
         begin
           { a call's or a construction's return to a bytecode caller inside this Execute }
-          if (FrameTop - 1 = StopFrame) or MultiRealmAny then goto LBail;
+          if (FrameTop - 1 = StopFrame) or MultiRealm then goto LBail;
           if TOp(PByte(IP)[-8]) = opRet then V := R[A] else V := VUndefined;
           if Fr^.Kind <> 0 then
           begin

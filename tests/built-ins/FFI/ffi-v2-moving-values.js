@@ -35,10 +35,11 @@ describe("FFI values a collection moves", () => {
   });
 
   test("a callback a later argument's conversion closes is refused before the call", () => {
-    const call = lib.bind("ffi_v2_call_i32_callback", { args: [I32Callback, "i32"], returns: "i32" });
+    // Only a utf8string's conversion runs script. The call never reaches C, whose second parameter is an int.
+    const call = lib.bind("ffi_v2_call_i32_callback", { args: [I32Callback, "utf8string"], returns: "i32" });
     const handle = I32Callback.create((v) => v + 100);
     try {
-      expect(() => call(handle, { valueOf() { handle.close(); return 5; } })).toThrow(TypeError);
+      expect(() => call(handle, { toString() { handle.close(); return "5"; } })).toThrow(TypeError);
       expect(handle.closed).toBe(true);
     } finally {
       handle.close();
