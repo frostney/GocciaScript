@@ -659,6 +659,8 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        { the system had no memory for it, which is no fault of the source: the run ends }
+        if E is EOutOfMemory then raise;
         RecordCompileFailure(E, Err, ErrName, Map);
       end;
     end;
@@ -743,6 +745,8 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        { the system had no memory for it, which is no fault of the source: the run ends }
+        if E is EOutOfMemory then raise;
         RecordCompileFailure(E, Err, ErrName);
       end;
     end;
@@ -820,6 +824,8 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        { the system had no memory for it, which is no fault of the source: the run ends }
+        if E is EOutOfMemory then raise;
         if (E is EEarlySyntaxError) or (E is EHeapExternalMemoryLimit) then CompileFailKind := 1;
         RecordCompileFailure(E, Err, ErrName);
       end;
@@ -1119,6 +1125,8 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        { the system had no memory for it, which is no fault of the source: the run ends }
+        if E is EOutOfMemory then raise;
         RecordCompileFailure(E, Err, ErrName, Map);
       end;
     end;
@@ -1185,6 +1193,8 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        { the system had no memory for it, which is no fault of the source: the run ends }
+        if E is EOutOfMemory then raise;
         if (E is EEarlySyntaxError) or (E is EHeapExternalMemoryLimit) then CompileFailKind := 1;
         RecordCompileFailure(E, Err, ErrName, Map);
       end;

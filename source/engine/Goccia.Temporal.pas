@@ -58,7 +58,8 @@ begin
   except
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      { without memory for it the file is not absent }
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Exit;
     end;
   end;

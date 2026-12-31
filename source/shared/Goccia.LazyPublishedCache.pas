@@ -30,7 +30,9 @@ type
     implementation instead of re-asserting the ordering per call site.
 
     Load failure is memoized as well (Loaded = True, Available = False), so an
-    absent or corrupt resource is not re-attempted on every call. Bundling
+    absent or corrupt resource is not re-attempted on every call. A loader that
+    raises, as for lack of memory, leaves the value to be loaded at the next
+    call. Bundling
     Data, the flags and the Lock into one record makes a mismatched
     (data, flag, lock) pairing a compile-time error rather than a latent
     convention. Callers that read hot tables in place pass Data as a const

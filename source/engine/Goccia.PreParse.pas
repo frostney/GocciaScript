@@ -1794,7 +1794,7 @@ begin
     except
       on E: Exception do
       begin
-        if IsEngineFault(E) then raise;
+        if IsEngineFault(E) or (E is EOutOfMemory) then raise;
         { the repetition-count limit is no early error (Goccia.RegExpV, ValidateLiteral) }
         if E is ERegExpQuantifierLimit then Msg := '' else Msg := UnicodeString(E.Message);
       end;

@@ -4798,7 +4798,6 @@ begin
   Result := ShapeLookup(O^.Shape, Key);
 end;
 
-{ adds a property that is known to be absent; may allocate (overflow growth) }
 function GrowValueCap(Cap, Need, Least: Integer): Integer; forward;
 
 { gives the object rooted at TempTop - 2 an overflow array with room for its value I; may collect }
@@ -4817,6 +4816,7 @@ begin
   if (NO^.Hdr.Flags and cfOld) <> 0 then Remember(@NO^.Hdr);
 end;
 
+{ adds a property that is known to be absent; may allocate (overflow growth) }
 function AddProperty(O: PObj; Key: PStr; V: TValue; Flags: Byte): Integer;
 var I: Integer;
 begin

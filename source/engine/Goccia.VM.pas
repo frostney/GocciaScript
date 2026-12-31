@@ -4129,14 +4129,31 @@ begin
 end;
 
 function GLexAdd(Key: PStr; IsConst: Boolean; TypeCode: Byte = 0): Integer;
-var I, J: Integer;
+var I, J: Integer; Hash: array of Integer;
 begin
+  { all that can fail comes first: the names, which are asked for the room, grow last, and a grown hash takes the old
+    one's place when it is whole }
   if GLexCount >= Length(GLexNames) then
   begin
-    SetLength(GLexNames, GLexCount * 2 + 16);
-    SetLength(GLexConst, Length(GLexNames));
-    SetLength(GLexCells, Length(GLexNames));
-    SetLength(GLexTypes, Length(GLexNames));
+    I := GLexCount * 2 + 16;
+    SetLength(GLexConst, I);
+    SetLength(GLexCells, I);
+    SetLength(GLexTypes, I);
+    SetLength(GLexNames, I);
+  end;
+  if (GLexCount + 1) * 2 > Length(GLexHash) then
+  begin
+    I := 16;
+    while I < (GLexCount + 1) * 4 do I := I * 2;
+    Hash := nil;
+    SetLength(Hash, I);
+    for I := 0 to GLexCount - 1 do
+    begin
+      J := AtomSlot(GLexNames[I], High(Hash));
+      while Hash[J] <> 0 do J := (J + 1) and High(Hash);
+      Hash[J] := I + 1;
+    end;
+    GLexHash := Hash;
   end;
   Result := GLexCount;
   GLexNames[Result] := Key;
@@ -4144,25 +4161,9 @@ begin
   GLexTypes[Result] := TypeCode;
   GLexCells[Result] := VUndefined;
   Inc(GLexCount);
-  if GLexCount * 2 > Length(GLexHash) then
-  begin
-    I := 16;
-    while I < GLexCount * 4 do I := I * 2;
-    GLexHash := nil;
-    SetLength(GLexHash, I);
-    for I := 0 to GLexCount - 1 do
-    begin
-      J := AtomSlot(GLexNames[I], High(GLexHash));
-      while GLexHash[J] <> 0 do J := (J + 1) and High(GLexHash);
-      GLexHash[J] := I + 1;
-    end;
-  end
-  else
-  begin
-    J := AtomSlot(Key, High(GLexHash));
-    while GLexHash[J] <> 0 do J := (J + 1) and High(GLexHash);
-    GLexHash[J] := Result + 1;
-  end;
+  J := AtomSlot(Key, High(GLexHash));
+  while GLexHash[J] <> 0 do J := (J + 1) and High(GLexHash);
+  GLexHash[J] := Result + 1;
 end;
 
 function GVarHas(Key: PStr): Boolean;
@@ -4179,23 +4180,24 @@ begin
 end;
 
 procedure GVarAdd(Key: PStr);
-var Old: array of PStr; I, J, N: Integer;
+var Hash: array of PStr; I, J, N: Integer;
 begin
   if GVarHas(Key) then Exit;
   if (GVarCount + 1) * 2 > Length(GVarHash) then
   begin
-    Old := GVarHash;
     N := 32;
     while N < (GVarCount + 1) * 4 do N := N * 2;
-    GVarHash := nil;
-    SetLength(GVarHash, N);
-    for I := 0 to High(Old) do
-      if Old[I] <> nil then
+    { it takes the old one's place when it is whole }
+    Hash := nil;
+    SetLength(Hash, N);
+    for I := 0 to High(GVarHash) do
+      if GVarHash[I] <> nil then
       begin
-        J := AtomSlot(Old[I], High(GVarHash));
-        while GVarHash[J] <> nil do J := (J + 1) and High(GVarHash);
-        GVarHash[J] := Old[I];
+        J := AtomSlot(GVarHash[I], High(Hash));
+        while Hash[J] <> nil do J := (J + 1) and High(Hash);
+        Hash[J] := GVarHash[I];
       end;
+    GVarHash := Hash;
   end;
   J := AtomSlot(Key, High(GVarHash));
   while GVarHash[J] <> nil do J := (J + 1) and High(GVarHash);
@@ -5168,7 +5170,8 @@ threadvar
 
 function SuggestionKeyNow: PStr;
 begin
-  if FirstInEngine(SuggestionKeyGen) then SuggestionKey := NewKeyAtom('%hostSuggestion', kfInternal);
+  if FirstInEngine(SuggestionKeyGen) then SuggestionKey := nil;
+  if SuggestionKey = nil then SuggestionKey := NewKeyAtom('%hostSuggestion', kfInternal);
   Result := SuggestionKey;
 end;
 
@@ -5192,9 +5195,12 @@ procedure ErrorHeaderKeysNow;
 begin
   if FirstInEngine(HeaderKeyGen) then
   begin
-    HeaderNameKey := NewKeyAtom('%errorName', kfInternal);
-    HeaderMessageKey := NewKeyAtom('%errorMessage', kfInternal);
+    HeaderNameKey := nil;
+    HeaderMessageKey := nil;
   end;
+  { each made when it is missing: the system may have had no memory for it the last time }
+  if HeaderNameKey = nil then HeaderNameKey := NewKeyAtom('%errorName', kfInternal);
+  if HeaderMessageKey = nil then HeaderMessageKey := NewKeyAtom('%errorMessage', kfInternal);
 end;
 
 function SetErrorHeader(E: TValue; const Name, Msg: UnicodeString): Boolean;
@@ -11070,8 +11076,8 @@ begin
   begin
     if PreludePrivCount >= Length(PreludePriv) then
     begin
-      HeapNativeCharge(Int64(PreludePrivCount + 32) * SizeOf(TPreludePriv), True);
       SetLength(PreludePriv, PreludePrivCount * 2 + 32);
+      HeapNativeCharge(Int64(PreludePrivCount + 32) * SizeOf(TPreludePriv), True);
     end;
     HeapNativeCharge(Int64(Length(At)) * SizeOf(WideChar), True);
     PreludePriv[I].At := At;
@@ -11082,8 +11088,9 @@ begin
   { (SetLength zeroes the new counts: a realm that has not evaluated the instruction yet) }
   if Length(E^.Taken) <= CurRealm then
   begin
-    HeapNativeCharge(Int64(CurRealm + 1 - Length(E^.Taken)) * SizeOf(Integer), True);
+    N := CurRealm + 1 - Length(E^.Taken);
     SetLength(E^.Taken, CurRealm + 1);
+    HeapNativeCharge(Int64(N) * SizeOf(Integer), True);
   end;
   N := E^.Taken[CurRealm];
   if N = E^.KeyCount then
@@ -11095,8 +11102,8 @@ begin
     E := @PreludePriv[I];
     if E^.KeyCount >= Length(E^.Keys) then
     begin
-      HeapNativeCharge(Int64(E^.KeyCount + 4) * SizeOf(PStr), True);
       SetLength(E^.Keys, E^.KeyCount * 2 + 4);
+      HeapNativeCharge(Int64(E^.KeyCount + 4) * SizeOf(PStr), True);
     end;
     E^.Keys[E^.KeyCount] := Result;
     Inc(E^.KeyCount);

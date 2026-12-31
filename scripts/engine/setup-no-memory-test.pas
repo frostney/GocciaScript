@@ -28,6 +28,9 @@ type
     First: UnicodeString;
     { calls arm() before what is refused memory; Expected is its result }
     Source, Expected: UnicodeString;
+    { a new engine for each refusal, where the builds inside a build are never done already: the case refuses the outer
+      build's own allocations too }
+    Afresh: Boolean;
   end;
 
 const
@@ -43,7 +46,7 @@ const
   { a function of realm r without a prototype of its own }
   BARE = 'const bare = (r) => { const f = new r.Function(); f.prototype = null; return f; }; ';
 
-  CASES: array[0..15] of TCase = (
+  CASES: array[0..20] of TCase = (
     (Name: 'Temporal'; First: '';
      Source: 'arm(); Temporal.PlainDate.from("2020-01-02").add({ days: 3 }).toString();'; Expected: '2020-01-05'),
     (Name: 'Intl'; First: ''; Source: 'arm(); new Intl.NumberFormat("en").format(1234.5);'; Expected: '1,234.5'),
@@ -59,7 +62,19 @@ const
      Expected: 'https://a.example/b?c=1'),
     { Blob's, the encoders' and URL's builds run inside it }
     (Name: 'Response'; First: ''; Source: 'arm(); new Response("ab", { headers: { x: "1" } }).headers.get("X");';
-     Expected: '1'),
+     Expected: '1'; Afresh: True),
+    { its build compiles regular expressions }
+    (Name: 'Headers'; First: 'typeof Blob; typeof TextEncoder; typeof URL;';
+     Source: 'arm(); new Headers({ x: "1" }).get("x");'; Expected: '1'),
+    (Name: 'a DOMException'; First: 'typeof DOMException;'; Source: 'arm(); new DOMException("m", "AbortError").name;';
+     Expected: 'AbortError'),
+    (Name: 'a named time zone'; First: 'typeof Temporal;';
+     Source: 'arm(); Temporal.Instant.fromEpochMilliseconds(0).toZonedDateTimeISO("Etc/Greenwich").offset;';
+     Expected: '+00:00'),
+    (Name: 'the Function constructor'; First: ''; Source: 'arm(); new Function("a", "b", "return a * b")(4, 2);';
+     Expected: '8'),
+    (Name: 'a regular expression'; First: ''; Source: 'arm(); [new RegExp("a(b)+", "i").test("xAB"), /c|d/.test("d")].join();';
+     Expected: 'true,true'),
     (Name: 'events'; First: ''; Source: 'arm(); AbortSignal.abort(new DOMException("m", "AbortError")).reason.name;';
      Expected: 'AbortError'),
     (Name: 'every descriptor'; First: '';
@@ -155,6 +170,13 @@ begin
   Result := True;
 end;
 
+{ arms for the script that is about to run, whose own compile and declarations count too }
+procedure ArmNow;
+begin
+  Remaining := RefuseAt;
+  Armed := True;
+end;
+
 { newRealm(): the global object of a further realm }
 function NewRealmNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var
@@ -212,25 +234,35 @@ procedure CheckCase(const ACase: TCase);
 var
   Engine: TGocciaEngine;
   Got, Keys, Listing: UnicodeString;
-  Refusals, Realms: Integer;
+  Refusals, Realms, Next: Integer;
+
+  procedure Start;
+  begin
+    Engine := NewEngine;
+    if ACase.First = '' then Exit;
+    Got := RunOf(Engine, ACase.First);
+    if Copy(Got, 1, 1) = '<' then Fail(ACase.Name + ': its first script: ' + Got);
+  end;
+
+  function Run: UnicodeString;
+  begin
+    Refused := False;
+    Result := RunOf(Engine, '{ let result; try { result = (() => { ' + BodyOf(ACase.Source) + ' })(); } ' +
+      'catch (e) { globalThis.caught = e; throw e; } finally { if (result === undefined) globalThis.caught = 1; } result; }');
+  end;
+
 begin
   Listing := '[Object.getOwnPropertyNames(globalThis), Object.getOwnPropertyNames(String.prototype), typeof globalThis.caught].join();';
   RefuseAt := 1;
   Refusals := 0;
-  Engine := NewEngine;
+  Engine := nil;
   try
-    if ACase.First <> '' then
-    begin
-      Got := RunOf(Engine, ACase.First);
-      if Copy(Got, 1, 1) = '<' then Fail(ACase.Name + ': its first script: ' + Got);
-    end;
+    Start;
     Keys := RunOf(Engine, Listing);
     Realms := RealmCount;
     while True do
     begin
-      Refused := False;
-      Got := RunOf(Engine, '{ let result; try { result = (() => { ' + BodyOf(ACase.Source) + ' })(); } ' +
-        'catch (e) { globalThis.caught = e; throw e; } finally { if (result === undefined) globalThis.caught = 1; } result; }');
+      Got := Run;
       if not Refused then Break;
       Inc(Refusals);
       if Got <> '<out of memory>' then
@@ -242,12 +274,64 @@ begin
       if Got <> Keys then Fail(ACase.Name + ', after allocation ' + IntToStr(RefuseAt) + ' was refused: ' + Got);
       if RealmCount <> Realms then
         Fail(ACase.Name + ', after allocation ' + IntToStr(RefuseAt) + ' was refused: a realm stayed');
+      if RefuseAt < EACH_OF_THE_FIRST then Next := RefuseAt + 1 else Next := RefuseAt + RefuseAt div STEP_DIVISOR;
+      if ACase.Afresh then
+      begin
+        { the next run finds memory for everything }
+        RefuseAt := High(Integer);
+        Got := Run;
+        if Got <> ACase.Expected then
+          Fail(ACase.Name + ', the run after allocation ' + IntToStr(Next - 1) + ' was refused: ' + Got);
+        FreeAndNil(Engine);
+        Start;
+      end;
+      RefuseAt := Next;
       if Failures > 5 then Exit;
-      if RefuseAt < EACH_OF_THE_FIRST then Inc(RefuseAt) else Inc(RefuseAt, RefuseAt div STEP_DIVISOR);
     end;
     if Got <> ACase.Expected then Fail(ACase.Name + ' after ' + IntToStr(Refusals) + ' refusals: ' + Got);
     if Refusals = 0 then Fail(ACase.Name + ': nothing was refused');
     WriteLn(ACase.Name, ': ', Refusals, ' refusals, ', RefuseAt, ' allocations');
+  finally
+    Engine.Free;
+  end;
+end;
+
+{ a script's own global names, whose tables grow with them: each run declares four more }
+procedure CheckGlobals;
+const
+  HELD = 'let a = 1, b = 2, c = 3, d = 4, e = 5, f = 6, g = 7, h = 8, i = 9, j = 10, k = 11, l = 12, m = 13, n = 14; ';
+  SUM = '[a, b, c, d, e, f, g, h, i, j, k, l, m, n].join();';
+  EXPECTED = '1,2,3,4,5,6,7,8,9,10,11,12,13,14';
+var
+  Engine: TGocciaEngine;
+  Got, N, Source: UnicodeString;
+  Refusals: Integer;
+begin
+  RefuseAt := 1;
+  Refusals := 0;
+  Engine := NewEngine;
+  try
+    Got := RunOf(Engine, HELD + SUM);
+    if Got <> EXPECTED then Fail('globals: ' + Got);
+    while Failures <= 5 do
+    begin
+      N := IntToStr(RefuseAt);
+      Source := 'let x' + N + ' = 1; const y' + N + ' = 2; var v' + N + ' = 3; function w' + N +
+        '() { return 4; } x' + N + ' + y' + N + ' + v' + N + ' + w' + N + '();';
+      Refused := False;
+      ArmNow;
+      Got := RunOf(Engine, Source);
+      if not Refused then Break;
+      Inc(Refusals);
+      if Got <> '<out of memory>' then Fail('globals, allocation ' + N + ' refused: ' + Got);
+      CollectMinor;
+      CollectMajor;
+      Got := RunOf(Engine, SUM);
+      if Got <> EXPECTED then Fail('globals, after allocation ' + N + ' was refused: ' + Got);
+      Inc(RefuseAt);
+    end;
+    if Got <> '10' then Fail('globals after ' + IntToStr(Refusals) + ' refusals: ' + Got);
+    WriteLn('global names: ', Refusals, ' refusals');
   finally
     Engine.Free;
   end;
@@ -265,6 +349,7 @@ begin
   SetMemoryManager(NewManager);
   for I := Low(CASES) to High(CASES) do
     if (ParamStr(1) = '') or (IntToStr(I) = ParamStr(1)) then CheckCase(CASES[I]);
+  if (ParamStr(1) = '') or (ParamStr(1) = 'globals') then CheckGlobals;
   if Failures > 0 then
   begin
     WriteLn(Failures, ' checks failed');

@@ -1440,9 +1440,12 @@ begin
     begin
       KeepLiveness := False;
       if IsEngineFault(E) then raise;
-      Err := UnicodeString(E.Message);
+      Err := '';
       FreeAndNil(A.Info);
       A.Top := nil;
+      { the system had no memory for it, which is no fault of the file: the run ends }
+      if E is EOutOfMemory then raise;
+      Err := UnicodeString(E.Message);
     end;
   end;
   KeepLiveness := False;
