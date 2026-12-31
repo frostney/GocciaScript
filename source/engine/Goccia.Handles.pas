@@ -955,10 +955,11 @@ end;
 
 procedure TGocciaValues.BeginUse(out AUse: TValuesUse; ARunsScript: Boolean);
 begin
-  if (ValuesNow <> Self) or FCleaning then BeginOther(AUse, ARunsScript) else StartUse(AUse, ARunsScript);
+  if (ValuesNow <> Self) or FCleaning or FState.RunsOffItsStack then BeginOther(AUse, ARunsScript)
+  else StartUse(AUse, ARunsScript);
 end;
 
-{ a use that makes its engine current }
+{ a use that makes its engine current, or runs on another stack than the engine's limits are for }
 procedure TGocciaValues.BeginOther(out AUse: TValuesUse; ARunsScript: Boolean);
 var Use: TEngineUse;
 begin

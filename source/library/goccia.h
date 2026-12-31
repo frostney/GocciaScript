@@ -23,6 +23,15 @@
    value to keep it. When a function that takes `data` or another pointer with a `clean_up` fails, the pointer stays
    yours.
 
+   A call can run on another stack than its thread's own, such as a coroutine's or a fiber's, and the next call on
+   another one again. The library finds where that stack ends, so that endless recursion in a script is an error there
+   too. Give the stack 128 KiB or more, and outside Windows a page directly below it that nobody may access (PROT_NONE).
+   Without that page the library cannot tell where the stack ends, and a function that uses an engine returns
+   GOCCIA_REFUSED; goccia_engine_free works. On Windows the stack has to be a fiber's (CreateFiber). Do not put a stack
+   into a part of another one. The calls of one thread have to end in the reverse order of their beginning, on whichever
+   stacks they run: when you suspend a callback, let the calls that you make meanwhile return before it goes on. A
+   callback that returns too early is a defect like those that goccia_on_fault tells of, and ends the process.
+
    A goccia_value names a value of the script and keeps it alive. Each one you are given is held once, by the innermost
    open scope or, without one, by you: call goccia_unref when you are done with it. Copying the struct is no second
    hold; goccia_ref is.

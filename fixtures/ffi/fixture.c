@@ -3,6 +3,13 @@
 //        cc -shared -fPIC -o libfixture.so fixture.c  (Linux)
 //        cl /LD fixture.c /Fe:fixture.dll  (Windows)
 
+#if defined(__APPLE__)
+#define _XOPEN_SOURCE 600  // ucontext.h asks for it,
+#define _DARWIN_C_SOURCE   // and without this it hides the rest.
+#elif defined(__linux__)
+#define _GNU_SOURCE
+#endif
+
 #include <string.h>
 #include <stdlib.h>
 #include <stddef.h>
@@ -14,6 +21,8 @@
 #include <windows.h>
 #else
 #include <pthread.h>
+#include <sys/mman.h>
+#include <ucontext.h>
 #endif
 
 // The release and nightly archives ship this library beside the tests that
@@ -1270,3 +1279,83 @@ int32_t ffi_visit(ffi_visit_callback callback, ffi_node* node) {
 int32_t ffi_run_operations(const ffi_operations* table, int32_t value) {
   return table->multiply(table->add(value, 1), 2);
 }
+
+// -- A callback on a stack of the library's own, such as a coroutine's -------
+
+typedef struct ffi_stack_call {
+  ffi_v2_i32_callback callback;
+  int32_t value;
+#if defined(_WIN32)
+  void* back;
+#else
+  ucontext_t here, back;
+#endif
+} ffi_stack_call;
+
+#if defined(_WIN32)
+static void CALLBACK ffi_run_stack_call(void* data) {
+  ffi_stack_call* call = data;
+  call->value = call->callback(call->value);
+  SwitchToFiber(call->back);
+}
+
+int32_t ffi_call_on_another_stack(
+  ffi_v2_i32_callback callback,
+  int32_t value,
+  int32_t size,
+  bool guarded
+) {
+  ffi_stack_call call = {callback, value, NULL};
+  bool converted = !IsThreadAFiber();
+  void* fiber;
+  (void)guarded;
+  call.back = converted ? ConvertThreadToFiberEx(NULL, FIBER_FLAG_FLOAT_SWITCH) : GetCurrentFiber();
+  fiber = CreateFiberEx(0, (size_t)size, FIBER_FLAG_FLOAT_SWITCH, ffi_run_stack_call, &call);
+  if (!fiber) return -1;
+  SwitchToFiber(fiber);
+  DeleteFiber(fiber);
+  if (converted) ConvertFiberToThread();
+  return call.value;
+}
+#else
+#if defined(__APPLE__)
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#endif
+// makecontext passes ints only.
+static __thread ffi_stack_call* ffi_starting_call;
+
+static void ffi_run_stack_call(void) {
+  ffi_stack_call* call = ffi_starting_call;
+  call->value = call->callback(call->value);
+  swapcontext(&call->here, &call->back);
+}
+
+// Without `guarded`, other memory of the program's lies directly below the
+// stack, so that nothing tells where the stack ends.
+int32_t ffi_call_on_another_stack(
+  ffi_v2_i32_callback callback,
+  int32_t value,
+  int32_t size,
+  bool guarded
+) {
+  enum { BELOW = 65536 };
+  ffi_stack_call call;
+  size_t mapped = BELOW + (size_t)size;
+  char* memory = mmap(NULL, BELOW + mapped, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (memory == MAP_FAILED) return -1;
+  if (!guarded && mprotect(memory, BELOW, PROT_READ)) return -1;
+  if (mprotect(memory + BELOW, mapped, PROT_READ | PROT_WRITE)) return -1;
+  if (guarded && mprotect(memory + BELOW, BELOW, PROT_NONE)) return -1;
+  call.callback = callback;
+  call.value = value;
+  getcontext(&call.here);
+  call.here.uc_stack.ss_sp = memory + 2 * BELOW;
+  call.here.uc_stack.ss_size = (size_t)size;
+  call.here.uc_link = NULL;
+  makecontext(&call.here, ffi_run_stack_call, 0);
+  ffi_starting_call = &call;
+  swapcontext(&call.back, &call.here);
+  munmap(memory, BELOW + mapped);
+  return call.value;
+}
+#endif

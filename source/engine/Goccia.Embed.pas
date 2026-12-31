@@ -2013,7 +2013,7 @@ begin
     inherited Destroy;
     Exit;
   end;
-  if FMade then FState.BeginUse(Use) else Use := FMaking;
+  if FMade then FState.BeginUseAnywhere(Use) else Use := FMaking;
   FEnding := True;
   { what the host's clean-ups and its work source raise, though they must not, keeps nothing from ending. Both may still
     release handles, so the table stays until then }
@@ -2541,7 +2541,7 @@ end;
 
 procedure TGocciaEngine.CloseScope(var S: TEntryScope);
 begin
-  if not S.Use.Nested then
+  if not S.Use.GivesBack then
   begin
     CloseEntry(S);
     Exit;

@@ -11,6 +11,7 @@ tests/built-ins/FFI/FFIPointer/prototype/read.js                                
 tests/built-ins/FFI/FFIPointer/prototype/write.js                                             # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/FFIType/prototype/at.js                                                   # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/alloc.js                                                                  # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
+tests/built-ins/FFI/callback-on-another-stack.js                                              # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/ffi-v2-array.js                                                           # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/ffi-v2-callback.js                                                        # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/ffi-v2-composition.js                                                     # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
