@@ -97,7 +97,7 @@ The conversions follow the rules of the language. `goccia_to_number` turns `" 12
 <!-- search: exception, status code, error handling, stack trace, syntax error -->
 Every call that can fail returns a status. There are three kinds:
 
-- **The call was refused** (1 to 15). It is a mistake in how your program uses the library, such as the wrong thread or a value of another engine. A script may already have run by then. [`goccia_error_message`](libgoccia-reference.md#goccia_error_message) says what it is.
+- **The call was refused** (1 to 15). It is a mistake in how your program uses the library, such as the wrong thread or a value of another engine, or the system had no memory for the call (`GOCCIA_OUT_OF_MEMORY`). A script may already have run by then. [`goccia_error_message`](libgoccia-reference.md#goccia_error_message) says what it is.
 - **The script failed** (16 to 999). It threw, didn't compile, reached a limit or was stopped.
 - **Your callback gave the status** (1000 and up). The library never makes one of these, so you can use them for your own reasons.
 
@@ -332,6 +332,21 @@ Free the engine after that, and the work that is left goes with it.
 The library can't see the memory that your program takes because of a script, for example when you keep its console output. [`goccia_charge_host_memory`](libgoccia-reference.md#goccia_charge_host_memory) counts it against the engine's limit. [Console output](#console-output) shows how.
 
 **To stop a call yourself,** for example when the user presses a button, take a ticket with `goccia_make_stoppable` before the call. Any thread can then use it with `goccia_stop`, and the call returns `GOCCIA_STOPPED`. A ticket is for one call only, so a stop that comes too late can't hit the next one. In a loop like the one above, take a new ticket before each call. A stop between two calls does nothing then, so set a flag of your own before `goccia_stop`, and look at it after you take each ticket. Free the engine if the script must not go on: a stop that came before the call leaves its timers.
+
+### The memory of an engine
+
+<!-- search: memory per engine, many engines, Windows memory, committed memory, out of memory -->
+An engine takes memory before its script asks for any. This matters most on Windows, when your program keeps many engines:
+
+| | Each engine | More after its deepest possible call |
+|---|---|---|
+| Windows | about 18 MB | about 17 MB |
+| Windows, 32-bit program | about 17 MB | about 16 MB |
+| Linux and macOS | 4 to 5 MB | what the call uses |
+
+- An engine keeps the memory of its deepest call until you free it.
+- A 32-bit program on Windows can have at most 21 engines at a time, because each one reserves the addresses for its deepest call from the start.
+- When Windows has no more memory, the call returns `GOCCIA_OUT_OF_MEMORY`. You can go on using the engine.
 
 ## What a script can reach
 
