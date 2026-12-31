@@ -626,49 +626,6 @@ begin
   end;
 end;
 
-function CanonicalizeTransformedLanguageValue(const AParts: TSubtags;
-  const AStartIndex, AEndIndex: Integer): string;
-var
-  Parsed: TBcp47Tag;
-  I, VariantCount: Integer;
-  Variants: TSubtags;
-begin
-  Parsed.Language := LowerCase(AParts[AStartIndex]);
-  Parsed.Script := '';
-  Parsed.Region := '';
-  SetLength(Parsed.Variants, 0);
-  SetLength(Parsed.Extensions, 0);
-  Parsed.PrivateUse := '';
-  Parsed.IsValid := True;
-
-  I := AStartIndex + 1;
-  if (I <= AEndIndex) and IsScriptSubtag(AParts[I]) then
-  begin
-    Parsed.Script := AParts[I];
-    Inc(I);
-  end;
-
-  if (I <= AEndIndex) and IsRegionSubtag(AParts[I]) then
-  begin
-    Parsed.Region := AParts[I];
-    Inc(I);
-  end;
-
-  VariantCount := 0;
-  SetLength(Variants, AEndIndex - I + 1);
-  while I <= AEndIndex do
-  begin
-    Variants[VariantCount] := AParts[I];
-    Inc(VariantCount);
-    Inc(I);
-  end;
-  SetLength(Parsed.Variants, VariantCount);
-  for I := 0 to VariantCount - 1 do
-    Parsed.Variants[I] := Variants[I];
-
-  Result := LowerCase(CanonicalizeBcp47Tag(Parsed));
-end;
-
 procedure SplitTransformedExtension(const AValue: string;
   out ALanguage, AFields: string);
 var
@@ -686,7 +643,9 @@ begin
     Inc(LanguageLength, Length(Part) + Ord(LanguageLength > 0));
   end;
   ALanguage := Copy(AValue, 1, LanguageLength);
-  AFields := Copy(AValue, LanguageLength + 1, Length(AValue));
+  { without the separator between the two }
+  AFields := Copy(AValue, LanguageLength + 1 + Ord(LanguageLength > 0),
+    Length(AValue));
 end;
 
 function CanonicalizeTransformedTypeValue(const AKey, AValue: string): string;
@@ -700,25 +659,17 @@ end;
 function CanonicalizeTransformedExtensionValue(const AValue: string): string;
 var
   Parts, Keys, Values: TSubtags;
-  Index, LanguageStart, LanguageEnd, KeyCount, I, J: Integer;
-  Key, Value, Temp: string;
+  Index, KeyCount, I, J: Integer;
+  Language, Fields, Key, Value, Temp: string;
 begin
-  Parts := SplitByHyphen(LowerCase(AValue));
+  SplitTransformedExtension(LowerCase(AValue), Language, Fields);
   Result := '';
+  if Language <> '' then
+    Result := LowerCase(CanonicalizeBcp47Tag(
+      NormalizeBcp47Syntax(ParseBcp47Tag(Language))));
+
+  Parts := SplitByHyphen(Fields);
   Index := 0;
-
-  if (Index <= High(Parts)) and IsUnicodeLanguageSubtag(Parts[Index]) then
-  begin
-    LanguageStart := Index;
-    if ConsumeTransformedLanguage(Parts, Index) then
-    begin
-      LanguageEnd := Index - 1;
-      Result := CanonicalizeTransformedLanguageValue(Parts, LanguageStart, LanguageEnd);
-    end
-    else
-      Index := LanguageStart;
-  end;
-
   KeyCount := 0;
   SetLength(Keys, Length(Parts));
   SetLength(Values, Length(Parts));

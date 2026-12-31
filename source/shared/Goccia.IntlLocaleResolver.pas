@@ -223,9 +223,9 @@ begin
   Result := False;
 end;
 
-{ Applies the first of CLDR's languageAlias rules whose fields the tag has, in
-  the order of UTS #35: a rule with more fields first, and of those with one,
-  the rule for a language before one for a variant of every language. }
+{ Applies the first of CLDR's languageAlias rules for the tag's language or for
+  two of its fields, those for two fields first (UTS #35). The rules for one
+  variant of every language come after the region's (ApplyLocaleAliases). }
 function ApplyLanguageAlias(var AParsed: TBcp47Tag): Boolean;
 const
   { CLDR's one rule with two variants, `und-hepburn-heploc` }
@@ -257,13 +257,9 @@ begin
     Exit;
   end;
 
-  if TryGetLanguageAlias(AParsed.Language, Replacement) then
-  begin
+  Result := TryGetLanguageAlias(AParsed.Language, Replacement);
+  if Result then
     ApplyLanguageReplacement(AParsed, Replacement);
-    Exit;
-  end;
-
-  Result := ApplyLanguageVariantAlias(AParsed, EVERY_LANGUAGE);
 end;
 
 function ApplyScriptAlias(var AParsed: TBcp47Tag): Boolean;
@@ -332,7 +328,9 @@ end;
 procedure ApplyLocaleAliases(var AParsed: TBcp47Tag);
 begin
   while ApplyLanguageAlias(AParsed) or ApplyScriptAlias(AParsed) or
-        ApplyTerritoryAlias(AParsed) or ApplyVariantAlias(AParsed) do
+        ApplyTerritoryAlias(AParsed) or
+        ApplyLanguageVariantAlias(AParsed, EVERY_LANGUAGE) or
+        ApplyVariantAlias(AParsed) do
     ;
 end;
 
@@ -352,7 +350,9 @@ begin
       Continue;
     Parsed := NormalizeBcp47Syntax(ParseBcp47Tag(Language));
     ApplyLocaleAliases(Parsed);
-    AParsed.Extensions[I].Value := LowerCase(CanonicalizeBcp47Tag(Parsed)) + Fields;
+    AParsed.Extensions[I].Value := LowerCase(CanonicalizeBcp47Tag(Parsed));
+    if Fields <> '' then
+      AParsed.Extensions[I].Value := AParsed.Extensions[I].Value + '-' + Fields;
   end;
 end;
 

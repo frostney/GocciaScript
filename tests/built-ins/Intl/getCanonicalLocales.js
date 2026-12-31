@@ -62,6 +62,8 @@ describe.runIf(isIntl)("Intl.getCanonicalLocales", () => {
     ["sgn-Latn-DE", "gsg-Latn"],
     ["sgn-DD", "gsg"],
     ["sgn-US", "ase"],
+    ["sgn-US-aaland", "ase-AX"],
+    ["sgn-840-aaland", "ase-AX"],
     ["sgn-BR-1996", "bzs-1996"],
     ["sgn-GR", "gss"],
     ["sgn-Latn-GR", "gss-Latn"],
@@ -81,8 +83,13 @@ describe.runIf(isIntl)("Intl.getCanonicalLocales", () => {
     ["cmn-xiang", "hsn"],
     ["cnr", "sr-ME"],
     ["cnr-BA", "sr-BA"],
+    ["en-US-posix", "en-US-posix"],
   ])("applies the language rules to %s", (tag, canonical) => {
     expect(Intl.getCanonicalLocales(tag)).toEqual([canonical]);
+  });
+
+  test("replaces a withdrawn script", () => {
+    expect(Intl.getCanonicalLocales("en-qaai")).toEqual(["en-Zinh"]);
   });
 
   test("replaces a withdrawn variant", () => {
@@ -98,7 +105,7 @@ describe.runIf(isIntl)("Intl.getCanonicalLocales", () => {
     expect(Intl.getCanonicalLocales("und-t-m0-names")).toEqual(["und-t-m0-prprname"]);
   });
 
-  test("the constructors resolve the replacement", () => {
+  test("Intl.Locale resolves the replacement", () => {
     expect(new Intl.Locale("uk-Cyrl-SU").toString()).toBe("uk-Cyrl-UA");
     expect(new Intl.Locale("sgn-DE").language).toBe("gsg");
   });
