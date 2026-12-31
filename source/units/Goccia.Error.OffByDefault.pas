@@ -28,16 +28,19 @@ type
     obdLooseInequality,
     obdLabel,
     obdWithStatement,
+    obdNonStrictCode,
     obdAutomaticSemicolon,
     obdArgumentsObject);
 
   TGocciaOffByDefaultText = record
     Switch: string;
-    // For obdAutomaticSemicolon, what goes after the message of the statement
-    // whose semicolon is missing; for obdArgumentsObject '', since the script
-    // sees the ReferenceError of any name that is not defined.
+    // For obdAutomaticSemicolon, what goes after the parser's message
+    // (Goccia.SourcePipeline). '' for obdNonStrictCode, where the parser's
+    // message says what strict mode refuses, and for obdArgumentsObject, where
+    // the script sees the ReferenceError of any name that is not defined.
     Message: string;
-    // The way to write it in the default profile.
+    // The way to write it in the default profile; for obdNonStrictCode, what
+    // goes after the parser's suggestion.
     Instead: string;
   end;
 
@@ -88,6 +91,9 @@ const
     (Switch: 'compat-non-strict-mode';
      Message: '''with'' statements are not supported by default in GocciaScript';
      Instead: 'Use explicit property access'),
+    (Switch: 'compat-non-strict-mode';
+     Message: '';
+     Instead: 'Strict mode is on by default; --compat-non-strict-mode turns it off'),
     (Switch: 'compat-asi';
      Message: ' (automatic semicolon insertion is off by default)';
      Instead: 'End the statement with '';'''),
@@ -95,7 +101,8 @@ const
      Message: '';
      Instead: 'Use rest parameters (...args)'));
 
-{ The suggestion of an error for AConstruct: the way to write it, then the flag. }
+{ The suggestion of an error for AConstruct: the way to write it, then the
+  flag. }
 function OffByDefaultSuggestion(const AConstruct: TGocciaOffByDefault): string;
 
 implementation

@@ -222,7 +222,7 @@ A use that fails raises `EGocciaValueError`. Its `Status` says why:
 | `gvsUnset` | It was never given: `Default(TGocciaHandle)` |
 | `gvsRefused`, `gvsTooMany` | The engine cannot do it, or not now (the message says why), or has no room for another handle. A call may have run before that was found |
 
-`ErrorName`, `ErrorText`, `Stack`, `FileName`, `Line` and `Column` describe a thrown error. The other statuses name mistakes of the host's own. Every build checks for them, so a stale handle is an error with a name, and never reads another value.
+`ErrorName`, `ErrorText`, `Stack`, `FileName`, `Line` and `Column` describe a thrown error, and `ErrorFeature` is as in a [run's result](#error-handling). The other statuses name mistakes of the host's own. Every build checks for them, so a stale handle is an error with a name, and never reads another value.
 
 ### Handles on Other Threads
 

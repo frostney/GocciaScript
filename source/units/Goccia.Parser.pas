@@ -742,9 +742,6 @@ type
   private
     FTokens: TGocciaTokenList;
     FLexer: TGocciaLexer;
-    // The token at which TypeEndsAtLineBreak ended an assertion's type last, or
-    // 0 for none.
-    FAssertionEndIndex: Integer;
     // The last `/` or `/=` ScanAsOperator gave back: the token index it was
     // asked for, the source offset its scan started from, and what it read.
     // A later ask at the same place answers from these instead of scanning
@@ -1146,9 +1143,6 @@ type
       const ALexicalGoal: TGocciaLexicalGoal): Boolean; {$IFDEF FPC}inline;{$ENDIF}
     function Consume(const ATokenType: TGocciaTokenType; const AMessage: string): TGocciaToken; overload;
     function Consume(const ATokenType: TGocciaTokenType; const AMessage, ASuggestion: string): TGocciaToken; overload;
-    procedure RaiseExpected(const ATokenType: TGocciaTokenType;
-      const AMessage, ASuggestion, AFeature: string);
-    procedure RefuseLineEndWithoutSemicolon(const AMessage: string);
     procedure ConsumeSemicolonOrASI(const AMessage, ASuggestion: string);
     function AdvanceStringLiteral: TGocciaToken;
     function ConsumeStringLiteral(const AMessage, ASuggestion: string): TGocciaToken;
@@ -1532,9 +1526,6 @@ type
       const AExpressionsOnly: Boolean = False);
     procedure RecordTypeDefault(const AStartIndex, AEndIndex: Integer);
     procedure RaiseCallAfterFieldType;
-    function TypeEndsAtLineBreak(const ALine, AColumn, AStartIndex: Integer;
-      const AContext: TGocciaTypeGrammarContext;
-      const AInExpression: Boolean = False): Boolean;
     procedure CheckTypeGrammar(const AStartIndex, AEndIndex: Integer;
       const AContext: TGocciaTypeGrammarContext);
     procedure CheckSkippedTypeGrammar(const AStartIndex, AEndIndex: Integer;
@@ -1722,8 +1713,6 @@ type
     function StartsTypeAliasStatement: Boolean;
     procedure SkipTypeAliasDeclaration;
     procedure SkipAmbientVariables;
-    procedure CheckErasedStatement(const AStartIndex: Integer;
-      const AContext: TGocciaTypeGrammarContext);
     function StartTypeAliasAngleWalk(
       const AFirstIndex: Integer): TTypeAliasAngleWalk;
     procedure WalkTypeAliasAngles(var AWalk: TTypeAliasAngleWalk;
@@ -2059,26 +2048,6 @@ const
     gttDecrement, gttNot];
   SAwaitInFunctionParameters =
     'await is not allowed in function parameters';
-  // The tokens that start a statement and no expression.
-  STATEMENT_ONLY_TOKENS = [gttConst, gttVar, gttIf, gttFor, gttWhile, gttDo,
-    gttSwitch, gttReturn, gttThrow, gttTry, gttBreak, gttContinue];
-  // The tokens that start a statement or a class member and go on nothing.
-  STATEMENT_START_TOKENS = STATEMENT_ONLY_TOKENS + [gttIdentifier, gttLet,
-    gttClass, gttEnum, gttFunction, gttImport, gttExport, gttNew, gttThis,
-    gttSuper, gttStatic, gttWith, gttNumber, gttBigInt, gttString,
-    gttTrue, gttFalse, gttNull, gttTypeof, gttVoid, gttDelete, gttHash, gttAt];
-  // The others, which can go on an expression.
-  EXPRESSION_START_TOKENS = [gttStar, gttLeftBracket, gttLeftParen,
-    gttRegex];
-  // The tokens a class member starts with.
-  MEMBER_START_TOKENS = [gttNumber..gttString, gttTrue..gttFunction, gttStar,
-    gttTypeof..gttIn, gttDelete, gttLeftBrace, gttLeftBracket, gttHash, gttAt];
-  // The tokens that start neither: a source with one of them after a line
-  // break is refused there with automatic semicolon insertion on, too.
-  NO_START_TOKENS = [gttPercent..gttLooseNotEqual, gttGreater..gttNullishCoalescing,
-    gttAssign..gttStarAssign, gttPercentAssign..gttLogicalOrAssign,
-    gttQuestion..gttBitwiseXor, gttLeftShift..gttUnsignedRightShiftAssign,
-    gttRightParen, gttRightBracket, gttComma, gttDot, gttArrow, gttSpread];
   SForHeadNeedsOfOrIn =
     'Expected "of" or "in" after the left-hand side of a for loop';
   SSuggestForOfHead =
@@ -3875,19 +3844,13 @@ end;
 // in its place is reported where it stands (#3438).
 function TGocciaParser.Consume(const ATokenType: TGocciaTokenType;
   const AMessage, ASuggestion: string): TGocciaToken;
-begin
-  if Check(ATokenType) then
-    Exit(Advance);
-  Result := nil;
-  RaiseExpected(ATokenType, AMessage, ASuggestion, '');
-end;
-
-procedure TGocciaParser.RaiseExpected(const ATokenType: TGocciaTokenType;
-  const AMessage, ASuggestion, AFeature: string);
 var
   Error: TGocciaSyntaxError;
   Line, Column: Integer;
 begin
+  if Check(ATokenType) then
+    Exit(Advance);
+
   if not (ATokenType in SLASH_TOKENS) and AsksAsOperator(FCurrent) then
     ScanAsOperator(FCurrent, Line, Column)
   else
@@ -3899,7 +3862,6 @@ begin
     FFileName, FSourceLines);
   if ASuggestion <> '' then
     Error.Suggestion := ASuggestion;
-  Error.Feature := AFeature;
   raise Error;
 end;
 
@@ -4060,18 +4022,10 @@ begin
   TypeStart := FCurrent;
   if (Kind = takAs) and Check(gttConst) then
     Advance
-  else
-    try
-      if CollectExpressionTypeAnnotation(AForTarget) = '' then
-        raise TGocciaSyntaxError.Create(
-          Format('Expected type annotation after "%s"', [Word]),
-          CursorLine, CursorColumn, FFileName, FSourceLines);
-    except
-      on E: TGocciaSyntaxError do
-        if not TypeEndsAtLineBreak(E.Line, E.Column, TypeStart, tgcType,
-             True) then
-          raise;
-    end;
+  else if CollectExpressionTypeAnnotation(AForTarget) = '' then
+    raise TGocciaSyntaxError.Create(
+      Format('Expected type annotation after "%s"', [Word]),
+      CursorLine, CursorColumn, FFileName, FSourceLines);
   RecordTypeAssertion(AOperand, Kind, AssertionStart,
     Previous.Span.EndOffset, TypeRangesBetween(tsType, TypeStart, FCurrent));
   Result := True;
@@ -4274,41 +4228,6 @@ begin
     Result.StartOffset := FTokens[FCurrent - 2].Span.StartOffset;
 end;
 
-// Where a statement has to end with a ';' and automatic semicolon insertion
-// would end it at the line break before the next token (ES2026 §12.10.1
-// rule 1), but is off: the SyntaxError says so, unless that token is refused
-// with it on as well.
-procedure TGocciaParser.RefuseLineEndWithoutSemicolon(const AMessage: string);
-
-  // A '/' starts a statement where it reads as a regular expression.
-  function StartsStatement: Boolean;
-  var
-    Checkpoint: TGocciaLexerCheckpoint;
-  begin
-    if not (AsksAsOperator(FCurrent) and
-            (ScanAsOperatorType(FCurrent) in [gttSlash, gttSlashAssign])) then
-      Exit(not (Peek.TokenType in NO_START_TOKENS));
-    Checkpoint := FLexer.CreateCheckpoint;
-    try
-      Result := Peek.TokenType = gttRegex;
-    except
-      on E: TGocciaLexerError do
-      begin
-        FLexer.RestoreCheckpoint(Checkpoint);
-        Result := False;
-      end;
-    end;
-  end;
-
-begin
-  if not FAutomaticSemicolonInsertion and HasLineTerminatorBeforePeek and
-     StartsStatement then
-    RaiseExpected(gttSemicolon,
-      AMessage + OFF_BY_DEFAULT[obdAutomaticSemicolon].Message,
-      OffByDefaultSuggestion(obdAutomaticSemicolon),
-      OFF_BY_DEFAULT[obdAutomaticSemicolon].Switch);
-end;
-
 procedure TGocciaParser.ConsumeSemicolonOrASI(const AMessage, ASuggestion: string);
 begin
   if Check(gttSemicolon) then
@@ -4325,7 +4244,6 @@ begin
 
   if not FAutomaticSemicolonInsertion then
   begin
-    RefuseLineEndWithoutSemicolon(AMessage);
     Consume(gttSemicolon, AMessage, ASuggestion);
     Exit;
   end;
@@ -4353,7 +4271,6 @@ begin
 
   if not FAutomaticSemicolonInsertion then
   begin
-    RefuseLineEndWithoutSemicolon(AMessage);
     Consume(gttSemicolon, AMessage, ASuggestion);
     Exit;
   end;
@@ -10271,6 +10188,7 @@ procedure TGocciaParser.RefuseStrippedLabelJump(const AKeyword,
 var
   Index: Integer;
   Innermost: string;
+  Error: TGocciaSyntaxError;
 begin
   Index := FActiveLabels.IndexOf(ALabel);
   if (ATarget.Owner = FActiveLabels) and (Index >= ATarget.Start) and
@@ -10280,10 +10198,12 @@ begin
     Innermost := 'loop or switch'
   else
     Innermost := 'loop';
-  raise TGocciaSyntaxError.Create(
+  Error := TGocciaSyntaxError.Create(
     Format(SStrippedLabelJump, [AKeyword, ALabel, ALabel, Innermost]),
     ALine, AColumn, FFileName, FSourceLines,
     Format(SSuggestStrippedLabelJump, [AKeyword, Innermost]));
+  Error.Feature := OFF_BY_DEFAULT[obdLabel].Switch;
+  raise Error;
 end;
 
 // A function declaration, or the empty statement that stands for one warning
@@ -10640,10 +10560,6 @@ begin
       CursorLine, CursorColumn, FFileName, FSourceLines,
       'Insert a semicolon or place the next statement on a new line');
   end;
-
-  // An asserted type needs its ';' where other expressions end at a line break.
-  if (FCurrent > 0) and (FCurrent = FAssertionEndIndex) then
-    RefuseLineEndWithoutSemicolon('Expected ";" after expression');
 
   // Only require semicolon if we're not in a class method
   if not Check(gttSemicolon) then
@@ -14407,8 +14323,6 @@ begin
   end
   else
   begin
-    if Peek.TokenType in STATEMENT_ONLY_TOKENS then
-      RefuseLineEndWithoutSemicolon('Expected ";" after return');
     Value := Expression;
     ConsumeSemicolonOrASI('Expected ";" after return value',
       SSuggestAddSemicolon);
@@ -17357,14 +17271,9 @@ begin
           Methods.Add(MemberName, Method);
       end
       else
-      begin
-        if not IsGetter and not IsSetter and
-           (Peek.TokenType in MEMBER_START_TOKENS) then
-          RefuseLineEndWithoutSemicolon('Expected ";" after property');
         raise TGocciaSyntaxError.Create('Expected "(" for method, "=" for property assignment, or ";" for property declaration',
           CursorLine, CursorColumn, FFileName, FSourceLines,
           SSuggestClassMemberExpectedSyntax);
-      end;
     end;
     CloseClassMemberRanges(Elements, FieldOrder, ElementMark, FieldMark,
       MemberRangeStart, Previous.Span.EndOffset, MemberKey, FieldTypeRanges);
@@ -23871,46 +23780,6 @@ begin
     Token.Column, FFileName, FSourceLines, Error.Suggestion);
 end;
 
-// The type that starts at AStartIndex was refused at the token at ALine and
-// AColumn. When automatic semicolon insertion is off and would have ended the
-// type before it, with a whole type on the lines before, the cursor goes to
-// that token, and what the type ends is refused there for its missing ';'
-// (RefuseLineEndWithoutSemicolon). AInExpression marks an assertion's type,
-// after which an expression can go on: a token of STATEMENT_START_TOKENS goes
-// on none, so nothing is let through.
-function TGocciaParser.TypeEndsAtLineBreak(
-  const ALine, AColumn, AStartIndex: Integer;
-  const AContext: TGocciaTypeGrammarContext;
-  const AInExpression: Boolean): Boolean;
-var
-  Index, DefaultCount: Integer;
-begin
-  Result := False;
-  if FAutomaticSemicolonInsertion then
-    Exit;
-  Index := FTokens.Count - 1;
-  while (Index > AStartIndex) and
-        ((FTokens[Index].StartLine <> ALine) or
-         (FTokens[Index].Column <> AColumn)) do
-    Dec(Index);
-  if (Index <= AStartIndex) or
-     not ((FTokens[Index].TokenType in STATEMENT_START_TOKENS) or
-          not AInExpression and
-          (FTokens[Index].TokenType in EXPRESSION_START_TOKENS)) or
-     not HasLineTerminatorBetween(FTokens[Index - 1], FTokens[Index]) then
-    Exit;
-  DefaultCount := FTypeDefaultCount;
-  if AContext in [tgcAmbientFunction, tgcAmbientVariables] then
-    DefaultCount := -1;
-  Result := TypeGrammarAccepts(FTokens, AContext, AStartIndex, Index,
-    FTypeDefaults, DefaultCount, FTypeGrammarScratch);
-  if not Result then
-    Exit;
-  FCurrent := Index;
-  if AInExpression then
-    FAssertionEndIndex := Index;
-end;
-
 // The '(' after a class field's type: see where ParseClassBody calls it.
 procedure TGocciaParser.RaiseCallAfterFieldType;
 var
@@ -25073,34 +24942,10 @@ function TGocciaParser.CollectTypeAnnotation(
   out ATypeRanges: TGocciaTypeRangeArray): string;
 var
   StartIndex: Integer;
-
-  function EndsAt(const ATokenType: TGocciaTokenType): Boolean;
-  var
-    Terminator: TGocciaTokenType;
-  begin
-    for Terminator in ATerminators do
-      if Terminator = ATokenType then
-        Exit(True);
-    Result := False;
-  end;
-
 begin
   StartIndex := FCurrent;
-  try
-    Result := CollectTypeAnnotation(ATerminators, AContextualTerminator,
-      ASecondaryContextualTerminator, AAllowInitialObjectType, ARequireType);
-  except
-    on E: TGocciaSyntaxError do
-    begin
-      if not EndsAt(gttSemicolon) or
-         not TypeEndsAtLineBreak(E.Line, E.Column, StartIndex,
-           tgcAnnotation) then
-        raise;
-      // A return type goes before a body, or ends a signature with its ';'.
-      if EndsAt(gttLeftBrace) then
-        RefuseLineEndWithoutSemicolon('Expected "{" or ";" after return type');
-    end;
-  end;
+  Result := CollectTypeAnnotation(ATerminators, AContextualTerminator,
+    ASecondaryContextualTerminator, AAllowInitialObjectType, ARequireType);
   ATypeRanges := TypeRangesBetween(tsAnnotation, StartIndex, FCurrent);
 end;
 
@@ -28710,7 +28555,8 @@ begin
           SSuggestOpenParenMethodParameterList);
       SkipUntilSemicolon(ssmAmbientDeclaration);
       // Its type parameters, parameters and return type, with no body.
-      CheckErasedStatement(SignatureIndex, tgcAmbientFunction);
+      CheckSkippedTypeGrammar(SignatureIndex, SkippedRunEnd(SignatureIndex),
+        tgcAmbientFunction);
       // Under ASI the skip ends at the line break after the signature, but a
       // function's body may start the next line: TypeScript reads a '{'
       // there as the body, not as a block (parseFunctionBlockOrSemicolon),
@@ -28997,7 +28843,7 @@ begin
       'Keyword must not contain escaped characters',
       FTokens[TypeIndex].StartLine, FTokens[TypeIndex].Column, FFileName,
       FSourceLines, '');
-  CheckErasedStatement(TypeIndex, tgcType);
+  CheckSkippedTypeGrammar(TypeIndex, SkippedRunEnd(TypeIndex), tgcType);
 end;
 
 // `declare let`, `declare const` or `declare var`, from the token after its
@@ -29011,24 +28857,8 @@ var
 begin
   StartIndex := FCurrent;
   SkipUntilSemicolon(ssmAmbientDeclaration);
-  CheckErasedStatement(StartIndex, tgcAmbientVariables);
-end;
-
-// Holds the skipped statement from AStartIndex to the cursor to the type
-// grammar.
-procedure TGocciaParser.CheckErasedStatement(const AStartIndex: Integer;
-  const AContext: TGocciaTypeGrammarContext);
-begin
-  try
-    CheckSkippedTypeGrammar(AStartIndex, SkippedRunEnd(AStartIndex), AContext);
-  except
-    on E: TGocciaSyntaxError do
-    begin
-      if TypeEndsAtLineBreak(E.Line, E.Column, AStartIndex, AContext) then
-        RefuseLineEndWithoutSemicolon('Expected ";" after declaration');
-      raise;
-    end;
-  end;
+  CheckSkippedTypeGrammar(StartIndex, SkippedRunEnd(StartIndex),
+    tgcAmbientVariables);
 end;
 
 // Starts a walk over the angle brackets of a type alias's type, whose first

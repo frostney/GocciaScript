@@ -7,7 +7,7 @@
 - **Error types** -- `Error`, `TypeError`, `ReferenceError`, `RangeError`, `SyntaxError`, `URIError`, `AggregateError`, `SuppressedError`, plus the uncatchable resource ceilings `TimeoutError` (`--timeout`), `InstructionLimitError` (`--max-instructions`) and `MemoryLimitError` (`--max-memory`)
 - **`--max-memory` refuses at the next safe point** -- a full collection that leaves more live than the limit makes the next back edge or call throw a **catchable** `RangeError`, so a script can drop what it holds and go on; eight refusals in a row that free nothing end the run with the **uncatchable** `MemoryLimitError`. An explicit reservation that does not fit, such as an `ArrayBuffer`'s bytes, an array's elements or a built string, is a `RangeError` at once and counts toward the eight, unless it alone is larger than the whole limit. So does text that is kept until the run ends: what a script prints in sandbox mode, with `--output=json` or `compact-json`, and a test file's snapshots. Text that is printed as it comes counts for nothing ([ADR 0185](adr/0185-g2-refuses-memory-at-the-next-safe-point.md), [ADR 0202](adr/0202-the-memory-limit-counts-keys-and-shapes-and-refuses-sized-allocations-first.md), [ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md))
 - **Engine-integrity faults** -- Not an error type at all: an access violation, a failed internal assertion or another engine fault is never turned into a JavaScript error; it unwinds past every `catch` to the host, because a script cannot meaningfully continue on top of one, and the application stops with an `Engine fault:` diagnostic and exit code `70`. See [ADR 0109](adr/0109-engine-integrity-faults-are-uncatchable.md) and [ADR 0201](adr/0201-every-application-stops-on-an-engine-fault.md)
-- **Parser and early syntax errors** -- Displayed with source context, a caret at the error's position (a repeated name is reported where it repeats; a few errors report the start of the declaration they are in, such as a duplicate `export default`, which reports its `export` keyword), and optional suggestion text (e.g., "Use 'let' or 'const' instead")
+- **Parser and early syntax errors** -- Displayed with source context, a caret at the error's position (a repeated name is reported where it repeats; a few errors report the start of the declaration they are in, such as a duplicate `export default`, which reports its `export` keyword), and optional suggestion text (e.g., "Use 'let' or 'const', or enable --compat-var")
 - **Runtime errors** -- Carry `name`, `message`, `stack`, and optional `cause`; catchable with `try`/`catch`/`finally`. A promise left rejected with no handler is reported as an uncaught error and fails the run
 - **Sandbox filesystem errors** -- Use real `Error` objects with Node-shaped `code`, `errno`, `path`, `syscall`, and optional `dest` metadata
 - **Module loading errors** -- Script-visible failures name only the specifier as written; the expanded host path reaches hosts through the typed exception and human-readable CLI output, never through `error.message` (the JSON envelope's `error.fileName` remains a host-side path, as it is for every error type)
@@ -136,36 +136,28 @@ SyntaxError: 'var' declarations are not supported by default in GocciaScript
      | ^
 ```
 
-These are the forms, with the switch that turns each on. `goccia.json` takes the switch by this name, and the command line with `--` before it:
+Each form's switch and its alternative are in [Language — Compatibility Flags](language.md#compatibility-flags). A source that needs several switches is refused for one at a time: `for (var i = 0; i < 3; i++)` for its `var` first.
 
-| Form | Switch | Suggested instead |
-|------|--------|-------------------|
-| `var` declarations, in a `for` head too | `compat-var` | `let` or `const` |
-| `function`, `async function`, `function*` and `async function*` | `compat-function` | Arrow functions and method shorthand; for a generator, generator method shorthand |
-| `for (init; test; update)` | `compat-traditional-for-loop` | `for...of` or array methods |
-| `for...in` | `compat-for-in-loop` | `Object.keys()` or `Object.entries()` with `for...of` |
-| `while` and `do...while` | `compat-while-loops` | `for...of` or array methods |
-| `==` and `!=` | `compat-loose-equality` | `===` and `!==` |
-| Labeled statements | `compat-label` | A function to return from |
-| `with`, in a script | `compat-non-strict-mode` | Property access |
-| A line end that ends a statement without a `;` | `compat-asi` | A `;` |
-| `arguments`, in a function that is not an arrow function | `compat-arguments-object` | Rest parameters |
+Two switches allow no form of their own that the parser could meet, so their errors say what it found instead:
 
-A source that needs several switches is refused for one at a time: `for (var i = 0; i < 3; i++)` for its `var` first.
+- **A missing `;`** names `--compat-asi` where the switch would put it in, which is only before a token on a later line. `const a = 1 2` has a missing `;` with or without the switch. The error is `Expected ";" after variable declaration (automatic semicolon insertion is off by default)`, or `Expected ";" before this line (…)` where the parser had not come to the end of the statement.
+- **What strict code refuses** names `--compat-non-strict-mode` in a script, such as `010` or `delete x`: `Strict mode is on by default; --compat-non-strict-mode turns it off`. A module and a class are always strict, so there the error stays as it is.
 
-A missing `;` names its switch only where the statement would end at the line break before the next token. `const a = 1 2` has a missing `;` with or without automatic semicolon insertion. After an expression such as a call, a line break is enough by default, unless the expression ends in an `as` or `satisfies` type.
+GocciaScript finds both by reading a refused source once more with the switch on. It names the switch when that reading gets past the error.
 
-`arguments` is not refused when the source is read, since the program or its host may define a global of that name. Reading it where nothing defines it is the `ReferenceError` of any such name, with this suggestion.
+`arguments` is not refused when the source is read, since the program or its host may define a global of that name. Reading it where nothing defines it is the `ReferenceError` of any such name. In a function that is not an arrow function, its suggestion is rest parameters or `--compat-arguments-object`.
+
+The [Annex B forms](language.md#annex-b-web-browser-legacy-features) name no flag: an HTML-like comment is `Expected expression`, and `escape` a name that is not defined.
 
 #### The switch for a program to read
 
-A tool that runs scripts can offer to turn the switch on without reading the message. The error of each form above carries the switch's name:
+A tool that runs scripts can offer to turn the switch on without reading the message. An error that names a `--compat-*` flag in this way also carries the switch's name in `goccia.json`, such as `compat-var`:
 
 - `error.feature` in [`--output=json`](json-output.md#error), `null` for any other error;
 - `ErrorFeature` in the [result of a Pascal host's run](embedding.md#error-handling), empty for any other error;
 - `goccia_error_feature` in the [shared library](build-system.md#shared-library), whose `goccia_config_set_language` takes the name, empty for any other error.
 
-Script does not see it. An error has a name here only when turning that switch on lets the form through where it stands: `with` in a module or in a class, which are always strict, has none. Nor has an error that shows no suggestion: one in source that `new Function` compiles, or in the code of a JSX expression container.
+Script does not see it. An error has a name here only when turning that switch on gets the source past it: `with` in a module or in a class has none. Nor has an error in source that `new Function` compiles, which shows no suggestion either.
 
 See [Language](language.md) for the recommended profile, compatibility paths,
 and their rationale.

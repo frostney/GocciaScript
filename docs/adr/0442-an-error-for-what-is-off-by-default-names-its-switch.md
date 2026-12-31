@@ -24,10 +24,19 @@ So the host needs no list of its own to get from the error to the switch.
 library, and `error.feature` in the CLI's JSON. Script cannot see it: a caught `ReferenceError` for `arguments` has the
 message and the properties of any other name that is not defined.
 
-**Only a switch that helps is named.** An error has an id when turning that switch on lets the form through where it
-stands. `with` in a module has none. A missing `;` has one only at a line break, and `arguments` only in a function that
-is not an arrow function, since the switches change nothing elsewhere. A source that needs two switches is refused for
-one, and for the other once the first is on.
+**Only a switch that helps is named.** An error has an id when turning that switch on gets the source past it. `with` in
+a module has none, and `arguments` has one only in a function that is not an arrow function, since the switch changes
+nothing elsewhere. A source that needs two switches is refused for one, and for the other once the first is on.
+
+**A refused source is read once more to find out.** `compat-asi` and `compat-non-strict-mode` change how other source is
+read, so where they are off the parser meets no form to name: it reports what it found in place of a `;`, or what strict
+code refuses. `TGocciaSourcePipeline.Parse` then reads the source again with the switch on, and names it when that
+reading gets further. ASI is tried only when the error's token follows a line break, and non-strict code only in
+a script and for an error that speaks of strict mode: `let = 5` runs there too, but its author forgot a name.
+A source that is accepted is read once, as before, and the reading never changes what is accepted.
+
+**The Annex B forms have no id.** An HTML-like comment is read as operators that miss their operand, and
+`escape` is a name that is not defined. The two issues ask for neither.
 
 **`arguments` stays an error of the running program.** A host can define a global of that name, so the parser cannot
 refuse it. The compiler marks the read instead, and the engine adds the suggestion and the id when the read finds
@@ -40,11 +49,15 @@ nothing.
 - **An id for each form**, as #1566 lists (`asi`, `traditional-for`): a second set of names for the same switches,
   and every host would keep the map between them. Its `function` and `async-function`, or `while` and `do-while`, turn on
   with one switch each.
+- **Working out in the parser whether a `;` was missing**, from the tokens that can start a statement: a second set of
+  rules for ASI beside the ones that insert it. A review of that version found sources where the two differed, each an
+  error that named a switch which did not help, or left out one that did.
 - **A code for every error**: no host needs one yet, and each would be a promise to keep.
 - **The id in the message**, for a host to cut out: a message is for people and changes.
 
 ## Consequences
 
 - The name of a switch is now a part of what the engine reports, as it was of what a host sets.
+- An error costs up to a few more readings of its source, each no longer than one with the switch on.
 - A new form that is off by default needs a row in the table. `library-test.c` turns on each switch that an error names
   until the program runs.

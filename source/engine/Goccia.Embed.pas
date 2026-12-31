@@ -4413,7 +4413,6 @@ begin
   E.ErrorText := R.ErrorText;
   E.ErrorFile := R.ErrorFile;
   E.ErrorSuggestion := R.ErrorSuggestion;
-  E.ErrorFeature := R.ErrorFeature;
   E.ErrorLine := R.ErrorLine;
   E.ErrorColumn := R.ErrorColumn;
 end;

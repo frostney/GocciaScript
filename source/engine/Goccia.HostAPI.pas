@@ -291,7 +291,7 @@ type
     { a failed benchmark's thrown value as Goccia.Embed describes an uncaught one (TGocciaRunResult's fields): its text, and
       for an error its name, message, where it was made, the host's suggestion and its feature }
     Failed, ErrorIsError: Boolean;
-    Error, ErrorName, ErrorText, ErrorFile, ErrorSuggestion, ErrorFeature: UnicodeString;
+    Error, ErrorName, ErrorText, ErrorFile, ErrorSuggestion: UnicodeString;
     ErrorLine, ErrorColumn: Integer;
     SummaryScope, BoxplotScope: Integer;
     Iterations: Int64;

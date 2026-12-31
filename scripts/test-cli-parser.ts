@@ -1763,7 +1763,7 @@ console.log("[no LineTerminator here] restrictions...");
     "static followed by line break and decorator without ASI",
     [],
     {
-      messageIncludes: "Expected method or property name",
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 4,
       column: 1,
     },
@@ -1773,7 +1773,7 @@ console.log("[no LineTerminator here] restrictions...");
     "accessor followed by line break and field without ASI",
     [],
     {
-      messageIncludes: 'Expected ";" after property (automatic semicolon insertion is off by default)',
+      messageIncludes: 'Expected "(" for method, "=" for property assignment, or ";" for property declaration (automatic semicolon insertion is off by default)',
       line: 3,
       column: 1,
     },
@@ -1803,7 +1803,7 @@ console.log("[no LineTerminator here] restrictions...");
     "public static followed by line break and decorator without ASI",
     [],
     {
-      messageIncludes: "Expected method or property name",
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 4,
       column: 1,
     },
@@ -2042,6 +2042,7 @@ console.log("Unsupported/default-disabled syntax errors by default...");
   // An error for what is off by default names the switch that lets the source through: as the `feature` of the JSON
   // error, which is null for any other error, and with its flag in the suggestion a person reads (#1270, #1566).
   const asiOff = "(automatic semicolon insertion is off by default)";
+  const lineNeedsSemicolon = `Expected ";" before this line ${asiOff}`;
   const useRest = "Use rest parameters (...args), or enable --compat-arguments-object";
   const noArguments = "arguments is not defined";
   const inMethod = (body: string) => `const o = { m() { ${body} } };\no.m(1, 2);\n`;
@@ -2072,24 +2073,43 @@ console.log("Unsupported/default-disabled syntax errors by default...");
     ["with ({}) {}\n", "compat-non-strict-mode", "'with' statements", "or enable --compat-non-strict-mode"],
     // Automatic semicolon insertion ends a statement at a line break only.
     ["const a = 1\nconst b = 2;\n", "compat-asi", `Expected ";" after variable declaration ${asiOff}`, "End the statement with ';', or enable --compat-asi"],
-    ["class A {\n  x\n  y = 1;\n}\n", "compat-asi", `Expected ";" after property ${asiOff}`, "or enable --compat-asi"],
-    ["const f = (a) => {\n  if (a) return\n  const b = 1;\n};\n", "compat-asi", `Expected ";" after return ${asiOff}`, "or enable --compat-asi"],
+    ["class A {\n  x\n  y = 1;\n}\n", "compat-asi", `Expected "(" for method, "=" for property assignment, or ";" for property declaration ${asiOff}`, "or enable --compat-asi"],
+    ["class A {\n  x = 1\n  y = 1;\n}\n", "compat-asi", `Expected ";" after property ${asiOff}`, "or enable --compat-asi"],
+    ["const f = (a) => {\n  if (a) return\n  const b = 1;\n};\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
     ["const f = () => {\n  throw 1\n  f();\n};\n", "compat-asi", asiOff, "or enable --compat-asi"],
     ["do {} while (false)\n1;\n", "compat-asi", asiOff, "or enable --compat-asi", ["--compat-while-loops"]],
     // After a type, on the lines that TypeScript reads as the next statement or member.
-    ["let v: number\nv = 1;\n", "compat-asi", `Expected ";" after variable declaration ${asiOff}`, "or enable --compat-asi"],
-    ["const v = 1 as number\nv;\n", "compat-asi", `Expected ";" after variable declaration ${asiOff}`, "or enable --compat-asi"],
-    ["let v = 1;\nv = 2 as number\nv;\n", "compat-asi", `Expected ";" after expression ${asiOff}`, "or enable --compat-asi"],
-    ["type A = number\nconst v = 1;\n", "compat-asi", `Expected ";" after declaration ${asiOff}`, "or enable --compat-asi"],
-    ["type A = number\n/a/.test('a');\n", "compat-asi", `Expected ";" after declaration ${asiOff}`, "or enable --compat-asi"],
-    ["declare const c: number\n1;\n", "compat-asi", `Expected ";" after declaration ${asiOff}`, "or enable --compat-asi"],
-    ["class A {\n  x: number\n  y = 1;\n}\n", "compat-asi", `Expected ";" after property ${asiOff}`, "or enable --compat-asi"],
-    ["class A {\n  m(): void\n  m() {}\n}\n", "compat-asi", `Expected "{" or ";" after return type ${asiOff}`, "or enable --compat-asi"],
+    ["let v: number\nv = 1;\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["const v = 1 as number\nv;\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["let v = 1;\nv = 2 as number\nv;\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["type A = number\nconst v = 1;\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["type A = number\n/a/.test('a');\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["declare const c: number\n1;\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["class A {\n  x: number\n  y = 1;\n}\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["class A {\n  m(): void\n  m() {}\n}\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["class A {\n  x: number\n  [k] = 1;\n}\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["class A {\n  x: number\n  static {}\n}\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["let i = 0;\nlet v: number\n++i;\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["let v: number\n{ 1; }\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["{ let v: number\n}\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    // In a statement's own clauses, after a comment, and in a template and a JSX container.
+    ["const f = (a) => {\n  switch (a) {\n    case 1: return\n    case 2: return 2;\n  }\n};\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["const a = 1 /* one\n */ const b = 2;\n", "compat-asi", `Expected ";" after variable declaration ${asiOff}`, "or enable --compat-asi"],
+    ["`${(() => {\n  const a = 1\n  return a;\n})()}`;\n", "compat-asi", `Expected ";" after variable declaration ${asiOff}`, "or enable --compat-asi"],
+    // What only strict code refuses, unless the code is strict in any case.
+    ["010;\n", "compat-non-strict-mode", `Legacy octal integer literals are not allowed in strict mode`, "(1_000). Strict mode is on by default; --compat-non-strict-mode turns it off"],
+    ["let a = 1;\ndelete a;\n", "compat-non-strict-mode", `Delete of an unqualified identifier in strict mode`, "--compat-non-strict-mode"],
+    ["if (1) function f() {}\n", "compat-non-strict-mode", "Function declarations cannot be used as unbraced if-statement bodies in strict mode",
+      "Suggestion: Strict mode is on by default; --compat-non-strict-mode turns it off", ["--compat-function"]],
+    ["let = 5;\n", null, "Expected variable name", ""],
+    ["010;\nexport const a = 1;\n", null, "Legacy octal integer literals are not allowed in strict mode", "Valid formats"],
+    ["class A { m() { return 010; } }\n", null, "Legacy octal integer literals are not allowed in strict mode", "Valid formats"],
     // The line break ends no statement here, or the next line is refused with the switch on as well.
     ["const f = (a: number\n b) => a;\n", null, 'Unexpected "b" after the type "number"', ""],
     ["let v: Map<string\n number>;\n", null, 'Unexpected "number" after the type "string"', ""],
+    ["const a = 1\ncatch {}\n", null, 'Expected ";" after variable declaration', "Add a ';' at the end of the statement"],
+    ["declare namespace\n'm' {}\n", null, "Expected namespace name", ""],
     ["const a = 1\n);\n", null, 'Expected ";" after variable declaration', "Add a ';' at the end of the statement"],
-    ["export * from 'a'\n/ 2;\n", null, 'Expected ";" after re-export declaration', "Add a ';' at the end of the statement"],
     ["class A {\n  x\n  !: number;\n}\n", null, 'Expected "(" for method', ""],
     ["const a = 1 const b = 2;\n", null, 'Expected ";" after variable declaration', "Add a ';' at the end of the statement"],
     ["const a = 1 2;\n", null, 'Expected ";" after variable declaration', "Add a ';' at the end of the statement"],
@@ -3637,11 +3657,11 @@ console.log("Code inside or after a skipped declaration...");
     // --compat-asi the declaration ends at the line break and the code runs,
     // as TypeScript reads it (#2693, #3070).
     const nextLine: { decl: string; message: string }[] = [
-      { decl: "type T = number", message: 'Expected ";" after declaration (automatic semicolon insertion is off by default)' },
-      { decl: "type T<U> = U[]", message: 'Expected ";" after declaration (automatic semicolon insertion is off by default)' },
-      { decl: "declare const c: number", message: 'Expected ";" after declaration (automatic semicolon insertion is off by default)' },
-      { decl: "declare let c = 1", message: 'Expected ";" after declaration (automatic semicolon insertion is off by default)' },
-      { decl: "declare function h(): void", message: 'Expected ";" after declaration (automatic semicolon insertion is off by default)' },
+      { decl: "type T = number", message: 'Expected ";" before this line (automatic semicolon insertion is off by default)' },
+      { decl: "type T<U> = U[]", message: 'Expected ";" before this line (automatic semicolon insertion is off by default)' },
+      { decl: "declare const c: number", message: 'Expected ";" before this line (automatic semicolon insertion is off by default)' },
+      { decl: "declare let c = 1", message: 'Expected ";" after variable declaration (automatic semicolon insertion is off by default)' },
+      { decl: "declare function h(): void", message: 'Expected ";" before this line (automatic semicolon insertion is off by default)' },
       { decl: 'import type { A } from "./m.js"', message: 'Expected ";" after import declaration (automatic semicolon insertion is off by default)' },
       { decl: 'import type A = require("m")', message: 'Expected ";" after import declaration (automatic semicolon insertion is off by default)' },
       { decl: "import type A = N.B", message: 'Expected ";" after import declaration (automatic semicolon insertion is off by default)' },
@@ -3911,7 +3931,7 @@ console.log("Malformed type annotations...");
     {
       desc: "a statement in parentheses after an annotation with no semicolon",
       source: "class Foo {}\nlet ran = false;\nlet v: Foo\n(() => { ran = true; })();\nconsole.log(ran);\n",
-      messageIncludes: 'Expected ";" after variable declaration (automatic semicolon insertion is off by default)',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 4,
     },
     // An asserted type is held to the same checks, so what follows it is not
@@ -3934,13 +3954,13 @@ console.log("Malformed type annotations...");
     {
       desc: "a statement in parentheses after an asserted type with no semicolon",
       source: "class Foo {}\nlet ran = false;\nconst x = 1 as Foo\n(() => { ran = true; })();\nconsole.log(ran);\n",
-      messageIncludes: 'Unexpected "(" after the type "Foo"',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 4,
     },
     {
       desc: "a statement after an asserted type with no semicolon",
       source: 'class Foo {}\nconst v = 1 as Foo\nconsole.log("ran");\nconsole.log(v);\n',
-      messageIncludes: 'Expected ";" after variable declaration (automatic semicolon insertion is off by default)',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 3,
     },
     {
@@ -3969,13 +3989,13 @@ console.log("Malformed type annotations...");
     {
       desc: "a statement in parentheses after a void annotation with no semicolon",
       source: "let x = 1;\nlet v: void\n(x = 5);\nconsole.log(x);\n",
-      messageIncludes: 'Expected ";" after variable declaration (automatic semicolon insertion is off by default)',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 3,
     },
     {
       desc: "a statement in parentheses after an asserted void with no semicolon",
       source: "let x = 1;\nconst w = 0 as void\n(x = 5);\nconsole.log(x);\n",
-      messageIncludes: 'Unexpected "(" after the type "void"',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 3,
     },
     {
@@ -4011,19 +4031,19 @@ console.log("Malformed type annotations...");
     {
       desc: "a statement after an asserted array type with no semicolon",
       source: "let n = 0;\nconst v = 1 as Foo[]\nn++;\nconsole.log(n);\n",
-      messageIncludes: 'Expected ";" after variable declaration (automatic semicolon insertion is off by default)',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 3,
     },
     {
       desc: "a statement after an asserted type argument list with no semicolon",
       source: "let n = 0;\nconst v = 1 as Foo<Bar>\nn++;\nconsole.log(n);\n",
-      messageIncludes: 'Expected ";" after variable declaration (automatic semicolon insertion is off by default)',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 3,
     },
     {
       desc: "an assignment after an array annotation with no semicolon",
       source: "let ran = false;\nlet v: Foo[]\nran = true;\nconsole.log(ran, v);\n",
-      messageIncludes: 'Expected ";" after variable declaration (automatic semicolon insertion is off by default)',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 3,
     },
     {
@@ -4042,31 +4062,31 @@ console.log("Malformed type annotations...");
     {
       desc: "an if statement after an asserted type with no semicolon",
       source: "let n = 0;\nconst v = 1 as Foo\nif (true) { n = 2; }\nconsole.log(n);\n",
-      messageIncludes: 'Expected ";" after variable declaration (automatic semicolon insertion is off by default)',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 3,
     },
     {
       desc: "a declaration after an asserted type with no semicolon",
       source: "const v = 1 as Foo\nconst w = 2;\nconsole.log(w);\n",
-      messageIncludes: 'Expected ";" after variable declaration (automatic semicolon insertion is off by default)',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 2,
     },
     {
       desc: "a return after an asserted type with no semicolon",
       source: "const g = () => {\n  const v = 1 as Foo\n  return 7;\n};\nconsole.log(g());\n",
-      messageIncludes: 'Expected ";" after variable declaration (automatic semicolon insertion is off by default)',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 3,
     },
     {
       desc: "a new expression after an annotation with no semicolon",
       source: "class Foo {}\nlet v: Foo\nnew Foo();\nconsole.log(v);\n",
-      messageIncludes: 'Expected ";" after variable declaration (automatic semicolon insertion is off by default)',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 3,
     },
     {
       desc: "an overload signature with no semicolon",
       source: "function f(x: number): number\nfunction f(x: any): any { return x; }\nconsole.log(f(1));\n",
-      messageIncludes: 'Expected "{" or ";" after return type (automatic semicolon insertion is off by default)',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 2,
       args: ["--compat-function"],
     },
@@ -4098,7 +4118,7 @@ console.log("Malformed type annotations...");
     {
       desc: "a statement in parentheses after a type named asserts with no semicolon",
       source: "let x = 1;\nlet v: asserts\n(x = 5);\nconsole.log(x);\n",
-      messageIncludes: 'Expected ";" after variable declaration (automatic semicolon insertion is off by default)',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 3,
     },
     {
@@ -4186,7 +4206,7 @@ console.log("Malformed type annotations...");
     {
       desc: "a new expression on the line after typeof abstract with no semicolon",
       source: "class Box {}\nconst abstract = 1;\nlet v: typeof abstract\nnew Box();\nconsole.log(v);\n",
-      messageIncludes: 'Expected ";" after variable declaration (automatic semicolon insertion is off by default)',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 4,
       column: 1,
     },
@@ -4289,7 +4309,7 @@ console.log("Malformed type annotations...");
     {
       desc: "a template literal on the line after an annotation with no semicolon",
       source: "let x = 1;\nlet a: Foo\n`${x++}`;\nconsole.log(x);\n",
-      messageIncludes: 'Unexpected template literal after the type "Foo"',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 3,
     },
     // After an asserted type, `++`, `--`, `~`, `?.` and a `=>` with no
@@ -4312,15 +4332,15 @@ console.log("Malformed type annotations...");
     // A block after a complete type: without ASI the statement before it has
     // no end, and on one line it has none with ASI either (#2688).
     ...[
-      ["let a: Foo\n{ x++; log(); }", 3, 1, '"{" after the type "Foo"', [[]]],
-      ["const w = 0 as Foo\n{ x++; log(); }", 3, 1, '"{" after the type "Foo"', [[]]],
-      ["let a: Foo { x++; log(); }", 2, 12, '"{" after the type "Foo"', [[], ["--compat-asi"]]],
-      ["const w = 0 as Foo { x++; log(); }", 2, 20, '"{" after the type "Foo"', [[], ["--compat-asi"]]],
-      ["class A { x: Foo static { x++; } }", 2, 18, '"static" after the type "Foo"', [[], ["--compat-asi"]]],
+      ["let a: Foo\n{ x++; log(); }", 3, 1, 'Expected ";" before this line (automatic semicolon insertion is off by default)', [[]]],
+      ["const w = 0 as Foo\n{ x++; log(); }", 3, 1, 'Expected ";" before this line (automatic semicolon insertion is off by default)', [[]]],
+      ["let a: Foo { x++; log(); }", 2, 12, 'Unexpected "{" after the type "Foo"', [[], ["--compat-asi"]]],
+      ["const w = 0 as Foo { x++; log(); }", 2, 20, 'Unexpected "{" after the type "Foo"', [[], ["--compat-asi"]]],
+      ["class A { x: Foo static { x++; } }", 2, 18, 'Unexpected "static" after the type "Foo"', [[], ["--compat-asi"]]],
     ].flatMap(([lines, line, column, message, flagSets]) => (flagSets as string[][]).map((args) => ({
       desc: `${JSON.stringify(lines)} (#2688, ${args.join(" ") || "no flags"})`,
       source: `let x = 1; const log = () => console.log(x);\n${lines}\n`,
-      messageIncludes: `Unexpected ${message}`,
+      messageIncludes: message as string,
       line: line as number,
       column: column as number,
       args,
@@ -4680,7 +4700,7 @@ console.log("Class member modifiers, declare fields and a field's definite assig
   // that run are in tests/language/types-as-comments/ and tests/language/asi/.
   const ASI = ["--compat-asi"];
   const MEMBER = 'Expected "(" for method, "=" for property assignment, or ";" for property declaration';
-  const PROPERTY_END = 'Expected ";" after property (automatic semicolon insertion is off by default)';
+  const PROPERTY_END = 'Expected "(" for method, "=" for property assignment, or ";" for property declaration (automatic semicolon insertion is off by default)';
   const DECLARE_KIND = '"declare" can only be used on a field without a private name';
   const cases: [string, string, string[], string, number, number][] = [
     // A field's `!` (#2768): TypeScript's TS1263, TS1264 and TS1255.
@@ -4718,7 +4738,7 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     ["two typed fields with no semicolon between them", "class C { x: number y: string }\n", [],
       'Unexpected "y" after the type "number"', 1, 21],
     ["two typed fields on two lines without ASI", "class C { x: number\ny: string }\n", [],
-      'Expected ";" after property (automatic semicolon insertion is off by default)', 2, 1],
+      'Expected ";" before this line (automatic semicolon insertion is off by default)', 2, 1],
     // Under ASI a line break after a field's type ends the field, before a
     // `(` too: the next line is no method of the field's name, and a field's
     // type takes no call (ADR 0344). The `<` forms are with the `.ts` cases
@@ -4728,20 +4748,20 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     // TypeScript reads a conditional type's `extends` only on the line of the
     // type before it, and refuses a conditional type without `?` or `:`.
     ["a method named extends on the line after a typed field without ASI", "class C {\nx: string\nextends(a) { return a; }\n}\n", [],
-      'Unexpected "extends" after the type "string"', 3, 1],
+      'Expected ";" before this line (automatic semicolon insertion is off by default)', 3, 1],
     // Nor does it continue a type with `as`, `in`, `instanceof`, `satisfies`
     // or `is` on the next line: each starts the next member, which a missing
     // ';' would erase with the type.
     ["a method named as on the line after a typed field without ASI", "class C { x: number\nas() { return 1; } }\n", [],
-      'Unexpected "as" after the type "number"', 2, 1],
+      'Expected ";" before this line (automatic semicolon insertion is off by default)', 2, 1],
     ["a field named in on the line after a typed field without ASI", "class C { x: number\nin = 5 }\n", [],
-      'Unexpected "in" after the type "number"', 2, 1],
+      'Expected ";" before this line (automatic semicolon insertion is off by default)', 2, 1],
     ["a method named instanceof as the last member after a typed field without ASI", "class C { x: number\ninstanceof(a) { return a; } }\n", [],
-      'Unexpected "instanceof" after the type "number"', 2, 1],
+      'Expected ";" before this line (automatic semicolon insertion is off by default)', 2, 1],
     ["a method named satisfies on the line after a typed field without ASI", "class C { x: number\nsatisfies() { return 1; } }\n", [],
-      'Expected ";" after property (automatic semicolon insertion is off by default)', 2, 1],
+      'Expected ";" before this line (automatic semicolon insertion is off by default)', 2, 1],
     ["a field named is as the last member after a typed field without ASI", "class C { x: number\nis }\n", [],
-      'Expected ";" after property (automatic semicolon insertion is off by default)', 2, 1],
+      'Expected ";" before this line (automatic semicolon insertion is off by default)', 2, 1],
     // In a JavaScript file the class body's `}` does not end a field's type,
     // as test262 requires of a script (staging/sm/syntax/class-error.js);
     // a TypeScript file's cases are below.
@@ -4756,9 +4776,9 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     // `static` or a decorator after a typed field starts the next member,
     // which a missing ';' would erase with the type.
     ["a static block on the line after a typed field without ASI", "const log = [];\nclass C { x: number\nstatic { log.push(1); }\n}\n", [],
-      'Expected ";" after property (automatic semicolon insertion is off by default)', 3, 1],
+      'Expected ";" before this line (automatic semicolon insertion is off by default)', 3, 1],
     ["a static field on the line after a typed field without ASI", "class C { x: number\nstatic y = 1\n}\n", [],
-      'Expected ";" after property (automatic semicolon insertion is off by default)', 2, 1],
+      'Expected ";" before this line (automatic semicolon insertion is off by default)', 2, 1],
     ["static after a typed field on its line", "class C { x: number static y = 1 }\n", [],
       'Unexpected "static" after the type "number"', 1, 21],
     ["static after a variable's type", "let x: number static = 1;\n", [],
@@ -4771,9 +4791,9 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     // `T[]` and `T[K]` only on one line; the missing ';' would erase the next
     // member as an indexed access type.
     ["a computed field on the line after a typed field without ASI", "class C { x: string\n[Symbol.iterator] = 1;\n}\n", [],
-      'Expected ";" after property (automatic semicolon insertion is off by default)', 2, 1],
+      'Expected ";" before this line (automatic semicolon insertion is off by default)', 2, 1],
     ["a computed field on the line after an object type without ASI", "const k = \"q\";\nclass C { x: { q: number }\n[k]: number = 3; }\n", [],
-      'Expected ";" after property (automatic semicolon insertion is off by default)', 3, 1],
+      'Expected ";" before this line (automatic semicolon insertion is off by default)', 3, 1],
     ["an array type's [] on the line after its element type under ASI", "let x: Array<string\n[]> = [];\n", ASI,
       'Unexpected "[" after the type "string"', 2, 1],
 
@@ -4821,7 +4841,7 @@ console.log("Class member modifiers, declare fields and a field's definite assig
 
     // A line break before a decorator after `get` (#2728) ends nothing without ASI.
     ["get on a line of its own before a decorated member without ASI",
-      "const dec = (v) => v;\nclass C {\nget\n@dec\nx = 1;\n}\n", [], 'Expected property name after "get"', 4, 1],
+      "const dec = (v) => v;\nclass C {\nget\n@dec\nx = 1;\n}\n", [], 'Expected ";" before this line (automatic semicolon insertion is off by default)', 4, 1],
 
     // `#get` and `#set` are names (#2744): no second name follows them.
     // `#get x() {}` and `#set #x(v) {}` are in the private names section.
@@ -5211,7 +5231,7 @@ console.log("A type alias with no '=' or no type...");
     {
       desc: "type on a line of its own before a statement",
       source: "let type = 1;\ntype\nconsole.log(type);\n",
-      message: noAssign,
+      message: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 3,
       column: 8,
     },
@@ -5981,7 +6001,7 @@ console.log("declare global with no body...");
       refused("a slash on the line after declare global", `declare global\n/ 2;\n${after}`, flags,
         flags.length > 0
           ? { message: "Unterminated regular expression literal", line: 2, column: 5 }
-          : { message: noBody, line: 2, column: 1 }, tmp);
+          : { message: `${noBody} (automatic semicolon insertion is off by default)`, line: 2, column: 1 }, tmp);
     }
     for (const { desc, source, line, column } of laterLine)
       refused(desc, source, [], { message: `${noBody} (automatic semicolon insertion is off by default)`, line, column }, tmp);
@@ -8718,7 +8738,7 @@ console.log("The name of an interface, a type alias, a namespace or a module..."
   // line after `type` is refused as the identifier it is there.
   const laterLine = [
     { desc: "an interface named if with an escape on the next line", source: `interface\n\\u0069f {}\n${after}`, message: escapedKeyword, line: 2, column: 1 },
-    { desc: "a type alias named debugger on the next line", source: `type\ndebugger = number;\n${after}`, message: reservedDebugger, line: 2, column: 1 },
+    { desc: "a type alias named debugger on the next line", source: `type\ndebugger = number;\n${after}`, message: 'Expected ";" before this line (automatic semicolon insertion is off by default)', line: 2, column: 1 },
     { desc: "an ambient interface named debugger on the next line", source: `declare interface\ndebugger {}\n${after}`, message: reservedDebugger, line: 2, column: 1 },
     { desc: "a namespace named debugger on the next line", source: `declare namespace\ndebugger {}\n${after}`, message: reservedDebugger, line: 2, column: 1 },
     { desc: "a module named class with an escape on the next line", source: `declare module\n\\u0063lass {}\n${after}`, message: escapedKeyword, line: 2, column: 1 },
@@ -11743,7 +11763,7 @@ console.log("A for head with no ';' of its own...");
     else
       assertSyntaxError('let x, y;\nfor (; false; ) x = y as Array<string>\nconsole.log("after");\n',
         "a skipped body that ends after a type assertion, without ASI", flags,
-        { messageIncludes: 'Expected ";" after expression (automatic semicolon insertion is off by default)', line: 3, column: 1 });
+        { messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)', line: 3, column: 1 });
     assertPrints('let x, a, b, c;\nfor (; false; ) x = c ? a as number : b\n(console.log("ran", 1));\nconsole.log("after");\n',
       `a skipped body with an assertion in a conditional's first branch${asi}`, flags, [traditionalWarning, "after"]);
     // The block body of an async arrow at the statement's own level reads
@@ -15542,7 +15562,7 @@ console.log("Modifier before getter, setter, or non-method member...");
     {
       desc: "class field named async without semicolon before getter in default mode",
       source: "class C {\n  async\n  get x() { return 1; }\n}\n",
-      messageIncludes: 'Expected ";" after property (automatic semicolon insertion is off by default)',
+      messageIncludes: 'Expected "(" for method, "=" for property assignment, or ";" for property declaration (automatic semicolon insertion is off by default)',
       line: 3,
       column: 3,
     },

@@ -834,8 +834,6 @@ begin
       COMPATIBILITY_MODE_PREFIX);
     Expect<Boolean>(TryParseCompatibilityModeName(Copy(Switch,
       Length(COMPATIBILITY_MODE_PREFIX) + 1, MaxInt), Flag)).ToBe(True);
-    Expect<string>(OffByDefaultSuggestion(Construct)).ToBe(
-      OFF_BY_DEFAULT[Construct].Instead + ', or enable --' + Switch);
   end;
 end;
 

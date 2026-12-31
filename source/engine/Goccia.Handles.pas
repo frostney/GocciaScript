@@ -78,7 +78,7 @@ type
     FStatus: TGocciaValueStatus;
     FValues: IGocciaValues;
     FThrown: TGocciaHandle;
-    FErrorName, FErrorText, FStack, FFileName: UnicodeString;
+    FErrorName, FErrorText, FStack, FFileName, FErrorFeature: UnicodeString;
     FLine, FColumn: Integer;
     FSandboxLimit: Boolean;
     { AOther's failure in place of its own }
@@ -100,6 +100,8 @@ type
     property FileName: UnicodeString read FFileName;
     property Line: Integer read FLine;
     property Column: Integer read FColumn;
+    { as TGocciaRunResult.ErrorFeature }
+    property ErrorFeature: UnicodeString read FErrorFeature;
   end;
 
   { a host's function (NewFunction). This and Args belong to a scope that closes when it returns, as every handle it
@@ -546,6 +548,7 @@ begin
   FErrorText := AOther.FErrorText;
   FStack := AOther.FStack;
   FFileName := AOther.FFileName;
+  FErrorFeature := AOther.FErrorFeature;
   FLine := AOther.FLine;
   FColumn := AOther.FColumn;
   FSandboxLimit := AOther.FSandboxLimit;
@@ -1088,6 +1091,7 @@ begin
   if D.IsError then Result.FErrorText := D.Text else Result.FErrorText := Text;
   Result.FStack := D.Stack;
   Result.FFileName := D.FileName;
+  Result.FErrorFeature := D.Feature;
   Result.FLine := D.Line;
   Result.FColumn := D.Column;
   PopRoots(1);

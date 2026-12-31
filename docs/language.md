@@ -695,7 +695,7 @@ When disabled (default), `function` declarations and expressions are a `SyntaxEr
 
 ```text
 Warning: 'function' declarations are not supported by default in GocciaScript
-  Suggestion: Use arrow functions: const name = (...) => { ... }; for this binding, use method shorthand: ({ name(...) {} }).name
+  Suggestion: Use arrow functions: const name = (...) => { ... }; for this binding, use method shorthand: ({ name(...) {} }).name, or enable --compat-function
   --> script.js:1:1
 ```
 
