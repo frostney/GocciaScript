@@ -14,14 +14,15 @@ import {
   PanelFrame,
   PanelOutput,
 } from "@/components/code-panel";
-import { TextLink } from "@/components/page-section";
+import { Prose } from "@/components/page-section";
 import { codeLoaded } from "@/lib/code-loaded";
+import { ranInPage } from "@/lib/format-duration";
 import { formatBytes } from "@/lib/format-memory";
 import type { OutputLine } from "@/lib/home";
 import {
   commandLine,
   LIMITS,
-  LIMITS_LINK,
+  LIMITS_MORE,
   LIMITS_TITLE,
   outputLines,
   PROGRAMS,
@@ -99,9 +100,11 @@ export function RunPanel({
         engine,
         sandboxRequest(sample, option, textOf),
         controller.signal,
-        () => {
-          startedAt = performance.now();
-          show({ state: "running" });
+        {
+          onStarted: () => {
+            startedAt = performance.now();
+            show({ state: "running" });
+          },
         },
       );
       show(
@@ -133,11 +136,7 @@ export function RunPanel({
       case "running":
         return "Running…";
       case "ended":
-        return `Ran in this page in ${
-          run.ms < 1000
-            ? `${Math.max(1, Math.round(run.ms))} ms`
-            : `${(run.ms / 1000).toFixed(1)} s`
-        }`;
+        return ranInPage(run.ms);
       case "failed":
         return "";
       default:
@@ -255,7 +254,7 @@ export function LimitControls({
           value={id}
           onChange={setId}
         />
-        <TextLink href={LIMITS_LINK.href}>{LIMITS_LINK.label}</TextLink>
+        <Prose>{LIMITS_MORE}</Prose>
       </VStack>
       <RunPanel key={id} sample={limit} engine={engine} />
     </>

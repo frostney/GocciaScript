@@ -4,6 +4,7 @@ import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import { DocsMovedAnchors } from "@/components/docs-moved-anchors";
 import { DocsSearchButton } from "@/components/docs-search-button";
+import { InlineText } from "@/components/inline-text";
 import { PageHead, PageSection, TextLink } from "@/components/page-section";
 import { DOCS_DESCRIPTION, DOCS_TITLE, docsParts } from "@/lib/docs-source";
 
@@ -51,7 +52,9 @@ function DocsGroups({ groups, level }: { groups: Group[]; level: 2 | 3 }) {
             <Heading id={id} level={level}>
               {title}
             </Heading>
-            <Text color="secondary">{text}</Text>
+            <Text color="secondary">
+              <InlineText>{text}</InlineText>
+            </Text>
           </VStack>
           <DocsLinks links={links} />
         </VStack>
@@ -70,7 +73,9 @@ function DocsLinks({
       {links.map(({ href, title, text }) => (
         <VStack key={href} gap={0.5} hAlign="start">
           <TextLink href={href}>{title}</TextLink>
-          <Text color="secondary">{text}</Text>
+          <Text color="secondary">
+            <InlineText>{text}</InlineText>
+          </Text>
         </VStack>
       ))}
     </VStack>

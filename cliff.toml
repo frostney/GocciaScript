@@ -443,6 +443,16 @@ Code that worked in 0.23.0 can behave differently. Every bytecode file (`.gbc`) 
 """ },
   # #3517 is breaking for Pascal hosts of the sandbox; the CLI is unchanged.
   { pattern = '(?m)^(- feat\(embedding\)!: run programs over files in memory from any host, nested runs included, on the caller.s thread \(#\d+\))$', replace = "$1 — breaking for hosts of `TGocciaSandboxHost`: its unit is `Goccia.Sandbox.Host`, `CompileRootRuns` is `CompileRuns` and compiles nested runs too, callbacks arrive on the thread that called `Run`, with that thread's stack, an exception from a callback while a nested run executes ends the whole run, and `TGocciaSandboxDiffFormat` is in `Goccia.Sandbox.Context` (docs/sandbox-host.md)" },
+  # 0.24.1: what a script sees, in CHANGELOG.md and the release notes. Released from tag 0.24.0, not from main.
+  { pattern = '(?m)^(## \[0\.24\.1\] - [0-9-]+)$', replace = """$1
+
+### Highlights
+
+- **A class that extends another no longer crashes the engine when it gets too many arguments.** A list too long for what is left of the stack could crash the program, or overwrite other memory without an error. It happened with `Reflect.construct`, with `new` through `bind` or a `Proxy`, and with `super(...)` to a parent that itself extends a class. The script now gets a `RangeError: Maximum call stack size exceeded`, which it can catch. The fault is in every version from 0.18.0 to 0.24.0 (#4023).
+- Nothing else changes from 0.24.0. The other changes made since then come with 0.25.0.""" },
+  # 0.25.0: #3948 was squash-merged with the two type names missing from
+  # its subject. The note is what the breaking part asks of a script.
+  { pattern = '(?m)^(- feat\(ffi\)!: scripts read and write native memory and call function pointers, ) and ( are BigInts, and a value that does not fit its C type throws \(#3933\) \(#3948\))$', replace = "$1`i64` and `u64`$2 — breaking for FFI scripts: an `i64` or `u64` result, field or callback argument is a BigInt, so mix it with Numbers through `Number(value)`; a string, `null`, `undefined`, boolean or object given for a number throws a `TypeError`, and a fraction, `NaN` or a value out of range for an integer throws a `RangeError`, so convert it first (`Number(text)`, `Math.trunc(x)`, `x >>> 0`); a result, field or callback argument of a callback type is a function or `null` instead of an `FFIPointer`" },
 ]
 
 [git]
@@ -473,6 +483,8 @@ commit_parsers = [
   # Skip the create-release commit (changelog is written on the release branch
   # before the tag) so the release commit never appears in a later changelog.
   { message = "^(Website: )?chore\\(release\\)", skip = true },
+  # #4023 shipped in 0.24.1, whose tag is not in main's history, so without this it would be listed again in 0.25.0.
+  { sha = "33a391d2db90c259d4262df03e152f07c2352f3f", skip = true },
 
   # 0.17.0: #2113 is a test262 runner fix filed under Website only because
   # most of its paths are the compatibility dashboard's; #2116 sits under

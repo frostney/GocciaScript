@@ -383,7 +383,7 @@
       }
       if (work) {
         const taken = work.take(mark);
-        if (keep) for (let i = 0; i < taken.length; i++) append(describeRejections, taken[i]);
+        if (keep) append(describeRejections, taken);
       }
     }
     // promiseState's answer for a promise still pending: [0, undefined]
@@ -4885,8 +4885,8 @@
       if (!work) return { error, rejection: NONE, jobError: NONE, timerError };
       if (work.rejectionsPending()) await notifyRejections();
       const left = work.unhandled(work.take(mark));
-      const jobErrors = work.jobErrors();
-      return { error, rejection: left[0] ? left[1] : NONE, jobError: jobErrors.length > 0 ? jobErrors[0] : NONE, timerError };
+      const jobError = work.jobError(true);
+      return { error, rejection: left[0] ? left[1] : NONE, jobError: jobError[0] ? jobError[1] : NONE, timerError };
     }
     function chainHooks(suite, kind) {
       const out = [];
@@ -4981,9 +4981,9 @@
       if (work) {
         // what the describe bodies and the top level left rejected is notified about before any of it is decided
         if (work.rejectionsPending()) await notifyRejections();
-        const outside = work.jobErrors();
-        for (let i = 0; i < outside.length; i++) outsideATest(outside[i]);
-        const left = work.unhandled(describeRejections);
+        for (let thrown = work.jobError(false); thrown[0]; thrown = work.jobError(false)) outsideATest(thrown[1]);
+        let left = [false];
+        for (let i = 0; i < describeRejections.length && !left[0]; i++) left = work.unhandled(describeRejections[i]);
         if (left[0]) {
           result.suiteErrors++;
           append(result.failedTests, { name: 'Unhandled promise rejection outside a test: ' + describeThrown(left[1]),
@@ -5198,14 +5198,14 @@
           if (work) {
             if (work.rejectionsPending()) await notifyRejections();
             const left = work.unhandled(work.take(testMark));
-            const jobErrors = work.jobErrors();
+            const jobError = work.jobError(true);
             // a test that timed out already failed: its body's promise, rejected by the expired deadline, is not
             // a second failure
             if (left[0] && !timedOut) {
               const reason = describeRejection(left[1]);
               fail('Unhandled promise rejection: ' + reason, 'unhandled promise rejection: ' + reason);
-            } else if (jobErrors.length > 0)
-              fail('Uncaught exception in a queued job: ' + describeThrown(jobErrors[0]));
+            } else if (jobError[0])
+              fail('Uncaught exception in a queued job: ' + describeThrown(jobError[1]));
           }
           softFailure = null;
           inTest = false;

@@ -14,6 +14,11 @@ procedure ConfigureModuleResolver(const AResolver: TGocciaModuleResolver;
   const AInlineAliases: TStrings;
   const AInlineAliasBaseDirectory: string = '');
 
+{ Adds the alias AAlias ("key=value") to AResolver. A relative value names a
+  path in ABaseDirectory, or without one in the resolver's base directory. }
+procedure AddInlineAlias(const AResolver: TGocciaModuleResolver;
+  const AAlias, ABaseDirectory: string);
+
 implementation
 
 uses
@@ -56,12 +61,20 @@ begin
   Result := HostCurrentDirectory;
 end;
 
+procedure AddInlineAlias(const AResolver: TGocciaModuleResolver;
+  const AAlias, ABaseDirectory: string);
+var
+  AliasPair: TModuleAliasPair;
+begin
+  AliasPair := ParseAliasPair(AAlias);
+  AResolver.AddAlias(AliasPair.Key, AliasPair.ValueText, ABaseDirectory);
+end;
+
 procedure ConfigureModuleResolver(const AResolver: TGocciaModuleResolver;
   const AEntryFileName, AExplicitImportMapPath: string;
   const AInlineAliases: TStrings;
   const AInlineAliasBaseDirectory: string);
 var
-  AliasPair: TModuleAliasPair;
   I: Integer;
   ImportMapPath: string;
 begin
@@ -80,16 +93,8 @@ begin
   if not Assigned(AInlineAliases) then
     Exit;
 
-  if (AInlineAliases.Count > 0) and
-     (AInlineAliasBaseDirectory <> '') then
-    AResolver.BaseDirectory := IncludeTrailingPathDelimiter(
-      ExpandHostFileName(AInlineAliasBaseDirectory));
-
   for I := 0 to AInlineAliases.Count - 1 do
-  begin
-    AliasPair := ParseAliasPair(AInlineAliases[I]);
-    AResolver.AddAlias(AliasPair.Key, AliasPair.ValueText);
-  end;
+    AddInlineAlias(AResolver, AInlineAliases[I], AInlineAliasBaseDirectory);
 end;
 
 end.

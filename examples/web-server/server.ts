@@ -8,7 +8,7 @@ const links = new Map();
 const app = new Hono();
 
 app.post("/links", async (context) => {
-  const { url } = await context.req.json();
+  const url = await context.req.text();
   if (!URL.canParse(url)) return context.json({ error: "That is not a URL" }, 400);
 
   const id = (links.size + 1).toString(36).padStart(3, "0");

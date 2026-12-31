@@ -4,7 +4,7 @@
   scripts/check-runtime-suggestions.ts checks that the engine throws every template (CI's test-structure job); the
   compiler checks the array's bound against its rows. }
 const
-  RUNTIME_SUGGESTIONS: array[0..171, 0..1] of string = (
+  RUNTIME_SUGGESTIONS: array[0..176, 0..1] of string = (
     (SErrorMapConstructorNotIterable, SSuggestNotIterable),
     (SErrorStructuredCloneNotCloneable, SSuggestStructuredClone),
     (SErrorFunctionExpectsFunctionArg, SSuggestTestUsage),
@@ -51,7 +51,7 @@ const
     (SErrorFFIAggregateFieldValue, SSuggestFFIUsage),
     (SErrorFFIAggregateFieldType, SSuggestFFIUsage),
     (SErrorFFIAggregateInitializer, SSuggestFFIUsage),
-    (SErrorFFIArgMustBeBufferOrNull, SSuggestFFIUsage),
+    (SErrorFFIMustBePointer, SSuggestFFIUsage),
     (SErrorFFIArrayLengthPositive, SSuggestFFIUsage),
     (SErrorFFICallbackArgsArray, SSuggestFFIUsage),
     (SErrorFFICallbackArgumentValue, SSuggestFFIUsage),
@@ -67,6 +67,7 @@ const
     (SErrorFFICallbackAggregateReturn, SSuggestFFIUsage),
     (SErrorFFICallbackForeignThread, SSuggestFFIUsage),
     (SErrorFFICallbackVariadicUnsupported, SSuggestFFIUsage),
+    (SErrorFFICallbackStdcallBoolean, SSuggestFFIUsage),
     (SErrorFFIVariadicArgumentLimit, SSuggestFFIUsage),
     (SErrorFFINullableArgumentOnly, SSuggestFFIUsage),
     (SErrorFFINullableUTF8StringArgument, SSuggestFFIUsage),
@@ -93,6 +94,10 @@ const
     (SErrorFFIClosedRequiresLibrary, SSuggestFFILibraryOpen),
     (SErrorFFIPathRequiresLibrary, SSuggestFFILibraryOpen),
     (SErrorFFIPointerRequiresFFIPointer, SSuggestFFIUsage),
+    (SErrorFFINumber, SSuggestFFIUsage),
+    (SErrorFFIOffset, SSuggestFFIUsage),
+    (SErrorFFICallbackNotOpen, SSuggestFFIUsage),
+    (SErrorFFINullPointerAccess, SSuggestFFIUsage),
     (SErrorURLSearchParamsPairSize, SSuggestURLSearchParamsInit),
     (SErrorURLSearchParamsNotSequence, SSuggestURLSearchParamsInit),
     (SErrorStructuredCloneArgRequired, SSuggestObjectArgType),

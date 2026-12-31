@@ -124,6 +124,10 @@ html:not([data-theme]) {
 * {
   box-sizing: border-box;
 }
+iframe {
+  display: block;
+  border: 0;
+}
 html,
 body {
   margin: 0;
@@ -855,6 +859,13 @@ p:where(:not([class*="astryx-"])) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* Code in the line under a name, in the size of that line. */
+.pg-example-button small :is(span, code) {
+  padding: 0;
+  background: none;
+  font-size: inherit;
+  line-height: inherit;
 }
 .pg-example-minimap {
   display: none;

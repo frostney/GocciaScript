@@ -9,6 +9,9 @@ refused", for the URL a script passes to `fetch()`; a redirect's `Location` and 
 [#3628](https://github.com/frostney/GocciaScript/issues/3628), [#2737](https://github.com/frostney/GocciaScript/issues/2737),
 [Fetch](../built-ins-fetch.md#fetch), [Capability Audit](../capability-audit.md)
 
+**Refined by [ADR 0434](0434-one-parser-reads-every-fetch-url.md):** the URL is parsed before the `net` layer judges its
+host, so a URL that does not parse is a `TypeError` whether or not a grant covers it.
+
 ## Context
 
 WHATWG Fetch's `fetch(input, init)` runs `new Request(input, init)`, which parses the URL with the URL Standard's

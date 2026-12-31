@@ -221,7 +221,7 @@ describe("FFI.struct", () => {
     ).toBe(55);
   });
 
-  test("converts a number assigned to an integer field to the field's width", () => {
+  test("refuses a number an integer field cannot hold, and keeps the old value", () => {
     const Integers = FFI.struct({
       signed8: "i8",
       unsigned8: "u8",
@@ -230,36 +230,30 @@ describe("FFI.struct", () => {
       signed32: "i32",
       unsigned32: "u32",
     });
-    const value = Integers.create();
+    const value = Integers.create({
+      signed8: 1,
+      unsigned8: 2,
+      signed16: 3,
+      unsigned16: 4,
+      signed32: 5,
+      unsigned32: 6,
+    });
 
-    value.signed8 = 300;
-    value.unsigned8 = -1;
-    value.signed16 = 40000;
-    value.unsigned16 = -1;
-    value.signed32 = 2147483648;
-    value.unsigned32 = -1;
-    expect(value.signed8).toBe(44);
-    expect(value.unsigned8).toBe(255);
-    expect(value.signed16).toBe(-25536);
-    expect(value.unsigned16).toBe(65535);
-    expect(value.signed32).toBe(-2147483648);
-    expect(value.unsigned32).toBe(4294967295);
-
-    value.signed8 = -129;
-    value.unsigned8 = 256;
-    value.signed32 = 3.9;
-    value.unsigned32 = -3.9;
-    expect(value.signed8).toBe(127);
-    expect(value.unsigned8).toBe(0);
-    expect(value.signed32).toBe(3);
-    expect(value.unsigned32).toBe(4294967293);
-
-    value.signed16 = NaN;
-    value.unsigned16 = Infinity;
-    value.signed32 = -Infinity;
-    expect(value.signed16).toBe(0);
-    expect(value.unsigned16).toBe(0);
-    expect(value.signed32).toBe(0);
+    for (const [field, numbers] of Object.entries({
+      signed8: [300, -129, 0.5],
+      unsigned8: [-1, 256, NaN],
+      signed16: [40000, NaN],
+      unsigned16: [-1, Infinity],
+      signed32: [2147483648, 3.9, -Infinity],
+      unsigned32: [-1, -3.9, 4294967296],
+    })) {
+      for (const number of numbers) {
+        expect(() => {
+          value[field] = number;
+        }).toThrow(RangeError);
+      }
+    }
+    expect(Object.values(value)).toEqual([1, 2, 3, 4, 5, 6]);
   });
 
   test("rounds a number assigned to a floating-point field to the field's precision", () => {
@@ -300,32 +294,28 @@ describe("FFI.struct", () => {
     expect([...bytes].filter((byte, index) => byte !== before[index]).length).toBe(1);
   });
 
-  test("coerces a non-number assigned to a numeric field", () => {
-    const value = MixedFloats.create();
+  test("refuses a value that is not a number for a numeric field", () => {
+    const value = MixedFloats.create({ tag: 7, double: 1.5 });
     const calls = [];
-
-    value.tag = "12";
-    expect(value.tag).toBe(12);
-    value.tag = true;
-    expect(value.tag).toBe(1);
-    value.tag = null;
-    expect(value.tag).toBe(0);
-    value.tag = undefined;
-    expect(value.tag).toBe(0);
-    value.double = undefined;
-    expect(value.double).toBeNaN();
-    value.double = {
+    const converts = {
       valueOf() {
         calls.push("valueOf");
         return 6.25;
       },
     };
-    expect(value.double).toBe(6.25);
-    expect(calls).toEqual(["valueOf"]);
-    expect(() => {
-      value.tag = Symbol("tag");
-    }).toThrow(TypeError);
-    expect(value.tag).toBe(0);
+
+    for (const wrong of ["12", true, null, undefined, {}, converts, 5n, Symbol("tag")]) {
+      expect(() => {
+        value.tag = wrong;
+      }).toThrow(TypeError);
+      expect(() => {
+        value.double = wrong;
+      }).toThrow(TypeError);
+      expect(() => MixedFloats.create({ tag: wrong })).toThrow(TypeError);
+    }
+    expect(calls).toEqual([]);
+    expect(value.tag).toBe(7);
+    expect(value.double).toBe(1.5);
   });
 
   test("reads and writes a boolean field by truthiness", () => {

@@ -1,6 +1,7 @@
 unit Goccia.Fetch;
-{ fetch() (docs/built-ins-fetch.md): the host side of prelude/fetch.js's fetch. fetchCheck judges a URL's
-  host by the engine's net capability before anything else, synchronously; fetchStart hands the request to a worker
+{ fetch() (docs/built-ins-fetch.md): the host side of prelude/fetch.js's fetch. fetchCheck reads the
+  URL with the parser new URL() uses and judges its host by the engine's net capability before anything else,
+  synchronously; fetchStart hands the request to a worker
   thread, which performs it with HTTPClient (lwpt's httpclient package), checking the net capability on every hop,
   before the name is looked up and again against the address it resolved to; the event loop (Goccia.HostAPI) settles
   each finished request through the prelude's settle function.
@@ -108,7 +109,7 @@ procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const A
 implementation
 
 uses
-  SysUtils, Classes, Math, HTTPClient, HTTPClient.Connections, HTTPClient.NetworkAddress, Goccia.HTTP, Goccia.ThreadLaunch, Goccia.URL.Parser,
+  SysUtils, Classes, Math, HTTPClient, HTTPClient.Connections, HTTPClient.NetworkAddress, Goccia.HTTP, Goccia.ThreadLaunch,
   Goccia.Builtins, Goccia.FetchHandler, {$IFDEF GOCCIA_FAULT_INJECTION}Goccia.FaultInjection, {$ENDIF}
   Goccia.Error.Messages,
   Goccia.Error.Suggestions, Goccia.FloatingPoint, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, Goccia.CriticalSections, Goccia.TextEncoding,
@@ -369,14 +370,6 @@ begin
   end;
 end;
 
-{ a host the net rules allow by name and no request may be sent to }
-procedure RefuseHost(const AHost: string);
-var Refusal: string;
-begin
-  Refusal := HTTPHostRefusal(AHost);
-  if Refusal <> '' then raise EHTTPError.Create(Refusal);
-end;
-
 { the engine's net rules on every hop: before the name is looked up, and again for the address it resolved to; the
   first hop's name was judged by fetchCheck, so only later hops record a name decision }
 function TFetchWorker.CheckDestination(const AMethod, AHost: string; const APort: Integer;
@@ -387,18 +380,13 @@ begin
   if AResolvedAddress = '' then
   begin
     Inc(NameChecks);
-    if NameChecks = 1 then
-    begin
-      if Result then RefuseHost(AHost);
-      Exit;
-    end;
+    if NameChecks = 1 then Exit;
   end;
   N := Length(Hops);
   SetLength(Hops, N + 1);
   Hops[N].Allowed := Result;
   Hops[N].Host := AHost;
   Hops[N].Reason := AReason;
-  if Result and (AResolvedAddress = '') then RefuseHost(AHost);
 end;
 
 { one request over the network with the built-in client: the response, or the network error (and the scope the
@@ -600,23 +588,8 @@ begin
   Result := (AStatus = 204) or (AStatus = 205) or (AStatus = 304);
 end;
 
-{ a final URL the built-in client could have reported: an absolute http(s) URL its own parser accepts, and the URL
-  Standard's parser too as NormalizeHTTPRequestURL runs it, which serializes it (an authority the client's parser
-  takes, a host with a space in it say, would otherwise reach Response.url as written). The parse keeps a non-ASCII
-  domain as written, as the client's fallback for a domain ToASCII refuses does, so it runs no IDNA; a host only
-  ToASCII makes valid, such as an IPv4 address in full-width digits, is refused. Settling the answer gives the rest
-  their ASCII form }
-function IsClientResponseURL(const AURL: string): Boolean;
-begin
-  try
-    ParseHTTPRequestURL(AURL);
-    Result := ParseURL(AURL, True).IsValid;
-  except
-    on EHTTPError do Result := False;
-  end;
-end;
-
-{ why the engine refuses a transport's response, or '' when it takes it }
+{ why the engine refuses a transport's response, or '' when it takes it. Its final URL is read when the answer is
+  settled, on the engine's thread: a host's IDNA polls the run's limits there }
 function TransportResponseError(const AResponse: THTTPResponse; AIsHead: Boolean; AMaxBytes: Integer): string;
 var I: Integer;
 begin
@@ -627,18 +600,16 @@ begin
   for I := 0 to High(AResponse.Headers) do
     if not IsHTTPToken(AResponse.Headers[I].Name) or HasForbiddenValueCharacter(AResponse.Headers[I].Value) then
       Exit(TRANSPORT_INVALID_HEADER);
-  if (AResponse.FinalURL <> '') and not IsClientResponseURL(AResponse.FinalURL) then Exit(TRANSPORT_INVALID_URL);
   { a body the response does not keep is not held to the ceiling }
   if not AIsHead and not IsNullBodyStatus(AResponse.StatusCode) and (Length(AResponse.Body) > AMaxBytes) then
     Exit(Format(RESPONSE_BODY_LIMIT, [AMaxBytes]));
 end;
 
 { why the built-in client would refuse the request before it connects, in its words, or '' when it would send it: an
-  unsupported scheme or a malformed URL, the net capability refusing the host of the URL it sends (as the worker's own
-  check does), the host refusals the client makes before
-  it resolves a name (HTTPHostRefusal), a control character in the request target or a header. AScope is the refused destination when the capability refused
-  it (the fetch then rejects with PermissionDenied), as the client's host check reports it; like the worker's first
-  name check, it is not audited }
+  unsupported scheme, the net capability refusing the host of the URL it sends (as the worker's own check does), or a
+  control character in the request target or a header. AScope is the refused destination when the capability refused it
+  (the fetch then rejects with PermissionDenied), as the client's host check reports it; like the worker's first name
+  check, it is not audited }
 function RequestRefusal(const AMethod, AURL: string; const AHeaders: THTTPHeaders; out AScope: string): string;
 var Parsed: THTTPParsedURL; Reason: string; MethodDenied: Boolean;
 begin
@@ -653,9 +624,7 @@ begin
         AScope := UpperCase(AMethod) + ' ' + AScope;
       Exit('fetch destination not allowed: ' + AScope + ' (' + Reason + ')');
     end;
-    { the client's own refusals of a host before it resolves it (a scoped IPv6 literal, a non-ASCII name) }
-    Result := HTTPHostRefusal(Parsed.Host);
-    if Result <> '' then Exit;
+    { the parser leaves none in the path: a second barrier, as the client has }
     ValidateHTTPRequestText(Parsed.Path, 'request target', False);
     ValidateHTTPRequestHeaders(AHeaders);
   except
@@ -780,9 +749,8 @@ begin
     { WHATWG Fetch, HTTP-network fetch: a HEAD response and a null body status's have a null body, whatever the
       transport gave }
     if IsHead or IsNullBodyStatus(AResponse.StatusCode) then R.Body := nil else R.Body := Copy(AResponse.Body);
-    { Response.url reads as from the built-in client: its final URL normalized when the answer is settled, on the
-      engine's thread (a host's IDNA polls the run's limits there), or (empty) the request's, which SettleAnswer
-      supplies as for a worker }
+    { Response.url reads as from the built-in client: its final URL normalized, or refused, when the answer is
+      settled, or (empty) the request's, which SettleAnswer supplies as for a worker }
     R.FinalURL := AResponse.FinalURL;
     R.Redirected := AResponse.Redirected;
   end;
@@ -811,7 +779,6 @@ function TNetworkHopCheck.CheckDestination(const AMethod, AHost: string; const A
   const AResolvedAddress: string; out AReason: string; out AMethodDenied: Boolean): Boolean;
 begin
   Result := DestinationVerdict(Caps, AMethod, AHost, APort, AResolvedAddress, AReason, AMethodDenied);
-  if Result and (AResolvedAddress = '') then RefuseHost(AHost);
 end;
 
 procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder;
@@ -872,13 +839,29 @@ begin
   end;
 end;
 
-{ fetchCheck(url[, method]): the URL normalized as it is sent, its non-ASCII host in its UTS #46 ToASCII form, then
-  parsed and its host (and, when given, HTTP method) judged by the net capability, before any lookup or body copy, so
-  a refused request has no observable side effect. The normalized URL is kept for the method check and fetchStart,
-  which take it rather than normalizing the same URL again (#2466) }
-function Fetch_Check(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var URL, Method, Host, Normalized, Scope: string; Parsed: THTTPParsedURL; S, M: TValue;
+{ the refusal of a destination by the net capability, audited and thrown }
+function RefuseDestination(const AParsed: THTTPParsedURL; const AMethod: string): Boolean;
+var Scope: string; E: TValue;
 begin
+  Result := False;
+  if not AuditDecision(akNetFetch, False, AParsed.Host,
+     Caps.ExplainNetHostDenial(AParsed.Host, AParsed.Port, AMethod)) then Exit;
+  Scope := HTTPDestinationScope(AParsed);
+  if AMethod <> '' then Scope := AMethod + ' ' + Scope;
+  if NewPermissionDenied('net', Scope, NetDenialSuggestion(AParsed.Host, AParsed.Port, AMethod), E) then
+    Pending := E;
+end;
+
+{ fetchCheck(url[, method]): the URL read by the parser new URL() uses, and a TypeError for one it refuses and one with
+  credentials, whatever the net capability allows. Then, given a method, a TypeError for one that names nothing to
+  connect to, and the host that parse gave, the one the request goes to, judged by the net capability, first for any method and then for
+  this one. All of it comes before any lookup or body copy, so a refused request has no observable side effect. The
+  serialized URL is kept for fetchStart, which takes it rather than parsing the same URL again (#2466) }
+function Fetch_Check(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var URL, Method, Subject, Refusal, Serialized: string; Parsed: THTTPParsedURL; S, M: TValue;
+  Verdict: TGocciaRequestURLVerdict; Refused: Boolean;
+begin
+  Res := VUndefined;
   if not ToStringV(ArgOf(Args, Argc, 1), S) then Exit(False);
   URL := StrToUnicode(StrOf(S));
   Method := '';
@@ -888,45 +871,33 @@ begin
     if not ToStringV(M, S) then Exit(False);
     Method := UpperCase(StrToUnicode(StrOf(S)));
   end;
-  Normalized := '';
   try
-    if (Method <> '') and (URL = CheckedURL) and (CheckedNormalizedURL <> '') then
-      Normalized := CheckedNormalizedURL
-    else
-      Normalized := NormalizeHTTPRequestURL(URL);
-    Parsed := ParseHTTPRequestURL(Normalized, False);
+    Verdict := ReadHTTPRequestURL(URL, Parsed, Serialized);
   except
     { a host's IDNA polls the run's limits (CheckNativeWork); a refusal leaves the engine's error pending }
     on ENativeWorkStopped do Exit(False);
-    on E: EHTTPError do
-    begin
-      try
-        Host := HTTPURLAuditHost(URL);
-      except
-        on EHTTPError do Host := '<invalid URL>';
-      end;
-      if not AuditDecision(akNetFetch, False, Host, 'fetch URL is invalid') then Exit(False);
-      Exit(ThrowTypeError('Invalid fetch URL: ' + E.Message));
-    end;
   end;
-  if not Caps.AllowsNetHost(Parsed.Host, Parsed.Port, Method) then
+  { asked without a method, after a check of new Request(input, init) failed, it says only what that refuses before its
+    checks: a URL that does not parse or has credentials. A request about to be sent also needs a port and a host. A
+    scheme fetch() has no request for is judged like any other destination, and the client's TypeError when allowed }
+  if Method = '' then Refused := Verdict in [ruvInvalid, ruvCredentials]
+  else Refused := not (Verdict in [ruvAccepted, ruvUnsupportedScheme]) or (Parsed.Host = '');
+  if Refused then
   begin
-    if not AuditDecision(akNetFetch, False, Parsed.Host,
-       Caps.ExplainNetHostDenial(Parsed.Host, Parsed.Port, Method)) then
-      Exit(False);
-    Scope := HTTPDestinationScope(Parsed);
-    if (Method <> '') and Caps.AllowsNetHost(Parsed.Host, Parsed.Port, '') then
-      Scope := Method + ' ' + Scope;
-    if NewPermissionDenied('net', Scope, NetDenialSuggestion(Parsed.Host, Parsed.Port, Method), S) then
-      Pending := S;
-    Exit(False);
+    if Verdict = ruvUnsupportedScheme then Refusal := QuoteRequestURL(URL) + ' has no host'
+    else Refusal := RequestURLRefusal(Verdict, URL, Parsed);
+    Subject := Parsed.Host;
+    if Subject = '' then Subject := '<invalid URL>';
+    if not AuditDecision(akNetFetch, False, Subject, 'fetch URL is invalid') then Exit(False);
+    Exit(ThrowTypeError('Invalid fetch URL: ' + Refusal));
   end;
-  if Method <> '' then
-    if not AuditDecision(akNetFetch, True, Parsed.Host, 'the net capability allows this host') then Exit(False);
-  CheckedURL := URL;
-  CheckedNormalizedURL := Normalized;
-  Res := VUndefined;
   Result := True;
+  if Method = '' then Exit;
+  if not Caps.AllowsNetHost(Parsed.Host, Parsed.Port, '') then Exit(RefuseDestination(Parsed, ''));
+  if not Caps.AllowsNetHost(Parsed.Host, Parsed.Port, Method) then Exit(RefuseDestination(Parsed, Method));
+  if not AuditDecision(akNetFetch, True, Parsed.Host, 'the net capability allows this host') then Exit(False);
+  CheckedURL := URL;
+  CheckedNormalizedURL := Serialized;
 end;
 
 function PendingIndex(Id: Integer): Integer; forward;
@@ -1018,11 +989,12 @@ end;
 { the waiting request P handed to the engine's transport ATransport, or without one to its fetch handler, with an
   exchange for its answer: the time left before the run's deadline or the signal's, whichever is sooner. A request the built-in client would refuse to send
   fails with its error without reaching the transport; a transport that raises cancels the request, which fails with
-  that error }
-procedure StartExchange(var P: TPendingFetch; const ATransport: IGocciaFetchTransport);
+  that error. False when a limit of the run stopped the transport, with the engine's error pending }
+function StartExchange(var P: TPendingFetch; const ATransport: IGocciaFetchTransport): Boolean;
 var X: TFetchExchange; Request: TGocciaFetchTransportRequest; Timeout, SignalMs: Int64; Now_: QWord;
   Refusal, Scope: string;
 begin
+  Result := True;
   X := TFetchExchange.Create(Owner, P.Id, P.Method = 'HEAD', MaxResponseBytes);
   { the entry's reference }
   X.Hold;
@@ -1066,6 +1038,12 @@ begin
   try
     ATransport.Fetch(Request, X);
   except
+    { it read a URL whose host's IDNA polls the run's limits (CheckNativeWork) }
+    on ENativeWorkStopped do
+    begin
+      X.Cancel;
+      Exit(False);
+    end;
     on E: Exception do
     begin
       if IsEngineFault(E) then AbortOnEngineFault('<fetch transport>', E);
@@ -1081,16 +1059,13 @@ end;
   finished worker, but a worker that timed out just before the deadline passed would still be taken, so on a loaded
   runner the script would catch a TypeError instead. The slack keeps each deadline first, unless the machine's time
   is set forward on macOS, where the HTTP client reads the wall clock (frostney/lwpt#725). Both are read when the
-  request starts: the time it waited for a slot is already off them }
-procedure StartWorker(var P: TPendingFetch);
+  request starts: the time it waited for a slot is already off them. False as StartExchange's }
+function StartWorker(var P: TPendingFetch): Boolean;
 var W: TFetchWorker; Timeout, SignalMs: Int64; Now_: QWord; T: IGocciaFetchTransport;
 begin
   if HostFetchSet then T := nil else T := Transport;
-  if (T <> nil) or HostFetchSet then
-  begin
-    StartExchange(P, T);
-    Exit;
-  end;
+  if (T <> nil) or HostFetchSet then Exit(StartExchange(P, T));
+  Result := True;
   Timeout := RequestTimeLeft;
   if Timeout > 0 then Timeout := Timeout + FETCH_DEADLINE_SLACK_MS;
   if P.SignalDeadline <> 0 then
@@ -1148,7 +1123,11 @@ begin
     Now_ := GetTickMilliseconds;
     if not Started(Pendings[I]) and ((Pendings[I].SignalDeadline = 0) or (Pendings[I].SignalDeadline > Now_)) then
     begin
-      StartWorker(Pendings[I]);
+      if not StartWorker(Pendings[I]) then
+      begin
+        RemovePending(I);
+        Exit(False);
+      end;
       Inc(Running);
     end;
   end;
@@ -1162,7 +1141,8 @@ end;
   of the caller's own bytes or the string itself, and runs no script between taking them and this call. A RangeError
   when the request's storage would pass the memory limit }
 function Fetch_Start(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var URL, Method, Checked: string; S, H, P, E, B: TValue; I, N, Id: Integer; Len, Bytes, BodyLen, SignalMs: Int64;
+var URL, Method, Given: string; Parsed: THTTPParsedURL; S, H, P, E, B: TValue; I, N, Id: Integer;
+  Len, Bytes, BodyLen, SignalMs: Int64;
   Src: UnicodeString; Line, Col: Integer; Headers: THTTPHeaders; Body: TBytes; Redirect: THTTPRedirectMode;
   Entered: QWord; O: PObj;
 begin
@@ -1202,16 +1182,18 @@ begin
     SignalMs := Trunc(DCeil(Min(NumOf(Args[5]), 1.0 * High(Integer))))
   else
     SignalMs := -1;
-  if not AuditDecision(akNetDispatch, True, URL, 'fetch dispatch is allowed') then Exit(False);
-  { the entry keeps the normalized URL, which percent-encoding can make several times longer: the one fetchCheck kept
-    for this URL, or else (script that ran in between started another fetch()) the URL normalized here, where a
-    host's IDNA polls the run's limits and a refusal leaves the engine's error pending }
-  Checked := CheckedURL;
-  if URL = Checked then
+  { the URL as the script wrote it, but no line break or other control character of it }
+  if not AuditDecision(akNetDispatch, True, EscapeControlCharacters(URL), 'fetch dispatch is allowed') then
+    Exit(False);
+  { the entry keeps the serialized URL, which percent-encoding can make several times longer: the one fetchCheck kept
+    for this URL, or else (script that ran in between started another fetch()) the URL parsed again here, where a
+    host's IDNA polls the run's limits and a refusal leaves the engine's error pending. fetchCheck accepted it }
+  if URL = CheckedURL then
     URL := CheckedNormalizedURL
   else
     try
-      URL := NormalizeHTTPRequestURL(URL);
+      Given := URL;
+      ReadHTTPRequestURL(Given, Parsed, URL);
     except
       on ENativeWorkStopped do Exit(False);
     end;
@@ -1318,7 +1300,7 @@ function AuditAbandoned(const P: TPendingFetch): Boolean;
 var Host: string;
 begin
   try
-    Host := HTTPURLAuditHost(P.URL);
+    Host := ParseHTTPRequestURL(P.URL, False).Host;
   except
     on EHTTPError do Host := '<invalid URL>';
   end;
@@ -1835,7 +1817,16 @@ begin
         try
           try
             if X.Ok and (X.Response.FinalURL <> '') then
-              X.Response.FinalURL := NormalizeHTTPRequestURL(X.Response.FinalURL);
+              try
+                X.Response.FinalURL := NormalizeHTTPRequestURL(X.Response.FinalURL);
+              except
+                { a final URL the built-in client could not have reported }
+                on EHTTPError do
+                begin
+                  X.Ok := False;
+                  X.ErrorMessage := TRANSPORT_INVALID_URL;
+                end;
+              end;
             { a destination the transport refused is a capability decision, audited at the fetch() call as a refused
               hop is, with the transport's message as its reason (ADR 0237) }
             if not X.Ok and (X.DeniedScope <> '') and not X.RefusedByEngine then

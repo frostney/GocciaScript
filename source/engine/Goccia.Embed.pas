@@ -309,6 +309,7 @@ type
     FDiagnosticPathRoot: UnicodeString;
     FCoverage: Boolean;
     FRandomRoot: IGocciaHostRandom;
+    FDeterministicSeed: Int64;
     FProfileOpcodes, FProfileFunctions: Boolean;
     FJSModuleSources: Boolean;
     { the engine's place on its thread, which counts the entries under way (a host callback such as a module provider
@@ -387,6 +388,7 @@ type
     function AuditFromScript(Kind: TAuditKind; Allow: Boolean; const Subject, Reason: UnicodeString): Boolean;
     procedure SetCapabilities(const Value: TGocciaCapabilities);
     procedure SetProjectRoot(const Value: string);
+    procedure SetDeterministicSeed(const Value: Int64);
     procedure SetResolver(Value: TModuleResolver);
     procedure SetFallback(const Value: TModuleFallback);
     procedure SetContentCheck(const Value: TModuleContentCheck);
@@ -745,6 +747,10 @@ type
     { GocciaScript's deterministic profile (--deterministic): the epoch and monotonic clocks at 0, the time zone
       UTC, the default locale en-US, Math.random a seeded stream; set before the first run or PrepareHost }
     property Deterministic: Boolean read FDeterministic write FDeterministic;
+    { the seed of a deterministic engine's Math.random (--deterministic=<seed>): 0, the default, to
+      TGocciaHostEnvironment.MaximumDeterministicSeed; any other raises EArgumentOutOfRangeException. Set before the
+      first run or PrepareHost. An engine template serves every seed: it is no part of its settings }
+    property DeterministicSeed: Int64 read FDeterministicSeed write SetDeterministicSeed;
     { a deterministic engine's Math.random stream for realm 0 (a parent's ForkRandom), instead of the profile's
       seed }
     property RandomRoot: IGocciaHostRandom read FRandomRoot write FRandomRoot;
@@ -882,7 +888,7 @@ function DiscoverProjectRoot(const EntryFileName: string): string;
 implementation
 
 uses
-  Math, Goccia.Typed, Goccia.FileUtils, Goccia.TimingUtils, Goccia.BigInteger, Goccia.Temporal.TimeZone, Goccia.Engine, Goccia.Eval,
+  Math, Goccia.Typed, Goccia.FileUtils, Goccia.ConsoleStreams, Goccia.TimingUtils, Goccia.BigInteger, Goccia.Temporal.TimeZone, Goccia.Engine, Goccia.Eval,
   Goccia.Promise, Goccia.Builtins, Goccia.BigIntV, Goccia.ObjModel, Goccia.FFI, Goccia.Fetch, Goccia.FetchDevice.Protocol, Goccia.FetchHandler, Goccia.Compiler, Goccia.Sandbox, Goccia.Profile, Goccia.Profiler.Compile, Goccia.Weak,
   Goccia.HeapSnapshot, Goccia.Thrown, Goccia.Bytecode.Profile, Goccia.EngineFault, Goccia.Error.Messages, Goccia.DiagnosticPaths, Goccia.FileExtensions, Goccia.RegExpV{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF},
   Goccia.NativeLimits, Goccia.NumberBits, Goccia.ThreadState;
@@ -2102,6 +2108,14 @@ begin
   else Result := CanonicalCapabilityPath(EntryDirectory);
 end;
 
+procedure TGocciaEngine.SetDeterministicSeed(const Value: Int64);
+begin
+  if (Value < 0) or (Value > TGocciaHostEnvironment.MaximumDeterministicSeed) then
+    raise EArgumentOutOfRangeException.CreateFmt('DeterministicSeed is %d, not a whole number from 0 to %d',
+      [Value, TGocciaHostEnvironment.MaximumDeterministicSeed]);
+  FDeterministicSeed := Value;
+end;
+
 function TGocciaEngine.ForkRandom: IGocciaHostRandom;
 var Use: TEngineUse;
 begin
@@ -2181,7 +2195,7 @@ begin
     if Clocks then UseDeterministicClocks;
     SetLength(FRandoms, 1);
     if FRandomRoot <> nil then FRandoms[0] := FRandomRoot
-    else FRandoms[0] := TGocciaSeededHostRandom.Create(TGocciaHostEnvironment.DeterministicSeed);
+    else FRandoms[0] := TGocciaSeededHostRandom.Create(UInt64(FDeterministicSeed));
     FRandomForks := 0;
     HostRandom := NextRandom;
   end
@@ -3794,6 +3808,9 @@ begin
       { nothing allocates between the run's return and the push }
       PopRoots(1);
       PushRoot(Completion);
+      { the Script's top level has run, or never will, and nothing enters it again: its compiled code goes (ADR 0430).
+        A Script that waits on its imports has not run yet; RunWaiting releases its code after its run }
+      if not Waits then ReleaseScriptCode(T);
       if Steps then Result.Ok := RunReadyCallbacks(Result.Ok)
       else Result.Ok := Result.Ok and RunToEnd(FailedKey, FailedFile);
     end;
@@ -4168,7 +4185,11 @@ begin
     RemoveWaiting(I);
     Result := True;
     if Waited.Template <> nil then
-      Result := FinishScriptImports(RootAt(TempTop - 1), Waited.Imports) and RunScriptRes(Waited.Template, V)
+    begin
+      Result := FinishScriptImports(RootAt(TempTop - 1), Waited.Imports) and RunScriptRes(Waited.Template, V);
+      { the Script's one run is over, as in Run: its compiled code goes (ADR 0430) }
+      ReleaseScriptCode(Waited.Template);
+    end
     else if PromiseStatus(RootAt(TempTop - 1), V) = 2 then
     begin
       Pending := V;
@@ -4622,8 +4643,7 @@ finalization
   { the test mode says how many engines were clones, so a suite run under it shows it ran on them }
   if BareImageMode = 1 then
   begin
-    WriteLn(StdErr, Format('GOCCIA_CLONE: %d engine(s) cloned', [EngineClonesMade]));
-    Flush(StdErr);
+    WriteConsoleLine(True, UnicodeString(Format('GOCCIA_CLONE: %d engine(s) cloned', [EngineClonesMade])));
     BareImage.Free;
   end;
   DoneCriticalSection(BareImageLock);

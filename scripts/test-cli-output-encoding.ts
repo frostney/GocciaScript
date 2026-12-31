@@ -149,7 +149,8 @@ export function verifyErrorReportEncoding(runner = RUNNER, testRunner: string | 
           `errorMessage ${JSON.stringify(testEntry?.errorMessage)} ` +
           `queued ${queued.stdout.toString("hex")} listed ${JSON.stringify(listed)}`;
       }
-      const childLine = `Error: ${expected}${EOL}`;
+      // a nested run's texts end their lines in a line feed on every system
+      const childLine = `Error: ${expected}\n`;
       const ok =
         text.exitCode === 1 && output.includes(Buffer.from(`E${expected}: ${expected}${EOL}`)) &&
         json.exitCode === 1 && error.type === `E${expected}` && error.message === expected &&
