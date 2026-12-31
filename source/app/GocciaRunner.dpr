@@ -58,7 +58,6 @@ uses
   Goccia.FileExtensions,
   Goccia.HostEnvironment,
   Goccia.JSX.Transformer,
-  Goccia.Modules.Configuration,
   Goccia.Modules.Resolver,
   Goccia.ScriptLoader.Globals,
   Goccia.Packages.Address,
@@ -1096,7 +1095,6 @@ var
   Report: TGocciaFileReport;
   Resolver: TGocciaModuleResolver;
   Grant: TGocciaImportGrant;
-  AliasBaseDirectory: string;
   GlobalsError: string;
   HeapStart: THeapStatus;
   MemoryStart: TGocciaMemoryStats;
@@ -1149,12 +1147,7 @@ begin
     { --prefer-bytecode (or the config key): an import of a source file takes its .gbc companion when there is
       one (docs/bytecode-loading.md) }
     Resolver.PreferBytecodeCompanions := ResolveFlagOption(FPreferBytecode, FileConfig);
-    if EngineOptions.Aliases.FromCommandLine or (RootConfigPath = '') then
-      AliasBaseDirectory := HostCurrentDirectory
-    else
-      AliasBaseDirectory := ExtractFilePath(RootConfigPath);
-    ConfigureModuleResolver(Resolver, AFileName, EngineOptions.ImportMap.ValueOr(''),
-      EngineOptions.Aliases.Values, AliasBaseDirectory);
+    ConfigureResolver(Resolver, AFileName);
     { --coverage: this thread's tracker, the file registered in the run's }
     if Assigned(FCoverageMain) then
     begin

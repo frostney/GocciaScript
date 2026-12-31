@@ -29,7 +29,6 @@ uses
   Goccia.CLI.Trust,
   Goccia.DiagnosticPaths,
   Goccia.FileExtensions,
-  Goccia.Modules.Configuration,
   Goccia.Modules.Resolver,
   Goccia.REPL.LineEditor,
   Goccia.Terminal.Colors,
@@ -176,7 +175,7 @@ end;
 
 procedure TGocciaREPLApp.RunSession;
 var
-  FileConfigPath, AliasBaseDirectory, Line, SetupError: string;
+  FileConfigPath, Line, SetupError: string;
   FileConfig: TConfigEntryArray;
   Verdict: TGocciaConfigTrustVerdict;
   Capabilities: TGocciaCapabilities;
@@ -205,12 +204,7 @@ begin
   Resolver.ProviderGrant := Grant.GrantProvider;
   Resolver.ProviderAudit := Grant.AuditProvider;
   Resolver.ProviderCachedOnly := ResolveFlagOption(EngineOptions.CachedOnly, FileConfig);
-  if EngineOptions.Aliases.FromCommandLine or (RootConfigPath = '') then
-    AliasBaseDirectory := HostCurrentDirectory
-  else
-    AliasBaseDirectory := ExtractFilePath(RootConfigPath);
-  ConfigureModuleResolver(Resolver, REPL_FILE_NAME, EngineOptions.ImportMap.ValueOr(''),
-    EngineOptions.Aliases.Values, AliasBaseDirectory);
+  ConfigureResolver(Resolver, REPL_FILE_NAME);
   Source := TStringList.Create;
   Editor := TLineEditor.Create;
   Engine := TGocciaEngine.Create;

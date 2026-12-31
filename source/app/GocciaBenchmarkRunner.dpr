@@ -38,7 +38,6 @@ uses
   Goccia.CLI.Stdin,
   Goccia.CLI.Trust,
   Goccia.FileExtensions,
-  Goccia.Modules.Configuration,
   Goccia.Modules.Resolver,
   Goccia.Profiler,
   Goccia.Profiler.Compile,
@@ -277,7 +276,7 @@ end;
 
 procedure TGocciaBenchmarkRunnerApp.RunBenchmarkFile(AIndex: Integer; ASource: TStringList);
 var
-  FileName, FileConfigPath, AliasBaseDirectory, SetupError: string;
+  FileName, FileConfigPath, SetupError: string;
   FileConfig: TConfigEntryArray;
   Settings: TGocciaFileSettings;
   Verdict: TGocciaConfigTrustVerdict;
@@ -347,12 +346,7 @@ begin
     Resolver.ProviderGrant := Grant.GrantProvider;
     Resolver.ProviderAudit := Grant.AuditProvider;
     Resolver.ProviderCachedOnly := ResolveFlagOption(EngineOptions.CachedOnly, FileConfig);
-    if EngineOptions.Aliases.FromCommandLine or (RootConfigPath = '') then
-      AliasBaseDirectory := HostCurrentDirectory
-    else
-      AliasBaseDirectory := ExtractFilePath(RootConfigPath);
-    ConfigureModuleResolver(Resolver, FileName, EngineOptions.ImportMap.ValueOr(''),
-      EngineOptions.Aliases.Values, AliasBaseDirectory);
+    ConfigureResolver(Resolver, FileName);
     Engine := TGocciaEngine.Create;
     try
       MemoryStart := Engine.Memory;
