@@ -1,6 +1,10 @@
 unit Goccia.NativeStackBounds;
 
 {$I Goccia.inc}
+{$IFDEF DARWIN}
+  // For `external` after a variable, and only here does the compiler take it.
+  {$MODESWITCH CVAR}
+{$ENDIF}
 
 interface
 

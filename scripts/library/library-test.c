@@ -423,11 +423,14 @@ static char *reserve(size_t size, char *hint) {
 static char *reserve_at(size_t size, enum place place) {
   char here;
   int shift;
-  /* what the system has free above a stack differs */
-  for (shift = 36; shift > 24; shift--) {
+  /* what the system has free differs. The nearest first, so that there is room beyond it for the next: macOS has only a
+     few GiB below a thread's stack */
+  for (shift = 25; shift <= 36; shift++) {
     uintptr_t from = (uintptr_t)&here, distance = (uintptr_t)1 << shift;
-    char *hint = (char *)((place == ABOVE_THE_THREAD ? from + distance : from - distance) & ~(uintptr_t)0xffff);
-    char *memory = reserve(size, hint);
+    char *hint, *memory;
+    if (place == BELOW_THE_THREAD && distance >= from) break;
+    hint = (char *)((place == ABOVE_THE_THREAD ? from + distance : from - distance) & ~(uintptr_t)0xffff);
+    memory = reserve(size, hint);
     if ((memory > &here) == (place == ABOVE_THE_THREAD)) return memory;
     munmap(memory, size);
   }
