@@ -16,6 +16,8 @@ var
   { one was refused; the test clears it }
   Refused: Boolean = False;
   Failures: Integer = 0;
+  { the case and the allocation, as a failure names them. An engine fault, which ends the program, prints it too }
+  Turn: UnicodeString = '';
   { runs before the exception is raised, with nothing refused. It may arm again }
   OnRefused: procedure = nil;
 
@@ -39,7 +41,8 @@ procedure Fail(const AMessage: UnicodeString);
 function Wanted(const ACase: UnicodeString): Boolean;
 { True once Wanted has asked for a case }
 function AnyWanted: Boolean;
-{ Prints ALastLine, or ends the program with status 1 when a check failed or no case was wanted }
+{ Prints ALastLine and the case the argument asked for, or ends the program with status 1 when a check failed or no case
+  was wanted }
 procedure Finish(const ALastLine: UnicodeString);
 
 implementation
@@ -49,6 +52,7 @@ uses
 
   Goccia.Capabilities,
   Goccia.Core,
+  Goccia.EngineFault,
   Goccia.HostAPI,
   Goccia.VM;
 
@@ -108,6 +112,13 @@ begin
   Result := OldManager.ReallocMem(AMemory, ASize);
 end;
 
+{ such as the check of the heap }
+procedure TellTurn(const AMessage: string);
+begin
+  WriteLn(ErrOutput, Turn, 'the engine stopped');
+  Flush(ErrOutput);
+end;
+
 procedure RefuseMemory;
 var
   Manager: TMemoryManager;
@@ -119,6 +130,7 @@ begin
   Manager.AllocMem := @RefusingAllocMem;
   Manager.ReallocMem := @RefusingReallocMem;
   SetMemoryManager(Manager);
+  SetEngineFaultHook(TellTurn);
 end;
 
 procedure NextRefusal(AEachOfTheFirst, AStepDivisor: Integer);
@@ -193,7 +205,10 @@ begin
     WriteLn(Failures, ' checks failed');
     Halt(1);
   end;
-  WriteLn(ALastLine);
+  Write(ALastLine);
+  { which case is missing in a log is the one that hung }
+  if ParamStr(1) <> '' then Write(' (case ', ParamStr(1), ')');
+  WriteLn;
 end;
 
 end.

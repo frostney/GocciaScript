@@ -150,7 +150,7 @@ end;
 procedure CheckCase(const ACase: TCase);
 var
   Engine: TGocciaEngine;
-  Got, Turn: UnicodeString;
+  Got: UnicodeString;
   I, Turns, WentOn: Integer;
   { the blocks left after an engine that was refused nothing }
   Kept: LongInt;
@@ -202,7 +202,7 @@ const
   TRIES_MAX = 40;
 var
   Engine: TGocciaEngine;
-  Got, Turn: UnicodeString;
+  Got: UnicodeString;
   Turns, Growth, Own: Integer;
 begin
   Lasting := True;
@@ -210,6 +210,7 @@ begin
   Own := 0;
   RefuseAt := MaxInt div 2;
   repeat
+    Turn := AName + ', allocation ' + IntToStr(RefuseAt) + ' refused each time: ';
     Engine := NewTestEngine;
     try
       DefineNative(GlobalObj, 'calm', @CalmNative, 0);
@@ -223,7 +224,6 @@ begin
     finally
       Engine.Free;
     end;
-    Turn := AName + ', allocation ' + IntToStr(RefuseAt) + ' refused each time: ';
     Growth := Noted[1].Blocks - Noted[0].Blocks;
     if RefuseAt > MaxInt div 4 then
     begin

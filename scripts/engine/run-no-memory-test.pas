@@ -110,7 +110,7 @@ end;
 function RefusedOnce(const ACase: TCase; var AExpected: UnicodeString): Boolean;
 var
   Engine: TGocciaEngine;
-  Got, Turn: UnicodeString;
+  Got: UnicodeString;
   I: Integer;
 begin
   Turn := ACase.Name + ', allocation ' + IntToStr(RefuseAt) + ' refused: ';

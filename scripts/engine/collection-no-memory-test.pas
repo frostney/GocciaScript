@@ -174,12 +174,22 @@ begin
   else NextRefusal(EACH_OF_THE_FIRST, STEP_DIVISOR);
 end;
 
+{ a further collection, with memory }
+procedure CollectAgain(const AEngine: TGocciaEngine; AMajor: Boolean);
+var
+  Got: UnicodeString;
+begin
+  Got := RunOf(AEngine, 'for (let i = 0; i < 3000; i++) globalThis.litter = [i]; collect(' +
+    LowerCase(BoolToStr(AMajor, True)) + '); 1;');
+  if Got <> '1' then Fail(Turn + 'a further collection: ' + Got);
+end;
+
 procedure CheckCase(const ACase: TCase);
 var
   Engine: TGocciaEngine;
   Held: array[0..OBJECTS - 1] of TGocciaHandle;
   H: TGocciaHandle;
-  Got, Turn: UnicodeString;
+  Got: UnicodeString;
   I, Round, Refusals, InMinor, InMajors, At: Integer;
   { the run with Source was refused memory }
   Met, WasLasting: Boolean;
@@ -239,8 +249,7 @@ begin
             Engine.Values.Release(H);
           end;
         if Failures > 5 then Exit;
-        if Round < 2 then RunOf(Engine, 'for (let i = 0; i < 3000; i++) globalThis.litter = [i]; collect(' +
-          LowerCase(BoolToStr(Round = 1, True)) + ');');
+        if Round < 2 then CollectAgain(Engine, Round = 1);
       end;
       { nothing uses these any more, and by now a collection had the memory to see it }
       for I := 0 to High(Held) do
@@ -306,7 +315,7 @@ const
   VALUES_RIGHT = 'olds.every((o, i) => o.i === i && o.v.n === i) && young.every((o, i) => o.length === 60 * i + 1 && o.every((v) => v.n === i))';
 var
   Engine: TGocciaEngine;
-  Got, Turn: UnicodeString;
+  Got: UnicodeString;
   Refusals, Round: Integer;
 begin
   RefuseAt := 1;
@@ -326,7 +335,7 @@ begin
       if Got <> 'true' then Fail(Turn + 'its values: ' + Got);
       for Round := 1 to 2 do
       begin
-        RunOf(Engine, 'for (let i = 0; i < 3000; i++) globalThis.litter = [i]; collect(' + LowerCase(BoolToStr(Round = 2, True)) + ');');
+        CollectAgain(Engine, Round = 2);
         Got := RunOf(Engine, VALUES_RIGHT);
         if Got <> 'true' then Fail(Turn + 'its values, after ' + IntToStr(Round) + ' further collections: ' + Got);
       end;

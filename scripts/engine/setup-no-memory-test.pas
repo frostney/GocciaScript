@@ -8,7 +8,8 @@ program SetupNoMemoryTest;
   realm's built-ins know another realm's values, and take their prototypes from the other realm, by what every realm's
   set-up makes in the same order, which a set-up that ran again must not disturb. The modules a run loads are checked in
   the same way: a load that was refused memory runs again at the next import. CI runs it with GOCCIA_GC_VERIFY=1, where
-  a collection checks the heap. An argument names the one case to run. Prints "set-up without memory: ok". }
+  a collection checks the heap. It needs GOCCIA_JIT=0: a compile of the JIT that is refused memory does not end the run.
+  An argument names the one case to run. Prints "set-up without memory: ok". }
 
 {$mode delphiunicode}{$H+}
 
@@ -201,11 +202,12 @@ begin
     Realms := RealmCount;
     while True do
     begin
+      Turn := ACase.Name + ', allocation ' + IntToStr(RefuseAt) + ' refused: ';
       Got := Run;
       if not Refused then Break;
       Inc(Refusals);
       if Got <> '<out of memory>' then
-        Fail(ACase.Name + ', allocation ' + IntToStr(RefuseAt) + ' refused: ' + Got);
+        Fail(Turn + Got);
       { what a collection finds, and what a script sees }
       CollectMinor;
       CollectMajor;
@@ -256,6 +258,7 @@ begin
     while Failures <= 5 do
     begin
       N := IntToStr(RefuseAt);
+      Turn := 'globals, allocation ' + N + ' refused: ';
       Source := 'let x' + N + ' = 1; const y' + N + ' = 2; var v' + N + ' = 3; function w' + N +
         '() { return 4; } x' + N + ' + y' + N + ' + v' + N + ' + w' + N + '();';
       Refused := False;
@@ -263,7 +266,7 @@ begin
       Got := RunOf(Engine, Source);
       if not Refused then Break;
       Inc(Refusals);
-      if Got <> '<out of memory>' then Fail('globals, allocation ' + N + ' refused: ' + Got);
+      if Got <> '<out of memory>' then Fail(Turn + Got);
       CollectMinor;
       CollectMajor;
       Got := RunOf(Engine, SUM);
@@ -398,13 +401,14 @@ begin
   Refusals := 0;
   while Failures <= 5 do
   begin
+    Turn := ACase.Name + ', allocation ' + IntToStr(RefuseAt) + ' refused: ';
     Engine := NewEngine;
     try
       Engine.ProjectRoot := ExcludeTrailingPathDelimiter(Dir);
       Got := Load;
       if not Refused then Break;
       Inc(Refusals);
-      if Got <> '<out of memory>' then Fail(ACase.Name + ', allocation ' + IntToStr(RefuseAt) + ' refused: ' + Got);
+      if Got <> '<out of memory>' then Fail(Turn + Got);
       CollectMinor;
       CollectMajor;
       { the next run finds memory for everything }
