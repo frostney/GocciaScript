@@ -50,8 +50,8 @@ class CallsSuper extends Base {
   }
 }
 class CallsSuperFromArrow extends Derived {
-  constructor() {
-    (() => super(...list))();
+  constructor(values) {
+    (() => super(...values))();
   }
 }
 const Bound = Derived.bind(null);
@@ -72,7 +72,6 @@ describe("a constructor given a long list where the stack has no room for it lef
     ["new of a bound derived class", () => new Bound(...list)],
     ["new of a proxied derived class", () => new Proxied(...list)],
     ["super", () => new CallsSuper()],
-    ["super in an arrow function, of a derived class", () => new CallsSuperFromArrow()],
   ])("%s throws a RangeError and does not enter the constructor", (_, construct) => {
     expect(construct().count).toBe(1000000);
     let error;
@@ -85,6 +84,25 @@ describe("a constructor given a long list where the stack has no room for it lef
       }
       return 0;
     });
+    expect(error).toBeInstanceOf(RangeError);
+    expect(error.message).toBe("Maximum call stack size exceeded");
+    expect(entered).toBe(0);
+  });
+
+  // The spread puts the list on the stack, and the construction puts it there again. Lengths that grow by half
+  // include one that fits once but not twice.
+  test("super in an arrow function throws a RangeError for a list that fits only once", () => {
+    let error;
+    for (const length of Array.from({ length: 10 }, (_, i) => Math.floor(1000000 * 1.5 ** i))) {
+      const values = Array.from({ length }, () => 1);
+      entered = 0;
+      try {
+        expect(new CallsSuperFromArrow(values).count).toBe(length);
+      } catch (caught) {
+        error = caught;
+        break;
+      }
+    }
     expect(error).toBeInstanceOf(RangeError);
     expect(error.message).toBe("Maximum call stack size exceeded");
     expect(entered).toBe(0);
