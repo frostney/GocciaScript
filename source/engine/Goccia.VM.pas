@@ -847,6 +847,9 @@ function CountHostRefusal(const ARefusal: THeapRefusal): Boolean;
 { HeapReserve(Bytes), else ThrowMemoryLimit: the check before an allocation whose size the script chose (an array's
   elements, a built string). Collects: the caller's values are rooted, as for the allocation itself }
 function ReserveHeap(Bytes: Int64): Boolean;
+{ ReserveHeap for an array of N elements made at once: a call's argument list, which a script makes as long as a million
+  values (MAX_ARGUMENTS_LIST_LENGTH). A short one is not looked at: it starts young, as any small cell does. Collects }
+function ReserveElements(N: Int64): Boolean; inline;
 { Goccia.Core's SubString, else ThrowMemoryLimit: a substring a script asked for, whose copy (of a buffered string)
   is refused before it is made when it does not fit, as ReserveHeap refuses. Collects }
 function SubStringValue(S: PStr; Start, Len: Integer; out Res: TValue): Boolean; inline;
@@ -954,6 +957,8 @@ function FunctionPrototypeOf(F: TValue): TValue;
 { for preludes: marks a class as a built-in (its own prototype is its default prototype) }
 function MarkIntrinsicClass(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 function DemoteArguments(Obj: TValue): TValue;
+{ the same with the room reserved first: False with the memory limit's error pending, and Obj as it was }
+function DemoteArgumentsChecked(var Obj: TValue): Boolean;
 { 10.4.6 module namespace: Found when Key (a string) is an export; V its binding's value (False with a
   ReferenceError pending while it is uninitialized, when WantValue) }
 function NSLookup(O: PObj; Key: PStr; WantValue: Boolean; var V: TValue; var Found: Boolean): Boolean;
@@ -1140,6 +1145,9 @@ uses
   Goccia.Error.Suggestions, Goccia.NativeLimits, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.DiagnosticPaths,
   Goccia.LazySetup, Goccia.NumberExponentiation, Goccia.NumberRemainder,
   Goccia.NumberBits, Goccia.ThreadState, Goccia.TimingUtils;
+
+const
+  SMALL_ELEMENTS = 496;   { with its header, less than a sixteenth of the smallest nursery a limit leaves (64 KiB) }
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -2702,6 +2710,7 @@ begin
     finally
       MemDelivering := False;
     end;
+    HeapSpareCharges;   { (that collection set the charges' bound anew) }
     Held := GCOldBytes;
     Held := Held + HeapChargedExternalBytes;
     { what was let go of is read once for a refusal: further out it would be the built-ins' }
@@ -5454,6 +5463,11 @@ begin
   Result := HeapReserve(Bytes) or ThrowMemoryLimit;
 end;
 
+function ReserveElements(N: Int64): Boolean; inline;
+begin
+  Result := (N <= SMALL_ELEMENTS) or ReserveHeap(ValueArrayBytes(N) + ObjectCellBytes);
+end;
+
 function SubStringValue(S: PStr; Start, Len: Integer; out Res: TValue): Boolean; inline;
 begin
   Result := SubString(S, Start, Len, Res) or ThrowMemoryLimit;
@@ -6200,7 +6214,7 @@ end;
 function XMapArguments(Base, N, ArgsReg: Integer): Boolean; noinline;
 var E: PValueArray; I: Integer; V: TValue;
 begin
-  VStack[Base + ArgsReg] := DemoteArguments(VStack[Base + ArgsReg]);
+  if not DemoteArgumentsChecked(VStack[Base + ArgsReg]) then Exit(False);
   E := NewValueArray(N);
   E^.Len := N;
   for I := 0 to N - 1 do E^.Data[I] := VUndefined;
@@ -6489,6 +6503,24 @@ begin
   PopRoots(1);
 end;
 
+function DemoteArgumentsChecked(var Obj: TValue): Boolean;
+var N: Integer; Room: Int64;
+begin
+  N := ObjOf(Obj)^.Elements^.Len;
+  if N > SMALL_ELEMENTS then
+  begin
+    { a slot for each index, and its name and flags in the shape }
+    Room := ValueArrayBytes(N) + Int64(N) * (SizeOf(PStr) + SizeOf(Byte));
+    PushRoot(Obj);
+    Result := ReserveHeap(Room);
+    Obj := RootAt(TempTop - 1);
+    PopRoots(1);
+    if not Result then Exit;
+  end;
+  Obj := DemoteArguments(Obj);
+  Result := True;
+end;
+
 function NSLookup(O: PObj; Key: PStr; WantValue: Boolean; var V: TValue; var Found: Boolean): Boolean;
 var E: PValueArray; Lo, Hi, M, C: Integer; Cell: TValue;
 begin
@@ -6751,7 +6783,7 @@ begin
   if (O^.OKind = okArguments) and ((Key = AtomLength) or (IndexFromString(Key, Idx) and (Idx >= O^.Elements^.Len))) then
   begin
     PushRoot(V);
-    Obj := DemoteArguments(Obj);
+    if not DemoteArgumentsChecked(Obj) then begin PopRoots(1); Exit(False); end;
     V := RootAt(TempTop - 1);
     PopRoots(1);
     O := ObjOf(Obj);
@@ -7854,7 +7886,8 @@ begin
     for I := 0 to ObjOf(ObjOf(RootAt(TempTop - 2))^.Aux1)^.Elements^.Len div 2 - 1 do
     begin
       if not PollInterrupt then begin PopRoots(2); Exit; end;
-      ArrayPush(ObjOf(RootAt(TempTop - 1)), ObjOf(ObjOf(RootAt(TempTop - 2))^.Aux1)^.Elements^.Data[I * 2]);
+      if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)),
+        ObjOf(ObjOf(RootAt(TempTop - 2))^.Aux1)^.Elements^.Data[I * 2]) then begin PopRoots(2); Exit; end;
     end;
     Keys := RootAt(TempTop - 1);
     PopRoots(2);
@@ -7912,13 +7945,13 @@ begin
     else Break;
     if not PollInterrupt then begin PopRoots(2); Exit; end;
     Key := IntAtom(Idx);
-    ArrayPush(ObjOf(RootAt(TempTop - 1)), MkPtr(Key));
+    if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), MkPtr(Key)) then begin PopRoots(2); Exit; end;
   end;
   O := ObjOf(RootAt(TempTop - 2));
   if not OnlyEnumerable and (O^.OKind in [okArray, okStringObj, okArguments]) then
   begin
     if not PollInterrupt then begin PopRoots(2); Exit; end;
-    ArrayPush(ObjOf(RootAt(TempTop - 1)), MkPtr(AtomLength));
+    if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), MkPtr(AtomLength)) then begin PopRoots(2); Exit; end;
   end;
   O := ObjOf(RootAt(TempTop - 2));
   S := O^.Shape;
@@ -7929,7 +7962,7 @@ begin
     if IndexFromString(Key, Idx) then Continue;
     if OnlyEnumerable and ((S^.PFlags[I] and pfEnumerable) = 0) then Continue;
     if not PollInterrupt then begin PopRoots(2); Exit; end;
-    ArrayPush(ObjOf(RootAt(TempTop - 1)), MkPtr(Key));
+    if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), MkPtr(Key)) then begin PopRoots(2); Exit; end;
     S := ObjOf(RootAt(TempTop - 2))^.Shape;
   end;
   Keys := RootAt(TempTop - 1);
@@ -8446,6 +8479,7 @@ begin
   else
   begin
     PushRoot(Trap);
+    if not ReserveElements(Argc) then begin PopRoots(1); StackTop := SavedTop; Exit(False); end;
     A := NewArray(Argc, Argc);
     for I := 0 to Argc - 1 do ValueArrayStore(A^.Elements, I, VStack[Base + 2 + I]);
     Trap := RootAt(TempTop - 1);
@@ -8479,6 +8513,7 @@ begin
   else
   begin
     PushRoot(Trap);
+    if not ReserveElements(Argc) then begin PopRoots(1); StackTop := SavedTop; Exit(False); end;
     A := NewArray(Argc, Argc);
     for I := 0 to Argc - 1 do ValueArrayStore(A^.Elements, I, VStack[Base + 2 + I]);
     Trap := RootAt(TempTop - 1);
@@ -8894,7 +8929,8 @@ end;
 { PushBytecodeFrame's full case: another realm, a rest parameter or an arguments object, or a this to bind }
 function PushBytecodeFrameFull(FObj: PObj; This: TValue; Args: PValue; Argc: Integer; RetIdx: Integer; Kind: Byte;
   NewTarget: TValue): Boolean; noinline;
-var T: PFuncTemplate; Base, I, NP, Extra: Integer; Fr: PFrame; R: PValue; A: PObj; FV, Tmp, ArgsObj: TValue; FI: Integer;
+var T: PFuncTemplate; Base, I, NP, Extra, OldTop: Integer; Fr: PFrame; R: PValue; A: PObj; FV, Tmp, ArgsObj: TValue;
+  FI: Integer;
 begin
   if MultiRealm and (FnRealm(FObj) <> CurRealm) then
     Exit(PushBytecodeFrameInRealm(FObj, This, Args, Argc, RetIdx, Kind, NewTarget));
@@ -8930,6 +8966,7 @@ begin
     begin
       Extra := Argc - NP;
       if Extra < 0 then Extra := 0;
+      if not ReserveElements(Extra) then begin PopRoots(2); Exit(False); end;
       A := NewArray(Extra, Extra);
       for I := 0 to Extra - 1 do A^.Elements^.Data[I] := VStack[Base + 1 + NP + I];
       Tmp := MkPtr(A);
@@ -8939,6 +8976,7 @@ begin
     begin
       PushRoot(Tmp);
       PushRoot(RootAt(TempTop - 2));   { the function, for a mapped object's callee }
+      if not ReserveElements(Argc) then begin PopRoots(4); Exit(False); end;
       ArgsObj := NewArgumentsObject(Args, Argc, not T^.IsStrict and T^.SimpleParams);
       Tmp := RootAt(TempTop - 2);
       PopRoots(2);
@@ -8946,6 +8984,7 @@ begin
     FV := RootAt(TempTop - 1);
     NewTarget := RootAt(TempTop - 2);
     PopRoots(2);
+    OldTop := StackTop;
     StackTop := Max(StackTop, Base + T^.MaxRegs);
     I := Min(Argc, NP) + 1;
     if I < T^.MaxRegs then FillUndef(@R[I], T^.MaxRegs - I);
@@ -8957,7 +8996,12 @@ begin
       begin
         PushRoot(NewTarget);
         PushRoot(FV);
-        XMapArguments(Base, Min(Argc, NP), T^.ArgsReg);
+        if not XMapArguments(Base, Min(Argc, NP), T^.ArgsReg) then
+        begin
+          PopRoots(2);
+          StackTop := OldTop;
+          Exit(False);
+        end;
         FV := RootAt(TempTop - 1);
         NewTarget := RootAt(TempTop - 2);
         PopRoots(2);
@@ -9939,35 +9983,101 @@ begin
   end;
 end;
 
-function SpreadIntoArray(Arr, Src: TValue): Boolean;
-var It, V: TValue; Done: Boolean; E: PValueArray; I, N: Integer;
+{ appends the elements of the array Src, which nothing iterates but the intact intrinsics, to the array Arr: the room
+  for all of them is reserved and made once (#3655), then each run of values is copied in pieces, an instruction unit
+  for each value once its piece has shown how many there are, and one for a hole before it is read. A hole, or an index
+  a getter left past the elements (a sparse array), reads as the iterator's Get would, through the prototype chain, and
+  that getter can change Src, so its elements are looked at again after it }
+function SpreadArray(Arr, Src: TValue): Boolean;
+const
+  PIECE_VALUES = 1024;   { copied between two looks at the run's limits }
+var E, D: PValueArray; A: PObj; V: TValue; I, Left: Int64; N, K: Integer;
 begin
-  { an array iterated by the intact intrinsics, with all its indices as elements: read them directly (a hole
-    reads through the prototype chain, as the iterator's Get would) }
+  PushRoot(Arr); PushRoot(Src);
+  I := 0;
+  Result := False;
+  while True do
+  begin
+    A := ObjOf(RootAt(TempTop - 1));
+    if (A^.Elements = nil) or (I >= ArrayLength(A)) then Break;
+    Left := Int64(A^.Elements^.Len) - I;
+    N := 1;
+    if Left > 0 then
+    begin
+      A := ObjOf(RootAt(TempTop - 2));
+      if (Int64(A^.Elements^.Len) + Left > Int64(A^.Elements^.Cap)) and
+         not EnsureElementsCapChecked(A, Integer(A^.Elements^.Len) + Integer(Left)) then begin PopRoots(2); Exit; end;
+      N := Min(Left, PIECE_VALUES);
+    end;
+    K := 0;
+    if Left > 0 then
+    begin
+      E := ObjOf(RootAt(TempTop - 1))^.Elements;
+      D := ObjOf(RootAt(TempTop - 2))^.Elements;
+      while K < N do
+      begin
+        V := E^.Data[I + K];
+        if V = VHole then Break;
+        D^.Data[Integer(D^.Len) + K] := V;
+        Inc(K);
+      end;
+      Inc(D^.Len, K);
+      Inc(I, K);
+      { (the values are not looked at one by one: an old array is scanned once at the next minor collection) }
+      if (D^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld then Remember(@D^.Hdr);
+    end;
+    { charged after the copy: a getter at the hole can shorten Src, and then nothing past the hole is read }
+    if not PollInstructionUnits(K + Ord(K < N)) then begin PopRoots(2); Exit; end;
+    if K = N then Continue;
+    if not GetElemV(RootAt(TempTop - 1), MkNumber(I), V) or not ArrayPushChecked(ObjOf(RootAt(TempTop - 2)), V) then
+    begin
+      PopRoots(2);
+      Exit;
+    end;
+    Inc(I);
+  end;
+  PopRoots(2);
+  Result := True;
+end;
+
+function SpreadIntoArray(Arr, Src: TValue): Boolean;
+var It, V: TValue; Done: Boolean; I, N: Integer; E, D: PValueArray;
+begin
+  { an array iterated by the intact intrinsics, with all its indices as elements: read them directly }
   if IsObject(Src) and (ObjOf(Src)^.OKind = okArray) and (ObjOf(Src)^.Shape^.Proto = ArrayProto) and
      ((ObjOf(Src)^.OFlags and 64) = 0) and (ShapeLookup(ObjOf(Src)^.Shape, SymKey(SymIterator)) < 0) and
      ArrayIterationIntact then
   begin
-    PushRoot(Arr); PushRoot(Src);
+    { a few values that the array has room for, with no limit to look at: nothing here can collect }
+    E := ObjOf(Src)^.Elements;
+    if E = nil then Exit(True);
+    N := Integer(E^.Len);
+    D := ObjOf(Arr)^.Elements;
+    if (N > 8) or (N > Integer(D^.Cap) - Integer(D^.Len)) or InstrCounted then Exit(SpreadArray(Arr, Src));
+    if Interrupt <> 0 then Exit(SpreadArray(Arr, Src));
     I := 0;
-    while True do
+    while I < N do
     begin
-      E := ObjOf(RootAt(TempTop - 1))^.Elements;
-      if (E = nil) or (I >= Integer(E^.Len)) then Break;
-      if not PollInterrupt then begin PopRoots(2); Exit(False); end;
       V := E^.Data[I];
-      if (V = VHole) and not GetElemV(RootAt(TempTop - 1), MkInt(I), V) then begin PopRoots(2); Exit(False); end;
-      { each growth reserved before it is made (#3655) }
-      if not ArrayPushChecked(ObjOf(RootAt(TempTop - 2)), V) then begin PopRoots(2); Exit(False); end;
+      if V = VHole then Exit(SpreadArray(Arr, Src));   { (nothing is counted yet: it starts again) }
+      D^.Data[Integer(D^.Len) + I] := V;
       Inc(I);
     end;
-    PopRoots(2);
+    Inc(D^.Len, N);
+    if (D^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld then Remember(@D^.Hdr);
     Exit(True);
   end;
   { a string iterated by the intact intrinsics: its code points pushed directly }
   if IsString(Src) and StringIterationIntact then
   begin
     PushRoot(Arr); PushRoot(Src);
+    { a short string's room is made once }
+    N := StrOf(Src)^.Len;
+    if (N <= SMALL_ELEMENTS) and not EnsureElementsCapChecked(ObjOf(Arr), Integer(ObjOf(Arr)^.Elements^.Len) + N) then
+    begin
+      PopRoots(2);
+      Exit(False);
+    end;
     I := 0;
     while I < StrOf(RootAt(TempTop - 1))^.Len do
     begin
@@ -10057,7 +10167,8 @@ var P: TValue; Steps: Integer; IsProxy: Boolean;
       if not PollInterrupt then begin PopRoots(1); Exit; end;
       Key := Atomize(StrOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]));
       if ForInOwnHas(ObjOf(RootAt(TempTop - 3)), Key) then Continue;
-      if AList then ArrayPush(ObjOf(RootAt(TempTop - 4)), ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]);
+      if AList and not ArrayPushChecked(ObjOf(RootAt(TempTop - 4)),
+        ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]) then begin PopRoots(1); Exit; end;
       if AMark and not DefineOwn(RootAt(TempTop - 3), Key, VUndefined, pfDefault) then begin PopRoots(1); Exit; end;
     end;
     PopRoots(1);
@@ -10153,7 +10264,8 @@ begin
           if ForInOwnHas(ObjOf(Q), Key) then begin Shadow := True; Break; end;
           Q := ObjOf(Q)^.Shape^.Proto;
         end;
-        if not Shadow then ArrayPush(ObjOf(RootAt(TempTop - 3)), ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]);
+        if not Shadow and not ArrayPushChecked(ObjOf(RootAt(TempTop - 3)),
+          ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]) then begin PopRoots(4); Exit(False); end;
       end;
       PopRoots(1);
     end;

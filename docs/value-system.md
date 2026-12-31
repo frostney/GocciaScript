@@ -299,7 +299,7 @@ A delete leaves a hole, and once the holes outnumber the live entries in a list 
 
 ### Promises
 
-A promise is an `okPromise` object (`Goccia.Promise`): `Aux1` the result, `Aux2` its reactions (none, one, or an array), `Pad` the state, and an `OFlags` bit for `[[PromiseIsHandled]]`. Its reactions run as jobs on the [microtask queue](architecture.md#synchronous-microtask-queue). An `await` reaction holds the suspended async function and resumes it directly.
+A promise is an `okPromise` object (`Goccia.Promise`): `Aux1` the result, `Aux2` its reactions (none, one, or a chain of them, [`Goccia.ValueChain`](garbage-collector.md#gated-growth-points)), `Pad` the state, and an `OFlags` bit for `[[PromiseIsHandled]]`. Its reactions run as jobs on the [microtask queue](architecture.md#synchronous-microtask-queue). An `await` reaction holds the suspended async function and resumes it directly.
 
 ## Binary Data
 

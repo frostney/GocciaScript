@@ -266,7 +266,7 @@ begin
     if not CallValue(Args[1], Arg(Args, Argc, 2), @CB[0], 3, R) then begin PopRoots(2); Exit(False); end;
     V := RootAt(TempTop - 1);
     PopRoots(1);
-    if ToBool(R) then ArrayPush(ObjOf(RootAt(Base)), V);
+    if ToBool(R) and not ArrayPushChecked(ObjOf(RootAt(Base)), V) then begin PopRoots(1); Exit(False); end;
   end;
   N := ObjOf(RootAt(Base))^.Elements^.Len;
   LV := IdxVal(N);
@@ -610,6 +610,8 @@ end;
 function TASortValues(O: PValue; Len: Int64; Base: Integer): Boolean;
 var N, W, I, L, M, R_, J: Int64; K: SizeInt; Less: Boolean; V, T: TValue; Src: PValueArray;
 begin
+  { both arrays reserved before each is made: their size is the typed array's length }
+  if not ReserveElements(Len) then Exit(False);
   TempRoots[Base] := MkPtr(NewArray(0, Max(Len, 1)));
   for K := 0 to Len - 1 do
   begin
@@ -618,6 +620,7 @@ begin
     ArrayPush(ObjOf(RootAt(Base)), V);
   end;
   N := ObjOf(RootAt(Base))^.Elements^.Len;
+  if not ReserveElements(N) then Exit(False);
   TempRoots[Base + 1] := MkPtr(NewArray(N, N));
   W := 1;
   while W < N do

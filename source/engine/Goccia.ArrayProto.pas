@@ -1725,7 +1725,7 @@ begin
     if Has then
     begin
       if not GetIdx(RootAt(TempTop - 1), K, V) then begin PopRoots(1); Exit(False); end;
-      ArrayPush(ObjOf(RootAt(Base)), V);
+      if not ArrayPushChecked(ObjOf(RootAt(Base)), V) then begin PopRoots(1); Exit(False); end;
     end;
     Inc(K);
   end;

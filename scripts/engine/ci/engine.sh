@@ -502,7 +502,7 @@ scripts/engine/unit-fpc.sh engine \
 timeout 20 build/closure-capture-test
 STEP
 
-step "A host's list of rejected promises skips what is no rejected promise" <<'STEP'
+step "A host's list of rejected promises skips the handled and the canceled" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/unhandled-rejection-list-test scripts/engine/unhandled-rejection-list-test.pas
 timeout 20 build/unhandled-rejection-list-test
@@ -674,6 +674,17 @@ scripts/engine/unit-fpc.sh engine \
 timeout 120 build/charge-cut-nursery-test
 STEP
 
+step "The collection before the memory limit counts what the nursery's cells take in old space" <<'STEP'
+scripts/engine/unit-fpc.sh runner \
+  -obuild/promoted-cells-limit-test scripts/engine/promoted-cells-limit-test.pas
+timeout 120 build/promoted-cells-limit-test
+STEP
+
+step "A chain of values holds what a plain list of the same operations holds, while the heap collects" <<'STEP'
+scripts/engine/unit-fpc.sh engine -obuild/value-chain-test scripts/engine/value-chain-test.pas
+timeout 120 build/value-chain-test
+STEP
+
 step "An embedder keeps compiled modules and a hit runs as a compile from source does" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/module-compile-cache-test scripts/engine/module-compile-cache-test.pas
@@ -819,6 +830,12 @@ scripts/engine/unit-fpc.sh engine \
   -obuild/late-modules-test scripts/engine/late-modules-test.pas
 timeout 60 build/late-modules-test
 GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=16 timeout 120 build/late-modules-test
+STEP
+
+step "A list of thousands of waiting imports is gone through once (#3757)" <<'STEP'
+scripts/engine/unit-fpc.sh runner \
+  -obuild/waiting-imports-test scripts/engine/waiting-imports-test.pas
+timeout 120 build/waiting-imports-test
 STEP
 
 # the second run checks the heap at every collection of a small nursery
