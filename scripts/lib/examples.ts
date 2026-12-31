@@ -25,6 +25,8 @@ export interface Run {
   /** Commands for a second terminal, for a program that runs until it is
    *  stopped. They start when it has printed its `output`. */
   meanwhile?: Run[];
+  /** Whether it opens a window, and runs until a person closes that. */
+  window?: true;
 }
 
 export interface Example {
@@ -38,6 +40,9 @@ export interface Example {
    *  when it does not answer. */
   network?: string;
   page?: PageRun;
+  /** The systems it runs on, when not on all: "darwin", "linux", "win32", or
+   *  one with its processor, "arm64", "x64" or "ia32", such as "win32-x64". */
+  systems?: string[];
   runs: Run[];
 }
 
@@ -64,6 +69,7 @@ export type ExampleFolder = Example & { folder: string };
 type Kind = (value: unknown) => boolean;
 const isText: Kind = (value) => typeof value === "string" && value !== "";
 const isNumber: Kind = (value) => typeof value === "number";
+const isSystem: Kind = (value) => typeof value === "string" && /^(darwin|linux|win32)(-(arm64|x64|ia32))?$/.test(value);
 const listOf = (kind: Kind): Kind => (value) => Array.isArray(value) && value.every(kind);
 const someOf = (kind: Kind): Kind => (value) => listOf(kind)(value) && (value as unknown[]).length > 0;
 const isLine: Kind = (value) =>
@@ -79,7 +85,8 @@ const hasShape = (value: unknown, needed: Record<string, Kind>, optional: Record
 const isRun: Kind = (value) =>
   hasShape(value, { command: isText, output: listOf(isLine) }, { errors: listOf(isLine), exitCode: isNumber }) ||
   // A program that runs until it is stopped has no exit code of its own.
-  hasShape(value, { command: isText, output: listOf(isLine), meanwhile: someOf(isRun) });
+  hasShape(value, { command: isText, output: listOf(isLine), meanwhile: someOf(isRun) }) ||
+  hasShape(value, { command: isText, output: listOf(isLine), window: (one) => one === true });
 const isRequest: Kind = (value) => hasShape(value, { method: isText, path: isText }, { body: isText });
 const isFileMap: Kind = (value) => typeof value === "object" && value !== null && Object.values(value).every(isText);
 const isPageRun: Kind = (value) =>
@@ -88,7 +95,7 @@ const isExample: Kind = (value) =>
   hasShape(
     value,
     { title: isText, text: isText, files: someOf(isText), runs: someOf(isRun) },
-    { setup: isText, network: isText, page: isPageRun },
+    { setup: isText, network: isText, page: isPageRun, systems: someOf(isSystem) },
   );
 
 /** Every example below `root`, the repository's `examples/`, by path. */

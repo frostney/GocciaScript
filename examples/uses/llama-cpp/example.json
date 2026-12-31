@@ -1,0 +1,16 @@
+{
+  "title": "A language model with llama.cpp",
+  "text": "`story.ts` loads a model with llama.cpp and lets it finish a sentence. `header.ts` reads llama.cpp's own header, so no binding is written by hand. The setup gets llama.cpp and a model of 1 MB, which is too small to make much sense, and needs clang.",
+  "files": ["story.ts", "header.ts", "libraries.sh", "clang.sh"],
+  "systems": ["darwin-arm64", "linux", "win32-x64"],
+  "network": "https://huggingface.co/ggml-org/models",
+  "setup": "sh libraries.sh",
+  "runs": [
+    {
+      "command": "GocciaRunner story.ts --allow-ffi",
+      "output": [
+        "One day, a robot named Bobo went to the park with his mom. They saw a big tree with a big box. The box was very small and shiny. Bobo was very happy. He wanted to play with the box."
+      ]
+    }
+  ]
+}

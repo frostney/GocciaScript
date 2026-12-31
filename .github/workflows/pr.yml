@@ -1436,13 +1436,19 @@ jobs:
       - name: Add hosts-file-only names
         run: .github/scripts/add-hosts-file-fixtures.sh
 
+      # The desktop app in examples/ opens a window with it, on xvfb's screen.
+      - name: Install GTK 4
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 xvfb xauth
+
       # The checks are independent processes, so they run three at a time;
       # scripts/run-cli-checks.ts lists them.
       - name: Run CLI behaviour checks
         env:
           GOCCIA_HOSTS_FILE_FIXTURE: goccia-hosts-file.test
           GOCCIA_FETCH_IPV6_HOST: goccia-hosts-ipv6.test
-        run: bun run scripts/run-cli-checks.ts
+        run: xvfb-run -a bun run scripts/run-cli-checks.ts
 
       - name: Check es-toolkit validation runner
         run: bun run scripts/test-es-toolkit-validation.ts

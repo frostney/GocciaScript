@@ -119,12 +119,13 @@ test("the panel names where a run's downloads come from", () => {
 test("what is different in a browser shows its code as code", () => {
   const engine = { version: "nightly", module: { url: "/GocciaRunner.wasm" } };
   const html = renderToStaticMarkup(<Examples engine={engine} />);
-  const servers = EXAMPLE_PROGRAMS.filter(({ page }) => page?.note);
-  expect(servers.length).toBeGreaterThan(0);
-  expect(html.match(/<code[^>]*>tcp\.page\.ts<\/code>/g)).toHaveLength(
-    servers.length,
+  const inPlace = EXAMPLE_PROGRAMS.flatMap(({ page }) =>
+    Object.values(page?.instead ?? {}),
   );
-  expect(html.includes("`tcp.page.ts`")).toBe(false);
+  expect(inPlace).toContain("tcp.page.ts");
+  const shown = [...html.matchAll(/<code[^>]*>(\w+\.page\.ts)<\/code>/g)];
+  expect(shown.map(([, file]) => file)).toEqual(inPlace);
+  expect(html.includes(".page.ts`")).toBe(false);
 });
 
 test("the panels' texts have their code marked", () => {

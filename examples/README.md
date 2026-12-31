@@ -37,6 +37,7 @@ The files directly in this folder are single scripts that `GocciaRunner` runs wi
 | `setup` | A command to give once, first. Optional |
 | `network` | A URL the example needs. When it does not answer, the check leaves the example out and says so. Optional |
 | `page` | How the website runs it in the visitor's browser, [below](#in-the-page). Optional |
+| `systems` | The systems it runs on, as Node.js names them: `darwin`, `linux`, `win32`, or one with its processor (`arm64`, `x64` or `ia32`), such as `win32-x64`. All when left out |
 | `runs` | The commands to give, one after another |
 
 A run has:
@@ -48,6 +49,7 @@ A run has:
 | `errors` | The lines it prints on standard error. Not compared when left out |
 | `exitCode` | `0` when left out |
 | `meanwhile` | Runs for a second terminal. The command is then one that runs until it is stopped, and these start when it has printed its `output`. It has no `errors` and no `exitCode` |
+| `window` | `true` for a program that opens a window and runs until a person closes it. The check stops it after 3 seconds, before which it must not end or print more than its `output`. It has no `errors`, `exitCode` or `meanwhile`. On your machine, the check opens a window only when you name the example |
 
 ### In the page
 

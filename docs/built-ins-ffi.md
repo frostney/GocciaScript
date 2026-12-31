@@ -228,6 +228,8 @@ A callback is always `cdecl`. On 32-bit Windows, do not give one to a function t
 
 ## Related Documentation
 
+- [Box2D and raylib from their headers](../examples/uses/c-library/header.ts) — an example that reads a C header with libclang and binds what it declares
+- [A desktop app](../examples/gui-app/window.ts) — an example that calls AppKit, User32 and GTK 4, with callbacks for clicks and typing
 - [Built-in Objects](built-ins.md) — index of core and runtime built-ins
 - [ADR 0095](adr/0095-custom-bidirectional-ffi-abi-engine.md) — custom bidirectional ABI architecture and trade-offs
 - [ADR 0102](adr/0102-explicit-bounded-ffi-call-descriptors.md) — explicit bounded high-arity, variadic, aggregate-metadata, and nullable-call contracts

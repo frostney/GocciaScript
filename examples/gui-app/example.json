@@ -1,0 +1,21 @@
+{
+  "title": "Desktop app",
+  "text": "This opens a small window that splits a bill. Its buttons and its field are the system's own, on macOS, Windows and Linux. `app.tsx` says what the window shows, as components, and `window.ts` calls the C functions of the system it runs on, so there is nothing to compile. On Linux it needs GTK 4, and on Windows the 64-bit GocciaScript.",
+  "files": [
+    "app.tsx",
+    "ui.ts",
+    "window.ts",
+    "window.macos.ts",
+    "window.windows.ts",
+    "window.linux.ts",
+    "goccia.json"
+  ],
+  "systems": ["darwin", "linux", "win32-x64"],
+  "page": {
+    "note": "A browser can't open a window of the system, so `window.page.ts` draws it as HTML here, in place of `window.ts`. Each time you click or change the bill, the page runs the program again and gives it everything you've done so far.",
+    "instead": { "window.ts": "window.page.ts" }
+  },
+  "runs": [
+    { "command": "GocciaRunner app.tsx --allow-ffi", "output": [], "window": true }
+  ]
+}

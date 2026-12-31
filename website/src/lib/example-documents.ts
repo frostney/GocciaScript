@@ -172,15 +172,30 @@ addEventListener("focusout", ({ target }) => {
   restored = undefined;
   send(target, valueOf(target));
 });
+// A drawing that comes while the mouse or the space bar is down waits for the
+// click, or the pressed button would be gone before it.
+let isPressed = false, waiting;
+addEventListener("pointerdown", ({ button }) => { isPressed = button === 0; });
+addEventListener("keydown", ({ key }) => { if (key === " ") isPressed = true; });
+for (const end of ["pointerup", "pointercancel", "keyup", "blur"])
+  addEventListener(end, () => setTimeout(() => {
+    isPressed = false;
+    if (waiting !== undefined) draw(waiting);
+  }));
 addEventListener("message", ({ data, source }) => {
   if (source !== parent) return;
+  if (isPressed) waiting = data.html;
+  else draw(data.html);
+});
+const draw = (html) => {
+  waiting = undefined;
   const old = document.activeElement;
   const isTyping = old?.matches(FIELD) && old.type !== "checkbox" &&
     (old === restored || old.value !== old.defaultValue) &&
     !(sent?.element === old && sent.value === old.value);
   const hasFocus = document.hasFocus();
   isDrawing = true;
-  document.body.innerHTML = data.html;
+  document.body.innerHTML = html;
   isDrawing = false;
   restored = undefined;
   const field = old?.id && document.getElementById(old.id);
@@ -190,5 +205,5 @@ addEventListener("message", ({ data, source }) => {
     if (field.matches("[data-event]")) restored = field;
   }
   if (hasFocus) field.focus();
-});`,
+};`,
 );

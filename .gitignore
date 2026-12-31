@@ -31,6 +31,10 @@ source/app/__history/
 # Mac OS files
 .DS_Store
 
+# What the examples download and draw
+examples/uses/*/libraries/
+examples/uses/c-library/wall.png
+
 # Node modules
 node_modules/
 

@@ -22,6 +22,12 @@ import { clean, mkdtemp } from "./test-cli/tmpdir";
 
 const EXAMPLES = resolve("examples");
 const TIME_LIMIT = 120_000;
+/** The processor GocciaRunner is built for. The Windows checks run a 32-bit one with a 64-bit Bun. */
+const ARCH = ((): string => {
+  if (process.platform !== "win32") return process.arch;
+  const program = readFileSync(PROGRAMS.runner.path);
+  return program.readUInt16LE(program.readUInt32LE(0x3c) + 4) === 0x14c ? "ia32" : process.arch;
+})();
 const GOCCIA = new Map(
   Object.values(PROGRAMS).map(({ path }) => [path.match(/(\w+)(\.exe)?$/)![1], resolve(path)]),
 );
@@ -56,7 +62,7 @@ function runToEnd({ command, output, errors, exitCode = 0 }: Run, cwd: string): 
 }
 
 /** Starts a program that runs until it is stopped, and gives the other commands while it does. */
-async function runMeanwhile({ command, output, meanwhile = [] }: Run, cwd: string): Promise<void> {
+async function runUntilStopped({ command, output, meanwhile = [], window }: Run, cwd: string): Promise<void> {
   const logs = mkdtemp("goccia-example-log-");
   const [stdout, stderr] = ["out", "err"].map((name) => join(logs, name));
   const files = [stdout, stderr].map((path) => openSync(path, "w"));
@@ -77,8 +83,10 @@ async function runMeanwhile({ command, output, meanwhile = [] }: Run, cwd: strin
       await Bun.sleep(50);
     }
     for (const run of meanwhile) await perform(run, cwd);
-    await Promise.race([server.exited, Bun.sleep(200)]); // One that dies of the last command needs a moment to end.
-    if (hasEnded()) throw new Error(`it ended while the other commands ran, with ${server.signalCode ?? `exit code ${server.exitCode}`}`);
+    // One that dies of the last command, or of opening its window, needs a moment to end.
+    await Promise.race([server.exited, Bun.sleep(window ? 3_000 : 200)]);
+    if (window) compare("standard output", readFileSync(stdout, "utf8"), output); // It may have said since that there is no window.
+    if (hasEnded()) throw new Error(`it ended before it was stopped, with ${server.signalCode ?? `exit code ${server.exitCode}`}`);
   } finally {
     server.kill();
     await server.exited;
@@ -90,7 +98,7 @@ async function runMeanwhile({ command, output, meanwhile = [] }: Run, cwd: strin
 
 async function perform(run: Run, cwd: string): Promise<void> {
   try {
-    await (run.meanwhile ? runMeanwhile(run, cwd) : runToEnd(run, cwd));
+    await (run.meanwhile || run.window ? runUntilStopped(run, cwd) : runToEnd(run, cwd));
   } catch (error) {
     throw new Error(`$ ${run.command}\n${error instanceof Error ? error.message : error}`);
   }
@@ -111,7 +119,7 @@ function unnamedFiles({ folder, files, page }: ExampleFolder): string[] {
 }
 
 /** Files that several examples have a copy of, since a visitor takes one folder. The copies stay the same. */
-const SHARED = ["esm-sh.ts", "http.ts", "tcp.ts", "tcp.page.ts"];
+const SHARED = ["clang.sh", "esm-sh.ts", "header.ts", "http.ts", "tcp.ts", "tcp.page.ts"];
 
 function differingCopies(examples: ExampleFolder[]): string[] {
   return SHARED.filter((file) => {
@@ -138,9 +146,11 @@ async function runAll({ folder, files, setup, runs }: ExampleFolder): Promise<vo
 }
 
 async function check(example: ExampleFolder): Promise<string> {
-  const { folder, network } = example;
+  const { folder, network, systems, runs } = example;
   const unnamed = unnamedFiles(example);
   if (unnamed.length > 0) throw new Error(`"files" leaves out ${unnamed.join(", ")}`);
+  if (systems && !systems.includes(process.platform) && !systems.includes(`${process.platform}-${ARCH}`)) return `left out: it runs on ${systems.join(" and ")}`;
+  if (runs.some((run) => run.window) && names.length === 0 && process.env.GITHUB_ACTIONS !== "true") return "left out: it opens a window, so name it to run it";
   if (network && !(await answers(network))) {
     if (process.env.GITHUB_ACTIONS === "true") console.log(`::warning::examples/${folder} did not run: ${network} does not answer`);
     return `left out: ${network} does not answer`;
