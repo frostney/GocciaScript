@@ -17782,6 +17782,90 @@ await section("Runner: a later import() loads a changed data module again (#3947
   }
 });
 
+await section("Runner: a module version a newer file replaced is freed once nothing needs it (#3951)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const tree = writeSandboxTree(tmp, [
+      {
+        path: "/main.js",
+        text: [
+          'import fs from "fs";',
+          "const pause = new Int32Array(new SharedArrayBuffer(4));",
+          "const write = (path, text) => {",
+          "  Atomics.wait(pause, 0, 0, 2);",
+          "  fs.writeFileSync(path, text);",
+          "};",
+          'const save = (version) => write("/big.js", `export const version = ${version};\\n` +',
+          '  "export const now = () => version;\\nexport const rows = [version];\\n");',
+          "// what the versions exported, and how many of those are still in memory",
+          "const seen = [];",
+          "const note = ({ rows }) => {",
+          "  seen.push(new WeakRef(rows));",
+          "  return rows[0];",
+          "};",
+          "const left = async () => {",
+          "  await null;",
+          "  Goccia.gc();",
+          "  return seen.filter((ref) => ref.deref() !== undefined).length;",
+          "};",
+          "save(1);",
+          "// what keeps version 1: a namespace, a function, an importer, a deferred namespace, and a module that passes its",
+          "// exports on and whose own namespace is made only later",
+          'const namespace = await import("/big.js");',
+          "const { now } = namespace;",
+          'const importer = await import("/importer.js");',
+          'const deferred = await import.defer("/big.js");',
+          'await import("/holder.js");',
+          "// two imports under way with a save between their jobs: each gets the version it found, and the first one's goes",
+          "save(2);",
+          'const second = import("/big.js").then(note);',
+          "Promise.resolve().then(() => save(3));",
+          'const third = import("/big.js").then(note);',
+          'console.log("under way:", (await Promise.all([second, third])).join(), "left:", await left());',
+          "// each version is also imported by a module that does not link, and by one that is only loaded (import.source)",
+          "// beside it a data module, a cycle and a module that awaits are written again",
+          "for (const version of [4, 5, 6, 7, 8]) {",
+          "  save(version);",
+          '  write("/data.json", `{ "rows": [${version}] }`);',
+          '  write("/one.js", `import "/two.js"; export const rows = [${version}];`);',
+          '  write("/two.js", `import { rows as others } from "/one.js"; export const rows = [${version}, () => others];`);',
+          '  write("/waits.js", `await null; export const rows = [${version}];`);',
+          '  for (const path of ["/big.js", "/data.json", "/one.js", "/two.js", "/waits.js"])',
+          '    if (note(await import(path)) !== version) throw new Error(path + " did not load version " + version);',
+          '  write("/unlinked.js", `import { missing } from "/big.js"; // ${version}`);',
+          '  const failure = await import("/unlinked.js").catch((error) => error.name);',
+          '  if (failure !== "SyntaxError") throw new Error("an import of a missing export gave " + failure);',
+          '  write("/source.js", `import "/big.js"; // ${version}`);',
+          '  await import.source("/source.js").catch(() => {});',
+          "}",
+          'console.log("later ones left:", await left(), "of", seen.length);',
+          'const passed = await import("/passes-on.js");',
+          'console.log("kept:", [namespace.version, now(), importer.read(), deferred.version, passed.version].join());',
+          'console.log("rows:", [namespace, deferred, passed].map(({ rows }) => rows[0]).join());',
+          "// a version that throws, and what a deferred namespace made of it still throws",
+          'write("/bad.js", "throw new Error(\'first\');");',
+          'const bad = await import.defer("/bad.js");',
+          "const message = () => { try { return String(bad.x); } catch (error) { return error.message; } };",
+          "const thrown = message();",
+          'write("/bad.js", "export const x = 2;");',
+          'console.log("thrown:", thrown, (await import("/bad.js")).x, message());',
+        ].join("\n"),
+      },
+      { path: "/importer.js", text: 'import { version } from "/big.js";\nexport const read = () => version;\n' },
+      { path: "/passes-on.js", text: 'export * from "/big.js";\n' },
+      { path: "/holder.js", text: 'import "/passes-on.js";\n' },
+    ]);
+    const res = spawnSync([RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
+      { stdout: "pipe", stderr: "pipe" });
+    const out = normalizeLineEndings(res.stdout.toString());
+    for (const line of ["under way: 2,3 left: 1", "later ones left: 5 of 27", "kept: 1,1,1,1,1", "rows: 1,1,1", "thrown: first 2 first"])
+      if (res.exitCode !== 0 || !containsLine(out, line))
+        throw new Error(`A replaced module version: expected "${line}" (exit ${res.exitCode}):\n${out}${res.stderr.toString()}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner sandbox mode: fs errors are Node-shaped...", async () => {
   const tmp = makeNativeTmp();
   try {
