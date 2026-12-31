@@ -1747,14 +1747,6 @@
       if (!GlobalIsFinite(value)) throw rangeError("Invalid value: " + value);
       return [value, SingularRelativeTimeUnit(unit)];
     }
-    function rtfLocale(s) {
-      if (s.icuLocale === undefined) {
-        var l = removeUnicodeExtension(s.locale), px = StringPrototypeIndexOf(l, "-x-");
-        if (px >= 0) l = StringPrototypeSlice(l, 0, px);
-        s.icuLocale = l + "-u-nu-" + s.numberingSystem;
-      }
-      return s.icuLocale;
-    }
     // the words without ICU, where every locale resolves to English: a unit for one and for more
     var EN_UNITS = {
       long: { second: ["second", "seconds"], minute: ["minute", "minutes"], hour: ["hour", "hours"], day: ["day", "days"],
@@ -1780,25 +1772,39 @@
       }
       return s.nf;
     }
+    // the text ICU writes for value in unit with the digits of numberingSystem, undefined where it does not know them
+    function icuRelativeText(s, value, unit, numberingSystem) {
+      var l = icuLocale(s);
+      l = StringPrototypeSlice(l, 0, l.length - s.numberingSystem.length) + numberingSystem;
+      return intlOp(14, l, value, unit, s.numeric, s.style);
+    }
     // value in unit as text, x being value's magnitude as text
     function relativeText(s, value, unit, x) {
-      var text = intlOp(14, rtfLocale(s), value, unit, s.numeric, s.style);
+      var text = icuRelativeText(s, value, unit, s.numberingSystem);
       if (text !== undefined) return text;
+      var nf = rtfNumberFormat(s);
+      if (x === undefined) x = FormatNumeric(nf, MathAbs(value));
+      text = icuRelativeText(s, value, unit, "latn");
+      if (text !== undefined) {
+        // an older ICU lacks the digits: its text with its number in ASCII digits, and x in the number's place
+        var o = rec();
+        o.numberingSystem = "latn";
+        var latin = FormatNumeric(initNumberFormat(removeUnicodeExtension(s.locale), o), MathAbs(value));
+        var at = StringPrototypeIndexOf(text, latin);
+        if (at < 0 || isWordWithDigit(s, value, unit, text)) return text;
+        return StringPrototypeSlice(text, 0, at) + x + StringPrototypeSlice(text, at + latin.length);
+      }
       if (s.numeric === "auto" && (value === -1 || value === 0 || value === 1)) {
         text = englishWord(s.style, unit, value);
         if (text !== undefined) return text;
       }
-      var nf = rtfNumberFormat(s);
-      if (x === undefined) x = FormatNumeric(nf, MathAbs(value));
       x += (s.style === "narrow" ? "" : " ") + EN_UNITS[s.style][unit][x === FormatNumeric(nf, 1) ? 0 : 1];
       return value < 0 || (value === 0 && 1 / value < 0) ? x + " ago" : "in " + x;
     }
     // whether text is a word that holds a digit, as "+2 d." for two days in Norwegian: other digits leave a word as it is
     function isWordWithDigit(s, value, unit, text) {
       if (s.numeric !== "auto" || value % 1 !== 0 || MathAbs(value) > 2) return false;
-      var l = rtfLocale(s), digits = s.numberingSystem === "arab" ? "latn" : "arab";
-      l = StringPrototypeSlice(l, 0, l.length - s.numberingSystem.length) + digits;
-      return intlOp(14, l, value, unit, s.numeric, s.style) === text;
+      return icuRelativeText(s, value, unit, s.numberingSystem === "arab" ? "latn" : "arab") === text;
     }
     method(RelativeTimeFormatProto, "format", { format(value, unit) {
       var s = slotsOf(this, "RelativeTimeFormat", "Intl.RelativeTimeFormat.prototype.format"), a = rtfArgs(value, unit);

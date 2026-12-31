@@ -26,6 +26,10 @@ describe.runIf(isIntl && typeof Intl.RelativeTimeFormat !== "undefined")("Intl.R
     expect(rtf.format(-2, "day")).toBe("2 days ago");
   });
 
+  test("shortens a relative name with its style", () => {
+    expect(new Intl.RelativeTimeFormat("en", { style: "short", numeric: "auto" }).format(-1, "year")).toBe("last yr.");
+  });
+
   test("formats style-specific relative units", () => {
     const shortFormat = new Intl.RelativeTimeFormat("en-US", { style: "short" });
     const narrowFormat = new Intl.RelativeTimeFormat("en-US", { style: "narrow" });
@@ -49,6 +53,14 @@ describe.runIf(isIntl && typeof Intl.RelativeTimeFormat !== "undefined")("Intl.R
     expect(optionFormat.format(-1234, "day")).toBe("\u0661\u066c\u0662\u0663\u0664 days ago");
     expect(localeFormat.format(-1234, "day")).toBe("\u06f1\u066c\u06f2\u06f3\u06f4 days ago");
     expect(icuFormat.format(1234, "day")).toBe("dans \u0661\u066c\u0662\u0663\u0664 jours");
+  });
+
+  // ICU 74 does not know the digits of "gara", and the text is the locale's own all the same
+  test.runIf(hasFullICU && Intl.supportedValuesOf("numberingSystem").includes("gara"))("keeps the locale's words with every numbering system", () => {
+    const three = new Intl.NumberFormat("de", { numberingSystem: "gara" }).format(3);
+    expect(new Intl.RelativeTimeFormat("de", { numberingSystem: "gara" }).format(3, "day")).toBe(`in ${three} Tagen`);
+    expect(new Intl.RelativeTimeFormat("de", { numberingSystem: "gara", numeric: "auto" }).format(1, "day")).toBe("morgen");
+    expect(new Intl.RelativeTimeFormat("ar", { numberingSystem: "gara" }).format(2, "day")).toBe("خلال يومين");
   });
 
   test("reads -0 as the past, and as no distance at all with numeric auto", () => {
@@ -101,7 +113,6 @@ describe.runIf(isIntl && typeof Intl.RelativeTimeFormat !== "undefined")("Intl.R
     ["de", 3, "day", "in 3 Tagen", { numeric: "auto" }],
     ["es-MX", -1, "week", "la semana pasada", { numeric: "auto" }],
     ["cs", 3, "month", "za 3 měs.", { style: "short" }],
-    ["en", -1, "year", "last yr.", { style: "short", numeric: "auto" }],
   ]) {
     const format = new Intl.RelativeTimeFormat(locale, options);
     // an ICU can lack a locale: without ICU all of them, on WebAssembly most
