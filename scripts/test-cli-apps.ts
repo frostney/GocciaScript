@@ -26167,6 +26167,208 @@ await section("Memory budget: the job queue's growth stays within the limit (#36
   }
 });
 
+// A spread copies an array in pieces, and still charges one instruction unit
+// for each value and each hole, once (#3712): a hole ends its piece, and the
+// next piece must not pay again for the values the last one paid for.
+await section("Instruction budget: a spread charges each value and each hole of an array once (#3712)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const failures: string[] = [];
+    const file = join(tmp, "spread.js");
+    // the units that are too few, and enough; `fill` spends 10,000 of its own
+    const cases: [string, string, number, number][] = [
+      ["holes", "const a = Array(10000);", 9000, 11000],
+      ["a value among holes", "const a = Array(10000); a[5000] = 1;", 9000, 11000],
+      ["values", "const a = Array(10000).fill(7);", 19000, 22000],
+    ];
+    for (const [label, setup, tooFew, enough] of cases) for (const jit of ["0", "1"]) {
+      writeFileSync(file, `${setup}\nconsole.log([...a].length);\n`);
+      const env = { ...process.env, GOCCIA_JIT: jit, GOCCIA_JIT_HOT: "1" };
+      for (const [limit, passes] of [[enough, true], [tooFew, false]] as const) {
+        const run = spawnSync([RUNNER, `--max-instructions=${limit}`, "--output=json", file], { stdout: "pipe", stderr: "pipe", timeout: 60_000, env });
+        const json = JSON.parse(run.stdout.toString());
+        const got = json.ok ? json.stdout.trim() : json.error?.type;
+        if (got !== (passes ? "10000" : "InstructionLimitError"))
+          failures.push(`a spread of 10,000 ${label} with ${limit} units, GOCCIA_JIT=${jit}: got ${JSON.stringify(got)}`);
+      }
+    }
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
+// The lists the engine keeps for a script stay within the limit too (#3715,
+// #3712). Before, each was copied into twice its room with the old copy still
+// live, and a copy that did not fit after the collections was made all the
+// same: one Object.defineProperty of a long array's next index peaked at 1.61
+// times a 10 MiB limit, `then` on one pending promise 0.43 MB past 18 MiB,
+// `new WeakRef` 0.50 MB past 28 MiB, Promise.reject() with no handler 0.74 MB
+// past it. A list whose owner can throw has its growth reserved first, so the
+// refusal leaves the array as it was; one whose owner cannot, such as a
+// promise's reactions, grows by a small segment and copies nothing. The same
+// holds for an async generator's waiting requests, the array a rest parameter
+// collects, the slots of a mapped arguments object, the two arrays a typed
+// array is sorted through, and what JSON.parse, split and a typed array's
+// filter and from collect.
+// Each case runs interpreted and compiled. Where the script still has the list
+// after its refusal, it says that what was added before is all there. The
+// rows for `await` and for a rejection handled at once stayed within the
+// limit before too, and guard the paths they take now.
+await section("Memory budget: the lists the engine grows for a script stay within the limit (#3715, #3712)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const failures: string[] = [];
+    const NURSERY_SLACK = 64 * 1024;
+    // one definition of the next index of a full array, which the refusal leaves as it was
+    const define = (call: string) => [
+      "const a = new Array(1000000).fill(7);",
+      "const data = { value: 1, writable: true, enumerable: true, configurable: true };",
+      `try { ${call} console.log("defined " + a.length); } catch (e) {`,
+      '  console.log(e.name + " " + a.length + " " + (1000000 in a) + " " + a[999999] + " " + Object.isExtensible(a));',
+      "}",
+    ].join("\n");
+    const refusedDefine = /^RangeError 1000000 false 7 true$/;
+    // a loop that runs until the limit refuses a step; `after` says what the list holds then
+    const loop = (setup: string, step: string, after: string) => [
+      setup,
+      "let n = 0;",
+      `try { while (true) { ${step} n++; } } catch (e) { console.log(e.name); }`,
+      after,
+    ].join("\n");
+    const caught = /^RangeError$/;
+    const allRan = /^RangeError\nall ran$/;
+    // label, the script, what it should print, the limits, a module, the exit code, and more flags
+    const cases: { label: string; source: string; expected: RegExp; limits: string[]; module?: boolean; fails?: true | "either"; refused?: true; flags?: string[] }[] = [
+      { label: "Object.defineProperty at the next index", source: define("Object.defineProperty(a, a.length, data);"), expected: refusedDefine, limits: ["10MiB", "16MiB"] },
+      { label: "Object.defineProperties at the next index", source: define("Object.defineProperties(a, { [a.length]: data });"), expected: refusedDefine, limits: ["10MiB"] },
+      { label: "Reflect.defineProperty past the next index", source: define("Reflect.defineProperty(a, a.length + 20, data);"), expected: refusedDefine, limits: ["10MiB"] },
+      { label: "a getter defined at the next index", source: define("Object.defineProperty(a, a.length, { get: () => 1, configurable: true });"), expected: refusedDefine, limits: ["10MiB"] },
+      {
+        label: "then on one pending promise, which is then resolved",
+        source: loop("let resolve, ran = 0; const p = new Promise((r) => { resolve = r; }); const f = () => { ran++; };", "p.then(f);",
+          'resolve(1); p.then(() => console.log(ran >= n && ran <= n + 1 ? "all ran" : ran + " of " + n + " ran"));'),
+        expected: allRan,
+        limits: ["18MiB", "28MiB", "40MiB"],
+      },
+      {
+        label: "catch on one pending promise, which is then rejected",
+        source: loop("let reject, ran = 0; const p = new Promise((_, r) => { reject = r; }); const f = () => { ran++; };", "p.catch(f);",
+          'reject(1); p.catch(() => console.log(ran >= n && ran <= n + 1 ? "all ran" : ran + " of " + n + " ran"));'),
+        expected: allRan,
+        limits: ["18MiB", "40MiB"],
+      },
+      {
+        label: "an await of one pending promise in each async call",
+        source: loop("const p = new Promise(() => {}); const f = async () => { await p; };", "f();", ""),
+        // a refusal inside f rejects its promise and the loop goes on, up to the refusal that ends the run or, at
+        // the loop's own step, one the script catches
+        expected: /^(RangeError)?$/,
+        refused: true,
+        limits: ["16MiB", "28MiB"],
+        module: true,
+        fails: "either",
+      },
+      { label: "new WeakRef", source: loop("", "new WeakRef({ n });", ""), expected: caught, limits: ["16MiB", "18MiB", "28MiB"] },
+      { label: "deref of one WeakRef", source: loop("const target = {}; const r = new WeakRef(target);", "r.deref();", ""), expected: caught, limits: ["28MiB"] },
+      {
+        label: "Promise.reject with no handler",
+        source: loop("const e = new Error('unhandled');", "Promise.reject(e);", ""),
+        expected: caught,
+        limits: ["16MiB", "28MiB"],
+        fails: true,
+      },
+      {
+        label: "Promise.reject handled at once",
+        source: loop("const f = () => {}; const kept = [];", "const p = Promise.reject(n); p.catch(f); kept.push(p);", ""),
+        expected: caught,
+        limits: ["16MiB", "28MiB"],
+      },
+      {
+        label: "next on an async generator that waits",
+        source: loop("const it = { async *g() { yield 1; } }.g();", "it.next();", ""),
+        expected: caught,
+        limits: ["16MiB", "28MiB"],
+      },
+      {
+        label: "a rest parameter of 900,000 arguments",
+        source: loop("const list = new Array(900000).fill(0); const kept = []; const f = (...rest) => rest;", "kept.push(f.apply(null, list));", "console.log(kept.every((k) => k.length === 900000));"),
+        expected: /^RangeError\ntrue$/,
+        limits: ["10MiB", "16MiB", "18MiB"],
+      },
+      {
+        label: "a mapped arguments object of 900,000 arguments",
+        source: loop("const list = new Array(900000).fill(0); const kept = []; function f(x) { return arguments; }", "kept.push(f.apply(null, list));", ""),
+        expected: caught,
+        // a pointer is 4 bytes on 32-bit, where the slots and names take 25 MiB with the two lists, not 28
+        limits: ["16MiB", "22MiB"],
+        flags: ["--compat-function", "--compat-arguments-object", "--compat-non-strict-mode"],
+      },
+      {
+        label: "a typed array sorted with a comparison function",
+        source: "const a = new Float64Array(1000000); a[0] = 5; try { a.sort((x, y) => x - y); console.log('sorted'); } catch (e) { console.log(e.name + ' ' + a[0]); }",
+        expected: /^RangeError 5$/,
+        limits: ["10MiB", "18MiB"],
+      },
+      {
+        label: "a typed array from an endless iterable",
+        source: "try { Float64Array.from({ *[Symbol.iterator]() { while (true) yield 0; } }); } catch (e) { console.log(e.name); }",
+        expected: caught,
+        limits: ["28MiB"],
+      },
+      {
+        label: "JSON.parse of a long array",
+        source: "const s = '[' + '0,'.repeat(3000000) + '0]'; try { JSON.parse(s); console.log('parsed'); } catch (e) { console.log(e.name); }",
+        expected: caught,
+        limits: ["28MiB", "40MiB"],
+      },
+      {
+        label: "split of a long string into its characters",
+        source: "const s = 'ab'.repeat(2000000); try { s.split(''); console.log('split'); } catch (e) { console.log(e.name + ' ' + s.length); }",
+        expected: /^RangeError 4000000$/,
+        limits: ["40MiB"],
+      },
+      {
+        label: "filter of a long typed array",
+        source: "const a = new Uint8Array(3000000); try { a.filter(() => true); console.log('filtered'); } catch (e) { console.log(e.name + ' ' + a.length); }",
+        expected: /^RangeError 3000000$/,
+        limits: ["28MiB", "40MiB"],
+      },
+    ];
+    for (const { label, source, expected, limits, module, fails, refused, flags = [] } of cases) for (const limit of limits) for (const jit of ["interpreted", "compiled"]) {
+      const at = `${label} at ${limit} (${jit})`;
+      const file = join(tmp, module ? "lists.mjs" : "lists.js");
+      writeFileSync(file, source + "\n");
+      const env = jit === "compiled" ? { ...process.env, GOCCIA_JIT: "1", GOCCIA_JIT_HOT: "1" } : { ...process.env, GOCCIA_JIT: "0" };
+      const run = spawnSync([RUNNER, `--max-memory=${limit}`, "--compat-while-loops", ...flags, "--output=json", file], { stdout: "pipe", stderr: "pipe", timeout: 120_000, env });
+      let json: any = null;
+      try {
+        json = JSON.parse(run.stdout.toString());
+      } catch {
+        failures.push(`${at}: expected a JSON report, got exit ${run.exitCode}${run.signalCode ? ` (${run.signalCode})` : ""}:\n${run.stdout.toString()}${run.stderr.toString()}`);
+        continue;
+      }
+      // Windows ends console lines with \r\n
+      const said = (json.stdout ?? "").replace(/\r\n/g, "\n").trim();
+      if (!expected.test(said)) failures.push(`${at}: expected ${expected}, got ${JSON.stringify(json.stdout)} ${JSON.stringify(json.error)}`);
+      if (fails !== "either" && (run.exitCode !== 0) !== (fails === true)) failures.push(`${at}: exit ${run.exitCode}, ${JSON.stringify(json.error)}`);
+      // the script or the run ended by the limit
+      if (refused && said !== "RangeError" && !/memory limit/.test(json.error?.message ?? ""))
+        failures.push(`${at}: expected a memory refusal, got exit ${run.exitCode}, ${JSON.stringify(json.error)}`);
+      const gc = json.memory?.gc;
+      if (typeof gc?.limitBytes !== "number") {
+        failures.push(`${at}: the report has no memory.gc`);
+        continue;
+      }
+      if (gc.peakLiveBytes > gc.limitBytes + NURSERY_SLACK)
+        failures.push(`${at}: the live heap should stay within the limit, peak ${gc.peakLiveBytes} of ${gc.limitBytes}`);
+    }
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
 // With --max-stack=0 nothing bounds a bytecode recursion but the memory
 // ceiling, so the VM stacks are charged to it (ADR 0130). They were neither
 // charged nor gated before, and this script grew until the kernel's OOM
@@ -30348,23 +30550,29 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
         throw new Error(`${label} --max-stack=100: expected the RangeError at ${file}, got exit ${exitCode}:\n${out}`);
     }
 
-    // a data file the host parses: a refusal no script can catch ends the step as the spent memory limit, at the file
+    // a data file the host parses: a refusal no script can catch ends the step as the spent memory limit, at the file.
+    // One long array is refused before it grows; many short ones take the live heap past the limit
     const dataDir = join(tmp, "data");
     mkdirSync(dataDir);
     for (const [name, source] of Object.entries(common)) writeFileSync(join(dataDir, name), source);
     const big = `{"big": [${Array(3_000_000).fill("0").join(",")}]}`;
     writeFileSync(join(dataDir, "big.json"), big);
     writeFileSync(join(dataDir, "bigman.json"), `{"host:big": {"type": "json", "content": ${big}}}`);
-    for (const [label, args, file] of [
-      ["Runner --globals data", [RUNNER, "--max-memory=16777216", "--globals=big.json", "main.js"], "big.json"],
-      ["Runner --modules data", [RUNNER, "--max-memory=16777216", "--modules=bigman.json", "main.js"], "bigman.json"],
-      ["TestRunner --globals data", [TESTRUNNER, "--no-progress", "--max-memory=16777216", "--globals=big.json", "main.test.js"], "big.json"],
-      ["BenchmarkRunner --modules data", [BENCHRUNNER, "--no-progress", "--max-memory=16777216", "--modules=bigman.json", "main.bench.js"], "bigman.json"],
+    writeFileSync(join(dataDir, "arrays.json"), `{"many": [${Array(300_000).fill("[0]").join(",")}]}`);
+    const grown = /Fatal error: An allocation of (\d+) bytes does not fit under the memory limit of 16777216 bytes\n/;
+    const live = /Fatal error: Live heap of (\d+) bytes exceeds the memory limit of 16777216 bytes\n/;
+    for (const [label, args, file, ending] of [
+      ["Runner --globals data", [RUNNER, "--max-memory=16777216", "--globals=big.json", "main.js"], "big.json", grown],
+      ["Runner --globals many arrays", [RUNNER, "--max-memory=16777216", "--globals=arrays.json", "main.js"], "arrays.json", live],
+      ["Runner --modules data", [RUNNER, "--max-memory=16777216", "--modules=bigman.json", "main.js"], "bigman.json", grown],
+      ["TestRunner --globals data", [TESTRUNNER, "--no-progress", "--max-memory=16777216", "--globals=big.json", "main.test.js"], "big.json", grown],
+      ["BenchmarkRunner --modules data", [BENCHRUNNER, "--no-progress", "--max-memory=16777216", "--modules=bigman.json", "main.bench.js"], "bigman.json", grown],
     ] as const) {
       const { exitCode, stdout, stderr } = run([...args], dataDir);
       const out = stdout + stderr;
-      const live = /Fatal error: Live heap of (\d+) bytes exceeds the memory limit of 16777216 bytes\n/.exec(out);
-      if (exitCode !== 1 || !live || Number(live[1]) <= 16777216 ||
+      const bytes = Number(ending.exec(out)?.[1]);
+      // a refused growth is smaller than the limit it does not fit under; a live heap past it is larger
+      if (exitCode !== 1 || !(ending === live ? bytes > 16777216 : bytes > 0 && bytes < 16777216) ||
           !out.includes(`  --> ${join(dataDir, file)}\n`) || out.includes("ENTRY RAN"))
         throw new Error(`${label} --max-memory: expected the spent memory limit at ${file}, got exit ${exitCode}:\n${out}`);
     }
@@ -30428,7 +30636,7 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
     writeFileSync(join(configDataDir, "goccia.json"), JSON.stringify({ modules: "./bigman.json" }));
     const configData = run([RUNNER, "--max-memory=16777216", "main.js"], configDataDir);
     if (configData.exitCode !== 1 || !configData.stdout.includes(`  --> ${join(configDataDir, "bigman.json")}\n`) ||
-        !configData.stdout.includes("Fatal error: Live heap of "))
+        !grown.test(configData.stdout))
       throw new Error(`Runner, a config's data manifest under --max-memory: expected the spent limit at bigman.json, got exit ${configData.exitCode}:\n${configData.stdout}${configData.stderr}`);
     // a config that a config extends, whose own parse spends the limit, is named, not the config that extends it
     const extendsDir = join(dataDir, "extends");
@@ -30438,7 +30646,7 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
     writeFileSync(join(extendsDir, "goccia.json"), JSON.stringify({ extends: "./base.json" }));
     const extended = run([RUNNER, "--max-memory=16777216", "main.js"], extendsDir);
     if (extended.exitCode !== 1 || !extended.stdout.includes(`  --> ${join(extendsDir, "base.json")}\n`) ||
-        !extended.stdout.includes("Fatal error: Live heap of "))
+        !grown.test(extended.stdout))
       throw new Error(`Runner, an extended config under --max-memory: expected the spent limit at base.json, got exit ${extended.exitCode}:\n${extended.stdout}${extended.stderr}`);
 
     // a small set-up that fits under a small limit still runs: what it keeps stays counted, and leaves room

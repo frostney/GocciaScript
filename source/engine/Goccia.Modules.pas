@@ -312,7 +312,7 @@ implementation
 
 uses
   SysUtils, Classes, Generics.Collections, Goccia.FileUtils, Goccia.Error.Messages, Goccia.Error.Suggestions, Goccia.VM,
-  Goccia.Weak, Goccia.Lazy,
+  Goccia.Weak, Goccia.Lazy, Goccia.ValueChain,
   Goccia.Compiler, Goccia.Eval, Goccia.FileExtensions, Goccia.ModuleResolver, Goccia.Promise,
   Goccia.ThreadCleanupRegistry, Goccia.TextEncoding, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.Bytecode.Profile, Goccia.SHA256,
   Goccia.ThreadState, Goccia.UnicodeStringList, Goccia.BaseMap, Goccia.OrderedStringMap, Goccia.HashMap, Goccia.TextSemantics, Goccia.StringHash;
@@ -434,7 +434,8 @@ threadvar
   EvalStarts: Int64;       { the evaluations InnerModuleEvaluation started (TModRec.EvalStart) }
   ModRoots: TValue;     { a rooted array: RS slots per module }
   ImportsMade: Int64;       { the import() calls and waiting entries so far (ImportMark) }
-  { a rooted array of [job, async context] per import() or entry that waits for a module's source (HOST_MODULE_LATER) }
+  { a rooted chain (Goccia.ValueChain) of a job and its async context per import() or entry that waits for a
+    module's source (HOST_MODULE_LATER) }
   WaitingImports: TValue;
   { the attempts to load the graph of an import() or an entry so far; the one running now, 0 for a load nothing can wait
     in; and whether the load that just failed did because a source comes later, with no error pending }
@@ -4156,8 +4157,8 @@ function ImportJob(Args: PValue; Argc: Integer; var Res: TValue): Boolean; forwa
 procedure WaitForSource(Rec: Integer);
 begin
   PushRoot(NewDataNative(ImportJob, 0, RootAt(Rec)));
-  ArrayPush(ObjOf(WaitingImports), RootAt(TempTop - 1));
-  ArrayPush(ObjOf(WaitingImports), GetAsyncContext);
+  ChainAdd(WaitingImports, RootAt(TempTop - 1));
+  ChainAdd(WaitingImports, GetAsyncContext);
   PopRoots(1);
 end;
 
@@ -4388,12 +4389,12 @@ end;
 
 function ImportsWaiting: Boolean;
 begin
-  Result := IsObject(WaitingImports) and (ArrayLen(ObjOf(WaitingImports)) > 0);
+  Result := not ChainIsEmpty(WaitingImports);
 end;
 
 procedure DiscardWaitingImports;
 begin
-  if ImportsWaiting then WaitingImports := MkPtr(NewArray(0, 0));
+  WaitingImports := VUndefined;
 end;
 
 function ImportMark: Int64;
@@ -4402,37 +4403,35 @@ begin
 end;
 
 procedure DiscardWaitingImportsFrom(Mark: Int64);
-var I, J, Kept: Integer; E, Rec: PValueArray;
+var I, J, Kept: Integer; Rec: PValueArray;
 begin
   if not ImportsWaiting then Exit;
   Kept := 0;
-  for I := 0 to ArrayLen(ObjOf(WaitingImports)) div 2 - 1 do
+  for I := 0 to ChainCount(WaitingImports) div 2 - 1 do
   begin
-    E := ObjOf(WaitingImports)^.Elements;
-    Rec := PValueArray(PtrOf(ObjOf(E^.Data[I * 2])^.Aux1));
+    Rec := PValueArray(PtrOf(ObjOf(ChainGet(WaitingImports, I * 2))^.Aux1));
     if NumOf(Rec^.Data[IMPORT_NUMBER]) >= Mark then Continue;
-    for J := 0 to 1 do ValueArrayStore(E, Kept * 2 + J, E^.Data[I * 2 + J]);
+    for J := 0 to 1 do ChainSet(WaitingImports, Kept * 2 + J, ChainGet(WaitingImports, I * 2 + J));
     Inc(Kept);
   end;
-  ArraySetLength(ObjOf(WaitingImports), Kept * 2);
+  ChainTruncate(WaitingImports, Kept * 2);
 end;
 
 function EndEntryWait: Boolean;
-var I, J, N, Rec: Integer; E: PValueArray; M: TModRec; SavedLast: Boolean;
+var I, J, N, Rec: Integer; M: TModRec; SavedLast: Boolean;
 begin
   Result := False;
   if not ImportsWaiting or not EntryEvaluationPending then Exit;
   Rec := TempTop;
   PushRoot(VUndefined);
-  N := ArrayLen(ObjOf(WaitingImports)) div 2;
+  N := ChainCount(WaitingImports) div 2;
   for I := 0 to N - 1 do
   begin
-    E := ObjOf(WaitingImports)^.Elements;
-    TempRoots[Rec] := ObjOf(E^.Data[I * 2])^.Aux1;
+    TempRoots[Rec] := ObjOf(ChainGet(WaitingImports, I * 2))^.Aux1;
     if not ImportHas(Rec, IMPORT_ENTRY) or (ImportField(Rec, IMPORT_PROMISE) <> EntryEvalPromise) then Continue;
     Result := True;
-    for J := I * 2 to N * 2 - 3 do ValueArrayStore(E, J, E^.Data[J + 2]);
-    ArraySetLength(ObjOf(WaitingImports), N * 2 - 2);
+    for J := I * 2 to N * 2 - 3 do ChainSet(WaitingImports, J, ChainGet(WaitingImports, J + 2));
+    ChainTruncate(WaitingImports, N * 2 - 2);
     Break;
   end;
   if Result then
@@ -4454,6 +4453,8 @@ end;
 { ResumeWaitingImports starts a new list and leaves this one as it was }
 function WaitingImportList: TValue;
 begin
+  { a chain of its own even while nothing waits, so that an import that waits later joins this one }
+  if WaitingImports = VUndefined then WaitingImports := EmptyChain;
   Result := WaitingImports;
 end;
 
@@ -4463,15 +4464,15 @@ begin
 end;
 
 procedure ResumeWaitingImports;
-var I: Integer; E: PValueArray;
+var I: Integer; Waiting: TValue;
 begin
   if not ImportsWaiting then Exit;
   PushRoot(WaitingImports);
   DiscardWaitingImports;
-  for I := 0 to ArrayLen(ObjOf(RootAt(TempTop - 1))) div 2 - 1 do
+  for I := 0 to ChainCount(RootAt(TempTop - 1)) div 2 - 1 do
   begin
-    E := ObjOf(RootAt(TempTop - 1))^.Elements;
-    EnqueueCallbackIn(E^.Data[I * 2], E^.Data[I * 2 + 1]);
+    Waiting := RootAt(TempTop - 1);
+    EnqueueCallbackIn(ChainGet(Waiting, I * 2), ChainGet(Waiting, I * 2 + 1));
   end;
   PopRoots(1);
 end;
@@ -5147,7 +5148,6 @@ begin
   AddRoot(@WaitingImports);
   ModRoots := MkPtr(NewArray(0, 64));
   ImportsMade := 0;
-  WaitingImports := MkPtr(NewArray(0, 0));
   ImportHook := @DoImport;
   ImportMetaHook := @DoImportMeta;
   ModSlotNameHook := @ModSlotName;

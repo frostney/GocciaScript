@@ -502,7 +502,7 @@ scripts/engine/unit-fpc.sh engine \
 timeout 20 build/closure-capture-test
 STEP
 
-step "A host's list of rejected promises skips what is no rejected promise" <<'STEP'
+step "A host's list of rejected promises skips the handled and the canceled" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/unhandled-rejection-list-test scripts/engine/unhandled-rejection-list-test.pas
 timeout 20 build/unhandled-rejection-list-test
@@ -647,6 +647,11 @@ step "A run that creeps up to its memory limit keeps the young values it stores"
 scripts/engine/unit-fpc.sh engine \
   -obuild/charge-cut-nursery-test scripts/engine/charge-cut-nursery-test.pas
 timeout 120 build/charge-cut-nursery-test
+STEP
+
+step "A chain of values holds what a plain list of the same operations holds, while the heap collects" <<'STEP'
+scripts/engine/unit-fpc.sh engine -obuild/value-chain-test scripts/engine/value-chain-test.pas
+timeout 120 build/value-chain-test
 STEP
 
 step "An embedder keeps compiled modules and a hit runs as a compile from source does" <<'STEP'
