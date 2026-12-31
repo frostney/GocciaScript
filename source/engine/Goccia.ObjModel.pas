@@ -1809,17 +1809,10 @@ begin
 end;
 
 { 10.2.4.1 %ThrowTypeError% }
-{ a function the legacy function reflection serves: non-strict and ordinary (no arrow, method, class, generator
-  or async function) }
-function IsSloppyOrdinary(F: TValue): Boolean;
-var T: PFuncTemplate;
+{ a function the legacy function reflection serves (Goccia.Instructions' IsSloppyOrdinary) }
+function IsSloppyFunction(F: TValue): Boolean;
 begin
-  Result := False;
-  if not IsObject(F) or (ObjOf(F)^.OKind <> okFunction) then Exit;
-  T := PFuncTemplate(ObjOf(F)^.Native);
-  { a Script's, a module's or eval code's own closure is no function of the program's }
-  Result := not (T^.IsStrict or T^.IsArrow or T^.IsMethod or T^.IsClassCtor or T^.IsGenerator or T^.IsAsync or
-    T^.TopLevel);
+  Result := IsObject(F) and (ObjOf(F)^.OKind = okFunction) and IsSloppyOrdinary(PFuncTemplate(ObjOf(F)^.Native));
 end;
 
 { %ThrowTypeError%, the getter and setter of Function.prototype.caller and .arguments. Read on a non-strict
@@ -1832,7 +1825,7 @@ var I, J, N, K, Base, Argc: Integer; T: PFuncTemplate; C: TValue;
   Acts: array of record Closure: TValue; Tpl: PFuncTemplate; Base, Argc: Integer; end;
 begin
   Result := False;
-  if not IsSloppyOrdinary(F) then Exit;
+  if not IsSloppyFunction(F) then Exit;
   Result := True;
   Res := VNull;
   { the active calls, oldest first: each frame, then the frames the optimizing tier inlined into its code that an
@@ -1866,7 +1859,7 @@ begin
       end;
       J := I - 1;
       while (J >= 0) and (Acts[J].Tpl^.SourceName = '<eval>') do Dec(J);
-      if (J >= 0) and IsSloppyOrdinary(Acts[J].Closure) then Res := Acts[J].Closure;
+      if (J >= 0) and IsSloppyFunction(Acts[J].Closure) then Res := Acts[J].Closure;
       Exit;
     end;
 end;

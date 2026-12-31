@@ -266,6 +266,13 @@ for f in opt-inline-recv opt-phi-unbox opt-new-array opt-string-fold opt-exit-ba
     scripts/engine/ci/prints-ok.sh env "$mode" build/engine/goccia scripts/engine/regress/$f.js
   done
 done
+# four functions of the last script keep a parameter's object allocated: a region that is not made would test the baseline
+scripts/engine/ci/prints-ok.sh --log "$RUNNER_TEMP/optlog.txt" env GOCCIA_OPTLOG=1 \
+  build/engine/goccia scripts/engine/regress/legacy-reflection-optimized.js
+for f in loop7 loop8 loop9 own; do
+  grep "^virt $f .*:param" "$RUNNER_TEMP/optlog.txt"
+  grep -q "^opt $f .* ok TRUE" "$RUNNER_TEMP/optlog.txt"
+done
 STEP
 
 # Optimized code keeps a loop's locals in registers, and gives the frame the value each has where it leaves: at a
