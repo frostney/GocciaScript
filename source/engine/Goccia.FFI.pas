@@ -2439,7 +2439,8 @@ begin
     end;
     {$ENDIF}
     try
-      Guard := TGocciaFFILibraryGuard.Create(LibPath, PinnedLoadPath);
+      { nothing checks the neighbours of a provider package's library against their pins on Windows, so it gets none }
+      Guard := TGocciaFFILibraryGuard.Create(LibPath, PinnedLoadPath, not IsBare and not IsProvider);
     except
       on E: Exception do
       begin

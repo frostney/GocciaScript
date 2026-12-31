@@ -89,7 +89,9 @@ unscoped and no layer has an `ffi` deny scope.
 
 A grant for a library covers the libraries it needs, on every platform: the `ffi` scopes judge only what a script
 opens. On Linux `FFI.open` loads those that the library finds in its own directory (`$ORIGIN`) before it
-([ADR 0432](adr/0432-ffi-loads-a-library-s-neighbours-first.md)).
+([ADR 0432](adr/0432-ffi-loads-a-library-s-neighbours-first.md)). On Windows it has the loader look in the library's
+own directory for them first, then where Windows looks by itself; a library in a
+[provider package](provider-imports.md#verify-on-load) is the exception.
 
 A path the loader would receive as another name fails to load after the capability decision, and the `TypeError`
 says why (`Failed to load library: <path> (<reason>)`): one written with an embedded NUL or an unpaired surrogate,

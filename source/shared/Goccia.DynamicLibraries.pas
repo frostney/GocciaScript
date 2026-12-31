@@ -24,7 +24,11 @@ const
   NilHandle = TLibHandle(0);
 
 function LoadLibrary(const APath: string): TLibHandle;
-{ Why the last LoadLibrary on this thread gave NilHandle, in the platform's
+{ LoadLibrary for an absolute APath, with what the library needs also looked for
+  in its own directory. Only Windows has to be asked: other loaders follow the
+  run path that the library names itself. }
+function LoadLibraryWithNeighbours(const APath: string): TLibHandle;
+{ Why the last load on this thread gave NilHandle, in the platform's
   words; '' when it does not say. Ask before any other call to the loader. }
 function LoadLibraryError: string;
 procedure UnloadLibrary(const AHandle: TLibHandle);
@@ -64,6 +68,19 @@ begin
     Result := TLibHandle(Winapi.Windows.LoadLibraryW(PWideChar(APath)));
     {$ENDIF}
   {$ENDIF}
+end;
+
+function LoadLibraryWithNeighbours(const APath: string): TLibHandle;
+begin
+  {$IF DEFINED(MSWINDOWS) AND NOT DEFINED(GOCCIA_NO_DYNAMIC_LIBRARIES)}
+  Result := TLibHandle(LoadLibraryExW(PWideChar(UnicodeString(APath)), 0,
+    LOAD_WITH_ALTERED_SEARCH_PATH));
+  { That looks in the library's directory in place of the program's, where the
+    plain load still finds what the library needs. }
+  if (Result <> NilHandle) or (GetLastError <> ERROR_MOD_NOT_FOUND) then
+    Exit;
+  {$IFEND}
+  Result := LoadLibrary(APath);
 end;
 
 function LoadLibraryError: string;
