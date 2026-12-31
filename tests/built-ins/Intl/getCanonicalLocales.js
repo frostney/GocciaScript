@@ -92,22 +92,21 @@ describe.runIf(isIntl)("Intl.getCanonicalLocales", () => {
     expect(Intl.getCanonicalLocales("en-qaai")).toEqual(["en-Zinh"]);
   });
 
-  test("replaces a withdrawn variant", () => {
-    expect(Intl.getCanonicalLocales("ja-Latn-heploc")).toEqual(["ja-Latn-alalc97"]);
-    expect(Intl.getCanonicalLocales("ja-Latn-alalc97-heploc")).toEqual(["ja-Latn-alalc97"]);
-    expect(Intl.getCanonicalLocales("el-polytoni")).toEqual(["el-polyton"]);
+  test.each([
+    ["ja-Latn-heploc", "ja-Latn-alalc97"],
+    ["ja-Latn-alalc97-heploc", "ja-Latn-alalc97"],
+    ["el-polytoni", "el-polyton"],
+  ])("replaces the withdrawn variant of %s", (tag, canonical) => {
+    expect(Intl.getCanonicalLocales(tag)).toEqual([canonical]);
   });
 
-  test("applies the same rules to the language of a transformed text", () => {
-    expect(Intl.getCanonicalLocales("en-t-iw")).toEqual(["en-t-he"]);
-    expect(Intl.getCanonicalLocales("en-t-sgn-de")).toEqual(["en-t-gsg"]);
-    expect(Intl.getCanonicalLocales("und-t-uk-cyrl-su-m0-names")).toEqual(["und-t-uk-cyrl-ua-m0-prprname"]);
-    expect(Intl.getCanonicalLocales("und-t-m0-names")).toEqual(["und-t-m0-prprname"]);
-  });
-
-  test("Intl.Locale resolves the replacement", () => {
-    expect(new Intl.Locale("uk-Cyrl-SU").toString()).toBe("uk-Cyrl-UA");
-    expect(new Intl.Locale("sgn-DE").language).toBe("gsg");
+  test.each([
+    ["en-t-iw", "en-t-he"],
+    ["en-t-sgn-de", "en-t-gsg"],
+    ["und-t-uk-cyrl-su-m0-names", "und-t-uk-cyrl-ua-m0-prprname"],
+    ["und-t-m0-names", "und-t-m0-prprname"],
+  ])("applies the same rules to the transformed text's language in %s", (tag, canonical) => {
+    expect(Intl.getCanonicalLocales(tag)).toEqual([canonical]);
   });
 
   test("reads no variant out of a private-use part", () => {

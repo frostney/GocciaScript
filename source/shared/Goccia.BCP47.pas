@@ -30,8 +30,8 @@ function CanonicalizeBcp47Tag(const ATag: TBcp47Tag): string;
   order }
 function NormalizeBcp47Syntax(const ATag: TBcp47Tag): TBcp47Tag;
 { The value of a `t` extension in two: the language tag it may start with, and
-  its fields with the separator before them (`de-de-m0-names` is `de-de` and
-  `-m0-names`). }
+  its fields, without the separator between the two (`de-de-m0-names` is
+  `de-de` and `m0-names`). }
 procedure SplitTransformedExtension(const AValue: string;
   out ALanguage, AFields: string);
 
@@ -665,8 +665,7 @@ begin
   SplitTransformedExtension(LowerCase(AValue), Language, Fields);
   Result := '';
   if Language <> '' then
-    Result := LowerCase(CanonicalizeBcp47Tag(
-      NormalizeBcp47Syntax(ParseBcp47Tag(Language))));
+    Result := LowerCase(CanonicalizeBcp47Tag(ParseBcp47Tag(Language)));
 
   Parts := SplitByHyphen(Fields);
   Index := 0;
