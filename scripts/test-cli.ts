@@ -2416,6 +2416,43 @@ const work = async (input) => {
   }
 }
 
+console.log("Closures over many variables (time that follows the count)...");
+{
+  // The engine keeps the captured variables of running functions in the order
+  // of their places on the stack. A variable captured below others moved all
+  // of those up, so a closure over n variables that names two groups of them
+  // in turn, as the initializer of a class of private methods does, took time
+  // in n squared, all inside one instruction (#4098). On x86-64 Linux the
+  // fixed engine gave 1.4 to 2.2, and the moves gave 6.0 to 6.6.
+  const tmp = mkdtemp("goccia-closure-captures-");
+  try {
+    const small = 1_000;
+    const maker = (size: number) => {
+      const indexes = Array.from({ length: size }, (_, i) => i);
+      return `export const make = () => {
+  let ${["a", "b"].map((group) => indexes.map((i) => `${group}${i} = ${i}`).join(", ")).join(",\n    ")};
+  return () => { ${indexes.map((i) => `a${i}; b${i};`).join(" ")} return a1 + b1; };
+};\n`;
+    };
+    for (const size of [small, small * GROWTH_FACTOR]) writeFileSync(join(tmp, `make-${size}.js`), maker(size));
+    expectGrowsLinearly("a closure over two groups of variables in turn", tmp, {
+      source: `import { make as makeSmall } from "./make-${small}.js";
+import { make as makeLarge } from "./make-${small * GROWTH_FACTOR}.js";
+const prepare = (size) => {
+  const make = size === ${small} ? makeSmall : makeLarge;
+  if (make()() !== 2) throw new Error("the closure should read its variables");
+  return make;
+};
+const work = (make) => make();`,
+      unit: "pairs of variables",
+      run: "closure",
+      runs: "closures",
+    }, small, { bound: 3.6, timeout: 300_000 });
+  } finally {
+    clean(tmp);
+  }
+}
+
 console.log("Intl.DateTimeFormat keeps its formatter open between calls...");
 {
   // A format opened an ICU formatter and closed it again on every call:

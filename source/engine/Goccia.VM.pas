@@ -3992,6 +3992,11 @@ end;
 
 { ---------------- upvalues ---------------- }
 
+const
+  FRAME_REGISTERS = 65536;   { more than a frame has: an instruction names a register in 16 bits }
+  UPVALS_MOVED_SINGLY = 64;  { a closure's capture that moves more open upvalues than this has the rest of the
+    closure's captures opened with it, in one pass }
+
 { room for one more open upvalue }
 procedure GrowOpenUpvals; noinline;
 begin
@@ -3999,43 +4004,114 @@ begin
   ReallocMem(OpenUpvals, OpenCap * SizeOf(TValue));
 end;
 
-function FindOrOpenUpval(Idx: Integer): TValue;
-var I, J, Lo, Hi, Mid: Integer; U: PUpval; V: TValue;
+{ the place in OpenUpvals, which is sorted by stack index ascending, of the last upvalue at or below stack index Idx,
+  or -1 (a function that makes many closures keeps many open, so a linear scan per capture was quadratic) }
+function LastOpenUpval(Idx: Integer): Integer;
+var Lo, Hi, Mid: Integer;
 begin
-  { OpenUpvals is sorted by stack index ascending: find the last one at or below Idx (a function that makes many
-    closures keeps many open, so a linear scan per capture was quadratic) }
+  Lo := 0; Hi := OpenCount - 1; Result := -1;
+  while Lo <= Hi do
+  begin
+    Mid := (Lo + Hi) shr 1;
+    if PUpval(PtrOf(OpenUpvals[Mid]))^.StackIndex <= Idx then begin Result := Mid; Lo := Mid + 1; end
+    else Hi := Mid - 1;
+  end;
+end;
+
+{ opens an upvalue for each register of the frame at Base that template T captures at First (a register) or after
+  and that has none open, and puts them into OpenUpvals in one pass. One at a time, a capture below the ones before
+  it moves all of those up, so a class of n private methods, whose initializer names each private name and its method
+  in turn, took time in n squared. The new cells wait in the closure's value array, the topmost temporary root, from
+  First on: a collection finds them there, and the caller then stores the captures over them. }
+procedure OpenCaptures(T: PFuncTemplate; First, Base: Integer); noinline;
+var Missing: array[0..FRAME_REGISTERS div 64 - 1] of UInt64; { a bit for each register }
+  Bit, Left: UInt64; J, I, Top, Count, Reg, W: Integer; Ups: PValueArray; V: TValue;
+begin
+  Top := -1;
+  for J := First to High(T^.Upvals) do
+    if T^.Upvals[J].FromParentLocal and (T^.Upvals[J].Index > Top) then Top := T^.Upvals[J].Index;
+  FillChar(Missing, (Top div 64 + 1) * SizeOf(UInt64), 0);
+  Count := 0;
+  for J := First to High(T^.Upvals) do
+  begin
+    if not T^.Upvals[J].FromParentLocal then Continue;
+    Reg := T^.Upvals[J].Index;
+    Bit := UInt64(1) shl (Reg and 63);
+    if (Missing[Reg shr 6] and Bit) <> 0 then Continue;
+    I := LastOpenUpval(Base + Reg);
+    if (I >= 0) and (PUpval(PtrOf(OpenUpvals[I]))^.StackIndex = Base + Reg) then Continue;
+    Missing[Reg shr 6] := Missing[Reg shr 6] or Bit;
+    Inc(Count);
+  end;
+  for J := 0 to Count - 1 do
+  begin
+    V := MkPtr(NewUpval);
+    ValueArrayStore(PValueArray(PtrOf(RootAt(TempTop - 1))), First + J, V);
+  end;
+  while OpenCount + Count > OpenCap do GrowOpenUpvals;
+  { nothing below allocates: from the highest register down, each new upvalue behind the open ones below it }
+  Ups := PValueArray(PtrOf(RootAt(TempTop - 1)));
+  I := OpenCount - 1;
+  Inc(OpenCount, Count);
+  for W := Top shr 6 downto 0 do
+  begin
+    Left := Missing[W];
+    while Left <> 0 do
+    begin
+      J := BsrQWord(Left);
+      Left := Left xor (UInt64(1) shl J);
+      Reg := Base + W * 64 + J;
+      while (I >= 0) and (PUpval(PtrOf(OpenUpvals[I]))^.StackIndex > Reg) do
+      begin
+        OpenUpvals[I + Count] := OpenUpvals[I];
+        Dec(I);
+      end;
+      Dec(Count);
+      V := Ups^.Data[First + Count];
+      PUpval(PtrOf(V))^.StackIndex := Reg;
+      OpenUpvals[I + 1 + Count] := V;
+    end;
+  end;
+end;
+
+{ FindOrOpenUpval's rarer case, a stack index below the last open upvalue's }
+function FindOrOpenUpvalBelow(Idx: Integer; T: PFuncTemplate; Capture: Integer): TValue; noinline;
+var I, J: Integer; U: PUpval;
+begin
+  I := LastOpenUpval(Idx);
+  if (I >= 0) and (PUpval(PtrOf(OpenUpvals[I]))^.StackIndex = Idx) then Exit(OpenUpvals[I]);
+  if (T <> nil) and (OpenCount - I > UPVALS_MOVED_SINGLY) then
+  begin
+    OpenCaptures(T, Capture, Idx - T^.Upvals[Capture].Index);
+    Exit(OpenUpvals[LastOpenUpval(Idx)]);
+  end;
+  U := NewUpval;
+  U^.StackIndex := Idx;
+  Result := MkPtr(U);
+  if OpenCount >= OpenCap then GrowOpenUpvals;
+  for J := OpenCount - 1 downto I + 1 do OpenUpvals[J + 1] := OpenUpvals[J];
+  OpenUpvals[I + 1] := Result;
+  Inc(OpenCount);
+end;
+
+{ the open upvalue of stack index Idx, opened when there is none. T, when it is not nil, is the template of the closure
+  being made, whose capture Capture this is and whose value array is the topmost temporary root (OpenCaptures) }
+function FindOrOpenUpval(Idx: Integer; T: PFuncTemplate = nil; Capture: Integer = 0): TValue; inline;
+var U: PUpval;
+begin
   { the common case: a capture in the frame on top, above every open upvalue (or the newest one again) }
   if OpenCount > 0 then
   begin
     U := PUpval(PtrOf(OpenUpvals[OpenCount - 1]));
     if U^.StackIndex = Idx then Exit(OpenUpvals[OpenCount - 1]);
-    if U^.StackIndex < Idx then
-    begin
-      U := NewUpval;
-      U^.StackIndex := Idx;
-      V := MkPtr(U);
-      if OpenCount >= OpenCap then GrowOpenUpvals;
-      OpenUpvals[OpenCount] := V;
-      Inc(OpenCount);
-      Exit(V);
-    end;
+    if U^.StackIndex > Idx then Exit(FindOrOpenUpvalBelow(Idx, T, Capture));
   end;
-  Lo := 0; Hi := OpenCount - 1; I := -1;
-  while Lo <= Hi do
-  begin
-    Mid := (Lo + Hi) shr 1;
-    if PUpval(PtrOf(OpenUpvals[Mid]))^.StackIndex <= Idx then begin I := Mid; Lo := Mid + 1; end
-    else Hi := Mid - 1;
-  end;
-  if (I >= 0) and (PUpval(PtrOf(OpenUpvals[I]))^.StackIndex = Idx) then Exit(OpenUpvals[I]);
   U := NewUpval;
   U^.StackIndex := Idx;
-  V := MkPtr(U);
+  Result := MkPtr(U);
   if OpenCount >= OpenCap then GrowOpenUpvals;
-  for J := OpenCount - 1 downto I + 1 do OpenUpvals[J + 1] := OpenUpvals[J];
-  OpenUpvals[I + 1] := V;
+  OpenUpvals[OpenCount] := Result;
   Inc(OpenCount);
-  Result := V;
 end;
 
 procedure CloseUpvals(FromIdx: Integer); inline;
@@ -11809,7 +11885,7 @@ begin
     for J := 0 to NP - 1 do
     begin
       NP2 := GCMinorCount;
-      if T^.Upvals[J].FromParentLocal then V := FindOrOpenUpval(Fr^.Base + T^.Upvals[J].Index)
+      if T^.Upvals[J].FromParentLocal then V := FindOrOpenUpval(Fr^.Base + T^.Upvals[J].Index, T, J)
       else V := PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[T^.Upvals[J].Index];
       if GCVerify and not NurseryCellOK(RootAt(TempTop - 1)) then
       begin
