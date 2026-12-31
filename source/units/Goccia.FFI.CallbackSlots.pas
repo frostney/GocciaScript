@@ -62,6 +62,9 @@ function AllocateFFICallbackSlot(const AContext: Pointer;
   const AReturnFloatSize: LongWord;
   out ACodePointer: Pointer): Integer;
 procedure ReleaseFFICallbackSlot(const ASlot: Integer);
+{ whether ACode is a slot's code, as native code hands it back. AContext is what this thread's open callback there was
+  allocated with, nil when the slot is free or another thread's }
+function FFICallbackSlotAt(const ACode: Pointer; out AContext: Pointer): Boolean;
 function ConsumeFFICallbackThreadViolation(const ASlot: Integer): Boolean;
 { whether any slot has one, whoever owns it: a look at each of an engine's own slots is not worth it without }
 function FFICallbackThreadViolationPending: Boolean;
@@ -92,6 +95,9 @@ var
   // whether one of its thread's slots does, and this lets it answer without
   // scanning the table in the ordinary case that none is pending anywhere.
   GPendingThreadViolationCount: Integer;
+  // The slots' lowest and highest code address, set once at start-up: every
+  // other function's address is told from a slot's without a scan or the lock.
+  GLowestSlotCode, GHighestSlotCode: NativeUInt;
 
 // The only writer of a slot's ForeignThreadViolation, so that the pending
 // count stays exact. The caller holds GCallbackSlotLock.
@@ -687,6 +693,10 @@ begin
     Code := CodePointerForSlot(I);
     if not Assigned(Code) then
       raise EInvalidOpException.Create('FFI callback slot table is incomplete');
+    if (I = 0) or (NativeUInt(Code) < GLowestSlotCode) then
+      GLowestSlotCode := NativeUInt(Code);
+    if NativeUInt(Code) > GHighestSlotCode then
+      GHighestSlotCode := NativeUInt(Code);
     for J := 0 to I - 1 do
       if Code = CodePointerForSlot(J) then
         raise EInvalidOpException.Create(
@@ -789,6 +799,29 @@ begin
   finally
     CriticalSectionLeave(GCallbackSlotLock);
   end;
+end;
+
+function FFICallbackSlotAt(const ACode: Pointer; out AContext: Pointer): Boolean;
+var
+  I: Integer;
+begin
+  AContext := nil;
+  Result := False;
+  if (ACode = nil) or (NativeUInt(ACode) < GLowestSlotCode) or
+     (NativeUInt(ACode) > GHighestSlotCode) then Exit;
+  for I := 0 to MAX_FFI_CALLBACK_SLOTS - 1 do
+    if CodePointerForSlot(I) = ACode then
+    begin
+      CriticalSectionEnter(GCallbackSlotLock);
+      try
+        if GCallbackSlots[I].Active and
+           (GCallbackSlots[I].OwnerThreadId = GetGocciaThreadId) then
+          AContext := GCallbackSlots[I].Context;
+      finally
+        CriticalSectionLeave(GCallbackSlotLock);
+      end;
+      Exit(True);
+    end;
 end;
 
 function ConsumeFFICallbackThreadViolation(const ASlot: Integer): Boolean;

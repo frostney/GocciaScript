@@ -1,9 +1,9 @@
 unit Goccia.FFI;
-{ The FFI global (docs/built-ins-ffi.md): FFI.open, FFILibrary (bind, symbol, close, path, closed), FFIPointer,
-  FFI.nullptr and FFI.suffix. The native calls go through Goccia's engine-independent FFI units: the descriptors and
-  their layout (Goccia.FFI.Types), the compiled call plans (Goccia.FFI.ABI, Goccia.FFI.Call) and the library guard
-  (Goccia.FFI.LibraryGuard). This unit is their JS face, as Goccia.Builtins.GlobalFFI and Goccia.Values.FFILibrary /
-  FFIPointer are GocciaScript's.
+{ The FFI global (docs/built-ins-ffi.md): FFI.open, FFILibrary (bind, symbol, close, path, closed), FFIPointer
+  (address, isNull, and the memory behind it), FFI.nullptr and FFI.suffix. The native calls go through Goccia's
+  engine-independent FFI units: the descriptors and their layout (Goccia.FFI.Types), the compiled call plans
+  (Goccia.FFI.ABI, Goccia.FFI.Call) and the library guard (Goccia.FFI.LibraryGuard). This unit is their JS face, as
+  Goccia.Builtins.GlobalFFI and Goccia.Values.FFILibrary / FFIPointer are GocciaScript's.
 
   FFI objects are ordinary objects with internal slots holding ids into this thread's tables (libraries, bound
   functions). Nothing here is finalized by the collector: the libraries and the bound functions' plans are released
@@ -31,11 +31,14 @@ uses
   SysUtils, Math,
   Goccia.CapabilityAudit, Goccia.DiagnosticPaths, Goccia.Error.Messages, Goccia.Error.Suggestions, Goccia.FFI.ABI, Goccia.FFI.Call, Goccia.FFI.LibraryGuard,
   Goccia.FFI.CallbackSlots, Goccia.FFI.Types, Goccia.FFI.UTF8String, Goccia.URI,
-  Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Eval, Goccia.Typed, Goccia.ThreadCleanupRegistry,
+  Goccia.Core, Goccia.BigIntV, Goccia.Instructions, Goccia.VM, Goccia.Eval, Goccia.Typed, Goccia.ThreadCleanupRegistry,
   Goccia.FileUtils, Goccia.ModuleResolver, Goccia.Modules.Resolver, Goccia.HostAPI, Goccia.EngineFault,
   Goccia.EngineSwitch, Goccia.NumberBits, Goccia.ThreadState, Goccia.Thrown;
 
 const
+  MAX_SAFE_INTEGER = 9007199254740991;
+  { the tie of a pointer to the code of a callback this engine does not have open: it can never be called }
+  TIE_NO_CALLBACK = Low(Integer);
   {$IFDEF DARWIN}
   SHARED_LIBRARY_SUFFIX = '.dylib';
   {$ELSE}
@@ -52,12 +55,18 @@ type
     { dependents (bound functions, symbol pointers) retained on Guard, released at FFIDone }
     Retained: Integer;
   end;
+  { a native function a script calls: one library.bind bound (Desc -1), or a function pointer of callback type Desc
+    (its Sig is the type's, DescSigs), whose Lib is a tie: -1 for none, -2 - id for callback id, or
+    TIE_NO_CALLBACK }
   TBound = record
     Symbol: Pointer;
     Sig: TGocciaFFICompiledSignature;
     Lib: Integer;
     Name: UnicodeString;
     Variadic: Boolean;
+    Desc: Integer;
+    { the next function pointer in its chain of PtrHeads, -1 at the end }
+    Next: Integer;
   end;
   TFFITypeArray = array of TGocciaFFITypeDescriptor;
   TTypePosition = (tpBoundArgument, tpBoundReturn, tpStorage, tpCallbackArgument, tpCallbackReturn);
@@ -66,26 +75,45 @@ type
     Desc: TGocciaFFITypeDescriptor;
     Index: Integer;
   end;
-  { a pointer stored in an aggregate's bytes at Off (from the root's start) that came from library Lib (or from
-    callback -2 - Lib): it is refused once that is closed, until something else is written over it }
+  { the pointers in Size bytes of an aggregate at Off (from the root's start) came from library Lib (or are callback
+    -2 - Lib's code, or TIE_NO_CALLBACK): they are refused once that is closed, until something else is written over
+    them. No two of a root's overlap }
   TTie = record
-    Off, Lib: Integer;
+    Off, Size, Lib: Integer;
   end;
+  { where a number a script gave goes, for the error that refuses it: argument Index of function Bound, field (or
+    element) Index of Desc, a callback's result, or FFIPointer.write's value }
+  TPlaceKind = (pkArgument, pkField, pkCallbackResult, pkMemory);
+  TPlace = record
+    Kind: TPlaceKind;
+    Bound, Index: Integer;
+    Desc: TGocciaFFITypeDescriptor;
+  end;
+  { whether a value fits a number type: it is another type of value, or a number the type cannot hold }
+  TNumberFit = (nfFits, nfWrongType, nfOutOfRange);
 
 threadvar
   Caps: TGocciaCapabilities;
   Libs: array of TLib;
   Bounds: array of TBound;
+  { the functions made of function pointers (PtrFns, an array by their index in Bounds), found again by address, type
+    and tie: a table of chains whose length is a power of two, and how many it holds }
+  PtrHeads: array of Integer;
+  PtrCount: Integer;
+  PtrFns, PtrFnProto: TValue;
   { the realm's FFI object, its prototypes and FFI.nullptr (rooted once per engine) }
   FFIObj, LibProto, PtrProto, NullPtr: TValue;
   RootedGen: Integer;
-  { internal slots: a library's id; a pointer's address and its library (-1 none) }
+  { internal slots: a library's id; a pointer's address and its tie: its library (-1 none), -2 - id for callback id's
+    code, or TIE_NO_CALLBACK }
   KLib, KPtr, KPtrLib: PStr;
   { descriptors by id (each referenced until FFIDone), the aggregate accessors' data, the pointer ties of each
     root aggregate }
   Descs: array of TGocciaFFITypeDescriptor;
   FieldRefs: array of TFieldRef;
   Ties: array of array of TTie;
+  { per descriptor id, a callback type's compiled signature once a function pointer of it was made }
+  DescSigs: array of TGocciaFFICompiledSignature;
   { per tie row, the root aggregate's buffer (every view of it holds that buffer): once a collection finds the
     buffer dead, the row is emptied and its index reused (FFIFinalizeHook) }
   RootBufs: array of Pointer;
@@ -93,7 +121,9 @@ threadvar
   { FFIType's and FFIAggregate's shared prototypes, ArrayBuffer.prototype, and per descriptor id the array of its
     fields' getters and setters (getter 2i, setter 2i + 1) }
   TypeProto, AggProto, ABProto, AccFns: TValue;
-  { internal slots: a descriptor's id; an aggregate's descriptor id, buffer, byte offset and root id }
+  { internal slots: a descriptor's id; an aggregate's descriptor id, buffer, byte offset and root id. A view of native
+    memory (FFIType.at) has the FFIPointer to it as its buffer, and root -1: every pointer read from it has that
+    pointer's tie }
   KType, KAgg, KBuf, KOff, KRoot: PStr;
 
 type
@@ -111,6 +141,8 @@ type
     Target: PCbTarget;
     Code: Pointer;
     Closed: Boolean;
+    { a function pointer is tied to it, so its id is not given to another callback }
+    Kept: Boolean;
   end;
 
 threadvar
@@ -129,6 +161,8 @@ threadvar
   CallFailed: array of Boolean;
   CallDepth: Integer;
   CallPending: TValue;
+  { the library of the innermost of them (-1 for none): what native code passes a callback comes from it }
+  CallLib: Integer;
   { FFI.varargs markers: their types by id (each referenced), FFIVarArgs's prototype and the internal slots }
   VATypes: array of array of TGocciaFFITypeDescriptor;
   VAProto: TValue;
@@ -186,28 +220,73 @@ begin
   if Result then Text := StrToUnicode(StrOf(S));
 end;
 
+{ (the address as a Number where one holds it exactly, else as a BigInt: (void*)-1 is a pointer too) }
 function NewPointer(Address: Pointer; Lib: Integer): TValue;
-var O: PObj;
+var O: PObj; A: TValue;
 begin
   O := NewPlainObject(PtrProto, 2);
   PushRoot(MkPtr(O));
-  DefineOwn(RootAt(TempTop - 1), KPtr, MkNumber(Double(PtrUInt(Address))), pfHidden);
+  if QWord(PtrUInt(Address)) <= MAX_SAFE_INTEGER then A := MkNumber(Double(PtrUInt(Address)))
+  else A := BigFromUInt64(PtrUInt(Address));
+  DefineOwn(RootAt(TempTop - 1), KPtr, A, pfHidden);
   DefineOwn(RootAt(TempTop - 1), KPtrLib, MkInt(Lib), pfHidden);
   Result := RootAt(TempTop - 1);
   PopRoots(1);
 end;
 
-{ a pointer's address, False with a TypeError once its library (or callback) is closed }
-function PointerAddress(V: TValue; out Address: Pointer): Boolean;
-var A, L: TValue; Lib: Integer;
+{ False with a TypeError once the library or the callback of tie Lib is closed }
+function TieOpen(Lib: Integer): Boolean;
 begin
-  Result := InternalOf(V, KPtr, A) and InternalOf(V, KPtrLib, L);
-  if not Result then Exit;
-  Lib := Trunc(NumOf(L));
   if (Lib >= 0) and Libs[Lib].Guard.IsClosed then Exit(ThrowTypeError(SErrorFFIPointerLibraryClosed));
-  { a callback's pointer (tie -2 - id) is refused once the callback is closed }
+  if Lib = TIE_NO_CALLBACK then Exit(ThrowTypeError(SErrorFFICallbackNotOpen));
   if (Lib <= -2) and Cbs[-2 - Lib].Closed then Exit(ThrowTypeError(SErrorFFICallbackClosed));
-  Address := Pointer(PtrUInt(Trunc(NumOf(A))));
+  Result := True;
+end;
+
+{ the tie of a pointer to Address that came with tie Lib. The code of a callback belongs to the callback, not to who
+  passed it on: once that closes, the next callback of any type can have the same code, so this is asked when the
+  pointer is taken, not when it is used. A tie to a callback that Address is not the code of is out of date: C, or a
+  script through the bytes, wrote another pointer over the one it was for }
+function CallbackTie(Address: Pointer; Lib: Integer): Integer;
+var Context: Pointer; IsSlot: Boolean;
+begin
+  IsSlot := FFICallbackSlotAt(Address, Context);
+  if Lib = TIE_NO_CALLBACK then
+  begin
+    if IsSlot then Exit(Lib);
+    Lib := -1;
+  end
+  else if Lib <= -2 then
+  begin
+    if Cbs[-2 - Lib].Code = Address then Exit(Lib);
+    Lib := -1;
+  end;
+  if not IsSlot then Exit(Lib);
+  if (Context = nil) or (PCbTarget(Context)^.Engine <> CurrentEngine) then Exit(TIE_NO_CALLBACK);
+  Result := PCbTarget(Context)^.Id;
+  Cbs[Result].Kept := True;
+  Result := -2 - Result;
+end;
+
+{ the tie of pointer V }
+function PointerTie(V: TValue): Integer;
+var L: TValue;
+begin
+  InternalOf(V, KPtrLib, L);
+  Result := Trunc(NumOf(L));
+end;
+
+{ a pointer's address, False with a TypeError once its library (or callback) is closed. The code of a callback this
+  engine does not have open is an address like any other, which C can be given back: only calling it is refused }
+function PointerAddress(V: TValue; out Address: Pointer): Boolean;
+var A: TValue; Tie: Integer;
+begin
+  Result := InternalOf(V, KPtr, A);
+  if not Result then Exit;
+  Tie := PointerTie(V);
+  if (Tie <> TIE_NO_CALLBACK) and not TieOpen(Tie) then Exit(False);
+  if IsBigInt(A) then Address := Pointer(PtrUInt(BigToU64(A)))
+  else Address := Pointer(PtrUInt(Trunc(NumOf(A))));
 end;
 
 { ---------------- FFIPointer ---------------- }
@@ -215,7 +294,8 @@ end;
 function Ptr_Address(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var P: Pointer; A: TValue;
 begin
-  if not InternalOf(Args[0], KPtr, A) then Exit(ThrowTypeError('FFIPointer.address requires an FFIPointer'));
+  if not InternalOf(Args[0], KPtr, A) then
+    Exit(ThrowTypeError(Format(SErrorFFIPointerRequiresFFIPointer, ['FFIPointer.address'])));
   if not PointerAddress(Args[0], P) then Exit(False);
   Res := MkNumber(Double(PtrUInt(P)));
   Result := True;
@@ -224,7 +304,8 @@ end;
 function Ptr_IsNull(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var P: Pointer; A: TValue;
 begin
-  if not InternalOf(Args[0], KPtr, A) then Exit(ThrowTypeError('FFIPointer.isNull requires an FFIPointer'));
+  if not InternalOf(Args[0], KPtr, A) then
+    Exit(ThrowTypeError(Format(SErrorFFIPointerRequiresFFIPointer, ['FFIPointer.isNull'])));
   if not PointerAddress(Args[0], P) then Exit(False);
   Res := MkBool(P = nil);
   Result := True;
@@ -232,10 +313,13 @@ end;
 
 { ---------------- descriptors and aggregates ---------------- }
 
-function PointerArg(V: TValue; Index: Integer; out Address: Pointer): Boolean; forward;
+function PointerArg(V: TValue; const Place: TPlace; out Address: Pointer): Boolean; forward;
 function ExternalBacked(V: TValue): Boolean; forward;
-function MarshalScalar(AType: TGocciaFFITypeDescriptor; V: TValue; Index: Integer; Dest: PByte;
+function MarshalScalar(AType: TGocciaFFITypeDescriptor; V: TValue; const Place: TPlace; Dest: PByte;
   var Str: TBytes): Boolean; forward;
+function FunctionPointer(Address: Pointer; T: TGocciaFFITypeDescriptor; Lib: Integer; var Res: TValue): Boolean;
+  forward;
+function IsFunctionPointer(V: TValue; T: TGocciaFFITypeDescriptor; out Id: Integer): Boolean; forward;
 function UnmarshalScalar(AType: TGocciaFFITypeDescriptor; Data: PByte; Lib: Integer; var Res: TValue): Boolean;
   forward;
 function CbOf(V: TValue; out Id: Integer): Boolean; forward;
@@ -275,13 +359,21 @@ begin
   Root := Trunc(NumOf(S));
 end;
 
-{ the bytes of an aggregate of Size at Off in Buf, nil once the buffer is detached or shrunk past them }
-function AggData(Buf: TValue; Off, Size: Integer): PByte;
-var B: PObj;
+{ the Size bytes at Off of Buf: an ArrayBuffer's, or the native memory Off bytes after an FFIPointer. False with a
+  TypeError once the buffer is detached or shrunk past them, or the pointer's library is closed }
+function AggData(Buf: TValue; Off: Int64; Size: Integer; out P: PByte): Boolean;
+var B: PObj; Address: Pointer;
 begin
   B := ObjOf(Buf);
-  if BufferDetached(B) or (Off + Size > BufferLen(B)) then Exit(nil);
-  Result := BufferData(B) + Off;
+  if B^.OKind <> okArrayBuffer then
+  begin
+    Result := PointerAddress(Buf, Address);
+    P := PByte(PtrUInt(Address) + PtrUInt(Off));
+    Exit;
+  end;
+  if BufferDetached(B) or (Off + Size > BufferLen(B)) then Exit(ThrowTypeError(SErrorFFIAggregateBackingStore));
+  P := BufferData(B) + Off;
+  Result := True;
 end;
 
 { an aggregate's data, False with a TypeError once its backing store is gone }
@@ -290,55 +382,98 @@ var Id, Off, Root: Integer; Buf: TValue;
 begin
   if not AggOf(V, Id, Buf, Off, Root) then Exit(False);
   D := Descs[Id];
-  P := AggData(Buf, Off, D.Size);
-  if P = nil then Exit(ThrowTypeError(SErrorFFIAggregateBackingStore));
-  Result := True;
+  Result := AggData(Buf, Off, D.Size, P);
 end;
 
-{ the ties of a root aggregate: one dropped where [Off, Off + Size) overlaps its pointer, one added }
+{ the ties of a root aggregate: those of [Off, Off + Size) dropped (a tie that reaches past it keeps the rest, where a
+  pointer still fits), one added for it, one found. Native memory (Root -1) keeps none }
 procedure DropTies(Root, Off, Size: Integer);
-var I, J: Integer;
+var I, J: Integer; T, Rest: TTie;
 begin
+  if Root < 0 then Exit;
   J := 0;
+  { (ties do not overlap, so at most one reaches past the end) }
+  Rest.Size := 0;
   for I := 0 to High(Ties[Root]) do
-    if (Ties[Root][I].Off + SizeOf(Pointer) <= Off) or (Ties[Root][I].Off >= Off + Size) then
+  begin
+    T := Ties[Root][I];
+    if (T.Off < Off + Size) and (T.Off + T.Size > Off) then
     begin
-      Ties[Root][J] := Ties[Root][I];
-      Inc(J);
+      if T.Off + T.Size > Off + Size then
+      begin
+        Rest.Off := Off + Size;
+        Rest.Size := T.Off + T.Size - Rest.Off;
+        Rest.Lib := T.Lib;
+      end;
+      T.Size := Off - T.Off;
+      if T.Size < SizeOf(Pointer) then Continue;
     end;
-  SetLength(Ties[Root], J);
+    Ties[Root][J] := T;
+    Inc(J);
+  end;
+  if Rest.Size < SizeOf(Pointer) then SetLength(Ties[Root], J)
+  else
+  begin
+    SetLength(Ties[Root], J + 1);
+    Ties[Root][J] := Rest;
+  end;
 end;
 
-procedure AddTie(Root, Off, Lib: Integer);
+procedure AddTie(Root, Off, Size, Lib: Integer);
 var N: Integer;
 begin
-  DropTies(Root, Off, SizeOf(Pointer));
+  if Root < 0 then Exit;
+  DropTies(Root, Off, Size);
   if Lib = -1 then Exit;
   N := Length(Ties[Root]);
   SetLength(Ties[Root], N + 1);
   Ties[Root][N].Off := Off;
+  Ties[Root][N].Size := Size;
   Ties[Root][N].Lib := Lib;
 end;
 
-function TieAt(Root, Off: Integer): Integer;
+{ the tie of the pointer at Off of Buf }
+function TieAt(Buf: TValue; Root: Integer; Off: Int64): Integer;
 var I: Integer;
 begin
+  if Root < 0 then Exit(PointerTie(Buf));
   for I := 0 to High(Ties[Root]) do
-    if Ties[Root][I].Off = Off then Exit(Ties[Root][I].Lib);
+    if (Ties[Root][I].Off <= Off) and (Off + SizeOf(Pointer) <= Ties[Root][I].Off + Ties[Root][I].Size) then
+      Exit(Ties[Root][I].Lib);
   Result := -1;
 end;
 
-{ every pointer field of D at Base in a root aggregate tied to Lib (an aggregate a native function returned) }
-procedure TieAll(Root, Base: Integer; D: TGocciaFFITypeDescriptor; Lib: Integer);
-var I: Integer;
+{ ties the Size bytes at Off of a root aggregate, which were copied from native memory of tie Lib and are now at Data:
+  each word that is a callback's code to that callback, every other to Lib. (Whether a word is a pointer field is not
+  asked: only a pointer read there looks for a tie) }
+procedure TieAll(Root, Off, Size: Integer; Data: PByte; Lib: Integer);
+var I, Start, Count, Tie, Next: Integer;
+
+  function WordTie(Word: Integer): Integer;
+  var P: Pointer;
+  begin
+    Move(Data[Word * SizeOf(Pointer)], P, SizeOf(Pointer));
+    Result := CallbackTie(P, Lib);
+  end;
+
 begin
-  case D.Kind of
-    ftkScalar: if D.ScalarType = fftPointer then AddTie(Root, Base, Lib);
-    ftkCallback: AddTie(Root, Base, Lib);
-    ftkStruct, ftkUnion:
-      for I := 0 to D.FieldCount - 1 do TieAll(Root, Base + D.FieldOffsetAt(I), D.FieldTypeAt(I), Lib);
-    ftkArray:
-      for I := 0 to D.ElementCount - 1 do TieAll(Root, Base + I * D.ElementType.Size, D.ElementType, Lib);
+  if Root < 0 then Exit;
+  DropTies(Root, Off, Size);
+  Count := Size div SizeOf(Pointer);
+  if Count = 0 then Exit;
+  Start := 0;
+  Tie := WordTie(0);
+  Next := Tie;
+  for I := 1 to Count do
+  begin
+    if I < Count then
+    begin
+      Next := WordTie(I);
+      if Next = Tie then Continue;
+    end;
+    AddTie(Root, Off + Start * SizeOf(Pointer), (I - Start) * SizeOf(Pointer), Tie);
+    Start := I;
+    Tie := Next;
   end;
 end;
 
@@ -384,8 +519,8 @@ begin
   if D.Kind = ftkArray then Result := D.ElementCount else Result := D.FieldCount;
 end;
 
-{ an aggregate value of descriptor Id over Buf at Off: its fields as accessors, then buffer, byteOffset, size and
-  (an array's) length where no field has the name }
+{ an aggregate value of descriptor Id over Buf at Off: its fields as accessors, then buffer (null for a view of native
+  memory), byteOffset, size and (an array's) length where no field has the name }
 function NewAggregate(Id: Integer; Buf: TValue; Off, Root: Integer): TValue;
 var D: TGocciaFFITypeDescriptor; I, N: Integer; Arr, G, S: TValue;
   procedure Meta(const Name: UnicodeString; V: TValue);
@@ -415,7 +550,7 @@ begin
     PopRoots(2);
   end;
   PopRoots(1);
-  Meta('buffer', RootAt(TempTop - 2));
+  if Root < 0 then Meta('buffer', VNull) else Meta('buffer', RootAt(TempTop - 2));
   Meta('byteOffset', MkInt(Off));
   Meta('size', MkInt(D.Size));
   if D.Kind = ftkArray then Meta('length', MkInt(D.ElementCount));
@@ -439,107 +574,80 @@ begin
   AddGCFinalizeHook(@FFIFinalizeHook);
 end;
 
-function WriteField(T: TGocciaFFITypeDescriptor; V: TValue; This: TValue; FOff: Integer): Boolean; forward;
-
-{ reads a field of type T at FOff (from the aggregate's start) of This }
-function ReadField(T: TGocciaFFITypeDescriptor; This: TValue; FOff: Integer; var Res: TValue): Boolean;
-var Id, Off, Root, TId: Integer; Buf: TValue; P: PByte; Q: Pointer; Lib: Integer;
+{ a new root aggregate of type T holding a copy of the native bytes at Data, its pointers of tie Lib }
+function CopyNativeAggregate(T: TGocciaFFITypeDescriptor; Data: PByte; Lib: Integer): TValue;
+var S: TValue;
 begin
-  AggOf(This, Id, Buf, Off, Root);
-  P := AggData(Buf, Off, Descs[Id].Size);
-  if P = nil then Exit(ThrowTypeError(SErrorFFIAggregateBackingStore));
+  Result := NewRootAggregate(DescIdOf(T), Data);
+  InternalOf(Result, KRoot, S);
+  TieAll(Trunc(NumOf(S)), 0, T.Size, Data, Lib);
+end;
+
+{ reads the value of type T at Off of Buf (root aggregate Root, or native memory) }
+function ReadPlace(T: TGocciaFFITypeDescriptor; Buf: TValue; Off: Int64; Root: Integer; var Res: TValue): Boolean;
+var P: PByte; Q: Pointer;
+begin
+  if not AggData(Buf, Off, T.Size, P) then Exit(False);
   if T.IsAggregate then
   begin
-    TId := DescIdOf(T);
-    Res := NewAggregate(TId, Buf, Off + FOff, Root);
+    Res := NewAggregate(DescIdOf(T), Buf, Off, Root);
     Exit(True);
   end;
-  Inc(P, FOff);
   if (T.Kind = ftkCallback) or ((T.Kind = ftkScalar) and (T.ScalarType = fftPointer)) then
   begin
     Move(P^, Q, SizeOf(Pointer));
-    Lib := TieAt(Root, Off + FOff);
-    Res := NewPointer(Q, Lib);
+    if T.Kind = ftkCallback then Exit(FunctionPointer(Q, T, TieAt(Buf, Root, Off), Res));
+    Res := NewPointer(Q, CallbackTie(Q, TieAt(Buf, Root, Off)));
     Exit(True);
   end;
   if (T.Kind = ftkScalar) and (T.ScalarType = fftUTF8String) then Exit(ThrowTypeError(SErrorFFITypeDescriptorExpected));
   Result := UnmarshalScalar(T, P, -1, Res);
 end;
 
-function Agg_Get(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var F: TFieldRef; Id, Off, Root: Integer; Buf: TValue; FOff: Integer; T: TGocciaFFITypeDescriptor;
-begin
-  F := FieldRefs[NativeData];
-  if not AggOf(Args[0], Id, Buf, Off, Root) or (Descs[Id] <> F.Desc) then
-    Exit(ThrowTypeError(SErrorFFIMetadataRequiresAggregate));
-  if F.Desc.Kind = ftkArray then
-  begin
-    T := F.Desc.ElementType;
-    FOff := F.Index * T.Size;
-  end
-  else
-  begin
-    T := F.Desc.FieldTypeAt(F.Index);
-    FOff := F.Desc.FieldOffsetAt(F.Index);
-  end;
-  Result := ReadField(T, Args[0], FOff, Res);
-end;
-
-function Agg_Set(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var F: TFieldRef; Id, Off, Root: Integer; Buf: TValue; FOff: Integer; T: TGocciaFFITypeDescriptor;
-begin
-  F := FieldRefs[NativeData];
-  if not AggOf(Args[0], Id, Buf, Off, Root) or (Descs[Id] <> F.Desc) then
-    Exit(ThrowTypeError(SErrorFFIMetadataRequiresAggregate));
-  if F.Desc.Kind = ftkArray then
-  begin
-    T := F.Desc.ElementType;
-    FOff := F.Index * T.Size;
-  end
-  else
-  begin
-    T := F.Desc.FieldTypeAt(F.Index);
-    FOff := F.Desc.FieldOffsetAt(F.Index);
-  end;
-  Result := WriteField(T, ArgOf(Args, Argc, 1), Args[0], FOff);
-  Res := VUndefined;
-end;
-
-{ writes V as a field of type T at FOff of This: an aggregate field takes an aggregate value of exactly T (its
-  bytes copied, its pointer ties with them), a pointer field an FFIPointer, buffer or null (tied to the pointer's
-  library), a number field V converted to its width, a boolean field V's truthiness }
-function WriteField(T: TGocciaFFITypeDescriptor; V: TValue; This: TValue; FOff: Integer): Boolean;
-var Id, Off, Root, SId, SOff, SRoot, I, Lib, N: Integer; Buf, SBuf, L: TValue; P, Src: PByte; Q: Pointer;
+{ writes V as a T at Off of Buf (root aggregate Root, or native memory): an aggregate takes an aggregate value of
+  exactly T (its bytes copied, its pointer ties with them), a callback a handle or function pointer of exactly T or
+  null, a pointer whatever a pointer argument takes (tied to the library it came from), a number a value that fits it, a
+  boolean V's truthiness. Place names it in an error }
+function WritePlace(T: TGocciaFFITypeDescriptor; V, Buf: TValue; Off: Int64; Root: Integer; const Place: TPlace): Boolean;
+var SId, SOff, SRoot, I, Lib, N, First: Integer; SBuf: TValue; P, Src: PByte; Q: Pointer;
   Str: TBytes; Scratch: array[0..15] of Byte; Copied: array of TTie; O: PObj;
 begin
-  AggOf(This, Id, Buf, Off, Root);
   if T.IsAggregate then
   begin
     if not AggOf(V, SId, SBuf, SOff, SRoot) then Exit(ThrowTypeError(SErrorFFIAggregateFieldValue));
     if Descs[SId] <> T then Exit(ThrowTypeError(SErrorFFIAggregateFieldType));
-    Src := AggData(SBuf, SOff, T.Size);
-    P := AggData(Buf, Off, Descs[Id].Size);
-    if (Src = nil) or (P = nil) then Exit(ThrowTypeError(SErrorFFIAggregateBackingStore));
+    if not AggData(SBuf, SOff, T.Size, Src) or not AggData(Buf, Off, T.Size, P) then Exit(False);
     { the source's ties first: the source can be the field itself (o.a = o.a), whose ties DropTies removes }
     N := 0;
-    SetLength(Copied, Length(Ties[SRoot]));
-    for I := 0 to High(Ties[SRoot]) do
-      if (Ties[SRoot][I].Off >= SOff) and (Ties[SRoot][I].Off + SizeOf(Pointer) <= SOff + T.Size) then
+    if SRoot >= 0 then
+    begin
+      SetLength(Copied, Length(Ties[SRoot]));
+      for I := 0 to High(Ties[SRoot]) do
       begin
-        Copied[N] := Ties[SRoot][I];
-        Inc(N);
+        { (the part of it inside the source) }
+        First := Max(Ties[SRoot][I].Off, SOff);
+        Copied[N].Off := First - SOff;
+        Copied[N].Size := Min(Ties[SRoot][I].Off + Ties[SRoot][I].Size, SOff + T.Size) - First;
+        Copied[N].Lib := Ties[SRoot][I].Lib;
+        if Copied[N].Size >= SizeOf(Pointer) then Inc(N);
       end;
-    Move(Src^, (P + FOff)^, T.Size);
-    DropTies(Root, Off + FOff, T.Size);
-    for I := 0 to N - 1 do AddTie(Root, Off + FOff + Copied[I].Off - SOff, Copied[I].Lib);
+    end;
+    Move(Src^, P^, T.Size);
+    if SRoot < 0 then TieAll(Root, Off, T.Size, P, PointerTie(SBuf)) else DropTies(Root, Off, T.Size);
+    for I := 0 to N - 1 do AddTie(Root, Off + Copied[I].Off, Copied[I].Size, Copied[I].Lib);
     Exit(True);
   end;
   if T.Kind = ftkCallback then
   begin
-    { a persistent handle of exactly this callback type (tied to it), or null }
     Q := nil;
     Lib := -1;
-    if V <> VNull then
+    if IsFunctionPointer(V, T, I) then
+    begin
+      if not TieOpen(Bounds[I].Lib) then Exit(False);
+      Q := Bounds[I].Symbol;
+      Lib := Bounds[I].Lib;
+    end
+    else if V <> VNull then
     begin
       if not CbOf(V, I) then Exit(ThrowTypeError(SErrorFFICallbackFieldHandle));
       if Cbs[I].Desc <> T then Exit(ThrowTypeError(SErrorFFICallbackFieldType));
@@ -547,10 +655,9 @@ begin
       Q := Cbs[I].Code;
       Lib := -2 - I;
     end;
-    P := AggData(Buf, Off, Descs[Id].Size);
-    if P = nil then Exit(ThrowTypeError(SErrorFFIAggregateBackingStore));
-    Move(Q, (P + FOff)^, SizeOf(Pointer));
-    AddTie(Root, Off + FOff, Lib);
+    if not AggData(Buf, Off, SizeOf(Pointer), P) then Exit(False);
+    Move(Q, P^, SizeOf(Pointer));
+    AddTie(Root, Off, SizeOf(Pointer), Lib);
     Exit(True);
   end;
   if (T.Kind = ftkScalar) and (T.ScalarType = fftPointer) then
@@ -567,33 +674,79 @@ begin
       if (O^.OKind in [okArrayBuffer, okTypedArray]) or ((O^.OKind = okPlain) and (GetOwnSlot(O, KAgg) >= 0)) then
       begin
         PushRoot(V);
-        PushRoot(This);
+        PushRoot(Buf);
         CollectMinor;
         V := RootAt(TempTop - 2);
-        This := RootAt(TempTop - 1);
+        Buf := RootAt(TempTop - 1);
         PopRoots(2);
-        AggOf(This, Id, Buf, Off, Root);
       end;
     end;
-    if not PointerArg(V, 0, Q) then Exit(False);
+    if not PointerArg(V, Place, Q) then Exit(False);
     Lib := -1;
-    if InternalOf(V, KPtrLib, L) then Lib := Trunc(NumOf(L))
-    else if CbOf(V, I) then Lib := -2 - I;
-    P := AggData(Buf, Off, Descs[Id].Size);
-    if P = nil then Exit(ThrowTypeError(SErrorFFIAggregateBackingStore));
-    Move(Q, (P + FOff)^, SizeOf(Pointer));
-    AddTie(Root, Off + FOff, Lib);
+    if IsObject(V) and (ObjOf(V)^.OKind = okPlain) and (GetOwnSlot(ObjOf(V), KPtrLib) >= 0) then Lib := PointerTie(V)
+    else if CbOf(V, I) then Lib := -2 - I
+    else if IsFunctionPointer(V, nil, I) then Lib := Bounds[I].Lib
+    else if AggOf(V, SId, SBuf, SOff, SRoot) and (SRoot < 0) then Lib := PointerTie(SBuf);
+    if not AggData(Buf, Off, SizeOf(Pointer), P) then Exit(False);
+    Move(Q, P^, SizeOf(Pointer));
+    AddTie(Root, Off, SizeOf(Pointer), Lib);
     Exit(True);
   end;
   if (T.Kind <> ftkScalar) or (T.ScalarType = fftUTF8String) then Exit(ThrowTypeError(SErrorFFITypeDescriptorExpected));
-  { the conversion first (it can run script), then the bytes, wherever the buffer is now }
   FillChar(Scratch, SizeOf(Scratch), 0);
-  if not MarshalScalar(T, V, 0, @Scratch[0], Str) then Exit(False);
-  P := AggData(Buf, Off, Descs[Id].Size);
-  if P = nil then Exit(ThrowTypeError(SErrorFFIAggregateBackingStore));
-  Move(Scratch[0], (P + FOff)^, T.Size);
-  DropTies(Root, Off + FOff, T.Size);
+  if not MarshalScalar(T, V, Place, @Scratch[0], Str) then Exit(False);
+  if not AggData(Buf, Off, T.Size, P) then Exit(False);
+  Move(Scratch[0], P^, T.Size);
+  DropTies(Root, Off, T.Size);
   Result := True;
+end;
+
+{ the type and the offset (from the aggregate's start) of field or element I of D }
+procedure FieldPlace(D: TGocciaFFITypeDescriptor; I: Integer; out T: TGocciaFFITypeDescriptor; out FOff: Integer);
+begin
+  if D.Kind = ftkArray then
+  begin
+    T := D.ElementType;
+    FOff := I * T.Size;
+  end
+  else
+  begin
+    T := D.FieldTypeAt(I);
+    FOff := D.FieldOffsetAt(I);
+  end;
+end;
+
+{ writes V as field or element I of aggregate Agg }
+function WriteField(Agg: TValue; I: Integer; V: TValue): Boolean;
+var Id, Off, Root, FOff: Integer; Buf: TValue; T: TGocciaFFITypeDescriptor; Place: TPlace;
+begin
+  AggOf(Agg, Id, Buf, Off, Root);
+  FieldPlace(Descs[Id], I, T, FOff);
+  Place.Kind := pkField;
+  Place.Bound := -1;
+  Place.Index := I;
+  Place.Desc := Descs[Id];
+  Result := WritePlace(T, V, Buf, Off + FOff, Root, Place);
+end;
+
+function Agg_Get(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var F: TFieldRef; Id, Off, Root, FOff: Integer; Buf: TValue; T: TGocciaFFITypeDescriptor;
+begin
+  F := FieldRefs[NativeData];
+  if not AggOf(Args[0], Id, Buf, Off, Root) or (Descs[Id] <> F.Desc) then
+    Exit(ThrowTypeError(SErrorFFIMetadataRequiresAggregate));
+  FieldPlace(F.Desc, F.Index, T, FOff);
+  Result := ReadPlace(T, Buf, Off + FOff, Root, Res);
+end;
+
+function Agg_Set(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var F: TFieldRef; Id, Off, Root: Integer; Buf: TValue;
+begin
+  F := FieldRefs[NativeData];
+  if not AggOf(Args[0], Id, Buf, Off, Root) or (Descs[Id] <> F.Desc) then
+    Exit(ThrowTypeError(SErrorFFIMetadataRequiresAggregate));
+  Result := WriteField(Args[0], F.Index, ArgOf(Args, Argc, 1));
+  Res := VUndefined;
 end;
 
 { a descriptor object for D (referenced from here on): kind, size, alignment and (an array's) length; an
@@ -644,13 +797,113 @@ end;
 
 { ---------------- marshalling ---------------- }
 
-function SaturateToInt64(D: Double): Int64;
+{ writes V at Dest as number type AType when it fits: an integer type takes an integral Number in its range (a 64-bit
+  one a safe integer, or a BigInt in its range), a float type any Number. Runs no script and throws nothing }
+function FitNumber(AType: TGocciaFFIType; V: TValue; Dest: PByte): TNumberFit;
+var D, Lo, Hi: Double; Q: QWord; N: Int64; I: Integer; C: PBigCell;
 begin
-  if IsNaN(D) or IsInfinite(D) then Exit(0);
-  D := WholePart(D);
-  if D >= 9223372036854775807.0 then Exit(High(Int64));
-  if D <= -9223372036854775808.0 then Exit(Low(Int64));
-  Result := Trunc(D);
+  if IsBigInt(V) then
+  begin
+    if not (AType in [fftI64, fftU64]) then Exit(nfWrongType);
+    C := PBigCell(PtrOf(V));
+    for I := 2 to C^.Count - 1 do
+      if C^.Limbs[I] <> 0 then Exit(nfOutOfRange);
+    Q := BigToU64(V);
+    if Q <> 0 then
+    begin
+      { the sign the 64 bits have as AType is the value's own only when it fits }
+      if AType = fftU64 then begin if C^.Negative <> 0 then Exit(nfOutOfRange); end
+      else if (Int64(Q) < 0) <> (C^.Negative <> 0) then Exit(nfOutOfRange);
+    end;
+    PQWord(Dest)^ := Q;
+    Exit(nfFits);
+  end;
+  if not IsNumber(V) then Exit(nfWrongType);
+  D := NumOf(V);
+  case AType of
+    fftF32: begin PSingle(Dest)^ := D; Exit(nfFits); end;
+    fftF64: begin PDouble(Dest)^ := D; Exit(nfFits); end;
+  end;
+  if IsNaN(D) or IsInfinite(D) or (D <> WholePart(D)) then Exit(nfOutOfRange);
+  Lo := 0;
+  case AType of
+    fftI8: begin Lo := Low(ShortInt); Hi := High(ShortInt); end;
+    fftI16: begin Lo := Low(SmallInt); Hi := High(SmallInt); end;
+    fftI32: begin Lo := Low(LongInt); Hi := High(LongInt); end;
+    fftI64: begin Lo := -MAX_SAFE_INTEGER; Hi := MAX_SAFE_INTEGER; end;
+    fftU8: Hi := High(Byte);
+    fftU16: Hi := High(Word);
+    fftU32: Hi := High(LongWord);
+  else
+    Hi := MAX_SAFE_INTEGER;
+  end;
+  if (D < Lo) or (D > Hi) then Exit(nfOutOfRange);
+  N := Trunc(D);
+  case AType of
+    fftI8, fftU8: PByte(Dest)^ := Byte(N);
+    fftI16, fftU16: PWord(Dest)^ := Word(N);
+    fftI32, fftU32: PLongWord(Dest)^ := LongWord(N);
+  else
+    PInt64(Dest)^ := N;
+  end;
+  Result := nfFits;
+end;
+
+{ what Place names, inside an error }
+function PlaceText(const Place: TPlace): UnicodeString;
+begin
+  case Place.Kind of
+    pkArgument: Result := Format(SErrorFFIPlaceArgument, [Bounds[Place.Bound].Name, Place.Index + 1]);
+    pkField:
+      if Place.Desc.Kind = ftkArray then Result := Format(SErrorFFIPlaceElement, [Place.Index])
+      else Result := Format(SErrorFFIPlaceField, [FieldName(Place.Desc, Place.Index)]);
+    pkCallbackResult: Result := SErrorFFIPlaceCallbackResult;
+  else
+    Result := SErrorFFIPlaceMemory;
+  end;
+end;
+
+{ what was given where a number belongs, inside an error: a number that does not fit as its digits, else its type }
+function GivenText(Fit: TNumberFit; V: TValue): UnicodeString;
+const
+  { a longer BigInt is not written out }
+  SHOWN_LIMBS = 8;
+begin
+  if V = VNull then Exit('null');
+  if V = VUndefined then Exit('undefined');
+  if IsNumber(V) then Exit(StrToUnicode(StrOf(NumberToStr(NumOf(V)))));
+  if IsBigInt(V) then
+  begin
+    if (Fit = nfOutOfRange) and (PBigCell(PtrOf(V))^.Count <= SHOWN_LIMBS) then Exit(BigToString(V) + 'n');
+    Exit('a BigInt');
+  end;
+  if IsObject(V) and not IsCallable(V) then Exit('an object');
+  Result := 'a ' + TypeOfStr(V);
+end;
+
+{ refuses a number: a TypeError for another type of value, a RangeError for a number that does not fit }
+function RefuseFit(Fit: TNumberFit; const Text: UnicodeString): Boolean;
+begin
+  if Fit = nfOutOfRange then Result := ThrowError('RangeError', Text) else Result := ThrowTypeError(Text);
+end;
+
+{ refuses V as a number of type AType }
+function RefuseNumber(Fit: TNumberFit; AType: TGocciaFFIType; V: TValue; const Place: TPlace): Boolean;
+var Expected: UnicodeString;
+begin
+  case AType of
+    fftI8: Expected := Format(SErrorFFIExpectedInteger, [Low(ShortInt), High(ShortInt)]);
+    fftI16: Expected := Format(SErrorFFIExpectedInteger, [Low(SmallInt), High(SmallInt)]);
+    fftI32: Expected := Format(SErrorFFIExpectedInteger, [Low(LongInt), High(LongInt)]);
+    fftU8: Expected := Format(SErrorFFIExpectedInteger, [0, High(Byte)]);
+    fftU16: Expected := Format(SErrorFFIExpectedInteger, [0, High(Word)]);
+    fftU32: Expected := Format(SErrorFFIExpectedInteger, [0, Int64(High(LongWord))]);
+    fftI64: Expected := Format(SErrorFFIExpectedBigInt, ['-9223372036854775808', '9223372036854775807']);
+    fftU64: Expected := Format(SErrorFFIExpectedBigInt, ['0', '18446744073709551615']);
+  else
+    Expected := SErrorFFIExpectedNumber;
+  end;
+  Result := RefuseFit(Fit, Format(SErrorFFINumber, [PlaceText(Place), FFITypeName(AType), Expected, GivenText(Fit, V)]));
 end;
 
 type
@@ -684,9 +937,9 @@ begin
 end;
 
 { a pointer argument's address: an FFIPointer, an ArrayBuffer or SharedArrayBuffer (its bytes; null when empty), a
-  typed array (its first element; null when it has none), an FFI aggregate (its bytes), a callback handle (its code)
-  or null }
-function PointerArg(V: TValue; Index: Integer; out Address: Pointer): Boolean;
+  typed array (its first element; null when it has none), an FFI aggregate (its bytes), a callback handle or function
+  pointer (its code) or null }
+function PointerArg(V: TValue; const Place: TPlace; out Address: Pointer): Boolean;
 var O: PObj; AType: TGocciaFFITypeDescriptor; CbId: Integer;
 begin
   Address := nil;
@@ -716,15 +969,22 @@ begin
             Exit(True);
           end;
         end;
+      okNative:
+        if IsFunctionPointer(V, nil, CbId) then
+        begin
+          Address := Bounds[CbId].Symbol;
+          Exit(TieOpen(Bounds[CbId].Lib));
+        end;
     end;
   end;
-  Result := ThrowTypeError(Format(SErrorFFIArgMustBeBufferOrNull, [Index]));
+  Result := ThrowTypeError(Format(SErrorFFIMustBePointer, [PlaceText(Place)]));
 end;
 
-{ writes V as AType's scalar at Dest (zeroed by the caller); Str keeps a utf8string's bytes for the call }
-function MarshalScalar(AType: TGocciaFFITypeDescriptor; V: TValue; Index: Integer; Dest: PByte;
+{ writes V as AType's scalar at Dest (zeroed by the caller); Str keeps a utf8string's bytes for the call. Only a
+  utf8string's conversion can run script }
+function MarshalScalar(AType: TGocciaFFITypeDescriptor; V: TValue; const Place: TPlace; Dest: PByte;
   var Str: TBytes): Boolean;
-var D: Double; P: Pointer; Text: UnicodeString;
+var P: Pointer; Text: UnicodeString; Fit: TNumberFit;
 begin
   Result := True;
   case AType.ScalarType of
@@ -732,7 +992,7 @@ begin
     fftBool: if ToBool(V) then Dest^ := 1;
     fftPointer:
       begin
-        if not PointerArg(V, Index, P) then Exit(False);
+        if not PointerArg(V, Place, P) then Exit(False);
         Move(P, Dest^, SizeOf(Pointer));
       end;
     fftUTF8String:
@@ -743,22 +1003,21 @@ begin
         Move(P, Dest^, SizeOf(Pointer));
       end;
   else
-    begin
-      if not ToNumberV(V, D) then Exit(False);
-      case AType.ScalarType of
-        fftI8: PShortInt(Dest)^ := ShortInt(DoubleToUint32Mod(D));
-        fftU8: PByte(Dest)^ := Byte(DoubleToUint32Mod(D));
-        fftI16: PSmallInt(Dest)^ := SmallInt(DoubleToUint32Mod(D));
-        fftU16: PWord(Dest)^ := Word(DoubleToUint32Mod(D));
-        fftI32: PLongInt(Dest)^ := LongInt(DoubleToUint32Mod(D));
-        fftU32: PLongWord(Dest)^ := DoubleToUint32Mod(D);
-        fftI64: PInt64(Dest)^ := SaturateToInt64(D);
-        fftU64: PQWord(Dest)^ := QWord(SaturateToInt64(D));
-        fftF32: PSingle(Dest)^ := D;
-        fftF64: PDouble(Dest)^ := D;
-      end;
-    end;
+    Fit := FitNumber(AType.ScalarType, V, Dest);
+    if Fit <> nfFits then Result := RefuseNumber(Fit, AType.ScalarType, V, Place);
   end;
+end;
+
+{ a pointer from native code, of library Lib (-1 for none), which stays loaded for it }
+function NativePointer(Data: PByte; Lib: Integer): TValue;
+var P: Pointer;
+begin
+  Move(Data^, P, SizeOf(Pointer));
+  Lib := CallbackTie(P, Lib);
+  Result := NewPointer(P, Lib);
+  if Lib < 0 then Exit;
+  Libs[Lib].Guard.RetainDependent;
+  Inc(Libs[Lib].Retained);
 end;
 
 { the JS value of a native result of AType at Data }
@@ -775,20 +1034,14 @@ begin
     fftU16: Res := MkNumber(PWord(Data)^);
     fftI32: Res := MkNumber(PLongInt(Data)^);
     fftU32: Res := MkNumber(PLongWord(Data)^);
-    fftI64: Res := MkNumber(PInt64(Data)^);
-    fftU64: Res := MkNumber(PQWord(Data)^);
+    fftI64: Res := BigFromInt64(PInt64(Data)^);
+    fftU64: Res := BigFromUInt64(PQWord(Data)^);
     fftF32: Res := MkNumber(PSingle(Data)^);
     fftF64: Res := MkNumber(PDouble(Data)^);
     fftPointer:
       begin
-        Move(Data^, P, SizeOf(Pointer));
-        if (Lib >= 0) and Libs[Lib].Guard.IsClosed then Exit(ThrowTypeError(SErrorFFIPointerLibraryClosed));
-        Res := NewPointer(P, Lib);
-        if Lib >= 0 then
-        begin
-          Libs[Lib].Guard.RetainDependent;
-          Inc(Libs[Lib].Retained);
-        end;
+        if not TieOpen(Lib) then Exit(False);
+        Res := NativePointer(Data, Lib);
       end;
     fftUTF8String:
       begin
@@ -878,19 +1131,24 @@ begin
   end;
 end;
 
-{ a callback argument's JS value from its native bytes }
+{ a callback argument's JS value from its native bytes. Its pointers are of the library whose call runs (CallLib); if a
+  callback has closed that by now, they are refused when they are used }
 function CallbackArgValue(T: TGocciaFFITypeDescriptor; Data: PByte; var Res: TValue): Boolean;
 var P: Pointer;
 begin
   if T.IsAggregate then
   begin
-    Res := NewRootAggregate(DescIdOf(T), Data);
+    Res := CopyNativeAggregate(T, Data, CallLib);
     Exit(True);
   end;
   if T.Kind = ftkCallback then
   begin
     Move(Data^, P, SizeOf(Pointer));
-    Res := NewPointer(P, -1);
+    Exit(FunctionPointer(P, T, CallLib, Res));
+  end;
+  if T.ScalarType = fftPointer then
+  begin
+    Res := NativePointer(Data, CallLib);
     Exit(True);
   end;
   Result := UnmarshalScalar(T, Data, -1, Res);
@@ -898,7 +1156,8 @@ end;
 
 { a callback's result as the bytes its return type takes (Dest, T.Size, zeroed) }
 function CallbackResultBytes(T: TGocciaFFITypeDescriptor; V: TValue; Dest: PByte): Boolean;
-var AT: TGocciaFFITypeDescriptor; P: PByte; Id: Integer; Q: Pointer; Str: TBytes; S: TValue;
+var AT: TGocciaFFITypeDescriptor; P: PByte; Id, Off, Root: Integer; Q: Pointer; Str: TBytes; S, Buf: TValue;
+  Place: TPlace;
 begin
   if T.IsAggregate then
   begin
@@ -910,6 +1169,12 @@ begin
   end;
   if T.Kind = ftkCallback then
   begin
+    if IsFunctionPointer(V, T, Id) then
+    begin
+      if not TieOpen(Bounds[Id].Lib) then Exit(False);
+      Move(Bounds[Id].Symbol, Dest^, SizeOf(Pointer));
+      Exit(True);
+    end;
     if not CbOf(V, Id) then Exit(ThrowTypeError(SErrorFFICallbackHandleReturn));
     if Cbs[Id].Desc <> T then Exit(ThrowTypeError(SErrorFFICallbackReturnType));
     if Cbs[Id].Closed then Exit(ThrowTypeError(SErrorFFICallbackClosed));
@@ -922,7 +1187,18 @@ begin
     fftPointer:
       begin
         Q := nil;
-        if V <> VNull then
+        if IsFunctionPointer(V, nil, Id) then
+        begin
+          if not TieOpen(Bounds[Id].Lib) then Exit(False);
+          Q := Bounds[Id].Symbol;
+        end
+        else if AggOf(V, Id, Buf, Off, Root) and (Root < 0) then
+        begin
+          { (a buffer's own bytes can move or die once the callback has returned, a view's cannot) }
+          if not AggData(Buf, Off, Descs[Id].Size, P) then Exit(False);
+          Q := P;
+        end
+        else if V <> VNull then
         begin
           if not InternalOf(V, KPtr, S) then Exit(ThrowTypeError(SErrorFFICallbackPointerReturn));
           if not PointerAddress(V, Q) then Exit(False);
@@ -931,7 +1207,11 @@ begin
         Exit(True);
       end;
   end;
-  Result := MarshalScalar(T, V, 0, Dest, Str);
+  Place.Kind := pkCallbackResult;
+  Place.Bound := -1;
+  Place.Index := 0;
+  Place.Desc := nil;
+  Result := MarshalScalar(T, V, Place, Dest, Str);
 end;
 
 { runs callback Id for native code: the arguments decoded from State, the callable called, its result encoded
@@ -1042,12 +1322,16 @@ type
 { a callback that another engine's call is waiting for, as a native call of its own: its failure is not one of the call
   that this engine may have under way further up the stack }
 procedure RunCallbackForAnother(Id: Integer; var State: TGocciaFFICallbackMachineState; out Failure: TCbFailure);
+var Outer: Integer;
 begin
   Failure := Default(TCbFailure);
   if CallDepth >= Length(CallFailed) then SetLength(CallFailed, CallDepth + 8);
   CallFailed[CallDepth] := False;
   Inc(CallDepth);
+  Outer := CallLib;
+  CallLib := -1;
   RunCallbackGuarded(Id, State);
+  CallLib := Outer;
   Dec(CallDepth);
   { (an async function that failed answers with its promise, so what the host raised in it is all that tells) }
   Failure.Failed := CallFailed[CallDepth] or HostExceptionHeld;
@@ -1094,22 +1378,31 @@ begin
   CallbackFailed;
 end;
 
+{ callback type D's signature compiled for this platform; False with a RangeError for a layout past its limit }
+function CompileCallbackType(D: TGocciaFFITypeDescriptor; out Sig: TGocciaFFICompiledSignature): Boolean;
+var Types: array of TGocciaFFITypeDescriptor; I: Integer;
+begin
+  Sig := nil;
+  SetLength(Types, D.CallbackArgumentCount);
+  for I := 0 to High(Types) do Types[I] := D.CallbackArgumentAt(I);
+  try
+    Sig := TGocciaFFICompiledSignature.Create(CurrentFFIABI, Types, D.CallbackReturn);
+  except
+    on E: EArgumentOutOfRangeException do Exit(ThrowError('RangeError', SErrorFFICallLayoutLimit));
+    on E: EArgumentException do Exit(ThrowTypeError(SErrorFFIInvalidCompiledSignature));
+  end;
+  Result := True;
+end;
+
 { a callback of descriptor D calling Fn: its signature compiled and a native slot taken; False with a RangeError
   for a layout or the slots past their limits }
 function NewCallback(D: TGocciaFFITypeDescriptor; Fn: TValue; out Id: Integer): Boolean;
-var Types: array of TGocciaFFITypeDescriptor; I: Integer; Sig: TGocciaFFICompiledSignature;
+var Sig: TGocciaFFICompiledSignature;
   Loc: TGocciaFFIHiddenResultLocation; HSize: NativeUInt; FSize: LongWord; Code: Pointer; Slot: Integer; Target: PCbTarget;
 begin
   PushRoot(Fn);
   try
-    SetLength(Types, D.CallbackArgumentCount);
-    for I := 0 to High(Types) do Types[I] := D.CallbackArgumentAt(I);
-    try
-      Sig := TGocciaFFICompiledSignature.Create(CurrentFFIABI, Types, D.CallbackReturn);
-    except
-      on E: EArgumentOutOfRangeException do Exit(ThrowError('RangeError', SErrorFFICallLayoutLimit));
-      on E: EArgumentException do Exit(ThrowTypeError(SErrorFFIInvalidCompiledSignature));
-    end;
+    if not CompileCallbackType(D, Sig) then Exit(False);
     Loc := fhrNone;
     HSize := 0;
     FSize := 0;
@@ -1148,6 +1441,7 @@ begin
     Cbs[Id].Target := Target;
     Cbs[Id].Code := Code;
     Cbs[Id].Closed := False;
+    Cbs[Id].Kept := False;
     Inc(OpenCbs);
     DefineElemRaw(CbFns, Id, RootAt(TempTop - 1));
     Result := True;
@@ -1310,16 +1604,30 @@ begin
   Result := (T.Kind = ftkScalar) and (T.ScalarType = fftPointer);
 end;
 
-{ a bound native function's call. The arguments marshal in two passes: first the conversions that can run script
-  (numbers, strings, callbacks), then the addresses and bytes of buffers and aggregates, which no script runs
-  between, so no collection can move a buffer whose address was taken. A call that can call back into script (a
-  callback passed, or any open) runs a minor collection first, so the buffers it passes are in the old space,
-  which never moves. }
+{ a variadic value written at Data as T, widened there as C promotes it (PromoteVariadic) }
+procedure WidenVariadic(T: TGocciaFFITypeDescriptor; Data: PByte);
+begin
+  if T.Kind <> ftkScalar then Exit;
+  case T.ScalarType of
+    fftBool, fftU8: PLongInt(Data)^ := PByte(Data)^;
+    fftI8: PLongInt(Data)^ := PShortInt(Data)^;
+    fftI16: PLongInt(Data)^ := PSmallInt(Data)^;
+    fftU16: PLongInt(Data)^ := PWord(Data)^;
+    fftF32: PDouble(Data)^ := PSingle(Data)^;
+  end;
+end;
+
+{ the call of a bound native function or a function pointer. The arguments marshal in two passes: first the numbers and
+  what can run script (a string's conversion) or allocate (a callback), then the addresses and bytes of buffers and
+  aggregates, which no script runs between, so no collection can move a buffer whose address was taken. A call that can
+  call back into script (a callback passed, or any open) runs a minor collection first, so the buffers it passes are in
+  the old space, which never moves. }
 function Bound_Call(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Id, I, N, Fixed, Lib, CbId, VAId: Integer; B: ^TBound; Sig, CallSig: TGocciaFFICompiledSignature;
+var Id, I, N, Fixed, Lib, ResultLib, OuterLib, CbId, VAId: Integer; B: ^TBound; Sig, CallSig: TGocciaFFICompiledSignature;
   ArgData, ResultStorage: TBytes; Strs: array of TBytes; TempCbs: array of Integer; T, AT: TGocciaFFITypeDescriptor;
   S, V, Tail: TValue; P: PByte; Q: Pointer; Combined: array of TGocciaFFITypeDescriptor; Name: UnicodeString;
-  HasCallbacks, Failed: Boolean; TailRoot: Integer; PassedCbs: array of Integer; Held: TExternalBytesHeld;
+  HasCallbacks, Failed: Boolean; TailRoot: Integer; PassedCbs, PassedFns: array of Integer; Held: TExternalBytesHeld;
+  Place: TPlace; Data: PByte;
 
   { the variadic tail is read from its root slot: a collection (CollectMinor before pass 2, or one a conversion
     runs) moves the array and updates the slot, not the local Tail }
@@ -1328,13 +1636,22 @@ var Id, I, N, Fixed, Lib, CbId, VAId: Integer; B: ^TBound; Sig, CallSig: TGoccia
     if I < Fixed then Result := Args[I + 1] else GetElemV(RootAt(TailRoot), MkInt(I - Fixed), Result);
   end;
 
+  function CanCall: Boolean;
+  begin
+    if (Lib >= 0) and Libs[Lib].Guard.IsClosed then
+      Exit(ThrowTypeError(Format(SErrorFFICallLibraryClosed, [Name])));
+    Result := TieOpen(Lib);
+  end;
+
 begin
   Id := NativeData;
   B := @Bounds[Id];
   Sig := B^.Sig;
   Lib := B^.Lib;
   Name := B^.Name;
-  if Libs[Lib].Guard.IsClosed then Exit(ThrowTypeError(Format(SErrorFFICallLibraryClosed, [Name])));
+  if not CanCall then Exit(False);
+  { what a function pointer without a library returns belongs to none }
+  if Lib < 0 then ResultLib := -1 else ResultLib := Lib;
   Fixed := Sig.ArgumentCount;
   if Argc < Fixed then Exit(ThrowTypeError(Format(SErrorFFIFuncArgCount, [Name, Fixed, Argc])));
   CallSig := nil;
@@ -1375,6 +1692,9 @@ begin
     SetLength(ResultStorage, Sig.ReturnPlanPointer^.TypeDescriptor.Size + FFI_BUFFER_ALIGNMENT);
     SetLength(Strs, N);
     HasCallbacks := False;
+    Place.Kind := pkArgument;
+    Place.Bound := Id;
+    Place.Desc := nil;
     { pass 1: the conversions }
     for I := 0 to N - 1 do
     begin
@@ -1383,6 +1703,15 @@ begin
       V := ArgValue(I);
       if T.Kind = ftkCallback then
       begin
+        { C's own function, as its address: calling it enters no script }
+        if IsFunctionPointer(V, T, CbId) then
+        begin
+          if not TieOpen(Bounds[CbId].Lib) then Exit(False);
+          SetLength(PassedFns, Length(PassedFns) + 1);
+          PassedFns[High(PassedFns)] := CbId;
+          Move(Bounds[CbId].Symbol, ArgData[Sig.ArgumentDataOffset(I)], SizeOf(Pointer));
+          Continue;
+        end;
         HasCallbacks := True;
         if CbOf(V, CbId) then
         begin
@@ -1415,12 +1744,19 @@ begin
         Move(Q, ArgData[Sig.ArgumentDataOffset(I)], SizeOf(Pointer));
         Continue;
       end;
-      if not MarshalScalar(T, V, I, @ArgData[Sig.ArgumentDataOffset(I)], Strs[I]) then Exit(False);
+      { a variadic value is checked as the type the script gave, then widened to the one C receives }
+      if I >= Fixed then T := VATypes[VAId][I - Fixed];
+      Place.Index := I;
+      Data := @ArgData[Sig.ArgumentDataOffset(I)];
+      if not MarshalScalar(T, V, Place, Data, Strs[I]) then Exit(False);
+      if I >= Fixed then WidenVariadic(T, Data);
     end;
     { a conversion may have run script, which can close the library or a callback }
-    if Libs[Lib].Guard.IsClosed then Exit(ThrowTypeError(Format(SErrorFFICallLibraryClosed, [Name])));
+    if not CanCall then Exit(False);
     for I := 0 to High(PassedCbs) do
       if Cbs[PassedCbs[I]].Closed then Exit(ThrowTypeError(SErrorFFICallbackClosed));
+    for I := 0 to High(PassedFns) do
+      if not TieOpen(Bounds[PassedFns[I]].Lib) then Exit(False);
     { native code can enter script through a callback this call passes or one that was open before it, also one of another
       engine's, whose script can call this engine through the host }
     if HasCallbacks or (OpenCbs > 0) then CollectMinor;
@@ -1438,7 +1774,8 @@ begin
       end
       else if IsPointerType(T) then
       begin
-        if not PointerArg(ArgValue(I), I, Q) then Exit(False);
+        Place.Index := I;
+        if not PointerArg(ArgValue(I), Place, Q) then Exit(False);
         Move(Q, ArgData[Sig.ArgumentDataOffset(I)], SizeOf(Pointer));
         { an embedder's bytes stay alive for the call, whatever a callback does to the buffer (a detach drops the
           buffer's own reference) }
@@ -1449,9 +1786,12 @@ begin
     if CallDepth >= Length(CallFailed) then SetLength(CallFailed, CallDepth + 8);
     CallFailed[CallDepth] := False;
     Inc(CallDepth);
+    OuterLib := CallLib;
+    CallLib := ResultLib;
     try
       FFIInvokeCompiled(Bounds[Id].Symbol, Sig, @ArgData[0], FFIAlignBuffer(@ResultStorage[0]));
     finally
+      CallLib := OuterLib;
       Dec(CallDepth);
     end;
     Failed := CallFailed[CallDepth];
@@ -1466,36 +1806,135 @@ begin
     if T.IsAggregate then
     begin
       { a new root aggregate holding the bytes, its pointer fields tied to the library }
-      Res := NewRootAggregate(DescIdOf(T), FFIAlignBuffer(@ResultStorage[0]));
-      InternalOf(Res, KRoot, S);
-      TieAll(Trunc(NumOf(S)), 0, T, Lib);
+      Res := CopyNativeAggregate(T, FFIAlignBuffer(@ResultStorage[0]), ResultLib);
       Exit(True);
     end;
     if T.Kind = ftkCallback then
     begin
       Move(FFIAlignBuffer(@ResultStorage[0])^, Q, SizeOf(Pointer));
-      if Libs[Lib].Guard.IsClosed then Exit(ThrowTypeError(SErrorFFIPointerLibraryClosed));
-      Res := NewPointer(Q, Lib);
-      Libs[Lib].Guard.RetainDependent;
-      Inc(Libs[Lib].Retained);
-      Exit(True);
+      if not TieOpen(ResultLib) then Exit(False);
+      Exit(FunctionPointer(Q, T, ResultLib, Res));
     end;
-    Result := UnmarshalScalar(T, FFIAlignBuffer(@ResultStorage[0]), Lib, Res);
+    Result := UnmarshalScalar(T, FFIAlignBuffer(@ResultStorage[0]), ResultLib, Res);
   finally
     PopRoots(1);
     for I := 0 to High(TempCbs) do
     begin
       CloseCallback(TempCbs[I]);
-      { a call-scoped callback has no handle a script holds: its entry is reused (NewCallback) }
+      { a call-scoped callback has no handle a script holds: its entry is reused (NewCallback), unless a function
+        pointer leads to it }
       Cbs[TempCbs[I]].Sig.Free;
       Cbs[TempCbs[I]].Sig := nil;
       Cbs[TempCbs[I]].Desc.ReleaseReference;
       Cbs[TempCbs[I]].Desc := nil;
+      if Cbs[TempCbs[I]].Kept then Continue;
       SetLength(FreeCbs, Length(FreeCbs) + 1);
       FreeCbs[High(FreeCbs)] := TempCbs[I];
     end;
     CallSig.Free;
   end;
+end;
+
+{ ---------------- function pointers ---------------- }
+
+{ whether V is a function pointer of callback type T (nil: of any), Id its index in Bounds }
+function IsFunctionPointer(V: TValue; T: TGocciaFFITypeDescriptor; out Id: Integer): Boolean;
+var O: PObj;
+begin
+  if not IsObject(V) then Exit(False);
+  O := ObjOf(V);
+  if (O^.OKind <> okNative) or (O^.Native <> Pointer(@Bound_Call)) then Exit(False);
+  Id := O^.Pad and MAX_NATIVE_DATA;
+  Result := (Bounds[Id].Desc >= 0) and ((T = nil) or (Descs[Bounds[Id].Desc] = T));
+end;
+
+{ the chain of PtrHeads a function pointer is in }
+function PtrChain(Address: Pointer; Desc, Lib: Integer): Integer;
+var H: QWord;
+begin
+  H := (QWord(PtrUInt(Address)) shr 2) xor (QWord(LongWord(Desc)) shl 20) xor (QWord(LongWord(Lib)) shl 40);
+  H := H xor (H shr 29) xor (H shr 13);
+  Result := H and QWord(High(PtrHeads));
+end;
+
+{ the function that calls the native code at Address as callback type T, null for a null pointer. The same address,
+  type and tie give the same function, so reading a field again makes nothing new }
+function FunctionPointer(Address: Pointer; T: TGocciaFFITypeDescriptor; Lib: Integer; var Res: TValue): Boolean;
+var B, Desc, I, C: Integer; F: TValue;
+begin
+  if Address = nil then
+  begin
+    Res := VNull;
+    Exit(True);
+  end;
+  Lib := CallbackTie(Address, Lib);
+  { a callback is called as the type it was made with, never as another: C can have kept the code of one that closed }
+  if (Lib <= -2) and (Lib <> TIE_NO_CALLBACK) and (Cbs[-2 - Lib].Desc <> T) then Lib := TIE_NO_CALLBACK;
+  Desc := DescIdOf(T);
+  if PtrHeads = nil then
+  begin
+    SetLength(PtrHeads, 16);
+    for I := 0 to High(PtrHeads) do PtrHeads[I] := -1;
+  end;
+  B := PtrHeads[PtrChain(Address, Desc, Lib)];
+  while B >= 0 do
+  begin
+    if (Bounds[B].Symbol = Address) and (Bounds[B].Desc = Desc) and (Bounds[B].Lib = Lib) then
+    begin
+      GetElemV(PtrFns, MkInt(B), Res);
+      Exit(True);
+    end;
+    B := Bounds[B].Next;
+  end;
+  B := Length(Bounds);
+  if B > MAX_NATIVE_DATA then Exit(ThrowError('RangeError', Format(SErrorFFIBindingLimit, [MAX_NATIVE_DATA + 1])));
+  if Desc > High(DescSigs) then SetLength(DescSigs, Length(Descs));
+  if (DescSigs[Desc] = nil) and not CompileCallbackType(T, DescSigs[Desc]) then Exit(False);
+  SetLength(Bounds, B + 1);
+  Bounds[B].Symbol := Address;
+  Bounds[B].Sig := DescSigs[Desc];
+  Bounds[B].Lib := Lib;
+  Bounds[B].Name := 'pointer';
+  Bounds[B].Variadic := False;
+  Bounds[B].Desc := Desc;
+  if Lib >= 0 then
+  begin
+    Libs[Lib].Guard.RetainDependent;
+    Inc(Libs[Lib].Retained);
+  end;
+  Inc(PtrCount);
+  if PtrCount > Length(PtrHeads) then
+  begin
+    SetLength(PtrHeads, 2 * Length(PtrHeads));
+    for I := 0 to High(PtrHeads) do PtrHeads[I] := -1;
+    for I := 0 to B - 1 do
+      if Bounds[I].Desc >= 0 then
+      begin
+        C := PtrChain(Bounds[I].Symbol, Bounds[I].Desc, Bounds[I].Lib);
+        Bounds[I].Next := PtrHeads[C];
+        PtrHeads[C] := I;
+      end;
+  end;
+  C := PtrChain(Address, Desc, Lib);
+  Bounds[B].Next := PtrHeads[C];
+  PtrHeads[C] := B;
+  F := NewNativeFunctionData(Bound_Call, '', Bounds[B].Sig.ArgumentCount, B);
+  PushRoot(F);
+  SetProto(ObjOf(RootAt(TempTop - 1)), PtrFnProto);
+  DefineElemRaw(PtrFns, B, RootAt(TempTop - 1));
+  Res := RootAt(TempTop - 1);
+  PopRoots(1);
+  Result := True;
+end;
+
+{ the address getter every function pointer inherits }
+function Fn_Address(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Id: Integer;
+begin
+  if not IsFunctionPointer(Args[0], nil, Id) then Exit(ThrowTypeError(SErrorFFIFunctionPointerReceiver));
+  if not TieOpen(Bounds[Id].Lib) then Exit(False);
+  Res := MkNumber(Double(PtrUInt(Bounds[Id].Symbol)));
+  Result := True;
 end;
 
 { ---------------- signatures ---------------- }
@@ -1686,6 +2125,8 @@ begin
   Bounds[B].Lib := Id;
   Bounds[B].Name := Name;
   Bounds[B].Variadic := Variadic;
+  Bounds[B].Desc := -1;
+  Bounds[B].Next := -1;
   Libs[Id].Guard.RetainDependent;
   Inc(Libs[Id].Retained);
   Res := NewNativeFunctionData(Bound_Call, Name, Sig.ArgumentCount, B);
@@ -2130,13 +2571,15 @@ begin
   Result := NewTypeObject(D, Res);
 end;
 
-{ FFI.metadata(value): an aggregate's buffer, byteOffset, size and (an array's) length }
+{ FFI.metadata(value): an aggregate's buffer (null for a view of native memory), byteOffset, size and (an array's)
+  length }
 function FFI_Metadata(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Id, Off, Root: Integer; Buf: TValue; D: TGocciaFFITypeDescriptor;
+var Id, Off, Root: Integer; Buf: TValue; D: TGocciaFFITypeDescriptor; P: PByte;
 begin
   if (Argc < 1) or not AggOf(Args[1], Id, Buf, Off, Root) then Exit(ThrowTypeError(SErrorFFIMetadataRequiresAggregate));
   D := Descs[Id];
-  if AggData(Buf, Off, D.Size) = nil then Exit(ThrowTypeError(SErrorFFIAggregateBackingStore));
+  if not AggData(Buf, Off, D.Size, P) then Exit(False);
+  if Root < 0 then Buf := VNull;
   PushRoot(Buf);
   PushRoot(MkPtr(NewPlainObject(ObjectProto, 4)));
   DefineOwn(RootAt(TempTop - 1), AtomOf('buffer'), RootAt(TempTop - 2), pfDefault);
@@ -2151,8 +2594,7 @@ end;
 { an aggregate initializer's fields written in order: those the object has (struct, union) or the indices the
   array-like has (array); its getters run with the new value rooted }
 function InitAggregate(Agg, Init: TValue): Boolean;
-var Id, Off, Root, I, N: Integer; Buf, V: TValue; D, T: TGocciaFFITypeDescriptor; Key: PStr; Found: Boolean;
-  FOff: Integer;
+var Id, Off, Root, I, N: Integer; Buf, V: TValue; D: TGocciaFFITypeDescriptor; Key: PStr; Found: Boolean;
 begin
   AggOf(Agg, Id, Buf, Off, Root);
   D := Descs[Id];
@@ -2167,17 +2609,7 @@ begin
       if not HasPropertyV(RootAt(TempTop - 1), Key, Found) then Exit;
       if not Found then Continue;
       if not GetV(RootAt(TempTop - 1), Key, V) then Exit;
-      if D.Kind = ftkArray then
-      begin
-        T := D.ElementType;
-        FOff := I * T.Size;
-      end
-      else
-      begin
-        T := D.FieldTypeAt(I);
-        FOff := D.FieldOffsetAt(I);
-      end;
-      if not WriteField(T, V, RootAt(TempTop - 2), FOff) then Exit;
+      if not WriteField(RootAt(TempTop - 2), I, V) then Exit;
     end;
     Result := True;
   finally
@@ -2207,6 +2639,157 @@ begin
   Result := (RootAt(TempTop - 2) = VUndefined) or InitAggregate(RootAt(TempTop - 1), RootAt(TempTop - 2));
   Res := RootAt(TempTop - 1);
   PopRoots(2);
+end;
+
+{ ---------------- native memory ---------------- }
+
+{ the address of pointer V, to be read or written: False with a TypeError for another value, a null pointer or one
+  whose library is closed }
+function MemoryAddress(V: TValue; const Method: UnicodeString; out Address: Pointer): Boolean;
+var A: TValue;
+begin
+  if not InternalOf(V, KPtr, A) then Exit(ThrowTypeError(Format(SErrorFFIPointerRequiresFFIPointer, [Method])));
+  if not PointerAddress(V, Address) then Exit(False);
+  if Address = nil then Exit(ThrowTypeError(Format(SErrorFFINullPointerAccess, [Method])));
+  Result := True;
+end;
+
+{ Off := Index (absent: 0) times Size, bytes from Address that must stay inside the address space. Method and Name, its
+  parameter, are for the error }
+function MemoryOffset(Index: TValue; Size: Integer; Address: Pointer; const Method, Name: UnicodeString;
+  out Off: Int64): Boolean;
+var Fit: TNumberFit; N: Int64; Base: QWord;
+begin
+  Off := 0;
+  if Index = VUndefined then Exit(True);
+  Fit := FitNumber(fftI64, Index, @N);
+  if Fit <> nfFits then Exit(RefuseFit(Fit, Format(SErrorFFIOffset, [Method, Name, GivenText(Fit, Index)])));
+  { (the product stays inside an Int64) }
+  Result := (N <= High(Int64) div Size) and (N >= -(High(Int64) div Size));
+  if Result then
+  begin
+    Off := N * Size;
+    Base := PtrUInt(Address);
+    if Off < 0 then Result := QWord(-Off) <= Base else Result := QWord(Off) <= QWord(High(PtrUInt)) - Base;
+  end;
+  if not Result then Result := ThrowError('RangeError', Format(SErrorFFIOffsetOutsideMemory, [Method, Name]));
+end;
+
+{ whether an index a method cannot use was left out, or is the 0 it stands for }
+function NoIndex(Index: TValue): Boolean;
+begin
+  Result := (Index = VUndefined) or (IsNumber(Index) and (NumOf(Index) = 0));
+end;
+
+{ FFIPointer.prototype.read(type, index): the value of type stored index elements after the pointer; an aggregate is
+  copied, a utf8string is the text at the pointer itself }
+function Ptr_Read(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var P: Pointer; T: TGocciaFFITypeDescriptor; Off: Int64; Text: string;
+begin
+  if not MemoryAddress(Args[0], 'FFIPointer.read', P) then Exit(False);
+  if not ParseType(ArgOf(Args, Argc, 1), tpStorage, T) then Exit(False);
+  try
+    if (T.Kind = ftkScalar) and (T.ScalarType = fftUTF8String) then
+    begin
+      if not NoIndex(ArgOf(Args, Argc, 2)) then Exit(ThrowTypeError(SErrorFFIReadStringIndex));
+      if not TryDecodeFFIUTF8String(PAnsiChar(P), Text) then Exit(ThrowTypeError(SErrorFFIUTF8StringResult));
+      Res := StrFromUnicode(Text);
+      Exit(True);
+    end;
+    if not MemoryOffset(ArgOf(Args, Argc, 2), T.Size, P, 'FFIPointer.read', 'index', Off) then Exit(False);
+    if not T.IsAggregate then Exit(ReadPlace(T, Args[0], Off, -1, Res));
+    Res := CopyNativeAggregate(T, PByte(PtrUInt(P) + PtrUInt(Off)), PointerTie(Args[0]));
+    Result := True;
+  finally
+    T.ReleaseReference;
+  end;
+end;
+
+{ FFIPointer.prototype.write(type, value, index) }
+function Ptr_Write(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var P: Pointer; T: TGocciaFFITypeDescriptor; Off: Int64; Place: TPlace;
+begin
+  if not MemoryAddress(Args[0], 'FFIPointer.write', P) then Exit(False);
+  if not ParseType(ArgOf(Args, Argc, 1), tpStorage, T) then Exit(False);
+  try
+    if (T.Kind = ftkScalar) and (T.ScalarType = fftUTF8String) then Exit(ThrowTypeError(SErrorFFIWriteString));
+    if not MemoryOffset(ArgOf(Args, Argc, 3), T.Size, P, 'FFIPointer.write', 'index', Off) then Exit(False);
+    Place := Default(TPlace);
+    Place.Kind := pkMemory;
+    Res := VUndefined;
+    Result := WritePlace(T, ArgOf(Args, Argc, 2), Args[0], Off, -1, Place);
+  finally
+    T.ReleaseReference;
+  end;
+end;
+
+{ FFIPointer.prototype.offset(bytes): the pointer that many bytes on, of the same library }
+function Ptr_Offset(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var P: Pointer; Off: Int64;
+begin
+  if not MemoryAddress(Args[0], 'FFIPointer.offset', P) then Exit(False);
+  if not MemoryOffset(ArgOf(Args, Argc, 1), 1, P, 'FFIPointer.offset', 'bytes', Off) then Exit(False);
+  Res := NewPointer(Pointer(PtrUInt(P) + PtrUInt(Off)), PointerTie(Args[0]));
+  Result := True;
+end;
+
+{ the bytes of an ArrayBuffer, SharedArrayBuffer, typed array, DataView or FFI aggregate }
+function BytesOf(V: TValue; ForWriting: Boolean; const Method: UnicodeString; out P: PByte; out Size: Int64): Boolean;
+var B: PObj; D: TGocciaFFITypeDescriptor; Read: TBytesRead;
+begin
+  if IsObject(V) and (ObjOf(V)^.OKind = okPlain) and (GetOwnSlot(ObjOf(V), KAgg) >= 0) then
+  begin
+    Result := AggValueData(V, D, P);
+    if Result then Size := D.Size;
+    Exit;
+  end;
+  Read := ReadBytesOf(V, P, Size);
+  if Read = brNoBytes then Exit(ThrowTypeError(Format(SErrorFFICopyBytes, [Method])));
+  B := ObjOf(V);
+  if B^.OKind <> okArrayBuffer then B := ObjOf(B^.Aux1);
+  if (Read = brOutOfBounds) or BufferDetached(B) then
+    Exit(ThrowTypeError(Format(SErrorFFICopyDetached, [Method])));
+  if ForWriting and ((B^.OFlags and bfImmutable) <> 0) then
+    Exit(ThrowTypeError(Format(SErrorFFICopyImmutable, [Method])));
+  Result := True;
+end;
+
+{ FFIPointer.prototype.copyTo(destination) and (NativeData 1) copyFrom(source): as many bytes as the buffer has }
+function Ptr_Copy(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var P: Pointer; Bytes: PByte; Size: Int64; FromBuffer: Boolean; Method: UnicodeString; Id, Off, Root: Integer;
+  Buf: TValue;
+begin
+  FromBuffer := NativeData = 1;
+  if FromBuffer then Method := 'FFIPointer.copyFrom' else Method := 'FFIPointer.copyTo';
+  if not MemoryAddress(Args[0], Method, P) then Exit(False);
+  if not BytesOf(ArgOf(Args, Argc, 1), not FromBuffer, Method, Bytes, Size) then Exit(False);
+  if Size > 0 then
+    if FromBuffer then Move(Bytes^, P^, Size) else Move(P^, Bytes^, Size);
+  { (an aggregate's pointers are this pointer's now, as after a read) }
+  if not FromBuffer and AggOf(Args[1], Id, Buf, Off, Root) then
+    TieAll(Root, Off, Size, Bytes, PointerTie(Args[0]));
+  Res := VUndefined;
+  Result := True;
+end;
+
+{ FFIType.prototype.at(pointer, index): an aggregate type's view of the native memory index elements after the
+  pointer, or a callback type's function for the code the pointer points at }
+function Type_At(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var D: TGocciaFFITypeDescriptor; P: Pointer; Off: Int64; View: TValue;
+begin
+  if not TypeOf(Args[0], D) or not (D.IsAggregate or (D.Kind = ftkCallback)) then
+    Exit(ThrowTypeError(SErrorFFITypeCannotView));
+  if not MemoryAddress(ArgOf(Args, Argc, 1), 'FFIType.at', P) then Exit(False);
+  if D.Kind = ftkCallback then
+  begin
+    if not NoIndex(ArgOf(Args, Argc, 2)) then Exit(ThrowTypeError(SErrorFFICallbackAtIndex));
+    Exit(FunctionPointer(P, D, PointerTie(Args[1]), Res));
+  end;
+  if not MemoryOffset(ArgOf(Args, Argc, 2), D.Size, P, 'FFIType.at', 'index', Off) then Exit(False);
+  View := Args[1];
+  if Off <> 0 then View := NewPointer(Pointer(PtrUInt(P) + PtrUInt(Off)), PointerTie(Args[1]));
+  Res := NewAggregate(DescIdOf(D), View, 0, -1);
+  Result := True;
 end;
 
 function FFI_Nullptr(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
@@ -2241,6 +2824,7 @@ begin
   begin
     AddRoot(@FFIObj); AddRoot(@LibProto); AddRoot(@PtrProto); AddRoot(@NullPtr);
     AddRoot(@TypeProto); AddRoot(@AggProto); AddRoot(@ABProto); AddRoot(@AccFns);
+    AddRoot(@PtrFns); AddRoot(@PtrFnProto);
     AddRoot(@CbFns); AddRoot(@CallPending); AddRoot(@CbProto); AddRoot(@VAProto); AddRoot(@CbCloseFn);
   end;
   KLib := NewKeyAtom('%ffiLibrary', kfInternal or kfBuiltinSlot);
@@ -2257,14 +2841,19 @@ begin
     Exit(False);
   end;
   AccFns := MkPtr(NewArray(0, 16));
+  CallLib := -1;
   TypeProto := MkPtr(NewPlainObject(ObjectProto, 4));
   DefineNative(TypeProto, 'create', Type_Create, 1);
+  DefineNative(TypeProto, 'at', Type_At, 1);
   DefineTag(TypeProto, 'FFIType');
   AggProto := MkPtr(NewPlainObject(ObjectProto, 2));
   DefineTag(AggProto, 'FFIAggregate');
   KCb := NewKeyAtom('%ffiCallback', kfInternal or kfBuiltinSlot);
   KVA := NewKeyAtom('%ffiVarArgs', kfInternal or kfBuiltinSlot);
   KVAVals := NewKeyAtom('%ffiVarArgsValues', kfInternal);
+  PtrFns := MkPtr(NewArray(0, 8));
+  PtrFnProto := MkPtr(NewPlainObject(FunctionProto, 2));
+  DefineGetterFn(PtrFnProto, 'address', Fn_Address);
   CbFns := MkPtr(NewArray(0, 8));
   CallPending := MkPtr(NewArray(0, 8));
   CbProto := MkPtr(NewPlainObject(ObjectProto, 4));
@@ -2287,6 +2876,14 @@ begin
   PtrProto := MkPtr(NewPlainObject(ObjectProto, 4));
   DefineGetterFn(PtrProto, 'address', Ptr_Address);
   DefineGetterFn(PtrProto, 'isNull', Ptr_IsNull);
+  DefineNative(PtrProto, 'read', Ptr_Read, 1);
+  DefineNative(PtrProto, 'write', Ptr_Write, 2);
+  DefineNative(PtrProto, 'offset', Ptr_Offset, 1);
+  { (made before PtrProto is read, as FFIObj's functions are below) }
+  Fun := NewNativeFunctionData(Ptr_Copy, 'copyTo', 1, 0);
+  DefineOwn(PtrProto, AtomOf('copyTo'), Fun, pfHidden);
+  Fun := NewNativeFunctionData(Ptr_Copy, 'copyFrom', 1, 1);
+  DefineOwn(PtrProto, AtomOf('copyFrom'), Fun, pfHidden);
   DefineTag(PtrProto, 'FFIPointer');
   NullPtr := NewPointer(nil, -1);
 
@@ -2315,8 +2912,13 @@ end;
 procedure FFIDone;
 var I, K: Integer;
 begin
-  for I := 0 to High(Bounds) do Bounds[I].Sig.Free;
+  for I := 0 to High(Bounds) do
+    if Bounds[I].Desc < 0 then Bounds[I].Sig.Free;
   Bounds := nil;
+  for I := 0 to High(DescSigs) do DescSigs[I].Free;
+  DescSigs := nil;
+  PtrHeads := nil;
+  PtrCount := 0;
   for I := 0 to High(Cbs) do
   begin
     ReleaseSlot(Cbs[I]);
@@ -2330,6 +2932,7 @@ begin
   VATypes := nil;
   CallFailed := nil;
   CallDepth := 0;
+  CallLib := -1;
   for I := 0 to High(Descs) do Descs[I].ReleaseReference;
   Descs := nil;
   FieldRefs := nil;
@@ -2346,6 +2949,7 @@ begin
   Libs := nil;
   FFIObj := VUndefined; LibProto := VUndefined; PtrProto := VUndefined; NullPtr := VUndefined;
   TypeProto := VUndefined; AggProto := VUndefined; ABProto := VUndefined; AccFns := VUndefined;
+  PtrFns := VUndefined; PtrFnProto := VUndefined;
   CbFns := VUndefined; CallPending := VUndefined; CbProto := VUndefined; VAProto := VUndefined;
   CbCloseFn := VUndefined;
 end;
@@ -2357,7 +2961,9 @@ begin
   Caps := Default(TGocciaCapabilities);
   Libs := nil;
   Bounds := nil;
+  PtrHeads := nil;
   Descs := nil;
+  DescSigs := nil;
   FieldRefs := nil;
   Ties := nil;
   RootBufs := nil;

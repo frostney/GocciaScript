@@ -931,8 +931,8 @@ to a `.tsx` file.
 
 ### FFI
 
-See [FFI Built-ins](built-ins-ffi.md) for the complete native-library,
-aggregate type, callback, lifetime, and safety reference.
+See [FFI Built-ins](built-ins-ffi.md) for the complete native-library, aggregate
+type, native memory, callback, function pointer, lifetime, and safety reference.
 
 ### Test Assertions
 
