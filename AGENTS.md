@@ -34,8 +34,9 @@ Assistants should treat CONTRIBUTING as authoritative for contribution requireme
   since the last tag, move its open issues to the next version's milestone
   unless the release itself closes them, and rewrite both descriptions. Every
   milestone is named after a version: when the next version is planned for
-  other work, rename that milestone and each one after it to one version later,
-  and open a new one under the freed number.
+  other work, rename that milestone and those directly after it to one version
+  later, the highest first and only up to the first unused number, and open a
+  new one under the freed number.
   Check again for new commits on `main` just before merging.
 - **Never clean before a build**: lwpt compiles into directories of its own and
   keys its cache by the compiler, the options and every source, so a merge, a
