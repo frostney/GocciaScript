@@ -591,7 +591,9 @@ step "A first use or a new realm that the system refuses memory for, at any allo
 scripts/engine/unit-fpc.sh runner \
   -obuild/setup-no-memory-test scripts/engine/setup-no-memory-test.pas
 GOCCIA_GC_VERIFY=1 timeout 600 build/setup-no-memory-test
-GOCCIA_NO_SNAPSHOT=1 GOCCIA_JIT=0 timeout 300 build/setup-no-memory-test 'a new realm'
+for case in 'a new realm' Temporal; do
+  GOCCIA_NO_SNAPSHOT=1 GOCCIA_JIT=0 timeout 300 build/setup-no-memory-test "$case"
+done
 zones=$(mktemp -d)
 mkdir "$zones/Europe"
 cp /usr/share/zoneinfo/Asia/Tokyo "$zones/Europe/Berlin"

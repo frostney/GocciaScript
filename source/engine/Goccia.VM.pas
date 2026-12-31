@@ -3911,11 +3911,13 @@ end;
 
 { ---------------- upvalues ---------------- }
 
-{ room for one more open upvalue }
+{ room for one more open upvalue. OpenCap changes last: a refused growth leaves the table as it was, for the next run. }
 procedure GrowOpenUpvals; noinline;
+var NewCap: Integer;
 begin
-  OpenCap := OpenCap * 2 + 64;
-  ReallocMem(OpenUpvals, OpenCap * SizeOf(TValue));
+  NewCap := OpenCap * 2 + 64;
+  ReallocMem(OpenUpvals, NewCap * SizeOf(TValue));
+  OpenCap := NewCap;
 end;
 
 function FindOrOpenUpval(Idx: Integer): TValue;
