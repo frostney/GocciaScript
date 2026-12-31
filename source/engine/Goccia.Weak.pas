@@ -496,7 +496,7 @@ begin
 end;
 
 function TableSetNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var T: PEphTable; I: Integer; K: Pointer; V: TValue;
+var T: PEphTable; I: Integer; K: Pointer; V: TValue; Young: Boolean;
 begin
   if (Argc < 2) or not IsPtr(Args[2]) then Exit(ThrowTypeError('weak table expected'));
   T := TableOf(Args[1]);
@@ -504,21 +504,23 @@ begin
   if Argc >= 3 then V := Args[3] else V := VUndefined;
   K := PtrOf(Args[2]);
   I := FindEntry(T, Args[2]);
+  { a young key or value: the next minor collection looks at this entry }
+  Young := GCIsYoung(K) or (IsPtr(V) and GCIsYoung(PtrOf(V)));
+  { every allocation before the first change: an entry whose key moves unseen would answer for another key }
+  if Young and (T^.YoungCount >= Length(T^.Young)) then SetLength(T^.Young, T^.YoungCount * 2 + 8);
   if I < 0 then
   begin
     if T^.Count >= Length(T^.Entries) then SetLength(T^.Entries, T^.Count * 2 + 8);
+    T^.Index.AddOrSetValue(K, T^.Count);
     I := T^.Count;
     Inc(T^.Count);
     Inc(T^.Live);
     T^.Entries[I].Key := K;
     T^.Entries[I].Visited := -1;
-    T^.Index.AddOrSetValue(K, I);
   end;
   T^.Entries[I].Value := V;
-  { a young key or value: the next minor collection looks at this entry }
-  if GCIsYoung(K) or (IsPtr(V) and GCIsYoung(PtrOf(V))) then
+  if Young then
   begin
-    if T^.YoungCount >= Length(T^.Young) then SetLength(T^.Young, T^.YoungCount * 2 + 8);
     T^.Young[T^.YoungCount] := I;
     Inc(T^.YoungCount);
   end;

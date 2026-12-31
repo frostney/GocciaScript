@@ -6,9 +6,13 @@ program CollectionNoMemoryTest;
   once: a page to move young cells to, and the lists of what is still to be marked, of old cells that point to young
   ones and of what waits for a weak collection's key. The run ends as out of memory or as if nothing had been refused,
   and its values are right then, and after two further collections. So are the host's: handles, and pointers attached
-  to objects, whose clean-up runs once and only for the objects that are gone.
+  to objects, whose clean-up runs once and only for the objects that are gone. Then the same with a shortage that lasts:
+  all that is asked for from the refused allocation to the end of the run is refused, and so is all that a collection
+  of the next run asks for. The last case has two engines under one memory limit: the inner one collects the outer one,
+  which waits.
 
   GOCCIA_NURSERY_KB=64 makes the collections many and the test short; GOCCIA_GC_VERIFY=1 checks the heap after each.
+  A number as the argument runs that case alone.
   Prints "collections without memory: ok". }
 
 {$mode delphiunicode}{$H+}
@@ -35,7 +39,7 @@ type
   end;
 
 const
-  CASES: array[0..5] of TCase = (
+  CASES: array[0..6] of TCase = (
     { a page of old space for each few of them }
     (Name: 'objects and strings'; First: 'globalThis.keep = [];';
      Source: 'arm(); for (let i = 0; i < 12000; i++) keep.push({ i, s: "x" + i });';
@@ -52,13 +56,15 @@ const
     { a value is the next entry's key, so each step of the marking finds one entry more }
     (Name: 'weak collections';
      First: 'globalThis.chains = Array.from({ length: 30 }, (_, i) => ({ i })); globalThis.map = new WeakMap(); ' +
-       'globalThis.set = new WeakSet(); globalThis.refs = []; ' +
+       'globalThis.set = new WeakSet(); globalThis.refs = []; globalThis.sets = 0; ' +
        'globalThis.dies = (() => { const o = {}; map.set(o, { o }); return new WeakRef(o); })();';
      Source: 'arm(); for (const head of chains) { let k = head; for (let n = 1; n < 60; n++) { ' +
-       'const next = { i: head.i + n }; map.set(k, next); set.add(next); map.set({}, [next]); refs.push(new WeakRef(next)); k = next; } }' +
+       'const next = { i: head.i + n }; map.set(k, next); sets++; set.add(next); map.set({}, [next]); refs.push(new WeakRef(next)); k = next; } }' +
        'collect(false); collect(true);';
-     Check: 'chains.every((head) => { let k = head, n = 0; for (let next = map.get(k); next; next = map.get(k)) { ' +
-       'n += 1; if (next.i !== head.i + n || ended && !set.has(next)) return false; k = next; } return ended ? n === 59 : true; }) && ' +
+     { every entry that was set is there, and none answers for an object that is no key }
+     Check: '(() => { let found = 0; return chains.every((head) => { let k = head, n = 0; for (let next = map.get(k); next; next = map.get(k)) { ' +
+       'n += 1; if (next.i !== head.i + n || ended && !set.has(next)) return false; k = next; } found += n; return true; }) && found === sets; })() && ' +
+       'Array.from({ length: 3000 }, () => ({})).every((o) => !map.has(o)) && ' +
        'refs.every((r, j) => r.deref()?.i === Math.floor(j / 59) + j % 59 + 1)'),
     { more than one list of cells to be marked holds, and shapes of prototypes that are gone }
     (Name: 'a major collection';
@@ -72,25 +78,44 @@ const
        'globalThis.kept = Array.from({ length: 200 }, (_, i) => ({ i })); kept.forEach((o) => registry.register(o, -1)); ' +
        'for (let i = 0; i < 200; i++) { registry.register({}, i); new RegExp("a" + i).test("a"); }';
      Source: 'arm(); collect(false); collect(true); for (let i = 0; i < 2000; i++) kept.push({ i: i + 200 }); collect(true);';
-     Check: 'kept.every((o, i) => o.i === i) && !told.includes(-1) && new Set(told).size === told.length')
+     Check: 'kept.every((o, i) => o.i === i) && !told.includes(-1) && new Set(told).size === told.length'),
+    { what the JIT knows of shapes that are gone; each check leaves new objects in old ones }
+    (Name: 'doubles in properties';
+     First: 'globalThis.olds = Array.from({ length: 2000 }, (_, i) => ({ x: i + 0.5, y: 0.25, v: { n: i } })); ' +
+       'let sum = 0; for (let r = 0; r < 100; r++) for (const o of olds) { o.x = o.x + o.y * 0.5; sum += o.x; } ' +
+       'for (let i = 0; i < 300; i++) Object.create({ i }).own = i + 0.5; collect(false);';
+     Source: 'arm(); collect(true); collect(true);';
+     Check: 'olds.every((o, i) => { const right = o.v.n === i && o.x === i + 0.5 + 12.5; o.v = { n: i }; return right; })')
   );
 
   OBJECTS = 60;
+  SHARED_LIMIT = 64 * 1024 * 1024;
 
   { which allocations are refused in turn: each of the first ones, then ever fewer, so that a case with many ends }
   EACH_OF_THE_FIRST = 150;
   STEP_DIVISOR = 60;
+  { with a shortage that lasts }
+  LASTING_EACH_OF_THE_FIRST = 40;
+  LASTING_STEP_DIVISOR = 8;
 
 var
   { the allocations still let through before one is refused (Armed), and whether one was }
   Armed, Refused: Boolean;
+  { every allocation after that one is refused too, but what raising the exception takes (Raising) }
+  Lasting, Raising: Boolean;
   { heap verification, as the environment asks for it }
   Verify: Boolean;
   { the thread whose allocations count: an engine's timer thread allocates too }
   TestThread: TThreadID;
   Remaining, RefuseAt: Integer;
   OldManager, NewManager: TMemoryManager;
-  Failures, Collections: Integer;
+  Failures: Integer;
+  { refusals in minor and in major collections, and whether collect() runs a major one }
+  Collections, Majors: Integer;
+  InMajor: Boolean;
+  { the share of the engine that waits, which is current while it is collected, and the refusals then }
+  WaitingShare: THeapShare;
+  InWaiting: Integer;
   { how often each attached pointer was cleaned up }
   CleanedUp: array[0..OBJECTS - 1] of Integer;
   Tag: Byte;
@@ -111,13 +136,21 @@ end;
 { an allocation of any kind: refused when its turn has come }
 procedure MeetAllocation;
 begin
-  if not Armed or (GetCurrentThreadId <> TestThread) then Exit;
+  if not Armed or Raising or (GetCurrentThreadId <> TestThread) then Exit;
   Dec(Remaining);
   if Remaining > 0 then Exit;
-  Disarm;
+  if Lasting then Raising := True else Disarm;
   Refused := True;
   if GCInMinor then Inc(Collections);
+  if InMajor then Inc(Majors);
+  if (WaitingShare <> nil) and (HeapShare = WaitingShare) then Inc(InWaiting);
   raise EOutOfMemory.Create('refused by the test');
+end;
+
+{ (System's RaiseProc) the exception is made }
+procedure Raised(AObject: TObject; AAddress: CodePointer; AFrameCount: LongInt; AFrames: PCodePointer);
+begin
+  Raising := False;
 end;
 
 function CountedGetMem(ASize: PtrUInt): Pointer;
@@ -138,11 +171,17 @@ begin
   Result := OldManager.ReallocMem(AMemory, ASize);
 end;
 
-function ArmNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+procedure Arm;
 begin
   Remaining := RefuseAt;
+  Raising := False;
   Armed := True;
   GCVerify := False;
+end;
+
+function ArmNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Arm;
   Res := VUndefined;
   Result := True;
 end;
@@ -156,7 +195,15 @@ begin
   Major := (Argc > 0) and (Args[1] = VTrue);
   CollectMinor;
   { (only ever right after a minor one) }
-  if Major then CollectMajor;
+  if Major then
+  begin
+    InMajor := True;
+    try
+      CollectMajor;
+    finally
+      InMajor := False;
+    end;
+  end;
   Result := True;
 end;
 
@@ -180,28 +227,49 @@ begin
   Disarm;
 end;
 
+{ the next allocation to refuse }
+procedure NextTurn;
+var
+  First, Divisor: Integer;
+begin
+  if Lasting then First := LASTING_EACH_OF_THE_FIRST else First := EACH_OF_THE_FIRST;
+  if Lasting then Divisor := LASTING_STEP_DIVISOR else Divisor := STEP_DIVISOR;
+  if RefuseAt < First then Inc(RefuseAt) else Inc(RefuseAt, RefuseAt div Divisor);
+end;
+
+function NewEngine: TGocciaEngine;
+var
+  Error: UnicodeString;
+begin
+  Result := TGocciaEngine.Create;
+  Result.ResultForm := grfString;
+  Result.SourceKind := gskScript;
+  { the whole language }
+  Result.Profile := Default(TLangProfile);
+  if not Result.PrepareHost(Error) then raise Exception.Create('prepare: ' + string(Error));
+end;
+
 procedure CheckCase(const ACase: TCase);
 var
   Engine: TGocciaEngine;
   Held: array[0..OBJECTS - 1] of TGocciaHandle;
   H: TGocciaHandle;
   Got, Turn: UnicodeString;
-  I, Round, Refusals, InMinor: Integer;
+  I, Round, Refusals, InMinor, InMajors, At: Integer;
+  { the run with Source was refused memory }
+  Met: Boolean;
 begin
   RefuseAt := 1;
   Refusals := 0;
   InMinor := Collections;
+  InMajors := Majors;
   repeat
     Turn := ACase.Name + ', allocation ' + IntToStr(RefuseAt) + ' refused: ';
+    if Lasting then Turn := ACase.Name + ', allocations from ' + IntToStr(RefuseAt) + ' on refused: ';
     Refused := False;
     FillChar(CleanedUp, SizeOf(CleanedUp), 0);
-    Engine := TGocciaEngine.Create;
+    Engine := NewEngine;
     try
-      Engine.ResultForm := grfString;
-      Engine.SourceKind := gskScript;
-      { the whole language }
-      Engine.Profile := Default(TLangProfile);
-      if not Engine.PrepareHost(Got) then raise Exception.Create('prepare: ' + string(Got));
       DefineNative(GlobalObj, 'arm', @ArmNative, 0);
       DefineNative(GlobalObj, 'collect', @CollectNative, 1);
       GCVerify := False;
@@ -219,6 +287,16 @@ begin
 
       Got := RunOf(Engine, ACase.Source + ' ended = true; 1;');
       if (Got <> '1') and not (Refused and (Got = '<out of memory>')) then Fail(Turn + Got);
+      Met := Refused;
+      if Lasting then
+      begin
+        { (compiled before it is armed) a collection that is refused all it asks for }
+        At := RefuseAt;
+        RefuseAt := 1;
+        Got := RunOf(Engine, 'arm(); collect(false); 1;');
+        if (Got <> '1') and (Got <> '<out of memory>') then Fail(Turn + 'the next run: ' + Got);
+        RefuseAt := At;
+      end;
 
       for Round := 0 to 2 do
       begin
@@ -246,12 +324,94 @@ begin
     finally
       Engine.Free;
     end;
-    if not Refused then Break;
+    if not Met then Break;
     Inc(Refusals);
-    if RefuseAt < EACH_OF_THE_FIRST then Inc(RefuseAt) else Inc(RefuseAt, RefuseAt div STEP_DIVISOR);
+    NextTurn;
   until False;
   if Refusals = 0 then Fail(ACase.Name + ': nothing was refused');
-  WriteLn(ACase.Name, ': ', Refusals, ' refusals, ', Collections - InMinor, ' of them in a minor collection');
+  Write(ACase.Name);
+  if Lasting then Write(', a shortage that lasts');
+  WriteLn(': ', Refusals, ' refusals, ', Collections - InMinor, ' allocations in minor collections and ', Majors - InMajors,
+    ' in major ones');
+end;
+
+procedure ArmHost(const AValues: IGocciaValues; AData: Pointer; const AThis: TGocciaHandle;
+  const AArgs: array of TGocciaHandle; var ARes: TGocciaHandle);
+begin
+  Arm;
+end;
+
+{ inner(): an engine within the caller's memory limit, as a sandbox's nested run makes one. It asks for more than there
+  is, so its own heap is collected and then the caller's }
+procedure InnerHost(const AValues: IGocciaValues; AData: Pointer; const AThis: TGocciaHandle;
+  const AArgs: array of TGocciaHandle; var ARes: TGocciaHandle);
+var
+  Outer, Own: THeapShare;
+  Inner: TGocciaEngine;
+  Got: UnicodeString;
+begin
+  Outer := THeapShare.Create(nil);
+  SetHeapShare(Outer);
+  Own := THeapShare.Create(HeapShare);
+  Inner := NewEngine;
+  WaitingShare := Outer;
+  try
+    Inner.MaxMemory := SHARED_LIMIT;
+    Inner.LimitWithin(0, nil, Own);
+    Inner.Values.SetProperty(Inner.Values.GlobalObject, 'arm', Inner.Values.NewFunction('arm', 0, ArmHost));
+    Got := RunOf(Inner, 'arm(); let met; try { new ArrayBuffer(' + IntToStr(SHARED_LIMIT) + '); } catch (e) { met = e.name; } met;');
+    if (Got <> 'RangeError') and not (Refused and (Got = '<out of memory>')) then
+      Fail('allocation ' + IntToStr(RefuseAt) + ' refused, the inner engine: ' + Got);
+  finally
+    WaitingShare := nil;
+    Inner.Free;
+    Own.Free;
+    HeapReturns;
+    SetHeapShare(nil);
+    Outer.Free;
+  end;
+end;
+
+{ an engine that waits is collected for another one under the same limit }
+procedure CheckWaitingEngine;
+const
+  VALUES_RIGHT = 'olds.every((o, i) => o.i === i && o.v.n === i) && young.every((o, i) => o.length === 60 * i + 1 && o.every((v) => v.n === i))';
+var
+  Engine: TGocciaEngine;
+  Got, Turn: UnicodeString;
+  Refusals, Round: Integer;
+begin
+  RefuseAt := 1;
+  Refusals := 0;
+  repeat
+    Turn := 'an engine that waits, allocation ' + IntToStr(RefuseAt) + ' refused: ';
+    Refused := False;
+    Engine := NewEngine;
+    try
+      Engine.MaxMemory := SHARED_LIMIT;
+      DefineNative(GlobalObj, 'collect', @CollectNative, 1);
+      Engine.Values.SetProperty(Engine.Values.GlobalObject, 'inner', Engine.Values.NewFunction('inner', 0, InnerHost));
+      Got := RunOf(Engine, 'globalThis.olds = Array.from({ length: 500 }, (_, i) => ({ i, v: null })); collect(true); ' +
+        { arrays of sizes that no page holds cells of yet }
+        'for (const o of olds) o.v = { n: o.i }; globalThis.young = Array.from({ length: 8 }, (_, i) => Array(60 * i + 1).fill({ n: i })); ' +
+        'inner(); ' + VALUES_RIGHT);
+      if Got <> 'true' then Fail(Turn + 'its values: ' + Got);
+      for Round := 1 to 2 do
+      begin
+        RunOf(Engine, 'for (let i = 0; i < 3000; i++) globalThis.litter = [i]; collect(' + LowerCase(BoolToStr(Round = 2, True)) + ');');
+        Got := RunOf(Engine, VALUES_RIGHT);
+        if Got <> 'true' then Fail(Turn + 'its values, after ' + IntToStr(Round) + ' further collections: ' + Got);
+      end;
+      if Failures > 5 then Exit;
+    finally
+      Engine.Free;
+    end;
+    if not Refused then Break;
+    Inc(Refusals);
+    NextTurn;
+  until False;
+  if InWaiting = 0 then Fail('an engine that waits: nothing was refused while it was collected');
+  WriteLn('an engine that waits: ', Refusals, ' refusals, ', InWaiting, ' of them while it was collected');
 end;
 
 var
@@ -265,8 +425,12 @@ begin
   NewManager.AllocMem := @CountedAllocMem;
   NewManager.ReallocMem := @CountedReallocMem;
   SetMemoryManager(NewManager);
-  for I := Low(CASES) to High(CASES) do
-    if (ParamStr(1) = '') or (IntToStr(I) = ParamStr(1)) then CheckCase(CASES[I]);
+  RaiseProc := @Raised;
+  for Lasting := False to True do
+    for I := Low(CASES) to High(CASES) do
+      if (ParamStr(1) = '') or (IntToStr(I) = ParamStr(1)) then CheckCase(CASES[I]);
+  Lasting := False;
+  if (ParamStr(1) = '') or (ParamStr(1) = IntToStr(Length(CASES))) then CheckWaitingEngine;
   if Collections = 0 then Fail('no collection was refused memory');
   if Failures > 0 then
   begin

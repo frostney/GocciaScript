@@ -434,6 +434,20 @@ begin
   Result := L;
 end;
 
+{ template T's liveness block, made when it is first asked for; nil when there is no memory for it, so that a collection
+  goes on }
+function GCLiveOf(T: PFuncTemplate): Pointer; noinline;
+begin
+  Result := T^.GCLive;
+  if Result <> nil then Exit;
+  try
+    Result := GCLiveCompute(T);
+  except
+    on EOutOfMemory do Exit(nil);
+  end;
+  T^.GCLive := Result;
+end;
+
 var
   GCLiveOn: Integer = -1;   { GOCCIA_GC_LIVENESS=0 turns the clearing off (a measurement aid) }
 
@@ -451,12 +465,9 @@ begin
   P := Fr^.PC;
   if (P < 0) or (P > T^.CodeLen) then Exit;
   L := T^.GCLive;
-  if L = nil then
-  begin
-    L := GCLiveCompute(T);
-    T^.GCLive := L;
-  end;
-  if L = GCLIVE_NONE then Exit;
+  if L = nil then L := GCLiveOf(T);
+  { (without its rows, a collection keeps every register) }
+  if (L = nil) or (L = GCLIVE_NONE) then Exit;
   N := GCLiveStops(L)[P];
   if Top - Fr^.Base < N then N := Top - Fr^.Base;
   VS := @VS[Fr^.Base];
@@ -520,11 +531,9 @@ begin
   end;
   if (GCLiveOn = 0) or (T^.Lazy <> nil) or (P < 0) or (P > T^.CodeLen) or (R < 0) then Exit(True);
   L := T^.GCLive;
-  if L = nil then
-  begin
-    L := GCLiveCompute(T);
-    T^.GCLive := L;
-  end;
+  if L = nil then L := GCLiveOf(T);
+  { not known: a later collection may have the memory to see that it does not }
+  if L = nil then Exit(False);
   if (L = GCLIVE_NONE) or (R >= GCLiveStops(L)[P]) then Exit(True);
   Row := GCLiveRows(L, PInteger(L)[1]) + P * GCLiveW(L);
   Result := ((Row[R shr 6] shr (R and 63)) and 1) <> 0;

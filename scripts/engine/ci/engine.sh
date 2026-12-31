@@ -628,7 +628,11 @@ STEP
 step "A collection that the system refuses memory leaves every value as it was, in the script and in the host" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/collection-no-memory-test scripts/engine/collection-no-memory-test.pas
-GOCCIA_JIT=0 GOCCIA_NURSERY_KB=64 GOCCIA_GC_VERIFY=1 timeout 600 build/collection-no-memory-test
+export GOCCIA_NURSERY_KB=64 GOCCIA_GC_VERIFY=1
+# a case each, side by side
+seq 0 7 | GOCCIA_JIT=0 xargs -P "$(nproc)" -I '{}' timeout 600 build/collection-no-memory-test '{}'
+# what the JIT keeps outside the heap
+timeout 120 build/collection-no-memory-test 6
 STEP
 
 step "An embedder keeps compiled modules and a hit runs as a compile from source does" <<'STEP'

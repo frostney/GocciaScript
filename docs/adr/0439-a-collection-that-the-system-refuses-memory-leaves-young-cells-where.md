@@ -29,10 +29,16 @@ much of it lives before it has run.
   collection drops what nothing uses.
 - **Work after the marking** (retired shapes, compiled patterns, the host's objects, gaps in a weak table) either uses
   memory that was taken when its list grew, or is left for the next collection.
+- **No room to work out which registers a frame still needs, or to rebuild the JIT's table of shapes that held doubles:**
+  the collection keeps every register of that frame, and the table starts over. The JIT, which asks about registers
+  too, then counts them as not kept, since a later collection can have the memory to clear them.
 - Once a minor collection has been refused a page, it does not ask for another.
+- An engine that is collected while it waits, for another one under the same memory limit, keeps its state as that
+  collection left it. The refusal is not the other engine's: its own limit says whether it goes on.
 
 `scripts/engine/collection-no-memory-test.pas` holds this. Its memory manager refuses each of a collection's allocations
-in turn, one for each engine, and checks every value of the script and the host after it.
+in turn, one for each engine, and checks every value of the script and the host after it. Then it refuses everything
+from that allocation on, through the next run's first collection.
 
 Alternatives considered:
 
