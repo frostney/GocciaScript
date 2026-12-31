@@ -15611,6 +15611,21 @@ await section("Runner: a fetch of a network URL builds no URL object to read its
     const allocated = allocatedDuringRun(script, "the refused fetches should be caught");
     if (allocated < 0 || allocated >= 2 * 1024 * 1024)
       throw new Error(`twenty refused fetches should allocate less than 2 MiB, got allocatedDuringRunBytes=${allocated}`);
+    // nor does a URL that does not parse (#3117), and its error's message repeats only the start of it
+    const invalid = join(tmp, "invalid-no-url-alloc.js");
+    writeFileSync(
+      invalid,
+      [
+        'const url = "http://blocked%00.invalid/" + "\\u20ac".repeat(20000);',
+        "let refused = 0;",
+        "await Promise.all(Array.from({ length: 20 }, () => fetch(url).catch((e) => { if (e instanceof TypeError) refused++; })));",
+        "if (refused !== 20) throw new Error(`${refused} of 20 calls were refused with a TypeError`);",
+        "",
+      ].join("\n"),
+    );
+    const invalidAllocated = allocatedDuringRun(invalid, "the invalid fetches should be caught");
+    if (invalidAllocated < 0 || invalidAllocated >= 1024 * 1024)
+      throw new Error(`twenty fetches of an invalid URL should allocate less than 1 MiB, got allocatedDuringRunBytes=${invalidAllocated}`);
   } finally {
     clean(tmp);
   }
@@ -22784,24 +22799,23 @@ await section("Loader: a denied non-ASCII fetch host is audited and refused whol
   try {
     // a character above U+007F once ended the authority, so the capability judged and audited "ex". The host is
     // judged in its UTS #46 ToASCII form (ADR 0221); one ToASCII refuses, here a zero width joiner out of its context,
-    // keeps its spelling
-    const hosts: Array<[string, string]> = [
-      ["ex\u00e4mple.test", "xn--exmple-cua.test"],
-      ["ex\u0100mple.test", "xn--exmple-4za.test"],
-      ["\u65e5\u672c.test", "xn--wgv71a.test"],
-      ["ex\u200dmple.test", "ex\u200dmple.test"],
+    // makes a URL that does not parse (#3117), so there is no host to judge
+    const hosts: Array<[string, string, string]> = [
+      ["ex\u00e4mple.test", "PermissionDenied: net: xn--exmple-cua.test", "xn--exmple-cua.test"],
+      ["ex\u0100mple.test", "PermissionDenied: net: xn--exmple-4za.test", "xn--exmple-4za.test"],
+      ["\u65e5\u672c.test", "PermissionDenied: net: xn--wgv71a.test", "xn--wgv71a.test"],
+      ["ex\u200dmple.test", "TypeError: Invalid fetch URL: 'http://ex\u200dmple.test/a' is not a valid URL", "<invalid URL>"],
     ];
-    for (const [written, host] of hosts) {
+    for (const [written, denial, subject] of hosts) {
       const audit = join(tmp, `non-ascii-${[...written].map((c) => c.codePointAt(0)).join("-")}.jsonl`);
       // the denial's text is written in the locale's encoding: pin UTF-8 so the check reads the host as it is
       const res = await $`echo ${`fetch("http://${written}/a");`} | ${RUNNER} --allow-net=example.test --audit-log=${audit} 2>&1`
         .env({ ...process.env, LC_ALL: "C.UTF-8" }).nothrow();
       if (res.exitCode === 0) throw new Error(`Fetch to ${written} should fail`);
-      if (!res.text().includes(`PermissionDenied: net: ${host}`))
-        throw new Error(`The denial should name the whole host ${host}, got: ${res.text()}`);
+      if (!res.text().includes(denial)) throw new Error(`The refusal should be ${denial}, got: ${res.text()}`);
       const { events } = readCapabilityEvents(audit);
-      if (events.length !== 1 || events[0].decision !== "deny" || events[0].subject !== host)
-        throw new Error(`The denial of ${host} should be audited for the whole host: ${JSON.stringify(events)}`);
+      if (events.length !== 1 || events[0].decision !== "deny" || events[0].subject !== subject)
+        throw new Error(`The refusal of ${written} should be audited for ${subject}: ${JSON.stringify(events)}`);
     }
   } finally {
     clean(tmp);
@@ -23190,9 +23204,8 @@ await section("Loader: a fetch whose arguments fail to convert sends nothing and
     const log = logOf(join(tmp, "conversion.jsonl"));
     if (log !== logOf(join(tmp, "alone.jsonl")))
       throw new Error(`Only the call that converted should be audited: ${log}`);
-    // The URL parses before the Request constructor's checks (#3646). A URL the net layer cannot read is refused with
-    // one audit line, also when a check would fail; a member that fails to convert comes first and writes none; a URL
-    // only the URL Standard refuses (a space in its host) writes none and is not sent
+    // The URL parses before the Request constructor's checks (#3646). A URL that does not parse is refused with one
+    // audit line, also when a check would fail; a member that fails to convert comes first and writes none
     seen.length = 0;
     const urlAudit = join(tmp, "url.jsonl");
     const urls = await runLoaderJsonAsync(
@@ -23217,10 +23230,154 @@ await section("Loader: a fetch whose arguments fail to convert sends nothing and
     const fetchEvents = readCapabilityEvents(urlAudit).events
       .filter((event) => event.kind === "net.fetch")
       .map(({ decision, subject, reason }) => `${decision} ${subject} ${reason}`);
-    if (fetchEvents.join(",") !== "deny <invalid URL> fetch URL is invalid")
-      throw new Error(`Only the URL the net layer cannot read should be audited, once: ${JSON.stringify(fetchEvents)}`);
+    if (fetchEvents.join(",") !== Array(2).fill("deny <invalid URL> fetch URL is invalid").join(","))
+      throw new Error(`Each URL that does not parse should be audited once: ${JSON.stringify(fetchEvents)}`);
   } finally {
     server?.stop(true);
+    clean(tmp);
+  }
+});
+
+await section("Loader: fetch refuses a host new URL() refuses, in a URL or a redirect, before a lookup...", async () => {
+  // The grant would cover the names, so only the URL's parse stands between them and the resolver (#3117).
+  const hosts = ["example.com%00.evil.test", "a%2Fb.evil.test", "a%25.evil.test", "1.2.3.4.5", "%CC%80x.evil.test", "[::1%25lo]"];
+  const tmp = makeTmp();
+  const audit = join(tmp, "bad-host.jsonl");
+  const seen: string[] = [];
+  let server: ReturnType<typeof Bun.serve> | undefined;
+  try {
+    server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (request) => {
+        const path = new URL(request.url).pathname;
+        seen.push(path);
+        return new Response(null, { status: 302, headers: { location: `http://${hosts[Number(path.slice(1))]}:9/` } });
+      },
+    });
+    const { json, exitCode, stderr } = await runLoaderJsonAsync(
+      [
+        `const hosts = ${JSON.stringify(hosts)};`,
+        "const outcomes = [];",
+        "const attempt = (url) => fetch(url).then(() => \"answered\", (e) => e.name + \": \" + e.message);",
+        "for (const [i, host] of hosts.entries()) {",
+        "  let parses = true;",
+        "  try { new URL(`http://${host}:9/`); } catch { parses = false; }",
+        `  outcomes.push([parses, await attempt(\`http://\${host}:9/\`), await attempt("http://127.0.0.1:${server.port}/" + i)]);`,
+        "}",
+        "JSON.stringify(outcomes);",
+        "",
+      ].join("\n"),
+      ["--compat-asi", "--allow-net=*.evil.test,127.0.0.1", `--audit-log=${audit}`],
+      { timeout: 20_000 },
+    );
+    if (exitCode !== 0) throw new Error(`Bad host run should exit 0, got ${exitCode}: ${stderr}`);
+    const outcomes = JSON.parse(json.files?.[0]?.result) as [boolean, string, string][];
+    hosts.forEach((host, index) => {
+      const expected = [false, `TypeError: Invalid fetch URL: 'http://${host}:9/' is not a valid URL`,
+        "TypeError: Invalid URL: malformed redirect location"];
+      if (JSON.stringify(outcomes[index]) !== JSON.stringify(expected))
+        throw new Error(`${host} should be refused by new URL(), fetch() and a redirect, got ${JSON.stringify(outcomes[index])}`);
+    });
+    if (seen.join(",") !== hosts.map((_, index) => `/${index}`).join(","))
+      throw new Error(`Each redirect should be asked for once, got ${seen.join(",")}`);
+    // the only destination ever allowed, by name or address, is the server
+    const allowed = readCapabilityEvents(audit).events.filter((event) => event.kind === "net.fetch" && event.decision === "allow");
+    if (allowed.length === 0 || allowed.some((event) => event.subject !== "127.0.0.1"))
+      throw new Error(`No refused host should be allowed: ${JSON.stringify(allowed)}`);
+  } finally {
+    server?.stop(true);
+    clean(tmp);
+  }
+});
+
+await section("Loader: a URL's tabs and line breaks reach no request line, Host header, TLS name, audit or error...", async () => {
+  // new URL() drops them, so fetch does, in its own URL and in a Location (#3117). The servers keep the bytes they get.
+  const tmp = makeTmp();
+  const audit = join(tmp, "controls.jsonl");
+  const requests: string[] = [];
+  const hellos: string[] = [];
+  let tlsPort = 0;
+  const plain = Bun.listen<{ text: string }>({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      open(socket) { socket.data = { text: "" }; },
+      data(socket, chunk) {
+        socket.data.text += chunk.toString("latin1");
+        if (!socket.data.text.includes("\r\n\r\n")) return;
+        const head = socket.data.text;
+        requests.push(head);
+        const location = head.startsWith("GET /to-plain ")
+          ? `http://local\thost:${plain.port}/re\tdirected?a\tb`
+          : head.startsWith("GET /to-tls ") ? `https://local\thost:${tlsPort}/` : "";
+        socket.end(location === ""
+          ? "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+          : `HTTP/1.1 302 Found\r\nLocation: ${location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
+      },
+    },
+  });
+  const tls = Bun.listen<{ text: string }>({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      open(socket) { socket.data = { text: "" }; },
+      data(socket, chunk) {
+        socket.data.text += chunk.toString("latin1");
+        // a TLS record: type, version (2 bytes), length (2 bytes), content; the client may send it in pieces
+        const { text } = socket.data;
+        if (text.length < 5 || text.length < 5 + text.charCodeAt(3) * 256 + text.charCodeAt(4)) return;
+        hellos.push(text);
+        socket.end();
+      },
+    },
+  });
+  tlsPort = tls.port;
+  try {
+    const { json, exitCode, stderr } = await runLoaderJsonAsync(
+      [
+        "const outcomes = [];",
+        "const attempt = async (url) => { try { outcomes.push(\"url \" + (await fetch(url)).url); } catch (e) { outcomes.push(e.name + \" \" + e.message); } };",
+        `await attempt(" http://lo\\ncal\\thost:${plain.port}/a\\r\\nX-Injected: 1\\tb?c\\nd\\u0001 \\n");`,
+        `await attempt("http://127.0.0.1:${plain.port}/to-plain");`,
+        `await attempt("https://local\\t\\nhost:${tlsPort}/\\r\\n");`,
+        `await attempt("http://127.0.0.1:${plain.port}/to-tls");`,
+        "await attempt(\"http://no\\tne%00\\n.test/\\u0002\");",
+        "JSON.stringify(outcomes);",
+        "",
+      ].join("\n"),
+      ["--compat-asi", "--allow-net=localhost,127.0.0.1", `--audit-log=${audit}`],
+      { timeout: 20_000 },
+    );
+    if (exitCode !== 0) throw new Error(`Control character run should exit 0, got ${exitCode}: ${stderr}`);
+    const outcomes: string[] = JSON.parse(json.files?.[0]?.result);
+    const heads = requests.map((text) => text.split("\r\n").filter((line) => /^(GET|host:|x-)/i.test(line)).join("|"));
+    const expected = [
+      `GET /aX-Injected:%201b?cd HTTP/1.1|Host: localhost:${plain.port}`,
+      `GET /to-plain HTTP/1.1|Host: 127.0.0.1:${plain.port}`,
+      `GET /redirected?ab HTTP/1.1|Host: localhost:${plain.port}`,
+      `GET /to-tls HTTP/1.1|Host: 127.0.0.1:${plain.port}`,
+    ];
+    if (JSON.stringify(heads) !== JSON.stringify(expected))
+      throw new Error(`The requests should be for the URLs as they parse, got ${JSON.stringify(heads)}`);
+    if (outcomes[0] !== `url http://localhost:${plain.port}/aX-Injected:%201b?cd` ||
+        outcomes[1] !== `url http://localhost:${plain.port}/redirected?ab`)
+      throw new Error(`Response.url should be the URL as it parses, got ${JSON.stringify(outcomes)}`);
+    // the server name is in the first TLS message as it is written
+    if (hellos.length !== 2 || hellos.some((hello) => !hello.includes("localhost") || hello.includes("local\t")))
+      throw new Error(`Both TLS handshakes should name localhost, got ${JSON.stringify(hellos.map((h) => h.length))}`);
+    if (outcomes[4] !== "TypeError Invalid fetch URL: 'http://no\\u0009ne%00\\u000A.test/\\u0002' is not a valid URL")
+      throw new Error(`The error should write the control characters as escapes, got ${JSON.stringify(outcomes[4])}`);
+    const { events } = readCapabilityEvents(audit);
+    const raw = [...outcomes, ...events.flatMap((event) => [event.subject, event.reason])]
+      .filter((text) => /[\0-\x1f\x7f]/.test(String(text)));
+    if (raw.length !== 0) throw new Error(`No error or audit event should hold a control character: ${JSON.stringify(raw)}`);
+    const dispatched = events.filter((event) => event.kind === "net.dispatch").map((event) => event.subject);
+    if (dispatched.length !== 4 || !dispatched[0].includes("lo\\u000Acal\\u0009host"))
+      throw new Error(`net.dispatch should hold the URL as written, its controls escaped: ${JSON.stringify(dispatched)}`);
+  } finally {
+    plain.stop(true);
+    tls.stop(true);
     clean(tmp);
   }
 });

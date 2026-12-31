@@ -18,6 +18,7 @@ uses
   Goccia.TextEncoding,
   Goccia.TimingUtils,
 
+  Goccia.NativeLimits,
   Goccia.Packages.Address,
   Goccia.Packages.Store,
   Goccia.Packages.Transport,
@@ -68,6 +69,7 @@ type
   TCapturingHTTPTransport = class(TGocciaHTTPProviderTransport)
   private
     FLast: TCapturingRequest;
+    FURL: string;
     function GetOptions: THTTPRequestOptions;
     function GetSent: Boolean;
     function GetTimeout: Integer;
@@ -80,6 +82,8 @@ type
     property Options: THTTPRequestOptions read GetOptions;
     property Sent: Boolean read GetSent;
     property Timeout: Integer read GetTimeout;
+    { the URL of the request, '' when none was made }
+    property URL: string read FURL;
   end;
 
   TPackageStoreTests = class(TTestSuite)
@@ -118,6 +122,8 @@ type
     procedure TestRefusesWhatWindowsRefusesWithoutLongPaths;
     procedure TestTransportPinsHostAndRefusesPrivateRanges;
     procedure TestTransportRefusesOtherURLs;
+    procedure TestTransportDropsTabsAndLineBreaks;
+    procedure TestTransportStopsWithTheRun;
     procedure TestNoPinnedHostAllowsNone;
     procedure TestTransportWaitsNoLongerThanTheRunDeadline;
     {$IFDEF UNIX}
@@ -195,6 +201,7 @@ begin
     FLast.Release;
   FLast := TCapturingRequest.Create(AURL, APinnedHost, ATimeoutMilliseconds,
     AMaxBytes);
+  FURL := AURL;
   FLast.AddReference;
   Result := FLast;
 end;
@@ -302,6 +309,9 @@ begin
     TestTransportPinsHostAndRefusesPrivateRanges);
   Test('The HTTP transport refuses URLs on another host or scheme',
     TestTransportRefusesOtherURLs);
+  Test('The HTTP transport requests the URL without its tabs and line breaks',
+    TestTransportDropsTabsAndLineBreaks);
+  Test('The HTTP transport passes on the end of a run', TestTransportStopsWithTheRun);
   Test('A request without a pinned host reaches no host',
     TestNoPinnedHostAllowsNone);
   Test('The HTTP transport waits no longer than the run deadline',
@@ -1026,6 +1036,73 @@ begin
   Expect<Boolean>(Refused('https://raw.githubusercontent.com:8443/x.ts'))
     .ToBe(True);
   Expect<Boolean>(Refused('not a url')).ToBe(True);
+  { a host new URL() refuses, and user information }
+  Expect<Boolean>(Refused('https://raw.githubusercontent.com%00/x.ts'))
+    .ToBe(True);
+  Expect<Boolean>(Refused('https://u@raw.githubusercontent.com/x.ts'))
+    .ToBe(True);
+end;
+
+{ A run whose limits end the IDNA of a host stops: that is no URL's fault. }
+function RefuseNativeWork(const AUnits: QWord): Boolean;
+begin
+  Result := False;
+end;
+
+procedure TPackageStoreTests.TestTransportStopsWithTheRun;
+var
+  Transport: TGocciaHTTPProviderTransport;
+  Outcome: string;
+begin
+  Transport := TGocciaHTTPProviderTransport.Create;
+  NativeWorkHook := RefuseNativeWork;
+  try
+    try
+      Transport.Get('https://b' + WideChar($FC) + 'cher.example/',
+        GITHUB_RAW_HOST, PROVIDER_MAX_ARTIFACT_BYTES);
+      Outcome := 'answered';
+    except
+      on E: Exception do
+        Outcome := E.ClassName;
+    end;
+  finally
+    NativeWorkHook := nil;
+    Transport.Free;
+  end;
+  Expect<string>(Outcome).ToBe('ENativeWorkStopped');
+end;
+
+{ The request is for the URL as the URL parser reads it, and an error names
+  none of its control characters. }
+procedure TPackageStoreTests.TestTransportDropsTabsAndLineBreaks;
+var
+  Transport: TCapturingHTTPTransport;
+  Message: string;
+begin
+  Transport := TCapturingHTTPTransport.Create;
+  try
+    try
+      Transport.Get(' https://raw.github'#9'usercontent.com/o/r'#13#10'/x.ts',
+        GITHUB_RAW_HOST, PROVIDER_MAX_ARTIFACT_BYTES);
+    except
+      on EGocciaProviderTransportError do
+        ;
+    end;
+    Expect<string>(Transport.URL)
+      .ToBe('https://' + GITHUB_RAW_HOST + '/o/r/x.ts');
+    Message := '';
+    try
+      Transport.Get('https://a'#10'b%00/'#9, GITHUB_RAW_HOST,
+        PROVIDER_MAX_ARTIFACT_BYTES);
+    except
+      on E: EGocciaProviderTransportError do
+        Message := E.Message;
+    end;
+    Expect<string>(Message)
+      .ToBe('not a provider URL: https://a\u000Ab%00/\u0009');
+  finally
+    Transport.Free;
+  end;
 end;
 
 { The client reads an empty list of hosts as every host. }

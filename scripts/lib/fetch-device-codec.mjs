@@ -33,6 +33,7 @@ export const CLIENT_MESSAGES = {
   timedOut: 'HTTP request timed out',
   redirectRefused: 'redirect refused: the request\'s redirect mode is "error"',
   userinfo: 'Invalid URL: userinfo is not allowed',
+  malformedLocation: 'Invalid URL: malformed redirect location',
   /** @param {number} limit */
   redirectLimit: (limit) => `redirect limit exceeded: more than ${limit} redirects`,
   /** @param {number} limit */
