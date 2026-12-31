@@ -92,7 +92,7 @@ The engine builds for every target GocciaScript ships: Linux and macOS on x86-64
 i386. Only Linux x86-64 has the JIT (`GOCCIA_JIT` in `Goccia.Checks.inc`): it emits code for the System V calling convention
 and names its thread's variables by their distance ([ADR 0399](../adr/0399-every-thread-compiles-its-own-code.md)). Each JIT publication is written to a private writable mapping and sealed
 read-execute before use. An engine frees its own compiled code when it ends, and a thread's last engine the stubs they share.
-The code of eval code, which runs once, is released when the eval returns, and the next code that fits reuses its mapping (`ReleaseScriptCode`).
+The code of eval code and of a Script's top level that `TGocciaEngine` runs, which run once, is released when the eval returns or the Script's top level ends, and the next code that fits reuses its mapping (`ReleaseScriptCode`).
 See [ADR 0194](../adr/0194-jit-code-mappings-are-sealed-read-execute.md) and [ADR 0430](../adr/0430-eval-code-is-released-when-the-eval-returns.md).
 The other targets run the interpreter. With `FPC_TARGET_CPU` and
 `FPC_TARGET_OS` naming another platform, the snapshot comes from a program built for the host
@@ -533,12 +533,17 @@ the engine collects once, so a caller's cleanup that came due during a nested ru
 
 ### Module reload
 
-A module record read from a regular file remembers when the file was last modified (`Goccia.Modules`): the host's file system
-says so to the microsecond (`TryHostFileModifiedTime`), or a sandbox's virtual one through `SetFileTimeHook`. A request
-that finds the record settled and the file newer loads it again
+A module record read from a regular file, source or data (JSON, text, bytes, TOML and the other formats), remembers when
+the file was last modified (`Goccia.Modules`): the host's file system says so to the microsecond
+(`TryHostFileModifiedTime`), or a sandbox's virtual one through `SetFileTimeHook`. A request that finds the record
+settled and the file newer loads it again
 ([ADR 0139](../adr/0139-a-reload-links-into-the-cached-module-record.md)): a changed module gives a later `import()` its
 new version, and an import that failed is retried. The old record is superseded rather than refilled, so what imported
-it keeps its bindings. Under `--deterministic` a sandbox stamps every file with the epoch, so nothing reloads.
+it keeps its bindings; once no module that imported it is left and no `import()` of it is under way, its values go with
+the last reference a script holds (`ReleaseReplaced`), also when it never linked or evaluated. Until the engine is
+destroyed there stay its compiled code, the `import.meta` object when a function of it reads that, and its error when a
+deferred namespace was made of it. Under `--deterministic` a sandbox stamps every file with the epoch, so nothing
+reloads. A data file that did not load leaves no record: each import reads it again, whatever its time.
 
 ### GocciaTestRunner
 

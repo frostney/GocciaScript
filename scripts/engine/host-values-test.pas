@@ -34,6 +34,8 @@ type
     function Value(const ASource: UnicodeString): TGocciaHandle;
     procedure Rejection(const AReason: TGocciaHandle);
     procedure Audit(const AEvent: TGocciaCapabilityAuditEvent);
+    { the line says what it does }
+    procedure Console(const AMethod, ALine: UnicodeString);
   end;
 
 const
@@ -363,6 +365,38 @@ begin
   Expect(AHost.Ask('order.join() + " " + (took > 0 && took < 1000)'), 'TimeoutError,wait true', 'the order of what ended');
 end;
 
+procedure THost.Console(const AMethod, ALine: UnicodeString);
+begin
+  if ALine = 'throw' then V.ThrowError('TypeError', 'no such stream');
+  if ALine = 'charge' then Engine.ChargeHostMemory(High(Int64));
+  if ALine = 'endless' then V.Call(V.GetProperty(V.GlobalObject, 'endless'), V.Undefined, []);
+  if ALine = 'property' then V.GetProperty(V.Undefined, 'x');
+  if ALine = 'mistake' then V.Throw(Default(TGocciaHandle));
+end;
+
+{ an error of the script's that leaves OnConsole is thrown on, as one that leaves a host's function }
+procedure CheckConsole(AHost: THost);
+var Ended: TGocciaValueStatus; R: TGocciaRunResult;
+begin
+  AHost.Engine.OnConsole := AHost.Console;
+  Expect(AHost.Ask('globalThis.said = (line) => { try { console.log(line); return "went" } catch (e) { return e.name + ": " + e.message } }; said("fine")'),
+    'went', 'a line that is taken');
+  Expect(AHost.Ask('said("throw")'), 'TypeError: no such stream', 'an error of the console''s');
+  Expect(AHost.Ask('said("charge").split(":")[0]'), 'RangeError', 'a charge past the limit');
+  Expect(AHost.Ask('said("property").split(":")[0]'), 'TypeError', 'an error that the script''s own value threw');
+  Ended := gvsThrown;
+  try
+    AHost.Run('said("mistake")');
+  except on E: EGocciaValueError do Ended := E.Status end;
+  Check(Ended < gvsThrown, 'a mistake with a handle did not end the script');
+  { a limit spent in the console's own call ends the script as one spent in the script }
+  AHost.Engine.TimeoutMs := 100;
+  R := AHost.Run('globalThis.endless = () => { ' + ENDLESS + ' }; said("endless")');
+  AHost.Engine.TimeoutMs := 0;
+  Check(R.Aborted = gaTimeout, 'a time limit spent in the console: ' + string(R.ErrorMessage));
+  AHost.Engine.OnConsole := nil;
+end;
+
 procedure CheckWhatEndsAScript(AHost: THost);
 var R: TGocciaRunResult; Ended: string;
 begin
@@ -402,6 +436,7 @@ begin
       CheckPointers(Host);
       CheckModules(Host);
       CheckWhatEndsAScript(Host);
+      CheckConsole(Host);
     finally
       Host.Free;
     end;

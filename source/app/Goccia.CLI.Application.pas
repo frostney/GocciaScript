@@ -23,6 +23,7 @@ uses
   Goccia.CLI.Stdin,
   Goccia.CLI.Trust,
   Goccia.CriticalSections,
+  Goccia.Modules.Resolver,
   Goccia.ScriptLoader.SourceRegistry;
 
 type
@@ -277,6 +278,11 @@ type
       names each: the engines read every one of them, beside the command
       line's --modules (Goccia.HostAPI's DefineConfigVirtualModules). }
     procedure AddRootConfigManifestInputs(const AInputs: TStrings);
+    { AResolver's import map and aliases for a run of AEntryFileName. A
+      relative alias target is a path in the directory of the config that
+      declares it, or in the working directory on the command line. }
+    procedure ConfigureResolver(const AResolver: TGocciaModuleResolver;
+      const AEntryFileName: string);
     { each value of AOption as an "option=path" line: a command-line value
       as written, a root config's against the directory of the config that
       names it, where the engines read --globals, --modules and
@@ -1779,6 +1785,25 @@ begin
           FRootConfigEntries[I].SourcePath)) + FRootConfigEntries[I].Value);
       AInputs.Add(FEngineOptions.ModuleManifests.LongName + '=' + Path);
     end;
+end;
+
+procedure TGocciaCLIApplication.ConfigureResolver(
+  const AResolver: TGocciaModuleResolver; const AEntryFileName: string);
+var
+  CommandLineAliases: TStrings;
+  Entries: TConfigEntryArray;
+  I: Integer;
+begin
+  CommandLineAliases := nil;
+  if FEngineOptions.Aliases.FromCommandLine then
+    CommandLineAliases := FEngineOptions.Aliases.Values;
+  ConfigureModuleResolver(AResolver, AEntryFileName,
+    FEngineOptions.ImportMap.ValueOr(''), CommandLineAliases,
+    HostCurrentDirectory);
+  Entries := ConfigNamedEntries(FEngineOptions.Aliases);
+  for I := 0 to High(Entries) do
+    AddInlineAlias(AResolver, Entries[I].Value,
+      ExtractFilePath(ExpandHostFileName(Entries[I].SourcePath)));
 end;
 
 procedure TGocciaCLIApplication.RefuseRereadPipeInputs(const APaths: TStrings);
