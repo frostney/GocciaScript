@@ -1296,10 +1296,15 @@ var
   Fresh: THostCallback;
 begin
   Fresh := NewCallback(@ACallback, AData, ACleanUp);
-  if @ACallback <> nil then
-    AEngine.Engine.OnUnhandledRejection := AEngine.Rejected
-  else
-    AEngine.Engine.OnUnhandledRejection := nil;
+  try
+    if @ACallback <> nil then
+      AEngine.Engine.OnUnhandledRejection := AEngine.Rejected
+    else
+      AEngine.Engine.OnUnhandledRejection := nil;
+  except
+    Fresh.Free;
+    raise;
+  end;
   SetCallback(AEngine, hcRejection, Fresh);
 end;
 

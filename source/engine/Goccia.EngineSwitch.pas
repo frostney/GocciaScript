@@ -115,7 +115,8 @@ type
     procedure LeaveEntry(const AUse: TEngineUse);
     { in place of EndUse, once the engine's teardown is done: the thread has one engine less }
     procedure EndEngine(const AUse: TEngineUse);
-    { current from now on, until another engine is used; False when another one is in use further up the stack }
+    { current from now on, until another engine is used. False when another one is in use further up the stack, and
+      when this one is on another stack than the calling code: its limits there are to come back as that use ends }
     function MakeCurrent: Boolean;
     { a use is under way further up the stack }
     function Used: Boolean;
@@ -330,11 +331,11 @@ function StackWithoutEndText: UnicodeString;
 begin
   Result :=
     {$IFDEF MSWINDOWS}
-    'This call runs on a stack that Windows does not know. Make the coroutine with CreateFiber, or set the bounds in ' +
-    'the thread''s information block when you change the stack'
+    'This call runs on a stack that Windows does not know. Make it with CreateFiber'
     {$ELSE}
     'This call runs on a stack that the program made, and nothing tells where it ends. Put a page that nobody may ' +
     'access (PROT_NONE) directly below it'
+    {$IFDEF LINUX} + '. (Linux tells it in /proc/self/maps, which has to be there.)'{$ENDIF}
     {$ENDIF};
 end;
 
@@ -360,6 +361,7 @@ begin
     FSaved := GetMem(SavedBytes);
     if (Current <> nil) and (Current.FSaved = nil) then Current.FSaved := GetMem(SavedBytes);
   end;
+  if Stack.Kind = nskOther then SetLength(FLeftStacks, 1);
   if Current <> nil then
   begin
     if Current.InUse then
@@ -376,6 +378,8 @@ begin
   begin
     LeaveStack;
     AUse.FMoved := True;
+    { Raising an exception, Free Pascal walks over the frames above, up to the top of the thread's own stack. From a
+      stack below that one it would read past the end }
     RaiseMaxFrameCount := 0;
   end;
   FStackLow := Stack.Low;
@@ -501,7 +505,9 @@ begin
   Left := @FLeftStacks[FLeftCount];
   FStackLow := Left^.Low;
   FStackHigh := Left^.High;
-  if FStackHigh <> 0 then RestoreStackLimits(Left^.Limits);
+  { (an engine made on the stack that it leaves finds its thread's at its next use, and until then whatever else checks
+    the stack finds its own) }
+  if FStackHigh <> 0 then RestoreStackLimits(Left^.Limits) else ForgetNativeStack;
 end;
 
 { The current engine's limits for the stack that the thread runs on. Those for the thread's own stay, so that it is
@@ -512,14 +518,10 @@ begin
   try
     Stack := FindNativeStack;
     AUse.FWithoutEnd := Stack.Kind = nskWithoutEnd;
-    if AUse.FWithoutEnd and (Stack.High - Stack.Bottom > SMALLEST_NATIVE_STACK) then
-      Stack.Bottom := Stack.High - SMALLEST_NATIVE_STACK;
     if InUse or (Stack.Kind in [nskOther, nskWithoutEnd]) then
     begin
       LeaveStack;
       AUse.FMoved := True;
-      { Raising an exception, Free Pascal walks over the frames above, up to the top of the thread's own stack. From
-        a stack below that one it would read past the end }
       RaiseMaxFrameCount := 0;
     end;
   except
@@ -623,15 +625,22 @@ function TEngineState.MakeCurrent: Boolean;
 var Current: TEngineState; Kept: TEngineUse; Stack: TNativeStack;
 begin
   Current := CurrentState;
-  Result := (Current = Self) or (Current = nil) or not Current.InUse;
+  Result := (Current = nil) or not Current.InUse or (Current = Self) and ((FStackHigh = 0) or not RunsOffItsStack);
   if not Result then Exit;
+  if RunsOffItsStack then
+  begin
+    Stack := FindNativeStack;
+    if Stack.Kind = nskWithoutEnd then raise EStackWithoutEnd.Create;
+  end;
   if Current <> Self then Take(Kept);
-  if not RunsOffItsStack or InUse then Exit;
-  Stack := FindNativeStack;
-  if Stack.Kind = nskWithoutEnd then raise EStackWithoutEnd.Create;
+  if not RunsOffItsStack then Exit;
   FollowNativeStack(Stack);
-  { nothing tells when the host leaves a stack that is not the thread's own: the next use looks again }
-  if Stack.Kind = nskOther then Stack := Default(TNativeStack);
+  if Stack.Kind = nskOther then
+  begin
+    RaiseMaxFrameCount := 0;
+    { nothing tells when the host leaves a stack that is not the thread's own: the next use looks again }
+    Stack := Default(TNativeStack);
+  end;
   FStackLow := Stack.Low;
   FStackHigh := Stack.High;
 end;

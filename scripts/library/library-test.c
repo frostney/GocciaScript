@@ -47,6 +47,7 @@
 #include <netdb.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
+#include <sys/utsname.h>
 #endif
 #if defined(__linux__) && defined(__x86_64__)
 #define HAS_JIT 1 /* where the engine compiles (docs/build-system.md, Shared Library) */
@@ -346,7 +347,7 @@ enum { KIB = 1024, SMALLEST_STACK = 128 * KIB };
 /* where a coroutine's stack lies from the thread's, and what is directly below it. Windows places a fiber's stack itself,
    and guards it */
 enum place { BELOW_THE_THREAD, ABOVE_THE_THREAD };
-enum guard { GUARD_PAGE, NO_GUARD, LIKE_MALLOC };
+enum guard { GUARD_PAGE, NO_GUARD, LIKE_MALLOC, ANOTHER_STACK };
 
 struct coroutine {
   void (*body)(void *);
@@ -430,7 +431,11 @@ static char *reserve_at(size_t size, enum place place) {
     if ((memory > &here) == (place == ABOVE_THE_THREAD)) return memory;
     munmap(memory, size);
   }
-  fail("no memory %s the thread's stack", place == ABOVE_THE_THREAD ? "above" : "below");
+  /* Linux puts the main thread's stack at random up to 16 GiB below the end of the memory, now and then with little room
+     above it. The cases also run on a thread that has room */
+  if (place == BELOW_THE_THREAD) fail("no memory below the thread's stack");
+  printf("  no %lu KiB above the thread's stack: below it instead\n", (unsigned long)(size / KIB));
+  return reserve_at(size, BELOW_THE_THREAD);
 }
 
 static struct coroutine *coroutine_with(size_t size, enum place place, enum guard guard, void (*body)(void *), void *data) {
@@ -446,6 +451,18 @@ static struct coroutine *coroutine_with(size_t size, enum place place, enum guar
     c->memory = reserve(c->mapped, NULL);
     c->low = (char *)(((uintptr_t)c->memory + 2 * HEAP - 1) & ~(uintptr_t)(HEAP - 1));
     if (mprotect(c->low - HEAP, GUARD, PROT_READ | PROT_WRITE)) fail("mprotect: %s", strerror(errno));
+  } else if (guard == ANOTHER_STACK) {
+    /* a thread's stack directly below, mapped as the system does it, and its guard. A Linux before 6.7 makes one mapping
+       of both */
+#ifdef __APPLE__
+    const int MAP = MAP_PRIVATE | MAP_ANON | MAP_FIXED, TAG = VM_MAKE_TAG(VM_MEMORY_STACK);
+#else
+    const int MAP = MAP_PRIVATE | MAP_ANON | MAP_FIXED | MAP_STACK, TAG = -1;
+#endif
+    c->mapped = GUARD + GUARD + size;
+    c->memory = reserve_at(c->mapped, place);
+    c->low = c->memory + GUARD + GUARD;
+    if (mmap(c->memory + GUARD, GUARD, PROT_READ | PROT_WRITE, MAP, TAG, 0) == MAP_FAILED) fail("mmap: %s", strerror(errno));
   } else {
     /* another stack's memory can directly follow it */
     c->mapped = GUARD + size + GUARD;
@@ -3350,7 +3367,7 @@ static void define_plain(goccia_engine engine, const char *name, goccia_function
 
 struct elsewhere {
   goccia_engine calling, other;
-  goccia_value function;
+  goccia_value function, object;
   double depth;
 };
 
@@ -3503,6 +3520,19 @@ static void refused_there(void *data) {
   expect_refusal(lib.goccia_engine_new(NULL, &none, &error), &error);
   if (none) fail("a refused goccia_engine_new gave an engine");
   expect_refusal(lib.goccia_call(e->calling, e->function, NONE, NULL, 0, &value, &error), &error);
+  {
+    /* what is replaced is cleaned up there too, and what is refused leaves its data with the program */
+    static const char TAG;
+    struct log console = {0}, rejection = {0};
+    int attached = 0;
+    WORKS(goccia_on_console, e->calling, log_console, &console, clean_log);
+    WORKS(goccia_on_console, e->calling, NULL, NULL, NULL);
+    WORKS(goccia_attach, e->calling, e->object, &TAG, &attached, count_clean);
+    WORKS(goccia_attach, e->calling, e->object, &TAG, NULL, NULL);
+    if (console.cleaned != 1 || attached != 1) fail("cleaned up %d and %d times", console.cleaned, attached);
+    expect_refusal(lib.goccia_on_unhandled_rejection(e->calling, log_rejection, &rejection, clean_log, &error), &error);
+    if (rejection.cleaned) fail("the data of a refused callback was cleaned up");
+  }
 }
 
 static void free_there(void *data) { destroy(*(goccia_engine *)data); }
@@ -3519,11 +3549,17 @@ static goccia_status refused_in_callback(goccia_engine engine, void *data, const
 static void stack_without_a_guard(void) {
   goccia_engine engine = create();
   double before = depth(engine);
-  struct elsewhere e = {.calling = engine, .function = evaluate(engine, "() => { globalThis.ran = 1; }")};
+  struct elsewhere e = {.calling = engine, .function = evaluate(engine, "() => { globalThis.ran = 1; }"),
+                        .object = evaluate(engine, "({})")};
   int guard;
-  for (guard = NO_GUARD; guard <= LIKE_MALLOC; guard++) {
+  for (guard = NO_GUARD; guard <= ANOTHER_STACK; guard++) {
     struct coroutine *c;
-#ifndef __linux__
+#ifdef __linux__
+    int major = 0, minor = 0;
+    struct utsname system;
+    if (uname(&system) || sscanf(system.release, "%d.%d", &major, &minor) != 2) fail("uname: %s", strerror(errno));
+    if (guard == ANOTHER_STACK && major * 100 + minor < 607) continue;
+#else
     if (guard == LIKE_MALLOC) continue;
 #endif
     c = coroutine_with(1024 * KIB, BELOW_THE_THREAD, guard, refused_there, &e);
@@ -3536,6 +3572,7 @@ static void stack_without_a_guard(void) {
   expect(engine, GOCCIA_OK, "refusedInCallback(); typeof ran", "undefined");
   expect_depth(engine, before, "a refusal in a callback");
   lib.goccia_unref(e.function);
+  lib.goccia_unref(e.object);
   {
     struct coroutine *c = coroutine_with(1024 * KIB, BELOW_THE_THREAD, NO_GUARD, free_there, &engine);
     resume(c);

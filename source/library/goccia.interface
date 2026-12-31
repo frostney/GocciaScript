@@ -33,8 +33,10 @@ about
 | A call can run on another stack than its thread's own, such as a coroutine's or a fiber's, and the next call on
 | another one again. The library finds where that stack ends, so that endless recursion in a script is an error there
 | too. Give the stack 128 KiB or more, and outside Windows a page directly below it that nobody may access (PROT_NONE).
-| Without that page the library cannot tell where the stack ends, and a function that uses an engine returns
-| GOCCIA_REFUSED; goccia_engine_free works. On Windows the stack has to be a fiber's (CreateFiber). Do not put a stack
+| That page is yours to provide, because the library takes the memory down to it for the stack. Where the library finds
+| none, a function that needs the stack returns GOCCIA_REFUSED, and goccia_engine_free works. The library cannot always
+| tell: when other memory lies below the stack and has such a page, a script can write over that memory. Linux tells it
+| in /proc/self/maps, which has to be there. On Windows the stack has to be a fiber's (CreateFiber). Do not put a stack
 | into a part of another one. The calls of one thread have to end in the reverse order of their beginning, on whichever
 | stacks they run: when you suspend a callback, let the calls that you make meanwhile return before it goes on. A
 | callback that returns too early is a defect like those that goccia_on_fault tells of, and ends the process.

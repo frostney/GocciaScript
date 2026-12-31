@@ -4,8 +4,9 @@
 **Area:** `vm`, `embedding`, `platform`
 **Refines:** [ADR 0182](0182-linux-thread-stack-bounds-come-from-pthread-getattr-np.md): what the bounds are when the
 running frame is in no stack of the thread's.
-**Related:** [#4077](https://github.com/frostney/GocciaScript/issues/4077),
-[ADR 0387](0387-a-thread-holds-several-engines-and-a-call-makes-its-own-current.md)
+[ADR 0387](0387-a-thread-holds-several-engines-and-a-call-makes-its-own-current.md): the native stack's bounds are the
+engine's now and move with it.
+**Related:** [#4077](https://github.com/frostney/GocciaScript/issues/4077)
 
 ## Context
 
@@ -25,12 +26,16 @@ stack, so on a stack below it read past the end.
   Outside them, the use finds the stack it runs on, sets every limit for it, and puts the old ones back as it ends.
 - **The bounds of the thread's own stack stay with the engine, and another stack's end with the use.** A coroutine's
   memory can be given back after the call, and a smaller stack can have the same addresses in the next.
-- **Another stack ends at a page that nobody may access.** On Linux and macOS the system lists memory, not stacks. A
-  stack is the memory around the running frame, down to such a page. Without one, the memory below can be anything of
-  the program's, so the call is refused with a text that says what to do. The unused rest of a heap of glibc's malloc
-  is no such page, and neither is anything below memory that macOS marks as malloc's.
-- **Freeing an engine is never refused**, and a callback of an FFI function's cannot raise. They take it that 128 KiB
-  are left, the smallest stack that is supported.
+- **Another stack ends at a page that nobody may access, and the host provides it.** On Linux and macOS the system lists
+  memory, not stacks. A stack is the mapping around the running frame, and has to stand on such a page. Without one, the
+  memory below can be anything of the program's, so the call is refused with a text that says what to do. The unused rest
+  of a heap of glibc's malloc is no such page, and neither is anything below memory that macOS marks as malloc's.
+- **The engine refuses where it can tell, and cannot always tell.** Of two mappings next to each other that differ in
+  nothing, the system makes one. A stack without a page of its own, directly above other memory with one, then looks like
+  one larger stack, and a deep recursion writes over that memory. A thread's stack below differs from memory that
+  `mmap` gives without `MAP_STACK` on macOS and on Linux 6.7 and later, and not on an older Linux.
+- **Freeing an engine is never refused**, nor is a clean-up of the host's, and a callback of an FFI function's cannot
+  raise. They take it that 128 KiB are left, the smallest stack that is supported.
 - **The library turns Free Pascal's walk over the frames off** (`RaiseMaxFrameCount`). Nothing in it reads the result.
 - **The calls of a thread end in the reverse order of their beginning**, on whichever stacks. The engine's own state is
   a stack, so a callback that returns before a later call has ended ends the process as an engine fault does.

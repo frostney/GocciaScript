@@ -21,7 +21,7 @@ type
     nskThread,
     // It is another one, such as a coroutine's that the program made, and ends at memory that nobody may touch.
     nskOther,
-    // It is another one, and nothing tells where it ends.
+    // It is another one, and nothing tells where it ends. Its bounds are then those of the smallest stack.
     nskWithoutEnd);
 
   TNativeStack = record
@@ -133,11 +133,16 @@ begin
 end;
 
 // A stack that is not the thread's own, with the frame APosition. AHigh is where its memory ends at the latest.
-function OtherStack(const AKind: TNativeStackKind; const ALow, APosition, AHigh: NativeUInt): TNativeStack;
+function OtherStack(const ALow, APosition, AHigh: NativeUInt): TNativeStack;
 begin
-  Result := KnownStack(AKind, ALow, AHigh);
+  Result := KnownStack(nskOther, ALow, AHigh);
   if AHigh - APosition > FRAME_SLACK then
     Result.High := APosition + FRAME_SLACK;
+end;
+
+function StackWithoutEnd(const APosition: NativeUInt): TNativeStack;
+begin
+  Result := KnownStack(nskWithoutEnd, APosition + FRAME_SLACK - SMALLEST_NATIVE_STACK, APosition + FRAME_SLACK);
 end;
 
 // FindSystemStack finds the stack that holds the frame APosition, as the
@@ -187,7 +192,7 @@ begin
     Exit(NothingKnown);
   GetCurrentThreadStackLimits(Low, High);
   if APosition - Low >= High - Low then
-    Exit(KnownStack(nskWithoutEnd, APosition, APosition + FRAME_SLACK));
+    Exit(StackWithoutEnd(APosition));
   Result := KnownStack(nskThread, Low, High);
   // 0 asks for the guarantee and leaves it as it is.
   Guarantee := 0;
@@ -275,18 +280,20 @@ begin
     Exit(KnownStack(nskThread, StackTop - StackSize, StackTop));
   if not TryGetRegion(APosition, VM_REGION_EXTENDED_INFO, Region) or
      IsOfMalloc(Region.Info.TagOrMaximum) then
-    Exit(KnownStack(nskWithoutEnd, APosition, APosition + FRAME_SLACK));
-  // One stack can be several regions, whose pages differ in something else
-  // than who may touch them.
+    Exit(StackWithoutEnd(APosition));
+  // The system splits a mapping of more than 128 MiB into regions. One with
+  // another tag is other memory, such as the stack of a thread.
   while TryGetRegion(Region.Low - 1, VM_REGION_BASIC_INFO_64, Below) do
   begin
     if Below.Info.Protection = 0 then
-      Exit(OtherStack(nskOther, Region.Low, APosition, Region.High));
-    if Below.Info.Protection and VM_PROT_READ_WRITE <> VM_PROT_READ_WRITE then
+      Exit(OtherStack(Region.Low, APosition, Region.High));
+    if (Below.Info.Protection and VM_PROT_READ_WRITE <> VM_PROT_READ_WRITE) or
+       not TryGetRegion(Region.Low - 1, VM_REGION_EXTENDED_INFO, Below) or
+       (Below.Info.TagOrMaximum <> Region.Info.TagOrMaximum) then
       Break;
     Region.Low := Below.Low;
   end;
-  Result := OtherStack(nskWithoutEnd, Region.Low, APosition, Region.High);
+  Result := StackWithoutEnd(APosition);
 end;
 {$ELSEIF DEFINED(LINUX)}
 const
@@ -302,8 +309,7 @@ const
   MAPS_FILE = '/proc/self/maps';
 
 type
-  // Mappings of the program's memory that lie next to each other and that the
-  // program can write to, down from the one that holds a frame.
+  // The mapping of the program's memory that holds a frame.
   TMappedStack = record
     Low, High: NativeUInt;
     // Where the memory below ends. Only TryFindMappedStack finds it.
@@ -388,15 +394,12 @@ var
   Buffer: array[0..8191] of AnsiChar;
   Handle, Filled, Start, Finish: Integer;
   Count: TSsize;
-  Mapping, Before: TMapping;
-  // The writable mapping before Before.
-  HeapLow, HeapHigh: NativeUInt;
+  Mapping, Before, Earlier: TMapping;
 begin
   Result := False;
   AStack := Default(TMappedStack);
   Before := Default(TMapping);
-  HeapLow := 0;
-  HeapHigh := 0;
+  Earlier := Default(TMapping);
   Handle := FpOpen(PAnsiChar(MAPS_FILE), O_RDONLY or OPEN_CLOEXEC);
   if Handle < 0 then
     Exit;
@@ -416,36 +419,27 @@ begin
         Break;
       if TryParseMapping(@Buffer[Start], Finish - Start, Mapping) then
       begin
-        if (Before.High <> Mapping.Low) or not Before.CanReadAndWrite then
-        begin
-          AStack.Low := Mapping.Low;
-          AStack.PreviousEnd := Before.High;
-          AStack.HasGuard := (Before.High = Mapping.Low) and Before.IsForNobody;
-          // The rest of a heap below is no guard of the memory above it, which
-          // is the next heap.
-          if (HeapHigh = Before.Low) and (HeapLow mod MALLOC_HEAP = 0) and (Mapping.Low - HeapLow = MALLOC_HEAP) then
-            AStack.HasGuard := False;
-        end;
-        HeapLow := 0;
-        HeapHigh := 0;
-        if Before.CanReadAndWrite then
-        begin
-          HeapLow := Before.Low;
-          HeapHigh := Before.High;
-        end;
-        Before := Mapping;
         if APosition < Mapping.High then
         begin
           if APosition < Mapping.Low then
-            Count := 0
-          else
           begin
-            AStack.High := Mapping.High;
-            AStack.IsMainStack := Mapping.IsMainStack;
-            Result := True;
+            Count := 0;
+            Break;
           end;
+          AStack.Low := Mapping.Low;
+          AStack.High := Mapping.High;
+          AStack.PreviousEnd := Before.High;
+          AStack.IsMainStack := Mapping.IsMainStack;
+          // The rest of a heap below is no guard of the memory above it, which
+          // is the next heap.
+          AStack.HasGuard := (Before.High = Mapping.Low) and Before.IsForNobody and
+            not (Earlier.CanReadAndWrite and (Earlier.High = Before.Low) and (Earlier.Low mod MALLOC_HEAP = 0) and
+            (Mapping.Low - Earlier.Low = MALLOC_HEAP));
+          Result := True;
           Break;
         end;
+        Earlier := Before;
+        Before := Mapping;
       end;
       Start := Finish + 1;
     end;
@@ -508,12 +502,10 @@ begin
   begin
     AStack.IsMainStack := (Query.NameSize = Length(MAIN_STACK) + 1) and
       (CompareByte(Name[0], PAnsiChar(MAIN_STACK)^, Length(MAIN_STACK)) = 0);
+    AStack.Low := Query.Low;
     AStack.High := Query.High;
-    repeat
-      AStack.Low := Query.Low;
-    until not TryQuery(AStack.Low - 1, False) or (Query.Permissions and READ_WRITE <> READ_WRITE);
-    // (where nothing is mapped, Query stays as it was asked)
-    AStack.HasGuard := (Query.High = AStack.Low) and (Query.Permissions and PERMISSION_ANY = 0) and (Query.Inode = 0);
+    AStack.HasGuard := TryQuery(AStack.Low - 1, False) and (Query.Permissions and PERMISSION_ANY = 0) and
+      (Query.Inode = 0);
     // As in TryFindMappedStack, the rest of a heap below is no guard.
     if AStack.HasGuard and (AStack.Low mod MALLOC_HEAP = 0) and TryQuery(Query.Low - 1, False) and
        (Query.Permissions and READ_WRITE = READ_WRITE) and (Query.Low = AStack.Low - MALLOC_HEAP) then
@@ -617,10 +609,11 @@ end;
 // whether it is the main thread's.
 //
 // Where the running frame is in neither, the program runs on a stack of its
-// own making, such as a coroutine's. It is the memory that holds the frame,
-// down to the pages that nobody may touch. Without such pages nothing tells it
-// from other memory of the program's below it, which the kernel can list as
-// one mapping with it (ADR 0445).
+// own making, such as a coroutine's. It is the mapping that holds the frame,
+// and has to stand on one that nobody may touch. Without a guard of its own the
+// stack can still look as if it had one: where other memory lies directly
+// below, which has one, the kernel can list both as one mapping. That memory is
+// lost to a recursion then, so the host has to provide the guard (ADR 0445).
 function FindSystemStack(const APosition: NativeUInt): TNativeStack;
 var
   Mapped: TMappedStack;
@@ -630,7 +623,7 @@ begin
   IsMain := IsMainThread;
   IsOwn := not IsMain and TryGetThreadLibraryStack(APosition, Low, High);
   if not IsOwn and TryQueryMappedStack(APosition, Mapped) and Mapped.HasGuard and not Mapped.IsMainStack then
-    Exit(OtherStack(nskOther, Mapped.Low, APosition, Mapped.High));
+    Exit(OtherStack(Mapped.Low, APosition, Mapped.High));
   IsMapped := TryFindMappedStack(APosition, Mapped);
   if IsOwn then
   begin
@@ -653,11 +646,11 @@ begin
     end;
   end;
   if not IsMapped then
-    Result := KnownStack(nskWithoutEnd, APosition, APosition + FRAME_SLACK)
+    Result := StackWithoutEnd(APosition)
   else if Mapped.HasGuard then
-    Result := OtherStack(nskOther, Mapped.Low, APosition, Mapped.High)
+    Result := OtherStack(Mapped.Low, APosition, Mapped.High)
   else
-    Result := OtherStack(nskWithoutEnd, Mapped.Low, APosition, Mapped.High);
+    Result := StackWithoutEnd(APosition);
 end;
 {$ELSE}
 function FindSystemStack(const APosition: NativeUInt): TNativeStack;
@@ -699,7 +692,7 @@ begin
     // it is first asked in, and a later one can lie above.
     RTLHigh := RTLLow + StackLength;
     if (Position < RTLLow) or (Position - RTLLow >= 2 * StackLength) then
-      Exit(KnownStack(nskWithoutEnd, Position, Position + FRAME_SLACK));
+      Exit(StackWithoutEnd(Position));
     if Position >= RTLHigh then
       RTLHigh := Position + FRAME_SLACK;
     Exit(KnownStack(nskThread, RTLLow, RTLHigh));
@@ -865,5 +858,8 @@ end;
 
 initialization
   {$I Goccia.NativeStackBounds.ThreadState.inc}
+  {$IFDEF MSWINDOWS}
+  LookUpStackFunctions;
+  {$ENDIF}
 
 end.

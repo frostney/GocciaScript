@@ -883,7 +883,8 @@ procedure StackGuardInit;
   call (Goccia.VM SetNativeStackReserve): at most half the stack, and always RESERVE_LEAVES left, so nothing on a stack
   of that size or less; nothing either where the bounds are unknown }
 procedure StackGuardReserve(Bytes: PtrUInt);
-{ the guard for the bounds that Goccia.NativeStackBounds has now, with the reserve that the engine was given last }
+{ the guard for the bounds that Goccia.NativeStackBounds has now, whichever stack the caller is on, with the reserve that
+  the engine was given last }
 procedure StackGuardFollow;
 type
   { the guard, and the limits that the shared code has with it, for an engine that runs on another stack for a while }
@@ -1136,18 +1137,24 @@ begin
 end;
 
 procedure StackGuardReserve(Bytes: PtrUInt);
+var Low, Size: NativeUInt;
 begin
   NativeStackReserved := Bytes;
+  NativeStackBounds(Low, Size);
   StackGuardFollow;
 end;
 
 procedure StackGuardFollow;
-var Low, Size: NativeUInt; Bytes: PtrUInt;
+var Low, Size: NativeUInt; Bytes: PtrUInt; Bounds: TNativeStackLimits;
 begin
   Bytes := NativeStackReserved;
   NativeStackLimit := 0;
   NativeStackMargin := 0;
-  if NativeStackBounds(Low, Size) then
+  { not asked for again: the limits can be for the stack that the thread goes back to, and not for the one it is on }
+  Bounds := NativeStackLimitsNow;
+  Low := Bounds.Bottom;
+  Size := Bounds.Size;
+  if Size <> 0 then
   begin
     { what is left of a stack that is not the thread's own can be less than any stack has: the margins stay as wide as
       the smallest one's, and a script finds that little room is left }

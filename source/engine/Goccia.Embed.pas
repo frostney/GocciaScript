@@ -508,7 +508,7 @@ type
     { refuses another thread, and an engine that runs an entry or a callback of the host's, before anything is freed }
     procedure BeforeDestruction; override;
     { the engine is the one that code using the engine's own routines and raw values (TValue) works on, until a call on
-      another engine of the thread. Raises while another engine is inside a call }
+      another engine of the thread. Raises while another engine is inside a call, or this one is on another stack }
     procedure MakeCurrent;
     { calls AAction with the engine as the current one, as MakeCurrent makes it, inside another engine's call too: that
       engine gets the thread back as AAction ends, however it ends }
@@ -2045,7 +2045,8 @@ procedure TGocciaEngine.MakeCurrent;
 begin
   NeedUsable;
   if not FState.MakeCurrent then
-    raise ValueError(gvsRefused, 'The engine cannot be made current inside a call of another engine');
+    raise ValueError(gvsRefused, 'The engine cannot be made current inside a call of another engine, nor inside one ' +
+      'of its own on another stack: Within works there');
 end;
 
 procedure TGocciaEngine.Within(const AAction: TGocciaEngineAction);

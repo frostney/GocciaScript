@@ -173,7 +173,7 @@ is registered for that in a generated `<Unit>.ThreadState.inc`, which the unit i
 - A threadvar without a mark is the engine's: an image holds it, and it moves with its engine.
 - One that a host may set before the engine exists (a sandbox, a file source) gets a `{ pre-engine: why }` comment
   directly above it. It moves with its engine too, but no image holds it.
-- One that is the thread's, or holds what is true for every engine (the native stack's bounds, a table of Pascal
+- One that is the thread's, or holds what is true for every engine (how many engines it has, a table of Pascal
   classes), gets a `{ thread-owned: why }` comment directly above it, and is never copied. It must not name an
   engine's memory. A large table that does not differ between engines belongs here, since every byte that moves takes
   time at each change of engine.
