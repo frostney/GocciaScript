@@ -1816,6 +1816,25 @@ begin
       ExtractFilePath(ExpandHostFileName(Entries[I].SourcePath)));
 end;
 
+procedure TGocciaCLIApplication.ConfigureResolver(
+  const AResolver: TGocciaModuleResolver; const AEntryFileName: string);
+var
+  CommandLineAliases: TStrings;
+  Entries: TConfigEntryArray;
+  I: Integer;
+begin
+  CommandLineAliases := nil;
+  if FEngineOptions.Aliases.FromCommandLine then
+    CommandLineAliases := FEngineOptions.Aliases.Values;
+  ConfigureModuleResolver(AResolver, AEntryFileName,
+    FEngineOptions.ImportMap.ValueOr(''), CommandLineAliases,
+    HostCurrentDirectory);
+  Entries := ConfigNamedEntries(FEngineOptions.Aliases);
+  for I := 0 to High(Entries) do
+    AddInlineAlias(AResolver, Entries[I].Value,
+      ExtractFilePath(ExpandHostFileName(Entries[I].SourcePath)));
+end;
+
 procedure TGocciaCLIApplication.RefuseRereadPipeInputs(const APaths: TStrings);
 var
   Inputs: TStringList;

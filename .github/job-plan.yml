@@ -294,7 +294,8 @@ workflows:
       reads: ["@engine", "@library", scripts/engine/**, scripts/fetch_test_server.py]
       # embedding-examples-test.py compiles and runs the guides' programs; a step runs native-call-arguments.js under
       # --gc-stress in each tier
-      checks: [docs/embedding.md, docs/late-modules.md, tests/built-ins/Goccia/gc/dropped-value/native-call-arguments.js]
+      # guide-test.py follows the pages about the library
+      checks: [docs/embedding.md, docs/late-modules.md, docs/libgoccia.md, docs/libgoccia-tutorial.md, tests/built-ins/Goccia/gc/dropped-value/native-call-arguments.js]
     platform-build:
       # platform-test runs limit-timer-kept-test, pending-steps-test, value-handles-test, several-engines-test, sandbox-host-nesting-test and the
       # shared library's C test, which use what this job builds

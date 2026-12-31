@@ -6,6 +6,8 @@
 #
 #   LICENSE, THIRD-PARTY-LICENSES.txt   and on Windows ICU-LICENSE.txt
 #   include/goccia.h
+#   examples/                           examples/libgoccia, which
+#                                       docs/libgoccia-tutorial.md builds
 #   lib/libgoccia.so.<n>, libgoccia.so      Linux: the second is a link to the
 #   lib/libgoccia.<n>.dylib, libgoccia.dylib   macOS: first, for -lgoccia
 #   lib/goccia.lib                          Windows: the import library
@@ -71,6 +73,12 @@ trap 'rm -rf "$directory"' EXIT
 mkdir -p "$directory/include" "$directory/lib"
 cp LICENSE packaging/THIRD-PARTY-LICENSES.txt "$directory/"
 cp source/library/goccia.h "$directory/include/"
+# the sources only, not what a build left beside them
+(cd examples/libgoccia && find . -type f \( -name '*.c' -o -name '*.cs' -o -name '*.csproj' -o -name '*.nim' -o -name '*.rs' \
+  -o -name Cargo.toml \) ! -path '*/obj/*' ! -path '*/target/*') | while IFS= read -r file; do
+  mkdir -p "$directory/examples/$(dirname "$file")"
+  cp "examples/libgoccia/$file" "$directory/examples/$file"
+done
 # cp ends the script when a file is missing
 case "$target" in
   *-darwin)

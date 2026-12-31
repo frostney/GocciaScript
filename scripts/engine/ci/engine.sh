@@ -35,6 +35,10 @@ scripts/library/install-nim.sh build/nim
 PATH=$PWD/build/nim/bin:$PATH scripts/library/languages-test.sh build/library/package-test/libgoccia-test-linux-x64
 STEP
 
+step "Follow the pages about the shared library, in C, Rust, C# and Nim" <<'STEP'
+PATH=$PWD/build/nim/bin:$PATH scripts/library/guide-test.py build/library/package-test/libgoccia-test-linux-x64
+STEP
+
 step "What a program that uses the shared library is told of an engine fault" <<'STEP'
 lwpt build --mode release goccia-fault-injection
 scripts/library/library-test.sh --faults

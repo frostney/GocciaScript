@@ -4,7 +4,7 @@
 
 ## Executive Summary
 
-- **One definition** — `source/library/goccia.interface` says what the interface is. `goccia.h`, the Pascal declarations and the export list are generated from it
+- **One definition** — `source/library/goccia.interface` says what the interface is. `goccia.h`, the Pascal declarations, the export list and the reference are generated from it
 - **Two numbers** — a program compares the version, which goes up when something breaks, and may ask for the level, which goes up when something is added
 - **Every call is guarded** — the generator wraps each function's body, so an exception becomes a status without the body doing anything for it
 
@@ -17,6 +17,7 @@
 | `source/library/goccia.h` | Generated: what a C or C++ program includes |
 | `source/generated/Goccia.LibraryInterface.inc` | Generated: the constants, types and callback types in Pascal |
 | `source/generated/Goccia.LibraryExports.inc` | Generated: each function's declaration and guard, and the export list |
+| [`docs/libgoccia-reference.md`](../libgoccia-reference.md) | Generated: the header's content as a page, with links |
 | [`source/library/GocciaLibrary.dpr`](../../source/library/GocciaLibrary.dpr) | What the functions do |
 | [`scripts/library/library-test.c`](../../scripts/library/library-test.c) | The test, a C program ([Shared Library](../build-system.md#shared-library)) |
 
@@ -84,7 +85,7 @@ a release contains the library, both parts stay as they are.
 | A new function, status, enum member or setting | `level` goes up |
 | Something removed, a parameter changed, a promise of the documentation broken | `interface` goes up and `level` starts at 0 |
 
-- **A break is allowed before GocciaScript 1.0**, and always gets a new number. The number is part of the library's file name, so that a program never loads a library it does not fit, and two of them can be installed side by side. It is also `interface-version` in `lwpt.toml`, where the build fails until they agree, in the first line of `GocciaLibrary.dpr`, which only a build for Windows checks, in `scripts/library/link-test.cmd`, which links `goccia-1.lib`, and in the Rust and C# programs in `examples/libgoccia`, where `check-declarations.py` compares it. The texts that name the files carry it too, and nothing checks them: the comment on `INTERFACE_VERSION` in `goccia.interface`, [Installation](../installation.md) and [Build System](../build-system.md#shared-library).
+- **A break is allowed before GocciaScript 1.0**, and always gets a new number. The number is part of the library's file name, so that a program never loads a library it does not fit, and two of them can be installed side by side. It is also `interface-version` in `lwpt.toml`, where the build fails until they agree, in the first line of `GocciaLibrary.dpr`, which only a build for Windows checks, in `scripts/library/link-test.cmd`, which links `goccia-1.lib`, and in the Rust and C# programs in `examples/libgoccia`, where `check-declarations.py` compares it. The texts that name the files carry it too, and nothing checks them: the comment on `INTERFACE_VERSION` in `goccia.interface`, [Installation](../installation.md), [Embedding with libgoccia](../libgoccia.md) and [Build System](../build-system.md#shared-library).
 - **Values of enums and statuses are never reused.** The library may return a status that a program does not know, so the header tells programs to take it as a failure. A status of the library's is below 1000: the others are the programs'.
 - **A function's meaning stays.** A new setting gets a function of its own with a default that is the behavior before it: a struct of settings would need its size checked, and every language would have to copy it field by field.
 - **`goccia_interface_version` stays as it is in every version**, because it is what a program asks before it knows anything else.
