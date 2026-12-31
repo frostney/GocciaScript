@@ -49,6 +49,11 @@ class CallsSuper extends Base {
     super(...list);
   }
 }
+class CallsSuperFromArrow extends Derived {
+  constructor() {
+    (() => super(...list))();
+  }
+}
 const Bound = Derived.bind(null);
 const Proxied = new Proxy(Derived, {});
 
@@ -67,6 +72,7 @@ describe("a constructor given a long list where the stack has no room for it lef
     ["new of a bound derived class", () => new Bound(...list)],
     ["new of a proxied derived class", () => new Proxied(...list)],
     ["super", () => new CallsSuper()],
+    ["super in an arrow function, of a derived class", () => new CallsSuperFromArrow()],
   ])("%s throws a RangeError and does not enter the constructor", (_, construct) => {
     expect(construct().count).toBe(1000000);
     let error;

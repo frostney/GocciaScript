@@ -931,6 +931,15 @@ git-cliff --latest --strip header
 
 Releases are cut with the `/create-release` flow, and **publishing is owned by CI**. `/create-release`'s job **ends at pushing the tag**: the changelog and version bump (`version` in `lwpt.toml` and `BAKED_VERSION` in `source/generated/Goccia.Version.Generated.inc`, which `scripts/test-build-hooks.py` compares) land on a `release/<version>` branch through a squash-merged release PR *before* the tag is created, so the tag always contains its own changelog (the release commit is `chore(release): <version>`, which `cliff.toml` skips). Do **not** run `/create-release`'s own publish step (`gh release create`) for this repo — pushing the tag triggers the `ci.yml` `release` job, which is the only place the built platform archives exist. That tag-triggered job *only publishes*: it renders the latest release section with [`orhun/git-cliff-action`](https://github.com/orhun/git-cliff-action) (`--latest`) and creates the GitHub release with the archives via `softprops/action-gh-release`. It does **not** regenerate or commit the changelog — that already happened before the tag, which keeps each release self-contained. The tag's `homebrew` job then opens a pull request in [frostney/homebrew-tap](https://github.com/frostney/homebrew-tap) that moves the formula to the release, waits for that repository's checks and merges it; only then does `brew install` give the new version. When a check fails, or the checks take longer than two hours, nothing is merged and the tag's run is red. Rerun a flaky check in the tap, or fix the cause on the tap's `main`, not on the pull request's branch, which each run writes anew; then rerun the tag's `homebrew` job. A rerun takes the tag's copy of `.github/scripts/update-homebrew-formula.py`, so after a fix to that script on `main` here, run `gh workflow run homebrew.yml` instead. The tag's `npm` job starts `npm-publish.yml`, whose result the tag's own run does not show: **check that it passed** (`gh run list --workflow npm-publish.yml`), and otherwise [start it again](webassembly.md#publishing-the-npm-package). GitHub's auto-generated release notes (`.github/release.yml`) provide an additional PR-label-based view.
 
+#### Patch release without the rest of `main`
+
+To release a fix alone while `main` already holds changes for the next version, as 0.24.1 did:
+
+1. Push a branch `release/<major>.<minor>` that starts at the released tag, and cherry-pick the fix's commit from `main` onto it.
+2. Open the release PR against that branch instead of `main`, squash-merge it, and tag the merged commit.
+3. After the release is published, open a PR to `main` with the tag's changelog section, highlight and version. The tag is not in `main`'s history, so git-cliff would list the fix again in the next version: add its `main` commit to `commit_parsers` in `cliff.toml` as `{ sha = "<full SHA>", skip = true }`.
+4. Delete the release branches. The tag keeps the commits.
+
 ### PR Labels
 
 PRs should be labeled for the GitHub release notes categorization:
