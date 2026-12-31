@@ -1,0 +1,94 @@
+name: Probe
+on:
+  push:
+    branches: ['probe/other-stacks-on-windows']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  platform-test:
+    name: JavaScript suite (${{ matrix.target }})
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-win64
+            runner: windows-latest
+          - target: i386-win32
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      # Intel macOS only: Spotlight indexes the runner's own files in a job's first
+      # minutes, beside its steps (#3200, docs/build-system.md).
+      - name: Switch Spotlight indexing off
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        run: bash .github/scripts/disable-spotlight.sh
+
+      - name: Download the build
+        uses: ./.github/actions/download-artifact
+        with:
+          name: engine-${{ matrix.target }}
+          path: build/
+          run-id: 53035929343
+          github-token: ${{ github.token }}
+
+      - name: Fetch ICU for Windows
+        # ICU's own Windows build beside the runner and beside the shared
+        # library, as ci.yml's artifacts carry it; a no-op for other targets.
+        run: |
+          bash scripts/fetch-windows-icu.sh ${{ matrix.target }} build
+          bash scripts/fetch-windows-icu.sh ${{ matrix.target }} build/library
+
+      - name: Make the runner executable
+        if: runner.os != 'Windows'
+        run: chmod +x build/GocciaTestRunner
+
+      - name: Build FFI fixture library
+        if: runner.os != 'Windows'
+        run: ./fixtures/ffi/build.sh
+
+      - name: Set up MSYS2 (MINGW32)
+        if: matrix.target == 'i386-win32'
+        uses: msys2/setup-msys2@e9898307ac31d1a803454791be09ab9973336e1c # v2
+        with:
+          msystem: MINGW32
+          install: mingw-w64-i686-gcc
+
+      - name: Build FFI fixture library (Windows 32-bit)
+        if: matrix.target == 'i386-win32'
+        shell: msys2 {0}
+        run: gcc -shared -o fixtures/ffi/libfixture.dll fixtures/ffi/fixture.c
+
+      - name: Build FFI fixture library (Windows 64-bit)
+        if: matrix.target == 'x86_64-win64'
+        run: gcc -shared -o fixtures/ffi/libfixture.dll fixtures/ffi/fixture.c
+
+      - name: Use the shared library from C
+        if: matrix.target != 'i386-win32'
+        run: bash scripts/engine/ci/platform-library.sh ${{ matrix.target }}
+
+      - name: Use the shared library from C (Windows 32-bit)
+        if: matrix.target == 'i386-win32'
+        shell: msys2 {0}
+        run: scripts/engine/ci/platform-library.sh ${{ matrix.target }}
+
+      - name: Test
+        if: always()
+        run: bash scripts/engine/ci/platform-test.sh ${{ matrix.target }}
+
+      - name: Upload results
+        if: always()
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: engine-test-results-${{ matrix.target }}
+          if-no-files-found: ignore
+          retention-days: 7
+          path: engine-test-results.json
