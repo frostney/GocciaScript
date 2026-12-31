@@ -230,7 +230,8 @@ begin
         H := S^.Watches[H].Next;
       end;
     end;
-    GCEphKeysClear;
+    { a key that found no room on the list in this step: the next one sees that, and every entry is kept }
+    if not GCEphKeysMissing then GCEphKeysClear;
   end;
 end;
 

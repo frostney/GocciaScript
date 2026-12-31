@@ -39,7 +39,7 @@ type
   end;
 
 const
-  CASES: array[0..7] of TCase = (
+  CASES: array[0..8] of TCase = (
     { a page of old space for each few of them }
     (Name: 'objects and strings'; First: 'globalThis.keep = [];';
      Source: 'arm(); for (let i = 0; i < 12000; i++) keep.push({ i, s: "x" + i });';
@@ -91,7 +91,14 @@ const
      First: 'globalThis.inner = () => { arm(); collect(false); collect(false); return 1; }; ' +
        'globalThis.outer = () => { const dead = { a: 1 }; if (dead.a !== 1) return 0; const r = inner(); return r + 0; };';
      Source: 'outer();';
-     Check: 'true')
+     Check: 'true'),
+    { set from the inside out, so that each step finds 200 keys: more in the second than their list has room for }
+    (Name: 'weak collections in several steps';
+     First: 'globalThis.heads = Array.from({ length: 200 }, (_, i) => ({ i })); globalThis.map = new WeakMap(); ' +
+       'globalThis.fill = () => { const [x, y, z] = [1, 2, 3].map(() => heads.map((h) => ({ i: h.i }))); ' +
+       'y.forEach((o, i) => map.set(o, z[i])); x.forEach((o, i) => map.set(o, y[i])); heads.forEach((h, i) => map.set(h, x[i])); };';
+     Source: 'fill(); arm(); collect(false); collect(true);';
+     Check: 'heads.every((h) => map.get(map.get(map.get(h)))?.i === h.i)')
   );
 
   OBJECTS = 60;
