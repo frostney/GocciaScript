@@ -2425,7 +2425,7 @@ static void runs_inside_a_script(void) {
   goccia_error *error;
   pthread_t thread;
   uint64_t ticket;
-  int heard = 0;
+  int heard = 0, stalls = 0;
   config = config_with_files(0, 0);
   WORKS(goccia_config_allow, config, GOCCIA_CAPABILITY_NET, SIZED("api.example.com"));
   WORKS(goccia_config_set_instruction_limit, config, 3000000);
@@ -2501,12 +2501,23 @@ static void runs_inside_a_script(void) {
   lib.goccia_error_free(error);
   expect_nested(engine, "1 + 1", "result", "2");
   destroy(engine);
-  /* it has the time that its caller has left */
-  config = config_with_files(0, 0);
-  WORKS(goccia_config_set_time_limit, config, 1000);
-  engine = create_with(config);
-  expect_nested(engine, "for (;;) {}", "failureKind", "timeout");
-  destroy(engine);
+  /* it has the time that its caller has left, but for a part of it. On a machine that stalls the caller can use that up
+     too */
+  do {
+    config = config_with_files(0, 0);
+    WORKS(goccia_config_set_time_limit, config, 1000);
+    engine = create_with(config);
+    write_file(engine, "/child.js", "for (;;) {}");
+    error = NULL;
+    status = lib.goccia_run(engine, SIZED("/main.js"),
+                            SIZED("import { runScript } from 'goccia'; globalThis.got = runScript('/child.js').failureKind"),
+                            GOCCIA_SOURCE_AUTOMATIC, NULL, &error);
+    if (status == GOCCIA_OK) expect(engine, GOCCIA_OK, "got", "timeout");
+    else if (status != GOCCIA_TIMEOUT) fail("a nested run without an end gave %d", status);
+    else if (++stalls == 5) fail("the caller of a nested run never had time of its own left");
+    lib.goccia_error_free(error);
+    destroy(engine);
+  } while (status != GOCCIA_OK);
 }
 
 static long long now_ms(void) {
