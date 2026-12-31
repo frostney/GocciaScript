@@ -40,7 +40,7 @@ describe("the page", () => {
   });
 
   test("offers no run without a module", () => {
-    const run = /<button\b(?:(?!<\/button>)[^])*>Run</;
+    const run = /<button\b(?:(?!<\/button>)[\s\S])*>Run</;
     expect(html).toMatch(run);
     expect(renderToStaticMarkup(<Sandbox engine={null} />)).not.toMatch(run);
   });
