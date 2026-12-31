@@ -275,10 +275,10 @@ for script in opt-inner-handler-locals:17 opt-branch-exit-object:5 opt-exit-loca
     echo "$n functions optimized"
     test "$mode" = GOCCIA_JIT=0 || test "$n" -eq "${script#*:}"
     # (it tests an exit with an object that is not allocated only while each of its functions has one)
-    if test "$mode" != GOCCIA_JIT=0 && test "$script" = opt-branch-exit-object:5; then
+    if test "$mode" != GOCCIA_JIT=0 && test "${script%:*}" = opt-branch-exit-object; then
       n=$(awk '/^virt .* virtual [1-9]/ { print $2 }' "$RUNNER_TEMP/optlog.txt" | sort -u | wc -l)
       echo "$n functions with an object that is not allocated"
-      test "$n" -eq 5
+      test "$n" -eq "${script#*:}"
     fi
   done
 done
