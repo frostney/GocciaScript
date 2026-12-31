@@ -4018,11 +4018,12 @@ begin
   end;
 end;
 
-{ opens an upvalue for each register of the frame at Base that template T captures at First (a register) or after
-  and that has none open, and puts them into OpenUpvals in one pass. One at a time, a capture below the ones before
-  it moves all of those up, so a class of n private methods, whose initializer names each private name and its method
-  in turn, took time in n squared. The new cells wait in the closure's value array, the topmost temporary root, from
-  First on: a collection finds them there, and the caller then stores the captures over them. }
+{ opens an upvalue for each register of the frame at Base that template T's captures from index First on name and that
+  has none open, and puts them into OpenUpvals in one pass. Capture First is a register. One at a time, a capture
+  below the ones before it moves all of those up, so a class of n private methods, whose initializer names each
+  private name and its method in turn, took time in n squared. The new cells wait in the closure's value array, the
+  topmost temporary root, from First on: a collection finds them there, and the caller then stores the captures over
+  them. }
 procedure OpenCaptures(T: PFuncTemplate; First, Base: Integer); noinline;
 var Missing: array[0..FRAME_REGISTERS div 64 - 1] of UInt64; { a bit for each register }
   Bit, Left: UInt64; J, I, Top, Count, Reg, W: Integer; Ups: PValueArray; V: TValue;
