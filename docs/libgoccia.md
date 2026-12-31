@@ -342,7 +342,7 @@ An engine takes memory before its script asks for any. This matters most on Wind
 |---|---|---|
 | Windows | about 18 MB | about 17 MB |
 | Windows, 32-bit program | about 17 MB | about 16 MB |
-| Linux and macOS | 4 to 5 MB | what the call uses |
+| Linux and macOS | 3 to 5 MB | what the call uses |
 
 - An engine keeps the memory of its deepest call until you free it.
 - A 32-bit program on Windows can have at most 21 engines at a time, because each one reserves the addresses for its deepest call from the start.
