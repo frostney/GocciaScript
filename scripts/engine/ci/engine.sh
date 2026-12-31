@@ -586,12 +586,17 @@ timeout 300 "$fixture/engine/lazy-setup-test" --first-uses
 STEP
 
 # against the runner's units: their snapshot holds the host's preludes, so making a realm compiles none of them; the
-# second run is without it (case 17 is the new realm)
+# second run is without it. The third reads a zone from a file that says something else than the engine's own data
 step "A first use or a new realm that the system refuses memory for, at any allocation, ends the run and works in the next" <<'STEP'
 scripts/engine/unit-fpc.sh runner \
   -obuild/setup-no-memory-test scripts/engine/setup-no-memory-test.pas
 GOCCIA_GC_VERIFY=1 timeout 600 build/setup-no-memory-test
-GOCCIA_NO_SNAPSHOT=1 GOCCIA_JIT=0 timeout 300 build/setup-no-memory-test 17
+GOCCIA_NO_SNAPSHOT=1 GOCCIA_JIT=0 timeout 300 build/setup-no-memory-test 'a new realm'
+zones=$(mktemp -d)
+mkdir "$zones/Europe"
+cp /usr/share/zoneinfo/Asia/Tokyo "$zones/Europe/Berlin"
+GOCCIA_TZDIR=$zones timeout 300 build/setup-no-memory-test 'a time zone from a file'
+rm -r "$zones"
 STEP
 
 step "An embedder holds a deferred global before any script runs without building it, and gets the realm's own value" <<'STEP'

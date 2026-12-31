@@ -193,16 +193,7 @@ end;
 
 function Ready: Boolean;
 begin
-  if FirstInEngine(LzGen) then
-  begin
-    AddRoot(@LzEnt);
-    AddRoot(@LzGrp);
-    AddRoot(@LzHeld);
-    LzSerial := InterLockedExchangeAdd64(LzSerials, 1) + 1;
-    LzEnt := VUndefined;
-    LzGrp := VUndefined;
-    LzHeld := VUndefined;
-  end;
+  if RootInEngine(LzGen, [@LzEnt, @LzGrp, @LzHeld]) then LzSerial := InterLockedExchangeAdd64(LzSerials, 1) + 1;
   Result := LzEnt <> VUndefined;
 end;
 

@@ -1376,7 +1376,7 @@ begin
   except
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Err := UnicodeString(E.Message);
       Result := False;
     end;
@@ -1393,7 +1393,7 @@ begin
   except
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Err := UnicodeString(E.Message);
       Result := False;
     end;

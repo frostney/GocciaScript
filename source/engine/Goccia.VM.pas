@@ -630,6 +630,10 @@ procedure AddRoot(P: PValue);
   gives `@ThreadvarArray[K]` with a constant K <> 0 an absolute relocation instead of a TLS offset (an
   unrolled `for I := 0 to 8 do AddRoot(@A[I])` registered addresses outside the thread's TLS block). }
 procedure AddRootRange(P: PValue; N: Integer);
+{ AddRoot for variables an engine roots once, when it first needs them (Gen: FirstInEngine's generation): True when this
+  call registered them, which leaves them VUndefined. All of them or, when the system has no memory for the list, none,
+  and then the next call tries again }
+function RootInEngine(var Gen: Integer; const Slots: array of PValue): Boolean;
 { unregisters every registration of P (AddRoot), for storage freed before the engine ends: the engine's end (VMDone)
   sets every slot still registered to VUndefined }
 procedure RemoveRoot(P: PValue);
@@ -3324,6 +3328,21 @@ procedure AddRootRange(P: PValue; N: Integer);
 var I: Integer;
 begin
   for I := 0 to N - 1 do AddRoot(P + I);
+end;
+
+function RootInEngine(var Gen: Integer; const Slots: array of PValue): Boolean;
+var I: Integer;
+begin
+  if SameEngine(Gen) then Exit(False);
+  if ExtraRootCount + Length(Slots) > Length(ExtraRoots) then
+    SetLength(ExtraRoots, (ExtraRootCount + Length(Slots)) * 2 + 64);
+  for I := 0 to High(Slots) do
+  begin
+    Slots[I]^ := VUndefined;
+    ExtraRoots[ExtraRootCount] := Slots[I];
+    Inc(ExtraRootCount);
+  end;
+  Result := FirstInEngine(Gen);
 end;
 
 procedure RemoveRoot(P: PValue);

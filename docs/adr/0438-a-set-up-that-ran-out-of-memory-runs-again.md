@@ -27,6 +27,8 @@ know another realm's objects.
   intrinsics, and the properties it declared on objects of its own.
 - A function whose code could not be compiled or read is left as it was, and its next call tries again.
 - A realm that the system has no memory for is dropped whole, and the run ends as out of memory.
+- A module whose load, link or evaluation the shortage ended counts as not loaded: its next import starts again
+  from its file.
 - What the engine shares between runs changes only once the memory for it is there: a table that grows is built beside
   the one in use, a hidden class is made known last, and a system library counts as tried only after the attempt.
 

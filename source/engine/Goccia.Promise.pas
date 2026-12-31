@@ -323,11 +323,7 @@ procedure SetRejectionEvents(On: Boolean);
 begin
   RejectionEventsSet := False;
   if not On then Exit;
-  if FirstInEngine(RejectionRootsGen) then
-  begin
-    AddRoot(@AboutToNotify);
-    AddRoot(@RejectionTasks);
-  end;
+  RootInEngine(RejectionRootsGen, [@AboutToNotify, @RejectionTasks]);
   AboutToNotify := VUndefined;
   RejectionTasks := VUndefined;
   RejectionEventsGen := RejectionRootsGen;
@@ -346,11 +342,7 @@ end;
 procedure TrackRejection(P: TValue); noinline;
 var A: PObj;
 begin
-  if FirstInEngine(RejectedRootedGen) then
-  begin
-    AddRoot(@Rejected);
-    Rejected := VUndefined;
-  end;
+  RootInEngine(RejectedRootedGen, [@Rejected]);
   PushRoot(P);
   if not IsObject(Rejected) then
   begin
@@ -583,11 +575,7 @@ threadvar
 
 procedure RecordJobError(E: TValue);
 begin
-  if FirstInEngine(JobErrorsRootedGen) then
-  begin
-    AddRoot(@JobErrors);
-    JobErrors := VUndefined;
-  end;
+  RootInEngine(JobErrorsRootedGen, [@JobErrors]);
   PushRoot(E);
   if not IsObject(JobErrors) then JobErrors := MkPtr(NewArray(0, 2));
   ArrayPush(ObjOf(JobErrors), RootAt(TempTop - 1));
@@ -2030,12 +2018,7 @@ var Q: PValueArray; F: TValue;
 begin
   AddRoot(@PromiseProto); AddRoot(@PromiseCtor); AddRoot(@ThenFn); AddRoot(@AsyncGenNextFn); AddRoot(@Jobs); AddRoot(@JobTail); AddRoot(@JobSpare);
   AddRoot(@Scratch);
-  if FirstInEngine(AsyncCtxRootedGen) then
-  begin
-    AddRoot(@AsyncCtx); AddRoot(@EntryAsyncCtx);
-    AsyncCtx := VUndefined;
-    EntryAsyncCtx := VUndefined;
-  end;
+  RootInEngine(AsyncCtxRootedGen, [@AsyncCtx, @EntryAsyncCtx]);
   AtomThen := AtomOf('then');
   AtomResolve := AtomOf('resolve');
   RealmVals([@PromiseProto, @PromiseCtor, @ThenFn, @AsyncGenNextFn, @Scratch]);

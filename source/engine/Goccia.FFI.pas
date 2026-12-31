@@ -2231,12 +2231,8 @@ function InstallFFI(const Caps: TGocciaCapabilities; var Err: UnicodeString): Bo
 var T: PFuncTemplate; Fun: TValue;
 begin
   Goccia.FFI.Caps := Caps;
-  if FirstInEngine(RootedGen) then
-  begin
-    AddRoot(@FFIObj); AddRoot(@LibProto); AddRoot(@PtrProto); AddRoot(@NullPtr);
-    AddRoot(@TypeProto); AddRoot(@AggProto); AddRoot(@ABProto); AddRoot(@AccFns);
-    AddRoot(@CbFns); AddRoot(@CallPending); AddRoot(@CbProto); AddRoot(@VAProto); AddRoot(@CbCloseFn);
-  end;
+  RootInEngine(RootedGen, [@FFIObj, @LibProto, @PtrProto, @NullPtr, @TypeProto, @AggProto, @ABProto, @AccFns, @CbFns,
+    @CallPending, @CbProto, @VAProto, @CbCloseFn]);
   KLib := NewKeyAtom('%ffiLibrary', kfInternal or kfBuiltinSlot);
   KPtr := NewKeyAtom('%ffiPointer', kfInternal or kfBuiltinSlot);
   KPtrLib := NewKeyAtom('%ffiPointerLibrary', kfInternal);

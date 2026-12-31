@@ -6,20 +6,23 @@ program SetupNoMemoryTest;
   refused run ends as out of memory, no catch or finally of the script runs, and the next run, in the same engine,
   finds the built-in as if nothing had happened. The last one checks what the built-in does, also across realms: a
   realm's built-ins know another realm's values, and take their prototypes from the other realm, by what every realm's
-  set-up makes in the same order, which a set-up that ran again must not disturb. CI runs it with GOCCIA_GC_VERIFY=1,
-  where a collection checks the heap. Prints "set-up without memory: ok". }
+  set-up makes in the same order, which a set-up that ran again must not disturb. The modules a run loads are checked in
+  the same way: a load that was refused memory runs again at the next import. CI runs it with GOCCIA_GC_VERIFY=1, where
+  a collection checks the heap. An argument names the one case to run. Prints "set-up without memory: ok". }
 
 {$mode delphiunicode}{$H+}
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
+  Classes,
   SysUtils,
 
   Goccia.Core,
   Goccia.Embed,
   Goccia.HostAPI,
   Goccia.LazySetup,
-  Goccia.VM;
+  Goccia.VM,
+  TestingPascalLibrary.FileSystem;
 
 type
   TCase = record
@@ -46,7 +49,7 @@ const
   { a function of realm r without a prototype of its own }
   BARE = 'const bare = (r) => { const f = new r.Function(); f.prototype = null; return f; }; ';
 
-  CASES: array[0..20] of TCase = (
+  CASES: array[0..21] of TCase = (
     (Name: 'Temporal'; First: '';
      Source: 'arm(); Temporal.PlainDate.from("2020-01-02").add({ days: 3 }).toString();'; Expected: '2020-01-05'),
     (Name: 'Intl'; First: ''; Source: 'arm(); new Intl.NumberFormat("en").format(1234.5);'; Expected: '1,234.5'),
@@ -71,6 +74,10 @@ const
     (Name: 'a named time zone'; First: 'typeof Temporal;';
      Source: 'arm(); Temporal.Instant.fromEpochMilliseconds(0).toZonedDateTimeISO("Etc/Greenwich").offset;';
      Expected: '+00:00'),
+    { (EXPECTED_ZONE when GOCCIA_TZDIR names a directory with other data than the engine's own) }
+    (Name: 'a time zone from a file'; First: 'typeof Temporal;';
+     Source: 'arm(); Temporal.Instant.fromEpochMilliseconds(0).toZonedDateTimeISO("Europe/Berlin").offset;';
+     Expected: '+01:00'),
     (Name: 'the Function constructor'; First: ''; Source: 'arm(); new Function("a", "b", "return a * b")(4, 2);';
      Expected: '8'),
     (Name: 'a regular expression'; First: ''; Source: 'arm(); [new RegExp("a(b)+", "i").test("xAB"), /c|d/.test("d")].join();';
@@ -107,6 +114,9 @@ const
      Expected: '4950,99')
   );
 
+  { what CI's directory for GOCCIA_TZDIR has under Europe/Berlin: the file of Asia/Tokyo }
+  EXPECTED_ZONE = '+09:00';
+
   { which allocations are refused in turn: each of the first ones, then ever fewer, so that a case with many ends }
   EACH_OF_THE_FIRST = 400;
   STEP_DIVISOR = 200;
@@ -119,6 +129,8 @@ var
   Remaining, RefuseAt: Integer;
   OldManager, NewManager: TMemoryManager;
   Failures: Integer = 0;
+  { the files of CheckModules }
+  Dir: string;
 
 procedure Fail(const AMessage: UnicodeString);
 begin
@@ -177,6 +189,12 @@ begin
   Armed := True;
 end;
 
+{ the allocation to refuse after RefuseAt }
+function NextRefusal: Integer;
+begin
+  if RefuseAt < EACH_OF_THE_FIRST then Result := RefuseAt + 1 else Result := RefuseAt + RefuseAt div STEP_DIVISOR;
+end;
+
 { newRealm(): the global object of a further realm }
 function NewRealmNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var
@@ -233,7 +251,7 @@ end;
 procedure CheckCase(const ACase: TCase);
 var
   Engine: TGocciaEngine;
-  Got, Keys, Listing: UnicodeString;
+  Got, Keys, Listing, Expected: UnicodeString;
   Refusals, Realms, Next: Integer;
 
   procedure Start;
@@ -252,6 +270,9 @@ var
   end;
 
 begin
+  Expected := ACase.Expected;
+  if (ACase.Name = 'a time zone from a file') and (GetEnvironmentVariable('GOCCIA_TZDIR') <> '') then
+    Expected := EXPECTED_ZONE;
   Listing := '[Object.getOwnPropertyNames(globalThis), Object.getOwnPropertyNames(String.prototype), typeof globalThis.caught].join();';
   RefuseAt := 1;
   Refusals := 0;
@@ -274,13 +295,13 @@ begin
       if Got <> Keys then Fail(ACase.Name + ', after allocation ' + IntToStr(RefuseAt) + ' was refused: ' + Got);
       if RealmCount <> Realms then
         Fail(ACase.Name + ', after allocation ' + IntToStr(RefuseAt) + ' was refused: a realm stayed');
-      if RefuseAt < EACH_OF_THE_FIRST then Next := RefuseAt + 1 else Next := RefuseAt + RefuseAt div STEP_DIVISOR;
+      Next := NextRefusal;
       if ACase.Afresh then
       begin
         { the next run finds memory for everything }
         RefuseAt := High(Integer);
         Got := Run;
-        if Got <> ACase.Expected then
+        if Got <> Expected then
           Fail(ACase.Name + ', the run after allocation ' + IntToStr(Next - 1) + ' was refused: ' + Got);
         FreeAndNil(Engine);
         Start;
@@ -288,7 +309,7 @@ begin
       RefuseAt := Next;
       if Failures > 5 then Exit;
     end;
-    if Got <> ACase.Expected then Fail(ACase.Name + ' after ' + IntToStr(Refusals) + ' refusals: ' + Got);
+    if Got <> Expected then Fail(ACase.Name + ' after ' + IntToStr(Refusals) + ' refusals: ' + Got);
     if Refusals = 0 then Fail(ACase.Name + ': nothing was refused');
     WriteLn(ACase.Name, ': ', Refusals, ' refusals, ', RefuseAt, ' allocations');
   finally
@@ -337,6 +358,131 @@ begin
   end;
 end;
 
+procedure WriteFile(const AName: string; const ABytes: RawByteString);
+var
+  F: TFileStream;
+begin
+  F := TFileStream.Create(Dir + AName, fmCreate);
+  try
+    F.WriteBuffer(ABytes[1], Length(ABytes));
+  finally
+    F.Free;
+  end;
+end;
+
+{ a cycle of two modules, a data module and a bytecode file }
+procedure WriteModules;
+var
+  Engine: TGocciaEngine;
+  R: TGocciaRunResult;
+  Bytes: TBytes;
+  Code: RawByteString;
+begin
+  WriteFile('dep.mjs', 'import { y } from "./leaf.mjs"; import data from "./data.json" with { type: "json" }; ' +
+    'export const x = [y].map((v) => v + data.z)[0];');
+  WriteFile('leaf.mjs', 'import { x } from "./dep.mjs"; export const y = 1; export const later = () => x;');
+  WriteFile('data.json', '{ "z": 2 }');
+  Engine := NewEngine;
+  try
+    Engine.SourceKind := gskModule;
+    if not Engine.CompileArtifact(Dir + 'code.mjs', 'export const c = 4;', Bytes, R) then
+      raise Exception.Create('code.mjs: ' + string(R.ErrorMessage));
+  finally
+    Engine.Free;
+  end;
+  SetString(Code, PAnsiChar(@Bytes[0]), Length(Bytes));
+  WriteFile('code.gbc', Code);
+end;
+
+{ the modules a run loads, each time in a new engine: imported by a Module's entry (AStep False), or by import() in a
+  host's steps }
+procedure CheckModules(const AName: UnicodeString; AStep: Boolean);
+const
+  EXPECTED = '3,4,3,object';
+  ENTRY = 'import { x } from "./dep.mjs"; import { c } from "./code.gbc"; import * as leaf from "./leaf.mjs"; ' +
+    'globalThis.out = [x, c, leaf.later(), typeof leaf].join();';
+  STEP = 'globalThis.out = ""; Promise.all([import("./dep.mjs"), import("./code.gbc")]).then(([dep, code]) => ' +
+    'import("./leaf.mjs").then((leaf) => { globalThis.out = [dep.x, code.c, leaf.later(), typeof leaf].join(); }));';
+var
+  Engine: TGocciaEngine;
+  Got: UnicodeString;
+  Refusals, Kept: Integer;
+
+  { ENTRY or STEP, armed; what it left in out }
+  function Load: UnicodeString;
+  var
+    R: TGocciaRunResult;
+    Turns: Integer;
+  begin
+    try
+      Refused := False;
+      ArmNow;
+      if AStep then
+      begin
+        Engine.SourceKind := gskScript;
+        R := Engine.Start(Dir + 'step.js', STEP);
+        Turns := 0;
+        while (R.ErrorMessage = '') and R.HasPending and (Turns < 100) do
+        begin
+          R := Engine.RunPending(50);
+          Inc(Turns);
+        end;
+      end
+      else
+      begin
+        Engine.SourceKind := gskModule;
+        R := Engine.Run(Dir + 'entry.mjs', ENTRY);
+      end;
+      Armed := False;
+      if R.ErrorMessage <> '' then Exit('<' + R.ErrorMessage + '>');
+    except
+      on E: EOutOfMemory do Result := '<out of memory>';
+    end;
+    Armed := False;
+    Engine.SourceKind := gskScript;
+    if Result <> '<out of memory>' then Result := RunOf(Engine, 'globalThis.out;');
+  end;
+
+begin
+  RefuseAt := 1;
+  Refusals := 0;
+  while Failures <= 5 do
+  begin
+    Engine := NewEngine;
+    try
+      Engine.ProjectRoot := ExcludeTrailingPathDelimiter(Dir);
+      Got := Load;
+      if not Refused then Break;
+      Inc(Refusals);
+      if Got <> '<out of memory>' then Fail(AName + ', allocation ' + IntToStr(RefuseAt) + ' refused: ' + Got);
+      CollectMinor;
+      CollectMajor;
+      { the next run finds memory for everything }
+      Kept := RefuseAt;
+      RefuseAt := High(Integer);
+      Got := Load;
+      RefuseAt := Kept;
+      if Got <> EXPECTED then
+        Fail(AName + ', the run after allocation ' + IntToStr(RefuseAt) + ' was refused: ' + Got);
+    finally
+      Engine.Free;
+    end;
+    RefuseAt := NextRefusal;
+  end;
+  if Got <> EXPECTED then Fail(AName + ' after ' + IntToStr(Refusals) + ' refusals: ' + Got);
+  WriteLn(AName, ': ', Refusals, ' refusals, ', RefuseAt, ' allocations');
+end;
+
+var
+  { a case ran }
+  Any: Boolean = False;
+
+function Wanted(const AName: UnicodeString): Boolean;
+begin
+  Result := (ParamStr(1) = '') or (AName = UnicodeString(ParamStr(1)));
+  Any := Any or Result;
+end;
+
 var
   I: Integer;
 begin
@@ -348,8 +494,17 @@ begin
   NewManager.ReallocMem := @CountedReallocMem;
   SetMemoryManager(NewManager);
   for I := Low(CASES) to High(CASES) do
-    if (ParamStr(1) = '') or (IntToStr(I) = ParamStr(1)) then CheckCase(CASES[I]);
-  if (ParamStr(1) = '') or (ParamStr(1) = 'globals') then CheckGlobals;
+    if Wanted(CASES[I].Name) then CheckCase(CASES[I]);
+  if Wanted('global names') then CheckGlobals;
+  Dir := IncludeTrailingPathDelimiter(CreateUniqueTempDir('goccia-setup-no-memory-'));
+  try
+    WriteModules;
+    if Wanted('modules') then CheckModules('modules', False);
+    if Wanted('modules in steps') then CheckModules('modules in steps', True);
+  finally
+    RemoveTempTree(Dir);
+  end;
+  if not Any then Fail('no case is named ' + UnicodeString(ParamStr(1)));
   if Failures > 0 then
   begin
     WriteLn(Failures, ' checks failed');

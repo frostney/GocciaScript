@@ -41,7 +41,8 @@ type
   public type
     { Cold-load callback. Receives the entry/property/resource key the cache
       was created for, fills AData, and returns whether the load produced a
-      usable value. Invoked at most once, under the cache lock. }
+      usable value. Invoked under the cache lock, until it returns once: when
+      it raises, the next Ensure invokes it again. }
     TLoader = function(const AKey: string; out AData: T): Boolean;
   var
     Data: T;

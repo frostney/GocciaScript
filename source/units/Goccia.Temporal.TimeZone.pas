@@ -1148,6 +1148,9 @@ begin
       if IsEngineFault(E) then
         raise;
       Stream.Free;
+      // The system had no memory for it, which says nothing about the file: the next one may hold other rules.
+      if E is EOutOfMemory then
+        raise;
     end;
   end;
 end;
