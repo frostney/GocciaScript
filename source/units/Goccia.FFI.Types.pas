@@ -48,6 +48,7 @@ type
     FSize: Integer;
     FAlignment: Integer;
     FDepth: Integer;
+    FHoldsPointer: Boolean;
   public
     constructor Create;
     destructor Destroy; override;
@@ -87,6 +88,8 @@ type
     property Size: Integer read FSize;
     property Alignment: Integer read FAlignment;
     property Depth: Integer read FDepth;
+    // Whether a pointer or callback is this type or anywhere in it
+    property HoldsPointer: Boolean read FHoldsPointer;
   end;
 
   TGocciaFFIArgClass = (facInteger, facSingle, facDouble, facMixed);
@@ -195,6 +198,7 @@ begin
   Result.FScalarType := AScalarType;
   Result.FSize := ScalarTypeSize(AScalarType);
   Result.FAlignment := ScalarTypeAlignment(AScalarType);
+  Result.FHoldsPointer := AScalarType = fftPointer;
 end;
 
 class function TGocciaFFITypeDescriptor.CreateStruct(
@@ -230,6 +234,8 @@ begin
       ChildDepth := AFields[I].TypeDescriptor.Depth + 1;
       if ChildDepth > Result.FDepth then
         Result.FDepth := ChildDepth;
+      if AFields[I].TypeDescriptor.HoldsPointer then
+        Result.FHoldsPointer := True;
     end;
     Result.FSize := AlignFFIOffset(Offset, Result.FAlignment);
     if Result.FSize > MAX_FFI_AGGREGATE_SIZE then
@@ -272,6 +278,8 @@ begin
       ChildDepth := AFields[I].TypeDescriptor.Depth + 1;
       if ChildDepth > Result.FDepth then
         Result.FDepth := ChildDepth;
+      if AFields[I].TypeDescriptor.HoldsPointer then
+        Result.FHoldsPointer := True;
     end;
     Result.FSize := AlignFFIOffset(Result.FSize, Result.FAlignment);
     if Result.FSize > MAX_FFI_AGGREGATE_SIZE then
@@ -306,6 +314,7 @@ begin
     Result.FElementCount := AElementCount;
     Result.FAlignment := AElementType.Alignment;
     Result.FSize := AElementType.Size * AElementCount;
+    Result.FHoldsPointer := AElementType.HoldsPointer;
     Result.FDepth := AElementType.Depth + 1;
     if Result.FDepth > MAX_FFI_DESCRIPTOR_DEPTH then
       raise EArgumentOutOfRangeException.Create('FFI descriptor nesting exceeds limit');
@@ -330,6 +339,7 @@ begin
     Result.FKind := ftkCallback;
     Result.FSize := SizeOf(Pointer);
     Result.FAlignment := SizeOf(Pointer);
+    Result.FHoldsPointer := True;
     SetLength(Result.FCallbackArguments, Length(AArguments));
     for I := 0 to High(AArguments) do
     begin

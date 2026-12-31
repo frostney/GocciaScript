@@ -234,6 +234,46 @@ describe("FFI function pointers", () => {
     }
   });
 
+  test("a copied callback's code belongs to that callback wherever it lies in the type", () => {
+    const Unary = FFI.callback({ args: ["i32"], returns: "i32" });
+    const Nested = FFI.struct({
+      id: "i32",
+      inner: FFI.struct({ small: "i8", operation: Unary, last: "i8" }),
+      list: FFI.array(FFI.struct({ small: "i16", p: "pointer" }), 2),
+      either: FFI.union({ number: "u8", operation: Unary }),
+    });
+    const memory = lib.bind("ffi_allocate_bytes", { args: ["u32"], returns: "pointer" })(Nested.size);
+    try {
+      const view = Nested.at(memory);
+      const handle = Unary.create((value) => value + 1);
+      let copy;
+      try {
+        view.inner.operation = handle;
+        view.list[0].p = null;
+        view.list[1].p = handle;
+        view.either.operation = handle;
+        copy = memory.read(Nested);
+        expect(copy.inner.operation(41)).toBe(42);
+        expect(Unary.at(copy.list[1].p)(41)).toBe(42);
+        expect(copy.either.operation(41)).toBe(42);
+        expect(copy.list[0].p.isNull).toBe(true);
+      } finally {
+        handle.close();
+      }
+      // The next callback gets the code of the one that closed.
+      const next = Unary.create((value) => value * 100);
+      try {
+        expect(() => copy.inner.operation(1)).toThrow(TypeError);
+        expect(() => Unary.at(copy.list[1].p)(1)).toThrow(TypeError);
+        expect(() => copy.either.operation(1)).toThrow(TypeError);
+      } finally {
+        next.close();
+      }
+    } finally {
+      lib.bind("ffi_free", { args: ["pointer"], returns: "void" })(memory);
+    }
+  });
+
   test("a field whose bytes were replaced belongs to the callback it leads to now", () => {
     const Unary = FFI.callback({ args: ["i32"], returns: "i32" });
     const Holder = FFI.struct({ operation: Unary, p: "pointer" });

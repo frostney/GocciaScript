@@ -443,24 +443,40 @@ begin
   Result := -1;
 end;
 
-{ ties the Size bytes at Off of a root aggregate, which were copied from native memory of tie Lib and are now at Data:
-  each word that is a callback's code to that callback, every other to Lib. (Whether a word is a pointer field is not
-  asked: only a pointer read there looks for a tie) }
-procedure TieAll(Root, Off, Size: Integer; Data: PByte; Lib: Integer);
-var I, Start, Count, Tie, Next: Integer;
+{ ties a T at Off of a root aggregate, which was copied from native memory of tie Lib and is now at Data: each pointer in
+  it that is a callback's code to that callback, everything else to Lib. The words without a pointer are not looked at:
+  C leaves padding unset. In a union every word is, as any of its members can be the one that C wrote }
+procedure TieAll(T: TGocciaFFITypeDescriptor; Root, Off: Integer; Data: PByte; Lib: Integer);
+var I, Start, Count, Tie, Next: Integer; IsPointer: array of Boolean;
+
+  procedure MarkPointers(Part: TGocciaFFITypeDescriptor; At: Integer);
+  var K: Integer;
+  begin
+    if not Part.HoldsPointer then Exit;
+    case Part.Kind of
+      ftkStruct: for K := 0 to Part.FieldCount - 1 do MarkPointers(Part.FieldTypeAt(K), At + Part.FieldOffsetAt(K));
+      ftkArray: for K := 0 to Part.ElementCount - 1 do MarkPointers(Part.ElementType, At + K * Part.ElementType.Size);
+    else
+      for K := 0 to Part.Size div SizeOf(Pointer) - 1 do IsPointer[At div SizeOf(Pointer) + K] := True;
+    end;
+  end;
 
   function WordTie(Word: Integer): Integer;
   var P: Pointer;
   begin
+    { (what CallbackTie answers for a word that is no callback's code) }
+    if not IsPointer[Word] then Exit(Max(Lib, -1));
     Move(Data[Word * SizeOf(Pointer)], P, SizeOf(Pointer));
     Result := CallbackTie(P, Lib);
   end;
 
 begin
   if Root < 0 then Exit;
-  DropTies(Root, Off, Size);
-  Count := Size div SizeOf(Pointer);
+  DropTies(Root, Off, T.Size);
+  Count := T.Size div SizeOf(Pointer);
   if Count = 0 then Exit;
+  SetLength(IsPointer, Count);
+  MarkPointers(T, 0);
   Start := 0;
   Tie := WordTie(0);
   Next := Tie;
@@ -580,7 +596,7 @@ var S: TValue;
 begin
   Result := NewRootAggregate(DescIdOf(T), Data);
   InternalOf(Result, KRoot, S);
-  TieAll(Trunc(NumOf(S)), 0, T.Size, Data, Lib);
+  TieAll(T, Trunc(NumOf(S)), 0, Data, Lib);
 end;
 
 { reads the value of type T at Off of Buf (root aggregate Root, or native memory) }
@@ -633,7 +649,7 @@ begin
       end;
     end;
     Move(Src^, P^, T.Size);
-    if SRoot < 0 then TieAll(Root, Off, T.Size, P, PointerTie(SBuf)) else DropTies(Root, Off, T.Size);
+    if SRoot < 0 then TieAll(T, Root, Off, P, PointerTie(SBuf)) else DropTies(Root, Off, T.Size);
     for I := 0 to N - 1 do AddTie(Root, Off + Copied[I].Off, Copied[I].Size, Copied[I].Lib);
     Exit(True);
   end;
@@ -2761,7 +2777,7 @@ begin
     if FromBuffer then Move(Bytes^, P^, Size) else Move(P^, Bytes^, Size);
   { (an aggregate's pointers are this pointer's now, as after a read) }
   if not FromBuffer and AggOf(Args[1], Id, Buf, Off, Root) then
-    TieAll(Root, Off, Size, Bytes, PointerTie(Args[0]));
+    TieAll(Descs[Id], Root, Off, Bytes, PointerTie(Args[0]));
   Res := VUndefined;
   Result := True;
 end;
