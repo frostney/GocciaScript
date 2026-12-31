@@ -183,7 +183,7 @@ describe("performance view", () => {
       1,
     ]);
     expect(whatIsShown(old)).toBe(
-      "Linux x64, median of the runs from 7 to 10 December. The newest run is not complete.",
+      "The figures are medians of the runs from 7 to 10 December on Linux x64. The newest run isn't complete.",
     );
   });
 
@@ -214,8 +214,12 @@ describe("performance page texts", () => {
     expect(claim(0.994)).toBe("Faster than QuickJS on every CPU we measure");
     // 0.996 is printed as 1.00×.
     for (const ratio of [0.996, 1.2]) {
-      expect(claim(ratio)).toBe("GocciaScript's speed next to QuickJS");
-      expect(claim(0.5, ratio)).toBe("GocciaScript's speed next to QuickJS");
+      expect(claim(ratio)).toBe(
+        "How fast GocciaScript is compared with QuickJS",
+      );
+      expect(claim(0.5, ratio)).toBe(
+        "How fast GocciaScript is compared with QuickJS",
+      );
     }
     expect(
       performanceClaim(performanceView(performanceData(awfy, suite([])))),
@@ -224,7 +228,7 @@ describe("performance page texts", () => {
 
   test("dates the medians", () => {
     expect(whatIsShown(viewOf(awfy))).toBe(
-      "Linux x64, median of the runs from 20 to 23 December.",
+      "The figures are medians of the runs from 20 to 23 December on Linux x64.",
     );
     expect(daysFromTo("2026-11-29", "2026-12-02")).toBe(
       "29 November to 2 December",
@@ -235,7 +239,7 @@ describe("performance page texts", () => {
     const reading = (...workloads: ReturnType<typeof workload>[]) =>
       workloadsReading(viewOf({ ...awfy, targets: workloads }));
     expect(reading(workload("A", 0.1, 0.9), workload("B", 0.1, 0.5))).toBe(
-      "The latest run, on an AMD EPYC 7763. GocciaScript is faster on all 2.",
+      "The latest run was on an AMD EPYC 7763. GocciaScript is faster on all 2.",
     );
     expect(
       reading(
@@ -244,10 +248,10 @@ describe("performance page texts", () => {
         workload("C", 1.1, 1.3),
       ),
     ).toBe(
-      "The latest run, on an AMD EPYC 7763. GocciaScript is not faster than QuickJS on C. The interpreter alone is not faster than QuickJS on A and B.",
+      "The latest run was on an AMD EPYC 7763. GocciaScript isn't faster than QuickJS on C. The interpreter alone isn't faster than QuickJS on A and B.",
     );
     expect(reading(workload("A", 0.1, 0.5), workload("B", null, null))).toBe(
-      "The latest run, on an AMD EPYC 7763. 1 of 2 has no complete result.",
+      "The latest run was on an AMD EPYC 7763. 1 of 2 has no complete result.",
     );
   });
 });
@@ -333,7 +337,9 @@ describe("performance page", () => {
     for (const view of states) {
       const html = page({ view });
       expect(html).not.toContain("median");
-      expect(html).toContain("There is no complete result for Are We Fast Yet");
+      expect(html).toContain(
+        "There&#x27;s no complete result for Are We Fast Yet",
+      );
       expect(html).toContain("CD: 0.19× with the JIT");
       expect(html).toContain("All figures as a table");
       const data = view.suites.awfy as PerformanceSuiteView;

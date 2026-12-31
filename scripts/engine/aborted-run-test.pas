@@ -482,6 +482,12 @@ begin
       'let held; try { held = globalThis.deferred.value; } catch (e) { held = String(e); } ' +
       'const m = await import("./deferred-loop.mjs"); `${m.value} runs=${globalThis.deferredRuns} held: ${held}`;');
     Expect('a deferred module an earlier run linked', 'deferred runs=2 held: ' + LIMIT);
+    { a newer file then lets go of what earlier versions held, but not of that error }
+    FileSetDate(ADir + 'deferred-loop.mjs', DateTimeToFileDate(EncodeDate(2030, 1, 1)));
+    RunResult := Engine.Run(ADir + 'deferred-newer.mjs',
+      'const m = await import("./deferred-loop.mjs"); let held; try { held = globalThis.deferred.value; } ' +
+      'catch (e) { held = String(e); } `${m.value} runs=${globalThis.deferredRuns} held: ${held}`;');
+    Expect('a deferred module whose file is newer', 'deferred runs=3 held: ' + LIMIT);
   finally
     Engine.Free;
   end;

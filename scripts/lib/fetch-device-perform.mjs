@@ -303,7 +303,9 @@ export async function perform(request, deps = {}) {
         headers = headers.filter(([name]) => !BODY_HEADERS.has(name.toLowerCase()));
       }
       // a header's bytes arrive one character each; the built-in client reads Location as UTF-8
-      url = new URL(Buffer.from(location, 'latin1').toString('utf8'), url);
+      const target = Buffer.from(location, 'latin1').toString('utf8');
+      if (!URL.canParse(target, url)) throw new DeviceError(CLIENT_MESSAGES.malformedLocation);
+      url = new URL(target, url);
       if (url.username || url.password) throw new DeviceError(CLIENT_MESSAGES.userinfo);
       continue;
     }

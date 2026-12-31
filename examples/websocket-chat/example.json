@@ -1,8 +1,12 @@
 {
   "title": "WebSocket chat",
-  "text": "Open the page in two tabs and talk to yourself. The WebSocket protocol is one file on top of the web server's two. It needs `--allow-ffi`, runs on macOS and Linux, and has no HTTPS.",
-  "files": ["chat.ts", "websocket.ts", "http.ts", "tcp.ts", "page.html", "visitors.mjs", "goccia.json"],
-  "systems": ["darwin", "linux"],
+  "text": "Open the page in two tabs and talk to yourself. The WebSocket protocol is one more file on top of the web server's two. It needs `--allow-ffi` and doesn't do HTTPS.",
+  "files": ["chat.ts", "websocket.ts", "sha1.ts", "http.ts", "tcp.ts", "page.html", "visitors.mjs", "goccia.json"],
+  "page": {
+    "note": "A browser has no sockets, so `tcp.page.ts` runs here in place of `tcp.ts`. Each time you send a message, the page starts the server again and gives it all the messages so far.",
+    "instead": { "tcp.ts": "tcp.page.ts" },
+    "visitors": ["Ada", "Bo"]
+  },
   "runs": [
     {
       "command": "GocciaRunner chat.ts --allow-ffi",

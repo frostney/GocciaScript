@@ -61,6 +61,7 @@ site_paths=(
   ":(top)scripts/lib/adr-index.ts"
   # The Examples page shows these programs, which this file reads.
   ":(top)examples"
+  ":(top)scripts/lib/example-commands.ts"
   ":(top)scripts/lib/examples.ts"
   # The WebAssembly host the playground's browser runner shares with the npm
   # package.

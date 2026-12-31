@@ -33,6 +33,7 @@ type
     RetGPR: array[0..1] of LongWord;  //  4
     RetFPR: UInt64;                    // 12
     ReturnFloatSize: LongWord;        // 20
+    ArgumentBytes: LongWord;          // 24
   end;
   {$IFDEF FPC}
     {$POP}
@@ -56,12 +57,17 @@ const
 
 procedure SetFFICallbackDispatchHook(
   const AHook: TGocciaFFICallbackDispatchHook);
+{ AArgumentBytes is what a stdcall callback on i386 takes off the stack as it returns, 0 for every other one }
 function AllocateFFICallbackSlot(const AContext: Pointer;
   const AHiddenResultLocation: TGocciaFFIHiddenResultLocation;
   const AHiddenResultSize: NativeUInt;
   const AReturnFloatSize: LongWord;
+  const AArgumentBytes: LongWord;
   out ACodePointer: Pointer): Integer;
 procedure ReleaseFFICallbackSlot(const ASlot: Integer);
+{ whether ACode is a slot's code, as native code hands it back. AContext is what this thread's open callback there was
+  allocated with, nil when the slot is free or another thread's }
+function FFICallbackSlotAt(const ACode: Pointer; out AContext: Pointer): Boolean;
 function ConsumeFFICallbackThreadViolation(const ASlot: Integer): Boolean;
 { whether any slot has one, whoever owns it: a look at each of an engine's own slots is not worth it without }
 function FFICallbackThreadViolationPending: Boolean;
@@ -81,7 +87,11 @@ type
     ForeignThreadViolation: Boolean;
     HiddenResultLocation: TGocciaFFIHiddenResultLocation;
     HiddenResultSize: NativeUInt;
+    // Both kept when the slot is released: a late call to a closed callback
+    // still returns to a caller that takes a float result from the FPU and,
+    // for stdcall, expects its arguments gone.
     ReturnFloatSize: LongWord;
+    ArgumentBytes: LongWord;
   end;
 
 var
@@ -92,6 +102,9 @@ var
   // whether one of its thread's slots does, and this lets it answer without
   // scanning the table in the ordinary case that none is pending anywhere.
   GPendingThreadViolationCount: Integer;
+  // The slots' lowest and highest code address, set once at start-up: every
+  // other function's address is told from a slot's without a scan or the lock.
+  GLowestSlotCode, GHighestSlotCode: NativeUInt;
 
 // The only writer of a slot's ForeignThreadViolation, so that the pending
 // count stays exact. The caller holds GCallbackSlotLock.
@@ -118,9 +131,6 @@ var
   ForeignThread: Boolean;
   HiddenResultLocation: TGocciaFFIHiddenResultLocation;
   HiddenResultSize: NativeUInt;
-  {$IF not (defined(GOCCIA_CPU_64))}
-  ReturnFloatSize: LongWord;
-  {$ENDIF}
   Hook: TGocciaFFICallbackDispatchHook;
   ResultPointer: Pointer;
 begin
@@ -129,12 +139,15 @@ begin
   ForeignThread := False;
   HiddenResultLocation := fhrNone;
   HiddenResultSize := 0;
-  {$IF not (defined(GOCCIA_CPU_64))}
-  ReturnFloatSize := 0;
-  {$ENDIF}
   Hook := nil;
   CriticalSectionEnter(GCallbackSlotLock);
   try
+    {$IF not (defined(GOCCIA_CPU_64))}
+    TGocciaFFICallbackMachineState(AState^).ReturnFloatSize :=
+      GCallbackSlots[ASlot].ReturnFloatSize;
+    TGocciaFFICallbackMachineState(AState^).ArgumentBytes :=
+      GCallbackSlots[ASlot].ArgumentBytes;
+    {$ENDIF}
     if not GCallbackSlots[ASlot].Active then Exit;
     if GCallbackSlots[ASlot].OwnerThreadId <> GetGocciaThreadId then
     begin
@@ -143,9 +156,6 @@ begin
       HiddenResultLocation :=
         GCallbackSlots[ASlot].HiddenResultLocation;
       HiddenResultSize := GCallbackSlots[ASlot].HiddenResultSize;
-      {$IF not (defined(GOCCIA_CPU_64))}
-      ReturnFloatSize := GCallbackSlots[ASlot].ReturnFloatSize;
-      {$ENDIF}
     end;
     if not ForeignThread then
     begin
@@ -157,10 +167,6 @@ begin
   end;
   if ForeignThread then
   begin
-    {$IF not (defined(GOCCIA_CPU_64))}
-    TGocciaFFICallbackMachineState(AState^).ReturnFloatSize :=
-      ReturnFloatSize;
-    {$ENDIF}
     ResultPointer := nil;
     case HiddenResultLocation of
       {$IF defined(GOCCIA_CPU_64)}
@@ -485,7 +491,9 @@ procedure FFICallbackSlot63; assembler; {$IFDEF FPC}nostackframe;{$ENDIF} asm mo
 {$ENDIF}
 // Preserve the original callback stack separately from the aligned Pascal
 // dispatch stack: all i386 cdecl arguments, including a hidden result pointer,
-// remain addressable through State.StackData.
+// remain addressable through State.StackData. A stdcall callback has
+// State.ArgumentBytes of them to remove: the return address moves up over them,
+// and the stack pointer with it. For cdecl that is 0 and both stay.
 procedure FFICallbackCommon; assembler;
 {$IFDEF FPC}
   nostackframe;
@@ -498,7 +506,7 @@ asm
   mov edi, esp
   mov esi, ecx
   and esp, -16
-  sub esp, 24
+  sub esp, 40
   mov ebx, esp
 
   lea eax, [edi + 16]
@@ -508,6 +516,7 @@ asm
   mov dword ptr [ebx + 12], 0
   mov dword ptr [ebx + 16], 0
   mov dword ptr [ebx + 20], 0
+  mov dword ptr [ebx + 24], 0
 
   push ebx
   push esi
@@ -527,10 +536,14 @@ asm
 @@return_double:
   fld qword ptr [ebx + 12]
 @@return_ready:
+  mov ecx, [ebx + 24]
+  mov esi, [edi + 12]
+  mov [edi + ecx + 12], esi
   mov esp, edi
   pop edi
   pop esi
   pop ebx
+  add esp, ecx
   ret
 end;
 
@@ -687,6 +700,10 @@ begin
     Code := CodePointerForSlot(I);
     if not Assigned(Code) then
       raise EInvalidOpException.Create('FFI callback slot table is incomplete');
+    if (I = 0) or (NativeUInt(Code) < GLowestSlotCode) then
+      GLowestSlotCode := NativeUInt(Code);
+    if NativeUInt(Code) > GHighestSlotCode then
+      GHighestSlotCode := NativeUInt(Code);
     for J := 0 to I - 1 do
       if Code = CodePointerForSlot(J) then
         raise EInvalidOpException.Create(
@@ -728,6 +745,7 @@ function AllocateFFICallbackSlot(const AContext: Pointer;
   const AHiddenResultLocation: TGocciaFFIHiddenResultLocation;
   const AHiddenResultSize: NativeUInt;
   const AReturnFloatSize: LongWord;
+  const AArgumentBytes: LongWord;
   out ACodePointer: Pointer): Integer;
 begin
   ACodePointer := nil;
@@ -747,6 +765,9 @@ begin
   if AReturnFloatSize <> 0 then
     raise EArgumentException.Create(
       'FFI callback float return metadata is only valid on i386');
+  if AArgumentBytes <> 0 then
+    raise EArgumentException.Create(
+      'FFI callback argument removal is only valid on i386');
   {$ENDIF}
   CriticalSectionEnter(GCallbackSlotLock);
   try
@@ -761,6 +782,7 @@ begin
           AHiddenResultLocation;
         GCallbackSlots[Result].HiddenResultSize := AHiddenResultSize;
         GCallbackSlots[Result].ReturnFloatSize := AReturnFloatSize;
+        GCallbackSlots[Result].ArgumentBytes := AArgumentBytes;
         ACodePointer := CodePointerForSlot(Result);
         if not Assigned(ACodePointer) then
         begin
@@ -785,10 +807,32 @@ begin
     GCallbackSlots[ASlot].Context := nil;
     GCallbackSlots[ASlot].HiddenResultLocation := fhrNone;
     GCallbackSlots[ASlot].HiddenResultSize := 0;
-    GCallbackSlots[ASlot].ReturnFloatSize := 0;
   finally
     CriticalSectionLeave(GCallbackSlotLock);
   end;
+end;
+
+function FFICallbackSlotAt(const ACode: Pointer; out AContext: Pointer): Boolean;
+var
+  I: Integer;
+begin
+  AContext := nil;
+  Result := False;
+  if (ACode = nil) or (NativeUInt(ACode) < GLowestSlotCode) or
+     (NativeUInt(ACode) > GHighestSlotCode) then Exit;
+  for I := 0 to MAX_FFI_CALLBACK_SLOTS - 1 do
+    if CodePointerForSlot(I) = ACode then
+    begin
+      CriticalSectionEnter(GCallbackSlotLock);
+      try
+        if GCallbackSlots[I].Active and
+           (GCallbackSlots[I].OwnerThreadId = GetGocciaThreadId) then
+          AContext := GCallbackSlots[I].Context;
+      finally
+        CriticalSectionLeave(GCallbackSlotLock);
+      end;
+      Exit(True);
+    end;
 end;
 
 function ConsumeFFICallbackThreadViolation(const ASlot: Integer): Boolean;
@@ -830,7 +874,8 @@ begin
   {$ELSE}
   if (NativeUInt(@State.RetGPR[0]) - Base <> 4) or
      (NativeUInt(@State.RetFPR) - Base <> 12) or
-     (NativeUInt(@State.ReturnFloatSize) - Base <> 20) then
+     (NativeUInt(@State.ReturnFloatSize) - Base <> 20) or
+     (NativeUInt(@State.ArgumentBytes) - Base <> 24) then
     raise EInvalidOpException.Create('FFI callback-state layout mismatch');
   {$ENDIF}
 end;

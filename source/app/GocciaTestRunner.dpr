@@ -6,8 +6,7 @@ program GocciaTestRunner;
   reported by Goccia.HostAPI RunTestSuites. `lwpt build testrunner` builds it
   as build/GocciaTestRunner.
 
-  Not yet supported: snapshots, heap snapshots, coverage, --globals and --global,
-  --test-timeout and --describe-timeout, and bytecode files. }
+  Not yet supported: bytecode files. }
 
 {$I Goccia.inc}
 
@@ -43,7 +42,6 @@ uses
   Goccia.Coverage.Report,
   Goccia.FileExtensions,
   Goccia.JSON.Utils,
-  Goccia.Modules.Configuration,
   Goccia.Modules.NodeResolution,
   Goccia.Modules.Resolver,
   Goccia.ScriptLoader.Input,
@@ -622,7 +620,7 @@ begin
     AEngine.OnWarning := C.Capture.PrintWarning;
     AEngine.OnModuleWarning := C.Capture.PrintModuleWarning;
   end;
-  AEngine.Deterministic := ResolveFlagOption(EngineOptions.Deterministic, C.FileConfig);
+  ApplyDeterministic(AEngine, EngineOptions, C.FileConfig);
   if AuditLogOpen then
   begin
     AEngine.AuditSink := HandleCapabilityAudit;
@@ -676,7 +674,7 @@ end;
 
 procedure TGocciaTestRunnerApp.RunTestFile(AIndex: Integer; ASource: TStringList);
 var
-  FileName, FileConfigPath, AliasBaseDirectory: string;
+  FileName, FileConfigPath: string;
   FileConfig: TConfigEntryArray;
   Verdict: TGocciaConfigTrustVerdict;
   Capabilities: TGocciaCapabilities;
@@ -797,12 +795,7 @@ begin
     Resolver.ProviderGrant := Grant.GrantProvider;
     Resolver.ProviderAudit := Grant.AuditProvider;
     Resolver.ProviderCachedOnly := ResolveFlagOption(EngineOptions.CachedOnly, FileConfig);
-    if EngineOptions.Aliases.FromCommandLine or (RootConfigPath = '') then
-      AliasBaseDirectory := HostCurrentDirectory
-    else
-      AliasBaseDirectory := ExtractFilePath(RootConfigPath);
-    ConfigureModuleResolver(Resolver, FileName, EngineOptions.ImportMap.ValueOr(''),
-      EngineOptions.Aliases.Values, AliasBaseDirectory);
+    ConfigureResolver(Resolver, FileName);
     { --coverage: this thread's tracker, the file registered in the run's }
     if Assigned(FCoverageMain) then
     begin

@@ -95,6 +95,8 @@ The answers come in another order each time. With `--deterministic` as well, `Ma
 ./build/GocciaRunner network.mjs --virtual-timers --deterministic   # c e b a d
 ```
 
+[Another seed](host-environment.md#seeds), such as `--deterministic=42`, gives other delays, so a loop over seeds tries many orders and can repeat each one.
+
 ## When not to use it
 
 Real time does not pass while a script waits for a virtual timer. A loop such as "ask the server, wait a second, ask again" asks 10,000 times as fast as it can and then ends at the timer limit. Run such a script without the option, and let it wait in real time:

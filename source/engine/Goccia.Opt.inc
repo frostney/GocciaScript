@@ -158,7 +158,7 @@ type
     Term, TermTest, TermCC: Integer;
     TermX, TermY: Integer;
     TermImm: Int64;
-    TermPC, TermFS, TermFSN: Integer;   { otExit (and otbTagCmp's deopt): the instruction and the frame state }
+    TermPC, TermFS, TermFSN: Integer;   { otExit, a poll or a branch's deopt: the instruction and the frame state }
     TermGuard: Integer;                 { otbTagCmp / otbTruthyTag: the node its deopt stub belongs to }
     { a loop's back edge (a backward jump of the region's own code or an inlined callee's): it polls Interrupt,
       set leaving at TermPC with frame state TermFS (the baseline's poll there then ends the run) }
@@ -1802,6 +1802,20 @@ begin
   end;
 end;
 
+{ the frame's own closure's upvalue K was set to node N in block B (OUpvNode) }
+procedure ONoteUpvSet(K, N, B: Integer);
+var J, Old: Integer;
+begin
+  Old := Length(OUpvNode);
+  if K >= Old then
+  begin
+    J := Max(K + 8, Old * 2);
+    SetLength(OUpvNode, J); SetLength(OUpvEp, J); SetLength(OUpvBlk, J);
+    for J := Old to High(OUpvEp) do OUpvEp[J] := -1;
+  end;
+  OUpvNode[K] := N; OUpvEp[K] := OUpvEpoch; OUpvBlk[K] := B;
+end;
+
 function OConstI(B: Integer; X: Int64): Integer;
 begin Result := OEmitNode(B, onConst, vkInt, -1, -1, Int32(X)); end;
 
@@ -2239,15 +2253,7 @@ begin
     OEmbedInstr(B, PC, I);
     { the frame's own closure's upvalue set: what it stored, for the reads after it (opGetUpv) }
     if not OFail and (Op = opSetUpv) and (OVFrame[PC] < 0) and (OMap[A] >= 0) then
-    begin
-      X := OB_(I);
-      if X >= Length(OUpvNode) then
-      begin
-        SetLength(OUpvNode, X + 8); SetLength(OUpvEp, X + 8); SetLength(OUpvBlk, X + 8);
-        for Y := X to X + 7 do OUpvEp[Y] := -1;
-      end;
-      OUpvNode[X] := OMap[A]; OUpvEp[X] := OUpvEpoch; OUpvBlk[X] := B;
-    end;
+      ONoteUpvSet(InsUpv(I), OMap[A], B);
     Exit;
   end;
   if OVRole[PC] = 1 then
@@ -2404,19 +2410,10 @@ begin
       begin
         { (the frame's own closure's only: an inlined callee's is embedded) }
         if OMap[A] >= 0 then Y := OMap[A] else Y := -1 - A;
-        N := OEmitNode(B, onUpvSet, vkNone, -1, Y, OB_(I));
+        N := OEmitNode(B, onUpvSet, vkNone, -1, Y, InsUpv(I));
         if OFail then Exit;
         { what it stored, for the reads after it (opGetUpv), as for an embedded set }
-        if OMap[A] >= 0 then
-        begin
-          X := OB_(I);
-          if X >= Length(OUpvNode) then
-          begin
-            SetLength(OUpvNode, X + 8); SetLength(OUpvEp, X + 8); SetLength(OUpvBlk, X + 8);
-            for Y := X to X + 7 do OUpvEp[Y] := -1;
-          end;
-          OUpvNode[X] := OMap[A]; OUpvEp[X] := OUpvEpoch; OUpvBlk[X] := B;
-        end;
+        if OMap[A] >= 0 then ONoteUpvSet(InsUpv(I), OMap[A], B);
         Exit;
       end;
     opGetUpv:
@@ -2424,12 +2421,13 @@ begin
         { an inlined callee's: its own closure's (in its call's register, the guard checked) }
         if OVFrame[PC] >= 0 then X := OSites[OVFrame[PC]].A else X := -1;
         { the value the frame's own closure's last set of it in this block stored, nothing since able to change it }
-        if (X < 0) and (OB_(I) < Length(OUpvNode)) and (OUpvEp[OB_(I)] = OUpvEpoch) and (OUpvBlk[OB_(I)] = B) then
+        Y := InsUpv(I);
+        if (X < 0) and (Y < Length(OUpvNode)) and (OUpvEp[Y] = OUpvEpoch) and (OUpvBlk[Y] = B) then
         begin
-          OMap[A] := OUpvNode[OB_(I)];
+          OMap[A] := OUpvNode[Y];
           Exit;
         end;
-        N := OEmitNode(B, onUpvGet, vkNone, X, A, OB_(I));
+        N := OEmitNode(B, onUpvGet, vkNone, X, A, Y);
         { (an inlined call's callee: its read's once bit is found by its instruction) }
         if not OFail and (OOnceCallee[PC] >= 0) then ON[N].PC := PC;
         OMap[A] := -1;
@@ -2633,6 +2631,8 @@ begin
   ON[G].Blk := B;
   OGuard(G, PC);
   OB[B].TermGuard := G;
+  { (which registers are live there: OVirtualize makes the removed objects they hold) }
+  OB[B].TermPC := PC;
   OB[B].TermFS := ON[G].FS;
   OB[B].TermFSN := ON[G].FSN;
 end;
@@ -8276,7 +8276,7 @@ begin
       begin
         { the closure's upvalue (when the closure is known): open, its register's value }
         if (Clo = nil) or not IsPtr(Clo^.Aux2) then Exit;
-        V := PValueArray(PtrOf(Clo^.Aux2))^.Data[OB_(I)];
+        V := PValueArray(PtrOf(Clo^.Aux2))^.Data[InsUpv(I)];
         if not IsPtr(V) then Exit;
         if PUpval(PtrOf(V))^.StackIndex >= 0 then Result := VStack[PUpval(PtrOf(V))^.StackIndex]
         else Result := PUpval(PtrOf(V))^.Value;
@@ -8360,7 +8360,7 @@ begin
   if (O^.OKind <> okFunction) or (((O^.OFlags and 1) <> 0) and (OOpOf(T^.Code[K]) <> opNew)) or
      (Depth >= OPT_INLINE_DEPTH) then Exit;
   { (another realm's function is not inlined: OInlTargetOf) }
-  if MultiRealmAny and (FnRealm(O) <> CurRealm) then Exit;
+  if MultiRealm and (FnRealm(O) <> CurRealm) then Exit;
   C := PFuncTemplate(O^.Native);
   if (C = OT) or (C = T) or not OInlEligible(C, OOpOf(T^.Code[K]) = opNew) then Exit;
   if (OOpOf(T^.Code[K]) = opNew) and (Pointer(O^.Shape) <> C^.CtorFnShape) then Exit;
@@ -8874,7 +8874,7 @@ begin
         end
         else V := Fr^.Closure;
         if not IsObject(V) or not IsPtr(ObjOf(V)^.Aux2) then Exit;
-        V := PValueArray(PtrOf(ObjOf(V)^.Aux2))^.Data[OB_(I)];
+        V := PValueArray(PtrOf(ObjOf(V)^.Aux2))^.Data[InsUpv(I)];
         if not IsPtr(V) then Exit;
         if PUpval(PtrOf(V))^.StackIndex >= 0 then Result := VStack[PUpval(PtrOf(V))^.StackIndex]
         else Result := PUpval(PtrOf(V))^.Value;
@@ -9172,7 +9172,7 @@ begin
   if (O^.OKind <> okFunction) or (((O^.OFlags and 1) <> 0) and (OOpOf(I) <> opNew)) then Exit;
   { an inlined body runs in the region's realm, the current one: another realm's function is the baseline's call
     (which leaves it to the interpreter). The guard's template is one realm's: each realm has its own templates }
-  if MultiRealmAny and (FnRealm(O) <> CurRealm) then Exit;
+  if MultiRealm and (FnRealm(O) <> CurRealm) then Exit;
   T := PFuncTemplate(O^.Native);
   { (an inlined constructor allocates its this inline, past AllocCell: not under GCStress, whose collections and
     GCStressAt's countdown run in AllocCell, as NewObj's inline allocation is not) }
@@ -9239,7 +9239,7 @@ begin
   if OOpOf(OIns(K)) <> opCall then Exit;
   { the template's own call whose template guard failed too (ofbProp): the callee the frame holds and those its
     guards found (XOptNoteCallee), each behind a test of its template; any other callee the baseline's call }
-  if (Par < 0) and (OVRole[K] = 0) and ((OFb(K) and ofbProp) <> 0) and not MultiRealmAny then
+  if (Par < 0) and (OVRole[K] = 0) and ((OFb(K) and ofbProp) <> 0) and not MultiRealm then
   begin
     T := OInlTargetOf(K, Par, OSpecValue(OSpecFr, K, OA(OIns(K)), 0));
     if T <> nil then begin Ts[0] := T; N := 1; end;
@@ -10369,7 +10369,13 @@ var
             if In_(Integer(Nd.Imm shr 8)) then begin BadR(Integer(Nd.Imm shr 8), 'dv'); Exit; end;
             if (Nd.Imm and 3) = 2 then W(Nd.Reg);
           end;
-        onTAGet, onTASet, onLength, onMath, onInlGuard:
+        onInlGuard:
+          begin
+            if In_(Nd.Reg) then begin BadR(Nd.Reg, 'op' + IntToStr(Nd.Op)); Exit; end;
+            { (a constructor's puts its field initializer's closure in a register) }
+            if OSites[Nd.Imm].FiSite >= 0 then W(OSites[OSites[Nd.Imm].FiSite].A);
+          end;
+        onTAGet, onTASet, onLength, onMath:
           if In_(Nd.Reg) then begin BadR(Nd.Reg, 'op' + IntToStr(Nd.Op)); Exit; end;
       end;
     end;
@@ -10564,7 +10570,7 @@ begin
   SetLength(OAllocCap, OVLen + 1); SetLength(ODefSlot, OVLen + 1);
   SetLength(ODefShape, OVLen + 1); SetLength(ODefNew, OVLen + 1);
   for K := 0 to OVLen do begin OAllocCap[K] := -1; ODefSlot[K] := -1; ODefShape[K] := nil; ODefNew[K] := nil; end;
-  if not GCStress and not MultiRealmAny and (OptAlloc <> 0) then
+  if not GCStress and not MultiRealm and (OptAlloc <> 0) then
     for K := 0 to OVLen - 1 do
       if (OOpOf(OIns(K)) = opNewObj) and (OVRole[K] in [0, 2]) then OAllocSpec(K);
   for K := 0 to OVLen - 1 do

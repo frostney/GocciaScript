@@ -1,6 +1,6 @@
 {
   "title": "Sentinel",
-  "text": "It runs what another agent has written, looks at what the code did, and answers with one note that steers the next draft. A model wrote these four drafts, each after the note on the one before.",
+  "text": "The sentinel runs what another agent has written and looks at what the code did. It answers with one note for the next draft. A model wrote these four drafts, and it got the note on each draft before it wrote the next.",
   "files": [
     "sentinel.ts",
     "crm.ts",
@@ -10,6 +10,7 @@
     "drafts/3.js",
     "drafts/4.js"
   ],
+  "page": { "from": "0.24.0" },
   "runs": [
     {
       "command": "GocciaRunner sentinel.ts --copy .=/ --timeout=2s --compat-function",

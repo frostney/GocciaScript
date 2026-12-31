@@ -169,6 +169,7 @@ type
     Verbose: Boolean;
     HostEval: Boolean;
     HostEvalDeterministic: Boolean;
+    HostEvalSeed: Int64;
     HostEvalWarningUnsupportedFeatures: Boolean;
     HostEvalModule: Boolean;
     { --source-type was given: otherwise the goal is the source's (ADR 0140), as GocciaRunner settles it }
@@ -520,7 +521,7 @@ begin
   WriteLn('  --shard-count=N              Total shard count');
   WriteLn('  --verbose                    Print every test result');
   WriteLn('  --eval-host                  Execute a Test262 host probe from stdin');
-  WriteLn('  --deterministic              Stable host state for --eval-host');
+  WriteLn('  --deterministic[=SEED]       Stable host state for --eval-host');
   WriteLn('  --warning-unsupported-features');
   WriteLn('                               Parser warnings for --eval-host');
 end;
@@ -528,8 +529,8 @@ end;
 procedure TTest262App.ParseArguments;
 const
   TEST262_PROGRAM_NAME = 'GocciaTest262Runner';
-  TEST262_BOOLEAN_FLAGS: array[0..7] of string = ('--help', '--verbose',
-    '--eval-host', '--deterministic', '--warning-unsupported-features',
+  TEST262_BOOLEAN_FLAGS: array[0..6] of string = ('--help', '--verbose',
+    '--eval-host', '--warning-unsupported-features',
     '--unsafe-function-constructor', '--unsafe-shadowrealm', '--worker');
 var
   Argument: string;
@@ -625,7 +626,7 @@ begin
     if (Argument = '--help') or (Argument = '-h') then
     begin
       PrintUsage;
-      Halt(0);
+      Halt(StandardStreamsExitCode(0));
     end
     else if (Argument = '--verbose') or (Argument = '-v') then
       FOptions.Verbose := True
@@ -667,7 +668,7 @@ begin
       else
         raise TParseError.Create('--isolation requires fork or process');
     end
-    else if Argument = '--deterministic' then
+    else if TryHandleDeterministicArgument(Argument, FOptions.HostEvalSeed) then
       FOptions.HostEvalDeterministic := True
     else if Argument = '--warning-unsupported-features' then
       FOptions.HostEvalWarningUnsupportedFeatures := True
@@ -2282,7 +2283,7 @@ begin
   try
     HeapCeiling := FOptions.MaxMemoryBytes;
     InitTest262Engine(False);
-    if FOptions.HostEvalDeterministic then SetTest262Deterministic;
+    if FOptions.HostEvalDeterministic then SetTest262Deterministic(FOptions.HostEvalSeed);
     Outcome := RunTest262Case([HostPath], ProbePath, False,
       FOptions.HostEvalModule);
     Write(Test262PrintText);
@@ -2387,22 +2388,15 @@ begin
           a failure of the run itself, such as a report it could not write,
           and exits 1. }
         on E: TCLIUsageError do
-        begin
-          WriteLn(ErrOutput, 'Error: ', E.Message);
-          ExitCode := EXIT_CODE_USAGE;
-        end;
+          ExitCode := ReportEndingError(E, EXIT_CODE_USAGE);
         on E: TParseError do
-        begin
-          WriteLn(ErrOutput, 'Error: ', E.Message);
-          ExitCode := 1;
-        end;
+          ExitCode := ReportEndingError(E, 1);
         on E: Exception do
         begin
           { a fault outside every case's run (a case's own is graded as its crash outcome): ADR 0201 }
           if IsEngineFault(E) then
             AbortOnEngineFault('GocciaTest262Runner', E);
-          WriteLn(ErrOutput, 'Error: ', E.Message);
-          ExitCode := 1;
+          ExitCode := ReportEndingError(E, 1);
         end;
       end;
     finally
@@ -2416,4 +2410,6 @@ begin
       raise;
     end;
   end;
+  { a standard stream that could not be written fails the run (Goccia.ConsoleStreams) }
+  ExitCode := StandardStreamsExitCode(ExitCode);
 end.

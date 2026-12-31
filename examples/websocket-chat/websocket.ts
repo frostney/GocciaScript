@@ -1,12 +1,5 @@
 // The server's side of a WebSocket (RFC 6455): `for await (const text of upgrade(request, socket))`.
-const isMac = Goccia.build.os === "darwin";
-const crypto = FFI.open(isMac ? "/usr/lib/libSystem.B.dylib" : "libcrypto.so.3");
-const digest = crypto.bind(isMac ? "CC_SHA1" : "SHA1", { args: ["utf8string", "u64", "pointer"], returns: "pointer" });
-const sha1 = (text: string) => {
-  const hash = new Uint8Array(20);
-  digest(text, text.length, hash);
-  return hash.toBase64();
-};
+import { sha1 } from "./sha1.ts";
 
 const HANDSHAKE = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const LAST = 0x80;
@@ -100,7 +93,7 @@ export const upgrade = (request, socket) => {
     "HTTP/1.1 101 Switching Protocols",
     "upgrade: websocket",
     "connection: Upgrade",
-    `sec-websocket-accept: ${sha1(key + HANDSHAKE)}`,
+    `sec-websocket-accept: ${sha1(key + HANDSHAKE).toBase64()}`,
   ].join("\r\n") + "\r\n\r\n");
   return new WebSocketConnection(socket);
 };
