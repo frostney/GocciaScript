@@ -6693,8 +6693,9 @@ begin
   finally
     DiscardJobs;
     DropWaitingImports;
-    DiscardRejections(RejectionHolds);
+    { first, because the host holds those until then }
     TakeJobErrors;
+    DiscardRejections(RejectionHolds);
     JobErrorDropsTimers := False;
     JobErrorDropsHostTasks := False;
     if SameEngine(EventLoopRootedGen) then

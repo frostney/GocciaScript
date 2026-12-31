@@ -92,7 +92,7 @@ An entry that throws, and a function that throws, fail their own call, and all o
 
 What a callback throws has no call to fail. `RunPending` returns it, with `Ok` False and `Aborted` `gaNone`, and the engine goes on: the callbacks that had not run yet stay for the next turn. This includes the promise callbacks that `Start` and `Call` ran: their own result is `Ok`, `HasPending` says that something is left, and the next `RunPending` returns the error. It returns one error at a time.
 
-With `FailOnUnhandledRejection`, a promise rejected with no handler is returned the same way. A host that sets `OnUnhandledRejection` is told of each instead, once the ready promise callbacks have run. Neither happens for a promise that the host holds as a handle, such as the result of a call, until it lets go of it without having asked [what became of it](embedding.md#promises-and-pointers). `HasPending` is then True, and the next entry reports it. Without either, such rejections are dropped.
+With `FailOnUnhandledRejection`, a promise rejected with no handler is returned the same way. A host that sets `OnUnhandledRejection` is told of each instead, once the ready promise callbacks have run. Neither happens for a promise that the host holds as a handle, such as the result of a call, until it lets go of it without having asked [what became of it](embedding.md#promises-and-pointers). `HasPending` is then True: the next entry of any kind tells `OnUnhandledRejection`, and with `FailOnUnhandledRejection` the next `RunPending` or `Run` returns it. Without either, such rejections are dropped.
 
 ## Limits
 

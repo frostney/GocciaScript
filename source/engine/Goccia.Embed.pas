@@ -360,6 +360,8 @@ type
       of an entry module, whose evaluation promise that root has in a step }
     FResultFrom: TResultFrom;
     FResultRoot: Integer;
+    { JobErrorIs's AFrom }
+    FJobErrorAt: Integer;
     { roots of the engine once FHostValuesRooted: the function of SetModuleLoader, and the objects of DefineModule }
     FModuleLoader, FModuleObjects: TValue;
     FHostValuesRooted: Boolean;
@@ -383,6 +385,9 @@ type
     function TellRejection(AReason: TValue): Boolean;
     { its THostHolds: a handle holds P, or P is the result of the entry under way }
     function HoldsPromise(P: TValue; var APlace: Int32): Boolean;
+    { whether RunPending will return P to the host, as what a callback threw or a waiting entry failed with }
+    function FailsWith(P: TValue): Boolean;
+    procedure SetResultIgnored(AIgnored: Boolean);
     { the entry's result is the value in the root on top }
     procedure ResultInRoot;
     { a run that failed gives an error, and not the result in the root on top: the host is told of its rejection }
@@ -737,8 +742,9 @@ type
     { report the entry's completion value (TGocciaRunResult.ResultText) }
     property ResultForm: TGocciaResultForm read FResultForm write FResultForm;
     { with grfValue: the host lets go of the next entry's result at once. OnUnhandledRejection is then told of a promise
-      that is the result inside the entry, as of one that nothing holds }
-    property ResultIgnored: Boolean read FResultIgnored write FResultIgnored;
+      that is the result inside the entry, as of one that nothing holds. Inside an entry a write does nothing: the
+      result is the outer entry's }
+    property ResultIgnored: Boolean read FResultIgnored write SetResultIgnored;
     { console lines go here instead of to stdout (nil: stdout) }
     property OnConsole: TGocciaConsoleEvent read FOnConsole write FOnConsole;
     { the import settings (Resolver to ProviderGraph, Capabilities and ProjectRoot) hold from when they are set until
@@ -1961,7 +1967,8 @@ function TGocciaEngine.HoldsPromise(P: TValue; var APlace: Int32): Boolean;
 var V: TValue;
 begin
   if (FTable <> nil) and FTable.Holds(P, APlace) then Exit(True);
-  Result := False;
+  Result := FailsWith(P);
+  if Result then Exit;
   case FResultFrom of
     rfRoot: Result := not FResultIgnored and (TempRoots[FResultRoot] = P);
     rfThrown: Result := TempRoots[FResultRoot] = P;
@@ -1974,6 +1981,21 @@ begin
           2: Result := V = P;
         end;
   end;
+end;
+
+function TGocciaEngine.FailsWith(P: TValue): Boolean;
+var I: Integer; V: TValue;
+begin
+  if FResultForm <> grfValue then Exit(False);
+  if JobErrorIs(P, FJobErrorAt) then Exit(True);
+  for I := 0 to High(FWaiting) do
+    if (PromiseStatus(ObjOf(FWaitingPromises)^.Elements^.Data[I], V) = 2) and (V = P) then Exit(True);
+  Result := False;
+end;
+
+procedure TGocciaEngine.SetResultIgnored(AIgnored: Boolean);
+begin
+  if not Busy then FResultIgnored := AIgnored;
 end;
 
 procedure TGocciaEngine.TellOfResult;
@@ -4189,7 +4211,7 @@ begin
   { an entry that gives its result as a handle gives what was thrown as one too }
   From := FResultFrom;
   Root := FResultRoot;
-  if not Ok and (FResultFrom <> rfNone) then
+  if not Ok and ((FResultFrom <> rfNone) or (FResultForm = grfValue)) then
   begin
     ResultInRoot;
     FResultFrom := rfThrown;

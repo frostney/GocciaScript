@@ -3,7 +3,8 @@ unit Goccia.Promise;
   (27.7).
 
   A promise is an okPromise object: Aux1 the result, Aux2 its reactions (undefined, one reaction, or an array of
-  them; once rejected, an integer when the host has had it, THostHolds), Pad the state, OFlags bit 1 [[PromiseIsHandled]], bit 2 in the global's outstanding rejected promises
+  them; once rejected, an integer when an entry gave it to the host or a look found it held, THostHolds. That the host
+  ever had a handle of it, as a function's argument, is HostHadHandle), Pad the state, OFlags bit 1 [[PromiseIsHandled]], bit 2 in the global's outstanding rejected promises
   (HTML 8.1.4.7) and bit 4 its unhandledrejection event canceled (ADR 0282).
   A reaction is a value array [kind, onFulfilled, onRejected, capability]. The capability is undefined (none),
   a promise object (a capability of %Promise% itself, settled directly: no resolving functions are made), or a
@@ -72,6 +73,8 @@ function PendingJobCount: Integer;
 { the first exception a queued callback threw that was kept (JobErrorsToHost), taken off the list; False for none }
 function TakeJobError(out E: TValue): Boolean;
 function JobErrorHeld: Boolean;
+{ whether E is one of those. AFrom is where the search starts and where it found it, 0 at first }
+function JobErrorIs(E: TValue; var AFrom: Integer): Boolean;
 { the first promise rejected with no handler, as TakeUnhandledRejection finds it, that the host does not hold. It is no
   longer tracked, nor are those before it that no longer count: a host that runs pending work in steps reports each once }
 function TakeFirstRejection(const AHolds: THostHolds; out Reason: TValue): Boolean;
@@ -708,6 +711,26 @@ end;
 function JobErrorHeld: Boolean;
 begin
   Result := SameEngine(JobErrorsRootedGen) and IsObject(JobErrors) and (ArrayLen(ObjOf(JobErrors)) > 0);
+end;
+
+function JobErrorIs(E: TValue; var AFrom: Integer): Boolean;
+var I, N, Left: Integer; D: PValueArray;
+begin
+  Result := False;
+  if not JobErrorHeld then Exit;
+  N := ArrayLen(ObjOf(JobErrors));
+  D := ObjOf(JobErrors)^.Elements;
+  I := AFrom;
+  for Left := N downto 1 do
+  begin
+    if I >= N then I := 0;
+    if D^.Data[I] = E then
+    begin
+      AFrom := I;
+      Exit(True);
+    end;
+    Inc(I);
+  end;
 end;
 
 function TakeJobError(out E: TValue): Boolean;

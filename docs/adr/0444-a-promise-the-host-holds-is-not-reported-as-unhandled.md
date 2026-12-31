@@ -20,7 +20,8 @@ match the two.
 
 - **A promise that a handle holds is not unhandled yet.** Neither `OnUnhandledRejection` nor `FailOnUnhandledRejection`
   sees it while a handle holds it. The result that an entry is about to give as a handle counts as held, and so does
-  what its script threw, since the checkpoint runs before the host has the handle.
+  what its script threw, since the checkpoint runs before the host has the handle. What a promise callback threw, or a
+  module that waits failed with, counts as held until `RunPending` returns it.
 - **Asking handles the rejection.** Letting go of the last handle without asking makes it an unhandled one: the host is
   told at the next checkpoint, in the engine's next entry. Another thread may let go of a handle, so letting go tells
   of nothing itself. `HasPending` is true until the host was told, so a host that runs until nothing is left hears of
@@ -59,6 +60,7 @@ match the two.
   10,000 of them unasked adds about 0.1 ms to each entry. The promise's field for its reactions, which is free once
   it is rejected, remembers the slot of the handle, and a flag says whether the promise ever had one. All handles are
   searched only at the first checkpoint after the rejection, from the one found last, and for a promise that had
-  several.
+  several. A promise that the host let go of before it was rejected costs one whole search: about 13 µs beside 10,000
+  handles.
 - A rejection that the host was not told of, because its own callback raised an exception for one before it, is told in
   the next entry. It used to be forgotten.
