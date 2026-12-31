@@ -443,6 +443,8 @@ Code that worked in 0.23.0 can behave differently. Every bytecode file (`.gbc`) 
 """ },
   # #3517 is breaking for Pascal hosts of the sandbox; the CLI is unchanged.
   { pattern = '(?m)^(- feat\(embedding\)!: run programs over files in memory from any host, nested runs included, on the caller.s thread \(#\d+\))$', replace = "$1 — breaking for hosts of `TGocciaSandboxHost`: its unit is `Goccia.Sandbox.Host`, `CompileRootRuns` is `CompileRuns` and compiles nested runs too, callbacks arrive on the thread that called `Run`, with that thread's stack, an exception from a callback while a nested run executes ends the whole run, and `TGocciaSandboxDiffFormat` is in `Goccia.Sandbox.Context` (docs/sandbox-host.md)" },
+  # The release after 0.24.0: what the breaking part of the FFI change asks of a script.
+  { pattern = '(?m)^(- feat\(ffi\)!: scripts read and write native memory and call function pointers, `i64` and `u64` are BigInts, and a value that does not fit its C type throws \(#3933\) \(#\d+\))$', replace = "$1 — breaking for FFI scripts: an `i64` or `u64` result, field or callback argument is a BigInt, so mix it with Numbers through `Number(value)`; a string, `null`, `undefined`, boolean or object given for a number throws a `TypeError`, and a fraction, `NaN` or a value out of range for an integer throws a `RangeError`, so convert it first (`Number(text)`, `Math.trunc(x)`, `x >>> 0`); a result, field or callback argument of a callback type is a function or `null` instead of an `FFIPointer`" },
 ]
 
 [git]
