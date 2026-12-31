@@ -240,32 +240,71 @@ describe("FFI function pointers", () => {
       id: "i32",
       inner: FFI.struct({ small: "i8", operation: Unary, last: "i8" }),
       list: FFI.array(FFI.struct({ small: "i16", p: "pointer" }), 2),
-      either: FFI.union({ number: "u8", operation: Unary }),
+      either: FFI.union({ number: "u8", second: FFI.struct({ x: "f64", operation: Unary }) }),
     });
     const memory = lib.bind("ffi_allocate_bytes", { args: ["u32"], returns: "pointer" })(Nested.size);
     try {
       const view = Nested.at(memory);
       const handle = Unary.create((value) => value + 1);
-      let copy;
+      let copy, parts;
       try {
         view.inner.operation = handle;
         view.list[0].p = null;
         view.list[1].p = handle;
-        view.either.operation = handle;
+        view.either.second.operation = handle;
         copy = memory.read(Nested);
-        expect(copy.inner.operation(41)).toBe(42);
-        expect(Unary.at(copy.list[1].p)(41)).toBe(42);
-        expect(copy.either.operation(41)).toBe(42);
-        expect(copy.list[0].p.isNull).toBe(true);
+        parts = Nested.create();
+        parts.inner = view.inner;
+        parts.list = view.list;
+        parts.either = view.either;
+        [copy, parts].forEach((value) => {
+          expect(value.inner.operation(41)).toBe(42);
+          expect(Unary.at(value.list[1].p)(41)).toBe(42);
+          expect(value.either.second.operation(41)).toBe(42);
+          expect(value.list[0].p.isNull).toBe(true);
+        });
       } finally {
         handle.close();
       }
       // The next callback gets the code of the one that closed.
       const next = Unary.create((value) => value * 100);
       try {
-        expect(() => copy.inner.operation(1)).toThrow(TypeError);
-        expect(() => Unary.at(copy.list[1].p)(1)).toThrow(TypeError);
-        expect(() => copy.either.operation(1)).toThrow(TypeError);
+        [copy, parts].forEach((value) => {
+          expect(() => value.inner.operation(1)).toThrow(TypeError);
+          expect(() => Unary.at(value.list[1].p)(1)).toThrow(TypeError);
+          expect(() => value.either.second.operation(1)).toThrow(TypeError);
+        });
+      } finally {
+        next.close();
+      }
+    } finally {
+      lib.bind("ffi_free", { args: ["pointer"], returns: "void" })(memory);
+    }
+  });
+
+  test("a callback's code copied through a union's other member belongs to that callback", () => {
+    const Unary = FFI.callback({ args: ["i32"], returns: "i32" });
+    const Raw = FFI.struct({ bytes: FFI.array("u8", FFI.struct({ p: "pointer" }).size) });
+    const Either = FFI.struct({ id: "i32", value: FFI.union({ raw: Raw, operation: Unary }) });
+    const memory = lib.bind("ffi_allocate_bytes", { args: ["u32"], returns: "pointer" })(Raw.size);
+    try {
+      const copied = Either.create();
+      const assigned = Either.create();
+      const handle = Unary.create((value) => value + 1);
+      try {
+        memory.write(Unary, handle);
+        memory.copyTo(copied.value.raw);
+        assigned.value.raw = Raw.at(memory);
+        expect(copied.value.operation(41)).toBe(42);
+        expect(assigned.value.operation(41)).toBe(42);
+      } finally {
+        handle.close();
+      }
+      // The next callback gets the code of the one that closed.
+      const next = Unary.create((value) => value * 100);
+      try {
+        expect(() => copied.value.operation(1)).toThrow(TypeError);
+        expect(() => assigned.value.operation(1)).toThrow(TypeError);
       } finally {
         next.close();
       }

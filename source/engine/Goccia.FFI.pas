@@ -117,6 +117,8 @@ threadvar
   { per tie row, the root aggregate's buffer (every view of it holds that buffer): once a collection finds the
     buffer dead, the row is emptied and its index reused (FFIFinalizeHook) }
   RootBufs: array of Pointer;
+  { and its descriptor's id }
+  RootTypes: array of Integer;
   FreeRoots: array of Integer;
   { FFIType's and FFIAggregate's shared prototypes, ArrayBuffer.prototype, and per descriptor id the array of its
     fields' getters and setters (getter 2i, setter 2i + 1) }
@@ -443,21 +445,28 @@ begin
   Result := -1;
 end;
 
-{ ties a T at Off of a root aggregate, which was copied from native memory of tie Lib and is now at Data: each pointer in
-  it that is a callback's code to that callback, everything else to Lib. The words without a pointer are not looked at:
-  C leaves padding unset. In a union every word is, as any of its members can be the one that C wrote }
-procedure TieAll(T: TGocciaFFITypeDescriptor; Root, Off: Integer; Data: PByte; Lib: Integer);
-var I, Start, Count, Tie, Next: Integer; IsPointer: array of Boolean;
+{ ties the Size bytes at Off of a root aggregate, which were copied from native memory of tie Lib and are now at Data:
+  each pointer there that is a callback's code to that callback, everything else to Lib. Only the words where the root
+  has a pointer are looked at, as C leaves padding unset. A union that holds one is looked at whole: any member can be
+  the one C wrote, and unions in unions have too many to go through each }
+procedure TieAll(Root, Off, Size: Integer; Data: PByte; Lib: Integer);
+var I, First, Start, Count, Tie, Next: Integer; IsPointer: array of Boolean;
 
   procedure MarkPointers(Part: TGocciaFFITypeDescriptor; At: Integer);
-  var K: Integer;
+  var K, Element: Integer;
   begin
-    if not Part.HoldsPointer then Exit;
+    if not Part.HoldsPointer or (At >= Off + Size) or (At + Part.Size <= Off) then Exit;
     case Part.Kind of
       ftkStruct: for K := 0 to Part.FieldCount - 1 do MarkPointers(Part.FieldTypeAt(K), At + Part.FieldOffsetAt(K));
-      ftkArray: for K := 0 to Part.ElementCount - 1 do MarkPointers(Part.ElementType, At + K * Part.ElementType.Size);
+      ftkArray:
+      begin
+        Element := Part.ElementType.Size;
+        for K := Max(Off - At, 0) div Element to Min(Part.ElementCount, (Off + Size - At - 1) div Element + 1) - 1 do
+          MarkPointers(Part.ElementType, At + K * Element);
+      end;
     else
-      for K := 0 to Part.Size div SizeOf(Pointer) - 1 do IsPointer[At div SizeOf(Pointer) + K] := True;
+      for K := Max(At div SizeOf(Pointer) - First, 0) to
+        Min((At + Part.Size) div SizeOf(Pointer) - First, Count) - 1 do IsPointer[K] := True;
     end;
   end;
 
@@ -466,17 +475,19 @@ var I, Start, Count, Tie, Next: Integer; IsPointer: array of Boolean;
   begin
     { (what CallbackTie answers for a word that is no callback's code) }
     if not IsPointer[Word] then Exit(Max(Lib, -1));
-    Move(Data[Word * SizeOf(Pointer)], P, SizeOf(Pointer));
+    Move(Data[(First + Word) * SizeOf(Pointer) - Off], P, SizeOf(Pointer));
     Result := CallbackTie(P, Lib);
   end;
 
 begin
   if Root < 0 then Exit;
-  DropTies(Root, Off, T.Size);
-  Count := T.Size div SizeOf(Pointer);
-  if Count = 0 then Exit;
+  DropTies(Root, Off, Size);
+  { the words of the root that lie in the copy }
+  First := (Off + SizeOf(Pointer) - 1) div SizeOf(Pointer);
+  Count := (Off + Size) div SizeOf(Pointer) - First;
+  if Count <= 0 then Exit;
   SetLength(IsPointer, Count);
-  MarkPointers(T, 0);
+  MarkPointers(Descs[RootTypes[Root]], 0);
   Start := 0;
   Tie := WordTie(0);
   Next := Tie;
@@ -487,7 +498,7 @@ begin
       Next := WordTie(I);
       if Next = Tie then Continue;
     end;
-    AddTie(Root, Off + Start * SizeOf(Pointer), (I - Start) * SizeOf(Pointer), Tie);
+    AddTie(Root, (First + Start) * SizeOf(Pointer), (I - Start) * SizeOf(Pointer), Tie);
     Start := I;
     Tie := Next;
   end;
@@ -504,6 +515,7 @@ begin
   Result := Length(Ties);
   SetLength(Ties, Result + 1);
   SetLength(RootBufs, Result + 1);
+  SetLength(RootTypes, Result + 1);
 end;
 
 { after a collection: the tie rows of root aggregates whose buffer died are emptied and their indexes reused }
@@ -582,6 +594,7 @@ begin
   B := NewArrayBuffer(D.Size, ABProto);
   if (Data <> nil) and (D.Size > 0) then Move(Data^, BufferData(B)^, D.Size);
   Root := NewRoot;
+  RootTypes[Root] := Id;
   PushRoot(MkPtr(B));
   Result := NewAggregate(Id, RootAt(TempTop - 1), 0, Root);
   { the buffer as the aggregate holds it (NewAggregate allocates, which can move it) }
@@ -596,7 +609,7 @@ var S: TValue;
 begin
   Result := NewRootAggregate(DescIdOf(T), Data);
   InternalOf(Result, KRoot, S);
-  TieAll(T, Trunc(NumOf(S)), 0, Data, Lib);
+  TieAll(Trunc(NumOf(S)), 0, T.Size, Data, Lib);
 end;
 
 { reads the value of type T at Off of Buf (root aggregate Root, or native memory) }
@@ -649,7 +662,7 @@ begin
       end;
     end;
     Move(Src^, P^, T.Size);
-    if SRoot < 0 then TieAll(T, Root, Off, P, PointerTie(SBuf)) else DropTies(Root, Off, T.Size);
+    if SRoot < 0 then TieAll(Root, Off, T.Size, P, PointerTie(SBuf)) else DropTies(Root, Off, T.Size);
     for I := 0 to N - 1 do AddTie(Root, Off + Copied[I].Off, Copied[I].Size, Copied[I].Lib);
     Exit(True);
   end;
@@ -2777,7 +2790,7 @@ begin
     if FromBuffer then Move(Bytes^, P^, Size) else Move(P^, Bytes^, Size);
   { (an aggregate's pointers are this pointer's now, as after a read) }
   if not FromBuffer and AggOf(Args[1], Id, Buf, Off, Root) then
-    TieAll(Descs[Id], Root, Off, Bytes, PointerTie(Args[0]));
+    TieAll(Root, Off, Size, Bytes, PointerTie(Args[0]));
   Res := VUndefined;
   Result := True;
 end;
@@ -2948,6 +2961,7 @@ begin
   FieldRefs := nil;
   Ties := nil;
   RootBufs := nil;
+  RootTypes := nil;
   FreeRoots := nil;
   { each library closed, its dependents released (unloading it), then its owner (freeing the guard) }
   for I := 0 to High(Libs) do
@@ -2977,6 +2991,7 @@ begin
   FieldRefs := nil;
   Ties := nil;
   RootBufs := nil;
+  RootTypes := nil;
   FreeRoots := nil;
   Cbs := nil;
   FreeCbs := nil;
