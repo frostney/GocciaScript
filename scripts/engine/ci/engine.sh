@@ -356,6 +356,14 @@ scripts/engine/unit-fpc.sh runner \
 timeout 30 bash scripts/engine/jit-setup-test.sh
 STEP
 
+step "A compile that the system refuses memory leaves the function interpreted and the next one works" <<'STEP'
+export GOCCIA_JIT=1
+export GOCCIA_JIT_HOT=2
+scripts/engine/unit-fpc.sh runner \
+  -obuild/jit-no-memory-test scripts/engine/jit-no-memory-test.pas
+timeout 600 build/jit-no-memory-test
+STEP
+
 step "Several threads compile and run compiled code at the same time" <<'STEP'
 export GOCCIA_JIT=1
 scripts/engine/unit-fpc.sh engine \

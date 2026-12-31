@@ -513,6 +513,7 @@ ThreadStateAdd(GenNextNative, SizeOf(GenNextNative), 'Goccia.VM.GenNextNative');
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(ODblShapes, SizeOf(ODblShapes), 'Goccia.VM.ODblShapes');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(ODblShapeCount, SizeOf(ODblShapeCount), 'Goccia.VM.ODblShapeCount');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OQuickFailed, SizeOf(OQuickFailed), 'Goccia.VM.OQuickFailed');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(ORefused, SizeOf(ORefused), 'Goccia.VM.ORefused');{$ENDIF}
 ThreadStateAdd(CovSerial, SizeOf(CovSerial), 'Goccia.VM.CovSerial');
 ThreadStateAdd(CovSource, SizeOf(CovSource), 'Goccia.VM.CovSource');
 ThreadStateAdd(CovFile, SizeOf(CovFile), 'Goccia.VM.CovFile');
