@@ -53,6 +53,14 @@
 // --section-start=.text at the address .text had. Everything else on the
 // command line passes to the real linker as it came.
 //
+// With GOCCIA_LAYOUT_SHUFFLE set to a name, a seed gives a random layout
+// instead: the objects that hold procedures are linked in another order, their
+// data too, and one procedure in fifty starts on a page of its own. The name
+// and the seed decide both, so two builds linked with different names have no
+// order in common. That is for a difference that stays in the layouts above,
+// which keep the distances between nearly all procedures
+// (docs/code-placement.md).
+//
 // The real linker is GOCCIA_LAYOUT_LD when set, else ld.bfd and then ld from
 // PATH outside this directory. Linux on x86-64 and AArch64 (ELF64, little
 // endian) only.
@@ -167,6 +175,34 @@ function shiftSection(bytes, alignAt) {
   return out;
 }
 
+// Numbers from 0 up to 1, the same for the same text (xorshift).
+function randomNumbers(text) {
+  let state = hash(text) || 1;
+  return () => {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    state >>>= 0;
+    return state / 4294967296;
+  };
+}
+
+// A random layout of the given objects' sections: which procedures start on a
+// page of their own, and the objects with procedures in the order they are
+// linked. The other objects, such as the startup code, keep their places.
+const PAGE_START_SHARE = 0.02;
+function shuffledLayout(objects, name, seed) {
+  const random = randomNumbers(`${name}:${seed}`);
+  const units = objects.map((_, object) => object).filter((object) => objects[object].length > 0);
+  const pageStarts = units.flatMap((object) => objects[object].filter(() => random() < PAGE_START_SHARE).map(({ alignAt }) => ({ object, alignAt })));
+  const order = [...units];
+  for (let last = order.length - 1; last > 0; last -= 1) {
+    const picked = Math.floor(random() * (last + 1));
+    [order[last], order[picked]] = [order[picked], order[last]];
+  }
+  return { units, order, pageStarts };
+}
+
 // The objects an FPC link script names: each line of its INPUT(...) and
 // GROUP(...) lists that names a .o file, by its index among the script's
 // lines, with the path as written or, quoted, unquoted.
@@ -254,10 +290,10 @@ const shiftAt = (address) => Number((SHIFT_ALIGNMENT - (address % SHIFT_ALIGNMEN
 // Which of the four places in a cache line code moves on by, for a shift in bytes.
 const linePlace = (shift) => Math.floor((shift % LINE_BYTES) / PROCEDURE_ALIGNMENT);
 
-// Links the program once per seed beside the one just linked, each with its
-// code at addresses that differ from the program's and the other seeds', and
-// four in a row with it at each place in a cache line.
-function linkLayouts(linker, args, seeds) {
+// What a layout is made from: where the link's output and script stand among its
+// arguments, the script's lines, and the objects it names with their contents
+// and procedure sections.
+function linkInputs(args) {
   const outputAt = optionValue(args, '-o');
   const scriptAt = optionValue(args, '-T');
   if (outputAt < 0 || scriptAt < 0) throw new Error('the link has no -o or no -T script; FPC always passes both');
@@ -280,6 +316,58 @@ function linkLayouts(linker, args, seeds) {
       return [];
     }
   });
+  return { outputAt, scriptAt, lines, objects, contents, sections };
+}
+
+// Links the program again to the given output, from the script's lines and in
+// a directory of the layout's own.
+function linkCopy(linker, args, { outputAt, scriptAt }, output, lines, dir) {
+  const script = path.join(dir, 'link.res');
+  fs.writeFileSync(script, lines.join('\n'));
+  const copyArgs = [...args];
+  copyArgs[outputAt] = output;
+  copyArgs[scriptAt] = script;
+  return link(linker, copyArgs);
+}
+
+// Links the program once per seed beside the one just linked, each with its
+// objects in a random order (GOCCIA_LAYOUT_SHUFFLE).
+function linkShuffled(linker, args, seeds, name) {
+  const inputs = linkInputs(args);
+  const { objects, contents, sections } = inputs;
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'goccia-layout-'));
+  try {
+    for (const seed of seeds) {
+      const output = `${args[inputs.outputAt]}-layout${seed}`;
+      const { units, order, pageStarts } = shuffledLayout(sections, name, seed);
+      const dir = fs.mkdtempSync(path.join(work, `${seed}-`));
+      const files = objects.map(({ file }) => file);
+      for (const object of new Set(pageStarts.map((start) => start.object))) {
+        const starts = pageStarts.filter((start) => start.object === object);
+        files[object] = path.join(dir, `${object}-${path.basename(files[object])}`);
+        fs.writeFileSync(files[object], starts.reduce((bytes, { alignAt }) => shiftSection(bytes, alignAt), contents[object]));
+      }
+      const lines = [...inputs.lines];
+      units.forEach((object, place) => {
+        lines[objects[object].line] = scriptPath(files[order[place]]);
+      });
+      const status = linkCopy(linker, args, inputs, output, lines, dir);
+      if (status !== 0) return status;
+      fs.rmSync(dir, { recursive: true, force: true });
+      console.error(`layout ${seed}: ${output} (${units.length} objects shuffled for ${name}, ${pageStarts.length} procedures, unused ones included, to start a page)`);
+    }
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+  return 0;
+}
+
+// Links the program once per seed beside the one just linked, each with its
+// code at addresses that differ from the program's and the other seeds', and
+// four in a row with it at each place in a cache line.
+function linkLayouts(linker, args, seeds) {
+  const inputs = linkInputs(args);
+  const { outputAt, lines, objects, contents, sections } = inputs;
   const movable = sectionsToMove(sections);
   // The address .text has in the program as linked, so a layout's code
   // before its procedure stays where it was: the linker would otherwise align
@@ -312,12 +400,8 @@ function linkLayouts(linker, args, seeds) {
       fs.writeFileSync(copy, shiftSection(contents[picked.object], picked.alignAt));
       const copiedLines = [...lines];
       copiedLines[line] = scriptPath(copy);
-      const copiedScript = path.join(dir, 'link.res');
-      fs.writeFileSync(copiedScript, copiedLines.join('\n'));
-      const layoutArgs = [`--section-start=.text=0x${original.addr.toString(16)}`, ...args];
-      layoutArgs[outputAt + 1] = output;
-      layoutArgs[scriptAt + 1] = copiedScript;
-      const status = link(linker, layoutArgs);
+      const start = `--section-start=.text=0x${original.addr.toString(16)}`;
+      const status = linkCopy(linker, [...args, start], inputs, output, copiedLines, dir);
       if (status !== 0) return status;
       const text = textSection(fs.readFileSync(output));
       if (text.addr !== original.addr) throw new Error(`${output}: .text starts at 0x${text.addr.toString(16)}, not 0x${original.addr.toString(16)}`);
@@ -339,7 +423,8 @@ function main() {
   if (status !== 0) return status;
   const seeds = layoutSeeds(process.env.GOCCIA_LAYOUT_SEEDS);
   if (seeds.length === 0) return 0;
-  return linkLayouts(linker, args, seeds);
+  const shuffle = process.env.GOCCIA_LAYOUT_SHUFFLE;
+  return shuffle ? linkShuffled(linker, args, seeds, shuffle) : linkLayouts(linker, args, seeds);
 }
 
 if (require.main === module) {
@@ -351,4 +436,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { procedureSections, textAddress, textSection, rankSections, sectionsToMove, shiftSection, scriptObjects, scriptPath, layoutSeeds, hash, mapAddresses, mapKey, shiftAt, linePlace, ENGINE_PREFIX, SHIFT_ALIGNMENT };
+module.exports = { procedureSections, textAddress, textSection, rankSections, sectionsToMove, shiftSection, shuffledLayout, scriptObjects, scriptPath, layoutSeeds, hash, mapAddresses, mapKey, shiftAt, linePlace, ENGINE_PREFIX, SHIFT_ALIGNMENT };
