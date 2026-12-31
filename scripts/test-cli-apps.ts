@@ -21242,6 +21242,16 @@ await section("Runner: an invalid config max-fs-* is ignored in host mode and re
     if (sandbox.exitCode !== 1 || sandbox.stdout !== "" ||
         !sandbox.stderr.includes(`Error: Invalid value for "max-fs-bytes" in ${join(tmp, "goccia.json")}: lots`))
       throw new Error(`Sandbox mode should reject an invalid config max-fs-bytes, got (exit ${sandbox.exitCode}):\n${sandbox.stdout}${sandbox.stderr}`);
+    // Neither is one without a value of its own passed over, which would leave the default limit in force.
+    for (const key of ["max-fs-bytes", "max-fs-nodes"]) {
+      for (const value of [null, {}, { "": 1 }, { a: 1 }, []]) {
+        const config = JSON.stringify({ [key]: value });
+        writeFileSync(join(tmp, "goccia.json"), config);
+        const refused = runSandboxCli(["main.js", "--sandbox"], { cwd: tmp });
+        if (refused.exitCode !== 1 || refused.stdout !== "" || !refused.stderr.includes(`"${key}" must be a single value`))
+          throw new Error(`Sandbox mode should reject ${config}, got (exit ${refused.exitCode}):\n${refused.stdout}${refused.stderr}`);
+      }
+    }
   } finally {
     clean(tmp);
   }

@@ -2484,6 +2484,13 @@ console.log("Install mode: --install, --frozen, --remove, and its usage rules...
     const edited = JSON.parse(readFileSync(join(project, "goccia.json"), "utf8"));
     if (Object.keys(edited.imports).join() !== "@/")
       throw new Error(`--remove with an empty import-map should edit the config's imports, got: ${JSON.stringify(edited)}`);
+
+    // A map the config names is installed with the config's permissions, so the config needs trust as for a run.
+    writeFileSync(join(project, "map.json"), `{"imports": {"other": "github:frostney/other@v2/x.ts"}}`);
+    writeFileSync(join(project, "goccia.json"), '{"import-map": "map.json", "permissions": {"allow-import": ["github:frostney"]}}');
+    const untrusted = run(RUNNER, ["--install"], { cwd: project });
+    expectExit(untrusted, 2, "--install of an untrusted config's import-map");
+    expectIncludes(untrusted.stderr, "requests permissions that have not been trusted", "--install of an untrusted config's import-map");
     seed(project);
 
     // --frozen refuses a lockfile the import map has moved past.

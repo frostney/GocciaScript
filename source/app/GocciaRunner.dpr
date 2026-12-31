@@ -2078,7 +2078,7 @@ var
   Entries: TConfigEntryArray;
   Entry: TConfigEntry;
   Limits: array[0..1] of TInt64Option;
-  I: Integer;
+  I, J: Integer;
 begin
   if RootConfigPath = '' then
     Exit;
@@ -2087,8 +2087,15 @@ begin
   Limits[1] := SandboxOptions.MaxFsNodes;
   for I := 0 to High(Limits) do
   begin
-    if Limits[I].FromCommandLine or not TryFindConfigEntry(Entries, Limits[I].LongName, Entry) then
+    if Limits[I].FromCommandLine then
       Continue;
+    { TryFindConfigEntry would pass over a null or an object, and the sandbox would run with the default limit. }
+    J := 0;
+    while (J <= High(Entries)) and (Entries[J].Key <> Limits[I].LongName) do
+      Inc(J);
+    if J > High(Entries) then
+      Continue;
+    Entry := Entries[J];
     if Entry.InArray or (Entry.Kind in [cvkObject, cvkUnsupported, cvkEmptyArray]) then
       raise TParseError.CreateFmt('%s: "%s" must be a single value', [Entry.SourcePath, Entry.Key]);
     try

@@ -1952,7 +1952,13 @@ begin
     ExpandHostFileName('\other\m.json'));
   Expect<string>(ResolveConfigPath('D:\other\m.json', ConfigPath)).ToBe(
     'D:\other\m.json');
+  { Against the working directory of the drive, not the config's directory. }
+  Expect<string>(ResolveConfigPath('C:m.json', ConfigPath)).ToBe(
+    ExpandHostFileName('C:m.json'));
   {$ENDIF}
+  { No home directory: `~` is an ordinary name. }
+  Expect<string>(ResolveConfigPath('~/m.json', ConfigPath)).ToBe(
+    ExpandHostFileName('/configs/~/m.json'));
   {$IFDEF UNIX}
   { A colon is an ordinary character of a name here. }
   Expect<string>(ResolveConfigPath('m:map.json', ConfigPath)).ToBe(
