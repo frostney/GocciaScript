@@ -5,7 +5,7 @@ features: [ShadowRealm, class-inheritance, extends, super]
 
 // ES2026 §15.7.14 ClassDefinitionEvaluation step 14.a: a derived class's
 // default constructor performs Construct on its [[Prototype]]. Nothing bounds
-// how many such classes a chain may have, and a second realm in the process
+// how many such classes a chain may have, and a second realm in the engine
 // does not change that for a chain whose classes all belong to one realm.
 const chain = (depth, base, make) => {
   let C = base;
