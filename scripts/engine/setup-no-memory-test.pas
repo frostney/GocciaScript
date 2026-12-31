@@ -17,6 +17,7 @@ uses
   Classes,
   SysUtils,
 
+  Goccia.Capabilities,
   Goccia.Core,
   Goccia.Embed,
   Goccia.HostAPI,
@@ -49,9 +50,12 @@ const
   { a function of realm r without a prototype of its own }
   BARE = 'const bare = (r) => { const f = new r.Function(); f.prototype = null; return f; }; ';
 
-  CASES: array[0..21] of TCase = (
+  CASES: array[0..22] of TCase = (
     (Name: 'Temporal'; First: '';
      Source: 'arm(); Temporal.PlainDate.from("2020-01-02").add({ days: 3 }).toString();'; Expected: '2020-01-05'),
+    (Name: 'a function pointer'; First: 'globalThis.lib = FFI.open("libc.so.6"); ' +
+       'globalThis.OfInt = FFI.callback({ args: ["i32"], returns: "i32" });';
+     Source: 'const p = lib.symbol("abs"); arm(); OfInt.at(p)(-5) + "," + OfInt.at(p)(6);'; Expected: '5,6'),
     (Name: 'Intl'; First: ''; Source: 'arm(); new Intl.NumberFormat("en").format(1234.5);'; Expected: '1,234.5'),
     (Name: 'a locale method'; First: ''; Source: 'arm(); (1234.5).toLocaleString("de");'; Expected: '1.234,5'),
     { Temporal's build declares the methods, Intl's build runs inside the one that defines them }
@@ -217,6 +221,7 @@ begin
   Result.SourceKind := gskScript;
   { the whole language: its functions are compiled at their first call }
   Result.Profile := Default(TLangProfile);
+  Result.Capabilities := TGocciaCapabilities.Unrestricted;
   if not Result.PrepareHost(Err) then raise Exception.Create('prepare: ' + string(Err));
   DefineNative(GlobalObj, 'arm', @ArmNative, 0);
   DefineNative(GlobalObj, 'disarm', @DisarmNative, 0);

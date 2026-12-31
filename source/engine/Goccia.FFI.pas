@@ -1885,19 +1885,17 @@ begin
   if Desc > High(DescSigs) then SetLength(DescSigs, Length(Descs));
   if (DescSigs[Desc] = nil) and not CompileCallbackType(T, DescSigs[Desc]) then Exit(False);
   SetLength(Bounds, B + 1);
-  Bounds[B].Symbol := Address;
   Bounds[B].Sig := DescSigs[Desc];
   Bounds[B].Lib := Lib;
   Bounds[B].Name := 'pointer';
   Bounds[B].Variadic := False;
   Bounds[B].Desc := Desc;
-  if Lib >= 0 then
-  begin
-    Libs[Lib].Guard.RetainDependent;
-    Inc(Libs[Lib].Retained);
-  end;
-  Inc(PtrCount);
-  if PtrCount > Length(PtrHeads) then
+  { without its address, which it gets once it is whole, the entry is never found: the memory for the rest may be refused }
+  F := NewNativeFunctionData(Bound_Call, '', Bounds[B].Sig.ArgumentCount, B);
+  PushRoot(F);
+  SetProto(ObjOf(RootAt(TempTop - 1)), PtrFnProto);
+  DefineElemRaw(PtrFns, B, RootAt(TempTop - 1));
+  if PtrCount >= Length(PtrHeads) then
   begin
     SetLength(PtrHeads, 2 * Length(PtrHeads));
     for I := 0 to High(PtrHeads) do PtrHeads[I] := -1;
@@ -1909,13 +1907,16 @@ begin
         PtrHeads[C] := I;
       end;
   end;
+  if Lib >= 0 then
+  begin
+    Libs[Lib].Guard.RetainDependent;
+    Inc(Libs[Lib].Retained);
+  end;
   C := PtrChain(Address, Desc, Lib);
   Bounds[B].Next := PtrHeads[C];
   PtrHeads[C] := B;
-  F := NewNativeFunctionData(Bound_Call, '', Bounds[B].Sig.ArgumentCount, B);
-  PushRoot(F);
-  SetProto(ObjOf(RootAt(TempTop - 1)), PtrFnProto);
-  DefineElemRaw(PtrFns, B, RootAt(TempTop - 1));
+  Bounds[B].Symbol := Address;
+  Inc(PtrCount);
   Res := RootAt(TempTop - 1);
   PopRoots(1);
   Result := True;
