@@ -87,7 +87,7 @@ What a call returns. 1 to 15 say that it was refused, and are mistakes in how th
 | `GOCCIA_REFUSED` | 6 | the engine cannot do it, or not now: the error's message says why |
 | `GOCCIA_TOO_MANY` | 7 | no room for another value or function |
 | `GOCCIA_INVALID_ARGUMENT` | 8 | a NULL where something is needed, text that is not UTF-8, or a number out of its range |
-| `GOCCIA_OUT_OF_MEMORY` | 9 | the system had no memory for what the library was to return |
+| `GOCCIA_OUT_OF_MEMORY` | 9 | the system had no memory for the call: for its script, or for what it was to return |
 | `GOCCIA_THROWN` | 16 | the script threw: [`goccia_error_value`](#goccia_error_value) has what |
 | `GOCCIA_TIMEOUT` | 17 | the config's time limit |
 | `GOCCIA_INSTRUCTION_LIMIT` | 18 | the config's instruction limit |
