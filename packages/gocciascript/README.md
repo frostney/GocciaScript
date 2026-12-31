@@ -93,7 +93,9 @@ Runs share nothing. Several can go at once, each in a worker of its own that lat
 - **Values are copied**, in both directions: strings, numbers, BigInt, booleans, `null`, `undefined`, arrays, objects,
   `Date`, errors and bytes. Any typed array or `ArrayBuffer` arrives as a `Uint8Array` of its bytes, and an instance of a
   class as a plain object, unless your program's class has a `Symbol.toStringTag`. Anything else, such as a function, a
-  `Map` or an object that contains itself, is a `TypeError` in the script, and `undefined` in the last value.
+  `Map`, an object that contains itself or one nested more than 1,000 deep, is a `TypeError` in the script, and
+  `undefined` in the last value. A script that is deep in calls of its own can pass less than 1,000 levels, and gets a
+  `RangeError` for more.
 - **Copies are limited**, so that a script cannot fill your program's memory. A copy has at most `maxMemory` characters,
   where each value or property name counts 8 beside its text, an array, object or `Date` 72, and an error or bytes 328. The
   arguments of all calls that wait for a promise share that limit, at 1,024 more for each call, and so do the results the

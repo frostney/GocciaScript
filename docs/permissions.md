@@ -1035,8 +1035,8 @@ Error: /repo/goccia.json: "allowed-hosts" was removed in GocciaScript 0.14.0; us
 ```
 
 Boolean flags no longer take a value: `--compat-asi=false` is an error (exit
-2) rather than a silent enable. In a config file a flag must be exactly `true`
-or `false`; any other value is an invalid value (exit 1).
+2) rather than a silent enable. In a config file a flag must be `true` or
+`false` (`deterministic` also takes a seed); any other value is invalid (exit 1).
 
 GocciaScript 0.15.0 removed `--mode` and the `"mode"` config key, again
 without an alias, because bytecode became the only execution mode. Drop the

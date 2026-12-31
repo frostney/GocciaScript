@@ -194,6 +194,70 @@ console.log("deterministic config applies before runtime globals attach...");
   }
 }
 
+console.log("deterministic config takes a seed, a file's own over the root's and the command line's over both...");
+{
+  const tmp = makeTmp();
+  try {
+    const inner = join(tmp, "inner");
+    mkdirSync(inner);
+    writeFileSync(join(tmp, "goccia.toml"), "deterministic = 42\n");
+    writeFileSync(join(inner, "goccia.json"), '{"deterministic": 9007199254740991}\n');
+    for (const directory of [tmp, inner]) writeFileSync(join(directory, "test.js"), "Math.random();\n");
+    const outer = "0.7415648787718233";
+    const cases: [string[], string, string][] = [
+      [[], join(tmp, "test.js"), outer],
+      [[], join(inner, "test.js"), "0.1434526250083874"],
+      [["--deterministic"], join(inner, "test.js"), "0.8833108082136426"],
+      [["--deterministic=1"], join(inner, "test.js"), "0.5665615751722809"],
+      // the profiler's flag selects the profile without a seed of its own
+      [["--profile-deterministic", `--profile-output=${join(tmp, "profile.json")}`], join(tmp, "test.js"), outer],
+      [["--deterministic=1", "--profile-deterministic", `--profile-output=${join(tmp, "profile.json")}`], join(tmp, "test.js"), "0.5665615751722809"],
+    ];
+    for (const [args, file, expected] of cases) {
+      const run = runCwd(RUNNER, [...args, "--print", file], tmp);
+      if (run.exitCode !== 0 || !containsLine(run.combined, expected))
+        throw new Error(`${args.join(" ")} ${file} expected ${expected}, got exit ${run.exitCode}: ${run.combined}`);
+    }
+
+    // Of two configs of which one extends the other, the nearer one's value holds, in host and sandbox mode.
+    const chain = join(tmp, "chain");
+    mkdirSync(chain);
+    writeFileSync(join(chain, "test.js"), "console.log(Date.now() === 0 ? Math.random() : 'off');\n");
+    for (const [base, child, expected] of [
+      ["42", "", outer],
+      ["42", ', "deterministic": false', "off"],
+      ["42", ', "deterministic": true', "0.8833108082136426"],
+      ["42", ', "deterministic": 1', "0.5665615751722809"],
+      ["true", ', "deterministic": 42', outer],
+      ["false", ', "deterministic": 42', outer],
+    ]) {
+      writeFileSync(join(chain, "base.json"), `{"deterministic": ${base}}\n`);
+      writeFileSync(join(chain, "goccia.json"), `{"extends": "./base.json"${child}}\n`);
+      for (const mode of [["test.js"], ["--copy", `${chain}=/`, "--entry=/test.js"]]) {
+        const run = runCwd(RUNNER, mode, chain);
+        if (!containsLine(run.combined, expected))
+          throw new Error(`${child} over ${base}, ${mode.join(" ")}: expected ${expected}, got: ${run.combined}`);
+      }
+    }
+
+    for (const [value, message] of [
+      ['"42"', '"deterministic" must be true, false or a seed, got "42"'],
+      ["null", '"deterministic" must be true, false or a seed, got null'],
+      ["[42]", '"deterministic" must be true, false or a seed, got an array'],
+      ["-1", 'Invalid value for "deterministic" in '],
+      ["1.5", "1.5 (use a non-negative whole number)"],
+      ["9007199254740992", "9007199254740992 (value is too large)"],
+    ]) {
+      writeFileSync(join(inner, "goccia.json"), `{"deterministic": ${value}}\n`);
+      const run = runCwd(RUNNER, [join(inner, "test.js")], tmp, { expectFail: true });
+      if (run.exitCode !== 1 || !run.combined.includes(message))
+        throw new Error(`"deterministic": ${value} should fail with ${message}, got exit ${run.exitCode}: ${run.combined}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- host environment config ---------------------------------------------------
 
 console.log("host environment config loads a provider module before runtime globals attach...");
@@ -641,6 +705,116 @@ console.log("Config extends: a child's list entries win over its base's, and an 
     const cleared = runCwd(RUNNER, ["a.mjs"], tmp);
     if (!containsLine(cleared.stdout, "child,undefined,undefined"))
       throw new Error(`An empty list should clear the lists it extends, got: ${cleared.combined}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Config extends: a relative alias resolves from the directory of the config that declares it...");
+{
+  const tmp = realpathSync.native(makeTmp());
+  try {
+    for (const dir of [".", "shared", "conf", "work", "src"]) {
+      mkdirSync(join(tmp, dir, "lib"), { recursive: true });
+      writeFileSync(join(tmp, dir, "lib", "m.js"), `export const from = ${JSON.stringify(dir)};\n`);
+    }
+    const writeConfigs = (root: string[], middle: string[], base: string[]) => {
+      writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ extends: "./conf/middle.json", alias: root }));
+      writeFileSync(join(tmp, "conf", "middle.json"), JSON.stringify({ extends: "../shared/base.json", alias: middle }));
+      writeFileSync(join(tmp, "shared", "base.json"), JSON.stringify({ alias: base }));
+    };
+
+    // Each key is declared by one config, or by two that write the same target in different directories.
+    writeConfigs(
+      ["root/=./lib/", "root-over-base/=./lib/"],
+      ["middle/=./lib/", "middle-over-base/=./lib/"],
+      ["base/=./lib/", "root-over-base/=./lib/", "middle-over-base/=./lib/"],
+    );
+    const keys = ["root", "middle", "base", "root-over-base", "middle-over-base"];
+    const imports = keys.map((key, i) => `import { from as v${i} } from "${key}/m.js";\n`).join("");
+    const values = `[${keys.map((_, i) => `v${i}`).join(", ")}].join(" ")`;
+    const expected = "from: . conf shared . conf";
+    writeFileSync(join(tmp, "a.mjs"), `${imports}console.log("from:", ${values});\n`);
+    writeFileSync(
+      join(tmp, "a.test.js"),
+      `${imports}test("t", () => { console.log("from:", ${values}); expect(1).toBe(1); });\n`,
+    );
+    writeFileSync(
+      join(tmp, "a.bench.js"),
+      `import { bench } from "goccia:microbench";\n${imports}console.log("from:", ${values});\nbench("b", () => 1);\n`,
+    );
+    const replLine =
+      `Promise.all([${keys.map((key) => `import("${key}/m.js")`).join(", ")}])` +
+      '.then((all) => console.log("from:", all.map((m) => m.from).join(" ")));\n';
+    const programs: [bin: string, args: string[], stdin?: string][] = [
+      [RUNNER, ["a.mjs"]],
+      [TESTRUNNER, ["--no-progress", "a.test.js"]],
+      [BENCHRUNNER, ["--no-progress", "a.bench.js"]],
+      [REPL, [], replLine],
+    ];
+    for (const [bin, args, stdin] of programs) {
+      const { stdout, combined } = runCwd(bin, args, tmp, { stdin });
+      // The REPL prints its prompt before the line on Windows.
+      if (!stdout.split(/\r?\n/).some((line) => line.endsWith(expected)))
+        throw new Error(`${bin}: expected "${expected}", got: ${combined}`);
+    }
+
+    // The command line's alias replaces the configs' and names a path in the working directory.
+    writeFileSync(join(tmp, "b.mjs"), 'import { from } from "base/m.js";\nconsole.log("from:", from);\n');
+    const commandLine = runCwd(
+      RUNNER,
+      ["--config=../goccia.json", "--alias=base/=./lib/", "../b.mjs"],
+      join(tmp, "work"),
+    );
+    if (!containsLine(commandLine.stdout, "from: work"))
+      throw new Error(`--alias should resolve from the working directory, got: ${commandLine.combined}`);
+
+    // A sandbox's alias names a sandbox path, whichever config declares it.
+    const sandboxed = runCwd(RUNNER, ["--copy=lib=/lib", "--copy=shared=/shared", "b.mjs"], tmp);
+    if (!containsLine(sandboxed.stdout, "from: ."))
+      throw new Error(`A sandbox's alias should name a sandbox path, got: ${sandboxed.combined}`);
+
+    // Only a relative target gets the directory: an absolute path and a package's address stay as they are.
+    const targets: [target: string, mapped: string][] = [
+      ["./lib/m.js", pathToFileURL(join(tmp, "shared", "lib", "m.js")).href],
+      ["../lib/m.js", pathToFileURL(join(tmp, "lib", "m.js")).href],
+      ["lodash", pathToFileURL(join(tmp, "shared", "lodash")).href],
+      [join(tmp, "work", "lib", "m.js"), pathToFileURL(join(tmp, "work", "lib", "m.js")).href],
+      ["github:owner/repo@v1.0.0/index.js", "github:owner/repo@v1.0.0/index.js"],
+    ];
+    // Windows has no path of this name.
+    if (process.platform !== "win32")
+      targets.push(["https://example.com/m.js", pathToFileURL(join(tmp, "shared", "https:/example.com/m.js")).href]);
+    writeConfigs([], [], targets.map(([target], i) => `key${i}=${target}`));
+    writeFileSync(join(tmp, "goccia.json"), '{"extends": "./shared/base.json"}\n');
+    writeFileSync(
+      join(tmp, "c.mjs"),
+      targets.map((_, i) => `console.log(import.meta.resolve("key${i}"));\n`).join(""),
+    );
+    const resolved = runCwd(RUNNER, ["c.mjs"], tmp);
+    const lines = resolved.stdout.split(/\r?\n/);
+    for (const [i, [target, mapped]] of targets.entries())
+      if (lines[i] !== mapped)
+        throw new Error(`A base's alias to ${target} should map to ${mapped}, got: ${resolved.combined}`);
+
+    // An alias of another name does not move where a module without a file looks for a package.
+    for (const dir of [".", "src"]) {
+      const pkg = join(tmp, dir, "node_modules", "pkg");
+      mkdirSync(pkg, { recursive: true });
+      writeFileSync(join(pkg, "package.json"), '{"name": "pkg", "type": "module", "main": "index.js"}\n');
+      writeFileSync(join(pkg, "index.js"), `export const from = ${JSON.stringify(dir)};\n`);
+    }
+    writeFileSync(join(tmp, "src", "d.mjs"), 'import { from } from "mem:/v.js";\nconsole.log("from:", from);\n');
+    for (const alias of [[], ["other=./lib/m.js"]]) {
+      writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ alias }));
+      const { stdout, combined } = runCwd(
+        RUNNER,
+        ["--allow-import=node_modules", '--module=mem:/v.js=export { from } from "pkg";', "src/d.mjs"],
+        tmp,
+      );
+      if (!containsLine(stdout, "from: src"))
+        throw new Error(`With the aliases ${JSON.stringify(alias)}, expected the entry's package, got: ${combined}`);
+    }
   } finally {
     clean(tmp);
   }
