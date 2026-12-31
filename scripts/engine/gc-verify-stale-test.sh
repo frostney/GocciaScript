@@ -8,10 +8,9 @@ set -uo pipefail
 bin="${1:?usage: gc-verify-stale-test.sh <built gc-verify-stale-test>}"
 failed=0
 
-# expect_report <case> <text of the report> [<label>]
+# expect_report <case> <text of the report> [<label>] (the case is one or more words)
 expect_report() {
   local which="${3:-$1}" text="$2" out status
-  # (a script case is two words)
   # shellcheck disable=SC2086
   out=$(timeout 60 "$bin" $1 2>&1)
   status=$?
@@ -33,6 +32,10 @@ expect_report element 'field data[0]'
 expect_report temp ' at temp '
 expect_report barrier 'write barrier (minor'
 expect_report copied 'scan (copied cell'
+# the same with the nursery's bound lowered below the address, by a heap near its memory limit
+expect_report 'temp cut' ' at temp '
+expect_report 'barrier cut' 'write barrier (minor'
+expect_report 'copied cut' 'scan (copied cell'
 
 # the stores a script makes, as each tier runs them (a target without the JIT interprets all three times)
 for tier in optimized baseline interpreted; do
@@ -44,6 +47,7 @@ for tier in optimized baseline interpreted; do
   for store in property overflow element hole captured push field object-literal array-literal \
     hot-property hot-element hot-captured; do
     expect_report "script $store" 'write barrier (minor' "script $store, $tier"
+    expect_report "script $store cut" 'write barrier (minor' "script $store, bound lowered, $tier"
   done
 
   out=$(timeout 60 "$bin" control 2>&1)

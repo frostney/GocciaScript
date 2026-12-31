@@ -5329,7 +5329,7 @@ begin
   AluRR($31, jCX, jR13, True);
   OCmpRVar(jCX, JitVarNurseryStart);
   L3 := JccFwd(ccB);
-  OCmpRVar(jCX, JitVarNurseryLimit);
+  OCmpRVar(jCX, JitVarNurseryEnd);
   L4 := JccFwd(ccAE);
   { push rsi, rdi, r8 - r11 (rsp stays aligned), xmm2 - xmm15 below them }
   JB($56); JB($57); JB($41); JB($50); JB($41); JB($51); JB($41); JB($52); JB($41); JB($53);

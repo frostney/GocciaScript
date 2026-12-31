@@ -20,6 +20,9 @@ program GcVerifyStaleTest;
              GOCCIA_OPT=0 turns that tier off and GOCCIA_JIT=0 leaves every store to the interpreter
     control  each store above with a live value instead: the run ends normally
 
+  A last argument, cut, has a memory limit lower the nursery's bound below the address first, as a heap near its limit
+  does: the address then lies outside the part of the nursery that allocations use (temp, barrier, copied, script).
+
   The verifier ends the process with exit status 70 and its report; scripts/engine/gc-verify-stale-test.sh runs
   each case and checks the status and the report. Without the check a case either goes on with the stale value or
   stops inside the collector with an access violation (exit status 217), and the program reports that. }
@@ -36,6 +39,16 @@ uses
 var
   { a registered root (AddRoot): what keeps a moved object alive }
   MovedKeep: TValue;
+  Cut: Boolean;   { the nursery's bound is lowered below the address (LowerBound) }
+
+{ the emptied nursery's bound lowered below the address V, by a limit that leaves the heap half a mebibyte }
+procedure LowerBound(V: TValue);
+begin
+  HeapCeiling := HeapUsedBytes + HeapChargedExternalBytes + 512 * 1024;
+  NurseryFitDown;
+  if (PByte(PtrOf(V)) < NurseryLimit) or (PByte(PtrOf(V)) >= NurseryEnd) then
+    raise Exception.Create('the address is not past the nursery''s bound');
+end;
 
 { an old plain object with one property, its value undefined }
 function OldObject: PObj;
@@ -65,16 +78,19 @@ end;
   value a native copied into a local is kept alive by whatever else holds it. With Refill, the nursery is then
   filled past the address by one cell that starts before it, so the address lies inside that cell }
 function MovedAddress(Refill: Boolean): TValue;
-var Y: PObj; Gap: PtrUInt;
+var Y: PObj; Gap: PtrUInt; I: Integer;
 begin
   CollectMinor;
   NewValueArray(4);   { the object is not the nursery's first cell }
+  if Cut then
+    for I := 1 to 100 do NewValueArray(400);   { and past the bound LowerBound sets }
   Y := NewPlainObject(VNull, 4);
   Result := MkPtr(Y);
   MovedKeep := Result;
   CollectMinor;
   if PtrOf(MovedKeep) = PtrOf(Result) then raise Exception.Create('the collection did not move the object');
-  if Refill then
+  if Cut then LowerBound(Result)
+  else if Refill then
   begin
     Gap := PtrUInt(PByte(PtrOf(Result)) - NurseryStart);
     NewValueArray(Integer(Gap div SizeOf(TValue)) + 8);
@@ -237,9 +253,10 @@ var
   Err: UnicodeString;
   I: Integer;
 begin
-  if (ParamCount < 1) or ((ParamStr(1) = 'script') <> (ParamCount = 2)) then
+  Cut := (ParamCount > 1) and (ParamStr(ParamCount) = 'cut');
+  if (ParamCount < 1) or (ParamCount - Ord(Cut) <> 1 + Ord(ParamStr(1) = 'script')) then
   begin
-    WriteLn(ErrOutput, 'usage: gc-verify-stale-test slot|element|temp|barrier|copied|script <store>|control');
+    WriteLn(ErrOutput, 'usage: gc-verify-stale-test slot|element|temp|barrier|copied|script <store>|control [cut]');
     Halt(2);
   end;
   Which := ParamStr(1);

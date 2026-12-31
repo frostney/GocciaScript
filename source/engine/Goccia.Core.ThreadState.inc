@@ -6,6 +6,7 @@ ThreadStateAdd(AbortKind, SizeOf(AbortKind), 'Goccia.Core.AbortKind');
 ThreadStateAdd(NurseryStart, SizeOf(NurseryStart), 'Goccia.Core.NurseryStart');
 ThreadStateAdd(NurseryTop, SizeOf(NurseryTop), 'Goccia.Core.NurseryTop');
 ThreadStateAdd(NurseryLimit, SizeOf(NurseryLimit), 'Goccia.Core.NurseryLimit');
+ThreadStateAdd(NurseryEnd, SizeOf(NurseryEnd), 'Goccia.Core.NurseryEnd');
 ThreadStateAdd(GCRootScanner, SizeOf(GCRootScanner), 'Goccia.Core.GCRootScanner');
 ThreadStateAdd(GCMinorCount, SizeOf(GCMinorCount), 'Goccia.Core.GCMinorCount');
 ThreadStateAdd(GCMajorCount, SizeOf(GCMajorCount), 'Goccia.Core.GCMajorCount');

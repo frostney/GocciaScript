@@ -14,7 +14,7 @@ var
   Base, Argc, J: Integer;
   Changed: Boolean;
   VS: PValue;
-  NS, NL: PByte;   { the nursery, which no collection moves while FastLoop runs }
+  NS, NL: PByte;   { the nursery's memory, for the write barrier, which no collection moves while FastLoop runs }
   A: NativeInt;   { pointer-sized: R[A] needs no sign extension }
   CI, NP: Integer;
   VA, VB, V: TValue;
@@ -58,7 +58,7 @@ begin
   IP := @Code[PC];
   VS := VStack;
   NS := NurseryStart;
-  NL := NurseryLimit;
+  NL := NurseryEnd;
   Changed := False;
   while True do
   begin

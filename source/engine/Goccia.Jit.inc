@@ -437,7 +437,7 @@ procedure Cvt32ToX(X, R: Integer);                  { cvtsi2sd xmmX, R32 }
 begin JB($F2); JRex(False, X, 0, R); JB($0F); JB($2A); JModRR(X, R); end;
 
 var
-  JitVarVStack, JitVarNurseryStart, JitVarNurseryLimit, JitVarNurseryTop, JitVarArrayIterNext, JitVarGenNext, JitVarGlobalObj, JitVarGLexCells: PtrInt;   { threadvars, as offsets from JitVarBase }
+  JitVarVStack, JitVarNurseryStart, JitVarNurseryLimit, JitVarNurseryEnd, JitVarNurseryTop, JitVarArrayIterNext, JitVarGenNext, JitVarGlobalObj, JitVarGLexCells: PtrInt;   { threadvars, as offsets from JitVarBase }
   JitVarFrames, JitVarFrameTop, JitVarStackTop, JitVarJitDepth, JitVarJitDepthMax, JitVarStackFloor: PtrInt;
   JitVarFrameLimit, JitVarGenYielded, JitVarGenStepRet: PtrInt;
   JitVarCurNewTarget, JitVarNativeData, JitVarNativeSelf, JitVarMegaICTab, JitVarInterrupt, JitVarGCEpoch: PtrInt;
@@ -1144,7 +1144,7 @@ begin
   MovRVar(jR8, JitVarNurseryStart);
   AluRR($39, jDX, jR8, True);
   L3 := JccFwd(ccB);
-  MovRVar(jR8, JitVarNurseryLimit);
+  MovRVar(jR8, JitVarNurseryEnd);
   AluRR($39, jDX, jR8, True);
   L4 := JccFwd(ccAE);
   MovRR(jDI, Cell);
@@ -6502,7 +6502,7 @@ var Slow: array[0..47] of Integer; NSlow, K, L1, L2, L3, LRet0, LRet1, LRet2, LR
     AluRR($21, jR9, jAX, True);
     MovRVar(jAX, JitVarNurseryStart);
     AluRR($39, jR9, jAX, True); L3 := JccFwd(ccB);
-    MovRVar(jAX, JitVarNurseryLimit);
+    MovRVar(jAX, JitVarNurseryEnd);
     AluRR($39, jR9, jAX, True); L4 := JccFwd(ccAE);
     MovRR(jDI, jDX);
     CallRemember(jR9);
@@ -9783,6 +9783,7 @@ begin
   JitVarGLexCells := PtrInt(PtrUInt(@GLexCells) - JitVarBase);
   JitVarNurseryStart := PtrInt(PtrUInt(@NurseryStart) - JitVarBase);
   JitVarNurseryLimit := PtrInt(PtrUInt(@NurseryLimit) - JitVarBase);
+  JitVarNurseryEnd := PtrInt(PtrUInt(@NurseryEnd) - JitVarBase);
   JitVarNurseryTop := PtrInt(PtrUInt(@NurseryTop) - JitVarBase);
   JitVarArrayIterNext := PtrInt(PtrUInt(@ArrayIterNextFn) - JitVarBase);
   JitVarGenNext := PtrInt(PtrUInt(@GenNextFn) - JitVarBase);
