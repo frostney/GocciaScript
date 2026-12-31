@@ -190,7 +190,11 @@ function checkWindowsNeighbours(): void {
     "answer: 42",
   ]);
 
-  // What the library's directory lacks is still found where Windows looks by itself.
+  const other = build(elsewhere, "base", "int base(void) { return 7; }\n");
+  expectOutput("the library's own directory first", run("own-first", answer(outer), here), ["answer: 42"]);
+  rmSync(other);
+
+  // What the library's directory lacks, or has in a form that does not fit, is found where Windows looks by itself.
   rmSync(base);
   const missing = `try { ${answer(outer).trim()} } catch (error) { console.log(error.name + ": " + error.message); }\n`;
   expectOutput("a missing library", run("missing", missing, here), [
@@ -204,6 +208,8 @@ function checkWindowsNeighbours(): void {
   build(program, "base", "int base(void) { return 8; }\n");
   const inProgram = answer(middle).replace('"answer",', '"middle",');
   expectOutput("the program's directory", run("program", inProgram, { ...here, runner }), ["answer: 9"]);
+  build(directory, "base", "int unrelated(void) { return 0; }\n");
+  expectOutput("a copy that does not fit", run("no-fit", inProgram, { ...here, runner }), ["answer: 9"]);
 }
 
 /** A provider package's library loads with the neighbours its lockfile pins, and not with one it leaves out. */

@@ -31,13 +31,12 @@ type
   protected
     function GetIsClosed: Boolean; override;
   public
-    constructor Create(const APath: string); overload;
     { Loads ALoadPath — the path a capability check approved — while
       reporting APath, the spelling the script used, in Path and in errors.
       AWithNeighbours: what the library needs is also looked for in its own
       directory, for which ALoadPath must be absolute. }
     constructor Create(const APath, ALoadPath: string;
-      const AWithNeighbours: Boolean); overload;
+      const AWithNeighbours: Boolean);
     destructor Destroy; override;
 
     procedure RetainDependent; override;
@@ -83,11 +82,6 @@ begin
   if StackPathRoot <> '' then Result := '';
   Result := StringReplace(Result, ALoadPath + ': ', '', [rfReplaceAll]);
   if Result <> '' then Result := ' (' + Result + ')';
-end;
-
-constructor TGocciaFFILibraryGuard.Create(const APath: string);
-begin
-  Create(APath, APath, False);
 end;
 
 constructor TGocciaFFILibraryGuard.Create(const APath, ALoadPath: string;

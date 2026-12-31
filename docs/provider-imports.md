@@ -240,7 +240,9 @@ depends on the platform:
   finds against its pin and loads it first. One without a pin is refused.
 - **Windows** — they are not looked for in the library's directory. Open them
   first, those that need nothing before those that need them: each is checked,
-  and Windows takes a library that is already loaded.
+  and Windows takes a library that is already loaded. One that was not opened
+  first loads without a pin check when the program's directory, a system
+  directory, the working directory or `PATH` has it.
 - **macOS** — a sibling found through `@loader_path` loads without a pin check,
   so a package must not rely on one.
 

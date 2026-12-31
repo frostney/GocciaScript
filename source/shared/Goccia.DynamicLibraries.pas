@@ -71,17 +71,28 @@ begin
 end;
 
 function LoadLibraryWithNeighbours(const APath: string): TLibHandle;
+{$IF DEFINED(MSWINDOWS) AND NOT DEFINED(GOCCIA_NO_DYNAMIC_LIBRARIES)}
+var
+  FirstError: Cardinal;
 begin
-  {$IF DEFINED(MSWINDOWS) AND NOT DEFINED(GOCCIA_NO_DYNAMIC_LIBRARIES)}
   Result := TLibHandle(LoadLibraryExW(PWideChar(UnicodeString(APath)), 0,
     LOAD_WITH_ALTERED_SEARCH_PATH));
-  { That looks in the library's directory in place of the program's, where the
-    plain load still finds what the library needs. }
-  if (Result <> NilHandle) or (GetLastError <> ERROR_MOD_NOT_FOUND) then
+  if Result <> NilHandle then
     Exit;
-  {$IFEND}
+  { That looked in the library's directory in place of the program's and took
+    what it found there, usable or not. The plain load may still find what the
+    library needs. One whose start-up code failed is not started again. }
+  FirstError := GetLastError;
+  if FirstError <> ERROR_DLL_INIT_FAILED then
+    Result := LoadLibrary(APath);
+  if Result = NilHandle then
+    SetLastError(FirstError);
+end;
+{$ELSE}
+begin
   Result := LoadLibrary(APath);
 end;
+{$IFEND}
 
 function LoadLibraryError: string;
 begin
