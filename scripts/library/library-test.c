@@ -3402,8 +3402,9 @@ static void use_up_the_stack(goccia_engine engine) {
   if (!source) fail("no memory");
   for (i = 0; i < sizeof NESTED / sizeof NESTED[0]; i++) {
     struct outcome got;
-    char *end = stpcpy(source, NESTED[i].before);
-    for (k = 0; k < DEEP; k++) end = stpcpy(end, NESTED[i].open);
+    size_t length = strlen(NESTED[i].open);
+    char *end = source + sprintf(source, "%s", NESTED[i].before);
+    for (k = 0; k < DEEP; k++) end = (char *)memcpy(end, NESTED[i].open, length) + length;
     strcpy(end, NESTED[i].after);
     got = run(engine, source, strlen(source));
     if (got.status != (NESTED[i].before[0] ? GOCCIA_THROWN : GOCCIA_NOT_COMPILED) || !strstr(got.text, "Error: "))
