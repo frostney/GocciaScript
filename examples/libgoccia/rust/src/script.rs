@@ -1,4 +1,5 @@
-//! A script engine for a Rust program, on top of goccia.rs. Copy both files into your own.
+//! A script engine for a Rust program, on top of goccia.rs. Copy both files into your own, and `build.rs`, which finds
+//! the library.
 //!
 //! Who owns what:
 //! - `Script` owns the engine and frees it when it is dropped, on the thread that made it: it cannot be sent to another.

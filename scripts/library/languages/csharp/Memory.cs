@@ -1,4 +1,4 @@
-// Shows that the program in examples/libgoccia/csharp leaves no memory behind, over many engines on one thread and on many
+// Shows that `checkout` in examples/libgoccia/csharp leaves no memory behind, over many engines on one thread and on many
 // threads that end, that an exception in a function of the program's reaches the script as an error, and that .NET's
 // garbage collector takes nothing that the library still calls. languages-test.sh runs it and gives it what the program
 // prints.
@@ -65,6 +65,9 @@ public static class Memory
         script.Define("nothing", _ => { });
         using (var nothing = script.Run("nothing.js", "nothing()"))
             if (script.Text(nothing) != "undefined") throw new InvalidOperationException(script.Text(nothing));
+        script.Define("first", arguments => { arguments.Text(0); });
+        using (var missing = script.Run("missing.js", "try { first() } catch (error) { String(error) }"))
+            if (script.Text(missing) != "TypeError: argument 1 is missing") throw new InvalidOperationException(script.Text(missing));
         using (var sameFunction = script.Global("same"))
         using (var laterFunction = script.Global("later"))
         using (var list = script.Json("[1, 2]"))

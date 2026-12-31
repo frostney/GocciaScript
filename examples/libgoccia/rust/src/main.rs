@@ -1,7 +1,7 @@
 //! A small till in Rust whose rules are a script: it gives the script a function, calls the script's functions, reads
 //! what they return and throw, and waits for a timer and a promise.
 //!
-//! On Linux, with the package of libgoccia unpacked in $GOCCIA_DIR, an absolute path: cargo run
+//! On Linux and macOS, with the package of libgoccia unpacked in $GOCCIA_DIR, an absolute path: cargo run
 //!
 //! `script.rs` has the engine and says who owns what.
 

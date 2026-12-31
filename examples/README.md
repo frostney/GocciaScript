@@ -79,11 +79,11 @@ bun run scripts/test-examples.ts static-site-generator
 
 `steps` runs a line of JavaScript, gives a script a function and calls one of the script's. [`embedding/Steps.pas`](embedding/Steps.pas) does the same with [the engine's Free Pascal units](../docs/embedding.md); `scripts/engine/embedding-examples-test.py` runs it. The website's home page shows what follows each `step` comment in these programs, so keep the lines there short.
 
-| Folder | Its declarations of the library | A wrapper to copy together with them |
-|--------|---------------------------------|--------------------------------------|
-| `c` | The library's own header | |
-| `rust` | `src/goccia.rs`, written by hand | `src/script.rs` |
-| `nim` | `goccia.nim`, written by hand, with the constants from the header | `scripting.nim` |
-| `csharp` | `Goccia.cs`, written by hand | `Script.cs` |
+| Folder | Its declarations of the library | A wrapper to copy together with them | What finds the library |
+|--------|---------------------------------|--------------------------------------|------------------------|
+| `c` | The library's own header | | The compiler's options, in the first lines of each program |
+| `rust` | `src/goccia.rs`, written by hand | `src/script.rs` | `build.rs`: copy it too |
+| `nim` | `goccia.nim`, written by hand, with the constants from the header | `scripting.nim` | `goccia.nim` |
+| `csharp` | `Goccia.cs`, written by hand | `Script.cs` | The item with `libgoccia.so` in `checkout.csproj`: copy it too |
 
 These have no `example.json`. A visitor cannot run them with GocciaScript's programs alone: they need the library's package and their own language's compiler. `scripts/library/package-test.sh` runs the C programs on each system that the library is released for, and `scripts/library/languages-test.sh` the others on Linux x64 ([Shared Library](../docs/build-system.md#shared-library)).

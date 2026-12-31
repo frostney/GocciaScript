@@ -103,10 +103,10 @@ test("a pressed language shows its text and all three steps in it, and hides the
           );
           expect(about?.hasAttribute("hidden")).toBe(isHidden);
           for (const step of EXAMPLE.steps) {
-            const { label, code } = samplesOf(step)[index];
+            const { label, code, output = [] } = samplesOf(step)[index];
             const sample = box.querySelector(`[aria-label="${label}"]`);
-            expect(squeezed(sample?.textContent ?? "")).toStartWith(
-              squeezed(code),
+            expect(squeezed(sample?.textContent ?? "")).toBe(
+              squeezed(code + output.map((line) => line.text).join("")),
             );
             expect(sample?.hasAttribute("hidden")).toBe(isHidden);
           }

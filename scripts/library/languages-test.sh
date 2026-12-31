@@ -38,7 +38,7 @@ rust() {
     printed expected target/debug/checkout
     printed steps target/debug/steps
   )
-  rustc --edition 2021 -O -L "$GOCCIA_DIR/lib" -C "link-arg=-Wl,-rpath,$GOCCIA_DIR/lib" -o rust-memory \
+  rustc --edition 2024 -O -L "$GOCCIA_DIR/lib" -C "link-arg=-Wl,-rpath,$GOCCIA_DIR/lib" -o rust-memory \
     scripts/library/languages/memory.rs
   ./rust-memory "$expected"
 }

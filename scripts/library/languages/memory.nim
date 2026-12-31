@@ -1,4 +1,4 @@
-## Shows that the program in examples/libgoccia/nim leaves no memory behind, over many engines on one thread and on many
+## Shows that `checkout` in examples/libgoccia/nim leaves no memory behind, over many engines on one thread and on many
 ## threads that end, and that an exception in a function of the program's reaches the script as an error.
 ## languages-test.sh runs it and gives it what the program prints.
 
@@ -26,6 +26,11 @@ proc useValues(script: Script) =
   script.define "other", proc (arguments: Arguments): float = 1
   script.define "nothing", proc (arguments: Arguments) = discard
   doAssert script.text(script.run("nothing.js", "nothing()")) == "undefined"
+  script.define "first", proc (arguments: Arguments) = discard arguments.text(0)
+  script.define "before", proc (arguments: Arguments) = discard arguments.text(-1)
+  for (call, missing) in {"first()": "1", "before('a')": "0"}:
+    let thrown = script.text(script.run("missing.js", "try { " & call & " } catch (error) { String(error) }"))
+    doAssert thrown == "TypeError: argument " & missing & " is missing", thrown
   let list = script.json("[1, 2]")
   doAssert script.text(script.call(script.global("same"), list)) == "1,2"
   doAssert script.text(script.settled(script.call(script.global("later"), list))) == "1,2"

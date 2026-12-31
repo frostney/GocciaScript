@@ -1,4 +1,5 @@
-// A script engine for a .NET program, on top of Goccia.cs. Copy both files into your own.
+// A script engine for a .NET program, on top of Goccia.cs. Copy both files into your own, and the item in
+// checkout.csproj that puts libgoccia.so beside the program.
 //
 // Who owns what:
 // - Script owns the engine, and Dispose frees it. Use it on the thread that made it only, so not across an await.

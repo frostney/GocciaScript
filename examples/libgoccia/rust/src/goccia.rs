@@ -50,7 +50,7 @@ pub type Rejection =
     extern "C" fn(engine: Engine, data: *mut c_void, reason: *const Value, error: *mut *mut Error) -> Status;
 
 #[link(name = "goccia")]
-extern "C" {
+unsafe extern "C" {
     pub fn goccia_interface_version() -> u32;
     pub fn goccia_free(memory: *mut c_void);
     pub fn goccia_error_free(error: *mut Error);

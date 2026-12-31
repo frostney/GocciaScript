@@ -163,7 +163,7 @@ def read_rust(text, path):
 
     text = take(text, r"^pub const (\w+): (\w+) = (\d+);", constant)
     text = take(text, r"^pub type (\w+) =\s+extern \"C\" fn\((.*?)\)(?: -> (\w+))?;", callback)
-    text = take(text, r"^#\[link\(name = \"goccia\"\)\]\s*extern \"C\" \{(.*?)^\}", functions)
+    text = take(text, r"^#\[link\(name = \"goccia\"\)\]\s*unsafe extern \"C\" \{(.*?)^\}", functions)
     nothing_left(text, path)
     return declared
 
