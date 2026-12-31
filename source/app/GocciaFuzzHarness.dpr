@@ -1050,6 +1050,9 @@ begin
           Report('sandbox-shell', foMemoryLimit, E.Message);
         on E: ESandboxShellLimitError do
           Report('sandbox-shell', foMemoryLimit, E.Message);
+        { a RangeError for a script, as the frame limit is }
+        on E: ESandboxShellStackLow do
+          Report('sandbox-shell', foScriptThrow, E.Message);
         { fault-guard: reported as a finding, exit 1 (AFL_CRASH_EXITCODE) }
         on E: Exception do
         begin

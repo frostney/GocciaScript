@@ -265,7 +265,7 @@ uses
 
 const
   { Added to twice the count when the diff's array of changes grows. }
-  PATH_CAPACITY_STEP = 16;
+  CHANGE_CAPACITY_STEP = 16;
   SANDBOX_FAILURE_KIND_NAMES: array[TGocciaSandboxFailureKind] of string = (
     'none',
     'script-error',
@@ -601,7 +601,7 @@ begin
     end;
   except
     on E: ERegExpStackExhausted do
-      raise ESandboxShellLimitError.Create(E.Message);
+      raise ESandboxShellStackLow.Create(E.Message);
     on E: ERegExpRuntimeError do
       raise ESandboxShellLimitError.Create(E.Message);
     on E: Exception do
@@ -772,7 +772,7 @@ var
     const ANodeKind: TSandboxFsNodeKind; const AOldBytes, ANewBytes: Int64);
   begin
     if Count = Length(Result) then
-      SetLength(Result, Count * 2 + PATH_CAPACITY_STEP);
+      SetLength(Result, Count * 2 + CHANGE_CAPACITY_STEP);
     Result[Count].Kind := AKind;
     Result[Count].Path := Path;
     Result[Count].NodeKind := ANodeKind;

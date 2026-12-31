@@ -1563,7 +1563,8 @@ begin
   end;
 end;
 
-{ the shell's commands that go down a folder tree, an expression or a pattern, from as deep in a script as one runs }
+{ the shell's commands that go down a folder tree, an expression or a pattern, from as deep in a script as one runs: a
+  command that a simple one had room for is refused with a RangeError at worst, and runs further up }
 procedure CheckShellStack;
 const
   FOLDERS = 120;
@@ -1580,12 +1581,16 @@ begin
       'const commands = ["echo x", "ls -R /t", "tree /t", "echo /t/**/x.txt", "find /t", "grep -r x /t", ' +
       '"find /t " + nested("''(''", "-type f", "'')''"), "test " + nested("''(''", "x", "'')''"), ' +
       '"grep ''" + "x*".repeat(250) + "'' /t" + "/a".repeat(%0:d) + "/x.txt", "echo /empty/" + "**/".repeat(%2:d) + "x"]; ' +
-      'const results = []; for (const command of commands) { let ran = false; let other = ""; ' +
-      'const start = () => { $(command + " > /out; echo x > /ran").nothrow().run().then(() => {}, (e) => { other = e.name; }); ' +
-      'ran = fs.existsSync("/ran"); }; const deeper = () => { try { [1].map(deeper); } catch (e) { other = e.name; } ' +
-      'if (!ran) try { start(); } catch (e) { other = e.name; } }; deeper(); await 0; ' +
-      'if (ran) fs.rmSync("/ran"); results.push(ran || other); } console.log(results.join());', [FOLDERS, NESTING, STARS]),
-      'true,true,true,true,true,true,true,true,true,true', 'shell commands at the end of the stack');
+      'const results = []; let refused = false; for (const command of commands) { let ran = false; let other = ""; ' +
+      'const caught = (e) => { if (e.name !== "RangeError") other = e.name; }; const exec = (line) => { ' +
+      '$(line).nothrow().run().then((r) => { if (!r.ok) other = r.stderr; }, caught); }; ' +
+      'const start = () => { exec("echo x > /room"); if (!fs.existsSync("/room")) return; fs.rmSync("/room"); ' +
+      'exec(command + " > /out && echo x > /ran"); ran = fs.existsSync("/ran"); if (!ran) refused = true; }; ' +
+      'const deeper = () => { try { [1].map(deeper); } catch (e) { caught(e); } ' +
+      'if (!ran) try { start(); } catch (e) { caught(e); } }; deeper(); await 0; ' +
+      'if (ran) fs.rmSync("/ran"); results.push(other || ran); } console.log(results.join(), refused);',
+      [FOLDERS, NESTING, STARS]),
+      'true,true,true,true,true,true,true,true,true,true true', 'shell commands at the end of the stack');
   finally
     Box.Free;
   end;

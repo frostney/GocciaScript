@@ -1619,7 +1619,13 @@ begin
   Time := CurrentTime;
   Clone := CloneTree(SourceNode, False, Time);
   if Assigned(DestNode) then
-    DeletePath(DestNode.FullPath);
+    try
+      DeletePath(DestNode.FullPath);
+    except
+      { It reads the clock, which can raise. }
+      Clone.Free;
+      raise;
+    end;
   Clone.FName := LeafName;
   DestParent.AdoptChild(Clone, Time);
   FUsedBytes := FUsedBytes + SubtreeBytes(Clone);

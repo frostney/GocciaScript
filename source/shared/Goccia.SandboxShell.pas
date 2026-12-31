@@ -1057,9 +1057,10 @@ begin
   end;
 end;
 
-{ Raises before the native stack runs out. A command runs no script, so it may
-  use what the engine keeps for the deepest call of one, but a small stack
-  does not hold every walk and every nested expression from there. }
+{ Raises before the native stack runs out. A command may use what the engine
+  keeps for the deepest call of a script, since only `goccia` runs one and has
+  a check of its own, but a small stack does not hold every walk and every
+  nested expression from there. }
 procedure CheckStack;
 begin
   if NativeStackPosition < NativeStackWalkLimit then
