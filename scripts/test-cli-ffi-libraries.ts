@@ -255,7 +255,7 @@ async function checkMemoryLimit(): Promise<void> {
     callback: `FFI.callback({ args: ["i32"], returns: "i32" })`,
     pointer: `Unary.at(symbol.offset(1000 * i + k))`,
   };
-  const run = (name: string, body: string) => {
+  const run = (name: string, body: string, thousands = 1000) => {
     const script = join(scratch, `limit-${name}.js`);
     writeFileSync(
       script,
@@ -263,7 +263,7 @@ async function checkMemoryLimit(): Promise<void> {
 const symbol = lib.symbol("negate_i32");
 const Unary = FFI.callback({ args: ["i32"], returns: "i32" });
 const thousand = Array.from({ length: 1000 }, (_, i) => i);
-for (const i of thousand) for (const k of thousand) ${body};
+for (const i of thousand.slice(0, ${thousands})) for (const k of thousand) ${body};
 `,
     );
     return runWithPeakRss([resolve(RUNNER), script, "--allow-ffi", "--max-memory=32MiB"]);
@@ -276,6 +276,10 @@ for (const i of thousand) for (const k of thousand) ${body};
       throw new Error(`${name}: a million should not fit into 32 MiB (exit ${limited.exitCode})\n${limited.output}`);
     assertPeakRssBelow(limited, `${name} under --max-memory=32MiB`, (nothing.peakRssBytes ?? 0) + most);
   }
+  // A closed callback gives its signature back, all but some 50 bytes.
+  const closed = await run("closed", "Unary.create((value) => value).close()", 400);
+  if (closed.exitCode !== 0) throw new Error(`400,000 closed callbacks failed:\n${closed.output}`);
+  assertPeakRssBelow(closed, "closed callbacks under --max-memory=32MiB", (nothing.peakRssBytes ?? 0) + most);
 }
 
 try {

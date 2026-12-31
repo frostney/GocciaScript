@@ -1650,8 +1650,8 @@ static void what_a_script_may_reach(void) {
   expect(engine, GOCCIA_OK, "typeof FFI", "object");
   expect_import(engine, directory, FILE_NAME, "PermissionDenied");
   destroy(engine);
-  /* what the FFI keeps for an engine counts against its memory limit, and no longer once the engine is freed: two of
-     these engines' types do not fit into one limit */
+  /* what the FFI keeps for an engine counts against its memory limit, and no longer once the engine is freed: the
+     types of the four together do not fit into one limit */
   for (i = 0; i < 4; i++) {
     WORKS(goccia_config_new, &config);
     WORKS(goccia_config_allow, config, GOCCIA_CAPABILITY_FFI, directory, GOCCIA_NUL_TERMINATED);

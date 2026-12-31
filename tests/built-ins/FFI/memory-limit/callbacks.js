@@ -32,9 +32,13 @@ describe("callbacks under the memory limit", () => {
       once.close();
       return value * 2;
     });
-    expect(call(once, 21)).toBe(42);
-    expect(once.closed).toBe(true);
-    expect(() => call(once, 21)).toThrow(TypeError);
+    try {
+      expect(call(once, 21)).toBe(42);
+      expect(once.closed).toBe(true);
+      expect(() => call(once, 21)).toThrow(TypeError);
+    } finally {
+      once.close();
+    }
   });
 
   test("keep their signature while an outer call of them runs", () => {
@@ -45,7 +49,11 @@ describe("callbacks under the memory limit", () => {
       nested.close();
       return value * 2;
     });
-    expect(call(nested, 20)).toBe(41);
-    expect(depth).toBe(2);
+    try {
+      expect(call(nested, 20)).toBe(41);
+      expect(depth).toBe(2);
+    } finally {
+      nested.close();
+    }
   });
 });
