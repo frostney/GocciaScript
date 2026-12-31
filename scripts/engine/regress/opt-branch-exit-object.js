@@ -47,4 +47,30 @@ for (let k = 0; k < HOT; k++) {
   check('twoNames, string', twoNames(v), v ? 1275 : 1225);
   check('inlined, BigInt', inlined(n), n ? 1225 : 100);
 }
+// an exit in a class's field initializer compiled into its caller: the initializer's closure is in a register that one
+// of the objects before it had, and the code that runs on reads yes and no through it
+(function () {
+  let flag, yes = 'yes', no = 'no', made;
+  class Tested { r = flag ? yes : no; }
+  function tested() {
+    let s = 0;
+    for (let i = 0; i < 50; i++) {
+      {
+        const a = { x: i }, b = { x: i }, c = { x: i }, d = { x: i }, e = { x: i }, f = { x: i }, g = { x: i };
+        const h = { x: i }, j = { x: i }, k = { x: i }, l = { x: i }, m = { x: i }, n = { x: i }, p = { x: i };
+        s += a.x + b.x + c.x + d.x + e.x + f.x + g.x + h.x + j.x + k.x + l.x + m.x + n.x + p.x;
+      }
+      made = new Tested();
+    }
+    return s;
+  }
+  for (let k = 0; k < 400; k++) {
+    flag = k % 2 ? object : undefined;
+    check('tested', tested(), 17150); check('Tested, object', made.r, flag ? yes : no);
+  }
+  for (let k = 0; k < 400; k++) {
+    flag = k % 2 ? 0n : 1n;
+    check('tested', tested(), 17150); check('Tested, BigInt', made.r, flag ? yes : no);
+  }
+})();
 console.log(bad === 0 ? 'ok' : 'FAILED ' + bad);

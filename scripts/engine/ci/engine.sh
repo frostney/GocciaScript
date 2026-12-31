@@ -267,7 +267,7 @@ STEP
 # test (#4068). Each of a script's functions must get a region, or it would test the baseline JIT: the number is how many
 # do, inlined callees that get one of their own included.
 step "A throw or an exit from optimized code leaves every local the value it has then" <<'STEP'
-for script in opt-inner-handler-locals:17 opt-branch-exit-object:5 opt-exit-locals:12; do
+for script in opt-inner-handler-locals:17 opt-branch-exit-object:6 opt-exit-locals:12; do
   for mode in GOCCIA_JIT=0 GOCCIA_JIT=1 GOCCIA_JIT_HOT=1; do
     scripts/engine/ci/prints-ok.sh --log "$RUNNER_TEMP/optlog.txt" env "$mode" GOCCIA_OPTLOG=1 \
       build/engine/goccia "scripts/engine/regress/${script%:*}.js"

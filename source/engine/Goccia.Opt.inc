@@ -10369,7 +10369,13 @@ var
             if In_(Integer(Nd.Imm shr 8)) then begin BadR(Integer(Nd.Imm shr 8), 'dv'); Exit; end;
             if (Nd.Imm and 3) = 2 then W(Nd.Reg);
           end;
-        onTAGet, onTASet, onLength, onMath, onInlGuard:
+        onInlGuard:
+          begin
+            if In_(Nd.Reg) then begin BadR(Nd.Reg, 'op' + IntToStr(Nd.Op)); Exit; end;
+            { (a constructor's puts its field initializer's closure in a register) }
+            if OSites[Nd.Imm].FiSite >= 0 then W(OSites[OSites[Nd.Imm].FiSite].A);
+          end;
+        onTAGet, onTASet, onLength, onMath:
           if In_(Nd.Reg) then begin BadR(Nd.Reg, 'op' + IntToStr(Nd.Op)); Exit; end;
       end;
     end;
