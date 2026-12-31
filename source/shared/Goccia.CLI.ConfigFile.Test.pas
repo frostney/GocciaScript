@@ -1445,6 +1445,10 @@ begin
   WriteTextFile(Path, '{"max-memory": {"a": 1}, "timeout": {}}');
   Expect<string>(EntryText(ParseConfigFile(Path))).ToBe('max-memory={};' +
     'max-memory.a=1;timeout={}');
+  { an empty key is a nested key, not the object's own }
+  WriteTextFile(Path, '{"modules": {"": [], "a": 1}, "after": 1}');
+  Expect<string>(EntryText(ParseConfigFile(Path))).ToBe('modules={};' +
+    'modules.=;modules.a=1;after=1');
 end;
 
 procedure TConfigFileTests.TestJSONUnrepresentableValuesMarked;

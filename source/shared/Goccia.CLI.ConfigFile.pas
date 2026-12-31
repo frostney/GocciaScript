@@ -285,7 +285,7 @@ type
 
 function TConfigJSONParser.CurrentKey: string;
 begin
-  if FInNestedObject and (FChildKey <> '') then
+  if FInNestedObject then
     Result := FTopKey + NESTED_KEY_SEPARATOR + FChildKey
   else
     Result := FTopKey;
@@ -394,9 +394,8 @@ begin
     Exit;
   if (FDepth = 2) and (FArrayDepth = 0) then
   begin
-    FInNestedObject := True;
-    FChildKey := '';
     AddEntry('', cvkObject, False);
+    FInNestedObject := True;
   end;
 end;
 

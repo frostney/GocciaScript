@@ -3226,7 +3226,15 @@ console.log("Config extends: an empty modules or module list clears the virtual 
       writeChain({}, {}, { modules: ["./pipe.json"] });
       // Only an empty array clears: with any other value the engine reads the base's manifest. The last of two equal
       // keys is the config's value.
-      for (const modules of ["", '"modules": {}', '"modules": ""', '"modules": [""]', '"modules": [], "modules": {}']) {
+      const keeping = [
+        "",
+        '"modules": {}',
+        '"modules": {"": []}',
+        '"modules": ""',
+        '"modules": [""]',
+        '"modules": [], "modules": {}',
+      ];
+      for (const modules of keeping) {
         writeFileSync(join(tmp, "goccia.json"), `{${[`"extends": "./middle.json"`, modules].filter(Boolean).join(", ")}}\n`);
         const refused = runCwd(RUNNER, ["a.mjs", "b.mjs"], tmp, { expectFail: true });
         if (!refused.combined.includes("pipe.json\" is not a regular file"))
