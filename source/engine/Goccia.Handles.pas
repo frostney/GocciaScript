@@ -782,7 +782,7 @@ end;
 
 { the collector's: every handle's value is a root }
 procedure TGocciaValues.Visit;
-var I: Integer; S: PHandleSlot;
+var I, Kept: Integer; S: PHandleSlot;
 begin
   FreeReleased;
   if GCInMinor then
@@ -799,9 +799,17 @@ begin
       if GCVerify then CheckRoot(S^.Value, 'handle', I);
       GCVisitValue(S^.Value);
     end;
-  { what lives on has left the nursery }
-  for I := 0 to FYoungCount - 1 do SlotAt(FYoung[I])^.Young := False;
-  FYoungCount := 0;
+  { what lives on has left the nursery, unless the system had no memory to move it }
+  Kept := 0;
+  for I := 0 to FYoungCount - 1 do
+  begin
+    S := SlotAt(FYoung[I]);
+    S^.Young := IsPtr(S^.Value) and GCIsYoung(PtrOf(S^.Value));
+    if not S^.Young then Continue;
+    FYoung[Kept] := FYoung[I];
+    Inc(Kept);
+  end;
+  FYoungCount := Kept;
 end;
 
 procedure VisitHandles;
@@ -2102,7 +2110,8 @@ begin
     for I := 0 to FYoungFunctionCount - 1 do Look(FYoungFunctions[I])
   else
     for I := 0 to FFunctionCount - 1 do Look(I);
-  FYoungFunctionCount := 0;
+  { an object that stayed in the nursery is looked at again }
+  if not GCYoungKept then FYoungFunctionCount := 0;
 end;
 
 procedure SweepHostFunctions;
