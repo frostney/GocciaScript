@@ -175,7 +175,7 @@ An optional global object, function, constructor, or namespace installed by a ru
 _Avoid_: Core language built-in, runtime surface when referring to one global.
 
 **FFI callback type**:
-An FFI type descriptor that declares the argument and return types used when native code calls a user-defined function on the callback's owning runtime thread.
+An FFI type descriptor that declares a native function's argument and return types: of a user-defined function that native code calls, on the callback's owning runtime thread, and of a native function that an FFI function pointer calls.
 _Avoid_: Bare callback type when the signature is not known.
 
 **Call-scoped FFI callback**:
@@ -197,6 +197,14 @@ _Avoid_: Immediate unload, delayed close.
 **FFI aggregate type**:
 A compositional FFI type descriptor for a structure, union, or fixed-length array. Aggregate types may nest and may appear in native by-value argument and return positions.
 _Avoid_: Buffer layout when the value participates in native ABI marshalling.
+
+**FFI view**:
+An FFI aggregate value over native memory rather than an `ArrayBuffer`, made by a type's `at`; every field access goes through its pointer.
+_Avoid_: Live struct, external buffer, copy.
+
+**FFI function pointer**:
+A callable made of a native code address and an FFI callback type, called with that type's signature.
+_Avoid_: Raw callback pointer, bound function (one `library.bind` made).
 
 **Fetch transport**:
 An embedder-supplied answerer for an engine's `fetch` requests, used in place of the network once `fetch` has made its own URL, capability and method decisions. See [Embedding](docs/embedding.md#fetch-transport).

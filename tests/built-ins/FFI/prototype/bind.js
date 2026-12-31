@@ -188,13 +188,10 @@ describe("FFILibrary.prototype.bind non-finite integer arguments", () => {
   const lib = FFI.open("./fixtures/ffi/libfixture" + FFI.suffix);
   afterAll(() => lib.close());
 
-  test("Infinity i32 argument wraps to 0 per ToInt32", () => {
+  test("Infinity and NaN are no i32 and never reach C", () => {
     const add = lib.bind("add_i32", { args: ["i32", "i32"], returns: "i32" });
-    expect(add(Infinity, 5)).toBe(5);
-  });
-
-  test("NaN i32 argument wraps to 0 per ToInt32", () => {
-    const add = lib.bind("add_i32", { args: ["i32", "i32"], returns: "i32" });
-    expect(add(NaN, 5)).toBe(5);
+    expect(() => add(Infinity, 5)).toThrow(RangeError);
+    expect(() => add(5, -Infinity)).toThrow(RangeError);
+    expect(() => add(NaN, 5)).toThrow(RangeError);
   });
 });
