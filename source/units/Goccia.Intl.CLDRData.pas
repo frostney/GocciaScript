@@ -11,7 +11,7 @@ function TryGetLikelySubtags(const ATag: string; out AMaximized: string): Boolea
 function TryGetLanguageAlias(const ATag: string; out AReplacement: string): Boolean;
 function TryGetTerritoryAlias(const ACode: string; out AReplacement: string): Boolean;
 function TryGetScriptAlias(const ACode: string; out AReplacement: string): Boolean;
-function TryGetGrandfatheredTag(const ATag: string; out AReplacement: string): Boolean;
+function TryGetVariantAlias(const AVariant: string; out AReplacement: string): Boolean;
 function TryGetPluralRules(const ALocale: string; ACardinal: Boolean;
   out ARules: TIntlPluralRuleSet): Boolean;
 function TryGetNumberPattern(const ALocale: string; AStyle: TIntlNumberStyle;
@@ -344,8 +344,6 @@ end;
 function TryGetLikelySubtags(const ATag: string; out AMaximized: string): Boolean;
 begin
   Result := TryLookupSimple('likely-subtags', ATag, AMaximized);
-  if not Result then
-    Result := TryLookupSimple('likely-subtags', LowerCase(ATag), AMaximized);
 end;
 
 function TryGetLanguageAlias(const ATag: string; out AReplacement: string): Boolean;
@@ -363,9 +361,9 @@ begin
   Result := TryLookupSimple('script-aliases', ACode, AReplacement);
 end;
 
-function TryGetGrandfatheredTag(const ATag: string; out AReplacement: string): Boolean;
+function TryGetVariantAlias(const AVariant: string; out AReplacement: string): Boolean;
 begin
-  Result := TryLookupSimple('grandfathered-tags', LowerCase(ATag), AReplacement);
+  Result := TryLookupSimple('variant-aliases', AVariant, AReplacement);
 end;
 
 function TryGetPluralRules(const ALocale: string; ACardinal: Boolean;
@@ -822,7 +820,7 @@ begin
   AReplacement := '';
 end;
 
-function TryGetGrandfatheredTag(const ATag: string; out AReplacement: string): Boolean;
+function TryGetVariantAlias(const AVariant: string; out AReplacement: string): Boolean;
 begin
   Result := False;
   AReplacement := '';

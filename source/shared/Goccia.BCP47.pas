@@ -26,7 +26,14 @@ function ParseBcp47Tag(const ATag: string): TBcp47Tag;
 function IsStructurallyValidLanguageTag(const ATag: string): Boolean;
 function IsStructurallyValidUnicodeLocaleIdentifierTag(const ATag: string): Boolean;
 function CanonicalizeBcp47Tag(const ATag: TBcp47Tag): string;
-function NormalizeBcp47Case(const ATag: TBcp47Tag): TBcp47Tag;
+{ ATag with every subtag in its canonical case and the variants in alphabetical
+  order }
+function NormalizeBcp47Syntax(const ATag: TBcp47Tag): TBcp47Tag;
+{ The value of a `t` extension in two: the language tag it may start with, and
+  its fields with the separator before them (`de-de-m0-names` is `de-de` and
+  `-m0-names`). }
+procedure SplitTransformedExtension(const AValue: string;
+  out ALanguage, AFields: string);
 
 implementation
 
@@ -627,15 +634,6 @@ var
   Variants: TSubtags;
 begin
   Parsed.Language := LowerCase(AParts[AStartIndex]);
-  if Parsed.Language = 'iw' then
-    Parsed.Language := 'he'
-  else if Parsed.Language = 'ji' then
-    Parsed.Language := 'yi'
-  else if Parsed.Language = 'in' then
-    Parsed.Language := 'id'
-  else if Parsed.Language = 'cmn' then
-    Parsed.Language := 'zh';
-
   Parsed.Script := '';
   Parsed.Region := '';
   SetLength(Parsed.Variants, 0);
@@ -669,6 +667,26 @@ begin
     Parsed.Variants[I] := Variants[I];
 
   Result := LowerCase(CanonicalizeBcp47Tag(Parsed));
+end;
+
+procedure SplitTransformedExtension(const AValue: string;
+  out ALanguage, AFields: string);
+var
+  Parts: TSubtags;
+  Part: string;
+  LanguageLength: Integer;
+begin
+  Parts := SplitByHyphen(AValue);
+  LanguageLength := 0;
+  for Part in Parts do
+  begin
+    if IsTransformExtensionKey(Part) then
+      Break;
+    { the separator before the subtag counts, except the first's }
+    Inc(LanguageLength, Length(Part) + Ord(LanguageLength > 0));
+  end;
+  ALanguage := Copy(AValue, 1, LanguageLength);
+  AFields := Copy(AValue, LanguageLength + 1, Length(AValue));
 end;
 
 function CanonicalizeTransformedTypeValue(const AKey, AValue: string): string;
@@ -895,7 +913,7 @@ begin
   Result := Parsed.IsValid;
 end;
 
-function NormalizeBcp47Case(const ATag: TBcp47Tag): TBcp47Tag;
+function NormalizeBcp47Syntax(const ATag: TBcp47Tag): TBcp47Tag;
 var
   I: Integer;
 begin
@@ -904,9 +922,7 @@ begin
   Result.Script := TitleCase(ATag.Script);
   Result.Region := UpperCase(ATag.Region);
 
-  SetLength(Result.Variants, Length(ATag.Variants));
-  for I := 0 to High(ATag.Variants) do
-    Result.Variants[I] := LowerCase(ATag.Variants[I]);
+  Result.Variants := SortVariants(ATag.Variants);
 
   SetLength(Result.Extensions, Length(ATag.Extensions));
   for I := 0 to High(ATag.Extensions) do
@@ -921,7 +937,6 @@ end;
 function CanonicalizeBcp47Tag(const ATag: TBcp47Tag): string;
 var
   Normalized: TBcp47Tag;
-  SortedVars: TSubtags;
   SortedExts: TBcp47ExtensionArray;
   I: Integer;
 begin
@@ -939,7 +954,7 @@ begin
     Exit;
   end;
 
-  Normalized := NormalizeBcp47Case(ATag);
+  Normalized := NormalizeBcp47Syntax(ATag);
   Result := Normalized.Language;
 
   if Normalized.Script <> '' then
@@ -948,12 +963,8 @@ begin
   if Normalized.Region <> '' then
     Result := Result + '-' + Normalized.Region;
 
-  if Length(Normalized.Variants) > 0 then
-  begin
-    SortedVars := SortVariants(Normalized.Variants);
-    for I := 0 to High(SortedVars) do
-      Result := Result + '-' + SortedVars[I];
-  end;
+  for I := 0 to High(Normalized.Variants) do
+    Result := Result + '-' + Normalized.Variants[I];
 
   if Length(Normalized.Extensions) > 0 then
   begin
