@@ -194,6 +194,14 @@ console.log("shuffledLayout()...");
   const alike = (other: { order: number[] }) => one.order.filter((object: number, place: number) => other.order[place] === object).length;
   assert(alike(shuffledLayout(objects, "main", "2")) < 8, "another seed gives another order");
   assert(alike(shuffledLayout(objects, "change", "1")) < 8, "another name gives another order for the same seed");
+  // Every order is as likely as another: each of the 24 of four objects about 200 times in 4800 seeds.
+  const counts = new Map<string, number>();
+  for (let seed = 1; seed <= 4800; seed += 1) {
+    const order = shuffledLayout(objects.slice(0, 6), "main", String(seed)).order.join();
+    counts.set(order, (counts.get(order) ?? 0) + 1);
+  }
+  assertEqual(counts.size, 24, "four objects come in all their orders");
+  assert([...counts.values()].every((count) => count > 130 && count < 270), `each about as often (${[...counts.values()].join(" ")})`);
 }
 
 console.log("scriptPath()...");
@@ -341,12 +349,12 @@ if (process.platform === "linux" && process.arch === "x64" && binutils("as") && 
     assertEqual(new Set(moves).size, seeds.length, "each seed moves code from another procedure");
     assertEqual(places, [16, 32, 48, 0, 16, 32, 48, 0], "the layouts put the code at each place in a cache line in turn");
 
-    // Random layouts, of a program with ten objects of ten procedures each.
+    // Random layouts, of a program with ten objects of 40 procedures each.
     const units = Array.from({ length: 10 }, (_, unit) => join(build, `u${unit}.o`));
     units.forEach((object, unit) => {
       const source = object.replace(/o$/, "s");
       const start = unit === 0 ? `.section .text.n_start,"ax",@progbits\n.globl _start\n_start: mov $60, %eax\n xor %edi, %edi\n syscall\n` : "";
-      writeFileSync(source, start + Array.from({ length: 10 }, (_, i) => `.section .text.n_u${unit}p${i},"ax",@progbits\n.balign 16\n.globl p${unit * 10 + i}\np${unit * 10 + i}: ret\n.skip ${(i * 7 + unit) % 40}, 0x90\n`).join(""));
+      writeFileSync(source, start + Array.from({ length: 40 }, (_, i) => `.section .text.n_p${unit * 40 + i},"ax",@progbits\n.balign 16\n.globl p${unit * 40 + i}\np${unit * 40 + i}: ret\n.skip ${(i * 7 + unit) % 40}, 0x90\n`).join(""));
       const assembled = spawnSync(["as", "--64", "-o", object, source]);
       assertEqual(assembled.exitCode, 0, `as assembles ${object}: ${assembled.stderr.toString()}`);
     });
@@ -364,16 +372,24 @@ if (process.platform === "linux" && process.arch === "x64" && binutils("as") && 
     const main = shuffled("main", "a");
     const again = shuffled("main", "b");
     const change = shuffled("change", "c");
-    const unitOrder = (at: Map<string, bigint>) => [...at].sort((a, b) => Number(a[1] - b[1])).map(([name]) => Math.floor(Number(name.slice(1)) / 10));
-    const orders = [...main, ...change].map(({ file, at }) => {
-      assertEqual(at.size, 100, `${file} has every procedure`);
+    const unitOrder = (at: Map<string, bigint>) => [...at].sort((a, b) => Number(a[1] - b[1])).map(([name]) => Math.floor(Number(name.slice(1)) / 40));
+    const sections = units.map((object) => procedureSections(readFileSync(object)));
+    let twoInOne = false;
+    const orders = [...main, ...change].map(({ file, at }, i) => {
+      assertEqual(at.size, 400, `${file} has every procedure`);
+      const { pageStarts } = shuffledLayout(sections, i < 3 ? "main" : "change", String((i % 3) + 1));
+      for (const { object, alignAt } of pageStarts) {
+        const { name } = sections[object].find((section: { alignAt: number }) => section.alignAt === alignAt);
+        assertEqual(Number(at.get(name.slice(".text.n_".length))! % 4096n), 0, `${file}: ${name} starts a page`);
+      }
+      twoInOne ||= new Set(pageStarts.map((start: { object: number }) => start.object)).size < pageStarts.length;
       assertEqual(spawnSync([file]).exitCode, 0, `${file} runs`);
       const order = unitOrder(at);
-      assert(order.every((unit, place) => unit === order[place - (place % 10)]), `${file}: an object's procedures stay together`);
+      assert(order.every((unit, place) => unit === order[place - (place % 40)]), `${file}: an object's procedures stay together`);
       return order.join();
     });
     assertEqual(new Set(orders).size, 6, "each name and seed links the objects in another order");
-    assert(main.some(({ at }) => [...at.values()].some((address) => address % 4096n === 0n)), "a procedure starts on a page of its own");
+    assert(twoInOne, "an object has two procedures that start a page");
     main.forEach(({ file }, i) => assert(readFileSync(file).equals(readFileSync(again[i].file)), `${file}: the same name and seed give the same program`));
   } finally {
     rmSync(dir, { recursive: true, force: true });

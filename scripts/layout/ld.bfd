@@ -57,9 +57,8 @@
 // instead: the objects that hold procedures are linked in another order, and
 // one procedure in fifty starts on a page of its own. The name and the seed
 // decide both, so two builds linked with different names have no order in
-// common. That is for a difference that stays in the layouts above, which pad
-// two builds at the same few places and can keep an offset between them
-// (docs/code-placement.md).
+// common. That is for a difference that stays in the layouts above, which keep
+// the distances between nearly all procedures (docs/code-placement.md).
 //
 // The real linker is GOCCIA_LAYOUT_LD when set, else ld.bfd and then ld from
 // PATH outside this directory. Linux on x86-64 and AArch64 (ELF64, little
@@ -354,7 +353,7 @@ function linkShuffled(linker, args, seeds, name) {
       const status = linkCopy(linker, args, inputs, output, lines, dir);
       if (status !== 0) return status;
       fs.rmSync(dir, { recursive: true, force: true });
-      console.error(`layout ${seed}: ${output} (${units.length} objects shuffled for ${name}, ${pageStarts.length} procedures at a page's start)`);
+      console.error(`layout ${seed}: ${output} (${units.length} objects shuffled for ${name}, ${pageStarts.length} procedures, unused ones included, to start a page)`);
     }
   } finally {
     fs.rmSync(work, { recursive: true, force: true });

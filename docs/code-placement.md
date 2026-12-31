@@ -98,26 +98,32 @@ placement out.
 ### A row that stays slower in every layout
 
 A row can stay slower in all five layouts, and on two versions of `main`,
-although the change adds no work. The seeds pad both builds at the same few
-places, so an offset between the two can stay the same in every layout.
+although the change adds no work.
 [#4013](https://github.com/frostney/GocciaScript/pull/4013) showed it with
 `Array.from 10 elements` in the interpreter, on two versions of `main`. These
-are its cycles as a ratio to `main`'s, with two standard errors, on one AMD
-EPYC machine:
+are its cycles as a ratio to `main`'s without the JIT, with two standard errors,
+on one AMD EPYC machine:
 
 | Layouts | #4013 against `main` | `main` against `main` |
 | --- | ---: | ---: |
 | Ten from the seeds | 1.054 ± 0.027 | 1.002 ± 0.035 |
 | 40 shuffled ones of each | 0.990 ± 0.027 | 1.002 ± 0.033 |
 
-The change executes 0.2% fewer instructions there. First count the
+The change executes 0.2% fewer instructions there, and the difference is gone
+once the code is shuffled, so it is placement. Why it stays with the seeds was
+not measured. The likely reason is that a seed moves the code from one procedure
+on and keeps the distances between nearly all procedures, so its layouts are few
+of the places the code can have.
+
+First count the
 instructions both builds execute, for example with
 `valgrind --tool=cachegrind`. When they are the same and the row stays slower,
 shuffle the layouts: `GOCCIA_LAYOUT_SHUFFLE` has each seed link the objects in a
 random order and start one procedure in fifty on a page of its own. Its value
 is a name for the build, and the name and the seed decide the layout, so give
 the two builds different names. Build each in a checkout of its own, then run
-both over many layouts, here 39:
+both over many layouts, here 39. For a row of the interpreter, set `GOCCIA_JIT=0`
+for `benchmark-ab.js`:
 
 ```bash
 # in the checkout of main, and in the change's with the name `change`
@@ -140,7 +146,9 @@ node -e '
 
 The last command prints the change's time as a ratio to `main`'s. When 1 lies
 within the error, no slowdown is shown. `main` against `main` under a third
-name shows how far the measurement itself is off.
+name shows how far the measurement itself is off. The procedures of one object
+stay together, so code within an object keeps most of its distances in these
+layouts too.
 
 ## Stack places
 
