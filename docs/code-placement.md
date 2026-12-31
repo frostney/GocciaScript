@@ -100,9 +100,8 @@ placement out.
 A row can stay slower in all five layouts, and on two versions of `main`,
 although the change adds no work.
 [#4013](https://github.com/frostney/GocciaScript/pull/4013) showed it with
-`Array.from 10 elements` in the interpreter, on two versions of `main`. These
-are its cycles as a ratio to `main`'s without the JIT, with two standard errors,
-on one AMD EPYC machine:
+`Array.from 10 elements` in the interpreter. These are its cycles as a ratio to
+`main`'s without the JIT, with two standard errors, on one AMD EPYC machine:
 
 | Layouts | #4013 against `main` | `main` against `main` |
 | --- | ---: | ---: |
@@ -110,20 +109,21 @@ on one AMD EPYC machine:
 | 40 shuffled ones of each | 0.990 ± 0.027 | 1.002 ± 0.033 |
 
 The change executes 0.2% fewer instructions there, and the difference is gone
-once the code is shuffled, so it is placement. Why it stays with the seeds was
-not measured. The likely reason is that a seed moves the code from one procedure
-on and keeps the distances between nearly all procedures, so its layouts are few
-of the places the code can have.
+once the objects are shuffled, so it is placement. Why it stays with the seeds
+was not measured. The likely reason is that a seed moves the code from one
+procedure on and keeps the distances between nearly all procedures, so its
+layouts are few of the places the code can have.
 
-First count the
-instructions both builds execute, for example with
+First count the instructions both builds execute, for example with
 `valgrind --tool=cachegrind`. When they are the same and the row stays slower,
 shuffle the layouts: `GOCCIA_LAYOUT_SHUFFLE` has each seed link the objects in a
-random order and start one procedure in fifty on a page of its own. Its value
-is a name for the build, and the name and the seed decide the layout, so give
-the two builds different names. Build each in a checkout of its own, then run
-both over many layouts, here 39. For a row of the interpreter, set `GOCCIA_JIT=0`
-for `benchmark-ab.js`:
+random order, their data too, and start one procedure in fifty on a page of its
+own. Its value is a name for the build, and the name and the seed decide the
+layout, so give the two builds different names. Build each in a checkout of its
+own. Then copy the row's benchmark into a file of its own, here `tmp/row.js`,
+since a whole file takes up to a minute a run, and run both builds over many
+layouts, here 39. For a row of the interpreter, set `GOCCIA_JIT=0` for
+`benchmark-ab.js`:
 
 ```bash
 # in the checkout of main, and in the change's with the name `change`
@@ -133,9 +133,9 @@ GOCCIA_LAYOUT_SHUFFLE=main GOCCIA_LAYOUT_SEEDS="$(seq -s ' ' 1 39)" \
 # in the change's checkout
 runners() { for seed in $(seq 1 39); do echo "$1 $2/build/layouts/GocciaBenchmarkRunner-layout$seed"; done; }
 node scripts/benchmark-ab.js $(runners --baseline ../main) $(runners --candidate .) \
-  --repetitions 39 --baseline-output main.json --candidate-output change.json benchmarks/arrays.js
+  --repetitions 39 --baseline-output tmp/main.json --candidate-output tmp/change.json tmp/row.js
 node -e '
-  const [main, change] = ["main.json", "change.json"].map((file) => require(path.resolve(file)).files.flatMap((f) => f.benchmarks));
+  const [main, change] = ["tmp/main.json", "tmp/change.json"].map((file) => require(path.resolve(file)).files.flatMap((f) => f.benchmarks));
   main.forEach(({ name, repetitionOpsPerSec: ops }, i) => {
     const logs = ops.map((value, r) => Math.log(value / change[i].repetitionOpsPerSec[r]));
     const mean = logs.reduce((a, b) => a + b) / logs.length;

@@ -54,11 +54,12 @@
 // command line passes to the real linker as it came.
 //
 // With GOCCIA_LAYOUT_SHUFFLE set to a name, a seed gives a random layout
-// instead: the objects that hold procedures are linked in another order, and
-// one procedure in fifty starts on a page of its own. The name and the seed
-// decide both, so two builds linked with different names have no order in
-// common. That is for a difference that stays in the layouts above, which keep
-// the distances between nearly all procedures (docs/code-placement.md).
+// instead: the objects that hold procedures are linked in another order, their
+// data too, and one procedure in fifty starts on a page of its own. The name
+// and the seed decide both, so two builds linked with different names have no
+// order in common. That is for a difference that stays in the layouts above,
+// which keep the distances between nearly all procedures
+// (docs/code-placement.md).
 //
 // The real linker is GOCCIA_LAYOUT_LD when set, else ld.bfd and then ld from
 // PATH outside this directory. Linux on x86-64 and AArch64 (ELF64, little
