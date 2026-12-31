@@ -126,6 +126,8 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        { nor is a lack of memory: the pattern compiles once there is some }
+        if E is EOutOfMemory then raise;
         { a limit is told apart by its kind (Goccia.RegExp.Compiler), not its message }
         if Refusal <> nil then Refusal^ := ExceptClass(E.ClassType);
         Msg := 'Invalid regular expression: /' + Pattern + '/' + Flags + ': ' + UnicodeString(E.Message);
@@ -1637,13 +1639,13 @@ begin
   AddRoot(@RegExpProto); AddRoot(@StrReplaceOrig); AddRoot(@StrSplitOrig); AddRoot(@StrReplaceAllOrig); AddRoot(@Scratch);
   AddRoot(@IntactOrig); AddRoot(@SpeciesOrig); AddRoot(@RegExpCtorV); AddRoot(@JSFns); AddRoot(@RSIterProto);
   New(Legacy);
+  Legacy^.MatchStr := VUndefined;
+  Legacy^.InputStr := VUndefined;
   SetLength(LegacyAll, Length(LegacyAll) + 1);
   LegacyAll[High(LegacyAll)] := Legacy;
   AddRoot(@Legacy^.MatchStr); AddRoot(@Legacy^.InputStr);
   Legacy^.State := 0;
   Legacy^.Mute := 0;
-  Legacy^.MatchStr := VUndefined;
-  Legacy^.InputStr := VUndefined;
   AtomLastIndex := AtomOf('lastIndex');
   AtomIndex := AtomOf('index');
   AtomInput := AtomOf('input');

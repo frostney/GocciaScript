@@ -211,6 +211,10 @@ procedure SupersedeAbortedModules(RecordMark: Integer; EvalMark: Int64);
   evaluation it ended, and no other. What else waits goes on, as the script around may when a host's function catches the
   exception, or the engine's next step does }
 procedure SupersedeCutShortModules;
+{ after an exception of the engine's own (the system had no memory) ended a step: the same for the records whose
+  evaluation started after EvalMark and was running then, for those whose evaluation went on in the job it ended, and
+  for all that wait for one of them. None of their bodies goes on, and a promise of their evaluation stays pending }
+procedure SupersedeStoppedModules(EvalMark: Int64);
 { the file eligible for a code frame at Path, if a guest module loaded after Mark records came from it }
 function ModuleSourcePathSince(const Path: UnicodeString; Mark: Integer): UnicodeString;
 { the entry's first module record (ModuleCount when the run starts): the records before it are the host's, and a
@@ -383,6 +387,9 @@ type
     Holds: Integer;
     { what it held is let go (ReleaseEvaluated) }
     Released: Boolean;
+    { its load came to an end: its code is in it, or the error it failed with. False for good when an exception ended the
+      load (the system had no memory for it): the next request loads it again }
+    LoadEnded: Boolean;
     { it was superseded because a later run gave its address other code (SupersedeEarlierEntry): what imported it keeps
       it. No longer once an abort cut it short }
     EarlierEntry: Boolean;
@@ -392,6 +399,8 @@ type
     Bytecode: Boolean;
     { an exception of the host's ended its evaluation (SupersedeCutShortModules) }
     CutShort: Boolean;
+    { an exception of the engine's own ended the job its evaluation went on in (SupersedeStoppedModules) }
+    Stopped: Boolean;
     { the next record, in the order they were made, that RecordTable keeps under this one's key (NextByKey) or
       PathTable under this one's path (NextByPath); nil for the last, and for a superseded record }
     NextByKey, NextByPath: TModRec;
@@ -415,6 +424,8 @@ const
   RS = 8; rTable = 0; rGen = 1; rNS = 2; rMeta = 3; rError = 4; rDNS = 5; rCap = 6;
   { the promise of a body with top-level await that has not ended }
   rBody = 7;
+  { a generator's KindFlags once it completed }
+  GEN_DONE = 3;
 
 threadvar
   { A Script's imports form their own module for each entry. A REPL can reuse the same entry name. }
@@ -728,7 +739,7 @@ begin
   except
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       B := '';
       ThrowError('Error', UnicodeString(UTF8Decode(E.Message)));
       ContentRefused := True;
@@ -1092,7 +1103,7 @@ end;
 
 procedure SetEntryCompletionWanted(Wanted: Boolean);
 begin
-  if FirstInEngine(CompletionRootedGen) then AddRoot(@Completion);
+  RootInEngine(CompletionRootedGen, [@Completion]);
   Completion := VUndefined;
   CompletionWanted := Wanted;
   CompletionModule := -1;
@@ -1279,33 +1290,55 @@ begin
   if RecordTable = nil then RecordTable := TDictionary<RawByteString, TModRec>.Create(TSeededRawByteStringComparer.Create)
   else RecordTable.Clear;
   RecordCodePage := DefaultSystemCodePage;
-  for M in Mods do
-  begin
-    M.NextByKey := nil;
-    if not M.Superseded then IndexRecordKey(M);
+  try
+    for M in Mods do
+    begin
+      M.NextByKey := nil;
+      if not M.Superseded then IndexRecordKey(M);
+    end;
+  except
+    { half a table would find only half the records: the next use builds it again }
+    FreeAndNil(RecordTable);
+    raise;
   end;
 end;
 
-{ M, made now, added to the records (Mods) and to the tables }
+{ room in List for one more, so that adding it asks for no memory }
+procedure RoomForOne(List: TList<TModRec>);
+begin
+  if List.Count = List.Capacity then List.Capacity := List.Count * 2 + 4;
+end;
+
+{ M, made now, added to the records (Mods) and to the tables, or, when the system has no memory for that, freed and in
+  none of them }
 procedure AddRecord(M: TModRec);
 var Last: TModRec;
 begin
+  try
+    RoomForOne(Mods);
+    if M.HostOwned then
+    begin
+      if HostRecords = nil then HostRecords := TRecordList.Create;
+      RoomForOne(HostRecords);
+    end;
+    if PathTable = nil then PathTable := TOrderedStringMap<TModRec>.Create;
+    if (RecordTable = nil) or (RecordCodePage <> DefaultSystemCodePage) then RebuildRecordTable;
+    IndexRecordKey(M);
+    M.NextByPath := nil;
+    if not PathTable.TryGetValue(M.Address.Path, Last) then PathTable.Add(M.Address.Path, M)
+    else
+    begin
+      while Last.NextByPath <> nil do Last := Last.NextByPath;
+      Last.NextByPath := M;
+    end;
+  except
+    { the record's key may be in the table, which is built again from Mods }
+    FreeAndNil(RecordTable);
+    M.Free;
+    raise;
+  end;
   Mods.Add(M);
-  if (RecordTable = nil) or (RecordCodePage <> DefaultSystemCodePage) then RebuildRecordTable
-  else IndexRecordKey(M);
-  if PathTable = nil then PathTable := TOrderedStringMap<TModRec>.Create;
-  M.NextByPath := nil;
-  if not PathTable.TryGetValue(M.Address.Path, Last) then PathTable.Add(M.Address.Path, M)
-  else
-  begin
-    while Last.NextByPath <> nil do Last := Last.NextByPath;
-    Last.NextByPath := M;
-  end;
-  if M.HostOwned then
-  begin
-    if HostRecords = nil then HostRecords := TRecordList.Create;
-    HostRecords.Add(M);
-  end;
+  if M.HostOwned then HostRecords.Add(M);
 end;
 
 { M superseded (a newer version of its file loaded, or an aborted run's record): no table finds it any more. A
@@ -1457,6 +1490,16 @@ begin
   CountModuleRecordLookup(Probes);
 end;
 
+{ the record a request for Address gets, nil when it has to load one: a record whose load an exception ended (LoadEnded)
+  goes }
+function FindForLoad(const Address: TModuleAddress): TModRec;
+begin
+  Result := FindModule(Address);
+  if (Result = nil) or Result.LoadEnded then Exit;
+  Supersede(Result);
+  Result := nil;
+end;
+
 function IsHostOwnedModule(M: TModRec): Boolean;
 begin
   Result := M.HostOwned or (M.Id < EntryModuleMark);
@@ -1572,6 +1615,7 @@ begin
   Tbl := ClosedCell(RootAt(TempTop - 1));
   ValueArrayStore(ModCellsOf(ObjOf(GetRoot(M, rTable))), 0, Tbl);
   PopRoots(1);
+  M.LoadEnded := True;
   M.Status := msEvaluated;
   Result := True;
 end;
@@ -1630,15 +1674,16 @@ begin
       NewModule.Info := TModuleInfo.Create;
       NewModule.Info.LocalExports := Entries;
       NewModule.Info.SlotCount := N;
+      NewModule.LoadEnded := True;
       NewModule.Status := msEvaluated;
       SetRoot(NewModule, rError, VUndefined);
       SetRoot(NewModule, rTable, RootAt(Base + 1));
-      AddRecord(NewModule);
-      M := NewModule;
     except
       NewModule.Free;
       raise;
     end;
+    AddRecord(NewModule);
+    M := NewModule;
   finally
     PopRoots(TempTop - Base);
   end;
@@ -1862,7 +1907,9 @@ end;
 { M's requests resolved against its path and loaded, each in M.Deps. When the source of one comes later the others are
   still loaded, so that the host is asked for the whole graph it can reach, and the result is False with LoadWaits and no
   error pending; an error of any of them is the result instead. }
-function LinkRequests(M: TModRec): Boolean;
+function LinkRequests(M: TModRec): Boolean; forward;
+
+function WalkRequests(M: TModRec): Boolean;
 var Resolved: TModuleAddress; Path, Site: UnicodeString; I: Integer; D: TModRec;
   SourceOnly, Waits, Loaded: Boolean;
 begin
@@ -1951,6 +1998,20 @@ begin
   Result := True;
 end;
 
+function LinkRequests(M: TModRec): Boolean;
+begin
+  try
+    Result := WalkRequests(M);
+  except
+    { the system had no memory: M's requests were not loaded, and the next request loads them }
+    on EOutOfMemory do
+    begin
+      M.RequestsState := 0;
+      raise;
+    end;
+  end;
+end;
+
 { a module record keyed Key made from the bytecode file bytes B (read from From): read, verified, checked
   against the run's profile (ArtifactCheck, for the host's set-up loads as well: this build must be able to run the
   code whoever loads it), then its requests loaded }
@@ -1987,13 +2048,15 @@ begin
   end;
   if A.Top = nil then
   begin
-    M.Errored := True;
     ThrowError('Error', 'Cannot load bytecode module ''' + StackSourceForDisplay(From) + ''': ' + Err);
     SetRoot(M, rError, Pending);
+    M.Errored := True;
+    M.LoadEnded := True;
     Exit(False);
   end;
   M.Tpl := A.Top;
   M.Info := A.Info;
+  M.LoadEnded := True;
   Result := LinkRequests(M);
 end;
 
@@ -2017,7 +2080,7 @@ begin
   Address := Default(TModuleAddress);
   Address.Path := ArtifactModulePath(Gbc.Path, Src);
   Address.RealPath := ArtifactRealModulePath(Gbc, Address.Path);
-  M := FindModule(Address);
+  M := FindForLoad(Address);
   if Assigned(M) then
   begin
     M.Found := True;
@@ -2242,7 +2305,7 @@ begin
   end;
   { bytecode: the provided entry, or a .gbc file, unless a run was given source under that name }
   GivenSource := IsProvidedSource(Address);
-  M := FindModule(Address);
+  M := FindForLoad(Address);
   if (M = nil) and not GivenSource and not Address.VirtualKey and (Address.ModuleType = '') and
      SameText(ExtractFileExt(string(Path)), '.gbc') then
     Exit(LoadArtifactModule(Address, M));
@@ -2284,6 +2347,7 @@ begin
     M.Info := TModuleInfo.Create;
     M.Info.SlotCount := 0;
     SetRoot(M, rTable, MkPtr(NewModCells(0)));
+    M.LoadEnded := True;
     M.Status := msEvaluated;
     Exit(True);
   end;
@@ -2372,13 +2436,15 @@ begin
   end;
   if not Compiled then
   begin
-    M.Errored := True;
     ThrowCompileError(ErrName, Err);
     if ParseErrorLine > 0 then
       RecordLoadFailure(True, DiagnosticSource(M), ParseErrorLine, ParseErrorColumn, ErrName, ParseErrorSuggestion);
     SetRoot(M, rError, Pending);
+    M.Errored := True;
+    M.LoadEnded := True;
     Exit(False);
   end;
+  M.LoadEnded := True;
   Result := LinkRequests(M);
 end;
 
@@ -2944,8 +3010,8 @@ begin
     Unloaded := M;
     Exit(False);
   end;
-  M.Status := msLinking;
   L.Add(M);
+  M.Status := msLinking;
   if M.RequestsState = 1 then Exit(False);
   for D in M.Deps do
     if (D = nil) or not CollectGraph(D, L, Unloaded) then Exit(False);
@@ -2955,10 +3021,12 @@ end;
   tables there were when it was made (GetNamespace), so the ones this link made go too; no code ran that could have
   kept one }
 function LinkFail(L: TList<TModRec>): Boolean;
-var M: TModRec;
+var I: Integer; M: TModRec;
 begin
-  for M in L do
+  { (by index: an enumerator is an object, and the system may have no memory left) }
+  for I := 0 to L.Count - 1 do
   begin
+    M := L[I];
     M.Status := msNew;
     if RootInReach(M, rNS) then SetRoot(M, rNS, VUndefined);
     if RootInReach(M, rDNS) then SetRoot(M, rDNS, VUndefined);
@@ -3063,11 +3131,13 @@ end;
 
 function Link(Root: TModRec): Boolean;
 var L: TList<TModRec>; M: TModRec; I, J: Integer; Clo, Gen, Tbl: TValue; R: TResolution; D: TModRec; U: PUpval;
-  Targets: THashMap<TModRec, TLinkTarget>; Pair: TBaseMap<TModRec, TLinkTarget>.TKeyValuePair;
+  Targets: THashMap<TModRec, TLinkTarget>; Pair: TBaseMap<TModRec, TLinkTarget>.TKeyValuePair; Linked: Boolean;
 begin
+  Linked := False;
+  Targets := nil;
   L := TList<TModRec>.Create;
-  Targets := THashMap<TModRec, TLinkTarget>.Create;
   try
+    Targets := THashMap<TModRec, TLinkTarget>.Create;
     if not LoadWholeGraph(Root, L) then Exit(False);
     { every module's InitializeEnvironment start: its table, then its function run to its first suspension }
     for M in L do
@@ -3168,9 +3238,13 @@ begin
       end;
     end;
     for M in L do M.Status := msLinked;
+    Linked := True;
     Result := True;
   finally
-    for Pair in Targets do Pair.Value.Free;
+    { also after an exception (the system had no memory), which no exit above has seen }
+    if not Linked then LinkFail(L);
+    if Targets <> nil then
+      for Pair in Targets do Pair.Value.Free;
     Targets.Free;
     L.Free;
   end;
@@ -3515,10 +3589,10 @@ var Stack: TList<TModRec>; Index, I: Integer;
 begin
   if (M.Status in [msEvaluatingAsync, msEvaluated]) and (M.CycleRoot <> nil) then M := M.CycleRoot;
   if HasCap(M) then Exit(GetRoot(M, rCap));
-  if not IsObject(P) then P := NewPendingPromise;
-  SetRoot(M, rCap, P);
   Stack := TList<TModRec>.Create;
   try
+    if not IsObject(P) then P := NewPendingPromise;
+    SetRoot(M, rCap, P);
     Index := 0;
     if not InnerEval(M, Stack, Index) then
     begin
@@ -3662,7 +3736,7 @@ end;
 procedure SupersedeEarlierEntry(const Entry: TModuleAddress);
 var M: TModRec;
 begin
-  M := FindModule(Entry);
+  M := FindForLoad(Entry);
   if M <> nil then
     if IsEntryLoadedBefore(M, Entry) then
     begin
@@ -4105,8 +4179,8 @@ begin
   L := TList<TModRec>.Create;
   try
     Result := LoadWholeGraph(M, L);
-    LinkFail(L);
   finally
+    LinkFail(L);
     L.Free;
   end;
 end;
@@ -5007,6 +5081,7 @@ procedure SupersedeAbortedModules(RecordMark: Integer; EvalMark: Int64);
 var I: Integer; M: TModRec; WasSuperseded: TArray<Boolean>;
 begin
   if Mods = nil then Exit;
+  SupersedeStoppedModules(EvalMark);
   if RecordMark < 0 then RecordMark := 0;
   if RecordMark > Mods.Count then RecordMark := Mods.Count;
   WasSuperseded := SupersededNow;
@@ -5029,6 +5104,97 @@ begin
       SupersedeCut(M, WasSuperseded);
   end;
   SupersedeWithThem(WasSuperseded);
+end;
+
+{ (ReactionStopped) the record whose evaluation the job was to go on with, if any }
+procedure MarkStopped(Target: TValue);
+var I: Integer; M: TModRec;
+begin
+  if (Mods = nil) or not IsObject(Target) then Exit;
+  if (ObjOf(Target)^.OKind = okNative) and ((ObjOf(Target)^.Native = @AsyncFulfilledFn) or
+    (ObjOf(Target)^.Native = @AsyncRejectedFn)) then
+  begin
+    Mods[ObjOf(Target)^.Pad and MAX_NATIVE_DATA].Stopped := True;
+    Exit;
+  end;
+  if ObjOf(Target)^.OKind <> okAsyncGen then Exit;
+  for I := 0 to Mods.Count - 1 do
+  begin
+    M := Mods[I];
+    if (M.Status = msEvaluatingAsync) and RootInReach(M, rGen) and (GetRoot(M, rGen) = Target) then
+    begin
+      M.Stopped := True;
+      Exit;
+    end;
+  end;
+end;
+
+{ whether M's evaluation has a promise that nothing settled }
+function CapPending(M: TModRec): Boolean;
+var V: TValue;
+begin
+  Result := RootInReach(M, rCap) and HasCap(M) and (PromiseStatus(GetRoot(M, rCap), V) = 0);
+end;
+
+procedure SupersedeStoppedModules(EvalMark: Int64);
+var I, Next: Integer; M: TModRec; L: TRecordSet; WasSuperseded: TArray<Boolean>;
+
+  { the records that wait for those of L from Next on }
+  procedure AddWaiting;
+  var J: Integer; Waited: TModRec;
+  begin
+    while Next < L.Items.Count do
+    begin
+      Waited := L.Items[Next];
+      for J := 0 to High(Waited.AsyncParents) do L.Add(Waited.AsyncParents[J]);
+      Inc(Next);
+    end;
+  end;
+
+begin
+  if Mods = nil then Exit;
+  L := TRecordSet.Create;
+  try
+    for I := 0 to Mods.Count - 1 do
+    begin
+      M := Mods[I];
+      { (evaluated with its promise pending: the exception came in between) }
+      if M.Stopped or ((M.Status = msEvaluating) and (M.EvalStart > EvalMark)) or
+        ((M.Status = msEvaluated) and CapPending(M)) then L.Add(M);
+    end;
+    if L.Items.Count = 0 then Exit;
+    Next := 0;
+    AddWaiting;
+    { an async cycle goes as a whole }
+    for I := 0 to Mods.Count - 1 do
+    begin
+      M := Mods[I];
+      if (M.Status = msEvaluatingAsync) and (M.CycleRoot <> nil) and L.Contains(M.CycleRoot) then L.Add(M);
+    end;
+    AddWaiting;
+    WasSuperseded := SupersededNow;
+    { what a deferred namespace that is still held throws from now on }
+    PushRoot(MakeError(ErrorProto, SErrorModuleEvaluationStopped));
+    for I := 0 to L.Items.Count - 1 do
+    begin
+      M := L.Items[I];
+      M.Stopped := False;
+      { one that ended before }
+      if not (M.Status in [msEvaluating, msEvaluatingAsync]) and not CapPending(M) then Continue;
+      { as AsyncModuleExecutionRejected leaves it: a module it waited for passes it over }
+      M.Status := msEvaluated;
+      M.AsyncOrder := -1;
+      SetEvalError(M, RootAt(TempTop - 1));
+      { an await of its body may still be queued, or be settled later }
+      if M.Info.HasTLA and IsObject(GetRoot(M, rGen)) then SetKindFlags(ObjOf(GetRoot(M, rGen)), GEN_DONE);
+      if CapPending(M) then CutPromiseShort(GetRoot(M, rCap));
+      if not M.Superseded or M.EarlierEntry then SupersedeCut(M, WasSuperseded);
+    end;
+    PopRoots(1);
+    SupersedeWithThem(WasSuperseded);
+  finally
+    L.Free;
+  end;
 end;
 
 procedure SupersedeCutShortModules;
@@ -5173,6 +5339,7 @@ initialization
   {$I Goccia.Modules.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaModulesThreadvarCleanup);
   HostExceptionLeaves := @SupersedeCutShortModules;
+  ReactionStopped := @MarkStopped;
   InitCriticalSection(StoredArtifactsLock);
   StoredArtifacts := TDictionary<RawByteString, Byte>.Create(TSeededRawByteStringComparer.Create);
   StoredArtifactOrder := TQueue<RawByteString>.Create;

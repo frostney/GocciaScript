@@ -316,14 +316,23 @@ begin
 end;
 
 function MaterializeSnapshotTemplate(T: PFuncTemplate): Boolean;
-var R: TReader; St: PLazyStub;
+var R: TReader; St: PLazyStub; Head: TFuncTemplate; Mark: Integer;
 begin
   St := PLazyStub(T^.Lazy);
   R.P := St^.SnapPos;
   R.Limit := PByte(@GocciaPreludeSnapshot[0]) + GocciaPreludeSnapshotSize;
-  T^.Lazy := nil;
+  Head := T^;
+  Mark := TemplateMark;
+  try
+    T^.Lazy := nil;
+    ReadBody(R, T);
+  except
+    { the system had no memory for it: nothing of what was read stays, and the next call reads the body again }
+    T^ := Head;
+    FreeTemplatesFrom(Mark);
+    raise;
+  end;
   Dispose(St);
-  ReadBody(R, T);
   Result := True;
 end;
 

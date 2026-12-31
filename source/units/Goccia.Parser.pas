@@ -2792,6 +2792,18 @@ const
   DECL_IMPORT = Cardinal(1) shl 9;
   DECL_BLOCK = Cardinal(1) shl 10;
 
+// AList's elements. Not its ToArray: FPC 3.3.1's frees an enumerator that was
+// never made when the system has no memory for one.
+function NodesOf(const AList: TList<TGocciaASTNode>): TArray<TGocciaASTNode>;
+var
+  I: Integer;
+begin
+  Result := nil;
+  SetLength(Result, AList.Count);
+  for I := 0 to High(Result) do
+    Result[I] := AList[I];
+end;
+
 procedure ValidateStatementListDeclarations(
   const ANodes: array of TGocciaASTNode;
   const AFunctionsAreVar, AAllowDuplicateFunctions: Boolean;
@@ -9280,7 +9292,7 @@ begin
               CollectPatternBindingNames(AParameters[I].Pattern, ParameterNames, True)
             else
               ParameterNames.Add(AParameters[I].Name);
-          ValidateStatementListDeclarations(Statements.ToArray, True, False,
+          ValidateStatementListDeclarations(NodesOf(Statements), True, False,
             ParameterNames, FFileName, GetSourceLinesLazily);
         finally
           ParameterNames.Free;
@@ -10609,7 +10621,7 @@ begin
     Consume(gttRightBrace, 'Expected "}" after block',
       SSuggestCloseBlock);
     if not FEarlyErrorsChecked then
-      ValidateStatementListDeclarations(Nodes.ToArray, AFunctionsAreVar,
+      ValidateStatementListDeclarations(NodesOf(Nodes), AFunctionsAreVar,
         EffectiveNonStrictModeEnabled, nil, FFileName, GetSourceLinesLazily);
   except
     Nodes.Free;
@@ -29059,7 +29071,7 @@ begin
         Consume(gttRightBrace, 'Expected "}" after namespace body',
           SSuggestCloseBlock);
         if not FEarlyErrorsChecked and (Written.Count > 0) then
-          ValidateStatementListDeclarations(Written.ToArray, True,
+          ValidateStatementListDeclarations(NodesOf(Written), True,
             EffectiveNonStrictModeEnabled, nil, FFileName,
             GetSourceLinesLazily);
       finally
@@ -30189,7 +30201,7 @@ begin
         for J := 0 to Cases[I].Consequent.Count - 1 do
           DeclarationNodes.Add(Cases[I].Consequent[J]);
       if not FEarlyErrorsChecked then
-        ValidateStatementListDeclarations(DeclarationNodes.ToArray, False,
+        ValidateStatementListDeclarations(NodesOf(DeclarationNodes), False,
           EffectiveNonStrictModeEnabled, nil, FFileName, GetSourceLinesLazily);
     finally
       DeclarationNodes.Free;

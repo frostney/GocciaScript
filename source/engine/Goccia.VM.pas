@@ -630,6 +630,10 @@ procedure AddRoot(P: PValue);
   gives `@ThreadvarArray[K]` with a constant K <> 0 an absolute relocation instead of a TLS offset (an
   unrolled `for I := 0 to 8 do AddRoot(@A[I])` registered addresses outside the thread's TLS block). }
 procedure AddRootRange(P: PValue; N: Integer);
+{ AddRoot for variables an engine roots once, when it first needs them (Gen: FirstInEngine's generation): True when this
+  call registered them, which leaves them VUndefined. All of them or, when the system has no memory for the list, none,
+  and then the next call tries again }
+function RootInEngine(var Gen: Integer; const Slots: array of PValue): Boolean;
 { unregisters every registration of P (AddRoot), for storage freed before the engine ends: the engine's end (VMDone)
   sets every slot still registered to VUndefined }
 procedure RemoveRoot(P: PValue);
@@ -1034,6 +1038,8 @@ function CreateRealm(var R: Integer): Boolean;
 { the realm made last, NewR, whose set-up could not finish or did not fit: dropped, and Old the running realm.
   Nothing may refer to a function of it any more (Goccia.LazySetup ForgetDroppedRealms) }
 procedure AbandonRealm(Old, NewR: Integer);
+{ the last private name that realm R took for the prelude instruction I (XPrivateKeyAt) given back }
+procedure PreludePrivGiveBack(I, R: Integer);
 { how many realms the engine has, the first one included }
 function RealmCount: Integer;
 { deferred set-up code (Goccia.LazySetup, ADR 0266): F called with no arguments as the engine's set-up calls its
@@ -1047,6 +1053,11 @@ function RealmCount: Integer;
   a script's deepest call runs it as the engine's start did; no compiled code runs in it. False with
   the exception pending when F did not run (Ran False) or threw. }
 function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean; Args: PValue = nil; ArgCount: Integer = 0): Boolean;
+type
+  { a part of the set-up in Pascal, given Data. False with its exception pending }
+  TSetupWork = function(Data: Pointer; var Res: TValue): Boolean;
+{ RunSetup for Work(Data) in place of a function }
+function RunSetupWork(Work: TSetupWork; Data: Pointer; var Res: TValue; var Ran: Boolean): Boolean;
 type
   { what runs on this thread's engine as a host's entry begins (ActivationNow), for UnwindActivation }
   TActivation = record
@@ -3319,6 +3330,21 @@ begin
   for I := 0 to N - 1 do AddRoot(P + I);
 end;
 
+function RootInEngine(var Gen: Integer; const Slots: array of PValue): Boolean;
+var I: Integer;
+begin
+  if SameEngine(Gen) then Exit(False);
+  if ExtraRootCount + Length(Slots) > Length(ExtraRoots) then
+    SetLength(ExtraRoots, (ExtraRootCount + Length(Slots)) * 2 + 64);
+  for I := 0 to High(Slots) do
+  begin
+    Slots[I]^ := VUndefined;
+    ExtraRoots[ExtraRootCount] := Slots[I];
+    Inc(ExtraRootCount);
+  end;
+  Result := FirstInEngine(Gen);
+end;
+
 procedure RemoveRoot(P: PValue);
 var I, J: Integer; Root: PValue;
 begin
@@ -3505,6 +3531,11 @@ begin
     if R < Length(PreludePriv[I].Taken) then PreludePriv[I].Taken[R] := 0;
 end;
 
+procedure PreludePrivGiveBack(I, R: Integer);
+begin
+  Dec(PreludePriv[I].Taken[R]);
+end;
+
 function RealmCount: Integer;
 begin
   Result := Length(Realms);
@@ -3544,11 +3575,7 @@ begin
   SaveRealm(Old);
   SetLength(Realms, NewR + 1);
   PreludePrivNewRealm(NewR);
-  ResetRealmSlots;
-  GLexCells := nil; GLexNames := nil; GLexConst := nil; GLexHash := nil; GLexCount := 0;
-  GVarHash := nil; GVarCount := 0;
-  GLexTypes := nil;
-  FunctionShape := RootShapeFor(VNull);   { as VMInit: replaced once Function.prototype exists }
+  { from here on what goes wrong has to put the old realm's state back (AbandonRealm) }
   CurRealm := NewR;
   MultiRealm := True;
   MultiRealmAny := True;
@@ -3558,9 +3585,15 @@ begin
   NativeStackLend(Loan, False);
   try
     try
+      ResetRealmSlots;
+      GLexCells := nil; GLexNames := nil; GLexConst := nil; GLexHash := nil; GLexCount := 0;
+      GVarHash := nil; GVarCount := 0;
+      GLexTypes := nil;
+      FunctionShape := RootShapeFor(VNull);   { as VMInit: replaced once Function.prototype exists }
       RealmInitProc;
       RealmInit := False;
       if Assigned(RealmHostInit) then CallRealmHostInit;
+      SaveRealm(NewR);
     except
       on E: Exception do
       begin
@@ -3568,6 +3601,8 @@ begin
         NativeStackReturn(Loan);
         AbandonRealm(Old, NewR);
         Pending := VUndefined;
+        { the system had no memory for the realm: the run ends as it does wherever that happens }
+        if E is EOutOfMemory then raise;
         { the realm's set-up did not fit under the memory limit: the limit's refusal, not the stack's }
         if E is EMemoryLimitSetup then Exit(ThrowMemoryLimit);
         Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
@@ -3577,7 +3612,6 @@ begin
     RealmInit := False;
     NativeStackReturn(Loan);
   end;
-  SaveRealm(NewR);
   LoadRealm(Old);
   CurRealm := Old;
   if TlsSize > 0 then
@@ -3603,7 +3637,7 @@ threadvar
   { the RunSetup calls running on the thread: a build that forces another runs it inside its own }
   SetupDepth: Integer;
 
-function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean; Args: PValue; ArgCount: Integer): Boolean;
+function RunSetupWork(Work: TSetupWork; Data: Pointer; var Res: TValue; var Ran: Boolean): Boolean;
 var SavedCounted, SavedCov, SavedProf, SavedJit: Boolean; SavedCeiling, Paused, SavedObjects: Int64;
   SavedBase, SavedLimit, SavedStack: Integer;
   SavedPending: TValue; Loan: TNativeStackLoan; Signal: IRunAbortSignal; OldDeadline: QWord;
@@ -3620,7 +3654,7 @@ begin
     Result := False;
     Inc(SetupDepth);
     try
-      Result := CallValue(F, VUndefined, Args, ArgCount, Res);
+      Result := Work(Data, Res);
     finally
       Dec(SetupDepth);
       if Result then Pending := RootAt(TempTop - 1);
@@ -3693,7 +3727,7 @@ begin
   Inc(SetupDepth);
   NativeStackLend(Loan, True);
   try
-    Result := CallValue(F, VUndefined, Args, ArgCount, Res);
+    Result := Work(Data, Res);
   finally
     NativeStackReturn(Loan);
     Dec(SetupDepth);
@@ -3717,6 +3751,31 @@ begin
     if Signal <> nil then Signal.Bind(@Interrupt, @FrameLimit);
     LimitsResume(Paused);
   end;
+end;
+
+type
+  { RunSetup's arguments, as RunSetupWork hands them on }
+  TSetupCall = record
+    Fn: TValue;
+    Args: PValue;
+    ArgCount: Integer;
+  end;
+  PSetupCall = ^TSetupCall;
+
+function CallSetupFunction(Data: Pointer; var Res: TValue): Boolean;
+var C: PSetupCall;
+begin
+  C := Data;
+  Result := CallValue(C^.Fn, VUndefined, C^.Args, C^.ArgCount, Res);
+end;
+
+function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean; Args: PValue; ArgCount: Integer): Boolean;
+var C: TSetupCall;
+begin
+  C.Fn := F;
+  C.Args := Args;
+  C.ArgCount := ArgCount;
+  Result := RunSetupWork(CallSetupFunction, @C, Res, Ran);
 end;
 
 function FnRealm(O: PObj): Integer; inline;
@@ -4089,14 +4148,31 @@ begin
 end;
 
 function GLexAdd(Key: PStr; IsConst: Boolean; TypeCode: Byte = 0): Integer;
-var I, J: Integer;
+var I, J: Integer; Hash: array of Integer;
 begin
+  { all that can fail comes first: the names, which are asked for the room, grow last, and a grown hash takes the old
+    one's place when it is whole }
   if GLexCount >= Length(GLexNames) then
   begin
-    SetLength(GLexNames, GLexCount * 2 + 16);
-    SetLength(GLexConst, Length(GLexNames));
-    SetLength(GLexCells, Length(GLexNames));
-    SetLength(GLexTypes, Length(GLexNames));
+    I := GLexCount * 2 + 16;
+    SetLength(GLexConst, I);
+    SetLength(GLexCells, I);
+    SetLength(GLexTypes, I);
+    SetLength(GLexNames, I);
+  end;
+  if (GLexCount + 1) * 2 > Length(GLexHash) then
+  begin
+    I := 16;
+    while I < (GLexCount + 1) * 4 do I := I * 2;
+    Hash := nil;
+    SetLength(Hash, I);
+    for I := 0 to GLexCount - 1 do
+    begin
+      J := AtomSlot(GLexNames[I], High(Hash));
+      while Hash[J] <> 0 do J := (J + 1) and High(Hash);
+      Hash[J] := I + 1;
+    end;
+    GLexHash := Hash;
   end;
   Result := GLexCount;
   GLexNames[Result] := Key;
@@ -4104,25 +4180,9 @@ begin
   GLexTypes[Result] := TypeCode;
   GLexCells[Result] := VUndefined;
   Inc(GLexCount);
-  if GLexCount * 2 > Length(GLexHash) then
-  begin
-    I := 16;
-    while I < GLexCount * 4 do I := I * 2;
-    GLexHash := nil;
-    SetLength(GLexHash, I);
-    for I := 0 to GLexCount - 1 do
-    begin
-      J := AtomSlot(GLexNames[I], High(GLexHash));
-      while GLexHash[J] <> 0 do J := (J + 1) and High(GLexHash);
-      GLexHash[J] := I + 1;
-    end;
-  end
-  else
-  begin
-    J := AtomSlot(Key, High(GLexHash));
-    while GLexHash[J] <> 0 do J := (J + 1) and High(GLexHash);
-    GLexHash[J] := Result + 1;
-  end;
+  J := AtomSlot(Key, High(GLexHash));
+  while GLexHash[J] <> 0 do J := (J + 1) and High(GLexHash);
+  GLexHash[J] := Result + 1;
 end;
 
 function GVarHas(Key: PStr): Boolean;
@@ -4139,23 +4199,24 @@ begin
 end;
 
 procedure GVarAdd(Key: PStr);
-var Old: array of PStr; I, J, N: Integer;
+var Hash: array of PStr; I, J, N: Integer;
 begin
   if GVarHas(Key) then Exit;
   if (GVarCount + 1) * 2 > Length(GVarHash) then
   begin
-    Old := GVarHash;
     N := 32;
     while N < (GVarCount + 1) * 4 do N := N * 2;
-    GVarHash := nil;
-    SetLength(GVarHash, N);
-    for I := 0 to High(Old) do
-      if Old[I] <> nil then
+    { it takes the old one's place when it is whole }
+    Hash := nil;
+    SetLength(Hash, N);
+    for I := 0 to High(GVarHash) do
+      if GVarHash[I] <> nil then
       begin
-        J := AtomSlot(Old[I], High(GVarHash));
-        while GVarHash[J] <> nil do J := (J + 1) and High(GVarHash);
-        GVarHash[J] := Old[I];
+        J := AtomSlot(GVarHash[I], High(Hash));
+        while Hash[J] <> nil do J := (J + 1) and High(Hash);
+        Hash[J] := GVarHash[I];
       end;
+    GVarHash := Hash;
   end;
   J := AtomSlot(Key, High(GVarHash));
   while GVarHash[J] <> nil do J := (J + 1) and High(GVarHash);
@@ -5128,7 +5189,8 @@ threadvar
 
 function SuggestionKeyNow: PStr;
 begin
-  if FirstInEngine(SuggestionKeyGen) then SuggestionKey := NewKeyAtom('%hostSuggestion', kfInternal);
+  if FirstInEngine(SuggestionKeyGen) then SuggestionKey := nil;
+  if SuggestionKey = nil then SuggestionKey := NewKeyAtom('%hostSuggestion', kfInternal);
   Result := SuggestionKey;
 end;
 
@@ -5152,9 +5214,12 @@ procedure ErrorHeaderKeysNow;
 begin
   if FirstInEngine(HeaderKeyGen) then
   begin
-    HeaderNameKey := NewKeyAtom('%errorName', kfInternal);
-    HeaderMessageKey := NewKeyAtom('%errorMessage', kfInternal);
+    HeaderNameKey := nil;
+    HeaderMessageKey := nil;
   end;
+  { each made when it is missing: the system may have had no memory for it the last time }
+  if HeaderNameKey = nil then HeaderNameKey := NewKeyAtom('%errorName', kfInternal);
+  if HeaderMessageKey = nil then HeaderMessageKey := NewKeyAtom('%errorMessage', kfInternal);
 end;
 
 function SetErrorHeader(E: TValue; const Name, Msg: UnicodeString): Boolean;
@@ -11026,8 +11091,8 @@ begin
   begin
     if PreludePrivCount >= Length(PreludePriv) then
     begin
-      HeapNativeCharge(Int64(PreludePrivCount + 32) * SizeOf(TPreludePriv), True);
       SetLength(PreludePriv, PreludePrivCount * 2 + 32);
+      HeapNativeCharge(Int64(PreludePrivCount + 32) * SizeOf(TPreludePriv), True);
     end;
     HeapNativeCharge(Int64(Length(At)) * SizeOf(WideChar), True);
     PreludePriv[I].At := At;
@@ -11038,8 +11103,9 @@ begin
   { (SetLength zeroes the new counts: a realm that has not evaluated the instruction yet) }
   if Length(E^.Taken) <= CurRealm then
   begin
-    HeapNativeCharge(Int64(CurRealm + 1 - Length(E^.Taken)) * SizeOf(Integer), True);
+    N := CurRealm + 1 - Length(E^.Taken);
     SetLength(E^.Taken, CurRealm + 1);
+    HeapNativeCharge(Int64(N) * SizeOf(Integer), True);
   end;
   N := E^.Taken[CurRealm];
   if N = E^.KeyCount then
@@ -11051,14 +11117,16 @@ begin
     E := @PreludePriv[I];
     if E^.KeyCount >= Length(E^.Keys) then
     begin
-      HeapNativeCharge(Int64(E^.KeyCount + 4) * SizeOf(PStr), True);
       SetLength(E^.Keys, E^.KeyCount * 2 + 4);
+      HeapNativeCharge(Int64(E^.KeyCount + 4) * SizeOf(PStr), True);
     end;
     E^.Keys[E^.KeyCount] := Result;
     Inc(E^.KeyCount);
   end
   else Result := E^.Keys[N];
-  E^.Taken[CurRealm] := N + 1;
+  { a deferred build's, which gives it back when it does not finish }
+  LazyNotePrivate(I, CurRealm);
+  PreludePriv[I].Taken[CurRealm] := N + 1;
 end;
 
 function XThrowInitTwice(Key: PStr): Boolean; noinline;

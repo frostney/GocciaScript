@@ -217,6 +217,8 @@ type
     Entry: TEntryScope;
     { the audit hook in place when it began (one an entry left between entries), which it puts back }
     AuditHook: TAuditHook;
+    { the module evaluations started when it began (SupersedeStoppedModules) }
+    EvaluationMark: Int64;
     Stop: TStopLink;
   end;
 
@@ -347,6 +349,8 @@ type
     FStepStart: Int64;
     { the step under way has its result (EndStep): only an exception of the host's leaves it without one }
     FStepReported: Boolean;
+    { the module evaluations started when it began (SupersedeStoppedModules) }
+    FStepEvaluationMark: Int64;
     { an abort may have stopped a timer's callback (RecoverTimers) }
     FTimersStopped: Boolean;
     FOnUnhandledRejection: TGocciaRejectionEvent;
@@ -2157,7 +2161,7 @@ end;
 procedure FinishHostInstall;
 var J: TValue;
 begin
-  if FirstInEngine(StringifyRootedGen) then AddRoot(@StringifyFn);
+  RootInEngine(StringifyRootedGen, [@StringifyFn]);
   StringifyFn := VUndefined;
   if GetV(GlobalObj, AtomOf('JSON'), J) and IsObject(J) and GetV(J, AtomOf('stringify'), J) and IsCallable(J) then
     StringifyFn := J;
@@ -2589,6 +2593,7 @@ begin
   else if S.Limited then BindStop(S.Stop, nil);
   { the suites' discard keeps the marks their entry took }
   if not S.Limited then Exit;
+  S.EvaluationMark := ModuleEvaluationStartMark;
   TakeMarks;
   { its code runs under the engine's limits, as an entry's does }
   FSetupAborted := gaNone;
@@ -2662,7 +2667,8 @@ begin
   finally
     try
       { what the abort cut short loads again when the host sets up again, as a run's modules do (ADR 0242) }
-      if Aborted then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark);
+      if Aborted then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark)
+      else if S.Limited and not S.Entry.Returned then SupersedeStoppedModules(S.EvaluationMark);
     finally
       if S.Limited then
       begin
@@ -3633,6 +3639,7 @@ begin
     ReportSetUpFailure(Result, Err);
     Exit;
   end;
+  FStepEvaluationMark := ModuleEvaluationStartMark;
   TakeMarks;
   { until ReportPending says what the step left, also when an exception keeps it from that }
   if Steps then FStepsLeft := True;
@@ -3858,7 +3865,8 @@ begin
           stay, and so does it after an exception of the host's, which has no error of the script's to leave in them; a
           run that failed on its own throw leaves its error in them (DiscardFailedRunWork), as ECMA-262 does. It reads
           the abort, which DisarmLimits clears }
-        if (AbortKind <> 0) or not (Reported or Steps) then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark);
+        if (AbortKind <> 0) or not (Reported or Steps) then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark)
+        else if not Reported then SupersedeStoppedModules(FStepEvaluationMark);
       finally
         ProfileStop;
         SetProvidedSource('', '');
@@ -3949,6 +3957,7 @@ begin
     Exit;
   end;
   FStepReported := False;
+  FStepEvaluationMark := ModuleEvaluationStartMark;
   TakeMarks;
   if Stepping then FStepsLeft := True;
   ApplyEntrySettings;
@@ -3988,7 +3997,8 @@ begin
     if AbortKind <> 0 then DiscardWork(VUndefined);
   finally
     try
-      if AbortKind <> 0 then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark);
+      if AbortKind <> 0 then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark)
+      else if not FStepReported then SupersedeStoppedModules(FStepEvaluationMark);
     finally
       ProfileStop;
       DisarmLimits;

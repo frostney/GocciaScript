@@ -58,7 +58,8 @@ begin
   except
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      { without memory for it the file is not absent }
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Exit;
     end;
   end;
@@ -283,7 +284,7 @@ procedure InitTemporal;
 var T: PFuncTemplate; Err: UnicodeString; Clo, Fn, R: TValue; CA: array[0..7] of TValue; I, Mark: Integer; Ok: Boolean;
 begin
   Mark := LazyMark;
-  if FirstInEngine(TemporalRootedGen) then AddRoot(@TemporalInternalsV);
+  RootInEngine(TemporalRootedGen, [@TemporalInternalsV]);
   RealmVals([@TemporalInternalsV]);
   TemporalInternalsV := VUndefined;
   if not CompilePrelude('<temporal>', TemporalSrc, pkBuiltins, T, Err) then raise Exception.Create('temporal prelude: ' + string(Err));

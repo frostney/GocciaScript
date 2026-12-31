@@ -91,6 +91,12 @@ function IsPromiseValue(V: TValue): Boolean;
 procedure RejectPendingPromise(P, Reason: TValue);
 { whether P stays pending because an exception of the host's ended what would have rejected it }
 function PromiseCutShort(P: TValue): Boolean;
+{ P is one of those from now on }
+procedure CutPromiseShort(P: TValue);
+var
+  { called when an exception (the system had no memory) leaves a reaction's job, which does not run again: with the async
+    generator whose await the job was to resume, or the handler it ran. It allocates nothing }
+  ReactionStopped: procedure(Target: TValue) = nil;
 { 0 pending, 1 fulfilled, 2 rejected; the result (value or reason) once settled }
 function PromiseStatus(P: TValue; var Result_: TValue): Integer;
 { a job that calls F with no arguments, after the current job (Goccia.Modules: import()'s loading) }
@@ -323,11 +329,7 @@ procedure SetRejectionEvents(On: Boolean);
 begin
   RejectionEventsSet := False;
   if not On then Exit;
-  if FirstInEngine(RejectionRootsGen) then
-  begin
-    AddRoot(@AboutToNotify);
-    AddRoot(@RejectionTasks);
-  end;
+  RootInEngine(RejectionRootsGen, [@AboutToNotify, @RejectionTasks]);
   AboutToNotify := VUndefined;
   RejectionTasks := VUndefined;
   RejectionEventsGen := RejectionRootsGen;
@@ -346,11 +348,7 @@ end;
 procedure TrackRejection(P: TValue); noinline;
 var A: PObj;
 begin
-  if FirstInEngine(RejectedRootedGen) then
-  begin
-    AddRoot(@Rejected);
-    Rejected := VUndefined;
-  end;
+  RootInEngine(RejectedRootedGen, [@Rejected]);
   PushRoot(P);
   if not IsObject(Rejected) then
   begin
@@ -583,11 +581,7 @@ threadvar
 
 procedure RecordJobError(E: TValue);
 begin
-  if FirstInEngine(JobErrorsRootedGen) then
-  begin
-    AddRoot(@JobErrors);
-    JobErrors := VUndefined;
-  end;
+  RootInEngine(JobErrorsRootedGen, [@JobErrors]);
   PushRoot(E);
   if not IsObject(JobErrors) then JobErrors := MkPtr(NewArray(0, 2));
   ArrayPush(ObjOf(JobErrors), RootAt(TempTop - 1));
@@ -1114,6 +1108,8 @@ end;
 procedure AsyncGenResume(G, V: TValue; Mode: Integer);
 var Res, Aw, Req: TValue; Done, Ok, AtAwait: Boolean;
 begin
+  { a body given up while it awaited (Goccia.Modules SupersedeStoppedModules): the rest of it does not run }
+  if KindFlags(ObjOf(G)) = agDone then Exit;
   PushRoot(G);
   { agExec here: the body awaits (its await's job resumes it), rather than waiting at a yield for the next request }
   AtAwait := KindFlags(ObjOf(G)) = agExec;
@@ -1506,7 +1502,8 @@ begin
   PopRoots(4);
 end;
 
-function RunMicrotasks: Boolean;
+{ RunMicrotasks, with the reaction whose job runs in the temp root Running, undefined for a job of another kind }
+function RunJobs(Running: Integer): Boolean;
 var Q: PValueArray; J, Kind: Integer; A, B, C, R: TValue; Last: Boolean;
 begin
   Result := True;
@@ -1554,6 +1551,7 @@ begin
     if JobCount = 0 then begin JobHead := 0; JobTailN := 0; end;
     { a spent execution limit ends the run: the job that met it may have caught the abort (a reaction rejects) }
     if Aborting then Exit(False);
+    if Kind = jkReaction then TempRoots[Running] := A else TempRoots[Running] := VUndefined;
     case Kind of
       jkReaction: RunReactionJob(A, B, IntOf(C));
       jkThenable: RunThenableJob(A, B, C);
@@ -1585,6 +1583,21 @@ begin
     end;
     if Aborting then Exit(False);
   end;
+end;
+
+function RunMicrotasks: Boolean;
+var Running: Integer;
+begin
+  Running := TempTop;
+  PushRoot(VUndefined);
+  try
+    Result := RunJobs(Running);
+  except
+    if Assigned(ReactionStopped) and (TempRoots[Running] <> VUndefined) then
+      ReactionStopped(VA(TempRoots[Running])^.Data[1]);
+    raise;
+  end;
+  PopRoots(TempTop - Running);
 end;
 
 { ---------------- constructor and statics ---------------- }
@@ -2030,12 +2043,7 @@ var Q: PValueArray; F: TValue;
 begin
   AddRoot(@PromiseProto); AddRoot(@PromiseCtor); AddRoot(@ThenFn); AddRoot(@AsyncGenNextFn); AddRoot(@Jobs); AddRoot(@JobTail); AddRoot(@JobSpare);
   AddRoot(@Scratch);
-  if FirstInEngine(AsyncCtxRootedGen) then
-  begin
-    AddRoot(@AsyncCtx); AddRoot(@EntryAsyncCtx);
-    AsyncCtx := VUndefined;
-    EntryAsyncCtx := VUndefined;
-  end;
+  RootInEngine(AsyncCtxRootedGen, [@AsyncCtx, @EntryAsyncCtx]);
   AtomThen := AtomOf('then');
   AtomResolve := AtomOf('resolve');
   RealmVals([@PromiseProto, @PromiseCtor, @ThenFn, @AsyncGenNextFn, @Scratch]);
@@ -2107,6 +2115,11 @@ end;
 function PromiseCutShort(P: TValue): Boolean;
 begin
   Result := (ObjOf(P)^.OFlags and pfCutShort) <> 0;
+end;
+
+procedure CutPromiseShort(P: TValue);
+begin
+  ObjOf(P)^.OFlags := ObjOf(P)^.OFlags or pfCutShort;
 end;
 
 function PromiseStatus(P: TValue; var Result_: TValue): Integer;

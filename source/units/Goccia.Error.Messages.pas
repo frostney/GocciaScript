@@ -604,6 +604,7 @@ const
   // is raised is the resolved one, which the default resolver expands against
   // the host filesystem. See Goccia.Modules.Errors.
   SErrorModuleLoadingUnsupported = 'Cannot load module: no module content provider is configured';
+  SErrorModuleEvaluationStopped = 'The evaluation of the module ended when there was no memory for it';
 
   // Uint8Array encoding errors
   SErrorRequiresUint8Array = '%s requires that |this| be a Uint8Array';
