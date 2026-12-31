@@ -24,9 +24,9 @@ const
   NilHandle = TLibHandle(0);
 
 function LoadLibrary(const APath: string): TLibHandle;
-{ LoadLibrary for an absolute APath, with what the library needs also looked for
-  in its own directory. Only Windows has to be asked: other loaders follow the
-  run path that the library names itself. }
+{ LoadLibrary for an absolute APath. On Windows what the library needs is looked
+  for in its own directory first; elsewhere this is LoadLibrary, as a library
+  names those directories itself. }
 function LoadLibraryWithNeighbours(const APath: string): TLibHandle;
 { Why the last load on this thread gave NilHandle, in the platform's
   words; '' when it does not say. Ask before any other call to the loader. }
@@ -57,54 +57,61 @@ uses
   {$ENDIF}
 {$ENDIF}
 
-function LoadLibrary(const APath: string): TLibHandle;
-begin
-  {$IFDEF GOCCIA_NO_DYNAMIC_LIBRARIES}
-  Result := NilHandle;
-  {$ELSE}
-    {$IFDEF FPC}
-    Result := DynLibs.LoadLibrary(APath);
-    {$ELSE}
-    Result := TLibHandle(Winapi.Windows.LoadLibraryW(PWideChar(APath)));
-    {$ENDIF}
-  {$ENDIF}
-end;
-
-function LoadLibraryWithNeighbours(const APath: string): TLibHandle;
 {$IF DEFINED(MSWINDOWS) AND NOT DEFINED(GOCCIA_NO_DYNAMIC_LIBRARIES)}
+function SetThreadErrorMode(ANewMode: UInt32; AOldMode: PUInt32): LongBool;
+  stdcall; external 'kernel32';
+
+{ Windows can report a library that does not fit in a box of its own, such as
+  "Entry Point Not Found", and the load then waits until somebody closes it.
+  The caller reports the error instead. }
+function LoadWithoutErrorBox(const APath: string;
+  const AFlags: UInt32): TLibHandle;
 var
-  FirstError: Cardinal;
+  OldMode, LoadError: UInt32;
 begin
+  SetThreadErrorMode(SEM_FAILCRITICALERRORS, @OldMode);
   Result := TLibHandle(LoadLibraryExW(PWideChar(UnicodeString(APath)), 0,
-    LOAD_WITH_ALTERED_SEARCH_PATH));
-  if Result <> NilHandle then
-    Exit;
-  { That looked in the library's directory in place of the program's and took
-    what it found there, usable or not. The plain load may still find what the
-    library needs. One whose start-up code failed is not started again. }
-  FirstError := GetLastError;
-  if FirstError <> ERROR_DLL_INIT_FAILED then
-    Result := LoadLibrary(APath);
-  if Result = NilHandle then
-    SetLastError(FirstError);
-end;
-{$ELSE}
-begin
-  Result := LoadLibrary(APath);
+    AFlags));
+  LoadError := GetLastError;
+  SetThreadErrorMode(OldMode, nil);
+  SetLastError(LoadError);
 end;
 {$IFEND}
 
+function LoadLibrary(const APath: string): TLibHandle;
+begin
+  {$IF DEFINED(GOCCIA_NO_DYNAMIC_LIBRARIES)}
+  Result := NilHandle;
+  {$ELSEIF DEFINED(MSWINDOWS)}
+  Result := LoadWithoutErrorBox(APath, 0);
+  {$ELSE}
+  Result := DynLibs.LoadLibrary(APath);
+  {$IFEND}
+end;
+
+function LoadLibraryWithNeighbours(const APath: string): TLibHandle;
+begin
+  {$IF DEFINED(MSWINDOWS) AND NOT DEFINED(GOCCIA_NO_DYNAMIC_LIBRARIES)}
+  Result := LoadWithoutErrorBox(APath, LOAD_WITH_ALTERED_SEARCH_PATH);
+  { That looks in the library's directory in place of the program's, where the
+    plain load still finds what the library needs. }
+  if (Result <> NilHandle) or (GetLastError <> ERROR_MOD_NOT_FOUND) then
+    Exit;
+  {$IFEND}
+  Result := LoadLibrary(APath);
+end;
+
 function LoadLibraryError: string;
 begin
-  {$IFDEF GOCCIA_NO_DYNAMIC_LIBRARIES}
+  {$IF DEFINED(GOCCIA_NO_DYNAMIC_LIBRARIES)}
   Result := '';
+  {$ELSEIF DEFINED(MSWINDOWS)}
+  { not GetLoadErrorStr, which gives nothing for a message with a placeholder,
+    as that of a library for another processor }
+  Result := Trim(SysErrorMessage(GetLastError));
   {$ELSE}
-    {$IFDEF FPC}
-    Result := Trim(UTF8ToString(RawByteString(DynLibs.GetLoadErrorStr)));
-    {$ELSE}
-    Result := Trim(SysErrorMessage(GetLastError));
-    {$ENDIF}
-  {$ENDIF}
+  Result := Trim(UTF8ToString(RawByteString(DynLibs.GetLoadErrorStr)));
+  {$IFEND}
 end;
 
 procedure UnloadLibrary(const AHandle: TLibHandle);

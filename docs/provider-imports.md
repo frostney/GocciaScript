@@ -242,7 +242,8 @@ depends on the platform:
   first, those that need nothing before those that need them: each is checked,
   and Windows takes a library that is already loaded. One that was not opened
   first loads without a pin check when the program's directory, a system
-  directory, the working directory or `PATH` has it.
+  directory, the working directory or `PATH` has it, or when the process has
+  loaded one of that name.
 - **macOS** — a sibling found through `@loader_path` loads without a pin check,
   so a package must not rely on one.
 

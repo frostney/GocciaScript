@@ -33,8 +33,8 @@ type
   public
     { Loads ALoadPath — the path a capability check approved — while
       reporting APath, the spelling the script used, in Path and in errors.
-      AWithNeighbours: what the library needs is also looked for in its own
-      directory, for which ALoadPath must be absolute. }
+      AWithNeighbours: LoadLibraryWithNeighbours loads it, for which ALoadPath
+      must be absolute. }
     constructor Create(const APath, ALoadPath: string;
       const AWithNeighbours: Boolean);
     destructor Destroy; override;

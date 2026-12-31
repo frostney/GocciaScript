@@ -14,18 +14,23 @@ macOS follows the path that the library names itself.
 
 ## Decision
 
-**`FFI.open` loads a library given by a path with `LOAD_WITH_ALTERED_SEARCH_PATH`, and by the plain load when that
-fails.** The first looks in the library's own directory in place of the program's; the rest of the order is the same.
+**`FFI.open` loads a library given by a path with `LOAD_WITH_ALTERED_SEARCH_PATH`, as Node does.** Windows then looks in
+the library's own directory in place of the program's; the rest of the order is the same.
 
-- The plain load keeps what loaded before: a need that lies in the program's directory, or a copy beside the library
-  that does not fit. When both fail, the script gets the first one's reason.
-- A library whose start-up code failed is not loaded a second time, as that code would run again.
+- **When something is still missing, it loads the library the plain way.** A library that needs one from the program's
+  directory loaded before and still does.
 - A bare name still goes to the plain load alone.
 - **A library inside a provider package gets the plain load alone.** Windows would load its neighbours without a check
   against the lockfile. The package can open them first, each checked, and Windows then takes the loaded ones.
+- **No load opens a box.** Windows reports a library that does not fit in one, such as "Entry Point Not Found", and the
+  script waits until somebody closes it. It gets the error at once instead, whatever loads.
 
 Alternatives considered:
 
+- **The plain load first.** Nothing that loads today would change, but a stranger's DLL on `PATH` would win over the one
+  that came with the library.
+- **The plain load after every failure.** It would pass over a DLL beside the library that does not fit, and hide which
+  one is broken.
 - **`LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` with the default directories.** It covers the library's and the program's
   directory at once, but leaves out the working directory and `PATH`, where libraries are found today.
 - **Read what the library needs and load that first, as on Linux.** The engine does it there for want of a path to give
@@ -33,6 +38,8 @@ Alternatives considered:
 
 ## Consequences
 
+- A DLL beside the library wins over one of the same name in the program's directory, a system directory, the working
+  directory or `PATH`, also when it does not fit. A library that found another copy before now gets the one beside it.
+- Windows still takes a library that the process has loaded, and its own system libraries, before it looks anywhere.
 - A library that needs one DLL from its own directory and another from the program's does not load, as before.
-- A DLL beside the library wins over one of the same name in the system directories, the working directory or `PATH`.
 - What a provider package's library needs and the package has not opened is found, unchecked, where the plain load looks.

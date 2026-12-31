@@ -71,6 +71,7 @@ function run(
     stderr: "pipe",
     cwd: workingDirectory,
     env: { ...process.env, ...env },
+    timeout: 60_000,
   });
   const output = `${proc.stdout.toString()}${proc.stderr.toString()}`;
   if (proc.exitCode !== 0) throw new Error(`${name}: exit code ${proc.exitCode}\n${output}`);
@@ -194,7 +195,7 @@ function checkWindowsNeighbours(): void {
   expectOutput("the library's own directory first", run("own-first", answer(outer), here), ["answer: 42"]);
   rmSync(other);
 
-  // What the library's directory lacks, or has in a form that does not fit, is found where Windows looks by itself.
+  // What the library's directory lacks is found where Windows looks by itself.
   rmSync(base);
   const missing = `try { ${answer(outer).trim()} } catch (error) { console.log(error.name + ": " + error.message); }\n`;
   expectOutput("a missing library", run("missing", missing, here), [
@@ -208,8 +209,14 @@ function checkWindowsNeighbours(): void {
   build(program, "base", "int base(void) { return 8; }\n");
   const inProgram = answer(middle).replace('"answer",', '"middle",');
   expectOutput("the program's directory", run("program", inProgram, { ...here, runner }), ["answer: 9"]);
+
+  // A copy that does not fit is an error with a reason. By default Windows would open a box and wait for somebody.
+  const boxes = `FFI.open("kernel32.dll").bind("SetErrorMode", { args: ["u32"], returns: "u32" })(0);\n`;
+  const failed = `TypeError: Failed to load library: ${outer} (`;
   build(directory, "base", "int unrelated(void) { return 0; }\n");
-  expectOutput("a copy that does not fit", run("no-fit", inProgram, { ...here, runner }), ["answer: 9"]);
+  expectOutput("a copy without the function", run("no-function", boxes + missing, here), [failed]);
+  writeFileSync(base, "no library");
+  expectOutput("a copy that is no library", run("no-library", boxes + missing, here), [failed]);
 }
 
 /** A provider package's library loads with the neighbours its lockfile pins, and not with one it leaves out. */

@@ -90,7 +90,7 @@ unscoped and no layer has an `ffi` deny scope.
 A grant for a library covers the libraries it needs, on every platform: the `ffi` scopes judge only what a script
 opens. On Linux `FFI.open` loads those that the library finds in its own directory (`$ORIGIN`) before it
 ([ADR 0432](adr/0432-ffi-loads-a-library-s-neighbours-first.md)). On Windows it has the loader look in the library's
-own directory in place of the program's, and loads the library the plain way when that fails; one in a
+own directory in place of the program's, and loads the library the plain way when something is still missing; one in a
 [provider package](provider-imports.md#verify-on-load) only loads the plain way
 ([ADR 0440](adr/0440-windows-searches-a-library-s-own-directory-first.md)).
 
