@@ -25,6 +25,8 @@
 //   a RangeError the script catches, not in a trap of the host's stack;
 // - import() loads a module again after every save, also within one second
 //   (lib/check-module-reload.js);
+// - a run whose output has no reader any more ends with its own exit code, and
+//   one whose output goes to a full device says so and fails;
 // - with --icu-data, the directory of ICU's data from scripts/build-wasm-icu.sh:
 //   GocciaRunner formats with a locale's data when the host offers the file,
 //   formats as a module without ICU does when it offers none, and finds the
@@ -477,6 +479,29 @@ function checkSandbox(runner) {
   console.log(`${runner}: a sandbox run and its nested runs work on the module's one thread`);
 }
 
+// WASI's fd_write says why a write failed: `pipe` for a reader that has gone, `nospc` for a full device
+function checkFailedWrites(runner) {
+  const source = 'const start = Date.now();\nwhile (Date.now() - start < 1000) {}\nconsole.log("line");\n"x".repeat(2000);\n';
+  withScratch({ 'long.js': source }, (dir) => {
+    const run = (line) => {
+      const errors = path.join(dir, 'errors');
+      const status = path.join(dir, 'status');
+      const result = spawnSync('sh', ['-c', line, 'sh', process.execPath, '--no-warnings', RUN_WASI, '--dir', dir, path.resolve(runner),
+        '--compat-while-loops', '--print', path.join(dir, 'long.js')],
+      { encoding: 'utf8', timeout: 60000, env: { ...process.env, ERRORS: errors, STATUS: status } });
+      if (result.error) throw result.error;
+      return { status: fs.readFileSync(status, 'utf8').trim(), errors: fs.readFileSync(errors, 'utf8') };
+    };
+    const gone = run(`trap '' PIPE; { "$@" 2>"$ERRORS"; echo "$?" >"$STATUS"; } | :`);
+    if (gone.status !== '0' || gone.errors !== '')
+      throw new Error(`${runner}: with the reader of its output gone, expected exit 0 and no error, got ${gone.status}:\n${gone.errors}`);
+    const full = run('"$@" >/dev/full 2>"$ERRORS"; echo "$?" >"$STATUS"');
+    if (full.status !== '1' || !full.errors.includes('Error: cannot write to standard output: No space left on device'))
+      throw new Error(`${runner}: with its output on a full device, expected exit 1 and an error, got ${full.status}:\n${full.errors}`);
+  });
+  console.log(`${runner}: a reader that has gone is no error, and a full device is one`);
+}
+
 async function checkReload(runner) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'goccia-wasm-check-'));
   try {
@@ -501,6 +526,7 @@ async function main() {
   checkPreopenedDirectory(runner, testRunner);
   checkSandbox(runner);
   checkRecursion(runner);
+  checkFailedWrites(runner);
   await checkReload(runner);
   if (icuData) checkIntl(runner, icuData);
   await checkFetch(runner, icuData ? ['--icu-data', icuData] : []);

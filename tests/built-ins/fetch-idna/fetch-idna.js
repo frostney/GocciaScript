@@ -66,7 +66,7 @@ describe("fetch of a non-ASCII host", () => {
     // capability or the client sees it, though the net allow covers the name
     expect(() => new URL("http://̀x.blocked.invalid/")).toThrow(TypeError);
     expect(await outcome("http://̀x.blocked.invalid/")).toBe(
-      "TypeError: Invalid fetch URL: 'http://̀x.blocked.invalid/' is not a valid URL without credentials",
+      "TypeError: Invalid fetch URL: 'http://̀x.blocked.invalid/' is not a valid URL",
     );
   });
 });

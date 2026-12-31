@@ -27,7 +27,7 @@ On macOS a library that opens windows or menus works only on the process's main 
 | `FFI.struct(fields)` | Declare a native-layout structure type. Field declaration order determines layout. |
 | `FFI.union(fields)` | Declare a native-layout union type whose fields share storage. |
 | `FFI.array(elementType, length)` | Declare a fixed-length inline array type. |
-| `FFI.callback(signature)` | Declare a native callback type. `signature` uses the same `{ args, returns }` shape as `library.bind`. |
+| `FFI.callback(signature)` | Declare a native callback type. `signature` uses the same `{ args, returns }` shape as `library.bind`, and takes [`stdcall`](#stdcall-callbacks) for callbacks of the Windows API. |
 | `FFI.nullable("utf8string")` | Declare an explicit nullable UTF-8 string type for a bound native-function argument. |
 | `FFI.varargs(types, values)` | Create the one explicit typed tail required by a variadic bound function call. |
 | `FFI.metadata(value)` | Return aggregate backing metadata without conflicting with exact native field names. |
@@ -64,7 +64,7 @@ Supported scalar types are `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`,
 
 `FFI.struct`, `FFI.union`, and `FFI.array` return compositional type descriptors. Descriptors expose `kind`, `size`, and `alignment`; array descriptors also expose `length`. Calling `descriptor.create(initializer)` returns an aggregate value backed by an `ArrayBuffer`; `descriptor.at(pointer)` returns a view of [native memory](#native-memory). Structure and union fields use property access, arrays use numeric indices, and nested aggregate reads return views sharing the root buffer. Aggregate values expose `buffer`, `byteOffset`, and `size` (plus `length` for arrays) when those names do not collide with declared fields. Exact native field names take precedence. `FFI.metadata(value)` always returns the backing `buffer` (`null` for a view of native memory), `byteOffset`, and `size`, plus `length` for arrays. Detaching that buffer invalidates the root value and all nested views.
 
-Layouts follow the current platform's native C ABI, including natural alignment, padding, register classification, indirect arguments, and hidden returns. Packed layouts, bitfields, custom alignment, non-native calling conventions, and bare C array-parameter decay are not modeled. On 32-bit Windows, `bind` also calls `stdcall` functions, as those of the Windows API are. Use `FFI.array` for inline array storage, such as an array field or the ABI shape of a wrapper aggregate.
+Layouts follow the current platform's native C ABI, including natural alignment, padding, register classification, indirect arguments, and hidden returns. Packed layouts, bitfields, custom alignment, non-native calling conventions, and bare C array-parameter decay are not modeled. On 32-bit Windows, `bind` also calls `stdcall` functions, as those of the Windows API are, and a callback can be one with [`stdcall: true`](#stdcall-callbacks). Use `FFI.array` for inline array storage, such as an array field or the ABI shape of a wrapper aggregate.
 
 ```javascript
 const Bytes4 = FFI.array("u8", 4);
@@ -216,7 +216,31 @@ persistent.close();
 
 Callbacks may enter JavaScript only on the runtime thread that created them. A foreign-thread invocation returns the callback ABI's zero value and raises `TypeError` after the enclosing native call returns. If JavaScript throws, native code receives the zero value; later callbacks in that native call are suppressed, and the original exception is rethrown after native code returns. When the system has no memory for the callback, that ends the run in the same way, and no script can catch it. No Pascal or JavaScript exception unwinds through a native callback frame. Callback `utf8string` returns are rejected because their storage lifetime cannot be guaranteed. A callback that returns a `pointer` takes an `FFIPointer`, a [function pointer](#function-pointers), a view of native memory or `null`, and no buffer of the script's, for the same reason.
 
-A callback is always `cdecl`. On 32-bit Windows, do not give one to a function that expects a `stdcall` callback, such as `EnumWindows`.
+### `stdcall` Callbacks
+
+On 32-bit Windows, the callbacks that the Windows API takes are `stdcall`: the callback removes its own arguments from the stack. An FFI callback is `cdecl` and leaves them there, unless its signature has `stdcall: true`:
+
+```javascript
+const EnumProc = FFI.callback({
+  args: ["pointer", "pointer"],
+  returns: "i32",
+  stdcall: true,
+});
+
+const user32 = FFI.open("user32.dll");
+const enumWindows = user32.bind("EnumWindows", {
+  args: [EnumProc, "pointer"],
+  returns: "i32",
+});
+
+let windows = 0;
+enumWindows(() => {
+  windows++;
+  return 1;
+}, null);
+```
+
+A callback cannot tell which of the two its caller expects, and the wrong one ends the program. Set `stdcall` for a callback that the C declaration marks `CALLBACK`, `WINAPI` or `__stdcall`, and for no other. Every other platform has one convention for both, so the option changes nothing there, and one script runs on all of them. `bind` and function pointers need no such option, since the engine can call both kinds.
 
 ## Limits
 

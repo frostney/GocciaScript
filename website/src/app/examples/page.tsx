@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Examples } from "@/components/examples";
 import { EXAMPLES_DESCRIPTION, EXAMPLES_TITLE } from "@/lib/examples-page";
+import { pageEngine } from "@/lib/page-engine";
 
 const SHARED = {
   title: `${EXAMPLES_TITLE} · GocciaScript`,
@@ -16,5 +17,5 @@ export const metadata: Metadata = {
 };
 
 export default function ExamplesPage() {
-  return <Examples />;
+  return <Examples engine={pageEngine()} />;
 }

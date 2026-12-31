@@ -1111,10 +1111,7 @@ begin
       {$IFDEF CPU64}
       Move((Src + Pl.ValueOffset)^, State.RetFPR[Pl.RegisterIndex], Pl.Size);
       {$ELSE}
-      begin
-        Move((Src + Pl.ValueOffset)^, State.RetFPR, Pl.Size);
-        State.ReturnFloatSize := Pl.Size;
-      end;
+      Move((Src + Pl.ValueOffset)^, State.RetFPR, Pl.Size);
       {$ENDIF}
   end;
 end;
@@ -1225,10 +1222,6 @@ begin
   if (Id < 0) or (Id > High(Cbs)) or (Cbs[Id].Sig = nil) then Exit;
   Sig := Cbs[Id].Sig;
   RP := Sig.ReturnPlanPointer;
-  {$IF not defined(CPU64)}
-  if (Length(RP^.Placements) > 0) and (RP^.Placements[0].Kind = fpkFPR) then
-    State.ReturnFloatSize := RP^.Placements[0].Size;
-  {$IFEND}
   Hidden := nil;
   if RP^.UsesHiddenPointer then
   begin
@@ -1398,7 +1391,7 @@ end;
   for a layout or the slots past their limits }
 function NewCallback(D: TGocciaFFITypeDescriptor; Fn: TValue; out Id: Integer): Boolean;
 var Sig: TGocciaFFICompiledSignature;
-  Loc: TGocciaFFIHiddenResultLocation; HSize: NativeUInt; FSize: LongWord; Code: Pointer; Slot: Integer; Target: PCbTarget;
+  Loc: TGocciaFFIHiddenResultLocation; HSize: NativeUInt; FSize, ArgBytes: LongWord; Code: Pointer; Slot: Integer; Target: PCbTarget;
 begin
   PushRoot(Fn);
   try
@@ -1406,6 +1399,7 @@ begin
     Loc := fhrNone;
     HSize := 0;
     FSize := 0;
+    ArgBytes := 0;
     if Sig.ReturnPlanPointer^.UsesHiddenPointer then
     begin
       HSize := Sig.ReturnPlanPointer^.TypeDescriptor.Size;
@@ -1418,13 +1412,14 @@ begin
     {$IF not defined(CPU64)}
     if (Length(Sig.ReturnPlanPointer^.Placements) > 0) and (Sig.ReturnPlanPointer^.Placements[0].Kind = fpkFPR) then
       FSize := Sig.ReturnPlanPointer^.Placements[0].Size;
+    if D.CallbackStdcall and (Sig.ABI = fabiI386Win) then ArgBytes := Sig.StackSize;
     {$IFEND}
     if Length(FreeCbs) > 0 then Id := FreeCbs[High(FreeCbs)] else Id := Length(Cbs);
     New(Target);
     Target^.Engine := CurrentEngine;
     Target^.Id := Id;
     try
-      Slot := AllocateFFICallbackSlot(Target, Loc, HSize, FSize, Code);
+      Slot := AllocateFFICallbackSlot(Target, Loc, HSize, FSize, ArgBytes, Code);
     except
       on E: EOutOfMemory do
       begin
@@ -2042,9 +2037,9 @@ begin
   end;
 end;
 
-{ FFI.callback(signature): a callback descriptor }
+{ FFI.callback(signature): a callback descriptor. Its stdcall (a boolean, or absent) matters on 32-bit Windows only }
 function FFI_Callback(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Types: TFFITypeArray; Ret, D: TGocciaFFITypeDescriptor; Variadic: Boolean;
+var Types: TFFITypeArray; Ret, D: TGocciaFFITypeDescriptor; Variadic: Boolean; Std: TValue;
 begin
   if Argc < 1 then Exit(ThrowTypeError(SErrorFFICallbackRequiresDefinition));
   if not IsObject(Args[1]) or (ObjOf(Args[1])^.OKind = okArray) then
@@ -2054,8 +2049,11 @@ begin
     if not ParseArgsAndReturn(Args[1], tpCallbackArgument, tpCallbackReturn, MAX_FFI_ARGS,
        SErrorFFIMaxCallbackArguments, SErrorFFICallbackArgsArray, Types, Ret, Variadic) then Exit;
     if Variadic then Exit(ThrowTypeError(SErrorFFICallbackVariadicUnsupported));
+    if not GetV(Args[1], AtomOf('stdcall'), Std) then Exit;
+    if (Std <> VUndefined) and (Std <> VTrue) and (Std <> VFalse) then
+      Exit(ThrowTypeError(SErrorFFICallbackStdcallBoolean));
     try
-      D := TGocciaFFITypeDescriptor.CreateCallback(Types, Ret);
+      D := TGocciaFFITypeDescriptor.CreateCallback(Types, Ret, Std = VTrue);
     except
       on E: Exception do
       begin
