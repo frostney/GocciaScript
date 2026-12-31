@@ -30306,7 +30306,8 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
         !sandboxMemoryOut.includes(`  --> ${join(sandboxDir, "grow.js")}`) || sandboxMemoryOut.includes("ENTRY RAN"))
       throw new Error(`Runner --sandbox --max-memory=16777216 with a manifest that grows: expected the memory limit at grow.js, got exit ${sandboxMemory.exitCode}:\n${sandboxMemoryOut}`);
     // a manifest that takes 3 s by the clock: the root's own 4 s window has room for it, the 2 s or less its parent
-    // leaves the child not; each margin is a second, so a stall on a busy machine changes neither result
+    // leaves the child not. The parent keeps a quarter of a second of them to print its line (ADR 0400); a stall that
+    // takes it ends the parent instead (#4039), so the case has three attempts
     const until = (ms: number) => `const t0 = performance.now();\nfor (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: performance.now() - t0 > ${ms} }) }) }) {}\n`;
     writeFileSync(join(sandboxDir, "wait.js"), `${until(3000)}export default {};\n`);
     writeFileSync(join(sandboxDir, "parent.js"), [
@@ -30318,11 +30319,13 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
       "console.log(JSON.stringify({ kind: child.failureKind, error: child.error }));",
       "",
     ].join("\n"));
-    const nested = run([RUNNER, "--sandbox", "--timeout=4000", "--modules=wait.js", "parent.js"], sandboxDir);
-    const nestedLine = nested.stdout.split("\n").find(line => line.startsWith("{")) ?? "";
-    const nestedResult = nestedLine ? JSON.parse(nestedLine) : {};
-    if (nested.exitCode !== 0 || nestedResult.kind !== "timeout" || String(nestedResult.error).includes(sandboxDir))
-      throw new Error(`Runner --sandbox: a nested run whose set-up spends its parent's time should end as a timeout, got exit ${nested.exitCode}:\n${nested.stdout}${nested.stderr}`);
+    expectInOneOfThreeAttempts("Runner --sandbox: a nested run whose set-up spends its parent's time should end as a timeout", () => {
+      const nested = run([RUNNER, "--sandbox", "--timeout=4000", "--modules=wait.js", "parent.js"], sandboxDir);
+      const nestedLine = nested.stdout.split("\n").find(line => line.startsWith("{")) ?? "";
+      const nestedResult = nestedLine ? JSON.parse(nestedLine) : {};
+      return nested.exitCode === 0 && nestedResult.kind === "timeout" && !String(nestedResult.error).includes(sandboxDir)
+        ? undefined : `got exit ${nested.exitCode}:\n${nested.stdout}${nested.stderr}`;
+    });
 
     // --max-stack: a recursion in a globals module, a manifest or the host environment module is refused there
     const stackDir = join(tmp, "stack");
