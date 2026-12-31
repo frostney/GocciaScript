@@ -73,7 +73,7 @@ function TryICUSelectPluralDecimal(const ALocale, AValue: string;
 // The categories the locale's plural rules can select, "other" among them, in the
 // order of ICU's rules.
 function TryICUGetPluralCategories(const ALocale: string;
-  APluralType: TIntlPluralType;
+  const APluralType: TIntlPluralType;
   out ACategories: Goccia.IntlTypes.TStringArray): Boolean;
 
 function TryICUGetDisplayName(const ALocale, ACode: string;
@@ -316,7 +316,7 @@ begin
 end;
 
 function TryICUGetPluralCategories(const ALocale: string;
-  APluralType: TIntlPluralType;
+  const APluralType: TIntlPluralType;
   out ACategories: Goccia.IntlTypes.TStringArray): Boolean;
 begin
   SetLength(ACategories, 0);
@@ -4731,7 +4731,7 @@ end;
 { ALocale's plural rules, which the caller closes with UplrulesClose; nil when
   ICU cannot give them }
 function OpenICUPluralRules(const ALocale: string;
-  APluralType: TIntlPluralType): Pointer;
+  const APluralType: TIntlPluralType): Pointer;
 var
   Status: TICUErrorCode;
   LocaleBytes: TBytes;
@@ -4854,7 +4854,7 @@ begin
 end;
 
 function TryICUGetPluralCategories(const ALocale: string;
-  APluralType: TIntlPluralType;
+  const APluralType: TIntlPluralType;
   out ACategories: Goccia.IntlTypes.TStringArray): Boolean;
 var
   Status: TICUErrorCode;

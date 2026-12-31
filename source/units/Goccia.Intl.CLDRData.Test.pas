@@ -23,7 +23,7 @@ type
 
 // The categories the embedded data has rules for, or 'none' without an entry.
 // Scripts see this data only where ICU cannot name a locale's categories.
-function PluralCategories(const ALocale: string; ACardinal: Boolean): string;
+function PluralCategories(const ALocale: string; const ACardinal: Boolean): string;
 var
   Rules: TIntlPluralRuleSet;
 begin
