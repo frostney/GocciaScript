@@ -709,7 +709,7 @@ GOCCIA_NURSERY_KB=16 GOCCIA_GC_VERIFY=1 build/GocciaTestRunner -P tests/built-in
   as `BAD` and a plain run that does not pass as `FAIL` ([what each means](../garbage-collector.md#gc-stress-and-verification)).
 
 It prints the number of `OK` lines and every other line, and exits 1 when one is `BAD` or `FAIL`. It exits 2 when none
-is but the pass is incomplete: a script or test file is `TIMEOUT`, or a part is `LEFT OUT`, such as the bundles when
+is but the pass is incomplete: a bundle, script or test file is `TIMEOUT`, or a part is `LEFT OUT`, such as the bundles when
 `GOCCIA_WT_DIR` or `GOCCIA_JS_DIR` is not set or holds none ([what each exit status means](../garbage-collector.md#gc-stress-and-verification)).
 The sweep and `gcstress-tests.py` each run a temporary copy of their binary, so rebuilding it meanwhile does not fail the
 rest of the run. A `TIMEOUT` is no finding: verifying a large heap at every collection is slow, which is why the tests that

@@ -669,6 +669,17 @@ with tempfile.TemporaryDirectory(prefix='goccia-run262-test-') as tmp:
             f'rc={p.returncode} out={p.stdout!r} err={p.stderr!r}',
         )
 
+    # a bundle the table does not list: one that fails must not pass unseen
+    wt_unlisted = os.path.join(tmp, 'wt-unlisted')
+    write_file(os.path.join(wt_unlisted, 'web-tooling-sample.js'), 'console.log("DIGEST 1:abc123");\n')
+    write_file(os.path.join(wt_unlisted, 'web-tooling-zz.js'), 'throw new Error("unlisted");\n')
+    p = run_cmd(['sh', GATE, 'wt-unlisted', 'base'], env=dict(env_wt_ok, GOCCIA_WT_DIR=wt_unlisted))
+    check(
+        'gate-unlisted-bundle-fails',
+        p.returncode != 0 and "digests 2 mismatch: ['web-tooling-zz']" in p.stdout,
+        f'rc={p.returncode} out={p.stdout!r} err={p.stderr!r}',
+    )
+
 if fails:
     print(f'run262-test: {fails} failed, {passed} passed')
     sys.exit(1)

@@ -35,12 +35,14 @@ PASSING = {
     'tests/a.js': report(3),
 }
 FOLDERS = {'GOCCIA_WT_DIR': 'wt', 'GOCCIA_JS_DIR': 'js'}
-KILLED_SWEEP = 'import os\nprint("BAD tests/a.js: stressed run crashed", flush=True)\nos.kill(os.getpid(), 9)\n'
+KILLED_SWEEP = 'import os\nprint("%s", end="", flush=True)\nos.kill(os.getpid(), 9)\n'
 
 # name: (files changed (None: absent), folders changed (None: not set), exit status, OK lines, the other lines)
 CASES = {
     'everything passes': ({}, {}, 0, 5, []),
     'everything passes, the AWFY bundles too': ({}, {'GOCCIA_AWFY_DIR': 'awfy'}, 0, 6, []),
+    'a bundle folder has a space and a quote in its name': (
+        {"j s'/jetstream-b.js": """echo '{"verificationPassed":true}'"""}, {'GOCCIA_JS_DIR': "j s'"}, 0, 5, []),
     # findings
     'a bundle crashes': ({'js/jetstream-a.js': 'echo fault; exit 70'}, {}, 1, 4, ['BAD jetstream-a: exit 70, fault']),
     'a digest differs': ({'wt/web-tooling-a.js': 'echo "DIGEST 1:abd"'}, {}, 1, 4, ['BAD web-tooling-a: DIGEST 1:abd']),
@@ -48,6 +50,14 @@ CASES = {
         {'wt/web-tooling-b.js': 'echo done'}, {}, 1, 5, ['BAD web-tooling-b: done']),
     'a regression script fails': (
         {'scripts/engine/regress/b.js': 'echo wrong value'}, {}, 1, 4, ['BAD regress-b (16 KB): exit 0, wrong value']),
+    'a regression script crashes after its ok': (
+        {'scripts/engine/regress/b.js': 'echo ok; exit 70'}, {}, 1, 4, ['BAD regress-b (16 KB): exit 70, ok']),
+    'a regression script fails at the largest nursery only': (
+        {'scripts/engine/regress/b.js': '[ $GOCCIA_NURSERY_KB = 128 ] || echo ok'}, {}, 1, 4,
+        ['BAD regress-b (128 KB): exit 0, ']),
+    'the report is removed after a finding': (
+        {'js/jetstream-a.js': 'echo fault; exit 70', 'scripts/engine/regress/b.js': 'rm -rf build/engine; echo ok'}, {},
+        1, 4, ['BAD jetstream-a: exit 70, fault']),
     'a finding quotes bytes that are no text': (
         {'scripts/engine/regress/b.js': r"printf 'wrong \377\n'"}, {}, 1, 4,
         ['BAD regress-b (16 KB): exit 0, wrong \ufffd']),
@@ -56,6 +66,7 @@ CASES = {
         ['BAD tests/b.js: ...']),
     'a test file fails plainly': ({'tests/b.js': report(2, 1)}, {}, 1, 4, ['FAIL tests/b.js: ...']),
     # incomplete: 124 is what `timeout` exits with
+    'a bundle times out': ({'js/jetstream-a.js': 'exit 124'}, {}, 2, 4, ['TIMEOUT jetstream-a: past 3600 s']),
     'a regression script times out': (
         {'scripts/engine/regress/b.js': 'exit 124'}, {}, 2, 4,
         ['TIMEOUT regress-b (16 KB): rerun it at 16, 64 and 128 KB']),
@@ -81,18 +92,24 @@ CASES = {
     'the test sweep prints nothing and exits 0': (
         {'scripts/engine/gcstress-tests.py': ''}, {}, 2, 4,
         ['LEFT OUT test files: gcstress-tests.py ended without a result (exit status 0)']),
+    'the test sweep is killed within a line': (
+        {'scripts/engine/gcstress-tests.py': KILLED_SWEEP % 'TIMEOUT tests/b.js'}, {}, 2, 4,
+        ['TIMEOUT tests/b.js', 'LEFT OUT test files: gcstress-tests.py ended without a result (exit status 137)']),
+    'the report cannot be written': ({'scripts/engine/regress/b.js': 'rm -rf build/engine; echo ok'}, {}, 2, 5, []),
     # the stand-in's parents are `timeout`, the $( ) around it and the worker xargs started
     'a worker is killed': (
         {'scripts/engine/regress/b.js': 'worker=$(ps -o ppid= -p $(ps -o ppid= -p $PPID)); kill -9 $worker'}, {}, 2, 4,
         ['LEFT OUT regression scripts: 1 of 2 gave no result']),
     # a finding decides, whatever else is missing
     'a finding beside what is missing': (
-        {'scripts/engine/gcstress-tests.py': KILLED_SWEEP, 'scripts/engine/regress/a.js': 'exit 124'},
+        {'scripts/engine/gcstress-tests.py': KILLED_SWEEP % 'BAD tests/a.js: stressed run crashed',
+         'scripts/engine/regress/a.js': 'exit 124'},
         {'GOCCIA_WT_DIR': None}, 1, 2,
         ['LEFT OUT Web Tooling bundles: GOCCIA_WT_DIR is not set',
          'TIMEOUT regress-a (16 KB): rerun it at 16, 64 and 128 KB', 'BAD tests/a.js: stressed run crashed',
          'LEFT OUT test files: gcstress-tests.py ended without a result (exit status 137)']),
     'the engine is not built': ({'build/engine/goccia': None}, {}, 2, None, []),
+    'GocciaTestRunner is not built': ({'build/GocciaTestRunner': None}, {}, 2, None, []),
 }
 
 
