@@ -555,8 +555,8 @@ Its exit status says how the pass ended:
 | 2 | No `BAD` or `FAIL` line, but the pass is incomplete: a `TIMEOUT` line, a `LEFT OUT` line, a report that could not be written, or a run that could not start, such as one without a built engine |
 
 `LEFT OUT` names a part that did not run, or not to its end, and the reason: `GOCCIA_WT_DIR` or `GOCCIA_JS_DIR` is not
-set or holds no bundles, `GOCCIA_AWFY_DIR` is set and holds none, scripts gave no result, or `gcstress-tests.py` ended
-without one. The other parts still run. To check only test files, run `gcstress-tests.py` by itself, which exits 1 for a
+set or holds no bundles, `GOCCIA_WT_DIR` lacks one that `digests.txt` lists, `GOCCIA_AWFY_DIR` is set and holds none, a
+bundle or script gave no result, or `gcstress-tests.py` ended without one. The other parts still run. To check only test files, run `gcstress-tests.py` by itself, which exits 1 for a
 `BAD` or `FAIL` file and 0 otherwise, also when a file is `TIMEOUT`. A `TIMEOUT` file is checked when it passes on its
 own without the 600 seconds, as below with `--timeout=0`.
 

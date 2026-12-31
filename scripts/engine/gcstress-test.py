@@ -45,6 +45,9 @@ CASES = {
         {"j s'/jetstream-b.js": """echo '{"verificationPassed":true}'"""}, {'GOCCIA_JS_DIR': "j s'"}, 0, 5, []),
     # findings
     'a bundle crashes': ({'js/jetstream-a.js': 'echo fault; exit 70'}, {}, 1, 4, ['BAD jetstream-a: exit 70, fault']),
+    'a bundle reports a wrong result': (
+        {'js/jetstream-a.js': """echo '{"verificationPassed":false}'"""}, {}, 1, 4,
+        ['BAD jetstream-a: {"verificationPassed":false}']),
     'a digest differs': ({'wt/web-tooling-a.js': 'echo "DIGEST 1:abd"'}, {}, 1, 4, ['BAD web-tooling-a: DIGEST 1:abd']),
     'a bundle without an expected digest prints none': (
         {'wt/web-tooling-b.js': 'echo done'}, {}, 1, 5, ['BAD web-tooling-b: done']),
@@ -83,6 +86,9 @@ CASES = {
     'a bundle folder holds no bundles': (
         {'wt/web-tooling-a.js': None, 'wt/other.js': 'echo ok'}, {}, 2, 4,
         ['LEFT OUT Web Tooling bundles: GOCCIA_WT_DIR has no web-tooling-*.js: wt']),
+    'a bundle with an expected digest is missing': (
+        {'scripts/engine/digests.txt': 'web-tooling-a | %s\nweb-tooling-b | %s\n' % (DIGEST, DIGEST)}, {}, 2, 5,
+        ['LEFT OUT Web Tooling bundles: GOCCIA_WT_DIR lacks web-tooling-b']),
     'a given AWFY folder holds no bundles': (
         {}, {'GOCCIA_AWFY_DIR': 'nowhere'}, 2, 5,
         ['LEFT OUT AWFY bundles: GOCCIA_AWFY_DIR has no awfy-*.js: nowhere']),
@@ -110,7 +116,9 @@ CASES = {
          'LEFT OUT test files: gcstress-tests.py ended without a result (exit status 137)']),
     'the engine is not built': ({'build/engine/goccia': None}, {}, 2, None, []),
     'GocciaTestRunner is not built': ({'build/GocciaTestRunner': None}, {}, 2, None, []),
+    'the nursery size is no number': ({}, {}, 2, None, []),
 }
+ARGUMENTS = {'the nursery size is no number': ['16k']}
 
 
 def check(name, changed, folders, want_status, want_ok, want_lines):
@@ -130,7 +138,8 @@ def check(name, changed, folders, want_status, want_ok, want_lines):
             os.chmod(path, 0o755)
         env = {k: v for k, v in os.environ.items() if not k.startswith('GOCCIA_')}
         env.update({k: v for k, v in dict(FOLDERS, **folders).items() if v is not None})
-        p = subprocess.run(['bash', os.path.join(engine, 'gcstress.sh')], env=env, capture_output=True, timeout=120)
+        p = subprocess.run(['bash', os.path.join(engine, 'gcstress.sh')] + ARGUMENTS.get(name, []), env=env,
+                           capture_output=True, timeout=120)
         stdout, stderr = (b.decode('utf-8', 'replace') for b in (p.stdout, p.stderr))
         lines = [re.sub(r'^((?:BAD|FAIL) tests/b\.js: ).*', r'\1...', l) for l in stdout.splitlines()]
         want = [] if want_ok is None else ['ok: %d' % want_ok] + want_lines

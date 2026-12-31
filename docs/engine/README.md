@@ -763,7 +763,7 @@ GOCCIA_QJS=/path/to/qjs GOCCIA_WT_DIR=... GOCCIA_JS_DIR=... scripts/engine/wallc
 ```
 
 `gate.sh` writes `build/engine/gate/NEW.json` and compares it with `BASE.json`, failing on a runner error, a 0-test
-run, any `WRAPPER_INFRA` result in `NEW` or `BASE`, a newly failing pair, or a Web Tooling bundle that fails or whose digest is not the expected one (and noting
+run, any `WRAPPER_INFRA` result in `NEW` or `BASE`, a pair that passed in `BASE` and now fails or did not run, or a Web Tooling bundle that fails, is missing or whose digest `digests.txt` does not expect (and noting
 on stderr when `GOCCIA_WT_DIR` is unset and digests are skipped); `run262.py` caps each host process's address space
 where `RLIMIT_AS` can be lowered and notes on stderr when a platform such as macOS refuses it and runs without that cap.
 `gcstress.sh` runs every bundle with a 256 KB nursery and `--gc-verify`, the scripts in `scripts/engine/regress` (a first line

@@ -9,14 +9,16 @@
 #   GOCCIA_TESTRUNNER_BIN  the GocciaTestRunner that runs tests/ (default build/GocciaTestRunner)
 # Every step runs a copy of those binaries, made in a temporary directory at the start and removed at the end, so a
 # rebuild of build/engine/goccia during the run (the build replaces that file) does not fail what is left of it.
-# Writes build/engine/gcstress.txt and prints its count of OK lines and every other line. A part that did not run, such as
-# the bundles without their folder, is LEFT OUT with its reason; the other parts still run. The report is made in the
+# Writes build/engine/gcstress.txt and prints its count of OK lines and every BAD, FAIL, TIMEOUT and LEFT OUT line. A part
+# that did not run, such as the bundles without their folder, is LEFT OUT with its reason; the other parts still run. The report is made in the
 # temporary directory, so another run, or a file removed or not writable in build/engine, cannot hide a finding.
 # Exit status: 0 when all of it passed; 1 when something is BAD or FAIL; 2 when nothing is, but something is TIMEOUT or
-# LEFT OUT, or the run could not start, so the pass is incomplete.
+# LEFT OUT, the report could not be written or the run could not start, so the pass is incomplete.
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT" || exit 2
 KB=${1:-256}; ref=scripts/engine/digests.txt
+# the engine would take its default nursery for anything else
+[ "$KB" -gt 0 ] || { echo "gcstress.sh: not a nursery size in KB: $KB" >&2; exit 2; }
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/gcstress.XXXXXX") || exit 2
 trap 'rm -rf "$WORK"' EXIT
 ENGINE=$WORK/goccia
@@ -24,9 +26,12 @@ cp "${GOCCIA_ENGINE_BIN:-build/engine/goccia}" "$ENGINE" || exit 2
 TESTRUNNER=$WORK/GocciaTestRunner
 cp "${GOCCIA_TESTRUNNER_BIN:-build/GocciaTestRunner}" "$TESTRUNNER" || exit 2
 REPORT=$WORK/report
-incomplete=
-# add FILE: adds its lines to the report, each ended even when its writer was cut off, and publishes the report so far
+finding=; incomplete=
+# add FILE: adds its lines to the report, each ended even when its writer was cut off, notes what they say of the pass,
+# and publishes the report so far. A grep that fails with anything but 1 did not read them.
 add() {
+  grep -qaE '^(BAD|FAIL) ' "$1" && finding=1
+  grep -qaE '^(TIMEOUT|LEFT OUT) ' "$1"; [ $? = 1 ] || incomplete=1
   grep -a '' "$1" >> "$REPORT" || [ $? = 1 ] || incomplete=1
   cp "$REPORT" build/engine/gcstress.txt || incomplete=1
 }
@@ -60,7 +65,7 @@ regress() {
 export -f run regress; export ENGINE KB ref
 # left_out PART REASON: said at once, before hours of other parts, and again with the report
 left_out() {
-  incomplete=1
+  incomplete=1   # also when the line cannot be written
   echo "LEFT OUT $1: $2" > "$WORK/left"
   cat "$WORK/left" >&2
   add "$WORK/left"
@@ -84,6 +89,10 @@ each() {
   [ "$lines" -eq $# ] || left_out "$part" "$(($# - lines)) of $# gave no result"
 }
 bundles GOCCIA_WT_DIR web-tooling "Web Tooling bundles"
+if [ ${#BUNDLES[@]} != 0 ]; then
+  missing=$(while read -r n _; do [ -e "$GOCCIA_WT_DIR/$n.js" ] || echo "$n"; done < $ref | xargs)
+  [ -z "$missing" ] || left_out "Web Tooling bundles" "GOCCIA_WT_DIR lacks $missing"
+fi
 bundles GOCCIA_JS_DIR jetstream "JetStream bundles"
 [ -z "${GOCCIA_AWFY_DIR:-}" ] || bundles GOCCIA_AWFY_DIR awfy "AWFY bundles"
 [ ${#BUNDLES[@]} = 0 ] || each 16 run bundles "${BUNDLES[@]}"
@@ -98,6 +107,5 @@ fi
 # -a: a line can quote bytes that are no text
 echo "ok: $(grep -ac '^OK' "$REPORT")"
 grep -aE '^(BAD|FAIL|TIMEOUT|LEFT OUT) ' "$REPORT"
-if grep -qaE '^(BAD|FAIL) ' "$REPORT"; then exit 1; fi
-# 1: grep read the report and found no such line
-grep -qaE '^(TIMEOUT|LEFT OUT) ' "$REPORT"; [ $? = 1 ] && [ -z "$incomplete" ] || exit 2
+[ -z "$finding" ] || exit 1
+[ -z "$incomplete" ] || exit 2
