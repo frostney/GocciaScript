@@ -28,7 +28,8 @@ know another realm's objects.
 - A function whose code could not be compiled or read is left as it was, and its next call tries again.
 - A realm that the system has no memory for is dropped whole, and the run ends as out of memory.
 - A module whose load, link or evaluation the shortage ended counts as not loaded: its next import starts again
-  from its file.
+  from its file. So does a module that waited for such a module, and the rest of a body with top-level `await` does not
+  run. What a script itself waits for in the work that ended stays pending, as any promise nobody settles.
 - What the engine shares between runs changes only once the memory for it is there: a table that grows is built beside
   the one in use, a hidden class is made known last, and a system library counts as tried only after the attempt.
 

@@ -212,7 +212,8 @@ procedure SupersedeAbortedModules(RecordMark: Integer; EvalMark: Int64);
   exception, or the engine's next step does }
 procedure SupersedeCutShortModules;
 { after an exception of the engine's own (the system had no memory) ended a step: the same for the records whose
-  evaluation started after EvalMark and was running then }
+  evaluation started after EvalMark and was running then, for those whose evaluation went on in the job it ended, and
+  for all that wait for one of them. None of their bodies goes on, and a promise of their evaluation stays pending }
 procedure SupersedeStoppedModules(EvalMark: Int64);
 { the file eligible for a code frame at Path, if a guest module loaded after Mark records came from it }
 function ModuleSourcePathSince(const Path: UnicodeString; Mark: Integer): UnicodeString;
@@ -393,6 +394,8 @@ type
     Bytecode: Boolean;
     { an exception of the host's ended its evaluation (SupersedeCutShortModules) }
     CutShort: Boolean;
+    { an exception of the engine's own ended the job its evaluation went on in (SupersedeStoppedModules) }
+    Stopped: Boolean;
     { the next record, in the order they were made, that RecordTable keeps under this one's key (NextByKey) or
       PathTable under this one's path (NextByPath); nil for the last, and for a superseded record }
     NextByKey, NextByPath: TModRec;
@@ -416,6 +419,8 @@ const
   RS = 8; rTable = 0; rGen = 1; rNS = 2; rMeta = 3; rError = 4; rDNS = 5; rCap = 6;
   { the promise of a body with top-level await that has not ended }
   rBody = 7;
+  { a generator's KindFlags once it completed }
+  GEN_DONE = 3;
 
 threadvar
   { A Script's imports form their own module for each entry. A REPL can reuse the same entry name. }
@@ -3537,10 +3542,10 @@ var Stack: TList<TModRec>; Index, I: Integer;
 begin
   if (M.Status in [msEvaluatingAsync, msEvaluated]) and (M.CycleRoot <> nil) then M := M.CycleRoot;
   if HasCap(M) then Exit(GetRoot(M, rCap));
-  if not IsObject(P) then P := NewPendingPromise;
-  SetRoot(M, rCap, P);
   Stack := TList<TModRec>.Create;
   try
+    if not IsObject(P) then P := NewPendingPromise;
+    SetRoot(M, rCap, P);
     Index := 0;
     if not InnerEval(M, Stack, Index) then
     begin
@@ -4920,6 +4925,7 @@ procedure SupersedeAbortedModules(RecordMark: Integer; EvalMark: Int64);
 var I: Integer; M: TModRec; WasSuperseded: TArray<Boolean>;
 begin
   if Mods = nil then Exit;
+  SupersedeStoppedModules(EvalMark);
   if RecordMark < 0 then RecordMark := 0;
   if RecordMark > Mods.Count then RecordMark := Mods.Count;
   WasSuperseded := SupersededNow;
@@ -4944,22 +4950,95 @@ begin
   SupersedeWithThem(WasSuperseded);
 end;
 
-procedure SupersedeStoppedModules(EvalMark: Int64);
-var I: Integer; M: TModRec; WasSuperseded: TArray<Boolean>; Any: Boolean;
+{ (ReactionStopped) the record whose evaluation the job was to go on with, if any }
+procedure MarkStopped(Target: TValue);
+var I: Integer; M: TModRec;
 begin
-  if Mods = nil then Exit;
-  Any := False;
-  for I := 0 to Mods.Count - 1 do
-    Any := Any or ((Mods[I].Status = msEvaluating) and (Mods[I].EvalStart > EvalMark));
-  if not Any then Exit;
-  WasSuperseded := SupersededNow;
+  if (Mods = nil) or not IsObject(Target) then Exit;
+  if (ObjOf(Target)^.OKind = okNative) and ((ObjOf(Target)^.Native = @AsyncFulfilledFn) or
+    (ObjOf(Target)^.Native = @AsyncRejectedFn)) then
+  begin
+    Mods[ObjOf(Target)^.Pad and MAX_NATIVE_DATA].Stopped := True;
+    Exit;
+  end;
+  if ObjOf(Target)^.OKind <> okAsyncGen then Exit;
   for I := 0 to Mods.Count - 1 do
   begin
     M := Mods[I];
-    if (M.Status = msEvaluating) and (M.EvalStart > EvalMark) and (not M.Superseded or M.EarlierEntry) then
-      SupersedeCut(M, WasSuperseded);
+    if (M.Status = msEvaluatingAsync) and RootInReach(M, rGen) and (GetRoot(M, rGen) = Target) then
+    begin
+      M.Stopped := True;
+      Exit;
+    end;
   end;
-  SupersedeWithThem(WasSuperseded);
+end;
+
+{ whether M's evaluation has a promise that nothing settled }
+function CapPending(M: TModRec): Boolean;
+var V: TValue;
+begin
+  Result := RootInReach(M, rCap) and HasCap(M) and (PromiseStatus(GetRoot(M, rCap), V) = 0);
+end;
+
+procedure SupersedeStoppedModules(EvalMark: Int64);
+var I, Next: Integer; M: TModRec; L: TRecordSet; WasSuperseded: TArray<Boolean>;
+
+  { the records that wait for those of L from Next on }
+  procedure AddWaiting;
+  var J: Integer; Waited: TModRec;
+  begin
+    while Next < L.Items.Count do
+    begin
+      Waited := L.Items[Next];
+      for J := 0 to High(Waited.AsyncParents) do L.Add(Waited.AsyncParents[J]);
+      Inc(Next);
+    end;
+  end;
+
+begin
+  if Mods = nil then Exit;
+  L := TRecordSet.Create;
+  try
+    for I := 0 to Mods.Count - 1 do
+    begin
+      M := Mods[I];
+      { (evaluated with its promise pending: the exception came in between) }
+      if M.Stopped or ((M.Status = msEvaluating) and (M.EvalStart > EvalMark)) or
+        ((M.Status = msEvaluated) and CapPending(M)) then L.Add(M);
+    end;
+    if L.Items.Count = 0 then Exit;
+    Next := 0;
+    AddWaiting;
+    { an async cycle goes as a whole }
+    for I := 0 to Mods.Count - 1 do
+    begin
+      M := Mods[I];
+      if (M.Status = msEvaluatingAsync) and (M.CycleRoot <> nil) and L.Contains(M.CycleRoot) then L.Add(M);
+    end;
+    AddWaiting;
+    WasSuperseded := SupersededNow;
+    { what a deferred namespace that is still held throws from now on }
+    PushRoot(MakeError(ErrorProto, SErrorModuleEvaluationStopped));
+    for I := 0 to L.Items.Count - 1 do
+    begin
+      M := L.Items[I];
+      M.Stopped := False;
+      { one that ended before }
+      if not (M.Status in [msEvaluating, msEvaluatingAsync]) and not CapPending(M) then Continue;
+      { as AsyncModuleExecutionRejected leaves it: a module it waited for passes it over }
+      M.Status := msEvaluated;
+      M.AsyncOrder := -1;
+      SetEvalError(M, RootAt(TempTop - 1));
+      { an await of its body may still be queued, or be settled later }
+      if M.Info.HasTLA and IsObject(GetRoot(M, rGen)) then SetKindFlags(ObjOf(GetRoot(M, rGen)), GEN_DONE);
+      if CapPending(M) then CutPromiseShort(GetRoot(M, rCap));
+      if not M.Superseded or M.EarlierEntry then SupersedeCut(M, WasSuperseded);
+    end;
+    PopRoots(1);
+    SupersedeWithThem(WasSuperseded);
+  finally
+    L.Free;
+  end;
 end;
 
 procedure SupersedeCutShortModules;
@@ -5104,6 +5183,7 @@ initialization
   {$I Goccia.Modules.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaModulesThreadvarCleanup);
   HostExceptionLeaves := @SupersedeCutShortModules;
+  ReactionStopped := @MarkStopped;
   InitCriticalSection(StoredArtifactsLock);
   StoredArtifacts := TDictionary<RawByteString, Byte>.Create(TSeededRawByteStringComparer.Create);
   StoredArtifactOrder := TQueue<RawByteString>.Create;

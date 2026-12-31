@@ -382,6 +382,11 @@ begin
     'export const x = [y].map((v) => v + data.z)[0];');
   WriteFile('leaf.mjs', 'import { x } from "./dep.mjs"; export const y = 1; export const later = () => x;');
   WriteFile('data.json', '{ "z": 2 }');
+  { waiting.mjs waits for awaits.mjs, and has a dependency that comes after it }
+  WriteFile('awaits.mjs', 'globalThis.evaluating?.(); await 0; globalThis.awaited++; export const d = [1].map((v) => v + 1)[0]; await d;');
+  WriteFile('plain.mjs', 'export const e = [2].map((v) => v + 1)[0];');
+  WriteFile('waiting.mjs', 'import { d } from "./awaits.mjs"; import { e } from "./plain.mjs"; ' +
+    'globalThis.waited++; export const a = [d, e].join();');
   Engine := NewEngine;
   try
     Engine.SourceKind := gskModule;
@@ -394,21 +399,47 @@ begin
   WriteFile('code.gbc', Code);
 end;
 
-{ the modules a run loads, each time in a new engine: imported by a Module's entry (AStep False), or by import() in a
-  host's steps }
-procedure CheckModules(const AName: UnicodeString; AStep: Boolean);
+type
+  { the modules of a run: Source, a Module's entry or the Script of a host's step, leaves Expected in out. The refusals
+    begin with the run, or (Arms) where Source has arm() called }
+  TModuleCase = record
+    Name: UnicodeString;
+    Step, Arms: Boolean;
+    Source, Expected: UnicodeString;
+  end;
+
 const
-  EXPECTED = '3,4,3,object';
-  ENTRY = 'import { x } from "./dep.mjs"; import { c } from "./code.gbc"; import * as leaf from "./leaf.mjs"; ' +
-    'globalThis.out = [x, c, leaf.later(), typeof leaf].join();';
-  STEP = 'globalThis.out = ""; Promise.all([import("./dep.mjs"), import("./code.gbc")]).then(([dep, code]) => ' +
-    'import("./leaf.mjs").then((leaf) => { globalThis.out = [dep.x, code.c, leaf.later(), typeof leaf].join(); }));';
+  { each body runs at most once in a run: not at all when the refusal came after its end }
+  AWAIT_COUNTS = 'globalThis.awaited = 0; globalThis.waited = 0; ';
+  AWAIT_OUT = 'globalThis.out = [m.a, globalThis.waited < 2, globalThis.awaited < 2].join();';
+
+
+  MODULE_CASES: array[0..3] of TModuleCase = (
+    (Name: 'modules'; Step: False; Arms: False;
+     Source: 'import { x } from "./dep.mjs"; import { c } from "./code.gbc"; import * as leaf from "./leaf.mjs"; ' +
+       'globalThis.out = [x, c, leaf.later(), typeof leaf].join();';
+     Expected: '3,4,3,object'),
+    (Name: 'modules in steps'; Step: True; Arms: False;
+     Source: 'globalThis.out = ""; Promise.all([import("./dep.mjs"), import("./code.gbc")]).then(([dep, code]) => ' +
+       'import("./leaf.mjs").then((leaf) => { globalThis.out = [dep.x, code.c, leaf.later(), typeof leaf].join(); }));';
+     Expected: '3,4,3,object'),
+    (Name: 'modules that await'; Step: False; Arms: False;
+     Source: AWAIT_COUNTS + 'const m = await import("./waiting.mjs"); ' + AWAIT_OUT;
+     Expected: '2,3,true,true'),
+    { every allocation of the evaluation: of the many before it only the first are all refused }
+    (Name: 'the evaluation of modules that await'; Step: True; Arms: True;
+     Source: 'globalThis.out = ""; globalThis.evaluating = arm; ' + AWAIT_COUNTS +
+       'import("./waiting.mjs").then((m) => { ' + AWAIT_OUT + ' });';
+     Expected: '2,3,true,true'));
+
+{ the modules a run loads, each time in a new engine }
+procedure CheckModules(const ACase: TModuleCase);
 var
   Engine: TGocciaEngine;
   Got: UnicodeString;
   Refusals, Kept: Integer;
 
-  { ENTRY or STEP, armed; what it left in out }
+  { the case's source, armed; what it left in out }
   function Load: UnicodeString;
   var
     R: TGocciaRunResult;
@@ -416,11 +447,11 @@ var
   begin
     try
       Refused := False;
-      ArmNow;
-      if AStep then
+      if not ACase.Arms then ArmNow;
+      if ACase.Step then
       begin
         Engine.SourceKind := gskScript;
-        R := Engine.Start(Dir + 'step.js', STEP);
+        R := Engine.Start(Dir + 'step.js', ACase.Source);
         Turns := 0;
         while (R.ErrorMessage = '') and R.HasPending and (Turns < 100) do
         begin
@@ -431,7 +462,7 @@ var
       else
       begin
         Engine.SourceKind := gskModule;
-        R := Engine.Run(Dir + 'entry.mjs', ENTRY);
+        R := Engine.Run(Dir + 'entry.mjs', ACase.Source);
       end;
       Armed := False;
       if R.ErrorMessage <> '' then Exit('<' + R.ErrorMessage + '>');
@@ -454,7 +485,7 @@ begin
       Got := Load;
       if not Refused then Break;
       Inc(Refusals);
-      if Got <> '<out of memory>' then Fail(AName + ', allocation ' + IntToStr(RefuseAt) + ' refused: ' + Got);
+      if Got <> '<out of memory>' then Fail(ACase.Name + ', allocation ' + IntToStr(RefuseAt) + ' refused: ' + Got);
       CollectMinor;
       CollectMajor;
       { the next run finds memory for everything }
@@ -462,15 +493,15 @@ begin
       RefuseAt := High(Integer);
       Got := Load;
       RefuseAt := Kept;
-      if Got <> EXPECTED then
-        Fail(AName + ', the run after allocation ' + IntToStr(RefuseAt) + ' was refused: ' + Got);
+      if Got <> ACase.Expected then
+        Fail(ACase.Name + ', the run after allocation ' + IntToStr(RefuseAt) + ' was refused: ' + Got);
     finally
       Engine.Free;
     end;
     RefuseAt := NextRefusal;
   end;
-  if Got <> EXPECTED then Fail(AName + ' after ' + IntToStr(Refusals) + ' refusals: ' + Got);
-  WriteLn(AName, ': ', Refusals, ' refusals, ', RefuseAt, ' allocations');
+  if Got <> ACase.Expected then Fail(ACase.Name + ' after ' + IntToStr(Refusals) + ' refusals: ' + Got);
+  WriteLn(ACase.Name, ': ', Refusals, ' refusals, ', RefuseAt, ' allocations');
 end;
 
 var
@@ -499,8 +530,8 @@ begin
   Dir := IncludeTrailingPathDelimiter(CreateUniqueTempDir('goccia-setup-no-memory-'));
   try
     WriteModules;
-    if Wanted('modules') then CheckModules('modules', False);
-    if Wanted('modules in steps') then CheckModules('modules in steps', True);
+    for I := Low(MODULE_CASES) to High(MODULE_CASES) do
+      if Wanted(MODULE_CASES[I].Name) then CheckModules(MODULE_CASES[I]);
   finally
     RemoveTempTree(Dir);
   end;
