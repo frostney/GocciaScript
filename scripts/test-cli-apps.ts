@@ -18016,7 +18016,7 @@ await section("Runner sandbox mode: fs errors are Node-shaped...", async () => {
 
 await section("Runner sandbox mode: fs resolves, renames and deletes as Node on Linux, and $ as a shell...", async () => {
   // Each row was read off Node 26 on Linux: the call, what comes of it, and the files after it when they changed. Every
-  // row runs in the sync, promise and callback form. Left out is where Node and the sandbox differ on purpose (ADR 0443).
+  // row runs in the sync, promise and callback form, and one says where Node's forms differ. Left out is where Node and the sandbox differ on purpose (ADR 0443).
   const before = "a.txt=a dir{in.txt=in} e1{} e2{} f.txt=f";
   const rows: [string, unknown[], string, string?][] = [
     ["readFile", ["f.txt/"], "ENOTDIR"], ["readFile", ["f.txt/../a.txt"], "ENOTDIR"], ["readFile", ["no/../a.txt"], "ENOENT"],
@@ -18034,7 +18034,9 @@ await section("Runner sandbox mode: fs resolves, renames and deletes as Node on 
     ["rm", ["e1"], "ERR_FS_EISDIR"], ["rm", ["dir"], "ERR_FS_EISDIR"], ["rm", ["f.txt/"], "ENOTDIR"], ["rm", [""], "ENOENT"],
     ["rm", ["f.txt/..", { recursive: true }], "ENOTDIR"], ["rm", ["", { recursive: true }], "ENOENT"],
     ["rm", ["dir/", { recursive: true }], "ok", "a.txt=a e1{} e2{} f.txt=f"], ["rm", ["f.txt"], "ok", "a.txt=a dir{in.txt=in} e1{} e2{}"],
+    // rmSync's result: Node's other two forms stop once dir is gone and leave the files after it
     ["rm", ["e1/../dir/..", { recursive: true }], "ok", ""],
+    ["rename", ["f.txt", "dir/../"], "EBUSY"], ["rename", ["f.txt", "e1/./"], "EBUSY"],
     ["rename", ["dir/../dir", "e1/."], "EBUSY"], ["rename", ["dir/.", "new"], "EBUSY"], ["rename", ["e1/..", "new"], "EBUSY"],
     ["rename", ["dir/.", "no/new"], "ENOENT"], ["rename", ["f.txt/.", "new"], "ENOTDIR"], ["rename", ["dir/in.txt", "dir"], "ENOTEMPTY"],
     ["rename", ["f.txt", "dir"], "EISDIR"], ["rename", ["f.txt", "e1"], "EISDIR"], ["rename", ["f.txt", "new/"], "ENOTDIR"],

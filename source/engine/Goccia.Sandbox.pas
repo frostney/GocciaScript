@@ -563,7 +563,7 @@ end;
 
 { sbRm(path, recursive) }
 function SB_Rm(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Path, Target: UnicodeString; Entry: TSandboxFsStat;
+var Path, Target: UnicodeString;
 begin
   if Box = nil then Exit(NoSandbox);
   Path := StrArg(Args, Argc, 1);
@@ -572,16 +572,13 @@ begin
     begin
       Target := AtCwd(Path, puDeleteTree);
       { Node empties a directory that is named by a last '..', and keeps it }
-      if (SandboxPathLastName(Path) = '..') and (Target <> '/') then
-        for Entry in Box.Fs.List(Target) do Box.Fs.DeletePath(Entry.Path, True)
-      else
-        Box.Fs.DeletePath(Target, True);
+      if SandboxPathLastName(Path) = '..' then Box.Fs.EmptyDirectory(Target)
+      else Box.Fs.DeletePath(Target, True);
     end
     else
     begin
       Target := AtCwd(Path);
-      { DeletePath refuses a read-only one as that }
-      if Box.Fs.IsDirectory(Target) and not Box.Fs.IsReadOnly(Target) then
+      if Box.Fs.IsDirectory(Target) then
         raise ESandboxFsNotRecursive.CreateFmt('%s: is a directory', [Target]);
       Box.Fs.DeletePath(Target);
     end;
@@ -624,10 +621,12 @@ begin
     end
     else
     begin
-      if Box.Fs.IsFile(Source) then Target := AtCwd(Dest, puNameFile)
-      else Target := AtCwd(Dest, puMakeDirectory);
+      Target := AtCwd(Dest, puMakeDirectory);
       EnsureNamesEntry(Path);
       EnsureNamesEntry(Dest);
+      { RenamePath refuses a read-only one as that }
+      if SandboxPathHasTrailingSeparator(Dest) and Box.Fs.IsFile(Source) and not Box.Fs.IsReadOnly(Target) then
+        raise ESandboxFsNotADirectory.CreateFmt('%s: not a directory', [Target]);
       Box.Fs.RenamePath(Source, Target);
     end;
   except

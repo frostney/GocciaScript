@@ -207,6 +207,8 @@ type
       var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
     procedure CmdRm(const AArgs: TStringArray;
       var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
+    { Refuses to copy or move a file or directory onto itself. }
+    procedure EnsureOtherFile(const ASource, ATarget: string);
     { Copies ASource to ATarget. A directory that is there already gets what
       ASource holds, as with cp -r. What cannot be copied costs only itself: an
       error line, and the rest goes on. }
@@ -3799,6 +3801,13 @@ begin
   end;
 end;
 
+procedure TSandboxShell.EnsureOtherFile(const ASource, ATarget: string);
+begin
+  if (ASource = ATarget) and FFs.Exists(ASource) then
+    raise ESandboxFsExists.CreateFmt('%s and %s are the same file',
+      [ASource, ATarget]);
+end;
+
 procedure TSandboxShell.CopyOnto(const ASource, ATarget: string;
   const ARecursive: Boolean; var AError: TSandboxShellBuffer;
   var AExitCode: Integer);
@@ -3808,6 +3817,7 @@ var
 begin
   PollWork;
   try
+    EnsureOtherFile(ASource, ATarget);
     if not FFs.IsDirectory(ATarget) or
       (FFs.IsDirectory(ASource) and not ARecursive) then
     begin
@@ -3913,6 +3923,7 @@ begin
     else
       TargetPath := DestNorm;
     try
+      EnsureOtherFile(SrcNorm, TargetPath);
       FFs.RenamePath(SrcNorm, TargetPath);
     except
       on E: ESandboxFsError do

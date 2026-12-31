@@ -59,6 +59,7 @@ type
     procedure ProbeTouch;
     procedure ProbeDelete;
     procedure ProbeDeleteRecursive;
+    procedure ProbeEmptyDirectory;
     procedure ProbeRename;
     procedure ProbeCopy;
     procedure ProbeCopyRecursive;
@@ -87,6 +88,7 @@ type
     procedure TestRenamePathReplacesWhatRenameDoes;
     procedure TestRefusedRenameKeepsItsTarget;
     procedure TestCopyPathNamesItsTarget;
+    procedure TestEmptyDirectoryKeepsTheDirectory;
     procedure TestMakeDirectoryTreeMakesEachName;
     procedure TestReadOnlyPathsRefuseFileWrites;
     procedure TestReadOnlyPathsRefuseCreatingAndTouching;
@@ -182,6 +184,8 @@ begin
     TestRefusedRenameKeepsItsTarget);
   Test('CopyPath copies to the path it is given, never into a directory',
     TestCopyPathNamesItsTarget);
+  Test('EmptyDirectory deletes all that is in a directory, or nothing',
+    TestEmptyDirectoryKeepsTheDirectory);
   Test('MakeDirectoryTree makes each missing name and returns the first',
     TestMakeDirectoryTreeMakesEachName);
   Test('Read-only paths refuse writes to existing and new files',
@@ -724,6 +728,11 @@ begin
   FFs.DeletePath(FProbePath, True);
 end;
 
+procedure TTestSandboxVirtualFileSystem.ProbeEmptyDirectory;
+begin
+  FFs.EmptyDirectory(FProbePath);
+end;
+
 procedure TTestSandboxVirtualFileSystem.ProbeRename;
 begin
   FFs.RenamePath(FProbePath, FProbeOther);
@@ -841,7 +850,6 @@ begin
   ExpectResolved(puFind, '/file.txt/', NOT_A_DIRECTORY);
   ExpectResolved(puDeleteTree, '/file.txt/', NOT_A_DIRECTORY);
   ExpectResolved(puMakeDirectory, '/new/', '/new');
-  ExpectResolved(puNameFile, '/new/', NOT_A_DIRECTORY);
   ExpectResolved(puWriteFile, '/new/', IS_A_DIRECTORY);
   ExpectResolved(puWriteFile, '/file.txt/', IS_A_DIRECTORY);
   ExpectResolved(puWriteFile, 'sub', IS_A_DIRECTORY);
@@ -857,7 +865,10 @@ begin
   ExpectResolved(puMakeDirectory, '/locked/new/a', 'ESandboxFsReadOnly');
   ExpectResolved(puWriteFile, '/locked/new/', 'ESandboxFsReadOnly');
   ExpectResolved(puWriteFile, '/locked/', 'ESandboxFsReadOnly');
-  ExpectResolved(puNameFile, '/locked/', 'ESandboxFsReadOnly');
+  FFs.MakeDirectory('/marked');
+  FFs.AddReadOnlyPath('/marked');
+  ExpectResolved(puWriteFile, '/marked', IS_A_DIRECTORY);
+  ExpectResolved(puWriteFile, '/marked/', IS_A_DIRECTORY);
   ExpectResolved(puFind, '/locked/new/a', NOT_FOUND);
 end;
 
@@ -933,6 +944,40 @@ begin
   Expect<Integer>(FFs.NodeCount).ToBe(3);
 end;
 
+procedure TTestSandboxVirtualFileSystem.TestEmptyDirectoryKeepsTheDirectory;
+var
+  Handle: TSandboxFsFile;
+begin
+  FFs.MakeDirectory('/dir/a/b', True);
+  FFs.MakeDirectory('/dir/z/marked', True);
+  FFs.WriteAllText('/dir/f.txt', 'text');
+  FFs.WriteAllText('/other.txt', 'kept');
+  Expect<string>(ProbeError(ProbeEmptyDirectory, '/')).ToBe(
+    'ESandboxFsInvalidPath: /: cannot empty the root');
+  Expect<string>(ProbeError(ProbeEmptyDirectory, '/other.txt')).ToBe(
+    'ESandboxFsNotADirectory: /other.txt: not a directory');
+  Handle := FFs.Open('/dir/f.txt', omRead);
+  try
+    Expect<string>(ProbeError(ProbeEmptyDirectory, '/dir')).ToBe(
+      'ESandboxFsBusy: /dir: resource busy (open handle)');
+  finally
+    Handle.Free;
+  end;
+  Expect<Integer>(FFs.NodeCount).ToBe(7);
+
+  FFs.EmptyDirectory('/dir');
+  Expect<Boolean>(FFs.IsDirectory('/dir')).ToBe(True);
+  Expect<Integer>(FFs.NodeCount).ToBe(2);
+  Expect<Int64>(FFs.UsedBytes).ToBe(4);
+  FFs.EmptyDirectory('/dir');
+
+  FFs.MakeDirectory('/dir/a', True);
+  FFs.MakeDirectory('/dir/z/marked', True);
+  FFs.AddReadOnlyPath('/dir/z/marked');
+  ExpectReadOnly(ProbeEmptyDirectory, '/dir');
+  Expect<Integer>(FFs.NodeCount).ToBe(5);
+end;
+
 { The results are those of Node 26 on Linux. }
 procedure TTestSandboxVirtualFileSystem.TestMakeDirectoryTreeMakesEachName;
 
@@ -985,6 +1030,9 @@ begin
   ExpectMade('', 'ESandboxFsNotFound', '');
   FFs.AddReadOnlyPath('/locked');
   ExpectMade('/locked/s/../../t', 'ESandboxFsReadOnly', '');
+  FFs.WriteAllText('/marked.txt', '');
+  FFs.AddReadOnlyPath('/marked.txt');
+  ExpectMade('/marked.txt/s', 'ESandboxFsReadOnly', '');
   { A path without a '..' is made whole or not at all. }
   ExpectMade('s/' + StringOfChar('s', 300), 'ESandboxFsNameTooLong', '');
   FFs.DeletePath('/work', True);

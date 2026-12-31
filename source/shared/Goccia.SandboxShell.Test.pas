@@ -418,6 +418,19 @@ begin
     'cp: /: cannot copy a directory into itself'#10);
   Expect<string>(Res.Output).ToBe('s/'#10);
 
+  { Onto itself }
+  Res := FShell.Exec('mkdir same && echo 1 > same/x; mv same .; ' +
+    'mv same/x same; cp same/x same/x; cp -r same .; cat same/x; rm -r same');
+  Expect<string>(Res.ErrorOutput).ToBe(
+    'mv: /work/same and /work/same are the same file'#10 +
+    'mv: /work/same/x and /work/same/x are the same file'#10 +
+    'cp: /work/same/x and /work/same/x are the same file'#10 +
+    'cp: /work/same and /work/same are the same file'#10);
+  Expect<string>(Res.Output).ToBe('1'#10);
+  Expect<Integer>(FShell.Exec('mv a.txt a.txt').ExitCode).ToBe(1);
+  Expect<string>(FShell.Exec('mv no no').ErrorOutput).ToBe(
+    'mv: /work/no: no such file or directory'#10);
+
   { Only -r deletes a directory, an empty one included. }
   Res := FShell.Exec('rm f; rm -f into');
   Expect<Integer>(Res.ExitCode).ToBe(1);
@@ -604,6 +617,14 @@ begin
   Expect<string>(Val).ToBe('orig');
   Expect<Boolean>(FShell.GetEnvironmentVariable('TEMP', Val)).ToBe(False);
   Expect<Boolean>(FShell.GetEnvironmentVariable('LEAK', Val)).ToBe(False);
+
+  { Only a directory can be one command's working directory. }
+  FFs.WriteAllText('/dir1/f.txt', '');
+  Opt.Cwd := 'f.txt';
+  Res := FShell.Exec('pwd', Opt);
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<string>(Res.ErrorOutput).ToBe('cd: f.txt: not a directory'#10);
+  Expect<string>(Res.Output).ToBe('');
 end;
 
 procedure TTestSandboxShell.TestExecCallbackReceivesStdinAndCwd;

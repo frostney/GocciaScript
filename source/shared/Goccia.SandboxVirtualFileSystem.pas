@@ -88,9 +88,7 @@ type
     puDeleteTree,
     { writes a file, new or not }
     puWriteFile,
-    { gives a file this name }
-    puNameFile,
-    { makes a directory, or gives one this name }
+    { makes a directory, or gives something this name }
     puMakeDirectory);
 
   ESandboxFsError = class(Exception);
@@ -261,6 +259,9 @@ type
     function MakeDirectoryTree(const APath, ABase: string): string;
     procedure DeletePath(const APath: string;
       const ARecursive: Boolean = False);
+    { Deletes everything in the directory APath, not the root, and keeps the
+      directory. A refused call deletes nothing. }
+    procedure EmptyDirectory(const APath: string);
     { Gives ASource the path ADestination, as rename does on Linux and macOS
       and so in Node: a file replaces a file and a directory an empty
       directory. Raises ESandboxFsIsADirectory for a file onto a directory,
@@ -952,7 +953,7 @@ end;
 function TSandboxVirtualFileSystem.ResolvePath(const APath, ABase: string;
   const AUse: TSandboxFsPathUse): string;
 const
-  MAKING_USES = [puWriteFile, puNameFile, puMakeDirectory];
+  MAKING_USES = [puWriteFile, puMakeDirectory];
 var
   Path: string;
   Segment: string;
@@ -1017,20 +1018,17 @@ begin
       if Assigned(Node) and SandboxPathHasTrailingSeparator(Path) then
         RequireDirectorySoFar;
     puWriteFile:
-      if SandboxPathHasTrailingSeparator(Path) or
-        (Assigned(Node) and (Node.FKind = nkDirectory)) then
+    begin
+      if Assigned(Node) and (Node.FKind = nkDirectory) then
+        raise ESandboxFsIsADirectory.CreateFmt('%s: is a directory',
+          [Result]);
+      if SandboxPathHasTrailingSeparator(Path) then
       begin
         RefuseReadOnly;
         raise ESandboxFsIsADirectory.CreateFmt('%s: is a directory',
           [Result]);
       end;
-    puNameFile:
-      if SandboxPathHasTrailingSeparator(Path) then
-      begin
-        RefuseReadOnly;
-        raise ESandboxFsNotADirectory.CreateFmt('%s: not a directory',
-          [Result]);
-      end;
+    end;
   end;
 end;
 
@@ -1598,6 +1596,19 @@ begin
   Time := CurrentTime;
   Node.FParent.DetachChild(Node, Time);
   Node.Free;
+end;
+
+procedure TSandboxVirtualFileSystem.EmptyDirectory(const APath: string);
+var
+  Node: TSandboxFsNode;
+begin
+  Node := RequireDirectory(APath);
+  if Node = FRoot then
+    raise ESandboxFsInvalidPath.Create('/: cannot empty the root');
+  EnsureTreeWritable(Node.FullPath, True);
+  EnsureClosed(Node);
+  while Node.FChildren.Count > 0 do
+    DeletePath(Node.FChildren[Node.FChildren.Count - 1].FullPath, True);
 end;
 
 procedure TSandboxVirtualFileSystem.RenamePath(const ASource, ADestination: string);

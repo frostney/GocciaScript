@@ -34,23 +34,26 @@ result wherever it runs.
   its path that names the first directory it made.
 - **`rm` without `recursive` refuses a directory** with Node's own code, `ERR_FS_EISDIR`. The rest of the error keeps
   the shape of [ADR 0092](0092-sandbox-filesystem-error-contract.md). With `recursive`, a path that ends in `..` empties
-  the directory and keeps it.
-- **`EROFS` comes before those refusals** for a file or directory that a call would make at a read-only path
-  ([ADR 0144](0144-read-only-paths-are-enforced-by-the-virtual-filesystem.md)).
+  the directory and keeps it. The sandbox's root is never emptied: that is `EINVAL`.
+- **`EROFS` comes before those refusals** for a file or directory that a call would make at a read-only path. A
+  read-only directory that is there already is `EISDIR` to write or copy onto, and `ERR_FS_EISDIR` to `rm` without
+  `recursive` ([ADR 0144](0144-read-only-paths-are-enforced-by-the-virtual-filesystem.md)).
 
-`TSandboxVirtualFileSystem.ResolvePath`, `MakeDirectoryTree` and `RenamePath` hold these rules. The shell, `runScript`
-and a host's own calls keep reading a path as text. `mv` and `cp` keep moving and copying into a directory, once: a
-second `cp -r` writes into the first copy.
+`TSandboxVirtualFileSystem` holds the rules for paths and for what a rename replaces. The `fs` functions in
+`Goccia.Sandbox` add `EBUSY` and `ERR_FS_EISDIR`. The shell, `runScript` and a host's own calls keep reading a path as
+text. `mv` and `cp` keep moving and copying into a directory, once: a second `cp -r` writes into the first copy.
 
 ## Consequences
 
 Scripts that relied on the old results now get an error: a path through a missing directory such as `missing/../a.txt`,
 `rename` or `copyFile` onto a directory, and `rmSync` of an empty directory without `recursive`. In the shell, `rm` of
 an empty directory needs `-r`, and `mv` onto a directory of the same name that holds something is refused. GNU's `rm`
-and `mv` do the same.
+and `mv` do the same. One result changes without an error: `rename` of a directory onto an empty one replaces it, where
+the directory moved inside before.
 
 Three deletions still differ from Node on Linux, where Node loses files or its own forms disagree. `copyFile` of a
 directory onto a file leaves the file, which Node deletes before it fails. A recursive `rmSync` of a path that ends in
 `.` is `EINVAL` and deletes nothing, as with Node's `fs.promises.rm`; Node's `rmSync` empties the directory and then
 fails. A recursive `rm` of `directory/..` empties the parent in every form, as `rmSync` does; Node's asynchronous forms
-can stop once `directory` itself is gone. Where two errors apply to a `rename`, the sandbox can report the other one.
+can stop once `directory` itself is gone. `rmSync("..")` empties the parent and succeeds, where Node then fails. Where
+two errors apply to a `rename`, the sandbox can report the other one.
