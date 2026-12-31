@@ -48,7 +48,7 @@ type
     FSize: Integer;
     FAlignment: Integer;
     FDepth: Integer;
-    FHoldsPointer: Boolean;
+    FHasPadding: Boolean;
   public
     constructor Create;
     destructor Destroy; override;
@@ -88,8 +88,9 @@ type
     property Size: Integer read FSize;
     property Alignment: Integer read FAlignment;
     property Depth: Integer read FDepth;
-    // Whether a pointer or callback is this type or anywhere in it
-    property HoldsPointer: Boolean read FHoldsPointer;
+    // Whether a struct in it has bytes that belong to no field. Not asked of a
+    // union's members: which of them its bytes are is not known.
+    property HasPadding: Boolean read FHasPadding;
   end;
 
   TGocciaFFIArgClass = (facInteger, facSingle, facDouble, facMixed);
@@ -198,13 +199,12 @@ begin
   Result.FScalarType := AScalarType;
   Result.FSize := ScalarTypeSize(AScalarType);
   Result.FAlignment := ScalarTypeAlignment(AScalarType);
-  Result.FHoldsPointer := AScalarType = fftPointer;
 end;
 
 class function TGocciaFFITypeDescriptor.CreateStruct(
   const AFields: array of TGocciaFFIFieldDescriptor): TGocciaFFITypeDescriptor;
 var
-  I, Offset, ChildDepth: Integer;
+  I, Offset, FieldsSize, ChildDepth: Integer;
 begin
   if Length(AFields) = 0 then
     raise EArgumentException.Create('FFI struct must contain at least one field');
@@ -215,6 +215,7 @@ begin
     Result.FKind := ftkStruct;
     SetLength(Result.FFields, Length(AFields));
     Offset := 0;
+    FieldsSize := 0;
     for I := 0 to High(AFields) do
     begin
       if not Assigned(AFields[I].TypeDescriptor) then
@@ -231,13 +232,16 @@ begin
         raise EArgumentOutOfRangeException.Create('FFI struct size exceeds limit');
       Result.FFields[I].Offset := Offset;
       Inc(Offset, AFields[I].TypeDescriptor.Size);
+      Inc(FieldsSize, AFields[I].TypeDescriptor.Size);
+      if AFields[I].TypeDescriptor.HasPadding then
+        Result.FHasPadding := True;
       ChildDepth := AFields[I].TypeDescriptor.Depth + 1;
       if ChildDepth > Result.FDepth then
         Result.FDepth := ChildDepth;
-      if AFields[I].TypeDescriptor.HoldsPointer then
-        Result.FHoldsPointer := True;
     end;
     Result.FSize := AlignFFIOffset(Offset, Result.FAlignment);
+    if Result.FSize > FieldsSize then
+      Result.FHasPadding := True;
     if Result.FSize > MAX_FFI_AGGREGATE_SIZE then
       raise EArgumentOutOfRangeException.Create('FFI struct size exceeds limit');
     if Result.FDepth > MAX_FFI_DESCRIPTOR_DEPTH then
@@ -278,8 +282,6 @@ begin
       ChildDepth := AFields[I].TypeDescriptor.Depth + 1;
       if ChildDepth > Result.FDepth then
         Result.FDepth := ChildDepth;
-      if AFields[I].TypeDescriptor.HoldsPointer then
-        Result.FHoldsPointer := True;
     end;
     Result.FSize := AlignFFIOffset(Result.FSize, Result.FAlignment);
     if Result.FSize > MAX_FFI_AGGREGATE_SIZE then
@@ -314,7 +316,7 @@ begin
     Result.FElementCount := AElementCount;
     Result.FAlignment := AElementType.Alignment;
     Result.FSize := AElementType.Size * AElementCount;
-    Result.FHoldsPointer := AElementType.HoldsPointer;
+    Result.FHasPadding := AElementType.HasPadding;
     Result.FDepth := AElementType.Depth + 1;
     if Result.FDepth > MAX_FFI_DESCRIPTOR_DEPTH then
       raise EArgumentOutOfRangeException.Create('FFI descriptor nesting exceeds limit');
@@ -339,7 +341,6 @@ begin
     Result.FKind := ftkCallback;
     Result.FSize := SizeOf(Pointer);
     Result.FAlignment := SizeOf(Pointer);
-    Result.FHoldsPointer := True;
     SetLength(Result.FCallbackArguments, Length(AArguments));
     for I := 0 to High(AArguments) do
     begin

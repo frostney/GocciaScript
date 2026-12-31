@@ -290,21 +290,27 @@ describe("FFI function pointers", () => {
     try {
       const copied = Either.create();
       const assigned = Either.create();
+      const read = Either.create();
+      const later = Either.create();
+      let raw;
       const handle = Unary.create((value) => value + 1);
       try {
         memory.write(Unary, handle);
         memory.copyTo(copied.value.raw);
         assigned.value.raw = Raw.at(memory);
-        expect(copied.value.operation(41)).toBe(42);
-        expect(assigned.value.operation(41)).toBe(42);
+        raw = memory.read(Raw);
+        read.value.raw = raw;
+        [copied, assigned, read].forEach(({ value }) => expect(value.operation(41)).toBe(42));
       } finally {
         handle.close();
       }
       // The next callback gets the code of the one that closed.
       const next = Unary.create((value) => value * 100);
       try {
-        expect(() => copied.value.operation(1)).toThrow(TypeError);
-        expect(() => assigned.value.operation(1)).toThrow(TypeError);
+        later.value.raw = raw;
+        [copied, assigned, read, later].forEach(({ value }) => {
+          expect(() => value.operation(1)).toThrow(TypeError);
+        });
       } finally {
         next.close();
       }
