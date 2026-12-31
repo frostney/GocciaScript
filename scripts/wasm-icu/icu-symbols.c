@@ -139,6 +139,7 @@ static const struct {
   { "unumrf_openResult",                                     (goccia_icu_function)unumrf_openResult },
   { "unumrf_resultAsValue",                                  (goccia_icu_function)unumrf_resultAsValue },
   { "uplrules_close",                                        (goccia_icu_function)uplrules_close },
+  { "uplrules_getKeywords",                                  (goccia_icu_function)uplrules_getKeywords },
   { "uplrules_open",                                         (goccia_icu_function)uplrules_open },
   { "uplrules_openForType",                                  (goccia_icu_function)uplrules_openForType },
   { "uplrules_select",                                       (goccia_icu_function)uplrules_select },
