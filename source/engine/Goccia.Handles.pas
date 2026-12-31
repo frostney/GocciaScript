@@ -303,6 +303,8 @@ type
     FBlocks: array[0..HANDLE_BLOCKS - 1] of PHandleSlot;
     { the slots made; a slot below it has its block }
     FSlotCount: LongInt;
+    { the slot that Holds found last }
+    FFoundAt: Integer;
     FFree: UInt32;
     { the slots other threads emptied (index + 1), and those of them this thread has taken over to use again, one as
       each is needed: however many there are, taking a handle touches one }
@@ -408,7 +410,7 @@ type
     property Cleaning: Boolean read FCleaning;
     { the engine's number in every handle and scope it gives: no other engine of the process has or gets it }
     property Number: Int64 read FNumber;
-    { Goccia.Promise THostHolds: whether a handle holds AValue; APlace is the handle's slot }
+    { Goccia.Promise THostHolds: whether a handle holds the promise AValue; APlace is the handle's slot }
     function Holds(AValue: TValue; var APlace: Int32): Boolean;
     { lets go of a result that the host never got, because a limit or a stop request ended the entry that gave it. A
       rejection goes with the entry's other work then, unless the host holds the promise by another handle }
@@ -717,6 +719,7 @@ begin
   end;
   S^.Value := AValue;
   S^.Count := 1;
+  NoteHandle(AValue);
   if IsPtr(AValue) and not S^.Young and GCIsYoung(PtrOf(AValue)) then
   begin
     FYoung[FYoungCount] := I;
@@ -867,20 +870,28 @@ begin
 end;
 
 function TGocciaValues.Holds(AValue: TValue; var APlace: Int32): Boolean;
-var I: Integer; S: PHandleSlot;
+var I, N: Integer; S: PHandleSlot;
 begin
+  if not HostHadHandle(AValue) then Exit(False);
   { another thread may let go of a slot at any time: one whose count it lowered no longer holds, whatever is in it }
   if (APlace >= 0) and (APlace < FSlotCount) then
   begin
     S := SlotAt(APlace);
     if (S^.Value = AValue) and (S^.Count > 0) then Exit(True);
+    { it never had another }
+    if not HostHadHandles(AValue) then Exit(False);
   end;
-  for I := 0 to FSlotCount - 1 do
+  { promises that reject one after the other often have handles next to each other }
+  I := FFoundAt;
+  for N := 1 to FSlotCount do
   begin
+    Inc(I);
+    if I >= FSlotCount then I := 0;
     S := SlotAt(I);
     if (S^.Value = AValue) and (S^.Count > 0) then
     begin
       APlace := I;
+      FFoundAt := I;
       Exit(True);
     end;
   end;
@@ -1065,9 +1076,11 @@ begin
     raise;
   end;
   if E = nil then Exit;
-  { the use worked, but its entry ended with a limit: the caller never gets the handle }
+  { its entry ended with a limit: the caller never gets the handle of the result, or of what the script threw }
   DropGiven(AUse.Given);
   if AUse.Error = nil then raise E;
+  DropGiven(AUse.Error.FThrown);
+  AUse.Error.FThrown := Default(TGocciaHandle);
   AUse.Error.Become(E);
   E.Free;
 end;

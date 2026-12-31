@@ -26,6 +26,8 @@ A [`goccia_value`](#goccia_value) names a value of the script and keeps it alive
 
 Text is UTF-8 with its length in bytes, so it can contain U+0000. Text that you pass is copied, and may say `GOCCIA_NUL_TERMINATED` for its length. Text and bytes that you are given are yours: free them with [`goccia_free`](#goccia_free). Text is followed by a NUL that its length does not count, and the pointer to the length of UTF-8 text may be NULL.
 
+The header has two more macros. `GOCCIA_NUL_TERMINATED` is `((size_t)-1)`, the length of text that ends at its first NUL. `GOCCIA_FUNCTIONS(X)` is `X(name)` for every function, for a program that loads the library itself.
+
 ## Version
 
 ### `GOCCIA_INTERFACE_VERSION`
@@ -396,6 +398,8 @@ goccia_status goccia_engine_free(goccia_engine engine, goccia_error **error);
 
 Ends the engine with all of its values, and runs the clean-ups that are left. It is `GOCCIA_REFUSED` while the engine is inside a call, also in a callback of another engine.
 
+It runs nothing of the script's, and the callback of [`goccia_on_unhandled_rejection`](#goccia_on_unhandled_rejection) is not told of promises that you held or let go of since the last call. To hear of those, let go of them and call [`goccia_run_pending`](#goccia_run_pending) with a timeout of 0 first.
+
 ### `goccia_uses_jit`
 
 ```c
@@ -455,7 +459,7 @@ Whether an engine has something left to do.
 | Constant | Value | Meaning |
 |---|---|---|
 | `GOCCIA_PENDING_NONE` | 0 | nothing |
-| `GOCCIA_PENDING_WORK` | 1 | [`goccia_run_pending`](#goccia_run_pending) will do it or wait for it. This includes a promise of [`goccia_promise_new`](#goccia_promise_new) to be settled |
+| `GOCCIA_PENDING_WORK` | 1 | [`goccia_run_pending`](#goccia_run_pending) will do it or wait for it. This includes a promise of [`goccia_promise_new`](#goccia_promise_new) to be settled, and a rejection to tell you of |
 | `GOCCIA_PENDING_WAITING` | 2 | a module waits at a top-level await, for something that only a call of yours can bring about |
 
 ### `goccia_pending_state`
@@ -1040,7 +1044,7 @@ goccia_status goccia_promise_result(goccia_engine engine, goccia_value promise, 
     goccia_value *result, goccia_error **error);
 ```
 
-`result` is what it was fulfilled or rejected with, or no value while it is pending. Asking about a rejected one counts as handling it.
+`result` is what it was fulfilled or rejected with, or no value while it is pending. Asking about a rejected one counts as handling it: the callback of [`goccia_on_unhandled_rejection`](#goccia_on_unhandled_rejection) is not told of it.
 
 ## Callbacks
 
@@ -1090,6 +1094,8 @@ typedef goccia_status (GOCCIA_CALL *goccia_rejection)(goccia_engine engine, void
 ```
 
 A promise was rejected with `reason`, and nothing had handled it when the ready promise callbacks had run. When you return anything but `GOCCIA_OK`, the call that ran the script returns that status with your error.
+
+You are not told of a promise that you hold, such as the result of [`goccia_run`](#goccia_run) or [`goccia_call`](#goccia_call), because you can still ask about it with [`goccia_promise_result`](#goccia_promise_result). When you let go of it without having asked, you are told in the engine's next call that runs promise callbacks, such as [`goccia_run_pending`](#goccia_run_pending). A program that keeps every result and never asks is told of nothing until it lets go of them. Before you free the engine, call `goccia_run_pending` with a timeout of 0: [`goccia_engine_free`](#goccia_engine_free) does not tell you.
 
 ### `goccia_on_unhandled_rejection`
 

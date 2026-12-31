@@ -397,6 +397,70 @@ begin
   AHost.Engine.OnConsole := nil;
 end;
 
+{ what a run that fails left rejected is told, unless the host holds it }
+procedure CheckRejectionsOfFailedRuns(AHost: THost);
+
+  procedure ExpectTold(const AWanted, AWhat: string);
+  begin
+    Expect(AHost.Rejected, AWanted, AWhat);
+    AHost.Rejected := '';
+  end;
+
+var R: TGocciaRunResult; Kept: TGocciaHandle; I: Integer;
+const
+  FAILED: array[0..1] of UnicodeString = ('', 'export {}; ');
+begin
+  AHost.Rejected := '';
+  { the host never gets the result of a run that a timer fails }
+  for I := 0 to High(FAILED) do
+  begin
+    R := AHost.Run(FAILED[I] + 'setTimeout(() => { throw new Error("timer") }, 0); Promise.reject("lost")');
+    Check(not R.Ok and (Pos('timer', string(R.ErrorMessage)) > 0), 'a timer that throws: ' + string(R.ErrorMessage));
+    ExpectTold('lost;', 'the result of a run that a timer failed');
+    AHost.V.Release(R.Thrown);
+  end;
+  { one that the host holds already stays its own }
+  Kept := AHost.Value('globalThis.kept = Promise.reject("kept"); kept');
+  R := AHost.Run('setTimeout(() => { throw new Error("timer") }, 0); kept');
+  Check(not R.Ok, 'a timer that throws beside a promise that the host holds');
+  AHost.V.Release(R.Thrown);
+  ExpectTold('', 'a promise that the host holds');
+  { let go of, it is told after a run that throws, and after one that does not compile }
+  AHost.V.Release(Kept);
+  R := AHost.Run('throw 1');
+  AHost.V.Release(R.Thrown);
+  R := AHost.Run('let = ;');
+  Check(not R.Compiled, 'a run that does not compile');
+  AHost.Engine.RunPending(0);
+  ExpectTold('kept;', 'a promise let go of before runs that failed');
+  { what a run throws is the host's to ask about }
+  R := AHost.Run('throw Promise.reject("thrown")');
+  AHost.Engine.RunPending(0);
+  ExpectTold('', 'a promise that a run threw');
+  AHost.V.Release(R.Thrown);
+  AHost.Engine.RunPending(0);
+  ExpectTold('thrown;', 'a promise that a run threw, let go of');
+  { the same as its result }
+  R := AHost.Run('const same = Promise.reject("same"); setTimeout(() => { throw same }, 0); same');
+  Check(not R.Ok, 'a run whose timer throws its result');
+  ExpectTold('', 'a promise that a run both threw and had as its result');
+  AHost.V.Release(R.Thrown);
+  AHost.Engine.RunPending(0);
+  ExpectTold('same;', 'that promise, let go of');
+  { ResultIgnored is for one entry }
+  AHost.Engine.ResultIgnored := True;
+  for I := 0 to 1 do
+  begin
+    R := AHost.Run('Promise.reject("ignored")', True);
+    if I = 0 then ExpectTold('ignored;', 'a result that the host does not take')
+    else ExpectTold('', 'the result after one that the host does not take');
+    AHost.V.Release(R.Value);
+  end;
+  AHost.Engine.RunPending(0);
+  ExpectTold('ignored;', 'the second result, let go of');
+  AHost.Rejected := 'a;';
+end;
+
 procedure CheckWhatEndsAScript(AHost: THost);
 var R: TGocciaRunResult; Reason: TGocciaHandle; State: TGocciaPromiseState; Ended: string;
 begin
@@ -412,6 +476,7 @@ begin
   AHost.V.Release(R.Value);
   AHost.Run('0');
   Expect(AHost.Rejected, 'a;', 'the rejections once the host asked about one');
+  CheckRejectionsOfFailedRuns(AHost);
   AHost.Stops := True;
   Ended := '';
   try
@@ -434,6 +499,31 @@ begin
   Check(R.Aborted = gaTimeout, 'an audit that fails after the time limit took its place: ' + string(R.ErrorMessage));
 end;
 
+{ ResultIgnored is for the next entry, also when that ends before its script }
+procedure CheckResultIgnoredByAFailedEntry;
+var Host: THost; R: TGocciaRunResult; Reason: TGocciaHandle; State: TGocciaPromiseState;
+begin
+  Host := THost.Create;
+  try
+    Host.Engine.OnUnhandledRejection := Host.Rejection;
+    Host.Engine.HostEnvironment := 'no-such-environment.js';
+    Host.Engine.ResultIgnored := True;
+    R := Host.Run('0');
+    Check(not R.Ok, 'a host environment that is not there');
+    Host.V.Release(R.Thrown);
+    Host.Engine.HostEnvironment := '';
+    R := Host.Run('Promise.reject("kept")');
+    Check(R.Ok, 'a run after one whose host environment failed: ' + string(R.ErrorMessage));
+    Expect(Host.Rejected, '', 'the result after an entry that failed before its script');
+    Reason := Host.V.PromiseResult(R.Value, State);
+    Check(State = gpsRejected, 'that result');
+    Host.V.Release(Reason);
+    Host.V.Release(R.Value);
+  finally
+    Host.Free;
+  end;
+end;
+
 var Host: THost;
 begin
   try
@@ -449,6 +539,7 @@ begin
       Host.Free;
     end;
     CheckPromisesAtTheLimit;
+    CheckResultIgnoredByAFailedEntry;
     { the handler is set before the first run }
     Host := THost.Create;
     try
