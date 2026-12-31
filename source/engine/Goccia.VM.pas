@@ -1034,6 +1034,8 @@ function CreateRealm(var R: Integer): Boolean;
 { the realm made last, NewR, whose set-up could not finish or did not fit: dropped, and Old the running realm.
   Nothing may refer to a function of it any more (Goccia.LazySetup ForgetDroppedRealms) }
 procedure AbandonRealm(Old, NewR: Integer);
+{ the last private name that realm R took for the prelude instruction I (XPrivateKeyAt) given back }
+procedure PreludePrivGiveBack(I, R: Integer);
 { how many realms the engine has, the first one included }
 function RealmCount: Integer;
 { deferred set-up code (Goccia.LazySetup, ADR 0266): F called with no arguments as the engine's set-up calls its
@@ -1047,6 +1049,11 @@ function RealmCount: Integer;
   a script's deepest call runs it as the engine's start did; no compiled code runs in it. False with
   the exception pending when F did not run (Ran False) or threw. }
 function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean; Args: PValue = nil; ArgCount: Integer = 0): Boolean;
+type
+  { a part of the set-up in Pascal, given Data. False with its exception pending }
+  TSetupWork = function(Data: Pointer; var Res: TValue): Boolean;
+{ RunSetup for Work(Data) in place of a function }
+function RunSetupWork(Work: TSetupWork; Data: Pointer; var Res: TValue; var Ran: Boolean): Boolean;
 type
   { what runs on this thread's engine as a host's entry begins (ActivationNow), for UnwindActivation }
   TActivation = record
@@ -3505,6 +3512,11 @@ begin
     if R < Length(PreludePriv[I].Taken) then PreludePriv[I].Taken[R] := 0;
 end;
 
+procedure PreludePrivGiveBack(I, R: Integer);
+begin
+  Dec(PreludePriv[I].Taken[R]);
+end;
+
 function RealmCount: Integer;
 begin
   Result := Length(Realms);
@@ -3544,11 +3556,7 @@ begin
   SaveRealm(Old);
   SetLength(Realms, NewR + 1);
   PreludePrivNewRealm(NewR);
-  ResetRealmSlots;
-  GLexCells := nil; GLexNames := nil; GLexConst := nil; GLexHash := nil; GLexCount := 0;
-  GVarHash := nil; GVarCount := 0;
-  GLexTypes := nil;
-  FunctionShape := RootShapeFor(VNull);   { as VMInit: replaced once Function.prototype exists }
+  { from here on what goes wrong has to put the old realm's state back (AbandonRealm) }
   CurRealm := NewR;
   MultiRealm := True;
   MultiRealmAny := True;
@@ -3558,9 +3566,15 @@ begin
   NativeStackLend(Loan, False);
   try
     try
+      ResetRealmSlots;
+      GLexCells := nil; GLexNames := nil; GLexConst := nil; GLexHash := nil; GLexCount := 0;
+      GVarHash := nil; GVarCount := 0;
+      GLexTypes := nil;
+      FunctionShape := RootShapeFor(VNull);   { as VMInit: replaced once Function.prototype exists }
       RealmInitProc;
       RealmInit := False;
       if Assigned(RealmHostInit) then CallRealmHostInit;
+      SaveRealm(NewR);
     except
       on E: Exception do
       begin
@@ -3568,6 +3582,8 @@ begin
         NativeStackReturn(Loan);
         AbandonRealm(Old, NewR);
         Pending := VUndefined;
+        { the system had no memory for the realm: the run ends as it does wherever that happens }
+        if E is EOutOfMemory then raise;
         { the realm's set-up did not fit under the memory limit: the limit's refusal, not the stack's }
         if E is EMemoryLimitSetup then Exit(ThrowMemoryLimit);
         Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
@@ -3577,7 +3593,6 @@ begin
     RealmInit := False;
     NativeStackReturn(Loan);
   end;
-  SaveRealm(NewR);
   LoadRealm(Old);
   CurRealm := Old;
   if TlsSize > 0 then
@@ -3603,7 +3618,7 @@ threadvar
   { the RunSetup calls running on the thread: a build that forces another runs it inside its own }
   SetupDepth: Integer;
 
-function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean; Args: PValue; ArgCount: Integer): Boolean;
+function RunSetupWork(Work: TSetupWork; Data: Pointer; var Res: TValue; var Ran: Boolean): Boolean;
 var SavedCounted, SavedCov, SavedProf, SavedJit: Boolean; SavedCeiling, Paused, SavedObjects: Int64;
   SavedBase, SavedLimit, SavedStack: Integer;
   SavedPending: TValue; Loan: TNativeStackLoan; Signal: IRunAbortSignal; OldDeadline: QWord;
@@ -3620,7 +3635,7 @@ begin
     Result := False;
     Inc(SetupDepth);
     try
-      Result := CallValue(F, VUndefined, Args, ArgCount, Res);
+      Result := Work(Data, Res);
     finally
       Dec(SetupDepth);
       if Result then Pending := RootAt(TempTop - 1);
@@ -3693,7 +3708,7 @@ begin
   Inc(SetupDepth);
   NativeStackLend(Loan, True);
   try
-    Result := CallValue(F, VUndefined, Args, ArgCount, Res);
+    Result := Work(Data, Res);
   finally
     NativeStackReturn(Loan);
     Dec(SetupDepth);
@@ -3717,6 +3732,31 @@ begin
     if Signal <> nil then Signal.Bind(@Interrupt, @FrameLimit);
     LimitsResume(Paused);
   end;
+end;
+
+type
+  { RunSetup's arguments, as RunSetupWork hands them on }
+  TSetupCall = record
+    Fn: TValue;
+    Args: PValue;
+    ArgCount: Integer;
+  end;
+  PSetupCall = ^TSetupCall;
+
+function CallSetupFunction(Data: Pointer; var Res: TValue): Boolean;
+var C: PSetupCall;
+begin
+  C := Data;
+  Result := CallValue(C^.Fn, VUndefined, C^.Args, C^.ArgCount, Res);
+end;
+
+function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean; Args: PValue; ArgCount: Integer): Boolean;
+var C: TSetupCall;
+begin
+  C.Fn := F;
+  C.Args := Args;
+  C.ArgCount := ArgCount;
+  Result := RunSetupWork(CallSetupFunction, @C, Res, Ran);
 end;
 
 function FnRealm(O: PObj): Integer; inline;
@@ -11062,7 +11102,9 @@ begin
     Inc(E^.KeyCount);
   end
   else Result := E^.Keys[N];
-  E^.Taken[CurRealm] := N + 1;
+  { a deferred build's, which gives it back when it does not finish }
+  LazyNotePrivate(I, CurRealm);
+  PreludePriv[I].Taken[CurRealm] := N + 1;
 end;
 
 function XThrowInitTwice(Key: PStr): Boolean; noinline;

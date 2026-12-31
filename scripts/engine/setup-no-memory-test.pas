@@ -1,0 +1,274 @@
+program SetupNoMemoryTest;
+
+{ What the system refuses memory for while a built-in is set up on its first use (Goccia.LazySetup), or while a realm
+  is made, ends the run and leaves the engine usable (ADR 0438). For each case the test's memory manager refuses the
+  first allocation after the script's arm(), then in the next run the second, and so on until nothing is refused: every
+  refused run ends as out of memory, no catch or finally of the script runs, and the next run, in the same engine,
+  finds the built-in as if nothing had happened. The last one checks what the built-in does, also across realms: a
+  realm's built-ins know another realm's values, and take their prototypes from the other realm, by what every realm's
+  set-up makes in the same order, which a set-up that ran again must not disturb. CI runs it with GOCCIA_GC_VERIFY=1,
+  where a collection checks the heap. Prints "set-up without memory: ok". }
+
+{$mode delphiunicode}{$H+}
+
+uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}
+  SysUtils,
+
+  Goccia.Core,
+  Goccia.Embed,
+  Goccia.HostAPI,
+  Goccia.LazySetup,
+  Goccia.VM;
+
+type
+  TCase = record
+    Name: UnicodeString;
+    { runs once in the engine first, with nothing refused }
+    First: UnicodeString;
+    { calls arm() before what is refused memory; Expected is its result }
+    Source, Expected: UnicodeString;
+  end;
+
+const
+  { a value of one realm that the other's methods accept, and a prototype taken from the other realm }
+  ACROSS_INTL =
+    'const f = new Intl.NumberFormat("en"); const g = Reflect.construct(Intl.NumberFormat, ["en"], bare(other)); ' +
+    '[other.Intl.NumberFormat.prototype.resolvedOptions.call(f).locale, f instanceof other.Intl.NumberFormat, ' +
+    'Object.getPrototypeOf(g) === other.Intl.NumberFormat.prototype].join();';
+  ACROSS_TEMPORAL =
+    'const d = Temporal.PlainDate.from("2020-01-02"); const g = Reflect.construct(Temporal.PlainDate, [2020, 1, 2], bare(other)); ' +
+    '[Object.getOwnPropertyDescriptor(other.Temporal.PlainDate.prototype, "day").get.call(d), ' +
+    'd instanceof other.Temporal.PlainDate, Object.getPrototypeOf(g) === other.Temporal.PlainDate.prototype].join();';
+  { a function of realm r without a prototype of its own }
+  BARE = 'const bare = (r) => { const f = new r.Function(); f.prototype = null; return f; }; ';
+
+  CASES: array[0..15] of TCase = (
+    (Name: 'Temporal'; First: '';
+     Source: 'arm(); Temporal.PlainDate.from("2020-01-02").add({ days: 3 }).toString();'; Expected: '2020-01-05'),
+    (Name: 'Intl'; First: ''; Source: 'arm(); new Intl.NumberFormat("en").format(1234.5);'; Expected: '1,234.5'),
+    (Name: 'a locale method'; First: ''; Source: 'arm(); (1234.5).toLocaleString("de");'; Expected: '1.234,5'),
+    { Temporal's build declares the methods, Intl's build runs inside the one that defines them }
+    (Name: 'toLocaleString of Temporal'; First: '';
+     Source: 'arm(); Temporal.PlainDate.from("2020-01-02").toLocaleString("en-US");'; Expected: '1/2/2020'),
+    (Name: 'toLocaleString once Temporal is there'; First: 'typeof Temporal;';
+     Source: 'const d = Temporal.PlainDate.from("2020-01-02"); arm(); d.toLocaleString("en-US");'; Expected: '1/2/2020'),
+    (Name: 'a property replaced before its build'; First: 'globalThis.Intl = 5;';
+     Source: 'arm(); [(1234.5).toLocaleString("en"), Intl].join();'; Expected: '1,234.5,5'),
+    (Name: 'URL'; First: ''; Source: 'arm(); new URL("../b?c=1", "https://a.example/x/y").href;';
+     Expected: 'https://a.example/b?c=1'),
+    { Blob's, the encoders' and URL's builds run inside it }
+    (Name: 'Response'; First: ''; Source: 'arm(); new Response("ab", { headers: { x: "1" } }).headers.get("X");';
+     Expected: '1'),
+    (Name: 'events'; First: ''; Source: 'arm(); AbortSignal.abort(new DOMException("m", "AbortError")).reason.name;';
+     Expected: 'AbortError'),
+    (Name: 'every descriptor'; First: '';
+     Source: 'arm(); const o = Object.getOwnPropertyDescriptors(globalThis); [typeof o.Intl.value, typeof o.Temporal.value, ' +
+       'typeof o.URL.value, typeof o.fetch.value].join();'; Expected: 'object,object,function,function'),
+    (Name: 'Intl beside another realm'''+'s'; First: 'globalThis.other = newRealm(); typeof other.Intl.NumberFormat;';
+     Source: BARE + 'arm(); ' + ACROSS_INTL; Expected: 'en,false,true'),
+    (Name: 'Temporal beside another realm'''+'s'; First: 'globalThis.other = newRealm(); typeof other.Temporal.PlainDate;';
+     Source: BARE + 'arm(); ' + ACROSS_TEMPORAL; Expected: '2,false,true'),
+    (Name: 'a new realm'; First: '';
+     Source: BARE + 'arm(); const other = newRealm(); disarm(); ' + ACROSS_INTL; Expected: 'en,false,true'),
+    { the script's own functions, which are compiled at their first call; each run parses the script again }
+    (Name: 'functions'; First: '';
+     Source: 'const twice = (list) => { const add = (n) => n + n; return list.map(add); }; ' +
+       'const spread = (...rest) => { const [first, ...others] = rest; return { first, others }; }; ' +
+       'const count = (n) => (n === 0 ? 0 : 1 + count(n - 1)); arm(); ' +
+       'JSON.stringify([twice([1, 2, 3]), spread(1, 2, 3), count(50)]);'; Expected: '[[2,4,6],{"first":1,"others":[2,3]},50]'),
+    (Name: 'classes, generators, collections, regular expressions and strings'; First: '';
+     Source: 'class Shape { #side = 2; static made = 0; constructor() { Shape.made += 1; } get area() { return this.#side ** 2; } } ' +
+       'class Named extends Shape { name = "n"; toString() { return `${this.name}:${this.area}`; } } ' +
+       'function* upTo(n) { for (let i = 0; i < n; i++) yield i; } arm(); ' +
+       'const m = new Map([...upTo(40)].map((i) => [`key ${i}`, { i }])); const o = {}; ' +
+       'for (const [k, v] of m) o[k.replace(/ (\d)/, "_$1")] = v.i; ' +
+       '[new Named(), new Named(), Shape.made, Object.keys(o).length, o.key_39, "b,a".split(",").sort().join("")].join();';
+     Expected: 'n:4,n:4,2,40,39,ab'),
+    { an object of its own hidden class, which every refused run leaves with some of its keys }
+    (Name: 'an object with many keys'; First: 'globalThis.wide = {};';
+     Source: 'arm(); for (let i = 0; i < 100; i++) wide[`k${i}`] = i; Object.defineProperty(wide, "k3", { enumerable: false }); ' +
+       'let sum = 0; for (const k of Object.getOwnPropertyNames(wide)) sum += wide[k]; [sum, Object.keys(wide).length].join();';
+     Expected: '4950,99')
+  );
+
+  { which allocations are refused in turn: each of the first ones, then ever fewer, so that a case with many ends }
+  EACH_OF_THE_FIRST = 400;
+  STEP_DIVISOR = 200;
+
+var
+  { the allocations still let through before one is refused (Armed), and whether one was }
+  Armed, Refused: Boolean;
+  { the thread whose allocations count: an engine's timer thread allocates too }
+  TestThread: TThreadID;
+  Remaining, RefuseAt: Integer;
+  OldManager, NewManager: TMemoryManager;
+  Failures: Integer = 0;
+
+procedure Fail(const AMessage: UnicodeString);
+begin
+  Inc(Failures);
+  WriteLn(ErrOutput, 'FAIL ', AMessage);
+end;
+
+{ an allocation of any kind: refused when its turn has come }
+procedure MeetAllocation;
+begin
+  if not Armed or (GetCurrentThreadId <> TestThread) then Exit;
+  Dec(Remaining);
+  if Remaining > 0 then Exit;
+  Armed := False;
+  Refused := True;
+  raise EOutOfMemory.Create('refused by the test');
+end;
+
+function CountedGetMem(ASize: PtrUInt): Pointer;
+begin
+  MeetAllocation;
+  Result := OldManager.GetMem(ASize);
+end;
+
+function CountedAllocMem(ASize: PtrUInt): Pointer;
+begin
+  MeetAllocation;
+  Result := OldManager.AllocMem(ASize);
+end;
+
+function CountedReallocMem(var AMemory: Pointer; ASize: PtrUInt): Pointer;
+begin
+  if ASize > 0 then MeetAllocation;
+  Result := OldManager.ReallocMem(AMemory, ASize);
+end;
+
+function ArmNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Remaining := RefuseAt;
+  Armed := True;
+  Res := VUndefined;
+  Result := True;
+end;
+
+function DisarmNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Armed := False;
+  Res := VUndefined;
+  Result := True;
+end;
+
+{ newRealm(): the global object of a further realm }
+function NewRealmNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var
+  R, Caller: Integer;
+begin
+  Caller := CurRealm;
+  if not CreateHostRealm(R) then Exit(False);
+  SwitchRealm(R);
+  Res := GlobalObj;
+  SwitchRealm(Caller);
+  Result := True;
+end;
+
+function NewEngine: TGocciaEngine;
+var
+  Err: UnicodeString;
+begin
+  Result := TGocciaEngine.Create;
+  Result.ResultForm := grfString;
+  Result.SourceKind := gskScript;
+  { the whole language: its functions are compiled at their first call }
+  Result.Profile := Default(TLangProfile);
+  if not Result.PrepareHost(Err) then raise Exception.Create('prepare: ' + string(Err));
+  DefineNative(GlobalObj, 'arm', @ArmNative, 0);
+  DefineNative(GlobalObj, 'disarm', @DisarmNative, 0);
+  DefineNative(GlobalObj, 'newRealm', @NewRealmNative, 0);
+end;
+
+{ what Source gives, '<out of memory>' when the run ended so, or the error it threw }
+function RunOf(const AEngine: TGocciaEngine; const ASource: UnicodeString): UnicodeString;
+var
+  R: TGocciaRunResult;
+begin
+  try
+    R := AEngine.Run('/case.js', ASource);
+    if R.Ok then Result := R.ResultText
+    else Result := '<' + R.ErrorMessage + '>';
+  except
+    on E: EOutOfMemory do Result := '<out of memory>';
+  end;
+  Armed := False;
+end;
+
+{ ASource as a function's body: its last statement, an expression, returned }
+function BodyOf(const ASource: UnicodeString): UnicodeString;
+var
+  I: Integer;
+begin
+  I := Length(ASource) - 1;
+  while (I > 0) and (ASource[I] <> ';') do Dec(I);
+  Result := Copy(ASource, 1, I) + ' return ' + Copy(ASource, I + 1, Length(ASource));
+end;
+
+procedure CheckCase(const ACase: TCase);
+var
+  Engine: TGocciaEngine;
+  Got, Keys, Listing: UnicodeString;
+  Refusals, Realms: Integer;
+begin
+  Listing := '[Object.getOwnPropertyNames(globalThis), Object.getOwnPropertyNames(String.prototype), typeof globalThis.caught].join();';
+  RefuseAt := 1;
+  Refusals := 0;
+  Engine := NewEngine;
+  try
+    if ACase.First <> '' then
+    begin
+      Got := RunOf(Engine, ACase.First);
+      if Copy(Got, 1, 1) = '<' then Fail(ACase.Name + ': its first script: ' + Got);
+    end;
+    Keys := RunOf(Engine, Listing);
+    Realms := RealmCount;
+    while True do
+    begin
+      Refused := False;
+      Got := RunOf(Engine, '{ let result; try { result = (() => { ' + BodyOf(ACase.Source) + ' })(); } ' +
+        'catch (e) { globalThis.caught = e; throw e; } finally { if (result === undefined) globalThis.caught = 1; } result; }');
+      if not Refused then Break;
+      Inc(Refusals);
+      if Got <> '<out of memory>' then
+        Fail(ACase.Name + ', allocation ' + IntToStr(RefuseAt) + ' refused: ' + Got);
+      { what a collection finds, and what a script sees }
+      CollectMinor;
+      CollectMajor;
+      Got := RunOf(Engine, Listing);
+      if Got <> Keys then Fail(ACase.Name + ', after allocation ' + IntToStr(RefuseAt) + ' was refused: ' + Got);
+      if RealmCount <> Realms then
+        Fail(ACase.Name + ', after allocation ' + IntToStr(RefuseAt) + ' was refused: a realm stayed');
+      if Failures > 5 then Exit;
+      if RefuseAt < EACH_OF_THE_FIRST then Inc(RefuseAt) else Inc(RefuseAt, RefuseAt div STEP_DIVISOR);
+    end;
+    if Got <> ACase.Expected then Fail(ACase.Name + ' after ' + IntToStr(Refusals) + ' refusals: ' + Got);
+    if Refusals = 0 then Fail(ACase.Name + ': nothing was refused');
+    WriteLn(ACase.Name, ': ', Refusals, ' refusals, ', RefuseAt, ' allocations');
+  finally
+    Engine.Free;
+  end;
+end;
+
+var
+  I: Integer;
+begin
+  TestThread := GetCurrentThreadId;
+  GetMemoryManager(OldManager);
+  NewManager := OldManager;
+  NewManager.GetMem := @CountedGetMem;
+  NewManager.AllocMem := @CountedAllocMem;
+  NewManager.ReallocMem := @CountedReallocMem;
+  SetMemoryManager(NewManager);
+  for I := Low(CASES) to High(CASES) do
+    if (ParamStr(1) = '') or (IntToStr(I) = ParamStr(1)) then CheckCase(CASES[I]);
+  if Failures > 0 then
+  begin
+    WriteLn(Failures, ' checks failed');
+    Halt(1);
+  end;
+  WriteLn('set-up without memory: ok');
+end.

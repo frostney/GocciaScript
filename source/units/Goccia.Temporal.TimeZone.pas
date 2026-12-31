@@ -523,11 +523,12 @@ begin
   try
     if not WindowsICULoadAttempted then
     begin
-      WindowsICULoadAttempted := True;
       if TryGetICULibraryHandle(Handle) then
         WindowsICUAvailable := TryLoadCalendarFunctions(Handle, LoadedICU);
       if WindowsICUAvailable then
         WindowsICU := LoadedICU;
+      // last: a load that memory ran out in is no answer, and the next use tries again
+      WindowsICULoadAttempted := True;
     end;
 
     AICU := WindowsICU;

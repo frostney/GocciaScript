@@ -14,11 +14,15 @@ unit Goccia.LazySetup;
   would the property (a var declaration of the name leaves it, as it would leave the property, and one with an
   initializer sets it). The build runs through RunSetup: uncharged, outside the run's limits, as the engine's set-up ran it.
 
-  A build writes each declared property with resolve (or resolveAccessor), not a define: the write lands in the
-  placeholder's slot while it still holds that placeholder, so a property the script deleted or replaced first is
-  not written. A placeholder the build leaves holds the property's
+  A build gives each declared property its value with resolve (or resolveAccessor), not a define: the value goes into
+  the placeholder's slot once the build has returned, while the slot still holds that placeholder, so a property the
+  script deleted or replaced first is not written. A placeholder the build leaves holds the property's
   value from before the declaration again (a built-in the build was to replace); a new property the build never
   defines, or a build that throws or queues a job, is an engine fault.
+
+  A build that the system has no memory for ends the run and leaves nothing behind (ADR 0438): the next use runs it
+  from its start. So a build may run more than once. What it changes outside its own functions, other than through
+  resolve, whenDefined and property, a second run must simply replace.
 
   In eager mode (GOCCIA_LAZY_SETUP=0, and a realm CreateRealm makes after the engine's set-up, whose preludes are
   charged as script code) each install's builds run at its end (LazyFinishInstall), inline: what the engine did
@@ -97,6 +101,10 @@ function LazyHeld(const H: TLazyHold; var V: TValue): Boolean;
   group holds its place in the realm's list, so that the places match across realms whenever each build runs). False
   when no build runs }
 function LazyAddIntrinsic(V: TValue): Boolean;
+{ Goccia.VM's XPrivateKeyAt while a build runs: the build takes realm ARealm's next private name of the prelude
+  instruction AIndex. A build that does not finish gives its names back (PreludePrivGiveBack), so that the one that
+  runs in its place takes the same names, which the other realms' classes have. Nothing when no build runs }
+procedure LazyNotePrivate(AIndex, ARealm: Integer);
 { Goccia.VM's MapIntrinsic at a place groups GF and GT hold in two realms' lists: R, GT's intrinsic at V's index in
   GF's list (GT built first if it has not run). False when V is not GF's }
 function LazyMapIntrinsic(AGF, AGT: Integer; V: TValue; var R: TValue): Boolean;
@@ -111,6 +119,7 @@ implementation
 uses
   SysUtils,
 
+  Goccia.EngineFault,
   Goccia.ObjModel,
   Goccia.Promise,
   Goccia.RegExpV,
@@ -121,20 +130,23 @@ uses
 const
   { an entry: the object, its key (an atom), the group, the attributes the property ends with, the slot's value and
     attributes before the declaration (VHole: none), the placeholder's accessor cell, its state, the functions
-    whenDefined registered (an array, or undefined), the embedder's hold on it (LazyHold: its index, or undefined) }
+    whenDefined registered (an array, or undefined), the embedder's hold on it (LazyHold: its index, or undefined),
+    the value the build has given it (VHole: none yet), the group whose build declared it (-1: an install) }
   E_HOLDER = 0; E_KEY = 1; E_GROUP = 2; E_FLAGS = 3; E_OLD = 4; E_OLDFLAGS = 5; E_CELL = 6; E_STATE = 7; E_WHEN = 8;
-  E_HOLD = 9;
-  ENT = 10;
+  E_HOLD = 9; E_NEW = 10; E_BY = 11;
+  ENT = 12;
   { a hold (LazyHold): the entry it waits for (-1 once it has its value), its value }
   H_ENTRY = 0; H_VALUE = 1;
   HLD = 2;
   { entry states }
   ES_WAITING = 0; ES_DONE = 1;
   { a group: its build, the build's result, its state, whether it builds intrinsics (IntrinsicsInit), the intrinsics
-    its build registered (an array, or undefined) }
-  G_BUILD = 0; G_RESULT = 1; G_STATE = 2; G_INTRINSIC = 3; G_INTRINSICS = 4;
-  GRP = 5;
-  GS_WAITING = 0; GS_RUNNING = 1; GS_DONE = 2;
+    its build registered (an array, or undefined), the private names its running build has taken (LazyNotePrivate: an
+    instruction and a realm each, or undefined) }
+  G_BUILD = 0; G_RESULT = 1; G_STATE = 2; G_INTRINSIC = 3; G_INTRINSICS = 4; G_PRIVATES = 5;
+  GRP = 6;
+  { GS_BUILT: the build has returned, and not all its values are in their properties yet (Commit) }
+  GS_WAITING = 0; GS_RUNNING = 1; GS_BUILT = 2; GS_DONE = 3;
 
 threadvar
   LzGen: Integer;
@@ -247,13 +259,13 @@ begin
      ((P^.Shape^.PFlags[Result] and pfAccessor) = 0)) then Result := -1;
 end;
 
-{ entry E's whenDefined functions called with V, the value its build defined }
+{ entry E's whenDefined functions called with V, the value its build defined. They stay with the entry until the
+  build's values are in place: a build that runs again calls them again, with its new value }
 procedure Notify(E: Integer; V: TValue);
 var I: Integer; Fns, Dummy: TValue; Msg: TValue;
 begin
   Fns := At(LzEnt, E * ENT + E_WHEN);
   if not IsObject(Fns) then Exit;
-  Put(LzEnt, E * ENT + E_WHEN, VUndefined);
   PushRoot(Fns);
   PushRoot(V);
   for I := 0 to Integer(ObjOf(RootAt(TempTop - 2))^.Elements^.Len) - 1 do
@@ -285,37 +297,90 @@ begin
   Put(LzEnt, E * ENT + E_STATE, MkInt(ES_DONE));
   Put(LzEnt, E * ENT + E_OLD, VUndefined);
   Put(LzEnt, E * ENT + E_CELL, VUndefined);
+  Put(LzEnt, E * ENT + E_NEW, VHole);
+  Put(LzEnt, E * ENT + E_WHEN, VUndefined);
 end;
 
-{ group G's entries still waiting once its build returned: the value from before the declaration back, or a fault
-  for a new property the build never defined }
-procedure Settle(G: Integer);
-var E: Integer;
+{ the values group G's build gave its entries put into their properties, once it has returned; a property it gave
+  none holds the value from before the declaration again, or is a fault when it is new. Each entry is done on its own,
+  so a call that the system refused memory for goes on where it stopped }
+procedure Commit(G: Integer);
+var E, From, FlagsFrom: Integer;
 begin
   for E := 0 to Count(LzEnt, ENT) - 1 do
   begin
     if (IntOf(At(LzEnt, E * ENT + E_GROUP)) <> G) or (IntOf(At(LzEnt, E * ENT + E_STATE)) <> ES_WAITING) then Continue;
-    if PlaceholderSlot(E) >= 0 then
+    From := E_NEW;
+    FlagsFrom := E_FLAGS;
+    if At(LzEnt, E * ENT + E_NEW) = VHole then
     begin
-      if At(LzEnt, E * ENT + E_OLD) = VHole then
+      From := E_OLD;
+      FlagsFrom := E_OLDFLAGS;
+      if (At(LzEnt, E * ENT + E_OLD) = VHole) and (PlaceholderSlot(E) >= 0) then
         Fault('the build did not define ' + StrToUnicode(PStr(PtrOf(At(LzEnt, E * ENT + E_KEY)))));
-      DefineOwn(At(LzEnt, E * ENT + E_HOLDER), PStr(PtrOf(At(LzEnt, E * ENT + E_KEY))), At(LzEnt, E * ENT + E_OLD),
-        Byte(IntOf(At(LzEnt, E * ENT + E_OLDFLAGS))));
+      if IsObject(At(LzEnt, E * ENT + E_WHEN)) then
+        Fault('a whenDefined function waits for ' + StrToUnicode(PStr(PtrOf(At(LzEnt, E * ENT + E_KEY)))) +
+          ', which the build did not define');
     end;
-    { the build left the property: its hold keeps the value from before the declaration }
-    KeepHeld(E, At(LzEnt, E * ENT + E_OLD));
+    if PlaceholderSlot(E) >= 0 then
+      DefineOwn(At(LzEnt, E * ENT + E_HOLDER), PStr(PtrOf(At(LzEnt, E * ENT + E_KEY))), At(LzEnt, E * ENT + From),
+        Byte(IntOf(At(LzEnt, E * ENT + FlagsFrom))));
+    { the embedder's hold keeps this value, whatever the script did to the property }
+    KeepHeld(E, At(LzEnt, E * ENT + From));
     Done(E);
-    { a whenDefined function runs inside the build, uncharged; here the build has returned }
-    if IsObject(At(LzEnt, E * ENT + E_WHEN)) then
-      Fault('a whenDefined function waits for ' + StrToUnicode(PStr(PtrOf(At(LzEnt, E * ENT + E_KEY)))) +
-        ', which the build did not define');
   end;
 end;
 
-{ runs group G's build (once): through RunSetup, or Inline as script code (eager mode). Res its result. False with
-  the exception pending when it could not start, or (Inline) threw }
+{ group G waits for its build as it did before the build started: what an unfinished build left goes }
+procedure ForgetBuild(G: Integer);
+var E, I: Integer; L: TValue;
+begin
+  for E := 0 to Count(LzEnt, ENT) - 1 do
+  begin
+    if IntOf(At(LzEnt, E * ENT + E_GROUP)) = G then Put(LzEnt, E * ENT + E_NEW, VHole);
+    { what it declared on objects it made itself, which nothing reaches: the next build declares its own }
+    if IntOf(At(LzEnt, E * ENT + E_BY)) = G then
+    begin
+      Done(E);
+      Put(LzEnt, E * ENT + E_HOLDER, VUndefined);
+    end;
+  end;
+  L := At(LzGrp, G * GRP + G_PRIVATES);
+  if IsObject(L) then
+    for I := 0 to Count(L, 2) - 1 do PreludePrivGiveBack(IntOf(At(L, I * 2)), IntOf(At(L, I * 2 + 1)));
+  Put(LzGrp, G * GRP + G_PRIVATES, VUndefined);
+  Put(LzGrp, G * GRP + G_INTRINSICS, VUndefined);
+  Put(LzGrp, G * GRP + G_STATE, MkInt(GS_WAITING));
+end;
+
+{ group G's build run, unless it has returned already, then its values put in place. False with the exception pending
+  when the build threw }
+function BuildGroup(AData: Pointer; var ARes: TValue): Boolean;
+var G, Jobs: Integer;
+begin
+  G := Integer(PtrInt(AData));
+  if IntOf(At(LzGrp, G * GRP + G_STATE)) <> GS_BUILT then
+  begin
+    Jobs := PendingJobCount;
+    Put(LzGrp, G * GRP + G_STATE, MkInt(GS_RUNNING));
+    if not CallValue(At(LzGrp, G * GRP + G_BUILD), VUndefined, nil, 0, ARes) then Exit(False);
+    if PendingJobCount <> Jobs then Fault('a build queued a job');
+    Put(LzGrp, G * GRP + G_RESULT, ARes);
+    Put(LzGrp, G * GRP + G_STATE, MkInt(GS_BUILT));
+    { the build is not called again: what it holds can go }
+    Put(LzGrp, G * GRP + G_BUILD, VUndefined);
+    Put(LzGrp, G * GRP + G_PRIVATES, VUndefined);
+  end;
+  Commit(G);
+  Put(LzGrp, G * GRP + G_STATE, MkInt(GS_DONE));
+  ARes := At(LzGrp, G * GRP + G_RESULT);
+  Result := True;
+end;
+
+{ runs group G's build (once): through RunSetupWork, or Inline as script code (eager mode). Res its result. False
+  with the exception pending when it could not start, or (Inline) threw }
 function Force(G: Integer; AInline: Boolean; var ARes: TValue): Boolean;
-var State, Jobs, SavedBuilding: Integer; SavedIntrinsics, Ran: Boolean; Msg: TValue;
+var State, SavedBuilding: Integer; SavedIntrinsics, Ran: Boolean; Msg: TValue;
 begin
   State := IntOf(At(LzGrp, G * GRP + G_STATE));
   if State = GS_DONE then
@@ -324,48 +389,46 @@ begin
     Exit(True);
   end;
   if State = GS_RUNNING then Fault('a build needs itself');
-  Put(LzGrp, G * GRP + G_STATE, MkInt(GS_RUNNING));
   SavedIntrinsics := IntrinsicsInit;
   IntrinsicsInit := At(LzGrp, G * GRP + G_INTRINSIC) = VTrue;
   SavedBuilding := LzBuilding;
   LzBuilding := G + 1;
-  Jobs := PendingJobCount;
   { a match the build makes (a prelude's RegExp, a whenDefined function's) records nothing in RegExp.$1 and the
     others, in any realm (a build of another realm's group runs in that realm): in the middle of a run the script would
     see it, and at an install it would differ from what a deferred build leaves }
   RegExpLegacyMute;
   try
-    if AInline then
-    begin
-      Ran := True;
-      Result := CallValue(At(LzGrp, G * GRP + G_BUILD), VUndefined, nil, 0, ARes);
-    end
-    else Result := RunSetup(At(LzGrp, G * GRP + G_BUILD), ARes, Ran);
+    try
+      if AInline then
+      begin
+        Ran := True;
+        Result := BuildGroup(Pointer(PtrInt(G)), ARes);
+      end
+      else Result := RunSetupWork(BuildGroup, Pointer(PtrInt(G)), ARes, Ran);
+    except
+      on E: Exception do
+      begin
+        { the system had no memory for it: the run ends here, and the next use builds from the start, or goes on with
+          the values when the build had returned }
+        if not IsEngineFault(E) and (IntOf(At(LzGrp, G * GRP + G_STATE)) = GS_RUNNING) then ForgetBuild(G);
+        raise;
+      end;
+    end;
   finally
     IntrinsicsInit := SavedIntrinsics;
     LzBuilding := SavedBuilding;
     RegExpLegacyUnmute;
   end;
-  if not Result then
+  if Result then Exit;
+  { not started, or (Inline) thrown: the install or the use that wanted it fails, and it waits for the next }
+  if not Ran then Exit;
+  if AInline then
   begin
-    { not started, or (Inline) thrown: the install or the use that wanted it fails, and it waits for the next }
-    if not Ran or AInline then
-    begin
-      Put(LzGrp, G * GRP + G_STATE, MkInt(GS_WAITING));
-      Exit(False);
-    end;
-    if ToStringV(Pending, Msg) and IsString(Msg) then Fault('a build threw ' + StrToUnicode(StrOf(Msg)));
-    Fault('a build threw');
+    ForgetBuild(G);
+    Exit;
   end;
-  if PendingJobCount <> Jobs then Fault('a build queued a job');
-  PushRoot(ARes);
-  Put(LzGrp, G * GRP + G_RESULT, ARes);
-  Put(LzGrp, G * GRP + G_STATE, MkInt(GS_DONE));
-  { the build is not called again: what it holds can go }
-  Put(LzGrp, G * GRP + G_BUILD, VUndefined);
-  Settle(G);
-  ARes := RootAt(TempTop - 1);
-  PopRoots(1);
+  if ToStringV(Pending, Msg) and IsString(Msg) then Fault('a build threw ' + StrToUnicode(StrOf(Msg)));
+  Fault('a build threw');
 end;
 
 { the build entry E waits for, run (once): by a read of its placeholder or by the embedder's hold on it }
@@ -384,14 +447,15 @@ begin
 end;
 
 function LazyRunAll: Boolean;
-var G: Integer; R: TValue;
+var G, State: Integer; R: TValue;
 begin
   Result := True;
   if not Ready then Exit;
   G := 0;
   while G < Count(LzGrp, GRP) do
   begin
-    if IntOf(At(LzGrp, G * GRP + G_STATE)) = GS_WAITING then
+    State := IntOf(At(LzGrp, G * GRP + G_STATE));
+    if (State = GS_WAITING) or (State = GS_BUILT) then
       if not Force(G, False, R) then Exit(False);
     Inc(G);
   end;
@@ -406,8 +470,12 @@ function CreateRealmOrForget(var R: Integer): Boolean;
 var Mark: Integer;
 begin
   Mark := LazyMark;
-  Result := CreateRealm(R);
-  if not Result then ForgetDroppedRealms(Mark);
+  Result := False;
+  try
+    Result := CreateRealm(R);
+  finally
+    if not Result then ForgetDroppedRealms(Mark);
+  end;
 end;
 
 procedure ForgetDroppedRealms(AMark: Integer);
@@ -456,10 +524,12 @@ begin
   PushRoot(AArgs[1]);
   EnsureTables;
   G := Count(LzGrp, GRP);
+  EnsureElementsCap(ObjOf(LzGrp), (G + 1) * GRP);
   ArrayPush(ObjOf(LzGrp), RootAt(TempTop - 1));
   ArrayPush(ObjOf(LzGrp), VUndefined);
   ArrayPush(ObjOf(LzGrp), MkInt(GS_WAITING));
   ArrayPush(ObjOf(LzGrp), MkBool(IntrinsicsInit));
+  ArrayPush(ObjOf(LzGrp), VUndefined);
   ArrayPush(ObjOf(LzGrp), VUndefined);
   PopRoots(1);
   { its place among the realm's registered intrinsics, which those its build registers take }
@@ -479,7 +549,7 @@ begin
   GroupArg(AArgs, AArgc, 1, G);
   if not IsObject(Arg(AArgs, AArgc, 2)) or not IsInt(Arg(AArgs, AArgc, 4)) then Fault('property(group, object, key, attributes)');
   { a placeholder of a group that has built would run nothing: its build is done }
-  if IntOf(At(LzGrp, G * GRP + G_STATE)) = GS_DONE then Fault('a property declared for a group that has built');
+  if IntOf(At(LzGrp, G * GRP + G_STATE)) in [GS_BUILT, GS_DONE] then Fault('a property declared for a group that has built');
   if not ToPropKey(Arg(AArgs, AArgc, 3), K) then Exit(False);
   Flags := IntOf(AArgs[4]);
   { configurable, as every property a script can replace: a check that tests attributes without the build (a frozen
@@ -504,6 +574,8 @@ begin
   A := NewAccessor(F, F);
   A^.Hdr.Extra := LAZY_PLACEHOLDER;
   PushRoot(MkPtr(A));
+  { room for the whole entry first: part of one would put every later entry in the wrong place }
+  EnsureElementsCap(ObjOf(LzEnt), (E + 1) * ENT);
   DefineOwn(RootAt(TempTop - 5), PStr(PtrOf(RootAt(TempTop - 4))), RootAt(TempTop - 1),
     pfAccessor or (Flags and (pfEnumerable or pfConfigurable)));
   ArrayPush(ObjOf(LzEnt), RootAt(TempTop - 5));
@@ -516,6 +588,8 @@ begin
   ArrayPush(ObjOf(LzEnt), MkInt(ES_WAITING));
   ArrayPush(ObjOf(LzEnt), VUndefined);
   ArrayPush(ObjOf(LzEnt), VUndefined);
+  ArrayPush(ObjOf(LzEnt), VHole);
+  ArrayPush(ObjOf(LzEnt), MkInt(LzBuilding - 1));
   PopRoots(5);
   ARes := VUndefined;
   Result := True;
@@ -533,15 +607,10 @@ begin
   Result := -1;
 end;
 
-{ entry E's property defined as V (an accessor cell when its attributes say so), unless the script deleted it }
+{ entry E's property gets V (an accessor cell when its attributes say so) once the build has returned (Commit) }
 procedure ResolveEntry(E: Integer; V: TValue);
 begin
-  if (IntOf(At(LzEnt, E * ENT + E_STATE)) = ES_WAITING) and (PlaceholderSlot(E) >= 0) then
-    DefineOwn(At(LzEnt, E * ENT + E_HOLDER), PStr(PtrOf(At(LzEnt, E * ENT + E_KEY))), V,
-      Byte(IntOf(At(LzEnt, E * ENT + E_FLAGS))));
-  { the embedder's hold, like whenDefined's functions, keeps the value the build defined, whatever the script did }
-  KeepHeld(E, V);
-  Done(E);
+  Put(LzEnt, E * ENT + E_NEW, V);
   { whenDefined's functions see the value the build defined, whether the script deleted the property or not }
   Notify(E, V);
 end;
@@ -731,6 +800,24 @@ begin
   ArrayPush(ObjOf(L), RootAt(TempTop - 1));
   PopRoots(1);
   Result := True;
+end;
+
+procedure LazyNotePrivate(AIndex, ARealm: Integer);
+var L: TValue; N: Integer;
+begin
+  if LzBuilding = 0 then Exit;
+  L := At(LzGrp, (LzBuilding - 1) * GRP + G_PRIVATES);
+  if not IsObject(L) then
+  begin
+    L := MkPtr(NewArray(0, 32));
+    Put(LzGrp, (LzBuilding - 1) * GRP + G_PRIVATES, L);
+  end;
+  { room for both first: a name without its realm would be no name }
+  N := Integer(ObjOf(L)^.Elements^.Len);
+  EnsureElementsCap(ObjOf(L), N + 2);
+  L := At(LzGrp, (LzBuilding - 1) * GRP + G_PRIVATES);
+  ArrayPush(ObjOf(L), MkInt(AIndex));
+  ArrayPush(ObjOf(L), MkInt(ARealm));
 end;
 
 function LazyMapIntrinsic(AGF, AGT: Integer; V: TValue; var R: TValue): Boolean;

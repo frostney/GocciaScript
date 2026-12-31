@@ -1471,6 +1471,8 @@ begin
         T^ := Head;
         FreeTemplatesFrom(Mark);
         if IsEngineFault(E) then raise;
+        { no memory for it now ends the run, as it does everywhere: a later call may find some }
+        if E is EOutOfMemory then raise;
         { the run's limits stopped the reading, or it failed after they were spent: the error is the abort's, as for a
           first call's compile (Goccia.Eval LazyCompileIn) }
         if (E is ECompileStopped) or CompileStopDue(True) then
@@ -1481,7 +1483,6 @@ begin
           Stub^.Refusal := UnicodeString(E.Message);
           Result := ThrowError('SyntaxError', Stub^.Refusal);
         end
-        { no memory for it now: a later call may find some }
         else Result := ThrowError('RangeError', UnicodeString(E.Message));
       end;
     end;

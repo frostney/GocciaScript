@@ -5381,7 +5381,7 @@ end;
 
 { CreateHostRealm's part that runs as a set-up: the realm and the preludes its globals come from; Res its index }
 function Host_NewRealm(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Goccia, V: TValue; Base, First, Mark, Caller, R: Integer; Err: UnicodeString;
+var Goccia, V: TValue; Base, First, Mark, Caller, R: Integer; Whole: Boolean; Err: UnicodeString;
 begin
   First := LazyMark;
   if not CreateRealmOrForget(R) then Exit(False);
@@ -5389,7 +5389,7 @@ begin
   Err := '';
   Caller := CurRealm;
   Base := TempTop;
-  Result := False;
+  Whole := False;
   SwitchRealm(R);
   try
     PushPreludeArgs(HostShadowRealm, False, HostAnnexB, '{}');
@@ -5406,12 +5406,13 @@ begin
       HostPermissionDenied(RootAt(Base + 2));
       { old before a script runs, as a new realm's intrinsics are }
       CollectMinor;
+      Whole := True;
     end;
   finally
     PopRoots(TempTop - Base);
     SwitchRealm(Caller);
     { (an exception goes on to RunSetup's caller, without the realm) }
-    if not Result then DropRealm(R, First);
+    if not Whole then DropRealm(R, First);
   end;
   if not Result then
   begin

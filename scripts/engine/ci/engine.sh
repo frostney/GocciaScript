@@ -585,6 +585,13 @@ scripts/engine/unit-fpc.sh engine \
 timeout 300 "$fixture/engine/lazy-setup-test" --first-uses
 STEP
 
+# against the runner's units: their snapshot holds the host's preludes, so making a realm compiles none of them
+step "A first use or a new realm that the system refuses memory for, at any allocation, ends the run and works in the next" <<'STEP'
+scripts/engine/unit-fpc.sh runner \
+  -obuild/setup-no-memory-test scripts/engine/setup-no-memory-test.pas
+GOCCIA_GC_VERIFY=1 timeout 600 build/setup-no-memory-test
+STEP
+
 step "An embedder holds a deferred global before any script runs without building it, and gets the realm's own value" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/lazy-hold-test scripts/engine/lazy-hold-test.pas
