@@ -532,7 +532,7 @@ begin
       Exit(False);
     end;
     if Done then Break;
-    ArrayPush(ObjOf(RootAt(Base)), V);
+    if not ArrayPushChecked(ObjOf(RootAt(Base)), V) then begin PopRoots(3); Exit(False); end;
   end;
   L := RootAt(Base);
   PopRoots(3);

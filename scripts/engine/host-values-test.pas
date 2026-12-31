@@ -524,6 +524,90 @@ begin
   end;
 end;
 
+type
+  { holds promises, and asks about one or lets go of one when it is told of another }
+  THolder = class
+  public
+    Host: THost;
+    Held: array of TGocciaHandle;
+    procedure Told(const AReason: TGocciaHandle);
+  end;
+
+procedure THolder.Told(const AReason: TGocciaHandle);
+var I: Integer; State: TGocciaPromiseState;
+begin
+  I := Round(Host.V.ToNumber(AReason));
+  Host.Rejection(AReason);
+  case I of
+    1, 4:
+      begin
+        { one that the walk has passed: the first of the list, and the one after it }
+        Host.V.Release(Host.V.PromiseResult(Held[I - 1], State));
+        Host.V.Release(Held[I - 1]);
+      end;
+    7: Host.V.Release(Held[6]);
+    { one still to come }
+    10: Host.V.Release(Host.V.PromiseResult(Held[11], State));
+  end;
+end;
+
+{ more rejections than two segments of the engine's list hold, every third held, while the host's callback takes some out
+  of the list }
+procedure CheckRejectionsTakenWhileTold;
+const PROMISES = 1500;
+var Host: THost; Holder: THolder; Settlers: array of TGocciaHandle; I: Integer; H: TGocciaHandle; Wanted: string;
+begin
+  Host := THost.Create;
+  Holder := THolder.Create;
+  try
+    Holder.Host := Host;
+    Host.Engine.OnUnhandledRejection := Holder.Told;
+    SetLength(Holder.Held, PROMISES);
+    SetLength(Settlers, PROMISES);
+    for I := 0 to PROMISES - 1 do Holder.Held[I] := Host.V.NewPromise(Settlers[I]);
+    for I := 0 to PROMISES - 1 do
+    begin
+      H := Host.V.NewNumber(I);
+      Host.V.SettlePromise(Settlers[I], H, True);
+      Host.V.Release(H);
+      Host.V.Release(Settlers[I]);
+    end;
+    Host.Engine.RunPending(0);
+    Expect(Host.Rejected, '', 'all are held');
+    Wanted := '';
+    for I := 0 to PROMISES - 1 do
+      if I mod 3 <> 0 then
+      begin
+        if I <> 11 then
+        begin
+          Host.V.Release(Holder.Held[I]);
+          Wanted := Wanted + IntToStr(I) + ';';
+        end;
+      end;
+    Host.Engine.RunPending(0);
+    { 6 was let go of behind the walk, so another one finds it }
+    Expect(Host.Rejected, Wanted + '6;', 'what the host let go of');
+    Host.Rejected := '';
+    Wanted := '';
+    Host.V.Release(Holder.Held[11]);
+    I := 9;
+    while I < PROMISES do
+    begin
+      Host.V.Release(Holder.Held[I]);
+      Wanted := Wanted + IntToStr(I) + ';';
+      Inc(I, 3);
+    end;
+    Host.Engine.RunPending(0);
+    Expect(Host.Rejected, Wanted, 'the others');
+    Host.Rejected := '';
+    Host.Engine.RunPending(0);
+    Expect(Host.Rejected, '', 'nothing is left');
+  finally
+    Host.Free;
+    Holder.Free;
+  end;
+end;
+
 var Host: THost;
 begin
   try
@@ -540,6 +624,7 @@ begin
     end;
     CheckPromisesAtTheLimit;
     CheckResultIgnoredByAFailedEntry;
+    CheckRejectionsTakenWhileTold;
     { the handler is set before the first run }
     Host := THost.Create;
     try

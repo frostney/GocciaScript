@@ -3857,8 +3857,8 @@ begin
   if ShadowWarned = nil then ShadowWarned := TStringList.Create;
   if ShadowWarned.IndexOf(Key) >= 0 then Exit;
   ShadowWarned.Add(Key);
-  WriteLn(ErrOutput, 'Warning: virtual module "', UTF8Encode(Key), '" shadows module "',
-    UTF8Encode(StackSourceForDisplay(Path)), '".');
+  { never an error of the engine's: in the library, standard error is the host program's }
+  WriteConsoleLine(True, 'Warning: virtual module "' + Key + '" shadows module "' + StackSourceForDisplay(Path) + '".');
 end;
 
 const
@@ -4194,6 +4194,15 @@ end;
 function Host_PromiseHandled(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   Res := MkBool((Argc >= 1) and PromiseIsHandled(Args[1]));
+  Result := True;
+end;
+
+{ nextRejected(list): the next promise of the list a rejection task notifies about, which no longer keeps it, or
+  undefined }
+function Host_NextRejected(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := VUndefined;
+  if Argc >= 1 then NextRejected(Args[1], Res);
   Result := True;
 end;
 
@@ -4590,7 +4599,7 @@ begin
     if (S^.PFlags[I] and pfEnumerable) = 0 then Continue;
     if IndexFromString(Key, Idx) then Continue;
     if not PollInterrupt then begin PopRoots(2); Exit(False); end;
-    ArrayPush(ObjOf(RootAt(TempTop - 1)), MkPtr(Key));
+    if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), MkPtr(Key)) then begin PopRoots(2); Exit(False); end;
     S := ObjOf(RootAt(TempTop - 2))^.Shape;
   end;
   Res := RootAt(TempTop - 1);
@@ -5155,6 +5164,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'nativeModuleRegistered', Host_NativeModuleRegistered, 1);
   DefineNative(RootAt(TempTop - 1), 'promiseState', Host_PromiseState, 1);
   DefineNative(RootAt(TempTop - 1), 'promiseHandled', Host_PromiseHandled, 1);
+  DefineNative(RootAt(TempTop - 1), 'nextRejected', Host_NextRejected, 1);
   DefineNative(RootAt(TempTop - 1), 'rejectionNotified', Host_RejectionNotified, 2);
   DefineNative(RootAt(TempTop - 1), 'protoFrom', Host_ProtoFrom, 2);
   DefineNative(RootAt(TempTop - 1), 'newError', Host_NewError, 3);
@@ -5820,7 +5830,8 @@ begin
   Result := True;
 end;
 
-{ work.take(mark): the promises rejected without a handler since the mark, no longer tracked for the run }
+{ work.take(mark): the promises rejected without a handler since the mark, no longer tracked for the run: a list for
+  work.unhandled }
 function Work_Take(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var From: Integer;
 begin
@@ -5830,26 +5841,35 @@ begin
   Result := True;
 end;
 
-{ work.unhandled(list): [true, reason] for the first promise of the list that still has no handler, else [false] }
+{ [true, V] when Found, else [false] }
+function FoundPair(Found: Boolean; V: TValue): TValue;
+begin
+  PushRoot(V);
+  PushRoot(MkPtr(NewArray(0, 2)));
+  ArrayPush(ObjOf(RootAt(TempTop - 1)), MkBool(Found));
+  if Found then ArrayPush(ObjOf(RootAt(TempTop - 1)), RootAt(TempTop - 2));
+  Result := RootAt(TempTop - 1);
+  PopRoots(2);
+end;
+
+{ work.unhandled(list): [true, reason] for the first promise of the list work.take gave that still has no handler,
+  else [false] }
 function Work_Unhandled(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Reason: TValue; Found: Boolean;
 begin
   Reason := VUndefined;
   Found := (Argc >= 1) and FirstUnhandledOf(Args[1], Reason);
-  PushRoot(Reason);
-  PushRoot(MkPtr(NewArray(0, 2)));
-  ArrayPush(ObjOf(RootAt(TempTop - 1)), MkBool(Found));
-  if Found then ArrayPush(ObjOf(RootAt(TempTop - 1)), RootAt(TempTop - 2));
-  Res := RootAt(TempTop - 1);
-  PopRoots(2);
+  Res := FoundPair(Found, Reason);
   Result := True;
 end;
 
-{ work.jobErrors(): what the queued callbacks threw since the last call, an array }
-function Work_JobErrors(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+{ work.jobError(only): [true, error] for the oldest error a queued callback threw that was not taken yet, else
+  [false]; with only true, the others are dropped }
+function Work_JobError(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var E: TValue; Found: Boolean;
 begin
-  Res := TakeJobErrors;
-  if not IsObject(Res) then Res := MkPtr(NewArray(0, 0));
+  if (Argc >= 1) and (Args[1] = VTrue) then Found := TakeJobErrors(E) else Found := TakeJobError(E);
+  Res := FoundPair(Found, E);
   Result := True;
 end;
 
@@ -5986,7 +6006,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'pendingJobs', Work_PendingJobs, 0);
   DefineNative(RootAt(TempTop - 1), 'rejectionsPending', Work_RejectionsPending, 0);
   DefineNative(RootAt(TempTop - 1), 'unhandled', Work_Unhandled, 1);
-  DefineNative(RootAt(TempTop - 1), 'jobErrors', Work_JobErrors, 0);
+  DefineNative(RootAt(TempTop - 1), 'jobError', Work_JobError, 1);
   DefineNative(RootAt(TempTop - 1), 'discard', Work_Discard, 0);
   DefineNative(RootAt(TempTop - 1), 'collected', Work_Collected, 0);
   DefineNative(RootAt(TempTop - 1), 'stalled', Work_Stalled, 1);
@@ -6695,6 +6715,7 @@ end;
 
 procedure DiscardFailedRunWork(WeakMark, ModuleMark: Int64; Thrown: TValue; const FailText: UnicodeString;
   HasThrown: Boolean);
+var JobError: TValue;
 begin
   if ModuleEvaluationsPendingSince(ModuleMark) then
   begin
@@ -6714,7 +6735,7 @@ begin
     DiscardJobs;
     DropWaitingImports;
     { first, because the host holds those until then }
-    TakeJobErrors;
+    TakeJobErrors(JobError);
     DiscardRejections(RejectionHolds);
     JobErrorDropsTimers := False;
     JobErrorDropsHostTasks := False;
@@ -6734,7 +6755,7 @@ begin
 end;
 
 function RunTestSuites(var Json, Err, Late: UnicodeString): Boolean;
-var A: array[0..0] of TValue; Report, R, Errors, ReportPromise, Reason: TValue; SavedToHost: Boolean; Mark: Integer;
+var A: array[0..0] of TValue; Report, R, ReportPromise, Reason: TValue; SavedToHost: Boolean; Mark: Integer;
 begin
   ReportJson := ''; ReportErr := '';
   StartRunTimers;
@@ -6779,10 +6800,9 @@ begin
   begin
     { a queued callback that threw after the last unit took its errors and before the report was done was recorded
       for a unit that never came: the first one is the late error }
-    Errors := TakeJobErrors;
-    if IsObject(Errors) and (ArrayLen(ObjOf(Errors)) > 0) then
+    if TakeJobErrors(Reason) then
     begin
-      Pending := ObjOf(Errors)^.Elements^.Data[0];
+      Pending := Reason;
       Late := TakePendingString;
       if Late = '' then Late := 'uncaught exception';
     end;
@@ -6846,8 +6866,7 @@ end;
   not assert, so nothing would ever take them (Goccia.Builtins.Benchmark SettleBatch) }
 function Bench_Forget(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  TakeRejections(0);
-  DiscardRejectionTasks;
+  DiscardRejections(nil);
   Res := VUndefined;
   Result := True;
 end;
