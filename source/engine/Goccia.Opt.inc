@@ -158,7 +158,7 @@ type
     Term, TermTest, TermCC: Integer;
     TermX, TermY: Integer;
     TermImm: Int64;
-    TermPC, TermFS, TermFSN: Integer;   { otExit (and otbTagCmp's deopt): the instruction and the frame state }
+    TermPC, TermFS, TermFSN: Integer;   { otExit, a poll or a branch's deopt: the instruction and the frame state }
     TermGuard: Integer;                 { otbTagCmp / otbTruthyTag: the node its deopt stub belongs to }
     { a loop's back edge (a backward jump of the region's own code or an inlined callee's): it polls Interrupt,
       set leaving at TermPC with frame state TermFS (the baseline's poll there then ends the run) }
@@ -2631,6 +2631,8 @@ begin
   ON[G].Blk := B;
   OGuard(G, PC);
   OB[B].TermGuard := G;
+  { (which registers are live there: OVirtualize makes the removed objects they hold) }
+  OB[B].TermPC := PC;
   OB[B].TermFS := ON[G].FS;
   OB[B].TermFSN := ON[G].FSN;
 end;
@@ -10373,7 +10375,13 @@ var
             if In_(Integer(Nd.Imm shr 8)) then begin BadR(Integer(Nd.Imm shr 8), 'dv'); Exit; end;
             if (Nd.Imm and 3) = 2 then W(Nd.Reg);
           end;
-        onTAGet, onTASet, onLength, onMath, onInlGuard:
+        onInlGuard:
+          begin
+            if In_(Nd.Reg) then begin BadR(Nd.Reg, 'op' + IntToStr(Nd.Op)); Exit; end;
+            { (a constructor's puts its field initializer's closure in a register) }
+            if OSites[Nd.Imm].FiSite >= 0 then W(OSites[OSites[Nd.Imm].FiSite].A);
+          end;
+        onTAGet, onTASet, onLength, onMath:
           if In_(Nd.Reg) then begin BadR(Nd.Reg, 'op' + IntToStr(Nd.Op)); Exit; end;
       end;
     end;

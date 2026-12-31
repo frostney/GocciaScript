@@ -145,6 +145,12 @@ end;
 function PartsArray(var Refused: Boolean; const P: TIntlFormatPartArray): TValue;
 var I: Integer; V: TValue;
 begin
+  { ListFormat's list decides how many parts there are }
+  if not ReserveElements(Length(P) + 1) then
+  begin
+    Refused := True;
+    Exit(VUndefined);
+  end;
   PushRoot(MkPtr(NewArray(0, Length(P) + 1)));
   for I := 0 to High(P) do
   begin

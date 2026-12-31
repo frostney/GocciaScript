@@ -3031,6 +3031,118 @@ console.log("Virtual module config precedence and inherited manifest origins..."
   }
 }
 
+console.log("Config extends: an empty modules or module list clears the virtual modules of the configs it extends...");
+{
+  const parent = makeTmp();
+  const tmp = join(parent, "project");
+  try {
+    mkdirSync(join(tmp, "shared"), { recursive: true });
+    mkdirSync(join(parent, "outside"));
+    const manifest = JSON.stringify({ "host:manifest": { content: "export default 1;" } });
+    writeFileSync(join(tmp, "shared", "m.json"), manifest);
+    writeFileSync(join(parent, "outside", "m.json"), manifest);
+    writeFileSync(
+      join(tmp, "a.mjs"),
+      'const found = [];\nfor (const name of ["manifest", "inline", "own"]) {\n' +
+        "  try { await import(`host:${name}`); found.push(name); } catch {}\n}\n" +
+        'console.log(`found=${found.join(" ")}`);\n',
+    );
+    const own = { modules: { "host:own": { content: "export default 1;" } } };
+    const inline = { module: ["host:inline=export default 1;"] };
+    const writeChain = (root: object, middle: object, base: object) => {
+      writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ extends: "./middle.json", ...root }));
+      writeFileSync(join(tmp, "middle.json"), JSON.stringify({ extends: "./shared/base.json", ...middle }));
+      writeFileSync(join(tmp, "shared", "base.json"), JSON.stringify({ ...base, ...inline }));
+    };
+    const expectFound = (label: string, expected: string) => {
+      const { stdout, combined } = runCwd(RUNNER, ["a.mjs"], tmp);
+      if (!containsLine(stdout, `found=${expected}`))
+        throw new Error(`${label}: expected the modules "${expected}", got: ${combined}`);
+    };
+
+    const cases: [label: string, root: object, middle: object, expected: string][] = [
+      ["no config clears", {}, {}, "manifest inline"],
+      ["the root config clears modules", { modules: [] }, {}, "inline"],
+      ["a middle config clears modules", {}, { modules: [] }, "inline"],
+      ["both clear modules", { modules: [] }, { modules: [] }, "inline"],
+      ["the root config clears module", { module: [] }, {}, "manifest"],
+      ["a middle config clears module", {}, { module: [] }, "manifest"],
+      ["both clear module", { module: [] }, { module: [] }, "manifest"],
+      ["one clears each key", { modules: [] }, { module: [] }, ""],
+      ["a config nearer than the one that clears", own, { modules: [] }, "inline own"],
+      ["a config the clearing one extends", { modules: [] }, own, "inline"],
+      ["an empty map", { modules: {} }, { modules: {} }, "manifest inline"],
+    ];
+    const bases: [form: string, base: object][] = [
+      ["a list of paths", { modules: ["./m.json"] }],
+      ["a path", { modules: "./m.json" }],
+      ["a map", { modules: JSON.parse(manifest) }],
+    ];
+    for (const [form, base] of bases)
+      for (const [label, root, middle, expected] of cases) {
+        writeChain(root, middle, base);
+        expectFound(`${label}, the base's modules as ${form}`, expected);
+      }
+
+    writeChain({}, {}, { modules: "./m.json" });
+    rmSync(join(tmp, "goccia.json"));
+    writeFileSync(join(tmp, "goccia.toml"), 'extends = "./middle.json"\nmodules = []\nmodule = []\n');
+    expectFound("a TOML config clears both", "");
+    rmSync(join(tmp, "goccia.toml"));
+
+    // A cleared manifest is not read, so no capability is asked for it.
+    const outside = { modules: ["../../outside/m.json"] };
+    writeChain({}, {}, outside);
+    const denied = runCwd(RUNNER, ["a.mjs"], tmp, { expectFail: true });
+    if (!denied.combined.includes("PermissionDenied: read: ../../outside/m.json"))
+      throw new Error(`A manifest outside the project needs a read grant, got: ${denied.combined}`);
+    writeChain({ modules: [] }, {}, outside);
+    runCwd(RUNNER, ["--audit-log=audit.jsonl", "a.mjs"], tmp);
+    const audited = readFileSync(join(tmp, "audit.jsonl"), "utf8");
+    if (audited.includes("m.json")) throw new Error(`A cleared manifest was judged: ${audited}`);
+    writeChain({}, { modules: [] }, { modules: ["./missing.json"] });
+    expectFound("a cleared manifest that does not exist", "inline");
+
+    // A file's own config clears what it extends, and the root config's modules stay.
+    mkdirSync(join(tmp, "sub"));
+    writeFileSync(join(tmp, "goccia.json"), JSON.stringify(own));
+    writeFileSync(join(tmp, "shared", "base.json"), JSON.stringify({ modules: ["./m.json"], ...inline }));
+    writeFileSync(join(tmp, "sub", "goccia.json"), '{"extends": "../shared/base.json", "modules": []}\n');
+    writeFileSync(join(tmp, "sub", "a.mjs"), readFileSync(join(tmp, "a.mjs")));
+    const perFile = runCwd(RUNNER, ["--config=goccia.json", join("sub", "a.mjs")], tmp);
+    if (!containsLine(perFile.stdout, "found=inline own"))
+      throw new Error(`A per-file config should clear only what it extends, got: ${perFile.combined}`);
+
+    // Nothing opens these pipes, so a hang here is the failure (Windows has no named pipe files).
+    if (process.platform !== "win32") {
+      const pipe = join(tmp, "shared", "pipe.json");
+      const made = spawnSync(["mkfifo", pipe], { stdout: "pipe", stderr: "pipe" });
+      if (made.exitCode !== 0) throw new Error(`mkfifo ${pipe} failed: ${made.stderr.toString()}`);
+      writeFileSync(join(tmp, "b.mjs"), readFileSync(join(tmp, "a.mjs")));
+      writeChain({}, {}, { modules: ["./pipe.json"] });
+      // Only an empty array clears: with any other value the engine reads the base's manifest. The last of two equal
+      // keys is the config's value.
+      for (const modules of ["", '"modules": {}', '"modules": ""', '"modules": [""]', '"modules": [], "modules": {}']) {
+        writeFileSync(join(tmp, "goccia.json"), `{${[`"extends": "./middle.json"`, modules].filter(Boolean).join(", ")}}\n`);
+        const refused = runCwd(RUNNER, ["a.mjs", "b.mjs"], tmp, { expectFail: true });
+        if (!refused.combined.includes("pipe.json\" is not a regular file"))
+          throw new Error(`With ${modules || "no modules"}, a base's pipe should be refused for two files, got: ${refused.combined}`);
+      }
+      const expectCleared = (label: string) => {
+        const ran = runCwd(RUNNER, ["a.mjs", "b.mjs"], tmp);
+        if (ran.stdout.split(/\r?\n/).filter((line) => line === "found=inline").length !== 2)
+          throw new Error(`A pipe cleared by ${label} should be neither refused nor read, got: ${ran.combined}`);
+      };
+      writeFileSync(join(tmp, "goccia.json"), '{"extends": "./middle.json", "modules": ["./own.json"], "modules": []}\n');
+      expectCleared("the last of two equal keys");
+      writeChain({}, { modules: [] }, { modules: ["./pipe.json"] });
+      expectCleared("the middle config");
+    }
+  } finally {
+    clean(parent);
+  }
+}
+
 console.log("Virtual modules win filesystem collisions with a warning...");
 {
   const tmp = makeTmp();

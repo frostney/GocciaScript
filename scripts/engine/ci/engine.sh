@@ -29,6 +29,12 @@ scripts/library/library-test.sh build/engine/goccia
 scripts/library/package-test.sh x86_64-linux
 STEP
 
+# with the package that the step above unpacked
+step "Use the shared library from Rust, Nim and C#" <<'STEP'
+scripts/library/install-nim.sh build/nim
+PATH=$PWD/build/nim/bin:$PATH scripts/library/languages-test.sh build/library/package-test/libgoccia-test-linux-x64
+STEP
+
 step "What a program that uses the shared library is told of an engine fault" <<'STEP'
 lwpt build --mode release goccia-fault-injection
 scripts/library/library-test.sh --faults
@@ -263,16 +269,23 @@ STEP
 # Optimized code keeps a loop's locals in registers, and gives the frame the value each has where it leaves: at a
 # throw, for a handler, and at an exit, for the code that runs on. Handlers read older values (#3737), an exit wrote
 # back a register that a call had overwritten (#3853), and one at an inlined call left out a local that only a branch
-# the region had folded away reads (#3859). Each of a script's functions must get a region, or it would test the
-# baseline JIT: the number is how many do, inlined callees that get one of their own included.
+# the region had folded away reads (#3859). An object the region had not allocated was missing after the exit of a truth
+# test (#4068). Each of a script's functions must get a region, or it would test the baseline JIT: the number is how many
+# do, inlined callees that get one of their own included.
 step "A throw or an exit from optimized code leaves every local the value it has then" <<'STEP'
-for script in opt-inner-handler-locals:17 opt-exit-locals:12; do
+for script in opt-inner-handler-locals:17 opt-branch-exit-object:6 opt-exit-locals:12; do
   for mode in GOCCIA_JIT=0 GOCCIA_JIT=1 GOCCIA_JIT_HOT=1; do
     scripts/engine/ci/prints-ok.sh --log "$RUNNER_TEMP/optlog.txt" env "$mode" GOCCIA_OPTLOG=1 \
       build/engine/goccia "scripts/engine/regress/${script%:*}.js"
     n=$(awk '/^opt .* ok TRUE/ { print $2 }' "$RUNNER_TEMP/optlog.txt" | sort -u | wc -l)
     echo "$n functions optimized"
     test "$mode" = GOCCIA_JIT=0 || test "$n" -eq "${script#*:}"
+    # (it tests an exit with an object that is not allocated only while each of its functions has one)
+    if test "$mode" != GOCCIA_JIT=0 && test "${script%:*}" = opt-branch-exit-object; then
+      n=$(awk '/^virt .* virtual [1-9]/ { print $2 }' "$RUNNER_TEMP/optlog.txt" | sort -u | wc -l)
+      echo "$n functions with an object that is not allocated"
+      test "$n" -eq "${script#*:}"
+    fi
   done
 done
 # (opt-exit-locals' last log) an exit that wrote back more than is read kept this function's object from being removed
@@ -489,7 +502,7 @@ scripts/engine/unit-fpc.sh engine \
 timeout 20 build/closure-capture-test
 STEP
 
-step "A host's list of rejected promises skips what is no rejected promise" <<'STEP'
+step "A host's list of rejected promises skips the handled and the canceled" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/unhandled-rejection-list-test scripts/engine/unhandled-rejection-list-test.pas
 timeout 20 build/unhandled-rejection-list-test
@@ -646,6 +659,17 @@ seq 0 9 | GOCCIA_JIT=0 xargs -P "$(nproc)" -I '{}' timeout 600 build/collection-
 timeout 120 build/collection-no-memory-test 6
 STEP
 
+step "The collection before the memory limit counts what the nursery's cells take in old space" <<'STEP'
+scripts/engine/unit-fpc.sh runner \
+  -obuild/promoted-cells-limit-test scripts/engine/promoted-cells-limit-test.pas
+timeout 120 build/promoted-cells-limit-test
+STEP
+
+step "A chain of values holds what a plain list of the same operations holds, while the heap collects" <<'STEP'
+scripts/engine/unit-fpc.sh engine -obuild/value-chain-test scripts/engine/value-chain-test.pas
+timeout 120 build/value-chain-test
+STEP
+
 step "An embedder keeps compiled modules and a hit runs as a compile from source does" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/module-compile-cache-test scripts/engine/module-compile-cache-test.pas
@@ -791,6 +815,12 @@ scripts/engine/unit-fpc.sh engine \
   -obuild/late-modules-test scripts/engine/late-modules-test.pas
 timeout 60 build/late-modules-test
 GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=16 timeout 120 build/late-modules-test
+STEP
+
+step "A list of thousands of waiting imports is gone through once (#3757)" <<'STEP'
+scripts/engine/unit-fpc.sh runner \
+  -obuild/waiting-imports-test scripts/engine/waiting-imports-test.pas
+timeout 120 build/waiting-imports-test
 STEP
 
 # the second run checks the heap at every collection of a small nursery

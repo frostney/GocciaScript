@@ -719,6 +719,7 @@ begin
     raise ELibraryFailure.Create(GOCCIA_OUT_OF_MEMORY, 'No memory for a result of ' + IntToStr(Int64(ASize)) + ' bytes');
 end;
 
+{ a program can do without the length }
 procedure GiveText(const AResult: PPAnsiChar; const ALength: PPtrUInt; const AText: UnicodeString);
 var
   Size: PtrUInt;
@@ -727,7 +728,8 @@ begin
   AResult^ := NewText(Size + 1);
   WriteUTF8Chars(PWideChar(AText), Length(AText), PByte(AResult^));
   AResult^[Size] := #0;
-  ALength^ := Size;
+  if ALength <> nil then
+    ALength^ := Size;
 end;
 
 { no text is NULL, not "" }
@@ -738,7 +740,8 @@ begin
   else
   begin
     AResult^ := nil;
-    ALength^ := 0;
+    if ALength <> nil then
+      ALength^ := 0;
   end;
 end;
 

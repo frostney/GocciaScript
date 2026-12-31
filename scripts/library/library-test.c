@@ -28,6 +28,7 @@
 #include <arpa/inet.h>
 #include <dlfcn.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #endif
 #if defined(__APPLE__)
@@ -37,13 +38,11 @@
 #include <fcntl.h>
 #include <malloc.h>
 #include <netdb.h>
-#include <sys/mman.h>
 #endif
 #if defined(__linux__) && defined(__x86_64__)
 #define HAS_JIT 1 /* where the engine compiles (docs/build-system.md, Shared Library) */
 #include <asm/prctl.h>
 #include <signal.h>
-#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -597,12 +596,56 @@ static void language_switches(void) {
   }
 }
 
+/* the depth is more than one step of the engine's stacks */
+static const char TO_THE_DEEPEST_CALL[] =
+    "globalThis.deep = 0; function down() { deep++; return down() + 1; }"
+    "try { down(); } catch (error) { error.name + (deep > 150000 ? ' far down' : ' at ' + deep) }";
+
 static void deep_recursion(void) {
   goccia_engine engine = create();
-  expect(engine, GOCCIA_OK,
-         "function down() { return down() + 1; } try { down(); } catch (error) { error.name }", "RangeError");
+  expect(engine, GOCCIA_OK, TO_THE_DEEPEST_CALL, "RangeError far down");
   destroy(engine);
 }
+
+/* an engine reserves the addresses of stacks for the deepest script, and takes memory for the part that is used: an
+   engine that did little holds no more than this, on Windows too, where memory counts once it is committed */
+static void memory_of_live_engines(void) {
+  enum { ENGINES = 8, MOST = 24 << 10 }; /* KiB */
+  goccia_engine engines[ENGINES];
+  long before, each;
+  int i;
+  destroy(create());
+  before = memory();
+  for (i = 0; i < ENGINES; i++) {
+    engines[i] = create();
+    expect(engines[i], GOCCIA_OK, "[1, 2, 3].map((n) => n * 2).join()", "2,4,6");
+  }
+  each = (memory() - before) / ENGINES;
+  printf("  %ld KiB for each engine that lives\n", each);
+  if (each > MOST) fail("%ld KiB for each engine that lives, more than %d", each, MOST);
+  for (i = 0; i < ENGINES; i++) destroy(engines[i]);
+}
+
+#ifdef _WIN32
+/* lets the process commit `more` bytes and no others, or with 0 what the system has. It stays in the job it was put in */
+static void allow_more_memory(size_t more) {
+  static HANDLE job;
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
+  PROCESS_MEMORY_COUNTERS counters;
+  if (!job && (!(job = CreateJobObjectA(NULL, NULL)) || !AssignProcessToJobObject(job, GetCurrentProcess())))
+    fail("a job for the process: error %lu", GetLastError());
+  if (!GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof counters))
+    fail("GetProcessMemoryInfo: error %lu", GetLastError());
+  memset(&limits, 0, sizeof limits);
+  if (more) {
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+    limits.ProcessMemoryLimit = counters.PagefileUsage + more;
+  }
+  if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits))
+    fail("SetInformationJobObject: error %lu", GetLastError());
+}
+
+#endif
 
 /* ---- cases: the interface ---- */
 
@@ -761,6 +804,7 @@ static void mistakes(void) {
   goccia_engine engine = create(), ended;
   goccia_value value = {1, 1}, old, result;
   size_t length;
+  uint16_t *units;
   double number = 7;
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_new_number, engine, 1, NULL);
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_new_string, engine, NULL, 3, &value);
@@ -771,6 +815,7 @@ static void mistakes(void) {
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_new_function, engine, SIZED("\xff"), 0, never_called, &kept_data, spoil, &value);
   old = evaluate(engine, "({})");
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_to_text, engine, old, NULL, &length);
+  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_to_utf16, engine, old, &units, NULL);
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_call, engine, old, old, NULL, 1, &result);
   /* the script's own mistake is no refusal */
   FAILS(GOCCIA_THROWN, goccia_call, engine, old, old, NULL, 0, &result);
@@ -978,10 +1023,14 @@ static void expect_property(goccia_engine engine, goccia_value object, const cha
 static void expect_json(goccia_engine engine, goccia_value value, const char *wanted) {
   char *json;
   size_t length;
-  WORKS(goccia_to_json, engine, value, &json, &length);
-  if (!wanted ? json != NULL || length : !json || strcmp(json, wanted) || length != strlen(wanted))
-    fail("expected JSON %s and got %s", wanted ? wanted : "NULL", json ? json : "NULL");
-  lib.goccia_free(json);
+  int asked;
+  for (asked = 0; asked < 2; asked++) {
+    WORKS(goccia_to_json, engine, value, &json, asked ? &length : NULL);
+    if (!wanted ? json != NULL : !json || strcmp(json, wanted))
+      fail("expected JSON %s and got %s", wanted ? wanted : "NULL", json ? json : "NULL");
+    if (asked && length != (wanted ? strlen(wanted) : 0)) fail("%lu bytes of JSON %s", (unsigned long)length, wanted);
+    lib.goccia_free(json);
+  }
 }
 
 static goccia_value text_value(goccia_engine engine, const char *text) {
@@ -997,6 +1046,127 @@ static goccia_value text_value(goccia_engine engine, const char *text) {
     WORKS(function, __VA_ARGS__, &answer_);                                       \
     if (answer_ != (wanted)) fail(#function "(" #__VA_ARGS__ ") gave %d", answer_); \
   } while (0)
+
+/* the engine keeps a call's values in a stack of its own meanwhile, which grows */
+static void many_arguments(void) {
+  enum { MANY = 200000 };
+  goccia_engine engine = create();
+  goccia_value *arguments = malloc(MANY * sizeof *arguments), function, result, none = {0};
+  size_t i;
+  if (!arguments) fail("no memory");
+  arguments[0] = evaluate(engine, "'argument'");
+  for (i = 1; i < MANY; i++) arguments[i] = arguments[0];
+  function = evaluate(engine, "(...all) => all.length + all[0] + all.at(-1)");
+  for (i = 0; i < 2; i++) {
+    WORKS(goccia_call, engine, function, none, arguments, MANY, &result);
+    expect_text(engine, result, SIZED("200000argumentargument"));
+    lib.goccia_unref(result);
+  }
+  free(arguments);
+  destroy(engine);
+}
+
+/* where an engine has to make more of its call frames usable (on Windows it takes 4096 at a time), that call works as the
+   others do: here a constructor's, whose object gets its fields. One engine has only one such call at each end, so each
+   depth has an engine of its own */
+static void constructing_where_a_stack_grows(void) {
+  int depth;
+  for (depth = 4080; depth <= 4100; depth++) {
+    goccia_engine engine = create();
+    goccia_value value;
+    char source[300];
+    sprintf(source,
+            "class Fields { #own = 1; open = 2; get sum() { return this.#own + this.open } }"
+            "const at = (n) => n ? '' + at(n - 1) : String(new Fields().sum);"
+            "for (const _ of Array(20)) at(1);"
+            "at(%d)",
+            depth);
+    value = evaluate(engine, source);
+    expect_text(engine, value, SIZED("3"));
+    lib.goccia_unref(value);
+    destroy(engine);
+  }
+}
+
+#ifdef _WIN32
+/* The system refuses more of one of the engine's stacks in a call of `function`: the program is told so, nothing of the
+   script catches it, and the engine is whole. The call may take 64 KiB, less than any step of a stack. */
+static void refused(goccia_engine engine, goccia_value function, const goccia_value *arguments, size_t count,
+                    const char *afterwards) {
+  goccia_value none = {0}, result = {0};
+  goccia_error *error = NULL;
+  goccia_status status;
+  allow_more_memory(64 << 10);
+  status = lib.goccia_call(engine, function, none, arguments, count, &result, &error);
+  allow_more_memory(0);
+  if (status != GOCCIA_OUT_OF_MEMORY || !strstr(lib.goccia_error_message(error, NULL), "more of an engine stack"))
+    fail("a stack that cannot grow: status %d, %s", status, lib.goccia_error_message(error, NULL));
+  lib.goccia_error_free(error);
+  WORKS(goccia_call, engine, function, none, arguments, count, &result);
+  expect_text(engine, result, afterwards, strlen(afterwards));
+  lib.goccia_unref(result);
+  expect(engine, GOCCIA_OK, TO_THE_DEEPEST_CALL, "RangeError far down");
+}
+
+static void no_memory_for_a_stack(void) {
+  enum { MANY = 40000 }; /* more temp roots than the first ones, and no more registers */
+  goccia_engine engine = create();
+  goccia_config *config;
+  goccia_value function, argument, *arguments = malloc(MANY * sizeof *arguments);
+  char source[1024];
+  size_t i;
+  if (!arguments) fail("no memory");
+
+  /* a call deeper than any before it (none of these is a tail call, which takes no frame) */
+  function = evaluate(engine, "globalThis.go = (n) => n ? '' + go(n - 1) : 'back'; (n) => { try { return go(n) } catch { return 'caught' } }");
+  argument = evaluate(engine, "10000");
+  refused(engine, function, &argument, 1, "back");
+  lib.goccia_unref(function);
+  lib.goccia_unref(argument);
+  destroy(engine);
+
+  /* the set-up of a built-in at its first use, which then works */
+  engine = create();
+  function = evaluate(engine, "globalThis.go = (n) => n ? '' + go(n - 1) : new Intl.NumberFormat('en').format(1);"
+                              "(n) => { try { return go(n) } catch { return 'caught' } }");
+  argument = evaluate(engine, "3500");
+  refused(engine, function, &argument, 1, "1");
+  lib.goccia_unref(function);
+  lib.goccia_unref(argument);
+  destroy(engine);
+
+  /* a call with many arguments */
+  engine = create();
+  function = evaluate(engine, "(...all) => { try { return all.length } catch { return 'caught' } }");
+  arguments[0] = evaluate(engine, "'argument'");
+  for (i = 1; i < MANY; i++) arguments[i] = arguments[0];
+  refused(engine, function, arguments, MANY, "40000");
+  lib.goccia_unref(function);
+  lib.goccia_unref(arguments[0]);
+  free(arguments);
+  destroy(engine);
+
+  /* a script's function that native code calls: the refusal passes the native frame as no exception, and the generator
+     that it cut short has ended */
+  WORKS(goccia_config_new, &config);
+  WORKS(goccia_config_allow_all, config, GOCCIA_CAPABILITY_FFI);
+  engine = create_with(config);
+  sprintf(source,
+          "globalThis.go = (n) => n ? 0 + go(n - 1) : 0;"
+          "const compare = FFI.callback({ args: ['pointer', 'pointer'], returns: 'i32' });"
+          "const sort = FFI.open('msvcrt.dll').bind('qsort', { args: ['pointer', '%s', '%s', compare], returns: 'void' });"
+          "let depth; const held = (function* () { for (;;) yield go(depth) })();"
+          "const two = (n) => { depth = n; sort(new Int32Array(2), 2, 4, () => { held.next(); return 0 }) }; two(1);"
+          "(n) => { try { two(n); return 'sorted' } catch { return 'caught' } }",
+          sizeof(void *) == 8 ? "u64" : "u32", sizeof(void *) == 8 ? "u64" : "u32");
+  function = evaluate(engine, source);
+  argument = evaluate(engine, "10000");
+  refused(engine, function, &argument, 1, "sorted");
+  lib.goccia_unref(function);
+  lib.goccia_unref(argument);
+  destroy(engine);
+}
+#endif
 
 static void values_made_and_read(void) {
   static const uint8_t BYTES[] = {0, 255, 7};
@@ -1028,6 +1198,9 @@ static void values_made_and_read(void) {
   WORKS(goccia_new_bigint_text, engine, SIZED("0x123456789abcdef0123456789"), &value);
   WORKS(goccia_to_bigint_text, engine, value, &digits, &length);
   if (strcmp(digits, "90144042682896311822508713865") || length != strlen(digits)) fail("a BigInt's digits are %s", digits);
+  lib.goccia_free(digits);
+  WORKS(goccia_to_bigint_text, engine, value, &digits, NULL);
+  if (strcmp(digits, "90144042682896311822508713865")) fail("without a length a BigInt's digits are %s", digits);
   lib.goccia_free(digits);
   WORKS(goccia_to_int64, engine, value, &number);
   if ((uint64_t)number != 0xabcdef0123456789ull)
@@ -2763,6 +2936,42 @@ static void wake_and_stop(void) {
   destroy(shared.engine);
 }
 
+/* The config's limits hold for a call, a construction and a timer's callback as they do for a run: `source` gives a
+   function that never ends. The engine goes on after each, with new limits */
+static void end_direct_calls(goccia_config *config, goccia_status wanted, const char *source) {
+  goccia_engine engine = create_with(config);
+  goccia_value self = {0}, result, function = evaluate(engine, source);
+  WORKS(goccia_global, engine, &result);
+  WORKS(goccia_set, engine, result, SIZED("endless"), function);
+  lib.goccia_unref(result);
+  FAILS(wanted, goccia_call, engine, function, self, NULL, 0, &result);
+  expect(engine, GOCCIA_OK, "1 + 1", "2");
+  FAILS(wanted, goccia_construct, engine, function, NULL, 0, &result);
+  expect(engine, GOCCIA_OK, "1 + 1", "2");
+  lib.goccia_unref(evaluate(engine, "setTimeout(endless, 1); setTimeout(() => {}, 100000)"));
+  FAILS_ONCE(wanted, goccia_run_pending, engine, -1);
+  expect_pending(engine, "a limit in a timer's callback", GOCCIA_PENDING_NONE);
+  expect(engine, GOCCIA_OK, "1 + 1", "2");
+  lib.goccia_unref(function);
+  destroy(engine);
+}
+
+static void limits_on_direct_calls(void) {
+  static const char SPINS[] = "(function () { try { for (;;) {} } catch {} })";
+  goccia_config *config;
+  WORKS(goccia_config_new, &config);
+  WORKS(goccia_config_set_time_limit, config, 200);
+  end_direct_calls(config, GOCCIA_TIMEOUT, SPINS);
+  WORKS(goccia_config_new, &config);
+  WORKS(goccia_config_set_instruction_limit, config, 1000000);
+  end_direct_calls(config, GOCCIA_INSTRUCTION_LIMIT, SPINS);
+  WORKS(goccia_config_new, &config);
+  WORKS(goccia_config_set_memory_limit, config, 16 << 20);
+  /* the script can catch a refused allocation, but not go on for ever */
+  end_direct_calls(config, GOCCIA_MEMORY_LIMIT,
+                   "(function () { const held = []; for (;;) try { held.push(new Array(1000).fill(1)) } catch {} })");
+}
+
 /* ---- cases: several engines on a thread ---- */
 
 /* four engines on this thread, used in turn and freed in an order that `round` picks: what one's script did is not in
@@ -4046,7 +4255,6 @@ static void icu_beside_the_library(void) {
 }
 #endif
 
-#ifdef __linux__
 static void *load_and_compute(void *unused) {
   goccia_engine engine;
   if (!handle) load(library_path);
@@ -4059,18 +4267,24 @@ static void *load_and_compute(void *unused) {
   return unused;
 }
 
+/* takes memory from where the library gets the place of a thread's variables: pages, or on Windows the process's heap */
+static void take_memory(size_t size) {
+#ifdef _WIN32
+  if (!HeapAlloc(GetProcessHeap(), 0, size)) fail("HeapAlloc");
+#else
+  if (mmap(NULL, size, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED) fail("mmap");
+#endif
+}
+
 /* a thread often gets the id of one that ended, but not the place of its variables */
 static void loaded_by_a_thread_that_ended(void) {
   int round, taken;
   unload();
   for (round = 0; round < 6; round++) {
     run_threads(1, load_and_compute);
-    for (taken = 0; taken < 4; taken++)
-      if (mmap(NULL, (size_t)(16 + round + 4 * taken) << 12, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED)
-        fail("mmap");
+    for (taken = 0; taken < 4; taken++) take_memory((size_t)(16 + round + 4 * taken) << 12);
   }
 }
-#endif
 #endif
 
 /* ---- the program ---- */
@@ -4083,6 +4297,7 @@ static const struct {
     {"language features and embedded data", language_and_data},
     {"language switches", language_switches},
     {"deep recursion", deep_recursion},
+    {"memory of live engines", memory_of_live_engines},
     {"version and statuses", version_and_statuses},
     {"text in and out", text_in_and_out},
     {"values and scopes", values_and_scopes},
@@ -4090,6 +4305,11 @@ static const struct {
     {"errors in detail", errors_in_detail},
     {"callbacks", callbacks},
     {"values made and read", values_made_and_read},
+    {"a call with many arguments", many_arguments},
+    {"constructing where a stack grows", constructing_where_a_stack_grows},
+#ifdef _WIN32
+    {"no memory for a stack", no_memory_for_a_stack},
+#endif
     {"pointers attached to objects", attached_pointers},
     {"promises", promises},
     {"console, audit and rejections", what_a_program_is_told},
@@ -4105,6 +4325,7 @@ static const struct {
     {"memory that the program keeps for the script", memory_of_the_program},
     {"pending work", pending_work},
     {"waking and stopping", wake_and_stop},
+    {"limits on direct calls", limits_on_direct_calls},
     {"several engines on a thread", several_engines_on_a_thread},
     {"an engine used in another one's callback", engine_in_a_callback},
     {"a stop and a time limit end their own engine's call", limits_of_two_engines},
@@ -4127,9 +4348,7 @@ static const struct {
 #endif
     {"nothing stays behind", nothing_stays_behind},
 #ifndef LINKED
-#ifdef __linux__
     {"loaded by a thread that ended", loaded_by_a_thread_that_ended},
-#endif
     {"unload and load again", unload_and_load_again},
     {"unload with work left", unload_with_work_left},
     {"unload without goccia_shutdown", unload_without_shutting_down},

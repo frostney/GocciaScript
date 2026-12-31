@@ -1022,7 +1022,6 @@ function GocciaToText(AEngine: TGocciaLibraryEngine; AValue: TGocciaLibraryValue
   begin
     Engine := EngineOf(AEngine);
     NeedPointer(AText, 'text');
-    NeedPointer(ATextLength, 'text_length');
     DoToText(Engine, AValue, GivenText);
     GiveText(AText, ATextLength, GivenText);
   end;
@@ -1092,7 +1091,6 @@ function GocciaToBigintText(AEngine: TGocciaLibraryEngine; AValue: TGocciaLibrar
   begin
     Engine := EngineOf(AEngine);
     NeedPointer(ADigits, 'digits');
-    NeedPointer(ADigitsLength, 'digits_length');
     DoToBigintText(Engine, AValue, GivenDigits);
     GiveText(ADigits, ADigitsLength, GivenDigits);
   end;
@@ -1140,7 +1138,6 @@ function GocciaToJson(AEngine: TGocciaLibraryEngine; AValue: TGocciaLibraryValue
   begin
     Engine := EngineOf(AEngine);
     NeedPointer(AJson, 'json');
-    NeedPointer(AJsonLength, 'json_length');
     DoToJson(Engine, AValue, GivenJson);
     GiveTextOrNull(AJson, AJsonLength, GivenJson);
   end;

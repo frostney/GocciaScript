@@ -62,7 +62,7 @@ procedure DiscardWeakCleanup(Mark: Int64);
 implementation
 
 uses
-  SysUtils, Generics.Collections, Goccia.VM,
+  SysUtils, Generics.Collections, Goccia.VM, Goccia.ValueChain,
   Goccia.ThreadState;
 
 const
@@ -98,7 +98,7 @@ type
   TWeakState = record
     Boxes: array of Pointer;
     Count: Integer;
-    Kept: TValue;           { a JS array: [[KeptAlive]] }
+    Kept: TValue;           { a chain (Goccia.ValueChain): [[KeptAlive]] }
     CleanupFns: TValue;     { a JS array: each realm's cleanup function }
     CleanupQueues: TValue;  { a JS array: each realm's queue of dead registrations }
     CleanupPending: Boolean;
@@ -598,8 +598,7 @@ begin
   S := EnsureState;
   Res := VUndefined;
   if (Argc < 1) or not IsPtr(Args[1]) then Exit(True);
-  if not IsObject(S^.Kept) then S^.Kept := MkPtr(NewArray(0, 8));
-  ArrayPush(ObjOf(S^.Kept), Args[1]);
+  ChainAdd(S^.Kept, Args[1]);
   Result := True;
 end;
 
@@ -621,7 +620,7 @@ procedure ClearKeptObjects;
 var S: PWeakState;
 begin
   S := WeakStateNow;
-  if (S <> nil) and IsObject(S^.Kept) and (ArrayLength(ObjOf(S^.Kept)) > 0) then ArraySetLength(ObjOf(S^.Kept), 0);
+  if (S <> nil) and not ChainIsEmpty(S^.Kept) then ChainTruncate(S^.Kept, 0);
 end;
 
 function WeakCellsWaiting: Boolean;
