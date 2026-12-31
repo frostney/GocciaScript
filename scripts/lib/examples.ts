@@ -37,7 +37,8 @@ export interface Example {
   /** A URL the example needs. The check leaves the example out, and says so,
    *  when it does not answer. */
   network?: string;
-  /** The systems it runs on, when not on all: "darwin", "linux", "win32". */
+  /** The systems it runs on, when not on all: "darwin", "linux", "win32", or
+   *  one with its processor, "arm64", "x64" or "ia32", such as "win32-x64". */
   systems?: string[];
   runs: Run[];
 }
@@ -48,7 +49,7 @@ export type ExampleFolder = Example & { folder: string };
 type Kind = (value: unknown) => boolean;
 const isText: Kind = (value) => typeof value === "string" && value !== "";
 const isNumber: Kind = (value) => typeof value === "number";
-const isSystem: Kind = (value) => value === "darwin" || value === "linux" || value === "win32";
+const isSystem: Kind = (value) => typeof value === "string" && /^(darwin|linux|win32)(-(arm64|x64|ia32))?$/.test(value);
 const listOf = (kind: Kind): Kind => (value) => Array.isArray(value) && value.every(kind);
 const someOf = (kind: Kind): Kind => (value) => listOf(kind)(value) && (value as unknown[]).length > 0;
 const isLine: Kind = (value) =>

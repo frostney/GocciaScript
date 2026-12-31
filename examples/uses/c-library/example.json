@@ -1,0 +1,14 @@
+{
+  "title": "Box2D and raylib from their headers",
+  "text": "`header.ts` reads a C header with clang's library and makes every function, structure and constant in it callable. The game throws balls at a wall: Box2D works out how the boxes move, and raylib opens the window and draws. `picture.ts` draws one throw without a window. The setup gets both libraries and needs clang.",
+  "files": ["header.ts", "wall.ts", "game.ts", "picture.ts", "libraries.sh", "goccia.json"],
+  "systems": ["darwin", "linux", "win32-x64"],
+  "network": "https://github.com/erincatto/box2d",
+  "setup": "sh libraries.sh",
+  "runs": [
+    {
+      "command": "GocciaRunner picture.ts --allow-ffi",
+      "output": ["The ball moved 57 of 63 boxes. The picture is wall.png."]
+    }
+  ]
+}

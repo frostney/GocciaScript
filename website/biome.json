@@ -13,7 +13,8 @@
       "!**/node_modules",
       "!**/next-env.d.ts",
       "!src/themes/goccia/goccia.*",
-      "!clips/battle.js"
+      "!clips/battle.js",
+      "!clips/wall.js"
     ]
   },
   "formatter": {

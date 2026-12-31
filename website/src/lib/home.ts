@@ -363,6 +363,12 @@ export const USE_GROUPS: readonly UseGroup[] = [
         clip: "DOOM runs while its script rules.ts is edited. The pistol fires bullets, the file is saved, and the next shot is five rockets side by side.",
       },
       {
+        id: "clibrary",
+        title: "Any C library, from its header",
+        text: `Point a script at a C library's header and call its functions, including the ones that take or return structs. You don't need to write any C. [This game](${PROGRAMS}/c-library) gets its physics from Box2D and its window from raylib, and [this script](${PROGRAMS}/llama-cpp) runs a language model with llama.cpp. A script can only open a library when you allow it.`,
+        clip: "A script loads raylib and Box2D from their headers, and a ball knocks over a wall of boxes. Another loads llama.cpp, and a small model writes a story about a robot named Bobo.",
+      },
+      {
         id: "lockstep",
         title: "Lockstep multiplayer",
         text: `Players only send each other their orders, and every machine works out the whole battle for itself. With \`--deterministic\`, the result is the same to the last bit on macOS and in WebAssembly. Here is [the source of this battle](${PROGRAMS}/lockstep).`,

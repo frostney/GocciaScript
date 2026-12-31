@@ -37,7 +37,7 @@ The files directly in this folder are single scripts that `GocciaRunner` runs wi
 | `files` | Every file of the folder but `example.json`, the one to read first in front. The check runs the example in a folder that has only these |
 | `setup` | A command to give once, first. Optional |
 | `network` | A URL the example needs. When it does not answer, the check leaves the example out and says so. Optional |
-| `systems` | The systems it runs on, as Node.js names them: `darwin`, `linux`, `win32`. All when left out |
+| `systems` | The systems it runs on, as Node.js names them: `darwin`, `linux`, `win32`, or one with its processor (`arm64`, `x64` or `ia32`), such as `win32-x64`. All when left out |
 | `runs` | The commands to give, one after another |
 
 A run has:

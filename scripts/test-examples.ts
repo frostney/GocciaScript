@@ -21,6 +21,12 @@ import { clean, mkdtemp } from "./test-cli/tmpdir";
 
 const EXAMPLES = resolve("examples");
 const TIME_LIMIT = 120_000;
+/** The processor GocciaRunner is built for. The Windows checks run a 32-bit one with a 64-bit Bun. */
+const ARCH = ((): string => {
+  if (process.platform !== "win32") return process.arch;
+  const program = readFileSync(PROGRAMS.runner.path);
+  return program.readUInt16LE(program.readUInt32LE(0x3c) + 4) === 0x14c ? "ia32" : process.arch;
+})();
 const GOCCIA = new Map(
   Object.values(PROGRAMS).map(({ path }) => [path.match(/(\w+)(\.exe)?$/)![1], resolve(path)]),
 );
@@ -114,7 +120,7 @@ function unnamedFiles({ folder, files }: ExampleFolder): string[] {
 }
 
 /** Files that several examples have a copy of, since a visitor takes one folder. The copies stay the same. */
-const SHARED = ["esm-sh.ts", "http.ts", "tcp.ts"];
+const SHARED = ["esm-sh.ts", "header.ts", "http.ts", "tcp.ts"];
 
 function differingCopies(examples: ExampleFolder[]): string[] {
   return SHARED.filter((file) => {
@@ -144,7 +150,7 @@ async function check(example: ExampleFolder): Promise<string> {
   const { folder, network, systems } = example;
   const unnamed = unnamedFiles(example);
   if (unnamed.length > 0) throw new Error(`"files" leaves out ${unnamed.join(", ")}`);
-  if (systems && !systems.includes(process.platform)) return `left out: it runs on ${systems.join(" and ")}`;
+  if (systems && !systems.includes(process.platform) && !systems.includes(`${process.platform}-${ARCH}`)) return `left out: it runs on ${systems.join(" and ")}`;
   if (network && !(await answers(network))) {
     if (process.env.GITHUB_ACTIONS === "true") console.log(`::warning::examples/${folder} did not run: ${network} does not answer`);
     return `left out: ${network} does not answer`;
