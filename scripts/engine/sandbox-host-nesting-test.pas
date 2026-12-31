@@ -553,6 +553,8 @@ begin
   if (ALine = 'there') and (Stopper <> nil) then InterlockedExchange(Stopper.There, 1);
   if ALine = 'throwing' then StartOwn('line');
   if (Raises = 'line') and (ALine = 'throwing') then raise EArgumentException.Create('the console failed');
+  if (Raises = 'values') and (ALine = 'asks') then
+    TGocciaSandboxRun(Alive[0]).Engine.Values.ThrowError('TypeError', 'of the outermost run');
   if (Raises = 'room') and (Length(ALine) > 1000) then raise EHeapExternalMemoryLimit.Create('no room');
   if ALine = 'quiet from here' then TGocciaSandboxRun(Alive[Alive.Count - 1]).Silent := True;
 end;
@@ -1079,6 +1081,16 @@ begin
       Box.Raises := '';
       Expect(Box, LONG + 'console.log("kept"); console.log("quiet from here"); for (const n of Array(100).keys()) ' +
         'console.log(s);', 'kept', 'a host that wants no more text');
+      { an error of the outermost engine's that LogLine lets out: thrown as it is there, and in a nested run as one of
+        that run's own }
+      Box.Raises := 'values';
+      Box.Write('/asks.js', 'try { console.log("asks"); } catch (e) { ' +
+        'console.log(e.name, e.message, e instanceof Error, e instanceof TypeError); }');
+      Expect(Box, 'try { console.log("asks"); } catch (e) { console.log(e.name, e.message, e instanceof TypeError); }',
+        'TypeError of the outermost run true', 'an error of the engine''s that LogLine raises');
+      Expect(Box, NEST + 'console.log(runScript("/asks.js").stdout.trim());', 'Error TypeError: of the outermost run true false',
+        'an error of the caller''s that LogLine raises for a nested run');
+      Box.Raises := '';
     end;
     { a host of its own }
     Keeper.Kept := TStringList.Create;

@@ -53,11 +53,11 @@ const
   BARE_STDIN_USAGE = suStdinDefaultWithREPL;
   BARE_HONORED_SETTINGS: TGocciaHonoredSettings = [grsTimeout, grsMaxMemory,
     grsMaxInstructions, grsMaxStack];
-  BARE_BOOLEAN_FLAGS: array[0..9] of string = ('--compat-label',
+  BARE_BOOLEAN_FLAGS: array[0..8] of string = ('--compat-label',
     '--compat-for-in-loop', '--experimental-js-module-source',
     '--warning-unsupported-features', '--strict-types',
-    '--unsafe-function-constructor', '--unsafe-shadowrealm', '--deterministic',
-    '--print', '--help');
+    '--unsafe-function-constructor', '--unsafe-shadowrealm', '--print',
+    '--help');
   FATAL_PREFIX = 'Fatal error: ';
 
 type
@@ -71,6 +71,7 @@ type
     UnsafeFunctionConstructor: Boolean;
     UnsafeShadowRealm: Boolean;
     Deterministic: Boolean;
+    DeterministicSeed: Int64;
     Print: Boolean;
     SourceType: TGocciaSourceType;
     SourceTypeExplicit: Boolean;
@@ -129,7 +130,8 @@ begin
   WriteLn(AOut, '  --source-name=PATH            Name stdin source as PATH for diagnostics and module resolution');
   WriteLn(AOut, '  --unsafe-function-constructor Enable dynamic Function constructor');
   WriteLn(AOut, '  --unsafe-shadowrealm          Enable the ShadowRealm constructor');
-  WriteLn(AOut, '  --deterministic               Use fixed script-visible time, UTC, the en-US locale and seeded randomness');
+  WriteLn(AOut, '  --deterministic[=<seed>]      Use fixed script-visible time, UTC, the en-US locale and seeded randomness:');
+  WriteLn(AOut, '                                the same <seed> (default: 0) gives the same run');
   WriteLn(AOut, '  --print                       Print the script''s last value (incl. undefined)');
   WriteLn(AOut, '  --timeout=DURATION            Per-file cooperative timeout, its compile included: 500ms, 5s, 2m, or plain milliseconds');
   WriteLn(AOut, '  --max-memory=BYTES            GC heap limit: 64MiB, 1GiB, or plain bytes (RangeError on exceed)');
@@ -310,7 +312,8 @@ begin
       AOptions.UnsafeFunctionConstructor := True
     else if Arg = '--unsafe-shadowrealm' then
       AOptions.UnsafeShadowRealm := True
-    else if Arg = '--deterministic' then
+    else if TryHandleDeterministicArgument(Arg,
+       AOptions.DeterministicSeed) then
       AOptions.Deterministic := True
     else if Arg = '--print' then
       AOptions.Print := True
@@ -419,6 +422,7 @@ begin
   end;
   AEngine.JSModuleSources := AOptions.ExperimentalJSModuleSourceEnabled;
   AEngine.Deterministic := AOptions.Deterministic;
+  AEngine.DeterministicSeed := AOptions.DeterministicSeed;
   AEngine.TimeoutMs := AOptions.TimeoutMs;
   AEngine.MaxInstructions := AOptions.MaxInstructions;
   AEngine.MaxMemory := AOptions.MaxMemoryBytes;

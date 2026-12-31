@@ -54,7 +54,7 @@ import {
 } from "./test-cli/binaries";
 import { containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
 import { ASCII_LOCALE, LATIN1_LOCALE, UTF8_LOCALE } from "./test-cli/host-paths";
-import { checkModuleReload } from "./lib/check-module-reload";
+import { checkModuleReload, DATA_MODULES } from "./lib/check-module-reload";
 import { verifySandboxFileEncoding } from "./test-cli-output-encoding";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 import { parseSectionArgs, SectionRunner } from "./test-cli/sections";
@@ -6400,7 +6400,8 @@ await section("Loader: relative aliases use the invocation or config directory..
       );
 
     const baseConfigDirectory = join(tmp, "base-config");
-    mkdirSync(baseConfigDirectory, { recursive: true });
+    mkdirSync(join(baseConfigDirectory, "src"), { recursive: true });
+    writeFileSync(join(baseConfigDirectory, "src", "value.js"), 'export const value = "base-config";\n');
     writeFileSync(
       join(baseConfigDirectory, "goccia.json"),
       JSON.stringify({ alias: ["@/=./src/"] }),
@@ -6412,7 +6413,7 @@ await section("Loader: relative aliases use the invocation or config directory..
         "source-type": "module",
         "unsafe-shadowrealm": true,
         // Config scopes resolve from the config file's directory.
-        permissions: { "allow-read": ["./src"] },
+        permissions: { "allow-read": ["../base-config/src"] },
       }),
     );
     const configProc = spawnSync(
@@ -6420,11 +6421,11 @@ await section("Loader: relative aliases use the invocation or config directory..
       { cwd: tmp, stdout: "pipe", stderr: "pipe" },
     );
     if (configProc.exitCode !== 0 ||
-        !containsLine(configProc.stdout.toString(), "project-root") ||
-        !containsLine(configProc.stdout.toString(), "child-project-root"))
+        !containsLine(configProc.stdout.toString(), "base-config") ||
+        !containsLine(configProc.stdout.toString(), "child-base-config"))
       throw new Error(
         `Loader inherited relative config alias should resolve from ` +
-        `the active config directory: ${configProc.stdout}${configProc.stderr}`,
+        `the directory of the config that declares it: ${configProc.stdout}${configProc.stderr}`,
       );
   } finally {
     clean(tmp);
@@ -6792,6 +6793,50 @@ await section("URL and URLSearchParams: accented text, U+FFFE and U+FFFF survive
     const { json } = runLoaderJson(source, [], { env });
     if (json.files?.[0]?.result !== expected)
       throw new Error(`a parsed query ${label} should give ${expected}, got ${json.files?.[0]?.result}`);
+  }
+});
+
+await section("A nested run's texts end their lines with a line feed on every system (#3995)...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "prints.js"), 'console.log("a\\nb");\nconsole.log("c");\n');
+    writeFileSync(join(tmp, "throws.js"), 'throw new Error("one\\r\\ntwo");\n');
+    writeFileSync(join(tmp, "imports.js"), 'import "./none.js";\n');
+    writeFileSync(join(tmp, "writes.js"), 'import fs from "fs";\nfs.writeFileSync("/a\\r\\nb.txt", "x\\r\\ny\\n");\n');
+    writeFileSync(join(tmp, "main.js"), [
+      'import { $, runScript } from "goccia";',
+      "const run = (path, options) => runScript(path, { sandbox: true, copy: [path], ...options });",
+      "const show = (name, text) => console.log(name + JSON.stringify(text));",
+      'show("stdout ", run("/prints.js").stdout);',
+      'show("error ", run("/throws.js").error);',
+      'show("stderr ", run("/throws.js").stderr);',
+      'show("import ", run("/imports.js").error);',
+      'show("no file ", runScript("/none.js").stderr);',
+      'show("no copy ", run("/none.js").stderr);',
+      'show("diff ", run("/writes.js", { diff: "unified" }).diff);',
+      'show("json ", run("/writes.js", { diff: "json" }).diff.includes("\\r"));',
+      'show("shell ", String((await $`goccia /none.js`.nothrow()).stderr));',
+      "",
+    ].join("\n"));
+    const { exitCode, stdout, stderr } = spawnSync([resolve(RUNNER), "main.js", "--copy", ".=/"], { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+    // each text is JSON, so its line ends are not those of the runner's own output
+    const got = stdout.toString().split(/\r?\n/).filter((line) => /^[a-z ]+ ("|false|true)/.test(line)).join("\n");
+    // what a script writes itself, its carriage returns included, stays
+    const expected = [
+      String.raw`stdout "a\nb\nc\n"`,
+      String.raw`error "Error: one\r\ntwo\n  --> /throws.js:1:7\n"`,
+      String.raw`stderr "Error: one\r\ntwo\n  --> /throws.js:1:7\n\n"`,
+      String.raw`import "RuntimeError: Module not found: \"./none.js\" (resolved to \"/none.js\")\n  --> /imports.js:1:1\n"`,
+      String.raw`no file "sandbox entry file not found: /none.js\n"`,
+      String.raw`no copy "/none.js: no such file or directory\n"`,
+      String.raw`diff "--- /a\r\nb.txt\n+++ /a\r\nb.txt\n@@ sandbox file changed @@\n+x\r\n+y\n"`,
+      String.raw`json false`,
+      String.raw`shell "sandbox entry file not found: /none.js\ngoccia: sandbox entry file not found: /none.js\n"`,
+    ].join("\n");
+    if (exitCode !== 0 || got !== expected)
+      throw new Error(`a nested run's texts should be\n${expected}\ngot (exit ${exitCode}):\n${got}\n${stderr.toString()}`);
+  } finally {
+    clean(tmp);
   }
 });
 
@@ -15566,6 +15611,21 @@ await section("Runner: a fetch of a network URL builds no URL object to read its
     const allocated = allocatedDuringRun(script, "the refused fetches should be caught");
     if (allocated < 0 || allocated >= 2 * 1024 * 1024)
       throw new Error(`twenty refused fetches should allocate less than 2 MiB, got allocatedDuringRunBytes=${allocated}`);
+    // nor does a URL that does not parse (#3117), and its error's message repeats only the start of it
+    const invalid = join(tmp, "invalid-no-url-alloc.js");
+    writeFileSync(
+      invalid,
+      [
+        'const url = "http://blocked%00.invalid/" + "\\u20ac".repeat(20000);',
+        "let refused = 0;",
+        "await Promise.all(Array.from({ length: 20 }, () => fetch(url).catch((e) => { if (e instanceof TypeError) refused++; })));",
+        "if (refused !== 20) throw new Error(`${refused} of 20 calls were refused with a TypeError`);",
+        "",
+      ].join("\n"),
+    );
+    const invalidAllocated = allocatedDuringRun(invalid, "the invalid fetches should be caught");
+    if (invalidAllocated < 0 || invalidAllocated >= 1024 * 1024)
+      throw new Error(`twenty fetches of an invalid URL should allocate less than 1 MiB, got allocatedDuringRunBytes=${invalidAllocated}`);
   } finally {
     clean(tmp);
   }
@@ -16492,8 +16552,17 @@ await section("Runner sandbox mode: deterministic nested engines use stable dist
       { path: "/child.js", text: "Math.random();" },
     ]);
 
-    const expected = "0.8833108082136426|0.6524484863740322";
-    for (let run = 0; run < 2; run++) {
+    const configDir = join(tmp, "config");
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(join(configDir, "goccia.json"), JSON.stringify({ deterministic: 42 }));
+    const seeded = "0.7415648787718233|0.34329192209867343";
+    for (const [flag, expected] of [
+      ["--deterministic", "0.8833108082136426|0.6524484863740322"],
+      ["--deterministic", "0.8833108082136426|0.6524484863740322"],
+      ["--deterministic=0", "0.8833108082136426|0.6524484863740322"],
+      ["--deterministic=42", seeded],
+      [`--config=${configDir}`, seeded],
+    ]) {
       const proc = spawnSync(
         [
           RUNNER,
@@ -16501,14 +16570,14 @@ await section("Runner sandbox mode: deterministic nested engines use stable dist
           `${tree}=/`,
           "--entry=/main.js",
           "--source-type=module",
-          "--deterministic",
+          flag,
         ],
         { stdout: "pipe", stderr: "pipe" },
       );
       const output = proc.stdout.toString().trim();
       if (proc.exitCode !== 0 || output !== expected)
         throw new Error(
-          `Sandbox mode deterministic run ${run + 1} expected ${expected}, got ${output}${proc.stderr.toString()}`,
+          `Sandbox mode ${flag} expected ${expected}, got ${output}${proc.stderr.toString()}`,
         );
     }
   } finally {
@@ -17694,7 +17763,11 @@ await section("Runner sandbox mode: --deterministic stamps every file at the epo
           'fs.writeFileSync("/bad.js", "export const fixed = true;");',
           'let retried = "ok";',
           "try { retried = String((await import(\"/bad.js\")).fixed); } catch (error) { retried = error.message; }",
-          'console.log([first, second, failed, retried].join("|"));',
+          'fs.writeFileSync("/d.json", "{\\"v\\":1}");',
+          'const firstData = (await import("/d.json")).v;',
+          'fs.writeFileSync("/d.json", "{\\"v\\":2}");',
+          'const secondData = (await import("/d.json")).v;',
+          'console.log([first, second, failed, retried, firstData, secondData].join("|"));',
         ].join("\n"),
       },
     ]);
@@ -17745,7 +17818,7 @@ await section("Runner sandbox mode: --deterministic stamps every file at the epo
       { stdout: "pipe", stderr: "pipe" },
     );
     const reloadOut = normalizeLineEndings(reload.stdout.toString()).trim();
-    if (reload.exitCode !== 0 || reloadOut !== "1|1|bad|bad")
+    if (reload.exitCode !== 0 || reloadOut !== "1|1|bad|bad|1|1")
       throw new Error(`--deterministic sandbox should neither reload a rewritten module nor retry a failed import, got exit ${reload.exitCode}: ${reloadOut}${reload.stderr.toString()}`);
 
     // Without the flag the filesystem keeps the wall clock.
@@ -17763,6 +17836,100 @@ await section("Runner: a later import() loads a module again after every save, a
   const tmp = makeTmp();
   try {
     await checkModuleReload([RUNNER, "--source-type=module"], tmp, recordSpawned);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a later import() loads a changed data module again (#3947)...", async () => {
+  const tmp = makeTmp();
+  try {
+    await Promise.all(DATA_MODULES.map((module) =>
+      checkModuleReload([RUNNER, "--source-type=module"], tmp, recordSpawned, module)));
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a module version a newer file replaced is freed once nothing needs it (#3951)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const tree = writeSandboxTree(tmp, [
+      {
+        path: "/main.js",
+        text: [
+          'import fs from "fs";',
+          "const pause = new Int32Array(new SharedArrayBuffer(4));",
+          "const write = (path, text) => {",
+          "  Atomics.wait(pause, 0, 0, 2);",
+          "  fs.writeFileSync(path, text);",
+          "};",
+          'const save = (version) => write("/big.js", `export const version = ${version};\\n` +',
+          '  "export const now = () => version;\\nexport const rows = [version];\\n");',
+          "// what the versions exported, and how many of those are still in memory",
+          "const seen = [];",
+          "const note = ({ rows }) => {",
+          "  seen.push(new WeakRef(rows));",
+          "  return rows[0];",
+          "};",
+          "const left = async () => {",
+          "  await null;",
+          "  Goccia.gc();",
+          "  return seen.filter((ref) => ref.deref() !== undefined).length;",
+          "};",
+          "save(1);",
+          "// what keeps version 1: a namespace, a function, an importer, a deferred namespace, and a module that passes its",
+          "// exports on and whose own namespace is made only later",
+          'const namespace = await import("/big.js");',
+          "const { now } = namespace;",
+          'const importer = await import("/importer.js");',
+          'const deferred = await import.defer("/big.js");',
+          'await import("/holder.js");',
+          "// two imports under way with a save between their jobs: each gets the version it found, and the first one's goes",
+          "save(2);",
+          'const second = import("/big.js").then(note);',
+          "Promise.resolve().then(() => save(3));",
+          'const third = import("/big.js").then(note);',
+          'console.log("under way:", (await Promise.all([second, third])).join(), "left:", await left());',
+          "// each version is also imported by a module that does not link, and by one that is only loaded (import.source)",
+          "// beside it a data module, a cycle and a module that awaits are written again",
+          "for (const version of [4, 5, 6, 7, 8]) {",
+          "  save(version);",
+          '  write("/data.json", `{ "rows": [${version}] }`);',
+          '  write("/one.js", `import "/two.js"; export const rows = [${version}];`);',
+          '  write("/two.js", `import { rows as others } from "/one.js"; export const rows = [${version}, () => others];`);',
+          '  write("/waits.js", `await null; export const rows = [${version}];`);',
+          '  for (const path of ["/big.js", "/data.json", "/one.js", "/two.js", "/waits.js"])',
+          '    if (note(await import(path)) !== version) throw new Error(path + " did not load version " + version);',
+          '  write("/unlinked.js", `import { missing } from "/big.js"; // ${version}`);',
+          '  const failure = await import("/unlinked.js").catch((error) => error.name);',
+          '  if (failure !== "SyntaxError") throw new Error("an import of a missing export gave " + failure);',
+          '  write("/source.js", `import "/big.js"; // ${version}`);',
+          '  await import.source("/source.js").catch(() => {});',
+          "}",
+          'console.log("later ones left:", await left(), "of", seen.length);',
+          'const passed = await import("/passes-on.js");',
+          'console.log("kept:", [namespace.version, now(), importer.read(), deferred.version, passed.version].join());',
+          'console.log("rows:", [namespace, deferred, passed].map(({ rows }) => rows[0]).join());',
+          "// a version that throws, and what a deferred namespace made of it still throws",
+          'write("/bad.js", "throw new Error(\'first\');");',
+          'const bad = await import.defer("/bad.js");',
+          "const message = () => { try { return String(bad.x); } catch (error) { return error.message; } };",
+          "const thrown = message();",
+          'write("/bad.js", "export const x = 2;");',
+          'console.log("thrown:", thrown, (await import("/bad.js")).x, message());',
+        ].join("\n"),
+      },
+      { path: "/importer.js", text: 'import { version } from "/big.js";\nexport const read = () => version;\n' },
+      { path: "/passes-on.js", text: 'export * from "/big.js";\n' },
+      { path: "/holder.js", text: 'import "/passes-on.js";\n' },
+    ]);
+    const res = spawnSync([RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
+      { stdout: "pipe", stderr: "pipe" });
+    const out = normalizeLineEndings(res.stdout.toString());
+    for (const line of ["under way: 2,3 left: 1", "later ones left: 5 of 27", "kept: 1,1,1,1,1", "rows: 1,1,1", "thrown: first 2 first"])
+      if (res.exitCode !== 0 || !containsLine(out, line))
+        throw new Error(`A replaced module version: expected "${line}" (exit ${res.exitCode}):\n${out}${res.stderr.toString()}`);
   } finally {
     clean(tmp);
   }
@@ -22632,24 +22799,23 @@ await section("Loader: a denied non-ASCII fetch host is audited and refused whol
   try {
     // a character above U+007F once ended the authority, so the capability judged and audited "ex". The host is
     // judged in its UTS #46 ToASCII form (ADR 0221); one ToASCII refuses, here a zero width joiner out of its context,
-    // keeps its spelling
-    const hosts: Array<[string, string]> = [
-      ["ex\u00e4mple.test", "xn--exmple-cua.test"],
-      ["ex\u0100mple.test", "xn--exmple-4za.test"],
-      ["\u65e5\u672c.test", "xn--wgv71a.test"],
-      ["ex\u200dmple.test", "ex\u200dmple.test"],
+    // makes a URL that does not parse (#3117), so there is no host to judge
+    const hosts: Array<[string, string, string]> = [
+      ["ex\u00e4mple.test", "PermissionDenied: net: xn--exmple-cua.test", "xn--exmple-cua.test"],
+      ["ex\u0100mple.test", "PermissionDenied: net: xn--exmple-4za.test", "xn--exmple-4za.test"],
+      ["\u65e5\u672c.test", "PermissionDenied: net: xn--wgv71a.test", "xn--wgv71a.test"],
+      ["ex\u200dmple.test", "TypeError: Invalid fetch URL: 'http://ex\u200dmple.test/a' is not a valid URL", "<invalid URL>"],
     ];
-    for (const [written, host] of hosts) {
+    for (const [written, denial, subject] of hosts) {
       const audit = join(tmp, `non-ascii-${[...written].map((c) => c.codePointAt(0)).join("-")}.jsonl`);
       // the denial's text is written in the locale's encoding: pin UTF-8 so the check reads the host as it is
       const res = await $`echo ${`fetch("http://${written}/a");`} | ${RUNNER} --allow-net=example.test --audit-log=${audit} 2>&1`
         .env({ ...process.env, LC_ALL: "C.UTF-8" }).nothrow();
       if (res.exitCode === 0) throw new Error(`Fetch to ${written} should fail`);
-      if (!res.text().includes(`PermissionDenied: net: ${host}`))
-        throw new Error(`The denial should name the whole host ${host}, got: ${res.text()}`);
+      if (!res.text().includes(denial)) throw new Error(`The refusal should be ${denial}, got: ${res.text()}`);
       const { events } = readCapabilityEvents(audit);
-      if (events.length !== 1 || events[0].decision !== "deny" || events[0].subject !== host)
-        throw new Error(`The denial of ${host} should be audited for the whole host: ${JSON.stringify(events)}`);
+      if (events.length !== 1 || events[0].decision !== "deny" || events[0].subject !== subject)
+        throw new Error(`The refusal of ${written} should be audited for ${subject}: ${JSON.stringify(events)}`);
     }
   } finally {
     clean(tmp);
@@ -23038,9 +23204,8 @@ await section("Loader: a fetch whose arguments fail to convert sends nothing and
     const log = logOf(join(tmp, "conversion.jsonl"));
     if (log !== logOf(join(tmp, "alone.jsonl")))
       throw new Error(`Only the call that converted should be audited: ${log}`);
-    // The URL parses before the Request constructor's checks (#3646). A URL the net layer cannot read is refused with
-    // one audit line, also when a check would fail; a member that fails to convert comes first and writes none; a URL
-    // only the URL Standard refuses (a space in its host) writes none and is not sent
+    // The URL parses before the Request constructor's checks (#3646). A URL that does not parse is refused with one
+    // audit line, also when a check would fail; a member that fails to convert comes first and writes none
     seen.length = 0;
     const urlAudit = join(tmp, "url.jsonl");
     const urls = await runLoaderJsonAsync(
@@ -23065,10 +23230,154 @@ await section("Loader: a fetch whose arguments fail to convert sends nothing and
     const fetchEvents = readCapabilityEvents(urlAudit).events
       .filter((event) => event.kind === "net.fetch")
       .map(({ decision, subject, reason }) => `${decision} ${subject} ${reason}`);
-    if (fetchEvents.join(",") !== "deny <invalid URL> fetch URL is invalid")
-      throw new Error(`Only the URL the net layer cannot read should be audited, once: ${JSON.stringify(fetchEvents)}`);
+    if (fetchEvents.join(",") !== Array(2).fill("deny <invalid URL> fetch URL is invalid").join(","))
+      throw new Error(`Each URL that does not parse should be audited once: ${JSON.stringify(fetchEvents)}`);
   } finally {
     server?.stop(true);
+    clean(tmp);
+  }
+});
+
+await section("Loader: fetch refuses a host new URL() refuses, in a URL or a redirect, before a lookup...", async () => {
+  // The grant would cover the names, so only the URL's parse stands between them and the resolver (#3117).
+  const hosts = ["example.com%00.evil.test", "a%2Fb.evil.test", "a%25.evil.test", "1.2.3.4.5", "%CC%80x.evil.test", "[::1%25lo]"];
+  const tmp = makeTmp();
+  const audit = join(tmp, "bad-host.jsonl");
+  const seen: string[] = [];
+  let server: ReturnType<typeof Bun.serve> | undefined;
+  try {
+    server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (request) => {
+        const path = new URL(request.url).pathname;
+        seen.push(path);
+        return new Response(null, { status: 302, headers: { location: `http://${hosts[Number(path.slice(1))]}:9/` } });
+      },
+    });
+    const { json, exitCode, stderr } = await runLoaderJsonAsync(
+      [
+        `const hosts = ${JSON.stringify(hosts)};`,
+        "const outcomes = [];",
+        "const attempt = (url) => fetch(url).then(() => \"answered\", (e) => e.name + \": \" + e.message);",
+        "for (const [i, host] of hosts.entries()) {",
+        "  let parses = true;",
+        "  try { new URL(`http://${host}:9/`); } catch { parses = false; }",
+        `  outcomes.push([parses, await attempt(\`http://\${host}:9/\`), await attempt("http://127.0.0.1:${server.port}/" + i)]);`,
+        "}",
+        "JSON.stringify(outcomes);",
+        "",
+      ].join("\n"),
+      ["--compat-asi", "--allow-net=*.evil.test,127.0.0.1", `--audit-log=${audit}`],
+      { timeout: 20_000 },
+    );
+    if (exitCode !== 0) throw new Error(`Bad host run should exit 0, got ${exitCode}: ${stderr}`);
+    const outcomes = JSON.parse(json.files?.[0]?.result) as [boolean, string, string][];
+    hosts.forEach((host, index) => {
+      const expected = [false, `TypeError: Invalid fetch URL: 'http://${host}:9/' is not a valid URL`,
+        "TypeError: Invalid URL: malformed redirect location"];
+      if (JSON.stringify(outcomes[index]) !== JSON.stringify(expected))
+        throw new Error(`${host} should be refused by new URL(), fetch() and a redirect, got ${JSON.stringify(outcomes[index])}`);
+    });
+    if (seen.join(",") !== hosts.map((_, index) => `/${index}`).join(","))
+      throw new Error(`Each redirect should be asked for once, got ${seen.join(",")}`);
+    // the only destination ever allowed, by name or address, is the server
+    const allowed = readCapabilityEvents(audit).events.filter((event) => event.kind === "net.fetch" && event.decision === "allow");
+    if (allowed.length === 0 || allowed.some((event) => event.subject !== "127.0.0.1"))
+      throw new Error(`No refused host should be allowed: ${JSON.stringify(allowed)}`);
+  } finally {
+    server?.stop(true);
+    clean(tmp);
+  }
+});
+
+await section("Loader: a URL's tabs and line breaks reach no request line, Host header, TLS name, audit or error...", async () => {
+  // new URL() drops them, so fetch does, in its own URL and in a Location (#3117). The servers keep the bytes they get.
+  const tmp = makeTmp();
+  const audit = join(tmp, "controls.jsonl");
+  const requests: string[] = [];
+  const hellos: string[] = [];
+  let tlsPort = 0;
+  const plain = Bun.listen<{ text: string }>({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      open(socket) { socket.data = { text: "" }; },
+      data(socket, chunk) {
+        socket.data.text += chunk.toString("latin1");
+        if (!socket.data.text.includes("\r\n\r\n")) return;
+        const head = socket.data.text;
+        requests.push(head);
+        const location = head.startsWith("GET /to-plain ")
+          ? `http://local\thost:${plain.port}/re\tdirected?a\tb`
+          : head.startsWith("GET /to-tls ") ? `https://local\thost:${tlsPort}/` : "";
+        socket.end(location === ""
+          ? "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+          : `HTTP/1.1 302 Found\r\nLocation: ${location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
+      },
+    },
+  });
+  const tls = Bun.listen<{ text: string }>({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      open(socket) { socket.data = { text: "" }; },
+      data(socket, chunk) {
+        socket.data.text += chunk.toString("latin1");
+        // a TLS record: type, version (2 bytes), length (2 bytes), content; the client may send it in pieces
+        const { text } = socket.data;
+        if (text.length < 5 || text.length < 5 + text.charCodeAt(3) * 256 + text.charCodeAt(4)) return;
+        hellos.push(text);
+        socket.end();
+      },
+    },
+  });
+  tlsPort = tls.port;
+  try {
+    const { json, exitCode, stderr } = await runLoaderJsonAsync(
+      [
+        "const outcomes = [];",
+        "const attempt = async (url) => { try { outcomes.push(\"url \" + (await fetch(url)).url); } catch (e) { outcomes.push(e.name + \" \" + e.message); } };",
+        `await attempt(" http://lo\\ncal\\thost:${plain.port}/a\\r\\nX-Injected: 1\\tb?c\\nd\\u0001 \\n");`,
+        `await attempt("http://127.0.0.1:${plain.port}/to-plain");`,
+        `await attempt("https://local\\t\\nhost:${tlsPort}/\\r\\n");`,
+        `await attempt("http://127.0.0.1:${plain.port}/to-tls");`,
+        "await attempt(\"http://no\\tne%00\\n.test/\\u0002\");",
+        "JSON.stringify(outcomes);",
+        "",
+      ].join("\n"),
+      ["--compat-asi", "--allow-net=localhost,127.0.0.1", `--audit-log=${audit}`],
+      { timeout: 20_000 },
+    );
+    if (exitCode !== 0) throw new Error(`Control character run should exit 0, got ${exitCode}: ${stderr}`);
+    const outcomes: string[] = JSON.parse(json.files?.[0]?.result);
+    const heads = requests.map((text) => text.split("\r\n").filter((line) => /^(GET|host:|x-)/i.test(line)).join("|"));
+    const expected = [
+      `GET /aX-Injected:%201b?cd HTTP/1.1|Host: localhost:${plain.port}`,
+      `GET /to-plain HTTP/1.1|Host: 127.0.0.1:${plain.port}`,
+      `GET /redirected?ab HTTP/1.1|Host: localhost:${plain.port}`,
+      `GET /to-tls HTTP/1.1|Host: 127.0.0.1:${plain.port}`,
+    ];
+    if (JSON.stringify(heads) !== JSON.stringify(expected))
+      throw new Error(`The requests should be for the URLs as they parse, got ${JSON.stringify(heads)}`);
+    if (outcomes[0] !== `url http://localhost:${plain.port}/aX-Injected:%201b?cd` ||
+        outcomes[1] !== `url http://localhost:${plain.port}/redirected?ab`)
+      throw new Error(`Response.url should be the URL as it parses, got ${JSON.stringify(outcomes)}`);
+    // the server name is in the first TLS message as it is written
+    if (hellos.length !== 2 || hellos.some((hello) => !hello.includes("localhost") || hello.includes("local\t")))
+      throw new Error(`Both TLS handshakes should name localhost, got ${JSON.stringify(hellos.map((h) => h.length))}`);
+    if (outcomes[4] !== "TypeError Invalid fetch URL: 'http://no\\u0009ne%00\\u000A.test/\\u0002' is not a valid URL")
+      throw new Error(`The error should write the control characters as escapes, got ${JSON.stringify(outcomes[4])}`);
+    const { events } = readCapabilityEvents(audit);
+    const raw = [...outcomes, ...events.flatMap((event) => [event.subject, event.reason])]
+      .filter((text) => /[\0-\x1f\x7f]/.test(String(text)));
+    if (raw.length !== 0) throw new Error(`No error or audit event should hold a control character: ${JSON.stringify(raw)}`);
+    const dispatched = events.filter((event) => event.kind === "net.dispatch").map((event) => event.subject);
+    if (dispatched.length !== 4 || !dispatched[0].includes("lo\\u000Acal\\u0009host"))
+      throw new Error(`net.dispatch should hold the URL as written, its controls escaped: ${JSON.stringify(dispatched)}`);
+  } finally {
+    plain.stop(true);
+    tls.stop(true);
     clean(tmp);
   }
 });
@@ -28332,9 +28641,9 @@ await section("Runner and TestRunner: a cancelled fetch frees its worker slot on
 });
 
 await section("Runner and TestRunner: throws after super() in a lone process do not fault (#2715)...", async () => {
-  // Once any file creates a second realm, FastLoop's opRet hands every return to Execute for the rest of the
-  // process, so a run of the whole suite never takes FastLoop's super() return. Each check below runs in a
-  // process of its own, with one realm. Every check runs before the section fails, so one run names them all.
+  // An engine with a second realm hands every return to Execute and never takes FastLoop's super() return, so each
+  // check below has one realm. It runs in a process of its own, which a fault ends without the others. Every check
+  // runs before the section fails, so one run names them all.
   const failures: string[] = [];
   const loneTestFiles = [
     "tests/language/modules/import-defer-symbol-like-keys.js",
