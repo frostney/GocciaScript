@@ -4080,7 +4080,7 @@ var I, J: Integer; U: PUpval;
 begin
   I := LastOpenUpval(Idx);
   if (I >= 0) and (PUpval(PtrOf(OpenUpvals[I]))^.StackIndex = Idx) then Exit(OpenUpvals[I]);
-  if (T <> nil) and (OpenCount - I > UPVALS_MOVED_SINGLY) then
+  if (T <> nil) and (OpenCount - 1 - I > UPVALS_MOVED_SINGLY) then
   begin
     OpenCaptures(T, Capture, Idx - T^.Upvals[Capture].Index);
     Exit(OpenUpvals[LastOpenUpval(Idx)]);
@@ -4112,6 +4112,12 @@ begin
   if OpenCount >= OpenCap then GrowOpenUpvals;
   OpenUpvals[OpenCount] := Result;
   Inc(OpenCount);
+end;
+
+{ FindOrOpenUpval for the interpreter's rare instructions, which it is not copied into }
+function FindOrOpenUpvalCall(Idx: Integer): TValue; noinline;
+begin
+  Result := FindOrOpenUpval(Idx);
 end;
 
 procedure CloseUpvals(FromIdx: Integer); inline;
@@ -12888,7 +12894,7 @@ LReload:
           if not GlobalDeclInst(Tpl) then goto LThrow;
         end;
       opDefGlobalFunc: CreateGlobalFunctionBinding(PStr(PtrOf(K[I shr 40])), R[A], ((I shr 24) and $FFFF) = 1);
-      opMakeGLex: GLexCells[Tpl^.GdiLexBase + Integer(I shr 40)] := FindOrOpenUpval(Fr^.Base + A);
+      opMakeGLex: GLexCells[Tpl^.GdiLexBase + Integer(I shr 40)] := FindOrOpenUpvalCall(Fr^.Base + A);
       opGetGLex:
         begin
           if not GLexGet(I shr 40, V) then begin Fr^.PC := PC; goto LThrow; end;
@@ -14057,7 +14063,7 @@ LReload:
         begin
           C := (I shr 40) and not MODCELL_CONST;
           if Tpl^.Loaded and not (OpdModCells(R[(I shr 24) and $FFFF], C)) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
-          V := FindOrOpenUpval(Fr^.Base + A);
+          V := FindOrOpenUpvalCall(Fr^.Base + A);
           { an export const's: immutable once initialized, which an importer's cache relies on }
           if ((I shr 40) and MODCELL_CONST) <> 0 then
             PUpval(PtrOf(V))^.Hdr.Extra := PUpval(PtrOf(V))^.Hdr.Extra or UPVAL_CONST;
