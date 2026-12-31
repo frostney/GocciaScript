@@ -23,6 +23,7 @@ ThreadStateAdd(AtomResolve, SizeOf(AtomResolve), 'Goccia.Promise.AtomResolve');
 ThreadStateAdd(Rejected, SizeOf(Rejected), 'Goccia.Promise.Rejected');
 ThreadStateAdd(RejectedMark, SizeOf(RejectedMark), 'Goccia.Promise.RejectedMark');
 ThreadStateAdd(RejectedWalked, SizeOf(RejectedWalked), 'Goccia.Promise.RejectedWalked');
+ThreadStateAdd(RejectedKept, SizeOf(RejectedKept), 'Goccia.Promise.RejectedKept');
 ThreadStateAdd(RejectedRootedGen, SizeOf(RejectedRootedGen), 'Goccia.Promise.RejectedRootedGen');
 ThreadStateAdd(AboutToNotify, SizeOf(AboutToNotify), 'Goccia.Promise.AboutToNotify');
 ThreadStateAdd(RejectionTasks, SizeOf(RejectionTasks), 'Goccia.Promise.RejectionTasks');

@@ -608,6 +608,54 @@ begin
   end;
 end;
 
+type
+  { calls a script function when it is told of "x" }
+  TCaller = class
+  public
+    Host: THost;
+    Fn: TGocciaHandle;
+    procedure Told(const AReason: TGocciaHandle);
+  end;
+
+procedure TCaller.Told(const AReason: TGocciaHandle);
+var First: Boolean;
+begin
+  First := string(Host.V.ToText(AReason)) = 'x';
+  Host.Rejection(AReason);
+  if First then Host.V.Release(Host.V.Call(Fn, Host.V.Undefined, []));
+end;
+
+{ the host's callback for "x" calls a script function that runs a whole event loop, runTests()'s, which goes through the
+  tracked rejections itself, and then does AEnd. AHeld: there are two more, one
+  that the inner loop tells of, and one, rejected with "b", that the host holds meanwhile }
+procedure CheckEventLoopWhileTold(const AEnd: UnicodeString; AHeld: Boolean; const AWanted, AWhat: string);
+var Host: THost; Caller: TCaller; B: TGocciaHandle;
+begin
+  Host := THost.Create;
+  Caller := TCaller.Create;
+  try
+    Caller.Host := Host;
+    Host.Engine.OnUnhandledRejection := Caller.Told;
+    Host.V.Release(Host.Value('import { test, runTests } from "goccia:test"; ' +
+      'test("one", async () => { await null; }); ' +
+      'globalThis.inner = () => { if (runTests({ showTestResults: false }).passed !== 1) throw 0; ' + AEnd + ' }; 0'));
+    Caller.Fn := Host.Value('inner');
+    if AHeld then B := Host.Value('Promise.reject("x"); Promise.reject("y"); Promise.reject("b")')
+    else B := Host.Value('Promise.reject("x"); 0');
+    Host.Engine.RunPending(0);
+    Expect(Host.Rejected, AWanted, AWhat);
+    Host.Rejected := '';
+    Host.V.Release(B);
+    Host.Engine.RunPending(0);
+    if AHeld then Expect(Host.Rejected, 'b;', AWhat + ', and what the host held')
+    else Expect(Host.Rejected, '', AWhat + ', and nothing twice');
+    Host.V.Release(Caller.Fn);
+  finally
+    Host.Free;
+    Caller.Free;
+  end;
+end;
+
 var Host: THost;
 begin
   try
@@ -625,6 +673,9 @@ begin
     CheckPromisesAtTheLimit;
     CheckResultIgnoredByAFailedEntry;
     CheckRejectionsTakenWhileTold;
+    CheckEventLoopWhileTold('Promise.reject("late");', False, 'x;late;', 'a rejection after an event loop in the callback');
+    CheckEventLoopWhileTold('', True, 'x;y;', 'an event loop in the callback');
+    CheckEventLoopWhileTold('Promise.reject("late");', True, 'x;y;late;', 'both');
     { the handler is set before the first run }
     Host := THost.Create;
     try

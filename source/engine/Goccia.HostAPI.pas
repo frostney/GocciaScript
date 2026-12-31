@@ -5771,7 +5771,7 @@ end;
   throws at once, before a listener hears of it or anything else runs. A step takes its entry's promise over
   (TakeEntryEvaluation), and reports the failure itself }
 function Checkpoint: Boolean;
-var Ran, Told: Boolean; Reason: TValue; Walk: TRejectionWalk;
+var Ran, Told: Boolean; Reason: TValue;
 
   { the next rejection that is still without a handler, and whose promise the host does not hold, to the host's sink. The
     host may let go of one before it when it is told, so there is another walk after one that told it }
@@ -5779,15 +5779,15 @@ var Ran, Told: Boolean; Reason: TValue; Walk: TRejectionWalk;
   var Sink: TRejectionSink; V: TValue;
   begin
     Sink := RejectionSink;
-    Ran := Assigned(Sink) and (TakeNextRejection(RejectionHolds, Walk, V) or
-      (Told and TakeNextRejection(RejectionHolds, Walk, V)));
+    Ran := Assigned(Sink) and (TakeNextRejection(RejectionHolds, V) or
+      (Told and TakeNextRejection(RejectionHolds, V)));
     Told := Ran;
     Result := not Ran or Sink(V);
   end;
 
 begin
   Told := False;
-  Walk := Default(TRejectionWalk);
+  StartRejectionWalk;
   repeat
     if not RunMicrotasks then Exit(False);
     if EntryEvaluationFailed(Reason) then
