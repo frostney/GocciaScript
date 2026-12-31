@@ -599,6 +599,15 @@ GOCCIA_TZDIR=$zones timeout 300 build/setup-no-memory-test 'a time zone from a f
 rm -r "$zones"
 STEP
 
+step "A run that the system refuses memory, at any allocation, leaves the engine whole for the next run" <<'STEP'
+scripts/engine/unit-fpc.sh runner \
+  -obuild/run-no-memory-test scripts/engine/run-no-memory-test.pas
+# a case each, side by side: in the interpreter, then compiled at once
+for jit in "GOCCIA_JIT=0" "GOCCIA_JIT=1 GOCCIA_JIT_HOT=2"; do
+  seq 0 13 | env $jit xargs -P "$(nproc)" -I '{}' timeout 600 build/run-no-memory-test '{}'
+done
+STEP
+
 step "An embedder holds a deferred global before any script runs without building it, and gets the realm's own value" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/lazy-hold-test scripts/engine/lazy-hold-test.pas
