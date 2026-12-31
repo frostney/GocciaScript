@@ -1357,6 +1357,229 @@ static void what_a_program_is_told(void) {
   expect_log(&fault, "");
 }
 
+/* runs the script and gives up its result, NULL for `result` or not */
+static void run_only(goccia_engine engine, const char *source) {
+  struct source_name name = new_name();
+  WORKS(goccia_run, engine, name.text, GOCCIA_NUL_TERMINATED, source, GOCCIA_NUL_TERMINATED, GOCCIA_SOURCE_AUTOMATIC, NULL);
+}
+
+/* what goccia_run_pending has to do, until nothing is left */
+static void run_all_pending(goccia_engine engine) {
+  goccia_pending left;
+  for (;;) {
+    WORKS(goccia_pending_state, engine, &left, NULL);
+    if (left != GOCCIA_PENDING_WORK) return;
+    WORKS(goccia_run_pending, engine, 1000);
+  }
+}
+
+static goccia_value call_named(goccia_engine engine, const char *name) {
+  goccia_value function = evaluate(engine, name), none = {0, 0}, result;
+  WORKS(goccia_call, engine, function, none, NULL, 0, &result);
+  lib.goccia_unref(function);
+  return result;
+}
+
+/* the promises of these are rejected at once, in a promise callback, after a timer, and as a module's result */
+static const char *const REJECTED[] = {
+    "Promise.reject(new Error('held'))",
+    "(async () => { throw new Error('held') })()",
+    "(async () => { await 1; throw new Error('held') })()",
+    "(async () => { await new Promise((done) => setTimeout(done, 1)); throw new Error('held') })()",
+    "await 1; export {}; (async () => { await 1; throw new Error('held') })()",
+};
+enum { REJECTED_COUNT = sizeof REJECTED / sizeof *REJECTED };
+static const char HELD[] = "rejection:Error: held;", NOW[] = "rejection:Error: now;";
+
+static goccia_engine create_with_rejections(struct log *rejection) {
+  goccia_engine engine = create();
+  WORKS(goccia_on_unhandled_rejection, engine, log_rejection, rejection, clean_log);
+  run_only(engine, "globalThis.now = async () => { throw new Error('now') };"
+                   "globalThis.later = async () => { await new Promise((done) => setTimeout(done, 1)); throw new Error('later') }");
+  return engine;
+}
+
+/* the program is not told of a promise that it holds, and asking handles the rejection */
+static void asked_promises(void) {
+  struct log rejection = {0};
+  goccia_engine engine = create_with_rejections(&rejection);
+  goccia_value promise, other, settler;
+  size_t i;
+  /* this answer fails every call in which the program is told */
+  rejection.answer = 1001;
+  for (i = 0; i < REJECTED_COUNT; i++) {
+    promise = evaluate(engine, REJECTED[i]);
+    run_all_pending(engine);
+    expect(engine, GOCCIA_OK, "for (let i = 0; i < 1000; i++) new Array(100); Goccia.gc(); 1", "1");
+    expect_promise(engine, promise, GOCCIA_PROMISE_REJECTED, "Error: held");
+    lib.goccia_unref(promise);
+    run_all_pending(engine);
+    expect(engine, GOCCIA_OK, "1", "1");
+    expect_log(&rejection, "");
+  }
+  /* what a call gives */
+  promise = call_named(engine, "now");
+  other = call_named(engine, "later");
+  run_all_pending(engine);
+  expect_promise(engine, promise, GOCCIA_PROMISE_REJECTED, "Error: now");
+  expect_promise(engine, other, GOCCIA_PROMISE_REJECTED, "Error: later");
+  lib.goccia_unref(promise);
+  lib.goccia_unref(other);
+  /* what the program got from an object, and a promise of its own */
+  run_only(engine, "globalThis.kept = later(); 1");
+  promise = evaluate(engine, "kept");
+  WORKS(goccia_promise_new, engine, &other, &settler);
+  WORKS(goccia_promise_reject, engine, settler, settler);
+  lib.goccia_unref(settler);
+  run_all_pending(engine);
+  expect_promise(engine, promise, GOCCIA_PROMISE_REJECTED, "Error: later");
+  expect_promise(engine, other, GOCCIA_PROMISE_REJECTED, NULL);
+  lib.goccia_unref(promise);
+  lib.goccia_unref(other);
+  run_all_pending(engine);
+  expect_log(&rejection, "");
+  destroy(engine);
+}
+
+static void *let_go_of_it(void *value) {
+  if (lib.goccia_unref(*(goccia_value *)value) != GOCCIA_OK) fail("goccia_unref failed");
+  return NULL;
+}
+
+/* one that the program lets go of without asking is told in the engine's next call, once */
+static void promises_let_go_of(void) {
+  struct log rejection = {0};
+  goccia_engine engine = create_with_rejections(&rejection);
+  goccia_value promise, none = {0, 0};
+  goccia_scope scope;
+  goccia_pending left;
+  int64_t due;
+  pthread_t thread;
+  size_t i;
+  for (i = 0; i < REJECTED_COUNT; i++) {
+    promise = evaluate(engine, REJECTED[i]);
+    run_all_pending(engine);
+    lib.goccia_unref(promise);
+    expect_log(&rejection, "");
+    WORKS(goccia_pending_state, engine, &left, &due);
+    if (left != GOCCIA_PENDING_WORK || due != 0) fail("a rejection to tell of: state %d, due in %lld ms", left, (long long)due);
+    WORKS(goccia_run_pending, engine, -1);
+    expect_log(&rejection, HELD);
+    expect_state(engine, GOCCIA_PENDING_NONE);
+    expect(engine, GOCCIA_OK, "1", "1");
+    expect_log(&rejection, "");
+  }
+  /* a call and a run tell of it as goccia_run_pending does */
+  lib.goccia_unref(call_named(engine, "now"));
+  lib.goccia_unref(call_named(engine, "() => 1"));
+  expect_log(&rejection, NOW);
+  lib.goccia_unref(call_named(engine, "now"));
+  expect(engine, GOCCIA_OK, "1", "1");
+  expect_log(&rejection, NOW);
+  /* goccia_run_pending does not wait for a timer first */
+  promise = call_named(engine, "now");
+  run_only(engine, "globalThis.timer = setTimeout(() => {}, 1e8)");
+  expect_log(&rejection, "");
+  lib.goccia_unref(promise);
+  WORKS(goccia_run_pending, engine, -1);
+  expect_log(&rejection, NOW);
+  run_only(engine, "clearTimeout(timer)");
+  /* the last hold counts, whichever it is: a second one, a scope's, and one that another thread lets go of */
+  promise = call_named(engine, "now");
+  WORKS(goccia_ref, promise);
+  lib.goccia_unref(promise);
+  WORKS(goccia_scope_open, engine, &scope);
+  call_named(engine, "now");
+  run_all_pending(engine);
+  expect_log(&rejection, "");
+  WORKS(goccia_scope_close, engine, scope, none);
+  run_all_pending(engine);
+  expect_log(&rejection, NOW);
+  start(&thread, let_go_of_it, &promise);
+  THREADS(pthread_join(thread, NULL));
+  expect_log(&rejection, "");
+  run_all_pending(engine);
+  expect_log(&rejection, NOW);
+  /* a script that handles it in the meantime is as good as asking */
+  promise = evaluate(engine, "globalThis.kept = now()");
+  run_only(engine, "kept.catch(() => {})");
+  lib.goccia_unref(promise);
+  run_all_pending(engine);
+  expect_log(&rejection, "");
+  /* a stop drops the rejections of what it ends, and not that of a promise which the program holds */
+  promise = call_named(engine, "now");
+  WORKS(goccia_make_stoppable, engine, &shared.ticket);
+  shared.engine = engine;
+  start(&thread, stop_soon, NULL);
+  FAILS_ONCE(GOCCIA_STOPPED, goccia_run, engine, SIZED("/stopped.js"), SIZED("Promise.reject('stopped'); for (;;) {}"),
+             GOCCIA_SOURCE_AUTOMATIC, NULL);
+  THREADS(pthread_join(thread, NULL));
+  lib.goccia_unref(promise);
+  run_all_pending(engine);
+  expect_log(&rejection, NOW);
+  /* a program that ends hears of what it let go of when it runs what is left first, without waiting. Freeing the engine
+     tells of nothing, held or let go of */
+  lib.goccia_unref(call_named(engine, "now"));
+  WORKS(goccia_run_pending, engine, 0);
+  expect_log(&rejection, NOW);
+  promise = call_named(engine, "now");
+  lib.goccia_unref(call_named(engine, "now"));
+  destroy(engine);
+  expect_log(&rejection, "");
+  if (rejection.cleaned != 1) fail("the callback was cleaned up %d times", rejection.cleaned);
+}
+
+/* one that nothing of the program's holds is told in the call, and the script's own events are as ever */
+static void rejections_that_nothing_holds(void) {
+  struct log rejection = {0};
+  goccia_engine engine = create_with_rejections(&rejection);
+  goccia_value promise, function, none = {0, 0};
+  size_t i;
+  for (i = 0; i < REJECTED_COUNT; i++) {
+    run_only(engine, REJECTED[i]);
+    run_all_pending(engine);
+    expect_log(&rejection, HELD);
+  }
+  /* inside the call that has no place for the result, which an answer therefore fails */
+  rejection.answer = 1001;
+  function = evaluate(engine, "now");
+  FAILS_ONCE(1001, goccia_call, engine, function, none, NULL, 0, NULL);
+  expect_log(&rejection, NOW);
+  FAILS_ONCE(1001, goccia_run, engine, SIZED("/null.js"), SIZED("now()"), GOCCIA_SOURCE_AUTOMATIC, NULL);
+  expect_log(&rejection, NOW);
+  lib.goccia_unref(function);
+  /* a callback that fails keeps the program from the next one until the next call */
+  expect(engine, 1001, "Promise.reject('first'); Promise.reject('second'); 1", "");
+  expect_log(&rejection, "rejection:first;");
+  rejection.answer = GOCCIA_OK;
+  run_all_pending(engine);
+  expect_log(&rejection, "rejection:second;");
+  /* a promise that the script makes from a held one is another promise */
+  promise = evaluate(engine, "globalThis.kept = later(); kept.then(() => {}); kept");
+  run_all_pending(engine);
+  expect_log(&rejection, "rejection:Error: later;");
+  lib.goccia_unref(promise);
+  /* a module that waits gives no result */
+  lib.goccia_unref(evaluate(engine, "export {}; Promise.reject('waits'); await new Promise((done) => { globalThis.goOn = done })"));
+  expect_log(&rejection, "rejection:waits;");
+  run_only(engine, "goOn()");
+  run_all_pending(engine);
+  /* the script's events have their time and their rules, whoever holds the promise */
+  run_only(engine, "globalThis.told = []; const tell = (e) => told.push(e.type); globalThis.cancels = (e) => e.preventDefault();"
+                   "addEventListener('unhandledrejection', tell); addEventListener('rejectionhandled', tell)");
+  promise = call_named(engine, "now");
+  expect(engine, GOCCIA_OK, "told.join()", "unhandledrejection");
+  expect_promise(engine, promise, GOCCIA_PROMISE_REJECTED, "Error: now");
+  lib.goccia_unref(promise);
+  run_all_pending(engine);
+  expect(engine, GOCCIA_OK, "told.join()", "unhandledrejection,rejectionhandled");
+  run_only(engine, "addEventListener('unhandledrejection', cancels)");
+  lib.goccia_unref(call_named(engine, "now"));
+  run_all_pending(engine);
+  expect_log(&rejection, "");
+  destroy(engine);
+}
+
 static void settings_of_an_engine(void) {
   goccia_config *config;
   goccia_engine engine;
@@ -4093,6 +4316,9 @@ static const struct {
     {"pointers attached to objects", attached_pointers},
     {"promises", promises},
     {"console, audit and rejections", what_a_program_is_told},
+    {"promises that the program asks about", asked_promises},
+    {"promises that the program lets go of", promises_let_go_of},
+    {"rejections of promises that nothing holds", rejections_that_nothing_holds},
     {"an engine's settings", settings_of_an_engine},
     {"fetch answered by the program", fetch_from_the_program},
     {"connections of the program's own", connections_of_the_program},

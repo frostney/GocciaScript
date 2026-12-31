@@ -400,10 +400,19 @@ type
     function PromisesOpen: Boolean;
     { those promises stay pending for good: the run they belong to was dropped }
     procedure DropPromises;
+    { Call for the shared library. AWanted False: the host drops the result, so it gets no handle, and is told inside the
+      call of a promise that is rejected (Holds) }
+    function CallFor(AWanted: Boolean; const AFunction, AThis: TGocciaHandle;
+      const AArgs: array of TGocciaHandle): TGocciaHandle;
     { a clean-up is running: the engine takes no entry }
     property Cleaning: Boolean read FCleaning;
     { the engine's number in every handle and scope it gives: no other engine of the process has or gets it }
     property Number: Int64 read FNumber;
+    { Goccia.Promise THostHolds: whether a handle holds AValue; APlace is the handle's slot }
+    function Holds(AValue: TValue; var APlace: Int32): Boolean;
+    { lets go of a result that the host never got, because a limit or a stop request ended the entry that gave it. A
+      rejection goes with the entry's other work then, unless the host holds the promise by another handle }
+    procedure DropGiven(const AHandle: TGocciaHandle);
     { Release for the shared library, whose callers' threads are not all Free Pascal's: False when AHandle, which is this
       engine's, has no hold left. It raises nothing and touches no thread variable, so that a thread that only lets go
       of values keeps nothing of the library's. AHere: the calling thread is the engine's }
@@ -857,6 +866,37 @@ begin
   until Head = Was;
 end;
 
+function TGocciaValues.Holds(AValue: TValue; var APlace: Int32): Boolean;
+var I: Integer; S: PHandleSlot;
+begin
+  { another thread may let go of a slot at any time: one whose count it lowered no longer holds, whatever is in it }
+  if (APlace >= 0) and (APlace < FSlotCount) then
+  begin
+    S := SlotAt(APlace);
+    if (S^.Value = AValue) and (S^.Count > 0) then Exit(True);
+  end;
+  for I := 0 to FSlotCount - 1 do
+  begin
+    S := SlotAt(I);
+    if (S^.Value = AValue) and (S^.Count > 0) then
+    begin
+      APlace := I;
+      Exit(True);
+    end;
+  end;
+  Result := False;
+end;
+
+procedure TGocciaValues.DropGiven(const AHandle: TGocciaHandle);
+var V: TValue; Place: Int32;
+begin
+  if not AHandle.IsSet then Exit;
+  V := ValueOf(AHandle);
+  Release(AHandle);
+  Place := -1;
+  if IsPromiseValue(V) and not Holds(V, Place) then ForgetRejection(V);
+end;
+
 procedure TGocciaValues.GrowScoped;
 begin
   {$IFDEF GOCCIA_FAULT_INJECTION}
@@ -1026,7 +1066,7 @@ begin
   end;
   if E = nil then Exit;
   { the use worked, but its entry ended with a limit: the caller never gets the handle }
-  Release(AUse.Given);
+  DropGiven(AUse.Given);
   if AUse.Error = nil then raise E;
   AUse.Error.Become(E);
   E.Free;
@@ -1728,13 +1768,20 @@ begin
 end;
 
 function TGocciaValues.Call(const AFunction, AThis: TGocciaHandle; const AArgs: array of TGocciaHandle): TGocciaHandle;
+begin
+  Result := CallFor(True, AFunction, AThis, AArgs);
+end;
+
+function TGocciaValues.CallFor(AWanted: Boolean; const AFunction, AThis: TGocciaHandle;
+  const AArgs: array of TGocciaHandle): TGocciaHandle;
 var U: TValuesUse; V: TValue; Ok: Boolean;
 begin
+  Result := Default(TGocciaHandle);
   BeginUse(U, True);
   try
     PushArgs(AArgs);
     Ok := CallValue(ValueOf(AFunction), ValueOf(AThis), @TempRoots[U.Base], Length(AArgs), V);
-    Result := Give(U, Ok, V);
+    if AWanted then Result := Give(U, Ok, V) else Need(U, Ok);
   finally
     EndUse(U);
   end;

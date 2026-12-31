@@ -398,16 +398,24 @@ begin
 end;
 
 procedure CheckWhatEndsAScript(AHost: THost);
-var R: TGocciaRunResult; Ended: string;
+var R: TGocciaRunResult; Reason: TGocciaHandle; State: TGocciaPromiseState; Ended: string;
 begin
   AHost.Engine.OnUnhandledRejection := AHost.Rejection;
   R := AHost.Run('Promise.reject("a"); const p = Promise.reject("b"); Promise.resolve().then(() => p.catch(() => {}));');
   Check(R.Ok, 'a rejection that the host is told of: ' + string(R.ErrorMessage));
   Expect(AHost.Rejected, 'a;', 'the rejections');
+  { a promise that the host holds as the result is the host's to ask about }
+  R := AHost.Run('Promise.reject("asked")');
+  Reason := AHost.V.PromiseResult(R.Value, State);
+  Check(State = gpsRejected, 'a rejected promise as the result');
+  AHost.V.Release(Reason);
+  AHost.V.Release(R.Value);
+  AHost.Run('0');
+  Expect(AHost.Rejected, 'a;', 'the rejections once the host asked about one');
   AHost.Stops := True;
   Ended := '';
   try
-    AHost.Run('Promise.reject("c")');
+    AHost.Run('Promise.reject("c"); 0');
   except on E: EGocciaHostStop do Ended := string(E.Message) end;
   Expect(Ended, 'told', 'a host that ends the script over a rejection');
   Ended := '';
