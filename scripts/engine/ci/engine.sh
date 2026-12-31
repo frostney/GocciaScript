@@ -29,6 +29,12 @@ scripts/library/library-test.sh build/engine/goccia
 scripts/library/package-test.sh x86_64-linux
 STEP
 
+# with the package that the step above unpacked
+step "Use the shared library from Rust, Nim and C#" <<'STEP'
+scripts/library/install-nim.sh build/nim
+PATH=$PWD/build/nim/bin:$PATH scripts/library/languages-test.sh build/library/package-test/libgoccia-test-linux-x64
+STEP
+
 step "What a program that uses the shared library is told of an engine fault" <<'STEP'
 lwpt build --mode release goccia-fault-injection
 scripts/library/library-test.sh --faults
@@ -362,6 +368,17 @@ scripts/engine/unit-fpc.sh engine \
   -obuild/jit-thread-test scripts/engine/jit-thread-test.pas
 timeout 120 build/jit-thread-test
 GOCCIA_JIT_HOT=1 timeout 120 build/jit-thread-test
+STEP
+
+# A process makes its first ShadowRealm once, so that part runs in a process of its own each time: without the fix
+# about one run in four gave a wrong answer (#4001).
+step "A compiled call runs once, near the end of the native stack and while another thread makes its first ShadowRealm" <<'STEP'
+export GOCCIA_JIT=1
+scripts/engine/unit-fpc.sh engine \
+  -obuild/jit-shifted-call-test scripts/engine/jit-shifted-call-test.pas
+timeout 120 build/jit-shifted-call-test floor
+GOCCIA_JIT_HOT=1 timeout 120 build/jit-shifted-call-test floor
+for _ in $(seq 40); do timeout 60 build/jit-shifted-call-test realm > /dev/null; done
 STEP
 
 # the same program with heaptrc linked in (-gh). Its report must say 0 unfreed blocks: what the JIT allocates

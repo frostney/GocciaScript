@@ -36,7 +36,7 @@ about
 |
 | Text is UTF-8 with its length in bytes, so it can contain U+0000. Text that you pass is copied, and may say
 | GOCCIA_NUL_TERMINATED for its length. Text and bytes that you are given are yours: free them with goccia_free. Text
-| is followed by a NUL that its length does not count.
+| is followed by a NUL that its length does not count, and the pointer to the length of UTF-8 text may be NULL.
 
 section Version
 
@@ -278,6 +278,12 @@ function goccia_config_set_deterministic
 | goccia_promise_new.
 config  : config
 enabled : bool
+
+function goccia_config_set_deterministic_seed
+| What Math.random of a deterministic engine starts from: 0 when this is not called, and at most 9007199254740991. The
+| same seed gives the same run on every machine, and another seed another run. It does not make an engine deterministic.
+config : config
+seed   : int64
 
 section Engines
 
@@ -729,6 +735,27 @@ function goccia_fail
 | Makes *error say that your callback failed for a reason of its own, and returns GOCCIA_CALLBACK_FAILED.
 message : text
 
+function goccia_charge_host_memory
+| Counts `bytes` of your own memory against the engine's memory limit. Use it for what you keep because of the script,
+| such as the lines from goccia_on_console, or a script that prints without end fills your program's memory. Charge
+| before you take the memory, and take it only when this returned GOCCIA_OK.
+|
+| The bytes count until the engine is freed, also when you free the memory before that. For a buffer that you empty and
+| fill again, charge what it grows by, and nothing when it is large enough. 0 bytes change nothing, and a negative
+| number is GOCCIA_INVALID_ARGUMENT.
+|
+| Bytes that do not fit under the limit are not counted, and the call fails as any other at the limit: with
+| GOCCIA_THROWN and a RangeError. In a goccia_function or the callback of goccia_on_console you can go on without the
+| memory, or let the script know: give the callback's `error` to this call and return its status. The script then gets
+| the RangeError, which it can catch. A script that catches it again and again without letting go of anything is ended,
+| and the call that ran it returns GOCCIA_MEMORY_LIMIT. A refusal of more bytes than the whole limit does not count for
+| that, and neither does a refused charge that you keep to yourself.
+|
+| A value that the engine refuses to make in your callback, with goccia_new_bytes for example, does count, even when you
+| drop the error. If you can do without the value, do not ask for it again at every line while the memory is full.
+engine : engine
+bytes  : int64
+
 function goccia_attach
 | Ties a pointer of yours to an object. `tag` is the address of anything of yours, and says what kind of pointer it is.
 | An object has one pointer for each tag; attaching another one replaces it, and NULL removes it. `clean_up` may be
@@ -790,6 +817,9 @@ section Callbacks
 callback console
 | A line that the script wrote. `method` is the console method, such as "log" or "error". The line is as console prints
 | it, with the "Error: " that it puts before the words of console.error, for example.
+|
+| Return a status as a goccia_function does. GOCCIA_THROWN throws to the script, from its call of console.log. Any other
+| but GOCCIA_OK ends the script past every catch, and the call that ran it returns that status with your error.
 engine : engine
 data   : pointer
 method : text
@@ -797,8 +827,7 @@ line   : text
 
 function goccia_on_console
 | Where console lines go. This and the functions below replace what was set before; NULL for `callback` takes it away.
-| A callback that returns anything but GOCCIA_OK ends the script past every catch, and the call that ran the script
-| returns that status with the callback's error (goccia_fail).
+| To keep the lines, charge them with goccia_charge_host_memory first.
 engine   : engine
 callback : callback console?
 data     : pointer
@@ -806,7 +835,8 @@ clean_up : callback clean_up?
 
 callback audit
 | A decision on something that the script wanted to reach, as a JSON object (docs/capability-audit.md). Return anything
-| but GOCCIA_OK when you could not record it: the script then ends, as for goccia_on_console, and gets nothing.
+| but GOCCIA_OK when you could not record it: the script gets nothing and ends past every catch, for GOCCIA_THROWN too,
+| and the call that ran it returns that status with your error.
 engine : engine
 data   : pointer
 event  : text
@@ -819,7 +849,8 @@ data     : pointer
 clean_up : callback clean_up?
 
 callback rejection
-| A promise was rejected with `reason`, and nothing had handled it when the ready promise callbacks had run.
+| A promise was rejected with `reason`, and nothing had handled it when the ready promise callbacks had run. When you
+| return anything but GOCCIA_OK, the call that ran the script returns that status with your error.
 engine : engine
 data   : pointer
 reason : value-pointer

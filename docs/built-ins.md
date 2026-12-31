@@ -844,7 +844,7 @@ The `"goccia"` module exposes sandbox orchestration helpers.
 | Export | Description |
 |--------|-------------|
 | `$` | Bun-like shell tagged template / command factory. Commands run against the sandbox filesystem and return a lazy command object, which runs once, when it is first awaited or by `.run()`, `.text()`, or `.json()`. `.quiet()`, `.nothrow()`, `.cwd(path)`, and `.env(vars)` set it up |
-| `runScript(path, options?)` | Execute another sandbox entry path on an engine of its own. Shared VFS is the default; `{ sandbox: true }` creates a child VFS. Returns `{ ok, exitCode, stdout, stderr, result, error, diff, failureKind }` |
+| `runScript(path, options?)` | Execute another sandbox entry path on an engine of its own. Shared VFS is the default; `{ sandbox: true }` creates a child VFS. Returns `{ ok, exitCode, stdout, stderr, result, error, diff, failureKind }`. The lines of `stdout`, `stderr`, `error` and `diff` end in `\n` on every system |
 
 `$` accepts tagged templates or command strings. Tagged-template substitutions are shell-quoted before command parsing. The sandbox shell supports pipelines (`|`), command chaining (`&&`, `||`, `;`, newlines), globs, redirections (`<`, `>`, `>>`, `2>`, `2>>`, `2>&1`, `1>&2`, `/dev/null`), `$VAR`/`$?` expansion, scoped `VAR=VALUE` assignments, and coreutils (`pwd`, `cd`, `ls`, `mkdir`, `touch`, `cat`, `echo`, `printf`, `rm`, `cp`, `mv`, `stat`, `tree`, `df`, `true`, `false`, `test`/`[`, `export`, `unset`, `env`, `basename`, `dirname`, `tee`, `head`, `tail`, `wc`, `sort`, `uniq`, `cut`, `tr`, `xargs`, `find`, `sed`, `grep`, `help`, plus `goccia <entry>`). `.cwd(path)` and `.env(vars)` scope a single command without mutating the shell's working directory or environment. Bash control-flow scripting (`if`, `for`, `while`, `eval`, `$(...)`, process substitution, heredocs, background jobs) is rejected with exit code `2`. `await` on a command gives what `.run()` gives: `{ exitCode, stdout, stderr, ok }`, with the output as strings. A command that exits with another code than `0` rejects with a `TypeError` that names the code and the command's standard error; after `.nothrow()` it gives its result instead. `.quiet()` changes nothing: in Bun it stops the echo to the terminal and keeps the output, and the sandbox shell never echoes.
 
@@ -876,7 +876,7 @@ Anything else after a command stops `sed` with exit code 2 and no output: `sed 3
 
 A child runs on the native stack that is left. When it has no room for another, as at the end of a deep recursion, `runScript` throws a `RangeError` instead of returning a result.
 
-`result` is a copy of the child's completion value: primitives, arrays, own enumerable properties, `Date`, bytes (as a `Uint8Array`) and an error's name and message. A fulfilled promise gives its value. What has no copy, such as a function, a `Map`, a cycle or what is nested more than 1,000 deep, is `undefined`. A child whose value cannot be read, as a getter threw or its copy is larger than the child's memory limit, fails.
+`result` is a copy of the child's completion value: primitives, arrays, own enumerable properties, `Date`, bytes (as a `Uint8Array`) and an error's name and message. A fulfilled promise gives its value. What has no copy, such as a function, a `Map`, a cycle or what is nested more than 1,000 deep, is `undefined`. A child whose value cannot be read fails: a getter threw, or its copy is larger than the child's memory limit or too deep for the native stack that is left.
 
 ```javascript
 const child = runScript("/child.js");

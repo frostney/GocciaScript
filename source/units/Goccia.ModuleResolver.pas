@@ -58,6 +58,8 @@ type
   TModuleResolver = class
   private
     FAliases: TStringStringMap;
+    { the directory of each alias that was added with one of its own }
+    FAliasDirectories: TStringStringMap;
     FBaseDirectory: string;
     FExtensions: TModuleResolverExtensionArray;
     FNodeModulesGrant: TModuleResolverNodeModulesGrant;
@@ -113,7 +115,10 @@ type
     constructor Create(const ABaseDirectory: string = '');
     destructor Destroy; override;
 
-    procedure AddAlias(const APattern, AReplacement: string);
+    { A relative AReplacement names a path in ADirectory, or in BaseDirectory
+      without one. Replaces an earlier alias of APattern, its directory too. }
+    procedure AddAlias(const APattern, AReplacement: string;
+      const ADirectory: string = '');
     function ApplyAlias(const AModulePath,
       AImportingFilePath: string): string;
     function GetExtensions: TModuleResolverExtensionArray;
@@ -290,6 +295,7 @@ end;
 constructor TModuleResolver.Create(const ABaseDirectory: string);
 begin
   FAliases := TStringStringMap.Create;
+  FAliasDirectories := TStringStringMap.Create;
   SetLength(FExtensions, 0);
   if ABaseDirectory <> '' then
     FBaseDirectory := IncludeTrailingPathDelimiter(ExpandHostFileName(ABaseDirectory))
@@ -299,6 +305,7 @@ end;
 
 destructor TModuleResolver.Destroy;
 begin
+  FAliasDirectories.Free;
   FAliases.Free;
   inherited;
 end;
@@ -308,9 +315,15 @@ begin
   Result := False;
 end;
 
-procedure TModuleResolver.AddAlias(const APattern, AReplacement: string);
+procedure TModuleResolver.AddAlias(const APattern, AReplacement: string;
+  const ADirectory: string);
 begin
   FAliases.AddOrSetValue(APattern, AReplacement);
+  if ADirectory <> '' then
+    FAliasDirectories.AddOrSetValue(APattern,
+      IncludeTrailingPathDelimiter(ExpandHostFileName(ADirectory)))
+  else
+    FAliasDirectories.Remove(APattern);
 end;
 
 function TModuleResolver.ApplyAlias(const AModulePath,
@@ -389,7 +402,7 @@ function TModuleResolver.ApplyAliases(const AModulePath,
   AImportingFilePath: string): string;
 var
   Pair: TStringStringMap.TKeyValuePair;
-  BestKey, BestValue, MatchPath, Replacement: string;
+  BestKey, BestValue, Directory, MatchPath, Replacement: string;
   Found: Boolean;
 begin
   Result := AModulePath;
@@ -423,7 +436,11 @@ begin
     if IsExternalAliasTarget(Replacement) then
       Result := Replacement
     else if not IsAbsolutePath(Replacement) then
-      Result := FBaseDirectory + Replacement
+    begin
+      if not FAliasDirectories.TryGetValue(BestKey, Directory) then
+        Directory := FBaseDirectory;
+      Result := Directory + Replacement;
+    end
     else
       Result := Replacement;
   end;

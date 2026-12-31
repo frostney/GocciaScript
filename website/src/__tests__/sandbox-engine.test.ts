@@ -43,7 +43,7 @@ afterEach(() => {
 
 const start = (controller = new AbortController()) => ({
   controller,
-  output: runSandbox(ENGINE, REQUEST, controller.signal, () => {}),
+  output: runSandbox(ENGINE, REQUEST, controller.signal),
 });
 const succeed = ({ worker, id }: (typeof runs)[number], stdout: string) => {
   worker.reply({ type: "started", id });

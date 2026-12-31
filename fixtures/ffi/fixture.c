@@ -826,59 +826,50 @@ typedef struct {
   ffi_v2_large_vector result;
 } ffi_v2_foreign_large_callback_call;
 
+// A thread's function is `FFI_THREAD name(void* context)` and returns 0.
 #if defined(_WIN32)
-static DWORD WINAPI ffi_v2_foreign_callback_thread(void* context) {
-  ffi_v2_foreign_callback_call* call = (ffi_v2_foreign_callback_call*)context;
-  call->result = call->callback(call->value);
-  return 0;
-}
-
-static DWORD WINAPI ffi_v2_foreign_large_callback_thread(void* context) {
-  ffi_v2_foreign_large_callback_call* call =
-    (ffi_v2_foreign_large_callback_call*)context;
-  call->result = call->callback(call->value);
-  return 0;
-}
+#  define FFI_THREAD static DWORD WINAPI
+typedef DWORD (WINAPI *ffi_thread_function)(void* context);
 #else
-static void* ffi_v2_foreign_callback_thread(void* context) {
-  ffi_v2_foreign_callback_call* call = (ffi_v2_foreign_callback_call*)context;
-  call->result = call->callback(call->value);
-  return NULL;
+#  define FFI_THREAD static void*
+typedef void* (*ffi_thread_function)(void* context);
+#endif
+
+// Runs a function on a thread of its own and waits for its end. False when
+// there is no thread to be had.
+static bool ffi_run_on_new_thread(ffi_thread_function function, void* context) {
+#if defined(_WIN32)
+  HANDLE thread = CreateThread(NULL, 0, function, context, 0, NULL);
+  if (thread == NULL) return false;
+  WaitForSingleObject(thread, INFINITE);
+  CloseHandle(thread);
+#else
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, function, context) != 0) return false;
+  pthread_join(thread, NULL);
+#endif
+  return true;
 }
 
-static void* ffi_v2_foreign_large_callback_thread(void* context) {
+FFI_THREAD ffi_v2_foreign_callback_thread(void* context) {
+  ffi_v2_foreign_callback_call* call = (ffi_v2_foreign_callback_call*)context;
+  call->result = call->callback(call->value);
+  return 0;
+}
+
+FFI_THREAD ffi_v2_foreign_large_callback_thread(void* context) {
   ffi_v2_foreign_large_callback_call* call =
     (ffi_v2_foreign_large_callback_call*)context;
   call->result = call->callback(call->value);
-  return NULL;
+  return 0;
 }
-#endif
 
 int32_t ffi_v2_call_i32_callback_on_foreign_thread(
   ffi_v2_i32_callback callback,
   int32_t value
 ) {
   ffi_v2_foreign_callback_call call = { callback, value, -1 };
-
-#if defined(_WIN32)
-  HANDLE thread = CreateThread(
-    NULL,
-    0,
-    ffi_v2_foreign_callback_thread,
-    &call,
-    0,
-    NULL
-  );
-  if (thread == NULL) return -2;
-  WaitForSingleObject(thread, INFINITE);
-  CloseHandle(thread);
-#else
-  pthread_t thread;
-  if (pthread_create(&thread, NULL, ffi_v2_foreign_callback_thread, &call) != 0)
-    return -2;
-  pthread_join(thread, NULL);
-#endif
-
+  if (!ffi_run_on_new_thread(ffi_v2_foreign_callback_thread, &call)) return -2;
   return call.result;
 }
 
@@ -894,26 +885,7 @@ int32_t ffi_v2_call_callback_holder_on_foreign_thread(
   ffi_v2_callback_holder holder
 ) {
   ffi_v2_foreign_callback_call call = { holder.callback, holder.value, -1 };
-
-#if defined(_WIN32)
-  HANDLE thread = CreateThread(
-    NULL,
-    0,
-    ffi_v2_foreign_callback_thread,
-    &call,
-    0,
-    NULL
-  );
-  if (thread == NULL) return -2;
-  WaitForSingleObject(thread, INFINITE);
-  CloseHandle(thread);
-#else
-  pthread_t thread;
-  if (pthread_create(&thread, NULL, ffi_v2_foreign_callback_thread, &call) != 0)
-    return -2;
-  pthread_join(thread, NULL);
-#endif
-
+  if (!ffi_run_on_new_thread(ffi_v2_foreign_callback_thread, &call)) return -2;
   return call.result;
 }
 
@@ -926,34 +898,10 @@ void ffi_v2_capture_large_callback_result_on_foreign_thread(
   call.value = value;
   memset(&call.result, 0xff, sizeof(call.result));
 
-#if defined(_WIN32)
-  HANDLE thread = CreateThread(
-    NULL,
-    0,
-    ffi_v2_foreign_large_callback_thread,
-    &call,
-    0,
-    NULL
-  );
-  if (thread == NULL) {
+  if (!ffi_run_on_new_thread(ffi_v2_foreign_large_callback_thread, &call)) {
     ffi_v2_last_large_callback_sum = -2.0;
     return;
   }
-  WaitForSingleObject(thread, INFINITE);
-  CloseHandle(thread);
-#else
-  pthread_t thread;
-  if (pthread_create(
-    &thread,
-    NULL,
-    ffi_v2_foreign_large_callback_thread,
-    &call
-  ) != 0) {
-    ffi_v2_last_large_callback_sum = -2.0;
-    return;
-  }
-  pthread_join(thread, NULL);
-#endif
 
   ffi_v2_last_large_callback_sum =
     call.result.first + call.result.second + call.result.third;
@@ -1309,3 +1257,182 @@ __attribute__((destructor)) static void ffi_library_unloading(void) {
   if (getenv("FFI_FIXTURE_ANNOUNCE_UNLOAD") != NULL)
     ffi_announce("fixture: unloaded\n");
 }
+
+// -- Callbacks that remove their own arguments ------------------------------
+
+// The callbacks that the Windows API takes are stdcall too. Here C calls such
+// callbacks and looks at its stack pointer before and after each call: one that
+// leaves its arguments on the stack, or takes too many off it, moves it.
+#if defined(_WIN32) && defined(__i386__)
+#  define FFI_READ_STACK_POINTER(value) \
+  __asm__ __volatile__("movl %%esp, %0" : "=r"(value))
+#else
+#  define FFI_READ_STACK_POINTER(value) ((value) = 0)
+#endif
+
+typedef int32_t (FFI_STDCALL *ffi_stdcall_digits_callback)(
+  int32_t a,
+  int32_t b,
+  int32_t c
+);
+typedef int32_t (*ffi_cdecl_digits_callback)(int32_t a, int32_t b, int32_t c);
+typedef double (FFI_STDCALL *ffi_stdcall_scale_callback)(
+  double value,
+  int32_t factor
+);
+typedef ffi_v2_large_vector (FFI_STDCALL *ffi_stdcall_vector_callback)(
+  ffi_v2_large_vector value,
+  int32_t factor
+);
+typedef void (FFI_STDCALL *ffi_stdcall_empty_callback)(void);
+
+static ffi_stdcall_digits_callback ffi_stdcall_kept_digits = NULL;
+static ffi_stdcall_scale_callback ffi_stdcall_kept_scale = NULL;
+
+// What the last call of the two functions below returned, for the tests where
+// the engine throws instead of handing the result on.
+static int32_t ffi_repeat_digits_result = 0;
+
+int32_t ffi_get_repeat_digits_result(void) {
+  return ffi_repeat_digits_result;
+}
+
+// The sum of the results of `count` calls, or -1 once the stack has moved.
+int32_t ffi_stdcall_repeat_digits(ffi_stdcall_digits_callback callback, int32_t count) {
+  uintptr_t before;
+  uintptr_t after;
+  int32_t sum = 0;
+  int32_t index;
+
+  ffi_repeat_digits_result = -1;
+  for (index = 0; index < count; index++) {
+    FFI_READ_STACK_POINTER(before);
+    sum += callback(index, 2, 3);
+    FFI_READ_STACK_POINTER(after);
+    if (before != after) return -1;
+  }
+  ffi_repeat_digits_result = sum;
+  return sum;
+}
+
+// The same with a callback that leaves its arguments to the caller.
+int32_t ffi_cdecl_repeat_digits(ffi_cdecl_digits_callback callback, int32_t count) {
+  uintptr_t before;
+  uintptr_t after;
+  int32_t sum = 0;
+  int32_t index;
+
+  ffi_repeat_digits_result = -1;
+  for (index = 0; index < count; index++) {
+    FFI_READ_STACK_POINTER(before);
+    sum += callback(index, 2, 3);
+    FFI_READ_STACK_POINTER(after);
+    if (before != after) return -1;
+  }
+  ffi_repeat_digits_result = sum;
+  return sum;
+}
+
+double ffi_stdcall_repeat_scale(
+  ffi_stdcall_scale_callback callback,
+  int32_t count
+) {
+  uintptr_t before;
+  uintptr_t after;
+  double sum = 0.0;
+  int32_t index;
+
+  for (index = 0; index < count; index++) {
+    FFI_READ_STACK_POINTER(before);
+    sum += callback(0.5, index);
+    FFI_READ_STACK_POINTER(after);
+    if (before != after) return -1.0;
+  }
+  return sum;
+}
+
+// The result comes back through a pointer that is an argument of its own.
+double ffi_stdcall_repeat_vector(
+  ffi_stdcall_vector_callback callback,
+  int32_t count
+) {
+  uintptr_t before;
+  uintptr_t after;
+  ffi_v2_large_vector value = { 1.0, 1.0, 1.0 };
+  int32_t index;
+
+  for (index = 0; index < count; index++) {
+    FFI_READ_STACK_POINTER(before);
+    value = callback(value, 1);
+    FFI_READ_STACK_POINTER(after);
+    if (before != after) return -1.0;
+  }
+  return value.first * 10000.0 + value.second * 100.0 + value.third;
+}
+
+int32_t ffi_stdcall_repeat_empty(
+  ffi_stdcall_empty_callback callback,
+  int32_t count
+) {
+  uintptr_t before;
+  uintptr_t after;
+  int32_t index;
+
+  for (index = 0; index < count; index++) {
+    FFI_READ_STACK_POINTER(before);
+    callback();
+    FFI_READ_STACK_POINTER(after);
+    if (before != after) return -1;
+  }
+  return count;
+}
+
+void ffi_stdcall_keep_digits(ffi_stdcall_digits_callback callback) {
+  ffi_stdcall_kept_digits = callback;
+}
+
+int32_t ffi_stdcall_repeat_kept_digits(int32_t count) {
+  return ffi_stdcall_repeat_digits(ffi_stdcall_kept_digits, count);
+}
+
+void ffi_stdcall_keep_scale(ffi_stdcall_scale_callback callback) {
+  ffi_stdcall_kept_scale = callback;
+}
+
+double ffi_stdcall_repeat_kept_scale(int32_t count) {
+  return ffi_stdcall_repeat_scale(ffi_stdcall_kept_scale, count);
+}
+
+typedef struct {
+  ffi_stdcall_digits_callback callback;
+  int32_t count;
+} ffi_stdcall_foreign_call;
+
+FFI_THREAD ffi_stdcall_foreign_thread(void* context) {
+  ffi_stdcall_foreign_call* call = (ffi_stdcall_foreign_call*)context;
+  ffi_stdcall_repeat_digits(call->callback, call->count);
+  return 0;
+}
+
+void ffi_stdcall_repeat_digits_on_foreign_thread(
+  ffi_stdcall_digits_callback callback,
+  int32_t count
+) {
+  ffi_stdcall_foreign_call call = { callback, count };
+  ffi_repeat_digits_result = -2;
+  ffi_run_on_new_thread(ffi_stdcall_foreign_thread, &call);
+}
+
+#if defined(_WIN32)
+// Windows itself is the caller here. 0 once the stack has moved.
+int32_t ffi_stdcall_enumerate_windows(WNDENUMPROC callback, int32_t value) {
+  uintptr_t before;
+  uintptr_t after;
+  BOOL completed;
+
+  FFI_READ_STACK_POINTER(before);
+  completed = EnumWindows(callback, value);
+  FFI_READ_STACK_POINTER(after);
+  return completed && before == after;
+}
+#endif

@@ -224,7 +224,7 @@ _Avoid_: Polyfill, compatibility flag.
 ### Execution
 
 **Deterministic execution**:
-An engine profile in which JavaScript-observable time is frozen at the Unix epoch (and so are sandbox file timestamps in `GocciaRunner`'s sandbox mode, or when an embedder passes the profile's clock to its sandbox), the time zone is UTC, the default locale is `en-US`, and randomness comes from a fixed portable seed. Infrastructure clocks remain live, and child realms receive distinct reproducible random streams. `GocciaRunner`'s `--profile-deterministic` runs the program under this profile and also zeroes the profile's timing fields; `GocciaBenchmarkRunner`'s flag of the same name does neither.
+An engine profile in which JavaScript-observable time is frozen at the Unix epoch (and so are sandbox file timestamps in `GocciaRunner`'s sandbox mode, or when an embedder passes the profile's clock to its sandbox), the time zone is UTC, the default locale is `en-US`, and randomness comes from a portable stream that a seed picks (0 unless one is given). With `--virtual-timers` the clocks start at the epoch and go on by what the timers wait. Infrastructure clocks remain live, and child realms receive distinct reproducible random streams. `GocciaRunner`'s `--profile-deterministic` runs the program under this profile and also zeroes the profile's timing fields; `GocciaBenchmarkRunner`'s flag of the same name does neither.
 _Avoid_: Deterministic profiling, frozen timeout clock, seeded sandbox filesystem.
 
 **Heap snapshot**:
@@ -264,7 +264,7 @@ A named command-line control such as `--source-type=module`, `--output=json`, or
 _Avoid_: CLI flag when the option takes a value.
 
 **CLI flag**:
-A boolean CLI option that toggles behavior by its presence, such as `--print`, `--compat-asi`, or `--unsafe-shadowrealm`. A flag takes no value: `--print=false` is a usage error.
+A boolean CLI option that toggles behavior by its presence, such as `--print`, `--compat-asi`, or `--unsafe-shadowrealm`. A flag takes no value: `--print=false` is a usage error. Only `--deterministic` can carry one, its seed.
 _Avoid_: CLI flag for value-taking controls.
 
 **Positional argument**:
