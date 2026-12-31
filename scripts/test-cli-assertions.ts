@@ -15,7 +15,8 @@
  *
  * It also tests how scripts/test-cli/growth.ts judges a growth check's rounds,
  * on rounds recorded on held-up machines and on made-up ones: no machine can
- * be held up on demand here.
+ * be held up on demand here. The same goes for scripts/test-cli/pauses.ts,
+ * which tells a slow program from a check that stood still.
  *
  * Run: bun run scripts/test-cli-assertions.ts
  */
@@ -24,6 +25,7 @@ import { readFileSync } from "fs";
 import { join } from "path";
 import { containsLine, normalizeLineEndings, sourceInputs } from "./test-cli/assertions";
 import { GROWTH_RUNS, type GrowthRound, growthVerdict, measureGrowth } from "./test-cli/growth";
+import { type AbortRound, judgeAbortRound, PauseWatch } from "./test-cli/pauses";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 
 let passed = 0;
@@ -271,6 +273,40 @@ console.log("growthVerdict() passes a check, or throws what it read...");
   assert(second.endsWith("in ms: " + JSON.stringify([...over, ...within])), `and the check then says every round, got ${second}`);
   for (const stopped of [[[10, 0]], [[0, 0]]] as GrowthRound[][])
     assert(verdict(same(stopped)).startsWith("threw a nest: the clock did not measure the reads"), "a clock that did not move throws");
+}
+
+console.log("PauseWatch adds up when its process stood still...");
+{
+  let now = 1000;
+  const watch = new PauseWatch(() => now);
+  watch.stop(); // the ticks below are the only ones
+  const tickAfter = (ms: number) => {
+    now += ms;
+    watch.tick();
+  };
+  tickAfter(10);
+  tickAfter(26); // a late timer of Windows
+  assertEqual(watch.between(1000, now), 0, "a timer that is a little late is no pause");
+  tickAfter(510); // due at 1046, ran at 1546
+  tickAfter(10);
+  assertEqual(watch.between(1000, now), 500, "a pause is the time from the tick that was due to the one that ran");
+  assertEqual(watch.between(1000, Infinity), 500, "a connection that never closed counts all of it");
+  assertEqual(watch.between(1100, 1200), 100, "only the part between the two times counts");
+  assertEqual(watch.between(1550, now), 0, "a pause before the first time does not count");
+  now += 310; // no tick yet
+  assertEqual(watch.between(1000, now), 800, "a pause that has just ended counts before the next tick");
+}
+
+console.log("judgeAbortRound() tells a held slot from a check that stood still...");
+{
+  const judge = (round: AbortRound) => judgeAbortRound(round, 1500, 2000);
+  assertEqual(judge({ closed: 63, answered: 76, paused: 0 }), "passed", "a usual round passes");
+  assertEqual(judge({ closed: 2426, answered: 2425, paused: 0 }), "held", "the round of #4056 fails when the check ran all the while");
+  assertEqual(judge({ closed: 2426, answered: 2425, paused: 2300 }), "late", "and is repeated when it stood still");
+  assertEqual(judge({ closed: 2426, answered: 2425, paused: 849 }), "held", "a pause too short for the excess does not excuse it");
+  assertEqual(judge({ closed: 2426, answered: 100, paused: 2426 }), "late", "a pause never passes a round whose close came late");
+  assertEqual(judge({ closed: 100, answered: 2300, paused: 0 }), "late", "only a late answer is repeated");
+  assertEqual(judge({ closed: Infinity, answered: 100, paused: 5000 }), "held", "a connection that never closed fails whatever the pause");
 }
 
 console.log(`\ntest-cli assertions: ${passed} assertions passed.`);
