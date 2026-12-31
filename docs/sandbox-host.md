@@ -72,7 +72,7 @@ An `ESandboxFsError` is how the filesystem refuses a call of the host's: a path 
 | `OnFormatFailure(run, result)` | For a script's error, to give the text that the result has |
 | `OnRunEnded(run)` | Once for each run that was configured, however it ended, after its engine was freed. What the host made for the run and kept in `run.Data` can go here |
 
-Each is called on the thread that called `Host.Run`, so a callback can use what belongs to that thread. An exception that a callback of a nested run raises ends that run and the ones that started it, past every `catch` of theirs, and `Host.Run` returns `sfkHostError` with its message. Under an [attached engine](#an-engine-of-the-hosts-own) the exception itself leaves the engine's `Run` or step. Only one from before the nested program starts, in `OnEngineTemplate` or `OnConfigureEngine`, is that run's result alone: the script that started it gets `failureKind: "host-error"`.
+Each is called on the thread that called `Host.Run`, so a callback can use what belongs to that thread. An exception that a callback of a nested run raises ends that run and the ones that started it, past every `catch` of theirs, and `Host.Run` returns `sfkHostError` with its message. Under an [attached engine](#an-engine-of-the-hosts-own) the exception itself leaves the engine's `Run` or step. What `run.LogLine` [throws to the script](embedding.md#error-handling) is different: the script that printed the line can catch it. Only one from before the nested program starts, in `OnEngineTemplate` or `OnConfigureEngine`, is that run's result alone: the script that started it gets `failureKind: "host-error"`.
 
 ## Nested Runs
 
