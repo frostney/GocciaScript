@@ -33,6 +33,15 @@ function loop5(n) { var t = 0; for (var i = 0; i < n; i++) t += new Pt(i, i + 1)
 var o6 = { r: function r(k, d) { if (d === 0) { if (k === 3004) note('recursion', o6.r); return 1; } return o6.r(k, d - 1) + 1; } };
 function loop6(n) { var t = 0; for (var i = 0; i < n; i++) t += o6.r(i, 2); return t; }
 
+// a parameter's new object, which no code but the function's own and this read uses (#4075): given to it there, and
+// passed to it
+var objects = 0;
+function readObject(f, v) { var a = f.arguments; if (a !== null && typeof a[0] === 'object' && a[0].v === v) objects++; }
+function given(x) { x = { v: x }; readObject(given, x.v); return x.v & 1; }
+function loop7(n) { var t = 0; for (var i = 0; i < n; i++) t += given(i); return t; }
+function passed(p) { readObject(passed, p.v); return p.v & 1; }
+function loop8(n) { var t = 0; for (var i = 0; i < n; i++) t += passed({ v: i }); return t; }
+
 var want = [
   'one [[3001],"loop1"]', 'one-again [[3001],"loop1"]', 'strict-between [[3002],null]',
   'two-inner [[3102],"outer"]', 'two-outer [[3002],"loop3"]', 'getter [[6002,7],"loop4"]', 'returned [null,null]',
@@ -40,8 +49,8 @@ var want = [
 ].join('|');
 var bad = 0;
 for (var round = 0; round < 3; round++) {
-  got = []; cnt = 0;
-  var sums = [loop1(5000), loop2(5000), loop3(5000), loop4(5000), loop5(5000), loop6(5000)].join(',');
-  if (sums !== '2500,7500,12512500,25035000,12502500,15000' || got.join('|') !== want) { bad++; console.log(sums, got.join('|')); }
+  got = []; cnt = 0; objects = 0;
+  var sums = [loop1(5000), loop2(5000), loop3(5000), loop4(5000), loop5(5000), loop6(5000), loop7(5000), loop8(5000), objects].join(',');
+  if (sums !== '2500,7500,12512500,25035000,12502500,15000,2500,2500,10000' || got.join('|') !== want) { bad++; console.log(sums, got.join('|')); }
 }
 console.log(bad === 0 ? 'ok' : 'FAIL ' + bad);
