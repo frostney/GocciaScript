@@ -263,10 +263,11 @@ STEP
 # Optimized code keeps a loop's locals in registers, and gives the frame the value each has where it leaves: at a
 # throw, for a handler, and at an exit, for the code that runs on. Handlers read older values (#3737), an exit wrote
 # back a register that a call had overwritten (#3853), and one at an inlined call left out a local that only a branch
-# the region had folded away reads (#3859). Each of a script's functions must get a region, or it would test the
-# baseline JIT: the number is how many do, inlined callees that get one of their own included.
+# the region had folded away reads (#3859). An object the region had not allocated was missing after the exit of a truth
+# test (#4068). Each of a script's functions must get a region, or it would test the baseline JIT: the number is how many
+# do, inlined callees that get one of their own included.
 step "A throw or an exit from optimized code leaves every local the value it has then" <<'STEP'
-for script in opt-inner-handler-locals:17 opt-exit-locals:12; do
+for script in opt-inner-handler-locals:17 opt-branch-exit-object:5 opt-exit-locals:12; do
   for mode in GOCCIA_JIT=0 GOCCIA_JIT=1 GOCCIA_JIT_HOT=1; do
     scripts/engine/ci/prints-ok.sh --log "$RUNNER_TEMP/optlog.txt" env "$mode" GOCCIA_OPTLOG=1 \
       build/engine/goccia "scripts/engine/regress/${script%:*}.js"
