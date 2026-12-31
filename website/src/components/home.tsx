@@ -5,10 +5,10 @@ import { HStack } from "@astryxdesign/core/HStack";
 import { Section } from "@astryxdesign/core/Section";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
-import { CodePanel } from "@/components/code-panel";
 import {
   HostTabs,
   MovedSections,
+  ProgramExample,
   QuickInstall,
   SettingControls,
 } from "@/components/home-controls";
@@ -26,10 +26,8 @@ import type { ReleaseInfo } from "@/lib/github";
 import {
   CONTROLS_TEXT,
   CONTROLS_TITLE,
-  type CodeSample,
   EMBED,
   EVIDENCE_TITLE,
-  EXAMPLE,
   INSTALLS,
   OTHER_WAYS_TEXT,
   OTHER_WAYS_TITLE,
@@ -41,29 +39,6 @@ import {
 import type { Figure } from "@/lib/home-figures";
 import { HOME_INTRO, HOME_TITLE_PARTS } from "@/lib/positioning";
 import { OTHER_INSTALLS } from "@/lib/release-text";
-
-const [first, second, third] = EXAMPLE.steps;
-
-/** One step of the example: what happens in it, its code, and what that
- *  printed. */
-function Step({
-  number,
-  step,
-  sample,
-}: {
-  number: number;
-  step: string;
-  sample: CodeSample;
-}) {
-  return (
-    <VStack gap={3}>
-      <Heading level={3}>
-        {number}. {step}
-      </Heading>
-      <CodePanel sample={sample} />
-    </VStack>
-  );
-}
 
 function EvidenceFigure({ value, text, hasPassed }: Figure) {
   return (
@@ -114,26 +89,11 @@ export function Home({
       </Section>
 
       <PageSection>
-        <VStack gap={8}>
-          <PageHead
-            title={<SectionHeading>{EXAMPLE.title}</SectionHeading>}
-            text={EXAMPLE.text}
-          />
-          <Grid columns={{ minWidth: 340, max: 2 }} columnGap={10} rowGap={8}>
-            <VStack gap={8}>
-              <Step number={1} {...first} />
-              <Step number={2} {...second} />
-            </VStack>
-            <VStack gap={8}>
-              <Step number={3} {...third} />
-              <VStack gap={3}>
-                <Heading level={3}>{OTHER_WAYS_TITLE}</Heading>
-                <Prose>{OTHER_WAYS_TEXT}</Prose>
-                <HostTabs />
-              </VStack>
-            </VStack>
-          </Grid>
-        </VStack>
+        <ProgramExample>
+          <Heading level={3}>{OTHER_WAYS_TITLE}</Heading>
+          <Prose>{OTHER_WAYS_TEXT}</Prose>
+          <HostTabs />
+        </ProgramExample>
       </PageSection>
 
       <Section variant="page-split" id="design-principles">

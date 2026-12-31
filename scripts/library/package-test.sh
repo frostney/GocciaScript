@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Packages the shared library in build/library as a release does and uses it as whoever downloads it would: the C program
-# in examples/libgoccia is compiled with nothing but what the package holds, and run. It has to refuse a library whose
-# interface has another version than its header.
+# Packages the shared library in build/library as a release does and uses it as whoever downloads it would: the C programs
+# in examples/libgoccia are compiled with nothing but what the package holds, and run. The one for a checkout has to refuse
+# a library whose interface has another version than its header.
 # Usage: package-test.sh <target>
 # CC names the C compiler, cc by default.
 set -euo pipefail
@@ -33,35 +33,38 @@ case "$target" in
 esac
 (cd "$directory" && find . ! -type d | sort)
 
-# compiles the program against the headers in $1 into $2, and runs it
-checkout() {
-  local compile=("${CC:-cc}" -std=c99 -pedantic -Wall -Wextra -Werror "-I$1" examples/libgoccia/c/checkout.c)
+# compiles the program $1 against the headers in $2 into $3, and runs it
+run_program() {
+  local compile=("${CC:-cc}" -std=c99 -pedantic -Wall -Wextra -Wno-unused-parameter -Werror "-I$2" "examples/libgoccia/c/$1.c")
   case "$target" in
     *-win*)
-      "${compile[@]}" -o "$2.exe" "$directory/lib/goccia.lib"
-      PATH=$PWD/$directory/bin:$PATH "$2.exe" | tr -d '\r'
+      "${compile[@]}" -o "$3.exe" "$directory/lib/goccia.lib"
+      PATH=$PWD/$directory/bin:$PATH "$3.exe" | tr -d '\r'
       ;;
     *)
-      "${compile[@]}" -o "$2" "-L$directory/lib" -lgoccia "-Wl,-rpath,$PWD/$directory/lib"
-      "$2"
+      "${compile[@]}" -o "$3" "-L$directory/lib" -lgoccia "-Wl,-rpath,$PWD/$directory/lib"
+      "$3"
       ;;
   esac
 }
 
-checkout "$directory/include" "$work/checkout" > "$work/checkout.txt"
-if [[ "$(< "$work/checkout.txt")" != "$(< scripts/library/languages/expected.txt)" ]]; then
-  printf 'package-test.sh: the program has to print scripts/library/languages/expected.txt, and printed\n%s\n' \
-    "$(< "$work/checkout.txt")" >&2
-  exit 1
-fi
+for program in checkout:expected steps:steps; do
+  expected=scripts/library/languages/${program#*:}.txt
+  program=${program%:*}
+  run_program "$program" "$directory/include" "$work/$program" > "$work/$program.txt"
+  if [[ "$(< "$work/$program.txt")" != "$(< "$expected")" ]]; then
+    printf 'package-test.sh: %s has to print %s, and printed\n%s\n' "$program" "$expected" "$(< "$work/$program.txt")" >&2
+    exit 1
+  fi
+done
 
 mkdir "$work/other-version"
 sed 's/^#define GOCCIA_INTERFACE_VERSION .*/#define GOCCIA_INTERFACE_VERSION 1000/' "$directory/include/goccia.h" \
   > "$work/other-version/goccia.h"
 status=0
-said=$(checkout "$work/other-version" "$work/checkout-other-version" 2>&1) || status=$?
+said=$(run_program checkout "$work/other-version" "$work/checkout-other-version" 2>&1) || status=$?
 if [[ $status -ne 1 || "$said" != "this program is made for version 1000 of libgoccia's interface, and the library has version "* ]]; then
   printf 'package-test.sh: with a header of another version the program ended with status %s and\n%s\n' "$status" "$said" >&2
   exit 1
 fi
-echo "the C program runs with the package, and refuses a library of another version"
+echo "the C programs run with the package, and one refuses a library of another version"

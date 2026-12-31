@@ -153,8 +153,9 @@ workflows:
         - logo-dark.svg
         - scripts/cross-engine-report.js
         - scripts/lib/**
-        # the programs of the Examples page
+        # the programs of the Examples page, and those whose steps Home shows, with what they print
         - examples/**
+        - scripts/library/languages/steps.txt
         # the WebAssembly host the site shares with the npm package
         - packages/gocciascript/src/**
         - packages/gocciascript/tsconfig.json
@@ -294,7 +295,11 @@ workflows:
       reads: ["@engine", "@library", scripts/engine/**, scripts/fetch_test_server.py]
       # embedding-examples-test.py compiles and runs the guides' programs; a step runs native-call-arguments.js under
       # --gc-stress in each tier
-      checks: [docs/embedding.md, docs/late-modules.md, tests/built-ins/Goccia/gc/dropped-value/native-call-arguments.js]
+      checks:
+        - docs/embedding.md
+        - docs/late-modules.md
+        - examples/embedding/**
+        - tests/built-ins/Goccia/gc/dropped-value/native-call-arguments.js
     platform-build:
       # platform-test runs limit-timer-kept-test, pending-steps-test, value-handles-test, several-engines-test, sandbox-host-nesting-test and the
       # shared library's C test, which use what this job builds

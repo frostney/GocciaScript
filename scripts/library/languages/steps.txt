@@ -1,0 +1,3 @@
+42
+The script says: good morning
+COFFEE

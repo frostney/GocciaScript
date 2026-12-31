@@ -7,7 +7,9 @@
  *   - `public/examples/<folder>.tgz`, such as `public/examples/web-server.tgz`, the
  *     folder to download;
  *   - `public/examples/<folder>.page.json`, for an example that needs files in
- *     a web page that a visitor does not see (`lib/page-files.ts`).
+ *     a web page that a visitor does not see (`lib/page-files.ts`);
+ *   - `src/generated/program-steps.json`, the steps the home page shows in
+ *     several languages (`lib/program-steps.ts`).
  *
  * `postinstall`, `dev`, `build`, `test` and `typecheck` run it.
  */
@@ -16,13 +18,12 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { readExamples } from "../../scripts/lib/examples";
 import { pageFiles } from "./lib/page-files";
+import { readProgramSteps } from "./lib/program-steps";
 
-const EXAMPLES = path.join(import.meta.dirname, "../../examples");
+const ROOT = path.join(import.meta.dirname, "../..");
+const EXAMPLES = path.join(ROOT, "examples");
 const PUBLIC = path.join(import.meta.dirname, "../public/examples");
-const OUTPUT = path.join(
-  import.meta.dirname,
-  "../src/generated/example-folders.json",
-);
+const GENERATED = path.join(import.meta.dirname, "../src/generated");
 
 const examples = readExamples(EXAMPLES).map((example) => ({
   ...example,
@@ -32,9 +33,13 @@ const examples = readExamples(EXAMPLES).map((example) => ({
     text: readFileSync(path.join(EXAMPLES, example.folder, name), "utf8"),
   })),
 }));
-mkdirSync(path.dirname(OUTPUT), { recursive: true });
+mkdirSync(GENERATED, { recursive: true });
 writeFileSync(
-  OUTPUT,
+  path.join(GENERATED, "program-steps.json"),
+  JSON.stringify(readProgramSteps(ROOT)),
+);
+writeFileSync(
+  path.join(GENERATED, "example-folders.json"),
   JSON.stringify(
     examples.map(({ hidden, ...example }) => ({
       ...example,

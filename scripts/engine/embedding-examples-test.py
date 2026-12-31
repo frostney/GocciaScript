@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Compiles and runs the complete programs of docs/embedding.md and docs/late-modules.md: every
 ```pascal block that starts with `program`. One that a ```text block follows has to print exactly that. The other blocks
-are fragments, which this leaves alone.
+are fragments, which this leaves alone. examples/embedding/Steps.pas has to print what its counterparts in other languages
+do.
 
 Usage: embedding-examples-test.py <name in lwpt.toml's [build]>
 They are compiled through unit-fpc.sh with the engine's units and flags of that program (engine). The lwpt.toml of
@@ -69,6 +70,8 @@ def main():
         if set(here) != expected:
             sys.exit(f"{page} has the programs {sorted(here)}, not {sorted(expected)}")
         found.update(here)
+    found["Steps"] = tuple((ROOT / path).read_text(encoding="utf-8")
+                           for path in ("examples/embedding/Steps.pas", "scripts/library/languages/steps.txt"))
     failed = False
     with tempfile.TemporaryDirectory() as scratch:
         for name, (source, printed) in found.items():

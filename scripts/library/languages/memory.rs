@@ -6,7 +6,7 @@
 #[allow(dead_code)]
 mod program;
 
-use program::{checkout, Script};
+use program::{checkout, script::Script};
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 use std::{env, fs, panic, rc::Rc, thread};
@@ -35,19 +35,21 @@ extern "C" {
 fn values_let_go_of() {
     let script = Script::new().unwrap();
     script
-        .define("held", |engine, _| {
+        .define("held", |arguments| {
             let mut count = 0;
-            assert_eq!(unsafe { goccia_held_count(engine, &mut count, std::ptr::null_mut()) }, 0);
+            assert_eq!(unsafe { goccia_held_count(arguments.engine, &mut count, std::ptr::null_mut()) }, 0);
             Ok(count as f64)
         })
         .unwrap();
     let held = || script.number(&script.run("held.js", "held()").unwrap()).unwrap();
     let before = held();
     script.run("functions.js", "globalThis.same = (x) => x; globalThis.later = async (x) => x").unwrap();
-    script.define("other", |_, _| Ok(1.0)).unwrap();
+    script.define("other", |_| Ok(1.0)).unwrap();
+    script.define("nothing", |_| Ok(())).unwrap();
+    assert_eq!(script.text(&script.run("nothing.js", "nothing()").unwrap()).unwrap(), "undefined");
     let list = script.json("[1, 2]").unwrap();
-    assert_eq!(script.text(&script.call("same", &list).unwrap()).unwrap(), "1,2");
-    assert_eq!(script.text(&script.settled(&script.call("later", &list).unwrap()).unwrap()).unwrap(), "1,2");
+    assert_eq!(script.text(&script.call(&script.global("same").unwrap(), &list).unwrap()).unwrap(), "1,2");
+    assert_eq!(script.text(&script.settled(&script.call(&script.global("later").unwrap(), &list).unwrap()).unwrap()).unwrap(), "1,2");
     assert!(script.run("error.js", "throw {}").is_err());
     for (promise, message) in [
         ("Promise.reject(new Error('no'))", "Error: no"),
@@ -105,7 +107,7 @@ fn panic_in_a_callback() {
         })
         .unwrap();
     script
-        .define("fail", move |_, _| {
+        .define("fail", move |_| -> Result<(), _> {
             let _kept = &counted;
             panic!("no way out");
         })

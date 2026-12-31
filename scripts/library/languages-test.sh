@@ -22,14 +22,18 @@ cp -R scripts/library/languages "$work/scripts/library/"
 cd "$work"
 expected=$work/scripts/library/languages/expected.txt
 
+# printed <what it has to print> <program>
 printed() {
+  local file=$work/scripts/library/languages/$1.txt
+  shift
   "$@" > "$work/$language.txt"
-  diff "$expected" "$work/$language.txt"
-  echo "$language: the program prints what it has to"
+  diff "$file" "$work/$language.txt"
+  echo "$language: ${file##*/}: the program prints what it has to"
 }
 
 rust() {
-  (cd examples/libgoccia/rust && cargo build --quiet && printed target/debug/checkout)
+  (cd examples/libgoccia/rust && cargo build --quiet && printed expected target/debug/checkout &&
+    printed steps target/debug/steps)
   rustc --edition 2021 -O -L "$GOCCIA_DIR/lib" -C "link-arg=-Wl,-rpath,$GOCCIA_DIR/lib" -o rust-memory \
     scripts/library/languages/memory.rs
   ./rust-memory "$expected"
@@ -40,14 +44,18 @@ nim() {
   # warning before GCC 14
   echo 'gcc.options.always = "-fmax-errors=3 -Werror=incompatible-pointer-types -Wno-discarded-qualifiers"' > nim.cfg
   command nim c --hints:off --nimcache:nim-cache/checkout --out:nim-checkout examples/libgoccia/nim/checkout.nim
-  printed ./nim-checkout
+  printed expected ./nim-checkout
+  command nim c --hints:off --nimcache:nim-cache/steps --out:nim-steps examples/libgoccia/nim/steps.nim
+  printed steps ./nim-steps
   command nim c --hints:off --nimcache:nim-cache/memory --out:nim-memory scripts/library/languages/memory.nim
   ./nim-memory "$expected"
 }
 
 csharp() {
   dotnet build --nologo --verbosity quiet examples/libgoccia/csharp
-  printed examples/libgoccia/csharp/bin/Debug/net10.0/checkout
+  printed expected examples/libgoccia/csharp/bin/Debug/net10.0/checkout
+  dotnet build --nologo --verbosity quiet --property:AssemblyName=steps examples/libgoccia/csharp
+  printed steps examples/libgoccia/csharp/bin/Debug/net10.0/steps
   dotnet build --nologo --verbosity quiet scripts/library/languages/csharp
   scripts/library/languages/csharp/bin/Debug/net10.0/memory "$expected"
 }

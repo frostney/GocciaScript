@@ -9,7 +9,7 @@ import { VStack } from "@astryxdesign/core/VStack";
 import { type ReactNode, useId } from "react";
 import { command } from "@/lib/command-language";
 import type { CodeSample, OutputLine } from "@/lib/home";
-import { pascal } from "@/lib/pascal-language";
+import { csharp, nim, pascal } from "@/lib/short-languages";
 
 /** What colours each language. The panel has no rules of its own for
  *  PowerShell, and a line of it reads well with the shell's. */
@@ -21,6 +21,10 @@ const LANGUAGES = {
   text: "text",
   python: "python",
   pascal,
+  c: "c",
+  rust: "rust",
+  csharp,
+  nim,
   command,
 } as const;
 export type CodeLanguage = keyof typeof LANGUAGES;
@@ -122,12 +126,14 @@ export function PanelCode({
   );
 }
 
-/** Code on a dark panel, with what it printed under it. With `tabs`, one of
- *  several samples: the page's HTML holds the others too, for a search engine
- *  or another program that reads it. */
+/** Code on a dark panel, with what it printed under it. With `tabs`, or among
+ *  `others` that something else on the page chooses from, one of several
+ *  samples: the page's HTML holds the others too, for a search engine or another
+ *  program that reads it. */
 export function CodePanel({
   sample,
   tabs,
+  others = tabs?.samples ?? [sample],
   isFirst,
   hasCopyButton,
 }: {
@@ -137,6 +143,7 @@ export function CodePanel({
     samples: readonly CodeSample[];
     onChange: (id: string) => void;
   };
+  others?: readonly CodeSample[];
   isFirst?: boolean;
   hasCopyButton?: boolean;
 }) {
@@ -151,7 +158,7 @@ export function CodePanel({
     >
       {/* Tailwind's rule for `hidden` hides the others: Astryx's own loses to
           the display of a VStack. */}
-      {(tabs?.samples ?? [sample]).map(({ id, code, language, output }) => (
+      {others.map(({ id, code, language, output }) => (
         <VStack key={id} hidden={id !== sample.id}>
           <PanelCode
             code={code}

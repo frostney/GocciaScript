@@ -4,7 +4,7 @@ Programs to copy and change. A folder with an `example.json` is one example. The
 
 `uses/` has the examples behind cards on the website's home page that the Examples page does not show. They are tested in the same way, by a name such as `uses/lockstep`.
 
-The files directly in this folder are single scripts that `GocciaRunner` runs without options. `libgoccia/` has [one program in C, Rust, Nim and C#](#libgoccia) that runs scripts itself. `_experimental/` has scripts for unfinished features, and scripts that need options; its `.js` files give their command at the top.
+The files directly in this folder are single scripts that `GocciaRunner` runs without options. `libgoccia/` has [two programs in C, Rust, Nim and C#](#libgoccia) that run scripts themselves, and `embedding/` has the shorter one in Free Pascal. `_experimental/` has scripts for unfinished features, and scripts that need options; its `.js` files give their command at the top.
 
 ## `example.json`
 
@@ -75,13 +75,15 @@ bun run scripts/test-examples.ts static-site-generator
 
 ## `libgoccia`
 
-The same small program four times: it runs a script through [the shared library](../docs/installation.md#the-shared-library), gives it a function, calls the script's functions, handles an error, and waits for a timer and a promise. The first lines of each say how to build it and who owns what. The C program is for every system, and the others are written for Linux.
+`checkout` is the same small program four times: it runs a script through [the shared library](../docs/installation.md#the-shared-library), gives it a function, calls the script's functions, handles an error, and waits for a timer and a promise. The first lines of each say how to build it and who owns what. The C program is for every system, and the others are written for Linux.
 
-| Folder | Its declarations of the library |
-|--------|---------------------------------|
-| `c` | The library's own header |
-| `rust` | `src/goccia.rs`, written by hand |
-| `nim` | `goccia.nim`, written by hand, with the constants from the header |
-| `csharp` | `Goccia.cs`, written by hand |
+`steps` runs a line of JavaScript, gives a script a function and calls one of the script's. [`embedding/Steps.pas`](embedding/Steps.pas) does the same with [the engine's Free Pascal units](../docs/embedding.md); `scripts/engine/embedding-examples-test.py` runs it. The website's home page shows what follows each `step` comment in these programs, so keep the lines there short.
 
-These have no `example.json`. A visitor cannot run them with GocciaScript's programs alone: they need the library's package and their own language's compiler. `scripts/library/package-test.sh` runs the C program on each system that the library is released for, and `scripts/library/languages-test.sh` the others on Linux x64 ([Shared Library](../docs/build-system.md#shared-library)).
+| Folder | Its declarations of the library | A wrapper to copy with them |
+|--------|---------------------------------|-----------------------------|
+| `c` | The library's own header | |
+| `rust` | `src/goccia.rs`, written by hand | `src/script.rs` |
+| `nim` | `goccia.nim`, written by hand, with the constants from the header | `scripting.nim` |
+| `csharp` | `Goccia.cs`, written by hand | `Script.cs` |
+
+These have no `example.json`. A visitor cannot run them with GocciaScript's programs alone: they need the library's package and their own language's compiler. `scripts/library/package-test.sh` runs the C programs on each system that the library is released for, and `scripts/library/languages-test.sh` the others on Linux x64 ([Shared Library](../docs/build-system.md#shared-library)).

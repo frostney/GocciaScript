@@ -3,3 +3,12 @@ name = "checkout"
 version = "0.1.0"
 edition = "2021"
 publish = false
+default-run = "checkout"
+
+[[bin]]
+name = "checkout"
+path = "src/main.rs"
+
+[[bin]]
+name = "steps"
+path = "src/steps.rs"
