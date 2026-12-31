@@ -773,12 +773,56 @@ static void language_switches(void) {
   }
 }
 
+/* the depth is more than one step of the engine's stacks */
+static const char TO_THE_DEEPEST_CALL[] =
+    "globalThis.deep = 0; function down() { deep++; return down() + 1; }"
+    "try { down(); } catch (error) { error.name + (deep > 150000 ? ' far down' : ' at ' + deep) }";
+
 static void deep_recursion(void) {
   goccia_engine engine = create();
-  expect(engine, GOCCIA_OK,
-         "function down() { return down() + 1; } try { down(); } catch (error) { error.name }", "RangeError");
+  expect(engine, GOCCIA_OK, TO_THE_DEEPEST_CALL, "RangeError far down");
   destroy(engine);
 }
+
+/* an engine reserves the addresses of stacks for the deepest script, and takes memory for the part that is used: an
+   engine that did little holds no more than this, on Windows too, where memory counts once it is committed */
+static void memory_of_live_engines(void) {
+  enum { ENGINES = 8, MOST = 24 << 10 }; /* KiB */
+  goccia_engine engines[ENGINES];
+  long before, each;
+  int i;
+  destroy(create());
+  before = memory();
+  for (i = 0; i < ENGINES; i++) {
+    engines[i] = create();
+    expect(engines[i], GOCCIA_OK, "[1, 2, 3].map((n) => n * 2).join()", "2,4,6");
+  }
+  each = (memory() - before) / ENGINES;
+  printf("  %ld KiB for each engine that lives\n", each);
+  if (each > MOST) fail("%ld KiB for each engine that lives, more than %d", each, MOST);
+  for (i = 0; i < ENGINES; i++) destroy(engines[i]);
+}
+
+#ifdef _WIN32
+/* lets the process commit `more` bytes and no others, or with 0 what the system has. It stays in the job it was put in */
+static void allow_more_memory(size_t more) {
+  static HANDLE job;
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
+  PROCESS_MEMORY_COUNTERS counters;
+  if (!job && (!(job = CreateJobObjectA(NULL, NULL)) || !AssignProcessToJobObject(job, GetCurrentProcess())))
+    fail("a job for the process: error %lu", GetLastError());
+  if (!GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof counters))
+    fail("GetProcessMemoryInfo: error %lu", GetLastError());
+  memset(&limits, 0, sizeof limits);
+  if (more) {
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+    limits.ProcessMemoryLimit = counters.PagefileUsage + more;
+  }
+  if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits))
+    fail("SetInformationJobObject: error %lu", GetLastError());
+}
+
+#endif
 
 /* ---- cases: the interface ---- */
 
@@ -1183,6 +1227,127 @@ static goccia_value text_value(goccia_engine engine, const char *text) {
     WORKS(function, __VA_ARGS__, &answer_);                                       \
     if (answer_ != (wanted)) fail(#function "(" #__VA_ARGS__ ") gave %d", answer_); \
   } while (0)
+
+/* the engine keeps a call's values in a stack of its own meanwhile, which grows */
+static void many_arguments(void) {
+  enum { MANY = 200000 };
+  goccia_engine engine = create();
+  goccia_value *arguments = malloc(MANY * sizeof *arguments), function, result, none = {0};
+  size_t i;
+  if (!arguments) fail("no memory");
+  arguments[0] = evaluate(engine, "'argument'");
+  for (i = 1; i < MANY; i++) arguments[i] = arguments[0];
+  function = evaluate(engine, "(...all) => all.length + all[0] + all.at(-1)");
+  for (i = 0; i < 2; i++) {
+    WORKS(goccia_call, engine, function, none, arguments, MANY, &result);
+    expect_text(engine, result, SIZED("200000argumentargument"));
+    lib.goccia_unref(result);
+  }
+  free(arguments);
+  destroy(engine);
+}
+
+/* where an engine has to make more of its call frames usable (on Windows it takes 4096 at a time), that call works as the
+   others do: here a constructor's, whose object gets its fields. One engine has only one such call at each end, so each
+   depth has an engine of its own */
+static void constructing_where_a_stack_grows(void) {
+  int depth;
+  for (depth = 4080; depth <= 4100; depth++) {
+    goccia_engine engine = create();
+    goccia_value value;
+    char source[300];
+    sprintf(source,
+            "class Fields { #own = 1; open = 2; get sum() { return this.#own + this.open } }"
+            "const at = (n) => n ? '' + at(n - 1) : String(new Fields().sum);"
+            "for (const _ of Array(20)) at(1);"
+            "at(%d)",
+            depth);
+    value = evaluate(engine, source);
+    expect_text(engine, value, SIZED("3"));
+    lib.goccia_unref(value);
+    destroy(engine);
+  }
+}
+
+#ifdef _WIN32
+/* The system refuses more of one of the engine's stacks in a call of `function`: the program is told so, nothing of the
+   script catches it, and the engine is whole. The call may take 64 KiB, less than any step of a stack. */
+static void refused(goccia_engine engine, goccia_value function, const goccia_value *arguments, size_t count,
+                    const char *afterwards) {
+  goccia_value none = {0}, result = {0};
+  goccia_error *error = NULL;
+  goccia_status status;
+  allow_more_memory(64 << 10);
+  status = lib.goccia_call(engine, function, none, arguments, count, &result, &error);
+  allow_more_memory(0);
+  if (status != GOCCIA_OUT_OF_MEMORY || !strstr(lib.goccia_error_message(error, NULL), "more of an engine stack"))
+    fail("a stack that cannot grow: status %d, %s", status, lib.goccia_error_message(error, NULL));
+  lib.goccia_error_free(error);
+  WORKS(goccia_call, engine, function, none, arguments, count, &result);
+  expect_text(engine, result, afterwards, strlen(afterwards));
+  lib.goccia_unref(result);
+  expect(engine, GOCCIA_OK, TO_THE_DEEPEST_CALL, "RangeError far down");
+}
+
+static void no_memory_for_a_stack(void) {
+  enum { MANY = 40000 }; /* more temp roots than the first ones, and no more registers */
+  goccia_engine engine = create();
+  goccia_config *config;
+  goccia_value function, argument, *arguments = malloc(MANY * sizeof *arguments);
+  char source[1024];
+  size_t i;
+  if (!arguments) fail("no memory");
+
+  /* a call deeper than any before it (none of these is a tail call, which takes no frame) */
+  function = evaluate(engine, "globalThis.go = (n) => n ? '' + go(n - 1) : 'back'; (n) => { try { return go(n) } catch { return 'caught' } }");
+  argument = evaluate(engine, "10000");
+  refused(engine, function, &argument, 1, "back");
+  lib.goccia_unref(function);
+  lib.goccia_unref(argument);
+  destroy(engine);
+
+  /* the set-up of a built-in at its first use, which then works */
+  engine = create();
+  function = evaluate(engine, "globalThis.go = (n) => n ? '' + go(n - 1) : new Intl.NumberFormat('en').format(1);"
+                              "(n) => { try { return go(n) } catch { return 'caught' } }");
+  argument = evaluate(engine, "3500");
+  refused(engine, function, &argument, 1, "1");
+  lib.goccia_unref(function);
+  lib.goccia_unref(argument);
+  destroy(engine);
+
+  /* a call with many arguments */
+  engine = create();
+  function = evaluate(engine, "(...all) => { try { return all.length } catch { return 'caught' } }");
+  arguments[0] = evaluate(engine, "'argument'");
+  for (i = 1; i < MANY; i++) arguments[i] = arguments[0];
+  refused(engine, function, arguments, MANY, "40000");
+  lib.goccia_unref(function);
+  lib.goccia_unref(arguments[0]);
+  free(arguments);
+  destroy(engine);
+
+  /* a script's function that native code calls: the refusal passes the native frame as no exception, and the generator
+     that it cut short has ended */
+  WORKS(goccia_config_new, &config);
+  WORKS(goccia_config_allow_all, config, GOCCIA_CAPABILITY_FFI);
+  engine = create_with(config);
+  sprintf(source,
+          "globalThis.go = (n) => n ? 0 + go(n - 1) : 0;"
+          "const compare = FFI.callback({ args: ['pointer', 'pointer'], returns: 'i32' });"
+          "const sort = FFI.open('msvcrt.dll').bind('qsort', { args: ['pointer', '%s', '%s', compare], returns: 'void' });"
+          "let depth; const held = (function* () { for (;;) yield go(depth) })();"
+          "const two = (n) => { depth = n; sort(new Int32Array(2), 2, 4, () => { held.next(); return 0 }) }; two(1);"
+          "(n) => { try { two(n); return 'sorted' } catch { return 'caught' } }",
+          sizeof(void *) == 8 ? "u64" : "u32", sizeof(void *) == 8 ? "u64" : "u32");
+  function = evaluate(engine, source);
+  argument = evaluate(engine, "10000");
+  refused(engine, function, &argument, 1, "sorted");
+  lib.goccia_unref(function);
+  lib.goccia_unref(argument);
+  destroy(engine);
+}
+#endif
 
 static void values_made_and_read(void) {
   static const uint8_t BYTES[] = {0, 255, 7};
@@ -4687,6 +4852,7 @@ static const struct {
     {"language features and embedded data", language_and_data},
     {"language switches", language_switches},
     {"deep recursion", deep_recursion},
+    {"memory of live engines", memory_of_live_engines},
     {"version and statuses", version_and_statuses},
     {"text in and out", text_in_and_out},
     {"values and scopes", values_and_scopes},
@@ -4694,6 +4860,11 @@ static const struct {
     {"errors in detail", errors_in_detail},
     {"callbacks", callbacks},
     {"values made and read", values_made_and_read},
+    {"a call with many arguments", many_arguments},
+    {"constructing where a stack grows", constructing_where_a_stack_grows},
+#ifdef _WIN32
+    {"no memory for a stack", no_memory_for_a_stack},
+#endif
     {"pointers attached to objects", attached_pointers},
     {"promises", promises},
     {"console, audit and rejections", what_a_program_is_told},

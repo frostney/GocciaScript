@@ -1284,14 +1284,20 @@ end;
 
 { no Pascal exception unwinds through the native frame below }
 procedure RunCallbackGuarded(Id: Integer; var State: TGocciaFFICallbackMachineState; MayRun: Boolean);
+var Kept: TActivation;
 begin
+  Kept := ActivationNow;
   try
     RunCallback(Id, State, MayRun);
   except
     on E: Exception do
     begin
       if IsEngineFault(E) then AbortOnEngineFault('<FFI callback>', E);
-      ThrowTypeError(E.Message);
+      { the calls of the callback that it cut short }
+      UnwindActivation(Kept);
+      { the system refused memory: the run's end, raised again past the native frame, and nothing a script catches }
+      if E is EOutOfMemory then CarryHostException
+      else ThrowTypeError(E.Message);
       CallbackFailed;
     end;
   end;
