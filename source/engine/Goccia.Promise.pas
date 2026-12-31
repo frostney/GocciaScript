@@ -3,7 +3,7 @@ unit Goccia.Promise;
   (27.7).
 
   A promise is an okPromise object: Aux1 the result, Aux2 its reactions (undefined, one reaction, or an array of
-  them; once rejected, where the host was last found to hold it, THostHolds), Pad the state, OFlags bit 1 [[PromiseIsHandled]], bit 2 in the global's outstanding rejected promises
+  them; once rejected, an integer when the host has had it, THostHolds), Pad the state, OFlags bit 1 [[PromiseIsHandled]], bit 2 in the global's outstanding rejected promises
   (HTML 8.1.4.7) and bit 4 its unhandledrejection event canceled (ADR 0282).
   A reaction is a value array [kind, onFulfilled, onRejected, capability]. The capability is undefined (none),
   a promise object (a capability of %Promise% itself, settled directly: no resolving functions are made), or a
@@ -49,7 +49,7 @@ type
     (ADR 0444). APlace is where it was found to hold P the last time, -1 for nowhere, and where it is found now }
   THostHolds = function(P: TValue; var APlace: Int32): Boolean of object;
 { clears unhandled rejections without allocating the report that TakeRejections returns, and the rejection events
-  not yet fired. A promise that the host holds stays tracked (AHolds nil: none does) }
+  not yet fired. ForgetRejections says which stay tracked }
 procedure DiscardRejections(const AHolds: THostHolds);
 { HTML 8.1.6.4 HostPromiseRejectionTracker and 8.1.4.7 "notify about rejected promises", for a host whose global object
   fires unhandledrejection and rejectionhandled (ADR 0282). With SetRejectionEvents on, a promise rejected with no
@@ -75,13 +75,27 @@ function JobErrorHeld: Boolean;
 { the first promise rejected with no handler, as TakeUnhandledRejection finds it, that the host does not hold. It is no
   longer tracked, nor are those before it that no longer count: a host that runs pending work in steps reports each once }
 function TakeFirstRejection(const AHolds: THostHolds; out Reason: TValue): Boolean;
+type
+  { a walk through the tracked rejections that TakeNextRejection does in parts. It starts as Default }
+  TRejectionWalk = record Kept, Next: Integer; end;
+{ TakeFirstRejection for a caller that takes them all: each call goes on where the one before it stopped. False at the
+  end, with AWalk at the start again }
+function TakeNextRejection(const AHolds: THostHolds; var AWalk: TRejectionWalk; out Reason: TValue): Boolean;
 { whether TakeFirstRejection would find one; those that no longer count are forgotten, so that a host whose scripts handle
   their rejections late keeps no list of them }
 function RejectionLeft(const AHolds: THostHolds): Boolean;
-{ the tracked rejections forgotten but for those of promises that the host holds; the events about them still fire }
+{ the tracked rejections forgotten, but not that of a promise that the host holds, or that it held at an earlier look and
+  let go of: it is told of those (AHolds nil: all are). The events about them still fire }
 procedure ForgetRejections(const AHolds: THostHolds);
-{ P's alone }
+{ P's alone. TakeRejection: False when nobody is to be told of it, or somebody was }
 procedure ForgetRejection(P: TValue);
+function TakeRejection(P: TValue; out Reason: TValue): Boolean;
+{ the host gets a new handle of P: HostHadHandle is true from now on, and from the second one on HostHadHandles }
+procedure NoteHandle(P: TValue); inline;
+function HostHadHandle(P: TValue): Boolean; inline;
+function HostHadHandles(P: TValue): Boolean; inline;
+{ the host gets P as the result of an entry, so that its rejection stays when a later entry ends with a limit }
+procedure NoteGiven(P: TValue);
 { P's rejection, made or still to come, is the host's: no longer reported as one without a handler, by event or error }
 procedure MarkRejectionHandled(P: TValue);
 threadvar
@@ -130,8 +144,8 @@ const
   okPromise = 20;
   psPending = 0; psFulfilled = 1; psRejected = 2;
   { a promise's OFlags: [[PromiseIsHandled]], in the outstanding rejected promises set, its report canceled,
-    PromiseCutShort }
-  pfHandled = 1; pfOutstanding = 2; pfReportCanceled = 4; pfCutShort = 16;
+    PromiseCutShort, HostHadHandle, HostHadHandles }
+  pfHandled = 1; pfOutstanding = 2; pfReportCanceled = 4; pfCutShort = 16; pfHadHandle = 32; pfHadHandles = 128;
   rkThen = 0; rkAwait = 1;
   jkReaction = 1; jkThenable = 2; jkCallback = 3; jkReactions = 4;
   { a job segment: slot 0 the next segment (undefined for none), then JOB_SEG_JOBS quads, 4,088 bytes in all, so
@@ -450,17 +464,24 @@ end;
 { 27.2.1.9 HostPromiseRejectionTracker(P, "handle"): a tracked promise that has a handler now is forgotten, so the
   list no longer keeps it and its reason alive. Its entry becomes undefined: the marks the host took
   (RejectionMark) keep naming the same entries. }
-procedure UntrackRejection(P: TValue); noinline;
+function UntrackRejection(P: TValue): Boolean; noinline;
 var I: Integer; E: PValueArray;
 begin
-  if not SameEngine(RejectedRootedGen) or not IsObject(Rejected) then Exit;
+  if not SameEngine(RejectedRootedGen) or not IsObject(Rejected) then Exit(False);
   E := ObjOf(Rejected)^.Elements;
   for I := Integer(E^.Len) - 1 downto 0 do
     if E^.Data[I] = P then
     begin
       E^.Data[I] := VUndefined;
-      Exit;
+      Exit(True);
     end;
+  Result := False;
+end;
+
+{ whether P, tracked, is rejected with no handler still }
+function StillUnhandled(P: TValue): Boolean; inline;
+begin
+  Result := IsObject(P) and ((ObjOf(P)^.OFlags and (pfHandled or pfReportCanceled)) = 0);
 end;
 
 function TakeUnhandledRejection(var Reason: TValue): Boolean;
@@ -472,7 +493,7 @@ begin
   for I := 0 to N - 1 do
   begin
     P := ObjOf(Rejected)^.Elements^.Data[I];
-    if IsObject(P) and ((ObjOf(P)^.OFlags and (pfHandled or pfReportCanceled)) = 0) then
+    if StillUnhandled(P) then
     begin
       Reason := ObjOf(P)^.Aux1;
       Exit(True);
@@ -507,49 +528,74 @@ begin
   end;
 end;
 
-{ whether P, tracked, is rejected with no handler still }
-function StillUnhandled(P: TValue): Boolean; inline;
-begin
-  Result := IsObject(P) and ((ObjOf(P)^.OFlags and (pfHandled or pfReportCanceled)) = 0);
-end;
-
-{ the reactions of a rejected promise are gone, so their field says where the host held it: the next look, one at each
-  checkpoint while it does, need not search all that it holds }
+{ the reactions of a rejected promise are gone, so their field says that the host has had it, and in which slot (-1: not
+  known): the next look, one at each checkpoint while it holds it, need not search all that it holds }
 function HeldByHost(const AHolds: THostHolds; P: TValue): Boolean;
 var Place: Int32;
 begin
   if not Assigned(AHolds) then Exit(False);
   if IsInt(ObjOf(P)^.Aux2) then Place := IntOf(ObjOf(P)^.Aux2) else Place := -1;
   Result := AHolds(P, Place);
-  if Result then ObjOf(P)^.Aux2 := MkInt(Place);
+  if Result and (Place >= 0) then ObjOf(P)^.Aux2 := MkInt(Place);
+end;
+
+procedure NoteGiven(P: TValue);
+begin
+  if IsPromise(P) and (ObjOf(P)^.Pad = psRejected) and not IsInt(ObjOf(P)^.Aux2) then ObjOf(P)^.Aux2 := MkInt(-1);
+end;
+
+procedure NoteHandle(P: TValue); inline;
+begin
+  if not IsPromise(P) then Exit;
+  if HostHadHandle(P) then ObjOf(P)^.OFlags := ObjOf(P)^.OFlags or pfHadHandles
+  else ObjOf(P)^.OFlags := ObjOf(P)^.OFlags or pfHadHandle;
+end;
+
+function HostHadHandle(P: TValue): Boolean; inline;
+begin
+  Result := (ObjOf(P)^.OFlags and pfHadHandle) <> 0;
+end;
+
+function HostHadHandles(P: TValue): Boolean; inline;
+begin
+  Result := (ObjOf(P)^.OFlags and pfHadHandles) <> 0;
+end;
+
+{ the walk moves what stays down over what does not. A place that it moved one from is undefined until it ends, so that a
+  walk that stops half-way leaves each tracked once }
+function TakeNextRejection(const AHolds: THostHolds; var AWalk: TRejectionWalk; out Reason: TValue): Boolean;
+var I, N: Integer; E: PValueArray; P: TValue;
+begin
+  Reason := VUndefined;
+  if SameEngine(RejectedRootedGen) and IsObject(Rejected) then
+  begin
+    E := ObjOf(Rejected)^.Elements;
+    N := ArrayLen(ObjOf(Rejected));
+    for I := AWalk.Next to N - 1 do
+    begin
+      P := E^.Data[I];
+      if not StillUnhandled(P) then Continue;
+      E^.Data[I] := VUndefined;
+      if not HeldByHost(AHolds, P) then
+      begin
+        AWalk.Next := I + 1;
+        Reason := ObjOf(P)^.Aux1;
+        Exit(True);
+      end;
+      E^.Data[AWalk.Kept] := P;
+      Inc(AWalk.Kept);
+    end;
+    if AWalk.Kept < N then ArraySetLength(ObjOf(Rejected), AWalk.Kept);
+  end;
+  AWalk := Default(TRejectionWalk);
+  Result := False;
 end;
 
 function TakeFirstRejection(const AHolds: THostHolds; out Reason: TValue): Boolean;
-var I, Kept, N: Integer; E: PValueArray; P: TValue;
+var Walk: TRejectionWalk;
 begin
-  Reason := VUndefined;
-  Result := False;
-  if not SameEngine(RejectedRootedGen) or not IsObject(Rejected) then Exit;
-  E := ObjOf(Rejected)^.Elements;
-  N := ArrayLen(ObjOf(Rejected));
-  Kept := 0;
-  for I := 0 to N - 1 do
-  begin
-    P := E^.Data[I];
-    if not Result then
-    begin
-      if not StillUnhandled(P) then Continue;
-      if not HeldByHost(AHolds, P) then
-      begin
-        Reason := ObjOf(P)^.Aux1;
-        Result := True;
-        Continue;
-      end;
-    end;
-    E^.Data[Kept] := P;
-    Inc(Kept);
-  end;
-  if Kept < N then ArraySetLength(ObjOf(Rejected), Kept);
+  Walk := Default(TRejectionWalk);
+  Result := TakeNextRejection(AHolds, Walk, Reason);
 end;
 
 function RejectionLeft(const AHolds: THostHolds): Boolean;
@@ -563,7 +609,8 @@ begin
   begin
     P := E^.Data[I];
     if not StillUnhandled(P) then Continue;
-    if not Result then Result := not HeldByHost(AHolds, P);
+    { each is looked at, so that each that the host holds now is known to have been held }
+    if not HeldByHost(AHolds, P) then Result := True;
     E^.Data[N] := P;
     Inc(N);
   end;
@@ -581,7 +628,7 @@ begin
     for I := 0 to ArrayLen(ObjOf(Rejected)) - 1 do
     begin
       P := E^.Data[I];
-      if not StillUnhandled(P) or not HeldByHost(AHolds, P) then Continue;
+      if not StillUnhandled(P) or not (IsInt(ObjOf(P)^.Aux2) or HeldByHost(AHolds, P)) then Continue;
       E^.Data[N] := P;
       Inc(N);
     end;
@@ -592,6 +639,13 @@ end;
 procedure ForgetRejection(P: TValue);
 begin
   if IsPromise(P) and (ObjOf(P)^.Pad = psRejected) then UntrackRejection(P);
+end;
+
+function TakeRejection(P: TValue; out Reason: TValue): Boolean;
+begin
+  Reason := VUndefined;
+  Result := IsPromise(P) and (ObjOf(P)^.Pad = psRejected) and StillUnhandled(P) and UntrackRejection(P);
+  if Result then Reason := ObjOf(P)^.Aux1;
 end;
 
 procedure MarkRejectionHandled(P: TValue);

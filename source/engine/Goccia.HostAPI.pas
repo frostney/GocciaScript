@@ -248,7 +248,7 @@ function WaitForPendingWork(TimeoutMs: Int64; Signal: TWakeSignal; ClockStands: 
   what it starts waits for the next turn. False with an uncaught error pending; the work it had not come to stays }
 function RunTurn: Boolean;
 { drops the work a run that failed or aborted left pending, while its limits are still in force: its jobs, the
-  rejections it left whose promises the host does not hold, its timers and intervals, fetch completions, the embedder's host work, Atomics.waitAsync waits
+  rejections it left but those that the host is still to hear of (ForgetRejections), its timers and intervals, fetch completions, the embedder's host work, Atomics.waitAsync waits
   and the FinalizationRegistry cleanup and registrations since WeakMark, so none of it runs in the engine's next run. The module evaluations it
   started after ModuleMark fail first (Goccia.Modules FailModuleEvaluationsSince), with the abort's error, or with
   Thrown, the value the run failed with. An entry point that reports only text (HasThrown False) has them fail with
@@ -5741,18 +5741,23 @@ end;
   throws at once, before a listener hears of it or anything else runs. A step takes its entry's promise over
   (TakeEntryEvaluation), and reports the failure itself }
 function Checkpoint: Boolean;
-var Ran: Boolean; Reason: TValue;
+var Ran, Told: Boolean; Reason: TValue; Walk: TRejectionWalk;
 
-  { the first rejection that is still without a handler, and whose promise the host does not hold, to the host's sink }
+  { the next rejection that is still without a handler, and whose promise the host does not hold, to the host's sink. The
+    host may let go of one before it when it is told, so there is another walk after one that told it }
   function TellOfRejection: Boolean;
   var Sink: TRejectionSink; V: TValue;
   begin
     Sink := RejectionSink;
-    Ran := Assigned(Sink) and TakeFirstRejection(RejectionHolds, V);
+    Ran := Assigned(Sink) and (TakeNextRejection(RejectionHolds, Walk, V) or
+      (Told and TakeNextRejection(RejectionHolds, Walk, V)));
+    Told := Ran;
     Result := not Ran or Sink(V);
   end;
 
 begin
+  Told := False;
+  Walk := Default(TRejectionWalk);
   repeat
     if not RunMicrotasks then Exit(False);
     if EntryEvaluationFailed(Reason) then

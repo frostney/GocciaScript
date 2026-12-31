@@ -220,6 +220,9 @@ type
     Stop: TStopLink;
   end;
 
+  { TGocciaEngine.FResultFrom }
+  TResultFrom = (rfNone, rfRoot, rfThrown, rfModule);
+
   TGocciaEngineAction = procedure of object;
 
   TGocciaEngine = class
@@ -353,9 +356,9 @@ type
     FOnUnhandledRejection: TGocciaRejectionEvent;
     FResultIgnored: Boolean;
     { what the entry under way gives the host once it ends, which holds a promise before there is a handle for it
-      (HoldsPromise): nothing, the value in the root FResultRoot, or the completion value of an entry module, whose
-      evaluation promise that root has in a step }
-    FResultFrom: (rfNone, rfRoot, rfModule);
+      (HoldsPromise): nothing, the value in the root FResultRoot, the one in it that was thrown, or the completion value
+      of an entry module, whose evaluation promise that root has in a step }
+    FResultFrom: TResultFrom;
     FResultRoot: Integer;
     { roots of the engine once FHostValuesRooted: the function of SetModuleLoader, and the objects of DefineModule }
     FModuleLoader, FModuleObjects: TValue;
@@ -382,6 +385,8 @@ type
     function HoldsPromise(P: TValue; var APlace: Int32): Boolean;
     { the entry's result is the value in the root on top }
     procedure ResultInRoot;
+    { a run that failed gives an error, and not the result in the root on top: the host is told of its rejection }
+    procedure TellOfResult;
     procedure RootHostValues;
     { the value of a handle that a set-up of the host's gives the engine, made current by AUse; raises gvsRefused }
     function BeginHostValue(out AUse: TEngineUse; const AHandle: TGocciaHandle): TValue;
@@ -1956,17 +1961,32 @@ function TGocciaEngine.HoldsPromise(P: TValue; var APlace: Int32): Boolean;
 var V: TValue;
 begin
   if (FTable <> nil) and FTable.Holds(P, APlace) then Exit(True);
+  Result := False;
   case FResultFrom of
-    rfRoot: Result := TempRoots[FResultRoot] = P;
+    rfRoot: Result := not FResultIgnored and (TempRoots[FResultRoot] = P);
+    rfThrown: Result := TempRoots[FResultRoot] = P;
     { a module that still waits gives no result }
     rfModule:
-      if FStepping then
-        Result := IsPromiseValue(TempRoots[FResultRoot]) and (PromiseStatus(TempRoots[FResultRoot], V) = 1) and
-          (EntryCompletion = P)
-      else Result := not EntryEvaluationPending and (EntryCompletion = P);
-  else
-    Result := False;
+      if not FStepping then Result := not FResultIgnored and not EntryEvaluationPending and (EntryCompletion = P)
+      else if IsPromiseValue(TempRoots[FResultRoot]) then
+        case PromiseStatus(TempRoots[FResultRoot], V) of
+          1: Result := not FResultIgnored and (EntryCompletion = P);
+          2: Result := V = P;
+        end;
   end;
+end;
+
+procedure TGocciaEngine.TellOfResult;
+var Reason: TValue; Place: Int32;
+begin
+  Place := -1;
+  if (FTable <> nil) and IsPromiseValue(RootAt(TempTop - 1)) and FTable.Holds(RootAt(TempTop - 1), Place) or
+    not TakeRejection(RootAt(TempTop - 1), Reason) then Exit;
+  { the run fails with what it failed with, unless the host's callback fails too }
+  PushRoot(Pending);
+  Pending := VUndefined;
+  if TellRejection(Reason) then Pending := RootAt(TempTop - 1);
+  PopRoots(1);
 end;
 
 procedure TGocciaEngine.ResultInRoot;
@@ -3122,11 +3142,13 @@ begin
   if R.Ok then
   begin
     if R.HasResult then R.Value := Values.FromRaw(RootAt(TempTop - 1));
+    if R.HasResult and not FResultIgnored then NoteGiven(RootAt(TempTop - 1));
     FGiven := R.Value;
   end
   else if R.Aborted = gaNone then
   begin
     R.Thrown := Values.FromRaw(RootAt(TempTop - 1));
+    NoteGiven(RootAt(TempTop - 1));
     FGiven := R.Thrown;
   end;
 end;
@@ -3783,7 +3805,7 @@ begin
     if FProfileOpcodes or FProfileFunctions then ProfileStart(FProfileOpcodes, FProfileFunctions);
     Start := GetNanoseconds;
     { a run that fails on the rejections it leaves fails on its result's too }
-    if (FResultForm = grfValue) and not FResultIgnored and (Steps or Assigned(FOnUnhandledRejection)) then
+    if (FResultForm = grfValue) and (Steps or Assigned(FOnUnhandledRejection)) then
     begin
       ResultInRoot;
       if Result.IsModule then FResultFrom := rfModule;
@@ -3878,8 +3900,13 @@ begin
         Pending := Thrown;
         Result.Ok := False;
       end;
-      { what a run left rejected goes with it, reported or not, but for a promise that the host holds: a later run on
-        this engine (a REPL's next input) is not blamed for it }
+      if not Result.Ok and (AbortKind = 0) then
+      begin
+        if (FResultFrom = rfRoot) and Assigned(FOnUnhandledRejection) then TellOfResult;
+        if FResultForm = grfValue then NoteGiven(Pending);
+      end;
+      { what a run left rejected goes with it, reported or not: a later run on this engine (a REPL's next input) is not
+        blamed for it. A promise that the host gets, holds or held before stays }
       if FFailOnUnhandledRejection then DiscardRejections(HoldsPromise)
       else if RejectionsCount then ForgetRejections(HoldsPromise)
       else ForgetRejections(nil);
@@ -3908,6 +3935,7 @@ begin
       which may raise, and the steps after it (the abort's modules, the hooks, the root, the limits) still run; the
       exception goes on to the embedder once they have }
     FResultFrom := rfNone;
+    FResultIgnored := False;
     { a run that failed must not fail the calls and steps after it too: the event loop looks at this promise }
     TakeEntryEvaluation;
     try
@@ -3958,7 +3986,7 @@ begin
     Result.Ok := ArmLimits(FMeasureInstructions) and
       CallValue(RootAt(E.Base + 1), RootAt(E.Base + 2), @TempRoots[E.Base + 3], E.ArgCount, V);
     if Result.Ok then TempRoots[E.Base] := V;
-    if (E.Handles or (FResultForm = grfValue)) and not FResultIgnored then
+    if E.Handles or (FResultForm = grfValue) then
     begin
       FResultFrom := rfRoot;
       FResultRoot := E.Base;
@@ -3982,6 +4010,7 @@ begin
     PopRoots(1);
   finally
     FResultFrom := rfNone;
+    FResultIgnored := False;
     LeaveStep;
   end;
 end;
@@ -4152,15 +4181,26 @@ end;
 { the promise callbacks that are ready, after the entry's own code, which ended with Ok; its error stays pending, and
   what a callback throws is held for RunPending }
 function TGocciaEngine.RunReadyCallbacks(Ok: Boolean): Boolean;
+var From: TResultFrom; Root: Integer;
 begin
   if AbortKind <> 0 then Exit(False);
   PushRoot(Pending);
   Pending := VUndefined;
+  { an entry that gives its result as a handle gives what was thrown as one too }
+  From := FResultFrom;
+  Root := FResultRoot;
+  if not Ok and (FResultFrom <> rfNone) then
+  begin
+    ResultInRoot;
+    FResultFrom := rfThrown;
+  end;
   JobErrorsToHost := True;
   try
     Result := RunReadyJobs;
   finally
     JobErrorsToHost := False;
+    FResultFrom := From;
+    FResultRoot := Root;
   end;
   if Result then
   begin

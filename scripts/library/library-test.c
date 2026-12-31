@@ -1399,11 +1399,37 @@ static goccia_engine create_with_rejections(struct log *rejection) {
   return engine;
 }
 
+/* keeps its argument beyond the call */
+static goccia_status hold(goccia_engine engine, void *data, const goccia_value *self, const goccia_value *arguments,
+                          size_t count, goccia_value *result, goccia_error **error) {
+  (void)engine, (void)self, (void)count, (void)result;
+  ((struct counter *)data)->kept = arguments[0];
+  return lib.goccia_ref(arguments[0], error);
+}
+
+/* the error of a script that throws a rejected promise holds it: told once the error is freed, if nobody asked */
+static void thrown_promise(goccia_engine engine, struct log *rejection, const char *source, int asks) {
+  struct source_name name = new_name();
+  goccia_value thrown;
+  goccia_error *error;
+  if (lib.goccia_run(engine, name.text, GOCCIA_NUL_TERMINATED, source, GOCCIA_NUL_TERMINATED, GOCCIA_SOURCE_AUTOMATIC, NULL,
+                     &error) != GOCCIA_THROWN)
+    fail("%s did not throw", source);
+  run_all_pending(engine);
+  expect_log(rejection, "");
+  lib.goccia_error_value(error, &thrown);
+  if (asks) expect_promise(engine, thrown, GOCCIA_PROMISE_REJECTED, "thrown");
+  lib.goccia_error_free(error);
+  run_all_pending(engine);
+  expect_log(rejection, asks ? "" : "rejection:thrown;");
+}
+
 /* the program is not told of a promise that it holds, and asking handles the rejection */
 static void asked_promises(void) {
   struct log rejection = {0};
   goccia_engine engine = create_with_rejections(&rejection);
   goccia_value promise, other, settler;
+  struct counter held = {0};
   size_t i;
   /* this answer fails every call in which the program is told */
   rejection.answer = 1001;
@@ -1425,7 +1451,24 @@ static void asked_promises(void) {
   expect_promise(engine, other, GOCCIA_PROMISE_REJECTED, "Error: later");
   lib.goccia_unref(promise);
   lib.goccia_unref(other);
-  /* what the program got from an object, and a promise of its own */
+  /* what the program got from an object, and an argument of its function that it keeps */
+  other = evaluate(engine, "({ kept: later() })");
+  WORKS(goccia_get, engine, other, SIZED("kept"), &promise);
+  lib.goccia_unref(other);
+  run_all_pending(engine);
+  expect_promise(engine, promise, GOCCIA_PROMISE_REJECTED, "Error: later");
+  lib.goccia_unref(promise);
+  define(engine, "hold", hold, &held);
+  for (i = 0; i < 2; i++) {
+    run_only(engine, i ? "hold(later()); 1" : "hold(now()); 1");
+    run_all_pending(engine);
+    expect_promise(engine, held.kept, GOCCIA_PROMISE_REJECTED, i ? "Error: later" : "Error: now");
+    lib.goccia_unref(held.kept);
+  }
+  /* what a script threw */
+  thrown_promise(engine, &rejection, "throw Promise.reject('thrown')", 1);
+  thrown_promise(engine, &rejection, "export {}; await 1; throw Promise.reject('thrown')", 1);
+  /* a promise that the script keeps too, and one of the program's own */
   run_only(engine, "globalThis.kept = later(); 1");
   promise = evaluate(engine, "kept");
   WORKS(goccia_promise_new, engine, &other, &settler);
@@ -1450,7 +1493,7 @@ static void *let_go_of_it(void *value) {
 static void promises_let_go_of(void) {
   struct log rejection = {0};
   goccia_engine engine = create_with_rejections(&rejection);
-  goccia_value promise, none = {0, 0};
+  goccia_value promise, function, none = {0, 0};
   goccia_scope scope;
   goccia_pending left;
   int64_t due;
@@ -1506,8 +1549,11 @@ static void promises_let_go_of(void) {
   lib.goccia_unref(promise);
   run_all_pending(engine);
   expect_log(&rejection, "");
-  /* a stop drops the rejections of what it ends, and not that of a promise which the program holds */
+  thrown_promise(engine, &rejection, "throw Promise.reject('thrown')", 0);
+  thrown_promise(engine, &rejection, "throw Promise.reject('thrown'); export {}", 0);
+  /* a stop drops the rejections of what it ends, and not that of a promise which the program holds, or let go of before */
   promise = call_named(engine, "now");
+  lib.goccia_unref(evaluate(engine, "Promise.reject('gone')"));
   WORKS(goccia_make_stoppable, engine, &shared.ticket);
   shared.engine = engine;
   start(&thread, stop_soon, NULL);
@@ -1516,7 +1562,16 @@ static void promises_let_go_of(void) {
   THREADS(pthread_join(thread, NULL));
   lib.goccia_unref(promise);
   run_all_pending(engine);
-  expect_log(&rejection, NOW);
+  expect_log(&rejection, "rejection:Error: now;rejection:gone;");
+  /* the program never gets what a stopped call returned */
+  promise = evaluate(engine, "() => { Promise.resolve().then(() => { for (;;) {} }); return Promise.reject('dropped') }");
+  WORKS(goccia_make_stoppable, engine, &shared.ticket);
+  start(&thread, stop_soon, NULL);
+  FAILS_ONCE(GOCCIA_STOPPED, goccia_call, engine, promise, none, NULL, 0, &function);
+  THREADS(pthread_join(thread, NULL));
+  lib.goccia_unref(promise);
+  run_all_pending(engine);
+  expect_log(&rejection, "");
   /* a program that ends hears of what it let go of when it runs what is left first, without waiting. Freeing the engine
      tells of nothing, held or let go of */
   lib.goccia_unref(call_named(engine, "now"));
@@ -1908,6 +1963,7 @@ static const char *bytecode_path;
 
 static void modules(void) {
   goccia_engine engine = create();
+  struct log rejection = {0};
   goccia_value none = {0}, exports, value;
   uint8_t code[65536];
   size_t length = 0;
@@ -1989,6 +2045,16 @@ static void modules(void) {
     fclose(file);
     WORKS(goccia_run_bytecode, engine, SIZED("x.gbc"), code, length, NULL);
     expect(engine, GOCCIA_OK, "globalThis.fromBytecode", "42");
+    /* its result is a rejected promise */
+    WORKS(goccia_on_unhandled_rejection, engine, log_rejection, &rejection, NULL);
+    WORKS(goccia_run_bytecode, engine, SIZED("x.gbc"), code, length, &value);
+    expect_log(&rejection, "");
+    expect_promise(engine, value, GOCCIA_PROMISE_REJECTED, "bytecode");
+    lib.goccia_unref(value);
+    run_all_pending(engine);
+    expect_log(&rejection, "");
+    WORKS(goccia_run_bytecode, engine, SIZED("x.gbc"), code, length, NULL);
+    expect_log(&rejection, "rejection:bytecode;");
   }
   destroy(engine);
 }

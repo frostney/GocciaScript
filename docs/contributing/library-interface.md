@@ -69,6 +69,7 @@ Most types have the same name in C. These become something else:
 | `out text`, `out bytes` | a pointer to a buffer and to its length; the caller frees it with `goccia_free` | the same, as `out` |
 | `value` | `goccia_value`, by value | a handle |
 | `value-pointer` | `const goccia_value *` | only in callbacks |
+| `out value?` | `goccia_value *` that may be NULL | a handle, as `out`, and `A<Name>Wanted`, which is False for NULL |
 
 Two rules hold for every signature. A struct is passed by value to the library, and by pointer to a callback and out of a
 function: no function returns a struct, and no callback takes one, because the languages that call C differ most there.
