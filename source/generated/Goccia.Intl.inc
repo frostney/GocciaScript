@@ -458,7 +458,7 @@ const
     '      return currenciesList;'#10 +
     '    }'#10 +
     '    function availableTimeZones() {'#10 +
-    '      if (timeZonesList === null) { timeZonesList = intlOp(17); listSort(timeZonesList); }'#10 +
+    '      if (timeZonesList === null) timeZonesList = listSort(intlOp(17));'#10 +
     '      return timeZonesList;'#10 +
     '    }'#10 +
     '    def(Intl, "supportedValuesOf", { supportedValuesOf(key) {'#10 +
