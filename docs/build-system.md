@@ -253,8 +253,8 @@ printf "name;" | ./build/GocciaRunner --globals=context.toml --output=json
 ./build/GocciaREPL --max-memory=10MiB        # GC heap limit
 ./build/GocciaREPL --timeout=5s              # Applied to each evaluated input
 
-# When --import-map is omitted, the CLI walks up from the entry file's directory
-# and uses the first goccia.json (or .json5 / .toml) it finds.
+# When no import map is named, the CLI walks up from the entry file's directory
+# and uses the imports of the first goccia.json it finds.
 printf 'import { add } from "@/math"; add(1, 2);' | ./build/GocciaRunner
 
 # Abort long-running scripts, their parse and compile included (500ms, 5s, 2m, or plain milliseconds): "Fatal error: file timed out after 100ms"

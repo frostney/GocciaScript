@@ -2568,17 +2568,21 @@ console.log("Install mode: --install, --frozen, --remove, and its usage rules...
       expectExit(result, 2, args.join(" "));
       expectIncludes(result.stderr, message, args.join(" "));
     }
-    // Runs read imports only from goccia.json or --import-map, so a TOML or
-    // JSON5 root config is a usage error, named, and nothing is verified.
+    // Runs read imports only from goccia.json or a named import map, so a TOML
+    // or JSON5 root config is a usage error, named, and nothing is verified.
     for (const name of ["goccia.toml", "goccia.json5"]) {
       const other = join(tmp, name.replace(".", "-"));
       mkdirSync(other, { recursive: true });
       writeFileSync(join(other, name), name.endsWith("toml") ? "compat-asi = true\n" : '{"compat-asi": true}\n');
       const refused = run(RUNNER, ["--install"], { cwd: other });
       expectExit(refused, 2, `--install with a ${name} root`);
-      expectIncludes(refused.stderr, `${join(other, name)} is the root config, but imports are read only from goccia.json or --import-map`, `--install with a ${name} root`);
+      expectIncludes(refused.stderr, `${join(other, name)} is the root config, but imports are read only from goccia.json or an import map`, `--install with a ${name} root`);
       expectExcludes(refused.combined, "Verified", `--install with a ${name} root`);
       if (existsSync(join(other, "goccia.json"))) throw new Error(`--install created goccia.json beside ${name}`);
+      // Unless it names a map.
+      writeFileSync(join(other, name), name.endsWith("toml") ? 'import-map = "map.json"\n' : '{"import-map": "map.json"}\n');
+      writeFileSync(join(other, "map.json"), '{"imports": {"x": "./x.js"}}\n');
+      expectExit(run(RUNNER, ["--install"], { cwd: other }), 0, `--install with a ${name} root that names a map`);
     }
 
     writeFileSync(join(project, "goccia.json"), '{"install": true}');

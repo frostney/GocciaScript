@@ -289,8 +289,8 @@ type
       const AEntryFileName: string);
     { each value of AOption as an "option=path" line: a command-line value
       as written, a root config's against the directory of the config that
-      names it, where the engines read --globals, --modules and
-      --host-environment }
+      names it, where the engines read --globals, --import-map, --modules
+      and --host-environment }
     procedure AddOptionInputs(const AInputs: TStrings; const AOption: TOptionBase);
     { A pipe can be read once: a per-file input that is not a regular file
       is refused, naming its option and path, when the run can make more than

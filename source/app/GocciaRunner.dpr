@@ -571,12 +571,12 @@ begin
   else
   begin
     ImportMapPath := TGocciaModuleResolver.DiscoverProjectConfig(HostCurrentDirectory);
-    { runs read imports only from goccia.json or --import-map, so a root config in another format holds no import
-      map install mode could maintain }
+    { runs read imports only from goccia.json or a named import map, so a root config in another format holds no
+      import map install mode could maintain }
     if (RootConfigPath <> '') and ((ImportMapPath = '') or
        not SameFileName(ExpandFileName(RootConfigPath), ImportMapPath)) then
       raise TCLIUsageError.CreateFmt('%s is the root config, but imports are read only from goccia.json or ' +
-        '--import-map; put them in a goccia.json, or pass --import-map', [RootConfigPath]);
+        'an import map; put them in a goccia.json, or name a map with --import-map or its "import-map"', [RootConfigPath]);
     if ImportMapPath = '' then
       ImportMapPath := IncludeTrailingPathDelimiter(HostCurrentDirectory) + PROJECT_IMPORT_MAP_NAME;
     Editable := True;
