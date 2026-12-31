@@ -40,10 +40,13 @@ describe.runIf(isSupported)("Intl.Locale.prototype.getNumberingSystems", () => {
     }
   });
 
-  test("lists a script variant's own numbering systems, not its language's", () => {
-    // without ICU the tag's own list; an ICU can lack a locale, and the list is then that of the tag it matches
+  test("lists the numbering systems of the tag's own script, not its language's", () => {
+    // without ICU the tag's own list; an ICU can lack a locale, and the list is then that of the tag it resolves to
     for (const [tag, systems] of [
       ["uz-Arab", ["arabext"]],
+      ["uz-AF", ["arabext"]],
+      ["pa-PK", ["arabext"]],
+      ["sd-IN", ["latn"]],
       ["pa-Arab", ["arabext"]],
       ["sd-Deva", ["latn"]],
       ["ff-Adlm", ["adlm"]],
@@ -51,7 +54,7 @@ describe.runIf(isSupported)("Intl.Locale.prototype.getNumberingSystems", () => {
       ["uz", ["latn"]],
       ["pa", ["latn", "guru"]],
       ["sd", ["arab"]],
-    ].filter(([tag]) => !hasICU || Intl.NumberFormat.supportedLocalesOf(tag).length === 1)) {
+    ].filter(([tag]) => !hasICU || new Intl.NumberFormat(tag).resolvedOptions().locale === tag)) {
       expect([tag, new Intl.Locale(tag).getNumberingSystems()]).toEqual([tag, systems]);
     }
   });

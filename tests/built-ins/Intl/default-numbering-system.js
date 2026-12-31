@@ -39,13 +39,12 @@ const expected = [
 ];
 
 describe("the default numbering system of a locale", () => {
-  // an ICU can lack a locale: without ICU all of them, on WebAssembly most
-  for (const [locale, numberingSystem, one] of expected) {
-    const isSupported = Intl.NumberFormat.supportedLocalesOf(locale).length === 1;
+  // an ICU can lack a locale, which then resolves to another one: without ICU all of them, on WebAssembly most
+  const isAvailable = (locale) => new Intl.NumberFormat(locale).resolvedOptions().locale === locale;
 
-    test.runIf(isSupported)(`${locale} formats with ${numberingSystem}`, () => {
+  for (const [locale, numberingSystem, one] of expected) {
+    test.runIf(isAvailable(locale))(`${locale} formats with ${numberingSystem}`, () => {
       const numberFormat = new Intl.NumberFormat(locale);
-      expect(numberFormat.resolvedOptions().locale).toBe(locale);
       expect(numberFormat.format(1)).toBe(one);
       for (const Format of [Intl.NumberFormat, Intl.DateTimeFormat, Intl.RelativeTimeFormat, Intl.DurationFormat]) {
         expect(new Format(locale).resolvedOptions().numberingSystem).toBe(numberingSystem);
@@ -54,7 +53,7 @@ describe("the default numbering system of a locale", () => {
     });
   }
 
-  test.runIf(Intl.NumberFormat.supportedLocalesOf("ckb").length === 1)("a requested one replaces it", () => {
+  test.runIf(isAvailable("ckb"))("a requested one replaces it", () => {
     expect(new Intl.NumberFormat("ckb-u-nu-latn").resolvedOptions().numberingSystem).toBe("latn");
     expect(new Intl.NumberFormat("ckb", { numberingSystem: "deva" }).format(1)).toBe("१");
   });
