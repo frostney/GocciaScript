@@ -264,7 +264,7 @@ uses
   Goccia.TextSemantics;
 
 const
-  { Added to twice the count when the diff's path array grows. }
+  { Added to twice the count when the diff's array of changes grows. }
   PATH_CAPACITY_STEP = 16;
   SANDBOX_FAILURE_KIND_NAMES: array[TGocciaSandboxFailureKind] of string = (
     'none',

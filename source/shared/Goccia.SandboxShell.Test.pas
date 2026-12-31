@@ -3,13 +3,17 @@ program SandboxShellTest;
 {$I Goccia.inc}
 
 uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}
+  Classes,
   SysUtils,
 
   TestingPascalLibrary,
 
+  Goccia.NativeStackBounds,
   Goccia.SandboxShell,
   Goccia.SandboxVirtualFileSystem,
   Goccia.TestSetup,
+  Goccia.ThreadLaunch,
   Goccia.TimingUtils;
 
 type
@@ -23,6 +27,19 @@ type
 
   EShellTestWorkAbort = class(Exception);
   EShellTestMemoryAbort = class(Exception);
+
+  { runs commands from every depth of a small stack that a script can reach }
+  TDeepShellThread = class(TThread)
+  private
+    FShell: TSandboxShell;
+    FCommands: array of string;
+    FFailure: string;
+    FRefusals: array of Integer;
+    procedure RunFromHere;
+    procedure GoDown;
+  protected
+    procedure Execute; override;
+  end;
 
   TTestSandboxShell = class(TTestSuite)
   private
@@ -109,6 +126,7 @@ type
     procedure TestCutCharactersAreWhole;
     procedure TestTrTranslatesWholeCharacters;
     procedure TestTrSetsHoldWholeCharacters;
+    procedure TestCommandsEndBeforeASmallStackDoes;
     procedure TestTrBalancesMemoryWhenRefused;
     procedure TestTrRangeLimitCountsWholeCharacters;
   end;
@@ -284,6 +302,8 @@ begin
     TestTrTranslatesWholeCharacters);
   Test('tr sets, ranges and complements hold whole characters',
     TestTrSetsHoldWholeCharacters);
+  Test('Commands end with an error before a small native stack does',
+    TestCommandsEndBeforeASmallStackDoes);
   Test('tr gives back exactly what it reserved when a reserve is refused',
     TestTrBalancesMemoryWhenRefused);
   Test('a tr range''s ends lie at most 4,096 characters apart, counted whole',
@@ -1864,6 +1884,95 @@ begin
     GRINNING + 'b' + GRINNING);
   ExpectOutput('printf ''' + LONE_HIGH + EMOJI + ''' | tr -c ' + LONE_HIGH +
     ' x', LONE_HIGH + 'x');
+end;
+
+procedure TDeepShellThread.RunFromHere;
+var
+  Index: Integer;
+begin
+  for Index := 0 to High(FCommands) do
+    try
+      if FShell.Exec(FCommands[Index]).ExitCode <> 0 then
+        FFailure := FCommands[Index];
+    except
+      on E: ESandboxShellStackLow do
+        Inc(FRefusals[Index]);
+      {$IFNDEF PRODUCTION}
+      { a build with Free Pascal's own check of the stack, which keeps as much
+        of a stack this small }
+      on E: EStackOverflow do
+        Inc(FRefusals[Index]);
+      {$ENDIF}
+      on E: Exception do
+        FFailure := FCommands[Index] + ': ' + E.Message;
+    end;
+end;
+
+{ Uses the stack down to where an engine lets a script use it, then runs the
+  commands at each step on the way back. }
+procedure TDeepShellThread.GoDown;
+var
+  Used: array[0..1023] of Byte;
+begin
+  FillChar(Used, SizeOf(Used), 1);
+  if NativeStackPosition > NativeStackLimit then
+    GoDown;
+  if Used[High(Used)] = 1 then
+    RunFromHere;
+end;
+
+procedure TDeepShellThread.Execute;
+begin
+  GoDown;
+end;
+
+procedure TTestSandboxShell.TestCommandsEndBeforeASmallStackDoes;
+const
+  { the smallest stack that the engine supports }
+  SMALL_STACK = 128 * 1024;
+  LEVELS = 120;
+  NESTING = 60;
+  STARS = 500;
+
+  function Repeated(const AText: string; const ACount: Integer): string;
+  var
+    Index: Integer;
+  begin
+    Result := '';
+    for Index := 1 to ACount do
+      Result := Result + AText;
+  end;
+
+var
+  Thread: TDeepShellThread;
+  Index: Integer;
+begin
+  FFs.MakeDirectory(Repeated('/a', LEVELS), True);
+  FFs.MakeDirectory('/empty');
+  FFs.WriteAllText(Repeated('/a', LEVELS) + '/f', Repeated('a', 300));
+  Thread := TDeepShellThread.Create(True, SMALL_STACK);
+  try
+    Thread.FShell := FShell;
+    Thread.FCommands := ['echo hi', 'ls -R /', 'tree /', 'echo /**/f',
+      'find /', 'grep -r a /',
+      'find / -maxdepth 0 ' + Repeated('''('' ', NESTING) + '-type d' +
+        Repeated(' '')''', NESTING),
+      'test ' + Repeated('''('' ', NESTING) + 'x' + Repeated(' '')''', NESTING),
+      'find / -type f | head -n 1 | xargs grep ''' + Repeated('a*', 250) + '''',
+      'echo ' + Repeated('a', 300) + ' | grep ''' + Repeated('a?', 250) + '''',
+      'echo /empty/' + Repeated('**/', STARS) + 'f'];
+    SetLength(Thread.FRefusals, Length(Thread.FCommands));
+    LaunchThread(Thread);
+    JoinThread(Thread);
+    Expect<string>(Thread.FFailure).ToBe('');
+    { `echo hi` runs from the deepest call of a script; each of the others
+      does not, so the check is what kept it from a crash. }
+    Expect<Integer>(Thread.FRefusals[0]).ToBe(0);
+    for Index := 1 to High(Thread.FCommands) do
+      Expect<Boolean>(Thread.FRefusals[Index] > 0).ToBe(True);
+  finally
+    Thread.Free;
+  end;
 end;
 
 begin

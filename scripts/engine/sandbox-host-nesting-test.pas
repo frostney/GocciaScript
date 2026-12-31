@@ -1563,6 +1563,51 @@ begin
   end;
 end;
 
+{ the shell's commands that go down a folder tree, an expression or a pattern, from as deep in a script as one runs }
+procedure CheckShellStack;
+const
+  FOLDERS = 120;
+  NESTING = 60;
+  STARS = 150;
+var
+  Box: TBox;
+begin
+  Box := TBox.Create;
+  try
+    Expect(Box, Format('import { $ } from "goccia"; import fs from "fs"; const path = "/t" + "/a".repeat(%d); ' +
+      'fs.mkdirSync(path, { recursive: true }); fs.writeFileSync(path + "/x.txt", "x".repeat(100)); fs.mkdirSync("/empty"); ' +
+      'const nested = (open, inner, close) => (open + " ").repeat(%d) + inner + (" " + close).repeat(%1:d); ' +
+      'const commands = ["echo x", "ls -R /t", "tree /t", "echo /t/**/x.txt", "find /t", "grep -r x /t", ' +
+      '"find /t " + nested("''(''", "-type f", "'')''"), "test " + nested("''(''", "x", "'')''"), ' +
+      '"grep ''" + "x*".repeat(250) + "'' /t" + "/a".repeat(%0:d) + "/x.txt", "echo /empty/" + "**/".repeat(%2:d) + "x"]; ' +
+      'const results = []; for (const command of commands) { let ran = false; let other = ""; ' +
+      'const start = () => { $(command + " > /out; echo x > /ran").nothrow().run().then(() => {}, (e) => { other = e.name; }); ' +
+      'ran = fs.existsSync("/ran"); }; const deeper = () => { try { [1].map(deeper); } catch (e) { other = e.name; } ' +
+      'if (!ran) try { start(); } catch (e) { other = e.name; } }; deeper(); await 0; ' +
+      'if (ran) fs.rmSync("/ran"); results.push(ran || other); } console.log(results.join());', [FOLDERS, NESTING, STARS]),
+      'true,true,true,true,true,true,true,true,true,true', 'shell commands at the end of the stack');
+  finally
+    Box.Free;
+  end;
+end;
+
+{ a tree as deep as a path allows, copied into a nested run's own files and deleted }
+procedure CheckDeepFolders;
+var
+  Box: TBox;
+begin
+  Box := TBox.Create;
+  try
+    Box.Write('/there.js', 'import fs from "fs"; fs.existsSync("/t" + "/a".repeat(4000));');
+    Expect(Box, 'import { runScript } from "goccia"; import fs from "fs"; fs.mkdirSync("/t" + "/a".repeat(4000), ' +
+      '{ recursive: true }); const { result } = runScript("/there.js", { sandbox: true, copy: ["/there.js", "/t"] }); ' +
+      'fs.rmSync("/t", { recursive: true }); console.log(result, fs.existsSync("/t"));', 'true false',
+      'a deep folder for a nested run');
+  finally
+    Box.Free;
+  end;
+end;
+
 procedure CheckStack;
 var
   Box: TBox;
@@ -2181,8 +2226,11 @@ end;
 
 procedure SmallStacks;
 begin
+  OnThread(CheckShellStack, 192 * 1024, '192 KB');
   OnThread(CheckLeastStack, 256 * 1024, '256 KB');
+  OnThread(CheckShellStack, 256 * 1024, '256 KB');
   OnThread(CheckStack, 512 * 1024, '512 KB');
+  OnThread(CheckDeepFolders, 512 * 1024, '512 KB');
   OnThread(CheckStack, 1024 * 1024, '1 MB');
   OnThread(CheckStack, 2 * 1024 * 1024, '2 MB');
   OnThread(CheckStack, 8 * 1024 * 1024, '8 MB');

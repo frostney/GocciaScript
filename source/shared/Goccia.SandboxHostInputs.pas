@@ -720,6 +720,9 @@ type
     Next: Integer;
     SandboxDirectory: string;
   end;
+const
+  { how many levels there is room for at first; it doubles when they are used }
+  FIRST_LEVELS = 16;
 var
   Levels: array of TLevel;
   Entry: THostDirectoryEntry;
@@ -749,7 +752,7 @@ var
 begin
   FFs.MakeDirectory(ASandboxDirectory, True);
   Depth := 0;
-  SetLength(Levels, 16);
+  SetLength(Levels, FIRST_LEVELS);
   try
     Enter(OpenHostDirectory(AHostPath, Levels[0].Hold, ErrorMessage),
       AHostPath, ASandboxDirectory);

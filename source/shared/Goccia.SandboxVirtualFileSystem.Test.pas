@@ -1250,6 +1250,9 @@ begin
   FFs.WriteAllText('/file.txt', 'x');
   FFs.MakeDirectory('/dir');
   FFs.WriteAllText('/dir/' + StringOfChar('f', 50), 'x');
+  { shorter ways down before the longest and after it }
+  FFs.MakeDirectory('/dir/a/b/c', True);
+  FFs.MakeDirectory('/dir/g');
   Deep := Deep + '/' + StringOfChar('n', 200) + '/';
   Nodes := FFs.NodeCount;
 
@@ -1546,6 +1549,9 @@ begin
     Expect<string>(FFs.ReadAllText('/copy' + Copy(FILES[Index], 3, MaxInt)))
       .ToBe(IntToStr(Index));
   ExpectTime(FFs.Stat('/copy/a/b').ModifiedAt, TimeAt(1000));
+  { A copy reads every entry of its source. }
+  ExpectTime(FFs.Stat('/t/a/b/c/2.txt').AccessedAt, TimeAt(1000));
+  ExpectTime(FFs.Stat('/t/f/empty').AccessedAt, TimeAt(1000));
   FFs.DeletePath('/t', True);
   Expect<Integer>(FFs.NodeCount).ToBe(Length(Paths) - 1);
   Expect<Int64>(FFs.UsedBytes).ToBe(Length(FILES));

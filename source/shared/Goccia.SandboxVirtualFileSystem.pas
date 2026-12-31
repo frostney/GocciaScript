@@ -49,8 +49,7 @@ const
   MAX_SANDBOX_NAME_LENGTH = 255;
   { The longest path of a file or directory, in UTF-16 code units: twice what
     a call can name on Linux, so a deeper tree of the host's can still be
-    copied in. A list of what changed holds each path whole, and the routines
-    that walk a tree call themselves for each directory on the way down. }
+    copied in. A list of what changed holds each path whole. }
   MAX_SANDBOX_PATH_LENGTH = 8192;
 
 type
@@ -129,13 +128,14 @@ type
     procedure DetachChild(const AChild: TSandboxFsNode;
       const ATime: TDateTime);
     procedure CopyContent(const ASource: TSandboxFsNode);
-    { A new node with what ASource holds itself, without its children. }
+    { A new node with what this one holds itself, without its children, and
+      with all its times ATime. }
     function CopyAlone(const ATime: TDateTime): TSandboxFsNode;
     procedure CopyTimes(const ASource: TSandboxFsNode);
     { The entry after this one in the tree below ARoot, each directory before
-      what it holds; nil after the last. Every walk over a tree goes through
-      it: a path can have thousands of names, and a function that calls itself
-      for each would run out of a small native stack. }
+      what it holds; nil after the last. A path can have thousands of names,
+      and a function that calls itself for each would run out of a small
+      native stack. }
     function NextIn(const ARoot: TSandboxFsNode): TSandboxFsNode;
   public
     constructor Create(const AName: string; const AKind: TSandboxFsNodeKind;
@@ -1436,9 +1436,10 @@ begin
     raise ESandboxFsNotEmpty.CreateFmt('%s: directory not empty',
       [Node.FullPath]);
   EnsureClosed(Node);
+  { before the counts change: a host's clock can raise }
+  Time := CurrentTime;
   FUsedBytes := FUsedBytes - SubtreeBytes(Node);
   FNodeCount := FNodeCount - SubtreeNodes(Node);
-  Time := CurrentTime;
   Node.FParent.DetachChild(Node, Time);
   Node.Free;
 end;
@@ -1748,8 +1749,7 @@ var
   Count: Integer;
 begin
   Result := nil;
-  { The root is no part of the count. }
-  SetLength(Result, FNodeCount + 1);
+  SetLength(Result, SubtreeNodes(FRoot));
   Count := 0;
   Node := FRoot;
   while Assigned(Node) do

@@ -55,6 +55,8 @@ const
 
 type
   ESandboxShellLimitError = class(Exception);
+  { too little of the native stack is left for the command }
+  ESandboxShellStackLow = class(Exception);
 
   TSandboxShellEnvironment = TOrderedStringMap<string>;
   TSandboxShellBoolArray = array of Boolean;
@@ -300,6 +302,7 @@ function IsValidShellVariableName(const AName: string): Boolean;
 implementation
 
 uses
+  Goccia.NativeStackBounds,
   Goccia.SandboxShellFilters,
   Goccia.TextSemantics;
 
@@ -1054,8 +1057,19 @@ begin
   end;
 end;
 
+{ Raises before the native stack runs out. A command runs no script, so it may
+  use what the engine keeps for the deepest call of one, but a small stack
+  does not hold every walk and every nested expression from there. }
+procedure CheckStack;
+begin
+  if NativeStackPosition < NativeStackWalkLimit then
+    raise ESandboxShellStackLow.Create('Maximum call stack size exceeded');
+end;
+
+{ Every command calls it, and so does each step of one that calls itself. }
 procedure TSandboxShell.PollWork;
 begin
+  CheckStack;
   if Assigned(FOnWork) then
     FOnWork;
 end;
@@ -1955,6 +1969,7 @@ var
   end;
 
 begin
+  CheckStack;
   if ADepth > MAX_FALLBACK_REGEX_DEPTH then
     raise ESandboxShellLimitError.Create('regex recursion limit exceeded');
 

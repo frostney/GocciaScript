@@ -311,44 +311,55 @@ end;
 procedure ImportVirtualDirectoryContents(const ASourceFs,
   ADestinationFs: TSandboxVirtualFileSystem; const ASourceDirectory,
   ADestinationDirectory: string);
+type
+  TLevel = record
+    Entries: TSandboxFsStatArray;
+    Next: Integer;
+    TargetDirectory: string;
+  end;
+const
+  { how many levels there is room for at first; it doubles when they are used }
+  FIRST_LEVELS = 16;
 var
-  { The directories left to do, rather than a call for each: a deep tree would
-    run out of the native stack. }
-  Sources, Targets: TStringArray;
-  Entries: TSandboxFsStatArray;
-  TargetDirectory: string;
+  { The directories on the way down, rather than a call for each: a deep tree
+    would run out of the native stack. }
+  Levels: array of TLevel;
+  Entry: TSandboxFsStat;
   TargetChild: string;
-  Done, Count, I: Integer;
-begin
-  Sources := [ASourceDirectory];
-  Targets := [ADestinationDirectory];
-  Count := 1;
-  Done := 0;
-  while Done < Count do
+  Depth: Integer;
+
+  procedure Enter(const ASource, ATarget: string);
   begin
-    TargetDirectory := ADestinationFs.Normalize(EnsureSandboxAbsolute(
-      Targets[Done]));
-    ADestinationFs.MakeDirectory(TargetDirectory, True);
-    Entries := ASourceFs.List(Sources[Done]);
-    Inc(Done);
-    for I := 0 to High(Entries) do
+    if Depth = Length(Levels) then
+      SetLength(Levels, 2 * Depth);
+    Levels[Depth].TargetDirectory := ADestinationFs.Normalize(
+      EnsureSandboxAbsolute(ATarget));
+    ADestinationFs.MakeDirectory(Levels[Depth].TargetDirectory, True);
+    Levels[Depth].Entries := ASourceFs.List(ASource);
+    Levels[Depth].Next := 0;
+    Inc(Depth);
+  end;
+
+begin
+  Depth := 0;
+  SetLength(Levels, FIRST_LEVELS);
+  Enter(ASourceDirectory, ADestinationDirectory);
+  while Depth > 0 do
+  begin
+    if Levels[Depth - 1].Next = Length(Levels[Depth - 1].Entries) then
     begin
-      TargetChild := SandboxJoinPath(TargetDirectory, Entries[I].Name);
-      if Entries[I].Kind <> nkDirectory then
-      begin
-        ImportVirtualFile(ASourceFs, ADestinationFs, Entries[I].Path,
-          TargetChild, False);
-        Continue;
-      end;
-      if Count = Length(Sources) then
-      begin
-        SetLength(Sources, 2 * Count);
-        SetLength(Targets, 2 * Count);
-      end;
-      Sources[Count] := Entries[I].Path;
-      Targets[Count] := TargetChild;
-      Inc(Count);
+      Dec(Depth);
+      Continue;
     end;
+    Entry := Levels[Depth - 1].Entries[Levels[Depth - 1].Next];
+    Inc(Levels[Depth - 1].Next);
+    TargetChild := SandboxJoinPath(Levels[Depth - 1].TargetDirectory,
+      Entry.Name);
+    if Entry.Kind = nkDirectory then
+      Enter(Entry.Path, TargetChild)
+    else
+      ImportVirtualFile(ASourceFs, ADestinationFs, Entry.Path, TargetChild,
+        False);
   end;
 end;
 

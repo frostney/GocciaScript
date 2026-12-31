@@ -939,7 +939,6 @@ const
   SMALL_STACK = 128 * 1024;
   { A copy holds each directory on the way down open. }
   OPEN_FILES = LEVEL_COUNT + 100;
-  RLIMIT_NOFILE = {$IFDEF LINUX}7{$ELSE}8{$ENDIF};
 var
   Thread: TCopyInThread;
   Files, More: TRLimit;
@@ -974,7 +973,8 @@ begin
     Expect<Boolean>(FFs.IsDirectory('/deep' + Deep)).ToBe(True);
     Expect<Integer>(FFs.NodeCount).ToBe(LEVEL_COUNT + 1);
   finally
-    { The teardown removes by path, which cannot name the deepest. }
+    { The teardown removes by path, which macOS does not take for the
+      deepest. }
     while Entered > 0 do
     begin
       SetCurrentDir('..');
@@ -986,8 +986,8 @@ begin
     Thread.Free;
   end;
   {$ELSE}
-  { The scenario needs directories that no path can name, made one at a
-    time. }
+  { The scenario needs directories made one at a time, whose path is longer
+    than some systems take. }
   Expect<Boolean>(True).ToBe(True);
   {$ENDIF}
 end;
