@@ -31,7 +31,10 @@ program PromotedCellsLimitTest;
 
   The last program recovers from each refusal: it drops a cache before the next one, without which the request would
   have fitted, so no refusal is one more of the row that ends a run at the eighth (ADR 0423). In between, a reservation
-  that does not fit beside the nursery's garbage has collected. }
+  that does not fit beside the nursery's garbage has collected.
+
+  A limit far above what a run uses leaves the nursery whole, High(Int64) too, which an embedder can set for no limit:
+  eight times that much room does not fit an Int64, and the bound worked out from it was NURSERY_MIN_ROOM. }
 
 {$mode delphiunicode}{$H+}
 
@@ -110,6 +113,9 @@ const
   CATCH_BLOCK = 'const keep = []; let again = 0; try { for (;;) keep.push(new ArrayBuffer(3000)); } catch (e) {} ' +
     'try { new ArrayBuffer(100000); } catch (e) { const made = []; try { for (let i = 0; i < 6; i++) { const o = {}; ' +
     'o["p" + i] = 1; o["q" + i] = o; made.push(o); } } catch (f) { again = 1; } keep.length = 0; } "again " + again;';
+
+  { room for the whole nursery many times over }
+  WIDE_LIMIT = 1024 * 1024 * 1024;
 
 var
   VMLimitHook: procedure = nil;
@@ -202,6 +208,20 @@ begin
     finally
       Engine.Free;
     end;
+  end;
+end;
+
+{ the nursery's bound after a run under Limit }
+function NurseryBoundUnder(Limit: Int64): Int64;
+var Engine: TGocciaEngine; R: TGocciaRunResult;
+begin
+  Engine := NewEngineUnder(Limit);
+  try
+    R := Engine.Run('/bound.js', 'let kept = null; for (let n = 0; n < 1000; n++) kept = { kept, n }; "ran";');
+    if not R.Ok then raise Exception.Create('the run under a wide limit ended with ' + string(R.ErrorMessage));
+    Result := NurseryLimit - NurseryStart;
+  finally
+    Engine.Free;
   end;
 end;
 
@@ -339,6 +359,14 @@ begin
     WriteLn(ErrOutput, 'FAIL new shapes in a catch block are refused as well at ', I, ' of ', CATCH_LIMITS, ' limits');
   end;
   if not Recovers then Inc(Failed);
+  Most := NurseryBoundUnder(WIDE_LIMIT);
+  Limit := NurseryBoundUnder(High(Int64));
+  if Limit <> Most then
+  begin
+    Inc(Failed);
+    WriteLn(ErrOutput, 'FAIL the nursery''s bound under a limit of High(Int64) is ', Limit, ' bytes, and ', Most,
+      ' under ', WIDE_LIMIT);
+  end;
   if Failed > 0 then
   begin
     WriteLn(ErrOutput, Failed, ' runs failed');

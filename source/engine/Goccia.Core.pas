@@ -1494,10 +1494,12 @@ begin
   Result := Used * 2 + Used div 8;
 end;
 
-{ the bytes the nursery may hold so that they fit into Room bytes of old space (PromotedAtMost's inverse) }
+{ the bytes the nursery may hold so that they fit into Room bytes of old space (PromotedAtMost's inverse, or up to 7
+  bytes less). The division comes first: an embedder can set High(Int64) as the limit, and eight times that much room
+  does not fit an Int64 }
 function NurseryRoomFor(Room: Int64): Int64; inline;
 begin
-  Result := Room * 8 div 17;
+  Result := Room div 17 * 8;
   if Result < NURSERY_MIN_ROOM then Result := NURSERY_MIN_ROOM;
 end;
 
