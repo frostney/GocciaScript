@@ -19322,8 +19322,9 @@ const work = (text) => Function(text);`,
     // In the last one each guess was settled from the innermost template, so that
     // the scans were as deep as the square of the nest and met the nesting limit
     // again and again.
-    // Where the bound is 16, a '/' keeps each level's tokens from staying, on the
-    // tree before the guesses too: those grow with the square (measured 6 to 8).
+    // Where the bound is 16, a '/' keeps each level's tokens from staying, in some
+    // of them on the tree before the guesses too: those grow with the square
+    // (measured 6 to 8).
     // Past the nesting limit a nest is refused, and the scans before that have
     // read all of it.
     const behindGuesses = (fileName: string, shape: NestedText) => ({
@@ -19360,6 +19361,12 @@ const work = (text) => {
         // into it, and reads no key again (1.0 by instructions; 5.7 and 3.8
         // where the looks went to the innermost bracket first).
         ["keys in the return types of arrow functions in the bodies of others", 20, 2.5, { ...alone, open: "c ? (a): T => c ? (a): { [", inner: "1", close: "]: 1 } => 1 : 1 : 1" }],
+        // Past the nesting limit no look goes into a key, so the looks around it
+        // meet a type deeper than the type grammar reads at once. The keys in it
+        // are read one by one then, and one that is too deep on its own is kept
+        // as that (25 and 2.4 where each look read down to the grammar's limit).
+        ["keys in the return types of arrow functions in the bodies of others, past the nesting limit", 400, 2.5, { ...alone, open: "c ? (a): T => c ? (a): { [", inner: "1", close: "]: 1 } => 1 : 1 : 1" }],
+        ["keys in return types around a type too deep to be read", 400, 1.5, { ...alone, open: "c ? (a): T => c ? (a): { [", inner: `(a as ${"{ a: ".repeat(9000)}1${" }".repeat(9000)})`, close: "]: 1 } => 1 : 1 : 1" }],
         ["keys in return types in parentheses after '=>'", 20, 2.5, { ...alone, open: "c ? (a) : x => (c ? (a): { [", inner: "1", close: "]: 1 } => 1 : 1)" }],
         // A look keeps the tokens of the type it read before the cursor, and
         // those of a template without a '/' (6.5 and 7.0 where it gave them

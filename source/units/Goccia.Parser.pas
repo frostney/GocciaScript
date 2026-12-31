@@ -1346,10 +1346,8 @@ type
     // around the current token (SkipPatternKeyExpression).
     FKeyVerdicts: TGocciaKeyVerdicts;
     // The same for the computed keys in the types that looks read
-    // (LookReadsType), whose '/' can read otherwise than in code: they hold for
-    // the tokens before FLookKeysEnd as they were at FLookKeysStamp.
-    FLookKeyVerdicts: TGocciaKeyVerdicts;
-    FLookKeysEnd, FLookKeysStamp: Integer;
+    // (LookReadsType).
+    FLookKeyVerdicts: TGocciaLookKeyVerdicts;
     FKeysScanned: Integer;
 
     // Open one level of nesting, or raise the SyntaxError for nesting past
@@ -32710,20 +32708,13 @@ end;
 function TGocciaParser.LookReadsType(const AStart, AEnd: Integer): Boolean;
 begin
   if not Assigned(FLookKeyVerdicts) then
-    FLookKeyVerdicts := TGocciaKeyVerdicts.Create
-  else if FTokens.KeptSince(FLookKeysStamp) < FLookKeysEnd then
-  begin
-    FLookKeyVerdicts.Clear;
-    FLookKeysEnd := 0;
-  end;
-  FLookKeysStamp := FTokens.TruncationStamp;
-  FLookKeysEnd := Max(FLookKeysEnd, AEnd);
-  FTypeGrammarScratch.Verdicts := FLookKeyVerdicts;
+    FLookKeyVerdicts := TGocciaLookKeyVerdicts.Create;
+  FTypeGrammarScratch.LookVerdicts := FLookKeyVerdicts;
   try
     Result := TypeGrammarAccepts(FTokens, tgcAnnotation, AStart, AEnd,
       FTypeGrammarScratch);
   finally
-    FTypeGrammarScratch.Verdicts := nil;
+    FTypeGrammarScratch.LookVerdicts := nil;
   end;
 end;
 
