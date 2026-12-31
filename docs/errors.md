@@ -126,28 +126,46 @@ Up to 2 lines of context are shown before and after the error line.
 
 ### Suggestions
 
-Some parser errors include a suggestion line that recommends an alternative. GocciaScript keeps certain JavaScript forms off by default and uses suggestions to guide users toward the recommended alternatives:
+Some parser errors include a suggestion line that recommends an alternative. GocciaScript keeps certain JavaScript forms off by default. Their errors say "by default", and the suggestion names the recommended alternative and the flag that turns the form on:
 
 ```text
-SyntaxError: 'var' declarations are not supported in GocciaScript
-  Suggestion: Use 'let' or 'const' instead
+SyntaxError: 'var' declarations are not supported by default in GocciaScript
+  Suggestion: Use 'let' or 'const', or enable --compat-var
   --> script.js:1:1
    1 | var x = 42;
      | ^
 ```
 
-The `var` and `function` messages still say "not supported" and don't yet name
-the `--compat-var` / `--compat-function` flag that turns the form on
-([#1270](https://github.com/frostney/GocciaScript/issues/1270)).
+These are the forms, with the switch that turns each on. `goccia.json` takes the switch by this name, and the command line with `--` before it:
 
-Other features that produce suggestions include:
+| Form | Switch | Suggested instead |
+|------|--------|-------------------|
+| `var` declarations, in a `for` head too | `compat-var` | `let` or `const` |
+| `function`, `async function`, `function*` and `async function*` | `compat-function` | Arrow functions and method shorthand; for a generator, generator method shorthand |
+| `for (init; test; update)` | `compat-traditional-for-loop` | `for...of` or array methods |
+| `for...in` | `compat-for-in-loop` | `Object.keys()` or `Object.entries()` with `for...of` |
+| `while` and `do...while` | `compat-while-loops` | `for...of` or array methods |
+| `==` and `!=` | `compat-loose-equality` | `===` and `!==` |
+| Labeled statements | `compat-label` | A function to return from |
+| `with`, in a script | `compat-non-strict-mode` | Property access |
+| A line end that ends a statement without a `;` | `compat-asi` | A `;` |
+| `arguments`, in a function that is not an arrow function | `compat-arguments-object` | Rest parameters |
 
-- `var` declarations -- suggests `let` or `const`
-- `function` declarations and expressions -- suggests arrow functions
-- `==` / `!=` (loose equality) -- suggests `===` / `!==`
-- Traditional `for(init; test; update)` loops when `--compat-traditional-for-loop` is off -- suggests `for...of`, array methods, or the flag
-- `for...in` loops when `--compat-for-in-loop` is off -- suggests `Object.keys()` / `Object.entries()` with `for...of`, or the flag
-- `while` / `do...while` loops when `--compat-while-loops` is off -- suggests `for...of`, array methods, or the flag
+A source that needs several switches is refused for one at a time: `for (var i = 0; i < 3; i++)` for its `var` first.
+
+A missing `;` names its switch only where the statement would end at the line break before the next token. `const a = 1 2` has a missing `;` with or without automatic semicolon insertion. After an expression such as a call, a line break is enough by default, unless the expression ends in an `as` or `satisfies` type.
+
+`arguments` is not refused when the source is read, since the program or its host may define a global of that name. Reading it where nothing defines it is the `ReferenceError` of any such name, with this suggestion.
+
+#### The switch for a program to read
+
+A tool that runs scripts can offer to turn the switch on without reading the message. The error of each form above carries the switch's name:
+
+- `error.feature` in [`--output=json`](json-output.md#error), `null` for any other error;
+- `ErrorFeature` in the [result of a Pascal host's run](embedding.md#error-handling), empty for any other error;
+- `goccia_error_feature` in the [shared library](build-system.md#shared-library), whose `goccia_config_set_language` takes the name, empty for any other error.
+
+Script does not see it. An error has a name here only when turning that switch on lets the form through where it stands: `with` in a module or in a class, which are always strict, has none. Nor has an error that shows no suggestion: one in source that `new Function` compiles, or in the code of a JSX expression container.
 
 See [Language](language.md) for the recommended profile, compatibility paths,
 and their rationale.
@@ -352,7 +370,7 @@ reports the same `line` and `column`.
 
 `--output=json` and `--output=compact-json` do **not** carry it. The JSON
 envelope's `error` object is the documented set of `type`, `message`, `line`,
-`column`, and `fileName`, and its `message` is the same sanitized text script
+`column`, `fileName`, and `feature`, and its `message` is the same sanitized text script
 sees. Embedders that need the candidate path should catch `EModuleNotFound` or
 `TGocciaModuleResolutionError` directly rather than parse CLI JSON. The other
 two message shapes above carry no structured host counterpart at all — the

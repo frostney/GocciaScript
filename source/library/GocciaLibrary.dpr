@@ -144,7 +144,7 @@ type
     Text: PAnsiChar;
     Length: PtrUInt;
   end;
-  TGocciaErrorTexts = (etName, etMessage, etStack, etFile);
+  TGocciaErrorTexts = (etName, etMessage, etStack, etFile, etFeature);
   TErrorRecord = record
     Status: TGocciaLibraryStatus;
     Line, Column: Int32;
@@ -880,6 +880,11 @@ begin
   Result := ErrorText(AError, etFile, ALength);
 end;
 
+function GocciaErrorFeature(AError: TGocciaLibraryError; ALength: PPtrUInt): PAnsiChar; cdecl;
+begin
+  Result := ErrorText(AError, etFeature, ALength);
+end;
+
 function GocciaErrorLine(AError: TGocciaLibraryError): Int32; cdecl;
 begin
   if AError = nil then
@@ -1576,6 +1581,7 @@ begin
     Failure.Texts[etMessage] := AResult.ErrorText;
   Failure.Texts[etStack] := AResult.ErrorStack;
   Failure.Texts[etFile] := AResult.ErrorFile;
+  Failure.Texts[etFeature] := AResult.ErrorFeature;
   Failure.Line := AResult.ErrorLine;
   Failure.Column := AResult.ErrorColumn;
   raise Failure;

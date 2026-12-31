@@ -9,6 +9,7 @@ uses
   TestingPascalLibrary,
 
   Goccia.Error,
+  Goccia.Error.OffByDefault,
   Goccia.SourcePipeline,
   Goccia.SourceSpan,
   Goccia.TestSetup,
@@ -47,6 +48,7 @@ type
     procedure TestHTMLLikeCommentsDetection;
     procedure TestHTMLLikeCommentModuleFallback;
     procedure TestCompatibilityModeNames;
+    procedure TestOffByDefaultSwitches;
     procedure TestStandardIdentifiers;
   public
     procedure SetupTests; override;
@@ -113,6 +115,8 @@ begin
     TestFileLinesAreTheLinesPositionsCount);
   Test('Compatibility mode names map every compat flag and reject unknown names',
     TestCompatibilityModeNames);
+  Test('The errors of what is off by default name a compatibility switch',
+    TestOffByDefaultSwitches);
   Test('Standard identifiers refuse a non-ASCII character that is not ID_Start',
     TestStandardIdentifiers);
 end;
@@ -814,6 +818,25 @@ begin
   Expect<Boolean>(TryParseCompatibilityModeName('compat-function', Parsed)).ToBe(False);
   Expect<Boolean>(TryParseCompatibilityModeName('Function', Parsed)).ToBe(False);
   Expect<Boolean>(TryParseCompatibilityModeName('experimental-js-module-source', Parsed)).ToBe(False);
+end;
+
+// The switch an error names is one a host can turn on.
+procedure TSourcePipelineTests.TestOffByDefaultSwitches;
+var
+  Construct: TGocciaOffByDefault;
+  Flag: TGocciaCompatibility;
+  Switch: string;
+begin
+  for Construct := Low(TGocciaOffByDefault) to High(TGocciaOffByDefault) do
+  begin
+    Switch := OFF_BY_DEFAULT[Construct].Switch;
+    Expect<string>(Copy(Switch, 1, Length(COMPATIBILITY_MODE_PREFIX))).ToBe(
+      COMPATIBILITY_MODE_PREFIX);
+    Expect<Boolean>(TryParseCompatibilityModeName(Copy(Switch,
+      Length(COMPATIBILITY_MODE_PREFIX) + 1, MaxInt), Flag)).ToBe(True);
+    Expect<string>(OffByDefaultSuggestion(Construct)).ToBe(
+      OFF_BY_DEFAULT[Construct].Instead + ', or enable --' + Switch);
+  end;
 end;
 
 begin

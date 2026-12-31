@@ -815,6 +815,7 @@ static void errors_in_detail(void) {
   if (status != GOCCIA_THROWN || lib.goccia_error_status(error) != status) fail("the run returned %d", status);
   if (strcmp(lib.goccia_error_name(error, NULL), "RangeError") || strcmp(lib.goccia_error_message(error, NULL), "too far"))
     fail("the error is %s: %s", lib.goccia_error_name(error, NULL), lib.goccia_error_message(error, NULL));
+  if (*lib.goccia_error_feature(error, NULL)) fail("the error names %s", lib.goccia_error_feature(error, NULL));
   if (!strstr(lib.goccia_error_stack(error, NULL), "make")) fail("the stack is: %s", lib.goccia_error_stack(error, NULL));
   if (!strstr(lib.goccia_error_file(error, NULL), "made.js") || lib.goccia_error_line(error) != 2 ||
       lib.goccia_error_column(error) < 1)
@@ -836,6 +837,76 @@ static void errors_in_detail(void) {
   if (status != GOCCIA_THROWN || *lib.goccia_error_name(later, NULL) || strcmp(lib.goccia_error_message(later, NULL), "42"))
     fail("throw 42 gave %d and %s", status, lib.goccia_error_message(later, NULL));
   lib.goccia_error_free(later);
+}
+
+/* an error for a feature that is off names its switch: each source runs once the switches named one after the other
+   are on, and an error that no switch settles names none */
+static void switches_named_by_errors(void) {
+  static const struct {
+    const char *source;
+    goccia_source kind;
+    const char *named, *result;
+  } CASES[] = {
+      {"let a = 1\nlet b = 2\na + b;", GOCCIA_SOURCE_SCRIPT, "compat-asi ", "3"},
+      {"var v = 1; v;", GOCCIA_SOURCE_SCRIPT, "compat-var ", "1"},
+      {"function f() { return 1; } f();", GOCCIA_SOURCE_SCRIPT, "compat-function ", "1"},
+      {"let n = 0; for (let i = 0; i < 3; i++) n += i; n;", GOCCIA_SOURCE_SCRIPT, "compat-traditional-for-loop ", "3"},
+      {"for (var i = 0; i < 3; i++) {} i;", GOCCIA_SOURCE_SCRIPT, "compat-var compat-traditional-for-loop ", "3"},
+      {"for (var k in { a: 1 }) {} k;", GOCCIA_SOURCE_SCRIPT, "compat-var compat-for-in-loop ", "a"},
+      {"for (var x of [1, 2]) {} x;", GOCCIA_SOURCE_SCRIPT, "compat-var ", "2"},
+      {"let n = 0; while (n < 3) { n++; } n;", GOCCIA_SOURCE_SCRIPT, "compat-while-loops ", "3"},
+      {"const one = '1'; 1 == one;", GOCCIA_SOURCE_SCRIPT, "compat-loose-equality ", "true"},
+      {"outer: for (const x of [1]) { break outer; } 1;", GOCCIA_SOURCE_SCRIPT, "compat-label ", "1"},
+      {"with ({ w: 6 }) { w; }", GOCCIA_SOURCE_SCRIPT, "compat-non-strict-mode ", "6"},
+      {"({ m() { return arguments.length; } }).m(1, 2);", GOCCIA_SOURCE_SCRIPT, "compat-arguments-object ", "2"},
+      {"({ m() { return () => arguments.length; } }).m(1, 2)();", GOCCIA_SOURCE_SCRIPT, "compat-arguments-object ", "2"},
+      {"var o = { m() { return arguments[0]; } }\no.m(4) == '4';", GOCCIA_SOURCE_SCRIPT,
+       "compat-var compat-asi compat-loose-equality compat-arguments-object ", "true"},
+      {"const a = 1 2;", GOCCIA_SOURCE_SCRIPT, "", NULL},
+      {"1 +", GOCCIA_SOURCE_SCRIPT, "", NULL},
+      {"arguments;", GOCCIA_SOURCE_SCRIPT, "", NULL},
+      {"(() => arguments)();", GOCCIA_SOURCE_SCRIPT, "", NULL},
+      {"({ m() { return missing; } }).m();", GOCCIA_SOURCE_SCRIPT, "", NULL},
+      {"with ({ w: 6 }) { w; }", GOCCIA_SOURCE_MODULE, "", NULL},
+  };
+  size_t i;
+  for (i = 0; i < sizeof CASES / sizeof CASES[0]; i++) {
+    char named[256] = "";
+    goccia_config *config = NULL;
+    WORKS(goccia_config_new, &config);
+    for (;;) {
+      goccia_engine engine;
+      goccia_value value;
+      goccia_error *error = NULL;
+      goccia_status status;
+      const char *feature;
+      size_t length;
+      WORKS(goccia_engine_new, config, &engine);
+      status = lib.goccia_run(engine, SIZED("case.js"), CASES[i].source, GOCCIA_NUL_TERMINATED, CASES[i].kind, &value,
+                              &error);
+      feature = lib.goccia_error_feature(error, &length);
+      if (strlen(feature) != length) fail("the switch is %u bytes long: %s", (unsigned)length, feature);
+      if (status == GOCCIA_OK && *feature) fail("no error names %s", feature);
+      if (status == GOCCIA_OK && CASES[i].result) {
+        expect_text(engine, value, CASES[i].result, strlen(CASES[i].result));
+      }
+      if (!*feature) {
+        if ((status == GOCCIA_OK) != (CASES[i].result != NULL) || strcmp(named, CASES[i].named))
+          fail("%s\n  named %s and not %s, and ended with status %d: %s", CASES[i].source, named, CASES[i].named, status,
+               lib.goccia_error_message(error, NULL));
+        lib.goccia_error_free(error);
+        destroy(engine);
+        break;
+      }
+      if (strstr(named, feature) || strlen(named) + length + 2 > sizeof named)
+        fail("%s\n  names %s again after %s", CASES[i].source, feature, named);
+      WORKS(goccia_config_set_language, config, feature, length, 1);
+      strcat(strcat(named, feature), " ");
+      lib.goccia_error_free(error);
+      destroy(engine);
+    }
+    lib.goccia_config_free(config);
+  }
 }
 
 /* ---- cases: callbacks ---- */
@@ -4088,6 +4159,7 @@ static const struct {
     {"values and scopes", values_and_scopes},
     {"mistakes in the use of the library", mistakes},
     {"errors in detail", errors_in_detail},
+    {"switches named by errors", switches_named_by_errors},
     {"callbacks", callbacks},
     {"values made and read", values_made_and_read},
     {"pointers attached to objects", attached_pointers},

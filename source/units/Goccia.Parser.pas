@@ -12,6 +12,7 @@ uses
   Goccia.AST.Node,
   Goccia.AST.Statements,
   Goccia.BigInteger,
+  Goccia.Error.OffByDefault,
   Goccia.HashMap,
   Goccia.Lexer,
   Goccia.Modules.Phases,
@@ -741,6 +742,9 @@ type
   private
     FTokens: TGocciaTokenList;
     FLexer: TGocciaLexer;
+    // The token at which TypeEndsAtLineBreak ended an assertion's type last, or
+    // 0 for none.
+    FAssertionEndIndex: Integer;
     // The last `/` or `/=` ScanAsOperator gave back: the token index it was
     // asked for, the source offset its scan started from, and what it read.
     // A later ask at the same place answers from these instead of scanning
@@ -1067,7 +1071,7 @@ type
     // recursively, so the link counts toward the height of the open level.
     procedure CountChainLink; {$IFDEF FPC}inline;{$ENDIF}
     procedure AddWarning(const AMessage, ASuggestion: string; const ALine, AColumn: Integer);
-    procedure AddUnsupportedFeatureWarning(const AMessage, ASuggestion: string; const ALine, AColumn: Integer);
+    procedure AddUnsupportedFeatureWarning(const AConstruct: TGocciaOffByDefault; const ALine, AColumn: Integer);
     procedure PushPrivateClassContext;
     procedure PopPrivateClassContext;
     procedure ValidateCurrentPrivateClassContext;
@@ -1142,6 +1146,9 @@ type
       const ALexicalGoal: TGocciaLexicalGoal): Boolean; {$IFDEF FPC}inline;{$ENDIF}
     function Consume(const ATokenType: TGocciaTokenType; const AMessage: string): TGocciaToken; overload;
     function Consume(const ATokenType: TGocciaTokenType; const AMessage, ASuggestion: string): TGocciaToken; overload;
+    procedure RaiseExpected(const ATokenType: TGocciaTokenType;
+      const AMessage, ASuggestion, AFeature: string);
+    procedure RefuseLineEndWithoutSemicolon(const AMessage: string);
     procedure ConsumeSemicolonOrASI(const AMessage, ASuggestion: string);
     function AdvanceStringLiteral: TGocciaToken;
     function ConsumeStringLiteral(const AMessage, ASuggestion: string): TGocciaToken;
@@ -1525,6 +1532,9 @@ type
       const AExpressionsOnly: Boolean = False);
     procedure RecordTypeDefault(const AStartIndex, AEndIndex: Integer);
     procedure RaiseCallAfterFieldType;
+    function TypeEndsAtLineBreak(const ALine, AColumn, AStartIndex: Integer;
+      const AContext: TGocciaTypeGrammarContext;
+      const AInExpression: Boolean = False): Boolean;
     procedure CheckTypeGrammar(const AStartIndex, AEndIndex: Integer;
       const AContext: TGocciaTypeGrammarContext);
     procedure CheckSkippedTypeGrammar(const AStartIndex, AEndIndex: Integer;
@@ -1712,6 +1722,8 @@ type
     function StartsTypeAliasStatement: Boolean;
     procedure SkipTypeAliasDeclaration;
     procedure SkipAmbientVariables;
+    procedure CheckErasedStatement(const AStartIndex: Integer;
+      const AContext: TGocciaTypeGrammarContext);
     function StartTypeAliasAngleWalk(
       const AFirstIndex: Integer): TTypeAliasAngleWalk;
     procedure WalkTypeAliasAngles(var AWalk: TTypeAliasAngleWalk;
@@ -1839,13 +1851,13 @@ type
     function FinishTraditionalForHead(const ALine, AColumn, AWarningsBefore,
       AHeadStart: Integer; const AInit: TGocciaStatement;
       const AVarLine, AVarColumn: Integer): TGocciaStatement;
-    procedure RaiseUnsupportedLoop(const AMessage, ASuggestion: string;
+    procedure RaiseUnsupportedFeature(const AConstruct: TGocciaOffByDefault;
       const ALine, AColumn: Integer);
     function ReadsTraditionalForHeads: Boolean; inline;
     function ReadsForInHeads: Boolean; inline;
     function ReadsVarForHeads: Boolean; inline;
     procedure SkipLoopReadWhole(const AKindEnabled: Boolean;
-      const AKindMessage, AKindSuggestion: string;
+      const AKind: TGocciaOffByDefault;
       const ALine, AColumn, AVarLine, AVarColumn, AWarningsBefore: Integer);
     function ReadForStatement: TGocciaStatement;
     procedure BeginSkippedRead(out AState: TSkippedReadState;
@@ -2031,10 +2043,6 @@ const
     gttRightParen, gttRightBracket, gttRightBrace);
 
 const
-  SWithStatementNeedsNonStrictMode =
-    '''with'' statements require --compat-non-strict-mode';
-  SSuggestWithStatementNonStrictMode =
-    'Use explicit property access, or enable --compat-non-strict-mode';
   SUnexpectedEvalOrArgumentsInStrictMode =
     'Unexpected eval or arguments in strict mode';
   SDecoratorGrammar = 'A decorator is a name, names joined by ".", one ' +
@@ -2051,23 +2059,32 @@ const
     gttDecrement, gttNot];
   SAwaitInFunctionParameters =
     'await is not allowed in function parameters';
+  // The tokens that start a statement and no expression.
+  STATEMENT_ONLY_TOKENS = [gttConst, gttVar, gttIf, gttFor, gttWhile, gttDo,
+    gttSwitch, gttReturn, gttThrow, gttTry, gttBreak, gttContinue];
+  // The tokens that start a statement or a class member and go on nothing.
+  STATEMENT_START_TOKENS = STATEMENT_ONLY_TOKENS + [gttIdentifier, gttLet,
+    gttClass, gttEnum, gttFunction, gttImport, gttExport, gttNew, gttThis,
+    gttSuper, gttStatic, gttWith, gttNumber, gttBigInt, gttString,
+    gttTrue, gttFalse, gttNull, gttTypeof, gttVoid, gttDelete, gttHash, gttAt];
+  // The others, which can go on an expression.
+  EXPRESSION_START_TOKENS = [gttStar, gttLeftBracket, gttLeftParen,
+    gttRegex];
+  // The tokens a class member starts with.
+  MEMBER_START_TOKENS = [gttNumber..gttString, gttTrue..gttFunction, gttStar,
+    gttTypeof..gttIn, gttDelete, gttLeftBrace, gttLeftBracket, gttHash, gttAt];
+  // The tokens that start neither: a source with one of them after a line
+  // break is refused there with automatic semicolon insertion on, too.
+  NO_START_TOKENS = [gttPercent..gttLooseNotEqual, gttGreater..gttNullishCoalescing,
+    gttAssign..gttStarAssign, gttPercentAssign..gttLogicalOrAssign,
+    gttQuestion..gttBitwiseXor, gttLeftShift..gttUnsignedRightShiftAssign,
+    gttRightParen, gttRightBracket, gttComma, gttDot, gttArrow, gttSpread];
   SForHeadNeedsOfOrIn =
     'Expected "of" or "in" after the left-hand side of a for loop';
   SSuggestForOfHead =
     'Use ''for (const item of iterable)''';
   SForAwaitHeadNeedsOf =
     'Expected "of" after the left-hand side of a for await loop';
-  STraditionalForLoopsDisabled =
-    'Traditional ''for(;;)'' loops are not supported by default in GocciaScript';
-  SSuggestTraditionalForLoops =
-    'Use for...of/array methods, or enable --compat-traditional-for-loop';
-  SForInLoopsDisabled =
-    '''for...in'' loops are not supported by default in GocciaScript';
-  SSuggestForInLoops =
-    'Use Object.keys()/Object.entries() with for...of, or enable --compat-for-in-loop';
-  SVarDeclarationsDisabled =
-    '''var'' declarations are not supported in GocciaScript';
-  SSuggestLetOrConst = 'Use ''let'' or ''const'' instead';
   SStrippedLabelJump =
     '''%s %s'' needs labeled statements (--compat-label): ''%s'' is not ' +
     'a label of the innermost %s around it';
@@ -2536,14 +2553,14 @@ begin
   FWarnings[FWarningCount - 1].Column := AColumn;
 end;
 
-procedure TGocciaParser.AddUnsupportedFeatureWarning(const AMessage,
-  ASuggestion: string; const ALine, AColumn: Integer);
+procedure TGocciaParser.AddUnsupportedFeatureWarning(
+  const AConstruct: TGocciaOffByDefault; const ALine, AColumn: Integer);
 begin
   if FWarningUnsupportedFeatures then
-    AddWarning(AMessage, ASuggestion, ALine, AColumn)
+    AddWarning(OFF_BY_DEFAULT[AConstruct].Message,
+      OffByDefaultSuggestion(AConstruct), ALine, AColumn)
   else
-    raise TGocciaUnsupportedFeatureError.Create(AMessage, ALine, AColumn,
-      FFileName, FSourceLines, ASuggestion);
+    RaiseUnsupportedFeature(AConstruct, ALine, AColumn);
 end;
 
 procedure TGocciaParser.ValidateParameterEarlyErrors(
@@ -3858,13 +3875,19 @@ end;
 // in its place is reported where it stands (#3438).
 function TGocciaParser.Consume(const ATokenType: TGocciaTokenType;
   const AMessage, ASuggestion: string): TGocciaToken;
+begin
+  if Check(ATokenType) then
+    Exit(Advance);
+  Result := nil;
+  RaiseExpected(ATokenType, AMessage, ASuggestion, '');
+end;
+
+procedure TGocciaParser.RaiseExpected(const ATokenType: TGocciaTokenType;
+  const AMessage, ASuggestion, AFeature: string);
 var
   Error: TGocciaSyntaxError;
   Line, Column: Integer;
 begin
-  if Check(ATokenType) then
-    Exit(Advance);
-
   if not (ATokenType in SLASH_TOKENS) and AsksAsOperator(FCurrent) then
     ScanAsOperator(FCurrent, Line, Column)
   else
@@ -3876,6 +3899,7 @@ begin
     FFileName, FSourceLines);
   if ASuggestion <> '' then
     Error.Suggestion := ASuggestion;
+  Error.Feature := AFeature;
   raise Error;
 end;
 
@@ -4036,10 +4060,18 @@ begin
   TypeStart := FCurrent;
   if (Kind = takAs) and Check(gttConst) then
     Advance
-  else if CollectExpressionTypeAnnotation(AForTarget) = '' then
-    raise TGocciaSyntaxError.Create(
-      Format('Expected type annotation after "%s"', [Word]),
-      CursorLine, CursorColumn, FFileName, FSourceLines);
+  else
+    try
+      if CollectExpressionTypeAnnotation(AForTarget) = '' then
+        raise TGocciaSyntaxError.Create(
+          Format('Expected type annotation after "%s"', [Word]),
+          CursorLine, CursorColumn, FFileName, FSourceLines);
+    except
+      on E: TGocciaSyntaxError do
+        if not TypeEndsAtLineBreak(E.Line, E.Column, TypeStart, tgcType,
+             True) then
+          raise;
+    end;
   RecordTypeAssertion(AOperand, Kind, AssertionStart,
     Previous.Span.EndOffset, TypeRangesBetween(tsType, TypeStart, FCurrent));
   Result := True;
@@ -4242,6 +4274,41 @@ begin
     Result.StartOffset := FTokens[FCurrent - 2].Span.StartOffset;
 end;
 
+// Where a statement has to end with a ';' and automatic semicolon insertion
+// would end it at the line break before the next token (ES2026 §12.10.1
+// rule 1), but is off: the SyntaxError says so, unless that token is refused
+// with it on as well.
+procedure TGocciaParser.RefuseLineEndWithoutSemicolon(const AMessage: string);
+
+  // A '/' starts a statement where it reads as a regular expression.
+  function StartsStatement: Boolean;
+  var
+    Checkpoint: TGocciaLexerCheckpoint;
+  begin
+    if not (AsksAsOperator(FCurrent) and
+            (ScanAsOperatorType(FCurrent) in [gttSlash, gttSlashAssign])) then
+      Exit(not (Peek.TokenType in NO_START_TOKENS));
+    Checkpoint := FLexer.CreateCheckpoint;
+    try
+      Result := Peek.TokenType = gttRegex;
+    except
+      on E: TGocciaLexerError do
+      begin
+        FLexer.RestoreCheckpoint(Checkpoint);
+        Result := False;
+      end;
+    end;
+  end;
+
+begin
+  if not FAutomaticSemicolonInsertion and HasLineTerminatorBeforePeek and
+     StartsStatement then
+    RaiseExpected(gttSemicolon,
+      AMessage + OFF_BY_DEFAULT[obdAutomaticSemicolon].Message,
+      OffByDefaultSuggestion(obdAutomaticSemicolon),
+      OFF_BY_DEFAULT[obdAutomaticSemicolon].Switch);
+end;
+
 procedure TGocciaParser.ConsumeSemicolonOrASI(const AMessage, ASuggestion: string);
 begin
   if Check(gttSemicolon) then
@@ -4258,6 +4325,7 @@ begin
 
   if not FAutomaticSemicolonInsertion then
   begin
+    RefuseLineEndWithoutSemicolon(AMessage);
     Consume(gttSemicolon, AMessage, ASuggestion);
     Exit;
   end;
@@ -4285,6 +4353,7 @@ begin
 
   if not FAutomaticSemicolonInsertion then
   begin
+    RefuseLineEndWithoutSemicolon(AMessage);
     Consume(gttSemicolon, AMessage, ASuggestion);
     Exit;
   end;
@@ -5296,13 +5365,11 @@ begin
     begin
       if not FLooseEqualityEnabled then
         if Op.TokenType = gttLooseEqual then
-          AddUnsupportedFeatureWarning('''=='' (loose equality) is not supported in GocciaScript',
-            'Use ''==='' (strict equality), or enable --compat-loose-equality',
-            Op.StartLine, Op.Column)
+          AddUnsupportedFeatureWarning(obdLooseEquality, Op.StartLine,
+            Op.Column)
         else
-          AddUnsupportedFeatureWarning('''!='' (loose inequality) is not supported in GocciaScript',
-            'Use ''!=='' (strict inequality), or enable --compat-loose-equality',
-            Op.StartLine, Op.Column);
+          AddUnsupportedFeatureWarning(obdLooseInequality, Op.StartLine,
+            Op.Column);
       Result := MakeBinary(Result, Op.TokenType, Right, Op.Span);
       if not FLooseEqualityEnabled then
       begin
@@ -6984,9 +7051,12 @@ begin
         Token := Advance;
         if not FFunctionDeclarationsEnabled then
         begin
-          AddUnsupportedFeatureWarning('''function'' expressions are not supported in GocciaScript',
-            'Use arrow functions: const f = (...) => { ... }; for wrappers needing call-site this, use method shorthand: ({ m(...) {} }).m',
-            Token.StartLine, Token.Column);
+          if CheckWithLexicalGoal(gttStar, glgInputElementDiv) then
+            AddUnsupportedFeatureWarning(obdGeneratorExpression,
+              Token.StartLine, Token.Column)
+          else
+            AddUnsupportedFeatureWarning(obdFunctionExpression,
+              Token.StartLine, Token.Column);
           // read on from the `function` again, with the option on
           FCurrent := FCurrent - 1;
           BeginSkippedRead(SkippedRead);
@@ -10085,9 +10155,7 @@ begin
     begin
       Line := Peek.StartLine;
       Column := Peek.Column;
-      AddUnsupportedFeatureWarning('Labeled statements are not supported in GocciaScript',
-        'Enable --compat-label for JavaScript labeled break/continue compatibility',
-        Line, Column);
+      AddUnsupportedFeatureWarning(obdLabel, Line, Column);
       Result := LabeledStatement(True);
     end;
   end
@@ -10572,6 +10640,10 @@ begin
       CursorLine, CursorColumn, FFileName, FSourceLines,
       'Insert a semicolon or place the next statement on a new line');
   end;
+
+  // An asserted type needs its ';' where other expressions end at a line break.
+  if (FCurrent > 0) and (FCurrent = FAssertionEndIndex) then
+    RefuseLineEndWithoutSemicolon('Expected ";" after expression');
 
   // Only require semicolon if we're not in a class method
   if not Check(gttSemicolon) then
@@ -11143,9 +11215,10 @@ begin
 
   if not FFunctionDeclarationsEnabled then
   begin
-    AddUnsupportedFeatureWarning('''async function'' is not supported in GocciaScript',
-      'Use async arrow functions: const name = async (...) => { ... }; for this binding, use async method shorthand: ({ async m(...) {} }).m',
-      AAsyncLine, AAsyncColumn);
+    if CheckWithLexicalGoal(gttStar, glgInputElementDiv) then
+      AddUnsupportedFeatureWarning(obdAsyncGenerator, AAsyncLine, AAsyncColumn)
+    else
+      AddUnsupportedFeatureWarning(obdAsyncFunction, AAsyncLine, AAsyncColumn);
     // the caller reads the function on as it is with the option on
     Exit(afcDisabled);
   end;
@@ -11211,8 +11284,7 @@ begin
 
   if not FVarDeclarationsEnabled then
   begin
-    AddUnsupportedFeatureWarning(SVarDeclarationsDisabled, SSuggestLetOrConst,
-      Line, Column);
+    AddUnsupportedFeatureWarning(obdVar, Line, Column);
     BeginSkippedRead(SkippedRead);
     try
       Result := VarStatement();
@@ -11413,8 +11485,7 @@ begin
     if ReadsTraditionalForHeads then
       Consume(gttLeftParen, 'Expected ''('' after ''for''',
         SSuggestOpenParenExpression);
-    RaiseUnsupportedLoop(STraditionalForLoopsDisabled,
-      SSuggestTraditionalForLoops, Line, Column);
+    RaiseUnsupportedFeature(obdTraditionalForLoop, Line, Column);
   end;
 
   HeadStart := FCurrent;
@@ -11579,13 +11650,12 @@ begin
     UsingAssertionAfter := AfterBinding;
   end;
 
-  // While `var` is off and warning recovery is not on, a `var` head is no
-  // declaration. The for(init; test; update) loop reports its `var` as
-  // needing the flag, and every other reading reports it as no expression.
-  if Check(gttVar) and not ReadsVarForHeads and FTraditionalForLoopsEnabled and
-     not IsAwait and ForHeadHasOwnSemicolon(FCurrent, False, False) then
-    AddUnsupportedFeatureWarning('''var'' in for-init requires --compat-var',
-      'Use ''let''/''const'' or enable --compat-var', CursorLine, CursorColumn);
+  // While `var` is off and warning recovery is not on, the `var` of a head is
+  // the error, before the loop's own kind. A for await head with a `;` is no
+  // loop with `var` on either: its `var` is reported as no expression.
+  if Check(gttVar) and not ReadsVarForHeads and
+     not (IsAwait and ForHeadHasOwnSemicolon(FCurrent, False, False)) then
+    RaiseUnsupportedFeature(obdVar, CursorLine, CursorColumn);
 
   // Check for const/let/var binding. Warning recovery reads a `var` head
   // while `var` is off as well, and skips its loop (SkipLoopReadWhole).
@@ -11661,8 +11731,7 @@ begin
       // warning recovery does not skip it, as the same name written
       // `l\u0065t` is refused (#3087): no declaration binds it.
       if not ReadsTraditionalForHeads and not Check(gttLet) then
-        RaiseUnsupportedLoop(STraditionalForLoopsDisabled,
-          SSuggestTraditionalForLoops, Line, Column);
+        RaiseUnsupportedFeature(obdTraditionalForLoop, Line, Column);
       if IsVar then
         ConsumeVarBindingName('Expected variable name in for-init',
           SSuggestProvideVariableName)
@@ -11709,16 +11778,15 @@ begin
           'Use ''for await...of'' for async iteration or ''for...in'' for property enumeration');
 
       if not ReadsForInHeads then
-        RaiseUnsupportedLoop(SForInLoopsDisabled, SSuggestForInLoops,
-          Line, Column);
+        RaiseUnsupportedFeature(obdForInLoop, Line, Column);
 
       Advance; // consume 'in'
       IterableExpr := Expression;
       Consume(gttRightParen, 'Expected ")" after for...in expression',
         SSuggestCloseParenForOf);
 
-      SkipLoopReadWhole(FForInLoopsEnabled, SForInLoopsDisabled,
-        SSuggestForInLoops, Line, Column, VarLine, VarColumn, WarningsBefore);
+      SkipLoopReadWhole(FForInLoopsEnabled, obdForInLoop,
+        Line, Column, VarLine, VarColumn, WarningsBefore);
 
       BodyStmt := IterationBodyStatement;
       RejectLabelledFunctionStatementBody(BodyStmt, Line, Column);
@@ -11739,7 +11807,7 @@ begin
         SSuggestCloseParenForOf);
 
       // for...of loops are always on: only a `var` head may be off
-      SkipLoopReadWhole(True, '', '', Line, Column, VarLine,
+      SkipLoopReadWhole(True, obdForInLoop, Line, Column, VarLine,
         VarColumn, WarningsBefore);
 
       BodyStmt := IterationBodyStatement;
@@ -11871,8 +11939,7 @@ begin
         'Use ''for await...of'' for async iteration or ''for...in'' for property enumeration');
 
     if not ReadsForInHeads then
-      RaiseUnsupportedLoop(SForInLoopsDisabled, SSuggestForInLoops,
-        Line, Column);
+      RaiseUnsupportedFeature(obdForInLoop, Line, Column);
 
     AssignmentTarget := ForHeadTargetPattern(TargetExpr);
     Advance; // consume 'in'
@@ -11880,8 +11947,8 @@ begin
     Consume(gttRightParen, 'Expected ")" after for...in expression',
       SSuggestCloseParenForOf);
 
-    SkipLoopReadWhole(FForInLoopsEnabled, SForInLoopsDisabled,
-      SSuggestForInLoops, Line, Column, 0, 0, WarningsBefore);
+    SkipLoopReadWhole(FForInLoopsEnabled, obdForInLoop,
+      Line, Column, 0, 0, WarningsBefore);
 
     BodyStmt := IterationBodyStatement;
     RejectLabelledFunctionStatementBody(BodyStmt, Line, Column);
@@ -12015,8 +12082,7 @@ begin
       // ReadTraditionalForHead reports one, and itself otherwise.
       FAmbiguousTopLevelAwait := True;
       if not ReadsTraditionalForHeads then
-        RaiseUnsupportedLoop(STraditionalForLoopsDisabled,
-          SSuggestTraditionalForLoops, ALine, AColumn);
+        RaiseUnsupportedFeature(obdTraditionalForLoop, ALine, AColumn);
       raise;
     end;
   end;
@@ -12070,16 +12136,20 @@ begin
     FLexer.RestoreCheckpoint(SavedLexer);
 end;
 
-// Raises the SyntaxError at `for` of a loop of a kind that is turned off, as
-// AddUnsupportedFeatureWarning raises one outside warning recovery, so that
-// IsLoopOffError tells it from an error of a head's grammar. Warning recovery
+// Raises the SyntaxError of a construct that is off. A `for` head raises its
+// loop's here (IsLoopOffError) without asking for warning recovery, which
 // reads every head (ReadsTraditionalForHeads) and skips the loop once it is
-// read (SkipLoopReadWhole), so it never comes here.
-procedure TGocciaParser.RaiseUnsupportedLoop(const AMessage,
-  ASuggestion: string; const ALine, AColumn: Integer);
+// read (SkipLoopReadWhole).
+procedure TGocciaParser.RaiseUnsupportedFeature(
+  const AConstruct: TGocciaOffByDefault; const ALine, AColumn: Integer);
+var
+  Error: TGocciaUnsupportedFeatureError;
 begin
-  raise TGocciaUnsupportedFeatureError.Create(AMessage, ALine, AColumn,
-    FFileName, FSourceLines, ASuggestion);
+  Error := TGocciaUnsupportedFeatureError.Create(
+    OFF_BY_DEFAULT[AConstruct].Message, ALine, AColumn, FFileName,
+    FSourceLines, OffByDefaultSuggestion(AConstruct));
+  Error.Feature := OFF_BY_DEFAULT[AConstruct].Switch;
+  raise Error;
 end;
 
 // Warning recovery reads every for head as the loop options and --compat-var
@@ -12114,7 +12184,7 @@ end;
 // body and the loop are then read on as they are with the options on
 // (BeginSkippedRead), and ForStatement skips the loop that was read.
 procedure TGocciaParser.SkipLoopReadWhole(const AKindEnabled: Boolean;
-  const AKindMessage, AKindSuggestion: string;
+  const AKind: TGocciaOffByDefault;
   const ALine, AColumn, AVarLine, AVarColumn, AWarningsBefore: Integer);
 var
   VarOff: Boolean;
@@ -12125,10 +12195,9 @@ begin
   FWarningCount := AWarningsBefore;
   SetLength(FWarnings, FWarningCount);
   if not AKindEnabled then
-    AddUnsupportedFeatureWarning(AKindMessage, AKindSuggestion, ALine, AColumn);
+    AddUnsupportedFeatureWarning(AKind, ALine, AColumn);
   if VarOff then
-    AddUnsupportedFeatureWarning(SVarDeclarationsDisabled, SSuggestLetOrConst,
-      AVarLine, AVarColumn);
+    AddUnsupportedFeatureWarning(obdVar, AVarLine, AVarColumn);
   // ForStatement starts each loop with no skip active, and a loop inside a
   // skipped one runs with every loop option on.
   FSkippedLoop.Active := True;
@@ -13605,8 +13674,8 @@ end;
 function IsLoopOffError(const AError: TGocciaSyntaxError): Boolean;
 begin
   Result := (AError is TGocciaUnsupportedFeatureError) and
-    ((AError.Message = STraditionalForLoopsDisabled) or
-     (AError.Message = SForInLoopsDisabled));
+    ((AError.Feature = OFF_BY_DEFAULT[obdTraditionalForLoop].Switch) or
+     (AError.Feature = OFF_BY_DEFAULT[obdForInLoop].Switch));
 end;
 
 // The reading of the head of a for(init; test; update) loop raised an error,
@@ -13638,8 +13707,7 @@ begin
   if ALoopOff then
   begin
     if not ReadsTraditionalForHeads then
-      RaiseUnsupportedLoop(STraditionalForLoopsDisabled,
-        SSuggestTraditionalForLoops, ALine, AColumn);
+      RaiseUnsupportedFeature(obdTraditionalForLoop, ALine, AColumn);
     Exit;
   end;
   if not ForHeadHasOwnSemicolon(ARefuseAt, AAfterOperand, AFromDivides) then
@@ -13654,8 +13722,7 @@ begin
        not FTokens[AHeadStart + 1].ContainsEscape and
        ((FTokens[AHeadStart + 1].Lexeme = KEYWORD_AWAIT) or
         (FTokens[AHeadStart + 1].Lexeme = KEYWORD_YIELD)) then
-      RaiseUnsupportedLoop(SForInLoopsDisabled, SSuggestForInLoops, ALine,
-        AColumn);
+      RaiseUnsupportedFeature(obdForInLoop, ALine, AColumn);
     // A head that starts with an `await` or `yield` operator whose reading
     // failed inside the brackets after the word keeps that error.
     RefuseMalformedForHead(ARefuseAt, ARefusal, AHeadStart, AErrorLine,
@@ -13663,8 +13730,7 @@ begin
     Exit;
   end;
   if not ReadsTraditionalForHeads then
-    RaiseUnsupportedLoop(STraditionalForLoopsDisabled,
-      SSuggestTraditionalForLoops, ALine, AColumn);
+    RaiseUnsupportedFeature(obdTraditionalForLoop, ALine, AColumn);
 end;
 
 // Reads the head of a for(init; test; update) loop on from its init, at the
@@ -13735,8 +13801,7 @@ begin
           AColumn, AHeadStart, ARefuseAt, ARefusal, AAfterOperand,
           AFromDivides, IsLoopOffError(E))
       else if not ReadsTraditionalForHeads then
-        RaiseUnsupportedLoop(STraditionalForLoopsDisabled,
-          SSuggestTraditionalForLoops, ALine, AColumn);
+        RaiseUnsupportedFeature(obdTraditionalForLoop, ALine, AColumn);
       raise;
     end;
   end;
@@ -13931,8 +13996,7 @@ begin
         if not ReadsTraditionalForHeads and
            not (AIsVar and (AFirstName <> '') and ReadsForInHeads and
                 EffectiveNonStrictModeEnabled) then
-          RaiseUnsupportedLoop(STraditionalForLoopsDisabled,
-            SSuggestTraditionalForLoops, ALine, AColumn);
+          RaiseUnsupportedFeature(obdTraditionalForLoop, ALine, AColumn);
         raise;
       end;
       // A `var x = init in obj` head of ES2026 B.3.5 without a `;` of its
@@ -13952,8 +14016,7 @@ begin
         if not ReadsForInHeads then
         begin
           if LooksLikeForInInitializerHead then
-            RaiseUnsupportedLoop(SForInLoopsDisabled, SSuggestForInLoops,
-              ALine, AColumn);
+            RaiseUnsupportedFeature(obdForInLoop, ALine, AColumn);
         end
         else if not FirstInitializerRead and ScansAsForInInitializerHead then
           raise;
@@ -13971,17 +14034,15 @@ begin
     if not ReadsForInHeads then
     begin
       Variables[0].Initializer.Free;
-      RaiseUnsupportedLoop(SForInLoopsDisabled, SSuggestForInLoops,
-        ALine, AColumn);
+      RaiseUnsupportedFeature(obdForInLoop, ALine, AColumn);
     end;
 
     Advance; // consume 'in'
     InExpr := Expression;
     Consume(gttRightParen, 'Expected ")" after for...in expression',
       SSuggestCloseParenForOf);
-    SkipLoopReadWhole(FForInLoopsEnabled, SForInLoopsDisabled,
-      SSuggestForInLoops, ALine, AColumn, AVarLine, AVarColumn,
-      AWarningsBefore);
+    SkipLoopReadWhole(FForInLoopsEnabled, obdForInLoop,
+      ALine, AColumn, AVarLine, AVarColumn, AWarningsBefore);
     HeadExprs := TObjectList<TGocciaExpression>.Create(True);
     HeadExprs.Add(TGocciaAssignmentExpression.Create(Variables[0].Name,
       Variables[0].Initializer, SourceSpanAtPosition(ADeclLine, ADeclColumn)));
@@ -14020,8 +14081,7 @@ begin
   if not ReadsTraditionalForHeads then
   begin
     AInit.Free;
-    RaiseUnsupportedLoop(STraditionalForLoopsDisabled,
-      SSuggestTraditionalForLoops, ALine, AColumn);
+    RaiseUnsupportedFeature(obdTraditionalForLoop, ALine, AColumn);
   end;
 
   CondExpr := nil;
@@ -14045,9 +14105,8 @@ begin
   Consume(gttRightParen, 'Expected '')'' after for-update',
     SSuggestCloseParenExpression);
 
-  SkipLoopReadWhole(FTraditionalForLoopsEnabled,
-    STraditionalForLoopsDisabled, SSuggestTraditionalForLoops, ALine, AColumn,
-    AVarLine, AVarColumn, AWarningsBefore);
+  SkipLoopReadWhole(FTraditionalForLoopsEnabled, obdTraditionalForLoop,
+    ALine, AColumn, AVarLine, AVarColumn, AWarningsBefore);
 
   // ---- BODY ----
   BodyStmt := IterationBodyStatement;
@@ -14070,9 +14129,7 @@ begin
 
   if not FWhileLoopsEnabled then
   begin
-    AddUnsupportedFeatureWarning('''while'' loops are not supported by default in GocciaScript',
-      'Use for...of/array methods, or enable --compat-while-loops',
-      Line, Column);
+    AddUnsupportedFeatureWarning(obdWhileLoop, Line, Column);
 
     BeginSkippedRead(SkippedRead);
     try
@@ -14110,9 +14167,7 @@ begin
 
   if not FWhileLoopsEnabled then
   begin
-    AddUnsupportedFeatureWarning('''do...while'' loops are not supported by default in GocciaScript',
-      'Use for...of/array methods, or enable --compat-while-loops',
-      Line, Column);
+    AddUnsupportedFeatureWarning(obdDoWhileLoop, Line, Column);
 
     BeginSkippedRead(SkippedRead);
     try
@@ -14173,8 +14228,7 @@ begin
       FDeferredWithColumn := Column;
     end;
     if not (FDetectModuleGoal and not FWarningUnsupportedFeatures) then
-      AddUnsupportedFeatureWarning(SWithStatementNeedsNonStrictMode,
-        SSuggestWithStatementNonStrictMode, Line, Column);
+      AddUnsupportedFeatureWarning(obdWithStatement, Line, Column);
     // Read on as non-strict code reads it, under warning recovery and while
     // the goal of the source is not known yet, whose Script refuses it later.
     // Outside warning recovery the source is refused for the `with` itself,
@@ -14214,8 +14268,7 @@ begin
             if FModuleSyntaxDetected then
               RaiseModuleWithStatementError(FDeferredWithLine,
                 FDeferredWithColumn);
-            AddUnsupportedFeatureWarning(SWithStatementNeedsNonStrictMode,
-              SSuggestWithStatementNonStrictMode, FDeferredWithLine,
+            AddUnsupportedFeatureWarning(obdWithStatement, FDeferredWithLine,
               FDeferredWithColumn);
           end;
           raise;
@@ -14267,9 +14320,10 @@ begin
 
   if not FFunctionDeclarationsEnabled then
   begin
-    AddUnsupportedFeatureWarning('''function'' declarations are not supported in GocciaScript',
-      'Use arrow functions: const name = (...) => { ... }; for this binding, use method shorthand: ({ name(...) {} }).name',
-      Line, Column);
+    if AIsGenerator then
+      AddUnsupportedFeatureWarning(obdGeneratorDeclaration, Line, Column)
+    else
+      AddUnsupportedFeatureWarning(obdFunctionDeclaration, Line, Column);
     SkippedIsDeclaration := False;
     BeginSkippedRead(SkippedRead);
     try
@@ -14353,6 +14407,8 @@ begin
   end
   else
   begin
+    if Peek.TokenType in STATEMENT_ONLY_TOKENS then
+      RefuseLineEndWithoutSemicolon('Expected ";" after return');
     Value := Expression;
     ConsumeSemicolonOrASI('Expected ";" after return value',
       SSuggestAddSemicolon);
@@ -15809,10 +15865,11 @@ begin
   begin
     if not FFunctionDeclarationsEnabled then
     begin
-      AddUnsupportedFeatureWarning('''function'' declarations are not supported in GocciaScript',
-        'Use arrow functions: const name = (...) => { ... }; for this binding, use method shorthand: ({ name(...) {} }).name',
-        Line, Column);
       Advance;
+      if CheckWithLexicalGoal(gttStar, glgInputElementDiv) then
+        AddUnsupportedFeatureWarning(obdGeneratorDeclaration, Line, Column)
+      else
+        AddUnsupportedFeatureWarning(obdFunctionDeclaration, Line, Column);
       BeginSkippedRead(SkippedRead);
       try
         Result := FunctionStatement(False,
@@ -17300,9 +17357,14 @@ begin
           Methods.Add(MemberName, Method);
       end
       else
+      begin
+        if not IsGetter and not IsSetter and
+           (Peek.TokenType in MEMBER_START_TOKENS) then
+          RefuseLineEndWithoutSemicolon('Expected ";" after property');
         raise TGocciaSyntaxError.Create('Expected "(" for method, "=" for property assignment, or ";" for property declaration',
           CursorLine, CursorColumn, FFileName, FSourceLines,
           SSuggestClassMemberExpectedSyntax);
+      end;
     end;
     CloseClassMemberRanges(Elements, FieldOrder, ElementMark, FieldMark,
       MemberRangeStart, Previous.Span.EndOffset, MemberKey, FieldTypeRanges);
@@ -17529,8 +17591,7 @@ begin
       FDeferredImportMetaColumn);
   // With --warning-unsupported-features the warning was recorded in place.
   if (FDeferredWithLine > 0) and not FWarningUnsupportedFeatures then
-    AddUnsupportedFeatureWarning(SWithStatementNeedsNonStrictMode,
-      SSuggestWithStatementNonStrictMode, FDeferredWithLine,
+    AddUnsupportedFeatureWarning(obdWithStatement, FDeferredWithLine,
       FDeferredWithColumn);
 end;
 
@@ -23810,6 +23871,46 @@ begin
     Token.Column, FFileName, FSourceLines, Error.Suggestion);
 end;
 
+// The type that starts at AStartIndex was refused at the token at ALine and
+// AColumn. When automatic semicolon insertion is off and would have ended the
+// type before it, with a whole type on the lines before, the cursor goes to
+// that token, and what the type ends is refused there for its missing ';'
+// (RefuseLineEndWithoutSemicolon). AInExpression marks an assertion's type,
+// after which an expression can go on: a token of STATEMENT_START_TOKENS goes
+// on none, so nothing is let through.
+function TGocciaParser.TypeEndsAtLineBreak(
+  const ALine, AColumn, AStartIndex: Integer;
+  const AContext: TGocciaTypeGrammarContext;
+  const AInExpression: Boolean): Boolean;
+var
+  Index, DefaultCount: Integer;
+begin
+  Result := False;
+  if FAutomaticSemicolonInsertion then
+    Exit;
+  Index := FTokens.Count - 1;
+  while (Index > AStartIndex) and
+        ((FTokens[Index].StartLine <> ALine) or
+         (FTokens[Index].Column <> AColumn)) do
+    Dec(Index);
+  if (Index <= AStartIndex) or
+     not ((FTokens[Index].TokenType in STATEMENT_START_TOKENS) or
+          not AInExpression and
+          (FTokens[Index].TokenType in EXPRESSION_START_TOKENS)) or
+     not HasLineTerminatorBetween(FTokens[Index - 1], FTokens[Index]) then
+    Exit;
+  DefaultCount := FTypeDefaultCount;
+  if AContext in [tgcAmbientFunction, tgcAmbientVariables] then
+    DefaultCount := -1;
+  Result := TypeGrammarAccepts(FTokens, AContext, AStartIndex, Index,
+    FTypeDefaults, DefaultCount, FTypeGrammarScratch);
+  if not Result then
+    Exit;
+  FCurrent := Index;
+  if AInExpression then
+    FAssertionEndIndex := Index;
+end;
+
 // The '(' after a class field's type: see where ParseClassBody calls it.
 procedure TGocciaParser.RaiseCallAfterFieldType;
 var
@@ -24972,10 +25073,34 @@ function TGocciaParser.CollectTypeAnnotation(
   out ATypeRanges: TGocciaTypeRangeArray): string;
 var
   StartIndex: Integer;
+
+  function EndsAt(const ATokenType: TGocciaTokenType): Boolean;
+  var
+    Terminator: TGocciaTokenType;
+  begin
+    for Terminator in ATerminators do
+      if Terminator = ATokenType then
+        Exit(True);
+    Result := False;
+  end;
+
 begin
   StartIndex := FCurrent;
-  Result := CollectTypeAnnotation(ATerminators, AContextualTerminator,
-    ASecondaryContextualTerminator, AAllowInitialObjectType, ARequireType);
+  try
+    Result := CollectTypeAnnotation(ATerminators, AContextualTerminator,
+      ASecondaryContextualTerminator, AAllowInitialObjectType, ARequireType);
+  except
+    on E: TGocciaSyntaxError do
+    begin
+      if not EndsAt(gttSemicolon) or
+         not TypeEndsAtLineBreak(E.Line, E.Column, StartIndex,
+           tgcAnnotation) then
+        raise;
+      // A return type goes before a body, or ends a signature with its ';'.
+      if EndsAt(gttLeftBrace) then
+        RefuseLineEndWithoutSemicolon('Expected "{" or ";" after return type');
+    end;
+  end;
   ATypeRanges := TypeRangesBetween(tsAnnotation, StartIndex, FCurrent);
 end;
 
@@ -28585,8 +28710,7 @@ begin
           SSuggestOpenParenMethodParameterList);
       SkipUntilSemicolon(ssmAmbientDeclaration);
       // Its type parameters, parameters and return type, with no body.
-      CheckSkippedTypeGrammar(SignatureIndex, SkippedRunEnd(SignatureIndex),
-        tgcAmbientFunction);
+      CheckErasedStatement(SignatureIndex, tgcAmbientFunction);
       // Under ASI the skip ends at the line break after the signature, but a
       // function's body may start the next line: TypeScript reads a '{'
       // there as the body, not as a block (parseFunctionBlockOrSemicolon),
@@ -28873,7 +28997,7 @@ begin
       'Keyword must not contain escaped characters',
       FTokens[TypeIndex].StartLine, FTokens[TypeIndex].Column, FFileName,
       FSourceLines, '');
-  CheckSkippedTypeGrammar(TypeIndex, SkippedRunEnd(TypeIndex), tgcType);
+  CheckErasedStatement(TypeIndex, tgcType);
 end;
 
 // `declare let`, `declare const` or `declare var`, from the token after its
@@ -28887,8 +29011,24 @@ var
 begin
   StartIndex := FCurrent;
   SkipUntilSemicolon(ssmAmbientDeclaration);
-  CheckSkippedTypeGrammar(StartIndex, SkippedRunEnd(StartIndex),
-    tgcAmbientVariables);
+  CheckErasedStatement(StartIndex, tgcAmbientVariables);
+end;
+
+// Holds the skipped statement from AStartIndex to the cursor to the type
+// grammar.
+procedure TGocciaParser.CheckErasedStatement(const AStartIndex: Integer;
+  const AContext: TGocciaTypeGrammarContext);
+begin
+  try
+    CheckSkippedTypeGrammar(AStartIndex, SkippedRunEnd(AStartIndex), AContext);
+  except
+    on E: TGocciaSyntaxError do
+    begin
+      if TypeEndsAtLineBreak(E.Line, E.Column, AStartIndex, AContext) then
+        RefuseLineEndWithoutSemicolon('Expected ";" after declaration');
+      raise;
+    end;
+  end;
 end;
 
 // Starts a walk over the angle brackets of a type alias's type, whose first

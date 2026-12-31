@@ -204,7 +204,7 @@ console.log(discount("20", "TEN"));`,
         label: "By default",
         options: "",
         output: {
-          text: "SyntaxError: '==' (loose equality) is not supported in GocciaScript",
+          text: "SyntaxError: '==' (loose equality) is not supported by default in GocciaScript",
           tone: "failed",
         },
       },

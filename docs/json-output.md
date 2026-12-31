@@ -113,7 +113,8 @@ Each file runs on an engine of its own, freed when the file is done. For a run o
     "message": "Cannot read properties of null (reading 'x')",
     "line": 2,
     "column": 13,
-    "fileName": "script.js"
+    "fileName": "script.js",
+    "feature": null
   },
   "timing": {
     "lex_ns": 0,
@@ -136,7 +137,8 @@ Each file runs on an engine of its own, freed when the file is done. For a run o
         "message": "Cannot read properties of null (reading 'x')",
         "line": 2,
         "column": 13,
-        "fileName": "script.js"
+        "fileName": "script.js",
+        "feature": null
       },
       "timing": {
         "lex_ns": 0,
@@ -165,6 +167,7 @@ Each file runs on an engine of its own, freed when the file is done. For a run o
 | `error.line` | `number \| null` | Source line number (1-based), or `null` if unavailable. For a parse or early compile error, where the error is (a repeated name is reported where it repeats; a few errors report the start of the declaration they are in, such as the `export` keyword of a duplicate `export default`). For a thrown error, where the engine recorded the error was created, the location the human-readable `-->` line shows. A thrown value that is not an engine-created error has no location |
 | `error.column` | `number \| null` | Source column number (1-based), or `null` if unavailable, as for `error.line` |
 | `error.fileName` | `string \| null` | Source file path, or `null` if unavailable. For a thrown error with a recorded location, the file that location is in, which can be a module the input imported. Under `--hide-paths`, relative to the root or `<external>/<name>` ([Errors — Hidden paths](errors.md#hidden-paths)) |
+| `error.feature` | `string \| null` | For a form that is off by default, the switch that turns it on, by its name in `goccia.json` (`"compat-var"`), or `null` for any other error ([Errors — Suggestions](errors.md#suggestions)) |
 | `timing` | `object` | Cumulative phase-level timings in nanoseconds (`*_ns`). The engine lexes, parses and compiles in one step, so `compile_ns` includes lexing and parsing and `lex_ns` and `parse_ns` are 0; a failed run reports its whole time as `exec_ns` |
 | `memory` | `object \| null` | GC and application heap measurements for the run |
 | `memory.gc.liveBytes` | `number` | GC-managed bytes live at the measurement endpoint. This is the report equivalent of `Goccia.gc.bytesAllocated` |
@@ -178,7 +181,7 @@ Each file runs on an engine of its own, freed when the file is done. For a run o
 | `files[].fileName` | `string` | Input file path or `<stdin>`; under `--hide-paths`, shown as `error.fileName` is |
 | `files[].result` | any | The script completion value for that input. Serializes as `null` for both errors and JavaScript `undefined`; use `files[].ok` and `files[].error` to distinguish those cases. |
 
-A limit spent before the entry runs, in a globals module or data file, a manifest or the host environment module, has its own `type` and `message` and names that file as `error.fileName`, in every runner; a `--global` or `--module` value, which has no file, names the entry. In `GocciaTestRunner`, `files[].error` (and its alias `results[].error`) carries the same `type`, `message`, `line`, `column`, and `fileName` fields as `GocciaRunner` when a test file fails to compile, throws while loading, or is stopped by a limit (`--timeout`, `--max-instructions`, an uncatchable `--max-memory` refusal, or a host abort) while loading or running its suites. It also carries them when a globals module or a JavaScript module manifest does not parse, throws an error, or imports a module that does not load; they then name that module and its place. `files[].errorMessage` and `files[].failedTests` keep their flat summary text. A limit's text there is its `error.message` (`file timed out after 300ms`, `Execution exceeded instruction limit of 100000`, the memory limit's message), wherever it was spent: the file's top level, a `describe` body, a hook or a test, and a step before the entry, such as a globals module, whose `fileName` is the file that spent it, with no line or column. Failures outside those cases (other host setup failures, suites that do not finish without hitting a limit, unreadable suite reports, unhandled rejections after the suites finish, heap snapshot round-trip failures, and snapshot finalization failures) leave `error.type` empty and `line`, `column`, and `fileName` as `null`.
+A limit spent before the entry runs, in a globals module or data file, a manifest or the host environment module, has its own `type` and `message` and names that file as `error.fileName`, in every runner; a `--global` or `--module` value, which has no file, names the entry. In `GocciaTestRunner`, `files[].error` (and its alias `results[].error`) carries the same `type`, `message`, `line`, `column`, `fileName`, and `feature` fields as `GocciaRunner` when a test file fails to compile, throws while loading, or is stopped by a limit (`--timeout`, `--max-instructions`, an uncatchable `--max-memory` refusal, or a host abort) while loading or running its suites. It also carries them when a globals module or a JavaScript module manifest does not parse, throws an error, or imports a module that does not load; they then name that module and its place. `files[].errorMessage` and `files[].failedTests` keep their flat summary text. A limit's text there is its `error.message` (`file timed out after 300ms`, `Execution exceeded instruction limit of 100000`, the memory limit's message), wherever it was spent: the file's top level, a `describe` body, a hook or a test, and a step before the entry, such as a globals module, whose `fileName` is the file that spent it, with no line or column. Failures outside those cases (other host setup failures, suites that do not finish without hitting a limit, unreadable suite reports, unhandled rejections after the suites finish, heap snapshot round-trip failures, and snapshot finalization failures) leave `error.type` empty and `line`, `column`, `fileName`, and `feature` as `null`.
 
 ### Compact JSON Output
 
@@ -232,7 +235,8 @@ When a run exceeds the `--timeout` limit, while it compiles or while it runs, th
     "message": "file timed out after 100ms",
     "line": null,
     "column": null,
-    "fileName": "<stdin>"
+    "fileName": "<stdin>",
+    "feature": null
   },
   "timing": { "lex_ns": 0, "parse_ns": 0, "compile_ns": 0, "exec_ns": 100300000, "total_ns": 100300000 },
   "memory": {
@@ -271,7 +275,8 @@ When a run exceeds the `--timeout` limit, while it compiles or while it runs, th
         "message": "file timed out after 100ms",
         "line": null,
         "column": null,
-        "fileName": "<stdin>"
+        "fileName": "<stdin>",
+        "feature": null
       },
       "timing": { "lex_ns": 0, "parse_ns": 0, "compile_ns": 0, "exec_ns": 100300000, "total_ns": 100300000 },
       "memory": null,

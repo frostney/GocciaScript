@@ -65,7 +65,8 @@ type
     opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opLoadHole,
     opGetUpv, opSetUpv,      { R[A] from / to upvalue K: its index is B and C read as one operand (InsUpv) }
     opClose,
-    opGetGlobal, opSetGlobal, opTypeofGlobal, { opSetGlobal: B = 1 when it resolves no reference }
+    { opGetGlobal: B = 1 for an `arguments` that is off by default; opSetGlobal: B = 1 when it resolves no reference }
+    opGetGlobal, opSetGlobal, opTypeofGlobal,
     opGetProp, opSetProp, opGetElem, opSetElem, opDelProp, opDelElem, opIn, opInstanceof,
     opGetSuper, opSetSuper, opLoadHome, opLoadNewTarget,
     opAdd, opSub, opMul, opDiv, opMod, opPow,

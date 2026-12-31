@@ -113,9 +113,10 @@ type
     { the error in parts, for a host's diagnostic: its name and message (ErrorIsError: the thrown value was an
       object with a string name or message, or a syntax error; otherwise ErrorMessage is the thrown value as a
       string), where it was made (the link declaration, first engine-recorded stack frame, or where the source
-      was rejected; ErrorLine 0 when unknown) and the parser's suggestion }
+      was rejected; ErrorLine 0 when unknown), the parser's suggestion, and, for a construct that is off by default,
+      ErrorFeature: the name of the language switch that turns it on, as goccia.json has it ('' otherwise) }
     ErrorIsError: Boolean;
-    ErrorName, ErrorText, ErrorFile, ErrorSuggestion: UnicodeString;
+    ErrorName, ErrorText, ErrorFile, ErrorSuggestion, ErrorFeature: UnicodeString;
     ErrorLine, ErrorColumn: Integer;
     { the stack the error was made with, '' without one }
     ErrorStack: UnicodeString;
@@ -971,6 +972,7 @@ begin
   R.ErrorLine := D.Line;
   R.ErrorColumn := D.Column;
   R.ErrorSuggestion := D.Suggestion;
+  R.ErrorFeature := D.Feature;
 end;
 
 { the report forms of the value at the top of the root stack; False with an exception pending when a conversion threw.
@@ -1035,6 +1037,7 @@ begin
     R.ErrorName := LoadFailed.Name;
     if (EntryKey <> '') and (LoadFailed.Path = EntryKey) then R.ErrorFile := EntryName;
     R.ErrorSuggestion := LoadFailed.Suggestion;
+    R.ErrorFeature := LoadFailed.Feature;
   end
   else
   begin
@@ -2770,6 +2773,7 @@ begin
         R.ErrorLine := ParseErrorLine;
         R.ErrorColumn := ParseErrorColumn;
         R.ErrorSuggestion := ParseErrorSuggestion;
+        R.ErrorFeature := ParseErrorFeature;
         R.ErrorText := Err;
         R.ErrorMessage := Err;
         R.ErrorIsError := True;
@@ -3047,6 +3051,7 @@ begin
   R.ErrorLine := 0;
   R.ErrorColumn := 0;
   R.ErrorSuggestion := '';
+  R.ErrorFeature := '';
   R.ErrorStack := '';
   R.ErrorResolvedPath := '';
   R.HasResult := False;
@@ -3716,6 +3721,7 @@ begin
         Result.ErrorLine := ParseErrorLine;
         Result.ErrorColumn := ParseErrorColumn;
         Result.ErrorSuggestion := ParseErrorSuggestion;
+        Result.ErrorFeature := ParseErrorFeature;
       end;
       { a bytecode file that did not load reports what LoadEntryArtifact wrote }
       ReportSharedCount(Result);
@@ -4407,6 +4413,7 @@ begin
   E.ErrorText := R.ErrorText;
   E.ErrorFile := R.ErrorFile;
   E.ErrorSuggestion := R.ErrorSuggestion;
+  E.ErrorFeature := R.ErrorFeature;
   E.ErrorLine := R.ErrorLine;
   E.ErrorColumn := R.ErrorColumn;
 end;

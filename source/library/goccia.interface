@@ -132,7 +132,7 @@ error : const-error-object?
 value : out value
 
 function goccia_error_name returns text
-| The error's name, such as "TypeError" or "SyntaxError", or "" when it is no error of the script's. This and the three
+| The error's name, such as "TypeError" or "SyntaxError", or "" when it is no error of the script's. This and the four
 | texts below are never NULL, belong to the error and go with it. `length` may be NULL.
 error  : const-error-object?
 length : out size?
@@ -149,6 +149,12 @@ length : out size?
 
 function goccia_error_file returns text
 | The name of the source it was made in, or "".
+error  : const-error-object?
+length : out size?
+
+function goccia_error_feature returns text
+| When the script uses a language feature that is off, the switch that turns it on, by the name that
+| goccia_config_set_language takes, such as "compat-var". Otherwise "".
 error  : const-error-object?
 length : out size?
 
