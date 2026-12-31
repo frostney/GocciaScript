@@ -574,6 +574,13 @@ begin
     Result := CloseIndex;
 end;
 
+function TGocciaTokenList.GetItem(const AIndex: Integer): TGocciaToken;
+begin
+  if (AIndex < 0) or (AIndex >= FCount) then
+    raise EListError.CreateFmt('Token index %d out of bounds (%d tokens)', [AIndex, FCount]);
+  Result := At(AIndex);
+end;
+
 procedure TGocciaTokenList.RecordGroup(const AOpenIndex, ACloseIndex: Integer);
 begin
   if (AOpenIndex < 0) or (ACloseIndex <= AOpenIndex) or
@@ -597,13 +604,6 @@ begin
   Result := GroupClose(AOpenIndex);
   if (Result >= 0) and (At(Result)^.FGroupPartner > 0) then
     Result := -1;
-end;
-
-function TGocciaTokenList.GetItem(const AIndex: Integer): TGocciaToken;
-begin
-  if (AIndex < 0) or (AIndex >= FCount) then
-    raise EListError.CreateFmt('Token index %d out of bounds (%d tokens)', [AIndex, FCount]);
-  Result := At(AIndex);
 end;
 
 function LineTerminatorBetween(const ABefore, AAfter: TGocciaToken): Boolean;
