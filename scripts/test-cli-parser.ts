@@ -19377,6 +19377,10 @@ const work = (text) => {
         ["comparisons of 'new' with a default around a division", 25, 16, { ...alone, open: "c ? (a) : (new C<(p = ", inner: "f<T> / 2", close: ")>)" }],
         ["defaults with an async arrow function in a type", 25, 1.8, { before: "type X = { [", after: "]: 1 };\n", open: "f<(p = c ? async (a) : x => ", inner: "a / 2", close: ") => T>(1)" }],
         ["lists in the bodies of async arrow functions", 25, 16, { ...alone, open: "c ? async (a) : x => f<{ [", inner: "1", close: "]: 1 }> / 2" }],
+        // At each '<' the scan asks whether a substitution ended since then. The
+        // lists in the keys, which it steps over, make the walk over the tokens
+        // between show (3.1 to 3.3; 17 to 21 with that walk).
+        ["lists in the bodies of async arrow functions in templates, with a long list in each key", 12, 7, { ...alone, open: `c ? (a) : ({ [\`\${c ? async (a) : x => f<{ [[${"1,".repeat(300)}1], `, inner: "1", close: "]: 1 }> /x/}`]: 1 })" }],
         ["templates in defaults in a conditional's other branch, before a division", 25, 16, { before: "const h = async () => ", after: ";\n", open: "c ? (a) : (f<(p = `${", inner: "await / 2", close: "}`) => T>())" }],
         ["async arrow functions in templates, past the nesting limit", 80, 16, { ...alone, open: "`${c ? async (a) : x => ", inner: "await / 2", close: "}`" }],
       ] as [string, number, number, NestedText][])

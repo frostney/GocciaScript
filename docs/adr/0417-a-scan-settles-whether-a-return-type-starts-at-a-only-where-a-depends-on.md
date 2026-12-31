@@ -181,6 +181,9 @@ starts further in, where it would not be too deep. Such a program is refused, as
 - So is the end of a template that a bracket in it leaves open: `` c ? (a): T => `${( … )}` : 0 `` around a `}` takes 6, 22
   and 70 ms for the same depths, where it took 1 to 2 ms. Both are refused, and take 1 s at most below the nesting limit.
 - The slowest valid nest found, `` `${c ? async (a) : x => f<{ [[yield / 2, …]]: a / 2 }>(1)}` ``, takes 0.9 s at the
-  deepest level the nesting limit allows, 816 brackets, where it took 6 ms. The slowest refused one that stays below the
+  deepest level the nesting limit allows, 816 brackets, where it took 6 ms. So does
+  `` c ? (a) : ({ [`${c ? async (a) : x => f<{ [ … ]: 1 }> /x/}`]: 1 }) `` at its deepest, 145 pairs, where it took 0.3 s.
+  Past the limit 400 pairs take 12 s to be refused, where they took 2 s
+  ([#4057](https://github.com/frostney/GocciaScript/issues/4057)). The slowest refused one that stays below the
   limit, `c ? (a) : (f<(p = c ? async (a) : x => c ? (a) : (f<(p = … await / 2 …`, takes 1.4 s, where it took 0.4 s.
 - The answer is not asked for past the parser's nesting limit, which refuses the program itself.

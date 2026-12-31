@@ -129,6 +129,7 @@ type
     TOKEN_CHUNK = 1 shl TOKEN_CHUNK_BITS;
     // How many more slots FSlashTokens takes than twice its length.
     SLASH_TOKENS_GROWTH = 16;
+    SUBSTITUTION_ENDS_GROWTH = 16;
   private
     FCount: Integer;
     FChunks: array of PGocciaTokenRec;
@@ -150,8 +151,14 @@ type
     FSlashSerials: array of Integer;
     FSlashTokenCount: Integer;
     FNextSlashSerial: Integer;
+    // The indices, in order, of the tokens that can end a template's
+    // substitution (ClosesSubstitutionFrom): the tail of each template, and
+    // each '}' lexed while a template token stood before it.
+    FSubstitutionEnds: array of Integer;
+    FSubstitutionEndCount: Integer;
     procedure NoteTruncation(const AKept: Integer);
     procedure NoteSlashToken(const AType: TGocciaTokenType); inline;
+    procedure NoteSubstitutionEnd;
     function GetItem(const AIndex: Integer): TGocciaToken;
     function NewSlot: TGocciaToken; inline;
     function FindTemplate(const AToken: TGocciaToken): PGocciaTemplateTokenValue;
@@ -217,9 +224,10 @@ type
     // two runs with the same first and last serial hold the same tokens, and so
     // do all the tokens before the last of them.
     function SlashRun(const AAfter, ABefore: Integer): TGocciaSlashRun;
-    // Whether a template token, one with no substitution included, stands at
-    // or after AIndex.
-    function HasTemplateFrom(const AIndex: Integer): Boolean;
+    // Whether a '}' or a template's tail stands after a token at or after
+    // AIndex that opens a template's substitution. A nest asks this at every
+    // level, so it goes over no token between the two.
+    function ClosesSubstitutionFrom(const AIndex: Integer): Boolean;
     // Unchecked: AIndex must be below Count.
     function At(const AIndex: Integer): TGocciaToken; inline;
     property Count: Integer read FCount;
@@ -366,11 +374,42 @@ begin
   Result.Last := FSlashSerials[EndAt - 1];
 end;
 
-function TGocciaTokenList.HasTemplateFrom(const AIndex: Integer): Boolean;
+procedure TGocciaTokenList.NoteSubstitutionEnd;
 begin
-  Result := (AIndex < FCount) and (Length(FTemplateTokens) > 0) and
-    (FTemplateTokens[High(FTemplateTokens)]^.FStartOffset >=
-     At(AIndex)^.FStartOffset);
+  if FSubstitutionEndCount = Length(FSubstitutionEnds) then
+    SetLength(FSubstitutionEnds,
+      FSubstitutionEndCount * 2 + SUBSTITUTION_ENDS_GROWTH);
+  FSubstitutionEnds[FSubstitutionEndCount] := FCount - 1;
+  Inc(FSubstitutionEndCount);
+end;
+
+function TGocciaTokenList.ClosesSubstitutionFrom(
+  const AIndex: Integer): Boolean;
+var
+  Low, Above, Middle, Start, LastEnd: Integer;
+begin
+  if (FSubstitutionEndCount = 0) or
+     (FSubstitutionEnds[FSubstitutionEndCount - 1] <= AIndex) then
+    Exit(False);
+  Start := At(AIndex)^.FStartOffset;
+  LastEnd := At(FSubstitutionEnds[FSubstitutionEndCount - 1])^.FStartOffset;
+  // The first template token at or after AIndex.
+  Low := 0;
+  Above := Length(FTemplateTokens);
+  while Low < Above do
+  begin
+    Middle := (Low + Above) div 2;
+    if FTemplateTokens[Middle]^.FStartOffset < Start then
+      Low := Middle + 1
+    else
+      Above := Middle;
+  end;
+  while (Low < Length(FTemplateTokens)) and
+        not (FTemplateTokens[Low]^.FType in
+          [gttTemplateHead, gttTemplateMiddle]) do
+    Inc(Low);
+  Result := (Low < Length(FTemplateTokens)) and
+    (FTemplateTokens[Low]^.FStartOffset < LastEnd);
 end;
 
 function TGocciaTokenList.Add(const AType: TGocciaTokenType;
@@ -380,6 +419,8 @@ begin
   Result := NewSlot;
   Result^.FType := AType;
   NoteSlashToken(AType);
+  if (AType = gttRightBrace) and (FTemplateTokens <> nil) then
+    NoteSubstitutionEnd;
   Result^.FLexeme := ALexeme;
   Result^.FStartOffset := AStartOffset;
   Result^.FEndOffset := AEndOffset;
@@ -396,6 +437,8 @@ begin
   Result := NewSlot;
   Result^.FType := AType;
   NoteSlashToken(AType);
+  if AType = gttTemplateTail then
+    NoteSubstitutionEnd;
   Result^.FStartOffset := AStartOffset;
   Result^.FEndOffset := AEndOffset;
   New(V);
@@ -475,6 +518,9 @@ begin
     if (FSlashTokenCount > 0) and
        (FSlashTokens[FSlashTokenCount - 1] = FCount - 1) then
       Dec(FSlashTokenCount);
+    if (FSubstitutionEndCount > 0) and
+       (FSubstitutionEnds[FSubstitutionEndCount - 1] = FCount - 1) then
+      Dec(FSubstitutionEndCount);
     ReleaseTemplate(T);
     T^.FLexeme := '';
     FillChar(T^, SizeOf(TGocciaTokenRec), 0);
@@ -531,6 +577,7 @@ begin
   FCount := 0;
   NoteTruncation(0);
   FSlashTokenCount := 0;
+  FSubstitutionEndCount := 0;
   for I := 0 to High(FTemplateValues) do
     Dispose(FTemplateValues[I]);
   FTemplateTokens := nil;
@@ -553,6 +600,7 @@ begin
   FCount := 0;
   NoteTruncation(0);
   FSlashTokenCount := 0;
+  FSubstitutionEndCount := 0;
   for I := 0 to High(FTemplateValues) do
     Dispose(FTemplateValues[I]);
   FTemplateTokens := nil;
