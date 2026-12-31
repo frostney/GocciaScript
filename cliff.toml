@@ -443,6 +443,13 @@ Code that worked in 0.23.0 can behave differently. Every bytecode file (`.gbc`) 
 """ },
   # #3517 is breaking for Pascal hosts of the sandbox; the CLI is unchanged.
   { pattern = '(?m)^(- feat\(embedding\)!: run programs over files in memory from any host, nested runs included, on the caller.s thread \(#\d+\))$', replace = "$1 — breaking for hosts of `TGocciaSandboxHost`: its unit is `Goccia.Sandbox.Host`, `CompileRootRuns` is `CompileRuns` and compiles nested runs too, callbacks arrive on the thread that called `Run`, with that thread's stack, an exception from a callback while a nested run executes ends the whole run, and `TGocciaSandboxDiffFormat` is in `Goccia.Sandbox.Context` (docs/sandbox-host.md)" },
+  # 0.24.1: what a script sees, in CHANGELOG.md and the release notes. Released from tag 0.24.0, not from main.
+  { pattern = '(?m)^(## \[0\.24\.1\] - [0-9-]+)$', replace = """$1
+
+### Highlights
+
+- **A class that extends another no longer crashes the engine when it gets too many arguments.** A list too long for what is left of the stack could crash the program, or overwrite other memory without an error. It happened with `Reflect.construct`, with `new` through `bind` or a `Proxy`, and with `super(...)` to a parent that itself extends a class. The script now gets a `RangeError: Maximum call stack size exceeded`, which it can catch. The fault is in every version from 0.18.0 to 0.24.0 (#4023).
+- Nothing else changes from 0.24.0. The other changes made since then come with 0.25.0.""" },
 ]
 
 [git]
