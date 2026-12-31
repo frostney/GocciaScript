@@ -4,8 +4,8 @@
  *
  * Unit tests for scripts/layout/ld.bfd, the linker wrapper that links a
  * program again with its code at other addresses (ADR 0243): which procedure
- * a seed moves, how its object's section header is rewritten, and which
- * objects an FPC link script names.
+ * a seed moves, how its object's section header is rewritten, how a random
+ * layout shuffles the objects, and which objects an FPC link script names.
  *
  * Run: bun run scripts/test-layout-ld.ts
  */
@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { spawnSync } from "./test-cli/spawn";
 
 const require = createRequire(import.meta.url);
-const { procedureSections, textAddress, rankSections, sectionsToMove, shiftSection, scriptObjects, scriptPath, layoutSeeds, mapAddresses, mapKey, shiftAt, linePlace, ENGINE_PREFIX } = require("./layout/ld.bfd");
+const { procedureSections, textAddress, rankSections, sectionsToMove, shiftSection, shuffledLayout, scriptObjects, scriptPath, layoutSeeds, mapAddresses, mapKey, shiftAt, linePlace, ENGINE_PREFIX } = require("./layout/ld.bfd");
 
 let passed = 0;
 
@@ -178,6 +178,24 @@ console.log("shiftSection()...");
   assertEqual(String(shiftSection(wide, wideAt[0]).readBigUInt64LE(wideAt[0])), "8192", "a larger alignment stays");
 }
 
+console.log("shuffledLayout()...");
+{
+  // Every third object has no procedure, as startup code has none.
+  const objects = Array.from({ length: 60 }, (_, object) =>
+    object % 3 === 0 ? [] : Array.from({ length: 100 }, (_, i) => ({ name: `.text.n_u${object}_$$_p${i}`, alignAt: i })),
+  );
+  const one = shuffledLayout(objects, "main", "1");
+  assertEqual(one.units.length, 40, "only the objects with procedures");
+  assertEqual([...one.order].sort((a: number, b: number) => a - b), one.units, "each of them once");
+  assertEqual(shuffledLayout(objects, "main", "1"), one, "the same name and seed give the same layout");
+  const share = one.pageStarts.length / 4000;
+  assert(share > 0.01 && share < 0.03, `about one procedure in fifty starts a page (${one.pageStarts.length} of 4000)`);
+  // Two orders of 40 have one object at the same place on average.
+  const alike = (other: { order: number[] }) => one.order.filter((object: number, place: number) => other.order[place] === object).length;
+  assert(alike(shuffledLayout(objects, "main", "2")) < 8, "another seed gives another order");
+  assert(alike(shuffledLayout(objects, "change", "1")) < 8, "another name gives another order for the same seed");
+}
+
 console.log("scriptPath()...");
 {
   assertEqual(scriptPath("/tmp/a b/x.o"), '"/tmp/a b/x.o"', "a path is quoted, spaces and all");
@@ -322,6 +340,41 @@ if (process.platform === "linux" && process.arch === "x64" && binutils("as") && 
     }
     assertEqual(new Set(moves).size, seeds.length, "each seed moves code from another procedure");
     assertEqual(places, [16, 32, 48, 0, 16, 32, 48, 0], "the layouts put the code at each place in a cache line in turn");
+
+    // Random layouts, of a program with ten objects of ten procedures each.
+    const units = Array.from({ length: 10 }, (_, unit) => join(build, `u${unit}.o`));
+    units.forEach((object, unit) => {
+      const source = object.replace(/o$/, "s");
+      const start = unit === 0 ? `.section .text.n_start,"ax",@progbits\n.globl _start\n_start: mov $60, %eax\n xor %edi, %edi\n syscall\n` : "";
+      writeFileSync(source, start + Array.from({ length: 10 }, (_, i) => `.section .text.n_u${unit}p${i},"ax",@progbits\n.balign 16\n.globl p${unit * 10 + i}\np${unit * 10 + i}: ret\n.skip ${(i * 7 + unit) % 40}, 0x90\n`).join(""));
+      const assembled = spawnSync(["as", "--64", "-o", object, source]);
+      assertEqual(assembled.exitCode, 0, `as assembles ${object}: ${assembled.stderr.toString()}`);
+    });
+    writeFileSync(join(build, "units.res"), `INPUT(\n${units.map((object) => `"${object}"`).join("\n")}\n)\nSECTIONS\n{\n  .fpcdata : { KEEP (*(.fpc)) }\n}\nINSERT AFTER .data;\n`);
+    // Each procedure's address in every layout of one name.
+    const shuffled = (name: string, folder: string): Array<{ file: string; at: Map<string, bigint> }> => {
+      mkdirSync(join(build, folder));
+      const output = join(build, folder, "prog");
+      const run = spawnSync(["node", join(import.meta.dir, "layout", "ld.bfd"), "-o", output, "-T", join(build, "units.res"), "-e", "_start"], {
+        env: { ...process.env, GOCCIA_LAYOUT_SEEDS: "1 2 3", GOCCIA_LAYOUT_SHUFFLE: name, TMPDIR: build },
+      });
+      assertEqual(run.exitCode, 0, `the wrapper links ${name}'s random layouts: ${run.stderr.toString()}`);
+      return ["1", "2", "3"].map((seed) => ({ file: `${output}-layout${seed}`, at: symbols(`${output}-layout${seed}`) }));
+    };
+    const main = shuffled("main", "a");
+    const again = shuffled("main", "b");
+    const change = shuffled("change", "c");
+    const unitOrder = (at: Map<string, bigint>) => [...at].sort((a, b) => Number(a[1] - b[1])).map(([name]) => Math.floor(Number(name.slice(1)) / 10));
+    const orders = [...main, ...change].map(({ file, at }) => {
+      assertEqual(at.size, 100, `${file} has every procedure`);
+      assertEqual(spawnSync([file]).exitCode, 0, `${file} runs`);
+      const order = unitOrder(at);
+      assert(order.every((unit, place) => unit === order[place - (place % 10)]), `${file}: an object's procedures stay together`);
+      return order.join();
+    });
+    assertEqual(new Set(orders).size, 6, "each name and seed links the objects in another order");
+    assert(main.some(({ at }) => [...at.values()].some((address) => address % 4096n === 0n)), "a procedure starts on a page of its own");
+    main.forEach(({ file }, i) => assert(readFileSync(file).equals(readFileSync(again[i].file)), `${file}: the same name and seed give the same program`));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

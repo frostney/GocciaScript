@@ -6,6 +6,7 @@
 
 - **Placement moves benchmarks** — Where a binary's code sits changes its speed without changing its work, by up to 15% on PR micro-benchmarks for a change that only moves code ([#1917](https://github.com/frostney/GocciaScript/issues/1917))
 - **Code layouts** — `scripts/layout/ld.bfd` links a program again with its code at other addresses and the same instructions; the PR comparison runs each build over five of them ([Benchmarks](benchmarks.md#pr-benchmark-comparison), [ADR 0243](adr/0243-pr-benchmark-runs-measure-other-code-layouts.md))
+- **Shuffled layouts** — A row can stay slower in all five although the change adds no work; [`GOCCIA_LAYOUT_SHUFFLE`](#a-row-that-stays-slower-in-every-layout) links the objects in random orders, which settles it
 - **Stack places** — Where a benchmark thread's stack starts changes its speed too, by more than 20%, and a few bytes of thread variables move it; each run of the PR comparison starts it at another place ([#3723](https://github.com/frostney/GocciaScript/issues/3723), [ADR 0397](adr/0397-each-pr-benchmark-run-starts-its-stack-at-another-place.md))
 - **Hardware counters** — Where `perf` can count, the AWFY driver records instructions retired and cache misses per sample, which tell work from placement directly
 
@@ -94,16 +95,52 @@ request, or one of the pull request's is as fast as `main`, placement can explai
 the row. Few places are slow, so finding no slow one of `main` does not rule
 placement out.
 
-A row can stay slower in all five layouts although the change adds no work.
-With [#3739](https://github.com/frostney/GocciaScript/pull/3739),
-`spread attributes` was 1 to 7% slower on one version of `main` and 2 to 6%
-faster on another, on the same four runners and with the same work within 0.5%.
-To see whether the change is the cause, count the instructions both builds
-execute, for example with `valgrind --tool=cachegrind`, then measure the same
-change on two versions of `main`: a slowdown the change causes shows on both.
-The likely explanation, which was not measured, is that the seeds pad both
-builds at the same procedures, so an offset between the two can stay the same in
-every layout.
+### A row that stays slower in every layout
+
+A row can stay slower in all five layouts, and on two versions of `main`,
+although the change adds no work. The seeds pad both builds at the same few
+places, so an offset between the two can stay the same in every layout.
+[#4013](https://github.com/frostney/GocciaScript/pull/4013) showed it with
+`Array.from 10 elements` in the interpreter, on two versions of `main`. These
+are its cycles as a ratio to `main`'s, with two standard errors, on one AMD
+EPYC machine:
+
+| Layouts | #4013 against `main` | `main` against `main` |
+| --- | ---: | ---: |
+| Ten from the seeds | 1.054 ± 0.027 | 1.002 ± 0.035 |
+| 40 shuffled ones of each | 0.990 ± 0.027 | 1.002 ± 0.033 |
+
+The change executes 0.2% fewer instructions there. First count the
+instructions both builds execute, for example with
+`valgrind --tool=cachegrind`. When they are the same and the row stays slower,
+shuffle the layouts: `GOCCIA_LAYOUT_SHUFFLE` has each seed link the objects in a
+random order and start one procedure in fifty on a page of its own. Its value
+is a name for the build, and the name and the seed decide the layout, so give
+the two builds different names. Build each in a checkout of its own, then run
+both over many layouts, here 39:
+
+```bash
+# in the checkout of main, and in the change's with the name `change`
+GOCCIA_LAYOUT_SHUFFLE=main GOCCIA_LAYOUT_SEEDS="$(seq -s ' ' 1 39)" \
+  lwpt build --mode release --no-cache benchmarkrunner-layouts
+
+# in the change's checkout
+runners() { for seed in $(seq 1 39); do echo "$1 $2/build/layouts/GocciaBenchmarkRunner-layout$seed"; done; }
+node scripts/benchmark-ab.js $(runners --baseline ../main) $(runners --candidate .) \
+  --repetitions 39 --baseline-output main.json --candidate-output change.json benchmarks/arrays.js
+node -e '
+  const [main, change] = ["main.json", "change.json"].map((file) => require(path.resolve(file)).files.flatMap((f) => f.benchmarks));
+  main.forEach(({ name, repetitionOpsPerSec: ops }, i) => {
+    const logs = ops.map((value, r) => Math.log(value / change[i].repetitionOpsPerSec[r]));
+    const mean = logs.reduce((a, b) => a + b) / logs.length;
+    const error = 2 * Math.sqrt(logs.reduce((sum, x) => sum + (x - mean) ** 2, 0) / (logs.length - 1) / logs.length);
+    console.log(name, Math.exp(mean).toFixed(3), "±", error.toFixed(3));
+  });'
+```
+
+The last command prints the change's time as a ratio to `main`'s. When 1 lies
+within the error, no slowdown is shown. `main` against `main` under a third
+name shows how far the measurement itself is off.
 
 ## Stack places
 
