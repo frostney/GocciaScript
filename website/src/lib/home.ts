@@ -286,7 +286,7 @@ console.log(fibonacci(20));`,
     id: "clock",
     label: "Clock and randomness",
     flags: ["--deterministic", "--host-environment"],
-    text: "By default, a script gets the machine's time and random numbers. You can fix both, so every run gets the same ones, or supply your own.",
+    text: "By default, a script gets the machine's time and random numbers. You can fix both, so every run gets the same ones. A seed gives you other random numbers, which come back each time you use it. You can also supply your own.",
     script: "inn.js",
     code: `const now = Temporal.Now.plainDateTimeISO();
 const roll = 1 + Math.floor(Math.random() * 20);
@@ -305,6 +305,12 @@ console.log(String(now).slice(0, 16), "roll:", roll);`,
         label: "Fixed",
         options: "--deterministic",
         output: { text: "1970-01-01T00:00 roll: 18", tone: "passed" },
+      },
+      {
+        id: "seeded",
+        label: "With a seed",
+        options: "--deterministic=42",
+        output: { text: "1970-01-01T00:00 roll: 15", tone: "passed" },
       },
       {
         id: "yours",
