@@ -1,6 +1,7 @@
 // a truth test that meets a value its compiled code does not decide itself (a string or a BigInt after objects) leaves
 // that code: an object the code had not allocated must be made there, for the code that runs on. Each function is hot
-// with values the test decides, then gets the others.
+// with values the test decides, then gets the others; literalFromBigInt gets BigInts from the start, so its test is
+// compiled without having seen an object.
 let bad = 0;
 function check(what, got, want) { if (!Object.is(got, want)) { bad++; if (bad < 20) console.log('FAIL', what, got, want); } }
 const HOT = 3000;
@@ -38,7 +39,8 @@ for (let k = 0; k < HOT; k++) {
   check('inlined, object', inlined(v), v ? 1225 : 100);
 }
 for (let k = 0; k < HOT; k++) {
-  const v = k % 2 ? text('te', 'xt') : text('', ''), n = k % 2 ? 1n : 0n;
+  // (the true ones first: the first exit then runs twoNames' store through one name and its read through the other)
+  const v = k % 2 ? text('', '') : text('te', 'xt'), n = k % 2 ? 0n : 1n;
   check('literal, string', JSON.stringify(literal(v)), v ? '{"r":1,"a":1}' : '{"a":1}');
   check('literalFromBigInt', JSON.stringify(literalFromBigInt(n)), n ? '{"r":1,"a":1}' : '{"a":1}');
   check('fields, BigInt', fields(n), n ? 1225 : 100);
