@@ -5031,6 +5031,7 @@ static void *fail_in_a_clean_up(void *unused) {
 
 static void wait_there(void *data) {
   struct turn *turn = data;
+  fault_settings = read_settings(); /* a fiber begins with Windows's own, which gcc's start had changed for the thread */
   lib.goccia_unref(evaluate(turn->engine, "waitInCallback()"));
 }
 
