@@ -6795,6 +6795,50 @@ await section("URL and URLSearchParams: accented text, U+FFFE and U+FFFF survive
   }
 });
 
+await section("A nested run's texts end their lines with a line feed on every system (#3995)...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "prints.js"), 'console.log("a\\nb");\nconsole.log("c");\n');
+    writeFileSync(join(tmp, "throws.js"), 'throw new Error("one\\r\\ntwo");\n');
+    writeFileSync(join(tmp, "imports.js"), 'import "./none.js";\n');
+    writeFileSync(join(tmp, "writes.js"), 'import fs from "fs";\nfs.writeFileSync("/a\\r\\nb.txt", "x\\r\\ny\\n");\n');
+    writeFileSync(join(tmp, "main.js"), [
+      'import { $, runScript } from "goccia";',
+      "const run = (path, options) => runScript(path, { sandbox: true, copy: [path], ...options });",
+      "const show = (name, text) => console.log(name + JSON.stringify(text));",
+      'show("stdout ", run("/prints.js").stdout);',
+      'show("error ", run("/throws.js").error);',
+      'show("stderr ", run("/throws.js").stderr);',
+      'show("import ", run("/imports.js").error);',
+      'show("no file ", runScript("/none.js").stderr);',
+      'show("no copy ", run("/none.js").stderr);',
+      'show("diff ", run("/writes.js", { diff: "unified" }).diff);',
+      'show("json ", run("/writes.js", { diff: "json" }).diff.includes("\\r"));',
+      'show("shell ", String((await $`goccia /none.js`.nothrow()).stderr));',
+      "",
+    ].join("\n"));
+    const { exitCode, stdout, stderr } = spawnSync([resolve(RUNNER), "main.js", "--copy", ".=/"], { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+    // each text is JSON, so its line ends are not those of the runner's own output
+    const got = stdout.toString().split(/\r?\n/).filter((line) => /^[a-z ]+ ("|false|true)/.test(line)).join("\n");
+    // what a script writes itself, its carriage returns included, stays
+    const expected = [
+      String.raw`stdout "a\nb\nc\n"`,
+      String.raw`error "Error: one\r\ntwo\n  --> /throws.js:1:7\n"`,
+      String.raw`stderr "Error: one\r\ntwo\n  --> /throws.js:1:7\n\n"`,
+      String.raw`import "RuntimeError: Module not found: \"./none.js\" (resolved to \"/none.js\")\n  --> /imports.js:1:1\n"`,
+      String.raw`no file "sandbox entry file not found: /none.js\n"`,
+      String.raw`no copy "/none.js: no such file or directory\n"`,
+      String.raw`diff "--- /a\r\nb.txt\n+++ /a\r\nb.txt\n@@ sandbox file changed @@\n+x\r\n+y\n"`,
+      String.raw`json false`,
+      String.raw`shell "sandbox entry file not found: /none.js\ngoccia: sandbox entry file not found: /none.js\n"`,
+    ].join("\n");
+    if (exitCode !== 0 || got !== expected)
+      throw new Error(`a nested run's texts should be\n${expected}\ngot (exit ${exitCode}):\n${got}\n${stderr.toString()}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Text that never leaves the engine is the same under every locale (#2837, ADR 0280)...", async () => {
   const tmp = makeTmp();
   try {

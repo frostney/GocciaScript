@@ -127,6 +127,9 @@ type
     constructor Create;
     destructor Destroy; override;
     procedure CaptureConsole(const AMethod, ALine: UnicodeString);
+    { What ends each line of the run's texts: a nested run's go to a script, which gets the same ones on every
+      system. The root's are the host's, with the system's line break. }
+    function LineBreak: string;
     property Host: TGocciaSandboxHost read FHost;
   end;
 
@@ -359,6 +362,14 @@ begin
   FResolver.Free;
   EndShares;
   inherited Destroy;
+end;
+
+function TGocciaSandboxRun.LineBreak: string;
+begin
+  if Parent = nil then
+    Result := sLineBreak
+  else
+    Result := #10;
 end;
 
 procedure TGocciaSandboxRun.CaptureConsole(const AMethod, ALine: UnicodeString);
@@ -659,7 +670,7 @@ begin
       { a set-up step spent the limit before the entry ran: the run's own abort }
       EndOnAbort(E.Aborted, E.Message);
       if (E.Location <> '') and (FResult.ErrorMessage <> '') then
-        FResult.ErrorMessage := FResult.ErrorMessage + sLineBreak + E.Location;
+        FResult.ErrorMessage := FResult.ErrorMessage + LineBreak + E.Location;
     end;
     on E: EGocciaValueError do
     begin
@@ -760,9 +771,10 @@ begin
       end;
     end;
   end;
+  Output.LineBreak := LineBreak;
   FResult.Output := Output.Text;
   if FResult.ErrorMessage <> '' then
-    FResult.ErrorOutput := FResult.ErrorMessage + sLineBreak;
+    FResult.ErrorOutput := FResult.ErrorMessage + LineBreak;
 end;
 
 { inside the caller's engine, which counts as in use: one that is idle, when the host starts a nested run, would
@@ -944,11 +956,12 @@ var
 begin
   Run := TGocciaSandboxRun.Create;
   try
+    Run.Parent := AParent;
     if not AContext.Fs.IsFile(AEntryPath) then
     begin
       { the entry is an argument, and for a nested run the guest chose it }
       Run.EndAs(sfkScriptError, 'sandbox entry file not found: ' + AEntryPath);
-      Run.FResult.ErrorOutput := Run.FResult.ErrorMessage + sLineBreak;
+      Run.FResult.ErrorOutput := Run.FResult.ErrorMessage + Run.LineBreak;
       Exit(Run.FResult);
     end;
     Run.FHost := Self;
@@ -959,7 +972,6 @@ begin
     {$ENDIF}
     Run.FText := AContext.Fs.SnapshotReadAllText(AEntryPath);
     Run.Source := CreateFileTextLines(Run.FText);
-    Run.Parent := AParent;
     if FAttached = nil then
       Run.TimeoutMilliseconds := FTimeoutMilliseconds;
     if AParent = nil then
@@ -1004,7 +1016,7 @@ begin
   Result.ExitCode := 1;
   Result.FailureKind := AKind;
   Result.ErrorMessage := AMessage;
-  Result.ErrorOutput := AMessage + sLineBreak;
+  Result.ErrorOutput := AMessage + #10;
 end;
 
 function TGocciaSandboxHost.ExecuteNested(const AContext: TGocciaSandboxContext;
@@ -1072,9 +1084,9 @@ begin
       begin
         Result.DiffRequested := True;
         if AOptions.DiffFormat = SANDBOX_DIFF_FORMAT_UNIFIED then
-          Result.Diff := ChildContext.DiffUnified(False)
+          Result.Diff := ChildContext.DiffUnified(False, #10)
         else
-          Result.Diff := ChildContext.DiffJson(True);
+          Result.Diff := ChildContext.DiffJson(True, False, #10);
       end;
     except
       { these end the calling run too }
