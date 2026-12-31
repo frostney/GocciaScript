@@ -602,7 +602,9 @@ scripts/engine/unit-fpc.sh runner \
 # (a refused compile of the JIT does not end the run)
 export GOCCIA_JIT=0
 GOCCIA_GC_VERIFY=1 timeout 600 build/setup-no-memory-test
-GOCCIA_NO_SNAPSHOT=1 timeout 300 build/setup-no-memory-test 'a new realm'
+for case in 'a new realm' Temporal; do
+  GOCCIA_NO_SNAPSHOT=1 timeout 300 build/setup-no-memory-test "$case"
+done
 zones=$(mktemp -d)
 mkdir "$zones/Europe"
 cp /usr/share/zoneinfo/Asia/Tokyo "$zones/Europe/Berlin"

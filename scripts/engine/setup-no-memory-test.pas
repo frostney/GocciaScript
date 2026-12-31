@@ -367,6 +367,7 @@ var
     R: TGocciaRunResult;
     Turns: Integer;
   begin
+    Result := '';
     try
       Refused := False;
       if not ACase.Arms then Arm(RefuseAt);
