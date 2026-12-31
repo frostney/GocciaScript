@@ -309,6 +309,7 @@ type
     FDiagnosticPathRoot: UnicodeString;
     FCoverage: Boolean;
     FRandomRoot: IGocciaHostRandom;
+    FDeterministicSeed: Int64;
     FProfileOpcodes, FProfileFunctions: Boolean;
     FJSModuleSources: Boolean;
     { the engine's place on its thread, which counts the entries under way (a host callback such as a module provider
@@ -387,6 +388,7 @@ type
     function AuditFromScript(Kind: TAuditKind; Allow: Boolean; const Subject, Reason: UnicodeString): Boolean;
     procedure SetCapabilities(const Value: TGocciaCapabilities);
     procedure SetProjectRoot(const Value: string);
+    procedure SetDeterministicSeed(const Value: Int64);
     procedure SetResolver(Value: TModuleResolver);
     procedure SetFallback(const Value: TModuleFallback);
     procedure SetContentCheck(const Value: TModuleContentCheck);
@@ -745,6 +747,10 @@ type
     { GocciaScript's deterministic profile (--deterministic): the epoch and monotonic clocks at 0, the time zone
       UTC, the default locale en-US, Math.random a seeded stream; set before the first run or PrepareHost }
     property Deterministic: Boolean read FDeterministic write FDeterministic;
+    { the seed of a deterministic engine's Math.random (--deterministic=<seed>): 0, the default, to
+      TGocciaHostEnvironment.MaximumDeterministicSeed; any other raises EArgumentOutOfRangeException. Set before the
+      first run or PrepareHost. An engine template serves every seed: it is no part of its settings }
+    property DeterministicSeed: Int64 read FDeterministicSeed write SetDeterministicSeed;
     { a deterministic engine's Math.random stream for realm 0 (a parent's ForkRandom), instead of the profile's
       seed }
     property RandomRoot: IGocciaHostRandom read FRandomRoot write FRandomRoot;
@@ -2102,6 +2108,14 @@ begin
   else Result := CanonicalCapabilityPath(EntryDirectory);
 end;
 
+procedure TGocciaEngine.SetDeterministicSeed(const Value: Int64);
+begin
+  if (Value < 0) or (Value > TGocciaHostEnvironment.MaximumDeterministicSeed) then
+    raise EArgumentOutOfRangeException.CreateFmt('DeterministicSeed is %d, not a whole number from 0 to %d',
+      [Value, TGocciaHostEnvironment.MaximumDeterministicSeed]);
+  FDeterministicSeed := Value;
+end;
+
 function TGocciaEngine.ForkRandom: IGocciaHostRandom;
 var Use: TEngineUse;
 begin
@@ -2181,7 +2195,7 @@ begin
     if Clocks then UseDeterministicClocks;
     SetLength(FRandoms, 1);
     if FRandomRoot <> nil then FRandoms[0] := FRandomRoot
-    else FRandoms[0] := TGocciaSeededHostRandom.Create(TGocciaHostEnvironment.DeterministicSeed);
+    else FRandoms[0] := TGocciaSeededHostRandom.Create(UInt64(FDeterministicSeed));
     FRandomForks := 0;
     HostRandom := NextRandom;
   end

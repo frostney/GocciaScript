@@ -86,7 +86,10 @@ type
     const DeterministicMonotonicNanoseconds: Int64 = 0;
     const DeterministicTimeZone = 'UTC';
     const DeterministicLocale = 'en-US';
-    const DeterministicSeed: UInt64 = 0;
+    { the profile's largest seed: a script, a JSON or TOML config and every
+      host's language hold each whole number up to it exactly
+      (Number.MAX_SAFE_INTEGER) }
+    const MaximumDeterministicSeed: Int64 = 9007199254740991;
 
     constructor Create; overload;
     constructor Create(const AClock: IGocciaHostClock;
@@ -313,7 +316,7 @@ end;
 procedure TGocciaHostEnvironment.UseDeterministicProfile;
 begin
   Configure(DeterministicClock,
-    TGocciaSeededHostRandom.Create(DeterministicSeed));
+    TGocciaSeededHostRandom.Create(0));
 end;
 
 class function TGocciaHostEnvironment.DeterministicClock: IGocciaHostClock;

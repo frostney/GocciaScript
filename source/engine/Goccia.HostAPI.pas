@@ -2152,10 +2152,16 @@ begin
   Sink := ConsoleSink;
   if Assigned(Sink) then
     try
-      Sink(ArgStr(Args, Argc, 2), ArgStr(Args, Argc, 1));
+      { as a host's function (Goccia.Handles CallFunction) }
+      try
+        Sink(ArgStr(Args, Argc, 2), ArgStr(Args, Argc, 1));
+      except
+        on E: EGocciaValueError do
+          if E.Status < gvsThrown then raise else Exit(ThrowValueError(E));
+        { the host has no room to keep the line (TGocciaEngine.ChargeHostMemory) }
+        on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
+      end;
     except
-      { the host has no room to keep the line (TGocciaEngine.ChargeHostMemory) }
-      on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;

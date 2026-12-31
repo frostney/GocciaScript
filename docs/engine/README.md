@@ -533,12 +533,17 @@ the engine collects once, so a caller's cleanup that came due during a nested ru
 
 ### Module reload
 
-A module record read from a regular file remembers when the file was last modified (`Goccia.Modules`): the host's file system
-says so to the microsecond (`TryHostFileModifiedTime`), or a sandbox's virtual one through `SetFileTimeHook`. A request
-that finds the record settled and the file newer loads it again
+A module record read from a regular file, source or data (JSON, text, bytes, TOML and the other formats), remembers when
+the file was last modified (`Goccia.Modules`): the host's file system says so to the microsecond
+(`TryHostFileModifiedTime`), or a sandbox's virtual one through `SetFileTimeHook`. A request that finds the record
+settled and the file newer loads it again
 ([ADR 0139](../adr/0139-a-reload-links-into-the-cached-module-record.md)): a changed module gives a later `import()` its
 new version, and an import that failed is retried. The old record is superseded rather than refilled, so what imported
-it keeps its bindings. Under `--deterministic` a sandbox stamps every file with the epoch, so nothing reloads.
+it keeps its bindings; once no module that imported it is left and no `import()` of it is under way, its values go with
+the last reference a script holds (`ReleaseReplaced`), also when it never linked or evaluated. Until the engine is
+destroyed there stay its compiled code, the `import.meta` object when a function of it reads that, and its error when a
+deferred namespace was made of it. Under `--deterministic` a sandbox stamps every file with the epoch, so nothing
+reloads. A data file that did not load leaves no record: each import reads it again, whatever its time.
 
 ### GocciaTestRunner
 

@@ -920,18 +920,25 @@ function NativeStackHolds(Bytes: PtrUInt): Boolean; noinline;
 function NativeGuardLimit: PtrUInt;
 {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
 const
-  { a host whose call stack the program cannot see (HostPlatform.inc): how deeply the guarded entries (Goccia.VM's
-    CallValue, Construct and GeneratorResume) may nest before NativeStackLow is True. With the 984 KB stack V8 gives
-    WebAssembly by default, the deepest of them (a construct or a proxy trap recursing through the interpreter)
-    overflowed it past 450; this limit with the loan, the re-entry headroom and the backstop stays at 400 }
-  NATIVE_DEPTH_MAX = 300;
+  { a host whose call stack the program cannot see (HostPlatform.inc): what a guarded entry (Goccia.VM's CallValue,
+    Construct and GeneratorResume) counts in NativeDepth. A native that recurses by itself counts less for each of
+    its levels, as its frames are smaller, and puts NativeDepth back when it ends }
+  NATIVE_DEPTH_ENTRY = 16;
+  { what a level of a value counts where JSON walks it or Goccia.ValueCopy copies it: a getter, a toJSON or a reviver
+    can start another walk, whose levels come on top }
+  NATIVE_DEPTH_LEVEL = 4;
+  { how deep that nesting may be before NativeStackLow is True. With the 984 KB stack V8 gives WebAssembly by
+    default, the deepest entries (a construct or a proxy trap recursing through the interpreter) overflowed it past
+    450; this limit with the loan, the re-entry headroom and the backstop stays at 400 }
+  NATIVE_DEPTH_MAX = 300 * NATIVE_DEPTH_ENTRY;
   { what a realm's set-up borrows of that depth (the depth counterpart of Goccia.VM's REALM_STACK_LOAN) }
-  NATIVE_DEPTH_LOAN = 50;
+  NATIVE_DEPTH_LOAN = 50 * NATIVE_DEPTH_ENTRY;
 threadvar
-  { the guarded entries' nesting, and the depth lent beyond NATIVE_DEPTH_MAX (NativeDepthLend). Goccia.VM reads and
-    writes NativeDepth directly, without the noinline accessor docs/core-patterns.md asks for: that rule keeps x86
-    native TLS from an absolute relocation, and only WebAssembly (and Lakon) define GOCCIA_HIDDEN_CALL_STACK, where
-    threadvars are not x86 TLS (on wasm32-wasip1 they are plain globals) }
+  { the nesting of the guarded entries and of natives that recurse, and the depth lent beyond NATIVE_DEPTH_MAX
+    (NativeDepthLend). Other units read and write NativeDepth directly, without the noinline accessor
+    docs/core-patterns.md asks for: that rule keeps x86 native TLS from an absolute relocation, and only WebAssembly
+    (and Lakon) define GOCCIA_HIDDEN_CALL_STACK, where threadvars are not x86 TLS (on wasm32-wasip1 they are plain
+    globals) }
   NativeDepth, NativeDepthLent: Integer;
 { NATIVE_DEPTH_LOAN more depth lent (a realm's set-up, as NativeGuardLend lends it stack); the depth lent before, for
   NativeDepthRestore, which puts it back as it was however often it is called }

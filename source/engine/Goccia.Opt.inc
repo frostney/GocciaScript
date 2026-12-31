@@ -8360,7 +8360,7 @@ begin
   if (O^.OKind <> okFunction) or (((O^.OFlags and 1) <> 0) and (OOpOf(T^.Code[K]) <> opNew)) or
      (Depth >= OPT_INLINE_DEPTH) then Exit;
   { (another realm's function is not inlined: OInlTargetOf) }
-  if MultiRealmAny and (FnRealm(O) <> CurRealm) then Exit;
+  if MultiRealm and (FnRealm(O) <> CurRealm) then Exit;
   C := PFuncTemplate(O^.Native);
   if (C = OT) or (C = T) or not OInlEligible(C, OOpOf(T^.Code[K]) = opNew) then Exit;
   if (OOpOf(T^.Code[K]) = opNew) and (Pointer(O^.Shape) <> C^.CtorFnShape) then Exit;
@@ -9172,7 +9172,7 @@ begin
   if (O^.OKind <> okFunction) or (((O^.OFlags and 1) <> 0) and (OOpOf(I) <> opNew)) then Exit;
   { an inlined body runs in the region's realm, the current one: another realm's function is the baseline's call
     (which leaves it to the interpreter). The guard's template is one realm's: each realm has its own templates }
-  if MultiRealmAny and (FnRealm(O) <> CurRealm) then Exit;
+  if MultiRealm and (FnRealm(O) <> CurRealm) then Exit;
   T := PFuncTemplate(O^.Native);
   { (an inlined constructor allocates its this inline, past AllocCell: not under GCStress, whose collections and
     GCStressAt's countdown run in AllocCell, as NewObj's inline allocation is not) }
@@ -9239,7 +9239,7 @@ begin
   if OOpOf(OIns(K)) <> opCall then Exit;
   { the template's own call whose template guard failed too (ofbProp): the callee the frame holds and those its
     guards found (XOptNoteCallee), each behind a test of its template; any other callee the baseline's call }
-  if (Par < 0) and (OVRole[K] = 0) and ((OFb(K) and ofbProp) <> 0) and not MultiRealmAny then
+  if (Par < 0) and (OVRole[K] = 0) and ((OFb(K) and ofbProp) <> 0) and not MultiRealm then
   begin
     T := OInlTargetOf(K, Par, OSpecValue(OSpecFr, K, OA(OIns(K)), 0));
     if T <> nil then begin Ts[0] := T; N := 1; end;
@@ -10564,7 +10564,7 @@ begin
   SetLength(OAllocCap, OVLen + 1); SetLength(ODefSlot, OVLen + 1);
   SetLength(ODefShape, OVLen + 1); SetLength(ODefNew, OVLen + 1);
   for K := 0 to OVLen do begin OAllocCap[K] := -1; ODefSlot[K] := -1; ODefShape[K] := nil; ODefNew[K] := nil; end;
-  if not GCStress and not MultiRealmAny and (OptAlloc <> 0) then
+  if not GCStress and not MultiRealm and (OptAlloc <> 0) then
     for K := 0 to OVLen - 1 do
       if (OOpOf(OIns(K)) = opNewObj) and (OVRole[K] in [0, 2]) then OAllocSpec(K);
   for K := 0 to OVLen - 1 do
