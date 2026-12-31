@@ -27,6 +27,7 @@ uses
   Goccia.Agent,
   Goccia.Clone,
   Goccia.Core,
+  Goccia.Handles,
   Goccia.Embed,
   Goccia.FetchTransport,
   Goccia.HostAPI,
@@ -874,6 +875,7 @@ end;
 
 procedure CheckCallbackErrors;
 var Host: THost; R: TGocciaRunResult; Value: TValue; Errors: string; Work: TWork; Top, Turns: Integer; Raised: Boolean;
+  Values: IGocciaValues; Later, Promise, Reason: TGocciaHandle; State: TGocciaPromiseState;
 begin
   Host := THost.Create;
   try
@@ -930,6 +932,37 @@ begin
       'a handled rejection');
     for Turns := 1 to 100 do CheckDone(Host.Call('quiet', VUndefined, Value), 'a handled rejection');
     Check(RejectionMark = 0, Format('%d handled rejections are kept', [RejectionMark]));
+    { the promise of a handle is no failure while the host can ask about it: once asked it is handled, and let go of without
+      that it fails the next step }
+    CheckOk(Host.Engine.Start('/held.js', 'globalThis.later = async () => {' +
+      '  await new Promise((done) => setTimeout(done, 0)); throw new RangeError("held"); };'), 'a function that rejects');
+    Values := Host.Engine.Values;
+    Later := Values.GetProperty(Values.GlobalObject, 'later');
+    for Turns := 0 to 1 do
+    begin
+      Promise := Values.Call(Later, Values.Undefined, []);
+      CheckDone(RunAll(Host), 'a rejected promise that the host holds');
+      if Turns = 1 then
+      begin
+        Reason := Values.PromiseResult(Promise, State);
+        Check((State = gpsRejected) and (Values.ToText(Reason) = 'RangeError: held'), 'the promise''s result');
+      end;
+      Values.Release(Promise);
+      if Turns = 0 then CheckFailed(Host.Engine.RunPending(-1), 'RangeError: held', 'a rejection that the host let go of');
+      CheckDone(RunAll(Host), 'a rejection that was returned or asked about');
+    end;
+    { nor does it fail a run, which another one's rejection does }
+    Promise := Values.Call(Later, Values.Undefined, []);
+    CheckOk(Host.Engine.Run('/beside.js', '1;'), 'a run beside a promise that the host holds');
+    CheckFailed(Host.Engine.Run('/own.js', 'Promise.reject(new RangeError("own"));'), 'RangeError: own',
+      'a run''s own rejection');
+    Values.Release(Promise);
+    CheckFailed(Host.Engine.RunPending(-1), 'RangeError: held', 'a rejection let go of after a run');
+    { a run fails on its own result too, whose handle it would have given only then }
+    Host.Engine.ResultForm := grfValue;
+    CheckFailed(Host.Engine.Run('/result.js', 'Promise.reject(new RangeError("result"));'), 'RangeError: result',
+      'a run whose result is rejected');
+    Host.Engine.ResultForm := grfNone;
   finally
     Host.Free;
   end;

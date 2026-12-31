@@ -3,7 +3,7 @@ unit Goccia.Promise;
   (27.7).
 
   A promise is an okPromise object: Aux1 the result, Aux2 its reactions (undefined, one reaction, or an array of
-  them), Pad the state, OFlags bit 1 [[PromiseIsHandled]], bit 2 in the global's outstanding rejected promises
+  them; once rejected, where the host was last found to hold it, THostHolds), Pad the state, OFlags bit 1 [[PromiseIsHandled]], bit 2 in the global's outstanding rejected promises
   (HTML 8.1.4.7) and bit 4 its unhandledrejection event canceled (ADR 0282).
   A reaction is a value array [kind, onFulfilled, onRejected, capability]. The capability is undefined (none),
   a promise object (a capability of %Promise% itself, settled directly: no resolving functions are made), or a
@@ -44,9 +44,13 @@ function TakeJobErrors: TValue;
 procedure DiscardJobs;
 { drops, without running them, the jobs queued after the oldest Keep }
 procedure DiscardJobsAfter(Keep: Integer);
+type
+  { whether the host holds the promise P: it can still ask what became of it, so P is not one that nothing handled yet
+    (ADR 0444). APlace is where it was found to hold P the last time, -1 for nowhere, and where it is found now }
+  THostHolds = function(P: TValue; var APlace: Int32): Boolean of object;
 { clears unhandled rejections without allocating the report that TakeRejections returns, and the rejection events
-  not yet fired }
-procedure DiscardRejections;
+  not yet fired. A promise that the host holds stays tracked (AHolds nil: none does) }
+procedure DiscardRejections(const AHolds: THostHolds);
 { HTML 8.1.6.4 HostPromiseRejectionTracker and 8.1.4.7 "notify about rejected promises", for a host whose global object
   fires unhandledrejection and rejectionhandled (ADR 0282). With SetRejectionEvents on, a promise rejected with no
   handler joins the about-to-be-notified list, and one in the outstanding set that gets a handler queues a
@@ -68,14 +72,16 @@ function PendingJobCount: Integer;
 { the first exception a queued callback threw that was kept (JobErrorsToHost), taken off the list; False for none }
 function TakeJobError(out E: TValue): Boolean;
 function JobErrorHeld: Boolean;
-{ the first promise rejected with no handler, as TakeUnhandledRejection finds it, no longer tracked, nor those before
-  it: a host that runs pending work in steps reports each once }
-function TakeFirstRejection(out Reason: TValue): Boolean;
-{ whether a tracked rejection has no handler still; those that no longer count are forgotten, so that a host whose
-  scripts handle their rejections late keeps no list of them }
-function RejectionHeld: Boolean;
-{ the tracked rejections forgotten; the events about them still fire }
-procedure ForgetRejections;
+{ the first promise rejected with no handler, as TakeUnhandledRejection finds it, that the host does not hold. It is no
+  longer tracked, nor are those before it that no longer count: a host that runs pending work in steps reports each once }
+function TakeFirstRejection(const AHolds: THostHolds; out Reason: TValue): Boolean;
+{ whether TakeFirstRejection would find one; those that no longer count are forgotten, so that a host whose scripts handle
+  their rejections late keeps no list of them }
+function RejectionLeft(const AHolds: THostHolds): Boolean;
+{ the tracked rejections forgotten but for those of promises that the host holds; the events about them still fire }
+procedure ForgetRejections(const AHolds: THostHolds);
+{ P's alone }
+procedure ForgetRejection(P: TValue);
 { P's rejection, made or still to come, is the host's: no longer reported as one without a handler, by event or error }
 procedure MarkRejectionHandled(P: TValue);
 threadvar
@@ -501,28 +507,52 @@ begin
   end;
 end;
 
-function TakeFirstRejection(out Reason: TValue): Boolean;
-var I, J, N: Integer; E: PValueArray; P: TValue;
+{ whether P, tracked, is rejected with no handler still }
+function StillUnhandled(P: TValue): Boolean; inline;
+begin
+  Result := IsObject(P) and ((ObjOf(P)^.OFlags and (pfHandled or pfReportCanceled)) = 0);
+end;
+
+{ the reactions of a rejected promise are gone, so their field says where the host held it: the next look, one at each
+  checkpoint while it does, need not search all that it holds }
+function HeldByHost(const AHolds: THostHolds; P: TValue): Boolean;
+var Place: Int32;
+begin
+  if not Assigned(AHolds) then Exit(False);
+  if IsInt(ObjOf(P)^.Aux2) then Place := IntOf(ObjOf(P)^.Aux2) else Place := -1;
+  Result := AHolds(P, Place);
+  if Result then ObjOf(P)^.Aux2 := MkInt(Place);
+end;
+
+function TakeFirstRejection(const AHolds: THostHolds; out Reason: TValue): Boolean;
+var I, Kept, N: Integer; E: PValueArray; P: TValue;
 begin
   Reason := VUndefined;
   Result := False;
   if not SameEngine(RejectedRootedGen) or not IsObject(Rejected) then Exit;
-  N := ArrayLen(ObjOf(Rejected));
-  I := 0;
-  while (I < N) and not Result do
-  begin
-    P := ObjOf(Rejected)^.Elements^.Data[I];
-    Result := IsObject(P) and ((ObjOf(P)^.OFlags and (pfHandled or pfReportCanceled)) = 0);
-    if Result then Reason := ObjOf(P)^.Aux1;
-    Inc(I);
-  end;
-  if I = 0 then Exit;
   E := ObjOf(Rejected)^.Elements;
-  for J := I to N - 1 do E^.Data[J - I] := E^.Data[J];
-  ArraySetLength(ObjOf(Rejected), N - I);
+  N := ArrayLen(ObjOf(Rejected));
+  Kept := 0;
+  for I := 0 to N - 1 do
+  begin
+    P := E^.Data[I];
+    if not Result then
+    begin
+      if not StillUnhandled(P) then Continue;
+      if not HeldByHost(AHolds, P) then
+      begin
+        Reason := ObjOf(P)^.Aux1;
+        Result := True;
+        Continue;
+      end;
+    end;
+    E^.Data[Kept] := P;
+    Inc(Kept);
+  end;
+  if Kept < N then ArraySetLength(ObjOf(Rejected), Kept);
 end;
 
-function RejectionHeld: Boolean;
+function RejectionLeft(const AHolds: THostHolds): Boolean;
 var I, N: Integer; E: PValueArray; P: TValue;
 begin
   Result := False;
@@ -532,17 +562,36 @@ begin
   for I := 0 to ArrayLen(ObjOf(Rejected)) - 1 do
   begin
     P := E^.Data[I];
-    if not IsObject(P) or ((ObjOf(P)^.OFlags and (pfHandled or pfReportCanceled)) <> 0) then Continue;
+    if not StillUnhandled(P) then Continue;
+    if not Result then Result := not HeldByHost(AHolds, P);
     E^.Data[N] := P;
     Inc(N);
   end;
   ArraySetLength(ObjOf(Rejected), N);
-  Result := N > 0;
 end;
 
-procedure ForgetRejections;
+procedure ForgetRejections(const AHolds: THostHolds);
+var I, N: Integer; E: PValueArray; P: TValue;
 begin
-  if SameEngine(RejectedRootedGen) and IsObject(Rejected) then ArraySetLength(ObjOf(Rejected), 0);
+  if not SameEngine(RejectedRootedGen) or not IsObject(Rejected) then Exit;
+  N := 0;
+  if Assigned(AHolds) then
+  begin
+    E := ObjOf(Rejected)^.Elements;
+    for I := 0 to ArrayLen(ObjOf(Rejected)) - 1 do
+    begin
+      P := E^.Data[I];
+      if not StillUnhandled(P) or not HeldByHost(AHolds, P) then Continue;
+      E^.Data[N] := P;
+      Inc(N);
+    end;
+  end;
+  ArraySetLength(ObjOf(Rejected), N);
+end;
+
+procedure ForgetRejection(P: TValue);
+begin
+  if IsPromise(P) and (ObjOf(P)^.Pad = psRejected) then UntrackRejection(P);
 end;
 
 procedure MarkRejectionHandled(P: TValue);
@@ -554,9 +603,9 @@ begin
   RejectionHandled(P);
 end;
 
-procedure DiscardRejections;
+procedure DiscardRejections(const AHolds: THostHolds);
 begin
-  if SameEngine(RejectedRootedGen) and IsObject(Rejected) then ArraySetLength(ObjOf(Rejected), 0);
+  ForgetRejections(AHolds);
   DiscardRejectionTasks;
 end;
 
