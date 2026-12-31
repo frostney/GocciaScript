@@ -31,7 +31,9 @@ Assistants should treat CONTRIBUTING as authoritative for contribution requireme
   has the rule.
 - **A release's milestone holds exactly what the release ships**: before the
   release pull request, give that milestone every issue closed as completed
-  since the last tag, move its open issues to the next version's milestone
+  since the last tag ([a patch release cut from a
+  tag](docs/build-system.md#patch-release-without-the-rest-of-main) takes only
+  its own fix's), move its open issues to the next version's milestone
   unless the release itself closes them, and rewrite both descriptions. Every
   milestone is named after a version: when the next version is planned for
   other work, rename that milestone and those directly after it to one version

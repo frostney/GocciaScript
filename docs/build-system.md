@@ -921,8 +921,9 @@ This table shows common prefixes. See `cliff.toml` for the complete list of patt
 brew install git-cliff           # macOS
 cargo install git-cliff          # Any platform with Rust
 
-# Generate full changelog
-git-cliff -o CHANGELOG.md
+# Add the section of a new version. Do not regenerate the whole file: a patch
+# release tagged outside main, such as 0.24.1, would be missing from it.
+git-cliff --unreleased --tag <version> --prepend CHANGELOG.md
 
 # Preview unreleased changes
 git-cliff --unreleased
@@ -934,6 +935,16 @@ git-cliff --latest --strip header
 ### CI Integration
 
 Releases are cut with the `/create-release` flow, and **publishing is owned by CI**. `/create-release`'s job **ends at pushing the tag**: the changelog and version bump (`version` in `lwpt.toml` and `BAKED_VERSION` in `source/generated/Goccia.Version.Generated.inc`, which `scripts/test-build-hooks.py` compares) land on a `release/<version>` branch through a squash-merged release PR *before* the tag is created, so the tag always contains its own changelog (the release commit is `chore(release): <version>`, which `cliff.toml` skips). Do **not** run `/create-release`'s own publish step (`gh release create`) for this repo — pushing the tag triggers the `ci.yml` `release` job, which is the only place the built platform archives exist. That tag-triggered job *only publishes*: it renders the latest release section with [`orhun/git-cliff-action`](https://github.com/orhun/git-cliff-action) (`--latest`) and creates the GitHub release with the archives via `softprops/action-gh-release`. It does **not** regenerate or commit the changelog — that already happened before the tag, which keeps each release self-contained. The tag's `homebrew` job then opens a pull request in [frostney/homebrew-tap](https://github.com/frostney/homebrew-tap) that moves the formula to the release, waits for that repository's checks and merges it; only then does `brew install` give the new version. When a check fails, or the checks take longer than two hours, nothing is merged and the tag's run is red. Rerun a flaky check in the tap, or fix the cause on the tap's `main`, not on the pull request's branch, which each run writes anew; then rerun the tag's `homebrew` job. A rerun takes the tag's copy of `.github/scripts/update-homebrew-formula.py`, so after a fix to that script on `main` here, run `gh workflow run homebrew.yml` instead. The tag's `npm` job starts `npm-publish.yml`, whose result the tag's own run does not show: **check that it passed** (`gh run list --workflow npm-publish.yml`), and otherwise [start it again](webassembly.md#publishing-the-npm-package). GitHub's auto-generated release notes (`.github/release.yml`) provide an additional PR-label-based view.
+
+#### Patch release without the rest of `main`
+
+To release a fix alone while `main` already holds changes for the next version, as 0.24.1 did:
+
+1. Push a branch `release/<major>.<minor>` that starts at the released tag, and cherry-pick the fix's commit from `main` onto it. Give the version a milestone with the fix's issue only: the other issues closed since the tag ship with the next version.
+2. Open the release PR against that branch instead of `main`, with the changelog section, its highlight in `cliff.toml` (the release notes are rendered from the tag's copy), and the version in `lwpt.toml`, `source/generated/Goccia.Version.Generated.inc` and the example of `docs/embedding.md`.
+3. Squash-merge it and tag the merged commit. The tag's run tests every platform before it publishes; to find a platform's failure before tagging, start that run by hand with `gh workflow run ci.yml --ref release/<major>.<minor>`.
+4. After the release is published, open a PR to `main` with the same section, highlight and version, titled `chore(release): …` so that `cliff.toml` skips it. The tag is not in `main`'s history, so git-cliff would list the fix again in the next version: add its `main` commit to `commit_parsers` in `cliff.toml` as `{ sha = "<full SHA>", skip = true }`, before the entries that match by message, because the first match wins.
+5. Delete the release branches. The tag keeps the commits.
 
 ### PR Labels
 
