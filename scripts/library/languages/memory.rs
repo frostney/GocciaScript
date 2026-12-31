@@ -78,7 +78,7 @@ fn memory() -> i64 {
 }
 
 /// What stays behind makes the process grow every time, and what an allocator keeps for later does not. So only a third
-/// growth in a row fails, as in library-test.c.
+/// growth in a row fails.
 fn expect_steady(what: &str, first: i32, rounds: i32, round: impl Fn()) {
     const ALLOWED: i64 = 4096;
     for attempt in 1.. {

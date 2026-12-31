@@ -76,7 +76,7 @@ proc memory(): int =
 
 proc expectSteady(what: string, first, rounds: int, round: proc ()) =
   ## What stays behind makes the process grow every time, and what an allocator keeps for later does not. So only a third
-  ## growth in a row fails, as in library-test.c.
+  ## growth in a row fails.
   const allowed = 4096
   for attempt in 1 .. 3:
     for _ in 1 .. first: round()

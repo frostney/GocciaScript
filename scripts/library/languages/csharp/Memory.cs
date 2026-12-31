@@ -147,7 +147,7 @@ public static class Memory
         long.Parse(File.ReadAllText("/proc/self/statm").Split(' ')[1]) * Environment.SystemPageSize / 1024;
 
     // What stays behind makes the process grow every time, and what an allocator keeps for later does not. So only a third
-    // growth in a row fails, as in library-test.c
+    // growth in a row fails
     private static void ExpectSteady(string what, int first, int rounds, Action round)
     {
         const long Allowed = 4096;
