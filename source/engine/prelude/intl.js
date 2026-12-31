@@ -1755,7 +1755,7 @@
       }
       return s.icuLocale;
     }
-    // the unit's name for a plural category: English and Polish (as Goccia's Intl), else the CLDR pattern
+    // the words without ICU, where every locale resolves to English: a unit for one and for more
     var EN_UNITS = {
       long: { second: ["second", "seconds"], minute: ["minute", "minutes"], hour: ["hour", "hours"], day: ["day", "days"],
         week: ["week", "weeks"], month: ["month", "months"], quarter: ["quarter", "quarters"], year: ["year", "years"] },
@@ -1764,26 +1764,12 @@
       narrow: { second: ["s", "s"], minute: ["m", "m"], hour: ["h", "h"], day: ["d", "d"], week: ["w", "w"],
         month: ["mo", "mo"], quarter: ["q", "q"], year: ["y", "y"] }
     };
-    function plUnit(unit, style, cat) {
-      var c = cat === "one" ? 0 : cat === "few" ? 1 : cat === "other" ? 3 : 2;
-      var T = {
-        second: style === "long" ? ["sekund\u0119", "sekundy", "sekund", "sekundy"] : style === "short" ? ["sek.", "sek.", "sek.", "sek."] : ["s", "s", "s", "s"],
-        minute: style === "long" ? ["minut\u0119", "minuty", "minut", "minuty"] : ["min", "min", "min", "min"],
-        hour: style === "long" ? ["godzin\u0119", "godziny", "godzin", "godziny"] : style === "short" ? ["godz.", "godz.", "godz.", "godz."] : ["g.", "g.", "g.", "g."],
-        day: ["dzie\u0144", "dni", "dni", "dnia"],
-        week: style === "long" ? ["tydzie\u0144", "tygodnie", "tygodni", "tygodnia"] : ["tydz.", "tyg.", "tyg.", "tyg."],
-        month: style === "long" ? ["miesi\u0105c", "miesi\u0105ce", "miesi\u0119cy", "miesi\u0105ca"] : ["mies.", "mies.", "mies.", "mies."],
-        quarter: style === "long" ? ["kwarta\u0142", "kwarta\u0142y", "kwarta\u0142\u00f3w", "kwarta\u0142u"] : ["kw.", "kw.", "kw.", "kw."],
-        year: ["rok", "lata", "lat", "roku"]
-      };
-      return T[unit][c];
+    function englishWord(style, unit, value) {
+      if (unit === "second") return value === 0 ? "now" : undefined;
+      if (unit === "day") return value < 0 ? "yesterday" : value === 0 ? "today" : "tomorrow";
+      if (unit === "minute" || unit === "hour") return value === 0 ? "this " + unit : undefined;
+      return (value < 0 ? "last " : value === 0 ? "this " : "next ") + EN_UNITS[style === "long" ? "long" : "short"][unit][0];
     }
-    var EN_AUTO = {
-      second: [null, "now", null], minute: [null, "this minute", null], hour: [null, "this hour", null],
-      day: ["yesterday", "today", "tomorrow"], week: ["last week", "this week", "next week"],
-      month: ["last month", "this month", "next month"], quarter: ["last quarter", "this quarter", "next quarter"],
-      year: ["last year", "this year", "next year"]
-    };
     function rtfNumberFormat(s) {
       // 18.5.2 PartitionRelativeTimePattern step 6: the options object is OrdinaryObjectCreate(null), so a property of
       // Object.prototype is never read as one of its options
@@ -1794,49 +1780,48 @@
       }
       return s.nf;
     }
-    // the parts of value in unit: [type, value, unit] triples (unit set on the number's parts)
-    function relativeParts(s, value, unit) {
-      var lang = StringPrototypeSlice(s.locale, 0, 2), past = value < 0 || (value === 0 && 1 / value < 0);
-      if (s.numeric === "auto" && lang === "en" && (value === -1 || value === 0 || value === 1)) {
-        var name = EN_AUTO[unit][value + 1];
-        if (name !== null) return [["literal", name]];
+    // value in unit as text, x being value's magnitude as text
+    function relativeText(s, value, unit, x) {
+      var text = intlOp(14, rtfLocale(s), value, unit, s.numeric, s.style);
+      if (text !== undefined) return text;
+      if (s.numeric === "auto" && (value === -1 || value === 0 || value === 1)) {
+        text = englishWord(s.style, unit, value);
+        if (text !== undefined) return text;
       }
-      var nf = rtfNumberFormat(s), x = MathAbs(value), numParts = FormatNumericToParts(nf, x), out = [];
-      if (lang === "en" || lang === "pl") {
-        var cat = intlOp(10, s.locale, x, false), word;
-        if (lang === "en") word = EN_UNITS[s.style][unit][cat === "one" ? 0 : 1];
-        else word = plUnit(unit, s.style, cat);
-        if (!past) append(out, ["literal", lang === "pl" ? "za " : "in "]);
-        for (var i = 0; i < numParts.length; i++) append(out, [numParts[i].type, numParts[i].value, unit]);
-        append(out, ["literal", " " + word + (past ? (lang === "pl" ? " temu" : " ago") : "")]);
-        return out;
-      }
-      var pat = intlOp(41, s.locale, unit), num = "";
-      for (i = 0; i < numParts.length; i++) num += numParts[i].value;
-      var t = pat === undefined ? "{0}" : past ? (pat[1] || pat[0]) : (pat[0] || pat[1]);
-      var k = StringPrototypeIndexOf(t, "{0}");
-      if (k < 0) return [["literal", t]];
-      if (k > 0) append(out, ["literal", StringPrototypeSlice(t, 0, k)]);
-      for (i = 0; i < numParts.length; i++) append(out, [numParts[i].type, numParts[i].value, unit]);
-      if (k + 3 < t.length) append(out, ["literal", StringPrototypeSlice(t, k + 3)]);
-      return out;
+      var nf = rtfNumberFormat(s);
+      if (x === undefined) x = FormatNumeric(nf, MathAbs(value));
+      x += (s.style === "narrow" ? "" : " ") + EN_UNITS[s.style][unit][x === FormatNumeric(nf, 1) ? 0 : 1];
+      return value < 0 || (value === 0 && 1 / value < 0) ? x + " ago" : "in " + x;
+    }
+    // whether text is a word that holds a digit, as "+2 d." for two days in Norwegian: other digits leave a word as it is
+    function isWordWithDigit(s, value, unit, text) {
+      if (s.numeric !== "auto" || value % 1 !== 0 || MathAbs(value) > 2) return false;
+      var l = rtfLocale(s), digits = s.numberingSystem === "arab" ? "latn" : "arab";
+      l = StringPrototypeSlice(l, 0, l.length - s.numberingSystem.length) + digits;
+      return intlOp(14, l, value, unit, s.numeric, s.style) === text;
     }
     method(RelativeTimeFormatProto, "format", { format(value, unit) {
-      var s = slotsOf(this, "RelativeTimeFormat", "Intl.RelativeTimeFormat.prototype.format");
-      var a = rtfArgs(value, unit), p = relativeParts(s, a[0], a[1]), r = "";
-      for (var i = 0; i < p.length; i++) r += p[i][1];
-      return r;
+      var s = slotsOf(this, "RelativeTimeFormat", "Intl.RelativeTimeFormat.prototype.format"), a = rtfArgs(value, unit);
+      return relativeText(s, a[0], a[1]);
     } }.format);
+    // 18.5.2 PartitionRelativeTimePattern: the number's own parts where the text has it; a word, such as "tomorrow", has none
     method(RelativeTimeFormatProto, "formatToParts", { formatToParts(value, unit) {
-      var s = slotsOf(this, "RelativeTimeFormat", "Intl.RelativeTimeFormat.prototype.formatToParts");
-      var a = rtfArgs(value, unit), p = relativeParts(s, a[0], a[1]), out = [];
-      for (var i = 0; i < p.length; i++) {
-        var part = {};
-        cdp(part, "type", p[i][0]);
-        cdp(part, "value", p[i][1]);
-        if (p[i].length > 2) cdp(part, "unit", p[i][2]);
-        cdp(out, i, part);
+      var s = slotsOf(this, "RelativeTimeFormat", "Intl.RelativeTimeFormat.prototype.formatToParts"), a = rtfArgs(value, unit);
+      var number = FormatNumericToParts(rtfNumberFormat(s), MathAbs(a[0])), x = "", out = [];
+      for (var i = 0; i < number.length; i++) x += number[i].value;
+      var text = relativeText(s, a[0], a[1], x), at = StringPrototypeIndexOf(text, x);
+      function part(type, value, unit) {
+        if (value === "") return;
+        var p = {};
+        cdp(p, "type", type);
+        cdp(p, "value", value);
+        if (unit !== undefined) cdp(p, "unit", unit);
+        cdp(out, out.length, p);
       }
+      if (at < 0 || isWordWithDigit(s, a[0], a[1], text)) { part("literal", text); return out; }
+      part("literal", StringPrototypeSlice(text, 0, at));
+      for (i = 0; i < number.length; i++) part(number[i].type, number[i].value, a[1]);
+      part("literal", StringPrototypeSlice(text, at + x.length));
       return out;
     } }.formatToParts);
     method(RelativeTimeFormatProto, "resolvedOptions", { resolvedOptions() {

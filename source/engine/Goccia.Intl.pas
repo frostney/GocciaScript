@@ -15,7 +15,7 @@ unit Goccia.Intl;
     10 selectPlural(locale, x, ordinal)     -> category
     11 pluralCategories(locale, ordinal)    -> Array
     12 formatList(locale, items, type, style), 13 its parts
-    14 formatRelativeTime(locale, x, unit, numeric, style), 15 its parts
+    14 formatRelativeTime(locale, x, unit, numeric, style) -> String, or undefined
     16 displayName(locale, code, type, style) -> String, or undefined
     17 primaryTimeZones()                   -> Array (IANA primary identifiers)
     20 formatNumber(locale, opts, x, isDecimalString, toParts) -> String or parts
@@ -30,7 +30,6 @@ unit Goccia.Intl;
     29 hasAvailableLocales()                -> Boolean, false without ICU
     32 isDate(value)                        -> Boolean (has [[DateValue]])
     50 boundaries(locale, granularity, text) -> [end, wordLike, end, wordLike, ...] in UTF-16 units, or undefined
-    41 relativeTimePattern(locale, unit)    -> [future, past] CLDR patterns with {0}, or undefined
     40 compare(locale, a, b, sensitivity, ignorePunctuation, numeric, caseFirst) -> -1, 0 or 1
     30 formatDateTime(locale, opts, ms, toParts)
     31 formatDateTimeRange(locale, opts, ms1, ms2, toParts)
@@ -41,7 +40,7 @@ unit Goccia.Intl;
   notation, compactDisplay, signDisplay, useGrouping, roundingMode, trailingZeroDisplay, minimumIntegerDigits,
   minimumFractionDigits, maximumFractionDigits, minimumSignificantDigits, maximumSignificantDigits (-1 unset),
   roundingIncrement, roundingPriority, numberingSystem.
-  Parts are Arrays of [type, value], or [type, value, source] for a range, [type, value, source, unit] with a unit. }
+  Parts are Arrays of [type, value], or [type, value, source] for a range. }
 {$mode delphiunicode}{$H+}
 {$I Goccia.Checks.inc}
 {$MINFPCONSTPREC 64}
@@ -161,14 +160,9 @@ begin
     ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
     V := UStr(Refused, P[I].Value);
     ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
-    if (P[I].Source <> '') or (P[I].UnitIdentifier <> '') then
+    if P[I].Source <> '' then
     begin
       V := UStr(Refused, P[I].Source);
-      ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
-    end;
-    if P[I].UnitIdentifier <> '' then
-    begin
-      V := UStr(Refused, P[I].UnitIdentifier);
       ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
     end;
     ArrayPush(ObjOf(RootAt(TempTop - 2)), RootAt(TempTop - 1));
@@ -403,7 +397,7 @@ begin
 end;
 
 function Intl_Op(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var S, T, Sym1, Sym2: string; U: UnicodeString; Sens: TIntlCollatorSensitivity; RP: TIntlRelativeTimePattern; BI: TIntlBreakIterator;
+var S, T, Sym1, Sym2: string; U: UnicodeString; Sens: TIntlCollatorSensitivity; BI: TIntlBreakIterator;
   G: TIntlSegmenterGranularity; Pos: Integer; Dg, W1, W2, W3, W4: Integer; WA: PObj; A: Goccia.IntlTypes.TStringArray; P: TIntlFormatPartArray; Rules: TIntlPluralRuleSet;
   Ordinal: Boolean; PluralType: TIntlPluralType; N: Integer; Refused: Boolean; V: TValue;
   procedure Add(const C: string);
@@ -481,10 +475,6 @@ begin
       if TryICUFormatRelativeTime(SArg(Args, Argc, 2), DArg(Args, Argc, 3), RelUnit(SArg(Args, Argc, 4)),
          TIntlRelativeTimeNumeric(Ord(SArg(Args, Argc, 5) = 'auto')), RelStyle(SArg(Args, Argc, 6)), S) then
         Res := UStr(Refused, S);
-    15:
-      if TryICUFormatRelativeTimeToParts(SArg(Args, Argc, 2), DArg(Args, Argc, 3), RelUnit(SArg(Args, Argc, 4)),
-         TIntlRelativeTimeNumeric(Ord(SArg(Args, Argc, 5) = 'auto')), RelStyle(SArg(Args, Argc, 6)), P) then
-        Res := PartsArray(Refused, P);
     16:
       begin
         T := SArg(Args, Argc, 4);
@@ -544,18 +534,6 @@ begin
     60:
       { the case mapping of String.prototype.toLocaleLowerCase / toLocaleUpperCase }
       Result := CaseConvert(Args[3], Args[4] = VTrue, Res, CaseMappingRulesOf(SArg(Args, Argc, 2)));
-    41:
-      if TryGetRelativeTimePattern(SArg(Args, Argc, 2), RelUnit(SArg(Args, Argc, 3)), RP) then
-      begin
-        PushRoot(MkPtr(NewArray(0, 2)));
-        { each string first, then the array from its root: UStr can collect }
-        V := UStr(Refused, RP.Future);
-        ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
-        V := UStr(Refused, RP.Past);
-        ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
-        Res := RootAt(TempTop - 1);
-        PopRoots(1);
-      end;
     40:
       begin
         T := SArg(Args, Argc, 5);

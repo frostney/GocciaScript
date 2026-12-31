@@ -27,7 +27,6 @@ const CLDR_PACKAGES = [
   "cldr-core",
   "cldr-numbers-full",
   "cldr-misc-full",
-  "cldr-dates-full",
   "cldr-localenames-full",
 ];
 // The CLDR numbering-system categories a locale names, in descending order of
@@ -37,9 +36,6 @@ const OTHER_NUMBERING_SYSTEM_CATEGORIES = ["native", "traditional", "finance"];
 const TARGET_LOCALES = [
   "ar", "cs", "de", "en", "es", "fr", "hi", "id", "it", "ja",
   "ko", "nl", "pl", "pt", "ru", "sv", "th", "tr", "vi", "zh",
-];
-const RELATIVE_TIME_UNITS = [
-  "year", "quarter", "month", "week", "day", "hour", "minute", "second",
 ];
 const RESOURCE_NAME = "GOCCIA_CLDR";
 const RESOURCE_MAGIC = Buffer.from("GOCCIACL", "ascii");
@@ -214,51 +210,6 @@ function extractListPatterns(cldrDir, locale) {
         end: pattern.end,
       };
     }
-  }
-
-  return result;
-}
-
-function extractRelativeTimePatterns(cldrDir, locale) {
-  const data = readJson(path.join(cldrDir, "cldr-dates-full", "main", locale, "dateFields.json"));
-  const fields = data.main[locale].dates.fields;
-
-  const result = {};
-  for (const unit of RELATIVE_TIME_UNITS) {
-    const field = fields[unit];
-    if (!field) {
-      continue;
-    }
-
-    const unitPatterns = {};
-
-    const futurePatterns = field["relativeTime-type-future"];
-    if (futurePatterns) {
-      for (const [key, value] of Object.entries(futurePatterns)) {
-        const count = key.replace("relativeTimePattern-count-", "");
-        unitPatterns[`future-${count}`] = value;
-      }
-    }
-
-    const pastPatterns = field["relativeTime-type-past"];
-    if (pastPatterns) {
-      for (const [key, value] of Object.entries(pastPatterns)) {
-        const count = key.replace("relativeTimePattern-count-", "");
-        unitPatterns[`past-${count}`] = value;
-      }
-    }
-
-    if (field["relative-type--1"]) {
-      unitPatterns["relative--1"] = field["relative-type--1"];
-    }
-    if (field["relative-type-0"]) {
-      unitPatterns["relative-0"] = field["relative-type-0"];
-    }
-    if (field["relative-type-1"]) {
-      unitPatterns["relative-1"] = field["relative-type-1"];
-    }
-
-    result[unit] = unitPatterns;
   }
 
   return result;
@@ -521,16 +472,6 @@ function buildKeyValueBlob(entries) {
   return buffer;
 }
 
-function flattenRelativeTime(relativeTimeData) {
-  const flat = {};
-  for (const [unit, patterns] of Object.entries(relativeTimeData)) {
-    for (const [key, value] of Object.entries(patterns)) {
-      flat[`${unit}/${key}`] = value;
-    }
-  }
-  return flat;
-}
-
 function collectAllSections(cldrDir) {
   console.log("Extracting CLDR data...");
 
@@ -608,10 +549,6 @@ function collectAllSections(cldrDir) {
     for (const [type, patternData] of Object.entries(listPatterns)) {
       sections.push({ name: `list-patterns/${locale}/${type}`, data: patternData });
     }
-
-    const relativeTime = extractRelativeTimePatterns(cldrDir, locale);
-    const flatRelativeTime = flattenRelativeTime(relativeTime);
-    sections.push({ name: `relative-time/${locale}`, data: flatRelativeTime });
 
     for (const category of ["languages", "territories", "scripts"]) {
       const names = extractDisplayNames(cldrDir, locale, category);

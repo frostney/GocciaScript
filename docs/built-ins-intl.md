@@ -4,12 +4,12 @@
 
 Implements the [ECMA-402 Internationalization API](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl). See the [ECMA-402 specification](https://tc39.es/ecma402/) for the full specification reference.
 
-**GocciaScript differences:** Locale data comes from ICU: the system's library, or on WebAssembly the ICU linked into the module with the data file its host offers. Without ICU, numbers, dates, lists and display names format without locale data and collation compares code units; an embedded CLDR resource still answers locale aliases, plural categories, relative time patterns, a currency's default digits and parts of `Intl.Locale`'s information.
+**GocciaScript differences:** Locale data comes from ICU: the system's library, or on WebAssembly the ICU linked into the module with the data file its host offers. Without ICU, numbers, dates, lists and display names format without locale data and collation compares code units; an embedded CLDR resource still answers locale aliases, plural categories, a currency's default digits and parts of `Intl.Locale`'s information.
 
 ## Executive Summary
 
 - **ECMA-402 conformance** -- Implements the Internationalization API with locale-aware formatting for numbers, dates, lists, durations, and relative time
-- **Data strategy** -- ICU for formatting, collation and segmentation; an embedded CLDR resource for locale aliases, plural categories, relative time patterns, currency digits and parts of `Intl.Locale`'s information
+- **Data strategy** -- ICU for formatting, collation and segmentation; an embedded CLDR resource for locale aliases, plural categories, currency digits and parts of `Intl.Locale`'s information
 - **Locale negotiation** -- BCP 47 locale identifiers with Unicode extension keys, best-fit and lookup matching algorithms
 - **Segmentation** -- `Intl.Segmenter` provides Unicode-aware grapheme, word, and sentence segmentation
 - **Collation and display** -- `Intl.Collator` for locale-sensitive string comparison, `Intl.DisplayNames` for localized display of language, region, and script names
@@ -17,14 +17,14 @@ Implements the [ECMA-402 Internationalization API](https://developer.mozilla.org
 ## Data Strategy
 
 `Intl` takes its locale data from ICU: the system's library, ICU's own build on Windows, or on WebAssembly the ICU
-linked into the module ([WebAssembly — ICU](webassembly.md#icu)). There is no other source of number, date, list or
-display-name formatting, collation, or likely subtags: without ICU, `new Intl.NumberFormat("de-DE").format(1234567.891)` gives `1234567.891`,
-`Intl.DateTimeFormat` formats a date as `Date.prototype.toString` does, `Intl.Collator` compares code units and
+linked into the module ([WebAssembly — ICU](webassembly.md#icu)). There is no other source of number, date, list,
+relative-time or display-name formatting, collation, or likely subtags: without ICU, `new Intl.NumberFormat("de-DE").format(1234567.891)` gives `1234567.891`,
+`Intl.DateTimeFormat` formats a date as `Date.prototype.toString` does, `Intl.RelativeTimeFormat` writes English,
+`Intl.Collator` compares code units and
 `new Intl.Locale("zh").maximize()` stays `zh`.
 
 An embedded CLDR resource answers, with or without ICU, locale aliases (`iw` becomes `he`), the plural categories
-`Intl.PluralRules` reports, the patterns `Intl.RelativeTimeFormat` fills, a currency's default number of digits, and
-parts of `Intl.Locale`'s information, such as its hour cycles and the numbering systems a locale uses
+`Intl.PluralRules` reports, a currency's default number of digits, and parts of `Intl.Locale`'s information, such as its hour cycles and the numbering systems a locale uses
 (`source/engine/Goccia.Intl.pas`). A locale's default numbering system, which `Intl.NumberFormat`,
 `Intl.DateTimeFormat`, `Intl.RelativeTimeFormat` and `Intl.DurationFormat` resolve as their `numberingSystem`, comes from this resource too.
 
@@ -180,8 +180,8 @@ Provides locale-sensitive relative time formatting.
 
 | Method | Description |
 |--------|-------------|
-| `format(value, unit)` | Format a relative time value (e.g., `"in 3 days"`, `"2 hours ago"`) |
-| `formatToParts(value, unit)` | Return an array of format parts with `type` and `value` |
+| `format(value, unit)` | Format a relative time value (e.g., `"in 3 days"`, `"2 hours ago"`) in the locale's own words, plural form and `style`. With `numeric: "auto"`, a whole number the locale has a word for gives the word (`"tomorrow"`, German `"übermorgen"` for 2) |
+| `formatToParts(value, unit)` | Return an array of format parts with `type` and `value`; the number's parts also have `unit` |
 | `resolvedOptions()` | Return an object reflecting the locale and formatting options |
 
 ## Intl.ListFormat

@@ -20,8 +20,6 @@ function TryGetDatePattern(const ALocale: string;
   ADateStyle, ATimeStyle: TIntlDateTimeStyle; out APattern: string): Boolean;
 function TryGetListPattern(const ALocale: string; AType: TIntlListFormatType;
   AStyle: TIntlListFormatStyle; out APattern: TIntlListPattern): Boolean;
-function TryGetRelativeTimePattern(const ALocale: string;
-  AUnit: TIntlRelativeTimeUnit; out APattern: TIntlRelativeTimePattern): Boolean;
 function TryGetDisplayName(const ALocale, ACode: string;
   AType: TIntlDisplayNameType; out AName: string): Boolean;
 function TryGetCurrencyInfo(const ALocale, ACurrency: string;
@@ -547,57 +545,6 @@ begin
 
 end;
 
-function TryGetRelativeTimePattern(const ALocale: string;
-  AUnit: TIntlRelativeTimeUnit; out APattern: TIntlRelativeTimePattern): Boolean;
-var
-  Resource: TBytes;
-  UnitName: string;
-  DataOffset, DataLength: Integer;
-  Value: string;
-begin
-  APattern.Future := '';
-  APattern.Past := '';
-
-  case AUnit of
-    irtuYear: UnitName := 'year';
-    irtuQuarter: UnitName := 'quarter';
-    irtuMonth: UnitName := 'month';
-    irtuWeek: UnitName := 'week';
-    irtuDay: UnitName := 'day';
-    irtuHour: UnitName := 'hour';
-    irtuMinute: UnitName := 'minute';
-    irtuSecond: UnitName := 'second';
-  else
-    begin
-      Result := False;
-      Exit;
-    end;
-  end;
-
-  if not TryGetSectionDataWithFallback('relative-time/', ALocale,
-    Resource, DataOffset, DataLength) then
-  begin
-    Result := False;
-    Exit;
-  end;
-
-  Result := False;
-
-  if TryGetKeyValue(Resource, DataOffset, DataLength,
-    UnitName + '/future-other', Value) then
-  begin
-    APattern.Future := Value;
-    Result := True;
-  end;
-
-  if TryGetKeyValue(Resource, DataOffset, DataLength,
-    UnitName + '/past-other', Value) then
-  begin
-    APattern.Past := Value;
-    Result := True;
-  end;
-end;
-
 function TryGetDisplayName(const ALocale, ACode: string;
   AType: TIntlDisplayNameType; out AName: string): Boolean;
 var
@@ -862,14 +809,6 @@ begin
   APattern.Middle := '';
   APattern.EndPart := '';
   APattern.Pair := '';
-end;
-
-function TryGetRelativeTimePattern(const ALocale: string;
-  AUnit: TIntlRelativeTimeUnit; out APattern: TIntlRelativeTimePattern): Boolean;
-begin
-  Result := False;
-  APattern.Future := '';
-  APattern.Past := '';
 end;
 
 function TryGetDisplayName(const ALocale, ACode: string;
