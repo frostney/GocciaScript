@@ -5,7 +5,8 @@ program RunNoMemoryTest;
   run gives the right result or ends as out of memory. The same script then runs again in the same engine, with memory:
   it meets the shapes, tables and caches that the refused run left, and gives the right result.
 
-  A number as the argument runs that case alone, and a second one starts with that allocation. Prints "runs without memory: ok". }
+  A number as the argument runs that case alone, and a second one starts with that allocation. GOCCIA_GC_VERIFY=1 checks
+  the heap in each collection, of which there are two after each refused run. Prints "runs without memory: ok". }
 
 {$mode delphiunicode}{$H+}
 
@@ -15,18 +16,17 @@ uses
 
   Goccia.Core,
   Goccia.Embed,
-  Goccia.HostAPI,
-  Goccia.VM;
+  RefusedMemory;
 
 type
   TCase = record
     Name: UnicodeString;
-    { the body of a function that returns a string }
+    { the body of a function that returns a string. What its promises leave in the global array late counts too }
     Source: UnicodeString;
   end;
 
 const
-  CASES: array[0..13] of TCase = (
+  CASES: array[0..14] of TCase = (
     (Name: 'properties added and deleted';
      Source: 'let r = ""; for (let n = 0; n < 3; n++) { const o = {}; for (let i = 0; i < 12; i++) o["p" + i] = i * 10; ' +
        'delete o.p4; o.q = 1; o.p4 = 2; r += JSON.stringify(o); for (const k in o) r += k + o[k]; } return r;'),
@@ -65,13 +65,13 @@ const
        'inc() { this.#x++; return this; } } class B extends A { z = 3; constructor() { super(4); this["w" + n] = 5; } toString() { ' +
        'return "B" + this.inc().x + this.y + this.z + this["w" + n]; } } r += new B() + new A(1).inc().inc().x + B.s; } return r;'),
     (Name: 'generators and promises';
-     Source: 'const g = function* (n) { for (let i = 0; i < n; i++) { try { yield i; } finally { log.push(i); } } }; const log = []; ' +
+     Source: 'const g = function* (n) { for (let i = 0; i < n; i++) { try { yield i; } finally { log.push(i); } } }; const log = globalThis.late = []; ' +
        'let s = 0; for (const v of g(30)) s += v; const it = g(5); it.next(); it.return(); ' +
        'const f = async (x) => { await null; log.push(x); return x + 1; }; Promise.all([f(1), f(2)]).then((v) => log.push(...v)); ' +
        'return s + log.join();'),
     (Name: 'regular expressions';
      Source: 'let r = ""; for (let i = 0; i < 6; i++) { const x = new RegExp("(?<k>[a-f" + i + "]+)-(\\d{1," + (i + 1) + "})", "giu"); ' +
-       'r += "abc-123 ff-9 d" + i + "-77".replace(x, "<$2$<k>>"); r += JSON.stringify("abc-123 ff-9".match(x)); ' +
+       'r += ("abc-123 ff-9 d" + i + "-77").replace(x, "[$2$<k>]"); r += JSON.stringify("abc-123 ff-9".match(x)); ' +
        'x.lastIndex = 0; const m = x.exec("xx abc-123"); r += m.index + m.groups.k; } return r;'),
     (Name: 'typed arrays and buffers';
      Source: 'let r = ""; for (let n = 1; n < 5; n++) { const b = new ArrayBuffer(n * 64, { maxByteLength: 1024 }); const u = new Uint8Array(b), ' +
@@ -80,80 +80,30 @@ const
     (Name: 'JSON, spread and destructuring';
      Source: 'const o = JSON.parse("{\"a\":[1,2,{\"b\":\"\\u00e4\"}],\"c\":{\"d\":null,\"e\":1.5}}"); const { a: [x, ...y], c: { d = 4, ...z } } = o; ' +
        'const t = { ...o, ...z, n: [...y, x] }; return JSON.stringify(t, null, 2) + JSON.stringify(structuredClone(t));'),
+    (Name: 'objects changed after they were made';
+     Source: 'let r = ""; class E extends Error {}; const f = () => 1; for (let n = 0; n < 3; n++) { ' +
+       'const os = [1, 2, 3, 4, 5].map((v) => ({ a: v, b: n })); const [o, p, q, t, u] = os; ' +
+       'Object.setPrototypeOf(o, { inherited: n }); Object.seal(p); p.a = 7; delete p.b; Object.preventExtensions(q); q.c = 1; ' +
+       'Object.defineProperty(t, "a", { get() { return this.b + 100; }, enumerable: true, configurable: true }); u.c = n; ' +
+       'f["on" + n] = n; const e = new E("m" + n); e.code = n; e["at" + n] = t; ' +
+       'r += os.map((x) => JSON.stringify(x) + Object.isSealed(x) + Object.isExtensible(x) + x.inherited).join() + Object.keys(f) + ' +
+       'e + JSON.stringify(e) + delete t.a + JSON.stringify(t); } return r;'),
     (Name: 'closures, BigInt, Date, Proxy';
      Source: 'const fs = []; for (let i = 0; i < 40; i++) { let c = i; fs.push(() => c++); } let s = 0n; for (const f of fs) { f(); ' +
        's = s * 3n + BigInt(f()); } const p = new Proxy({ q: 1 }, { get: (t, k) => k in t ? t[k] : k, ownKeys: () => ["q", "r"], ' +
        'getOwnPropertyDescriptor: () => ({ value: 1, enumerable: true, configurable: true }) }); ' +
        'return String(s) + p.q + p.zz + Object.keys(p) + new Date(86400000).toISOString() + `t${s}`;')
   );
-  { which allocations are refused in turn: each of the first ones, then ever fewer, so that a case with many ends }
-  EACH_OF_THE_FIRST = 300;
-  STEP_DIVISOR = 100;
+  { a script in a loop that does not end is a failure. A right one takes a fraction of a second }
+  TIMEOUT_MS = 60 * 1000;
+  FAILURES_MAX = 5;
 
-var
-  Armed, Refused: Boolean;
-  { the thread whose allocations count: an engine's timer thread allocates too }
-  TestThread: TThreadID;
-  Remaining, RefuseAt, Failures: Integer;
-  OldManager, NewManager: TMemoryManager;
-
-procedure Fail(const AMessage: UnicodeString);
+{ work()'s result and what its promises left }
+function WorkOf(const AEngine: TGocciaEngine; const ASource: UnicodeString): UnicodeString;
 begin
-  Inc(Failures);
-  WriteLn(ErrOutput, 'FAIL ', Copy(AMessage, 1, 300));
-end;
-
-{ an allocation of any kind: refused when its turn has come }
-procedure MeetAllocation;
-begin
-  if not Armed or (GetCurrentThreadId <> TestThread) then Exit;
-  Dec(Remaining);
-  if Remaining > 0 then Exit;
-  Armed := False;
-  Refused := True;
-  raise EOutOfMemory.Create('refused by the test');
-end;
-
-function RefusingGetMem(ASize: PtrUInt): Pointer;
-begin
-  MeetAllocation;
-  Result := OldManager.GetMem(ASize);
-end;
-
-function RefusingAllocMem(ASize: PtrUInt): Pointer;
-begin
-  MeetAllocation;
-  Result := OldManager.AllocMem(ASize);
-end;
-
-function RefusingReallocMem(var AMemory: Pointer; ASize: PtrUInt): Pointer;
-begin
-  if ASize > 0 then MeetAllocation;
-  Result := OldManager.ReallocMem(AMemory, ASize);
-end;
-
-function ArmNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-begin
-  Remaining := RefuseAt;
-  Armed := RefuseAt > 0;
-  Res := VUndefined;
-  Result := True;
-end;
-
-{ what the script gives, '<out of memory>' when the run ended so, or the error it threw }
-function RunOf(const AEngine: TGocciaEngine; const ASource: UnicodeString): UnicodeString;
-var
-  R: TGocciaRunResult;
-begin
-  try
-    R := AEngine.Run('/case.js', ASource);
-    if R.Ok then Result := R.ResultText
-    else Result := '<' + R.ErrorMessage + '>';
-  except
-    on E: EOutOfMemory do Result := '<out of memory>';
-    on E: Exception do Result := '<' + UnicodeString(E.ClassName) + ' ' + UnicodeString(E.Message) + '>';
-  end;
-  Armed := False;
+  Result := RunOf(AEngine, ASource);
+  if (Result <> '') and (Result[1] <> '<') then
+    Result := Result + ' ' + RunOf(AEngine, 'typeof late === "undefined" ? "" : late.join();');
 end;
 
 { the case with the refused allocation, then twice without. The expected result: RefuseAt 0's }
@@ -165,28 +115,31 @@ var
 begin
   Turn := ACase.Name + ', allocation ' + IntToStr(RefuseAt) + ' refused: ';
   Refused := False;
-  Engine := TGocciaEngine.Create;
   try
-    Engine.ResultForm := grfString;
-    Engine.SourceKind := gskScript;
-    { the whole language }
-    Engine.Profile := Default(TLangProfile);
-    if not Engine.PrepareHost(Got) then raise Exception.Create('prepare: ' + string(Got));
-    DefineNative(GlobalObj, 'arm', @ArmNative, 0);
-    Got := RunOf(Engine, 'globalThis.work = () => { ' + ACase.Source + ' }; arm(); work();');
-    if RefuseAt = 0 then AExpected := Got
-    else if (Got <> AExpected) and not (Refused and (Got = '<out of memory>')) then Fail(Turn + Got);
-    for I := 1 to 2 do
-    begin
-      Got := RunOf(Engine, 'work();');
-      if Got <> AExpected then
+    Engine := NewTestEngine;
+    try
+      Engine.TimeoutMs := TIMEOUT_MS;
+      Got := 'globalThis.work = () => { ' + ACase.Source + ' };';
+      if RefuseAt > 0 then Got := Got + ' arm();';
+      Got := WorkOf(Engine, Got + ' work();');
+      if RefuseAt = 0 then AExpected := Got
+      else if (Got <> AExpected) and not (Refused and (Got = '<out of memory>')) then Fail(Turn + Got);
+      CollectMinor;
+      CollectMajor;
+      for I := 1 to 2 do
       begin
-        Fail(Turn + 'then ' + Got);
-        Break;
+        Got := WorkOf(Engine, 'work();');
+        if Got <> AExpected then
+        begin
+          Fail(Turn + 'then ' + Got);
+          Break;
+        end;
       end;
+    finally
+      Engine.Free;
     end;
-  finally
-    Engine.Free;
+  except
+    on E: Exception do Fail(Turn + UnicodeString(E.ClassName) + ' ' + UnicodeString(E.Message));
   end;
   Result := Refused;
 end;
@@ -202,30 +155,20 @@ begin
   if (Expected = '') or (Expected[1] = '<') then Fail(ACase.Name + ': ' + Expected);
   RefuseAt := StrToIntDef(ParamStr(2), 1);
   Refusals := 0;
-  while RefusedOnce(ACase, Expected) do
+  while (Failures - Before <= FAILURES_MAX) and RefusedOnce(ACase, Expected) do
   begin
     Inc(Refusals);
-    if RefuseAt < EACH_OF_THE_FIRST then Inc(RefuseAt) else Inc(RefuseAt, RefuseAt div STEP_DIVISOR);
+    Inc(RefuseAt);
   end;
+  if Refusals = 0 then Fail(ACase.Name + ': nothing was refused');
   WriteLn(ACase.Name, ': ', Refusals, ' refusals, ', Failures - Before, ' failed checks');
 end;
 
 var
   I: Integer;
 begin
-  TestThread := GetCurrentThreadId;
-  GetMemoryManager(OldManager);
-  NewManager := OldManager;
-  NewManager.GetMem := @RefusingGetMem;
-  NewManager.AllocMem := @RefusingAllocMem;
-  NewManager.ReallocMem := @RefusingReallocMem;
-  SetMemoryManager(NewManager);
+  RefuseMemory;
   for I := Low(CASES) to High(CASES) do
-    if (ParamStr(1) = '') or (IntToStr(I) = ParamStr(1)) then CheckCase(CASES[I]);
-  if Failures > 0 then
-  begin
-    WriteLn(Failures, ' checks failed');
-    Halt(1);
-  end;
-  WriteLn('runs without memory: ok');
+    if Wanted(IntToStr(I)) then CheckCase(CASES[I]);
+  Finish('runs without memory: ok');
 end.

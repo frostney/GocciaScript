@@ -362,7 +362,7 @@ export GOCCIA_JIT_HOT=2
 scripts/engine/unit-fpc.sh runner \
   -obuild/jit-no-memory-test scripts/engine/jit-no-memory-test.pas
 # a case each, side by side
-seq 0 5 | xargs -P "$(nproc)" -I '{}' timeout 600 build/jit-no-memory-test '{}'
+build/jit-no-memory-test cases | xargs -P "$(nproc)" -I '{}' timeout 600 build/jit-no-memory-test '{}'
 STEP
 
 step "Several threads compile and run compiled code at the same time" <<'STEP'
@@ -599,8 +599,10 @@ STEP
 step "A first use or a new realm that the system refuses memory for, at any allocation, ends the run and works in the next" <<'STEP'
 scripts/engine/unit-fpc.sh runner \
   -obuild/setup-no-memory-test scripts/engine/setup-no-memory-test.pas
+# (a refused compile of the JIT does not end the run)
+export GOCCIA_JIT=0
 GOCCIA_GC_VERIFY=1 timeout 600 build/setup-no-memory-test
-GOCCIA_NO_SNAPSHOT=1 GOCCIA_JIT=0 timeout 300 build/setup-no-memory-test 'a new realm'
+GOCCIA_NO_SNAPSHOT=1 timeout 300 build/setup-no-memory-test 'a new realm'
 zones=$(mktemp -d)
 mkdir "$zones/Europe"
 cp /usr/share/zoneinfo/Asia/Tokyo "$zones/Europe/Berlin"
@@ -611,9 +613,9 @@ STEP
 step "A run that the system refuses memory, at any allocation, leaves the engine whole for the next run" <<'STEP'
 scripts/engine/unit-fpc.sh runner \
   -obuild/run-no-memory-test scripts/engine/run-no-memory-test.pas
-# a case each, side by side: in the interpreter, then compiled at once
-for jit in "GOCCIA_JIT=0" "GOCCIA_JIT=1 GOCCIA_JIT_HOT=2"; do
-  seq 0 13 | env $jit xargs -P "$(nproc)" -I '{}' timeout 600 build/run-no-memory-test '{}'
+# a case each, side by side: in the interpreter with the heap checked, then compiled at once
+for settings in "GOCCIA_JIT=0 GOCCIA_GC_VERIFY=1" "GOCCIA_JIT=1 GOCCIA_JIT_HOT=2"; do
+  build/run-no-memory-test cases | env $settings xargs -P "$(nproc)" -I '{}' timeout 600 build/run-no-memory-test '{}'
 done
 STEP
 
@@ -662,7 +664,7 @@ scripts/engine/unit-fpc.sh engine \
   -obuild/collection-no-memory-test scripts/engine/collection-no-memory-test.pas
 export GOCCIA_NURSERY_KB=64 GOCCIA_GC_VERIFY=1
 # a case each, side by side
-seq 0 9 | GOCCIA_JIT=0 xargs -P "$(nproc)" -I '{}' timeout 600 build/collection-no-memory-test '{}'
+build/collection-no-memory-test cases | GOCCIA_JIT=0 xargs -P "$(nproc)" -I '{}' timeout 600 build/collection-no-memory-test '{}'
 # what the JIT keeps outside the heap
 timeout 120 build/collection-no-memory-test 6
 STEP

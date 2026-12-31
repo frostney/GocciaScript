@@ -17,12 +17,12 @@ uses
   Classes,
   SysUtils,
 
-  Goccia.Capabilities,
   Goccia.Core,
   Goccia.Embed,
   Goccia.HostAPI,
   Goccia.LazySetup,
   Goccia.VM,
+  RefusedMemory,
   TestingPascalLibrary.FileSystem;
 
 type
@@ -126,77 +126,14 @@ const
   STEP_DIVISOR = 200;
 
 var
-  { the allocations still let through before one is refused (Armed), and whether one was }
-  Armed, Refused: Boolean;
-  { the thread whose allocations count: an engine's timer thread allocates too }
-  TestThread: TThreadID;
-  Remaining, RefuseAt: Integer;
-  OldManager, NewManager: TMemoryManager;
-  Failures: Integer = 0;
   { the files of CheckModules }
   Dir: string;
 
-procedure Fail(const AMessage: UnicodeString);
-begin
-  Inc(Failures);
-  WriteLn(ErrOutput, 'FAIL ', AMessage);
-end;
-
-{ an allocation of any kind: refused when its turn has come }
-procedure MeetAllocation;
-begin
-  if not Armed or (GetCurrentThreadId <> TestThread) then Exit;
-  Dec(Remaining);
-  if Remaining > 0 then Exit;
-  Armed := False;
-  Refused := True;
-  raise EOutOfMemory.Create('refused by the test');
-end;
-
-function CountedGetMem(ASize: PtrUInt): Pointer;
-begin
-  MeetAllocation;
-  Result := OldManager.GetMem(ASize);
-end;
-
-function CountedAllocMem(ASize: PtrUInt): Pointer;
-begin
-  MeetAllocation;
-  Result := OldManager.AllocMem(ASize);
-end;
-
-function CountedReallocMem(var AMemory: Pointer; ASize: PtrUInt): Pointer;
-begin
-  if ASize > 0 then MeetAllocation;
-  Result := OldManager.ReallocMem(AMemory, ASize);
-end;
-
-function ArmNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-begin
-  Remaining := RefuseAt;
-  Armed := True;
-  Res := VUndefined;
-  Result := True;
-end;
-
 function DisarmNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Armed := False;
+  Disarm;
   Res := VUndefined;
   Result := True;
-end;
-
-{ arms for the script that is about to run, whose own compile and declarations count too }
-procedure ArmNow;
-begin
-  Remaining := RefuseAt;
-  Armed := True;
-end;
-
-{ the allocation to refuse after RefuseAt }
-function NextRefusal: Integer;
-begin
-  if RefuseAt < EACH_OF_THE_FIRST then Result := RefuseAt + 1 else Result := RefuseAt + RefuseAt div STEP_DIVISOR;
 end;
 
 { newRealm(): the global object of a further realm }
@@ -213,34 +150,10 @@ begin
 end;
 
 function NewEngine: TGocciaEngine;
-var
-  Err: UnicodeString;
 begin
-  Result := TGocciaEngine.Create;
-  Result.ResultForm := grfString;
-  Result.SourceKind := gskScript;
-  { the whole language: its functions are compiled at their first call }
-  Result.Profile := Default(TLangProfile);
-  Result.Capabilities := TGocciaCapabilities.Unrestricted;
-  if not Result.PrepareHost(Err) then raise Exception.Create('prepare: ' + string(Err));
-  DefineNative(GlobalObj, 'arm', @ArmNative, 0);
+  Result := NewTestEngine;
   DefineNative(GlobalObj, 'disarm', @DisarmNative, 0);
   DefineNative(GlobalObj, 'newRealm', @NewRealmNative, 0);
-end;
-
-{ what Source gives, '<out of memory>' when the run ended so, or the error it threw }
-function RunOf(const AEngine: TGocciaEngine; const ASource: UnicodeString): UnicodeString;
-var
-  R: TGocciaRunResult;
-begin
-  try
-    R := AEngine.Run('/case.js', ASource);
-    if R.Ok then Result := R.ResultText
-    else Result := '<' + R.ErrorMessage + '>';
-  except
-    on E: EOutOfMemory do Result := '<out of memory>';
-  end;
-  Armed := False;
 end;
 
 { ASource as a function's body: its last statement, an expression, returned }
@@ -257,7 +170,7 @@ procedure CheckCase(const ACase: TCase);
 var
   Engine: TGocciaEngine;
   Got, Keys, Listing, Expected: UnicodeString;
-  Refusals, Realms, Next: Integer;
+  Refusals, Realms, Kept: Integer;
 
   procedure Start;
   begin
@@ -300,18 +213,19 @@ begin
       if Got <> Keys then Fail(ACase.Name + ', after allocation ' + IntToStr(RefuseAt) + ' was refused: ' + Got);
       if RealmCount <> Realms then
         Fail(ACase.Name + ', after allocation ' + IntToStr(RefuseAt) + ' was refused: a realm stayed');
-      Next := NextRefusal;
       if ACase.Afresh then
       begin
         { the next run finds memory for everything }
+        Kept := RefuseAt;
         RefuseAt := High(Integer);
         Got := Run;
+        RefuseAt := Kept;
         if Got <> Expected then
-          Fail(ACase.Name + ', the run after allocation ' + IntToStr(Next - 1) + ' was refused: ' + Got);
+          Fail(ACase.Name + ', the run after allocation ' + IntToStr(RefuseAt) + ' was refused: ' + Got);
         FreeAndNil(Engine);
         Start;
       end;
-      RefuseAt := Next;
+      NextRefusal(EACH_OF_THE_FIRST, STEP_DIVISOR);
       if Failures > 5 then Exit;
     end;
     if Got <> Expected then Fail(ACase.Name + ' after ' + IntToStr(Refusals) + ' refusals: ' + Got);
@@ -345,7 +259,7 @@ begin
       Source := 'let x' + N + ' = 1; const y' + N + ' = 2; var v' + N + ' = 3; function w' + N +
         '() { return 4; } x' + N + ' + y' + N + ' + v' + N + ' + w' + N + '();';
       Refused := False;
-      ArmNow;
+      Arm(RefuseAt);
       Got := RunOf(Engine, Source);
       if not Refused then Break;
       Inc(Refusals);
@@ -452,7 +366,7 @@ var
   begin
     try
       Refused := False;
-      if not ACase.Arms then ArmNow;
+      if not ACase.Arms then Arm(RefuseAt);
       if ACase.Step then
       begin
         Engine.SourceKind := gskScript;
@@ -469,12 +383,12 @@ var
         Engine.SourceKind := gskModule;
         R := Engine.Run(Dir + 'entry.mjs', ACase.Source);
       end;
-      Armed := False;
+      Disarm;
       if R.ErrorMessage <> '' then Exit('<' + R.ErrorMessage + '>');
     except
       on E: EOutOfMemory do Result := '<out of memory>';
     end;
-    Armed := False;
+    Disarm;
     Engine.SourceKind := gskScript;
     if Result <> '<out of memory>' then Result := RunOf(Engine, 'globalThis.out;');
   end;
@@ -503,32 +417,16 @@ begin
     finally
       Engine.Free;
     end;
-    RefuseAt := NextRefusal;
+    NextRefusal(EACH_OF_THE_FIRST, STEP_DIVISOR);
   end;
   if Got <> ACase.Expected then Fail(ACase.Name + ' after ' + IntToStr(Refusals) + ' refusals: ' + Got);
   WriteLn(ACase.Name, ': ', Refusals, ' refusals, ', RefuseAt, ' allocations');
 end;
 
 var
-  { a case ran }
-  Any: Boolean = False;
-
-function Wanted(const AName: UnicodeString): Boolean;
-begin
-  Result := (ParamStr(1) = '') or (AName = UnicodeString(ParamStr(1)));
-  Any := Any or Result;
-end;
-
-var
   I: Integer;
 begin
-  TestThread := GetCurrentThreadId;
-  GetMemoryManager(OldManager);
-  NewManager := OldManager;
-  NewManager.GetMem := @CountedGetMem;
-  NewManager.AllocMem := @CountedAllocMem;
-  NewManager.ReallocMem := @CountedReallocMem;
-  SetMemoryManager(NewManager);
+  RefuseMemory;
   for I := Low(CASES) to High(CASES) do
     if Wanted(CASES[I].Name) then CheckCase(CASES[I]);
   if Wanted('global names') then CheckGlobals;
@@ -540,11 +438,5 @@ begin
   finally
     RemoveTempTree(Dir);
   end;
-  if not Any then Fail('no case is named ' + UnicodeString(ParamStr(1)));
-  if Failures > 0 then
-  begin
-    WriteLn(Failures, ' checks failed');
-    Halt(1);
-  end;
-  WriteLn('set-up without memory: ok');
+  Finish('set-up without memory: ok');
 end.
