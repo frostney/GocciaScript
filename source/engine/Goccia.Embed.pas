@@ -888,7 +888,7 @@ function DiscoverProjectRoot(const EntryFileName: string): string;
 implementation
 
 uses
-  Math, Goccia.Typed, Goccia.FileUtils, Goccia.TimingUtils, Goccia.BigInteger, Goccia.Temporal.TimeZone, Goccia.Engine, Goccia.Eval,
+  Math, Goccia.Typed, Goccia.FileUtils, Goccia.ConsoleStreams, Goccia.TimingUtils, Goccia.BigInteger, Goccia.Temporal.TimeZone, Goccia.Engine, Goccia.Eval,
   Goccia.Promise, Goccia.Builtins, Goccia.BigIntV, Goccia.ObjModel, Goccia.FFI, Goccia.Fetch, Goccia.FetchDevice.Protocol, Goccia.FetchHandler, Goccia.Compiler, Goccia.Sandbox, Goccia.Profile, Goccia.Profiler.Compile, Goccia.Weak,
   Goccia.HeapSnapshot, Goccia.Thrown, Goccia.Bytecode.Profile, Goccia.EngineFault, Goccia.Error.Messages, Goccia.DiagnosticPaths, Goccia.FileExtensions, Goccia.RegExpV{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF},
   Goccia.NativeLimits, Goccia.NumberBits, Goccia.ThreadState;
@@ -4643,8 +4643,7 @@ finalization
   { the test mode says how many engines were clones, so a suite run under it shows it ran on them }
   if BareImageMode = 1 then
   begin
-    WriteLn(StdErr, Format('GOCCIA_CLONE: %d engine(s) cloned', [EngineClonesMade]));
-    Flush(StdErr);
+    WriteConsoleLine(True, UnicodeString(Format('GOCCIA_CLONE: %d engine(s) cloned', [EngineClonesMade])));
     BareImage.Free;
   end;
   DoneCriticalSection(BareImageLock);
