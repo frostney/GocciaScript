@@ -7,7 +7,8 @@ program JitNoMemoryTest;
   out of memory where the refused memory was the script's. The functions compiled in the runs after it give theirs, and
   the engine frees all that it took.
 
-  GOCCIA_JIT_HOT=2 has functions compiled at once. A number as the argument runs that case alone. Prints "compiles without memory: ok". }
+  GOCCIA_JIT_HOT=2 has functions compiled at once. A number as the argument runs that case alone.
+  Prints "compiles without memory: ok". }
 
 {$mode delphiunicode}{$H+}
 
