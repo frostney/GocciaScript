@@ -917,8 +917,9 @@ This table shows common prefixes. See `cliff.toml` for the complete list of patt
 brew install git-cliff           # macOS
 cargo install git-cliff          # Any platform with Rust
 
-# Generate full changelog
-git-cliff -o CHANGELOG.md
+# Add the section of a new version. Do not regenerate the whole file: a patch
+# release tagged outside main, such as 0.24.1, would be missing from it.
+git-cliff --unreleased --tag <version> --prepend CHANGELOG.md
 
 # Preview unreleased changes
 git-cliff --unreleased
@@ -935,10 +936,11 @@ Releases are cut with the `/create-release` flow, and **publishing is owned by C
 
 To release a fix alone while `main` already holds changes for the next version, as 0.24.1 did:
 
-1. Push a branch `release/<major>.<minor>` that starts at the released tag, and cherry-pick the fix's commit from `main` onto it.
-2. Open the release PR against that branch instead of `main`, squash-merge it, and tag the merged commit.
-3. After the release is published, open a PR to `main` with the tag's changelog section, highlight and version. The tag is not in `main`'s history, so git-cliff would list the fix again in the next version: add its `main` commit to `commit_parsers` in `cliff.toml` as `{ sha = "<full SHA>", skip = true }`.
-4. Delete the release branches. The tag keeps the commits.
+1. Push a branch `release/<major>.<minor>` that starts at the released tag, and cherry-pick the fix's commit from `main` onto it. Give the version a milestone with the fix's issue only: the other issues closed since the tag ship with the next version.
+2. Open the release PR against that branch instead of `main`, with the changelog section, its highlight in `cliff.toml` (the release notes are rendered from the tag's copy), and the version in `lwpt.toml`, `source/generated/Goccia.Version.Generated.inc` and the example of `docs/embedding.md`.
+3. Squash-merge it and tag the merged commit. The tag's run tests every platform before it publishes; to find a platform's failure before tagging, start that run by hand with `gh workflow run ci.yml --ref release/<major>.<minor>`.
+4. After the release is published, open a PR to `main` with the same section, highlight and version. The tag is not in `main`'s history, so git-cliff would list the fix again in the next version: add its `main` commit to `commit_parsers` in `cliff.toml` as `{ sha = "<full SHA>", skip = true }`.
+5. Delete the release branches. The tag keeps the commits.
 
 ### PR Labels
 

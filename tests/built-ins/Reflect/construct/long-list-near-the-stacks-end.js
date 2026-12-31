@@ -89,21 +89,18 @@ describe("a constructor given a long list where the stack has no room for it lef
     expect(entered).toBe(0);
   });
 
-  // The spread puts the list on the stack, and the construction puts it there again. Lengths that grow by half
-  // include one that fits once but not twice. The last one does not fit at all.
-  test("super in an arrow function constructs or throws a RangeError, whatever the length of the list", () => {
+  // The spread puts the list on the stack, and the construction puts it there again: this one fits once, not twice.
+  test("super in an arrow function throws a RangeError for a list that fits only once", () => {
+    const values = Array.from({ length: 3000000 }, () => 1);
+    entered = 0;
     let error;
-    for (const length of [1000000, 1500000, 2250000, 3375000, 5062500, 7593750]) {
-      const values = Array.from({ length }, () => 1);
-      error = undefined;
-      try {
-        expect(new CallsSuperFromArrow(values).count).toBe(length);
-      } catch (caught) {
-        error = caught;
-        expect(error).toBeInstanceOf(RangeError);
-        expect(error.message).toBe("Maximum call stack size exceeded");
-      }
+    try {
+      new CallsSuperFromArrow(values);
+    } catch (caught) {
+      error = caught;
     }
     expect(error).toBeInstanceOf(RangeError);
+    expect(error.message).toBe("Maximum call stack size exceeded");
+    expect(entered).toBe(0);
   });
 });
