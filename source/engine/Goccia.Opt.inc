@@ -10964,12 +10964,14 @@ begin
 end;
 
 function OptCompile(Fr: PFrame; PC: Integer): Boolean;
-var Tbl: PPtrUInt; Info: POptInfo; Descs, K: Integer;
+var Tbl: PPtrUInt; Info: POptInfo; Descs, Defs, Privs, K: Integer;
 begin
   Result := False;
   ORefused := False;
   Info := POptInfo(Fr^.Tpl^.Opt);
   Descs := Length(Info^.Descs);
+  Defs := JitDefListCount;
+  Privs := JitPrivListCount;
   Tbl := nil;
   try
     Result := OptCompileRegion(Fr, PC, Tbl);
@@ -10988,6 +10990,7 @@ begin
     end;
   end;
   if Tbl <> nil then FreeMem(Tbl);
+  if not Result then JitDropCaches(Defs, Privs);
 end;
 
 procedure OptReadNoEmbed;

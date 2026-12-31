@@ -9652,6 +9652,7 @@ LCompile:
   Parts := Default(TJitParts);
 end;
 
+procedure JitAtRest; forward;
 procedure JitTablesFree; forward;
 
 threadvar { thread-scratch: the compiler's }
@@ -9699,7 +9700,7 @@ begin
   FreeMem(Parts.Table);
   if Parts.Base0 <> nil then FreeMem(Parts.Base0);
   if Parts.Info <> nil then Dispose(Parts.Info);
-  JitInfo := nil;
+  JitAtRest;
 end;
 
 {$I Goccia.Opt.inc}

@@ -184,6 +184,19 @@ begin
   Result := '{ ' + ACase.Source + AFirst + ' f(3); f(3); f(3); f(' + IntToStr(ITERATIONS) + '); }';
 end;
 
+function NewEngine: TGocciaEngine;
+var
+  Error: UnicodeString;
+begin
+  Result := TGocciaEngine.Create;
+  Result.ResultForm := grfString;
+  Result.SourceKind := gskScript;
+  { the whole language }
+  Result.Profile := Default(TLangProfile);
+  if not Result.PrepareHost(Error) then raise Exception.Create('prepare: ' + string(Error));
+  DefineNative(GlobalObj, 'arm', @ArmNative, 0);
+end;
+
 procedure CheckCase(const ACase: TCase);
 var
   Engine: TGocciaEngine;
@@ -200,15 +213,8 @@ begin
   repeat
     Turn := ACase.Name + ', allocation ' + IntToStr(RefuseAt) + ' refused: ';
     Refused := False;
-    Engine := TGocciaEngine.Create;
+    Engine := NewEngine;
     try
-      Engine.ResultForm := grfString;
-      Engine.SourceKind := gskScript;
-      { the whole language }
-      Engine.Profile := Default(TLangProfile);
-      if not Engine.PrepareHost(Got) then raise Exception.Create('prepare: ' + string(Got));
-      DefineNative(GlobalObj, 'arm', @ArmNative, 0);
-
       Got := RunOf(Engine, Script(ACase, ' arm();'));
       if Refused and (Got = ACase.Expected) then Inc(WentOn)
       else if (Got <> ACase.Expected) and not (Refused and (Got = '<out of memory>')) then Fail(Turn + Got);
@@ -239,33 +245,20 @@ begin
   WriteLn(ACase.Name, ': ', Turns, ' refusals, ', WentOn, ' of them with the run''s result');
 end;
 
-function NewEngine: TGocciaEngine;
-var
-  Error: UnicodeString;
-begin
-  Result := TGocciaEngine.Create;
-  Result.ResultForm := grfString;
-  Result.SourceKind := gskScript;
-  Result.Profile := Default(TLangProfile);
-  if not Result.PrepareHost(Error) then raise Exception.Create('prepare: ' + string(Error));
-  DefineNative(GlobalObj, 'arm', @ArmNative, 0);
-end;
-
-{ a function whose compile is refused the same allocation each time it is tried: the engine holds as many memory blocks
-  after many tries as after a few, and the tries become rare }
-procedure CheckLastingShortage;
+{ AFunction, called as f(o, 2), whose compile is refused the same allocation each time it is tried: many more calls leave
+  as many memory blocks as in an engine that is refused nothing, and the tries become rare }
+procedure CheckLastingShortage(const AName, AFunction, AExpected: UnicodeString);
 const
-  CALLS_RESULT = '182600';
-  { of the 8,300 calls, those that may try }
   TRIES_MAX = 40;
 var
   Engine: TGocciaEngine;
   Got, Turn: UnicodeString;
-  Early, Turns: Integer;
+  Turns, Growth, Own: Integer;
 begin
   Lasting := True;
   Turns := 0;
-  RefuseAt := 1;
+  Own := 0;
+  RefuseAt := MaxInt div 2;
   repeat
     Engine := NewEngine;
     try
@@ -273,33 +266,34 @@ begin
       DefineNative(GlobalObj, 'note', @NoteNative, 0);
       Notes := 0;
       Refusals := 0;
-      { f's code has a cache for each private member it reads. f itself allocates nothing: what is refused is its
-        compile's }
       Got := RunOf(Engine, '{ const C = class { #a = 1; #b = 2; #c = 3; static f(o, n) { let s = 0; ' +
-        'for (let i = 0; i < n; i++) s += o.#a + o.#b + o.#c + o.#a * o.#b + o.#c; return s; } }; const o = new C(), f = C.f; ' +
+        'for (let i = 0; i < n; i++) { ' + AFunction + ' } return s; } }; const o = new C(), f = C.f; ' +
         'const calls = (n) => { let s = 0; for (let i = 0; i < n; i++) { arm(); s += f(o, 2); calm(); } return s; }; ' +
-        'const early = calls(100) + calls(200); note(); const late = calls(8000); note(); early + late; }');
-      Turn := 'lasting shortage, allocation ' + IntToStr(RefuseAt) + ' refused: ';
-      if (Got <> CALLS_RESULT) or (Notes < 2) then
-      begin
-        Fail(Turn + Got);
-        Break;
-      end;
-      Early := Noted[0].Refusals;
-      if Early > 0 then
-      begin
-        Inc(Turns);
-        if Noted[1].Blocks > Noted[0].Blocks then
-          Fail(Turn + 'the refused compiles keep ' + IntToStr(Noted[1].Blocks - Noted[0].Blocks) + ' memory blocks');
-        if Noted[1].Refusals > TRIES_MAX then Fail(Turn + IntToStr(Noted[1].Refusals) + ' compiles were tried');
-      end;
+        'const early = calls(100) + calls(4000); note(); const late = calls(40000); note(); early + late; }');
     finally
       Engine.Free;
     end;
+    Turn := AName + ', allocation ' + IntToStr(RefuseAt) + ' refused each time: ';
+    Growth := Noted[1].Blocks - Noted[0].Blocks;
+    if RefuseAt > MaxInt div 4 then
+    begin
+      if Got <> AExpected then Fail(AName + ': ' + Got);
+      Own := Growth;
+      RefuseAt := 1;
+      Continue;
+    end;
+    { (the first call makes the shapes of what f makes) }
+    if (Got <> AExpected) and (Got <> '<out of memory>') then Fail(Turn + Got);
+    if (Got = AExpected) and (Noted[0].Refusals > 0) and (Noted[1].Refusals > Noted[0].Refusals) then
+    begin
+      Inc(Turns);
+      if Growth > Own then Fail(Turn + IntToStr(Growth - Own) + ' memory blocks are kept');
+      if Noted[1].Refusals > TRIES_MAX then Fail(Turn + IntToStr(Noted[1].Refusals) + ' compiles were tried');
+    end;
     Inc(RefuseAt);
-  until Early = 0;
-  if Turns = 0 then Fail('lasting shortage: no compile was refused memory');
-  WriteLn('lasting shortage: ', Turns, ' allocations refused for good');
+  until (Refusals = 0) and (RefuseAt > 1);
+  if Turns = 0 then Fail(AName + ': no compile was refused memory again and again');
+  WriteLn(AName, ': ', Turns, ' allocations refused each time');
   Lasting := False;
 end;
 
@@ -337,7 +331,13 @@ begin
   SetMemoryManager(NewManager);
   for I := Low(CASES) to High(CASES) do
     if (ParamStr(1) = '') or (IntToStr(I) = ParamStr(1)) then CheckCase(CASES[I]);
-  if (ParamStr(1) = '') or (IntToStr(LASTING_CASE) = ParamStr(1)) then CheckLastingShortage;
+  if (ParamStr(1) = '') or (IntToStr(LASTING_CASE) = ParamStr(1)) then
+  begin
+    { f's code has a cache for each private member it reads, or for each property it defines past a condition }
+    CheckLastingShortage('private members', 's += o.#a + o.#b + o.#c + o.#a * o.#b + o.#c;', '970200');
+    CheckLastingShortage('defined properties',
+      'const t = { a: i ? 1 : 2, b: i, c: 3, d: n }; s += t.a + t.b + t.c + t.d;', '617400');
+  end;
   if (ParamStr(1) = '') or (IntToStr(LARGE_CASE) = ParamStr(1)) then CheckLargeFunction;
   if Failures > 0 then
   begin
